@@ -5,6 +5,7 @@ import { getCurrentWindow } from '@tauri-apps/api/window';
 import type { BrainStatus } from '@ifa/protocol';
 import fr from './i18n/fr.json';
 import { Orb } from './orb/Orb';
+import { createStatusSync } from './orb/statusSync';
 import { orbStateFromBrain, type OrbState } from './orb/orbState';
 
 const POSITION_KEY = 'orb.position';
@@ -31,10 +32,11 @@ export function App() {
   // Brain status -> orb state.
   useEffect(() => {
     let active = true;
-    const apply = (s: BrainStatus) => setState((cur) => orbStateFromBrain(s, cur));
-    const unlisten = listen<BrainStatus>('brain-status', (e) => apply(e.payload));
-    // The core may have emitted statuses before this window started listening.
-    void invoke<BrainStatus>('brain_status').then((s) => active && apply(s));
+    const sync = createStatusSync((s) => setState((cur) => orbStateFromBrain(s, cur)));
+    const unlisten = listen<BrainStatus>('brain-status', (e) => sync.onEvent(e.payload));
+    // The core may have emitted statuses before this window started listening; a poll reply
+    // arriving after a live event is stale and ignored.
+    void invoke<BrainStatus>('brain_status').then((s) => active && sync.onPoll(s));
     return () => {
       active = false;
       void unlisten.then((f) => f());
