@@ -1,8 +1,138 @@
-//! Cœur de bureau d'Ifa.
+//! Cœur de bureau d'Ifa : lance et supervise le cerveau, relaie les réglages vers l'interface.
+
+pub mod brain;
+
+use std::path::{Path, PathBuf};
+use std::sync::Arc;
+use std::time::Duration;
+
+use brain::{BrainInit, BrainStatus, CommandSpec, InitError, InitFn, Supervisor, SupervisorConfig};
+use ifa_vault::{get_or_create_db_key, key_to_hex, KeyringVault};
+use serde_json::{json, Value};
+use tauri::{Emitter, Manager, RunEvent, State};
+use zeroize::Zeroizing;
+
+/// Nom du fichier de base dans le dossier de données de l'application.
+const DB_FILE: &str = "ifa.db";
+
+/// Message montré quand la clé de la base ne peut pas être obtenue (sans détail ni secret).
+const MSG_KEY_UNAVAILABLE: &str = "clé de la base indisponible";
+
+/// En dev, Node local + tsx sur les sources ; en version distribuée, le sidecar Node sur le bundle.
+fn brain_command(app: &tauri::AppHandle) -> Result<CommandSpec, Box<dyn std::error::Error>> {
+    if cfg!(debug_assertions) {
+        let brain_dir = Path::new(env!("CARGO_MANIFEST_DIR")).join("../../brain");
+        return Ok(CommandSpec {
+            program: "node".into(),
+            args: vec!["--import".into(), "tsx".into(), "src/main.ts".into()],
+            cwd: Some(brain_dir),
+        });
+    }
+    // `externalBin` place le sidecar à côté de l'exécutable, sans le suffixe de plateforme.
+    let exe = std::env::current_exe()?;
+    let exe_dir = exe.parent().ok_or("dossier de l'exécutable introuvable")?;
+    let node = exe_dir.join(if cfg!(windows) { "node.exe" } else { "node" });
+    let brain_dir = app.path().resource_dir()?.join("brain");
+    Ok(CommandSpec {
+        program: node,
+        args: vec![brain_dir.join("brain.mjs").into()],
+        cwd: Some(brain_dir),
+    })
+}
+
+/// Paramètres de `brain.init` : la clé vient du coffre système, elle n'est créée qu'au premier lancement.
+fn db_init(db_path: PathBuf) -> InitFn {
+    Arc::new(move || {
+        let fail = |what: &dyn std::fmt::Display| {
+            log::error!("clé de la base indisponible : {what}");
+            InitError(MSG_KEY_UNAVAILABLE.into())
+        };
+        let db_exists = db_path.try_exists().map_err(|e| fail(&e))?;
+        let key = Zeroizing::new(
+            get_or_create_db_key(&KeyringVault::new(), db_exists).map_err(|e| fail(&e))?,
+        );
+        Ok(BrainInit {
+            db_path: db_path.clone(),
+            db_key_hex: Zeroizing::new(key_to_hex(&key)),
+        })
+    })
+}
+
+#[tauri::command]
+fn brain_status(supervisor: State<'_, Supervisor>) -> BrainStatus {
+    supervisor.status()
+}
+
+#[tauri::command]
+async fn settings_get(supervisor: State<'_, Supervisor>, key: String) -> Result<Value, String> {
+    let result = supervisor
+        .call("settings.get", json!({ "key": key }))
+        .await
+        .map_err(|e| e.to_string())?;
+    Ok(result.get("value").cloned().unwrap_or(Value::Null))
+}
+
+#[tauri::command]
+async fn settings_set(
+    supervisor: State<'_, Supervisor>,
+    key: String,
+    value: Value,
+) -> Result<(), String> {
+    supervisor
+        .call("settings.set", json!({ "key": key, "value": value }))
+        .await
+        .map(|_| ())
+        .map_err(|e| e.to_string())
+}
 
 #[cfg_attr(mobile, tauri::mobile_entry_point)]
 pub fn run() {
-    tauri::Builder::default()
-        .run(tauri::generate_context!())
+    let app = tauri::Builder::default()
+        // En premier : une seconde instance ne doit rien démarrer (ni coffre, ni cerveau).
+        .plugin(tauri_plugin_single_instance::init(|app, _args, _cwd| {
+            if let Some(window) = app.get_webview_window("main") {
+                let _ = window.set_focus();
+            }
+        }))
+        .plugin(
+            tauri_plugin_log::Builder::new()
+                .level(log::LevelFilter::Info)
+                .build(),
+        )
+        .setup(|app| {
+            let handle = app.handle().clone();
+            let db_path = app.path().app_data_dir()?.join(DB_FILE);
+            let cmd = brain_command(&handle)?;
+            let config = SupervisorConfig {
+                init: Some(db_init(db_path)),
+                ..SupervisorConfig::default()
+            };
+            // Supervisor::spawn a besoin du runtime tokio de Tauri.
+            let supervisor = tauri::async_runtime::block_on(async move {
+                Supervisor::spawn(cmd, config, move |status| {
+                    log::info!("brain-status {status:?}");
+                    let _ = handle.emit("brain-status", &status);
+                })
+            });
+            app.manage(supervisor);
+            Ok(())
+        })
+        .invoke_handler(tauri::generate_handler![
+            brain_status,
+            settings_get,
+            settings_set
+        ])
+        .build(tauri::generate_context!())
         .expect("échec du démarrage de l'application");
+
+    app.run(|app, event| {
+        if let RunEvent::Exit = event {
+            if let Some(supervisor) = app.try_state::<Supervisor>() {
+                tauri::async_runtime::block_on(async {
+                    let _ =
+                        tokio::time::timeout(Duration::from_secs(5), supervisor.shutdown()).await;
+                });
+            }
+        }
+    });
 }
