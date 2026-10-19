@@ -12,12 +12,20 @@
   "app": {
     "windows": [
       {
-        "label": "main",
+        "label": "orb",
         "title": "Ifa",
-        "width": 360,
-        "height": 240
+        "width": 160,
+        "height": 160,
+        "transparent": true,
+        "decorations": false,
+        "alwaysOnTop": true,
+        "skipTaskbar": true,
+        "resizable": false,
+        "shadow": false,
+        "visible": false
       }
     ],
+    "macOSPrivateApi": true,
     "security": {
       "csp": null
     }

@@ -1,6 +1,7 @@
 //! Cœur de bureau d'Ifa : lance et supervise le cerveau, relaie les réglages vers l'interface.
 
 pub mod brain;
+pub mod window;
 
 use std::path::{Path, PathBuf};
 use std::sync::Arc;
@@ -90,7 +91,7 @@ pub fn run() {
     let app = tauri::Builder::default()
         // En premier : une seconde instance ne doit rien démarrer (ni coffre, ni cerveau).
         .plugin(tauri_plugin_single_instance::init(|app, _args, _cwd| {
-            if let Some(window) = app.get_webview_window("main") {
+            if let Some(window) = app.get_webview_window("orb") {
                 let _ = window.set_focus();
             }
         }))
@@ -120,7 +121,8 @@ pub fn run() {
         .invoke_handler(tauri::generate_handler![
             brain_status,
             settings_get,
-            settings_set
+            settings_set,
+            window::orb_place
         ])
         .build(tauri::generate_context!())
         .expect("échec du démarrage de l'application");

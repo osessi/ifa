@@ -1,22 +1,104 @@
-import { useEffect, useState } from 'react';
+import { useCallback, useEffect, useRef, useState } from 'react';
 import { invoke } from '@tauri-apps/api/core';
 import { listen } from '@tauri-apps/api/event';
+import { getCurrentWindow } from '@tauri-apps/api/window';
 import type { BrainStatus } from '@ifa/protocol';
+import fr from './i18n/fr.json';
+import { Orb } from './orb/Orb';
+import { orbStateFromBrain, type OrbState } from './orb/orbState';
 
-/** Placeholder window until the orb (Task 7): shows the brain status code only. */
+const POSITION_KEY = 'orb.position';
+const SAVE_DEBOUNCE_MS = 300;
+
+interface SavedPosition {
+  x: number;
+  y: number;
+}
+
+function isSavedPosition(v: unknown): v is SavedPosition {
+  const p = v as SavedPosition | null;
+  return !!p && Number.isFinite(p.x) && Number.isFinite(p.y);
+}
+
+/** Orb window: tracks the brain status, restores its saved position, saves it after a drag. */
 export function App() {
-  const [status, setStatus] = useState<BrainStatus | null>(null);
+  const [state, setState] = useState<OrbState>('offline');
+  const dragged = useRef(false);
 
+  // Brain status -> orb state.
   useEffect(() => {
     let active = true;
-    const unlisten = listen<BrainStatus>('brain-status', (e) => setStatus(e.payload));
+    const apply = (s: BrainStatus) => setState((cur) => orbStateFromBrain(s, cur));
+    const unlisten = listen<BrainStatus>('brain-status', (e) => apply(e.payload));
     // The core may have emitted statuses before this window started listening.
-    invoke<BrainStatus>('brain_status').then((s) => active && setStatus((cur) => cur ?? s));
+    void invoke<BrainStatus>('brain_status').then((s) => active && apply(s));
     return () => {
       active = false;
       void unlisten.then((f) => f());
     };
   }, []);
 
-  return <main data-brain-status={status?.kind ?? 'unknown'}>{status?.kind ?? '…'}</main>;
+  // Restore the saved position. Until the brain answers, the orb shows at the default spot.
+  useEffect(() => {
+    let active = true;
+    let shown = false;
+    const place = async () => {
+      let saved: SavedPosition | null = null;
+      let brainAnswered = false;
+      try {
+        const v = await invoke<unknown>('settings_get', { key: POSITION_KEY });
+        brainAnswered = true;
+        if (isSavedPosition(v)) saved = v;
+      } catch {
+        // Brain not ready yet: fall through to the default position.
+      }
+      if (!active || dragged.current) return;
+      if (!shown || saved) {
+        shown = true;
+        await invoke('orb_place', { position: saved ? [saved.x, saved.y] : null });
+      }
+      return brainAnswered;
+    };
+    void place();
+    const unlisten = listen<BrainStatus>('brain-status', (e) => {
+      if (e.payload.kind === 'ready') void place();
+    });
+    return () => {
+      active = false;
+      void unlisten.then((f) => f());
+    };
+  }, []);
+
+  // Save the position once a drag settles.
+  useEffect(() => {
+    let timer: number | undefined;
+    const win = getCurrentWindow();
+    const unlisten = win.onMoved(() => {
+      if (!dragged.current) return;
+      window.clearTimeout(timer);
+      timer = window.setTimeout(async () => {
+        try {
+          const scale = await win.scaleFactor();
+          const pos = (await win.outerPosition()).toLogical(scale);
+          await invoke('settings_set', {
+            key: POSITION_KEY,
+            value: { x: Math.round(pos.x), y: Math.round(pos.y) },
+          });
+        } catch {
+          // Brain unavailable: the position is simply not saved this time.
+        }
+      }, SAVE_DEBOUNCE_MS);
+    });
+    return () => {
+      window.clearTimeout(timer);
+      void unlisten.then((f) => f());
+    };
+  }, []);
+
+  const onDragStart = useCallback(() => {
+    dragged.current = true;
+    void getCurrentWindow().startDragging();
+  }, []);
+
+  return <Orb state={state} label={fr.orb.label[state]} onDragStart={onDragStart} />;
 }

@@ -5,22 +5,27 @@
   "type": "module",
   "scripts": {
     "dev": "vite",
+    "test": "vitest run",
     "build": "tsc --noEmit && vite build",
     "tauri": "tauri",
     "bundle": "node ../../scripts/fetch-node.mjs host && pnpm --filter @ifa/brain build && tauri build --config src-tauri/tauri.bundle.conf.json"
   },
   "dependencies": {
     "@ifa/protocol": "workspace:*",
+    "@react-three/fiber": "^9.8.2",
     "@tauri-apps/api": "^2.12.0",
     "react": "^19.3.0",
-    "react-dom": "^19.3.0"
+    "react-dom": "^19.3.0",
+    "three": "^0.186.1"
   },
   "devDependencies": {
     "@tauri-apps/cli": "^2.12.0",
     "@types/react": "^19.3.0",
     "@types/react-dom": "^19.3.0",
+    "@types/three": "^0.186.0",
     "@vitejs/plugin-react": "^6.1.0",
     "typescript": "^5.8.0",
-    "vite": "^8.3.0"
+    "vite": "^8.3.0",
+    "vitest": "^3.2.7"
   }
 }
