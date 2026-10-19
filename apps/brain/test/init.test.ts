@@ -36,9 +36,15 @@ function setup() {
   return { call, ctx, server };
 }
 
+let stderr: string[] = [];
+
 describe('brain.init and handlers', () => {
   beforeEach(() => {
-    vi.spyOn(process.stderr, 'write').mockImplementation(() => true);
+    stderr = [];
+    vi.spyOn(process.stderr, 'write').mockImplementation((c: unknown) => {
+      stderr.push(String(c));
+      return true;
+    });
   });
 
   it('wrong_key_returns_db_locked_and_server_stays_alive', async () => {
@@ -47,6 +53,9 @@ describe('brain.init and handlers', () => {
     const t = setup();
     const r = await t.call('brain.init', { dbPath, dbKeyHex: KEY_B });
     expect(r.error.code).toBe(-32002);
+    const logged = stderr.join('');
+    expect(logged).not.toContain(KEY_A);
+    expect(logged).not.toContain(KEY_B);
     expect((await t.call('system.ping')).result.pong).toBe(true);
     expect((await t.call('settings.get', { key: 'x' })).error.code).toBe(-32001); // still uninitialized
     expect((await t.call('brain.init', { dbPath, dbKeyHex: KEY_A })).result).toEqual({ ok: true });
@@ -62,12 +71,14 @@ describe('brain.init and handlers', () => {
     expect((await t.call('audit.verify')).result).toEqual({ ok: true, brokenAt: null });
   });
 
-  it('second_init_same_path_ok_other_path_internal_error', async () => {
+  it('second_init_requires_same_path_and_key', async () => {
     const dir = tmp();
     const dbPath = join(dir, 'ifa.db');
     const t = setup();
     await t.call('brain.init', { dbPath, dbKeyHex: KEY_A });
     expect((await t.call('brain.init', { dbPath, dbKeyHex: KEY_A })).result).toEqual({ ok: true });
+    const k = await t.call('brain.init', { dbPath, dbKeyHex: KEY_B });
+    expect(k.error.code).toBe(-32603);
     const r = await t.call('brain.init', { dbPath: join(dir, 'other.db'), dbKeyHex: KEY_A });
     expect(r.error.code).toBe(-32603);
   });

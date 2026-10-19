@@ -1,5 +1,5 @@
 import { mkdirSync } from 'node:fs';
-import { dirname } from 'node:path';
+import { dirname, resolve } from 'node:path';
 import { fileURLToPath } from 'node:url';
 // `better-sqlite3` is a pnpm alias for `better-sqlite3-multiple-ciphers` (SQLCipher fork), see package.json.
 // The alias is needed because drizzle's better-sqlite3 driver imports that exact package name.
@@ -46,7 +46,7 @@ export function openDatabase(path: string, keyHex: string): Db {
     sqliteVec.load(raw);
     const orm = drizzle(raw);
     migrate(orm, { migrationsFolder: MIGRATIONS_FOLDER });
-    return { raw, orm, path, close: () => void raw.close() };
+    return { raw, orm, path: resolve(path), close: () => void raw.close() };
   } catch (e) {
     raw.close();
     throw e;

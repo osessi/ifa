@@ -2,7 +2,7 @@ import { createHash } from 'node:crypto';
 import { join } from 'node:path';
 import { describe, expect, it } from 'vitest';
 import { openDatabase } from '../src/db/open.js';
-import { appendAudit, verifyAudit } from '../src/audit/log.js';
+import { appendAudit, computeHash, verifyAudit } from '../src/audit/log.js';
 import { KEY_A, useTempDir } from './helpers.js';
 
 const tmp = useTempDir();
@@ -20,12 +20,17 @@ describe('audit log', () => {
     const e = appendAudit(db, { actor: 'user', action: 'x', payload: { a: 1 } });
     expect(e.prevHash).toBe('0'.repeat(64));
     const expected = createHash('sha256')
-      .update('0'.repeat(64) + String(e.ts) + 'user' + 'x' + '{"a":1}')
+      .update(JSON.stringify(['0'.repeat(64), e.ts, 'user', 'x', '{"a":1}']))
       .digest('hex');
     expect(e.hash).toBe(expected);
     const e2 = appendAudit(db, { actor: 'user', action: 'y', payload: null });
     expect(e2.prevHash).toBe(e.hash);
     db.close();
+  });
+
+  it('hash_distinguishes_field_boundary_shifts', () => {
+    const p = '0'.repeat(64);
+    expect(computeHash(p, 1, 'ab', 'c', '{}')).not.toBe(computeHash(p, 1, 'a', 'bc', '{}'));
   });
 
   it('audit_chain_detects_tampering', () => {

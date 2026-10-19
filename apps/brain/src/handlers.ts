@@ -1,3 +1,5 @@
+import { resolve } from 'node:path';
+import { timingSafeEqual } from 'node:crypto';
 import { ErrorCode } from '@ifa/protocol';
 import { RpcError, type RpcServer } from './rpc/server.js';
 import { WrongKeyError, openDatabase, type Db } from './db/open.js';
@@ -8,13 +10,17 @@ export interface BrainContext {
   db: Db | null;
 }
 
+const sameKey = (a: string, b: string): boolean =>
+  timingSafeEqual(Buffer.from(a, 'hex'), Buffer.from(b, 'hex'));
+
 /**
  * Registers system.ping, brain.init, settings.* and audit.verify.
- * brain.init called again with the same dbPath is a no-op returning {ok:true};
- * with a different dbPath it fails with -32603 (the brain owns exactly one database per run).
+ * brain.init called again is a no-op returning {ok:true} only if the resolved path and the key
+ * both match the first call; otherwise it fails with -32603 (the brain owns exactly one database per run).
  */
 export function registerHandlers(server: RpcServer, version: string): BrainContext {
   const ctx: BrainContext = { db: null };
+  let initKeyHex = '';
   const db = (): Db => {
     if (!ctx.db) throw new RpcError(ErrorCode.NotInitialized, 'Brain not initialized');
     return ctx.db;
@@ -24,11 +30,12 @@ export function registerHandlers(server: RpcServer, version: string): BrainConte
 
   server.register('brain.init', async ({ dbPath, dbKeyHex }) => {
     if (ctx.db) {
-      if (ctx.db.path === dbPath) return { ok: true as const };
-      throw new RpcError(ErrorCode.Internal, 'Brain already initialized with a different database');
+      if (ctx.db.path === resolve(dbPath) && sameKey(initKeyHex, dbKeyHex)) return { ok: true as const };
+      throw new RpcError(ErrorCode.Internal, 'Brain already initialized with a different database or key');
     }
     try {
       ctx.db = openDatabase(dbPath, dbKeyHex);
+      initKeyHex = dbKeyHex;
     } catch (e) {
       if (e instanceof WrongKeyError) throw new RpcError(ErrorCode.DbLocked, 'Database is locked');
       throw e;

@@ -23,9 +23,9 @@ interface AuditRow {
   hash: string;
 }
 
-/** sha256 hex over prev_hash + ts (decimal) + actor + action + payload_json. */
-function computeHash(prevHash: string, ts: number, actor: string, action: string, payloadJson: string): string {
-  return createHash('sha256').update(prevHash + String(ts) + actor + action + payloadJson).digest('hex');
+/** sha256 hex over JSON.stringify([prev_hash, ts, actor, action, payload_json]); unambiguous field boundaries. */
+export function computeHash(prevHash: string, ts: number, actor: string, action: string, payloadJson: string): string {
+  return createHash('sha256').update(JSON.stringify([prevHash, ts, actor, action, payloadJson])).digest('hex');
 }
 
 export function appendAudit(
