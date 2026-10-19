@@ -1,0 +1,4 @@
+[workspace]
+resolver = "2"
+members = ["crates/*"]
+# "apps/desktop/src-tauri" sera ajouté par la tâche qui le crée (Cargo refuse un membre absent).

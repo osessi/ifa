@@ -1,0 +1,6 @@
+[package]
+name = "ifa-placeholder"
+version = "0.0.0"
+edition = "2021"
+publish = false
+description = "Crate temporaire : Cargo refuse un workspace sans membre. À supprimer avec l'arrivée de ifa-vault."
