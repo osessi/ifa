@@ -42,3 +42,12 @@ describe('encode', () => {
     expect(encode({ a: 1 })).toBe('{"a":1}\n');
   });
 });
+
+describe('UTF-8 length', () => {
+  it('counts astral characters as 4 bytes', () => {
+    const d = new LineDecoder();
+    const line = '😀'.repeat(MAX_MESSAGE_BYTES / 4);
+    expect(d.push(line + '\n')).toEqual([line]);
+    expect(() => d.push(line + 'x\n')).toThrow(MessageTooLargeError);
+  });
+});

@@ -12,8 +12,20 @@ export class MessageTooLargeError extends Error {
   }
 }
 
-const encoder = new TextEncoder();
-const byteLength = (s: string): number => encoder.encode(s).length;
+/** UTF-8 byte length (no Buffer/TextEncoder: the package must also load in the UI). */
+function byteLength(s: string): number {
+  let bytes = 0;
+  for (let i = 0; i < s.length; i++) {
+    const c = s.charCodeAt(i);
+    if (c < 0x80) bytes += 1;
+    else if (c < 0x800) bytes += 2;
+    else if (c >= 0xd800 && c <= 0xdbff && i + 1 < s.length) {
+      bytes += 4; // surrogate pair
+      i++;
+    } else bytes += 3;
+  }
+  return bytes;
+}
 
 /**
  * Splits an NDJSON stream into lines. An oversized line raises
