@@ -14,6 +14,7 @@ import { chmodSync, copyFileSync, existsSync, mkdirSync, mkdtempSync, readFileSy
 import { tmpdir } from 'node:os';
 import { dirname, join } from 'node:path';
 import { fileURLToPath } from 'node:url';
+import { hostTriple } from './host-triple.mjs';
 
 const repo = join(dirname(fileURLToPath(import.meta.url)), '..');
 const outDir = join(repo, 'apps/desktop/src-tauri/binaries');
@@ -34,8 +35,6 @@ function fail(message) {
 }
 
 const args = process.argv.slice(2);
-const hostTriple = () =>
-  execFileSync('rustc', ['-vV'], { encoding: 'utf8' }).match(/^host: (\S+)$/m)?.[1] ?? fail('triple hôte introuvable (rustc -vV)');
 const triple = args[0] === 'host' ? hostTriple() : args[0];
 if (!triple || triple.startsWith('-')) fail(`usage: fetch-node.mjs <triple | host> [--version vX.Y.Z]`);
 const platform = PLATFORMS[triple];
