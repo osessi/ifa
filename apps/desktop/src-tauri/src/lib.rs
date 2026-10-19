@@ -98,10 +98,10 @@ const AUTOSTART_KEY: &str = "app.autostart";
 
 /// Enregistre ou retire le LaunchAgent. Uniquement en version distribuée : en dev, cela
 /// inscrirait le binaire de développement dans les éléments de démarrage de la machine.
-fn apply_autostart(app: &tauri::AppHandle, enabled: bool) {
+fn apply_autostart(app: &tauri::AppHandle, enabled: bool) -> Result<(), String> {
     if cfg!(debug_assertions) {
         log::info!("démarrage automatique (non appliqué en dev) : {enabled}");
-        return;
+        return Ok(());
     }
     let manager = app.autolaunch();
     let result = if enabled {
@@ -109,9 +109,7 @@ fn apply_autostart(app: &tauri::AppHandle, enabled: bool) {
     } else {
         manager.disable()
     };
-    if let Err(e) = result {
-        log::error!("démarrage automatique non appliqué : {e}");
-    }
+    result.map_err(|e| e.to_string())
 }
 
 /// Une fois le cerveau prêt : lit le réglage, le fixe à vrai au premier lancement, l'applique.
@@ -139,7 +137,9 @@ async fn sync_autostart(app: tauri::AppHandle) {
             log::error!("enregistrement du démarrage automatique impossible : {e}");
         }
     }
-    apply_autostart(&app, enabled);
+    if let Err(e) = apply_autostart(&app, enabled) {
+        log::error!("démarrage automatique non appliqué : {e}");
+    }
 }
 
 #[tauri::command]
@@ -148,15 +148,16 @@ async fn set_autostart(
     supervisor: State<'_, Supervisor>,
     enabled: bool,
 ) -> Result<(), String> {
+    // Appliquer d'abord : le réglage n'est enregistré que si le système l'a accepté.
+    apply_autostart(&app, enabled)?;
     supervisor
         .call(
             "settings.set",
             json!({ "key": AUTOSTART_KEY, "value": enabled }),
         )
         .await
-        .map_err(|e| e.to_string())?;
-    apply_autostart(&app, enabled);
-    Ok(())
+        .map(|_| ())
+        .map_err(|e| e.to_string())
 }
 
 #[cfg(test)]
