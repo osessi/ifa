@@ -4,7 +4,7 @@
 //   mute                   lit stdin sans jamais répondre
 //   ping-error             répond une erreur JSON-RPC à system.ping, puis comme healthy
 //   init-error             répond une erreur JSON-RPC à brain.init
-//   healthy                répond à system.ping, brain.init, test.lastInit, test.pid, test.exit
+//   healthy                répond à system.ping, brain.init, test.lastInit, test.env, test.pid, test.exit
 //   flaky <fichier> <n>    quitte (code 1) lors des n premiers lancements, puis se comporte comme healthy
 import { createInterface } from 'node:readline';
 import { existsSync, readFileSync, writeFileSync } from 'node:fs';
@@ -39,6 +39,8 @@ createInterface({ input: process.stdin }).on('line', (line) => {
       return reply({ ok: true });
     case 'test.lastInit':
       return reply(lastInit);
+    case 'test.env':
+      return reply({ nodeOptions: process.env.NODE_OPTIONS ?? null, path: process.env.PATH ?? null });
     case 'test.pid':
       return reply(process.pid);
     case 'test.exit':

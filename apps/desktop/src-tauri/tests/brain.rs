@@ -85,6 +85,17 @@ fn fast_policy() -> RestartPolicy {
 }
 
 #[tokio::test]
+async fn brain_does_not_inherit_node_options() {
+    // Le test est le seul de ce binaire à modifier l'environnement du parent.
+    std::env::set_var("NODE_OPTIONS", "--max-old-space-size=1");
+    let brain = spawn_brain(&fake_brain(&["healthy"]), DEFAULT_CALL_TIMEOUT).unwrap();
+    let env = brain.client.call("test.env", json!({})).await.unwrap();
+    std::env::remove_var("NODE_OPTIONS");
+    assert_eq!(env["nodeOptions"], json!(null));
+    assert!(env["path"].is_string(), "PATH doit être transmis");
+}
+
+#[tokio::test]
 async fn ignores_non_json_lines() {
     let brain = spawn_brain(&fake_brain(&["noisy"]), DEFAULT_CALL_TIMEOUT).unwrap();
     let result = brain.client.call("system.ping", json!({})).await.unwrap();

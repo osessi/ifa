@@ -40,6 +40,19 @@ pub enum BrainStatus {
     Failed { message: String },
 }
 
+/// Seules variables d'environnement transmises au cerveau (Windows : ce dont Node a besoin).
+const BRAIN_ENV_ALLOWLIST: &[&str] = &[
+    "PATH",
+    "HOME",
+    "TMPDIR",
+    "SystemRoot",
+    "TEMP",
+    "TMP",
+    "USERPROFILE",
+    "APPDATA",
+    "LOCALAPPDATA",
+];
+
 /// Processus cerveau lancé, avec son client RPC branché sur stdin/stdout.
 pub struct BrainProcess {
     pub child: Child,
@@ -55,6 +68,14 @@ pub fn spawn_brain(spec: &CommandSpec, call_timeout: Duration) -> io::Result<Bra
         .stdout(Stdio::piped())
         .stderr(Stdio::piped())
         .kill_on_drop(true);
+    // Environnement minimal : un NODE_OPTIONS hérité pourrait injecter du code dans le cerveau,
+    // qui reçoit la clé de la base.
+    cmd.env_clear();
+    for name in BRAIN_ENV_ALLOWLIST {
+        if let Some(value) = std::env::var_os(name) {
+            cmd.env(name, value);
+        }
+    }
     if let Some(cwd) = &spec.cwd {
         cmd.current_dir(cwd);
     }
