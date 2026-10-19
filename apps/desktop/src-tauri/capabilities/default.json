@@ -3,5 +3,5 @@
   "identifier": "default",
   "description": "Permissions de la fenêtre de l'orbe.",
   "windows": ["orb"],
-  "permissions": ["core:default", "core:window:allow-start-dragging"]
+  "permissions": ["core:default", "core:window:allow-start-dragging", "autostart:allow-is-enabled"]
 }

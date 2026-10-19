@@ -10,5 +10,10 @@
       "error": "Ifa a rencontré une erreur",
       "offline": "Ifa démarre ou redémarre"
     }
+  },
+  "settings": {
+    "autostart": {
+      "label": "Lancer Ifa à l’ouverture de session"
+    }
   }
 }

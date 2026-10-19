@@ -4,6 +4,7 @@ pub mod brain;
 pub mod window;
 
 use std::path::{Path, PathBuf};
+use std::sync::atomic::{AtomicBool, Ordering};
 use std::sync::Arc;
 use std::time::Duration;
 
@@ -11,6 +12,7 @@ use brain::{BrainInit, BrainStatus, CommandSpec, InitError, InitFn, Supervisor, 
 use ifa_vault::{get_or_create_db_key, key_to_hex, KeyringVault};
 use serde_json::{json, Value};
 use tauri::{Emitter, Manager, RunEvent, State};
+use tauri_plugin_autostart::{MacosLauncher, ManagerExt};
 use zeroize::Zeroizing;
 
 /// Nom du fichier de base dans le dossier de données de l'application.
@@ -86,6 +88,93 @@ async fn settings_set(
         .map_err(|e| e.to_string())
 }
 
+/// Réglage `app.autostart` : vrai par défaut au premier lancement (spec §11).
+fn resolve_autostart(setting: Option<bool>) -> bool {
+    setting.unwrap_or(true)
+}
+
+/// Clé du réglage de démarrage automatique dans la base.
+const AUTOSTART_KEY: &str = "app.autostart";
+
+/// Enregistre ou retire le LaunchAgent. Uniquement en version distribuée : en dev, cela
+/// inscrirait le binaire de développement dans les éléments de démarrage de la machine.
+fn apply_autostart(app: &tauri::AppHandle, enabled: bool) {
+    if cfg!(debug_assertions) {
+        log::info!("démarrage automatique (non appliqué en dev) : {enabled}");
+        return;
+    }
+    let manager = app.autolaunch();
+    let result = if enabled {
+        manager.enable()
+    } else {
+        manager.disable()
+    };
+    if let Err(e) = result {
+        log::error!("démarrage automatique non appliqué : {e}");
+    }
+}
+
+/// Une fois le cerveau prêt : lit le réglage, le fixe à vrai au premier lancement, l'applique.
+async fn sync_autostart(app: tauri::AppHandle) {
+    let supervisor = app.state::<Supervisor>();
+    let stored = match supervisor
+        .call("settings.get", json!({ "key": AUTOSTART_KEY }))
+        .await
+    {
+        Ok(result) => result.get("value").and_then(Value::as_bool),
+        Err(e) => {
+            log::error!("lecture du démarrage automatique impossible : {e}");
+            return;
+        }
+    };
+    let enabled = resolve_autostart(stored);
+    if stored.is_none() {
+        if let Err(e) = supervisor
+            .call(
+                "settings.set",
+                json!({ "key": AUTOSTART_KEY, "value": enabled }),
+            )
+            .await
+        {
+            log::error!("enregistrement du démarrage automatique impossible : {e}");
+        }
+    }
+    apply_autostart(&app, enabled);
+}
+
+#[tauri::command]
+async fn set_autostart(
+    app: tauri::AppHandle,
+    supervisor: State<'_, Supervisor>,
+    enabled: bool,
+) -> Result<(), String> {
+    supervisor
+        .call(
+            "settings.set",
+            json!({ "key": AUTOSTART_KEY, "value": enabled }),
+        )
+        .await
+        .map_err(|e| e.to_string())?;
+    apply_autostart(&app, enabled);
+    Ok(())
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn autostart_defaults_to_true_on_first_launch() {
+        assert!(resolve_autostart(None));
+    }
+
+    #[test]
+    fn autostart_respects_stored_choice() {
+        assert!(!resolve_autostart(Some(false)));
+        assert!(resolve_autostart(Some(true)));
+    }
+}
+
 #[cfg_attr(mobile, tauri::mobile_entry_point)]
 pub fn run() {
     let app = tauri::Builder::default()
@@ -100,6 +189,10 @@ pub fn run() {
                 .level(log::LevelFilter::Info)
                 .build(),
         )
+        .plugin(tauri_plugin_autostart::init(
+            MacosLauncher::LaunchAgent,
+            None,
+        ))
         .setup(|app| {
             let handle = app.handle().clone();
             let db_path = app.path().app_data_dir()?.join(DB_FILE);
@@ -109,10 +202,17 @@ pub fn run() {
                 ..SupervisorConfig::default()
             };
             // Supervisor::spawn a besoin du runtime tokio de Tauri.
+            let autostart_synced = Arc::new(AtomicBool::new(false));
             let supervisor = tauri::async_runtime::block_on(async move {
                 Supervisor::spawn(cmd, config, move |status| {
                     log::info!("brain-status {status:?}");
                     let _ = handle.emit("brain-status", &status);
+                    // Une seule fois, au premier état prêt (pas à chaque redémarrage du cerveau).
+                    if matches!(status, BrainStatus::Ready)
+                        && !autostart_synced.swap(true, Ordering::SeqCst)
+                    {
+                        tauri::async_runtime::spawn(sync_autostart(handle.clone()));
+                    }
                 })
             });
             app.manage(supervisor);
@@ -124,6 +224,7 @@ pub fn run() {
             brain_status,
             settings_get,
             settings_set,
+            set_autostart,
             window::orb_place
         ])
         .build(tauri::generate_context!())
