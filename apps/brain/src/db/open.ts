@@ -8,8 +8,16 @@ import { drizzle, type BetterSQLite3Database } from 'drizzle-orm/better-sqlite3'
 import { migrate } from 'drizzle-orm/better-sqlite3/migrator';
 import * as sqliteVec from 'sqlite-vec';
 
-/** Generated SQL migrations. Task 6's bundling must ship this folder next to the brain. */
-const MIGRATIONS_FOLDER = fileURLToPath(new URL('../../drizzle', import.meta.url));
+/** Replaced by `true` by build.mjs (esbuild define); undeclared when running from sources. */
+declare const __IFA_BUNDLED__: boolean | undefined;
+
+/**
+ * Generated SQL migrations: `apps/brain/drizzle` from sources (src/db/open.ts),
+ * `drizzle/` next to the bundle (dist/brain.mjs), where build.mjs copies it.
+ */
+const MIGRATIONS_FOLDER = fileURLToPath(
+  new URL(typeof __IFA_BUNDLED__ !== 'undefined' && __IFA_BUNDLED__ ? './drizzle' : '../../drizzle', import.meta.url),
+);
 
 export class WrongKeyError extends Error {
   constructor() {
