@@ -116,6 +116,8 @@ pub fn run() {
                 })
             });
             app.manage(supervisor);
+            app.manage(window::OrbPlaced::default());
+            window::show_orb_after(app.handle(), Duration::from_secs(3));
             Ok(())
         })
         .invoke_handler(tauri::generate_handler![

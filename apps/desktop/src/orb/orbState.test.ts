@@ -1,5 +1,5 @@
 import { describe, expect, it } from 'vitest';
-import { orbStateFromBrain } from './orbState';
+import { ANIMATED_STATES, orbStateFromBrain } from './orbState';
 
 describe('orbStateFromBrain', () => {
   it('maps starting to offline', () => {
@@ -24,5 +24,11 @@ describe('orbStateFromBrain', () => {
   it('keeps the current state on ready otherwise', () => {
     expect(orbStateFromBrain({ kind: 'ready' }, 'thinking')).toBe('thinking');
     expect(orbStateFromBrain({ kind: 'ready' }, 'sleeping')).toBe('sleeping');
+  });
+});
+
+describe('ANIMATED_STATES', () => {
+  it('excludes sleeping, offline and error so they render on demand', () => {
+    for (const s of ['sleeping', 'offline', 'error'] as const) expect(ANIMATED_STATES.has(s)).toBe(false);
   });
 });

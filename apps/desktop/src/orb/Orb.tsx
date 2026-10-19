@@ -1,5 +1,5 @@
 import { useEffect, useMemo, useRef } from 'react';
-import { Canvas, useFrame } from '@react-three/fiber';
+import { Canvas, useFrame, useThree } from '@react-three/fiber';
 import * as THREE from 'three';
 import { ANIMATED_STATES, type OrbState } from './orbState';
 
@@ -51,8 +51,15 @@ function Sphere({ state }: { state: OrbState }) {
   );
   useEffect(() => () => material.dispose(), [material]);
 
-  material.uniforms.uColor.value.set(look.color);
-  material.uniforms.uDim.value = state === 'offline' ? 0.6 : 1;
+  const invalidate = useThree((t) => t.invalidate);
+
+  // In `demand` mode nothing repaints by itself: apply the look, reset the pulse, then redraw.
+  useEffect(() => {
+    material.uniforms.uColor.value.set(look.color);
+    material.uniforms.uDim.value = state === 'offline' ? 0.6 : 1;
+    if (!ANIMATED_STATES.has(state)) group.current?.scale.setScalar(1);
+    invalidate();
+  }, [state, look.color, material, invalidate]);
 
   useFrame(({ clock }) => {
     if (!group.current) return;

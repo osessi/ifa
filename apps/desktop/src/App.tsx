@@ -15,9 +15,12 @@ interface SavedPosition {
   y: number;
 }
 
+const isI32 = (n: unknown): n is number =>
+  Number.isInteger(n) && (n as number) >= -2147483648 && (n as number) <= 2147483647;
+
 function isSavedPosition(v: unknown): v is SavedPosition {
   const p = v as SavedPosition | null;
-  return !!p && Number.isFinite(p.x) && Number.isFinite(p.y);
+  return !!p && isI32(p.x) && isI32(p.y);
 }
 
 /** Orb window: tracks the brain status, restores its saved position, saves it after a drag. */
@@ -55,7 +58,12 @@ export function App() {
       if (!active || dragged.current) return;
       if (!shown || saved) {
         shown = true;
-        await invoke('orb_place', { position: saved ? [saved.x, saved.y] : null });
+        try {
+          await invoke('orb_place', { position: saved ? [saved.x, saved.y] : null });
+        } catch {
+          // Bad saved position or placement failure: fall back to the default spot.
+          await invoke('orb_place', { position: null }).catch(() => undefined);
+        }
       }
       return brainAnswered;
     };

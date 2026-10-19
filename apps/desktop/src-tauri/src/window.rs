@@ -1,6 +1,9 @@
 //! Fenêtre orbe : placement sûr à l'écran.
 
-use tauri::{LogicalPosition, Monitor, WebviewWindow};
+use std::sync::atomic::{AtomicBool, Ordering};
+use std::time::Duration;
+
+use tauri::{AppHandle, LogicalPosition, Manager, Monitor, State, WebviewWindow};
 
 /// Rectangle d'écran en pixels logiques.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
@@ -42,16 +45,25 @@ pub fn clamp_to_visible(pos: (i32, i32), size: (u32, u32), monitors: &[Rect]) ->
     (x as i32, y as i32)
 }
 
-/// Écrans connus en pixels logiques (zone utile), l'écran principal en premier.
-fn logical_monitors(window: &WebviewWindow, scale: f64) -> tauri::Result<Vec<Rect>> {
+/// Convertit le rectangle physique d'un écran en pixels logiques avec l'échelle de cet écran.
+pub fn monitor_rect(position: (i32, i32), size: (u32, u32), scale: f64) -> Rect {
+    Rect {
+        x: (f64::from(position.0) / scale).round() as i32,
+        y: (f64::from(position.1) / scale).round() as i32,
+        width: (f64::from(size.0) / scale).round() as u32,
+        height: (f64::from(size.1) / scale).round() as u32,
+    }
+}
+
+/// Écrans connus en pixels logiques (zone utile, échelle propre à chaque écran), principal en premier.
+fn logical_monitors(window: &WebviewWindow) -> tauri::Result<Vec<Rect>> {
     let to_rect = |m: &Monitor| {
         let area = m.work_area();
-        Rect {
-            x: (f64::from(area.position.x) / scale).round() as i32,
-            y: (f64::from(area.position.y) / scale).round() as i32,
-            width: (f64::from(area.size.width) / scale).round() as u32,
-            height: (f64::from(area.size.height) / scale).round() as u32,
-        }
+        monitor_rect(
+            (area.position.x, area.position.y),
+            (area.size.width, area.size.height),
+            m.scale_factor(),
+        )
     };
     let primary = window.primary_monitor()?.map(|m| to_rect(&m));
     let mut rects: Vec<Rect> = primary.into_iter().collect();
@@ -64,29 +76,62 @@ fn logical_monitors(window: &WebviewWindow, scale: f64) -> tauri::Result<Vec<Rec
     Ok(rects)
 }
 
-/// Place l'orbe à `position` (pixels logiques) si elle est visible, sinon en bas à droite de
-/// l'écran principal ; sans position, c'est la position par défaut. Puis affiche la fenêtre.
-/// Rend la position retenue.
-#[tauri::command]
-pub fn orb_place(
-    window: WebviewWindow,
-    position: Option<(i32, i32)>,
-) -> Result<(i32, i32), String> {
+/// Indique si l'orbe a déjà été placée (et donc affichée) ; sert au filet de sécurité du démarrage.
+#[derive(Default)]
+pub struct OrbPlaced(AtomicBool);
+
+fn place(window: &WebviewWindow, position: Option<(i32, i32)>) -> Result<(i32, i32), String> {
     let scale = window.scale_factor().map_err(|e| e.to_string())?;
     let size = window.outer_size().map_err(|e| e.to_string())?;
     let size = (
         (f64::from(size.width) / scale).round() as u32,
         (f64::from(size.height) / scale).round() as u32,
     );
-    let monitors = logical_monitors(&window, scale).map_err(|e| e.to_string())?;
+    let monitors = logical_monitors(window).map_err(|e| e.to_string())?;
     // Sans position enregistrée, on part d'un point hors écran pour obtenir le repli par défaut.
     let wanted = position.unwrap_or((i32::MAX / 2, i32::MAX / 2));
-    let (x, y) = clamp_to_visible(wanted, size, &monitors);
-    window
-        .set_position(LogicalPosition::new(f64::from(x), f64::from(y)))
-        .map_err(|e| e.to_string())?;
+    let target = match (monitors.is_empty(), position) {
+        // Aucun écran connu : on ne peut rien calculer, la fenêtre garde sa place.
+        (true, None) => None,
+        _ => Some(clamp_to_visible(wanted, size, &monitors)),
+    };
+    if let Some((x, y)) = target {
+        window
+            .set_position(LogicalPosition::new(f64::from(x), f64::from(y)))
+            .map_err(|e| e.to_string())?;
+    }
     window.show().map_err(|e| e.to_string())?;
-    Ok((x, y))
+    Ok(target.unwrap_or_default())
+}
+
+/// Place l'orbe à `position` (pixels logiques) si elle est visible, sinon en bas à droite de
+/// l'écran principal ; sans position, c'est la position par défaut. Puis affiche la fenêtre.
+/// Rend la position retenue.
+#[tauri::command]
+pub fn orb_place(
+    window: WebviewWindow,
+    placed: State<'_, OrbPlaced>,
+    position: Option<(i32, i32)>,
+) -> Result<(i32, i32), String> {
+    let result = place(&window, position)?;
+    placed.0.store(true, Ordering::SeqCst);
+    Ok(result)
+}
+
+/// Filet de sécurité : si l'interface n'a pas placé l'orbe après `delay`, l'affiche au défaut.
+pub fn show_orb_after(app: &AppHandle, delay: Duration) {
+    let app = app.clone();
+    tauri::async_runtime::spawn(async move {
+        tokio::time::sleep(delay).await;
+        let placed = app.state::<OrbPlaced>();
+        if placed.0.load(Ordering::SeqCst) {
+            return;
+        }
+        if let Some(window) = app.get_webview_window("orb") {
+            log::warn!("l'interface n'a pas placé l'orbe : affichage par défaut");
+            let _ = place(&window, None);
+        }
+    });
 }
 
 #[cfg(test)]
@@ -151,5 +196,30 @@ mod tests {
     #[test]
     fn no_monitor_leaves_position_unchanged() {
         assert_eq!(clamp_to_visible((5, 6), (160, 160), &[]), (5, 6));
+    }
+
+    #[test]
+    fn converts_each_monitor_with_its_own_scale() {
+        // Principal Retina 2x (3840x2160 physiques), secondaire 1x à sa droite.
+        let primary = monitor_rect((0, 0), (3840, 2160), 2.0);
+        let secondary = monitor_rect((3840, 0), (1920, 1080), 1.0);
+        assert_eq!(
+            primary,
+            Rect {
+                x: 0,
+                y: 0,
+                width: 1920,
+                height: 1080
+            }
+        );
+        assert_eq!(
+            secondary,
+            Rect {
+                x: 3840,
+                y: 0,
+                width: 1920,
+                height: 1080
+            }
+        );
     }
 }
