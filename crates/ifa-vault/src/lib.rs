@@ -101,7 +101,10 @@ mod tests {
     fn corrupt_key_is_rejected() {
         let vault = MemoryVault::new();
         vault.set("db-key", &[1, 2, 3]).unwrap();
-        assert_eq!(get_or_create_db_key(&vault, true), Err(DbKeyError::CorruptKey));
+        assert_eq!(
+            get_or_create_db_key(&vault, true),
+            Err(DbKeyError::CorruptKey)
+        );
     }
 
     #[test]
