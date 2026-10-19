@@ -1,8 +1,9 @@
 #!/usr/bin/env node
 // Télécharge le binaire Node officiel utilisé comme sidecar par l'app de bureau.
 //
-//   node scripts/fetch-node.mjs <triple-rust> [--version vX.Y.Z]
+//   node scripts/fetch-node.mjs <triple-rust | host> [--version vX.Y.Z]
 //
+// `host` prend le triple de la machine (`rustc -vV`).
 // Écrit apps/desktop/src-tauri/binaries/node-<triple>[.exe] (nom attendu par `externalBin`).
 // La version par défaut est celle du Node qui exécute ce script : les addons natifs du cerveau
 // sont installés avec ce Node, le sidecar doit donc être le même. Son numéro majeur doit
@@ -33,8 +34,10 @@ function fail(message) {
 }
 
 const args = process.argv.slice(2);
-const triple = args[0];
-if (!triple || triple.startsWith('-')) fail(`usage: fetch-node.mjs <triple> [--version vX.Y.Z]`);
+const hostTriple = () =>
+  execFileSync('rustc', ['-vV'], { encoding: 'utf8' }).match(/^host: (\S+)$/m)?.[1] ?? fail('triple hôte introuvable (rustc -vV)');
+const triple = args[0] === 'host' ? hostTriple() : args[0];
+if (!triple || triple.startsWith('-')) fail(`usage: fetch-node.mjs <triple | host> [--version vX.Y.Z]`);
 const platform = PLATFORMS[triple];
 if (!platform) fail(`triple non pris en charge : ${triple} (connus : ${Object.keys(PLATFORMS).join(', ')})`);
 

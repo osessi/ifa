@@ -109,6 +109,7 @@ enum Outcome {
 
 const MSG_TOO_MANY_FAILURES: &str = "le cerveau s'arrête sans cesse";
 const MSG_DB_REFUSED: &str = "le cerveau n'a pas pu ouvrir la base";
+const MSG_HANDSHAKE_REFUSED: &str = "le cerveau a refusé le démarrage";
 
 impl Supervisor {
     /// Démarre la supervision. Doit être appelé dans un runtime tokio.
@@ -227,14 +228,21 @@ async fn run_once(
         }
     };
 
+    // L'erreur indique l'étape : seul un refus de brain.init concerne la base.
     let handshake = async {
-        client.call("system.ping", json!({})).await?;
+        client
+            .call("system.ping", json!({}))
+            .await
+            .map_err(|e| ("system.ping", e))?;
         if let Some(init) = init {
             let params = json!({ "dbPath": init.db_path, "dbKeyHex": init.db_key_hex.as_str() });
             drop(init);
-            client.call("brain.init", params).await?;
+            client
+                .call("brain.init", params)
+                .await
+                .map_err(|e| ("brain.init", e))?;
         }
-        Ok::<(), RpcError>(())
+        Ok::<(), (&str, RpcError)>(())
     };
     let handshake_result = tokio::select! {
         r = handshake => r,
@@ -249,12 +257,17 @@ async fn run_once(
     };
     match handshake_result {
         Ok(()) => {}
-        Err(RpcError::Remote { code, message }) => {
-            log::error!("brain.init refusé ({code} : {message})");
+        Err((step, RpcError::Remote { code, message })) => {
+            log::error!("{step} refusé ({code} : {message})");
             kill(&mut child).await;
-            return Outcome::Fatal(MSG_DB_REFUSED.into());
+            let message = if step == "brain.init" {
+                MSG_DB_REFUSED
+            } else {
+                MSG_HANDSHAKE_REFUSED
+            };
+            return Outcome::Fatal(message.into());
         }
-        Err(e) => {
+        Err((_, e)) => {
             log::warn!("le cerveau ne répond pas au démarrage : {e}");
             kill(&mut child).await;
             return Outcome::Crashed { stable: false };

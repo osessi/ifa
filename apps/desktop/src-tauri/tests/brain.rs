@@ -265,3 +265,41 @@ async fn shutdown_kills_brain() {
         Err(RpcError::NotReady)
     );
 }
+
+fn with_init(policy: RestartPolicy) -> SupervisorConfig {
+    let init: ifa_desktop_lib::brain::InitFn = Arc::new(|| {
+        Ok(BrainInit {
+            db_path: PathBuf::from("/data/ifa.db"),
+            db_key_hex: Zeroizing::new("ab".repeat(32)),
+        })
+    });
+    SupervisorConfig {
+        init: Some(init),
+        policy,
+        ..SupervisorConfig::default()
+    }
+}
+
+/// Seul un refus de `brain.init` parle de la base ; un refus du ping reste générique.
+#[tokio::test]
+async fn handshake_remote_errors_fail_with_step_specific_message() {
+    for (mode, expected) in [
+        ("init-error", "le cerveau n'a pas pu ouvrir la base"),
+        ("ping-error", "le cerveau a refusé le démarrage"),
+    ] {
+        let (_sup, mut rx) = supervise(fake_brain(&[mode]), with_init(fast_policy()));
+        let seen = statuses_until_real(&mut rx, |s| matches!(s, BrainStatus::Failed { .. })).await;
+        assert_eq!(
+            seen,
+            vec![
+                BrainStatus::Starting,
+                BrainStatus::Failed {
+                    message: expected.into()
+                }
+            ],
+            "{mode}"
+        );
+        tokio::time::sleep(Duration::from_millis(100)).await;
+        assert!(rx.try_recv().is_err(), "{mode} : pas de relance");
+    }
+}
