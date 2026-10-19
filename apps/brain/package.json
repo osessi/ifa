@@ -10,10 +10,15 @@
   },
   "dependencies": {
     "@ifa/protocol": "workspace:*",
+    "better-sqlite3": "npm:better-sqlite3-multiple-ciphers@^13.0.3",
+    "drizzle-orm": "^0.45.4",
+    "sqlite-vec": "^0.1.9",
     "zod": "^4.0.0"
   },
   "devDependencies": {
+    "@types/better-sqlite3": "^9.6.0",
     "@types/node": "^22.0.0",
+    "drizzle-kit": "^0.31.11",
     "tsx": "^4.19.0",
     "typescript": "^5.8.0",
     "vitest": "^3.0.0"

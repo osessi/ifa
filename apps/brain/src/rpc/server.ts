@@ -22,6 +22,17 @@ const PRE_INIT_METHODS = new Set<string>(['system.ping', 'brain.init']);
 
 const isKnownMethod = (name: string): name is MethodName => Object.hasOwn(methods, name);
 
+/** Thrown by a handler to return a specific JSON-RPC error code to the client. */
+export class RpcError extends Error {
+  constructor(
+    readonly code: number,
+    message: string,
+  ) {
+    super(message);
+    this.name = 'RpcError';
+  }
+}
+
 export class RpcServer {
   private readonly handlers = new Map<string, AnyHandler>();
   private readonly decoder = new LineDecoder();
@@ -139,6 +150,7 @@ export class RpcServer {
       }
       return reply.result(result);
     } catch (e) {
+      if (e instanceof RpcError) return reply.error(e.code, e.message);
       log.error(`handler ${method} failed`, e);
       return reply.error(ErrorCode.Internal, 'Internal error');
     }
