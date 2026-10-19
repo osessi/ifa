@@ -16,7 +16,19 @@ use tauri_plugin_autostart::{MacosLauncher, ManagerExt};
 use zeroize::Zeroizing;
 
 /// Nom du fichier de base dans le dossier de données de l'application.
-const DB_FILE: &str = "ifa.db";
+/// En dev, un fichier distinct : les essais ne touchent jamais aux données réelles.
+const DB_FILE: &str = if cfg!(debug_assertions) {
+    "ifa-dev.db"
+} else {
+    "ifa.db"
+};
+
+/// Service du trousseau : distinct en dev pour ne jamais toucher à la clé réelle.
+const KEYCHAIN_SERVICE: &str = if cfg!(debug_assertions) {
+    "ifa-dev"
+} else {
+    "ifa"
+};
 
 /// Message montré quand la clé de la base ne peut pas être obtenue (sans détail ni secret).
 const MSG_KEY_UNAVAILABLE: &str = "clé de la base indisponible";
@@ -52,7 +64,8 @@ fn db_init(db_path: PathBuf) -> InitFn {
         };
         let db_exists = db_path.try_exists().map_err(|e| fail(&e))?;
         let key = Zeroizing::new(
-            get_or_create_db_key(&KeyringVault::new(), db_exists).map_err(|e| fail(&e))?,
+            get_or_create_db_key(&KeyringVault::with_service(KEYCHAIN_SERVICE), db_exists)
+                .map_err(|e| fail(&e))?,
         );
         Ok(BrainInit {
             db_path: db_path.clone(),
@@ -160,22 +173,6 @@ async fn set_autostart(
         .map_err(|e| e.to_string())
 }
 
-#[cfg(test)]
-mod tests {
-    use super::*;
-
-    #[test]
-    fn autostart_defaults_to_true_on_first_launch() {
-        assert!(resolve_autostart(None));
-    }
-
-    #[test]
-    fn autostart_respects_stored_choice() {
-        assert!(!resolve_autostart(Some(false)));
-        assert!(resolve_autostart(Some(true)));
-    }
-}
-
 #[cfg_attr(mobile, tauri::mobile_entry_point)]
 pub fn run() {
     let app = tauri::Builder::default()
@@ -241,4 +238,27 @@ pub fn run() {
             }
         }
     });
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn autostart_defaults_to_true_on_first_launch() {
+        assert!(resolve_autostart(None));
+    }
+
+    #[test]
+    fn autostart_respects_stored_choice() {
+        assert!(!resolve_autostart(Some(false)));
+        assert!(resolve_autostart(Some(true)));
+    }
+
+    #[test]
+    fn dev_builds_use_separate_data_and_keychain_names() {
+        // Les tests tournent en debug : jamais les noms de production.
+        assert_eq!(DB_FILE, "ifa-dev.db");
+        assert_eq!(KEYCHAIN_SERVICE, "ifa-dev");
+    }
 }

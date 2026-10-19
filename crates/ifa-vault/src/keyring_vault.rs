@@ -2,20 +2,34 @@
 
 use crate::{Vault, VaultError};
 
-const SERVICE: &str = "ifa";
+/// Nom de service par défaut dans le trousseau.
+const DEFAULT_SERVICE: &str = "ifa";
 
-/// Coffre système. Ne contient aucun état : chaque appel ouvre l'entrée voulue.
-#[derive(Debug, Default, Clone, Copy)]
-pub struct KeyringVault;
+/// Coffre système. Ne contient que le nom de service : chaque appel ouvre l'entrée voulue.
+#[derive(Debug, Clone, Copy)]
+pub struct KeyringVault {
+    service: &'static str,
+}
 
-impl KeyringVault {
-    pub fn new() -> Self {
-        Self
+impl Default for KeyringVault {
+    fn default() -> Self {
+        Self::new()
     }
 }
 
-fn entry(name: &str) -> Result<keyring::Entry, VaultError> {
-    keyring::Entry::new(SERVICE, name).map_err(map_error)
+impl KeyringVault {
+    pub fn new() -> Self {
+        Self::with_service(DEFAULT_SERVICE)
+    }
+
+    /// Autre nom de service (ex. `ifa-dev`) pour isoler des jeux de secrets.
+    pub fn with_service(service: &'static str) -> Self {
+        Self { service }
+    }
+
+    fn entry(&self, name: &str) -> Result<keyring::Entry, VaultError> {
+        keyring::Entry::new(self.service, name).map_err(map_error)
+    }
 }
 
 /// Les messages d'erreur du backend ne contiennent jamais le secret.
@@ -28,7 +42,7 @@ fn map_error(err: keyring::Error) -> VaultError {
 
 impl Vault for KeyringVault {
     fn get(&self, name: &str) -> Result<Option<Vec<u8>>, VaultError> {
-        match entry(name)?.get_secret() {
+        match self.entry(name)?.get_secret() {
             Ok(secret) => Ok(Some(secret)),
             Err(keyring::Error::NoEntry) => Ok(None),
             Err(err) => Err(map_error(err)),
@@ -36,6 +50,6 @@ impl Vault for KeyringVault {
     }
 
     fn set(&self, name: &str, value: &[u8]) -> Result<(), VaultError> {
-        entry(name)?.set_secret(value).map_err(map_error)
+        self.entry(name)?.set_secret(value).map_err(map_error)
     }
 }
