@@ -1,0 +1,24 @@
+[package]
+name = "ifa-screen"
+version = "0.0.0"
+edition = "2021"
+publish = false
+description = "Contrôle de la machine : écran, accessibilité, entrées et autorisations (sans invite)."
+
+[features]
+# Faux de chaque trait, pour les tests des crates qui dépendent d'ifa-screen.
+fakes = []
+
+[dependencies]
+thiserror = "2"
+serde = { version = "1", features = ["derive"] }
+
+[target.'cfg(target_os = "macos")'.dependencies]
+objc2-core-foundation = { version = "0.3", default-features = false, features = ["std", "CFBase", "CFDictionary", "CFNumber", "CFString"] }
+objc2-core-graphics = { version = "0.3", default-features = false, features = ["std", "CGWindow"] }
+objc2-application-services = { version = "0.3", default-features = false, features = ["std", "HIServices", "AXUIElement"] }
+objc2-foundation = { version = "0.3", default-features = false, features = ["std", "NSString", "NSURL"] }
+objc2-app-kit = { version = "0.3", default-features = false, features = ["std", "NSWorkspace"] }
+
+[dev-dependencies]
+serde_json = "1"
