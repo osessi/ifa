@@ -11,7 +11,8 @@ use objc2_foundation::{NSFileManager, NSString, NSURL};
 use regex::Regex;
 
 use super::open_policy::{
-    open_policy, CodeSignatures, HandlerResolver, Launch, LaunchServicesHandlers, SignatureVerifier,
+    open_policy, CodeSignatures, FileHeaders, HandlerResolver, HeaderReader, Launch,
+    LaunchServicesHandlers, SignatureVerifier,
 };
 
 use crate::{
@@ -42,6 +43,7 @@ pub struct MacSystem<R: CommandRunner> {
     home: PathBuf,
     handlers: Arc<dyn HandlerResolver>,
     signatures: Arc<dyn SignatureVerifier>,
+    headers: Arc<dyn HeaderReader>,
 }
 
 impl<R: CommandRunner> MacSystem<R> {
@@ -60,6 +62,7 @@ impl<R: CommandRunner> MacSystem<R> {
             home,
             handlers: Arc::new(LaunchServicesHandlers),
             signatures: Arc::new(CodeSignatures),
+            headers: Arc::new(FileHeaders),
         }
     }
 
@@ -72,6 +75,12 @@ impl<R: CommandRunner> MacSystem<R> {
     /// Remplace le contrôle de signature des applications par défaut (tests : un faux).
     pub fn with_signatures(mut self, signatures: Arc<dyn SignatureVerifier>) -> Self {
         self.signatures = signatures;
+        self
+    }
+
+    /// Remplace la lecture des premiers octets d'un fichier (tests : un faux).
+    pub fn with_headers(mut self, headers: Arc<dyn HeaderReader>) -> Self {
+        self.headers = headers;
         self
     }
 
@@ -379,7 +388,13 @@ impl<R: CommandRunner> SystemControl for MacSystem<R> {
             OpenTarget::Path { path } => {
                 let p = existing_path(path)?;
                 let handler = self.handlers.default_handler(&p);
-                match open_policy(&p)?.launch(handler.as_ref(), self.signatures.as_ref()) {
+                let launch = open_policy(&p)?.launch(
+                    &p,
+                    handler.as_ref(),
+                    self.signatures.as_ref(),
+                    self.headers.as_ref(),
+                );
+                match launch {
                     Launch::Default => (
                         vec![OPEN.into(), "--".into(), path_arg(&p)],
                         OpenOutcome::Opened,

@@ -7,7 +7,8 @@ use std::sync::Arc;
 
 use ifa_platform::macos::{
     check_trash_target, hardware_from_raw, signature_requirement, CodeSignatures, DefaultHandler,
-    MacBiometric, MacSystem, RawSysctl, SignatureVerifier, SAFE_HANDLERS,
+    FileHeaders, HeaderReader, MacBiometric, MacSystem, RawSysctl, SignatureVerifier,
+    SAFE_HANDLERS,
 };
 use ifa_platform::{
     BiometricUnlock, MediaAction, OpenOutcome, OpenTarget, PlatformError, Player, RecordingRunner,
@@ -1162,7 +1163,7 @@ fn open_ooxml_in_validated_office() {
         ("ppsx", "com.microsoft.Powerpoint"),
     ] {
         let p = work.join(format!("a.{ext}"));
-        std::fs::write(&p, "x").unwrap();
+        std::fs::write(&p, b"PK\x03\x04 contenu OOXML").unwrap();
         assert_eq!(
             sys.open(&OpenTarget::Path { path: p.clone() }),
             Ok(OpenOutcome::Opened),
@@ -1171,6 +1172,165 @@ fn open_ooxml_in_validated_office() {
         expected.push(opened_with(id, &p));
     }
     assert_eq!(runner.calls(), expected);
+}
+
+/// Word et Excel choisissent le format d'après le contenu : un fichier OLE, RTF, MHT, XML 2003 ou
+/// SYLK déguisé en `.docx` ou `.csv` est montré. Seul un vrai ZIP (`PK\x03\x04`) d'extension OOXML
+/// est ouvert dans Office ; tout autre fichier confié à Office est montré.
+#[test]
+fn office_opens_only_genuine_ooxml_zip() {
+    let (_dir, home) = canonical_tmp();
+    let work = home.join("Travail");
+    std::fs::create_dir_all(&work).unwrap();
+    let office = |p: &Path| match p.extension().unwrap().to_str().unwrap() {
+        "csv" | "xlsx" => genuine("com.microsoft.Excel"),
+        _ => genuine("com.microsoft.Word"),
+    };
+    let (sys, runner) = system_with(&home, office);
+    let disguised: [&[u8]; 6] = [
+        b"\xD0\xCF\x11\xE0\xA1\xB1\x1A\xE1 ole",
+        b"{\\rtf1 objet}",
+        b"MIME-Version: 1.0\r\n",
+        b"<?mso-application progid=\"Word.Document\"?>",
+        b"ID;PWXL;N;E\r\n",
+        b"PK\x05\x06 zip vide",
+    ];
+    let mut expected = Vec::new();
+    for (i, bytes) in disguised.iter().enumerate() {
+        for ext in ["docx", "csv"] {
+            let p = work.join(format!("deguise{i}.{ext}"));
+            std::fs::write(&p, bytes).unwrap();
+            assert_eq!(
+                sys.open(&OpenTarget::Path { path: p.clone() }),
+                Ok(OpenOutcome::Revealed),
+                "{}",
+                p.display()
+            );
+            expected.push(argv(&["/usr/bin/open", "-R", "--", p.to_str().unwrap()]));
+        }
+    }
+    // Lecture trop courte : montré.
+    let short = work.join("court.docx");
+    std::fs::write(&short, b"PK").unwrap();
+    // Vrai ZIP, mais extension non OOXML (Excel pour un .csv) : montré.
+    let zip_csv = work.join("zip.csv");
+    std::fs::write(&zip_csv, b"PK\x03\x04").unwrap();
+    for p in [&short, &zip_csv] {
+        assert_eq!(
+            sys.open(&OpenTarget::Path { path: p.clone() }),
+            Ok(OpenOutcome::Revealed),
+            "{}",
+            p.display()
+        );
+        expected.push(argv(&["/usr/bin/open", "-R", "--", p.to_str().unwrap()]));
+    }
+    // Vrais OOXML : ouverts par le bundle Office validé.
+    let docx = work.join("vrai.docx");
+    std::fs::write(&docx, b"PK\x03\x04 contenu").unwrap();
+    let xlsx = work.join("vrai.xlsx");
+    std::fs::write(&xlsx, b"PK\x03\x04 contenu").unwrap();
+    assert_eq!(
+        sys.open(&OpenTarget::Path { path: docx.clone() }),
+        Ok(OpenOutcome::Opened)
+    );
+    assert_eq!(
+        sys.open(&OpenTarget::Path { path: xlsx.clone() }),
+        Ok(OpenOutcome::Opened)
+    );
+    expected.push(opened_with("com.microsoft.Word", &docx));
+    expected.push(opened_with("com.microsoft.Excel", &xlsx));
+    assert_eq!(runner.calls(), expected);
+}
+
+/// Office avec tout autre type (texte, CSV, XML, ODT…) : montré, quel que soit le contenu ; une
+/// application hors Office ne déclenche pas la lecture des octets.
+#[test]
+fn office_reveals_non_ooxml_and_reader_is_injectable() {
+    let (_dir, home) = canonical_tmp();
+    let work = home.join("Travail");
+    std::fs::create_dir_all(&work).unwrap();
+    let file = |name: &str| {
+        let p = work.join(name);
+        std::fs::write(&p, "PK\x03\x04").unwrap();
+        p
+    };
+    let (csv, txt, xml, odt, docx) = (
+        file("a.csv"),
+        file("a.txt"),
+        file("a.xml"),
+        file("a.odt"),
+        file("a.docx"),
+    );
+    let reads = Arc::new(std::sync::atomic::AtomicU32::new(0));
+    let reader = {
+        let reads = reads.clone();
+        // Faux lecteur : erreur de lecture simulée (aucun octet).
+        move |_: &Path| -> Option<[u8; 4]> {
+            reads.fetch_add(1, std::sync::atomic::Ordering::SeqCst);
+            None
+        }
+    };
+    let runner = Arc::new(RecordingRunner::new());
+    let sys = MacSystem::with_home(runner.clone(), home.clone())
+        .with_handlers(Arc::new(|_: &Path| genuine("com.microsoft.Excel")))
+        .with_signatures(Arc::new(fake_signature))
+        .with_headers(Arc::new(reader));
+    for p in [&csv, &txt, &xml, &odt, &docx] {
+        assert_eq!(
+            sys.open(&OpenTarget::Path { path: p.clone() }),
+            Ok(OpenOutcome::Revealed),
+            "{}",
+            p.display()
+        );
+    }
+    // Seul le .docx (extension OOXML) a demandé les octets ; l'erreur vaut refus.
+    assert_eq!(reads.load(std::sync::atomic::Ordering::SeqCst), 1);
+    let s = |p: &Path| p.to_str().unwrap().to_string();
+    assert_eq!(
+        runner.calls(),
+        [&csv, &txt, &xml, &odt, &docx]
+            .iter()
+            .map(|p| argv(&["/usr/bin/open", "-R", "--", &s(p)]))
+            .collect::<Vec<_>>()
+    );
+    // Hors Office, aucun octet lu.
+    let txt_sys = MacSystem::with_home(runner.clone(), home.clone())
+        .with_handlers(Arc::new(|_: &Path| genuine("com.apple.TextEdit")))
+        .with_signatures(Arc::new(fake_signature))
+        .with_headers(Arc::new(|_: &Path| -> Option<[u8; 4]> {
+            panic!("octets lus hors Office")
+        }));
+    assert_eq!(
+        txt_sys.open(&OpenTarget::Path { path: txt.clone() }),
+        Ok(OpenOutcome::Opened)
+    );
+    assert_eq!(
+        runner.calls().last().unwrap(),
+        &opened_with("com.apple.TextEdit", &txt)
+    );
+}
+
+/// Lecteur réel : quatre premiers octets d'un fichier ordinaire seulement ; lien, tube, dossier,
+/// fichier court ou absent → aucun octet.
+#[test]
+fn file_headers_read_regular_files_only() {
+    let (_dir, home) = canonical_tmp();
+    let file = home.join("a.docx");
+    std::fs::write(&file, b"PK\x03\x04reste").unwrap();
+    assert_eq!(FileHeaders.first_bytes(&file), Some(*b"PK\x03\x04"));
+    let short = home.join("court.docx");
+    std::fs::write(&short, b"PK\x03").unwrap();
+    assert_eq!(FileHeaders.first_bytes(&short), None);
+    let link = home.join("lien.docx");
+    std::os::unix::fs::symlink(&file, &link).unwrap();
+    assert_eq!(FileHeaders.first_bytes(&link), None);
+    let fifo = home.join("tube.docx");
+    let c = std::ffi::CString::new(fifo.to_str().unwrap()).unwrap();
+    // SAFETY : chemin C valide pendant l'appel.
+    assert_eq!(unsafe { libc::mkfifo(c.as_ptr(), 0o600) }, 0);
+    assert_eq!(FileHeaders.first_bytes(&fifo), None);
+    assert_eq!(FileHeaders.first_bytes(&home), None);
+    assert_eq!(FileHeaders.first_bytes(&home.join("absent.docx")), None);
 }
 
 #[test]

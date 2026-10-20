@@ -10,7 +10,7 @@ mod system;
 pub use biometric::MacBiometric;
 pub use hardware::{hardware_from_raw, MacHardware, RawSysctl};
 pub use open_policy::{
-    signature_requirement, CodeSignatures, DefaultHandler, HandlerResolver, LaunchServicesHandlers,
-    SignatureVerifier, SAFE_HANDLERS,
+    signature_requirement, CodeSignatures, DefaultHandler, FileHeaders, HandlerResolver,
+    HeaderReader, LaunchServicesHandlers, SignatureVerifier, SAFE_HANDLERS,
 };
 pub use system::{check_trash_target, check_user_item, MacSystem};

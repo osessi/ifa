@@ -1,6 +1,8 @@
 //! Politique d'ouverture de `system.open` sur un chemin : liste blanche par type (première
 //! barrière), puis application par défaut sûre et authentique (dernière barrière).
 
+use std::io::Read;
+use std::os::unix::fs::OpenOptionsExt;
 use std::path::{Path, PathBuf};
 use std::str::FromStr;
 
@@ -182,6 +184,12 @@ const OFFICE: [&str; 3] = [
     "com.microsoft.Powerpoint",
 ];
 
+/// Seules extensions qu'Office reçoit, et seulement si le contenu est un vrai ZIP.
+const OOXML_EXTENSIONS: [&str; 7] = ["docx", "xlsx", "pptx", "dotx", "xltx", "potx", "ppsx"];
+
+/// En-tête local d'un ZIP non vide (`PK\x03\x04`) : début de tout document OOXML.
+const ZIP_LOCAL_HEADER: [u8; 4] = *b"PK\x03\x04";
+
 /// Signature de l'App Store (champ de certificat propre à Apple ; les identifiants y sont
 /// réservés à leur éditeur).
 const MAC_APP_STORE: &str =
@@ -312,6 +320,54 @@ impl SignatureVerifier for CodeSignatures {
     }
 }
 
+/// Quatre premiers octets d'un fichier. Injectable : les tests simulent une erreur de lecture.
+pub trait HeaderReader: Send + Sync {
+    /// `None` : élément qui n'est pas un fichier ordinaire, erreur, ou moins de quatre octets.
+    fn first_bytes(&self, path: &Path) -> Option<[u8; 4]>;
+}
+
+impl<F: Fn(&Path) -> Option<[u8; 4]> + Send + Sync> HeaderReader for F {
+    fn first_bytes(&self, path: &Path) -> Option<[u8; 4]> {
+        self(path)
+    }
+}
+
+/// Lecture directe : `O_NOFOLLOW` (un lien n'est pas suivi), `O_NONBLOCK` (un tube ne bloque
+/// pas), puis fichier ordinaire exigé sur le descripteur ouvert.
+#[derive(Debug, Clone, Copy, Default)]
+pub struct FileHeaders;
+
+impl HeaderReader for FileHeaders {
+    fn first_bytes(&self, path: &Path) -> Option<[u8; 4]> {
+        let mut file = std::fs::OpenOptions::new()
+            .read(true)
+            .custom_flags(libc::O_NOFOLLOW | libc::O_NONBLOCK)
+            .open(path)
+            .ok()?;
+        if !file.metadata().ok()?.is_file() {
+            return None;
+        }
+        let mut bytes = [0u8; 4];
+        file.read_exact(&mut bytes).ok()?;
+        Some(bytes)
+    }
+}
+
+/// Word et Excel choisissent le format d'après le contenu, pas l'extension : un fichier OLE,
+/// RTF, MHT, XML 2003 ou SYLK renommé en `.docx` y serait ouvert comme tel. Office ne reçoit donc
+/// qu'un fichier d'extension OOXML dont le contenu commence par l'en-tête local d'un ZIP.
+///
+/// Résidus acceptés : le contenu réécrit entre ce contrôle et le lancement (seul un processus
+/// local de l'utilisateur, qui a déjà ses droits, le pourrait) ; dans un vrai OOXML, les modèles
+/// distants et liens externes, qui relèvent des réglages de sécurité d'Office.
+fn genuine_ooxml(path: &Path, headers: &dyn HeaderReader) -> bool {
+    let ext = path
+        .extension()
+        .map(|e| e.to_string_lossy().to_lowercase())
+        .unwrap_or_default();
+    OOXML_EXTENSIONS.contains(&ext.as_str()) && headers.first_bytes(path) == Some(ZIP_LOCAL_HEADER)
+}
+
 /// Vrai si `handler` est l'application authentique de l'identifiant qu'il déclare (signature
 /// conforme à l'exigence propre à cet identifiant).
 fn authentic(handler: &DefaultHandler, signatures: &dyn SignatureVerifier) -> bool {
@@ -353,10 +409,13 @@ impl OpenKind {
     /// entre ce contrôle et `open` reste sans effet. Course résiduelle acceptée : le bundle
     /// lui-même remplacé entre la vérification et le lancement, ce qui exige d'écrire dans son
     /// dossier (`/System`, `/Applications`), donc des droits que l'agent n'ajoute pas.
+    /// Une application Office validée ne reçoit qu'un vrai OOXML (`genuine_ooxml`).
     pub(super) fn launch(
         self,
+        path: &Path,
         handler: Option<&DefaultHandler>,
         signatures: &dyn SignatureVerifier,
+        headers: &dyn HeaderReader,
     ) -> Launch {
         let allowed: &[&str] = match self {
             OpenKind::RevealOnly => return Launch::Reveal,
@@ -366,7 +425,12 @@ impl OpenKind {
             OpenKind::RichText => &RICH_TEXT_HANDLERS,
         };
         match handler {
-            Some(h) if allowed.contains(&h.bundle_id.as_str()) && authentic(h, signatures) => {
+            Some(h)
+                if allowed.contains(&h.bundle_id.as_str())
+                    && authentic(h, signatures)
+                    && (!OFFICE.contains(&h.bundle_id.as_str())
+                        || genuine_ooxml(path, headers)) =>
+            {
                 Launch::With(h.app.clone())
             }
             _ => Launch::Reveal,
