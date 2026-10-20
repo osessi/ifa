@@ -5,4 +5,4 @@ dist
 *.db
 .turbo
 apps/desktop/src-tauri/binaries
-spikes/
+/spikes/
