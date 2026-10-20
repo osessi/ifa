@@ -101,6 +101,8 @@ export function weatherTool(deps: ToolDeps): ToolSpec<Input, Weather> {
     sideEffects: false,
     output: 'untrusted',
     source: 'weather',
+    // La ville part vers le service météo.
+    egress: true,
     input,
     timeoutMs: WEATHER_TIMEOUT_MS,
     summarize: (i) => (i.place ? `Météo à ${i.place}` : 'Météo'),

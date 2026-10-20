@@ -46,6 +46,8 @@ export interface Harness {
   deps: LoopDeps;
   events: AgentEventMessage[];
   coreCalls: CoreCall[];
+  /** Requêtes réseau tentées par les outils (toutes refusées). */
+  fetchCalls: string[];
   /** Entrées demandées au coffre (`secrets.get`). */
   keyRequests: string[];
   /** Clients en ligne construits. */
@@ -67,6 +69,7 @@ export function agentHarness(opts: HarnessOptions): Harness {
   const coreCalls: CoreCall[] = [];
   const keyRequests: string[] = [];
   const created: Omit<CloudModelConfig, 'apiKey'>[] = [];
+  const fetchCalls: string[] = [];
 
   const defaults: Record<string, (params: Record<string, unknown>) => unknown> = {
     'system.open': () => ({ ok: true, revealed: false }),
@@ -123,7 +126,8 @@ export function agentHarness(opts: HarnessOptions): Harness {
   const broker = new ConfirmBroker(emit);
   const registry = createRegistry({
     core,
-    fetch: (async () => {
+    fetch: (async (input: string | URL | Request) => {
+      fetchCalls.push(String(input));
       throw new Error('réseau interdit en test');
     }) as typeof fetch,
     settings,
@@ -161,6 +165,7 @@ export function agentHarness(opts: HarnessOptions): Harness {
     deps,
     events,
     coreCalls,
+    fetchCalls,
     keyRequests,
     created,
     classifyCalls: 0,

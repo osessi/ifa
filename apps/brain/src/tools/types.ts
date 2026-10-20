@@ -35,6 +35,11 @@ export interface ToolSpec<I = unknown, O = unknown> {
   opensFiles?: boolean;
   output: 'trusted' | 'untrusted';
   source?: string;
+  /**
+   * Vrai si l'outil envoie ses arguments hors de la machine (réseau) : refusé dès que le tour
+   * contient une donnée réservée au local, qui pourrait sortir par ces arguments.
+   */
+  egress?: boolean;
   input: z.ZodType<I>;
   /** Défaut 15 000 ms. */
   timeoutMs?: number;

@@ -198,6 +198,24 @@ describe('registry', () => {
     expect(protectedTools).toEqual(['files_move', 'files_trash']);
   });
 
+  it('every_tool_reaching_the_network_declares_egress', async () => {
+    const { core } = fakeCore();
+    const net = weatherFetch();
+    const reg = registry({ core, fetch: net.fetch });
+    const egress: string[] = [];
+    for (const spec of reg.list()) {
+      net.urls.length = 0;
+      await run(reg, spec.name, SAMPLES[spec.name], ctx({ approval: 'jeton' }));
+      if (net.urls.length > 0) {
+        egress.push(spec.name);
+        expect(spec.egress, spec.name).toBe(true);
+      } else {
+        expect(spec.egress, spec.name).toBeFalsy();
+      }
+    }
+    expect(egress).toEqual(['weather_get']);
+  });
+
   it('declared_risks_and_outputs', () => {
     const reg = registry();
     const get = (n: string) => reg.get(n)!;

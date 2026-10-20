@@ -299,6 +299,36 @@ describe('runTurn', () => {
     expect(ofKind(h, 'route')[0]).toMatchObject({ role: 'local_simple', reason: 'local_only' });
   });
 
+  it('network_tools_refused_once_local_only', async () => {
+    // Les résultats de recherche sont réservés au local : ils ne doivent pas sortir par les
+    // arguments d'un outil réseau (météo).
+    const cloud = new FakeModel([callTools({ name: 'files_search', args: { query: 'Factures' } })]);
+    const local = new FakeModel(
+      [callTools({ name: 'weather_get', args: { place: 'Factures-secrètes' } }), say('Je ne peux pas.')],
+      { kind: 'local' },
+    );
+    const h = setup(cloud, {
+      local,
+      settings: { 'privacy.local_only_sources': ['files'] },
+      core: { 'system.search': () => ({ items: [item(h, 'Factures')] }) },
+      onConfirm: () => ({ approved: true }),
+    });
+    expect(await h.run('cherche Factures puis la météo')).toMatchObject({ status: 'done' });
+    expect(h.fetchCalls).toEqual([]);
+    expect(h.coreCalls.map((c) => c.method)).toEqual(['system.search']);
+    expect(ofKind(h, 'confirm')).toEqual([]);
+    expect(toolMessages(local.requests[1]!).at(-1)!.content).toContain('"error":"local_only"');
+    expect(ofKind(h, 'tool').at(-1)).toMatchObject({ tool: 'weather_get', status: 'denied' });
+    expect(auditRows(h, 'tool.result').at(-1)).toMatchObject({ status: 'denied', error: 'local_only' });
+  });
+
+  it('network_tools_run_when_not_local_only', async () => {
+    const cloud = new FakeModel([callTools({ name: 'weather_get', args: { place: 'Cotonou' } }), say('Pas de réseau.')]);
+    const h = setup(cloud);
+    await h.run('météo à Cotonou');
+    expect(h.fetchCalls.length).toBeGreaterThan(0);
+  });
+
   it('taint_persists_across_turns', async () => {
     const cloud = new FakeModel([
       callTools({ name: 'files_search', args: { query: 'Factures' } }),

@@ -530,6 +530,14 @@ export async function runTurn(turn: Turn, deps: LoopDeps): Promise<TurnResult> {
     }
     const input: unknown = parsed.data;
 
+    // Donnée réservée au local dans le tour : elle pourrait sortir par les arguments d'un outil
+    // réseau. Refus sans confirmation possible, l'outil n'est pas lancé.
+    if (taint.localOnly && spec.egress) {
+      toolEvent('denied');
+      audit('denied', 'local_only');
+      return renderToolOutput(spec, { error: 'local_only', message: TOOL_REFUSALS_FR.local_only });
+    }
+
     const decision = await gate(
       { turnId: turn.turnId, callId, spec, input, trigger: turn.trigger, tainted: taint.tainted },
       { db, policy: loadPolicy(db, deps.home), broker: deps.broker, core: deps.core },
