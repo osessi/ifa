@@ -5,6 +5,8 @@
 - `ADVERSARIAL[m]` : négatifs proches phonétiquement, communs aux trois
   modèles, plus des négatifs propres à chacun (« Hé Fa » pour `ifa` et
   réciproquement, pour que les deux modèles restent distincts).
+- `CARRIERS[m]` : phrases porteuses (« Alors, {}, écoute. ») ; la cible y est
+  dite entre deux pauses, puis découpée (Piper « babille » sur un mot isolé).
 - `VODUN_EVAL` : phrases ordinaires du vocabulaire du Fa qui commencent ou
   finissent par « Ifa », « Et Fa » ou « le Fa ». **Évaluation seulement** :
   elles mesurent si la règle de pause empêche le réveil en pleine phrase ;
@@ -42,10 +44,38 @@ _ADVERSARIAL_COMMON = [
     "fade",
 ]
 
+# Homophones d'un positif (phonèmes espeak-ng, accent tonique ignoré) : pas
+# des négatifs de ce modèle. « Iffa », « if a » = /ifa/ ; « et fat » = /efa/.
+_HOMOPHONES = {"ifa": {"Iffa", "if a"}, "he_fa": {"et fat"}}
+
 ADVERSARIAL: dict[str, list[str]] = {
-    "ifa": [*_ADVERSARIAL_COMMON, "Hé Fa"],
-    "he_fa": [*_ADVERSARIAL_COMMON, "Ifa"],
+    "ifa": [*(p for p in _ADVERSARIAL_COMMON if p not in _HOMOPHONES["ifa"]), "Hé Fa"],
+    "he_fa": [*(p for p in _ADVERSARIAL_COMMON if p not in _HOMOPHONES["he_fa"]), "Ifa"],
     "fa_stop": [*_ADVERSARIAL_COMMON, "ça stoppe", "va, stop", "fast-food", "Fa, stade", "arrête"],
+}
+
+# Phrases porteuses : `{}` reçoit la cible (un positif sans ponctuation finale),
+# entre deux virgules. Aucune ponctuation de fin de phrase avant la fin : Piper
+# synthétise chaque phrase à part, la cible serait de nouveau isolée.
+_CARRIERS_CALL = [
+    "Alors, {}, écoute.",
+    "Bon, {}, tu es là ?",
+    "Oui, {}, c'est moi.",
+    "Dis donc, {}, réponds-moi.",
+    "Bonjour, {}, j'ai une question.",
+    "Euh, {}, on commence.",
+]
+CARRIERS: dict[str, list[str]] = {
+    "ifa": _CARRIERS_CALL,
+    "he_fa": _CARRIERS_CALL,
+    "fa_stop": [
+        "Non, {}, ça suffit.",
+        "Attends, {}, merci.",
+        "Bon, {}, c'est bon.",
+        "Oui, {}, arrête-toi là.",
+        "Euh, {}, plus tard.",
+        "Pardon, {}, je t'écoute.",
+    ],
 }
 
 VODUN_EVAL: list[str] = [
@@ -97,6 +127,11 @@ def normalize(text: str) -> str:
     decomposed = unicodedata.normalize("NFKD", text.lower())
     bare = "".join(c for c in decomposed if not unicodedata.combining(c))
     return _NON_WORD.sub(" ", bare).strip()
+
+
+def carrier_targets(model: str) -> list[str]:
+    """Positifs de `model` sans ponctuation finale, sans doublon."""
+    return list(dict.fromkeys(p.rstrip(" .!?…") for p in POSITIVES[model]))
 
 
 def mentions_wake_word(text: str) -> bool:

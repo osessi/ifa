@@ -79,7 +79,16 @@ def _cmd_synth(args: argparse.Namespace) -> int:
     logging.basicConfig(level=logging.WARNING, format="%(levelname)s %(name)s : %(message)s")
     root = _data_root(args.data)
     out = generate(
-        args.kind, args.model, args.n, args.split, root, args.seed, voices_path=args.voices, manifest_path=args.manifest
+        args.kind,
+        args.model,
+        args.n,
+        args.split,
+        root,
+        args.seed,
+        voices_path=args.voices,
+        manifest_path=args.manifest,
+        source=args.source,
+        extract=args.extract,
     )
     print(f"{args.n} clips dans {out}")
     return 0
@@ -95,6 +104,7 @@ def _cmd_voices_chatterbox(args: argparse.Namespace) -> int:
         raise SystemExit(f"Chatterbox désactivé : passer `chatterbox.enabled` à true dans {args.voices}")
     root = _data_root(args.data)
     out = Path(args.out) if args.out else root / "voices.chatterbox.json"
+    audit = out.with_name(out.stem + ".audit.json")
     voices = chatterbox_voices(
         root,
         args.train if args.train is not None else cfg["train_speakers"],
@@ -102,9 +112,25 @@ def _cmd_voices_chatterbox(args: argparse.Namespace) -> int:
         args.seed,
         model=cfg["model"],
         license=cfg["license"],
+        audit_path=audit,
     )
     write_voices(out, voices)
-    print(f"{len(voices)} voix Chatterbox dans {out}")
+    print(f"{len(voices)} voix Chatterbox dans {out} (comptes par genre et accent : {audit})")
+    return 0
+
+
+def _cmd_listen(args: argparse.Namespace) -> int:
+    import logging
+
+    from .synth import listening_sheet
+
+    logging.basicConfig(level=logging.WARNING, format="%(levelname)s %(name)s : %(message)s")
+    root = _data_root(args.data)
+    out = Path(args.out) if args.out else root
+    sheet = listening_sheet(
+        out, args.n, args.seed, voices_path=args.voices, voice_ids=args.voice or None, models=tuple(args.models), root=root
+    )
+    print(f"feuille d'écoute : {sheet / 'index.html'}")
     return 0
 
 
@@ -130,8 +156,20 @@ def main(argv: list[str] | None = None) -> int:
     p.add_argument("--n", type=int, required=True, help="nombre de clips")
     p.add_argument("--seed", type=int, default=0)
     p.add_argument("--voices", type=Path, default=DEFAULT_VOICES, help="fichier des voix")
+    p.add_argument("--source", default="tts", help="sous-dossier de la source (tts, chatterbox…)")
+    p.add_argument("--extract", action="store_true", help="positifs découpés dans des phrases porteuses (recommandé)")
     p.add_argument("--data", help="dossier de données (défaut : $IFA_WW_DATA)")
     p.set_defaults(func=_cmd_synth)
+
+    p = sub.add_parser("listen", help="feuille d'écoute : positifs découpés par voix et par modèle")
+    p.add_argument("--n", type=int, default=3, help="clips par voix et par modèle")
+    p.add_argument("--seed", type=int, default=0)
+    p.add_argument("--voices", type=Path, default=DEFAULT_VOICES, help="fichier des voix")
+    p.add_argument("--voice", action="append", help="restreindre à cette voix (répétable)")
+    p.add_argument("--models", nargs="+", default=["ifa", "he_fa", "fa_stop"], choices=("ifa", "he_fa", "fa_stop"))
+    p.add_argument("--out", help="dossier de sortie (défaut : $IFA_WW_DATA) ; la feuille va dans <out>/listen/")
+    p.add_argument("--data", help="dossier de données (défaut : $IFA_WW_DATA)")
+    p.set_defaults(func=_cmd_listen)
 
     p = sub.add_parser("voices-chatterbox", help="choisit des voix Common Voice FR à cloner avec Chatterbox (facultatif)")
     p.add_argument("--train", type=int, help="locuteurs d'entraînement (défaut : voices.json)")

@@ -60,15 +60,20 @@ Train et test sont disjoints par **locuteur réel** (`source_speaker`), pas seul
 
 ```sh
 uv run python -m ifa_ww fetch kokoro_v1 piper_fr_fr_mls_medium            # + voix de test pour l'évaluation
-uv run --extra tts python -m ifa_ww synth --model ifa --kind positive --split train --n 20000
+uv run --extra tts python -m ifa_ww synth --model ifa --kind positive --split train --n 20000 --extract
 uv run --extra tts python -m ifa_ww synth --model ifa --kind speech --split train --n 20000   # Common Voice FR extrait
+uv run --extra tts python -m ifa_ww listen --n 3          # feuille d'écoute : $IFA_WW_DATA/listen/index.html
 ```
 
-Clips : `$IFA_WW_DATA/clips/<modèle>/<kind>/<split>/NNNNNN.wav` (16 kHz mono) et `index.jsonl` (`file, text, voice, speed, pitch`). Vitesse 0,75–1,35, hauteur ±3 demi-tons (rééchantillonnage + étirement WSOLA), ponctuation variée, voix tirée uniformément dans le split. Une voix en échec est écartée sans arrêter la génération. Un clip trop long pour sa phrase (Piper « babille » parfois après un mot isolé) est refait ; une voix qui en produit surtout est écartée.
+Clips : `$IFA_WW_DATA/clips/<modèle>/<kind>/<split>/<source>/NNNNNN.wav` (16 kHz mono) et `index.jsonl` (`file, text, voice, speed, pitch`). Chaque source (`tts` par défaut, `chatterbox`…) a son dossier : en regénérer une n'efface pas les autres ; `load_clip_index(…, weights={"tts": 1.0, "chatterbox": 0.5})` les réunit, avec un poids **explicite** par source présente. Vitesse 0,75–1,35, hauteur ±3 demi-tons (rééchantillonnage + étirement WSOLA), ponctuation variée, voix tirée uniformément dans le split. Une voix en échec est écartée sans arrêter la génération.
 
-Vérification manuelle : `IFA_WW_DATA=… uv run --extra tts pytest -m tts` (10 clips « Ifa » par moteur réel, à écouter).
+**Positifs découpés (`--extract`, recommandé).** Piper « babille » après un mot isolé (syllabes en trop, jusqu'à plusieurs secondes). La cible est donc dite dans une phrase porteuse (`CARRIERS` : « Alors, Ifa, écoute. »), puis découpée aux bornes des mots données par les alignements de Piper (paquet `onnx` requis : à ajouter à l'extra `tts`), sinon d'après les pauses qui l'entourent. Un découpage invraisemblable (pauses introuvables, cible de plus de 0,25 s par syllabe + 0,3 s) est refait avec une autre voix ; une voix qui rate surtout est écartée. Kokoro, net sur un mot isolé mais sans vraie pause aux virgules, dit la cible seule. `fr_FR-mls-medium` reste lente et hachée même dans une phrase : beaucoup de ses clips sont refusés.
 
-Chatterbox (facultatif, désactivé : `voices.json` → `chatterbox.enabled`) : `python -m ifa_ww voices-chatterbox` choisit des locuteurs de Common Voice FR (identifiants hachés, train et test disjoints) et écrit `$IFA_WW_DATA/voices.chatterbox.json`, à passer à `synth --voices` dans l'environnement `--no-dev --extra chatterbox`.
+Négatifs : les homophones d'un positif (phonèmes espeak-ng, accent tonique ignoré : « Iffa », « if a » pour `ifa`, « et fat » pour `he_fa`) en sont retirés ; `pytest -m tts` le vérifie.
+
+Vérification manuelle : `IFA_WW_DATA=… uv run --extra tts pytest tests/test_synth.py -m tts`, puis écouter la feuille de `listen`.
+
+Chatterbox (facultatif, désactivé : `voices.json` → `chatterbox.enabled`) : `python -m ifa_ww voices-chatterbox` choisit des locuteurs de Common Voice FR et écrit `$IFA_WW_DATA/voices.chatterbox.json` et un audit (comptes par genre et accent, sans identifiant). Référence : 2–3 clips les mieux votés, ≥ 6 s au total. Split fixé par le hachage de l'identifiant (≈ 20 % en test, indépendant de la graine), choix stratifié par genre et accent. Par clip : `torch.manual_seed` et `exaggeration` / `cfg_weight` / `temperature` tirés au sort. Générer dans l'environnement `--no-dev --extra chatterbox` avec `synth --voices $IFA_WW_DATA/voices.chatterbox.json --source chatterbox --extract`.
 
 ## Faire tourner sur le Mac mini
 

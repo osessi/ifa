@@ -12,6 +12,9 @@ from . import model_dir
 
 MODEL_FILE = "kokoro-v1.0.onnx"
 VOICES_FILE = "voices-v1.0.bin"
+# Mot isolé net (vérifié au spectrogramme), mais pas de vraie pause aux
+# virgules : les positifs découpés sont dits seuls, sans phrase porteuse.
+CLEAN_ISOLATED = True
 
 
 @lru_cache(maxsize=1)
@@ -21,7 +24,7 @@ def _load(directory: str):
     return Kokoro(str(Path(directory) / MODEL_FILE), str(Path(directory) / VOICES_FILE))
 
 
-def synth(voice, text: str, speed: float, root: Path | None) -> tuple[np.ndarray, int]:
+def synth(voice, text: str, speed: float, root: Path | None, seed: int | None = None) -> tuple[np.ndarray, int]:
     kokoro = _load(str(model_dir(root, voice.model)))
     audio, sr = kokoro.create(text, voice=voice.speaker, speed=speed, lang="fr-fr")
     return np.asarray(audio, dtype=np.float32), sr
