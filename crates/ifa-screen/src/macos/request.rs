@@ -23,7 +23,7 @@ pub(crate) struct MacRequester {
 }
 
 impl MacRequester {
-    /// Réservé à `default_requester()`.
+    /// Réservé à la fonction de requête par défaut de la crate.
     pub(crate) fn new() -> Self {
         Self { _private: () }
     }
@@ -51,9 +51,10 @@ impl PermissionRequester for MacRequester {
             Permission::ScreenRecording => SETTINGS_SCREEN_CAPTURE,
             Permission::Accessibility => SETTINGS_ACCESSIBILITY,
         };
-        let Some(url) = NSURL::URLWithString(&NSString::from_str(url)) else {
-            return;
-        };
-        NSWorkspace::sharedWorkspace().openURL(&url);
+        let opened = NSURL::URLWithString(&NSString::from_str(url))
+            .is_some_and(|ns_url| NSWorkspace::sharedWorkspace().openURL(&ns_url));
+        if !opened {
+            log::warn!("ouverture des Réglages Système impossible : {url}");
+        }
     }
 }

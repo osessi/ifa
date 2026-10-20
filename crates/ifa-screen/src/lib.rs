@@ -27,7 +27,7 @@ pub enum ScreenError {
     Unsupported,
     #[error("autorisation manquante : {}", .0.label_fr())]
     PermissionMissing(Permission),
-    #[error("refusé pour la confidentialité ({0:?})")]
+    #[error("refusé pour la confidentialité : {}", .0.label_fr())]
     PrivacyRefused(PrivacyReason),
     #[error("l'écran a changé depuis la dernière observation")]
     StaleSnapshot,
@@ -85,6 +85,14 @@ mod tests {
         assert_eq!(
             ScreenError::PermissionMissing(Permission::ScreenRecording).to_string(),
             "autorisation manquante : Enregistrement de l'écran"
+        );
+    }
+
+    #[test]
+    fn privacy_refused_is_french() {
+        assert_eq!(
+            ScreenError::PrivacyRefused(PrivacyReason::DeniedApp).to_string(),
+            "refusé pour la confidentialité : application interdite"
         );
     }
 }

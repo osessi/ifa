@@ -20,7 +20,12 @@ pub struct Rect {
 }
 
 impl Rect {
+    /// Les dimensions doivent être positives ou nulles (vérifié en debug).
     pub fn new(x: f64, y: f64, w: f64, h: f64) -> Self {
+        debug_assert!(
+            w >= 0.0 && h >= 0.0,
+            "Rect : dimensions négatives ({w} × {h})"
+        );
         Self { x, y, w, h }
     }
 
@@ -129,6 +134,17 @@ pub enum PrivacyReason {
     PrivateWindow,
 }
 
+impl PrivacyReason {
+    /// Motif affiché à l'utilisateur.
+    pub fn label_fr(self) -> &'static str {
+        match self {
+            PrivacyReason::DeniedApp => "application interdite",
+            PrivacyReason::DeniedSite => "site interdit",
+            PrivacyReason::PrivateWindow => "fenêtre de navigation privée",
+        }
+    }
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
@@ -168,6 +184,13 @@ mod tests {
         // Rectangle contenu.
         let d = Rect::new(2.0, 3.0, 1.0, 1.0);
         assert_eq!(a.intersection(&d), Some(d));
+    }
+
+    #[test]
+    #[should_panic(expected = "dimensions négatives")]
+    #[cfg(debug_assertions)]
+    fn rect_new_rejects_negative_size() {
+        let _ = Rect::new(0.0, 0.0, -1.0, 5.0);
     }
 
     #[test]

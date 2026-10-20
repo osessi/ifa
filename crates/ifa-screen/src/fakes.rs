@@ -3,7 +3,7 @@
 
 use std::sync::Mutex;
 
-use crate::permissions::PermissionProbe;
+use crate::permissions::{PermissionProbe, PermissionRequester};
 use crate::types::{Permission, PermissionState, PermissionStatus};
 
 /// État des autorisations réglable par le test.
@@ -38,6 +38,38 @@ impl PermissionProbe for FakePermissions {
     }
 }
 
+/// Appel reçu par [`FakeRequester`].
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum RequesterCall {
+    Request(Permission),
+    OpenSettings(Permission),
+}
+
+/// Requêtes enregistrées, sans effet sur l'OS.
+#[derive(Debug, Default)]
+pub struct FakeRequester {
+    pub calls: Mutex<Vec<RequesterCall>>,
+}
+
+impl FakeRequester {
+    pub fn calls(&self) -> Vec<RequesterCall> {
+        self.calls.lock().unwrap().clone()
+    }
+}
+
+impl PermissionRequester for FakeRequester {
+    fn request(&self, p: Permission) {
+        self.calls.lock().unwrap().push(RequesterCall::Request(p));
+    }
+
+    fn open_settings(&self, p: Permission) {
+        self.calls
+            .lock()
+            .unwrap()
+            .push(RequesterCall::OpenSettings(p));
+    }
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
@@ -63,5 +95,19 @@ mod tests {
             serde_json::from_str(r#"{"screenRecording":"denied","accessibility":"granted"}"#)
                 .unwrap();
         assert_eq!(back, status);
+    }
+
+    #[test]
+    fn fake_requester_records_calls() {
+        let fake = FakeRequester::default();
+        fake.request(Permission::Accessibility);
+        fake.open_settings(Permission::ScreenRecording);
+        assert_eq!(
+            fake.calls(),
+            vec![
+                RequesterCall::Request(Permission::Accessibility),
+                RequesterCall::OpenSettings(Permission::ScreenRecording),
+            ]
+        );
     }
 }
