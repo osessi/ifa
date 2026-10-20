@@ -9,19 +9,26 @@
 use std::fs;
 use std::path::{Path, PathBuf};
 
-/// API qui affichent une invite à coup sûr : seulement dans `src/macos/request.rs`.
-/// Les trois premières y sont déjà appelées ; les suivantes (Surveillance des
-/// entrées, envoi d'événements) y seront ajoutées si besoin.
-const REQUEST_ONLY_APIS: &[&str] = &[
+/// API qui affichent une invite à coup sûr, déjà appelées par
+/// `src/macos/request.rs` : seulement là, et bien présentes.
+const REQUESTED_APIS: &[&str] = &[
     concat!("CGRequest", "ScreenCaptureAccess"),
     concat!("kAXTrustedCheck", "OptionPrompt"),
     concat!("AXIsProcessTrusted", "WithOptions"),
+];
+
+/// API qui affichent une invite à coup sûr, pas encore appelées (Surveillance
+/// des entrées, envoi d'événements) : seulement dans `src/macos/request.rs`
+/// si on les ajoute.
+const FUTURE_REQUEST_APIS: &[&str] = &[
     concat!("CGRequest", "PostEventAccess"),
     concat!("CGRequest", "ListenEventAccess"),
 ];
 
-/// Partie de [`REQUEST_ONLY_APIS`] présente dans `src/macos/request.rs`.
-const REQUESTED_APIS: usize = 3;
+/// Toutes les API réservées à `src/macos/request.rs`.
+fn request_only_apis() -> impl Iterator<Item = &'static str> {
+    REQUESTED_APIS.iter().chain(FUTURE_REQUEST_APIS).copied()
+}
 
 /// API qui peuvent afficher une invite au premier usage : seulement sous
 /// `src/macos/`, module privé atteignable uniquement par les `default_*()`.
@@ -41,11 +48,11 @@ const FIRST_USE_PROMPT_APIS: &[&str] = &[
 ];
 
 const MACOS_PATH: &str = concat!("mac", "os::");
+const MACOS_MODULE: &str = concat!("mac", "os");
 const DEFAULT_PREFIX: &str = concat!("default", "_");
 const MAC_PREFIX: &str = concat!("M", "ac");
 const REQUESTER: &str = concat!("Mac", "Requester");
 const REQUEST_FILE: &str = "src/macos/request.rs";
-const CFG_TEST: &str = concat!("#[cfg(", "test)]");
 
 /// Appels interdits dans un test du propriétaire : ils peuvent afficher une invite.
 const OWNER_FORBIDDEN: &[&str] = &[
@@ -171,12 +178,23 @@ fn factory_bodies(lib: &str) -> Vec<std::ops::Range<usize>> {
         .collect()
 }
 
-/// Texte des régions de test d'un fichier source (après chaque `#[cfg(test)]`,
-/// l'élément suivant jusqu'à sa fin).
+/// Texte des régions de test d'un fichier source : après chaque bloc
+/// d'attributs de test (même détecteur que [`test_attributes`] : `#[test]`
+/// et variantes, `cfg(test)` composé, blancs tolérés), l'élément suivant
+/// jusqu'à sa fin ; après un attribut interne (`#![cfg(test)]`), tout le reste
+/// du fichier.
 fn test_regions(text: &str) -> Vec<&str> {
-    text.match_indices(CFG_TEST)
-        .map(|(i, _)| {
-            let after = i + CFG_TEST.len();
+    attribute_blocks(text)
+        .into_iter()
+        .filter(|b| b.attrs.iter().any(|a| is_test_any(a)))
+        .map(|b| {
+            if b.attrs
+                .iter()
+                .any(|a| a.starts_with("#!") && is_test_any(a))
+            {
+                return &text[b.start..];
+            }
+            let after = b.end;
             match text[after..].find(['{', ';']) {
                 Some(j) if text.as_bytes()[after + j] == b'{' => &text[body_at(text, after)],
                 Some(j) => &text[after..after + j],
@@ -184,6 +202,18 @@ fn test_regions(text: &str) -> Vec<&str> {
             }
         })
         .collect()
+}
+
+/// Vrai si `text` renomme le module macOS (`macos as x`) : un alias
+/// échapperait à la recherche des chemins `macos::`.
+fn aliases_macos(text: &str) -> bool {
+    identifiers_with_prefix(text, MACOS_MODULE)
+        .into_iter()
+        .filter(|(_, id)| *id == MACOS_MODULE)
+        .any(|(i, _)| {
+            let rest = text[i + MACOS_MODULE.len()..].trim_start();
+            rest.starts_with("as") && !rest.as_bytes().get(2).copied().is_some_and(is_ident_byte)
+        })
 }
 
 fn touches_os(text: &str) -> bool {
@@ -202,7 +232,7 @@ fn prompt_apis_only_in_request_rs() {
     for file in rust_files(&base.join("src")) {
         let rel = relative(&file, &base);
         let text = fs::read_to_string(&file).unwrap();
-        for api in REQUEST_ONLY_APIS {
+        for api in request_only_apis() {
             if rel != REQUEST_FILE && text.contains(api) {
                 offenders.push(format!("{rel} : {api}"));
             }
@@ -220,7 +250,7 @@ fn prompt_apis_only_in_request_rs() {
 
     // La garde n'a de sens que si les requêtes vivent bien dans request.rs.
     let request = fs::read_to_string(base.join(REQUEST_FILE)).expect("request.rs doit exister");
-    for api in &REQUEST_ONLY_APIS[..REQUESTED_APIS] {
+    for api in REQUESTED_APIS {
         assert!(request.contains(api), "{api} absent de request.rs");
     }
 }
@@ -243,6 +273,10 @@ fn macos_module_reachable_only_via_defaults() {
             continue;
         }
         let text = code_only(&file);
+        assert!(
+            !aliases_macos(&text),
+            "{rel} : alias du module {MACOS_MODULE} interdit"
+        );
         for (i, _) in text.match_indices(MACOS_PATH) {
             let inside = rel == "src/lib.rs" && bodies.iter().any(|b| b.contains(&i));
             assert!(
@@ -324,11 +358,56 @@ fn workspace_tests_do_not_use_defaults() {
     }
 }
 
-/// Blocs d'attributs `#[...]` consécutifs (commentaires et blancs ignorés).
-fn attribute_blocks(text: &str) -> Vec<Vec<String>> {
+/// Bloc d'attributs `#[...]` / `#![...]` consécutifs : leurs textes, le
+/// début du premier et la fin du dernier.
+struct AttrBlock {
+    attrs: Vec<String>,
+    start: usize,
+    end: usize,
+}
+
+/// Longueur de l'attribut qui commence en tête de `rest` (`#`, `!` éventuel,
+/// blancs, puis `[...]` équilibré hors chaînes), ou `None`.
+fn attribute_len(rest: &str) -> Option<usize> {
+    let after_hash = rest.strip_prefix('#')?;
+    let after_bang = after_hash.strip_prefix('!').unwrap_or(after_hash);
+    let open = rest.len() - after_bang.trim_start().len();
+    if !rest[open..].starts_with('[') {
+        return None;
+    }
+    let mut depth = 0usize;
+    let mut in_str = false;
+    let mut escaped = false;
+    for (j, c) in rest[open..].char_indices() {
+        if in_str {
+            match c {
+                _ if escaped => escaped = false,
+                '\\' => escaped = true,
+                '"' => in_str = false,
+                _ => {}
+            }
+            continue;
+        }
+        match c {
+            '"' => in_str = true,
+            '[' => depth += 1,
+            ']' => {
+                depth -= 1;
+                if depth == 0 {
+                    return Some(open + j + 1);
+                }
+            }
+            _ => {}
+        }
+    }
+    None
+}
+
+/// Blocs d'attributs consécutifs (commentaires et blancs ignorés).
+fn attribute_blocks(text: &str) -> Vec<AttrBlock> {
     let bytes = text.as_bytes();
     let mut blocks = Vec::new();
-    let mut current: Vec<String> = Vec::new();
+    let mut current: Option<AttrBlock> = None;
     let mut i = 0;
     while i < bytes.len() {
         let rest = &text[i..];
@@ -336,51 +415,64 @@ fn attribute_blocks(text: &str) -> Vec<Vec<String>> {
             i += 1;
         } else if rest.starts_with("//") {
             i += rest.find('\n').unwrap_or(rest.len());
-        } else if rest.starts_with("#[") || rest.starts_with("#![") {
-            let mut depth = 0usize;
-            let mut end = i;
-            for (j, c) in rest.char_indices() {
-                match c {
-                    '[' => depth += 1,
-                    ']' => {
-                        depth -= 1;
-                        if depth == 0 {
-                            end = i + j + 1;
-                            break;
-                        }
-                    }
-                    _ => {}
-                }
-            }
-            current.push(text[i..end].to_string());
-            i = end;
+        } else if let Some(len) = attribute_len(rest) {
+            let block = current.get_or_insert(AttrBlock {
+                attrs: Vec::new(),
+                start: i,
+                end: i,
+            });
+            block.attrs.push(rest[..len].to_string());
+            block.end = i + len;
+            i += len;
         } else {
-            if !current.is_empty() {
-                blocks.push(std::mem::take(&mut current));
-            }
+            blocks.extend(current.take());
             i += rest.chars().next().unwrap().len_utf8();
         }
     }
-    if !current.is_empty() {
-        blocks.push(current);
-    }
+    blocks.extend(current);
     blocks
+}
+
+/// Attribut sans blancs hors chaînes, et sous la forme `#[...]` (un attribut
+/// interne `#![...]` devient `#[...]`).
+fn compact(attr: &str) -> String {
+    let mut out = String::with_capacity(attr.len());
+    let mut in_str = false;
+    for c in attr.chars() {
+        if c == '"' {
+            in_str = !in_str;
+        }
+        if in_str || !c.is_whitespace() {
+            out.push(c);
+        }
+    }
+    out.replacen("#![", "#[", 1)
+}
+
+/// Chemin de l'attribut : `test`, `tokio::test`, `cfg`, `ignore`…
+fn attribute_path(attr: &str) -> String {
+    compact(attr)
+        .trim_start_matches("#[")
+        .chars()
+        .take_while(|c| c.is_alphanumeric() || *c == '_' || *c == ':')
+        .collect()
 }
 
 /// Vrai pour `#[test]`, `#[tokio::test(...)]`, `#[test_case(...)]`, `#[rstest]`…
 fn is_test_attribute(attr: &str) -> bool {
-    let inner = attr.trim_start_matches("#[");
-    let path: String = inner
-        .chars()
-        .take_while(|c| c.is_alphanumeric() || *c == '_' || *c == ':')
-        .collect();
+    let path = attribute_path(attr);
     path == "test" || path.ends_with("::test") || path.starts_with("test_case") || path == "rstest"
+}
+
+/// Vrai pour `#[ignore]` et `#[ignore = "…"]`, blancs tolérés.
+fn is_ignore_attribute(attr: &str) -> bool {
+    attribute_path(attr) == "ignore"
 }
 
 /// Vrai pour un `cfg` ou `cfg_attr` dont le prédicat nomme `test`, même
 /// composé : `cfg(all(test, …))`, `cfg(any(…, test))`, `cfg_attr(test, …)`.
 fn is_test_cfg(attr: &str) -> bool {
-    let attr = attr.replacen("#![", "#[", 1);
+    let attr = compact(attr);
     let inner = attr.trim_start_matches("#[");
     let Some(args) = inner
         .strip_prefix("cfg_attr(")
@@ -407,13 +499,18 @@ fn is_test_cfg(attr: &str) -> bool {
     false
 }
 
+/// Attribut de test ou `cfg` de test.
+fn is_test_any(attr: &str) -> bool {
+    is_test_attribute(attr) || is_test_cfg(attr)
+}
+
 /// Attributs de test d'un fichier : `#[test]` et variantes, `cfg(test)` et
 /// variantes (attributs internes `#![...]` compris).
 fn test_attributes(text: &str) -> Vec<String> {
     attribute_blocks(text)
         .into_iter()
-        .flatten()
-        .filter(|a| is_test_attribute(&a.replacen("#![", "#[", 1)) || is_test_cfg(a))
+        .flat_map(|b| b.attrs)
+        .filter(|a| is_test_any(a))
         .collect()
 }
 
@@ -430,11 +527,11 @@ fn os_code_only_in_owner_tests() {
             "{name} touche l'OS réel mais ne s'appelle pas owner_*.rs"
         );
         for block in attribute_blocks(&text) {
-            if block.iter().any(|a| is_test_attribute(a)) {
+            if block.attrs.iter().any(|a| is_test_attribute(a)) {
                 assert!(
-                    block.iter().any(|a| a.starts_with("#[ignore")),
+                    block.attrs.iter().any(|a| is_ignore_attribute(a)),
                     "{name} : test sans #[ignore] ({})",
-                    block.join(" ")
+                    block.attrs.join(" ")
                 );
             }
         }
@@ -485,8 +582,9 @@ fn guard_helpers_detect_violations() {
     // Détection des attributs de test, y compris sur une seule ligne.
     let blocks = attribute_blocks("#[test] fn a() {}\n#[tokio::test]\n#[ignore]\nasync fn b() {}");
     assert_eq!(blocks.len(), 2);
-    assert!(!blocks[0].iter().any(|a| a.starts_with("#[ignore")));
-    assert!(blocks[1].iter().any(|a| is_test_attribute(a)));
+    assert!(!blocks[0].attrs.iter().any(|a| is_ignore_attribute(a)));
+    assert!(blocks[1].attrs.iter().any(|a| is_test_attribute(a)));
+    assert!(blocks[1].attrs.iter().any(|a| is_ignore_attribute(a)));
     assert!(is_test_attribute("#[test_case(1)]"));
     assert!(!is_test_attribute("#[testing]"));
     // Marqueurs : un type Mac*, pas le mot « macOS » ni « Machine ».
@@ -494,7 +592,8 @@ fn guard_helpers_detect_violations() {
     assert!(!touches_os("// sur macOS, la Machine"));
     assert!(touches_os(&format!("{DEFAULT_PREFIX}permissions()")));
     // Régions de test.
-    let src = format!("fn a() {{}}\n{CFG_TEST}\nmod tests {{ fn b() {{ {DEFAULT_PREFIX}x(); }} }}");
+    let cfg_test = concat!("#[c", "fg(test)]");
+    let src = format!("fn a() {{}}\n{cfg_test}\nmod tests {{ fn b() {{ {DEFAULT_PREFIX}x(); }} }}");
     assert_eq!(test_regions(&src).len(), 1);
     assert!(touches_os(test_regions(&src)[0]));
     // Attributs de test interdits dans src/macos/ : #[test] nu, cfg composés,
@@ -515,4 +614,54 @@ fn guard_helpers_detect_violations() {
     }
     assert!(test_attributes(&format!("{cfg}target_os = \"macos\")]\nfn a() {{}}")).is_empty());
     assert!(test_attributes(&format!("{cfg}feature = \"testing\")]\nfn a() {{}}")).is_empty());
+
+    // Blancs tolérés dans les attributs (`# [ cfg ( test ) ]` est valide).
+    for attr in [
+        concat!("#[c", "fg (test)]"),
+        concat!("#[ c", "fg( test ) ]"),
+        concat!("# [c", "fg(test)]"),
+        concat!("#[c", "fg_attr (test, derive(Debug))]"),
+        "#[ test ]",
+        "# [test]",
+    ] {
+        assert_eq!(
+            test_attributes(&format!("{attr}\nfn a() {{}}")),
+            vec![attr.to_string()],
+            "{attr} non détecté"
+        );
+    }
+    assert!(is_ignore_attribute("#[ ignore = \"x\" ]"));
+    assert!(is_ignore_attribute("# [ignore]"));
+    assert!(!is_ignore_attribute("#[ignored_thing]"));
+
+    // Régions de test : même détecteur que les attributs (cfg composés,
+    // blancs, `#[test]` hors module de test, `use` sous cfg).
+    let call = format!("{DEFAULT_PREFIX}x();");
+    for (src, expected) in [
+        (
+            format!("{cfg}all(test, unix))]\nmod t {{ fn b() {{ {call} }} }}"),
+            1,
+        ),
+        (
+            format!("#[c{}fg (test)]\nmod t {{ fn b() {{ {call} }} }}", ""),
+            1,
+        ),
+        (format!("#[test]\nfn b() {{ {call} }}"), 1),
+        (
+            format!("{cfg}test)]\nuse crate::{DEFAULT_PREFIX}x;\nfn c() {{}}"),
+            1,
+        ),
+        (format!("{cfg}unix)]\nfn b() {{ {call} }}"), 0),
+    ] {
+        let regions = test_regions(&src);
+        assert_eq!(regions.len(), expected, "{src}");
+        assert!(regions.iter().all(|r| touches_os(r)), "{src}");
+    }
+
+    // Alias du module macOS : contournerait la recherche de « macos:: ».
+    let m = concat!("mac", "os");
+    assert!(aliases_macos(&format!("use crate::{m} as sys;")));
+    assert!(aliases_macos(&format!("use crate::{{{m}  as\n sys}};")));
+    assert!(!aliases_macos(&format!("let {m}_assets = 1;")));
+    assert!(!aliases_macos(&format!("use crate::{m}::x as y;")));
 }

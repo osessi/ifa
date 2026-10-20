@@ -115,6 +115,18 @@ fn fit_never_upscales() {
 }
 
 #[test]
+fn fit_non_finite_gives_empty_image() {
+    let r = Rect::new(0.0, 0.0, 800.0, 600.0);
+    assert_eq!(fit(r, f64::INFINITY, 1280), (0, 0));
+    assert_eq!(fit(r, f64::NAN, 1280), (0, 0));
+    assert_eq!(
+        fit(Rect::new(0.0, 0.0, f64::INFINITY, 600.0), 1.0, 1280),
+        (0, 0)
+    );
+    assert_eq!(fit(Rect::new(0.0, 0.0, 800.0, f64::MAX), 2.0, 1280), (0, 0));
+}
+
+#[test]
 fn out_of_bounds_rejected() {
     let space = ImageSpace {
         region: Rect::new(0.0, 0.0, 1440.0, 900.0),

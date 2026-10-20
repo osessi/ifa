@@ -26,6 +26,14 @@ fn owner_display_layout() {
         assert_eq!(layout.displays.iter().filter(|d| d.is_main).count(), 1);
         for d in &layout.displays {
             assert!(d.scale >= 1.0, "{d:?}");
+            // Écrans en miroir : mêmes bornes, display_at rend le premier.
+            let mirrored = layout
+                .displays
+                .iter()
+                .any(|o| o.id != d.id && o.bounds == d.bounds);
+            if mirrored {
+                continue;
+            }
             assert_eq!(
                 layout.display_at(d.bounds.center()).map(|x| x.id),
                 Some(d.id)

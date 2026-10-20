@@ -68,6 +68,10 @@ pub struct ImageSpace {
 impl ImageSpace {
     /// Point de l'image (en pixels, `0 ≤ x < image_w`, `0 ≤ y < image_h`) vers
     /// les points globaux. Hors de l'image (ou non fini) : `OutOfBounds`.
+    ///
+    /// Une coordonnée entière désigne le **coin** haut-gauche d'un pixel, pas
+    /// son centre : `(0, 0)` est le coin de la région ; le centre du premier
+    /// pixel est `(0.5, 0.5)`.
     pub fn to_global(&self, px: Point) -> Result<Point> {
         let (w, h) = (f64::from(self.image_w), f64::from(self.image_h));
         let inside = px.x >= 0.0 && px.x < w && px.y >= 0.0 && px.y < h;
@@ -81,6 +85,8 @@ impl ImageSpace {
     }
 
     /// Point global vers l'image, ou `None` s'il est hors de la région capturée.
+    /// Même convention que [`ImageSpace::to_global`] : le résultat entier
+    /// désigne le coin d'un pixel, pas son centre.
     pub fn to_image(&self, p: Point) -> Option<Point> {
         if self.image_w == 0 || self.image_h == 0 || !self.region.contains(p) {
             return None;
@@ -94,11 +100,16 @@ impl ImageSpace {
 
 /// Taille de l'image envoyée pour `region` : pixels natifs (`region × scale`),
 /// réduits en gardant les proportions pour que le grand côté soit au plus
-/// `max_long_edge` ; jamais agrandis. Une région vide donne `(0, 0)`.
+/// `max_long_edge` ; jamais agrandis. Une région vide, ou dont la taille
+/// native n'est pas finie (NaN, infini, débordement), donne `(0, 0)`.
 pub fn fit(region: Rect, scale: f64, max_long_edge: u32) -> (u32, u32) {
-    // Conversions saturantes : NaN → 0, valeurs énormes → u32::MAX.
-    let native_w = (region.w * scale).round() as u32;
-    let native_h = (region.h * scale).round() as u32;
+    let (w, h) = (region.w * scale, region.h * scale);
+    if !w.is_finite() || !h.is_finite() {
+        return (0, 0);
+    }
+    // Conversions saturantes : négatif → 0, valeurs énormes → u32::MAX.
+    let native_w = w.round() as u32;
+    let native_h = h.round() as u32;
     if native_w == 0 || native_h == 0 {
         return (0, 0);
     }
