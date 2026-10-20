@@ -359,3 +359,32 @@ fn real_command_has_plausible_speech_ms() {
         seg.speech_ms
     );
 }
+
+#[test]
+fn louder_steady_noise_mid_stream_is_relearned() {
+    // 3 s de silence (bruit appris : nul), puis un ventilateur fort qui démarre et ne
+    // s'arrête plus : la porte s'ouvre, puis le réapprentissage doit la refermer.
+    let fan = wav_frames("noise_fan_10s.wav");
+    let mut frames = silence_frames(3.0);
+    let noise_start = frames.len();
+    frames.extend(fan.iter().cycle().take(fan.len() * 2));
+    let mut gate = EnergyGate::new();
+    let opened: Vec<bool> = frames.iter().map(|f| gate.open(f)).collect();
+    assert!(
+        opened[noise_start],
+        "le bruit nouveau ouvre d'abord la porte"
+    );
+    let closes_at = noise_start + (4.5 * SAMPLE_RATE as f32 / FRAME as f32) as usize;
+    let first_closed = opened[noise_start..]
+        .iter()
+        .position(|o| !o)
+        .expect("la porte ne se referme jamais : bruit stationnaire non réappris");
+    eprintln!(
+        "porte refermée {} ms après le début du bruit",
+        first_closed * 32
+    );
+    assert!(
+        opened[closes_at..].iter().all(|o| !o),
+        "la porte doit rester fermée 4,5 s après le début du bruit"
+    );
+}
