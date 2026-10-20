@@ -1,0 +1,316 @@
+//! Tests du client et du superviseur avec un faux cerveau Node (`tests/fixtures/fake-brain.mjs`).
+//! Nécessite `node` dans le PATH.
+
+use std::ffi::OsString;
+use std::path::PathBuf;
+use std::sync::{Arc, Mutex};
+use std::time::Duration;
+
+use ifa_desktop_lib::brain::{
+    spawn_brain, BrainInit, BrainStatus, CommandSpec, InitError, RestartPolicy, RpcError,
+    Supervisor, SupervisorConfig, DEFAULT_CALL_TIMEOUT,
+};
+use serde_json::json;
+use tokio::sync::mpsc;
+use tokio::time::{timeout, Instant};
+use zeroize::Zeroizing;
+
+fn fake_brain(args: &[&str]) -> CommandSpec {
+    let script = PathBuf::from(env!("CARGO_MANIFEST_DIR")).join("tests/fixtures/fake-brain.mjs");
+    let mut argv: Vec<OsString> = vec![script.into()];
+    argv.extend(args.iter().map(OsString::from));
+    CommandSpec {
+        program: "node".into(),
+        args: argv,
+        cwd: None,
+    }
+}
+
+/// Lance un superviseur et renvoie le flux de ses statuts.
+fn supervise(
+    cmd: CommandSpec,
+    config: SupervisorConfig,
+) -> (Supervisor, mpsc::UnboundedReceiver<BrainStatus>) {
+    let (tx, rx) = mpsc::unbounded_channel();
+    let sup = Supervisor::spawn(cmd, config, move |s| {
+        let _ = tx.send(s);
+    });
+    (sup, rx)
+}
+
+/// Lit les statuts jusqu'à celui qui satisfait `stop` (inclus).
+/// Sans garde-fou : en temps simulé, un délai serait avancé dès que le runtime attend le processus.
+async fn statuses_until(
+    rx: &mut mpsc::UnboundedReceiver<BrainStatus>,
+    stop: impl Fn(&BrainStatus) -> bool,
+) -> Vec<BrainStatus> {
+    let mut seen = Vec::new();
+    loop {
+        let s = rx.recv().await.expect("superviseur arrêté");
+        let done = stop(&s);
+        seen.push(s);
+        if done {
+            return seen;
+        }
+    }
+}
+
+/// Comme `statuses_until`, avec un garde-fou de 20 s (tests en temps réel uniquement).
+async fn statuses_until_real(
+    rx: &mut mpsc::UnboundedReceiver<BrainStatus>,
+    stop: impl Fn(&BrainStatus) -> bool,
+) -> Vec<BrainStatus> {
+    timeout(Duration::from_secs(20), statuses_until(rx, stop))
+        .await
+        .expect("statut attendu")
+}
+
+fn restarts(statuses: &[BrainStatus]) -> Vec<(u32, u64)> {
+    statuses
+        .iter()
+        .filter_map(|s| match s {
+            BrainStatus::Restarting { attempt, delay_ms } => Some((*attempt, *delay_ms)),
+            _ => None,
+        })
+        .collect()
+}
+
+fn fast_policy() -> RestartPolicy {
+    RestartPolicy {
+        base_delay: Duration::from_millis(10),
+        max_delay: Duration::from_millis(80),
+        max_failures: 10,
+        stable_after: Duration::from_millis(500),
+    }
+}
+
+#[tokio::test]
+async fn brain_does_not_inherit_node_options() {
+    // Le test est le seul de ce binaire à modifier l'environnement du parent.
+    std::env::set_var("NODE_OPTIONS", "--max-old-space-size=1");
+    let brain = spawn_brain(&fake_brain(&["healthy"]), DEFAULT_CALL_TIMEOUT).unwrap();
+    let env = brain.client.call("test.env", json!({})).await.unwrap();
+    std::env::remove_var("NODE_OPTIONS");
+    assert_eq!(env["nodeOptions"], json!(null));
+    assert!(env["path"].is_string(), "PATH doit être transmis");
+}
+
+#[tokio::test]
+async fn ignores_non_json_lines() {
+    let brain = spawn_brain(&fake_brain(&["noisy"]), DEFAULT_CALL_TIMEOUT).unwrap();
+    let result = brain.client.call("system.ping", json!({})).await.unwrap();
+    assert_eq!(result, json!({ "pong": true, "version": "fake" }));
+}
+
+#[tokio::test]
+async fn remote_error_is_returned() {
+    let brain = spawn_brain(&fake_brain(&["healthy"]), DEFAULT_CALL_TIMEOUT).unwrap();
+    let err = brain.client.call("nope", json!({})).await.unwrap_err();
+    assert_eq!(
+        err,
+        RpcError::Remote {
+            code: -32601,
+            message: "Method not found".into()
+        }
+    );
+}
+
+#[tokio::test]
+async fn pending_call_fails_when_brain_exits() {
+    let brain = spawn_brain(&fake_brain(&["healthy"]), DEFAULT_CALL_TIMEOUT).unwrap();
+    let err = brain.client.call("test.exit", json!({})).await.unwrap_err();
+    assert_eq!(err, RpcError::Closed);
+}
+
+#[tokio::test(start_paused = true)]
+async fn call_times_out() {
+    let brain = spawn_brain(&fake_brain(&["mute"]), DEFAULT_CALL_TIMEOUT).unwrap();
+    let start = Instant::now();
+    let err = brain
+        .client
+        .call("system.ping", json!({}))
+        .await
+        .unwrap_err();
+    assert_eq!(err, RpcError::Timeout);
+    let waited = start.elapsed();
+    assert!(
+        waited >= Duration::from_secs(10) && waited < Duration::from_secs(11),
+        "{waited:?}"
+    );
+}
+
+/// Temps simulé : les attentes de relance (1 s … 30 s) passent instantanément.
+#[tokio::test(start_paused = true)]
+async fn restarts_with_backoff() {
+    let (_sup, mut rx) = supervise(fake_brain(&["exit"]), SupervisorConfig::default());
+    let seen = statuses_until(&mut rx, |s| matches!(s, BrainStatus::Failed { .. })).await;
+    assert_eq!(
+        restarts(&seen),
+        vec![
+            (1, 1000),
+            (2, 2000),
+            (3, 4000),
+            (4, 8000),
+            (5, 16000),
+            (6, 30000),
+            (7, 30000),
+            (8, 30000),
+            (9, 30000),
+        ]
+    );
+    assert!(!seen.contains(&BrainStatus::Ready));
+    assert_eq!(
+        seen.iter().filter(|s| **s == BrainStatus::Starting).count(),
+        10,
+        "10 lancements, 10 échecs"
+    );
+    // Plus aucune relance après Failed.
+    tokio::time::sleep(Duration::from_secs(120)).await;
+    assert!(rx.try_recv().is_err());
+}
+
+#[tokio::test]
+async fn sends_init_after_start() {
+    let init: ifa_desktop_lib::brain::InitFn = Arc::new(|| {
+        Ok(BrainInit {
+            db_path: PathBuf::from("/data/ifa.db"),
+            db_key_hex: Zeroizing::new("ab".repeat(32)),
+        })
+    });
+    let config = SupervisorConfig {
+        init: Some(init),
+        ..SupervisorConfig::default()
+    };
+    let (sup, mut rx) = supervise(fake_brain(&["healthy"]), config);
+    let seen = statuses_until_real(&mut rx, |s| *s == BrainStatus::Ready).await;
+    assert_eq!(seen, vec![BrainStatus::Starting, BrainStatus::Ready]);
+    assert_eq!(sup.status(), BrainStatus::Ready);
+    let received = sup.call("test.lastInit", json!({})).await.unwrap();
+    assert_eq!(
+        received,
+        json!({ "dbPath": "/data/ifa.db", "dbKeyHex": "ab".repeat(32) })
+    );
+    sup.shutdown().await;
+}
+
+#[tokio::test]
+async fn init_error_fails_without_restart() {
+    let calls = Arc::new(Mutex::new(0));
+    let counter = calls.clone();
+    let init: ifa_desktop_lib::brain::InitFn = Arc::new(move || {
+        *counter.lock().unwrap() += 1;
+        Err(InitError("clé indisponible".into()))
+    });
+    let config = SupervisorConfig {
+        init: Some(init),
+        policy: fast_policy(),
+        ..SupervisorConfig::default()
+    };
+    let (sup, mut rx) = supervise(fake_brain(&["healthy"]), config);
+    let seen = statuses_until_real(&mut rx, |s| matches!(s, BrainStatus::Failed { .. })).await;
+    assert_eq!(
+        seen,
+        vec![
+            BrainStatus::Starting,
+            BrainStatus::Failed {
+                message: "clé indisponible".into()
+            }
+        ]
+    );
+    tokio::time::sleep(Duration::from_millis(300)).await;
+    assert!(rx.try_recv().is_err(), "pas de relance");
+    assert_eq!(*calls.lock().unwrap(), 1);
+    assert_eq!(
+        sup.call("system.ping", json!({})).await,
+        Err(RpcError::NotReady)
+    );
+}
+
+#[tokio::test]
+async fn failure_counter_resets_after_stable_run() {
+    let dir = std::env::temp_dir().join(format!("ifa-flaky-{}", std::process::id()));
+    std::fs::create_dir_all(&dir).unwrap();
+    let counter = dir.join("launches");
+    let _ = std::fs::remove_file(&counter);
+    let cmd = fake_brain(&["flaky", counter.to_str().unwrap(), "3"]);
+    let config = SupervisorConfig {
+        policy: fast_policy(),
+        ..SupervisorConfig::default()
+    };
+    let (sup, mut rx) = supervise(cmd, config);
+
+    // 3 échecs puis démarrage réussi.
+    let seen = statuses_until_real(&mut rx, |s| *s == BrainStatus::Ready).await;
+    assert_eq!(restarts(&seen), vec![(1, 10), (2, 20), (3, 40)]);
+
+    // Arrêt immédiat : le compteur continue.
+    let _ = sup.call("test.exit", json!({})).await;
+    let seen = statuses_until_real(&mut rx, |s| *s == BrainStatus::Ready).await;
+    assert_eq!(restarts(&seen), vec![(4, 80)]);
+
+    // Arrêt après une période stable : le compteur repart de zéro.
+    tokio::time::sleep(Duration::from_millis(700)).await;
+    let _ = sup.call("test.exit", json!({})).await;
+    let seen = statuses_until_real(&mut rx, |s| *s == BrainStatus::Ready).await;
+    assert_eq!(restarts(&seen), vec![(1, 10)]);
+
+    sup.shutdown().await;
+    let _ = std::fs::remove_dir_all(&dir);
+}
+
+#[cfg(unix)]
+#[tokio::test]
+async fn shutdown_kills_brain() {
+    let (sup, mut rx) = supervise(fake_brain(&["healthy"]), SupervisorConfig::default());
+    statuses_until_real(&mut rx, |s| *s == BrainStatus::Ready).await;
+    let pid = sup.call("test.pid", json!({})).await.unwrap();
+    sup.shutdown().await;
+    let alive = std::process::Command::new("kill")
+        .args(["-0", &pid.to_string()])
+        .status()
+        .unwrap()
+        .success();
+    assert!(!alive, "le cerveau doit être arrêté");
+    assert_eq!(
+        sup.call("system.ping", json!({})).await,
+        Err(RpcError::NotReady)
+    );
+}
+
+fn with_init(policy: RestartPolicy) -> SupervisorConfig {
+    let init: ifa_desktop_lib::brain::InitFn = Arc::new(|| {
+        Ok(BrainInit {
+            db_path: PathBuf::from("/data/ifa.db"),
+            db_key_hex: Zeroizing::new("ab".repeat(32)),
+        })
+    });
+    SupervisorConfig {
+        init: Some(init),
+        policy,
+        ..SupervisorConfig::default()
+    }
+}
+
+/// Seul un refus de `brain.init` parle de la base ; un refus du ping reste générique.
+#[tokio::test]
+async fn handshake_remote_errors_fail_with_step_specific_message() {
+    for (mode, expected) in [
+        ("init-error", "le cerveau n'a pas pu ouvrir la base"),
+        ("ping-error", "le cerveau a refusé le démarrage"),
+    ] {
+        let (_sup, mut rx) = supervise(fake_brain(&[mode]), with_init(fast_policy()));
+        let seen = statuses_until_real(&mut rx, |s| matches!(s, BrainStatus::Failed { .. })).await;
+        assert_eq!(
+            seen,
+            vec![
+                BrainStatus::Starting,
+                BrainStatus::Failed {
+                    message: expected.into()
+                }
+            ],
+            "{mode}"
+        );
+        tokio::time::sleep(Duration::from_millis(100)).await;
+        assert!(rx.try_recv().is_err(), "{mode} : pas de relance");
+    }
+}

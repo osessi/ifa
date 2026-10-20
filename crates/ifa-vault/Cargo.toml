@@ -1,0 +1,19 @@
+[package]
+name = "ifa-vault"
+version = "0.0.0"
+edition = "2021"
+publish = false
+description = "Coffre de secrets (trousseau système) et amorçage de la clé de base de données."
+
+[dependencies]
+thiserror = "2"
+rand = "0.8"
+
+[target.'cfg(target_os = "macos")'.dependencies]
+keyring = { version = "3", features = ["apple-native"] }
+
+[target.'cfg(target_os = "windows")'.dependencies]
+keyring = { version = "3", features = ["windows-native"] }
+
+[target.'cfg(any(target_os = "linux", target_os = "freebsd", target_os = "openbsd"))'.dependencies]
+keyring = { version = "3", features = ["sync-secret-service", "crypto-rust"] }

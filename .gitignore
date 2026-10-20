@@ -1,0 +1,7 @@
+.superpowers/
+node_modules
+target
+dist
+*.db
+.turbo
+apps/desktop/src-tauri/binaries

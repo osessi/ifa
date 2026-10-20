@@ -1,0 +1,28 @@
+import { describe, expect, it } from 'vitest';
+import { methods } from '../src/index';
+
+describe('methods', () => {
+  it('brain_init_requires_64_hex_key', () => {
+    const p = methods['brain.init'].params;
+    expect(p.safeParse({ dbPath: 'x', dbKeyHex: 'abc' }).success).toBe(false);
+    expect(p.safeParse({ dbPath: 'x', dbKeyHex: 'a'.repeat(64) }).success).toBe(true);
+    expect(p.safeParse({ dbPath: 'x', dbKeyHex: 'g'.repeat(64) }).success).toBe(false);
+  });
+
+  it('system.ping and audit.verify accept no params', () => {
+    for (const m of ['system.ping', 'audit.verify'] as const) {
+      expect(methods[m].params.safeParse(undefined).success).toBe(true);
+      expect(methods[m].params.safeParse({}).success).toBe(true);
+    }
+  });
+
+  it('validates results', () => {
+    expect(methods['system.ping'].result.safeParse({ pong: true, version: '1' }).success).toBe(true);
+    expect(methods['system.ping'].result.safeParse({ pong: false, version: '1' }).success).toBe(false);
+    expect(methods['audit.verify'].result.safeParse({ ok: false, brokenAt: 3 }).success).toBe(true);
+    expect(methods['audit.verify'].result.safeParse({ ok: true, brokenAt: null }).success).toBe(true);
+    expect(methods['settings.get'].result.safeParse({ value: null }).success).toBe(true);
+    expect(methods['settings.set'].params.safeParse({ key: 'k', value: { a: 1 } }).success).toBe(true);
+    expect(methods['settings.get'].params.safeParse({}).success).toBe(false);
+  });
+});

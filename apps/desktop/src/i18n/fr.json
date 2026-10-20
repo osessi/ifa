@@ -1,0 +1,19 @@
+{
+  "orb": {
+    "label": {
+      "sleeping": "Ifa est au repos",
+      "listening": "Ifa écoute",
+      "thinking": "Ifa réfléchit",
+      "acting": "Ifa agit",
+      "confirming": "Ifa attend votre confirmation",
+      "speaking": "Ifa parle",
+      "error": "Ifa a rencontré une erreur",
+      "offline": "Ifa démarre ou redémarre"
+    }
+  },
+  "settings": {
+    "autostart": {
+      "label": "Lancer Ifa à l’ouverture de session"
+    }
+  }
+}
