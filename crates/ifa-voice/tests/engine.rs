@@ -1,0 +1,1297 @@
+//! Moteur vocal : enchaînement des états, refus sans transcription, désactivations, mode
+//! parole (annulation d'écho, « Fa, stop », baisse du volume), pousser-pour-parler.
+//!
+//! Les tests sans modèle utilisent des briques factices. Les tests `#[ignore]` exigent les
+//! modèles (Silero, WeSpeaker, whisper base et small, ONNX Runtime) :
+//! `IFA_MODELS_DIR=... cargo test -p ifa-voice --test engine -- --ignored --test-threads=1`.
+
+use crossbeam_channel::{unbounded, Receiver, Sender};
+use ifa_voice::tts::{Synth, VoiceInfo};
+use ifa_voice::{
+    enroll, init_onnx, AudioSource, DisabledReason, Embedder, EngineCfg, EngineDeps, Lang,
+    ModelPaths, Playback, Playing, ProbSource, Reference, Segment, SpeakerModel, Stt, Transcriber,
+    TranscriptWake, Vad, VoiceEngine, VoiceError, VoiceEvent, VoiceState, Voiceprint, WakeDetector,
+    WakeMatch, WakeWords, WavSource, WhisperSize, FRAME, SAMPLE_RATE, WAKE_PROMPT,
+};
+use std::path::PathBuf;
+use std::sync::atomic::{AtomicUsize, Ordering};
+use std::sync::{Arc, Condvar, Mutex};
+use std::time::{Duration, Instant};
+
+const DIM: usize = 256;
+const FRAME_DURATION: Duration = Duration::from_millis(32);
+
+fn fixture(name: &str) -> PathBuf {
+    PathBuf::from(env!("CARGO_MANIFEST_DIR"))
+        .join("tests/fixtures")
+        .join(name)
+}
+
+fn wav_pcm(name: &str) -> Vec<f32> {
+    let mut source = WavSource::open(fixture(name)).expect("fixture WAV");
+    let mut pcm = Vec::new();
+    while let Some(frame) = source.next_frame().expect("trame") {
+        pcm.extend_from_slice(&frame);
+    }
+    pcm
+}
+
+fn wav(name: &str) -> Box<dyn AudioSource> {
+    Box::new(WavSource::open(fixture(name)).expect("fixture WAV"))
+}
+
+fn unit(axis: usize) -> Vec<f32> {
+    let mut v = vec![0.0; DIM];
+    v[axis] = 1.0;
+    v
+}
+
+fn owner_print() -> Voiceprint {
+    Voiceprint::from_vec(unit(0))
+}
+
+// --- événements ------------------------------------------------------------------------------
+
+type Log = Mutex<Vec<(Instant, VoiceEvent)>>;
+
+#[derive(Clone, Default)]
+struct Events(Arc<(Log, Condvar)>);
+
+impl Events {
+    fn sink(&self) -> impl Fn(VoiceEvent) + Send + 'static {
+        let events = self.clone();
+        move |event| {
+            let (list, cond) = &*events.0;
+            list.lock().unwrap().push((Instant::now(), event));
+            cond.notify_all();
+        }
+    }
+
+    fn all(&self) -> Vec<VoiceEvent> {
+        self.0
+             .0
+            .lock()
+            .unwrap()
+            .iter()
+            .map(|(_, e)| e.clone())
+            .collect()
+    }
+
+    fn at(&self, pred: impl Fn(&VoiceEvent) -> bool) -> Option<Instant> {
+        self.0
+             .0
+            .lock()
+            .unwrap()
+            .iter()
+            .find(|(_, e)| pred(e))
+            .map(|(t, _)| *t)
+    }
+
+    /// Attend un événement qui vérifie `pred` ; `false` après `timeout`.
+    fn wait_for(&self, timeout: Duration, pred: impl Fn(&VoiceEvent) -> bool) -> bool {
+        let deadline = Instant::now() + timeout;
+        let (list, cond) = &*self.0;
+        let mut guard = list.lock().unwrap();
+        loop {
+            if guard.iter().any(|(_, e)| pred(e)) {
+                return true;
+            }
+            let now = Instant::now();
+            if now >= deadline {
+                return false;
+            }
+            guard = cond.wait_timeout(guard, deadline - now).unwrap().0;
+        }
+    }
+
+    fn count(&self, pred: impl Fn(&VoiceEvent) -> bool) -> usize {
+        self.0
+             .0
+            .lock()
+            .unwrap()
+            .iter()
+            .filter(|(_, e)| pred(e))
+            .count()
+    }
+}
+
+fn is_state(state: VoiceState) -> impl Fn(&VoiceEvent) -> bool {
+    move |e| *e == VoiceEvent::State(state)
+}
+
+fn is_utterance(e: &VoiceEvent) -> bool {
+    matches!(e, VoiceEvent::Utterance { .. })
+}
+
+fn is_rejected(e: &VoiceEvent) -> bool {
+    matches!(e, VoiceEvent::Rejected { .. })
+}
+
+/// `expected` apparaît dans `events`, dans cet ordre (d'autres événements peuvent s'intercaler).
+fn assert_in_order(events: &[VoiceEvent], expected: &[VoiceEvent]) {
+    let mut it = events.iter();
+    for want in expected {
+        assert!(
+            it.any(|e| e == want),
+            "{want:?} manquant ou hors d'ordre dans {events:?}"
+        );
+    }
+}
+
+// --- briques factices ------------------------------------------------------------------------
+
+/// VAD factice : parole dès que la trame dépasse −40 dBFS.
+struct EnergyVad;
+
+impl ProbSource for EnergyVad {
+    fn prob(&mut self, frame: &[f32]) -> Result<f32, VoiceError> {
+        let rms = (frame.iter().map(|s| s * s).sum::<f32>() / frame.len() as f32).sqrt();
+        Ok(if rms > 0.01 { 0.9 } else { 0.0 })
+    }
+    fn reset(&mut self) {}
+}
+
+#[derive(Default)]
+struct Calls {
+    embed: AtomicUsize,
+    embed_at: Mutex<Vec<Instant>>,
+    check: AtomicUsize,
+    transcribe: Mutex<Vec<Option<String>>>,
+    speaking: Mutex<Vec<bool>>,
+    render: Mutex<Vec<(String, Option<String>)>>,
+}
+
+impl Calls {
+    fn checks(&self) -> usize {
+        self.check.load(Ordering::SeqCst)
+    }
+    fn transcriptions(&self) -> usize {
+        self.transcribe.lock().unwrap().len()
+    }
+}
+
+struct FakeEmbedder {
+    emb: Vec<f32>,
+    calls: Arc<Calls>,
+}
+
+impl Embedder for FakeEmbedder {
+    fn embed(&mut self, _pcm: &[f32]) -> Result<Vec<f32>, VoiceError> {
+        self.calls.embed_at.lock().unwrap().push(Instant::now());
+        self.calls.embed.fetch_add(1, Ordering::SeqCst);
+        Ok(self.emb.clone())
+    }
+}
+
+struct FakeWake {
+    result: WakeMatch,
+    calls: Arc<Calls>,
+}
+
+impl WakeDetector for FakeWake {
+    fn check(&mut self, _seg: &Segment) -> Result<WakeMatch, VoiceError> {
+        self.calls.check.fetch_add(1, Ordering::SeqCst);
+        Ok(self.result.clone())
+    }
+    fn set_speaking(&mut self, speaking: bool) {
+        self.calls.speaking.lock().unwrap().push(speaking);
+    }
+}
+
+struct FakeStt {
+    text: String,
+    calls: Arc<Calls>,
+}
+
+impl Transcriber for FakeStt {
+    fn transcribe(
+        &mut self,
+        _pcm: &[f32],
+        _lang: Lang,
+        prompt: Option<&str>,
+    ) -> Result<String, VoiceError> {
+        self.calls
+            .transcribe
+            .lock()
+            .unwrap()
+            .push(prompt.map(str::to_string));
+        Ok(self.text.clone())
+    }
+}
+
+struct FakeSynth {
+    pcm: Vec<f32>,
+    delay: Duration,
+    calls: Arc<Calls>,
+}
+
+impl Synth for FakeSynth {
+    fn voices(&self) -> Vec<VoiceInfo> {
+        Vec::new()
+    }
+    fn render(&mut self, text: &str, _voice_id: &str) -> Result<Vec<f32>, VoiceError> {
+        std::thread::sleep(self.delay);
+        let thread = std::thread::current().name().map(str::to_string);
+        self.calls
+            .render
+            .lock()
+            .unwrap()
+            .push((text.to_string(), thread));
+        Ok(self.pcm.clone())
+    }
+}
+
+/// Wrappers comptant les appels aux vraies briques (tests avec modèles).
+struct Spy<T> {
+    inner: T,
+    calls: Arc<Calls>,
+}
+
+impl Embedder for Spy<SpeakerModel> {
+    fn embed(&mut self, pcm: &[f32]) -> Result<Vec<f32>, VoiceError> {
+        self.calls.embed_at.lock().unwrap().push(Instant::now());
+        self.calls.embed.fetch_add(1, Ordering::SeqCst);
+        self.inner.embed(pcm)
+    }
+}
+
+impl WakeDetector for Spy<TranscriptWake> {
+    fn check(&mut self, seg: &Segment) -> Result<WakeMatch, VoiceError> {
+        self.calls.check.fetch_add(1, Ordering::SeqCst);
+        self.inner.check(seg)
+    }
+    fn set_speaking(&mut self, speaking: bool) {
+        self.calls.speaking.lock().unwrap().push(speaking);
+        self.inner.set_speaking(speaking);
+    }
+}
+
+impl Transcriber for Spy<Stt> {
+    fn transcribe(
+        &mut self,
+        pcm: &[f32],
+        lang: Lang,
+        prompt: Option<&str>,
+    ) -> Result<String, VoiceError> {
+        self.calls
+            .transcribe
+            .lock()
+            .unwrap()
+            .push(prompt.map(str::to_string));
+        self.inner.transcribe(pcm, lang, prompt)
+    }
+}
+
+/// Source qui compte ses appels : échoue toujours, ou sert un fichier WAV.
+struct CountingSource {
+    calls: Arc<AtomicUsize>,
+    inner: Option<WavSource>,
+}
+
+impl AudioSource for CountingSource {
+    fn next_frame(&mut self) -> Result<Option<[f32; FRAME]>, VoiceError> {
+        self.calls.fetch_add(1, Ordering::SeqCst);
+        match &mut self.inner {
+            Some(wav) => wav.next_frame(),
+            None => Err(VoiceError::Audio("micro débranché".into())),
+        }
+    }
+}
+
+/// Source alimentée trame par trame par le test.
+struct ChannelSource(Receiver<[f32; FRAME]>);
+
+impl AudioSource for ChannelSource {
+    fn next_frame(&mut self) -> Result<Option<[f32; FRAME]>, VoiceError> {
+        Ok(self.0.recv().ok())
+    }
+}
+
+// --- scène : Ifa parle, son écho revient dans le micro ---------------------------------------
+
+/// Bruit déterministe dans [-1, 1].
+struct Lcg(u64);
+
+impl Lcg {
+    fn next(&mut self) -> f32 {
+        self.0 = self
+            .0
+            .wrapping_mul(6_364_136_223_846_793_005)
+            .wrapping_add(1_442_695_040_888_963_407);
+        ((self.0 >> 33) as f32 / 2_147_483_648.0) - 1.0
+    }
+}
+
+/// Réponse impulsionnelle d'une petite pièce (comme tests/aec.rs) : trajet direct à 40 ms,
+/// quelques réflexions, queue diffuse de 0,2 s.
+fn room_ir() -> Vec<f32> {
+    let ms = |t: f32| (t * SAMPLE_RATE as f32 / 1000.0) as usize;
+    let mut ir = vec![0.0f32; ms(240.0)];
+    for (t, g) in [
+        (40.0, 0.8),
+        (43.5, -0.35),
+        (51.0, 0.25),
+        (58.0, -0.18),
+        (72.0, 0.12),
+    ] {
+        ir[ms(t)] += g;
+    }
+    let mut rnd = Lcg(7);
+    let start = ms(45.0);
+    for (i, v) in ir.iter_mut().enumerate().skip(start) {
+        let t = (i - start) as f32 / SAMPLE_RATE as f32;
+        *v += 0.08 * rnd.next() * (-6.9 * t / 0.2).exp();
+    }
+    ir
+}
+
+fn convolve(x: &[f32], h: &[f32]) -> Vec<f32> {
+    let mut y = vec![0.0f32; x.len()];
+    for (i, &xi) in x.iter().enumerate() {
+        if xi == 0.0 {
+            continue;
+        }
+        for (k, &hk) in h.iter().enumerate() {
+            if let Some(v) = y.get_mut(i + k) {
+                *v += xi * hk;
+            }
+        }
+    }
+    y
+}
+
+fn rms_active(x: &[f32]) -> f32 {
+    let active: Vec<f32> = x.iter().copied().filter(|v| v.abs() > 1e-3).collect();
+    (active.iter().map(|v| v * v).sum::<f32>() / active.len().max(1) as f32).sqrt()
+}
+
+#[derive(Default)]
+struct SceneState {
+    /// Trames émises depuis le début.
+    frames: usize,
+    /// Trame à laquelle la lecture a commencé.
+    started: Option<usize>,
+    /// Échantillon (relatif au début de la lecture) où `stop` a coupé la lecture.
+    stop_sample: Option<usize>,
+    stop_at: Option<Instant>,
+    plays: usize,
+    gains: Vec<f32>,
+    /// Fin (relative au début de la lecture) de la dernière fenêtre de référence lue : la
+    /// lecture est finie quand le moteur a consommé toute la référence.
+    pulled: i64,
+    t0: Option<Instant>,
+}
+
+/// Lecteur factice et micro synchronisés : avant `play`, le micro rend du silence (au rythme
+/// réel) ; ensuite il rend l'écho de la référence (coupé à `stop`) plus la voix de
+/// l'utilisateur, à vitesse libre ou au rythme réel. La référence lue par le moteur est la
+/// partie jouée de `reference`, datée sur la même horloge que les trames.
+struct Scene {
+    reference: Vec<f32>,
+    echo: Vec<f32>,
+    voice: Vec<f32>,
+    realtime: bool,
+    state: Mutex<SceneState>,
+}
+
+impl Scene {
+    /// Parole d'Ifa (`ifa_speech_ref`) et son écho ; `voice` (s'il y en a une) commence
+    /// `voice_at` secondes après le début de la lecture, `voice_db` au-dessus de l'écho.
+    fn new(voice: Option<&str>, voice_at: f32, voice_db: f32, realtime: bool) -> Arc<Self> {
+        let mut reference = wav_pcm("ifa_speech_ref.wav");
+        reference.resize(reference.len().next_multiple_of(FRAME) + 32 * FRAME, 0.0);
+        let mut echo = convolve(&reference, &room_ir());
+        let mut user = vec![0.0f32; reference.len()];
+        if let Some(name) = voice {
+            let pcm = wav_pcm(name);
+            // Écho ramené au niveau de la voix, moins `voice_db`.
+            let gain = rms_active(&pcm) * 10f32.powf(-voice_db / 20.0) / rms_active(&echo);
+            echo.iter_mut().for_each(|e| *e *= gain);
+            let at = (voice_at * SAMPLE_RATE as f32) as usize;
+            user[at..at + pcm.len()].copy_from_slice(&pcm);
+        } else {
+            let gain = 0.1 / rms_active(&echo);
+            echo.iter_mut().for_each(|e| *e *= gain);
+        }
+        Arc::new(Self {
+            reference,
+            echo,
+            voice: user,
+            realtime,
+            state: Mutex::new(SceneState::default()),
+        })
+    }
+
+    fn stop_at(&self) -> Option<Instant> {
+        self.state.lock().unwrap().stop_at
+    }
+
+    fn gains(&self) -> Vec<f32> {
+        self.state.lock().unwrap().gains.clone()
+    }
+
+    fn plays(&self) -> usize {
+        self.state.lock().unwrap().plays
+    }
+}
+
+struct SceneSource(Arc<Scene>);
+
+impl AudioSource for SceneSource {
+    fn next_frame(&mut self) -> Result<Option<[f32; FRAME]>, VoiceError> {
+        Ok(self.next_frame_timed()?.map(|(f, _)| f))
+    }
+
+    fn next_frame_timed(&mut self) -> Result<Option<([f32; FRAME], Instant)>, VoiceError> {
+        let scene = &self.0;
+        let (started, k, t0) = {
+            let mut st = scene.state.lock().unwrap();
+            let t0 = *st.t0.get_or_insert_with(Instant::now);
+            (st.started, st.frames, t0)
+        };
+        let at = t0 + FRAME_DURATION * k as u32;
+        if started.is_none() || scene.realtime {
+            if let Some(wait) = at.checked_duration_since(Instant::now()) {
+                std::thread::sleep(wait);
+            }
+        }
+        let mut st = scene.state.lock().unwrap();
+        st.frames += 1;
+        let mut frame = [0.0; FRAME];
+        if let Some(start) = st.started {
+            let rel = (k - start) * FRAME;
+            if rel >= scene.reference.len() {
+                return Ok(None);
+            }
+            for (n, s) in frame.iter_mut().enumerate() {
+                let i = rel + n;
+                let echo = if st.stop_sample.is_none_or(|stop| i < stop) {
+                    scene.echo[i]
+                } else {
+                    0.0
+                };
+                *s = echo + scene.voice[i];
+            }
+        }
+        Ok(Some((frame, at)))
+    }
+}
+
+struct ScenePlaying(Arc<Scene>);
+
+impl Playing for ScenePlaying {
+    fn is_finished(&self) -> bool {
+        let st = self.0.state.lock().unwrap();
+        st.stop_sample.is_some() || st.pulled >= self.0.reference.len() as i64
+    }
+    fn error(&self) -> Option<VoiceError> {
+        None
+    }
+}
+
+struct SceneRef(Arc<Scene>);
+
+impl Reference for SceneRef {
+    fn pull(&mut self, out: &mut [f32], at: Instant) -> usize {
+        out.fill(0.0);
+        let mut st = self.0.state.lock().unwrap();
+        let (Some(start), Some(t0)) = (st.started, st.t0) else {
+            return 0;
+        };
+        let abs = (at.saturating_duration_since(t0).as_secs_f64() * f64::from(SAMPLE_RATE)).round()
+            as i64;
+        let rel = abs - (start * FRAME) as i64;
+        st.pulled = st.pulled.max(rel + out.len() as i64);
+        let mut played = 0;
+        for (n, s) in out.iter_mut().enumerate() {
+            let i = rel + n as i64;
+            if i < 0 || i as usize >= self.0.reference.len() {
+                continue;
+            }
+            if st.stop_sample.is_some_and(|stop| i as usize >= stop) {
+                continue;
+            }
+            *s = self.0.reference[i as usize];
+            played += 1;
+        }
+        played
+    }
+}
+
+struct ScenePlayer(Arc<Scene>);
+
+impl Playback for ScenePlayer {
+    fn play(&self, _pcm: Vec<f32>) -> Box<dyn Playing> {
+        let mut st = self.0.state.lock().unwrap();
+        st.plays += 1;
+        if st.started.is_none() {
+            st.started = Some(st.frames);
+        }
+        Box::new(ScenePlaying(Arc::clone(&self.0)))
+    }
+    fn stop(&self) {
+        let mut st = self.0.state.lock().unwrap();
+        if st.stop_sample.is_none() {
+            let rel = st.started.map_or(0, |s| (st.frames - s) * FRAME);
+            st.stop_sample = Some(rel);
+            st.stop_at = Some(Instant::now());
+        }
+    }
+    fn set_gain(&self, gain: f32) {
+        self.0.state.lock().unwrap().gains.push(gain);
+    }
+    fn reference(&self) -> Box<dyn Reference> {
+        Box::new(SceneRef(Arc::clone(&self.0)))
+    }
+}
+
+// --- assemblage avec briques factices --------------------------------------------------------
+
+struct Fakes {
+    emb: Vec<f32>,
+    wake: WakeMatch,
+    stt: String,
+    synth_delay: Duration,
+    print: Option<Voiceprint>,
+    scene: Arc<Scene>,
+}
+
+impl Default for Fakes {
+    fn default() -> Self {
+        Self {
+            emb: unit(0),
+            wake: WakeMatch::Wake {
+                command: "ouvre mes documents".into(),
+            },
+            stt: "Ifa, ouvre mes documents".into(),
+            synth_delay: Duration::ZERO,
+            print: Some(owner_print()),
+            scene: Scene::new(None, 0.0, 0.0, false),
+        }
+    }
+}
+
+fn fake_deps(fakes: Fakes, calls: &Arc<Calls>) -> EngineDeps {
+    EngineDeps {
+        vad: Box::new(EnergyVad),
+        wake: Box::new(FakeWake {
+            result: fakes.wake,
+            calls: Arc::clone(calls),
+        }),
+        speaker: Box::new(FakeEmbedder {
+            emb: fakes.emb,
+            calls: Arc::clone(calls),
+        }),
+        stt: Box::new(FakeStt {
+            text: fakes.stt,
+            calls: Arc::clone(calls),
+        }),
+        synth: Box::new(FakeSynth {
+            pcm: vec![0.1; 1600],
+            delay: fakes.synth_delay,
+            calls: Arc::clone(calls),
+        }),
+        player: Arc::new(ScenePlayer(fakes.scene)),
+        voiceprint: fakes.print,
+    }
+}
+
+const WAIT: Duration = Duration::from_secs(5);
+
+// --- tests sans modèle -----------------------------------------------------------------------
+
+#[test]
+fn not_enrolled_disables() {
+    let calls = Arc::new(Calls::default());
+    let source_calls = Arc::new(AtomicUsize::new(0));
+    let events = Events::default();
+    let fakes = Fakes {
+        print: None,
+        ..Fakes::default()
+    };
+    let engine = VoiceEngine::start(
+        EngineCfg::default(),
+        Box::new(CountingSource {
+            calls: Arc::clone(&source_calls),
+            inner: Some(WavSource::open(fixture("owner_ifa_cmd_1.wav")).unwrap()),
+        }),
+        fake_deps(fakes, &calls),
+        events.sink(),
+    );
+    assert!(events.wait_for(
+        WAIT,
+        is_state(VoiceState::Disabled(DisabledReason::NotEnrolled))
+    ));
+    engine.push_to_talk(true);
+    std::thread::sleep(Duration::from_millis(300));
+    engine.push_to_talk(false);
+    std::thread::sleep(Duration::from_millis(300));
+    engine.shutdown();
+    assert_eq!(
+        events.all().first(),
+        Some(&VoiceEvent::State(VoiceState::Disabled(
+            DisabledReason::NotEnrolled
+        )))
+    );
+    assert_eq!(calls.transcriptions(), 0);
+    assert_eq!(calls.checks(), 0);
+    assert_eq!(calls.embed.load(Ordering::SeqCst), 0);
+    assert_eq!(events.count(is_utterance), 0);
+    // Rien n'est même écouté sans empreinte.
+    assert_eq!(source_calls.load(Ordering::SeqCst), 0);
+}
+
+#[test]
+fn source_error_disables_without_retry_loop() {
+    let calls = Arc::new(Calls::default());
+    let source_calls = Arc::new(AtomicUsize::new(0));
+    let events = Events::default();
+    let engine = VoiceEngine::start(
+        EngineCfg::default(),
+        Box::new(CountingSource {
+            calls: Arc::clone(&source_calls),
+            inner: None,
+        }),
+        fake_deps(Fakes::default(), &calls),
+        events.sink(),
+    );
+    let disabled = is_state(VoiceState::Disabled(DisabledReason::MicUnavailable));
+    assert!(events.wait_for(WAIT, &disabled));
+    let after_error = source_calls.load(Ordering::SeqCst);
+    std::thread::sleep(Duration::from_secs(2));
+    assert_eq!(source_calls.load(Ordering::SeqCst), after_error, "relance");
+    assert_eq!(after_error, 1);
+    assert_eq!(events.count(&disabled), 1);
+    // Le moteur répond toujours : Ifa peut encore parler.
+    engine.say("Bonjour");
+    assert!(events.wait_for(WAIT, is_state(VoiceState::Speaking)));
+    engine.shutdown();
+}
+
+#[test]
+fn owner_command_reuses_the_wake_command() {
+    let calls = Arc::new(Calls::default());
+    let events = Events::default();
+    let engine = VoiceEngine::start(
+        EngineCfg::default(),
+        wav("owner_ifa_cmd_1.wav"),
+        fake_deps(Fakes::default(), &calls),
+        events.sink(),
+    );
+    assert!(events.wait_for(WAIT, is_utterance));
+    assert!(events.wait_for(WAIT, is_state(VoiceState::Idle)));
+    engine.shutdown();
+    let all = events.all();
+    assert_in_order(
+        &all,
+        &[
+            VoiceEvent::State(VoiceState::Idle),
+            VoiceEvent::State(VoiceState::Listening),
+            VoiceEvent::State(VoiceState::Verifying),
+            VoiceEvent::State(VoiceState::Transcribing),
+            VoiceEvent::Utterance {
+                text: "ouvre mes documents".into(),
+                lang: "fr".into(),
+                score: 1.0,
+            },
+            VoiceEvent::State(VoiceState::Idle),
+        ],
+    );
+    assert_eq!(events.count(is_utterance), 1);
+    assert_eq!(calls.checks(), 1);
+    // La commande vient du détecteur : aucune seconde transcription.
+    assert_eq!(calls.transcriptions(), 0);
+}
+
+#[test]
+fn other_voice_is_rejected_before_any_transcription() {
+    let calls = Arc::new(Calls::default());
+    let events = Events::default();
+    let fakes = Fakes {
+        emb: unit(1),
+        ..Fakes::default()
+    };
+    let engine = VoiceEngine::start(
+        EngineCfg::default(),
+        wav("other_ifa_cmd_1.wav"),
+        fake_deps(fakes, &calls),
+        events.sink(),
+    );
+    assert!(events.wait_for(WAIT, is_rejected));
+    assert!(events.wait_for(WAIT, is_state(VoiceState::Idle)));
+    std::thread::sleep(Duration::from_millis(200));
+    engine.shutdown();
+    assert!(events.all().contains(&VoiceEvent::Rejected { score: 0.0 }));
+    assert_eq!(events.count(is_utterance), 0);
+    assert_eq!(events.count(is_state(VoiceState::Transcribing)), 0);
+    assert_eq!(calls.checks(), 0);
+    assert_eq!(calls.transcriptions(), 0);
+}
+
+#[test]
+fn owner_speech_under_one_second_is_rejected() {
+    let calls = Arc::new(Calls::default());
+    let events = Events::default();
+    let (tx, rx) = unbounded();
+    let engine = VoiceEngine::start(
+        EngineCfg::default(),
+        Box::new(ChannelSource(rx)),
+        fake_deps(Fakes::default(), &calls),
+        events.sink(),
+    );
+    // 0,64 s de son (au-dessus du minimum du segmenteur, sous MIN_ACCEPT_MS) puis du silence.
+    let tone: [f32; FRAME] = std::array::from_fn(|i| 0.2 * (i as f32 * 0.2).sin());
+    send_frames(&tx, &[[0.0; FRAME]; 10]);
+    send_frames(&tx, &[tone; 20]);
+    send_frames(&tx, &[[0.0; FRAME]; 20]);
+    assert!(events.wait_for(WAIT, is_rejected));
+    engine.shutdown();
+    assert!(events.all().contains(&VoiceEvent::Rejected { score: 1.0 }));
+    assert_eq!(calls.checks(), 0);
+}
+
+fn send_frames(tx: &Sender<[f32; FRAME]>, frames: &[[f32; FRAME]]) {
+    for f in frames {
+        tx.send(*f).unwrap();
+    }
+}
+
+fn frames_of(pcm: &[f32]) -> Vec<[f32; FRAME]> {
+    pcm.chunks(FRAME)
+        .map(|c| {
+            let mut f = [0.0; FRAME];
+            f[..c.len()].copy_from_slice(c);
+            f
+        })
+        .collect()
+}
+
+#[test]
+fn push_to_talk_skips_the_wake_word() {
+    let calls = Arc::new(Calls::default());
+    let events = Events::default();
+    let (tx, rx) = unbounded();
+    let engine = VoiceEngine::start(
+        EngineCfg::default(),
+        Box::new(ChannelSource(rx)),
+        fake_deps(Fakes::default(), &calls),
+        events.sink(),
+    );
+    assert!(events.wait_for(WAIT, is_state(VoiceState::Idle)));
+    engine.push_to_talk(true);
+    assert!(events.wait_for(WAIT, is_state(VoiceState::Listening)));
+    send_frames(&tx, &frames_of(&wav_pcm("owner_ifa_cmd_1.wav")));
+    std::thread::sleep(Duration::from_millis(300));
+    engine.push_to_talk(false);
+    assert!(events.wait_for(WAIT, is_utterance));
+    assert!(events.wait_for(WAIT, is_state(VoiceState::Idle)));
+    engine.shutdown();
+    assert_in_order(
+        &events.all(),
+        &[
+            VoiceEvent::State(VoiceState::Listening),
+            VoiceEvent::State(VoiceState::Verifying),
+            VoiceEvent::State(VoiceState::Transcribing),
+            // Le mot d'éveil dit par habitude est retiré.
+            VoiceEvent::Utterance {
+                text: "ouvre mes documents".into(),
+                lang: "fr".into(),
+                score: 1.0,
+            },
+        ],
+    );
+    assert_eq!(
+        calls.checks(),
+        0,
+        "pas de mot d'éveil en pousser-pour-parler"
+    );
+    assert_eq!(calls.embed.load(Ordering::SeqCst), 1, "empreinte vérifiée");
+    assert_eq!(
+        *calls.transcribe.lock().unwrap(),
+        vec![Some(WAKE_PROMPT.to_string())]
+    );
+    // Le segment n'est pas transmis une seconde fois par le segmenteur.
+    assert_eq!(events.count(is_utterance), 1);
+}
+
+#[test]
+fn push_to_talk_still_checks_the_voiceprint() {
+    let calls = Arc::new(Calls::default());
+    let events = Events::default();
+    let (tx, rx) = unbounded();
+    let fakes = Fakes {
+        emb: unit(1),
+        ..Fakes::default()
+    };
+    let engine = VoiceEngine::start(
+        EngineCfg::default(),
+        Box::new(ChannelSource(rx)),
+        fake_deps(fakes, &calls),
+        events.sink(),
+    );
+    engine.push_to_talk(true);
+    assert!(events.wait_for(WAIT, is_state(VoiceState::Listening)));
+    send_frames(&tx, &frames_of(&wav_pcm("other_ifa_cmd_1.wav")));
+    std::thread::sleep(Duration::from_millis(300));
+    engine.push_to_talk(false);
+    assert!(events.wait_for(WAIT, is_rejected));
+    engine.shutdown();
+    assert_eq!(calls.transcriptions(), 0);
+    assert_eq!(events.count(is_utterance), 0);
+}
+
+#[test]
+fn say_speaks_from_the_engine_thread_then_returns_to_idle() {
+    let calls = Arc::new(Calls::default());
+    let events = Events::default();
+    let scene = Scene::new(None, 0.0, 0.0, false);
+    let fakes = Fakes {
+        scene: Arc::clone(&scene),
+        ..Fakes::default()
+    };
+    let engine = VoiceEngine::start(
+        EngineCfg::default(),
+        Box::new(SceneSource(Arc::clone(&scene))),
+        fake_deps(fakes, &calls),
+        events.sink(),
+    );
+    assert!(events.wait_for(WAIT, is_state(VoiceState::Idle)));
+    engine.say("Il est quinze heures.");
+    assert!(events.wait_for(WAIT, is_state(VoiceState::Speaking)));
+    assert!(events.wait_for(WAIT, |e| { *e == VoiceEvent::State(VoiceState::Idle) }));
+    let speaking_at = events.at(is_state(VoiceState::Speaking)).unwrap();
+    assert!(events.wait_for(WAIT, |_| calls.speaking.lock().unwrap().len() == 2));
+    engine.shutdown();
+    let last_idle = events
+        .0
+         .0
+        .lock()
+        .unwrap()
+        .iter()
+        .rev()
+        .find(|(_, e)| *e == VoiceEvent::State(VoiceState::Idle))
+        .map(|(t, _)| *t)
+        .unwrap();
+    assert!(last_idle > speaking_at);
+    assert_eq!(scene.plays(), 1);
+    assert_eq!(*calls.speaking.lock().unwrap(), vec![true, false]);
+    let render = calls.render.lock().unwrap();
+    assert_eq!(render.len(), 1);
+    assert_eq!(render[0].0, "Il est quinze heures.");
+    // Rendu sur le fil du moteur, jamais sur celui de l'appelant.
+    assert_ne!(
+        render[0].1,
+        std::thread::current().name().map(str::to_string)
+    );
+    assert_eq!(render[0].1.as_deref(), Some("ifa-voice"));
+}
+
+#[test]
+fn stop_speaking_cancels_a_say_still_rendering() {
+    let calls = Arc::new(Calls::default());
+    let events = Events::default();
+    let scene = Scene::new(None, 0.0, 0.0, false);
+    let fakes = Fakes {
+        scene: Arc::clone(&scene),
+        synth_delay: Duration::from_millis(300),
+        ..Fakes::default()
+    };
+    let engine = VoiceEngine::start(
+        EngineCfg::default(),
+        Box::new(SceneSource(Arc::clone(&scene))),
+        fake_deps(fakes, &calls),
+        events.sink(),
+    );
+    engine.say("Une longue réponse.");
+    // Le rendu a commencé (300 ms) quand l'utilisateur coupe.
+    std::thread::sleep(Duration::from_millis(100));
+    engine.stop_speaking();
+    std::thread::sleep(Duration::from_millis(800));
+    engine.shutdown();
+    assert_eq!(calls.render.lock().unwrap().len(), 1);
+    assert_eq!(scene.plays(), 0, "rendu annulé avant la lecture");
+    assert_eq!(events.count(is_state(VoiceState::Speaking)), 0);
+}
+
+#[test]
+fn stop_detected_while_speaking_stops_the_player() {
+    let calls = Arc::new(Calls::default());
+    let events = Events::default();
+    let scene = Scene::new(Some("owner_fa_stop.wav"), 2.4, 0.0, false);
+    let fakes = Fakes {
+        scene: Arc::clone(&scene),
+        wake: WakeMatch::Stop,
+        ..Fakes::default()
+    };
+    let engine = VoiceEngine::start(
+        EngineCfg::default(),
+        Box::new(SceneSource(Arc::clone(&scene))),
+        fake_deps(fakes, &calls),
+        events.sink(),
+    );
+    engine.say("Il est quinze heures trente.");
+    assert!(events.wait_for(WAIT, |e| *e == VoiceEvent::StopRequested));
+    assert!(events.wait_for(WAIT, |_| calls.speaking.lock().unwrap().len() == 2));
+    engine.shutdown();
+    assert!(scene.stop_at().is_some(), "player.stop() appelé");
+    assert_eq!(*calls.speaking.lock().unwrap(), vec![true, false]);
+    assert_in_order(
+        &events.all(),
+        &[
+            VoiceEvent::State(VoiceState::Speaking),
+            VoiceEvent::StopRequested,
+            VoiceEvent::State(VoiceState::Idle),
+        ],
+    );
+    // En mode parole : ni écoute, ni vérification, ni transcription de commande.
+    assert_eq!(events.count(is_state(VoiceState::Listening)), 0);
+    assert_eq!(events.count(is_utterance), 0);
+    assert_eq!(calls.transcriptions(), 0);
+}
+
+#[test]
+fn stop_needs_a_human_voice() {
+    let calls = Arc::new(Calls::default());
+    let events = Events::default();
+    let scene = Scene::new(Some("owner_fa_stop.wav"), 2.4, 0.0, false);
+    // Embedding sans rapport avec l'empreinte : sous STOP_THRESHOLD.
+    let fakes = Fakes {
+        scene: Arc::clone(&scene),
+        wake: WakeMatch::Stop,
+        emb: unit(1),
+        ..Fakes::default()
+    };
+    let engine = VoiceEngine::start(
+        EngineCfg::default(),
+        Box::new(SceneSource(Arc::clone(&scene))),
+        fake_deps(fakes, &calls),
+        events.sink(),
+    );
+    engine.say("Il est quinze heures trente.");
+    assert!(events.wait_for(WAIT, is_state(VoiceState::Speaking)));
+    assert!(events.wait_for(Duration::from_secs(10), |_| {
+        calls.speaking.lock().unwrap().len() == 2
+    }));
+    // Avant `shutdown`, qui coupe la lecture.
+    assert!(scene.stop_at().is_none());
+    engine.shutdown();
+    assert!(calls.embed.load(Ordering::SeqCst) >= 1);
+    assert_eq!(calls.checks(), 0);
+    assert_eq!(events.count(|e| *e == VoiceEvent::StopRequested), 0);
+}
+
+/// Baisse du volume de la synthèse pendant la parole d'Ifa : seulement si la sortie de
+/// l'annulation dépasse nettement l'écho prédit.
+fn duck_gains(voice: Option<&str>, voice_db: f32) -> Vec<f32> {
+    let calls = Arc::new(Calls::default());
+    let events = Events::default();
+    let scene = Scene::new(voice, 2.4, voice_db, false);
+    let fakes = Fakes {
+        scene: Arc::clone(&scene),
+        wake: WakeMatch::None,
+        ..Fakes::default()
+    };
+    let engine = VoiceEngine::start(
+        EngineCfg::default(),
+        Box::new(SceneSource(Arc::clone(&scene))),
+        fake_deps(fakes, &calls),
+        events.sink(),
+    );
+    engine.say("Il est quinze heures trente.");
+    assert!(events.wait_for(WAIT, is_state(VoiceState::Speaking)));
+    assert!(events.wait_for(Duration::from_secs(10), |_| {
+        calls.speaking.lock().unwrap().len() == 2
+    }));
+    engine.shutdown();
+    scene.gains()
+}
+
+#[test]
+fn own_echo_never_ducks_the_voice() {
+    let gains = duck_gains(None, 0.0);
+    assert!(gains.iter().all(|&g| g >= 1.0), "{gains:?}");
+}
+
+#[test]
+fn user_voice_over_the_echo_ducks_then_restores() {
+    let gains = duck_gains(Some("owner_ifa_cmd_4.wav"), 6.0);
+    assert!(gains.iter().any(|&g| g < 1.0), "pas de baisse : {gains:?}");
+    assert_eq!(gains.last(), Some(&1.0), "volume rétabli : {gains:?}");
+}
+
+// --- tests avec modèles ----------------------------------------------------------------------
+
+fn models() -> Option<ModelPaths> {
+    match std::env::var_os("IFA_MODELS_DIR") {
+        Some(dir) => {
+            let paths = ModelPaths {
+                dir: PathBuf::from(dir),
+            };
+            init_onnx(&paths.onnxruntime_dylib()).expect("init ONNX Runtime");
+            Some(paths)
+        }
+        None => {
+            eprintln!("IFA_MODELS_DIR non défini : test ignoré (voir README, section « Modèles »)");
+            None
+        }
+    }
+}
+
+const THREADS: u32 = 8;
+
+fn real_print(speaker: &mut SpeakerModel) -> Voiceprint {
+    enroll(speaker, &wav_pcm("owner_enroll_30s.wav")).expect("enrôlement")
+}
+
+fn real_deps(paths: &ModelPaths, calls: &Arc<Calls>, scene: Arc<Scene>) -> EngineDeps {
+    let mut speaker = SpeakerModel::new(paths).expect("WeSpeaker");
+    let print = real_print(&mut speaker);
+    let mut wake = TranscriptWake::with_models(paths, THREADS, WakeWords::default());
+    // Charge whisper base (passe de détection) avant la mesure.
+    wake.check(&Segment {
+        pcm: vec![0.0; SAMPLE_RATE as usize],
+        start_ms: 0,
+        truncated: false,
+        speech_ms: 0,
+    })
+    .expect("préchauffage");
+    EngineDeps {
+        vad: Box::new(Vad::new(paths).expect("Silero")),
+        wake: Box::new(Spy {
+            inner: wake,
+            calls: Arc::clone(calls),
+        }),
+        speaker: Box::new(Spy {
+            inner: speaker,
+            calls: Arc::clone(calls),
+        }),
+        stt: Box::new(Spy {
+            inner: Stt::new(paths, WhisperSize::SmallQ5_1, THREADS),
+            calls: Arc::clone(calls),
+        }),
+        synth: Box::new(FakeSynth {
+            pcm: wav_pcm("ifa_speech_ref.wav"),
+            delay: Duration::ZERO,
+            calls: Arc::clone(calls),
+        }),
+        player: Arc::new(ScenePlayer(scene)),
+        voiceprint: Some(print),
+    }
+}
+
+#[test]
+#[ignore = "exige Silero, WeSpeaker, whisper base et small (IFA_MODELS_DIR)"]
+fn owner_command_emits_utterance() {
+    let Some(paths) = models() else { return };
+    let calls = Arc::new(Calls::default());
+    let events = Events::default();
+    let engine = VoiceEngine::start(
+        EngineCfg::default(),
+        wav("owner_ifa_cmd_1.wav"),
+        real_deps(&paths, &calls, Scene::new(None, 0.0, 0.0, false)),
+        events.sink(),
+    );
+    assert!(events.wait_for(Duration::from_secs(30), is_utterance));
+    engine.shutdown();
+    let all = events.all();
+    eprintln!("{all:?}");
+    let text = all
+        .iter()
+        .find_map(|e| match e {
+            VoiceEvent::Utterance { text, lang, score } => {
+                assert_eq!(lang, "fr");
+                assert!(*score >= ifa_voice::ACCEPT_THRESHOLD, "{score}");
+                Some(text.clone())
+            }
+            _ => None,
+        })
+        .unwrap();
+    assert_in_order(
+        &all,
+        &[
+            VoiceEvent::State(VoiceState::Listening),
+            VoiceEvent::State(VoiceState::Verifying),
+            VoiceEvent::State(VoiceState::Transcribing),
+        ],
+    );
+    assert!(!text.is_empty());
+    assert!(!text.to_lowercase().starts_with("ifa"), "{text}");
+    assert!(text.to_lowercase().contains("ouvre"), "{text}");
+    assert_eq!(calls.transcriptions(), 0, "commande reprise du détecteur");
+}
+
+#[test]
+#[ignore = "exige Silero, WeSpeaker, whisper base et small (IFA_MODELS_DIR)"]
+fn other_voice_is_rejected_without_text() {
+    let Some(paths) = models() else { return };
+    let calls = Arc::new(Calls::default());
+    let events = Events::default();
+    let engine = VoiceEngine::start(
+        EngineCfg::default(),
+        wav("other_ifa_cmd_1.wav"),
+        real_deps(&paths, &calls, Scene::new(None, 0.0, 0.0, false)),
+        events.sink(),
+    );
+    assert!(events.wait_for(Duration::from_secs(30), is_rejected));
+    std::thread::sleep(Duration::from_millis(500));
+    engine.shutdown();
+    let all = events.all();
+    eprintln!("{all:?}");
+    assert_eq!(events.count(is_utterance), 0);
+    assert_eq!(
+        calls.checks(),
+        0,
+        "rien n'est transcrit pour une voix refusée"
+    );
+    assert_eq!(calls.transcriptions(), 0);
+}
+
+/// « Fa, stop » dit pendant qu'Ifa parle, `voice_db` au-dessus de son écho : renvoie la
+/// latence entre la fin du segment et `player.stop()`.
+fn stop_latency(paths: &ModelPaths, voice_db: f32) -> Duration {
+    let calls = Arc::new(Calls::default());
+    let events = Events::default();
+    // Temps réel : la latence se mesure comme au micro.
+    let scene = Scene::new(Some("owner_fa_stop.wav"), 2.4, voice_db, true);
+    let engine = VoiceEngine::start(
+        EngineCfg::default(),
+        Box::new(SceneSource(Arc::clone(&scene))),
+        real_deps(paths, &calls, Arc::clone(&scene)),
+        events.sink(),
+    );
+    engine.say("Il est quinze heures trente.");
+    let stopped = events.wait_for(Duration::from_secs(15), |e| *e == VoiceEvent::StopRequested);
+    engine.shutdown();
+    eprintln!(
+        "voix {voice_db:+} dB : {:?} ; segments vérifiés {}, détecteur {}",
+        events.all(),
+        calls.embed.load(Ordering::SeqCst),
+        calls.checks()
+    );
+    assert!(stopped, "voix {voice_db:+} dB : pas d'arrêt");
+    let stop_at = scene.stop_at().expect("player.stop() appelé");
+    // Fin du segment : le moteur le reçoit et calcule aussitôt l'empreinte.
+    let segment_end = calls
+        .embed_at
+        .lock()
+        .unwrap()
+        .iter()
+        .copied()
+        .filter(|&t| t <= stop_at)
+        .max()
+        .expect("segment vérifié");
+    assert_eq!(*calls.speaking.lock().unwrap(), vec![true, false]);
+    assert_eq!(events.count(is_utterance), 0);
+    stop_at - segment_end
+}
+
+#[test]
+#[ignore = "exige Silero, WeSpeaker, whisper base et small (IFA_MODELS_DIR)"]
+fn stop_while_speaking() {
+    let Some(paths) = models() else { return };
+    // Voix au niveau de l'écho, puis écho 6 dB plus fort que la voix (comme tests/aec.rs).
+    for voice_db in [-6.0, 0.0] {
+        let latency = stop_latency(&paths, voice_db);
+        eprintln!("voix {voice_db:+} dB : arrêt {latency:?} après la fin du segment");
+        assert!(latency < Duration::from_millis(300), "{latency:?}");
+    }
+}
+
+#[test]
+#[ignore = "exige Silero, WeSpeaker, whisper base et small (IFA_MODELS_DIR)"]
+fn own_echo_never_stops_ifa() {
+    let Some(paths) = models() else { return };
+    let calls = Arc::new(Calls::default());
+    let events = Events::default();
+    let scene = Scene::new(None, 0.0, 0.0, true);
+    let engine = VoiceEngine::start(
+        EngineCfg::default(),
+        Box::new(SceneSource(Arc::clone(&scene))),
+        real_deps(&paths, &calls, Arc::clone(&scene)),
+        events.sink(),
+    );
+    engine.say("Il est quinze heures trente.");
+    assert!(events.wait_for(Duration::from_secs(15), |_| {
+        calls.speaking.lock().unwrap().len() == 2
+    }));
+    // Avant `shutdown`, qui coupe la lecture.
+    let stopped = scene.stop_at();
+    engine.shutdown();
+    eprintln!(
+        "{:?} ; segments vérifiés : {}",
+        events.all(),
+        calls.embed.load(Ordering::SeqCst)
+    );
+    assert!(stopped.is_none());
+    assert_eq!(events.count(|e| *e == VoiceEvent::StopRequested), 0);
+    assert_eq!(events.count(is_utterance), 0);
+    assert!(
+        scene.gains().iter().all(|&g| g >= 1.0),
+        "{:?}",
+        scene.gains()
+    );
+}
+
+/// Silence bouclé, cadencé en temps réel.
+struct LoopedSilence {
+    inner: WavSource,
+    until: Instant,
+}
+
+impl AudioSource for LoopedSilence {
+    fn next_frame(&mut self) -> Result<Option<[f32; FRAME]>, VoiceError> {
+        if Instant::now() >= self.until {
+            return Ok(None);
+        }
+        match self.inner.next_frame()? {
+            Some(frame) => Ok(Some(frame)),
+            None => {
+                self.inner = WavSource::open(fixture("silence_5s.wav"))?.realtime(true);
+                self.inner.next_frame()
+            }
+        }
+    }
+}
+
+/// Temps processeur (utilisateur + système) de tout le processus, via `getrusage` : englobe
+/// le fil du moteur et celui de la capture (mesure plus stricte que le seul fil du moteur).
+#[cfg(unix)]
+fn process_cpu() -> Duration {
+    let mut usage = std::mem::MaybeUninit::<libc::rusage>::zeroed();
+    // SAFETY: `usage` est un tampon valide de la bonne taille, rempli par getrusage.
+    let usage = unsafe {
+        assert_eq!(libc::getrusage(libc::RUSAGE_SELF, usage.as_mut_ptr()), 0);
+        usage.assume_init()
+    };
+    let tv = |t: libc::timeval| {
+        Duration::from_secs(t.tv_sec as u64) + Duration::from_micros(t.tv_usec as u64)
+    };
+    tv(usage.ru_utime) + tv(usage.ru_stime)
+}
+
+#[cfg(unix)]
+#[test]
+#[ignore = "exige Silero, WeSpeaker, whisper (IFA_MODELS_DIR) ; dure 60 s"]
+fn idle_cpu_under_budget() {
+    let Some(paths) = models() else { return };
+    let calls = Arc::new(Calls::default());
+    let events = Events::default();
+    let deps = real_deps(&paths, &calls, Scene::new(None, 0.0, 0.0, false));
+    let duration = Duration::from_secs(60);
+    let source = LoopedSilence {
+        inner: WavSource::open(fixture("silence_5s.wav"))
+            .unwrap()
+            .realtime(true),
+        until: Instant::now() + duration + Duration::from_secs(1),
+    };
+    let engine = VoiceEngine::start(EngineCfg::default(), Box::new(source), deps, events.sink());
+    assert!(events.wait_for(WAIT, is_state(VoiceState::Idle)));
+    let (cpu0, t0) = (process_cpu(), Instant::now());
+    std::thread::sleep(duration);
+    let (cpu, wall) = (process_cpu() - cpu0, t0.elapsed());
+    engine.shutdown();
+    let share = cpu.as_secs_f64() / wall.as_secs_f64();
+    eprintln!("processeur au repos : {:.2} % d'un cœur", share * 100.0);
+    assert!(share < 0.03, "{:.2} %", share * 100.0);
+    assert_eq!(calls.checks(), 0);
+}

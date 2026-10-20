@@ -2,6 +2,7 @@
 //! dynamiquement par [`init_onnx`] avant toute création de session.
 
 mod aec;
+pub mod engine;
 mod error;
 mod gate;
 mod models;
@@ -18,6 +19,10 @@ mod vad;
 pub mod wake;
 
 pub use aec::{reference_start, EchoCanceller, AEC_REF_LEAD, AEC_TAIL_MS};
+pub use engine::{
+    DisabledReason, EngineCfg, EngineDeps, Playback, Playing, Reference, VoiceEngine, VoiceEvent,
+    VoiceState,
+};
 pub use error::VoiceError;
 pub use gate::EnergyGate;
 pub use models::{ModelPaths, WhisperSize};

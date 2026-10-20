@@ -175,10 +175,7 @@ impl Segmenter {
             } else {
                 self.pre_roll.push_back(frame.to_vec());
                 self.pre_roll_samples += frame.len();
-                let max = samples(self.cfg.pre_roll_ms);
-                while self.pre_roll_samples - self.pre_roll.front().map_or(0, Vec::len) >= max {
-                    self.pre_roll_samples -= self.pre_roll.pop_front().map_or(0, |f| f.len());
-                }
+                self.trim_pre_roll();
                 return None;
             }
         } else {
@@ -225,6 +222,39 @@ impl Segmenter {
 }
 
 impl Segmenter {
+    /// Garde au plus [`SegmenterCfg::pre_roll_ms`] d'audio (arrondi à la trame supérieure).
+    fn trim_pre_roll(&mut self) {
+        let max = samples(self.cfg.pre_roll_ms);
+        while let Some(front) = self.pre_roll.front() {
+            if self.pre_roll_samples - front.len() < max {
+                break;
+            }
+            self.pre_roll_samples -= front.len();
+            self.pre_roll.pop_front();
+        }
+    }
+
+    /// Change le pré-roll des segments suivants (effet immédiat sur l'audio déjà gardé).
+    pub fn set_pre_roll_ms(&mut self, ms: u32) {
+        self.cfg.pre_roll_ms = ms;
+        self.trim_pre_roll();
+    }
+
+    /// Un segment est-il ouvert (parole en cours) ?
+    pub fn in_speech(&self) -> bool {
+        self.in_speech
+    }
+
+    /// Abandonne le segment en cours et le pré-roll (le pousser-pour-parler prend la main).
+    pub fn discard(&mut self) {
+        self.in_speech = false;
+        self.silence_samples = 0;
+        self.speech_samples = 0;
+        self.pcm.clear();
+        self.pre_roll.clear();
+        self.pre_roll_samples = 0;
+    }
+
     /// Fin de flux : émet le segment en cours (non tronqué), s'il y en a un et s'il contient
     /// assez de parole.
     pub fn flush(&mut self) -> Option<Segment> {

@@ -2036,6 +2036,7 @@ dependencies = [
  "cpal",
  "crossbeam-channel",
  "hound",
+ "libc",
  "ndarray",
  "objc2",
  "objc2-avf-audio",

@@ -34,6 +34,10 @@ objc2-core-audio-types = { version = "0.3.2", default-features = false, features
 objc2-foundation = { version = "0.3.2", default-features = false, features = ["std", "NSString", "NSArray", "NSEnumerator", "NSThread"] }
 objc2-avf-audio = { version = "0.3.2", default-features = false, features = ["std", "block2", "objc2-core-audio-types", "AVSpeechSynthesis", "AVAudioBuffer", "AVAudioFormat", "AVAudioTypes"] }
 
+[dev-dependencies]
+# getrusage : mesure du processeur au repos (tests/engine.rs).
+libc = "0.2"
+
 # Le lanceur de tests/tts.rs fait tourner la boucle principale (où les tampons sont livrés).
 [target.'cfg(target_os = "macos")'.dev-dependencies]
 objc2-core-foundation = { version = "0.3.2", default-features = false, features = ["std", "CFRunLoop", "CFDate", "CFString"] }

@@ -388,3 +388,56 @@ fn louder_steady_noise_mid_stream_is_relearned() {
         "la porte doit rester fermée 4,5 s après le début du bruit"
     );
 }
+
+#[test]
+fn discard_drops_the_open_segment_and_its_pre_roll() {
+    let mut segmenter = Segmenter::new(SegmenterCfg::default());
+    let frame = tone(0.3);
+    for _ in 0..20 {
+        assert!(segmenter.push(&[0.0; FRAME], 0.0).is_none());
+    }
+    assert!(!segmenter.in_speech());
+    for _ in 0..20 {
+        assert!(segmenter.push(&frame, 0.9).is_none());
+    }
+    assert!(segmenter.in_speech());
+    segmenter.discard();
+    assert!(!segmenter.in_speech());
+    // Plus rien du segment abandonné : le silence ne clôt rien, et la parole suivante repart
+    // d'un segment neuf, sans l'ancien pré-roll.
+    for _ in 0..10 {
+        assert!(segmenter.push(&[0.0; FRAME], 0.0).is_none());
+    }
+    assert!(segmenter.flush().is_none());
+    for _ in 0..10 {
+        segmenter.push(&frame, 0.9);
+    }
+    let seg = segmenter.flush().expect("nouveau segment");
+    assert_eq!(seg.pcm.len(), (10 + 10) * FRAME);
+    assert_eq!(seg.speech_ms, 10 * 32);
+}
+
+#[test]
+fn shorter_pre_roll_applies_to_the_audio_already_kept() {
+    let mut segmenter = Segmenter::new(SegmenterCfg::default());
+    let frame = tone(0.3);
+    for _ in 0..20 {
+        segmenter.push(&[0.0; FRAME], 0.0);
+    }
+    segmenter.set_pre_roll_ms(96);
+    for _ in 0..10 {
+        segmenter.push(&frame, 0.9);
+    }
+    let seg = segmenter.flush().expect("segment");
+    // 3 trames (96 ms) de pré-roll au lieu de 10.
+    assert_eq!(seg.pcm.len(), (3 + 10) * FRAME);
+    assert_eq!(seg.start_ms, (20 - 3) * 32);
+
+    let mut segmenter = Segmenter::new(SegmenterCfg::default());
+    segmenter.set_pre_roll_ms(0);
+    for _ in 0..5 {
+        segmenter.push(&[0.0; FRAME], 0.0);
+    }
+    segmenter.push(&frame, 0.9);
+    assert_eq!(segmenter.flush(), None, "trop peu de parole");
+}
