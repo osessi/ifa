@@ -17,13 +17,13 @@ import {
   type CompleteRequest,
   type CompleteResult,
   type ModelClient,
-  type ModelProvider,
+  type CloudProvider,
   type ToolCall,
   type ToolDef,
 } from './types.js';
 
 export interface CloudModelConfig {
-  provider: ModelProvider;
+  provider: CloudProvider;
   modelId: string;
   /** `null` : pas de clé (seul Ollama s'en passe ; ailleurs, `bad_key` à l'appel). */
   apiKey: string | null;

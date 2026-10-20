@@ -7,7 +7,7 @@ import { createOpenAICompatible } from '@ai-sdk/openai-compatible';
 import { createOpenRouter } from '@openrouter/ai-sdk-provider';
 import type { LanguageModel } from 'ai';
 import type { SettingsReader } from '../tools/types.js';
-import type { ModelProvider, ProviderId } from './types.js';
+import type { CloudProvider, ModelProvider, ProviderId } from './types.js';
 
 /**
  * URL de base de chaque fournisseur, toujours passée au SDK : sans elle, les SDK liraient
@@ -70,7 +70,7 @@ export function originOf(url: string): string | null {
 export const dashscopeBaseUrl = (origin: string): string => `${origin}/compatible-mode/v1`;
 
 export interface ProviderConfig {
-  provider: ModelProvider;
+  provider: CloudProvider;
   modelId: string;
   /** Toujours passée explicitement : les SDK ne lisent jamais de variable d'environnement. */
   apiKey: string;

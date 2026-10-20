@@ -68,7 +68,7 @@ export function providersNeeded(roles: RolesConfig): ProviderId[] {
   const needed: ProviderId[] = [];
   for (const role of CLOUD_ROLES) {
     const provider = roles[role]?.provider;
-    if (provider && provider !== 'ollama' && provider !== 'openai-compatible' && !needed.includes(provider)) {
+    if (provider && provider !== 'ollama' && provider !== 'openai-compatible' && provider !== 'local' && !needed.includes(provider)) {
       needed.push(provider);
     }
   }

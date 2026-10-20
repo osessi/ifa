@@ -7,7 +7,8 @@
     "build": "node build.mjs",
     "dev": "tsx src/main.ts",
     "start": "tsx src/main.ts",
-    "test": "vitest run"
+    "test": "vitest run",
+    "eval:local": "tsx eval/run-local.ts"
   },
   "dependencies": {
     "@ai-sdk/anthropic": "4.0.84",
@@ -21,6 +22,7 @@
     "ai": "7.0.146",
     "better-sqlite3": "npm:better-sqlite3-multiple-ciphers@^13.0.3",
     "drizzle-orm": "^0.45.4",
+    "node-llama-cpp": "3.22.1",
     "sqlite-vec": "^0.1.9",
     "zod": "^4.0.0"
   },

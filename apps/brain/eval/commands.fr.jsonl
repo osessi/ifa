@@ -1,0 +1,42 @@
+{"text":"Ouvre l'application Calculatrice","route":"simple","tool":"apps_open","args":{"name":"Calculatrice"}}
+{"text":"Lance Safari","route":"simple","tool":"apps_open","args":{"name":"Safari"}}
+{"text":"Ouvre Notes s'il te plaît","route":"simple","tool":"apps_open","args":{"name":"Notes"}}
+{"text":"Trouve le dossier Projets","route":"simple","tool":"files_search","args":{"query":"Projets","kind":"folder"}}
+{"text":"Cherche le fichier facture électricité","route":"simple","tool":"files_search"}
+{"text":"Ouvre le fichier /Users/demo/Documents/rapport.pdf","route":"simple","tool":"files_open","args":{"path":"/Users/demo/Documents/rapport.pdf"}}
+{"text":"Montre /Users/demo/Downloads/contrat.pdf dans le Finder","route":"simple","tool":"files_reveal","args":{"path":"/Users/demo/Downloads/contrat.pdf"}}
+{"text":"Mets /Users/demo/Desktop/brouillon.txt à la corbeille","route":"simple","tool":"files_trash","args":{"path":"/Users/demo/Desktop/brouillon.txt"}}
+{"text":"Déplace /Users/demo/Desktop/photo.jpg vers /Users/demo/Pictures","route":"simple","tool":"files_move","args":{"from":"/Users/demo/Desktop/photo.jpg","to":"/Users/demo/Pictures"}}
+{"text":"Mets la musique en pause","route":"simple","tool":"media_control","args":{"action":"pause"}}
+{"text":"Morceau suivant","route":"simple","tool":"media_control","args":{"action":"next"}}
+{"text":"Reprends la lecture sur Spotify","route":"simple","tool":"media_control","args":{"action":"play","player":"spotify"}}
+{"text":"Joue Stromae","route":"simple","tool":"music_play","args":{"query":"Stromae"}}
+{"text":"Mets l'album Kind of Blue","route":"simple","tool":"music_play","args":{"query":"Kind of Blue"}}
+{"text":"Monte le volume","route":"simple","tool":"system_volume","args":{"action":"up"}}
+{"text":"Mets le volume à 30","route":"simple","tool":"system_volume","args":{"action":"set","level":30}}
+{"text":"Coupe le son","route":"simple","tool":"system_volume","args":{"action":"mute"}}
+{"text":"Baisse un peu le son","route":"simple","tool":"system_volume","args":{"action":"down"}}
+{"text":"Quelle heure est-il ?","route":"simple","tool":"time_now","args":{}}
+{"text":"On est quel jour aujourd'hui ?","route":"simple","tool":"time_now","args":{}}
+{"text":"Quel temps fait-il à Cotonou ?","route":"simple","tool":"weather_get","args":{"place":"Cotonou"}}
+{"text":"Va-t-il pleuvoir demain à Lyon ?","route":"simple","tool":"weather_get","args":{"place":"Lyon","day":"tomorrow"}}
+{"text":"Bonjour, comment vas-tu ?","route":"general"}
+{"text":"Merci beaucoup pour ton aide !","route":"general"}
+{"text":"Tu peux me raconter une blague ?","route":"general"}
+{"text":"Qui es-tu exactement ?","route":"general"}
+{"text":"Bonne nuit Ifa, à demain","route":"general"}
+{"text":"Quelle est la capitale du Canada ?","route":"general"}
+{"text":"Combien de jours compte une année bissextile ?","route":"general"}
+{"text":"Explique-moi la photosynthèse en deux phrases","route":"general"}
+{"text":"Comment dit-on « bonjour » en anglais ?","route":"general"}
+{"text":"Quelle est la différence entre un virus et une bactérie ?","route":"general"}
+{"text":"Rédige un plan d'affaires détaillé pour lancer un service de traiteur, avec budget prévisionnel sur trois ans","route":"complex"}
+{"text":"Compare en détail trois langages de programmation pour une application mobile et recommande-m'en un selon mon contexte","route":"complex"}
+{"text":"Écris un article de 800 mots sur l'histoire de l'écriture, avec une introduction, trois parties et une conclusion","route":"complex"}
+{"text":"Analyse les avantages et les risques d'un emprunt immobilier à taux variable par rapport à un taux fixe, chiffres à l'appui","route":"complex"}
+{"text":"Prépare un programme d'entraînement de course à pied sur douze semaines pour passer de 5 à 21 kilomètres","route":"complex"}
+{"text":"Explique pas à pas comment fonctionne l'algorithme de tri rapide et analyse sa complexité","route":"complex"}
+{"text":"Conçois un itinéraire de dix jours au Bénin avec étapes, transports et budget","route":"complex"}
+{"text":"Écris une nouvelle de science-fiction d'environ mille mots sur une ville flottante","route":"complex"}
+{"text":"Rédige un contrat de prestation de services type avec toutes les clauses importantes expliquées","route":"complex"}
+{"text":"Résume les causes, le déroulement et les conséquences de la révolution industrielle, puis compare-la à la révolution numérique","route":"complex"}

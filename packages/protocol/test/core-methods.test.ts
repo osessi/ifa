@@ -82,3 +82,24 @@ describe('core methods', () => {
     expect(agentEventSchema.safeParse({ kind: 'nope' }).success).toBe(false);
   });
 });
+
+describe('local models', () => {
+  it('local_library_methods_are_additive_and_strict', async () => {
+    const { localDownloadParamsSchema, modelsStatusSchema, TIER_IDS } = await import('../src/index');
+    const p = methods['models.local.download'].params;
+    expect(p.safeParse({ id: 'qwen' }).success).toBe(true);
+    expect(p.safeParse({ repo: 'a/b', file: 'x.gguf' }).success).toBe(true);
+    expect(p.safeParse({ url: 'https://huggingface.co/a/b/resolve/main/x.gguf' }).success).toBe(true);
+    expect(localDownloadParamsSchema.safeParse({ id: 'x', url: 'y' }).success).toBe(false);
+    expect(localDownloadParamsSchema.safeParse({}).success).toBe(false);
+    expect(TIER_IDS).toContain('cpu-m');
+    const slot = { configured: false, provider: null, model: null, keyPresent: false, online: false, effectiveRole: null };
+    expect(
+      modelsStatusSchema.safeParse({
+        local: { tier: 'cpu-s', detectedTier: 'cpu-s', residency: 'resident', modelId: null, state: 'absent', reason: '', suggestedTier: null },
+        roles: { general: slot, complex: slot, vision: slot },
+        preset: null,
+      }).success,
+    ).toBe(true);
+  });
+});

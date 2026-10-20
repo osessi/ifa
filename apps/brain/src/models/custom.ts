@@ -5,6 +5,7 @@ import { CATALOG } from './catalog.js';
 import { createCloudModel, type CloudModelDeps } from './cloud.js';
 import { baseUrlFor, isAllowedBaseUrl } from './providers.js';
 import type { SecretEntry } from '../secrets/store.js';
+import { LOCAL_MODEL_ID_RE } from './local/tiers.js';
 import { ModelError, type ModelClient, type ModelInfo, type RoleChoice } from './types.js';
 
 /**
@@ -16,6 +17,8 @@ export const CUSTOM_MODELS_KEY = 'models.custom';
 const MAX_CUSTOM_MODELS = 100;
 
 const providerSchema = z.enum([...PROVIDER_IDS, 'ollama', 'openai-compatible']);
+/** Un rôle peut aussi être tenu par un modèle de la bibliothèque locale. */
+const roleProviderSchema = z.enum([...PROVIDER_IDS, 'ollama', 'openai-compatible', 'local']);
 const priceSchema = z.number().finite().nonnegative().nullable();
 
 /**
@@ -33,8 +36,13 @@ function checkBaseUrl(value: { provider: string; baseUrl?: string }, ctx: z.Refi
 }
 
 export const roleChoiceSchema = z
-  .object({ provider: providerSchema, model: z.string().trim().min(1).max(200), baseUrl: z.string().max(500).optional() })
-  .superRefine(checkBaseUrl);
+  .object({ provider: roleProviderSchema, model: z.string().trim().min(1).max(200), baseUrl: z.string().max(500).optional() })
+  .superRefine((value, ctx) => {
+    checkBaseUrl(value, ctx);
+    if (value.provider === 'local' && !LOCAL_MODEL_ID_RE.test(value.model)) {
+      ctx.addIssue({ code: 'custom', path: ['model'], message: 'identifiant de modèle local invalide' });
+    }
+  });
 
 export const customModelSchema = z
   .object({
@@ -110,6 +118,19 @@ export function availableModels(custom: CustomModel[]): ModelInfo[] {
  * inconnu). Un point d'accès compatible OpenAI sans fiche n'est pas utilisable.
  */
 export function modelInfo(choice: RoleChoice, custom: CustomModel[]): ModelInfo | null {
+  if (choice.provider === 'local') {
+    // Modèle de la bibliothèque locale : texte seul ; sa présence est vérifiée à la construction du client.
+    return {
+      provider: 'local',
+      model: choice.model,
+      label: choice.model,
+      tools: true,
+      vision: false,
+      priceInPerM: 0,
+      priceOutPerM: 0,
+      source: 'local',
+    };
+  }
   const known = availableModels(custom).find((m) => sameModel(m, choice));
   if (known) return known;
   if (choice.provider === 'openai-compatible') return null;
@@ -143,7 +164,7 @@ export interface ResolvedKey {
  * absente : `ModelError('bad_key')`.
  */
 export async function resolveApiKey(info: ModelInfo, keys: KeySource): Promise<ResolvedKey | null> {
-  if (info.provider === 'ollama') return null;
+  if (info.provider === 'ollama' || info.provider === 'local') return null;
   if (info.provider === 'openai-compatible') {
     if (info.keySlug === undefined) return null;
     const { value, origin } = await keys.getCustom(info.keySlug);
@@ -163,8 +184,13 @@ export async function modelClientFor(
   info: ModelInfo,
   keys: KeySource,
   settings: SettingsReader,
-  deps: CloudModelDeps = {},
+  deps: CloudModelDeps & { local?: (modelId: string) => ModelClient | null } = {},
 ): Promise<ModelClient> {
+  if (info.provider === 'local') {
+    const client = deps.local?.(info.model) ?? null;
+    if (!client) throw new ModelError('provider', 'modèle local absent de la bibliothèque');
+    return client;
+  }
   const resolved = await resolveApiKey(info, keys);
   const baseUrl = info.provider === 'openai-compatible' ? info.baseUrl : baseUrlFor(info.provider, settings);
   return createCloudModel(

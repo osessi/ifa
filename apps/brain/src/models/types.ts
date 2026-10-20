@@ -11,7 +11,9 @@ export type CatalogProvider = ProviderId | 'ollama';
  * défini par l'utilisateur (URL https, ou http sur la boucle locale), avec ou sans clé (clé d'un
  * fournisseur personnalisé enregistré, `keySlug`).
  */
-export type ModelProvider = CatalogProvider | 'openai-compatible';
+export type ModelProvider = CatalogProvider | 'openai-compatible' | 'local';
+/** Fournisseurs servis par le Vercel AI SDK (tout sauf le modèle local llama.cpp). */
+export type CloudProvider = Exclude<ModelProvider, 'local'>;
 
 /** Rôles du routeur ; `local_simple` est toujours le modèle local par palier (Task 8). */
 export type Role = 'local_simple' | 'general' | 'complex' | 'vision';
@@ -87,6 +89,7 @@ export class ModelError extends Error {
 }
 
 export interface RoleChoice {
+  /** `local` : `model` est l'identifiant d'un modèle de la bibliothèque locale. */
   provider: ModelProvider;
   model: string;
   /** Seulement pour `openai-compatible` : désigne le point d'accès. */
@@ -107,7 +110,8 @@ export interface ModelInfo {
   vision: boolean;
   priceInPerM: number | null;
   priceOutPerM: number | null;
-  source: 'catalog' | 'custom' | 'unknown';
+  /** `local` : modèle de la bibliothèque locale (llama.cpp), sans clé ni coût. */
+  source: 'catalog' | 'custom' | 'unknown' | 'local';
 }
 
 /** Réglage `models.roles` ; `null` : rôle non configuré (aucun fournisseur imposé). */

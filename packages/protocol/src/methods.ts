@@ -1,5 +1,6 @@
 import { z } from 'zod';
 import { hardwareInfoSchema } from './hardware.js';
+import { localDownloadParamsSchema, localLibraryEntrySchema, tierIdSchema } from './models.js';
 
 const noParams = z.object({}).strict().optional();
 
@@ -61,6 +62,32 @@ export const methods = {
       entries: z.array(z.object({ id: z.string() }).passthrough()),
       presets: z.record(z.string(), z.unknown()),
     }),
+  },
+  // Bibliothèque des modèles locaux (Task 8) : rien n'est téléchargé sans cette demande de
+  // l'utilisateur ; progression par la notification `models.local.progress`.
+  'models.local.library': {
+    params: noParams,
+    result: z.object({
+      tier: tierIdSchema,
+      detectedTier: tierIdSchema,
+      models: z.array(localLibraryEntrySchema),
+      /** Espace libre du dossier des modèles, en octets (`null` : inconnu). */
+      freeBytes: z.number().nullable(),
+    }),
+  },
+  'models.local.download': {
+    params: localDownloadParamsSchema,
+    // Rend la main tout de suite : le téléchargement continue en arrière-plan.
+    result: z.object({ id: z.string() }),
+  },
+  'models.local.cancel': {
+    // Le fichier partiel est gardé : un nouveau téléchargement reprend là où il s'est arrêté.
+    params: z.object({ id: z.string().min(1).max(200) }),
+    result: z.object({ ok: z.boolean() }),
+  },
+  'models.local.delete': {
+    params: z.object({ id: z.string().min(1).max(200) }),
+    result: z.object({ ok: z.boolean() }),
   },
   'usage.summary': {
     params: z.object({ days: z.number().int().min(1).max(90) }),

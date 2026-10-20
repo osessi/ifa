@@ -8,11 +8,11 @@ import { KEY_A, KEY_B, useTempDir } from './helpers.js';
 
 const tmp = useTempDir();
 
-function setup() {
+function setup(deps?: Parameters<typeof registerHandlers>[2]) {
   const input = new PassThrough();
   const output = new PassThrough();
   const server = new RpcServer(input, output);
-  const ctx = registerHandlers(server, '0.1.0');
+  const ctx = registerHandlers(server, '0.1.0', deps);
   server.start();
   const received: any[] = [];
   let buf = '';
@@ -33,7 +33,7 @@ function setup() {
       await new Promise((r) => setTimeout(r, 5));
     return received.find((r) => r.id === n);
   };
-  return { call, ctx, server };
+  return { call, ctx, server, received };
 }
 
 let stderr: string[] = [];
@@ -81,5 +81,48 @@ describe('brain.init and handlers', () => {
     expect(k.error.code).toBe(-32603);
     const r = await t.call('brain.init', { dbPath: join(dir, 'other.db'), dbKeyHex: KEY_A });
     expect(r.error.code).toBe(-32603);
+  });
+
+  it('local_library_handlers', async () => {
+    const dir = tmp();
+    const seen: string[] = [];
+    const fetch = (async (input: string | URL | Request) => {
+      seen.push(String(input));
+      return new Response('absent', { status: 404 });
+    }) as typeof globalThis.fetch;
+    const t = setup({ fetch, statfs: async () => ({ bavail: 10n ** 12n, bsize: 1n }) });
+    const hardware = {
+      os: 'macos',
+      arch: 'x86_64',
+      appleSilicon: false,
+      ramGb: 16,
+      physicalCores: 4,
+      gpu: 'none',
+      vramGb: null,
+      onBattery: false,
+      cpuBrand: 'Intel',
+    };
+    expect((await t.call('models.local.library')).error.code).toBe(-32001);
+    await t.call('brain.init', { dbPath: join(dir, 'ifa.db'), dbKeyHex: KEY_A, modelsDir: join(dir, 'models'), hardware });
+    const library = (await t.call('models.local.library')).result;
+    expect(library).toMatchObject({ tier: 'cpu-s', detectedTier: 'cpu-s', freeBytes: 10 ** 12 });
+    expect(library.models[0]).toMatchObject({ recommended: true, installed: false, download: null, source: 'recommended' });
+    // Aucun téléchargement sans demande.
+    expect(seen).toEqual([]);
+    const bad = await t.call('models.local.download', { url: 'https://evil.test/a/b/resolve/main/x.gguf' });
+    expect(bad.error).toMatchObject({ code: -32040, message: 'invalid_ref' });
+    const started = await t.call('models.local.download', { id: library.models[0].id });
+    expect(started.result).toEqual({ id: library.models[0].id });
+    for (let i = 0; i < 200 && !t.received.some((m) => m.method === 'models.local.progress' && m.params.state === 'error'); i++) {
+      await new Promise((r) => setTimeout(r, 5));
+    }
+    expect(t.received.filter((m) => m.method === 'models.local.progress').at(-1).params).toMatchObject({
+      id: library.models[0].id,
+      state: 'error',
+      error: 'not_found',
+    });
+    expect(seen[0]).toMatch(/^https:\/\/huggingface\.co\/.+\/resolve\/[0-9a-f]{40}\/.+\.gguf$/);
+    expect((await t.call('models.local.cancel', { id: 'nope' })).result).toEqual({ ok: false });
+    expect((await t.call('models.local.delete', { id: 'nope' })).result).toEqual({ ok: false });
   });
 });

@@ -7,3 +7,112 @@ export type PresetId = (typeof PRESET_IDS)[number];
 /** Réglage `models.preset` : préréglage appliqué, `custom` (rôles modifiés) ou `null` (aucun choix). */
 export const presetSettingSchema = z.enum([...PRESET_IDS, 'custom']).nullable();
 export type PresetSetting = z.infer<typeof presetSettingSchema>;
+
+/**
+ * Paliers du modèle local (contenu dans `apps/brain/src/models/local/tiers.ts`). `cuda-*` et
+ * `vulkan-*` sont réservés (étape 11) : jamais choisis.
+ */
+export const TIER_IDS = ['cpu-s', 'cpu-m', 'metal-s', 'metal-m', 'metal-l', 'cuda-s', 'cuda-m', 'cuda-l', 'vulkan-s', 'vulkan-m', 'vulkan-l'] as const;
+export const tierIdSchema = z.enum(TIER_IDS);
+export type TierId = z.infer<typeof tierIdSchema>;
+
+export const residencySchema = z.enum(['resident', 'on_demand']);
+export type Residency = z.infer<typeof residencySchema>;
+
+export const localModelStateSchema = z.enum(['absent', 'loading', 'ready', 'disabled']);
+export type LocalModelState = z.infer<typeof localModelStateSchema>;
+
+const roleSlot = z.object({
+  configured: z.boolean(),
+  provider: z.string().nullable(),
+  model: z.string().nullable(),
+  keyPresent: z.boolean(),
+  online: z.boolean(),
+  /** Rôle réellement servi après repli (`complex → general → local_simple`). */
+  effectiveRole: z.enum(['local_simple', 'general', 'complex', 'vision']).nullable(),
+});
+
+/** Rendu par `models.status` (Task 10). */
+export const modelsStatusSchema = z.object({
+  local: z.object({
+    tier: tierIdSchema,
+    detectedTier: tierIdSchema,
+    residency: residencySchema,
+    /** Modèle de la bibliothèque locale qui tient `local_simple`. */
+    modelId: z.string().nullable(),
+    state: localModelStateSchema,
+    reason: z.string(),
+    /** Palier proposé par les réglages (jamais appliqué sans l'utilisateur). */
+    suggestedTier: tierIdSchema.nullable(),
+  }),
+  roles: z.object({ general: roleSlot, complex: roleSlot, vision: roleSlot }),
+  preset: z.string().nullable(),
+});
+export type ModelsStatus = z.infer<typeof modelsStatusSchema>;
+
+/** Code JSON-RPC des erreurs de la bibliothèque locale : le message est le code (`LocalDownloadError`). */
+export const LOCAL_MODEL_ERROR_CODE = -32040;
+
+/** Étapes d'un téléchargement de modèle local (notification `models.local.progress`). */
+export const localDownloadStateSchema = z.enum(['downloading', 'verifying', 'done', 'error', 'cancelled']);
+export type LocalDownloadState = z.infer<typeof localDownloadStateSchema>;
+
+export const localDownloadErrorSchema = z.enum([
+  'invalid_ref',
+  'not_found',
+  'gated',
+  'forbidden_host',
+  'disk_full',
+  'size_mismatch',
+  'checksum_mismatch',
+  'network',
+  'busy',
+  'io',
+]);
+export type LocalDownloadError = z.infer<typeof localDownloadErrorSchema>;
+
+/** Notification cerveau → cœur `models.local.progress` (relayée à l'interface). */
+export const localDownloadProgressSchema = z.object({
+  id: z.string(),
+  state: localDownloadStateSchema,
+  receivedBytes: z.number().int().nonnegative(),
+  totalBytes: z.number().int().nonnegative().nullable(),
+  error: localDownloadErrorSchema.optional(),
+});
+export type LocalDownloadProgress = z.infer<typeof localDownloadProgressSchema>;
+
+/** Fiche de la bibliothèque locale : modèle recommandé, ou GGUF ajouté par l'utilisateur. */
+export const localLibraryEntrySchema = z.object({
+  id: z.string(),
+  label: z.string(),
+  repo: z.string(),
+  revision: z.string(),
+  file: z.string(),
+  sizeBytes: z.number().int().nonnegative().nullable(),
+  sha256: z.string().nullable(),
+  license: z.string().nullable(),
+  source: z.enum(['recommended', 'custom']),
+  /** Paliers pour lesquels ce modèle est le modèle recommandé. */
+  tiers: z.array(tierIdSchema),
+  /** Modèle du palier choisi pour cette machine. */
+  recommended: z.boolean(),
+  /** Tient dans la mémoire de cette machine. */
+  fits: z.boolean(),
+  installed: z.boolean(),
+  download: localDownloadProgressSchema.nullable(),
+});
+export type LocalLibraryEntry = z.infer<typeof localLibraryEntrySchema>;
+
+/** Désigne un GGUF à télécharger : modèle de la bibliothèque, dépôt + fichier, ou URL Hugging Face. */
+export const localDownloadParamsSchema = z.union([
+  z.object({ id: z.string().min(1).max(200) }).strict(),
+  z
+    .object({
+      repo: z.string().min(1).max(200),
+      file: z.string().min(1).max(300),
+      revision: z.string().min(1).max(100).optional(),
+    })
+    .strict(),
+  z.object({ url: z.string().min(1).max(600) }).strict(),
+]);
+export type LocalDownloadParams = z.infer<typeof localDownloadParamsSchema>;
