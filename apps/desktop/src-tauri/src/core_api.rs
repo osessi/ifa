@@ -514,6 +514,13 @@ impl CoreApi {
                         }
                     }
                 };
+                // Tout texte affiché (résumé du cerveau ou du cœur, nom de l'outil) : sans
+                // caractère invisible ni de contrôle bidirectionnel, et de longueur bornée.
+                for key in ["summary", "tool"] {
+                    let text = ev.get(key).and_then(Value::as_str).unwrap_or_default();
+                    let clean = protected::display_text(text, protected::TEXT_MAX_CHARS);
+                    ev.insert(key.into(), Value::String(clean));
+                }
                 if !self.confirms.register(&request_id, digest, Instant::now()) {
                     log::warn!("confirmation ignorée : identifiant déjà en attente");
                     return;
@@ -556,6 +563,7 @@ impl CoreApi {
             .map_err(|e| match e {
                 protected::AnswerError::Unknown => "demande inconnue".to_string(),
                 protected::AnswerError::Expired => "demande expirée".to_string(),
+                // Texte reconnu par la bulle (`CONFIRM_TOO_FAST_ERROR`) : la carte reste.
                 protected::AnswerError::TooFast => "réponse trop rapide".to_string(),
             })?;
         let mut answer = json!({ "requestId": request_id, "approved": approved });
@@ -2408,6 +2416,32 @@ mod tests {
             .find(|e| e["requestId"] == json!("r4"))
             .cloned();
         assert_eq!(last.unwrap()["summary"], json!("texte du cerveau"));
+    }
+
+    #[tokio::test]
+    async fn confirm_texts_are_cleaned_and_bounded() {
+        let api = approval_api(
+            Arc::new(FakeSystem::default()),
+            RecordingBiometric::new(true),
+        );
+        let seen = ui_events(&api);
+        let mut ev = confirm_event("r1", None);
+        // Contrôle bidirectionnel, largeur nulle, saut de ligne, puis un texte trop long.
+        ev["summary"] = json!(format!(
+            "Ouvrir \u{202E}fdp.exe\u{202C}\u{200B}\n{}",
+            "x".repeat(500)
+        ));
+        ev["tool"] = json!("files\u{200B}_open\u{2066}");
+        api.notify("agent.event", ev);
+        let got = seen.lock().unwrap()[0].clone();
+        let summary = got["summary"].as_str().unwrap();
+        assert!(summary.starts_with("Ouvrir fdp.exe"));
+        assert!(!summary
+            .chars()
+            .any(|c| c.is_control()
+                || matches!(c as u32, 0x200B | 0x202A..=0x202E | 0x2066..=0x2069)));
+        assert_eq!(summary.chars().count(), protected::TEXT_MAX_CHARS);
+        assert_eq!(got["tool"], json!("files_open"));
     }
 
     #[tokio::test]

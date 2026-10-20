@@ -58,6 +58,8 @@ export const MAX_STEPS_LOCAL = 4;
 export const MODEL_TIMEOUT_CLOUD_MS = 60_000;
 export const MODEL_TIMEOUT_LOCAL_MS = 30_000;
 export const MAX_OUTPUT_TOKENS = 1_024;
+/** Appels d'outils exécutés au plus par réponse du modèle ; les suivants sont refusés. */
+export const MAX_TOOL_CALLS_PER_STEP = 5;
 /** Une action annulable le reste 10 min, comme le jeton d'annulation du cœur. */
 export const UNDO_WINDOW_MS = 10 * 60_000;
 /** Pseudo-outil du modèle local : la demande passe au modèle du rôle `general`. */
@@ -276,11 +278,14 @@ export async function runTurn(turn: Turn, deps: LoopDeps): Promise<TurnResult> {
       const calls: ToolCall[] = res.toolCalls.map((c) => ({ id: c.id, name: c.name, args: objectArgs(c.args) }));
       push({ role: 'assistant', content: res.text, toolCalls: calls });
       emit({ kind: 'state', state: 'acting' });
-      for (const call of res.toolCalls) {
+      for (const [index, call] of res.toolCalls.entries()) {
         // Annulé : les appels restants ne sont pas exécutés, mais reçoivent un résultat.
+        // Au-delà du nombre permis par réponse, même chose (refus enregistré au journal).
         const content = signal.aborted
           ? renderToolOutput({ output: 'trusted' }, { error: 'cancelled', message: AGENT_ERRORS_FR.cancelled })
-          : await runToolCall(call);
+          : index >= MAX_TOOL_CALLS_PER_STEP
+            ? refuseExtraCall()
+            : await runToolCall(call);
         push({ role: 'tool', callId: call.id, name: call.name, content });
       }
     }
@@ -373,8 +378,9 @@ export async function runTurn(turn: Turn, deps: LoopDeps): Promise<TurnResult> {
 
   /** Client du rôle choisi par le routeur, annoncé par un événement `route`. */
   async function select(r: { role: Role; choice: RoleChoice | null; reason: RouteReason }): Promise<Active> {
+    if (r.reason === 'cap') emit({ kind: 'warning', code: 'cap_reached', detail: r.role });
     if (r.role === 'local_simple' || !r.choice) {
-      if (!localReady(deps.local)) throw new TurnError('no_model', AGENT_ERRORS_FR.no_model);
+      if (!localReady(deps.local)) throw new TurnError('no_model', r.reason === 'cap' ? AGENT_ERRORS_FR.cap_reached : AGENT_ERRORS_FR.no_model);
       announce('local_simple', deps.local, r.reason);
       return { role: 'local_simple', client: deps.local, info: null };
     }
@@ -499,6 +505,12 @@ export async function runTurn(turn: Turn, deps: LoopDeps): Promise<TurnResult> {
     });
   }
 
+  /** Appel en trop dans une même réponse du modèle : jamais exécuté, refus au journal. */
+  function refuseExtraCall(): string {
+    auditResult(db, { callId: randomUUID(), status: 'refused', durationMs: 0, error: 'too_many_calls' });
+    return renderToolOutput({ output: 'trusted' }, { error: 'too_many_calls', message: TOOL_REFUSALS_FR.too_many_calls });
+  }
+
   /**
    * Un appel d'outil : outil inconnu, arguments invalides, puis Legba, exécution avec délai,
    * sortie rendue par `renderToolOutput` (tronquée puis encadrée si non fiable), détection
@@ -540,7 +552,7 @@ export async function runTurn(turn: Turn, deps: LoopDeps): Promise<TurnResult> {
 
     const decision = await gate(
       { turnId: turn.turnId, callId, spec, input, trigger: turn.trigger, tainted: taint.tainted },
-      { db, policy: loadPolicy(db, deps.home), broker: deps.broker, core: deps.core },
+      { db, policy: loadPolicy(db, deps.home), broker: deps.broker, core: deps.core, signal },
     );
     if (decision.verdict !== 'run' || signal.aborted) {
       const status = decision.verdict === 'denied' ? 'denied' : 'refused';

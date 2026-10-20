@@ -5,8 +5,8 @@ Date : octobre 2026. Mesures faites avec `apps/brain/eval/run-local.ts` sur les 
 générales dont 5 conversations, 10 demandes complexes). Les outils ne sont jamais exécutés : on
 compare seulement les appels rendus par le modèle.
 
-**Machine de mesure** : Mac Intel (Core i9 de 9e génération, 8 cœurs physiques), processeur seul
-(`gpu: false`, 6 fils), aucune autorisation système. Aucune mesure sur Apple Silicon.
+**Machine de mesure** : Mac Intel, processeur seul (`gpu: false`, 6 fils), aucune autorisation
+système. Aucune mesure sur Apple Silicon.
 
 **Modèle** : palier `cpu-s`, Qwen3-1.7B Q4_K_M (`unsloth/Qwen3-1.7B-GGUF`, commit épinglé dans
 `scripts/llm-models.json`, SHA-256 vérifié par `scripts/fetch-llm.mjs`), contexte 4 096,

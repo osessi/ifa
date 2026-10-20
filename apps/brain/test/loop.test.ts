@@ -1,8 +1,8 @@
 import { afterEach, describe, expect, it } from 'vitest';
 import type { AgentEventMessage } from '@ifa/protocol';
 import { appendMessage, createConversation, recentHistory, sanitizeHistory } from '../src/agent/conversation.js';
-import { ESCALATE_TOOL, MAX_STEPS_CLOUD, UNDO_WINDOW_MS } from '../src/agent/loop.js';
-import { AGENT_SYSTEM_PROMPT_FR } from '../src/agent/prompts.fr.js';
+import { ESCALATE_TOOL, MAX_STEPS_CLOUD, MAX_TOOL_CALLS_PER_STEP, UNDO_WINDOW_MS } from '../src/agent/loop.js';
+import { AGENT_ERRORS_FR, AGENT_SYSTEM_PROMPT_FR } from '../src/agent/prompts.fr.js';
 import { UNTRUSTED_RULES_FR } from '../src/legba/untrusted.js';
 import { applyPreset } from '../src/models/roles.js';
 import { ModelError, type ChatMessage } from '../src/models/types.js';
@@ -177,6 +177,40 @@ describe('runTurn', () => {
     // L'historique renvoyé au modèle ne garde que des arguments objets.
     const assistant = cloud.requests[1]!.messages.find((m) => m.role === 'assistant') as Extract<ChatMessage, { role: 'assistant' }>;
     expect(assistant.toolCalls!.map((c) => c.args)).toEqual([{ path: `${h.home}/x` }, {}, {}]);
+  });
+
+  it('extra_tool_calls_in_one_response_never_run', async () => {
+    const cloud = new FakeModel([
+      callTools(...Array.from({ length: 7 }, (_, i) => ({ name: 'system_volume', args: { action: 'set', level: i * 10 } }))),
+      say('Fait.'),
+    ]);
+    const h = setup(cloud);
+    expect(MAX_TOOL_CALLS_PER_STEP).toBe(5);
+    expect((await h.run('mets le son sept fois')).status).toBe('done');
+    expect(h.coreCalls.map((c) => c.params.level)).toEqual([0, 10, 20, 30, 40]);
+    const results = toolMessages(cloud.requests[1]!).map((m) => JSON.parse(m.content).error);
+    expect(results).toEqual([undefined, undefined, undefined, undefined, undefined, 'too_many_calls', 'too_many_calls']);
+    expect(auditRows(h, 'tool.result').map((r) => [r.status, r.error])).toEqual([
+      ...Array.from({ length: 5 }, () => ['ok', undefined]),
+      ['refused', 'too_many_calls'],
+      ['refused', 'too_many_calls'],
+    ]);
+  });
+
+  it('cap_reached_is_announced', async () => {
+    const cloud = new FakeModel();
+    const local = new FakeModel([say('Réponse locale.')], { kind: 'local' });
+    const h = setup(cloud, { local, settings: { 'models.daily_cap_usd': 0 } });
+    expect(await h.run('salut')).toMatchObject({ status: 'done', text: 'Réponse locale.' });
+    expect(cloud.calls).toBe(0);
+    expect(ofKind(h, 'warning')).toEqual([expect.objectContaining({ code: 'cap_reached' })]);
+    expect(ofKind(h, 'route')[0]).toMatchObject({ role: 'local_simple', reason: 'cap' });
+  });
+
+  it('cap_reached_without_local_says_so', async () => {
+    const h = setup(new FakeModel(), { local: null, settings: { 'models.daily_cap_usd': 0 } });
+    expect((await h.run('salut')).status).toBe('error');
+    expect(ofKind(h, 'error')).toEqual([expect.objectContaining({ code: 'no_model', message: AGENT_ERRORS_FR.cap_reached })]);
   });
 
   it('step_limit', async () => {
@@ -412,6 +446,26 @@ describe('runTurn', () => {
     expect(ofKind(h, 'error')).toEqual([expect.objectContaining({ code: 'cancelled' })]);
     expect(h.coreCalls).toEqual([]);
     expect(cloud.calls).toBe(1);
+  });
+
+  it('cancel_reaches_legba_directly', async () => {
+    // Résolution d'application sans réponse du cœur : l'annulation du tour arrive à Legba sans
+    // intermédiaire (refus immédiat, rien demandé).
+    const controller = new AbortController();
+    const cloud = new FakeModel([callTools({ name: 'apps_open', args: { name: 'Notes' } }), say('jamais')]);
+    const h = setup(cloud, {
+      core: {
+        'apps.resolve': () => {
+          queueMicrotask(() => controller.abort());
+          return new Promise(() => {});
+        },
+      },
+    });
+    const res = await h.run('ouvre Notes', { signal: controller.signal });
+    expect(res.status).toBe('cancelled');
+    expect(ofKind(h, 'confirm')).toEqual([]);
+    expect(h.coreCalls.map((c) => c.method)).toEqual(['apps.resolve']);
+    expect(auditRows(h, 'tool.decision').at(-1)).toMatchObject({ tool: 'apps_open', outcome: 'refused' });
   });
 
   it('cancel_during_model_call', async () => {

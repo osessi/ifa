@@ -27,8 +27,8 @@ export interface GateDeps {
   broker: ConfirmBroker;
   core: CoreClient;
   /**
-   * Annulation du tour : la résolution des applications et l'invite Touch ID sont abandonnées
-   * tout de suite (refus). Une réponse tardive du cœur est ignorée ; un jeton émis sans être
+   * Annulation du tour : la résolution des applications, la demande de clic et l'invite Touch ID
+   * sont abandonnées tout de suite (refus). Une réponse tardive du cœur est ignorée ; un jeton émis sans être
    * utilisé expire de lui-même.
    */
   signal?: AbortSignal;
@@ -39,7 +39,7 @@ const isCancelled = (e: unknown, signal?: AbortSignal): boolean =>
   signal?.aborted === true || (e instanceof Error && e.name === 'AbortError');
 
 /** Appel du cœur abandonné dès l'annulation du tour (la réponse tardive est ignorée). */
-export function untilAborted<T>(pending: Promise<T>, signal?: AbortSignal): Promise<T> {
+function untilAborted<T>(pending: Promise<T>, signal?: AbortSignal): Promise<T> {
   if (!signal) return pending;
   pending.catch(() => {});
   if (signal.aborted) return Promise.reject(new DOMException('tour annulé', 'AbortError'));
@@ -112,14 +112,18 @@ export async function gate<I>(call: GateCall<I>, deps: GateDeps): Promise<GateRe
       return { verdict: 'denied' };
     case 'confirm': {
       const action = spec.approval?.(input);
-      const answer = await deps.broker.ask({
-        turnId: call.turnId,
-        tool: spec.name,
-        summary: spec.summarize(input),
-        risk,
-        untrusted: call.tainted,
-        ...(action ? { action } : {}),
-      });
+      const answer = await deps.broker.ask(
+        {
+          turnId: call.turnId,
+          tool: spec.name,
+          summary: spec.summarize(input),
+          risk,
+          untrusted: call.tainted,
+          ...(action ? { action } : {}),
+        },
+        undefined,
+        deps.signal,
+      );
       if (answer.outcome !== 'approved') {
         audit({ outcome: answer.outcome });
         return { verdict: 'refused' };

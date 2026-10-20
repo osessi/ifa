@@ -3,7 +3,6 @@ import type { AgentEventMessage, HardwareInfo, ModelsStatus } from '@ifa/protoco
 import { appendAudit } from '../audit/log.js';
 import type { Db } from '../db/open.js';
 import { ConfirmBroker } from '../legba/confirm.js';
-import { untilAborted } from '../legba/gate.js';
 import { log } from '../log.js';
 import type { CloudModelConfig } from '../models/cloud.js';
 import { modelInfo, readCustomModels, resolveApiKey, type KeySource } from '../models/custom.js';
@@ -16,7 +15,7 @@ import { ModelError, type ModelClient, type Role } from '../models/types.js';
 import { capReached } from '../models/usage.js';
 import type { RpcServer } from '../rpc/server.js';
 import { createRegistry, settingsFromDb, type ToolRegistry } from '../tools/registry.js';
-import type { CoreClient, SettingsReader } from '../tools/types.js';
+import type { SettingsReader } from '../tools/types.js';
 import type { Trigger } from './conversation.js';
 import { UndoStore, runTurn, type LoopDeps, type TurnResult } from './loop.js';
 import { AGENT_ERRORS_FR } from './prompts.fr.js';
@@ -349,7 +348,7 @@ export class AgentService {
           ...(p.conversationId !== undefined ? { conversationId: p.conversationId } : {}),
           signal,
         },
-        this.loopDeps(turnId, signal),
+        this.loopDeps(turnId),
       );
     } catch (e) {
       // Base en échec avant la boucle (ouverture de la conversation…) : jamais le message.
@@ -377,7 +376,7 @@ export class AgentService {
     return { show, speak };
   }
 
-  private loopDeps(turnId: string, signal: AbortSignal): LoopDeps {
+  private loopDeps(turnId: string): LoopDeps {
     // `state routing` est déjà parti à la demande : celui de la boucle n'est pas répété.
     let routingAnnounced = true;
     const emit = (ev: AgentEventMessage) => {
@@ -386,12 +385,6 @@ export class AgentService {
         return;
       }
       this.emit(ev);
-    };
-    // Appels de Legba (résolution d'applications, Touch ID) abandonnés dès l'annulation du tour :
-    // refus immédiat. Les outils, eux, passent par le registre et sont attendus jusqu'au bout.
-    const server = this.opts.server;
-    const gateCore: CoreClient = {
-      request: ((method, params, opts) => untilAborted(server.request(method, params, opts), signal)) as CoreClient['request'],
     };
     const classify =
       this.opts.classify ??
@@ -402,7 +395,9 @@ export class AgentService {
     return {
       db: this.db,
       registry: this.registry,
-      core: gateCore,
+      // Legba reçoit l'annulation du tour par la boucle (refus immédiat) ; les outils passent par
+      // le registre et sont attendus jusqu'au bout.
+      core: this.opts.server,
       broker: this.broker,
       emit,
       keys: this.opts.keys,

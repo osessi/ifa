@@ -40,11 +40,25 @@ export class ConfirmBroker {
     private readonly now: () => number = Date.now,
   ) {}
 
-  ask(req: ConfirmRequest, timeoutMs: number = CONFIRM_TIMEOUT_MS): Promise<ConfirmAnswer> {
+  /**
+   * `signal` : annulation du tour ; la demande est alors refusée et fermée tout de suite (déjà
+   * annulé : refus sans rien afficher).
+   */
+  ask(req: ConfirmRequest, timeoutMs: number = CONFIRM_TIMEOUT_MS, signal?: AbortSignal): Promise<ConfirmAnswer> {
+    if (signal?.aborted) return Promise.resolve({ outcome: 'refused' });
     const requestId = randomUUID();
     return new Promise((resolve) => {
+      const onAbort = () => this.close(requestId, 'refused');
       const timer = setTimeout(() => this.close(requestId, 'timeout'), timeoutMs);
-      this.pending.set(requestId, { turnId: req.turnId, timer, resolve });
+      signal?.addEventListener('abort', onAbort, { once: true });
+      this.pending.set(requestId, {
+        turnId: req.turnId,
+        timer,
+        resolve: (answer) => {
+          signal?.removeEventListener('abort', onAbort);
+          resolve(answer);
+        },
+      });
       this.emit({
         kind: 'confirm',
         turnId: req.turnId,

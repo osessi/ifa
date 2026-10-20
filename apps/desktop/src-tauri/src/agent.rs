@@ -340,6 +340,11 @@ fn swap_text_shortcut(app: &AppHandle, wanted: Shortcut) -> Result<Option<Shortc
     Ok(previous)
 }
 
+/// Changements de raccourci un par un, enregistrement au cerveau compris : deux changements
+/// simultanés ne peuvent pas s'entrelacer (le second attend que le premier soit enregistré ou
+/// défait), si bien que le réglage décrit toujours le raccourci actif.
+static SHORTCUT_CHANGE: tokio::sync::Mutex<()> = tokio::sync::Mutex::const_new(());
+
 #[tauri::command]
 pub async fn agent_shortcut_set(
     app: AppHandle,
@@ -348,7 +353,9 @@ pub async fn agent_shortcut_set(
     shortcut: String,
 ) -> Result<(), String> {
     check_window(window.label(), &[SETTINGS_LABEL])?;
-    let previous = swap_text_shortcut(&app, parse_shortcut(&shortcut)?)?;
+    let wanted = parse_shortcut(&shortcut)?;
+    let _change = SHORTCUT_CHANGE.lock().await;
+    let previous = swap_text_shortcut(&app, wanted)?;
     let saved = call(
         &supervisor,
         "settings.set",
@@ -380,14 +387,18 @@ pub async fn sync_on_ready(app: AppHandle) {
                 .map(|r| r.get("value").cloned().unwrap_or(Value::Null))
         }
     };
-    match get(TEXT_SHORTCUT_KEY).await {
-        Ok(Value::String(s)) if s != DEFAULT_TEXT_SHORTCUT => {
-            if let Err(e) = register_text_shortcut(&app, &s) {
-                log::warn!("raccourci de saisie enregistré refusé : {e}");
+    {
+        // Lecture et enregistrement d'un seul tenant face à un changement simultané.
+        let _change = SHORTCUT_CHANGE.lock().await;
+        match get(TEXT_SHORTCUT_KEY).await {
+            Ok(Value::String(s)) if s != DEFAULT_TEXT_SHORTCUT => {
+                if let Err(e) = register_text_shortcut(&app, &s) {
+                    log::warn!("raccourci de saisie enregistré refusé : {e}");
+                }
             }
+            Ok(_) => {}
+            Err(e) => log::warn!("lecture du raccourci de saisie impossible : {e}"),
         }
-        Ok(_) => {}
-        Err(e) => log::warn!("lecture du raccourci de saisie impossible : {e}"),
     }
     match get("models.preset").await {
         Ok(Value::Null) => {

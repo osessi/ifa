@@ -254,6 +254,9 @@ pub fn orb_place(
     placed: State<'_, OrbPlaced>,
     position: Option<(i32, i32)>,
 ) -> Result<(i32, i32), String> {
+    if window.label() != ORB_LABEL {
+        return Err("fenêtre non autorisée".into());
+    }
     let result = place(&window, position)?;
     placed.0.store(true, Ordering::SeqCst);
     Ok(result)

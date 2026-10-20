@@ -144,12 +144,12 @@ export async function route(input: RouteInput, env: RouteEnv): Promise<RouteResu
     }
     if (hasLocal) return { role: 'local_simple', choice: null, reason: requested === 'local_simple' ? reason : 'fallback' };
     // Local demandé sans modèle local prêt : `general` s'il existe (à défaut `complex`), sinon
-    // aucun modèle.
+    // aucun modèle (plafond atteint : message dédié).
     for (const slot of ['general', 'complex'] as const) {
       const resolved = resolveRole(slot, roles, custom);
       if (resolved.choice) return { role: resolved.role, choice: resolved.choice, reason: 'no_local' };
     }
-    throw new RouteError('no_model', AGENT_ERRORS_FR.no_model);
+    throw new RouteError('no_model', capped ? AGENT_ERRORS_FR.cap_reached : AGENT_ERRORS_FR.no_model);
   };
 
   if (!roles.general && !roles.complex) return finish('local_simple', capped ? 'cap' : 'no_cloud');

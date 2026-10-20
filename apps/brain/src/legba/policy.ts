@@ -132,7 +132,9 @@ export function decide<I>(
   switch (risk) {
     case 'read':
       if (override === 'confirm') return { kind: 'confirm' };
-      return spec.sideEffects && ctx.tainted ? { kind: 'confirm' } : { kind: 'allow' };
+      // Tour contaminé : une lecture à effet, ou qui passe par Internet (les arguments pourraient
+      // emporter ce que le contenu non fiable a dicté), demande confirmation.
+      return (spec.sideEffects || spec.egress) && ctx.tainted ? { kind: 'confirm' } : { kind: 'allow' };
     case 'local_write':
     case 'external':
       // Un tour contaminé par du contenu non fiable ignore l'assouplissement.

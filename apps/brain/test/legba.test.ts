@@ -122,6 +122,14 @@ describe('Legba policy', () => {
     });
   });
 
+  it('network_reads_confirm_when_tainted', () => {
+    // Lecture sans effet qui passe par Internet : libre hors contamination, confirmée sinon.
+    const weather = spec('weather_get', 'read', false, { egress: true });
+    expect(decide(weather, {}, sane, basePolicy())).toEqual({ kind: 'allow' });
+    expect(decide(weather, {}, tainted, basePolicy())).toEqual({ kind: 'confirm' });
+    expect(decide(spec('time_now', 'read', false), {}, tainted, basePolicy())).toEqual({ kind: 'allow' });
+  });
+
   it('taint_beats_override', () => {
     const p = basePolicy({ overrides: { notes_write: 'allow' } });
     expect(decide(spec('notes_write', 'local_write', true), {}, tainted, p)).toEqual({ kind: 'confirm' });
@@ -254,6 +262,25 @@ describe('ConfirmBroker', () => {
     // Un refus n'emporte jamais de jeton.
     broker.answer(second.requestId, false, 'jeton');
     expect(await b).toEqual({ outcome: 'refused' });
+  });
+
+  it('turn_signal_refuses_and_closes', async () => {
+    const events: AgentEventMessage[] = [];
+    const broker = new ConfirmBroker((e) => events.push(e));
+    const controller = new AbortController();
+    const req = { turnId: 't1', tool: 'x', summary: 's', risk: 'external' as const, untrusted: false };
+    const p = broker.ask(req, undefined, controller.signal);
+    const ev = events[0];
+    if (ev?.kind !== 'confirm') throw new Error('confirm attendu');
+    controller.abort();
+    expect(await p).toEqual({ outcome: 'refused' });
+    expect(events[1]).toEqual({ kind: 'confirm_closed', turnId: 't1', requestId: ev.requestId, outcome: 'refused' });
+    // Clic arrivé après l'annulation : sans effet.
+    expect(broker.answer(ev.requestId, true, 'jeton')).toBe(false);
+    // Déjà annulé : refus sans rien afficher.
+    events.length = 0;
+    expect(await broker.ask(req, undefined, controller.signal)).toEqual({ outcome: 'refused' });
+    expect(events).toEqual([]);
   });
 });
 

@@ -53,6 +53,7 @@ export const ESCALATE_REASON_DESCRIPTION_FR = 'Pourquoi la demande dépasse tes 
 export const AGENT_ERRORS_FR = {
   no_model: 'Aucun modèle disponible : choisissez un modèle en ligne ou téléchargez le modèle local dans les réglages.',
   no_model_local_only: 'Aucun modèle local disponible pour ces données, qui ne quittent pas le Mac.',
+  cap_reached: 'Plafond quotidien de dépenses atteint, et aucun modèle local n’est disponible. Relevez le plafond ou téléchargez le modèle local dans les réglages.',
   no_model_offline: 'Le service en ligne est injoignable et aucun modèle local n’est disponible.',
   no_vision_model: 'Aucun modèle de vision n’est configuré.',
   bad_key: 'La clé du fournisseur est absente ou refusée, et aucun modèle local n’est disponible.',
@@ -68,6 +69,7 @@ export const TOOL_REFUSALS_FR = {
   denied: 'Action interdite par les réglages de l’utilisateur.',
   local_only: 'Impossible : cette conversation contient des données qui ne quittent pas le Mac, et cet outil passe par Internet.',
   refused: 'L’utilisateur n’a pas donné son accord ; l’action n’a pas été faite.',
+  too_many_calls: 'Trop d’actions demandées d’un coup : celle-ci n’a pas été faite. Demandez-la à nouveau si elle est utile.',
 } as const;
 
 const DATE_FORMAT_FR = (timeZone: string) =>
