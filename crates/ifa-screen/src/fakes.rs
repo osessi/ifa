@@ -603,3 +603,52 @@ mod tests {
         assert_eq!(fake.focused_window_url(8), WebUrl::Unreadable);
     }
 }
+
+type InterruptCallback = std::sync::Arc<dyn Fn() + Send + Sync>;
+
+/// Écoute de la souris simulée : le test déclenche l'interruption par
+/// [`FakeActivityWatch::interrupt`] ; sans effet une fois le garde détruit.
+#[derive(Default)]
+pub struct FakeActivityWatch {
+    callback: std::sync::Arc<Mutex<Option<InterruptCallback>>>,
+}
+
+impl FakeActivityWatch {
+    pub fn new() -> Self {
+        Self::default()
+    }
+
+    /// Vrai entre `start` et la destruction du garde.
+    pub fn is_watching(&self) -> bool {
+        self.callback.lock().unwrap().is_some()
+    }
+
+    /// Simule une reprise en main par l'utilisateur.
+    pub fn interrupt(&self) {
+        let callback = self.callback.lock().unwrap().clone();
+        if let Some(callback) = callback {
+            callback();
+        }
+    }
+}
+
+impl std::fmt::Debug for FakeActivityWatch {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        f.debug_struct("FakeActivityWatch")
+            .field("watching", &self.is_watching())
+            .finish()
+    }
+}
+
+impl crate::interrupt::ActivityWatch for FakeActivityWatch {
+    fn start(
+        &self,
+        on_interrupt: Box<dyn Fn() + Send + Sync>,
+    ) -> Result<crate::interrupt::WatchGuard> {
+        *self.callback.lock().unwrap() = Some(std::sync::Arc::from(on_interrupt));
+        let callback = std::sync::Arc::clone(&self.callback);
+        Ok(crate::interrupt::WatchGuard::new(move || {
+            *callback.lock().unwrap() = None;
+        }))
+    }
+}

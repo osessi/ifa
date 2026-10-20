@@ -775,3 +775,105 @@ fn no_public_path_to_unmasked_frames() {
         );
     }
 }
+
+/// L'écoute de la souris : un seul tap, créé seulement dans
+/// `src/macos/tap.rs`, en écoute seule, après la vérification de
+/// l'Accessibilité, et sans aucun événement clavier (qui exigerait
+/// « Surveillance des entrées »).
+#[test]
+fn event_tap_only_in_tap_rs_listen_only_mouse_only() {
+    const TAP_FILE: &str = "src/macos/tap.rs";
+    let base = crate_dir();
+    let create_apis = [concat!("CGEvent", "TapCreate"), concat!("tap", "_create")];
+    for file in rust_files(&base.join("src")) {
+        let rel = relative(&file, &base);
+        let text = fs::read_to_string(&file).unwrap();
+        for api in create_apis {
+            assert!(
+                rel == TAP_FILE || !text.contains(api),
+                "{rel} : {api} hors de {TAP_FILE}"
+            );
+        }
+    }
+
+    let text = code_only(&base.join(TAP_FILE));
+    let create = concat!("CGEvent::", "tap_create(");
+    assert_eq!(text.matches(create).count(), 1, "{TAP_FILE} : un seul tap");
+    assert!(
+        !text.contains(concat!("tap", "_create_for")),
+        "{TAP_FILE} : tap de session uniquement"
+    );
+    for required in [
+        concat!("CGEventTapOptions::", "ListenOnly"),
+        concat!("CGEventTapLocation::", "SessionEventTap"),
+    ] {
+        assert!(text.contains(required), "{TAP_FILE} : {required} attendu");
+    }
+    for keyboard in [
+        concat!("Key", "Down"),
+        concat!("Key", "Up"),
+        concat!("Flags", "Changed"),
+        concat!("CGEventTapOptions::", "Default"),
+        concat!("kCGEvent", "Mask"), // masques « tous événements »
+    ] {
+        assert!(
+            !text.contains(keyboard),
+            "{TAP_FILE} : {keyboard} interdit (souris en écoute seule)"
+        );
+    }
+
+    // Le masque passé au tap n'est fait que d'événements souris.
+    let mask_fn = concat!("fn mouse", "_mask(");
+    let mask = &text[body_at(
+        &text,
+        text.find(mask_fn)
+            .unwrap_or_else(|| panic!("{TAP_FILE} : {mask_fn} absente")),
+    )];
+    const MOUSE: &[&str] = &[
+        "MouseMoved",
+        "LeftMouseDragged",
+        "RightMouseDragged",
+        "OtherMouseDragged",
+        "LeftMouseDown",
+        "RightMouseDown",
+        "OtherMouseDown",
+        "ScrollWheel",
+    ];
+    let ty = concat!("CGEvent", "Type::");
+    let used: Vec<&str> = mask
+        .match_indices(ty)
+        .map(|(i, _)| {
+            let rest = &mask[i + ty.len()..];
+            let end = rest
+                .find(|c: char| !is_ident_byte(c as u8))
+                .unwrap_or(rest.len());
+            &rest[..end]
+        })
+        .collect();
+    assert_eq!(used.len(), MOUSE.len(), "{TAP_FILE} : masque {used:?}");
+    for t in &used {
+        assert!(MOUSE.contains(t), "{TAP_FILE} : {t} hors du masque souris");
+    }
+    let call = &text[text.find(create).unwrap()..];
+    let call = &call[..call.find(';').unwrap()];
+    assert!(
+        call.contains("mouse_mask()"),
+        "{TAP_FILE} : le tap doit recevoir le masque souris"
+    );
+
+    let start = text
+        .find("fn start(&self")
+        .unwrap_or_else(|| panic!("{TAP_FILE} : start() absente"));
+    let body = &text[body_at(&text, start)];
+    let first_line = body
+        .lines()
+        .skip(1)
+        .map(str::trim)
+        .find(|l| !l.is_empty())
+        .unwrap_or_default();
+    assert_eq!(
+        first_line,
+        concat!("ensure", "_accessibility()?;"),
+        "{TAP_FILE} : vérification en tête de start()"
+    );
+}

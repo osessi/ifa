@@ -9,4 +9,5 @@ pub(crate) mod events;
 pub(crate) mod layout;
 pub(crate) mod permissions;
 pub(crate) mod request;
+pub(crate) mod tap;
 pub(crate) mod windows;

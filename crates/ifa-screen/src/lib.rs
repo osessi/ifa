@@ -9,6 +9,7 @@ mod diff;
 mod geometry;
 mod image;
 mod input;
+mod interrupt;
 mod permissions;
 mod privacy;
 mod types;
@@ -43,6 +44,10 @@ pub use input::{
     TypingPace, MAX_SCROLL_LINES, MAX_SLEEP_MS, MAX_TYPED_CHARS, MAX_TYPING_PAUSE_MS,
     MAX_UNICODE_UNITS, SYNTHETIC_TAG,
 };
+pub use interrupt::{
+    ActivityWatch, CancelFlag, InterruptConfig, InterruptDetector, ObservedEvent, ObservedKind,
+    WatchGuard,
+};
 pub use permissions::{PermissionProbe, PermissionRequester};
 pub use privacy::{
     find_web_areas, host_matches, privacy_verdict, AppAccess, AxElement, AxUnreadable,
@@ -55,8 +60,8 @@ pub use types::{
     Rect, WindowInfo,
 };
 pub use unsupported::{
-    UnsupportedAx, UnsupportedCapture, UnsupportedDisplays, UnsupportedPermissions,
-    UnsupportedPoster, UnsupportedRequester, UnsupportedWindows,
+    UnsupportedActivityWatch, UnsupportedAx, UnsupportedCapture, UnsupportedDisplays,
+    UnsupportedPermissions, UnsupportedPoster, UnsupportedRequester, UnsupportedWindows,
 };
 
 /// Erreurs du contrôle de la machine. Messages rédigés par le cœur, en
@@ -197,6 +202,21 @@ pub fn default_event_poster() -> Box<dyn EventPoster> {
     #[cfg(not(target_os = "macos"))]
     {
         Box::new(UnsupportedPoster)
+    }
+}
+
+/// Écoute de la souris réelle du système courant, pour l'interruption par
+/// l'utilisateur (aucun événement clavier écouté). N'écoute qu'entre
+/// `start` et la destruction du garde ; sans Accessibilité,
+/// `PermissionMissing` sans rien créer (donc sans invite).
+pub fn default_activity_watch() -> Box<dyn ActivityWatch> {
+    #[cfg(target_os = "macos")]
+    {
+        Box::new(macos::tap::MacTapWatch)
+    }
+    #[cfg(not(target_os = "macos"))]
+    {
+        Box::new(UnsupportedActivityWatch)
     }
 }
 

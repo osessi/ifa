@@ -5,6 +5,7 @@ use crate::ax::{AxAttrs, AxRef, AxSource};
 use crate::capture::{CaptureRequest, ScreenCapture};
 use crate::geometry::{DisplayLayout, DisplaySource};
 use crate::image::RawFrame;
+use crate::interrupt::{ActivityWatch, WatchGuard};
 use crate::permissions::{PermissionProbe, PermissionRequester};
 use crate::privacy::{WebUrl, WindowSource};
 use crate::types::{AppInfo, Permission, PermissionState, PermissionStatus, Point, WindowInfo};
@@ -65,6 +66,16 @@ pub struct UnsupportedCapture;
 
 impl ScreenCapture for UnsupportedCapture {
     fn capture(&self, _req: &CaptureRequest) -> Result<RawFrame> {
+        Err(ScreenError::Unsupported)
+    }
+}
+
+/// Écoute impossible : `Unsupported`.
+#[derive(Debug, Default, Clone, Copy)]
+pub struct UnsupportedActivityWatch;
+
+impl ActivityWatch for UnsupportedActivityWatch {
+    fn start(&self, _on_interrupt: Box<dyn Fn() + Send + Sync>) -> Result<WatchGuard> {
         Err(ScreenError::Unsupported)
     }
 }
@@ -159,6 +170,14 @@ mod tests {
         };
         assert_eq!(
             UnsupportedCapture.capture(&req).err(),
+            Some(ScreenError::Unsupported)
+        );
+    }
+
+    #[test]
+    fn unsupported_watch_reports_unsupported() {
+        assert_eq!(
+            UnsupportedActivityWatch.start(Box::new(|| {})).err(),
             Some(ScreenError::Unsupported)
         );
     }
