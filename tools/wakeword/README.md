@@ -15,6 +15,8 @@ uv sync --extra tts --extra train   # synthèse (piper-tts, kokoro-onnx) et entr
 uv run pytest                       # aucun téléchargement de données ni de modèle
 ```
 
+Test de parité des caractéristiques avec openWakeWord (facultatif, marqueur `models`) : `IFA_MODELS_DIR=<dossier contenant melspectrogram.onnx et embedding_model.onnx> uv run --extra parity pytest tests/test_features.py`. L'extra `parity` installe le paquet `openwakeword` (Apache-2.0) comme simple référence : jamais livré, et ses modèles pré-entraînés ne sont jamais téléchargés.
+
 L'extra `chatterbox` est facultatif et incompatible avec `tts`, `train` et le groupe `dev` (il exige torch 2.6 et numpy<2) : `uv run --no-dev --extra chatterbox …`. numpy et scipy sont donc épinglés dans chaque extra et dans `dev`, pas dans les dépendances de base.
 
 ## Données et licences
@@ -67,13 +69,36 @@ uv run --extra tts python -m ifa_ww listen --n 3          # feuille d'écoute : 
 
 Clips : `$IFA_WW_DATA/clips/<modèle>/<kind>/<split>/<source>/NNNNNN.wav` (16 kHz mono) et `index.jsonl` (`file, text, voice, speed, pitch`). Chaque source (`tts` par défaut, `chatterbox`…) a son dossier : en regénérer une n'efface pas les autres ; `load_clip_index(…, weights={"tts": 1.0, "chatterbox": 0.5})` les réunit, avec un poids **explicite** par source présente. Vitesse 0,75–1,35, hauteur ±3 demi-tons (rééchantillonnage + étirement WSOLA), ponctuation variée, voix tirée uniformément dans le split. Une voix en échec est écartée sans arrêter la génération.
 
-**Positifs découpés (`--extract`, recommandé).** Piper « babille » après un mot isolé (syllabes en trop, jusqu'à plusieurs secondes). La cible est donc dite dans une phrase porteuse (`CARRIERS` : « Alors, Ifa, écoute. »), puis découpée aux bornes des mots données par les alignements de Piper (paquet `onnx` requis : à ajouter à l'extra `tts`), sinon d'après les pauses qui l'entourent. Un découpage invraisemblable (pauses introuvables, cible de plus de 0,25 s par syllabe + 0,3 s) est refait avec une autre voix ; une voix qui rate surtout est écartée. Kokoro, net sur un mot isolé mais sans vraie pause aux virgules, dit la cible seule. `fr_FR-mls-medium` reste lente et hachée même dans une phrase : beaucoup de ses clips sont refusés.
+**Positifs découpés (`--extract`, recommandé).** Piper « babille » après un mot isolé (syllabes en trop, jusqu'à plusieurs secondes). La cible est donc dite dans une phrase porteuse (`CARRIERS` : « Alors, Ifa, écoute. »), puis découpée aux bornes des mots données par les alignements de Piper (paquet `onnx`, inclus dans l'extra `tts`), sinon d'après les pauses qui l'entourent. Un découpage invraisemblable (pauses introuvables, cible de plus de 0,25 s par syllabe + 0,3 s) est refait avec une autre voix ; une voix qui rate surtout est écartée. Kokoro, net sur un mot isolé mais sans vraie pause aux virgules, dit la cible seule. `fr_FR-mls-medium` reste lente et hachée même dans une phrase : beaucoup de ses clips sont refusés.
 
 Négatifs : les homophones d'un positif (phonèmes espeak-ng, accent tonique ignoré : « Iffa », « if a » pour `ifa`, « et fat » pour `he_fa`) en sont retirés ; `pytest -m tts` le vérifie.
 
 Vérification manuelle : `IFA_WW_DATA=… uv run --extra tts pytest tests/test_synth.py -m tts`, puis écouter la feuille de `listen`.
 
 Chatterbox (facultatif, désactivé : `voices.json` → `chatterbox.enabled`) : `python -m ifa_ww voices-chatterbox` choisit des locuteurs de Common Voice FR et écrit `$IFA_WW_DATA/voices.chatterbox.json` et un audit (comptes par genre et accent, sans identifiant). Référence : 2–3 clips les mieux votés, ≥ 6 s au total. Split fixé par le hachage de l'identifiant (≈ 20 % en test, indépendant de la graine), choix stratifié par genre et accent. Par clip : `torch.manual_seed` et `exaggeration` / `cfg_weight` / `temperature` tirés au sort. Générer dans l'environnement `--no-dev --extra chatterbox` avec `synth --voices $IFA_WW_DATA/voices.chatterbox.json --source chatterbox --extract`.
+
+## Extraction des archives
+
+```sh
+uv run python -m ifa_ww extract fsd50k musan mls_fr librispeech_360 common_voice_fr
+```
+
+Les archives sont des données non fiables. `extract` revérifie le SHA-256 épinglé de chaque archive, puis l'extrait dans `$IFA_WW_DATA/raw/<id>/` en passant par un dossier temporaire (rien n'est laissé en cas d'erreur ; un marqueur `.extracted/` évite de réextraire). Refusés : noms absolus, `..`, `\`, lecteurs `C:`, liens symboliques ou physiques, fichiers spéciaux, noms en double, entrée qui écraserait une archive téléchargée. tar : `filter="data"` en plus. zip : taille annoncée contrôlée avant d'écrire, copie bornée, CRC vérifié. Plafond de 400 Gio décompressés et de 5 millions de membres par archive (`--max-gb`). Les zip en plusieurs parties de FSD50K (`.z01 … .zip`) sont lus bout à bout sans copie ni outil externe. Les RIR d'OpenSLR 26 se lisent directement dans leur zip (pas d'extraction).
+
+## Caractéristiques
+
+Les modèles mel et embedding d'openWakeWord v0.5.1 sont une entrée du manifeste (`fetch openwakeword_features`), avec les mêmes SHA-256 que `scripts/models.json` côté app ; `Embedder` refuse tout autre fichier. Licence : le dépôt openWakeWord est sous Apache-2.0 et l'embedding est la réimplémentation du `speech_embedding` Apache-2.0 de Google, mais l'auteur n'a pas encore confirmé par écrit la licence de ces deux fichiers (le README place les modèles pré-entraînés sous CC BY-NC-SA) : à suivre avant la diffusion des modèles.
+
+```sh
+uv run python -m ifa_ww fetch openwakeword_features
+uv run python -m ifa_ww features --config configs/ifa.yaml
+uv run python -m ifa_ww golden <fichier.wav> <sortie.json> --models <dossier des modèles>
+```
+
+- **Lot** (entraînement) : fenêtre de `total` échantillons (2 s), mel sur tout le clip à l'échelle int16, `x / 10 + 2`, fenêtres de 76 trames au pas de 8, 16 derniers embeddings → `[16, 96]`.
+- **Flux** (évaluation, et référence de `OwwWake` en Rust) : morceaux de 1280 échantillons, mel sur le morceau et 480 échantillons de contexte (tampon brut initialisé à 0), tampon mel initialisé à 1, dernier morceau partiel complété de zéros. La fenêtre du classifieur démarre amorcée par les 16 derniers embeddings de 4 s de bruit déterministe (`xorshift32`, graine `0x1FA`). Identique à `AudioFeatures` d'openWakeWord dont le tampon brut serait préchargé de 480 zéros ; avec son tampon brut vide d'origine, seuls les 9 premiers embeddings diffèrent (son 1er morceau ne donne que 5 trames mel).
+- **`features`** : écrit `$IFA_WW_DATA/features/<modèle>/{positive,adversarial,speech,negative}_{train,val}.npy` (float16 `[N, 16, 96]`, lisibles en memmap) et `meta.json` (comptes, heures de négatifs, fichiers utilisés, hash du manifeste). Clips du split `train` seulement (placés en fin de fenêtre puis augmentés) ; négatifs : Common Voice FR (`train.tsv`, locuteurs de test exclus), MLS (`train/` seulement, locuteurs de `dev`/`test` et des voix Piper de test exclus), LibriSpeech 360, FSD50K `dev` filtré, MUSAN `noise` et `speech` filtrés. Une source `use: "eval"` est refusée en la nommant. Validation (5 %) tirée par fichier source, d'après son nom seul.
+- **`golden`** : embeddings en flux d'un WAV 16 kHz mono 16 bits, en JSON, pour le test de parité Rust (Task 9).
 
 ## Faire tourner sur le Mac mini
 

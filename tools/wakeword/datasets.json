@@ -282,6 +282,24 @@
       "attribution": "Chatterbox Multilingual (Resemble AI, MIT d'après la fiche Hugging Face ResembleAI/chatterbox, révision épinglée ; sorties tatouées par Perth). Facultatif, désactivé par défaut ; voix clonées depuis des clips de Common Voice FR (CC0). SHA-256 : empreintes LFS publiées par Hugging Face. Vérifié le 2026-10-20.",
       "manual": false,
       "clip_filter": null
+    },
+    {
+      "id": "openwakeword_features",
+      "urls": [
+        "https://github.com/dscripka/openWakeWord/releases/download/v0.5.1/melspectrogram.onnx",
+        "https://github.com/dscripka/openWakeWord/releases/download/v0.5.1/embedding_model.onnx"
+      ],
+      "sha256": {
+        "melspectrogram.onnx": "ba2b0e0f8b7b875369a2c89cb13360ff53bac436f2895cced9f479fa65eb176f",
+        "embedding_model.onnx": "70d164290c1d095d1d4ee149bc5e00543250a7316b59f31d056cff7bd3075c1f"
+      },
+      "md5": {},
+      "license": "Apache-2.0",
+      "commercial_ok": true,
+      "use": "train",
+      "attribution": "openWakeWord v0.5.1 (David Scripka), modèles de caractéristiques partagés seulement : melspectrogram.onnx (export ONNX d'un mel-spectrogramme torchlibrosa à paramètres fixes) et embedding_model.onnx (réimplémentation de speech_embedding de Google, TFHub, Apache-2.0). Dépôt sous Apache-2.0 ; le README place les modèles de mots d'éveil pré-entraînés (jamais téléchargés ici) sous CC BY-NC-SA 4.0 sans nommer ces deux fichiers, et l'auteur n'a pas encore répondu aux demandes de clarification (issues GitHub 313, 338, 346, 348). Mêmes fichiers et SHA-256 que scripts/models.json (livrés avec l'app depuis l'étape 2a). Vérifié le 2026-10-20.",
+      "manual": false,
+      "clip_filter": null
     }
   ]
 }

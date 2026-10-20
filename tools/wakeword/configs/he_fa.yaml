@@ -1,0 +1,28 @@
+# Modèle « he_fa » — une config par modèle (sections lues par chaque étape).
+model: he_fa
+
+# Caractéristiques (python -m ifa_ww features --config configs/he_fa.yaml).
+features:
+  total: 32000                  # fenêtre de 2 s = 16 embeddings
+  counts:                       # fenêtres tirées des clips (train + val)
+    positive: 50000
+    adversarial: 50000
+    speech: 50000
+  sources:                      # poids des sources de clips (clips/he_fa/<kind>/train/<source>/)
+    tts: 1.0
+  negatives:                    # heures de négatifs (train + val) par jeu ; ≈ 300 h
+    common_voice_fr: 120
+    mls_fr: 80
+    librispeech_360: 60
+    fsd50k: 25
+    musan: 15
+  hop: 1280                     # pas des fenêtres de négatifs (80 ms)
+  val_fraction: 0.05            # tirée par fichier source
+  seed: 0
+  batch: 256
+  n_threads: 0                  # onnxruntime : tous les cœurs
+  rir_openslr: 3000
+  rir_synthetic: 1000
+  noises: true
+  babble: true
+  echo: false

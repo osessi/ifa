@@ -10,6 +10,7 @@ import os
 import sys
 from pathlib import Path
 
+from .extract import UnsafeArchiveError
 from .fetch import ChecksumError, InsecureURLError, fetch, pin
 from .manifest import Dataset, LicenseError, ManifestError, check_training_sources, load_manifest
 
@@ -134,6 +135,41 @@ def _cmd_listen(args: argparse.Namespace) -> int:
     return 0
 
 
+def _cmd_extract(args: argparse.Namespace) -> int:
+    from .extract import extract
+
+    datasets = {ds.id: ds for ds in load_manifest(args.manifest)}
+    if unknown := [i for i in args.ids if i not in datasets]:
+        raise SystemExit(f"jeu(x) inconnu(s) : {', '.join(unknown)}")
+    root = _data_root(args.data)
+    for ds_id in args.ids:
+        print(f"{ds_id} : extrait dans {extract(datasets[ds_id], root, max_bytes=int(args.max_gb * 2**30))}")
+    return 0
+
+
+def _cmd_features(args: argparse.Namespace) -> int:
+    import logging
+
+    from .features import Embedder, build_features, load_feature_cfg, models_dir
+
+    logging.basicConfig(level=logging.WARNING, format="%(levelname)s %(name)s : %(message)s")
+    model, cfg = load_feature_cfg(Path(args.config))
+    root = _data_root(args.data)
+    embedder = Embedder.from_dir(models_dir(args.models), cfg.n_threads, manifest=args.manifest) if args.models else None
+    out = build_features(model, cfg, root, embedder=embedder, manifest=args.manifest, voices_path=args.voices)
+    print(f"caractéristiques de {model} dans {out}")
+    return 0
+
+
+def _cmd_golden(args: argparse.Namespace) -> int:
+    from .features import Embedder, golden, models_dir
+
+    embedder = Embedder.from_dir(models_dir(args.models), 1, manifest=args.manifest)
+    golden(Path(args.wav), Path(args.out), embedder=embedder)
+    print(f"embeddings de référence dans {args.out}")
+    return 0
+
+
 def main(argv: list[str] | None = None) -> int:
     parser = argparse.ArgumentParser(prog="python -m ifa_ww")
     parser.add_argument("--manifest", type=Path, default=DEFAULT_MANIFEST, help="manifeste des jeux de données")
@@ -180,9 +216,37 @@ def main(argv: list[str] | None = None) -> int:
     p.add_argument("--data", help="dossier de données (défaut : $IFA_WW_DATA)")
     p.set_defaults(func=_cmd_voices_chatterbox)
 
+    p = sub.add_parser("extract", help="extrait les archives vérifiées d'un jeu (contrôles anti-traversée, plafonds)")
+    p.add_argument("ids", nargs="+", metavar="id")
+    p.add_argument("--max-gb", type=float, default=400.0, help="plafond décompressé par archive, en Gio (défaut : 400)")
+    p.add_argument("--data", help="dossier de données (défaut : $IFA_WW_DATA)")
+    p.set_defaults(func=_cmd_extract)
+
+    p = sub.add_parser("features", help="caractéristiques mel + embedding d'un modèle (clips + négatifs)")
+    p.add_argument("--config", required=True, help="configs/<modèle>.yaml")
+    p.add_argument("--models", help="dossier des modèles mel / embedding (défaut : $IFA_WW_DATA/raw/openwakeword_features)")
+    p.add_argument("--voices", type=Path, default=DEFAULT_VOICES, help="fichier des voix (locuteurs de test exclus)")
+    p.add_argument("--data", help="dossier de données (défaut : $IFA_WW_DATA)")
+    p.set_defaults(func=_cmd_features)
+
+    p = sub.add_parser("golden", help="embeddings en flux d'un WAV, référence du test de parité Rust")
+    p.add_argument("wav")
+    p.add_argument("out", help="fichier JSON écrit")
+    p.add_argument("--models", help="dossier des modèles mel / embedding (défaut : $IFA_MODELS_DIR, puis $IFA_WW_DATA/raw/openwakeword_features)")
+    p.set_defaults(func=_cmd_golden)
+
     args = parser.parse_args(argv)
     try:
         return args.func(args)
-    except (LicenseError, ManifestError, ChecksumError, InsecureURLError, ValueError, FileNotFoundError, RuntimeError) as e:
+    except (
+        LicenseError,
+        ManifestError,
+        ChecksumError,
+        InsecureURLError,
+        UnsafeArchiveError,
+        ValueError,
+        FileNotFoundError,
+        RuntimeError,
+    ) as e:
         print(f"erreur : {e}", file=sys.stderr)
         return 1

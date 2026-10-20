@@ -173,6 +173,8 @@ def test_repo_manifest_is_clean():
         "piper_fr_fr_upmc_medium",
         "kokoro_v1",
         "chatterbox_mtl",
+        # Modèles mel + embedding d'openWakeWord v0.5.1 (caractéristiques).
+        "openwakeword_features",
     }
 
 
