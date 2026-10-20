@@ -68,13 +68,18 @@ pub trait AxSource: Send + Sync {
     /// ([`is_secure`]), même si elle est demandée.
     fn attrs(&self, e: AxRef, want_value: bool) -> Result<AxAttrs>;
     /// Élément sous le point `p` (points globaux), toutes applications.
+    /// Poignée valable jusqu'au prochain [`build_snapshot`].
     fn element_at(&self, p: Point) -> Result<Option<AxRef>>;
-    /// Élément qui a le focus clavier, toutes applications.
+    /// Élément qui a le focus clavier, toutes applications. Poignée
+    /// valable jusqu'au prochain [`build_snapshot`].
     fn focused_element(&self) -> Result<Option<AxRef>>;
     fn press(&self, e: AxRef) -> Result<()>;
     fn set_focus(&self, e: AxRef) -> Result<()>;
     /// Oublie toutes les poignées sauf `keep` (appelé à la fin de chaque
-    /// [`build_snapshot`] : seul le dernier instantané reste valide).
+    /// [`build_snapshot`] : seul le dernier instantané reste valide). Une
+    /// poignée oubliée, y compris celle rendue par `element_at` ou
+    /// `focused_element` avant l'instantané, échoue ensuite par
+    /// `StaleSnapshot` : il faut la redemander.
     fn release_except(&self, _keep: &[AxRef]) {}
 }
 

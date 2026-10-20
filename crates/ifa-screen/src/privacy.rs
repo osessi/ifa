@@ -413,10 +413,11 @@ pub fn find_web_areas<N: AxElement>(
 /// groupes…) sont lus par `AXChildren` (lignes écartées) si celui-ci a au
 /// plus [`TABLE_FILTER_WALK_MAX`] éléments de plus que les lignes
 /// visibles ; sinon (des milliers de lignes, comme une liste du Finder),
-/// `AXChildren` n'est pas lu : seuls l'en-tête du tableau (`AXHeader`) et
-/// ceux de ses colonnes (`AXColumns` → `AXHeader`) sont parcourus, et rien
-/// du tout si `AXChildren` ne contient que des lignes (même nombre que
-/// `AXRows`). Un compte illisible : `Unreadable`.
+/// `AXChildren` n'est pas lu : il doit ne contenir que les lignes
+/// (`AXRows`), les colonnes (`AXColumns`) et l'en-tête (`AXHeader`), dont
+/// seuls les en-têtes (du tableau et des colonnes) sont parcourus. Un
+/// enfant de plus que ce compte, ou un compte illisible ou inconnu :
+/// `Unreadable`.
 fn children_to_walk<N: AxElement>(
     el: &N,
     role: &str,
@@ -461,16 +462,20 @@ fn table_extras<N: AxElement>(
         let children = el.children("AXChildren")?.unwrap_or_default();
         return Ok(children.into_iter().map(|c| (c, true)).collect());
     }
-    if el.count("AXRows")? == Some(total) {
-        return Ok(Vec::new());
+    // Trop d'enfants pour les lire un à un : chacun doit être une ligne, une
+    // colonne ou l'en-tête. Un enfant de plus (groupe, vue web…) ou un
+    // compte inconnu : invérifiable.
+    let Some(rows) = el.count("AXRows")? else {
+        return Err(AxUnreadable);
+    };
+    let header = el.children("AXHeader")?.unwrap_or_default();
+    let columns = el.children("AXColumns")?.unwrap_or_default();
+    let accounted = rows + usize::from(!header.is_empty()) + columns.len();
+    if total > accounted {
+        return Err(AxUnreadable);
     }
-    let mut out: Vec<(N, bool)> = el
-        .children("AXHeader")?
-        .unwrap_or_default()
-        .into_iter()
-        .map(|h| (h, false))
-        .collect();
-    for column in el.children("AXColumns")?.unwrap_or_default() {
+    let mut out: Vec<(N, bool)> = header.into_iter().map(|h| (h, false)).collect();
+    for column in columns {
         out.extend(
             column
                 .children("AXHeader")?

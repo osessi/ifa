@@ -352,6 +352,9 @@ pub struct FakeAx {
     pressed: Mutex<Vec<AxRef>>,
     focus_calls: Mutex<Vec<AxRef>>,
     kept: Mutex<Option<Vec<AxRef>>>,
+    /// Poignées oubliées par `release_except`, jusqu'à ce qu'elles soient
+    /// rendues de nouveau (comme `MacAx`, qui en crée de nouvelles).
+    released: Mutex<std::collections::HashSet<AxRef>>,
     delay: Mutex<Duration>,
     elapsed: Mutex<Duration>,
 }
@@ -437,7 +440,16 @@ impl FakeAx {
         *self.elapsed.lock().unwrap() += d;
     }
 
+    /// Poignée rendue au code testé : de nouveau valable.
+    fn hand_out(&self, e: AxRef) -> AxRef {
+        self.released.lock().unwrap().remove(&e);
+        e
+    }
+
     fn element(&self, e: AxRef) -> Result<FakeAxElement> {
+        if self.released.lock().unwrap().contains(&e) {
+            return Err(ScreenError::StaleSnapshot);
+        }
         let el = self
             .elements
             .lock()
@@ -455,7 +467,8 @@ impl FakeAx {
 impl AxSource for FakeAx {
     fn focused_window(&self, pid: i32) -> Result<Option<AxRef>> {
         self.tick();
-        Ok(self.windows.lock().unwrap().get(&pid).copied())
+        let w = self.windows.lock().unwrap().get(&pid).copied();
+        Ok(w.map(|w| self.hand_out(w)))
     }
 
     fn children(&self, e: AxRef) -> Result<Vec<AxRef>> {
@@ -464,7 +477,7 @@ impl AxSource for FakeAx {
         if el.children_broken {
             return Err(ScreenError::Timeout);
         }
-        Ok(el.children)
+        Ok(el.children.into_iter().map(|c| self.hand_out(c)).collect())
     }
 
     fn attrs(&self, e: AxRef, want_value: bool) -> Result<AxAttrs> {
@@ -490,12 +503,14 @@ impl AxSource for FakeAx {
             .enumerate()
             .rev()
             .find(|(_, el)| el.attrs.frame.is_some_and(|f| f.contains(p)))
-            .map(|(i, _)| AxRef(i as u64)))
+            .map(|(i, _)| AxRef(i as u64))
+            .map(|r| self.hand_out(r)))
     }
 
     fn focused_element(&self) -> Result<Option<AxRef>> {
         self.tick();
-        Ok(*self.focused.lock().unwrap())
+        let f = *self.focused.lock().unwrap();
+        Ok(f.map(|f| self.hand_out(f)))
     }
 
     fn press(&self, e: AxRef) -> Result<()> {
@@ -515,6 +530,10 @@ impl AxSource for FakeAx {
 
     fn release_except(&self, keep: &[AxRef]) {
         *self.kept.lock().unwrap() = Some(keep.to_vec());
+        let all = self.elements.lock().unwrap().len() as u64;
+        let mut released = self.released.lock().unwrap();
+        released.clear();
+        released.extend((0..all).map(AxRef).filter(|r| !keep.contains(r)));
     }
 }
 

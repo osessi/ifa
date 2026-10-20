@@ -1253,6 +1253,38 @@ fn web_walk_large_table_reads_only_headers() {
 }
 
 #[test]
+fn web_walk_large_table_with_unexplained_children_is_unreadable() {
+    let bank = Some("https://compte.example-bank.com/");
+    let n = TABLE_FILTER_WALK_MAX + 500;
+    let row = || node("AXRow", vec![]);
+    // Un groupe avec une vue web, en plus des lignes, colonnes et en-tête.
+    let mut children = vec![row(); n];
+    children.push(node("AXGroup", vec![web(bank)]));
+    let table = Node {
+        role: Some("AXTable"),
+        attrs: vec![
+            ("AXVisibleRows", vec![row()]),
+            ("AXChildren", children),
+            ("AXRows", vec![row(); n]),
+        ],
+        forbidden: vec!["AXChildren"],
+        ..Node::default()
+    };
+    assert_eq!(walk(node("AXWindow", vec![table])), WebUrl::Unreadable);
+    // Nombre de lignes inconnu : invérifiable.
+    let table = Node {
+        role: Some("AXTable"),
+        attrs: vec![
+            ("AXVisibleRows", vec![row()]),
+            ("AXChildren", vec![row(); n]),
+        ],
+        forbidden: vec!["AXChildren"],
+        ..Node::default()
+    };
+    assert_eq!(walk(node("AXWindow", vec![table])), WebUrl::Unreadable);
+}
+
+#[test]
 fn web_walk_incomplete_is_unreadable() {
     // Erreur de lecture.
     let broken = Node {

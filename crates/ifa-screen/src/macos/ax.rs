@@ -132,7 +132,8 @@ impl MacAx {
             .by_ref
             .get(&e.0)
             .cloned()
-            .ok_or_else(|| ScreenError::Failed("élément d'accessibilité oublié".into()))
+            // Poignée oubliée par `release_except` : instantané périmé.
+            .ok_or(ScreenError::StaleSnapshot)
     }
 
     fn element_attribute(&self, el: &AXUIElement, name: &'static str) -> Result<Option<AxRef>> {

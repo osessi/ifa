@@ -5,7 +5,8 @@ use std::time::{Duration, Instant};
 use ifa_screen::fakes::FakeAx;
 use ifa_screen::{
     build_snapshot, build_snapshot_with_clock, fill_titles_from_ax, is_secure, AppInfo, AxAttrs,
-    AxBudget, AxRef, AxSnapshot, Rect, WindowInfo, AX_LABEL_MAX_CHARS, AX_MAX_JSON_BYTES,
+    AxBudget, AxRef, AxSnapshot, AxSource, Point, Rect, ScreenError, WindowInfo,
+    AX_LABEL_MAX_CHARS, AX_MAX_JSON_BYTES,
 };
 
 const PID: i32 = 42;
@@ -664,4 +665,79 @@ fn ax_title_never_fills_two_windows_with_same_bounds() {
     let mut windows = vec![window(PID, 1, a, None), window(PID, 2, a, None)];
     fill_titles_from_ax(&mut windows, PID, &[(a, Some("Accueil".to_string()))]);
     assert!(windows.iter().all(|w| w.title.is_none()));
+}
+
+#[test]
+fn value_not_read_when_time_runs_out() {
+    let (fake, root) = fake_with_window();
+    let field = fake.add(
+        Some(root),
+        AxAttrs {
+            value: Some("Bonjour".into()),
+            ..attrs(
+                "AXTextField",
+                Some("Message"),
+                Rect::new(150.0, 150.0, 200.0, 24.0),
+            )
+        },
+    );
+    // 50 ms par appel : fenêtre (50), racine (100), enfants (150), champ
+    // (200) ; l'échéance de 200 ms tombe juste avant la lecture de la valeur.
+    fake.set_delay(Duration::from_millis(50));
+    let budget = AxBudget {
+        max_ms: 200,
+        ..AxBudget::DEFAULT
+    };
+    let t0 = Instant::now();
+    let clock = || t0 + fake.elapsed();
+    let (snap, _) = build_snapshot_with_clock(&fake, PID, window_rect(), budget, &clock).unwrap();
+    let calls = fake.attr_calls();
+    assert!(calls.contains(&(field, false)), "{calls:?}");
+    assert!(!calls.contains(&(field, true)), "{calls:?}");
+    assert!(snap.truncated);
+    assert!(snap.nodes.iter().all(|n| n.value.is_none()));
+}
+
+#[test]
+fn handles_from_element_at_go_stale_after_snapshot() {
+    let (fake, root) = fake_with_window();
+    let ok = fake.add(
+        Some(root),
+        button("OK", Rect::new(150.0, 150.0, 80.0, 30.0)),
+    );
+    // Hors fenêtre : jamais dans l'index.
+    let away = fake.add(
+        Some(root),
+        button("Loin", Rect::new(2_000.0, 150.0, 80.0, 30.0)),
+    );
+    let hit = fake
+        .element_at(Point {
+            x: 2_010.0,
+            y: 160.0,
+        })
+        .unwrap()
+        .unwrap();
+    assert_eq!(hit, away);
+    fake.set_focused(Some(away));
+    let focused = fake.focused_element().unwrap().unwrap();
+    assert!(fake.press(hit).is_ok());
+
+    let (snap, index) = build_snapshot(&fake, PID, window_rect(), AxBudget::DEFAULT).unwrap();
+    // Poignées hors de l'instantané : périmées, erreur nette.
+    assert_eq!(fake.press(hit), Err(ScreenError::StaleSnapshot));
+    assert_eq!(fake.set_focus(focused), Err(ScreenError::StaleSnapshot));
+    assert_eq!(fake.attrs(hit, false), Err(ScreenError::StaleSnapshot));
+    // Celles de l'index restent valables.
+    let id = snap.nodes.iter().find(|n| n.label == "OK").unwrap().id;
+    assert_eq!(index[&id], ok);
+    assert!(fake.press(ok).is_ok());
+    // Redemandée, la poignée redevient valable.
+    let again = fake
+        .element_at(Point {
+            x: 2_010.0,
+            y: 160.0,
+        })
+        .unwrap()
+        .unwrap();
+    assert!(fake.press(again).is_ok());
 }
