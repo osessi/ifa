@@ -548,6 +548,7 @@ impl CoreApi {
                         Ok(ok())
                     }
                     Kind::Click | Kind::Biometric => {
+                        let identity = (item.dev, item.ino);
                         // Emplacement final, calculé avant le déplacement comme `move_item` le
                         // fait : dans un dossier existant, l'élément garde son nom.
                         let landed = tokio::task::spawn_blocking(move || {
@@ -564,12 +565,18 @@ impl CoreApi {
                         let (moved, original, landed) = landed;
                         let mut result = ok();
                         // Jeton du déplacement inverse, lié à l'élément déplacé (identité
-                        // comprise) et à son emplacement d'origine, pour l'annulation.
+                        // comprise) et à son emplacement d'origine, pour l'annulation ; émis
+                        // seulement si l'élément arrivé est bien celui qui a été déplacé.
                         if let Some(moved) = moved {
-                            if let Ok(digest) = protected::move_digest(&moved, &original) {
-                                result["movedPath"] = json!(landed);
-                                result["undoToken"] =
-                                    json!(self.approvals.issue(digest, Kind::UndoMove, UNDO_TTL));
+                            result["movedPath"] = json!(landed);
+                            if (moved.dev, moved.ino) == identity {
+                                if let Ok(digest) = protected::move_digest(&moved, &original) {
+                                    result["undoToken"] = json!(self.approvals.issue(
+                                        digest,
+                                        Kind::UndoMove,
+                                        UNDO_TTL
+                                    ));
+                                }
                             }
                         }
                         Ok(result)
@@ -936,6 +943,8 @@ mod tests {
         calls: std::sync::Mutex<Vec<String>>,
         /// Numéro d'inode simulé par chemin (1 par défaut).
         inos: std::sync::Mutex<HashMap<String, u64>>,
+        /// Inodes appliqués par `move_item` (autre élément arrivé entre-temps à l'arrivée).
+        inos_after_move: std::sync::Mutex<HashMap<String, u64>>,
         /// Nombre de résolutions d'application par nom.
         resolves: std::sync::atomic::AtomicUsize,
     }
@@ -1004,7 +1013,10 @@ mod tests {
             from: &std::path::Path,
             to: &std::path::Path,
         ) -> Result<(), PlatformError> {
-            self.record(format!("move {} {}", from.display(), to.display()))
+            self.record(format!("move {} {}", from.display(), to.display()))?;
+            let after = std::mem::take(&mut *self.inos_after_move.lock().unwrap());
+            self.inos.lock().unwrap().extend(after);
+            Ok(())
         }
         fn restore_from_trash(
             &self,
@@ -1652,6 +1664,31 @@ mod tests {
             .code,
             APPROVAL_REQUIRED
         );
+    }
+
+    #[tokio::test]
+    async fn move_undo_token_only_if_landed_item_is_the_moved_one() {
+        let sys = Arc::new(FakeSystem::default());
+        let api = approval_api(sys.clone(), RecordingBiometric::new(true));
+        let t = click(
+            &api,
+            "r1",
+            json!({ "tool": "system.move", "params": { "from": "/h/a.txt", "to": "/h/b.txt" } }),
+        );
+        // Un autre élément occupe l'arrivée après le déplacement (course) : pas de jeton.
+        sys.inos_after_move
+            .lock()
+            .unwrap()
+            .insert("/h/b.txt".into(), 2);
+        let moved = api
+            .request(
+                "system.move",
+                json!({ "from": "/h/a.txt", "to": "/h/b.txt", "approval": t }),
+            )
+            .await
+            .unwrap();
+        assert_eq!(moved["movedPath"], json!("/h/b.txt"));
+        assert!(moved.get("undoToken").is_none(), "{moved}");
     }
 
     #[tokio::test]
