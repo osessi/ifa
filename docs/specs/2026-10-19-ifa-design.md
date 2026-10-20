@@ -45,7 +45,7 @@ Son identité est **vodun / Fa**. Ce n'est pas un habillage : c'est l'âme du pr
 
 ## 3. Contraintes
 
-- **Ressources** : profil « Réactif » choisi **[Décidé]**. Au repos, le petit modèle local reste chargé en mémoire (environ 2 Go) pour répondre vite. Le processeur au repos doit rester proche de zéro (moins de 3 % en moyenne). Rien ne doit perturber un logiciel de capture vidéo. Les modèles lourds (reconnaissance vocale complète, synthèse vocale, embeddings) se chargent à la demande et se déchargent après une période d'inactivité **[Choix du concepteur]**. Un réglage permet de passer en « Ultra léger » ou « Automatique » (léger sur batterie).
+- **Ressources** : profil « Réactif » choisi **[Décidé]**. Au repos, le petit modèle local reste chargé en mémoire (environ 2 Go) pour répondre vite. Le processeur au repos doit rester proche de zéro (moins de 3 % d’un cœur en moyenne, écoute du mot d’éveil comprise). Rien ne doit perturber un logiciel de capture vidéo. Les modèles lourds (reconnaissance vocale complète, synthèse vocale, embeddings) se chargent à la demande et se déchargent après une période d'inactivité **[Choix du concepteur]**. Un réglage permet de passer en « Ultra léger » ou « Automatique » (léger sur batterie).
 - **Plateformes** : macOS en premier, **Intel et Apple Silicon** puis Windows 10/11, puis Linux (Ubuntu/Fedora, X11 et Wayland).
 - **Matériel** : budgets mesurés sur au moins une machine Intel et une machine Apple Silicon. Minimum supporté : 8 Go de mémoire, avec bascule automatique en profil « Ultra léger » sous 16 Go **[Choix du concepteur]**. Sur Intel, accélération Metal si le GPU la supporte, sinon processeur (AVX2).
 - **Utilisateur unique** : une installation = une personne, une empreinte vocale, une mémoire **[Décidé]**. Pas de profils multiples.
@@ -145,13 +145,14 @@ Monorepo pnpm + Turborepo, avec un workspace Cargo :
 ### 6.1 Chaîne audio (dans le cœur Rust)
 1. **Capture du micro** en continu dans une mémoire tampon circulaire. Rien n'est écrit sur le disque.
 2. **Détection de parole** : Silero VAD (ONNX).
-3. **Mot d'éveil** : openWakeWord (ONNX), modèle entraîné sur « Fa » et « Ifa ». Le nom est modifiable : on fournit un outil d'entraînement local ou des modèles pré-entraînés pour quelques noms.
+3. **Mot d'éveil** : architecture openWakeWord (ONNX) avec **nos propres modèles**, entraînés sur « Ifa » (principal) et « Hé Fa » (alias) **[Décidé]**, plus « Fa, stop » comme phrase unique. « Fa » seul est écarté (trop court, trop fréquent en français). Les modèles pré-entraînés d'openWakeWord sont sous licence non commerciale : interdits dans le produit. Les données d'entraînement (voix synthétiques françaises, jeux négatifs) doivent avoir des licences compatibles avec un usage commercial. Chaîne de garde pour le processeur : seuil d'énergie → détection de parole → mot d'éveil. Le nom est modifiable : outil d'entraînement local fourni plus tard.
 4. **Vérification du locuteur** : modèle d'empreinte vocale (ECAPA-TDNN ou équivalent, ONNX). L'empreinte est enregistrée à l'installation (environ 30 secondes de lecture guidée) et stockée chiffrée. Chaque commande est vérifiée. En dessous du seuil, Ifa ignore la commande sans rien dire **[Décidé : seulement la voix de l'utilisateur]**. Le seuil est réglable, et l'empreinte peut être ré-enregistrée. Une seule voix par installation.
-5. **Transcription** : whisper.cpp (accélération Metal sur Mac), modèle multilingue français/anglais. Le modèle chargé dépend du profil de ressources **[Au builder pour la taille exacte]**.
-6. **Interruption** : « Fa, stop » est détecté même pendant qu'Ifa parle (annulation d'écho, mot-clé dédié). L'action ou la parole en cours s'arrête immédiatement.
+5. **Transcription** : whisper.cpp, modèle multilingue français/anglais. Accélération Metal **uniquement sur Apple Silicon** (sur Mac Intel, le GPU produit des résultats faux : processeur seul). Modèle par défaut : `small` quantifié q5_1 en profil « Réactif », `base` en « Ultra léger », avec fenêtre audio ajustée à la durée de la phrase (mesuré : ≈ 0,5 s pour une commande de 3 s sur Intel).
+6. **Interruption** : « Fa, stop » est détecté même pendant qu'Ifa parle. Annulation d'écho par référence (Speex MDF : on retire du micro le son qu'Ifa émet lui-même), et pendant qu'Ifa parle seul le mot-clé « Fa, stop » est écouté. L'action ou la parole en cours s'arrête immédiatement.
 
 ### 6.2 Voix d'Ifa
-- Locale par défaut : **Kokoro** (ONNX), plusieurs voix au choix.
+- Par défaut : **la voix du système** (AVSpeechSynthesizer sur macOS, y compris les voix « Premium » téléchargeables ; SAPI/OneCore sur Windows ; speech-dispatcher sur Linux). Instantanée et gratuite.
+- **Choix et import de voix** dans les réglages **[Décidé]** : l'utilisateur choisit parmi les voix disponibles ou importe une voix plus agréable. Option locale : Kokoro (ONNX), uniquement via un phonémiseur non GPL. Piper est écarté (GPL-3.0).
 - **Clonage de voix** via un fournisseur en ligne (type ElevenLabs), avec la clé de l'utilisateur.
 - Mode de réponse réglable : voix, texte seul, ou mixte (voix courte avec le détail affiché).
 
