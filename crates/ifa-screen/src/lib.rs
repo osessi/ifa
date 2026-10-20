@@ -17,9 +17,10 @@ pub mod fakes;
 #[cfg(target_os = "macos")]
 mod macos;
 
-pub use crate::image::{prepare_image, PreparedImage, RawFrame, MAX_IMAGE_BYTES};
+pub use crate::image::{PreparedImage, RawFrame, MAX_IMAGE_BYTES};
 pub use capture::{
-    capture_for_model, front_window, CaptureRequest, CaptureTarget, MaskedCapture, ScreenCapture,
+    capture_for_model, front_window, CaptureRequest, CaptureTarget, MaskedCapture, ModelCapture,
+    ScreenCapture,
 };
 pub use geometry::{fit, DisplayLayout, DisplaySource, ImageSpace, MAX_IMAGE_LONG_EDGE};
 pub use permissions::{PermissionProbe, PermissionRequester};
@@ -120,30 +121,32 @@ pub fn default_windows() -> Box<dyn WindowSource> {
     }
 }
 
-/// Capture d'écran du système courant : ScreenCaptureKit (macOS 14+), repli
-/// Core Graphics sinon ou en cas d'échec. Sans Enregistrement de l'écran,
-/// `PermissionMissing` sans rien appeler (donc sans invite). À utiliser par
-/// [`capture_for_model`], qui applique la confidentialité.
-pub fn default_capture() -> Box<dyn ScreenCapture> {
+/// Capture d'écran du système courant pour le modèle : ScreenCaptureKit
+/// (macOS 14+), repli Core Graphics sinon ou en cas d'échec. Confidentialité
+/// toujours appliquée ([`capture_for_model`]) ; la capture brute n'est pas
+/// accessible. Sans Enregistrement de l'écran, `PermissionMissing` sans rien
+/// appeler (donc sans invite).
+pub fn default_model_capture() -> ModelCapture {
     #[cfg(target_os = "macos")]
     {
-        Box::new(macos::capture_sck::MacCapture)
+        ModelCapture::new(Box::new(macos::capture_sck::MacCapture))
     }
     #[cfg(not(target_os = "macos"))]
     {
-        Box::new(UnsupportedCapture)
+        ModelCapture::new(Box::new(UnsupportedCapture))
     }
 }
 
-/// Capture par le seul repli Core Graphics (diagnostic du propriétaire).
-pub fn default_capture_fallback() -> Box<dyn ScreenCapture> {
+/// Comme [`default_model_capture`], par le seul repli Core Graphics
+/// (diagnostic du propriétaire).
+pub fn default_model_capture_fallback() -> ModelCapture {
     #[cfg(target_os = "macos")]
     {
-        Box::new(macos::capture_cg::MacCaptureCg)
+        ModelCapture::new(Box::new(macos::capture_cg::MacCaptureCg))
     }
     #[cfg(not(target_os = "macos"))]
     {
-        Box::new(UnsupportedCapture)
+        ModelCapture::new(Box::new(UnsupportedCapture))
     }
 }
 

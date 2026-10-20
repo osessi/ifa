@@ -1,9 +1,10 @@
 //! Image brute capturée et image préparée pour le modèle : masques noirs,
 //! réduction, encodage JPEG et budget de taille. Logique pure, testée par
-//! `tests/image.rs` avec des images synthétiques.
+//! `image/tests.rs` avec des images synthétiques.
 //!
 //! Les pixels d'une [`RawFrame`] ne sont lisibles que dans la crate : hors
-//! d'elle, une image ne sort que par [`prepare_image`], masques appliqués.
+//! d'elle, une image ne sort que par `prepare_image` (privée à la crate),
+//! masques appliqués.
 
 use std::fmt;
 
@@ -34,7 +35,7 @@ const FALLBACK_LONG_EDGE: u32 = 1024;
 /// let frame = RawFrame::new(1, 1, vec![0; 4], Rect::new(0.0, 0.0, 1.0, 1.0), 1.0).unwrap();
 /// let _pixels = &frame.bgra;
 /// ```
-#[derive(Clone, PartialEq)]
+#[derive(Clone)]
 pub struct RawFrame {
     width: u32,
     height: u32,
@@ -140,7 +141,7 @@ impl fmt::Debug for PreparedImage {
 ///    plus `max_long_edge` (borné à [`MAX_IMAGE_LONG_EDGE`]) ;
 /// 3. JPEG qualité 80 ; au-delà de [`MAX_IMAGE_BYTES`], qualité 65 ; puis
 ///    grand côté 1024 ; toujours trop gros : `Failed("image_too_large")`.
-pub fn prepare_image(
+pub(crate) fn prepare_image(
     frame: &RawFrame,
     mask: &[Rect],
     max_long_edge: u32,
@@ -289,3 +290,6 @@ fn encode(img: &RgbImage, quality: u8) -> Result<Vec<u8>> {
         .map_err(|e| ScreenError::Failed(format!("encodage JPEG : {e}")))?;
     Ok(out)
 }
+
+#[cfg(test)]
+mod tests;

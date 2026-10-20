@@ -267,9 +267,13 @@ mod tests {
             target: CaptureTarget::Display(1),
             exclude_pids: vec![9],
         };
-        assert_eq!(fake.capture(&req), Ok(frame));
+        let got = fake.capture(&req).unwrap();
+        assert_eq!(
+            (got.width(), got.height(), got.region()),
+            (2, 1, frame.region())
+        );
         fake.set(Err(ScreenError::Timeout));
-        assert_eq!(fake.capture(&req), Err(ScreenError::Timeout));
+        assert_eq!(fake.capture(&req).err(), Some(ScreenError::Timeout));
         assert_eq!(fake.requests(), vec![req.clone(), req]);
     }
 

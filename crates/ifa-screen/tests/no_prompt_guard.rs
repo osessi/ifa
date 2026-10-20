@@ -689,3 +689,34 @@ fn macos_captures_check_permission_first() {
         );
     }
 }
+
+/// Aucune image non masquée ne sort de la crate : pas de fonction publique
+/// qui rende une capture de l'OS brute, ni de préparation d'image publique
+/// (la seule sortie est `ModelCapture`, qui passe par `capture_for_model`).
+#[test]
+fn no_public_path_to_unmasked_frames() {
+    let lib = code_only(&crate_dir().join("src/lib.rs"));
+    let raw_capture = concat!("Box<dyn ", "ScreenCapture>");
+    assert!(
+        !lib.contains(raw_capture),
+        "src/lib.rs : une fonction rend une capture brute ({raw_capture})"
+    );
+    assert!(
+        !identifiers_with_prefix(&lib, concat!("prepare", "_image"))
+            .iter()
+            .any(|(_, id)| *id == concat!("prepare", "_image")),
+        "src/lib.rs : la préparation d'image ne doit pas être publique"
+    );
+    let image = code_only(&crate_dir().join("src/image.rs"));
+    assert!(
+        image.contains(concat!("pub(crate) fn ", "prepare_image(")),
+        "src/image.rs : prepare_image doit rester pub(crate)"
+    );
+    for file in ["src/macos/capture_sck.rs", "src/macos/capture_cg.rs"] {
+        let text = code_only(&crate_dir().join(file));
+        assert!(
+            !text.contains("pub struct"),
+            "{file} : les captures de l'OS restent pub(crate)"
+        );
+    }
+}

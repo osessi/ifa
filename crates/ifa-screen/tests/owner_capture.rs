@@ -7,12 +7,11 @@
 use std::time::Instant;
 
 use ifa_screen::{
-    capture_for_model, default_capture, default_capture_fallback, default_displays,
-    default_windows, CaptureTarget, PrivacyRules, ScreenCapture, MAX_IMAGE_BYTES,
-    MAX_IMAGE_LONG_EDGE,
+    default_displays, default_model_capture, default_model_capture_fallback, default_windows,
+    CaptureTarget, ModelCapture, PrivacyRules, MAX_IMAGE_BYTES, MAX_IMAGE_LONG_EDGE,
 };
 
-fn capture_main_display(capture: &dyn ScreenCapture, name: &str) {
+fn capture_main_display(capture: &ModelCapture, name: &str) {
     let layout = default_displays().layout().expect("écrans");
     let main = layout
         .displays
@@ -20,8 +19,7 @@ fn capture_main_display(capture: &dyn ScreenCapture, name: &str) {
         .find(|d| d.is_main)
         .expect("écran principal");
     let start = Instant::now();
-    let result = capture_for_model(
-        capture,
+    let result = capture.capture(
         default_windows().as_ref(),
         &PrivacyRules::new(std::process::id() as i32),
         CaptureTarget::Display(main.id),
@@ -53,11 +51,11 @@ fn capture_main_display(capture: &dyn ScreenCapture, name: &str) {
 #[test]
 #[ignore = "propriétaire : capture réelle (Enregistrement de l'écran requis, sinon refus sans invite)"]
 fn owner_capture_main_display_sck() {
-    capture_main_display(default_capture().as_ref(), "capture-sck");
+    capture_main_display(&default_model_capture(), "capture-sck");
 }
 
 #[test]
 #[ignore = "propriétaire : capture réelle par le repli Core Graphics"]
 fn owner_capture_fallback_cg() {
-    capture_main_display(default_capture_fallback().as_ref(), "capture-cg");
+    capture_main_display(&default_model_capture_fallback(), "capture-cg");
 }

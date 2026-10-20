@@ -104,8 +104,8 @@ mod tests {
             exclude_pids: vec![],
         };
         assert_eq!(
-            UnsupportedCapture.capture(&req),
-            Err(ScreenError::Unsupported)
+            UnsupportedCapture.capture(&req).err(),
+            Some(ScreenError::Unsupported)
         );
     }
 }

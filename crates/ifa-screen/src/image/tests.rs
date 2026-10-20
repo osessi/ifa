@@ -1,10 +1,10 @@
-//! Préparation de l'image envoyée au modèle : masques, réduction, encodage
-//! JPEG et budget de taille. Images synthétiques générées ici, sans OS.
+//! Tests de la préparation de l'image envoyée au modèle : masques,
+//! réduction, encodage JPEG et budget de taille. Images synthétiques
+//! générées ici, sans OS.
 
-use ifa_screen::{
-    prepare_image, CaptureRequest, CaptureTarget, Point, PreparedImage, PrivacyReason, RawFrame,
-    Rect, ScreenError, MAX_IMAGE_BYTES, MAX_IMAGE_LONG_EDGE,
-};
+use super::*;
+use crate::capture::{CaptureRequest, CaptureTarget};
+use crate::types::Point;
 
 /// Image unie `w × h` (BGRA) couvrant `region`.
 fn solid(w: u32, h: u32, bgra: [u8; 4], region: Rect, scale: f64) -> RawFrame {

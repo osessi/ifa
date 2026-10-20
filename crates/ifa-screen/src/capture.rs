@@ -41,6 +41,71 @@ pub struct MaskedCapture {
     pub masked: bool,
 }
 
+/// Capture d'écran du système pour le modèle : la seule voie publique vers
+/// une capture réelle. Elle ne rend que des images passées par
+/// [`capture_for_model`] (verdict, nouvelle vérification, masques) ; la
+/// capture brute qu'elle enveloppe n'est pas accessible.
+///
+/// Construite par `default_model_capture()` (ou
+/// `default_model_capture_fallback()` pour le diagnostic du propriétaire).
+///
+/// Elle n'est pas une [`ScreenCapture`] : impossible d'en tirer une image brute.
+///
+/// ```compile_fail,E0277
+/// fn raw<C: ifa_screen::ScreenCapture>(_: &C) {}
+/// raw(&ifa_screen::default_model_capture());
+/// ```
+///
+/// La capture enveloppée est privée :
+///
+/// ```compile_fail,E0616
+/// let backend = &ifa_screen::default_model_capture().backend;
+/// ```
+///
+/// Aucune fabrique publique ne rend la capture brute :
+///
+/// ```compile_fail,E0425
+/// let raw = ifa_screen::default_capture();
+/// ```
+///
+/// ```compile_fail,E0432
+/// use ifa_screen::prepare_image;
+/// ```
+pub struct ModelCapture {
+    backend: Box<dyn ScreenCapture>,
+}
+
+impl ModelCapture {
+    pub(crate) fn new(backend: Box<dyn ScreenCapture>) -> Self {
+        Self { backend }
+    }
+
+    /// Capture `target` par [`capture_for_model`].
+    pub fn capture(
+        &self,
+        windows: &dyn WindowSource,
+        rules: &PrivacyRules,
+        target: CaptureTarget,
+        max_long_edge: u32,
+        layout_fingerprint: u64,
+    ) -> Result<MaskedCapture> {
+        capture_for_model(
+            self.backend.as_ref(),
+            windows,
+            rules,
+            target,
+            max_long_edge,
+            layout_fingerprint,
+        )
+    }
+}
+
+impl std::fmt::Debug for ModelCapture {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        f.debug_struct("ModelCapture").finish_non_exhaustive()
+    }
+}
+
 /// Fenêtre active : première fenêtre de niveau 0 de `front` (même règle que
 /// [`privacy_verdict`]).
 pub fn front_window<'a>(windows: &'a [WindowInfo], front: &AppInfo) -> Option<&'a WindowInfo> {
