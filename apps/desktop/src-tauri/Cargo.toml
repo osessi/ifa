@@ -14,6 +14,7 @@ tauri-build = { version = "2", features = [] }
 [dependencies]
 ifa-vault = { path = "../../../crates/ifa-vault" }
 ifa-platform = { path = "../../../crates/ifa-platform" }
+ifa-voice = { path = "../../../crates/ifa-voice" }
 tauri = { version = "2", features = ["macos-private-api"] }
 tauri-plugin-single-instance = "2"
 tauri-plugin-log = "2"
@@ -30,6 +31,17 @@ rand = "0.8"
 sha2 = "0.10"
 hex = "0.4"
 url = "2"
+crossbeam-channel = "0.5.17"
+
+# Autorisation du micro (AVCaptureDevice) : lue explicitement, car un micro refusé livre des
+# zéros sans erreur.
+[target.'cfg(target_os = "macos")'.dependencies]
+objc2 = "0.6.5"
+block2 = "0.6.2"
+objc2-foundation = { version = "0.3.2", default-features = false, features = ["std", "NSString", "NSThread", "NSError"] }
+objc2-av-foundation = { version = "0.3.2", default-features = false, features = ["std", "block2", "AVCaptureDevice", "AVMediaFormat"] }
+# Authentification du propriétaire (Touch ID ou mot de passe) avant de remplacer son empreinte.
+objc2-local-authentication = { version = "0.3.2", default-features = false, features = ["std", "block2", "LAContext", "LAError"] }
 
 [dev-dependencies]
 tempfile = "3"

@@ -1,8 +1,23 @@
 import { z } from 'zod';
 import { hardwareInfoSchema } from './hardware.js';
-import { localDownloadParamsSchema, localLibraryEntrySchema, tierIdSchema } from './models.js';
+import { agentEventSchema } from './agentEvents.js';
+import {
+  localDownloadParamsSchema,
+  localDownloadProgressSchema,
+  localLibraryEntrySchema,
+  tierIdSchema,
+} from './models.js';
 
 const noParams = z.object({}).strict().optional();
+
+/**
+ * Longest `voice.utterance` text the brain accepts. The core already caps every transcript
+ * (after the wake word, push-to-talk and follow-up alike) at 400 characters
+ * (`MAX_COMMAND_CHARS` in `crates/ifa-voice/src/wake.rs`); this bound only rejects malformed input.
+ */
+export const MAX_UTTERANCE_CHARS = 4000;
+/** Longest text the brain may ask the core to speak. */
+export const MAX_REPLY_CHARS = 8000;
 
 export const methods = {
   'system.ping': {
@@ -104,6 +119,20 @@ export const methods = {
       ),
     }),
   },
+  /**
+   * Notification core -> brain: a command spoken by the owner (wake word removed).
+   * `at` is the Unix time in milliseconds. The brain answers with the `voice.reply` notification.
+   */
+  'voice.utterance': {
+    params: z
+      .object({
+        text: z.string().max(MAX_UTTERANCE_CHARS),
+        lang: z.string().min(1).max(16),
+        at: z.number().int().nonnegative(),
+      })
+      .strict(),
+    result: z.null(),
+  },
 } as const;
 
 /** Notifications du cœur vers le cerveau (sans réponse). */
@@ -114,5 +143,26 @@ export const notifications = {
 } as const;
 
 export type NotificationName = keyof typeof notifications;
+
+/**
+ * Notifications du cerveau vers le cœur (sans réponse). Leurs paramètres sont vérifiés avant
+ * l'envoi : une notification non conforme n'est pas émise.
+ */
+export const brainNotifications = {
+  /** Texte que le cœur lit à voix haute. */
+  'voice.reply': {
+    params: z.object({ text: z.string().max(MAX_REPLY_CHARS) }).strict(),
+  },
+  /** Événement d'un tour de l'agent, toujours avec l'identifiant du tour. */
+  'agent.event': {
+    params: z.intersection(agentEventSchema, z.object({ turnId: z.string() })),
+  },
+  /** Avancement d'un téléchargement de modèle local (relayé à l'interface). */
+  'models.local.progress': {
+    params: localDownloadProgressSchema,
+  },
+} as const;
+
+export type BrainNotificationName = keyof typeof brainNotifications;
 
 export type MethodName = keyof typeof methods;

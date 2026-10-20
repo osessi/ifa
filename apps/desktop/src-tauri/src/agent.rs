@@ -215,13 +215,6 @@ pub fn toggle_ask(app: &AppHandle) {
 }
 
 #[tauri::command]
-pub fn ask_toggle(app: AppHandle, window: tauri::Window) -> Result<(), String> {
-    check_window(window.label(), &[ORB_LABEL])?;
-    toggle_ask(&app);
-    Ok(())
-}
-
-#[tauri::command]
 pub fn ask_hide(window: WebviewWindow) -> Result<(), String> {
     check_window(window.label(), &[ASK_LABEL])?;
     window.hide().map_err(|e| e.to_string())

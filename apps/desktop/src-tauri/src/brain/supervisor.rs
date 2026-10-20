@@ -154,11 +154,13 @@ impl Supervisor {
         }
     }
 
-    /// Notifie le cerveau s'il est prêt ; sinon rien (il relira l'état à son prochain démarrage).
-    pub async fn notify(&self, method: &str, params: Value) {
+    /// Notifie le cerveau s'il est prêt, sinon `RpcError::NotReady` (la notification est
+    /// perdue : elle n'est pas rejouée au redémarrage).
+    pub async fn notify(&self, method: &str, params: Value) -> Result<(), RpcError> {
         let client = self.shared.client.lock().unwrap().clone();
-        if let Some(client) = client {
-            client.notify(method, params).await;
+        match client {
+            Some(client) => client.notify(method, params).await,
+            None => Err(RpcError::NotReady),
         }
     }
 

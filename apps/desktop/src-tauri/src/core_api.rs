@@ -69,6 +69,8 @@ pub struct CoreApi {
     home: Option<PathBuf>,
     /// Relais des événements de l'agent vers l'interface.
     ui: OnceLock<UiSink>,
+    /// Voix d'Ifa : lit à voix haute les réponses `voice.reply` du cerveau.
+    voice: OnceLock<VoiceSink>,
 }
 
 /// Événements relayés du cerveau vers l'interface.
@@ -92,6 +94,10 @@ impl UiEvent {
 
 /// Reçoit chaque événement destiné à l'interface, charge utile telle quelle.
 pub type UiSink = Box<dyn Fn(UiEvent, Value) + Send + Sync>;
+
+/// Reçoit chaque texte que le cerveau demande de lire à voix haute (`voice.reply`). Appelé
+/// depuis la tâche de lecture du client : ne doit pas bloquer.
+pub type VoiceSink = Box<dyn Fn(&str) + Send + Sync>;
 
 pub(crate) fn invalid_params() -> InboundError {
     InboundError {
@@ -201,6 +207,7 @@ impl CoreApi {
             dashscope_lock: tokio::sync::Mutex::new(()),
             home: std::env::var_os("HOME").map(PathBuf::from),
             ui: OnceLock::new(),
+            voice: OnceLock::new(),
         }
     }
 
@@ -214,6 +221,13 @@ impl CoreApi {
     pub fn set_ui_sink(&self, sink: UiSink) {
         if self.ui.set(sink).is_err() {
             log::warn!("relais de l'interface déjà branché");
+        }
+    }
+
+    /// Branche la voix (une seule fois).
+    pub fn set_voice_sink(&self, sink: VoiceSink) {
+        if self.voice.set(sink).is_err() {
+            log::warn!("voix déjà branchée");
         }
     }
 
@@ -933,6 +947,14 @@ impl InboundHandler for CoreApi {
             "models.local.progress" if params.is_object() => {
                 self.forward(UiEvent::LocalModelProgress, params)
             }
+            // Jamais le texte dans le journal.
+            "voice.reply" => match crate::voice::reply_text(&params) {
+                Some(text) => match self.voice.get() {
+                    Some(say) => say(text),
+                    None => log::debug!("voice.reply reçu sans voix branchée"),
+                },
+                None => log::warn!("voice.reply invalide ignoré"),
+            },
             _ => log::debug!("notification du cerveau ignorée : {method}"),
         }
     }

@@ -8,6 +8,8 @@ import {
   encode,
   methods,
   notifications,
+  brainNotifications,
+  type BrainNotificationName,
   type CoreMethodName,
   type JsonRpcId,
   type MethodName,
@@ -100,8 +102,22 @@ export class RpcServer {
     this.notificationHandlers.set(method, list);
   }
 
-  notify(method: string, params: object): void {
-    this.output.write(encode({ jsonrpc: '2.0', method, params }));
+  /**
+   * Envoie une notification au cœur. Ses paramètres sont vérifiés contre le protocole : une
+   * notification non conforme est journalisée (sans son contenu) et abandonnée. Rend `true` si
+   * elle est partie.
+   */
+  notify<N extends BrainNotificationName>(
+    method: N,
+    params: z.input<(typeof brainNotifications)[N]['params']>,
+  ): boolean {
+    const checked = brainNotifications[method].params.safeParse(params);
+    if (!checked.success) {
+      log.error(`notification ${method} violates protocol schema`);
+      return false;
+    }
+    this.output.write(encode({ jsonrpc: '2.0', method, params: checked.data as object }));
+    return true;
   }
 
   /**

@@ -103,6 +103,45 @@ async fn ignores_non_json_lines() {
     assert_eq!(result, json!({ "pong": true, "version": "fake" }));
 }
 
+/// Notifications reçues du cerveau.
+struct Inbox(mpsc::UnboundedSender<(String, serde_json::Value)>);
+
+#[async_trait]
+impl InboundHandler for Inbox {
+    async fn request(
+        &self,
+        _method: &str,
+        _params: serde_json::Value,
+    ) -> Result<serde_json::Value, InboundError> {
+        Err(InboundError::method_not_found())
+    }
+
+    fn notify(&self, method: &str, params: serde_json::Value) {
+        let _ = self.0.send((method.to_string(), params));
+    }
+}
+
+#[tokio::test]
+async fn notifications_flow_both_ways_through_the_supervisor() {
+    let (tx, mut rx) = mpsc::unbounded_channel();
+    let config = SupervisorConfig {
+        inbound: Some(Arc::new(Inbox(tx))),
+        ..SupervisorConfig::default()
+    };
+    let (sup, mut statuses) = supervise(fake_brain(&["healthy"]), config);
+    statuses_until_real(&mut statuses, |s| *s == BrainStatus::Ready).await;
+    sup.notify("test.notify", json!({ "text": "bonjour" }))
+        .await
+        .unwrap();
+    let (method, params) = timeout(Duration::from_secs(10), rx.recv())
+        .await
+        .expect("notification du cerveau")
+        .unwrap();
+    assert_eq!(method, "test.notified");
+    assert_eq!(params, json!({ "text": "bonjour" }));
+    sup.shutdown().await;
+}
+
 #[tokio::test]
 async fn remote_error_is_returned() {
     let brain = spawn_brain(&fake_brain(&["healthy"]), DEFAULT_CALL_TIMEOUT, None).unwrap();
@@ -453,7 +492,8 @@ async fn notify_sends_notification_without_id() {
             "secrets.changed",
             json!({ "name": "provider.openai.api_key" }),
         )
-        .await;
+        .await
+        .unwrap();
     let seen = brain
         .client
         .call("test.notifications", json!({}))
@@ -483,7 +523,7 @@ async fn supervisor_notify_is_noop_when_brain_down() {
         },
     );
     statuses_until_real(&mut rx, |s| matches!(s, BrainStatus::Failed { .. })).await;
-    timeout(
+    let sent = timeout(
         Duration::from_secs(1),
         sup.notify(
             "secrets.changed",
@@ -492,6 +532,7 @@ async fn supervisor_notify_is_noop_when_brain_down() {
     )
     .await
     .expect("notify ne doit pas attendre un cerveau absent");
+    assert_eq!(sent, Err(RpcError::NotReady));
     sup.shutdown().await;
 }
 
@@ -503,7 +544,8 @@ async fn supervisor_notify_reaches_ready_brain() {
         "secrets.changed",
         json!({ "name": "provider.openai.api_key" }),
     )
-    .await;
+    .await
+    .unwrap();
     let seen = sup.call("test.notifications", json!({})).await.unwrap();
     assert_eq!(seen[0]["method"], json!("secrets.changed"));
     assert!(seen[0].get("id").is_none());

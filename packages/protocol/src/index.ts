@@ -6,3 +6,4 @@ export * from './hardware.js';
 export * from './agentEvents.js';
 export * from './coreMethods.js';
 export * from './models.js';
+export * from './voiceEvent.js';

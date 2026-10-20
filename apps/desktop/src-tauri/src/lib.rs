@@ -8,6 +8,7 @@ pub mod custom_providers;
 pub mod denied_apps;
 pub mod endpoints;
 pub mod protected;
+pub mod voice;
 pub mod window;
 
 use std::path::{Path, PathBuf};
@@ -18,8 +19,11 @@ use std::time::Duration;
 use brain::{BrainInit, BrainStatus, CommandSpec, InitError, InitFn, Supervisor, SupervisorConfig};
 use ifa_vault::{get_or_create_db_key, key_to_hex, KeyringVault, Vault};
 use serde_json::{json, Value};
-use tauri::{Emitter, Manager, RunEvent, State};
+use tauri::{Emitter, Manager, RunEvent, State, WindowEvent};
 use tauri_plugin_autostart::{MacosLauncher, ManagerExt};
+use voice::commands as voice_cmd;
+use voice::system::SystemBackend;
+use voice::VoiceHub;
 use zeroize::Zeroizing;
 
 /// Nom du fichier de base dans le dossier de données de l'application.
@@ -280,11 +284,15 @@ async fn set_autostart(
 /// Coffre partagé entre les commandes Tauri et les requêtes du cerveau.
 struct SharedVault(Arc<dyn Vault>);
 
-/// Après `set`/`delete` : le cerveau invalide son cache (le message ne porte que le nom).
+/// Après `set`/`delete` : le cerveau invalide son cache (le message ne porte que le nom). Un
+/// cerveau absent n'a rien en cache : il relira la clé à son prochain démarrage.
 async fn notify_secret_changed(supervisor: &Supervisor, entry: String) {
-    supervisor
+    if let Err(e) = supervisor
         .notify("secrets.changed", json!({ "name": entry }))
-        .await;
+        .await
+    {
+        log::debug!("changement de clé non signalé au cerveau : {e}");
+    }
 }
 
 #[tauri::command]
@@ -447,8 +455,9 @@ pub fn run() {
             MacosLauncher::LaunchAgent,
             None,
         ))
-        // Raccourcis globaux : `RegisterEventHotKey` sur macOS, sans autorisation système. Les
-        // commandes JavaScript du greffon ne sont pas autorisées (aucune permission accordée).
+        // Raccourcis globaux : `RegisterEventHotKey` sur macOS, sans autorisation système. Un seul
+        // enregistrement du greffon ; chaque raccourci (saisie, pousser-pour-parler) porte son
+        // propre traitement. Les commandes JavaScript du greffon ne sont pas autorisées.
         .plugin(tauri_plugin_global_shortcut::Builder::new().build())
         .setup(|app| {
             let handle = app.handle().clone();
@@ -501,10 +510,39 @@ pub fn run() {
                     {
                         tauri::async_runtime::spawn(sync_autostart(handle.clone()));
                         tauri::async_runtime::spawn(agent::sync_on_ready(handle.clone()));
+                        tauri::async_runtime::spawn(voice_cmd::apply_voice_settings(
+                            handle.clone(),
+                        ));
                     }
                 })
             });
             app.manage(supervisor);
+
+            // Voix : modèles dans <données de l'app>/models ; ONNX Runtime dans Frameworks/
+            // du bundle, sinon à côté des modèles (développement).
+            let frameworks = std::env::current_exe()
+                .ok()
+                .and_then(|exe| Some(exe.parent()?.parent()?.join("Frameworks")));
+            let backend =
+                SystemBackend::new(voice::models_dir(&data_dir), frameworks, KEYCHAIN_SERVICE);
+            let hub = voice_cmd::create_hub(app.handle(), Arc::new(backend));
+            app.manage(hub.clone());
+            // Réponses du cerveau (`voice.reply`) lues par la voix.
+            {
+                let handle = app.handle().clone();
+                app.state::<Arc<core_api::CoreApi>>()
+                    .set_voice_sink(Box::new(move |text| {
+                        if let Some(hub) = handle.try_state::<VoiceHub>() {
+                            if let Err(e) = hub.say(text) {
+                                log::warn!("réponse vocale non prononcée : {e}");
+                            }
+                        }
+                    }));
+            }
+            app.manage(voice_cmd::PttShortcut::default());
+            hub.start();
+            voice_cmd::register_default_shortcut(app.handle());
+
             app.manage(window::OrbPlaced::default());
             window::show_orb_after(app.handle(), Duration::from_secs(3));
             Ok(())
@@ -529,7 +567,6 @@ pub fn run() {
             agent::models_local_cancel,
             agent::models_local_delete,
             agent::usage_summary,
-            agent::ask_toggle,
             agent::ask_hide,
             agent::bubble_show,
             agent::bubble_hide,
@@ -544,13 +581,36 @@ pub fn run() {
             dashscope_endpoint_set,
             dashscope_endpoint_get,
             window::orb_place,
-            window::orb_position
+            window::orb_position,
+            voice_cmd::voice_status,
+            voice_cmd::voice_enroll_start,
+            voice_cmd::voice_enroll_finish,
+            voice_cmd::voice_enroll_cancel,
+            voice_cmd::voice_say,
+            voice_cmd::voice_list_voices,
+            voice_cmd::voice_set_voice,
+            voice_cmd::voice_retry_mic,
+            voice_cmd::voice_set_ptt_shortcut,
+            voice_cmd::voice_open_enroll,
+            voice_cmd::voice_open_mic_settings
         ])
+        // Fermer la fenêtre d'enrôlement l'annule (la voix repart avec l'ancienne empreinte).
+        .on_window_event(|window, event| {
+            if window.label() == voice::ENROLL_WINDOW && matches!(event, WindowEvent::Destroyed) {
+                if let Some(hub) = window.app_handle().try_state::<VoiceHub>() {
+                    hub.enroll_cancel();
+                }
+            }
+        })
         .build(tauri::generate_context!())
         .expect("échec du démarrage de l'application");
 
     app.run(|app, event| {
         if let RunEvent::Exit = event {
+            // Fil principal : l'arrêt de la voix n'y attend le moteur que brièvement.
+            if let Some(hub) = app.try_state::<VoiceHub>() {
+                hub.shutdown();
+            }
             if let Some(supervisor) = app.try_state::<Supervisor>() {
                 tauri::async_runtime::block_on(async {
                     let _ =
@@ -631,21 +691,10 @@ mod tests {
         }
     }
 
-    /// Droits accordés à chaque fenêtre : rien d'autre que l'écoute des événements et le glisser.
-    #[test]
-    fn capabilities_grant_each_window_only_what_it_uses() {
+    /// Fichiers de capacités : (fichier, fenêtres, permissions).
+    fn capabilities() -> Vec<(PathBuf, Vec<String>, Vec<String>)> {
         let dir = Path::new(env!("CARGO_MANIFEST_DIR")).join("capabilities");
-        let listen = ["core:event:allow-listen", "core:event:allow-unlisten"];
-        let drag = "core:window:allow-start-dragging";
-        let expected: std::collections::HashMap<&str, Vec<&str>> = [
-            ("orb", [&listen[..], &[drag]].concat()),
-            ("ask", listen.to_vec()),
-            ("bubble", listen.to_vec()),
-            ("settings", [&listen[..], &[drag]].concat()),
-        ]
-        .into_iter()
-        .collect();
-        let mut seen = std::collections::HashMap::new();
+        let mut out = Vec::new();
         for entry in std::fs::read_dir(&dir).unwrap() {
             let path = entry.unwrap().path();
             if path.extension().and_then(|e| e.to_str()) != Some("json") {
@@ -653,17 +702,149 @@ mod tests {
             }
             let cap: Value = serde_json::from_str(&std::fs::read_to_string(&path).unwrap())
                 .unwrap_or_else(|e| panic!("{}: {e}", path.display()));
-            let perms: Vec<String> = cap["permissions"]
-                .as_array()
-                .unwrap_or_else(|| panic!("{}: pas de permissions", path.display()))
+            assert!(
+                cap.get("remote").is_none(),
+                "{}: aucune origine distante",
+                path.display()
+            );
+            let strings = |key: &str| -> Vec<String> {
+                cap[key]
+                    .as_array()
+                    .unwrap_or_else(|| panic!("{}: pas de {key}", path.display()))
+                    .iter()
+                    .map(|p| {
+                        p.as_str()
+                            .unwrap_or_else(|| panic!("{}: {key} non textuel", path.display()))
+                            .to_string()
+                    })
+                    .collect()
+            };
+            let (windows, perms) = (strings("windows"), strings("permissions"));
+            out.push((path, windows, perms));
+        }
+        out
+    }
+
+    /// Commandes déclarées dans `build.rs` (liste `COMMANDS`).
+    fn declared_commands() -> Vec<String> {
+        let build = std::fs::read_to_string(Path::new(env!("CARGO_MANIFEST_DIR")).join("build.rs"))
+            .unwrap();
+        let start = build.find("COMMANDS: &[&str] = &[").unwrap();
+        let end = start + build[start..].find("];").unwrap();
+        build[start..end]
+            .split('"')
+            .skip(1)
+            .step_by(2)
+            .map(String::from)
+            .collect()
+    }
+
+    /// Chaque fenêtre ne reçoit que ce qu'elle utilise : jamais d'ensemble par défaut, jamais
+    /// d'émission d'événements depuis l'interface, une fenêtre par fichier ; seule la fenêtre
+    /// d'enrôlement peut enregistrer une empreinte et seuls les réglages en modifient.
+    #[test]
+    fn capabilities_grant_each_window_only_what_it_uses() {
+        let listen = ["core:event:allow-listen", "core:event:allow-unlisten"];
+        let drag = "core:window:allow-start-dragging";
+        let cmds = |names: &[&str]| -> Vec<String> {
+            names
                 .iter()
-                .map(|p| {
-                    p.as_str()
-                        .or_else(|| p["identifier"].as_str())
-                        .unwrap()
-                        .to_string()
-                })
-                .collect();
+                .map(|n| format!("allow-{}", n.replace('_', "-")))
+                .collect()
+        };
+        let with = |base: &[&str], names: &[&str]| -> Vec<String> {
+            let mut v: Vec<String> = base.iter().map(|s| s.to_string()).collect();
+            v.extend(cmds(names));
+            v
+        };
+        let expected: std::collections::HashMap<&str, Vec<String>> = [
+            (
+                "orb",
+                with(
+                    &[listen[0], listen[1], drag],
+                    &[
+                        "brain_status",
+                        "settings_get",
+                        "settings_set",
+                        "orb_place",
+                        "orb_position",
+                        "settings_open",
+                    ],
+                ),
+            ),
+            ("ask", with(&listen, &["agent_ask", "ask_hide"])),
+            (
+                "bubble",
+                with(
+                    &listen,
+                    &[
+                        "brain_status",
+                        "settings_get",
+                        "agent_confirm",
+                        "agent_cancel",
+                        "agent_undo",
+                        "bubble_show",
+                        "bubble_hide",
+                    ],
+                ),
+            ),
+            (
+                "settings",
+                with(
+                    &[listen[0], listen[1], drag],
+                    &[
+                        "settings_get",
+                        "settings_set",
+                        "set_autostart",
+                        "provider_key_set",
+                        "provider_key_delete",
+                        "provider_keys_status",
+                        "agent_shortcut_set",
+                        "models_status",
+                        "models_catalog",
+                        "models_local_library",
+                        "models_local_download",
+                        "models_local_cancel",
+                        "models_local_delete",
+                        "usage_summary",
+                        "denied_apps_set",
+                        "denied_apps_get",
+                        "custom_providers_set",
+                        "custom_providers_get",
+                        "custom_provider_key_set",
+                        "custom_provider_key_delete",
+                        "custom_provider_keys_status",
+                        "dashscope_endpoint_set",
+                        "dashscope_endpoint_get",
+                        "voice_status",
+                        "voice_list_voices",
+                        "voice_set_voice",
+                        "voice_say",
+                        "voice_retry_mic",
+                        "voice_set_ptt_shortcut",
+                        "voice_open_enroll",
+                        "voice_open_mic_settings",
+                    ],
+                ),
+            ),
+            (
+                "enroll",
+                with(
+                    &[listen[0], listen[1], "core:window:allow-close"],
+                    &[
+                        "voice_enroll_start",
+                        "voice_enroll_finish",
+                        "voice_enroll_cancel",
+                        "voice_open_mic_settings",
+                    ],
+                ),
+            ),
+        ]
+        .into_iter()
+        .collect();
+
+        let mut seen = std::collections::HashMap::new();
+        for (path, windows, perms) in capabilities() {
             for p in &perms {
                 assert!(
                     !p.ends_with(":default") && p != "core:default",
@@ -672,13 +853,14 @@ mod tests {
                 );
                 assert!(!p.contains("allow-emit"), "{}: {p}", path.display());
             }
-            assert!(
-                cap.get("remote").is_none(),
-                "{}: aucune origine distante",
-                path.display()
-            );
-            for w in cap["windows"].as_array().unwrap() {
-                let w = w.as_str().unwrap().to_string();
+            if perms.iter().any(|p| p.starts_with("allow-voice-enroll-")) {
+                assert_eq!(
+                    windows,
+                    [voice::ENROLL_WINDOW],
+                    "commandes d'enrôlement hors de sa fenêtre"
+                );
+            }
+            for w in windows {
                 assert!(
                     seen.insert(w.clone(), perms.clone()).is_none(),
                     "{w} dans deux fichiers"
@@ -686,12 +868,32 @@ mod tests {
             }
         }
         assert_eq!(seen.len(), expected.len(), "{seen:?}");
-        for (w, want) in expected {
-            let mut got = seen[w].clone();
+        for (w, want) in &expected {
+            let mut got = seen[*w].clone();
             got.sort();
-            let mut want: Vec<String> = want.into_iter().map(String::from).collect();
+            let mut want = want.clone();
             want.sort();
             assert_eq!(got, want, "{w}");
+        }
+
+        // Chaque commande déclarée est accordée à au moins une fenêtre, et seules des commandes
+        // déclarées sont accordées.
+        let declared: Vec<String> = cmds(
+            &declared_commands()
+                .iter()
+                .map(String::as_str)
+                .collect::<Vec<_>>(),
+        );
+        let granted: std::collections::HashSet<&String> = seen
+            .values()
+            .flatten()
+            .filter(|p| p.starts_with("allow-"))
+            .collect();
+        for d in &declared {
+            assert!(granted.contains(d), "{d} accordée à aucune fenêtre");
+        }
+        for g in granted {
+            assert!(declared.contains(g), "{g} non déclarée dans build.rs");
         }
     }
 

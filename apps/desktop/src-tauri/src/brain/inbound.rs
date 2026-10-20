@@ -32,5 +32,7 @@ impl InboundError {
 #[async_trait]
 pub trait InboundHandler: Send + Sync {
     async fn request(&self, method: &str, params: Value) -> Result<Value, InboundError>;
+    /// Notification du cerveau (`agent.event`, `models.local.progress`, `voice.reply`…). Appelée
+    /// depuis la tâche de lecture du client : ne doit pas bloquer.
     fn notify(&self, method: &str, params: Value);
 }

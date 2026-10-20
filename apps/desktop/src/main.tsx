@@ -3,11 +3,11 @@ import { createRoot } from 'react-dom/client';
 import './index.css';
 
 /** Toutes les fenêtres chargent le même bundle ; `?view=` choisit la vue (l'orbe par défaut). */
-type View = 'orb' | 'ask' | 'bubble' | 'settings';
+type View = 'orb' | 'ask' | 'bubble' | 'settings' | 'enroll';
 
 function currentView(): View {
   const v = new URLSearchParams(window.location.search).get('view');
-  return v === 'ask' || v === 'bubble' || v === 'settings' ? v : 'orb';
+  return v === 'ask' || v === 'bubble' || v === 'settings' || v === 'enroll' ? v : 'orb';
 }
 
 // Chaque vue n'importe que son code : la saisie et la bulle ne chargent pas le rendu 3D de l'orbe.
@@ -16,6 +16,8 @@ const views: Record<View, () => Promise<ComponentType>> = {
   ask: () => import('./agent/AskInput').then((m) => m.AskInput),
   bubble: () => import('./agent/Bubble').then((m) => m.Bubble),
   settings: () => import('./agent/SettingsView').then((m) => m.SettingsView),
+  // Enregistrement de l'empreinte vocale, ouvert depuis l'onglet « Voix » des réglages.
+  enroll: () => import('./voice/Enroll').then((m) => m.Enroll),
 };
 
 const view = currentView();

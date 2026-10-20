@@ -142,10 +142,12 @@ describe('RpcServer', () => {
     expect(r.error.code).toBe(-32603);
   });
 
-  it('notify_writes_a_notification', async () => {
+  it('notify_writes_only_notifications_matching_the_protocol_schema', async () => {
     const t = setup();
-    t.server.notify('brain.event', { a: 1 });
-    const [r] = await t.waitFor(1);
-    expect(r).toEqual({ jsonrpc: '2.0', method: 'brain.event', params: { a: 1 } });
+    expect(t.server.notify('voice.reply', { text: 'bonjour' })).toBe(true);
+    expect(t.server.notify('voice.reply', { text: 'x'.repeat(9000) })).toBe(false);
+    const r = await t.waitFor(1);
+    await new Promise((res) => setTimeout(res, 20));
+    expect(r).toEqual([{ jsonrpc: '2.0', method: 'voice.reply', params: { text: 'bonjour' } }]);
   });
 });

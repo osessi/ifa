@@ -138,11 +138,24 @@ impl BrainClient {
 }
 
 impl BrainClient {
-    /// Notification vers le cerveau (sans réponse). Ne doit jamais porter de secret.
-    pub async fn notify(&self, method: &str, params: Value) {
+    /// Notification vers le cerveau (sans réponse). Ne doit jamais porter de secret : rien
+    /// n'est effacé après l'envoi. Rend `Closed` si l'écriture échoue (cerveau arrêté).
+    pub async fn notify(&self, method: &str, params: Value) -> Result<(), RpcError> {
         let message = json!({ "jsonrpc": "2.0", "method": method, "params": params });
-        let line = serde_json::to_vec(&message).expect("une valeur JSON se sérialise toujours");
-        self.inner.write_line(line).await;
+        let mut line = serde_json::to_vec(&message).expect("une valeur JSON se sérialise toujours");
+        if line.len() > MAX_MESSAGE_BYTES {
+            return Err(RpcError::TooLarge);
+        }
+        line.push(b'\n');
+        let write = async {
+            let mut writer = self.inner.writer.lock().await;
+            writer.write_all(&line).await?;
+            writer.flush().await
+        };
+        tokio::time::timeout(self.inner.timeout, write)
+            .await
+            .map_err(|_| RpcError::Timeout)?
+            .map_err(|_| RpcError::Closed)
     }
 }
 

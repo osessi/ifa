@@ -64,6 +64,7 @@ pub struct BrainProcess {
 
 /// Lance le cerveau : stdin/stdout pour le protocole, stderr relayé vers le journal de l'app.
 /// Le processus est tué si `child` est détruit. Doit être appelé dans un runtime tokio.
+/// `inbound` traite les requêtes et notifications du cerveau.
 pub fn spawn_brain(
     spec: &CommandSpec,
     call_timeout: Duration,

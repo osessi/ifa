@@ -2,12 +2,15 @@ import { useCallback, useEffect, useRef, useState } from 'react';
 import { invoke } from '@tauri-apps/api/core';
 import { listen } from '@tauri-apps/api/event';
 import { getCurrentWindow } from '@tauri-apps/api/window';
-import type { BrainStatus } from '@ifa/protocol';
+import { getCurrentWebviewWindow } from '@tauri-apps/api/webviewWindow';
+import type { BrainStatus, VoiceEvent } from '@ifa/protocol';
 import fr from './i18n/fr.json';
 import { Orb } from './orb/Orb';
 import { orbStateFromAgent, type OrbState } from './orb/orbState';
 import { scheduleErrorExpiry } from './agent/agentStore';
 import { useAgentUi } from './agent/useAgentUi';
+import { Bubble } from './voice/Bubble';
+import { createVoiceStore, orbStateWithVoice, type VoiceView } from './voice/voiceStore';
 
 const POSITION_KEY = 'orb.position';
 const SAVE_DEBOUNCE_MS = 300;
@@ -32,6 +35,7 @@ function isSavedPosition(v: unknown): v is SavedPosition {
 export function App() {
   const [ui, dispatch] = useAgentUi();
   const [state, setState] = useState<OrbState>('offline');
+  const [voice, setVoice] = useState<VoiceView>({ orb: null, bubble: null, tooltip: null });
   const dragged = useRef(false);
 
   // Brain status + agent turn -> orb state.
@@ -39,6 +43,20 @@ export function App() {
 
   // A turn error shows on the orb for 4 s, then the orb goes back to sleep.
   useEffect(() => scheduleErrorExpiry(ui.phase, dispatch), [ui.phase, ui.turnId, dispatch]);
+
+  // Voice events -> orb state, transcription bubble and tooltip.
+  useEffect(() => {
+    const store = createVoiceStore();
+    const unsubscribe = store.subscribe(setVoice);
+    // Scoped to the orb window: the core sends the transcribed command to it alone.
+    const unlisten = getCurrentWebviewWindow().listen<VoiceEvent>('voice-event', (e) => store.dispatch(e.payload));
+    const timer = window.setInterval(() => store.expire(), 250);
+    return () => {
+      unsubscribe();
+      window.clearInterval(timer);
+      void unlisten.then((f) => f());
+    };
+  }, []);
 
   // Restore the saved position. Until the brain answers, the orb shows at the default spot.
   useEffect(() => {
@@ -108,13 +126,17 @@ export function App() {
     void invoke('settings_open').catch(() => undefined);
   }, []);
 
+  const shown = orbStateWithVoice(state, voice.orb);
   return (
-    <Orb
-      state={state}
-      label={fr.orb.label[state]}
-      hint={fr.orb.hint}
-      onDragStart={onDragStart}
-      onContextMenu={onOpenSettings}
-    />
+    <div className="orb-window">
+      <Orb
+        state={shown}
+        label={voice.tooltip ?? fr.orb.label[shown]}
+        hint={fr.orb.hint}
+        onDragStart={onDragStart}
+        onContextMenu={onOpenSettings}
+      />
+      {voice.bubble && <Bubble text={voice.bubble.text} />}
+    </div>
   );
 }

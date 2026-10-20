@@ -7,7 +7,8 @@
 //   healthy                répond à system.ping, brain.init, test.lastInit, test.env, test.pid, test.exit
 //   calls-core             comme healthy ; `core.trigger {method}` envoie une requête « b1 » au cœur,
 //                          `echo.last` rend sa réponse (résultat ou erreur) dès qu'elle arrive
-//   (tous modes) les notifications reçues (sans id) sont gardées ; `test.notifications` les rend
+//   (tous modes) les notifications reçues (sans id) sont gardées ; `test.notifications` les rend ;
+//                          la notification test.notify est renvoyée en notification test.notified
 //   flaky <fichier> <n>    quitte (code 1) lors des n premiers lancements, puis se comporte comme healthy
 import { createInterface } from 'node:readline';
 import { existsSync, readFileSync, writeFileSync } from 'node:fs';
@@ -42,6 +43,7 @@ createInterface({ input: process.stdin }).on('line', (line) => {
   }
   if (req.method !== undefined && !('id' in req)) {
     received.push(req);
+    if (req.method === 'test.notify') send({ jsonrpc: '2.0', method: 'test.notified', params: req.params });
     return;
   }
   const reply = (result) => send({ jsonrpc: '2.0', id: req.id, result });
