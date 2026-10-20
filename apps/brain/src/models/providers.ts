@@ -54,7 +54,22 @@ export function isAllowedBaseUrl(url: string): boolean {
 export function baseUrlFor(provider: ModelProvider, settings: SettingsReader): string | undefined {
   if (provider !== 'ollama') return undefined;
   const value = settings.get('models.ollama.base_url');
-  return typeof value === 'string' && URL.canParse(value) ? value : OLLAMA_DEFAULT_BASE_URL;
+  return typeof value === 'string' && isAllowedOllamaUrl(value) ? value : OLLAMA_DEFAULT_BASE_URL;
+}
+
+/**
+ * URL d'Ollama acceptable : http ou https (Ollama sur une autre machine du réseau local parle
+ * souvent http), jamais d'identifiants dans l'URL ; sinon, l'adresse par défaut.
+ */
+export function isAllowedOllamaUrl(url: string): boolean {
+  let parsed: URL;
+  try {
+    parsed = new URL(url);
+  } catch {
+    return false;
+  }
+  if (parsed.username || parsed.password) return false;
+  return parsed.protocol === 'http:' || parsed.protocol === 'https:';
 }
 
 /** Origine (`schéma://hôte[:port]`) d'une URL ; `null` si elle est illisible. */

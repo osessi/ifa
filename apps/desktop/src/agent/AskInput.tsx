@@ -116,7 +116,7 @@ export function AskInput() {
       <span className="ask-status" role="status" title={failed ? fr.ask.failed : undefined}>
         {failed && (
           <>
-            <span aria-hidden="true">!</span>
+            <span aria-hidden="true">{fr.ask.failedMark}</span>
             <span className="visually-hidden">{fr.ask.failed}</span>
           </>
         )}

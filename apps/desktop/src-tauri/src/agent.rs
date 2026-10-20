@@ -12,7 +12,7 @@ use tauri_plugin_global_shortcut::{GlobalShortcutExt, Shortcut, ShortcutState};
 
 use crate::brain::Supervisor;
 use crate::core_api::CoreApi;
-use crate::window::{place_next_to_orb, ORB_LABEL};
+use crate::window::{anchor_next_to_orb, place_next_to_orb, ORB_LABEL};
 
 pub const ASK_LABEL: &str = "ask";
 pub const BUBBLE_LABEL: &str = "bubble";
@@ -228,14 +228,22 @@ pub fn ask_hide(window: WebviewWindow) -> Result<(), String> {
 }
 
 /// Affiche la bulle près de l'orbe, à la hauteur de son contenu, sans prendre le focus.
+/// Placée une seule fois, à l'apparition ; ensuite seule sa hauteur change, bord haut fixe :
+/// une carte de confirmation ne vient jamais se recentrer sous le curseur.
 #[tauri::command]
 pub fn bubble_show(window: WebviewWindow, height: f64) -> Result<(), String> {
     check_window(window.label(), &[BUBBLE_LABEL])?;
-    place_next_to_orb(&window, (BUBBLE_WIDTH, bubble_height(height)))?;
-    if !window.is_visible().unwrap_or(false) {
-        window.show().map_err(|e| e.to_string())?;
+    let size = (BUBBLE_WIDTH, bubble_height(height));
+    if window.is_visible().unwrap_or(false) {
+        return window
+            .set_size(tauri::LogicalSize::new(
+                f64::from(size.0),
+                f64::from(size.1),
+            ))
+            .map_err(|e| e.to_string());
     }
-    Ok(())
+    anchor_next_to_orb(&window, size, BUBBLE_MAX_HEIGHT)?;
+    window.show().map_err(|e| e.to_string())
 }
 
 #[tauri::command]
@@ -290,14 +298,25 @@ pub fn parse_shortcut(text: &str) -> Result<Shortcut, String> {
 
 /// Remplace le raccourci de saisie ; en cas d'échec, l'ancien reste actif.
 pub fn register_text_shortcut(app: &AppHandle, text: &str) -> Result<(), String> {
-    let wanted = parse_shortcut(text)?;
+    swap_text_shortcut(app, parse_shortcut(text)?).map(|_| ())
+}
+
+/// Enregistre `wanted` à la place du raccourci courant ; rend le précédent. En cas d'échec,
+/// le précédent est réenregistré.
+///
+/// Invariant du verrou : `TextShortcut` est tenu pendant tout l'échange (désenregistrement de
+/// l'ancien, enregistrement du nouveau, mise à jour de l'état), si bien que deux changements
+/// simultanés ne peuvent pas s'entrelacer et que l'état décrit toujours ce que le système a
+/// enregistré. Ce verrou n'est jamais tenu pendant une attente (`await`) ni un appel au cerveau.
+fn swap_text_shortcut(app: &AppHandle, wanted: Shortcut) -> Result<Option<Shortcut>, String> {
     let state = app.state::<TextShortcut>();
     let mut current = state
         .0
         .lock()
         .map_err(|_| "état du raccourci indisponible")?;
-    if *current == Some(wanted) {
-        return Ok(());
+    let previous = *current;
+    if previous == Some(wanted) {
+        return Ok(previous);
     }
     let gs = app.global_shortcut();
     let handler =
@@ -306,11 +325,11 @@ pub fn register_text_shortcut(app: &AppHandle, text: &str) -> Result<(), String>
                 toggle_ask(app);
             }
         };
-    if let Some(old) = *current {
+    if let Some(old) = previous {
         let _ = gs.unregister(old);
     }
     if let Err(e) = gs.on_shortcut(wanted, handler) {
-        if let Some(old) = *current {
+        if let Some(old) = previous {
             if gs.on_shortcut(old, handler).is_err() {
                 *current = None;
             }
@@ -318,7 +337,7 @@ pub fn register_text_shortcut(app: &AppHandle, text: &str) -> Result<(), String>
         return Err(format!("raccourci indisponible : {e}"));
     }
     *current = Some(wanted);
-    Ok(())
+    Ok(previous)
 }
 
 #[tauri::command]
@@ -329,14 +348,23 @@ pub async fn agent_shortcut_set(
     shortcut: String,
 ) -> Result<(), String> {
     check_window(window.label(), &[SETTINGS_LABEL])?;
-    register_text_shortcut(&app, &shortcut)?;
-    call(
+    let previous = swap_text_shortcut(&app, parse_shortcut(&shortcut)?)?;
+    let saved = call(
         &supervisor,
         "settings.set",
         json!({ "key": TEXT_SHORTCUT_KEY, "value": shortcut }),
     )
-    .await
-    .map(|_| ())
+    .await;
+    if let Err(e) = saved {
+        // Non enregistré : le raccourci d'avant revient, pour rester d'accord avec le réglage.
+        if let Some(previous) = previous {
+            if let Err(back) = swap_text_shortcut(&app, previous) {
+                log::warn!("raccourci précédent non rétabli : {back}");
+            }
+        }
+        return Err(e);
+    }
+    Ok(())
 }
 
 /// Une fois le cerveau prêt (première fois) : raccourci enregistré et, tant qu'aucun

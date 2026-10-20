@@ -4,6 +4,8 @@ import { agentEventSchema, type AgentEventMessage, type BrainStatus, type Risk, 
 export const HIDE_AFTER_MS = 8_000;
 export const UNDO_WINDOW_MS = 30_000;
 export const ERROR_ORB_MS = 4_000;
+/** Délai avant que « Confirmer » / « Refuser » deviennent cliquables (le cœur exige 700 ms). */
+export const CONFIRM_ARM_MS = 800;
 
 export type AgentPhase = 'idle' | 'routing' | 'thinking' | 'acting' | 'confirming' | 'done' | 'error';
 
@@ -122,6 +124,9 @@ export function reduceAgent(state: AgentUiState, input: AgentInput): AgentUiStat
     case 'text':
       return { ...s, text: s.text + ev.delta };
     case 'confirm':
+      // Une seule carte à la fois : une nouvelle demande remplace la précédente (le cerveau
+      // n'en pose qu'une par tour ; l'ancienne, si elle restait ouverte, expire côté cerveau
+      // et vaut refus).
       return {
         ...s,
         phase: 'confirming',
@@ -181,3 +186,45 @@ export function bubbleVisible(s: AgentUiState): boolean {
 /** Tour en cours (bouton « Arrêter »). */
 export const turnRunning = (s: AgentUiState): boolean =>
   s.phase === 'routing' || s.phase === 'thinking' || s.phase === 'acting' || s.phase === 'confirming';
+
+/**
+ * Armement des boutons d'une carte de confirmation, contre l'approbation accidentelle (carte
+ * apparue sous le curseur, double clic) : il faut au moins `CONFIRM_ARM_MS` depuis l'affichage
+ * ou le dernier changement de géométrie, et un mouvement du pointeur sur la carte depuis.
+ */
+export interface ConfirmArming {
+  /** Affichage, ou dernier changement de géométrie (ms). */
+  resetAt: number;
+  /** Dernier passage du pointeur sur la carte depuis `resetAt` ; `null` : pas encore, ou sorti. */
+  pointerAt: number | null;
+}
+
+export const armingReset = (now: number): ConfirmArming => ({ resetAt: now, pointerAt: null });
+
+export const armingPointer = (a: ConfirmArming, now: number): ConfirmArming =>
+  a.pointerAt !== null && a.pointerAt >= a.resetAt ? a : { ...a, pointerAt: now };
+
+export const armingLeave = (a: ConfirmArming): ConfirmArming => (a.pointerAt === null ? a : { ...a, pointerAt: null });
+
+export const confirmArmed = (a: ConfirmArming, now: number): boolean =>
+  a.pointerAt !== null && a.pointerAt >= a.resetAt && now - a.resetAt >= CONFIRM_ARM_MS;
+
+interface Timers {
+  set: (fn: () => void, ms: number) => number;
+  clear: (id: number) => void;
+}
+
+const defaultTimers: Timers = {
+  set: (fn, ms) => window.setTimeout(fn, ms),
+  clear: (id) => window.clearTimeout(id),
+};
+
+/**
+ * En phase `error`, envoie `ui:error_expired` après `ERROR_ORB_MS` (l'orbe repasse au repos).
+ * Rend la fonction d'annulation.
+ */
+export function scheduleErrorExpiry(phase: AgentPhase, dispatch: (a: UiAction) => void, timers: Timers = defaultTimers): () => void {
+  if (phase !== 'error') return () => undefined;
+  const id = timers.set(() => dispatch({ kind: 'ui:error_expired' }), ERROR_ORB_MS);
+  return () => timers.clear(id);
+}

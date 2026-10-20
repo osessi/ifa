@@ -550,10 +550,14 @@ impl CoreApi {
         approved: bool,
         now: Instant,
     ) -> Result<Value, String> {
-        let digest = self.confirms.take(request_id, now).map_err(|e| match e {
-            protected::AnswerError::Unknown => "demande inconnue".to_string(),
-            protected::AnswerError::Expired => "demande expirée".to_string(),
-        })?;
+        let digest = self
+            .confirms
+            .take(request_id, approved, now)
+            .map_err(|e| match e {
+                protected::AnswerError::Unknown => "demande inconnue".to_string(),
+                protected::AnswerError::Expired => "demande expirée".to_string(),
+                protected::AnswerError::TooFast => "réponse trop rapide".to_string(),
+            })?;
         let mut answer = json!({ "requestId": request_id, "approved": approved });
         if let (true, Some(digest)) = (approved, digest) {
             answer["approval"] = json!(self.approvals.issue(digest, Kind::Click, APPROVAL_TTL));
@@ -1906,9 +1910,14 @@ mod tests {
     }
 
     /// Clic simulé : la demande relayée est approuvée ; rend le jeton émis par le cœur.
+    /// Instant d'un clic humain : après le délai minimal d'approbation.
+    fn later() -> Instant {
+        Instant::now() + protected::MIN_APPROVE_DELAY + std::time::Duration::from_millis(100)
+    }
+
     fn click(api: &CoreApi, request_id: &str, action: Value) -> String {
         api.notify("agent.event", confirm_event(request_id, Some(action)));
-        let answer = api.answer_confirm(request_id, true).unwrap();
+        let answer = api.answer_confirm_at(request_id, true, later()).unwrap();
         answer["approval"].as_str().unwrap().to_string()
     }
 
@@ -2146,12 +2155,12 @@ mod tests {
         assert_eq!(ev["requestId"], json!("r1"));
         assert!(ev["expiresAt"].as_u64().unwrap() < 9_999_999_999_999);
 
-        let answer = api.answer_confirm("r1", true).unwrap();
+        let answer = api.answer_confirm_at("r1", true, later()).unwrap();
         assert_eq!(answer["requestId"], json!("r1"));
         assert_eq!(answer["approved"], json!(true));
         let t = answer["approval"].as_str().unwrap().to_string();
         // Une seule réponse par demande.
-        assert!(api.answer_confirm("r1", true).is_err());
+        assert!(api.answer_confirm_at("r1", true, later()).is_err());
         api.request(
             "system.trash",
             json!({ "path": "/h/Factures/a.txt", "approval": t }),
@@ -2380,13 +2389,13 @@ mod tests {
             "agent.event",
             json!({ "kind": "confirm_closed", "turnId": "t1", "requestId": "r3", "outcome": "timeout" }),
         );
-        assert!(api.answer_confirm("r3", true).is_err());
+        assert!(api.answer_confirm_at("r3", true, later()).is_err());
         // Inconnue.
-        assert!(api.answer_confirm("inconnue", true).is_err());
+        assert!(api.answer_confirm_at("inconnue", true, later()).is_err());
         // Sans action protégée : approuvée, mais sans jeton.
         api.notify("agent.event", confirm_event("r4", None));
         assert_eq!(
-            api.answer_confirm("r4", true).unwrap(),
+            api.answer_confirm_at("r4", true, later()).unwrap(),
             json!({ "requestId": "r4", "approved": true })
         );
         assert_eq!(api.approvals_len(), 0);
@@ -2425,7 +2434,7 @@ mod tests {
             ),
         );
         assert_eq!(seen.lock().unwrap().len(), 1);
-        let t = api.answer_confirm("r1", true).unwrap()["approval"]
+        let t = api.answer_confirm_at("r1", true, later()).unwrap()["approval"]
             .as_str()
             .unwrap()
             .to_string();
@@ -2436,7 +2445,7 @@ mod tests {
                 .code,
             APPROVAL_REQUIRED
         );
-        assert!(api.answer_confirm("r2", true).is_err());
+        assert!(api.answer_confirm_at("r2", true, later()).is_err());
     }
 
     #[tokio::test]
@@ -2483,6 +2492,40 @@ mod tests {
             sink.lock().unwrap().push((kind.event_name(), ev))
         }));
         seen
+    }
+
+    #[tokio::test]
+    async fn approval_too_soon_after_display_is_refused_and_stays_pending() {
+        use std::time::Duration;
+        let api = approval_api(
+            Arc::new(FakeSystem::default()),
+            RecordingBiometric::new(true),
+        );
+        let t0 = Instant::now();
+        api.notify(
+            "agent.event",
+            confirm_event("r1", Some(trash_of("/h/a.txt"))),
+        );
+        assert_eq!(
+            api.answer_confirm_at("r1", true, t0 + Duration::from_millis(100)),
+            Err("réponse trop rapide".to_string())
+        );
+        assert_eq!(api.approvals_len(), 0);
+        // Toujours en attente : le clic d'après le délai émet le jeton.
+        let answer = api
+            .answer_confirm_at("r1", true, t0 + Duration::from_millis(800))
+            .unwrap();
+        assert!(answer["approval"].is_string());
+        assert_eq!(api.approvals_len(), 1);
+        // Un refus passe tout de suite, sans jeton.
+        api.notify(
+            "agent.event",
+            confirm_event("r2", Some(trash_of("/h/b.txt"))),
+        );
+        let refused = api
+            .answer_confirm_at("r2", false, Instant::now() + Duration::from_millis(50))
+            .unwrap();
+        assert_eq!(refused, json!({ "requestId": "r2", "approved": false }));
     }
 
     #[tokio::test]

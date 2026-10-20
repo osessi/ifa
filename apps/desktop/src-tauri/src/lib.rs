@@ -543,7 +543,8 @@ pub fn run() {
             custom_provider_keys_status,
             dashscope_endpoint_set,
             dashscope_endpoint_get,
-            window::orb_place
+            window::orb_place,
+            window::orb_position
         ])
         .build(tauri::generate_context!())
         .expect("échec du démarrage de l'application");
@@ -627,6 +628,70 @@ mod tests {
         assert!(check_denied_apps_window("settings").is_ok());
         for label in ["orb", "bubble", "ask", "main", ""] {
             assert!(check_denied_apps_window(label).is_err(), "{label}");
+        }
+    }
+
+    /// Droits accordés à chaque fenêtre : rien d'autre que l'écoute des événements et le glisser.
+    #[test]
+    fn capabilities_grant_each_window_only_what_it_uses() {
+        let dir = Path::new(env!("CARGO_MANIFEST_DIR")).join("capabilities");
+        let listen = ["core:event:allow-listen", "core:event:allow-unlisten"];
+        let drag = "core:window:allow-start-dragging";
+        let expected: std::collections::HashMap<&str, Vec<&str>> = [
+            ("orb", [&listen[..], &[drag]].concat()),
+            ("ask", listen.to_vec()),
+            ("bubble", listen.to_vec()),
+            ("settings", [&listen[..], &[drag]].concat()),
+        ]
+        .into_iter()
+        .collect();
+        let mut seen = std::collections::HashMap::new();
+        for entry in std::fs::read_dir(&dir).unwrap() {
+            let path = entry.unwrap().path();
+            if path.extension().and_then(|e| e.to_str()) != Some("json") {
+                continue;
+            }
+            let cap: Value = serde_json::from_str(&std::fs::read_to_string(&path).unwrap())
+                .unwrap_or_else(|e| panic!("{}: {e}", path.display()));
+            let perms: Vec<String> = cap["permissions"]
+                .as_array()
+                .unwrap_or_else(|| panic!("{}: pas de permissions", path.display()))
+                .iter()
+                .map(|p| {
+                    p.as_str()
+                        .or_else(|| p["identifier"].as_str())
+                        .unwrap()
+                        .to_string()
+                })
+                .collect();
+            for p in &perms {
+                assert!(
+                    !p.ends_with(":default") && p != "core:default",
+                    "{}: {p}",
+                    path.display()
+                );
+                assert!(!p.contains("allow-emit"), "{}: {p}", path.display());
+            }
+            assert!(
+                cap.get("remote").is_none(),
+                "{}: aucune origine distante",
+                path.display()
+            );
+            for w in cap["windows"].as_array().unwrap() {
+                let w = w.as_str().unwrap().to_string();
+                assert!(
+                    seen.insert(w.clone(), perms.clone()).is_none(),
+                    "{w} dans deux fichiers"
+                );
+            }
+        }
+        assert_eq!(seen.len(), expected.len(), "{seen:?}");
+        for (w, want) in expected {
+            let mut got = seen[w].clone();
+            got.sort();
+            let mut want: Vec<String> = want.into_iter().map(String::from).collect();
+            want.sort();
+            assert_eq!(got, want, "{w}");
         }
     }
 

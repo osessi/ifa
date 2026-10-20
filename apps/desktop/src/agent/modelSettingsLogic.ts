@@ -290,3 +290,33 @@ export function shortcutLabel(shortcut: string): string {
     .map((p) => SYMBOLS[p] ?? p)
     .join(' ');
 }
+
+const parseUrl = (url: string): URL | null => {
+  try {
+    return new URL(url);
+  } catch {
+    return null;
+  }
+};
+
+/** Boucle locale littérale (`localhost`, `127.x.x.x`, `::1`) : même règle que le cerveau. */
+function isLoopbackHost(host: string): boolean {
+  const h = host.toLowerCase().replace(/^\[(.*)\]$/, '$1');
+  return h === 'localhost' || h === '::1' || /^127(\.\d{1,3}){3}$/.test(h);
+}
+
+/**
+ * Point d'accès compatible OpenAI (ou fournisseur personnalisé) : https, ou http sur la boucle
+ * locale ; jamais d'identifiants dans l'URL (règle `isAllowedBaseUrl` du cerveau).
+ */
+export function isAllowedBaseUrl(url: string): boolean {
+  const u = parseUrl(url.trim());
+  if (!u || u.username || u.password) return false;
+  return u.protocol === 'https:' || (u.protocol === 'http:' && isLoopbackHost(u.hostname));
+}
+
+/** URL d'Ollama : http ou https, sans identifiants (règle `isAllowedOllamaUrl` du cerveau). */
+export function isAllowedOllamaUrl(url: string): boolean {
+  const u = parseUrl(url.trim());
+  return !!u && !u.username && !u.password && (u.protocol === 'http:' || u.protocol === 'https:');
+}

@@ -6,7 +6,7 @@ import type { BrainStatus } from '@ifa/protocol';
 import fr from './i18n/fr.json';
 import { Orb } from './orb/Orb';
 import { orbStateFromAgent, type OrbState } from './orb/orbState';
-import { ERROR_ORB_MS } from './agent/agentStore';
+import { scheduleErrorExpiry } from './agent/agentStore';
 import { useAgentUi } from './agent/useAgentUi';
 
 const POSITION_KEY = 'orb.position';
@@ -38,11 +38,7 @@ export function App() {
   useEffect(() => setState((cur) => orbStateFromAgent(ui, cur)), [ui]);
 
   // A turn error shows on the orb for 4 s, then the orb goes back to sleep.
-  useEffect(() => {
-    if (ui.phase !== 'error') return;
-    const timer = window.setTimeout(() => dispatch({ kind: 'ui:error_expired' }), ERROR_ORB_MS);
-    return () => window.clearTimeout(timer);
-  }, [ui.phase, ui.turnId, dispatch]);
+  useEffect(() => scheduleErrorExpiry(ui.phase, dispatch), [ui.phase, ui.turnId, dispatch]);
 
   // Restore the saved position. Until the brain answers, the orb shows at the default spot.
   useEffect(() => {
@@ -89,12 +85,9 @@ export function App() {
       window.clearTimeout(timer);
       timer = window.setTimeout(async () => {
         try {
-          const scale = await win.scaleFactor();
-          const pos = (await win.outerPosition()).toLogical(scale);
-          await invoke('settings_set', {
-            key: POSITION_KEY,
-            value: { x: Math.round(pos.x), y: Math.round(pos.y) },
-          });
+          // Lue par le cœur : la fenêtre n'a pas le droit de lire sa géométrie elle-même.
+          const [x, y] = await invoke<[number, number]>('orb_position');
+          await invoke('settings_set', { key: POSITION_KEY, value: { x, y } });
         } catch {
           // Brain unavailable: the position is simply not saved this time.
         }

@@ -3,9 +3,14 @@ import { invoke } from '@tauri-apps/api/core';
 import fr from '../i18n/fr.json';
 import { fmt } from '../i18n/format';
 import {
+  CONFIRM_ARM_MS,
   HIDE_AFTER_MS,
   UNDO_WINDOW_MS,
+  armingLeave,
+  armingPointer,
+  armingReset,
   bubbleVisible,
+  confirmArmed,
   turnRunning,
   type AgentUiState,
   type ConfirmCard,
@@ -45,7 +50,47 @@ function Countdown({ expiresAt }: { expiresAt: number }) {
   );
 }
 
+/**
+ * Armement de la carte : boutons inactifs tant que `CONFIRM_ARM_MS` ne sont pas passées depuis
+ * l'affichage (ou le dernier changement de taille de la carte, de la bulle ou de la fenêtre) et
+ * que le pointeur n'est pas passé sur la carte depuis. Le cœur refuse de toute façon une
+ * approbation trop rapide.
+ */
+function useArming(card: HTMLElement | null) {
+  const [arming, setArming] = useState(() => armingReset(Date.now()));
+  const [, tick] = useState(0);
+  useEffect(() => {
+    if (!card) return;
+    const reset = () => setArming(armingReset(Date.now()));
+    const observer = new ResizeObserver(reset);
+    observer.observe(card);
+    if (card.parentElement) observer.observe(card.parentElement);
+    window.addEventListener('resize', reset);
+    return () => {
+      observer.disconnect();
+      window.removeEventListener('resize', reset);
+    };
+  }, [card]);
+  // Nouveau rendu à l'échéance du délai.
+  useEffect(() => {
+    const ms = arming.resetAt + CONFIRM_ARM_MS - Date.now();
+    if (ms <= 0) return;
+    const timer = window.setTimeout(() => tick((n) => n + 1), ms);
+    return () => window.clearTimeout(timer);
+  }, [arming.resetAt]);
+  return {
+    armed: confirmArmed(arming, Date.now()),
+    handlers: {
+      onPointerEnter: () => setArming((a) => armingPointer(a, Date.now())),
+      onPointerMove: () => setArming((a) => armingPointer(a, Date.now())),
+      onPointerLeave: () => setArming(armingLeave),
+    },
+  };
+}
+
 function ConfirmBox({ card }: { card: ConfirmCard }) {
+  const [el, setEl] = useState<HTMLElement | null>(null);
+  const { armed, handlers } = useArming(el);
   const [busy, setBusy] = useState(false);
   const [failed, setFailed] = useState(false);
   const [expired, setExpired] = useState(() => Date.now() >= card.expiresAt);
@@ -68,7 +113,7 @@ function ConfirmBox({ card }: { card: ConfirmCard }) {
   };
   const titleId = `confirm-${card.requestId}`;
   return (
-    <section className="confirm" role="alertdialog" aria-labelledby={titleId} data-risk={card.risk}>
+    <section ref={setEl} className="confirm" role="alertdialog" aria-labelledby={titleId} data-risk={card.risk} {...handlers}>
       <header className="confirm-head">
         <strong id={titleId}>{fr.bubble.confirm.title}</strong>
         <Countdown expiresAt={card.expiresAt} />
@@ -80,10 +125,10 @@ function ConfirmBox({ card }: { card: ConfirmCard }) {
       </p>
       {failed && <p className="note note-error">{fr.bubble.confirm.failed}</p>}
       <div className="actions">
-        <button type="button" className="btn" disabled={busy || expired} onClick={() => void answer(false)}>
+        <button type="button" className="btn" disabled={busy || expired || !armed} onClick={() => void answer(false)}>
           {fr.bubble.confirm.refuse}
         </button>
-        <button type="button" className="btn btn-primary" disabled={busy || expired} onClick={() => void answer(true)}>
+        <button type="button" className="btn btn-primary" disabled={busy || expired || !armed} onClick={() => void answer(true)}>
           {fr.bubble.confirm.approve}
         </button>
       </div>
@@ -160,6 +205,13 @@ export function Bubble() {
     return () => observer.disconnect();
   }, [visible]);
 
+  // Fermer la bulle pendant une confirmation vaut refus (jamais une demande laissée ouverte).
+  const close = () => {
+    const card = ui.confirm;
+    if (card) void invoke('agent_confirm', { requestId: card.requestId, approved: false }).catch(() => undefined);
+    dispatch({ kind: 'ui:dismiss' });
+  };
+
   if (!visible) return <div className="bubble" hidden />;
 
   return (
@@ -183,8 +235,8 @@ export function Bubble() {
                 {fr.bubble.stop}
               </button>
             )}
-            <button type="button" className="icon-btn" aria-label={fr.bubble.close} title={fr.bubble.close} onClick={() => dispatch({ kind: 'ui:dismiss' })}>
-              ×
+            <button type="button" className="icon-btn" aria-label={fr.bubble.close} title={fr.bubble.close} onClick={close}>
+              {fr.bubble.closeGlyph}
             </button>
           </span>
         </header>

@@ -1,0 +1,7 @@
+{
+  "$schema": "../gen/schemas/desktop-schema.json",
+  "identifier": "bubble",
+  "description": "Bulle : écoute des événements du cœur. Tout le reste passe par les commandes du cœur, qui vérifient la fenêtre appelante.",
+  "windows": ["bubble"],
+  "permissions": ["core:event:allow-listen", "core:event:allow-unlisten"]
+}

@@ -31,7 +31,7 @@ function Progress({ p }: { p: LocalDownloadProgress }) {
   return (
     <span className="progress">
       <progress max={100} value={pct ?? undefined} aria-label={fr.prefs.library.download} />
-      <span className="muted">{pct !== null ? `${pct} %` : formatBytes(p.receivedBytes)}</span>
+      <span className="muted">{pct !== null ? fmt(fr.prefs.library.percent, { pct }) : formatBytes(p.receivedBytes)}</span>
     </span>
   );
 }

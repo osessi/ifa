@@ -1,7 +1,0 @@
-{
-  "$schema": "../gen/schemas/desktop-schema.json",
-  "identifier": "default",
-  "description": "Permissions des fenêtres de l'interface : événements et lecture de l'état des fenêtres ; glisser l'orbe. Tout le reste passe par les commandes du cœur, qui vérifient la fenêtre appelante.",
-  "windows": ["orb", "ask", "bubble", "settings"],
-  "permissions": ["core:default", "core:window:allow-start-dragging"]
-}

@@ -83,6 +83,25 @@ pub fn place_near_orb(orb: Rect, size: (u32, u32), monitor: Rect, margin: i32) -
     (x as i32, y as i32)
 }
 
+/// Position d'une fenêtre dont la hauteur suivra son contenu jusqu'à `max_height` : placée
+/// comme `place_near_orb`, puis remontée si besoin pour qu'à sa hauteur maximale elle tienne
+/// encore dans l'écran. Son bord haut reste ensuite fixe : elle grandit vers le bas, jamais
+/// recentrée sous le curseur.
+pub fn anchor_near_orb(
+    orb: Rect,
+    size: (u32, u32),
+    monitor: Rect,
+    margin: i32,
+    max_height: u32,
+) -> (i32, i32) {
+    let (x, y) = place_near_orb(orb, size, monitor, margin);
+    let top = i64::from(monitor.y) + i64::from(margin);
+    let lowest = i64::from(monitor.y) + i64::from(monitor.height)
+        - i64::from(margin)
+        - i64::from(max_height.max(size.1));
+    (x, clamp_or_low(i64::from(y), top, lowest) as i32)
+}
+
 /// Écran sous le centre de l'orbe ; à défaut, l'écran principal (`monitors[0]`).
 pub fn monitor_for(orb: Rect, monitors: &[Rect]) -> Option<Rect> {
     let center = (
@@ -155,6 +174,28 @@ fn logical_rect(window: &WebviewWindow) -> Result<Rect, String> {
 /// Pose `window` (taille logique `size`) à côté de l'orbe, sur l'écran de l'orbe. Sans orbe ni
 /// écran connu, la fenêtre garde sa place.
 pub fn place_next_to_orb(window: &WebviewWindow, size: (u32, u32)) -> Result<(), String> {
+    place_with(window, size, |orb, monitor| {
+        place_near_orb(orb, size, monitor, NEAR_ORB_MARGIN)
+    })
+}
+
+/// Comme `place_next_to_orb`, mais ancrée pour grandir jusqu'à `max_height` (voir
+/// `anchor_near_orb`).
+pub fn anchor_next_to_orb(
+    window: &WebviewWindow,
+    size: (u32, u32),
+    max_height: u32,
+) -> Result<(), String> {
+    place_with(window, size, |orb, monitor| {
+        anchor_near_orb(orb, size, monitor, NEAR_ORB_MARGIN, max_height)
+    })
+}
+
+fn place_with(
+    window: &WebviewWindow,
+    size: (u32, u32),
+    position: impl Fn(Rect, Rect) -> (i32, i32),
+) -> Result<(), String> {
     let app = window.app_handle();
     let Some(orb) = app.get_webview_window(ORB_LABEL) else {
         return Ok(());
@@ -164,7 +205,7 @@ pub fn place_next_to_orb(window: &WebviewWindow, size: (u32, u32)) -> Result<(),
     let Some(monitor) = monitor_for(orb_rect, &monitors) else {
         return Ok(());
     };
-    let (x, y) = place_near_orb(orb_rect, size, monitor, NEAR_ORB_MARGIN);
+    let (x, y) = position(orb_rect, monitor);
     window
         .set_size(LogicalSize::new(f64::from(size.0), f64::from(size.1)))
         .map_err(|e| e.to_string())?;
@@ -216,6 +257,16 @@ pub fn orb_place(
     let result = place(&window, position)?;
     placed.0.store(true, Ordering::SeqCst);
     Ok(result)
+}
+
+/// Position logique de l'orbe (coin haut gauche), pour l'enregistrer après un glisser.
+#[tauri::command]
+pub fn orb_position(window: WebviewWindow) -> Result<(i32, i32), String> {
+    if window.label() != ORB_LABEL {
+        return Err("fenêtre non autorisée".into());
+    }
+    let r = logical_rect(&window)?;
+    Ok((r.x, r.y))
 }
 
 /// Filet de sécurité : si l'interface n'a pas placé l'orbe après `delay`, l'affiche au défaut.
@@ -367,6 +418,23 @@ mod tests {
         };
         let pos = place_near_orb(orb_at(1925, -190), (320, 240), second, 12);
         assert!(inside(pos, (320, 240), &second, 12), "{pos:?}");
+    }
+
+    #[test]
+    fn anchored_window_keeps_room_to_grow_down() {
+        // Orbe au milieu : même place que `place_near_orb` (place pour grandir).
+        let mid = orb_at(1736, 400);
+        assert_eq!(
+            anchor_near_orb(mid, (320, 60), SCREEN, 12, 240),
+            place_near_orb(mid, (320, 60), SCREEN, 12)
+        );
+        // Orbe en bas : remontée pour qu'une bulle de 240 tienne au-dessus de la marge.
+        let low = orb_at(1736, 1080 - 160 - 12);
+        let (_, y) = anchor_near_orb(low, (320, 60), SCREEN, 12, 240);
+        assert_eq!(y, 1080 - 12 - 240);
+        // Orbe en haut : jamais au-dessus de l'écran.
+        let (_, y) = anchor_near_orb(orb_at(1736, -50), (320, 60), SCREEN, 12, 240);
+        assert_eq!(y, 12);
     }
 
     #[test]

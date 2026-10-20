@@ -20,7 +20,8 @@
   "ask": {
     "placeholder": "Demandez quelque chose à Ifa…",
     "label": "Demande à Ifa",
-    "failed": "Ifa n’est pas disponible pour le moment."
+    "failed": "Ifa n’est pas disponible pour le moment.",
+    "failedMark": "!"
   },
   "bubble": {
     "label": "Réponse d’Ifa",
@@ -47,7 +48,8 @@
       "button": "Annuler",
       "restored": "Action annulée.",
       "failed": "Impossible d’annuler cette action."
-    }
+    },
+    "closeGlyph": "×"
   },
   "risk": {
     "read": "lecture",
@@ -121,7 +123,10 @@
         "ready": "prêt",
         "disabled": "désactivé",
         "unavailable": "arrêté après deux plantages"
-      }
+      },
+      "currentOption": "{provider} · {model}",
+      "localSummary": "{model} · {state} · {residency}",
+      "localNone": "—"
     },
     "other": {
       "title": "Autre modèle",
@@ -134,7 +139,9 @@
       "tools": "Sait appeler des outils",
       "priceIn": "Prix entrée ($ / M)",
       "priceOut": "Prix sortie ($ / M)",
-      "use": "Utiliser ce modèle"
+      "use": "Utiliser ce modèle",
+      "customProviderOption": "{slug} ({origin})",
+      "invalidUrl": "Adresse refusée : https, ou http seulement sur ce Mac (localhost, 127.0.0.1), sans identifiant dans l’adresse."
     },
     "keys": {
       "title": "Clés d’API",
@@ -143,13 +150,15 @@
       "present": "clé enregistrée",
       "absent": "aucune clé",
       "placeholder": "Coller la clé",
-      "delete": "Effacer la clé"
+      "delete": "Effacer la clé",
+      "fieldLabel": "{placeholder} · {name}"
     },
     "endpoints": {
       "ollama": "Adresse d’Ollama",
       "ollamaHint": "Par défaut : http://localhost:11434",
       "dashscope": "Point d’accès DashScope (Model Studio)",
-      "dashscopeCurrent": "Actuel : {origin}"
+      "dashscopeCurrent": "Actuel : {origin}",
+      "ollamaInvalid": "Adresse refusée : http ou https, sans identifiant dans l’adresse."
     },
     "customProviders": {
       "title": "Fournisseurs personnalisés",
@@ -205,14 +214,16 @@
         "exists": "déjà installé depuis une autre version : supprimez-le d’abord",
         "unknown_size": "taille inconnue : téléchargement refusé",
         "other": "échec"
-      }
+      },
+      "percent": "{pct} %"
     },
     "replies": {
       "title": "Réponses",
       "text": "Afficher le texte",
       "voice": "Lire à voix haute",
       "voiceSoon": "disponible avec la voix",
-      "atLeastOne": "Au moins un des deux reste actif."
+      "atLeastOne": "Au moins un des deux reste actif.",
+      "voiceSoonNote": " — {note}"
     },
     "cost": {
       "title": "Coût",
@@ -220,7 +231,8 @@
       "month": "30 derniers jours : {amount}",
       "unknown": "Certains modèles n’ont pas de prix connu : leur coût n’est pas compté.",
       "cap": "Plafond quotidien",
-      "capHint": "Au-delà, seuls les modèles locaux répondent."
+      "capHint": "Au-delà, seuls les modèles locaux répondent.",
+      "capUnit": "$ · {hint}"
     },
     "shortcut": {
       "title": "Raccourci de saisie",

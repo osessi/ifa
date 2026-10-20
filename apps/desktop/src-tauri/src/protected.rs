@@ -18,6 +18,10 @@ use crate::core_api::{parse, platform_error};
 pub const TEXT_MAX_CHARS: usize = 200;
 /// Délai, fixé par le cœur, pendant lequel un clic peut approuver une demande.
 pub const CONFIRM_WINDOW: Duration = Duration::from_secs(60);
+/// Délai minimal entre l'affichage d'une demande et son approbation : un clic qui arrive plus
+/// tôt (carte apparue sous le curseur, double clic, clic synthétique) n'approuve rien. Un refus
+/// passe toujours tout de suite.
+pub const MIN_APPROVE_DELAY: Duration = Duration::from_millis(700);
 
 /// Caractères de format invisibles (contrôle bidirectionnel, largeur nulle, étiquettes) : ils
 /// pourraient maquiller un nom.
@@ -182,6 +186,7 @@ pub fn describe(
 
 struct PendingConfirm {
     digest: Option<ActionDigest>,
+    registered_at: Instant,
     deadline: Instant,
 }
 
@@ -196,6 +201,8 @@ pub struct Confirms {
 pub enum AnswerError {
     Unknown,
     Expired,
+    /// Approbation arrivée avant `MIN_APPROVE_DELAY` : la demande reste en attente.
+    TooFast,
 }
 
 impl Confirms {
@@ -210,6 +217,7 @@ impl Confirms {
             request_id.to_string(),
             PendingConfirm {
                 digest,
+                registered_at: now,
                 deadline: now + CONFIRM_WINDOW,
             },
         );
@@ -223,17 +231,23 @@ impl Confirms {
     }
 
     /// Retire la demande (usage unique) ; rend l'empreinte de l'action protégée, s'il y en a une.
+    /// Une approbation trop rapide est refusée sans retirer la demande (un vrai clic peut suivre).
     pub fn take(
         &self,
         request_id: &str,
+        approved: bool,
         now: Instant,
     ) -> Result<Option<ActionDigest>, AnswerError> {
         let mut pending = self.pending.lock().unwrap_or_else(|e| e.into_inner());
-        let p = pending.remove(request_id).ok_or(AnswerError::Unknown)?;
+        let p = pending.get(request_id).ok_or(AnswerError::Unknown)?;
         if p.deadline <= now {
+            pending.remove(request_id);
             return Err(AnswerError::Expired);
         }
-        Ok(p.digest)
+        if approved && now.saturating_duration_since(p.registered_at) < MIN_APPROVE_DELAY {
+            return Err(AnswerError::TooFast);
+        }
+        Ok(pending.remove(request_id).and_then(|p| p.digest))
     }
 }
 
@@ -280,17 +294,49 @@ mod tests {
     fn confirms_are_single_use_bounded_and_unique() {
         let c = Confirms::default();
         let now = Instant::now();
+        let later = now + MIN_APPROVE_DELAY;
         assert!(c.register("r1", Some([1; 32]), now));
         assert!(!c.register("r1", None, now));
-        assert_eq!(c.take("r1", now), Ok(Some([1; 32])));
-        assert_eq!(c.take("r1", now), Err(AnswerError::Unknown));
+        assert_eq!(c.take("r1", true, later), Ok(Some([1; 32])));
+        assert_eq!(c.take("r1", true, later), Err(AnswerError::Unknown));
         assert!(c.register("r2", None, now));
         assert_eq!(
-            c.take("r2", now + CONFIRM_WINDOW),
+            c.take("r2", true, now + CONFIRM_WINDOW),
             Err(AnswerError::Expired)
         );
+        assert_eq!(c.take("r2", false, now), Err(AnswerError::Unknown));
         assert!(c.register("r3", None, now));
         c.close("r3");
-        assert_eq!(c.take("r3", now), Err(AnswerError::Unknown));
+        assert_eq!(c.take("r3", false, now), Err(AnswerError::Unknown));
+    }
+
+    #[test]
+    fn approval_before_min_delay_is_refused_and_request_stays_pending() {
+        let c = Confirms::default();
+        let now = Instant::now();
+        assert!(c.register("r1", Some([2; 32]), now));
+        assert_eq!(
+            c.take("r1", true, now + Duration::from_millis(100)),
+            Err(AnswerError::TooFast)
+        );
+        assert_eq!(
+            c.take("r1", true, now + Duration::from_millis(699)),
+            Err(AnswerError::TooFast)
+        );
+        // Toujours en attente : le vrai clic, plus tard, approuve.
+        assert_eq!(
+            c.take("r1", true, now + Duration::from_millis(800)),
+            Ok(Some([2; 32]))
+        );
+        // Un refus passe tout de suite.
+        assert!(c.register("r2", Some([3; 32]), now));
+        assert_eq!(
+            c.take("r2", false, now + Duration::from_millis(50)),
+            Ok(Some([3; 32]))
+        );
+        assert_eq!(
+            c.take("r2", true, now + Duration::from_secs(1)),
+            Err(AnswerError::Unknown)
+        );
     }
 }

@@ -10,6 +10,8 @@ import {
   OTHER_MODEL_PROVIDERS,
   costTotals,
   fallbackNote,
+  isAllowedBaseUrl,
+  isAllowedOllamaUrl,
   keyFields,
   localDay,
   optionKey,
@@ -163,7 +165,7 @@ function KeyInput({ field, present, onSaved }: { field: KeyField; present: boole
         autoComplete="off"
         spellCheck={false}
         placeholder={fr.prefs.keys.placeholder}
-        aria-label={`${fr.prefs.keys.placeholder} · ${name}`}
+        aria-label={fmt(fr.prefs.keys.fieldLabel, { placeholder: fr.prefs.keys.placeholder, name })}
       />
       <button type="submit" className="btn">
         {fr.prefs.save}
@@ -202,8 +204,10 @@ function OtherModelForm({
     const n = Number(s.replace(',', '.'));
     return s.trim() && Number.isFinite(n) && n >= 0 ? n : null;
   };
+  const urlBad = needsUrl && baseUrl.trim() !== '' && !isAllowedBaseUrl(baseUrl);
+  const ready = model.trim() !== '' && (!needsUrl || (baseUrl.trim() !== '' && !urlBad));
   const submit = () => {
-    if (!model.trim() || (needsUrl && !baseUrl.trim())) return;
+    if (!ready) return;
     onUse({
       provider: needsUrl ? 'openai-compatible' : provider,
       model: model.trim(),
@@ -241,7 +245,7 @@ function OtherModelForm({
           ))}
           {customProviders.map((c) => (
             <option key={c.slug} value={`custom:${c.slug}`}>
-              {fmt('{slug} ({origin})', { slug: c.slug, origin: c.origin })}
+              {fmt(fr.prefs.other.customProviderOption, { slug: c.slug, origin: c.origin })}
             </option>
           ))}
         </select>
@@ -253,9 +257,10 @@ function OtherModelForm({
       {needsUrl && (
         <label className="field">
           <span>{fr.prefs.other.baseUrl}</span>
-          <input type="url" value={baseUrl} spellCheck={false} onChange={(e) => setBaseUrl(e.target.value)} />
+          <input type="url" value={baseUrl} spellCheck={false} aria-invalid={urlBad} onChange={(e) => setBaseUrl(e.target.value)} />
         </label>
       )}
+      {urlBad && <p className="note note-error">{fr.prefs.other.invalidUrl}</p>}
       <label className="check">
         <input type="checkbox" checked={vision} onChange={(e) => setVision(e.target.checked)} />
         <span>{fr.prefs.other.vision}</span>
@@ -274,7 +279,7 @@ function OtherModelForm({
         <button type="button" className="btn" onClick={onCancel}>
           {fr.prefs.cancel}
         </button>
-        <button type="submit" className="btn btn-primary" disabled={!model.trim() || (needsUrl && !baseUrl.trim())}>
+        <button type="submit" className="btn btn-primary" disabled={!ready}>
           {fr.prefs.other.use}
         </button>
       </div>
@@ -318,7 +323,7 @@ function RoleRow({
           }}
         >
           <option value="">{fr.prefs.roles.none}</option>
-          {current && !known && <option value={currentKey}>{`${providerLabel(current.provider)} · ${current.model}`}</option>}
+          {current && !known && <option value={currentKey}>{fmt(fr.prefs.roles.currentOption, { provider: providerLabel(current.provider), model: current.model })}</option>}
           {providers.map((p) => (
             <optgroup key={p} label={providerLabel(p)}>
               {options
@@ -504,11 +509,12 @@ export function ModelSettings() {
               ))}
             </select>
             <p className="hint">
-              {local && (
-                <>
-                  {local.modelId ?? '—'} · {fr.prefs.roles.localState[local.state]} · {fr.prefs.local.residency[local.residency]}
-                </>
-              )}
+              {local &&
+                fmt(fr.prefs.roles.localSummary, {
+                  model: local.modelId ?? fr.prefs.roles.localNone,
+                  state: fr.prefs.roles.localState[local.state],
+                  residency: fr.prefs.local.residency[local.residency],
+                })}
             </p>
             <label className="check">
               <input type="checkbox" checked={s.localEnabled} onChange={(e) => void save([['models.local.enabled', e.target.checked]])} />
@@ -559,7 +565,7 @@ export function ModelSettings() {
           />
           <span>
             {fr.prefs.replies.voice}
-            {!VOICE_AVAILABLE && <span className="muted"> — {fr.prefs.replies.voiceSoon}</span>}
+            {!VOICE_AVAILABLE && <span className="muted">{fmt(fr.prefs.replies.voiceSoonNote, { note: fr.prefs.replies.voiceSoon })}</span>}
           </span>
         </label>
         <p className="hint">{fr.prefs.replies.atLeastOne}</p>
@@ -649,7 +655,7 @@ function CapField({ cap, onSave }: { cap: number | null; onSave: (v: number | nu
           onKeyDown={(e) => e.key === 'Enter' && commit()}
         />
       )}
-      {enabled && <span className="muted">$ · {fr.prefs.cost.capHint}</span>}
+      {enabled && <span className="muted">{fmt(fr.prefs.cost.capUnit, { hint: fr.prefs.cost.capHint })}</span>}
     </div>
   );
 }
@@ -666,9 +672,11 @@ function Endpoints({
   setFlash: (f: 'saved' | 'failed') => void;
 }) {
   const [ollama, setOllama] = useState(s.ollamaUrl);
+  const ollamaBad = ollama.trim() !== '' && !isAllowedOllamaUrl(ollama);
   const [dashscope, setDashscope] = useState('');
   const [slug, setSlug] = useState('');
   const [url, setUrl] = useState('');
+  const urlBad = url.trim() !== '' && !isAllowedBaseUrl(url);
   const run = async (cmd: string, args: Record<string, unknown>) => {
     try {
       await invoke(cmd, args);
@@ -686,17 +694,18 @@ function Endpoints({
           className="inline-form"
           onSubmit={(e) => {
             e.preventDefault();
-            void save([['models.ollama.base_url', ollama.trim() || null]]);
+            if (!ollamaBad) void save([['models.ollama.base_url', ollama.trim() || null]]);
           }}
         >
           <label className="field grow">
             <span>{fr.prefs.endpoints.ollama}</span>
-            <input type="url" value={ollama} placeholder={fr.prefs.endpoints.ollamaHint} spellCheck={false} onChange={(e) => setOllama(e.target.value)} />
+            <input type="url" value={ollama} placeholder={fr.prefs.endpoints.ollamaHint} spellCheck={false} aria-invalid={ollamaBad} onChange={(e) => setOllama(e.target.value)} />
           </label>
-          <button type="submit" className="btn">
+          <button type="submit" className="btn" disabled={ollamaBad}>
             {fr.prefs.save}
           </button>
         </form>
+        {ollamaBad && <p className="note note-error">{fr.prefs.endpoints.ollamaInvalid}</p>}
         <form
           className="inline-form"
           onSubmit={(e) => {
@@ -741,7 +750,7 @@ function Endpoints({
           className="inline-form"
           onSubmit={(e) => {
             e.preventDefault();
-            if (!slug.trim() || !url.trim()) return;
+            if (!slug.trim() || !url.trim() || urlBad) return;
             void run('custom_providers_set', { entries: [...providers, { slug: slug.trim(), origin: url.trim() }] });
             setSlug('');
             setUrl('');
@@ -753,12 +762,13 @@ function Endpoints({
           </label>
           <label className="field grow">
             <span>{fr.prefs.customProviders.url}</span>
-            <input type="url" value={url} spellCheck={false} onChange={(e) => setUrl(e.target.value)} />
+            <input type="url" value={url} spellCheck={false} aria-invalid={urlBad} onChange={(e) => setUrl(e.target.value)} />
           </label>
-          <button type="submit" className="btn" disabled={!slug.trim() || !url.trim()}>
+          <button type="submit" className="btn" disabled={!slug.trim() || !url.trim() || urlBad}>
             {fr.prefs.add}
           </button>
         </form>
+        {urlBad && <p className="note note-error">{fr.prefs.other.invalidUrl}</p>}
       </section>
     </>
   );

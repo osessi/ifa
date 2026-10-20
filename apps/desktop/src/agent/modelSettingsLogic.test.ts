@@ -2,6 +2,8 @@ import { describe, expect, it } from 'vitest';
 import {
   costTotals,
   fallbackNote,
+  isAllowedBaseUrl,
+  isAllowedOllamaUrl,
   keyFields,
   parseCatalog,
   readRoles,
@@ -143,5 +145,24 @@ describe('model settings logic', () => {
     const parsed = parseCatalog({ entries: [{ id: 1 }, catalogPayload.entries[0]], presets: { local: 'x' } });
     expect(parsed.entries.map((e: CatalogEntry) => e.id)).toEqual(['ds-a']);
     expect(rolesForPreset(parsed, 'local')).toBeNull();
+  });
+});
+
+describe('base URL rules', () => {
+  it('custom endpoints: https, or http on the literal loopback, never userinfo', () => {
+    for (const ok of ['https://llm.example/v1', 'http://127.0.0.1:8080/v1', 'http://localhost:1234', 'http://[::1]:9/v1']) {
+      expect(isAllowedBaseUrl(ok), ok).toBe(true);
+    }
+    for (const bad of ['http://llm.example/v1', 'http://localhost.evil.example/v1', 'https://u:p@llm.example/v1', 'https://u@llm.example', 'ftp://x', 'file:///etc', 'pas une url', '']) {
+      expect(isAllowedBaseUrl(bad), bad).toBe(false);
+    }
+  });
+
+  it('ollama: http or https, never userinfo', () => {
+    expect(isAllowedOllamaUrl('http://192.168.1.20:11434/v1')).toBe(true);
+    expect(isAllowedOllamaUrl('https://ollama.example')).toBe(true);
+    for (const bad of ['http://u:p@127.0.0.1:11434', 'file:///x', 'javascript:alert(1)', 'x']) {
+      expect(isAllowedOllamaUrl(bad), bad).toBe(false);
+    }
   });
 });

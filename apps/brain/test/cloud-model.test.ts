@@ -264,6 +264,15 @@ describe('createCloudModel', () => {
     expect(baseUrlFor('dashscope', set)).toBeUndefined();
   });
 
+  it('ollama_url_rejects_userinfo_and_other_schemes', () => {
+    const at = (v: unknown) => ({ get: (k: string) => (k === 'models.ollama.base_url' ? v : null) });
+    expect(baseUrlFor('ollama', at('http://192.168.1.20:11434/v1'))).toBe('http://192.168.1.20:11434/v1');
+    expect(baseUrlFor('ollama', at('https://ollama.example/v1'))).toBe('https://ollama.example/v1');
+    for (const bad of ['http://u:p@127.0.0.1:11434/v1', 'http://u@127.0.0.1:11434/v1', 'file:///etc/passwd', 'ftp://h/v1', 'javascript:alert(1)', 'pas une url', 42]) {
+      expect(baseUrlFor('ollama', at(bad)), String(bad)).toBe('http://127.0.0.1:11434/v1');
+    }
+  });
+
   it('loopback_is_literal_only', () => {
     const compat = (baseUrl: string) => createCloudModel({ provider: 'openai-compatible', modelId: 'm', apiKey: null, baseUrl });
     expect(compat('http://localhost:1234/v1').online).toBe(false);
