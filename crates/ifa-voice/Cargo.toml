@@ -1,0 +1,13 @@
+[package]
+name = "ifa-voice"
+version = "0.0.0"
+edition = "2021"
+publish = false
+description = "Chaîne vocale d'Ifa : audio, détection de parole, reconnaissance, empreinte vocale, mot d'éveil, synthèse."
+
+[dependencies]
+thiserror = "2"
+# ONNX Runtime est chargé à l'exécution (load-dynamic) : rien n'est lié à la compilation,
+# un clone neuf compile et teste sans la dylib. Version épinglée : rc.12+ ne compile pas sur
+# Mac Intel (voir docs/spikes/2026-10-voice.md §0).
+ort = { version = "=2.0.0-rc.11", default-features = false, features = ["load-dynamic", "ndarray", "std"] }

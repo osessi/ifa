@@ -6,6 +6,11 @@
     ],
     "resources": {
       "../../brain/dist/": "brain/"
+    },
+    "macOS": {
+      "frameworks": [
+        "binaries/libonnxruntime.1.23.2.dylib"
+      ]
     }
   }
 }
