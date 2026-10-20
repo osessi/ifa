@@ -15,5 +15,120 @@
     "autostart": {
       "label": "Lancer Ifa à l’ouverture de session"
     }
+  },
+  "voice": {
+    "disabled": {
+      "micUnavailable": "micro indisponible",
+      "modelsMissing": "modèles vocaux manquants",
+      "notEnrolled": "voix non enregistrée",
+      "engineUnavailable": "moteur vocal indisponible",
+      "profileUnreadable": "empreinte vocale illisible"
+    },
+    "enroll": {
+      "title": "Enregistrer ma voix",
+      "intro": "Lisez le texte ci-dessous à voix haute, d’un ton naturel. La barre avance quand Ifa vous entend.",
+      "text": "Le marché s’éveille avant le soleil. Les marchandes installent leurs étals, comptent la monnaie et saluent les premiers passants. Plus loin, un enfant court vers l’école en serrant son cahier, pendant que son grand-père raconte encore l’histoire du vieux baobab. On parle des récoltes, du prix du maïs, de la pluie qui tarde. Puis la journée prend son rythme : les taxis-motos klaxonnent, la radio annonce les nouvelles et l’odeur du pain chaud remplit la rue.",
+      "start": "Commencer",
+      "cancel": "Annuler",
+      "retry": "Recommencer",
+      "close": "Fermer",
+      "phrasesIntro": "Dites maintenant chaque phrase, une par une, quand elle s’affiche.",
+      "phraseOf": "Phrase {n} sur {total}",
+      "phraseTooShort": "Phrase trop courte : redites-la.",
+      "finishing": "Calibrage de votre voix…",
+      "done": "Votre voix est enregistrée.",
+      "failed": "L’enregistrement a échoué. Recommencez.",
+      "listening": "Ifa vous écoute…",
+      "phrases": [
+        {
+          "kind": "command",
+          "text": "Ifa, quelle heure est-il ?"
+        },
+        {
+          "kind": "command",
+          "text": "Ifa, ouvre mes documents."
+        },
+        {
+          "kind": "stop",
+          "text": "Fa, stop."
+        },
+        {
+          "kind": "command",
+          "text": "Ifa, quel temps fera-t-il demain matin ?"
+        },
+        {
+          "kind": "command",
+          "text": "Ifa, rappelle-moi d'appeler le plombier à dix-huit heures."
+        },
+        {
+          "kind": "stop",
+          "text": "Fa, stop."
+        },
+        {
+          "kind": "command",
+          "text": "Ifa, mets un peu de musique douce."
+        },
+        {
+          "kind": "stop",
+          "text": "Fa, stop."
+        }
+      ],
+      "errors": {
+        "cancelled": "L’enregistrement a été annulé.",
+        "micDenied": "Ifa n’a pas accès au micro. Autorisez-le dans Réglages Système › Confidentialité et sécurité › Micro, puis réessayez.",
+        "authFailed": "Authentification refusée : votre empreinte vocale actuelle est conservée.",
+        "busy": "Un enregistrement est déjà en cours.",
+        "noSession": "Aucun enregistrement en cours.",
+        "interrupted": "L’enregistrement s’est interrompu. Recommencez.",
+        "micFailed": "Le micro n’a pas pu être ouvert. Vérifiez qu’il est branché, puis recommencez.",
+        "modelsMissing": "Les modèles vocaux manquent.",
+        "engineUnavailable": "Le moteur vocal n’a pas pu démarrer. Réinstallez l’application si le problème persiste.",
+        "storeFailed": "Votre empreinte vocale n’a pas pu être rangée dans le trousseau. Autorisez l’accès puis recommencez.",
+        "notEnoughSpeech": "Ifa n’a pas entendu assez de parole. Lisez le texte à voix haute, plus près du micro.",
+        "phraseTimeout": "Une phrase n’a pas été entendue. Dites-la quand elle s’affiche.",
+        "phraseCount": "Le nombre de phrases reçues est incorrect. Recommencez.",
+        "tooShort": "Une phrase était trop courte. Recommencez en la disant en entier.",
+        "weakVoice": "Votre voix n’est pas assez distincte. Recommencez dans un endroit calme.",
+        "thinMargin": "Votre voix se distingue trop peu d’autres voix. Recommencez dans un endroit calme, d’un ton naturel.",
+        "audio": "Le son du micro n’a pas pu être lu. Recommencez."
+      }
+    },
+    "settings": {
+      "title": "Voix",
+      "voice": "Voix d’Ifa",
+      "defaultVoice": "Voix par défaut",
+      "test": "Tester",
+      "testPhrase": "Bonjour, je suis Ifa.",
+      "greeting": "Saluer au démarrage",
+      "shortcut": "Raccourci pousser-pour-parler",
+      "shortcutSave": "Enregistrer",
+      "shortcutInvalid": "Raccourci invalide",
+      "enroll": "Enregistrer ma voix",
+      "reenroll": "Réenregistrer ma voix",
+      "retryMic": "Réessayer le micro",
+      "openMicSettings": "Ouvrir les réglages du micro",
+      "modelsMissing": "Les modèles vocaux manquent. Depuis le dossier du projet, lancez :",
+      "status": {
+        "idle": "Ifa écoute son nom",
+        "listening": "Ifa écoute",
+        "verifying": "Vérification de la voix",
+        "transcribing": "Transcription",
+        "speaking": "Ifa parle",
+        "disabled": "Voix désactivée"
+      },
+      "engineUnavailable": "Le moteur vocal n’a pas pu démarrer (bibliothèque ONNX Runtime ou modèle illisible). Réinstallez l’application si le problème persiste.",
+      "profileUnreadable": "Votre empreinte vocale n’a pas pu être lue dans le trousseau. Autorisez l’accès puis réessayez.",
+      "retryProfile": "Réessayer"
+    },
+    "greeting": "Bonjour, qu'est-ce qu'on fait de beau aujourd'hui ?",
+    "impostorPhrases": [
+      "Ifa, quelle heure est-il ?",
+      "Ifa, ouvre mes documents et lis-moi le dernier message."
+    ],
+    "windows": {
+      "settings": "Ifa — Voix",
+      "enroll": "Ifa — Enregistrer ma voix"
+    },
+    "reenrollReason": "remplacer votre empreinte vocale"
   }
 }

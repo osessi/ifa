@@ -1,0 +1,47 @@
+//! Chaîne vocale d'Ifa. Cette crate regroupe les briques audio ; ONNX Runtime est chargé
+//! dynamiquement par [`init_onnx`] avant toute création de session.
+
+mod aec;
+pub mod calibration;
+pub mod engine;
+mod error;
+mod gate;
+mod models;
+mod onnx;
+mod resample;
+mod source;
+pub mod speaker;
+pub mod stt;
+#[cfg(test)]
+mod test_alloc;
+pub mod tts;
+mod vad;
+pub mod wake;
+
+pub use aec::{reference_start, EchoCanceller, AEC_REF_LEAD, AEC_TAIL_MS};
+pub use calibration::{calibrate, CalibrationError, CalibrationInput, Thresholds, VoiceProfile};
+pub use engine::{
+    DisabledReason, EngineCfg, EngineDeps, Playback, Playing, Reference, VoiceEngine, VoiceEvent,
+    VoiceState,
+};
+pub use error::VoiceError;
+pub use gate::EnergyGate;
+pub use models::{ModelPaths, WhisperSize};
+pub use onnx::{init_onnx, session};
+pub use resample::Resampler;
+pub use source::{AudioSource, MicSource, WavSource};
+pub use speaker::{
+    enroll, fbank, verify, verify_segment, Embedder, SpeakerModel, Voiceprint, ACCEPT_THRESHOLD,
+    FOLLOW_UP_FLOOR, FOLLOW_UP_MIN_SAMPLES, MIN_ACCEPT_MS, MIN_EMBED_SAMPLES, STOP_THRESHOLD,
+};
+pub use stt::{Lang, Stt, Transcriber};
+pub use vad::{ProbSource, Segment, Segmenter, SegmenterCfg, Vad, VadPipeline};
+pub use wake::{
+    contains_stop, match_prefix, OwwWake, TranscriptWake, WakeDetector, WakeMatch, WakeWords,
+    WAKE_PROMPT,
+};
+
+/// Fréquence d'échantillonnage de toute la chaîne vocale.
+pub const SAMPLE_RATE: u32 = 16_000;
+/// Taille d'une trame : 512 échantillons = 32 ms, la taille attendue par Silero.
+pub const FRAME: usize = 512;

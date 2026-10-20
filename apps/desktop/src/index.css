@@ -15,3 +15,93 @@ body,
   user-select: none;
   -webkit-user-select: none;
 }
+
+.orb-window {
+  position: relative;
+  width: 100%;
+  height: 100%;
+}
+
+/* Provisional bubble; final visuals come in step 10. */
+.voice-bubble {
+  position: absolute;
+  left: 4px;
+  right: 4px;
+  bottom: 4px;
+  padding: 4px 8px;
+  border-radius: 10px;
+  background: rgba(16, 19, 31, 0.85);
+  color: #f5f5f7;
+  font: 11px/1.3 -apple-system, BlinkMacSystemFont, sans-serif;
+  text-align: center;
+  overflow: hidden;
+  display: -webkit-box;
+  -webkit-line-clamp: 3;
+  -webkit-box-orient: vertical;
+  pointer-events: none;
+}
+
+/* Voice windows (settings, enrollment). */
+:root {
+  --panel-bg: #ffffff;
+  --panel-fg: #1d1d1f;
+  --panel-muted: #6e6e73;
+  --panel-warn: #b3261e;
+}
+@media (prefers-color-scheme: dark) {
+  :root {
+    --panel-bg: #1c1c1e;
+    --panel-fg: #f5f5f7;
+    --panel-muted: #a1a1a6;
+    --panel-warn: #ff6961;
+  }
+}
+.panel {
+  box-sizing: border-box;
+  height: 100%;
+  padding: 20px;
+  overflow: auto;
+  background: var(--panel-bg);
+  color: var(--panel-fg);
+  font: 14px/1.5 -apple-system, BlinkMacSystemFont, sans-serif;
+  display: flex;
+  flex-direction: column;
+  gap: 10px;
+  align-items: flex-start;
+}
+.panel h1 {
+  font-size: 18px;
+  margin: 0;
+}
+.panel label {
+  display: flex;
+  flex-direction: column;
+  gap: 4px;
+}
+.panel label.row {
+  flex-direction: row;
+  align-items: center;
+}
+.panel blockquote {
+  margin: 0;
+  padding: 10px 12px;
+  border-left: 3px solid var(--panel-muted);
+}
+.panel progress {
+  width: 100%;
+}
+.panel .phrase {
+  font-size: 20px;
+  font-weight: 600;
+}
+.panel .muted {
+  color: var(--panel-muted);
+}
+.panel .warn {
+  color: var(--panel-warn);
+}
+.panel .command {
+  user-select: all;
+  -webkit-user-select: all;
+  word-break: break-all;
+}
