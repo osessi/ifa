@@ -11,7 +11,7 @@ use objc2_foundation::{NSFileManager, NSString, NSURL};
 use regex::Regex;
 
 use super::open_policy::{
-    open_policy, CodeSignatures, HandlerResolver, LaunchServicesHandlers, SignatureVerifier,
+    open_policy, CodeSignatures, HandlerResolver, Launch, LaunchServicesHandlers, SignatureVerifier,
 };
 
 use crate::{
@@ -378,17 +378,26 @@ impl<R: CommandRunner> SystemControl for MacSystem<R> {
         let (argv, outcome) = match t {
             OpenTarget::Path { path } => {
                 let p = existing_path(path)?;
-                let kind = open_policy(&p)?;
                 let handler = self.handlers.default_handler(&p);
-                if kind.trusts(handler.as_ref(), self.signatures.as_ref()) {
-                    (
+                match open_policy(&p)?.launch(handler.as_ref(), self.signatures.as_ref()) {
+                    Launch::Default => (
                         vec![OPEN.into(), "--".into(), path_arg(&p)],
                         OpenOutcome::Opened,
-                    )
-                } else {
-                    // Application par défaut inconnue, hors liste ou mal signée : montré, jamais
-                    // ouvert.
-                    (reveal(&p), OpenOutcome::Revealed)
+                    ),
+                    // Bundle validé, absolu et en UTF-8 (il part dans un argv) ; sinon montré.
+                    Launch::With(app) if app.is_absolute() && app.to_str().is_some() => (
+                        vec![
+                            OPEN.into(),
+                            "-a".into(),
+                            path_arg(&app),
+                            "--".into(),
+                            path_arg(&p),
+                        ],
+                        OpenOutcome::Opened,
+                    ),
+                    // Application par défaut inconnue, hors liste ou mal signée, ou format
+                    // toujours montré : montré, jamais ouvert.
+                    Launch::With(_) | Launch::Reveal => (reveal(&p), OpenOutcome::Revealed),
                 }
             }
             OpenTarget::Reveal { path } => (reveal(&existing_path(path)?), OpenOutcome::Revealed),

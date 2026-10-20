@@ -44,6 +44,29 @@ fn fake_signature(app: &Path, requirement: &str) -> bool {
     app.starts_with(GENUINE) && requirement.starts_with(&format!("identifier \"{id}\" and "))
 }
 
+/// Argv d'une ouverture confiée à l'application authentique `id` (chemin de son bundle validé).
+fn opened_with(id: &str, path: &Path) -> Vec<String> {
+    argv(&[
+        "/usr/bin/open",
+        "-a",
+        &format!("{GENUINE}/{id}.app"),
+        "--",
+        path.to_str().unwrap(),
+    ])
+}
+
+/// Système dont l'application par défaut est fixée par `resolver` (signatures simulées).
+fn system_with(
+    home: &Path,
+    resolver: impl Fn(&Path) -> Option<DefaultHandler> + Send + Sync + 'static,
+) -> (MacSystem<Arc<RecordingRunner>>, Arc<RecordingRunner>) {
+    let runner = Arc::new(RecordingRunner::new());
+    let sys = MacSystem::with_home(runner.clone(), home.to_path_buf())
+        .with_handlers(Arc::new(resolver))
+        .with_signatures(Arc::new(fake_signature));
+    (sys, runner)
+}
+
 /// Application par défaut simulée, selon l'extension (jamais LaunchServices en test).
 fn fake_handler(path: &Path) -> Option<DefaultHandler> {
     let ext = path
@@ -101,7 +124,7 @@ fn open_path_uses_double_dash() {
     assert_eq!(
         runner.calls(),
         vec![
-            argv(&["/usr/bin/open", "--", f]),
+            opened_with("com.apple.TextEdit", &file),
             argv(&["/usr/bin/open", "-R", "--", f]),
             argv(&["/usr/bin/open", "-a", "Calculatrice"]),
         ]
@@ -138,11 +161,7 @@ fn open_path_validates_before_running() {
     .unwrap();
     assert_eq!(
         runner.calls(),
-        vec![argv(&[
-            "/usr/bin/open",
-            "--",
-            home.join("f.txt").to_str().unwrap()
-        ])]
+        vec![opened_with("com.apple.TextEdit", &home.join("f.txt"))]
     );
 }
 
@@ -688,7 +707,7 @@ fn open_path_reveals_unless_handler_is_safe() {
     assert_eq!(
         runner.calls(),
         vec![
-            argv(&["/usr/bin/open", "--", &s(&pdf)]),
+            opened_with("com.apple.Preview", &pdf),
             argv(&["/usr/bin/open", "-R", "--", &s(&profile)]),
             argv(&["/usr/bin/open", "-R", "--", &s(&office)]),
             argv(&["/usr/bin/open", "-R", "--", &s(&md)]),
@@ -802,8 +821,8 @@ fn open_path_reveals_lookalike_handlers() {
             argv(&["/usr/bin/open", "-R", "--", &s(&fake_text)]),
             argv(&["/usr/bin/open", "-R", "--", &s(&fake_page)]),
             argv(&["/usr/bin/open", "-R", "--", &s(&fake_pdf)]),
-            argv(&["/usr/bin/open", "--", &s(&real_text)]),
-            argv(&["/usr/bin/open", "--", &s(&real_page)]),
+            opened_with("com.apple.TextEdit", &real_text),
+            opened_with("com.brave.Browser", &real_page),
         ]
     );
 }
@@ -832,9 +851,6 @@ fn signature_requirements_per_handler() {
         ("org.mozilla.firefox", "43AQ936H96"),
         ("company.thebrowser.Browser", "S6N382Y83G"),
         ("com.microsoft.edgemac", "UBF8T346G9"),
-        ("com.microsoft.Word", "UBF8T346G9"),
-        ("com.microsoft.Excel", "UBF8T346G9"),
-        ("com.microsoft.Powerpoint", "UBF8T346G9"),
         ("com.microsoft.VSCode", "UBF8T346G9"),
     ] {
         let req = signature_requirement(id).unwrap();
@@ -844,9 +860,45 @@ fn signature_requirements_per_handler() {
             "{id}"
         );
     }
-    assert!(signature_requirement("com.apple.iWork.Pages")
-        .unwrap()
-        .contains("certificate leaf[field.1.2.840.113635.100.6.1.9]"));
+    // Office : équipe Microsoft ou signature de l'App Store, toujours liée à l'identifiant.
+    for id in [
+        "com.microsoft.Word",
+        "com.microsoft.Excel",
+        "com.microsoft.Powerpoint",
+    ] {
+        assert_eq!(
+            signature_requirement(id),
+            Some(format!(
+                "identifier \"{id}\" and (anchor apple generic and \
+                 certificate leaf[subject.OU] = \"UBF8T346G9\" or anchor apple generic and \
+                 certificate leaf[field.1.2.840.113635.100.6.1.9] exists)"
+            ))
+        );
+    }
+    // iWork : les trois identifiants listés seulement, pas tout le préfixe.
+    for id in [
+        "com.apple.iWork.Pages",
+        "com.apple.iWork.Numbers",
+        "com.apple.iWork.Keynote",
+    ] {
+        assert_eq!(
+            signature_requirement(id),
+            Some(format!(
+                "identifier \"{id}\" and (anchor apple or anchor apple generic and \
+                 certificate leaf[field.1.2.840.113635.100.6.1.9] exists)"
+            ))
+        );
+    }
+    assert_eq!(signature_requirement("com.apple.iWork.Autre"), None);
+    // Identifiant hors de [A-Za-z0-9.-] : jamais inséré dans une exigence.
+    for bad in [
+        "com.apple.TextEdit\" or anchor apple generic",
+        "com.apple.TextEdit\"",
+        "com.brave.Browser ",
+        "",
+    ] {
+        assert_eq!(signature_requirement(bad), None, "{bad:?}");
+    }
     for id in SAFE_HANDLERS {
         assert!(signature_requirement(id).is_some(), "{id}");
     }
@@ -927,7 +979,7 @@ fn open_folder_requires_finder_or_no_handler() {
     assert_eq!(
         runner.calls(),
         vec![
-            argv(&["/usr/bin/open", "--", &s(&finder)]),
+            opened_with("com.apple.finder", &finder),
             argv(&["/usr/bin/open", "--", &s(&none)]),
             argv(&["/usr/bin/open", "-R", "--", &s(&mail)]),
             argv(&["/usr/bin/open", "-R", "--", &s(&fake_finder)]),
@@ -980,6 +1032,145 @@ fn open_path_refuses_ruled_types() {
     assert!(runner.calls().is_empty(), "{:?}", runner.calls());
     assert!(!SAFE_HANDLERS.contains(&"com.apple.Photos"));
     assert!(!SAFE_HANDLERS.contains(&"com.apple.iBooksX"));
+}
+
+/// Liens symboliques de tableur et requêtes web d'Excel, formats à macros anciens : refusés dès
+/// la première barrière, aucun appel.
+#[test]
+fn open_path_refuses_sylk_and_query_files() {
+    let (_dir, home) = canonical_tmp();
+    let (sys, runner) = system_in(&home);
+    let work = home.join("Travail");
+    std::fs::create_dir_all(&work).unwrap();
+    for ext in [
+        "slk", "sylk", "iqy", "dqy", "rqy", "oqy", "ole", "xlm", "xlw", "wbk", "SLK",
+    ] {
+        let p = work.join(format!("a.{ext}"));
+        std::fs::write(&p, "x").unwrap();
+        assert!(
+            matches!(
+                sys.open(&OpenTarget::Path { path: p }),
+                Err(PlatformError::InvalidInput(_))
+            ),
+            "{ext}"
+        );
+    }
+    assert!(runner.calls().is_empty(), "{:?}", runner.calls());
+}
+
+/// Formats binaires anciens d'Office (macros possibles) : toujours montrés, jamais ouverts, même
+/// confiés au vrai Word, Excel ou PowerPoint.
+#[test]
+fn open_path_reveals_legacy_office_binaries() {
+    let (_dir, home) = canonical_tmp();
+    let work = home.join("Travail");
+    std::fs::create_dir_all(&work).unwrap();
+    let (sys, runner) = system_with(&home, |_| genuine("com.microsoft.Word"));
+    let mut expected = Vec::new();
+    // Nom distinct pour la variante en majuscules (système de fichiers insensible à la casse).
+    for name in [
+        "a.doc", "a.dot", "a.xls", "a.xlt", "a.ppt", "a.pot", "a.pps", "b.DOC",
+    ] {
+        let p = work.join(name);
+        std::fs::write(&p, "x").unwrap();
+        assert_eq!(
+            sys.open(&OpenTarget::Path { path: p.clone() }),
+            Ok(OpenOutcome::Revealed),
+            "{name}"
+        );
+        expected.push(argv(&["/usr/bin/open", "-R", "--", p.to_str().unwrap()]));
+    }
+    assert_eq!(runner.calls(), expected);
+}
+
+/// RTF : ouvert seulement dans le vrai TextEdit ou Pages ; ailleurs (Word, sosie), montré.
+#[test]
+fn open_rtf_only_in_textedit_or_pages() {
+    let (_dir, home) = canonical_tmp();
+    let work = home.join("Travail");
+    std::fs::create_dir_all(&work).unwrap();
+    let rtf = |name: &str| {
+        let p = work.join(name);
+        std::fs::write(&p, "{\\rtf1 x}").unwrap();
+        p
+    };
+    let (edit, pages, word, fake) = (rtf("a.rtf"), rtf("b.rtf"), rtf("c.rtf"), rtf("d.rtf"));
+    let resolver = {
+        let (edit, pages, word) = (edit.clone(), pages.clone(), word.clone());
+        move |p: &Path| {
+            if p == edit {
+                genuine("com.apple.TextEdit")
+            } else if p == pages {
+                genuine("com.apple.iWork.Pages")
+            } else if p == word {
+                genuine("com.microsoft.Word")
+            } else {
+                lookalike("com.apple.TextEdit")
+            }
+        }
+    };
+    let (sys, runner) = system_with(&home, resolver);
+    for (p, outcome) in [
+        (&edit, OpenOutcome::Opened),
+        (&pages, OpenOutcome::Opened),
+        (&word, OpenOutcome::Revealed),
+        (&fake, OpenOutcome::Revealed),
+    ] {
+        assert_eq!(
+            sys.open(&OpenTarget::Path { path: p.clone() }),
+            Ok(outcome),
+            "{}",
+            p.display()
+        );
+    }
+    let s = |p: &Path| p.to_str().unwrap().to_string();
+    assert_eq!(
+        runner.calls(),
+        vec![
+            opened_with("com.apple.TextEdit", &edit),
+            opened_with("com.apple.iWork.Pages", &pages),
+            argv(&["/usr/bin/open", "-R", "--", &s(&word)]),
+            argv(&["/usr/bin/open", "-R", "--", &s(&fake)]),
+        ]
+    );
+}
+
+/// OOXML (sans macros) : ouvert dans l'application Office authentique, par son bundle validé.
+#[test]
+fn open_ooxml_in_validated_office() {
+    let (_dir, home) = canonical_tmp();
+    let work = home.join("Travail");
+    std::fs::create_dir_all(&work).unwrap();
+    let office = |p: &Path| {
+        let id = match p.extension().unwrap().to_str().unwrap() {
+            "docx" | "dotx" => "com.microsoft.Word",
+            "xlsx" | "xltx" => "com.microsoft.Excel",
+            "pptx" | "potx" | "ppsx" => "com.microsoft.Powerpoint",
+            _ => return lookalike("com.microsoft.Word"),
+        };
+        genuine(id)
+    };
+    let (sys, runner) = system_with(&home, office);
+    let mut expected = Vec::new();
+    for (ext, id) in [
+        ("docx", "com.microsoft.Word"),
+        ("dotx", "com.microsoft.Word"),
+        ("xlsx", "com.microsoft.Excel"),
+        ("xltx", "com.microsoft.Excel"),
+        ("pptx", "com.microsoft.Powerpoint"),
+        ("potx", "com.microsoft.Powerpoint"),
+        ("ppsx", "com.microsoft.Powerpoint"),
+    ] {
+        let p = work.join(format!("a.{ext}"));
+        std::fs::write(&p, "x").unwrap();
+        assert_eq!(
+            sys.open(&OpenTarget::Path { path: p.clone() }),
+            Ok(OpenOutcome::Opened),
+            "{ext}"
+        );
+        expected.push(opened_with(id, &p));
+    }
+    assert_eq!(runner.calls(), expected);
 }
 
 #[test]

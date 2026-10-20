@@ -21,8 +21,8 @@ use crate::Result;
 /// Extensions refusées d'emblée (défense en profondeur, en plus de la liste blanche par type) :
 /// ce qu'`open` lancerait ou installerait au lieu de l'afficher, ce qui embarque du code
 /// (documents Office à macros, compléments) et ce qui en charge (archives web, listes de lecture,
-/// espaces de travail VS Code).
-const LAUNCHABLE_EXTENSIONS: [&str; 50] = [
+/// espaces de travail VS Code), liens de tableur (SYLK) et requêtes web ou de données d'Excel.
+const LAUNCHABLE_EXTENSIONS: [&str; 60] = [
     "app",
     "command",
     "tool",
@@ -73,7 +73,36 @@ const LAUNCHABLE_EXTENSIONS: [&str; 50] = [
     "sldm",
     "code-workspace",
     "vsix",
+    "slk",
+    "sylk",
+    "iqy",
+    "dqy",
+    "rqy",
+    "oqy",
+    "ole",
+    "xlm",
+    "xlw",
+    "wbk",
 ];
+
+/// Formats binaires anciens d'Office (macros possibles, sans marque dans l'extension) : jamais
+/// ouverts, quelle que soit l'application, seulement montrés dans le Finder.
+const REVEAL_ONLY_EXTENSIONS: [&str; 7] = ["doc", "dot", "xls", "xlt", "ppt", "pot", "pps"];
+
+/// Types des mêmes formats, lus sur le fichier.
+const REVEAL_ONLY_TYPES: [&str; 7] = [
+    "com.microsoft.word.doc",
+    "com.microsoft.word.dot",
+    "com.microsoft.excel.xls",
+    "com.microsoft.excel.xlt",
+    "com.microsoft.powerpoint.ppt",
+    "com.microsoft.powerpoint.pot",
+    "com.microsoft.powerpoint.pps",
+];
+
+/// Seules applications auxquelles un RTF (`public.rtf`) est confié : Word y exécuterait des
+/// objets incorporés.
+const RICH_TEXT_HANDLERS: [&str; 2] = ["com.apple.TextEdit", "com.apple.iWork.Pages"];
 
 /// Types jamais ouverts : code, applications, paquets et paquets de fichiers.
 const REFUSED_TYPES: [&str; 5] = [
@@ -139,6 +168,25 @@ pub const SAFE_HANDLERS: [&str; 18] = [
 /// Seule application admise pour un dossier ordinaire (ou aucune).
 const FINDER: &str = "com.apple.finder";
 
+/// iWork, distribué seulement par l'App Store.
+const IWORK: [&str; 3] = [
+    "com.apple.iWork.Pages",
+    "com.apple.iWork.Numbers",
+    "com.apple.iWork.Keynote",
+];
+
+/// Office, aussi distribué par l'App Store (signature de l'App Store admise, liée à l'identifiant).
+const OFFICE: [&str; 3] = [
+    "com.microsoft.Word",
+    "com.microsoft.Excel",
+    "com.microsoft.Powerpoint",
+];
+
+/// Signature de l'App Store (champ de certificat propre à Apple ; les identifiants y sont
+/// réservés à leur éditeur).
+const MAC_APP_STORE: &str =
+    "anchor apple generic and certificate leaf[field.1.2.840.113635.100.6.1.9] exists";
+
 /// Équipes de développement (champ OU du certificat Developer ID) des applications tierces sûres.
 /// Brave, Chrome et VS Code : relevées avec `codesign -dv --verbose=4` ; Firefox (Mozilla), Arc
 /// (The Browser Company), Edge et Office (Microsoft) : identifiants publiés par leurs éditeurs.
@@ -155,31 +203,37 @@ const VENDOR_TEAMS: [(&str, &str); 9] = [
 ];
 
 /// Exigence de signature (langage des exigences de code) qu'une application sûre doit satisfaire,
-/// toujours liée à son identifiant : `anchor apple` pour les applications du système
-/// (`com.apple.*`) ; pour iWork, distribué seulement par l'App Store, la signature de l'App Store
-/// (l'identifiant `com.apple.*` y est réservé à Apple) ; pour une application tierce, un
-/// certificat émis par Apple au nom de l'équipe de l'éditeur. `None` : identifiant hors liste.
+/// toujours liée à son identifiant :
+/// - applications du système (`com.apple.*` de la liste, Finder) : `anchor apple` ;
+/// - iWork (les trois identifiants listés) : `anchor apple` ou signature de l'App Store ;
+/// - applications tierces : certificat émis par Apple au nom de l'équipe de l'éditeur ; pour
+///   Office, ou signature de l'App Store.
+///
+/// `None` : identifiant hors liste ou hors de `[A-Za-z0-9.-]` (jamais inséré dans l'exigence).
 pub fn signature_requirement(bundle_id: &str) -> Option<String> {
+    if bundle_id.is_empty()
+        || !bundle_id
+            .bytes()
+            .all(|b| b.is_ascii_alphanumeric() || b == b'.' || b == b'-')
+    {
+        return None;
+    }
     let id = format!("identifier \"{bundle_id}\" and ");
-    if bundle_id.starts_with("com.apple.iWork.") {
-        return Some(format!(
-            "{id}(anchor apple or anchor apple generic and \
-             certificate leaf[field.1.2.840.113635.100.6.1.9] exists)"
-        ));
+    if IWORK.contains(&bundle_id) {
+        return Some(format!("{id}(anchor apple or {MAC_APP_STORE})"));
     }
-    if bundle_id == FINDER || bundle_id.starts_with("com.apple.") {
-        return SAFE_HANDLERS
-            .iter()
-            .chain([FINDER].iter())
-            .any(|s| *s == bundle_id)
-            .then(|| format!("{id}anchor apple"));
+    if bundle_id == FINDER
+        || (bundle_id.starts_with("com.apple.") && SAFE_HANDLERS.contains(&bundle_id))
+    {
+        return Some(format!("{id}anchor apple"));
     }
-    VENDOR_TEAMS
-        .iter()
-        .find(|(vendor_id, _)| *vendor_id == bundle_id)
-        .map(|(_, team)| {
-            format!("{id}anchor apple generic and certificate leaf[subject.OU] = \"{team}\"")
-        })
+    let (_, team) = VENDOR_TEAMS.iter().find(|(v, _)| *v == bundle_id)?;
+    let developer = format!("anchor apple generic and certificate leaf[subject.OU] = \"{team}\"");
+    Some(if OFFICE.contains(&bundle_id) {
+        format!("{id}({developer} or {MAC_APP_STORE})")
+    } else {
+        format!("{id}{developer}")
+    })
 }
 
 /// Application par défaut d'un fichier : identifiant de bundle déclaré et emplacement du bundle
@@ -272,27 +326,50 @@ pub(super) enum OpenKind {
     Folder,
     /// Document : ouvert seulement si son application par défaut est sûre et authentique.
     Document,
+    /// RTF : ouvert seulement dans le vrai TextEdit ou Pages.
+    RichText,
+    /// Format binaire ancien d'Office : toujours montré, jamais ouvert.
+    RevealOnly,
+}
+
+/// Comment `open` traite un élément admis.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub(super) enum Launch {
+    /// `open -- <chemin>` : dossier sans application par défaut (le Finder l'ouvre).
+    Default,
+    /// `open -a <bundle validé> -- <chemin>` : l'application dont la signature a été vérifiée,
+    /// et non celle que LaunchServices désignerait au moment de l'ouverture.
+    With(PathBuf),
+    /// `open -R -- <chemin>` : montré dans le Finder.
+    Reveal,
 }
 
 impl OpenKind {
     /// Dernière barrière : l'application par défaut peut-elle recevoir l'élément ? Sinon, il est
-    /// seulement montré dans le Finder.
+    /// seulement montré dans le Finder. Un dossier validé comme revenant au Finder est lui aussi
+    /// ouvert par le bundle du Finder vérifié (`open -a`), comme les documents.
     ///
-    /// Course résiduelle acceptée : `open` consulte à nouveau LaunchServices ; l'application par
-    /// défaut peut changer entre ce contrôle et l'ouverture, ce que seul un processus local de
-    /// l'utilisateur, qui a déjà ses droits, pourrait provoquer.
-    pub(super) fn trusts(
+    /// L'ouverture passe par le chemin du bundle validé : un changement d'application par défaut
+    /// entre ce contrôle et `open` reste sans effet. Course résiduelle acceptée : le bundle
+    /// lui-même remplacé entre la vérification et le lancement, ce qui exige d'écrire dans son
+    /// dossier (`/System`, `/Applications`), donc des droits que l'agent n'ajoute pas.
+    pub(super) fn launch(
         self,
         handler: Option<&DefaultHandler>,
         signatures: &dyn SignatureVerifier,
-    ) -> bool {
-        match (self, handler) {
-            (OpenKind::Folder, None) => true,
-            (OpenKind::Folder, Some(h)) => h.bundle_id == FINDER && authentic(h, signatures),
-            (OpenKind::Document, None) => false,
-            (OpenKind::Document, Some(h)) => {
-                SAFE_HANDLERS.contains(&h.bundle_id.as_str()) && authentic(h, signatures)
+    ) -> Launch {
+        let allowed: &[&str] = match self {
+            OpenKind::RevealOnly => return Launch::Reveal,
+            OpenKind::Folder if handler.is_none() => return Launch::Default,
+            OpenKind::Folder => &[FINDER],
+            OpenKind::Document => &SAFE_HANDLERS,
+            OpenKind::RichText => &RICH_TEXT_HANDLERS,
+        };
+        match handler {
+            Some(h) if allowed.contains(&h.bundle_id.as_str()) && authentic(h, signatures) => {
+                Launch::With(h.app.clone())
             }
+            _ => Launch::Reveal,
         }
     }
 }
@@ -384,6 +461,14 @@ pub(super) fn open_policy(path: &Path) -> Result<OpenKind> {
         } else {
             Err(invalid("dossier d'un type non autorisé"))
         };
+    }
+    if REVEAL_ONLY_EXTENSIONS.contains(&ext.as_str())
+        || REVEAL_ONLY_TYPES.iter().any(|id| conforms(&t, id))
+    {
+        return Ok(OpenKind::RevealOnly);
+    }
+    if conforms(&t, "public.rtf") {
+        return Ok(OpenKind::RichText);
     }
     if conforms(&t, "public.content") {
         return Ok(OpenKind::Document);
