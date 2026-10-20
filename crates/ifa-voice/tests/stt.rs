@@ -137,10 +137,16 @@ fn known_hallucinations_and_empty_outputs_become_empty() {
         let text = p.stt.transcribe(&[0.0; 16_000], Lang::Fr, None).unwrap();
         assert_eq!(text, "", "« {reply} » devrait être écarté");
     }
-    // Une vraie commande passe, même si elle contient « merci ».
-    *p.reply.lock().unwrap() = Some("Fa, merci, ouvre mes documents.".to_string());
-    let text = p.stt.transcribe(&[0.0; 16_000], Lang::Fr, None).unwrap();
-    assert_eq!(text, "Fa, merci, ouvre mes documents.");
+    // De vraies commandes passent, même si elles contiennent « merci » ou « sous-titrage ».
+    for reply in [
+        "Fa, merci, ouvre mes documents.",
+        "Ifa, active le sous-titrage",
+        "Ifa, désactive les sous-titres réalisés automatiquement.",
+    ] {
+        *p.reply.lock().unwrap() = Some(reply.to_string());
+        let text = p.stt.transcribe(&[0.0; 16_000], Lang::Fr, None).unwrap();
+        assert_eq!(text, reply);
+    }
 }
 
 #[test]
@@ -279,8 +285,8 @@ fn short_command_latency_under_1s() {
     let Some(paths) = models_dir() else { return };
     let mut stt = Stt::new(&paths, WhisperSize::SmallQ5_1, 8);
     let mut pcm = wav_pcm("owner_ifa_cmd_4.wav");
-    pcm.resize(3 * 16_000, 0.0); // commande de 3 s
-                                 // Premier appel : charge le modèle (non mesuré).
+    // Commande de 3 s. Premier appel : charge le modèle (non mesuré).
+    pcm.resize(3 * 16_000, 0.0);
     stt.transcribe(&pcm, Lang::Fr, Some(WAKE_PROMPT)).unwrap();
     let start = Instant::now();
     stt.transcribe(&pcm, Lang::Fr, Some(WAKE_PROMPT)).unwrap();

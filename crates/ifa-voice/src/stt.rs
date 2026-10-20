@@ -30,9 +30,15 @@ const MIN_AUDIO_CTX: u64 = 214;
 /// aussi peu probable, cf. `logprob_thold`).
 const NO_SPEECH_THOLD: f32 = 0.6;
 /// Formules que whisper produit sur du silence ou du bruit (héritées des sous-titres de son
-/// corpus d'entraînement), comparées au texte normalisé : sous-chaînes propres aux génériques
-/// de sous-titrage, puis phrases entières.
-const HALLUCINATION_MARKERS: &[&str] = &["amara org", "sous titres réalisés", "sous titrage"];
+/// corpus d'entraînement), comparées au texte normalisé.
+///
+/// Sous-chaîne qu'aucune commande ne contient.
+const HALLUCINATION_MARKERS: &[&str] = &["amara org"];
+/// Débuts de génériques de sous-titrage (« Sous-titrage ST' 501 », « Sous-titres réalisés
+/// par… ») : reconnus seulement en tête d'énoncé, en mots entiers, pour qu'une commande comme
+/// « Ifa, active le sous-titrage » passe.
+const HALLUCINATION_PREFIXES: &[&str] = &["sous titres réalisés", "sous titrage"];
+/// Phrases entières.
 const HALLUCINATION_PHRASES: &[&str] = &[
     "merci d avoir regardé",
     "merci d avoir regardé cette vidéo",
@@ -109,6 +115,11 @@ fn discard_hallucination(text: String) -> String {
         .join(" ");
     let hallucinated = normalized.is_empty()
         || HALLUCINATION_MARKERS.iter().any(|m| normalized.contains(m))
+        || HALLUCINATION_PREFIXES.iter().any(|p| {
+            normalized
+                .strip_prefix(p)
+                .is_some_and(|rest| rest.is_empty() || rest.starts_with(' '))
+        })
         || HALLUCINATION_PHRASES.contains(&normalized.as_str());
     if hallucinated {
         String::new()
