@@ -59,7 +59,7 @@ import json
 import logging
 import math
 import os
-from collections.abc import Iterator, Sequence
+from collections.abc import Sequence
 from dataclasses import asdict, dataclass, field, fields
 from pathlib import Path
 
@@ -238,7 +238,12 @@ def scores_stream(model, embedder: Embedder, audio: np.ndarray) -> np.ndarray:
     morceau `k` est celui de la fenêtre des 16 derniers embeddings après ce
     morceau (fenêtre de départ : l'amorce). Les 5 premiers valent 0. Un seul
     appel par flux continu."""
-    emb = embedder.stream(audio)
+    return scores_from_embeddings(model, embedder, embedder.stream(audio))
+
+
+def scores_from_embeddings(model, embedder: Embedder, emb: np.ndarray) -> np.ndarray:
+    """Scores d'un flux dont les embeddings `[N, 96]` (`Embedder.stream`) sont
+    déjà calculés (cache des flux de FA/h, communs aux trois modèles)."""
     if not len(emb):
         return np.zeros(0, np.float32)
     full = np.concatenate([embedder.primed_window(), emb]).astype(np.float32, copy=False)
@@ -676,25 +681,52 @@ def _select(files: list[Path], hours: float | None, seed: int, root: Path) -> li
     return sorted(out)
 
 
-def _streams(files: list[Path], max_s: float) -> Iterator[np.ndarray]:
+def _plan_streams(files: list[Path], max_s: float) -> list[list[Path]]:
     """Flux continus : fichiers d'un même dossier mis bout à bout jusqu'à
-    `max_s` (un fichier plus long forme seul son flux)."""
+    `max_s` (un fichier plus long forme seul son flux). Durées lues dans les
+    en-têtes, sans décoder l'audio."""
     by_dir: dict[Path, list[Path]] = {}
     for p in sorted(files):
         by_dir.setdefault(p.parent, []).append(p)
-    limit = int(max_s * SAMPLE_RATE)
+    plans: list[list[Path]] = []
     for group in by_dir.values():
-        buf: list[np.ndarray] = []
-        have = 0
+        buf: list[Path] = []
+        have = 0.0
         for p in group:
-            a = augment._read_audio(p)
-            if buf and have + len(a) > limit:
-                yield np.concatenate(buf)
-                buf, have = [], 0
-            buf.append(a)
-            have += len(a)
+            d = _duration_s(p)
+            if buf and have + d > max_s:
+                plans.append(buf)
+                buf, have = [], 0.0
+            buf.append(p)
+            have += d
         if buf:
-            yield np.concatenate(buf)
+            plans.append(buf)
+    return plans
+
+
+def _stream_embeddings(embedder: Embedder, paths: list[Path], root: Path, cache_dir: Path | None) -> tuple[np.ndarray, int]:
+    """Embeddings en flux `[N, 96]` et nombre d'échantillons d'un flux de FA/h.
+    Avec `cache_dir`, gardés sur disque : ils ne dépendent que de l'audio et des
+    modèles de caractéristiques, pas du classifieur (communs aux trois modèles)."""
+    if cache_dir is not None:
+        ident = [FEATURES_ID, type(embedder).__name__] + [
+            [Path(p).relative_to(root).as_posix(), Path(p).stat().st_size] for p in paths
+        ]
+        key = hashlib.sha256(json.dumps(ident).encode()).hexdigest()[:32]
+        emb_path, meta_path = Path(cache_dir) / f"{key}.npy", Path(cache_dir) / f"{key}.json"
+        if emb_path.is_file() and meta_path.is_file():
+            meta = json.loads(meta_path.read_text(encoding="utf-8"))
+            if meta.get("ident") == ident:
+                return np.load(emb_path), int(meta["samples"])
+    audio = np.concatenate([augment._read_audio(p) for p in paths])
+    emb = embedder.stream(audio)
+    if cache_dir is not None:
+        Path(cache_dir).mkdir(parents=True, exist_ok=True)
+        tmp = emb_path.with_name(emb_path.stem + ".tmp.npy")
+        np.save(tmp, emb.astype(np.float32))
+        tmp.replace(emb_path)
+        meta_path.write_text(json.dumps({"ident": ident, "samples": len(audio)}) + "\n", encoding="utf-8")
+    return emb, len(audio)
 
 
 def _test_positives(root: Path, model: str, n_max: int, seed: int) -> list[Path]:
@@ -758,7 +790,8 @@ def recommend_threshold(curve: list[dict], target: float) -> tuple[float, bool]:
     return best["threshold"], False
 
 
-def _fa_streams(model, embedder: Embedder, cfg: EvalCfg, root: Path, manifest: Path) -> tuple[dict, dict]:
+def _fa_streams(model, embedder: Embedder, cfg: EvalCfg, root: Path, manifest: Path,
+                cache_dir: Path | None = None) -> tuple[dict, dict]:
     """Scores de chaque flux de FA/h, par jeu ; heures par source."""
     files = {s: _select(_fa_files(s, root, manifest), cfg.fa_hours[s], cfg.seed, root) for s in FA_SOURCES}
     scores: dict[str, list[np.ndarray]] = {k: [] for k in FA_SETS}
@@ -766,9 +799,10 @@ def _fa_streams(model, embedder: Embedder, cfg: EvalCfg, root: Path, manifest: P
     for set_name, sources in FA_SETS.items():
         for source in sources:
             total = 0
-            for audio in _streams(files[source], cfg.max_stream_s):
-                scores[set_name].append(scores_stream(model, embedder, audio))
-                total += len(audio)
+            for paths in _plan_streams(files[source], cfg.max_stream_s):
+                emb, samples = _stream_embeddings(embedder, paths, root, cache_dir)
+                scores[set_name].append(scores_from_embeddings(model, embedder, emb))
+                total += samples
             hours[source] = total / SAMPLE_RATE / 3600
             log.info("FA/h %s : %.2f h scorées", source, hours[source])
     return scores, hours
@@ -827,12 +861,15 @@ def evaluate(
     voices_path: Path = DEFAULT_VOICES,
     manifest: Path = DEFAULT_MANIFEST,
     echo: Sequence[Path] | None = None,
+    cache_dir: Path | None = None,
 ) -> dict:
     """Évalue le point de contrôle `model_ckpt` et écrit `report.json` à côté
     (`runs/<model>/<run>/report.json`) ; rend le rapport.
 
     `model`, `embedder`, `vad`, `echo` : remplacent le classifieur du point de
-    contrôle, l'embedder openWakeWord, Silero VAD et la voix d'Ifa (tests)."""
+    contrôle, l'embedder openWakeWord, Silero VAD et la voix d'Ifa (tests).
+    `cache_dir` : embeddings des flux de FA/h gardés sur disque et réutilisés
+    (par les deux autres modèles, ou une nouvelle évaluation)."""
     root, model_ckpt = Path(root), Path(model_ckpt)
     name = cfg.model
     pause = name in PAUSE_MODELS
@@ -853,7 +890,7 @@ def evaluate(
         conditions = CONDITIONS + ECHO_CONDITIONS
 
     # FA/h, courbe, seuil.
-    fa_scores, hours_by_source = _fa_streams(model, embedder, cfg, root, manifest)
+    fa_scores, hours_by_source = _fa_streams(model, embedder, cfg, root, manifest, cache_dir)
     hours = {k: sum(hours_by_source[s] for s in FA_SETS[k]) for k in FA_SETS}
 
     def fa_at(t: float) -> dict[str, float]:

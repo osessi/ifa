@@ -694,6 +694,7 @@ parity = [
 ]
 train = [
     { name = "numpy", version = "2.4.6", source = { registry = "https://pypi.org/simple" } },
+    { name = "onnx", version = "1.19.1", source = { registry = "https://pypi.org/simple" } },
     { name = "onnxruntime" },
     { name = "pyroomacoustics" },
     { name = "scipy" },
@@ -727,6 +728,7 @@ requires-dist = [
     { name = "numpy", marker = "extra == 'parity'", specifier = "==2.4.6" },
     { name = "numpy", marker = "extra == 'train'", specifier = "==2.4.6" },
     { name = "numpy", marker = "extra == 'tts'", specifier = "==2.4.6" },
+    { name = "onnx", marker = "extra == 'train'", specifier = "==1.19.1" },
     { name = "onnx", marker = "extra == 'tts'", specifier = "==1.19.1" },
     { name = "onnxruntime", marker = "extra == 'parity'", specifier = "==1.23.2" },
     { name = "onnxruntime", marker = "extra == 'train'", specifier = "==1.23.2" },
@@ -921,7 +923,7 @@ version = "0.5.4"
 source = { registry = "https://pypi.org/simple" }
 dependencies = [
     { name = "numpy", version = "1.26.4", source = { registry = "https://pypi.org/simple" }, marker = "extra == 'extra-6-ifa-ww-chatterbox'" },
-    { name = "numpy", version = "2.4.6", source = { registry = "https://pypi.org/simple" }, marker = "(extra == 'extra-6-ifa-ww-chatterbox' and extra == 'extra-6-ifa-ww-parity') or (extra == 'extra-6-ifa-ww-chatterbox' and extra == 'extra-6-ifa-ww-train') or (extra != 'extra-6-ifa-ww-chatterbox' and extra == 'extra-6-ifa-ww-tts') or (extra != 'extra-6-ifa-ww-parity' and extra != 'extra-6-ifa-ww-train' and extra == 'extra-6-ifa-ww-tts') or (extra == 'extra-6-ifa-ww-chatterbox' and extra != 'extra-6-ifa-ww-tts' and extra == 'group-6-ifa-ww-dev')" },
+    { name = "numpy", version = "2.4.6", source = { registry = "https://pypi.org/simple" }, marker = "(extra == 'extra-6-ifa-ww-chatterbox' and extra == 'extra-6-ifa-ww-parity') or (extra != 'extra-6-ifa-ww-parity' and extra == 'extra-6-ifa-ww-train') or (extra != 'extra-6-ifa-ww-parity' and extra == 'extra-6-ifa-ww-tts') or (extra != 'extra-6-ifa-ww-chatterbox' and extra == 'extra-6-ifa-ww-train') or (extra != 'extra-6-ifa-ww-chatterbox' and extra == 'extra-6-ifa-ww-tts') or (extra == 'extra-6-ifa-ww-chatterbox' and extra != 'extra-6-ifa-ww-train' and extra != 'extra-6-ifa-ww-tts' and extra == 'group-6-ifa-ww-dev')" },
 ]
 sdist = { url = "https://files.pythonhosted.org/packages/0e/4a/c27b42ed9b1c7d13d9ba8b6905dece787d6259152f2309338aed29b2447b/ml_dtypes-0.5.4.tar.gz", hash = "sha256:8ab06a50fb9bf9666dd0fe5dfb4676fa2b0ac0f31ecff72a6c3af8e22c063453", size = 692314, upload-time = "2025-11-17T22:32:31.031Z" }
 wheels = [

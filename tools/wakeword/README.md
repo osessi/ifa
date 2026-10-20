@@ -121,7 +121,7 @@ uv run --extra train python -m ifa_ww train --config configs/ifa.yaml --no-resum
 ## Évaluation
 
 ```sh
-uv run --extra train --extra tts python -m ifa_ww eval --config configs/ifa.yaml [--run v1]
+uv run --extra train --extra tts python -m ifa_ww eval --config configs/ifa.yaml [--run v1]   # cache des embeddings : $IFA_WW_DATA/cache/eval_streams/
 ```
 
 Évalue le meilleur point du run (`best.json`) et écrit `$IFA_WW_DATA/runs/<modèle>/<run>/report.json`. Prérequis : `fetch` + `extract` de `voxpopuli_fr`, `mls_fr`, `librispeech_test_clean`, `fsd50k` ; positifs des voix de test (`synth --kind positive --split test --extract`) ; pour `fa_stop`, la parole de la voix d'Ifa (`synth --kind speech --split train`) ; voix de test Piper / Kokoro téléchargées (phrases vodun synthétisées à la volée).
@@ -135,6 +135,53 @@ uv run --extra train --extra tts python -m ifa_ww eval --config configs/ifa.yaml
 - Mémoire : un flux de FA/h à la fois (≤ `max_stream_s`, 1 h ≈ 230 Mo en float32, quelques copies) ou un fichier VoxPopuli entier (une session de plusieurs heures : prévoir ≈ 1–3 Go) ; des positifs, seuls les scores et les segments sont gardés, jamais l'audio.
 - `curve` : seuil → FA/h par jeu et FRR par condition ; `threshold` = plus petit seuil dont la FA/h est ≤ `target_fa_per_hour` sur chacun des trois jeux (sinon le moins de FA/h, `meets_target: false`).
 
+## Export et fiche de modèle
+
+```sh
+uv run --extra train python -m ifa_ww export --config configs/ifa.yaml [--run v1] [--out out]
+```
+
+Écrit `out/<modèle>-v1/` (dossier `out/` ignoré par git) :
+
+- `ifa_wake_<modèle>_v1.onnx` : graphe écrit à la main depuis les poids (opset 17, indépendant de l'exporteur de torch), entrée `x` `[1, 16, 96]` float32, sortie `score` `[1, 1]` float32 (contrat de `OnnxClassifier`) ; métadonnées `ifa.model`, `ifa.phrase`, `ifa.version`, `ifa.threshold` (seuil recommandé de `report.json`), `ifa.features`, `ifa.manifest_sha256`, `ifa.license`. Vérifié : onnxruntime 1.23.2 et PyTorch donnent le même score à 1e-5 sur 64 fenêtres aléatoires.
+- `MODEL_CARD.md` (gabarit `MODEL_CARD.template.md`) : phrase, langue, usage prévu, métriques, sources et voix avec leurs licences, attributions CC BY, statut de licence des modèles de caractéristiques openWakeWord, limites connues.
+- `LICENSE` (section `export.license` de la config, texte dans `licenses/`), `report.json`, `SHA256SUMS`.
+
+## Chaîne complète : `all`
+
+```sh
+uv run --extra tts --extra train python -m ifa_ww all --config configs/ifa.yaml [--device auto]
+```
+
+synth (section `synth` : clips par genre et split) → features → train → eval → export. Chaque étape a une empreinte (sa section de config, les fichiers qu'elle lit, l'empreinte de l'étape précédente), notée dans `$IFA_WW_DATA/stamps/<modèle>.json` quand elle réussit ; une étape à jour dont la sortie existe est sautée. Une section modifiée relance son étape et toutes les suivantes (`--device` ne compte pas). Interrompue, la commande se relance telle quelle : les générations de clips déjà faites sont gardées, l'entraînement reprend depuis `last.pt` (il repart de zéro seulement si sa config a changé). Les embeddings des flux de FA/h sont gardés dans `$IFA_WW_DATA/cache/eval_streams/` : les deux modèles suivants ne recalculent que leurs scores.
+
 ## Faire tourner sur le Mac mini
 
-Complété en Task 7 (entraînement MPS, reprise après interruption, repli sur Colab).
+Sur un Mac Apple Silicon (le Mac Intel de développement ne sert qu'à piloter et à recevoir les modèles).
+
+1. **Prérequis** : Mac Apple Silicon, macOS 14 ou plus récent, outils de ligne de commande Xcode (`xcode-select --install`), [uv](https://docs.astral.sh/uv/) ; un disque avec **≈ 200 Go libres** pour `IFA_WW_DATA`.
+2. **Installation** :
+   ```sh
+   git clone <URL du dépôt> && cd <dépôt>/tools/wakeword
+   uv sync --frozen --extra tts --extra train
+   uv run --extra train pytest      # une fois, avec le torch épinglé, avant le premier run (tests MPS compris)
+   ```
+3. **Données** :
+   ```sh
+   export IFA_WW_DATA=<dossier sur le disque de données>
+   uv run python -m ifa_ww fetch --all --pin       # premier téléchargement : épingle les SHA-256 (committer datasets.json)
+   uv run python -m ifa_ww fetch common_voice_fr --manual <archive téléchargée à la main>
+   uv run python -m ifa_ww extract --all
+   ```
+   Common Voice FR se télécharge à la main (compte Mozilla Data Collective, conditions acceptées). Les modèles mel / embedding d'openWakeWord viennent avec `fetch --all` (`openwakeword_features`).
+4. **Lancer**, dans `tmux` et sous `caffeinate -i` (sinon la veille interrompt le calcul) :
+   ```sh
+   tmux new -s ifa-ww
+   caffeinate -i uv run --extra tts --extra train python -m ifa_ww all --config configs/ifa.yaml --device auto
+   caffeinate -i uv run --extra tts --extra train python -m ifa_ww all --config configs/he_fa.yaml --device auto
+   caffeinate -i uv run --extra tts --extra train python -m ifa_ww all --config configs/fa_stop.yaml --device auto
+   ```
+   Interruption (coupure, veille) : relancer la même commande, elle reprend où elle s'était arrêtée.
+5. **Pilotage depuis un autre poste** : connexion SSH (Réglages Système → Général → Partage → Session à distance), puis `tmux attach -t ifa-ww`. Seuls les dossiers `out/<modèle>-v1/` reviennent sur la machine de développement (`scp -r`), jamais les données.
+6. **Ordres de grandeur** (estimés ; à remplacer ici par les mesures du premier run) : synthèse ≈ 2–4 h par modèle (Piper sur CPU) ; caractéristiques de ≈ 300 h de négatifs ≈ 1–2 h (CPU multicœur) ; entraînement de 50 000 étapes < 1 h sur MPS ; évaluation ≈ 30–40 min pour le premier modèle (≈ 27 h de FA/h scorées en flux), bien moins pour les suivants (cache des embeddings). Mémoire : quelques Go au plus (voir « Évaluation »).
+7. **Secours Colab** : mêmes commandes dans une cellule (`--device cuda`), `IFA_WW_DATA` sur un disque monté ; aucune donnée personnelle sur Colab (pas d'enregistrements réels).

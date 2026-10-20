@@ -42,6 +42,8 @@ train = [
     # silero-vad (MIT) : seulement son fichier silero_vad.onnx (v6.2, même
     # SHA-256 que l'app), pour les limites de parole de la règle de pause (eval).
     "silero-vad==6.2.3",
+    # onnx (Apache-2.0) : écriture du classifieur exporté et de ses métadonnées.
+    "onnx==1.19.1",
 ]
 # Référence du test de parité des caractéristiques (`pytest -m models`) :
 # openWakeWord (Apache-2.0), jamais livré ; ses modèles pré-entraînés

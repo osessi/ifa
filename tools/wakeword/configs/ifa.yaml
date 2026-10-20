@@ -1,6 +1,15 @@
 # Modèle « ifa » — une config par modèle (sections lues par chaque étape).
 model: ifa
 
+# Synthèse (étape de `python -m ifa_ww all`) : clips/ifa/<kind>/<split>/tts/ ; positifs découpés
+# dans des phrases porteuses. Split test : voix de test seulement (évaluation).
+synth:
+  seed: 0
+  clips:
+    positive: {train: 15000, test: 1000}
+    adversarial: {train: 15000}
+    speech: {train: 15000}       # phrases génériques
+
 # Caractéristiques (python -m ifa_ww features --config configs/ifa.yaml).
 features:
   total: 32000                  # fenêtre de 2 s = 16 embeddings
@@ -60,3 +69,8 @@ eval:
   max_stream_s: 3600            # fichiers courts mis bout à bout en flux continus
   seed: 0
   # target_fa_per_hour : celui de `train` ; seuil recommandé = plus petit seuil sous la cible (fr, en, bruit)
+
+# Export (python -m ifa_ww export --config configs/ifa.yaml) : out/ifa-v<version>/.
+export:
+  license: Apache-2.0           # licence du modèle (texte : licenses/<SPDX>.txt)
+  version: 1

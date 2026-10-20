@@ -572,3 +572,26 @@ def test_evaluate_loads_wakenet_checkpoint(tmp_path):
     with pytest.raises(ValueError, match="fa_stop"):  # point de contrôle d'un autre modèle
         ev.evaluate(ckpt, _cfg(model="fa_stop"), tmp_path, embedder=FakeEmbedder(), vad=FakeVad(), echo=[],
                     voices_path=_fake_voices(tmp_path / "v.json"), manifest=REPO_MANIFEST)
+
+
+def test_fa_stream_embeddings_cached_across_models(tmp_path, monkeypatch):
+    _fake_eval_tree(tmp_path)
+    voices = _fake_voices(tmp_path / "voices.json")
+    monkeypatch.setattr(ev, "VODUN_EVAL", ev.VODUN_EVAL[:1])
+    ckpt = tmp_path / "runs" / "ifa" / "v1" / "step_1.pt"
+    ckpt.parent.mkdir(parents=True)
+    ckpt.write_bytes(b"x")
+    cache = tmp_path / "cache"
+    kw = dict(embedder=FakeEmbedder(), vad=FakeVad(), voices_path=voices, manifest=REPO_MANIFEST)
+    first = ev.evaluate(ckpt, _cfg(), tmp_path, model=FakeModel(bias=-1.0), cache_dir=cache, **kw)
+    assert list(cache.glob("*.npy"))
+    seen: list[str] = []
+    real_read = ev.augment._read_audio
+    monkeypatch.setattr(ev.augment, "_read_audio", lambda p: seen.append(Path(p).name) or real_read(p))
+    again = ev.evaluate(ckpt, _cfg(), tmp_path, model=FakeModel(bias=-1.0), cache_dir=cache, **kw)
+    assert again["fa_per_hour"] == first["fa_per_hour"] and again["hours"] == first["hours"]
+    assert "a.wav" not in seen and "10_1_000001.wav" not in seen  # flux de FA/h relus depuis le cache
+    no_cache = ev.evaluate(ckpt, _cfg(), tmp_path, model=FakeModel(bias=-1.0), **kw)
+    assert no_cache["fa_per_hour"] == first["fa_per_hour"]
+    other = ev.evaluate(ckpt, _cfg(), tmp_path, model=FakeModel(seed=9), cache_dir=cache, **kw)
+    assert other["curve"] != first["curve"]  # autre classifieur, mêmes embeddings
