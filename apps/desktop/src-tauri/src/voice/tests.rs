@@ -501,7 +501,7 @@ fn denied_mic_disables_without_asking_and_retries_only_when_the_user_asks() {
 
     // L'utilisateur autorise le micro dans les réglages du système puis réessaie.
     *backend.mic.status.lock().unwrap() = MicAuth::Authorized;
-    hub.retry_mic();
+    hub.retry_mic().unwrap();
     assert!(eventually(|| backend.opens() == 1));
     assert!(eventually(|| hub.status().state == StateName::Idle));
     hub.shutdown();
@@ -536,7 +536,7 @@ fn the_voice_is_prewarmed_once_on_the_control_thread() {
     let (hub, _seen) = hub(Arc::clone(&backend));
     hub.start();
     assert!(eventually(|| backend.opens() == 1));
-    hub.retry_mic();
+    hub.retry_mic().unwrap();
     assert!(eventually(|| backend.opens() == 2));
     let rendered = backend.rendered();
     assert_eq!(
@@ -584,7 +584,7 @@ fn owner_command_goes_to_the_brain_and_the_greeting_is_offered_once() {
         score: 1.0
     }));
     // Un redémarrage (nouvel essai du micro) ne salue pas une seconde fois.
-    hub.retry_mic();
+    hub.retry_mic().unwrap();
     assert!(eventually(|| backend.opens() == 2));
     std::thread::sleep(Duration::from_millis(200));
     assert_eq!(seen.greets.load(Ordering::SeqCst), 1);
@@ -846,7 +846,7 @@ fn unreadable_profile_is_reported_and_reread_on_retry() {
     assert_eq!(hub.status().reason, Some(Reason::ProfileUnreadable));
     assert_eq!(backend.opens(), 0);
     backend.profile_error.store(false, Ordering::SeqCst);
-    hub.retry_mic();
+    hub.retry_mic().unwrap();
     assert!(eventually(|| hub.status().state == StateName::Idle));
     assert!(hub.status().enrolled);
     hub.shutdown();
@@ -936,4 +936,79 @@ fn shutdown_without_a_control_thread_still_stops_the_engine() {
     hub.inner.control.lock().unwrap().take();
     hub.shutdown();
     assert!(hub.inner.state.lock().unwrap().engine.is_none());
+}
+
+// --- gardes : réenregistrement, micro pendant l'enrôlement, verrou empoisonné ------------------
+
+/// Un coffre illisible contient peut-être une empreinte : la remplacer exige le propriétaire.
+#[test]
+fn unreadable_profile_cannot_be_replaced_without_the_owner() {
+    let backend = Fake::new(MicAuth::Authorized, true, true, None);
+    backend.profile_error.store(true, Ordering::SeqCst);
+    backend.auth_grant.store(false, Ordering::SeqCst);
+    let tx = backend.feed();
+    let (hub, seen) = hub(Arc::clone(&backend));
+    let rt = tokio::runtime::Builder::new_current_thread()
+        .enable_all()
+        .build()
+        .unwrap();
+    hub.start();
+    assert!(eventually(
+        || hub.status().reason == Some(Reason::ProfileUnreadable)
+    ));
+    wait_until(&rt, hub.enroll_start()).unwrap();
+    send(&tx, enrollment_frames());
+    assert!(eventually(|| seen
+        .enroll()
+        .contains(&EnrollEvent::Captured)));
+    assert_eq!(
+        wait_until(&rt, hub.enroll_finish()),
+        Err("authFailed".to_string())
+    );
+    assert_eq!(backend.auths.load(Ordering::SeqCst), 1);
+    assert_eq!(
+        backend.profile.lock().unwrap().clone(),
+        None,
+        "rien n'est rangé"
+    );
+    hub.shutdown();
+}
+
+#[test]
+fn retrying_the_mic_during_an_enrollment_is_refused() {
+    let backend = Fake::new(MicAuth::Authorized, true, true, None);
+    let _tx = backend.feed();
+    let (hub, _seen) = hub(Arc::clone(&backend));
+    let rt = tokio::runtime::Builder::new_current_thread()
+        .enable_all()
+        .build()
+        .unwrap();
+    hub.start();
+    wait_until(&rt, hub.enroll_start()).unwrap();
+    assert_eq!(backend.opens(), 1);
+    assert_eq!(hub.retry_mic(), Err("busy".to_string()));
+    std::thread::sleep(Duration::from_millis(200));
+    assert_eq!(
+        backend.opens(),
+        1,
+        "le micro de l'enrôlement n'est pas repris"
+    );
+    assert!(hub.status().enrolling);
+    hub.enroll_cancel();
+    hub.shutdown();
+}
+
+/// Une tâche qui panique en tenant l'état ne rend pas la voix muette.
+#[test]
+fn a_panic_holding_the_state_lock_does_not_break_the_hub() {
+    let backend = Fake::new(MicAuth::Authorized, true, true, Some(profile()));
+    let (hub, _seen) = hub(Arc::clone(&backend));
+    hub.post(|inner| {
+        let _guard = inner.state.lock().unwrap();
+        panic!("panique, état verrouillé");
+    });
+    hub.start();
+    assert!(eventually(|| backend.opens() == 1));
+    assert!(eventually(|| hub.status().state == StateName::Idle));
+    hub.shutdown();
 }

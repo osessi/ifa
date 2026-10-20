@@ -445,7 +445,7 @@ impl VoiceHub {
                 }
             })
             .expect("création du fil de contrôle de la voix");
-        *inner.control.lock().unwrap() = Some(tx);
+        *inner.control.lock().unwrap_or_else(|e| e.into_inner()) = Some(tx);
         Self { inner }
     }
 
@@ -475,14 +475,34 @@ impl VoiceHub {
     }
 
     /// Nouvel essai, sur action de l'utilisateur : relit le profil s'il était illisible, puis
-    /// rouvre le micro.
-    pub fn retry_mic(&self) {
+    /// rouvre le micro. Refusé (`busy`) pendant un enrôlement, qui tient le micro.
+    pub fn retry_mic(&self) -> Result<(), String> {
+        if self.enrolling() {
+            return Err("busy".into());
+        }
         self.post(|inner| {
-            if inner.state.lock().unwrap().profile_unreadable {
+            let (unreadable, enrolling) = {
+                let s = inner.state.lock().unwrap_or_else(|e| e.into_inner());
+                (s.profile_unreadable, s.session.is_some())
+            };
+            if enrolling {
+                return;
+            }
+            if unreadable {
                 inner.load_profile();
             }
             inner.restart(true);
         });
+        Ok(())
+    }
+
+    fn enrolling(&self) -> bool {
+        self.inner
+            .state
+            .lock()
+            .unwrap_or_else(|e| e.into_inner())
+            .session
+            .is_some()
     }
 
     pub fn say(&self, text: &str) -> Result<(), String> {
@@ -493,7 +513,7 @@ impl VoiceHub {
         if text.chars().count() > MAX_SAY_CHARS {
             return Err("texte trop long".into());
         }
-        let state = self.inner.state.lock().unwrap();
+        let state = self.inner.state.lock().unwrap_or_else(|e| e.into_inner());
         match &state.engine {
             Some(engine) => {
                 engine.say(text);
@@ -504,14 +524,20 @@ impl VoiceHub {
     }
 
     pub fn push_to_talk(&self, pressed: bool) {
-        if let Some(engine) = &self.inner.state.lock().unwrap().engine {
+        if let Some(engine) = &self
+            .inner
+            .state
+            .lock()
+            .unwrap_or_else(|e| e.into_inner())
+            .engine
+        {
             engine.push_to_talk(pressed);
         }
     }
 
     pub fn status(&self) -> VoiceStatus {
         let ((name, reason), enrolled, enrolling) = {
-            let s = self.inner.state.lock().unwrap();
+            let s = self.inner.state.lock().unwrap_or_else(|e| e.into_inner());
             (s.state, s.profile.is_some(), s.session.is_some())
         };
         VoiceStatus {
@@ -539,7 +565,7 @@ impl VoiceHub {
         if !id.is_empty() && !self.inner.backend.voices().iter().any(|v| v.id == id) {
             return Err("voix inconnue".into());
         }
-        *self.inner.voice.lock().unwrap() = id.to_string();
+        *self.inner.voice.lock().unwrap_or_else(|e| e.into_inner()) = id.to_string();
         Ok(())
     }
 
@@ -557,7 +583,13 @@ impl VoiceHub {
     }
 
     pub fn enroll_cancel(&self) {
-        if let Some(session) = &self.inner.state.lock().unwrap().session {
+        if let Some(session) = &self
+            .inner
+            .state
+            .lock()
+            .unwrap_or_else(|e| e.into_inner())
+            .session
+        {
             session.cancel.store(true, Ordering::Release);
         }
         self.post(|inner| inner.close_session(None));
@@ -569,7 +601,7 @@ impl VoiceHub {
     pub fn shutdown(&self) {
         let (tx, rx) = crossbeam_channel::bounded(1);
         let engine = {
-            let mut s = self.inner.state.lock().unwrap();
+            let mut s = self.inner.state.lock().unwrap_or_else(|e| e.into_inner());
             if let Some(session) = &s.session {
                 session.cancel.store(true, Ordering::Release);
             }
@@ -581,24 +613,33 @@ impl VoiceHub {
         let slot = Arc::new(Mutex::new(engine));
         let job_slot = Arc::clone(&slot);
         let posted = self.post(move |_| {
-            drop(job_slot.lock().unwrap().take());
+            drop(job_slot.lock().unwrap_or_else(|e| e.into_inner()).take());
             let _ = tx.send(());
         });
         if posted {
             let _ = rx.recv_timeout(EXIT_WAIT);
-        } else if let Some(engine) = slot.lock().unwrap().take() {
+        } else if let Some(engine) = slot.lock().unwrap_or_else(|e| e.into_inner()).take() {
             let _ = std::thread::Builder::new()
                 .name("ifa-voice-shutdown".into())
                 .spawn(move || drop(engine));
         }
-        self.inner.control.lock().unwrap().take();
+        self.inner
+            .control
+            .lock()
+            .unwrap_or_else(|e| e.into_inner())
+            .take();
     }
 }
 
 impl Inner {
     /// Poste une tâche sur le fil de contrôle ; `false` s'il n'existe plus.
     fn post(&self, job: impl FnOnce(&Arc<Inner>) + Send + 'static) -> bool {
-        match self.control.lock().unwrap().as_ref() {
+        match self
+            .control
+            .lock()
+            .unwrap_or_else(|e| e.into_inner())
+            .as_ref()
+        {
             Some(tx) => tx.send(Box::new(job)).is_ok(),
             None => false,
         }
@@ -608,13 +649,13 @@ impl Inner {
     fn load_profile(&self) {
         match self.backend.load_profile() {
             Ok(profile) => {
-                let mut s = self.state.lock().unwrap();
+                let mut s = self.state.lock().unwrap_or_else(|e| e.into_inner());
                 s.profile = profile;
                 s.profile_unreadable = false;
             }
             Err(e) => {
                 log::error!("profil vocal illisible : {e}");
-                let mut s = self.state.lock().unwrap();
+                let mut s = self.state.lock().unwrap_or_else(|e| e.into_inner());
                 s.profile = None;
                 s.profile_unreadable = true;
             }
@@ -624,7 +665,12 @@ impl Inner {
     /// Arrête le moteur courant (hors verrou : son arrêt attend son fil, qui peut être en train
     /// d'émettre un événement).
     fn stop_engine(&self) {
-        let engine = self.state.lock().unwrap().engine.take();
+        let engine = self
+            .state
+            .lock()
+            .unwrap_or_else(|e| e.into_inner())
+            .engine
+            .take();
         drop(engine);
     }
 
@@ -632,7 +678,7 @@ impl Inner {
     fn restart(self: &Arc<Self>, may_ask: bool) {
         self.stop_engine();
         let (profile, unreadable) = {
-            let s = self.state.lock().unwrap();
+            let s = self.state.lock().unwrap_or_else(|e| e.into_inner());
             (s.profile.clone(), s.profile_unreadable)
         };
         let mut cfg = EngineCfg::default();
@@ -670,7 +716,7 @@ impl Inner {
             Box::new(UnavailableMic("micro non ouvert".into()))
         };
         {
-            let mut s = self.state.lock().unwrap();
+            let mut s = self.state.lock().unwrap_or_else(|e| e.into_inner());
             s.deaf = deaf;
             if let Some(reason) = deaf {
                 s.state = (StateName::Disabled, Some(reason));
@@ -682,7 +728,7 @@ impl Inner {
         if !self.prewarmed.swap(true, Ordering::AcqRel) {
             // Fil de contrôle (jamais le fil principal) ; le moteur n'existe pas encore. La voix
             // est copiée : le verrou n'est pas tenu pendant le rendu.
-            let voice = self.voice.lock().unwrap().clone();
+            let voice = self.voice.lock().unwrap_or_else(|e| e.into_inner()).clone();
             if let Err(e) = synth.render(PREWARM_TEXT, &voice) {
                 log::warn!("préchauffage de la voix impossible : {e}");
             }
@@ -702,7 +748,7 @@ impl Inner {
                 inner.on_event(event);
             }
         });
-        self.state.lock().unwrap().engine = Some(engine);
+        self.state.lock().unwrap_or_else(|e| e.into_inner()).engine = Some(engine);
     }
 
     /// Événement du moteur (sur son fil).
@@ -711,7 +757,7 @@ impl Inner {
         match &event {
             VoiceEvent::State(state) => {
                 let enrolled = {
-                    let mut s = self.state.lock().unwrap();
+                    let mut s = self.state.lock().unwrap_or_else(|e| e.into_inner());
                     // Le moteur sourd se dit « non enrôlé » : la vraie cause est autre.
                     if let (VoiceState::Disabled(DisabledReason::NotEnrolled), Some(reason)) =
                         (state, s.deaf)
@@ -748,7 +794,7 @@ impl Inner {
     /// Ferme la session d'enrôlement (`id` : seulement celle-là) et relance la voix.
     fn close_session(self: &Arc<Self>, id: Option<u64>) {
         let session = {
-            let mut s = self.state.lock().unwrap();
+            let mut s = self.state.lock().unwrap_or_else(|e| e.into_inner());
             match &s.session {
                 Some(current) if id.is_none_or(|id| id == current.id) => s.session.take(),
                 _ => None,
@@ -763,7 +809,13 @@ impl Inner {
     }
 
     fn enroll_start(self: &Arc<Self>) -> Result<(), String> {
-        if self.state.lock().unwrap().session.is_some() {
+        if self
+            .state
+            .lock()
+            .unwrap_or_else(|e| e.into_inner())
+            .session
+            .is_some()
+        {
             return Err("enrôlement déjà en cours".into());
         }
         if !ensure_mic(self.backend.mic(), true) {
@@ -788,7 +840,7 @@ impl Inner {
         let cancel = Arc::new(AtomicBool::new(false));
         let (tx, rx) = crossbeam_channel::bounded(1);
         let id = {
-            let mut s = self.state.lock().unwrap();
+            let mut s = self.state.lock().unwrap_or_else(|e| e.into_inner());
             s.next_session += 1;
             let id = s.next_session;
             s.session = Some(Session {
@@ -858,7 +910,7 @@ impl Inner {
             .ok_or("aucun enrôlement en cours")?;
         let captured = done.recv().map_err(|_| "enrôlement interrompu".to_string());
         let (session, replacing) = {
-            let mut s = self.state.lock().unwrap();
+            let mut s = self.state.lock().unwrap_or_else(|e| e.into_inner());
             // Un coffre illisible contient peut-être une empreinte : même protection.
             (
                 s.session.take(),
@@ -886,7 +938,7 @@ impl Inner {
                 return Err("authFailed".to_string());
             }
             self.backend.store_profile(&profile)?;
-            let mut s = self.state.lock().unwrap();
+            let mut s = self.state.lock().unwrap_or_else(|e| e.into_inner());
             s.profile = Some(profile);
             s.profile_unreadable = false;
             Ok(())

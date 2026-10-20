@@ -303,6 +303,95 @@ mod tests {
         assert!(resolve_autostart(Some(true)));
     }
 
+    /// Permissions accordées par chaque fichier de capacités, par fenêtre.
+    fn capabilities() -> Vec<(Vec<String>, Vec<String>)> {
+        let dir = Path::new(env!("CARGO_MANIFEST_DIR")).join("capabilities");
+        let mut out = Vec::new();
+        for entry in std::fs::read_dir(dir).unwrap() {
+            let path = entry.unwrap().path();
+            if path.extension().is_none_or(|e| e != "json") {
+                continue;
+            }
+            let v: Value = serde_json::from_str(&std::fs::read_to_string(&path).unwrap()).unwrap();
+            let strings = |key: &str| -> Vec<String> {
+                v[key]
+                    .as_array()
+                    .unwrap()
+                    .iter()
+                    .map(|x| x.as_str().unwrap().to_string())
+                    .collect()
+            };
+            out.push((strings("windows"), strings("permissions")));
+        }
+        out
+    }
+
+    fn granted(window: &str) -> Vec<String> {
+        let mut perms: Vec<String> = capabilities()
+            .into_iter()
+            .filter(|(windows, _)| windows.iter().any(|w| w == window))
+            .flat_map(|(_, perms)| perms)
+            .filter(|p| p.starts_with("allow-"))
+            .collect();
+        perms.sort();
+        perms
+    }
+
+    /// Chaque fenêtre ne reçoit que ses commandes ; seule la fenêtre d'enrôlement peut
+    /// enregistrer une empreinte.
+    #[test]
+    fn each_window_gets_only_its_commands() {
+        let sorted = |v: &[&str]| {
+            let mut v: Vec<String> = v.iter().map(|s| s.to_string()).collect();
+            v.sort();
+            v
+        };
+        assert_eq!(
+            granted("orb"),
+            sorted(&[
+                "allow-brain-status",
+                "allow-settings-get",
+                "allow-settings-set",
+                "allow-set-autostart",
+                "allow-orb-place",
+                "allow-voice-open-settings",
+            ])
+        );
+        assert_eq!(
+            granted("settings"),
+            sorted(&[
+                "allow-settings-get",
+                "allow-settings-set",
+                "allow-voice-status",
+                "allow-voice-list-voices",
+                "allow-voice-set-voice",
+                "allow-voice-say",
+                "allow-voice-retry-mic",
+                "allow-voice-set-ptt-shortcut",
+                "allow-voice-open-enroll",
+                "allow-voice-open-mic-settings",
+            ])
+        );
+        assert_eq!(
+            granted("enroll"),
+            sorted(&[
+                "allow-voice-enroll-start",
+                "allow-voice-enroll-finish",
+                "allow-voice-enroll-cancel",
+                "allow-voice-open-mic-settings",
+            ])
+        );
+        for (windows, perms) in capabilities() {
+            if perms.iter().any(|p| p.starts_with("allow-voice-enroll-")) {
+                assert_eq!(
+                    windows,
+                    ["enroll"],
+                    "commandes d'enrôlement hors de sa fenêtre"
+                );
+            }
+        }
+    }
+
     #[test]
     fn dev_builds_use_separate_data_and_keychain_names() {
         // Les tests tournent en debug : jamais les noms de production.

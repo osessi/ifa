@@ -42,7 +42,15 @@ mod macos {
                 &reply,
             );
         }
-        let ok = rx.recv_timeout(TIMEOUT).unwrap_or(false);
+        let ok = match rx.recv_timeout(TIMEOUT) {
+            Ok(ok) => ok,
+            Err(_) => {
+                // Sans réponse : la fenêtre du système est retirée au lieu de rester affichée.
+                // SAFETY : contexte valide ; `invalidate` annule l'évaluation en cours.
+                unsafe { context.invalidate() };
+                false
+            }
+        };
         drop(context);
         ok
     }

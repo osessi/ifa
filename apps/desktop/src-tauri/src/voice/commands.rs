@@ -204,8 +204,8 @@ pub async fn voice_set_voice(
 
 /// Nouvel essai du micro (bouton des réglages) : seule relance possible après un refus.
 #[tauri::command]
-pub fn voice_retry_mic(hub: State<'_, VoiceHub>) {
-    hub.retry_mic();
+pub fn voice_retry_mic(hub: State<'_, VoiceHub>) -> Result<(), String> {
+    hub.retry_mic()
 }
 
 #[tauri::command]
