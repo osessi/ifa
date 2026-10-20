@@ -2,18 +2,22 @@
 //! dynamiquement par [`init_onnx`] avant toute création de session.
 
 mod error;
+mod gate;
 mod models;
 mod onnx;
 mod resample;
 mod ring;
 mod source;
+mod vad;
 
 pub use error::VoiceError;
+pub use gate::EnergyGate;
 pub use models::{ModelPaths, WhisperSize};
 pub use onnx::{init_onnx, session};
 pub use resample::Resampler;
 pub use ring::{Ring, RING_CAPACITY};
 pub use source::{AudioSource, MicSource, WavSource};
+pub use vad::{ProbSource, Segment, Segmenter, SegmenterCfg, Vad, VadPipeline};
 
 /// Fréquence d'échantillonnage de toute la chaîne vocale.
 pub const SAMPLE_RATE: u32 = 16_000;
