@@ -1,10 +1,10 @@
 //! Empreinte vocale : fbank Kaldi (Rust), embedding WeSpeaker ResNet34 (ONNX), cosinus.
 //!
 //! L'empreinte du propriétaire est la moyenne normalisée des embeddings de fenêtres de 3 s
-//! (pas de 1,5 s) d'un enregistrement d'au moins 20 s de parole. Elle se range dans le coffre
-//! du système (`ifa_vault::VOICEPRINT_ENTRY`, octets de [`Voiceprint::to_bytes`]), jamais dans
-//! la base ni sur disque en clair. Ses valeurs ne doivent jamais être journalisées : son
-//! `Debug` n'affiche que la dimension.
+//! (pas de 1,5 s, voisées à 50 % au moins) d'un enregistrement d'au moins 20 s de parole. Elle
+//! se range dans le coffre du système (`ifa_vault::VOICEPRINT_ENTRY`, octets de
+//! [`Voiceprint::to_bytes`]), jamais dans la base ni sur disque en clair. Ses valeurs ne
+//! doivent jamais être journalisées : son `Debug` n'affiche que la dimension.
 
 use crate::gate::{rms, FLOOR_RMS};
 use crate::{session, ModelPaths, VoiceError, FRAME, SAMPLE_RATE};
@@ -17,8 +17,13 @@ use std::fmt;
 
 /// Seuil de cosinus pour accepter une commande (spike §3 : 0,50 à 0,55 sur WeSpeaker).
 pub const ACCEPT_THRESHOLD: f32 = 0.50;
-/// Seuil plus souple pour les commandes très courtes (« Fa, stop »), moins bien notées.
+/// Seuil de l'interruption (« Fa, stop ») : **n'importe qui peut interrompre la parole
+/// d'Ifa**, ce seuil ne vérifie pas le locuteur. Sur les fixtures, des morceaux de 1,5 s d'une
+/// autre voix montent jusqu'à 0,51 ; il écarte seulement ce qui ne ressemble à aucune voix.
 pub const STOP_THRESHOLD: f32 = 0.40;
+/// Parole minimale d'un segment pour l'accepter comme commande du propriétaire (appliqué par
+/// le moteur, tâche 9, via [`verify_segment`]) : en dessous, l'embedding est trop peu fiable.
+pub const MIN_ACCEPT_MS: u64 = 1000;
 /// Dimension des embeddings de WeSpeaker ResNet34.
 pub const EMBEDDING_DIM: usize = 256;
 
@@ -33,11 +38,19 @@ const PREEMPHASIS: f32 = 0.97;
 /// Fréquence basse du banc de filtres mel (Kaldi).
 const LOW_FREQ: f32 = 20.0;
 
+/// Trames de fbank minimales pour un embedding : 0,5 s (en dessous, WeSpeaker sort des
+/// valeurs nulles ou non finies).
+const MIN_FRAMES: usize = 50;
+
 /// Fenêtres d'enrôlement : 3 s, pas de 1,5 s.
 const ENROLL_WINDOW: usize = 3 * SAMPLE_RATE as usize;
 const ENROLL_HOP: usize = ENROLL_WINDOW / 2;
 /// Parole minimale pour enrôler : 20 s.
 const ENROLL_MIN_SPEECH: usize = 20 * SAMPLE_RATE as usize;
+/// Une fenêtre d'enrôlement n'est retenue que si la moitié au moins de ses trames est voisée.
+const ENROLL_MIN_VOICED_RATIO: f32 = 0.5;
+/// Fenêtres voisées minimales pour enrôler (≈ 13,5 s de parole au pas de 1,5 s).
+const ENROLL_MIN_WINDOWS: usize = 8;
 
 /// Calcule un embedding de locuteur ; permet d'injecter un faux modèle dans les tests des
 /// couches supérieures. `Send` : le moteur vocal l'utilise sur son propre fil.
@@ -137,6 +150,15 @@ fn mel_filters() -> Vec<Vec<f32>> {
         .collect()
 }
 
+/// Fbank d'un clip à embarquer : refuse moins de [`MIN_FRAMES`] trames.
+fn features(pcm: &[f32]) -> Result<Array2<f32>, VoiceError> {
+    let feats = fbank(pcm);
+    if feats.nrows() < MIN_FRAMES {
+        return Err(VoiceError::Audio("clip trop court pour l'empreinte".into()));
+    }
+    Ok(feats)
+}
+
 /// WeSpeaker ResNet34 (VoxCeleb), export sherpa-onnx : fbank `[1, trames, 80]` → `[1, 256]`.
 /// Poids sous licence CC BY 4.0 : attribution requise (voir `scripts/models.json`).
 pub struct SpeakerModel {
@@ -157,13 +179,11 @@ impl SpeakerModel {
         Ok(Self { session, input })
     }
 
-    /// Embedding normalisé de `pcm` ; `pcm` doit couvrir au moins une trame de 25 ms.
+    /// Embedding normalisé de `pcm`, qui doit couvrir au moins 50 trames (≈ 0,5 s) ; sinon
+    /// `Audio`, sans appeler le modèle.
     pub fn embed(&mut self, pcm: &[f32]) -> Result<Vec<f32>, VoiceError> {
-        let feats = fbank(pcm);
+        let feats = features(pcm)?;
         let frames = feats.nrows();
-        if frames == 0 {
-            return Err(VoiceError::Audio("clip trop court pour l'empreinte".into()));
-        }
         let (data, _) = feats.into_raw_vec_and_offset();
         let onnx = |e: ort::Error| VoiceError::Onnx(e.to_string());
         let tensor = Tensor::from_array(([1usize, frames, MEL_BANDS], data)).map_err(onnx)?;
@@ -189,9 +209,10 @@ impl Embedder for SpeakerModel {
     }
 }
 
-/// Empreinte vocale du propriétaire (embedding moyen normalisé).
+/// Empreinte vocale du propriétaire (embedding moyen normalisé). Le contenu est privé pour
+/// que rien ne l'affiche par mégarde : `Debug` n'en montre que la dimension.
 #[derive(Clone, PartialEq)]
-pub struct Voiceprint(pub Vec<f32>);
+pub struct Voiceprint(Vec<f32>);
 
 impl fmt::Debug for Voiceprint {
     /// N'affiche jamais les valeurs (donnée biométrique).
@@ -201,6 +222,16 @@ impl fmt::Debug for Voiceprint {
 }
 
 impl Voiceprint {
+    /// Empreinte à partir de ses valeurs (aucune vérification : voir [`verify`]).
+    pub fn from_vec(values: Vec<f32>) -> Self {
+        Self(values)
+    }
+
+    /// Valeurs de l'empreinte. Ne jamais les journaliser.
+    pub fn as_slice(&self) -> &[f32] {
+        &self.0
+    }
+
     /// Octets à ranger dans le coffre : f32 petit-boutistes.
     pub fn to_bytes(&self) -> Vec<u8> {
         self.0.iter().flat_map(|v| v.to_le_bytes()).collect()
@@ -231,21 +262,28 @@ impl Voiceprint {
 }
 
 /// Enrôle le propriétaire : embeddings de fenêtres de 3 s (pas de 1,5 s), moyennés puis
-/// normalisés. Exige au moins 20 s de parole, mesurée en trames au-dessus de −50 dBFS (un
-/// micro refusé par macOS livre des zéros) ; sinon `Audio("enrôlement trop court")`.
+/// normalisés. La parole est mesurée en trames au-dessus de −50 dBFS (un micro refusé par
+/// macOS livre des zéros). Seules les fenêtres voisées à 50 % au moins sont retenues, pour que
+/// les silences ne diluent pas l'empreinte. Exige 20 s de parole et 8 fenêtres voisées ;
+/// sinon `Audio("enrôlement trop court")`, sans calculer d'embedding.
 pub fn enroll(model: &mut dyn Embedder, pcm: &[f32]) -> Result<Voiceprint, VoiceError> {
     let speech = pcm
         .chunks(FRAME)
-        .filter(|frame| rms(frame) > FLOOR_RMS)
+        .filter(|frame| is_voiced(frame))
         .map(<[f32]>::len)
         .sum::<usize>();
-    if speech < ENROLL_MIN_SPEECH {
+    let windows: Vec<&[f32]> = (0..)
+        .map(|i| i * ENROLL_HOP)
+        .take_while(|start| start + ENROLL_WINDOW <= pcm.len())
+        .map(|start| &pcm[start..start + ENROLL_WINDOW])
+        .filter(|window| voiced_ratio(window) >= ENROLL_MIN_VOICED_RATIO)
+        .collect();
+    if speech < ENROLL_MIN_SPEECH || windows.len() < ENROLL_MIN_WINDOWS {
         return Err(VoiceError::Audio("enrôlement trop court".into()));
     }
     let mut sum = vec![0.0f32; EMBEDDING_DIM];
-    let mut start = 0;
-    while start + ENROLL_WINDOW <= pcm.len() {
-        let emb = model.embed(&pcm[start..start + ENROLL_WINDOW])?;
+    for window in windows {
+        let emb = model.embed(window)?;
         if emb.len() != EMBEDDING_DIM {
             return Err(VoiceError::Onnx(format!(
                 "embedding de {} valeurs, {EMBEDDING_DIM} attendues",
@@ -253,11 +291,22 @@ pub fn enroll(model: &mut dyn Embedder, pcm: &[f32]) -> Result<Voiceprint, Voice
             )));
         }
         sum.iter_mut().zip(&emb).for_each(|(s, e)| *s += e);
-        start += ENROLL_HOP;
     }
     normalized(sum)
         .map(Voiceprint)
         .ok_or_else(|| VoiceError::Audio("empreinte vocale nulle".into()))
+}
+
+fn is_voiced(frame: &[f32]) -> bool {
+    rms(frame) > FLOOR_RMS
+}
+
+/// Part des trames de [`FRAME`] échantillons au-dessus de −50 dBFS.
+fn voiced_ratio(pcm: &[f32]) -> f32 {
+    let frames = pcm.chunks(FRAME);
+    let total = frames.len();
+    let voiced = frames.filter(|frame| is_voiced(frame)).count();
+    voiced as f32 / total.max(1) as f32
 }
 
 /// Compare `emb` à l'empreinte : `(cosinus ≥ threshold, cosinus)`. Une dimension différente,
@@ -267,13 +316,28 @@ pub fn verify(print: &Voiceprint, emb: &[f32], threshold: f32) -> (bool, f32) {
     if print.0.len() != emb.len() {
         return (false, 0.0);
     }
-    let dot: f32 = print.0.iter().zip(emb).map(|(a, b)| a * b).sum();
     let norms = l2(&print.0) * l2(emb);
+    if norms == 0.0 || !norms.is_finite() {
+        return (false, 0.0);
+    }
+    let dot: f32 = print.0.iter().zip(emb).map(|(a, b)| a * b).sum();
     let score = dot / norms;
-    if norms == 0.0 || !score.is_finite() {
+    if !score.is_finite() {
         return (false, 0.0);
     }
     (score >= threshold, score)
+}
+
+/// [`verify`] pour un segment de parole : refusé (score quand même rendu) s'il contient
+/// moins de [`MIN_ACCEPT_MS`] de parole (`Segment::speech_ms`).
+pub fn verify_segment(
+    print: &Voiceprint,
+    emb: &[f32],
+    speech_ms: u64,
+    threshold: f32,
+) -> (bool, f32) {
+    let (ok, score) = verify(print, emb, threshold);
+    (ok && speech_ms >= MIN_ACCEPT_MS, score)
 }
 
 fn l2(v: &[f32]) -> f32 {
@@ -288,4 +352,23 @@ fn normalized(mut v: Vec<f32>) -> Option<Vec<f32>> {
     }
     v.iter_mut().for_each(|a| *a /= norm);
     Some(v)
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn features_need_50_frames() {
+        // 50 trames = 400 + 49 × 160 échantillons.
+        let min = WINDOW + (MIN_FRAMES - 1) * HOP;
+        assert_eq!(min, 8_240);
+        for len in [0, 1_600, min - 1] {
+            assert!(
+                matches!(features(&vec![0.1; len]), Err(VoiceError::Audio(_))),
+                "{len}"
+            );
+        }
+        assert_eq!(features(&vec![0.1; min]).unwrap().nrows(), MIN_FRAMES);
+    }
 }

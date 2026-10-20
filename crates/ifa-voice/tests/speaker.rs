@@ -5,8 +5,9 @@
 
 use ifa_voice::speaker::EMBEDDING_DIM;
 use ifa_voice::{
-    enroll, fbank, init_onnx, verify, AudioSource, Embedder, ModelPaths, SpeakerModel, VoiceError,
-    Voiceprint, WavSource, ACCEPT_THRESHOLD, SAMPLE_RATE, STOP_THRESHOLD,
+    enroll, fbank, init_onnx, verify, verify_segment, AudioSource, Embedder, ModelPaths,
+    SpeakerModel, VoiceError, Voiceprint, WavSource, ACCEPT_THRESHOLD, MIN_ACCEPT_MS, SAMPLE_RATE,
+    STOP_THRESHOLD,
 };
 use std::path::PathBuf;
 
@@ -104,7 +105,7 @@ fn fbank_of_silence_is_finite() {
 
 #[test]
 fn verify_uses_cosine_and_threshold() {
-    let print = Voiceprint(unit(EMBEDDING_DIM, 0));
+    let print = Voiceprint::from_vec(unit(EMBEDDING_DIM, 0));
     let (ok, score) = verify(&print, &unit(EMBEDDING_DIM, 0), ACCEPT_THRESHOLD);
     assert!(ok);
     assert!((score - 1.0).abs() < 1e-6);
@@ -127,7 +128,7 @@ fn verify_uses_cosine_and_threshold() {
 
 #[test]
 fn verify_never_accepts_degenerate_inputs() {
-    let print = Voiceprint(unit(EMBEDDING_DIM, 0));
+    let print = Voiceprint::from_vec(unit(EMBEDDING_DIM, 0));
     assert_eq!(verify(&print, &[1.0, 0.0], 0.0), (false, 0.0), "dimension");
     assert_eq!(
         verify(&print, &vec![0.0; EMBEDDING_DIM], -1.0),
@@ -137,6 +138,29 @@ fn verify_never_accepts_degenerate_inputs() {
     let mut nan = unit(EMBEDDING_DIM, 0);
     nan[3] = f32::NAN;
     assert_eq!(verify(&print, &nan, -1.0), (false, 0.0), "NaN");
+    let empty = Voiceprint::from_vec(vec![0.0; EMBEDDING_DIM]);
+    assert_eq!(
+        verify(&empty, &unit(EMBEDDING_DIM, 0), -1.0),
+        (false, 0.0),
+        "empreinte nulle"
+    );
+}
+
+#[test]
+fn verify_segment_requires_one_second_of_speech() {
+    assert_eq!(MIN_ACCEPT_MS, 1000);
+    let print = Voiceprint::from_vec(unit(EMBEDDING_DIM, 0));
+    let emb = unit(EMBEDDING_DIM, 0);
+    // Score parfait mais segment trop court : refusé, le score reste disponible.
+    let (ok, score) = verify_segment(&print, &emb, 999, ACCEPT_THRESHOLD);
+    assert!(!ok);
+    assert!((score - 1.0).abs() < 1e-6);
+    assert!(!verify_segment(&print, &emb, 0, -1.0).0);
+    assert_eq!(
+        verify_segment(&print, &emb, 1000, ACCEPT_THRESHOLD),
+        verify(&print, &emb, ACCEPT_THRESHOLD)
+    );
+    assert!(!verify_segment(&print, &unit(EMBEDDING_DIM, 1), 5000, ACCEPT_THRESHOLD).0);
 }
 
 #[test]
@@ -152,7 +176,7 @@ fn voiceprint_roundtrip_bytes() {
     let values: Vec<f32> = (0..EMBEDDING_DIM)
         .map(|i| (i as f32 - 128.0) / 300.0)
         .collect();
-    let print = Voiceprint(values.clone());
+    let print = Voiceprint::from_vec(values.clone());
     let bytes = print.to_bytes();
     assert_eq!(bytes.len(), EMBEDDING_DIM * 4);
     // f32 petit-boutiste.
@@ -175,13 +199,13 @@ fn voiceprint_rejects_wrong_length() {
 fn voiceprint_rejects_non_finite_values() {
     let mut values = vec![0.1; EMBEDDING_DIM];
     values[7] = f32::INFINITY;
-    let bytes = Voiceprint(values).to_bytes();
+    let bytes = Voiceprint::from_vec(values).to_bytes();
     assert!(Voiceprint::from_bytes(&bytes).is_err());
 }
 
 #[test]
 fn voiceprint_debug_hides_values() {
-    let print = Voiceprint(vec![0.123_456; EMBEDDING_DIM]);
+    let print = Voiceprint::from_vec(vec![0.123_456; EMBEDDING_DIM]);
     let shown = format!("{print:?}");
     assert!(!shown.contains("0.123"), "{shown}");
     assert!(shown.contains("256"), "{shown}");
@@ -197,12 +221,12 @@ fn enroll_averages_3s_windows_with_1_5s_hop() {
     assert_eq!(fake.lens.len(), 15);
     assert!(fake.lens.iter().all(|&n| n == seconds(3.0)));
     // 8 fenêtres sur l'axe 1, 7 sur l'axe 0, moyenne renormalisée.
-    assert_eq!(print.0.len(), EMBEDDING_DIM);
-    let norm = print.0.iter().map(|v| v * v).sum::<f32>().sqrt();
+    assert_eq!(print.as_slice().len(), EMBEDDING_DIM);
+    let norm = print.as_slice().iter().map(|v| v * v).sum::<f32>().sqrt();
     assert!((norm - 1.0).abs() < 1e-5, "norme {norm}");
     let expected = (7.0f32 / 113.0f32.sqrt(), 8.0f32 / 113.0f32.sqrt());
-    assert!((print.0[0] - expected.0).abs() < 1e-5);
-    assert!((print.0[1] - expected.1).abs() < 1e-5);
+    assert!((print.as_slice()[0] - expected.0).abs() < 1e-5);
+    assert!((print.as_slice()[1] - expected.1).abs() < 1e-5);
 }
 
 #[test]
@@ -219,6 +243,32 @@ fn enroll_rejects_less_than_20s_of_speech() {
     assert!(fake.lens.is_empty(), "aucun calcul d'empreinte");
 
     assert!(enroll(&mut fake, &tone(seconds(20.0))).is_ok());
+}
+
+#[test]
+fn enroll_skips_mostly_silent_windows() {
+    let mut fake = FakeEmbedder { lens: Vec::new() };
+    // 24,75 s de signal puis 30 s de zéros : seules les fenêtres au moins à moitié voisées
+    // comptent (départs 0 … 22,5 s → 16 fenêtres ; celle de 24 s n'a que 0,75 s de signal).
+    let mut pcm = tone(seconds(24.75));
+    pcm.resize(pcm.len() + seconds(30.0), 0.0);
+    enroll(&mut fake, &pcm).unwrap();
+    assert_eq!(fake.lens.len(), 16);
+}
+
+#[test]
+fn enroll_requires_eight_voiced_windows() {
+    let mut fake = FakeEmbedder { lens: Vec::new() };
+    // 20 s de parole éparpillée (1 s de signal, 2 s de silence, 20 fois) : aucune fenêtre de
+    // 3 s n'est voisée à 50 %.
+    let mut pcm = Vec::new();
+    for _ in 0..20 {
+        pcm.extend(tone(seconds(1.0)));
+        pcm.resize(pcm.len() + seconds(2.0), 0.0);
+    }
+    let err = enroll(&mut fake, &pcm).unwrap_err();
+    assert_eq!(err, VoiceError::Audio("enrôlement trop court".into()));
+    assert!(fake.lens.is_empty(), "aucun calcul d'empreinte");
 }
 
 fn assert_send<T: Send + ?Sized>() {}
@@ -254,7 +304,7 @@ fn owner_accepted_other_rejected() {
         return;
     };
     let print = enroll(&mut model, &wav_pcm("owner_enroll_30s.wav")).expect("enrôlement");
-    assert_eq!(print.0.len(), EMBEDDING_DIM);
+    assert_eq!(print.as_slice().len(), EMBEDDING_DIM);
 
     let score = |model: &mut SpeakerModel, name: &str| {
         let emb = model.embed(&wav_pcm(name)).expect("embedding");
@@ -293,12 +343,80 @@ fn enroll_rejects_short_audio() {
 
 #[test]
 #[ignore = "exige WeSpeaker ResNet34 (IFA_MODELS_DIR)"]
-fn embed_rejects_clip_without_frames() {
+fn embed_rejects_too_short_clip_before_onnx() {
     let Some(mut model) = load_model() else {
         return;
     };
-    assert!(matches!(
-        model.embed(&[0.0; 100]),
-        Err(VoiceError::Audio(_))
-    ));
+    for len in [100, 1600, 8_239] {
+        let err = model.embed(&vec![0.1; len]).unwrap_err();
+        assert!(matches!(err, VoiceError::Audio(_)), "{len} : {err:?}");
+    }
+}
+
+#[test]
+#[ignore = "exige WeSpeaker ResNet34 (IFA_MODELS_DIR)"]
+fn trailing_silence_does_not_change_the_print() {
+    let Some(mut model) = load_model() else {
+        return;
+    };
+    let pcm = wav_pcm("owner_enroll_30s.wav");
+    let clean = enroll(&mut model, &pcm).expect("enrôlement");
+    let mut padded = pcm.clone();
+    padded.resize(pcm.len() + seconds(30.0), 0.0);
+    let with_silence = enroll(&mut model, &padded).expect("enrôlement + silence");
+    let (_, cos) = verify(&clean, with_silence.as_slice(), 0.0);
+    eprintln!("cosinus empreinte propre / + 30 s de silence : {cos:.4}");
+    assert!(cos >= 0.99, "{cos}");
+}
+
+/// Morceaux de 1,5 s (pas de 0,25 s) d'un clip.
+fn chunks_1_5s(pcm: &[f32]) -> Vec<&[f32]> {
+    let (len, hop) = (seconds(1.5), seconds(0.25));
+    (0..)
+        .map(|i| i * hop)
+        .take_while(|start| start + len <= pcm.len())
+        .map(|start| &pcm[start..start + len])
+        .collect()
+}
+
+/// Mesure le recouvrement sur des segments courts : un autre locuteur y dépasse le seuil
+/// d'interruption, ce qui est voulu (n'importe qui peut couper la parole d'Ifa), et peut
+/// approcher ou dépasser le seuil d'acceptation.
+#[test]
+#[ignore = "exige WeSpeaker ResNet34 (IFA_MODELS_DIR)"]
+fn short_chunks_overlap_between_speakers() {
+    let Some(mut model) = load_model() else {
+        return;
+    };
+    let print = enroll(&mut model, &wav_pcm("owner_enroll_30s.wav")).expect("enrôlement");
+    let mut score_all = |prefix: &str, count: usize| {
+        let mut scores = Vec::new();
+        for i in 1..=count {
+            let pcm = wav_pcm(&format!("{prefix}_ifa_cmd_{i}.wav"));
+            for chunk in chunks_1_5s(&pcm) {
+                let emb = model.embed(chunk).expect("embedding");
+                scores.push(verify(&print, &emb, ACCEPT_THRESHOLD).1);
+            }
+        }
+        scores.sort_by(f32::total_cmp);
+        scores
+    };
+    let owner = score_all("owner", 4);
+    let other = score_all("other", 2);
+    let show = |v: &[f32]| {
+        v.iter()
+            .map(|s| format!("{s:.3}"))
+            .collect::<Vec<_>>()
+            .join(" ")
+    };
+    eprintln!("propriétaire 1,5 s ({}) : {}", owner.len(), show(&owner));
+    eprintln!("autre voix 1,5 s ({}) : {}", other.len(), show(&other));
+    let (owner_min, other_max) = (owner[0], other[other.len() - 1]);
+    eprintln!("min propriétaire {owner_min:.3}, max autre {other_max:.3}");
+    assert!(!owner.is_empty() && !other.is_empty());
+    // Le propriétaire reste nettement au-dessus de l'autre voix…
+    assert!(owner_min >= ACCEPT_THRESHOLD, "propriétaire {owner_min:.3}");
+    // … mais l'autre voix dépasse le seuil d'interruption : STOP_THRESHOLD ne vérifie pas
+    // le locuteur.
+    assert!(other_max >= STOP_THRESHOLD, "autre voix {other_max:.3}");
 }

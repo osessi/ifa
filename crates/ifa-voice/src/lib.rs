@@ -20,7 +20,8 @@ pub use resample::Resampler;
 pub use ring::{Ring, RING_CAPACITY};
 pub use source::{AudioSource, MicSource, WavSource};
 pub use speaker::{
-    enroll, fbank, verify, Embedder, SpeakerModel, Voiceprint, ACCEPT_THRESHOLD, STOP_THRESHOLD,
+    enroll, fbank, verify, verify_segment, Embedder, SpeakerModel, Voiceprint, ACCEPT_THRESHOLD,
+    MIN_ACCEPT_MS, STOP_THRESHOLD,
 };
 pub use stt::{Lang, Stt, Transcriber};
 pub use vad::{ProbSource, Segment, Segmenter, SegmenterCfg, Vad, VadPipeline};
