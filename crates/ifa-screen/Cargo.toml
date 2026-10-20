@@ -12,6 +12,8 @@ fakes = []
 [dependencies]
 thiserror = "2"
 serde = { version = "1", features = ["derive"] }
+# Comparaison des noms de domaine internationalisés (UTS-46).
+idna = "1"
 
 [target.'cfg(target_os = "macos")'.dependencies]
 log = "0.4"

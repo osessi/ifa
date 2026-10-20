@@ -32,7 +32,7 @@ pub const DEFAULT_PRIVATE_TITLE_MARKERS: [&str; 4] = [
 
 /// Navigateurs reconnus (préfixes d'identifiant, en minuscules). Leur fenêtre
 /// active est privée par défaut tant que son titre ne prouve pas le contraire.
-pub const KNOWN_BROWSER_BUNDLES: [&str; 14] = [
+pub const KNOWN_BROWSER_BUNDLES: [&str; 15] = [
     "com.apple.safari",
     "com.apple.safaritechnologypreview",
     "com.google.chrome",
@@ -47,6 +47,28 @@ pub const KNOWN_BROWSER_BUNDLES: [&str; 14] = [
     "company.thebrowser.browser",
     "app.zen-browser.zen",
     "org.torproject.torbrowser",
+    "net.mullvad.mullvadbrowser",
+];
+
+/// Navigateurs dont toute fenêtre est privée : refusés au premier plan,
+/// masqués et exclus de la capture à l'arrière, quel que soit le titre.
+pub const ALWAYS_PRIVATE_BROWSER_BUNDLES: [&str; 2] =
+    ["org.torproject.torbrowser", "net.mullvad.mullvadbrowser"];
+
+/// Marqueurs propres à un navigateur (en plus des règles), cherchés comme
+/// mots entiers : « Private » seul serait trop large pour tous.
+const BROWSER_PRIVATE_MARKERS: [(&str, &[&str]); 5] = [
+    (
+        "com.brave.browser",
+        &["private", "privé", "navigation privée"],
+    ),
+    ("com.google.chrome", &["incognito", "navigation privée"]),
+    (
+        "org.mozilla.firefox",
+        &["private browsing", "navigation privée"],
+    ),
+    ("com.microsoft.edgemac", &["inprivate"]),
+    ("com.apple.safari", &["private", "navigation privée"]),
 ];
 
 /// Source des fenêtres et de l'application active. Aucune méthode n'affiche
@@ -57,9 +79,11 @@ pub trait WindowSource: Send + Sync {
     fn windows(&self) -> Result<Vec<WindowInfo>>;
     /// Application au premier plan, ou `None` si elle est inconnue.
     fn frontmost(&self) -> Result<Option<AppInfo>>;
-    /// URL de la zone web de la fenêtre active (attribut d'accessibilité
-    /// `AXURL`), si elle est lisible.
-    fn focused_window_url(&self) -> Option<String>;
+    /// URL de la zone web de la fenêtre active de l'application `pid`
+    /// (attribut d'accessibilité `AXURL`), si elle est lisible et si `pid`
+    /// est toujours au premier plan après la lecture (sinon `None`). `pid`
+    /// vient de [`WindowSource::frontmost`].
+    fn focused_window_url(&self, pid: i32) -> Option<String>;
 }
 
 /// Ce qu'Ifa peut faire d'une application. Décision prise en un seul
@@ -142,11 +166,18 @@ pub enum PrivacyVerdict {
 ///    fenêtre interdite) → `Refuse(DeniedApp)` ;
 /// 2. hôte de `front_url` interdit (ou sous-domaine), ou titre de la fenêtre
 ///    active qui contient un hôte interdit → `Refuse(DeniedSite)` ;
-/// 3. titre de la fenêtre active avec un marqueur privé, ou fenêtre active
-///    d'un navigateur dont le titre est inconnu (ou absente) →
-///    `Refuse(PrivateWindow)` ;
-/// 4. sinon `Allow` : les fenêtres des processus interdits (quel que soit
-///    leur niveau, même sans identifiant) et celles d'Ifa sont masquées.
+/// 3. navigateur toujours privé (Tor, Mullvad), titre de la fenêtre active
+///    avec un marqueur privé, ou fenêtre active d'un navigateur dont le titre
+///    est inconnu (ou absente) → `Refuse(PrivateWindow)` ;
+/// 4. sites interdits configurés, navigateur au premier plan et adresse
+///    illisible (`None`, sans hôte) → `Refuse(UnknownSite)`. Exception
+///    décidée : `about:…` (page interne du navigateur, jamais un site) ;
+/// 5. sinon `Allow`. Masquées : les fenêtres des processus interdits ou
+///    toujours privés (quel que soit leur niveau, même sans identifiant) et
+///    celles d'Ifa, ces processus étant aussi exclus de la capture ; les
+///    fenêtres d'arrière-plan dont le titre est privé ou cite un site
+///    interdit, et celles d'un navigateur au titre inconnu (masquées
+///    seulement : leur processus reste capturé).
 ///
 /// La fenêtre active est la première fenêtre de niveau 0 de l'application
 /// active.
@@ -157,63 +188,63 @@ pub fn privacy_verdict(
     rules: &PrivacyRules,
     region: Rect,
 ) -> PrivacyVerdict {
-    let mut denied_pids: Vec<i32> = Vec::new();
-    for w in windows {
-        if rules.app_access(&w.owner) == AppAccess::Denied && !denied_pids.contains(&w.owner.pid) {
-            denied_pids.push(w.owner.pid);
-        }
-    }
+    let denied_pids = pids_where(windows, |a| rules.app_access(a) == AppAccess::Denied);
+    let private_pids = pids_where(windows, is_always_private);
 
     let Some(front) = frontmost else {
         return PrivacyVerdict::Refuse(PrivacyReason::DeniedApp);
     };
-    if rules.app_access(front) == AppAccess::Denied || denied_pids.contains(&front.pid) {
+    let front_denied =
+        rules.app_access(front) == AppAccess::Denied || denied_pids.contains(&front.pid);
+    if front_denied {
         return PrivacyVerdict::Refuse(PrivacyReason::DeniedApp);
     }
 
     let front_window = windows
         .iter()
         .find(|w| w.owner.pid == front.pid && w.layer == 0);
-    let title = front_window
-        .and_then(|w| w.title.as_deref())
-        .filter(|t| !t.trim().is_empty());
+    let title = front_window.and_then(known_title);
 
-    let url_denied = front_url
-        .and_then(url_host)
-        .is_some_and(|host| rules.denied_hosts.iter().any(|d| host_matches(host, d)));
-    let title_denied =
-        title.is_some_and(|t| rules.denied_hosts.iter().any(|d| title_mentions_host(t, d)));
-    if url_denied || title_denied {
+    let host = front_url.and_then(url_host);
+    let url_denied = host.is_some_and(|h| rules.denied_hosts.iter().any(|d| host_matches(h, d)));
+    if url_denied || title.is_some_and(|t| mentions_denied_host(t, rules)) {
         return PrivacyVerdict::Refuse(PrivacyReason::DeniedSite);
     }
 
-    let private = match title {
-        Some(t) => {
-            let t = fold(t);
-            rules
-                .private_title_markers
-                .iter()
-                .map(|m| fold(m))
-                .any(|m| !m.trim().is_empty() && t.contains(&m))
-        }
-        // Titre inconnu : privé jusqu'à preuve du contraire, pour un navigateur.
-        None => is_browser(front),
-    };
+    let private = is_always_private(front)
+        || private_pids.contains(&front.pid)
+        || match front_window {
+            Some(w) => window_is_private(w, rules),
+            None => is_browser(front),
+        };
     if private {
         return PrivacyVerdict::Refuse(PrivacyReason::PrivateWindow);
+    }
+
+    let internal_page = front_url.is_some_and(|u| u.trim().to_lowercase().starts_with("about:"));
+    let sites_denied = rules
+        .denied_hosts
+        .iter()
+        .any(|d| !normalize_rule(d).is_empty());
+    if sites_denied && is_browser(front) && host.is_none() && !internal_page {
+        return PrivacyVerdict::Refuse(PrivacyReason::UnknownSite);
     }
 
     let mut mask = Vec::new();
     let mut exclude_pids = Vec::new();
     for w in windows {
         let pid = w.owner.pid;
-        if pid != rules.own_pid && !denied_pids.contains(&pid) {
+        let excluded =
+            pid == rules.own_pid || denied_pids.contains(&pid) || private_pids.contains(&pid);
+        let sensitive = window_is_private(w, rules)
+            || known_title(w).is_some_and(|t| mentions_denied_host(t, rules));
+        if !excluded && !sensitive {
             continue;
         }
         if let Some(r) = w.bounds.intersection(&region) {
             mask.push(r);
         }
-        if !exclude_pids.contains(&pid) {
+        if excluded && !exclude_pids.contains(&pid) {
             exclude_pids.push(pid);
         }
     }
@@ -223,24 +254,80 @@ pub fn privacy_verdict(
     PrivacyVerdict::Allow { mask, exclude_pids }
 }
 
+/// Pids des fenêtres dont l'application vérifie `pred`, sans doublon.
+fn pids_where(windows: &[WindowInfo], pred: impl Fn(&AppInfo) -> bool) -> Vec<i32> {
+    let mut pids = Vec::new();
+    for w in windows {
+        if pred(&w.owner) && !pids.contains(&w.owner.pid) {
+            pids.push(w.owner.pid);
+        }
+    }
+    pids
+}
+
+/// Titre connu et non vide.
+fn known_title(w: &WindowInfo) -> Option<&str> {
+    w.title.as_deref().filter(|t| !t.trim().is_empty())
+}
+
+/// Fenêtre privée, ou peut-être : navigateur toujours privé, titre avec un
+/// marqueur (règles, ou marqueurs propres au navigateur), ou fenêtre d'un
+/// navigateur au titre inconnu.
+fn window_is_private(w: &WindowInfo, rules: &PrivacyRules) -> bool {
+    if is_always_private(&w.owner) {
+        return true;
+    }
+    let Some(title) = known_title(w) else {
+        return is_browser(&w.owner);
+    };
+    let title = fold(title);
+    let by_rules = rules
+        .private_title_markers
+        .iter()
+        .map(|m| fold(m))
+        .any(|m| !m.trim().is_empty() && title.contains(&m));
+    let by_browser = w.owner.bundle_id.as_deref().is_some_and(|b| {
+        BROWSER_PRIVATE_MARKERS
+            .iter()
+            .filter(|(k, _)| bundle_matches(b, k))
+            .flat_map(|(_, markers)| markers.iter())
+            .any(|m| contains_word(&title, &fold(m), |c| c.is_alphanumeric()))
+    });
+    by_rules || by_browser
+}
+
+fn mentions_denied_host(title: &str, rules: &PrivacyRules) -> bool {
+    rules
+        .denied_hosts
+        .iter()
+        .any(|d| title_mentions_host(title, d))
+}
+
 /// Vrai si `host` est `denied` ou l'un de ses sous-domaines. Les deux sont
-/// comparés en minuscules (IDN compris, sous leur forme Unicode ou `xn--`
-/// telle quelle : pas de conversion), sans port ni point final ; une règle
-/// `*.exemple.org` ou `.exemple.org` vaut `exemple.org`. Vide : jamais.
+/// normalisés : minuscules, sans port ni point final, puis forme ASCII
+/// UTS-46 (`banque-é.fr` et `xn--banque--hya.fr` sont le même hôte) ; une
+/// règle `*.exemple.org` ou `.exemple.org` vaut `exemple.org`. Vide : jamais.
 pub fn host_matches(host: &str, denied: &str) -> bool {
     let host = normalize_host(host);
-    let denied = normalize_host(denied);
-    let denied = denied.trim_start_matches("*.").trim_start_matches('.');
+    let denied = normalize_rule(denied);
     if host.is_empty() || denied.is_empty() {
         return false;
     }
     host == denied
         || host
-            .strip_suffix(denied)
+            .strip_suffix(denied.as_str())
             .is_some_and(|prefix| prefix.ends_with('.'))
 }
 
-/// Hôte en minuscules, sans port, sans crochets IPv6, sans point final.
+/// Règle d'hôte normalisée, sans préfixe `*.` ni `.`.
+fn normalize_rule(denied: &str) -> String {
+    let denied = denied.trim();
+    let denied = denied.strip_prefix("*.").unwrap_or(denied);
+    normalize_host(denied.trim_start_matches('.'))
+}
+
+/// Hôte en minuscules, sans port, sans crochets IPv6, sans point final, en
+/// forme ASCII UTS-46 (inchangé, en minuscules, si la conversion échoue).
 fn normalize_host(host: &str) -> String {
     let host = host.trim();
     let host = if let Some(rest) = host.strip_prefix('[') {
@@ -250,7 +337,8 @@ fn normalize_host(host: &str) -> String {
     } else {
         host
     };
-    host.trim_end_matches('.').to_lowercase()
+    let host = host.trim_end_matches('.').to_lowercase();
+    idna::domain_to_ascii(&host).unwrap_or(host)
 }
 
 /// Hôte d'une URL `schéma://[utilisateur@]hôte[:port]/…`, ou `None` (pas
@@ -263,21 +351,31 @@ fn url_host(url: &str) -> Option<&str> {
 }
 
 /// Vrai si `title` contient l'hôte interdit `denied` ou l'un de ses
-/// sous-domaines, comme mot entier (`notexample-bank.com` ne compte pas ;
-/// `example-bank.com.pdf` compte : dans le doute, on protège).
+/// sous-domaines, sous sa forme ASCII ou Unicode, comme mot entier
+/// (`notexample-bank.com` ne compte pas ; `example-bank.com.pdf` compte :
+/// dans le doute, on protège).
 fn title_mentions_host(title: &str, denied: &str) -> bool {
-    let denied = fold(&normalize_host(denied));
-    let denied = denied.trim_start_matches("*.").trim_start_matches('.');
-    if denied.is_empty() {
+    let ascii = normalize_rule(denied);
+    if ascii.is_empty() {
         return false;
     }
+    let (unicode, _) = idna::domain_to_unicode(&ascii);
     let title = fold(title);
     let is_host_char = |c: char| c.is_alphanumeric() || c == '-';
-    title.match_indices(denied).any(|(i, _)| {
-        let before = title[..i].chars().next_back();
-        let after = title[i + denied.len()..].chars().next();
-        !before.is_some_and(is_host_char) && !after.is_some_and(is_host_char)
-    })
+    [fold(&ascii), fold(&unicode)]
+        .iter()
+        .any(|form| contains_word(&title, form, is_host_char))
+}
+
+/// Vrai si `needle` (non vide) apparaît dans `text` sans être collé à un
+/// caractère `is_word` de part et d'autre.
+fn contains_word(text: &str, needle: &str, is_word: impl Fn(char) -> bool) -> bool {
+    !needle.is_empty()
+        && text.match_indices(needle).any(|(i, _)| {
+            let before = text[..i].chars().next_back();
+            let after = text[i + needle.len()..].chars().next();
+            !before.is_some_and(&is_word) && !after.is_some_and(&is_word)
+        })
 }
 
 /// `bundle` vaut `denied`, ou le prolonge par un composant (`denied.…`),
@@ -290,6 +388,14 @@ fn bundle_matches(bundle: &str, denied: &str) -> bool {
             || bundle
                 .strip_prefix(&denied)
                 .is_some_and(|rest| rest.starts_with('.')))
+}
+
+fn is_always_private(app: &AppInfo) -> bool {
+    app.bundle_id.as_deref().is_some_and(|b| {
+        ALWAYS_PRIVATE_BROWSER_BUNDLES
+            .iter()
+            .any(|k| bundle_matches(b, k))
+    })
 }
 
 fn is_browser(app: &AppInfo) -> bool {

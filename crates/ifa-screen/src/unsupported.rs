@@ -51,7 +51,7 @@ impl WindowSource for UnsupportedWindows {
         Err(ScreenError::Unsupported)
     }
 
-    fn focused_window_url(&self) -> Option<String> {
+    fn focused_window_url(&self, _pid: i32) -> Option<String> {
         None
     }
 }
@@ -82,6 +82,6 @@ mod tests {
             UnsupportedWindows.frontmost(),
             Err(ScreenError::Unsupported)
         );
-        assert_eq!(UnsupportedWindows.focused_window_url(), None);
+        assert_eq!(UnsupportedWindows.focused_window_url(1), None);
     }
 }

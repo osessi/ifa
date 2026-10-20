@@ -151,7 +151,12 @@ impl WindowSource for FakeWindows {
         Ok(self.frontmost.lock().unwrap().clone())
     }
 
-    fn focused_window_url(&self) -> Option<String> {
+    /// L'URL réglée, seulement si `pid` est l'application active du faux.
+    fn focused_window_url(&self, pid: i32) -> Option<String> {
+        let front = self.frontmost.lock().unwrap().as_ref().map(|a| a.pid);
+        if front != Some(pid) {
+            return None;
+        }
         self.url.lock().unwrap().clone()
     }
 }
@@ -216,7 +221,7 @@ mod tests {
         let fake = FakeWindows::default();
         assert_eq!(fake.windows().unwrap(), vec![]);
         assert_eq!(fake.frontmost().unwrap(), None);
-        assert_eq!(fake.focused_window_url(), None);
+        assert_eq!(fake.focused_window_url(7), None);
 
         let app = AppInfo {
             pid: 7,
@@ -237,8 +242,10 @@ mod tests {
         assert_eq!(fake.windows().unwrap(), vec![w]);
         assert_eq!(fake.frontmost().unwrap(), Some(app));
         assert_eq!(
-            fake.focused_window_url().as_deref(),
+            fake.focused_window_url(7).as_deref(),
             Some("https://exemple.org/")
         );
+        // Autre application au premier plan : URL écartée.
+        assert_eq!(fake.focused_window_url(8), None);
     }
 }

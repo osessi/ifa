@@ -264,8 +264,9 @@ fn denied_host_in_title() {
         );
     }
     let wins = browser_front(Some("Article sur notexample-bank.com"));
+    let url = Some("https://journal.exemple.org/article");
     assert_eq!(
-        privacy_verdict(&wins, Some(&browser()), None, &r, SCREEN),
+        privacy_verdict(&wins, Some(&browser()), url, &r, SCREEN),
         allow(vec![], vec![OWN_PID])
     );
     // Hors navigateur aussi : le titre de la fenêtre active compte.
@@ -309,7 +310,8 @@ fn private_window_refused() {
             "{title}"
         );
     }
-    // Fenêtre active seulement : une fenêtre privée à l'arrière ne refuse pas.
+    // Une fenêtre privée à l'arrière ne refuse pas, mais elle est masquée
+    // (sans exclure le navigateur de la capture).
     let mut wins = browser_front(Some("Actualités"));
     wins.push(window(
         13,
@@ -319,6 +321,213 @@ fn private_window_refused() {
     ));
     assert_eq!(
         privacy_verdict(&wins, Some(&browser()), None, &rules(), SCREEN),
+        allow(vec![Rect::new(100.0, 100.0, 500.0, 500.0)], vec![OWN_PID])
+    );
+}
+
+#[test]
+fn background_sensitive_windows_masked() {
+    let mut r = rules();
+    r.denied_hosts.push("example-bank.com".into());
+    let chrome = app(210, Some("com.google.Chrome"), "Chrome");
+    let mut wins = editor_front();
+    // Fenêtre d'un site interdit à l'arrière (titre).
+    wins.push(window(
+        20,
+        &chrome,
+        Rect::new(1000.0, 0.0, 600.0, 400.0),
+        Some("Compte — example-bank.com"),
+    ));
+    // Fenêtre de navigateur au titre inconnu ou vide : peut-être privée.
+    wins.push(window(
+        21,
+        &chrome,
+        Rect::new(0.0, 700.0, 300.0, 100.0),
+        None,
+    ));
+    wins.push(window(
+        22,
+        &chrome,
+        Rect::new(0.0, 800.0, 300.0, 50.0),
+        Some(" "),
+    ));
+    // Fenêtre ordinaire du navigateur : laissée visible.
+    wins.push(window(
+        23,
+        &chrome,
+        Rect::new(500.0, 500.0, 100.0, 100.0),
+        Some("Actualités"),
+    ));
+    // Titre inconnu hors navigateur : laissé visible.
+    wins.push(window(
+        24,
+        &editor(),
+        Rect::new(600.0, 600.0, 10.0, 10.0),
+        None,
+    ));
+    assert_eq!(
+        privacy_verdict(&wins, Some(&editor()), None, &r, SCREEN),
+        allow(
+            vec![
+                Rect::new(1000.0, 0.0, 440.0, 400.0),
+                Rect::new(0.0, 700.0, 300.0, 100.0),
+                Rect::new(0.0, 800.0, 300.0, 50.0),
+            ],
+            vec![OWN_PID]
+        )
+    );
+}
+
+#[test]
+fn unreadable_url_refused_when_sites_denied() {
+    let mut r = rules();
+    r.denied_hosts.push("example-bank.com".into());
+    let wins = browser_front(Some("Compte"));
+    // URL illisible ou sans hôte : on ne peut pas prouver que le site est permis.
+    for url in [
+        None,
+        Some(""),
+        Some("example-bank.com/compte"),
+        Some("data:text/html,<p>x</p>"),
+        Some("https:///"),
+    ] {
+        assert_eq!(
+            privacy_verdict(&wins, Some(&browser()), url, &r, SCREEN),
+            PrivacyVerdict::Refuse(PrivacyReason::UnknownSite),
+            "{url:?}"
+        );
+    }
+    // about: : page interne du navigateur, jamais un site (décision explicite).
+    assert_eq!(
+        privacy_verdict(&wins, Some(&browser()), Some("about:blank"), &r, SCREEN),
+        allow(vec![], vec![OWN_PID])
+    );
+    // Sans site interdit, une URL illisible ne refuse pas.
+    assert_eq!(
+        privacy_verdict(&wins, Some(&browser()), None, &rules(), SCREEN),
+        allow(vec![], vec![OWN_PID])
+    );
+    // Hors navigateur, pas d'URL attendue.
+    assert_eq!(
+        privacy_verdict(&editor_front(), Some(&editor()), None, &r, SCREEN),
+        allow(vec![], vec![OWN_PID])
+    );
+    assert_eq!(
+        PrivacyReason::UnknownSite.label_fr(),
+        "site impossible à vérifier"
+    );
+}
+
+#[test]
+fn idn_rules_and_hosts_compared_in_ascii() {
+    // « banque-é.fr » en ASCII (UTS-46).
+    let ascii = "xn--banque--hya.fr";
+    assert!(host_matches(ascii, "banque-é.fr"));
+    assert!(host_matches(&format!("www.{ascii}"), "BANQUE-É.fr"));
+    assert!(host_matches("compte.banque-é.fr", ascii));
+    assert!(!host_matches("xn--banque-hya.fr", "banque-é.fr"));
+    // Titre en Unicode, règle en ASCII : compte comme site interdit.
+    let mut r = rules();
+    r.denied_hosts.push(ascii.into());
+    assert_eq!(
+        privacy_verdict(
+            &browser_front(Some("Ma banque — banque-é.fr")),
+            Some(&browser()),
+            Some("https://banque-é.fr/"),
+            &r,
+            SCREEN
+        ),
+        PrivacyVerdict::Refuse(PrivacyReason::DeniedSite)
+    );
+}
+
+#[test]
+fn always_private_browsers_refused_regardless_of_title() {
+    for bundle in ["org.torproject.torbrowser", "net.mullvad.mullvadbrowser"] {
+        let b = app(220, Some(bundle), "Navigateur privé");
+        let wins = vec![window(
+            25,
+            &b,
+            Rect::new(0.0, 0.0, 800.0, 600.0),
+            Some("Actualités"),
+        )];
+        assert_eq!(
+            privacy_verdict(
+                &wins,
+                Some(&b),
+                Some("https://exemple.org/"),
+                &rules(),
+                SCREEN
+            ),
+            PrivacyVerdict::Refuse(PrivacyReason::PrivateWindow),
+            "{bundle}"
+        );
+        // À l'arrière : masqué et exclu de la capture.
+        let mut wins = editor_front();
+        wins.push(window(
+            26,
+            &b,
+            Rect::new(0.0, 0.0, 100.0, 100.0),
+            Some("Actualités"),
+        ));
+        assert_eq!(
+            privacy_verdict(&wins, Some(&editor()), None, &rules(), SCREEN),
+            allow(vec![Rect::new(0.0, 0.0, 100.0, 100.0)], vec![220, OWN_PID]),
+            "{bundle}"
+        );
+    }
+}
+
+#[test]
+fn browser_specific_private_markers() {
+    for (bundle, title) in [
+        ("com.brave.Browser", "Nouvel onglet - Brave (Private)"),
+        ("com.brave.Browser", "Nouvel onglet – Brave – Privé"),
+        ("com.apple.Safari", "Accueil — Private"),
+        ("com.apple.Safari", "Accueil — Navigation privée"),
+        (
+            "com.google.Chrome",
+            "Nouvel onglet - Google Chrome (Navigation privée)",
+        ),
+        (
+            "org.mozilla.firefox",
+            "Accueil — Mozilla Firefox — Navigation privée",
+        ),
+        ("com.microsoft.edgemac", "Nouvel onglet - [InPrivate]"),
+    ] {
+        let b = app(230, Some(bundle), "Navigateur");
+        let wins = vec![window(
+            27,
+            &b,
+            Rect::new(0.0, 0.0, 800.0, 600.0),
+            Some(title),
+        )];
+        assert_eq!(
+            privacy_verdict(&wins, Some(&b), None, &rules(), SCREEN),
+            PrivacyVerdict::Refuse(PrivacyReason::PrivateWindow),
+            "{bundle} : {title}"
+        );
+    }
+    // « Private » ne vaut que pour les navigateurs qui l'affichent, et comme mot.
+    let wins = vec![window(
+        28,
+        &editor(),
+        Rect::new(0.0, 0.0, 800.0, 600.0),
+        Some("Private"),
+    )];
+    assert_eq!(
+        privacy_verdict(&wins, Some(&editor()), None, &rules(), SCREEN),
+        allow(vec![], vec![OWN_PID])
+    );
+    let brave = app(231, Some("com.brave.Browser"), "Brave");
+    let wins = vec![window(
+        29,
+        &brave,
+        Rect::new(0.0, 0.0, 800.0, 600.0),
+        Some("Privateer - Brave"),
+    )];
+    assert_eq!(
+        privacy_verdict(&wins, Some(&brave), None, &rules(), SCREEN),
         allow(vec![], vec![OWN_PID])
     );
 }

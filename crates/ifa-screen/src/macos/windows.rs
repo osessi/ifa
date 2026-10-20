@@ -125,23 +125,37 @@ impl WindowSource for MacWindows {
         }))
     }
 
-    fn focused_window_url(&self) -> Option<String> {
+    fn focused_window_url(&self, pid: i32) -> Option<String> {
         // Sans Accessibilité, ne rien demander (et donc ne rien afficher).
         // SAFETY : lecture d'état sans effet.
         if !unsafe { AXIsProcessTrusted() } {
             return None;
         }
-        let pid = NSWorkspace::sharedWorkspace()
-            .frontmostApplication()?
-            .processIdentifier();
         // SAFETY : création d'une référence vers l'application `pid`.
         let app = unsafe { AXUIElement::new_application(pid) };
         // SAFETY : réglage local à cette référence.
         unsafe { app.set_messaging_timeout(AX_TIMEOUT_S) };
+        // Chromium (Chrome, Brave, Edge, Arc) et Electron ne construisent leur
+        // arbre web que sur demande : `AXManualAccessibility` le leur demande,
+        // sans invite (l'Accessibilité est déjà accordée). L'arbre reste
+        // construit jusqu'à la fermeture de l'application ; sans effet ailleurs.
+        // SAFETY : attribut booléen sur l'élément application.
+        unsafe {
+            app.set_attribute_value(
+                &CFString::from_static_str("AXManualAccessibility"),
+                CFBoolean::new(true),
+            )
+        };
         let window = attribute(&app, "AXFocusedWindow")?
             .downcast::<AXUIElement>()
             .ok()?;
-        web_area_url(window)
+        let url = web_area_url(window)?;
+        // L'utilisateur a pu changer d'application pendant la lecture : une
+        // URL qui ne serait plus celle de l'application active est écartée.
+        let still_front = NSWorkspace::sharedWorkspace()
+            .frontmostApplication()
+            .is_some_and(|a| a.processIdentifier() == pid);
+        still_front.then_some(url)
     }
 }
 

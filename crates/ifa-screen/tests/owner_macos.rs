@@ -55,7 +55,8 @@ fn owner_list_windows() {
     let source = default_windows();
     let windows = source.windows();
     let front = source.frontmost();
-    let url = source.focused_window_url();
+    let front_pid = front.as_ref().ok().and_then(|a| a.as_ref()).map(|a| a.pid);
+    let url = front_pid.and_then(|pid| source.focused_window_url(pid));
     // Pas de titres ni d'URL dans la sortie : seulement des comptes.
     println!(
         "fenêtres : {:?} ; application active : {:?} ; URL lue : {}",

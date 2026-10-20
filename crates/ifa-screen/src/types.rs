@@ -212,6 +212,9 @@ pub enum PrivacyReason {
     DeniedApp,
     DeniedSite,
     PrivateWindow,
+    /// Sites interdits configurés, mais l'adresse de la page active est
+    /// illisible : rien ne prouve que le site est permis.
+    UnknownSite,
 }
 
 impl PrivacyReason {
@@ -221,6 +224,7 @@ impl PrivacyReason {
             PrivacyReason::DeniedApp => "application interdite",
             PrivacyReason::DeniedSite => "site interdit",
             PrivacyReason::PrivateWindow => "fenêtre de navigation privée",
+            PrivacyReason::UnknownSite => "site impossible à vérifier",
         }
     }
 }
