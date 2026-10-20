@@ -6,3 +6,4 @@ dist
 .turbo
 apps/desktop/src-tauri/binaries
 /spikes/
+__pycache__/

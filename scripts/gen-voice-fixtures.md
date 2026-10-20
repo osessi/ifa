@@ -6,7 +6,7 @@ des fixtures change.
 
 ## Prérequis
 
-- Un environnement Python avec `kokoro-onnx`, `gruut`, `piper-tts`, `numpy` et `soundfile`
+- Un environnement Python avec `kokoro-onnx`, `piper-tts`, `numpy` et `soundfile`
   (le venv `spikes/voice/.venv`, local et non versionné, convient).
 - Les modèles déjà téléchargés dans un dossier : `kokoro-v1.0.onnx`, `voices-v1.0.bin`,
   `fr_FR-upmc-medium.onnx` (+ son `.json`).
