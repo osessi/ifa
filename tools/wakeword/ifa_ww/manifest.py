@@ -3,6 +3,12 @@
 Règle bloquante : toute source qui entre dans l'entraînement (`use="train"`)
 doit permettre l'usage commercial du modèle produit (`commercial_ok=True`).
 Une source non commerciale reste admise pour l'évaluation (`use="eval"`).
+Contrôle croisé : une source d'entraînement dont la chaîne de licence évoque
+une clause restrictive (NC, SA, ND, recherche) est refusée même si elle est
+marquée `commercial_ok`.
+
+Toutes les URL sont en https (http admis seulement vers la boucle locale,
+pour les tests).
 """
 
 from __future__ import annotations
@@ -32,6 +38,13 @@ _REQUIRED = {
     "clip_filter",
 }
 _OPTIONAL = {"md5"}
+# Clauses restrictives : sigles CC en majuscules (mot entier), et mentions en clair.
+_RESTRICTIVE_TAGS = re.compile(r"(?<![A-Za-z])(NC|SA|ND)(?![A-Za-z])")
+_RESTRICTIVE_WORDS = re.compile(
+    r"non[- ]?commercial|share[- ]?alike|no[- ]?deriv|research|recherche|personal use|usage personnel",
+    re.IGNORECASE,
+)
+_LOOPBACK = {"127.0.0.1", "::1", "localhost"}
 
 
 class ManifestError(ValueError):
@@ -58,6 +71,19 @@ class Dataset:
     clip_filter: str | None
     # MD5 officiels publiés par le distributeur, contrôlés à l'épinglage.
     md5: dict[str, str] = field(default_factory=dict)
+
+
+def is_secure_url(url: str) -> bool:
+    """https, ou http vers la boucle locale (serveurs de test)."""
+    parsed = urlparse(url)
+    if parsed.scheme == "https":
+        return bool(parsed.hostname)
+    return parsed.scheme == "http" and parsed.hostname in _LOOPBACK
+
+
+def restrictive_license(license: str) -> bool:
+    """La chaîne de licence évoque-t-elle une clause NC, SA, ND ou de recherche ?"""
+    return bool(_RESTRICTIVE_TAGS.search(license) or _RESTRICTIVE_WORDS.search(license))
 
 
 def file_name(url: str) -> str:
@@ -92,6 +118,8 @@ def _parse(entry: object) -> Dataset:
     urls = entry["urls"]
     if not isinstance(urls, list) or not urls or not all(isinstance(u, str) for u in urls):
         raise ManifestError(f"{ds_id} : `urls` doit être une liste non vide de chaînes")
+    if insecure := [u for u in urls if not is_secure_url(u)]:
+        raise ManifestError(f"{ds_id} : URL non https refusée(s) {insecure}")
     for key in ("commercial_ok", "manual"):
         if not isinstance(entry[key], bool):
             raise ManifestError(f"{ds_id} : `{key}` doit être un booléen")
@@ -145,13 +173,21 @@ def load_manifest(path: Path) -> list[Dataset]:
 
 def check_training_sources(datasets: list[Dataset]) -> None:
     """Lève `LicenseError` (en nommant la source) si une source d'entraînement
-    ne permet pas l'usage commercial."""
+    ne permet pas l'usage commercial, ou si sa chaîne de licence évoque une
+    clause restrictive alors qu'elle est marquée `commercial_ok`."""
     bad = [ds for ds in datasets if ds.use == "train" and not ds.commercial_ok]
     if bad:
         names = ", ".join(f"{ds.id} ({ds.license})" for ds in bad)
         raise LicenseError(
             f"source(s) non commerciale(s) marquée(s) pour l'entraînement : {names} ; "
             "les retirer ou les passer en use=\"eval\""
+        )
+    doubtful = [ds for ds in datasets if ds.use == "train" and restrictive_license(ds.license)]
+    if doubtful:
+        names = ", ".join(f"{ds.id} ({ds.license})" for ds in doubtful)
+        raise LicenseError(
+            f"licence restrictive (NC, SA, ND ou recherche) pour une source d'entraînement "
+            f"marquée commercial_ok : {names} ; vérifier la licence ou passer en use=\"eval\""
         )
 
 

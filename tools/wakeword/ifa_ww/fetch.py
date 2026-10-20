@@ -7,19 +7,21 @@
 - Un fichier sans empreinte épinglée est refusé ; l'épinglage (`pin`, commande
   `fetch --pin`) se fait une fois, au premier téléchargement, en contrôlant le
   MD5 officiel quand le distributeur en publie un, puis le manifeste est committé.
+- https seulement, redirections comprises (aucun passage de https à http).
+- Un fichier manuel est copié (jamais lié) et la copie est rehachée avant
+  d'être mise en place.
 """
 
 from __future__ import annotations
 
 import hashlib
 import os
-import shutil
 import sys
 import urllib.request
 from collections.abc import Callable
 from pathlib import Path
 
-from .manifest import Dataset, file_name, record_sha256
+from .manifest import Dataset, file_name, is_secure_url, record_sha256
 
 CHUNK = 1 << 20
 TIMEOUT_S = 60
@@ -28,6 +30,23 @@ USER_AGENT = "ifa-ww/0.1"
 
 class ChecksumError(Exception):
     """Empreinte absente ou différente de celle du manifeste."""
+
+
+class InsecureURLError(Exception):
+    """URL ou redirection hors https."""
+
+
+class _SecureRedirect(urllib.request.HTTPRedirectHandler):
+    """Refuse toute redirection hors https, et tout passage de https à http."""
+
+    def redirect_request(self, req, fp, code, msg, headers, newurl):
+        downgrade = req.full_url.startswith("https:") and not newurl.startswith("https:")
+        if downgrade or not is_secure_url(newurl):
+            raise InsecureURLError(f"redirection refusée (https exigé) : {req.full_url} → {newurl}")
+        return super().redirect_request(req, fp, code, msg, headers, newurl)
+
+
+_OPENER = urllib.request.build_opener(_SecureRedirect)
 
 
 def sha256_file(path: Path) -> str:
@@ -40,11 +59,13 @@ def sha256_file(path: Path) -> str:
 
 def _download(url: str, part: Path) -> tuple[str, str]:
     """Télécharge `url` dans `part` ; rend (sha256, md5) du contenu reçu."""
+    if not is_secure_url(url):
+        raise InsecureURLError(f"URL refusée (https exigé) : {url}")
     sha, md5 = hashlib.sha256(), hashlib.md5()
     req = urllib.request.Request(url, headers={"User-Agent": USER_AGENT})
     show = sys.stderr.isatty()
     try:
-        with urllib.request.urlopen(req, timeout=TIMEOUT_S) as resp, open(part, "wb") as out:
+        with _OPENER.open(req, timeout=TIMEOUT_S) as resp, open(part, "wb") as out:
             total = int(resp.headers.get("Content-Length") or 0)
             done = 0
             while chunk := resp.read(CHUNK):
@@ -87,11 +108,22 @@ def _check_digests(ds: Dataset, name: str, part: Path, sha: str, md5: str, *, pi
         raise ChecksumError(f"{ds.id}/{name} : md5 {md5} au lieu du md5 officiel {official}")
 
 
-def _copy_manual(src: Path, part: Path) -> None:
+def _copy_manual(src: Path, part: Path, expected: str) -> None:
+    """Copie `src` dans `part` (jamais de lien : le fichier de l'utilisateur
+    pourrait changer ensuite) en hachant la copie ; refuse si elle diffère."""
+    h = hashlib.sha256()
     try:
-        os.link(src, part)  # même volume : pas de copie de plusieurs Go
-    except OSError:
-        shutil.copyfile(src, part)
+        with open(src, "rb") as f, open(part, "wb") as out:
+            while chunk := f.read(CHUNK):
+                out.write(chunk)
+                h.update(chunk)
+        if h.hexdigest() != expected:
+            raise ChecksumError(
+                f"{src.name} : la copie (SHA-256 {h.hexdigest()}) diffère du fichier vérifié ({expected})"
+            )
+    except BaseException:
+        part.unlink(missing_ok=True)
+        raise
 
 
 def _fetch(
@@ -126,7 +158,7 @@ def _fetch(
         dest = raw / name
         if not _is_verified(dest, sha):
             part = raw / (name + ".part")
-            _copy_manual(manual_file, part)
+            _copy_manual(manual_file, part, sha)
             os.replace(part, dest)
         if on_pin is not None and name not in ds.sha256:
             on_pin(name, sha)

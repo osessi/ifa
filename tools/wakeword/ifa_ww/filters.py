@@ -21,7 +21,10 @@ from .manifest import Dataset, LicenseError
 _FSD50K_OK = re.compile(r"^https?://creativecommons\.org/(publicdomain/zero/1\.0|licenses/by/\d\.\d)/?$")
 
 # MUSAN : sous-dossiers retenus (`music/` exclu : licences hétérogènes, dont BY-SA et NC).
+# Liste blanche des sous-dossiers dont le fichier LICENSE a été lu : un dossier
+# inconnu (autre version de l'archive) est écarté même s'il a un LICENSE.
 MUSAN_KINDS = ("noise", "speech")
+MUSAN_SUBFOLDERS = {"noise": ("free-sound", "sound-bible"), "speech": ("librivox", "us-gov")}
 _MUSAN_ENTRY_OK = re.compile(r"^(public domain|cc0( 1\.0)?|(cc )?(attribution|by)( \d\.\d)?)$")
 _MUSAN_SEPARATOR = re.compile(r"^={10,}\s*$")
 
@@ -73,6 +76,8 @@ def _musan(raw: Path) -> set[str]:
     allowed: set[str] = set()
     for kind in MUSAN_KINDS:
         for sub in sorted(p for p in (base / kind).glob("*") if p.is_dir()):
+            if sub.name not in MUSAN_SUBFOLDERS[kind]:
+                continue  # dossier non relu : exclu
             license_file = sub / "LICENSE"
             if not license_file.is_file():
                 continue  # licence inconnue : exclu

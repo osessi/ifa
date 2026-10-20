@@ -10,7 +10,7 @@ import os
 import sys
 from pathlib import Path
 
-from .fetch import ChecksumError, fetch, pin
+from .fetch import ChecksumError, InsecureURLError, fetch, pin
 from .manifest import Dataset, LicenseError, ManifestError, check_training_sources, load_manifest
 
 DEFAULT_MANIFEST = Path(__file__).resolve().parent.parent / "datasets.json"
@@ -88,6 +88,6 @@ def main(argv: list[str] | None = None) -> int:
     args = parser.parse_args(argv)
     try:
         return args.func(args)
-    except (LicenseError, ManifestError, ChecksumError, ValueError) as e:
+    except (LicenseError, ManifestError, ChecksumError, InsecureURLError, ValueError) as e:
         print(f"erreur : {e}", file=sys.stderr)
         return 1

@@ -15,7 +15,7 @@ from pathlib import Path
 
 import pytest
 
-from ifa_ww.fetch import ChecksumError, fetch, pin, sha256_file
+from ifa_ww.fetch import ChecksumError, InsecureURLError, fetch, pin, sha256_file
 from ifa_ww.filters import allowed_clips
 from ifa_ww.manifest import (
     Dataset,
@@ -355,4 +355,114 @@ def test_pin_rejects_official_md5_mismatch(tmp_path, http_root):
         pin(ds, tmp_path / "data", manifest)
     [reloaded] = load_manifest(manifest)
     assert reloaded.sha256 == {}
+    assert list((tmp_path / "data" / "raw" / "jeu_test").iterdir()) == []
+
+
+# --- Durcissements (revue de la Task 1) ------------------------------------
+
+
+@pytest.mark.parametrize(
+    "license",
+    ["CC-BY-NC-4.0", "CC-BY-SA-4.0", "CC BY-ND 4.0", "CC BY-NC-SA 3.0", "Research only", "licence de recherche"],
+)
+def test_restrictive_license_string_rejected_even_if_marked_commercial(license):
+    ds = _ds(id="jeu_douteux", license=license, commercial_ok=True, use="train")
+    with pytest.raises(LicenseError, match="jeu_douteux"):
+        check_training_sources([ds])
+
+
+@pytest.mark.parametrize("license", ["CC0-1.0", "CC-BY-4.0", "Apache-2.0", "MIT", "CC0-1.0 / CC-BY-3.0 par clip"])
+def test_permissive_license_string_accepted(license):
+    check_training_sources([_ds(license=license)])
+
+
+def test_restrictive_license_allowed_for_eval():
+    check_training_sources([_ds(license="CC-BY-SA-4.0", commercial_ok=False, use="eval")])
+
+
+def test_musan_only_known_subfolders(tmp_path):
+    base = _fake_musan(tmp_path)
+    # Dossier inconnu avec une déclaration « public domain » : écarté quand même.
+    _touch(base / "noise/nouveau/LICENSE", "All recordings are in the Public Domain\n")
+    _touch(base / "noise/nouveau/noise-nouveau-0000.wav")
+    ds = _ds(id="musan", clip_filter="musan")
+    assert not any("nouveau" in c for c in allowed_clips(ds, tmp_path))
+
+
+@pytest.mark.parametrize(
+    "url",
+    ["http://example.org/a/jeu.tar.gz", "ftp://example.org/a/jeu.tar.gz", "file:///tmp/jeu.tar.gz"],
+)
+def test_manifest_requires_https(tmp_path, url):
+    with pytest.raises(ManifestError, match="https"):
+        load_manifest(_write_manifest(tmp_path / "m.json", _entry(urls=[url])))
+
+
+def test_fetch_refuses_insecure_url(tmp_path):
+    ds = _ds(urls=["http://example.org/a/jeu.tar.gz"], sha256={"jeu.tar.gz": _sha(PAYLOAD)})
+    with pytest.raises(InsecureURLError, match="https"):
+        fetch(ds, tmp_path / "data")
+    assert not (tmp_path / "data" / "raw" / "jeu_test" / "jeu.tar.gz").exists()
+
+
+def test_fetch_refuses_redirect_to_insecure_url(tmp_path):
+    www = tmp_path / "www"
+    www.mkdir()
+
+    class Redirect(http.server.BaseHTTPRequestHandler):
+        def do_GET(self):
+            self.send_response(302)
+            self.send_header("Location", "http://example.invalid/jeu.tar.gz")
+            self.end_headers()
+
+        def log_message(self, *args):
+            pass
+
+    server = http.server.ThreadingHTTPServer(("127.0.0.1", 0), Redirect)
+    threading.Thread(target=server.serve_forever, daemon=True).start()
+    try:
+        url = f"http://127.0.0.1:{server.server_address[1]}/jeu.tar.gz"
+        ds = _ds(urls=[url], sha256={"jeu.tar.gz": _sha(PAYLOAD)})
+        with pytest.raises(InsecureURLError, match="example.invalid"):
+            fetch(ds, tmp_path / "data")
+    finally:
+        server.shutdown()
+        server.server_close()
+    assert list((tmp_path / "data" / "raw" / "jeu_test").iterdir()) == []
+
+
+def test_redirect_from_https_to_http_refused():
+    import urllib.request
+
+    from ifa_ww.fetch import _SecureRedirect
+
+    req = urllib.request.Request("https://example.org/jeu.tar.gz")
+    with pytest.raises(InsecureURLError, match="http://example.org"):
+        _SecureRedirect().redirect_request(req, None, 302, "Found", {}, "http://example.org/jeu.tar.gz")
+    with pytest.raises(InsecureURLError):
+        _SecureRedirect().redirect_request(req, None, 302, "Found", {}, "http://127.0.0.1/jeu.tar.gz")
+
+
+def test_fetch_manual_copies_instead_of_linking(tmp_path):
+    src = tmp_path / "cv.tar.gz"
+    src.write_bytes(PAYLOAD)
+    ds = _ds(manual=True, urls=["https://example.org/page"], sha256={"cv.tar.gz": _sha(PAYLOAD)})
+    dest = fetch(ds, tmp_path / "data", manual_file=src) / "cv.tar.gz"
+    assert dest.stat().st_ino != src.stat().st_ino
+    assert dest.stat().st_nlink == 1
+    src.write_bytes(b"modifie apres coup")
+    assert dest.read_bytes() == PAYLOAD
+
+
+def test_fetch_manual_rehashes_copy(tmp_path, monkeypatch):
+    """Le fichier source change entre son hachage et sa copie : la copie est
+    rehachée et refusée."""
+    import ifa_ww.fetch as fetch_mod
+
+    src = tmp_path / "cv.tar.gz"
+    src.write_bytes(b"contenu change entre-temps")
+    ds = _ds(manual=True, urls=["https://example.org/page"], sha256={"cv.tar.gz": _sha(PAYLOAD)})
+    monkeypatch.setattr(fetch_mod, "sha256_file", lambda path: _sha(PAYLOAD))
+    with pytest.raises(ChecksumError, match="copie"):
+        fetch(ds, tmp_path / "data", manual_file=src)
     assert list((tmp_path / "data" / "raw" / "jeu_test").iterdir()) == []
