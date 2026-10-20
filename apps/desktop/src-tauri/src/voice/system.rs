@@ -54,15 +54,25 @@ impl SystemBackend {
         }
     }
 
-    fn dylib(&self) -> PathBuf {
+    /// Bibliothèque ONNX Runtime : celle du bundle ; à côté des modèles seulement en
+    /// développement (l'app distribuée ne charge que la bibliothèque signée de son bundle).
+    fn dylib(&self) -> Result<PathBuf, VoiceError> {
         let name = self.paths.onnxruntime_dylib();
-        let bundled = self.frameworks.as_ref().and_then(|dir| {
-            let file = name.file_name()?;
-            Some(dir.join(file))
-        });
+        let bundled = self
+            .frameworks
+            .as_ref()
+            .zip(name.file_name())
+            .map(|(dir, file)| dir.join(file))
+            .filter(|path| path.is_file());
         match bundled {
-            Some(path) if path.is_file() => path,
-            _ => name,
+            Some(path) => Ok(path),
+            None if cfg!(debug_assertions) => {
+                Self::require(&name)?;
+                Ok(name)
+            }
+            None => Err(VoiceError::Onnx(
+                "ONNX Runtime absent du bundle de l'application".into(),
+            )),
         }
     }
 
@@ -75,8 +85,7 @@ impl SystemBackend {
     }
 
     fn onnx(&self) -> Result<(), VoiceError> {
-        let dylib = self.dylib();
-        Self::require(&dylib)?;
+        let dylib = self.dylib()?;
         self.onnx.get_or_init(|| init_onnx(&dylib)).clone()
     }
 
@@ -170,6 +179,10 @@ impl Backend for SystemBackend {
             .map_err(|e| e.to_string())?;
         *self.cached.lock().unwrap() = Some(Some(profile.clone()));
         Ok(())
+    }
+
+    fn authenticate_owner(&self, reason: &str) -> bool {
+        super::auth::authenticate_owner(reason)
     }
 
     fn models_command(&self) -> String {

@@ -1,0 +1,19 @@
+{
+  "$schema": "../gen/schemas/desktop-schema.json",
+  "identifier": "voice-settings",
+  "description": "Fenêtre des réglages de la voix : état, voix de synthèse, salut, raccourci, micro.",
+  "windows": ["settings"],
+  "permissions": [
+    "core:default",
+    "allow-settings-get",
+    "allow-settings-set",
+    "allow-voice-status",
+    "allow-voice-list-voices",
+    "allow-voice-set-voice",
+    "allow-voice-say",
+    "allow-voice-retry-mic",
+    "allow-voice-set-ptt-shortcut",
+    "allow-voice-open-enroll",
+    "allow-voice-open-mic-settings"
+  ]
+}

@@ -99,11 +99,12 @@ pub fn shortcut_plugin<R: Runtime>() -> tauri::plugin::TauriPlugin<R> {
         .build()
 }
 
-/// Enregistre `shortcut` à la place du précédent.
-fn register_shortcut(app: &AppHandle, shortcut: Shortcut) -> Result<(), String> {
+/// Enregistre `shortcut` à la place du précédent. `default` : seulement si aucun raccourci
+/// n'est encore enregistré (le raccourci des réglages, s'il est arrivé avant, l'emporte).
+fn register_shortcut(app: &AppHandle, shortcut: Shortcut, default: bool) -> Result<(), String> {
     let state = app.state::<PttShortcut>();
     let mut current = state.0.lock().unwrap();
-    if *current == Some(shortcut) {
+    if *current == Some(shortcut) || (default && current.is_some()) {
         return Ok(());
     }
     let manager = app.global_shortcut();
@@ -116,10 +117,10 @@ fn register_shortcut(app: &AppHandle, shortcut: Shortcut) -> Result<(), String> 
 
 /// Enregistre le raccourci hors du fil principal : sur macOS, l'enregistrement est confié au
 /// fil principal et attendu.
-async fn register_off_main(app: &AppHandle, text: &str) -> Result<(), String> {
+async fn register_off_main(app: &AppHandle, text: &str, default: bool) -> Result<(), String> {
     let shortcut = parse_shortcut(text)?;
     let app = app.clone();
-    tauri::async_runtime::spawn_blocking(move || register_shortcut(&app, shortcut))
+    tauri::async_runtime::spawn_blocking(move || register_shortcut(&app, shortcut, default))
         .await
         .map_err(|e| e.to_string())?
 }
@@ -128,7 +129,7 @@ async fn register_off_main(app: &AppHandle, text: &str) -> Result<(), String> {
 pub fn register_default_shortcut(app: &AppHandle) {
     let app = app.clone();
     tauri::async_runtime::spawn(async move {
-        if let Err(e) = register_off_main(&app, DEFAULT_PTT_SHORTCUT).await {
+        if let Err(e) = register_off_main(&app, DEFAULT_PTT_SHORTCUT, true).await {
             log::warn!("raccourci pousser-pour-parler non enregistré : {e}");
         }
     });
@@ -151,7 +152,7 @@ pub async fn apply_voice_settings(app: AppHandle) {
         }
     }
     if let Some(text) = setting_str(&supervisor, PTT_SHORTCUT_KEY).await {
-        if let Err(e) = register_off_main(&app, &text).await {
+        if let Err(e) = register_off_main(&app, &text, false).await {
             log::warn!("raccourci enregistré invalide : {e}");
         }
     }
@@ -213,7 +214,7 @@ pub async fn voice_set_ptt_shortcut(
     supervisor: State<'_, Supervisor>,
     shortcut: String,
 ) -> Result<(), String> {
-    register_off_main(&app, &shortcut).await?;
+    register_off_main(&app, &shortcut, false).await?;
     supervisor
         .call(
             "settings.set",

@@ -20,7 +20,9 @@
     "disabled": {
       "micUnavailable": "micro indisponible",
       "modelsMissing": "modèles vocaux manquants",
-      "notEnrolled": "voix non enregistrée"
+      "notEnrolled": "voix non enregistrée",
+      "engineUnavailable": "moteur vocal indisponible",
+      "profileUnreadable": "empreinte vocale illisible"
     },
     "enroll": {
       "title": "Enregistrer ma voix",
@@ -71,7 +73,8 @@
           "kind": "stop",
           "text": "Fa, stop."
         }
-      ]
+      ],
+      "authFailed": "Authentification refusée : votre empreinte vocale actuelle est conservée."
     },
     "settings": {
       "title": "Voix",
@@ -95,7 +98,10 @@
         "transcribing": "Transcription",
         "speaking": "Ifa parle",
         "disabled": "Voix désactivée"
-      }
+      },
+      "engineUnavailable": "Le moteur vocal n’a pas pu démarrer (bibliothèque ONNX Runtime ou modèle illisible). Réinstallez l’application si le problème persiste.",
+      "profileUnreadable": "Votre empreinte vocale n’a pas pu être lue dans le trousseau. Autorisez l’accès puis réessayez.",
+      "retryProfile": "Réessayer"
     },
     "greeting": "Bonjour, qu'est-ce qu'on fait de beau aujourd'hui ?",
     "impostorPhrases": [

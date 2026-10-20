@@ -170,6 +170,13 @@ struct Fake {
     renders: Renders,
     plays: Arc<AtomicUsize>,
     command: String,
+    /// ONNX Runtime ne se charge pas (fichiers présents).
+    engine_broken: bool,
+    /// Le coffre ne se lit pas.
+    profile_error: AtomicBool,
+    /// Réponse de l'authentification du propriétaire, et nombre de demandes.
+    auth_grant: AtomicBool,
+    auths: AtomicUsize,
 }
 
 impl Fake {
@@ -187,6 +194,10 @@ impl Fake {
             renders: Renders::default(),
             plays: Arc::default(),
             command: "quelle heure est-il ?".into(),
+            engine_broken: false,
+            profile_error: AtomicBool::new(false),
+            auth_grant: AtomicBool::new(true),
+            auths: AtomicUsize::new(0),
         })
     }
 
@@ -224,6 +235,9 @@ impl Backend for Fake {
         Ok(Box::new(mic))
     }
     fn models(&self) -> Result<Models, VoiceError> {
+        if self.engine_broken {
+            return Err(VoiceError::Onnx("dylib illisible".into()));
+        }
         if !self.models {
             return Err(VoiceError::ModelMissing("silero_vad.onnx".into()));
         }
@@ -259,6 +273,9 @@ impl Backend for Fake {
         Box::new(move || Ok(Arc::new(FakeOutput(Arc::clone(&plays))) as Arc<dyn Output>))
     }
     fn load_profile(&self) -> Result<Option<VoiceProfile>, String> {
+        if self.profile_error.load(Ordering::SeqCst) {
+            return Err("accès au coffre refusé".into());
+        }
         Ok(self.profile.lock().unwrap().clone())
     }
     fn store_profile(&self, profile: &VoiceProfile) -> Result<(), String> {
@@ -267,6 +284,10 @@ impl Backend for Fake {
     }
     fn models_command(&self) -> String {
         "node scripts/fetch-models.mjs".into()
+    }
+    fn authenticate_owner(&self, _reason: &str) -> bool {
+        self.auths.fetch_add(1, Ordering::SeqCst);
+        self.auth_grant.load(Ordering::SeqCst)
     }
 }
 
@@ -288,6 +309,10 @@ impl Seen {
 }
 
 fn hub(backend: Arc<Fake>) -> (VoiceHub, Arc<Seen>) {
+    hub_with(backend, EnrollCfg::default())
+}
+
+fn hub_with(backend: Arc<Fake>, cfg: EnrollCfg) -> (VoiceHub, Arc<Seen>) {
     let seen = Arc::new(Seen::default());
     let (a, b, c, d) = (
         Arc::clone(&seen),
@@ -303,7 +328,7 @@ fn hub(backend: Arc<Fake>) -> (VoiceHub, Arc<Seen>) {
             d.greets.fetch_add(1, Ordering::SeqCst);
         }),
     };
-    (VoiceHub::new(backend, hooks), seen)
+    (VoiceHub::with_enroll_cfg(backend, hooks, cfg), seen)
 }
 
 fn state(state: StateName, reason: Option<Reason>) -> VoiceEventDto {
@@ -716,6 +741,11 @@ fn enrollment_stores_a_calibrated_profile_and_listens_again() {
         0,
         "pas de salut après l'enrôlement"
     );
+    assert_eq!(
+        backend.auths.load(Ordering::SeqCst),
+        0,
+        "premier enrôlement : pas d'authentification"
+    );
     hub.shutdown();
 }
 
@@ -780,4 +810,130 @@ fn cancelled_enrollment_keeps_the_previous_voice() {
     assert!(eventually(|| !hub.status().enrolling));
     assert_eq!(backend.profile.lock().unwrap().clone(), Some(profile()));
     hub.shutdown();
+}
+// --- revue : moteur indisponible, profil illisible, réenregistrement protégé -------------------
+
+#[test]
+fn engine_load_failure_is_not_reported_as_missing_models() {
+    let mut fake = Fake::new(MicAuth::Authorized, true, true, Some(profile()));
+    Arc::get_mut(&mut fake).unwrap().engine_broken = true;
+    let (hub, seen) = hub(Arc::clone(&fake));
+    hub.start();
+    assert!(eventually(|| seen
+        .voice()
+        .contains(&disabled(Reason::EngineUnavailable))));
+    let status = hub.status();
+    assert_eq!(status.reason, Some(Reason::EngineUnavailable));
+    assert_eq!(
+        status.models_command, None,
+        "pas de téléchargement à proposer"
+    );
+    assert!(!seen.voice().contains(&disabled(Reason::ModelsMissing)));
+    assert_eq!(fake.opens(), 0);
+    hub.shutdown();
+}
+
+#[test]
+fn unreadable_profile_is_reported_and_reread_on_retry() {
+    let backend = Fake::new(MicAuth::Authorized, true, true, Some(profile()));
+    backend.profile_error.store(true, Ordering::SeqCst);
+    let (hub, seen) = hub(Arc::clone(&backend));
+    hub.start();
+    assert!(eventually(|| seen
+        .voice()
+        .contains(&disabled(Reason::ProfileUnreadable))));
+    assert!(!seen.voice().contains(&disabled(Reason::NotEnrolled)));
+    assert_eq!(hub.status().reason, Some(Reason::ProfileUnreadable));
+    assert_eq!(backend.opens(), 0);
+    backend.profile_error.store(false, Ordering::SeqCst);
+    hub.retry_mic();
+    assert!(eventually(|| hub.status().state == StateName::Idle));
+    assert!(hub.status().enrolled);
+    hub.shutdown();
+}
+
+fn reenroll(grant: bool) -> (Arc<Fake>, Result<(), String>) {
+    let backend = Fake::new(MicAuth::Authorized, true, true, Some(profile()));
+    backend.auth_grant.store(grant, Ordering::SeqCst);
+    let _engine_mic = backend.feed();
+    let tx = backend.feed();
+    let (hub, seen) = hub(Arc::clone(&backend));
+    let rt = tokio::runtime::Builder::new_current_thread()
+        .enable_all()
+        .build()
+        .unwrap();
+    hub.start();
+    assert!(eventually(|| backend.opens() == 1));
+    wait_until(&rt, hub.enroll_start()).unwrap();
+    send(&tx, enrollment_frames());
+    assert!(eventually(|| seen
+        .enroll()
+        .contains(&EnrollEvent::Captured)));
+    let result = wait_until(&rt, hub.enroll_finish());
+    assert!(eventually(|| hub.status().state == StateName::Idle));
+    hub.shutdown();
+    (backend, result)
+}
+
+#[test]
+fn replacing_a_voiceprint_needs_the_owner() {
+    let (backend, result) = reenroll(false);
+    assert_eq!(result, Err("authFailed".to_string()));
+    assert_eq!(backend.auths.load(Ordering::SeqCst), 1);
+    assert_eq!(
+        backend.profile.lock().unwrap().clone(),
+        Some(profile()),
+        "l'ancienne empreinte reste"
+    );
+    let (backend, result) = reenroll(true);
+    assert_eq!(result, Ok(()));
+    assert_eq!(backend.auths.load(Ordering::SeqCst), 1);
+    let stored = backend.profile.lock().unwrap().clone().unwrap();
+    assert_ne!(stored, profile(), "nouveau profil calibré");
+}
+
+#[test]
+fn a_captured_but_unfinished_enrollment_times_out() {
+    let backend = Fake::new(MicAuth::Authorized, true, true, None);
+    let tx = backend.feed();
+    let cfg = EnrollCfg {
+        captured_timeout: Duration::from_millis(200),
+        ..EnrollCfg::default()
+    };
+    let (hub, seen) = hub_with(Arc::clone(&backend), cfg);
+    let rt = tokio::runtime::Builder::new_current_thread()
+        .enable_all()
+        .build()
+        .unwrap();
+    hub.start();
+    wait_until(&rt, hub.enroll_start()).unwrap();
+    send(&tx, enrollment_frames());
+    assert!(eventually(|| seen
+        .enroll()
+        .contains(&EnrollEvent::Captured)));
+    assert!(eventually(|| !hub.status().enrolling));
+    assert!(eventually(|| hub.say("Bonjour.").is_ok()), "la voix repart");
+    assert_eq!(backend.profile.lock().unwrap().clone(), None);
+    hub.shutdown();
+}
+
+#[test]
+fn a_panicking_job_does_not_stop_the_control_thread() {
+    let backend = Fake::new(MicAuth::Authorized, true, true, Some(profile()));
+    let (hub, _seen) = hub(Arc::clone(&backend));
+    hub.post(|_| panic!("tâche en échec"));
+    hub.start();
+    assert!(eventually(|| backend.opens() == 1));
+    hub.shutdown();
+}
+
+#[test]
+fn shutdown_without_a_control_thread_still_stops_the_engine() {
+    let backend = Fake::new(MicAuth::Authorized, true, true, Some(profile()));
+    let (hub, _seen) = hub(Arc::clone(&backend));
+    hub.start();
+    assert!(eventually(|| backend.opens() == 1));
+    hub.inner.control.lock().unwrap().take();
+    hub.shutdown();
+    assert!(hub.inner.state.lock().unwrap().engine.is_none());
 }

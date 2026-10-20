@@ -18,6 +18,7 @@
 //!   explicitement (un micro refusé livre des zéros sans erreur). Pas de nouvel essai
 //!   automatique : seulement sur le bouton « Réessayer le micro ».
 
+mod auth;
 pub mod commands;
 mod enroll;
 pub mod mic;
@@ -51,7 +52,8 @@ pub const GREETING_KEY: &str = "voice.greeting";
 pub const PTT_SHORTCUT_KEY: &str = "voice.ptt_shortcut";
 pub const TTS_VOICE_KEY: &str = "voice.tts_voice_id";
 /// Raccourci pousser-pour-parler par défaut.
-pub const DEFAULT_PTT_SHORTCUT: &str = "Alt+Space";
+/// Option+Maj+Espace : Option+Espace seul tape une espace insécable sur les claviers français.
+pub const DEFAULT_PTT_SHORTCUT: &str = "Alt+Shift+Space";
 /// Plus long texte que `voice_say` accepte.
 const MAX_SAY_CHARS: usize = 8000;
 /// Courte phrase rendue (sans être jouée) au démarrage : le premier rendu macOS prend ~1,2 s.
@@ -113,7 +115,13 @@ pub enum StateName {
 pub enum Reason {
     NotEnrolled,
     MicUnavailable,
+    /// Un fichier de modèle manque : la commande `fetch-models` est proposée.
     ModelsMissing,
+    /// Les fichiers sont là mais ONNX Runtime ou un modèle ne se charge pas : pas de
+    /// téléchargement à proposer.
+    EngineUnavailable,
+    /// Le profil vocal du coffre est illisible : ce n'est pas une invitation à réenregistrer.
+    ProfileUnreadable,
 }
 
 fn state_parts(state: VoiceState) -> (StateName, Option<Reason>) {
@@ -201,6 +209,14 @@ pub struct VoiceStatus {
     pub enrolling: bool,
 }
 
+/// Raison pour laquelle le moteur tourne sourd, à la place du « non enrôlé » qu'il annonce.
+fn deaf_reason(error: &VoiceError) -> Reason {
+    match error {
+        VoiceError::ModelMissing(_) => Reason::ModelsMissing,
+        _ => Reason::EngineUnavailable,
+    }
+}
+
 /// Voix de synthèse proposée dans les réglages.
 #[derive(Debug, Clone, PartialEq, Eq, Serialize)]
 #[serde(rename_all = "camelCase")]
@@ -257,6 +273,9 @@ pub trait Backend: Send + Sync + 'static {
     fn store_profile(&self, profile: &VoiceProfile) -> Result<(), String>;
     /// Commande qui télécharge les modèles.
     fn models_command(&self) -> String;
+    /// Authentifie le propriétaire (Touch ID ou mot de passe) ; bloquant, jamais sur le fil
+    /// principal. Exigé avant de remplacer une empreinte existante.
+    fn authenticate_owner(&self, reason: &str) -> bool;
 }
 
 /// Ce que la voix demande au reste de l'app.
@@ -337,7 +356,11 @@ impl AudioSource for UnavailableMic {
 
 type Job = Box<dyn FnOnce(&Arc<Inner>) + Send>;
 
+/// Raison donnée au propriétaire qui remplace son empreinte (Touch ID ou mot de passe).
+const REENROLL_REASON: &str = "remplacer votre empreinte vocale";
+
 struct Session {
+    id: u64,
     cancel: Arc<AtomicBool>,
     /// Capture terminée (ou en échec), en attente de `voice_enroll_finish`.
     done: crossbeam_channel::Receiver<Result<enroll::Captured, String>>,
@@ -345,10 +368,14 @@ struct Session {
 
 struct HubState {
     engine: Option<VoiceEngine>,
-    state: VoiceState,
+    state: (StateName, Option<Reason>),
     profile: Option<VoiceProfile>,
-    models_missing: bool,
+    /// Le moteur tourne sourd pour cette raison (modèles, moteur, profil illisible).
+    deaf: Option<Reason>,
+    /// Le coffre n'a pas pu être lu : il contient peut-être une empreinte.
+    profile_unreadable: bool,
     session: Option<Session>,
+    next_session: u64,
 }
 
 struct Inner {
@@ -389,10 +416,12 @@ impl VoiceHub {
             hooks,
             state: Mutex::new(HubState {
                 engine: None,
-                state: VoiceState::Disabled(DisabledReason::NotEnrolled),
+                state: (StateName::Disabled, Some(Reason::NotEnrolled)),
                 profile: None,
-                models_missing: false,
+                deaf: None,
+                profile_unreadable: false,
                 session: None,
+                next_session: 0,
             }),
             control: Mutex::new(None),
             voice: Arc::new(Mutex::new(String::new())),
@@ -407,9 +436,11 @@ impl VoiceHub {
             .name("ifa-voice-control".into())
             .spawn(move || {
                 for job in rx {
-                    match weak.upgrade() {
-                        Some(inner) => job(&inner),
-                        None => return,
+                    let Some(inner) = weak.upgrade() else { return };
+                    // Une tâche qui panique ne doit pas emporter le fil de contrôle.
+                    let run = std::panic::AssertUnwindSafe(|| job(&inner));
+                    if std::panic::catch_unwind(run).is_err() {
+                        log::error!("tâche de la voix interrompue par une panique");
                     }
                 }
             })
@@ -418,8 +449,8 @@ impl VoiceHub {
         Self { inner }
     }
 
-    fn post(&self, job: impl FnOnce(&Arc<Inner>) + Send + 'static) {
-        self.inner.post(job);
+    fn post(&self, job: impl FnOnce(&Arc<Inner>) + Send + 'static) -> bool {
+        self.inner.post(job)
     }
 
     /// Exécute `job` sur le fil de contrôle et attend son résultat sans bloquer un fil tokio.
@@ -438,17 +469,20 @@ impl VoiceHub {
     /// faite que si une voix est déjà enregistrée.
     pub fn start(&self) {
         self.post(|inner| {
-            match inner.backend.load_profile() {
-                Ok(profile) => inner.state.lock().unwrap().profile = profile,
-                Err(e) => log::error!("profil vocal illisible : {e}"),
-            }
+            inner.load_profile();
             inner.restart(true);
         });
     }
 
-    /// Nouvel essai du micro, sur action de l'utilisateur.
+    /// Nouvel essai, sur action de l'utilisateur : relit le profil s'il était illisible, puis
+    /// rouvre le micro.
     pub fn retry_mic(&self) {
-        self.post(|inner| inner.restart(true));
+        self.post(|inner| {
+            if inner.state.lock().unwrap().profile_unreadable {
+                inner.load_profile();
+            }
+            inner.restart(true);
+        });
     }
 
     pub fn say(&self, text: &str) -> Result<(), String> {
@@ -476,22 +510,17 @@ impl VoiceHub {
     }
 
     pub fn status(&self) -> VoiceStatus {
-        let (state, enrolled, models_missing, enrolling) = {
+        let ((name, reason), enrolled, enrolling) = {
             let s = self.inner.state.lock().unwrap();
-            (
-                s.state,
-                s.profile.is_some(),
-                s.models_missing,
-                s.session.is_some(),
-            )
+            (s.state, s.profile.is_some(), s.session.is_some())
         };
-        let (name, reason) = state_parts(state);
         VoiceStatus {
             state: name,
             reason,
             enrolled,
             mic: self.inner.backend.mic().status(),
-            models_command: models_missing.then(|| self.inner.backend.models_command()),
+            models_command: (reason == Some(Reason::ModelsMissing))
+                .then(|| self.inner.backend.models_command()),
             enrolling,
         }
     }
@@ -521,7 +550,8 @@ impl VoiceHub {
     }
 
     /// Attend la fin de la capture, calcule l'empreinte et les seuils, les range dans le coffre
-    /// et relance la voix.
+    /// et relance la voix. Remplacer une empreinte existante exige d'authentifier le
+    /// propriétaire.
     pub async fn enroll_finish(&self) -> Result<(), String> {
         self.run(|inner| inner.enroll_finish()).await?
     }
@@ -530,19 +560,12 @@ impl VoiceHub {
         if let Some(session) = &self.inner.state.lock().unwrap().session {
             session.cancel.store(true, Ordering::Release);
         }
-        self.post(|inner| {
-            let session = inner.state.lock().unwrap().session.take();
-            if let Some(session) = session {
-                session.cancel.store(true, Ordering::Release);
-                // Le fil de capture s'arrête à sa trame suivante.
-                let _ = session.done.recv_timeout(Duration::from_secs(2));
-                inner.restart(false);
-            }
-        });
+        self.post(|inner| inner.close_session(None));
     }
 
     /// Arrête la voix quand l'app quitte. Appelé depuis le fil principal : n'attend le fil de
-    /// contrôle que [`EXIT_WAIT`] au plus.
+    /// contrôle que [`EXIT_WAIT`] au plus. Si ce fil n'existe plus, le moteur est arrêté sur un
+    /// fil détaché (jamais sur le fil principal).
     pub fn shutdown(&self) {
         let (tx, rx) = crossbeam_channel::bounded(1);
         let engine = {
@@ -555,19 +578,46 @@ impl VoiceHub {
         if let Some(engine) = &engine {
             engine.stop_speaking();
         }
-        self.post(move |_| {
-            drop(engine);
+        let slot = Arc::new(Mutex::new(engine));
+        let job_slot = Arc::clone(&slot);
+        let posted = self.post(move |_| {
+            drop(job_slot.lock().unwrap().take());
             let _ = tx.send(());
         });
-        let _ = rx.recv_timeout(EXIT_WAIT);
+        if posted {
+            let _ = rx.recv_timeout(EXIT_WAIT);
+        } else if let Some(engine) = slot.lock().unwrap().take() {
+            let _ = std::thread::Builder::new()
+                .name("ifa-voice-shutdown".into())
+                .spawn(move || drop(engine));
+        }
         self.inner.control.lock().unwrap().take();
     }
 }
 
 impl Inner {
-    fn post(&self, job: impl FnOnce(&Arc<Inner>) + Send + 'static) {
-        if let Some(tx) = self.control.lock().unwrap().as_ref() {
-            let _ = tx.send(Box::new(job));
+    /// Poste une tâche sur le fil de contrôle ; `false` s'il n'existe plus.
+    fn post(&self, job: impl FnOnce(&Arc<Inner>) + Send + 'static) -> bool {
+        match self.control.lock().unwrap().as_ref() {
+            Some(tx) => tx.send(Box::new(job)).is_ok(),
+            None => false,
+        }
+    }
+
+    /// Lit le profil du coffre. Une erreur n'est pas confondue avec l'absence d'empreinte.
+    fn load_profile(&self) {
+        match self.backend.load_profile() {
+            Ok(profile) => {
+                let mut s = self.state.lock().unwrap();
+                s.profile = profile;
+                s.profile_unreadable = false;
+            }
+            Err(e) => {
+                log::error!("profil vocal illisible : {e}");
+                let mut s = self.state.lock().unwrap();
+                s.profile = None;
+                s.profile_unreadable = true;
+            }
         }
     }
 
@@ -581,17 +631,23 @@ impl Inner {
     /// (Re)démarre le moteur selon le profil, les modèles et le micro.
     fn restart(self: &Arc<Self>, may_ask: bool) {
         self.stop_engine();
-        let profile = self.state.lock().unwrap().profile.clone();
+        let (profile, unreadable) = {
+            let s = self.state.lock().unwrap();
+            (s.profile.clone(), s.profile_unreadable)
+        };
         let mut cfg = EngineCfg::default();
-        let (models, missing) = match self.backend.models() {
-            Ok(models) => (models, false),
+        let (models, mut deaf) = match self.backend.models() {
+            Ok(models) => (models, None),
             Err(e) => {
                 log::warn!("voix sans modèles : {e}");
-                (no_models(), true)
+                (no_models(), Some(deaf_reason(&e)))
             }
         };
-        // Sans modèles, le moteur tourne sourd : aucune empreinte, aucun micro.
-        let voiceprint = if missing {
+        if deaf.is_none() && unreadable {
+            deaf = Some(Reason::ProfileUnreadable);
+        }
+        // Sourd (modèles, moteur, profil illisible) : aucune empreinte, aucun micro.
+        let voiceprint = if deaf.is_some() {
             None
         } else {
             profile.as_ref().map(|p| p.print.clone())
@@ -615,19 +671,19 @@ impl Inner {
         };
         {
             let mut s = self.state.lock().unwrap();
-            s.models_missing = missing;
-            s.state = if missing {
-                VoiceState::Disabled(DisabledReason::ModelsMissing)
+            s.deaf = deaf;
+            if let Some(reason) = deaf {
+                s.state = (StateName::Disabled, Some(reason));
             } else if voiceprint.is_none() {
-                VoiceState::Disabled(DisabledReason::NotEnrolled)
-            } else {
-                s.state
-            };
+                s.state = (StateName::Disabled, Some(Reason::NotEnrolled));
+            }
         }
         let mut synth = self.backend.synth();
         if !self.prewarmed.swap(true, Ordering::AcqRel) {
-            // Fil de contrôle (jamais le fil principal) ; le moteur n'existe pas encore.
-            if let Err(e) = synth.render(PREWARM_TEXT, &self.voice.lock().unwrap().clone()) {
+            // Fil de contrôle (jamais le fil principal) ; le moteur n'existe pas encore. La voix
+            // est copiée : le verrou n'est pas tenu pendant le rendu.
+            let voice = self.voice.lock().unwrap().clone();
+            if let Err(e) = synth.render(PREWARM_TEXT, &voice) {
                 log::warn!("préchauffage de la voix impossible : {e}");
             }
         }
@@ -651,20 +707,23 @@ impl Inner {
 
     /// Événement du moteur (sur son fil).
     fn on_event(&self, event: VoiceEvent) {
-        let event = match event {
-            // Sans modèles, le moteur sourd se dit « non enrôlé » : la vraie cause est autre.
-            VoiceEvent::State(VoiceState::Disabled(DisabledReason::NotEnrolled))
-                if self.state.lock().unwrap().models_missing =>
-            {
-                VoiceEvent::State(VoiceState::Disabled(DisabledReason::ModelsMissing))
-            }
-            other => other,
-        };
+        let mut dto = VoiceEventDto::from(&event);
         match &event {
             VoiceEvent::State(state) => {
                 let enrolled = {
                     let mut s = self.state.lock().unwrap();
-                    s.state = *state;
+                    // Le moteur sourd se dit « non enrôlé » : la vraie cause est autre.
+                    if let (VoiceState::Disabled(DisabledReason::NotEnrolled), Some(reason)) =
+                        (state, s.deaf)
+                    {
+                        dto = VoiceEventDto::State {
+                            state: StateName::Disabled,
+                            reason: Some(reason),
+                        };
+                    }
+                    if let VoiceEventDto::State { state, reason } = &dto {
+                        s.state = (*state, *reason);
+                    }
                     s.profile.is_some()
                 };
                 if *state == VoiceState::Idle
@@ -680,10 +739,27 @@ impl Inner {
                 at: now_ms(),
             }),
             VoiceEvent::Error(message) => log::warn!("voix : {message}"),
-            VoiceEvent::Rejected { score } => log::info!("voix refusée (score {score:.2})"),
+            VoiceEvent::Rejected { score } => log::debug!("voix refusée (score {score:.2})"),
             _ => {}
         }
-        (self.hooks.emit_voice)(VoiceEventDto::from(&event));
+        (self.hooks.emit_voice)(dto);
+    }
+
+    /// Ferme la session d'enrôlement (`id` : seulement celle-là) et relance la voix.
+    fn close_session(self: &Arc<Self>, id: Option<u64>) {
+        let session = {
+            let mut s = self.state.lock().unwrap();
+            match &s.session {
+                Some(current) if id.is_none_or(|id| id == current.id) => s.session.take(),
+                _ => None,
+            }
+        };
+        if let Some(session) = session {
+            session.cancel.store(true, Ordering::Release);
+            // Le fil de capture s'arrête à sa trame suivante.
+            let _ = session.done.recv_timeout(Duration::from_secs(2));
+            self.restart(false);
+        }
     }
 
     fn enroll_start(self: &Arc<Self>) -> Result<(), String> {
@@ -693,10 +769,13 @@ impl Inner {
         if !ensure_mic(self.backend.mic(), true) {
             return Err("micDenied".into());
         }
-        let vad = self.backend.enroll_vad().map_err(|e| match e {
-            VoiceError::ModelMissing(_) => "modelsMissing".to_string(),
-            other => other.to_string(),
-        })?;
+        let vad = self
+            .backend
+            .enroll_vad()
+            .map_err(|e| match deaf_reason(&e) {
+                Reason::ModelsMissing => "modelsMissing".to_string(),
+                _ => "engineUnavailable".to_string(),
+            })?;
         // Le moteur libère le micro et se tait pendant l'enrôlement.
         self.stop_engine();
         let mut source = match self.backend.open_mic() {
@@ -708,10 +787,17 @@ impl Inner {
         };
         let cancel = Arc::new(AtomicBool::new(false));
         let (tx, rx) = crossbeam_channel::bounded(1);
-        self.state.lock().unwrap().session = Some(Session {
-            cancel: Arc::clone(&cancel),
-            done: rx,
-        });
+        let id = {
+            let mut s = self.state.lock().unwrap();
+            s.next_session += 1;
+            let id = s.next_session;
+            s.session = Some(Session {
+                id,
+                cancel: Arc::clone(&cancel),
+                done: rx,
+            });
+            id
+        };
         let weak = Arc::downgrade(self);
         let cfg = self.enroll_cfg.clone();
         std::thread::Builder::new()
@@ -743,14 +829,16 @@ impl Inner {
                 }
                 let _ = tx.send(result);
                 // Capture en échec : la session est close et la voix repart d'elle-même (la
-                // fenêtre peut être fermée sans rien d'autre).
+                // fenêtre peut être fermée sans rien d'autre). Capture réussie mais jamais
+                // terminée (`voice_enroll_finish`) : close après `captured_timeout`.
                 if failed {
                     if let Some(inner) = weak.upgrade() {
-                        inner.post(|inner| {
-                            if inner.state.lock().unwrap().session.take().is_some() {
-                                inner.restart(false);
-                            }
-                        });
+                        inner.post(move |inner| inner.close_session(Some(id)));
+                    }
+                } else {
+                    std::thread::sleep(cfg.captured_timeout);
+                    if let Some(inner) = weak.upgrade() {
+                        inner.post(move |inner| inner.close_session(Some(id)));
                     }
                 }
             })
@@ -769,7 +857,15 @@ impl Inner {
             .map(|s| s.done.clone())
             .ok_or("aucun enrôlement en cours")?;
         let captured = done.recv().map_err(|_| "enrôlement interrompu".to_string());
-        if self.state.lock().unwrap().session.take().is_none() {
+        let (session, replacing) = {
+            let mut s = self.state.lock().unwrap();
+            // Un coffre illisible contient peut-être une empreinte : même protection.
+            (
+                s.session.take(),
+                s.profile.is_some() || s.profile_unreadable,
+            )
+        };
+        if session.is_none() {
             // Annulé pendant l'attente : la voix a déjà été relancée.
             return Err("cancelled".into());
         }
@@ -784,8 +880,15 @@ impl Inner {
             );
             let profile = enroll::build_profile(model.as_mut(), &captured, impostors)
                 .map_err(|e| enroll_message(&e))?;
+            // Remplacer l'empreinte du propriétaire exige qu'il s'authentifie (Touch ID ou mot
+            // de passe) ; le premier enrôlement, non.
+            if replacing && !self.backend.authenticate_owner(REENROLL_REASON) {
+                return Err("authFailed".to_string());
+            }
             self.backend.store_profile(&profile)?;
-            self.state.lock().unwrap().profile = Some(profile);
+            let mut s = self.state.lock().unwrap();
+            s.profile = Some(profile);
+            s.profile_unreadable = false;
             Ok(())
         });
         // Nouvelle empreinte ou ancienne, la voix repart ; le micro vient d'être autorisé.

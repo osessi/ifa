@@ -22,7 +22,7 @@ interface VoiceInfo {
 }
 
 const t = fr.voice.settings;
-const DEFAULT_SHORTCUT = 'Alt+Space';
+const DEFAULT_SHORTCUT = 'Alt+Shift+Space';
 
 async function setting<T>(key: string, fallback: T): Promise<T> {
   try {
@@ -89,15 +89,25 @@ export function VoiceSettings() {
           <code className="command">{status.modelsCommand}</code>
         </>
       )}
+      {status?.reason === 'engineUnavailable' && <p>{t.engineUnavailable}</p>}
+      {status?.reason === 'profileUnreadable' && (
+        <p>
+          {t.profileUnreadable}{' '}
+          <button onClick={() => void invoke('voice_retry_mic')}>{t.retryProfile}</button>
+        </p>
+      )}
       {status?.reason === 'micUnavailable' && (
         <p>
           <button onClick={() => void invoke('voice_retry_mic')}>{t.retryMic}</button>{' '}
           <button onClick={() => void invoke('voice_open_mic_settings')}>{t.openMicSettings}</button>
         </p>
       )}
-      <p>
-        <button onClick={() => void invoke('voice_open_enroll')}>{status?.enrolled ? t.reenroll : t.enroll}</button>
-      </p>
+      {/* An unreadable profile may still hold a voiceprint: no silent invitation to enrol. */}
+      {status?.reason !== 'profileUnreadable' && (
+        <p>
+          <button onClick={() => void invoke('voice_open_enroll')}>{status?.enrolled ? t.reenroll : t.enroll}</button>
+        </p>
+      )}
 
       <label>
         {t.voice}

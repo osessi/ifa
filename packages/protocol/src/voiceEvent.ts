@@ -2,7 +2,14 @@
 export type VoiceStateName = 'disabled' | 'idle' | 'listening' | 'verifying' | 'transcribing' | 'speaking';
 
 /** Why the voice is disabled. */
-export type VoiceDisabledReason = 'notEnrolled' | 'micUnavailable' | 'modelsMissing';
+export type VoiceDisabledReason =
+  | 'notEnrolled'
+  | 'micUnavailable'
+  | 'modelsMissing'
+  /** ONNX Runtime or a model failed to load although the files are present. */
+  | 'engineUnavailable'
+  /** The voiceprint could not be read from the keychain (not the same as "not enrolled"). */
+  | 'profileUnreadable';
 
 /** Payload of the `voice-event` Tauri event. */
 export type VoiceEvent =

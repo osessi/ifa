@@ -47,6 +47,9 @@ pub struct EnrollCfg {
     /// Segmenteur des phrases : une pause plus longue qu'en usage normal, pour ne pas couper
     /// « Ifa, … » à la virgule.
     pub phrases: SegmenterCfg,
+    /// Capture terminée mais jamais validée (`voice_enroll_finish`) : la session est close après
+    /// ce délai et la voix repart.
+    pub captured_timeout: std::time::Duration,
 }
 
 impl Default for EnrollCfg {
@@ -62,6 +65,7 @@ impl Default for EnrollCfg {
                 max_segment_ms: 10_000,
                 ..SegmenterCfg::default()
             },
+            captured_timeout: std::time::Duration::from_secs(300),
         }
     }
 }

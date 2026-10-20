@@ -55,6 +55,7 @@ struct Scores {
     other_short: f32,
     mix_whole: f32,
     mix_window: f32,
+    mix_short: f32,
 }
 
 impl Default for Scores {
@@ -69,6 +70,7 @@ impl Default for Scores {
             other_short: 0.30,
             mix_whole: 0.75,
             mix_window: 0.30,
+            mix_short: 0.30,
         }
     }
 }
@@ -100,7 +102,8 @@ impl Embedder for FakeModel {
             s.stop
         } else if near(MIX) {
             match pcm.len() {
-                n if n <= SR => s.mix_window,
+                n if n == SR => s.mix_window,
+                n if n < SR => s.mix_short,
                 _ => s.mix_whole,
             }
         } else if near(OTHER) {
@@ -376,13 +379,13 @@ fn impostor_above_the_owner_refuses_the_calibration() {
 fn floor_stays_above_short_impostor_chunks() {
     let mut model = FakeModel::new(Scores {
         owner_short: 0.60,
-        other_short: 0.56,
+        other_short: 0.52,
         ..Scores::default()
     });
     let cal = calibrate(&mut model, &print(), &input(5, 3, 2)).unwrap();
-    // 0,60 − 0,05 = 0,55 < 0,56 + 0,05 → 0,61, sous le seuil d'acceptation.
+    // 0,60 − 0,05 = 0,55 < 0,52 + 0,05 → 0,57, sous le 5e centile du propriétaire (0,60).
     assert!(
-        close(cal.thresholds.follow_up_floor, 0.61),
+        close(cal.thresholds.follow_up_floor, 0.57),
         "{:?}",
         cal.thresholds
     );
@@ -553,4 +556,46 @@ fn fixtures_calibrate_within_bounds_and_still_reject_the_other_voice() {
     let other = model.embed(&wav_pcm("other_ifa_cmd_2.wav")).unwrap();
     let (ok, score) = verify(&print, &other, t.accept);
     assert!(!ok, "autre voix acceptée à {score} (seuil {})", t.accept);
+}
+
+/// Plancher relevé au-dessus du propriétaire : refusé, comme pour l'acceptation.
+#[test]
+fn floor_above_the_owner_refuses_the_calibration() {
+    let mut model = FakeModel::new(Scores {
+        owner_short: 0.60,
+        other_short: 0.56,
+        ..Scores::default()
+    });
+    let err = calibrate(&mut model, &print(), &input(5, 3, 2)).unwrap_err();
+    assert!(
+        matches!(err, CalibrationError::ThinMargin { .. }),
+        "{err:?}"
+    );
+}
+
+/// Un mélange compte par son segment entier et ses fenêtres de 1 s (pas ses morceaux de
+/// 0,75 s) ; son reste final court est jugé au plancher.
+#[test]
+fn mix_counts_its_windows_and_its_trailing_part_at_the_floor() {
+    let mut mix = clip(MIX, 1.5);
+    mix.extend(vec![0.0f32; SR * 3 / 10]);
+    mix.extend(clip(MIX, 0.8));
+    let mut model = FakeModel::new(Scores {
+        mix_whole: 0.75,
+        mix_window: 0.30,
+        mix_short: 0.62,
+        ..Scores::default()
+    });
+    let clips = CalibrationInput {
+        mixes: vec![mix],
+        ..input(5, 3, 2)
+    };
+    let cal = calibrate(&mut model, &print(), &clips).unwrap();
+    assert!(close(cal.report.max_mix, 0.30), "{:?}", cal.report);
+    // Plancher : 0,70 − 0,05 = 0,65 < 0,62 + 0,05 → 0,67.
+    assert!(
+        close(cal.thresholds.follow_up_floor, 0.67),
+        "{:?}",
+        cal.thresholds
+    );
 }

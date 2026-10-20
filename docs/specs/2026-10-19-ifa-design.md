@@ -297,7 +297,7 @@ Ifa utilise l'ordinateur comme un humain, dans **n'importe quelle application ou
   - banc audio : enregistrements de référence pour le mot d'éveil, l'empreinte vocale et les tapotements.
 - **Performance** : budget mesuré en continu (processeur et mémoire au repos, latence entre le mot d'éveil et la première réaction). Un dépassement fait échouer les tests.
 - **Distribution** : application signée et notarisée sur Mac, signée sur Windows, AppImage / .deb / .rpm sur Linux. Mises à jour automatiques via le module de mise à jour de Tauri. Les modèles locaux sont téléchargés au premier lancement, avec vérification d'intégrité.
-  Sur Mac, la signature avec le runtime renforcé (exigé par la notarisation) doit déclarer le droit `com.apple.security.device.audio-input`, sans quoi le micro reste muet ; `Info.plist` porte déjà `NSMicrophoneUsageDescription`. Version minimale : macOS 10.15 (whisper.cpp).
+  Sur Mac, la signature avec le runtime renforcé (exigé par la notarisation) doit déclarer le droit `com.apple.security.device.audio-input`, sans quoi le micro reste muet ; `Info.plist` porte déjà `NSMicrophoneUsageDescription`. Version minimale : macOS 13.4 (bibliothèque ONNX Runtime livrée, `minos` 13.4).
 - **Licences** : chaque dépendance est vérifiée pour rester compatible avec une future diffusion open source ou payante.
 
 ## 16. Ordre de construction **[Choix du concepteur]**

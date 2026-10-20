@@ -25,6 +25,8 @@ const t = fr.voice.enroll;
 function errorText(message: string): string {
   if (message === 'micDenied') return t.micDenied;
   if (message === 'modelsMissing') return fr.voice.disabled.modelsMissing;
+  if (message === 'engineUnavailable') return fr.voice.settings.engineUnavailable;
+  if (message === 'authFailed') return t.authFailed;
   return t.failed.replace('{message}', message);
 }
 

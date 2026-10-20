@@ -272,7 +272,10 @@ const SHORT_HOP_SAMPLES: usize = SAMPLE_RATE as usize / 4;
 struct ClipScores {
     whole: f32,
     windows: Vec<f32>,
-    short: Vec<f32>,
+    /// Ce que le moteur juge au plancher : clip de moins de 1 s, ou reste final court.
+    trailing: Vec<f32>,
+    /// Morceaux de 0,75 s de la voix (une suite courte possible), pour le plancher.
+    chunks: Vec<f32>,
     /// Le moteur refuserait ce clip faute de voix à juger (moins de 1 s de voix).
     unjudged: bool,
 }
@@ -310,13 +313,14 @@ fn clip_scores(
     let mut scored = ClipScores {
         whole,
         windows: Vec::new(),
-        short: Vec::new(),
+        trailing: Vec::new(),
+        chunks: Vec::new(),
         unjudged: false,
     };
     // Sous 1 s d'audio, le moteur juge le clip entier au plancher.
     if pcm.len() < WINDOW_SAMPLES {
         if pcm.len() >= short_len() {
-            scored.short.push(whole);
+            scored.trailing.push(whole);
         }
         return Ok(scored);
     }
@@ -325,7 +329,7 @@ fn clip_scores(
     for group in &groups {
         if group.len() < WINDOW_SAMPLES {
             if group.len() >= short_len() {
-                scored.short.push(score(model, print, group)?);
+                scored.trailing.push(score(model, print, group)?);
             }
             continue;
         }
@@ -335,7 +339,7 @@ fn clip_scores(
         }
         for start in short_starts(group.len()) {
             let chunk = &group[start..start + short_len()];
-            scored.short.push(score(model, print, chunk)?);
+            scored.chunks.push(score(model, print, chunk)?);
         }
     }
     Ok(scored)
@@ -418,7 +422,8 @@ pub fn calibrate(
         }
         whole.push(s.whole);
         windows.extend(s.windows);
-        short.extend(s.short);
+        short.extend(s.trailing);
+        short.extend(s.chunks);
     }
     let command_mean = whole.iter().sum::<f32>() / whole.len() as f32;
     if command_mean - WEAK_VOICE_BASE < MIN_OWNER_LEAD {
@@ -444,7 +449,8 @@ pub fn calibrate(
         }
         impostor_scores.push(s.whole);
         impostor_scores.extend(s.windows);
-        impostor_short.extend(s.short);
+        impostor_short.extend(s.trailing);
+        impostor_short.extend(s.chunks);
     }
     let mut max_mix = 0.0f32;
     for pcm in input.mixes.iter().filter(|p| p.len() >= MIN_EMBED_SAMPLES) {
@@ -452,14 +458,12 @@ pub fn calibrate(
         if s.unjudged {
             continue;
         }
-        // Le moteur accepte un mélange seulement si toutes ses fenêtres passent : son score
-        // est la plus basse.
-        let lowest = s
-            .windows
-            .iter()
-            .chain(&s.short)
-            .fold(s.whole, |m, &x| m.min(x));
+        // Le moteur accepte un mélange seulement si le segment entier et toutes ses fenêtres
+        // de 1 s passent le seuil d'acceptation : son score est la plus basse de ces valeurs.
+        // Un reste final court est jugé au plancher : il compte parmi les morceaux courts.
+        let lowest = s.windows.iter().fold(s.whole, |m, &x| m.min(x));
         impostor_scores.push(lowest);
+        impostor_short.extend(s.trailing);
         max_mix = max_mix.max(lowest);
     }
     let max_impostor = max_of(impostor_scores.iter().copied());
@@ -485,7 +489,20 @@ pub fn calibrate(
         .unwrap_or(FOLLOW_UP_FLOOR)
         .clamp(MIN_FLOOR, accept);
     if !impostor_short.is_empty() && floor - max_impostor_short < FLOOR_IMPOSTOR_MARGIN {
-        floor = (max_impostor_short + FLOOR_IMPOSTOR_MARGIN).min(accept);
+        // Comme pour l'acceptation : le plancher monte, et s'il dépasse alors le seuil
+        // d'acceptation ou le 5e centile du propriétaire, l'enrôlement est refusé.
+        floor = max_impostor_short + FLOOR_IMPOSTOR_MARGIN;
+        let owner_short_low = if short.is_empty() {
+            f32::INFINITY
+        } else {
+            percentile(&short, 0.05)
+        };
+        if floor > accept || floor > owner_short_low {
+            return Err(CalibrationError::ThinMargin {
+                accept: floor,
+                impostor: max_impostor_short,
+            });
+        }
     }
 
     let mut stop_scores = Vec::with_capacity(stops);
