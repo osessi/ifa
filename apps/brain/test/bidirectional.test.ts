@@ -96,4 +96,38 @@ describe('RpcServer bidirectional', () => {
     expect(seen).toEqual(['k']);
     expect(t.written).toHaveLength(0);
   });
+  it('request_bad_params_rejects_without_throwing', async () => {
+    const t = setup();
+    let p: Promise<unknown> | undefined;
+    expect(() => {
+      p = t.server.request('secrets.get', {} as never);
+    }).not.toThrow();
+    await expect(p).rejects.toBeDefined();
+    expect(t.written).toHaveLength(0);
+  });
+
+  it('request_write_failure_cleans_pending', async () => {
+    vi.useFakeTimers({ toFake: ['setTimeout', 'clearTimeout'] });
+    const input = new PassThrough();
+    const output = new PassThrough();
+    const server = new RpcServer(input, output);
+    server.start();
+    vi.spyOn(output, 'write').mockImplementation(() => {
+      throw new Error('boom');
+    });
+    await expect(server.request('hardware.probe', undefined)).rejects.toThrow('boom');
+    expect(vi.getTimerCount()).toBe(0);
+    expect((server as unknown as { pendingRequests: Map<string, unknown> }).pendingRequests.size).toBe(0);
+  });
+
+  it('input_end_rejects_pending_requests', async () => {
+    const input = new PassThrough();
+    const output = new PassThrough();
+    const server = new RpcServer(input, output);
+    server.start();
+    const p = server.request('hardware.probe', undefined);
+    const assertion = expect(p).rejects.toBeInstanceOf(RemoteError);
+    input.end();
+    await assertion;
+  });
 });

@@ -111,7 +111,9 @@ export class RpcServer {
     params: z.input<(typeof coreMethods)[M]['params']>,
     opts: { timeoutMs?: number } = {},
   ): Promise<z.output<(typeof coreMethods)[M]['result']>> {
-    const parsed = coreMethods[method].params.parse(params);
+    const checked = coreMethods[method].params.safeParse(params);
+    if (!checked.success) return Promise.reject(checked.error);
+    const parsed = checked.data;
     const id = `b${this.nextRequestId++}`;
     const message: Record<string, unknown> = { jsonrpc: '2.0', id, method };
     if (parsed !== undefined) message.params = parsed;
@@ -126,13 +128,30 @@ export class RpcServer {
         reject,
         timer,
       });
-      this.output.write(encode(message as never));
+      try {
+        this.output.write(encode(message as never));
+      } catch (e) {
+        this.pendingRequests.delete(id);
+        clearTimeout(timer);
+        reject(e);
+      }
     });
+  }
+
+  /** Flux d'entrée terminé : plus aucune réponse ne viendra, on libère les appels en attente. */
+  private rejectAllPending(): void {
+    for (const [id, pending] of this.pendingRequests) {
+      this.pendingRequests.delete(id);
+      clearTimeout(pending.timer);
+      pending.reject(new RemoteError(-32001, 'connection closed'));
+    }
   }
 
   start(): void {
     this.input.setEncoding('utf8');
     this.input.on('data', (chunk: string) => this.onChunk(chunk));
+    this.input.on('end', () => this.rejectAllPending());
+    this.input.on('close', () => this.rejectAllPending());
   }
 
   private onChunk(chunk: string): void {

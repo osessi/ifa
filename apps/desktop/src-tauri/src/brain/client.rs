@@ -139,13 +139,21 @@ impl BrainClient {
 
 impl Inner {
     /// Écrit un message complet (une ligne) sous le verrou d'écriture partagé avec `call`.
+    /// Les réponses à `secrets.get` portent des secrets : la ligne est effacée après l'écriture.
     async fn write_line(&self, mut line: Vec<u8>) {
         line.push(b'\n');
-        let mut writer = self.writer.lock().await;
-        let res = writer.write_all(&line).await;
-        if res.is_ok() {
-            let _ = writer.flush().await;
+        {
+            let mut writer = self.writer.lock().await;
+            let res = match writer.write_all(&line).await {
+                Ok(()) => writer.flush().await,
+                Err(e) => Err(e),
+            };
+            if let Err(e) = res {
+                // Jamais le contenu de la ligne.
+                log::debug!("écriture d'une réponse au cerveau impossible : {e}");
+            }
         }
+        line.zeroize();
     }
 }
 
