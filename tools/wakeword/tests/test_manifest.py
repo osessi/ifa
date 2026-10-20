@@ -166,6 +166,13 @@ def test_repo_manifest_is_clean():
         "openslr26_sim_rir",
         "voxpopuli_fr",
         "librispeech_test_clean",
+        # Poids des voix de synthèse (voices.json).
+        "piper_fr_fr_gilles_low",
+        "piper_fr_fr_mls_medium",
+        "piper_fr_fr_mls_1840_low",
+        "piper_fr_fr_upmc_medium",
+        "kokoro_v1",
+        "chatterbox_mtl",
     }
 
 

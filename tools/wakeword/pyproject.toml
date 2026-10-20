@@ -3,25 +3,35 @@ name = "ifa-ww"
 version = "0.1.0"
 description = "Chaîne d'entraînement des modèles de mot d'éveil d'Ifa (outil de développement, non livré)."
 requires-python = "==3.11.*"
+# numpy et scipy ne sont pas des dépendances de base : `chatterbox` exige
+# numpy<2 et `tts` numpy>=2. Ils sont épinglés dans chaque extra et dans `dev`.
 dependencies = []
 
 [project.optional-dependencies]
 # Synthèse des positifs. Piper (GPL-3.0) et espeak-ng (GPL, via kokoro-onnx) :
 # outils d'entraînement uniquement, jamais liés au produit ni livrés.
 tts = [
+    "numpy==2.4.6",
+    "scipy==1.17.1",
+    "onnxruntime==1.23.2",
     "piper-tts==1.8.0",
     "kokoro-onnx==0.6.1",
 ]
-# Facultatif : exige torch==2.6.0 et numpy<2, incompatible avec `tts` et `train`.
+# Facultatif : exige torch==2.6.0 et numpy<2, incompatible avec `tts`, `train`
+# et `dev` (`uv run --no-dev --extra chatterbox …`).
 chatterbox = [
     "chatterbox-tts==0.1.7",
 ]
 train = [
+    "numpy==2.4.6",
+    "scipy==1.17.1",
     "torch==2.14.1",
 ]
 
 [dependency-groups]
 dev = [
+    "numpy==2.4.6",
+    "scipy==1.17.1",
     "pytest==9.1.1",
 ]
 
@@ -30,9 +40,13 @@ package = false
 conflicts = [
     [{ extra = "chatterbox" }, { extra = "tts" }],
     [{ extra = "chatterbox" }, { extra = "train" }],
+    [{ extra = "chatterbox" }, { group = "dev" }],
 ]
 
 [tool.pytest.ini_options]
 testpaths = ["tests"]
 pythonpath = ["."]
-addopts = "-p no:cacheprovider"
+addopts = "-p no:cacheprovider -m 'not tts'"
+markers = [
+    "tts: vraie synthèse (modèles Piper / Kokoro téléchargés, extra tts) ; exclu par défaut, `pytest -m tts`",
+]

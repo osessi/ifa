@@ -14,6 +14,7 @@ from .fetch import ChecksumError, InsecureURLError, fetch, pin
 from .manifest import Dataset, LicenseError, ManifestError, check_training_sources, load_manifest
 
 DEFAULT_MANIFEST = Path(__file__).resolve().parent.parent / "datasets.json"
+DEFAULT_VOICES = Path(__file__).resolve().parent.parent / "voices.json"
 
 
 def _data_root(arg: str | None) -> Path:
@@ -70,6 +71,43 @@ def _cmd_fetch(args: argparse.Namespace) -> int:
     return 0
 
 
+def _cmd_synth(args: argparse.Namespace) -> int:
+    import logging
+
+    from .synth import generate
+
+    logging.basicConfig(level=logging.WARNING, format="%(levelname)s %(name)s : %(message)s")
+    root = _data_root(args.data)
+    out = generate(
+        args.kind, args.model, args.n, args.split, root, args.seed, voices_path=args.voices, manifest_path=args.manifest
+    )
+    print(f"{args.n} clips dans {out}")
+    return 0
+
+
+def _cmd_voices_chatterbox(args: argparse.Namespace) -> int:
+    import json
+
+    from .synth import chatterbox_voices, write_voices
+
+    cfg = json.loads(Path(args.voices).read_text(encoding="utf-8"))["chatterbox"]
+    if not cfg["enabled"]:
+        raise SystemExit(f"Chatterbox désactivé : passer `chatterbox.enabled` à true dans {args.voices}")
+    root = _data_root(args.data)
+    out = Path(args.out) if args.out else root / "voices.chatterbox.json"
+    voices = chatterbox_voices(
+        root,
+        args.train if args.train is not None else cfg["train_speakers"],
+        args.test if args.test is not None else cfg["test_speakers"],
+        args.seed,
+        model=cfg["model"],
+        license=cfg["license"],
+    )
+    write_voices(out, voices)
+    print(f"{len(voices)} voix Chatterbox dans {out}")
+    return 0
+
+
 def main(argv: list[str] | None = None) -> int:
     parser = argparse.ArgumentParser(prog="python -m ifa_ww")
     parser.add_argument("--manifest", type=Path, default=DEFAULT_MANIFEST, help="manifeste des jeux de données")
@@ -85,9 +123,28 @@ def main(argv: list[str] | None = None) -> int:
     p.add_argument("--data", help="dossier de données (défaut : $IFA_WW_DATA)")
     p.set_defaults(func=_cmd_fetch)
 
+    p = sub.add_parser("synth", help="synthétise des clips (extra tts ; poids des voix dans $IFA_WW_DATA/raw)")
+    p.add_argument("--model", required=True, choices=("ifa", "he_fa", "fa_stop"))
+    p.add_argument("--kind", required=True, choices=("positive", "adversarial", "speech"))
+    p.add_argument("--split", required=True, choices=("train", "test"))
+    p.add_argument("--n", type=int, required=True, help="nombre de clips")
+    p.add_argument("--seed", type=int, default=0)
+    p.add_argument("--voices", type=Path, default=DEFAULT_VOICES, help="fichier des voix")
+    p.add_argument("--data", help="dossier de données (défaut : $IFA_WW_DATA)")
+    p.set_defaults(func=_cmd_synth)
+
+    p = sub.add_parser("voices-chatterbox", help="choisit des voix Common Voice FR à cloner avec Chatterbox (facultatif)")
+    p.add_argument("--train", type=int, help="locuteurs d'entraînement (défaut : voices.json)")
+    p.add_argument("--test", type=int, help="locuteurs de test (défaut : voices.json)")
+    p.add_argument("--seed", type=int, default=0)
+    p.add_argument("--voices", type=Path, default=DEFAULT_VOICES, help="fichier des voix (section `chatterbox`)")
+    p.add_argument("--out", help="fichier de sortie (défaut : $IFA_WW_DATA/voices.chatterbox.json)")
+    p.add_argument("--data", help="dossier de données (défaut : $IFA_WW_DATA)")
+    p.set_defaults(func=_cmd_voices_chatterbox)
+
     args = parser.parse_args(argv)
     try:
         return args.func(args)
-    except (LicenseError, ManifestError, ChecksumError, InsecureURLError, ValueError) as e:
+    except (LicenseError, ManifestError, ChecksumError, InsecureURLError, ValueError, FileNotFoundError, RuntimeError) as e:
         print(f"erreur : {e}", file=sys.stderr)
         return 1
