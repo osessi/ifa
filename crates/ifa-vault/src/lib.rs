@@ -11,6 +11,10 @@ use rand::{rngs::OsRng, RngCore};
 /// Nom de l'entrée qui contient la clé de la base.
 const DB_KEY_ENTRY: &str = "db-key";
 
+/// Nom de l'entrée qui contient l'empreinte vocale du propriétaire (octets de
+/// `ifa_voice::Voiceprint::to_bytes`).
+pub const VOICEPRINT_ENTRY: &str = "voiceprint";
+
 /// Erreurs du coffre. Ne contiennent jamais de secret.
 #[derive(Debug, Clone, PartialEq, Eq, thiserror::Error)]
 pub enum VaultError {

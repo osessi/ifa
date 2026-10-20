@@ -8,6 +8,7 @@ mod onnx;
 mod resample;
 mod ring;
 mod source;
+pub mod speaker;
 pub mod stt;
 mod vad;
 
@@ -18,6 +19,9 @@ pub use onnx::{init_onnx, session};
 pub use resample::Resampler;
 pub use ring::{Ring, RING_CAPACITY};
 pub use source::{AudioSource, MicSource, WavSource};
+pub use speaker::{
+    enroll, fbank, verify, Embedder, SpeakerModel, Voiceprint, ACCEPT_THRESHOLD, STOP_THRESHOLD,
+};
 pub use stt::{Lang, Stt, Transcriber};
 pub use vad::{ProbSource, Segment, Segmenter, SegmenterCfg, Vad, VadPipeline};
 

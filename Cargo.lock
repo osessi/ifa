@@ -2035,8 +2035,10 @@ dependencies = [
  "cpal",
  "crossbeam-channel",
  "hound",
+ "ndarray",
  "ort",
  "rubato",
+ "rustfft",
  "thiserror 2.0.21",
  "whisper-rs",
 ]

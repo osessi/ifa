@@ -18,7 +18,7 @@ const HOLD_FRAMES: usize = 32;
 /// Multiplicateur du bruit de fond pour obtenir le seuil.
 const NOISE_MARGIN: f32 = 3.0;
 /// Plancher du seuil : −50 dBFS.
-const FLOOR_RMS: f32 = 0.003_162_277_7;
+pub(crate) const FLOOR_RMS: f32 = 0.003_162_277_7;
 
 /// Seuil adaptatif sur l'énergie RMS des trames.
 ///
@@ -93,7 +93,7 @@ impl EnergyGate {
     }
 }
 
-fn rms(frame: &[f32]) -> f32 {
+pub(crate) fn rms(frame: &[f32]) -> f32 {
     if frame.is_empty() {
         return 0.0;
     }
