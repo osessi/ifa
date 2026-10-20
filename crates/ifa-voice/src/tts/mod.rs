@@ -13,8 +13,9 @@
 //! l'horloge de lecture :
 //!
 //! - cpal donne pour chaque callback l'instant prévu de restitution du premier échantillon
-//!   (`OutputCallbackInfo::timestamp().playback`) ; l'écart avec l'instant du callback est la
-//!   latence de sortie, reportée sur [`Instant::now`] ;
+//!   (`OutputCallbackInfo::timestamp().playback`), sur l'horloge du flux ; celle-ci est reportée
+//!   sur [`Instant`] par une correspondance prise une fois à l'ouverture (`StreamClock`), sans
+//!   la gigue de réveil du callback ;
 //! - l'instant de restitution du premier échantillon d'un énoncé sert d'origine ; l'échantillon
 //!   16 kHz `j` de l'énoncé est daté `origine + j / 16 000 s` ;
 //! - à chaque callback, si l'instant annoncé s'écarte de plus de 1 ms de cette chronologie
@@ -32,7 +33,7 @@ mod macos;
 #[cfg(target_os = "macos")]
 pub use macos::MacSynth;
 
-use crate::source::{device_instant, sample_offset};
+use crate::source::{sample_offset, StreamClock};
 use crate::{Resampler, VoiceError, SAMPLE_RATE};
 use cpal::traits::{DeviceTrait, HostTrait, StreamTrait};
 use cpal::{FromSample, SampleFormat};
@@ -729,7 +730,9 @@ where
     T: cpal::SizedSample + FromSample<f32> + Send + 'static,
 {
     let shared = Arc::clone(&renderer.shared);
-    device
+    let clock = Arc::new(StreamClock::default());
+    let clock_cb = Arc::clone(&clock);
+    let stream = device
         .build_output_stream(
             *config,
             move |data: &mut [T], info: &cpal::OutputCallbackInfo| {
@@ -743,13 +746,15 @@ where
                     .store(latency.as_micros() as u64, Ordering::Relaxed);
                 renderer.fill(
                     data,
-                    device_instant(Instant::now(), ts.callback, ts.playback),
+                    clock_cb.instant(Instant::now(), ts.callback, ts.playback),
                 );
             },
             err_fn,
             None,
         )
-        .map_err(|e| audio_err("ouverture de la sortie", e))
+        .map_err(|e| audio_err("ouverture de la sortie", e))?;
+    clock.calibrate_with(|| stream.now());
+    Ok(stream)
 }
 
 #[cfg(test)]
@@ -1010,6 +1015,35 @@ mod tests {
         // 5 ms (80 échantillons) de silence, puis la suite de l'énoncé.
         assert!(out[800..880].iter().all(|&s| s == 0.0));
         assert_eq!(&out[880..1_200], &src[800..1_120]);
+    }
+
+    /// Callbacks réveillés avec 0 à 3 ms de gigue : l'horloge calibrée du flux ne la transmet
+    /// pas, la référence reste contiguë (aucun recalage parasite à 1 ms).
+    #[test]
+    fn callback_jitter_does_not_reanchor_the_reference() {
+        let mut rig = rig(1);
+        let src = ramp(8_000);
+        rig.player.play(src.clone());
+        let clock = StreamClock::default();
+        let t0 = Instant::now();
+        let s0 = 3_000_000_000u64;
+        clock.calibrate(cpal::StreamInstant::from_nanos(s0), t0);
+        for i in 0..55u64 {
+            let callback = s0 + i * 10_000_000;
+            let jitter = Duration::from_micros((i * 7_919) % 3_000);
+            let now = t0 + Duration::from_nanos(i * 10_000_000) + jitter;
+            let playback = clock.instant(
+                now,
+                cpal::StreamInstant::from_nanos(callback),
+                cpal::StreamInstant::from_nanos(callback + 12_000_000),
+            );
+            let mut buf = vec![0.0f32; 480];
+            rig.renderer.fill(&mut buf, playback);
+        }
+        let mut out = vec![0.0; 8_000];
+        let start = t0 + Duration::from_millis(12);
+        assert_eq!(rig.tap.pull(&mut out, start), src.len());
+        assert_eq!(out, src);
     }
 
     #[test]

@@ -13,7 +13,7 @@ use crossbeam_channel::{bounded, Receiver, RecvTimeoutError, Sender, TrySendErro
 use std::collections::VecDeque;
 use std::path::Path;
 use std::sync::atomic::{AtomicBool, AtomicU64, Ordering};
-use std::sync::Arc;
+use std::sync::{Arc, OnceLock};
 use std::time::{Duration, Instant};
 
 /// Durée d'une trame (32 ms).
@@ -39,16 +39,57 @@ pub(crate) fn sample_offset(index: u64, rate: u32) -> Duration {
     Duration::from_nanos((u128::from(index) * 1_000_000_000 / u128::from(rate.max(1))) as u64)
 }
 
-/// Reporte l'instant de flux `at` sur l'horloge [`Instant`] : le callback daté `callback` par
-/// cpal s'exécute à `now`. Sert au micro (instant de capture, dans le passé) comme au lecteur
-/// (instant de restitution, dans le futur).
-pub(crate) fn device_instant(now: Instant, callback: StreamInstant, at: StreamInstant) -> Instant {
-    match at.checked_duration_since(callback) {
-        Some(ahead) => now + ahead,
+/// Reporte l'instant de flux `at` sur l'horloge [`Instant`], sachant que l'instant de flux
+/// `stream` correspond à `instant`.
+fn device_instant(instant: Instant, stream: StreamInstant, at: StreamInstant) -> Instant {
+    match at.checked_duration_since(stream) {
+        Some(ahead) => instant + ahead,
         None => {
-            let behind = callback.saturating_duration_since(at);
-            now.checked_sub(behind).unwrap_or(now)
+            let behind = stream.saturating_duration_since(at);
+            instant.checked_sub(behind).unwrap_or(instant)
         }
+    }
+}
+
+/// Horloge d'un flux cpal reportée sur [`Instant`]. Sert au micro (instant de capture, dans le
+/// passé) comme au lecteur (instant de restitution, dans le futur).
+///
+/// L'instant `callback` de cpal est l'instant hôte du tampon, pas celui où le callback s'exécute
+/// : le reporter sur [`Instant::now`] à chaque callback ajouterait la gigue de réveil du fil
+/// audio. Les deux horloges avancent au même rythme (temps machine sur macOS, et l'horloge
+/// monotone de chaque hôte cpal) : une seule correspondance par flux suffit. Elle est prise à
+/// l'ouverture ([`calibrate`](Self::calibrate), avec `Stream::now`) ; à défaut, au premier
+/// callback.
+#[derive(Debug, Default)]
+pub(crate) struct StreamClock {
+    anchor: OnceLock<(StreamInstant, Instant)>,
+}
+
+impl StreamClock {
+    /// Fixe la correspondance : `stream_now` (horloge du flux) et `now` lus au même moment.
+    /// Sans effet si elle est déjà fixée.
+    pub(crate) fn calibrate(&self, stream_now: StreamInstant, now: Instant) {
+        let _ = self.anchor.set((stream_now, now));
+    }
+
+    /// Lit les deux horloges l'une contre l'autre (milieu de deux lectures d'[`Instant`]).
+    pub(crate) fn calibrate_with(&self, stream_now: impl FnOnce() -> StreamInstant) {
+        let before = Instant::now();
+        let stream = stream_now();
+        let after = Instant::now();
+        self.calibrate(stream, before + (after - before) / 2);
+    }
+
+    /// Instant de `at` ; `now` et `callback` ne servent qu'à calibrer au premier callback si
+    /// [`calibrate`](Self::calibrate) n'a pas été appelé. N'alloue pas.
+    pub(crate) fn instant(
+        &self,
+        now: Instant,
+        callback: StreamInstant,
+        at: StreamInstant,
+    ) -> Instant {
+        let &(stream, instant) = self.anchor.get_or_init(|| (callback, now));
+        device_instant(instant, stream, at)
     }
 }
 
@@ -351,18 +392,22 @@ where
     T: cpal::SizedSample + Send + 'static,
     f32: FromSample<T>,
 {
-    device
+    let clock = Arc::new(StreamClock::default());
+    let clock_cb = Arc::clone(&clock);
+    let stream = device
         .build_input_stream(
             *config,
             move |data: &[T], info: &cpal::InputCallbackInfo| {
                 let ts = info.timestamp();
-                let first = device_instant(Instant::now(), ts.callback, ts.capture);
+                let first = clock_cb.instant(Instant::now(), ts.callback, ts.capture);
                 sink.push(data.iter().map(|&s| f32::from_sample(s)), first);
             },
             err_fn,
             None,
         )
-        .map_err(|e| audio_err("ouverture du micro", e))
+        .map_err(|e| audio_err("ouverture du micro", e))?;
+    clock.calibrate_with(|| stream.now());
+    Ok(stream)
 }
 
 /// Ramène en mono (moyenne en stéréo, canal 0 au-delà : les canaux d'une interface
@@ -676,20 +721,83 @@ mod tests {
         assert_eq!(source.dropped_samples(), 1024);
     }
 
+    fn stream_at(ns: u64) -> StreamInstant {
+        StreamInstant::from_nanos(ns)
+    }
+
     #[test]
     fn stream_instants_map_onto_the_instant_clock() {
+        let clock = StreamClock::default();
         let now = Instant::now();
-        let callback = StreamInstant::new(10, 0);
-        let capture = StreamInstant::new(9, 990_000_000);
-        let playback = StreamInstant::new(10, 20_000_000);
+        clock.calibrate(stream_at(10_000_000_000), now);
+        let callback = stream_at(10_000_000_000);
+        let capture = stream_at(9_990_000_000);
+        let playback = stream_at(10_020_000_000);
         assert_eq!(
-            device_instant(now, callback, capture),
+            clock.instant(now, callback, capture),
             now - Duration::from_millis(10)
         );
         assert_eq!(
-            device_instant(now, callback, playback),
+            clock.instant(now, callback, playback),
             now + Duration::from_millis(20)
         );
+    }
+
+    /// Gigue de réveil pseudo-aléatoire (0 à 3 ms) d'un callback.
+    fn wake_jitter(i: u64) -> Duration {
+        Duration::from_micros((i.wrapping_mul(2_654_435_761) >> 7) % 3_000)
+    }
+
+    /// Callbacks toutes les 10 ms (horloge du flux), exécutés avec 0 à 3 ms de retard : les
+    /// instants reportés suivent l'horloge du flux, sans la gigue.
+    #[test]
+    fn calibrated_clock_ignores_callback_wake_up_jitter() {
+        let clock = StreamClock::default();
+        let t0 = Instant::now();
+        let s0 = 5_000_000_000u64;
+        clock.calibrate(stream_at(s0), t0);
+        for i in 0..200u64 {
+            let callback = s0 + i * 10_000_000;
+            let now = t0 + Duration::from_nanos(i * 10_000_000) + wake_jitter(i);
+            let playback = stream_at(callback + 15_000_000);
+            let capture = stream_at(callback - 4_000_000);
+            assert_eq!(
+                clock.instant(now, stream_at(callback), playback),
+                t0 + Duration::from_nanos(i * 10_000_000 + 15_000_000),
+                "callback {i}"
+            );
+            assert_eq!(
+                clock.instant(now, stream_at(callback), capture),
+                t0 + Duration::from_nanos(i * 10_000_000) - Duration::from_millis(4),
+                "callback {i}"
+            );
+        }
+    }
+
+    /// Sans calibration explicite, la correspondance est prise au premier callback et ne bouge
+    /// plus ; une calibration tardive est ignorée.
+    #[test]
+    fn uncalibrated_clock_anchors_once_on_the_first_callback() {
+        let clock = StreamClock::default();
+        let t0 = Instant::now();
+        let first = clock.instant(t0, stream_at(1_000), stream_at(2_001_000));
+        assert_eq!(first, t0 + Duration::from_millis(2));
+        clock.calibrate(stream_at(0), t0);
+        let later = t0 + Duration::from_millis(10) + Duration::from_micros(2_700);
+        assert_eq!(
+            clock.instant(later, stream_at(10_001_000), stream_at(12_001_000)),
+            t0 + Duration::from_millis(12)
+        );
+    }
+
+    #[test]
+    fn calibrate_with_reads_both_clocks_together() {
+        let clock = StreamClock::default();
+        let before = Instant::now();
+        clock.calibrate_with(|| stream_at(7_000_000_000));
+        let after = Instant::now();
+        let mapped = clock.instant(after, stream_at(0), stream_at(7_000_000_000));
+        assert!(before <= mapped && mapped <= after);
     }
 
     #[test]

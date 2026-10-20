@@ -28,6 +28,7 @@ use objc2_avf_audio::{
     AVAudioBuffer, AVAudioCommonFormat, AVAudioPCMBuffer, AVSpeechBoundary, AVSpeechSynthesisVoice,
     AVSpeechSynthesisVoiceQuality, AVSpeechSynthesizer, AVSpeechUtterance,
 };
+use objc2_core_audio_types::AudioBufferList;
 use objc2_foundation::{NSString, NSThread};
 use std::ptr::NonNull;
 use std::time::Duration;
@@ -87,6 +88,16 @@ fn synth_err(msg: impl Into<String>) -> VoiceError {
 
 /// Copie le canal 0 d'un tampon de synthèse (flottant 32/64 bits, entier 16/32 bits). Appelé
 /// sur la file principale, où AVFoundation livre les tampons.
+/// Données du premier tampon d'une liste, si elle en a un (`mBuffers[0]` n'est valide que si
+/// `mNumberBuffers > 0`).
+fn first_f64_channel(list: &AudioBufferList) -> Option<*const f64> {
+    if list.mNumberBuffers == 0 {
+        return None;
+    }
+    let data = list.mBuffers[0].mData as *const f64;
+    (!data.is_null()).then_some(data)
+}
+
 fn read_buffer(buffer: &AVAudioBuffer) -> Chunk {
     let Some(pcm) = buffer.downcast_ref::<AVAudioPCMBuffer>() else {
         return Chunk::Invalid("tampon de synthèse non PCM".into());
@@ -117,11 +128,9 @@ fn read_buffer(buffer: &AVAudioBuffer) -> Chunk {
             AVAudioCommonFormat::PCMFormatFloat64 => {
                 // Pas d'accesseur dédié : canal 0 = premier tampon de la liste (non entrelacé),
                 // ou trames entrelacées espacées de `stride`.
-                let list = pcm.audioBufferList().as_ref();
-                let data = list.mBuffers[0].mData as *const f64;
-                if list.mNumberBuffers == 0 || data.is_null() {
+                let Some(data) = first_f64_channel(pcm.audioBufferList().as_ref()) else {
                     return Chunk::Invalid("tampon 64 bits sans données".into());
-                }
+                };
                 (0..frames).map(|i| *data.add(i * stride) as f32).collect()
             }
             AVAudioCommonFormat::PCMFormatInt16 => {
@@ -363,6 +372,26 @@ mod tests {
             |p, i, v| unsafe { *(p as *mut f32).add(i) = v as f32 },
         );
         assert_eq!(read(&pcm).1, vec![0.125]);
+    }
+
+    /// Liste sans tampon : `mBuffers[0]` n'est pas lu (son contenu est indéterminé).
+    #[test]
+    fn float64_data_requires_a_buffer_in_the_list() {
+        use objc2_core_audio_types::AudioBuffer;
+        let mut sample = 0.5f64;
+        let mut list = AudioBufferList {
+            mNumberBuffers: 0,
+            mBuffers: [AudioBuffer {
+                mNumberChannels: 1,
+                mDataByteSize: 8,
+                mData: (&raw mut sample).cast(),
+            }],
+        };
+        assert!(first_f64_channel(&list).is_none());
+        list.mNumberBuffers = 1;
+        assert_eq!(first_f64_channel(&list), Some(&raw const sample));
+        list.mBuffers[0].mData = std::ptr::null_mut();
+        assert!(first_f64_channel(&list).is_none());
     }
 
     #[test]
