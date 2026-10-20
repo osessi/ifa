@@ -63,6 +63,8 @@ pub struct CoreApi {
     /// Point d'accès DashScope choisi dans l'interface, lié à la clé DashScope.
     dashscope: RwLock<Dashscope>,
     dashscope_file: Option<PathBuf>,
+    /// Sérialise les choix du point d'accès DashScope : fichier et mémoire restent d'accord.
+    dashscope_lock: tokio::sync::Mutex<()>,
     /// Dossier personnel, pour afficher les chemins en `~/…`.
     home: Option<PathBuf>,
     /// Relais des événements de l'agent vers l'interface.
@@ -177,6 +179,7 @@ impl CoreApi {
             custom_lock: tokio::sync::Mutex::new(()),
             dashscope: RwLock::new(Dashscope::NotLoaded),
             dashscope_file: None,
+            dashscope_lock: tokio::sync::Mutex::new(()),
             home: std::env::var_os("HOME").map(PathBuf::from),
             ui: OnceLock::new(),
         }
@@ -239,7 +242,9 @@ impl CoreApi {
 
     /// Enregistre la liste choisie dans l'interface (jamais depuis le cerveau) et efface la clé
     /// des fournisseurs retirés ou dont l'origine change (la clé était liée à l'ancienne).
-    /// Rend la liste enregistrée et les entrées effacées.
+    /// Les clés sont effacées AVANT que la nouvelle liste ne soit adoptée : une ancienne clé
+    /// n'est jamais servie avec une nouvelle origine ; un effacement qui échoue laisse la liste
+    /// précédente en place. Rend la liste enregistrée et les entrées effacées.
     pub async fn save_custom_providers(
         &self,
         entries: Vec<CustomProvider>,
@@ -251,6 +256,22 @@ impl CoreApi {
             .ok_or_else(|| "liste des fournisseurs personnalisés indisponible".to_string())?;
         let entries = custom_providers::validate(entries)?;
         let previous = self.custom_providers().unwrap_or_default();
+        let removed: Vec<String> = previous
+            .iter()
+            .filter(|old| !entries.contains(old))
+            .filter_map(|old| custom_provider_key_entry(&old.slug))
+            .collect();
+        let vault = self.vault.clone();
+        let to_delete = removed.clone();
+        tokio::task::spawn_blocking(move || {
+            to_delete.iter().try_for_each(|entry| vault.delete(entry))
+        })
+        .await
+        .map_err(|e| e.to_string())?
+        .map_err(|e| {
+            log::error!("effacement d'une clé personnalisée impossible : {e}");
+            format!("effacement de l'ancienne clé impossible : {e}")
+        })?;
         let to_write = entries.clone();
         tokio::task::spawn_blocking(move || custom_providers::save(&path, &to_write))
             .await
@@ -260,22 +281,6 @@ impl CoreApi {
             .custom_providers
             .write()
             .unwrap_or_else(|e| e.into_inner()) = CustomProviders::Loaded(entries.clone());
-        let removed: Vec<String> = previous
-            .iter()
-            .filter(|old| !entries.contains(old))
-            .filter_map(|old| custom_provider_key_entry(&old.slug))
-            .collect();
-        let vault = self.vault.clone();
-        let to_delete = removed.clone();
-        tokio::task::spawn_blocking(move || {
-            for entry in &to_delete {
-                if let Err(e) = vault.delete(entry) {
-                    log::error!("effacement d'une clé personnalisée impossible : {e}");
-                }
-            }
-        })
-        .await
-        .map_err(|e| e.to_string())?;
         Ok((entries, removed))
     }
 
@@ -352,6 +357,7 @@ impl CoreApi {
     /// Choisit le point d'accès DashScope (interface seulement) parmi les points d'accès
     /// officiels ; rend l'origine enregistrée.
     pub async fn save_dashscope_endpoint(&self, url: String) -> Result<String, String> {
+        let _guard = self.dashscope_lock.lock().await;
         let origin = endpoints::dashscope_origin(&url)?;
         let path = self
             .dashscope_file
@@ -1172,6 +1178,143 @@ mod tests {
             let has_key = vault.get("provider-key:custom:a").unwrap().is_some();
             assert!(registered.is_empty());
             assert!(!has_key, "clé orpheline");
+        }
+    }
+
+    /// Coffre dont l'effacement s'arrête jusqu'au feu vert du test (ou échoue).
+    struct GateVault {
+        inner: MemoryVault,
+        entered: std::sync::Mutex<Option<std::sync::mpsc::Sender<()>>>,
+        release: std::sync::Mutex<Option<std::sync::mpsc::Receiver<()>>>,
+        fail_delete: bool,
+    }
+
+    impl Vault for GateVault {
+        fn get(&self, name: &str) -> Result<Option<Vec<u8>>, ifa_vault::VaultError> {
+            self.inner.get(name)
+        }
+        fn set(&self, name: &str, value: &[u8]) -> Result<(), ifa_vault::VaultError> {
+            self.inner.set(name, value)
+        }
+        fn delete(&self, name: &str) -> Result<(), ifa_vault::VaultError> {
+            if self.fail_delete {
+                return Err(ifa_vault::VaultError::AccessDenied);
+            }
+            if let Some(tx) = self.entered.lock().unwrap().take() {
+                tx.send(()).unwrap();
+                self.release.lock().unwrap().take().unwrap().recv().unwrap();
+            }
+            self.inner.delete(name)
+        }
+    }
+
+    #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+    async fn rebound_custom_key_never_served_with_new_origin() {
+        let (entered_tx, entered_rx) = std::sync::mpsc::channel();
+        let (release_tx, release_rx) = std::sync::mpsc::channel();
+        let vault = Arc::new(GateVault {
+            inner: MemoryVault::new(),
+            entered: std::sync::Mutex::new(None),
+            release: std::sync::Mutex::new(Some(release_rx)),
+            fail_delete: false,
+        });
+        let dir = tempfile::tempdir().unwrap();
+        let api = Arc::new(
+            CoreApi::new(vault.clone())
+                .with_custom_providers_file(dir.path().join(crate::custom_providers::FILE_NAME)),
+        );
+        api.save_custom_providers(vec![cp("groq", "https://old.groq.example")])
+            .await
+            .unwrap();
+        api.set_custom_provider_key("groq", "old-key-00000000")
+            .await
+            .unwrap();
+        *vault.entered.lock().unwrap() = Some(entered_tx);
+        let saver = api.clone();
+        let save = tokio::spawn(async move {
+            saver
+                .save_custom_providers(vec![cp("groq", "https://new.groq.example")])
+                .await
+        });
+        // Pendant l'effacement de l'ancienne clé : jamais servie avec la nouvelle origine.
+        tokio::task::spawn_blocking(move || entered_rx.recv().unwrap())
+            .await
+            .unwrap();
+        let during = api
+            .request("secrets.get", json!({ "name": "provider-key:custom:groq" }))
+            .await
+            .unwrap();
+        assert_ne!(
+            during,
+            json!({ "value": "old-key-00000000", "origin": "https://new.groq.example" })
+        );
+        release_tx.send(()).unwrap();
+        save.await.unwrap().unwrap();
+        assert_eq!(
+            api.request("secrets.get", json!({ "name": "provider-key:custom:groq" }))
+                .await
+                .unwrap(),
+            json!({ "value": null, "origin": "https://new.groq.example" })
+        );
+    }
+
+    #[tokio::test]
+    async fn failed_key_deletion_keeps_previous_custom_list() {
+        let vault = Arc::new(GateVault {
+            inner: MemoryVault::new(),
+            entered: std::sync::Mutex::new(None),
+            release: std::sync::Mutex::new(None),
+            fail_delete: true,
+        });
+        let dir = tempfile::tempdir().unwrap();
+        let file = dir.path().join(crate::custom_providers::FILE_NAME);
+        let api = CoreApi::new(vault.clone()).with_custom_providers_file(file.clone());
+        api.save_custom_providers(vec![cp("groq", "https://old.groq.example")])
+            .await
+            .unwrap();
+        api.set_custom_provider_key("groq", "old-key-00000000")
+            .await
+            .unwrap();
+        // L'ancienne clé ne peut pas être effacée : la nouvelle origine n'est pas adoptée.
+        assert!(api
+            .save_custom_providers(vec![cp("groq", "https://new.groq.example")])
+            .await
+            .is_err());
+        assert_eq!(
+            api.custom_providers(),
+            Some(vec![cp("groq", "https://old.groq.example")])
+        );
+        let reloaded = CoreApi::new(vault).with_custom_providers_file(file);
+        assert_eq!(
+            reloaded.custom_providers(),
+            Some(vec![cp("groq", "https://old.groq.example")])
+        );
+    }
+
+    #[tokio::test(flavor = "multi_thread", worker_threads = 4)]
+    async fn concurrent_dashscope_saves_keep_file_and_memory_in_step() {
+        let urls = [
+            "https://ws1.ap-southeast-1.maas.aliyuncs.com/compatible-mode/v1",
+            "https://ws2.ap-southeast-1.maas.aliyuncs.com/compatible-mode/v1",
+        ];
+        for _ in 0..30 {
+            let dir = tempfile::tempdir().unwrap();
+            let file = dir.path().join(crate::endpoints::DASHSCOPE_FILE_NAME);
+            let api = Arc::new(
+                CoreApi::new(Arc::new(MemoryVault::new())).with_dashscope_file(file.clone()),
+            );
+            let tasks: Vec<_> = (0..4)
+                .map(|i| {
+                    let api = api.clone();
+                    let url = urls[i % 2].to_string();
+                    tokio::spawn(async move { api.save_dashscope_endpoint(url).await })
+                })
+                .collect();
+            for t in tasks {
+                t.await.unwrap().unwrap();
+            }
+            let reloaded = CoreApi::new(Arc::new(MemoryVault::new())).with_dashscope_file(file);
+            assert_eq!(api.dashscope_origin(), reloaded.dashscope_origin());
         }
     }
 

@@ -76,7 +76,7 @@ export function createCloudModel(cfg: CloudModelConfig, deps: CloudModelDeps = {
     if (boundKey && (!keyOrigin || !baseUrl || originOf(baseUrl) !== keyOrigin)) {
       throw new ModelError('forbidden_origin', 'point d’accès différent de celui lié à la clé');
     }
-    model ??= languageModelFor({ provider, modelId, apiKey: apiKey ?? '', baseUrl, fetch: deps.fetch });
+    model ??= languageModelFor({ provider, modelId, apiKey: apiKey ?? '', baseUrl, fetch: refuseRedirects(deps.fetch) });
     return model;
   };
 
@@ -94,6 +94,21 @@ export function createCloudModel(cfg: CloudModelConfig, deps: CloudModelDeps = {
       }
     },
   };
+}
+
+/**
+ * `fetch` du SDK qui ne suit aucune redirection : une réponse 3xx échoue, sans renvoyer la clé
+ * (`x-api-key`, `x-goog-api-key`, `Authorization`) ni le corps vers une autre origine.
+ */
+export function refuseRedirects(base?: typeof fetch): typeof fetch {
+  return (async (input: string | URL | Request, init?: RequestInit) => {
+    const response = await (base ?? globalThis.fetch)(input, { ...init, redirect: 'manual' });
+    if (response.type === 'opaqueredirect' || (response.status >= 300 && response.status < 400)) {
+      await response.body?.cancel().catch(() => {});
+      throw new ModelError('provider', `redirection refusée (${response.status})`);
+    }
+    return response;
+  }) as typeof fetch;
 }
 
 async function run(model: LanguageModel, req: CompleteRequest): Promise<CompleteResult> {

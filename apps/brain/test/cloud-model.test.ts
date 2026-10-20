@@ -1,3 +1,5 @@
+import { createServer, type IncomingHttpHeaders, type Server } from 'node:http';
+import type { AddressInfo } from 'node:net';
 import { afterEach, describe, expect, it, vi } from 'vitest';
 import { APICallError, simulateReadableStream } from 'ai';
 import { MockLanguageModelV4 } from 'ai/test';
@@ -388,5 +390,53 @@ describe('createCloudModel', () => {
       expect((error as ModelError).code, JSON.stringify(cfg)).toBe('forbidden_origin');
     }
     expect(requests).toBe(0);
+  });
+
+  describe('redirections', () => {
+    const servers: Server[] = [];
+    afterEach(async () => {
+      await Promise.all(servers.splice(0).map((s) => new Promise((r) => s.close(r))));
+    });
+    const listen = async (handler: Parameters<typeof createServer>[1]): Promise<string> => {
+      const server = createServer(handler);
+      servers.push(server);
+      await new Promise<void>((r) => server.listen(0, '127.0.0.1', r));
+      return `http://127.0.0.1:${(server.address() as AddressInfo).port}`;
+    };
+
+    it('keyed_requests_refuse_redirects', async () => {
+      const modes: Record<string, RequestInit['redirect']> = {};
+      for (const provider of ['anthropic', 'openai', 'deepseek', 'google', 'mistral', 'openrouter', 'dashscope'] as const) {
+        const fetch = (async (_input: string | URL | Request, init?: RequestInit) => {
+          modes[provider] = init?.redirect;
+          return new Response('{}', { status: 401 });
+        }) as typeof globalThis.fetch;
+        const keyOrigin = provider === 'dashscope' ? 'https://dashscope-intl.aliyuncs.com' : undefined;
+        await createCloudModel({ provider, modelId: 'm', apiKey: 'test-key-0000000000', keyOrigin }, { fetch })
+          .complete(request())
+          .catch(() => {});
+      }
+      expect(Object.values(modes)).toHaveLength(7);
+      for (const [provider, mode] of Object.entries(modes)) expect(mode, provider).toBe('manual');
+    });
+
+    it('cross_origin_307_never_forwards_key_or_body', async () => {
+      const key = 'zq9-redirect-test-key';
+      const reached: IncomingHttpHeaders[] = [];
+      const other = await listen((req, res) => {
+        reached.push(req.headers);
+        res.writeHead(401, { 'content-type': 'application/json' }).end('{}');
+      });
+      const origin = await listen((_req, res) => {
+        res.writeHead(307, { location: `${other}/v1/chat/completions` }).end();
+      });
+      const error = await createCloudModel({ provider: 'openai-compatible', modelId: 'm', apiKey: key, keyOrigin: origin, baseUrl: `${origin}/v1` })
+        .complete(request())
+        .catch((e: unknown) => e);
+      expect(error).toBeInstanceOf(ModelError);
+      expect((error as ModelError).code).toBe('provider');
+      expect((error as Error).message).not.toContain(key);
+      expect(reached).toEqual([]);
+    });
   });
 });
