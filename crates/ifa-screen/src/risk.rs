@@ -16,7 +16,7 @@ use serde::{Deserialize, Serialize};
 
 use crate::ax::AxNode;
 use crate::input::{parse_shortcut, KeyName, MouseButton, Shortcut};
-use crate::privacy::{contains_word, fold};
+use crate::privacy::{contains_word, fold, KNOWN_BROWSER_BUNDLES};
 use crate::types::AppInfo;
 use crate::{Result, ScreenError};
 
@@ -97,15 +97,13 @@ pub const CONSEQUENTIAL_WORDS: &[(&str, &str)] = &[
 /// fichier dessus le supprime) : dépôt conséquent, code `delete`.
 pub const TRASH_DROP_WORDS: &[&str] = &["corbeille", "trash", "bin"];
 
-/// Libellés d'un champ de recherche ou de la barre d'adresse d'un
-/// navigateur (mot ou expression entière) : Entrée y lance une recherche ou
-/// ouvre une page, rien de plus. Les mots de la barre d'adresse sont des
-/// expressions entières, pour qu'un champ « Adresse » de formulaire (dont
-/// Entrée valide la commande) n'y soit pas pris.
-pub const SEARCH_FIELD_WORDS: &[&str] = &[
-    "rechercher",
-    "recherche",
-    "search",
+/// Libellés de la barre d'adresse d'un navigateur (expressions entières) :
+/// Entrée y ouvre une page, rien de plus. Reconnus seulement dans un
+/// navigateur connu ([`KNOWN_BROWSER_BUNDLES`]) et sur un champ de texte :
+/// un champ « Adresse » ou « Recherche d'adresse » de formulaire (dont
+/// Entrée peut valider la commande) n'y est pas pris. Hors de la barre
+/// d'adresse, seul un champ de rôle `AXSearchField` est une recherche.
+pub const ADDRESS_BAR_LABELS: &[&str] = &[
     "barre d'adresse",
     "saisir une adresse",
     "adresse et recherche",
@@ -113,6 +111,30 @@ pub const SEARCH_FIELD_WORDS: &[&str] = &[
     "address bar",
     "enter address",
     "smart search field",
+    "champ de recherche intelligent",
+];
+
+/// Raccourcis avec ⌘ sans effet sur le contenu (copier, chercher, onglets,
+/// zoom, déplacement). Tout autre raccourci avec ⌘, ⌃ ou ⌥ est conséquent
+/// (`shortcut`) : ⌘W, ⌘Q, ⌘S, ⌘Z, ⌘R (renvoi d'un formulaire)… Les
+/// flèches avec ⌘ ou ⌥ (et ⇧) sont aussi sans effet.
+pub const HARMLESS_CMD_SHORTCUTS: &[&str] = &[
+    "cmd+c",
+    "cmd+f",
+    "cmd+g",
+    "cmd+shift+g",
+    "cmd+t",
+    "cmd+l",
+    "cmd+a",
+    "cmd+tab",
+    "cmd+shift+tab",
+    "cmd+`",
+    "cmd+[",
+    "cmd+]",
+    "cmd+plus",
+    "cmd+=",
+    "cmd+-",
+    "cmd+0",
 ];
 
 /// Rôles de saisie de texte : un clic y donne le focus, Entrée y valide.
@@ -138,8 +160,9 @@ pub enum ActionRisk {
 
 /// Pourquoi une action a reçu son risque. `code` vaut `send`, `submit`,
 /// `post`, `delete`, `buy`, `pay`, `transfer`, `enter_in_field`,
-/// `trash_shortcut`, `credential` ou `none` ; `matched` est le mot des
-/// listes qui a été reconnu, ou le raccourci en cause.
+/// `trash_shortcut`, `shortcut`, `credential`, `unknown_target` ou `none` ;
+/// `matched` est le mot des listes qui a été reconnu, ou le raccourci en
+/// cause.
 #[derive(Debug, Clone, PartialEq, Eq, Serialize)]
 #[serde(rename_all = "camelCase")]
 pub struct RiskReason {
@@ -251,13 +274,15 @@ impl ScreenAction {
 /// Clic : mots de [`FINANCIAL_WORDS`] puis [`CONSEQUENTIAL_WORDS`] dans le
 /// libellé (et la valeur d'un bouton) ; bouton sans libellé → conséquent
 /// (validation inconnue) ; clic dans un champ de saisie → navigation (il ne
-/// fait que donner le focus) ; sans nœud connu → navigation, `matched:
-/// None`. Entrée (avec ou sans modificateurs) : navigation dans un champ de
-/// recherche ou la barre d'adresse, conséquent dans tout autre champ
+/// fait que donner le focus) ; sans nœud connu → conséquent
+/// (`unknown_target`, fermé par défaut). Entrée (avec ou sans
+/// modificateurs) : navigation dans un champ `AXSearchField` ou la barre
+/// d'adresse d'un navigateur, conséquent dans tout autre champ
 /// (`enter_in_field`) ou un champ secret (`credential`), comme une pression
 /// sur un élément focalisé qui n'est pas un champ, et conséquent quand le
-/// focus est inconnu (le bouton par défaut peut partir). Frappe : saisie,
-/// sauf un retour à la ligne, traité comme Entrée.
+/// focus est inconnu (le bouton par défaut peut partir). Frappe : voir
+/// [`classify_typing`] ; le risque retenu est le plus grave de ses
+/// composantes.
 pub fn classify_action(
     a: &ScreenAction,
     target: Option<&AxNode>,
@@ -267,30 +292,85 @@ pub fn classify_action(
     match a {
         ScreenAction::Click { .. } => match target {
             Some(n) => classify_press(n),
-            None => (ActionRisk::Navigate, RiskReason::none()),
+            None => unknown_target(),
         },
-        ScreenAction::Type { text, .. } => {
-            let field = target.or(focused);
-            if field.is_some_and(|f| f.secure) {
-                return (
-                    ActionRisk::Consequential,
-                    RiskReason::new("credential", None),
-                );
-            }
-            if text.contains(['\n', '\r']) {
-                classify_return(field, true)
-            } else {
-                (ActionRisk::Input, RiskReason::none())
-            }
-        }
+        ScreenAction::Type { text, .. } => classify_typing(text, target, focused, app),
         ScreenAction::Key { keys } => classify_key(keys, focused, app),
         ScreenAction::Drag { .. } => match target {
             Some(n) => classify_drop(n),
-            None => (ActionRisk::Input, RiskReason::none()),
+            None => unknown_target(),
         },
         ScreenAction::Scroll { .. } | ScreenAction::Wait { .. } => {
             (ActionRisk::Navigate, RiskReason::none())
         }
+    }
+}
+
+/// Frappe de `text` : le pire de ses effets.
+///
+/// - champ secret visé ou focalisé → `credential` ;
+/// - `target` qui n'est pas un champ : la frappe commence par un clic
+///   dessus, classé comme une pression ;
+/// - destination (`target`, sinon le focus) qui n'est pas un champ de
+///   saisie, ou inconnue : les lettres peuvent être des raccourcis de
+///   l'application → conséquent (`shortcut`), et une espace presse
+///   l'élément focalisé ;
+/// - retour à la ligne, où qu'il soit → comme Entrée sur la destination ;
+/// - sinon saisie.
+fn classify_typing(
+    text: &str,
+    target: Option<&AxNode>,
+    focused: Option<&AxNode>,
+    app: Option<&AppInfo>,
+) -> (ActionRisk, RiskReason) {
+    let dest = target.or(focused);
+    if dest.is_some_and(|f| f.secure) {
+        return (
+            ActionRisk::Consequential,
+            RiskReason::new("credential", None),
+        );
+    }
+    let mut out = (ActionRisk::Input, RiskReason::none());
+    if let Some(t) = target.filter(|t| !is_text_input(t)) {
+        out = worse(out, classify_press(t));
+    }
+    if !dest.is_some_and(is_text_input) {
+        // L'espace presse l'élément focalisé ; à risque égal, cette raison,
+        // plus précise, l'emporte sur `shortcut`.
+        if let Some(d) = dest.filter(|_| text.contains(' ')) {
+            out = worse(out, classify_press(d));
+        }
+        out = worse(out, shortcut(None));
+    }
+    if text.contains(['\n', '\r']) {
+        out = worse(out, classify_return(dest, true, app));
+    }
+    out
+}
+
+/// Nœud visé inconnu (clic ou dépôt par coordonnées sans élément sous le
+/// point) : on ne sait pas ce qui sera pressé.
+fn unknown_target() -> (ActionRisk, RiskReason) {
+    (
+        ActionRisk::Consequential,
+        RiskReason::new("unknown_target", None),
+    )
+}
+
+/// Raccourci de l'application, d'effet inconnu.
+fn shortcut(matched: Option<String>) -> (ActionRisk, RiskReason) {
+    (
+        ActionRisk::Consequential,
+        RiskReason::new("shortcut", matched),
+    )
+}
+
+/// Le plus grave des deux ; à égalité, le premier.
+fn worse(a: (ActionRisk, RiskReason), b: (ActionRisk, RiskReason)) -> (ActionRisk, RiskReason) {
+    if b.0 > a.0 {
+        b
+    } else {
+        a
     }
 }
 
@@ -332,7 +412,11 @@ fn classify_drop(n: &AxNode) -> (ActionRisk, RiskReason) {
 
 /// Entrée avec le focus sur `focus`. `typed` : retour à la ligne tapé
 /// dans du texte (sinon la touche seule).
-fn classify_return(focus: Option<&AxNode>, typed: bool) -> (ActionRisk, RiskReason) {
+fn classify_return(
+    focus: Option<&AxNode>,
+    typed: bool,
+    app: Option<&AppInfo>,
+) -> (ActionRisk, RiskReason) {
     let matched = Some(if typed { "\\n" } else { "return" }.to_string());
     match focus {
         None => (
@@ -343,7 +427,7 @@ fn classify_return(focus: Option<&AxNode>, typed: bool) -> (ActionRisk, RiskReas
             ActionRisk::Consequential,
             RiskReason::new("credential", matched),
         ),
-        Some(f) if is_search_field(f) => (ActionRisk::Navigate, RiskReason::none()),
+        Some(f) if is_search_field(f, app) => (ActionRisk::Navigate, RiskReason::none()),
         Some(f) if is_text_input(f) => (
             ActionRisk::Consequential,
             RiskReason::new("enter_in_field", matched),
@@ -374,18 +458,14 @@ fn classify_key(
     let in_text = focus.is_some_and(is_text_input);
     let matched = Some(keys.trim().to_lowercase());
     match key {
-        KeyName::Return => classify_return(focus, false),
-        KeyName::Space if !in_text => match focus {
-            Some(f) => classify_press(f),
-            None => (ActionRisk::Navigate, RiskReason::none()),
-        },
+        KeyName::Return => return classify_return(focus, false, app),
         KeyName::Delete | KeyName::ForwardDelete if in_text => {
-            (ActionRisk::Input, RiskReason::none())
+            return (ActionRisk::Input, RiskReason::none())
         }
         // ⌘⌥⌫ (Finder : supprimer immédiatement) et ⌘⌥⇧⌫ (vider la
         // corbeille sans confirmation).
         KeyName::Delete | KeyName::ForwardDelete if mods.cmd && mods.alt => {
-            (ActionRisk::Financial, RiskReason::new("delete", matched))
+            return (ActionRisk::Financial, RiskReason::new("delete", matched))
         }
         // Hors champ : dans le Finder, Suppr et ⌘⌫ mettent à la corbeille,
         // ⌘⇧⌫ la vide après confirmation ; ailleurs, ⌘⌫ ou Suppr suppriment
@@ -395,14 +475,62 @@ fn classify_key(
                 .and_then(|a| a.bundle_id.as_deref())
                 .is_some_and(|b| b.eq_ignore_ascii_case(FINDER_BUNDLE));
             let code = if finder { "trash_shortcut" } else { "delete" };
-            (ActionRisk::Consequential, RiskReason::new(code, matched))
+            return (ActionRisk::Consequential, RiskReason::new(code, matched));
         }
-        // Coller insère du contenu.
-        KeyName::Char('v') if mods.cmd && in_text => (ActionRisk::Input, RiskReason::none()),
-        _ if mods.cmd || mods.ctrl => (ActionRisk::Navigate, RiskReason::none()),
-        KeyName::Char(_) | KeyName::Space => (ActionRisk::Input, RiskReason::none()),
-        _ => (ActionRisk::Navigate, RiskReason::none()),
+        _ => {}
     }
+    let arrow = matches!(
+        key,
+        KeyName::Up | KeyName::Down | KeyName::Left | KeyName::Right
+    );
+    let navigation = arrow
+        || matches!(
+            key,
+            KeyName::Tab
+                | KeyName::Escape
+                | KeyName::Home
+                | KeyName::End
+                | KeyName::PageUp
+                | KeyName::PageDown
+        );
+    if !mods.cmd && !mods.ctrl && !mods.alt {
+        // Touche seule, ou avec ⇧.
+        return match key {
+            _ if navigation => (ActionRisk::Navigate, RiskReason::none()),
+            KeyName::Char(_) | KeyName::Space if in_text => (ActionRisk::Input, RiskReason::none()),
+            // Espace presse l'élément focalisé.
+            KeyName::Space => match focus {
+                Some(f) => classify_press(f),
+                None => shortcut(matched),
+            },
+            // Hors champ, une lettre peut être un raccourci de
+            // l'application (Gmail, Slack : « e » archive, « # » supprime,
+            // « r » répond) ; une touche de fonction aussi.
+            _ => shortcut(matched),
+        };
+    }
+    if !mods.ctrl && arrow {
+        // ⌘ ou ⌥ avec une flèche : déplacement, sélection.
+        return (ActionRisk::Navigate, RiskReason::none());
+    }
+    if mods.cmd && !mods.ctrl && !mods.alt {
+        if key == KeyName::Char('v') {
+            // Coller insère du contenu dans un champ ; ailleurs, effet
+            // inconnu (coller des fichiers…).
+            return if in_text {
+                (ActionRisk::Input, RiskReason::none())
+            } else {
+                shortcut(matched)
+            };
+        }
+        let harmless = HARMLESS_CMD_SHORTCUTS
+            .iter()
+            .any(|h| parse_shortcut(h).is_ok_and(|h| h.mods == mods && h.key == key));
+        if harmless {
+            return (ActionRisk::Navigate, RiskReason::none());
+        }
+    }
+    shortcut(matched)
 }
 
 /// Premier mot des listes trouvé dans les libellés de `n`, financier
@@ -445,12 +573,32 @@ fn is_text_input(n: &AxNode) -> bool {
     TEXT_INPUT_ROLES.contains(&n.role.as_str())
 }
 
-fn is_search_field(n: &AxNode) -> bool {
-    n.role == "AXSearchField"
-        || (is_text_input(n)
-            && SEARCH_FIELD_WORDS
-                .iter()
-                .any(|w| has_word(&normalize(&n.label), w)))
+/// Champ de recherche (`AXSearchField`) ou barre d'adresse d'un
+/// navigateur connu. Un champ de texte simplement libellé « Rechercher »
+/// n'en est pas un : rien ne dit qu'il n'est pas dans un formulaire.
+fn is_search_field(n: &AxNode, app: Option<&AppInfo>) -> bool {
+    if n.role == "AXSearchField" {
+        return true;
+    }
+    let browser = app
+        .and_then(|a| a.bundle_id.as_deref())
+        .is_some_and(is_browser_bundle);
+    let label = normalize(&n.label);
+    browser
+        && matches!(n.role.as_str(), "AXTextField" | "AXComboBox")
+        && ADDRESS_BAR_LABELS.iter().any(|w| has_word(&label, w))
+}
+
+/// `bundle` est un navigateur connu, ou l'une de ses variantes
+/// (`connu.…`), sans casse.
+fn is_browser_bundle(bundle: &str) -> bool {
+    let bundle = bundle.trim().to_lowercase();
+    KNOWN_BROWSER_BUNDLES.iter().any(|k| {
+        bundle == *k
+            || bundle
+                .strip_prefix(k)
+                .is_some_and(|rest| rest.starts_with('.'))
+    })
 }
 
 /// `word` (repli fait ici) apparaît comme mot entier dans `text` (déjà

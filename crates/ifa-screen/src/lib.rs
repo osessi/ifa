@@ -57,8 +57,8 @@ pub use privacy::{
     DEFAULT_PRIVATE_TITLE_MARKERS, KNOWN_BROWSER_BUNDLES, TABLE_FILTER_WALK_MAX,
 };
 pub use risk::{
-    classify_action, raise, ActionRisk, RiskReason, ScreenAction, Target, CONSEQUENTIAL_WORDS,
-    FINANCIAL_WORDS, MAX_WAIT_MS, SEARCH_FIELD_WORDS, TRASH_DROP_WORDS,
+    classify_action, raise, ActionRisk, RiskReason, ScreenAction, Target, ADDRESS_BAR_LABELS,
+    CONSEQUENTIAL_WORDS, FINANCIAL_WORDS, HARMLESS_CMD_SHORTCUTS, MAX_WAIT_MS, TRASH_DROP_WORDS,
 };
 pub use types::{
     AppInfo, DisplayInfo, Permission, PermissionState, PermissionStatus, Point, PrivacyReason,

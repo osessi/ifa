@@ -216,19 +216,30 @@ fn plain_click_scroll_wait_are_navigate() {
 }
 
 #[test]
-fn point_click_without_node_is_navigate() {
+fn unknown_target_fails_closed() {
     let a = ScreenAction::Click {
         target: Target::Point { x: 300.0, y: 200.0 },
         button: MouseButton::Left,
         count: 1,
     };
     let (risk, reason) = classify_action(&a, None, None, None);
-    assert_eq!(risk, ActionRisk::Navigate);
-    assert_eq!(reason.code, "none");
+    assert_eq!(risk, ActionRisk::Consequential);
+    assert_eq!(reason.code, "unknown_target");
     assert_eq!(reason.matched, None);
     // Avec le nœud sous le point fourni par le cœur.
     let (risk, _) = classify_action(&a, Some(&button("Envoyer")), None, None);
     assert_eq!(risk, ActionRisk::Consequential);
+    let (risk, _) = classify_action(&a, Some(&button("Fichier")), None, None);
+    assert_eq!(risk, ActionRisk::Navigate);
+    let drag = ScreenAction::Drag {
+        from: Target::Point { x: 1.0, y: 1.0 },
+        to: Target::Point { x: 50.0, y: 50.0 },
+    };
+    let (risk, reason) = classify_action(&drag, None, None, None);
+    assert_eq!(
+        (risk, reason.code),
+        (ActionRisk::Consequential, "unknown_target")
+    );
 }
 
 #[test]
@@ -251,32 +262,58 @@ fn enter_in_message_field_consequential() {
 
 #[test]
 fn enter_in_address_bar_is_navigate() {
-    for focus in [
-        node("AXSearchField", "Rechercher"),
-        node("AXTextField", "Barre d'adresse et de recherche"),
-        node("AXTextField", "Address and search bar"),
-        node("AXTextField", "Rechercher ou saisir une adresse"),
-        node("AXTextField", "Search or enter address"),
-        node("AXTextField", "Rechercher"),
-        node("AXComboBox", "Search"),
+    let brave = app("com.brave.Browser");
+    let safari = app("com.apple.Safari");
+    // Champ de recherche par son rôle, dans toute application.
+    assert_eq!(
+        key_with("return", Some(&node("AXSearchField", "Rechercher")), None).0,
+        ActionRisk::Navigate
+    );
+    for (focus, browser) in [
+        (
+            node("AXTextField", "Barre d'adresse et de recherche"),
+            &brave,
+        ),
+        (node("AXTextField", "Address and search bar"), &brave),
+        (
+            node("AXComboBox", "Rechercher ou saisir une adresse"),
+            &brave,
+        ),
+        (node("AXTextField", "Search or enter address"), &brave),
+        (node("AXTextField", "Smart Search Field"), &safari),
     ] {
         assert_eq!(
-            key_with("return", Some(&focus), None).0,
+            key_with("return", Some(&focus), Some(browser)).0,
             ActionRisk::Navigate,
             "{}",
             focus.label
         );
     }
-    // Une adresse postale de formulaire n'est pas la barre d'adresse.
+    // Barre d'adresse hors navigateur connu : rien ne le garantit.
     assert_eq!(
         key_with(
             "return",
-            Some(&node("AXTextField", "Adresse de livraison")),
-            None
+            Some(&node("AXTextField", "Address and search bar")),
+            Some(&app("com.example.app"))
         )
         .0,
         ActionRisk::Consequential
     );
+    // Un champ de texte libellé « Rechercher » peut être dans un formulaire
+    // de commande, et une adresse postale n'est pas la barre d'adresse.
+    for label in [
+        "Rechercher",
+        "Search",
+        "Recherche d'adresse",
+        "Adresse de livraison",
+        "Shipping address",
+    ] {
+        assert_eq!(
+            key_with("return", Some(&node("AXTextField", label)), Some(&brave)),
+            (ActionRisk::Consequential, "enter_in_field"),
+            "{label}"
+        );
+    }
 }
 
 #[test]
@@ -351,16 +388,120 @@ fn finder_trash_shortcut() {
 #[test]
 fn ordinary_keys() {
     let area = node("AXTextArea", "Message");
-    assert_eq!(key_with("tab", Some(&area), None).0, ActionRisk::Navigate);
+    let list = node("AXList", "Boîte de réception");
+    for keys in [
+        "tab",
+        "shift+tab",
+        "escape",
+        "up",
+        "pagedown",
+        "home",
+        "end",
+    ] {
+        assert_eq!(
+            key_with(keys, Some(&list), None).0,
+            ActionRisk::Navigate,
+            "{keys}"
+        );
+    }
     assert_eq!(key_with("escape", None, None).0, ActionRisk::Navigate);
-    assert_eq!(key_with("cmd+c", Some(&area), None).0, ActionRisk::Navigate);
     assert_eq!(key_with("a", Some(&area), None).0, ActionRisk::Input);
+    assert_eq!(key_with("shift+a", Some(&area), None).0, ActionRisk::Input);
+    assert_eq!(key_with("space", Some(&area), None).0, ActionRisk::Input);
     assert_eq!(key_with("cmd+v", Some(&area), None).0, ActionRisk::Input);
     // Raccourci illisible : dans le doute, conséquent.
     assert_eq!(
         key_with("cmd+nope", None, None).0,
         ActionRisk::Consequential
     );
+}
+
+#[test]
+fn harmless_modifier_shortcuts_are_navigate() {
+    let area = node("AXTextArea", "Message");
+    for keys in [
+        "cmd+c",
+        "cmd+f",
+        "cmd+g",
+        "cmd+shift+g",
+        "cmd+t",
+        "cmd+l",
+        "cmd+a",
+        "cmd+tab",
+        "cmd+`",
+        "cmd+[",
+        "cmd+]",
+        "cmd+plus",
+        "cmd+=",
+        "cmd+-",
+        "cmd+0",
+        "cmd+left",
+        "cmd+shift+down",
+        "option+left",
+        "alt+shift+right",
+    ] {
+        assert_eq!(
+            key_with(keys, Some(&area), None).0,
+            ActionRisk::Navigate,
+            "{keys}"
+        );
+    }
+}
+
+#[test]
+fn other_modifier_shortcuts_are_consequential() {
+    let area = node("AXTextArea", "Message");
+    let list = node("AXList", "");
+    for keys in [
+        "cmd+w",
+        "cmd+q",
+        "cmd+s",
+        "cmd+z",
+        "cmd+r",
+        "cmd+x",
+        "cmd+shift+t",
+        "cmd+space",
+        "ctrl+c",
+        "ctrl+left",
+        "option+e",
+        "cmd+option+i",
+        "cmd+shift+d",
+    ] {
+        assert_eq!(
+            key_with(keys, Some(&area), None),
+            (ActionRisk::Consequential, "shortcut"),
+            "{keys}"
+        );
+    }
+    // Coller hors champ (fichiers dans le Finder…).
+    assert_eq!(
+        key_with("cmd+v", Some(&list), None),
+        (ActionRisk::Consequential, "shortcut")
+    );
+    assert_eq!(
+        key_with("cmd+v", None, None),
+        (ActionRisk::Consequential, "shortcut")
+    );
+}
+
+#[test]
+fn single_keys_outside_a_field_are_shortcuts() {
+    // Gmail, Slack : « e » archive, « # » supprime, « r » répond.
+    let list = node("AXList", "Inbox");
+    for keys in ["e", "#", "r", "shift+r", "f5"] {
+        assert_eq!(
+            key_with(keys, Some(&list), None),
+            (ActionRisk::Consequential, "shortcut"),
+            "{keys}"
+        );
+        assert_eq!(
+            key_with(keys, None, None).0,
+            ActionRisk::Consequential,
+            "{keys}"
+        );
+    }
+    // Espace sans focus connu : il peut presser n'importe quoi.
+    assert_eq!(key_with("space", None, None).0, ActionRisk::Consequential);
 }
 
 #[test]
@@ -389,10 +530,8 @@ fn typing_is_input_unless_it_ends_a_line() {
         ActionRisk::Consequential
     );
     let search = node("AXSearchField", "Rechercher");
-    assert_eq!(
-        typed("chats\n", Some(&search), None).0,
-        ActionRisk::Navigate
-    );
+    // Recherche : la frappe reste une saisie, Entrée n'y ajoute rien.
+    assert_eq!(typed("chats\n", Some(&search), None).0, ActionRisk::Input);
     let mut secret = node("AXTextField", "");
     secret.secure = true;
     assert_eq!(
@@ -402,15 +541,57 @@ fn typing_is_input_unless_it_ends_a_line() {
 }
 
 #[test]
-fn drop_on_trash_is_delete() {
-    let a = ScreenAction::Drag {
-        from: Target::Element { id: 2 },
-        to: Target::Element { id: 1 },
+fn typing_outside_a_field_fails_closed() {
+    let typed = |text: &str, target: Option<&AxNode>, focus: Option<&AxNode>| {
+        let a = ScreenAction::Type {
+            text: text.to_string(),
+            target: target.map(|_| Target::Element { id: 1 }),
+        };
+        let (risk, reason) = classify_action(&a, target, focus, None);
+        (risk, reason.code)
     };
-    let (risk, reason) = classify_action(&a, Some(&node("AXDockItem", "Corbeille")), None, None);
-    assert_eq!((risk, reason.code), (ActionRisk::Consequential, "delete"));
-    let (risk, _) = classify_action(&a, Some(&node("AXGroup", "Documents")), None, None);
-    assert_eq!(risk, ActionRisk::Input);
+    // Une cible qui n'est pas un champ est d'abord cliquée.
+    assert_eq!(
+        typed("ok", Some(&button("Envoyer")), None),
+        (ActionRisk::Consequential, "send")
+    );
+    assert_eq!(
+        typed("ok", Some(&button("Place order")), None),
+        (ActionRisk::Financial, "buy")
+    );
+    // Cible sans mot-clé, mais les lettres tombent hors champ.
+    assert_eq!(
+        typed("ok", Some(&button("Fichier")), None),
+        (ActionRisk::Consequential, "shortcut")
+    );
+    // Focus hors champ (liste de Gmail) ou inconnu : raccourcis.
+    let list = node("AXList", "Inbox");
+    assert_eq!(
+        typed("e", None, Some(&list)),
+        (ActionRisk::Consequential, "shortcut")
+    );
+    assert_eq!(
+        typed("e", None, None),
+        (ActionRisk::Consequential, "shortcut")
+    );
+    // Une espace presse le bouton focalisé.
+    assert_eq!(
+        typed("a b", None, Some(&button("Supprimer"))),
+        (ActionRisk::Consequential, "delete")
+    );
+    assert_eq!(
+        typed(" ", None, Some(&button("Acheter"))),
+        (ActionRisk::Financial, "buy")
+    );
+    assert_eq!(
+        typed("x y", None, Some(&button("Delete permanently"))).0,
+        ActionRisk::Financial
+    );
+    // Cible champ de texte : saisie, quel que soit le focus.
+    assert_eq!(
+        typed("Bonjour", Some(&node("AXTextField", "Nom")), Some(&list)).0,
+        ActionRisk::Input
+    );
 }
 
 #[test]
