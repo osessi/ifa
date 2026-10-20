@@ -1,0 +1,38 @@
+[project]
+name = "ifa-ww"
+version = "0.1.0"
+description = "Chaîne d'entraînement des modèles de mot d'éveil d'Ifa (outil de développement, non livré)."
+requires-python = "==3.11.*"
+dependencies = []
+
+[project.optional-dependencies]
+# Synthèse des positifs. Piper (GPL-3.0) et espeak-ng (GPL, via kokoro-onnx) :
+# outils d'entraînement uniquement, jamais liés au produit ni livrés.
+tts = [
+    "piper-tts==1.8.0",
+    "kokoro-onnx==0.6.1",
+]
+# Facultatif : exige torch==2.6.0 et numpy<2, incompatible avec `tts` et `train`.
+chatterbox = [
+    "chatterbox-tts==0.1.7",
+]
+train = [
+    "torch==2.14.1",
+]
+
+[dependency-groups]
+dev = [
+    "pytest==9.1.1",
+]
+
+[tool.uv]
+package = false
+conflicts = [
+    [{ extra = "chatterbox" }, { extra = "tts" }],
+    [{ extra = "chatterbox" }, { extra = "train" }],
+]
+
+[tool.pytest.ini_options]
+testpaths = ["tests"]
+pythonpath = ["."]
+addopts = "-p no:cacheprovider"

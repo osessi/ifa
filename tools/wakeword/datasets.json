@@ -1,0 +1,147 @@
+{
+  "version": 1,
+  "datasets": [
+    {
+      "id": "common_voice_fr",
+      "urls": [
+        "https://mozilladatacollective.com/datasets/cmn5zugst00w3nv07upovf2bg"
+      ],
+      "sha256": {},
+      "md5": {},
+      "license": "CC0-1.0",
+      "commercial_ok": true,
+      "use": "train",
+      "attribution": "Mozilla Common Voice, Scripted Speech 25.0 - French (CC0-1.0), distribué par Mozilla Data Collective. Téléchargement manuel : compte et acceptation des conditions requis (pas de rediffusion du jeu, pas de tentative d'identification des locuteurs). Sert aussi de corpus de textes FR. Licence vérifiée le 2026-10-20 sur la fiche du jeu (mozilladatacollective.com) ; prendre la version française la plus récente au moment de l'épinglage.",
+      "manual": true,
+      "clip_filter": null
+    },
+    {
+      "id": "mls_fr",
+      "urls": [
+        "https://dl.fbaipublicfiles.com/mls/mls_french_opus.tar.gz"
+      ],
+      "sha256": {},
+      "md5": {
+        "mls_french_opus.tar.gz": "b4716b2fd4f67b07c17c6b2a6068641f"
+      },
+      "license": "CC-BY-4.0",
+      "commercial_ok": true,
+      "use": "train",
+      "attribution": "Multilingual LibriSpeech (MLS), français, version opus. Pratap et al., 2020, « MLS: A Large-Scale Multilingual Dataset for Speech Research ». Licence CC BY 4.0 et liens vérifiés le 2026-10-20 sur https://www.openslr.org/94/ ; MD5 officiel : https://dl.fbaipublicfiles.com/mls/md5sum.txt. Split `test` réservé à l'évaluation.",
+      "manual": false,
+      "clip_filter": null
+    },
+    {
+      "id": "librispeech_360",
+      "urls": [
+        "https://www.openslr.org/resources/12/train-clean-360.tar.gz"
+      ],
+      "sha256": {},
+      "md5": {
+        "train-clean-360.tar.gz": "c0e676e450a7ff2f54aeade5171606fa"
+      },
+      "license": "CC-BY-4.0",
+      "commercial_ok": true,
+      "use": "train",
+      "attribution": "LibriSpeech ASR corpus, train-clean-360. Panayotov et al., 2015. Négatifs anglais (mélange FR/EN). Licence CC BY 4.0 et liens vérifiés le 2026-10-20 sur https://www.openslr.org/12/ ; MD5 officiel : https://www.openslr.org/resources/12/md5sum.txt.",
+      "manual": false,
+      "clip_filter": null
+    },
+    {
+      "id": "fsd50k",
+      "urls": [
+        "https://zenodo.org/records/4060432/files/FSD50K.dev_audio.zip?download=1",
+        "https://zenodo.org/records/4060432/files/FSD50K.dev_audio.z01?download=1",
+        "https://zenodo.org/records/4060432/files/FSD50K.dev_audio.z02?download=1",
+        "https://zenodo.org/records/4060432/files/FSD50K.dev_audio.z03?download=1",
+        "https://zenodo.org/records/4060432/files/FSD50K.dev_audio.z04?download=1",
+        "https://zenodo.org/records/4060432/files/FSD50K.dev_audio.z05?download=1",
+        "https://zenodo.org/records/4060432/files/FSD50K.eval_audio.zip?download=1",
+        "https://zenodo.org/records/4060432/files/FSD50K.eval_audio.z01?download=1",
+        "https://zenodo.org/records/4060432/files/FSD50K.metadata.zip?download=1",
+        "https://zenodo.org/records/4060432/files/FSD50K.doc.zip?download=1"
+      ],
+      "sha256": {},
+      "md5": {
+        "FSD50K.dev_audio.zip": "c480d119b8f7a7e32fdb58f3ea4d6c5a",
+        "FSD50K.dev_audio.z01": "faa7cf4cc076fc34a44a479a5ed862a3",
+        "FSD50K.dev_audio.z02": "8f9b66153e68571164fb1315d00bc7bc",
+        "FSD50K.dev_audio.z03": "1196ef47d267a993d30fa98af54b7159",
+        "FSD50K.dev_audio.z04": "d088ac4e11ba53daf9f7574c11cccac9",
+        "FSD50K.dev_audio.z05": "81356521aa159accd3c35de22da28c7f",
+        "FSD50K.eval_audio.zip": "6fa47636c3a3ad5c7dfeba99f2637982",
+        "FSD50K.eval_audio.z01": "3090670eaeecc013ca1ff84fe4442aeb",
+        "FSD50K.metadata.zip": "b9ea0c829a411c1d42adb9da539ed237",
+        "FSD50K.doc.zip": "3516162b82dc2945d3e7feba0904e800"
+      },
+      "license": "CC0-1.0 / CC-BY-3.0 par clip (jeu entier : CC-BY-4.0)",
+      "commercial_ok": true,
+      "use": "train",
+      "attribution": "FSD50K 1.0, Fonseca et al., 2022 (doi:10.5281/zenodo.4060432). Chaque clip garde la licence choisie par son auteur sur Freesound (CC0, CC BY, CC BY-NC, Sampling+) ; seuls les clips CC0 et CC BY sont retenus (filtre `fsd50k`, d'après dev/eval_clips_info_FSD50K.json, qui donne aussi l'auteur à créditer). Licences et MD5 vérifiés le 2026-10-20 sur https://zenodo.org/records/4060432.",
+      "manual": false,
+      "clip_filter": "fsd50k"
+    },
+    {
+      "id": "musan",
+      "urls": [
+        "https://www.openslr.org/resources/17/musan.tar.gz"
+      ],
+      "sha256": {},
+      "md5": {},
+      "license": "CC-BY-4.0 (jeu entier), licence par sous-dossier",
+      "commercial_ok": true,
+      "use": "train",
+      "attribution": "MUSAN, Snyder, Chen et Povey, 2015 (arXiv:1510.08484). Seuls `noise/` et `speech/` sont retenus, d'après le fichier LICENSE de chaque sous-dossier (domaine public, ou CC BY / domaine public fichier par fichier pour sound-bible) ; `music/` est exclu (filtre `musan`). Licence vérifiée le 2026-10-20 sur https://www.openslr.org/17/ ; pas de MD5 officiel publié.",
+      "manual": false,
+      "clip_filter": "musan"
+    },
+    {
+      "id": "openslr26_sim_rir",
+      "urls": [
+        "https://www.openslr.org/resources/26/sim_rir_16k.zip"
+      ],
+      "sha256": {
+        "sim_rir_16k.zip": "7a2c2e78ce03302bc7dfc1bd5a8a737b21d0776e89b9015f6e2e42300212f731"
+      },
+      "md5": {},
+      "license": "Apache-2.0",
+      "commercial_ok": true,
+      "use": "train",
+      "attribution": "Simulated Room Impulse Responses (OpenSLR 26), Ko et al., 2017, « A study on data augmentation of reverberant speech for robust speech recognition ». Version 16 kHz. Licence Apache 2.0 vérifiée le 2026-10-20 sur https://www.openslr.org/26/ ; pas de MD5 officiel publié.",
+      "manual": false,
+      "clip_filter": null
+    },
+    {
+      "id": "voxpopuli_fr",
+      "urls": [
+        "https://dl.fbaipublicfiles.com/voxpopuli/audios/fr_2020.tar"
+      ],
+      "sha256": {},
+      "md5": {},
+      "license": "CC0-1.0",
+      "commercial_ok": true,
+      "use": "eval",
+      "attribution": "VoxPopuli, Wang et al., 2021, audio non transcrit français (sessions 2020 du Parlement européen). Données CC0 (voir aussi la notice juridique du Parlement européen pour l'audio brut) ; le code et les modèles de VoxPopuli (CC BY-NC 4.0) ne sont pas utilisés. Longues prises de parole, uniquement pour mesurer les fausses détections par heure. Licence et URL (DOWNLOAD_BASE_URL/audios/<langue>_<année>.tar) vérifiées le 2026-10-20 sur https://github.com/facebookresearch/voxpopuli.",
+      "manual": false,
+      "clip_filter": null
+    },
+    {
+      "id": "librispeech_test_clean",
+      "urls": [
+        "https://www.openslr.org/resources/12/test-clean.tar.gz"
+      ],
+      "sha256": {
+        "test-clean.tar.gz": "39fde525e59672dc6d1551919b1478f724438a95aa55f874b576be21967e6c23"
+      },
+      "md5": {
+        "test-clean.tar.gz": "32fa31d27d2e1cad72775fee3f4849a9"
+      },
+      "license": "CC-BY-4.0",
+      "commercial_ok": true,
+      "use": "eval",
+      "attribution": "LibriSpeech ASR corpus, test-clean. Panayotov et al., 2015. Fausses détections par heure en anglais. Licence CC BY 4.0 et liens vérifiés le 2026-10-20 sur https://www.openslr.org/12/ ; MD5 officiel : https://www.openslr.org/resources/12/md5sum.txt.",
+      "manual": false,
+      "clip_filter": null
+    }
+  ]
+}

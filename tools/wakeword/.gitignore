@@ -1,0 +1,12 @@
+# Environnement Python local (uv)
+.venv/
+__pycache__/
+*.pyc
+.pytest_cache/
+
+# Données : jamais dans le dépôt (le vrai dossier est désigné par IFA_WW_DATA)
+out/
+data/
+*.npy
+*.wav
+*.part
