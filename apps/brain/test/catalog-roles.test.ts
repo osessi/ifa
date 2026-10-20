@@ -9,9 +9,12 @@ import {
   providersNeeded,
   readPreset,
   readRolesConfig,
+  resolveFromSettings,
   resolveRole,
 } from '../src/models/roles.js';
 import type { RolesConfig } from '../src/models/types.js';
+import { availableModels, readCustomModels } from '../src/models/custom.js';
+import { PRESET_IDS, presetSettingSchema } from '@ifa/protocol';
 import { capReached, recordUsage, todayCostUsd, usageSummary } from '../src/models/usage.js';
 import { openDatabase } from '../src/db/open.js';
 import { setSetting } from '../src/settings/store.js';
@@ -84,6 +87,12 @@ describe('rôles', () => {
     expect(readRolesConfig({ get: () => ({ general: 'nope' }) })).toEqual(DEFAULT_ROLES);
     const roles = { general: choice('deepseek', 'x'), complex: null, vision: null };
     expect(readRolesConfig({ get: (k) => (k === 'models.roles' ? roles : null) })).toEqual(roles);
+    // Lecture case par case : une case invalide n'efface pas les autres.
+    const partial = { general: choice('deepseek', 'x'), complex: { provider: 'inconnu', model: 'y' }, vision: 42 };
+    expect(readRolesConfig({ get: () => partial })).toEqual({ general: choice('deepseek', 'x'), complex: null, vision: null });
+    // Un modèle compatible OpenAI porte son URL, https sauf boucle locale.
+    const compat = { provider: 'openai-compatible', model: 'm', baseUrl: 'http://evil.example.test/v1' };
+    expect(readRolesConfig({ get: () => ({ general: compat, complex: null, vision: null }) }).general).toBeNull();
     expect(readPreset({ get: () => null })).toBeNull();
     expect(readPreset({ get: () => 'economique' })).toBe('economique');
     expect(readPreset({ get: () => 'custom' })).toBe('custom');
@@ -93,16 +102,20 @@ describe('rôles', () => {
   it('role_fallbacks', () => {
     const general = choice('deepseek', 'g');
     const complex = choice('anthropic', 'c');
-    const vision = choice('dashscope', 'v');
-    expect(resolveRole('complex', { general, complex, vision })).toEqual({ role: 'complex', choice: complex });
-    expect(resolveRole('complex', { general, complex: null, vision })).toEqual({ role: 'general', choice: general });
-    expect(resolveRole('complex', DEFAULT_ROLES)).toEqual({ role: 'local_simple', choice: null });
-    expect(resolveRole('general', DEFAULT_ROLES)).toEqual({ role: 'local_simple', choice: null });
-    expect(resolveRole('general', { general, complex, vision })).toEqual({ role: 'general', choice: general });
-    expect(resolveRole('local_simple', { general, complex, vision })).toEqual({ role: 'local_simple', choice: null });
-    expect(resolveRole('vision', { general, complex, vision })).toEqual({ role: 'vision', choice: vision });
+    // Modèle d'image du catalogue (capacité déclarée).
+    const vision = choice('dashscope', 'qwen3.7-flash');
+    const pick = (r: ReturnType<typeof resolveRole>) => ({ role: r.role, choice: r.choice });
+    expect(pick(resolveRole('complex', { general, complex, vision }))).toEqual({ role: 'complex', choice: complex });
+    expect(pick(resolveRole('complex', { general, complex: null, vision }))).toEqual({ role: 'general', choice: general });
+    expect(resolveRole('complex', DEFAULT_ROLES)).toEqual({ role: 'local_simple', choice: null, info: null });
+    expect(resolveRole('general', DEFAULT_ROLES)).toEqual({ role: 'local_simple', choice: null, info: null });
+    expect(pick(resolveRole('general', { general, complex, vision }))).toEqual({ role: 'general', choice: general });
+    expect(pick(resolveRole('local_simple', { general, complex, vision }))).toEqual({ role: 'local_simple', choice: null });
+    const resolvedVision = resolveRole('vision', { general, complex, vision });
+    expect(pick(resolvedVision)).toEqual({ role: 'vision', choice: vision });
+    expect(resolvedVision.info).toMatchObject({ source: 'catalog', vision: true });
     // Pas de repli : une demande d'image n'est jamais envoyée à un modèle texte.
-    expect(resolveRole('vision', { general, complex, vision: null })).toEqual({ role: 'vision', choice: null });
+    expect(resolveRole('vision', { general, complex, vision: null })).toEqual({ role: 'vision', choice: null, info: null });
   });
 
   it('providers_needed_by_preset', () => {
@@ -160,3 +173,111 @@ describe('coûts', () => {
     db.close();
   });
 });
+
+describe('modèles personnalisés', () => {
+  /** Réglages en mémoire, modifiables entre deux appels (aucun redémarrage). */
+  function memorySettings(values: Record<string, unknown> = {}) {
+    return { values, get: (key: string) => values[key] ?? null };
+  }
+  const compat = {
+    provider: 'openai-compatible',
+    model: 'mon-modele-local',
+    baseUrl: 'http://127.0.0.1:1234/v1',
+    label: 'Mon modèle',
+    tools: true,
+    vision: false,
+    priceInPerM: 0,
+    priceOutPerM: 0,
+  };
+
+  it('custom_openai_compatible_resolves_for_general', () => {
+    const settings = memorySettings({
+      'models.custom': [compat],
+      'models.roles': {
+        general: { provider: 'openai-compatible', model: 'mon-modele-local', baseUrl: 'http://127.0.0.1:1234/v1' },
+        complex: null,
+        vision: null,
+      },
+    });
+    const resolved = resolveFromSettings('complex', settings);
+    expect(resolved.role).toBe('general');
+    expect(resolved.choice).toEqual({ provider: 'openai-compatible', model: 'mon-modele-local', baseUrl: 'http://127.0.0.1:1234/v1' });
+    expect(resolved.info).toMatchObject({ source: 'custom', label: 'Mon modèle', tools: true, vision: false });
+  });
+
+  it('custom_vision_without_flag_rejected_for_vision', () => {
+    const roles = {
+      general: null,
+      complex: null,
+      vision: { provider: 'openai-compatible', model: 'mon-modele-local', baseUrl: 'http://127.0.0.1:1234/v1' },
+    };
+    const settings = memorySettings({ 'models.custom': [compat], 'models.roles': roles });
+    expect(resolveFromSettings('vision', settings)).toEqual({ role: 'vision', choice: null, info: null });
+    settings.values['models.custom'] = [{ ...compat, vision: true }];
+    expect(resolveFromSettings('vision', settings).choice).toEqual(roles.vision);
+    // Un « autre modèle » d'un fournisseur connu, sans fiche : capacité image inconnue, refusé.
+    settings.values['models.roles'] = { ...roles, vision: { provider: 'anthropic', model: 'modele-sans-fiche' } };
+    expect(resolveFromSettings('vision', settings).choice).toBeNull();
+    // Un modèle sans outils ne tient pas le rôle général : repli local.
+    settings.values['models.custom'] = [{ ...compat, tools: false }];
+    settings.values['models.roles'] = { general: roles.vision, complex: null, vision: null };
+    expect(resolveFromSettings('general', settings)).toEqual({ role: 'local_simple', choice: null, info: null });
+  });
+
+  it('switching_roles_takes_effect_on_next_call', () => {
+    const settings = memorySettings({ 'models.roles': applyPreset('economique') });
+    expect(resolveFromSettings('general', settings).choice?.provider).toBe('deepseek');
+    settings.values['models.roles'] = applyPreset('premium');
+    expect(resolveFromSettings('general', settings).choice?.provider).toBe('anthropic');
+    // Un modèle hors catalogue reste utilisable, coût inconnu.
+    settings.values['models.roles'] = { general: choice('openai', 'autre-modele'), complex: null, vision: null };
+    expect(resolveFromSettings('general', settings).info).toMatchObject({ source: 'unknown', priceInPerM: null });
+  });
+
+  it('custom_models_validated_and_merged', () => {
+    const entries = [
+      compat,
+      // URL interdite pour un fournisseur à clé (la clé partirait ailleurs).
+      { provider: 'anthropic', model: 'x', baseUrl: 'https://evil.example.test', tools: true, vision: true },
+      { provider: 'openai-compatible', model: 'y', baseUrl: 'http://lan.example.test/v1', tools: true, vision: false },
+      { provider: 'openai-compatible', model: 'z', tools: true, vision: false },
+      { provider: 'deepseek', model: 'deepseek-flash', priceInPerM: 0.15, priceOutPerM: 0.6, tools: true, vision: true },
+      'n’importe quoi',
+    ];
+    const custom = readCustomModels({ get: () => entries });
+    expect(custom.map((c) => c.model)).toEqual(['mon-modele-local', 'deepseek-flash']);
+    const models = availableModels(custom);
+    // Le personnalisé passe devant la fiche du catalogue du même modèle.
+    const flash = models.filter((m) => m.provider === 'deepseek' && m.model === 'deepseek-flash');
+    expect(flash).toHaveLength(1);
+    expect(flash[0]).toMatchObject({ source: 'custom', priceInPerM: 0.15 });
+    expect(models.filter((m) => m.source === 'catalog')).toHaveLength(CATALOG.length - 1);
+    expect(readCustomModels({ get: () => 'pas un tableau' })).toEqual([]);
+  });
+
+  it('custom_prices_used_for_cost', () => {
+    const db = openDatabase(join(tmp(), 'ifa.db'), KEY_A);
+    setSetting(db, 'models.custom', [{ ...compat, priceInPerM: 1, priceOutPerM: 2 }]);
+    const cost = recordUsage(db, {
+      ts: Date.now(),
+      turnId: 't',
+      role: 'general',
+      provider: 'openai-compatible',
+      model: 'mon-modele-local',
+      baseUrl: 'http://127.0.0.1:1234/v1',
+      inputTokens: 1_000_000,
+      outputTokens: 1_000_000,
+    });
+    expect(cost).toBeCloseTo(3, 10);
+    db.close();
+  });
+
+  it('protocol_preset_union_includes_all_presets', () => {
+    expect([...PRESET_IDS].sort()).toEqual(Object.keys(PRESETS).sort());
+    expect(presetSettingSchema.parse('premium_openai')).toBe('premium_openai');
+    expect(presetSettingSchema.parse('custom')).toBe('custom');
+    expect(presetSettingSchema.parse(null)).toBeNull();
+    expect(presetSettingSchema.safeParse('autre').success).toBe(false);
+  });
+});
+

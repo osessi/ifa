@@ -1,51 +1,76 @@
-import { z } from 'zod';
-import { PROVIDER_IDS, type ProviderId } from '../secrets/providers.js';
+import { presetSettingSchema, type PresetSetting } from '@ifa/protocol';
+import type { ProviderId } from '../secrets/providers.js';
 import type { SettingsReader } from '../tools/types.js';
 import { PRESETS, catalogEntry, type PresetId } from './catalog.js';
-import type { CloudRole, Role, RoleChoice, RolesConfig } from './types.js';
+import { modelInfo, readCustomModels, roleChoiceSchema, type CustomModel } from './custom.js';
+import type { CloudRole, ModelInfo, Role, RoleChoice, RolesConfig } from './types.js';
+
+export type { PresetSetting };
 
 /** Aucun fournisseur imposé : l'utilisateur choisit à la première ouverture des réglages. */
 export const DEFAULT_ROLES: Readonly<RolesConfig> = Object.freeze({ general: null, complex: null, vision: null });
 
 const CLOUD_ROLES: readonly CloudRole[] = ['general', 'complex', 'vision'];
 
-const roleChoice = z
-  .object({ provider: z.enum([...PROVIDER_IDS, 'ollama']), model: z.string().min(1).max(200) })
-  .nullable();
-const rolesSchema = z.object({ general: roleChoice, complex: roleChoice, vision: roleChoice });
-
-/** Réglage `models.roles` ; absent ou invalide : `DEFAULT_ROLES`. */
+/** Réglage `models.roles`, lu case par case : une case absente ou invalide vaut `null`. */
 export function readRolesConfig(settings: SettingsReader): RolesConfig {
-  const parsed = rolesSchema.safeParse(settings.get('models.roles'));
-  return parsed.success ? parsed.data : { ...DEFAULT_ROLES };
+  const value = settings.get('models.roles');
+  const roles: RolesConfig = { ...DEFAULT_ROLES };
+  if (!value || typeof value !== 'object' || Array.isArray(value)) return roles;
+  for (const role of CLOUD_ROLES) {
+    const parsed = roleChoiceSchema.safeParse((value as Record<string, unknown>)[role]);
+    if (parsed.success) roles[role] = parsed.data;
+  }
+  return roles;
+}
+
+export interface ResolvedRole {
+  role: Role;
+  choice: RoleChoice | null;
+  /** Fiche du modèle choisi (`null` avec `choice: null`). */
+  info: ModelInfo | null;
 }
 
 /**
  * Modèle d'un rôle, avec repli : `complex` → `general` → `local_simple` ; `general` →
  * `local_simple`. `vision` n'a pas de repli (`choice: null`) : une image n'est jamais envoyée
- * à un modèle texte. `local_simple` : modèle local par palier, hors de ce réglage.
+ * à un modèle sans capacité image déclarée. Un modèle sans outils ne tient ni `general` ni
+ * `complex`. `local_simple` : modèle local par palier, hors de ce réglage.
  */
-export function resolveRole(role: Role, roles: RolesConfig): { role: Role; choice: RoleChoice | null } {
+export function resolveRole(role: Role, roles: RolesConfig, custom: CustomModel[] = []): ResolvedRole {
+  const eligible = (slot: CloudRole): ResolvedRole | null => {
+    const choice = roles[slot];
+    const info = choice ? modelInfo(choice, custom) : null;
+    if (!choice || !info) return null;
+    if (slot === 'vision' ? !info.vision : !info.tools) return null;
+    return { role: slot, choice, info };
+  };
+  const none = (r: Role): ResolvedRole => ({ role: r, choice: null, info: null });
   switch (role) {
     case 'vision':
-      return { role, choice: roles.vision };
+      return eligible('vision') ?? none('vision');
     case 'complex':
-      if (roles.complex) return { role, choice: roles.complex };
-      return resolveRole('general', roles);
+      return eligible('complex') ?? resolveRole('general', roles, custom);
     case 'general':
-      if (roles.general) return { role, choice: roles.general };
-      return { role: 'local_simple', choice: null };
+      return eligible('general') ?? none('local_simple');
     case 'local_simple':
-      return { role, choice: null };
+      return none('local_simple');
   }
 }
 
-/** Fournisseurs dont la clé est requise par ces rôles, dans l'ordre des rôles ; Ollama exclu. */
+/** Résolution d'après les réglages du moment : un changement de rôle vaut dès l'appel suivant. */
+export function resolveFromSettings(role: Role, settings: SettingsReader): ResolvedRole {
+  return resolveRole(role, readRolesConfig(settings), readCustomModels(settings));
+}
+
+/** Fournisseurs dont la clé est requise par ces rôles, dans l'ordre des rôles ; sans clé exclus. */
 export function providersNeeded(roles: RolesConfig): ProviderId[] {
   const needed: ProviderId[] = [];
   for (const role of CLOUD_ROLES) {
     const provider = roles[role]?.provider;
-    if (provider && provider !== 'ollama' && !needed.includes(provider)) needed.push(provider);
+    if (provider && provider !== 'ollama' && provider !== 'openai-compatible' && !needed.includes(provider)) {
+      needed.push(provider);
+    }
   }
   return needed;
 }
@@ -63,12 +88,8 @@ export function applyPreset(id: PresetId): RolesConfig {
   return roles;
 }
 
-/** Réglage `models.preset` : préréglage appliqué, `custom` (rôles modifiés) ou `null` (aucun choix). */
-export type PresetSetting = PresetId | 'custom' | null;
-
+/** Réglage `models.preset` (union du protocole) ; invalide : `null`. */
 export function readPreset(settings: SettingsReader): PresetSetting {
-  const value = settings.get('models.preset');
-  return typeof value === 'string' && (value === 'custom' || Object.hasOwn(PRESETS, value))
-    ? (value as PresetSetting)
-    : null;
+  const parsed = presetSettingSchema.safeParse(settings.get('models.preset'));
+  return parsed.success ? parsed.data : null;
 }

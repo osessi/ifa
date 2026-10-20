@@ -1,0 +1,116 @@
+import { z } from 'zod';
+import { PROVIDER_IDS } from '../secrets/providers.js';
+import type { SettingsReader } from '../tools/types.js';
+import { CATALOG } from './catalog.js';
+import { isAllowedBaseUrl } from './providers.js';
+import type { ModelInfo, RoleChoice } from './types.js';
+
+/**
+ * Modèles définis par l'utilisateur (réglage `models.custom`) : n'importe quel modèle d'un
+ * fournisseur de la liste, ou d'un point d'accès compatible OpenAI. Fusionnés avec les fiches
+ * du catalogue (recommandations) ; relus à chaque appel, un changement vaut au prochain appel.
+ */
+export const CUSTOM_MODELS_KEY = 'models.custom';
+const MAX_CUSTOM_MODELS = 100;
+
+const providerSchema = z.enum([...PROVIDER_IDS, 'ollama', 'openai-compatible']);
+const priceSchema = z.number().finite().nonnegative().nullable();
+
+/**
+ * Une URL n'est permise que pour `openai-compatible` (et obligatoire) : sur un fournisseur à
+ * clé, elle enverrait la clé ailleurs. https, ou http sur la boucle locale.
+ */
+function checkBaseUrl(value: { provider: string; baseUrl?: string }, ctx: z.RefinementCtx): void {
+  if (value.provider === 'openai-compatible') {
+    if (!value.baseUrl || !isAllowedBaseUrl(value.baseUrl)) {
+      ctx.addIssue({ code: 'custom', path: ['baseUrl'], message: 'https, ou http sur la boucle locale' });
+    }
+  } else if (value.baseUrl !== undefined) {
+    ctx.addIssue({ code: 'custom', path: ['baseUrl'], message: 'URL réservée aux points d’accès compatibles OpenAI' });
+  }
+}
+
+export const roleChoiceSchema = z
+  .object({ provider: providerSchema, model: z.string().trim().min(1).max(200), baseUrl: z.string().max(500).optional() })
+  .superRefine(checkBaseUrl);
+
+export const customModelSchema = z
+  .object({
+    provider: providerSchema,
+    model: z.string().trim().min(1).max(200),
+    label: z.string().trim().min(1).max(100).optional(),
+    baseUrl: z.string().max(500).optional(),
+    priceInPerM: priceSchema.optional(),
+    priceOutPerM: priceSchema.optional(),
+    tools: z.boolean(),
+    vision: z.boolean(),
+  })
+  .superRefine(checkBaseUrl);
+
+export type CustomModel = z.infer<typeof customModelSchema>;
+
+/** Réglage `models.custom` : les entrées invalides sont ignorées une à une. */
+export function readCustomModels(settings: SettingsReader): CustomModel[] {
+  const value = settings.get(CUSTOM_MODELS_KEY);
+  if (!Array.isArray(value)) return [];
+  const models: CustomModel[] = [];
+  for (const item of value.slice(0, MAX_CUSTOM_MODELS)) {
+    const parsed = customModelSchema.safeParse(item);
+    if (parsed.success) models.push(parsed.data);
+  }
+  return models;
+}
+
+const sameModel = (a: { provider: string; model: string; baseUrl?: string }, b: typeof a) =>
+  a.provider === b.provider && a.model === b.model && (a.provider !== 'openai-compatible' || a.baseUrl === b.baseUrl);
+
+const fromCustom = (c: CustomModel): ModelInfo => ({
+  provider: c.provider,
+  model: c.model,
+  label: c.label ?? c.model,
+  ...(c.baseUrl !== undefined ? { baseUrl: c.baseUrl } : {}),
+  tools: c.tools,
+  vision: c.vision,
+  priceInPerM: c.priceInPerM ?? null,
+  priceOutPerM: c.priceOutPerM ?? null,
+  source: 'custom',
+});
+
+/** Modèles proposés : personnalisés d'abord, puis les fiches du catalogue qu'ils ne remplacent pas. */
+export function availableModels(custom: CustomModel[]): ModelInfo[] {
+  const own = custom.map(fromCustom);
+  const catalog = CATALOG.filter((e) => !own.some((m) => sameModel(m, { provider: e.provider, model: e.id }))).map(
+    (e): ModelInfo => ({
+      provider: e.provider,
+      model: e.id,
+      label: e.label,
+      tools: true,
+      vision: e.vision,
+      priceInPerM: e.priceInPerM,
+      priceOutPerM: e.priceOutPerM,
+      source: 'catalog',
+    }),
+  );
+  return [...own, ...catalog];
+}
+
+/**
+ * Fiche d'un choix : modèle personnalisé, sinon catalogue, sinon « autre modèle » sans fiche
+ * (outils supposés, image non : une image n'est jamais envoyée sans capacité déclarée ; coût
+ * inconnu). Un point d'accès compatible OpenAI sans fiche n'est pas utilisable.
+ */
+export function modelInfo(choice: RoleChoice, custom: CustomModel[]): ModelInfo | null {
+  const known = availableModels(custom).find((m) => sameModel(m, choice));
+  if (known) return known;
+  if (choice.provider === 'openai-compatible') return null;
+  return {
+    provider: choice.provider,
+    model: choice.model,
+    label: choice.model,
+    tools: true,
+    vision: false,
+    priceInPerM: null,
+    priceOutPerM: null,
+    source: 'unknown',
+  };
+}

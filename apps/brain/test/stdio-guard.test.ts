@@ -158,3 +158,27 @@ describe('garde de la console, avant tout import', () => {
     expect(printed).not.toContain(KEY);
   });
 });
+
+describe('variables d’environnement des fournisseurs', () => {
+  it('scrubs provider keys and base URLs, keeps the rest', async () => {
+    const { scrubProviderEnv } = await import('../src/stdio-guard.js');
+    const env: NodeJS.ProcessEnv = {
+      ANTHROPIC_API_KEY: 'k',
+      ANTHROPIC_BASE_URL: 'u',
+      OPENAI_BASE_URL: 'u',
+      OPENAI_ORGANIZATION: 'o',
+      DEEPSEEK_API_KEY: 'k',
+      GOOGLE_GENERATIVE_AI_API_KEY: 'k',
+      MISTRAL_API_KEY: 'k',
+      OPENROUTER_API_KEY: 'k',
+      DASHSCOPE_API_KEY: 'k',
+      AI_GATEWAY_API_KEY: 'k',
+      OLLAMA_HOST: 'h',
+      HOME: '/home/test',
+      PATH: '/usr/bin',
+    };
+    scrubProviderEnv(env);
+    expect(env).toEqual({ HOME: '/home/test', PATH: '/usr/bin' });
+  });
+});
+

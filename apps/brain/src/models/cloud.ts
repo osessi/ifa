@@ -10,7 +10,7 @@ import {
   type ToolSet,
 } from 'ai';
 import { registerSecret } from '../log/redact.js';
-import { OLLAMA_DEFAULT_BASE_URL, isLoopback, languageModelFor } from './providers.js';
+import { OLLAMA_DEFAULT_BASE_URL, isAllowedBaseUrl, isLoopback, languageModelFor } from './providers.js';
 import {
   ModelError,
   type ChatMessage,
@@ -43,14 +43,26 @@ export interface CloudModelDeps {
  * `toolChoice` est toujours `auto` (les modèles Claude récents refusent le choix forcé).
  */
 export function createCloudModel(cfg: CloudModelConfig, deps: CloudModelDeps = {}): ModelClient {
-  const { provider, modelId, apiKey, baseUrl } = cfg;
+  const { provider, modelId, apiKey } = cfg;
   if (apiKey) registerSecret(apiKey);
-  const needsKey = provider !== 'ollama';
-  // Ollama passe par ce client (`kind: 'cloud'`) mais reste hors ligne sur la boucle locale.
-  const online = provider === 'ollama' ? !isLoopback(baseUrl ?? OLLAMA_DEFAULT_BASE_URL) : true;
+  // Seuls DashScope (espace propre à l'utilisateur), Ollama et les points d'accès compatibles
+  // OpenAI ont une URL réglable ; les autres gardent l'URL fixe du fournisseur.
+  const baseUrl =
+    provider === 'dashscope' || provider === 'ollama' || provider === 'openai-compatible' ? cfg.baseUrl : undefined;
+  const needsKey = provider !== 'ollama' && provider !== 'openai-compatible';
+  const local = provider === 'ollama' ? (baseUrl ?? OLLAMA_DEFAULT_BASE_URL) : provider === 'openai-compatible' ? baseUrl : undefined;
+  // Ollama et les points d'accès compatibles passent par ce client (`kind: 'cloud'`) mais restent
+  // hors ligne sur la boucle locale.
+  const online = local === undefined ? true : !isLoopback(local);
   let model: LanguageModel | undefined = deps.model;
   const sdkModel = (): LanguageModel => {
     if (needsKey && !apiKey) throw new ModelError('bad_key', `aucune clé pour ${provider}`);
+    if (provider === 'openai-compatible' && !(baseUrl && isAllowedBaseUrl(baseUrl))) {
+      throw new ModelError('provider', 'URL du point d’accès absente ou refusée (https, ou http local)');
+    }
+    if (provider === 'dashscope' && baseUrl !== undefined && !(baseUrl.startsWith('https://') && isAllowedBaseUrl(baseUrl))) {
+      throw new ModelError('provider', 'URL DashScope refusée (https seulement)');
+    }
     model ??= languageModelFor({ provider, modelId, apiKey: apiKey ?? '', baseUrl, fetch: deps.fetch });
     return model;
   };
@@ -94,9 +106,16 @@ async function run(model: LanguageModel, req: CompleteRequest): Promise<Complete
         text += part.text;
         req.onTextDelta?.(part.text);
         break;
-      case 'tool-call':
-        toolCalls.push({ id: part.toolCallId, name: part.toolName, args: part.input });
+      case 'tool-call': {
+        const call: ToolCall = { id: part.toolCallId, name: part.toolName, args: part.input };
+        // JSON illisible ou outil inconnu (`invalid` du SDK), ou entrée qui n'est pas un objet.
+        const input = part.input as unknown;
+        if (('invalid' in part && part.invalid) || typeof input !== 'object' || input === null || Array.isArray(input)) {
+          call.invalid = true;
+        }
+        toolCalls.push(call);
         break;
+      }
       case 'error':
         throw part.error;
       case 'abort':

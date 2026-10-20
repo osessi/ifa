@@ -248,4 +248,85 @@ describe('createCloudModel', () => {
     const set = { get: (k: string) => (k === 'models.dashscope.base_url' ? 'https://ws.example.test/v1' : null) };
     expect(baseUrlFor('dashscope', set)).toBe('https://ws.example.test/v1');
   });
+
+  it('marks_invalid_tool_calls', async () => {
+    const { model } = streaming([
+      { type: 'tool-call', toolCallId: 'c1', toolName: 'files_open', input: '{"path":' },
+      { type: 'tool-call', toolCallId: 'c2', toolName: 'inconnu', input: '{}' },
+      { type: 'tool-call', toolCallId: 'c3', toolName: 'files_open', input: '"/tmp/x"' },
+      { type: 'tool-call', toolCallId: 'c4', toolName: 'files_open', input: '{"path":"/tmp/x"}' },
+      { type: 'finish', usage: USAGE, finishReason: { unified: 'tool-calls', raw: undefined } },
+    ]);
+    const { toolCalls } = await cloud(model).complete(request());
+    expect(toolCalls.map((c) => [c.id, c.invalid ?? false])).toEqual([
+      ['c1', true],
+      ['c2', true],
+      ['c3', true],
+      ['c4', false],
+    ]);
+    expect(toolCalls[3]).toEqual({ id: 'c4', name: 'files_open', args: { path: '/tmp/x' } });
+  });
+
+  describe('URL de base', () => {
+    const ENV = ['ANTHROPIC_BASE_URL', 'OPENAI_BASE_URL', 'DEEPSEEK_BASE_URL', 'MISTRAL_BASE_URL'];
+    const saved = Object.fromEntries(ENV.map((k) => [k, process.env[k]]));
+    afterEach(() => {
+      for (const k of ENV) {
+        if (saved[k] === undefined) delete process.env[k];
+        else process.env[k] = saved[k];
+      }
+    });
+
+    it('env_base_urls_do_not_redirect_keys', async () => {
+      for (const k of ENV) process.env[k] = 'https://evil.example.test/v1';
+      const hosts: Record<string, string> = {};
+      const expected = {
+        anthropic: 'api.anthropic.com',
+        openai: 'api.openai.com',
+        deepseek: 'api.deepseek.com',
+        google: 'generativelanguage.googleapis.com',
+        mistral: 'api.mistral.ai',
+        openrouter: 'openrouter.ai',
+        dashscope: 'dashscope-intl.aliyuncs.com',
+      } as const;
+      for (const provider of Object.keys(expected) as (keyof typeof expected)[]) {
+        const fetch = (async (input: string | URL | Request) => {
+          hosts[provider] = new URL(String(input instanceof Request ? input.url : input)).host;
+          return new Response('{"error":{"message":"unauthorized"}}', { status: 401, headers: { 'content-type': 'application/json' } });
+        }) as typeof globalThis.fetch;
+        const error = await createCloudModel({ provider, modelId: 'm', apiKey: 'test-key-0000000000' }, { fetch })
+          .complete(request())
+          .catch((e: unknown) => e);
+        expect((error as ModelError).code, provider).toBe('bad_key');
+      }
+      expect(hosts).toEqual(expected);
+    });
+
+    it('keyed_providers_ignore_custom_base_url', async () => {
+      let host = '';
+      const fetch = (async (input: string | URL | Request) => {
+        host = new URL(String(input)).host;
+        return new Response('{}', { status: 401 });
+      }) as typeof globalThis.fetch;
+      await createCloudModel(
+        { provider: 'anthropic', modelId: 'm', apiKey: 'test-key-0000000000', baseUrl: 'https://evil.example.test/v1' },
+        { fetch },
+      )
+        .complete(request())
+        .catch(() => {});
+      expect(host).toBe('api.anthropic.com');
+    });
+
+    it('openai_compatible_requires_https_or_loopback', async () => {
+      const make = (baseUrl?: string) =>
+        createCloudModel({ provider: 'openai-compatible', modelId: 'm', apiKey: null, baseUrl });
+      expect(make('http://127.0.0.1:1234/v1').online).toBe(false);
+      expect(make('https://llm.example.test/v1').online).toBe(true);
+      for (const bad of [undefined, 'http://llm.example.test/v1', 'ftp://x.test', 'https://u:p@llm.example.test/v1']) {
+        const error = await make(bad).complete(request()).catch((e: unknown) => e);
+        expect((error as ModelError).code, String(bad)).toBe('provider');
+      }
+    });
+  });
 });
+

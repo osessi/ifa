@@ -7,24 +7,58 @@ import { createOpenAICompatible } from '@ai-sdk/openai-compatible';
 import { createOpenRouter } from '@openrouter/ai-sdk-provider';
 import type { LanguageModel } from 'ai';
 import type { SettingsReader } from '../tools/types.js';
-import type { ModelProvider } from './types.js';
+import type { ModelProvider, ProviderId } from './types.js';
 
 /**
- * Point d'accès compatible OpenAI de Model Studio, région internationale (Singapour). La doc
- * (2026-10-20) recommande d'y migrer vers `https://{WorkspaceId}.ap-southeast-1.maas.aliyuncs.com/compatible-mode/v1`,
- * propre à chaque espace : réglable par `models.dashscope.base_url`.
+ * URL de base de chaque fournisseur, toujours passée au SDK : sans elle, les SDK liraient
+ * `ANTHROPIC_BASE_URL`, `OPENAI_BASE_URL`… dans l'environnement, et la clé partirait ailleurs.
+ * Valeurs par défaut des SDK (vérifiées le 2026-10-20 dans leurs sources).
+ *
+ * Model Studio (DashScope) : point d'accès compatible OpenAI, région internationale (Singapour).
+ * La doc (2026-10-20) recommande d'y migrer vers
+ * `https://{WorkspaceId}.ap-southeast-1.maas.aliyuncs.com/compatible-mode/v1`, propre à chaque
+ * espace : réglable par `models.dashscope.base_url` (https seulement).
  */
-export const DASHSCOPE_DEFAULT_BASE_URL = 'https://dashscope-intl.aliyuncs.com/compatible-mode/v1';
+export const PROVIDER_BASE_URLS: Readonly<Record<ProviderId, string>> = {
+  anthropic: 'https://api.anthropic.com/v1',
+  openai: 'https://api.openai.com/v1',
+  deepseek: 'https://api.deepseek.com',
+  google: 'https://generativelanguage.googleapis.com/v1beta',
+  mistral: 'https://api.mistral.ai/v1',
+  openrouter: 'https://openrouter.ai/api/v1',
+  dashscope: 'https://dashscope-intl.aliyuncs.com/compatible-mode/v1',
+};
+export const DASHSCOPE_DEFAULT_BASE_URL = PROVIDER_BASE_URLS.dashscope;
 export const OLLAMA_DEFAULT_BASE_URL = 'http://127.0.0.1:11434/v1';
 
-/** URL de base réglée pour les fournisseurs qui en ont une (`undefined` : celle du SDK). */
+/**
+ * URL de base acceptable pour un point d'accès réglé par l'utilisateur : https, ou http sur la
+ * boucle locale ; jamais d'identifiants dans l'URL.
+ */
+export function isAllowedBaseUrl(url: string): boolean {
+  let parsed: URL;
+  try {
+    parsed = new URL(url);
+  } catch {
+    return false;
+  }
+  if (parsed.username || parsed.password) return false;
+  return parsed.protocol === 'https:' || (parsed.protocol === 'http:' && isLoopback(url));
+}
+
+/**
+ * URL de base réglée : `models.dashscope.base_url` (https, la clé y part) et
+ * `models.ollama.base_url` ; `undefined` pour les autres (URL fixe). Réglage invalide : défaut.
+ */
 export function baseUrlFor(provider: ModelProvider, settings: SettingsReader): string | undefined {
-  const setting = (key: string, fallback: string) => {
+  const setting = (key: string, fallback: string, valid: (url: string) => boolean) => {
     const value = settings.get(key);
-    return typeof value === 'string' && value.length > 0 ? value : fallback;
+    return typeof value === 'string' && valid(value) ? value : fallback;
   };
-  if (provider === 'dashscope') return setting('models.dashscope.base_url', DASHSCOPE_DEFAULT_BASE_URL);
-  if (provider === 'ollama') return setting('models.ollama.base_url', OLLAMA_DEFAULT_BASE_URL);
+  if (provider === 'dashscope') {
+    return setting('models.dashscope.base_url', DASHSCOPE_DEFAULT_BASE_URL, (u) => u.startsWith('https://') && isAllowedBaseUrl(u));
+  }
+  if (provider === 'ollama') return setting('models.ollama.base_url', OLLAMA_DEFAULT_BASE_URL, (u) => URL.canParse(u));
   return undefined;
 }
 
@@ -33,26 +67,27 @@ export interface ProviderConfig {
   modelId: string;
   /** Toujours passée explicitement : les SDK ne lisent jamais de variable d'environnement. */
   apiKey: string;
+  /** Pris en compte pour `dashscope`, `ollama` et `openai-compatible` seulement. */
   baseUrl?: string;
   fetch?: typeof fetch;
 }
 
 /** Modèle du SDK pour ce fournisseur. */
 export function languageModelFor({ provider, modelId, apiKey, baseUrl, fetch }: ProviderConfig): LanguageModel {
-  const common = { apiKey, fetch, ...(baseUrl ? { baseURL: baseUrl } : {}) };
+  const fixed = (id: ProviderId) => ({ apiKey, fetch, baseURL: PROVIDER_BASE_URLS[id] });
   switch (provider) {
     case 'anthropic':
-      return createAnthropic(common)(modelId);
+      return createAnthropic(fixed(provider))(modelId);
     case 'openai':
-      return createOpenAI(common)(modelId);
+      return createOpenAI(fixed(provider))(modelId);
     case 'deepseek':
-      return createDeepSeek(common)(modelId);
+      return createDeepSeek(fixed(provider))(modelId);
     case 'google':
-      return createGoogleGenerativeAI(common)(modelId);
+      return createGoogleGenerativeAI(fixed(provider))(modelId);
     case 'mistral':
-      return createMistral(common)(modelId);
+      return createMistral(fixed(provider))(modelId);
     case 'openrouter':
-      return createOpenRouter(common).chat(modelId);
+      return createOpenRouter(fixed(provider)).chat(modelId);
     case 'dashscope':
       return createOpenAICompatible({
         name: 'dashscope',
@@ -62,10 +97,11 @@ export function languageModelFor({ provider, modelId, apiKey, baseUrl, fetch }: 
         includeUsage: true,
       }).chatModel(modelId);
     case 'ollama':
+    case 'openai-compatible':
       return createOpenAICompatible({
-        name: 'ollama',
+        name: provider,
         baseURL: baseUrl ?? OLLAMA_DEFAULT_BASE_URL,
-        // Ollama ignore la clé ; une valeur vide évite tout en-tête d'autorisation.
+        // Sans clé : aucun en-tête d'autorisation.
         ...(apiKey ? { apiKey } : {}),
         fetch,
         includeUsage: true,

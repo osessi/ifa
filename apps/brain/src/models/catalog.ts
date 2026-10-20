@@ -1,4 +1,7 @@
-import type { CloudRole, ModelProvider } from './types.js';
+import type { PresetId } from '@ifa/protocol';
+import type { CatalogProvider, CloudRole } from './types.js';
+
+export type { PresetId };
 
 /**
  * Catalogue unique des modèles en ligne : aucun identifiant de modèle ni prix ailleurs dans le
@@ -8,12 +11,17 @@ import type { CloudRole, ModelProvider } from './types.js';
 export interface CatalogEntry {
   /** Identifiant d'API, tel qu'envoyé au fournisseur. */
   id: string;
-  provider: ModelProvider;
+  provider: CatalogProvider;
   label: string;
   roles: CloudRole[];
   /** Accepte des images en entrée. */
   vision: boolean;
-  /** Dollars par million de jetons ; `null` : prix non confirmé (coût affiché « inconnu »). */
+  /**
+   * Dollars par million de jetons ; `null` : prix non confirmé (coût affiché « inconnu »). Tous
+   * les jetons d'entrée sont comptés au prix de base : majorant tant qu'aucune écriture de cache
+   * payante n'est demandée (le cerveau ne pose pas de `cache_control` Anthropic ; les caches
+   * automatiques d'OpenAI, DeepSeek et Qwen ne facturent pas l'écriture, la lecture coûte moins).
+   */
   priceInPerM: number | null;
   priceOutPerM: number | null;
   /** Date de vérification de l'identifiant et du prix sur la documentation du fournisseur. */
@@ -133,8 +141,6 @@ export const CATALOG: readonly CatalogEntry[] = [
   },
 ];
 
-export type PresetId = 'economique' | 'premium' | 'premium_openai' | 'local';
-
 /** Préréglage : identifiant du catalogue par rôle ; un rôle absent n'est pas configuré. */
 export type Preset = Partial<Record<CloudRole, string>>;
 
@@ -150,6 +156,6 @@ export const PRESETS: Readonly<Record<PresetId, Readonly<Preset>>> = {
 };
 
 /** Entrée du catalogue ; avec `provider`, seulement chez ce fournisseur. */
-export function catalogEntry(id: string, provider?: ModelProvider): CatalogEntry | undefined {
+export function catalogEntry(id: string, provider?: string): CatalogEntry | undefined {
   return CATALOG.find((e) => e.id === id && (provider === undefined || e.provider === provider));
 }

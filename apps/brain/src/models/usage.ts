@@ -1,7 +1,7 @@
 import type { Db } from '../db/open.js';
 import { getSetting } from '../settings/store.js';
-import { catalogEntry } from './catalog.js';
-import type { ModelProvider, Role } from './types.js';
+import { modelInfo, readCustomModels } from './custom.js';
+import type { ModelInfo, ModelProvider, Role } from './types.js';
 
 export interface UsageRecord {
   /** Millisecondes depuis l'époque Unix. */
@@ -10,6 +10,8 @@ export interface UsageRecord {
   role: Role;
   provider: ModelProvider;
   model: string;
+  /** Point d'accès, pour `openai-compatible`. */
+  baseUrl?: string;
   inputTokens: number;
   outputTokens: number;
 }
@@ -25,22 +27,26 @@ export interface UsageRow {
   costUsd: number | null;
 }
 
-/** Coût en dollars d'après le catalogue ; `null` si le modèle ou son prix est inconnu. */
-export function costUsd(provider: ModelProvider, model: string, inputTokens: number, outputTokens: number): number | null {
-  const entry = catalogEntry(model, provider);
-  if (!entry || entry.priceInPerM === null || entry.priceOutPerM === null) return null;
-  return (inputTokens * entry.priceInPerM + outputTokens * entry.priceOutPerM) / 1_000_000;
+/**
+ * Coût en dollars d'après la fiche (catalogue ou prix saisis par l'utilisateur) ; `null` si un
+ * prix est inconnu. Tous les jetons d'entrée au prix de base (voir `CatalogEntry.priceInPerM`).
+ */
+export function costUsd(info: ModelInfo | null, inputTokens: number, outputTokens: number): number | null {
+  if (!info || info.priceInPerM === null || info.priceOutPerM === null) return null;
+  return (inputTokens * info.priceInPerM + outputTokens * info.priceOutPerM) / 1_000_000;
 }
 
 /** Enregistre un appel et rend son coût (`null` : inconnu). */
 export function recordUsage(db: Db, record: UsageRecord): number | null {
-  const cost = costUsd(record.provider, record.model, record.inputTokens, record.outputTokens);
+  const custom = readCustomModels({ get: (key) => getSetting(db, key) });
+  const { provider, model, baseUrl } = record;
+  const cost = costUsd(modelInfo({ provider, model, ...(baseUrl ? { baseUrl } : {}) }, custom), record.inputTokens, record.outputTokens);
   db.raw
     .prepare(
       `INSERT INTO model_usage (ts, turn_id, role, provider, model, input_tokens, output_tokens, cost_usd)
        VALUES (?, ?, ?, ?, ?, ?, ?, ?)`,
     )
-    .run(record.ts, record.turnId, record.role, record.provider, record.model, record.inputTokens, record.outputTokens, cost);
+    .run(record.ts, record.turnId, record.role, provider, model, record.inputTokens, record.outputTokens, cost);
   return cost;
 }
 

@@ -4,8 +4,13 @@ import type { ToolJsonSchema } from '../tools/registry.js';
 
 export type { ProviderId };
 
-/** Fournisseur d'un modèle : un fournisseur à clé, ou Ollama (sans clé, souvent local). */
-export type ModelProvider = ProviderId | 'ollama';
+/** Fournisseur d'une fiche du catalogue : un fournisseur à clé, ou Ollama (sans clé, souvent local). */
+export type CatalogProvider = ProviderId | 'ollama';
+/**
+ * Fournisseur d'un modèle choisi : en plus, `openai-compatible`, point d'accès compatible OpenAI
+ * défini par l'utilisateur (URL https, ou http sur la boucle locale), sans clé pour l'instant.
+ */
+export type ModelProvider = CatalogProvider | 'openai-compatible';
 
 /** Rôles du routeur ; `local_simple` est toujours le modèle local par palier (Task 8). */
 export type Role = 'local_simple' | 'general' | 'complex' | 'vision';
@@ -16,6 +21,11 @@ export interface ToolCall {
   id: string;
   name: string;
   args: unknown;
+  /**
+   * Appel mal formé selon le SDK (JSON illisible, outil inconnu) ou entrée qui n'est pas un objet :
+   * à rendre au modèle comme une erreur, jamais à exécuter.
+   */
+  invalid?: true;
 }
 
 export type ChatMessage =
@@ -41,6 +51,10 @@ export interface CompleteResult {
   text: string;
   toolCalls: ToolCall[];
   usage: { inputTokens: number; outputTokens: number };
+  /**
+   * `refusal` : le fournisseur a refusé ou filtré la réponse (filtre de contenu). Un refus n'est
+   * pas une `ModelError` : il arrive ici, avec le texte éventuel déjà produit.
+   */
   finish: 'stop' | 'tool_calls' | 'length' | 'refusal';
 }
 
@@ -70,6 +84,23 @@ export class ModelError extends Error {
 export interface RoleChoice {
   provider: ModelProvider;
   model: string;
+  /** Seulement pour `openai-compatible` : désigne le point d'accès. */
+  baseUrl?: string;
+}
+
+/** Fiche d'un modèle utilisable : catalogue, modèle personnalisé ou « autre modèle » sans fiche. */
+export interface ModelInfo {
+  provider: ModelProvider;
+  model: string;
+  label: string;
+  baseUrl?: string;
+  /** Appel d'outils pris en charge (requis pour `general` et `complex`). */
+  tools: boolean;
+  /** Images en entrée (requis pour `vision`). */
+  vision: boolean;
+  priceInPerM: number | null;
+  priceOutPerM: number | null;
+  source: 'catalog' | 'custom' | 'unknown';
 }
 
 /** Réglage `models.roles` ; `null` : rôle non configuré (aucun fournisseur imposé). */
