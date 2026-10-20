@@ -26,6 +26,8 @@ from ifa_ww.augment import (
     scale_to_snr,
     synthetic_rir,
     training_babble,
+    eval_echo,
+    echo_held_out,
     training_echo,
     training_noises,
 )
@@ -564,22 +566,49 @@ def _fake_echo(tmp_path: Path, **over) -> tuple[Path, Path, Path]:
     entry.update(over)
     manifest = _manifest(tmp_path / "datasets.json", entry)
     rows = [("000000.wav", "kokoro-ff_siwis"), ("000001.wav", "piper-x"), ("000002.wav", "kokoro-autre"),
-            ("000003.wav", "kokoro-ff_siwis"), ("../x.wav", "kokoro-ff_siwis"), ("000009.wav", "kokoro-ff_siwis")]
+            ("000003.wav", "kokoro-ff_siwis"), ("000004.wav", "kokoro-ff_siwis"), ("../x.wav", "kokoro-ff_siwis"),
+            ("000009.wav", "kokoro-ff_siwis")]
+    held, kept = _echo_texts()
+    texts = [kept[0], kept[1], held[0], held[1], kept[2], kept[3], kept[4]]
     for split in ("train", "test"):
-        dest = tmp_path / "clips" / "fa_stop" / "speech" / split
+        dest = tmp_path / "clips" / "fa_stop" / "speech" / split / "tts"  # une source par dossier
         dest.mkdir(parents=True)
-        for name, _ in rows[:4]:
+        for name, _ in rows[:5]:
             _write_wav(dest / name, _sine(4_000))
         (dest / "index.jsonl").write_text(
-            "".join(json.dumps({"file": f, "text": "Bonjour.", "voice": v}) + "\n" for f, v in rows), encoding="utf-8")
+            "".join(json.dumps({"file": f, "text": t, "voice": v}) + "\n" for (f, v), t in zip(rows, texts)),
+            encoding="utf-8")
     return tmp_path, manifest, voices
+
+
+def _echo_texts() -> tuple[list[str], list[str]]:
+    """Phrases tenues à l'écart (sha256 du texte normalisé % 10 == 0) et les autres."""
+    held, kept = [], []
+    for k in range(400):
+        text = f"Voici la phrase numéro {k}."
+        norm = f"voici la phrase numero {k}"
+        (held if int(hashlib.sha256(norm.encode()).hexdigest(), 16) % 10 == 0 else kept).append(text)
+    return held, kept
 
 
 def test_training_echo_only_kokoro_siwis(tmp_path):
     out, manifest, voices = _fake_echo(tmp_path)
     echo = training_echo(out, manifest=manifest, voices_path=voices)
     rel = sorted(p.relative_to(out).as_posix() for p in echo)
-    assert rel == ["clips/fa_stop/speech/train/000000.wav", "clips/fa_stop/speech/train/000003.wav"]
+    assert rel == ["clips/fa_stop/speech/train/tts/000000.wav", "clips/fa_stop/speech/train/tts/000004.wav"]
+
+
+def test_echo_held_out_sentences_never_in_training(tmp_path):
+    out, manifest, voices = _fake_echo(tmp_path)
+    train = set(training_echo(out, manifest=manifest, voices_path=voices))
+    held = set(eval_echo(out, manifest=manifest, voices_path=voices))
+    assert [p.relative_to(out).as_posix() for p in sorted(held)] == ["clips/fa_stop/speech/train/tts/000003.wav"]
+    assert train and held and not train & held
+    held_texts, kept_texts = _echo_texts()
+    assert all(echo_held_out(t) for t in held_texts) and not any(echo_held_out(t) for t in kept_texts)
+    # Même phrase, autre ponctuation ou casse : même côté.
+    assert echo_held_out(held_texts[0].upper().rstrip(".") + " !")
+    assert 0.05 < len(held_texts) / 400 < 0.15
 
 
 def test_training_echo_license_gate(tmp_path):

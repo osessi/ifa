@@ -36,6 +36,7 @@ from scipy.signal import butter, fftconvolve, sosfiltfilt
 from .fetch import ChecksumError, sha256_file
 from .filters import allowed_clips
 from .manifest import Dataset, LicenseError, check_training_sources, load_manifest
+from .phrases import normalize
 from .synth import SAMPLE_RATE, load_voices, resample
 
 log = logging.getLogger(__name__)
@@ -473,14 +474,18 @@ def training_babble(
     return out
 
 
-def training_echo(
-    out: Path,
-    manifest: Path = DEFAULT_MANIFEST,
-    voices_path: Path = DEFAULT_VOICES,
-) -> list[Path]:
-    """Parole de la voix d'Ifa pour l'écho de `fa_stop` : clips `speech` du
-    split `train` générés (`<out>/clips/*/speech/train/`) par la seule voix
-    Kokoro `ff_siwis`, après contrôle de licence de `kokoro_v1`."""
+ECHO_EVAL_MODULO = 10  # une phrase sur dix (par empreinte du texte) réservée à l'évaluation
+
+
+def echo_held_out(text: str) -> bool:
+    """La phrase `text` de la voix d'Ifa est-elle réservée à l'évaluation ?
+    `sha256(texte normalisé) % 10 == 0` : ne dépend que du texte (ponctuation
+    et casse comprises dans la normalisation), jamais de la graine."""
+    digest = hashlib.sha256(normalize(text).encode("utf-8")).hexdigest()
+    return int(digest, 16) % ECHO_EVAL_MODULO == 0
+
+
+def _echo_clips(out: Path, manifest: Path, voices_path: Path, held_out: bool) -> list[Path]:
     _training_source(load_manifest(manifest), ECHO_DATASET)
     allowed = {
         v.id
@@ -490,18 +495,50 @@ def training_echo(
     if not allowed:
         raise LicenseError(f"aucune voix {ECHO_DATASET}/{ECHO_SPEAKER} du split train dans {voices_path}")
     found: list[Path] = []
-    for index in sorted(Path(out).glob("clips/*/speech/train/index.jsonl")):
+    # Index d'un split (ancienne forme) ou d'une source du split (`<split>/<source>/`).
+    indexes = [*Path(out).glob("clips/*/speech/train/index.jsonl"), *Path(out).glob("clips/*/speech/train/*/index.jsonl")]
+    for index in sorted(indexes):
         for line in index.read_text(encoding="utf-8").splitlines():
+            if not line.strip():
+                continue
             row = json.loads(line)
             name = str(row.get("file", ""))
-            if row.get("voice") in allowed and _CLIP_NAME.match(name) and (index.parent / name).is_file():
+            if (
+                row.get("voice") in allowed
+                and _CLIP_NAME.match(name)
+                and echo_held_out(str(row.get("text", ""))) == held_out
+                and (index.parent / name).is_file()
+            ):
                 found.append(index.parent / name)
     if not found:
+        side = "réservés à l'évaluation" if held_out else "d'entraînement"
         raise FileNotFoundError(
-            f"aucun clip `speech` de la voix {ECHO_SPEAKER} sous {Path(out) / 'clips'} : "
+            f"aucun clip `speech` {side} de la voix {ECHO_SPEAKER} sous {Path(out) / 'clips'} : "
             "générer d'abord la parole (`synth --kind speech`)"
         )
     return sorted(found)
+
+
+def training_echo(
+    out: Path,
+    manifest: Path = DEFAULT_MANIFEST,
+    voices_path: Path = DEFAULT_VOICES,
+) -> list[Path]:
+    """Parole de la voix d'Ifa pour l'écho de `fa_stop` : clips `speech` du
+    split `train` générés (`<out>/clips/*/speech/train/[<source>/]`) par la
+    seule voix Kokoro `ff_siwis`, après contrôle de licence de `kokoro_v1`.
+    Les phrases réservées à l'évaluation (`echo_held_out`) sont exclues."""
+    return _echo_clips(out, manifest, voices_path, held_out=False)
+
+
+def eval_echo(
+    out: Path,
+    manifest: Path = DEFAULT_MANIFEST,
+    voices_path: Path = DEFAULT_VOICES,
+) -> list[Path]:
+    """Les seuls clips de la voix d'Ifa réservés à l'évaluation (`echo_held_out`),
+    jamais rendus par `training_echo`."""
+    return _echo_clips(out, manifest, voices_path, held_out=True)
 
 
 # --- Augmentation ------------------------------------------------------------------------

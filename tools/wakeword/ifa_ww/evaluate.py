@@ -30,7 +30,7 @@ seuil, `speech_end − peak_end ≤ 240 ms`, `peak_end − speech_start ≤ 1000
 segment non tronqué. Limites de parole : Silero VAD v6.2 (le même fichier
 ONNX que l'app, SHA-256 épinglé, livré par le paquet pip `silero-vad`, MIT)
 et un segmenteur identique au `Segmenter` Rust (`SegmenterCfg` : ouverture
-> 0,5, parole ≥ 0,5, silence < 0,35 pendant 250 ms, pré-roll 300 ms, parole
+et parole ≥ 0,5, silence < 0,35 pendant 250 ms, pré-roll 300 ms, parole
 minimale 250 ms, segment maximal 15 s).
 
 Jeux (jamais vus à l'entraînement) :
@@ -40,7 +40,8 @@ Jeux (jamais vus à l'entraînement) :
 - FRR : positifs des voix de test (`clips/<model>/positive/test/`) dans les
   conditions `clean`, `noise_10db`, `noise_0db` (bruits FSD50K `eval`),
   `far_field` (RIR synthétiques à 3–5 m) et, pour `fa_stop`, `echo_0db` et
-  `echo_-6db` (par-dessus la voix d'Ifa, Kokoro `ff_siwis`).
+  `echo_-6db` (par-dessus la voix d'Ifa, Kokoro `ff_siwis`, phrases tenues à
+  l'écart de l'entraînement : `augment.eval_echo`).
 - `vodun_accept_rate` (`ifa`, `he_fa`) : phrases `VODUN_EVAL` dites par les
   voix de test, acceptées après la règle de pause, et sans elle.
 - `real_frr` : enregistrements réels de `$IFA_WW_DATA/real/<model>/` s'il existe
@@ -65,6 +66,8 @@ from pathlib import Path
 import numpy as np
 
 from . import augment
+from scipy.signal import fftconvolve
+
 from .augment import FLOOR_DB, ROOM_HEIGHT_M, RT60_S, SILENT_RMS, WALL_MARGIN_M, _active_power, pink_noise
 from .features import (
     CHUNK,
@@ -120,6 +123,7 @@ CONDITIONS = ("clean", "noise_10db", "noise_0db", "far_field")
 ECHO_CONDITIONS = ("echo_0db", "echo_-6db")
 _SNR = {"noise_10db": 10.0, "noise_0db": 0.0, "echo_0db": 0.0, "echo_-6db": -6.0}
 PAUSE_MODELS = ("ifa", "he_fa")  # « Fa, stop » n'a pas de règle de pause
+PAUSE_CONDITIONS = ("clean", "noise_10db", "noise_0db")  # FRR avec la règle de pause
 
 FAR_DISTANCE_M = (3.0, 5.0)
 FAR_ROOM_SIDE_M = (4.5, 8.0)
@@ -420,7 +424,7 @@ def segment_stream(probs: np.ndarray, n_samples: int, cfg: SegmenterCfg = Segmen
     for k, p in enumerate(probs):
         fs = k * VAD_FRAME
         if not in_speech:
-            if p > cfg.open:
+            if p >= cfg.open:
                 in_speech, silence = True, 0
                 seg_start = pre[0] if pre else fs
                 pre = []
@@ -541,17 +545,23 @@ def positive_stream(clip: np.ndarray, condition: str, rng: np.random.Generator, 
     `clean` / `far_field` : « silence bruité » (bruit rose très faible) ;
     `noise_*` : bruit FSD50K `eval` au rapport signal / bruit visé (puissance
     active du clip / puissance moyenne du bruit) ; `echo_*` : voix d'Ifa au
-    rapport visé. `far_field` : clip réverbéré par une RIR à 3–5 m."""
+    rapport visé. `far_field` : clip réverbéré par une RIR à 3–5 m (convolution
+    complète, la réverbération déborde dans la queue ; `[start, end)` reste la
+    durée du clip sec)."""
     if condition not in CONDITIONS + ECHO_CONDITIONS:
         raise ValueError(f"condition {condition!r} (attendu : {CONDITIONS + ECHO_CONDITIONS})")
     x = np.asarray(clip, np.float64).reshape(-1)
+    dry = len(x)
     if condition == "far_field":
         if not sources.rirs:
             raise FileNotFoundError("far_field : aucune RIR à 3–5 m")
-        x = augment._reverb(x, np.asarray(sources.rirs[int(rng.integers(len(sources.rirs)))], np.float64))
+        rir = np.asarray(sources.rirs[int(rng.integers(len(sources.rirs)))], np.float64)
+        # Convolution complète, alignée sur le son direct : la queue de
+        # réverbération déborde dans la queue du flux.
+        x = fftconvolve(x, rir)[int(np.argmax(np.abs(rir))) :]
     lead = LEAD_MIN + int(rng.integers(0, LEAD_JITTER + 1))
     tail = TAIL_MIN + int(rng.integers(0, CHUNK))
-    n = lead + len(x) + tail
+    n = lead + max(len(x), dry + tail)
     speech = np.zeros(n)
     speech[lead : lead + len(x)] = x
     peak = float(np.max(np.abs(x))) if len(x) else 0.0
@@ -571,7 +581,7 @@ def positive_stream(clip: np.ndarray, condition: str, rng: np.random.Generator, 
     if top > 0.99:
         speech, background = speech * (0.99 / top), background * (0.99 / top)
     speech, background = speech.astype(np.float32), background.astype(np.float32)
-    return StreamCase(speech + background, lead, lead + len(x), speech, background)
+    return StreamCase(speech + background, lead, lead + dry, speech, background)
 
 
 def clip_scores(model, embedder: Embedder, case: StreamCase) -> np.ndarray:
@@ -644,11 +654,17 @@ def _fa_files(source: str, root: Path, manifest: Path) -> list[Path]:
     return files
 
 
-def _select(files: list[Path], hours: float | None, seed: int) -> list[Path]:
-    """Fichiers tirés (ordre stable) jusqu'à couvrir `hours` ; tous si None."""
+def _select(files: list[Path], hours: float | None, seed: int, root: Path) -> list[Path]:
+    """Fichiers tirés jusqu'à couvrir `hours` (tous si None), dans un ordre qui
+    ne dépend que du chemin relatif à `root` : même tirage sur toute machine."""
     if hours is None:
         return sorted(files)
-    order = sorted(files, key=lambda p: hashlib.sha256(f"{seed}:{p.as_posix()}".encode()).hexdigest())
+    root = Path(root)
+
+    def key(p: Path) -> str:
+        return hashlib.sha256(f"{seed}:{Path(p).relative_to(root).as_posix()}".encode()).hexdigest()
+
+    order = sorted(files, key=key)
     out, total = [], 0.0
     for p in order:
         if total >= hours * 3600:
@@ -723,6 +739,14 @@ def _vodun_clips(root: Path, voices_path: Path, per_sentence: int, seed: int) ->
 # --- Évaluation -------------------------------------------------------------------------------------------
 
 
+def poisson_upper(k: int, confidence: float = 0.95) -> float:
+    """Borne supérieure (unilatérale, `confidence`) du nombre moyen d'événements
+    d'une loi de Poisson dont on a observé `k` : `chi2(2 (k + 1)) / 2`."""
+    from scipy.stats import chi2
+
+    return float(chi2.ppf(confidence, 2 * (k + 1)) / 2)
+
+
 def recommend_threshold(curve: list[dict], target: float) -> tuple[float, bool]:
     """Plus petit seuil dont la FA/h est ≤ `target` sur chaque jeu ; aucun : celui
     au moins de FA/h (le plus haut à égalité), `False`."""
@@ -736,7 +760,7 @@ def recommend_threshold(curve: list[dict], target: float) -> tuple[float, bool]:
 
 def _fa_streams(model, embedder: Embedder, cfg: EvalCfg, root: Path, manifest: Path) -> tuple[dict, dict]:
     """Scores de chaque flux de FA/h, par jeu ; heures par source."""
-    files = {s: _select(_fa_files(s, root, manifest), cfg.fa_hours[s], cfg.seed) for s in FA_SOURCES}
+    files = {s: _select(_fa_files(s, root, manifest), cfg.fa_hours[s], cfg.seed, root) for s in FA_SOURCES}
     scores: dict[str, list[np.ndarray]] = {k: [] for k in FA_SETS}
     hours: dict[str, float] = {}
     for set_name, sources in FA_SETS.items():
@@ -750,7 +774,9 @@ def _fa_streams(model, embedder: Embedder, cfg: EvalCfg, root: Path, manifest: P
     return scores, hours
 
 
-def _real_frr(model, embedder: Embedder, root: Path, name: str, threshold: float, seed: int) -> dict | None:
+def _real_frr(model, embedder: Embedder, root: Path, name: str, threshold: float, seed: int, vad=None) -> dict | None:
+    """FRR sur les enregistrements réels ; avec `vad` (`ifa`, `he_fa`), aussi la
+    FRR avec la règle de pause (`frr_pause_rule`)."""
     base = Path(root) / "real" / name
     if not base.is_dir():
         return None
@@ -758,7 +784,7 @@ def _real_frr(model, embedder: Embedder, root: Path, name: str, threshold: float
     if not files:
         return None
     rng = np.random.default_rng(_seed(seed, "real"))
-    kept = []
+    kept, woke = [], []
     for p in files:
         rec = augment._read_audio(p)
         hop = SAMPLE_RATE // 50
@@ -770,7 +796,12 @@ def _real_frr(model, embedder: Embedder, root: Path, name: str, threshold: float
         audio = np.concatenate([level * pink_noise(lead, rng), rec, level * pink_noise(tail, rng)]).astype(np.float32)
         scores = scores_stream(model, embedder, audio)
         kept.append(scores[counted_chunks(lead, lead + len(rec), len(scores))])
-    return {"frr": false_reject_rate(kept, threshold), "n": len(files), "threshold": threshold}
+        if vad is not None:
+            woke.append(any(segment_wakes(scores, s, threshold) for s in segment_stream(vad.probs(audio), len(audio))))
+    out = {"frr": false_reject_rate(kept, threshold), "n": len(files), "threshold": threshold}
+    if vad is not None:
+        out["frr_pause_rule"] = 1.0 - sum(woke) / len(woke)
+    return out
 
 
 def _load_model(ckpt: Path, model_name: str):
@@ -818,7 +849,7 @@ def evaluate(
     sources = ConditionSources(noises=_fa_files("fsd50k_eval", root, manifest), rirs=far_field_rirs(cfg.far_rirs, cfg.seed))
     conditions = CONDITIONS
     if name == "fa_stop":
-        sources.echo = list(echo) if echo is not None else augment.training_echo(root, manifest, voices_path)
+        sources.echo = list(echo) if echo is not None else augment.eval_echo(root, manifest, voices_path)
         conditions = CONDITIONS + ECHO_CONDITIONS
 
     # FA/h, courbe, seuil.
@@ -828,17 +859,20 @@ def evaluate(
     def fa_at(t: float) -> dict[str, float]:
         return {k: sum(count_detections(s, t) for s in fa_scores[k]) / hours[k] for k in FA_SETS}
 
-    # Positifs : scores retenus de chaque clip, par condition.
+    # Positifs : par clip et par condition, seuls les scores retenus (et, pour la
+    # règle de pause, les scores du flux et ses segments) sont gardés, jamais l'audio.
     kept: dict[str, list[np.ndarray]] = {c: [] for c in conditions}
-    clean_cases: list[tuple[StreamCase, np.ndarray]] = []
+    paused: dict[str, list[tuple[np.ndarray, slice, list[Segment]]]] = {c: [] for c in PAUSE_CONDITIONS if pause}
     for i, path in enumerate(positives):
         clip = augment._read_audio(path)
         for c in conditions:
             case = positive_stream(clip, c, np.random.default_rng(_seed(cfg.seed, c, i)), sources, cfg.level_dbfs)
             scores = scores_stream(model, embedder, case.audio)
-            kept[c].append(scores[counted_chunks(case.start, case.end, len(scores))])
-            if c == "clean" and pause:
-                clean_cases.append((case, scores))
+            span = counted_chunks(case.start, case.end, len(scores))
+            kept[c].append(scores[span])
+            if c in paused:
+                paused[c].append((scores, span, segment_stream(vad.probs(case.audio), len(case.audio))))
+            del case
     log.info("FRR : %d positifs × %d conditions", len(positives), len(conditions))
 
     curve = [
@@ -849,6 +883,7 @@ def evaluate(
     if not meets:
         log.warning("aucun seuil sous %.2f FA/h ; seuil retenu = le moins de FA/h (%.3f)", cfg.target_fa_per_hour, threshold)
     at = next(r for r in curve if r["threshold"] == threshold)
+    detections = {k: sum(count_detections(s, threshold) for s in fa_scores[k]) for k in FA_SETS}
 
     report: dict = {
         "model": name,
@@ -861,6 +896,9 @@ def evaluate(
         "threshold": threshold,
         "meets_target": meets,
         "fa_per_hour": at["fa_per_hour"],
+        # Détections brutes au seuil et borne supérieure à 95 % (Poisson) de la FA/h.
+        "fa_detections": detections,
+        "fa_per_hour_upper95": {k: poisson_upper(detections[k]) / hours[k] for k in FA_SETS},
         "hours": hours,
         "hours_by_source": hours_by_source,
         "frr": at["frr"],
@@ -874,19 +912,26 @@ def evaluate(
             "chunk_rule": "a < 1280 (k + 1) ≤ b + 240 ms",
             "warmup_chunks": WARMUP_CHUNKS,
             "state": "continu sur le flux (amorce + clip + queue), jamais remis à zéro au bord du clip",
+            "far_field": "RIR synthétiques à 3–5 m, convolution complète (la réverbération déborde dans la queue)",
+            "echo": "voix d'Ifa (ff_siwis), phrases tenues à l'écart de l'entraînement (sha256 % 10 == 0)",
+            "positives": "voix de test synthétiques (une synthèse par clip ; Piper : variabilité limitée)",
         },
         "config": asdict(cfg),
         "curve": curve,
     }
 
     if pause:
-        vad_desc = "silero_vad v6.2 " + SILERO_SHA256[:12] if isinstance(vad, SileroVad) else type(vad).__name__
-        report["conditions"]["vad"] = vad_desc
-        woke = []
-        for case, scores in clean_cases:
-            segs = segment_stream(vad.probs(case.audio), len(case.audio))
-            woke.append(any(segment_wakes(scores, s, threshold) for s in segs))
-        report["frr_pause_rule"] = 1.0 - sum(woke) / len(woke)
+        desc = "silero_vad v6.2 " + SILERO_SHA256[:12] if isinstance(vad, SileroVad) else type(vad).__name__
+        report["conditions"]["vad"] = desc + ", sans porte d'énergie (le moteur filtre d'abord par EnergyGate)"
+        # FRR totale avec la règle (rejet du classifieur ou de la règle) et part due à la règle seule.
+        report["frr_pause_rule"] = {}
+        for c, rows in paused.items():
+            woke = [any(segment_wakes(sc, seg, threshold) for seg in segs) for sc, _, segs in rows]
+            raw = [bool(len(sc[sp])) and float(sc[sp].max()) >= threshold for sc, sp, _ in rows]
+            report["frr_pause_rule"][c] = {
+                "frr": 1.0 - sum(woke) / len(rows),
+                "rule_only": sum(r and not w for r, w in zip(raw, woke)) / len(rows),
+            }
         with_rule = without_rule = 0
         clips = _vodun_clips(root, voices_path, cfg.vodun_voices, cfg.seed)
         for j, (_text, _voice, clip) in enumerate(clips):
@@ -904,7 +949,7 @@ def evaluate(
             "threshold": threshold,
         }
 
-    report["real_frr"] = _real_frr(model, embedder, root, name, threshold, cfg.seed)
+    report["real_frr"] = _real_frr(model, embedder, root, name, threshold, cfg.seed, vad if pause else None)
 
     out = model_ckpt.parent / "report.json"
     tmp = out.with_name(out.name + ".tmp")

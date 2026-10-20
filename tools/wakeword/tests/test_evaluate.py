@@ -246,6 +246,9 @@ def test_positive_stream_echo_and_far_field(tmp_path):
         assert np.sqrt(np.mean(case.background[: case.start] ** 2)) > 1e-3
         assert np.sqrt(np.mean(case.background[case.end :] ** 2)) > 1e-3
     far = positive_stream(clip, "far_field", np.random.default_rng(2), sources)
+    assert far.end - far.start == len(clip)  # portée = clip sec
+    assert np.abs(far.speech[far.end : far.end + 1500]).max() > 0  # la réverbération déborde dans la queue
+    assert len(far.audio) - far.end >= ev.TAIL_MIN
     dry = positive_stream(clip, "clean", np.random.default_rng(2), sources)
     assert not np.allclose(far.speech[far.start : far.end] / np.abs(far.speech).max(),
                            dry.speech[dry.start : dry.end] / np.abs(dry.speech).max(), atol=1e-3)
@@ -279,12 +282,16 @@ def test_segmenter_speech_bounds():
 def test_segmenter_rules():
     # Parole trop courte (< 250 ms) : jetée.
     assert segment_stream(np.array([0.0] * 5 + [0.9] * 5 + [0.0] * 12, np.float32), 22 * 512) == []
-    # Ouverture stricte (> 0,5), parole comptée à ≥ 0,5 ; hystérésis 0,35.
+    # Ouverture et parole à ≥ 0,5 (comme `Segmenter::push`) ; hystérésis 0,35.
     probs = np.array([0.0] * 20 + [0.5] + [0.9] * 10 + [0.4] * 9 + [0.9] * 2 + [0.0] * 8, np.float32)
     [s] = segment_stream(probs, len(probs) * 512)
-    assert s.start == (21 - 10) * 512  # pré-roll de 10 trames avant la trame d'ouverture
+    assert s.start == (20 - 10) * 512  # la trame à 0,5 ouvre ; pré-roll de 10 trames avant elle
     assert s.speech_start == 10 * 512
-    assert s.speech_end == (10 + 10 + 9 + 2) * 512
+    assert s.speech_end == (10 + 1 + 10 + 9 + 2) * 512
+    # Juste sous 0,5 : n'ouvre pas, reste dans le pré-roll.
+    probs[20] = 0.4999
+    [s] = segment_stream(probs, len(probs) * 512)
+    assert s.start == (21 - 10) * 512 and s.speech_start == 10 * 512
     # Fin de flux pendant la parole : segment rendu (jamais d'acceptation perdue).
     [s] = segment_stream(np.array([0.9] * 20, np.float32), 20 * 512)
     assert s.length == 20 * 512 and not s.truncated
@@ -314,6 +321,20 @@ def test_segment_wakes_with_stream_grid():
 
 
 # --- Choix du seuil ----------------------------------------------------------------------------
+
+
+def test_select_is_machine_independent(tmp_path):
+    """Même tirage de fichiers quel que soit le dossier de données."""
+    picks = []
+    for root in (tmp_path / "a" / "data", tmp_path / "ailleurs"):
+        files = [_wav(root / "raw" / "voxpopuli_fr" / f"s{i}" / f"{i}.wav", np.full(1600, 0.1)) for i in range(12)]
+        picks.append([p.relative_to(root).as_posix() for p in ev._select(files, 0.4 / 3600, 0, root)])
+    assert picks[0] == picks[1] and 0 < len(picks[0]) < 12
+
+
+def test_poisson_upper_bound():
+    assert ev.poisson_upper(0) == pytest.approx(2.9957, abs=1e-3)
+    assert ev.poisson_upper(5) == pytest.approx(10.513, abs=1e-2)
 
 
 def test_recommended_threshold_is_smallest_meeting_target():
@@ -455,7 +476,15 @@ def test_evaluate_writes_report(tmp_path, monkeypatch):
     assert report["n_positives"] == 4
     va = report["vodun_accept_rate"]
     assert va["n"] == 3 and 0 <= va["with_pause_rule"] <= va["without_pause_rule"] <= 1
-    assert report["real_frr"]["n"] == 1
+    assert report["real_frr"]["n"] == 1 and 0 <= report["real_frr"]["frr_pause_rule"] <= 1
+    assert set(report["frr_pause_rule"]) == {"clean", "noise_10db", "noise_0db"}
+    for row in report["frr_pause_rule"].values():
+        assert 0 <= row["rule_only"] <= row["frr"] <= 1
+    assert "sans porte d'énergie" in report["conditions"]["vad"]
+    assert set(report["fa_detections"]) == {"fr", "en", "noise"}
+    for k, n in report["fa_detections"].items():
+        assert report["fa_per_hour"][k] == pytest.approx(n / report["hours"][k])
+        assert report["fa_per_hour_upper95"][k] == pytest.approx(ev.poisson_upper(n) / report["hours"][k])
     assert [r["threshold"] for r in report["curve"]] == [0.2, 0.5, 0.8]
     assert report["threshold"] == 0.2 and report["meets_target"]
     names = {p.name for p in seen}
