@@ -3,55 +3,55 @@
     "file": "owner_enroll_30s.wav",
     "speaker": "owner",
     "text": "Bonjour, je m'appelle Ifa et je suis ton assistant personnel. Aujourd'hui, le ciel est dégagé et il fait plutôt doux pour la saison. Je peux t'aider à retrouver un document, à écrire un message ou à préparer ta journée. Le matin, j'aime commencer par un café noir et quelques minutes de lecture. Dans le jardin, les enfants jouent avec un ballon rouge près du grand arbre. Peux-tu me rappeler d'appeler le médecin demain, vers dix heures ? Hier soir, nous avons dîné chez des amis qui habitent près de la rivière. Le train pour Lyon part à huit heures quinze depuis le quai numéro trois.",
-    "duration_s": 33.04
+    "duration_s": 35.19
   },
   {
     "file": "owner_ifa_cmd_1.wav",
     "speaker": "owner",
     "text": "Ifa, ouvre mes documents",
-    "duration_s": 1.78
+    "duration_s": 2.31
   },
   {
     "file": "owner_ifa_cmd_2.wav",
     "speaker": "owner",
     "text": "Ifa, quelle heure est-il ?",
-    "duration_s": 1.78
+    "duration_s": 2.1
   },
   {
     "file": "owner_ifa_cmd_3.wav",
     "speaker": "owner",
     "text": "Hé Fa, mets de la musique",
-    "duration_s": 1.78
+    "duration_s": 2.21
   },
   {
     "file": "owner_ifa_cmd_4.wav",
     "speaker": "owner",
     "text": "Ifa, quel temps fait-il demain ?",
-    "duration_s": 2.08
+    "duration_s": 2.44
   },
   {
     "file": "owner_fa_stop.wav",
     "speaker": "owner",
     "text": "Fa, stop",
-    "duration_s": 1.16
+    "duration_s": 1.48
   },
   {
     "file": "other_ifa_cmd_1.wav",
     "speaker": "other",
     "text": "Ifa, ouvre mes documents",
-    "duration_s": 2.26
+    "duration_s": 2.24
   },
   {
     "file": "other_ifa_cmd_2.wav",
     "speaker": "other",
     "text": "Ifa, envoie un message à Paul",
-    "duration_s": 2.91
+    "duration_s": 2.69
   },
   {
     "file": "ifa_speech_ref.wav",
     "speaker": "owner",
     "text": "Il est quinze heures trente. Tu as rendez-vous avec le client dans une demi-heure.",
-    "duration_s": 4.17
+    "duration_s": 4.38
   },
   {
     "file": "noise_fan_10s.wav",

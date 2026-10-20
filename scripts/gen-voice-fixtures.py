@@ -2,7 +2,7 @@
 """Génère les fixtures audio de crates/ifa-voice/tests/fixtures (16 kHz, mono, 16 bits).
 
 Outil de développement uniquement (rien de ceci n'est livré dans l'application).
-Prérequis : un environnement Python avec kokoro-onnx, gruut, piper-tts, numpy et
+Prérequis : un environnement Python avec kokoro-onnx (phonémiseur espeak-ng embarqué), piper-tts, numpy et
 soundfile (le venv de spikes/voice/.venv convient) et les modèles déjà téléchargés
 (kokoro-v1.0.onnx, voices-v1.0.bin, fr_FR-upmc-medium.onnx).
 
@@ -17,7 +17,6 @@ import json
 import wave
 from pathlib import Path
 
-import gruut
 import numpy as np
 import soundfile as sf
 from kokoro_onnx import Kokoro
@@ -60,19 +59,6 @@ def resample(x, sr_in, sr_out=SR):
     return np.fft.irfft(out, n_out) * (n_out / len(x))
 
 
-def phonemes(text):
-    out = []
-    for sent in gruut.sentences(text, lang="fr-fr"):
-        ws = []
-        for w in sent:
-            if w.is_break:
-                ws.append(w.text)
-            elif w.phonemes:
-                ws.append("".join(p for p in w.phonemes if p not in "‖|"))
-        out.append(" ".join(ws))
-    return " ".join(out).replace(" ,", ",").replace(" .", ".").replace(" ?", "?")
-
-
 def finish(x, lead=0.2, tail=0.3, peak=0.7):
     x = np.asarray(x, dtype=np.float64)
     x = x / max(1e-9, np.max(np.abs(x))) * peak
@@ -93,8 +79,8 @@ def main():
     kok = Kokoro(str(a.models / "kokoro-v1.0.onnx"), str(a.models / "voices-v1.0.bin"))
     piper = PiperVoice.load(str(a.models / "fr_FR-upmc-medium.onnx"))
 
-    def voice_a(text):
-        x, sr = kok.create(phonemes(text), voice="ff_siwis", lang="fr-fr", is_phonemes=True)
+    def voice_a(text, speed=1.0):
+        x, sr = kok.create(text, voice="ff_siwis", lang="fr-fr", speed=speed)
         return resample(np.asarray(x), sr)
 
     def voice_b(text):
@@ -121,7 +107,7 @@ def main():
     add("owner_enroll_30s", "owner", " ".join(ENROLL_TEXT), enroll)
 
     for name, text in OWNER_CMDS.items():
-        add(name, "owner", text, finish(voice_a(text)))
+        add(name, "owner", text, finish(voice_a(text, speed=0.85)))
     for name, text in OTHER_CMDS.items():
         add(name, "other", text, finish(voice_b(text)))
 
