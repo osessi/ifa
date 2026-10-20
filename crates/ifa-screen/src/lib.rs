@@ -25,8 +25,8 @@ mod macos;
 pub use crate::image::{PreparedImage, RawFrame, MAX_IMAGE_BYTES};
 pub use ax::{
     build_snapshot, build_snapshot_with_clock, fill_titles_from_ax, is_secure, AxAttrs, AxBudget,
-    AxIndex, AxNode, AxRef, AxSnapshot, AxSource, AX_LABEL_MAX_CHARS, AX_MAX_JSON_BYTES,
-    AX_TEXT_MAX_CHARS, AX_VALUE_MAX_CHARS,
+    AxIndex, AxNode, AxRef, AxSnapshot, AxSource, AX_ALT_LABELS_MAX, AX_LABEL_MAX_CHARS,
+    AX_MAX_JSON_BYTES, AX_TEXT_MAX_CHARS, AX_VALUE_MAX_CHARS,
 };
 pub use capture::{
     capture_for_model, front_window, CaptureRequest, CaptureTarget, MaskedCapture, ModelCapture,
@@ -58,7 +58,7 @@ pub use privacy::{
 };
 pub use risk::{
     classify_action, raise, ActionRisk, RiskReason, ScreenAction, Target, ADDRESS_BAR_LABELS,
-    CONSEQUENTIAL_WORDS, FINANCIAL_WORDS, HARMLESS_CMD_SHORTCUTS, MAX_WAIT_MS, TRASH_DROP_WORDS,
+    CONSEQUENTIAL_WORDS, DROP_WORDS, FINANCIAL_WORDS, HARMLESS_CMD_SHORTCUTS, MAX_WAIT_MS,
 };
 pub use types::{
     AppInfo, DisplayInfo, Permission, PermissionState, PermissionStatus, Point, PrivacyReason,

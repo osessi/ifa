@@ -18,6 +18,9 @@ fn node(role: &str, label: &str) -> AxNode {
         focused: false,
         pressable: role == "AXButton",
         depth: 3,
+        in_web_area: false,
+        ancestor_label: None,
+        alt_labels: Vec::new(),
     }
 }
 
@@ -159,10 +162,11 @@ fn whole_word_only() {
     assert_eq!(risk, ActionRisk::Navigate);
     assert_eq!(code, "none");
     assert_eq!(matched, None);
-    // « Republier » contient « publier » mais n'est pas le mot.
-    let (risk, code, _) = click_on(&button("Republier les paramètres"));
-    assert_ne!(code, "post");
-    assert_eq!(risk, ActionRisk::Navigate);
+    // « Republier » contient « publier » mais n'est pas le mot : reconnu
+    // comme lui-même.
+    let (risk, code, matched) = click_on(&button("Republier les paramètres"));
+    assert_eq!((risk, code), (ActionRisk::Consequential, "post"));
+    assert_eq!(matched.as_deref(), Some("republier"));
     for label in ["Facebook", "Posté", "Deleted Items", "Commandes", "PayPal"] {
         assert_eq!(click_on(&button(label)).0, ActionRisk::Navigate, "{label}");
     }
@@ -332,9 +336,10 @@ fn enter_elsewhere_may_press_default_button() {
         key_with("space", Some(&button("Supprimer")), None),
         (ActionRisk::Consequential, "delete")
     );
+    // Espace hors champ : peut aussi être un raccourci de l'application.
     assert_eq!(
-        key_with("space", Some(&button("Fichier")), None).0,
-        ActionRisk::Navigate
+        key_with("space", Some(&button("Fichier")), None),
+        (ActionRisk::Consequential, "shortcut")
     );
     // Mot de passe : Entrée soumet l'identification.
     let mut secret = node("AXTextField", "");
@@ -435,6 +440,16 @@ fn harmless_modifier_shortcuts_are_navigate() {
         "cmd+=",
         "cmd+-",
         "cmd+0",
+    ] {
+        assert_eq!(
+            key_with(keys, Some(&area), None).0,
+            ActionRisk::Navigate,
+            "{keys}"
+        );
+    }
+    // Flèches avec ⌘ ou ⌥ : sans effet dans un champ seulement.
+    let list = node("AXList", "Inbox");
+    for keys in [
         "cmd+left",
         "cmd+shift+down",
         "option+left",
@@ -443,6 +458,16 @@ fn harmless_modifier_shortcuts_are_navigate() {
         assert_eq!(
             key_with(keys, Some(&area), None).0,
             ActionRisk::Navigate,
+            "{keys}"
+        );
+        assert_eq!(
+            key_with(keys, Some(&list), None),
+            (ActionRisk::Consequential, "shortcut"),
+            "{keys}"
+        );
+        assert_eq!(
+            key_with(keys, None, None).0,
+            ActionRisk::Consequential,
             "{keys}"
         );
     }
@@ -668,4 +693,223 @@ fn validate_bounds() {
     assert!(key("cmd+nope").validate().is_err());
     assert!(key("cmd+shift+t").validate().is_ok());
     assert!(click().validate().is_ok());
+}
+
+#[test]
+fn imperatives_orders_and_trash_words() {
+    for (label, risk, code) in [
+        ("Envoyez", ActionRisk::Consequential, "send"),
+        ("Publiez", ActionRisk::Consequential, "post"),
+        ("Supprimez", ActionRisk::Consequential, "delete"),
+        ("Validez", ActionRisk::Consequential, "submit"),
+        ("Confirmez", ActionRisk::Consequential, "submit"),
+        ("Partagez", ActionRisk::Consequential, "post"),
+        ("Répondez", ActionRisk::Consequential, "send"),
+        ("Répondre", ActionRisk::Consequential, "send"),
+        ("Reply", ActionRisk::Consequential, "send"),
+        ("Archiver", ActionRisk::Consequential, "delete"),
+        ("Archive", ActionRisk::Consequential, "delete"),
+        ("Mettre à la corbeille", ActionRisk::Consequential, "delete"),
+        ("Move to Trash", ActionRisk::Consequential, "delete"),
+        ("Move to Bin", ActionRisk::Consequential, "delete"),
+        ("Payez", ActionRisk::Financial, "pay"),
+        ("Paiement", ActionRisk::Financial, "pay"),
+        ("Confirmer le paiement", ActionRisk::Financial, "pay"),
+        ("Continue to payment", ActionRisk::Financial, "pay"),
+        ("Achetez", ActionRisk::Financial, "buy"),
+        ("Achat immédiat", ActionRisk::Financial, "buy"),
+        ("Commandez", ActionRisk::Financial, "buy"),
+        ("Valider la commande", ActionRisk::Financial, "buy"),
+        ("Confirmer la commande", ActionRisk::Financial, "buy"),
+    ] {
+        let (got, got_code, _) = click_on(&button(label));
+        assert_eq!((got, got_code), (risk, code), "{label}");
+    }
+}
+
+#[test]
+fn invisible_and_fullwidth_characters_are_ignored() {
+    for label in [
+        "Env\u{200B}oyer",
+        "En\u{200D}voyer",
+        "\u{FEFF}Send",
+        "Se\u{2060}nd",
+        "Ｓｅｎｄ",
+    ] {
+        assert_eq!(click_on(&button(label)).1, "send", "{label:?}");
+    }
+    assert_eq!(click_on(&button("Sup\u{AD}primer")).1, "delete");
+    assert_eq!(click_on(&button("ＰＡＹ")).0, ActionRisk::Financial);
+}
+
+#[test]
+fn unlabeled_pressables_and_icons() {
+    // Libellé sans lettre ni chiffre : comme vide.
+    for label in ["…", "•", "  ", "+", "→"] {
+        assert_eq!(
+            click_on(&button(label)),
+            (ActionRisk::Consequential, "submit", None),
+            "{label:?}"
+        );
+    }
+    for role in ["AXLink", "AXImage", "AXMenuButton", "AXPopUpButton"] {
+        assert_eq!(
+            click_on(&node(role, "")).0,
+            ActionRisk::Consequential,
+            "{role}"
+        );
+    }
+    let mut group = node("AXGroup", "");
+    group.pressable = true;
+    assert_eq!(click_on(&group).1, "submit");
+    group.pressable = false;
+    assert_eq!(click_on(&group).0, ActionRisk::Navigate);
+    // Icône sans libellé dans un bouton : le libellé du bouton compte.
+    let mut icon = node("AXImage", "");
+    icon.ancestor_label = Some("Envoyer".into());
+    assert_eq!(click_on(&icon).1, "send");
+    icon.ancestor_label = Some("Passer la commande".into());
+    assert_eq!(click_on(&icon).0, ActionRisk::Financial);
+    icon.ancestor_label = Some("Fichier".into());
+    assert_eq!(click_on(&icon).0, ActionRisk::Navigate);
+    // Son propre libellé l'emporte.
+    let mut labeled = node("AXImage", "Aperçu");
+    labeled.ancestor_label = Some("Supprimer".into());
+    assert_eq!(click_on(&labeled).0, ActionRisk::Navigate);
+}
+
+#[test]
+fn alternative_labels_are_matched() {
+    // Titre « Bouton », description « Supprimer » (lue par VoiceOver).
+    let mut b = button("Bouton");
+    b.alt_labels = vec!["Supprimer".into()];
+    assert_eq!(click_on(&b).1, "delete");
+    let mut b = button("Action");
+    b.alt_labels = vec!["Infos".into(), "Place order".into()];
+    assert_eq!(click_on(&b).0, ActionRisk::Financial);
+}
+
+#[test]
+fn search_fields_inside_a_page_are_not_safe() {
+    let brave = app("com.brave.Browser");
+    let mut search = node("AXSearchField", "Rechercher");
+    search.in_web_area = true;
+    assert_eq!(
+        key_with("return", Some(&search), Some(&brave)),
+        (ActionRisk::Consequential, "enter_in_field")
+    );
+    let mut fake_bar = node("AXTextField", "Address and search bar");
+    fake_bar.in_web_area = true;
+    assert_eq!(
+        key_with("return", Some(&fake_bar), Some(&brave)).0,
+        ActionRisk::Consequential
+    );
+    // Libellé exact seulement.
+    for label in [
+        "Address and search bar for shipping",
+        "Saisir une adresse de livraison",
+        "Adresse et recherche",
+    ] {
+        assert_eq!(
+            key_with("return", Some(&node("AXTextField", label)), Some(&brave)).0,
+            ActionRisk::Consequential,
+            "{label}"
+        );
+    }
+    assert_eq!(
+        key_with(
+            "return",
+            Some(&node("AXTextField", "  Barre d’adresse  ")),
+            Some(&brave)
+        )
+        .0,
+        ActionRisk::Navigate
+    );
+}
+
+#[test]
+fn tab_and_line_separators_in_typed_text() {
+    let area = node("AXTextArea", "Message");
+    let typed = |text: &str| {
+        let a = ScreenAction::Type {
+            text: text.to_string(),
+            target: Some(Target::Element { id: 1 }),
+        };
+        let (risk, reason) = classify_action(&a, Some(&area), None, None);
+        (risk, reason.code)
+    };
+    assert_eq!(typed("x\t "), (ActionRisk::Consequential, "shortcut"));
+    for text in ["a\u{2028}b", "a\u{2029}", "a\u{85}"] {
+        assert_eq!(
+            typed(text),
+            (ActionRisk::Consequential, "enter_in_field"),
+            "{text:?}"
+        );
+    }
+    let tab = ScreenAction::Type {
+        text: "nom\tprénom".into(),
+        target: None,
+    };
+    match tab.validate() {
+        Err(ScreenError::InvalidInput(m)) => assert!(m.contains("Key tab"), "{m}"),
+        other => panic!("{other:?}"),
+    }
+    let ok = ScreenAction::Type {
+        text: "Bonjour".into(),
+        target: None,
+    };
+    assert!(ok.validate().is_ok());
+}
+
+#[test]
+fn double_click_outside_a_field_opens() {
+    let dbl = |n: &AxNode| {
+        let a = ScreenAction::Click {
+            target: Target::Element { id: 1 },
+            button: MouseButton::Left,
+            count: 2,
+        };
+        let (risk, reason) = classify_action(&a, Some(n), None, None);
+        (risk, reason.code)
+    };
+    assert_eq!(
+        dbl(&node("AXRow", "Facture.pdf")),
+        (ActionRisk::Consequential, "open")
+    );
+    assert_eq!(
+        dbl(&button("Supprimer")),
+        (ActionRisk::Consequential, "delete")
+    );
+    assert_eq!(dbl(&button("Payer")).0, ActionRisk::Financial);
+    // Double clic dans un champ : sélection d'un mot.
+    assert_eq!(dbl(&node("AXTextArea", "Message")).0, ActionRisk::Navigate);
+}
+
+#[test]
+fn drop_targets_that_delete_or_send() {
+    let a = ScreenAction::Drag {
+        from: Target::Element { id: 2 },
+        to: Target::Element { id: 1 },
+    };
+    for (label, code) in [
+        ("AirDrop", "send"),
+        ("Éléments supprimés", "delete"),
+        ("Deleted Items", "delete"),
+        ("Supprimés", "delete"),
+        ("Trash", "delete"),
+    ] {
+        let (risk, reason) = classify_action(&a, Some(&node("AXGroup", label)), None, None);
+        assert_eq!(
+            (risk, reason.code),
+            (ActionRisk::Consequential, code),
+            "{label}"
+        );
+    }
+}
+
+#[test]
+fn unparseable_key_is_a_shortcut() {
+    let (risk, reason) = classify_action(&key("cmd+nope"), None, None, None);
+    assert_eq!((risk, reason.code), (ActionRisk::Consequential, "shortcut"));
+    assert_eq!(reason.matched.as_deref(), Some("cmd+nope"));
 }

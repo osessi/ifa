@@ -741,3 +741,72 @@ fn handles_from_element_at_go_stale_after_snapshot() {
         .unwrap();
     assert!(fake.press(again).is_ok());
 }
+
+#[test]
+fn web_area_ancestor_label_and_alt_labels() {
+    let (fake, root) = fake_with_window();
+    let bar = fake.add(
+        Some(root),
+        attrs(
+            "AXTextField",
+            Some("Address and search bar"),
+            Rect::new(150.0, 110.0, 400.0, 24.0),
+        ),
+    );
+    let web = fake.add(
+        Some(root),
+        attrs(
+            "AXWebArea",
+            Some("Boutique"),
+            Rect::new(100.0, 140.0, 800.0, 560.0),
+        ),
+    );
+    let send = fake.add(
+        Some(web),
+        AxAttrs {
+            description: Some("Envoyer le message".into()),
+            labelled_by: Some("Envoyer le message".into()),
+            ..button("Envoyer", Rect::new(200.0, 300.0, 80.0, 30.0))
+        },
+    );
+    // Élément cliquable sans libellé dans le bouton (div d'une page).
+    let inner = fake.add(
+        Some(send),
+        AxAttrs {
+            actions: vec!["AXPress".into()],
+            ..attrs("AXGroup", None, Rect::new(210.0, 305.0, 20.0, 20.0))
+        },
+    );
+    let (snap, index) = build_snapshot(&fake, PID, window_rect(), AxBudget::DEFAULT).unwrap();
+    let node_of = |r: AxRef| {
+        let id = index.iter().find(|(_, x)| **x == r).map(|(id, _)| *id);
+        snap.nodes
+            .iter()
+            .find(|n| Some(n.id) == id)
+            .unwrap()
+            .clone()
+    };
+    let bar = node_of(bar);
+    assert!(!bar.in_web_area);
+    assert_eq!(bar.ancestor_label, None);
+    assert!(bar.alt_labels.is_empty());
+    assert!(node_of(web).in_web_area);
+    let send = node_of(send);
+    assert!(send.in_web_area);
+    assert_eq!(send.label, "Envoyer");
+    assert_eq!(send.alt_labels, vec!["Envoyer le message".to_string()]);
+    let inner = node_of(inner);
+    assert!(inner.in_web_area);
+    assert_eq!(inner.label, "");
+    assert_eq!(inner.ancestor_label.as_deref(), Some("Envoyer"));
+    // Champs par défaut absents du JSON, et relus par défaut.
+    let json = serde_json::to_value(&bar).unwrap();
+    for key in ["inWebArea", "ancestorLabel", "altLabels"] {
+        assert!(json.get(key).is_none(), "{key}");
+    }
+    let back: ifa_screen::AxNode = serde_json::from_value(json).unwrap();
+    assert_eq!(back, bar);
+    let json = serde_json::to_value(&inner).unwrap();
+    assert_eq!(json["inWebArea"], true);
+    assert_eq!(json["ancestorLabel"], "Envoyer");
+}

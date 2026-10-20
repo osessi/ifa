@@ -9,6 +9,7 @@
 use std::collections::hash_map::DefaultHasher;
 use std::collections::{HashMap, VecDeque};
 use std::hash::{Hash, Hasher};
+use std::rc::Rc;
 use std::time::{Duration, Instant};
 
 use serde::{Deserialize, Serialize};
@@ -184,7 +185,23 @@ pub struct AxNode {
     /// L'élément accepte `AXPress`.
     pub pressable: bool,
     pub depth: u8,
+    /// L'élément est dans une page web (`AXWebArea` ou l'un de ses
+    /// descendants), et non dans l'interface du navigateur.
+    #[serde(default, skip_serializing_if = "std::ops::Not::not")]
+    pub in_web_area: bool,
+    /// Libellé de l'ancêtre pressable le plus proche (bouton qui contient
+    /// une icône), au plus [`AX_LABEL_MAX_CHARS`] caractères.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub ancestor_label: Option<String>,
+    /// Titre, description et libellé associé quand ils diffèrent de
+    /// `label` (au plus [`AX_ALT_LABELS_MAX`], chacun au plus
+    /// [`AX_LABEL_MAX_CHARS`] caractères).
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub alt_labels: Vec<String>,
 }
+
+/// Nombre maximal de libellés secondaires d'un nœud ([`AxNode::alt_labels`]).
+pub const AX_ALT_LABELS_MAX: usize = 3;
 
 /// Arbre de la fenêtre active.
 #[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
@@ -310,8 +327,11 @@ pub fn build_snapshot_with_clock(
     let mut url = None;
 
     let root = src.focused_window(pid)?;
-    let mut queue: VecDeque<(AxRef, u8)> = root.map(|r| (r, 0)).into_iter().collect();
-    while let Some((e, depth)) = queue.pop_front() {
+    // Élément, profondeur, dans une page web, libellé de l'ancêtre
+    // pressable le plus proche.
+    let mut queue: VecDeque<(AxRef, u8, bool, Option<Rc<str>>)> =
+        root.map(|r| (r, 0, false, None)).into_iter().collect();
+    while let Some((e, depth, parent_in_web, ancestor_label)) = queue.pop_front() {
         if nodes.len() >= budget.max_nodes || out_of_time() {
             truncated = true;
             break;
@@ -333,6 +353,9 @@ pub fn build_snapshot_with_clock(
                 .as_deref()
                 .and_then(|u| clean(u, AX_TEXT_MAX_CHARS));
         }
+        let in_web_area = parent_in_web || attrs.role == "AXWebArea";
+        let label = label_of(&attrs);
+        let pressable = attrs.actions.iter().any(|a| a == "AXPress");
         let visible = attrs.frame.and_then(|f| f.intersection(&window_bounds));
         let outside = attrs.frame.is_some_and(|f| f.w > 0.0 && f.h > 0.0) && visible.is_none();
         // Attribut illisible : peut-être un secret, et l'arbre est incomplet.
@@ -369,7 +392,16 @@ pub fn build_snapshot_with_clock(
             }
             match src.children(e) {
                 Ok(children) if depth < budget.max_depth => {
-                    queue.extend(children.into_iter().map(|c| (c, depth + 1)));
+                    let inherited = if pressable && !label.is_empty() {
+                        Some(Rc::from(label.as_str()))
+                    } else {
+                        ancestor_label.clone()
+                    };
+                    queue.extend(
+                        children
+                            .into_iter()
+                            .map(|c| (c, depth + 1, in_web_area, inherited.clone())),
+                    );
                 }
                 Ok(children) => truncated |= !children.is_empty(),
                 Err(_) => truncated = true,
@@ -378,8 +410,6 @@ pub fn build_snapshot_with_clock(
         let Some(frame) = visible else {
             continue;
         };
-        let label = label_of(&attrs);
-        let pressable = attrs.actions.iter().any(|a| a == "AXPress");
         let acts = attrs
             .actions
             .iter()
@@ -391,7 +421,6 @@ pub fn build_snapshot_with_clock(
         nodes.push(AxNode {
             id: u32::try_from(nodes.len()).unwrap_or(u32::MAX),
             role: clip(&attrs.role, AX_LABEL_MAX_CHARS).unwrap_or_default(),
-            label,
             value,
             secure,
             frame,
@@ -399,6 +428,10 @@ pub fn build_snapshot_with_clock(
             focused: attrs.focused,
             pressable,
             depth,
+            in_web_area,
+            ancestor_label: ancestor_label.as_deref().map(str::to_string),
+            alt_labels: alt_labels_of(&attrs, &label),
+            label,
         });
         refs.push(e);
     }
@@ -429,6 +462,22 @@ fn label_of(a: &AxAttrs) -> String {
         .flatten()
         .find_map(|t| clean(t, AX_LABEL_MAX_CHARS))
         .unwrap_or_default()
+}
+
+/// Titre, description et libellé associé, nettoyés, distincts entre eux et
+/// de `label`.
+fn alt_labels_of(a: &AxAttrs, label: &str) -> Vec<String> {
+    let mut out: Vec<String> = Vec::new();
+    for t in [&a.title, &a.description, &a.labelled_by]
+        .into_iter()
+        .flatten()
+        .filter_map(|t| clean(t, AX_LABEL_MAX_CHARS))
+    {
+        if t != label && !out.contains(&t) && out.len() < AX_ALT_LABELS_MAX {
+            out.push(t);
+        }
+    }
+    out
 }
 
 /// Texte sur une ligne (blancs regroupés), coupé à `max` caractères ;

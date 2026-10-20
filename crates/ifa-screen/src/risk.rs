@@ -7,8 +7,9 @@
 //! partir de [`ActionRisk::Consequential`] ; un surclassement coûte une
 //! question, un sous-classement une action que l'utilisateur n'a pas voulue.
 //!
-//! Les libellés comparés sont le titre, la description ou le texte d'aide
-//! du nœud (son `label`) et, pour un bouton seulement, sa valeur. Le texte
+//! Les libellés comparés sont ceux du nœud (`label`, `alt_labels`) et,
+//! pour un bouton seulement, sa valeur ; sans libellé propre, celui de
+//! l'ancêtre pressable le plus proche (`ancestor_label`). Le texte
 //! d'un champ de saisie est celui de l'utilisateur : il n'est jamais
 //! comparé, et la valeur d'un champ secret n'est de toute façon jamais lue.
 
@@ -31,11 +32,19 @@ pub const MAX_WAIT_MS: u32 = 3000;
 pub const FINANCIAL_WORDS: &[(&str, &str)] = &[
     // Paiement.
     ("payer", "pay"),
+    ("payez", "pay"),
+    ("paiement", "pay"),
     ("pay", "pay"),
+    ("payment", "pay"),
     ("apple pay", "pay"),
     // Achat.
     ("acheter", "buy"),
+    ("achetez", "buy"),
+    ("achat", "buy"),
+    // « Valider la commande », « Confirmer la commande » : financier.
+    ("commande", "buy"),
     ("commander", "buy"),
+    ("commandez", "buy"),
     ("passer la commande", "buy"),
     ("finaliser l'achat", "buy"),
     ("buy", "buy"),
@@ -60,21 +69,30 @@ pub const FINANCIAL_WORDS: &[(&str, &str)] = &[
 pub const CONSEQUENTIAL_WORDS: &[(&str, &str)] = &[
     // Envoi d'un message.
     ("envoyer", "send"),
+    ("envoyez", "send"),
     ("répondre à tous", "send"),
+    ("répondre", "send"),
+    ("répondez", "send"),
     ("send", "send"),
     ("reply all", "send"),
+    ("reply", "send"),
     // Publication.
     ("publier", "post"),
+    ("publiez", "post"),
+    ("republier", "post"),
     ("poster", "post"),
     ("partager", "post"),
+    ("partagez", "post"),
     ("post", "post"),
     ("publish", "post"),
     ("share", "post"),
     ("tweet", "post"),
     // Validation d'un formulaire, engagement.
     ("valider", "submit"),
+    ("validez", "submit"),
     ("soumettre", "submit"),
     ("confirmer", "submit"),
+    ("confirmez", "submit"),
     ("s'abonner", "submit"),
     ("réserver", "submit"),
     ("signer", "submit"),
@@ -85,39 +103,58 @@ pub const CONSEQUENTIAL_WORDS: &[(&str, &str)] = &[
     ("sign", "submit"),
     // Suppression.
     ("supprimer", "delete"),
+    ("supprimez", "delete"),
     ("effacer", "delete"),
     ("retirer", "delete"),
     ("désinstaller", "delete"),
     ("delete", "delete"),
     ("remove", "delete"),
     ("uninstall", "delete"),
+    // Corbeille et archives (« Mettre à la corbeille », « Move to Trash »).
+    ("corbeille", "delete"),
+    ("trash", "delete"),
+    ("bin", "delete"),
+    ("archiver", "delete"),
+    ("archive", "delete"),
 ];
 
-/// Libellés d'une cible de dépôt qui met à la corbeille (glisser un
-/// fichier dessus le supprime) : dépôt conséquent, code `delete`.
-pub const TRASH_DROP_WORDS: &[&str] = &["corbeille", "trash", "bin"];
+/// Libellés d'une cible de dépôt qui supprime (corbeille, dossier des
+/// éléments supprimés) ou envoie (AirDrop) ce qu'on y glisse, avec le code
+/// de la raison. Comparés avant les listes générales.
+pub const DROP_WORDS: &[(&str, &str)] = &[
+    ("corbeille", "delete"),
+    ("trash", "delete"),
+    ("bin", "delete"),
+    ("deleted", "delete"),
+    ("supprimés", "delete"),
+    ("éléments supprimés", "delete"),
+    ("airdrop", "send"),
+];
 
-/// Libellés de la barre d'adresse d'un navigateur (expressions entières) :
-/// Entrée y ouvre une page, rien de plus. Reconnus seulement dans un
-/// navigateur connu ([`KNOWN_BROWSER_BUNDLES`]) et sur un champ de texte :
-/// un champ « Adresse » ou « Recherche d'adresse » de formulaire (dont
-/// Entrée peut valider la commande) n'y est pas pris. Hors de la barre
-/// d'adresse, seul un champ de rôle `AXSearchField` est une recherche.
+/// Libellés exacts (casse et accents ignorés, chaîne entière) de la barre
+/// d'adresse des navigateurs connus ([`KNOWN_BROWSER_BUNDLES`]) : Entrée y
+/// ouvre une page, rien de plus. Reconnus seulement sur un champ de texte
+/// hors de la page (`in_web_area` faux) : un champ « Adresse » ou
+/// « Recherche d'adresse » de formulaire n'y est pas pris.
 pub const ADDRESS_BAR_LABELS: &[&str] = &[
-    "barre d'adresse",
-    "saisir une adresse",
-    "adresse et recherche",
+    // Chrome, Brave, Edge, Vivaldi, Opera.
     "address and search bar",
+    "barre d'adresse et de recherche",
     "address bar",
-    "enter address",
+    "barre d'adresse",
+    // Firefox.
+    "search or enter address",
+    "rechercher ou saisir une adresse",
+    // Safari.
     "smart search field",
     "champ de recherche intelligent",
 ];
 
 /// Raccourcis avec ⌘ sans effet sur le contenu (copier, chercher, onglets,
-/// zoom, déplacement). Tout autre raccourci avec ⌘, ⌃ ou ⌥ est conséquent
+/// zoom). Tout autre raccourci avec ⌘, ⌃ ou ⌥ est conséquent
 /// (`shortcut`) : ⌘W, ⌘Q, ⌘S, ⌘Z, ⌘R (renvoi d'un formulaire)… Les
-/// flèches avec ⌘ ou ⌥ (et ⇧) sont aussi sans effet.
+/// flèches avec ⌘ ou ⌥ (et ⇧) ne sont sans effet que dans un champ de
+/// saisie (déplacement du curseur).
 pub const HARMLESS_CMD_SHORTCUTS: &[&str] = &[
     "cmd+c",
     "cmd+f",
@@ -140,6 +177,18 @@ pub const HARMLESS_CMD_SHORTCUTS: &[&str] = &[
 /// Rôles de saisie de texte : un clic y donne le focus, Entrée y valide.
 const TEXT_INPUT_ROLES: &[&str] = &["AXTextField", "AXTextArea", "AXComboBox", "AXSearchField"];
 
+/// Caractères qui terminent une ligne : tapés, ils valent Entrée.
+const LINE_BREAKS: [char; 5] = ['\n', '\r', '\u{85}', '\u{2028}', '\u{2029}'];
+
+/// Rôles qui, sans libellé, sont pressés sans qu'on sache ce qu'ils font.
+const UNLABELED_PRESS_ROLES: &[&str] = &[
+    "AXButton",
+    "AXLink",
+    "AXImage",
+    "AXMenuButton",
+    "AXPopUpButton",
+];
+
 /// Application dont la touche Suppr met la sélection à la corbeille.
 const FINDER_BUNDLE: &str = "com.apple.finder";
 
@@ -160,7 +209,8 @@ pub enum ActionRisk {
 
 /// Pourquoi une action a reçu son risque. `code` vaut `send`, `submit`,
 /// `post`, `delete`, `buy`, `pay`, `transfer`, `enter_in_field`,
-/// `trash_shortcut`, `shortcut`, `credential`, `unknown_target` ou `none` ;
+/// `trash_shortcut`, `shortcut`, `credential`, `open`, `unknown_target`
+/// ou `none` ;
 /// `matched` est le mot des listes qui a été reconnu, ou le raccourci en
 /// cause.
 #[derive(Debug, Clone, PartialEq, Eq, Serialize)]
@@ -226,7 +276,8 @@ pub enum ScreenAction {
 
 impl ScreenAction {
     /// Vérifie les bornes : attente ≤ [`MAX_WAIT_MS`], 1 à 3 clics,
-    /// coordonnées finies, raccourci lisible.
+    /// coordonnées finies, raccourci lisible, pas de tabulation tapée (elle
+    /// change de champ : action `Key`).
     pub fn validate(&self) -> Result<()> {
         let invalid = |m: &str| Err(ScreenError::InvalidInput(m.to_string()));
         let finite = |t: &Target| match t {
@@ -240,9 +291,13 @@ impl ScreenAction {
                 }
                 vec![target]
             }
-            ScreenAction::Type { target, .. } | ScreenAction::Scroll { target, .. } => {
+            ScreenAction::Type { text, target } => {
+                if text.contains('\t') {
+                    return invalid("tabulation dans le texte : utilisez une action Key tab");
+                }
                 target.iter().collect()
             }
+            ScreenAction::Scroll { target, .. } => target.iter().collect(),
             ScreenAction::Drag { from, to } => vec![from, to],
             ScreenAction::Key { keys } => {
                 parse_shortcut(keys)?;
@@ -274,7 +329,8 @@ impl ScreenAction {
 /// Clic : mots de [`FINANCIAL_WORDS`] puis [`CONSEQUENTIAL_WORDS`] dans le
 /// libellé (et la valeur d'un bouton) ; bouton sans libellé → conséquent
 /// (validation inconnue) ; clic dans un champ de saisie → navigation (il ne
-/// fait que donner le focus) ; sans nœud connu → conséquent
+/// fait que donner le focus) ; double clic hors champ → conséquent
+/// (`open`) ; sans nœud connu → conséquent
 /// (`unknown_target`, fermé par défaut). Entrée (avec ou sans
 /// modificateurs) : navigation dans un champ `AXSearchField` ou la barre
 /// d'adresse d'un navigateur, conséquent dans tout autre champ
@@ -290,7 +346,15 @@ pub fn classify_action(
     app: Option<&AppInfo>,
 ) -> (ActionRisk, RiskReason) {
     match a {
-        ScreenAction::Click { .. } => match target {
+        ScreenAction::Click { count, .. } => match target {
+            // Double clic hors champ : ouvre ou lance.
+            Some(n) if *count >= 2 && !is_text_input(n) => worse(
+                classify_press(n),
+                (
+                    ActionRisk::Consequential,
+                    RiskReason::new("open", Some("double_click".to_string())),
+                ),
+            ),
             Some(n) => classify_press(n),
             None => unknown_target(),
         },
@@ -315,7 +379,9 @@ pub fn classify_action(
 ///   saisie, ou inconnue : les lettres peuvent être des raccourcis de
 ///   l'application → conséquent (`shortcut`), et une espace presse
 ///   l'élément focalisé ;
-/// - retour à la ligne, où qu'il soit → comme Entrée sur la destination ;
+/// - tabulation (refusée par [`ScreenAction::validate`]) → `shortcut` ;
+/// - retour à la ligne (`\n`, `\r`, U+0085, U+2028, U+2029), où qu'il
+///   soit → comme Entrée sur la destination ;
 /// - sinon saisie.
 fn classify_typing(
     text: &str,
@@ -342,7 +408,10 @@ fn classify_typing(
         }
         out = worse(out, shortcut(None));
     }
-    if text.contains(['\n', '\r']) {
+    if text.contains('\t') {
+        out = worse(out, shortcut(Some("\\t".to_string())));
+    }
+    if text.contains(LINE_BREAKS) {
         out = worse(out, classify_return(dest, true, app));
     }
     out
@@ -388,23 +457,24 @@ fn classify_press(n: &AxNode) -> (ActionRisk, RiskReason) {
     if let Some(hit) = keyword_risk(n) {
         return hit;
     }
-    if n.role == "AXButton" && labels(n).is_empty() {
+    if labels(n).is_empty() && (n.pressable || UNLABELED_PRESS_ROLES.contains(&n.role.as_str())) {
         return (ActionRisk::Consequential, RiskReason::new("submit", None));
     }
     (ActionRisk::Navigate, RiskReason::none())
 }
 
-/// Dépôt sur `n` : la corbeille supprime, un bouton conséquent agit ;
+/// Dépôt sur `n` : la corbeille supprime, AirDrop envoie, un bouton
+/// conséquent agit ;
 /// sinon le contenu est déplacé (saisie).
 fn classify_drop(n: &AxNode) -> (ActionRisk, RiskReason) {
     let texts = labels(n);
-    if let Some(w) = TRASH_DROP_WORDS
+    if let Some((w, code)) = DROP_WORDS
         .iter()
-        .find(|w| texts.iter().any(|t| has_word(t, w)))
+        .find(|(w, _)| texts.iter().any(|t| has_word(t, w)))
     {
         return (
             ActionRisk::Consequential,
-            RiskReason::new("delete", Some((*w).to_string())),
+            RiskReason::new(code, Some((*w).to_string())),
         );
     }
     keyword_risk(n).unwrap_or((ActionRisk::Input, RiskReason::none()))
@@ -452,7 +522,7 @@ fn classify_key(
         // Illisible : l'exécution échouera, mais dans le doute on surclasse.
         return (
             ActionRisk::Consequential,
-            RiskReason::new("submit", Some(keys.to_string())),
+            RiskReason::new("shortcut", Some(keys.to_string())),
         );
     };
     let in_text = focus.is_some_and(is_text_input);
@@ -499,8 +569,11 @@ fn classify_key(
             _ if navigation => (ActionRisk::Navigate, RiskReason::none()),
             KeyName::Char(_) | KeyName::Space if in_text => (ActionRisk::Input, RiskReason::none()),
             // Espace presse l'élément focalisé.
+            // Espace hors champ : presse l'élément focalisé, et peut être un
+            // raccourci de l'application (à risque égal, la pression, plus
+            // précise, l'emporte).
             KeyName::Space => match focus {
-                Some(f) => classify_press(f),
+                Some(f) => worse(classify_press(f), shortcut(matched)),
                 None => shortcut(matched),
             },
             // Hors champ, une lettre peut être un raccourci de
@@ -509,8 +582,8 @@ fn classify_key(
             _ => shortcut(matched),
         };
     }
-    if !mods.ctrl && arrow {
-        // ⌘ ou ⌥ avec une flèche : déplacement, sélection.
+    if !mods.ctrl && arrow && in_text {
+        // ⌘ ou ⌥ avec une flèche dans un champ : déplacement, sélection.
         return (ActionRisk::Navigate, RiskReason::none());
     }
     if mods.cmd && !mods.ctrl && !mods.alt {
@@ -553,20 +626,29 @@ fn keyword_risk(n: &AxNode) -> Option<(ActionRisk, RiskReason)> {
     })
 }
 
-/// Libellés comparables de `n`, repliés : le libellé, et la valeur d'un
-/// bouton (`<input type="submit" value="Envoyer">`). Jamais la valeur d'un
-/// champ de saisie.
+/// Libellés comparables de `n`, repliés : ses libellés (`label`,
+/// `alt_labels`) et la valeur d'un bouton (`<input type="submit"
+/// value="Envoyer">`), jamais la valeur d'un champ de saisie ; sans aucun
+/// d'eux, le libellé de l'ancêtre pressable le plus proche (icône dans un
+/// bouton). Un libellé sans lettre ni chiffre (« … », « • ») ne compte pas.
 fn labels(n: &AxNode) -> Vec<String> {
     let button = n.role.ends_with("Button");
-    [
-        Some(n.label.as_str()),
-        n.value.as_deref().filter(|_| button),
-    ]
-    .into_iter()
-    .flatten()
-    .map(normalize)
-    .filter(|t| !t.trim().is_empty())
-    .collect()
+    let meaningful = |t: &String| t.chars().any(char::is_alphanumeric);
+    let own: Vec<String> = std::iter::once(n.label.as_str())
+        .chain(n.alt_labels.iter().map(String::as_str))
+        .chain(n.value.as_deref().filter(|_| button))
+        .map(normalize)
+        .filter(meaningful)
+        .collect();
+    if !own.is_empty() {
+        return own;
+    }
+    n.ancestor_label
+        .as_deref()
+        .map(normalize)
+        .filter(meaningful)
+        .into_iter()
+        .collect()
 }
 
 fn is_text_input(n: &AxNode) -> bool {
@@ -574,9 +656,14 @@ fn is_text_input(n: &AxNode) -> bool {
 }
 
 /// Champ de recherche (`AXSearchField`) ou barre d'adresse d'un
-/// navigateur connu. Un champ de texte simplement libellé « Rechercher »
-/// n'en est pas un : rien ne dit qu'il n'est pas dans un formulaire.
+/// navigateur connu (libellé exact de [`ADDRESS_BAR_LABELS`]), hors de la
+/// page : un champ de la page (`in_web_area`) peut appartenir à un
+/// formulaire de commande, et un champ simplement libellé « Rechercher »
+/// aussi.
 fn is_search_field(n: &AxNode, app: Option<&AppInfo>) -> bool {
+    if n.in_web_area {
+        return false;
+    }
     if n.role == "AXSearchField" {
         return true;
     }
@@ -584,9 +671,10 @@ fn is_search_field(n: &AxNode, app: Option<&AppInfo>) -> bool {
         .and_then(|a| a.bundle_id.as_deref())
         .is_some_and(is_browser_bundle);
     let label = normalize(&n.label);
+    let label = label.trim();
     browser
         && matches!(n.role.as_str(), "AXTextField" | "AXComboBox")
-        && ADDRESS_BAR_LABELS.iter().any(|w| has_word(&label, w))
+        && ADDRESS_BAR_LABELS.iter().any(|w| normalize(w) == label)
 }
 
 /// `bundle` est un navigateur connu, ou l'une de ses variantes
@@ -607,7 +695,19 @@ fn has_word(text: &str, word: &str) -> bool {
     contains_word(text, &normalize(word), char::is_alphanumeric)
 }
 
-/// Minuscules sans accents, apostrophes typographiques unifiées.
+/// Minuscules sans accents, apostrophes typographiques unifiées, sans
+/// caractères invisibles (U+200B à U+200D, U+2060, U+FEFF, U+00AD), ASCII
+/// pleine chasse ramené à l'ASCII (« Ｓｅｎｄ » → « send »).
 fn normalize(text: &str) -> String {
-    fold(&text.replace(['\u{2019}', '\u{2018}', '\u{02bc}'], "'"))
+    let cleaned: String = text
+        .chars()
+        .filter_map(|c| match c {
+            '\u{200B}'..='\u{200D}' | '\u{2060}' | '\u{FEFF}' | '\u{00AD}' => None,
+            '\u{2019}' | '\u{2018}' | '\u{02BC}' | '\u{FF07}' => Some('\''),
+            '\u{3000}' => Some(' '),
+            '\u{FF01}'..='\u{FF5E}' => char::from_u32(c as u32 - 0xFEE0),
+            c => Some(c),
+        })
+        .collect();
+    fold(&cleaned)
 }
