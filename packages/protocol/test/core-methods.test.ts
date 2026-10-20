@@ -23,6 +23,26 @@ describe('core methods', () => {
     expect(r.safeParse({ ok: true, revealed: 'oui' }).success).toBe(false);
   });
 
+  it('biometric_takes_a_structured_action_and_may_return_a_token', () => {
+    const p = coreMethods['auth.biometric'].params;
+    expect(p.safeParse({ action: { tool: 'system.trash', params: { path: '/h/a.txt' } } }).success).toBe(true);
+    expect(p.safeParse({ reason: 'texte libre' }).success).toBe(true);
+    expect(p.safeParse({}).success).toBe(false);
+    expect(
+      p.safeParse({ reason: 'x', action: { tool: 'system.trash', params: { path: '/h/a.txt' } } }).success,
+    ).toBe(false);
+    const r = coreMethods['auth.biometric'].result;
+    expect(r.safeParse({ ok: true, token: 'a'.repeat(64) }).success).toBe(true);
+    expect(r.safeParse({ ok: false }).success).toBe(true);
+  });
+
+  it('trash_carries_an_optional_approval_token', () => {
+    const p = coreMethods['system.trash'].params;
+    expect(p.safeParse({ path: '/h/a.txt' }).success).toBe(true);
+    expect(p.safeParse({ path: '/h/a.txt', approval: 'a'.repeat(64) }).success).toBe(true);
+    expect(p.safeParse({ path: '/h/a.txt', approval: '' }).success).toBe(false);
+  });
+
   it('agent_event_requires_known_kind', () => {
     expect(agentEventSchema.safeParse({ kind: 'text', delta: 'a' }).success).toBe(true);
     expect(agentEventSchema.safeParse({ kind: 'nope' }).success).toBe(false);

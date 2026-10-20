@@ -1834,11 +1834,14 @@ name = "ifa-desktop"
 version = "0.1.0"
 dependencies = [
  "async-trait",
+ "hex",
  "ifa-platform",
  "ifa-vault",
  "log",
+ "rand",
  "serde",
  "serde_json",
+ "sha2",
  "tauri",
  "tauri-build",
  "tauri-plugin-autostart",

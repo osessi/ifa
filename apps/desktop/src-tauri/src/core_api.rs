@@ -18,6 +18,7 @@ use serde::{Deserialize, Serialize};
 use serde_json::{json, Value};
 use zeroize::Zeroize;
 
+use crate::approvals::{action_digest, Approvals, APPROVAL_TTL};
 use crate::brain::{InboundError, InboundHandler};
 
 /// Code JSON-RPC : le cerveau demande un secret hors de la liste blanche.
@@ -31,9 +32,13 @@ pub const PLATFORM_INVALID: i64 = -32020;
 pub const PLATFORM_NOT_FOUND: i64 = -32021;
 pub const PLATFORM_UNSUPPORTED: i64 = -32022;
 pub const PLATFORM_FAILED: i64 = -32023;
+/// Code JSON-RPC : opération irréversible sans jeton d'approbation valide pour cette action.
+pub const APPROVAL_REQUIRED: i64 = -32024;
 
 /// Longueur maximale de la raison affichée dans l'invite d'authentification.
 const REASON_MAX_CHARS: usize = 200;
+/// Longueur maximale d'un nom d'élément cité dans l'invite.
+const NAME_MAX_CHARS: usize = 80;
 
 /// Requêtes du cerveau vers le cœur.
 pub struct CoreApi {
@@ -41,6 +46,7 @@ pub struct CoreApi {
     system: Arc<dyn SystemControl>,
     biometric: Arc<dyn BiometricUnlock>,
     hardware: Arc<dyn HardwareProbe>,
+    approvals: Approvals,
 }
 
 fn invalid_params() -> InboundError {
@@ -139,6 +145,7 @@ impl CoreApi {
             system,
             biometric,
             hardware,
+            approvals: Approvals::new(APPROVAL_TTL),
         }
     }
 
@@ -217,9 +224,19 @@ impl CoreApi {
             "system.trash" => {
                 #[derive(Deserialize)]
                 struct P {
-                    path: std::path::PathBuf,
+                    path: String,
+                    approval: Option<String>,
                 }
-                let P { path } = parse(params)?;
+                let P { path, approval } = parse(params)?;
+                // Jeton consommé avant tout appel au système, même si la corbeille échoue ensuite.
+                let digest = trash_digest(&path);
+                if !approval.is_some_and(|t| self.approvals.consume(&t, digest)) {
+                    return Err(InboundError {
+                        code: APPROVAL_REQUIRED,
+                        message: "approbation requise".into(),
+                    });
+                }
+                let path = std::path::PathBuf::from(path);
                 let trashed = blocking(move || sys.trash(&path)).await?;
                 Ok(json!({ "trashedPath": trashed }))
             }
@@ -237,21 +254,51 @@ impl CoreApi {
         }
     }
 
+    /// `{reason}` : texte libre, simple oui/non sans jeton. `{action}` : le cœur rédige l'invite
+    /// à partir de l'action structurée et, si l'utilisateur accepte, rend un jeton lié à elle.
     async fn auth_biometric(&self, params: Value) -> Result<Value, InboundError> {
         #[derive(Deserialize)]
+        #[serde(deny_unknown_fields)]
+        struct Action {
+            tool: String,
+            params: Value,
+        }
+        #[derive(Deserialize)]
         struct P {
-            reason: String,
+            reason: Option<String>,
+            action: Option<Action>,
         }
-        let P { reason } = parse(params)?;
-        let len = reason.chars().count();
-        if len == 0 || len > REASON_MAX_CHARS {
-            return Err(platform_error(PlatformError::InvalidInput(
-                "raison vide ou trop longue".into(),
-            )));
-        }
+        let (reason, digest) = match parse::<P>(params)? {
+            P {
+                reason: Some(reason),
+                action: None,
+            } => {
+                let len = reason.chars().count();
+                if len == 0 || len > REASON_MAX_CHARS {
+                    return Err(platform_error(PlatformError::InvalidInput(
+                        "raison vide ou trop longue".into(),
+                    )));
+                }
+                (reason, None)
+            }
+            P {
+                reason: None,
+                action: Some(Action { tool, params }),
+            } => {
+                let (reason, digest) = describe_action(&tool, params)?;
+                (reason, Some(digest))
+            }
+            _ => return Err(invalid_params()),
+        };
         let biometric = self.biometric.clone();
-        let ok = blocking(move || biometric.authenticate(&reason)).await?;
-        Ok(json!({ "ok": ok }))
+        let ok = blocking(move || biometric.authenticate(&reason))
+            .await?
+            .as_bool()
+            .unwrap_or(false);
+        match digest {
+            Some(digest) if ok => Ok(json!({ "ok": true, "token": self.approvals.issue(digest) })),
+            _ => Ok(json!({ "ok": ok })),
+        }
     }
 
     async fn hardware_probe(&self) -> Result<Value, InboundError> {
@@ -292,6 +339,62 @@ impl CoreApi {
             None => Value::Null,
         };
         Ok(json!({ "value": value }))
+    }
+}
+
+fn trash_digest(path: &str) -> crate::approvals::ActionDigest {
+    action_digest("system.trash", &json!({ "path": path }))
+}
+
+/// Nom affichable : sans caractère de contrôle, borné.
+fn display_name(s: &str) -> String {
+    let clean: String = s.chars().filter(|c| !c.is_control()).collect();
+    if clean.chars().count() > NAME_MAX_CHARS {
+        let cut: String = clean.chars().take(NAME_MAX_CHARS - 1).collect();
+        format!("{cut}…")
+    } else {
+        clean
+    }
+}
+
+/// Texte de l'invite et empreinte d'une action approuvable. Seules les actions connues du cœur
+/// sont acceptées, avec exactement leurs paramètres.
+fn describe_action(
+    tool: &str,
+    params: Value,
+) -> Result<(String, crate::approvals::ActionDigest), InboundError> {
+    match tool {
+        "system.trash" => {
+            #[derive(Deserialize)]
+            #[serde(deny_unknown_fields)]
+            struct P {
+                path: String,
+            }
+            let P { path } = parse(params)?;
+            let p = std::path::Path::new(&path);
+            let name = p
+                .file_name()
+                .and_then(|n| n.to_str())
+                .filter(|_| p.is_absolute())
+                .ok_or_else(|| {
+                    platform_error(PlatformError::InvalidInput("chemin invalide".into()))
+                })?;
+            let parent = p
+                .parent()
+                .and_then(|d| d.file_name())
+                .and_then(|n| n.to_str())
+                .map(|d| format!(" (dossier {})", display_name(d)))
+                .unwrap_or_default();
+            let reason = format!(
+                "Ifa veut mettre à la corbeille « {} »{parent}",
+                display_name(name)
+            );
+            let reason: String = reason.chars().take(REASON_MAX_CHARS).collect();
+            Ok((reason, trash_digest(&path)))
+        }
+        _ => Err(platform_error(PlatformError::InvalidInput(
+            "action non approuvable".into(),
+        ))),
     }
 }
 
@@ -705,11 +808,6 @@ mod tests {
                 json!({ "ok": true }),
             ),
             (
-                "system.trash",
-                json!({ "path": "/h/a.txt" }),
-                json!({ "trashedPath": "/h/.Trash/a.txt" }),
-            ),
-            (
                 "system.move",
                 json!({ "from": "/h/a.txt", "to": "/h/b" }),
                 json!({ "ok": true }),
@@ -730,7 +828,6 @@ mod tests {
                 "search SearchQuery { query: \"a\", kind: Document, limit: 3 }".to_string(),
                 "volume Set(30)".to_string(),
                 "media Music PlayQuery(\"Fela\")".to_string(),
-                "trash /h/a.txt".to_string(),
                 "move /h/a.txt /h/b".to_string(),
             ]
         );
@@ -755,7 +852,7 @@ mod tests {
             });
             let api = platform_api(sys, Arc::new(FakeBiometric::new(true)));
             let err = api
-                .request("system.trash", json!({ "path": "/h/a.txt" }))
+                .request("system.move", json!({ "from": "/h/a.txt", "to": "/h/b" }))
                 .await
                 .unwrap_err();
             assert_eq!(err.code, code, "{fail:?}");
@@ -787,6 +884,197 @@ mod tests {
             .unwrap_err()
             .code,
             -32602
+        );
+    }
+
+    /// Faux déverrouillage qui garde le texte de chaque invite.
+    struct RecordingBiometric {
+        answer: bool,
+        reasons: std::sync::Mutex<Vec<String>>,
+    }
+
+    impl RecordingBiometric {
+        fn new(answer: bool) -> Arc<Self> {
+            Arc::new(Self {
+                answer,
+                reasons: std::sync::Mutex::new(Vec::new()),
+            })
+        }
+        fn reasons(&self) -> Vec<String> {
+            self.reasons.lock().unwrap().clone()
+        }
+    }
+
+    impl BiometricUnlock for RecordingBiometric {
+        fn authenticate(&self, reason: &str) -> Result<bool, PlatformError> {
+            self.reasons.lock().unwrap().push(reason.to_string());
+            Ok(self.answer)
+        }
+    }
+
+    fn approval_api(sys: Arc<FakeSystem>, bio: Arc<RecordingBiometric>) -> CoreApi {
+        CoreApi::with_platform(
+            Arc::new(MemoryVault::new()),
+            sys,
+            bio,
+            Arc::new(FakeHardware),
+        )
+    }
+
+    fn trash_action(path: &str) -> Value {
+        json!({ "action": { "tool": "system.trash", "params": { "path": path } } })
+    }
+
+    #[tokio::test]
+    async fn biometric_reason_is_built_by_core_from_action() {
+        let bio = RecordingBiometric::new(true);
+        let api = approval_api(Arc::new(FakeSystem::default()), bio.clone());
+        let got = api
+            .request("auth.biometric", trash_action("/h/Factures/a.txt"))
+            .await
+            .unwrap();
+        assert_eq!(got["ok"], json!(true));
+        let token = got["token"].as_str().unwrap();
+        assert_eq!(token.len(), 64);
+        assert!(token.bytes().all(|b| b.is_ascii_hexdigit()));
+        assert_eq!(
+            bio.reasons(),
+            vec!["Ifa veut mettre à la corbeille « a.txt » (dossier Factures)".to_string()]
+        );
+    }
+
+    #[tokio::test]
+    async fn biometric_reason_is_sanitized_and_bounded() {
+        let bio = RecordingBiometric::new(true);
+        let api = approval_api(Arc::new(FakeSystem::default()), bio.clone());
+        let long = format!("/h/Dossier\u{7}\n/{}.pdf", "é".repeat(300));
+        api.request("auth.biometric", trash_action(&long))
+            .await
+            .unwrap();
+        let reason = &bio.reasons()[0];
+        assert!(reason.chars().count() <= 200, "{reason}");
+        assert!(!reason.chars().any(char::is_control), "{reason}");
+        assert!(reason.starts_with("Ifa veut mettre à la corbeille « éé"));
+    }
+
+    #[tokio::test]
+    async fn biometric_declined_issues_no_token() {
+        let api = approval_api(
+            Arc::new(FakeSystem::default()),
+            RecordingBiometric::new(false),
+        );
+        let got = api
+            .request("auth.biometric", trash_action("/h/a.txt"))
+            .await
+            .unwrap();
+        assert_eq!(got, json!({ "ok": false }));
+    }
+
+    #[tokio::test]
+    async fn biometric_free_reason_issues_no_token() {
+        let api = approval_api(
+            Arc::new(FakeSystem::default()),
+            RecordingBiometric::new(true),
+        );
+        let got = api
+            .request("auth.biometric", json!({ "reason": "texte libre" }))
+            .await
+            .unwrap();
+        assert_eq!(got, json!({ "ok": true }));
+    }
+
+    #[tokio::test]
+    async fn biometric_action_must_be_known_and_exact() {
+        let bio = RecordingBiometric::new(true);
+        let api = approval_api(Arc::new(FakeSystem::default()), bio.clone());
+        let cases = [
+            (
+                json!({ "action": { "tool": "system.open", "params": { "path": "/h/a" } } }),
+                -32020,
+            ),
+            (
+                json!({ "action": { "tool": "system.trash", "params": { "path": "/h/a", "approval": "x" } } }),
+                -32602,
+            ),
+            (
+                json!({ "action": { "tool": "system.trash", "params": { "path": 3 } } }),
+                -32602,
+            ),
+            (
+                json!({ "action": { "tool": "system.trash", "params": { "path": "relatif" } } }),
+                -32020,
+            ),
+            (
+                json!({ "reason": "x", "action": { "tool": "system.trash", "params": { "path": "/h/a" } } }),
+                -32602,
+            ),
+            (json!({}), -32602),
+        ];
+        for (params, code) in cases {
+            assert_eq!(
+                api.request("auth.biometric", params.clone())
+                    .await
+                    .unwrap_err()
+                    .code,
+                code,
+                "{params}"
+            );
+        }
+        assert!(bio.reasons().is_empty());
+    }
+
+    #[tokio::test]
+    async fn trash_requires_matching_unused_token() {
+        let sys = Arc::new(FakeSystem::default());
+        let api = approval_api(sys.clone(), RecordingBiometric::new(true));
+        let token = |v: Value| v["token"].as_str().unwrap().to_string();
+
+        // Sans jeton, ou jeton inconnu : refusé avant tout appel au système.
+        for params in [
+            json!({ "path": "/h/a.txt" }),
+            json!({ "path": "/h/a.txt", "approval": "f".repeat(64) }),
+        ] {
+            assert_eq!(
+                api.request("system.trash", params).await.unwrap_err().code,
+                APPROVAL_REQUIRED
+            );
+        }
+        // Jeton d'une autre action.
+        let other = token(
+            api.request("auth.biometric", trash_action("/h/b.txt"))
+                .await
+                .unwrap(),
+        );
+        assert_eq!(
+            api.request(
+                "system.trash",
+                json!({ "path": "/h/a.txt", "approval": other })
+            )
+            .await
+            .unwrap_err()
+            .code,
+            APPROVAL_REQUIRED
+        );
+        assert!(sys.calls.lock().unwrap().is_empty());
+
+        // Bon jeton : une seule fois.
+        let t = token(
+            api.request("auth.biometric", trash_action("/h/a.txt"))
+                .await
+                .unwrap(),
+        );
+        let params = json!({ "path": "/h/a.txt", "approval": t });
+        assert_eq!(
+            api.request("system.trash", params.clone()).await.unwrap(),
+            json!({ "trashedPath": "/h/.Trash/a.txt" })
+        );
+        assert_eq!(
+            api.request("system.trash", params).await.unwrap_err().code,
+            APPROVAL_REQUIRED
+        );
+        assert_eq!(
+            *sys.calls.lock().unwrap(),
+            vec!["trash /h/a.txt".to_string()]
         );
     }
 

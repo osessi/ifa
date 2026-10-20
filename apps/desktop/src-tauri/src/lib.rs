@@ -1,5 +1,6 @@
 //! Cœur de bureau d'Ifa : lance et supervise le cerveau, relaie les réglages vers l'interface.
 
+pub mod approvals;
 pub mod brain;
 pub mod core_api;
 pub mod window;

@@ -57,7 +57,9 @@ export const coreMethods = {
     result: ok,
   },
   'system.trash': {
-    params: z.object({ path }),
+    // `approval` : jeton à usage unique rendu par `auth.biometric { action }` pour exactement
+    // cette action ; le cœur refuse la corbeille sans jeton valide (`-32024`).
+    params: z.object({ path, approval: z.string().min(1).max(128).optional() }),
     result: z.object({ trashedPath: z.string() }),
   },
   'system.move': {
@@ -65,8 +67,20 @@ export const coreMethods = {
     result: ok,
   },
   'auth.biometric': {
-    params: z.object({ reason: z.string().min(1).max(200) }),
-    result: z.object({ ok: z.boolean() }),
+    // Soit `action` : action structurée (outil du cœur + paramètres) ; le cœur rédige lui-même
+    // le texte de l'invite et, si l'utilisateur accepte, rend un jeton lié à cette action exacte.
+    // Soit `reason` (texte libre) : simple oui/non, sans jeton, n'autorise rien côté cœur.
+    params: z
+      .object({
+        reason: z.string().min(1).max(200).optional(),
+        action: z
+          .object({ tool: z.string().min(1).max(64), params: z.record(z.string(), z.unknown()) })
+          .optional(),
+      })
+      .refine((p) => (p.reason === undefined) !== (p.action === undefined), {
+        message: 'reason ou action, exactement un des deux',
+      }),
+    result: z.object({ ok: z.boolean(), token: z.string().min(1).optional() }),
   },
   'hardware.probe': {
     params: noParams,
