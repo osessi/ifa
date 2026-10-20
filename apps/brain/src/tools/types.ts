@@ -52,3 +52,31 @@ export interface ToolSpec<I = unknown, O = unknown> {
 }
 
 export const DEFAULT_TOOL_TIMEOUT_MS = 15_000;
+
+/** Lecture des réglages (`null` : réglage absent). */
+export interface SettingsReader {
+  get(key: string): unknown;
+}
+
+/** Dépendances injectées des outils : rien n'atteint l'OS ni le réseau sans elles. */
+export interface ToolDeps {
+  core: CoreClient;
+  fetch: typeof fetch;
+  settings: SettingsReader;
+  now: () => Date;
+  /** Fuseau de l'utilisateur ; défaut : celui du système. */
+  timeZone?: string;
+  /** Dossier personnel pour développer `~` des chemins interdits ; défaut `os.homedir()`. */
+  home?: string;
+}
+
+/** Erreur d'outil rendue au modèle telle quelle : `{error: code, message}` (français court). */
+export class ToolError extends Error {
+  constructor(
+    readonly code: string,
+    message: string,
+  ) {
+    super(message);
+    this.name = 'ToolError';
+  }
+}

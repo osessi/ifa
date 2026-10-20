@@ -145,7 +145,12 @@ const listSchema = z.array(z.string().min(1));
 
 /** Réglage absent ou mal formé → valeur par défaut. */
 export function loadPolicy(db: Db, home: string = homedir()): LegbaPolicy {
-  const rawOverrides = overridesSchema.safeParse(getSetting(db, 'legba.overrides'));
+  return policyFromSettings((key) => getSetting(db, key), home);
+}
+
+/** Comme `loadPolicy`, à partir d'un lecteur de réglages (`null` : réglage absent). */
+export function policyFromSettings(get: (key: string) => unknown, home: string = homedir()): LegbaPolicy {
+  const rawOverrides = overridesSchema.safeParse(get('legba.overrides'));
   const overrides: LegbaPolicy['overrides'] = {};
   if (rawOverrides.success) {
     for (const [name, value] of Object.entries(rawOverrides.data)) {
@@ -153,7 +158,7 @@ export function loadPolicy(db: Db, home: string = homedir()): LegbaPolicy {
     }
   }
   const list = (key: string, fallback: readonly string[]) => {
-    const parsed = listSchema.safeParse(getSetting(db, key));
+    const parsed = listSchema.safeParse(get(key));
     return parsed.success ? parsed.data : [...fallback];
   };
   return {
