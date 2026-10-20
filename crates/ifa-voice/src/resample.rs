@@ -1,4 +1,5 @@
-//! Rééchantillonnage mono vers 16 kHz (rubato, synchrone par FFT).
+//! Rééchantillonnage mono vers 16 kHz (rubato, synchrone par FFT), et de 16 kHz vers le débit
+//! du périphérique de sortie pour le lecteur.
 
 use crate::{VoiceError, SAMPLE_RATE};
 use rubato::audioadapter_buffers::direct::InterleavedSlice;
@@ -15,6 +16,7 @@ fn audio_err(e: impl std::fmt::Display) -> VoiceError {
 /// traverse sans modification. Le délai interne du filtre est compensé : la durée est conservée.
 pub struct Resampler {
     rate_in: u32,
+    rate_out: u32,
     inner: Option<Fft<f32>>,
     pending: Vec<f32>,
     scratch: Vec<f32>,
@@ -26,15 +28,21 @@ pub struct Resampler {
 
 impl Resampler {
     pub fn new(rate_in: u32) -> Result<Self, VoiceError> {
-        if rate_in == 0 {
-            return Err(VoiceError::Audio("débit d'entrée nul".into()));
+        Self::between(rate_in, SAMPLE_RATE)
+    }
+
+    /// Convertit de `rate_in` Hz vers `rate_out` Hz (le lecteur passe de 16 kHz au débit du
+    /// périphérique de sortie).
+    pub(crate) fn between(rate_in: u32, rate_out: u32) -> Result<Self, VoiceError> {
+        if rate_in == 0 || rate_out == 0 {
+            return Err(VoiceError::Audio("débit nul".into()));
         }
-        let (inner, skip, scratch) = if rate_in == SAMPLE_RATE {
+        let (inner, skip, scratch) = if rate_in == rate_out {
             (None, 0, Vec::new())
         } else {
             let fft = Fft::<f32>::new(
                 rate_in as usize,
-                SAMPLE_RATE as usize,
+                rate_out as usize,
                 CHUNK,
                 1,
                 FixedSync::Input,
@@ -46,6 +54,7 @@ impl Resampler {
         };
         Ok(Self {
             rate_in,
+            rate_out,
             inner,
             pending: Vec::new(),
             scratch,
@@ -55,7 +64,7 @@ impl Resampler {
         })
     }
 
-    /// Ajoute `input` (mono, `rate_in` Hz) ; les échantillons à 16 kHz prêts sont ajoutés à `out`.
+    /// Ajoute `input` (mono, `rate_in` Hz) ; les échantillons convertis prêts sont ajoutés à `out`.
     pub fn process(&mut self, input: &[f32], out: &mut Vec<f32>) -> Result<(), VoiceError> {
         self.in_total += input.len() as u64;
         let Some(fft) = self.inner.as_mut() else {
@@ -81,7 +90,7 @@ impl Resampler {
             return Ok(());
         };
         let rate = u64::from(self.rate_in);
-        let expected = (self.in_total * u64::from(SAMPLE_RATE) + rate / 2) / rate;
+        let expected = (self.in_total * u64::from(self.rate_out) + rate / 2) / rate;
         // On pousse du silence jusqu'à avoir tout ce qui était dans le filtre.
         let mut guard = 0;
         while self.out_total < expected && guard < 64 {

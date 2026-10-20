@@ -10,6 +10,9 @@ mod ring;
 mod source;
 pub mod speaker;
 pub mod stt;
+#[cfg(test)]
+mod test_alloc;
+pub mod tts;
 mod vad;
 pub mod wake;
 

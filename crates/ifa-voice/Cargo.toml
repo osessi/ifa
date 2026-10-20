@@ -25,3 +25,17 @@ whisper-rs = "0.16"
 
 [target.'cfg(all(target_os = "macos", target_arch = "aarch64"))'.dependencies]
 whisper-rs = { version = "0.16", features = ["metal"] }
+
+# Voix d'Ifa sur macOS : AVSpeechSynthesizer rendu en tampons (aucune autorisation requise).
+[target.'cfg(target_os = "macos")'.dependencies]
+objc2 = "0.6.5"
+block2 = "0.6.2"
+objc2-core-foundation = { version = "0.3.2", default-features = false, features = ["std", "CFRunLoop", "CFDate", "CFString"] }
+objc2-foundation = { version = "0.3.2", default-features = false, features = ["std", "NSString", "NSArray", "NSEnumerator", "NSThread"] }
+objc2-avf-audio = { version = "0.3.2", default-features = false, features = ["std", "block2", "AVSpeechSynthesis", "AVAudioBuffer", "AVAudioFormat", "AVAudioTypes"] }
+
+# Sur macOS, AVFoundation livre les tampons de synthèse sur la file principale : ce test a son
+# propre lanceur, dont le fil principal fait tourner la boucle comme celui de l'app.
+[[test]]
+name = "tts"
+harness = false

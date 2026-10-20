@@ -423,29 +423,7 @@ impl AudioSource for MicSource {
 #[cfg(test)]
 mod tests {
     use super::*;
-    use std::alloc::{GlobalAlloc, Layout, System};
-    use std::cell::Cell;
-
-    /// Compte les allocations du fil courant (preuve que le callback n'alloue pas).
-    struct Counting;
-    thread_local! {
-        static ALLOCS: Cell<usize> = const { Cell::new(0) };
-    }
-    unsafe impl GlobalAlloc for Counting {
-        unsafe fn alloc(&self, layout: Layout) -> *mut u8 {
-            ALLOCS.with(|n| n.set(n.get() + 1));
-            unsafe { System.alloc(layout) }
-        }
-        unsafe fn dealloc(&self, ptr: *mut u8, layout: Layout) {
-            unsafe { System.dealloc(ptr, layout) }
-        }
-    }
-    #[global_allocator]
-    static GLOBAL: Counting = Counting;
-
-    fn allocs() -> usize {
-        ALLOCS.with(Cell::get)
-    }
+    use crate::test_alloc::allocs;
 
     fn sink(channels: usize, capacity: usize) -> (BlockSink, Receiver<[f32; MIC_BLOCK]>) {
         let (tx, rx) = bounded(capacity);
