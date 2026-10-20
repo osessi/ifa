@@ -3,7 +3,9 @@
 //! implémentations réelles ne sont construites que par les fonctions
 //! `default_*()`. Aucune fonction de lecture n'affiche d'invite.
 
+mod capture;
 mod geometry;
+mod image;
 mod permissions;
 mod privacy;
 mod types;
@@ -15,18 +17,24 @@ pub mod fakes;
 #[cfg(target_os = "macos")]
 mod macos;
 
+pub use crate::image::{prepare_image, PreparedImage, RawFrame, MAX_IMAGE_BYTES};
+pub use capture::{
+    capture_for_model, front_window, CaptureRequest, CaptureTarget, MaskedCapture, ScreenCapture,
+};
 pub use geometry::{fit, DisplayLayout, DisplaySource, ImageSpace, MAX_IMAGE_LONG_EDGE};
 pub use permissions::{PermissionProbe, PermissionRequester};
 pub use privacy::{
     host_matches, privacy_verdict, AppAccess, PrivacyRules, PrivacyVerdict, WindowSource,
-    ALWAYS_DENIED_BUNDLES, DEFAULT_PRIVATE_TITLE_MARKERS, KNOWN_BROWSER_BUNDLES,
+    ALWAYS_DENIED_BUNDLES, ALWAYS_PRIVATE_BROWSER_BUNDLES, DEFAULT_PRIVATE_TITLE_MARKERS,
+    KNOWN_BROWSER_BUNDLES,
 };
 pub use types::{
     AppInfo, DisplayInfo, Permission, PermissionState, PermissionStatus, Point, PrivacyReason,
     Rect, WindowInfo,
 };
 pub use unsupported::{
-    UnsupportedDisplays, UnsupportedPermissions, UnsupportedRequester, UnsupportedWindows,
+    UnsupportedCapture, UnsupportedDisplays, UnsupportedPermissions, UnsupportedRequester,
+    UnsupportedWindows,
 };
 
 /// Erreurs du contrôle de la machine. Messages rédigés par le cœur, en
@@ -109,6 +117,33 @@ pub fn default_windows() -> Box<dyn WindowSource> {
     #[cfg(not(target_os = "macos"))]
     {
         Box::new(UnsupportedWindows)
+    }
+}
+
+/// Capture d'écran du système courant : ScreenCaptureKit (macOS 14+), repli
+/// Core Graphics sinon ou en cas d'échec. Sans Enregistrement de l'écran,
+/// `PermissionMissing` sans rien appeler (donc sans invite). À utiliser par
+/// [`capture_for_model`], qui applique la confidentialité.
+pub fn default_capture() -> Box<dyn ScreenCapture> {
+    #[cfg(target_os = "macos")]
+    {
+        Box::new(macos::capture_sck::MacCapture)
+    }
+    #[cfg(not(target_os = "macos"))]
+    {
+        Box::new(UnsupportedCapture)
+    }
+}
+
+/// Capture par le seul repli Core Graphics (diagnostic du propriétaire).
+pub fn default_capture_fallback() -> Box<dyn ScreenCapture> {
+    #[cfg(target_os = "macos")]
+    {
+        Box::new(macos::capture_cg::MacCaptureCg)
+    }
+    #[cfg(not(target_os = "macos"))]
+    {
+        Box::new(UnsupportedCapture)
     }
 }
 

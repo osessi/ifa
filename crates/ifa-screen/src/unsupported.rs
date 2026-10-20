@@ -1,7 +1,9 @@
 //! Implémentations pour les systèmes sans contrôle de la machine
 //! (Windows et Linux, jusqu'à l'étape 11).
 
+use crate::capture::{CaptureRequest, ScreenCapture};
 use crate::geometry::{DisplayLayout, DisplaySource};
+use crate::image::RawFrame;
 use crate::permissions::{PermissionProbe, PermissionRequester};
 use crate::privacy::WindowSource;
 use crate::types::{AppInfo, Permission, PermissionState, PermissionStatus, WindowInfo};
@@ -56,6 +58,16 @@ impl WindowSource for UnsupportedWindows {
     }
 }
 
+/// Capture impossible : `Unsupported`.
+#[derive(Debug, Default, Clone, Copy)]
+pub struct UnsupportedCapture;
+
+impl ScreenCapture for UnsupportedCapture {
+    fn capture(&self, _req: &CaptureRequest) -> Result<RawFrame> {
+        Err(ScreenError::Unsupported)
+    }
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
@@ -83,5 +95,17 @@ mod tests {
             Err(ScreenError::Unsupported)
         );
         assert_eq!(UnsupportedWindows.focused_window_url(1), None);
+    }
+
+    #[test]
+    fn unsupported_capture_reports_unsupported() {
+        let req = CaptureRequest {
+            target: crate::capture::CaptureTarget::FrontWindow,
+            exclude_pids: vec![],
+        };
+        assert_eq!(
+            UnsupportedCapture.capture(&req),
+            Err(ScreenError::Unsupported)
+        );
     }
 }

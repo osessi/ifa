@@ -3,13 +3,15 @@
 
 use std::sync::Mutex;
 
+use crate::capture::{CaptureRequest, ScreenCapture};
 use crate::geometry::{DisplayLayout, DisplaySource};
+use crate::image::RawFrame;
 use crate::permissions::{PermissionProbe, PermissionRequester};
 use crate::privacy::WindowSource;
 use crate::types::{
     AppInfo, DisplayInfo, Permission, PermissionState, PermissionStatus, Rect, WindowInfo,
 };
-use crate::Result;
+use crate::{Result, ScreenError};
 
 /// État des autorisations réglable par le test.
 #[derive(Debug)]
@@ -161,6 +163,45 @@ impl WindowSource for FakeWindows {
     }
 }
 
+/// Capture qui rend toujours la même image (ou la même erreur) et
+/// enregistre les demandes reçues.
+#[derive(Debug)]
+pub struct FakeCapture {
+    pub result: Mutex<Result<RawFrame>>,
+    pub requests: Mutex<Vec<CaptureRequest>>,
+}
+
+impl FakeCapture {
+    pub fn new(frame: RawFrame) -> Self {
+        Self {
+            result: Mutex::new(Ok(frame)),
+            requests: Mutex::new(Vec::new()),
+        }
+    }
+
+    pub fn failing(err: ScreenError) -> Self {
+        Self {
+            result: Mutex::new(Err(err)),
+            requests: Mutex::new(Vec::new()),
+        }
+    }
+
+    pub fn set(&self, result: Result<RawFrame>) {
+        *self.result.lock().unwrap() = result;
+    }
+
+    pub fn requests(&self) -> Vec<CaptureRequest> {
+        self.requests.lock().unwrap().clone()
+    }
+}
+
+impl ScreenCapture for FakeCapture {
+    fn capture(&self, req: &CaptureRequest) -> Result<RawFrame> {
+        self.requests.lock().unwrap().push(req.clone());
+        self.result.lock().unwrap().clone()
+    }
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
@@ -214,6 +255,21 @@ mod tests {
                 RequesterCall::OpenSettings(Permission::ScreenRecording),
             ]
         );
+    }
+
+    #[test]
+    fn fake_capture_records_requests() {
+        use crate::capture::CaptureTarget;
+        let frame = RawFrame::new(2, 1, vec![0; 8], Rect::new(0.0, 0.0, 2.0, 1.0), 1.0).unwrap();
+        let fake = FakeCapture::new(frame.clone());
+        let req = CaptureRequest {
+            target: CaptureTarget::Display(1),
+            exclude_pids: vec![9],
+        };
+        assert_eq!(fake.capture(&req), Ok(frame));
+        fake.set(Err(ScreenError::Timeout));
+        assert_eq!(fake.capture(&req), Err(ScreenError::Timeout));
+        assert_eq!(fake.requests(), vec![req.clone(), req]);
     }
 
     #[test]

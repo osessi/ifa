@@ -665,3 +665,27 @@ fn guard_helpers_detect_violations() {
     assert!(!aliases_macos(&format!("let {m}_assets = 1;")));
     assert!(!aliases_macos(&format!("use crate::{m}::x as y;")));
 }
+
+/// Les captures macOS vérifient l'Enregistrement de l'écran (lecture d'état,
+/// sans invite) avant tout appel capable d'en afficher une.
+#[test]
+fn macos_captures_check_permission_first() {
+    let check = concat!("ensure", "_permission()?;");
+    for file in ["src/macos/capture_sck.rs", "src/macos/capture_cg.rs"] {
+        let text = code_only(&crate_dir().join(file));
+        let start = text
+            .find("fn capture(&self")
+            .unwrap_or_else(|| panic!("{file} : capture() absente"));
+        let body = &text[body_at(&text, start)];
+        let first_line = body
+            .lines()
+            .skip(1)
+            .map(str::trim)
+            .find(|l| !l.is_empty())
+            .unwrap_or_default();
+        assert_eq!(
+            first_line, check,
+            "{file} : vérification en tête de capture()"
+        );
+    }
+}
