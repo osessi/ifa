@@ -1,6 +1,6 @@
 import { resolve } from 'node:path';
 import { timingSafeEqual } from 'node:crypto';
-import { ErrorCode, LOCAL_MODEL_ERROR_CODE, type HardwareInfo } from '@ifa/protocol';
+import { ErrorCode, LOCAL_MODEL_ERROR_CODE, PRESET_IDS, type HardwareInfo } from '@ifa/protocol';
 import { RpcError, type RpcServer } from './rpc/server.js';
 import { WrongKeyError, openDatabase, type Db } from './db/open.js';
 import { getSetting, setSetting } from './settings/store.js';
@@ -8,6 +8,12 @@ import { verifyAudit } from './audit/log.js';
 import { LocalModelStore, LocalStoreError, type LocalStoreDeps } from './models/local/download.js';
 import { readLocalPrefs, selectTier } from './models/local/tiers.js';
 import { settingsFromDb } from './tools/registry.js';
+import { AgentService, type AgentServiceOptions } from './agent/service.js';
+import { CATALOG } from './models/catalog.js';
+import { applyPreset } from './models/roles.js';
+import { usageSummary } from './models/usage.js';
+import { SecretStore } from './secrets/store.js';
+
 
 export interface BrainContext {
   db: Db | null;
@@ -17,10 +23,15 @@ export interface BrainContext {
   hardware: HardwareInfo | null;
   /** Bibliothèque des modèles locaux, créée au premier usage. */
   localModels: LocalModelStore | null;
+  /** Service de l'agent, créé par `brain.init`. */
+  agent: AgentService | null;
 }
 
 /** Dépendances injectables (tests : `fetch` simulé, disque simulé ; aucun réseau). */
-export type HandlerDeps = Pick<LocalStoreDeps, 'fetch' | 'statfs'>;
+export type HandlerDeps = Pick<LocalStoreDeps, 'fetch' | 'statfs'> & {
+  /** Dépendances du service de l'agent (tests : faux modèles, faux `fetch`, dossier personnel). */
+  agent?: Pick<AgentServiceOptions, 'createCloud' | 'createLocal' | 'classify' | 'fetch' | 'now' | 'timeZone' | 'home'>;
+};
 
 const sameKey = (a: string, b: string): boolean =>
   timingSafeEqual(Buffer.from(a, 'hex'), Buffer.from(b, 'hex'));
@@ -31,7 +42,14 @@ const sameKey = (a: string, b: string): boolean =>
  * both match the first call; otherwise it fails with -32603 (the brain owns exactly one database per run).
  */
 export function registerHandlers(server: RpcServer, version: string, deps: HandlerDeps = {}): BrainContext {
-  const ctx: BrainContext = { db: null, modelsDir: null, hardware: null, localModels: null };
+  const ctx: BrainContext = { db: null, modelsDir: null, hardware: null, localModels: null, agent: null };
+  const keys = new SecretStore(server);
+  // Après l'invalidation du `SecretStore` (abonné le premier) : clients reconstruits.
+  server.onNotification('secrets.changed', () => ctx.agent?.secretChanged());
+  const agent = (): AgentService => {
+    if (!ctx.agent) throw new RpcError(ErrorCode.NotInitialized, 'Brain not initialized');
+    return ctx.agent;
+  };
   let initKeyHex = '';
   const db = (): Db => {
     if (!ctx.db) throw new RpcError(ErrorCode.NotInitialized, 'Brain not initialized');
@@ -54,13 +72,27 @@ export function registerHandlers(server: RpcServer, version: string, deps: Handl
       if (e instanceof WrongKeyError) throw new RpcError(ErrorCode.DbLocked, 'Database is locked');
       throw e;
     }
+    const agentDeps = deps.agent ?? {};
+    ctx.agent = new AgentService({
+      ...agentDeps,
+      db: ctx.db,
+      server,
+      keys,
+      modelsDir: ctx.modelsDir,
+      store: () => (ctx.modelsDir ? localModels() : null),
+      hardware: hardwareInfo,
+    });
     server.markInitialized();
+    // En arrière-plan, après la réponse : palier, modèle local (chargé s'il est résident).
+    const service = ctx.agent;
+    setImmediate(() => void service.start().catch(() => {}));
     return { ok: true as const };
   });
 
   server.register('settings.get', async ({ key }) => ({ value: getSetting(db(), key) }));
   server.register('settings.set', async ({ key, value }) => {
     setSetting(db(), key, value);
+    ctx.agent?.settingChanged(key);
     return { ok: true as const };
   });
   server.register('audit.verify', async () => verifyAudit(db()));
@@ -70,7 +102,10 @@ export function registerHandlers(server: RpcServer, version: string, deps: Handl
     if (!ctx.modelsDir) throw new RpcError(ErrorCode.Internal, 'dossier des modèles inconnu');
     ctx.localModels ??= new LocalModelStore(ctx.modelsDir, {
       ...deps,
-      onProgress: (progress) => server.notify('models.local.progress', progress),
+      onProgress: (progress) => {
+        server.notify('models.local.progress', progress);
+        if (progress.state === 'done') ctx.agent?.localModelInstalled(progress.id);
+      },
     });
     return ctx.localModels;
   };
@@ -97,11 +132,32 @@ export function registerHandlers(server: RpcServer, version: string, deps: Handl
   server.register('models.local.cancel', async ({ id }) => ({ ok: localModels().cancel(id) }));
   server.register('models.local.delete', async ({ id }) => {
     try {
-      return { ok: await localModels().delete(id) };
+      // Processus du modèle arrêté avant de retirer son fichier.
+      await ctx.agent?.releaseLocal(id);
+      const ok = await localModels().delete(id);
+      ctx.agent?.localModelInstalled(id);
+      return { ok };
     } catch (e) {
       return localError(e);
     }
   });
+
+  // Agent : `agent.ask` rend la main tout de suite, le tour tourne hors de la file RPC.
+  server.register('agent.ask', async (params) => agent().ask(params));
+  server.register('agent.confirm', async ({ requestId, approved, approval }) => ({
+    ok: agent().confirm(requestId, approved, approval),
+  }));
+  server.register('agent.cancel', async ({ turnId }) => {
+    agent().cancel(turnId);
+    return { ok: true as const };
+  });
+  server.register('agent.undo', async ({ callId }) => ({ ok: await agent().undo(callId) }));
+  server.register('models.status', async () => agent().status());
+  server.register('models.catalog', async () => ({
+    entries: CATALOG.map((e) => ({ ...e, roles: [...e.roles] })),
+    presets: Object.fromEntries(PRESET_IDS.map((id) => [id, applyPreset(id)])),
+  }));
+  server.register('usage.summary', async ({ days }) => ({ rows: usageSummary(db(), days) }));
 
   return ctx;
 }

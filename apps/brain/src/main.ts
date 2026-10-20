@@ -12,11 +12,14 @@ const { version } = pkg;
 installProcessGuards();
 
 const server = new RpcServer(process.stdin, process.stdout);
-registerHandlers(server, version);
+const ctx = registerHandlers(server, version);
 server.start();
 
+/** Le cœur est parti : tour en cours annulé, processus du modèle local arrêté (2 s au plus). */
 process.stdin.on('end', () => {
   log.info('stdin closed, exiting');
-  process.exit(0);
+  const exit = () => process.exit(0);
+  setTimeout(exit, 2_000).unref();
+  void (ctx.agent?.close() ?? Promise.resolve()).catch(() => {}).finally(exit);
 });
 log.info(`brain ${version} ready`);
