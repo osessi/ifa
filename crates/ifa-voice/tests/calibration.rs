@@ -5,8 +5,8 @@
 //! `IFA_MODELS_DIR=... cargo test -p ifa-voice --test calibration -- --ignored`.
 
 use ifa_voice::calibration::{
-    calibrate, owner_threshold, CalibrationError, CalibrationInput, Thresholds, VoiceProfile,
-    MAX_ACCEPT, MIN_ACCEPT,
+    calibrate, one_breath_mixes, owner_threshold, CalibrationError, CalibrationInput, Thresholds,
+    VoiceProfile, MAX_ACCEPT, MIN_ACCEPT, MIX_OWNER_SAMPLES,
 };
 use ifa_voice::speaker::EMBEDDING_DIM;
 use ifa_voice::{
@@ -40,6 +40,8 @@ fn clip(amp: f32, seconds: f32) -> Vec<f32> {
 const OWNER: f32 = 0.5;
 const STOP: f32 = 0.4;
 const OTHER: f32 = 0.3;
+/// Mélange d'un souffle (pour le faux modèle, une amplitude à part).
+const MIX: f32 = 0.35;
 
 /// Faux modèle : le score dépend du locuteur (amplitude de crête) et de la durée du clip
 /// (entier, fenêtre de 1 s, morceau court de 0,75 s).
@@ -51,6 +53,8 @@ struct Scores {
     other_whole: f32,
     other_window: f32,
     other_short: f32,
+    mix_whole: f32,
+    mix_window: f32,
 }
 
 impl Default for Scores {
@@ -63,6 +67,8 @@ impl Default for Scores {
             other_whole: 0.30,
             other_window: 0.30,
             other_short: 0.30,
+            mix_whole: 0.75,
+            mix_window: 0.30,
         }
     }
 }
@@ -92,6 +98,11 @@ impl Embedder for FakeModel {
             }
         } else if near(STOP) {
             s.stop
+        } else if near(MIX) {
+            match pcm.len() {
+                n if n <= SR => s.mix_window,
+                _ => s.mix_whole,
+            }
         } else if near(OTHER) {
             match pcm.len() {
                 n if n == SR => s.other_window,
@@ -110,6 +121,7 @@ fn input(commands: usize, stops: usize, impostors: usize) -> CalibrationInput {
         commands: (0..commands).map(|_| clip(OWNER, 2.5)).collect(),
         stops: (0..stops).map(|_| clip(STOP, 0.8)).collect(),
         impostors: (0..impostors).map(|_| clip(OTHER, 2.5)).collect(),
+        mixes: Vec::new(),
         voiced_threshold: 0.0,
     }
 }
@@ -153,6 +165,7 @@ fn calibration_judges_the_engine_windows() {
         commands: vec![command.clone(); 4],
         stops: vec![clip(STOP, 0.8); 2],
         impostors: Vec::new(),
+        mixes: Vec::new(),
         voiced_threshold: 0.0,
     };
     let cal = calibrate(&mut model, &print(), &clips).unwrap();
@@ -197,7 +210,7 @@ fn consistent_owner_gets_the_highest_threshold_allowed() {
         "{:?}",
         cal.thresholds
     );
-    assert!(close(MAX_ACCEPT, 0.70) && close(MIN_ACCEPT, 0.50));
+    assert!(close(MAX_ACCEPT, 0.70) && close(MIN_ACCEPT, ACCEPT_THRESHOLD));
     // Plancher : morceaux courts 0,70 − 0,05.
     assert!(
         close(cal.thresholds.follow_up_floor, 0.65),
@@ -223,14 +236,15 @@ fn windows_of_the_commands_pull_the_threshold_down() {
     });
     let cal = calibrate(&mut model, &print(), &input(5, 3, 2)).unwrap();
     assert!(
-        cal.thresholds.accept < 0.62 && cal.thresholds.accept >= MIN_ACCEPT,
+        cal.thresholds.accept <= 0.62 && cal.thresholds.accept >= MIN_ACCEPT,
         "{:?}",
         cal.thresholds
     );
 }
 
+/// Règle : la calibration ne peut que monter les seuils par défaut, jamais les baisser.
 #[test]
-fn threshold_never_goes_below_the_minimum() {
+fn threshold_never_goes_below_the_default() {
     let mut model = FakeModel::new(Scores {
         owner_whole: 0.80,
         owner_window: 0.52,
@@ -238,10 +252,81 @@ fn threshold_never_goes_below_the_minimum() {
     });
     let cal = calibrate(&mut model, &print(), &input(5, 3, 2)).unwrap();
     assert!(
-        close(cal.thresholds.accept, MIN_ACCEPT),
+        close(cal.thresholds.accept, ACCEPT_THRESHOLD),
         "{:?}",
         cal.thresholds
     );
+}
+
+#[test]
+fn floor_never_goes_below_the_default() {
+    let mut model = FakeModel::new(Scores {
+        owner_short: 0.45,
+        ..Scores::default()
+    });
+    let cal = calibrate(&mut model, &print(), &input(5, 3, 2)).unwrap();
+    assert!(
+        close(cal.thresholds.follow_up_floor, FOLLOW_UP_FLOOR),
+        "{:?}",
+        cal.thresholds
+    );
+}
+
+fn with_mixes(n: usize) -> CalibrationInput {
+    CalibrationInput {
+        mixes: (0..n).map(|_| clip(MIX, 2.5)).collect(),
+        ..input(5, 3, 2)
+    }
+}
+
+/// Un mélange d'un souffle est jugé par sa plus basse fenêtre, comme le moteur le fait : c'est
+/// ce score qui doit rester 0,10 sous le seuil.
+#[test]
+fn one_breath_mix_is_judged_by_its_lowest_window() {
+    let mut model = FakeModel::new(Scores {
+        owner_window: 0.68,
+        mix_whole: 0.80,
+        mix_window: 0.55,
+        ..Scores::default()
+    });
+    let cal = calibrate(&mut model, &print(), &with_mixes(2)).unwrap();
+    assert!(close(cal.report.max_impostor, 0.55), "{:?}", cal.report);
+    assert!(close(cal.thresholds.accept, 0.65), "{:?}", cal.thresholds);
+}
+
+#[test]
+fn owner_window_too_close_to_a_mix_is_refused() {
+    let mut model = FakeModel::new(Scores {
+        owner_window: 0.66,
+        mix_whole: 0.80,
+        mix_window: 0.65,
+        ..Scores::default()
+    });
+    let err = calibrate(&mut model, &print(), &with_mixes(1)).unwrap_err();
+    assert!(
+        matches!(err, CalibrationError::ThinMargin { .. }),
+        "{err:?}"
+    );
+}
+
+#[test]
+fn one_breath_mixes_join_the_owner_start_and_the_other_voice() {
+    let mut owner = vec![0.0f32; SR / 2];
+    owner.extend(clip(OWNER, 2.0));
+    let mut other = clip(OTHER, 1.0);
+    other.extend(vec![0.0f32; SR / 2]);
+    other.extend(clip(OTHER, 0.5));
+    let mixes = one_breath_mixes(&[owner], &[other], 0.0);
+    assert_eq!(mixes.len(), MIX_OWNER_SAMPLES.len());
+    for (mix, owner_len) in mixes.iter().zip(MIX_OWNER_SAMPLES) {
+        // Début du propriétaire, puis l'autre voix sans ses silences : aucune pause.
+        assert!(mix[..owner_len].iter().any(|x| x.abs() > 0.45));
+        assert!(mix[owner_len..].iter().all(|x| x.abs() <= 0.31));
+        // Seules les trames de 512 à cheval sur un bord gardent quelques zéros (3 bords) ; la
+        // pause de 0,5 s (8 000 zéros) a disparu.
+        let zeros = mix.iter().filter(|x| **x == 0.0).count();
+        assert!(zeros < 3 * 512, "{zeros} zéros : une pause est restée");
+    }
 }
 
 #[test]
@@ -451,6 +536,11 @@ fn fixtures_calibrate_within_bounds_and_still_reject_the_other_voice() {
             .collect(),
         stops: vec![wav_pcm("owner_fa_stop.wav"), wav_pcm("owner_fa_stop.wav")],
         impostors: vec![wav_pcm("other_ifa_cmd_1.wav")],
+        mixes: one_breath_mixes(
+            &[wav_pcm("owner_ifa_cmd_1.wav")],
+            &[wav_pcm("other_ifa_cmd_1.wav")],
+            0.0,
+        ),
         voiced_threshold: 0.0,
     };
     let cal = calibrate(&mut model, &print, &clips).expect("calibration");

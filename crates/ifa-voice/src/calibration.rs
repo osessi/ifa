@@ -9,16 +9,22 @@
 //! - **acceptation** : scores des commandes entières **et** des fenêtres de 1 s que le moteur
 //!   juge au seuil d'acceptation (exactement les mêmes : voix de l'audio découpée en énoncés
 //!   par les pauses de 256 ms, fenêtres de 1 s au pas de 0,5 s, voir [`engine`](crate::engine))
-//!   ; seuil = `clamp(min(μ − 3σ, p5) − 0,05, 0,50, 0,70)`.
+//!   ; seuil = `clamp(min(μ − 3σ, p5) − 0,05, 0,60, 0,70)` : la calibration ne peut que
+//!   **monter** le seuil par défaut (0,60), jamais le baisser.
 //!   Si la moyenne des commandes entières est à moins de 0,20 au-dessus de 0,50, la voix est trop
 //!   peu distincte (micro, bruit) : l'enrôlement est à refaire ([`CalibrationError::WeakVoice`]).
-//!   Les voix étrangères (commandes entières et fenêtres) doivent rester au moins 0,10 sous le
-//!   seuil ; sinon il monte, et s'il dépasse alors 0,70 ou le 5e centile du propriétaire,
-//!   l'enrôlement est refusé ([`CalibrationError::ThinMargin`]). Sans voix étrangère pour
-//!   vérifier, le seuil ne descend jamais sous la valeur par défaut ;
+//!   Voix étrangères : commandes entières et fenêtres des voix de synthèse installées, et
+//!   **mélanges d'un souffle** (début d'une phrase du propriétaire enchaîné sur la commande d'une
+//!   autre voix, jugés par leur plus basse fenêtre comme le fait le moteur,
+//!   [`one_breath_mixes`]). Si la plus basse fenêtre du propriétaire n'est pas au moins
+//!   [`MIN_SEPARATION`] au-dessus de la meilleure voix étrangère, l'enrôlement est refusé. Les
+//!   voix étrangères doivent rester au moins 0,10 sous le seuil ; sinon il monte, et s'il
+//!   dépasse alors 0,70 ou le 5e centile du propriétaire, l'enrôlement est refusé
+//!   ([`CalibrationError::ThinMargin`]) ;
 //! - **plancher de la suite** (audio de 0,75 à 1 s jugé seul) : les restes finaux courts que le
 //!   moteur juge au plancher, et des morceaux de 0,75 s de la voix des commandes (une suite
-//!   courte), même formule, borné à `[0,40, seuil d'acceptation]`, et au moins 0,05 au-dessus des
+//!   courte), même formule, borné à `[0,49, seuil d'acceptation]` (jamais sous la valeur par
+//!   défaut), et au moins 0,05 au-dessus des
 //!   morceaux courts des voix étrangères ;
 //! - **interruption** : scores des « Fa, stop », même formule, bornée à `[0,25, 0,40]`. Elle ne
 //!   monte jamais au-dessus de [`STOP_THRESHOLD`] : n'importe qui peut interrompre Ifa.
@@ -30,16 +36,25 @@ use crate::engine::{voice_groups, window_starts, WINDOW_SAMPLES};
 use crate::speaker::EMBEDDING_DIM;
 use crate::{
     verify, Embedder, EnergyGate, VoiceError, Voiceprint, ACCEPT_THRESHOLD, FOLLOW_UP_FLOOR,
-    FOLLOW_UP_MIN_SAMPLES, MIN_EMBED_SAMPLES, SAMPLE_RATE, STOP_THRESHOLD,
+    FOLLOW_UP_MIN_SAMPLES, FRAME, MIN_EMBED_SAMPLES, SAMPLE_RATE, STOP_THRESHOLD,
 };
 use std::fmt;
 use std::ops::RangeInclusive;
 
-/// Bornes du seuil d'acceptation calibré.
-pub const MIN_ACCEPT: f32 = 0.50;
+/// Bornes du seuil d'acceptation calibré : la calibration ne peut que **monter** le seuil par
+/// défaut ([`ACCEPT_THRESHOLD`]), jamais le baisser.
+pub const MIN_ACCEPT: f32 = ACCEPT_THRESHOLD;
 pub const MAX_ACCEPT: f32 = 0.70;
-/// Plancher le plus bas de la suite d'un « Ifa » seul.
-pub const MIN_FLOOR: f32 = 0.40;
+/// Plancher le plus bas de la suite d'un « Ifa » seul : jamais sous la valeur par défaut.
+pub const MIN_FLOOR: f32 = FOLLOW_UP_FLOOR;
+/// Référence du contrôle de voix trop peu distincte (règle de calibration : μ − 0,50 ≥ 0,20).
+pub const WEAK_VOICE_BASE: f32 = 0.50;
+/// Écart minimal entre la plus basse fenêtre du propriétaire et la meilleure voix étrangère
+/// (mélanges d'un souffle compris) ; en dessous, l'enrôlement est refusé.
+pub const MIN_SEPARATION: f32 = 0.02;
+/// Débuts du propriétaire dans les mélanges d'un souffle : « Ifa, » (≈ 0,86 s) et « Ifa, ouvre
+/// mes » (≈ 1,44 s), mesurés sur les fixtures.
+pub const MIX_OWNER_SAMPLES: [usize; 2] = [27 * FRAME, 45 * FRAME];
 /// Seuil d'interruption le plus bas.
 pub const MIN_STOP: f32 = 0.25;
 /// Marge retirée au plus bas score attendu du propriétaire.
@@ -48,7 +63,7 @@ pub const OWNER_MARGIN: f32 = 0.05;
 pub const IMPOSTOR_MARGIN: f32 = 0.10;
 /// Écart minimal entre le plancher et le meilleur morceau court d'une voix étrangère.
 pub const FLOOR_IMPOSTOR_MARGIN: f32 = 0.05;
-/// La moyenne des commandes entières doit dépasser [`MIN_ACCEPT`] d'au moins cela.
+/// La moyenne des commandes entières doit dépasser [`WEAK_VOICE_BASE`] d'au moins cela.
 pub const MIN_OWNER_LEAD: f32 = 0.20;
 /// Commandes d'essai attendues.
 pub const COMMANDS: RangeInclusive<usize> = 4..=6;
@@ -175,6 +190,10 @@ pub struct CalibrationInput {
     pub stops: Vec<Vec<f32>>,
     /// Commandes d'autres voix, dites de la même façon.
     pub impostors: Vec<Vec<f32>>,
+    /// Mélanges d'un souffle : début d'une phrase du propriétaire enchaîné sans pause sur la
+    /// commande d'une autre voix ([`one_breath_mixes`]). Le moteur les juge par leur plus basse
+    /// fenêtre : c'est ce score qui compte comme voix étrangère.
+    pub mixes: Vec<Vec<f32>>,
     /// Seuil de voisement du micro ([`EnergyGate::voiced_threshold`] après la capture) : celui
     /// avec lequel le moteur découpera la voix. 0 : plancher par défaut.
     pub voiced_threshold: f32,
@@ -196,6 +215,8 @@ pub struct CalibrationReport {
     /// Meilleur score d'une voix étrangère (commande entière ou fenêtre), 0 sans voix étrangère.
     pub max_impostor: f32,
     pub max_impostor_short: f32,
+    /// Plus haute des plus basses fenêtres des mélanges d'un souffle (0 sans mélange).
+    pub max_mix: f32,
 }
 
 /// Résultat d'une calibration réussie.
@@ -328,6 +349,41 @@ fn min_of(scores: &[f32]) -> Option<f32> {
     scores.iter().copied().reduce(f32::min)
 }
 
+/// Mélanges d'un souffle pour la calibration : pour chaque voix étrangère, le début de la
+/// première commande du propriétaire ([`MIX_OWNER_SAMPLES`] de sa voix) suivi sans pause de la
+/// voix de l'autre (silences retirés au seuil `voiced_threshold`, 0 : par défaut).
+pub fn one_breath_mixes(
+    commands: &[Vec<f32>],
+    impostors: &[Vec<f32>],
+    voiced_threshold: f32,
+) -> Vec<Vec<f32>> {
+    let floor = if voiced_threshold > 0.0 {
+        voiced_threshold
+    } else {
+        EnergyGate::new().voiced_threshold()
+    };
+    let Some(owner) = commands.first() else {
+        return Vec::new();
+    };
+    let owner_voice: Vec<f32> = voice_groups(owner, floor).concat();
+    let mut mixes = Vec::new();
+    for impostor in impostors {
+        let other: Vec<f32> = voice_groups(impostor, floor).concat();
+        if other.is_empty() {
+            continue;
+        }
+        for len in MIX_OWNER_SAMPLES {
+            if owner_voice.len() < len {
+                continue;
+            }
+            let mut mix = owner_voice[..len].to_vec();
+            mix.extend_from_slice(&other);
+            mixes.push(mix);
+        }
+    }
+    mixes
+}
+
 /// Calibre les seuils de `print` sur les phrases d'essai (voir le module).
 pub fn calibrate(
     model: &mut dyn Embedder,
@@ -365,7 +421,7 @@ pub fn calibrate(
         short.extend(s.short);
     }
     let command_mean = whole.iter().sum::<f32>() / whole.len() as f32;
-    if command_mean - MIN_ACCEPT < MIN_OWNER_LEAD {
+    if command_mean - WEAK_VOICE_BASE < MIN_OWNER_LEAD {
         return Err(CalibrationError::WeakVoice { mean: command_mean });
     }
     let population: Vec<f32> = whole.iter().chain(&windows).copied().collect();
@@ -390,11 +446,32 @@ pub fn calibrate(
         impostor_scores.extend(s.windows);
         impostor_short.extend(s.short);
     }
+    let mut max_mix = 0.0f32;
+    for pcm in input.mixes.iter().filter(|p| p.len() >= MIN_EMBED_SAMPLES) {
+        let s = clip_scores(model, print, pcm, floor)?;
+        if s.unjudged {
+            continue;
+        }
+        // Le moteur accepte un mélange seulement si toutes ses fenêtres passent : son score
+        // est la plus basse.
+        let lowest = s
+            .windows
+            .iter()
+            .chain(&s.short)
+            .fold(s.whole, |m, &x| m.min(x));
+        impostor_scores.push(lowest);
+        max_mix = max_mix.max(lowest);
+    }
     let max_impostor = max_of(impostor_scores.iter().copied());
     let max_impostor_short = max_of(impostor_short.iter().copied());
-    if impostor_scores.is_empty() {
-        accept = accept.max(ACCEPT_THRESHOLD);
-    } else if accept - max_impostor < IMPOSTOR_MARGIN {
+    let owner_min = min_of(&population).unwrap_or(0.0);
+    if !impostor_scores.is_empty() && owner_min - max_impostor < MIN_SEPARATION {
+        return Err(CalibrationError::ThinMargin {
+            accept,
+            impostor: max_impostor,
+        });
+    }
+    if !impostor_scores.is_empty() && accept - max_impostor < IMPOSTOR_MARGIN {
         accept = max_impostor + IMPOSTOR_MARGIN;
         if accept > MAX_ACCEPT || accept > owner_low {
             return Err(CalibrationError::ThinMargin {
@@ -409,9 +486,6 @@ pub fn calibrate(
         .clamp(MIN_FLOOR, accept);
     if !impostor_short.is_empty() && floor - max_impostor_short < FLOOR_IMPOSTOR_MARGIN {
         floor = (max_impostor_short + FLOOR_IMPOSTOR_MARGIN).min(accept);
-    }
-    if impostor_short.is_empty() {
-        floor = floor.max(FOLLOW_UP_FLOOR.min(accept));
     }
 
     let mut stop_scores = Vec::with_capacity(stops);
@@ -438,6 +512,7 @@ pub fn calibrate(
             stop_min: min_of(&stop_scores).unwrap_or(0.0),
             max_impostor,
             max_impostor_short,
+            max_mix,
         },
     })
 }

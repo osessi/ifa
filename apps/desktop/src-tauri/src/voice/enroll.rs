@@ -3,7 +3,9 @@
 
 use std::sync::atomic::{AtomicBool, Ordering};
 
-use ifa_voice::calibration::{calibrate, CalibrationError, CalibrationInput, VoiceProfile};
+use ifa_voice::calibration::{
+    calibrate, one_breath_mixes, CalibrationError, CalibrationInput, VoiceProfile,
+};
 use ifa_voice::tts::{Synth, VoiceInfo};
 use ifa_voice::{
     enroll, AudioSource, Embedder, EnergyGate, ProbSource, Segmenter, SegmenterCfg, VoiceError,
@@ -274,18 +276,21 @@ pub fn impostor_clips(
     clips
 }
 
-/// Empreinte de la parole libre, puis calibration sur les phrases d'essai. Seuls les scores sont
-/// journalisés.
+/// Empreinte de la parole libre, puis calibration sur les phrases d'essai, les voix étrangères et
+/// leurs mélanges d'un souffle avec le propriétaire. Seuls les scores sont journalisés.
 pub fn build_profile(
     model: &mut dyn Embedder,
     captured: &Captured,
     impostors: Vec<Vec<f32>>,
 ) -> Result<VoiceProfile, EnrollError> {
     let print = enroll(model, &captured.free)?;
+    // Début d'une phrase du propriétaire enchaîné sans pause sur une autre voix.
+    let mixes = one_breath_mixes(&captured.commands, &impostors, captured.voiced_threshold);
     let input = CalibrationInput {
         commands: captured.commands.clone(),
         stops: captured.stops.clone(),
         impostors,
+        mixes,
         voiced_threshold: captured.voiced_threshold,
     };
     let calibration = calibrate(model, &print, &input)?;
@@ -588,6 +593,13 @@ mod tests {
         };
         let profile = build_profile(&mut SameVoice, &captured, Vec::new()).unwrap();
         assert!(profile.thresholds.is_valid());
+        // Une « autre voix » que le modèle confond avec le propriétaire : refus, marge nulle.
+        assert!(matches!(
+            build_profile(&mut SameVoice, &captured, vec![tone(2.0)]),
+            Err(EnrollError::Calibration(
+                CalibrationError::ThinMargin { .. }
+            ))
+        ));
         let short = Captured {
             free: tone(5.0),
             ..captured
