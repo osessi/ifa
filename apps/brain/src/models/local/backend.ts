@@ -46,6 +46,8 @@ export interface LoadedModel {
   /** Grammaire GBNF compilée (sortie contrainte). */
   grammar(gbnf: string): Promise<unknown>;
   dispose(): Promise<void>;
+  /** Faux si le moteur s'est arrêté depuis le chargement. */
+  alive?(): boolean;
 }
 
 /** Moteur du modèle local (processus séparé ; tests : faux `LlamaChat`, aucun modèle chargé). */
@@ -53,9 +55,16 @@ export interface LlamaBackend {
   load(opts: LoadOptions): Promise<LoadedModel>;
 }
 
-/** Le moteur s'est arrêté (plantage, délai dépassé) : le modèle n'est plus chargé. */
+/**
+ * Le moteur s'est arrêté (plantage, délai dépassé, sortie non conforme) : le modèle n'est plus
+ * chargé. `counts` faux : arrêt voulu par le cerveau (processus qui ne s'arrêtait pas après une
+ * annulation), relancé sans compter comme un plantage.
+ */
 export class BackendCrashError extends Error {
-  constructor(message: string) {
+  constructor(
+    message: string,
+    readonly counts: boolean = true,
+  ) {
     super(message);
     this.name = 'BackendCrashError';
   }

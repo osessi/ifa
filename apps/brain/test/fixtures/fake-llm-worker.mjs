@@ -21,6 +21,19 @@ createInterface({ input: process.stdin }).on('line', (line) => {
     case 'generate': {
       const text = request.history.at(-1)?.text ?? '';
       if (text === 'crash') process.exit(3);
+      // Sorties hostiles : le cerveau doit tuer le processus et rester debout.
+      if (text === 'bad-null') return void process.stdout.write('null\n');
+      if (text === 'bad-noid') return void send({ id: request.id });
+      if (text === 'bad-errnull') return void send({ id: request.id, error: null });
+      if (text === 'bad-text') return void send({ id: request.id, text: 5 });
+      if (text === 'bad-result') return void send({ id: request.id, result: { response: 'x' } });
+      if (text === 'bad-big') return void send({ id: request.id, text: 'a'.repeat(2 * 1024 * 1024) });
+      if (text === 'bad-endless') return void process.stdout.write('a'.repeat(3 * 1024 * 1024));
+      if (text === 'bad-stream') {
+        for (let i = 0; i < 400; i++) send({ id: request.id, text: 'b'.repeat(1024) });
+        return;
+      }
+      if (text === 'stuck') return;
       if (text === 'hang') return;
       if (text === 'slow') {
         waiting.set(request.id, true);

@@ -158,4 +158,51 @@ describe('processus du modèle local', () => {
       for (const m of text.matchAll(/^import\s+(type\s+)?[^;]*from\s+['"]node-llama-cpp['"]/gm)) expect(m[1], file).toBe('type ');
     }
   });
+
+  it('hostile_worker_output_kills_the_worker_and_counts_as_crash', async () => {
+    const alive = (pid: number) => {
+      try {
+        process.kill(pid, 0);
+        return true;
+      } catch {
+        return false;
+      }
+    };
+    for (const bad of ['bad-null', 'bad-noid', 'bad-errnull', 'bad-text', 'bad-result', 'bad-big', 'bad-endless', 'bad-stream']) {
+      const { local, events } = setup();
+      try {
+        const error = await local.complete(request(bad, { onTextDelta: () => {} })).catch((e: unknown) => e);
+        expect(error, bad).toBeInstanceOf(ModelError);
+        const pid = (events().find((e) => e.event === 'start') as unknown as { pid: number }).pid;
+        await waitFor(() => !alive(pid));
+        // Compté comme un arrêt : relancé une fois, puis indisponible.
+        expect(local.state(), bad).toBe('ready');
+        await local.complete(request(bad, { onTextDelta: () => {} })).catch(() => {});
+        expect(local.state(), bad).toBe('unavailable');
+      } finally {
+        await local.unload();
+      }
+    }
+  }, 30_000);
+
+  it('worker_killed_after_cancel_grace_restarts_without_counting', async () => {
+    const { local, events } = setup('m.gguf', { cancelGraceMs: 50 });
+    const starts = () => events().filter((e) => e.event === 'start').length;
+    try {
+      for (let round = 1; round <= 3; round++) {
+        const controller = new AbortController();
+        const pending = local.complete(request('stuck', { signal: controller.signal }));
+        await waitFor(() => events().filter((e) => e.event === 'generate').length >= round * 2 - 1);
+        controller.abort(new Error('annulé'));
+        await expect(pending).rejects.toThrow('annulé');
+        await new Promise((r) => setTimeout(r, 150));
+        // Relancé sans erreur ni décompte.
+        expect((await local.complete(request('Notes'))).toolCalls).toHaveLength(1);
+        expect(local.state()).toBe('ready');
+        expect(starts()).toBe(round + 1);
+      }
+    } finally {
+      await local.unload();
+    }
+  });
 });

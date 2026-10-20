@@ -31,7 +31,13 @@ cargo test --workspace
 
 Le cerveau fait tourner un petit modèle sur la machine (llama.cpp par `node-llama-cpp`) pour les
 commandes simples et le routage, dans un processus séparé (`llm-worker`) lancé avec un
-environnement vide : aucun secret n'y entre, et le cerveau ne charge jamais un GGUF lui-même. Le palier est choisi d'après le matériel (`apps/brain/src/models/local/tiers.ts`,
+environnement vide : aucun secret n'y entre, et le cerveau ne charge jamais un GGUF lui-même.
+Chaque message de ce processus est vérifié (schéma, taille de ligne, texte diffusé) ; toute sortie
+non conforme l'arrête. **Risque résiduel** : il tourne sous le même utilisateur, sans bac à sable ;
+un GGUF piégé exploitant llama.cpp pourrait lire les fichiers de l'utilisateur ou ouvrir le réseau
+(mais pas la clé de la base ni les clés d'API, qui restent dans le trousseau et le cerveau). Suite
+prévue : profil `sandbox-exec` macOS (lecture du seul dossier des modèles, sans réseau) ou compte
+de service à faibles privilèges. Le palier est choisi d'après le matériel (`apps/brain/src/models/local/tiers.ts`,
 seul endroit où figurent les modèles locaux) :
 
 | palier | condition | modèle | GPU | contexte |

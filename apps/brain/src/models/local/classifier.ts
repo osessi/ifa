@@ -35,8 +35,16 @@ function routeGrammar(model: LoadedModel): Promise<unknown> {
 export async function classify(text: string, local: LocalLlama, opts: { timeoutMs?: number; signal?: AbortSignal } = {}): Promise<Route> {
   const timeoutMs = opts.timeoutMs ?? CLASSIFY_TIMEOUT_MS;
   opts.signal?.throwIfAborted();
+  // Écouté avant toute attente : une annulation pendant le chargement du modèle rend la main.
+  let onCallerAbort: (() => void) | undefined;
+  const callerAbort = new Promise<never>((_, reject) => {
+    onCallerAbort = () => reject(opts.signal!.reason);
+    opts.signal?.addEventListener('abort', onCallerAbort, { once: true });
+  });
+  callerAbort.catch(() => {});
   try {
-    return await local.withSequence(1, async (chat, model) => {
+    const work = local.withSequence(1, async (chat, model) => {
+      opts.signal?.throwIfAborted();
       // Le délai court à partir du modèle chargé et de la séquence libre (le chargement n'y compte pas).
       const controller = new AbortController();
       const onAbort = () => controller.abort(opts.signal?.reason);
@@ -67,9 +75,13 @@ export async function classify(text: string, local: LocalLlama, opts: { timeoutM
         opts.signal?.removeEventListener('abort', onAbort);
       }
     });
+    work.catch(() => {});
+    return await Promise.race([work, callerAbort]);
   } catch (e) {
     if (opts.signal?.aborted) throw opts.signal.reason ?? e;
     throw e instanceof ModelError ? e : new ModelError('provider', `classifieur : ${String((e as Error)?.message ?? e)}`);
+  } finally {
+    if (onCallerAbort) opts.signal?.removeEventListener('abort', onCallerAbort);
   }
 }
 

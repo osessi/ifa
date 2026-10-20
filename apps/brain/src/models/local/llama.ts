@@ -130,7 +130,7 @@ export class LocalLlama implements ModelClient {
         return model;
       })
       .catch((e: unknown) => {
-        if (e instanceof BackendCrashError) this.onCrash();
+        if (e instanceof BackendCrashError) this.onCrash(e.counts);
         throw e instanceof ModelError ? e : new ModelError('provider', `chargement du modèle local impossible : ${String((e as Error)?.message ?? e)}`);
       })
       .finally(() => {
@@ -144,13 +144,18 @@ export class LocalLlama implements ModelClient {
     this.active++;
     this.clearIdle();
     try {
-      const model = await this.ensureLoaded();
+      let model = await this.ensureLoaded();
+      if (model.alive?.() === false) {
+        // Arrêté par le cerveau après une annulation : relancé sans bruit.
+        if (this.loaded === model) this.onCrash(false);
+        model = await this.ensureLoaded();
+      }
       try {
         return await this.lanes[sequence].run(() => task(model.chat(sequence), model));
       } catch (e) {
         if (!(e instanceof BackendCrashError)) throw e;
         // Le processus du modèle s'est arrêté : relancé à la demande suivante, une seule fois.
-        if (this.loaded === model) this.onCrash();
+        if (this.loaded === model) this.onCrash(e.counts);
         throw new ModelError('provider', `le modèle local s’est arrêté : ${e.message}`);
       }
     } finally {
@@ -235,12 +240,13 @@ export class LocalLlama implements ModelClient {
   }
 
   /** Arrêt du moteur : le premier relance le modèle à la demande suivante, le second le rend indisponible. */
-  private onCrash(): void {
+  private onCrash(counts: boolean): void {
     const model = this.loaded;
     this.loaded = null;
     this.lastEvaluation = null;
     this.clearIdle();
     void model?.dispose().catch(() => {});
+    if (!counts) return;
     this.crashes++;
     if (this.crashes >= 2) this.unavailable = true;
   }

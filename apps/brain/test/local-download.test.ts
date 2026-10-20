@@ -418,6 +418,30 @@ describe('LocalModelStore', () => {
     expect(s2.find(id)).toMatchObject({ revision: 'c'.repeat(40) });
   });
 
+  it('unrecorded_existing_gguf_never_overwritten', async () => {
+    const body = Buffer.from('GGUF expected');
+    const sha = createHash('sha256').update(body).digest('hex');
+    const api = { sha: 'c'.repeat(40), siblings: [{ rfilename: 'm.gguf', size: body.length, lfs: { sha256: sha, size: body.length } }] };
+    const id = customModelId({ repo: 'a/b', file: 'm.gguf' });
+    // Fichier inconnu du manifeste, contenu différent : refusé, laissé tel quel.
+    const hf = fakeHf({ body, api });
+    const { s, llm } = store(hf.fetch);
+    mkdirSync(llm, { recursive: true });
+    writeFileSync(join(llm, `${id}.gguf`), 'someone else');
+    await expect(s.download({ repo: 'a/b', file: 'm.gguf' })).rejects.toMatchObject({ code: 'exists' });
+    expect(readFileSync(join(llm, `${id}.gguf`), 'utf8')).toBe('someone else');
+    expect(hf.seen.filter((r) => r.url.includes('/resolve/'))).toEqual([]);
+    // Même contenu que celui attendu (empreinte égale) : adopté sans téléchargement.
+    writeFileSync(join(llm, `${id}.gguf`), body);
+    expect(await s.download({ repo: 'a/b', file: 'm.gguf' })).toMatchObject({ id, sha256: sha, shaSource: 'hf' });
+    expect(hf.seen.filter((r) => r.url.includes('/resolve/'))).toEqual([]);
+    expect(s.find(id)).toBeDefined();
+    // Modèle recommandé : fichier de mauvaise taille déjà là → refusé aussi.
+    writeFileSync(join(llm, 'Tiny-Q4_K_M.gguf'), 'short');
+    await expect(s.download({ id: 'tiny-q4km' })).rejects.toMatchObject({ code: 'exists' });
+    expect(readFileSync(join(llm, 'Tiny-Q4_K_M.gguf'), 'utf8')).toBe('short');
+  });
+
   it('concurrent_completions_keep_every_manifest_entry', async () => {
     const body = Buffer.from('GGUF shared');
     const api = { sha: 'f'.repeat(40), siblings: [{ rfilename: 'm.gguf', size: body.length }] };

@@ -461,6 +461,17 @@ describe('classify', () => {
     expect(await classify('ouvre Safari', local, { timeoutMs: 100 })).toBe('simple');
   });
 
+  it('caller_abort_honored_during_model_load', async () => {
+    const { local } = make([reply({ response: '{"route":"simple"}' })], undefined, 400);
+    const controller = new AbortController();
+    const started = Date.now();
+    setTimeout(() => controller.abort(new Error('annulé')), 30);
+    await expect(classify('ouvre Safari', local, { signal: controller.signal })).rejects.toThrow('annulé');
+    expect(Date.now() - started).toBeLessThan(300);
+    // Déjà annulé : rien n'est lancé.
+    await expect(classify('x', local, { signal: AbortSignal.abort(new Error('déjà')) })).rejects.toThrow('déjà');
+  });
+
   it('invalid_route_is_an_error', async () => {
     const { local } = make([reply({ response: '{"route":"autre"}' })]);
     await expect(classify('x', local)).rejects.toBeInstanceOf(ModelError);

@@ -467,6 +467,16 @@ export class LocalModelStore {
         throw new LocalStoreError('exists', 'déjà installé depuis un autre commit : à supprimer avant de le remplacer');
       }
     }
+    // Fichier présent sans fiche correspondante : jamais écrasé ; adopté seulement si son
+    // empreinte est celle attendue.
+    if (existsSync(finalPath)) {
+      if (target.sha256 !== null && this.hasFile(target.file, target.sizeBytes)) {
+        const hash = createHash('sha256');
+        await hashFile(finalPath, hash);
+        if (hash.digest('hex') === target.sha256) return result(target.sha256, 'hf', target.sizeBytes);
+      }
+      throw new LocalStoreError('exists', 'un fichier du même nom existe déjà : à supprimer avant de télécharger');
+    }
 
     // Reprise seulement si le fichier partiel vient du même commit et du même contenu attendu.
     const meta = { revision: target.revision, sha256: target.sha256, sizeBytes: target.sizeBytes };
