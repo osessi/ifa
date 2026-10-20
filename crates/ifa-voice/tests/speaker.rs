@@ -369,14 +369,41 @@ fn trailing_silence_does_not_change_the_print() {
     assert!(cos >= 0.99, "{cos}");
 }
 
-/// Morceaux de 1,5 s (pas de 0,25 s) d'un clip.
-fn chunks_1_5s(pcm: &[f32]) -> Vec<&[f32]> {
-    let (len, hop) = (seconds(1.5), seconds(0.25));
+/// Morceaux de `len_s` secondes (pas de 0,25 s) d'un clip.
+fn chunks(pcm: &[f32], len_s: f32) -> Vec<&[f32]> {
+    let (len, hop) = (seconds(len_s), seconds(0.25));
     (0..)
         .map(|i| i * hop)
         .take_while(|start| start + len <= pcm.len())
         .map(|start| &pcm[start..start + len])
         .collect()
+}
+
+/// Scores triés des morceaux de `len_s` secondes des commandes `{prefix}_ifa_cmd_{1..=count}`.
+fn chunk_scores(
+    model: &mut SpeakerModel,
+    print: &Voiceprint,
+    prefix: &str,
+    count: usize,
+    len_s: f32,
+) -> Vec<f32> {
+    let mut scores = Vec::new();
+    for i in 1..=count {
+        let pcm = wav_pcm(&format!("{prefix}_ifa_cmd_{i}.wav"));
+        for chunk in chunks(&pcm, len_s) {
+            let emb = model.embed(chunk).expect("embedding");
+            scores.push(verify(print, &emb, ACCEPT_THRESHOLD).1);
+        }
+    }
+    scores.sort_by(f32::total_cmp);
+    scores
+}
+
+fn show(v: &[f32]) -> String {
+    v.iter()
+        .map(|s| format!("{s:.3}"))
+        .collect::<Vec<_>>()
+        .join(" ")
 }
 
 /// Segments courts (1,5 s) : le seuil d'acceptation par défaut les sépare, mais un autre
@@ -389,31 +416,13 @@ fn short_chunks_overlap_between_speakers() {
         return;
     };
     let print = enroll(&mut model, &wav_pcm("owner_enroll_30s.wav")).expect("enrôlement");
-    let mut score_all = |prefix: &str, count: usize| {
-        let mut scores = Vec::new();
-        for i in 1..=count {
-            let pcm = wav_pcm(&format!("{prefix}_ifa_cmd_{i}.wav"));
-            for chunk in chunks_1_5s(&pcm) {
-                let emb = model.embed(chunk).expect("embedding");
-                scores.push(verify(&print, &emb, ACCEPT_THRESHOLD).1);
-            }
-        }
-        scores.sort_by(f32::total_cmp);
-        scores
-    };
-    let owner = score_all("owner", 4);
-    let other = score_all("other", 2);
-    let show = |v: &[f32]| {
-        v.iter()
-            .map(|s| format!("{s:.3}"))
-            .collect::<Vec<_>>()
-            .join(" ")
-    };
+    let owner = chunk_scores(&mut model, &print, "owner", 4, 1.5);
+    let other = chunk_scores(&mut model, &print, "other", 2, 1.5);
     eprintln!("propriétaire 1,5 s ({}) : {}", owner.len(), show(&owner));
     eprintln!("autre voix 1,5 s ({}) : {}", other.len(), show(&other));
+    assert!(!owner.is_empty() && !other.is_empty());
     let (owner_min, other_max) = (owner[0], other[other.len() - 1]);
     eprintln!("min propriétaire {owner_min:.3}, max autre {other_max:.3}");
-    assert!(!owner.is_empty() && !other.is_empty());
     // Au seuil par défaut, tous les morceaux du propriétaire sont acceptés et tous ceux de
     // l'autre voix refusés…
     assert!(owner_min >= ACCEPT_THRESHOLD, "propriétaire {owner_min:.3}");
@@ -421,4 +430,44 @@ fn short_chunks_overlap_between_speakers() {
     // … mais l'autre voix dépasse le seuil d'interruption : STOP_THRESHOLD ne vérifie pas
     // le locuteur.
     assert!(other_max >= STOP_THRESHOLD, "autre voix {other_max:.3}");
+}
+
+/// Marges au seuil par défaut selon la durée des morceaux bruts (silences compris). À 1 s,
+/// le pire morceau du propriétaire frôle le seuil (0,647 mesuré) ; à partir de 1,25 s, chaque
+/// côté en reste à 0,05 au moins. Les morceaux bruts contiennent moins de parole que leur
+/// durée : 1 s de parole (`MIN_ACCEPT_MS`) correspond à ~1,4 s d'audio (voir `speaker.rs`).
+#[test]
+#[ignore = "exige WeSpeaker ResNet34 (IFA_MODELS_DIR)"]
+fn margins_by_chunk_length() {
+    let Some(mut model) = load_model() else {
+        return;
+    };
+    let print = enroll(&mut model, &wav_pcm("owner_enroll_30s.wav")).expect("enrôlement");
+    // Toutes les durées sont mesurées et affichées avant la moindre vérification.
+    let mut margins = Vec::new();
+    for len_s in [1.0, 1.25, 1.5] {
+        let owner = chunk_scores(&mut model, &print, "owner", 4, len_s);
+        let other = chunk_scores(&mut model, &print, "other", 2, len_s);
+        assert!(!owner.is_empty() && !other.is_empty());
+        let (owner_min, other_max) = (owner[0], other[other.len() - 1]);
+        eprintln!(
+            "{len_s} s : propriétaire min {owner_min:.3} ({} morceaux), autre max {other_max:.3} \
+             ({}), marges au seuil {:.3} / {:.3}",
+            owner.len(),
+            other.len(),
+            owner_min - ACCEPT_THRESHOLD,
+            ACCEPT_THRESHOLD - other_max
+        );
+        margins.push((len_s, owner_min, other_max));
+    }
+    for (len_s, owner_min, other_max) in margins {
+        // Même à 1 s, les deux voix restent séparées.
+        assert!(owner_min - other_max >= 0.05, "{len_s} s");
+        if len_s >= 1.25 {
+            assert!(
+                owner_min - ACCEPT_THRESHOLD >= 0.05 && ACCEPT_THRESHOLD - other_max >= 0.05,
+                "{len_s} s : propriétaire {owner_min:.3}, autre {other_max:.3}"
+            );
+        }
+    }
 }

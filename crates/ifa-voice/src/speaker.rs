@@ -26,6 +26,13 @@ pub const ACCEPT_THRESHOLD: f32 = 0.60;
 pub const STOP_THRESHOLD: f32 = 0.40;
 /// Parole minimale d'un segment pour l'accepter comme commande du propriétaire (appliqué par
 /// le moteur, tâche 9, via [`verify_segment`]) : en dessous, l'embedding est trop peu fiable.
+///
+/// Mesuré au seuil de 0,60 sur des morceaux bruts des fixtures (silences compris, donc moins
+/// de parole que leur durée) : min du propriétaire / max d'une autre voix 0,647 / 0,445 à 1 s,
+/// 0,749 / 0,465 à 1,25 s, 0,759 / 0,513 à 1,5 s. Les commandes des fixtures sont voisées à
+/// ~70 % : 1 s de parole correspond à ~1,4 s d'audio, où les deux côtés restent à plus de
+/// 0,08 du seuil. 1,5 s refuserait des commandes courtes du propriétaire (« Ifa, quelle heure
+/// est-il ? » : 1,34 s de parole selon le VAD).
 pub const MIN_ACCEPT_MS: u64 = 1000;
 /// Dimension des embeddings de WeSpeaker ResNet34.
 pub const EMBEDDING_DIM: usize = 256;
