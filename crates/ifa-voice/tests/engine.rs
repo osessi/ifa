@@ -1781,19 +1781,33 @@ fn follow_up_floor_comes_from_the_calibration() {
     assert_eq!(events.count(is_utterance), 1, "{:?}", events.all());
 }
 
-/// Suite longue (≈ 2 s d'audio) mais moins de 1 s de voix : rien à juger par fenêtres de 1 s,
-/// donc refusée (ni plancher, ni repli sur la suite entière).
-#[test]
-fn long_follow_up_with_little_speech_needs_the_accept_threshold() {
+/// Suite de `bursts` rafales de 10 trames séparées de 7 trames de silence : plus de 1 s
+/// d'audio, `bursts` × 0,32 s de voix.
+fn bursty_follow_up(bursts: usize) -> Vec<[f32; FRAME]> {
     let tone: [f32; FRAME] = std::array::from_fn(|i| 0.2 * (i as f32 * 0.2).sin());
     let mut follow_up = Vec::new();
-    for _ in 0..3 {
+    for _ in 0..bursts {
         follow_up.extend([tone; 10]);
         follow_up.extend(silence(7));
     }
-    let (events, calls) = follow_up_with(at_cosine(0.55), &follow_up);
+    follow_up
+}
+
+/// Suite longue (≈ 2 s d'audio) mais moins de 1 s de voix (« oui », « Fa, stop ») : sa voix est
+/// jugée entière, au seuil que permet sa durée (plancher de 0,75 à 1 s, refus en dessous).
+#[test]
+fn long_follow_up_with_little_voice_is_judged_on_its_voice() {
+    // 0,96 s de voix : plancher (0,49).
+    let (events, _) = follow_up_with(at_cosine(0.55), &bursty_follow_up(3));
+    assert_eq!(events.count(is_utterance), 1, "{:?}", events.all());
+    let (events, calls) = follow_up_with(at_cosine(0.45), &bursty_follow_up(3));
     assert_eq!(events.count(is_utterance), 0, "{:?}", events.all());
-    assert!(events.all().iter().any(is_rejected));
+    assert!(events.all().contains(&VoiceEvent::Rejected { score: 0.45 }));
+    assert_eq!(calls.transcriptions(), 0);
+    // 0,64 s de voix : trop peu pour juger, refusée.
+    let (events, calls) = follow_up_with(at_cosine(0.9), &bursty_follow_up(2));
+    assert_eq!(events.count(is_utterance), 0, "{:?}", events.all());
+    assert!(events.all().contains(&VoiceEvent::Rejected { score: 0.0 }));
     assert_eq!(calls.transcriptions(), 0);
 }
 
@@ -1838,6 +1852,131 @@ fn command_portion_of_a_long_push_to_talk_must_be_the_owner() {
     engine.shutdown();
     assert_eq!(calls.transcriptions(), 0);
     assert_eq!(events.count(is_utterance), 0);
+}
+
+/// Sinusoïde de RMS `rms` sur `n` trames.
+fn tone_frames(rms: f32, n: usize) -> Vec<[f32; FRAME]> {
+    let amp = rms * std::f32::consts::SQRT_2;
+    let tone: [f32; FRAME] = std::array::from_fn(|i| amp * (i as f32 * 0.2).sin());
+    vec![tone; n]
+}
+
+/// Une voix faible (sous la porte d'énergie) qui suit la commande du propriétaire serait apprise
+/// comme bruit de fond et relèverait son propre seuil de voisement : le seuil est figé à l'appui.
+#[test]
+fn quiet_voice_cannot_raise_its_own_voicing_floor() {
+    let (tx, source) = channel();
+    let (engine, events, calls) = launch(
+        EngineCfg::default(),
+        source,
+        Fakes {
+            emb_quiet: Some(at_cosine(0.3)),
+            ..Fakes::default()
+        },
+    );
+    // Bruit de fond appris avant l'appui : −62 dBFS, seuil de voisement ≈ −52 dBFS.
+    send_frames(&tx, &tone_frames(0.0008, 100));
+    engine.push_to_talk(true);
+    assert!(events.wait_for(WAIT, is_state(VoiceState::Listening)));
+    send_frames(&tx, &frames_of(&wav_pcm("owner_ifa_cmd_1.wav")));
+    // Autre voix à −51 dBFS pendant 3,2 s, sous la porte (−50 dBFS).
+    send_frames(&tx, &tone_frames(0.0029, 100));
+    std::thread::sleep(Duration::from_millis(300));
+    engine.push_to_talk(false);
+    assert!(events.wait_for(WAIT, |e| is_utterance(e) || is_rejected(e)));
+    std::thread::sleep(Duration::from_millis(100));
+    engine.shutdown();
+    assert!(
+        events.all().contains(&VoiceEvent::Rejected { score: 0.3 }),
+        "{:?}",
+        events.all()
+    );
+    assert_eq!(calls.transcriptions(), 0);
+}
+
+/// Commande longue (19 mots) prêtée à une voix sous le seuil de voisement.
+const LONG_COMMAND: &str =
+    "envoie un message à Paul pour lui dire que la réunion de demain matin est \
+                            reportée à vendredi";
+
+/// Mots transcrits au-delà de ce que la voix jugée peut porter (4 mots/s + 1) : refus, même si
+/// l'empreinte est celle du propriétaire.
+#[test]
+fn transcript_longer_than_the_judged_voice_is_rejected() {
+    // Segment : « Ifa » + commande du propriétaire (1,6 s de voix, 8 mots au plus).
+    let (engine, events, _) = launch(
+        EngineCfg::default(),
+        wav("owner_ifa_cmd_1.wav"),
+        Fakes {
+            wake: Ok(WakeMatch::Wake {
+                command: LONG_COMMAND.into(),
+            }),
+            ..Fakes::default()
+        },
+    );
+    assert!(events.wait_for(WAIT, |e| is_utterance(e) || is_rejected(e)));
+    std::thread::sleep(Duration::from_millis(100));
+    engine.shutdown();
+    assert_eq!(events.count(is_utterance), 0, "{:?}", events.all());
+    assert!(events.all().iter().any(is_rejected));
+
+    // Pousser-pour-parler : la commande du propriétaire puis 2 s d'une voix sous le seuil.
+    let (tx, source) = channel();
+    let (engine, events, calls) = launch(
+        EngineCfg::default(),
+        source,
+        Fakes {
+            stt: format!("Ifa, {LONG_COMMAND}"),
+            ..Fakes::default()
+        },
+    );
+    engine.push_to_talk(true);
+    assert!(events.wait_for(WAIT, is_state(VoiceState::Listening)));
+    send_frames(&tx, &frames_of(&wav_pcm("owner_ifa_cmd_1.wav")));
+    send_frames(&tx, &tone_frames(0.0005, 62));
+    std::thread::sleep(Duration::from_millis(300));
+    engine.push_to_talk(false);
+    assert!(events.wait_for(WAIT, |e| is_utterance(e) || is_rejected(e)));
+    std::thread::sleep(Duration::from_millis(100));
+    engine.shutdown();
+    assert_eq!(calls.transcriptions(), 1);
+    assert_eq!(events.count(is_utterance), 0, "{:?}", events.all());
+    assert!(events.all().iter().any(is_rejected));
+}
+
+/// « Ifa » seul du propriétaire, puis une suite courte de sa voix suivie d'une voix sous le
+/// seuil ; la transcription factice vaut `stt`.
+fn follow_up_with_quiet_voice(stt: &str) -> Events {
+    let (tx, source) = channel();
+    let (engine, events, _) = launch(
+        EngineCfg::default(),
+        source,
+        Fakes {
+            wake: Ok(WakeMatch::Wake {
+                command: String::new(),
+            }),
+            stt: stt.into(),
+            ..Fakes::default()
+        },
+    );
+    send_command(&tx, "owner_ifa_cmd_1.wav");
+    assert!(events.wait_for(WAIT, |e| *e == VoiceEvent::AwaitingCommand));
+    send_frames(&tx, &frames_of(&wav_pcm("owner_fa_stop.wav")));
+    send_frames(&tx, &tone_frames(0.0005, 6));
+    send_frames(&tx, &silence(20));
+    assert!(events.wait_for(WAIT, |e| is_utterance(e) || is_rejected(e)));
+    std::thread::sleep(Duration::from_millis(100));
+    engine.shutdown();
+    events
+}
+
+#[test]
+fn follow_up_transcript_longer_than_the_judged_voice_is_rejected() {
+    let events = follow_up_with_quiet_voice(&format!("Ifa, {LONG_COMMAND}"));
+    assert_eq!(events.count(is_utterance), 0, "{:?}", events.all());
+    assert!(events.all().iter().any(is_rejected));
+    let events = follow_up_with_quiet_voice("Ifa, ouvre mes documents");
+    assert_eq!(events.count(is_utterance), 1, "{:?}", events.all());
 }
 
 /// Pousser-pour-parler de 47 trames du propriétaire : entier, puis le début et la fin de sa
@@ -1974,6 +2113,80 @@ fn owner_command_emits_utterance() {
     assert!(!text.to_lowercase().starts_with("ifa"), "{text}");
     assert!(text.to_lowercase().contains("ouvre"), "{text}");
     assert_eq!(calls.transcriptions(), 0, "commande reprise du détecteur");
+}
+
+/// Débit des commandes du propriétaire transcrites par whisper (mots par seconde de voix au-dessus
+/// de −60 dBFS) : sous la limite de 4 mots/s + 1 du moteur, d'un trait comme en
+/// pousser-pour-parler.
+#[test]
+#[ignore = "exige Silero, WeSpeaker, whisper base et small (IFA_MODELS_DIR)"]
+fn owner_transcripts_fit_their_voice() {
+    let Some(paths) = models() else { return };
+    let mut max_ratio = 0.0f32;
+    for i in 1..=4 {
+        let name = format!("owner_ifa_cmd_{i}.wav");
+        let pcm = wav_pcm(&name);
+        let voiced = pcm
+            .chunks(FRAME)
+            .filter(|f| (f.iter().map(|s| s * s).sum::<f32>() / f.len() as f32).sqrt() > 0.001)
+            .count() as f32
+            * FRAME as f32
+            / SAMPLE_RATE as f32;
+        for ptt in [false, true] {
+            let calls = Arc::new(Calls::default());
+            let events = Events::default();
+            let (tx, source) = channel();
+            let engine = VoiceEngine::start(
+                EngineCfg::default(),
+                source,
+                real_deps(&paths, &calls, Scene::new(None, 0.0, 0.0, false)),
+                events.sink(),
+            );
+            if ptt {
+                engine.push_to_talk(true);
+                assert!(events.wait_for(WAIT, is_state(VoiceState::Listening)));
+            }
+            send_frames(&tx, &silence(10));
+            send_frames(&tx, &frames_of(&pcm));
+            if ptt {
+                std::thread::sleep(Duration::from_millis(300));
+                engine.push_to_talk(false);
+            } else {
+                send_frames(&tx, &silence(20));
+            }
+            let decided = events.wait_for(Duration::from_secs(60), |e| {
+                is_utterance(e) || is_rejected(e)
+            });
+            // Le détecteur par transcription (whisper base) n'entend pas toujours « Ifa » : sans
+            // mot d'éveil, rien n'est émis, ce qui n'est pas un refus de cette limite.
+            std::thread::sleep(Duration::from_millis(300));
+            engine.shutdown();
+            let all = events.all();
+            assert!(!all.iter().any(is_rejected), "{name} : {all:?}");
+            let Some(text) = all.into_iter().find_map(|e| match e {
+                VoiceEvent::Utterance { text, .. } => Some(text),
+                _ => None,
+            }) else {
+                assert!(!ptt, "{name} (pousser-pour-parler) : aucune commande");
+                eprintln!("{name} (d'un trait) : mot d'éveil non entendu (décision : {decided})");
+                continue;
+            };
+            let n = text
+                .split(|c: char| !c.is_alphanumeric())
+                .filter(|w| !w.is_empty())
+                .count()
+                + 1;
+            let ratio = n as f32 / voiced;
+            max_ratio = max_ratio.max(ratio);
+            eprintln!(
+                "{name} (pousser-pour-parler : {ptt}) : « {text} » {n} mots / {voiced:.2} s = \
+                 {ratio:.2} mots/s (limite {})",
+                (voiced * 4.0).ceil() as usize + 1
+            );
+        }
+    }
+    eprintln!("débit maximal observé : {max_ratio:.2} mots/s");
+    assert!(max_ratio < 4.0);
 }
 
 #[test]
@@ -2254,6 +2467,44 @@ fn follow_up_voice_must_be_the_owner() {
             "suite : propriétaire {owner_frames} trames + autre voix : {}",
             decision(&events)
         );
+        assert!(events.iter().any(is_rejected), "{events:?}");
+        assert!(!events.iter().any(is_utterance), "{events:?}");
+    }
+}
+
+/// Trames `from..to` d'une fixture.
+fn frames_range(name: &str, from: usize, to: usize) -> Vec<f32> {
+    wav_pcm(name)[from * FRAME..to * FRAME].to_vec()
+}
+
+/// Suite courte (moins de 1 s de voix) : jugée entière, au plancher.
+#[test]
+#[ignore = "exige Silero et WeSpeaker (IFA_MODELS_DIR)"]
+fn short_follow_up_voice_is_judged_alone() {
+    let Some(paths) = models() else { return };
+    let owner = real_follow_up(&paths, &wav_pcm("owner_fa_stop.wav"));
+    eprintln!(
+        "suite courte : « Fa, stop » du propriétaire : {}",
+        decision(&owner)
+    );
+    assert!(owner.iter().any(is_utterance), "{owner:?}");
+    for (name, from, to) in [
+        ("owner_ifa_cmd_2.wav", 24, 52),
+        ("owner_ifa_cmd_3.wav", 24, 52),
+    ] {
+        let events = real_follow_up(&paths, &frames_range(name, from, to));
+        eprintln!("suite courte : {name} {from}..{to} : {}", decision(&events));
+        assert!(events.iter().any(is_utterance), "{events:?}");
+    }
+    for (name, from, to) in [
+        ("other_ifa_cmd_1.wav", 0, 30),
+        ("other_ifa_cmd_1.wav", 28, 58),
+        ("other_ifa_cmd_2.wav", 0, 26),
+        ("other_ifa_cmd_2.wav", 28, 56),
+        ("other_ifa_cmd_2.wav", 50, 80),
+    ] {
+        let events = real_follow_up(&paths, &frames_range(name, from, to));
+        eprintln!("suite courte : {name} {from}..{to} : {}", decision(&events));
         assert!(events.iter().any(is_rejected), "{events:?}");
         assert!(!events.iter().any(is_utterance), "{events:?}");
     }

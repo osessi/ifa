@@ -32,7 +32,7 @@
 //! Les seuils sont rangés avec l'empreinte dans le coffre ([`VoiceProfile`]). Seuls des scores
 //! (des nombres) sont journalisés, jamais l'audio ni l'empreinte.
 
-use crate::engine::{voice_groups, window_starts, WINDOW_SAMPLES};
+use crate::engine::{voice_groups, WINDOW_SAMPLES};
 use crate::speaker::EMBEDDING_DIM;
 use crate::{
     verify, Embedder, EnergyGate, VoiceError, Voiceprint, ACCEPT_THRESHOLD, FOLLOW_UP_FLOOR,
@@ -272,11 +272,12 @@ const SHORT_HOP_SAMPLES: usize = SAMPLE_RATE as usize / 4;
 struct ClipScores {
     whole: f32,
     windows: Vec<f32>,
-    /// Ce que le moteur juge au plancher : clip de moins de 1 s, ou reste final court.
+    /// Ce que le moteur juge au plancher : clip de moins de 1 s, voix de moins de 1 s en tout,
+    /// ou reste final court.
     trailing: Vec<f32>,
     /// Morceaux de 0,75 s de la voix (une suite courte possible), pour le plancher.
     chunks: Vec<f32>,
-    /// Le moteur refuserait ce clip faute de voix à juger (moins de 1 s de voix).
+    /// Le moteur refuserait ce clip faute de voix à juger (moins de 0,75 s de voix).
     unjudged: bool,
 }
 
@@ -325,20 +326,21 @@ fn clip_scores(
         return Ok(scored);
     }
     let groups = voice_groups(pcm, floor);
-    scored.unjudged = groups.first().is_none_or(|g| g.len() < WINDOW_SAMPLES);
+    // Moins de 1 s de voix : jugée entière au plancher dès 0,75 s, refusée en dessous.
+    scored.unjudged = groups.first().is_none_or(|g| g.pcm.len() < short_len());
     for group in &groups {
-        if group.len() < WINDOW_SAMPLES {
-            if group.len() >= short_len() {
-                scored.trailing.push(score(model, print, group)?);
+        if group.pcm.len() < WINDOW_SAMPLES {
+            if group.pcm.len() >= short_len() {
+                scored.trailing.push(score(model, print, &group.pcm)?);
             }
             continue;
         }
-        for start in window_starts(group.len()) {
-            let window = &group[start..start + WINDOW_SAMPLES];
+        for start in group.window_starts() {
+            let window = &group.pcm[start..start + WINDOW_SAMPLES];
             scored.windows.push(score(model, print, window)?);
         }
-        for start in short_starts(group.len()) {
-            let chunk = &group[start..start + short_len()];
+        for start in short_starts(group.pcm.len()) {
+            let chunk = &group.pcm[start..start + short_len()];
             scored.chunks.push(score(model, print, chunk)?);
         }
     }
@@ -369,10 +371,16 @@ pub fn one_breath_mixes(
     let Some(owner) = commands.first() else {
         return Vec::new();
     };
-    let owner_voice: Vec<f32> = voice_groups(owner, floor).concat();
+    let owner_voice: Vec<f32> = voice_groups(owner, floor)
+        .into_iter()
+        .flat_map(|g| g.pcm)
+        .collect();
     let mut mixes = Vec::new();
     for impostor in impostors {
-        let other: Vec<f32> = voice_groups(impostor, floor).concat();
+        let other: Vec<f32> = voice_groups(impostor, floor)
+            .into_iter()
+            .flat_map(|g| g.pcm)
+            .collect();
         if other.is_empty() {
             continue;
         }
