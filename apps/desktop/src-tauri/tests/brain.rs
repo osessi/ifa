@@ -6,9 +6,10 @@ use std::path::PathBuf;
 use std::sync::{Arc, Mutex};
 use std::time::Duration;
 
+use async_trait::async_trait;
 use ifa_desktop_lib::brain::{
-    spawn_brain, BrainInit, BrainStatus, CommandSpec, InitError, RestartPolicy, RpcError,
-    Supervisor, SupervisorConfig, DEFAULT_CALL_TIMEOUT,
+    spawn_brain, BrainInit, BrainStatus, CommandSpec, InboundError, InboundHandler, InitError,
+    RestartPolicy, RpcError, Supervisor, SupervisorConfig, DEFAULT_CALL_TIMEOUT,
 };
 use serde_json::json;
 use tokio::sync::mpsc;
@@ -88,7 +89,7 @@ fn fast_policy() -> RestartPolicy {
 async fn brain_does_not_inherit_node_options() {
     // Le test est le seul de ce binaire à modifier l'environnement du parent.
     std::env::set_var("NODE_OPTIONS", "--max-old-space-size=1");
-    let brain = spawn_brain(&fake_brain(&["healthy"]), DEFAULT_CALL_TIMEOUT).unwrap();
+    let brain = spawn_brain(&fake_brain(&["healthy"]), DEFAULT_CALL_TIMEOUT, None).unwrap();
     let env = brain.client.call("test.env", json!({})).await.unwrap();
     std::env::remove_var("NODE_OPTIONS");
     assert_eq!(env["nodeOptions"], json!(null));
@@ -97,14 +98,14 @@ async fn brain_does_not_inherit_node_options() {
 
 #[tokio::test]
 async fn ignores_non_json_lines() {
-    let brain = spawn_brain(&fake_brain(&["noisy"]), DEFAULT_CALL_TIMEOUT).unwrap();
+    let brain = spawn_brain(&fake_brain(&["noisy"]), DEFAULT_CALL_TIMEOUT, None).unwrap();
     let result = brain.client.call("system.ping", json!({})).await.unwrap();
     assert_eq!(result, json!({ "pong": true, "version": "fake" }));
 }
 
 #[tokio::test]
 async fn remote_error_is_returned() {
-    let brain = spawn_brain(&fake_brain(&["healthy"]), DEFAULT_CALL_TIMEOUT).unwrap();
+    let brain = spawn_brain(&fake_brain(&["healthy"]), DEFAULT_CALL_TIMEOUT, None).unwrap();
     let err = brain.client.call("nope", json!({})).await.unwrap_err();
     assert_eq!(
         err,
@@ -117,14 +118,14 @@ async fn remote_error_is_returned() {
 
 #[tokio::test]
 async fn pending_call_fails_when_brain_exits() {
-    let brain = spawn_brain(&fake_brain(&["healthy"]), DEFAULT_CALL_TIMEOUT).unwrap();
+    let brain = spawn_brain(&fake_brain(&["healthy"]), DEFAULT_CALL_TIMEOUT, None).unwrap();
     let err = brain.client.call("test.exit", json!({})).await.unwrap_err();
     assert_eq!(err, RpcError::Closed);
 }
 
 #[tokio::test(start_paused = true)]
 async fn call_times_out() {
-    let brain = spawn_brain(&fake_brain(&["mute"]), DEFAULT_CALL_TIMEOUT).unwrap();
+    let brain = spawn_brain(&fake_brain(&["mute"]), DEFAULT_CALL_TIMEOUT, None).unwrap();
     let start = Instant::now();
     let err = brain
         .client
@@ -313,4 +314,93 @@ async fn handshake_remote_errors_fail_with_step_specific_message() {
         tokio::time::sleep(Duration::from_millis(100)).await;
         assert!(rx.try_recv().is_err(), "{mode} : pas de relance");
     }
+}
+
+/// Gestionnaire de test : `hardware.probe` répond tout de suite, `slow.op` dort 2 s.
+struct TestInbound;
+
+#[async_trait]
+impl InboundHandler for TestInbound {
+    async fn request(
+        &self,
+        method: &str,
+        _params: serde_json::Value,
+    ) -> Result<serde_json::Value, InboundError> {
+        match method {
+            "hardware.probe" => Ok(json!({ "cpuBrand": "test" })),
+            "slow.op" => {
+                tokio::time::sleep(Duration::from_secs(2)).await;
+                Ok(json!({ "slow": true }))
+            }
+            _ => Err(InboundError {
+                code: -32601,
+                message: "Method not found".into(),
+            }),
+        }
+    }
+
+    fn notify(&self, _method: &str, _params: serde_json::Value) {}
+}
+
+fn inbound() -> Option<Arc<dyn InboundHandler>> {
+    Some(Arc::new(TestInbound))
+}
+
+#[tokio::test]
+async fn inbound_request_gets_response() {
+    let brain = spawn_brain(
+        &fake_brain(&["calls-core"]),
+        DEFAULT_CALL_TIMEOUT,
+        inbound(),
+    )
+    .unwrap();
+    brain
+        .client
+        .call("core.trigger", json!({ "method": "hardware.probe" }))
+        .await
+        .unwrap();
+    let echoed = brain.client.call("echo.last", json!({})).await.unwrap();
+    assert_eq!(echoed, json!({ "result": { "cpuBrand": "test" } }));
+}
+
+/// Temps réel : avec un temps simulé, l'attente de 2 s du gestionnaire serait avancée dès que le
+/// runtime attend le processus, ce qui fausserait la mesure.
+#[tokio::test]
+async fn slow_inbound_does_not_block_calls() {
+    let brain = spawn_brain(
+        &fake_brain(&["calls-core"]),
+        DEFAULT_CALL_TIMEOUT,
+        inbound(),
+    )
+    .unwrap();
+    brain
+        .client
+        .call("core.trigger", json!({ "method": "slow.op" }))
+        .await
+        .unwrap();
+    let start = std::time::Instant::now();
+    let pong = timeout(
+        Duration::from_millis(200),
+        brain.client.call("system.ping", json!({})),
+    )
+    .await
+    .expect("ping bloqué par la requête entrante lente")
+    .unwrap();
+    assert_eq!(pong["pong"], json!(true));
+    assert!(start.elapsed() < Duration::from_millis(200));
+    // La réponse lente finit par partir.
+    let echoed = brain.client.call("echo.last", json!({})).await.unwrap();
+    assert_eq!(echoed, json!({ "result": { "slow": true } }));
+}
+
+#[tokio::test]
+async fn inbound_without_handler_is_method_not_found() {
+    let brain = spawn_brain(&fake_brain(&["calls-core"]), DEFAULT_CALL_TIMEOUT, None).unwrap();
+    brain
+        .client
+        .call("core.trigger", json!({ "method": "hardware.probe" }))
+        .await
+        .unwrap();
+    let echoed = brain.client.call("echo.last", json!({})).await.unwrap();
+    assert_eq!(echoed["error"]["code"], json!(-32601));
 }

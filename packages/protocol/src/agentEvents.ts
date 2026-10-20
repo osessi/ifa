@@ -1,0 +1,78 @@
+import { z } from 'zod';
+
+export const roleSchema = z.enum(['local_simple', 'general', 'complex', 'vision']);
+export type Role = z.infer<typeof roleSchema>;
+
+export const riskSchema = z.enum(['read', 'local_write', 'external', 'irreversible']);
+export type Risk = z.infer<typeof riskSchema>;
+
+export const routeReasonSchema = z.enum([
+  'local_only',
+  'no_cloud',
+  'cap',
+  'no_local',
+  'classified',
+  'classifier_failed',
+  'fallback',
+  'vision',
+]);
+export type RouteReason = z.infer<typeof routeReasonSchema>;
+
+/** Événement de l'agent (notification `agent.event`), toujours accompagné de `turnId`. */
+export const agentEventSchema = z.discriminatedUnion('kind', [
+  z.object({
+    kind: z.literal('state'),
+    state: z.enum(['routing', 'thinking', 'acting', 'confirming', 'done']),
+  }),
+  z.object({
+    kind: z.literal('route'),
+    role: roleSchema,
+    provider: z.string(),
+    model: z.string(),
+    online: z.boolean(),
+    reason: routeReasonSchema,
+  }),
+  z.object({ kind: z.literal('text'), delta: z.string() }),
+  z.object({
+    kind: z.literal('confirm'),
+    requestId: z.string(),
+    tool: z.string(),
+    summary: z.string(),
+    risk: riskSchema,
+    untrusted: z.boolean(),
+    expiresAt: z.number(),
+  }),
+  z.object({
+    kind: z.literal('confirm_closed'),
+    requestId: z.string(),
+    outcome: z.enum(['approved', 'refused', 'timeout']),
+  }),
+  z.object({
+    kind: z.literal('warning'),
+    code: z.enum(['suspicious_content', 'cap_reached', 'fallback_local']),
+    detail: z.string(),
+  }),
+  z.object({
+    kind: z.literal('tool'),
+    callId: z.string(),
+    tool: z.string(),
+    status: z.enum(['running', 'ok', 'error', 'denied', 'refused']),
+    undoable: z.boolean(),
+  }),
+  z.object({
+    kind: z.literal('done'),
+    text: z.string(),
+    conversationId: z.string(),
+    show: z.boolean(),
+    speak: z.boolean(),
+  }),
+  z.object({
+    kind: z.literal('error'),
+    code: z.enum(['no_model', 'no_vision_model', 'bad_key', 'cancelled', 'step_limit', 'internal']),
+    message: z.string(),
+  }),
+]);
+
+export type AgentEvent = z.infer<typeof agentEventSchema>;
+/** Ce qui circule réellement : l'événement plus l'identifiant du tour. */
+export type AgentEventMessage = AgentEvent & { turnId: string };

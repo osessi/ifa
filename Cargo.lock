@@ -1833,6 +1833,7 @@ dependencies = [
 name = "ifa-desktop"
 version = "0.1.0"
 dependencies = [
+ "async-trait",
  "ifa-vault",
  "log",
  "serde",

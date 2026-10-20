@@ -12,7 +12,7 @@ use tokio::time::Instant;
 use zeroize::Zeroizing;
 
 use super::{
-    spawn_brain, BrainClient, BrainProcess, BrainStatus, CommandSpec, RpcError,
+    spawn_brain, BrainClient, BrainProcess, BrainStatus, CommandSpec, InboundHandler, RpcError,
     DEFAULT_CALL_TIMEOUT,
 };
 
@@ -63,6 +63,8 @@ pub struct SupervisorConfig {
     pub init: Option<InitFn>,
     pub call_timeout: Duration,
     pub policy: RestartPolicy,
+    /// Traite les requêtes et notifications du cerveau vers le cœur.
+    pub inbound: Option<Arc<dyn InboundHandler>>,
 }
 
 impl Default for SupervisorConfig {
@@ -71,6 +73,7 @@ impl Default for SupervisorConfig {
             init: None,
             call_timeout: DEFAULT_CALL_TIMEOUT,
             policy: RestartPolicy::default(),
+            inbound: None,
         }
     }
 }
@@ -220,13 +223,14 @@ async fn run_once(
         None => None,
     };
 
-    let BrainProcess { mut child, client } = match spawn_brain(cmd, config.call_timeout) {
-        Ok(process) => process,
-        Err(e) => {
-            log::error!("lancement du cerveau impossible : {e}");
-            return Outcome::Crashed { stable: false };
-        }
-    };
+    let BrainProcess { mut child, client } =
+        match spawn_brain(cmd, config.call_timeout, config.inbound.clone()) {
+            Ok(process) => process,
+            Err(e) => {
+                log::error!("lancement du cerveau impossible : {e}");
+                return Outcome::Crashed { stable: false };
+            }
+        };
 
     // L'erreur indique l'étape : seul un refus de brain.init concerne la base.
     let handshake = async {
