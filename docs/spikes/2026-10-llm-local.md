@@ -60,6 +60,15 @@ une vingtaine de jetons générés) domine ; le préfixe (consigne et outils) re
 séquence de l'agent. Pistes : réduire les descriptions d'outils envoyées au modèle local, ou
 lancer le classifieur et l'agent en parallèle pour les demandes probablement simples.
 
+## Processus séparé (correction 1)
+
+Le modèle tourne désormais dans un processus à part (`llm-worker`, environnement vide, aucun
+secret), relié au cerveau par un tube. Remesuré sur la même machine, mais chargée par d'autres
+travaux (charge moyenne ≈ 29) : routage 88,1 à 90,5 %, nom d'outil 86,4 % (inchangé) ;
+latences bruitées (p50 commande simple 3,1 à 4,2 s, classifieur 0,57 à 0,85 s). Le surcoût du
+tube (quelques lignes JSON par appel) est négligeable devant la génération ; **la latence est à
+remesurer sur une machine au repos** avant de conclure sur le seuil de 2,5 s.
+
 Pour reproduire :
 
 ```sh

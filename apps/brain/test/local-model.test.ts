@@ -35,7 +35,7 @@ const VOLUME: ToolDef = {
 type Response = Awaited<ReturnType<ChatLike['generateResponse']>>;
 
 /** Faux `LlamaChat` : rend les réponses scriptées et garde chaque appel. */
-function fakeBackend(script: { agent?: Response[]; classifier?: Response[]; delayMs?: number } = {}) {
+function fakeBackend(script: { agent?: Response[]; classifier?: Response[]; delayMs?: number; loadMs?: number } = {}) {
   const calls: { sequence: 0 | 1; history: unknown[]; options: GenerateOptions }[] = [];
   const loads: LoadOptions[] = [];
   let disposed = 0;
@@ -61,6 +61,7 @@ function fakeBackend(script: { agent?: Response[]; classifier?: Response[]; dela
   const backend: LlamaBackend = {
     async load(opts) {
       loads.push(opts);
+      if (script.loadMs) await new Promise((r) => setTimeout(r, script.loadMs));
       return {
         chat,
         async grammar(gbnf) {
@@ -145,7 +146,7 @@ describe('LocalLlama', () => {
     expect(result.finish).toBe('tool_calls');
     // Contexte du palier, deux séquences, fils de calcul du processeur.
     expect(fake.loads).toEqual([
-      { modelPath: join(local.modelsDir, 'llm', cpuS.file), gpu: false, contextSize: 4096, threads: 3, sequences: 2 },
+      { modelPath: join(local.modelsDir, 'llm', cpuS.file), gpu: false, gpuLayers: 0, contextSize: 4096, threads: 3, sequences: 2 },
     ]);
     // Séquence de l'agent ; fonctions déclarées sans gestionnaire (rien n'est exécuté).
     const call = fake.calls[0]!;
@@ -387,13 +388,29 @@ describe('LocalLlama', () => {
       backend: fake.backend,
     });
     await local.load();
-    expect(fake.loads[0]).toMatchObject({ gpu: 'metal', contextSize: 8192, threads: 2 });
+    expect(fake.loads[0]).toMatchObject({ gpu: 'metal', gpuLayers: 'auto', contextSize: 8192, threads: 2 });
+  });
+
+  it('cpu_tier_on_apple_silicon_uses_metal_binary_without_offload', async () => {
+    // Le seul binaire arm64 est celui de Metal : on le charge, mais sans couche sur le GPU.
+    const model = localModelFor('cpu-m');
+    const fake = fakeBackend();
+    const local = new LocalLlama({
+      modelsDir: modelsDirWith(model.file),
+      model,
+      tier: 'cpu-m',
+      hardware: { ...hw, arch: 'aarch64', appleSilicon: true, gpu: 'metal', physicalCores: 10 },
+      residency: 'resident',
+      backend: fake.backend,
+    });
+    await local.load();
+    expect(fake.loads[0]).toMatchObject({ gpu: 'metal', gpuLayers: 0, contextSize: 4096, threads: 6 });
   });
 });
 
 describe('classify', () => {
-  const make = (classifier: Response[], delayMs?: number) => {
-    const fake = fakeBackend({ classifier, delayMs });
+  const make = (classifier: Response[], delayMs?: number, loadMs?: number) => {
+    const fake = fakeBackend({ classifier, delayMs, loadMs });
     const local = new LocalLlama({
       modelsDir: modelsDirWith(cpuS.file),
       model: cpuS,
@@ -439,6 +456,11 @@ describe('classify', () => {
     await expect(classify('x', local)).rejects.toBeInstanceOf(ModelError);
   });
 
+  it('timeout_starts_once_the_model_is_loaded', async () => {
+    const { local } = make([reply({ response: '{"route":"simple"}' })], undefined, 300);
+    expect(await classify('ouvre Safari', local, { timeoutMs: 100 })).toBe('simple');
+  });
+
   it('invalid_route_is_an_error', async () => {
     const { local } = make([reply({ response: '{"route":"autre"}' })]);
     await expect(classify('x', local)).rejects.toBeInstanceOf(ModelError);
@@ -449,7 +471,6 @@ describe.skipIf(!process.env.IFA_LLM_DIR)('real_model_smoke', () => {
   it(
     'opens_calculator',
     async () => {
-      const { nodeLlamaBackend } = await import('../src/models/local/llama.js');
       const local = new LocalLlama({
         modelsDir: process.env.IFA_LLM_DIR!,
         llmDir: process.env.IFA_LLM_DIR!,
@@ -457,7 +478,6 @@ describe.skipIf(!process.env.IFA_LLM_DIR)('real_model_smoke', () => {
         tier: 'cpu-s',
         hardware: hw,
         residency: 'resident',
-        backend: nodeLlamaBackend,
       });
       try {
         const result = await local.complete(

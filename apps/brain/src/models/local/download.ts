@@ -1,9 +1,10 @@
-import { createHash, type Hash } from 'node:crypto';
+import { createHash, randomUUID, type Hash } from 'node:crypto';
 import { createReadStream, existsSync, readFileSync, statSync } from 'node:fs';
 import { mkdir, open, readFile, rename, rm, statfs, writeFile } from 'node:fs/promises';
 import { join } from 'node:path';
 import { z } from 'zod';
 import type { HardwareInfo, LocalDownloadError, LocalDownloadParams, LocalDownloadProgress, LocalLibraryEntry } from '@ifa/protocol';
+import { isAllowedHfHost } from '../../../../../scripts/hf-hosts.mjs';
 import { log } from '../../log.js';
 import { LLM_SUBDIR, type LocalModelRef } from './llama.js';
 import { LOCAL_MODELS, TIERS, libraryFor, type ActiveTierId, type LocalModelEntry, type TierPrefs } from './tiers.js';
@@ -59,6 +60,8 @@ function checkFile(file: string): string {
     throw invalid('nom de fichier invalide');
   }
   if (!/\.gguf$/i.test(file)) throw invalid('seuls les fichiers .gguf sont acceptés');
+  // Modèle découpé en plusieurs fichiers : un seul morceau ne se charge pas.
+  if (/-\d{5}-of-\d{5}\.gguf$/i.test(file)) throw invalid('modèle en plusieurs morceaux : non pris en charge');
   return file;
 }
 
@@ -67,12 +70,8 @@ function checkRevision(revision: string): string {
   return revision;
 }
 
-/** Hôtes permis : `huggingface.co` et ses CDN, en https, port par défaut, sans identifiants. */
-export function isAllowedHfHost(url: URL): boolean {
-  if (url.protocol !== 'https:' || url.username || url.password || url.port) return false;
-  const host = url.hostname.toLowerCase();
-  return host === 'huggingface.co' || host.endsWith('.huggingface.co') || host === 'hf.co' || host.endsWith('.hf.co');
-}
+/** Hôtes permis (motifs exacts, partagés avec `scripts/fetch-llm.mjs`). */
+export { isAllowedHfHost };
 
 /** Dépôt + fichier (+ révision), ou URL `https://huggingface.co/<dépôt>/(resolve|blob)/<révision>/<fichier>`. */
 export function parseHfRef(input: { repo: string; file: string; revision?: string } | { url: string }): HfRef {
@@ -96,13 +95,20 @@ export function parseHfRef(input: { repo: string; file: string; revision?: strin
   return { repo: checkRepo(input.repo), file: checkFile(input.file), revision: checkRevision(input.revision ?? 'main') };
 }
 
-/** Identifiant d'un GGUF ajouté : `<propriétaire>--<nom>--<fichier sans .gguf>` en minuscules. */
-export function customModelId(ref: HfRef): string {
-  const base = ref.file.split('/').pop()!.replace(/\.gguf$/i, '');
-  return `${ref.repo.replace('/', '--')}--${base}`
+/**
+ * Identifiant d'un GGUF ajouté : dépôt et chemin complet du fichier en minuscules (`/` → `--`),
+ * tronqués, suivis de 8 caractères de l'empreinte de `dépôt/fichier` exact : deux fichiers
+ * distincts (casse, dossier, troncature) n'ont jamais le même identifiant.
+ */
+export function customModelId(ref: Pick<HfRef, 'repo' | 'file'>): string {
+  const hash = createHash('sha256').update(`${ref.repo}/${ref.file}`).digest('hex').slice(0, 8);
+  const slug = `${ref.repo}/${ref.file.replace(/\.gguf$/i, '')}`
     .toLowerCase()
+    .replaceAll('/', '--')
     .replace(/[^a-z0-9._-]/g, '-')
-    .slice(0, 128);
+    .slice(0, 118)
+    .replace(/[-._]+$/, '');
+  return `${slug}-${hash}`;
 }
 
 const resolveUrl = (repo: string, revision: string, file: string) => `${HF_ORIGIN}/${repo}/resolve/${revision}/${file}`;
@@ -176,6 +182,7 @@ export class LocalModelStore {
   private readonly onProgress: (p: LocalDownloadProgress) => void;
   private readonly now: () => number;
   private readonly active = new Map<string, Active>();
+  private manifestLock: Promise<void> = Promise.resolve();
 
   constructor(modelsDir: string, deps: LocalStoreDeps = {}) {
     this.dir = join(modelsDir, LLM_SUBDIR);
@@ -335,7 +342,7 @@ export class LocalModelStore {
       }
     }
     if (own) {
-      await this.writeManifest(custom.filter((m) => m.id !== id));
+      await this.updateManifest((models) => models.filter((m) => m.id !== id));
       removed = true;
     }
     return removed;
@@ -377,6 +384,8 @@ export class LocalModelStore {
     const sibling = info.data.siblings.find((s) => s.rfilename === ref.file);
     if (!sibling) throw new LocalStoreError('not_found', 'fichier absent du dépôt');
     const sha = sibling.lfs?.sha256;
+    const sizeBytes = sibling.lfs?.size ?? sibling.size;
+    if (sizeBytes === undefined) throw new LocalStoreError('unknown_size', 'taille du fichier inconnue');
     const license = info.data.cardData?.license;
     return {
       id,
@@ -385,7 +394,7 @@ export class LocalModelStore {
       repo: ref.repo,
       revision: info.data.sha,
       hfFile: ref.file,
-      sizeBytes: sibling.lfs?.size ?? sibling.size ?? null,
+      sizeBytes,
       sha256: sha && /^[0-9a-f]{64}$/.test(sha) ? sha : null,
       license: typeof license === 'string' ? license : null,
       source: 'custom',
@@ -404,8 +413,7 @@ export class LocalModelStore {
       active.progress.totalBytes = target.sizeBytes;
       const installed = await this.fetchFile(target, signal, emit);
       if (target.source === 'custom') {
-        const others = this.readManifest().filter((m) => m.id !== id);
-        await this.writeManifest([...others, { ...installed, source: 'custom' }]);
+        await this.updateManifest((models) => [...models.filter((m) => m.id !== id), { ...installed, source: 'custom' }]);
       }
       emit({ state: 'done', receivedBytes: installed.sizeBytes ?? active.progress.receivedBytes, totalBytes: installed.sizeBytes });
       return installed;
@@ -445,9 +453,19 @@ export class LocalModelStore {
       license: target.license,
       source: target.source,
     });
-    // Fichier valide déjà là : jamais écrasé ni retéléchargé.
-    if (target.sizeBytes !== null && this.hasFile(target.file, target.sizeBytes)) {
-      return result(target.sha256, 'hf', target.sizeBytes);
+    // Fichier valide déjà là : jamais écrasé ni retéléchargé ; d'une autre provenance (autre
+    // commit ou autre fichier du dépôt) : refusé, l'utilisateur le supprime d'abord.
+    if (target.source === 'recommended') {
+      if (target.sizeBytes !== null && target.sha256 !== null && this.hasFile(target.file, target.sizeBytes)) {
+        return result(target.sha256, 'hf', target.sizeBytes);
+      }
+    } else {
+      const own = this.readManifest().find((m) => m.id === target.id);
+      if (own && this.hasFile(own.file, own.sizeBytes)) {
+        const same = own.repo === target.repo && own.hfFile === target.hfFile && own.revision === target.revision;
+        if (same && (target.sha256 === null || own.sha256 === target.sha256)) return { ...own };
+        throw new LocalStoreError('exists', 'déjà installé depuis un autre commit : à supprimer avant de le remplacer');
+      }
     }
 
     // Reprise seulement si le fichier partiel vient du même commit et du même contenu attendu.
@@ -457,6 +475,8 @@ export class LocalModelStore {
       const previous = await readFile(metaPath, 'utf8').then(JSON.parse, () => null);
       offset = JSON.stringify(previous) === JSON.stringify(meta) ? statSync(partPath).size : -1;
       if (target.sizeBytes !== null && offset > target.sizeBytes) offset = -1;
+      // Sans empreinte attendue, un fichier partiel n'est jamais repris (rien ne le vérifierait).
+      if (target.sha256 === null) offset = -1;
       if (offset < 0) {
         await rm(partPath, { force: true });
         offset = 0;
@@ -466,7 +486,12 @@ export class LocalModelStore {
 
     if (target.sizeBytes !== null) {
       const free = await this.freeBytes();
-      if (free !== null && free < target.sizeBytes - offset + DISK_MARGIN_BYTES) {
+      // Les autres téléchargements en cours ont déjà besoin de leur reste.
+      let pending = 0;
+      for (const [id, other] of this.active) {
+        if (id !== target.id && other.target?.sizeBytes) pending += Math.max(0, other.target.sizeBytes - other.progress.receivedBytes);
+      }
+      if (free !== null && free < target.sizeBytes - offset + pending + DISK_MARGIN_BYTES) {
         throw new LocalStoreError('disk_full', 'espace disque insuffisant');
       }
     }
@@ -621,12 +646,23 @@ export class LocalModelStore {
     });
   }
 
-  private async writeManifest(models: InstalledModel[]): Promise<void> {
-    await mkdir(this.dir, { recursive: true });
-    const path = join(this.dir, MANIFEST);
-    const tmp = `${path}.${process.pid}.tmp`;
-    await writeFile(tmp, JSON.stringify({ models }, null, 2));
-    await rename(tmp, path);
+  /** Lecture-modification-écriture du manifeste, une à la fois ; fichier temporaire unique. */
+  private updateManifest(change: (models: InstalledModel[]) => InstalledModel[]): Promise<void> {
+    const next = this.manifestLock.then(async () => {
+      const models = change(this.readManifest());
+      await mkdir(this.dir, { recursive: true });
+      const path = join(this.dir, MANIFEST);
+      const tmp = `${path}.${process.pid}.${randomUUID()}.tmp`;
+      try {
+        await writeFile(tmp, JSON.stringify({ models }, null, 2));
+        await rename(tmp, path);
+      } catch (e) {
+        await rm(tmp, { force: true });
+        throw e;
+      }
+    });
+    this.manifestLock = next.catch(() => {});
+    return next;
   }
 }
 

@@ -11,7 +11,7 @@ import { cpus, totalmem } from 'node:os';
 import type { HardwareInfo } from '@ifa/protocol';
 import { LOCAL_AGENT_PROMPT_FR } from '../src/agent/prompts.fr.js';
 import { classify, type Route } from '../src/models/local/classifier.js';
-import { LocalLlama, nodeLlamaBackend } from '../src/models/local/llama.js';
+import { LocalLlama } from '../src/models/local/llama.js';
 import { isActiveTier, localModelFor } from '../src/models/local/tiers.js';
 import { createRegistry } from '../src/tools/registry.js';
 
@@ -82,7 +82,7 @@ const tools = createRegistry({
   settings: { get: () => null },
   now: () => new Date(),
 }).toJsonSchemas();
-const local = new LocalLlama({ modelsDir: dir, llmDir: dir, model, tier, hardware: hw, residency: 'resident', backend: nodeLlamaBackend });
+const local = new LocalLlama({ modelsDir: dir, llmDir: dir, model, tier, hardware: hw, residency: 'resident' });
 if (local.state() === 'absent') {
   console.error(`modèle absent : node scripts/fetch-llm.mjs ${dir} --tier ${tier}`);
   process.exit(1);

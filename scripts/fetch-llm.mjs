@@ -14,6 +14,7 @@ import { dirname, join, resolve } from 'node:path';
 import { Readable } from 'node:stream';
 import { pipeline } from 'node:stream/promises';
 import { fileURLToPath } from 'node:url';
+import { isAllowedHfHost } from './hf-hosts.mjs';
 
 const here = dirname(fileURLToPath(import.meta.url));
 const { models } = JSON.parse(readFileSync(join(here, 'llm-models.json'), 'utf8'));
@@ -46,17 +47,11 @@ else {
   console.error(`palier ${tier}`);
 }
 
-const allowed = (url) =>
-  url.protocol === 'https:' &&
-  !url.username &&
-  !url.password &&
-  !url.port &&
-  (url.hostname === 'huggingface.co' || url.hostname.endsWith('.huggingface.co') || url.hostname.endsWith('.hf.co'));
 
 async function get(url) {
   let current = new URL(url);
   for (let hop = 0; hop <= 5; hop++) {
-    if (!allowed(current)) fail(`hôte refusé : ${current.host}`);
+    if (!isAllowedHfHost(current)) fail(`hôte refusé : ${current.host}`);
     const res = await fetch(current, { redirect: 'manual', credentials: 'omit', headers: { 'user-agent': 'ifa-dev' } });
     if (res.status < 300 || res.status >= 400) return res;
     await res.body?.cancel();

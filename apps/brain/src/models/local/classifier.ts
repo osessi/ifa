@@ -33,36 +33,43 @@ function routeGrammar(model: LoadedModel): Promise<unknown> {
  * plus ; au-delà de 3 s, l'appel est annulé et `ModelError` est levée.
  */
 export async function classify(text: string, local: LocalLlama, opts: { timeoutMs?: number; signal?: AbortSignal } = {}): Promise<Route> {
-  const controller = new AbortController();
   const timeoutMs = opts.timeoutMs ?? CLASSIFY_TIMEOUT_MS;
-  const onAbort = () => controller.abort(opts.signal?.reason);
-  opts.signal?.addEventListener('abort', onAbort, { once: true });
-  let timer: ReturnType<typeof setTimeout> | undefined;
-  const timeout = new Promise<never>((_, reject) => {
-    timer = setTimeout(() => {
-      controller.abort(new ModelError('provider', 'classifieur : délai dépassé'));
-      reject(new ModelError('provider', 'classifieur : délai dépassé'));
-    }, timeoutMs);
-  });
+  opts.signal?.throwIfAborted();
   try {
-    const run = local.withSequence(1, async (chat, model) => {
-      const grammar = await routeGrammar(model);
-      const response = await chat.generateResponse(
-        [
-          { type: 'system', text: CLASSIFIER_PROMPT_FR },
-          { type: 'user', text },
-        ],
-        { grammar, maxTokens: CLASSIFY_MAX_TOKENS, signal: controller.signal },
-      );
-      return parseRoute(response.response);
+    return await local.withSequence(1, async (chat, model) => {
+      // Le délai court à partir du modèle chargé et de la séquence libre (le chargement n'y compte pas).
+      const controller = new AbortController();
+      const onAbort = () => controller.abort(opts.signal?.reason);
+      opts.signal?.addEventListener('abort', onAbort, { once: true });
+      let timer: ReturnType<typeof setTimeout> | undefined;
+      const timeout = new Promise<never>((_, reject) => {
+        timer = setTimeout(() => {
+          const error = new ModelError('provider', 'classifieur : délai dépassé');
+          controller.abort(error);
+          reject(error);
+        }, timeoutMs);
+      });
+      try {
+        const run = (async () => {
+          const grammar = await routeGrammar(model);
+          const response = await chat.generateResponse(
+            [
+              { type: 'system', text: CLASSIFIER_PROMPT_FR },
+              { type: 'user', text },
+            ],
+            { grammar, maxTokens: CLASSIFY_MAX_TOKENS, signal: controller.signal },
+          );
+          return parseRoute(response.response);
+        })();
+        return await Promise.race([run, timeout]);
+      } finally {
+        clearTimeout(timer);
+        opts.signal?.removeEventListener('abort', onAbort);
+      }
     });
-    return await Promise.race([run, timeout]);
   } catch (e) {
     if (opts.signal?.aborted) throw opts.signal.reason ?? e;
     throw e instanceof ModelError ? e : new ModelError('provider', `classifieur : ${String((e as Error)?.message ?? e)}`);
-  } finally {
-    clearTimeout(timer);
-    opts.signal?.removeEventListener('abort', onAbort);
   }
 }
 

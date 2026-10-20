@@ -3,7 +3,7 @@ import { existsSync, mkdirSync, readFileSync, readdirSync, writeFileSync } from 
 import { join } from 'node:path';
 import { describe, expect, it } from 'vitest';
 import type { HardwareInfo, LocalDownloadProgress } from '@ifa/protocol';
-import { LocalModelStore, LocalStoreError, isAllowedHfHost, parseHfRef } from '../src/models/local/download.js';
+import { LocalModelStore, LocalStoreError, customModelId, isAllowedHfHost, parseHfRef } from '../src/models/local/download.js';
 import type { LocalModelEntry } from '../src/models/local/tiers.js';
 import { useTempDir } from './helpers.js';
 
@@ -47,7 +47,9 @@ interface Seen {
  * Faux Hugging Face : `resolve` → 302 vers le CDN (ou vers `redirectTo`), le CDN sert `body`
  * (plages prises en charge si `ranges`). L'API de dépôt rend `api`.
  */
-function fakeHf(opts: { body?: Buffer; ranges?: boolean; redirectTo?: string; api?: unknown; apiStatus?: number; slow?: Promise<void> } = {}) {
+function fakeHf(
+  opts: { body?: Buffer; ranges?: boolean; redirectTo?: string; api?: unknown; apiStatus?: number; slow?: Promise<void>; loop?: boolean; badRange?: boolean } = {},
+) {
   const seen: Seen[] = [];
   const body = opts.body ?? BYTES;
   const fetch = (async (input: string | URL | Request, init: RequestInit = {}) => {
@@ -59,6 +61,9 @@ function fakeHf(opts: { body?: Buffer; ranges?: boolean; redirectTo?: string; ap
     }
     if (u.host === 'huggingface.co' && u.pathname.includes('/resolve/')) {
       return new Response(null, { status: 302, headers: { location: opts.redirectTo ?? `https://cas-bridge.xethub.hf.co/xet/${u.pathname.split('/').pop()}?sig=1` } });
+    }
+    if (u.host.endsWith('.hf.co') && opts.loop) {
+      return new Response(null, { status: 302, headers: { location: `${url}x` } });
     }
     if (u.host.endsWith('.hf.co')) {
       const range = new Headers(init.headers).get('range');
@@ -75,7 +80,7 @@ function fakeHf(opts: { body?: Buffer; ranges?: boolean; redirectTo?: string; ap
         },
       });
       const headers: Record<string, string> = { 'content-length': String(slice.length) };
-      if (start > 0) headers['content-range'] = `bytes ${start}-${body.length - 1}/${body.length}`;
+      if (start > 0) headers['content-range'] = `bytes ${opts.badRange ? 0 : start}-${body.length - 1}/${body.length}`;
       if (init.signal) init.signal.addEventListener('abort', () => stream.cancel().catch(() => {}));
       return new Response(stream, { status: start > 0 ? 206 : 200, headers });
     }
@@ -127,11 +132,50 @@ describe('références Hugging Face', () => {
     for (const ref of bad) expect(() => parseHfRef(ref), JSON.stringify(ref)).toThrow(LocalStoreError);
   });
 
+  it('custom_ids_never_collide', () => {
+    const ids = [
+      { repo: 'a/b', file: 'x/m.gguf' },
+      { repo: 'a/b', file: 'y/m.gguf' },
+      { repo: 'A/b', file: 'm.gguf' },
+      { repo: 'a/b', file: 'm.gguf' },
+      { repo: 'a/b', file: 'M.gguf' },
+      { repo: 'o/' + 'n'.repeat(96), file: 'a'.repeat(150) + '1.gguf' },
+      { repo: 'o/' + 'n'.repeat(96), file: 'a'.repeat(150) + '2.gguf' },
+    ].map((r) => customModelId({ ...r }));
+    expect(new Set(ids).size).toBe(ids.length);
+    for (const id of ids) {
+      expect(id).toMatch(/^[a-z0-9][a-z0-9._-]{0,127}$/);
+      expect(id).toContain('--');
+    }
+    expect(customModelId({ repo: 'Org/Small-GGUF', file: 'sub/Small-Q8_0.gguf' })).toMatch(/^org--small-gguf--sub--small-q8_0-[0-9a-f]{8}$/);
+  });
+
+  it('split_shards_refused', () => {
+    expect(() => parseHfRef({ repo: 'a/b', file: 'Big-Q4_K_M-00001-of-00003.gguf' })).toThrow(LocalStoreError);
+  });
+
+  it('host_allowlist_shared_with_fetch_script', () => {
+    const script = readFileSync(new URL('../../../scripts/fetch-llm.mjs', import.meta.url), 'utf8');
+    expect(script).toContain("from './hf-hosts.mjs'");
+  });
+
   it('allowlists_hf_hosts_only', () => {
-    for (const ok of ['huggingface.co', 'cdn-lfs.huggingface.co', 'cdn-lfs-us-1.hf.co', 'cas-bridge.xethub.hf.co', 'us.aws.cdn.hf.co']) {
+    for (const ok of ['huggingface.co', 'hf.co', 'cdn-lfs.huggingface.co', 'cdn-lfs-us-1.huggingface.co', 'cdn-lfs.hf.co', 'cdn-lfs-us-1.hf.co', 'cas-bridge.xethub.hf.co', 'us.aws.cdn.hf.co']) {
       expect(isAllowedHfHost(new URL(`https://${ok}/x`)), ok).toBe(true);
     }
-    for (const bad of ['https://hf.co.evil.test/x', 'https://evilhf.co/x', 'http://cdn-lfs.hf.co/x', 'https://huggingface.com/x', 'https://u:p@cdn-lfs.hf.co/x']) {
+    for (const bad of [
+      'https://hf.co.evil.test/x',
+      'https://evilhf.co/x',
+      'http://cdn-lfs.hf.co/x',
+      'https://huggingface.com/x',
+      'https://u:p@cdn-lfs.hf.co/x',
+      // Sous-domaines non listés : refusés (motifs exacts).
+      'https://evil.hf.co/x',
+      'https://spaces.huggingface.co/x',
+      'https://xethub.hf.co/x',
+      'https://cdn.hf.co.evil.test/x',
+      'https://cdn-lfs.hf.co:8443/x',
+    ]) {
       expect(isAllowedHfHost(new URL(bad)), bad).toBe(false);
     }
   });
@@ -275,9 +319,10 @@ describe('LocalModelStore', () => {
     const hf = fakeHf({ body, api });
     const { s, llm } = store(hf.fetch);
     const model = await s.download({ url: 'https://huggingface.co/Org/Small-GGUF/resolve/main/sub/Small-Q8_0.gguf' });
+    const id = customModelId({ repo: 'Org/Small-GGUF', file: 'sub/Small-Q8_0.gguf' });
     expect(model).toMatchObject({
-      id: 'org--small-gguf--small-q8_0',
-      file: 'org--small-gguf--small-q8_0.gguf',
+      id,
+      file: `${id}.gguf`,
       repo: 'Org/Small-GGUF',
       revision: 'c'.repeat(40),
       sha256: sha,
@@ -289,11 +334,11 @@ describe('LocalModelStore', () => {
     expect(readFileSync(join(llm, model.file))).toEqual(body);
     // Relu par un nouveau magasin (manifeste dans le dossier des modèles).
     const again = new LocalModelStore(join(llm, '..'), { fetch: hf.fetch, statfs: bigDisk, catalog: [entry] });
-    expect(again.installed().map((m) => m.id)).toEqual(['org--small-gguf--small-q8_0']);
-    expect(again.find('org--small-gguf--small-q8_0')).toMatchObject({ file: 'org--small-gguf--small-q8_0.gguf' });
+    expect(again.installed().map((m) => m.id)).toEqual([id]);
+    expect(again.find(id)).toMatchObject({ file: `${id}.gguf` });
     const library = again.library(hw, { profile: 'auto', override: null });
     expect(library.find((m) => m.source === 'custom')).toMatchObject({ installed: true, recommended: false, tiers: [] });
-    expect(await again.delete('org--small-gguf--small-q8_0')).toBe(true);
+    expect(await again.delete(id)).toBe(true);
     expect(again.installed()).toEqual([]);
   });
 
@@ -335,6 +380,80 @@ describe('LocalModelStore', () => {
     expect(model).toMatchObject({ sha256: createHash('sha256').update(body).digest('hex'), shaSource: 'computed' });
   });
 
+  it('unhashed_custom_file_keeps_computed_label_and_never_resumes', async () => {
+    const body = Buffer.from('GGUF tiny body');
+    const api = { sha: 'd'.repeat(40), siblings: [{ rfilename: 'm.gguf', size: body.length }] };
+    const hf = fakeHf({ body, api });
+    const { s, llm } = store(hf.fetch);
+    const id = customModelId({ repo: 'a/b', file: 'm.gguf' });
+    // Fichier partiel d'une version non hachée : jamais repris.
+    mkdirSync(llm, { recursive: true });
+    writeFileSync(join(llm, `${id}.gguf.part`), body.subarray(0, 4));
+    writeFileSync(join(llm, `${id}.gguf.part.json`), JSON.stringify({ revision: 'd'.repeat(40), sha256: null, sizeBytes: body.length }));
+    const first = await s.download({ repo: 'a/b', file: 'm.gguf' });
+    expect(first.shaSource).toBe('computed');
+    expect(new Headers(hf.seen[2]!.init.headers).get('range')).toBeNull();
+    // Déjà installé, même provenance : pas de nouveau fichier, étiquette inchangée.
+    const again = await s.download({ repo: 'a/b', file: 'm.gguf' });
+    expect(again).toMatchObject({ shaSource: 'computed', sha256: first.sha256 });
+    expect(hf.seen.filter((r) => r.url.includes('/resolve/'))).toHaveLength(1);
+  });
+
+  it('valid_file_of_other_provenance_never_overwritten', async () => {
+    const body = Buffer.from('GGUF v1');
+    const sha = createHash('sha256').update(body).digest('hex');
+    const v1 = { sha: 'c'.repeat(40), siblings: [{ rfilename: 'm.gguf', size: body.length, lfs: { sha256: sha, size: body.length } }] };
+    const dir = tmp();
+    const deps = { statfs: bigDisk, catalog: [entry] };
+    await new LocalModelStore(dir, { ...deps, fetch: fakeHf({ body, api: v1 }).fetch }).download({ repo: 'a/b', file: 'm.gguf' });
+    // Le dépôt a changé de commit : le fichier installé n'est pas remplacé en silence.
+    const v2body = Buffer.from('GGUF v2');
+    const v2 = { sha: 'e'.repeat(40), siblings: [{ rfilename: 'm.gguf', size: v2body.length, lfs: { sha256: createHash('sha256').update(v2body).digest('hex'), size: v2body.length } }] };
+    const hf2 = fakeHf({ body: v2body, api: v2 });
+    const s2 = new LocalModelStore(dir, { ...deps, fetch: hf2.fetch });
+    await expect(s2.download({ repo: 'a/b', file: 'm.gguf' })).rejects.toMatchObject({ code: 'exists' });
+    expect(hf2.seen.filter((r) => r.url.includes('/resolve/'))).toEqual([]);
+    const id = customModelId({ repo: 'a/b', file: 'm.gguf' });
+    expect(readFileSync(join(dir, 'llm', `${id}.gguf`))).toEqual(body);
+    expect(s2.find(id)).toMatchObject({ revision: 'c'.repeat(40) });
+  });
+
+  it('concurrent_completions_keep_every_manifest_entry', async () => {
+    const body = Buffer.from('GGUF shared');
+    const api = { sha: 'f'.repeat(40), siblings: [{ rfilename: 'm.gguf', size: body.length }] };
+    const { s } = store(fakeHf({ body, api }).fetch);
+    const repos = ['a/b', 'a/c', 'a/d', 'a/e'];
+    await Promise.all(repos.map((repo) => s.download({ repo, file: 'm.gguf' })));
+    expect(s.installed().map((m) => m.repo).sort()).toEqual(repos);
+    // Suppression pendant qu'un autre téléchargement se termine : chacun garde son effet.
+    await Promise.all([s.delete(customModelId({ repo: 'a/b', file: 'm.gguf' })), s.download({ repo: 'a/f', file: 'm.gguf' })]);
+    expect(s.installed().map((m) => m.repo).sort()).toEqual(['a/c', 'a/d', 'a/e', 'a/f']);
+  });
+
+  it('concurrent_downloads_share_the_disk_check', async () => {
+    let release!: () => void;
+    const slow = new Promise<void>((r) => (release = r));
+    const second: LocalModelEntry = { ...entry, id: 'tiny2-q4km', file: 'Tiny2-Q4_K_M.gguf' };
+    const free = BigInt(BYTES.length + Math.floor(BYTES.length / 4) + 512 * 1024 * 1024);
+    const { s, events } = store(fakeHf({ slow }).fetch, { catalog: [entry, second], statfs: async () => ({ bavail: free, bsize: 1n }) });
+    s.start({ id: 'tiny-q4km' });
+    await waitFor(() => events.some((e) => e.id === 'tiny-q4km' && e.receivedBytes > 0));
+    await expect(s.download({ id: 'tiny2-q4km' })).rejects.toMatchObject({ code: 'disk_full' });
+    release();
+    await waitFor(() => events.some((e) => e.id === 'tiny-q4km' && e.state === 'done'));
+  });
+
+  it('redirect_hop_limit_and_wrong_content_range', async () => {
+    await expect(store(fakeHf({ loop: true }).fetch).s.download({ id: 'tiny-q4km' })).rejects.toMatchObject({ code: 'network' });
+    const hf = fakeHf({ badRange: true });
+    const { s, llm } = store(hf.fetch);
+    mkdirSync(llm, { recursive: true });
+    writeFileSync(join(llm, 'Tiny-Q4_K_M.gguf.part'), BYTES.subarray(0, 100));
+    writeFileSync(join(llm, 'Tiny-Q4_K_M.gguf.part.json'), JSON.stringify({ revision: REV, sha256: SHA, sizeBytes: BYTES.length }));
+    await expect(s.download({ id: 'tiny-q4km' })).rejects.toMatchObject({ code: 'network' });
+    expect(existsSync(join(llm, 'Tiny-Q4_K_M.gguf'))).toBe(false);
+  });
+
   it('custom_gguf_refusals', async () => {
     const cases: [unknown, number, string][] = [
       [{ sha: 'e'.repeat(40), gated: 'manual', siblings: [{ rfilename: 'm.gguf', size: 1 }] }, 200, 'gated'],
@@ -342,6 +461,8 @@ describe('LocalModelStore', () => {
       [{}, 404, 'not_found'],
       [{}, 401, 'gated'],
       [{ sha: 'not-a-commit', siblings: [{ rfilename: 'm.gguf', size: 1 }] }, 200, 'not_found'],
+      // Taille inconnue : refusé (espace disque non vérifiable).
+      [{ sha: 'e'.repeat(40), siblings: [{ rfilename: 'm.gguf' }] }, 200, 'unknown_size'],
     ];
     for (const [api, apiStatus, code] of cases) {
       const hf = fakeHf({ api, apiStatus });

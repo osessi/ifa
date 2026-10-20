@@ -3,104 +3,15 @@ import { join } from 'node:path';
 import type { HardwareInfo, LocalModelState, Residency } from '@ifa/protocol';
 import type { ChatHistoryItem, ChatModelFunctionCall, ChatModelFunctions, GbnfJsonSchema } from 'node-llama-cpp';
 import { log } from '../../log.js';
+import { BackendCrashError, type ChatLike, type ChatResponse, type GenerateOptions, type LlamaBackend, type LoadedModel, type LoadOptions } from './backend.js';
+import { workerBackend } from './worker-client.js';
 import { ModelError, type ChatMessage, type CompleteRequest, type CompleteResult, type ModelClient, type ToolCall, type ToolDef } from '../types.js';
-import { ON_DEMAND_IDLE_MS, TIERS, threadsFor, type ActiveTierId } from './tiers.js';
+import { ON_DEMAND_IDLE_MS, TIERS, metalUsable, threadsFor, type ActiveTierId } from './tiers.js';
 
 /** Dossier des fichiers GGUF dans `modelsDir`. */
 export const LLM_SUBDIR = 'llm';
 
-export interface LoadOptions {
-  modelPath: string;
-  gpu: 'metal' | false;
-  contextSize: number;
-  threads: number;
-  /** Séquence 0 : l'agent ; séquence 1 : le classifieur (chacune garde son cache de préfixe). */
-  sequences: 2;
-}
-
-export interface GenerateOptions {
-  functions?: ChatModelFunctions;
-  grammar?: unknown;
-  maxTokens: number;
-  signal?: AbortSignal;
-  onTextChunk?: (text: string) => void;
-  lastEvaluationContextWindow?: { history?: ChatHistoryItem[]; minimumOverlapPercentageToPreventContextShift?: number };
-}
-
-/** Réponse de `LlamaChat.generateResponse`, réduite à ce que le cerveau lit. */
-export interface ChatResponse {
-  response: string;
-  functionCalls?: { functionName: string; params: unknown; raw?: unknown }[];
-  lastEvaluation: { cleanHistory: ChatHistoryItem[]; contextWindow: ChatHistoryItem[] };
-  metadata: { stopReason: string };
-}
-
-/** `LlamaChat` sur une séquence du contexte. */
-export interface ChatLike {
-  generateResponse(history: ChatHistoryItem[], options: GenerateOptions): Promise<ChatResponse>;
-  /** Jetons consommés par la séquence depuis son ouverture. */
-  tokens?(): { input: number; output: number };
-}
-
-export interface LoadedModel {
-  chat(sequence: 0 | 1): ChatLike;
-  /** Grammaire GBNF compilée (sortie contrainte). */
-  grammar(gbnf: string): Promise<unknown>;
-  dispose(): Promise<void>;
-}
-
-/** Accès à `node-llama-cpp` (tests : faux `LlamaChat`, aucun modèle chargé). */
-export interface LlamaBackend {
-  load(opts: LoadOptions): Promise<LoadedModel>;
-}
-
-/**
- * `node-llama-cpp`, chargé seulement au premier modèle : binaire précompilé de la plate-forme,
- * jamais de compilation ni de téléchargement ; journaux de llama.cpp vers stderr.
- */
-export const nodeLlamaBackend: LlamaBackend = {
-  async load({ modelPath, gpu, contextSize, threads, sequences }) {
-    const { getLlama, LlamaChat, LlamaLogLevel, resolveChatWrapper } = await import('node-llama-cpp');
-    const llama = await getLlama({
-      gpu,
-      build: 'never',
-      skipDownload: true,
-      progressLogs: false,
-      logLevel: LlamaLogLevel.warn,
-      logger: (level, message) => {
-        if (level === LlamaLogLevel.error || level === LlamaLogLevel.fatal) log.error(`llama.cpp: ${message}`);
-        else log.warn(`llama.cpp: ${message}`);
-      },
-    });
-    try {
-      const model = await llama.loadModel({ modelPath, gpuLayers: gpu ? 'auto' : 0 });
-      const context = await model.createContext({ contextSize, threads, sequences });
-      // Qwen3 : raisonnement désactivé (gabarit Qwen de node-llama-cpp) ; autres modèles : gabarit détecté.
-      const chatWrapper = resolveChatWrapper(model, { customWrapperSettings: { qwen: { thoughts: 'discourage' } } });
-      const chats = [0, 1].map(() => {
-        const sequence = context.getSequence();
-        const chat = new LlamaChat({ contextSequence: sequence, chatWrapper });
-        return {
-          generateResponse: (history: ChatHistoryItem[], options: GenerateOptions) =>
-            chat.generateResponse(history, options as Parameters<typeof chat.generateResponse>[1]) as Promise<ChatResponse>,
-          tokens: () => ({ input: sequence.tokenMeter.usedInputTokens, output: sequence.tokenMeter.usedOutputTokens }),
-        } satisfies ChatLike;
-      });
-      return {
-        chat: (index) => chats[index]!,
-        grammar: (gbnf) => llama.createGrammar({ grammar: gbnf }),
-        async dispose() {
-          await context.dispose();
-          await model.dispose();
-          await llama.dispose();
-        },
-      };
-    } catch (e) {
-      await llama.dispose().catch(() => {});
-      throw e;
-    }
-  },
-};
+export * from './backend.js';
 
 /** Fichier local d'un modèle de la bibliothèque (`<modelsDir>/llm/<file>`). */
 export interface LocalModelRef {
@@ -157,6 +68,8 @@ export class LocalLlama implements ModelClient {
   private callSeq = 0;
   private readonly lanes = [new Lane(), new Lane()] as const;
   private lastEvaluation: ChatResponse['lastEvaluation'] | null = null;
+  private crashes = 0;
+  private unavailable = false;
 
   constructor(opts: LocalLlamaOptions) {
     this.modelId = opts.model.id;
@@ -164,13 +77,14 @@ export class LocalLlama implements ModelClient {
     this.tier = opts.tier;
     this.residency = opts.residency;
     this.modelPath = join(opts.llmDir ?? join(opts.modelsDir, LLM_SUBDIR), opts.model.file);
-    this.backend = opts.backend ?? nodeLlamaBackend;
+    this.backend = opts.backend ?? workerBackend();
     this.enabled = opts.enabled ?? true;
     this.idleMs = opts.idleMs ?? ON_DEMAND_IDLE_MS;
     const tier = TIERS[opts.tier];
     this.loadOptions = {
       modelPath: this.modelPath,
-      gpu: tier.gpu ? 'metal' : false,
+      gpu: metalUsable(opts.hardware) ? 'metal' : false,
+      gpuLayers: tier.gpu && metalUsable(opts.hardware) ? 'auto' : 0,
       contextSize: tier.contextSize,
       threads: threadsFor(opts.tier, opts.hardware),
       sequences: 2,
@@ -180,6 +94,7 @@ export class LocalLlama implements ModelClient {
   /** `ready` : fichier présent (chargé, ou chargeable à la demande). */
   state(): LocalModelState {
     if (!this.enabled) return 'disabled';
+    if (this.unavailable) return 'unavailable';
     if (this.loading) return 'loading';
     if (this.loaded) return 'ready';
     return existsSync(this.modelPath) ? 'ready' : 'absent';
@@ -204,6 +119,7 @@ export class LocalLlama implements ModelClient {
     if (this.loaded) return Promise.resolve(this.loaded);
     if (this.loading) return this.loading;
     if (!this.enabled) return Promise.reject(new ModelError('provider', 'modèle local désactivé'));
+    if (this.unavailable) return Promise.reject(new ModelError('provider', 'modèle local indisponible (arrêts répétés)'));
     if (!existsSync(this.modelPath)) {
       return Promise.reject(new ModelError('provider', 'modèle local absent : à télécharger dans les réglages'));
     }
@@ -214,6 +130,7 @@ export class LocalLlama implements ModelClient {
         return model;
       })
       .catch((e: unknown) => {
+        if (e instanceof BackendCrashError) this.onCrash();
         throw e instanceof ModelError ? e : new ModelError('provider', `chargement du modèle local impossible : ${String((e as Error)?.message ?? e)}`);
       })
       .finally(() => {
@@ -228,7 +145,14 @@ export class LocalLlama implements ModelClient {
     this.clearIdle();
     try {
       const model = await this.ensureLoaded();
-      return await this.lanes[sequence].run(() => task(model.chat(sequence), model));
+      try {
+        return await this.lanes[sequence].run(() => task(model.chat(sequence), model));
+      } catch (e) {
+        if (!(e instanceof BackendCrashError)) throw e;
+        // Le processus du modèle s'est arrêté : relancé à la demande suivante, une seule fois.
+        if (this.loaded === model) this.onCrash();
+        throw new ModelError('provider', `le modèle local s’est arrêté : ${e.message}`);
+      }
     } finally {
       this.active--;
       this.armIdle();
@@ -251,7 +175,8 @@ export class LocalLlama implements ModelClient {
         });
       } catch (e) {
         if (req.signal.aborted) throw req.signal.reason ?? e;
-        throw e instanceof ModelError ? e : new ModelError('provider', `modèle local : ${String((e as Error)?.message ?? e)}`);
+        if (e instanceof ModelError || e instanceof BackendCrashError) throw e;
+        throw new ModelError('provider', `modèle local : ${String((e as Error)?.message ?? e)}`);
       }
       if (req.signal.aborted || response.metadata.stopReason === 'abort') {
         req.signal.throwIfAborted();
@@ -307,6 +232,17 @@ export class LocalLlama implements ModelClient {
       return { id, name: call.functionName, args: params, invalid: true };
     }
     return { id, name: call.functionName, args: dropNullOptionals(params as Record<string, unknown>, def) };
+  }
+
+  /** Arrêt du moteur : le premier relance le modèle à la demande suivante, le second le rend indisponible. */
+  private onCrash(): void {
+    const model = this.loaded;
+    this.loaded = null;
+    this.lastEvaluation = null;
+    this.clearIdle();
+    void model?.dispose().catch(() => {});
+    this.crashes++;
+    if (this.crashes >= 2) this.unavailable = true;
   }
 
   private clearIdle(): void {

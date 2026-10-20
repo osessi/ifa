@@ -1,4 +1,5 @@
-// Bundles the brain for the desktop app: dist/brain.mjs (ESM) plus what it loads at runtime:
+// Bundles the brain for the desktop app: dist/brain.mjs (ESM), dist/llm-worker.mjs (local model
+// process) plus what they load at runtime:
 //   dist/drizzle/                       SQL migrations
 //   dist/node_modules/better-sqlite3/   SQLCipher addon (JS + prebuilt .node for this platform)
 //   dist/node_modules/sqlite-vec*/      vector extension (+ its .dylib/.so/.dll for this platform)
@@ -39,6 +40,18 @@ await build({
   define: { __IFA_BUNDLED__: 'true' },
   // Bundled CommonJS dependencies may call require(); give them one in ESM.
   banner: { js: "import { createRequire as __ifaCreateRequire } from 'node:module'; const require = __ifaCreateRequire(import.meta.url);" },
+  logLevel: 'warning',
+});
+
+// Processus du modèle local (lancé par le cerveau, environnement vide) : seul à charger llama.cpp.
+await build({
+  entryPoints: [join(root, 'src/models/local/worker.ts')],
+  outfile: join(dist, 'llm-worker.mjs'),
+  bundle: true,
+  platform: 'node',
+  format: 'esm',
+  target: 'node22',
+  external: ['node-llama-cpp'],
   logLevel: 'warning',
 });
 

@@ -19,7 +19,8 @@ export type TierId = z.infer<typeof tierIdSchema>;
 export const residencySchema = z.enum(['resident', 'on_demand']);
 export type Residency = z.infer<typeof residencySchema>;
 
-export const localModelStateSchema = z.enum(['absent', 'loading', 'ready', 'disabled']);
+/** `unavailable` : le processus du modèle local s'est arrêté deux fois ; plus relancé. */
+export const localModelStateSchema = z.enum(['absent', 'loading', 'ready', 'disabled', 'unavailable']);
 export type LocalModelState = z.infer<typeof localModelStateSchema>;
 
 const roleSlot = z.object({
@@ -68,6 +69,10 @@ export const localDownloadErrorSchema = z.enum([
   'network',
   'busy',
   'io',
+  /** Fichier déjà installé depuis un autre commit : à supprimer avant de le remplacer. */
+  'exists',
+  /** Taille inconnue : espace disque non vérifiable, téléchargement refusé. */
+  'unknown_size',
 ]);
 export type LocalDownloadError = z.infer<typeof localDownloadErrorSchema>;
 

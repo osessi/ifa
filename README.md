@@ -30,7 +30,8 @@ cargo test --workspace
 ## Modèle local
 
 Le cerveau fait tourner un petit modèle sur la machine (llama.cpp par `node-llama-cpp`) pour les
-commandes simples et le routage. Le palier est choisi d'après le matériel (`apps/brain/src/models/local/tiers.ts`,
+commandes simples et le routage, dans un processus séparé (`llm-worker`) lancé avec un
+environnement vide : aucun secret n'y entre, et le cerveau ne charge jamais un GGUF lui-même. Le palier est choisi d'après le matériel (`apps/brain/src/models/local/tiers.ts`,
 seul endroit où figurent les modèles locaux) :
 
 | palier | condition | modèle | GPU | contexte |
@@ -54,7 +55,7 @@ l'attribuer à un rôle (`{ provider: 'local', model: <id> }`). Fichiers dans `<
 
 `pnpm install` ne compile jamais llama.cpp : le script d'installation de `node-llama-cpp` est ignoré
 (`pnpm.ignoredBuiltDependencies`) et le binaire précompilé de la plate-forme vient de ses paquets
-`@node-llama-cpp/*` ; `node apps/brain/build.mjs` copie ce seul binaire dans le paquet du cerveau.
+`@node-llama-cpp/*` ; `node apps/brain/build.mjs` copie ce seul binaire dans le paquet du cerveau (`dist/llm-worker.mjs` le charge).
 
 Banc d'essai (télécharge le modèle, processeur seul, aucune autorisation système) :
 
