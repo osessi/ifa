@@ -165,6 +165,8 @@ fn ring_keeps_last_1_5s() {
 fn mic_source_compiles_but_is_never_constructed() {
     // Pointeur de fonction uniquement : le micro n'est jamais ouvert dans les tests.
     let _open: fn() -> Result<MicSource, VoiceError> = MicSource::open_default;
+    let _dropped: fn(&MicSource) -> u64 = MicSource::dropped_samples;
+    let _glitches: fn(&MicSource) -> u64 = MicSource::stream_glitches;
     fn assert_source<T: AudioSource>() {}
     assert_source::<MicSource>();
 }
