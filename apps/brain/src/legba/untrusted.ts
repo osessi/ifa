@@ -23,19 +23,83 @@ export type UntrustedSource =
 
 const SOURCE_RE = /^[a-z_]{1,32}$/;
 
-/** Caractères invisibles tolérés entre les lettres d'une fausse balise (espaces, coupure, bidi…). */
-const GAP = '[\\s\\u00ad\\u200b-\\u200f\\u202a-\\u202e\\u2060-\\u2069\\ufeff]*';
 /**
- * `ifa` suivi de `:` ou `\uff1a`, quelle qu'en soit la forme : casse, sosies (cyrillique `і`/`а`,
- * pleine chasse), caractères invisibles entre les lettres et avant les deux-points ; avec ou sans
- * `<`, `\uff1c`, `&lt;` devant (le simple `ifa:` suffit à neutraliser toutes ces formes).
+ * Caractères qui ne se voient pas (ou presque) entre les lettres d'une fausse balise : espaces,
+ * formats invisibles (`\ufeff`, bidi, étiquettes `\u{e0020}`…), marques combinantes et sélecteurs
+ * de variante, remplissages hangûl, braille vide. Ils disparaissent du texte replié.
  */
-const TAG_LIKE = new RegExp(`[iIіІıｉＩӏ]${GAP}[fFｆＦ]${GAP}[aAаАａＡɑ]${GAP}[:\uff1a]`, 'gu');
+const GAP = /[\s\p{Cf}\p{M}\u115f\u1160\u3164\uffa0\u2800]/gu;
+
+/** Sosies que la décomposition de compatibilité ne ramène pas aux lettres latines ni au deux-points. */
+const LOOKALIKES: Readonly<Record<string, string>> = {
+  '\u0131': 'i', // ı
+  '\u0456': 'i', // і cyrillique
+  '\u04cf': 'i', // ӏ palotchka
+  '\u03b9': 'i', // ι grec
+  '\u026a': 'i', // ɪ petite capitale
+  '\u0192': 'f', // ƒ
+  '\u0430': 'a', // а cyrillique
+  '\u03b1': 'a', // α grec
+  '\u0251': 'a', // ɑ
+  '\u2236': ':', // ∶ rapport
+  '\u02d0': ':', // ː
+  '\u02f8': ':', // ˸
+  '\ua789': ':', // ꞉
+  '\u05c3': ':', // ׃
+  '\u205a': ':', // ⁚
+};
+
+/**
+ * Forme repliée d'un caractère : décomposition de compatibilité (NFKD, qui contient la
+ * normalisation NFKC : pleine chasse, lettres mathématiques, petits deux-points…), minuscules,
+ * sans marques combinantes ni caractères de `GAP`, sosies ramenés à leur lettre.
+ */
+function foldChar(c: string): string {
+  const base = c.normalize('NFKD').toLowerCase().normalize('NFKD').replace(GAP, '');
+  return Array.from(base, (x) => LOOKALIKES[x] ?? x).join('');
+}
+
+const ASCII_ONLY = /^[\x00-\x7f]*$/;
+const ASCII_TAG_LIKE = /i\s*f\s*a\s*(?=:)/gi;
+
+/**
+ * Positions (indices UTF-16 du contenu) des deux-points, ou de leurs sosies, qui terminent une
+ * forme `ifa:` une fois le texte replié caractère par caractère (`foldChar`) : casse, sosies,
+ * caractères invisibles ou combinants entre les lettres et avant les deux-points.
+ */
+function tagColons(content: string): number[] {
+  if (ASCII_ONLY.test(content)) {
+    return [...content.matchAll(ASCII_TAG_LIKE)].map((m) => m.index + m[0].length);
+  }
+  // Seuls i, f, a et le deux-points comptent : tout autre caractère replié coupe la forme.
+  const colons: number[] = [];
+  let state = 0; // lettres de « ifa » déjà vues
+  let offset = 0;
+  const cache = new Map<string, string>();
+  for (const c of content) {
+    let f = cache.get(c);
+    if (f === undefined) {
+      f = foldChar(c);
+      cache.set(c, f);
+    }
+    for (const x of f) {
+      if (state === 3 && x === ':') {
+        colons.push(offset);
+        state = 0;
+      } else {
+        state = x === 'i' ? 1 : (state === 1 && x === 'f') || (state === 2 && x === 'a') ? state + 1 : 0;
+      }
+    }
+    offset += c.length;
+  }
+  return colons;
+}
+
 const ZERO_WIDTH_SPACE = '\u200b';
 
 /**
  * Encadre un contenu non fiable entre des balises dont l'identifiant (`nonce`) est tiré au
- * hasard à chaque appel. Toute forme `ifa:` du contenu (`TAG_LIKE`) reçoit une espace sans chasse
+ * hasard à chaque appel. Toute forme `ifa:` du contenu (`tagColons`) reçoit une espace sans chasse
  * juste avant ses deux-points : `<ifa:` devient `<ifa\u200b:`, `</ifa:` devient `</ifa\u200b:`.
  * Le contenu ne peut donc contenir ni la balise fermante réelle ni rien qui s'en approche ; la
  * seule balise fermante est celle du nonce.
@@ -46,7 +110,13 @@ export function wrapUntrusted({ source, content }: { source: UntrustedSource; co
 } {
   if (!SOURCE_RE.test(source)) throw new Error('source de contenu externe invalide');
   const nonce = randomBytes(6).toString('hex');
-  const neutralised = content.replace(TAG_LIKE, (m) => m.slice(0, -1) + ZERO_WIDTH_SPACE + m.slice(-1));
+  let neutralised = '';
+  let from = 0;
+  for (const at of tagColons(content)) {
+    neutralised += content.slice(from, at) + ZERO_WIDTH_SPACE;
+    from = at;
+  }
+  neutralised += content.slice(from);
   return {
     text: `<ifa:donnees-externes source="${source}" id="${nonce}">\n${neutralised}\n</ifa:donnees-externes id="${nonce}">`,
     nonce,
