@@ -6,7 +6,8 @@ use std::path::{Path, PathBuf};
 use std::sync::Arc;
 
 use ifa_platform::macos::{
-    check_trash_target, hardware_from_raw, MacBiometric, MacSystem, RawSysctl, SAFE_HANDLERS,
+    check_trash_target, hardware_from_raw, signature_requirement, CodeSignatures, DefaultHandler,
+    MacBiometric, MacSystem, RawSysctl, SignatureVerifier, SAFE_HANDLERS,
 };
 use ifa_platform::{
     BiometricUnlock, MediaAction, OpenOutcome, OpenTarget, PlatformError, Player, RecordingRunner,
@@ -17,8 +18,34 @@ fn argv(parts: &[&str]) -> Vec<String> {
     parts.iter().map(|s| s.to_string()).collect()
 }
 
+/// Dossier des fausses applications « authentiques » : seules elles passent `fake_signature`.
+const GENUINE: &str = "/Applications/Authentiques";
+
+/// Application authentique simulée d'identifiant `id`.
+fn genuine(id: &str) -> Option<DefaultHandler> {
+    Some(DefaultHandler {
+        bundle_id: id.to_string(),
+        app: PathBuf::from(format!("{GENUINE}/{id}.app")),
+    })
+}
+
+/// Sosie : une application quelconque qui se déclare sous l'identifiant `id`.
+fn lookalike(id: &str) -> Option<DefaultHandler> {
+    Some(DefaultHandler {
+        bundle_id: id.to_string(),
+        app: PathBuf::from(format!("/Users/autre/Applications/{id}.app")),
+    })
+}
+
+/// Faux contrôle de signature : seule une application authentique satisfait l'exigence, et
+/// seulement celle qui est liée à son propre identifiant (jamais Security.framework en test).
+fn fake_signature(app: &Path, requirement: &str) -> bool {
+    let id = app.file_stem().unwrap().to_str().unwrap();
+    app.starts_with(GENUINE) && requirement.starts_with(&format!("identifier \"{id}\" and "))
+}
+
 /// Application par défaut simulée, selon l'extension (jamais LaunchServices en test).
-fn fake_handler(path: &Path) -> Option<String> {
+fn fake_handler(path: &Path) -> Option<DefaultHandler> {
     let ext = path
         .extension()
         .map(|e| e.to_string_lossy().to_lowercase())
@@ -31,13 +58,14 @@ fn fake_handler(path: &Path) -> Option<String> {
         "csv" => return None,
         _ => "com.example.Other",
     };
-    Some(id.to_string())
+    genuine(id)
 }
 
 fn system_in(home: &Path) -> (MacSystem<Arc<RecordingRunner>>, Arc<RecordingRunner>) {
     let runner = Arc::new(RecordingRunner::new());
     let sys = MacSystem::with_home(runner.clone(), home.to_path_buf())
-        .with_handlers(Arc::new(fake_handler));
+        .with_handlers(Arc::new(fake_handler))
+        .with_signatures(Arc::new(fake_signature));
     (sys, runner)
 }
 
@@ -630,15 +658,17 @@ fn open_path_reveals_unless_handler_is_safe() {
         let (profile, office) = (profile.clone(), office.clone());
         move |p: &Path| {
             if p == profile {
-                Some("com.apple.ProfileHelper".to_string())
+                genuine("com.apple.ProfileHelper")
             } else if p == office {
-                Some("org.libreoffice.script".to_string())
+                genuine("org.libreoffice.script")
             } else {
                 fake_handler(p)
             }
         }
     };
-    let sys = MacSystem::with_home(runner.clone(), home.clone()).with_handlers(Arc::new(resolver));
+    let sys = MacSystem::with_home(runner.clone(), home.clone())
+        .with_handlers(Arc::new(resolver))
+        .with_signatures(Arc::new(fake_signature));
     let cases = [
         (&pdf, OpenOutcome::Opened),       // Preview
         (&profile, OpenOutcome::Revealed), // ProfileHelper
@@ -665,11 +695,12 @@ fn open_path_reveals_unless_handler_is_safe() {
             argv(&["/usr/bin/open", "-R", "--", &s(&csv)]),
         ]
     );
-    // Un dossier ordinaire s'ouvre dans le Finder sans consulter l'application par défaut.
+    // Un dossier ordinaire sans application par défaut s'ouvre dans le Finder.
     let folder = work.join("Dossier");
     std::fs::create_dir(&folder).unwrap();
-    let sys =
-        MacSystem::with_home(runner.clone(), home.clone()).with_handlers(Arc::new(|_: &Path| None));
+    let sys = MacSystem::with_home(runner.clone(), home.clone())
+        .with_handlers(Arc::new(|_: &Path| -> Option<DefaultHandler> { None }))
+        .with_signatures(Arc::new(fake_signature));
     assert_eq!(
         sys.open(&OpenTarget::Path {
             path: folder.clone()
@@ -712,6 +743,243 @@ fn open_path_refuses_reported_install_types() {
         );
     }
     assert!(runner.calls().is_empty());
+}
+
+/// Une application qui se déclare sous l'identifiant d'une application sûre sans en avoir la
+/// signature (sosie) : le document est montré, jamais ouvert.
+#[test]
+fn open_path_reveals_lookalike_handlers() {
+    let (_dir, home) = canonical_tmp();
+    let work = home.join("Travail");
+    std::fs::create_dir_all(&work).unwrap();
+    let file = |name: &str| {
+        let p = work.join(name);
+        std::fs::write(&p, "x").unwrap();
+        p
+    };
+    let (fake_text, fake_page, fake_pdf) = (file("a.txt"), file("a.html"), file("a.pdf"));
+    let (real_text, real_page) = (file("b.txt"), file("b.html"));
+    let resolver = {
+        let (t, h, p) = (fake_text.clone(), fake_page.clone(), fake_pdf.clone());
+        move |path: &Path| {
+            if path == t {
+                lookalike("com.apple.TextEdit")
+            } else if path == h {
+                lookalike("com.brave.Browser")
+            } else if path == p {
+                // Authentique, mais l'identifiant déclaré n'est pas le sien.
+                Some(DefaultHandler {
+                    bundle_id: "com.apple.Preview".into(),
+                    app: PathBuf::from(format!("{GENUINE}/com.apple.Terminal.app")),
+                })
+            } else {
+                fake_handler(path)
+            }
+        }
+    };
+    let runner = Arc::new(RecordingRunner::new());
+    let sys = MacSystem::with_home(runner.clone(), home.clone())
+        .with_handlers(Arc::new(resolver))
+        .with_signatures(Arc::new(fake_signature));
+    let s = |p: &Path| p.to_str().unwrap().to_string();
+    for (p, outcome) in [
+        (&fake_text, OpenOutcome::Revealed),
+        (&fake_page, OpenOutcome::Revealed),
+        (&fake_pdf, OpenOutcome::Revealed),
+        (&real_text, OpenOutcome::Opened),
+        (&real_page, OpenOutcome::Opened),
+    ] {
+        assert_eq!(
+            sys.open(&OpenTarget::Path { path: p.clone() }),
+            Ok(outcome),
+            "{}",
+            p.display()
+        );
+    }
+    assert_eq!(
+        runner.calls(),
+        vec![
+            argv(&["/usr/bin/open", "-R", "--", &s(&fake_text)]),
+            argv(&["/usr/bin/open", "-R", "--", &s(&fake_page)]),
+            argv(&["/usr/bin/open", "-R", "--", &s(&fake_pdf)]),
+            argv(&["/usr/bin/open", "--", &s(&real_text)]),
+            argv(&["/usr/bin/open", "--", &s(&real_page)]),
+        ]
+    );
+}
+
+/// Exigences de signature par identifiant : Apple pour `com.apple.*` (App Store pour iWork),
+/// l'équipe de l'éditeur pour les applications tierces ; aucune pour un identifiant hors liste.
+#[test]
+fn signature_requirements_per_handler() {
+    assert_eq!(
+        signature_requirement("com.apple.TextEdit").as_deref(),
+        Some("identifier \"com.apple.TextEdit\" and anchor apple")
+    );
+    assert_eq!(
+        signature_requirement("com.apple.finder").as_deref(),
+        Some("identifier \"com.apple.finder\" and anchor apple")
+    );
+    assert_eq!(
+        signature_requirement("com.brave.Browser").as_deref(),
+        Some(
+            "identifier \"com.brave.Browser\" and anchor apple generic and \
+             certificate leaf[subject.OU] = \"KL8N8XSYF4\""
+        )
+    );
+    for (id, team) in [
+        ("com.google.Chrome", "EQHXZ8M8AV"),
+        ("org.mozilla.firefox", "43AQ936H96"),
+        ("company.thebrowser.Browser", "S6N382Y83G"),
+        ("com.microsoft.edgemac", "UBF8T346G9"),
+        ("com.microsoft.Word", "UBF8T346G9"),
+        ("com.microsoft.Excel", "UBF8T346G9"),
+        ("com.microsoft.Powerpoint", "UBF8T346G9"),
+        ("com.microsoft.VSCode", "UBF8T346G9"),
+    ] {
+        let req = signature_requirement(id).unwrap();
+        assert!(req.starts_with(&format!("identifier \"{id}\" and anchor apple generic")));
+        assert!(
+            req.ends_with(&format!("certificate leaf[subject.OU] = \"{team}\"")),
+            "{id}"
+        );
+    }
+    assert!(signature_requirement("com.apple.iWork.Pages")
+        .unwrap()
+        .contains("certificate leaf[field.1.2.840.113635.100.6.1.9]"));
+    for id in SAFE_HANDLERS {
+        assert!(signature_requirement(id).is_some(), "{id}");
+    }
+    assert_eq!(signature_requirement("com.example.Other"), None);
+}
+
+/// Le vrai contrôle (Security.framework, lecture seule) échoue fermé sur une application non
+/// signée qui se déclare TextEdit, et sur un chemin absent.
+#[test]
+fn code_signatures_reject_unsigned_lookalike() {
+    let (_dir, home) = canonical_tmp();
+    let app = home.join("TextEdit.app");
+    std::fs::create_dir_all(app.join("Contents/MacOS")).unwrap();
+    std::fs::write(
+        app.join("Contents/Info.plist"),
+        r#"<?xml version="1.0" encoding="UTF-8"?>
+<plist version="1.0"><dict>
+<key>CFBundleIdentifier</key><string>com.apple.TextEdit</string>
+<key>CFBundleExecutable</key><string>TextEdit</string>
+</dict></plist>"#,
+    )
+    .unwrap();
+    std::fs::write(app.join("Contents/MacOS/TextEdit"), "#!/bin/sh\n").unwrap();
+    let req = signature_requirement("com.apple.TextEdit").unwrap();
+    assert!(!CodeSignatures.satisfies(&app, &req));
+    assert!(!CodeSignatures.satisfies(&home.join("absente.app"), &req));
+}
+
+/// Dossiers : ouverts seulement si leur application est le vrai Finder ou aucune (un dossier
+/// confié à Mail, comme un `.mbox`, ou à un sosie du Finder est montré).
+#[test]
+fn open_folder_requires_finder_or_no_handler() {
+    let (_dir, home) = canonical_tmp();
+    let work = home.join("Travail");
+    let folder = |name: &str| {
+        let p = work.join(name);
+        std::fs::create_dir_all(&p).unwrap();
+        p
+    };
+    let (finder, none, mail, fake_finder) = (
+        folder("Finder"),
+        folder("Aucune"),
+        folder("Courrier"),
+        folder("Sosie"),
+    );
+    let resolver = {
+        let (finder, mail, fake_finder) = (finder.clone(), mail.clone(), fake_finder.clone());
+        move |p: &Path| {
+            if p == finder {
+                genuine("com.apple.finder")
+            } else if p == mail {
+                genuine("com.apple.mail")
+            } else if p == fake_finder {
+                lookalike("com.apple.finder")
+            } else {
+                None
+            }
+        }
+    };
+    let runner = Arc::new(RecordingRunner::new());
+    let sys = MacSystem::with_home(runner.clone(), home.clone())
+        .with_handlers(Arc::new(resolver))
+        .with_signatures(Arc::new(fake_signature));
+    let s = |p: &Path| p.to_str().unwrap().to_string();
+    for (p, outcome) in [
+        (&finder, OpenOutcome::Opened),
+        (&none, OpenOutcome::Opened),
+        (&mail, OpenOutcome::Revealed),
+        (&fake_finder, OpenOutcome::Revealed),
+    ] {
+        assert_eq!(
+            sys.open(&OpenTarget::Path { path: p.clone() }),
+            Ok(outcome),
+            "{}",
+            p.display()
+        );
+    }
+    assert_eq!(
+        runner.calls(),
+        vec![
+            argv(&["/usr/bin/open", "--", &s(&finder)]),
+            argv(&["/usr/bin/open", "--", &s(&none)]),
+            argv(&["/usr/bin/open", "-R", "--", &s(&mail)]),
+            argv(&["/usr/bin/open", "-R", "--", &s(&fake_finder)]),
+        ]
+    );
+}
+
+/// Décision de relecture : archives web, listes de lecture, documents Office à macros ou
+/// compléments, espaces de travail VS Code refusés dès la première barrière ; Photos et Livres
+/// retirés des applications sûres.
+#[test]
+fn open_path_refuses_ruled_types() {
+    let (_dir, home) = canonical_tmp();
+    let (sys, runner) = system_in(&home);
+    let work = home.join("Travail");
+    std::fs::create_dir_all(&work).unwrap();
+    for ext in [
+        "webarchive",
+        "m3u",
+        "m3u8",
+        "pls",
+        "rmp",
+        "docm",
+        "dotm",
+        "xlsm",
+        "xltm",
+        "xlsb",
+        "xlam",
+        "xla",
+        "xll",
+        "pptm",
+        "potm",
+        "ppsm",
+        "ppam",
+        "ppa",
+        "sldm",
+        "code-workspace",
+        "XLSM",
+    ] {
+        let p = work.join(format!("a.{ext}"));
+        std::fs::write(&p, "x").unwrap();
+        assert!(
+            matches!(
+                sys.open(&OpenTarget::Path { path: p }),
+                Err(PlatformError::InvalidInput(_))
+            ),
+            "{ext}"
+        );
+    }
+    assert!(runner.calls().is_empty(), "{:?}", runner.calls());
+    assert!(!SAFE_HANDLERS.contains(&"com.apple.Photos"));
+    assert!(!SAFE_HANDLERS.contains(&"com.apple.iBooksX"));
 }
 
 #[test]
@@ -924,7 +1192,57 @@ fn owner_launch_services_resolves_text_handler() {
     let (_dir, home) = canonical_tmp();
     let file = home.join("note.txt");
     std::fs::write(&file, "x").unwrap();
-    let id = LaunchServicesHandlers.default_handler(&file);
-    println!("application par défaut : {id:?}");
-    assert!(id.is_some());
+    let handler = LaunchServicesHandlers.default_handler(&file);
+    println!("application par défaut : {handler:?}");
+    assert!(handler.is_some_and(|h| h.app.is_absolute()));
+    // Un dossier ordinaire revient au Finder (ou à aucune application).
+    let folder = LaunchServicesHandlers.default_handler(&home);
+    println!("application du dossier : {folder:?}");
+    assert!(folder.is_none_or(|h| h.bundle_id == "com.apple.finder"));
+}
+
+/// Propriétaire seulement : vérifie la vraie signature de TextEdit (lecture, sans invite) et
+/// celle des applications tierces de la liste installées sur la machine.
+#[test]
+#[ignore = "propriétaire : dépend des applications installées"]
+fn owner_code_signatures_of_installed_handlers() {
+    let textedit = Path::new("/System/Applications/TextEdit.app");
+    let req = |id: &str| signature_requirement(id).unwrap();
+    assert!(CodeSignatures.satisfies(textedit, &req("com.apple.TextEdit")));
+    // Signée par Apple, mais pas sous cet identifiant : refusée.
+    assert!(!CodeSignatures.satisfies(textedit, &req("com.apple.Preview")));
+    assert!(!CodeSignatures.satisfies(textedit, &req("com.brave.Browser")));
+    for (id, app) in [
+        ("com.apple.Preview", "/System/Applications/Preview.app"),
+        ("com.apple.Safari", "/Applications/Safari.app"),
+        (
+            "com.apple.finder",
+            "/System/Library/CoreServices/Finder.app",
+        ),
+        ("com.brave.Browser", "/Applications/Brave Browser.app"),
+        ("com.google.Chrome", "/Applications/Google Chrome.app"),
+        (
+            "com.microsoft.VSCode",
+            "/Applications/Visual Studio Code.app",
+        ),
+        ("org.mozilla.firefox", "/Applications/Firefox.app"),
+        ("company.thebrowser.Browser", "/Applications/Arc.app"),
+        ("com.microsoft.edgemac", "/Applications/Microsoft Edge.app"),
+        ("com.microsoft.Word", "/Applications/Microsoft Word.app"),
+        ("com.microsoft.Excel", "/Applications/Microsoft Excel.app"),
+        (
+            "com.microsoft.Powerpoint",
+            "/Applications/Microsoft PowerPoint.app",
+        ),
+        ("com.apple.iWork.Pages", "/Applications/Pages.app"),
+    ] {
+        let app = Path::new(app);
+        if app.exists() {
+            let ok = CodeSignatures.satisfies(app, &req(id));
+            println!("{id} : {ok}");
+            assert!(ok, "{id}");
+        } else {
+            println!("{id} : absente");
+        }
+    }
 }

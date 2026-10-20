@@ -1862,6 +1862,7 @@ dependencies = [
  "objc2-local-authentication",
  "objc2-uniform-type-identifiers",
  "regex",
+ "security-framework 3.7.0",
  "serde",
  "serde_json",
  "tempfile",
