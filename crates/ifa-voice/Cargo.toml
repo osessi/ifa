@@ -30,9 +30,13 @@ whisper-rs = { version = "0.16", features = ["metal"] }
 [target.'cfg(target_os = "macos")'.dependencies]
 objc2 = "0.6.5"
 block2 = "0.6.2"
-objc2-core-foundation = { version = "0.3.2", default-features = false, features = ["std", "CFRunLoop", "CFDate", "CFString"] }
+objc2-core-audio-types = { version = "0.3.2", default-features = false, features = ["std", "CoreAudioBaseTypes"] }
 objc2-foundation = { version = "0.3.2", default-features = false, features = ["std", "NSString", "NSArray", "NSEnumerator", "NSThread"] }
-objc2-avf-audio = { version = "0.3.2", default-features = false, features = ["std", "block2", "AVSpeechSynthesis", "AVAudioBuffer", "AVAudioFormat", "AVAudioTypes"] }
+objc2-avf-audio = { version = "0.3.2", default-features = false, features = ["std", "block2", "objc2-core-audio-types", "AVSpeechSynthesis", "AVAudioBuffer", "AVAudioFormat", "AVAudioTypes"] }
+
+# Le lanceur de tests/tts.rs fait tourner la boucle principale (où les tampons sont livrés).
+[target.'cfg(target_os = "macos")'.dev-dependencies]
+objc2-core-foundation = { version = "0.3.2", default-features = false, features = ["std", "CFRunLoop", "CFDate", "CFString"] }
 
 # Sur macOS, AVFoundation livre les tampons de synthèse sur la file principale : ce test a son
 # propre lanceur, dont le fil principal fait tourner la boucle comme celui de l'app.

@@ -7,9 +7,13 @@
 //! Lanceur maison (`harness = false`) : AVFoundation livre les tampons sur la file principale,
 //! donc le fil principal doit faire tourner sa boucle pendant que les tests s'exécutent sur un
 //! autre fil, exactement comme dans l'app (boucle d'événements sur le fil principal, moteur
-//! vocal sur son propre fil). Arguments acceptés : filtres par sous-chaîne, `--exact`,
-//! `--list`, `--ignored` (aucun test ignoré ici : rien n'est lancé) ; les autres options de
-//! `cargo test` sont ignorées.
+//! vocal sur son propre fil).
+//!
+//! Arguments (sous-ensemble de libtest, voir [`parse`]) : filtres par sous-chaîne, `--skip`,
+//! `--exact`, `--list`, `--ignored` (aucun test ignoré ici : rien n'est lancé),
+//! `--include-ignored`. Les options à valeur de libtest (`--test-threads`, `--format`,
+//! `--color`, `--logfile`, `-Z`, `--shuffle-seed`) consomment leur valeur ; les tests tournent
+//! toujours un par un. Une option inconnue fait échouer le lancement (code 101).
 
 use ifa_voice::tts::{default_voice, VoiceInfo, VoiceQuality};
 use std::panic::{catch_unwind, AssertUnwindSafe};
@@ -64,6 +68,7 @@ fn unsupported_platform_reports_synth_error() {
 #[cfg(target_os = "macos")]
 mod macos {
     use super::*;
+    use ifa_voice::tts::Synth;
     use ifa_voice::{VoiceError, SAMPLE_RATE};
 
     fn rms_dbfs(pcm: &[f32]) -> f32 {
@@ -136,29 +141,40 @@ mod macos {
         );
     }
 
-    /// Lancé sur le fil principal : `render` fait tourner la boucle principale lui-même.
-    pub fn renders_on_the_main_thread() {
-        let pcm = ifa_voice::tts::system_synth()
+    /// Le fil principal livre les tampons : `render` y est refusé aussitôt au lieu de
+    /// bloquer l'interface.
+    pub fn render_on_the_main_thread_is_refused() {
+        let start = Instant::now();
+        let err = ifa_voice::tts::system_synth()
             .render("Bonjour", "")
-            .unwrap();
-        assert!(pcm.len() as f32 / SAMPLE_RATE as f32 > 0.3);
+            .unwrap_err();
+        assert!(
+            matches!(err, VoiceError::Synth(ref m) if m.contains("fil principal")),
+            "{err:?}"
+        );
+        assert!(
+            start.elapsed() < Duration::from_millis(100),
+            "{:?}",
+            start.elapsed()
+        );
     }
 
     /// Lancé pendant que le fil principal ne sert pas sa boucle : `render` échoue après le
     /// délai d'inactivité au lieu de bloquer indéfiniment.
     pub fn render_times_out_when_the_main_loop_is_stalled() {
         let start = Instant::now();
-        let err = ifa_voice::tts::system_synth()
+        let err = ifa_voice::tts::MacSynth::new()
+            .with_stall_timeout(Duration::from_secs(1))
             .render("Bonjour", "")
             .unwrap_err();
         assert!(
             matches!(err, VoiceError::Synth(ref m) if m.contains("bloquée")),
             "{err:?}"
         );
+        let took = start.elapsed();
         assert!(
-            start.elapsed() < Duration::from_secs(12),
-            "{:?}",
-            start.elapsed()
+            took >= Duration::from_secs(1) && took < Duration::from_secs(3),
+            "{took:?}"
         );
     }
 }
@@ -178,6 +194,21 @@ type Test = (&'static str, Mode, fn());
 
 fn tests() -> Vec<Test> {
     let mut t: Vec<Test> = vec![
+        (
+            "harness::parses_libtest_flags",
+            Mode::Worker,
+            parses_libtest_flags,
+        ),
+        (
+            "harness::rejects_unknown_or_incomplete_flags",
+            Mode::Worker,
+            rejects_unknown_or_incomplete_flags,
+        ),
+        (
+            "harness::selects_with_filters_and_skips",
+            Mode::Worker,
+            selects_with_filters_and_skips,
+        ),
         (
             "default_voice_prefers_best_fr_fr",
             Mode::Worker,
@@ -233,9 +264,9 @@ fn tests() -> Vec<Test> {
             macos::renders_from_worker_threads_without_deadlock,
         ),
         (
-            "macos::renders_on_the_main_thread",
+            "macos::render_on_the_main_thread_is_refused",
             Mode::Main,
-            macos::renders_on_the_main_thread,
+            macos::render_on_the_main_thread_is_refused,
         ),
         // En dernier : les tampons livrés en retard ne gênent aucun autre test.
         (
@@ -274,39 +305,197 @@ fn run(mode: Mode, test: fn()) -> bool {
     }
 }
 
+/// Options du lanceur.
+#[derive(Debug, Default, PartialEq)]
+struct Args {
+    filters: Vec<String>,
+    skips: Vec<String>,
+    exact: bool,
+    list: bool,
+    ignored: bool,
+    /// Options acceptées mais sans effet, signalées au lancement.
+    warnings: Vec<String>,
+}
+
+impl Args {
+    fn selects(&self, name: &str) -> bool {
+        let hit = |f: &String| {
+            if self.exact {
+                name == f
+            } else {
+                name.contains(f.as_str())
+            }
+        };
+        (self.filters.is_empty() || self.filters.iter().any(hit)) && !self.skips.iter().any(hit)
+    }
+}
+
+/// Analyse les arguments de `cargo test` (sous-ensemble de libtest). Les options à valeur
+/// consomment leur valeur (`--opt valeur` ou `--opt=valeur`) : elle ne devient jamais un filtre.
+fn parse(args: &[String]) -> Result<Args, String> {
+    const VALUED: &[&str] = &[
+        "--test-threads",
+        "--skip",
+        "--format",
+        "--color",
+        "--logfile",
+        "-Z",
+        "--shuffle-seed",
+    ];
+    const FLAGS: &[&str] = &[
+        "--exact",
+        "--list",
+        "--ignored",
+        "--include-ignored",
+        "--nocapture",
+        "--no-capture",
+        "--show-output",
+        "--quiet",
+        "-q",
+        "--test",
+        "--report-time",
+        "--ensure-time",
+        "--shuffle",
+        "--force-run-in-process",
+    ];
+    let mut out = Args::default();
+    let mut it = args.iter();
+    while let Some(arg) = it.next() {
+        if !arg.starts_with('-') {
+            out.filters.push(arg.clone());
+            continue;
+        }
+        let (name, inline) = match arg.split_once('=') {
+            Some((n, v)) if n.starts_with("--") => (n, Some(v.to_owned())),
+            _ => (arg.as_str(), None),
+        };
+        // `-Zvaleur` : forme collée de -Z.
+        let (name, inline) = match name.strip_prefix("-Z") {
+            Some(v) if !v.is_empty() && !name.starts_with("--") => ("-Z", Some(v.to_owned())),
+            _ => (name, inline),
+        };
+        if VALUED.contains(&name) {
+            let value = match inline {
+                Some(v) => v,
+                None => it
+                    .next()
+                    .cloned()
+                    .ok_or_else(|| format!("option {name} sans valeur"))?,
+            };
+            match name {
+                "--skip" => out.skips.push(value),
+                "--format" if !matches!(value.as_str(), "pretty" | "terse") => {
+                    return Err(format!(
+                        "--format {value} non pris en charge (pretty, terse)"
+                    ))
+                }
+                "--logfile" => out
+                    .warnings
+                    .push("--logfile ignoré : la sortie reste sur la console".into()),
+                _ => {}
+            }
+        } else if FLAGS.contains(&name) && inline.is_none() {
+            match name {
+                "--exact" => out.exact = true,
+                "--list" => out.list = true,
+                "--ignored" => out.ignored = true,
+                _ => {}
+            }
+        } else if name == "--bench" {
+            return Err("--bench non pris en charge".into());
+        } else {
+            return Err(format!("option inconnue : {arg}"));
+        }
+    }
+    Ok(out)
+}
+
+fn strings(args: &[&str]) -> Vec<String> {
+    args.iter().map(|s| s.to_string()).collect()
+}
+
+fn parses_libtest_flags() {
+    let a = parse(&strings(&[
+        "--test-threads",
+        "1",
+        "--color=never",
+        "--format",
+        "terse",
+        "-Z",
+        "unstable-options",
+        "-Zunstable-options",
+        "--report-time",
+        "--nocapture",
+        "--logfile",
+        "out.txt",
+        "renders",
+        "--skip",
+        "worker",
+        "--exact",
+    ]))
+    .unwrap();
+    assert_eq!(
+        a,
+        Args {
+            filters: strings(&["renders"]),
+            skips: strings(&["worker"]),
+            exact: true,
+            list: false,
+            ignored: false,
+            warnings: strings(&["--logfile ignoré : la sortie reste sur la console"]),
+        }
+    );
+    let a = parse(&strings(&["--skip=a", "--list", "--include-ignored"])).unwrap();
+    assert_eq!((a.skips, a.list, a.ignored), (strings(&["a"]), true, false));
+    assert!(parse(&strings(&["--ignored"])).unwrap().ignored);
+}
+
+fn rejects_unknown_or_incomplete_flags() {
+    for bad in [
+        &["--frobnicate"][..],
+        &["--test-threads"],
+        &["--format", "json"],
+        &["--exact=yes"],
+        &["--bench"],
+    ] {
+        assert!(parse(&strings(bad)).is_err(), "{bad:?}");
+    }
+}
+
+fn selects_with_filters_and_skips() {
+    let a = parse(&strings(&["macos", "--skip", "worker"])).unwrap();
+    assert!(a.selects("macos::renders_non_silent_audio"));
+    assert!(!a.selects("macos::renders_from_worker_threads_without_deadlock"));
+    assert!(!a.selects("harness::parses_libtest_flags"));
+    let a = parse(&strings(&["--exact", "macos::lists_french_voices"])).unwrap();
+    assert!(a.selects("macos::lists_french_voices"));
+    assert!(!a.selects("macos::lists_french_voices_too"));
+    assert!(parse(&[]).unwrap().selects("anything"));
+}
+
 fn main() {
-    let args: Vec<String> = std::env::args().skip(1).collect();
-    let flag = |f: &str| args.iter().any(|a| a == f);
-    let filters: Vec<&str> = args
-        .iter()
-        .filter(|a| !a.starts_with('-'))
-        .map(String::as_str)
-        .collect();
-    let selected: Vec<Test> = tests()
-        .into_iter()
-        .filter(|(name, ..)| {
-            filters.is_empty()
-                || filters.iter().any(|f| {
-                    if flag("--exact") {
-                        name == f
-                    } else {
-                        name.contains(f)
-                    }
-                })
-        })
-        .collect();
-    if flag("--list") {
+    let raw: Vec<String> = std::env::args().skip(1).collect();
+    let args = match parse(&raw) {
+        Ok(args) => args,
+        Err(e) => {
+            eprintln!("error: {e}");
+            std::process::exit(101);
+        }
+    };
+    for w in &args.warnings {
+        eprintln!("warning: {w}");
+    }
+    let all = tests();
+    let total = all.len();
+    let selected: Vec<Test> = all.into_iter().filter(|(n, ..)| args.selects(n)).collect();
+    if args.list {
         for (name, ..) in &selected {
             println!("{name}: test");
         }
         return;
     }
     // Aucun test ignoré dans ce fichier.
-    let selected = if flag("--ignored") {
-        Vec::new()
-    } else {
-        selected
-    };
+    let selected = if args.ignored { Vec::new() } else { selected };
 
     println!("\nrunning {} tests", selected.len());
     let start = Instant::now();
@@ -329,7 +518,7 @@ fn main() {
         if failed.is_empty() { "ok" } else { "FAILED" },
         selected.len() - failed.len(),
         failed.len(),
-        tests().len() - selected.len(),
+        total - selected.len(),
         start.elapsed().as_secs_f32()
     );
     if !failed.is_empty() {

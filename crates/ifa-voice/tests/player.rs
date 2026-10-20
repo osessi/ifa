@@ -21,15 +21,19 @@ fn player_plays_and_publishes_the_reference() {
     let handle = player.play(tone.clone());
     assert!(handle.wait(Duration::from_secs(3)));
     assert!(!handle.was_stopped());
-    // Fenêtre de 3 s qui finit après la restitution du dernier échantillon.
-    let until = Instant::now() + tap.output_latency() + Duration::from_millis(50);
-    let mut got = vec![0.0; 3 * SAMPLE_RATE as usize];
-    assert_eq!(tap.pull(&mut got, until), tone.len());
-    // tone[0] vaut 0 : le premier échantillon non nul de la référence est tone[1].
-    let first = got.iter().position(|&s| s != 0.0).unwrap();
-    for (g, t) in got[first..].iter().zip(&tone[1..]) {
-        assert!((g - t * 0.5).abs() < 1e-6);
+    // L'énoncé commence dans la référence à l'instant de restitution de son premier
+    // échantillon : la fenêtre part de là, échantillon pour échantillon.
+    let start = handle.started_at().expect("lecture commencée");
+    let mut got = vec![0.0; tone.len() + SAMPLE_RATE as usize / 10];
+    assert_eq!(tap.pull(&mut got, start), tone.len());
+    for (i, (g, t)) in got.iter().zip(&tone).enumerate() {
+        assert!(
+            (g - t * 0.5).abs() < 1e-6,
+            "échantillon {i} : {g} au lieu de {}",
+            t * 0.5
+        );
     }
+    assert!(got[tone.len()..].iter().all(|&s| s == 0.0));
 }
 
 #[test]

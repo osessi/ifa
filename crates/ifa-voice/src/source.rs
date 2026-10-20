@@ -1,11 +1,16 @@
 //! Sources audio : fichier WAV (tests, mesures) et micro (cpal).
 //!
-//! Toutes délivrent des trames de [`FRAME`] échantillons mono à [`SAMPLE_RATE`].
+//! Toutes délivrent des trames de [`FRAME`] échantillons mono à [`SAMPLE_RATE`], datées si
+//! besoin par l'instant de capture de leur premier échantillon ([`AudioSource::next_frame_timed`]),
+//! sur la même horloge ([`Instant`]) que la référence du lecteur : l'annulation d'écho aligne
+//! ainsi micro et référence.
 
 use crate::{Resampler, VoiceError, FRAME, SAMPLE_RATE};
 use cpal::traits::{DeviceTrait, HostTrait, StreamTrait};
+use cpal::StreamInstant;
 use cpal::{FromSample, Sample, SampleFormat};
 use crossbeam_channel::{bounded, Receiver, RecvTimeoutError, Sender, TrySendError};
+use std::collections::VecDeque;
 use std::path::Path;
 use std::sync::atomic::{AtomicBool, AtomicU64, Ordering};
 use std::sync::Arc;
@@ -18,6 +23,33 @@ const FRAME_DURATION: Duration = Duration::from_millis(32);
 pub trait AudioSource: Send {
     /// Trame suivante ; `None` = fin du flux (fichier). Le micro ne renvoie jamais `None`.
     fn next_frame(&mut self) -> Result<Option<[f32; FRAME]>, VoiceError>;
+
+    /// Comme [`next_frame`](Self::next_frame), avec l'instant de capture du premier
+    /// échantillon de la trame. Par défaut, approximation : la trame vient d'être capturée
+    /// (maintenant − 32 ms).
+    fn next_frame_timed(&mut self) -> Result<Option<([f32; FRAME], Instant)>, VoiceError> {
+        let frame = self.next_frame()?;
+        let now = Instant::now();
+        Ok(frame.map(|f| (f, now.checked_sub(FRAME_DURATION).unwrap_or(now))))
+    }
+}
+
+/// Durée de `index` échantillons à `rate` Hz.
+pub(crate) fn sample_offset(index: u64, rate: u32) -> Duration {
+    Duration::from_nanos((u128::from(index) * 1_000_000_000 / u128::from(rate.max(1))) as u64)
+}
+
+/// Reporte l'instant de flux `at` sur l'horloge [`Instant`] : le callback daté `callback` par
+/// cpal s'exécute à `now`. Sert au micro (instant de capture, dans le passé) comme au lecteur
+/// (instant de restitution, dans le futur).
+pub(crate) fn device_instant(now: Instant, callback: StreamInstant, at: StreamInstant) -> Instant {
+    match at.checked_duration_since(callback) {
+        Some(ahead) => now + ahead,
+        None => {
+            let behind = callback.saturating_duration_since(at);
+            now.checked_sub(behind).unwrap_or(now)
+        }
+    }
 }
 
 fn audio_err(context: &str, e: impl std::fmt::Display) -> VoiceError {
@@ -87,6 +119,14 @@ impl WavSource {
 }
 
 impl AudioSource for WavSource {
+    /// Horloge du fichier : la première trame est datée du premier appel, les suivantes de
+    /// 32 ms en 32 ms (exact en temps réel, fictif sinon).
+    fn next_frame_timed(&mut self) -> Result<Option<([f32; FRAME], Instant)>, VoiceError> {
+        let start = *self.started.get_or_insert_with(Instant::now);
+        let at = start + sample_offset(self.pos as u64, SAMPLE_RATE);
+        Ok(self.next_frame()?.map(|f| (f, at)))
+    }
+
     fn next_frame(&mut self) -> Result<Option<[f32; FRAME]>, VoiceError> {
         if self.pos >= self.samples.len() {
             return Ok(None);
@@ -114,6 +154,16 @@ const MIC_BLOCK: usize = 512;
 const STALL_TIMEOUT: Duration = Duration::from_secs(3);
 /// Intervalle de vérification de l'état du flux pendant l'attente.
 const POLL: Duration = Duration::from_millis(250);
+
+/// Bloc mono du callback et instant de capture de son premier échantillon.
+#[derive(Clone, Copy)]
+struct MicBlock {
+    samples: [f32; MIC_BLOCK],
+    captured_at: Instant,
+}
+
+/// Blocs datés conservés pour dater les trames (bien plus que le retard du rééchantillonneur).
+const MAX_STAMPS: usize = 64;
 
 /// État partagé entre le callback, le gestionnaire d'erreurs cpal et le lecteur.
 #[derive(Debug, Default)]
@@ -158,10 +208,18 @@ fn is_supported(format: SampleFormat) -> bool {
 /// callback ne bloque ni n'alloue jamais : si le lecteur prend du retard, les blocs les plus
 /// anciens sont jetés (et comptés, voir [`MicSource::dropped_samples`]).
 pub struct MicSource {
-    rx: Receiver<[f32; MIC_BLOCK]>,
+    rx: Receiver<MicBlock>,
     resampler: Resampler,
     raw: Vec<f32>,
     pending: Vec<f32>,
+    /// Débit du périphérique.
+    rate: u32,
+    /// Échantillons (débit du périphérique) passés au rééchantillonneur.
+    fed: u64,
+    /// Échantillons 16 kHz déjà rendus en trames (rang de `pending[0]`).
+    emitted: u64,
+    /// `(rang du premier échantillon, instant de capture)` des derniers blocs reçus.
+    stamps: VecDeque<(u64, Instant)>,
     shared: Arc<MicShared>,
     stall_timeout: Duration,
     /// Fermé à la destruction : le fil du flux s'arrête.
@@ -194,7 +252,7 @@ impl MicSource {
         let stream_config: cpal::StreamConfig = config.into();
 
         let capacity = MIC_BUFFER_SECONDS * rate as usize / MIC_BLOCK;
-        let (tx, rx) = bounded::<[f32; MIC_BLOCK]>(capacity.max(2));
+        let (tx, rx) = bounded::<MicBlock>(capacity.max(2));
         let drop_oldest = rx.clone();
         let shared_cb = Arc::clone(&shared);
 
@@ -202,7 +260,7 @@ impl MicSource {
             .name("ifa-mic".into())
             .spawn(move || {
                 let shared_err = Arc::clone(&shared_cb);
-                let sink = BlockSink::new(channels, tx, drop_oldest, shared_cb);
+                let sink = BlockSink::new(channels, rate, tx, drop_oldest, shared_cb);
                 let err_fn = move |e: cpal::Error| on_stream_error(&shared_err, &e);
                 let d = &device;
                 let c = &stream_config;
@@ -244,7 +302,7 @@ impl MicSource {
     }
 
     fn from_channel(
-        rx: Receiver<[f32; MIC_BLOCK]>,
+        rx: Receiver<MicBlock>,
         rate: u32,
         shared: Arc<MicShared>,
         stop: Sender<()>,
@@ -254,6 +312,10 @@ impl MicSource {
             resampler: Resampler::new(rate)?,
             raw: Vec::new(),
             pending: Vec::new(),
+            rate,
+            fed: 0,
+            emitted: 0,
+            stamps: VecDeque::with_capacity(MAX_STAMPS + 1),
             shared,
             stall_timeout: STALL_TIMEOUT,
             _stop: stop,
@@ -292,7 +354,11 @@ where
     device
         .build_input_stream(
             *config,
-            move |data: &[T], _: &_| sink.push(data.iter().map(|&s| f32::from_sample(s))),
+            move |data: &[T], info: &cpal::InputCallbackInfo| {
+                let ts = info.timestamp();
+                let first = device_instant(Instant::now(), ts.callback, ts.capture);
+                sink.push(data.iter().map(|&s| f32::from_sample(s)), first);
+            },
             err_fn,
             None,
         )
@@ -304,10 +370,12 @@ where
 /// valeur, sans allouer ni bloquer.
 struct BlockSink {
     channels: usize,
-    tx: Sender<[f32; MIC_BLOCK]>,
-    drop_oldest: Receiver<[f32; MIC_BLOCK]>,
+    tx: Sender<MicBlock>,
+    drop_oldest: Receiver<MicBlock>,
     shared: Arc<MicShared>,
-    block: [f32; MIC_BLOCK],
+    /// Débit du périphérique (datation des échantillons).
+    rate: u32,
+    block: MicBlock,
     len: usize,
     /// Rang du prochain échantillon dans la trame entrelacée.
     channel: usize,
@@ -318,8 +386,9 @@ struct BlockSink {
 impl BlockSink {
     fn new(
         channels: usize,
-        tx: Sender<[f32; MIC_BLOCK]>,
-        drop_oldest: Receiver<[f32; MIC_BLOCK]>,
+        rate: u32,
+        tx: Sender<MicBlock>,
+        drop_oldest: Receiver<MicBlock>,
         shared: Arc<MicShared>,
     ) -> Self {
         Self {
@@ -327,14 +396,20 @@ impl BlockSink {
             tx,
             drop_oldest,
             shared,
-            block: [0.0; MIC_BLOCK],
+            rate,
+            block: MicBlock {
+                samples: [0.0; MIC_BLOCK],
+                captured_at: Instant::now(),
+            },
             len: 0,
             channel: 0,
             sum: 0.0,
         }
     }
 
-    fn push(&mut self, samples: impl Iterator<Item = f32>) {
+    /// `first` : instant de capture de la première trame de `samples`.
+    fn push(&mut self, samples: impl Iterator<Item = f32>, first: Instant) {
+        let mut frame = 0u64;
         for s in samples {
             if self.channel == 0 || self.channels == 2 {
                 self.sum += s;
@@ -350,7 +425,11 @@ impl BlockSink {
                 self.sum
             };
             self.sum = 0.0;
-            self.block[self.len] = mono;
+            if self.len == 0 {
+                self.block.captured_at = first + sample_offset(frame, self.rate);
+            }
+            frame += 1;
+            self.block.samples[self.len] = mono;
             self.len += 1;
             if self.len == MIC_BLOCK {
                 self.len = 0;
@@ -382,8 +461,32 @@ impl BlockSink {
     }
 }
 
+impl MicSource {
+    /// Instant de capture de l'échantillon 16 kHz de rang `index` : le rééchantillonneur
+    /// compense son retard, donc ce rang correspond à l'échantillon `index × débit / 16 000`
+    /// des blocs reçus, daté à partir du bloc qui le contient. Un bloc jeté (lecteur en retard)
+    /// ou un saut d'horloge est ainsi pris en compte au bloc suivant.
+    fn captured_at(&mut self, index: u64) -> Instant {
+        let device = (u128::from(index) * u128::from(self.rate) / u128::from(SAMPLE_RATE)) as u64;
+        while self.stamps.len() > 1 && self.stamps[1].0 <= device {
+            self.stamps.pop_front();
+        }
+        match self.stamps.front() {
+            Some(&(first, at)) if first <= device => at + sample_offset(device - first, self.rate),
+            Some(&(first, at)) => at
+                .checked_sub(sample_offset(first - device, self.rate))
+                .unwrap_or(at),
+            None => Instant::now(),
+        }
+    }
+}
+
 impl AudioSource for MicSource {
     fn next_frame(&mut self) -> Result<Option<[f32; FRAME]>, VoiceError> {
+        Ok(self.next_frame_timed()?.map(|(frame, _)| frame))
+    }
+
+    fn next_frame_timed(&mut self) -> Result<Option<([f32; FRAME], Instant)>, VoiceError> {
         let mut last_data = Instant::now();
         while self.pending.len() < FRAME {
             if self.shared.failed.load(Ordering::Relaxed) {
@@ -401,8 +504,13 @@ impl AudioSource for MicSource {
             match self.rx.recv_timeout(POLL.min(self.stall_timeout - waited)) {
                 Ok(block) => {
                     last_data = Instant::now();
+                    if self.stamps.len() == MAX_STAMPS {
+                        self.stamps.pop_front();
+                    }
+                    self.stamps.push_back((self.fed, block.captured_at));
+                    self.fed += MIC_BLOCK as u64;
                     self.raw.clear();
-                    self.resampler.process(&block, &mut self.raw)?;
+                    self.resampler.process(&block.samples, &mut self.raw)?;
                     self.pending.extend_from_slice(&self.raw);
                 }
                 Err(RecvTimeoutError::Timeout) => {}
@@ -413,38 +521,44 @@ impl AudioSource for MicSource {
                 }
             }
         }
+        let at = self.captured_at(self.emitted);
         let mut frame = [0.0; FRAME];
         frame.copy_from_slice(&self.pending[..FRAME]);
         self.pending.drain(..FRAME);
-        Ok(Some(frame))
+        self.emitted += FRAME as u64;
+        Ok(Some((frame, at)))
     }
 }
 
 #[cfg(test)]
 mod tests {
     use super::*;
-    use crate::test_alloc::allocs;
+    use crate::test_alloc::{allocs, frees};
 
-    fn sink(channels: usize, capacity: usize) -> (BlockSink, Receiver<[f32; MIC_BLOCK]>) {
+    fn sink(channels: usize, capacity: usize) -> (BlockSink, Receiver<MicBlock>) {
         let (tx, rx) = bounded(capacity);
         let shared = Arc::new(MicShared::default());
-        (BlockSink::new(channels, tx, rx.clone(), shared), rx)
+        (
+            BlockSink::new(channels, SAMPLE_RATE, tx, rx.clone(), shared),
+            rx,
+        )
     }
 
     #[test]
     fn callback_does_not_allocate() {
         let (mut sink, rx) = sink(2, 4);
         let data = vec![0.25f32; MIC_BLOCK * 2 * 10]; // 10 blocs stéréo, canal saturé
-        let before = allocs();
-        sink.push(data.iter().copied());
-        assert_eq!(allocs(), before, "le callback ne doit pas allouer");
+        let (a, f) = (allocs(), frees());
+        sink.push(data.iter().copied(), Instant::now());
+        assert_eq!(allocs(), a, "le callback ne doit pas allouer");
+        assert_eq!(frees(), f, "le callback ne doit pas libérer");
         assert_eq!(rx.len(), 4);
     }
 
     #[test]
     fn full_channel_counts_dropped_samples() {
         let (mut sink, rx) = sink(1, 2);
-        sink.push(std::iter::repeat_n(0.1, MIC_BLOCK * 5));
+        sink.push(std::iter::repeat_n(0.1, MIC_BLOCK * 5), Instant::now());
         // 5 blocs pour 2 places : les 3 plus anciens sont jetés.
         assert_eq!(rx.len(), 2);
         assert_eq!(
@@ -456,8 +570,11 @@ mod tests {
     #[test]
     fn stereo_is_averaged_and_multichannel_takes_channel_0() {
         let (mut stereo, rx) = sink(2, 2);
-        stereo.push([0.2, 0.4].into_iter().cycle().take(MIC_BLOCK * 2));
-        let block = rx.try_recv().unwrap();
+        stereo.push(
+            [0.2, 0.4].into_iter().cycle().take(MIC_BLOCK * 2),
+            Instant::now(),
+        );
+        let block = rx.try_recv().unwrap().samples;
         assert!(block.iter().all(|s| (s - 0.3).abs() < 1e-6), "{}", block[0]);
 
         let (mut multi, rx) = sink(4, 2);
@@ -466,8 +583,9 @@ mod tests {
                 .into_iter()
                 .cycle()
                 .take(MIC_BLOCK * 4),
+            Instant::now(),
         );
-        let block = rx.try_recv().unwrap();
+        let block = rx.try_recv().unwrap().samples;
         assert!(block.iter().all(|s| *s == 0.5), "{}", block[0]);
     }
 
@@ -509,10 +627,14 @@ mod tests {
         }
     }
 
-    fn mic(stall: Duration) -> (MicSource, Sender<[f32; MIC_BLOCK]>, Sender<()>) {
-        let (tx, rx) = bounded(8);
+    fn mic(stall: Duration) -> (MicSource, Sender<MicBlock>, Sender<()>) {
+        mic_at(SAMPLE_RATE, stall)
+    }
+
+    fn mic_at(rate: u32, stall: Duration) -> (MicSource, Sender<MicBlock>, Sender<()>) {
+        let (tx, rx) = bounded(64);
         let (stop_tx, _stop_rx) = bounded(0);
-        let source = MicSource::from_channel(rx, SAMPLE_RATE, Arc::default(), stop_tx.clone())
+        let source = MicSource::from_channel(rx, rate, Arc::default(), stop_tx.clone())
             .unwrap()
             .stall_after(stall);
         (source, tx, stop_tx)
@@ -521,7 +643,11 @@ mod tests {
     #[test]
     fn stalled_stream_is_an_error() {
         let (mut source, tx, _stop) = mic(Duration::from_millis(150));
-        tx.send([0.1; MIC_BLOCK]).unwrap();
+        tx.send(MicBlock {
+            samples: [0.1; MIC_BLOCK],
+            captured_at: Instant::now(),
+        })
+        .unwrap();
         assert!(source.next_frame().unwrap().is_some());
         let start = Instant::now();
         let err = source.next_frame().unwrap_err();
@@ -548,5 +674,84 @@ mod tests {
         let (source, _tx, _stop) = mic(STALL_TIMEOUT);
         source.shared.dropped.store(1024, Ordering::Relaxed);
         assert_eq!(source.dropped_samples(), 1024);
+    }
+
+    #[test]
+    fn stream_instants_map_onto_the_instant_clock() {
+        let now = Instant::now();
+        let callback = StreamInstant::new(10, 0);
+        let capture = StreamInstant::new(9, 990_000_000);
+        let playback = StreamInstant::new(10, 20_000_000);
+        assert_eq!(
+            device_instant(now, callback, capture),
+            now - Duration::from_millis(10)
+        );
+        assert_eq!(
+            device_instant(now, callback, playback),
+            now + Duration::from_millis(20)
+        );
+    }
+
+    #[test]
+    fn sink_stamps_each_block_with_its_capture_instant() {
+        let (tx, rx) = bounded(8);
+        let shared = Arc::new(MicShared::default());
+        let mut sink = BlockSink::new(1, 48_000, tx, rx.clone(), shared);
+        let t0 = Instant::now();
+        // 1,5 bloc dans un callback, puis 1,5 bloc dans le suivant.
+        sink.push(std::iter::repeat_n(0.1, 768), t0);
+        let t1 = t0 + sample_offset(768, 48_000);
+        sink.push(std::iter::repeat_n(0.1, 768), t1);
+        let stamps: Vec<Instant> = rx.try_iter().map(|b| b.captured_at).collect();
+        assert_eq!(
+            stamps,
+            vec![
+                t0,
+                t0 + sample_offset(512, 48_000),
+                t1 + sample_offset(256, 48_000)
+            ]
+        );
+    }
+
+    fn block_at(at: Instant) -> MicBlock {
+        MicBlock {
+            samples: [0.1; MIC_BLOCK],
+            captured_at: at,
+        }
+    }
+
+    #[test]
+    fn frames_carry_their_capture_instant() {
+        let (mut source, tx, _stop) = mic(STALL_TIMEOUT);
+        let t0 = Instant::now();
+        for i in 0..4 {
+            tx.send(block_at(t0 + sample_offset(i * 512, SAMPLE_RATE)))
+                .unwrap();
+        }
+        // Bloc jeté puis reprise 50 ms plus tard : la trame suivante suit l'horloge.
+        let late = t0 + sample_offset(5 * 512, SAMPLE_RATE);
+        tx.send(block_at(late)).unwrap();
+        for i in 0..4 {
+            let (_, at) = source.next_frame_timed().unwrap().unwrap();
+            assert_eq!(at, t0 + sample_offset(i * 512, SAMPLE_RATE), "trame {i}");
+        }
+        let (_, at) = source.next_frame_timed().unwrap().unwrap();
+        assert_eq!(at, late);
+    }
+
+    #[test]
+    fn resampled_frames_keep_the_capture_clock() {
+        let (mut source, tx, _stop) = mic_at(48_000, STALL_TIMEOUT);
+        let t0 = Instant::now();
+        for i in 0..40 {
+            tx.send(block_at(t0 + sample_offset(i * 512, 48_000)))
+                .unwrap();
+        }
+        for n in 0..10u64 {
+            let (_, at) = source.next_frame_timed().unwrap().unwrap();
+            let expected = t0 + sample_offset(n * 512, SAMPLE_RATE);
+            let err = at.max(expected) - at.min(expected);
+            assert!(err < Duration::from_micros(1), "trame {n} : {err:?}");
+        }
     }
 }

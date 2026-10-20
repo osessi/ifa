@@ -8,7 +8,7 @@
 //!
 //! Le lecteur joue du 16 kHz mono. À chaque `play`, le texte rendu est rééchantillonné une fois
 //! (hors callback) au débit du périphérique ; le callback de sortie ne fait que copier, sans
-//! allouer ni bloquer. Pour chaque échantillon 16 kHz effectivement envoyé au périphérique,
+//! allouer, libérer ni bloquer (files à capacité fixe, énoncés libérés par le lecteur). Pour chaque échantillon 16 kHz effectivement envoyé au périphérique,
 //! le callback publie ce même échantillon (gain appliqué) dans la référence, horodaté sur
 //! l'horloge de lecture :
 //!
@@ -16,13 +16,15 @@
 //!   (`OutputCallbackInfo::timestamp().playback`) ; l'écart avec l'instant du callback est la
 //!   latence de sortie, reportée sur [`Instant::now`] ;
 //! - l'instant de restitution du premier échantillon d'un énoncé sert d'origine ; l'échantillon
-//!   16 kHz `j` de l'énoncé est daté `origine + j / 16 000 s`. La dérive d'horloge du
-//!   périphérique sur un énoncé (quelques ms sur 30 s à 100 ppm) est absorbée par la queue de
-//!   l'AEC.
+//!   16 kHz `j` de l'énoncé est daté `origine + j / 16 000 s` ;
+//! - à chaque callback, si l'instant annoncé s'écarte de plus de 1 ms de cette chronologie
+//!   (sous-régime, dérive d'horloge), l'origine est recalée sur l'instant annoncé.
 //!
-//! [`RefTap::pull`] restitue ces échantillons sur une fenêtre de temps donnée par l'appelant
-//! (l'instant de capture estimé de la trame micro) : un silence est rendu par des zéros, les
-//! échantillons trop anciens sont jetés au lieu de décaler la référence.
+//! Le micro date ses trames de la même façon (instant de capture de cpal reporté sur
+//! [`Instant`], [`AudioSource::next_frame_timed`](crate::AudioSource::next_frame_timed)).
+//! [`RefTap::pull`] restitue la référence jouée sur la fenêtre de capture d'une trame micro :
+//! un silence est rendu par des zéros, les échantillons trop anciens sont jetés au lieu de
+//! décaler la référence.
 
 #[cfg(target_os = "macos")]
 mod macos;
@@ -30,12 +32,13 @@ mod macos;
 #[cfg(target_os = "macos")]
 pub use macos::MacSynth;
 
+use crate::source::{device_instant, sample_offset};
 use crate::{Resampler, VoiceError, SAMPLE_RATE};
 use cpal::traits::{DeviceTrait, HostTrait, StreamTrait};
 use cpal::{FromSample, SampleFormat};
-use crossbeam_channel::{bounded, unbounded, Receiver, Sender, TrySendError};
+use crossbeam_channel::{bounded, Receiver, Sender, TrySendError};
 use std::sync::atomic::{AtomicBool, AtomicU32, AtomicU64, AtomicU8, Ordering};
-use std::sync::{Arc, Mutex};
+use std::sync::{Arc, Mutex, OnceLock};
 use std::time::{Duration, Instant};
 
 /// Qualité d'une voix, de la plus légère à la plus naturelle.
@@ -114,13 +117,19 @@ impl Synth for UnsupportedSynth {
 
 /// Taille d'un bloc de référence (10 ms à 16 kHz).
 const REF_BLOCK: usize = 160;
-/// Référence conservée au plus (2 s) si l'AEC ne la consomme pas.
-const REF_CAPACITY: usize = 200;
+/// Blocs de référence conservés si l'AEC ne les consomme pas. Le bloc entamé est envoyé à la
+/// fin de chaque callback : cela fait au moins 2 s pour des callbacks de 5 ms ou plus.
+const REF_CAPACITY: usize = 400;
+/// Énoncés en attente au plus (file à capacité fixe : le callback n'alloue ni ne libère).
+const QUEUE_CAPACITY: usize = 64;
 /// Gain maximal accepté par [`Player::set_gain`].
 const MAX_GAIN: f32 = 2.0;
 /// Écart au-delà duquel [`RefTap::pull`] abandonne la continuité et se recale sur l'instant
 /// demandé (consommateur en retard ou en avance).
 const RESYNC: Duration = Duration::from_millis(20);
+/// Écart entre l'instant de restitution annoncé par le périphérique et celui prévu par la
+/// chronologie de l'énoncé au-delà duquel la chronologie est recalée (sous-régime, dérive).
+const REANCHOR: Duration = Duration::from_millis(1);
 /// Intervalle de vérification de [`PlayHandle::wait`].
 const WAIT_POLL: Duration = Duration::from_millis(5);
 
@@ -128,6 +137,9 @@ const QUEUED: u8 = 0;
 const PLAYING: u8 = 1;
 const DONE: u8 = 2;
 const STOPPED: u8 = 3;
+const FAILED: u8 = 4;
+/// `started_ns` d'un énoncé pas encore joué.
+const NOT_STARTED: u64 = u64::MAX;
 
 /// Énoncé à jouer : le signal 16 kHz (source de la référence) et sa version au débit du
 /// périphérique (ce qui est réellement envoyé).
@@ -137,17 +149,39 @@ struct Utterance {
     /// Génération d'arrêt au moment de `play` : un `stop` ultérieur l'annule.
     generation: u64,
     state: AtomicU8,
+    /// Instant de restitution du premier échantillon, en ns depuis `PlayerShared::epoch`.
+    started_ns: AtomicU64,
+    /// Raison d'un échec (`FAILED`).
+    error: OnceLock<VoiceError>,
 }
 
 impl Utterance {
+    fn new(src: Vec<f32>, dev: Vec<f32>, generation: u64, state: u8) -> Self {
+        Self {
+            src,
+            dev,
+            generation,
+            state: AtomicU8::new(state),
+            started_ns: AtomicU64::new(NOT_STARTED),
+            error: OnceLock::new(),
+        }
+    }
+
     fn finished(&self) -> bool {
         self.state.load(Ordering::Acquire) >= DONE
+    }
+
+    fn fail(&self, error: VoiceError) {
+        let _ = self.error.set(error);
+        self.state.store(FAILED, Ordering::Release);
     }
 }
 
 /// État partagé entre le lecteur, son callback et la référence.
 #[derive(Debug)]
 struct PlayerShared {
+    /// Origine des instants stockés en ns (`Utterance::started_ns`).
+    epoch: Instant,
     /// Gain (bits d'un `f32`).
     gain: AtomicU32,
     /// Incrémenté par chaque `stop`.
@@ -163,6 +197,7 @@ struct PlayerShared {
 impl Default for PlayerShared {
     fn default() -> Self {
         Self {
+            epoch: Instant::now(),
             gain: AtomicU32::new(1.0f32.to_bits()),
             generation: AtomicU64::new(0),
             failed: AtomicBool::new(false),
@@ -223,7 +258,9 @@ impl TapWriter {
     }
 }
 
-/// Logique du callback de sortie, indépendante de cpal (testée sans périphérique).
+/// Logique du callback de sortie, indépendante de cpal (testée sans périphérique). Ne libère
+/// jamais un énoncé : le [`Player`] en garde une référence jusqu'à ce que plus personne d'autre
+/// n'en ait (voir `prune`).
 struct Renderer {
     rate: u32,
     channels: usize,
@@ -233,11 +270,15 @@ struct Renderer {
     pos: usize,
     /// Échantillons 16 kHz déjà publiés dans la référence.
     ref_pos: usize,
-    /// Instant de restitution du premier échantillon de l'énoncé courant.
+    /// Instant de restitution (éventuellement recalé) du premier échantillon de l'énoncé.
     origin: Instant,
     seen_generation: u64,
     shared: Arc<PlayerShared>,
     tap: TapWriter,
+}
+
+fn abs_diff(a: Instant, b: Instant) -> Duration {
+    a.max(b) - a.min(b)
 }
 
 impl Renderer {
@@ -251,16 +292,25 @@ impl Renderer {
             // ce `stop`) porte déjà la nouvelle génération : il continue.
             if let Some(utt) = self.current.take_if(|u| u.generation < generation) {
                 utt.state.store(STOPPED, Ordering::Release);
-                self.tap.flush();
+            }
+        }
+        if self.current.is_some() {
+            // Sous-régime ou dérive : la référence suit l'instant annoncé par le périphérique.
+            let elapsed = sample_offset(self.pos as u64, self.rate);
+            if abs_diff(playback_at, self.origin + elapsed) > REANCHOR {
+                self.origin = playback_at.checked_sub(elapsed).unwrap_or(playback_at);
             }
         }
         let gain = f32::from_bits(self.shared.gain.load(Ordering::Relaxed));
         let channels = self.channels.max(1);
         for (k, frame) in out.chunks_mut(channels).enumerate() {
-            let at = playback_at + frame_offset(k, self.rate);
+            let at = playback_at + sample_offset(k as u64, self.rate);
             let v = self.next_sample(gain, at);
             frame.fill(T::from_sample(v));
         }
+        // Le bloc entamé part tout de suite : la référence est disponible sans attendre 10 ms
+        // et aucun bloc ne chevauche deux callbacks (donc un recalage).
+        self.tap.flush();
     }
 
     fn next_sample(&mut self, gain: f32, at: Instant) -> f32 {
@@ -270,6 +320,8 @@ impl Renderer {
                     utt.state.store(STOPPED, Ordering::Release);
                     continue;
                 }
+                let started = at.saturating_duration_since(self.shared.epoch).as_nanos() as u64;
+                utt.started_ns.store(started, Ordering::Release);
                 utt.state.store(PLAYING, Ordering::Release);
                 self.current = Some(utt);
                 self.pos = 0;
@@ -294,7 +346,7 @@ impl Renderer {
         .min(utt.src.len());
         while self.ref_pos < target {
             let s = (utt.src[self.ref_pos] * gain).clamp(-1.0, 1.0);
-            let t = self.origin + frame_offset(self.ref_pos, SAMPLE_RATE);
+            let t = self.origin + sample_offset(self.ref_pos as u64, SAMPLE_RATE);
             self.tap.push(s, t);
             self.ref_pos += 1;
         }
@@ -307,10 +359,6 @@ impl Renderer {
     }
 }
 
-fn frame_offset(index: usize, rate: u32) -> Duration {
-    Duration::from_nanos(index as u64 * 1_000_000_000 / u64::from(rate))
-}
-
 /// Suivi d'un énoncé confié au [`Player`].
 #[derive(Clone)]
 pub struct PlayHandle {
@@ -319,7 +367,7 @@ pub struct PlayHandle {
 }
 
 impl PlayHandle {
-    /// Joué jusqu'au bout, arrêté, ou flux de sortie perdu.
+    /// Joué jusqu'au bout, arrêté, en échec, ou flux de sortie perdu.
     pub fn is_finished(&self) -> bool {
         self.utt.finished() || self.shared.failed.load(Ordering::Relaxed)
     }
@@ -328,6 +376,26 @@ impl PlayHandle {
     pub fn was_stopped(&self) -> bool {
         self.utt.state.load(Ordering::Acquire) == STOPPED
             || self.shared.failed.load(Ordering::Relaxed)
+    }
+
+    /// Pourquoi l'énoncé n'a pas pu être joué (rééchantillonnage, file pleine, sortie perdue).
+    pub fn error(&self) -> Option<VoiceError> {
+        if let Some(e) = self.utt.error.get() {
+            return Some(e.clone());
+        }
+        self.shared
+            .failed
+            .load(Ordering::Relaxed)
+            .then(|| VoiceError::Audio("sortie audio perdue".into()))
+    }
+
+    /// Instant de restitution du premier échantillon (connu dès que la lecture commence).
+    /// C'est l'origine de l'énoncé dans la référence, hors recalage.
+    pub fn started_at(&self) -> Option<Instant> {
+        match self.utt.started_ns.load(Ordering::Acquire) {
+            NOT_STARTED => None,
+            ns => Some(self.shared.epoch + Duration::from_nanos(ns)),
+        }
     }
 
     /// Attend la fin au plus `timeout` ; `true` si l'énoncé est terminé.
@@ -366,27 +434,33 @@ fn samples_between(a: Instant, b: Instant) -> i64 {
     (ns * rate + ns.signum() * 500_000_000) / 1_000_000_000
 }
 
+fn rate_samples(d: Duration) -> u64 {
+    d.as_nanos() as u64 * u64::from(SAMPLE_RATE) / 1_000_000_000
+}
+
 impl RefTap {
-    /// Remplit `out` avec la référence jouée sur la fenêtre `[until - durée(out), until)` et
-    /// renvoie le nombre d'échantillons réellement joués (le reste vaut 0 : rien n'était joué).
+    /// Remplit `out` avec la référence jouée sur la fenêtre `[captured_at, captured_at +
+    /// durée(out))` et renvoie le nombre d'échantillons réellement joués (le reste vaut 0 : rien
+    /// n'était joué).
     ///
-    /// Des appels successifs sont contigus : la fenêtre suit la précédente tant que `until`
-    /// s'en écarte de moins de 20 ms, sinon elle se recale sur `until`. Les échantillons joués
+    /// `captured_at` est l'instant de capture du premier échantillon de la trame micro
+    /// ([`AudioSource::next_frame_timed`](crate::AudioSource::next_frame_timed)) : micro et
+    /// lecteur datent leurs échantillons sur la même horloge ([`Instant`]), à partir des
+    /// horodatages de cpal. L'écho d'un échantillon joué à `t` arrive dans le micro à `t` plus
+    /// le trajet acoustique : la référence précède donc l'écho de ce trajet, ce que la queue de
+    /// l'AEC absorbe.
+    ///
+    /// Des appels successifs sont contigus : la fenêtre suit la précédente tant que
+    /// `captured_at` s'en écarte de moins de 20 ms, sinon elle se recale. Les échantillons joués
     /// avant la fenêtre sont jetés ; ceux d'après restent pour l'appel suivant.
-    ///
-    /// L'appelant passe l'instant de capture estimé de la fin de sa trame micro (par exemple
-    /// l'arrivée de la trame) ; le retard acoustique et la latence d'entrée restants sont
-    /// absorbés par la queue de l'AEC.
-    pub fn pull(&mut self, out: &mut [f32], until: Instant) -> usize {
+    pub fn pull(&mut self, out: &mut [f32], captured_at: Instant) -> usize {
         out.fill(0.0);
         let n = out.len();
-        let span = frame_offset(n, SAMPLE_RATE);
-        let wanted = until.checked_sub(span).unwrap_or(until);
         let start = match self.cursor {
-            Some(c) if samples_between(c, wanted).unsigned_abs() <= rate_samples(RESYNC) => c,
-            _ => wanted,
+            Some(c) if samples_between(c, captured_at).unsigned_abs() <= rate_samples(RESYNC) => c,
+            _ => captured_at,
         };
-        self.cursor = Some(start + span);
+        self.cursor = Some(start + sample_offset(n as u64, SAMPLE_RATE));
         let mut played = 0;
         while let Some((block, mut at)) = self
             .head
@@ -415,28 +489,29 @@ impl RefTap {
         Duration::from_micros(self.shared.latency_us.load(Ordering::Relaxed))
     }
 
-    /// Blocs de 10 ms jetés parce que la référence n'était pas consommée.
+    /// Blocs jetés parce que la référence n'était pas consommée.
     pub fn dropped_blocks(&self) -> u64 {
         self.shared.ref_dropped.load(Ordering::Relaxed)
     }
 }
 
-fn rate_samples(d: Duration) -> u64 {
-    d.as_nanos() as u64 * u64::from(SAMPLE_RATE) / 1_000_000_000
-}
-
 /// Lecteur audio (sortie par défaut, cpal). Les énoncés sont joués dans l'ordre de `play` ;
 /// `stop` coupe l'énoncé en cours et vide la file au plus tard au callback suivant, soit en
 /// moins d'une période de tampon.
+///
+/// Si le flux de sortie est perdu (périphérique débranché…), [`Player::is_failed`] devient
+/// vrai, tous les énoncés sont terminés et les suivants échouent aussitôt : le lecteur ne se
+/// rouvre pas seul, il faut en créer un nouveau avec [`Player::new`].
 pub struct Player {
     rate: u32,
     queue: Sender<Arc<Utterance>>,
-    /// Énoncés non terminés : le callback ne libère donc jamais leur mémoire.
+    /// Énoncés confiés au callback : libérés ici, hors du fil audio, quand plus personne d'autre
+    /// ne les référence.
     live: Mutex<Vec<Arc<Utterance>>>,
     shared: Arc<PlayerShared>,
     tap_rx: Receiver<RefBlock>,
-    /// Fermé à la destruction : le fil du flux s'arrête.
-    _stop: Sender<()>,
+    /// Fermé à la destruction : le fil du flux s'arrête (`None` sans flux, en test).
+    _stop: Option<Sender<()>>,
 }
 
 fn audio_err(context: &str, e: impl std::fmt::Display) -> VoiceError {
@@ -458,48 +533,49 @@ fn on_stream_error(shared: &PlayerShared, error: &cpal::Error) {
     }
 }
 
-/// Canaux internes du lecteur, avant ouverture du flux.
-struct Parts {
-    renderer: Renderer,
-    queue: Sender<Arc<Utterance>>,
-    tap_rx: Receiver<RefBlock>,
-    shared: Arc<PlayerShared>,
-}
-
-fn parts(rate: u32, channels: usize) -> Parts {
-    let shared = Arc::new(PlayerShared::default());
-    let (queue, queue_rx) = unbounded();
-    let (tap_tx, tap_rx) = bounded(REF_CAPACITY);
-    let renderer = Renderer {
-        rate,
-        channels,
-        queue: queue_rx,
-        current: None,
-        pos: 0,
-        ref_pos: 0,
-        origin: Instant::now(),
-        seen_generation: 0,
-        shared: Arc::clone(&shared),
-        tap: TapWriter {
-            tx: tap_tx,
-            drop_oldest: tap_rx.clone(),
-            block: RefBlock {
-                samples: [0.0; REF_BLOCK],
-                len: 0,
-                start: Instant::now(),
-            },
-            shared: Arc::clone(&shared),
-        },
-    };
-    Parts {
-        renderer,
-        queue,
-        tap_rx,
-        shared,
-    }
+/// Libère les énoncés terminés que seul le lecteur référence encore.
+fn prune(live: &mut Vec<Arc<Utterance>>) {
+    live.retain(|u| !(u.finished() && Arc::strong_count(u) == 1));
 }
 
 impl Player {
+    /// Lecteur et logique de callback reliés, sans flux.
+    fn assemble(rate: u32, channels: usize, stop: Option<Sender<()>>) -> (Self, Renderer) {
+        let shared = Arc::new(PlayerShared::default());
+        let (queue, queue_rx) = bounded(QUEUE_CAPACITY);
+        let (tap_tx, tap_rx) = bounded(REF_CAPACITY);
+        let renderer = Renderer {
+            rate,
+            channels,
+            queue: queue_rx,
+            current: None,
+            pos: 0,
+            ref_pos: 0,
+            origin: shared.epoch,
+            seen_generation: 0,
+            shared: Arc::clone(&shared),
+            tap: TapWriter {
+                tx: tap_tx,
+                drop_oldest: tap_rx.clone(),
+                block: RefBlock {
+                    samples: [0.0; REF_BLOCK],
+                    len: 0,
+                    start: shared.epoch,
+                },
+                shared: Arc::clone(&shared),
+            },
+        };
+        let player = Self {
+            rate,
+            queue,
+            live: Mutex::new(Vec::new()),
+            shared,
+            tap_rx,
+            _stop: stop,
+        };
+        (player, renderer)
+    }
+
     /// Ouvre la sortie audio par défaut. Ne jamais appeler dans les tests automatiques.
     pub fn new() -> Result<Self, VoiceError> {
         let host = cpal::default_host();
@@ -514,15 +590,10 @@ impl Player {
         let format = config.sample_format();
         let stream_config: cpal::StreamConfig = config.into();
 
-        let Parts {
-            renderer,
-            queue,
-            tap_rx,
-            shared,
-        } = parts(rate, channels);
         let (stop_tx, stop_rx) = bounded::<()>(0);
+        let (player, renderer) = Self::assemble(rate, channels, Some(stop_tx));
         let (ready_tx, ready_rx) = bounded::<Result<(), VoiceError>>(1);
-        let shared_err = Arc::clone(&shared);
+        let shared_err = Arc::clone(&player.shared);
 
         std::thread::Builder::new()
             .name("ifa-player".into())
@@ -562,44 +633,60 @@ impl Player {
         ready_rx
             .recv()
             .map_err(|_| VoiceError::Audio("le fil de la sortie s'est arrêté".into()))??;
-        Ok(Self {
-            rate,
-            queue,
-            live: Mutex::new(Vec::new()),
-            shared,
-            tap_rx,
-            _stop: stop_tx,
-        })
+        Ok(player)
     }
 
-    /// Joue `pcm` (16 kHz mono) après les énoncés déjà en file.
+    /// Flux de sortie perdu : le lecteur est hors service, en créer un nouveau.
+    pub fn is_failed(&self) -> bool {
+        self.shared.failed.load(Ordering::Relaxed)
+    }
+
+    /// Joue `pcm` (16 kHz mono) après les énoncés déjà en file. Un échec (rééchantillonnage,
+    /// file pleine, lecteur hors service) est rapporté par [`PlayHandle::error`], l'énoncé étant
+    /// alors terminé d'emblée.
     pub fn play(&self, pcm: Vec<f32>) -> PlayHandle {
-        let dev = to_device_rate(&pcm, self.rate).unwrap_or_default();
-        let utt = Arc::new(Utterance {
-            src: pcm,
-            dev,
-            generation: self.shared.generation.load(Ordering::Acquire),
-            state: AtomicU8::new(QUEUED),
-        });
-        if utt.dev.is_empty() {
-            utt.state.store(DONE, Ordering::Release);
-        } else {
-            let mut live = self.live.lock().unwrap_or_else(|e| e.into_inner());
-            live.retain(|u| !u.finished());
-            live.push(Arc::clone(&utt));
-            if self.queue.send(Arc::clone(&utt)).is_err() {
-                utt.state.store(STOPPED, Ordering::Release);
-            }
-        }
-        PlayHandle {
+        let generation = self.shared.generation.load(Ordering::Acquire);
+        let handle = |utt: Arc<Utterance>| PlayHandle {
             utt,
             shared: Arc::clone(&self.shared),
+        };
+        let failed = |pcm: Vec<f32>, e: VoiceError| {
+            let utt = Utterance::new(pcm, Vec::new(), generation, QUEUED);
+            utt.fail(e);
+            handle(Arc::new(utt))
+        };
+        if self.is_failed() {
+            return failed(
+                pcm,
+                VoiceError::Audio("sortie audio perdue : recréer le lecteur".into()),
+            );
         }
+        let dev = match to_device_rate(&pcm, self.rate) {
+            Ok(dev) => dev,
+            Err(e) => return failed(pcm, e),
+        };
+        if dev.is_empty() {
+            return handle(Arc::new(Utterance::new(pcm, dev, generation, DONE)));
+        }
+        let utt = Arc::new(Utterance::new(pcm, dev, generation, QUEUED));
+        let mut live = self.live.lock().unwrap_or_else(|e| e.into_inner());
+        prune(&mut live);
+        // Le lecteur référence l'énoncé avant le callback : ce dernier n'en tient jamais la
+        // dernière référence.
+        live.push(Arc::clone(&utt));
+        if self.queue.try_send(Arc::clone(&utt)).is_err() {
+            live.pop();
+            utt.fail(VoiceError::Audio(format!(
+                "file de lecture pleine ({QUEUE_CAPACITY} énoncés)"
+            )));
+        }
+        handle(utt)
     }
 
     /// Coupe l'énoncé en cours et annule la file (effectif au prochain callback).
     pub fn stop(&self) {
         self.shared.generation.fetch_add(1, Ordering::AcqRel);
+        prune(&mut self.live.lock().unwrap_or_else(|e| e.into_inner()));
     }
 
     /// Gain de lecture, borné à `[0, 2]` ; appliqué aussi à la référence.
@@ -625,8 +712,8 @@ impl Player {
 
 /// Rééchantillonne un énoncé 16 kHz au débit du périphérique (hors callback).
 fn to_device_rate(pcm: &[f32], rate: u32) -> Result<Vec<f32>, VoiceError> {
-    let mut out = Vec::with_capacity(pcm.len() * rate as usize / SAMPLE_RATE as usize + 1);
     let mut resampler = Resampler::between(SAMPLE_RATE, rate)?;
+    let mut out = Vec::with_capacity(pcm.len() * rate as usize / SAMPLE_RATE as usize + 1);
     resampler.process(pcm, &mut out)?;
     resampler.finish(&mut out)?;
     Ok(out)
@@ -654,7 +741,10 @@ where
                 shared
                     .latency_us
                     .store(latency.as_micros() as u64, Ordering::Relaxed);
-                renderer.fill(data, Instant::now() + latency);
+                renderer.fill(
+                    data,
+                    device_instant(Instant::now(), ts.callback, ts.playback),
+                );
             },
             err_fn,
             None,
@@ -665,57 +755,45 @@ where
 #[cfg(test)]
 mod tests {
     use super::*;
-    use crate::test_alloc::allocs;
+    use crate::test_alloc::{allocs, frees};
 
     const DEV_RATE: u32 = 48_000;
 
     struct Rig {
+        player: Player,
         renderer: Renderer,
-        queue: Sender<Arc<Utterance>>,
         tap: RefTap,
-        shared: Arc<PlayerShared>,
     }
 
     fn rig(channels: usize) -> Rig {
-        let p = parts(DEV_RATE, channels);
-        let tap = RefTap {
-            rx: p.tap_rx,
-            head: None,
-            cursor: None,
-            shared: Arc::clone(&p.shared),
-        };
+        let (player, renderer) = Player::assemble(DEV_RATE, channels, None);
+        let tap = player.reference();
         Rig {
-            renderer: p.renderer,
-            queue: p.queue,
+            player,
+            renderer,
             tap,
-            shared: p.shared,
         }
     }
 
-    fn utterance(rig: &Rig, src: Vec<f32>) -> Arc<Utterance> {
-        let dev = to_device_rate(&src, DEV_RATE).unwrap();
-        let utt = Arc::new(Utterance {
-            src,
-            dev,
-            generation: rig.shared.generation.load(Ordering::Acquire),
-            state: AtomicU8::new(QUEUED),
-        });
-        rig.queue.send(Arc::clone(&utt)).unwrap();
-        utt
+    fn state(h: &PlayHandle) -> u8 {
+        h.utt.state.load(Ordering::Acquire)
     }
 
     fn ramp(n: usize) -> Vec<f32> {
         (0..n).map(|i| ((i % 400) as f32 / 400.0) - 0.5).collect()
     }
 
-    /// Joue `periods` callbacks de `frames` trames à partir de `t0`.
-    fn run(rig: &mut Rig, t0: Instant, frames: usize, periods: usize) -> Vec<f32> {
+    fn at(t0: Instant, frames: usize) -> Instant {
+        t0 + sample_offset(frames as u64, DEV_RATE)
+    }
+
+    /// Joue `periods` callbacks contigus de `frames` trames, le premier à `start`.
+    fn run(rig: &mut Rig, start: Instant, frames: usize, periods: usize) -> Vec<f32> {
         let channels = rig.renderer.channels;
         let mut played = Vec::new();
         for p in 0..periods {
             let mut buf = vec![0.0f32; frames * channels];
-            rig.renderer
-                .fill(&mut buf, t0 + frame_offset(p * frames, DEV_RATE));
+            rig.renderer.fill(&mut buf, at(start, p * frames));
             played.extend(buf.chunks(channels).map(|f| f[0]));
         }
         played
@@ -725,13 +803,13 @@ mod tests {
     fn reference_is_exactly_the_played_16k_samples() {
         let mut rig = rig(2);
         let src = ramp(8_000); // 0,5 s
-        let utt = utterance(&rig, src.clone());
+        let h = rig.player.play(src.clone());
         let t0 = Instant::now();
-        // 0,6 s de callbacks de 512 trames à 48 kHz.
-        run(&mut rig, t0, 512, 57);
-        assert_eq!(utt.state.load(Ordering::Acquire), DONE);
+        run(&mut rig, t0, 512, 57); // 0,6 s
+        assert_eq!(state(&h), DONE);
+        assert_eq!(h.started_at(), Some(t0));
         let mut out = vec![1.0; 9_600];
-        let played = rig.tap.pull(&mut out, t0 + Duration::from_millis(600));
+        let played = rig.tap.pull(&mut out, t0);
         assert_eq!(played, src.len());
         assert_eq!(&out[..src.len()], &src[..]);
         assert!(out[src.len()..].iter().all(|&s| s == 0.0));
@@ -743,7 +821,7 @@ mod tests {
         let src: Vec<f32> = (0..1_600)
             .map(|i| (i as f32 * 300.0 * std::f32::consts::TAU / 16_000.0).sin() * 0.5)
             .collect();
-        utterance(&rig, src);
+        rig.player.play(src);
         let played = run(&mut rig, Instant::now(), 480, 12);
         // 0,1 s à 48 kHz, puis du silence.
         assert!(played[4_800..].iter().all(|&s| s == 0.0));
@@ -755,17 +833,17 @@ mod tests {
     fn consecutive_pulls_are_contiguous_and_aligned() {
         let mut rig = rig(1);
         let src = ramp(4_800);
-        utterance(&rig, src.clone());
+        rig.player.play(src.clone());
         let t0 = Instant::now();
         run(&mut rig, t0, 480, 40); // 0,4 s
-                                    // L'énoncé commence à t0 : trames de 512 sur l'horloge de lecture, avec un peu de
-                                    // gigue sur `until` (< 20 ms) qui ne doit pas casser la continuité.
+                                    // Trames micro de 512 capturées sur la même horloge, avec un peu de gigue (< 20 ms)
+                                    // sur l'instant de capture, qui ne doit pas casser la continuité.
         let mut got = Vec::new();
         for i in 0..12 {
             let jitter = Duration::from_millis([0, 3, 1, 7][i % 4]);
-            let until = t0 + frame_offset((i + 1) * 512, SAMPLE_RATE) + jitter;
+            let captured = t0 + sample_offset((i * 512) as u64, SAMPLE_RATE) + jitter;
             let mut frame = [0.0; 512];
-            rig.tap.pull(&mut frame, until);
+            rig.tap.pull(&mut frame, captured);
             got.extend_from_slice(&frame);
         }
         assert_eq!(&got[..src.len()], &src[..]);
@@ -775,37 +853,37 @@ mod tests {
     fn stale_reference_is_discarded() {
         let mut rig = rig(1);
         let src = ramp(16_000);
-        utterance(&rig, src.clone());
+        rig.player.play(src.clone());
         let t0 = Instant::now();
         run(&mut rig, t0, 480, 100); // 1 s jouée, jamais consommée
-                                     // Le consommateur arrive à t0 + 0,9 s : il reçoit ce qui a été joué dans
-                                     // [0,868 ; 0,9 s), pas le début de l'énoncé.
-        let mut frame = [0.0; 512];
-        let played = rig.tap.pull(&mut frame, t0 + Duration::from_millis(900));
-        assert_eq!(played, 512);
+                                     // La première trame micro lue a été capturée à t0 + 0,868 s : elle reçoit ce qui a été
+                                     // joué à cet instant, pas le début de l'énoncé.
         let first = 14_400 - 512;
+        let mut frame = [0.0; 512];
+        let played = rig
+            .tap
+            .pull(&mut frame, t0 + sample_offset(first as u64, SAMPLE_RATE));
+        assert_eq!(played, 512);
         assert_eq!(&frame[..], &src[first..14_400]);
     }
 
     #[test]
     fn stop_cuts_at_the_next_callback() {
         let mut rig = rig(1);
-        let utt = utterance(&rig, vec![0.3; 16_000]);
-        let queued = utterance(&rig, vec![0.3; 16_000]);
+        let current = rig.player.play(vec![0.3; 16_000]);
+        let queued = rig.player.play(vec![0.3; 16_000]);
         let t0 = Instant::now();
         let before = run(&mut rig, t0, 512, 3);
         assert!(before.iter().all(|&s| s != 0.0));
-        rig.shared.generation.fetch_add(1, Ordering::AcqRel);
-        let after = run(&mut rig, t0, 512, 1);
+        rig.player.stop();
+        let after = run(&mut rig, at(t0, 3 * 512), 512, 1);
         assert!(after.iter().all(|&s| s == 0.0), "un tampon après stop");
-        assert_eq!(utt.state.load(Ordering::Acquire), STOPPED);
-        run(&mut rig, t0, 512, 1);
-        assert_eq!(queued.state.load(Ordering::Acquire), STOPPED);
+        assert!(current.was_stopped() && queued.was_stopped());
         // Ce qui est joué après un stop repart normalement.
-        let next = utterance(&rig, vec![0.3; 1_600]);
-        let resumed = run(&mut rig, t0, 512, 1);
+        let next = rig.player.play(vec![0.3; 1_600]);
+        let resumed = run(&mut rig, at(t0, 4 * 512), 512, 1);
         assert!(resumed.iter().all(|&s| s != 0.0));
-        assert_eq!(next.state.load(Ordering::Acquire), PLAYING);
+        assert_eq!(state(&next), PLAYING);
     }
 
     /// `stop` puis `play` pendant un callback : le nouvel énoncé est pris dans ce callback,
@@ -814,63 +892,176 @@ mod tests {
     fn play_right_after_stop_is_not_cut() {
         let mut rig = rig(1);
         let t0 = Instant::now();
-        rig.shared.generation.fetch_add(1, Ordering::AcqRel);
-        let utt = utterance(&rig, vec![0.3; 16_000]);
+        rig.player.stop();
+        let h = rig.player.play(vec![0.3; 16_000]);
         // Prise de l'énoncé au milieu d'un callback commencé avant le `stop`.
         rig.renderer.next_sample(1.0, t0);
-        let played = run(&mut rig, t0, 512, 2);
+        let played = run(&mut rig, at(t0, 1), 512, 2);
         assert!(played.iter().all(|&s| s != 0.0));
-        assert_eq!(utt.state.load(Ordering::Acquire), PLAYING);
+        assert_eq!(state(&h), PLAYING);
     }
 
     #[test]
     fn gain_scales_output_and_reference() {
         let mut rig = rig(1);
-        rig.shared.gain.store(0.5f32.to_bits(), Ordering::Relaxed);
-        utterance(&rig, vec![0.4; 1_600]);
+        rig.player.set_gain(0.5);
+        rig.player.play(vec![0.4; 1_600]);
         let t0 = Instant::now();
         let played = run(&mut rig, t0, 480, 12);
         assert!(played[100..4_000].iter().all(|&s| (s - 0.2).abs() < 0.01));
         let mut out = vec![0.0; 1_600];
-        rig.tap.pull(&mut out, t0 + Duration::from_millis(100));
+        rig.tap.pull(&mut out, t0);
         assert!(out.iter().all(|&s| (s - 0.2).abs() < 1e-6));
     }
 
     #[test]
     fn utterances_play_in_order() {
         let mut rig = rig(1);
-        let a = utterance(&rig, vec![0.1; 800]);
-        let b = utterance(&rig, vec![0.2; 800]);
+        let a = rig.player.play(vec![0.1; 800]);
+        let b = rig.player.play(vec![0.2; 800]);
         let t0 = Instant::now();
         run(&mut rig, t0, 480, 10);
-        assert_eq!(a.state.load(Ordering::Acquire), DONE);
-        assert_eq!(b.state.load(Ordering::Acquire), DONE);
+        assert_eq!((state(&a), state(&b)), (DONE, DONE));
         let mut out = vec![0.0; 1_600];
-        rig.tap.pull(&mut out, t0 + Duration::from_millis(100));
+        rig.tap.pull(&mut out, t0);
         assert!(out[..800].iter().all(|&s| (s - 0.1).abs() < 1e-6));
         assert!(out[800..].iter().all(|&s| (s - 0.2).abs() < 1e-6));
     }
 
+    /// Le callback n'alloue ni ne libère rien, y compris quand il arrête un énoncé dont la
+    /// poignée a été lâchée, vide une longue file, puis enchaîne sur l'énoncé suivant.
     #[test]
-    fn callback_does_not_allocate() {
+    fn callback_neither_allocates_nor_frees() {
         let mut rig = rig(2);
-        utterance(&rig, ramp(16_000));
         let mut buf = vec![0.0f32; 1_024];
         let t0 = Instant::now();
-        let before = allocs();
-        for p in 0..120 {
-            rig.renderer
-                .fill(&mut buf, t0 + frame_offset(p * 512, DEV_RATE));
-        }
-        assert_eq!(allocs(), before, "le callback ne doit pas allouer");
+        let mut period = 0;
+        let mut counted = (0, 0);
+        let mut fill = |rig: &mut Rig, n: usize| {
+            for _ in 0..n {
+                let (a, f) = (allocs(), frees());
+                rig.renderer.fill(&mut buf, at(t0, period * 512));
+                counted.0 += allocs() - a;
+                counted.1 += frees() - f;
+                period += 1;
+            }
+        };
+        let handles: Vec<_> = (0..40).map(|_| rig.player.play(vec![0.1; 160])).collect();
+        fill(&mut rig, 10);
+        rig.player.stop();
+        fill(&mut rig, 1);
+        drop(handles);
+        let next = rig.player.play(ramp(3_200));
+        fill(&mut rig, 5);
+        drop(next);
+        fill(&mut rig, 20);
+        assert_eq!(
+            counted,
+            (0, 0),
+            "(allocations, libérations) dans le callback"
+        );
+        // Libérés hors callback, au `play` suivant.
+        rig.player.play(Vec::new());
+        rig.player.play(vec![0.1; 16]);
+        assert_eq!(rig.player.live.lock().unwrap().len(), 1);
+    }
+
+    /// Un énoncé terminé encore tenu ailleurs (callback, poignée) n'est pas libéré par le
+    /// lecteur : sa dernière référence tombe toujours hors du fil audio, ici.
+    #[test]
+    fn prune_keeps_utterances_still_referenced() {
+        let utt = Arc::new(Utterance::new(vec![0.1], vec![0.1], 0, DONE));
+        let held_by_callback = Arc::clone(&utt);
+        let mut live = vec![utt];
+        prune(&mut live);
+        assert_eq!(live.len(), 1);
+        drop(held_by_callback);
+        prune(&mut live);
+        assert!(live.is_empty());
+    }
+
+    #[test]
+    fn partial_reference_block_is_sent_at_the_end_of_each_callback() {
+        let mut rig = rig(1);
+        rig.player.play(ramp(16_000));
+        let t0 = Instant::now();
+        run(&mut rig, t0, 96, 1); // 2 ms : 32 échantillons de référence
+        assert_eq!(rig.tap.rx.len(), 1);
+        let mut out = [0.0; 64];
+        assert_eq!(rig.tap.pull(&mut out, t0), 32);
+    }
+
+    #[test]
+    fn reference_reanchors_after_an_underrun() {
+        let mut rig = rig(1);
+        let src = ramp(16_000);
+        rig.player.play(src.clone());
+        let t0 = Instant::now();
+        run(&mut rig, t0, 480, 4); // 40 ms = 640 échantillons de référence
+                                   // Gigue sous 1 ms : pas de recalage.
+        let jitter = Duration::from_micros(500);
+        run(&mut rig, at(t0, 4 * 480) + jitter, 480, 1);
+        // Sous-régime : le périphérique annonce le callback suivant 5 ms plus tard.
+        let gap = Duration::from_millis(5);
+        run(&mut rig, at(t0, 5 * 480) + gap, 480, 2);
+        let mut out = vec![0.0; 1_200];
+        assert_eq!(rig.tap.pull(&mut out, t0), 800 + 320);
+        assert_eq!(&out[..800], &src[..800]);
+        // 5 ms (80 échantillons) de silence, puis la suite de l'énoncé.
+        assert!(out[800..880].iter().all(|&s| s == 0.0));
+        assert_eq!(&out[880..1_200], &src[800..1_120]);
     }
 
     #[test]
     fn full_reference_drops_oldest_blocks() {
         let mut rig = rig(1);
-        utterance(&rig, ramp(16_000 * 3));
-        run(&mut rig, Instant::now(), 480, 300); // 3 s pour 2 s de capacité
-        assert_eq!(rig.tap.dropped_blocks(), 100);
+        rig.player.play(ramp(16_000 * 5));
+        // 300 callbacks de 10 ms, un bloc complet de 160 chacun.
+        run(&mut rig, Instant::now(), 480, 300);
+        assert_eq!(rig.tap.dropped_blocks(), 0);
+        run(&mut rig, Instant::now(), 480, 150);
+        assert_eq!(rig.tap.dropped_blocks(), 50);
         assert_eq!(rig.tap.rx.len(), REF_CAPACITY);
+    }
+
+    #[test]
+    fn play_reports_resampling_errors() {
+        let (player, _renderer) = Player::assemble(0, 1, None);
+        let h = player.play(vec![0.1; 160]);
+        assert!(h.is_finished());
+        assert!(
+            matches!(h.error(), Some(VoiceError::Audio(_))),
+            "{:?}",
+            h.error()
+        );
+    }
+
+    #[test]
+    fn full_queue_is_reported() {
+        let rig = rig(1);
+        let handles: Vec<_> = (0..=QUEUE_CAPACITY)
+            .map(|_| rig.player.play(vec![0.1; 16]))
+            .collect();
+        assert!(handles[..QUEUE_CAPACITY]
+            .iter()
+            .all(|h| h.error().is_none()));
+        let last = &handles[QUEUE_CAPACITY];
+        assert!(last.is_finished());
+        assert!(
+            matches!(last.error(), Some(VoiceError::Audio(ref m)) if m.contains("pleine")),
+            "{:?}",
+            last.error()
+        );
+    }
+
+    #[test]
+    fn failed_output_finishes_everything() {
+        let rig = rig(1);
+        let h = rig.player.play(vec![0.1; 1_600]);
+        rig.player.shared.failed.store(true, Ordering::Relaxed);
+        assert!(rig.player.is_failed());
+        assert!(h.is_finished() && h.error().is_some());
+        let next = rig.player.play(vec![0.1; 1_600]);
+        assert!(next.is_finished() && next.error().is_some());
     }
 }

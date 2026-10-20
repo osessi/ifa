@@ -2039,6 +2039,7 @@ dependencies = [
  "ndarray",
  "objc2",
  "objc2-avf-audio",
+ "objc2-core-audio-types",
  "objc2-core-foundation",
  "objc2-foundation",
  "ort",
@@ -2786,6 +2787,7 @@ dependencies = [
  "bitflags 2.13.2",
  "block2",
  "objc2",
+ "objc2-core-audio-types",
  "objc2-foundation",
 ]
 
