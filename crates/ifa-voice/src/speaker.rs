@@ -34,6 +34,18 @@ pub const STOP_THRESHOLD: f32 = 0.40;
 /// 0,08 du seuil. 1,5 s refuserait des commandes courtes du propriétaire (« Ifa, quelle heure
 /// est-il ? » : 1,34 s de parole selon le VAD).
 pub const MIN_ACCEPT_MS: u64 = 1000;
+/// Seuil de la suite d'un « Ifa » seul quand elle a moins de [`MIN_ACCEPT_MS`] de parole : son
+/// propre embedding doit l'atteindre (en plus de « Ifa » + suite au seuil d'acceptation), pour
+/// qu'une autre voix ne puisse pas dicter la commande après le « Ifa » du propriétaire.
+///
+/// Mesuré sur des morceaux bruts des fixtures (silences compris) : propriétaire min / autre max
+/// 0,544 / 0,432 à 0,75 s, 0,647 / 0,445 à 1 s. 0,49 est au milieu de l'écart à 0,75 s (marge
+/// d'environ 0,05 de chaque côté). Sous [`FOLLOW_UP_MIN_SAMPLES`] les deux voix se
+/// chevauchent : une suite plus courte est refusée.
+pub const FOLLOW_UP_FLOOR: f32 = 0.49;
+/// Durée minimale (0,75 s) de la suite d'un « Ifa » seul pour juger sa voix ; un segment du
+/// VAD dure au moins ~0,8 s (pré-roll, 250 ms de parole, 250 ms de silence).
+pub const FOLLOW_UP_MIN_SAMPLES: usize = 3 * SAMPLE_RATE as usize / 4;
 /// Dimension des embeddings de WeSpeaker ResNet34.
 pub const EMBEDDING_DIM: usize = 256;
 

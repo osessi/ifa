@@ -71,9 +71,12 @@
 //! sa parole ; un `say` reçu pendant l'appui attend le relâchement.
 //!
 //! Après « Ifa » seul ([`VoiceEvent::AwaitingCommand`]), le prochain segment qui commence avant
-//! la fin de la fenêtre est traité comme un pousser-pour-parler : l'empreinte est vérifiée sur
-//! « Ifa » et la suite mis bout à bout (paroles additionnées), puis le tout est transcrit. Un
-//! `say` ou un appui annule la fenêtre ; à son expiration, retour au repos.
+//! la fin de la fenêtre est traité comme un pousser-pour-parler. L'empreinte est vérifiée sur
+//! « Ifa » et la suite mis bout à bout (paroles additionnées, seuil d'acceptation) **et** sur
+//! la suite seule (seuil d'acceptation, ou [`FOLLOW_UP_FLOOR`] sous
+//! [`MIN_ACCEPT_MS`](crate::MIN_ACCEPT_MS) de parole) : une autre voix ne peut pas dicter la
+//! commande après le « Ifa » du propriétaire. Le tout est ensuite transcrit. Un `say` ou un
+//! appui annule la fenêtre ; à son expiration, retour au repos.
 //!
 //! # Désactivations
 //!
@@ -96,7 +99,8 @@ use crate::{
     contains_stop, match_prefix, reference_start, stt, verify, verify_segment, AudioSource,
     EchoCanceller, Embedder, EnergyGate, Lang, ProbSource, Segment, Segmenter, SegmenterCfg,
     Transcriber, VoiceError, Voiceprint, WakeDetector, WakeMatch, ACCEPT_THRESHOLD, AEC_TAIL_MS,
-    FRAME, MIN_EMBED_SAMPLES, SAMPLE_RATE, STOP_THRESHOLD, WAKE_PROMPT,
+    FOLLOW_UP_FLOOR, FOLLOW_UP_MIN_SAMPLES, FRAME, MIN_ACCEPT_MS, MIN_EMBED_SAMPLES, SAMPLE_RATE,
+    STOP_THRESHOLD, WAKE_PROMPT,
 };
 use crossbeam_channel::{bounded, unbounded, Receiver, Select, Sender, TrySendError};
 use std::collections::VecDeque;
@@ -1111,14 +1115,7 @@ impl Core {
         }
         if context.follow_up {
             if let Some(follow_up) = self.follow_up.take() {
-                let mut pcm = follow_up.wake.pcm;
-                pcm.extend_from_slice(&segment.pcm);
-                self.finish_command(Segment {
-                    pcm,
-                    start_ms: follow_up.wake.start_ms,
-                    truncated: segment.truncated,
-                    speech_ms: follow_up.wake.speech_ms + segment.speech_ms,
-                });
+                self.finish_follow_up(follow_up.wake, segment);
                 return;
             }
         }
@@ -1177,6 +1174,53 @@ impl Core {
             Ok(_) => {}
             Err(e) => self.report(e),
         }
+    }
+
+    /// Suite d'un « Ifa » seul. La voix doit être celle du propriétaire sur « Ifa » + suite
+    /// (seuil d'acceptation) **et** sur la suite seule : seuil d'acceptation si elle a assez
+    /// de parole, sinon [`FOLLOW_UP_FLOOR`] (en dessous de [`FOLLOW_UP_MIN_SAMPLES`], refusée).
+    /// Sans ce second contrôle, le « Ifa » du propriétaire dominerait l'embedding et une autre
+    /// voix pourrait dicter la commande. Le tout est transcrit ensemble.
+    fn finish_follow_up(&mut self, wake: Segment, follow_up: Segment) {
+        let mut pcm = wake.pcm;
+        pcm.extend_from_slice(&follow_up.pcm);
+        let joined = Segment {
+            pcm,
+            start_ms: wake.start_ms,
+            truncated: follow_up.truncated,
+            speech_ms: wake.speech_ms + follow_up.speech_ms,
+        };
+        let Some(joined_score) = self.accept(&joined) else {
+            self.settle();
+            return;
+        };
+        let Some(score) = self.accept_follow_up(&follow_up) else {
+            self.settle();
+            return;
+        };
+        self.transcribe_command(&joined, joined_score.min(score));
+        self.settle();
+    }
+
+    /// Voix de la suite seule ; `Rejected` émis si elle n'est pas celle du propriétaire.
+    fn accept_follow_up(&mut self, segment: &Segment) -> Option<f32> {
+        let print = self.print.clone()?;
+        if segment.pcm.len() < FOLLOW_UP_MIN_SAMPLES.max(MIN_EMBED_SAMPLES) {
+            self.emit(VoiceEvent::Rejected { score: 0.0 });
+            return None;
+        }
+        let emb = self.embed(&segment.pcm)?;
+        let threshold = if segment.speech_ms >= MIN_ACCEPT_MS {
+            self.cfg.accept_threshold
+        } else {
+            FOLLOW_UP_FLOOR
+        };
+        let (ok, score) = verify(&print, &emb, threshold);
+        if !ok {
+            self.emit(VoiceEvent::Rejected { score });
+            return None;
+        }
+        Some(score)
     }
 
     fn finish_push_to_talk(&mut self, ptt: PushToTalk, truncated: bool) {

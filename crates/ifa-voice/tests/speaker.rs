@@ -6,8 +6,8 @@
 use ifa_voice::speaker::EMBEDDING_DIM;
 use ifa_voice::{
     enroll, fbank, init_onnx, verify, verify_segment, AudioSource, Embedder, ModelPaths,
-    SpeakerModel, VoiceError, Voiceprint, WavSource, ACCEPT_THRESHOLD, MIN_ACCEPT_MS, SAMPLE_RATE,
-    STOP_THRESHOLD,
+    SpeakerModel, VoiceError, Voiceprint, WavSource, ACCEPT_THRESHOLD, FOLLOW_UP_FLOOR,
+    FOLLOW_UP_MIN_SAMPLES, MIN_ACCEPT_MS, SAMPLE_RATE, STOP_THRESHOLD,
 };
 use std::path::PathBuf;
 
@@ -469,5 +469,38 @@ fn margins_by_chunk_length() {
                 "{len_s} s : propriétaire {owner_min:.3}, autre {other_max:.3}"
             );
         }
+    }
+}
+
+/// Plancher de la suite d'un « Ifa » seul (moins de `MIN_ACCEPT_MS` de parole) : sur des
+/// morceaux bruts de 0,75 à 1,25 s (la durée minimale d'un segment du VAD est d'environ 0,8 s :
+/// pré-roll, 250 ms de parole, 250 ms de silence de clôture), il sépare le propriétaire d'une
+/// autre voix. À 0,52 s, les deux se chevauchent (propriétaire min 0,214, autre max 0,369) :
+/// le moteur refuse une suite plus courte que `FOLLOW_UP_MIN_SAMPLES`.
+#[test]
+#[ignore = "exige WeSpeaker ResNet34 (IFA_MODELS_DIR)"]
+fn follow_up_floor_separates_short_chunks() {
+    let Some(mut model) = load_model() else {
+        return;
+    };
+    let print = enroll(&mut model, &wav_pcm("owner_enroll_30s.wav")).expect("enrôlement");
+    let mut measured = Vec::new();
+    for len_s in [0.75, 1.0, 1.25] {
+        let owner = chunk_scores(&mut model, &print, "owner", 4, len_s);
+        let other = chunk_scores(&mut model, &print, "other", 2, len_s);
+        let (owner_min, other_max) = (owner[0], other[other.len() - 1]);
+        eprintln!(
+            "{len_s} s : propriétaire min {owner_min:.3} ({}), autre max {other_max:.3} ({})",
+            owner.len(),
+            other.len()
+        );
+        measured.push((len_s, owner_min, other_max));
+    }
+    assert_eq!(seconds(0.75), FOLLOW_UP_MIN_SAMPLES);
+    for (len_s, owner_min, other_max) in measured {
+        assert!(
+            owner_min > FOLLOW_UP_FLOOR && other_max < FOLLOW_UP_FLOOR,
+            "{len_s} s : propriétaire {owner_min:.3}, autre {other_max:.3}, plancher {FOLLOW_UP_FLOOR}"
+        );
     }
 }
