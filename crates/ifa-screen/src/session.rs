@@ -33,7 +33,7 @@ use zeroize::{Zeroize, Zeroizing};
 
 use crate::ax::{
     build_snapshot, is_secure, AxAttrs, AxBudget, AxIndex, AxNode, AxRef, AxSnapshot, AxSource,
-    AX_ALT_LABELS_MAX, AX_LABEL_MAX_CHARS, AX_VALUE_MAX_CHARS,
+    AX_ALT_LABELS_MAX, AX_ANCESTOR_LABELS_MAX, AX_LABEL_MAX_CHARS, AX_VALUE_MAX_CHARS,
 };
 use crate::capture::{front_window, CaptureTarget, ModelCapture, Scene, EVERYWHERE};
 use crate::diff::{
@@ -43,12 +43,13 @@ use crate::geometry::{DisplayLayout, DisplaySource, ImageSpace, MAX_IMAGE_LONG_E
 use crate::image::PreparedImage;
 use crate::input::{
     click_plan, drag_plan, parse_shortcut, scroll_plan, shortcut_plan, typing_plan, EventPoster,
-    InputEvent, KeyboardLayout, MouseButton, TypingPace, MAX_TYPED_CHARS, MAX_UNICODE_UNITS,
+    InputEvent, KeyName, KeyboardLayout, MouseButton, TypingPace, MAX_TYPED_CHARS,
+    MAX_UNICODE_UNITS,
 };
 use crate::interrupt::{ActivityWatch, CancelFlag, WatchGuard};
 use crate::permissions::PermissionProbe;
 use crate::privacy::{
-    privacy_verdict, AppAccess, PrivacyRules, PrivacyVerdict, WebUrl, WindowSource,
+    privacy_verdict, window_mask, PrivacyRules, PrivacyVerdict, WebUrl, WindowSource,
 };
 use crate::risk::{classify_action, ActionRisk, RiskReason, ScreenAction, Target};
 use crate::types::{AppInfo, Permission, PermissionState, Point, PrivacyReason, Rect, WindowInfo};
@@ -229,6 +230,9 @@ struct Snapshot {
     app: AppInfo,
     /// Fenêtre active au moment de l'observation.
     window: Option<WindowInfo>,
+    /// Adresse de la page de la fenêtre active lue à l'observation : une
+    /// autre adresse au moment d'agir périme l'instantané.
+    url: WebUrl,
     space: Option<ImageSpace>,
     /// Cible capturée (fenêtre résolue), pour les miniatures de vérification.
     capture_target: Option<CaptureTarget>,
@@ -238,20 +242,42 @@ struct Snapshot {
     ax_signature: Option<u64>,
 }
 
+impl Snapshot {
+    fn window_id(&self) -> Option<u32> {
+        self.window.as_ref().map(|w| w.id)
+    }
+}
+
 /// État vérifié juste avant une action (garde-fous 2 et 3).
 struct Checked {
     scene: Scene,
     layout: DisplayLayout,
-    mask: Vec<Rect>,
 }
 
-/// Étape d'un plan d'exécution.
+/// Étape d'un plan d'exécution. Avant chaque appui de touche ou texte, la
+/// session vérifie que l'application et la fenêtre actives sont celles de
+/// l'instantané ; avant chaque appui de la souris (et chaque pression
+/// d'accessibilité), la fenêtre sous le point.
 enum Step {
     Event(InputEvent),
-    Press(AxRef),
-    /// Après le clic qui précède une frappe : le focus ne doit être ni dans
-    /// une fenêtre d'Ifa ni dans un champ secret.
+    /// Pression d'accessibilité sur l'élément, au centre `Point` de son cadre.
+    Press(AxRef, Point),
+    /// Après le clic qui précède une frappe : focus vérifié en entier.
     CheckFocus,
+    /// Avant chaque morceau d'un secret : le focus est toujours le champ
+    /// secret visé (cadre attendu), dans la même application, la même
+    /// fenêtre et la même page.
+    CheckSecretFocus(Rect),
+}
+
+/// Suivi d'une exécution ([`ScreenSession::run`]).
+struct RunState {
+    pace_ms: u64,
+    secret: bool,
+    /// Événements clavier déjà vérifiés.
+    keyboard: usize,
+    /// Événements déjà envoyés.
+    posted: usize,
 }
 
 /// Plan d'une action, prêt à exécuter, et point visé.
@@ -260,19 +286,28 @@ struct Plan {
     focus: Option<Point>,
 }
 
-/// Événements d'un secret : effacés de la mémoire à la destruction, même
-/// sur une sortie anticipée.
-struct SecretEvents(Vec<InputEvent>);
+/// Étapes d'un secret : chaque texte est effacé de la mémoire à la
+/// destruction, même sur une sortie anticipée.
+struct SecretSteps(Vec<Step>);
 
-impl Drop for SecretEvents {
+impl Drop for SecretSteps {
     fn drop(&mut self) {
-        for ev in &mut self.0 {
-            if let InputEvent::Unicode(s) = ev {
+        for step in &mut self.0 {
+            if let Step::Event(InputEvent::Unicode(s)) = step {
                 s.zeroize();
             }
         }
     }
 }
+
+/// Nombre d'événements clavier entre deux vérifications complètes du focus
+/// pendant une frappe (en plus de la première et de chaque Entrée).
+const FOCUS_CHECK_EVERY: usize = 8;
+/// Écart toléré entre le cadre du focus et celui du champ secret visé, en
+/// points, sur chaque bord.
+const SECRET_FRAME_TOLERANCE: f64 = 2.0;
+/// Rôle d'un champ de mot de passe.
+const SECURE_ROLE: &str = "AXSecureTextField";
 
 /// Session de contrôle de la machine. Tant qu'elle existe, l'écoute de la
 /// souris tourne ; elle s'arrête à [`ScreenSession::end`] ou à la
@@ -309,6 +344,22 @@ fn require(probe: &dyn PermissionProbe, p: Permission) -> Result<()> {
         PermissionState::Unsupported => Err(ScreenError::Unsupported),
         PermissionState::Denied => Err(ScreenError::PermissionMissing(p)),
     }
+}
+
+/// Vrai champ de mot de passe : rôle ou sous-rôle `AXSecureTextField`, lus
+/// sans incertitude (un champ seulement libellé « Mot de passe » ne l'est
+/// pas : le texte y serait affiché en clair).
+fn is_password_field(a: &AxAttrs) -> bool {
+    !a.uncertain && (a.role == SECURE_ROLE || a.subrole.as_deref() == Some(SECURE_ROLE))
+}
+
+/// Même cadre, à [`SECRET_FRAME_TOLERANCE`] près sur chaque bord.
+fn same_frame(a: &Rect, b: &Rect) -> bool {
+    let t = SECRET_FRAME_TOLERANCE;
+    (a.x - b.x).abs() <= t
+        && (a.y - b.y).abs() <= t
+        && (a.w - b.w).abs() <= t
+        && (a.h - b.h).abs() <= t
 }
 
 impl ScreenSession {
@@ -359,14 +410,14 @@ impl ScreenSession {
     /// 1. autorisations : image demandée sans Enregistrement de l'écran →
     ///    `PermissionMissing(ScreenRecording)` sans aucune capture ; arbre
     ///    demandé sans Accessibilité → `PermissionMissing(Accessibility)` ;
-    /// 2. fenêtres et verdict de confidentialité (adresse de la page
-    ///    comprise) : refus → `PrivacyRefused` ; Ifa au premier plan →
-    ///    `IfaWindowTarget` ;
-    /// 3. capture (processus interdits et Ifa exclus, nouvelle vérification
+    /// 2. Ifa au premier plan → `IfaWindowTarget`, sans capture ;
+    /// 3. fenêtres et verdict de confidentialité (adresse de la page
+    ///    comprise) : refus → `PrivacyRefused` ;
+    /// 4. capture (processus interdits et Ifa exclus, nouvelle vérification
     ///    juste après) et image préparée avec les masques ;
-    /// 4. arbre de la fenêtre active, puis nouvelle vérification (même
-    ///    application et fenêtre, verdict toujours permis, adresse de
-    ///    l'arbre permise) : sinon l'arbre est jeté.
+    /// 5. arbre de la fenêtre active, puis nouvelle vérification (même
+    ///    application, fenêtre et adresse, verdict toujours permis, adresse
+    ///    de l'arbre permise) : sinon l'arbre est jeté.
     ///
     /// Tout instantané précédent devient périmé, même en cas d'échec.
     pub fn observe(&mut self, req: ObserveRequest) -> Result<Observation> {
@@ -383,6 +434,12 @@ impl ScreenSession {
             require(self.b.permissions.as_ref(), Permission::Accessibility)?;
         }
         let windows = self.b.windows.as_ref();
+        if windows
+            .frontmost()?
+            .is_some_and(|f| f.pid == self.rules.own_pid)
+        {
+            return Err(ScreenError::IfaWindowTarget);
+        }
         let layout_fingerprint = self.b.displays.layout()?.fingerprint();
 
         let mut image = None;
@@ -428,7 +485,7 @@ impl ScreenSession {
                 .unwrap_or(EVERYWHERE);
             let (snapshot, idx) =
                 build_snapshot(self.b.ax.as_ref(), app.pid, bounds, AxBudget::DEFAULT)?;
-            self.recheck_after_ax(&app, window.as_ref(), &snapshot)?;
+            self.recheck_after_ax(&app, window.as_ref(), &scene.url, &snapshot)?;
             ax = Some(snapshot);
             index = idx;
         }
@@ -452,6 +509,7 @@ impl ScreenSession {
             layout_fingerprint,
             app: app.clone(),
             window,
+            url: scene.url.clone(),
             space: image.as_ref().map(|i| i.space),
             capture_target,
             thumbnail,
@@ -470,13 +528,14 @@ impl ScreenSession {
         })
     }
 
-    /// Après la lecture de l'arbre : même application et même fenêtre au
-    /// premier plan, verdict toujours permis, et l'adresse lue dans l'arbre
-    /// elle-même permise.
+    /// Après la lecture de l'arbre : même application, même fenêtre et même
+    /// adresse au premier plan, verdict toujours permis, et l'adresse lue
+    /// dans l'arbre elle-même permise.
     fn recheck_after_ax(
         &self,
         app: &AppInfo,
         window: Option<&WindowInfo>,
+        url: &WebUrl,
         snapshot: &AxSnapshot,
     ) -> Result<()> {
         let after = Scene::read(self.b.windows.as_ref())?;
@@ -488,7 +547,7 @@ impl ScreenSession {
             .and_then(|f| front_window(&after.windows, f))
             .map(|w| w.id)
             == window.map(|w| w.id);
-        if front.map(|f| f.pid) != Some(app.pid) || !same_window {
+        if front.map(|f| f.pid) != Some(app.pid) || !same_window || after.url != *url {
             return Err(ScreenError::StaleSnapshot);
         }
         if let Some(url) = &snapshot.url {
@@ -518,6 +577,10 @@ impl ScreenSession {
     /// celui sous le point pour des coordonnées ; point de dépôt d'un
     /// glisser), le focus clavier pour une frappe ou une touche. Le nœud
     /// visé est rendu au cœur pour le texte de la confirmation.
+    ///
+    /// Une cible par coordonnées est d'abord vérifiée comme pour agir
+    /// (écran et fenêtre actifs inchangés, fenêtre sous le point ni d'Ifa,
+    /// ni interdite, ni masquée) : sinon l'erreur de l'action est rendue.
     pub fn classify(
         &self,
         snapshot_id: u64,
@@ -527,68 +590,107 @@ impl ScreenSession {
         let snap = self.snapshot(snapshot_id)?;
         let target = match a {
             ScreenAction::Click { target, .. } | ScreenAction::Drag { to: target, .. } => {
-                self.node_for(snap, target)?
+                Some(target)
             }
             ScreenAction::Type {
                 target: Some(target),
                 ..
-            } => self.node_for(snap, target)?,
+            } => Some(target),
             _ => None,
         };
+        let target = match target {
+            Some(t @ Target::Point { .. }) => {
+                let c = self.check_screen(snapshot_id)?;
+                self.node_for(snap, Some(&c), t)?
+            }
+            Some(t) => self.node_for(snap, None, t)?,
+            None => None,
+        };
         let focused = match a {
-            ScreenAction::Type { .. } | ScreenAction::Key { .. } => self.focused_node(),
+            ScreenAction::Type { .. } | ScreenAction::Key { .. } => self.focused_node(snap),
             _ => None,
         };
         let (risk, reason) = classify_action(a, target.as_ref(), focused.as_ref(), Some(&snap.app));
         Ok((risk, reason, target))
     }
 
-    /// Nœud visé par `t` : celui de l'instantané, ou l'élément sous le point.
-    /// Sous un point, le nœud de l'instantané de même rôle et même libellé
-    /// qui contient le point est préféré (il porte l'ancêtre pressable et
-    /// la zone web) ; à défaut, un nœud lu à part, compté dans une page web
-    /// (aucune exemption de barre d'adresse). Élément inconnu, illisible ou
-    /// sans aucun libellé (icône d'un bouton inconnu) : `None`, classé
-    /// fermé par défaut.
-    fn node_for(&self, snap: &Snapshot, t: &Target) -> Result<Option<AxNode>> {
-        match t {
-            Target::Element { id } => snap
+    /// Nœud visé par `t` : celui de l'instantané, ou l'élément sous le point
+    /// (`c` : état vérifié, requis pour un point, dont la fenêtre au premier
+    /// plan est contrôlée par [`ScreenSession::check_point`]). Sous un
+    /// point :
+    /// - élément d'une autre application que celle de l'instantané, ou
+    ///   illisible → `None` (classé fermé par défaut) ;
+    /// - nœud de l'instantané de même rôle et même libellé qui contient le
+    ///   point → ce nœud (il porte ses ancêtres pressables) ;
+    /// - sinon, l'élément lu à part, compté dans une page web, avec pour
+    ///   ancêtres ceux du plus petit nœud de l'instantané qui contient le
+    ///   point (et ce nœud lui-même s'il est pressable) ; aucun nœud ne le
+    ///   contient, ou rien n'est libellé → `None`.
+    fn node_for(&self, snap: &Snapshot, c: Option<&Checked>, t: &Target) -> Result<Option<AxNode>> {
+        if let Target::Element { id } = t {
+            return snap
                 .nodes
                 .get(*id as usize)
                 .cloned()
                 .map(Some)
-                .ok_or(ScreenError::UnknownElement(*id)),
-            Target::Point { .. } => {
-                let p = self.global_point(snap, t)?;
-                let Ok(Some(r)) = self.b.ax.element_at(p) else {
-                    return Ok(None);
-                };
-                let Some(node) = self.node_of(r) else {
-                    return Ok(None);
-                };
-                let known =
-                    snap.nodes.iter().rev().find(|n| {
-                        n.role == node.role && n.label == node.label && n.frame.contains(p)
-                    });
-                Ok(match known {
-                    Some(n) => Some(n.clone()),
-                    None if node.label.is_empty() && node.alt_labels.is_empty() => None,
-                    None => Some(node),
-                })
-            }
+                .ok_or(ScreenError::UnknownElement(*id));
         }
+        let p = self.global_point(snap, t)?;
+        let c = c.ok_or(ScreenError::StaleSnapshot)?;
+        self.check_point(c, p)?;
+        let Ok(Some(r)) = self.b.ax.element_at(p) else {
+            return Ok(None);
+        };
+        if !matches!(self.b.ax.pid_of(r), Ok(Some(pid)) if pid == snap.app.pid) {
+            return Ok(None);
+        }
+        let Some(mut node) = self.node_of(r) else {
+            return Ok(None);
+        };
+        if let Some(n) = snap
+            .nodes
+            .iter()
+            .rev()
+            .find(|n| n.role == node.role && n.label == node.label && n.frame.contains(p))
+        {
+            return Ok(Some(n.clone()));
+        }
+        let area = |n: &AxNode| n.frame.w * n.frame.h;
+        let Some(container) = snap
+            .nodes
+            .iter()
+            .filter(|n| n.frame.contains(p))
+            .min_by(|a, b| area(a).total_cmp(&area(b)))
+        else {
+            return Ok(None);
+        };
+        let mut ancestors = Vec::with_capacity(AX_ANCESTOR_LABELS_MAX);
+        if container.pressable && container.label.chars().any(char::is_alphanumeric) {
+            ancestors.push(container.label.clone());
+        }
+        let room = AX_ANCESTOR_LABELS_MAX - ancestors.len();
+        ancestors.extend(container.ancestor_labels.iter().take(room).cloned());
+        // Les ancêtres entre l'élément et ce nœud restent inconnus :
+        // `ancestors_truncated` reste vrai (classé conséquent au moins).
+        node.ancestor_labels = ancestors;
+        let labelled = !node.label.is_empty()
+            || !node.alt_labels.is_empty()
+            || !node.ancestor_labels.is_empty();
+        Ok(labelled.then_some(node))
     }
 
-    /// Élément qui a le focus clavier, ou `None` s'il est inconnu.
-    fn focused_node(&self) -> Option<AxNode> {
-        match self.b.ax.focused_element() {
-            Ok(Some(r)) => self.node_of(r),
-            _ => None,
+    /// Élément qui a le focus clavier, s'il est connu et appartient à
+    /// l'application de l'instantané.
+    fn focused_node(&self, snap: &Snapshot) -> Option<AxNode> {
+        let r = self.b.ax.focused_element().ok()??;
+        if !matches!(self.b.ax.pid_of(r), Ok(Some(pid)) if pid == snap.app.pid) {
+            return None;
         }
+        self.node_of(r)
     }
 
     /// Nœud d'un élément hors instantané (`id` = `u32::MAX`, compté dans une
-    /// page web, sans ancêtre connu). La valeur n'est lue que pour un bouton
+    /// page web, ancêtres inconnus : `ancestors_truncated`). La valeur n'est lue que pour un bouton
     /// qui n'est pas secret.
     fn node_of(&self, r: AxRef) -> Option<AxNode> {
         let attrs = self.b.ax.attrs(r, false).ok()?;
@@ -629,9 +731,9 @@ impl ScreenSession {
     }
 
     /// Garde-fous 1 à 3 : interruption, Accessibilité, instantané le
-    /// dernier sous la même configuration d'écrans, même application et
-    /// même fenêtre au premier plan, verdict toujours permis. Un échec des
-    /// garde-fous 2 et 3 périme l'instantané.
+    /// dernier sous la même configuration d'écrans, même application, même
+    /// fenêtre et même adresse au premier plan, verdict toujours permis. Un
+    /// échec des garde-fous 2 et 3 périme l'instantané.
     fn check_state(&mut self, snapshot_id: u64) -> Result<Checked> {
         if self.cancel.is_cancelled() {
             return Err(ScreenError::Interrupted);
@@ -651,74 +753,90 @@ impl ScreenSession {
             return Err(ScreenError::StaleSnapshot);
         }
         let scene = Scene::read(self.b.windows.as_ref())?;
-        let mask = match scene.verdict(&self.rules, EVERYWHERE) {
-            PrivacyVerdict::Refuse(reason) => return Err(ScreenError::PrivacyRefused(reason)),
-            PrivacyVerdict::Allow { mask, .. } => mask,
-        };
+        if let PrivacyVerdict::Refuse(reason) = scene.verdict(&self.rules, EVERYWHERE) {
+            return Err(ScreenError::PrivacyRefused(reason));
+        }
         let front = scene.front.as_ref();
         if front.map(|f| f.pid) != Some(snap.app.pid) {
             return Err(ScreenError::StaleSnapshot);
         }
         let window = front.and_then(|f| front_window(&scene.windows, f));
-        if window.map(|w| w.id) != snap.window.as_ref().map(|w| w.id) {
+        if window.map(|w| w.id) != snap.window_id() || scene.url != snap.url {
             return Err(ScreenError::StaleSnapshot);
         }
-        Ok(Checked {
-            scene,
-            layout,
-            mask,
-        })
+        Ok(Checked { scene, layout })
+    }
+
+    /// Garde-fou 4 sur l'état vérifié.
+    fn check_point(&self, c: &Checked, p: Point) -> Result<()> {
+        self.check_point_in(&c.scene.windows, c.scene.front.as_ref(), &c.layout, p)
     }
 
     /// Garde-fou 4, d'après la fenêtre la plus en avant sous le point :
-    /// fenêtre d'Ifa → `IfaWindowTarget` ; fenêtre interdite →
-    /// `PrivacyRefused(DeniedApp)` ; fenêtre masquée (privée, site interdit
-    /// ou invérifiable) → `PrivacyRefused(UnknownSite)`. Puis, hors de tout
-    /// écran → `OutOfBounds`. Une fenêtre interdite cachée derrière la cible
-    /// ne bloque pas le clic : il atteint la fenêtre de devant.
-    fn check_point(&self, c: &Checked, p: Point) -> Result<()> {
+    /// fenêtre d'Ifa → `IfaWindowTarget` ; fenêtre masquée (application
+    /// interdite, fenêtre privée, site interdit ou invérifiable : même règle
+    /// que les masques de la capture) → `PrivacyRefused` avec son motif.
+    /// Puis, hors de tout écran → `OutOfBounds`. Une fenêtre interdite
+    /// cachée derrière la cible ne bloque pas le clic : il atteint la
+    /// fenêtre de devant.
+    fn check_point_in(
+        &self,
+        windows: &[WindowInfo],
+        front: Option<&AppInfo>,
+        layout: &DisplayLayout,
+        p: Point,
+    ) -> Result<()> {
         if !p.x.is_finite() || !p.y.is_finite() {
             return Err(ScreenError::OutOfBounds);
         }
-        let top = c
-            .scene
-            .windows
-            .iter()
-            .find(|w| w.on_screen && w.bounds.contains(p));
+        let top = windows.iter().find(|w| w.on_screen && w.bounds.contains(p));
         if let Some(w) = top {
             if w.owner.pid == self.rules.own_pid {
                 return Err(ScreenError::IfaWindowTarget);
             }
-            if self.rules.app_access(&w.owner) == AppAccess::Denied {
-                return Err(ScreenError::PrivacyRefused(PrivacyReason::DeniedApp));
-            }
-            // Masques calculés sur tout l'écran : une fenêtre masquée l'est
-            // par ses bornes entières.
-            if c.mask.contains(&w.bounds) {
-                return Err(ScreenError::PrivacyRefused(PrivacyReason::UnknownSite));
+            let front_window = front.and_then(|f| front_window(windows, f));
+            if let Some(m) = window_mask(windows, w, front_window, &self.rules) {
+                return Err(ScreenError::PrivacyRefused(m.reason));
             }
         }
-        if c.layout.display_at(p).is_none() {
+        if layout.display_at(p).is_none() {
             return Err(ScreenError::OutOfBounds);
         }
         Ok(())
     }
 
+    /// Application et fenêtre actives relues maintenant (sans adresse :
+    /// vérification légère, avant chaque événement) : celles de
+    /// l'instantané, sinon `StaleSnapshot`. Rend les fenêtres lues.
+    fn check_front(&self, snap: &Snapshot) -> Result<(Vec<WindowInfo>, AppInfo)> {
+        let windows = self.b.windows.windows()?;
+        let front = self
+            .b
+            .windows
+            .frontmost()?
+            .filter(|f| f.pid == snap.app.pid)
+            .ok_or(ScreenError::StaleSnapshot)?;
+        if front_window(&windows, &front).map(|w| w.id) != snap.window_id() {
+            return Err(ScreenError::StaleSnapshot);
+        }
+        Ok((windows, front))
+    }
+
     /// Garde-fou 5, avant toute frappe ou touche : le focus clavier est
     /// connu ([`ScreenError::FocusUnknown`] sinon : pas de frappe à
     /// l'aveugle), hors d'une fenêtre d'Ifa (même sans qu'Ifa soit au
-    /// premier plan : panneau qui prend le clavier), dans l'application de
-    /// l'instantané (sinon `PrivacyRefused(DeniedApp)` : son contenu n'a pas
-    /// été vérifié) et pas dans un champ secret. Un focus aux attributs
-    /// incertains est traité comme secret.
-    fn check_focus(&self, c: &Checked) -> Result<()> {
+    /// premier plan : panneau qui prend le clavier), dans l'application
+    /// `app_pid` de l'instantané (sinon `PrivacyRefused(DeniedApp)` : son
+    /// contenu n'a pas été vérifié) et pas dans un champ secret. Un focus
+    /// aux attributs incertains est traité comme secret.
+    fn check_focus(&self, windows: &[WindowInfo], app_pid: i32) -> Result<()> {
         let r = self
             .b
             .ax
             .focused_element()?
             .ok_or(ScreenError::FocusUnknown)?;
         let attrs = self.focus_attrs(r)?;
-        self.check_focus_owner(c, r, &attrs)?;
+        self.check_focus_owner(windows, app_pid, r, &attrs)?;
         if is_secure(&attrs) {
             return Err(ScreenError::SecureField);
         }
@@ -736,15 +854,20 @@ impl ScreenSession {
     }
 
     /// Cadre et propriétaire du focus `r` : cadre connu, hors des fenêtres
-    /// d'Ifa, processus connu, ni Ifa, ni une autre application que celle
-    /// de l'instantané (au premier plan, vérifiée par le garde-fou 3).
-    fn check_focus_owner(&self, c: &Checked, r: AxRef, attrs: &AxAttrs) -> Result<Rect> {
+    /// d'Ifa, processus connu, ni Ifa, ni une autre application que
+    /// `app_pid`.
+    fn check_focus_owner(
+        &self,
+        windows: &[WindowInfo],
+        app_pid: i32,
+        r: AxRef,
+        attrs: &AxAttrs,
+    ) -> Result<Rect> {
         let frame = attrs.frame.ok_or(ScreenError::FocusUnknown)?;
         let center = frame.center();
-        let in_ifa =
-            c.scene.windows.iter().any(|w| {
-                w.on_screen && w.owner.pid == self.rules.own_pid && w.bounds.contains(center)
-            });
+        let in_ifa = windows
+            .iter()
+            .any(|w| w.on_screen && w.owner.pid == self.rules.own_pid && w.bounds.contains(center));
         if in_ifa {
             return Err(ScreenError::IfaWindowTarget);
         }
@@ -757,7 +880,7 @@ impl ScreenSession {
         if pid == self.rules.own_pid {
             return Err(ScreenError::IfaWindowTarget);
         }
-        if c.scene.front.as_ref().map(|f| f.pid) != Some(pid) {
+        if pid != app_pid {
             return Err(ScreenError::PrivacyRefused(PrivacyReason::DeniedApp));
         }
         Ok(frame)
@@ -767,6 +890,7 @@ impl ScreenSession {
     /// d'effet.
     fn plan(&mut self, snap: &Snapshot, c: &Checked, a: &ScreenAction) -> Result<Plan> {
         let mut steps = Vec::new();
+        let app_pid = snap.app.pid;
         let focus = match a {
             ScreenAction::Click {
                 target,
@@ -790,7 +914,7 @@ impl ScreenSession {
                     _ => None,
                 };
                 match pressable {
-                    Some(r) => steps.push(Step::Press(r)),
+                    Some(r) => steps.push(Step::Press(r, p)),
                     None => {
                         steps.extend(click_plan(p, *button, *count).into_iter().map(Step::Event))
                     }
@@ -803,11 +927,15 @@ impl ScreenSession {
                     Some(t) => {
                         let p = self.global_point(snap, t)?;
                         self.check_point(c, p)?;
-                        if let Target::Element { id } = t {
-                            if snap.nodes.get(*id as usize).is_some_and(|n| n.secure) {
-                                return Err(ScreenError::SecureField);
+                        let secure = match t {
+                            Target::Element { id } => {
+                                snap.nodes.get(*id as usize).is_some_and(|n| n.secure)
                             }
-                        } else if self.node_for(snap, t)?.is_some_and(|n| n.secure) {
+                            Target::Point { .. } => {
+                                self.node_for(snap, Some(c), t)?.is_some_and(|n| n.secure)
+                            }
+                        };
+                        if secure {
                             return Err(ScreenError::SecureField);
                         }
                         steps.extend(
@@ -819,7 +947,7 @@ impl ScreenSession {
                         Some(p)
                     }
                     None => {
-                        self.check_focus(c)?;
+                        self.check_focus(&c.scene.windows, app_pid)?;
                         None
                     }
                 };
@@ -828,7 +956,7 @@ impl ScreenSession {
             }
             ScreenAction::Key { keys } => {
                 let plan = shortcut_plan(&parse_shortcut(keys)?, self.b.layout.as_ref())?;
-                self.check_focus(c)?;
+                self.check_focus(&c.scene.windows, app_pid)?;
                 steps.extend(plan.into_iter().map(Step::Event));
                 None
             }
@@ -867,12 +995,15 @@ impl ScreenSession {
 
     /// Exécute `a` sur le dernier instantané, après les garde-fous (dans
     /// l'ordre) : interruption et Accessibilité ; instantané le dernier,
-    /// écrans inchangés ; même application et fenêtre au premier plan,
-    /// verdict permis ; cible hors des fenêtres d'Ifa et interdites, sur un
-    /// écran ; focus clavier hors d'Ifa et des champs secrets. Puis
-    /// exécution (pression d'accessibilité pour un clic gauche simple sur
-    /// un élément qui l'accepte, événements sinon, interruption vérifiée
-    /// entre chaque) et vérification de l'effet. L'instantané est consommé
+    /// écrans inchangés ; même application, fenêtre et adresse au premier
+    /// plan, verdict permis ; cible hors des fenêtres d'Ifa et masquées, sur
+    /// un écran ; focus clavier connu, dans l'application, hors d'Ifa et des
+    /// champs secrets. Puis exécution (pression d'accessibilité pour un clic
+    /// gauche simple sur un élément qui l'accepte, événements sinon ;
+    /// interruption, application et fenêtre actives revérifiées avant chaque
+    /// événement, fenêtre sous le point avant chaque appui, focus complet
+    /// au premier événement clavier, tous les [`FOCUS_CHECK_EVERY`] et avant
+    /// chaque Entrée) et vérification de l'effet. L'instantané est consommé
     /// dès l'exécution : il faut réobserver.
     pub fn act(&mut self, snapshot_id: u64, a: &ScreenAction) -> Result<ActOutcome> {
         a.validate()?;
@@ -886,27 +1017,44 @@ impl ScreenSession {
                 return Err(e);
             }
         };
-        self.run(&plan.steps, &checked, 0)?;
-        Ok(self.verify(&snap, plan.focus))
+        let baseline = self.baseline(&snap);
+        self.run(&plan.steps, &snap, 0, false)?;
+        Ok(self.verify(&snap, baseline, plan.focus))
     }
 
-    /// Exécute les étapes ; `pace_ms` : pause entre deux événements (hors
-    /// plan). Sur interruption ou erreur, tout est relâché.
-    fn run(&self, steps: &[Step], c: &Checked, pace_ms: u64) -> Result<()> {
-        for (i, step) in steps.iter().enumerate() {
+    /// Miniature prise juste avant d'agir (l'écran a pu bouger depuis
+    /// l'observation : animation, curseur) ; à défaut, celle de
+    /// l'instantané.
+    fn baseline(&self, snap: &Snapshot) -> Option<Thumbnail> {
+        let target = snap.capture_target?;
+        let before = snap.thumbnail.clone()?;
+        match self
+            .b
+            .capture
+            .thumbnail(self.b.windows.as_ref(), &self.rules, target)
+        {
+            Ok((t, app)) if app.pid == snap.app.pid => Some(t),
+            _ => Some(before),
+        }
+    }
+
+    /// Exécute les étapes, avec les vérifications de chaque étape ;
+    /// `pace_ms` : pause avant chaque événement après le premier (hors
+    /// plan) ; `secret` : les textes sont les morceaux d'un secret. Sur
+    /// interruption ou erreur, tout est relâché.
+    fn run(&self, steps: &[Step], snap: &Snapshot, pace_ms: u64, secret: bool) -> Result<()> {
+        let mut state = RunState {
+            pace_ms,
+            secret,
+            keyboard: 0,
+            posted: 0,
+        };
+        for step in steps {
             if self.cancel.is_cancelled() {
                 self.release();
                 return Err(ScreenError::Interrupted);
             }
-            if i > 0 && pace_ms > 0 {
-                self.b.clock.sleep_ms(pace_ms);
-            }
-            let done = match step {
-                Step::Event(ev) => self.b.poster.post(ev),
-                Step::Press(r) => self.b.ax.press(*r),
-                Step::CheckFocus => self.check_focus(c),
-            };
-            if let Err(e) = done {
+            if let Err(e) = self.run_step(step, snap, &mut state) {
                 self.release();
                 return Err(e);
             }
@@ -918,100 +1066,184 @@ impl ScreenSession {
         Ok(())
     }
 
+    fn run_step(&self, step: &Step, snap: &Snapshot, state: &mut RunState) -> Result<()> {
+        let app_pid = snap.app.pid;
+        match step {
+            Step::Event(ev) => {
+                match ev {
+                    // Morceau d'un secret : vérifié par `CheckSecretFocus` juste avant.
+                    InputEvent::Unicode(_) if state.secret => {
+                        self.check_front(snap)?;
+                    }
+                    InputEvent::Key { down: true, .. } | InputEvent::Unicode(_) => {
+                        let (windows, _) = self.check_front(snap)?;
+                        let is_return = matches!(ev,
+                            InputEvent::Key { keycode, .. }
+                                if Some(*keycode) == KeyName::Return.named_keycode());
+                        if state.keyboard.is_multiple_of(FOCUS_CHECK_EVERY) || is_return {
+                            self.check_focus(&windows, app_pid)?;
+                        }
+                        state.keyboard += 1;
+                    }
+                    InputEvent::MouseDown(_, p, _) => self.check_live_point(snap, *p)?,
+                    _ => {}
+                }
+                if state.posted > 0 && state.pace_ms > 0 {
+                    self.b.clock.sleep_ms(state.pace_ms);
+                }
+                state.posted += 1;
+                self.b.poster.post(ev)
+            }
+            Step::Press(r, p) => {
+                self.check_live_point(snap, *p)?;
+                self.b.ax.press(*r)
+            }
+            Step::CheckFocus => {
+                let (windows, _) = self.check_front(snap)?;
+                self.check_focus(&windows, app_pid)
+            }
+            Step::CheckSecretFocus(frame) => {
+                let (windows, front) = self.check_front(snap)?;
+                if self.b.windows.focused_window_url(front.pid) != snap.url {
+                    return Err(ScreenError::StaleSnapshot);
+                }
+                self.check_secret_focus(&windows, app_pid, frame)
+            }
+        }
+    }
+
+    /// Fenêtre sous `p` relue maintenant (avec l'application et la fenêtre
+    /// actives) : garde-fou 4 juste avant l'appui.
+    fn check_live_point(&self, snap: &Snapshot, p: Point) -> Result<()> {
+        let (windows, front) = self.check_front(snap)?;
+        let layout = self.b.displays.layout()?;
+        if layout.fingerprint() != snap.layout_fingerprint {
+            return Err(ScreenError::StaleSnapshot);
+        }
+        self.check_point_in(&windows, Some(&front), &layout, p)
+    }
+
     /// Relâche ce qui reste enfoncé ; une erreur ici ne masque pas celle
     /// qui a arrêté le plan.
     fn release(&self) {
         let _ = self.b.poster.release_all();
     }
 
-    /// Tape `secret` dans le champ secret `element` du dernier instantané :
-    /// seul chemin qui tape dans un champ secret, appelé par le cœur (jamais
-    /// exposé au modèle). Mêmes garde-fous qu'[`ScreenSession::act`] ;
-    /// l'élément doit être secret ; il reçoit le focus par l'accessibilité,
-    /// le focus est vérifié (champ secret, hors d'Ifa), puis le texte est
-    /// tapé en événements Unicode, sans événement de pause. Le secret
-    /// n'apparaît dans aucun message ni aucune sortie `Debug`, et chaque
-    /// copie est effacée de la mémoire.
+    /// Tape `secret` dans le champ de mot de passe `element` du dernier
+    /// instantané : seul chemin qui tape dans un champ secret, appelé par le
+    /// cœur (jamais exposé au modèle). Mêmes garde-fous
+    /// qu'[`ScreenSession::act`] ; l'élément, relu, doit être un vrai champ
+    /// de mot de passe (`AXSecureTextField`, sans incertitude) ; il reçoit
+    /// le focus par l'accessibilité ; avant **chaque** morceau tapé, le
+    /// focus est revérifié (même champ à 2 points près, même application,
+    /// fenêtre et page, hors d'Ifa) : sinon tout s'arrête et ce qui est
+    /// enfoncé est relâché. Le texte part en événements Unicode, sans
+    /// événement de pause. Le secret n'apparaît dans aucun message ni
+    /// aucune sortie `Debug`, et chaque copie est effacée de la mémoire.
+    ///
+    /// Pour valider une connexion (Task 12) : presser le bouton
+    /// (« Se connecter ») par l'accessibilité ; Entrée est refusée tant que
+    /// le focus est dans un champ secret.
     pub fn type_secret(
         &mut self,
         snapshot_id: u64,
         element: u32,
         secret: Zeroizing<String>,
     ) -> Result<ActOutcome> {
-        let events = SecretEvents(secret_events(&secret)?);
+        let chunks = SecretSteps(secret_chunks(&secret)?);
         drop(secret);
         let checked = self.check_state(snapshot_id)?;
         let snap = self.current.take().ok_or(ScreenError::StaleSnapshot)?;
-        let target = match self.secret_target(&snap, &checked, element) {
+        let (r, p, frame) = match self.secret_target(&snap, &checked, element) {
             Ok(t) => t,
             Err(e) => {
                 self.current = Some(snap);
                 return Err(e);
             }
         };
-        let (r, p) = target;
-        self.b.ax.set_focus(r)?;
-        self.check_secret_focus(&checked, p)?;
-        let steps: Vec<Step> = events.0.iter().cloned().map(Step::Event).collect();
-        let result = self.run(&steps, &checked, SECRET_PACE_MS);
-        for step in steps {
-            if let Step::Event(InputEvent::Unicode(mut s)) = step {
-                s.zeroize();
-            }
+        // Chaque morceau précédé de sa vérification ; déplacés, jamais copiés.
+        let mut steps = SecretSteps(Vec::with_capacity(chunks.0.len() * 2));
+        let mut chunks = chunks;
+        for step in chunks.0.drain(..) {
+            steps.0.push(Step::CheckSecretFocus(frame));
+            steps.0.push(step);
         }
-        result?;
-        Ok(self.verify(&snap, Some(p)))
+        let baseline = self.baseline(&snap);
+        self.b.ax.set_focus(r)?;
+        self.run(&steps.0, &snap, SECRET_PACE_MS, true)?;
+        Ok(self.verify(&snap, baseline, Some(p)))
     }
 
-    /// Champ secret visé par `type_secret` : élément de l'instantané, secret,
-    /// sur un écran, hors d'Ifa et des fenêtres interdites.
-    fn secret_target(&self, snap: &Snapshot, c: &Checked, element: u32) -> Result<(AxRef, Point)> {
+    /// Champ visé par `type_secret` : élément de l'instantané, relu, vrai
+    /// champ de mot de passe, sur un écran, hors d'Ifa et des fenêtres
+    /// masquées. Rend sa poignée, son centre visible et son cadre.
+    fn secret_target(
+        &self,
+        snap: &Snapshot,
+        c: &Checked,
+        element: u32,
+    ) -> Result<(AxRef, Point, Rect)> {
         let node = snap
             .nodes
             .get(element as usize)
             .ok_or(ScreenError::UnknownElement(element))?;
-        if !node.secure {
-            return Err(ScreenError::InvalidInput(
-                "l'élément n'est pas un champ secret".to_string(),
-            ));
-        }
         let r = snap
             .index
             .get(&element)
             .copied()
             .ok_or(ScreenError::UnknownElement(element))?;
+        let not_password = || {
+            ScreenError::InvalidInput("l'élément n'est pas un champ de mot de passe".to_string())
+        };
+        if !node.secure {
+            return Err(not_password());
+        }
+        let attrs = self.b.ax.attrs(r, false)?;
+        if !is_password_field(&attrs) {
+            return Err(not_password());
+        }
+        let frame = attrs.frame.ok_or_else(not_password)?;
         let p = node.frame.center();
+        if !frame.contains(p) {
+            return Err(ScreenError::StaleSnapshot);
+        }
         self.check_point(c, p)?;
-        Ok((r, p))
+        Ok((r, p, frame))
     }
 
-    /// Après `set_focus` : le focus est un champ secret de l'application
-    /// de l'instantané, qui contient `p`, hors des fenêtres d'Ifa.
-    fn check_secret_focus(&self, c: &Checked, p: Point) -> Result<()> {
-        let missed = || ScreenError::Failed("le champ secret n'a pas reçu le focus".to_string());
-        let r = self.b.ax.focused_element()?.ok_or_else(missed)?;
-        let attrs = self.b.ax.attrs(r, false).map_err(|_| missed())?;
-        let frame = self.check_focus_owner(c, r, &attrs)?;
-        if !is_secure(&attrs) || !frame.contains(p) {
-            return Err(missed());
+    /// Le focus est le champ de mot de passe attendu (cadre `frame` à
+    /// [`SECRET_FRAME_TOLERANCE`] près) de l'application `app_pid`, hors des
+    /// fenêtres d'Ifa.
+    fn check_secret_focus(&self, windows: &[WindowInfo], app_pid: i32, frame: &Rect) -> Result<()> {
+        let moved = || ScreenError::Failed("le focus a quitté le champ secret".to_string());
+        let r = self.b.ax.focused_element()?.ok_or_else(moved)?;
+        let attrs = self.b.ax.attrs(r, false).map_err(|_| moved())?;
+        let focus = self.check_focus_owner(windows, app_pid, r, &attrs)?;
+        if !is_password_field(&attrs) || !same_frame(&focus, frame) {
+            return Err(moved());
         }
         Ok(())
     }
 
     /// Garde-fou 7 : nouvelle miniature toutes les [`SETTLE_POLL_MS`]
     /// jusqu'à un écran stable ou [`SETTLE_MAX_MS`], puis comparaison avec
-    /// l'instantané (et signature de l'arbre relu, confidentialité vérifiée
-    /// d'abord). Une capture devenue impossible (application active
-    /// changée, refus de confidentialité, autorisation retirée) compte comme
-    /// un changement : il faut réobserver, et le modèle ne doit pas répéter
-    /// l'action.
-    fn verify(&self, snap: &Snapshot, focus: Option<Point>) -> ActOutcome {
+    /// `baseline` (et signature de l'arbre relu, confidentialité vérifiée
+    /// d'abord). Une capture devenue impossible (application ou fenêtre
+    /// active changée, refus de confidentialité, autorisation retirée)
+    /// compte comme un changement : il faut réobserver, et le modèle ne doit
+    /// pas répéter l'action.
+    fn verify(
+        &self,
+        snap: &Snapshot,
+        baseline: Option<Thumbnail>,
+        focus: Option<Point>,
+    ) -> ActOutcome {
         let clock = self.b.clock.as_ref();
         let start = clock.now_ms();
         let mut lost = false;
         let mut last: Option<Thumbnail> = None;
         match snap.capture_target {
-            Some(target) if snap.thumbnail.is_some() => loop {
+            Some(target) if baseline.is_some() => loop {
                 clock.sleep_ms(SETTLE_POLL_MS);
                 match self
                     .b
@@ -1037,11 +1269,12 @@ impl ScreenSession {
             _ => clock.sleep_ms(SETTLE_POLL_MS),
         }
         let settled_ms = u32::try_from(clock.now_ms().saturating_sub(start)).unwrap_or(u32::MAX);
+        lost |= self.check_front(snap).is_err();
         let ax_changed = !lost
             && snap
                 .ax_signature
                 .is_some_and(|sig| self.ax_signature_now(snap) != Some(sig));
-        let change = match (&snap.thumbnail, &last) {
+        let change = match (&baseline, &last) {
             _ if lost => FrameChange {
                 global_ratio: 1.0,
                 local_ratio: None,
@@ -1070,7 +1303,7 @@ impl ScreenSession {
         }
         let front = scene.front.as_ref().filter(|f| f.pid == snap.app.pid)?;
         let window = front_window(&scene.windows, front);
-        if window.map(|w| w.id) != snap.window.as_ref().map(|w| w.id) {
+        if window.map(|w| w.id) != snap.window_id() {
             return None;
         }
         let bounds = window.map_or(EVERYWHERE, |w| w.bounds);
@@ -1127,10 +1360,10 @@ impl ScreenControl for ScreenSession {
     }
 }
 
-/// Événements Unicode d'un secret : un par graphème (découpé à
+/// Morceaux Unicode d'un secret : un par graphème (découpé à
 /// [`MAX_UNICODE_UNITS`] unités). Vide, trop long ou avec un caractère de
 /// contrôle : `InvalidInput`, sans jamais recopier le secret.
-fn secret_events(secret: &str) -> Result<Vec<InputEvent>> {
+fn secret_chunks(secret: &str) -> Result<Vec<Step>> {
     let invalid = |m: &str| Err(ScreenError::InvalidInput(format!("secret : {m}")));
     if secret.is_empty() {
         return invalid("vide");
@@ -1141,7 +1374,7 @@ fn secret_events(secret: &str) -> Result<Vec<InputEvent>> {
     if secret.chars().any(char::is_control) {
         return invalid("caractère de contrôle impossible à taper");
     }
-    let mut events = SecretEvents(Vec::new());
+    let mut chunks = SecretSteps(Vec::new());
     for g in secret.graphemes(true) {
         // Capacité fixée d'avance : pas de réallocation qui laisserait une
         // copie non effacée.
@@ -1150,15 +1383,15 @@ fn secret_events(secret: &str) -> Result<Vec<InputEvent>> {
         for c in g.chars() {
             if units + c.len_utf16() > MAX_UNICODE_UNITS {
                 let full = std::mem::replace(&mut chunk, String::with_capacity(g.len()));
-                events.0.push(InputEvent::Unicode(full));
+                chunks.0.push(Step::Event(InputEvent::Unicode(full)));
                 units = 0;
             }
             chunk.push(c);
             units += c.len_utf16();
         }
-        events.0.push(InputEvent::Unicode(chunk));
+        chunks.0.push(Step::Event(InputEvent::Unicode(chunk)));
     }
-    Ok(std::mem::take(&mut events.0))
+    Ok(std::mem::take(&mut chunks.0))
 }
 
 /// Nœud d'un élément lu hors instantané (mêmes règles de libellé que
@@ -1196,7 +1429,8 @@ fn node_from_attrs(a: &AxAttrs, secure: bool, value: Option<String>) -> AxNode {
         depth: 0,
         in_web_area: true,
         ancestor_labels: Vec::new(),
-        ancestors_truncated: false,
+        // Ancêtres inconnus : l'un d'eux pouvait rendre l'action conséquente.
+        ancestors_truncated: true,
         alt_labels,
     }
 }

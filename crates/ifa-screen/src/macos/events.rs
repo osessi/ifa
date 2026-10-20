@@ -124,7 +124,9 @@ fn emit(ev: &InputEvent, button: Option<MouseButton>) -> Result<()> {
             send(e);
         }
         InputEvent::Unicode(text) => {
-            let units: Vec<u16> = text.encode_utf16().collect();
+            // Effacé à la fin de l'appel : le texte peut être un secret.
+            let units: zeroize::Zeroizing<Vec<u16>> =
+                zeroize::Zeroizing::new(text.encode_utf16().collect());
             for down in [true, false] {
                 let e = CGEvent::new_keyboard_event(None, 0, down).ok_or_else(creation_failed)?;
                 CGEvent::set_flags(Some(&e), CGEventFlags::empty());

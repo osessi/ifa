@@ -9,7 +9,7 @@ use ifa_screen::fakes::{FakeAction, FakeScreen, FAKE_IFA_PID};
 use ifa_screen::{
     ActionRisk, AppInfo, AxAttrs, CaptureTarget, InputEvent, MouseButton, ObserveRequest,
     Permission, PermissionState, Point, PrivacyReason, RawFrame, Rect, ScreenAction, ScreenError,
-    ScreenSession, Target, WindowInfo, AX_MAX_JSON_BYTES, MAX_IMAGE_BYTES,
+    ScreenSession, Target, WebUrl, WindowInfo, AX_MAX_JSON_BYTES, MAX_IMAGE_BYTES,
 };
 use zeroize::Zeroizing;
 
@@ -350,14 +350,15 @@ fn type_secret_types_without_model() {
         .events()
         .iter()
         .any(|e| matches!(e, InputEvent::Sleep(_))));
-    for text in [
-        format!("{session:?}"),
-        format!("{out:?}"),
-        format!("{:?}", screen.poster.events()),
-    ] {
-        assert!(!text.contains(SECRET), "{text}");
-        assert!(!text.contains("s3cr3t"), "{text}");
+    assert!(out.settled_ms <= ifa_screen::SETTLE_MAX_MS as u32);
+    // Le faux garde les événements tapés (donc le secret, vérifié plus haut) :
+    // leur sortie `Debug`, celle des journaux, ne doit jamais le montrer.
+    let debug = format!("{:?}", screen.poster);
+    assert!(debug.contains("Unicode("), "{debug}");
+    for part in ["s3c", "cr3", "t-I"] {
+        assert!(!debug.contains(part), "{part} : {debug}");
     }
+    assert!(!format!("{session:?}").contains("s3c"));
     // L'instantané est consommé.
     assert_eq!(
         session
@@ -832,4 +833,357 @@ fn keyboard_refused_when_focus_owned_by_ifa_outside_its_windows() {
     let screen = FakeScreen::new();
     screen.ax.set_pid(screen.refs.document, Some(FAKE_IFA_PID));
     assert_keyboard_refused(&screen, ScreenError::IfaWindowTarget);
+}
+
+fn editor_window(screen: &FakeScreen) -> WindowInfo {
+    screen
+        .windows
+        .windows
+        .lock()
+        .unwrap()
+        .iter()
+        .find(|w| w.owner.pid == FakeScreen::EDITOR_PID)
+        .unwrap()
+        .clone()
+}
+
+fn type_secret(session: &mut ScreenSession, id: u64, element: u32) -> Result<(), ScreenError> {
+    session
+        .type_secret(id, element, Zeroizing::new("motdepasse".into()))
+        .map(|_| ())
+}
+
+#[test]
+fn classify_point_checks_window_under_point() {
+    let screen = FakeScreen::new();
+    let session = {
+        let mut s = start(&screen);
+        let _ = observe(&mut s);
+        s
+    };
+    let id = 1;
+    assert_eq!(
+        session.classify(id, &click_at(1072.0, 848.0)).err(),
+        Some(ScreenError::IfaWindowTarget)
+    );
+    // Un site interdit est apparu depuis l'observation : refus.
+    screen
+        .windows
+        .set_url(WebUrl::Url("https://banque.exemple/".into()));
+    assert_eq!(
+        session.classify(id, &click_at(640.0, 480.0)).err(),
+        Some(ScreenError::StaleSnapshot)
+    );
+}
+
+#[test]
+fn classify_point_on_foreign_element_is_unknown() {
+    let screen = FakeScreen::new();
+    // Élément d'une autre application sous le point (panneau flottant).
+    let foreign = screen.ax.add(
+        None,
+        AxAttrs {
+            role: "AXButton".into(),
+            title: Some("Ouvrir".into()),
+            frame: Some(Rect::new(450.0, 300.0, 100.0, 100.0)),
+            enabled: true,
+            actions: vec!["AXPress".into()],
+            ..AxAttrs::default()
+        },
+    );
+    screen.ax.set_pid(foreign, Some(555));
+    let mut session = start(&screen);
+    let obs = observe(&mut session);
+    let (risk, reason, node) = session
+        .classify(obs.snapshot_id, &click_at(640.0, 480.0))
+        .unwrap();
+    assert!(node.is_none());
+    assert_eq!(
+        (risk, reason.code),
+        (ActionRisk::Consequential, "unknown_target")
+    );
+}
+
+#[test]
+fn classify_point_on_icon_inherits_snapshot_ancestors() {
+    let screen = FakeScreen::new();
+    // Icône sans libellé dans le bouton « Envoyer », absente de l'instantané.
+    screen.ax.add(
+        Some(screen.refs.send),
+        AxAttrs {
+            role: "AXImage".into(),
+            frame: Some(Rect::new(130.0, 565.0, 20.0, 20.0)),
+            enabled: true,
+            ..AxAttrs::default()
+        },
+    );
+    let mut session = start(&screen);
+    let obs = observe(&mut session);
+    // (140, 575) points → ((140 - 100) × 1,6, (575 - 50) × 1,6).
+    let (risk, reason, node) = session
+        .classify(obs.snapshot_id, &click_at(64.0, 840.0))
+        .unwrap();
+    let node = node.unwrap();
+    assert_eq!(node.role, "AXImage");
+    assert_eq!(node.ancestor_labels, vec!["Envoyer".to_string()]);
+    assert!(node.ancestors_truncated);
+    assert_eq!((risk, reason.code), (ActionRisk::Consequential, "send"));
+}
+
+#[test]
+fn type_secret_stops_when_focus_moves() {
+    let screen = FakeScreen::new();
+    let mut session = start(&screen);
+    let obs = observe(&mut session);
+    let password = node_id(&obs, "Mot de passe");
+    let (count, ax, document) = (
+        Arc::new(AtomicUsize::new(0)),
+        Arc::clone(&screen.ax),
+        screen.refs.document,
+    );
+    let seen = Arc::clone(&count);
+    screen.react(move |a| {
+        if matches!(a, FakeAction::Posted(InputEvent::Unicode(_)))
+            && seen.fetch_add(1, Ordering::SeqCst) + 1 == 2
+        {
+            // Un script de la page déplace le focus vers un champ visible.
+            ax.set_focused(Some(document));
+        }
+    });
+    let err = type_secret(&mut session, obs.snapshot_id, password).unwrap_err();
+    assert!(matches!(err, ScreenError::Failed(_)), "{err:?}");
+    assert_eq!(unicode_count(&screen), 2);
+    assert!(screen.poster.held().is_empty());
+}
+
+#[test]
+fn type_secret_requires_real_password_field() {
+    // Champ en clair libellé « Mot de passe » : secret pour l'arbre, mais
+    // le texte y serait affiché.
+    let screen = FakeScreen::new();
+    screen.ax.set_attrs(
+        screen.refs.password,
+        AxAttrs {
+            role: "AXTextField".into(),
+            title: Some("Mot de passe".into()),
+            frame: Some(Rect::new(120.0, 500.0, 300.0, 24.0)),
+            enabled: true,
+            ..AxAttrs::default()
+        },
+    );
+    let mut session = start(&screen);
+    let obs = observe(&mut session);
+    let password = node_id(&obs, "Mot de passe");
+    let err = type_secret(&mut session, obs.snapshot_id, password).unwrap_err();
+    assert!(matches!(err, ScreenError::InvalidInput(_)), "{err:?}");
+
+    // Rôle incertain : refusé aussi.
+    screen.ax.set_attrs(
+        screen.refs.password,
+        AxAttrs {
+            role: "AXSecureTextField".into(),
+            title: Some("Mot de passe".into()),
+            frame: Some(Rect::new(120.0, 500.0, 300.0, 24.0)),
+            enabled: true,
+            uncertain: true,
+            ..AxAttrs::default()
+        },
+    );
+    let obs = observe(&mut session);
+    let password = node_id(&obs, "Mot de passe");
+    let err = type_secret(&mut session, obs.snapshot_id, password).unwrap_err();
+    assert!(matches!(err, ScreenError::InvalidInput(_)), "{err:?}");
+    assert_eq!(unicode_count(&screen), 0);
+}
+
+#[test]
+fn type_secret_refuses_other_focused_password_field() {
+    let screen = FakeScreen::new();
+    // Autre champ de mot de passe, ailleurs : le focus y part.
+    let other = screen.ax.add(
+        Some(screen.refs.window),
+        AxAttrs {
+            role: "AXSecureTextField".into(),
+            title: Some("Confirmation".into()),
+            frame: Some(Rect::new(450.0, 500.0, 300.0, 24.0)),
+            enabled: true,
+            ..AxAttrs::default()
+        },
+    );
+    let mut session = start(&screen);
+    let obs = observe(&mut session);
+    let password = node_id(&obs, "Mot de passe");
+    let ax = Arc::clone(&screen.ax);
+    screen.react(move |a| {
+        if matches!(a, FakeAction::Focused(_)) {
+            ax.set_focused(Some(other));
+        }
+    });
+    let err = type_secret(&mut session, obs.snapshot_id, password).unwrap_err();
+    assert!(matches!(err, ScreenError::Failed(_)), "{err:?}");
+    assert_eq!(unicode_count(&screen), 0);
+}
+
+#[test]
+fn page_change_makes_snapshot_stale() {
+    let screen = FakeScreen::new();
+    let mut session = start(&screen);
+    let obs = observe(&mut session);
+    screen
+        .windows
+        .set_url(WebUrl::Url("https://exemple.org/autre".into()));
+    assert_eq!(
+        session.act(obs.snapshot_id, &click_at(640.0, 480.0)).err(),
+        Some(ScreenError::StaleSnapshot)
+    );
+
+    // Pendant un secret : arrêt avant le morceau suivant.
+    screen.windows.set_url(WebUrl::NoWebArea);
+    let obs = observe(&mut session);
+    let password = node_id(&obs, "Mot de passe");
+    let windows = Arc::clone(&screen.windows);
+    screen.react(move |a| {
+        if matches!(a, FakeAction::Posted(InputEvent::Unicode(_))) {
+            windows.set_url(WebUrl::Url("https://exemple.org/".into()));
+        }
+    });
+    assert_eq!(
+        type_secret(&mut session, obs.snapshot_id, password).err(),
+        Some(ScreenError::StaleSnapshot)
+    );
+    assert_eq!(unicode_count(&screen), 1);
+}
+
+#[test]
+fn frontmost_change_mid_typing_stops() {
+    let screen = FakeScreen::new();
+    let mut session = start(&screen);
+    let obs = observe(&mut session);
+    let (count, windows) = (Arc::new(AtomicUsize::new(0)), Arc::clone(&screen.windows));
+    let seen = Arc::clone(&count);
+    screen.react(move |a| {
+        if matches!(a, FakeAction::Posted(InputEvent::Unicode(_)))
+            && seen.fetch_add(1, Ordering::SeqCst) + 1 == 2
+        {
+            windows.set_frontmost(Some(AppInfo {
+                pid: 555,
+                bundle_id: Some("org.exemple.messagerie".into()),
+                name: "Messagerie".into(),
+            }));
+        }
+    });
+    let typing = ScreenAction::Type {
+        text: "bonjour".into(),
+        target: None,
+    };
+    assert_eq!(
+        session.act(obs.snapshot_id, &typing).err(),
+        Some(ScreenError::StaleSnapshot)
+    );
+    assert_eq!(unicode_count(&screen), 2);
+}
+
+#[test]
+fn focus_moving_to_secure_field_mid_typing_stops() {
+    let screen = FakeScreen::new();
+    let mut session = start(&screen);
+    let obs = observe(&mut session);
+    let (count, ax, password) = (
+        Arc::new(AtomicUsize::new(0)),
+        Arc::clone(&screen.ax),
+        screen.refs.password,
+    );
+    let seen = Arc::clone(&count);
+    screen.react(move |a| {
+        if matches!(a, FakeAction::Posted(InputEvent::Unicode(_)))
+            && seen.fetch_add(1, Ordering::SeqCst) + 1 == 3
+        {
+            ax.set_focused(Some(password));
+        }
+    });
+    let typing = ScreenAction::Type {
+        text: "abcdefghijklmnop".into(),
+        target: None,
+    };
+    assert_eq!(
+        session.act(obs.snapshot_id, &typing).err(),
+        Some(ScreenError::SecureField)
+    );
+    assert_eq!(unicode_count(&screen), 8);
+}
+
+#[test]
+fn window_under_point_rechecked_before_mouse_down() {
+    let screen = FakeScreen::new();
+    let mut session = start(&screen);
+    let obs = observe(&mut session);
+    let windows = Arc::clone(&screen.windows);
+    screen.react(move |a| {
+        if matches!(a, FakeAction::Posted(InputEvent::MouseMove(_))) {
+            // La bulle d'Ifa passe sous le pointeur.
+            let mut list = windows.windows.lock().unwrap().clone();
+            list[0].bounds = Rect::new(450.0, 300.0, 100.0, 100.0);
+            windows.set_windows(list);
+        }
+    });
+    assert_eq!(
+        session.act(obs.snapshot_id, &click_at(640.0, 480.0)).err(),
+        Some(ScreenError::IfaWindowTarget)
+    );
+    assert!(!screen
+        .poster
+        .events()
+        .iter()
+        .any(|e| matches!(e, InputEvent::MouseDown(..))));
+}
+
+#[test]
+fn private_window_with_fractional_bounds_blocks_click() {
+    let screen = FakeScreen::new();
+    let brave = AppInfo {
+        pid: 400,
+        bundle_id: Some("com.brave.Browser".into()),
+        name: "Brave".into(),
+    };
+    let mut windows = screen.windows.windows.lock().unwrap().clone();
+    windows.insert(
+        0,
+        WindowInfo {
+            id: 40,
+            owner: brave,
+            bounds: Rect::new(300.3, 200.7, 400.35, 300.15),
+            layer: 0,
+            title: Some("Navigation privée".into()),
+            on_screen: true,
+        },
+    );
+    screen.windows.set_windows(windows);
+    let mut session = start(&screen);
+    let obs = observe(&mut session);
+    assert_eq!(
+        session.act(obs.snapshot_id, &click_at(640.0, 480.0)).err(),
+        Some(ScreenError::PrivacyRefused(PrivacyReason::PrivateWindow))
+    );
+    assert!(screen.poster.events().is_empty());
+}
+
+#[test]
+fn new_front_window_counts_as_change() {
+    let screen = FakeScreen::new();
+    let mut session = start(&screen);
+    let obs = observe(&mut session);
+    let windows = Arc::clone(&screen.windows);
+    let mut opened = editor_window(&screen);
+    opened.id = 2;
+    screen.react(move |a| {
+        if matches!(a, FakeAction::Posted(InputEvent::MouseUp(..))) {
+            let mut list = windows.windows.lock().unwrap().clone();
+            list.insert(1, opened.clone());
+            windows.set_windows(list);
+        }
+    });
+    let out = session
+        .act(obs.snapshot_id, &click_at(640.0, 480.0))
+        .unwrap();
+    assert!(out.change.changed, "{out:?}");
 }

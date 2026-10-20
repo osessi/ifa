@@ -710,38 +710,82 @@ pub fn privacy_verdict(
         return PrivacyVerdict::Refuse(PrivacyReason::PrivateWindow);
     }
 
-    let sites_denied = rules
-        .denied_hosts
-        .iter()
-        .any(|d| !normalize_rule(d).is_empty());
-    if sites_denied && sites.contains(&Site::Unknown) {
+    if sites_denied(rules) && sites.contains(&Site::Unknown) {
         return PrivacyVerdict::Refuse(PrivacyReason::UnknownSite);
     }
 
     let mut mask = Vec::new();
     let mut exclude_pids = Vec::new();
     for w in windows {
-        let pid = w.owner.pid;
-        let excluded =
-            pid == rules.own_pid || denied_pids.contains(&pid) || private_pids.contains(&pid);
-        let is_front = front_window.is_some_and(|f| std::ptr::eq(f, w));
-        let sensitive = window_is_private(w, rules)
-            || known_title(w).is_some_and(|t| mentions_denied_host(t, rules))
-            || (sites_denied && is_browser(&w.owner) && !is_front);
-        if !excluded && !sensitive {
+        let Some(m) = window_mask(windows, w, front_window, rules) else {
             continue;
-        }
+        };
         if let Some(r) = w.bounds.intersection(&region) {
             mask.push(r);
         }
-        if excluded && !exclude_pids.contains(&pid) {
-            exclude_pids.push(pid);
+        if m.excluded && !exclude_pids.contains(&w.owner.pid) {
+            exclude_pids.push(w.owner.pid);
         }
     }
     if !exclude_pids.contains(&rules.own_pid) {
         exclude_pids.push(rules.own_pid);
     }
     PrivacyVerdict::Allow { mask, exclude_pids }
+}
+
+/// Masquage d'une fenêtre ([`window_mask`]).
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub(crate) struct WindowMask {
+    /// Processus retiré de la capture (Ifa, application interdite ou
+    /// toujours privée) ; sinon fenêtre seulement masquée.
+    pub(crate) excluded: bool,
+    /// Motif, pour un refus d'agir sur cette fenêtre (Ifa : `DeniedApp`,
+    /// à vérifier avant par le pid).
+    pub(crate) reason: PrivacyReason,
+}
+
+/// La fenêtre `w` (de la liste `windows`) est-elle masquée, et pourquoi ?
+/// Seule règle de masquage, partagée par [`privacy_verdict`] et la session
+/// (un clic sur une fenêtre masquée est refusé) : processus d'Ifa, interdit
+/// ou toujours privé ; fenêtre privée ; titre qui cite un site interdit ;
+/// et, si des sites sont interdits, toute fenêtre de navigateur autre que la
+/// fenêtre active `front_window`.
+pub(crate) fn window_mask(
+    windows: &[WindowInfo],
+    w: &WindowInfo,
+    front_window: Option<&WindowInfo>,
+    rules: &PrivacyRules,
+) -> Option<WindowMask> {
+    let pid = w.owner.pid;
+    let has_pid = |pred: &dyn Fn(&AppInfo) -> bool| {
+        pred(&w.owner) || windows.iter().any(|o| o.owner.pid == pid && pred(&o.owner))
+    };
+    let mask = |excluded, reason| Some(WindowMask { excluded, reason });
+    if pid == rules.own_pid || has_pid(&|a| rules.app_access(a) == AppAccess::Denied) {
+        return mask(true, PrivacyReason::DeniedApp);
+    }
+    if has_pid(&is_always_private) {
+        return mask(true, PrivacyReason::PrivateWindow);
+    }
+    if window_is_private(w, rules) {
+        return mask(false, PrivacyReason::PrivateWindow);
+    }
+    if known_title(w).is_some_and(|t| mentions_denied_host(t, rules)) {
+        return mask(false, PrivacyReason::DeniedSite);
+    }
+    let is_front = front_window.is_some_and(|f| f.id == w.id && f.owner.pid == pid);
+    if sites_denied(rules) && is_browser(&w.owner) && !is_front {
+        return mask(false, PrivacyReason::UnknownSite);
+    }
+    None
+}
+
+/// Des sites interdits sont configurés (règles non vides).
+pub(crate) fn sites_denied(rules: &PrivacyRules) -> bool {
+    rules
+        .denied_hosts
+        .iter()
+        .any(|d| !normalize_rule(d).is_empty())
 }
 
 /// Pids des fenêtres dont l'application vérifie `pred`, sans doublon.
