@@ -99,7 +99,17 @@ fn open_path_validates_before_running() {
 fn open_app_rejects_option_like_name() {
     let (_dir, home) = canonical_tmp();
     let (sys, runner) = system_in(&home);
-    for bad in ["-n", "", "a/b", "Safari\nrm", &"x".repeat(65)] {
+    for bad in [
+        "-n",
+        "",
+        "a/b",
+        "Safari\nrm",
+        &"x".repeat(65),
+        ".",
+        "..",
+        "...",
+        "   ",
+    ] {
         assert!(
             matches!(
                 sys.open(&OpenTarget::App { name: bad.into() }),
@@ -394,6 +404,10 @@ fn trash_refuses_home_and_children() {
         "/",
         "/Users",
         "/Users/someone/../other/x/y",
+        "/Users/someone/.ssh/x",
+        "/Users/someone/Library/x",
+        "/Users/someone/Library/LaunchAgents/agent.plist",
+        "/Users/someone/Projets/.git/config",
     ];
     for p in refused {
         assert!(
@@ -407,9 +421,101 @@ fn trash_refuses_home_and_children() {
     for p in [
         "/Users/someone/Documents/rapport.pdf",
         "/Users/someone/Desktop/Dossier/Sous",
+        "/Users/someone/Documents/Library/x",
     ] {
         assert_eq!(check_trash_target(Path::new(p), home), Ok(()), "{p}");
     }
+}
+
+/// Ce que la corbeille viserait : un lien est visé lui-même, jamais sa cible.
+#[test]
+fn trash_targets_symlink_not_its_target() {
+    let (_dir, home) = canonical_tmp();
+    let (sys, _runner) = system_in(&home);
+    let work = home.join("Travail");
+    std::fs::create_dir_all(&work).unwrap();
+    std::fs::create_dir_all(home.join("Documents")).unwrap();
+    std::os::unix::fs::symlink(home.join("Documents"), work.join("lien")).unwrap();
+    assert_eq!(sys.trash_target(&work.join("lien")), Ok(work.join("lien")));
+    // Un lien direct dans le dossier personnel reste protégé comme enfant direct.
+    std::os::unix::fs::symlink(home.join("Documents"), home.join("lien")).unwrap();
+    assert!(matches!(
+        sys.trash_target(&home.join("lien")),
+        Err(PlatformError::InvalidInput(_))
+    ));
+    // Le parent est canonicalisé : `..` dans le parent disparaît.
+    std::fs::write(work.join("f.txt"), "x").unwrap();
+    assert_eq!(
+        sys.trash_target(&work.join("../Travail/f.txt")),
+        Ok(work.join("f.txt"))
+    );
+    // ~/.ssh/x et ~/Library/x : refusés.
+    for dir in [".ssh", "Library"] {
+        std::fs::create_dir_all(home.join(dir)).unwrap();
+        std::fs::write(home.join(dir).join("x"), "x").unwrap();
+        assert!(matches!(
+            sys.trash(&home.join(dir).join("x")),
+            Err(PlatformError::InvalidInput(_))
+        ));
+        assert!(home.join(dir).join("x").exists());
+    }
+}
+
+#[test]
+fn open_path_refuses_launchable_items() {
+    let (_dir, home) = canonical_tmp();
+    let (sys, runner) = system_in(&home);
+    let work = home.join("Travail");
+    std::fs::create_dir_all(work.join("Outil.app/Contents")).unwrap();
+    let mut refused = vec![work.join("Outil.app")];
+    for ext in [
+        "command",
+        "tool",
+        "terminal",
+        "workflow",
+        "scpt",
+        "applescript",
+        "pkg",
+        "mpkg",
+        "fileloc",
+        "webloc",
+        "inetloc",
+        "COMMAND",
+    ] {
+        let p = work.join(format!("f.{ext}"));
+        std::fs::write(&p, "x").unwrap();
+        refused.push(p);
+    }
+    let exe = work.join("script-sans-extension");
+    std::fs::write(&exe, "#!/bin/sh\n").unwrap();
+    std::fs::set_permissions(&exe, std::os::unix::fs::PermissionsExt::from_mode(0o755)).unwrap();
+    refused.push(exe);
+    // Un lien vers un exécutable est jugé sur sa cible.
+    std::os::unix::fs::symlink(work.join("f.command"), work.join("lien.txt")).unwrap();
+    refused.push(work.join("lien.txt"));
+    for p in &refused {
+        assert!(
+            matches!(
+                sys.open(&OpenTarget::Path { path: p.clone() }),
+                Err(PlatformError::InvalidInput(_))
+            ),
+            "{}",
+            p.display()
+        );
+    }
+    assert!(runner.calls().is_empty());
+    // Un dossier ordinaire et un document s'ouvrent ; montrer un .app reste permis.
+    std::fs::write(work.join("note.txt"), "x").unwrap();
+    sys.open(&OpenTarget::Path { path: work.clone() }).unwrap();
+    sys.open(&OpenTarget::Path {
+        path: work.join("note.txt"),
+    })
+    .unwrap();
+    sys.open(&OpenTarget::Reveal {
+        path: work.join("Outil.app"),
+    })
+    .unwrap();
+    assert_eq!(runner.calls().len(), 3);
 }
 
 #[test]
@@ -432,26 +538,117 @@ fn trash_checks_paths_before_touching_files() {
 fn move_item_into_folder_and_refuses_overwrite() {
     let (_dir, home) = canonical_tmp();
     let (sys, runner) = system_in(&home);
-    let src = home.join("a.txt");
+    let work = home.join("Travail");
+    std::fs::create_dir(&work).unwrap();
+    let src = work.join("a.txt");
     std::fs::write(&src, "a").unwrap();
-    std::fs::create_dir(home.join("Rangement")).unwrap();
-    sys.move_item(&src, &home.join("Rangement")).unwrap();
-    assert!(home.join("Rangement/a.txt").exists());
+    std::fs::create_dir(work.join("Rangement")).unwrap();
+    sys.move_item(&src, &work.join("Rangement")).unwrap();
+    assert!(work.join("Rangement/a.txt").exists());
     assert!(!src.exists());
 
-    std::fs::write(home.join("b.txt"), "b").unwrap();
-    assert!(matches!(
-        sys.move_item(&home.join("b.txt"), &home.join("Rangement/a.txt")),
-        Err(PlatformError::InvalidInput(_))
-    ));
-    sys.move_item(&home.join("b.txt"), &home.join("c.txt"))
+    std::fs::write(work.join("b.txt"), "b").unwrap();
+    sys.move_item(&work.join("b.txt"), &work.join("c.txt"))
         .unwrap();
-    assert_eq!(std::fs::read_to_string(home.join("c.txt")).unwrap(), "b");
+    assert_eq!(std::fs::read_to_string(work.join("c.txt")).unwrap(), "b");
     assert_eq!(
-        sys.move_item(&home.join("absent"), &home.join("d")),
+        sys.move_item(&work.join("absent"), &work.join("d")),
         Err(PlatformError::NotFound)
     );
     assert!(runner.calls().is_empty());
+}
+
+/// La destination existe (créée entre-temps) : erreur, rien n'est écrasé, l'original reste.
+#[test]
+fn move_item_never_overwrites() {
+    let (_dir, home) = canonical_tmp();
+    let (sys, _runner) = system_in(&home);
+    let work = home.join("Travail");
+    std::fs::create_dir_all(work.join("Rangement")).unwrap();
+    std::fs::write(work.join("a.txt"), "original").unwrap();
+    std::fs::write(work.join("Rangement/a.txt"), "existant").unwrap();
+    std::fs::write(work.join("b.txt"), "existant b").unwrap();
+    for to in [work.join("Rangement"), work.join("b.txt")] {
+        assert!(matches!(
+            sys.move_item(&work.join("a.txt"), &to),
+            Err(PlatformError::InvalidInput(_))
+        ));
+    }
+    assert_eq!(
+        std::fs::read_to_string(work.join("a.txt")).unwrap(),
+        "original"
+    );
+    assert_eq!(
+        std::fs::read_to_string(work.join("Rangement/a.txt")).unwrap(),
+        "existant"
+    );
+    assert_eq!(
+        std::fs::read_to_string(work.join("b.txt")).unwrap(),
+        "existant b"
+    );
+}
+
+#[test]
+fn move_item_refuses_protected_places() {
+    let (_dir, home) = canonical_tmp();
+    let (sys, _runner) = system_in(&home);
+    let work = home.join("Travail");
+    std::fs::create_dir_all(&work).unwrap();
+    std::fs::create_dir_all(home.join("Documents")).unwrap();
+    std::fs::create_dir_all(home.join("Library/LaunchAgents")).unwrap();
+    std::fs::create_dir_all(work.join(".cache")).unwrap();
+    std::fs::create_dir_all(home.join(".ssh")).unwrap();
+    std::fs::write(work.join("x.plist"), "x").unwrap();
+    std::fs::write(home.join(".ssh/id"), "k").unwrap();
+    std::fs::write(home.join("racine.txt"), "r").unwrap();
+    let refused = [
+        // Un enfant direct du dossier personnel ne bouge pas.
+        (home.join("Documents"), work.clone()),
+        (home.join("racine.txt"), work.clone()),
+        // Ni vers ~/Library, ni vers un dossier caché, ni vers la racine du dossier personnel.
+        (work.join("x.plist"), home.join("Library/LaunchAgents")),
+        (
+            work.join("x.plist"),
+            home.join("Library/LaunchAgents/y.plist"),
+        ),
+        (work.join("x.plist"), work.join(".cache")),
+        (work.join("x.plist"), work.join(".x.plist")),
+        (work.join("x.plist"), home.clone()),
+        (work.join("x.plist"), home.join("y.plist")),
+        // Ni depuis un dossier caché.
+        (home.join(".ssh/id"), work.clone()),
+    ];
+    for (from, to) in refused {
+        assert!(
+            matches!(
+                sys.move_item(&from, &to),
+                Err(PlatformError::InvalidInput(_))
+            ),
+            "{} -> {}",
+            from.display(),
+            to.display()
+        );
+    }
+    assert!(home.join("Documents").is_dir());
+    assert!(work.join("x.plist").exists());
+    assert!(home.join(".ssh/id").exists());
+    assert!(!home.join("Library/LaunchAgents/x.plist").exists());
+}
+
+/// Un lien symbolique est déplacé lui-même, pas sa cible.
+#[test]
+fn move_item_moves_the_link_itself() {
+    let (_dir, home) = canonical_tmp();
+    let (sys, _runner) = system_in(&home);
+    let work = home.join("Travail");
+    std::fs::create_dir_all(work.join("Rangement")).unwrap();
+    std::fs::create_dir_all(home.join("Documents")).unwrap();
+    std::os::unix::fs::symlink(home.join("Documents"), work.join("lien")).unwrap();
+    sys.move_item(&work.join("lien"), &work.join("Rangement"))
+        .unwrap();
+    let moved = work.join("Rangement/lien");
+    assert!(moved.symlink_metadata().unwrap().file_type().is_symlink());
+    assert!(home.join("Documents").is_dir());
 }
 
 fn raw(memsize: u64, arm64: bool, process_arch: &str) -> RawSysctl {
@@ -501,7 +698,7 @@ fn owner_trash_real_file() {
     let home = PathBuf::from(std::env::var("HOME").unwrap())
         .canonicalize()
         .unwrap();
-    let dir = home.join(".ifa-owner-check");
+    let dir = home.join("Ifa-owner-check");
     std::fs::create_dir_all(&dir).unwrap();
     let file = dir.join("a-jeter.txt");
     std::fs::write(&file, "ifa").unwrap();

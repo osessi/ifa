@@ -8,4 +8,4 @@ mod system;
 
 pub use biometric::MacBiometric;
 pub use hardware::{hardware_from_raw, MacHardware, RawSysctl};
-pub use system::{check_trash_target, MacSystem};
+pub use system::{check_trash_target, check_user_item, MacSystem};

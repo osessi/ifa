@@ -106,12 +106,25 @@ enum MediaParam {
 
 impl CoreApi {
     /// Coffre fourni ; système, biométrie et matériel de la plateforme courante.
+    #[cfg(not(test))]
     pub fn new(vault: Arc<dyn Vault>) -> Self {
         Self::with_platform(
             vault,
             Arc::from(ifa_platform::default_system()),
             Arc::from(ifa_platform::default_biometric()),
             Arc::from(ifa_platform::default_hardware()),
+        )
+    }
+
+    /// En test, jamais le vrai système : aucun test ne peut lancer `open`, `osascript` ni
+    /// afficher Touch ID par cette voie.
+    #[cfg(test)]
+    pub fn new(vault: Arc<dyn Vault>) -> Self {
+        Self::with_platform(
+            vault,
+            Arc::new(ifa_platform::UnsupportedSystem),
+            Arc::new(ifa_platform::UnsupportedBiometric),
+            Arc::new(ifa_platform::BasicHardware),
         )
     }
 
@@ -613,6 +626,29 @@ mod tests {
             biometric,
             Arc::new(FakeHardware),
         )
+    }
+
+    /// En test, `CoreApi::new` ne branche jamais le vrai système : rien ne peut lancer
+    /// `open`/`osascript` ni afficher Touch ID.
+    #[tokio::test]
+    async fn new_is_unsupported_under_test() {
+        let api = api_with(Arc::new(MemoryVault::new()));
+        for (method, params) in [
+            ("system.volume", json!({ "action": "get" })),
+            (
+                "system.open",
+                json!({ "target": { "kind": "app", "name": "Notes" } }),
+            ),
+            ("auth.biometric", json!({ "reason": "test" })),
+        ] {
+            assert_eq!(
+                api.request(method, params).await.unwrap_err().code,
+                -32022,
+                "{method}"
+            );
+        }
+        let hw = api.request("hardware.probe", json!({})).await.unwrap();
+        assert_eq!(hw["gpu"], json!("none"));
     }
 
     #[tokio::test]

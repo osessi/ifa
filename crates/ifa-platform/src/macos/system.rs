@@ -93,25 +93,118 @@ fn invalid(msg: &str) -> PlatformError {
     PlatformError::InvalidInput(msg.into())
 }
 
-/// Chemin absolu, sans NUL, existant ; rendu canonique et en UTF-8 (il part dans un argv).
-fn existing_path(path: &Path) -> Result<PathBuf> {
+/// Extensions qu'`open` lancerait au lieu de les afficher (scripts, installeurs, raccourcis).
+const LAUNCHABLE_EXTENSIONS: [&str; 12] = [
+    "app",
+    "command",
+    "tool",
+    "terminal",
+    "workflow",
+    "scpt",
+    "applescript",
+    "pkg",
+    "mpkg",
+    "fileloc",
+    "webloc",
+    "inetloc",
+];
+
+fn io_error(e: std::io::Error) -> PlatformError {
+    if e.kind() == std::io::ErrorKind::NotFound || e.raw_os_error() == Some(libc::ENOTDIR) {
+        PlatformError::NotFound
+    } else {
+        PlatformError::Failed(e.to_string())
+    }
+}
+
+/// Absolu et sans octet nul.
+fn check_raw(path: &Path) -> Result<()> {
     if path.as_os_str().as_bytes().contains(&0) {
         return Err(invalid("chemin contenant un octet nul"));
     }
     if !path.is_absolute() {
         return Err(invalid("chemin non absolu"));
     }
-    let canonical = path.canonicalize().map_err(|e| {
-        if e.kind() == std::io::ErrorKind::NotFound || e.raw_os_error() == Some(libc::ENOTDIR) {
-            PlatformError::NotFound
-        } else {
-            PlatformError::Failed(e.to_string())
-        }
-    })?;
-    if canonical.to_str().is_none() {
+    Ok(())
+}
+
+fn check_utf8(path: &Path) -> Result<()> {
+    if path.to_str().is_none() {
         return Err(invalid("chemin non UTF-8"));
     }
+    Ok(())
+}
+
+/// Chemin absolu, sans NUL, existant ; rendu canonique (liens suivis) et en UTF-8 (il part
+/// dans un argv).
+fn existing_path(path: &Path) -> Result<PathBuf> {
+    check_raw(path)?;
+    let canonical = path.canonicalize().map_err(io_error)?;
+    check_utf8(&canonical)?;
     Ok(canonical)
+}
+
+/// Dernier composant d'un chemin, s'il nomme un élément (ni `..`, ni la racine).
+fn last_name(path: &Path) -> Result<&std::ffi::OsStr> {
+    match path.components().next_back() {
+        Some(Component::Normal(name)) => Ok(name),
+        _ => Err(invalid("chemin sans nom d'élément")),
+    }
+}
+
+/// Élément existant visé tel quel : seul le parent est canonicalisé, le dernier composant
+/// n'est pas suivi (un lien symbolique désigne le lien, pas sa cible).
+fn item_path(path: &Path) -> Result<PathBuf> {
+    check_raw(path)?;
+    let name = last_name(path)?;
+    let parent = path
+        .parent()
+        .ok_or_else(|| invalid("chemin sans parent"))?
+        .canonicalize()
+        .map_err(io_error)?;
+    let item = parent.join(name);
+    item.symlink_metadata().map_err(io_error)?;
+    check_utf8(&item)?;
+    Ok(item)
+}
+
+/// `open` sur un chemin n'affiche que des documents et des dossiers : ni application, ni
+/// script, ni installeur, ni exécutable (`path` est canonique, liens résolus).
+fn check_not_launchable(path: &Path) -> Result<()> {
+    let ext = path
+        .extension()
+        .map(|e| e.to_string_lossy().to_lowercase())
+        .unwrap_or_default();
+    if LAUNCHABLE_EXTENSIONS.contains(&ext.as_str()) {
+        return Err(invalid("élément exécutable : utiliser la cible « app »"));
+    }
+    let meta = std::fs::metadata(path).map_err(io_error)?;
+    if meta.is_file() && std::os::unix::fs::PermissionsExt::mode(&meta.permissions()) & 0o111 != 0 {
+        return Err(invalid("fichier exécutable"));
+    }
+    Ok(())
+}
+
+/// Renomme sans jamais écraser : `RENAME_EXCL` rend l'absence de la destination atomique.
+fn rename_exclusive(from: &Path, to: &Path) -> Result<()> {
+    let c = |p: &Path| {
+        std::ffi::CString::new(p.as_os_str().as_bytes())
+            .map_err(|_| invalid("chemin contenant un octet nul"))
+    };
+    let (from_c, to_c) = (c(from)?, c(to)?);
+    // SAFETY : deux chaînes C valides pendant l'appel.
+    let rc = unsafe { libc::renamex_np(from_c.as_ptr(), to_c.as_ptr(), libc::RENAME_EXCL) };
+    if rc == 0 {
+        return Ok(());
+    }
+    let e = std::io::Error::last_os_error();
+    Err(match e.raw_os_error() {
+        Some(libc::EEXIST) => invalid("la destination existe déjà"),
+        Some(libc::EXDEV) => {
+            PlatformError::Failed("déplacement entre volumes non pris en charge".into())
+        }
+        _ => io_error(e),
+    })
 }
 
 fn path_arg(path: &Path) -> String {
@@ -125,7 +218,11 @@ fn app_name_re() -> &'static Regex {
 }
 
 fn check_app_name(name: &str) -> Result<()> {
-    if name.starts_with('-') || !app_name_re().is_match(name) {
+    if name.starts_with('-')
+        || name.trim().is_empty()
+        || name.chars().all(|c| c == '.')
+        || !app_name_re().is_match(name)
+    {
         return Err(invalid("nom d'application invalide"));
     }
     Ok(())
@@ -237,9 +334,16 @@ fn parse_volume(stdout: &str) -> Result<VolumeState> {
     Ok(VolumeState { level, muted })
 }
 
-/// La corbeille n'est autorisée que sous le dossier personnel, ni sur lui ni sur ses enfants
-/// directs (`~/Documents`, `~/Desktop`…). `path` et `home` sont canoniques.
+/// Corbeille : mêmes règles que `check_user_item`.
 pub fn check_trash_target(path: &Path, home: &Path) -> Result<()> {
+    check_user_item(path, home)
+}
+
+/// Élément que l'agent peut mettre à la corbeille ou déplacer (source et destination) :
+/// sous le dossier personnel, ni lui ni ses enfants directs (`~/Documents`, `~/Desktop`…),
+/// rien sous `~/Library`, aucun composant caché (`.ssh`, `.git`…). `home` est canonique ;
+/// `path` a un parent canonique.
+pub fn check_user_item(path: &Path, home: &Path) -> Result<()> {
     if path
         .components()
         .any(|c| matches!(c, Component::ParentDir | Component::CurDir))
@@ -251,6 +355,16 @@ pub fn check_trash_target(path: &Path, home: &Path) -> Result<()> {
     }
     if path == home || path.parent() == Some(home) {
         return Err(invalid("dossier protégé"));
+    }
+    let rel = path
+        .strip_prefix(home)
+        .map_err(|_| invalid("hors du dossier personnel"))?;
+    let mut parts = rel.components();
+    if parts.clone().next() == Some(Component::Normal("Library".as_ref())) {
+        return Err(invalid("dossier système de l'utilisateur"));
+    }
+    if parts.any(|c| c.as_os_str().as_bytes().starts_with(b".")) {
+        return Err(invalid("élément caché"));
     }
     Ok(())
 }
@@ -272,6 +386,7 @@ impl<R: CommandRunner> SystemControl for MacSystem<R> {
         let argv = match t {
             OpenTarget::Path { path } => {
                 let p = existing_path(path)?;
+                check_not_launchable(&p)?;
                 vec![OPEN.into(), "--".into(), path_arg(&p)]
             }
             OpenTarget::Reveal { path } => {
@@ -389,38 +504,47 @@ impl<R: CommandRunner> SystemControl for MacSystem<R> {
     }
 
     fn trash(&self, path: &Path) -> Result<PathBuf> {
-        let canonical = existing_path(path)?;
-        check_trash_target(&canonical, &self.home()?)?;
-        trash_with_file_manager(&canonical)
+        let item = self.trash_target(path)?;
+        // Nouvelle vérification juste avant l'appel : un parent remplacé entre-temps par un lien
+        // est détecté. Reste une fenêtre (microsecondes) entre ce contrôle et NSFileManager, qui
+        // n'offre pas d'opération relative à un descripteur ; acceptée, car seul un processus
+        // local de l'utilisateur pourrait l'exploiter, et il a déjà ses droits.
+        if self.trash_target(&item)? != item {
+            return Err(PlatformError::Failed(
+                "chemin modifié pendant l'opération".into(),
+            ));
+        }
+        trash_with_file_manager(&item)
     }
 
     fn move_item(&self, from: &Path, to: &Path) -> Result<()> {
-        let from = existing_path(from)?;
-        if to.as_os_str().as_bytes().contains(&0) {
-            return Err(invalid("chemin contenant un octet nul"));
-        }
-        if !to.is_absolute() {
-            return Err(invalid("chemin non absolu"));
-        }
+        let home = self.home()?;
+        let from = item_path(from)?;
+        check_user_item(&from, &home)?;
+        check_raw(to)?;
         // Vers un dossier existant : l'élément y est déplacé sous son nom.
         let dest = if to.is_dir() {
-            let name = from
-                .file_name()
-                .ok_or_else(|| invalid("élément sans nom"))?;
-            to.join(name)
+            to.canonicalize().map_err(io_error)?.join(last_name(&from)?)
         } else {
-            to.to_path_buf()
+            let parent = to
+                .parent()
+                .ok_or_else(|| invalid("destination invalide"))?
+                .canonicalize()
+                .map_err(io_error)?;
+            parent.join(last_name(to)?)
         };
-        if dest.symlink_metadata().is_ok() {
-            return Err(invalid("la destination existe déjà"));
-        }
-        let parent = dest
-            .parent()
-            .ok_or_else(|| invalid("destination invalide"))?;
-        if !parent.is_dir() {
-            return Err(PlatformError::NotFound);
-        }
-        std::fs::rename(&from, &dest).map_err(|e| PlatformError::Failed(e.to_string()))
+        check_user_item(&dest, &home)?;
+        rename_exclusive(&from, &dest)
+    }
+}
+
+impl<R: CommandRunner> MacSystem<R> {
+    /// Élément que `trash` viserait : le parent canonicalisé, le dernier composant tel quel
+    /// (un lien est mis à la corbeille lui-même), règles de `check_user_item` appliquées.
+    pub fn trash_target(&self, path: &Path) -> Result<PathBuf> {
+        let item = item_path(path)?;
+        check_user_item(&item, &self.home()?)?;
+        Ok(item)
     }
 }
 
@@ -449,6 +573,8 @@ mod tests {
         assert!(check_app_name(&"é".repeat(64)).is_ok());
         assert!(check_app_name(&"é".repeat(65)).is_err());
         assert!(check_app_name("-a").is_err());
+        assert!(check_app_name("..").is_err());
+        assert!(check_app_name(" ").is_err());
         assert!(check_app_name("a;b").is_err());
         assert!(check_app_name("a\"b").is_err());
     }
