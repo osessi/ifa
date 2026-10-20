@@ -854,6 +854,29 @@ fn event_tap_only_in_tap_rs_listen_only_mouse_only() {
     for t in &used {
         assert!(MOUSE.contains(t), "{TAP_FILE} : {t} hors du masque souris");
     }
+    // Aucun bit littéral (`1 << 10`, `0x400`…) : seulement les types nommés.
+    for (i, _) in mask.match_indices("<<") {
+        let rest = mask[i + 2..].trim_start();
+        assert!(
+            !rest.starts_with(|c: char| c.is_ascii_digit()),
+            "{TAP_FILE} : décalage littéral dans le masque souris"
+        );
+    }
+    let bytes = mask.as_bytes();
+    for (i, c) in mask.char_indices() {
+        let starts_number = c.is_ascii_digit()
+            && (i == 0 || !(is_ident_byte(bytes[i - 1]) || bytes[i - 1] == b'.'));
+        if starts_number {
+            let lit: String = mask[i..]
+                .chars()
+                .take_while(|c| c.is_ascii_alphanumeric() || *c == '_')
+                .collect();
+            assert!(
+                lit == "0" || lit == "1",
+                "{TAP_FILE} : littéral {lit} interdit dans le masque souris"
+            );
+        }
+    }
     let call = &text[text.find(create).unwrap()..];
     let call = &call[..call.find(';').unwrap()];
     assert!(

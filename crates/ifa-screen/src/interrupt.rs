@@ -58,7 +58,10 @@ impl Default for InterruptConfig {
 pub struct InterruptDetector {
     cfg: InterruptConfig,
     last: Option<Point>,
-    /// Déplacements réels récents : (instant, distance).
+    /// Déplacements réels récents : (instant, distance). Chaque distance va
+    /// de la position connue précédente à celle de l'événement, et porte
+    /// l'instant de cet événement (celui qui la termine) : elle sort de la
+    /// fenêtre `window_ms` après lui.
     recent: VecDeque<(u64, f64)>,
 }
 
@@ -135,9 +138,13 @@ impl CancelFlag {
 /// Écoute de la souris réelle pendant une session. `on_interrupt` est
 /// appelé, sur le fil de l'écoute, à chaque interruption détectée (donc
 /// peut-être plusieurs fois) : il doit être rapide et idempotent (lever un
-/// [`CancelFlag`]), et ne jamais détruire le garde lui-même (la
-/// destruction attend la fin du fil de l'écoute). Rien n'écoute hors d'une
-/// session : l'écoute s'arrête à la destruction du [`WatchGuard`].
+/// [`CancelFlag`]). Rien n'écoute hors d'une session : l'écoute s'arrête à
+/// la destruction du [`WatchGuard`].
+///
+/// Si l'écoute ne peut plus garantir qu'elle voit la souris (tap coupé par
+/// le système et non réactivable, boucle terminée, panique), elle appelle
+/// `on_interrupt` par prudence puis s'arrête d'elle-même : elle est alors
+/// morte, et toute reprise demande un nouveau `start`.
 pub trait ActivityWatch: Send + Sync {
     fn start(&self, on_interrupt: Box<dyn Fn() + Send + Sync>) -> Result<WatchGuard>;
 }
@@ -167,6 +174,141 @@ impl Drop for WatchGuard {
     fn drop(&mut self) {
         if let Some(stop) = self.stop.take() {
             stop();
+        }
+    }
+}
+
+/// Fin d'une tranche de la boucle d'exécution de l'écoute (codes de
+/// `CFRunLoopRunInMode`).
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub(crate) enum SliceEnd {
+    Finished,
+    Stopped,
+    TimedOut,
+    HandledSource,
+}
+
+impl SliceEnd {
+    /// Code inconnu : traité comme une boucle terminée (prudence).
+    pub(crate) fn from_code(code: i32) -> Self {
+        match code {
+            2 => Self::Stopped,
+            3 => Self::TimedOut,
+            4 => Self::HandledSource,
+            _ => Self::Finished,
+        }
+    }
+}
+
+/// État de l'écoute relevé après chaque tranche.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub(crate) struct WatchHealth {
+    /// Arrêt demandé par le garde.
+    pub(crate) stop_requested: bool,
+    /// Le port du tap est toujours valide.
+    pub(crate) port_valid: bool,
+    /// Le rappel a paniqué.
+    pub(crate) panicked: bool,
+    /// Interruption par prudence déjà signalée par le rappel.
+    pub(crate) dead: bool,
+}
+
+/// Suite de la boucle d'écoute.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub(crate) enum WatchStep {
+    Continue,
+    Stop,
+    /// Interrompre par prudence (l'écoute ne voit plus la souris), puis s'arrêter.
+    InterruptAndStop,
+}
+
+/// Décide de la suite après une tranche : arrêt demandé ou interruption
+/// déjà signalée → arrêt ; panique, port invalide, boucle terminée ou
+/// arrêtée sans demande → interruption par prudence puis arrêt.
+pub(crate) fn next_watch_step(h: WatchHealth, end: SliceEnd) -> WatchStep {
+    if h.stop_requested || h.dead {
+        return WatchStep::Stop;
+    }
+    if h.panicked || !h.port_valid {
+        return WatchStep::InterruptAndStop;
+    }
+    match end {
+        SliceEnd::TimedOut | SliceEnd::HandledSource => WatchStep::Continue,
+        SliceEnd::Finished | SliceEnd::Stopped => WatchStep::InterruptAndStop,
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    const HEALTHY: WatchHealth = WatchHealth {
+        stop_requested: false,
+        port_valid: true,
+        panicked: false,
+        dead: false,
+    };
+
+    #[test]
+    fn slice_codes_map_and_unknown_is_finished() {
+        assert_eq!(SliceEnd::from_code(1), SliceEnd::Finished);
+        assert_eq!(SliceEnd::from_code(2), SliceEnd::Stopped);
+        assert_eq!(SliceEnd::from_code(3), SliceEnd::TimedOut);
+        assert_eq!(SliceEnd::from_code(4), SliceEnd::HandledSource);
+        assert_eq!(SliceEnd::from_code(0), SliceEnd::Finished);
+        assert_eq!(SliceEnd::from_code(-7), SliceEnd::Finished);
+    }
+
+    #[test]
+    fn healthy_slices_continue() {
+        for end in [SliceEnd::TimedOut, SliceEnd::HandledSource] {
+            assert_eq!(next_watch_step(HEALTHY, end), WatchStep::Continue);
+        }
+    }
+
+    #[test]
+    fn requested_stop_or_dead_watch_stops_without_interrupt() {
+        for end in [
+            SliceEnd::Finished,
+            SliceEnd::Stopped,
+            SliceEnd::TimedOut,
+            SliceEnd::HandledSource,
+        ] {
+            for h in [
+                WatchHealth {
+                    stop_requested: true,
+                    ..HEALTHY
+                },
+                WatchHealth {
+                    dead: true,
+                    port_valid: false,
+                    panicked: true,
+                    ..HEALTHY
+                },
+            ] {
+                assert_eq!(next_watch_step(h, end), WatchStep::Stop, "{h:?} {end:?}");
+            }
+        }
+    }
+
+    #[test]
+    fn lost_watch_interrupts_by_prudence() {
+        for end in [SliceEnd::Finished, SliceEnd::Stopped] {
+            assert_eq!(next_watch_step(HEALTHY, end), WatchStep::InterruptAndStop);
+        }
+        for h in [
+            WatchHealth {
+                port_valid: false,
+                ..HEALTHY
+            },
+            WatchHealth {
+                panicked: true,
+                ..HEALTHY
+            },
+        ] {
+            for end in [SliceEnd::TimedOut, SliceEnd::HandledSource] {
+                assert_eq!(next_watch_step(h, end), WatchStep::InterruptAndStop);
+            }
         }
     }
 }
