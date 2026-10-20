@@ -12,6 +12,7 @@ mod input;
 mod interrupt;
 mod permissions;
 mod privacy;
+mod risk;
 mod types;
 mod unsupported;
 
@@ -54,6 +55,10 @@ pub use privacy::{
     NoWebAreaKey, PrivacyRules, PrivacyVerdict, WalkBudget, WebTreeRequests, WebUrl,
     WindowFingerprint, WindowSource, ALWAYS_DENIED_BUNDLES, ALWAYS_PRIVATE_BROWSER_BUNDLES,
     DEFAULT_PRIVATE_TITLE_MARKERS, KNOWN_BROWSER_BUNDLES,
+};
+pub use risk::{
+    classify_action, raise, ActionRisk, RiskReason, ScreenAction, Target, CONSEQUENTIAL_WORDS,
+    FINANCIAL_WORDS, MAX_WAIT_MS, SEARCH_FIELD_WORDS, TRASH_DROP_WORDS,
 };
 pub use types::{
     AppInfo, DisplayInfo, Permission, PermissionState, PermissionStatus, Point, PrivacyReason,
