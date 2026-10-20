@@ -227,9 +227,12 @@ impl WebTreeRequests {
     }
 
     /// Attributs qui donnent les enfants d'un élément de rôle `role`, par
-    /// ordre de préférence : pour les tableaux et listes, seulement ce qui
-    /// est à l'écran (`AXVisibleRows`, `AXVisibleChildren`) quand
-    /// l'application le fournit, sinon `AXChildren`.
+    /// ordre de préférence : pour les tableaux et listes, d'abord ce qui
+    /// est à l'écran (`AXVisibleRows`, `AXVisibleChildren`), puis
+    /// `AXChildren`. Une liste visible vide ne fait pas foi : `AXChildren`
+    /// est alors parcouru ; pour un tableau, les enfants de `AXChildren` qui
+    /// ne sont pas des lignes (en-têtes, groupes…) le sont toujours
+    /// ([`find_web_areas`]).
     pub fn child_attributes(role: &str) -> &'static [&'static str] {
         match role {
             "AXTable" | "AXOutline" => &["AXVisibleRows", "AXChildren"],
@@ -317,7 +320,7 @@ impl NoWebAreaKey {
 pub struct AxUnreadable;
 
 /// Élément d'un arbre d'accessibilité, vu par [`find_web_areas`].
-pub trait AxNode: Sized {
+pub trait AxElement: Sized {
     /// Rôle (`AXRole`) ; `Ok(None)` s'il n'en a pas.
     fn role(&self) -> std::result::Result<Option<String>, AxUnreadable>;
     /// Adresse (`AXURL`) d'une zone web, `None` si illisible.
@@ -349,27 +352,35 @@ impl WalkBudget {
 /// Toutes les zones web (`AXWebArea`) sous `root`, en largeur, sans
 /// descendre dans une zone web ni dans les sous-arbres de
 /// [`WebTreeRequests::skips_subtree`] ; les enfants sont lus par
-/// [`WebTreeRequests::child_attributes`]. Budget dépassé (éléments ou temps
-/// mesuré par `clock`) ou erreur de lecture : `Unreadable`.
-pub fn find_web_areas<N: AxNode>(
+/// [`WebTreeRequests::child_attributes`] (voir [`children_to_walk`]).
+/// Budget dépassé (éléments ou temps mesuré par `clock`) ou erreur de
+/// lecture : `Unreadable`.
+pub fn find_web_areas<N: AxElement>(
     root: N,
     budget: WalkBudget,
     clock: impl Fn() -> Instant,
 ) -> WebUrl {
     let start = clock();
-    let mut queue = VecDeque::from([root]);
+    let mut queue = VecDeque::from([(root, false)]);
     let mut areas: Vec<Option<String>> = Vec::new();
     let mut visited = 0;
-    while let Some(el) = queue.pop_front() {
-        visited += 1;
-        if visited > budget.max_nodes || clock().saturating_duration_since(start) > budget.max_time
-        {
+    while let Some((el, rows_listed)) = queue.pop_front() {
+        if clock().saturating_duration_since(start) > budget.max_time {
             return WebUrl::from_web_areas(areas, false);
         }
         let Ok(role) = el.role() else {
             return WebUrl::from_web_areas(areas, false);
         };
         let role = role.unwrap_or_default();
+        // Ligne d'un tableau déjà parcouru par ses lignes visibles : seuls
+        // ses autres enfants comptent.
+        if rows_listed && role == "AXRow" {
+            continue;
+        }
+        visited += 1;
+        if visited > budget.max_nodes {
+            return WebUrl::from_web_areas(areas, false);
+        }
         if role == "AXWebArea" {
             areas.push(el.url());
             continue;
@@ -377,18 +388,46 @@ pub fn find_web_areas<N: AxNode>(
         if WebTreeRequests::skips_subtree(&role) {
             continue;
         }
-        for attribute in WebTreeRequests::child_attributes(&role) {
-            match el.children(attribute) {
-                Ok(Some(children)) => {
-                    queue.extend(children);
-                    break;
-                }
-                Ok(None) => continue,
-                Err(AxUnreadable) => return WebUrl::from_web_areas(areas, false),
-            }
+        match children_to_walk(&el, &role) {
+            Ok(children) => queue.extend(children),
+            Err(AxUnreadable) => return WebUrl::from_web_areas(areas, false),
         }
     }
     WebUrl::from_web_areas(areas, true)
+}
+
+/// Enfants de `el` à parcourir, chacun avec « ses lignes sont déjà
+/// parcourues » (vrai pour les enfants d'un tableau lus par `AXChildren`
+/// après ses lignes visibles). Une liste visible vide ou absente : tous les
+/// enfants (`AXChildren`).
+fn children_to_walk<N: AxElement>(
+    el: &N,
+    role: &str,
+) -> std::result::Result<Vec<(N, bool)>, AxUnreadable> {
+    let attributes = WebTreeRequests::child_attributes(role);
+    let (visible, rest) = match attributes {
+        [visible, rest @ ..] if attributes.len() > 1 => (Some(*visible), rest),
+        _ => (None, attributes),
+    };
+    let is_table = matches!(role, "AXTable" | "AXOutline");
+    let mut out = Vec::new();
+    let mut shown = false;
+    if let Some(visible) = visible {
+        if let Some(children) = el.children(visible)?.filter(|c| !c.is_empty()) {
+            out.extend(children.into_iter().map(|c| (c, false)));
+            shown = true;
+            if !is_table {
+                return Ok(out);
+            }
+        }
+    }
+    for attribute in rest {
+        if let Some(children) = el.children(attribute)? {
+            out.extend(children.into_iter().map(|c| (c, shown)));
+            break;
+        }
+    }
+    Ok(out)
 }
 
 fn push_bounded<T>(list: &mut Vec<T>, item: T) {
@@ -841,7 +880,7 @@ fn title_mentions_host(title: &str, denied: &str) -> bool {
 
 /// Vrai si `needle` (non vide) apparaît dans `text` sans être collé à un
 /// caractère `is_word` de part et d'autre.
-fn contains_word(text: &str, needle: &str, is_word: impl Fn(char) -> bool) -> bool {
+pub(crate) fn contains_word(text: &str, needle: &str, is_word: impl Fn(char) -> bool) -> bool {
     !needle.is_empty()
         && text.match_indices(needle).any(|(i, _)| {
             let before = text[..i].chars().next_back();
@@ -883,7 +922,7 @@ fn is_browser_bundle(bundle: &str) -> bool {
 
 /// Texte en minuscules, sans accents (latins, formes composées ou
 /// décomposées), blancs unifiés en espaces.
-fn fold(text: &str) -> String {
+pub(crate) fn fold(text: &str) -> String {
     let mut out = String::with_capacity(text.len());
     for c in text.chars().flat_map(char::to_lowercase) {
         match c {

@@ -5,7 +5,7 @@ use std::time::{Duration, Instant};
 use std::cell::Cell;
 
 use ifa_screen::{
-    find_web_areas, host_matches, privacy_verdict, AppAccess, AppInfo, AxNode, AxUnreadable,
+    find_web_areas, host_matches, privacy_verdict, AppAccess, AppInfo, AxElement, AxUnreadable,
     NoWebAreaKey, PrivacyReason, PrivacyRules, PrivacyVerdict, Rect, WalkBudget, WebTreeRequests,
     WebUrl, WindowFingerprint, WindowInfo, ALWAYS_DENIED_BUNDLES, DEFAULT_PRIVATE_TITLE_MARKERS,
 };
@@ -1035,7 +1035,7 @@ fn web(url: Option<&'static str>) -> Node {
     }
 }
 
-impl AxNode for Node {
+impl AxElement for Node {
     fn role(&self) -> Result<Option<String>, AxUnreadable> {
         if self.broken {
             return Err(AxUnreadable);
@@ -1122,6 +1122,70 @@ fn web_walk_uses_visible_rows_when_available() {
             "https://exemple.org/".into(),
             "https://compte.example-bank.com/".into()
         ])
+    );
+}
+
+#[test]
+fn web_walk_ignores_empty_visible_lists() {
+    let bank = Some("https://compte.example-bank.com/");
+    let found = || WebUrl::Url("https://compte.example-bank.com/".into());
+    // Lignes visibles annoncées vides : tous les enfants sont parcourus.
+    let table = Node {
+        role: Some("AXTable"),
+        attrs: vec![
+            ("AXVisibleRows", vec![]),
+            ("AXChildren", vec![node("AXRow", vec![web(bank)])]),
+        ],
+        ..Node::default()
+    };
+    assert_eq!(walk(node("AXWindow", vec![table])), found());
+    let list = Node {
+        role: Some("AXList"),
+        attrs: vec![
+            ("AXVisibleChildren", vec![]),
+            ("AXChildren", vec![web(bank)]),
+        ],
+        ..Node::default()
+    };
+    assert_eq!(walk(node("AXWindow", vec![list])), found());
+}
+
+#[test]
+fn web_walk_visits_table_children_that_are_not_rows() {
+    let bank = Some("https://compte.example-bank.com/");
+    let visible = node("AXRow", vec![node("AXCell", vec![])]);
+    let offscreen = node("AXRow", vec![web(Some("https://exemple.org/"))]);
+    // Vue web dans un en-tête du tableau, hors des lignes.
+    let header = node("AXGroup", vec![web(bank)]);
+    let table = Node {
+        role: Some("AXOutline"),
+        attrs: vec![
+            ("AXVisibleRows", vec![visible.clone()]),
+            ("AXChildren", vec![visible, offscreen, header]),
+        ],
+        ..Node::default()
+    };
+    assert_eq!(
+        walk(node("AXWindow", vec![table])),
+        WebUrl::Url("https://compte.example-bank.com/".into())
+    );
+    // Les lignes écartées ne comptent pas dans le budget d'éléments.
+    let rows = vec![node("AXRow", vec![]); 50];
+    let table = Node {
+        role: Some("AXTable"),
+        attrs: vec![
+            ("AXVisibleRows", vec![node("AXRow", vec![])]),
+            ("AXChildren", rows),
+        ],
+        ..Node::default()
+    };
+    let tight = WalkBudget {
+        max_nodes: 3,
+        ..WalkBudget::DEFAULT
+    };
+    assert_eq!(
+        find_web_areas(node("AXWindow", vec![table]), tight, Instant::now),
+        WebUrl::NoWebArea
     );
 }
 

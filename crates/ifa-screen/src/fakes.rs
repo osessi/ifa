@@ -1,15 +1,18 @@
 //! Faux de chaque trait, pour les tests (feature `fakes`, et `cfg(test)`).
 //! Ils ne touchent jamais l'OS.
 
+use std::collections::HashMap;
 use std::sync::Mutex;
+use std::time::Duration;
 
+use crate::ax::{AxAttrs, AxRef, AxSource};
 use crate::capture::{CaptureRequest, ScreenCapture};
 use crate::geometry::{DisplayLayout, DisplaySource};
 use crate::image::RawFrame;
 use crate::permissions::{PermissionProbe, PermissionRequester};
 use crate::privacy::{WebUrl, WindowSource};
 use crate::types::{
-    AppInfo, DisplayInfo, Permission, PermissionState, PermissionStatus, Rect, WindowInfo,
+    AppInfo, DisplayInfo, Permission, PermissionState, PermissionStatus, Point, Rect, WindowInfo,
 };
 use crate::{Result, ScreenError};
 
@@ -319,6 +322,177 @@ impl FakeLayout {
 impl crate::input::KeyboardLayout for FakeLayout {
     fn keycode_for(&self, c: char) -> Option<u16> {
         self.map.get(&c).copied()
+    }
+}
+
+/// Élément d'un [`FakeAx`].
+#[derive(Debug, Clone, Default)]
+struct FakeAxElement {
+    attrs: AxAttrs,
+    children: Vec<AxRef>,
+    broken: bool,
+}
+
+/// Arbre d'accessibilité programmé. Enregistre chaque demande d'attributs
+/// (`want_value` compris), les pressions et les prises de focus. Chaque
+/// appel avance une horloge virtuelle de [`FakeAx::set_delay`] ; un test
+/// la lit par [`FakeAx::elapsed`] (horloge injectée dans
+/// `build_snapshot_with_clock`). Quand la valeur est demandée, le faux la
+/// rend même pour un champ secret : c'est au code testé de ne pas la
+/// demander.
+#[derive(Debug, Default)]
+pub struct FakeAx {
+    elements: Mutex<Vec<FakeAxElement>>,
+    windows: Mutex<HashMap<i32, AxRef>>,
+    focused: Mutex<Option<AxRef>>,
+    attr_calls: Mutex<Vec<(AxRef, bool)>>,
+    pressed: Mutex<Vec<AxRef>>,
+    focus_calls: Mutex<Vec<AxRef>>,
+    kept: Mutex<Option<Vec<AxRef>>>,
+    delay: Mutex<Duration>,
+    elapsed: Mutex<Duration>,
+}
+
+impl FakeAx {
+    pub fn new() -> Self {
+        Self::default()
+    }
+
+    /// Ajoute un élément, enfant de `parent` s'il est donné.
+    pub fn add(&self, parent: Option<AxRef>, attrs: AxAttrs) -> AxRef {
+        let mut els = self.elements.lock().unwrap();
+        let r = AxRef(els.len() as u64);
+        els.push(FakeAxElement {
+            attrs,
+            ..FakeAxElement::default()
+        });
+        if let Some(p) = parent {
+            els[p.0 as usize].children.push(r);
+        }
+        r
+    }
+
+    /// Fenêtre active de `pid`.
+    pub fn set_window(&self, pid: i32, window: AxRef) {
+        self.windows.lock().unwrap().insert(pid, window);
+    }
+
+    pub fn set_attrs(&self, e: AxRef, attrs: AxAttrs) {
+        self.elements.lock().unwrap()[e.0 as usize].attrs = attrs;
+    }
+
+    /// Lecture de `e` en erreur.
+    pub fn break_element(&self, e: AxRef) {
+        self.elements.lock().unwrap()[e.0 as usize].broken = true;
+    }
+
+    pub fn set_focused(&self, e: Option<AxRef>) {
+        *self.focused.lock().unwrap() = e;
+    }
+
+    /// Durée virtuelle de chaque appel.
+    pub fn set_delay(&self, d: Duration) {
+        *self.delay.lock().unwrap() = d;
+    }
+
+    /// Temps virtuel écoulé depuis la création.
+    pub fn elapsed(&self) -> Duration {
+        *self.elapsed.lock().unwrap()
+    }
+
+    /// Demandes d'attributs reçues : `(élément, want_value)`.
+    pub fn attr_calls(&self) -> Vec<(AxRef, bool)> {
+        self.attr_calls.lock().unwrap().clone()
+    }
+
+    pub fn pressed(&self) -> Vec<AxRef> {
+        self.pressed.lock().unwrap().clone()
+    }
+
+    pub fn focus_calls(&self) -> Vec<AxRef> {
+        self.focus_calls.lock().unwrap().clone()
+    }
+
+    /// Poignées gardées au dernier `release_except`.
+    pub fn kept(&self) -> Option<Vec<AxRef>> {
+        self.kept.lock().unwrap().clone()
+    }
+
+    fn tick(&self) {
+        let d = *self.delay.lock().unwrap();
+        *self.elapsed.lock().unwrap() += d;
+    }
+
+    fn element(&self, e: AxRef) -> Result<FakeAxElement> {
+        let el = self
+            .elements
+            .lock()
+            .unwrap()
+            .get(e.0 as usize)
+            .cloned()
+            .ok_or_else(|| ScreenError::Failed("élément disparu".into()))?;
+        if el.broken {
+            return Err(ScreenError::Timeout);
+        }
+        Ok(el)
+    }
+}
+
+impl AxSource for FakeAx {
+    fn focused_window(&self, pid: i32) -> Result<Option<AxRef>> {
+        self.tick();
+        Ok(self.windows.lock().unwrap().get(&pid).copied())
+    }
+
+    fn children(&self, e: AxRef) -> Result<Vec<AxRef>> {
+        self.tick();
+        Ok(self.element(e)?.children)
+    }
+
+    fn attrs(&self, e: AxRef, want_value: bool) -> Result<AxAttrs> {
+        self.tick();
+        self.attr_calls.lock().unwrap().push((e, want_value));
+        let mut attrs = self.element(e)?.attrs;
+        if !want_value {
+            attrs.value = None;
+        }
+        Ok(attrs)
+    }
+
+    /// Dernier élément ajouté dont le cadre contient `p`.
+    fn element_at(&self, p: Point) -> Result<Option<AxRef>> {
+        self.tick();
+        let els = self.elements.lock().unwrap();
+        Ok(els
+            .iter()
+            .enumerate()
+            .rev()
+            .find(|(_, el)| el.attrs.frame.is_some_and(|f| f.contains(p)))
+            .map(|(i, _)| AxRef(i as u64)))
+    }
+
+    fn focused_element(&self) -> Result<Option<AxRef>> {
+        self.tick();
+        Ok(*self.focused.lock().unwrap())
+    }
+
+    fn press(&self, e: AxRef) -> Result<()> {
+        self.tick();
+        self.element(e)?;
+        self.pressed.lock().unwrap().push(e);
+        Ok(())
+    }
+
+    fn set_focus(&self, e: AxRef) -> Result<()> {
+        self.tick();
+        self.element(e)?;
+        self.focus_calls.lock().unwrap().push(e);
+        *self.focused.lock().unwrap() = Some(e);
+        Ok(())
+    }
+
+    fn release_except(&self, keep: &[AxRef]) {
+        *self.kept.lock().unwrap() = Some(keep.to_vec());
     }
 }
 

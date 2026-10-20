@@ -3,8 +3,8 @@
 //! propriétaire. Aucun n'appelle d'API capable d'afficher une invite.
 
 use ifa_screen::{
-    default_displays, default_permissions, default_windows, privacy_verdict, PermissionState,
-    PrivacyRules, WebUrl,
+    build_snapshot, default_ax, default_displays, default_permissions, default_windows,
+    privacy_verdict, AxBudget, Permission, PermissionState, PrivacyRules, WebUrl,
 };
 
 #[test]
@@ -95,4 +95,65 @@ fn owner_list_windows() {
         );
         println!("verdict : {verdict:?}");
     }
+}
+
+#[test]
+#[ignore = "propriétaire : lit l'arbre d'accessibilité de l'application active"]
+fn owner_ax_snapshot_frontmost() {
+    if !cfg!(target_os = "macos") {
+        return;
+    }
+    // Sans Accessibilité, ne rien demander (aucune invite).
+    if default_permissions()
+        .status()
+        .get(Permission::Accessibility)
+        != PermissionState::Granted
+    {
+        println!("Accessibilité non accordée : test sauté");
+        return;
+    }
+    let windows = default_windows();
+    let front = windows
+        .frontmost()
+        .expect("application active")
+        .expect("une application active");
+    let list = windows.windows().expect("liste des fenêtres");
+    let Some(window) = list
+        .iter()
+        .find(|w| w.owner.pid == front.pid && w.layer == 0)
+    else {
+        println!("aucune fenêtre active pour {:?}", front.bundle_id);
+        return;
+    };
+    let ax = default_ax();
+    let (snap, index) =
+        build_snapshot(ax.as_ref(), front.pid, window.bounds, AxBudget::DEFAULT).expect("arbre");
+    println!(
+        "{:?} : {} nœuds, tronqué : {}, titre connu : {}",
+        front.bundle_id,
+        snap.nodes.len(),
+        snap.truncated,
+        snap.window_title.is_some()
+    );
+    // Rôles et libellés seulement : aucune valeur affichée.
+    for n in snap.nodes.iter().take(30) {
+        println!(
+            "{:>3} {}{} {:?} secret={} pressable={}",
+            n.id,
+            "  ".repeat(usize::from(n.depth.min(10))),
+            n.role,
+            n.label,
+            n.secure,
+            n.pressable
+        );
+    }
+    assert!(snap.nodes.len() <= AxBudget::DEFAULT.max_nodes);
+    assert_eq!(index.len(), snap.nodes.len());
+    assert!(snap
+        .nodes
+        .iter()
+        .filter(|n| n.secure)
+        .all(|n| n.value.is_none()));
+    let json = serde_json::to_vec(&snap).unwrap();
+    assert!(json.len() <= ifa_screen::AX_MAX_JSON_BYTES);
 }

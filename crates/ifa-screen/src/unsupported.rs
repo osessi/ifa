@@ -1,12 +1,13 @@
 //! Implémentations pour les systèmes sans contrôle de la machine
 //! (Windows et Linux, jusqu'à l'étape 11).
 
+use crate::ax::{AxAttrs, AxRef, AxSource};
 use crate::capture::{CaptureRequest, ScreenCapture};
 use crate::geometry::{DisplayLayout, DisplaySource};
 use crate::image::RawFrame;
 use crate::permissions::{PermissionProbe, PermissionRequester};
 use crate::privacy::{WebUrl, WindowSource};
-use crate::types::{AppInfo, Permission, PermissionState, PermissionStatus, WindowInfo};
+use crate::types::{AppInfo, Permission, PermissionState, PermissionStatus, Point, WindowInfo};
 use crate::{Result, ScreenError};
 
 #[derive(Debug, Default, Clone, Copy)]
@@ -68,6 +69,40 @@ impl ScreenCapture for UnsupportedCapture {
     }
 }
 
+/// Accessibilité impossible : `Unsupported`.
+#[derive(Debug, Default, Clone, Copy)]
+pub struct UnsupportedAx;
+
+impl AxSource for UnsupportedAx {
+    fn focused_window(&self, _pid: i32) -> Result<Option<AxRef>> {
+        Err(ScreenError::Unsupported)
+    }
+
+    fn children(&self, _e: AxRef) -> Result<Vec<AxRef>> {
+        Err(ScreenError::Unsupported)
+    }
+
+    fn attrs(&self, _e: AxRef, _want_value: bool) -> Result<AxAttrs> {
+        Err(ScreenError::Unsupported)
+    }
+
+    fn element_at(&self, _p: Point) -> Result<Option<AxRef>> {
+        Err(ScreenError::Unsupported)
+    }
+
+    fn focused_element(&self) -> Result<Option<AxRef>> {
+        Err(ScreenError::Unsupported)
+    }
+
+    fn press(&self, _e: AxRef) -> Result<()> {
+        Err(ScreenError::Unsupported)
+    }
+
+    fn set_focus(&self, _e: AxRef) -> Result<()> {
+        Err(ScreenError::Unsupported)
+    }
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
@@ -95,6 +130,25 @@ mod tests {
             Err(ScreenError::Unsupported)
         );
         assert_eq!(UnsupportedWindows.focused_window_url(1), WebUrl::Unreadable);
+    }
+
+    #[test]
+    fn unsupported_ax_reports_unsupported() {
+        let e = AxRef(1);
+        assert_eq!(
+            UnsupportedAx.focused_window(1),
+            Err(ScreenError::Unsupported)
+        );
+        assert_eq!(UnsupportedAx.children(e), Err(ScreenError::Unsupported));
+        assert_eq!(UnsupportedAx.attrs(e, false), Err(ScreenError::Unsupported));
+        let p = Point { x: 0.0, y: 0.0 };
+        assert_eq!(UnsupportedAx.element_at(p), Err(ScreenError::Unsupported));
+        assert_eq!(
+            UnsupportedAx.focused_element(),
+            Err(ScreenError::Unsupported)
+        );
+        assert_eq!(UnsupportedAx.press(e), Err(ScreenError::Unsupported));
+        assert_eq!(UnsupportedAx.set_focus(e), Err(ScreenError::Unsupported));
     }
 
     #[test]

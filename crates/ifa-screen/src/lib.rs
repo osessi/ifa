@@ -3,6 +3,7 @@
 //! implémentations réelles ne sont construites que par les fonctions
 //! `default_*()`. Aucune fonction de lecture n'affiche d'invite.
 
+mod ax;
 mod capture;
 mod diff;
 mod geometry;
@@ -20,6 +21,11 @@ pub mod fakes;
 mod macos;
 
 pub use crate::image::{PreparedImage, RawFrame, MAX_IMAGE_BYTES};
+pub use ax::{
+    build_snapshot, build_snapshot_with_clock, fill_titles_from_ax, is_secure, AxAttrs, AxBudget,
+    AxIndex, AxNode, AxRef, AxSnapshot, AxSource, AX_LABEL_MAX_CHARS, AX_MAX_JSON_BYTES,
+    AX_TEXT_MAX_CHARS, AX_VALUE_MAX_CHARS,
+};
 pub use capture::{
     capture_for_model, front_window, CaptureRequest, CaptureTarget, MaskedCapture, ModelCapture,
     ScreenCapture,
@@ -39,9 +45,9 @@ pub use input::{
 };
 pub use permissions::{PermissionProbe, PermissionRequester};
 pub use privacy::{
-    find_web_areas, host_matches, privacy_verdict, AppAccess, AxNode, AxUnreadable, NoWebAreaKey,
-    PrivacyRules, PrivacyVerdict, WalkBudget, WebTreeRequests, WebUrl, WindowFingerprint,
-    WindowSource, ALWAYS_DENIED_BUNDLES, ALWAYS_PRIVATE_BROWSER_BUNDLES,
+    find_web_areas, host_matches, privacy_verdict, AppAccess, AxElement, AxUnreadable,
+    NoWebAreaKey, PrivacyRules, PrivacyVerdict, WalkBudget, WebTreeRequests, WebUrl,
+    WindowFingerprint, WindowSource, ALWAYS_DENIED_BUNDLES, ALWAYS_PRIVATE_BROWSER_BUNDLES,
     DEFAULT_PRIVATE_TITLE_MARKERS, KNOWN_BROWSER_BUNDLES,
 };
 pub use types::{
@@ -49,8 +55,8 @@ pub use types::{
     Rect, WindowInfo,
 };
 pub use unsupported::{
-    UnsupportedCapture, UnsupportedDisplays, UnsupportedPermissions, UnsupportedPoster,
-    UnsupportedRequester, UnsupportedWindows,
+    UnsupportedAx, UnsupportedCapture, UnsupportedDisplays, UnsupportedPermissions,
+    UnsupportedPoster, UnsupportedRequester, UnsupportedWindows,
 };
 
 /// Erreurs du contrôle de la machine. Messages rédigés par le cœur, en
@@ -133,6 +139,21 @@ pub fn default_windows() -> Box<dyn WindowSource> {
     #[cfg(not(target_os = "macos"))]
     {
         Box::new(UnsupportedWindows)
+    }
+}
+
+/// Accessibilité du système courant (arbre de la fenêtre active, élément
+/// sous un point, pression, focus). Sans invite : sans Accessibilité
+/// accordée, chaque appel échoue par `PermissionMissing` sans rien
+/// demander au système.
+pub fn default_ax() -> Box<dyn AxSource> {
+    #[cfg(target_os = "macos")]
+    {
+        Box::new(macos::ax::MacAx::new())
+    }
+    #[cfg(not(target_os = "macos"))]
+    {
+        Box::new(UnsupportedAx)
     }
 }
 

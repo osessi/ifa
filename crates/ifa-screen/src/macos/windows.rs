@@ -7,7 +7,7 @@
 use std::collections::hash_map::DefaultHasher;
 use std::collections::HashMap;
 use std::hash::{Hash, Hasher};
-use std::ptr::{self, NonNull};
+use std::ptr::NonNull;
 use std::sync::Mutex;
 use std::time::Instant;
 
@@ -23,14 +23,17 @@ use objc2_core_graphics::{
     CGWindowListCopyWindowInfo, CGWindowListOption,
 };
 
+use crate::ax::fill_titles_from_ax;
+use crate::macos::ax::{attribute, set_global_timeout, window_titles, with_timeout};
 use crate::privacy::{
-    find_web_areas, AxNode, AxUnreadable, NoWebAreaKey, WalkBudget, WebTreeRequests, WebUrl,
+    find_web_areas, AxElement, AxUnreadable, NoWebAreaKey, WalkBudget, WebTreeRequests, WebUrl,
     WindowFingerprint, WindowSource,
 };
 use crate::types::{AppInfo, Rect, WindowInfo};
 use crate::{Result, ScreenError};
 
-/// Délai maximal d'une requête d'accessibilité vers une application figée.
+/// Délai maximal d'une requête d'accessibilité vers une application figée,
+/// réglé sur chaque élément parcouru.
 const AX_TIMEOUT_S: f32 = 0.5;
 
 #[derive(Debug, Default, Clone, Copy)]
@@ -114,6 +117,19 @@ impl WindowSource for MacWindows {
                 on_screen,
             });
         }
+        // Sans titre Core Graphics, celui de l'accessibilité, pour les
+        // fenêtres de l'application active.
+        let front = NSWorkspace::sharedWorkspace()
+            .frontmostApplication()
+            .map(|a| a.processIdentifier());
+        if let Some(pid) = front {
+            let unknown = out.iter().any(|w| {
+                w.owner.pid == pid && w.title.as_deref().is_none_or(|t| t.trim().is_empty())
+            });
+            if unknown {
+                fill_titles_from_ax(&mut out, pid, &window_titles(pid));
+            }
+        }
         Ok(out)
     }
 
@@ -137,10 +153,9 @@ impl WindowSource for MacWindows {
         if !unsafe { AXIsProcessTrusted() } {
             return WebUrl::Unreadable;
         }
+        set_global_timeout();
         // SAFETY : création d'une référence vers l'application `pid`.
-        let app = unsafe { AXUIElement::new_application(pid) };
-        // SAFETY : réglage local à cette référence.
-        unsafe { app.set_messaging_timeout(AX_TIMEOUT_S) };
+        let app = with_timeout(unsafe { AXUIElement::new_application(pid) }, AX_TIMEOUT_S);
         let (bundle_id, launch) = identity(pid);
         request_web_tree(&app, pid, launch);
         let window = match attribute(&app, "AXFocusedWindow") {
@@ -148,7 +163,12 @@ impl WindowSource for MacWindows {
             _ => None,
         };
         let url = match window {
-            Some(window) => read_window(pid, launch, bundle_id.as_deref(), window),
+            Some(window) => read_window(
+                pid,
+                launch,
+                bundle_id.as_deref(),
+                with_timeout(window, AX_TIMEOUT_S),
+            ),
             None => WebUrl::Unreadable,
         };
         // L'utilisateur a pu changer d'application pendant la lecture : une
@@ -260,30 +280,10 @@ fn fingerprint(window: &AXUIElement) -> Option<WindowFingerprint> {
     Some(WindowFingerprint::new(title, children))
 }
 
-/// Valeur d'un attribut d'accessibilité : `Ok(None)` si l'élément n'en a
-/// pas, `Err` si la lecture échoue (délai, élément disparu…).
-fn attribute(
-    el: &AXUIElement,
-    name: &'static str,
-) -> std::result::Result<Option<CFRetained<CFType>>, AXError> {
-    let name = CFString::from_static_str(name);
-    let mut value: *const CFType = ptr::null();
-    // SAFETY : `value` est un emplacement valide ; la valeur rendue est à nous (+1).
-    let err = unsafe { el.copy_attribute_value(&name, NonNull::from(&mut value)) };
-    match err {
-        // SAFETY : valeur rendue par une fonction « Copy ».
-        AXError::Success => {
-            Ok(NonNull::new(value.cast_mut()).map(|v| unsafe { CFRetained::from_raw(v) }))
-        }
-        AXError::NoValue | AXError::AttributeUnsupported => Ok(None),
-        other => Err(other),
-    }
-}
-
 /// Élément d'accessibilité parcouru par [`find_web_areas`].
 struct Element(CFRetained<AXUIElement>);
 
-impl AxNode for Element {
+impl AxElement for Element {
     fn role(&self) -> std::result::Result<Option<String>, AxUnreadable> {
         let role = attribute(&self.0, "AXRole").map_err(|_| AxUnreadable)?;
         Ok(role
@@ -311,6 +311,11 @@ impl AxNode for Element {
         };
         // SAFETY : les enfants d'un élément d'accessibilité sont des AXUIElement.
         let array: CFRetained<CFArray<AXUIElement>> = unsafe { CFRetained::cast_unchecked(array) };
-        Ok(Some(array.iter().map(Element).collect()))
+        Ok(Some(
+            array
+                .iter()
+                .map(|c| Element(with_timeout(c, AX_TIMEOUT_S)))
+                .collect(),
+        ))
     }
 }
