@@ -1,0 +1,156 @@
+import { realpathSync } from 'node:fs';
+import { homedir } from 'node:os';
+import { basename, dirname, isAbsolute, join, resolve, sep } from 'node:path';
+import { z } from 'zod';
+import type { Db } from '../db/open.js';
+import { getSetting } from '../settings/store.js';
+import type { Risk, ToolSpec } from '../tools/types.js';
+
+/** Politique de Legba, lue dans les réglages `legba.*`. Chemins interdits déjà développés. */
+export interface LegbaPolicy {
+  overrides: Record<string, 'allow' | 'confirm'>;
+  deniedTools: string[];
+  deniedApps: string[];
+  deniedPaths: string[];
+  /** Dossier personnel pour développer `~` dans les cibles ; défaut `os.homedir()`. */
+  home?: string;
+}
+
+export const DEFAULT_DENIED_PATHS: readonly string[] = ['~/.ssh', '~/.gnupg', '~/Library/Keychains'];
+
+export type Decision =
+  | { kind: 'allow' }
+  | { kind: 'confirm' }
+  | { kind: 'biometric' }
+  | { kind: 'deny'; reason: 'denied_tool' | 'denied_target' };
+
+const RISK_ORDER: Risk[] = ['read', 'local_write', 'external', 'irreversible'];
+
+/**
+ * Risque plancher par outil, quel que soit celui déclaré : ouvrir un fichier peut lancer du code
+ * (application par défaut, macros), c'est donc au moins une action externe.
+ */
+const RISK_FLOOR: Readonly<Record<string, Risk>> = { files_open: 'external' };
+
+export function effectiveRisk(spec: Pick<ToolSpec, 'name' | 'risk'>): Risk {
+  const floor = Object.hasOwn(RISK_FLOOR, spec.name) ? RISK_FLOOR[spec.name] : undefined;
+  if (!floor) return spec.risk;
+  return RISK_ORDER.indexOf(floor) > RISK_ORDER.indexOf(spec.risk) ? floor : spec.risk;
+}
+
+function expandHome(p: string, home: string): string {
+  if (p === '~') return home;
+  if (p.startsWith('~/')) return home + p.slice(1);
+  return p;
+}
+
+const fold = (p: string) => p.normalize('NFC').toLowerCase();
+
+/**
+ * Chemin réel (liens symboliques suivis). Cible inexistante : chemin réel de son plus proche
+ * ancêtre existant, suivi du reste. `null` si la résolution échoue autrement (accès, boucle…).
+ */
+function realPath(abs: string): string | null {
+  const rest: string[] = [];
+  let current = abs;
+  for (;;) {
+    try {
+      return join(realpathSync.native(current), ...rest.reverse());
+    } catch (e) {
+      const code = (e as NodeJS.ErrnoException).code;
+      if (code !== 'ENOENT' && code !== 'ENOTDIR') return null;
+      const parent = dirname(current);
+      if (parent === current) return null;
+      rest.push(basename(current));
+      current = parent;
+    }
+  }
+}
+
+/**
+ * Formes comparables d'un chemin : lexicale (`..` résolus) et réelle (liens suivis), en NFC et
+ * minuscules (APFS ignore la casse par défaut). `null` : chemin relatif ou non résoluble.
+ */
+function forms(p: string, home: string): string[] | null {
+  const expanded = expandHome(p, home);
+  if (!isAbsolute(expanded)) return null;
+  const lexical = resolve(expanded);
+  const real = realPath(lexical);
+  if (real === null) return null;
+  return [...new Set([fold(lexical), fold(real)])];
+}
+
+const under = (target: string, dir: string) => target === dir || target.startsWith(dir.endsWith(sep) ? dir : dir + sep);
+
+/**
+ * Vrai si `path` est un chemin interdit ou se trouve dessous, y compris à travers un lien
+ * symbolique ; un chemin relatif ou non résoluble est refusé. Le cœur revérifie à l'usage.
+ */
+export function isDeniedPath(path: string, policy: LegbaPolicy): boolean {
+  const home = policy.home ?? homedir();
+  const targets = forms(path, home);
+  if (targets === null) return true;
+  return policy.deniedPaths.some((denied) => {
+    const expanded = expandHome(denied, home);
+    if (!isAbsolute(expanded)) return false;
+    const lexical = resolve(expanded);
+    const dirs = new Set([fold(lexical)]);
+    const real = realPath(lexical);
+    if (real !== null) dirs.add(fold(real));
+    return targets.some((t) => [...dirs].some((d) => under(t, d)));
+  });
+}
+
+/** Retire les éléments situés sous un chemin interdit (résultats de recherche). */
+export function filterDenied<T extends { path: string }>(items: T[], policy: LegbaPolicy): T[] {
+  return items.filter((item) => !isDeniedPath(item.path, policy));
+}
+
+const sameApp = (a: string, b: string) => a.trim().normalize('NFC').toLowerCase() === b.trim().normalize('NFC').toLowerCase();
+
+export function decide<I>(spec: ToolSpec<I, unknown>, input: I, ctx: { tainted: boolean }, policy: LegbaPolicy): Decision {
+  if (policy.deniedTools.includes(spec.name)) return { kind: 'deny', reason: 'denied_tool' };
+  const targets = spec.targets?.(input) ?? {};
+  if ((targets.paths ?? []).some((p) => isDeniedPath(p, policy))) return { kind: 'deny', reason: 'denied_target' };
+  if ((targets.apps ?? []).some((a) => policy.deniedApps.some((d) => sameApp(a, d)))) {
+    return { kind: 'deny', reason: 'denied_target' };
+  }
+
+  const override = Object.hasOwn(policy.overrides, spec.name) ? policy.overrides[spec.name] : undefined;
+  switch (effectiveRisk(spec)) {
+    case 'read':
+      if (override === 'confirm') return { kind: 'confirm' };
+      return spec.sideEffects && ctx.tainted ? { kind: 'confirm' } : { kind: 'allow' };
+    case 'local_write':
+    case 'external':
+      // Un tour contaminé par du contenu non fiable ignore l'assouplissement.
+      return override === 'allow' && !ctx.tainted ? { kind: 'allow' } : { kind: 'confirm' };
+    case 'irreversible':
+      return { kind: 'biometric' };
+  }
+}
+
+const overridesSchema = z.record(z.string(), z.unknown());
+const listSchema = z.array(z.string().min(1));
+
+/** Réglage absent ou mal formé → valeur par défaut. */
+export function loadPolicy(db: Db, home: string = homedir()): LegbaPolicy {
+  const rawOverrides = overridesSchema.safeParse(getSetting(db, 'legba.overrides'));
+  const overrides: LegbaPolicy['overrides'] = {};
+  if (rawOverrides.success) {
+    for (const [name, value] of Object.entries(rawOverrides.data)) {
+      if (value === 'allow' || value === 'confirm') overrides[name] = value;
+    }
+  }
+  const list = (key: string, fallback: readonly string[]) => {
+    const parsed = listSchema.safeParse(getSetting(db, key));
+    return parsed.success ? parsed.data : [...fallback];
+  };
+  return {
+    overrides,
+    deniedTools: list('legba.denied_tools', []),
+    deniedApps: list('legba.denied_apps', []),
+    deniedPaths: list('legba.denied_paths', DEFAULT_DENIED_PATHS).map((p) => expandHome(p, home)),
+    home,
+  };
+}
