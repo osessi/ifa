@@ -41,6 +41,9 @@ const FIRST_USE_PROMPT_APIS: &[&str] = &[
     concat!("CGEvent", "TapCreate"),
     concat!("tap", "_create"), // CGEvent::tap_create, tap_create_for_pid…
     concat!("tap", "_create_for_pid"),
+    concat!("CGEvent", "Post"), // envoi d'événements : Accessibilité
+    concat!("CGEvent::", "post"),
+    concat!("post", "_to_pid"),
     concat!("IOHID", "RequestAccess"),
     concat!("IOHID", "CheckAccess"),
     concat!("NSApple", "Script"),
@@ -688,6 +691,34 @@ fn macos_captures_check_permission_first() {
             "{file} : vérification en tête de capture()"
         );
     }
+}
+
+/// L'envoi d'événements vérifie l'Accessibilité (lecture d'état, sans
+/// invite) avant tout appel capable d'en afficher une, et chaque événement
+/// passe par le seul chemin d'envoi, qui le marque synthétique.
+#[test]
+fn macos_events_check_permission_first_and_tag_every_event() {
+    let file = "src/macos/events.rs";
+    let text = code_only(&crate_dir().join(file));
+    let start = text
+        .find("fn post(&self")
+        .unwrap_or_else(|| panic!("{file} : post() absente"));
+    let body = &text[body_at(&text, start)];
+    let first_line = body
+        .lines()
+        .skip(1)
+        .map(str::trim)
+        .find(|l| !l.is_empty())
+        .unwrap_or_default();
+    assert_eq!(
+        first_line,
+        concat!("ensure", "_accessibility()?;"),
+        "{file} : vérification en tête de post()"
+    );
+    let post = concat!("CGEvent::", "post(");
+    assert_eq!(text.matches(post).count(), 1, "{file} : un seul envoi");
+    let send = &text[body_at(&text, text.find("fn send(").expect("send() absente"))];
+    assert!(send.contains(post) && send.contains("EventSourceUserData, SYNTHETIC_TAG"));
 }
 
 /// Aucune image non masquée ne sort de la crate : pas de fonction publique

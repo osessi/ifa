@@ -7,6 +7,7 @@ mod capture;
 mod diff;
 mod geometry;
 mod image;
+mod input;
 mod permissions;
 mod privacy;
 mod types;
@@ -30,6 +31,11 @@ pub use diff::{
     SETTLE_MAX_MS, SETTLE_POLL_MS, THUMBNAIL_H, THUMBNAIL_W,
 };
 pub use geometry::{fit, DisplayLayout, DisplaySource, ImageSpace, MAX_IMAGE_LONG_EDGE};
+pub use input::{
+    click_plan, drag_plan, parse_shortcut, scroll_plan, shortcut_plan, typing_plan, EventPoster,
+    InputEvent, KeyName, KeyboardLayout, Modifiers, MouseButton, Shortcut, TypingPace,
+    MAX_SCROLL_LINES, MAX_TYPED_CHARS, MAX_UNICODE_UNITS, SYNTHETIC_TAG,
+};
 pub use permissions::{PermissionProbe, PermissionRequester};
 pub use privacy::{
     find_web_areas, host_matches, privacy_verdict, AppAccess, AxNode, AxUnreadable, NoWebAreaKey,
@@ -42,8 +48,8 @@ pub use types::{
     Rect, WindowInfo,
 };
 pub use unsupported::{
-    UnsupportedCapture, UnsupportedDisplays, UnsupportedPermissions, UnsupportedRequester,
-    UnsupportedWindows,
+    UnsupportedCapture, UnsupportedDisplays, UnsupportedPermissions, UnsupportedPoster,
+    UnsupportedRequester, UnsupportedWindows,
 };
 
 /// Erreurs du contrôle de la machine. Messages rédigés par le cœur, en
@@ -155,6 +161,35 @@ pub fn default_model_capture_fallback() -> ModelCapture {
     #[cfg(not(target_os = "macos"))]
     {
         ModelCapture::new(Box::new(UnsupportedCapture))
+    }
+}
+
+/// Envoi des événements souris et clavier au système courant, chacun marqué
+/// [`SYNTHETIC_TAG`]. Sans Accessibilité, `PermissionMissing` sans rien
+/// envoyer (donc sans invite).
+pub fn default_event_poster() -> Box<dyn EventPoster> {
+    #[cfg(target_os = "macos")]
+    {
+        Box::new(macos::events::MacPoster::new())
+    }
+    #[cfg(not(target_os = "macos"))]
+    {
+        Box::new(UnsupportedPoster)
+    }
+}
+
+/// Disposition du clavier active, lue maintenant (à rappeler à chaque
+/// session : l'utilisateur peut en changer). Aucune autorisation requise.
+/// Sur macOS, la lecture passe par le fil principal (boucle d'événements de
+/// l'application) : `Failed` s'il ne répond pas en 2 s.
+pub fn default_keyboard_layout() -> Result<Box<dyn KeyboardLayout>> {
+    #[cfg(target_os = "macos")]
+    {
+        Ok(Box::new(macos::layout::MacLayout::current()?))
+    }
+    #[cfg(not(target_os = "macos"))]
+    {
+        Err(ScreenError::Unsupported)
     }
 }
 

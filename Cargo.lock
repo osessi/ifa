@@ -1858,6 +1858,7 @@ name = "ifa-screen"
 version = "0.0.0"
 dependencies = [
  "block2",
+ "fastrand",
  "idna",
  "ifa-screen",
  "image",
@@ -1873,6 +1874,7 @@ dependencies = [
  "serde",
  "serde_json",
  "thiserror 2.0.21",
+ "unicode-segmentation",
 ]
 
 [[package]]

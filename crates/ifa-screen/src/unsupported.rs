@@ -109,3 +109,17 @@ mod tests {
         );
     }
 }
+
+/// Envoi d'événements indisponible : `Unsupported`.
+#[derive(Debug, Default, Clone, Copy)]
+pub struct UnsupportedPoster;
+
+impl crate::input::EventPoster for UnsupportedPoster {
+    fn post(&self, _ev: &crate::input::InputEvent) -> Result<()> {
+        Err(ScreenError::Unsupported)
+    }
+
+    fn cursor(&self) -> Result<crate::types::Point> {
+        Err(ScreenError::Unsupported)
+    }
+}

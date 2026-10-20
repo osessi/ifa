@@ -4,6 +4,8 @@
 pub(crate) mod capture_cg;
 pub(crate) mod capture_sck;
 pub(crate) mod displays;
+pub(crate) mod events;
+pub(crate) mod layout;
 pub(crate) mod permissions;
 pub(crate) mod request;
 pub(crate) mod windows;

@@ -16,11 +16,15 @@ serde = { version = "1", features = ["derive"] }
 idna = "1"
 # Réduction et encodage JPEG de l'image envoyée au modèle.
 image = { version = "0.25", default-features = false, features = ["jpeg"] }
+# Rythme de frappe aléatoire (plans d'entrée).
+fastrand = "2"
+# Découpage du texte tapé en graphèmes.
+unicode-segmentation = "1"
 
 [target.'cfg(target_os = "macos")'.dependencies]
 log = "0.4"
 objc2-core-foundation = { version = "0.3", default-features = false, features = ["std", "CFBase", "CFArray", "CFCGTypes", "CFDictionary", "CFNumber", "CFString", "CFURL"] }
-objc2-core-graphics = { version = "0.3", default-features = false, features = ["std", "CGWindow", "CGDirectDisplay", "CGError", "CGGeometry", "CGImage", "CGContext", "CGColorSpace", "CGBitmapContext"] }
+objc2-core-graphics = { version = "0.3", default-features = false, features = ["std", "CGWindow", "CGDirectDisplay", "CGError", "CGGeometry", "CGImage", "CGContext", "CGColorSpace", "CGBitmapContext", "CGEvent", "CGEventTypes", "CGEventSource", "CGRemoteOperation"] }
 objc2-application-services = { version = "0.3", default-features = false, features = ["std", "libc", "HIServices", "AXError", "AXUIElement"] }
 objc2-foundation = { version = "0.3", default-features = false, features = ["std", "NSString", "NSURL", "NSArray", "NSDate", "NSError"] }
 objc2-app-kit = { version = "0.3", default-features = false, features = ["std", "libc", "NSRunningApplication", "NSWorkspace"] }

@@ -203,6 +203,107 @@ impl ScreenCapture for FakeCapture {
     }
 }
 
+/// Envoi d'événements enregistré, sans rien envoyer au système. Le pointeur
+/// suit les déplacements et les clics ; les pauses ne bloquent pas.
+#[derive(Debug)]
+pub struct RecordingPoster {
+    events: Mutex<Vec<crate::input::InputEvent>>,
+    cursor: Mutex<crate::types::Point>,
+}
+
+impl RecordingPoster {
+    pub fn new(cursor: crate::types::Point) -> Self {
+        Self {
+            events: Mutex::new(Vec::new()),
+            cursor: Mutex::new(cursor),
+        }
+    }
+
+    /// Événements reçus, dans l'ordre.
+    pub fn events(&self) -> Vec<crate::input::InputEvent> {
+        self.events.lock().unwrap().clone()
+    }
+}
+
+impl crate::input::EventPoster for RecordingPoster {
+    fn post(&self, ev: &crate::input::InputEvent) -> Result<()> {
+        use crate::input::InputEvent;
+        if let InputEvent::MouseMove(p)
+        | InputEvent::MouseDown(_, p, _)
+        | InputEvent::MouseUp(_, p, _)
+        | InputEvent::Scroll { at: p, .. } = ev
+        {
+            *self.cursor.lock().unwrap() = *p;
+        }
+        self.events.lock().unwrap().push(ev.clone());
+        Ok(())
+    }
+
+    fn cursor(&self) -> Result<crate::types::Point> {
+        Ok(*self.cursor.lock().unwrap())
+    }
+}
+
+/// Disposition du clavier simulée : caractère → code de touche.
+#[derive(Debug, Clone, Default)]
+pub struct FakeLayout {
+    map: std::collections::HashMap<char, u16>,
+}
+
+/// Lettres et chiffres d'un clavier américain (ANSI), codes `kVK_ANSI_*`.
+#[rustfmt::skip]
+const US_KEYS: &[(char, u16)] = &[
+    ('a', 0), ('s', 1), ('d', 2), ('f', 3), ('h', 4), ('g', 5), ('z', 6), ('x', 7),
+    ('c', 8), ('v', 9), ('b', 11), ('q', 12), ('w', 13), ('e', 14), ('r', 15),
+    ('y', 16), ('t', 17), ('1', 18), ('2', 19), ('3', 20), ('4', 21), ('6', 22),
+    ('5', 23), ('=', 24), ('9', 25), ('7', 26), ('-', 27), ('8', 28), ('0', 29),
+    (']', 30), ('o', 31), ('u', 32), ('[', 33), ('i', 34), ('p', 35), ('l', 37),
+    ('j', 38), ('\'', 39), ('k', 40), (';', 41), ('\\', 42), (',', 43), ('/', 44),
+    ('n', 45), ('m', 46), ('.', 47), ('`', 50),
+];
+
+impl FakeLayout {
+    pub fn new(pairs: &[(char, u16)]) -> Self {
+        Self {
+            map: pairs.iter().copied().collect(),
+        }
+    }
+
+    /// Clavier américain.
+    pub fn us() -> Self {
+        Self::new(US_KEYS)
+    }
+
+    /// Clavier français AZERTY (lettres) : A et Q, Z et W échangés, M à la
+    /// place du point-virgule.
+    pub fn azerty() -> Self {
+        let mut layout = Self::new(
+            &US_KEYS
+                .iter()
+                .copied()
+                .filter(|(c, _)| c.is_ascii_lowercase())
+                .collect::<Vec<_>>(),
+        );
+        for (c, code) in [
+            ('a', 12),
+            ('q', 0),
+            ('z', 13),
+            ('w', 6),
+            ('m', 41),
+            (',', 46),
+        ] {
+            layout.map.insert(c, code);
+        }
+        layout
+    }
+}
+
+impl crate::input::KeyboardLayout for FakeLayout {
+    fn keycode_for(&self, c: char) -> Option<u16> {
+        self.map.get(&c).copied()
+    }
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
