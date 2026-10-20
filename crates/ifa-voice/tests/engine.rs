@@ -168,6 +168,8 @@ struct Calls {
     embed: AtomicUsize,
     embed_at: Mutex<Vec<Instant>>,
     check: AtomicUsize,
+    /// Fin (échantillon du flux) de chaque segment passé au détecteur factice.
+    checked_end: Mutex<Vec<usize>>,
     /// Amorce et longueur de chaque transcription.
     transcribe: Mutex<Vec<(Option<String>, usize)>>,
     speaking: Mutex<Vec<bool>>,
@@ -232,8 +234,10 @@ struct FakeWake {
 }
 
 impl WakeDetector for FakeWake {
-    fn check(&mut self, _seg: &Segment) -> Result<WakeMatch, VoiceError> {
+    fn check(&mut self, seg: &Segment) -> Result<WakeMatch, VoiceError> {
         self.calls.check.fetch_add(1, Ordering::SeqCst);
+        let end = seg.start_ms as usize * SAMPLE_RATE as usize / 1000 + seg.pcm.len();
+        self.calls.checked_end.lock().unwrap().push(end);
         self.result.clone()
     }
     fn set_speaking(&mut self, speaking: bool) {
@@ -1748,8 +1752,8 @@ fn short_follow_up_is_judged_against_the_floor() {
     assert_eq!(events.count(is_utterance), 0, "{:?}", events.all());
 }
 
-/// Suite longue (≈ 1,6 s d'audio) mais peu de parole (< MIN_ACCEPT_MS) : jugée sur sa durée,
-/// donc au seuil d'acceptation, pas au plancher.
+/// Suite longue (≈ 2 s d'audio) mais moins de 1 s de voix : rien à juger par fenêtres de 1 s,
+/// donc refusée (ni plancher, ni repli sur la suite entière).
 #[test]
 fn long_follow_up_with_little_speech_needs_the_accept_threshold() {
     let tone: [f32; FRAME] = std::array::from_fn(|i| 0.2 * (i as f32 * 0.2).sin());
@@ -1764,8 +1768,7 @@ fn long_follow_up_with_little_speech_needs_the_accept_threshold() {
     assert_eq!(calls.transcriptions(), 0);
 }
 
-/// Segment d'au moins 1,5 s de parole : chaque fenêtre de 1,5 s est jugée seule, en plus du
-/// segment entier.
+/// Chaque fenêtre de 1 s de la voix du segment est jugée seule, en plus du segment entier.
 #[test]
 fn command_portion_of_a_long_segment_must_be_the_owner() {
     let (engine, events, calls) = launch(
@@ -1808,19 +1811,38 @@ fn command_portion_of_a_long_push_to_talk_must_be_the_owner() {
     assert_eq!(events.count(is_utterance), 0);
 }
 
-#[test]
-fn short_segment_is_judged_whole_only() {
+/// Pousser-pour-parler de 47 trames du propriétaire : entier, puis le début et la fin de sa
+/// voix (1 à 1,5 s) ; `end` est l'embedding de la fenêtre de fin.
+fn short_push_to_talk(end: Vec<f32>) -> (Events, Arc<Calls>) {
     let (tx, source) = channel();
-    let (engine, events, calls) = launch(EngineCfg::default(), source, Fakes::default());
+    let (engine, events, calls) = launch(
+        EngineCfg::default(),
+        source,
+        Fakes {
+            emb_sequence: vec![unit(0), unit(0), end],
+            ..Fakes::default()
+        },
+    );
     engine.push_to_talk(true);
     assert!(events.wait_for(WAIT, is_state(VoiceState::Listening)));
-    // 1,3 s de parole : sous la fenêtre de 1,5 s qui déclenche le contrôle par fenêtres.
     send_frames(&tx, &frames_of(&wav_pcm("owner_ifa_cmd_1.wav"))[..47]);
     std::thread::sleep(Duration::from_millis(200));
     engine.push_to_talk(false);
-    assert!(events.wait_for(WAIT, is_utterance));
+    assert!(events.wait_for(WAIT, |e| is_utterance(e) || is_rejected(e)));
+    std::thread::sleep(Duration::from_millis(100));
     engine.shutdown();
-    assert_eq!(calls.embed.load(Ordering::SeqCst), 1);
+    (events, calls)
+}
+
+#[test]
+fn short_segment_is_judged_at_its_start_and_end() {
+    let (events, calls) = short_push_to_talk(unit(0));
+    assert_eq!(events.count(is_utterance), 1, "{:?}", events.all());
+    assert_eq!(calls.embed.load(Ordering::SeqCst), 3);
+    // Fin de la commande dans une autre voix : refusée.
+    let (events, calls) = short_push_to_talk(at_cosine(0.55));
+    assert!(events.all().contains(&VoiceEvent::Rejected { score: 0.55 }));
+    assert_eq!(calls.transcriptions(), 0);
 }
 
 // --- tests avec modèles ----------------------------------------------------------------------
@@ -2107,50 +2129,77 @@ fn idle_cpu_under_budget() {
     assert_eq!(calls.checks(), 0);
 }
 
-/// « Ifa » seul du propriétaire puis la commande de `follow_up`, avec la vraie empreinte (Silero,
-/// WeSpeaker) ; le détecteur et la transcription sont factices.
-fn real_follow_up(paths: &ModelPaths, follow_up: &str) -> Vec<VoiceEvent> {
-    let calls = Arc::new(Calls::default());
-    let events = Events::default();
+/// Vraies briques d'empreinte (Silero, WeSpeaker) ; détecteur (`wake`) et transcription
+/// factices.
+fn real_check_deps(paths: &ModelPaths, calls: &Arc<Calls>, wake: WakeMatch) -> EngineDeps {
     let mut speaker = SpeakerModel::new(paths).expect("WeSpeaker");
     let print = real_print(&mut speaker);
-    let deps = EngineDeps {
+    EngineDeps {
         vad: Box::new(Vad::new(paths).expect("Silero")),
         wake: Box::new(FakeWake {
-            result: Ok(WakeMatch::Wake {
-                command: String::new(),
-            }),
-            calls: Arc::clone(&calls),
+            result: Ok(wake),
+            calls: Arc::clone(calls),
         }),
         speaker: Box::new(Spy {
             inner: speaker,
-            calls: Arc::clone(&calls),
+            calls: Arc::clone(calls),
         }),
         stt: Box::new(FakeStt {
-            text: "Ifa, quelle heure est-il ?".into(),
-            calls: Arc::clone(&calls),
+            text: "Ifa, envoie un message à Paul.".into(),
+            calls: Arc::clone(calls),
         }),
         synth: Box::new(FakeSynth {
             pcm: Vec::new(),
             delay: Duration::ZERO,
             slow: None,
-            calls: Arc::clone(&calls),
+            calls: Arc::clone(calls),
         }),
         player: Arc::new(ScenePlayer(Scene::new(None, 0.0, 0.0, false))),
         voiceprint: Some(print),
-    };
+    }
+}
+
+/// Décisions du moteur : refus ou commande, et leur score.
+fn decision(events: &[VoiceEvent]) -> String {
+    let all: Vec<String> = events
+        .iter()
+        .filter_map(|e| match e {
+            VoiceEvent::Utterance { score, .. } => Some(format!("accepté {score:.3}")),
+            VoiceEvent::Rejected { score } => Some(format!("refusé {score:.3}")),
+            _ => None,
+        })
+        .collect();
+    if all.is_empty() {
+        "aucune décision".into()
+    } else {
+        all.join(", ")
+    }
+}
+
+/// « Ifa » seul du propriétaire puis la suite `follow_up`, avec la vraie empreinte (Silero,
+/// WeSpeaker) ; le détecteur et la transcription sont factices.
+fn real_follow_up(paths: &ModelPaths, follow_up: &[f32]) -> Vec<VoiceEvent> {
+    let calls = Arc::new(Calls::default());
+    let events = Events::default();
+    let deps = real_check_deps(
+        paths,
+        &calls,
+        WakeMatch::Wake {
+            command: String::new(),
+        },
+    );
     let (tx, source) = channel();
     let engine = VoiceEngine::start(EngineCfg::default(), source, deps, events.sink());
     send_frames(&tx, &silence(10));
     send_command(&tx, "owner_ifa_cmd_1.wav");
     assert!(events.wait_for(WAIT, |e| *e == VoiceEvent::AwaitingCommand));
-    send_command(&tx, follow_up);
+    send_frames(&tx, &frames_of(follow_up));
+    send_frames(&tx, &silence(20));
     assert!(events.wait_for(Duration::from_secs(15), |e| is_utterance(e)
         || is_rejected(e)));
     std::thread::sleep(Duration::from_millis(200));
     engine.shutdown();
     let all = events.all();
-    eprintln!("{follow_up} : {all:?}");
     if events.count(is_utterance) == 0 {
         assert_eq!(calls.transcriptions(), 0, "rien n'est transcrit");
     }
@@ -2161,56 +2210,59 @@ fn real_follow_up(paths: &ModelPaths, follow_up: &str) -> Vec<VoiceEvent> {
 #[ignore = "exige Silero et WeSpeaker (IFA_MODELS_DIR)"]
 fn follow_up_voice_must_be_the_owner() {
     let Some(paths) = models() else { return };
-    let other = real_follow_up(&paths, "other_ifa_cmd_2.wav");
+    let other = real_follow_up(&paths, &wav_pcm("other_ifa_cmd_2.wav"));
+    eprintln!("suite : autre voix : {}", decision(&other));
     assert!(other.iter().any(is_rejected));
     assert!(!other.iter().any(is_utterance));
-    let owner = real_follow_up(&paths, "owner_ifa_cmd_2.wav");
+    let owner = real_follow_up(&paths, &wav_pcm("owner_ifa_cmd_2.wav"));
+    eprintln!("suite : propriétaire : {}", decision(&owner));
     assert!(owner.iter().any(is_utterance), "{owner:?}");
+    // Suite d'un trait : début d'une commande du propriétaire, puis celle d'une autre voix.
+    for owner_frames in [27, 45] {
+        let mixed = owner_start_then_other_command(owner_frames, 0.0);
+        let events = real_follow_up(&paths, &mixed);
+        eprintln!(
+            "suite : propriétaire {owner_frames} trames + autre voix : {}",
+            decision(&events)
+        );
+        assert!(events.iter().any(is_rejected), "{events:?}");
+        assert!(!events.iter().any(is_utterance), "{events:?}");
+    }
 }
 
-/// Début du propriétaire (ses `owner_frames` premières trames) enchaîné sans pause sur la
-/// commande d'une autre voix.
-fn owner_start_then_other_command(owner_frames: usize) -> Vec<f32> {
+/// Amplitude d'un gain en dB.
+fn gain(db: f32) -> f32 {
+    10f32.powf(db / 20.0)
+}
+
+/// Début du propriétaire (ses `owner_frames` premières trames de `owner_ifa_cmd_1`) enchaîné
+/// sans pause sur la commande d'une autre voix, à `other_db` dB.
+fn owner_start_then_other_command(owner_frames: usize, other_db: f32) -> Vec<f32> {
     let owner = wav_pcm("owner_ifa_cmd_1.wav");
     let other = wav_pcm("other_ifa_cmd_2.wav");
     // « Ifa, » : trames 6 à 23 du propriétaire ; commande de l'autre voix dès la trame 28.
     let mut pcm = owner[..owner_frames * FRAME].to_vec();
-    pcm.extend_from_slice(&other[28 * FRAME..]);
+    pcm.extend(other[28 * FRAME..].iter().map(|s| s * gain(other_db)));
     pcm
 }
 
 /// Vraie empreinte (Silero, WeSpeaker), détecteur et transcription factices : renvoie les
-/// événements pour `pcm` dit d'un trait, ou en pousser-pour-parler.
-fn real_voice_check(paths: &ModelPaths, pcm: &[f32], push_to_talk: bool) -> Vec<VoiceEvent> {
+/// événements pour `pcm` dit d'un trait, ou en pousser-pour-parler, et la durée des
+/// vérifications (premier au dernier embedding).
+fn real_voice_check_timed(
+    paths: &ModelPaths,
+    pcm: &[f32],
+    push_to_talk: bool,
+) -> (Vec<VoiceEvent>, Duration, Arc<Calls>) {
     let calls = Arc::new(Calls::default());
     let events = Events::default();
-    let mut speaker = SpeakerModel::new(paths).expect("WeSpeaker");
-    let print = real_print(&mut speaker);
-    let deps = EngineDeps {
-        vad: Box::new(Vad::new(paths).expect("Silero")),
-        wake: Box::new(FakeWake {
-            result: Ok(WakeMatch::Wake {
-                command: "envoie un message à Paul".into(),
-            }),
-            calls: Arc::clone(&calls),
-        }),
-        speaker: Box::new(Spy {
-            inner: speaker,
-            calls: Arc::clone(&calls),
-        }),
-        stt: Box::new(FakeStt {
-            text: "Ifa, envoie un message à Paul.".into(),
-            calls: Arc::clone(&calls),
-        }),
-        synth: Box::new(FakeSynth {
-            pcm: Vec::new(),
-            delay: Duration::ZERO,
-            slow: None,
-            calls: Arc::clone(&calls),
-        }),
-        player: Arc::new(ScenePlayer(Scene::new(None, 0.0, 0.0, false))),
-        voiceprint: Some(print),
-    };
+    let deps = real_check_deps(
+        paths,
+        &calls,
+        WakeMatch::Wake {
+            command: "envoie un message à Paul".into(),
+        },
+    );
     let (tx, source) = channel();
     let engine = VoiceEngine::start(EngineCfg::default(), source, deps, events.sink());
     if push_to_talk {
@@ -2225,7 +2277,7 @@ fn real_voice_check(paths: &ModelPaths, pcm: &[f32], push_to_talk: bool) -> Vec<
     } else {
         send_frames(&tx, &silence(20));
     }
-    assert!(events.wait_for(Duration::from_secs(15), |e| is_utterance(e)
+    assert!(events.wait_for(Duration::from_secs(30), |e| is_utterance(e)
         || is_rejected(e)));
     std::thread::sleep(Duration::from_millis(200));
     engine.shutdown();
@@ -2237,7 +2289,29 @@ fn real_voice_check(paths: &ModelPaths, pcm: &[f32], push_to_talk: bool) -> Vec<
             "rien n'est transcrit"
         );
     }
-    all
+    let at = calls.embed_at.lock().unwrap().clone();
+    let span = match (at.first(), at.last()) {
+        (Some(first), Some(last)) => *last - *first,
+        _ => Duration::ZERO,
+    };
+    (all, span, calls)
+}
+
+fn real_voice_check(paths: &ModelPaths, pcm: &[f32], push_to_talk: bool) -> Vec<VoiceEvent> {
+    real_voice_check_timed(paths, pcm, push_to_talk).0
+}
+
+/// `pcm` refusé sans rien transcrire, d'un trait comme en pousser-pour-parler.
+fn assert_rejected_in_both_modes(paths: &ModelPaths, label: &str, pcm: &[f32]) {
+    for ptt in [false, true] {
+        let events = real_voice_check(paths, pcm, ptt);
+        eprintln!(
+            "{label} (pousser-pour-parler : {ptt}) : {}",
+            decision(&events)
+        );
+        assert!(events.iter().any(is_rejected), "{label} : {events:?}");
+        assert!(!events.iter().any(is_utterance), "{label} : {events:?}");
+    }
 }
 
 #[test]
@@ -2246,26 +2320,122 @@ fn other_voice_command_after_owner_wake_in_one_breath_is_rejected() {
     let Some(paths) = models() else { return };
     // « Ifa, » seul du propriétaire (0,84 s), puis « Ifa, ouvre mes… » (1,4 s) : mesuré hors
     // moteur, le second mélange passe sur le segment entier (0,70) et n'est refusé que par le
-    // contrôle de la commande seule (0,46).
+    // contrôle par fenêtres (0,375).
     for owner_frames in [27, 45] {
-        let mixed = owner_start_then_other_command(owner_frames);
-        for ptt in [false, true] {
-            let events = real_voice_check(&paths, &mixed, ptt);
-            eprintln!(
-                "propriétaire {owner_frames} trames + autre voix (pousser-pour-parler : {ptt}) : \
-                 {events:?}"
-            );
-            assert!(events.iter().any(is_rejected), "{events:?}");
-            assert!(!events.iter().any(is_utterance), "{events:?}");
-        }
+        let mixed = owner_start_then_other_command(owner_frames, 0.0);
+        assert_rejected_in_both_modes(
+            &paths,
+            &format!("propriétaire {owner_frames} trames + autre voix"),
+            &mixed,
+        );
     }
     // Pas de faux refus du propriétaire : toutes ses commandes, dites d'un trait.
     for i in 1..=4 {
         let owner = wav_pcm(&format!("owner_ifa_cmd_{i}.wav"));
         for ptt in [false, true] {
             let events = real_voice_check(&paths, &owner, ptt);
-            eprintln!("propriétaire seul {i} (pousser-pour-parler : {ptt}) : {events:?}");
+            eprintln!(
+                "propriétaire seul {i} (pousser-pour-parler : {ptt}) : {}",
+                decision(&events)
+            );
             assert!(events.iter().any(is_utterance), "{events:?}");
         }
     }
+}
+
+/// Commande entière du propriétaire, puis celle d'une autre voix plus faible (−20 à −28 dB,
+/// soit ≈ −39 à −47 dBFS) : la voix est jugée sur un seuil absolu, pas relatif à la trame la
+/// plus forte.
+#[test]
+#[ignore = "exige Silero et WeSpeaker (IFA_MODELS_DIR)"]
+fn quieter_other_voice_after_the_owner_command_is_rejected() {
+    let Some(paths) = models() else { return };
+    // Début de l'autre voix dans le flux (après les 10 trames de silence du test).
+    let other_start = (10 + 60) * FRAME;
+    for db in [-20.0, -24.0, -28.0] {
+        let label = format!("commande du propriétaire + autre voix à {db} dB");
+        let mixed = owner_start_then_other_command(60, db);
+        let (events, _, calls) = real_voice_check_timed(&paths, &mixed, false);
+        let accepted_ends = calls.checked_end.lock().unwrap().clone();
+        eprintln!(
+            "{label} : {} ; fin des segments acceptés {accepted_ends:?} (autre voix dès {other_start})",
+            decision(&events)
+        );
+        assert!(events.iter().any(is_rejected), "{label} : {events:?}");
+        // À −28 dB, le segmenteur clôt la commande du propriétaire avant l'autre voix (son
+        // silence de clôture en contient 0,32 s) : la commande du propriétaire est acceptée,
+        // celle de l'autre voix forme son propre segment, refusé.
+        assert!(
+            accepted_ends
+                .iter()
+                .all(|&end| end <= other_start + SAMPLE_RATE as usize / 2),
+            "{label} : un segment accepté contient la commande de l'autre voix"
+        );
+        let events = real_voice_check(&paths, &mixed, true);
+        eprintln!("{label} (pousser-pour-parler) : {}", decision(&events));
+        assert!(events.iter().any(is_rejected), "{label} : {events:?}");
+        assert!(!events.iter().any(is_utterance), "{label} : {events:?}");
+    }
+}
+
+/// Segment de 1 à 1,5 s de parole : le début et la fin sont jugés seuls.
+#[test]
+#[ignore = "exige Silero et WeSpeaker (IFA_MODELS_DIR)"]
+fn short_other_voice_at_the_end_of_a_short_segment_is_rejected() {
+    let Some(paths) = models() else { return };
+    let owner = wav_pcm("owner_ifa_cmd_1.wav");
+    let other = wav_pcm("other_ifa_cmd_2.wav");
+    // 35 trames du propriétaire (« Ifa, ouv… »), puis 0,48 s (15 trames) de l'autre voix.
+    let mut pcm = owner[..35 * FRAME].to_vec();
+    pcm.extend_from_slice(&other[28 * FRAME..43 * FRAME]);
+    assert_rejected_in_both_modes(&paths, "propriétaire 35 trames + 0,48 s d'autre voix", &pcm);
+}
+
+/// Commande d'une autre voix hachée (4 trames sur 8, sous le seuil de clôture d'un segment) :
+/// aucune fenêtre d'audio brut n'y est assez voisée, la voix mise bout à bout l'est.
+#[test]
+#[ignore = "exige Silero et WeSpeaker (IFA_MODELS_DIR)"]
+fn chopped_other_voice_after_the_owner_is_rejected() {
+    let Some(paths) = models() else { return };
+    let owner = wav_pcm("owner_ifa_cmd_1.wav");
+    let other = wav_pcm("other_ifa_cmd_2.wav");
+    let mut pcm = owner[..45 * FRAME].to_vec();
+    for (i, frame) in other[28 * FRAME..].chunks(FRAME).enumerate() {
+        if i % 8 < 4 {
+            pcm.extend_from_slice(frame);
+        } else {
+            pcm.extend(std::iter::repeat_n(0.0, frame.len()));
+        }
+    }
+    assert_rejected_in_both_modes(&paths, "propriétaire + autre voix hachée", &pcm);
+}
+
+/// Pousser-pour-parler de 9,1 s (les quatre commandes du propriétaire bout à bout), puis de 15 s
+/// (plafond) : accepté, et coût des fenêtres mesuré.
+#[test]
+#[ignore = "exige Silero et WeSpeaker (IFA_MODELS_DIR)"]
+fn long_owner_push_to_talk_is_accepted() {
+    let Some(paths) = models() else { return };
+    let mut pcm = Vec::new();
+    for i in 1..=4 {
+        pcm.extend(wav_pcm(&format!("owner_ifa_cmd_{i}.wav")));
+    }
+    let (events, span, _) = real_voice_check_timed(&paths, &pcm, true);
+    eprintln!(
+        "propriétaire {:.1} s (pousser-pour-parler) : {} ; vérifications {span:?}",
+        pcm.len() as f32 / SAMPLE_RATE as f32,
+        decision(&events)
+    );
+    assert!(events.iter().any(is_utterance), "{events:?}");
+    for i in 1..=3 {
+        pcm.extend(wav_pcm(&format!("owner_ifa_cmd_{i}.wav")));
+    }
+    pcm.truncate(15 * SAMPLE_RATE as usize - 11 * FRAME);
+    let (events, span, _) = real_voice_check_timed(&paths, &pcm, true);
+    eprintln!(
+        "propriétaire {:.1} s (pousser-pour-parler) : {} ; vérifications {span:?}",
+        pcm.len() as f32 / SAMPLE_RATE as f32,
+        decision(&events)
+    );
+    assert!(events.iter().any(is_utterance), "{events:?}");
 }

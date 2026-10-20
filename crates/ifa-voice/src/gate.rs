@@ -19,6 +19,8 @@ const HOLD_FRAMES: usize = 32;
 const NOISE_MARGIN: f32 = 3.0;
 /// Plancher du seuil : −50 dBFS.
 pub(crate) const FLOOR_RMS: f32 = 0.003_162_277_7;
+/// Plancher du seuil de voisement de [`EnergyGate::voiced_threshold`] : −60 dBFS.
+const VOICED_FLOOR_RMS: f32 = 0.001;
 
 /// Seuil adaptatif sur l'énergie RMS des trames.
 ///
@@ -71,6 +73,14 @@ impl EnergyGate {
         }
         self.closed.push_back(rms);
         false
+    }
+
+    /// Seuil RMS au-dessus duquel une trame porte une voix à juger (empreinte vocale) : le bruit
+    /// de fond × 3 comme la porte, mais plancher −60 dBFS. Absolu (indépendant de la voix la plus
+    /// forte) et plus bas que la porte, pour qu'une voix plus faible que celle du propriétaire
+    /// soit jugée elle aussi.
+    pub fn voiced_threshold(&self) -> f32 {
+        (self.noise_floor() * NOISE_MARGIN).max(VOICED_FLOOR_RMS)
     }
 
     /// Bruit de fond estimé (RMS) : 0 tant que rien n'est appris.

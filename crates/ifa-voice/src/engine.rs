@@ -23,11 +23,12 @@
 //!    quand Ifa commence ou cesse de parler est abandonné. À la fin d'un segment :
 //!    - mode normal : **empreinte vocale d'abord** ([`verify_segment`], seuil
 //!      [`EngineCfg::accept_threshold`], au moins [`MIN_ACCEPT_MS`](crate::MIN_ACCEPT_MS) de
-//!      parole) ; un segment dont la parole (silences de tête et de fin retirés) dure 1,5 s ou plus
-//!      est aussi jugé par fenêtres de 1 s (pas de 0,25 s, fenêtres voisées aux trois quarts),
-//!      chacune au seuil d'acceptation, pour qu'une autre
-//!      voix ne puisse pas dicter la commande après le début d'une phrase du propriétaire dit
-//!      d'un trait (de même en pousser-pour-parler). Refus →
+//!      parole) ; puis tout l'audio du segment (celui que whisper transcrira) est jugé par
+//!      fenêtres de 1 s de sa voix (trames au-dessus du seuil de la porte d'énergie, mises bout
+//!      à bout ; pas de 0,25 s, dernière fenêtre calée sur la fin), chacune au seuil
+//!      d'acceptation, pour qu'une autre voix, même plus faible ou hachée, ne puisse pas dicter
+//!      la commande après le début d'une phrase du propriétaire dit d'un trait (de même en
+//!      pousser-pour-parler) ; moins de 1 s de voix : refus. Refus →
 //!      [`VoiceEvent::Rejected`] sans rien transcrire. Sinon le détecteur de
 //!      mot d'éveil, dont la commande ([`WakeMatch::Wake`]) est reprise telle quelle (pas de
 //!      seconde transcription) → [`VoiceEvent::Utterance`]. « Ifa » seul ouvre une fenêtre de
@@ -78,10 +79,11 @@
 //! Après « Ifa » seul ([`VoiceEvent::AwaitingCommand`]), le prochain segment qui commence avant
 //! la fin de la fenêtre est traité comme un pousser-pour-parler. L'empreinte est vérifiée sur
 //! « Ifa » et la suite mis bout à bout (paroles additionnées, seuil d'acceptation) **et** sur
-//! la suite seule, au seuil que permet la durée de son audio (refusée sous 0,75 s,
-//! [`FOLLOW_UP_FLOOR`] jusqu'à 1 s, seuil d'acceptation au-delà) : une autre voix ne peut pas
-//! dicter la commande après le « Ifa » du propriétaire. Le tout est ensuite transcrit. Un `say` ou un
-//! appui annule la fenêtre ; à son expiration, retour au repos.
+//! la suite seule : sous 1 s d'audio, entière au seuil que permet sa durée (refusée sous
+//! 0,75 s, [`FOLLOW_UP_FLOOR`] jusqu'à 1 s) ; au-delà, par fenêtres de 1 s de sa voix comme un
+//! segment. Une autre voix ne peut pas dicter la commande après le « Ifa » du propriétaire. Le
+//! tout est ensuite transcrit. Un `say` ou un appui annule la fenêtre ; à son expiration,
+//! retour au repos.
 //!
 //! # Désactivations
 //!
@@ -141,26 +143,17 @@ const SPEAKING_PRE_ROLL_MS: u32 = 96;
 /// [`FOLLOW_UP_MIN_SAMPLES`] à cette durée, au plancher [`FOLLOW_UP_FLOOR`] (mesures :
 /// `tests/speaker.rs`, `follow_up_floor_separates_short_chunks`).
 const FULL_CHECK_SAMPLES: usize = SAMPLE_RATE as usize;
-/// Parole (silences de tête et de fin retirés) à partir de laquelle chaque partie d'un segment
-/// ou d'un pousser-pour-parler est aussi jugée seule : 1,5 s (en dessous, le segment entier
-/// est surtout fait de la commande). Sans cela, le début
-/// d'une phrase du propriétaire (« Ifa, … ») enchaîné sur la commande d'une autre voix
-/// porterait l'embedding du segment entier.
-const WINDOWED_CHECK_SAMPLES: usize = 3 * SAMPLE_RATE as usize / 2;
-/// Fenêtres jugées seules : 1 s (seuil d'acceptation), pas de 0,25 s, la dernière calée sur la
-/// fin du segment. Mesuré sur des morceaux de 1 s : propriétaire min 0,647, autre voix max
-/// 0,445. Avec des fenêtres de 1,5 s, une commande de 1,3 s d'une autre voix après « Ifa, ouvre
-/// mes » du propriétaire n'était refusée qu'à 0,596 (aucune fenêtre entière dans sa voix) ; à
-/// 1 s, à 0,44.
-const WINDOW_SAMPLES: usize = SAMPLE_RATE as usize;
-const WINDOW_HOP_SAMPLES: usize = SAMPLE_RATE as usize / 4;
-/// Une fenêtre n'est jugée que si les trois quarts au moins de ses trames sont voisés : une
-/// pause n'a pas de voix à reconnaître (une fenêtre à moitié silencieuse donne un score bas même
-/// pour le propriétaire).
-const WINDOW_MIN_VOICED: f32 = 0.75;
-/// Une trame est voisée au-dessus de −50 dBFS et à moins de 26 dB (×0,05 en RMS) de la trame la
-/// plus forte du segment (le bruit de fond d'un vrai micro dépasse souvent −50 dBFS).
-const VOICED_BELOW_PEAK: f32 = 0.05;
+/// Fenêtres jugées seules : 1 s (seuil d'acceptation), pas de 0,5 s, la dernière calée sur la
+/// fin ; toute partie voisée de 0,5 s tient dans une fenêtre. Elles découpent la **voix** de
+/// tout l'audio transcrit (segment brut, pousser-pour-parler, suite), voir [`voice_groups`].
+/// Mesuré sur des morceaux de 1 s : propriétaire min 0,647, autre voix max 0,445. Avec des
+/// fenêtres de 1,5 s, une commande de 1,3 s d'une autre voix après « Ifa, ouvre mes » du
+/// propriétaire n'était refusée qu'à 0,596 ; à 1 s, à 0,375.
+pub(crate) const WINDOW_SAMPLES: usize = SAMPLE_RATE as usize;
+const WINDOW_HOP_SAMPLES: usize = SAMPLE_RATE as usize / 2;
+/// Trames non voisées consécutives (256 ms, la clôture d'un segment) qui séparent deux énoncés
+/// dans [`voice_groups`].
+const PAUSE_FRAMES: usize = 8;
 /// Décroissance par trame du maximum tenu de l'écho prédit.
 const ECHO_HOLD: f32 = 0.7;
 
@@ -525,9 +518,9 @@ fn sentences(text: &str) -> Vec<String> {
     out
 }
 
-/// Débuts des fenêtres jugées seules d'un segment de `len` échantillons : pas de
+/// Débuts des fenêtres jugées seules d'une voix de `len` échantillons : pas de
 /// [`WINDOW_HOP_SAMPLES`], plus une dernière fenêtre calée sur la fin.
-fn window_starts(len: usize) -> Vec<usize> {
+pub(crate) fn window_starts(len: usize) -> Vec<usize> {
     if len < WINDOW_SAMPLES {
         return Vec::new();
     }
@@ -539,33 +532,41 @@ fn window_starts(len: usize) -> Vec<usize> {
     starts
 }
 
-/// RMS au-dessus duquel une trame de `pcm` est voisée (voir [`VOICED_BELOW_PEAK`]).
-fn voiced_floor(pcm: &[f32]) -> f32 {
-    let peak = pcm.chunks(FRAME).map(crate::gate::rms).fold(0.0, f32::max);
-    (peak * VOICED_BELOW_PEAK).max(crate::gate::FLOOR_RMS)
-}
-
-/// `pcm` sans ses trames non voisées de tête et de fin.
-fn trim_silence(pcm: &[f32], floor: f32) -> &[f32] {
-    let frames: Vec<&[f32]> = pcm.chunks(FRAME).collect();
-    let voiced = |f: &&[f32]| crate::gate::rms(f) > floor;
-    let (Some(first), Some(last)) = (
-        frames.iter().position(voiced),
-        frames.iter().rposition(voiced),
-    ) else {
-        return &pcm[..0];
-    };
-    &pcm[first * FRAME..((last + 1) * FRAME).min(pcm.len())]
-}
-
-/// Part des trames de [`FRAME`] échantillons voisées.
-fn voiced_ratio(pcm: &[f32], floor: f32) -> f32 {
-    let total = pcm.chunks(FRAME).len().max(1);
-    let voiced = pcm
-        .chunks(FRAME)
-        .filter(|f| crate::gate::rms(f) > floor)
-        .count();
-    voiced as f32 / total as f32
+/// Voix de `pcm` à juger par fenêtres : ses trames de [`FRAME`] échantillons dont le RMS dépasse
+/// `floor` (seuil absolu, [`EnergyGate::voiced_threshold`]), mises bout à bout. Une voix plus
+/// faible n'échappe donc pas au jugement derrière une plus forte, ni une voix hachée derrière
+/// ses silences.
+///
+/// La voix est rendue par groupes : un énoncé (trames séparées par moins de [`PAUSE_FRAMES`]
+/// non voisées) d'au moins 1 s forme son propre groupe ; les énoncés plus courts sont joints
+/// aux suivants. Un reste final de moins de 1 s forme un groupe court s'il dure au moins
+/// [`FOLLOW_UP_MIN_SAMPLES`] (jugé seul au plancher, comme une suite courte), sinon il est
+/// joint au groupe précédent. Ainsi aucune fenêtre ne joint deux phrases séparées par une
+/// pause (la fin de l'une et le début de l'autre donnaient 0,50 à 0,58 au propriétaire), sauf
+/// pour juger un énoncé trop court seul. Tous les groupes, sauf un reste court, durent au moins
+/// 1 s, sauf s'il n'y a pas 1 s de voix en tout.
+pub(crate) fn voice_groups(pcm: &[f32], floor: f32) -> Vec<Vec<f32>> {
+    let mut groups: Vec<Vec<f32>> = Vec::new();
+    let mut group = Vec::new();
+    let mut quiet = 0;
+    for frame in pcm.chunks(FRAME) {
+        if crate::gate::rms(frame) <= floor {
+            quiet += 1;
+            continue;
+        }
+        if quiet >= PAUSE_FRAMES && group.len() >= WINDOW_SAMPLES {
+            groups.push(std::mem::take(&mut group));
+        }
+        quiet = 0;
+        group.extend_from_slice(frame);
+    }
+    let short = group.len() < FOLLOW_UP_MIN_SAMPLES.max(MIN_EMBED_SAMPLES);
+    match groups.last_mut() {
+        Some(last) if short => last.extend(group),
+        _ if !group.is_empty() => groups.push(group),
+        _ => {}
+    }
+    groups
 }
 
 /// Audio du pousser-pour-parler en cours.
@@ -1175,21 +1176,40 @@ impl Core {
             self.emit(VoiceEvent::Rejected { score });
             return None;
         }
-        // Chaque partie (dont la commande, après le mot d'éveil) doit aussi être la voix du
-        // propriétaire. Les silences de tête et de fin (pré-roll, clôture, attente du
-        // pousser-pour-parler) sont retirés : ils dilueraient la voix des fenêtres du bord.
-        let floor = voiced_floor(&segment.pcm);
-        let speech = trim_silence(&segment.pcm, floor);
-        if !windows || speech.len() < WINDOWED_CHECK_SAMPLES {
+        if !windows {
             return Some(score);
         }
-        let mut min = score;
-        for start in window_starts(speech.len()) {
-            let window = &speech[start..start + WINDOW_SAMPLES];
-            if voiced_ratio(window, floor) < WINDOW_MIN_VOICED {
+        // Chaque partie (dont la commande, après le mot d'éveil) doit aussi être la voix du
+        // propriétaire.
+        let windows = self.windows_check(&print, &segment.pcm)?;
+        Some(score.min(windows))
+    }
+
+    /// Juge la voix de tout `pcm` (l'audio transcrit) : sous 1 s d'audio, `pcm` entier au seuil
+    /// que permet sa durée ([`voice_alone`](Self::voice_alone)) ; sinon chaque fenêtre de 1 s de
+    /// sa voix ([`voice_groups`], [`window_starts`]) au seuil d'acceptation, et un reste final
+    /// court au plancher. Moins de 1 s de voix dans 1 s d'audio ou plus : refusé (rien à juger,
+    /// donc rien d'accepté). Renvoie le score le plus bas ; `Rejected` est émis au premier refus
+    /// (les fenêtres suivantes ne sont pas calculées).
+    fn windows_check(&mut self, print: &Voiceprint, pcm: &[f32]) -> Option<f32> {
+        if pcm.len() < WINDOW_SAMPLES {
+            return self.voice_alone(print, pcm);
+        }
+        let groups = voice_groups(pcm, self.gate.voiced_threshold());
+        if groups.first().is_none_or(|g| g.len() < WINDOW_SAMPLES) {
+            self.emit(VoiceEvent::Rejected { score: 0.0 });
+            return None;
+        }
+        let mut min = f32::INFINITY;
+        for group in &groups {
+            if group.len() < WINDOW_SAMPLES {
+                min = min.min(self.voice_alone(print, group)?);
                 continue;
             }
-            min = min.min(self.voice_alone(&print, window)?);
+            for start in window_starts(group.len()) {
+                let window = &group[start..start + WINDOW_SAMPLES];
+                min = min.min(self.voice_alone(print, window)?);
+            }
         }
         Some(min)
     }
@@ -1287,9 +1307,10 @@ impl Core {
     }
 
     /// Suite d'un « Ifa » seul. La voix doit être celle du propriétaire sur « Ifa » + suite
-    /// (seuil d'acceptation) **et** sur la suite seule, au seuil que permet la durée de son
-    /// audio : refusée sous [`FOLLOW_UP_MIN_SAMPLES`] (0,75 s), [`FOLLOW_UP_FLOOR`] jusqu'à 1 s,
-    /// seuil d'acceptation au-delà.
+    /// (seuil d'acceptation) **et** sur la suite seule ([`windows_check`](Self::windows_check)) :
+    /// sous 1 s d'audio, au seuil que permet sa durée (refusée sous [`FOLLOW_UP_MIN_SAMPLES`],
+    /// [`FOLLOW_UP_FLOOR`] jusqu'à 1 s) ; au-delà, chaque fenêtre de 1 s de sa voix au seuil
+    /// d'acceptation. « Ifa » a déjà été jugé par fenêtres à son arrivée.
     /// Sans ce second contrôle, le « Ifa » du propriétaire dominerait l'embedding et une autre
     /// voix pourrait dicter la commande. Le tout est transcrit ensemble.
     fn finish_follow_up(&mut self, wake: Segment, follow_up: Segment) {
@@ -1313,10 +1334,10 @@ impl Core {
         self.settle();
     }
 
-    /// Voix de la suite seule, au seuil que permet sa durée ([`voice_alone`](Self::voice_alone)).
+    /// Voix de la suite seule ([`windows_check`](Self::windows_check)).
     fn accept_follow_up(&mut self, segment: &Segment) -> Option<f32> {
         let print = self.print.clone()?;
-        self.voice_alone(&print, &segment.pcm)
+        self.windows_check(&print, &segment.pcm)
     }
 
     fn finish_push_to_talk(&mut self, ptt: PushToTalk, truncated: bool) {
@@ -1368,7 +1389,7 @@ impl Core {
 
 #[cfg(test)]
 mod tests {
-    use super::{sentences, trim_silence, voiced_floor, window_starts, FRAME, WINDOW_SAMPLES};
+    use super::{sentences, voice_groups, window_starts, FRAME, PAUSE_FRAMES, WINDOW_SAMPLES};
 
     #[test]
     fn text_is_split_into_sentences() {
@@ -1392,14 +1413,69 @@ mod tests {
     }
 
     #[test]
-    fn edges_quieter_than_the_voice_are_trimmed() {
-        let voice = vec![0.3f32; 4 * FRAME];
+    fn voice_is_kept_whatever_the_loudest_frame() {
+        // Une voix à −40 dBFS (RMS 0,01), après une voix forte et une courte pause, reste
+        // voisée : le seuil est absolu ; les silences sont retirés.
+        let loud = vec![0.9f32; 20 * FRAME];
+        let quiet = vec![0.01f32; 15 * FRAME];
         let mut pcm = vec![0.001f32; 3 * FRAME];
-        pcm.extend(&voice);
+        pcm.extend(&loud);
         pcm.extend(vec![0.0f32; 2 * FRAME]);
-        let floor = voiced_floor(&pcm);
-        assert_eq!(trim_silence(&pcm, floor), &voice[..]);
-        assert!(trim_silence(&[0.0; FRAME], voiced_floor(&[0.0; FRAME])).is_empty());
+        pcm.extend(&quiet);
+        pcm.extend(vec![0.002f32; FRAME / 2]);
+        let mut expected = loud.clone();
+        expected.extend(&quiet);
+        assert_eq!(voice_groups(&pcm, 0.003), vec![expected]);
+        assert!(voice_groups(&[0.0; FRAME], 0.003).is_empty());
+    }
+
+    #[test]
+    fn utterances_split_by_a_pause_are_judged_apart() {
+        let voice = |n: usize, v: f32| vec![v; n * FRAME];
+        let pause = vec![0.0f32; PAUSE_FRAMES * FRAME];
+        let short_pause = vec![0.0f32; (PAUSE_FRAMES - 1) * FRAME];
+        // Deux énoncés d'au moins 1 s séparés par une pause : deux groupes.
+        let pcm = [voice(32, 0.1), pause.clone(), voice(40, 0.2)].concat();
+        assert_eq!(
+            voice_groups(&pcm, 0.003),
+            vec![voice(32, 0.1), voice(40, 0.2)]
+        );
+        // Pause trop courte : un seul énoncé.
+        let pcm = [voice(32, 0.1), short_pause.clone(), voice(40, 0.2)].concat();
+        assert_eq!(voice_groups(&pcm, 0.003).len(), 1);
+        // Rafales courtes séparées de pauses : jointes jusqu'à 1 s, un reste de moins de 0,75 s
+        // au groupe précédent.
+        let burst = voice(10, 0.1);
+        let pcm = [
+            &burst[..],
+            &pause,
+            &burst,
+            &pause,
+            &burst,
+            &pause,
+            &burst,
+            &pause,
+            &burst,
+        ]
+        .concat();
+        let groups = voice_groups(&pcm, 0.003);
+        assert_eq!(groups.len(), 1);
+        assert_eq!(groups[0].len(), 50 * FRAME);
+        // Un reste final d'au moins 0,75 s est un groupe court, jugé seul.
+        let pcm = [voice(32, 0.1), pause.clone(), voice(24, 0.2)].concat();
+        assert_eq!(
+            voice_groups(&pcm, 0.003),
+            vec![voice(32, 0.1), voice(24, 0.2)]
+        );
+        // Un énoncé court en tête est joint au suivant.
+        let pcm = [voice(10, 0.3), pause.clone(), voice(32, 0.1)].concat();
+        assert_eq!(
+            voice_groups(&pcm, 0.003),
+            vec![[voice(10, 0.3), voice(32, 0.1)].concat()]
+        );
+        // Moins de 1 s de voix : un groupe trop court.
+        let groups = voice_groups(&[voice(10, 0.3), pause].concat(), 0.003);
+        assert_eq!(groups, vec![voice(10, 0.3)]);
     }
 
     #[test]
@@ -1408,11 +1484,10 @@ mod tests {
         assert_eq!(WINDOW_SAMPLES, s);
         assert!(window_starts(s - 1).is_empty());
         assert_eq!(window_starts(s), vec![0]);
-        assert_eq!(window_starts(3 * s / 2), vec![0, s / 4, s / 2]);
-        assert_eq!(
-            window_starts(3 * s / 2 + 100),
-            vec![0, s / 4, s / 2, s / 2 + 100]
-        );
-        assert_eq!(window_starts(2 * s), vec![0, s / 4, s / 2, 3 * s / 4, s]);
+        // De 1 à 1,5 s : le début et la fin.
+        assert_eq!(window_starts(s + 4000), vec![0, 4000]);
+        assert_eq!(window_starts(3 * s / 2), vec![0, s / 2]);
+        assert_eq!(window_starts(3 * s / 2 + 100), vec![0, s / 2, s / 2 + 100]);
+        assert_eq!(window_starts(2 * s), vec![0, s / 2, s]);
     }
 }
