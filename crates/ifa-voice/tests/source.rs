@@ -168,3 +168,59 @@ fn mic_source_compiles_but_is_never_constructed() {
     fn assert_source<T: AudioSource>() {}
     assert_source::<MicSource>();
 }
+
+/// Écrit un WAV PCM 16 bits mono minimal avec un en-tête forgé (débit et canaux arbitraires).
+fn write_crafted_header(name: &str, rate: u32, channels: u16) -> PathBuf {
+    let path = std::env::temp_dir().join(format!("ifa-voice-{}-{name}", std::process::id()));
+    let data: Vec<u8> = vec![0; 64];
+    let block_align = channels.max(1) * 2;
+    let mut b = Vec::new();
+    b.extend_from_slice(b"RIFF");
+    b.extend_from_slice(&(36 + data.len() as u32).to_le_bytes());
+    b.extend_from_slice(b"WAVEfmt ");
+    b.extend_from_slice(&16u32.to_le_bytes());
+    b.extend_from_slice(&1u16.to_le_bytes()); // PCM
+    b.extend_from_slice(&channels.to_le_bytes());
+    b.extend_from_slice(&rate.to_le_bytes());
+    b.extend_from_slice(&(rate * u32::from(block_align)).to_le_bytes());
+    b.extend_from_slice(&block_align.to_le_bytes());
+    b.extend_from_slice(&16u16.to_le_bytes());
+    b.extend_from_slice(b"data");
+    b.extend_from_slice(&(data.len() as u32).to_le_bytes());
+    b.extend_from_slice(&data);
+    std::fs::write(&path, b).unwrap();
+    path
+}
+
+#[test]
+fn wav_with_zero_sample_rate_is_an_audio_error() {
+    let path = write_crafted_header("rate0.wav", 0, 1);
+    let result = WavSource::open(&path);
+    std::fs::remove_file(&path).ok();
+    assert!(
+        matches!(result, Err(VoiceError::Audio(_))),
+        "{:?}",
+        result.err()
+    );
+}
+
+#[test]
+fn wav_with_zero_channels_is_an_audio_error() {
+    let path = write_crafted_header("ch0.wav", 16_000, 0);
+    let result = WavSource::open(&path);
+    std::fs::remove_file(&path).ok();
+    assert!(
+        matches!(result, Err(VoiceError::Audio(_))),
+        "{:?}",
+        result.err()
+    );
+}
+
+#[test]
+fn crafted_header_is_readable_when_valid() {
+    // Contrôle du générateur d'en-tête : un en-tête correct s'ouvre.
+    let path = write_crafted_header("ok.wav", 16_000, 1);
+    let result = WavSource::open(&path);
+    std::fs::remove_file(&path).ok();
+    assert!(result.is_ok(), "{:?}", result.err());
+}

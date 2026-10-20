@@ -38,7 +38,15 @@ impl WavSource {
         let mut reader = hound::WavReader::open(path)
             .map_err(|e| audio_err(&format!("lecture de {}", path.display()), e))?;
         let spec = reader.spec();
-        let channels = usize::from(spec.channels.max(1));
+        if spec.sample_rate == 0 || spec.channels == 0 {
+            return Err(VoiceError::Audio(format!(
+                "en-tête WAV invalide ({} Hz, {} canaux) : {}",
+                spec.sample_rate,
+                spec.channels,
+                path.display()
+            )));
+        }
+        let channels = usize::from(spec.channels);
         let interleaved: Vec<f32> = match spec.sample_format {
             hound::SampleFormat::Float => reader
                 .samples::<f32>()
