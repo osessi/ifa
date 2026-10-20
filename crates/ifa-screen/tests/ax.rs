@@ -788,7 +788,7 @@ fn web_area_ancestor_label_and_alt_labels() {
     };
     let bar = node_of(bar);
     assert!(!bar.in_web_area);
-    assert_eq!(bar.ancestor_label, None);
+    assert!(bar.ancestor_labels.is_empty());
     assert!(bar.alt_labels.is_empty());
     assert!(node_of(web).in_web_area);
     let send = node_of(send);
@@ -798,15 +798,51 @@ fn web_area_ancestor_label_and_alt_labels() {
     let inner = node_of(inner);
     assert!(inner.in_web_area);
     assert_eq!(inner.label, "");
-    assert_eq!(inner.ancestor_label.as_deref(), Some("Envoyer"));
+    assert_eq!(inner.ancestor_labels, vec!["Envoyer".to_string()]);
     // Champs par défaut absents du JSON, et relus par défaut.
     let json = serde_json::to_value(&bar).unwrap();
-    for key in ["inWebArea", "ancestorLabel", "altLabels"] {
+    for key in ["inWebArea", "ancestorLabels", "altLabels"] {
         assert!(json.get(key).is_none(), "{key}");
     }
     let back: ifa_screen::AxNode = serde_json::from_value(json).unwrap();
     assert_eq!(back, bar);
     let json = serde_json::to_value(&inner).unwrap();
     assert_eq!(json["inWebArea"], true);
-    assert_eq!(json["ancestorLabel"], "Envoyer");
+    assert_eq!(json["ancestorLabels"], serde_json::json!(["Envoyer"]));
+}
+
+#[test]
+fn ancestor_labels_meaningful_nearest_first_and_bounded() {
+    let (fake, root) = fake_with_window();
+    let frame = Rect::new(200.0, 200.0, 100.0, 40.0);
+    let pressable = |label: Option<&str>| AxAttrs {
+        actions: vec!["AXPress".into()],
+        ..attrs("AXGroup", label, frame)
+    };
+    let a = fake.add(Some(root), pressable(Some("Payer")));
+    let b = fake.add(Some(a), pressable(Some("Envoyer")));
+    // Libellé sans lettre ni chiffre : non transmis, les ancêtres restent.
+    let c = fake.add(Some(b), pressable(Some("…")));
+    let d = fake.add(Some(c), pressable(Some("Partager")));
+    let e = fake.add(Some(d), pressable(Some("Ouvrir")));
+    let leaf = fake.add(Some(e), pressable(None));
+    // Ancêtre non pressable : ignoré.
+    let plain = fake.add(Some(root), attrs("AXGroup", Some("Section"), frame));
+    let under_plain = fake.add(Some(plain), pressable(None));
+    let (snap, index) = build_snapshot(&fake, PID, window_rect(), AxBudget::DEFAULT).unwrap();
+    let node_of = |r: AxRef| {
+        let id = index.iter().find(|(_, x)| **x == r).map(|(id, _)| *id);
+        snap.nodes
+            .iter()
+            .find(|n| Some(n.id) == id)
+            .unwrap()
+            .clone()
+    };
+    assert_eq!(node_of(c).ancestor_labels, vec!["Envoyer", "Payer"]);
+    assert_eq!(node_of(d).ancestor_labels, vec!["Envoyer", "Payer"]);
+    assert_eq!(
+        node_of(leaf).ancestor_labels,
+        vec!["Ouvrir", "Partager", "Envoyer"]
+    );
+    assert!(node_of(under_plain).ancestor_labels.is_empty());
 }

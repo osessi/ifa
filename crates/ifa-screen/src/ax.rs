@@ -189,10 +189,13 @@ pub struct AxNode {
     /// descendants), et non dans l'interface du navigateur.
     #[serde(default, skip_serializing_if = "std::ops::Not::not")]
     pub in_web_area: bool,
-    /// Libellé de l'ancêtre pressable le plus proche (bouton qui contient
-    /// une icône), au plus [`AX_LABEL_MAX_CHARS`] caractères.
-    #[serde(default, skip_serializing_if = "Option::is_none")]
-    pub ancestor_label: Option<String>,
+    /// Libellés des ancêtres pressables (bouton qui contient une icône ou
+    /// un texte), du plus proche au plus lointain : seulement ceux qui
+    /// contiennent une lettre ou un chiffre, au plus
+    /// [`AX_ANCESTOR_LABELS_MAX`], chacun au plus [`AX_LABEL_MAX_CHARS`]
+    /// caractères.
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub ancestor_labels: Vec<String>,
     /// Titre, description et libellé associé quand ils diffèrent de
     /// `label` (au plus [`AX_ALT_LABELS_MAX`], chacun au plus
     /// [`AX_LABEL_MAX_CHARS`] caractères).
@@ -202,6 +205,9 @@ pub struct AxNode {
 
 /// Nombre maximal de libellés secondaires d'un nœud ([`AxNode::alt_labels`]).
 pub const AX_ALT_LABELS_MAX: usize = 3;
+/// Nombre maximal de libellés d'ancêtres d'un nœud
+/// ([`AxNode::ancestor_labels`]).
+pub const AX_ANCESTOR_LABELS_MAX: usize = 3;
 
 /// Arbre de la fenêtre active.
 #[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
@@ -327,11 +333,13 @@ pub fn build_snapshot_with_clock(
     let mut url = None;
 
     let root = src.focused_window(pid)?;
-    // Élément, profondeur, dans une page web, libellé de l'ancêtre
-    // pressable le plus proche.
-    let mut queue: VecDeque<(AxRef, u8, bool, Option<Rc<str>>)> =
-        root.map(|r| (r, 0, false, None)).into_iter().collect();
-    while let Some((e, depth, parent_in_web, ancestor_label)) = queue.pop_front() {
+    // Élément, profondeur, dans une page web, libellés des ancêtres
+    // pressables (du plus proche au plus lointain).
+    let mut queue: VecDeque<(AxRef, u8, bool, Rc<Vec<String>>)> = root
+        .map(|r| (r, 0, false, Rc::new(Vec::new())))
+        .into_iter()
+        .collect();
+    while let Some((e, depth, parent_in_web, ancestor_labels)) = queue.pop_front() {
         if nodes.len() >= budget.max_nodes || out_of_time() {
             truncated = true;
             break;
@@ -392,10 +400,20 @@ pub fn build_snapshot_with_clock(
             }
             match src.children(e) {
                 Ok(children) if depth < budget.max_depth => {
-                    let inherited = if pressable && !label.is_empty() {
-                        Some(Rc::from(label.as_str()))
+                    // Seul un libellé qui a du sens est transmis ; sinon
+                    // ceux des ancêtres plus lointains restent.
+                    let inherited = if pressable && label.chars().any(char::is_alphanumeric) {
+                        let mut v = Vec::with_capacity(AX_ANCESTOR_LABELS_MAX);
+                        v.push(label.clone());
+                        v.extend(
+                            ancestor_labels
+                                .iter()
+                                .take(AX_ANCESTOR_LABELS_MAX - 1)
+                                .cloned(),
+                        );
+                        Rc::new(v)
                     } else {
-                        ancestor_label.clone()
+                        Rc::clone(&ancestor_labels)
                     };
                     queue.extend(
                         children
@@ -429,7 +447,7 @@ pub fn build_snapshot_with_clock(
             pressable,
             depth,
             in_web_area,
-            ancestor_label: ancestor_label.as_deref().map(str::to_string),
+            ancestor_labels: ancestor_labels.as_ref().clone(),
             alt_labels: alt_labels_of(&attrs, &label),
             label,
         });

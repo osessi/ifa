@@ -19,7 +19,7 @@ fn node(role: &str, label: &str) -> AxNode {
         pressable: role == "AXButton",
         depth: 3,
         in_web_area: false,
-        ancestor_label: None,
+        ancestor_labels: Vec::new(),
         alt_labels: Vec::new(),
     }
 }
@@ -766,16 +766,22 @@ fn unlabeled_pressables_and_icons() {
     assert_eq!(click_on(&group).0, ActionRisk::Navigate);
     // Icône sans libellé dans un bouton : le libellé du bouton compte.
     let mut icon = node("AXImage", "");
-    icon.ancestor_label = Some("Envoyer".into());
+    icon.ancestor_labels = vec!["Envoyer".into()];
     assert_eq!(click_on(&icon).1, "send");
-    icon.ancestor_label = Some("Passer la commande".into());
+    icon.ancestor_labels = vec!["Passer la commande".into()];
     assert_eq!(click_on(&icon).0, ActionRisk::Financial);
-    icon.ancestor_label = Some("Fichier".into());
+    icon.ancestor_labels = vec!["Fichier".into()];
     assert_eq!(click_on(&icon).0, ActionRisk::Navigate);
-    // Son propre libellé l'emporte.
+    // Ancêtres toujours comparés, même avec un libellé propre : le pire
+    // l'emporte.
     let mut labeled = node("AXImage", "Aperçu");
-    labeled.ancestor_label = Some("Supprimer".into());
-    assert_eq!(click_on(&labeled).0, ActionRisk::Navigate);
+    labeled.ancestor_labels = vec!["Supprimer".into()];
+    assert_eq!(click_on(&labeled).1, "delete");
+    labeled.ancestor_labels = vec!["Fichier".into(), "Acheter".into()];
+    assert_eq!(click_on(&labeled).0, ActionRisk::Financial);
+    let mut send = button("Envoyer");
+    send.ancestor_labels = vec!["Payer".into()];
+    assert_eq!(click_on(&send).0, ActionRisk::Financial);
 }
 
 #[test]
@@ -912,4 +918,104 @@ fn unparseable_key_is_a_shortcut() {
     let (risk, reason) = classify_action(&key("cmd+nope"), None, None, None);
     assert_eq!((risk, reason.code), (ActionRisk::Consequential, "shortcut"));
     assert_eq!(reason.matched.as_deref(), Some("cmd+nope"));
+}
+
+#[test]
+fn static_text_value_is_its_label() {
+    // Texte « Envoyer » d'un bouton, trouvé sous le point : sur macOS, le
+    // texte d'un AXStaticText est sa valeur.
+    let mut text = node("AXStaticText", "");
+    text.value = Some("Envoyer".into());
+    assert_eq!(click_on(&text).1, "send");
+}
+
+#[test]
+fn suspicious_labels_fail_closed() {
+    for label in [
+        "\u{405}end",      // S cyrillique
+        "\u{3A1}ay now",   // Rho grec
+        "Fi\u{200B}chier", // espace sans chasse
+        "Fichier\u{FE0F}", // sélecteur de variante
+        "\u{202E}reihcif", // inversion de sens
+        "Ouvr\u{AD}ir",    // trait d'union conditionnel
+        "Menu\u{E0041}",   // étiquette invisible
+        "Ok\u{2061}",      // opérateur invisible
+    ] {
+        let (risk, code, matched) = click_on(&button(label));
+        assert_eq!(risk, ActionRisk::Consequential, "{label:?}");
+        assert_eq!(code, "suspicious_label", "{label:?}");
+        assert_eq!(matched.as_deref(), Some(label));
+    }
+    // Un mot des listes reste reconnu malgré le piège (raison plus précise).
+    assert_eq!(click_on(&button("Env\u{200B}oyer")).1, "send");
+    assert_eq!(click_on(&button("Pa\u{200B}yer")).0, ActionRisk::Financial);
+    // Libellés légitimes : un seul alphabet, accents latins.
+    for label in [
+        "Отправить отчёт",
+        "Café crème",
+        "Ξεκίνα",
+        "設定",
+        "Œuvre",
+        "Menu ▾",
+        "Envoyés 📨",
+    ] {
+        assert_eq!(click_on(&button(label)).0, ActionRisk::Navigate, "{label}");
+    }
+    // Ancêtre ou libellé secondaire piégé.
+    let mut icon = node("AXImage", "Aperçu");
+    icon.ancestor_labels = vec!["\u{405}hare".into()];
+    assert_eq!(click_on(&icon).1, "suspicious_label");
+    let mut b = button("Ouvrir");
+    b.alt_labels = vec!["Ou\u{200C}vrir".into()];
+    assert_eq!(click_on(&b).1, "suspicious_label");
+    // Barre d'adresse au libellé piégé : pas sûre.
+    assert_eq!(
+        key_with(
+            "return",
+            Some(&node("AXTextField", "Address and\u{200B} search bar")),
+            Some(&app("com.brave.Browser"))
+        )
+        .0,
+        ActionRisk::Consequential
+    );
+}
+
+#[test]
+fn control_characters_refused_and_classified() {
+    for text in [
+        "a\rb",
+        "a\u{85}",
+        "a\u{2028}",
+        "a\u{2029}",
+        "\u{1b}[A",
+        "x\u{7f}",
+        "\u{0}",
+    ] {
+        let a = ScreenAction::Type {
+            text: text.into(),
+            target: None,
+        };
+        assert!(
+            matches!(a.validate(), Err(ScreenError::InvalidInput(_))),
+            "{text:?}"
+        );
+    }
+    let ok = ScreenAction::Type {
+        text: "ligne 1\nligne 2".into(),
+        target: None,
+    };
+    assert!(ok.validate().is_ok());
+    let area = node("AXTextArea", "Message");
+    for text in ["a\u{1b}", "\u{7f}", "x\u{8}"] {
+        let a = ScreenAction::Type {
+            text: text.into(),
+            target: Some(Target::Element { id: 1 }),
+        };
+        let (risk, reason) = classify_action(&a, Some(&area), None, None);
+        assert_eq!(
+            (risk, reason.code),
+            (ActionRisk::Consequential, "shortcut"),
+            "{text:?}"
+        );
+    }
 }

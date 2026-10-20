@@ -8,8 +8,9 @@
 //! question, un sous-classement une action que l'utilisateur n'a pas voulue.
 //!
 //! Les libellés comparés sont ceux du nœud (`label`, `alt_labels`) et,
-//! pour un bouton seulement, sa valeur ; sans libellé propre, celui de
-//! l'ancêtre pressable le plus proche (`ancestor_label`). Le texte
+//! pour un bouton ou un texte affiché seulement, sa valeur, et ceux des
+//! ancêtres pressables (`ancestor_labels`) ; le pire l'emporte. Un libellé
+//! piégé (caractère invisible, alphabets mêlés) est conséquent. Le texte
 //! d'un champ de saisie est celui de l'utilisateur : il n'est jamais
 //! comparé, et la valeur d'un champ secret n'est de toute façon jamais lue.
 
@@ -209,8 +210,8 @@ pub enum ActionRisk {
 
 /// Pourquoi une action a reçu son risque. `code` vaut `send`, `submit`,
 /// `post`, `delete`, `buy`, `pay`, `transfer`, `enter_in_field`,
-/// `trash_shortcut`, `shortcut`, `credential`, `open`, `unknown_target`
-/// ou `none` ;
+/// `trash_shortcut`, `shortcut`, `credential`, `open`, `unknown_target`,
+/// `suspicious_label` ou `none` ;
 /// `matched` est le mot des listes qui a été reconnu, ou le raccourci en
 /// cause.
 #[derive(Debug, Clone, PartialEq, Eq, Serialize)]
@@ -276,8 +277,9 @@ pub enum ScreenAction {
 
 impl ScreenAction {
     /// Vérifie les bornes : attente ≤ [`MAX_WAIT_MS`], 1 à 3 clics,
-    /// coordonnées finies, raccourci lisible, pas de tabulation tapée (elle
-    /// change de champ : action `Key`).
+    /// coordonnées finies, raccourci lisible, aucun caractère de contrôle
+    /// tapé sauf `\n` (ni tabulation, ni `\r`, ni U+0085, U+2028, U+2029 :
+    /// action `Key`).
     pub fn validate(&self) -> Result<()> {
         let invalid = |m: &str| Err(ScreenError::InvalidInput(m.to_string()));
         let finite = |t: &Target| match t {
@@ -294,6 +296,12 @@ impl ScreenAction {
             ScreenAction::Type { text, target } => {
                 if text.contains('\t') {
                     return invalid("tabulation dans le texte : utilisez une action Key tab");
+                }
+                if text.chars().any(is_forbidden_typed) {
+                    return invalid(
+                        "caractère de contrôle dans le texte : seul le retour à la ligne \\n est \
+                         permis, utilisez une action Key pour les autres touches",
+                    );
                 }
                 target.iter().collect()
             }
@@ -379,7 +387,8 @@ pub fn classify_action(
 ///   saisie, ou inconnue : les lettres peuvent être des raccourcis de
 ///   l'application → conséquent (`shortcut`), et une espace presse
 ///   l'élément focalisé ;
-/// - tabulation (refusée par [`ScreenAction::validate`]) → `shortcut` ;
+/// - tabulation ou autre contrôle (refusés par [`ScreenAction::validate`])
+///   → `shortcut` ;
 /// - retour à la ligne (`\n`, `\r`, U+0085, U+2028, U+2029), où qu'il
 ///   soit → comme Entrée sur la destination ;
 /// - sinon saisie.
@@ -408,13 +417,24 @@ fn classify_typing(
         }
         out = worse(out, shortcut(None));
     }
-    if text.contains('\t') {
-        out = worse(out, shortcut(Some("\\t".to_string())));
-    }
     if text.contains(LINE_BREAKS) {
         out = worse(out, classify_return(dest, true, app));
     }
+    // Tabulation et autres contrôles (refusés par
+    // [`ScreenAction::validate`]) : touches d'effet inconnu.
+    if let Some(c) = text
+        .chars()
+        .find(|c| c.is_control() && !LINE_BREAKS.contains(c))
+    {
+        out = worse(out, shortcut(Some(format!("U+{:04X}", c as u32))));
+    }
     out
+}
+
+/// Caractère qu'une action `Type` ne peut pas contenir : tout contrôle
+/// sauf `\n`, et les séparateurs U+2028, U+2029.
+fn is_forbidden_typed(c: char) -> bool {
+    (c.is_control() && c != '\n') || c == '\u{2028}' || c == '\u{2029}'
 }
 
 /// Nœud visé inconnu (clic ou dépôt par coordonnées sans élément sous le
@@ -454,13 +474,29 @@ fn classify_press(n: &AxNode) -> (ActionRisk, RiskReason) {
     if is_text_input(n) {
         return (ActionRisk::Navigate, RiskReason::none());
     }
-    if let Some(hit) = keyword_risk(n) {
-        return hit;
+    let out = if let Some(hit) = keyword_risk(n) {
+        hit
+    } else if labels(n).is_empty()
+        && (n.pressable || UNLABELED_PRESS_ROLES.contains(&n.role.as_str()))
+    {
+        (ActionRisk::Consequential, RiskReason::new("submit", None))
+    } else {
+        (ActionRisk::Navigate, RiskReason::none())
+    };
+    worse(out, suspicious_risk(n))
+}
+
+/// Conséquent (`suspicious_label`) si un libellé de `n` contient un
+/// caractère invisible ou mélange des alphabets ([`is_suspicious_label`]) ;
+/// navigation sinon.
+fn suspicious_risk(n: &AxNode) -> (ActionRisk, RiskReason) {
+    match raw_labels(n).find(|t| is_suspicious_label(t)) {
+        Some(t) => (
+            ActionRisk::Consequential,
+            RiskReason::new("suspicious_label", Some(t.to_string())),
+        ),
+        None => (ActionRisk::Navigate, RiskReason::none()),
     }
-    if labels(n).is_empty() && (n.pressable || UNLABELED_PRESS_ROLES.contains(&n.role.as_str())) {
-        return (ActionRisk::Consequential, RiskReason::new("submit", None));
-    }
-    (ActionRisk::Navigate, RiskReason::none())
 }
 
 /// Dépôt sur `n` : la corbeille supprime, AirDrop envoie, un bouton
@@ -477,7 +513,8 @@ fn classify_drop(n: &AxNode) -> (ActionRisk, RiskReason) {
             RiskReason::new(code, Some((*w).to_string())),
         );
     }
-    keyword_risk(n).unwrap_or((ActionRisk::Input, RiskReason::none()))
+    let out = keyword_risk(n).unwrap_or((ActionRisk::Input, RiskReason::none()));
+    worse(out, suspicious_risk(n))
 }
 
 /// Entrée avec le focus sur `focus`. `typed` : retour à la ligne tapé
@@ -626,29 +663,82 @@ fn keyword_risk(n: &AxNode) -> Option<(ActionRisk, RiskReason)> {
     })
 }
 
-/// Libellés comparables de `n`, repliés : ses libellés (`label`,
-/// `alt_labels`) et la valeur d'un bouton (`<input type="submit"
-/// value="Envoyer">`), jamais la valeur d'un champ de saisie ; sans aucun
-/// d'eux, le libellé de l'ancêtre pressable le plus proche (icône dans un
-/// bouton). Un libellé sans lettre ni chiffre (« … », « • ») ne compte pas.
-fn labels(n: &AxNode) -> Vec<String> {
-    let button = n.role.ends_with("Button");
-    let meaningful = |t: &String| t.chars().any(char::is_alphanumeric);
-    let own: Vec<String> = std::iter::once(n.label.as_str())
+/// Libellés bruts de `n` : `label`, `alt_labels`, la valeur d'un bouton
+/// (`<input type="submit" value="Envoyer">`) ou d'un texte affiché
+/// (`AXStaticText`, dont le texte est la valeur) — jamais la valeur d'un
+/// champ de saisie — et les libellés des ancêtres pressables
+/// (`ancestor_labels` : icône ou texte dans un bouton).
+fn raw_labels(n: &AxNode) -> impl Iterator<Item = &str> {
+    let shown = n.role.ends_with("Button") || n.role == "AXStaticText";
+    std::iter::once(n.label.as_str())
         .chain(n.alt_labels.iter().map(String::as_str))
-        .chain(n.value.as_deref().filter(|_| button))
+        .chain(n.value.as_deref().filter(|_| shown))
+        .chain(n.ancestor_labels.iter().map(String::as_str))
+}
+
+/// [`raw_labels`] repliés ; un libellé sans lettre ni chiffre (« … »,
+/// « • ») ne compte pas. Tous sont comparés : le pire l'emporte.
+fn labels(n: &AxNode) -> Vec<String> {
+    raw_labels(n)
         .map(normalize)
-        .filter(meaningful)
-        .collect();
-    if !own.is_empty() {
-        return own;
-    }
-    n.ancestor_label
-        .as_deref()
-        .map(normalize)
-        .filter(meaningful)
-        .into_iter()
+        .filter(|t| t.chars().any(char::is_alphanumeric))
         .collect()
+}
+
+/// Libellé piégé : caractère invisible ou de mise en forme
+/// ([`is_ignorable`]), ou lettres d'un autre alphabet mêlées à des lettres
+/// latines (« Ѕend » avec un S cyrillique). Classé conséquent, même si le
+/// libellé replié ne contient aucun mot des listes.
+fn is_suspicious_label(text: &str) -> bool {
+    if text.chars().any(is_ignorable) {
+        return true;
+    }
+    let letters = || text.chars().filter(|c| c.is_alphabetic());
+    letters().any(is_latin) && letters().any(|c| !is_latin(c))
+}
+
+/// Points de code ignorables par défaut, de mise en forme (Cf) ou
+/// sélecteurs de variante : invisibles à l'écran, ils peuvent couper un
+/// mot des listes.
+fn is_ignorable(c: char) -> bool {
+    matches!(
+        c as u32,
+        0x00AD
+            | 0x034F
+            | 0x061C
+            | 0x115F..=0x1160
+            | 0x17B4..=0x17B5
+            | 0x180B..=0x180F
+            | 0x200B..=0x200F
+            | 0x202A..=0x202E
+            | 0x2060..=0x206F
+            | 0x3164
+            | 0xFE00..=0xFE0F
+            | 0xFEFF
+            | 0xFFA0
+            | 0x1BCA0..=0x1BCA3
+            | 0x1D173..=0x1D17A
+            | 0xE0000..=0xE0FFF
+    )
+}
+
+/// Lettre latine : ASCII, Latin-1, Latin étendu A à E, lettres
+/// modificatives, Latin étendu additionnel.
+fn is_latin(c: char) -> bool {
+    matches!(
+        c as u32,
+        0x41..=0x5A
+            | 0x61..=0x7A
+            | 0xAA
+            | 0xBA
+            | 0xC0..=0x24F
+            | 0x250..=0x2FF
+            | 0x1D00..=0x1DBF
+            | 0x1E00..=0x1EFF
+            | 0x2C60..=0x2C7F
+            | 0xA720..=0xA7FF
+            | 0xAB30..=0xAB6F
+    )
 }
 
 fn is_text_input(n: &AxNode) -> bool {
@@ -661,7 +751,7 @@ fn is_text_input(n: &AxNode) -> bool {
 /// formulaire de commande, et un champ simplement libellé « Rechercher »
 /// aussi.
 fn is_search_field(n: &AxNode, app: Option<&AppInfo>) -> bool {
-    if n.in_web_area {
+    if n.in_web_area || is_suspicious_label(&n.label) {
         return false;
     }
     if n.role == "AXSearchField" {
@@ -696,13 +786,13 @@ fn has_word(text: &str, word: &str) -> bool {
 }
 
 /// Minuscules sans accents, apostrophes typographiques unifiées, sans
-/// caractères invisibles (U+200B à U+200D, U+2060, U+FEFF, U+00AD), ASCII
+/// caractères invisibles ([`is_ignorable`]), ASCII
 /// pleine chasse ramené à l'ASCII (« Ｓｅｎｄ » → « send »).
 fn normalize(text: &str) -> String {
     let cleaned: String = text
         .chars()
         .filter_map(|c| match c {
-            '\u{200B}'..='\u{200D}' | '\u{2060}' | '\u{FEFF}' | '\u{00AD}' => None,
+            c if is_ignorable(c) => None,
             '\u{2019}' | '\u{2018}' | '\u{02BC}' | '\u{FF07}' => Some('\''),
             '\u{3000}' => Some(' '),
             '\u{FF01}'..='\u{FF5E}' => char::from_u32(c as u32 - 0xFEE0),
