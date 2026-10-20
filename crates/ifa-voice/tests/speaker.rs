@@ -118,7 +118,7 @@ fn verify_uses_cosine_and_threshold() {
     let mut emb = vec![0.0; EMBEDDING_DIM];
     emb[0] = 3.0;
     emb[1] = 4.0;
-    let (ok, score) = verify(&print, &emb, ACCEPT_THRESHOLD);
+    let (ok, score) = verify(&print, &emb, 0.50);
     assert!(ok);
     assert!((score - 0.6).abs() < 1e-6);
     assert!(!verify(&print, &emb, 0.65).0);
@@ -165,7 +165,7 @@ fn verify_segment_requires_one_second_of_speech() {
 
 #[test]
 fn default_thresholds() {
-    assert_eq!(ACCEPT_THRESHOLD, 0.50);
+    assert_eq!(ACCEPT_THRESHOLD, 0.60);
     assert_eq!(STOP_THRESHOLD, 0.40);
 }
 
@@ -379,9 +379,9 @@ fn chunks_1_5s(pcm: &[f32]) -> Vec<&[f32]> {
         .collect()
 }
 
-/// Mesure le recouvrement sur des segments courts : un autre locuteur y dépasse le seuil
-/// d'interruption, ce qui est voulu (n'importe qui peut couper la parole d'Ifa), et peut
-/// approcher ou dépasser le seuil d'acceptation.
+/// Segments courts (1,5 s) : le seuil d'acceptation par défaut les sépare, mais un autre
+/// locuteur dépasse le seuil d'interruption, ce qui est voulu (n'importe qui peut couper la
+/// parole d'Ifa). Il dépasse aussi 0,50 (0,513 mesuré), d'où le défaut à 0,60.
 #[test]
 #[ignore = "exige WeSpeaker ResNet34 (IFA_MODELS_DIR)"]
 fn short_chunks_overlap_between_speakers() {
@@ -414,8 +414,10 @@ fn short_chunks_overlap_between_speakers() {
     let (owner_min, other_max) = (owner[0], other[other.len() - 1]);
     eprintln!("min propriétaire {owner_min:.3}, max autre {other_max:.3}");
     assert!(!owner.is_empty() && !other.is_empty());
-    // Le propriétaire reste nettement au-dessus de l'autre voix…
+    // Au seuil par défaut, tous les morceaux du propriétaire sont acceptés et tous ceux de
+    // l'autre voix refusés…
     assert!(owner_min >= ACCEPT_THRESHOLD, "propriétaire {owner_min:.3}");
+    assert!(other_max < ACCEPT_THRESHOLD, "autre voix {other_max:.3}");
     // … mais l'autre voix dépasse le seuil d'interruption : STOP_THRESHOLD ne vérifie pas
     // le locuteur.
     assert!(other_max >= STOP_THRESHOLD, "autre voix {other_max:.3}");

@@ -15,8 +15,11 @@ use rustfft::num_complex::Complex32;
 use rustfft::FftPlanner;
 use std::fmt;
 
-/// Seuil de cosinus pour accepter une commande (spike §3 : 0,50 à 0,55 sur WeSpeaker).
-pub const ACCEPT_THRESHOLD: f32 = 0.50;
+/// Seuil de cosinus par défaut pour accepter une commande du propriétaire. Sur les fixtures,
+/// des segments de 1,5 s donnent au moins 0,76 pour le propriétaire et jusqu'à 0,51 pour une
+/// autre voix : 0,60 laisse une marge des deux côtés. Valeur de départ seulement : la
+/// calibration par utilisateur (tâche 10) la règle entre 0,50 et 0,70 selon son micro.
+pub const ACCEPT_THRESHOLD: f32 = 0.60;
 /// Seuil de l'interruption (« Fa, stop ») : **n'importe qui peut interrompre la parole
 /// d'Ifa**, ce seuil ne vérifie pas le locuteur. Sur les fixtures, des morceaux de 1,5 s d'une
 /// autre voix montent jusqu'à 0,51 ; il écarte seulement ce qui ne ressemble à aucune voix.
