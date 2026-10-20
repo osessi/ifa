@@ -282,3 +282,80 @@ fn command_at_end_of_wav_is_flushed() {
     assert!(!seg.truncated);
     assert!(seg.pcm.len() > SAMPLE_RATE as usize);
 }
+
+#[test]
+fn default_min_speech_is_250ms() {
+    assert_eq!(SegmenterCfg::default().min_speech_ms, 250);
+}
+
+#[test]
+fn single_click_gives_no_segment() {
+    let click = tone(0.8);
+    // Clic isolé (une trame), suivi de silence puis de la fin du flux.
+    let mut segmenter = Segmenter::new(SegmenterCfg::default());
+    let mut out = Vec::new();
+    for _ in 0..10 {
+        out.extend(segmenter.push(&[0.0; FRAME], 0.0));
+    }
+    out.extend(segmenter.push(&click, 0.95));
+    for _ in 0..20 {
+        out.extend(segmenter.push(&[0.0; FRAME], 0.0));
+    }
+    assert!(out.is_empty(), "clic de 32 ms : aucun segment");
+    // Même chose quand le flux s'arrête juste après le clic.
+    let mut segmenter = Segmenter::new(SegmenterCfg::default());
+    assert!(segmenter.push(&click, 0.95).is_none());
+    assert!(
+        segmenter.flush().is_none(),
+        "clic en fin de flux : aucun segment"
+    );
+}
+
+#[test]
+fn speech_ms_counts_frames_above_the_open_threshold() {
+    let mut segmenter = Segmenter::new(SegmenterCfg::default());
+    let frame = tone(0.3);
+    let mut out = Vec::new();
+    for _ in 0..10 {
+        out.extend(segmenter.push(&frame, 0.9)); // 320 ms de parole
+    }
+    for _ in 0..3 {
+        out.extend(segmenter.push(&frame, 0.4)); // entre les seuils : pas comptées
+    }
+    for _ in 0..8 {
+        out.extend(segmenter.push(&[0.0; FRAME], 0.0));
+    }
+    assert_eq!(out.len(), 1);
+    assert_eq!(out[0].speech_ms, 320);
+}
+
+#[test]
+#[ignore = "exige les modèles : IFA_MODELS_DIR"]
+fn real_command_has_plausible_speech_ms() {
+    let Some(paths) = models_dir() else { return };
+    init_onnx(&paths.onnxruntime_dylib()).expect("init ONNX Runtime");
+    let mut pipeline = VadPipeline::new(&paths).expect("pipeline");
+    let mut frames = silence_frames(0.5);
+    let command = wav_frames("owner_ifa_cmd_1.wav");
+    let audible_ms = command.iter().filter(|f| rms_of(&f[..]) > 0.01).count() as u64 * 32;
+    frames.extend(&command);
+    frames.extend(silence_frames(1.0));
+    let mut segments = Vec::new();
+    for frame in &frames {
+        segments.extend(pipeline.push(frame).expect("trame"));
+    }
+    assert_eq!(segments.len(), 1);
+    let seg = &segments[0];
+    let pcm_ms = seg.pcm.len() as u64 * 1000 / u64::from(SAMPLE_RATE);
+    eprintln!(
+        "speech_ms = {}, audible = {audible_ms} ms, segment = {pcm_ms} ms",
+        seg.speech_ms
+    );
+    assert!(seg.speech_ms >= 500, "{}", seg.speech_ms);
+    assert!(seg.speech_ms <= pcm_ms, "{} > {pcm_ms}", seg.speech_ms);
+    assert!(
+        seg.speech_ms.abs_diff(audible_ms) * 2 <= audible_ms,
+        "speech_ms {} trop loin de l'audible {audible_ms}",
+        seg.speech_ms
+    );
+}

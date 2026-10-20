@@ -94,6 +94,9 @@ pub struct SegmenterCfg {
     pub max_segment_ms: u32,
     /// Audio d'avant l'ouverture conservé en tête du segment.
     pub pre_roll_ms: u32,
+    /// Parole minimale (trames à probabilité ≥ `open`) d'un segment ; en dessous (clic,
+    /// claquement), il est jeté.
+    pub min_speech_ms: u32,
 }
 
 impl Default for SegmenterCfg {
@@ -104,16 +107,20 @@ impl Default for SegmenterCfg {
             min_silence_ms: 250,
             max_segment_ms: 15_000,
             pre_roll_ms: 300,
+            min_speech_ms: 250,
         }
     }
 }
 
-/// Un énoncé détecté. `pcm` inclut le pré-roll et le silence de clôture.
+/// Un énoncé détecté. `pcm` inclut le pré-roll et le silence de clôture. Un segment ne contient
+/// jamais moins de [`SegmenterCfg::min_speech_ms`] de parole.
 #[derive(Debug, Clone, PartialEq)]
 pub struct Segment {
     pub pcm: Vec<f32>,
     pub start_ms: u64,
     pub truncated: bool,
+    /// Durée des trames de parole (probabilité ≥ seuil d'ouverture) du segment.
+    pub speech_ms: u64,
 }
 
 /// Découpe un flux de trames en segments d'après les probabilités de parole.
@@ -124,6 +131,8 @@ pub struct Segmenter {
     pcm: Vec<f32>,
     in_speech: bool,
     silence_samples: usize,
+    /// Échantillons de parole du segment en cours.
+    speech_samples: usize,
     /// Échantillons déjà reçus avant la trame courante.
     seen: u64,
     start_sample: u64,
@@ -142,6 +151,7 @@ impl Segmenter {
             pcm: Vec::new(),
             in_speech: false,
             silence_samples: 0,
+            speech_samples: 0,
             seen: 0,
             start_sample: 0,
         }
@@ -151,6 +161,7 @@ impl Segmenter {
     pub fn push(&mut self, frame: &[f32], prob: f32) -> Option<Segment> {
         let frame_start = self.seen;
         self.seen += frame.len() as u64;
+        let speech = prob >= self.cfg.open;
 
         if !self.in_speech {
             if prob > self.cfg.open {
@@ -160,6 +171,7 @@ impl Segmenter {
                 self.pre_roll_samples = 0;
                 self.start_sample = frame_start - self.pcm.len() as u64;
                 self.pcm.extend_from_slice(frame);
+                self.speech_samples = frame.len();
             } else {
                 self.pre_roll.push_back(frame.to_vec());
                 self.pre_roll_samples += frame.len();
@@ -171,6 +183,9 @@ impl Segmenter {
             }
         } else {
             self.pcm.extend_from_slice(frame);
+            if speech {
+                self.speech_samples += frame.len();
+            }
             if prob < self.cfg.close {
                 self.silence_samples += frame.len();
             } else {
@@ -181,39 +196,45 @@ impl Segmenter {
         let max = samples(self.cfg.max_segment_ms);
         if self.pcm.len() >= max {
             let rest = self.pcm.split_off(max);
-            let segment = Segment {
-                pcm: std::mem::replace(&mut self.pcm, rest),
-                start_ms: self.start_sample * 1000 / u64::from(SAMPLE_RATE),
-                truncated: true,
-            };
+            let pcm = std::mem::replace(&mut self.pcm, rest);
+            let segment = self.finish(pcm, true);
             self.start_sample += max as u64;
-            return Some(segment);
+            return segment;
         }
         if self.silence_samples >= samples(self.cfg.min_silence_ms) {
             self.in_speech = false;
-            return Some(Segment {
-                pcm: std::mem::take(&mut self.pcm),
-                start_ms: self.start_sample * 1000 / u64::from(SAMPLE_RATE),
-                truncated: false,
-            });
+            let pcm = std::mem::take(&mut self.pcm);
+            return self.finish(pcm, false);
         }
         None
+    }
+
+    /// Clôt le segment courant ; le jette s'il contient trop peu de parole.
+    fn finish(&mut self, pcm: Vec<f32>, truncated: bool) -> Option<Segment> {
+        let speech_samples = std::mem::take(&mut self.speech_samples);
+        if speech_samples < samples(self.cfg.min_speech_ms) {
+            return None;
+        }
+        Some(Segment {
+            pcm,
+            start_ms: self.start_sample * 1000 / u64::from(SAMPLE_RATE),
+            truncated,
+            speech_ms: speech_samples as u64 * 1000 / u64::from(SAMPLE_RATE),
+        })
     }
 }
 
 impl Segmenter {
-    /// Fin de flux : émet le segment en cours (non tronqué), s'il y en a un.
+    /// Fin de flux : émet le segment en cours (non tronqué), s'il y en a un et s'il contient
+    /// assez de parole.
     pub fn flush(&mut self) -> Option<Segment> {
         if !self.in_speech {
             return None;
         }
         self.in_speech = false;
         self.silence_samples = 0;
-        Some(Segment {
-            pcm: std::mem::take(&mut self.pcm),
-            start_ms: self.start_sample * 1000 / u64::from(SAMPLE_RATE),
-            truncated: false,
-        })
+        let pcm = std::mem::take(&mut self.pcm);
+        self.finish(pcm, false)
     }
 }
 
