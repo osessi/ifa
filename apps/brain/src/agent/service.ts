@@ -3,29 +3,44 @@ import type { AgentEventMessage, HardwareInfo, ModelsStatus } from '@ifa/protoco
 import { appendAudit } from '../audit/log.js';
 import type { Db } from '../db/open.js';
 import { ConfirmBroker } from '../legba/confirm.js';
+import { untilAborted } from '../legba/gate.js';
 import { log } from '../log.js';
 import type { CloudModelConfig } from '../models/cloud.js';
 import { modelInfo, readCustomModels, resolveApiKey, type KeySource } from '../models/custom.js';
-import type { Route } from '../models/local/classifier.js';
+import { classify as classifyLocal, type Route } from '../models/local/classifier.js';
 import type { LocalModelStore } from '../models/local/download.js';
 import { LocalLlama, type LocalLlamaOptions } from '../models/local/llama.js';
 import { readLocalPrefs, selectTier, suggestedTierFor, type LocalPrefs, type TierSelection } from '../models/local/tiers.js';
 import { readPreset, readRolesConfig, resolveRole } from '../models/roles.js';
-import type { ModelClient, Role } from '../models/types.js';
+import { ModelError, type ModelClient, type Role } from '../models/types.js';
 import { capReached } from '../models/usage.js';
 import type { RpcServer } from '../rpc/server.js';
 import { createRegistry, settingsFromDb, type ToolRegistry } from '../tools/registry.js';
-import type { SettingsReader } from '../tools/types.js';
+import type { CoreClient, SettingsReader } from '../tools/types.js';
 import type { Trigger } from './conversation.js';
 import { UndoStore, runTurn, type LoopDeps, type TurnResult } from './loop.js';
 import { AGENT_ERRORS_FR } from './prompts.fr.js';
 import { ModelClients, keyRefOf, localReady, modelOnline, usableRoles, type KeyRef, type LocalModel } from './router.js';
 
+/** Demande refusée : le service est arrêté (`close`). */
+export class AgentClosedError extends Error {
+  constructor() {
+    super('service de l’agent arrêté');
+    this.name = 'AgentClosedError';
+  }
+}
+
 /** Délai d'une annulation (`agent.undo`) : un déplacement du cœur. */
 export const UNDO_TIMEOUT_MS = 15_000;
 
-/** Modèle local tel que le service le gère (`LocalLlama`, ou un faux en test). */
-export type ServiceLocalModel = LocalModel & { load?(): Promise<void>; unload?(): Promise<void> };
+/**
+ * Modèle local tel que le service le gère (`LocalLlama`, ou un faux en test). `retire` : retrait
+ * définitif d'une instance remplacée (plus jamais chargée).
+ */
+export type ServiceLocalModel = LocalModel & { load?(): Promise<void>; unload?(): Promise<void>; retire?(): Promise<void> };
+
+/** Retire une instance remplacée : jamais rechargée, déchargée dès qu'aucun appel ne la tient. */
+const retire = (m: ServiceLocalModel): Promise<void> => (m.retire ? m.retire() : (m.unload?.() ?? Promise.resolve()));
 
 /** Réglages dont un changement reconstruit les clients en ligne. */
 const CLIENT_KEYS = new Set(['models.roles', 'models.custom', 'models.ollama.base_url']);
@@ -98,6 +113,11 @@ export class AgentService {
   /** Paramètres du modèle local construit : identiques, il est gardé (pas de rechargement). */
   private localKey: string | null = null;
   private closed = false;
+  /**
+   * Modèle local vu par les tours : délègue à l'instance du moment, pour qu'un tour en cours
+   * passe au modèle reconstruit (l'ancien, retiré, n'est jamais rechargé).
+   */
+  private readonly localView: LocalModel;
 
   constructor(private readonly opts: AgentServiceOptions) {
     this.db = opts.db;
@@ -113,6 +133,17 @@ export class AgentService {
       ...(opts.fetch ? { fetch: opts.fetch } : {}),
       localFor: (id) => this.localFor(id),
     });
+    const service = this;
+    this.localView = {
+      kind: 'local',
+      provider: 'local',
+      online: false,
+      get modelId() {
+        return service.local?.modelId ?? 'local';
+      },
+      state: () => this.local?.state() ?? 'absent',
+      complete: (req) => this.local?.complete(req) ?? Promise.reject(new ModelError('provider', 'aucun modèle local')),
+    };
     this.registry = createRegistry({
       core: opts.server,
       fetch: opts.fetch ?? ((...args) => globalThis.fetch(...args)),
@@ -132,8 +163,12 @@ export class AgentService {
     this.listeners.push(listener);
   }
 
-  /** Lance un tour et rend son identifiant tout de suite. */
+  /**
+   * Lance un tour et rend son identifiant tout de suite. `state routing` part aussitôt (après la
+   * réponse), même si le tour attend la fin du précédent.
+   */
   ask(p: AskParams): { turnId: string } {
+    if (this.closed) throw new AgentClosedError();
     const turnId = randomUUID();
     // Jamais le texte : seulement sa longueur.
     appendAudit(this.db, { actor: 'user', action: 'agent.ask', payload: { turnId, trigger: p.trigger, length: p.text.length } });
@@ -141,9 +176,14 @@ export class AgentService {
     const controller = new AbortController();
     const previous = this.tail;
     const turn: RunningTurn = { turnId, controller, settled: Promise.resolve() };
+    const announced = new Promise<void>((r) =>
+      setImmediate(() => {
+        if (!controller.signal.aborted) this.emit({ kind: 'state', turnId, state: 'routing' });
+        r();
+      }),
+    );
     // Après la réponse RPC (`setImmediate`) et après la fin du tour précédent.
-    turn.settled = previous
-      .then(() => new Promise<void>((r) => setImmediate(r)))
+    turn.settled = Promise.all([previous, announced])
       .then(() => this.run(turn, p))
       .catch((e: unknown) => log.error('tour de l’agent', e instanceof Error ? e.name : 'erreur'))
       .finally(() => {
@@ -190,17 +230,22 @@ export class AgentService {
     this.clients.invalidate();
   }
 
-  /** Un modèle local vient d'être installé : rechargé s'il tient `local_simple`. */
-  localModelInstalled(_id: string): void {
+  /** Bibliothèque locale changée (installation, suppression) : modèle local reconstruit si besoin. */
+  localModelsChanged(): void {
     void this.rebuildLocal();
   }
 
-  /** Avant la suppression d'un modèle local : déchargé (processus arrêté). */
+  /** Avant la suppression d'un modèle local : ses instances sont retirées (processus arrêtés). */
   async releaseLocal(id: string): Promise<void> {
     const role = this.roleLocals.get(id);
     this.roleLocals.delete(id);
-    await role?.unload?.().catch(() => {});
-    if (this.local?.modelId === id) await this.local.unload?.().catch(() => {});
+    if (role) await retire(role).catch(() => {});
+    if (this.local?.modelId === id) {
+      const local = this.local;
+      this.local = null;
+      this.localKey = null;
+      await retire(local).catch(() => {});
+    }
   }
 
   /** État des modèles (`models.status`). */
@@ -276,7 +321,7 @@ export class AgentService {
     const locals = [this.local, ...this.roleLocals.values()];
     this.local = null;
     this.roleLocals.clear();
-    for (const l of locals) await l?.unload?.().catch(() => {});
+    for (const l of locals) if (l) await retire(l).catch(() => {});
   }
 
   // --- interne --------------------------------------------------------------------------
@@ -294,6 +339,8 @@ export class AgentService {
     }
     let result: TurnResult;
     try {
+      // Premier tour après le démarrage : le modèle local du palier est d'abord construit.
+      await this.localChain;
       result = await runTurn(
         {
           turnId,
@@ -302,7 +349,7 @@ export class AgentService {
           ...(p.conversationId !== undefined ? { conversationId: p.conversationId } : {}),
           signal,
         },
-        this.loopDeps(),
+        this.loopDeps(turnId, signal),
       );
     } catch (e) {
       // Base en échec avant la boucle (ouverture de la conversation…) : jamais le message.
@@ -330,18 +377,39 @@ export class AgentService {
     return { show, speak };
   }
 
-  private loopDeps(): LoopDeps {
+  private loopDeps(turnId: string, signal: AbortSignal): LoopDeps {
+    // `state routing` est déjà parti à la demande : celui de la boucle n'est pas répété.
+    let routingAnnounced = true;
+    const emit = (ev: AgentEventMessage) => {
+      if (routingAnnounced && ev.turnId === turnId && ev.kind === 'state' && ev.state === 'routing') {
+        routingAnnounced = false;
+        return;
+      }
+      this.emit(ev);
+    };
+    // Appels de Legba (résolution d'applications, Touch ID) abandonnés dès l'annulation du tour :
+    // refus immédiat. Les outils, eux, passent par le registre et sont attendus jusqu'au bout.
+    const server = this.opts.server;
+    const gateCore: CoreClient = {
+      request: ((method, params, opts) => untilAborted(server.request(method, params, opts), signal)) as CoreClient['request'],
+    };
+    const classify =
+      this.opts.classify ??
+      ((text: string, s: AbortSignal) =>
+        this.local instanceof LocalLlama
+          ? classifyLocal(text, this.local, { signal: s })
+          : Promise.reject(new ModelError('provider', 'aucun classifieur')));
     return {
       db: this.db,
       registry: this.registry,
-      core: this.opts.server,
+      core: gateCore,
       broker: this.broker,
-      emit: (ev) => this.emit(ev),
+      emit,
       keys: this.opts.keys,
       clients: this.clients,
-      local: this.local,
+      local: this.localView,
       undo: this.undoStore,
-      ...(this.opts.classify ? { classify: this.opts.classify } : {}),
+      classify,
       localModelPresent: (id) => this.opts.store()?.find(id) !== undefined,
       settings: this.settings,
       now: this.now,
@@ -356,14 +424,28 @@ export class AgentService {
     return this.selection;
   }
 
-  /** Modèle de la bibliothèque qui tient un rôle : `local_simple` s'il s'agit du même, sinon chargé à la demande. */
+  /**
+   * Modèle de la bibliothèque qui tient un rôle, vu par les tours : délègue à l'instance du
+   * moment (`local_simple` s'il s'agit du même, sinon une instance chargée à la demande).
+   */
   private localFor(id: string): ModelClient | null {
+    if (!this.roleInstance(id)) return null;
+    return {
+      kind: 'local',
+      provider: 'local',
+      modelId: id,
+      online: false,
+      complete: (req) => this.roleInstance(id)?.complete(req) ?? Promise.reject(new ModelError('provider', 'modèle local absent')),
+    };
+  }
+
+  private roleInstance(id: string): ServiceLocalModel | null {
     if (this.local?.modelId === id) return this.local;
     const cached = this.roleLocals.get(id);
     if (cached) return cached;
     const installed = this.opts.store()?.find(id);
     const selection = this.selection;
-    if (!installed || !selection || !this.opts.modelsDir) return null;
+    if (!installed || !selection || !this.opts.modelsDir || this.closed) return null;
     const client = this.createLocal({
       modelsDir: this.opts.modelsDir,
       model: { id: installed.id, file: installed.file },
@@ -415,7 +497,7 @@ export class AgentService {
               enabled: prefs.enabled,
             })
           : null;
-      for (const old of previous) if (old && old !== this.local) void old.unload?.().catch(() => {});
+      for (const old of previous) if (old && old !== this.local) void retire(old).catch(() => {});
       this.loadIfResident(sel);
     });
     this.localChain = next.catch(() => {});

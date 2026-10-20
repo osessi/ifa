@@ -120,6 +120,40 @@ afterEach(() => {
 });
 
 describe('LocalLlama', () => {
+  it('retired_model_is_unloaded_and_never_loaded_again', async () => {
+    const fake = fakeBackend({ agent: [reply({ response: 'Oui.' })] });
+    const local = new LocalLlama({ modelsDir: modelsDirWith(cpuS.file), model: cpuS, tier: 'cpu-s', hardware: hw, residency: 'resident', backend: fake.backend });
+    await local.load();
+    await local.retire();
+    expect(fake.disposed()).toBe(1);
+    expect(local.state()).toBe('unavailable');
+    await expect(local.load()).rejects.toMatchObject({ name: 'ModelError', code: 'provider' });
+    await expect(local.complete(request())).rejects.toMatchObject({ name: 'ModelError', code: 'provider' });
+    expect(fake.loads).toHaveLength(1);
+  });
+
+  it('retire_during_a_call_unloads_when_the_call_ends', async () => {
+    const fake = fakeBackend({ agent: [reply({ response: 'Fini.' })], delayMs: 20 });
+    const local = new LocalLlama({ modelsDir: modelsDirWith(cpuS.file), model: cpuS, tier: 'cpu-s', hardware: hw, residency: 'resident', backend: fake.backend });
+    const pending = local.complete(request());
+    await new Promise((r) => setTimeout(r, 5));
+    await local.retire();
+    expect(fake.disposed()).toBe(0);
+    expect((await pending).text).toBe('Fini.');
+    await vi.waitFor(() => expect(fake.disposed()).toBe(1));
+    expect(fake.loads).toHaveLength(1);
+  });
+
+  it('retire_during_load_disposes_the_loaded_model', async () => {
+    const fake = fakeBackend({ loadMs: 20 });
+    const local = new LocalLlama({ modelsDir: modelsDirWith(cpuS.file), model: cpuS, tier: 'cpu-s', hardware: hw, residency: 'resident', backend: fake.backend });
+    const loading = local.load();
+    await local.retire();
+    await loading;
+    expect(fake.disposed()).toBe(1);
+    expect(fake.loads).toHaveLength(1);
+  });
+
   it('local_model_returns_function_calls', async () => {
     const fake = fakeBackend({
       agent: [

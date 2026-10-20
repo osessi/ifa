@@ -26,6 +26,28 @@ export interface GateDeps {
   policy: LegbaPolicy;
   broker: ConfirmBroker;
   core: CoreClient;
+  /**
+   * Annulation du tour : la résolution des applications et l'invite Touch ID sont abandonnées
+   * tout de suite (refus). Une réponse tardive du cœur est ignorée ; un jeton émis sans être
+   * utilisé expire de lui-même.
+   */
+  signal?: AbortSignal;
+}
+
+/** Tour annulé pendant une attente de Legba : la demande vaut refus. */
+const isCancelled = (e: unknown, signal?: AbortSignal): boolean =>
+  signal?.aborted === true || (e instanceof Error && e.name === 'AbortError');
+
+/** Appel du cœur abandonné dès l'annulation du tour (la réponse tardive est ignorée). */
+export function untilAborted<T>(pending: Promise<T>, signal?: AbortSignal): Promise<T> {
+  if (!signal) return pending;
+  pending.catch(() => {});
+  if (signal.aborted) return Promise.reject(new DOMException('tour annulé', 'AbortError'));
+  return new Promise<T>((resolve, reject) => {
+    const onAbort = () => reject(new DOMException('tour annulé', 'AbortError'));
+    signal.addEventListener('abort', onAbort, { once: true });
+    pending.then(resolve, reject).finally(() => signal.removeEventListener('abort', onAbort));
+  });
 }
 
 export type GateVerdict = 'run' | 'denied' | 'refused';
@@ -45,7 +67,9 @@ export async function gate<I>(call: GateCall<I>, deps: GateDeps): Promise<GateRe
   const risk = effectiveRisk(spec);
   const names = spec.targets?.(input).apps ?? [];
   // Sans application visée, aucune attente : la demande de confirmation part tout de suite.
-  const apps = names.length > 0 ? await resolveApps(deps.core, names) : [];
+  const resolved = names.length > 0 ? await resolveApps(deps.core, names, deps.signal) : [];
+  const cancelled = resolved === 'cancelled';
+  const apps = cancelled ? undefined : resolved;
   const decision = decide(spec, input, { tainted: call.tainted, apps }, deps.policy);
   const audit = (extra: { outcome?: DecisionOutcome; reason?: 'denied_tool' | 'denied_target' | 'no_approval_action' }) =>
     auditDecision(deps.db, {
@@ -59,6 +83,12 @@ export async function gate<I>(call: GateCall<I>, deps: GateDeps): Promise<GateRe
       tainted: call.tainted,
       input,
     });
+
+  // Tour annulé (pendant la résolution des applications ou avant) : refus, sans rien demander.
+  if (cancelled || deps.signal?.aborted) {
+    audit({ outcome: 'refused' });
+    return { verdict: 'refused' };
+  }
 
   if (decision.kind === 'confirm' || decision.kind === 'biometric') {
     auditRequest(deps.db, {
@@ -114,33 +144,40 @@ export async function gate<I>(call: GateCall<I>, deps: GateDeps): Promise<GateRe
         audit({ outcome: 'refused', reason: 'no_approval_action' });
         return { verdict: 'refused' };
       }
-      const { outcome, token } = await askBiometric(deps.core, action);
+      const { outcome, token } = await askBiometric(deps.core, action, deps.signal);
       audit({ outcome });
       return outcome === 'approved' && token ? { verdict: 'run', approval: token } : { verdict: 'refused' };
     }
   }
 }
 
-/** Identifiants de bundle des applications visées ; `undefined` si l'une n'est pas résolue. */
-async function resolveApps(core: CoreClient, names: string[]): Promise<string[] | undefined> {
+/**
+ * Identifiants de bundle des applications visées ; `undefined` si l'une n'est pas résolue,
+ * `cancelled` si le tour est annulé pendant la résolution.
+ */
+async function resolveApps(core: CoreClient, names: string[], signal?: AbortSignal): Promise<string[] | undefined | 'cancelled'> {
   try {
     const ids: string[] = [];
-    for (const name of names) ids.push((await core.request('apps.resolve', { name })).bundleId);
+    for (const name of names) ids.push((await untilAborted(core.request('apps.resolve', { name }), signal)).bundleId);
     return ids;
-  } catch {
-    return undefined;
+  } catch (e) {
+    return isCancelled(e, signal) ? 'cancelled' : undefined;
   }
 }
 
 async function askBiometric(
   core: CoreClient,
   action: ApprovalAction,
+  signal?: AbortSignal,
 ): Promise<{ outcome: DecisionOutcome; token?: string }> {
   try {
-    const res = await core.request('auth.biometric', { action }, { timeoutMs: BIOMETRIC_TIMEOUT_MS });
+    const res = await untilAborted(core.request('auth.biometric', { action }, { timeoutMs: BIOMETRIC_TIMEOUT_MS }), signal);
+    // Annulé pendant que la réponse arrivait : jeton jamais utilisé.
+    if (signal?.aborted) return { outcome: 'refused' };
     if (!res.ok || !res.token) return { outcome: 'refused' };
     return { outcome: 'approved', token: res.token };
   } catch (e) {
+    if (isCancelled(e, signal)) return { outcome: 'refused' };
     if (e instanceof RemoteError && e.code === PLATFORM_UNSUPPORTED) return { outcome: 'unavailable' };
     if (e instanceof RemoteError && e.code === REMOTE_TIMEOUT) return { outcome: 'timeout' };
     return { outcome: 'error' };

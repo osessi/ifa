@@ -1,3 +1,4 @@
+import { closeSync, mkdirSync, openSync, ftruncateSync } from 'node:fs';
 import { join } from 'node:path';
 import { PassThrough } from 'node:stream';
 import { afterEach, describe, expect, it, vi } from 'vitest';
@@ -7,7 +8,8 @@ import { applyPreset } from '../src/models/roles.js';
 import type { CloudModelConfig } from '../src/models/cloud.js';
 import type { ModelClient } from '../src/models/types.js';
 import { RpcServer } from '../src/rpc/server.js';
-import { FakeModel, callTools, say } from './fakes/fakeModel.js';
+import { LOCAL_MODELS } from '../src/models/local/tiers.js';
+import { FakeModel, callTools, say, type FakeStep } from './fakes/fakeModel.js';
 import { KEY_A, useTempDir } from './helpers.js';
 
 const tmp = useTempDir();
@@ -278,10 +280,11 @@ describe('agent RPC', () => {
     expect(ofTurn(b, first).at(-1)).toMatchObject({ kind: 'error', code: 'cancelled' });
     expect(ofTurn(b, first).some((e) => e.kind === 'done')).toBe(false);
     expect(ofTurn(b, second).at(-1)).toMatchObject({ kind: 'done', text: 'Deuxième.' });
-    // Un seul tour à la fois : le second ne commence qu'une fois le premier terminé.
+    // Un seul tour à la fois : le second n'annonce que `state routing` avant la fin du premier.
     const firstEnd = b.events.lastIndexOf(ofTurn(b, first).at(-1)!);
-    const secondStart = b.events.indexOf(ofTurn(b, second)[0]!);
-    expect(firstEnd).toBeLessThan(secondStart);
+    const secondRoute = b.events.findIndex((e) => e.turnId === second && e.kind === 'route');
+    expect(firstEnd).toBeLessThan(secondRoute);
+    expect(ofTurn(b, second).filter((e) => e.kind === 'state' && e.state === 'routing')).toHaveLength(1);
   });
 
   it('turns_run_one_at_a_time', async () => {
@@ -296,7 +299,8 @@ describe('agent RPC', () => {
     await until(() => b.coreCalls.some((c) => c.method === 'system.search'), 'outil en cours');
     const second = (await b.call('agent.ask', { text: 'laisse tomber', trigger: 'text' })).result.turnId;
     for (let i = 0; i < 50; i++) await tick();
-    expect(ofTurn(b, second)).toEqual([]);
+    // En attente : seulement `state routing`, annoncé dès la demande.
+    expect(ofTurn(b, second).map(label)).toEqual(['state routing']);
     release();
     await until(finished(b, second), 'fin du second tour');
     expect(ofTurn(b, first).at(-1)).toMatchObject({ kind: 'error', code: 'cancelled' });
@@ -532,5 +536,179 @@ describe('agent RPC', () => {
     await b.call('settings.set', { key: 'models.local.suggested_tier', value: 'cpu-m' });
     for (let i = 0; i < 20; i++) await tick();
     expect(built).toHaveLength(2);
+  });
+
+  it('cancel_during_app_resolution_frees_the_next_turn', async () => {
+    // Résolution d'application jamais rendue par le cœur (comme une invite Touch ID ouverte) :
+    // l'annulation refuse tout de suite, le tour suivant n'attend pas.
+    const cloud = new FakeModel([callTools({ name: 'apps_open', args: { name: 'Notes' } }), say('Ensuite.')]);
+    const b = brain({ cloud: { [DEEPSEEK]: cloud }, core: { 'apps.resolve': () => new Promise(() => {}) } });
+    await ready(b);
+    const first = (await b.call('agent.ask', { text: 'ouvre Notes', trigger: 'text' })).result.turnId;
+    await until(() => b.coreCalls.some((c) => c.method === 'apps.resolve'), 'résolution en cours');
+    const second = (await b.call('agent.ask', { text: 'non, laisse', trigger: 'text' })).result.turnId;
+    await until(finished(b, second), 'fin du second tour');
+    expect(ofTurn(b, first).at(-1)).toMatchObject({ kind: 'error', code: 'cancelled' });
+    expect(ofTurn(b, first).find((e) => e.kind === 'tool')).toMatchObject({ tool: 'apps_open', status: 'refused' });
+    expect(b.events.some((e) => e.kind === 'confirm')).toBe(false);
+    expect(b.coreCalls.some((c) => c.method === 'system.open')).toBe(false);
+    expect(ofTurn(b, second).at(-1)).toMatchObject({ kind: 'done', text: 'Ensuite.' });
+  });
+
+  it('ask_after_close_is_refused', async () => {
+    const b = brain();
+    await ready(b);
+    await b.ctx.agent!.close();
+    const r = await b.call('agent.ask', { text: 'salut', trigger: 'text' });
+    expect(r.error).toMatchObject({ code: -32603, message: 'Agent stopped' });
+    expect(b.events).toEqual([]);
+  });
+
+  it('failed_service_build_leaves_brain_uninitialized', async () => {
+    let failures = 1;
+    const input = new PassThrough();
+    const output = new PassThrough();
+    const server = new RpcServer(input, output);
+    const agentDeps = {
+      get home() {
+        if (failures-- > 0) throw new Error('construction impossible');
+        return join(tmp(), 'home');
+      },
+    };
+    const ctx = registerHandlers(server, '0.1.0', { agent: agentDeps });
+    server.start();
+    const replies: any[] = [];
+    let buf = '';
+    output.setEncoding('utf8');
+    output.on('data', (d: string) => {
+      buf += d;
+      let i;
+      while ((i = buf.indexOf('\n')) >= 0) {
+        replies.push(JSON.parse(buf.slice(0, i)));
+        buf = buf.slice(i + 1);
+      }
+    });
+    const call = async (id: number, method: string, params?: object) => {
+      input.write(JSON.stringify({ jsonrpc: '2.0', id, method, params }) + '\n');
+      await until(() => replies.some((r) => r.id === id), method);
+      return replies.find((r) => r.id === id);
+    };
+    const dbPath = join(tmp(), 'ifa.db');
+    const stderr = vi.spyOn(process.stderr, 'write').mockImplementation(() => true);
+    try {
+      expect((await call(1, 'brain.init', { dbPath, dbKeyHex: KEY_A, hardware: HARDWARE })).error.code).toBe(-32603);
+      expect(ctx.db).toBeNull();
+      expect(ctx.agent).toBeNull();
+      expect((await call(2, 'settings.get', { key: 'x' })).error.code).toBe(-32001);
+      // Nouvel essai : réussit (la base n'est pas restée ouverte à moitié).
+      expect((await call(3, 'brain.init', { dbPath, dbKeyHex: KEY_A, hardware: HARDWARE })).result).toEqual({ ok: true });
+      expect(ctx.agent).not.toBeNull();
+    } finally {
+      stderr.mockRestore();
+      await ctx.agent?.close();
+      ctx.db?.close();
+    }
+  });
+});
+
+/** Faux modèle local suivi : chargements, retraits, état chargé. */
+type TrackedLocal = FakeModel & { id: string; loads: number; retires: number; loaded: boolean };
+function trackedLocal(id: string, script: FakeStep[], state: 'ready' | 'absent' = 'ready'): TrackedLocal {
+  const m = Object.assign(new FakeModel(script, { kind: 'local', modelId: id, state }), { id, loads: 0, retires: 0, loaded: false });
+  Object.assign(m, {
+    load: async () => {
+      m.loads++;
+      m.loaded = true;
+    },
+    unload: async () => {
+      m.loaded = false;
+    },
+    retire: async () => {
+      m.retires++;
+      m.loaded = false;
+    },
+  });
+  return m;
+}
+
+/** GGUF recommandé « installé » : fichier creux de la taille attendue. */
+function installRecommended(modelsDir: string, id: string): void {
+  const entry = LOCAL_MODELS.find((m) => m.id === id)!;
+  mkdirSync(join(modelsDir, 'llm'), { recursive: true });
+  const fd = openSync(join(modelsDir, 'llm', entry.file), 'w');
+  ftruncateSync(fd, entry.sizeBytes!);
+  closeSync(fd);
+}
+
+describe('agent RPC, modèle local remplacé', () => {
+  const SMALL = 'qwen3-1.7b-q4km';
+  const MEDIUM = 'qwen3-4b-instruct-2507-q4km';
+
+  async function localBrain(scripts: Record<string, FakeStep[][]>, states: Record<string, 'ready' | 'absent'> = {}) {
+    let release!: () => void;
+    const held = new Promise<void>((r) => (release = r));
+    const built: TrackedLocal[] = [];
+    const b = brain({
+      core: { 'system.search': () => held.then(() => ({ items: [] })) },
+      createLocal: (o) => {
+        const m = trackedLocal(o.model.id, scripts[o.model.id]?.shift() ?? [], states[o.model.id] ?? 'ready');
+        built.push(m);
+        return m;
+      },
+    });
+    const modelsDir = join(tmp(), 'models');
+    installRecommended(modelsDir, MEDIUM);
+    expect((await b.call('brain.init', { dbPath: join(tmp(), 'ifa.db'), dbKeyHex: KEY_A, hardware: HARDWARE, modelsDir })).result).toEqual({
+      ok: true,
+    });
+    await until(() => built.length === 1, 'modèle local construit');
+    return { b, built, release };
+  }
+
+  it('replaced_local_model_is_retired_mid_turn', async () => {
+    const { b, built, release } = await localBrain({
+      [SMALL]: [[callTools({ name: 'files_search', args: { query: 'rapport' } })]],
+      [MEDIUM]: [[say('Rien trouvé.')]],
+    });
+    await until(() => built[0]!.loads === 1, 'modèle résident chargé');
+    const { turnId } = (await b.call('agent.ask', { text: 'cherche le rapport', trigger: 'text' })).result;
+    await until(() => b.coreCalls.some((c) => c.method === 'system.search'), 'outil en cours');
+    // Changement de modèle pendant que le tour attend son outil.
+    await b.call('settings.set', { key: 'models.local.model', value: MEDIUM });
+    await until(() => built.length === 2 && built[0]!.retires === 1, 'ancien modèle retiré');
+    release();
+    await until(finished(b, turnId), 'fin du tour');
+    expect(ofTurn(b, turnId).at(-1)).toMatchObject({ kind: 'done', text: 'Rien trouvé.' });
+    const [old, current] = built as [TrackedLocal, TrackedLocal];
+    // Le second appel du tour est allé au nouveau modèle ; l'ancien n'est jamais rechargé.
+    expect(old.calls).toBe(1);
+    expect(current.calls).toBe(1);
+    expect(old.loads).toBe(1);
+    expect(old.loaded).toBe(false);
+    expect(current.id).toBe(MEDIUM);
+  });
+
+  it('replaced_role_model_is_retired_mid_turn', async () => {
+    // `general` tenu par un modèle de la bibliothèque ; `local_simple` absent.
+    const { b, built, release } = await localBrain(
+      { [MEDIUM]: [[callTools({ name: 'files_search', args: { query: 'rapport' } })], [say('Rien.')]] },
+      { [SMALL]: 'absent' },
+    );
+    await b.call('settings.set', { key: 'models.roles', value: { general: { provider: 'local', model: MEDIUM }, complex: null, vision: null } });
+    const { turnId } = (await b.call('agent.ask', { text: 'cherche le rapport', trigger: 'text' })).result;
+    await until(() => b.coreCalls.some((c) => c.method === 'system.search'), 'outil en cours');
+    const role = built.find((m) => m.id === MEDIUM)!;
+    expect(role.calls).toBe(1);
+    // Profil changé : modèles reconstruits, l'instance du rôle est retirée.
+    await b.call('settings.set', { key: 'resources.profile', value: 'ultralight' });
+    await until(() => role.retires === 1, 'instance du rôle retirée');
+    release();
+    await until(finished(b, turnId), 'fin du tour');
+    expect(ofTurn(b, turnId).at(-1)).toMatchObject({ kind: 'done', text: 'Rien.' });
+    const roles = built.filter((m) => m.id === MEDIUM);
+    expect(roles).toHaveLength(2);
+    expect(roles[0]!.calls).toBe(1);
+    expect(roles[1]!.calls).toBe(1);
+    expect(roles[0]!.loads).toBe(0);
   });
 });

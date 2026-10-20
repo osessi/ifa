@@ -374,6 +374,76 @@ describe('gate', () => {
     db.close();
   });
 
+  it('cancel_during_biometric_refuses_at_once', async () => {
+    const db = openDb();
+    let answer!: (v: unknown) => void;
+    const core = fakeCore(() => new Promise((r) => (answer = r)));
+    const controller = new AbortController();
+    const pending = gate(
+      { turnId: 't1', callId: 'c1', spec: trashSpec, input: { path: '/h/a.txt' }, trigger: 'text', tainted: false },
+      { ...deps(db, core), signal: controller.signal },
+    );
+    await vi.waitFor(() => expect(core.calls.map((c) => c[0])).toEqual(['auth.biometric']));
+    controller.abort();
+    expect(await pending).toEqual({ verdict: 'refused' });
+    // Réponse tardive du cœur (jeton émis) : ignorée.
+    answer({ ok: true, token: 'tardif' });
+    await new Promise((r) => setImmediate(r));
+    expect(auditRows(db, 'tool.decision')).toEqual([expect.objectContaining({ decision: 'biometric', outcome: 'refused' })]);
+    db.close();
+  });
+
+  it('core_abort_during_biometric_refuses', async () => {
+    const db = openDb();
+    // Appel du cœur abandonné par l'appelant (tour annulé) : refus, jamais `error`.
+    const core = fakeCore(() => Promise.reject(new DOMException('tour annulé', 'AbortError')));
+    const r = await gate(
+      { turnId: 't1', callId: 'c1', spec: trashSpec, input: { path: '/h/a.txt' }, trigger: 'text', tainted: false },
+      deps(db, core),
+    );
+    expect(r).toEqual({ verdict: 'refused' });
+    expect(auditRows(db, 'tool.decision')[0]).toMatchObject({ outcome: 'refused' });
+    db.close();
+  });
+
+  it('cancel_during_app_resolution_refuses_without_asking', async () => {
+    const db = openDb();
+    const events: AgentEventMessage[] = [];
+    const calls: string[] = [];
+    const core: CoreClient = {
+      request: ((method: string) => {
+        calls.push(method);
+        return new Promise(() => {});
+      }) as CoreClient['request'],
+    };
+    const controller = new AbortController();
+    const appSpec = spec('apps_open', 'external', true, { targets: (i) => ({ apps: [i.name ?? ''] }) });
+    const pending = gate(
+      { turnId: 't1', callId: 'c1', spec: appSpec, input: { name: 'Notes' }, trigger: 'text', tainted: false },
+      { ...deps(db, core, events), signal: controller.signal },
+    );
+    await vi.waitFor(() => expect(calls).toEqual(['apps.resolve']));
+    controller.abort();
+    expect(await pending).toEqual({ verdict: 'refused' });
+    expect(events).toEqual([]);
+    expect(auditRows(db, 'tool.decision')[0]).toMatchObject({ outcome: 'refused' });
+    db.close();
+  });
+
+  it('already_cancelled_turn_never_asks', async () => {
+    const db = openDb();
+    const events: AgentEventMessage[] = [];
+    const controller = new AbortController();
+    controller.abort();
+    const r = await gate(
+      { turnId: 't1', callId: 'c1', spec: spec('notes_write', 'local_write', true), input: {}, trigger: 'text', tainted: false },
+      { ...deps(db, fakeCore(() => Promise.resolve({ ok: true })), events), signal: controller.signal },
+    );
+    expect(r).toEqual({ verdict: 'refused' });
+    expect(events).toEqual([]);
+    db.close();
+  });
+
   it('denied_tool_is_denied_without_asking', async () => {
     const db = openDb();
     const events: AgentEventMessage[] = [];

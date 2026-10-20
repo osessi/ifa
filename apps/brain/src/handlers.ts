@@ -8,12 +8,11 @@ import { verifyAudit } from './audit/log.js';
 import { LocalModelStore, LocalStoreError, type LocalStoreDeps } from './models/local/download.js';
 import { readLocalPrefs, selectTier } from './models/local/tiers.js';
 import { settingsFromDb } from './tools/registry.js';
-import { AgentService, type AgentServiceOptions } from './agent/service.js';
+import { AgentClosedError, AgentService, type AgentServiceOptions } from './agent/service.js';
 import { CATALOG } from './models/catalog.js';
 import { applyPreset } from './models/roles.js';
 import { usageSummary } from './models/usage.js';
 import { SecretStore } from './secrets/store.js';
-
 
 export interface BrainContext {
   db: Db | null;
@@ -63,28 +62,37 @@ export function registerHandlers(server: RpcServer, version: string, deps: Handl
       if (ctx.db.path === resolve(dbPath) && sameKey(initKeyHex, dbKeyHex)) return { ok: true as const };
       throw new RpcError(ErrorCode.Internal, 'Brain already initialized with a different database or key');
     }
+    let opened: Db;
     try {
-      ctx.db = openDatabase(dbPath, dbKeyHex);
-      initKeyHex = dbKeyHex;
-      ctx.modelsDir = modelsDir ? resolve(modelsDir) : null;
-      ctx.hardware = hardware ?? null;
+      opened = openDatabase(dbPath, dbKeyHex);
     } catch (e) {
       if (e instanceof WrongKeyError) throw new RpcError(ErrorCode.DbLocked, 'Database is locked');
       throw e;
     }
-    const agentDeps = deps.agent ?? {};
-    ctx.agent = new AgentService({
-      ...agentDeps,
-      db: ctx.db,
-      server,
-      keys,
-      modelsDir: ctx.modelsDir,
-      store: () => (ctx.modelsDir ? localModels() : null),
-      hardware: hardwareInfo,
-    });
+    // Tout est construit avant d'engager le contexte : un échec laisse le cerveau non initialisé.
+    const dir = modelsDir ? resolve(modelsDir) : null;
+    let service: AgentService;
+    try {
+      service = new AgentService({
+        ...(deps.agent ?? {}),
+        db: opened,
+        server,
+        keys,
+        modelsDir: dir,
+        store: () => (ctx.modelsDir ? localModels() : null),
+        hardware: hardwareInfo,
+      });
+    } catch (e) {
+      opened.close();
+      throw e;
+    }
+    ctx.db = opened;
+    initKeyHex = dbKeyHex;
+    ctx.modelsDir = dir;
+    ctx.hardware = hardware ?? null;
+    ctx.agent = service;
     server.markInitialized();
     // En arrière-plan, après la réponse : palier, modèle local (chargé s'il est résident).
-    const service = ctx.agent;
     setImmediate(() => void service.start().catch(() => {}));
     return { ok: true as const };
   });
@@ -104,7 +112,7 @@ export function registerHandlers(server: RpcServer, version: string, deps: Handl
       ...deps,
       onProgress: (progress) => {
         server.notify('models.local.progress', progress);
-        if (progress.state === 'done') ctx.agent?.localModelInstalled(progress.id);
+        if (progress.state === 'done') ctx.agent?.localModelsChanged();
       },
     });
     return ctx.localModels;
@@ -132,18 +140,25 @@ export function registerHandlers(server: RpcServer, version: string, deps: Handl
   server.register('models.local.cancel', async ({ id }) => ({ ok: localModels().cancel(id) }));
   server.register('models.local.delete', async ({ id }) => {
     try {
-      // Processus du modèle arrêté avant de retirer son fichier.
+      // Processus du modèle arrêté avant de retirer son fichier ; reconstruit même en cas d'échec.
       await ctx.agent?.releaseLocal(id);
-      const ok = await localModels().delete(id);
-      ctx.agent?.localModelInstalled(id);
-      return { ok };
+      return { ok: await localModels().delete(id) };
     } catch (e) {
       return localError(e);
+    } finally {
+      ctx.agent?.localModelsChanged();
     }
   });
 
   // Agent : `agent.ask` rend la main tout de suite, le tour tourne hors de la file RPC.
-  server.register('agent.ask', async (params) => agent().ask(params));
+  server.register('agent.ask', async (params) => {
+    try {
+      return agent().ask(params);
+    } catch (e) {
+      if (e instanceof AgentClosedError) throw new RpcError(ErrorCode.Internal, 'Agent stopped');
+      throw e;
+    }
+  });
   server.register('agent.confirm', async ({ requestId, approved, approval }) => ({
     ok: agent().confirm(requestId, approved, approval),
   }));

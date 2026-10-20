@@ -70,6 +70,8 @@ export class LocalLlama implements ModelClient {
   private lastEvaluation: ChatResponse['lastEvaluation'] | null = null;
   private crashes = 0;
   private unavailable = false;
+  /** Remplacé (réglages changés, modèle supprimé) : plus jamais chargé. */
+  private retired = false;
 
   constructor(opts: LocalLlamaOptions) {
     this.modelId = opts.model.id;
@@ -93,6 +95,7 @@ export class LocalLlama implements ModelClient {
 
   /** `ready` : fichier présent (chargé, ou chargeable à la demande). */
   state(): LocalModelState {
+    if (this.retired) return 'unavailable';
     if (!this.enabled) return 'disabled';
     if (this.unavailable) return 'unavailable';
     if (this.loading) return 'loading';
@@ -103,6 +106,16 @@ export class LocalLlama implements ModelClient {
   /** Charge le modèle (idempotent). Fichier absent ou désactivé : `ModelError('provider')`. */
   async load(): Promise<void> {
     await this.ensureLoaded();
+  }
+
+  /**
+   * Retrait définitif : l'instance n'est plus jamais chargée (tout appel suivant échoue) ; le
+   * modèle est déchargé tout de suite, ou à la fin de l'appel en cours.
+   */
+  async retire(): Promise<void> {
+    this.retired = true;
+    this.clearIdle();
+    if (this.active === 0) await this.unload();
   }
 
   async unload(): Promise<void> {
@@ -116,6 +129,7 @@ export class LocalLlama implements ModelClient {
   }
 
   private ensureLoaded(): Promise<LoadedModel> {
+    if (this.retired) return Promise.reject(new ModelError('provider', 'modèle local retiré'));
     if (this.loaded) return Promise.resolve(this.loaded);
     if (this.loading) return this.loading;
     if (!this.enabled) return Promise.reject(new ModelError('provider', 'modèle local désactivé'));
@@ -161,7 +175,8 @@ export class LocalLlama implements ModelClient {
       }
     } finally {
       this.active--;
-      this.armIdle();
+      if (this.retired && this.active === 0) void this.unload().catch((e: unknown) => log.warn('déchargement du modèle local :', e));
+      else this.armIdle();
     }
   }
 
