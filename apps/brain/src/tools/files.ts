@@ -28,8 +28,14 @@ export interface FoundFile {
   kind: string;
   /** Nom du dossier parent : distingue deux éléments de même nom. */
   parent: string;
-  /** Date de modification, ISO 8601. */
-  modifiedAt: string;
+  /** Date de modification, ISO 8601 ; `null` si le système en rend une invalide. */
+  modifiedAt: string | null;
+}
+
+/** Millisecondes depuis l'époque → ISO 8601 ; date hors des bornes de `Date` → `null`. */
+function isoDate(ms: number): string | null {
+  const d = new Date(ms);
+  return Number.isNaN(d.getTime()) ? null : d.toISOString();
 }
 
 export interface SearchResult {
@@ -68,7 +74,7 @@ export function filesSearchTool(deps: ToolDeps): ToolSpec<SearchInput, SearchRes
           name: it.name,
           kind: it.kind,
           parent: it.parent,
-          modifiedAt: new Date(it.modifiedAt).toISOString(),
+          modifiedAt: isoDate(it.modifiedAt),
         }));
       return { items: kept, ambiguous: kept.length > 1 };
     },
@@ -164,10 +170,17 @@ const moveInput = z.object({
 });
 type MoveInput = z.infer<typeof moveInput>;
 
-export function filesMoveTool(deps: ToolDeps): ToolSpec<MoveInput, { moved: true }> {
+export interface MoveResult {
+  from: string;
+  /** Emplacement final (dans le dossier de destination s'il existait). */
+  movedPath: string;
+  [UNDO_TOKEN]?: string;
+}
+
+export function filesMoveTool(deps: ToolDeps): ToolSpec<MoveInput, MoveResult> {
   return {
     name: 'files_move',
-    description: "Déplace ou renomme un fichier ou un dossier. Demande toujours l'accord de l'utilisateur.",
+    description: "Déplace ou renomme un fichier ou un dossier (annulable). Demande toujours l'accord de l'utilisateur.",
     risk: 'local_write',
     sideEffects: true,
     output: 'trusted',
@@ -176,12 +189,20 @@ export function filesMoveTool(deps: ToolDeps): ToolSpec<MoveInput, { moved: true
     approval: (i) => ({ tool: 'system.move', params: { from: i.from, to: i.to } }),
     summarize: (i) => `Déplacer « ${baseName(i.from)} » vers ${i.to}`,
     async run(i: MoveInput, ctx: ToolCtx) {
-      await deps.core.request('system.move', {
+      const res = await deps.core.request('system.move', {
         from: i.from,
         to: i.to,
         ...(ctx.approval ? { approval: ctx.approval } : {}),
       });
-      return { moved: true };
+      const out: MoveResult = { from: i.from, movedPath: res.movedPath ?? i.to };
+      if (res.undoToken) out[UNDO_TOKEN] = res.undoToken;
+      return out;
+    },
+    async undo(out: MoveResult) {
+      const token = out[UNDO_TOKEN];
+      if (!token) throw new ToolError('undo_unavailable', 'Annulation impossible.');
+      // Jeton lié par le cœur à ce déplacement inverse exact (élément déplacé → emplacement d'origine).
+      await deps.core.request('system.move', { from: out.movedPath, to: out.from, approval: token });
     },
   };
 }

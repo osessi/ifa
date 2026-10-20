@@ -56,16 +56,36 @@ const forecastSchema = z.object({
   }),
 });
 
-async function getJson<T>(deps: ToolDeps, url: string, schema: z.ZodType<T>, signal: AbortSignal): Promise<T> {
+/** Requête interrompue : annulée par l'utilisateur (tour annulé) ou délai dépassé. */
+function interrupted(cancel: AbortSignal): ToolError {
+  return cancel.aborted
+    ? new ToolError('cancelled', 'Demande annulée.')
+    : new ToolError('timeout', 'Le service météo ne répond pas.');
+}
+
+async function getJson<T>(
+  deps: ToolDeps,
+  url: string,
+  schema: z.ZodType<T>,
+  signals: { cancel: AbortSignal; any: AbortSignal },
+): Promise<T> {
   let res: Response;
   try {
-    res = await deps.fetch(url, { signal, headers: { accept: 'application/json' } });
+    res = await deps.fetch(url, { signal: signals.any, headers: { accept: 'application/json' } });
   } catch {
-    if (signal.aborted) throw new ToolError('timeout', 'Le service météo ne répond pas.');
+    if (signals.any.aborted) throw interrupted(signals.cancel);
     throw new ToolError('network', 'Service météo injoignable.');
   }
   if (!res.ok) throw new ToolError('network', 'Service météo indisponible.');
-  const parsed = schema.safeParse(await res.json().catch(() => undefined));
+  let body: unknown;
+  try {
+    body = await res.json();
+  } catch {
+    // Interruption pendant la lecture du corps : même issue que pendant la requête.
+    if (signals.any.aborted) throw interrupted(signals.cancel);
+    throw new ToolError('network', 'Réponse météo illisible.');
+  }
+  const parsed = schema.safeParse(body);
   if (!parsed.success) throw new ToolError('network', 'Réponse météo illisible.');
   return parsed.data;
 }
@@ -88,10 +108,10 @@ export function weatherTool(deps: ToolDeps): ToolSpec<Input, Weather> {
       const home = deps.settings.get('user.home_city');
       const place = i.place ?? (typeof home === 'string' && home.trim() !== '' ? home.trim() : undefined);
       if (!place) throw new ToolError('place_required', 'Pour quelle ville ?');
-      const signal = AbortSignal.any([ctx.signal, AbortSignal.timeout(WEATHER_TIMEOUT_MS)]);
+      const signals = { cancel: ctx.signal, any: AbortSignal.any([ctx.signal, AbortSignal.timeout(WEATHER_TIMEOUT_MS)]) };
 
       const query = new URLSearchParams({ name: place, count: '1', language: 'fr', format: 'json' });
-      const geo = await getJson(deps, `${GEOCODE_URL}?${query}`, geocodeSchema, signal);
+      const geo = await getJson(deps, `${GEOCODE_URL}?${query}`, geocodeSchema, signals);
       const hit = geo.results?.[0];
       if (!hit) throw new ToolError('not_found', 'Lieu introuvable.');
 
@@ -100,7 +120,7 @@ export function weatherTool(deps: ToolDeps): ToolSpec<Input, Weather> {
         '&current=temperature_2m,weather_code' +
         '&daily=temperature_2m_max,temperature_2m_min,precipitation_probability_max,weather_code' +
         '&timezone=auto&forecast_days=7';
-      const { daily, current } = await getJson(deps, url, forecastSchema, signal);
+      const { daily, current } = await getJson(deps, url, forecastSchema, signals);
 
       // Jours dans le fuseau du lieu (timezone=auto) : aujourd'hui est le premier.
       const day = i.day ?? 'today';

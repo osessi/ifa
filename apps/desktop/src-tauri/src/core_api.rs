@@ -535,14 +535,46 @@ impl CoreApi {
                 };
                 let kind =
                     self.require_approval(approval, protected::move_digest(&item, &dest)?)?;
-                // Seul le jeton d'annulation d'une mise à la corbeille permet de sortir un élément
-                // de la corbeille.
-                if kind == Kind::Undo {
-                    blocking(move || sys.restore_from_trash(&from, &to)).await?;
-                } else {
-                    blocking(move || sys.move_item(&from, &to)).await?;
+                match kind {
+                    // Seul le jeton d'annulation d'une mise à la corbeille permet de sortir un
+                    // élément de la corbeille.
+                    Kind::Undo => {
+                        blocking(move || sys.restore_from_trash(&from, &to)).await?;
+                        Ok(ok())
+                    }
+                    // Annulation d'un déplacement : déplacement ordinaire, sans nouveau jeton.
+                    Kind::UndoMove => {
+                        blocking(move || sys.move_item(&from, &to)).await?;
+                        Ok(ok())
+                    }
+                    Kind::Click | Kind::Biometric => {
+                        // Emplacement final, calculé avant le déplacement comme `move_item` le
+                        // fait : dans un dossier existant, l'élément garde son nom.
+                        let landed = tokio::task::spawn_blocking(move || {
+                            let landed = match (dest.is_dir(), item.path.file_name()) {
+                                (true, Some(name)) => dest.join(name),
+                                _ => dest,
+                            };
+                            sys.move_item(&from, &to)?;
+                            Ok::<_, PlatformError>((sys.item_ref(&landed).ok(), item.path, landed))
+                        })
+                        .await
+                        .map_err(|_| InboundError::internal())?
+                        .map_err(platform_error)?;
+                        let (moved, original, landed) = landed;
+                        let mut result = ok();
+                        // Jeton du déplacement inverse, lié à l'élément déplacé (identité
+                        // comprise) et à son emplacement d'origine, pour l'annulation.
+                        if let Some(moved) = moved {
+                            if let Ok(digest) = protected::move_digest(&moved, &original) {
+                                result["movedPath"] = json!(landed);
+                                result["undoToken"] =
+                                    json!(self.approvals.issue(digest, Kind::UndoMove, UNDO_TTL));
+                            }
+                        }
+                        Ok(result)
+                    }
                 }
-                Ok(ok())
             }
             _ => Err(InboundError::method_not_found()),
         }
@@ -1530,6 +1562,121 @@ mod tests {
         assert_eq!(
             *sys.calls.lock().unwrap(),
             vec!["move /h/.Trash/a.txt /h/a.txt".to_string()]
+        );
+    }
+
+    #[tokio::test]
+    async fn move_returns_single_use_undo_token_for_reverse_move() {
+        let sys = Arc::new(FakeSystem::default());
+        let api = approval_api(sys.clone(), RecordingBiometric::new(true));
+        let t = click(
+            &api,
+            "r1",
+            json!({ "tool": "system.move", "params": { "from": "/h/a.txt", "to": "/h/b.txt" } }),
+        );
+        let moved = api
+            .request(
+                "system.move",
+                json!({ "from": "/h/a.txt", "to": "/h/b.txt", "approval": t }),
+            )
+            .await
+            .unwrap();
+        assert_eq!(moved["movedPath"], json!("/h/b.txt"));
+        let undo = moved["undoToken"].as_str().unwrap().to_string();
+
+        // Le déplacement inverse exige ce jeton-là.
+        assert_eq!(
+            api.request(
+                "system.move",
+                json!({ "from": "/h/b.txt", "to": "/h/a.txt" })
+            )
+            .await
+            .unwrap_err()
+            .code,
+            APPROVAL_REQUIRED
+        );
+        let back = json!({ "from": "/h/b.txt", "to": "/h/a.txt", "approval": undo });
+        // L'annulation ne rend pas de nouveau jeton d'annulation.
+        assert_eq!(
+            api.request("system.move", back.clone()).await.unwrap(),
+            json!({ "ok": true })
+        );
+        assert_eq!(
+            api.request("system.move", back).await.unwrap_err().code,
+            APPROVAL_REQUIRED
+        );
+        // Déplacement ordinaire dans les deux sens, jamais la restauration depuis la corbeille.
+        assert_eq!(
+            *sys.calls.lock().unwrap(),
+            vec![
+                "move /h/a.txt /h/b.txt".to_string(),
+                "move /h/b.txt /h/a.txt".to_string()
+            ]
+        );
+    }
+
+    #[tokio::test]
+    async fn move_undo_token_bound_to_moved_item_and_original_place() {
+        let sys = Arc::new(FakeSystem::default());
+        let api = approval_api(sys.clone(), RecordingBiometric::new(true));
+        let mv = |api: &CoreApi, id: &str| {
+            let t = click(
+                api,
+                id,
+                json!({ "tool": "system.move", "params": { "from": "/h/a.txt", "to": "/h/b.txt" } }),
+            );
+            json!({ "from": "/h/a.txt", "to": "/h/b.txt", "approval": t })
+        };
+        let undo = api.request("system.move", mv(&api, "r1")).await.unwrap()["undoToken"].clone();
+        // Vers un autre endroit que l'emplacement d'origine : refusé.
+        assert_eq!(
+            api.request(
+                "system.move",
+                json!({ "from": "/h/b.txt", "to": "/h/c.txt", "approval": undo })
+            )
+            .await
+            .unwrap_err()
+            .code,
+            APPROVAL_REQUIRED
+        );
+        // L'élément déplacé a été remplacé par un autre sous le même nom : refusé.
+        let undo = api.request("system.move", mv(&api, "r2")).await.unwrap()["undoToken"].clone();
+        sys.inos.lock().unwrap().insert("/h/b.txt".into(), 2);
+        assert_eq!(
+            api.request(
+                "system.move",
+                json!({ "from": "/h/b.txt", "to": "/h/a.txt", "approval": undo })
+            )
+            .await
+            .unwrap_err()
+            .code,
+            APPROVAL_REQUIRED
+        );
+    }
+
+    #[tokio::test]
+    async fn move_into_folder_reports_landed_path() {
+        let api = approval_api(
+            Arc::new(FakeSystem::default()),
+            RecordingBiometric::new(true),
+        );
+        let dir = tempfile::tempdir().unwrap();
+        let to = dir.path().to_str().unwrap().to_string();
+        let t = click(
+            &api,
+            "r1",
+            json!({ "tool": "system.move", "params": { "from": "/h/a.txt", "to": to } }),
+        );
+        let moved = api
+            .request(
+                "system.move",
+                json!({ "from": "/h/a.txt", "to": to, "approval": t }),
+            )
+            .await
+            .unwrap();
+        assert_eq!(
+            moved["movedPath"],
+            json!(dir.path().join("a.txt").to_str().unwrap())
         );
     }
 

@@ -309,7 +309,26 @@ describe('weather_get', () => {
     const ac = new AbortController();
     const pending = run(registry({ fetch }), 'weather_get', { place: 'Cotonou' }, ctx({ signal: ac.signal }));
     ac.abort();
-    await expect(pending).rejects.toMatchObject({ code: 'timeout' });
+    await expect(pending).rejects.toMatchObject({ code: 'cancelled' });
+  });
+
+  it('cancel_while_reading_the_body_is_cancelled', async () => {
+    const ac = new AbortController();
+    let fetched!: () => void;
+    const reached = new Promise<void>((r) => (fetched = r));
+    const fetch = (async (_url: string, init?: RequestInit) => {
+      const body = new ReadableStream({
+        start(controller) {
+          init?.signal?.addEventListener('abort', () => controller.error(new DOMException('aborted', 'AbortError')));
+        },
+      });
+      fetched();
+      return new Response(body, { status: 200 });
+    }) as typeof globalThis.fetch;
+    const pending = run(registry({ fetch }), 'weather_get', { place: 'Cotonou' }, ctx({ signal: ac.signal }));
+    await reached;
+    ac.abort();
+    await expect(pending).rejects.toMatchObject({ code: 'cancelled' });
   });
 
   it('output_is_wrapped_as_untrusted_weather', async () => {
@@ -357,6 +376,20 @@ describe('files', () => {
     expect(out.items.map((i) => i.path)).toEqual([join(home, 'Travail/a.pdf'), join(home, 'Travail/b.pdf')]);
     expect(out.ambiguous).toBe(true);
     expect(reg.get('files_search')!.input.safeParse({ query: 'a', limit: 21 }).success).toBe(false);
+  });
+
+  it('search_tolerates_invalid_modification_dates', async () => {
+    const home = tmp();
+    const items = [Number.NaN, 1e20, 5].map((modifiedAt, k) => ({
+      path: join(home, `f${k}`),
+      name: `f${k}`,
+      kind: 'document',
+      parent: 'p',
+      modifiedAt,
+    }));
+    const { core } = fakeCore({ 'system.search': () => ({ items }) });
+    const out = (await run(registry({ core, home }), 'files_search', { query: 'f' })) as { items: { modifiedAt: string | null }[] };
+    expect(out.items.map((i) => i.modifiedAt)).toEqual([null, null, new Date(5).toISOString()]);
   });
 
   it('search_output_is_wrapped_as_untrusted_files', async () => {
@@ -423,8 +456,37 @@ describe('files', () => {
       tool: 'system.move',
       params: { from: '/tmp/a', to: '/tmp/b' },
     });
-    expect(await run(reg, 'files_move', { from: '/tmp/a', to: '/tmp/b' }, ctx({ approval: 'jeton-clic' }))).toEqual({ moved: true });
+    expect(await run(reg, 'files_move', { from: '/tmp/a', to: '/tmp/b' }, ctx({ approval: 'jeton-clic' }))).toEqual({
+      from: '/tmp/a',
+      movedPath: '/tmp/b',
+    });
     expect(calls).toEqual([{ method: 'system.move', params: { from: '/tmp/a', to: '/tmp/b', approval: 'jeton-clic' } }]);
+  });
+
+  it('move_undo_moves_back_with_core_token', async () => {
+    const { core, calls } = fakeCore({
+      'system.move': () => ({ ok: true, movedPath: '/tmp/ifa-b/r.pdf', undoToken: 'jeton-annulation' }),
+    });
+    const reg = registry({ core });
+    const spec = reg.get('files_move') as ToolSpec<unknown, unknown>;
+    const out = await run(reg, 'files_move', { from: '/tmp/ifa-a/r.pdf', to: '/tmp/ifa-b' }, ctx({ approval: 'jeton-clic' }));
+    expect(out).toMatchObject({ from: '/tmp/ifa-a/r.pdf', movedPath: '/tmp/ifa-b/r.pdf' });
+    // Le jeton d'annulation n'atteint jamais le modèle.
+    expect(renderToolOutput(spec, out)).not.toContain('jeton');
+    await spec.undo!(out, ctx());
+    expect(calls).toEqual([
+      { method: 'system.move', params: { from: '/tmp/ifa-a/r.pdf', to: '/tmp/ifa-b', approval: 'jeton-clic' } },
+      { method: 'system.move', params: { from: '/tmp/ifa-b/r.pdf', to: '/tmp/ifa-a/r.pdf', approval: 'jeton-annulation' } },
+    ]);
+  });
+
+  it('move_undo_without_token_is_unavailable', async () => {
+    const { core, calls } = fakeCore({ 'system.move': () => ({ ok: true }) });
+    const reg = registry({ core });
+    const spec = reg.get('files_move') as ToolSpec<unknown, unknown>;
+    const out = await run(reg, 'files_move', { from: '/tmp/a', to: '/tmp/b' }, ctx({ approval: 'jeton-clic' }));
+    await expect(spec.undo!(out, ctx())).rejects.toMatchObject({ code: 'undo_unavailable' });
+    expect(calls).toHaveLength(1);
   });
 });
 
@@ -498,6 +560,14 @@ describe('errors', () => {
     });
     const err = await run(registry({ core }), 'files_open', { path: '/tmp/ifa-a/absent.pdf' }).catch((e: unknown) => e);
     expect(toolErrorOf(err).error).toBe('not_found');
+  });
+
+  it('truncation_never_splits_a_surrogate_pair', () => {
+    const trusted = { output: 'trusted' as const };
+    // « "ab » puis la moitié haute de l'émoji tomberait à la limite de 4 unités.
+    expect(renderToolOutput(trusted, 'ab\u{1f600}cd', 4)).toBe('"ab\u2026');
+    expect(renderToolOutput(trusted, 'abc\u{1f600}', 4)).toBe('"abc\u2026');
+    expect(renderToolOutput(trusted, 'ab\u{1f600}cd', 5)).toBe('"ab\u{1f600}\u2026');
   });
 
   it('long_output_is_truncated_before_wrapping', () => {

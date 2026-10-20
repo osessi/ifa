@@ -70,8 +70,10 @@ export const coreMethods = {
     result: z.object({ trashedPath: z.string(), undoToken: approval.optional() }),
   },
   'system.move': {
+    // Déplacement approuvé : `movedPath` (emplacement final) et `undoToken` (jeton du déplacement
+    // inverse, pour l'annulation). Rien de tel pour l'annulation elle-même.
     params: z.object({ from: path, to: path, approval: approval.optional() }),
-    result: ok,
+    result: z.object({ ok: z.literal(true), movedPath: z.string().optional(), undoToken: approval.optional() }),
   },
   'auth.biometric': {
     // Action structurée : le cœur rédige lui-même le texte de l'invite et, si l'utilisateur

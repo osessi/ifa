@@ -19,7 +19,7 @@ use sha2::{Digest, Sha256};
 
 /// Durée de validité d'un jeton d'approbation.
 pub const APPROVAL_TTL: Duration = Duration::from_secs(120);
-/// Durée de validité du jeton d'annulation rendu par la corbeille.
+/// Durée de validité du jeton d'annulation rendu par la corbeille ou un déplacement.
 pub const UNDO_TTL: Duration = Duration::from_secs(10 * 60);
 
 pub type ActionDigest = [u8; 32];
@@ -31,6 +31,8 @@ pub enum Kind {
     Biometric,
     /// Annulation d'une mise à la corbeille, émise par le cœur avec son résultat.
     Undo,
+    /// Annulation d'un déplacement (déplacement inverse), émise par le cœur avec son résultat.
+    UndoMove,
 }
 
 /// Sortes de jetons qu'une opération accepte.

@@ -85,7 +85,12 @@ export function renderToolOutput(
   maxChars: number = TOOL_OUTPUT_MAX_CHARS,
 ): string {
   let content = JSON.stringify(output) ?? 'null';
-  if (content.length > maxChars) content = `${content.slice(0, maxChars)}…`;
+  if (content.length > maxChars) {
+    // Jamais de moitié de paire de substitution (émoji…) à la coupure.
+    const high = content.charCodeAt(maxChars - 1);
+    const end = high >= 0xd800 && high <= 0xdbff ? maxChars - 1 : maxChars;
+    content = `${content.slice(0, end)}…`;
+  }
   return spec.output === 'untrusted' ? wrapUntrusted({ source: spec.source ?? 'tool', content }).text : content;
 }
 
