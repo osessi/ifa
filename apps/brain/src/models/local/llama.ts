@@ -146,8 +146,9 @@ export class LocalLlama implements ModelClient {
     try {
       let model = await this.ensureLoaded();
       if (model.alive?.() === false) {
-        // Arrêté par le cerveau après une annulation : relancé sans bruit.
-        if (this.loaded === model) this.onCrash(false);
+        // Mort depuis la dernière demande : relancé. Seul un arrêt voulu par le cerveau (délai de
+        // grâce d'une annulation) ne compte pas ; une mort au repos ou une sortie refusée compte.
+        if (this.loaded === model) this.onCrash(model.deathCounts?.() ?? true);
         model = await this.ensureLoaded();
       }
       try {

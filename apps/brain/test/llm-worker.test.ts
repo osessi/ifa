@@ -205,4 +205,24 @@ describe('processus du modèle local', () => {
       await local.unload();
     }
   });
+
+  it('idle_worker_death_counts_as_crash', async () => {
+    const { local, events } = setup();
+    const starts = () => events().filter((e) => e.event === 'start').length;
+    const exited = (n: number) => events().filter((e) => e.event === 'generate').length >= n;
+    try {
+      // Réponse rendue, puis le processus meurt au repos : compté à la demande suivante.
+      expect((await local.complete(request('exit-after'))).toolCalls).toHaveLength(1);
+      await waitFor(() => exited(1));
+      await new Promise((r) => setTimeout(r, 100));
+      expect((await local.complete(request('exit-after'))).toolCalls).toHaveLength(1);
+      expect(starts()).toBe(2);
+      await new Promise((r) => setTimeout(r, 100));
+      expect(await local.complete(request('Notes')).catch((e: unknown) => e)).toBeInstanceOf(ModelError);
+      expect(local.state()).toBe('unavailable');
+      expect(starts()).toBe(2);
+    } finally {
+      await local.unload();
+    }
+  });
 });

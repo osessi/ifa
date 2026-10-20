@@ -48,6 +48,11 @@ export interface LoadedModel {
   dispose(): Promise<void>;
   /** Faux si le moteur s'est arrêté depuis le chargement. */
   alive?(): boolean;
+  /**
+   * Arrêt à compter comme un plantage ? `false` seulement pour un arrêt voulu par le cerveau
+   * (délai de grâce d'une annulation, fermeture) ; `null` : toujours en vie.
+   */
+  deathCounts?(): boolean | null;
 }
 
 /** Moteur du modèle local (processus séparé ; tests : faux `LlamaChat`, aucun modèle chargé). */

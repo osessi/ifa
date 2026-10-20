@@ -170,6 +170,10 @@ class WorkerProcess {
     return this.dead === null;
   }
 
+  get deathCounts(): boolean | null {
+    return this.dead?.counts ?? null;
+  }
+
   private fail(error: BackendCrashError): void {
     if (this.dead) return;
     this.dead = error;
@@ -304,6 +308,7 @@ export function workerBackend(options: WorkerOptions = {}): LlamaBackend {
         grammar: async (gbnf) => ({ gbnf }),
         dispose: () => worker.dispose(),
         alive: () => worker.alive,
+        deathCounts: () => worker.deathCounts,
       };
     },
   };

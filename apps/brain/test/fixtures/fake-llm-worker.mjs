@@ -34,6 +34,8 @@ createInterface({ input: process.stdin }).on('line', (line) => {
         return;
       }
       if (text === 'stuck') return;
+      // Répond normalement, puis s'arrête de lui-même (mort au repos).
+      if (text === 'exit-after') setTimeout(() => process.exit(5), 20);
       if (text === 'hang') return;
       if (text === 'slow') {
         waiting.set(request.id, true);
