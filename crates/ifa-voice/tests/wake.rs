@@ -4,8 +4,8 @@
 //! Runtime) : `IFA_MODELS_DIR=... cargo test -p ifa-voice --test wake -- --ignored`.
 
 use ifa_voice::wake::{
-    OnnxClassifier, OwwEmbedder, OwwEmbedding, OwwFeatures, WakeClassifier, OWW_CHUNK,
-    OWW_EMBEDDING_DIM, OWW_WINDOW,
+    OnnxClassifier, OwwEmbedder, OwwEmbedding, OwwFeatures, WakeClassifier, MAX_COMMAND_CHARS,
+    OWW_CHUNK, OWW_EMBEDDING_DIM, OWW_WINDOW,
 };
 use ifa_voice::{
     init_onnx, match_prefix, AudioSource, Lang, ModelPaths, OwwWake, Segment, Transcriber,
@@ -177,10 +177,13 @@ fn bare_stop_only_while_speaking() {
         assert_eq!(match_prefix(text, true), WakeMatch::Stop, "« {text} »");
         assert_eq!(match_prefix(text, false), WakeMatch::None, "« {text} »");
     }
-    // « stop » doit être seul.
-    for text in ["Stop la musique", "Stoppe tout"] {
-        assert_eq!(match_prefix(text, true), WakeMatch::None, "« {text} »");
+    // « stop » en tête, suivi d'autres mots : interruption aussi (en mode parole seulement).
+    for text in ["Stop, attends une seconde", "Stop la musique"] {
+        assert_eq!(match_prefix(text, true), WakeMatch::Stop, "« {text} »");
+        assert_eq!(match_prefix(text, false), WakeMatch::None, "« {text} »");
     }
+    // Mot entier : « stoppe » ne compte pas.
+    assert_eq!(match_prefix("Stoppe tout", true), WakeMatch::None);
 }
 
 #[test]
@@ -196,11 +199,50 @@ fn speaking_mode_only_looks_for_stop() {
 #[test]
 fn echoed_prompt_counts_as_empty() {
     // Sur un quasi-silence, whisper peut recopier l'amorce.
-    for text in [WAKE_PROMPT, "Ifa, hé fa, fa stop", "ifa hé fa fa stop"] {
+    // Recopie entière ou partielle (début de l'amorce, au moins 3 mots).
+    for text in [
+        WAKE_PROMPT,
+        "Ifa, hé fa, fa stop",
+        "ifa hé fa fa stop",
+        "Ifa. Hé Fa.",
+        "Ifa. Hé Fa. Fa",
+    ] {
         for speaking in [false, true] {
             assert_eq!(match_prefix(text, speaking), WakeMatch::None, "« {text} »");
         }
     }
+    // Le mot d'éveil seul n'est pas une recopie.
+    assert_eq!(match_prefix("Ifa.", false), wake(""));
+    // Amorce recopiée en tête, puis la vraie phrase : l'amorce est ignorée.
+    assert_eq!(
+        match_prefix("Ifa. Hé Fa. Fa, stop. Ifa, ouvre mes documents.", false),
+        wake("ouvre mes documents.")
+    );
+    assert_eq!(
+        match_prefix("Ifa. Hé Fa. Fa, stop. Il fait beau.", false),
+        WakeMatch::None
+    );
+}
+
+#[test]
+fn matcher_folds_diacritics() {
+    for text in [
+        "Ifà, ouvre",
+        "Ifá, ouvre",
+        "Hè Fa, ouvre",
+        "Hê fà ouvre",
+        "ÏFA ouvre",
+    ] {
+        assert_eq!(match_prefix(text, false), wake("ouvre"), "« {text} »");
+    }
+    assert_eq!(match_prefix("Fà, stöp", false), WakeMatch::Stop);
+    // Alias sans accent : il reçoit les variantes de « hé fa ».
+    let words = WakeWords {
+        primary: "ifa".into(),
+        aliases: vec!["He Fa".into()],
+    };
+    assert_eq!(words.match_prefix("Hey fa, ouvre", false), wake("ouvre"));
+    assert_eq!(words.match_prefix("Hé Fa, ouvre", false), wake("ouvre"));
 }
 
 #[test]
@@ -325,28 +367,58 @@ fn transcript_wake_short_segment_is_detected_whole() {
 }
 
 #[test]
-fn transcript_wake_command_without_wake_prefix_is_kept_whole() {
-    // La passe rapide a entendu le mot d'éveil, la passe précise non : rien n'est retiré.
-    let detect = FakeStt::new("Hé Fa, mets de la musique");
-    let command = FakeStt::new("Réformer de la musique");
+fn transcript_wake_requires_the_command_pass_to_confirm() {
+    // La passe rapide a cru entendre le mot d'éveil, la passe précise non : rien.
+    // Mesuré : « If I go there tomorrow. » → base « Ifa, goûter tomorot. », small « Il fait
+    // goûter tomorot. ».
+    for (heard, reply) in [
+        ("Ifa, goûter tomorot.", "Il fait goûter tomorot."),
+        ("Hé Fa, mets de la musique", "Réformer de la musique"),
+        ("Ifa, ouvre", ""),
+        ("Ifa, ouvre", WAKE_PROMPT),
+        ("Ifa, ouvre", "Ifa. Hé Fa."),
+    ] {
+        let detect = FakeStt::new(heard);
+        let command = FakeStt::new(reply);
+        let mut wake_detector = transcript_wake(&detect, &command);
+        assert_eq!(
+            wake_detector
+                .check(&segment(vec![0.1; 16_000 * 2]))
+                .unwrap(),
+            WakeMatch::None,
+            "« {heard} » / « {reply} »"
+        );
+        assert_eq!(command.calls().len(), 1);
+    }
+    // Confirmé, mot d'éveil seul : commande vide.
+    let detect = FakeStt::new("Hé Fa");
+    let command = FakeStt::new("Ifa.");
     let mut wake_detector = transcript_wake(&detect, &command);
     assert_eq!(
         wake_detector
             .check(&segment(vec![0.1; 16_000 * 2]))
             .unwrap(),
-        wake("Réformer de la musique")
+        wake("")
     );
-    // Commande vide ou simple écho de l'amorce : commande vide.
-    for reply in ["", WAKE_PROMPT] {
-        command.reply(reply);
-        assert_eq!(
-            wake_detector
-                .check(&segment(vec![0.1; 16_000 * 2]))
-                .unwrap(),
-            wake(""),
-            "« {reply} »"
-        );
-    }
+}
+
+#[test]
+fn command_length_is_capped() {
+    let long = format!("Ifa, {}", "ouvre le dossier ".repeat(60));
+    let detect = FakeStt::new("Ifa");
+    let command = FakeStt::new(&long);
+    let mut wake_detector = transcript_wake(&detect, &command);
+    let WakeMatch::Wake { command } = wake_detector.check(&segment(vec![0.1; 16_000])).unwrap()
+    else {
+        panic!("éveil attendu");
+    };
+    assert!(
+        command.chars().count() <= MAX_COMMAND_CHARS,
+        "{}",
+        command.len()
+    );
+    assert!(command.starts_with("ouvre le dossier"));
+    assert!(!command.ends_with(' '));
 }
 
 #[test]

@@ -103,16 +103,62 @@ pub fn audio_ctx(samples: usize) -> i32 {
         .min(MAX_AUDIO_CTX as u64) as i32
 }
 
-/// Texte vide si `text` ne contient aucun mot ou n'est qu'une hallucination connue de whisper.
-fn discard_hallucination(text: String) -> String {
-    let normalized = text
-        .to_lowercase()
+/// Répétitions consécutives à partir desquelles un groupe de mots est une boucle de décodage.
+const MIN_REPEATS: usize = 4;
+
+fn normalize(text: &str) -> String {
+    text.to_lowercase()
         .chars()
         .map(|c| if c.is_alphanumeric() { c } else { ' ' })
         .collect::<String>()
         .split_whitespace()
         .collect::<Vec<_>>()
-        .join(" ");
+        .join(" ")
+}
+
+/// Ramène à une occurrence tout groupe de mots répété au moins [`MIN_REPEATS`] fois de suite
+/// (boucle de décodage de whisper). Les mots sont comparés normalisés ; le texte n'est
+/// réécrit (mots séparés d'une espace) que si une boucle est trouvée.
+fn collapse_repeats(text: String) -> String {
+    let words: Vec<&str> = text.split_whitespace().collect();
+    let keys: Vec<String> = words.iter().map(|w| normalize(w)).collect();
+    let n = words.len();
+    let mut kept: Vec<&str> = Vec::with_capacity(n);
+    let mut collapsed = false;
+    let mut i = 0;
+    while i < n {
+        let mut step = 1;
+        for period in 1..=(n - i) / MIN_REPEATS {
+            let unit = &keys[i..i + period];
+            let repeats = 1
+                + (1..)
+                    .take_while(|k| {
+                        let start = i + k * period;
+                        start + period <= n && keys[start..start + period] == *unit
+                    })
+                    .count();
+            if repeats >= MIN_REPEATS {
+                kept.extend(&words[i..i + period]);
+                step = repeats * period;
+                collapsed = true;
+                break;
+            }
+        }
+        if step == 1 {
+            kept.push(words[i]);
+        }
+        i += step;
+    }
+    if collapsed {
+        kept.join(" ")
+    } else {
+        text
+    }
+}
+
+/// Texte vide si `text` ne contient aucun mot ou n'est qu'une hallucination connue de whisper.
+fn discard_hallucination(text: String) -> String {
+    let normalized = normalize(&text);
     let hallucinated = normalized.is_empty()
         || HALLUCINATION_MARKERS.iter().any(|m| normalized.contains(m))
         || HALLUCINATION_PREFIXES.iter().any(|p| {
@@ -181,7 +227,7 @@ impl Transcriber for Stt {
         let engine = self.engine.as_mut().expect("moteur chargé ci-dessus");
         let result = engine.run(pcm, lang, prompt, audio_ctx(pcm.len()));
         self.last_used = Instant::now();
-        result.map(discard_hallucination)
+        result.map(collapse_repeats).map(discard_hallucination)
     }
 }
 

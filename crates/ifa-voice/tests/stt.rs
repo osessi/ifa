@@ -151,6 +151,34 @@ fn known_hallucinations_and_empty_outputs_become_empty() {
 }
 
 #[test]
+fn repeated_phrases_are_collapsed() {
+    let mut p = probe();
+    for (reply, expected) in [
+        (
+            "Je suis en train. Je suis en train. Je suis en train. Je suis en train.",
+            "Je suis en train.",
+        ),
+        ("Ifa, ouvre ouvre ouvre ouvre mes documents", "Ifa, ouvre mes documents"),
+        ("Ifa, ouvre. Merci. Merci. Merci. Merci. Merci.", "Ifa, ouvre. Merci."),
+        // Hallucination connue répétée : écartée.
+        (
+            "Merci d'avoir regardé. Merci d'avoir regardé. Merci d'avoir regardé. Merci d'avoir regardé.",
+            "",
+        ),
+        // Moins de 4 répétitions : inchangé.
+        ("Non, non, non.", "Non, non, non."),
+        (
+            "Je suis en train de faire un tour. Je suis en train de faire un tour.",
+            "Je suis en train de faire un tour. Je suis en train de faire un tour.",
+        ),
+    ] {
+        *p.reply.lock().unwrap() = Some(reply.to_string());
+        let text = p.stt.transcribe(&[0.0; 16_000], Lang::Fr, None).unwrap();
+        assert_eq!(text, expected, "« {reply} »");
+    }
+}
+
+#[test]
 fn audio_ctx_follows_duration_and_is_capped() {
     // max(ceil(durée_s × 50) + 64, 214), plafonné à 1500 : jamais moins que 3 s d'audio.
     assert_eq!(audio_ctx(0), 214);

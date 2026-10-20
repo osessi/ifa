@@ -24,11 +24,11 @@ pub const WAKE_PROMPT: &str = "Ifa. Hé Fa. Fa, stop.";
 const DETECT_SAMPLES: usize = 2 * SAMPLE_RATE as usize;
 
 /// Variantes de transcription d'un mot d'éveil, relevées sur les sorties de whisper (avec et
-/// sans amorce) : `(forme canonique, variantes)`. « il fa » (sans amorce) est écarté, trop
-/// proche de « il fait » mal entendu.
+/// sans amorce) : `(forme canonique, variantes)`, sans accents (voir [`fold`]). « il fa » (sans
+/// amorce) est écarté, trop proche de « il fait » mal entendu.
 const TRANSCRIPTION_VARIANTS: &[(&str, &[&str])] = &[
     ("ifa", &["i fa", "y fa", "yfa"]),
-    ("hé fa", &["hey fa", "he fa", "eh fa", "et fa"]),
+    ("he fa", &["hey fa", "eh fa", "et fa"]),
 ];
 
 /// Interruption telle que whisper l'entend (« Fa, stop » rendu « Vastop », « Vastob. »,
@@ -37,9 +37,15 @@ const STOP_PHRASES: &[&str] = &[
     "fa stop", "va stop", "vastop", "vastob", "vastopes", "fastop",
 ];
 
-/// Mot seul accepté comme interruption en mode parole, répété au plus 3 fois.
+/// Premier mot accepté comme interruption en mode parole (« Stop, attends une seconde »).
 const BARE_STOP: &str = "stop";
-const BARE_STOP_MAX: usize = 3;
+
+/// Mots minimum d'une recopie partielle de l'amorce (« Ifa. Hé Fa. ») : en dessous, « Ifa »
+/// seul reste un mot d'éveil.
+const MIN_ECHO_WORDS: usize = 3;
+
+/// Longueur maximale d'une commande, en caractères (au-delà : tronquée).
+pub const MAX_COMMAND_CHARS: usize = 400;
 
 /// Résultat d'un détecteur pour un segment.
 #[derive(Debug, Clone, PartialEq, Eq)]
@@ -61,7 +67,7 @@ pub trait WakeDetector: Send {
 }
 
 /// Mots d'éveil configurables. Les variantes de transcription connues ne s'appliquent qu'aux
-/// mots par défaut (« ifa », « hé fa »).
+/// mots par défaut (« ifa », « hé fa », accents ignorés).
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct WakeWords {
     pub primary: String,
@@ -77,13 +83,31 @@ impl Default for WakeWords {
     }
 }
 
-/// Mot d'un texte : minuscules, et position de fin dans le texte d'origine.
+/// Mot d'un texte : minuscules sans accents, et position de fin dans le texte d'origine.
 struct Token {
     word: String,
     end: usize,
 }
 
-/// Découpe en mots alphanumériques (même découpage que la normalisation de `stt`).
+/// Lettre minuscule sans accent (« é » → « e », « œ » → « oe »).
+fn fold(c: char, out: &mut String) {
+    match c {
+        'à' | 'á' | 'â' | 'ã' | 'ä' | 'å' => out.push('a'),
+        'ç' => out.push('c'),
+        'è' | 'é' | 'ê' | 'ë' => out.push('e'),
+        'ì' | 'í' | 'î' | 'ï' => out.push('i'),
+        'ñ' => out.push('n'),
+        'ò' | 'ó' | 'ô' | 'õ' | 'ö' => out.push('o'),
+        'ù' | 'ú' | 'û' | 'ü' => out.push('u'),
+        'ý' | 'ÿ' => out.push('y'),
+        'œ' => out.push_str("oe"),
+        'æ' => out.push_str("ae"),
+        c => out.push(c),
+    }
+}
+
+/// Découpe en mots alphanumériques (même découpage que la normalisation de `stt`), en
+/// minuscules sans accents.
 fn tokenize(text: &str) -> Vec<Token> {
     let mut tokens = Vec::new();
     let mut start = None;
@@ -91,10 +115,12 @@ fn tokenize(text: &str) -> Vec<Token> {
         match (c.is_alphanumeric(), start) {
             (true, None) => start = Some(i),
             (false, Some(s)) => {
-                tokens.push(Token {
-                    word: text[s..i].to_lowercase(),
-                    end: i,
-                });
+                let mut word = String::new();
+                text[s..i]
+                    .chars()
+                    .flat_map(char::to_lowercase)
+                    .for_each(|c| fold(c, &mut word));
+                tokens.push(Token { word, end: i });
                 start = None;
             }
             _ => {}
@@ -107,19 +133,39 @@ fn words(phrase: &str) -> Vec<String> {
     tokenize(phrase).into_iter().map(|t| t.word).collect()
 }
 
-/// Nombre de mots de `phrase` si `tokens` commence par eux (mots entiers).
-fn prefix_len(tokens: &[Token], phrase: &[String]) -> Option<usize> {
-    let matches = !phrase.is_empty()
+fn starts_with(tokens: &[Token], phrase: &[String]) -> bool {
+    !phrase.is_empty()
         && tokens.len() >= phrase.len()
-        && tokens.iter().zip(phrase).all(|(t, w)| t.word == *w);
-    matches.then_some(phrase.len())
+        && tokens.iter().zip(phrase).all(|(t, w)| t.word == *w)
 }
 
-impl WakeWords {
-    /// Formes reconnues du mot d'éveil, en mots normalisés, les plus longues d'abord.
-    fn wake_forms(&self) -> Vec<Vec<String>> {
-        let mut forms = Vec::new();
-        for word in std::iter::once(&self.primary).chain(&self.aliases) {
+/// Texte d'origine après `last`, sans la ponctuation ni les espaces de tête et de fin.
+fn rest_after<'a>(text: &'a str, last: &Token) -> &'a str {
+    text[last.end..]
+        .trim_start_matches(|c: char| !c.is_alphanumeric())
+        .trim_end()
+}
+
+/// Au plus [`MAX_COMMAND_CHARS`] caractères.
+fn capped(command: &str) -> String {
+    match command.char_indices().nth(MAX_COMMAND_CHARS) {
+        Some((end, _)) => command[..end].trim_end().to_string(),
+        None => command.to_string(),
+    }
+}
+
+/// Formes reconnues, calculées une fois pour des mots d'éveil donnés.
+struct Matcher {
+    /// Formes du mot d'éveil, les plus longues d'abord.
+    wake: Vec<Vec<String>>,
+    stop: Vec<Vec<String>>,
+    prompt: Vec<String>,
+}
+
+impl Matcher {
+    fn new(words_cfg: &WakeWords) -> Self {
+        let mut wake = Vec::new();
+        for word in std::iter::once(&words_cfg.primary).chain(&words_cfg.aliases) {
             let canonical = words(word);
             if canonical.is_empty() {
                 continue;
@@ -127,73 +173,91 @@ impl WakeWords {
             let joined = canonical.join(" ");
             for (form, variants) in TRANSCRIPTION_VARIANTS {
                 if *form == joined {
-                    forms.extend(variants.iter().map(|v| words(v)));
+                    wake.extend(variants.iter().map(|v| words(v)));
                 }
             }
-            forms.push(canonical);
+            wake.push(canonical);
         }
-        forms.sort_by_key(|f| std::cmp::Reverse(f.len()));
-        forms
-    }
-
-    fn stop_forms(&self) -> Vec<Vec<String>> {
-        let mut forms: Vec<Vec<String>> = STOP_PHRASES.iter().map(|p| words(p)).collect();
-        forms.extend(self.wake_forms().into_iter().map(|mut f| {
+        wake.sort_by_key(|f| std::cmp::Reverse(f.len()));
+        let mut stop: Vec<Vec<String>> = STOP_PHRASES.iter().map(|p| words(p)).collect();
+        stop.extend(wake.iter().cloned().map(|mut f| {
             f.push(BARE_STOP.into());
             f
         }));
-        forms
+        Self {
+            wake,
+            stop,
+            prompt: words(WAKE_PROMPT),
+        }
     }
 
-    /// Reconnaît le mot d'éveil ou l'interruption en tête de `text` (sortie de whisper).
-    ///
-    /// - vide, ou simple recopie de [`WAKE_PROMPT`] → `None` ;
-    /// - « fa stop », « <mot d'éveil> stop » ou une déformation connue (« vastop »…) →
-    ///   `Stop`, quel que soit le mode ;
-    /// - en mode parole : « stop » seul → `Stop`, tout le reste → `None` ;
-    /// - mot d'éveil (ou variante de transcription) → `Wake`, avec le reste du texte
-    ///   d'origine, ponctuation de tête retirée.
-    ///
-    /// Les mots sont comparés entiers : « il fait », « en fait », « café » ne déclenchent rien.
-    pub fn match_prefix(&self, text: &str, speaking: bool) -> WakeMatch {
+    /// `text` sans l'amorce recopiée en tête ; vide si `text` n'est qu'une recopie, entière
+    /// ou partielle (début de l'amorce, au moins [`MIN_ECHO_WORDS`] mots).
+    fn strip_echo<'a>(&self, text: &'a str) -> &'a str {
         let tokens = tokenize(text);
-        if tokens.is_empty() || is_prompt_echo(&tokens) {
+        let rest = if starts_with(&tokens, &self.prompt) {
+            rest_after(text, &tokens[self.prompt.len() - 1])
+        } else {
+            text
+        };
+        let tokens = tokenize(rest);
+        let partial = (MIN_ECHO_WORDS..=self.prompt.len()).contains(&tokens.len())
+            && starts_with(&tokens, &self.prompt[..tokens.len()]);
+        if partial {
+            ""
+        } else {
+            rest
+        }
+    }
+
+    fn match_prefix(&self, text: &str, speaking: bool) -> WakeMatch {
+        let text = self.strip_echo(text);
+        let tokens = tokenize(text);
+        if tokens.is_empty() {
             return WakeMatch::None;
         }
-        if self
-            .stop_forms()
-            .iter()
-            .any(|f| prefix_len(&tokens, f).is_some())
-        {
+        if self.stop.iter().any(|f| starts_with(&tokens, f)) {
             return WakeMatch::Stop;
         }
         if speaking {
-            let bare = tokens.len() <= BARE_STOP_MAX && tokens.iter().all(|t| t.word == BARE_STOP);
-            return if bare {
+            return if tokens[0].word == BARE_STOP {
                 WakeMatch::Stop
             } else {
                 WakeMatch::None
             };
         }
-        self.wake_forms()
+        self.wake
             .iter()
-            .find_map(|f| prefix_len(&tokens, f))
-            .map_or(WakeMatch::None, |n| WakeMatch::Wake {
-                command: rest_after(text, &tokens[n - 1]),
+            .find(|f| starts_with(&tokens, f))
+            .map_or(WakeMatch::None, |f| WakeMatch::Wake {
+                command: capped(rest_after(text, &tokens[f.len() - 1])),
             })
     }
 
-    /// Commande d'une transcription complète : le reste après le mot d'éveil s'il est en tête,
-    /// sinon le texte entier ; vide si whisper n'a rien rendu ou n'a fait que recopier l'amorce.
-    fn command_text(&self, transcript: &str) -> String {
-        let tokens = tokenize(transcript);
-        if tokens.is_empty() || is_prompt_echo(&tokens) {
-            return String::new();
-        }
+    /// Commande d'une transcription complète si elle commence bien par le mot d'éveil.
+    fn confirmed_command(&self, transcript: &str) -> Option<String> {
         match self.match_prefix(transcript, false) {
-            WakeMatch::Wake { command } => command,
-            _ => transcript.trim().to_string(),
+            WakeMatch::Wake { command } => Some(command),
+            _ => None,
         }
+    }
+}
+
+impl WakeWords {
+    /// Reconnaît le mot d'éveil ou l'interruption en tête de `text` (sortie de whisper).
+    ///
+    /// - vide, ou recopie de [`WAKE_PROMPT`] (entière, ou ses 3 premiers mots au moins) →
+    ///   `None` ; une recopie entière suivie d'autre chose est ignorée ;
+    /// - « fa stop », « <mot d'éveil> stop » ou une déformation connue (« vastop »…) →
+    ///   `Stop`, quel que soit le mode ;
+    /// - en mode parole : « stop » en premier mot → `Stop`, tout le reste → `None` ;
+    /// - mot d'éveil (ou variante de transcription) → `Wake`, avec le reste du texte
+    ///   d'origine, ponctuation de tête retirée, tronqué à [`MAX_COMMAND_CHARS`].
+    ///
+    /// Les mots sont comparés entiers, en minuscules et sans accents : « il fait », « en
+    /// fait », « café » ne déclenchent rien.
+    pub fn match_prefix(&self, text: &str, speaking: bool) -> WakeMatch {
+        Matcher::new(self).match_prefix(text, speaking)
     }
 }
 
@@ -202,29 +266,19 @@ pub fn match_prefix(text: &str, speaking: bool) -> WakeMatch {
     WakeWords::default().match_prefix(text, speaking)
 }
 
-fn is_prompt_echo(tokens: &[Token]) -> bool {
-    let prompt = words(WAKE_PROMPT);
-    tokens.len() == prompt.len() && tokens.iter().zip(&prompt).all(|(t, w)| t.word == *w)
-}
-
-/// Texte d'origine après `last`, sans la ponctuation ni les espaces de tête et de fin.
-fn rest_after(text: &str, last: &Token) -> String {
-    text[last.end..]
-        .trim_start_matches(|c: char| !c.is_alphanumeric())
-        .trim_end()
-        .to_string()
-}
-
 /// Détecteur provisoire par transcription : whisper `base` sur les 2 premières secondes du
-/// segment, puis, si le mot d'éveil est en tête, whisper `small` sur le segment entier pour la
-/// commande. Les deux passes reçoivent [`WAKE_PROMPT`].
+/// segment, puis, si le mot d'éveil est en tête, whisper `small` sur le segment entier. Le mot
+/// d'éveil n'est retenu que si la transcription `small` commence aussi par lui (sinon `None` :
+/// « If I go there tomorrow. » est entendu « Ifa, goûter… » par base, « Il fait goûter… » par
+/// small) ; la commande est le reste de la transcription `small`. Les deux passes reçoivent
+/// [`WAKE_PROMPT`].
 ///
 /// Limite mesurée : « Hé Fa, mets de la musique » est entendu « Réformé de la musique » ;
 /// « Hé Fa » n'est pas fiable par transcription et viendra du modèle de l'étape 2b.
 pub struct TranscriptWake {
     detect: Box<dyn Transcriber>,
     command: Box<dyn Transcriber>,
-    words: WakeWords,
+    matcher: Matcher,
     speaking: bool,
 }
 
@@ -238,7 +292,7 @@ impl TranscriptWake {
         Self {
             detect,
             command,
-            words,
+            matcher: Matcher::new(&words),
             speaking: false,
         }
     }
@@ -260,14 +314,15 @@ impl WakeDetector for TranscriptWake {
         }
         let head = &seg.pcm[..seg.pcm.len().min(DETECT_SAMPLES)];
         let text = self.detect.transcribe(head, Lang::Fr, Some(WAKE_PROMPT))?;
-        match self.words.match_prefix(&text, self.speaking) {
+        match self.matcher.match_prefix(&text, self.speaking) {
             WakeMatch::Wake { .. } => {
                 let full = self
                     .command
                     .transcribe(&seg.pcm, Lang::Fr, Some(WAKE_PROMPT))?;
-                Ok(WakeMatch::Wake {
-                    command: self.words.command_text(&full),
-                })
+                Ok(self
+                    .matcher
+                    .confirmed_command(&full)
+                    .map_or(WakeMatch::None, |command| WakeMatch::Wake { command }))
             }
             other => Ok(other),
         }
@@ -438,13 +493,14 @@ impl WakeClassifier for OnnxClassifier {
 /// Détecteur de l'étape 2b (squelette) : un classifieur par mot d'éveil et un pour
 /// l'interruption, sur les fenêtres glissantes d'embeddings du segment. Un segment plus court
 /// qu'une fenêtre est complété de silence en tête. L'interruption l'emporte sur l'éveil ; si
-/// l'éveil est détecté, la commande est transcrite sur le segment entier (amorce d'éveil).
+/// l'éveil est détecté, la commande est transcrite sur le segment entier (amorce d'éveil) ;
+/// sans mot d'éveil en tête de cette transcription, elle est gardée entière.
 pub struct OwwWake {
     features: Box<dyn OwwFeatures>,
     wake: Vec<Box<dyn WakeClassifier>>,
     stop: Box<dyn WakeClassifier>,
     command: Box<dyn Transcriber>,
-    words: WakeWords,
+    matcher: Matcher,
     speaking: bool,
 }
 
@@ -461,7 +517,7 @@ impl OwwWake {
             wake,
             stop,
             command,
-            words,
+            matcher: Matcher::new(&words),
             speaking: false,
         }
     }
@@ -501,9 +557,13 @@ impl WakeDetector for OwwWake {
         let full = self
             .command
             .transcribe(&seg.pcm, Lang::Fr, Some(WAKE_PROMPT))?;
-        Ok(WakeMatch::Wake {
-            command: self.words.command_text(&full),
-        })
+        // Le classifieur fait foi : sans mot d'éveil en tête de la transcription, elle est
+        // gardée entière (amorce recopiée retirée).
+        let command = self
+            .matcher
+            .confirmed_command(&full)
+            .unwrap_or_else(|| capped(self.matcher.strip_echo(&full).trim()));
+        Ok(WakeMatch::Wake { command })
     }
 
     fn set_speaking(&mut self, speaking: bool) {
