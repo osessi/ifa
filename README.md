@@ -10,6 +10,7 @@ Agent IA de bureau, construit avec Tauri 2.
 
 - Node.js 22 (voir `.nvmrc`) et pnpm 10
 - Rust (toolchain stable, voir `rust-toolchain.toml`)
+- cmake (`brew install cmake`) : requis à la compilation de whisper.cpp (crate `ifa-voice`), donc par `cargo build` et `cargo test --workspace`
 
 ## Commandes
 
@@ -38,6 +39,14 @@ Les tests qui exigent les modèles sont marqués `#[ignore]` ; ils lisent le dos
 ```sh
 node scripts/fetch-models.mjs "$IFA_MODELS_DIR"
 IFA_MODELS_DIR=<dossier> cargo test -p ifa-voice -- --ignored
+```
+
+### Compilation de whisper.cpp
+
+Sur Mac Intel, whisper tourne sur le processeur seul (Metal produit une sortie incohérente) ; Metal n'est activé que sur `aarch64-apple-darwin`. Pour un binaire distribuable sur x86_64, ne pas cibler le processeur de la machine de build mais demander AVX2 explicitement (les variables `GGML_*` sont transmises à cmake) :
+
+```sh
+GGML_NATIVE=OFF GGML_AVX2=ON GGML_FMA=ON GGML_F16C=ON cargo build --release
 ```
 
 ## Structure

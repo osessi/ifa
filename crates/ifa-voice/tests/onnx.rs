@@ -20,7 +20,7 @@ fn model_paths_layout() {
         Path::new("/m/wespeaker_en_voxceleb_resnet34.onnx")
     );
     assert_eq!(
-        paths.whisper(WhisperSize::Small),
+        paths.whisper(WhisperSize::SmallQ5_1),
         Path::new("/m/ggml-small-q5_1.bin")
     );
     assert_eq!(

@@ -3,7 +3,7 @@ use std::path::{Path, PathBuf};
 /// Taille du modèle whisper (profil « Réactif » : small ; « Ultra léger » : base).
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub enum WhisperSize {
-    Small,
+    SmallQ5_1,
     Base,
 }
 
@@ -33,7 +33,7 @@ impl ModelPaths {
 
     pub fn whisper(&self, size: WhisperSize) -> PathBuf {
         self.file(match size {
-            WhisperSize::Small => "ggml-small-q5_1.bin",
+            WhisperSize::SmallQ5_1 => "ggml-small-q5_1.bin",
             WhisperSize::Base => "ggml-base.bin",
         })
     }
