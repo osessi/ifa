@@ -1,9 +1,9 @@
 import { z } from 'zod';
-import { PROVIDER_IDS } from '../secrets/providers.js';
+import { CUSTOM_PROVIDER_SLUG_RE, PROVIDER_IDS, type ProviderId } from '../secrets/providers.js';
 import type { SettingsReader } from '../tools/types.js';
 import { CATALOG } from './catalog.js';
 import { isAllowedBaseUrl } from './providers.js';
-import type { ModelInfo, RoleChoice } from './types.js';
+import { ModelError, type ModelInfo, type RoleChoice } from './types.js';
 
 /**
  * Modèles définis par l'utilisateur (réglage `models.custom`) : n'importe quel modèle d'un
@@ -40,12 +40,19 @@ export const customModelSchema = z
     model: z.string().trim().min(1).max(200),
     label: z.string().trim().min(1).max(100).optional(),
     baseUrl: z.string().max(500).optional(),
+    /** Fournisseur personnalisé enregistré dans l'interface, dont la clé est demandée au cœur. */
+    keySlug: z.string().regex(CUSTOM_PROVIDER_SLUG_RE).optional(),
     priceInPerM: priceSchema.optional(),
     priceOutPerM: priceSchema.optional(),
     tools: z.boolean(),
     vision: z.boolean(),
   })
-  .superRefine(checkBaseUrl);
+  .superRefine((value, ctx) => {
+    checkBaseUrl(value, ctx);
+    if (value.keySlug !== undefined && value.provider !== 'openai-compatible') {
+      ctx.addIssue({ code: 'custom', path: ['keySlug'], message: 'clé personnalisée réservée aux points d’accès compatibles OpenAI' });
+    }
+  });
 
 export type CustomModel = z.infer<typeof customModelSchema>;
 
@@ -69,6 +76,7 @@ const fromCustom = (c: CustomModel): ModelInfo => ({
   model: c.model,
   label: c.label ?? c.model,
   ...(c.baseUrl !== undefined ? { baseUrl: c.baseUrl } : {}),
+  ...(c.keySlug !== undefined ? { keySlug: c.keySlug } : {}),
   tools: c.tools,
   vision: c.vision,
   priceInPerM: c.priceInPerM ?? null,
@@ -113,4 +121,28 @@ export function modelInfo(choice: RoleChoice, custom: CustomModel[]): ModelInfo 
     priceOutPerM: null,
     source: 'unknown',
   };
+}
+
+/** Accès aux clés (`SecretStore`). */
+export interface KeySource {
+  get(provider: ProviderId): Promise<string | null>;
+  getCustom(slug: string): Promise<string | null>;
+}
+
+/**
+ * Clé à utiliser pour ce modèle : celle du fournisseur intégré, ou celle du fournisseur
+ * personnalisé `keySlug` ; `null` pour Ollama et les points d'accès sans clé. Clé requise
+ * absente : `ModelError('bad_key')`.
+ */
+export async function resolveApiKey(info: ModelInfo, keys: KeySource): Promise<string | null> {
+  if (info.provider === 'ollama') return null;
+  if (info.provider === 'openai-compatible') {
+    if (info.keySlug === undefined) return null;
+    const key = await keys.getCustom(info.keySlug);
+    if (key === null) throw new ModelError('bad_key', `aucune clé pour le fournisseur ${info.keySlug}`);
+    return key;
+  }
+  const key = await keys.get(info.provider);
+  if (key === null) throw new ModelError('bad_key', `aucune clé pour ${info.provider}`);
+  return key;
 }

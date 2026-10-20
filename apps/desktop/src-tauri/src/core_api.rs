@@ -14,7 +14,7 @@ use ifa_platform::{
     BiometricUnlock, HardwareProbe, MediaAction, OpenOutcome, OpenTarget, PlatformError, Player,
     SearchKind, SearchQuery, SystemControl, VolumeAction,
 };
-use ifa_vault::{provider_key_entry, Vault, PROVIDERS};
+use ifa_vault::{custom_provider_key_entry, provider_key_entry, Vault, PROVIDERS};
 use serde::de::DeserializeOwned;
 use serde::{Deserialize, Serialize};
 use serde_json::{json, Value};
@@ -22,6 +22,7 @@ use zeroize::Zeroize;
 
 use crate::approvals::{Accept, Approvals, Kind, APPROVAL_TTL, UNDO_TTL};
 use crate::brain::{InboundError, InboundHandler};
+use crate::custom_providers::{self, CustomProviders};
 use crate::denied_apps::{self, DeniedApps};
 use crate::protected::{self, Confirms, CONFIRM_WINDOW};
 
@@ -52,6 +53,9 @@ pub struct CoreApi {
     /// Applications interdites, tenues par le cœur dans son propre fichier.
     denied_apps: RwLock<DeniedApps>,
     denied_apps_file: Option<PathBuf>,
+    /// Fournisseurs personnalisés enregistrés par l'interface, tenus par le cœur.
+    custom_providers: RwLock<CustomProviders>,
+    custom_providers_file: Option<PathBuf>,
     /// Dossier personnel, pour afficher les chemins en `~/…`.
     home: Option<PathBuf>,
     /// Relais des événements de l'agent vers l'interface.
@@ -161,6 +165,8 @@ impl CoreApi {
             confirms: Confirms::default(),
             denied_apps: RwLock::new(DeniedApps::NotLoaded),
             denied_apps_file: None,
+            custom_providers: RwLock::new(CustomProviders::NotLoaded),
+            custom_providers_file: None,
             home: std::env::var_os("HOME").map(PathBuf::from),
             ui: OnceLock::new(),
         }
@@ -188,6 +194,117 @@ impl CoreApi {
             .unwrap_or_else(|e| e.into_inner()) = denied_apps::load(&path);
         self.denied_apps_file = Some(path);
         self
+    }
+
+    /// Fichier des fournisseurs personnalisés, chargé tout de suite. Avant cet appel, ou si le
+    /// fichier est illisible ou invalide, aucune clé personnalisée n'est servie.
+    pub fn with_custom_providers_file(mut self, path: PathBuf) -> Self {
+        *self
+            .custom_providers
+            .get_mut()
+            .unwrap_or_else(|e| e.into_inner()) = custom_providers::load(&path);
+        self.custom_providers_file = Some(path);
+        self
+    }
+
+    /// Fournisseurs personnalisés enregistrés, si la liste est chargée.
+    pub fn custom_providers(&self) -> Option<Vec<String>> {
+        match &*self
+            .custom_providers
+            .read()
+            .unwrap_or_else(|e| e.into_inner())
+        {
+            CustomProviders::Loaded(slugs) => Some(slugs.clone()),
+            _ => None,
+        }
+    }
+
+    fn is_registered_custom(&self, slug: &str) -> bool {
+        self.custom_providers()
+            .is_some_and(|slugs| slugs.iter().any(|s| s == slug))
+    }
+
+    /// Enregistre la liste choisie dans l'interface (jamais depuis le cerveau) et efface la clé
+    /// des fournisseurs retirés. Rend la liste enregistrée et les entrées effacées.
+    pub async fn save_custom_providers(
+        &self,
+        slugs: Vec<String>,
+    ) -> Result<(Vec<String>, Vec<String>), String> {
+        let path = self
+            .custom_providers_file
+            .clone()
+            .ok_or_else(|| "liste des fournisseurs personnalisés indisponible".to_string())?;
+        let slugs = custom_providers::validate(slugs)?;
+        let previous = self.custom_providers().unwrap_or_default();
+        let to_write = slugs.clone();
+        tokio::task::spawn_blocking(move || custom_providers::save(&path, &to_write))
+            .await
+            .map_err(|e| e.to_string())?
+            .map_err(|e| format!("enregistrement impossible : {e}"))?;
+        *self
+            .custom_providers
+            .write()
+            .unwrap_or_else(|e| e.into_inner()) = CustomProviders::Loaded(slugs.clone());
+        let removed: Vec<String> = previous
+            .iter()
+            .filter(|s| !slugs.contains(s))
+            .filter_map(|s| custom_provider_key_entry(s))
+            .collect();
+        let vault = self.vault.clone();
+        let to_delete = removed.clone();
+        tokio::task::spawn_blocking(move || {
+            for entry in &to_delete {
+                if let Err(e) = vault.delete(entry) {
+                    log::error!("effacement d'une clé personnalisée impossible : {e}");
+                }
+            }
+        })
+        .await
+        .map_err(|e| e.to_string())?;
+        Ok((slugs, removed))
+    }
+
+    /// Enregistre la clé d'un fournisseur personnalisé enregistré ; rend le nom de l'entrée.
+    /// Bloquant (trousseau) : à appeler hors du runtime asynchrone.
+    pub fn set_custom_provider_key(&self, slug: &str, key: &str) -> Result<String, String> {
+        if !self.is_registered_custom(slug) {
+            return Err("fournisseur personnalisé inconnu".into());
+        }
+        let entry = custom_provider_key_entry(slug)
+            .ok_or_else(|| "fournisseur personnalisé inconnu".to_string())?;
+        let mut key = validate_provider_key(key)?;
+        let res = self.vault.set(&entry, key.as_bytes());
+        key.zeroize();
+        res.map_err(|e| e.to_string())?;
+        Ok(entry)
+    }
+
+    /// Supprime la clé d'un fournisseur personnalisé (absente = succès) ; rend le nom de l'entrée.
+    pub fn delete_custom_provider_key(&self, slug: &str) -> Result<String, String> {
+        let entry = custom_provider_key_entry(slug)
+            .ok_or_else(|| "fournisseur personnalisé inconnu".to_string())?;
+        self.vault.delete(&entry).map_err(|e| e.to_string())?;
+        Ok(entry)
+    }
+
+    /// Présence de la clé de chaque fournisseur personnalisé enregistré, sans sa valeur.
+    pub fn custom_provider_keys_status(&self) -> HashMap<String, bool> {
+        self.custom_providers()
+            .unwrap_or_default()
+            .into_iter()
+            .map(|slug| {
+                let present = custom_provider_key_entry(&slug)
+                    .map(|entry| match self.vault.get(&entry) {
+                        Ok(Some(mut bytes)) => {
+                            bytes.zeroize();
+                            true
+                        }
+                        _ => false,
+                    })
+                    .unwrap_or(false);
+                (slug, present)
+            })
+            .collect()
     }
 
     #[cfg(test)]
@@ -638,7 +755,10 @@ impl CoreApi {
             name: String,
         }
         let Params { name } = parse(params)?;
-        if !is_provider_entry(&name) {
+        let custom = name
+            .strip_prefix("provider-key:custom:")
+            .is_some_and(|slug| self.is_registered_custom(slug));
+        if !is_provider_entry(&name) && !custom {
             return Err(InboundError {
                 code: SECRET_NOT_ALLOWED,
                 message: "secret non autorisé".into(),
@@ -793,6 +913,137 @@ mod tests {
             .await
             .unwrap_err();
         assert_eq!(err.code, -32010);
+    }
+
+    #[tokio::test]
+    async fn secrets_get_serves_only_registered_custom_slugs() {
+        let vault = Arc::new(MemoryVault::new());
+        vault
+            .set("provider-key:custom:groq", b"gsk-test-00000000")
+            .unwrap();
+        vault
+            .set("provider-key:custom:other", b"oth-test-00000000")
+            .unwrap();
+        let dir = tempfile::tempdir().unwrap();
+        let file = dir.path().join(crate::custom_providers::FILE_NAME);
+        let api = CoreApi::new(vault.clone()).with_custom_providers_file(file.clone());
+        let get = |name: &'static str| {
+            let api = &api;
+            async move { api.request("secrets.get", json!({ "name": name })).await }
+        };
+        // Non enregistré : refusé, même si la clé existe.
+        assert_eq!(
+            get("provider-key:custom:groq").await.unwrap_err().code,
+            SECRET_NOT_ALLOWED
+        );
+        api.save_custom_providers(vec!["groq".into()])
+            .await
+            .unwrap();
+        assert_eq!(
+            get("provider-key:custom:groq").await.unwrap(),
+            json!({ "value": "gsk-test-00000000" })
+        );
+        assert_eq!(
+            get("provider-key:custom:other").await.unwrap_err().code,
+            SECRET_NOT_ALLOWED
+        );
+        assert_eq!(
+            get("provider-key:custom:../db-key").await.unwrap_err().code,
+            SECRET_NOT_ALLOWED
+        );
+        // Persistée par le cœur : relue au lancement suivant.
+        let again = CoreApi::new(vault.clone()).with_custom_providers_file(file.clone());
+        assert_eq!(again.custom_providers(), Some(vec!["groq".to_string()]));
+        // Fichier invalide : fermé par défaut.
+        std::fs::write(&file, "{").unwrap();
+        let broken = CoreApi::new(vault.clone()).with_custom_providers_file(file);
+        assert_eq!(broken.custom_providers(), None);
+        assert_eq!(
+            broken
+                .request("secrets.get", json!({ "name": "provider-key:custom:groq" }))
+                .await
+                .unwrap_err()
+                .code,
+            SECRET_NOT_ALLOWED
+        );
+        // Sans fichier configuré : rien n'est enregistrable ni servi.
+        let none = CoreApi::new(vault);
+        assert!(none
+            .save_custom_providers(vec!["groq".into()])
+            .await
+            .is_err());
+        assert_eq!(
+            none.request("secrets.get", json!({ "name": "provider-key:custom:groq" }))
+                .await
+                .unwrap_err()
+                .code,
+            SECRET_NOT_ALLOWED
+        );
+    }
+
+    #[tokio::test]
+    async fn brain_cannot_register_custom_providers() {
+        let dir = tempfile::tempdir().unwrap();
+        let api = CoreApi::new(Arc::new(MemoryVault::new()))
+            .with_custom_providers_file(dir.path().join(crate::custom_providers::FILE_NAME));
+        for method in [
+            "custom_providers.set",
+            "custom_providers_set",
+            "secrets.set",
+            "providers.register",
+        ] {
+            assert_eq!(
+                api.request(method, json!({ "slugs": ["groq"] }))
+                    .await
+                    .unwrap_err()
+                    .code,
+                -32601,
+                "{method}"
+            );
+        }
+        assert_eq!(api.custom_providers(), Some(vec![]));
+    }
+
+    #[tokio::test]
+    async fn custom_provider_keys_set_status_delete() {
+        let vault = Arc::new(MemoryVault::new());
+        let dir = tempfile::tempdir().unwrap();
+        let api = CoreApi::new(vault.clone())
+            .with_custom_providers_file(dir.path().join(crate::custom_providers::FILE_NAME));
+        let key = "gsk-secret-value-123";
+        // Identifiant non enregistré : refusé, sans citer la clé.
+        let err = api.set_custom_provider_key("groq", key).unwrap_err();
+        assert!(!err.contains(key), "{err}");
+        api.save_custom_providers(vec!["groq".into(), "lm".into()])
+            .await
+            .unwrap();
+        let entry = api
+            .set_custom_provider_key("groq", &format!(" {key} "))
+            .unwrap();
+        assert_eq!(entry, "provider-key:custom:groq");
+        assert_eq!(
+            vault.get("provider-key:custom:groq").unwrap().as_deref(),
+            Some(key.as_bytes())
+        );
+        let err = api
+            .set_custom_provider_key("groq", "bad key with spaces")
+            .unwrap_err();
+        assert!(!err.contains("bad key"), "{err}");
+        let status = api.custom_provider_keys_status();
+        assert_eq!(status.len(), 2);
+        assert!(status["groq"]);
+        assert!(!status["lm"]);
+        api.delete_custom_provider_key("groq").unwrap();
+        assert!(!api.custom_provider_keys_status()["groq"]);
+        // Retirer un fournisseur efface sa clé.
+        api.set_custom_provider_key("lm", key).unwrap();
+        let (slugs, removed) = api
+            .save_custom_providers(vec!["groq".into()])
+            .await
+            .unwrap();
+        assert_eq!(slugs, vec!["groq".to_string()]);
+        assert_eq!(removed, vec!["provider-key:custom:lm".to_string()]);
+        assert_eq!(vault.get("provider-key:custom:lm").unwrap(), None);
     }
 
     #[tokio::test]

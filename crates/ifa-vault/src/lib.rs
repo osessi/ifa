@@ -57,6 +57,21 @@ pub fn provider_key_entry(provider: &str) -> Option<String> {
         .then(|| format!("provider.{provider}.api_key"))
 }
 
+/// Identifiant d'un fournisseur personnalisé (point d'accès compatible OpenAI défini par
+/// l'utilisateur) : `^[a-z0-9-]{1,32}$`.
+pub fn is_custom_provider_slug(slug: &str) -> bool {
+    (1..=32).contains(&slug.len())
+        && slug
+            .bytes()
+            .all(|b| b.is_ascii_lowercase() || b.is_ascii_digit() || b == b'-')
+}
+
+/// Nom de l'entrée du coffre pour la clé d'un fournisseur personnalisé ; `None` si l'identifiant
+/// est mal formé. Le cœur ne la sert que pour un identifiant enregistré par l'interface.
+pub fn custom_provider_key_entry(slug: &str) -> Option<String> {
+    is_custom_provider_slug(slug).then(|| format!("provider-key:custom:{slug}"))
+}
+
 /// Rend la clé de la base, en la créant au premier lancement.
 /// Ne régénère jamais une clé si la base existe déjà.
 pub fn get_or_create_db_key(vault: &dyn Vault, db_exists: bool) -> Result<[u8; 32], DbKeyError> {
@@ -106,6 +121,18 @@ mod tests {
         assert_eq!(provider_key_entry("db-key"), None);
         assert_eq!(provider_key_entry("../x"), None);
         assert_eq!(provider_key_entry("ANTHROPIC"), None);
+    }
+
+    #[test]
+    fn custom_provider_entry_shape() {
+        assert_eq!(
+            custom_provider_key_entry("groq-1").as_deref(),
+            Some("provider-key:custom:groq-1")
+        );
+        assert!(custom_provider_key_entry(&"a".repeat(32)).is_some());
+        for bad in ["", "Groq", "a_b", "a.b", "../x", "a b", &"a".repeat(33)] {
+            assert_eq!(custom_provider_key_entry(bad), None, "{bad}");
+        }
     }
 
     #[test]

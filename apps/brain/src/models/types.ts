@@ -8,7 +8,8 @@ export type { ProviderId };
 export type CatalogProvider = ProviderId | 'ollama';
 /**
  * Fournisseur d'un modèle choisi : en plus, `openai-compatible`, point d'accès compatible OpenAI
- * défini par l'utilisateur (URL https, ou http sur la boucle locale), sans clé pour l'instant.
+ * défini par l'utilisateur (URL https, ou http sur la boucle locale), avec ou sans clé (clé d'un
+ * fournisseur personnalisé enregistré, `keySlug`).
  */
 export type ModelProvider = CatalogProvider | 'openai-compatible';
 
@@ -94,6 +95,8 @@ export interface ModelInfo {
   model: string;
   label: string;
   baseUrl?: string;
+  /** `openai-compatible` : fournisseur personnalisé dont la clé est demandée au cœur. */
+  keySlug?: string;
   /** Appel d'outils pris en charge (requis pour `general` et `complex`). */
   tools: boolean;
   /** Images en entrée (requis pour `vision`). */

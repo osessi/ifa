@@ -322,6 +322,22 @@ describe('createCloudModel', () => {
         createCloudModel({ provider: 'openai-compatible', modelId: 'm', apiKey: null, baseUrl });
       expect(make('http://127.0.0.1:1234/v1').online).toBe(false);
       expect(make('https://llm.example.test/v1').online).toBe(true);
+      // Clé d'un fournisseur personnalisé : envoyée au seul point d'accès réglé, et masquée.
+      const key = 'zq9-custom-endpoint-key';
+      const seen: { url: string; auth: string | null }[] = [];
+      const fetch = (async (input: string | URL | Request, init?: RequestInit) => {
+        seen.push({ url: String(input), auth: new Headers(init?.headers).get('authorization') });
+        return new Response(`{"error":{"message":"bad key ${key}"}}`, { status: 401, headers: { 'content-type': 'application/json' } });
+      }) as typeof globalThis.fetch;
+      const error = await createCloudModel(
+        { provider: 'openai-compatible', modelId: 'm', apiKey: key, baseUrl: 'https://llm.example.test/v1' },
+        { fetch },
+      )
+        .complete(request())
+        .catch((e: unknown) => e);
+      expect(seen).toEqual([{ url: 'https://llm.example.test/v1/chat/completions', auth: `Bearer ${key}` }]);
+      expect((error as ModelError).code).toBe('bad_key');
+      expect((error as Error).message).not.toContain(key);
       for (const bad of [undefined, 'http://llm.example.test/v1', 'ftp://x.test', 'https://u:p@llm.example.test/v1']) {
         const error = await make(bad).complete(request()).catch((e: unknown) => e);
         expect((error as ModelError).code, String(bad)).toBe('provider');

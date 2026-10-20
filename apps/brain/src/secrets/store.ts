@@ -1,11 +1,11 @@
-import { providerKeyEntry, type ProviderId } from './providers.js';
+import { customProviderKeyEntry, providerKeyEntry, type ProviderId } from './providers.js';
 import { registerSecret } from '../log/redact.js';
 import type { RpcServer } from '../rpc/server.js';
 
 export type { ProviderId } from './providers.js';
 
 /**
- * Clés d'API des fournisseurs, demandées au cœur (coffre système) et gardées en mémoire seulement.
+ * Clés d'API des fournisseurs (intégrés ou personnalisés), demandées au cœur (coffre système) et gardées en mémoire seulement.
  * Le cache est invalidé par la notification `secrets.changed`.
  */
 export class SecretStore {
@@ -16,7 +16,22 @@ export class SecretStore {
   }
 
   get(provider: ProviderId): Promise<string | null> {
-    const name = providerKeyEntry(provider);
+    return this.fetch(providerKeyEntry(provider));
+  }
+
+  /**
+   * Clé d'un fournisseur personnalisé ; le cœur ne la sert que si l'identifiant a été
+   * enregistré depuis l'interface. Identifiant mal formé : rejet, sans requête.
+   */
+  getCustom(slug: string): Promise<string | null> {
+    try {
+      return this.fetch(customProviderKeyEntry(slug));
+    } catch (e) {
+      return Promise.reject(e);
+    }
+  }
+
+  private fetch(name: string): Promise<string | null> {
     let pending = this.cache.get(name);
     if (!pending) {
       pending = this.server.request('secrets.get', { name }).then(({ value }) => {

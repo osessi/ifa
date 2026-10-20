@@ -61,6 +61,32 @@ describe('SecretStore', () => {
     expect(await t.store.get('openai')).toBeNull();
   });
 
+  it('custom_provider_key_fetched_like_builtins_and_masked', async () => {
+    const t = setup('zq9-custom-endpoint-key');
+    expect(await t.store.getCustom('groq-1')).toBe('zq9-custom-endpoint-key');
+    expect(await t.store.getCustom('groq-1')).toBe('zq9-custom-endpoint-key');
+    expect(t.requests).toHaveLength(1);
+    expect(t.requests[0]).toMatchObject({ method: 'secrets.get', params: { name: 'provider-key:custom:groq-1' } });
+    expect(redact('401 zq9-custom-endpoint-key')).toBe('401 [secret]');
+    // Invalidé par la notification du cœur, comme les fournisseurs intégrés.
+    t.input.write(
+      JSON.stringify({ jsonrpc: '2.0', method: 'secrets.changed', params: { name: 'provider-key:custom:groq-1' } }) + '\n',
+    );
+    await t.flush();
+    await t.flush();
+    await t.store.getCustom('groq-1');
+    expect(t.requests).toHaveLength(2);
+  });
+
+  it('malformed_custom_slug_never_requested', async () => {
+    const t = setup('x');
+    for (const slug of ['', 'Groq', '../db-key', 'a:b', 'a'.repeat(33)]) {
+      await expect(t.store.getCustom(slug)).rejects.toThrow();
+    }
+    await t.flush();
+    expect(t.requests).toHaveLength(0);
+  });
+
   it('obtained_value_is_registered_for_redaction', async () => {
     const t = setup('zq9-not-a-recognizable-key');
     await t.store.get('anthropic');

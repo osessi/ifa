@@ -13,7 +13,8 @@ import {
   resolveRole,
 } from '../src/models/roles.js';
 import type { RolesConfig } from '../src/models/types.js';
-import { availableModels, readCustomModels } from '../src/models/custom.js';
+import { availableModels, readCustomModels, resolveApiKey } from '../src/models/custom.js';
+import { ModelError } from '../src/models/types.js';
 import { PRESET_IDS, presetSettingSchema } from '@ifa/protocol';
 import { capReached, recordUsage, todayCostUsd, usageSummary } from '../src/models/usage.js';
 import { openDatabase } from '../src/db/open.js';
@@ -278,6 +279,63 @@ describe('modèles personnalisés', () => {
     expect(presetSettingSchema.parse('custom')).toBe('custom');
     expect(presetSettingSchema.parse(null)).toBeNull();
     expect(presetSettingSchema.safeParse('autre').success).toBe(false);
+  });
+});
+
+describe('clés des fournisseurs personnalisés', () => {
+  const base = { provider: 'openai-compatible', model: 'llama-x', baseUrl: 'https://api.example.test/v1', tools: true, vision: false };
+  /** Coffre simulé : clés par fournisseur intégré et par identifiant personnalisé. */
+  function keys(builtin: Record<string, string | null>, custom: Record<string, string | null>) {
+    const asked: string[] = [];
+    return {
+      asked,
+      get: async (p: string) => {
+        asked.push(`builtin:${p}`);
+        return builtin[p] ?? null;
+      },
+      getCustom: async (slug: string) => {
+        asked.push(`custom:${slug}`);
+        return custom[slug] ?? null;
+      },
+    };
+  }
+
+  it('custom_model_references_registered_slug', () => {
+    const [ok, badSlug, onKeyed] = readCustomModels({
+      get: () => [
+        { ...base, keySlug: 'groq' },
+        { ...base, model: 'b', keySlug: 'Groq!' },
+        { provider: 'deepseek', model: 'c', keySlug: 'groq', tools: true, vision: false },
+      ],
+    }).concat([undefined, undefined] as never[]);
+    expect(ok).toMatchObject({ keySlug: 'groq' });
+    expect(badSlug).toBeUndefined();
+    expect(onKeyed).toBeUndefined();
+    const info = availableModels(readCustomModels({ get: () => [{ ...base, keySlug: 'groq' }] }))[0]!;
+    expect(info).toMatchObject({ source: 'custom', keySlug: 'groq' });
+  });
+
+  it('missing_slug_key_is_bad_key', async () => {
+    const [info] = availableModels(readCustomModels({ get: () => [{ ...base, keySlug: 'groq' }] }));
+    const store = keys({}, { groq: null });
+    const error = await resolveApiKey(info!, store).catch((e: unknown) => e);
+    expect(error).toBeInstanceOf(ModelError);
+    expect((error as ModelError).code).toBe('bad_key');
+    expect(store.asked).toEqual(['custom:groq']);
+    expect(await resolveApiKey(info!, keys({}, { groq: 'gsk-test-0000000' }))).toBe('gsk-test-0000000');
+  });
+
+  it('keys_for_builtins_and_keyless_endpoints', async () => {
+    const [keyless] = availableModels(readCustomModels({ get: () => [base] }));
+    const store = keys({ deepseek: 'sk-deepseek-test-000' }, {});
+    expect(await resolveApiKey(keyless!, store)).toBeNull();
+    expect(store.asked).toEqual([]);
+    const flash = availableModels([]).find((m) => m.provider === 'deepseek')!;
+    expect(await resolveApiKey(flash, store)).toBe('sk-deepseek-test-000');
+    const opus = availableModels([]).find((m) => m.provider === 'anthropic')!;
+    expect(((await resolveApiKey(opus, store).catch((e: unknown) => e)) as ModelError).code).toBe('bad_key');
+    const ollama = { ...flash, provider: 'ollama' as const };
+    expect(await resolveApiKey(ollama, store)).toBeNull();
   });
 });
 

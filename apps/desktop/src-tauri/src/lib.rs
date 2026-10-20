@@ -3,6 +3,7 @@
 pub mod approvals;
 pub mod brain;
 pub mod core_api;
+pub mod custom_providers;
 pub mod denied_apps;
 pub mod protected;
 pub mod window;
@@ -174,6 +175,10 @@ fn check_denied_apps_window(label: &str) -> Result<(), String> {
     check_orb_window(label)
 }
 
+fn check_custom_providers_window(label: &str) -> Result<(), String> {
+    check_orb_window(label)
+}
+
 /// Clic sur la bulle : seul le cœur émet le jeton d'approbation, puis le transmet au cerveau.
 #[tauri::command]
 async fn confirm_answer(
@@ -319,6 +324,79 @@ async fn provider_keys_status(
         .map_err(|e| e.to_string())
 }
 
+/// Enregistre les fournisseurs personnalisés (points d'accès compatibles OpenAI à clé) choisis
+/// dans l'interface ; le cœur tient la liste dans son propre fichier. La clé d'un fournisseur
+/// retiré est effacée et le cerveau en est averti.
+#[tauri::command]
+async fn custom_providers_set(
+    window: tauri::Window,
+    core: State<'_, Arc<core_api::CoreApi>>,
+    supervisor: State<'_, Supervisor>,
+    slugs: Vec<String>,
+) -> Result<Vec<String>, String> {
+    check_custom_providers_window(window.label())?;
+    let (slugs, removed) = core.save_custom_providers(slugs).await?;
+    for entry in removed {
+        notify_secret_changed(&supervisor, entry).await;
+    }
+    Ok(slugs)
+}
+
+/// Fournisseurs personnalisés enregistrés (absente : liste indisponible).
+#[tauri::command]
+fn custom_providers_get(core: State<'_, Arc<core_api::CoreApi>>) -> Option<Vec<String>> {
+    core.custom_providers()
+}
+
+#[tauri::command]
+async fn custom_provider_key_set(
+    window: tauri::Window,
+    core: State<'_, Arc<core_api::CoreApi>>,
+    supervisor: State<'_, Supervisor>,
+    slug: String,
+    // Effacée à la libération ; jamais renvoyée ni journalisée.
+    key: Zeroizing<String>,
+) -> Result<(), String> {
+    check_custom_providers_window(window.label())?;
+    let core = core.inner().clone();
+    let entry =
+        tauri::async_runtime::spawn_blocking(move || core.set_custom_provider_key(&slug, &key))
+            .await
+            .map_err(|e| e.to_string())??;
+    notify_secret_changed(&supervisor, entry).await;
+    Ok(())
+}
+
+#[tauri::command]
+async fn custom_provider_key_delete(
+    window: tauri::Window,
+    core: State<'_, Arc<core_api::CoreApi>>,
+    supervisor: State<'_, Supervisor>,
+    slug: String,
+) -> Result<(), String> {
+    check_custom_providers_window(window.label())?;
+    let core = core.inner().clone();
+    let entry =
+        tauri::async_runtime::spawn_blocking(move || core.delete_custom_provider_key(&slug))
+            .await
+            .map_err(|e| e.to_string())??;
+    notify_secret_changed(&supervisor, entry).await;
+    Ok(())
+}
+
+/// Présence de la clé de chaque fournisseur personnalisé, jamais sa valeur.
+#[tauri::command]
+async fn custom_provider_keys_status(
+    window: tauri::Window,
+    core: State<'_, Arc<core_api::CoreApi>>,
+) -> Result<std::collections::HashMap<String, bool>, String> {
+    check_custom_providers_window(window.label())?;
+    let core = core.inner().clone();
+    tauri::async_runtime::spawn_blocking(move || core.custom_provider_keys_status())
+        .await
+        .map_err(|e| e.to_string())
+}
+
 #[cfg_attr(mobile, tauri::mobile_entry_point)]
 pub fn run() {
     let app = tauri::Builder::default()
@@ -357,7 +435,8 @@ pub fn run() {
                     Arc::from(ifa_platform::default_biometric()),
                     hardware.clone(),
                 )
-                .with_denied_apps_file(data_dir.join(denied_apps::FILE_NAME)),
+                .with_denied_apps_file(data_dir.join(denied_apps::FILE_NAME))
+                .with_custom_providers_file(data_dir.join(custom_providers::FILE_NAME)),
             );
             {
                 let handle = handle.clone();
@@ -402,6 +481,11 @@ pub fn run() {
             confirm_answer,
             denied_apps_set,
             denied_apps_get,
+            custom_providers_set,
+            custom_providers_get,
+            custom_provider_key_set,
+            custom_provider_key_delete,
+            custom_provider_keys_status,
             window::orb_place
         ])
         .build(tauri::generate_context!())
@@ -446,6 +530,13 @@ mod tests {
         for label in ["main", "settings", "Orb", ""] {
             assert!(check_confirm_window(label).is_err(), "{label}");
         }
+    }
+
+    #[test]
+    fn custom_providers_only_from_orb_window() {
+        assert!(check_custom_providers_window("orb").is_ok());
+        assert!(check_custom_providers_window("settings").is_err());
+        assert!(check_custom_providers_window("").is_err());
     }
 
     #[test]
