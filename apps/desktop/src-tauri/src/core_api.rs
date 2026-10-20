@@ -30,7 +30,7 @@ impl CoreApi {
         Self { vault }
     }
 
-    fn secrets_get(&self, params: Value) -> Result<Value, InboundError> {
+    async fn secrets_get(&self, params: Value) -> Result<Value, InboundError> {
         #[derive(Deserialize)]
         struct Params {
             name: String,
@@ -45,19 +45,24 @@ impl CoreApi {
                 message: "secret non autorisé".into(),
             });
         }
-        let stored = self.vault.get(&name).map_err(|e| {
-            log::error!("lecture d'un secret impossible : {e}");
-            InboundError::internal()
-        })?;
+        // Le trousseau système bloque le fil : hors du runtime asynchrone.
+        let vault = self.vault.clone();
+        let stored = tokio::task::spawn_blocking(move || vault.get(&name))
+            .await
+            .map_err(|_| InboundError::internal())?
+            .map_err(|e| {
+                log::error!("lecture d'un secret impossible : {e}");
+                InboundError::internal()
+            })?;
         let value = match stored {
-            Some(mut bytes) => {
-                let text = String::from_utf8(bytes.clone()).ok();
-                bytes.zeroize();
-                match text {
-                    Some(text) => Value::String(text),
-                    None => return Err(InboundError::internal()),
+            // Les octets passent dans la chaîne sans copie ; en cas d'échec ils sont effacés.
+            Some(mut bytes) => match String::from_utf8(std::mem::take(&mut bytes)) {
+                Ok(text) => Value::String(text),
+                Err(e) => {
+                    e.into_bytes().zeroize();
+                    return Err(InboundError::internal());
                 }
-            }
+            },
             None => Value::Null,
         };
         Ok(json!({ "value": value }))
@@ -75,7 +80,7 @@ fn is_provider_entry(name: &str) -> bool {
 impl InboundHandler for CoreApi {
     async fn request(&self, method: &str, params: Value) -> Result<Value, InboundError> {
         match method {
-            "secrets.get" => self.secrets_get(params),
+            "secrets.get" => self.secrets_get(params).await,
             _ => Err(InboundError::method_not_found()),
         }
     }
@@ -85,7 +90,9 @@ impl InboundHandler for CoreApi {
     }
 }
 
-/// Clé rognée, 8 à 512 caractères, ASCII imprimable sans espace.
+/// Clé rognée, 8 à 512 caractères, ASCII imprimable sans espace, ni `"` ni `\\`
+/// (la valeur reste ainsi identique une fois sérialisée en JSON, donc masquable telle quelle).
+/// Les messages d'erreur ne citent jamais la clé.
 pub fn validate_provider_key(key: &str) -> Result<String, String> {
     let key = key.trim();
     if key.len() < KEY_MIN_LEN || key.len() > KEY_MAX_LEN {
@@ -93,7 +100,10 @@ pub fn validate_provider_key(key: &str) -> Result<String, String> {
             "la clé doit faire entre {KEY_MIN_LEN} et {KEY_MAX_LEN} caractères"
         ));
     }
-    if !key.bytes().all(|b| b.is_ascii_graphic()) {
+    if !key
+        .bytes()
+        .all(|b| b.is_ascii_graphic() && b != b'"' && b != b'\\')
+    {
         return Err("la clé contient des caractères non autorisés".into());
     }
     Ok(key.to_owned())
@@ -219,6 +229,74 @@ mod tests {
         assert!(validate_provider_key(&"a".repeat(512)).is_ok());
         assert!(validate_provider_key("abcd efgh").is_err());
         assert!(validate_provider_key("clé-abcdefgh").is_err());
+        // Ni guillemet ni barre oblique inverse : la valeur reste identique une fois en JSON.
+        assert!(validate_provider_key("sk-abc\"defgh").is_err());
+        assert!(validate_provider_key("sk-abc\\defgh").is_err());
+    }
+
+    #[test]
+    fn errors_never_quote_the_key() {
+        let vault = MemoryVault::new();
+        let key = "sk-abc\"defgh-very-secret";
+        for err in [
+            set_provider_key(&vault, "openai", key).unwrap_err(),
+            set_provider_key(&vault, "nope", key).unwrap_err(),
+            set_provider_key(&vault, "openai", &"x".repeat(600)).unwrap_err(),
+        ] {
+            assert!(!err.contains("very-secret"), "{err}");
+            assert!(!err.contains("xxxxxxxx"), "{err}");
+        }
+    }
+
+    #[tokio::test]
+    async fn secrets_get_invalid_utf8_is_internal_error() {
+        let vault = Arc::new(MemoryVault::new());
+        vault
+            .set("provider.openai.api_key", &[0xff, 0xfe, 0x00])
+            .unwrap();
+        let err = api_with(vault)
+            .request("secrets.get", json!({ "name": "provider.openai.api_key" }))
+            .await
+            .unwrap_err();
+        assert_eq!(err.code, -32603);
+    }
+
+    /// Coffre dont la lecture bloque le fil (comme le trousseau système).
+    struct SlowVault;
+
+    impl Vault for SlowVault {
+        fn get(&self, _name: &str) -> Result<Option<Vec<u8>>, ifa_vault::VaultError> {
+            std::thread::sleep(std::time::Duration::from_millis(300));
+            Ok(Some(b"sk-slow-abcdefgh".to_vec()))
+        }
+        fn set(&self, _name: &str, _value: &[u8]) -> Result<(), ifa_vault::VaultError> {
+            Ok(())
+        }
+        fn delete(&self, _name: &str) -> Result<(), ifa_vault::VaultError> {
+            Ok(())
+        }
+    }
+
+    /// Runtime à un seul fil : une lecture bloquante en ligne figerait le minuteur.
+    #[tokio::test]
+    async fn secrets_get_does_not_block_the_runtime() {
+        let api = Arc::new(CoreApi::new(Arc::new(SlowVault)));
+        let pending = tokio::spawn({
+            let api = api.clone();
+            async move {
+                api.request("secrets.get", json!({ "name": "provider.openai.api_key" }))
+                    .await
+            }
+        });
+        let start = std::time::Instant::now();
+        tokio::time::sleep(std::time::Duration::from_millis(20)).await;
+        assert!(
+            start.elapsed() < std::time::Duration::from_millis(150),
+            "runtime bloqué {:?}",
+            start.elapsed()
+        );
+        let got = pending.await.unwrap().unwrap();
+        assert_eq!(got, json!({ "value": "sk-slow-abcdefgh" }));
     }
 
     #[test]

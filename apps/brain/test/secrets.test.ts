@@ -79,9 +79,57 @@ describe('redact', () => {
     expect(redact('rien à masquer')).toBe('rien à masquer');
   });
 
+  it('masks_json_escaped_form_of_known_values', () => {
+    const key = 'zq9"not\\a-recognizable';
+    registerSecret(key);
+    const line = JSON.stringify({ key });
+    expect(line).not.toContain(key);
+    expect(redact(line)).toBe('{"key":"[secret]"}');
+    expect(redact(`raw ${key}`)).toBe('raw [secret]');
+  });
+
   it('ignores_too_short_values', () => {
     registerSecret('ab');
     expect(redact('abab')).toBe('abab');
+  });
+});
+
+describe('RpcServer notifications', () => {
+  it('every_subscriber_of_a_notification_is_called', async () => {
+    const t = setup();
+    const seen: string[] = [];
+    t.server.onNotification('secrets.changed', ({ name }) => {
+      seen.push(`a:${name}`);
+    });
+    t.server.onNotification('secrets.changed', ({ name }) => {
+      seen.push(`b:${name}`);
+    });
+    t.input.write(
+      JSON.stringify({ jsonrpc: '2.0', method: 'secrets.changed', params: { name: 'provider.openai.api_key' } }) +
+        '\n',
+    );
+    await t.flush();
+    await t.flush();
+    expect(seen).toEqual(['a:provider.openai.api_key', 'b:provider.openai.api_key']);
+  });
+
+  it('a_failing_subscriber_does_not_stop_the_others', async () => {
+    const t = setup();
+    vi.spyOn(process.stderr, 'write').mockImplementation(() => true);
+    const seen: string[] = [];
+    t.server.onNotification('secrets.changed', () => {
+      throw new Error('boom');
+    });
+    t.server.onNotification('secrets.changed', ({ name }) => {
+      seen.push(name);
+    });
+    t.input.write(
+      JSON.stringify({ jsonrpc: '2.0', method: 'secrets.changed', params: { name: 'provider.openai.api_key' } }) +
+        '\n',
+    );
+    await t.flush();
+    await t.flush();
+    expect(seen).toEqual(['provider.openai.api_key']);
   });
 });
 

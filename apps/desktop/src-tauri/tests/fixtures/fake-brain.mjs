@@ -7,6 +7,7 @@
 //   healthy                répond à system.ping, brain.init, test.lastInit, test.env, test.pid, test.exit
 //   calls-core             comme healthy ; `core.trigger {method}` envoie une requête « b1 » au cœur,
 //                          `echo.last` rend sa réponse (résultat ou erreur) dès qu'elle arrive
+//   (tous modes) les notifications reçues (sans id) sont gardées ; `test.notifications` les rend
 //   flaky <fichier> <n>    quitte (code 1) lors des n premiers lancements, puis se comporte comme healthy
 import { createInterface } from 'node:readline';
 import { existsSync, readFileSync, writeFileSync } from 'node:fs';
@@ -28,6 +29,7 @@ const send = (msg) => process.stdout.write(JSON.stringify(msg) + '\n');
 let lastInit = null;
 let coreReply = null; // réponse du cœur à la requête « b1 » (mode calls-core)
 let waitingEcho = null; // id de la requête echo.last en attente
+const received = []; // notifications du cœur, telles que reçues
 const sendEcho = (id) => send({ jsonrpc: '2.0', id, result: coreReply.error ? { error: coreReply.error } : { result: coreReply.result } });
 
 createInterface({ input: process.stdin }).on('line', (line) => {
@@ -36,6 +38,10 @@ createInterface({ input: process.stdin }).on('line', (line) => {
   if (req.method === undefined && req.id === 'b1') {
     coreReply = req;
     if (waitingEcho !== null) sendEcho(waitingEcho);
+    return;
+  }
+  if (req.method !== undefined && !('id' in req)) {
+    received.push(req);
     return;
   }
   const reply = (result) => send({ jsonrpc: '2.0', id: req.id, result });
@@ -54,6 +60,8 @@ createInterface({ input: process.stdin }).on('line', (line) => {
       if (coreReply) return sendEcho(req.id);
       waitingEcho = req.id;
       return;
+    case 'test.notifications':
+      return reply(received);
     case 'test.lastInit':
       return reply(lastInit);
     case 'test.env':

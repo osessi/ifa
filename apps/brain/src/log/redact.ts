@@ -13,9 +13,14 @@ const PATTERNS: RegExp[] = [
 
 const known = new Set<string>();
 
-/** Mémorise une valeur secrète : elle sera masquée même sans motif reconnaissable. */
+/**
+ * Mémorise une valeur secrète : elle sera masquée même sans motif reconnaissable,
+ * telle quelle et sous sa forme échappée en JSON (une ligne journalisée peut être du JSON).
+ */
 export function registerSecret(value: string): void {
-  if (value.length >= MIN_KNOWN_LENGTH) known.add(value);
+  if (value.length < MIN_KNOWN_LENGTH) return;
+  known.add(value);
+  known.add(JSON.stringify(value).slice(1, -1));
 }
 
 /** Pour les tests. */

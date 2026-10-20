@@ -66,7 +66,7 @@ interface PendingRequest {
 }
 
 export class RpcServer {
-  private readonly notificationHandlers = new Map<string, (params: unknown) => void | Promise<void>>();
+  private readonly notificationHandlers = new Map<string, ((params: unknown) => void | Promise<void>)[]>();
   private readonly pendingRequests = new Map<string, PendingRequest>();
   private nextRequestId = 1;
   private readonly handlers = new Map<string, AnyHandler>();
@@ -93,9 +93,11 @@ export class RpcServer {
     return this.initialized;
   }
 
-  /** Notification entrante typée (cœur → cerveau). Un seul gestionnaire par méthode. */
+  /** Notification entrante typée (cœur → cerveau). Plusieurs abonnés possibles, appelés dans l'ordre. */
   onNotification<N extends NotificationName>(method: N, handler: NotificationHandler<N>): void {
-    this.notificationHandlers.set(method, handler as (params: unknown) => void | Promise<void>);
+    const list = this.notificationHandlers.get(method) ?? [];
+    list.push(handler as (params: unknown) => void | Promise<void>);
+    this.notificationHandlers.set(method, list);
   }
 
   notify(method: string, params: object): void {
@@ -244,13 +246,16 @@ export class RpcServer {
 
     // Notification entrante typée (cœur → cerveau).
     if (isNotification && isKnownNotification(method)) {
-      const onNotification = this.notificationHandlers.get(method);
+      const subscribers = this.notificationHandlers.get(method);
       const parsed = notifications[method].params.safeParse(m.params);
-      if (!onNotification || !parsed.success) return;
-      try {
-        await onNotification(parsed.data);
-      } catch (e) {
-        log.error(`notification handler ${method} failed`, e);
+      if (!subscribers || !parsed.success) return;
+      // Un abonné en échec n'empêche pas les suivants.
+      for (const onNotification of subscribers) {
+        try {
+          await onNotification(parsed.data);
+        } catch (e) {
+          log.error(`notification handler ${method} failed`, e);
+        }
       }
       return;
     }

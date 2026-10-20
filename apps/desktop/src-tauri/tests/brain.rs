@@ -404,3 +404,63 @@ async fn inbound_without_handler_is_method_not_found() {
     let echoed = brain.client.call("echo.last", json!({})).await.unwrap();
     assert_eq!(echoed["error"]["code"], json!(-32601));
 }
+
+#[tokio::test]
+async fn notify_sends_notification_without_id() {
+    let brain = spawn_brain(&fake_brain(&["healthy"]), DEFAULT_CALL_TIMEOUT, None).unwrap();
+    brain
+        .client
+        .notify(
+            "secrets.changed",
+            json!({ "name": "provider.openai.api_key" }),
+        )
+        .await;
+    let seen = brain
+        .client
+        .call("test.notifications", json!({}))
+        .await
+        .unwrap();
+    assert_eq!(
+        seen,
+        json!([{
+            "jsonrpc": "2.0",
+            "method": "secrets.changed",
+            "params": { "name": "provider.openai.api_key" }
+        }])
+    );
+}
+
+#[tokio::test]
+async fn supervisor_notify_is_noop_when_brain_down() {
+    let policy = RestartPolicy {
+        max_failures: 1,
+        ..fast_policy()
+    };
+    let (sup, mut rx) = supervise(
+        fake_brain(&["exit"]),
+        SupervisorConfig {
+            policy,
+            ..SupervisorConfig::default()
+        },
+    );
+    statuses_until_real(&mut rx, |s| matches!(s, BrainStatus::Failed { .. })).await;
+    timeout(
+        Duration::from_secs(1),
+        sup.notify("secrets.changed", json!({ "name": "provider.openai.api_key" })),
+    )
+    .await
+    .expect("notify ne doit pas attendre un cerveau absent");
+    sup.shutdown().await;
+}
+
+#[tokio::test]
+async fn supervisor_notify_reaches_ready_brain() {
+    let (sup, mut rx) = supervise(fake_brain(&["healthy"]), SupervisorConfig::default());
+    statuses_until_real(&mut rx, |s| matches!(s, BrainStatus::Ready)).await;
+    sup.notify("secrets.changed", json!({ "name": "provider.openai.api_key" }))
+        .await;
+    let seen = sup.call("test.notifications", json!({})).await.unwrap();
+    assert_eq!(seen[0]["method"], json!("secrets.changed"));
+    assert!(seen[0].get("id").is_none());
+    sup.shutdown().await;
+}

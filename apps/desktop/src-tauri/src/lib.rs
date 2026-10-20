@@ -189,7 +189,9 @@ async fn provider_key_set(
     vault: State<'_, SharedVault>,
     supervisor: State<'_, Supervisor>,
     provider: String,
-    key: String,
+    // Effacée à la libération. Tauri ne journalise pas les arguments d'IPC (fonction `tracing`
+    // désactivée ; même activée, la trace ne porte que le nom de la commande).
+    key: Zeroizing<String>,
 ) -> Result<(), String> {
     let vault = vault.0.clone();
     let entry = tauri::async_runtime::spawn_blocking(move || {
@@ -236,6 +238,9 @@ pub fn run() {
                 let _ = window.set_focus();
             }
         }))
+        // Cibles par défaut (sortie standard + fichier du dossier de journaux), niveau Info.
+        // Aucun argument d'IPC n'y passe : Tauri ne les journalise pas. Le stderr du cerveau y est
+        // relayé (`ifa::brain`), d'où le masquage des secrets côté cerveau.
         .plugin(
             tauri_plugin_log::Builder::new()
                 .level(log::LevelFilter::Info)
