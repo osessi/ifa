@@ -168,7 +168,7 @@ pub const SAFE_HANDLERS: [&str; 18] = [
 ];
 
 /// Seule application admise pour un dossier ordinaire (ou aucune).
-const FINDER: &str = "com.apple.finder";
+pub(super) const FINDER: &str = "com.apple.finder";
 
 /// iWork, distribué seulement par l'App Store.
 const IWORK: [&str; 3] = [

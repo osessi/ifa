@@ -11,8 +11,8 @@ use std::time::{Instant, SystemTime, UNIX_EPOCH};
 
 use async_trait::async_trait;
 use ifa_platform::{
-    BiometricUnlock, HardwareProbe, MediaAction, OpenTarget, PlatformError, Player, SearchKind,
-    SearchQuery, SystemControl, VolumeAction,
+    BiometricUnlock, HardwareProbe, MediaAction, OpenOutcome, OpenTarget, PlatformError, Player,
+    SearchKind, SearchQuery, SystemControl, VolumeAction,
 };
 use ifa_vault::{provider_key_entry, Vault, PROVIDERS};
 use serde::de::DeserializeOwned;
@@ -392,18 +392,34 @@ impl CoreApi {
                     target: OpenTarget,
                 }
                 let P { target } = parse(params)?;
-                // Le cœur revérifie l'application résolue contre sa propre liste d'interdits.
-                if let OpenTarget::App { name } = &target {
-                    // Liste non chargée : refus avant même de chercher l'application.
-                    self.check_app_allowed("")?;
-                    let app = self.resolve_app(name.clone()).await?;
-                    self.check_app_allowed(&app.bundle_id)?;
-                }
-                let revealed = blocking(move || {
-                    sys.open(&target)
-                        .map(|outcome| outcome == ifa_platform::OpenOutcome::Revealed)
-                })
-                .await?;
+                let was_revealed = |o: OpenOutcome| o == OpenOutcome::Revealed;
+                let revealed = match target {
+                    // Le cœur revérifie l'application résolue contre sa propre liste d'interdits,
+                    // puis lance ce bundle-là : le nom n'est pas résolu une seconde fois.
+                    OpenTarget::App { name } => {
+                        // Liste non chargée : refus avant même de chercher l'application.
+                        self.check_app_allowed("")?;
+                        let app = self.resolve_app(name).await?;
+                        self.check_app_allowed(&app.bundle_id)?;
+                        blocking(move || sys.launch_app(&app).map(was_revealed)).await?
+                    }
+                    // L'application validée qui ouvrirait le fichier est elle aussi soumise à la
+                    // liste ; liste indisponible : montré seulement.
+                    OpenTarget::Path { path } => {
+                        let denied = self.denied_apps();
+                        blocking(move || {
+                            match denied {
+                                Some(denied) => sys.open_path(&path, &denied),
+                                None => sys.open(&OpenTarget::Reveal { path }),
+                            }
+                            .map(was_revealed)
+                        })
+                        .await?
+                    }
+                    target @ OpenTarget::Reveal { .. } => {
+                        blocking(move || sys.open(&target).map(was_revealed)).await?
+                    }
+                };
                 Ok(json!({ "ok": true, "revealed": revealed }))
             }
             "system.search" => {
@@ -712,8 +728,8 @@ pub fn provider_keys_status(vault: &dyn Vault) -> HashMap<String, bool> {
 mod tests {
     use super::*;
     use ifa_platform::{
-        FakeBiometric, FoundItem, HardwareInfo, MediaAction, OpenOutcome, OpenTarget, Player,
-        SearchQuery, VolumeAction, VolumeState,
+        FakeBiometric, FoundItem, HardwareInfo, MediaAction, OpenTarget, Player, SearchQuery,
+        VolumeAction, VolumeState,
     };
     use ifa_vault::MemoryVault;
     use serde_json::json;
@@ -888,6 +904,8 @@ mod tests {
         calls: std::sync::Mutex<Vec<String>>,
         /// Numéro d'inode simulé par chemin (1 par défaut).
         inos: std::sync::Mutex<HashMap<String, u64>>,
+        /// Nombre de résolutions d'application par nom.
+        resolves: std::sync::atomic::AtomicUsize,
     }
 
     impl FakeSystem {
@@ -907,6 +925,23 @@ mod tests {
                 OpenTarget::Reveal { .. } => OpenOutcome::Revealed,
                 _ => OpenOutcome::Opened,
             })
+        }
+        /// Tout fichier simulé revient à Aperçu.
+        fn open_path(
+            &self,
+            path: &std::path::Path,
+            denied: &[String],
+        ) -> Result<OpenOutcome, PlatformError> {
+            self.record(format!("open_path {} {denied:?}", path.display()))?;
+            Ok(if denied.iter().any(|d| d == "com.apple.preview") {
+                OpenOutcome::Revealed
+            } else {
+                OpenOutcome::Opened
+            })
+        }
+        fn launch_app(&self, app: &ifa_platform::AppRef) -> Result<OpenOutcome, PlatformError> {
+            self.record(format!("launch {} {}", app.bundle_id, app.path.display()))?;
+            Ok(OpenOutcome::Opened)
         }
         fn search(&self, q: &SearchQuery) -> Result<Vec<FoundItem>, PlatformError> {
             self.record(format!("search {q:?}"))?;
@@ -947,6 +982,8 @@ mod tests {
             self.record(format!("restore {} {}", from.display(), to.display()))
         }
         fn resolve_app(&self, name: &str) -> Result<ifa_platform::AppRef, PlatformError> {
+            self.resolves
+                .fetch_add(1, std::sync::atomic::Ordering::SeqCst);
             let (id, path) = match name.to_lowercase().trim_end_matches(".app") {
                 "notes" | "com.apple.notes" => {
                     ("com.apple.Notes", "/System/Applications/Notes.app")
@@ -1088,7 +1125,7 @@ mod tests {
             *sys.calls.lock().unwrap(),
             vec![
                 "open Reveal { path: \"/h/a.txt\" }".to_string(),
-                "open App { name: \"Notes\" }".to_string(),
+                "launch com.apple.Notes /System/Applications/Notes.app".to_string(),
                 "search SearchQuery { query: \"a\", kind: Document, limit: 3 }".to_string(),
                 "volume Set(30)".to_string(),
                 "media Music PlayQuery(\"Fela\")".to_string(),
@@ -1757,7 +1794,58 @@ mod tests {
         open_app(&again, "Notes").await.unwrap();
         assert_eq!(
             *sys.calls.lock().unwrap(),
-            vec!["open App { name: \"Notes\" }".to_string()]
+            vec!["launch com.apple.Notes /System/Applications/Notes.app".to_string()]
+        );
+    }
+
+    async fn open_path(api: &CoreApi, path: &str) -> Result<Value, InboundError> {
+        api.request(
+            "system.open",
+            json!({ "target": { "kind": "path", "path": path } }),
+        )
+        .await
+    }
+
+    #[tokio::test]
+    async fn path_open_reveals_when_validated_handler_is_denied() {
+        let sys = Arc::new(FakeSystem::default());
+        let api = platform_api(sys.clone(), Arc::new(FakeBiometric::new(true)));
+        assert_eq!(
+            open_path(&api, "/h/a.pdf").await.unwrap(),
+            json!({ "ok": true, "revealed": false })
+        );
+        let denied = platform_api(sys.clone(), Arc::new(FakeBiometric::new(true)))
+            .with_loaded_denylist(vec!["com.apple.preview".into()]);
+        assert_eq!(
+            open_path(&denied, "/h/a.pdf").await.unwrap(),
+            json!({ "ok": true, "revealed": true })
+        );
+        // Liste indisponible : montré seulement (fermé par défaut).
+        let unloaded = approval_api(sys.clone(), RecordingBiometric::new(true));
+        assert_eq!(
+            open_path(&unloaded, "/h/a.pdf").await.unwrap(),
+            json!({ "ok": true, "revealed": true })
+        );
+        assert_eq!(
+            *sys.calls.lock().unwrap(),
+            vec![
+                "open_path /h/a.pdf []".to_string(),
+                "open_path /h/a.pdf [\"com.apple.preview\"]".to_string(),
+                "open Reveal { path: \"/h/a.pdf\" }".to_string(),
+            ]
+        );
+    }
+
+    #[tokio::test]
+    async fn app_open_launches_the_bundle_checked_against_the_denylist() {
+        let sys = Arc::new(FakeSystem::default());
+        let api = platform_api(sys.clone(), Arc::new(FakeBiometric::new(true)));
+        open_app(&api, "Notes").await.unwrap();
+        // Un seul nom résolu : l'application vérifiée est celle qui est lancée.
+        assert_eq!(sys.resolves.load(std::sync::atomic::Ordering::SeqCst), 1);
+        assert_eq!(
+            *sys.calls.lock().unwrap(),
+            vec!["launch com.apple.Notes /System/Applications/Notes.app".to_string()]
         );
     }
 

@@ -132,10 +132,12 @@ fn check_settings_key(key: &str) -> Result<(), String> {
 /// copie au cerveau pour Legba.
 #[tauri::command]
 async fn denied_apps_set(
+    window: tauri::Window,
     core: State<'_, Arc<core_api::CoreApi>>,
     supervisor: State<'_, Supervisor>,
     entries: Vec<String>,
 ) -> Result<Vec<String>, String> {
+    check_denied_apps_window(window.label())?;
     let ids = core.save_denied_apps(entries).await?;
     supervisor
         .call(
@@ -153,14 +155,23 @@ fn denied_apps_get(core: State<'_, Arc<core_api::CoreApi>>) -> Option<Vec<String
     core.denied_apps()
 }
 
-/// Fenêtre autorisée à répondre aux demandes de confirmation.
-const CONFIRM_WINDOW_LABEL: &str = "orb";
+/// Seule fenêtre de l'interface (pas encore de fenêtre de réglages) : elle seule répond aux
+/// demandes de confirmation et modifie la liste des applications interdites.
+const ORB_WINDOW_LABEL: &str = "orb";
 
-fn check_confirm_window(label: &str) -> Result<(), String> {
-    if label != CONFIRM_WINDOW_LABEL {
+fn check_orb_window(label: &str) -> Result<(), String> {
+    if label != ORB_WINDOW_LABEL {
         return Err("fenêtre non autorisée".into());
     }
     Ok(())
+}
+
+fn check_confirm_window(label: &str) -> Result<(), String> {
+    check_orb_window(label)
+}
+
+fn check_denied_apps_window(label: &str) -> Result<(), String> {
+    check_orb_window(label)
 }
 
 /// Clic sur la bulle : seul le cœur émet le jeton d'approbation, puis le transmet au cerveau.
@@ -434,6 +445,14 @@ mod tests {
         assert!(check_confirm_window("orb").is_ok());
         for label in ["main", "settings", "Orb", ""] {
             assert!(check_confirm_window(label).is_err(), "{label}");
+        }
+    }
+
+    #[test]
+    fn denied_apps_set_only_from_orb_window() {
+        assert!(check_denied_apps_window("orb").is_ok());
+        for label in ["main", "settings", "Orb", ""] {
+            assert!(check_denied_apps_window(label).is_err(), "{label}");
         }
     }
 

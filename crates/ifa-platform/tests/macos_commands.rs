@@ -1762,3 +1762,79 @@ fn restore_from_trash_only_from_user_trash_to_user_item() {
     );
     assert!(runner.calls().is_empty());
 }
+
+/// Application par défaut validée mais interdite par le propriétaire : montré, jamais ouvert ;
+/// casse de l'identifiant ignorée. Un dossier sans application par défaut revient au Finder.
+#[test]
+fn open_path_reveals_when_validated_handler_is_denied() {
+    let (_dir, home) = canonical_tmp();
+    let work = home.join("Travail");
+    let folder = work.join("Dossier");
+    std::fs::create_dir_all(&folder).unwrap();
+    let pdf = work.join("rapport.pdf");
+    std::fs::write(&pdf, "x").unwrap();
+    let (sys, runner) = system_in(&home);
+    let s = |p: &Path| p.to_str().unwrap().to_string();
+    let denied = vec!["com.apple.preview".to_string()];
+    assert_eq!(sys.open_path(&pdf, &denied), Ok(OpenOutcome::Revealed));
+    assert_eq!(sys.open_path(&pdf, &[]), Ok(OpenOutcome::Opened));
+    let no_handler = MacSystem::with_home(runner.clone(), home.clone())
+        .with_handlers(Arc::new(|_: &Path| -> Option<DefaultHandler> { None }))
+        .with_signatures(Arc::new(fake_signature));
+    let finder = vec!["com.apple.finder".to_string()];
+    assert_eq!(
+        no_handler.open_path(&folder, &finder),
+        Ok(OpenOutcome::Revealed)
+    );
+    assert_eq!(
+        no_handler.open_path(&folder, &denied),
+        Ok(OpenOutcome::Opened)
+    );
+    assert_eq!(
+        runner.calls(),
+        vec![
+            argv(&["/usr/bin/open", "-R", "--", &s(&pdf)]),
+            opened_with("com.apple.Preview", &pdf),
+            argv(&["/usr/bin/open", "-R", "--", &s(&folder)]),
+            argv(&["/usr/bin/open", "--", &s(&folder)]),
+        ]
+    );
+}
+
+/// L'application déjà résolue (et vérifiée par l'appelant) est lancée telle quelle, sans
+/// nouvelle recherche par nom ; un bundle hors des dossiers d'applications est refusé.
+#[test]
+fn launch_app_uses_the_given_bundle_without_resolving_again() {
+    let (_dir, home) = canonical_tmp();
+    let runner = Arc::new(RecordingRunner::new());
+    // Catalogue vide : une nouvelle résolution échouerait.
+    let sys = MacSystem::with_home(runner.clone(), home.clone()).with_apps(Arc::new(Vec::new));
+    let app = AppRef {
+        bundle_id: "com.apple.calculator".into(),
+        path: "/Applications/Calculator.app".into(),
+    };
+    assert_eq!(sys.launch_app(&app), Ok(OpenOutcome::Opened));
+    for path in [
+        "/tmp/Evil.app",
+        "Calculator.app",
+        "/Applications/../tmp/Evil.app",
+        "/Applications/Calculator",
+    ] {
+        let bad = AppRef {
+            bundle_id: "com.evil".into(),
+            path: path.into(),
+        };
+        assert!(
+            matches!(sys.launch_app(&bad), Err(PlatformError::InvalidInput(_))),
+            "{path}"
+        );
+    }
+    assert_eq!(
+        runner.calls(),
+        vec![argv(&[
+            "/usr/bin/open",
+            "-a",
+            "/Applications/Calculator.app"
+        ])]
+    );
+}

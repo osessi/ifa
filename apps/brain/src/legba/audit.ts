@@ -4,9 +4,21 @@ import { appendAudit } from '../audit/log.js';
 import { redact } from '../log/redact.js';
 
 /** Racines qui marquent une clé sensible, cherchées dans chaque mot de la clé. */
-const SECRET_STEMS = ['key', 'token', 'passw', 'secret', 'credential', 'auth', 'cookie', 'session', 'bearer', 'private'];
+const SECRET_STEMS = ['key', 'token', 'pass', 'secret', 'credential', 'auth', 'cookie', 'session', 'bearer', 'private'];
 /** Mots ordinaires qui contiennent une racine sans rien de secret. */
-const ORDINARY_WORDS = new Set(['keyboard', 'keyword', 'keywords', 'monkey', 'author', 'authors']);
+const ORDINARY_WORDS = new Set([
+  'keyboard',
+  'keyword',
+  'keywords',
+  'monkey',
+  'author',
+  'authors',
+  'passage',
+  'passages',
+  'passenger',
+  'passengers',
+  'compass',
+]);
 
 /** Mots séparés par `_`, `-`, `.`, espace ou changement de casse ; un seul mot sensible suffit. */
 function isSecretKey(k: string): boolean {
@@ -45,8 +57,8 @@ const bytes = (v: unknown) => Buffer.byteLength(JSON.stringify(v) ?? 'null');
 
 /**
  * Arguments d'un appel d'outil tels qu'ils entrent au journal d'audit : clés sensibles
- * (`key|token|password|secret`) retirées, secrets masqués, chaînes ≤ 200 caractères, JSON ≤ 1 024
- * octets (au-delà, un aperçu tronqué du JSON).
+ * (`key`, `token`, `pass`, `secret`…) retirées, secrets masqués, chaînes ≤ 200 caractères,
+ * JSON ≤ 1 024 octets (au-delà, un aperçu tronqué du JSON).
  */
 export function auditArgs(input: unknown): unknown {
   const scrubbed = scrub(input, 0) ?? null;

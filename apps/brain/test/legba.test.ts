@@ -522,6 +522,22 @@ describe('Legba audit', () => {
     expect(Buffer.byteLength(JSON.stringify(args))).toBeLessThanOrEqual(1_024);
   });
 
+  it('audit_args_drop_pass_stem_keys', () => {
+    expect(
+      auditArgs({
+        passphrase: 1,
+        pass: 2,
+        passcode: 3,
+        mot_de_passe: 4,
+        walletPassphrase: 5,
+        passage: 6,
+        passenger: 7,
+        compass: 8,
+        query: 9,
+      }),
+    ).toEqual({ passage: 6, passenger: 7, compass: 8, query: 9 });
+  });
+
   it('audit_args_total_bounded_and_redacted', () => {
     registerSecret('mon-secret-perso-123');
     const args = auditArgs({

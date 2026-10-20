@@ -13,7 +13,7 @@ use regex::Regex;
 use super::apps::{AppCatalog, InstalledApps};
 use super::open_policy::{
     open_policy, CodeSignatures, FileHeaders, HandlerResolver, HeaderReader, Launch,
-    LaunchServicesHandlers, SignatureVerifier,
+    LaunchServicesHandlers, SignatureVerifier, FINDER,
 };
 
 use crate::{
@@ -230,6 +230,11 @@ fn rename_exclusive(from: &Path, to: &Path) -> Result<()> {
     })
 }
 
+/// `open -R -- <chemin>` : montré dans le Finder.
+fn reveal_argv(path: &Path) -> Vec<String> {
+    vec![OPEN.into(), "-R".into(), "--".into(), path_arg(path)]
+}
+
 fn path_arg(path: &Path) -> String {
     // `existing_path` a vérifié l'UTF-8.
     path.to_string_lossy().into_owned()
@@ -406,50 +411,78 @@ fn trash_with_file_manager(path: &Path) -> Result<PathBuf> {
 
 impl<R: CommandRunner> SystemControl for MacSystem<R> {
     fn open(&self, t: &OpenTarget) -> Result<OpenOutcome> {
-        let reveal = |p: &Path| vec![OPEN.into(), "-R".into(), "--".into(), path_arg(p)];
-        let (argv, outcome) = match t {
-            OpenTarget::Path { path } => {
-                let p = existing_path(path)?;
-                let handler = self.handlers.default_handler(&p);
-                let launch = open_policy(&p)?.launch(
-                    &p,
-                    handler.as_ref(),
-                    self.signatures.as_ref(),
-                    self.headers.as_ref(),
-                );
-                match launch {
-                    Launch::Default => (
-                        vec![OPEN.into(), "--".into(), path_arg(&p)],
-                        OpenOutcome::Opened,
-                    ),
-                    // Bundle validé, absolu et en UTF-8 (il part dans un argv) ; sinon montré.
-                    Launch::With(app) if app.is_absolute() && app.to_str().is_some() => (
-                        vec![
-                            OPEN.into(),
-                            "-a".into(),
-                            path_arg(&app),
-                            "--".into(),
-                            path_arg(&p),
-                        ],
-                        OpenOutcome::Opened,
-                    ),
-                    // Application par défaut inconnue, hors liste ou mal signée, ou format
-                    // toujours montré : montré, jamais ouvert.
-                    Launch::With(_) | Launch::Reveal => (reveal(&p), OpenOutcome::Revealed),
-                }
+        match t {
+            OpenTarget::Path { path } => self.open_path(path, &[]),
+            OpenTarget::Reveal { path } => {
+                self.run(reveal_argv(&existing_path(path)?), COMMAND_TIMEOUT)?;
+                Ok(OpenOutcome::Revealed)
             }
-            OpenTarget::Reveal { path } => (reveal(&existing_path(path)?), OpenOutcome::Revealed),
             // Toujours le bundle résolu : jamais un nom laissé à l'interprétation de LaunchServices.
-            OpenTarget::App { name } => {
-                let app = self.resolve_app(name)?;
+            OpenTarget::App { name } => self.launch_app(&self.resolve_app(name)?),
+        }
+    }
+
+    fn open_path(&self, path: &Path, denied_handlers: &[String]) -> Result<OpenOutcome> {
+        let p = existing_path(path)?;
+        let handler = self.handlers.default_handler(&p);
+        let denied = |id: &str| denied_handlers.iter().any(|d| d.eq_ignore_ascii_case(id));
+        let launch = open_policy(&p)?.launch(
+            &p,
+            handler.as_ref(),
+            self.signatures.as_ref(),
+            self.headers.as_ref(),
+        );
+        let (argv, outcome) = match launch {
+            // Dossier sans application par défaut : le Finder l'ouvre.
+            Launch::Default if !denied(FINDER) => (
+                vec![OPEN.into(), "--".into(), path_arg(&p)],
+                OpenOutcome::Opened,
+            ),
+            // Bundle validé, absolu et en UTF-8 (il part dans un argv), et non interdit par le
+            // propriétaire ; sinon montré.
+            Launch::With(app)
+                if app.is_absolute()
+                    && app.to_str().is_some()
+                    && !handler.as_ref().is_some_and(|h| denied(&h.bundle_id)) =>
+            {
                 (
-                    vec![OPEN.into(), "-a".into(), path_arg(&app.path)],
+                    vec![
+                        OPEN.into(),
+                        "-a".into(),
+                        path_arg(&app),
+                        "--".into(),
+                        path_arg(&p),
+                    ],
                     OpenOutcome::Opened,
                 )
+            }
+            // Application par défaut inconnue, hors liste, mal signée ou interdite, ou format
+            // toujours montré : montré, jamais ouvert.
+            Launch::Default | Launch::With(_) | Launch::Reveal => {
+                (reveal_argv(&p), OpenOutcome::Revealed)
             }
         };
         self.run(argv, COMMAND_TIMEOUT)?;
         Ok(outcome)
+    }
+
+    fn launch_app(&self, app: &AppRef) -> Result<OpenOutcome> {
+        let path = &app.path;
+        let in_app_folder = path.is_absolute()
+            && !path
+                .components()
+                .any(|c| matches!(c, Component::ParentDir | Component::CurDir))
+            && path.extension().is_some_and(|e| e == "app")
+            && path.to_str().is_some()
+            && self.app_roots().iter().any(|r| path.starts_with(r));
+        if !in_app_folder {
+            return Err(invalid("application hors des dossiers d'applications"));
+        }
+        self.run(
+            vec![OPEN.into(), "-a".into(), path_arg(path)],
+            COMMAND_TIMEOUT,
+        )?;
+        Ok(OpenOutcome::Opened)
     }
 
     fn search(&self, q: &SearchQuery) -> Result<Vec<FoundItem>> {

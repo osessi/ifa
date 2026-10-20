@@ -200,6 +200,17 @@ pub fn match_app<'a>(name: &str, entries: &'a [AppEntry]) -> Option<&'a AppEntry
 /// asynchrone.
 pub trait SystemControl: Send + Sync {
     fn open(&self, t: &OpenTarget) -> Result<OpenOutcome>;
+    /// Ouvre un fichier ou un dossier comme `open(Path)`, mais le montre seulement si
+    /// l'application validée qui l'ouvrirait figure dans `denied_handlers` (identifiants de
+    /// bundle, casse ignorée ; le Finder pour un dossier sans application par défaut).
+    fn open_path(&self, _path: &Path, _denied_handlers: &[String]) -> Result<OpenOutcome> {
+        Err(PlatformError::Unsupported)
+    }
+    /// Lance l'application déjà résolue par `resolve_app` (et vérifiée par l'appelant), sans la
+    /// rechercher à nouveau par son nom.
+    fn launch_app(&self, _app: &AppRef) -> Result<OpenOutcome> {
+        Err(PlatformError::Unsupported)
+    }
     fn search(&self, q: &SearchQuery) -> Result<Vec<FoundItem>>;
     fn volume(&self, a: VolumeAction) -> Result<VolumeState>;
     fn media(&self, player: Player, a: MediaAction) -> Result<()>;
