@@ -518,6 +518,71 @@ fn open_path_refuses_launchable_items() {
     assert_eq!(runner.calls().len(), 3);
 }
 
+/// Liste blanche par type (UTI lu sur le chemin canonique) : seuls les documents (`public.content`)
+/// et les dossiers ordinaires s'ouvrent ; aucun appel n'est enregistré pour un refus.
+#[test]
+fn open_path_allows_only_documents_and_plain_folders() {
+    let (_dir, home) = canonical_tmp();
+    let (sys, runner) = system_in(&home);
+    let work = home.join("Travail");
+    std::fs::create_dir_all(&work).unwrap();
+    let mut refused = Vec::new();
+    for name in [
+        "session.term",
+        "outil.jar",
+        "profil.mobileconfig",
+        "raccourci.shortcut",
+        "auto.action",
+        "ajout.osax",
+        "lien.webloc",
+        "inconnu.zzqx9",
+        // Hors de la liste d'extensions : refusés par leur type (public.script).
+        "script.sh",
+        "prog.py",
+    ] {
+        let p = work.join(name);
+        std::fs::write(&p, "x").unwrap();
+        refused.push(p);
+    }
+    for name in ["Foo.prefPane", "Foo.bundle", "Foo.saver", "Foo.scptd"] {
+        let p = work.join(name);
+        std::fs::create_dir_all(p.join("Contents")).unwrap();
+        refused.push(p);
+    }
+    for p in &refused {
+        assert!(
+            matches!(
+                sys.open(&OpenTarget::Path { path: p.clone() }),
+                Err(PlatformError::InvalidInput(_))
+            ),
+            "{}",
+            p.display()
+        );
+    }
+    assert!(runner.calls().is_empty(), "{:?}", runner.calls());
+
+    let mut allowed = Vec::new();
+    for (name, bytes) in [
+        ("rapport.pdf", &b"%PDF-1.4\n"[..]),
+        ("note.txt", b"bonjour"),
+        ("image.png", b"\x89PNG\r\n\x1a\n"),
+        ("page.html", b"<html></html>"),
+        ("sans-extension", b"donnees"),
+    ] {
+        let p = work.join(name);
+        std::fs::write(&p, bytes).unwrap();
+        allowed.push(p);
+    }
+    let folder = work.join("Dossier simple");
+    std::fs::create_dir_all(&folder).unwrap();
+    allowed.push(folder);
+    for p in &allowed {
+        sys.open(&OpenTarget::Path { path: p.clone() })
+            .unwrap_or_else(|e| panic!("{} : {e}", p.display()));
+    }
+    assert_eq!(runner.calls().len(), allowed.len());
+}
+
 #[test]
 fn trash_checks_paths_before_touching_files() {
     let (_dir, home) = canonical_tmp();

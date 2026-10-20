@@ -16,6 +16,7 @@ block2 = "0.6"
 objc2 = "0.6"
 objc2-foundation = { version = "0.3", features = ["NSError", "NSFileManager", "NSString", "NSURL"] }
 objc2-local-authentication = { version = "0.3", features = ["LAContext", "block2"] }
+objc2-uniform-type-identifiers = { version = "0.3", features = ["UTType"] }
 core-foundation = "0.10"
 
 [dev-dependencies]

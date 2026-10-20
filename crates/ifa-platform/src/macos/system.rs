@@ -6,7 +6,13 @@ use std::path::{Component, Path, PathBuf};
 use std::sync::OnceLock;
 use std::time::{Duration, UNIX_EPOCH};
 
-use objc2_foundation::{NSFileManager, NSString, NSURL};
+use objc2::rc::Retained;
+use objc2::runtime::AnyObject;
+use objc2_foundation::{
+    NSFileManager, NSNumber, NSString, NSURLContentTypeKey, NSURLIsApplicationKey,
+    NSURLIsPackageKey, NSURLResourceKey, NSURL,
+};
+use objc2_uniform_type_identifiers::UTType;
 use regex::Regex;
 
 use crate::{
@@ -93,20 +99,55 @@ fn invalid(msg: &str) -> PlatformError {
     PlatformError::InvalidInput(msg.into())
 }
 
-/// Extensions qu'`open` lancerait au lieu de les afficher (scripts, installeurs, raccourcis).
-const LAUNCHABLE_EXTENSIONS: [&str; 12] = [
+/// Extensions refusées d'emblée (défense en profondeur, en plus de la liste blanche par type) :
+/// ce qu'`open` lancerait ou installerait au lieu de l'afficher.
+const LAUNCHABLE_EXTENSIONS: [&str; 21] = [
     "app",
     "command",
     "tool",
     "terminal",
+    "term",
     "workflow",
+    "action",
     "scpt",
+    "scptd",
     "applescript",
+    "osax",
     "pkg",
     "mpkg",
     "fileloc",
     "webloc",
     "inetloc",
+    "jar",
+    "prefpane",
+    "saver",
+    "mobileconfig",
+    "shortcut",
+];
+
+/// Types jamais ouverts : code, applications, paquets et paquets de fichiers.
+const REFUSED_TYPES: [&str; 5] = [
+    "public.executable",
+    "com.apple.application",
+    "com.apple.bundle",
+    "com.apple.package",
+    "public.script",
+];
+
+/// Types qui se conforment à `public.content` (ou pourraient) mais lancent ou installent quelque
+/// chose : profils, raccourcis, sessions Terminal, emplacements Internet, réglages, Java.
+const DENIED_CONTENT_TYPES: [&str; 11] = [
+    "com.apple.mobileconfig",
+    "com.apple.shortcut",
+    "com.apple.terminal.session",
+    "com.apple.terminal.settings",
+    "com.apple.internet-location",
+    "com.apple.web-internet-location",
+    "com.apple.file-internet-location",
+    "com.apple.inetloc",
+    "com.apple.systempreference.prefpane",
+    "com.apple.systempreference.screen-saver",
+    "com.sun.java-archive",
 ];
 
 fn io_error(e: std::io::Error) -> PlatformError {
@@ -168,9 +209,51 @@ fn item_path(path: &Path) -> Result<PathBuf> {
     Ok(item)
 }
 
-/// `open` sur un chemin n'affiche que des documents et des dossiers : ni application, ni
-/// script, ni installeur, ni exécutable (`path` est canonique, liens résolus).
-fn check_not_launchable(path: &Path) -> Result<()> {
+/// Valeur booléenne d'une ressource d'URL (`NSURLIsPackageKey`…) ; absente → faux.
+fn url_flag(url: &NSURL, key: &NSURLResourceKey) -> bool {
+    let mut value: Option<Retained<AnyObject>> = None;
+    // SAFETY : la clé est une clé de ressource booléenne ; la valeur rendue est un NSNumber.
+    if unsafe { url.getResourceValue_forKey_error(&mut value, key) }.is_err() {
+        return false;
+    }
+    value
+        .and_then(|v| v.downcast::<NSNumber>().ok())
+        .is_some_and(|n| n.as_bool())
+}
+
+/// Type du contenu (`NSURLContentTypeKey`), lu sur le fichier et non déduit de l'extension.
+fn url_content_type(url: &NSURL) -> Option<Retained<UTType>> {
+    let mut value: Option<Retained<AnyObject>> = None;
+    // SAFETY : la valeur rendue pour cette clé est un UTType.
+    unsafe { url.getResourceValue_forKey_error(&mut value, NSURLContentTypeKey) }.ok()?;
+    value?.downcast::<UTType>().ok()
+}
+
+/// Égal à `id` ou s'y conformant. Un identifiant inconnu du système ne vaut que par égalité.
+fn conforms(t: &UTType, id: &str) -> bool {
+    if t.identifier().to_string() == id {
+        return true;
+    }
+    UTType::typeWithIdentifier(&NSString::from_str(id))
+        .is_some_and(|other| t.conformsToType(&other))
+}
+
+/// Liste blanche de `system.open` sur un chemin (`path` canonique, liens résolus) :
+/// - refus : extension de la liste noire, fichier au bit exécutable, application ou paquet
+///   (`isApplication`, `isPackage`), type conforme à `REFUSED_TYPES` ou `DENIED_CONTENT_TYPES`,
+///   type inconnu ;
+/// - dossier ordinaire (`public.folder`, pas un paquet) : ouvert dans le Finder ;
+/// - fichier : conforme à `public.content` (écarte `dyn.*` et `public.data` nu), sauf un fichier
+///   sans extension de type exactement `public.data` (non exécutable, vérifié plus haut).
+///
+/// Les paquets et bundles (`.prefPane`, `.bundle`…) sont refusés plutôt que montrés : la cible
+/// `reveal` reste disponible pour les montrer dans le Finder sans rien lancer.
+/// `public.html` est admis : il s'ouvre dans le navigateur, dans son bac à sable.
+///
+/// Course résiduelle acceptée : entre ce contrôle et `open`, l'élément peut être remplacé (aucune
+/// API ne lie le contrôle à l'ouverture) ; seul un processus local de l'utilisateur, qui a déjà
+/// ses droits, pourrait l'exploiter.
+fn open_policy(path: &Path) -> Result<()> {
     let ext = path
         .extension()
         .map(|e| e.to_string_lossy().to_lowercase())
@@ -182,7 +265,42 @@ fn check_not_launchable(path: &Path) -> Result<()> {
     if meta.is_file() && std::os::unix::fs::PermissionsExt::mode(&meta.permissions()) & 0o111 != 0 {
         return Err(invalid("fichier exécutable"));
     }
-    Ok(())
+    let url = NSURL::from_path(path, meta.is_dir(), None)
+        .ok_or_else(|| invalid("chemin non représentable"))?;
+    // SAFETY : clés de ressource statiques de Foundation.
+    let (is_app, is_package) = unsafe {
+        (
+            url_flag(&url, NSURLIsApplicationKey),
+            url_flag(&url, NSURLIsPackageKey),
+        )
+    };
+    if is_app || is_package {
+        return Err(invalid(
+            "application ou paquet : utiliser « app » ou « reveal »",
+        ));
+    }
+    let t = url_content_type(&url).ok_or_else(|| invalid("type de fichier inconnu"))?;
+    if REFUSED_TYPES
+        .iter()
+        .chain(DENIED_CONTENT_TYPES.iter())
+        .any(|id| conforms(&t, id))
+    {
+        return Err(invalid("type de fichier non autorisé à l'ouverture"));
+    }
+    if meta.is_dir() {
+        return if conforms(&t, "public.folder") {
+            Ok(())
+        } else {
+            Err(invalid("dossier d'un type non autorisé"))
+        };
+    }
+    if conforms(&t, "public.content") {
+        return Ok(());
+    }
+    if ext.is_empty() && t.identifier().to_string() == "public.data" {
+        return Ok(());
+    }
+    Err(invalid("type de fichier non autorisé à l'ouverture"))
 }
 
 /// Renomme sans jamais écraser : `RENAME_EXCL` rend l'absence de la destination atomique.
@@ -372,7 +490,7 @@ pub fn check_user_item(path: &Path, home: &Path) -> Result<()> {
 fn trash_with_file_manager(path: &Path) -> Result<PathBuf> {
     let url = NSURL::fileURLWithPath(&NSString::from_str(&path_arg(path)));
     let manager = NSFileManager::defaultManager();
-    let mut resulting: Option<objc2::rc::Retained<NSURL>> = None;
+    let mut resulting: Option<Retained<NSURL>> = None;
     manager
         .trashItemAtURL_resultingItemURL_error(&url, Some(&mut resulting))
         .map_err(|e| PlatformError::Failed(e.localizedDescription().to_string()))?;
@@ -386,7 +504,7 @@ impl<R: CommandRunner> SystemControl for MacSystem<R> {
         let argv = match t {
             OpenTarget::Path { path } => {
                 let p = existing_path(path)?;
-                check_not_launchable(&p)?;
+                open_policy(&p)?;
                 vec![OPEN.into(), "--".into(), path_arg(&p)]
             }
             OpenTarget::Reveal { path } => {
@@ -534,6 +652,11 @@ impl<R: CommandRunner> SystemControl for MacSystem<R> {
             parent.join(last_name(to)?)
         };
         check_user_item(&dest, &home)?;
+        // Course résiduelle acceptée : entre les contrôles et `renamex_np`, un composant de la
+        // source ou du parent de la destination peut être remplacé par un lien (pas d'API
+        // relative à un descripteur ici). `RENAME_EXCL` garantit au moins qu'aucun élément n'est
+        // écrasé ; seul un processus local de l'utilisateur, qui a déjà ses droits, pourrait
+        // exploiter la fenêtre.
         rename_exclusive(&from, &dest)
     }
 }
