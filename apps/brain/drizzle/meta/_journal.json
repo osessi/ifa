@@ -8,6 +8,13 @@
       "when": 1792447600829,
       "tag": "0000_init",
       "breakpoints": true
+    },
+    {
+      "idx": 1,
+      "version": "6",
+      "when": 1792506327555,
+      "tag": "0001_agent_messages",
+      "breakpoints": true
     }
   ]
 }

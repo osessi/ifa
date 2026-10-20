@@ -123,10 +123,7 @@ fn open_path_uses_double_dash() {
     std::fs::write(&file, "x").unwrap();
     let (sys, runner) = system_in(&home);
 
-    assert_eq!(
-        sys.open(&OpenTarget::Path { path: file.clone() }),
-        Ok(OpenOutcome::Opened)
-    );
+    assert_eq!(sys.open_path(&file, &[]), Ok(OpenOutcome::Opened));
     assert_eq!(
         sys.open(&OpenTarget::Reveal { path: file.clone() }),
         Ok(OpenOutcome::Revealed)
@@ -154,29 +151,19 @@ fn open_path_validates_before_running() {
     let (_dir, home) = canonical_tmp();
     let (sys, runner) = system_in(&home);
     let missing = home.join("absent.txt");
-    assert_eq!(
-        sys.open(&OpenTarget::Path { path: missing }),
-        Err(PlatformError::NotFound)
-    );
+    assert_eq!(sys.open_path(&missing, &[]), Err(PlatformError::NotFound));
     assert!(matches!(
-        sys.open(&OpenTarget::Path {
-            path: PathBuf::from("relatif.txt")
-        }),
+        sys.open_path(&PathBuf::from("relatif.txt"), &[]),
         Err(PlatformError::InvalidInput(_))
     ));
     assert!(matches!(
-        sys.open(&OpenTarget::Path {
-            path: PathBuf::from("/tmp/a\0b")
-        }),
+        sys.open_path(&PathBuf::from("/tmp/a\0b"), &[]),
         Err(PlatformError::InvalidInput(_))
     ));
     // Le chemin est canonicalisé : `..` disparaît de l'argv.
     std::fs::create_dir(home.join("sous")).unwrap();
     std::fs::write(home.join("f.txt"), "x").unwrap();
-    sys.open(&OpenTarget::Path {
-        path: home.join("sous/../f.txt"),
-    })
-    .unwrap();
+    sys.open_path(&home.join("sous/../f.txt"), &[]).unwrap();
     assert_eq!(
         runner.calls(),
         vec![opened_with("com.apple.TextEdit", &home.join("f.txt"))]
@@ -583,10 +570,7 @@ fn open_path_refuses_launchable_items() {
     refused.push(work.join("lien.txt"));
     for p in &refused {
         assert!(
-            matches!(
-                sys.open(&OpenTarget::Path { path: p.clone() }),
-                Err(PlatformError::InvalidInput(_))
-            ),
+            matches!(sys.open_path(p, &[]), Err(PlatformError::InvalidInput(_))),
             "{}",
             p.display()
         );
@@ -594,11 +578,8 @@ fn open_path_refuses_launchable_items() {
     assert!(runner.calls().is_empty());
     // Un dossier ordinaire et un document s'ouvrent ; montrer un .app reste permis.
     std::fs::write(work.join("note.txt"), "x").unwrap();
-    sys.open(&OpenTarget::Path { path: work.clone() }).unwrap();
-    sys.open(&OpenTarget::Path {
-        path: work.join("note.txt"),
-    })
-    .unwrap();
+    sys.open_path(&work, &[]).unwrap();
+    sys.open_path(&work.join("note.txt"), &[]).unwrap();
     sys.open(&OpenTarget::Reveal {
         path: work.join("Outil.app"),
     })
@@ -639,10 +620,7 @@ fn open_path_allows_only_documents_and_plain_folders() {
     }
     for p in &refused {
         assert!(
-            matches!(
-                sys.open(&OpenTarget::Path { path: p.clone() }),
-                Err(PlatformError::InvalidInput(_))
-            ),
+            matches!(sys.open_path(p, &[]), Err(PlatformError::InvalidInput(_))),
             "{}",
             p.display()
         );
@@ -665,7 +643,7 @@ fn open_path_allows_only_documents_and_plain_folders() {
     std::fs::create_dir_all(&folder).unwrap();
     allowed.push(folder);
     for p in &allowed {
-        sys.open(&OpenTarget::Path { path: p.clone() })
+        sys.open_path(p, &[])
             .unwrap_or_else(|e| panic!("{} : {e}", p.display()));
     }
     assert_eq!(runner.calls().len(), allowed.len());
@@ -714,12 +692,7 @@ fn open_path_reveals_unless_handler_is_safe() {
         (&csv, OpenOutcome::Revealed),     // aucune application
     ];
     for (p, outcome) in cases {
-        assert_eq!(
-            sys.open(&OpenTarget::Path { path: p.clone() }),
-            Ok(outcome),
-            "{}",
-            p.display()
-        );
+        assert_eq!(sys.open_path(p, &[]), Ok(outcome), "{}", p.display());
     }
     let s = |p: &Path| p.to_str().unwrap().to_string();
     assert_eq!(
@@ -738,12 +711,7 @@ fn open_path_reveals_unless_handler_is_safe() {
     let sys = MacSystem::with_home(runner.clone(), home.clone())
         .with_handlers(Arc::new(|_: &Path| -> Option<DefaultHandler> { None }))
         .with_signatures(Arc::new(fake_signature));
-    assert_eq!(
-        sys.open(&OpenTarget::Path {
-            path: folder.clone()
-        }),
-        Ok(OpenOutcome::Opened)
-    );
+    assert_eq!(sys.open_path(&folder, &[]), Ok(OpenOutcome::Opened));
     assert_eq!(
         runner.calls().last().unwrap(),
         &argv(&["/usr/bin/open", "--", &s(&folder)])
@@ -772,10 +740,7 @@ fn open_path_refuses_reported_install_types() {
         let p = work.join(name);
         std::fs::write(&p, "x").unwrap();
         assert!(
-            matches!(
-                sys.open(&OpenTarget::Path { path: p }),
-                Err(PlatformError::InvalidInput(_))
-            ),
+            matches!(sys.open_path(&p, &[]), Err(PlatformError::InvalidInput(_))),
             "{name}"
         );
     }
@@ -826,12 +791,7 @@ fn open_path_reveals_lookalike_handlers() {
         (&real_text, OpenOutcome::Opened),
         (&real_page, OpenOutcome::Opened),
     ] {
-        assert_eq!(
-            sys.open(&OpenTarget::Path { path: p.clone() }),
-            Ok(outcome),
-            "{}",
-            p.display()
-        );
+        assert_eq!(sys.open_path(p, &[]), Ok(outcome), "{}", p.display());
     }
     assert_eq!(
         runner.calls(),
@@ -987,12 +947,7 @@ fn open_folder_requires_finder_or_no_handler() {
         (&mail, OpenOutcome::Revealed),
         (&fake_finder, OpenOutcome::Revealed),
     ] {
-        assert_eq!(
-            sys.open(&OpenTarget::Path { path: p.clone() }),
-            Ok(outcome),
-            "{}",
-            p.display()
-        );
+        assert_eq!(sys.open_path(p, &[]), Ok(outcome), "{}", p.display());
     }
     assert_eq!(
         runner.calls(),
@@ -1040,10 +995,7 @@ fn open_path_refuses_ruled_types() {
         let p = work.join(format!("a.{ext}"));
         std::fs::write(&p, "x").unwrap();
         assert!(
-            matches!(
-                sys.open(&OpenTarget::Path { path: p }),
-                Err(PlatformError::InvalidInput(_))
-            ),
+            matches!(sys.open_path(&p, &[]), Err(PlatformError::InvalidInput(_))),
             "{ext}"
         );
     }
@@ -1066,10 +1018,7 @@ fn open_path_refuses_sylk_and_query_files() {
         let p = work.join(format!("a.{ext}"));
         std::fs::write(&p, "x").unwrap();
         assert!(
-            matches!(
-                sys.open(&OpenTarget::Path { path: p }),
-                Err(PlatformError::InvalidInput(_))
-            ),
+            matches!(sys.open_path(&p, &[]), Err(PlatformError::InvalidInput(_))),
             "{ext}"
         );
     }
@@ -1091,11 +1040,7 @@ fn open_path_reveals_legacy_office_binaries() {
     ] {
         let p = work.join(name);
         std::fs::write(&p, "x").unwrap();
-        assert_eq!(
-            sys.open(&OpenTarget::Path { path: p.clone() }),
-            Ok(OpenOutcome::Revealed),
-            "{name}"
-        );
+        assert_eq!(sys.open_path(&p, &[]), Ok(OpenOutcome::Revealed), "{name}");
         expected.push(argv(&["/usr/bin/open", "-R", "--", p.to_str().unwrap()]));
     }
     assert_eq!(runner.calls(), expected);
@@ -1134,12 +1079,7 @@ fn open_rtf_only_in_textedit_or_pages() {
         (&word, OpenOutcome::Revealed),
         (&fake, OpenOutcome::Revealed),
     ] {
-        assert_eq!(
-            sys.open(&OpenTarget::Path { path: p.clone() }),
-            Ok(outcome),
-            "{}",
-            p.display()
-        );
+        assert_eq!(sys.open_path(p, &[]), Ok(outcome), "{}", p.display());
     }
     let s = |p: &Path| p.to_str().unwrap().to_string();
     assert_eq!(
@@ -1181,11 +1121,7 @@ fn open_ooxml_in_validated_office() {
     ] {
         let p = work.join(format!("a.{ext}"));
         std::fs::write(&p, b"PK\x03\x04 contenu OOXML").unwrap();
-        assert_eq!(
-            sys.open(&OpenTarget::Path { path: p.clone() }),
-            Ok(OpenOutcome::Opened),
-            "{ext}"
-        );
+        assert_eq!(sys.open_path(&p, &[]), Ok(OpenOutcome::Opened), "{ext}");
         expected.push(opened_with(id, &p));
     }
     assert_eq!(runner.calls(), expected);
@@ -1218,7 +1154,7 @@ fn office_opens_only_genuine_ooxml_zip() {
             let p = work.join(format!("deguise{i}.{ext}"));
             std::fs::write(&p, bytes).unwrap();
             assert_eq!(
-                sys.open(&OpenTarget::Path { path: p.clone() }),
+                sys.open_path(&p, &[]),
                 Ok(OpenOutcome::Revealed),
                 "{}",
                 p.display()
@@ -1234,7 +1170,7 @@ fn office_opens_only_genuine_ooxml_zip() {
     std::fs::write(&zip_csv, b"PK\x03\x04").unwrap();
     for p in [&short, &zip_csv] {
         assert_eq!(
-            sys.open(&OpenTarget::Path { path: p.clone() }),
+            sys.open_path(p, &[]),
             Ok(OpenOutcome::Revealed),
             "{}",
             p.display()
@@ -1246,14 +1182,8 @@ fn office_opens_only_genuine_ooxml_zip() {
     std::fs::write(&docx, b"PK\x03\x04 contenu").unwrap();
     let xlsx = work.join("vrai.xlsx");
     std::fs::write(&xlsx, b"PK\x03\x04 contenu").unwrap();
-    assert_eq!(
-        sys.open(&OpenTarget::Path { path: docx.clone() }),
-        Ok(OpenOutcome::Opened)
-    );
-    assert_eq!(
-        sys.open(&OpenTarget::Path { path: xlsx.clone() }),
-        Ok(OpenOutcome::Opened)
-    );
+    assert_eq!(sys.open_path(&docx, &[]), Ok(OpenOutcome::Opened));
+    assert_eq!(sys.open_path(&xlsx, &[]), Ok(OpenOutcome::Opened));
     expected.push(opened_with("com.microsoft.Word", &docx));
     expected.push(opened_with("com.microsoft.Excel", &xlsx));
     assert_eq!(runner.calls(), expected);
@@ -1294,7 +1224,7 @@ fn office_reveals_non_ooxml_and_reader_is_injectable() {
         .with_headers(Arc::new(reader));
     for p in [&csv, &txt, &xml, &odt, &docx] {
         assert_eq!(
-            sys.open(&OpenTarget::Path { path: p.clone() }),
+            sys.open_path(p, &[]),
             Ok(OpenOutcome::Revealed),
             "{}",
             p.display()
@@ -1317,10 +1247,7 @@ fn office_reveals_non_ooxml_and_reader_is_injectable() {
         .with_headers(Arc::new(|_: &Path| -> Option<[u8; 4]> {
             panic!("octets lus hors Office")
         }));
-    assert_eq!(
-        txt_sys.open(&OpenTarget::Path { path: txt.clone() }),
-        Ok(OpenOutcome::Opened)
-    );
+    assert_eq!(txt_sys.open_path(&txt, &[]), Ok(OpenOutcome::Opened));
     assert_eq!(
         runner.calls().last().unwrap(),
         &opened_with("com.apple.TextEdit", &txt)
@@ -1837,4 +1764,19 @@ fn launch_app_uses_the_given_bundle_without_resolving_again() {
             "/Applications/Calculator.app"
         ])]
     );
+}
+
+/// `open(Path)` est refusé : un fichier passe toujours par `open_path`, qui reçoit la liste des
+/// applications interdites ; rien n'est lancé.
+#[test]
+fn open_target_path_is_refused_use_open_path() {
+    let (_dir, home) = canonical_tmp();
+    let file = home.join("rapport.pdf");
+    std::fs::write(&file, "x").unwrap();
+    let (sys, runner) = system_in(&home);
+    assert!(matches!(
+        sys.open(&OpenTarget::Path { path: file }),
+        Err(PlatformError::InvalidInput(_))
+    ));
+    assert!(runner.calls().is_empty());
 }

@@ -23,14 +23,22 @@ export type UntrustedSource =
 
 const SOURCE_RE = /^[a-z_]{1,32}$/;
 
-/** `<ifa:`, `</ifa:` et leurs variantes (casse, espaces) dans le contenu. */
-const TAG_LIKE = /<(\s*\/?\s*)(ifa)(\s*):/gi;
-const ZERO_WIDTH_SPACE = '​';
+/** Caractères invisibles tolérés entre les lettres d'une fausse balise (espaces, coupure, bidi…). */
+const GAP = '[\\s\\u00ad\\u200b-\\u200f\\u202a-\\u202e\\u2060-\\u2069\\ufeff]*';
+/**
+ * `ifa` suivi de `:` ou `\uff1a`, quelle qu'en soit la forme : casse, sosies (cyrillique `і`/`а`,
+ * pleine chasse), caractères invisibles entre les lettres et avant les deux-points ; avec ou sans
+ * `<`, `\uff1c`, `&lt;` devant (le simple `ifa:` suffit à neutraliser toutes ces formes).
+ */
+const TAG_LIKE = new RegExp(`[iIіІıｉＩӏ]${GAP}[fFｆＦ]${GAP}[aAаАａＡɑ]${GAP}[:\uff1a]`, 'gu');
+const ZERO_WIDTH_SPACE = '\u200b';
 
 /**
  * Encadre un contenu non fiable entre des balises dont l'identifiant (`nonce`) est tiré au
- * hasard à chaque appel ; toute balise `ifa:` du contenu est neutralisée (espace sans chasse
- * après `ifa`), de sorte que la seule balise fermante réelle est celle du nonce.
+ * hasard à chaque appel. Toute forme `ifa:` du contenu (`TAG_LIKE`) reçoit une espace sans chasse
+ * juste avant ses deux-points : `<ifa:` devient `<ifa\u200b:`, `</ifa:` devient `</ifa\u200b:`.
+ * Le contenu ne peut donc contenir ni la balise fermante réelle ni rien qui s'en approche ; la
+ * seule balise fermante est celle du nonce.
  */
 export function wrapUntrusted({ source, content }: { source: UntrustedSource; content: string }): {
   text: string;
@@ -38,7 +46,7 @@ export function wrapUntrusted({ source, content }: { source: UntrustedSource; co
 } {
   if (!SOURCE_RE.test(source)) throw new Error('source de contenu externe invalide');
   const nonce = randomBytes(6).toString('hex');
-  const neutralised = content.replace(TAG_LIKE, `<$1$2${ZERO_WIDTH_SPACE}$3:`);
+  const neutralised = content.replace(TAG_LIKE, (m) => m.slice(0, -1) + ZERO_WIDTH_SPACE + m.slice(-1));
   return {
     text: `<ifa:donnees-externes source="${source}" id="${nonce}">\n${neutralised}\n</ifa:donnees-externes id="${nonce}">`,
     nonce,
@@ -65,28 +73,58 @@ export function loadLocalOnlySources(db: Db): string[] {
   return parsed.success ? parsed.data : [...DEFAULT_LOCAL_ONLY_SOURCES];
 }
 
+/** Drapeaux enregistrés avec chaque message (colonnes `messages.tainted` et `messages.local_only`). */
+export interface TaintFlags {
+  readonly tainted: boolean;
+  readonly localOnly: boolean;
+}
+
 /**
  * État d'un tour : `tainted` dès qu'un outil a rendu du contenu non fiable (Legba durcit alors
  * ses décisions) ; `localOnly` dès qu'une donnée vient d'une source réservée au modèle local
- * (le routage n'utilise plus aucun modèle en ligne). Les deux ne redeviennent jamais faux.
+ * (le routage n'utilise plus aucun modèle en ligne). Verrous à sens unique : lecture seule de
+ * l'extérieur, ils ne redeviennent jamais faux.
+ *
+ * Contrat pour la boucle (Task 9) : le tour part de `TurnTaint.fromHistory(historique réutilisé,
+ * loadLocalOnlySources(db))` ; chaque message enregistré porte les drapeaux du tour à ce moment
+ * (`tainted`, `local_only`) ; dès que `localOnly` passe à vrai en cours de tour, re-router avant
+ * l'appel suivant du modèle, et ne jamais envoyer à un modèle en ligne un message `local_only`.
  */
 export class TurnTaint {
-  tainted = false;
-  localOnly = false;
-  private readonly localOnlySources: ReadonlySet<string>;
+  #tainted = false;
+  #localOnly = false;
+  readonly #localOnlySources: ReadonlySet<string>;
 
   constructor(localOnlySources: readonly string[] = DEFAULT_LOCAL_ONLY_SOURCES) {
-    this.localOnlySources = new Set(localOnlySources);
+    this.#localOnlySources = new Set(localOnlySources);
+  }
+
+  /** Tour amorcé par l'historique repris : un seul message contaminé ou local suffit. */
+  static fromHistory(messages: readonly TaintFlags[], localOnlySources?: readonly string[]): TurnTaint {
+    const taint = new TurnTaint(localOnlySources);
+    taint.#tainted = messages.some((m) => m.tainted);
+    taint.#localOnly = messages.some((m) => m.localOnly);
+    return taint;
+  }
+
+  get tainted(): boolean {
+    return this.#tainted;
+  }
+
+  get localOnly(): boolean {
+    return this.#localOnly;
   }
 
   /**
    * Sortie de `spec` entrée dans le tour. `sourceOverride` : source précise du contenu quand
-   * l'outil en lit plusieurs (capture d'une fenêtre WhatsApp : `whatsapp` plutôt que `screen`).
-   * La source compte pour le routage même si l'outil est réputé fiable.
+   * l'outil en lit plusieurs (capture d'une fenêtre WhatsApp : `whatsapp` en plus de `screen`) ;
+   * elle s'ajoute à `spec.source`, sans la remplacer. La source compte pour le routage même si
+   * l'outil est réputé fiable.
    */
   absorb(spec: Pick<ToolSpec, 'output' | 'source'>, sourceOverride?: string): void {
-    if (spec.output === 'untrusted') this.tainted = true;
-    const source = sourceOverride ?? spec.source;
-    if (source !== undefined && this.localOnlySources.has(source)) this.localOnly = true;
+    if (spec.output === 'untrusted') this.#tainted = true;
+    for (const source of [spec.source, sourceOverride]) {
+      if (source !== undefined && this.#localOnlySources.has(source)) this.#localOnly = true;
+    }
   }
 }

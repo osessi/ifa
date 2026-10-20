@@ -412,7 +412,9 @@ fn trash_with_file_manager(path: &Path) -> Result<PathBuf> {
 impl<R: CommandRunner> SystemControl for MacSystem<R> {
     fn open(&self, t: &OpenTarget) -> Result<OpenOutcome> {
         match t {
-            OpenTarget::Path { path } => self.open_path(path, &[]),
+            // Un fichier passe par `open_path`, qui reçoit la liste des applications interdites :
+            // aucun chemin d'ouverture ne peut l'oublier.
+            OpenTarget::Path { .. } => Err(invalid("fichier : passer par open_path")),
             OpenTarget::Reveal { path } => {
                 self.run(reveal_argv(&existing_path(path)?), COMMAND_TIMEOUT)?;
                 Ok(OpenOutcome::Revealed)

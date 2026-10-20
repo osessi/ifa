@@ -199,8 +199,9 @@ pub fn match_app<'a>(name: &str, entries: &'a [AppEntry]) -> Option<&'a AppEntry
 /// Actions sur le système. Les implémentations bloquent le fil : à appeler hors du runtime
 /// asynchrone.
 pub trait SystemControl: Send + Sync {
+    /// `Reveal` et `App`. `Path` est refusé (`InvalidInput`) : passer par `open_path`.
     fn open(&self, t: &OpenTarget) -> Result<OpenOutcome>;
-    /// Ouvre un fichier ou un dossier comme `open(Path)`, mais le montre seulement si
+    /// Ouvre un fichier ou un dossier avec son application par défaut validée, mais le montre seulement si
     /// l'application validée qui l'ouvrirait figure dans `denied_handlers` (identifiants de
     /// bundle, casse ignorée ; le Finder pour un dossier sans application par défaut).
     fn open_path(&self, _path: &Path, _denied_handlers: &[String]) -> Result<OpenOutcome> {

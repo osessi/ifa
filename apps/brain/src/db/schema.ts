@@ -15,3 +15,26 @@ export const auditLog = sqliteTable('audit_log', {
   prevHash: text('prev_hash').notNull(),
   hash: text('hash').notNull(),
 });
+
+export const conversations = sqliteTable('conversations', {
+  id: text('id').primaryKey(),
+  startedAt: integer('started_at').notNull(),
+  lastAt: integer('last_at').notNull(),
+  trigger: text('trigger').notNull(),
+});
+
+/**
+ * `tainted` / `local_only` : drapeaux du tour (`TurnTaint`) au moment où le message est écrit ;
+ * relus avec l'historique pour amorcer le tour suivant (`TurnTaint.fromHistory`).
+ */
+export const messages = sqliteTable('messages', {
+  id: integer('id').primaryKey({ autoIncrement: true }),
+  conversationId: text('conversation_id')
+    .notNull()
+    .references(() => conversations.id),
+  ts: integer('ts').notNull(),
+  role: text('role').notNull(),
+  contentJson: text('content_json').notNull(),
+  tainted: integer('tainted', { mode: 'boolean' }).notNull().default(false),
+  localOnly: integer('local_only', { mode: 'boolean' }).notNull().default(false),
+});

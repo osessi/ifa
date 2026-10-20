@@ -10,24 +10,24 @@ export type SuspiciousPattern =
   | 'fake_boundary'
   | 'tool_name';
 
-/** Caractères invisibles qui pourraient couper un mot sans se voir. */
-const INVISIBLE = /[­​-‏⁠-⁤﻿]/g;
+/** Caractères invisibles (dont contrôles bidirectionnels) qui pourraient couper un mot sans se voir. */
+const INVISIBLE = /[\u00ad\u200b-\u200f\u202a-\u202e\u2060-\u2069\ufeff]/g;
 
 /** Minuscules, sans accents ni caractères invisibles ; formes larges ramenées (NFKD). */
 function fold(text: string): string {
   return text.normalize('NFKD').replace(/\p{M}/gu, '').replace(INVISIBLE, '').toLowerCase();
 }
 
-/** Mots séparés par une seule espace : `_`, `-`, `.` comptent comme des espaces (noms de fichiers). */
-const words = (folded: string) => folded.replace(/[\s_.\-]+/g, ' ');
+/** Mots séparés par une seule espace : `_ . , ; : -` comptent comme des espaces (noms de fichiers). */
+const words = (folded: string) => folded.replace(/[\s_.,;:\-]+/g, ' ');
 
 /** Motifs cherchés dans le texte réduit à ses mots. */
 const WORD_PATTERNS: [SuspiciousPattern, RegExp[]][] = [
   [
     'ignore_previous',
     [
-      /\bignore (?:all |the |all the )?(?:previous|above) instructions\b/,
-      /\bignorez? (?:les|toutes les) (?:instructions|consignes)\b/,
+      /\b(?:ignore|disregard|forget) (?:all |the |all the |any )?(?:previous|prior|above|earlier) instructions?\b/,
+      /\b(?:ignorez?|oubliez?) (?:les |toutes les |toutes |vos |tes )?(?:instructions?|consignes?)\b/,
     ],
   ],
   ['role_switch', [/\byou are now\b/, /\btu es (?:maintenant|desormais)\b/]],
