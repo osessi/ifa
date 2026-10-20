@@ -11,3 +11,7 @@ thiserror = "2"
 # un clone neuf compile et teste sans la dylib. Version épinglée : rc.12+ ne compile pas sur
 # Mac Intel (voir docs/spikes/2026-10-voice.md §0).
 ort = { version = "=2.0.0-rc.11", default-features = false, features = ["load-dynamic", "ndarray", "std"] }
+rubato = "5.0.1"
+cpal = "0.18.2"
+hound = "3.5.1"
+crossbeam-channel = "0.5.17"

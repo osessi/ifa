@@ -1,0 +1,68 @@
+[
+  {
+    "file": "owner_enroll_30s.wav",
+    "speaker": "owner",
+    "text": "Bonjour, je m'appelle Ifa et je suis ton assistant personnel. Aujourd'hui, le ciel est dégagé et il fait plutôt doux pour la saison. Je peux t'aider à retrouver un document, à écrire un message ou à préparer ta journée. Le matin, j'aime commencer par un café noir et quelques minutes de lecture. Dans le jardin, les enfants jouent avec un ballon rouge près du grand arbre. Peux-tu me rappeler d'appeler le médecin demain, vers dix heures ? Hier soir, nous avons dîné chez des amis qui habitent près de la rivière. Le train pour Lyon part à huit heures quinze depuis le quai numéro trois.",
+    "duration_s": 33.04
+  },
+  {
+    "file": "owner_ifa_cmd_1.wav",
+    "speaker": "owner",
+    "text": "Ifa, ouvre mes documents",
+    "duration_s": 1.78
+  },
+  {
+    "file": "owner_ifa_cmd_2.wav",
+    "speaker": "owner",
+    "text": "Ifa, quelle heure est-il ?",
+    "duration_s": 1.78
+  },
+  {
+    "file": "owner_ifa_cmd_3.wav",
+    "speaker": "owner",
+    "text": "Hé Fa, mets de la musique",
+    "duration_s": 1.78
+  },
+  {
+    "file": "owner_ifa_cmd_4.wav",
+    "speaker": "owner",
+    "text": "Ifa, quel temps fait-il demain ?",
+    "duration_s": 2.08
+  },
+  {
+    "file": "owner_fa_stop.wav",
+    "speaker": "owner",
+    "text": "Fa, stop",
+    "duration_s": 1.16
+  },
+  {
+    "file": "other_ifa_cmd_1.wav",
+    "speaker": "other",
+    "text": "Ifa, ouvre mes documents",
+    "duration_s": 2.26
+  },
+  {
+    "file": "other_ifa_cmd_2.wav",
+    "speaker": "other",
+    "text": "Ifa, envoie un message à Paul",
+    "duration_s": 2.91
+  },
+  {
+    "file": "ifa_speech_ref.wav",
+    "speaker": "owner",
+    "text": "Il est quinze heures trente. Tu as rendez-vous avec le client dans une demi-heure.",
+    "duration_s": 4.17
+  },
+  {
+    "file": "noise_fan_10s.wav",
+    "speaker": "none",
+    "text": "bruit de ventilateur synthétique",
+    "duration_s": 10.0
+  },
+  {
+    "file": "silence_5s.wav",
+    "speaker": "none",
+    "text": "silence",
+    "duration_s": 5.0
+  }
+]
