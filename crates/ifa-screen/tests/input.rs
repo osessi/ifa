@@ -3,9 +3,9 @@
 
 use ifa_screen::fakes::{FakeLayout, RecordingPoster};
 use ifa_screen::{
-    click_plan, drag_plan, parse_shortcut, scroll_plan, shortcut_plan, typing_plan, EventPoster,
-    InputEvent, KeyName, Modifiers, MouseButton, Point, ScreenError, Shortcut, TypingPace,
-    MAX_TYPED_CHARS, SYNTHETIC_TAG,
+    click_plan, drag_plan, parse_shortcut, scroll_plan, shortcut_plan, typing_plan, validate_event,
+    EventPoster, InputEvent, KeyName, Modifiers, MouseButton, Point, ScreenError, Shortcut,
+    TypingPace, MAX_SLEEP_MS, MAX_TYPED_CHARS, MAX_TYPING_PAUSE_MS, SYNTHETIC_TAG,
 };
 
 const P: Point = Point { x: 120.0, y: 340.0 };
@@ -186,6 +186,7 @@ fn parse_shortcut_syntax_and_aliases() {
     assert_eq!(parse_shortcut("esc").unwrap().key, KeyName::Escape);
     assert_eq!(parse_shortcut("F5").unwrap().key, KeyName::F(5));
     assert_eq!(parse_shortcut("cmd+,").unwrap().key, KeyName::Char(','));
+    assert_eq!(parse_shortcut("cmd+plus").unwrap().key, KeyName::Char('+'));
     assert_eq!(parse_shortcut("pagedown").unwrap().key, KeyName::PageDown);
     assert_eq!(
         parse_shortcut("forwarddelete").unwrap().key,
@@ -434,4 +435,143 @@ fn mouse_button_serde_is_lowercase() {
         serde_json::from_str::<MouseButton>("\"left\"").unwrap(),
         MouseButton::Left
     );
+}
+
+#[test]
+fn typing_pace_is_capped() {
+    let slow = TypingPace {
+        min_ms: 10,
+        max_ms: MAX_TYPING_PAUSE_MS + 1,
+    };
+    assert!(matches!(
+        typing_plan("ab", slow, &mut rng()),
+        Err(ScreenError::InvalidInput(_))
+    ));
+    let at_cap = TypingPace {
+        min_ms: 10,
+        max_ms: MAX_TYPING_PAUSE_MS,
+    };
+    assert!(typing_plan("ab", at_cap, &mut rng()).is_ok());
+}
+
+#[test]
+fn release_all_after_interrupted_shortcut() {
+    let plan = shortcut_plan(&parse_shortcut("cmd+shift+t").unwrap(), &FakeLayout::us()).unwrap();
+    let poster = RecordingPoster::new(P);
+    // Interruption après l'appui de Maj, Commande et T.
+    for ev in &plan[..3] {
+        poster.post(ev).unwrap();
+    }
+    poster.release_all().unwrap();
+    let shift = Modifiers {
+        shift: true,
+        ..Modifiers::default()
+    };
+    assert_eq!(
+        keys(&poster.events()[3..]),
+        vec![(55, false, shift), (56, false, Modifiers::default())]
+    );
+    assert!(poster.held().is_empty());
+    // Plus rien à relâcher.
+    poster.release_all().unwrap();
+    assert_eq!(poster.events().len(), 5);
+}
+
+#[test]
+fn release_all_after_interrupted_drag() {
+    let from = Point { x: 0.0, y: 0.0 };
+    let to = Point { x: 100.0, y: 50.0 };
+    let plan = drag_plan(from, to);
+    let poster = RecordingPoster::new(from);
+    // Appui puis deux déplacements, et interruption.
+    for ev in &plan[..7] {
+        poster.post(ev).unwrap();
+    }
+    assert_eq!(poster.held().button(), Some(MouseButton::Left));
+    poster.release_all().unwrap();
+    let here = Point { x: 20.0, y: 10.0 };
+    assert_eq!(
+        poster.events().last(),
+        Some(&InputEvent::MouseUp(MouseButton::Left, here, 1))
+    );
+    assert!(poster.held().is_empty());
+}
+
+#[test]
+fn release_all_after_complete_plans_sends_nothing() {
+    let poster = RecordingPoster::new(P);
+    let mut all = click_plan(P, MouseButton::Right, 2);
+    all.extend(drag_plan(P, Point { x: 1.0, y: 1.0 }));
+    all.extend(
+        shortcut_plan(
+            &parse_shortcut("ctrl+alt+cmd+shift+f5").unwrap(),
+            &FakeLayout::us(),
+        )
+        .unwrap(),
+    );
+    for ev in &all {
+        poster.post(ev).unwrap();
+    }
+    poster.release_all().unwrap();
+    assert_eq!(poster.events(), all);
+}
+
+#[test]
+fn poster_enforces_bounds_itself() {
+    let poster = RecordingPoster::new(P);
+    let nan = Point {
+        x: f64::NAN,
+        y: 0.0,
+    };
+    let inf = Point {
+        x: 0.0,
+        y: f64::INFINITY,
+    };
+    for ev in [
+        InputEvent::Scroll {
+            at: P,
+            dx: 0,
+            dy: i32::MIN,
+        },
+        InputEvent::Scroll {
+            at: P,
+            dx: i32::MIN,
+            dy: 0,
+        },
+        InputEvent::Scroll {
+            at: P,
+            dx: 51,
+            dy: 0,
+        },
+        InputEvent::Scroll {
+            at: nan,
+            dx: 0,
+            dy: 1,
+        },
+        InputEvent::Sleep(MAX_SLEEP_MS + 1),
+        InputEvent::MouseMove(nan),
+        InputEvent::MouseDown(MouseButton::Left, inf, 1),
+        InputEvent::MouseUp(MouseButton::Left, P, 0),
+        InputEvent::MouseDown(MouseButton::Left, P, 4),
+        InputEvent::Unicode(String::new()),
+        InputEvent::Unicode("é".repeat(21)),
+    ] {
+        assert!(
+            matches!(poster.post(&ev), Err(ScreenError::InvalidInput(_))),
+            "{ev:?}"
+        );
+    }
+    assert!(poster.events().is_empty());
+    assert!(validate_event(&InputEvent::Sleep(MAX_SLEEP_MS)).is_ok());
+    assert!(validate_event(&InputEvent::Unicode("é".repeat(20))).is_ok());
+}
+
+#[test]
+fn debug_never_shows_typed_text() {
+    let ev = InputEvent::Unicode("secret".into());
+    let shown = format!("{ev:?}");
+    assert!(!shown.contains("secret"), "{shown}");
+    assert!(shown.contains('6'), "{shown}");
+    let plan = typing_plan("motdepasse", TypingPace::default(), &mut rng()).unwrap();
+    assert!(!format!("{plan:?}").contains('m'));
 }

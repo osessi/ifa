@@ -32,9 +32,10 @@ pub use diff::{
 };
 pub use geometry::{fit, DisplayLayout, DisplaySource, ImageSpace, MAX_IMAGE_LONG_EDGE};
 pub use input::{
-    click_plan, drag_plan, parse_shortcut, scroll_plan, shortcut_plan, typing_plan, EventPoster,
-    InputEvent, KeyName, KeyboardLayout, Modifiers, MouseButton, Shortcut, TypingPace,
-    MAX_SCROLL_LINES, MAX_TYPED_CHARS, MAX_UNICODE_UNITS, SYNTHETIC_TAG,
+    click_plan, drag_plan, parse_shortcut, scroll_plan, shortcut_plan, typing_plan, validate_event,
+    EventPoster, HeldInputs, InputEvent, KeyName, KeyboardLayout, Modifiers, MouseButton, Shortcut,
+    TypingPace, MAX_SCROLL_LINES, MAX_SLEEP_MS, MAX_TYPED_CHARS, MAX_TYPING_PAUSE_MS,
+    MAX_UNICODE_UNITS, SYNTHETIC_TAG,
 };
 pub use permissions::{PermissionProbe, PermissionRequester};
 pub use privacy::{

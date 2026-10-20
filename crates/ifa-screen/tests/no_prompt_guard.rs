@@ -41,14 +41,27 @@ const FIRST_USE_PROMPT_APIS: &[&str] = &[
     concat!("CGEvent", "TapCreate"),
     concat!("tap", "_create"), // CGEvent::tap_create, tap_create_for_pid…
     concat!("tap", "_create_for_pid"),
-    concat!("CGEvent", "Post"), // envoi d'événements : Accessibilité
-    concat!("CGEvent::", "post"),
-    concat!("post", "_to_pid"),
     concat!("IOHID", "RequestAccess"),
     concat!("IOHID", "CheckAccess"),
     concat!("NSApple", "Script"),
     concat!("AEDetermine", "PermissionToAutomateTarget"),
 ];
+
+/// API qui envoient des événements (invite d'Accessibilité au premier
+/// usage) ou déplacent le pointeur : seulement dans `src/macos/events.rs`,
+/// où l'envoi vérifie l'autorisation et marque chaque événement.
+const EVENT_POST_APIS: &[&str] = &[
+    concat!("CGEvent", "Post"), // CGEventPost, CGEventPostToPid, CGEventPostToPSN
+    concat!("CGEvent::", "post"),
+    concat!("post", "_to_pid"),
+    concat!("post", "_to_psn"),
+    concat!("CGPost", "KeyboardEvent"),
+    concat!("CGPost", "MouseEvent"),
+    concat!("CGPost", "ScrollWheelEvent"),
+    concat!("CGWarp", "MouseCursorPosition"),
+    concat!("warp", "_mouse_cursor_position"),
+];
+const EVENTS_FILE: &str = "src/macos/events.rs";
 
 const MACOS_PATH: &str = concat!("mac", "os::");
 const MACOS_MODULE: &str = concat!("mac", "os");
@@ -242,6 +255,11 @@ fn prompt_apis_only_in_request_rs() {
         }
         for api in FIRST_USE_PROMPT_APIS {
             if !rel.starts_with("src/macos/") && text.contains(api) {
+                offenders.push(format!("{rel} : {api}"));
+            }
+        }
+        for api in EVENT_POST_APIS {
+            if rel != EVENTS_FILE && text.contains(api) {
                 offenders.push(format!("{rel} : {api}"));
             }
         }
@@ -698,25 +716,31 @@ fn macos_captures_check_permission_first() {
 /// passe par le seul chemin d'envoi, qui le marque synthétique.
 #[test]
 fn macos_events_check_permission_first_and_tag_every_event() {
-    let file = "src/macos/events.rs";
-    let text = code_only(&crate_dir().join(file));
-    let start = text
-        .find("fn post(&self")
-        .unwrap_or_else(|| panic!("{file} : post() absente"));
-    let body = &text[body_at(&text, start)];
-    let first_line = body
-        .lines()
-        .skip(1)
-        .map(str::trim)
-        .find(|l| !l.is_empty())
-        .unwrap_or_default();
-    assert_eq!(
-        first_line,
-        concat!("ensure", "_accessibility()?;"),
-        "{file} : vérification en tête de post()"
-    );
+    let text = code_only(&crate_dir().join(EVENTS_FILE));
+    for function in ["fn post(&self", "fn release_all(&self"] {
+        let start = text
+            .find(function)
+            .unwrap_or_else(|| panic!("{EVENTS_FILE} : {function} absente"));
+        let body = &text[body_at(&text, start)];
+        let first_line = body
+            .lines()
+            .skip(1)
+            .map(str::trim)
+            .find(|l| !l.is_empty())
+            .unwrap_or_default();
+        assert_eq!(
+            first_line,
+            concat!("ensure", "_accessibility()?;"),
+            "{EVENTS_FILE} : vérification en tête de {function}"
+        );
+    }
+    // Un seul appel d'envoi dans toute la crate, dans send(), qui marque.
     let post = concat!("CGEvent::", "post(");
-    assert_eq!(text.matches(post).count(), 1, "{file} : un seul envoi");
+    let calls: usize = rust_files(&crate_dir().join("src"))
+        .iter()
+        .map(|f| code_only(f).matches(post).count())
+        .sum();
+    assert_eq!(calls, 1, "un seul envoi d'événement dans src/");
     let send = &text[body_at(&text, text.find("fn send(").expect("send() absente"))];
     assert!(send.contains(post) && send.contains("EventSourceUserData, SYNTHETIC_TAG"));
 }

@@ -53,8 +53,15 @@ pub struct Modifiers {
     pub ctrl: bool,
 }
 
-/// Événement d'entrée synthétique, en points globaux Core Graphics.
-#[derive(Debug, Clone, PartialEq)]
+/// Pause maximale d'un événement [`InputEvent::Sleep`], en millisecondes.
+pub const MAX_SLEEP_MS: u32 = 5000;
+
+/// Pause maximale entre deux graphèmes tapés ([`TypingPace::max_ms`]).
+pub const MAX_TYPING_PAUSE_MS: u32 = 1000;
+
+/// Événement d'entrée synthétique, en points globaux Core Graphics. Sa
+/// sortie `Debug` ne montre jamais le texte tapé (il peut être un secret).
+#[derive(Clone, PartialEq)]
 pub enum InputEvent {
     /// Déplacement du pointeur (glissement si un bouton est enfoncé).
     MouseMove(Point),
@@ -78,10 +85,163 @@ pub enum InputEvent {
 }
 
 /// Envoi des événements au système.
+impl std::fmt::Debug for InputEvent {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        match self {
+            InputEvent::MouseMove(p) => f.debug_tuple("MouseMove").field(p).finish(),
+            InputEvent::MouseDown(b, p, n) => f
+                .debug_tuple("MouseDown")
+                .field(b)
+                .field(p)
+                .field(n)
+                .finish(),
+            InputEvent::MouseUp(b, p, n) => {
+                f.debug_tuple("MouseUp").field(b).field(p).field(n).finish()
+            }
+            InputEvent::Scroll { at, dx, dy } => f
+                .debug_struct("Scroll")
+                .field("at", at)
+                .field("dx", dx)
+                .field("dy", dy)
+                .finish(),
+            InputEvent::Key {
+                keycode,
+                down,
+                flags,
+            } => f
+                .debug_struct("Key")
+                .field("keycode", keycode)
+                .field("down", down)
+                .field("flags", flags)
+                .finish(),
+            InputEvent::Unicode(text) => {
+                write!(f, "Unicode({} unités)", text.encode_utf16().count())
+            }
+            InputEvent::Sleep(ms) => f.debug_tuple("Sleep").field(ms).finish(),
+        }
+    }
+}
+
+/// Vérifie qu'un événement est envoyable, quel que soit le plan qui l'a
+/// produit : points finis, défilement d'au plus [`MAX_SCROLL_LINES`] lignes
+/// par axe, rang de clic 1 à 3, texte de 1 à [`MAX_UNICODE_UNITS`] unités,
+/// pause d'au plus [`MAX_SLEEP_MS`]. Chaque [`EventPoster`] l'applique.
+pub fn validate_event(ev: &InputEvent) -> Result<()> {
+    let finite = |p: &Point| p.x.is_finite() && p.y.is_finite();
+    match ev {
+        InputEvent::MouseMove(p) if !finite(p) => Err(invalid("position non finie")),
+        InputEvent::MouseDown(_, p, n) | InputEvent::MouseUp(_, p, n) => {
+            if !finite(p) {
+                Err(invalid("position non finie"))
+            } else if !(1..=3).contains(n) {
+                Err(invalid("rang de clic de 1 à 3"))
+            } else {
+                Ok(())
+            }
+        }
+        InputEvent::Scroll { at, dx, dy } => {
+            let limit = MAX_SCROLL_LINES.unsigned_abs();
+            if !finite(at) {
+                Err(invalid("position non finie"))
+            } else if dx.unsigned_abs() > limit || dy.unsigned_abs() > limit {
+                Err(invalid(format!(
+                    "défilement trop grand : {MAX_SCROLL_LINES} lignes au plus par action"
+                )))
+            } else {
+                Ok(())
+            }
+        }
+        InputEvent::Unicode(text) => {
+            let units = text.encode_utf16().count();
+            if units == 0 || units > MAX_UNICODE_UNITS {
+                Err(invalid(format!(
+                    "événement de texte de 1 à {MAX_UNICODE_UNITS} unités"
+                )))
+            } else {
+                Ok(())
+            }
+        }
+        InputEvent::Sleep(ms) if *ms > MAX_SLEEP_MS => Err(invalid(format!(
+            "pause trop longue : {MAX_SLEEP_MS} ms au plus"
+        ))),
+        _ => Ok(()),
+    }
+}
+
+/// Envoi des événements au système.
 pub trait EventPoster: Send + Sync {
+    /// Envoie un événement, après [`validate_event`].
     fn post(&self, ev: &InputEvent) -> Result<()>;
     /// Position actuelle du pointeur.
     fn cursor(&self) -> Result<Point>;
+    /// Relâche ce que les événements envoyés ont laissé enfoncé (touches de
+    /// modification, puis bouton de la souris à la position du pointeur),
+    /// par des événements marqués comme les autres. À appeler quand un plan
+    /// s'arrête avant sa fin : interruption, erreur, fin de session. Sans
+    /// rien d'enfoncé, n'envoie rien.
+    fn release_all(&self) -> Result<()> {
+        Ok(())
+    }
+}
+
+/// Touches de modification et bouton de la souris enfoncés par les
+/// événements envoyés, pour les relâcher si un plan est interrompu.
+#[derive(Debug, Clone, Default, PartialEq)]
+pub struct HeldInputs {
+    button: Option<MouseButton>,
+    /// Codes des modificateurs enfoncés, dans l'ordre d'appui.
+    modifiers: Vec<u16>,
+}
+
+impl HeldInputs {
+    /// Met à jour l'état d'après un événement sur le point d'être envoyé.
+    /// Un relâchement compte dès sa tentative : en cas d'échec, mieux vaut
+    /// un relâchement en trop qu'une touche bloquée.
+    pub fn track(&mut self, ev: &InputEvent) {
+        match ev {
+            InputEvent::MouseDown(b, _, _) => self.button = Some(*b),
+            InputEvent::MouseUp(..) => self.button = None,
+            InputEvent::Key { keycode, down, .. } if is_modifier(*keycode) => {
+                self.modifiers.retain(|c| c != keycode);
+                if *down {
+                    self.modifiers.push(*keycode);
+                }
+            }
+            _ => {}
+        }
+    }
+
+    /// Bouton de la souris enfoncé.
+    pub fn button(&self) -> Option<MouseButton> {
+        self.button
+    }
+
+    /// Vrai si rien n'est enfoncé.
+    pub fn is_empty(&self) -> bool {
+        self.button.is_none() && self.modifiers.is_empty()
+    }
+
+    /// Événements qui relâchent tout (modificateurs dans l'ordre inverse de
+    /// l'appui, chacun avec les modificateurs encore tenus, puis le bouton
+    /// en `cursor`), et état remis à zéro.
+    pub fn take_release_plan(&mut self, cursor: Point) -> Vec<InputEvent> {
+        let mut plan = Vec::new();
+        while let Some(code) = self.modifiers.pop() {
+            let mut flags = Modifiers::default();
+            for held in &self.modifiers {
+                *modifier_flag(&mut flags, *held) = true;
+            }
+            plan.push(InputEvent::Key {
+                keycode: code,
+                down: false,
+                flags,
+            });
+        }
+        if let Some(b) = self.button.take() {
+            plan.push(InputEvent::MouseUp(b, cursor, 1));
+        }
+        plan
+    }
 }
 
 /// Disposition du clavier : touche physique qui produit un caractère (sans
@@ -126,6 +286,10 @@ mod kvk {
     pub const SHIFT: u16 = 0x38;
     pub const OPTION: u16 = 0x3A;
     pub const CONTROL: u16 = 0x3B;
+    pub const RIGHT_COMMAND: u16 = 0x36;
+    pub const RIGHT_SHIFT: u16 = 0x3C;
+    pub const RIGHT_OPTION: u16 = 0x3D;
+    pub const RIGHT_CONTROL: u16 = 0x3E;
     pub const HOME: u16 = 0x73;
     pub const PAGE_UP: u16 = 0x74;
     pub const FORWARD_DELETE: u16 = 0x75;
@@ -181,7 +345,7 @@ fn invalid(msg: impl Into<String>) -> ScreenError {
 /// Lit un raccourci : `cmd+shift+t`, insensible à la casse, blancs tolérés
 /// autour des `+`. Alias : `command`/`⌘`, `option`/`alt`/`⌥`,
 /// `control`/`ctrl`/`⌃`, `shift`/`⇧`, `enter`/`return`, `esc`/`escape`,
-/// `backspace`/`delete`. Exactement une touche non modificatrice.
+/// `backspace`/`delete`, `plus` (touche `+`). Exactement une touche non modificatrice.
 pub fn parse_shortcut(s: &str) -> Result<Shortcut> {
     let lower = s.to_lowercase();
     let mut mods = Modifiers::default();
@@ -228,6 +392,7 @@ fn key_name(part: &str) -> Option<KeyName> {
         "pageup" => KeyName::PageUp,
         "pagedown" => KeyName::PageDown,
         "space" => KeyName::Space,
+        "plus" => KeyName::Char('+'),
         _ => {
             let mut chars = part.chars();
             match (chars.next(), chars.next()) {
@@ -301,7 +466,8 @@ pub fn scroll_plan(at: Point, dx: i32, dy: i32) -> Result<Vec<InputEvent>> {
     ])
 }
 
-/// Rythme de frappe : pause uniforme entre deux graphèmes, en millisecondes.
+/// Rythme de frappe : pause uniforme entre deux graphèmes, en millisecondes
+/// (`max_ms` au plus [`MAX_TYPING_PAUSE_MS`]).
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub struct TypingPace {
     pub min_ms: u32,
@@ -349,8 +515,10 @@ pub fn typing_plan(
             "texte trop long : {len} caractères, {MAX_TYPED_CHARS} au plus"
         )));
     }
-    if pace.min_ms > pace.max_ms {
-        return Err(invalid("rythme de frappe invalide"));
+    if pace.min_ms > pace.max_ms || pace.max_ms > MAX_TYPING_PAUSE_MS {
+        return Err(invalid(format!(
+            "rythme de frappe invalide : pauses croissantes de {MAX_TYPING_PAUSE_MS} ms au plus"
+        )));
     }
     let none = Modifiers::default();
     let mut plan = Vec::new();
@@ -391,11 +559,26 @@ fn push_unicode(plan: &mut Vec<InputEvent>, g: &str) {
 /// Modificateurs dans l'ordre d'appui (relâchés dans l'ordre inverse).
 const MODIFIER_ORDER: [u16; 4] = [kvk::CONTROL, kvk::OPTION, kvk::SHIFT, kvk::COMMAND];
 
+/// Vrai pour une touche de modification, gauche ou droite.
+fn is_modifier(keycode: u16) -> bool {
+    matches!(
+        keycode,
+        kvk::COMMAND
+            | kvk::SHIFT
+            | kvk::OPTION
+            | kvk::CONTROL
+            | kvk::RIGHT_COMMAND
+            | kvk::RIGHT_SHIFT
+            | kvk::RIGHT_OPTION
+            | kvk::RIGHT_CONTROL
+    )
+}
+
 fn modifier_flag(m: &mut Modifiers, keycode: u16) -> &mut bool {
     match keycode {
-        kvk::CONTROL => &mut m.ctrl,
-        kvk::OPTION => &mut m.alt,
-        kvk::SHIFT => &mut m.shift,
+        kvk::CONTROL | kvk::RIGHT_CONTROL => &mut m.ctrl,
+        kvk::OPTION | kvk::RIGHT_OPTION => &mut m.alt,
+        kvk::SHIFT | kvk::RIGHT_SHIFT => &mut m.shift,
         _ => &mut m.cmd,
     }
 }

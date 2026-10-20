@@ -14,109 +14,59 @@ use objc2_core_graphics::{
 };
 
 use crate::input::{
-    EventPoster, InputEvent, Modifiers, MouseButton, MAX_UNICODE_UNITS, SYNTHETIC_TAG,
+    validate_event, EventPoster, HeldInputs, InputEvent, Modifiers, MouseButton, SYNTHETIC_TAG,
 };
 use crate::types::{Permission, Point};
 use crate::{Result, ScreenError};
 
 #[derive(Debug, Default)]
 pub(crate) struct MacPoster {
-    /// Bouton enfoncé par le dernier appui : un déplacement devient alors
-    /// un glissement (`*MouseDragged`).
-    held: Mutex<Option<MouseButton>>,
+    /// Modificateurs et bouton enfoncés par les événements envoyés : un
+    /// déplacement bouton enfoncé devient un glissement (`*MouseDragged`),
+    /// et [`EventPoster::release_all`] relâche ce qui reste.
+    held: Mutex<HeldInputs>,
 }
 
 impl MacPoster {
     pub(crate) fn new() -> Self {
         Self::default()
     }
+
+    fn held(&self) -> std::sync::MutexGuard<'_, HeldInputs> {
+        self.held.lock().unwrap_or_else(|e| e.into_inner())
+    }
 }
 
 impl EventPoster for MacPoster {
     fn post(&self, ev: &InputEvent) -> Result<()> {
         ensure_accessibility()?;
+        validate_event(ev)?;
         if let InputEvent::Sleep(ms) = ev {
             std::thread::sleep(Duration::from_millis(u64::from(*ms)));
             return Ok(());
         }
-        let mut held = self.held.lock().unwrap_or_else(|e| e.into_inner());
-        match ev {
-            InputEvent::Sleep(_) => {}
-            InputEvent::MouseMove(p) => {
-                let (ty, button) = match *held {
-                    Some(MouseButton::Left) => (CGEventType::LeftMouseDragged, MouseButton::Left),
-                    Some(MouseButton::Right) => {
-                        (CGEventType::RightMouseDragged, MouseButton::Right)
-                    }
-                    None => (CGEventType::MouseMoved, MouseButton::Left),
-                };
-                send(mouse(ty, *p, button, None)?);
-            }
-            InputEvent::MouseDown(button, p, n) => {
-                let ty = match button {
-                    MouseButton::Left => CGEventType::LeftMouseDown,
-                    MouseButton::Right => CGEventType::RightMouseDown,
-                };
-                send(mouse(ty, *p, *button, Some(*n))?);
-                *held = Some(*button);
-            }
-            InputEvent::MouseUp(button, p, n) => {
-                let ty = match button {
-                    MouseButton::Left => CGEventType::LeftMouseUp,
-                    MouseButton::Right => CGEventType::RightMouseUp,
-                };
-                send(mouse(ty, *p, *button, Some(*n))?);
-                *held = None;
-            }
-            InputEvent::Scroll { at, dx, dy } => {
-                // Core Graphics : valeur positive = vers le haut / la gauche.
-                let e = CGEvent::new_scroll_wheel_event2(
-                    None,
-                    CGScrollEventUnit::Line,
-                    2,
-                    -*dy,
-                    -*dx,
-                    0,
-                )
-                .ok_or_else(creation_failed)?;
-                CGEvent::set_location(Some(&e), cg_point(*at));
-                send(e);
-            }
-            InputEvent::Key {
-                keycode,
-                down,
-                flags,
-            } => {
-                let e = CGEvent::new_keyboard_event(None, *keycode, *down)
-                    .ok_or_else(creation_failed)?;
-                CGEvent::set_flags(Some(&e), cg_flags(*flags));
-                send(e);
-            }
-            InputEvent::Unicode(text) => {
-                let units: Vec<u16> = text.encode_utf16().collect();
-                if units.is_empty() || units.len() > MAX_UNICODE_UNITS {
-                    return Err(ScreenError::InvalidInput(format!(
-                        "événement de texte de 1 à {MAX_UNICODE_UNITS} unités"
-                    )));
-                }
-                for down in [true, false] {
-                    let e =
-                        CGEvent::new_keyboard_event(None, 0, down).ok_or_else(creation_failed)?;
-                    CGEvent::set_flags(Some(&e), CGEventFlags::empty());
-                    // SAFETY : `units` vit jusqu'à la fin de l'appel, sa
-                    // longueur est celle passée.
-                    unsafe {
-                        CGEvent::keyboard_set_unicode_string(
-                            Some(&e),
-                            units.len() as c_ulong,
-                            units.as_ptr(),
-                        );
-                    }
-                    send(e);
-                }
+        let mut held = self.held();
+        let button = held.button();
+        // Suivi avant l'envoi : un relâchement qui échoue ne laisse pas
+        // croire qu'une touche est encore tenue, un appui qui échoue sera
+        // relâché par précaution.
+        held.track(ev);
+        emit(ev, button)
+    }
+
+    fn release_all(&self) -> Result<()> {
+        ensure_accessibility()?;
+        let at = self.cursor()?;
+        let plan = self.held().take_release_plan(at);
+        // Tout est tenté ; la première erreur est rendue.
+        let mut result = Ok(());
+        for ev in &plan {
+            let sent = emit(ev, None);
+            if result.is_ok() {
+                result = sent;
             }
         }
-        Ok(())
+        result
     }
 
     fn cursor(&self) -> Result<Point> {
@@ -125,6 +75,73 @@ impl EventPoster for MacPoster {
         let p = CGEvent::location(Some(&e));
         Ok(Point { x: p.x, y: p.y })
     }
+}
+
+/// Construit et envoie un événement validé (hors pause). `button` : bouton
+/// tenu avant cet événement.
+fn emit(ev: &InputEvent, button: Option<MouseButton>) -> Result<()> {
+    match ev {
+        InputEvent::Sleep(_) => {}
+        InputEvent::MouseMove(p) => {
+            let (ty, button) = match button {
+                Some(MouseButton::Left) => (CGEventType::LeftMouseDragged, MouseButton::Left),
+                Some(MouseButton::Right) => (CGEventType::RightMouseDragged, MouseButton::Right),
+                None => (CGEventType::MouseMoved, MouseButton::Left),
+            };
+            send(mouse(ty, *p, button, None)?);
+        }
+        InputEvent::MouseDown(button, p, n) => {
+            let ty = match button {
+                MouseButton::Left => CGEventType::LeftMouseDown,
+                MouseButton::Right => CGEventType::RightMouseDown,
+            };
+            send(mouse(ty, *p, *button, Some(*n))?);
+        }
+        InputEvent::MouseUp(button, p, n) => {
+            let ty = match button {
+                MouseButton::Left => CGEventType::LeftMouseUp,
+                MouseButton::Right => CGEventType::RightMouseUp,
+            };
+            send(mouse(ty, *p, *button, Some(*n))?);
+        }
+        InputEvent::Scroll { at, dx, dy } => {
+            // Core Graphics : valeur positive = vers le haut / la gauche.
+            // Bornes vérifiées par `validate_event` : la négation est sûre.
+            let e =
+                CGEvent::new_scroll_wheel_event2(None, CGScrollEventUnit::Line, 2, -*dy, -*dx, 0)
+                    .ok_or_else(creation_failed)?;
+            CGEvent::set_location(Some(&e), cg_point(*at));
+            send(e);
+        }
+        InputEvent::Key {
+            keycode,
+            down,
+            flags,
+        } => {
+            let e =
+                CGEvent::new_keyboard_event(None, *keycode, *down).ok_or_else(creation_failed)?;
+            CGEvent::set_flags(Some(&e), cg_flags(*flags));
+            send(e);
+        }
+        InputEvent::Unicode(text) => {
+            let units: Vec<u16> = text.encode_utf16().collect();
+            for down in [true, false] {
+                let e = CGEvent::new_keyboard_event(None, 0, down).ok_or_else(creation_failed)?;
+                CGEvent::set_flags(Some(&e), CGEventFlags::empty());
+                // SAFETY : `units` vit jusqu'à la fin de l'appel, sa longueur
+                // est celle passée (1 à 20 unités, vérifié).
+                unsafe {
+                    CGEvent::keyboard_set_unicode_string(
+                        Some(&e),
+                        units.len() as c_ulong,
+                        units.as_ptr(),
+                    );
+                }
+                send(e);
+            }
+        }
+    }
+    Ok(())
 }
 
 /// Sans Accessibilité, aucun événement n'est envoyé : l'envoi afficherait

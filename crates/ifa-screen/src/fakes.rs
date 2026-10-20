@@ -203,12 +203,15 @@ impl ScreenCapture for FakeCapture {
     }
 }
 
-/// Envoi d'événements enregistré, sans rien envoyer au système. Le pointeur
-/// suit les déplacements et les clics ; les pauses ne bloquent pas.
+/// Envoi d'événements enregistré, sans rien envoyer au système. Valide
+/// chaque événement comme l'envoi réel, suit les touches et le bouton
+/// enfoncés ; le pointeur suit les déplacements et les clics ; les pauses
+/// ne bloquent pas.
 #[derive(Debug)]
 pub struct RecordingPoster {
     events: Mutex<Vec<crate::input::InputEvent>>,
     cursor: Mutex<crate::types::Point>,
+    held: Mutex<crate::input::HeldInputs>,
 }
 
 impl RecordingPoster {
@@ -216,7 +219,13 @@ impl RecordingPoster {
         Self {
             events: Mutex::new(Vec::new()),
             cursor: Mutex::new(cursor),
+            held: Mutex::new(crate::input::HeldInputs::default()),
         }
+    }
+
+    /// Touches et bouton encore enfoncés.
+    pub fn held(&self) -> crate::input::HeldInputs {
+        self.held.lock().unwrap().clone()
     }
 
     /// Événements reçus, dans l'ordre.
@@ -228,6 +237,8 @@ impl RecordingPoster {
 impl crate::input::EventPoster for RecordingPoster {
     fn post(&self, ev: &crate::input::InputEvent) -> Result<()> {
         use crate::input::InputEvent;
+        crate::input::validate_event(ev)?;
+        self.held.lock().unwrap().track(ev);
         if let InputEvent::MouseMove(p)
         | InputEvent::MouseDown(_, p, _)
         | InputEvent::MouseUp(_, p, _)
@@ -241,6 +252,13 @@ impl crate::input::EventPoster for RecordingPoster {
 
     fn cursor(&self) -> Result<crate::types::Point> {
         Ok(*self.cursor.lock().unwrap())
+    }
+
+    fn release_all(&self) -> Result<()> {
+        let at = *self.cursor.lock().unwrap();
+        let plan = self.held.lock().unwrap().take_release_plan(at);
+        self.events.lock().unwrap().extend(plan);
+        Ok(())
     }
 }
 
