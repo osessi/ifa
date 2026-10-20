@@ -3,6 +3,7 @@
 //! implémentations réelles ne sont construites que par les fonctions
 //! `default_*()`. Aucune fonction de lecture n'affiche d'invite.
 
+mod geometry;
 mod permissions;
 mod types;
 mod unsupported;
@@ -13,11 +14,12 @@ pub mod fakes;
 #[cfg(target_os = "macos")]
 mod macos;
 
+pub use geometry::{fit, DisplayLayout, DisplaySource, ImageSpace, MAX_IMAGE_LONG_EDGE};
 pub use permissions::{PermissionProbe, PermissionRequester};
 pub use types::{
-    AppInfo, Permission, PermissionState, PermissionStatus, Point, PrivacyReason, Rect,
+    AppInfo, DisplayInfo, Permission, PermissionState, PermissionStatus, Point, PrivacyReason, Rect,
 };
-pub use unsupported::{UnsupportedPermissions, UnsupportedRequester};
+pub use unsupported::{UnsupportedDisplays, UnsupportedPermissions, UnsupportedRequester};
 
 /// Erreurs du contrôle de la machine. Messages rédigés par le cœur, en
 /// français ; ils ne contiennent jamais de secret.
@@ -73,6 +75,18 @@ pub fn default_requester() -> Box<dyn PermissionRequester> {
     #[cfg(not(target_os = "macos"))]
     {
         Box::new(UnsupportedRequester)
+    }
+}
+
+/// Configuration des écrans du système courant (aucune autorisation requise).
+pub fn default_displays() -> Box<dyn DisplaySource> {
+    #[cfg(target_os = "macos")]
+    {
+        Box::new(macos::displays::MacDisplays)
+    }
+    #[cfg(not(target_os = "macos"))]
+    {
+        Box::new(UnsupportedDisplays)
     }
 }
 

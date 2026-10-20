@@ -3,8 +3,10 @@
 
 use std::sync::Mutex;
 
+use crate::geometry::{DisplayLayout, DisplaySource};
 use crate::permissions::{PermissionProbe, PermissionRequester};
-use crate::types::{Permission, PermissionState, PermissionStatus};
+use crate::types::{DisplayInfo, Permission, PermissionState, PermissionStatus, Rect};
+use crate::Result;
 
 /// État des autorisations réglable par le test.
 #[derive(Debug)]
@@ -70,9 +72,60 @@ impl PermissionRequester for FakeRequester {
     }
 }
 
+/// Configuration d'écrans réglable par le test (branchement, échelle…).
+#[derive(Debug)]
+pub struct FakeDisplays {
+    pub layout: Mutex<DisplayLayout>,
+}
+
+impl FakeDisplays {
+    pub fn new(layout: DisplayLayout) -> Self {
+        Self {
+            layout: Mutex::new(layout),
+        }
+    }
+
+    /// Un écran principal Retina de 1440 × 900 points.
+    pub fn retina() -> Self {
+        Self::new(DisplayLayout {
+            displays: vec![DisplayInfo::from_native(
+                1,
+                Rect::new(0.0, 0.0, 1440.0, 900.0),
+                2880,
+                1800,
+                true,
+            )],
+        })
+    }
+
+    pub fn set(&self, layout: DisplayLayout) {
+        *self.layout.lock().unwrap() = layout;
+    }
+}
+
+impl DisplaySource for FakeDisplays {
+    fn layout(&self) -> Result<DisplayLayout> {
+        Ok(self.layout.lock().unwrap().clone())
+    }
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn fake_displays_follow_changes() {
+        let fake = FakeDisplays::retina();
+        let before = fake.layout().unwrap();
+        assert_eq!(before.displays[0].scale, 2.0);
+
+        let mut after = before.clone();
+        after.displays[0] =
+            DisplayInfo::from_native(1, Rect::new(0.0, 0.0, 1440.0, 900.0), 1440, 900, true);
+        fake.set(after.clone());
+        assert_eq!(fake.layout().unwrap(), after);
+        assert_ne!(before.fingerprint(), after.fingerprint());
+    }
 
     #[test]
     fn fakes_permission_status_roundtrip() {

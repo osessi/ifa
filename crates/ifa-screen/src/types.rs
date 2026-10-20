@@ -1,4 +1,4 @@
-//! Types partagés : géométrie, applications, autorisations.
+//! Types partagés : géométrie, écrans, applications, autorisations.
 
 use serde::{Deserialize, Serialize};
 
@@ -92,6 +92,40 @@ impl Rect {
         let right = self.right().min(other.right());
         let bottom = self.bottom().min(other.bottom());
         (right > x && bottom > y).then(|| Rect::new(x, y, right - x, bottom - y))
+    }
+}
+
+/// Écran actif. `bounds` en points globaux Core Graphics ; `pixel_w` et
+/// `pixel_h` en pixels natifs du mode courant ; `scale` = pixels par point
+/// (2 sur un écran Retina).
+#[derive(Debug, Clone, Copy, PartialEq, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub struct DisplayInfo {
+    pub id: u32,
+    pub bounds: Rect,
+    pub pixel_w: u32,
+    pub pixel_h: u32,
+    pub scale: f64,
+    pub is_main: bool,
+}
+
+impl DisplayInfo {
+    /// Écran décrit par ses bornes en points et ses pixels natifs ; l'échelle
+    /// en est déduite (1 si l'une des deux largeurs est inconnue).
+    pub fn from_native(id: u32, bounds: Rect, pixel_w: u32, pixel_h: u32, is_main: bool) -> Self {
+        let scale = if bounds.w > 0.0 && pixel_w > 0 {
+            f64::from(pixel_w) / bounds.w
+        } else {
+            1.0
+        };
+        Self {
+            id,
+            bounds,
+            pixel_w,
+            pixel_h,
+            scale,
+            is_main,
+        }
     }
 }
 

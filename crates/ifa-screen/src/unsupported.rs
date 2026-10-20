@@ -1,8 +1,10 @@
 //! Implémentations pour les systèmes sans contrôle de la machine
 //! (Windows et Linux, jusqu'à l'étape 11).
 
+use crate::geometry::{DisplayLayout, DisplaySource};
 use crate::permissions::{PermissionProbe, PermissionRequester};
 use crate::types::{Permission, PermissionState, PermissionStatus};
+use crate::{Result, ScreenError};
 
 #[derive(Debug, Default, Clone, Copy)]
 pub struct UnsupportedPermissions;
@@ -25,6 +27,16 @@ impl PermissionRequester for UnsupportedRequester {
     fn open_settings(&self, _p: Permission) {}
 }
 
+/// Écrans inconnus : `Unsupported`.
+#[derive(Debug, Default, Clone, Copy)]
+pub struct UnsupportedDisplays;
+
+impl DisplaySource for UnsupportedDisplays {
+    fn layout(&self) -> Result<DisplayLayout> {
+        Err(ScreenError::Unsupported)
+    }
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
@@ -37,5 +49,10 @@ mod tests {
         // Sans effet, ne panique pas.
         UnsupportedRequester.request(Permission::Accessibility);
         UnsupportedRequester.open_settings(Permission::ScreenRecording);
+    }
+
+    #[test]
+    fn unsupported_displays_reports_unsupported() {
+        assert_eq!(UnsupportedDisplays.layout(), Err(ScreenError::Unsupported));
     }
 }
