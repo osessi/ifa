@@ -38,7 +38,8 @@ export const methods = {
     result: z.object({ turnId: z.string() }),
   },
   'agent.confirm': {
-    params: z.object({ requestId: z.string(), approved: z.boolean() }),
+    // `approval` : jeton émis par le cœur au clic, pour une action protégée.
+    params: z.object({ requestId: z.string(), approved: z.boolean(), approval: z.string().min(1).max(128).optional() }),
     result: z.object({ ok: z.boolean() }),
   },
   'agent.cancel': {

@@ -5,7 +5,9 @@
 //! à l'interface : celle-ci ne connaît que « présente / absente ».
 
 use std::collections::HashMap;
-use std::sync::Arc;
+use std::path::PathBuf;
+use std::sync::{Arc, OnceLock, RwLock};
+use std::time::{Instant, SystemTime, UNIX_EPOCH};
 
 use async_trait::async_trait;
 use ifa_platform::{
@@ -18,8 +20,9 @@ use serde::{Deserialize, Serialize};
 use serde_json::{json, Value};
 use zeroize::Zeroize;
 
-use crate::approvals::{action_digest, Approvals, APPROVAL_TTL};
+use crate::approvals::{Accept, Approvals, Kind, APPROVAL_TTL, UNDO_TTL};
 use crate::brain::{InboundError, InboundHandler};
+use crate::protected::{self, Confirms, CONFIRM_WINDOW};
 
 /// Code JSON-RPC : le cerveau demande un secret hors de la liste blanche.
 pub const SECRET_NOT_ALLOWED: i64 = -32010;
@@ -32,13 +35,10 @@ pub const PLATFORM_INVALID: i64 = -32020;
 pub const PLATFORM_NOT_FOUND: i64 = -32021;
 pub const PLATFORM_UNSUPPORTED: i64 = -32022;
 pub const PLATFORM_FAILED: i64 = -32023;
-/// Code JSON-RPC : opération irréversible sans jeton d'approbation valide pour cette action.
+/// Code JSON-RPC : opération protégée sans jeton d'approbation valide pour cette action.
 pub const APPROVAL_REQUIRED: i64 = -32024;
-
-/// Longueur maximale de la raison affichée dans l'invite d'authentification.
-const REASON_MAX_CHARS: usize = 200;
-/// Longueur maximale d'un nom d'élément cité dans l'invite.
-const NAME_MAX_CHARS: usize = 80;
+/// Code JSON-RPC : application interdite par la liste tenue par le cœur.
+pub const APP_DENIED: i64 = -32025;
 
 /// Requêtes du cerveau vers le cœur.
 pub struct CoreApi {
@@ -47,20 +47,30 @@ pub struct CoreApi {
     biometric: Arc<dyn BiometricUnlock>,
     hardware: Arc<dyn HardwareProbe>,
     approvals: Approvals,
+    confirms: Confirms,
+    /// Identifiants de bundle interdits (réglage `legba.denied_apps`), comparés sans casse.
+    denied_apps: RwLock<Vec<String>>,
+    /// Dossier personnel, pour afficher les chemins en `~/…`.
+    home: Option<PathBuf>,
+    /// Relais des événements de l'agent vers l'interface.
+    ui: OnceLock<UiSink>,
 }
 
-fn invalid_params() -> InboundError {
+/// Reçoit chaque événement de l'agent destiné à l'interface.
+pub type UiSink = Box<dyn Fn(Value) + Send + Sync>;
+
+pub(crate) fn invalid_params() -> InboundError {
     InboundError {
         code: -32602,
         message: "Invalid params".into(),
     }
 }
 
-fn parse<T: DeserializeOwned>(params: Value) -> Result<T, InboundError> {
+pub(crate) fn parse<T: DeserializeOwned>(params: Value) -> Result<T, InboundError> {
     serde_json::from_value(params).map_err(|_| invalid_params())
 }
 
-fn platform_error(e: PlatformError) -> InboundError {
+pub(crate) fn platform_error(e: PlatformError) -> InboundError {
     let code = match e {
         PlatformError::InvalidInput(_) => PLATFORM_INVALID,
         PlatformError::NotFound => PLATFORM_NOT_FOUND,
@@ -145,8 +155,172 @@ impl CoreApi {
             system,
             biometric,
             hardware,
-            approvals: Approvals::new(APPROVAL_TTL),
+            approvals: Approvals::new(),
+            confirms: Confirms::default(),
+            denied_apps: RwLock::new(Vec::new()),
+            home: std::env::var_os("HOME").map(PathBuf::from),
+            ui: OnceLock::new(),
         }
+    }
+
+    /// Dossier personnel utilisé pour l'affichage des chemins.
+    pub fn with_home(mut self, home: Option<PathBuf>) -> Self {
+        self.home = home;
+        self
+    }
+
+    /// Branche le relais vers l'interface (une seule fois).
+    pub fn set_ui_sink(&self, sink: UiSink) {
+        if self.ui.set(sink).is_err() {
+            log::warn!("relais de l'interface déjà branché");
+        }
+    }
+
+    /// Remplace la liste des applications interdites (identifiants de bundle).
+    pub fn set_denied_apps(&self, ids: Vec<String>) {
+        let ids = ids.into_iter().map(|id| id.trim().to_lowercase()).collect();
+        *self.denied_apps.write().unwrap_or_else(|e| e.into_inner()) = ids;
+    }
+
+    fn is_denied_app(&self, bundle_id: &str) -> bool {
+        let id = bundle_id.to_lowercase();
+        self.denied_apps
+            .read()
+            .unwrap_or_else(|e| e.into_inner())
+            .contains(&id)
+    }
+
+    #[cfg(test)]
+    fn approvals_len(&self) -> usize {
+        self.approvals.len()
+    }
+
+    fn forward(&self, ev: Value) {
+        if let Some(sink) = self.ui.get() {
+            sink(ev);
+        }
+    }
+
+    /// Événement de l'agent venu du cerveau. Une demande de confirmation portant une action
+    /// protégée est décrite par le cœur (son texte remplace celui du cerveau, l'action brute
+    /// n'est pas relayée) et enregistrée pour le clic ; doublon ou action indescriptible :
+    /// rien n'est relayé (la demande expire côté cerveau, donc refusée).
+    fn on_agent_event(&self, ev: Value) {
+        let Value::Object(mut ev) = ev else {
+            return;
+        };
+        match ev.get("kind").and_then(Value::as_str) {
+            Some("confirm") => {
+                let Some(request_id) = ev
+                    .get("requestId")
+                    .and_then(Value::as_str)
+                    .map(String::from)
+                else {
+                    return;
+                };
+                let digest = match ev.remove("action") {
+                    None => None,
+                    Some(action) => {
+                        #[derive(Deserialize)]
+                        #[serde(deny_unknown_fields)]
+                        struct Action {
+                            tool: String,
+                            params: Value,
+                        }
+                        // Lecture des métadonnées d'un élément local : brève, faite sur place
+                        // pour garder l'ordre des événements.
+                        let described = parse::<Action>(action).and_then(|a| {
+                            protected::describe(
+                                self.system.as_ref(),
+                                self.home.as_deref(),
+                                &a.tool,
+                                a.params,
+                            )
+                        });
+                        match described {
+                            Ok(d) => {
+                                ev.insert("summary".into(), Value::String(d.text));
+                                Some(d.digest)
+                            }
+                            Err(e) => {
+                                log::warn!(
+                                    "confirmation ignorée : action indescriptible ({})",
+                                    e.message
+                                );
+                                return;
+                            }
+                        }
+                    }
+                };
+                if !self.confirms.register(&request_id, digest, Instant::now()) {
+                    log::warn!("confirmation ignorée : identifiant déjà en attente");
+                    return;
+                }
+                let cap = SystemTime::now()
+                    .duration_since(UNIX_EPOCH)
+                    .map(|d| (d + CONFIRM_WINDOW).as_millis() as u64)
+                    .unwrap_or(0);
+                let expires = ev
+                    .get("expiresAt")
+                    .and_then(Value::as_u64)
+                    .map_or(cap, |e| e.min(cap));
+                ev.insert("expiresAt".into(), json!(expires));
+            }
+            Some("confirm_closed") => {
+                if let Some(id) = ev.get("requestId").and_then(Value::as_str) {
+                    self.confirms.close(id);
+                }
+            }
+            _ => {}
+        }
+        self.forward(Value::Object(ev));
+    }
+
+    /// Clic de l'utilisateur sur une demande relayée : rend les paramètres d'`agent.confirm`
+    /// pour le cerveau. Seul le cœur émet le jeton, et seulement pour l'action qu'il a décrite.
+    pub fn answer_confirm(&self, request_id: &str, approved: bool) -> Result<Value, String> {
+        self.answer_confirm_at(request_id, approved, Instant::now())
+    }
+
+    pub fn answer_confirm_at(
+        &self,
+        request_id: &str,
+        approved: bool,
+        now: Instant,
+    ) -> Result<Value, String> {
+        let digest = self.confirms.take(request_id, now).map_err(|e| match e {
+            protected::AnswerError::Unknown => "demande inconnue".to_string(),
+            protected::AnswerError::Expired => "demande expirée".to_string(),
+        })?;
+        let mut answer = json!({ "requestId": request_id, "approved": approved });
+        if let (true, Some(digest)) = (approved, digest) {
+            answer["approval"] = json!(self.approvals.issue(digest, Kind::Click, APPROVAL_TTL));
+        }
+        Ok(answer)
+    }
+
+    /// Consomme le jeton : faux s'il manque ou ne couvre pas exactement `digest`.
+    fn require_approval(
+        &self,
+        approval: Option<String>,
+        digest: crate::approvals::ActionDigest,
+    ) -> Result<(), InboundError> {
+        if approval.is_some_and(|t| self.approvals.consume(&t, digest, Accept::AnyApproval)) {
+            Ok(())
+        } else {
+            Err(InboundError {
+                code: APPROVAL_REQUIRED,
+                message: "approbation requise".into(),
+            })
+        }
+    }
+
+    async fn resolve_app(&self, name: String) -> Result<ifa_platform::AppRef, InboundError> {
+        let sys = self.system.clone();
+        tokio::task::spawn_blocking(move || sys.resolve_app(&name))
+            .await
+            .map_err(|_| InboundError::internal())?
+            .map_err(platform_error)
     }
 
     async fn system_call(&self, method: &str, params: Value) -> Result<Value, InboundError> {
@@ -158,6 +332,16 @@ impl CoreApi {
                     target: OpenTarget,
                 }
                 let P { target } = parse(params)?;
+                // Le cœur revérifie l'application résolue contre sa propre liste d'interdits.
+                if let OpenTarget::App { name } = &target {
+                    let app = self.resolve_app(name.clone()).await?;
+                    if self.is_denied_app(&app.bundle_id) {
+                        return Err(InboundError {
+                            code: APP_DENIED,
+                            message: "application interdite".into(),
+                        });
+                    }
+                }
                 let revealed = blocking(move || {
                     sys.open(&target)
                         .map(|outcome| outcome == ifa_platform::OpenOutcome::Revealed)
@@ -224,29 +408,59 @@ impl CoreApi {
             "system.trash" => {
                 #[derive(Deserialize)]
                 struct P {
-                    path: String,
+                    path: PathBuf,
                     approval: Option<String>,
                 }
                 let P { path, approval } = parse(params)?;
-                // Jeton consommé avant tout appel au système, même si la corbeille échoue ensuite.
-                let digest = trash_digest(&path);
-                if !approval.is_some_and(|t| self.approvals.consume(&t, digest)) {
-                    return Err(InboundError {
-                        code: APPROVAL_REQUIRED,
-                        message: "approbation requise".into(),
-                    });
+                // Empreinte calculée sur l'élément canonique et son identité ; jeton consommé
+                // avant tout appel au système, même si la corbeille échoue ensuite.
+                let item = {
+                    let sys = sys.clone();
+                    tokio::task::spawn_blocking(move || sys.item_ref(&path))
+                        .await
+                        .map_err(|_| InboundError::internal())?
+                        .map_err(platform_error)?
+                };
+                self.require_approval(approval, protected::trash_digest(&item)?)?;
+                let (trashed, back) = tokio::task::spawn_blocking(move || {
+                    let trashed = sys.trash(&item.path)?;
+                    Ok::<_, PlatformError>((
+                        trashed.clone(),
+                        sys.item_ref(&trashed).ok().map(|r| (r, item.path)),
+                    ))
+                })
+                .await
+                .map_err(|_| InboundError::internal())?
+                .map_err(platform_error)?;
+                let mut result = json!({ "trashedPath": trashed });
+                // Jeton du déplacement inverse, pour l'annulation (clic déjà donné).
+                if let Some((from, original)) = back {
+                    if let Ok(digest) = protected::move_digest(&from, &original) {
+                        result["undoToken"] =
+                            json!(self.approvals.issue(digest, Kind::Click, UNDO_TTL));
+                    }
                 }
-                let path = std::path::PathBuf::from(path);
-                let trashed = blocking(move || sys.trash(&path)).await?;
-                Ok(json!({ "trashedPath": trashed }))
+                Ok(result)
             }
             "system.move" => {
                 #[derive(Deserialize)]
                 struct P {
-                    from: std::path::PathBuf,
-                    to: std::path::PathBuf,
+                    from: PathBuf,
+                    to: PathBuf,
+                    approval: Option<String>,
                 }
-                let P { from, to } = parse(params)?;
+                let P { from, to, approval } = parse(params)?;
+                let (item, dest) = {
+                    let sys = sys.clone();
+                    let (from, to) = (from.clone(), to.clone());
+                    tokio::task::spawn_blocking(move || {
+                        Ok::<_, PlatformError>((sys.item_ref(&from)?, sys.dest_ref(&to)?))
+                    })
+                    .await
+                    .map_err(|_| InboundError::internal())?
+                    .map_err(platform_error)?
+                };
+                self.require_approval(approval, protected::move_digest(&item, &dest)?)?;
                 blocking(move || sys.move_item(&from, &to)).await?;
                 Ok(ok())
             }
@@ -254,8 +468,8 @@ impl CoreApi {
         }
     }
 
-    /// `{reason}` : texte libre, simple oui/non sans jeton. `{action}` : le cœur rédige l'invite
-    /// à partir de l'action structurée et, si l'utilisateur accepte, rend un jeton lié à elle.
+    /// Le cœur rédige l'invite à partir de l'action structurée et, si l'utilisateur accepte,
+    /// rend un jeton lié à elle. Jamais de texte libre venu du cerveau.
     async fn auth_biometric(&self, params: Value) -> Result<Value, InboundError> {
         #[derive(Deserialize)]
         #[serde(deny_unknown_fields)]
@@ -264,40 +478,33 @@ impl CoreApi {
             params: Value,
         }
         #[derive(Deserialize)]
+        #[serde(deny_unknown_fields)]
         struct P {
-            reason: Option<String>,
-            action: Option<Action>,
+            action: Action,
         }
-        let (reason, digest) = match parse::<P>(params)? {
-            P {
-                reason: Some(reason),
-                action: None,
-            } => {
-                let len = reason.chars().count();
-                if len == 0 || len > REASON_MAX_CHARS {
-                    return Err(platform_error(PlatformError::InvalidInput(
-                        "raison vide ou trop longue".into(),
-                    )));
-                }
-                (reason, None)
-            }
-            P {
-                reason: None,
-                action: Some(Action { tool, params }),
-            } => {
-                let (reason, digest) = describe_action(&tool, params)?;
-                (reason, Some(digest))
-            }
-            _ => return Err(invalid_params()),
-        };
+        let P {
+            action: Action { tool, params },
+        } = parse(params)?;
+        let sys = self.system.clone();
+        let home = self.home.clone();
+        let described = tokio::task::spawn_blocking(move || {
+            protected::describe(sys.as_ref(), home.as_deref(), &tool, params)
+        })
+        .await
+        .map_err(|_| InboundError::internal())??;
         let biometric = self.biometric.clone();
+        let reason = described.text;
         let ok = blocking(move || biometric.authenticate(&reason))
             .await?
             .as_bool()
             .unwrap_or(false);
-        match digest {
-            Some(digest) if ok => Ok(json!({ "ok": true, "token": self.approvals.issue(digest) })),
-            _ => Ok(json!({ "ok": ok })),
+        if ok {
+            let token = self
+                .approvals
+                .issue(described.digest, Kind::Biometric, APPROVAL_TTL);
+            Ok(json!({ "ok": true, "token": token }))
+        } else {
+            Ok(json!({ "ok": false }))
         }
     }
 
@@ -342,62 +549,6 @@ impl CoreApi {
     }
 }
 
-fn trash_digest(path: &str) -> crate::approvals::ActionDigest {
-    action_digest("system.trash", &json!({ "path": path }))
-}
-
-/// Nom affichable : sans caractère de contrôle, borné.
-fn display_name(s: &str) -> String {
-    let clean: String = s.chars().filter(|c| !c.is_control()).collect();
-    if clean.chars().count() > NAME_MAX_CHARS {
-        let cut: String = clean.chars().take(NAME_MAX_CHARS - 1).collect();
-        format!("{cut}…")
-    } else {
-        clean
-    }
-}
-
-/// Texte de l'invite et empreinte d'une action approuvable. Seules les actions connues du cœur
-/// sont acceptées, avec exactement leurs paramètres.
-fn describe_action(
-    tool: &str,
-    params: Value,
-) -> Result<(String, crate::approvals::ActionDigest), InboundError> {
-    match tool {
-        "system.trash" => {
-            #[derive(Deserialize)]
-            #[serde(deny_unknown_fields)]
-            struct P {
-                path: String,
-            }
-            let P { path } = parse(params)?;
-            let p = std::path::Path::new(&path);
-            let name = p
-                .file_name()
-                .and_then(|n| n.to_str())
-                .filter(|_| p.is_absolute())
-                .ok_or_else(|| {
-                    platform_error(PlatformError::InvalidInput("chemin invalide".into()))
-                })?;
-            let parent = p
-                .parent()
-                .and_then(|d| d.file_name())
-                .and_then(|n| n.to_str())
-                .map(|d| format!(" (dossier {})", display_name(d)))
-                .unwrap_or_default();
-            let reason = format!(
-                "Ifa veut mettre à la corbeille « {} »{parent}",
-                display_name(name)
-            );
-            let reason: String = reason.chars().take(REASON_MAX_CHARS).collect();
-            Ok((reason, trash_digest(&path)))
-        }
-        _ => Err(platform_error(PlatformError::InvalidInput(
-            "action non approuvable".into(),
-        ))),
-    }
-}
-
 /// Seuls les noms d'entrée rendus par `provider_key_entry` sont servis.
 fn is_provider_entry(name: &str) -> bool {
     PROVIDERS
@@ -412,13 +563,25 @@ impl InboundHandler for CoreApi {
             "secrets.get" => self.secrets_get(params).await,
             "auth.biometric" => self.auth_biometric(params).await,
             "hardware.probe" => self.hardware_probe().await,
+            "apps.resolve" => {
+                #[derive(Deserialize)]
+                struct P {
+                    name: String,
+                }
+                let P { name } = parse(params)?;
+                let app = self.resolve_app(name).await?;
+                serde_json::to_value(app).map_err(|_| InboundError::internal())
+            }
             m if m.starts_with("system.") => self.system_call(m, params).await,
             _ => Err(InboundError::method_not_found()),
         }
     }
 
-    fn notify(&self, method: &str, _params: Value) {
-        log::debug!("notification du cerveau ignorée : {method}");
+    fn notify(&self, method: &str, params: Value) {
+        match method {
+            "agent.event" => self.on_agent_event(params),
+            _ => log::debug!("notification du cerveau ignorée : {method}"),
+        }
     }
 }
 
@@ -659,6 +822,8 @@ mod tests {
     struct FakeSystem {
         fail: Option<PlatformError>,
         calls: std::sync::Mutex<Vec<String>>,
+        /// Numéro d'inode simulé par chemin (1 par défaut).
+        inos: std::sync::Mutex<HashMap<String, u64>>,
     }
 
     impl FakeSystem {
@@ -710,6 +875,37 @@ mod tests {
         ) -> Result<(), PlatformError> {
             self.record(format!("move {} {}", from.display(), to.display()))
         }
+        fn resolve_app(&self, name: &str) -> Result<ifa_platform::AppRef, PlatformError> {
+            let (id, path) = match name.to_lowercase().trim_end_matches(".app") {
+                "notes" | "com.apple.notes" => {
+                    ("com.apple.Notes", "/System/Applications/Notes.app")
+                }
+                "terminal" | "com.apple.terminal" => (
+                    "com.apple.Terminal",
+                    "/System/Applications/Utilities/Terminal.app",
+                ),
+                _ => return Err(PlatformError::NotFound),
+            };
+            Ok(ifa_platform::AppRef {
+                bundle_id: id.into(),
+                path: path.into(),
+            })
+        }
+        fn item_ref(&self, path: &std::path::Path) -> Result<ifa_platform::ItemRef, PlatformError> {
+            if !path.is_absolute() {
+                return Err(PlatformError::InvalidInput("chemin non absolu".into()));
+            }
+            let key = path.to_string_lossy().into_owned();
+            let ino = *self.inos.lock().unwrap().get(&key).unwrap_or(&1);
+            Ok(ifa_platform::ItemRef {
+                path: path.to_path_buf(),
+                dev: 1,
+                ino,
+            })
+        }
+        fn dest_ref(&self, to: &std::path::Path) -> Result<std::path::PathBuf, PlatformError> {
+            Ok(to.to_path_buf())
+        }
     }
 
     struct FakeHardware;
@@ -750,7 +946,7 @@ mod tests {
                 "system.open",
                 json!({ "target": { "kind": "app", "name": "Notes" } }),
             ),
-            ("auth.biometric", json!({ "reason": "test" })),
+            ("auth.biometric", trash_action("/h/a.txt")),
         ] {
             assert_eq!(
                 api.request(method, params).await.unwrap_err().code,
@@ -767,10 +963,7 @@ mod tests {
         let bio = Arc::new(FakeBiometric::new(false));
         let api = platform_api(Arc::new(FakeSystem::default()), bio.clone());
         let got = api
-            .request(
-                "auth.biometric",
-                json!({ "reason": "supprimer un fichier" }),
-            )
+            .request("auth.biometric", trash_action("/h/a.txt"))
             .await
             .unwrap();
         assert_eq!(got, json!({ "ok": false }));
@@ -807,11 +1000,6 @@ mod tests {
                 json!({ "player": "music", "action": "playQuery", "query": "Fela" }),
                 json!({ "ok": true }),
             ),
-            (
-                "system.move",
-                json!({ "from": "/h/a.txt", "to": "/h/b" }),
-                json!({ "ok": true }),
-            ),
         ];
         for (method, params, expected) in cases {
             assert_eq!(
@@ -828,7 +1016,6 @@ mod tests {
                 "search SearchQuery { query: \"a\", kind: Document, limit: 3 }".to_string(),
                 "volume Set(30)".to_string(),
                 "media Music PlayQuery(\"Fela\")".to_string(),
-                "move /h/a.txt /h/b".to_string(),
             ]
         );
         let hw = api.request("hardware.probe", json!({})).await.unwrap();
@@ -852,7 +1039,7 @@ mod tests {
             });
             let api = platform_api(sys, Arc::new(FakeBiometric::new(true)));
             let err = api
-                .request("system.move", json!({ "from": "/h/a.txt", "to": "/h/b" }))
+                .request("system.volume", json!({ "action": "get" }))
                 .await
                 .unwrap_err();
             assert_eq!(err.code, code, "{fail:?}");
@@ -919,10 +1106,47 @@ mod tests {
             bio,
             Arc::new(FakeHardware),
         )
+        .with_home(Some("/h".into()))
+    }
+
+    /// Événements relayés à l'interface.
+    fn ui_events(api: &CoreApi) -> Arc<std::sync::Mutex<Vec<Value>>> {
+        let seen = Arc::new(std::sync::Mutex::new(Vec::new()));
+        let sink = seen.clone();
+        api.set_ui_sink(Box::new(move |ev| sink.lock().unwrap().push(ev)));
+        seen
+    }
+
+    fn confirm_event(request_id: &str, action: Option<Value>) -> Value {
+        let mut ev = json!({
+            "kind": "confirm",
+            "turnId": "t1",
+            "requestId": request_id,
+            "tool": "files_trash",
+            "summary": "texte du cerveau",
+            "risk": "local_write",
+            "untrusted": true,
+            "expiresAt": 9_999_999_999_999u64,
+        });
+        if let Some(a) = action {
+            ev["action"] = a;
+        }
+        ev
+    }
+
+    fn trash_of(path: &str) -> Value {
+        json!({ "tool": "system.trash", "params": { "path": path } })
     }
 
     fn trash_action(path: &str) -> Value {
-        json!({ "action": { "tool": "system.trash", "params": { "path": path } } })
+        json!({ "action": trash_of(path) })
+    }
+
+    /// Clic simulé : la demande relayée est approuvée ; rend le jeton émis par le cœur.
+    fn click(api: &CoreApi, request_id: &str, action: Value) -> String {
+        api.notify("agent.event", confirm_event(request_id, Some(action)));
+        let answer = api.answer_confirm(request_id, true).unwrap();
+        answer["approval"].as_str().unwrap().to_string()
     }
 
     #[tokio::test]
@@ -939,7 +1163,7 @@ mod tests {
         assert!(token.bytes().all(|b| b.is_ascii_hexdigit()));
         assert_eq!(
             bio.reasons(),
-            vec!["Ifa veut mettre à la corbeille « a.txt » (dossier Factures)".to_string()]
+            vec!["Ifa veut mettre à la corbeille « a.txt » (~/Factures)".to_string()]
         );
     }
 
@@ -947,14 +1171,22 @@ mod tests {
     async fn biometric_reason_is_sanitized_and_bounded() {
         let bio = RecordingBiometric::new(true);
         let api = approval_api(Arc::new(FakeSystem::default()), bio.clone());
-        let long = format!("/h/Dossier\u{7}\n/{}.pdf", "é".repeat(300));
+        let long = format!("/h/Dossier\u{202E}\u{7}/{}.pdf", "é".repeat(300));
         api.request("auth.biometric", trash_action(&long))
             .await
             .unwrap();
         let reason = &bio.reasons()[0];
         assert!(reason.chars().count() <= 200, "{reason}");
-        assert!(!reason.chars().any(char::is_control), "{reason}");
+        assert!(
+            !reason.chars().any(|c| c.is_control() || c == '\u{202E}'),
+            "{reason}"
+        );
         assert!(reason.starts_with("Ifa veut mettre à la corbeille « éé"));
+        assert!(
+            reason.contains('…') && reason.contains(".pdf »"),
+            "{reason}"
+        );
+        assert!(reason.ends_with("(~/Dossier)"), "{reason}");
     }
 
     #[tokio::test]
@@ -971,16 +1203,15 @@ mod tests {
     }
 
     #[tokio::test]
-    async fn biometric_free_reason_issues_no_token() {
-        let api = approval_api(
-            Arc::new(FakeSystem::default()),
-            RecordingBiometric::new(true),
-        );
-        let got = api
+    async fn biometric_free_reason_is_refused() {
+        let bio = RecordingBiometric::new(true);
+        let api = approval_api(Arc::new(FakeSystem::default()), bio.clone());
+        let err = api
             .request("auth.biometric", json!({ "reason": "texte libre" }))
             .await
-            .unwrap();
-        assert_eq!(got, json!({ "ok": true }));
+            .unwrap_err();
+        assert_eq!(err.code, -32602);
+        assert!(bio.reasons().is_empty());
     }
 
     #[tokio::test]
@@ -1000,14 +1231,8 @@ mod tests {
                 json!({ "action": { "tool": "system.trash", "params": { "path": 3 } } }),
                 -32602,
             ),
-            (
-                json!({ "action": { "tool": "system.trash", "params": { "path": "relatif" } } }),
-                -32020,
-            ),
-            (
-                json!({ "reason": "x", "action": { "tool": "system.trash", "params": { "path": "/h/a" } } }),
-                -32602,
-            ),
+            (trash_action("relatif"), -32020),
+            (json!({ "reason": "x", "action": trash_of("/h/a") }), -32602),
             (json!({}), -32602),
         ];
         for (params, code) in cases {
@@ -1024,19 +1249,28 @@ mod tests {
     }
 
     #[tokio::test]
-    async fn trash_requires_matching_unused_token() {
+    async fn trash_and_move_require_matching_unused_token() {
         let sys = Arc::new(FakeSystem::default());
         let api = approval_api(sys.clone(), RecordingBiometric::new(true));
         let token = |v: Value| v["token"].as_str().unwrap().to_string();
 
-        // Sans jeton, ou jeton inconnu : refusé avant tout appel au système.
-        for params in [
-            json!({ "path": "/h/a.txt" }),
-            json!({ "path": "/h/a.txt", "approval": "f".repeat(64) }),
+        // Sans jeton, ou jeton inventé : refusé avant tout appel au système.
+        for (method, params) in [
+            ("system.trash", json!({ "path": "/h/a.txt" })),
+            (
+                "system.trash",
+                json!({ "path": "/h/a.txt", "approval": "f".repeat(64) }),
+            ),
+            ("system.move", json!({ "from": "/h/a.txt", "to": "/h/b" })),
+            (
+                "system.move",
+                json!({ "from": "/h/a.txt", "to": "/h/b", "approval": "f".repeat(64) }),
+            ),
         ] {
             assert_eq!(
-                api.request("system.trash", params).await.unwrap_err().code,
-                APPROVAL_REQUIRED
+                api.request(method, params).await.unwrap_err().code,
+                APPROVAL_REQUIRED,
+                "{method}"
             );
         }
         // Jeton d'une autre action.
@@ -1057,25 +1291,282 @@ mod tests {
         );
         assert!(sys.calls.lock().unwrap().is_empty());
 
-        // Bon jeton : une seule fois.
+        // Bon jeton : une seule fois ; la corbeille rend le jeton d'annulation.
         let t = token(
             api.request("auth.biometric", trash_action("/h/a.txt"))
                 .await
                 .unwrap(),
         );
         let params = json!({ "path": "/h/a.txt", "approval": t });
-        assert_eq!(
-            api.request("system.trash", params.clone()).await.unwrap(),
-            json!({ "trashedPath": "/h/.Trash/a.txt" })
-        );
+        let trashed = api.request("system.trash", params.clone()).await.unwrap();
+        assert_eq!(trashed["trashedPath"], json!("/h/.Trash/a.txt"));
         assert_eq!(
             api.request("system.trash", params).await.unwrap_err().code,
             APPROVAL_REQUIRED
         );
+        let undo = trashed["undoToken"].as_str().unwrap().to_string();
+        let back = json!({ "from": "/h/.Trash/a.txt", "to": "/h/a.txt", "approval": undo });
+        assert_eq!(
+            api.request("system.move", back.clone()).await.unwrap(),
+            json!({ "ok": true })
+        );
+        assert_eq!(
+            api.request("system.move", back).await.unwrap_err().code,
+            APPROVAL_REQUIRED
+        );
         assert_eq!(
             *sys.calls.lock().unwrap(),
-            vec!["trash /h/a.txt".to_string()]
+            vec![
+                "trash /h/a.txt".to_string(),
+                "move /h/.Trash/a.txt /h/a.txt".to_string()
+            ]
         );
+    }
+
+    #[tokio::test]
+    async fn token_is_bound_to_file_identity() {
+        let sys = Arc::new(FakeSystem::default());
+        let api = approval_api(sys.clone(), RecordingBiometric::new(true));
+        let got = api
+            .request("auth.biometric", trash_action("/h/a.txt"))
+            .await
+            .unwrap();
+        // L'élément a été remplacé par un autre sous le même nom.
+        sys.inos.lock().unwrap().insert("/h/a.txt".into(), 2);
+        let err = api
+            .request(
+                "system.trash",
+                json!({ "path": "/h/a.txt", "approval": got["token"] }),
+            )
+            .await
+            .unwrap_err();
+        assert_eq!(err.code, APPROVAL_REQUIRED);
+        assert!(sys.calls.lock().unwrap().is_empty());
+    }
+
+    #[tokio::test]
+    async fn click_mints_token_bound_to_core_described_action() {
+        let sys = Arc::new(FakeSystem::default());
+        let api = approval_api(sys.clone(), RecordingBiometric::new(true));
+        let seen = ui_events(&api);
+        api.notify(
+            "agent.event",
+            confirm_event("r1", Some(trash_of("/h/Factures/a.txt"))),
+        );
+        // L'interface reçoit le texte du cœur, jamais l'action brute ni le texte du cerveau.
+        let ev = seen.lock().unwrap()[0].clone();
+        assert_eq!(
+            ev["summary"],
+            json!("Ifa veut mettre à la corbeille « a.txt » (~/Factures)")
+        );
+        assert!(ev.get("action").is_none());
+        assert_eq!(ev["requestId"], json!("r1"));
+        assert!(ev["expiresAt"].as_u64().unwrap() < 9_999_999_999_999);
+
+        let answer = api.answer_confirm("r1", true).unwrap();
+        assert_eq!(answer["requestId"], json!("r1"));
+        assert_eq!(answer["approved"], json!(true));
+        let t = answer["approval"].as_str().unwrap().to_string();
+        // Une seule réponse par demande.
+        assert!(api.answer_confirm("r1", true).is_err());
+        api.request(
+            "system.trash",
+            json!({ "path": "/h/Factures/a.txt", "approval": t }),
+        )
+        .await
+        .unwrap();
+    }
+
+    #[tokio::test]
+    async fn click_token_for_move_refused_for_trash() {
+        let api = approval_api(
+            Arc::new(FakeSystem::default()),
+            RecordingBiometric::new(true),
+        );
+        let t = click(
+            &api,
+            "r1",
+            json!({ "tool": "system.move", "params": { "from": "/h/a.txt", "to": "/h/b" } }),
+        );
+        assert_eq!(
+            api.request("system.trash", json!({ "path": "/h/a.txt", "approval": t }))
+                .await
+                .unwrap_err()
+                .code,
+            APPROVAL_REQUIRED
+        );
+    }
+
+    #[tokio::test]
+    async fn click_refused_late_unknown_or_unprotected_mints_nothing() {
+        let api = approval_api(
+            Arc::new(FakeSystem::default()),
+            RecordingBiometric::new(true),
+        );
+        let seen = ui_events(&api);
+        // Refus : pas de jeton.
+        api.notify(
+            "agent.event",
+            confirm_event("r1", Some(trash_of("/h/a.txt"))),
+        );
+        assert_eq!(
+            api.answer_confirm("r1", false).unwrap(),
+            json!({ "requestId": "r1", "approved": false })
+        );
+        // Trop tard (au-delà des 60 s fixées par le cœur).
+        api.notify(
+            "agent.event",
+            confirm_event("r2", Some(trash_of("/h/a.txt"))),
+        );
+        assert!(api
+            .answer_confirm_at(
+                "r2",
+                true,
+                std::time::Instant::now() + std::time::Duration::from_secs(61)
+            )
+            .is_err());
+        // Close par le cerveau, puis cliquée.
+        api.notify(
+            "agent.event",
+            confirm_event("r3", Some(trash_of("/h/a.txt"))),
+        );
+        api.notify(
+            "agent.event",
+            json!({ "kind": "confirm_closed", "turnId": "t1", "requestId": "r3", "outcome": "timeout" }),
+        );
+        assert!(api.answer_confirm("r3", true).is_err());
+        // Inconnue.
+        assert!(api.answer_confirm("inconnue", true).is_err());
+        // Sans action protégée : approuvée, mais sans jeton.
+        api.notify("agent.event", confirm_event("r4", None));
+        assert_eq!(
+            api.answer_confirm("r4", true).unwrap(),
+            json!({ "requestId": "r4", "approved": true })
+        );
+        assert_eq!(api.approvals_len(), 0);
+        // Le texte du cerveau reste affiché quand aucune action protégée n'est en jeu.
+        let last = seen
+            .lock()
+            .unwrap()
+            .iter()
+            .rev()
+            .find(|e| e["requestId"] == json!("r4"))
+            .cloned();
+        assert_eq!(last.unwrap()["summary"], json!("texte du cerveau"));
+    }
+
+    #[tokio::test]
+    async fn duplicate_or_undescribable_confirm_is_dropped() {
+        let api = approval_api(
+            Arc::new(FakeSystem::default()),
+            RecordingBiometric::new(true),
+        );
+        let seen = ui_events(&api);
+        api.notify(
+            "agent.event",
+            confirm_event("r1", Some(trash_of("/h/a.txt"))),
+        );
+        // Même identifiant, autre action : ignorée, la première demande reste.
+        api.notify(
+            "agent.event",
+            confirm_event("r1", Some(trash_of("/h/b.txt"))),
+        );
+        api.notify(
+            "agent.event",
+            confirm_event(
+                "r2",
+                Some(json!({ "tool": "system.open", "params": { "path": "/h/a" } })),
+            ),
+        );
+        assert_eq!(seen.lock().unwrap().len(), 1);
+        let t = api.answer_confirm("r1", true).unwrap()["approval"]
+            .as_str()
+            .unwrap()
+            .to_string();
+        assert_eq!(
+            api.request("system.trash", json!({ "path": "/h/b.txt", "approval": t }))
+                .await
+                .unwrap_err()
+                .code,
+            APPROVAL_REQUIRED
+        );
+        assert!(api.answer_confirm("r2", true).is_err());
+    }
+
+    #[tokio::test]
+    async fn brain_cannot_mint_tokens() {
+        let api = approval_api(
+            Arc::new(FakeSystem::default()),
+            RecordingBiometric::new(true),
+        );
+        api.notify(
+            "agent.event",
+            confirm_event("r1", Some(trash_of("/h/a.txt"))),
+        );
+        // Le cerveau ne peut pas répondre lui-même à une confirmation.
+        assert_eq!(
+            api.request(
+                "agent.confirm",
+                json!({ "requestId": "r1", "approved": true })
+            )
+            .await
+            .unwrap_err()
+            .code,
+            -32601
+        );
+        assert_eq!(api.approvals_len(), 0);
+    }
+
+    #[tokio::test]
+    async fn other_agent_events_are_forwarded_untouched() {
+        let api = approval_api(
+            Arc::new(FakeSystem::default()),
+            RecordingBiometric::new(true),
+        );
+        let seen = ui_events(&api);
+        let ev = json!({ "kind": "text", "turnId": "t1", "delta": "bonjour" });
+        api.notify("agent.event", ev.clone());
+        assert_eq!(*seen.lock().unwrap(), vec![ev]);
+    }
+
+    #[tokio::test]
+    async fn apps_resolve_and_core_denylist() {
+        let sys = Arc::new(FakeSystem::default());
+        let api = approval_api(sys.clone(), RecordingBiometric::new(true));
+        assert_eq!(
+            api.request("apps.resolve", json!({ "name": "Terminal.app" }))
+                .await
+                .unwrap(),
+            json!({ "bundleId": "com.apple.Terminal", "path": "/System/Applications/Utilities/Terminal.app" })
+        );
+        assert_eq!(
+            api.request("apps.resolve", json!({ "name": "Inconnue" }))
+                .await
+                .unwrap_err()
+                .code,
+            PLATFORM_NOT_FOUND
+        );
+        api.set_denied_apps(vec!["COM.APPLE.TERMINAL".into()]);
+        for name in ["Terminal", "com.apple.Terminal"] {
+            assert_eq!(
+                api.request(
+                    "system.open",
+                    json!({ "target": { "kind": "app", "name": name } })
+                )
+                .await
+                .unwrap_err()
+                .code,
+                APP_DENIED,
+                "{name}"
+            );
+        }
+        assert!(sys.calls.lock().unwrap().is_empty());
+        api.request(
+            "system.open",
+            json!({ "target": { "kind": "app", "name": "Notes" } }),
+        )
+        .await
+        .unwrap();
     }
 
     #[test]

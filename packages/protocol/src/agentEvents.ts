@@ -41,6 +41,9 @@ export const agentEventSchema = z.discriminatedUnion('kind', [
     risk: riskSchema,
     untrusted: z.boolean(),
     expiresAt: z.number(),
+    // Action protégée (corbeille, déplacement) : le cœur en rédige le texte affiché et, au clic,
+    // émet lui-même le jeton d'approbation. Retirée avant l'interface.
+    action: z.object({ tool: z.string(), params: z.record(z.string(), z.unknown()) }).optional(),
   }),
   z.object({
     kind: z.literal('confirm_closed'),

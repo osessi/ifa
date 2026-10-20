@@ -88,14 +88,27 @@ describe('Legba policy', () => {
       kind: 'deny',
       reason: 'denied_tool',
     });
-    expect(
-      decide(
-        spec('apps_open', 'read', true, { targets: (i) => ({ apps: [i.name ?? ''] }) }),
-        { name: 'terminal' },
-        sane,
-        basePolicy({ deniedApps: ['Terminal'] }),
-      ),
-    ).toEqual({ kind: 'deny', reason: 'denied_target' });
+  });
+
+  it('denied_apps_compare_resolved_bundle_ids', () => {
+    const apps = spec('apps_open', 'read', true, { targets: (i) => ({ apps: [i.name ?? ''] }) });
+    const p = basePolicy({ deniedApps: ['COM.APPLE.TERMINAL'] });
+    expect(decide(apps, { name: 'Terminal' }, { tainted: false, apps: ['com.apple.Terminal'] }, p)).toEqual({
+      kind: 'deny',
+      reason: 'denied_target',
+    });
+    expect(decide(apps, { name: 'Notes' }, { tainted: false, apps: ['com.apple.Notes'] }, p)).toEqual({ kind: 'allow' });
+    // Application non résolue : refusée.
+    expect(decide(apps, { name: 'Terminal' }, sane, p)).toEqual({ kind: 'deny', reason: 'denied_target' });
+  });
+
+  it('protected_tools_are_never_allowed_without_asking', () => {
+    const protectedSpec = (risk: Risk) =>
+      spec('files_trash', risk, true, { approval: (i) => ({ tool: 'system.trash', params: { path: i.path ?? '' } }) });
+    const p = basePolicy({ overrides: { files_trash: 'allow' } });
+    expect(decide(protectedSpec('local_write'), { path: '/h/a' }, sane, p)).toEqual({ kind: 'confirm' });
+    expect(decide(protectedSpec('read'), { path: '/h/a' }, sane, p)).toEqual({ kind: 'confirm' });
+    expect(decide(protectedSpec('irreversible'), { path: '/h/a' }, sane, p)).toEqual({ kind: 'biometric' });
   });
 
   it('confirm_override_tightens_read_tools', () => {
@@ -114,12 +127,14 @@ describe('Legba policy', () => {
     expect(decide(spec('notes_write', 'local_write', true), {}, tainted, p)).toEqual({ kind: 'confirm' });
   });
 
-  it('files_open_is_at_least_external', () => {
-    const open = spec('files_open', 'read', true);
+  it('tools_that_open_files_are_at_least_external', () => {
+    // Le plancher suit le comportement déclaré, pas le nom de l'outil.
+    const open = spec('quick_look', 'read', true, { opensFiles: true });
     expect(effectiveRisk(open)).toBe('external');
     expect(decide(open, { path: '/tmp/a.pdf' }, sane, basePolicy())).toEqual({ kind: 'confirm' });
+    expect(effectiveRisk(spec('files_open', 'read', true))).toBe('read');
     // Un risque déclaré plus haut n'est jamais abaissé.
-    expect(effectiveRisk(spec('files_open', 'irreversible', true))).toBe('irreversible');
+    expect(effectiveRisk(spec('x', 'irreversible', true, { opensFiles: true }))).toBe('irreversible');
   });
 
   it('denied_path_blocks_open', () => {
@@ -215,13 +230,14 @@ describe('ConfirmBroker', () => {
   it('emits_confirm_then_closed_and_answers_once', async () => {
     const events: AgentEventMessage[] = [];
     const broker = new ConfirmBroker((e) => events.push(e), () => 1_000);
-    const p = broker.ask({ turnId: 't1', tool: 'files_trash', summary: 'Corbeille', risk: 'local_write', untrusted: true });
+    const action = { tool: 'system.trash', params: { path: '/h/a' } };
+    const p = broker.ask({ turnId: 't1', tool: 'files_trash', summary: 'Corbeille', risk: 'local_write', untrusted: true, action });
     const ev = events[0];
-    expect(ev).toMatchObject({ kind: 'confirm', turnId: 't1', tool: 'files_trash', untrusted: true, expiresAt: 61_000 });
+    expect(ev).toMatchObject({ kind: 'confirm', turnId: 't1', tool: 'files_trash', untrusted: true, expiresAt: 61_000, action });
     if (ev?.kind !== 'confirm') throw new Error('confirm attendu');
-    expect(broker.answer(ev.requestId, true)).toBe(true);
+    expect(broker.answer(ev.requestId, true, 'jeton-du-coeur')).toBe(true);
     expect(broker.answer(ev.requestId, false)).toBe(false);
-    expect(await p).toBe('approved');
+    expect(await p).toEqual({ outcome: 'approved', approval: 'jeton-du-coeur' });
     expect(events[1]).toEqual({ kind: 'confirm_closed', turnId: 't1', requestId: ev.requestId, outcome: 'approved' });
     expect(broker.answer('inconnu', true)).toBe(false);
   });
@@ -232,13 +248,17 @@ describe('ConfirmBroker', () => {
     const a = broker.ask({ turnId: 't1', tool: 'x', summary: 's', risk: 'external', untrusted: false });
     const b = broker.ask({ turnId: 't2', tool: 'x', summary: 's', risk: 'external', untrusted: false });
     broker.cancelTurn('t1');
-    expect(await a).toBe('refused');
+    expect(await a).toEqual({ outcome: 'refused' });
     const second = events.find((e) => e.kind === 'confirm' && e.turnId === 't2');
     if (second?.kind !== 'confirm') throw new Error('confirm attendu');
-    broker.answer(second.requestId, false);
-    expect(await b).toBe('refused');
+    // Un refus n'emporte jamais de jeton.
+    broker.answer(second.requestId, false, 'jeton');
+    expect(await b).toEqual({ outcome: 'refused' });
   });
 });
+
+/** Applications que le faux cœur sait résoudre. */
+const FAKE_APPS: Record<string, string> = { terminal: 'com.apple.Terminal', notes: 'com.apple.Notes' };
 
 /** Faux cœur : enregistre les requêtes, rend la réponse programmée pour `auth.biometric`. */
 function fakeCore(biometric: () => Promise<unknown>): CoreClient & { calls: [string, unknown, unknown][] } {
@@ -248,6 +268,12 @@ function fakeCore(biometric: () => Promise<unknown>): CoreClient & { calls: [str
     request: ((method: string, params: unknown, opts: unknown) => {
       calls.push([method, params, opts]);
       if (method === 'auth.biometric') return biometric();
+      if (method === 'apps.resolve') {
+        const id = FAKE_APPS[(params as { name: string }).name.toLowerCase()];
+        return id
+          ? Promise.resolve({ bundleId: id, path: `/System/Applications/${id}.app` })
+          : Promise.reject(new RemoteError(-32021, 'introuvable'));
+      }
       return Promise.reject(new Error(`inattendu ${method}`));
     }) as CoreClient['request'],
   };
@@ -389,6 +415,72 @@ describe('gate', () => {
   });
 });
 
+describe('gate, actions protégées et applications', () => {
+  function deps(db: Db, core: CoreClient, events: AgentEventMessage[] = [], policy = basePolicy()): GateDeps {
+    return { db, policy, broker: new ConfirmBroker((e) => events.push(e)), core };
+  }
+  const clickTrash = spec('files_trash', 'local_write', true, {
+    approval: (i) => ({ tool: 'system.trash', params: { path: i.path ?? '' } }),
+  });
+
+  it('click_on_protected_action_returns_core_token', async () => {
+    const db = openDb();
+    const events: AgentEventMessage[] = [];
+    const d = deps(db, fakeCore(() => Promise.reject(new Error('non'))), events);
+    const pending = gate(
+      { turnId: 't1', callId: 'c1', spec: clickTrash, input: { path: '/h/a.txt' }, trigger: 'text', tainted: false },
+      d,
+    );
+    const ev = events.find((e) => e.kind === 'confirm');
+    if (ev?.kind !== 'confirm') throw new Error('confirm attendu');
+    expect(ev.action).toEqual({ tool: 'system.trash', params: { path: '/h/a.txt' } });
+    // La demande est journalisée avant d'être posée.
+    expect(auditRows(db, 'tool.request')).toEqual([
+      expect.objectContaining({ callId: 'c1', tool: 'files_trash', decision: 'confirm', args: { path: '/h/a.txt' } }),
+    ]);
+    expect(auditRows(db, 'tool.decision')).toEqual([]);
+    d.broker.answer(ev.requestId, true, 'jeton-clic');
+    expect(await pending).toEqual({ verdict: 'run', approval: 'jeton-clic' });
+    expect(auditRows(db, 'tool.decision')[0]).toMatchObject({ decision: 'confirm', outcome: 'approved' });
+    db.close();
+  });
+
+  it('protected_click_without_core_token_is_refused', async () => {
+    const db = openDb();
+    const events: AgentEventMessage[] = [];
+    const d = deps(db, fakeCore(() => Promise.reject(new Error('non'))), events);
+    const pending = gate(
+      { turnId: 't1', callId: 'c1', spec: clickTrash, input: { path: '/h/a.txt' }, trigger: 'text', tainted: false },
+      d,
+    );
+    const ev = events.find((e) => e.kind === 'confirm');
+    if (ev?.kind !== 'confirm') throw new Error('confirm attendu');
+    d.broker.answer(ev.requestId, true);
+    expect(await pending).toEqual({ verdict: 'refused' });
+    expect(auditRows(db, 'tool.decision')[0]).toMatchObject({ outcome: 'error' });
+    db.close();
+  });
+
+  it('apps_are_resolved_before_decision', async () => {
+    const db = openDb();
+    const core = fakeCore(() => Promise.reject(new Error('non')));
+    const d = deps(db, core, [], basePolicy({ deniedApps: ['com.apple.Terminal'] }));
+    const apps = spec('apps_open', 'read', true, { targets: (i) => ({ apps: [i.name ?? ''] }) });
+    const call = (callId: string, name: string) =>
+      gate({ turnId: 't1', callId, spec: apps, input: { name }, trigger: 'text', tainted: false }, d);
+    expect(await call('c1', 'Terminal')).toEqual({ verdict: 'denied' });
+    expect(await call('c2', 'Inconnue')).toEqual({ verdict: 'denied' });
+    expect(await call('c3', 'Notes')).toEqual({ verdict: 'run' });
+    expect(core.calls.map(([m, p]) => [m, p])).toEqual([
+      ['apps.resolve', { name: 'Terminal' }],
+      ['apps.resolve', { name: 'Inconnue' }],
+      ['apps.resolve', { name: 'Notes' }],
+    ]);
+    expect(auditRows(db, 'tool.decision').map((r) => r.reason)).toEqual(['denied_target', 'denied_target', undefined]);
+    db.close();
+  });
+});
+
 describe('Legba audit', () => {
   afterEach(() => clearKnownSecrets());
 
@@ -400,6 +492,10 @@ describe('Legba audit', () => {
     }) as Record<string, unknown>;
     expect(args).not.toHaveProperty('apiKey');
     expect(args.nested).toEqual({ ok: 1 });
+    // Seuls des mots entiers : « keyboard » ou « monkey » restent.
+    expect(
+      auditArgs({ keyboard: 1, monkey: 2, api_key: 3, clientSecret: 4, PASSWORD: 5, sessionToken: 6, tokens: 7 }),
+    ).toEqual({ keyboard: 1, monkey: 2, tokens: 7 });
     expect(args.text).toHaveLength(200);
     expect(Buffer.byteLength(JSON.stringify(args))).toBeLessThanOrEqual(1_024);
   });

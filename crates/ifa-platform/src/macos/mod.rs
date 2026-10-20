@@ -2,11 +2,13 @@
 //! l'agent ne lance qu'à la demande de l'utilisateur) ; le volume passe par les Standard
 //! Additions d'`osascript` lui-même.
 
+mod apps;
 mod biometric;
 mod hardware;
 mod open_policy;
 mod system;
 
+pub use apps::{AppCatalog, InstalledApps};
 pub use biometric::MacBiometric;
 pub use hardware::{hardware_from_raw, MacHardware, RawSysctl};
 pub use open_policy::{

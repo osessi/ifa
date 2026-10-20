@@ -3,6 +3,7 @@
 pub mod approvals;
 pub mod brain;
 pub mod core_api;
+pub mod protected;
 pub mod window;
 
 use std::path::{Path, PathBuf};
@@ -103,14 +104,74 @@ async fn settings_get(supervisor: State<'_, Supervisor>, key: String) -> Result<
 #[tauri::command]
 async fn settings_set(
     supervisor: State<'_, Supervisor>,
+    core: State<'_, Arc<core_api::CoreApi>>,
     key: String,
     value: Value,
 ) -> Result<(), String> {
     supervisor
-        .call("settings.set", json!({ "key": key, "value": value }))
+        .call(
+            "settings.set",
+            json!({ "key": key, "value": value.clone() }),
+        )
         .await
-        .map(|_| ())
-        .map_err(|e| e.to_string())
+        .map_err(|e| e.to_string())?;
+    // Le cœur tient sa propre copie de la liste des applications interdites.
+    if key == DENIED_APPS_KEY {
+        core.set_denied_apps(string_list(&value));
+    }
+    Ok(())
+}
+
+/// Réglage des applications interdites (identifiants de bundle), revérifié par le cœur.
+const DENIED_APPS_KEY: &str = "legba.denied_apps";
+
+fn string_list(value: &Value) -> Vec<String> {
+    value
+        .as_array()
+        .map(|items| {
+            items
+                .iter()
+                .filter_map(|v| v.as_str().map(String::from))
+                .collect()
+        })
+        .unwrap_or_default()
+}
+
+/// À chaque démarrage du cerveau : relit la liste des applications interdites.
+async fn sync_denied_apps(app: tauri::AppHandle) {
+    let supervisor = app.state::<Supervisor>();
+    match supervisor
+        .call("settings.get", json!({ "key": DENIED_APPS_KEY }))
+        .await
+    {
+        Ok(result) => app
+            .state::<Arc<core_api::CoreApi>>()
+            .set_denied_apps(string_list(result.get("value").unwrap_or(&Value::Null))),
+        Err(e) => log::error!("lecture des applications interdites impossible : {e}"),
+    }
+}
+
+/// Fenêtre autorisée à répondre aux demandes de confirmation.
+const CONFIRM_WINDOW_LABEL: &str = "orb";
+
+/// Clic sur la bulle : seul le cœur émet le jeton d'approbation, puis le transmet au cerveau.
+#[tauri::command]
+async fn confirm_answer(
+    window: tauri::Window,
+    core: State<'_, Arc<core_api::CoreApi>>,
+    supervisor: State<'_, Supervisor>,
+    request_id: String,
+    approved: bool,
+) -> Result<bool, String> {
+    if window.label() != CONFIRM_WINDOW_LABEL {
+        return Err("fenêtre non autorisée".into());
+    }
+    let params = core.answer_confirm(&request_id, approved)?;
+    let result = supervisor
+        .call("agent.confirm", params)
+        .await
+        .map_err(|e| e.to_string())?;
+    Ok(result.get("ok").and_then(Value::as_bool).unwrap_or(false))
 }
 
 /// Réglage `app.autostart` : vrai par défaut au premier lancement (spec §11).
@@ -270,23 +331,34 @@ pub fn run() {
                 Arc::from(ifa_platform::default_hardware());
             let cmd = brain_command(&handle)?;
             let vault: Arc<dyn Vault> = Arc::new(KeyringVault::with_service(KEYCHAIN_SERVICE));
+            let core = Arc::new(core_api::CoreApi::with_platform(
+                vault.clone(),
+                Arc::from(ifa_platform::default_system()),
+                Arc::from(ifa_platform::default_biometric()),
+                hardware.clone(),
+            ));
+            {
+                let handle = handle.clone();
+                core.set_ui_sink(Box::new(move |ev| {
+                    let _ = handle.emit("agent-event", ev);
+                }));
+            }
             let config = SupervisorConfig {
-                init: Some(db_init(db_path, models_dir, hardware.clone())),
-                inbound: Some(Arc::new(core_api::CoreApi::with_platform(
-                    vault.clone(),
-                    Arc::from(ifa_platform::default_system()),
-                    Arc::from(ifa_platform::default_biometric()),
-                    hardware,
-                ))),
+                init: Some(db_init(db_path, models_dir, hardware)),
+                inbound: Some(core.clone()),
                 ..SupervisorConfig::default()
             };
             app.manage(SharedVault(vault));
+            app.manage(core);
             // Supervisor::spawn a besoin du runtime tokio de Tauri.
             let autostart_synced = Arc::new(AtomicBool::new(false));
             let supervisor = tauri::async_runtime::block_on(async move {
                 Supervisor::spawn(cmd, config, move |status| {
                     log::info!("brain-status {status:?}");
                     let _ = handle.emit("brain-status", &status);
+                    if matches!(status, BrainStatus::Ready) {
+                        tauri::async_runtime::spawn(sync_denied_apps(handle.clone()));
+                    }
                     // Une seule fois, au premier état prêt (pas à chaque redémarrage du cerveau).
                     if matches!(status, BrainStatus::Ready)
                         && !autostart_synced.swap(true, Ordering::SeqCst)
@@ -308,6 +380,7 @@ pub fn run() {
             provider_key_set,
             provider_key_delete,
             provider_keys_status,
+            confirm_answer,
             window::orb_place
         ])
         .build(tauri::generate_context!())
@@ -338,6 +411,15 @@ mod tests {
     fn autostart_respects_stored_choice() {
         assert!(!resolve_autostart(Some(false)));
         assert!(resolve_autostart(Some(true)));
+    }
+
+    #[test]
+    fn denied_apps_setting_is_a_string_list() {
+        assert_eq!(
+            string_list(&json!(["com.apple.Terminal", 3, "com.x"])),
+            vec!["com.apple.Terminal".to_string(), "com.x".to_string()]
+        );
+        assert!(string_list(&json!("pas une liste")).is_empty());
     }
 
     #[test]

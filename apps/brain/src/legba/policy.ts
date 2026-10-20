@@ -27,14 +27,11 @@ export type Decision =
 const RISK_ORDER: Risk[] = ['read', 'local_write', 'external', 'irreversible'];
 
 /**
- * Risque plancher par outil, quel que soit celui déclaré : ouvrir un fichier peut lancer du code
- * (application par défaut, macros), c'est donc au moins une action externe.
+ * Risque effectif : ouvrir un fichier avec une application peut lancer du code (application par
+ * défaut, macros), c'est donc au moins une action externe, quel que soit le risque déclaré.
  */
-const RISK_FLOOR: Readonly<Record<string, Risk>> = { files_open: 'external' };
-
-export function effectiveRisk(spec: Pick<ToolSpec, 'name' | 'risk'>): Risk {
-  const floor = Object.hasOwn(RISK_FLOOR, spec.name) ? RISK_FLOOR[spec.name] : undefined;
-  if (!floor) return spec.risk;
+export function effectiveRisk(spec: Pick<ToolSpec, 'risk' | 'opensFiles'>): Risk {
+  const floor: Risk = spec.opensFiles ? 'external' : 'read';
   return RISK_ORDER.indexOf(floor) > RISK_ORDER.indexOf(spec.risk) ? floor : spec.risk;
 }
 
@@ -106,18 +103,33 @@ export function filterDenied<T extends { path: string }>(items: T[], policy: Leg
   return items.filter((item) => !isDeniedPath(item.path, policy));
 }
 
-const sameApp = (a: string, b: string) => a.trim().normalize('NFC').toLowerCase() === b.trim().normalize('NFC').toLowerCase();
+const sameId = (a: string, b: string) => a.trim().toLowerCase() === b.trim().toLowerCase();
 
-export function decide<I>(spec: ToolSpec<I, unknown>, input: I, ctx: { tainted: boolean }, policy: LegbaPolicy): Decision {
+/**
+ * `ctx.apps` : identifiants de bundle des applications visées, résolus par le cœur
+ * (`apps.resolve`) ; absents alors que l'outil vise des applications → refus.
+ */
+export function decide<I>(
+  spec: ToolSpec<I, unknown>,
+  input: I,
+  ctx: { tainted: boolean; apps?: string[] },
+  policy: LegbaPolicy,
+): Decision {
   if (policy.deniedTools.includes(spec.name)) return { kind: 'deny', reason: 'denied_tool' };
   const targets = spec.targets?.(input) ?? {};
   if ((targets.paths ?? []).some((p) => isDeniedPath(p, policy))) return { kind: 'deny', reason: 'denied_target' };
-  if ((targets.apps ?? []).some((a) => policy.deniedApps.some((d) => sameApp(a, d)))) {
-    return { kind: 'deny', reason: 'denied_target' };
+  if ((targets.apps ?? []).length > 0) {
+    const ids = ctx.apps;
+    if (!ids || ids.length !== targets.apps?.length) return { kind: 'deny', reason: 'denied_target' };
+    if (ids.some((id) => policy.deniedApps.some((d) => sameId(id, d)))) return { kind: 'deny', reason: 'denied_target' };
   }
 
   const override = Object.hasOwn(policy.overrides, spec.name) ? policy.overrides[spec.name] : undefined;
-  switch (effectiveRisk(spec)) {
+  const risk = effectiveRisk(spec);
+  if (risk === 'irreversible') return { kind: 'biometric' };
+  // Une action protégée du cœur demande toujours : sans clic, le cœur n'émet pas de jeton.
+  if (spec.approval) return { kind: 'confirm' };
+  switch (risk) {
     case 'read':
       if (override === 'confirm') return { kind: 'confirm' };
       return spec.sideEffects && ctx.tainted ? { kind: 'confirm' } : { kind: 'allow' };
@@ -125,8 +137,6 @@ export function decide<I>(spec: ToolSpec<I, unknown>, input: I, ctx: { tainted: 
     case 'external':
       // Un tour contaminé par du contenu non fiable ignore l'assouplissement.
       return override === 'allow' && !ctx.tainted ? { kind: 'allow' } : { kind: 'confirm' };
-    case 'irreversible':
-      return { kind: 'biometric' };
   }
 }
 

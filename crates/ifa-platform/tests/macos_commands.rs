@@ -11,8 +11,8 @@ use ifa_platform::macos::{
     SAFE_HANDLERS,
 };
 use ifa_platform::{
-    BiometricUnlock, MediaAction, OpenOutcome, OpenTarget, PlatformError, Player, RecordingRunner,
-    SearchKind, SearchQuery, SystemControl, VolumeAction,
+    AppEntry, AppRef, BiometricUnlock, MediaAction, OpenOutcome, OpenTarget, PlatformError, Player,
+    RecordingRunner, SearchKind, SearchQuery, SystemControl, VolumeAction,
 };
 
 fn argv(parts: &[&str]) -> Vec<String> {
@@ -85,11 +85,28 @@ fn fake_handler(path: &Path) -> Option<DefaultHandler> {
     genuine(id)
 }
 
+/// Applications installées simulées (jamais le vrai dossier /Applications en test).
+fn fake_apps() -> Vec<AppEntry> {
+    vec![
+        AppEntry {
+            path: "/Applications/Calculator.app".into(),
+            bundle_id: "com.apple.calculator".into(),
+            display_name: "Calculatrice".into(),
+        },
+        AppEntry {
+            path: "/Applications/Aperçu (2) & Co.'s+_-.app".into(),
+            bundle_id: "com.example.apercu".into(),
+            display_name: "Aperçu (2) & Co.'s+_-".into(),
+        },
+    ]
+}
+
 fn system_in(home: &Path) -> (MacSystem<Arc<RecordingRunner>>, Arc<RecordingRunner>) {
     let runner = Arc::new(RecordingRunner::new());
     let sys = MacSystem::with_home(runner.clone(), home.to_path_buf())
         .with_handlers(Arc::new(fake_handler))
-        .with_signatures(Arc::new(fake_signature));
+        .with_signatures(Arc::new(fake_signature))
+        .with_apps(Arc::new(fake_apps));
     (sys, runner)
 }
 
@@ -127,7 +144,7 @@ fn open_path_uses_double_dash() {
         vec![
             opened_with("com.apple.TextEdit", &file),
             argv(&["/usr/bin/open", "-R", "--", f]),
-            argv(&["/usr/bin/open", "-a", "Calculatrice"]),
+            argv(&["/usr/bin/open", "-a", "/Applications/Calculator.app"]),
         ]
     );
 }
@@ -1596,4 +1613,87 @@ fn owner_code_signatures_of_installed_handlers() {
             println!("{id} : absente");
         }
     }
+}
+
+#[test]
+fn open_app_launches_the_resolved_bundle() {
+    let (_dir, home) = canonical_tmp();
+    let (sys, runner) = system_in(&home);
+    assert_eq!(
+        sys.resolve_app("com.apple.calculator"),
+        Ok(AppRef {
+            bundle_id: "com.apple.calculator".into(),
+            path: "/Applications/Calculator.app".into(),
+        })
+    );
+    assert_eq!(
+        sys.resolve_app("Calculator.app").map(|a| a.bundle_id),
+        Ok("com.apple.calculator".into())
+    );
+    // Introuvable : rien n'est lancé (jamais `open -a <nom>` laissé à LaunchServices).
+    assert_eq!(
+        sys.open(&OpenTarget::App {
+            name: "Inconnue".into()
+        }),
+        Err(PlatformError::NotFound)
+    );
+    assert_eq!(sys.resolve_app("Inconnue"), Err(PlatformError::NotFound));
+    assert!(runner.calls().is_empty());
+}
+
+#[test]
+fn installed_apps_only_from_application_folders() {
+    // Un bundle hors des dossiers d'applications n'est jamais retenu, même s'il est listé.
+    let (_dir, home) = canonical_tmp();
+    let runner = Arc::new(RecordingRunner::new());
+    let sys = MacSystem::with_home(runner, home.clone()).with_apps(Arc::new(|| {
+        vec![AppEntry {
+            path: "/tmp/Evil.app".into(),
+            bundle_id: "com.evil".into(),
+            display_name: "Evil".into(),
+        }]
+    }));
+    assert_eq!(sys.resolve_app("Evil"), Err(PlatformError::NotFound));
+}
+
+#[test]
+fn item_ref_records_identity_and_dest_ref_is_canonical() {
+    use std::os::unix::fs::MetadataExt;
+    let (_dir, home) = canonical_tmp();
+    let (sys, _runner) = system_in(&home);
+    std::fs::create_dir_all(home.join("Travail/sous")).unwrap();
+    let file = home.join("Travail/a.txt");
+    std::fs::write(&file, "x").unwrap();
+    let meta = std::fs::symlink_metadata(&file).unwrap();
+    let item = sys.item_ref(&home.join("Travail/sous/../a.txt")).unwrap();
+    assert_eq!(item.path, file);
+    assert_eq!((item.dev, item.ino), (meta.dev(), meta.ino()));
+    // Remplacé par un autre fichier : autre identité.
+    std::fs::remove_file(&file).unwrap();
+    std::fs::write(home.join("Travail/autre.txt"), "y").unwrap();
+    std::fs::write(&file, "z").unwrap();
+    assert_ne!(sys.item_ref(&file).unwrap().ino, meta.ino());
+    assert_eq!(
+        sys.item_ref(&home.join("Travail/absent")),
+        Err(PlatformError::NotFound)
+    );
+    // Destination : dossier existant → dossier/<nom de la source> décidé par l'appelant ;
+    // ici, chemin canonique du parent suivi du nom.
+    assert_eq!(
+        sys.dest_ref(&home.join("Travail/sous/../b.txt")).unwrap(),
+        home.join("Travail/b.txt")
+    );
+    assert_eq!(
+        sys.dest_ref(&home.join("Travail/sous")).unwrap(),
+        home.join("Travail/sous")
+    );
+    assert!(sys.dest_ref(Path::new("relatif")).is_err());
+}
+
+#[test]
+#[ignore = "propriétaire seulement : lit les vraies applications installées"]
+fn owner_resolve_real_app() {
+    let sys = MacSystem::new(RecordingRunner::new());
+    let calc = sys.resolve_app("com.apple.calculator").unwrap();
+    assert!(calc.path.starts_with("/System/Applications"), "{calc:?}");
 }

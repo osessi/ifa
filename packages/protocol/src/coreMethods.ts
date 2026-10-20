@@ -4,6 +4,13 @@ import { hardwareInfoSchema } from './hardware.js';
 const noParams = z.object({}).strict().optional();
 const ok = z.object({ ok: z.literal(true) });
 const path = z.string().min(1);
+/** Jeton d'approbation émis par le cœur (clic sur la bulle ou biométrie), à usage unique. */
+const approval = z.string().min(1).max(128);
+/** Action protégée décrite de façon structurée : outil du cœur et paramètres exacts. */
+export const approvalActionSchema = z.object({
+  tool: z.string().min(1).max(64),
+  params: z.record(z.string(), z.unknown()),
+});
 
 /** Méthodes que le cerveau appelle sur le cœur (cerveau → cœur). */
 export const coreMethods = {
@@ -57,30 +64,26 @@ export const coreMethods = {
     result: ok,
   },
   'system.trash': {
-    // `approval` : jeton à usage unique rendu par `auth.biometric { action }` pour exactement
-    // cette action ; le cœur refuse la corbeille sans jeton valide (`-32024`).
-    params: z.object({ path, approval: z.string().min(1).max(128).optional() }),
-    result: z.object({ trashedPath: z.string() }),
+    // `approval` : jeton du cœur pour exactement cette action (clic ou biométrie) ; sans lui, le
+    // cœur refuse (`-32024`). `undoToken` : jeton du déplacement inverse, pour l'annulation.
+    params: z.object({ path, approval: approval.optional() }),
+    result: z.object({ trashedPath: z.string(), undoToken: approval.optional() }),
   },
   'system.move': {
-    params: z.object({ from: path, to: path }),
+    params: z.object({ from: path, to: path, approval: approval.optional() }),
     result: ok,
   },
   'auth.biometric': {
-    // Soit `action` : action structurée (outil du cœur + paramètres) ; le cœur rédige lui-même
-    // le texte de l'invite et, si l'utilisateur accepte, rend un jeton lié à cette action exacte.
-    // Soit `reason` (texte libre) : simple oui/non, sans jeton, n'autorise rien côté cœur.
-    params: z
-      .object({
-        reason: z.string().min(1).max(200).optional(),
-        action: z
-          .object({ tool: z.string().min(1).max(64), params: z.record(z.string(), z.unknown()) })
-          .optional(),
-      })
-      .refine((p) => (p.reason === undefined) !== (p.action === undefined), {
-        message: 'reason ou action, exactement un des deux',
-      }),
-    result: z.object({ ok: z.boolean(), token: z.string().min(1).optional() }),
+    // Action structurée : le cœur rédige lui-même le texte de l'invite et, si l'utilisateur
+    // accepte, rend un jeton lié à cette action exacte. Jamais de texte libre.
+    params: z.object({ action: approvalActionSchema }).strict(),
+    result: z.object({ ok: z.boolean(), token: approval.optional() }),
+  },
+  'apps.resolve': {
+    // Application installée (dossiers d'applications seulement) : identifiant de bundle exact,
+    // nom du bundle ou nom affiché.
+    params: z.object({ name: z.string().min(1).max(64) }),
+    result: z.object({ bundleId: z.string(), path: z.string() }),
   },
   'hardware.probe': {
     params: noParams,

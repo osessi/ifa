@@ -3,7 +3,16 @@ import type { Db } from '../db/open.js';
 import { appendAudit } from '../audit/log.js';
 import { redact } from '../log/redact.js';
 
-const SECRET_KEY = /key|token|password|secret/i;
+/** Mots (séparés par `_`, `-`, `.`, espace ou changement de casse) qui marquent une clé sensible. */
+const SECRET_WORDS = new Set(['key', 'apikey', 'token', 'password', 'passwd', 'secret', 'passphrase']);
+
+function isSecretKey(k: string): boolean {
+  const words = k
+    .replace(/([a-z0-9])([A-Z])/g, '$1 $2')
+    .split(/[\s_.\-]+/)
+    .map((w) => w.toLowerCase());
+  return words.some((w) => SECRET_WORDS.has(w));
+}
 const MAX_STRING_CHARS = 200;
 const MAX_ARGS_BYTES = 1_024;
 const MAX_DEPTH = 6;
@@ -21,7 +30,7 @@ function scrub(value: unknown, depth: number): unknown {
   if (Array.isArray(value)) return value.map((v) => scrub(v, depth + 1) ?? null);
   const out: Record<string, unknown> = {};
   for (const [k, v] of Object.entries(value)) {
-    if (SECRET_KEY.test(k)) continue;
+    if (isSecretKey(k)) continue;
     const scrubbed = scrub(v, depth + 1);
     if (scrubbed !== undefined) out[truncate(redact(k))] = scrubbed;
   }
@@ -49,6 +58,15 @@ export function auditArgs(input: unknown): unknown {
 }
 
 export type DecisionKind = 'allow' | 'confirm' | 'biometric' | 'deny';
+
+/** Avant de demander un clic ou la biométrie : la demande est journalisée même si rien ne suit. */
+export function auditRequest(
+  db: Db,
+  r: { turnId: string; callId: string; tool: string; risk: Risk; decision: 'confirm' | 'biometric'; trigger: string; tainted: boolean; input: unknown },
+): void {
+  const { input, ...rest } = r;
+  appendAudit(db, { actor: 'agent', action: 'tool.request', payload: { ...rest, args: auditArgs(input) } });
+}
 export type DecisionOutcome = 'approved' | 'refused' | 'timeout' | 'unavailable' | 'error';
 
 export function auditDecision(

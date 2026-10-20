@@ -23,24 +23,58 @@ describe('core methods', () => {
     expect(r.safeParse({ ok: true, revealed: 'oui' }).success).toBe(false);
   });
 
-  it('biometric_takes_a_structured_action_and_may_return_a_token', () => {
+  it('biometric_takes_only_a_structured_action_and_may_return_a_token', () => {
     const p = coreMethods['auth.biometric'].params;
     expect(p.safeParse({ action: { tool: 'system.trash', params: { path: '/h/a.txt' } } }).success).toBe(true);
-    expect(p.safeParse({ reason: 'texte libre' }).success).toBe(true);
+    // Plus de texte libre : l'invite est toujours rédigée par le cœur.
+    expect(p.safeParse({ reason: 'texte libre' }).success).toBe(false);
     expect(p.safeParse({}).success).toBe(false);
-    expect(
-      p.safeParse({ reason: 'x', action: { tool: 'system.trash', params: { path: '/h/a.txt' } } }).success,
-    ).toBe(false);
     const r = coreMethods['auth.biometric'].result;
     expect(r.safeParse({ ok: true, token: 'a'.repeat(64) }).success).toBe(true);
     expect(r.safeParse({ ok: false }).success).toBe(true);
   });
 
-  it('trash_carries_an_optional_approval_token', () => {
-    const p = coreMethods['system.trash'].params;
-    expect(p.safeParse({ path: '/h/a.txt' }).success).toBe(true);
-    expect(p.safeParse({ path: '/h/a.txt', approval: 'a'.repeat(64) }).success).toBe(true);
-    expect(p.safeParse({ path: '/h/a.txt', approval: '' }).success).toBe(false);
+  it('trash_and_move_carry_an_optional_approval_token', () => {
+    for (const [m, base] of [
+      ['system.trash', { path: '/h/a.txt' }],
+      ['system.move', { from: '/h/a.txt', to: '/h/b' }],
+    ] as const) {
+      const p = coreMethods[m].params;
+      expect(p.safeParse(base).success).toBe(true);
+      expect(p.safeParse({ ...base, approval: 'a'.repeat(64) }).success).toBe(true);
+      expect(p.safeParse({ ...base, approval: '' }).success).toBe(false);
+    }
+    const r = coreMethods['system.trash'].result;
+    expect(r.safeParse({ trashedPath: '/h/.Trash/a.txt', undoToken: 'b'.repeat(64) }).success).toBe(true);
+    expect(r.safeParse({ trashedPath: '/h/.Trash/a.txt' }).success).toBe(true);
+  });
+
+  it('apps_resolve_returns_bundle_id_and_path', () => {
+    expect(coreMethods['apps.resolve'].params.safeParse({ name: 'Notes' }).success).toBe(true);
+    expect(coreMethods['apps.resolve'].params.safeParse({ name: '' }).success).toBe(false);
+    expect(
+      coreMethods['apps.resolve'].result.safeParse({ bundleId: 'com.apple.Notes', path: '/System/Applications/Notes.app' })
+        .success,
+    ).toBe(true);
+  });
+
+  it('confirm_event_may_carry_an_action_and_answer_an_approval', () => {
+    const ev = {
+      kind: 'confirm',
+      requestId: 'r',
+      tool: 'files_trash',
+      summary: 's',
+      risk: 'local_write',
+      untrusted: false,
+      expiresAt: 1,
+    };
+    expect(agentEventSchema.safeParse(ev).success).toBe(true);
+    expect(
+      agentEventSchema.safeParse({ ...ev, action: { tool: 'system.trash', params: { path: '/h/a' } } }).success,
+    ).toBe(true);
+    const c = methods['agent.confirm'].params;
+    expect(c.safeParse({ requestId: 'r', approved: true }).success).toBe(true);
+    expect(c.safeParse({ requestId: 'r', approved: true, approval: 'a'.repeat(64) }).success).toBe(true);
   });
 
   it('agent_event_requires_known_kind', () => {

@@ -1,7 +1,14 @@
 import { randomUUID } from 'node:crypto';
 import type { AgentEventMessage, Risk } from '@ifa/protocol';
+import type { ApprovalAction } from '../tools/types.js';
 
 export type ConfirmOutcome = 'approved' | 'refused' | 'timeout';
+
+/** `approval` : jeton émis par le cœur au clic, seulement pour une action protégée approuvée. */
+export interface ConfirmAnswer {
+  outcome: ConfirmOutcome;
+  approval?: string;
+}
 
 export interface ConfirmRequest {
   turnId: string;
@@ -9,6 +16,8 @@ export interface ConfirmRequest {
   summary: string;
   risk: Risk;
   untrusted: boolean;
+  /** Action protégée : le cœur en rédige le texte affiché et émet le jeton au clic. */
+  action?: ApprovalAction;
 }
 
 export const CONFIRM_TIMEOUT_MS = 60_000;
@@ -16,7 +25,7 @@ export const CONFIRM_TIMEOUT_MS = 60_000;
 interface Pending {
   turnId: string;
   timer: ReturnType<typeof setTimeout>;
-  resolve: (outcome: ConfirmOutcome) => void;
+  resolve: (answer: ConfirmAnswer) => void;
 }
 
 /**
@@ -31,7 +40,7 @@ export class ConfirmBroker {
     private readonly now: () => number = Date.now,
   ) {}
 
-  ask(req: ConfirmRequest, timeoutMs: number = CONFIRM_TIMEOUT_MS): Promise<ConfirmOutcome> {
+  ask(req: ConfirmRequest, timeoutMs: number = CONFIRM_TIMEOUT_MS): Promise<ConfirmAnswer> {
     const requestId = randomUUID();
     return new Promise((resolve) => {
       const timer = setTimeout(() => this.close(requestId, 'timeout'), timeoutMs);
@@ -45,13 +54,14 @@ export class ConfirmBroker {
         risk: req.risk,
         untrusted: req.untrusted,
         expiresAt: this.now() + timeoutMs,
+        ...(req.action ? { action: req.action } : {}),
       });
     });
   }
 
-  /** Faux si la demande est inconnue ou déjà close. */
-  answer(requestId: string, approved: boolean): boolean {
-    return this.close(requestId, approved ? 'approved' : 'refused');
+  /** Réponse relayée par le cœur (`agent.confirm`). Faux si la demande est inconnue ou déjà close. */
+  answer(requestId: string, approved: boolean, approval?: string): boolean {
+    return approved ? this.close(requestId, 'approved', approval) : this.close(requestId, 'refused');
   }
 
   /** Le tour est annulé : ses demandes en attente sont refusées. */
@@ -61,13 +71,13 @@ export class ConfirmBroker {
     }
   }
 
-  private close(requestId: string, outcome: ConfirmOutcome): boolean {
+  private close(requestId: string, outcome: ConfirmOutcome, approval?: string): boolean {
     const p = this.pending.get(requestId);
     if (!p) return false;
     this.pending.delete(requestId);
     clearTimeout(p.timer);
     this.emit({ kind: 'confirm_closed', turnId: p.turnId, requestId, outcome });
-    p.resolve(outcome);
+    p.resolve(approval ? { outcome, approval } : { outcome });
     return true;
   }
 }

@@ -1,0 +1,264 @@
+//! Actions protégées (corbeille, déplacement) : texte rédigé par le cœur, empreintes liées aux
+//! chemins canoniques et à l'identité de l'élément, confirmations par clic en attente.
+
+use std::collections::HashMap;
+use std::path::Path;
+use std::sync::Mutex;
+use std::time::{Duration, Instant};
+
+use ifa_platform::{ItemRef, PlatformError, SystemControl};
+use serde::Deserialize;
+use serde_json::{json, Value};
+
+use crate::approvals::{action_digest, ActionDigest};
+use crate::brain::InboundError;
+use crate::core_api::{parse, platform_error};
+
+/// Longueur maximale du texte d'une invite ou d'une bulle de confirmation.
+pub const TEXT_MAX_CHARS: usize = 200;
+/// Longueur maximale d'un nom ou d'un chemin cité.
+const PART_MAX_CHARS: usize = 60;
+/// Délai, fixé par le cœur, pendant lequel un clic peut approuver une demande.
+pub const CONFIRM_WINDOW: Duration = Duration::from_secs(60);
+
+/// Caractères de format invisibles (contrôle bidirectionnel, largeur nulle, étiquettes) : ils
+/// pourraient maquiller un nom.
+fn is_format_char(c: char) -> bool {
+    matches!(c as u32,
+        0x00AD | 0x061C | 0x180E | 0x200B..=0x200F | 0x202A..=0x202E | 0x2060..=0x2064
+        | 0x2066..=0x206F | 0xFEFF | 0xFFF9..=0xFFFB | 0xE0000..=0xE007F)
+}
+
+/// Sans caractère de contrôle ni de format ; élidé au milieu au-delà de `max` caractères.
+pub fn display_text(s: &str, max: usize) -> String {
+    let chars: Vec<char> = s
+        .chars()
+        .filter(|c| !c.is_control() && !is_format_char(*c))
+        .collect();
+    if chars.len() <= max {
+        return chars.into_iter().collect();
+    }
+    let head = (max - 1) / 2;
+    let tail = max - 1 - head;
+    let mut out: String = chars[..head].iter().collect();
+    out.push('…');
+    out.extend(&chars[chars.len() - tail..]);
+    out
+}
+
+/// Chemin affiché : relatif au dossier personnel (`~/…`) quand il s'y trouve.
+fn display_path(path: &Path, home: Option<&Path>) -> String {
+    let shown = match home.and_then(|h| path.strip_prefix(h).ok()) {
+        Some(rel) if rel.as_os_str().is_empty() => "~".to_string(),
+        Some(rel) => format!("~/{}", rel.to_string_lossy()),
+        None => path.to_string_lossy().into_owned(),
+    };
+    display_text(&shown, PART_MAX_CHARS)
+}
+
+fn item_parts(item: &ItemRef, home: Option<&Path>) -> (String, String) {
+    let name = item
+        .path
+        .file_name()
+        .map(|n| n.to_string_lossy().into_owned())
+        .unwrap_or_default();
+    let dir = item
+        .path
+        .parent()
+        .map(|d| display_path(d, home))
+        .unwrap_or_default();
+    (display_text(&name, PART_MAX_CHARS), dir)
+}
+
+fn path_str(path: &Path) -> Result<&str, InboundError> {
+    path.to_str()
+        .ok_or_else(|| platform_error(PlatformError::InvalidInput("chemin non UTF-8".into())))
+}
+
+/// Empreinte de la mise à la corbeille de cet élément précis.
+pub fn trash_digest(item: &ItemRef) -> Result<ActionDigest, InboundError> {
+    Ok(action_digest(
+        "system.trash",
+        &json!({ "path": path_str(&item.path)?, "dev": item.dev, "ino": item.ino }),
+    ))
+}
+
+/// Empreinte du déplacement de cet élément précis vers `dest` (destination canonique).
+pub fn move_digest(from: &ItemRef, dest: &Path) -> Result<ActionDigest, InboundError> {
+    Ok(action_digest(
+        "system.move",
+        &json!({
+            "from": path_str(&from.path)?,
+            "dev": from.dev,
+            "ino": from.ino,
+            "to": path_str(dest)?,
+        }),
+    ))
+}
+
+/// Texte affiché et empreinte d'une action protégée.
+#[derive(Debug)]
+pub struct Described {
+    pub text: String,
+    pub digest: ActionDigest,
+}
+
+/// Décrit une action à partir de ses paramètres exacts, canonicalisés par le système. Seules
+/// les actions connues du cœur sont acceptées. Bloque le fil (lecture des métadonnées).
+pub fn describe(
+    sys: &dyn SystemControl,
+    home: Option<&Path>,
+    tool: &str,
+    params: Value,
+) -> Result<Described, InboundError> {
+    let (text, digest) = match tool {
+        "system.trash" => {
+            #[derive(Deserialize)]
+            #[serde(deny_unknown_fields)]
+            struct P {
+                path: String,
+            }
+            let P { path } = parse(params)?;
+            let item = sys.item_ref(Path::new(&path)).map_err(platform_error)?;
+            let (name, dir) = item_parts(&item, home);
+            (
+                format!("Ifa veut mettre à la corbeille « {name} » ({dir})"),
+                trash_digest(&item)?,
+            )
+        }
+        "system.move" => {
+            #[derive(Deserialize)]
+            #[serde(deny_unknown_fields)]
+            struct P {
+                from: String,
+                to: String,
+            }
+            let P { from, to } = parse(params)?;
+            let item = sys.item_ref(Path::new(&from)).map_err(platform_error)?;
+            let dest = sys.dest_ref(Path::new(&to)).map_err(platform_error)?;
+            let (name, dir) = item_parts(&item, home);
+            (
+                format!(
+                    "Ifa veut déplacer « {name} » ({dir}) vers {}",
+                    display_path(&dest, home)
+                ),
+                move_digest(&item, &dest)?,
+            )
+        }
+        _ => {
+            return Err(platform_error(PlatformError::InvalidInput(
+                "action non approuvable".into(),
+            )))
+        }
+    };
+    Ok(Described {
+        text: text.chars().take(TEXT_MAX_CHARS).collect(),
+        digest,
+    })
+}
+
+struct PendingConfirm {
+    digest: Option<ActionDigest>,
+    deadline: Instant,
+}
+
+/// Demandes de confirmation relayées à l'interface, en attente d'un clic.
+#[derive(Default)]
+pub struct Confirms {
+    pending: Mutex<HashMap<String, PendingConfirm>>,
+}
+
+/// Pourquoi un clic n'a rien approuvé.
+#[derive(Debug, PartialEq, Eq)]
+pub enum AnswerError {
+    Unknown,
+    Expired,
+}
+
+impl Confirms {
+    /// Faux si `request_id` est déjà en attente (doublon refusé, la première reste).
+    pub fn register(&self, request_id: &str, digest: Option<ActionDigest>, now: Instant) -> bool {
+        let mut pending = self.pending.lock().unwrap_or_else(|e| e.into_inner());
+        pending.retain(|_, p| p.deadline > now);
+        if pending.contains_key(request_id) {
+            return false;
+        }
+        pending.insert(
+            request_id.to_string(),
+            PendingConfirm {
+                digest,
+                deadline: now + CONFIRM_WINDOW,
+            },
+        );
+        true
+    }
+
+    /// Le cerveau a clos la demande (réponse, expiration, annulation).
+    pub fn close(&self, request_id: &str) {
+        let mut pending = self.pending.lock().unwrap_or_else(|e| e.into_inner());
+        pending.remove(request_id);
+    }
+
+    /// Retire la demande (usage unique) ; rend l'empreinte de l'action protégée, s'il y en a une.
+    pub fn take(
+        &self,
+        request_id: &str,
+        now: Instant,
+    ) -> Result<Option<ActionDigest>, AnswerError> {
+        let mut pending = self.pending.lock().unwrap_or_else(|e| e.into_inner());
+        let p = pending.remove(request_id).ok_or(AnswerError::Unknown)?;
+        if p.deadline <= now {
+            return Err(AnswerError::Expired);
+        }
+        Ok(p.digest)
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn display_text_strips_invisible_and_elides_middle() {
+        assert_eq!(display_text("a\u{202E}b\u{200B}c\u{7}", 10), "abc");
+        let long = format!("{}X{}", "a".repeat(40), "b".repeat(40));
+        let shown = display_text(&long, 21);
+        assert_eq!(shown.chars().count(), 21);
+        assert!(
+            shown.starts_with("aaaaaaaaaa…") && shown.ends_with("bbbbbbbbbb"),
+            "{shown}"
+        );
+    }
+
+    #[test]
+    fn display_path_is_home_relative() {
+        let home = Path::new("/Users/u");
+        assert_eq!(
+            display_path(Path::new("/Users/u/Factures"), Some(home)),
+            "~/Factures"
+        );
+        assert_eq!(display_path(Path::new("/Users/u"), Some(home)), "~");
+        assert_eq!(
+            display_path(Path::new("/Volumes/X"), Some(home)),
+            "/Volumes/X"
+        );
+    }
+
+    #[test]
+    fn confirms_are_single_use_bounded_and_unique() {
+        let c = Confirms::default();
+        let now = Instant::now();
+        assert!(c.register("r1", Some([1; 32]), now));
+        assert!(!c.register("r1", None, now));
+        assert_eq!(c.take("r1", now), Ok(Some([1; 32])));
+        assert_eq!(c.take("r1", now), Err(AnswerError::Unknown));
+        assert!(c.register("r2", None, now));
+        assert_eq!(
+            c.take("r2", now + CONFIRM_WINDOW),
+            Err(AnswerError::Expired)
+        );
+        assert!(c.register("r3", None, now));
+        c.close("r3");
+        assert_eq!(c.take("r3", now), Err(AnswerError::Unknown));
+    }
+}

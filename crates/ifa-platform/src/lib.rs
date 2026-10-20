@@ -140,6 +140,62 @@ pub struct HardwareInfo {
     pub cpu_brand: String,
 }
 
+/// Application installée, identifiée par son bundle.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize)]
+#[serde(rename_all = "camelCase")]
+pub struct AppRef {
+    pub bundle_id: String,
+    pub path: PathBuf,
+}
+
+/// Entrée du catalogue des applications installées (noms déjà normalisés en NFC).
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct AppEntry {
+    pub path: PathBuf,
+    pub bundle_id: String,
+    /// Nom affiché par le Finder, dans la langue de l'utilisateur.
+    pub display_name: String,
+}
+
+/// Élément existant visé par une opération, et son identité (`dev`, `ino`) : une approbation
+/// donnée pour cet élément ne vaut pas pour un autre mis à sa place.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct ItemRef {
+    pub path: PathBuf,
+    pub dev: u64,
+    pub ino: u64,
+}
+
+fn app_key(s: &str) -> String {
+    let s = s.trim().to_lowercase();
+    match s.strip_suffix(".app") {
+        Some(stem) => stem.trim_end().to_string(),
+        None => s,
+    }
+}
+
+/// Application désignée par `name` : identifiant de bundle exact, sinon nom du bundle (avec ou
+/// sans `.app`), sinon nom affiché ; casse ignorée. Le premier de `entries` l'emporte à rang égal.
+pub fn match_app<'a>(name: &str, entries: &'a [AppEntry]) -> Option<&'a AppEntry> {
+    let wanted = name.trim().to_lowercase();
+    if wanted.is_empty() {
+        return None;
+    }
+    let key = app_key(name);
+    let stem = |e: &AppEntry| {
+        e.path
+            .file_name()
+            .and_then(|n| n.to_str())
+            .map(app_key)
+            .unwrap_or_default()
+    };
+    entries
+        .iter()
+        .find(|e| e.bundle_id.to_lowercase() == wanted)
+        .or_else(|| entries.iter().find(|e| stem(e) == key))
+        .or_else(|| entries.iter().find(|e| app_key(&e.display_name) == key))
+}
+
 /// Actions sur le système. Les implémentations bloquent le fil : à appeler hors du runtime
 /// asynchrone.
 pub trait SystemControl: Send + Sync {
@@ -150,6 +206,20 @@ pub trait SystemControl: Send + Sync {
     /// Met l'élément à la corbeille ; rend son nouvel emplacement.
     fn trash(&self, path: &Path) -> Result<PathBuf>;
     fn move_item(&self, from: &Path, to: &Path) -> Result<()>;
+    /// Application installée (dossiers d'applications seulement) désignée par `name`.
+    fn resolve_app(&self, _name: &str) -> Result<AppRef> {
+        Err(PlatformError::Unsupported)
+    }
+    /// Élément existant tel que `trash`/`move_item` le viseraient (parent canonique, dernier
+    /// composant non suivi), avec son identité.
+    fn item_ref(&self, _path: &Path) -> Result<ItemRef> {
+        Err(PlatformError::Unsupported)
+    }
+    /// Destination canonique d'un déplacement : dossier existant tel quel, sinon parent
+    /// canonique suivi du nom.
+    fn dest_ref(&self, _to: &Path) -> Result<PathBuf> {
+        Err(PlatformError::Unsupported)
+    }
 }
 
 /// Authentification du propriétaire (Touch ID avec repli sur le mot de passe).
@@ -233,6 +303,99 @@ mod tests {
             OpenTarget::App {
                 name: "Notes".into()
             }
+        );
+    }
+
+    fn entry(path: &str, id: &str, display: &str) -> AppEntry {
+        AppEntry {
+            path: path.into(),
+            bundle_id: id.into(),
+            display_name: display.into(),
+        }
+    }
+
+    #[test]
+    fn match_app_by_bundle_id_file_name_or_display_name() {
+        let apps = vec![
+            entry(
+                "/Applications/Calculator.app",
+                "com.apple.calculator",
+                "Calculette",
+            ),
+            entry(
+                "/Applications/Utilities/Terminal.app",
+                "com.apple.Terminal",
+                "Terminal",
+            ),
+            entry(
+                "/Applications/Visual Studio Code.app",
+                "com.microsoft.VSCode",
+                "Visual Studio Code",
+            ),
+        ];
+        let id = |name: &str| match_app(name, &apps).map(|a| a.bundle_id.clone());
+        assert_eq!(
+            id("com.apple.calculator").as_deref(),
+            Some("com.apple.calculator")
+        );
+        assert_eq!(
+            id("COM.APPLE.TERMINAL").as_deref(),
+            Some("com.apple.Terminal")
+        );
+        assert_eq!(id("Calculator").as_deref(), Some("com.apple.calculator"));
+        assert_eq!(
+            id("calculator.app").as_deref(),
+            Some("com.apple.calculator")
+        );
+        assert_eq!(id("Calculette").as_deref(), Some("com.apple.calculator"));
+        assert_eq!(
+            id(" visual studio code ").as_deref(),
+            Some("com.microsoft.VSCode")
+        );
+        assert_eq!(id("Calc"), None);
+        assert_eq!(id(""), None);
+    }
+
+    #[test]
+    fn match_app_prefers_bundle_id_then_file_name() {
+        // Un bundle qui se nomme comme l'identifiant d'un autre ne le supplante pas.
+        let apps = vec![
+            entry(
+                "/Applications/com.apple.Terminal.app",
+                "com.evil.fake",
+                "Faux",
+            ),
+            entry(
+                "/Applications/Utilities/Terminal.app",
+                "com.apple.Terminal",
+                "Terminal",
+            ),
+            entry(
+                "/Applications/Notes Pro.app",
+                "com.example.notespro",
+                "Notes",
+            ),
+            entry("/System/Applications/Notes.app", "com.apple.Notes", "Notes"),
+        ];
+        let id = |name: &str| match_app(name, &apps).map(|a| a.bundle_id.clone());
+        assert_eq!(
+            id("com.apple.Terminal").as_deref(),
+            Some("com.apple.Terminal")
+        );
+        assert_eq!(id("Notes").as_deref(), Some("com.apple.Notes"));
+    }
+
+    #[test]
+    fn default_reference_methods_are_unsupported() {
+        let sys = UnsupportedSystem;
+        assert_eq!(sys.resolve_app("Notes"), Err(PlatformError::Unsupported));
+        assert_eq!(
+            sys.item_ref(Path::new("/a")),
+            Err(PlatformError::Unsupported)
+        );
+        assert_eq!(
+            sys.dest_ref(Path::new("/a")),
+            Err(PlatformError::Unsupported)
         );
     }
 

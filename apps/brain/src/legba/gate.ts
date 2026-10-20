@@ -1,7 +1,7 @@
 import type { Db } from '../db/open.js';
 import { RemoteError } from '../rpc/server.js';
 import type { ApprovalAction, CoreClient, ToolSpec } from '../tools/types.js';
-import { auditDecision, type DecisionOutcome } from './audit.js';
+import { auditDecision, auditRequest, type DecisionOutcome } from './audit.js';
 import type { ConfirmBroker } from './confirm.js';
 import { decide, effectiveRisk, type LegbaPolicy } from './policy.js';
 
@@ -43,7 +43,10 @@ export type GateResult = { verdict: 'run'; approval?: string } | { verdict: 'den
 export async function gate<I>(call: GateCall<I>, deps: GateDeps): Promise<GateResult> {
   const { spec, input } = call;
   const risk = effectiveRisk(spec);
-  const decision = decide(spec, input, { tainted: call.tainted }, deps.policy);
+  const names = spec.targets?.(input).apps ?? [];
+  // Sans application visée, aucune attente : la demande de confirmation part tout de suite.
+  const apps = names.length > 0 ? await resolveApps(deps.core, names) : [];
+  const decision = decide(spec, input, { tainted: call.tainted, apps }, deps.policy);
   const audit = (extra: { outcome?: DecisionOutcome; reason?: 'denied_tool' | 'denied_target' | 'no_approval_action' }) =>
     auditDecision(deps.db, {
       turnId: call.turnId,
@@ -57,6 +60,19 @@ export async function gate<I>(call: GateCall<I>, deps: GateDeps): Promise<GateRe
       input,
     });
 
+  if (decision.kind === 'confirm' || decision.kind === 'biometric') {
+    auditRequest(deps.db, {
+      turnId: call.turnId,
+      callId: call.callId,
+      tool: spec.name,
+      risk,
+      decision: decision.kind,
+      trigger: call.trigger,
+      tainted: call.tainted,
+      input,
+    });
+  }
+
   switch (decision.kind) {
     case 'allow':
       audit({});
@@ -65,15 +81,30 @@ export async function gate<I>(call: GateCall<I>, deps: GateDeps): Promise<GateRe
       audit({ reason: decision.reason });
       return { verdict: 'denied' };
     case 'confirm': {
-      const outcome = await deps.broker.ask({
+      const action = spec.approval?.(input);
+      const answer = await deps.broker.ask({
         turnId: call.turnId,
         tool: spec.name,
         summary: spec.summarize(input),
         risk,
         untrusted: call.tainted,
+        ...(action ? { action } : {}),
       });
-      audit({ outcome });
-      return outcome === 'approved' ? { verdict: 'run' } : { verdict: 'refused' };
+      if (answer.outcome !== 'approved') {
+        audit({ outcome: answer.outcome });
+        return { verdict: 'refused' };
+      }
+      if (!action) {
+        audit({ outcome: 'approved' });
+        return { verdict: 'run' };
+      }
+      // Action protégée : sans jeton du cœur, l'appel serait refusé par lui de toute façon.
+      if (!answer.approval) {
+        audit({ outcome: 'error' });
+        return { verdict: 'refused' };
+      }
+      audit({ outcome: 'approved' });
+      return { verdict: 'run', approval: answer.approval };
     }
     case 'biometric': {
       // Le texte de l'invite est rédigé par le cœur à partir de l'action structurée,
@@ -87,6 +118,17 @@ export async function gate<I>(call: GateCall<I>, deps: GateDeps): Promise<GateRe
       audit({ outcome });
       return outcome === 'approved' && token ? { verdict: 'run', approval: token } : { verdict: 'refused' };
     }
+  }
+}
+
+/** Identifiants de bundle des applications visées ; `undefined` si l'une n'est pas résolue. */
+async function resolveApps(core: CoreClient, names: string[]): Promise<string[] | undefined> {
+  try {
+    const ids: string[] = [];
+    for (const name of names) ids.push((await core.request('apps.resolve', { name })).bundleId);
+    return ids;
+  } catch {
+    return undefined;
   }
 }
 

@@ -13,8 +13,8 @@ export interface ToolCtx {
   callId: string;
   signal: AbortSignal;
   /**
-   * Jeton rendu par `auth.biometric` pour l'action d'`approval(input)` ; à joindre à l'appel
-   * irréversible du cœur (qui refuse sans lui). Présent seulement après une biométrie acceptée.
+   * Jeton émis par le cœur (clic ou biométrie) pour l'action d'`approval(input)` ; à joindre à
+   * l'appel protégé du cœur, qui refuse sans lui.
    */
   approval?: string;
 }
@@ -31,6 +31,8 @@ export interface ToolSpec<I = unknown, O = unknown> {
   description: string;
   risk: Risk;
   sideEffects: boolean;
+  /** Vrai si l'outil ouvre un fichier avec une application (peut lancer du code) : au moins `external`. */
+  opensFiles?: boolean;
   output: 'trusted' | 'untrusted';
   source?: string;
   input: z.ZodType<I>;
@@ -42,8 +44,9 @@ export interface ToolSpec<I = unknown, O = unknown> {
   undo?(output: O, ctx: ToolCtx): Promise<void>;
   targets?(input: I): { apps?: string[]; paths?: string[] };
   /**
-   * Obligatoire pour un outil `irreversible` : l'action exacte du cœur à faire approuver par
-   * biométrie. Sans elle, Legba refuse l'appel.
+   * Action protégée du cœur (corbeille, déplacement…) : obligatoire pour tout outil qui en
+   * appelle une, et pour tout outil `irreversible`. Le cœur la décrit lui-même et émet le jeton
+   * (clic ou biométrie) ; un tel outil n'est jamais exécuté sans demander.
    */
   approval?(input: I): ApprovalAction;
 }

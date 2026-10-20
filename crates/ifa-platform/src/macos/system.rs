@@ -10,14 +10,16 @@ use objc2::rc::Retained;
 use objc2_foundation::{NSFileManager, NSString, NSURL};
 use regex::Regex;
 
+use super::apps::{AppCatalog, InstalledApps};
 use super::open_policy::{
     open_policy, CodeSignatures, FileHeaders, HandlerResolver, HeaderReader, Launch,
     LaunchServicesHandlers, SignatureVerifier,
 };
 
 use crate::{
-    CmdOutput, CommandRunner, FoundItem, MediaAction, OpenOutcome, OpenTarget, PlatformError,
-    Player, Result, SearchKind, SearchQuery, SystemControl, VolumeAction, VolumeState,
+    match_app, AppRef, CmdOutput, CommandRunner, FoundItem, ItemRef, MediaAction, OpenOutcome,
+    OpenTarget, PlatformError, Player, Result, SearchKind, SearchQuery, SystemControl,
+    VolumeAction, VolumeState,
 };
 
 const OPEN: &str = "/usr/bin/open";
@@ -44,6 +46,7 @@ pub struct MacSystem<R: CommandRunner> {
     handlers: Arc<dyn HandlerResolver>,
     signatures: Arc<dyn SignatureVerifier>,
     headers: Arc<dyn HeaderReader>,
+    apps: Arc<dyn AppCatalog>,
 }
 
 impl<R: CommandRunner> MacSystem<R> {
@@ -63,7 +66,27 @@ impl<R: CommandRunner> MacSystem<R> {
             handlers: Arc::new(LaunchServicesHandlers),
             signatures: Arc::new(CodeSignatures),
             headers: Arc::new(FileHeaders),
+            apps: Arc::new(InstalledApps),
         }
+    }
+
+    /// Remplace le catalogue des applications installées (tests : un faux).
+    pub fn with_apps(mut self, apps: Arc<dyn AppCatalog>) -> Self {
+        self.apps = apps;
+        self
+    }
+
+    /// Dossiers où une application peut être désignée : /Applications, /System/Applications,
+    /// ~/Applications.
+    fn app_roots(&self) -> Vec<PathBuf> {
+        let mut roots = vec![
+            PathBuf::from("/Applications"),
+            PathBuf::from("/System/Applications"),
+        ];
+        if let Ok(home) = self.home() {
+            roots.push(home.join("Applications"));
+        }
+        roots
     }
 
     /// Remplace la recherche de l'application par défaut (tests : un faux).
@@ -416,10 +439,11 @@ impl<R: CommandRunner> SystemControl for MacSystem<R> {
                 }
             }
             OpenTarget::Reveal { path } => (reveal(&existing_path(path)?), OpenOutcome::Revealed),
+            // Toujours le bundle résolu : jamais un nom laissé à l'interprétation de LaunchServices.
             OpenTarget::App { name } => {
-                check_app_name(name)?;
+                let app = self.resolve_app(name)?;
                 (
-                    vec![OPEN.into(), "-a".into(), name.clone()],
+                    vec![OPEN.into(), "-a".into(), path_arg(&app.path)],
                     OpenOutcome::Opened,
                 )
             }
@@ -548,17 +572,12 @@ impl<R: CommandRunner> SystemControl for MacSystem<R> {
         let home = self.home()?;
         let from = item_path(from)?;
         check_user_item(&from, &home)?;
-        check_raw(to)?;
         // Vers un dossier existant : l'élément y est déplacé sous son nom.
+        let to = self.dest_ref(to)?;
         let dest = if to.is_dir() {
-            to.canonicalize().map_err(io_error)?.join(last_name(&from)?)
+            to.join(last_name(&from)?)
         } else {
-            let parent = to
-                .parent()
-                .ok_or_else(|| invalid("destination invalide"))?
-                .canonicalize()
-                .map_err(io_error)?;
-            parent.join(last_name(to)?)
+            to
         };
         check_user_item(&dest, &home)?;
         // Course résiduelle acceptée : entre les contrôles et `renamex_np`, un composant de la
@@ -567,6 +586,50 @@ impl<R: CommandRunner> SystemControl for MacSystem<R> {
         // écrasé ; seul un processus local de l'utilisateur, qui a déjà ses droits, pourrait
         // exploiter la fenêtre.
         rename_exclusive(&from, &dest)
+    }
+
+    fn resolve_app(&self, name: &str) -> Result<AppRef> {
+        check_app_name(name)?;
+        let roots = self.app_roots();
+        let entries: Vec<_> = self
+            .apps
+            .entries(&roots)
+            .into_iter()
+            .filter(|e| e.path.is_absolute() && roots.iter().any(|r| e.path.starts_with(r)))
+            .filter(|e| e.path.to_str().is_some())
+            .collect();
+        let found = match_app(&super::apps::nfc(name), &entries).ok_or(PlatformError::NotFound)?;
+        Ok(AppRef {
+            bundle_id: found.bundle_id.clone(),
+            path: found.path.clone(),
+        })
+    }
+
+    fn item_ref(&self, path: &Path) -> Result<ItemRef> {
+        use std::os::unix::fs::MetadataExt;
+        let item = item_path(path)?;
+        let meta = item.symlink_metadata().map_err(io_error)?;
+        Ok(ItemRef {
+            path: item,
+            dev: meta.dev(),
+            ino: meta.ino(),
+        })
+    }
+
+    fn dest_ref(&self, to: &Path) -> Result<PathBuf> {
+        check_raw(to)?;
+        let dest = if to.is_dir() {
+            to.canonicalize().map_err(io_error)?
+        } else {
+            let parent = to
+                .parent()
+                .ok_or_else(|| invalid("destination invalide"))?
+                .canonicalize()
+                .map_err(io_error)?;
+            parent.join(last_name(to)?)
+        };
+        check_utf8(&dest)?;
+        Ok(dest)
     }
 }
 
