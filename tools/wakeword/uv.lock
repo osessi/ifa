@@ -1,6 +1,6 @@
 version = 1
 revision = 3
-requires-python = "==3.11.*"
+requires-python = ">=3.11.4, <3.12"
 resolution-markers = [
     "extra != 'extra-6-ifa-ww-chatterbox' and extra == 'extra-6-ifa-ww-parity' and extra == 'extra-6-ifa-ww-train' and extra == 'extra-6-ifa-ww-tts' and extra == 'group-6-ifa-ww-dev'",
     "extra != 'extra-6-ifa-ww-chatterbox' and extra == 'extra-6-ifa-ww-parity' and extra == 'extra-6-ifa-ww-train' and extra == 'extra-6-ifa-ww-tts' and extra != 'group-6-ifa-ww-dev'",

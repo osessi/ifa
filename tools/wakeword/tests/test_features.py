@@ -347,17 +347,83 @@ def test_build_features_layout(tmp_path, read_log):
     out = features.build_features("ifa", cfg, tmp_path, embedder=FakeEmbedder(), manifest=REPO_MANIFEST)
     assert out == tmp_path / "features" / "ifa"
     meta = json.loads((out / "meta.json").read_text(encoding="utf-8"))
-    for kind in ("positive", "adversarial", "speech", "negative"):
+    for kind in ("positive", "adversarial", "speech"):
         for split in ("train", "val"):
             arr = np.load(out / f"{kind}_{split}.npy", mmap_mode="r")
             assert arr.dtype == np.float16 and arr.shape[1:] == (WINDOW, EMB_DIM)
             assert meta["counts"][f"{kind}_{split}"] == arr.shape[0]
+    # Négatifs : embeddings par fichier [M, 96] + décalages, fenêtrés à la lecture.
+    for split in ("train", "val"):
+        emb = np.load(out / f"negative_{split}_emb.npy", mmap_mode="r")
+        offsets = np.load(out / f"negative_{split}_offsets.npy")
+        assert emb.dtype == np.float16 and emb.shape[1:] == (EMB_DIM,)
+        assert offsets[0] == 0 and offsets[-1] == emb.shape[0] and np.all(np.diff(offsets) >= WINDOW)
+        assert len(offsets) - 1 == len(meta["files"][f"negative_{split}"])
+        neg = features.load_negative_set(out, split)
+        assert len(neg) == meta["counts"][f"negative_{split}"]
+        assert meta["counts"][f"negative_{split}_embeddings"] == emb.shape[0]
+        # Heures = fenêtres × pas (et non durée des fichiers).
+        assert neg.hours == pytest.approx(len(neg) * cfg.hop / SR / 3600)
+        assert meta["negative_hours"][split] == pytest.approx(neg.hours, abs=1e-6)
     assert meta["counts"]["positive_train"] + meta["counts"]["positive_val"] == 8
     assert meta["counts"]["negative_train"] > 0
     assert meta["negative_hours"]["train"] > 0
     assert meta["manifest_sha256"] == hashlib.sha256(REPO_MANIFEST.read_bytes()).hexdigest()
     assert meta["priming"] == "xorshift32:0x1FA"
     assert meta["features"] == "openwakeword-0.5.1-mel+embedding"
+
+
+def test_negative_set_windows_match_windows_of_audio(tmp_path, read_log):
+    """Les fenêtres reconstituées à la lecture = `windows_of_audio` de chaque fichier."""
+    _fake_tree(tmp_path)
+    emb = FakeEmbedder()
+    for hop in (CHUNK, 2 * CHUNK):
+        out = features.build_features("ifa", _cfg(hop=hop), tmp_path, embedder=emb, manifest=REPO_MANIFEST)
+        meta = json.loads((out / "meta.json").read_text(encoding="utf-8"))
+        neg = features.load_negative_set(out, "train")
+        assert neg.hop == hop
+        expected = [emb.windows_of_audio(augment._read_audio(tmp_path / f), hop) for f in meta["files"]["negative_train"]]
+        expected = np.concatenate(expected).astype(np.float16).astype(np.float32)
+        got = neg.windows(np.arange(len(neg)))
+        assert got.dtype == np.float32 and got.shape == expected.shape
+        np.testing.assert_array_equal(got, expected)
+        # Fenêtres d'un fichier contiguës : bornes par fichier.
+        sizes = np.diff(neg.window_offsets)
+        assert sizes.sum() == len(neg) and np.all(sizes > 0)
+        order = np.array([5, 0, len(neg) - 1])
+        np.testing.assert_array_equal(neg.windows(order), expected[order])
+
+
+def test_audio_files_skip_hidden_and_macosx(tmp_path):
+    base = tmp_path / "d"
+    keep = [_write_wav(base / "a" / "1.wav", _speech(0.1)), _write_wav(base / "b.wav", _speech(0.1))]
+    for junk in ("._b.wav", ".hidden.wav", "__MACOSX/a/._1.wav", "__MACOSX/x.wav", ".cache/c.wav", "a/.DS_Store"):
+        path = base / junk
+        path.parent.mkdir(parents=True, exist_ok=True)
+        path.write_bytes(b"\0" * 64)
+    assert sorted(features._audio_files(base)) == sorted(keep)
+
+
+def test_features_cli_honours_ifa_models_dir(tmp_path, monkeypatch):
+    from ifa_ww import cli
+
+    seen = {}
+
+    def fake_from_dir(directory, n_threads=1, *, manifest=None):
+        seen["dir"] = Path(directory)
+        raise RuntimeError("stop")
+
+    monkeypatch.setattr(features.Embedder, "from_dir", staticmethod(fake_from_dir))
+    monkeypatch.setenv("IFA_MODELS_DIR", str(tmp_path / "models"))
+    cfg = tmp_path / "c.yaml"
+    cfg.write_text("model: ifa\nfeatures:\n  counts: {positive: 0, adversarial: 0, speech: 0}\n", encoding="utf-8")
+    assert cli.main(["features", "--config", str(cfg), "--data", str(tmp_path / "data")]) == 1
+    assert seen["dir"] == tmp_path / "models"
+    monkeypatch.delenv("IFA_MODELS_DIR")
+    assert cli.main(["features", "--config", str(cfg), "--data", str(tmp_path / "data")]) == 1
+    assert seen["dir"] == tmp_path / "data" / "raw" / "openwakeword_features"
+    assert cli.main(["features", "--config", str(cfg), "--data", str(tmp_path / "data"), "--models", str(tmp_path / "m2")]) == 1
+    assert seen["dir"] == tmp_path / "m2"
 
 
 def test_validation_split_is_by_source_file(tmp_path, read_log):

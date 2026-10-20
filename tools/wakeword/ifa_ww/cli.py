@@ -155,9 +155,21 @@ def _cmd_features(args: argparse.Namespace) -> int:
     logging.basicConfig(level=logging.WARNING, format="%(levelname)s %(name)s : %(message)s")
     model, cfg = load_feature_cfg(Path(args.config))
     root = _data_root(args.data)
-    embedder = Embedder.from_dir(models_dir(args.models), cfg.n_threads, manifest=args.manifest) if args.models else None
+    # --models, sinon IFA_MODELS_DIR, sinon <données>/raw/openwakeword_features.
+    embedder = Embedder.from_dir(models_dir(args.models, root), cfg.n_threads, manifest=args.manifest)
     out = build_features(model, cfg, root, embedder=embedder, manifest=args.manifest, voices_path=args.voices)
     print(f"caractéristiques de {model} dans {out}")
+    return 0
+
+
+def _cmd_train(args: argparse.Namespace) -> int:
+    import logging
+
+    from .train import train_from_config
+
+    logging.basicConfig(level=logging.INFO, format="%(levelname)s %(name)s : %(message)s")
+    best = train_from_config(Path(args.config), _data_root(args.data), device=args.device, run=args.run, resume=args.resume)
+    print(f"meilleur point de contrôle : {best}")
     return 0
 
 
@@ -224,10 +236,18 @@ def main(argv: list[str] | None = None) -> int:
 
     p = sub.add_parser("features", help="caractéristiques mel + embedding d'un modèle (clips + négatifs)")
     p.add_argument("--config", required=True, help="configs/<modèle>.yaml")
-    p.add_argument("--models", help="dossier des modèles mel / embedding (défaut : $IFA_WW_DATA/raw/openwakeword_features)")
+    p.add_argument("--models", help="dossier des modèles mel / embedding (défaut : $IFA_MODELS_DIR, puis <données>/raw/openwakeword_features)")
     p.add_argument("--voices", type=Path, default=DEFAULT_VOICES, help="fichier des voix (locuteurs de test exclus)")
     p.add_argument("--data", help="dossier de données (défaut : $IFA_WW_DATA)")
     p.set_defaults(func=_cmd_features)
+
+    p = sub.add_parser("train", help="entraîne le classifieur d'un modèle (extra train ; reprise automatique)")
+    p.add_argument("--config", required=True, help="configs/<modèle>.yaml")
+    p.add_argument("--device", choices=("auto", "cpu", "cuda", "mps"), help="surcharge train.device")
+    p.add_argument("--run", help="nom du run (défaut : train.run, « v1 ») ; dossier runs/<modèle>/<run>/")
+    p.add_argument("--no-resume", dest="resume", action="store_false", help="efface le run et repart de zéro")
+    p.add_argument("--data", help="dossier de données (défaut : $IFA_WW_DATA)")
+    p.set_defaults(func=_cmd_train)
 
     p = sub.add_parser("golden", help="embeddings en flux d'un WAV, référence du test de parité Rust")
     p.add_argument("wav")

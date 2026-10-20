@@ -2,7 +2,7 @@
 name = "ifa-ww"
 version = "0.1.0"
 description = "Chaîne d'entraînement des modèles de mot d'éveil d'Ifa (outil de développement, non livré)."
-requires-python = "==3.11.*"
+requires-python = ">=3.11.4,<3.12"
 # numpy et scipy ne sont pas des dépendances de base : `chatterbox` exige
 # numpy<2 et `tts` numpy>=2. Ils sont épinglés dans chaque extra et dans `dev`.
 # PyYAML (MIT) : configurations `configs/<modèle>.yaml`.

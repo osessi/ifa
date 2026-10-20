@@ -19,7 +19,16 @@ onnxruntime sur CPU.
   pleine : les 16 derniers embeddings (en lot) de 4 s de bruit déterministe
   (`priming_noise`, `primed_window`).
 - Négatifs (`negative_windows`) : fenêtres glissantes de 16 embeddings sur un
-  long fichier, avec la sémantique du lot (mel par blocs, raccord exact).
+  long fichier, avec la sémantique du lot (mel par blocs, raccord exact). Le
+  jeu de caractéristiques les stocke en embeddings par fichier `[M, 96]` +
+  décalages (16 fois moins de place que les fenêtres) ; `load_negative_set`
+  les refenêtre à la lecture.
+
+Toutes les fenêtres d'entraînement sont calculées sur de l'audio réel en
+continu (mel sur tout le signal) : aucune ne suppose un état remis à zéro
+(tampon mel à 1, amorce). C'est la condition du moteur, qui garde l'état
+mel / embedding en continu sur le flux du micro, sans remise à zéro par
+segment.
 
 `build_features` écrit le jeu d'entraînement d'un modèle ; il ne lit jamais
 une source `use: "eval"` ni un split `test`, et la validation est tirée par
@@ -47,7 +56,16 @@ from .filters import allowed_clips
 from .manifest import LicenseError, ManifestError, check_training_sources, load_manifest
 from .synth import MODELS, SAMPLE_RATE, load_clip_index, load_voices
 
-__all__ = ["ChecksumError", "Embedder", "FeatureCfg", "build_features", "golden", "priming_noise"]
+__all__ = [
+    "ChecksumError",
+    "Embedder",
+    "FeatureCfg",
+    "NegativeSet",
+    "build_features",
+    "golden",
+    "load_negative_set",
+    "priming_noise",
+]
 
 log = logging.getLogger(__name__)
 
@@ -119,10 +137,13 @@ def pinned_models(manifest: Path = DEFAULT_MANIFEST) -> dict[str, str]:
     return dict(ds.sha256)
 
 
-def models_dir(arg: str | None = None) -> Path:
-    """`arg`, sinon `IFA_MODELS_DIR`, sinon `$IFA_WW_DATA/raw/openwakeword_features`."""
+def models_dir(arg: str | None = None, root: Path | None = None) -> Path:
+    """`arg`, sinon `IFA_MODELS_DIR`, sinon `<root>/raw/openwakeword_features`
+    (`root` : dossier de données, défaut `$IFA_WW_DATA`)."""
     if value := arg or os.environ.get("IFA_MODELS_DIR"):
         return Path(value).expanduser()
+    if root is not None:
+        return Path(root) / "raw" / MODELS_DATASET
     if data := os.environ.get("IFA_WW_DATA"):
         return Path(data).expanduser() / "raw" / MODELS_DATASET
     raise SystemExit(f"modèles introuvables : passer --models, ou définir IFA_MODELS_DIR ou IFA_WW_DATA (fetch {MODELS_DATASET})")
@@ -244,25 +265,41 @@ class Embedder:
             out[k] = self._emb(mels[None])[0]
         return out
 
-    def windows_of_audio(self, audio: np.ndarray, hop: int = CHUNK) -> np.ndarray:
-        """Fenêtres glissantes `[N, 16, 96]` (sémantique du lot) d'un signal."""
-        if hop <= 0 or hop % CHUNK:
-            raise ValueError(f"hop {hop} : multiple de {CHUNK} exigé")
+    def embeddings_of_audio(self, audio: np.ndarray) -> np.ndarray:
+        """Tous les embeddings `[M, 96]` d'un signal (sémantique du lot : mel sur
+        tout le signal, un embedding toutes les 8 trames)."""
         x = _scale(np.asarray(audio).reshape(-1))
         mel = self._mel_frames(x[None])
         n_emb = _n_embeddings(mel.shape[1])
-        if n_emb < WINDOW:
+        if n_emb == 0:
+            return np.zeros((0, EMB_DIM), np.float32)
+        return self._embed_at(mel, list(range(0, n_emb * MEL_STEP, MEL_STEP)))[0]
+
+    def windows_of_audio(self, audio: np.ndarray, hop: int = CHUNK) -> np.ndarray:
+        """Fenêtres glissantes `[N, 16, 96]` (sémantique du lot) d'un signal."""
+        stride = _stride(hop)
+        emb = self.embeddings_of_audio(audio)
+        if len(emb) < WINDOW:
             return np.zeros((0, WINDOW, EMB_DIM), np.float32)
-        emb = self._embed_at(mel, list(range(0, n_emb * MEL_STEP, MEL_STEP)))[0]
-        view = np.lib.stride_tricks.sliding_window_view(emb, WINDOW, axis=0)[:: hop // CHUNK]
+        view = np.lib.stride_tricks.sliding_window_view(emb, WINDOW, axis=0)[::stride]
         return np.ascontiguousarray(view.transpose(0, 2, 1))
 
     def negative_windows(self, wav: Path, hop: int = CHUNK) -> np.ndarray:
         """Fenêtres glissantes `[N, 16, 96]` d'un long fichier (WAV, FLAC, Opus,
         mp3 ; rééchantillonné à 16 kHz). Un fichier trop court n'en donne aucune."""
-        if hop <= 0 or hop % CHUNK:
-            raise ValueError(f"hop {hop} : multiple de {CHUNK} exigé")
+        _stride(hop)
         return self.windows_of_audio(augment._read_audio(Path(wav)), hop)
+
+
+def _stride(hop: int) -> int:
+    """Pas des fenêtres de négatifs, en embeddings."""
+    if hop <= 0 or hop % CHUNK:
+        raise ValueError(f"hop {hop} : multiple de {CHUNK} exigé")
+    return hop // CHUNK
+
+
+def _n_windows(n_emb: int, stride: int) -> int:
+    return 0 if n_emb < WINDOW else (n_emb - WINDOW) // stride + 1
 
 
 # --- Configuration -----------------------------------------------------------------------
@@ -356,9 +393,15 @@ def _test_speakers(root: Path, voices_path: Path) -> set[str]:
     return {v.source_speaker for p in paths if p.is_file() for v in load_voices(p) if v.split == "test" and v.source_speaker}
 
 
+def _junk(name: str) -> bool:
+    """Fichiers et dossiers cachés, métadonnées macOS (`._x`, `__MACOSX/`)."""
+    return name.startswith(".") or name == "__MACOSX"
+
+
 def _bounded(raw: Path, pattern: str, depth: int = 3) -> list[Path]:
     for d in range(depth + 1):
-        if found := sorted(p for p in raw.glob("/".join(["*"] * d + [pattern])) if p.is_dir()):
+        found = (p for p in raw.glob("/".join(["*"] * d + [pattern])) if p.is_dir())
+        if found := sorted(p for p in found if not any(_junk(part) for part in p.relative_to(raw).parts)):
             return found
     return []
 
@@ -366,8 +409,8 @@ def _bounded(raw: Path, pattern: str, depth: int = 3) -> list[Path]:
 def _audio_files(base: Path) -> list[Path]:
     out = []
     for dirpath, dirnames, filenames in os.walk(base):
-        dirnames.sort()
-        out += [Path(dirpath) / f for f in sorted(filenames) if f.lower().endswith(AUDIO_SUFFIXES)]
+        dirnames[:] = sorted(d for d in dirnames if not _junk(d))
+        out += [Path(dirpath) / f for f in sorted(filenames) if not _junk(f) and f.lower().endswith(AUDIO_SUFFIXES)]
     return out
 
 
@@ -384,7 +427,7 @@ def _mls_train(raw: Path, test_speakers: set[str]) -> list[Path]:
             raise FileNotFoundError(f"{test_dir} absent : impossible d'exclure les locuteurs de test de MLS")
         held = {p.name for split in ("test", "dev") for p in (train.parent / split / "audio").glob("*") if p.is_dir()}
         held |= {s.split(":", 1)[1] for s in test_speakers if s.startswith("mls:")}
-        for spk in sorted(p for p in (train / "audio").glob("*") if p.is_dir()):
+        for spk in sorted(p for p in (train / "audio").glob("*") if p.is_dir() and not _junk(p.name)):
             if spk.name not in held:
                 out += _audio_files(spk)
     return out
@@ -435,22 +478,26 @@ _NPY_HEADER = 128
 
 
 class _NpyWriter:
-    """`.npy` float16 `[N, 16, 96]` écrit par morceaux (N inconnu d'avance) :
-    en-tête réservé, réécrit à la fin avec la forme finale."""
+    """`.npy` float16 `[N, *row]` (fenêtres `[16, 96]` par défaut, embeddings
+    `[96]` pour les négatifs) écrit par morceaux (N inconnu d'avance) : en-tête
+    réservé, réécrit à la fin avec la forme finale."""
 
-    def __init__(self, path: Path):
+    def __init__(self, path: Path, row: tuple[int, ...] = (WINDOW, EMB_DIM)):
         self.path = Path(path)
+        self.row = tuple(row)
         self.n = 0
         self._f = open(self.path, "wb")
         self._f.write(b"\0" * _NPY_HEADER)
 
-    def append(self, windows: np.ndarray) -> None:
-        if len(windows):
-            np.ascontiguousarray(windows, dtype="<f2").tofile(self._f)
-            self.n += len(windows)
+    def append(self, rows: np.ndarray) -> None:
+        if rows.shape[1:] != self.row:
+            raise ValueError(f"{self.path.name} : lignes {rows.shape[1:]} au lieu de {self.row}")
+        if len(rows):
+            np.ascontiguousarray(rows, dtype="<f2").tofile(self._f)
+            self.n += len(rows)
 
     def close(self) -> None:
-        header = repr({"descr": "<f2", "fortran_order": False, "shape": (self.n, WINDOW, EMB_DIM)}).encode("latin1")
+        header = repr({"descr": "<f2", "fortran_order": False, "shape": (self.n, *self.row)}).encode("latin1")
         body = header.ljust(_NPY_HEADER - 10 - 1) + b"\n"
         self._f.seek(0)
         self._f.write(b"\x93NUMPY\x01\x00" + len(body).to_bytes(2, "little") + body)
@@ -509,11 +556,14 @@ def _negatives(
     root: Path,
     inputs: dict[str, list[Path]],
     writers: dict[str, _NpyWriter],
-) -> tuple[dict, dict[str, list[str]]]:
-    """Fenêtres de négatifs, jeu par jeu, jusqu'au budget d'heures de chaque
-    côté (train / val, fichier par fichier)."""
+) -> tuple[dict, dict[str, list[str]], dict[str, list[int]]]:
+    """Embeddings de négatifs, jeu par jeu, jusqu'au budget d'heures de chaque
+    côté (train / val, fichier par fichier). Heures = fenêtres × pas : ce que
+    voit réellement le classifieur. Rend aussi les décalages par fichier."""
     stats: dict[str, dict] = {}
     files: dict[str, list[str]] = {"train": [], "val": []}
+    offsets: dict[str, list[int]] = {"train": [0], "val": [0]}
+    stride = _stride(cfg.hop)
     root = Path(root)
     for ds_id, paths in inputs.items():
         hours = cfg.negatives[ds_id]
@@ -527,20 +577,21 @@ def _negatives(
                 if all(done[s] >= budget[s] for s in SPLITS):
                     break
                 continue
-            audio = augment._read_audio(by_name[name])
-            windows = embedder.windows_of_audio(audio, cfg.hop)
-            if not len(windows):
+            emb = embedder.embeddings_of_audio(augment._read_audio(by_name[name]))
+            n_win = _n_windows(len(emb), stride)
+            if not n_win:
                 continue
-            writers[split].append(windows)
-            done[split] += len(audio) / SAMPLE_RATE
-            count[split] += len(windows)
+            writers[split].append(emb)
+            offsets[split].append(offsets[split][-1] + len(emb))
+            done[split] += n_win * cfg.hop / SAMPLE_RATE
+            count[split] += n_win
             files[split].append(name)
         if not by_name:
             log.warning("%s : aucun fichier de négatifs", ds_id)
-        stats[ds_id] = {f"{s}_hours": round(done[s] / 3600, 4) for s in SPLITS} | {
+        stats[ds_id] = {f"{s}_hours": round(done[s] / 3600, 6) for s in SPLITS} | {
             f"{s}_windows": count[s] for s in SPLITS
         }
-    return stats, files
+    return stats, files, offsets
 
 
 def build_features(
@@ -552,8 +603,11 @@ def build_features(
     manifest: Path = DEFAULT_MANIFEST,
     voices_path: Path = DEFAULT_VOICES,
 ) -> Path:
-    """Écrit `<root>/features/<model>/{positive,adversarial,speech,negative}_{train,val}.npy`
-    (float16 `[N, 16, 96]`, lisibles en memmap) et `meta.json` ; rend le dossier.
+    """Écrit `<root>/features/<model>/{positive,adversarial,speech}_{train,val}.npy`
+    (float16 `[N, 16, 96]`, lisibles en memmap), `negative_{train,val}_emb.npy`
+    (float16 `[M, 96]`, embeddings des fichiers bout à bout) avec
+    `negative_{train,val}_offsets.npy` (int64 `[F + 1]`, début de chaque
+    fichier), et `meta.json` ; rend le dossier. Lecture : `load_negative_set`.
 
     Entrées : clips `clips/<model>/<kind>/train/` (le split `test` n'est jamais
     lu), négatifs `cfg.negatives` (sources `use: "train"` seulement). Validation
@@ -592,14 +646,16 @@ def build_features(
                 writer.close()
             counts[f"{kind}_{split}"] = writer.n
 
-    writers = {s: _NpyWriter(work / f"negative_{s}.npy") for s in SPLITS}
+    writers = {s: _NpyWriter(work / f"negative_{s}_emb.npy", (EMB_DIM,)) for s in SPLITS}
     try:
-        neg_stats, neg_files = _negatives(embedder, cfg, root, negatives, writers)
+        neg_stats, neg_files, neg_offsets = _negatives(embedder, cfg, root, negatives, writers)
     finally:
         for w in writers.values():
             w.close()
     for s in SPLITS:
-        counts[f"negative_{s}"] = writers[s].n
+        np.save(work / f"negative_{s}_offsets.npy", np.asarray(neg_offsets[s], np.int64))
+        counts[f"negative_{s}"] = sum(v[f"{s}_windows"] for v in neg_stats.values())
+        counts[f"negative_{s}_embeddings"] = writers[s].n
         files[f"negative_{s}"] = neg_files[s]
 
     meta = {
@@ -612,7 +668,7 @@ def build_features(
         "window": [WINDOW, EMB_DIM],
         "dtype": "float16",
         "counts": counts,
-        "negative_hours": {s: round(sum(v[f"{s}_hours"] for v in neg_stats.values()), 4) for s in SPLITS},
+        "negative_hours": {s: round(counts[f"negative_{s}"] * cfg.hop / SAMPLE_RATE / 3600, 6) for s in SPLITS},
         "negatives": neg_stats,
         "files": files,
     }
@@ -620,6 +676,60 @@ def build_features(
     shutil.rmtree(final, ignore_errors=True)
     work.replace(final)
     return final
+
+
+# --- Lecture des négatifs -------------------------------------------------------------------------
+
+
+class NegativeSet:
+    """Fenêtres de négatifs refaites à la lecture depuis les embeddings par
+    fichier : la fenêtre `i` = 16 embeddings consécutifs d'un même fichier, au
+    pas `hop` (une fenêtre ne chevauche jamais deux fichiers)."""
+
+    def __init__(self, emb: np.ndarray, offsets: np.ndarray, hop: int):
+        offsets = np.asarray(offsets, np.int64)
+        if offsets.ndim != 1 or offsets[0] != 0 or offsets[-1] != len(emb) or np.any(np.diff(offsets) < 0):
+            raise ValueError("négatifs : décalages incohérents avec les embeddings")
+        if emb.ndim != 2 or emb.shape[1] != EMB_DIM:
+            raise ValueError(f"négatifs : embeddings de forme {emb.shape} au lieu de [M, {EMB_DIM}]")
+        self.emb = emb
+        self.offsets = offsets
+        self.hop = hop
+        stride = _stride(hop)
+        per_file = np.array([_n_windows(int(n), stride) for n in np.diff(offsets)], np.int64)
+        #: début de la fenêtre `i` dans `emb`
+        self.starts = np.concatenate(
+            [offsets[f] + stride * np.arange(n, dtype=np.int64) for f, n in enumerate(per_file)] or [np.zeros(0, np.int64)]
+        )
+        #: fenêtres du fichier `f` : `window_offsets[f]:window_offsets[f + 1]`
+        self.window_offsets = np.concatenate([[0], np.cumsum(per_file)]).astype(np.int64)
+
+    def __len__(self) -> int:
+        return len(self.starts)
+
+    @property
+    def hours(self) -> float:
+        """Heures couvertes : fenêtres × pas."""
+        return len(self) * self.hop / SAMPLE_RATE / 3600
+
+    def windows(self, idx: np.ndarray) -> np.ndarray:
+        """Fenêtres `idx` : `[len(idx), 16, 96]` float32."""
+        rows = self.starts[np.asarray(idx, np.int64)][:, None] + np.arange(WINDOW)
+        order = np.argsort(rows[:, 0], kind="stable")  # lecture memmap dans l'ordre du fichier
+        out = np.empty((len(rows), WINDOW, EMB_DIM), np.float32)
+        out[order] = self.emb[rows[order].reshape(-1)].reshape(-1, WINDOW, EMB_DIM)
+        return out
+
+
+def load_negative_set(features_dir: Path, split: str) -> NegativeSet:
+    """Négatifs `train` ou `val` d'un dossier `features/<model>/` (memmap)."""
+    if split not in SPLITS:
+        raise ValueError(f"split {split!r} (attendu : {SPLITS})")
+    features_dir = Path(features_dir)
+    meta = json.loads((features_dir / "meta.json").read_text(encoding="utf-8"))
+    emb = np.load(features_dir / f"negative_{split}_emb.npy", mmap_mode="r")
+    offsets = np.load(features_dir / f"negative_{split}_offsets.npy")
+    return NegativeSet(emb, offsets, int(meta["config"]["hop"]))
 
 
 # --- « Golden » -----------------------------------------------------------------------------------

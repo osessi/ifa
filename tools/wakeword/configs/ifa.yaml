@@ -26,3 +26,22 @@ features:
   noises: true
   babble: true
   echo: false
+
+# Entraînement (python -m ifa_ww train --config configs/ifa.yaml [--device mps] [--no-resume]).
+train:
+  run: v1                       # runs/ifa/v1/
+  steps: 50000
+  batch:                        # fenêtres par lot, tirées avec remise
+    positive: 64
+    adversarial: 64
+    speech: 128
+    negative: 1024
+  lr: 1.0e-4                    # Adam ; montée sur 20 % des étapes, puis cosinus
+  warmup: 0.2
+  max_negative_weight: 1500     # poids des négatifs : de 1 à 1500 (openWakeWord)
+  layer_dim: 32
+  n_blocks: 1
+  device: auto                  # CUDA, sinon MPS, sinon CPU
+  seed: 0
+  target_fa_per_hour: 0.5        # meilleur point : rappel max sous cette cible
+  checkpoint_every: 1000        # validation + point de contrôle
