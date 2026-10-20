@@ -1,6 +1,7 @@
 //! Chaîne vocale d'Ifa. Cette crate regroupe les briques audio ; ONNX Runtime est chargé
 //! dynamiquement par [`init_onnx`] avant toute création de session.
 
+mod aec;
 mod error;
 mod gate;
 mod models;
@@ -16,6 +17,7 @@ pub mod tts;
 mod vad;
 pub mod wake;
 
+pub use aec::{EchoCanceller, AEC_TAIL_MS};
 pub use error::VoiceError;
 pub use gate::EnergyGate;
 pub use models::{ModelPaths, WhisperSize};
