@@ -424,8 +424,15 @@ pub fn find_web_areas<N: AxElement>(
 /// seuls les enfants de `AXChildren` qui suivent les lignes (`AXRows`) sont
 /// lus, par leur position (au plus [`TABLE_FILTER_WALK_MAX`]) : les
 /// colonnes par leur seul en-tête, tout autre enfant (en-tête, groupe, vue
-/// web…) entièrement. Compte inconnu ou illisible, trop d'enfants hors
-/// lignes, ou une ligne parmi eux : `Unreadable`.
+/// web…) entièrement ; l'en-tête du tableau (`AXHeader`) l'est toujours.
+/// La première et la dernière ligne du début doivent être des lignes, et
+/// les colonnes lues autant que `AXColumns`. Compte inconnu ou illisible,
+/// trop d'enfants hors lignes, une ligne parmi eux ou une borne qui n'est
+/// pas une ligne : `Unreadable`.
+///
+/// Reste accepté : une application native pourrait glisser un autre
+/// élément au milieu de ses lignes sans qu'il soit lu. Le filtre vise le
+/// contenu web, qu'une page ne peut pas placer dans un tableau natif.
 fn children_to_walk<N: AxElement>(
     el: &N,
     role: &str,
@@ -472,9 +479,11 @@ fn table_extras<N: AxElement>(
     }
     // Trop d'enfants pour les lire tous : AppKit range d'abord les lignes
     // (`AXRows`), puis les autres enfants (colonnes, en-tête…). Seuls ces
-    // derniers sont lus, par leur position. Nombre de lignes inconnu, trop
-    // d'autres enfants, une ligne parmi eux (ordre inattendu) ou une lecture
-    // en erreur : invérifiable.
+    // derniers sont lus, par leur position, avec la première et la dernière
+    // ligne du début (qui doivent être des lignes). Nombre de lignes
+    // inconnu, trop d'autres enfants, une ligne parmi eux, des bornes qui ne
+    // sont pas des lignes, des colonnes qui ne correspondent pas à
+    // `AXColumns` ou une lecture en erreur : invérifiable.
     let Some(rows) = el.count("AXRows")? else {
         return Err(AxUnreadable);
     };
@@ -482,30 +491,57 @@ fn table_extras<N: AxElement>(
     if tail > TABLE_FILTER_WALK_MAX {
         return Err(AxUnreadable);
     }
-    if tail == 0 {
-        return Ok(Vec::new());
+    if rows > 0 {
+        for index in [0, rows - 1] {
+            let bound = el
+                .children_range("AXChildren", index, 1)?
+                .ok_or(AxUnreadable)?;
+            let [bound] = bound.as_slice() else {
+                return Err(AxUnreadable);
+            };
+            if bound.role()?.as_deref() != Some("AXRow") {
+                return Err(AxUnreadable);
+            }
+        }
     }
-    let others = el
-        .children_range("AXChildren", rows, tail)?
-        .ok_or(AxUnreadable)?;
+    let others = if tail == 0 {
+        Vec::new()
+    } else {
+        el.children_range("AXChildren", rows, tail)?
+            .ok_or(AxUnreadable)?
+    };
     if others.len() != tail {
         return Err(AxUnreadable);
     }
-    let mut out = Vec::new();
+    // L'en-tête du tableau, qu'il soit ou non parmi ses enfants (il est
+    // petit : parcouru deux fois au pire).
+    let mut out: Vec<(N, bool)> = el
+        .children("AXHeader")?
+        .unwrap_or_default()
+        .into_iter()
+        .map(|h| (h, false))
+        .collect();
+    let mut columns = 0;
     for child in others {
         match child.role()?.as_deref() {
             Some("AXRow") => return Err(AxUnreadable),
             // Une colonne contient les cellules de toutes les lignes : seul
             // son en-tête est parcouru.
-            Some("AXColumn") => out.extend(
-                child
-                    .children("AXHeader")?
-                    .unwrap_or_default()
-                    .into_iter()
-                    .map(|h| (h, false)),
-            ),
+            Some("AXColumn") => {
+                columns += 1;
+                out.extend(
+                    child
+                        .children("AXHeader")?
+                        .unwrap_or_default()
+                        .into_iter()
+                        .map(|h| (h, false)),
+                );
+            }
             _ => out.push((child, false)),
         }
+    }
+    if columns != el.count("AXColumns")?.unwrap_or(0) {
+        return Err(AxUnreadable);
     }
     Ok(out)
 }

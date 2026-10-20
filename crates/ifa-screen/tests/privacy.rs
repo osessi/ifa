@@ -1261,8 +1261,10 @@ fn web_walk_large_table_reads_only_trailing_children() {
         forbidden: vec!["AXChildren"],
         ..Node::default()
     };
+    let mut table = large_table(n, vec![column.clone()]);
+    table.attrs.push(("AXColumns", vec![column]));
     assert_eq!(
-        walk(node("AXWindow", vec![large_table(n, vec![column])])),
+        walk(node("AXWindow", vec![table])),
         WebUrl::Url("https://exemple.org/".into())
     );
     // L'en-tête n'est pas un enfant du tableau, mais un groupe avec une vue
@@ -1276,6 +1278,45 @@ fn web_walk_large_table_reads_only_trailing_children() {
         walk(node("AXWindow", vec![table])),
         WebUrl::Url("https://compte.example-bank.com/".into())
     );
+}
+
+#[test]
+fn web_walk_large_table_walks_header_and_checks_bounds() {
+    let bank = Some("https://compte.example-bank.com/");
+    let n = TABLE_FILTER_WALK_MAX + 500;
+    // En-tête hors des enfants du tableau, avec une vue web : parcouru.
+    let mut table = large_table(n, vec![]);
+    table
+        .attrs
+        .push(("AXHeader", vec![node("AXGroup", vec![web(bank)])]));
+    assert_eq!(
+        walk(node("AXWindow", vec![table])),
+        WebUrl::Url("https://compte.example-bank.com/".into())
+    );
+    // Premier enfant qui n'est pas une ligne : invérifiable.
+    let mut table = large_table(n, vec![]);
+    if let Some((_, children)) = table.attrs.iter_mut().find(|(a, _)| *a == "AXChildren") {
+        children[0] = node("AXGroup", vec![web(bank)]);
+    }
+    assert_eq!(walk(node("AXWindow", vec![table])), WebUrl::Unreadable);
+    // Dernière ligne du début qui n'en est pas une : invérifiable.
+    let mut table = large_table(n, vec![]);
+    if let Some((_, children)) = table.attrs.iter_mut().find(|(a, _)| *a == "AXChildren") {
+        children[n - 1] = node("AXGroup", vec![]);
+    }
+    assert_eq!(walk(node("AXWindow", vec![table])), WebUrl::Unreadable);
+    // Colonnes lues ≠ AXColumns : invérifiable.
+    let column = || Node {
+        role: Some("AXColumn"),
+        attrs: vec![("AXHeader", vec![])],
+        ..Node::default()
+    };
+    let mut table = large_table(n, vec![column()]);
+    table.attrs.push(("AXColumns", vec![column(), column()]));
+    assert_eq!(walk(node("AXWindow", vec![table])), WebUrl::Unreadable);
+    let mut table = large_table(n, vec![column(), column()]);
+    table.attrs.push(("AXColumns", vec![column(), column()]));
+    assert_eq!(walk(node("AXWindow", vec![table])), WebUrl::NoWebArea);
 }
 
 #[test]
