@@ -3,16 +3,20 @@ import type { Db } from '../db/open.js';
 import { appendAudit } from '../audit/log.js';
 import { redact } from '../log/redact.js';
 
-/** Mots (séparés par `_`, `-`, `.`, espace ou changement de casse) qui marquent une clé sensible. */
-const SECRET_WORDS = new Set(['key', 'apikey', 'token', 'password', 'passwd', 'secret', 'passphrase']);
+/** Racines qui marquent une clé sensible, cherchées dans chaque mot de la clé. */
+const SECRET_STEMS = ['key', 'token', 'passw', 'secret', 'credential', 'auth', 'cookie', 'session', 'bearer', 'private'];
+/** Mots ordinaires qui contiennent une racine sans rien de secret. */
+const ORDINARY_WORDS = new Set(['keyboard', 'keyword', 'keywords', 'monkey', 'author', 'authors']);
 
+/** Mots séparés par `_`, `-`, `.`, espace ou changement de casse ; un seul mot sensible suffit. */
 function isSecretKey(k: string): boolean {
-  const words = k
+  return k
     .replace(/([a-z0-9])([A-Z])/g, '$1 $2')
     .split(/[\s_.\-]+/)
-    .map((w) => w.toLowerCase());
-  return words.some((w) => SECRET_WORDS.has(w));
+    .map((w) => w.toLowerCase())
+    .some((w) => !ORDINARY_WORDS.has(w) && SECRET_STEMS.some((stem) => w.includes(stem)));
 }
+
 const MAX_STRING_CHARS = 200;
 const MAX_ARGS_BYTES = 1_024;
 const MAX_DEPTH = 6;

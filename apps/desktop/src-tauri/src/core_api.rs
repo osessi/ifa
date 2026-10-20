@@ -22,6 +22,7 @@ use zeroize::Zeroize;
 
 use crate::approvals::{Accept, Approvals, Kind, APPROVAL_TTL, UNDO_TTL};
 use crate::brain::{InboundError, InboundHandler};
+use crate::denied_apps::{self, DeniedApps};
 use crate::protected::{self, Confirms, CONFIRM_WINDOW};
 
 /// Code JSON-RPC : le cerveau demande un secret hors de la liste blanche.
@@ -48,8 +49,9 @@ pub struct CoreApi {
     hardware: Arc<dyn HardwareProbe>,
     approvals: Approvals,
     confirms: Confirms,
-    /// Identifiants de bundle interdits (réglage `legba.denied_apps`), comparés sans casse.
-    denied_apps: RwLock<Vec<String>>,
+    /// Applications interdites, tenues par le cœur dans son propre fichier.
+    denied_apps: RwLock<DeniedApps>,
+    denied_apps_file: Option<PathBuf>,
     /// Dossier personnel, pour afficher les chemins en `~/…`.
     home: Option<PathBuf>,
     /// Relais des événements de l'agent vers l'interface.
@@ -157,7 +159,8 @@ impl CoreApi {
             hardware,
             approvals: Approvals::new(),
             confirms: Confirms::default(),
-            denied_apps: RwLock::new(Vec::new()),
+            denied_apps: RwLock::new(DeniedApps::NotLoaded),
+            denied_apps_file: None,
             home: std::env::var_os("HOME").map(PathBuf::from),
             ui: OnceLock::new(),
         }
@@ -176,18 +179,75 @@ impl CoreApi {
         }
     }
 
-    /// Remplace la liste des applications interdites (identifiants de bundle).
-    pub fn set_denied_apps(&self, ids: Vec<String>) {
-        let ids = ids.into_iter().map(|id| id.trim().to_lowercase()).collect();
-        *self.denied_apps.write().unwrap_or_else(|e| e.into_inner()) = ids;
+    /// Fichier de la liste des applications interdites, chargé tout de suite. Avant cet appel,
+    /// ou si le fichier est illisible ou invalide, aucune application n'est ouverte.
+    pub fn with_denied_apps_file(mut self, path: PathBuf) -> Self {
+        *self
+            .denied_apps
+            .get_mut()
+            .unwrap_or_else(|e| e.into_inner()) = denied_apps::load(&path);
+        self.denied_apps_file = Some(path);
+        self
     }
 
-    fn is_denied_app(&self, bundle_id: &str) -> bool {
-        let id = bundle_id.to_lowercase();
-        self.denied_apps
-            .read()
-            .unwrap_or_else(|e| e.into_inner())
-            .contains(&id)
+    #[cfg(test)]
+    fn with_loaded_denylist(mut self, ids: Vec<String>) -> Self {
+        *self.denied_apps.get_mut().unwrap() = DeniedApps::Loaded(ids);
+        self
+    }
+
+    /// Liste actuelle, si elle est chargée.
+    pub fn denied_apps(&self) -> Option<Vec<String>> {
+        match &*self.denied_apps.read().unwrap_or_else(|e| e.into_inner()) {
+            DeniedApps::Loaded(ids) => Some(ids.clone()),
+            _ => None,
+        }
+    }
+
+    /// Enregistre la liste choisie dans l'interface : chaque entrée est résolue en identifiant de
+    /// bundle (nom d'application installée, ou identifiant bien formé) ; une seule entrée
+    /// inconnue fait échouer l'enregistrement. Rend la liste enregistrée.
+    pub async fn save_denied_apps(&self, entries: Vec<String>) -> Result<Vec<String>, String> {
+        let path = self
+            .denied_apps_file
+            .clone()
+            .ok_or_else(|| "liste des applications interdites indisponible".to_string())?;
+        let mut ids: Vec<String> = Vec::new();
+        for entry in entries {
+            let entry = entry.trim().to_string();
+            let id = match self.resolve_app(entry.clone()).await {
+                Ok(app) => app.bundle_id,
+                Err(_) if denied_apps::is_bundle_id(&entry) => entry.clone(),
+                Err(_) => return Err(format!("application inconnue : {entry}")),
+            }
+            .to_lowercase();
+            if !ids.contains(&id) {
+                ids.push(id);
+            }
+        }
+        let to_write = ids.clone();
+        tokio::task::spawn_blocking(move || denied_apps::save(&path, &to_write))
+            .await
+            .map_err(|e| e.to_string())?
+            .map_err(|e| format!("enregistrement impossible : {e}"))?;
+        *self.denied_apps.write().unwrap_or_else(|e| e.into_inner()) =
+            DeniedApps::Loaded(ids.clone());
+        Ok(ids)
+    }
+
+    /// Refus si l'application est interdite, ou si la liste n'est pas chargée (fermé par défaut).
+    fn check_app_allowed(&self, bundle_id: &str) -> Result<(), InboundError> {
+        let denied = |message: &str| InboundError {
+            code: APP_DENIED,
+            message: message.into(),
+        };
+        match &*self.denied_apps.read().unwrap_or_else(|e| e.into_inner()) {
+            DeniedApps::Loaded(ids) if ids.contains(&bundle_id.to_lowercase()) => {
+                Err(denied("application interdite"))
+            }
+            DeniedApps::Loaded(_) => Ok(()),
+            _ => Err(denied("liste des applications interdites indisponible")),
+        }
     }
 
     #[cfg(test)]
@@ -299,19 +359,19 @@ impl CoreApi {
         Ok(answer)
     }
 
-    /// Consomme le jeton : faux s'il manque ou ne couvre pas exactement `digest`.
+    /// Consomme le jeton ; rend sa sorte. Erreur s'il manque ou ne couvre pas exactement
+    /// `digest`.
     fn require_approval(
         &self,
         approval: Option<String>,
         digest: crate::approvals::ActionDigest,
-    ) -> Result<(), InboundError> {
-        if approval.is_some_and(|t| self.approvals.consume(&t, digest, Accept::AnyApproval)) {
-            Ok(())
-        } else {
-            Err(InboundError {
+    ) -> Result<Kind, InboundError> {
+        match approval.and_then(|t| self.approvals.consume_kind(&t, digest, Accept::AnyApproval)) {
+            Some(kind) => Ok(kind),
+            None => Err(InboundError {
                 code: APPROVAL_REQUIRED,
                 message: "approbation requise".into(),
-            })
+            }),
         }
     }
 
@@ -334,13 +394,10 @@ impl CoreApi {
                 let P { target } = parse(params)?;
                 // Le cœur revérifie l'application résolue contre sa propre liste d'interdits.
                 if let OpenTarget::App { name } = &target {
+                    // Liste non chargée : refus avant même de chercher l'application.
+                    self.check_app_allowed("")?;
                     let app = self.resolve_app(name.clone()).await?;
-                    if self.is_denied_app(&app.bundle_id) {
-                        return Err(InboundError {
-                            code: APP_DENIED,
-                            message: "application interdite".into(),
-                        });
-                    }
+                    self.check_app_allowed(&app.bundle_id)?;
                 }
                 let revealed = blocking(move || {
                     sys.open(&target)
@@ -437,7 +494,7 @@ impl CoreApi {
                 if let Some((from, original)) = back {
                     if let Ok(digest) = protected::move_digest(&from, &original) {
                         result["undoToken"] =
-                            json!(self.approvals.issue(digest, Kind::Click, UNDO_TTL));
+                            json!(self.approvals.issue(digest, Kind::Undo, UNDO_TTL));
                     }
                 }
                 Ok(result)
@@ -460,8 +517,15 @@ impl CoreApi {
                     .map_err(|_| InboundError::internal())?
                     .map_err(platform_error)?
                 };
-                self.require_approval(approval, protected::move_digest(&item, &dest)?)?;
-                blocking(move || sys.move_item(&from, &to)).await?;
+                let kind =
+                    self.require_approval(approval, protected::move_digest(&item, &dest)?)?;
+                // Seul le jeton d'annulation d'une mise à la corbeille permet de sortir un élément
+                // de la corbeille.
+                if kind == Kind::Undo {
+                    blocking(move || sys.restore_from_trash(&from, &to)).await?;
+                } else {
+                    blocking(move || sys.move_item(&from, &to)).await?;
+                }
                 Ok(ok())
             }
             _ => Err(InboundError::method_not_found()),
@@ -875,6 +939,13 @@ mod tests {
         ) -> Result<(), PlatformError> {
             self.record(format!("move {} {}", from.display(), to.display()))
         }
+        fn restore_from_trash(
+            &self,
+            from: &std::path::Path,
+            to: &std::path::Path,
+        ) -> Result<(), PlatformError> {
+            self.record(format!("restore {} {}", from.display(), to.display()))
+        }
         fn resolve_app(&self, name: &str) -> Result<ifa_platform::AppRef, PlatformError> {
             let (id, path) = match name.to_lowercase().trim_end_matches(".app") {
                 "notes" | "com.apple.notes" => {
@@ -933,18 +1004,23 @@ mod tests {
             biometric,
             Arc::new(FakeHardware),
         )
+        .with_loaded_denylist(Vec::new())
     }
 
     /// En test, `CoreApi::new` ne branche jamais le vrai système : rien ne peut lancer
     /// `open`/`osascript` ni afficher Touch ID.
     #[tokio::test]
     async fn new_is_unsupported_under_test() {
-        let api = api_with(Arc::new(MemoryVault::new()));
+        let api = api_with(Arc::new(MemoryVault::new())).with_loaded_denylist(Vec::new());
         for (method, params) in [
             ("system.volume", json!({ "action": "get" })),
             (
                 "system.open",
                 json!({ "target": { "kind": "app", "name": "Notes" } }),
+            ),
+            (
+                "system.open",
+                json!({ "target": { "kind": "path", "path": "/h/a.txt" } }),
             ),
             ("auth.biometric", trash_action("/h/a.txt")),
         ] {
@@ -1190,6 +1266,26 @@ mod tests {
     }
 
     #[tokio::test]
+    async fn move_text_fits_without_cutting_destination_tail() {
+        let bio = RecordingBiometric::new(true);
+        let api = approval_api(Arc::new(FakeSystem::default()), bio.clone());
+        let from = format!("/h/{}/{}.txt", "d".repeat(120), "n".repeat(120));
+        let to = format!("/h/{}/fin-de-destination", "x".repeat(150));
+        api.request(
+            "auth.biometric",
+            json!({ "action": { "tool": "system.move", "params": { "from": from, "to": to } } }),
+        )
+        .await
+        .unwrap();
+        let text = &bio.reasons()[0];
+        assert!(text.chars().count() <= 200, "{text}");
+        assert!(text.ends_with("fin-de-destination"), "{text}");
+        assert!(text.starts_with("Ifa veut déplacer « nnn"), "{text}");
+        assert!(text.contains(".txt » (~/ddd"), "{text}");
+        assert_eq!(text.matches('…').count(), 3, "{text}");
+    }
+
+    #[tokio::test]
     async fn biometric_declined_issues_no_token() {
         let api = approval_api(
             Arc::new(FakeSystem::default()),
@@ -1318,7 +1414,7 @@ mod tests {
             *sys.calls.lock().unwrap(),
             vec![
                 "trash /h/a.txt".to_string(),
-                "move /h/.Trash/a.txt /h/a.txt".to_string()
+                "restore /h/.Trash/a.txt /h/a.txt".to_string()
             ]
         );
     }
@@ -1375,6 +1471,29 @@ mod tests {
         )
         .await
         .unwrap();
+    }
+
+    #[tokio::test]
+    async fn only_undo_token_restores_from_trash() {
+        let sys = Arc::new(FakeSystem::default());
+        let api = approval_api(sys.clone(), RecordingBiometric::new(true));
+        // Un clic ordinaire sur un déplacement depuis la corbeille passe par `move_item` (que la
+        // plateforme refuse pour une source dans la corbeille), jamais par la restauration.
+        let t = click(
+            &api,
+            "r1",
+            json!({ "tool": "system.move", "params": { "from": "/h/.Trash/a.txt", "to": "/h/a.txt" } }),
+        );
+        api.request(
+            "system.move",
+            json!({ "from": "/h/.Trash/a.txt", "to": "/h/a.txt", "approval": t }),
+        )
+        .await
+        .unwrap();
+        assert_eq!(
+            *sys.calls.lock().unwrap(),
+            vec!["move /h/.Trash/a.txt /h/a.txt".to_string()]
+        );
     }
 
     #[tokio::test]
@@ -1529,10 +1648,20 @@ mod tests {
         assert_eq!(*seen.lock().unwrap(), vec![ev]);
     }
 
+    async fn open_app(api: &CoreApi, name: &str) -> Result<Value, InboundError> {
+        api.request(
+            "system.open",
+            json!({ "target": { "kind": "app", "name": name } }),
+        )
+        .await
+    }
+
     #[tokio::test]
-    async fn apps_resolve_and_core_denylist() {
-        let sys = Arc::new(FakeSystem::default());
-        let api = approval_api(sys.clone(), RecordingBiometric::new(true));
+    async fn apps_resolve_returns_bundle() {
+        let api = approval_api(
+            Arc::new(FakeSystem::default()),
+            RecordingBiometric::new(true),
+        );
         assert_eq!(
             api.request("apps.resolve", json!({ "name": "Terminal.app" }))
                 .await
@@ -1546,27 +1675,102 @@ mod tests {
                 .code,
             PLATFORM_NOT_FOUND
         );
-        api.set_denied_apps(vec!["COM.APPLE.TERMINAL".into()]);
+    }
+
+    #[tokio::test]
+    async fn app_open_refused_until_denylist_loaded() {
+        let sys = Arc::new(FakeSystem::default());
+        // Aucun fichier de liste : rien n'est ouvert (fermé par défaut).
+        let api = approval_api(sys.clone(), RecordingBiometric::new(true));
+        let err = open_app(&api, "Notes").await.unwrap_err();
+        assert_eq!(err.code, APP_DENIED);
+        assert!(err.message.contains("indisponible"), "{}", err.message);
+        // Fichier corrompu : de même.
+        let dir = tempfile::tempdir().unwrap();
+        let file = dir.path().join("denied-apps.json");
+        std::fs::write(&file, "{ pas du json").unwrap();
+        let api = approval_api(sys.clone(), RecordingBiometric::new(true))
+            .with_denied_apps_file(file.clone());
+        assert_eq!(open_app(&api, "Notes").await.unwrap_err().code, APP_DENIED);
+        // Entrée qui n'est pas un identifiant de bundle : fichier invalide.
+        std::fs::write(&file, r#"["Terminal"]"#).unwrap();
+        let api = approval_api(sys.clone(), RecordingBiometric::new(true))
+            .with_denied_apps_file(file.clone());
+        assert_eq!(open_app(&api, "Notes").await.unwrap_err().code, APP_DENIED);
+        assert!(sys.calls.lock().unwrap().is_empty());
+        // Fichier absent (premier lancement) : liste vide, chargée.
+        let api = approval_api(sys.clone(), RecordingBiometric::new(true))
+            .with_denied_apps_file(dir.path().join("absent.json"));
+        open_app(&api, "Notes").await.unwrap();
+    }
+
+    #[tokio::test]
+    async fn denylist_saved_by_core_resolves_names_and_survives_restart() {
+        let sys = Arc::new(FakeSystem::default());
+        let dir = tempfile::tempdir().unwrap();
+        let file = dir.path().join("denied-apps.json");
+        let api = approval_api(sys.clone(), RecordingBiometric::new(true))
+            .with_denied_apps_file(file.clone());
+        // Un nom est résolu en identifiant de bundle ; un nom inconnu fait échouer tout
+        // l'enregistrement (jamais ignoré en silence).
+        assert_eq!(
+            api.save_denied_apps(vec!["Terminal".into(), "com.example.absente".into()])
+                .await,
+            Ok(vec![
+                "com.apple.terminal".to_string(),
+                "com.example.absente".to_string()
+            ])
+        );
+        assert!(api.save_denied_apps(vec!["Inconnue".into()]).await.is_err());
         for name in ["Terminal", "com.apple.Terminal"] {
             assert_eq!(
-                api.request(
-                    "system.open",
-                    json!({ "target": { "kind": "app", "name": name } })
-                )
-                .await
-                .unwrap_err()
-                .code,
+                open_app(&api, name).await.unwrap_err().code,
                 APP_DENIED,
                 "{name}"
             );
         }
-        assert!(sys.calls.lock().unwrap().is_empty());
-        api.request(
-            "system.open",
-            json!({ "target": { "kind": "app", "name": "Notes" } }),
-        )
-        .await
-        .unwrap();
+        // Un cerveau compromis n'a aucun moyen de vider la liste du cœur.
+        for (method, params) in [
+            (
+                "settings.set",
+                json!({ "key": "legba.denied_apps", "value": [] }),
+            ),
+            ("legba.denied_apps", json!({ "value": [] })),
+        ] {
+            assert_eq!(api.request(method, params).await.unwrap_err().code, -32601);
+        }
+        api.notify(
+            "settings.changed",
+            json!({ "key": "legba.denied_apps", "value": [] }),
+        );
+        assert_eq!(
+            open_app(&api, "Terminal").await.unwrap_err().code,
+            APP_DENIED
+        );
+        // Relance du cœur : la liste est relue depuis son propre fichier.
+        let again = approval_api(sys.clone(), RecordingBiometric::new(true))
+            .with_denied_apps_file(file.clone());
+        assert_eq!(
+            open_app(&again, "Terminal").await.unwrap_err().code,
+            APP_DENIED
+        );
+        open_app(&again, "Notes").await.unwrap();
+        assert_eq!(
+            *sys.calls.lock().unwrap(),
+            vec!["open App { name: \"Notes\" }".to_string()]
+        );
+    }
+
+    #[tokio::test]
+    async fn denylist_save_without_file_is_refused() {
+        let api = approval_api(
+            Arc::new(FakeSystem::default()),
+            RecordingBiometric::new(true),
+        );
+        assert!(api
+            .save_denied_apps(vec!["com.apple.Terminal".into()])
+            .await
+            .is_err());
     }
 
     #[test]

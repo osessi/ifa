@@ -1697,3 +1697,68 @@ fn owner_resolve_real_app() {
     let calc = sys.resolve_app("com.apple.calculator").unwrap();
     assert!(calc.path.starts_with("/System/Applications"), "{calc:?}");
 }
+
+#[test]
+fn restore_from_trash_only_from_user_trash_to_user_item() {
+    let (_dir, home) = canonical_tmp();
+    let (sys, runner) = system_in(&home);
+    let trash = home.join(".Trash");
+    std::fs::create_dir_all(&trash).unwrap();
+    std::fs::create_dir_all(home.join("Travail")).unwrap();
+    std::fs::write(trash.join("a.txt"), "a").unwrap();
+    // Le déplacement ordinaire refuse toujours une source dans la corbeille.
+    assert!(matches!(
+        sys.move_item(&trash.join("a.txt"), &home.join("Travail/a.txt")),
+        Err(PlatformError::InvalidInput(_))
+    ));
+    // La restauration la remet à sa place.
+    sys.restore_from_trash(&trash.join("a.txt"), &home.join("Travail/a.txt"))
+        .unwrap();
+    assert_eq!(
+        std::fs::read_to_string(home.join("Travail/a.txt")).unwrap(),
+        "a"
+    );
+    assert!(!trash.join("a.txt").exists());
+
+    // Source hors de la corbeille, ou la corbeille elle-même : refusé.
+    std::fs::write(home.join("Travail/b.txt"), "b").unwrap();
+    for from in [home.join("Travail/b.txt"), trash.clone()] {
+        assert!(
+            matches!(
+                sys.restore_from_trash(&from, &home.join("Travail/c.txt")),
+                Err(PlatformError::InvalidInput(_))
+            ),
+            "{from:?}"
+        );
+    }
+    // Destination protégée (élément caché, Library, racine du dossier personnel) : refusé.
+    std::fs::write(trash.join("d.txt"), "d").unwrap();
+    for to in [
+        home.join(".ssh/d.txt"),
+        home.join("Library/LaunchAgents/d.plist"),
+        home.join("d.txt"),
+    ] {
+        if let Some(parent) = to.parent() {
+            std::fs::create_dir_all(parent).unwrap();
+        }
+        assert!(
+            matches!(
+                sys.restore_from_trash(&trash.join("d.txt"), &to),
+                Err(PlatformError::InvalidInput(_))
+            ),
+            "{to:?}"
+        );
+    }
+    assert!(trash.join("d.txt").exists());
+    // Jamais d'écrasement.
+    std::fs::write(home.join("Travail/e.txt"), "existant").unwrap();
+    std::fs::write(trash.join("e.txt"), "e").unwrap();
+    assert!(sys
+        .restore_from_trash(&trash.join("e.txt"), &home.join("Travail/e.txt"))
+        .is_err());
+    assert_eq!(
+        std::fs::read_to_string(home.join("Travail/e.txt")).unwrap(),
+        "existant"
+    );
+    assert!(runner.calls().is_empty());
+}

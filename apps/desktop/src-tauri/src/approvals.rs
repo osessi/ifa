@@ -29,6 +29,8 @@ pub type ActionDigest = [u8; 32];
 pub enum Kind {
     Click,
     Biometric,
+    /// Annulation d'une mise à la corbeille, émise par le cœur avec son résultat.
+    Undo,
 }
 
 /// Sortes de jetons qu'une opération accepte.
@@ -132,11 +134,24 @@ impl Approvals {
         accept: Accept,
         now: Instant,
     ) -> bool {
+        self.consume_kind_at(token, digest, accept, now).is_some()
+    }
+
+    /// Comme `consume`, en rendant la sorte du jeton accepté.
+    pub fn consume_kind(&self, token: &str, digest: ActionDigest, accept: Accept) -> Option<Kind> {
+        self.consume_kind_at(token, digest, accept, Instant::now())
+    }
+
+    fn consume_kind_at(
+        &self,
+        token: &str,
+        digest: ActionDigest,
+        accept: Accept,
+        now: Instant,
+    ) -> Option<Kind> {
         let mut pending = self.pending.lock().unwrap_or_else(|e| e.into_inner());
-        match pending.remove(token) {
-            Some(p) => p.expires > now && p.digest == digest && accept.allows(p.kind),
-            None => false,
-        }
+        let p = pending.remove(token)?;
+        (p.expires > now && p.digest == digest && accept.allows(p.kind)).then_some(p.kind)
     }
 
     #[cfg(test)]

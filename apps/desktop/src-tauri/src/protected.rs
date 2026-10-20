@@ -16,8 +16,6 @@ use crate::core_api::{parse, platform_error};
 
 /// Longueur maximale du texte d'une invite ou d'une bulle de confirmation.
 pub const TEXT_MAX_CHARS: usize = 200;
-/// Longueur maximale d'un nom ou d'un chemin cité.
-const PART_MAX_CHARS: usize = 60;
 /// Délai, fixé par le cœur, pendant lequel un clic peut approuver une demande.
 pub const CONFIRM_WINDOW: Duration = Duration::from_secs(60);
 
@@ -46,6 +44,31 @@ pub fn display_text(s: &str, max: usize) -> String {
     out
 }
 
+/// Remplit `template` (chaque `{}` reçoit une partie, dans l'ordre) en élidant les parties au
+/// milieu pour que le tout tienne en `TEXT_MAX_CHARS` : les plus courtes gardent leur longueur,
+/// le reste est partagé entre les autres. Le texte fixe et la fin de chaque partie restent.
+fn fit(template: &str, parts: &[String]) -> String {
+    let pieces: Vec<&str> = template.split("{}").collect();
+    debug_assert_eq!(pieces.len(), parts.len() + 1);
+    let fixed: usize = pieces.iter().map(|p| p.chars().count()).sum();
+    let mut remaining = TEXT_MAX_CHARS.saturating_sub(fixed);
+    let lens: Vec<usize> = parts.iter().map(|p| p.chars().count()).collect();
+    let mut order: Vec<usize> = (0..parts.len()).collect();
+    order.sort_by_key(|&i| lens[i]);
+    let mut budgets = vec![0; parts.len()];
+    for (k, &i) in order.iter().enumerate() {
+        let share = remaining / (parts.len() - k);
+        budgets[i] = lens[i].min(share.max(1));
+        remaining = remaining.saturating_sub(budgets[i]);
+    }
+    let mut out = String::from(pieces[0]);
+    for (i, part) in parts.iter().enumerate() {
+        out.push_str(&display_text(part, budgets[i]));
+        out.push_str(pieces[i + 1]);
+    }
+    out
+}
+
 /// Chemin affiché : relatif au dossier personnel (`~/…`) quand il s'y trouve.
 fn display_path(path: &Path, home: Option<&Path>) -> String {
     let shown = match home.and_then(|h| path.strip_prefix(h).ok()) {
@@ -53,7 +76,7 @@ fn display_path(path: &Path, home: Option<&Path>) -> String {
         Some(rel) => format!("~/{}", rel.to_string_lossy()),
         None => path.to_string_lossy().into_owned(),
     };
-    display_text(&shown, PART_MAX_CHARS)
+    display_text(&shown, usize::MAX)
 }
 
 fn item_parts(item: &ItemRef, home: Option<&Path>) -> (String, String) {
@@ -67,7 +90,7 @@ fn item_parts(item: &ItemRef, home: Option<&Path>) -> (String, String) {
         .parent()
         .map(|d| display_path(d, home))
         .unwrap_or_default();
-    (display_text(&name, PART_MAX_CHARS), dir)
+    (display_text(&name, usize::MAX), dir)
 }
 
 fn path_str(path: &Path) -> Result<&str, InboundError> {
@@ -122,7 +145,7 @@ pub fn describe(
             let item = sys.item_ref(Path::new(&path)).map_err(platform_error)?;
             let (name, dir) = item_parts(&item, home);
             (
-                format!("Ifa veut mettre à la corbeille « {name} » ({dir})"),
+                fit("Ifa veut mettre à la corbeille « {} » ({})", &[name, dir]),
                 trash_digest(&item)?,
             )
         }
@@ -138,9 +161,9 @@ pub fn describe(
             let dest = sys.dest_ref(Path::new(&to)).map_err(platform_error)?;
             let (name, dir) = item_parts(&item, home);
             (
-                format!(
-                    "Ifa veut déplacer « {name} » ({dir}) vers {}",
-                    display_path(&dest, home)
+                fit(
+                    "Ifa veut déplacer « {} » ({}) vers {}",
+                    &[name, dir, display_path(&dest, home)],
                 ),
                 move_digest(&item, &dest)?,
             )
@@ -228,6 +251,15 @@ mod tests {
             shown.starts_with("aaaaaaaaaa…") && shown.ends_with("bbbbbbbbbb"),
             "{shown}"
         );
+    }
+
+    #[test]
+    fn fit_keeps_short_parts_and_bounds_total() {
+        let short = fit("A « {} » B {}", &["court".into(), "x".repeat(500)]);
+        assert!(short.starts_with("A « court » B xx"), "{short}");
+        assert_eq!(short.chars().count(), TEXT_MAX_CHARS);
+        let all_short = fit("A {} B {}", &["a".into(), "b".into()]);
+        assert_eq!(all_short, "A a B b");
     }
 
     #[test]

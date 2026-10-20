@@ -588,6 +588,29 @@ impl<R: CommandRunner> SystemControl for MacSystem<R> {
         rename_exclusive(&from, &dest)
     }
 
+    fn restore_from_trash(&self, from: &Path, to: &Path) -> Result<()> {
+        let home = self.home()?;
+        let from = item_path(from)?;
+        let trash = home.join(".Trash");
+        // Un élément directement ou plus bas dans la corbeille, jamais la corbeille elle-même.
+        if from == trash
+            || !from.starts_with(&trash)
+            || from
+                .components()
+                .any(|c| matches!(c, Component::ParentDir | Component::CurDir))
+        {
+            return Err(invalid("hors de la corbeille"));
+        }
+        let to = self.dest_ref(to)?;
+        let dest = if to.is_dir() {
+            to.join(last_name(&from)?)
+        } else {
+            to
+        };
+        check_user_item(&dest, &home)?;
+        rename_exclusive(&from, &dest)
+    }
+
     fn resolve_app(&self, name: &str) -> Result<AppRef> {
         check_app_name(name)?;
         let roots = self.app_roots();

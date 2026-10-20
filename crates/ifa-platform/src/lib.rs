@@ -206,6 +206,12 @@ pub trait SystemControl: Send + Sync {
     /// Met l'élément à la corbeille ; rend son nouvel emplacement.
     fn trash(&self, path: &Path) -> Result<PathBuf>;
     fn move_item(&self, from: &Path, to: &Path) -> Result<()>;
+    /// Remet un élément de la corbeille de l'utilisateur à sa place (annulation d'une mise à la
+    /// corbeille). À n'appeler qu'avec une annulation approuvée : la source doit être dans la
+    /// corbeille, la destination obéit aux règles de `move_item`.
+    fn restore_from_trash(&self, _from: &Path, _to: &Path) -> Result<()> {
+        Err(PlatformError::Unsupported)
+    }
     /// Application installée (dossiers d'applications seulement) désignée par `name`.
     fn resolve_app(&self, _name: &str) -> Result<AppRef> {
         Err(PlatformError::Unsupported)

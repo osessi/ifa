@@ -492,10 +492,32 @@ describe('Legba audit', () => {
     }) as Record<string, unknown>;
     expect(args).not.toHaveProperty('apiKey');
     expect(args.nested).toEqual({ ok: 1 });
-    // Seuls des mots entiers : « keyboard » ou « monkey » restent.
+    // Recherche par racine (pluriels et mots collés compris), sauf quelques mots ordinaires.
     expect(
-      auditArgs({ keyboard: 1, monkey: 2, api_key: 3, clientSecret: 4, PASSWORD: 5, sessionToken: 6, tokens: 7 }),
-    ).toEqual({ keyboard: 1, monkey: 2, tokens: 7 });
+      auditArgs({
+        tokens: 1,
+        apikeys: 2,
+        accesstoken: 3,
+        refreshTokens: 4,
+        clientSecret: 5,
+        privateKey: 6,
+        authorization: 7,
+        cookie: 8,
+        api_key: 9,
+        PASSWORD: 10,
+        passwd: 11,
+        credentials: 12,
+        sessionId: 13,
+        bearer: 14,
+        keyword: 15,
+        keywords: 16,
+        author: 17,
+        authors: 18,
+        keyboard: 19,
+        monkey: 20,
+        query: 21,
+      }),
+    ).toEqual({ keyword: 15, keywords: 16, author: 17, authors: 18, keyboard: 19, monkey: 20, query: 21 });
     expect(args.text).toHaveLength(200);
     expect(Buffer.byteLength(JSON.stringify(args))).toBeLessThanOrEqual(1_024);
   });

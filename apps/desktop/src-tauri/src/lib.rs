@@ -3,6 +3,7 @@
 pub mod approvals;
 pub mod brain;
 pub mod core_api;
+pub mod denied_apps;
 pub mod protected;
 pub mod window;
 
@@ -104,55 +105,63 @@ async fn settings_get(supervisor: State<'_, Supervisor>, key: String) -> Result<
 #[tauri::command]
 async fn settings_set(
     supervisor: State<'_, Supervisor>,
-    core: State<'_, Arc<core_api::CoreApi>>,
     key: String,
     value: Value,
 ) -> Result<(), String> {
+    check_settings_key(&key)?;
     supervisor
-        .call(
-            "settings.set",
-            json!({ "key": key, "value": value.clone() }),
-        )
+        .call("settings.set", json!({ "key": key, "value": value }))
         .await
-        .map_err(|e| e.to_string())?;
-    // Le cœur tient sa propre copie de la liste des applications interdites.
+        .map(|_| ())
+        .map_err(|e| e.to_string())
+}
+
+/// Réglage des applications interdites : tenu par le cœur, modifiable seulement par
+/// `denied_apps_set`.
+const DENIED_APPS_KEY: &str = "legba.denied_apps";
+
+fn check_settings_key(key: &str) -> Result<(), String> {
     if key == DENIED_APPS_KEY {
-        core.set_denied_apps(string_list(&value));
+        return Err("réglage réservé : utiliser denied_apps_set".into());
     }
     Ok(())
 }
 
-/// Réglage des applications interdites (identifiants de bundle), revérifié par le cœur.
-const DENIED_APPS_KEY: &str = "legba.denied_apps";
-
-fn string_list(value: &Value) -> Vec<String> {
-    value
-        .as_array()
-        .map(|items| {
-            items
-                .iter()
-                .filter_map(|v| v.as_str().map(String::from))
-                .collect()
-        })
-        .unwrap_or_default()
+/// Enregistre la liste des applications interdites : le cœur la résout en identifiants de
+/// bundle et l'écrit dans son propre fichier (seule source qu'il croit), puis en donne une
+/// copie au cerveau pour Legba.
+#[tauri::command]
+async fn denied_apps_set(
+    core: State<'_, Arc<core_api::CoreApi>>,
+    supervisor: State<'_, Supervisor>,
+    entries: Vec<String>,
+) -> Result<Vec<String>, String> {
+    let ids = core.save_denied_apps(entries).await?;
+    supervisor
+        .call(
+            "settings.set",
+            json!({ "key": DENIED_APPS_KEY, "value": ids }),
+        )
+        .await
+        .map_err(|e| e.to_string())?;
+    Ok(ids)
 }
 
-/// À chaque démarrage du cerveau : relit la liste des applications interdites.
-async fn sync_denied_apps(app: tauri::AppHandle) {
-    let supervisor = app.state::<Supervisor>();
-    match supervisor
-        .call("settings.get", json!({ "key": DENIED_APPS_KEY }))
-        .await
-    {
-        Ok(result) => app
-            .state::<Arc<core_api::CoreApi>>()
-            .set_denied_apps(string_list(result.get("value").unwrap_or(&Value::Null))),
-        Err(e) => log::error!("lecture des applications interdites impossible : {e}"),
-    }
+/// Liste des applications interdites telle que le cœur l'applique (absente : indisponible).
+#[tauri::command]
+fn denied_apps_get(core: State<'_, Arc<core_api::CoreApi>>) -> Option<Vec<String>> {
+    core.denied_apps()
 }
 
 /// Fenêtre autorisée à répondre aux demandes de confirmation.
 const CONFIRM_WINDOW_LABEL: &str = "orb";
+
+fn check_confirm_window(label: &str) -> Result<(), String> {
+    if label != CONFIRM_WINDOW_LABEL {
+        return Err("fenêtre non autorisée".into());
+    }
+    Ok(())
+}
 
 /// Clic sur la bulle : seul le cœur émet le jeton d'approbation, puis le transmet au cerveau.
 #[tauri::command]
@@ -163,9 +172,7 @@ async fn confirm_answer(
     request_id: String,
     approved: bool,
 ) -> Result<bool, String> {
-    if window.label() != CONFIRM_WINDOW_LABEL {
-        return Err("fenêtre non autorisée".into());
-    }
+    check_confirm_window(window.label())?;
     let params = core.answer_confirm(&request_id, approved)?;
     let result = supervisor
         .call("agent.confirm", params)
@@ -331,12 +338,16 @@ pub fn run() {
                 Arc::from(ifa_platform::default_hardware());
             let cmd = brain_command(&handle)?;
             let vault: Arc<dyn Vault> = Arc::new(KeyringVault::with_service(KEYCHAIN_SERVICE));
-            let core = Arc::new(core_api::CoreApi::with_platform(
-                vault.clone(),
-                Arc::from(ifa_platform::default_system()),
-                Arc::from(ifa_platform::default_biometric()),
-                hardware.clone(),
-            ));
+            // Liste des applications interdites chargée avant tout appel du cerveau.
+            let core = Arc::new(
+                core_api::CoreApi::with_platform(
+                    vault.clone(),
+                    Arc::from(ifa_platform::default_system()),
+                    Arc::from(ifa_platform::default_biometric()),
+                    hardware.clone(),
+                )
+                .with_denied_apps_file(data_dir.join(denied_apps::FILE_NAME)),
+            );
             {
                 let handle = handle.clone();
                 core.set_ui_sink(Box::new(move |ev| {
@@ -356,9 +367,6 @@ pub fn run() {
                 Supervisor::spawn(cmd, config, move |status| {
                     log::info!("brain-status {status:?}");
                     let _ = handle.emit("brain-status", &status);
-                    if matches!(status, BrainStatus::Ready) {
-                        tauri::async_runtime::spawn(sync_denied_apps(handle.clone()));
-                    }
                     // Une seule fois, au premier état prêt (pas à chaque redémarrage du cerveau).
                     if matches!(status, BrainStatus::Ready)
                         && !autostart_synced.swap(true, Ordering::SeqCst)
@@ -381,6 +389,8 @@ pub fn run() {
             provider_key_delete,
             provider_keys_status,
             confirm_answer,
+            denied_apps_set,
+            denied_apps_get,
             window::orb_place
         ])
         .build(tauri::generate_context!())
@@ -414,12 +424,17 @@ mod tests {
     }
 
     #[test]
-    fn denied_apps_setting_is_a_string_list() {
-        assert_eq!(
-            string_list(&json!(["com.apple.Terminal", 3, "com.x"])),
-            vec!["com.apple.Terminal".to_string(), "com.x".to_string()]
-        );
-        assert!(string_list(&json!("pas une liste")).is_empty());
+    fn denied_apps_key_is_reserved_to_the_core() {
+        assert!(check_settings_key(DENIED_APPS_KEY).is_err());
+        assert!(check_settings_key("app.autostart").is_ok());
+    }
+
+    #[test]
+    fn confirm_answer_only_from_orb_window() {
+        assert!(check_confirm_window("orb").is_ok());
+        for label in ["main", "settings", "Orb", ""] {
+            assert!(check_confirm_window(label).is_err(), "{label}");
+        }
     }
 
     #[test]
