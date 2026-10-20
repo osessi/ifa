@@ -1,4 +1,4 @@
-import { integer, sqliteTable, text } from 'drizzle-orm/sqlite-core';
+import { integer, real, sqliteTable, text } from 'drizzle-orm/sqlite-core';
 
 export const settings = sqliteTable('settings', {
   key: text('key').primaryKey(),
@@ -37,4 +37,17 @@ export const messages = sqliteTable('messages', {
   contentJson: text('content_json').notNull(),
   tainted: integer('tainted', { mode: 'boolean' }).notNull().default(false),
   localOnly: integer('local_only', { mode: 'boolean' }).notNull().default(false),
+});
+
+/** Consommation des modèles, un enregistrement par appel ; `cost_usd` nul si le prix est inconnu. */
+export const modelUsage = sqliteTable('model_usage', {
+  id: integer('id').primaryKey({ autoIncrement: true }),
+  ts: integer('ts').notNull(),
+  turnId: text('turn_id').notNull(),
+  role: text('role').notNull(),
+  provider: text('provider').notNull(),
+  model: text('model').notNull(),
+  inputTokens: integer('input_tokens').notNull(),
+  outputTokens: integer('output_tokens').notNull(),
+  costUsd: real('cost_usd'),
 });

@@ -1,3 +1,5 @@
+import { readFileSync } from 'node:fs';
+import { fileURLToPath } from 'node:url';
 import { afterEach, describe, expect, it, vi } from 'vitest';
 import { redirectConsoleToStderr } from '../src/stdio-guard.js';
 import { clearKnownSecrets, registerSecret } from '../src/log/redact.js';
@@ -75,6 +77,84 @@ describe('redirectConsoleToStderr', () => {
     console.error(new Error(`401 bad key ${KEY}`));
     const printed = err.mock.calls.map((c) => String(c[0])).join('');
     expect(printed).toContain('401 bad key [secret]');
+    expect(printed).not.toContain(KEY);
+  });
+});
+
+describe('garde de la console, avant tout import', () => {
+  const original = { ...console };
+  const originalLogger = (globalThis as { AI_SDK_LOG_WARNINGS?: unknown }).AI_SDK_LOG_WARNINGS;
+  afterEach(() => {
+    Object.assign(console, original);
+    (globalThis as { AI_SDK_LOG_WARNINGS?: unknown }).AI_SDK_LOG_WARNINGS = originalLogger;
+    clearKnownSecrets();
+    vi.restoreAllMocks();
+  });
+
+  it('main imports the guard entry module first', () => {
+    const main = readFileSync(fileURLToPath(new URL('../src/main.ts', import.meta.url)), 'utf8');
+    const firstImport = main.split('\n').find((line) => line.startsWith('import '));
+    expect(firstImport).toBe("import './console-guard.js';");
+  });
+
+  it('masks a provider SDK console.warn once the guard module is loaded', async () => {
+    const out = vi.spyOn(process.stdout, 'write').mockReturnValue(true);
+    const err = vi.spyOn(process.stderr, 'write').mockReturnValue(true);
+    vi.resetModules();
+    await import('../src/console-guard.js');
+    // Modules rechargés : le secret s'enregistre dans l'instance que la garde utilise.
+    (await import('../src/log/redact.js')).registerSecret(KEY);
+    // Sans `process.emitWarning`, le SDK écrit ses avertissements par console.warn.
+    (globalThis as { AI_SDK_LOG_WARNINGS?: unknown }).AI_SDK_LOG_WARNINGS = undefined;
+    const savedEmitWarning = process.emitWarning;
+    (process as { emitWarning?: unknown }).emitWarning = undefined;
+    try {
+      const { streamText, simulateReadableStream } = await import('ai');
+      const { MockLanguageModelV4 } = await import('ai/test');
+      const model = new MockLanguageModelV4({
+        doStream: async () => ({
+          stream: simulateReadableStream({
+            chunks: [
+              { type: 'stream-start' as const, warnings: [{ type: 'other' as const, message: `key=${KEY}` }] },
+              {
+                type: 'finish' as const,
+                usage: {
+                  inputTokens: { total: 1, noCache: 1, cacheRead: 0, cacheWrite: 0 },
+                  outputTokens: { total: 1, text: 1, reasoning: 0 },
+                },
+                finishReason: { unified: 'stop' as const, raw: undefined },
+              },
+            ],
+          }),
+        }),
+      });
+      const consoleWarn = vi.spyOn(console, 'warn');
+      await streamText({ model, prompt: 'x' }).consumeStream();
+      expect(consoleWarn).toHaveBeenCalled();
+    } finally {
+      process.emitWarning = savedEmitWarning;
+    }
+    expect(out).not.toHaveBeenCalled();
+    const printed = err.mock.calls.map((c) => String(c[0])).join('');
+    expect(printed).toContain('key=[secret]');
+    expect(printed).not.toContain(KEY);
+  });
+
+  it('routes SDK warnings through the masked log', async () => {
+    const out = vi.spyOn(process.stdout, 'write').mockReturnValue(true);
+    const err = vi.spyOn(process.stderr, 'write').mockReturnValue(true);
+    const warned = vi.spyOn(process, 'emitWarning');
+    vi.resetModules();
+    await import('../src/console-guard.js');
+    // Modules rechargés : le secret s'enregistre dans l'instance que la garde utilise.
+    (await import('../src/log/redact.js')).registerSecret(KEY);
+    const logger = (globalThis as { AI_SDK_LOG_WARNINGS?: unknown }).AI_SDK_LOG_WARNINGS;
+    expect(typeof logger).toBe('function');
+    (logger as (o: unknown) => void)({ warnings: [{ type: 'other', message: `key=${KEY}` }], provider: 'p', model: 'm' });
+    expect(warned).not.toHaveBeenCalled();
+    expect(out).not.toHaveBeenCalled();
+    const printed = err.mock.calls.map((c) => String(c[0])).join('');
+    expect(printed).toContain('key=[secret]');
     expect(printed).not.toContain(KEY);
   });
 });

@@ -1,0 +1,251 @@
+import { afterEach, describe, expect, it, vi } from 'vitest';
+import { APICallError, simulateReadableStream } from 'ai';
+import { MockLanguageModelV4 } from 'ai/test';
+import type { LanguageModelV4CallOptions, LanguageModelV4StreamPart } from '@ai-sdk/provider';
+import { createCloudModel } from '../src/models/cloud.js';
+import { baseUrlFor } from '../src/models/providers.js';
+import { ModelError, type CompleteRequest, type ToolDef } from '../src/models/types.js';
+import { clearKnownSecrets } from '../src/log/redact.js';
+
+const USAGE = {
+  inputTokens: { total: 12, noCache: 12, cacheRead: 0, cacheWrite: 0 },
+  outputTokens: { total: 7, text: 7, reasoning: 0 },
+};
+
+const FILES_OPEN: ToolDef = {
+  name: 'files_open',
+  description: 'Ouvre un fichier',
+  parameters: { type: 'object', properties: { path: { type: 'string' } }, required: ['path'] },
+};
+
+/** Modèle simulé qui rend `chunks` et garde les options de chaque appel. */
+function streaming(chunks: LanguageModelV4StreamPart[]) {
+  const calls: LanguageModelV4CallOptions[] = [];
+  const model = new MockLanguageModelV4({
+    doStream: async (options) => {
+      calls.push(options);
+      return { stream: simulateReadableStream({ chunks, initialDelayInMs: null, chunkDelayInMs: null }) };
+    },
+  });
+  return { model, calls };
+}
+
+function failing(error: unknown) {
+  return new MockLanguageModelV4({
+    doStream: async () => {
+      throw error;
+    },
+  });
+}
+
+const request = (over: Partial<CompleteRequest> = {}): CompleteRequest => ({
+  system: 'Tu es Ifa.',
+  messages: [{ role: 'user', content: 'ouvre /tmp/x' }],
+  tools: [FILES_OPEN],
+  signal: new AbortController().signal,
+  maxOutputTokens: 256,
+  ...over,
+});
+
+const cloud = (model: MockLanguageModelV4, apiKey: string | null = 'test-key-0000000000') =>
+  createCloudModel({ provider: 'anthropic', modelId: 'mock-model', apiKey }, { model });
+
+afterEach(() => {
+  clearKnownSecrets();
+  vi.restoreAllMocks();
+});
+
+describe('createCloudModel', () => {
+  it('maps_tool_calls_without_executing', async () => {
+    const { model, calls } = streaming([
+      { type: 'stream-start', warnings: [] },
+      { type: 'tool-call', toolCallId: 'c1', toolName: 'files_open', input: '{"path":"/tmp/x"}' },
+      { type: 'finish', usage: USAGE, finishReason: { unified: 'tool-calls', raw: 'tool_use' } },
+    ]);
+    const result = await cloud(model).complete(request());
+    expect(result.toolCalls).toEqual([{ id: 'c1', name: 'files_open', args: { path: '/tmp/x' } }]);
+    expect(result.finish).toBe('tool_calls');
+    expect(result.usage).toEqual({ inputTokens: 12, outputTokens: 7 });
+    // Un seul appel au modèle : aucun outil exécuté, la boucle reste maison.
+    expect(calls).toHaveLength(1);
+    expect(calls[0]!.toolChoice).toEqual({ type: 'auto' });
+    expect(calls[0]!.tools).toEqual([
+      { type: 'function', name: 'files_open', description: 'Ouvre un fichier', inputSchema: FILES_OPEN.parameters },
+    ]);
+    expect(calls[0]!.maxOutputTokens).toBe(256);
+  });
+
+  it('streams_text_deltas', async () => {
+    const { model } = streaming([
+      { type: 'stream-start', warnings: [] },
+      { type: 'text-start', id: 't' },
+      { type: 'text-delta', id: 't', delta: 'Bon' },
+      { type: 'text-delta', id: 't', delta: 'jour' },
+      { type: 'text-delta', id: 't', delta: ' !' },
+      { type: 'text-end', id: 't' },
+      { type: 'finish', usage: USAGE, finishReason: { unified: 'stop', raw: 'end_turn' } },
+    ]);
+    const deltas: string[] = [];
+    const result = await cloud(model).complete(request({ onTextDelta: (d) => deltas.push(d) }));
+    expect(deltas).toEqual(['Bon', 'jour', ' !']);
+    expect(result.text).toBe('Bonjour !');
+    expect(result.toolCalls).toEqual([]);
+    expect(result.finish).toBe('stop');
+  });
+
+  it('maps_finish_reasons', async () => {
+    const finish = async (unified: 'length' | 'content-filter' | 'other') => {
+      const { model } = streaming([
+        { type: 'finish', usage: USAGE, finishReason: { unified, raw: undefined } },
+      ]);
+      return (await cloud(model).complete(request())).finish;
+    };
+    expect(await finish('length')).toBe('length');
+    expect(await finish('content-filter')).toBe('refusal');
+    expect(await finish('other')).toBe('stop');
+  });
+
+  it('converts_history_with_stable_prefix', async () => {
+    const { model, calls } = streaming([
+      { type: 'finish', usage: USAGE, finishReason: { unified: 'stop', raw: undefined } },
+    ]);
+    const client = cloud(model);
+    const messages: CompleteRequest['messages'] = [
+      { role: 'user', content: 'ouvre /tmp/x' },
+      { role: 'assistant', content: 'Je l’ouvre.', toolCalls: [{ id: 'c1', name: 'files_open', args: { path: '/tmp/x' } }] },
+      { role: 'tool', callId: 'c1', name: 'files_open', content: '{"opened":true}' },
+    ];
+    await client.complete(request({ messages }));
+    await client.complete(request({ messages: [...messages, { role: 'user', content: 'merci' }] }));
+    expect(calls[0]!.prompt).toEqual([
+      { role: 'system', content: 'Tu es Ifa.' },
+      { role: 'user', content: [{ type: 'text', text: 'ouvre /tmp/x' }] },
+      {
+        role: 'assistant',
+        content: [
+          { type: 'text', text: 'Je l’ouvre.' },
+          { type: 'tool-call', toolCallId: 'c1', toolName: 'files_open', input: { path: '/tmp/x' } },
+        ],
+      },
+      {
+        role: 'tool',
+        content: [
+          { type: 'tool-result', toolCallId: 'c1', toolName: 'files_open', output: { type: 'text', value: '{"opened":true}' } },
+        ],
+      },
+    ]);
+    // Préfixe identique d'un appel à l'autre (cache des fournisseurs).
+    expect(calls[1]!.prompt.slice(0, 4)).toEqual(calls[0]!.prompt);
+    expect(calls[1]!.tools).toEqual(calls[0]!.tools);
+  });
+
+  it('auth_error_is_bad_key_and_redacted', async () => {
+    // Clé sans motif reconnaissable : seul l'enregistrement par createCloudModel la masque.
+    const key = 'zq9-test-key-without-pattern';
+    const stderr = vi.spyOn(process.stderr, 'write').mockReturnValue(true);
+    const consoleError = vi.spyOn(console, 'error').mockImplementation(() => {});
+    const model = failing(
+      new APICallError({
+        message: `Invalid x-api-key: ${key}`,
+        url: 'https://api.example.test/v1/messages',
+        requestBodyValues: {},
+        statusCode: 401,
+        responseBody: `{"error":"bad key ${key}"}`,
+      }),
+    );
+    const error = await cloud(model, key).complete(request()).catch((e: unknown) => e);
+    expect(error).toBeInstanceOf(ModelError);
+    expect((error as ModelError).code).toBe('bad_key');
+    for (const text of [(error as Error).message, String((error as Error).stack), JSON.stringify(error)]) {
+      expect(text).not.toContain(key);
+    }
+    expect((error as Error).message).toContain('[secret]');
+    // Le SDK n'imprime pas l'erreur lui-même.
+    expect(consoleError).not.toHaveBeenCalled();
+    expect(stderr.mock.calls.map((c) => String(c[0])).join('')).not.toContain(key);
+  });
+
+  it('maps_rate_limit_offline_and_missing_key', async () => {
+    const code = async (model: MockLanguageModelV4, apiKey: string | null = 'test-key-0000000000') =>
+      ((await cloud(model, apiKey).complete(request()).catch((e: unknown) => e)) as ModelError).code;
+    const apiError = (statusCode: number) =>
+      new APICallError({ message: 'x', url: 'https://api.example.test', requestBodyValues: {}, statusCode, isRetryable: false });
+    expect(await code(failing(apiError(429)))).toBe('rate_limited');
+    expect(await code(failing(apiError(403)))).toBe('bad_key');
+    expect(await code(failing(apiError(500)))).toBe('provider');
+    const refused = Object.assign(new TypeError('fetch failed'), { cause: { code: 'ECONNREFUSED' } });
+    expect(await code(failing(refused))).toBe('offline');
+    const { model } = streaming([]);
+    expect(await code(model, null)).toBe('bad_key');
+  });
+
+  it('rethrows_cancellation', async () => {
+    const controller = new AbortController();
+    const model = new MockLanguageModelV4({
+      doStream: async ({ abortSignal }) => {
+        controller.abort();
+        abortSignal?.throwIfAborted();
+        throw new Error('unreachable');
+      },
+    });
+    const error = await cloud(model).complete(request({ signal: controller.signal })).catch((e: unknown) => e);
+    expect(error).not.toBeInstanceOf(ModelError);
+    expect((error as Error).name).toBe('AbortError');
+  });
+
+  it('ollama_loopback_is_offline', () => {
+    const ollama = (baseUrl: string) =>
+      createCloudModel({ provider: 'ollama', modelId: 'qwen3:4b', apiKey: null, baseUrl });
+    expect(ollama('http://127.0.0.1:11434/v1').online).toBe(false);
+    expect(ollama('http://localhost:11434/v1').online).toBe(false);
+    expect(ollama('http://[::1]:11434/v1').online).toBe(false);
+    expect(ollama('http://192.168.1.5:11434/v1').online).toBe(true);
+    expect(ollama('http://127.0.0.1.example.com:11434/v1').online).toBe(true);
+    // Sans réglage : `models.ollama.base_url` par défaut, sur la boucle locale.
+    expect(createCloudModel({ provider: 'ollama', modelId: 'qwen3:4b', apiKey: null }).online).toBe(false);
+    expect(createCloudModel({ provider: 'deepseek', modelId: 'm', apiKey: 'k' }).online).toBe(true);
+  });
+
+  it('dashscope_uses_openai_compatible', async () => {
+    const key = 'sk-dashscope-test-0000000000';
+    const seen: { url: string; headers: Headers; body: Record<string, unknown> }[] = [];
+    const sse = [
+      { id: '1', object: 'chat.completion.chunk', created: 1, model: 'm', choices: [{ index: 0, delta: { role: 'assistant', content: 'ok' }, finish_reason: null }] },
+      { id: '1', object: 'chat.completion.chunk', created: 1, model: 'm', choices: [{ index: 0, delta: {}, finish_reason: 'stop' }], usage: { prompt_tokens: 3, completion_tokens: 1, total_tokens: 4 } },
+    ]
+      .map((c) => `data: ${JSON.stringify(c)}\n\n`)
+      .join('')
+      .concat('data: [DONE]\n\n');
+    const fetch = vi.fn(async (input: string | URL | Request, init?: RequestInit) => {
+      seen.push({ url: String(input), headers: new Headers(init?.headers), body: JSON.parse(String(init?.body)) });
+      return new Response(sse, { status: 200, headers: { 'content-type': 'text/event-stream' } });
+    }) as unknown as typeof globalThis.fetch;
+
+    const custom = createCloudModel(
+      { provider: 'dashscope', modelId: 'qwen-test', apiKey: key, baseUrl: 'https://ws.example.test/compatible-mode/v1' },
+      { fetch },
+    );
+    const result = await custom.complete(request({ tools: [] }));
+    expect(result.text).toBe('ok');
+    expect(result.usage).toEqual({ inputTokens: 3, outputTokens: 1 });
+    expect(seen[0]!.url).toBe('https://ws.example.test/compatible-mode/v1/chat/completions');
+    expect(seen[0]!.headers.get('authorization')).toBe(`Bearer ${key}`);
+    expect(seen[0]!.body.model).toBe('qwen-test');
+    expect(custom).toMatchObject({ kind: 'cloud', provider: 'dashscope', modelId: 'qwen-test', online: true });
+
+    // Sans réglage : point d'accès international.
+    await createCloudModel({ provider: 'dashscope', modelId: 'qwen-test', apiKey: key }, { fetch }).complete(
+      request({ tools: [] }),
+    );
+    expect(seen[1]!.url).toBe('https://dashscope-intl.aliyuncs.com/compatible-mode/v1/chat/completions');
+  });
+
+  it('base_urls_from_settings', () => {
+    const none = { get: () => null };
+    expect(baseUrlFor('dashscope', none)).toBe('https://dashscope-intl.aliyuncs.com/compatible-mode/v1');
+    expect(baseUrlFor('ollama', none)).toBe('http://127.0.0.1:11434/v1');
+    expect(baseUrlFor('anthropic', none)).toBeUndefined();
+    const set = { get: (k: string) => (k === 'models.dashscope.base_url' ? 'https://ws.example.test/v1' : null) };
+    expect(baseUrlFor('dashscope', set)).toBe('https://ws.example.test/v1');
+  });
+});

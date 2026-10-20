@@ -23,6 +23,23 @@ export function redirectConsoleToStderr(): void {
   }
 }
 
+/**
+ * Avertissements du Vercel AI SDK (et des fournisseurs qui suivent la même convention) : par
+ * défaut `process.emitWarning`, que Node imprime sur stderr sans masque. Ils passent ici par
+ * le journal, masqué.
+ */
+export function routeSdkWarnings(): void {
+  (globalThis as { AI_SDK_LOG_WARNINGS?: unknown }).AI_SDK_LOG_WARNINGS = (options: {
+    warnings: unknown[];
+    provider?: string;
+    model?: string;
+  }) => {
+    for (const warning of options.warnings) {
+      log.warn('ai-sdk', options.provider ?? '', options.model ?? '', warning);
+    }
+  };
+}
+
 /** Logs fatal errors on stderr; an uncaught exception also ends the process (non-zero). */
 export function installProcessGuards(): void {
   process.on('uncaughtException', (err) => {
