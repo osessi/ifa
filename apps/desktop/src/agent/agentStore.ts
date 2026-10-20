@@ -1,4 +1,5 @@
 import { agentEventSchema, type AgentEventMessage, type BrainStatus, type Risk, type Role } from '@ifa/protocol';
+import fr from '../i18n/fr.json';
 
 /** Délais de la bulle et de l'orbe (spec §12). */
 export const HIDE_AFTER_MS = 8_000;
@@ -43,6 +44,8 @@ export interface AgentUiState {
   notices: Notice[];
   undo: UndoOffer | null;
   undoResult: 'restored' | 'failed' | null;
+  /** Réponse à une confirmation non transmise (demande expirée, inconnue, cerveau relancé). */
+  confirmLost: boolean;
   error: { code: string; message: string } | null;
   /** La bulle peut se masquer (minuteur de 8 s, suspendu au survol). */
   hideArmed: boolean;
@@ -55,7 +58,8 @@ export type UiAction =
   | { kind: 'ui:error_expired' }
   | { kind: 'ui:dismiss' }
   | { kind: 'ui:undo_expired'; callId: string }
-  | { kind: 'ui:undo_result'; callId: string; ok: boolean };
+  | { kind: 'ui:undo_result'; callId: string; ok: boolean }
+  | { kind: 'ui:confirm_lost'; requestId: string };
 
 export type AgentInput = AgentEventMessage | UiAction;
 
@@ -70,6 +74,7 @@ const emptyTurn = {
   notices: [],
   undo: null,
   undoResult: null,
+  confirmLost: false,
   error: null,
   hideArmed: false,
   dismissed: false,
@@ -92,10 +97,38 @@ export function parseAgentEvent(payload: unknown): AgentEventMessage | null {
   return ev;
 }
 
+/** Erreur du cœur à `agent_confirm` quand l'approbation arrive trop tôt (carte gardée). */
+export const CONFIRM_TOO_FAST_ERROR = 'réponse trop rapide';
+
+/**
+ * Issue d'`agent_confirm` : `sent` (le cerveau l'a reçue) ; `too_fast` (le cœur refuse une
+ * approbation trop rapide, la carte reste et peut être recliquée) ; `lost` dans tous les autres
+ * cas (demande inconnue, expirée, déjà close, cerveau injoignable) : la carte est retirée.
+ */
+export function confirmReply(result: { ok: boolean } | { error: unknown }): 'sent' | 'too_fast' | 'lost' {
+  if ('ok' in result) return result.ok ? 'sent' : 'lost';
+  return result.error === CONFIRM_TOO_FAST_ERROR ? 'too_fast' : 'lost';
+}
+
 function onUi(state: AgentUiState, a: UiAction): AgentUiState {
   switch (a.kind) {
-    case 'ui:brain':
-      return { ...state, brain: a.status.kind };
+    case 'ui:brain': {
+      if (a.status.kind === 'ready') return { ...state, brain: a.status.kind };
+      // Cerveau arrêté ou relancé : le tour en cours, sa confirmation et les annulations
+      // proposées (gardées en mémoire par le cerveau) sont perdus.
+      const s = { ...state, brain: a.status.kind, undo: null };
+      if (!turnRunning(state) && state.confirm === null) return s;
+      return {
+        ...s,
+        phase: 'error',
+        confirm: null,
+        error: { code: 'interrupted', message: fr.bubble.interrupted },
+        hideArmed: true,
+      };
+    }
+    case 'ui:confirm_lost':
+      if (state.confirm?.requestId !== a.requestId) return state;
+      return { ...state, confirm: null, confirmLost: true, phase: turnRunning(state) ? 'thinking' : state.phase };
     case 'ui:error_expired':
       return state.phase === 'error' ? { ...state, phase: 'idle' } : state;
     case 'ui:dismiss':
@@ -178,6 +211,7 @@ export function bubbleVisible(s: AgentUiState): boolean {
     s.notices.length > 0 ||
     s.undo !== null ||
     s.undoResult !== null ||
+    s.confirmLost ||
     // Les données quittent la machine : l'utilisateur le voit dès le routage.
     (s.route?.online === true && !s.answerHidden)
   );

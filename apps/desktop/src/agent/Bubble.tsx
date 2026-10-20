@@ -11,6 +11,7 @@ import {
   armingReset,
   bubbleVisible,
   confirmArmed,
+  confirmReply,
   turnRunning,
   type AgentUiState,
   type ConfirmCard,
@@ -88,11 +89,11 @@ function useArming(card: HTMLElement | null) {
   };
 }
 
-function ConfirmBox({ card }: { card: ConfirmCard }) {
+function ConfirmBox({ card, onLost }: { card: ConfirmCard; onLost: (requestId: string) => void }) {
   const [el, setEl] = useState<HTMLElement | null>(null);
   const { armed, handlers } = useArming(el);
   const [busy, setBusy] = useState(false);
-  const [failed, setFailed] = useState(false);
+  const [tooFast, setTooFast] = useState(false);
   const [expired, setExpired] = useState(() => Date.now() >= card.expiresAt);
   useEffect(() => {
     const ms = card.expiresAt - Date.now();
@@ -103,13 +104,18 @@ function ConfirmBox({ card }: { card: ConfirmCard }) {
 
   const answer = async (approved: boolean) => {
     setBusy(true);
-    setFailed(false);
-    try {
-      await invoke<boolean>('agent_confirm', { requestId: card.requestId, approved });
-    } catch {
-      setFailed(true);
-      setBusy(false);
-    }
+    setTooFast(false);
+    const reply = confirmReply(
+      await invoke<boolean>('agent_confirm', { requestId: card.requestId, approved }).then(
+        (ok) => ({ ok: ok === true }),
+        (error: unknown) => ({ error }),
+      ),
+    );
+    // Transmise : la carte se ferme à l'événement `confirm_closed`.
+    if (reply === 'sent') return;
+    if (reply === 'lost') return onLost(card.requestId);
+    setTooFast(true);
+    setBusy(false);
   };
   const titleId = `confirm-${card.requestId}`;
   return (
@@ -123,7 +129,7 @@ function ConfirmBox({ card }: { card: ConfirmCard }) {
         {fmt(fr.bubble.confirm.risk, { risk: fr.risk[card.risk] })}
         {card.untrusted && <span className="tag tag-warn">{fr.bubble.confirm.untrusted}</span>}
       </p>
-      {failed && <p className="note note-error">{fr.bubble.confirm.failed}</p>}
+      {tooFast && <p className="note note-error">{fr.bubble.confirm.tooFast}</p>}
       <div className="actions">
         <button type="button" className="btn" disabled={busy || expired || !armed} onClick={() => void answer(false)}>
           {fr.bubble.confirm.refuse}
@@ -256,7 +262,15 @@ export function Bubble() {
 
         {ui.error && <p className="note note-error">{ui.error.message}</p>}
 
-        {ui.confirm && <ConfirmBox key={ui.confirm.requestId} card={ui.confirm} />}
+        {ui.confirmLost && <p className="note note-error">{fr.bubble.confirm.lost}</p>}
+
+        {ui.confirm && (
+          <ConfirmBox
+            key={ui.confirm.requestId}
+            card={ui.confirm}
+            onLost={(requestId) => dispatch({ kind: 'ui:confirm_lost', requestId })}
+          />
+        )}
 
         {(ui.undo || ui.undoResult) && (
           <div className="actions actions-start">

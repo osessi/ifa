@@ -1,5 +1,6 @@
 import { describe, expect, it, vi } from 'vitest';
 import type { AgentEventMessage } from '@ifa/protocol';
+import fr from '../i18n/fr.json';
 import { orbStateFromAgent } from '../orb/orbState';
 import {
   CONFIRM_ARM_MS,
@@ -7,8 +8,10 @@ import {
   armingLeave,
   armingPointer,
   armingReset,
+  CONFIRM_TOO_FAST_ERROR,
   bubbleVisible,
   confirmArmed,
+  confirmReply,
   scheduleErrorExpiry,
   initialAgentUi,
   parseAgentEvent,
@@ -184,6 +187,60 @@ describe('reduceAgent', () => {
       { kind: 'route', turnId: T, role: 'local_simple', provider: 'local', model: 'm', online: false, reason: 'classified' },
     ]);
     expect(bubbleVisible(local)).toBe(false);
+  });
+});
+
+describe('brain restart', () => {
+  const restarting: AgentInput = { kind: 'ui:brain', status: { kind: 'restarting', attempt: 1, delayMs: 500 } };
+
+  it('ends the running turn and drops its card', () => {
+    const s = run([ready, { kind: 'state', turnId: T, state: 'thinking' }, confirm, restarting]);
+    expect(s.brain).toBe('restarting');
+    expect(s.phase).toBe('error');
+    expect(s.confirm).toBeNull();
+    expect(s.error).toEqual({ code: 'interrupted', message: fr.bubble.interrupted });
+    expect(s.hideArmed).toBe(true);
+    expect(bubbleVisible(s)).toBe(true);
+    // Le cerveau revenu, l'orbe ne reste pas bloquée sur « réfléchit ».
+    expect(orbStateFromAgent(reduceAgent(s, ready), 'thinking')).toBe('error');
+    // Le tour suivant repart de zéro.
+    const next = run([ready, { kind: 'state', turnId: 't2', state: 'routing' }], s);
+    expect(next).toMatchObject({ turnId: 't2', phase: 'routing', error: null });
+  });
+
+  it('forgets undo offers but leaves a finished turn alone', () => {
+    const done = run([
+      ready,
+      { kind: 'tool', turnId: T, callId: 'c1', tool: 'files_trash', status: 'ok', undoable: true },
+      { kind: 'done', turnId: T, text: 'Fait.', conversationId: 'c', show: true, speak: false },
+    ]);
+    expect(done.undo).not.toBeNull();
+    const s = reduceAgent(done, { kind: 'ui:brain', status: { kind: 'failed', message: 'x' } });
+    expect(s).toMatchObject({ phase: 'done', text: 'Fait.', undo: null, error: null, brain: 'failed' });
+  });
+});
+
+describe('confirm reply', () => {
+  it('classifies the core and brain answers', () => {
+    expect(confirmReply({ ok: true })).toBe('sent');
+    expect(confirmReply({ ok: false })).toBe('lost');
+    expect(confirmReply({ error: CONFIRM_TOO_FAST_ERROR })).toBe('too_fast');
+    expect(confirmReply({ error: 'demande expirée' })).toBe('lost');
+    expect(confirmReply({ error: 'demande inconnue' })).toBe('lost');
+    expect(confirmReply({ error: new Error('cerveau injoignable') })).toBe('lost');
+  });
+
+  it('a lost answer drops the card with its message', () => {
+    const s = run([ready, { kind: 'state', turnId: T, state: 'thinking' }, confirm]);
+    expect(reduceAgent(s, { kind: 'ui:confirm_lost', requestId: 'autre' })).toBe(s);
+    const lost = reduceAgent(s, { kind: 'ui:confirm_lost', requestId: 'r1' });
+    expect(lost).toMatchObject({ confirm: null, confirmLost: true, phase: 'thinking' });
+    expect(bubbleVisible(lost)).toBe(true);
+  });
+
+  it('too fast says to retry, never that the request expired', () => {
+    expect(fr.bubble.confirm.tooFast).toBe('Trop rapide, réessayez.');
+    expect(fr.bubble.confirm.tooFast).not.toMatch(/expir/);
   });
 });
 

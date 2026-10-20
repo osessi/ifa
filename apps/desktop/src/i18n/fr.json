@@ -29,6 +29,7 @@
     "working": "Ifa réfléchit…",
     "stop": "Arrêter",
     "close": "Fermer",
+    "interrupted": "Ifa a redémarré : la demande en cours est interrompue. Réessayez.",
     "suspicious": "Contenu suspect : un résultat contient des instructions inhabituelles. Ifa vous demandera de confirmer toute action.",
     "notice": {
       "cap_reached": "Plafond quotidien atteint : seuls les modèles locaux répondent.",
@@ -42,7 +43,8 @@
       "refuse": "Refuser",
       "countdown": "{seconds} s",
       "expired": "Délai écoulé",
-      "failed": "Réponse non transmise : la demande a peut-être expiré."
+      "tooFast": "Trop rapide, réessayez.",
+      "lost": "Réponse non transmise : la demande a expiré ou n’est plus valable."
     },
     "undo": {
       "button": "Annuler",
