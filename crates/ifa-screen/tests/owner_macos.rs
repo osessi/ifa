@@ -4,7 +4,7 @@
 
 use ifa_screen::{
     default_displays, default_permissions, default_windows, privacy_verdict, PermissionState,
-    PrivacyRules,
+    PrivacyRules, WebUrl,
 };
 
 #[test]
@@ -56,7 +56,7 @@ fn owner_list_windows() {
     let windows = source.windows();
     let front = source.frontmost();
     let front_pid = front.as_ref().ok().and_then(|a| a.as_ref()).map(|a| a.pid);
-    let url = front_pid.and_then(|pid| source.focused_window_url(pid));
+    let url = front_pid.map_or(WebUrl::Unreadable, |pid| source.focused_window_url(pid));
     // Pas de titres ni d'URL dans la sortie : seulement des comptes.
     println!(
         "fenêtres : {:?} ; application active : {:?} ; URL lue : {}",
@@ -64,7 +64,7 @@ fn owner_list_windows() {
         front
             .as_ref()
             .map(|a| a.as_ref().map(|a| a.bundle_id.clone())),
-        url.is_some()
+        matches!(url, WebUrl::Url(_))
     );
     if cfg!(target_os = "macos") {
         let windows = windows.expect("liste des fenêtres");
@@ -89,7 +89,7 @@ fn owner_list_windows() {
         let verdict = privacy_verdict(
             &windows,
             Some(&front),
-            url.as_deref(),
+            &url,
             &PrivacyRules::new(std::process::id() as i32),
             main.bounds,
         );

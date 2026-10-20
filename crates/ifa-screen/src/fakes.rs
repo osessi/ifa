@@ -7,7 +7,7 @@ use crate::capture::{CaptureRequest, ScreenCapture};
 use crate::geometry::{DisplayLayout, DisplaySource};
 use crate::image::RawFrame;
 use crate::permissions::{PermissionProbe, PermissionRequester};
-use crate::privacy::WindowSource;
+use crate::privacy::{WebUrl, WindowSource};
 use crate::types::{
     AppInfo, DisplayInfo, Permission, PermissionState, PermissionStatus, Rect, WindowInfo,
 };
@@ -119,11 +119,11 @@ impl DisplaySource for FakeDisplays {
 pub struct FakeWindows {
     pub windows: Mutex<Vec<WindowInfo>>,
     pub frontmost: Mutex<Option<AppInfo>>,
-    pub url: Mutex<Option<String>>,
+    pub url: Mutex<WebUrl>,
 }
 
 impl FakeWindows {
-    pub fn new(windows: Vec<WindowInfo>, frontmost: Option<AppInfo>, url: Option<String>) -> Self {
+    pub fn new(windows: Vec<WindowInfo>, frontmost: Option<AppInfo>, url: WebUrl) -> Self {
         Self {
             windows: Mutex::new(windows),
             frontmost: Mutex::new(frontmost),
@@ -139,7 +139,7 @@ impl FakeWindows {
         *self.frontmost.lock().unwrap() = app;
     }
 
-    pub fn set_url(&self, url: Option<String>) {
+    pub fn set_url(&self, url: WebUrl) {
         *self.url.lock().unwrap() = url;
     }
 }
@@ -153,11 +153,12 @@ impl WindowSource for FakeWindows {
         Ok(self.frontmost.lock().unwrap().clone())
     }
 
-    /// L'URL réglée, seulement si `pid` est l'application active du faux.
-    fn focused_window_url(&self, pid: i32) -> Option<String> {
+    /// L'adresse réglée, seulement si `pid` est l'application active du
+    /// faux (sinon `Unreadable`, comme l'implémentation réelle).
+    fn focused_window_url(&self, pid: i32) -> WebUrl {
         let front = self.frontmost.lock().unwrap().as_ref().map(|a| a.pid);
         if front != Some(pid) {
-            return None;
+            return WebUrl::Unreadable;
         }
         self.url.lock().unwrap().clone()
     }
@@ -277,7 +278,7 @@ mod tests {
         let fake = FakeWindows::default();
         assert_eq!(fake.windows().unwrap(), vec![]);
         assert_eq!(fake.frontmost().unwrap(), None);
-        assert_eq!(fake.focused_window_url(7), None);
+        assert_eq!(fake.focused_window_url(7), WebUrl::Unreadable);
 
         let app = AppInfo {
             pid: 7,
@@ -294,14 +295,14 @@ mod tests {
         };
         fake.set_windows(vec![w.clone()]);
         fake.set_frontmost(Some(app.clone()));
-        fake.set_url(Some("https://exemple.org/".into()));
+        fake.set_url(WebUrl::Url("https://exemple.org/".into()));
         assert_eq!(fake.windows().unwrap(), vec![w]);
         assert_eq!(fake.frontmost().unwrap(), Some(app));
         assert_eq!(
-            fake.focused_window_url(7).as_deref(),
-            Some("https://exemple.org/")
+            fake.focused_window_url(7),
+            WebUrl::Url("https://exemple.org/".into())
         );
-        // Autre application au premier plan : URL écartée.
-        assert_eq!(fake.focused_window_url(8), None);
+        // Autre application au premier plan : adresse écartée.
+        assert_eq!(fake.focused_window_url(8), WebUrl::Unreadable);
     }
 }

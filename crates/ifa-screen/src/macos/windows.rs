@@ -6,6 +6,7 @@
 
 use std::collections::{HashMap, VecDeque};
 use std::ptr::{self, NonNull};
+use std::sync::Mutex;
 
 use objc2_app_kit::{NSRunningApplication, NSWorkspace};
 use objc2_application_services::{AXError, AXIsProcessTrusted, AXUIElement};
@@ -18,7 +19,7 @@ use objc2_core_graphics::{
     CGWindowListCopyWindowInfo, CGWindowListOption,
 };
 
-use crate::privacy::WindowSource;
+use crate::privacy::{WebTreeRequests, WebUrl, WindowSource};
 use crate::types::{AppInfo, Rect, WindowInfo};
 use crate::{Result, ScreenError};
 
@@ -125,79 +126,121 @@ impl WindowSource for MacWindows {
         }))
     }
 
-    fn focused_window_url(&self, pid: i32) -> Option<String> {
+    fn focused_window_url(&self, pid: i32) -> WebUrl {
         // Sans Accessibilité, ne rien demander (et donc ne rien afficher).
         // SAFETY : lecture d'état sans effet.
         if !unsafe { AXIsProcessTrusted() } {
-            return None;
+            return WebUrl::Unreadable;
         }
         // SAFETY : création d'une référence vers l'application `pid`.
         let app = unsafe { AXUIElement::new_application(pid) };
         // SAFETY : réglage local à cette référence.
         unsafe { app.set_messaging_timeout(AX_TIMEOUT_S) };
-        // Chromium (Chrome, Brave, Edge, Arc) et Electron ne construisent leur
-        // arbre web que sur demande : `AXManualAccessibility` le leur demande,
-        // sans invite (l'Accessibilité est déjà accordée). L'arbre reste
-        // construit jusqu'à la fermeture de l'application ; sans effet ailleurs.
-        // SAFETY : attribut booléen sur l'élément application.
-        unsafe {
-            app.set_attribute_value(
-                &CFString::from_static_str("AXManualAccessibility"),
-                CFBoolean::new(true),
-            )
+        let first = request_web_tree_once(&app, pid);
+        let window = match attribute(&app, "AXFocusedWindow") {
+            Ok(Some(v)) => v.downcast::<AXUIElement>().ok(),
+            _ => None,
         };
-        let window = attribute(&app, "AXFocusedWindow")?
-            .downcast::<AXUIElement>()
-            .ok()?;
-        let url = web_area_url(window)?;
+        let url = match window {
+            Some(window) => WebTreeRequests::settle(first, web_area_url(window)),
+            None => WebUrl::Unreadable,
+        };
         // L'utilisateur a pu changer d'application pendant la lecture : une
-        // URL qui ne serait plus celle de l'application active est écartée.
+        // adresse qui ne serait plus celle de l'application active est écartée.
         let still_front = NSWorkspace::sharedWorkspace()
             .frontmostApplication()
             .is_some_and(|a| a.processIdentifier() == pid);
-        still_front.then_some(url)
+        if still_front {
+            url
+        } else {
+            WebUrl::Unreadable
+        }
     }
 }
 
-/// Valeur d'un attribut d'accessibilité, ou `None` (absent, erreur, délai).
-fn attribute(el: &AXUIElement, name: &'static str) -> Option<CFRetained<CFType>> {
+/// Processus à qui l'arbre web a déjà été demandé.
+static WEB_TREE_REQUESTS: Mutex<WebTreeRequests> = Mutex::new(WebTreeRequests::new());
+
+/// Chromium (Chrome, Brave, Edge, Arc…) et les vues web d'Electron ne
+/// construisent leur arbre web que sur demande : `AXManualAccessibility` le
+/// leur demande, sans invite (l'Accessibilité est déjà accordée). Demandé à
+/// toute application active, une fois par processus (pid et date de
+/// lancement) ; l'arbre reste construit jusqu'à la fermeture de
+/// l'application. Vrai si la demande vient d'être faite.
+fn request_web_tree_once(app: &AXUIElement, pid: i32) -> bool {
+    let launch = NSRunningApplication::runningApplicationWithProcessIdentifier(pid)
+        .and_then(|a| a.launchDate())
+        .map_or(0, |d| d.timeIntervalSinceReferenceDate().to_bits());
+    let first = WEB_TREE_REQUESTS
+        .lock()
+        .unwrap_or_else(|e| e.into_inner())
+        .first_request(pid, launch);
+    if !first {
+        return false;
+    }
+    // SAFETY : attribut booléen sur l'élément application.
+    unsafe {
+        app.set_attribute_value(
+            &CFString::from_static_str("AXManualAccessibility"),
+            CFBoolean::new(true),
+        )
+    };
+    true
+}
+
+/// Valeur d'un attribut d'accessibilité : `Ok(None)` si l'élément n'en a
+/// pas, `Err` si la lecture échoue (délai, élément disparu…).
+fn attribute(
+    el: &AXUIElement,
+    name: &'static str,
+) -> std::result::Result<Option<CFRetained<CFType>>, AXError> {
     let name = CFString::from_static_str(name);
     let mut value: *const CFType = ptr::null();
     // SAFETY : `value` est un emplacement valide ; la valeur rendue est à nous (+1).
     let err = unsafe { el.copy_attribute_value(&name, NonNull::from(&mut value)) };
-    if err != AXError::Success {
-        return None;
+    match err {
+        // SAFETY : valeur rendue par une fonction « Copy ».
+        AXError::Success => {
+            Ok(NonNull::new(value.cast_mut()).map(|v| unsafe { CFRetained::from_raw(v) }))
+        }
+        AXError::NoValue | AXError::AttributeUnsupported => Ok(None),
+        other => Err(other),
     }
-    // SAFETY : valeur non nulle rendue par une fonction « Copy ».
-    NonNull::new(value.cast_mut()).map(|v| unsafe { CFRetained::from_raw(v) })
 }
 
-/// URL de la première zone web (`AXWebArea`) sous `window`, en largeur.
-fn web_area_url(window: CFRetained<AXUIElement>) -> Option<String> {
+/// Adresse de la première zone web (`AXWebArea`) sous `window`, en largeur.
+/// `NoWebArea` seulement si tout l'arbre a été lu sans erreur.
+fn web_area_url(window: CFRetained<AXUIElement>) -> WebUrl {
     let mut queue = VecDeque::from([window]);
     let mut visited = 0;
     while let Some(el) = queue.pop_front() {
         visited += 1;
         if visited > AX_MAX_NODES {
-            break;
+            return WebUrl::Unreadable;
         }
-        let role = attribute(&el, "AXRole")
+        let Ok(role) = attribute(&el, "AXRole") else {
+            return WebUrl::Unreadable;
+        };
+        let role = role
             .and_then(|v| v.downcast::<CFString>().ok())
             .map(|s| s.to_string());
         if role.as_deref() == Some("AXWebArea") {
-            if let Some(v) = attribute(&el, "AXURL") {
-                let url = match v.downcast::<CFURL>() {
-                    Ok(url) => Some(url.string().to_string()),
-                    Err(v) => v.downcast::<CFString>().ok().map(|s| s.to_string()),
-                };
-                if url.is_some() {
-                    return url;
-                }
-            }
+            let url =
+                attribute(&el, "AXURL")
+                    .ok()
+                    .flatten()
+                    .and_then(|v| match v.downcast::<CFURL>() {
+                        Ok(url) => Some(url.string().to_string()),
+                        Err(v) => v.downcast::<CFString>().ok().map(|s| s.to_string()),
+                    });
+            return url.map_or(WebUrl::Unreadable, WebUrl::Url);
         }
-        let Some(children) =
-            attribute(&el, "AXChildren").and_then(|v| v.downcast::<CFArray>().ok())
-        else {
+        let children = match attribute(&el, "AXChildren") {
+            Ok(Some(v)) => v.downcast::<CFArray>().ok(),
+            Ok(None) => None,
+            Err(_) => return WebUrl::Unreadable,
+        };
+        let Some(children) = children else {
             continue;
         };
         // SAFETY : les enfants d'un élément d'accessibilité sont des AXUIElement.
@@ -205,5 +248,5 @@ fn web_area_url(window: CFRetained<AXUIElement>) -> Option<String> {
             unsafe { CFRetained::cast_unchecked(children) };
         queue.extend(children.iter());
     }
-    None
+    WebUrl::NoWebArea
 }

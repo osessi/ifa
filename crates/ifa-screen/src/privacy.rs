@@ -79,12 +79,78 @@ pub trait WindowSource: Send + Sync {
     fn windows(&self) -> Result<Vec<WindowInfo>>;
     /// Application au premier plan, ou `None` si elle est inconnue.
     fn frontmost(&self) -> Result<Option<AppInfo>>;
-    /// URL de la zone web de la fenêtre active de l'application `pid`
-    /// (attribut d'accessibilité `AXURL`), si elle est lisible et si `pid`
-    /// est toujours au premier plan après la lecture (sinon `None`). `pid`
-    /// vient de [`WindowSource::frontmost`].
-    fn focused_window_url(&self, pid: i32) -> Option<String>;
+    /// Adresse de la zone web de la fenêtre active de l'application `pid`
+    /// (attribut d'accessibilité `AXURL`). `pid` vient de
+    /// [`WindowSource::frontmost`] ; s'il n'est plus au premier plan après
+    /// la lecture : [`WebUrl::Unreadable`].
+    fn focused_window_url(&self, pid: i32) -> WebUrl;
 }
+
+/// Adresse de la zone web de la fenêtre active, dans n'importe quelle
+/// application (navigateur, application web intégrée…). Par défaut :
+/// `Unreadable` (dans le doute, on protège).
+#[derive(Debug, Clone, PartialEq, Eq, Default)]
+pub enum WebUrl {
+    /// Arbre parcouru en entier : la fenêtre n'a aucune zone web.
+    NoWebArea,
+    /// Adresse de la première zone web trouvée.
+    Url(String),
+    /// Impossible à savoir : pas d'Accessibilité, délai, adresse absente,
+    /// arbre trop grand, ou application active changée pendant la lecture.
+    #[default]
+    Unreadable,
+}
+
+/// Processus à qui l'arbre web (`AXManualAccessibility`) a déjà été demandé,
+/// reconnus par pid **et** date de lancement : un pid réutilisé est un
+/// autre processus. Au plus [`WebTreeRequests::CAPACITY`] entrées (les plus
+/// anciennes oubliées : l'arbre est alors redemandé, sans dommage).
+#[derive(Debug, Default)]
+pub struct WebTreeRequests {
+    seen: Vec<(i32, u64)>,
+}
+
+impl WebTreeRequests {
+    pub const CAPACITY: usize = 256;
+
+    pub const fn new() -> Self {
+        Self { seen: Vec::new() }
+    }
+
+    /// Vrai la première fois pour ce processus : il faut demander l'arbre.
+    pub fn first_request(&mut self, pid: i32, launch: u64) -> bool {
+        if self.seen.contains(&(pid, launch)) {
+            return false;
+        }
+        if self.seen.len() >= Self::CAPACITY {
+            self.seen.remove(0);
+        }
+        self.seen.push((pid, launch));
+        true
+    }
+
+    pub fn len(&self) -> usize {
+        self.seen.len()
+    }
+
+    pub fn is_empty(&self) -> bool {
+        self.seen.is_empty()
+    }
+
+    /// Lecture faite juste après la première demande (`first`) : l'arbre
+    /// peut être en construction, « aucune zone web » n'est donc pas fiable
+    /// et devient `Unreadable`.
+    pub fn settle(first: bool, url: WebUrl) -> WebUrl {
+        match url {
+            WebUrl::NoWebArea if first => WebUrl::Unreadable,
+            other => other,
+        }
+    }
+}
+
+/// Pages `about:` permises sans vérification (internes au navigateur,
+/// jamais un site) : correspondance exacte, sans requête ni fragment.
+const ABOUT_ALLOWED: [&str; 5] = ["blank", "newtab", "home", "preferences", "settings"];
 
 /// Ce qu'Ifa peut faire d'une application. Décision prise en un seul
 /// endroit, [`PrivacyRules::app_access`] : le choix de l'utilisateur par
@@ -164,27 +230,33 @@ pub enum PrivacyVerdict {
 ///
 /// 1. application active inconnue, interdite (identifiant, ou pid d'une
 ///    fenêtre interdite) → `Refuse(DeniedApp)` ;
-/// 2. hôte de `front_url` interdit (ou sous-domaine), ou titre de la fenêtre
-///    active qui contient un hôte interdit → `Refuse(DeniedSite)` ;
+/// 2. hôte de `front_url` interdit (ou sous-domaine ; pour `about:…?url=…`,
+///    l'hôte de l'adresse décodée), ou titre de la fenêtre active qui
+///    contient un hôte interdit → `Refuse(DeniedSite)` ;
 /// 3. navigateur toujours privé (Tor, Mullvad), titre de la fenêtre active
 ///    avec un marqueur privé, ou fenêtre active d'un navigateur dont le titre
 ///    est inconnu (ou absente) → `Refuse(PrivateWindow)` ;
-/// 4. sites interdits configurés, navigateur au premier plan et adresse
-///    illisible (`None`, sans hôte) → `Refuse(UnknownSite)`. Exception
-///    décidée : `about:…` (page interne du navigateur, jamais un site) ;
+/// 4. sites interdits configurés et site de la fenêtre active invérifiable,
+///    dans **n'importe quelle** application → `Refuse(UnknownSite)` :
+///    [`WebUrl::Unreadable`], adresse sans hôte, page `about:` hors de la
+///    liste exacte (`about:blank`, `newtab`, `home`, `preferences`,
+///    `settings`), ou navigateur sans zone web lisible
+///    ([`WebUrl::NoWebArea`]) ;
 /// 5. sinon `Allow`. Masquées : les fenêtres des processus interdits ou
 ///    toujours privés (quel que soit leur niveau, même sans identifiant) et
 ///    celles d'Ifa, ces processus étant aussi exclus de la capture ; les
 ///    fenêtres d'arrière-plan dont le titre est privé ou cite un site
-///    interdit, et celles d'un navigateur au titre inconnu (masquées
-///    seulement : leur processus reste capturé).
+///    interdit, celles d'un navigateur au titre inconnu et, si des sites
+///    sont interdits, toutes les fenêtres de navigateur sauf la fenêtre
+///    active (seule dont l'adresse est vérifiée), menus compris. Celles-ci
+///    sont masquées seulement : leur processus reste capturé.
 ///
 /// La fenêtre active est la première fenêtre de niveau 0 de l'application
 /// active.
 pub fn privacy_verdict(
     windows: &[WindowInfo],
     frontmost: Option<&AppInfo>,
-    front_url: Option<&str>,
+    front_url: &WebUrl,
     rules: &PrivacyRules,
     region: Rect,
 ) -> PrivacyVerdict {
@@ -205,8 +277,14 @@ pub fn privacy_verdict(
         .find(|w| w.owner.pid == front.pid && w.layer == 0);
     let title = front_window.and_then(known_title);
 
-    let host = front_url.and_then(url_host);
-    let url_denied = host.is_some_and(|h| rules.denied_hosts.iter().any(|d| host_matches(h, d)));
+    let site = match front_url {
+        WebUrl::Url(url) => classify_url(url),
+        WebUrl::NoWebArea if is_browser(front) => Site::Unknown,
+        WebUrl::NoWebArea => Site::None,
+        WebUrl::Unreadable => Site::Unknown,
+    };
+    let url_denied =
+        matches!(&site, Site::Host(h) if rules.denied_hosts.iter().any(|d| host_matches(h, d)));
     if url_denied || title.is_some_and(|t| mentions_denied_host(t, rules)) {
         return PrivacyVerdict::Refuse(PrivacyReason::DeniedSite);
     }
@@ -221,12 +299,11 @@ pub fn privacy_verdict(
         return PrivacyVerdict::Refuse(PrivacyReason::PrivateWindow);
     }
 
-    let internal_page = front_url.is_some_and(|u| u.trim().to_lowercase().starts_with("about:"));
     let sites_denied = rules
         .denied_hosts
         .iter()
         .any(|d| !normalize_rule(d).is_empty());
-    if sites_denied && is_browser(front) && host.is_none() && !internal_page {
+    if sites_denied && site == Site::Unknown {
         return PrivacyVerdict::Refuse(PrivacyReason::UnknownSite);
     }
 
@@ -236,8 +313,10 @@ pub fn privacy_verdict(
         let pid = w.owner.pid;
         let excluded =
             pid == rules.own_pid || denied_pids.contains(&pid) || private_pids.contains(&pid);
+        let is_front = front_window.is_some_and(|f| std::ptr::eq(f, w));
         let sensitive = window_is_private(w, rules)
-            || known_title(w).is_some_and(|t| mentions_denied_host(t, rules));
+            || known_title(w).is_some_and(|t| mentions_denied_host(t, rules))
+            || (sites_denied && is_browser(&w.owner) && !is_front);
         if !excluded && !sensitive {
             continue;
         }
@@ -341,6 +420,65 @@ fn normalize_host(host: &str) -> String {
     idna::domain_to_ascii(&host).unwrap_or(host)
 }
 
+/// Site d'une adresse lue.
+#[derive(Debug, PartialEq, Eq)]
+enum Site {
+    /// Pas de zone web.
+    None,
+    /// Page interne du navigateur permise (`about:blank`…).
+    Internal,
+    Host(String),
+    /// Invérifiable.
+    Unknown,
+}
+
+/// Site d'une adresse : son hôte ; pour `about:`, page interne permise
+/// (liste exacte), hôte de l'adresse `url=` décodée, ou invérifiable.
+fn classify_url(url: &str) -> Site {
+    let url = url.trim();
+    let about = url
+        .get(..6)
+        .is_some_and(|scheme| scheme.eq_ignore_ascii_case("about:"));
+    if !about {
+        return url_host(url).map_or(Site::Unknown, |h| Site::Host(h.to_string()));
+    }
+    let rest = &url[6..];
+    if ABOUT_ALLOWED.iter().any(|a| rest.eq_ignore_ascii_case(a)) {
+        return Site::Internal;
+    }
+    let inner = rest
+        .split_once('?')
+        .map(|(_, query)| query.split('#').next().unwrap_or(""))
+        .and_then(|query| query.split('&').find_map(|kv| kv.strip_prefix("url=")))
+        .and_then(percent_decode);
+    match inner.as_deref().and_then(url_host) {
+        Some(h) => Site::Host(h.to_string()),
+        None => Site::Unknown,
+    }
+}
+
+/// Décodage `%XX` ; `None` si une séquence est invalide ou si le résultat
+/// n'est pas de l'UTF-8.
+fn percent_decode(text: &str) -> Option<String> {
+    let bytes = text.as_bytes();
+    let mut out = Vec::with_capacity(bytes.len());
+    let mut i = 0;
+    while i < bytes.len() {
+        if bytes[i] == b'%' {
+            let hex = text.get(i + 1..i + 3)?;
+            if !hex.bytes().all(|b| b.is_ascii_hexdigit()) {
+                return None;
+            }
+            out.push(u8::from_str_radix(hex, 16).ok()?);
+            i += 3;
+        } else {
+            out.push(bytes[i]);
+            i += 1;
+        }
+    }
+    String::from_utf8(out).ok()
+}
+
 /// Hôte d'une URL `schéma://[utilisateur@]hôte[:port]/…`, ou `None` (pas
 /// d'autorité : `about:`, `data:`, `file:///`…).
 fn url_host(url: &str) -> Option<&str> {
@@ -399,9 +537,14 @@ fn is_always_private(app: &AppInfo) -> bool {
 }
 
 fn is_browser(app: &AppInfo) -> bool {
-    app.bundle_id
-        .as_deref()
-        .is_some_and(|b| KNOWN_BROWSER_BUNDLES.iter().any(|k| bundle_matches(b, k)))
+    app.bundle_id.as_deref().is_some_and(is_browser_bundle)
+}
+
+/// Vrai si `bundle` est un navigateur reconnu (ou l'une de ses variantes).
+fn is_browser_bundle(bundle: &str) -> bool {
+    KNOWN_BROWSER_BUNDLES
+        .iter()
+        .any(|k| bundle_matches(bundle, k))
 }
 
 /// Texte en minuscules, sans accents (latins, formes composées ou

@@ -6,7 +6,7 @@ use std::sync::{Arc, Mutex};
 use ifa_screen::fakes::{FakeCapture, FakeWindows};
 use ifa_screen::{
     capture_for_model, AppInfo, CaptureRequest, CaptureTarget, PrivacyReason, PrivacyRules,
-    RawFrame, Rect, Result, ScreenCapture, ScreenError, WindowInfo, WindowSource,
+    RawFrame, Rect, Result, ScreenCapture, ScreenError, WebUrl, WindowInfo, WindowSource,
 };
 
 const OWN_PID: i32 = 900;
@@ -58,7 +58,7 @@ fn editor_scene() -> FakeWindows {
             "Notes",
         )],
         Some(editor()),
-        None,
+        WebUrl::NoWebArea,
     )
 }
 
@@ -128,7 +128,7 @@ fn denied_frontmost_app_is_refused_without_capture() {
             "Coffre",
         )],
         Some(vault()),
-        None,
+        WebUrl::NoWebArea,
     );
     let capture = FakeCapture::new(screen_frame());
     assert_eq!(

@@ -4,7 +4,7 @@
 //! l'image ne sorte de la crate. Logique pure, testée par `tests/capture.rs`.
 
 use crate::image::{prepare_image, PreparedImage, RawFrame};
-use crate::privacy::{privacy_verdict, PrivacyRules, PrivacyVerdict, WindowSource};
+use crate::privacy::{privacy_verdict, PrivacyRules, PrivacyVerdict, WebUrl, WindowSource};
 use crate::types::{AppInfo, PrivacyReason, Rect, WindowInfo};
 use crate::{Result, ScreenError};
 
@@ -62,7 +62,7 @@ const EVERYWHERE: Rect = Rect {
 struct Scene {
     windows: Vec<WindowInfo>,
     front: Option<AppInfo>,
-    url: Option<String>,
+    url: WebUrl,
 }
 
 impl Scene {
@@ -71,7 +71,7 @@ impl Scene {
         let front = source.frontmost()?;
         let url = front
             .as_ref()
-            .and_then(|a| source.focused_window_url(a.pid));
+            .map_or(WebUrl::Unreadable, |a| source.focused_window_url(a.pid));
         Ok(Self {
             windows,
             front,
@@ -80,13 +80,7 @@ impl Scene {
     }
 
     fn verdict(&self, rules: &PrivacyRules, region: Rect) -> PrivacyVerdict {
-        privacy_verdict(
-            &self.windows,
-            self.front.as_ref(),
-            self.url.as_deref(),
-            rules,
-            region,
-        )
+        privacy_verdict(&self.windows, self.front.as_ref(), &self.url, rules, region)
     }
 }
 

@@ -5,7 +5,7 @@ use crate::capture::{CaptureRequest, ScreenCapture};
 use crate::geometry::{DisplayLayout, DisplaySource};
 use crate::image::RawFrame;
 use crate::permissions::{PermissionProbe, PermissionRequester};
-use crate::privacy::WindowSource;
+use crate::privacy::{WebUrl, WindowSource};
 use crate::types::{AppInfo, Permission, PermissionState, PermissionStatus, WindowInfo};
 use crate::{Result, ScreenError};
 
@@ -53,8 +53,8 @@ impl WindowSource for UnsupportedWindows {
         Err(ScreenError::Unsupported)
     }
 
-    fn focused_window_url(&self, _pid: i32) -> Option<String> {
-        None
+    fn focused_window_url(&self, _pid: i32) -> WebUrl {
+        WebUrl::Unreadable
     }
 }
 
@@ -94,7 +94,7 @@ mod tests {
             UnsupportedWindows.frontmost(),
             Err(ScreenError::Unsupported)
         );
-        assert_eq!(UnsupportedWindows.focused_window_url(1), None);
+        assert_eq!(UnsupportedWindows.focused_window_url(1), WebUrl::Unreadable);
     }
 
     #[test]
