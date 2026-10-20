@@ -2,3 +2,7 @@
 resolver = "2"
 members = ["crates/*", "apps/desktop/src-tauri"]
 # Cargo refuse un workspace vide : crates/ contient au moins ifa-vault.
+
+# Images de test (réduction, JPEG) : la crate image optimisée même en debug.
+[profile.dev.package.image]
+opt-level = 3

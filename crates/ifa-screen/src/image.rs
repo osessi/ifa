@@ -93,7 +93,6 @@ impl RawFrame {
     }
 
     /// Pixels BGRA, non masqués : réservés à la crate.
-    #[allow(dead_code)] // lus par la miniature (Task 5)
     pub(crate) fn bgra(&self) -> &[u8] {
         &self.bgra
     }
@@ -191,16 +190,16 @@ pub(crate) fn prepare_image(
 
 /// Zone masquée en pixels de l'image : `x0..x1`, `y0..y1`.
 #[derive(Debug, Clone, Copy)]
-struct PixelBox {
-    x0: u32,
-    y0: u32,
-    x1: u32,
-    y1: u32,
+pub(crate) struct PixelBox {
+    pub(crate) x0: u32,
+    pub(crate) y0: u32,
+    pub(crate) x1: u32,
+    pub(crate) y1: u32,
 }
 
 /// Masques convertis en pixels, élargis aux pixels entiers et bornés à
 /// l'image ; ceux hors de l'image sont ignorés.
-fn pixel_boxes(frame: &RawFrame, mask: &[Rect]) -> Result<Vec<PixelBox>> {
+pub(crate) fn pixel_boxes(frame: &RawFrame, mask: &[Rect]) -> Result<Vec<PixelBox>> {
     let (w, h) = (f64::from(frame.width), f64::from(frame.height));
     let sx = w / frame.region.w;
     let sy = h / frame.region.h;

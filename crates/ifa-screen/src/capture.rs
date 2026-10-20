@@ -3,6 +3,7 @@
 //! avant, nouvelle vérification juste après, masques appliqués avant que
 //! l'image ne sorte de la crate. Logique pure, testée par `tests/capture.rs`.
 
+use crate::diff::{masked_thumbnail, Thumbnail};
 use crate::image::{prepare_image, PreparedImage, RawFrame};
 use crate::privacy::{privacy_verdict, PrivacyRules, PrivacyVerdict, WebUrl, WindowSource};
 use crate::types::{AppInfo, PrivacyReason, Rect, WindowInfo};
@@ -39,6 +40,9 @@ pub struct MaskedCapture {
     pub app: AppInfo,
     /// Vrai si une zone au moins a été noircie.
     pub masked: bool,
+    /// Miniature de la même image, masques appliqués : comparaison avant et
+    /// après une action ([`crate::frame_change`]).
+    pub thumbnail: Thumbnail,
 }
 
 /// Capture d'écran du système pour le modèle : la seule voie publique vers
@@ -158,7 +162,7 @@ impl Scene {
 ///    verdict recalculé (refus → `PrivacyRefused` ; autre verdict →
 ///    `StaleSnapshot`) ; l'image est alors jetée ;
 /// 4. [`prepare_image`] avec les masques du verdict (image entièrement
-///    masquée → refusée).
+///    masquée → refusée), et la miniature avec les mêmes masques.
 pub fn capture_for_model(
     capture: &dyn ScreenCapture,
     windows: &dyn WindowSource,
@@ -207,6 +211,7 @@ pub fn capture_for_model(
     let image = prepare_image(&frame, &mask, max_long_edge, layout_fingerprint)?;
     Ok(MaskedCapture {
         image,
+        thumbnail: masked_thumbnail(&frame, &mask),
         app,
         masked: !mask.is_empty(),
     })

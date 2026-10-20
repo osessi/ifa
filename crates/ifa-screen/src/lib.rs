@@ -4,6 +4,7 @@
 //! `default_*()`. Aucune fonction de lecture n'affiche d'invite.
 
 mod capture;
+mod diff;
 mod geometry;
 mod image;
 mod permissions;
@@ -21,6 +22,10 @@ pub use crate::image::{PreparedImage, RawFrame, MAX_IMAGE_BYTES};
 pub use capture::{
     capture_for_model, front_window, CaptureRequest, CaptureTarget, MaskedCapture, ModelCapture,
     ScreenCapture,
+};
+pub use diff::{
+    frame_change, is_settled, thumbnail, FrameChange, Thumbnail, SETTLE_MAX_MS, SETTLE_POLL_MS,
+    THUMBNAIL_H, THUMBNAIL_W,
 };
 pub use geometry::{fit, DisplayLayout, DisplaySource, ImageSpace, MAX_IMAGE_LONG_EDGE};
 pub use permissions::{PermissionProbe, PermissionRequester};
