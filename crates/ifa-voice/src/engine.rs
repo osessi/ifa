@@ -5,10 +5,12 @@
 //! - **capture** (`ifa-voice-capture`) : lit la source ([`AudioSource::next_frame_timed`]) et
 //!   pousse les trames datées dans une file bornée (15 s ; au-delà, les plus anciennes sont
 //!   jetées). Whisper ne bloque donc jamais la capture. Une erreur de la source arrête ce fil :
-//!   aucune relance automatique.
+//!   aucune relance automatique. Dès que la voix est désactivée, ce fil s'arrête aussi : le
+//!   micro n'est plus lu.
 //! - **moteur** (`ifa-voice`) : tout le reste, y compris le rendu de la synthèse (jamais sur le
 //!   fil principal de l'app, où macOS livre les tampons). Les méthodes de [`VoiceEngine`] ne
-//!   font qu'envoyer une commande : elles ne bloquent jamais l'appelant.
+//!   font qu'envoyer une commande et ne bloquent pas l'appelant, sauf
+//!   [`shutdown`](VoiceEngine::shutdown).
 //!
 //! # Chaîne, pour chaque trame
 //!
@@ -17,18 +19,37 @@
 //! 2. Porte d'énergie, puis Silero seulement porte ouverte. Tant que l'annulation est active,
 //!    une trame dont la sortie reste sous 1/4 (−6 dB) de l'écho prédit (micro − sortie) compte
 //!    comme du silence : le résidu de la voix d'Ifa n'ouvre pas de segment.
-//! 3. Segmenteur. À la fin d'un segment :
+//! 3. Segmenteur. Le mode d'un segment est celui de son ouverture : un segment encore ouvert
+//!    quand Ifa commence ou cesse de parler est abandonné. À la fin d'un segment :
 //!    - mode normal : **empreinte vocale d'abord** ([`verify_segment`], seuil
 //!      [`EngineCfg::accept_threshold`], au moins [`MIN_ACCEPT_MS`](crate::MIN_ACCEPT_MS) de
 //!      parole). Refus → [`VoiceEvent::Rejected`] sans rien transcrire. Sinon le détecteur de
 //!      mot d'éveil, dont la commande ([`WakeMatch::Wake`]) est reprise telle quelle (pas de
-//!      seconde transcription) → [`VoiceEvent::Utterance`] ;
+//!      seconde transcription) → [`VoiceEvent::Utterance`]. « Ifa » seul ouvre une fenêtre de
+//!      suite ([`EngineCfg::follow_up`]) ;
 //!    - mode parole (Ifa parle) : empreinte au seuil [`EngineCfg::stop_threshold`] (n'importe
 //!      quelle voix humaine peut interrompre Ifa, voir [`STOP_THRESHOLD`]), puis détecteur en
-//!      mode parole : seul [`WakeMatch::Stop`] compte → `player.stop()` et
-//!      [`VoiceEvent::StopRequested`]. Rien n'est jamais transcrit comme commande. Le
-//!      pré-roll des segments passe de 300 à 96 ms : avant la voix, il ne contient que du
-//!      résidu d'écho, qui faisait entendre « Il va stop » sous un écho 6 dB plus fort.
+//!      mode parole : seul [`WakeMatch::Stop`] compte → `player.stop()`, les phrases en attente
+//!      sont annulées et [`VoiceEvent::StopRequested`] est émis. Rien n'est jamais transcrit
+//!      comme commande. Le pré-roll des segments passe de 300 à 96 ms : avant la voix, il ne
+//!      contient que du résidu d'écho, qui faisait entendre « Il va stop » sous un écho 6 dB
+//!      plus fort.
+//!
+//! # Écho avant convergence
+//!
+//! Tant que le filtre d'annulation n'a pas convergé ([`EchoCanceller::converged`], la première
+//! seconde ou deux de la première réponse), la voix d'Ifa revient presque intacte et forme des
+//! segments intelligibles. L'état de convergence est gardé d'une réponse à l'autre. Un
+//! « stop » entendu dans un segment ouvert avant convergence est ignoré si la phrase en cours
+//! de lecture contient elle-même le vocabulaire de l'interruption ([`contains_stop`]) : c'est
+//! alors l'écho d'Ifa, pas l'utilisateur.
+//!
+//! # Parole d'Ifa
+//!
+//! [`VoiceEngine::say`] découpe le texte en phrases. Chaque phrase est rendue puis jouée, et le
+//! moteur revient à sa boucle avant la suivante (la référence d'écho et les interruptions sont
+//! traitées entre deux rendus). La phrase suivante n'est rendue que lorsqu'il reste moins de
+//! 1,5 s à jouer.
 //!
 //! # Baisse du volume pendant la parole d'Ifa
 //!
@@ -37,16 +58,22 @@
 //! 3 trames de suite (96 ms) où Silero entend de la parole **et** où la sortie de l'annulation
 //! dépasse le double (+3 dB) de l'écho prédit (micro − sortie, maximum tenu avec une décroissance
 //! de 30 % par trame pour couvrir les trames où le garde-fou de l'annulation rend le micro
-//! tel quel), et seulement après 1 s de lecture (filtre convergé). Le résidu d'un filtre
-//! convergé est environ 15 dB sous l'écho : très loin de ce seuil.
+//! tel quel), et seulement une fois le filtre convergé. Le résidu d'un filtre convergé est
+//! environ 15 dB sous l'écho : très loin de ce seuil.
 //!
-//! # Pousser-pour-parler
+//! # Pousser-pour-parler et fenêtre de suite
 //!
 //! Pendant [`VoiceEngine::push_to_talk`]`(true)`, toutes les trames (après annulation d'écho)
 //! sont gardées, sans mot d'éveil ni segmenteur ; relâcher (ou atteindre 15 s) clôt le segment.
 //! L'empreinte est vérifiée comme en mode normal, puis la commande est transcrite
 //! ([`Transcriber`], amorce [`WAKE_PROMPT`]) ; un mot d'éveil dit par habitude en tête est
-//! retiré. Appuyer pendant qu'Ifa parle coupe sa parole.
+//! retiré, une interruption (« Fa, stop ») ne donne rien. Appuyer pendant qu'Ifa parle coupe
+//! sa parole ; un `say` reçu pendant l'appui attend le relâchement.
+//!
+//! Après « Ifa » seul ([`VoiceEvent::AwaitingCommand`]), le prochain segment qui commence avant
+//! la fin de la fenêtre est traité comme un pousser-pour-parler : l'empreinte est vérifiée sur
+//! « Ifa » et la suite mis bout à bout (paroles additionnées), puis le tout est transcrit. Un
+//! `say` ou un appui annule la fenêtre ; à son expiration, retour au repos.
 //!
 //! # Désactivations
 //!
@@ -55,25 +82,37 @@
 //! - erreur de la source → `Disabled(MicUnavailable)`, une fois, sans relance ;
 //! - modèle introuvable ([`VoiceError::ModelMissing`]) → `Disabled(ModelsMissing)`.
 //!
-//! Désactivé, le moteur parle encore ([`VoiceEngine::say`]).
+//! Désactivé, le moteur ne lit plus la source, libère les modèles de transcription et parle
+//! encore ([`VoiceEngine::say`]).
+//!
+//! # Mémoire
+//!
+//! Au repos, les modèles de transcription inutilisés depuis [`EngineCfg::idle_unload`] sont
+//! libérés ([`Transcriber::unload_if_idle`], [`WakeDetector::unload_if_idle`]), jamais pendant
+//! un segment, la parole d'Ifa, un pousser-pour-parler ou une fenêtre de suite.
 
 use crate::tts::{PlayHandle, Player, RefTap, Synth};
 use crate::{
-    match_prefix, reference_start, verify, verify_segment, AudioSource, EchoCanceller, Embedder,
-    EnergyGate, Lang, ProbSource, Segment, Segmenter, SegmenterCfg, Transcriber, VoiceError,
-    Voiceprint, WakeDetector, WakeMatch, ACCEPT_THRESHOLD, AEC_TAIL_MS, FRAME, SAMPLE_RATE,
-    STOP_THRESHOLD, WAKE_PROMPT,
+    contains_stop, match_prefix, reference_start, stt, verify, verify_segment, AudioSource,
+    EchoCanceller, Embedder, EnergyGate, Lang, ProbSource, Segment, Segmenter, SegmenterCfg,
+    Transcriber, VoiceError, Voiceprint, WakeDetector, WakeMatch, ACCEPT_THRESHOLD, AEC_TAIL_MS,
+    FRAME, MIN_EMBED_SAMPLES, SAMPLE_RATE, STOP_THRESHOLD, WAKE_PROMPT,
 };
 use crossbeam_channel::{bounded, unbounded, Receiver, Select, Sender, TrySendError};
+use std::collections::VecDeque;
 use std::sync::atomic::{AtomicBool, AtomicU64, Ordering};
 use std::sync::Arc;
 use std::thread::JoinHandle;
 use std::time::{Duration, Instant};
 
-/// Trames en attente entre la capture et le moteur : 15 s (≈ 1,9 Mo).
+/// Trames en attente entre la capture et le moteur : 15 s (470 × 2 Kio ≈ 1 Mo).
 const CAPTURE_CAPACITY: usize = 470;
-/// Intervalle de vérification de la fin de lecture quand aucune trame n'arrive.
+/// Intervalle de vérification de la lecture quand aucune trame n'arrive.
 const SPEAKING_POLL: Duration = Duration::from_millis(20);
+/// Plafond de l'intervalle d'entretien (libération des modèles inutilisés).
+const HOUSEKEEPING: Duration = Duration::from_secs(30);
+/// La phrase suivante est rendue quand il reste moins que cela à jouer.
+const RENDER_AHEAD: Duration = Duration::from_millis(1500);
 /// Gain de la synthèse quand l'utilisateur parle par-dessus Ifa.
 const DUCK_GAIN: f32 = 0.3;
 const NORMAL_GAIN: f32 = 1.0;
@@ -83,8 +122,6 @@ const DUCK_RATIO: f32 = 2.0;
 const DUCK_ON_FRAMES: u32 = 3;
 /// Trames consécutives sans parole au-dessus de l'écho pour le rétablir (≈ 0,5 s).
 const DUCK_OFF_FRAMES: u32 = 16;
-/// Trames d'annulation active avant d'autoriser la baisse (≈ 1 s : filtre convergé).
-const DUCK_WARMUP_FRAMES: u32 = 31;
 /// Sous cette part de l'écho prédit (−6 dB), la sortie de l'annulation est du résidu d'écho.
 const SPEECH_OVER_ECHO: f32 = 0.25;
 /// Pré-roll des segments pendant la parole d'Ifa : ce qui précède la voix y est surtout du
@@ -111,7 +148,7 @@ pub enum VoiceState {
     Disabled(DisabledReason),
     /// Écoute, rien en cours.
     Idle,
-    /// Parole en cours de capture (segment ouvert ou pousser-pour-parler).
+    /// Parole en cours de capture (segment ouvert, pousser-pour-parler ou fenêtre de suite).
     Listening,
     /// Vérification de l'empreinte vocale.
     Verifying,
@@ -135,6 +172,8 @@ pub enum VoiceEvent {
         lang: String,
         score: f32,
     },
+    /// « Ifa » seul : la commande est attendue pendant [`EngineCfg::follow_up`].
+    AwaitingCommand,
     /// « Fa, stop » entendu pendant qu'Ifa parlait : la lecture est coupée.
     StopRequested,
     Error(String),
@@ -147,11 +186,16 @@ pub struct EngineCfg {
     pub accept_threshold: f32,
     /// Seuil de l'interruption pendant la parole d'Ifa.
     pub stop_threshold: f32,
-    /// Langue de transcription du pousser-pour-parler (et de [`VoiceEvent::Utterance`]).
+    /// Langue de transcription des commandes hors mot d'éveil (et de
+    /// [`VoiceEvent::Utterance`]).
     pub lang: Lang,
     /// Voix de la synthèse (vide : voix par défaut).
     pub voice_id: String,
     pub segmenter: SegmenterCfg,
+    /// Durée d'attente de la commande après « Ifa » seul.
+    pub follow_up: Duration,
+    /// Inactivité après laquelle les modèles de transcription sont libérés.
+    pub idle_unload: Duration,
 }
 
 impl Default for EngineCfg {
@@ -162,6 +206,8 @@ impl Default for EngineCfg {
             lang: Lang::Fr,
             voice_id: String::new(),
             segmenter: SegmenterCfg::default(),
+            follow_up: Duration::from_secs(6),
+            idle_unload: stt::DEFAULT_IDLE,
         }
     }
 }
@@ -182,7 +228,9 @@ pub trait Reference: Send {
 /// Sortie audio du moteur ([`Player`] en production, factice dans les tests). Partagée entre
 /// le moteur et [`VoiceEngine::stop_speaking`], qui coupe sans attendre le fil du moteur.
 pub trait Playback: Send + Sync {
+    /// Joue après les énoncés déjà en file.
     fn play(&self, pcm: Vec<f32>) -> Box<dyn Playing>;
+    /// Coupe l'énoncé en cours et vide la file.
     fn stop(&self);
     fn set_gain(&self, gain: f32);
     /// Référence d'écho (un seul consommateur : le moteur la demande une fois).
@@ -226,7 +274,7 @@ pub struct EngineDeps {
     pub wake: Box<dyn WakeDetector>,
     /// Empreinte vocale ([`SpeakerModel`](crate::SpeakerModel) en production).
     pub speaker: Box<dyn Embedder>,
-    /// Transcription du pousser-pour-parler ([`Stt`](crate::Stt) en production).
+    /// Transcription des commandes hors mot d'éveil ([`Stt`](crate::Stt) en production).
     pub stt: Box<dyn Transcriber>,
     pub synth: Box<dyn Synth>,
     pub player: Arc<dyn Playback>,
@@ -256,9 +304,10 @@ enum Captured {
 pub struct VoiceEngine {
     commands: Sender<Command>,
     player: Arc<dyn Playback>,
-    /// Incrémenté par `stop_speaking` : annule les `say` demandés avant.
+    /// Incrémenté à chaque interruption : annule les `say` demandés avant.
     stop_generation: Arc<AtomicU64>,
-    stopping: Arc<AtomicBool>,
+    /// Arrête le fil de capture (destruction du moteur ou voix désactivée).
+    capture_stop: Arc<AtomicBool>,
     thread: Option<JoinHandle<()>>,
 }
 
@@ -272,17 +321,23 @@ impl VoiceEngine {
         on_event: impl Fn(VoiceEvent) + Send + 'static,
     ) -> Self {
         let (commands, command_rx) = unbounded();
-        let stopping = Arc::new(AtomicBool::new(false));
+        let capture_stop = Arc::new(AtomicBool::new(false));
         let stop_generation = Arc::new(AtomicU64::new(0));
         let player = Arc::clone(&deps.player);
         let frames = if deps.voiceprint.is_some() {
-            Some(spawn_capture(source, Arc::clone(&stopping)))
+            Some(spawn_capture(source, Arc::clone(&capture_stop)))
         } else {
             // Sans empreinte, rien n'est écouté.
             drop(source);
             None
         };
-        let core = Core::new(cfg, deps, Box::new(on_event), Arc::clone(&stop_generation));
+        let core = Core::new(
+            cfg,
+            deps,
+            Box::new(on_event),
+            Arc::clone(&stop_generation),
+            Arc::clone(&capture_stop),
+        );
         let thread = std::thread::Builder::new()
             .name("ifa-voice".into())
             .spawn(move || core.run(command_rx, frames))
@@ -291,12 +346,13 @@ impl VoiceEngine {
             commands,
             player,
             stop_generation,
-            stopping,
+            capture_stop,
             thread: Some(thread),
         }
     }
 
-    /// Fait dire `text` à Ifa (rendu et lecture sur le fil du moteur ; ne bloque pas).
+    /// Fait dire `text` à Ifa, phrase par phrase (rendu et lecture sur le fil du moteur ; ne
+    /// bloque pas).
     pub fn say(&self, text: &str) {
         let generation = self.stop_generation.load(Ordering::Acquire);
         let _ = self
@@ -304,7 +360,7 @@ impl VoiceEngine {
             .send(Command::Say(text.to_string(), generation));
     }
 
-    /// Coupe la parole d'Ifa tout de suite, y compris les `say` pas encore joués.
+    /// Coupe la parole d'Ifa tout de suite, y compris les phrases pas encore jouées.
     pub fn stop_speaking(&self) {
         self.stop_generation.fetch_add(1, Ordering::AcqRel);
         self.player.stop();
@@ -319,13 +375,18 @@ impl VoiceEngine {
     /// Arrête le moteur et la lecture. Attend la fin du traitement en cours (jusqu'à quelques
     /// secondes si whisper transcrit) : ne pas appeler depuis le fil principal de l'app.
     pub fn shutdown(self) {
+        #[cfg(target_os = "macos")]
+        debug_assert!(
+            !objc2_foundation::NSThread::isMainThread_class(),
+            "VoiceEngine::shutdown bloque : ne pas l'appeler depuis le fil principal"
+        );
         drop(self);
     }
 }
 
 impl Drop for VoiceEngine {
     fn drop(&mut self) {
-        self.stopping.store(true, Ordering::Release);
+        self.capture_stop.store(true, Ordering::Release);
         self.player.stop();
         let _ = self.commands.send(Command::Shutdown);
         if let Some(thread) = self.thread.take() {
@@ -335,18 +396,15 @@ impl Drop for VoiceEngine {
     }
 }
 
-/// Lance le fil de capture. Il s'arrête sur `stopping`, en fin de flux ou à la première erreur
+/// Lance le fil de capture. Il s'arrête sur `stop`, en fin de flux ou à la première erreur
 /// (transmise au moteur), sans relance.
-fn spawn_capture(
-    mut source: Box<dyn AudioSource>,
-    stopping: Arc<AtomicBool>,
-) -> Receiver<Captured> {
+fn spawn_capture(mut source: Box<dyn AudioSource>, stop: Arc<AtomicBool>) -> Receiver<Captured> {
     let (tx, rx) = bounded(CAPTURE_CAPACITY);
     let oldest = rx.clone();
     let spawned = std::thread::Builder::new()
         .name("ifa-voice-capture".into())
         .spawn(move || {
-            while !stopping.load(Ordering::Acquire) {
+            while !stop.load(Ordering::Acquire) {
                 let item = match source.next_frame_timed() {
                     Ok(Some((frame, at))) => Captured::Frame(frame, at),
                     Ok(None) => Captured::End,
@@ -409,11 +467,66 @@ fn words(text: &str) -> Vec<String> {
         .collect()
 }
 
+/// Découpe en phrases : coupure après `.`, `!`, `?` ou `…` suivis d'une espace ou de la fin
+/// (« 3.5 » reste entier), ponctuation gardée, phrases vides écartées.
+fn sentences(text: &str) -> Vec<String> {
+    let chars: Vec<char> = text.chars().collect();
+    let mut out = Vec::new();
+    let mut current = String::new();
+    for (i, &c) in chars.iter().enumerate() {
+        current.push(c);
+        let ends = matches!(c, '.' | '!' | '?' | '…')
+            && chars.get(i + 1).is_none_or(|n| n.is_whitespace());
+        if ends {
+            let s = current.trim();
+            if !s.is_empty() {
+                out.push(s.to_string());
+            }
+            current.clear();
+        }
+    }
+    let s = current.trim();
+    if !s.is_empty() {
+        out.push(s.to_string());
+    }
+    out
+}
+
 /// Audio du pousser-pour-parler en cours.
 #[derive(Default)]
 struct PushToTalk {
     pcm: Vec<f32>,
     speech_samples: usize,
+}
+
+/// « Ifa » seul : la commande est attendue jusqu'à `deadline`.
+struct FollowUp {
+    deadline: Instant,
+    /// Segment de « Ifa », vérifié avec la suite.
+    wake: Segment,
+}
+
+/// Contexte d'un segment, fixé à son ouverture.
+#[derive(Clone, Copy)]
+struct Opened {
+    /// Ouvert pendant la parole d'Ifa.
+    speaking: bool,
+    /// Ouvert avant convergence de l'annulation d'écho.
+    cold: bool,
+    /// Ouvert pendant une fenêtre de suite.
+    follow_up: bool,
+}
+
+/// Phrase en attente de rendu.
+struct Pending {
+    text: String,
+    generation: u64,
+}
+
+/// Phrase confiée à la sortie.
+struct InFlight {
+    text: String,
+    playing: Box<dyn Playing>,
 }
 
 /// Baisse du volume pendant la parole d'Ifa.
@@ -441,20 +554,27 @@ struct Core {
     segmenter: Segmenter,
     on_event: Box<dyn Fn(VoiceEvent) + Send>,
     stop_generation: Arc<AtomicU64>,
+    capture_stop: Arc<AtomicBool>,
     /// Dernier état émis.
     state: Option<VoiceState>,
     /// État de repos : `Idle` ou `Disabled`.
     base: VoiceState,
     speaking: bool,
-    playing: Option<Box<dyn Playing>>,
+    pending: VecDeque<Pending>,
+    in_flight: VecDeque<InFlight>,
+    /// Fin prévue de la dernière phrase confiée à la sortie.
+    ends_at: Option<Instant>,
     ptt: Option<PushToTalk>,
+    follow_up: Option<FollowUp>,
+    /// Contexte du segment ouvert.
+    opened: Option<Opened>,
     duck: Duck,
     /// Maximum tenu de l'énergie de l'écho prédit.
     echo_level: f32,
-    /// Trames consécutives où l'annulation est active.
-    aec_frames: u32,
     /// Dernière erreur émise (pas de répétition d'une erreur identique à chaque trame).
     last_error: Option<String>,
+    housekeeping: Duration,
+    next_housekeeping: Instant,
 }
 
 impl Core {
@@ -463,12 +583,14 @@ impl Core {
         deps: EngineDeps,
         on_event: Box<dyn Fn(VoiceEvent) + Send>,
         stop_generation: Arc<AtomicU64>,
+        capture_stop: Arc<AtomicBool>,
     ) -> Self {
         let base = if deps.voiceprint.is_some() {
             VoiceState::Idle
         } else {
             VoiceState::Disabled(DisabledReason::NotEnrolled)
         };
+        let housekeeping = (cfg.idle_unload / 4).clamp(Duration::from_millis(10), HOUSEKEEPING);
         Self {
             segmenter: Segmenter::new(cfg.segmenter),
             cfg,
@@ -485,31 +607,36 @@ impl Core {
             gate_was_open: false,
             on_event,
             stop_generation,
+            capture_stop,
             state: None,
             base,
             speaking: false,
-            playing: None,
+            pending: VecDeque::new(),
+            in_flight: VecDeque::new(),
+            ends_at: None,
             ptt: None,
+            follow_up: None,
+            opened: None,
             duck: Duck::default(),
             echo_level: 0.0,
-            aec_frames: 0,
             last_error: None,
+            housekeeping,
+            next_housekeeping: Instant::now() + housekeeping,
         }
     }
 
     fn run(mut self, commands: Receiver<Command>, mut frames: Option<Receiver<Captured>>) {
         self.set_state(self.base);
+        if self.deaf() {
+            self.unload_models(Duration::ZERO);
+        }
         let never = crossbeam_channel::never();
         loop {
             let frame_rx = frames.clone().unwrap_or_else(|| never.clone());
             let mut select = Select::new();
             let command_op = select.recv(&commands);
             select.recv(&frame_rx);
-            let op = if self.playing.is_some() {
-                select.select_timeout(SPEAKING_POLL).ok()
-            } else {
-                Some(select.select())
-            };
+            let op = select.select_deadline(self.next_wake_up()).ok();
             let captured = match op {
                 Some(op) if op.index() == command_op => {
                     match op.recv(&commands) {
@@ -534,11 +661,31 @@ impl Core {
                 Some(Err(_)) => frames = None,
                 None => {}
             }
+            if self.deaf() {
+                // Désactivé : le micro n'est plus lu.
+                frames = None;
+            }
             self.poll_playback();
+            self.speak_next();
+            self.expire_follow_up();
+            self.housekeep();
         }
         if self.speaking {
             self.wake.set_speaking(false);
         }
+    }
+
+    /// Prochain réveil sans trame ni commande : lecture à suivre, fin de la fenêtre de suite
+    /// ou entretien.
+    fn next_wake_up(&self) -> Instant {
+        let mut at = self.next_housekeeping;
+        if let Some(f) = &self.follow_up {
+            at = at.min(f.deadline);
+        }
+        if self.speaking || (!self.pending.is_empty() && self.ptt.is_none()) {
+            at = at.min(Instant::now() + SPEAKING_POLL);
+        }
+        at
     }
 
     fn emit(&self, event: VoiceEvent) {
@@ -552,11 +699,11 @@ impl Core {
         }
     }
 
-    /// État après un traitement : parole d'Ifa, pousser-pour-parler ou repos.
+    /// État après un traitement : parole d'Ifa, écoute en cours ou repos.
     fn rest_state(&self) -> VoiceState {
         if self.speaking {
             VoiceState::Speaking
-        } else if self.ptt.is_some() {
+        } else if self.ptt.is_some() || self.follow_up.is_some() || self.opened.is_some() {
             VoiceState::Listening
         } else {
             self.base
@@ -567,15 +714,18 @@ impl Core {
         self.set_state(self.rest_state());
     }
 
-    /// Une source ou des modèles manquants : plus rien n'est écouté.
+    /// Désactivé : plus rien n'est écouté.
     fn deaf(&self) -> bool {
         self.base != VoiceState::Idle
     }
 
     fn disable(&mut self, reason: DisabledReason) {
         self.base = VoiceState::Disabled(reason);
+        self.capture_stop.store(true, Ordering::Release);
         self.ptt = None;
-        self.segmenter.discard();
+        self.follow_up = None;
+        self.drop_segment();
+        self.unload_models(Duration::ZERO);
         self.settle();
     }
 
@@ -592,12 +742,53 @@ impl Core {
         }
     }
 
+    // --- entretien ---------------------------------------------------------------------------
+
+    fn unload_models(&mut self, idle: Duration) {
+        self.wake.unload_if_idle(idle);
+        self.stt.unload_if_idle(idle);
+    }
+
+    /// Au repos seulement : libère les modèles inutilisés depuis `idle_unload`.
+    fn housekeep(&mut self) {
+        let now = Instant::now();
+        if now < self.next_housekeeping {
+            return;
+        }
+        self.next_housekeeping = now + self.housekeeping;
+        let resting = matches!(
+            self.state,
+            Some(VoiceState::Idle) | Some(VoiceState::Disabled(_))
+        );
+        if resting
+            && self.opened.is_none()
+            && !self.speaking
+            && self.ptt.is_none()
+            && self.follow_up.is_none()
+            && self.pending.is_empty()
+        {
+            self.unload_models(self.cfg.idle_unload);
+        }
+    }
+
     // --- commandes ---------------------------------------------------------------------------
 
     fn command(&mut self, command: Command) {
         match command {
-            Command::Say(text, generation) => self.say(&text, generation),
-            Command::StopSpeaking => self.leave_speaking(),
+            Command::Say(text, generation) => {
+                if self.stop_generation.load(Ordering::Acquire) != generation {
+                    return;
+                }
+                if self.follow_up.take().is_some() {
+                    self.settle();
+                }
+                self.pending.extend(
+                    sentences(&text)
+                        .into_iter()
+                        .map(|text| Pending { text, generation }),
+                );
+            }
+            Command::StopSpeaking => self.interrupt(),
             Command::PushToTalk(true) => self.press(),
             Command::PushToTalk(false) => {
                 if let Some(ptt) = self.ptt.take() {
@@ -612,44 +803,82 @@ impl Core {
         self.stop_generation.load(Ordering::Acquire) != generation
     }
 
-    fn say(&mut self, text: &str, generation: u64) {
-        if self.cancelled(generation) {
+    /// Rend et joue la phrase suivante s'il est temps (une seule par tour de boucle). Attend
+    /// la fin d'un pousser-pour-parler.
+    fn speak_next(&mut self) {
+        if self.ptt.is_some() {
             return;
         }
-        let pcm = match self.synth.render(text, &self.cfg.voice_id) {
+        while self
+            .pending
+            .front()
+            .is_some_and(|p| self.cancelled(p.generation))
+        {
+            self.pending.pop_front();
+        }
+        let now = Instant::now();
+        let soon = self
+            .ends_at
+            .is_none_or(|end| end.saturating_duration_since(now) < RENDER_AHEAD);
+        if !self.in_flight.is_empty() && !soon {
+            return;
+        }
+        let Some(next) = self.pending.pop_front() else {
+            return;
+        };
+        let pcm = match self.synth.render(&next.text, &self.cfg.voice_id) {
             Ok(pcm) => pcm,
             Err(e) => {
                 self.emit(VoiceEvent::Error(e.to_string()));
                 return;
             }
         };
-        // `stop_speaking` pendant le rendu : rien n'est joué.
-        if self.cancelled(generation) {
+        // Interrompu pendant le rendu : rien n'est joué.
+        if self.cancelled(next.generation) {
             return;
         }
-        self.playing = Some(self.player.play(pcm));
-        if !self.speaking {
-            self.speaking = true;
-            self.duck = Duck::default();
-            self.segmenter.set_pre_roll_ms(SPEAKING_PRE_ROLL_MS);
-            self.wake.set_speaking(true);
-            self.settle();
+        let now = Instant::now();
+        let duration = Duration::from_secs_f64(pcm.len() as f64 / f64::from(SAMPLE_RATE));
+        self.ends_at = Some(self.ends_at.map_or(now, |end| end.max(now)) + duration);
+        self.in_flight.push_back(InFlight {
+            text: next.text,
+            playing: self.player.play(pcm),
+        });
+        self.enter_speaking();
+    }
+
+    fn enter_speaking(&mut self) {
+        if self.speaking {
+            return;
         }
+        self.speaking = true;
+        self.duck = Duck::default();
+        // Le mode d'un segment est celui de son ouverture.
+        self.drop_segment();
+        self.segmenter.set_pre_roll_ms(SPEAKING_PRE_ROLL_MS);
+        self.wake.set_speaking(true);
+        self.settle();
     }
 
     fn poll_playback(&mut self) {
-        if let Some(playing) = &self.playing {
-            if playing.is_finished() {
-                if let Some(e) = playing.error() {
-                    self.emit(VoiceEvent::Error(e.to_string()));
-                }
-                self.leave_speaking();
+        while let Some(front) = self.in_flight.front() {
+            if !front.playing.is_finished() {
+                break;
             }
+            if let Some(e) = front.playing.error() {
+                self.emit(VoiceEvent::Error(e.to_string()));
+            }
+            self.in_flight.pop_front();
+        }
+        let more = self.pending.iter().any(|p| !self.cancelled(p.generation));
+        if self.speaking && self.in_flight.is_empty() && !more {
+            self.leave_speaking();
         }
     }
 
     fn leave_speaking(&mut self) {
-        self.playing = None;
+        self.in_flight.clear();
+        self.ends_at = None;
         if !self.speaking {
             return;
         }
@@ -658,10 +887,24 @@ impl Core {
             self.player.set_gain(NORMAL_GAIN);
         }
         self.duck = Duck::default();
+        self.drop_segment();
         self.segmenter
             .set_pre_roll_ms(self.cfg.segmenter.pre_roll_ms);
         self.wake.set_speaking(false);
         self.settle();
+    }
+
+    /// Coupe la lecture et annule les phrases en attente, sans changer d'état.
+    fn halt_playback(&mut self) {
+        self.stop_generation.fetch_add(1, Ordering::AcqRel);
+        self.player.stop();
+        self.pending.clear();
+    }
+
+    /// Interruption de la parole d'Ifa (voix, bouton, pousser-pour-parler).
+    fn interrupt(&mut self) {
+        self.halt_playback();
+        self.leave_speaking();
     }
 
     fn press(&mut self) {
@@ -669,13 +912,24 @@ impl Core {
             return;
         }
         self.ptt = Some(PushToTalk::default());
-        self.segmenter.discard();
+        self.follow_up = None;
+        self.drop_segment();
         if self.speaking {
-            self.stop_generation.fetch_add(1, Ordering::AcqRel);
-            self.player.stop();
-            self.leave_speaking();
+            self.interrupt();
         }
         self.settle();
+    }
+
+    fn expire_follow_up(&mut self) {
+        let waiting_segment = self.opened.is_some_and(|o| o.follow_up);
+        if self
+            .follow_up
+            .as_ref()
+            .is_some_and(|f| Instant::now() >= f.deadline && !waiting_segment)
+        {
+            self.follow_up = None;
+            self.settle();
+        }
     }
 
     // --- trames ------------------------------------------------------------------------------
@@ -694,13 +948,11 @@ impl Core {
             .map(|(m, c)| (m - c) * (m - c))
             .sum::<f32>()
             / FRAME as f32;
-        if self.aec.active() {
-            self.aec_frames = self.aec_frames.saturating_add(1);
-            self.echo_level = predicted.max(self.echo_level * ECHO_HOLD);
+        self.echo_level = if self.aec.active() {
+            predicted.max(self.echo_level * ECHO_HOLD)
         } else {
-            self.aec_frames = 0;
-            self.echo_level = 0.0;
-        }
+            0.0
+        };
         let clean_energy = energy(&clean);
 
         let mut prob = match self.speech_prob(&clean) {
@@ -710,14 +962,16 @@ impl Core {
                 0.0
             }
         };
+        if self.deaf() {
+            return;
+        }
         if self.aec.active() && clean_energy < SPEECH_OVER_ECHO * self.echo_level {
             prob = 0.0;
         }
         let speech = prob >= self.cfg.segmenter.open;
         if self.speaking {
-            let over = speech
-                && self.aec_frames >= DUCK_WARMUP_FRAMES
-                && clean_energy > DUCK_RATIO * self.echo_level;
+            let over =
+                speech && self.aec.converged() && clean_energy > DUCK_RATIO * self.echo_level;
             self.update_duck(over);
         }
 
@@ -734,19 +988,39 @@ impl Core {
             return;
         }
 
+        let was_open = self.segmenter.in_speech();
         let segment = self.segmenter.push(&clean, prob);
-        if !self.speaking {
-            match (self.state, self.segmenter.in_speech()) {
-                (Some(VoiceState::Idle), true) => self.set_state(VoiceState::Listening),
-                (Some(VoiceState::Listening), false) if segment.is_none() => {
-                    self.set_state(VoiceState::Idle)
-                }
-                _ => {}
-            }
+        let open = self.segmenter.in_speech();
+        if !was_open && open {
+            self.opened = Some(Opened {
+                speaking: self.speaking,
+                cold: !self.aec.converged(),
+                follow_up: self
+                    .follow_up
+                    .as_ref()
+                    .is_some_and(|f| Instant::now() < f.deadline),
+            });
+        }
+        let context = self.opened;
+        if !open {
+            self.opened = None;
         }
         if let Some(segment) = segment {
-            self.segment(segment);
+            if let Some(context) = context {
+                self.segment(segment, context);
+            }
         }
+        if !self.speaking && self.state != Some(VoiceState::Listening) && open {
+            self.set_state(VoiceState::Listening);
+        } else if !open {
+            self.settle();
+        }
+    }
+
+    /// Abandonne le segment en cours (changement de mode, pousser-pour-parler).
+    fn drop_segment(&mut self) {
+        self.segmenter.discard();
+        self.opened = None;
     }
 
     /// Porte d'énergie puis Silero (porte ouverte seulement).
@@ -782,11 +1056,13 @@ impl Core {
     fn end_of_stream(&mut self) {
         if let Some(ptt) = self.ptt.take() {
             self.finish_push_to_talk(ptt, false);
-        } else if let Some(segment) = self.segmenter.flush() {
-            self.segment(segment);
-        } else if self.state == Some(VoiceState::Listening) {
-            self.settle();
+            return;
         }
+        let context = self.opened.take();
+        if let (Some(segment), Some(context)) = (self.segmenter.flush(), context) {
+            self.segment(segment, context);
+        }
+        self.settle();
     }
 
     fn source_failed(&mut self, error: VoiceError) {
@@ -796,30 +1072,29 @@ impl Core {
 
     // --- segments ----------------------------------------------------------------------------
 
-    /// Embedding du segment ; `None` si la décision est déjà prise (trop court : refus ; erreur
-    /// rapportée).
-    fn embed(&mut self, pcm: &[f32]) -> Result<Vec<f32>, Option<f32>> {
+    /// Embedding du segment ; `None` si l'embedder a échoué (erreur rapportée).
+    fn embed(&mut self, pcm: &[f32]) -> Option<Vec<f32>> {
         match self.speaker.embed(pcm) {
-            Ok(emb) => Ok(emb),
-            // Trop court pour un embedding : refusé.
-            Err(VoiceError::Audio(_)) => Err(Some(0.0)),
+            Ok(emb) => Some(emb),
             Err(e) => {
                 self.report(e);
-                Err(None)
+                None
             }
         }
     }
 
-    /// Vérifie l'empreinte d'une commande : `Some(score)` si acceptée, sinon `Rejected` est
-    /// émis (ou l'erreur rapportée).
+    /// Vérifie l'empreinte d'une commande : `Some(score)` si acceptée ; sinon `Rejected` est
+    /// émis (trop court pour un embedding : score 0, sans calcul) ou l'erreur rapportée.
     fn accept(&mut self, segment: &Segment) -> Option<f32> {
         self.set_state(VoiceState::Verifying);
         let print = self.print.clone()?;
-        let (ok, score) = match self.embed(&segment.pcm) {
-            Ok(emb) => verify_segment(&print, &emb, segment.speech_ms, self.cfg.accept_threshold),
-            Err(Some(score)) => (false, score),
-            Err(None) => return None,
-        };
+        if segment.pcm.len() < MIN_EMBED_SAMPLES {
+            self.emit(VoiceEvent::Rejected { score: 0.0 });
+            return None;
+        }
+        let emb = self.embed(&segment.pcm)?;
+        let (ok, score) =
+            verify_segment(&print, &emb, segment.speech_ms, self.cfg.accept_threshold);
         if !ok {
             self.emit(VoiceEvent::Rejected { score });
             return None;
@@ -827,16 +1102,40 @@ impl Core {
         Some(score)
     }
 
-    fn segment(&mut self, segment: Segment) {
-        if self.speaking {
-            self.stop_check(&segment);
+    fn segment(&mut self, segment: Segment, context: Opened) {
+        if context.speaking {
+            if self.speaking {
+                self.stop_check(&segment, context.cold);
+            }
             return;
+        }
+        if context.follow_up {
+            if let Some(follow_up) = self.follow_up.take() {
+                let mut pcm = follow_up.wake.pcm;
+                pcm.extend_from_slice(&segment.pcm);
+                self.finish_command(Segment {
+                    pcm,
+                    start_ms: follow_up.wake.start_ms,
+                    truncated: segment.truncated,
+                    speech_ms: follow_up.wake.speech_ms + segment.speech_ms,
+                });
+                return;
+            }
         }
         if let Some(score) = self.accept(&segment) {
             self.set_state(VoiceState::Transcribing);
             match self.wake.check(&segment) {
-                Ok(WakeMatch::Wake { command }) if !command.trim().is_empty() => {
+                Ok(WakeMatch::Wake { command }) => {
                     self.last_error = None;
+                    if command.trim().is_empty() {
+                        self.follow_up = Some(FollowUp {
+                            deadline: Instant::now() + self.cfg.follow_up,
+                            wake: segment,
+                        });
+                        self.settle();
+                        self.emit(VoiceEvent::AwaitingCommand);
+                        return;
+                    }
                     self.emit(VoiceEvent::Utterance {
                         text: command,
                         lang: lang_code(self.cfg.lang).into(),
@@ -851,12 +1150,15 @@ impl Core {
     }
 
     /// Mode parole : n'importe quelle voix humaine (seuil d'interruption) qui dit « Fa, stop »
-    /// coupe Ifa.
-    fn stop_check(&mut self, segment: &Segment) {
+    /// coupe Ifa, sauf l'écho d'Ifa disant lui-même « stop » avant convergence.
+    fn stop_check(&mut self, segment: &Segment, cold: bool) {
         let Some(print) = self.print.clone() else {
             return;
         };
-        let Ok(emb) = self.embed(&segment.pcm) else {
+        if segment.pcm.len() < MIN_EMBED_SAMPLES {
+            return;
+        }
+        let Some(emb) = self.embed(&segment.pcm) else {
             return;
         };
         if !verify(&print, &emb, self.cfg.stop_threshold).0 {
@@ -864,7 +1166,11 @@ impl Core {
         }
         match self.wake.check(segment) {
             Ok(WakeMatch::Stop) => {
-                self.player.stop();
+                let own_echo = cold && self.in_flight.iter().any(|f| contains_stop(&f.text));
+                if own_echo {
+                    return;
+                }
+                self.halt_playback();
                 self.emit(VoiceEvent::StopRequested);
                 self.leave_speaking();
             }
@@ -874,36 +1180,74 @@ impl Core {
     }
 
     fn finish_push_to_talk(&mut self, ptt: PushToTalk, truncated: bool) {
-        let segment = Segment {
+        self.finish_command(Segment {
             speech_ms: ptt.speech_samples as u64 * 1000 / u64::from(SAMPLE_RATE),
             pcm: ptt.pcm,
             start_ms: 0,
             truncated,
-        };
+        });
+    }
+
+    /// Commande sans mot d'éveil (pousser-pour-parler, fenêtre de suite) : empreinte, puis
+    /// transcription.
+    fn finish_command(&mut self, segment: Segment) {
         if let Some(score) = self.accept(&segment) {
-            self.set_state(VoiceState::Transcribing);
-            match self
-                .stt
-                .transcribe(&segment.pcm, self.cfg.lang, Some(WAKE_PROMPT))
-            {
-                Ok(text) => {
-                    self.last_error = None;
-                    let text = match match_prefix(&text, false) {
-                        WakeMatch::Wake { command } => command,
-                        _ if words(&text) == words(WAKE_PROMPT) => String::new(),
-                        _ => text.trim().to_string(),
-                    };
-                    if !text.is_empty() {
-                        self.emit(VoiceEvent::Utterance {
-                            text,
-                            lang: lang_code(self.cfg.lang).into(),
-                            score,
-                        });
-                    }
-                }
-                Err(e) => self.report(e),
-            }
+            self.transcribe_command(&segment, score);
         }
         self.settle();
+    }
+
+    /// Transcrit une commande acceptée : un mot d'éveil en tête est retiré ; une interruption
+    /// ou une recopie de l'amorce ne donnent rien.
+    fn transcribe_command(&mut self, segment: &Segment, score: f32) {
+        self.set_state(VoiceState::Transcribing);
+        match self
+            .stt
+            .transcribe(&segment.pcm, self.cfg.lang, Some(WAKE_PROMPT))
+        {
+            Ok(text) => {
+                self.last_error = None;
+                let text = match match_prefix(&text, false) {
+                    WakeMatch::Wake { command } => command,
+                    WakeMatch::Stop => String::new(),
+                    WakeMatch::None if words(&text) == words(WAKE_PROMPT) => String::new(),
+                    WakeMatch::None => text.trim().to_string(),
+                };
+                if !text.is_empty() {
+                    self.emit(VoiceEvent::Utterance {
+                        text,
+                        lang: lang_code(self.cfg.lang).into(),
+                        score,
+                    });
+                }
+            }
+            Err(e) => self.report(e),
+        }
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::sentences;
+
+    #[test]
+    fn text_is_split_into_sentences() {
+        assert_eq!(
+            sentences("Il est 15 h. Tu as rendez-vous !  Ça va ? Oui… d'accord"),
+            vec![
+                "Il est 15 h.",
+                "Tu as rendez-vous !",
+                "Ça va ?",
+                "Oui…",
+                "d'accord"
+            ]
+        );
+        assert_eq!(
+            sentences("Il fait 3.5 degrés."),
+            vec!["Il fait 3.5 degrés."]
+        );
+        assert_eq!(sentences("Vraiment ?! Oui."), vec!["Vraiment ?!", "Oui."]);
+        assert!(sentences("  ").is_empty());
+        assert!(sentences("").is_empty());
     }
 }

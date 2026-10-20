@@ -15,6 +15,7 @@ use ort::session::Session;
 use ort::value::Tensor;
 use std::collections::VecDeque;
 use std::path::Path;
+use std::time::Duration;
 
 /// Amorce donnée à whisper pour toute transcription de la chaîne vocale : sans elle, il
 /// entend mal le mot d'éveil (« Il fa ») et « Fa, stop ».
@@ -64,6 +65,8 @@ pub trait WakeDetector: Send {
     fn check(&mut self, seg: &Segment) -> Result<WakeMatch, VoiceError>;
     /// Mode parole (Ifa parle) : seule l'interruption est recherchée.
     fn set_speaking(&mut self, speaking: bool);
+    /// Libère les modèles inutilisés depuis `idle` (voir [`Transcriber::unload_if_idle`]).
+    fn unload_if_idle(&mut self, _idle: Duration) {}
 }
 
 /// Mots d'éveil configurables. Les variantes de transcription connues ne s'appliquent qu'aux
@@ -234,6 +237,14 @@ impl Matcher {
             })
     }
 
+    /// Le vocabulaire de l'interruption apparaît-il n'importe où dans `text` ?
+    fn contains_stop(&self, text: &str) -> bool {
+        let tokens = tokenize(text);
+        (0..tokens.len()).any(|i| {
+            tokens[i].word == BARE_STOP || self.stop.iter().any(|f| starts_with(&tokens[i..], f))
+        })
+    }
+
     /// Commande d'une transcription complète si elle commence bien par le mot d'éveil.
     fn confirmed_command(&self, transcript: &str) -> Option<String> {
         match self.match_prefix(transcript, false) {
@@ -261,9 +272,24 @@ impl WakeWords {
     }
 }
 
+impl WakeWords {
+    /// `text` contient-il, n'importe où, de quoi être pris pour une interruption (« stop »
+    /// seul, « fa stop », « vastop », « <mot d'éveil> stop »…) ? Même vocabulaire que
+    /// [`match_prefix`](Self::match_prefix) : sert au moteur à reconnaître une phrase d'Ifa
+    /// dont l'écho pourrait l'interrompre.
+    pub fn contains_stop(&self, text: &str) -> bool {
+        Matcher::new(self).contains_stop(text)
+    }
+}
+
 /// [`WakeWords::match_prefix`] avec les mots d'éveil par défaut.
 pub fn match_prefix(text: &str, speaking: bool) -> WakeMatch {
     WakeWords::default().match_prefix(text, speaking)
+}
+
+/// [`WakeWords::contains_stop`] avec les mots d'éveil par défaut.
+pub fn contains_stop(text: &str) -> bool {
+    WakeWords::default().contains_stop(text)
 }
 
 /// Détecteur provisoire par transcription : whisper `base` sur les 2 premières secondes du
@@ -330,6 +356,11 @@ impl WakeDetector for TranscriptWake {
 
     fn set_speaking(&mut self, speaking: bool) {
         self.speaking = speaking;
+    }
+
+    fn unload_if_idle(&mut self, idle: Duration) {
+        self.detect.unload_if_idle(idle);
+        self.command.unload_if_idle(idle);
     }
 }
 
@@ -568,5 +599,9 @@ impl WakeDetector for OwwWake {
 
     fn set_speaking(&mut self, speaking: bool) {
         self.speaking = speaking;
+    }
+
+    fn unload_if_idle(&mut self, idle: Duration) {
+        self.command.unload_if_idle(idle);
     }
 }

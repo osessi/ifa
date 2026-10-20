@@ -32,12 +32,13 @@ pub use ring::{Ring, RING_CAPACITY};
 pub use source::{AudioSource, MicSource, WavSource};
 pub use speaker::{
     enroll, fbank, verify, verify_segment, Embedder, SpeakerModel, Voiceprint, ACCEPT_THRESHOLD,
-    MIN_ACCEPT_MS, STOP_THRESHOLD,
+    MIN_ACCEPT_MS, MIN_EMBED_SAMPLES, STOP_THRESHOLD,
 };
 pub use stt::{Lang, Stt, Transcriber};
 pub use vad::{ProbSource, Segment, Segmenter, SegmenterCfg, Vad, VadPipeline};
 pub use wake::{
-    match_prefix, OwwWake, TranscriptWake, WakeDetector, WakeMatch, WakeWords, WAKE_PROMPT,
+    contains_stop, match_prefix, OwwWake, TranscriptWake, WakeDetector, WakeMatch, WakeWords,
+    WAKE_PROMPT,
 };
 
 /// Fréquence d'échantillonnage de toute la chaîne vocale.

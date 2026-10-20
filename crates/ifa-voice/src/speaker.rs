@@ -52,6 +52,9 @@ const LOW_FREQ: f32 = 20.0;
 /// valeurs nulles ou non finies).
 const MIN_FRAMES: usize = 50;
 
+/// Échantillons minimaux d'un clip pour [`SpeakerModel::embed`] (50 trames de fbank, ≈ 0,5 s) :
+/// en dessous, `embed` refuse le clip (`Audio`).
+pub const MIN_EMBED_SAMPLES: usize = WINDOW + (MIN_FRAMES - 1) * HOP;
 /// Fenêtres d'enrôlement : 3 s, pas de 1,5 s.
 const ENROLL_WINDOW: usize = 3 * SAMPLE_RATE as usize;
 const ENROLL_HOP: usize = ENROLL_WINDOW / 2;
@@ -371,7 +374,7 @@ mod tests {
     #[test]
     fn features_need_50_frames() {
         // 50 trames = 400 + 49 × 160 échantillons.
-        let min = WINDOW + (MIN_FRAMES - 1) * HOP;
+        let min = MIN_EMBED_SAMPLES;
         assert_eq!(min, 8_240);
         for len in [0, 1_600, min - 1] {
             assert!(

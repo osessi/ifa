@@ -8,11 +8,13 @@ use ifa_voice::wake::{
     OWW_CHUNK, OWW_EMBEDDING_DIM, OWW_WINDOW,
 };
 use ifa_voice::{
-    init_onnx, match_prefix, AudioSource, Lang, ModelPaths, OwwWake, Segment, Transcriber,
-    TranscriptWake, VoiceError, WakeDetector, WakeMatch, WakeWords, WavSource, WAKE_PROMPT,
+    contains_stop, init_onnx, match_prefix, AudioSource, Lang, ModelPaths, OwwWake, Segment,
+    Transcriber, TranscriptWake, VoiceError, WakeDetector, WakeMatch, WakeWords, WavSource,
+    WAKE_PROMPT,
 };
 use std::path::PathBuf;
 use std::sync::{Arc, Mutex};
+use std::time::Duration;
 
 fn fixture(name: &str) -> PathBuf {
     PathBuf::from(env!("CARGO_MANIFEST_DIR"))
@@ -279,6 +281,7 @@ struct Call {
 struct FakeStt {
     calls: Arc<Mutex<Vec<Call>>>,
     reply: Arc<Mutex<Result<String, VoiceError>>>,
+    unloads: Arc<Mutex<Vec<Duration>>>,
 }
 
 impl FakeStt {
@@ -286,6 +289,7 @@ impl FakeStt {
         Self {
             calls: Arc::new(Mutex::new(Vec::new())),
             reply: Arc::new(Mutex::new(Ok(reply.to_string()))),
+            unloads: Arc::new(Mutex::new(Vec::new())),
         }
     }
 
@@ -311,6 +315,10 @@ impl Transcriber for FakeStt {
             prompt: prompt.map(str::to_string),
         });
         self.reply.lock().unwrap().clone()
+    }
+
+    fn unload_if_idle(&mut self, idle: Duration) {
+        self.unloads.lock().unwrap().push(idle);
     }
 }
 
@@ -728,4 +736,42 @@ fn oww_embedder_streams_one_embedding_per_chunk() {
     embedder.reset();
     let again = embedder.push(&pcm[..OWW_CHUNK]).expect("embedding");
     assert_eq!(&again, first);
+}
+
+#[test]
+fn transcript_wake_unloads_both_models_when_idle() {
+    let (detect, command) = (FakeStt::new(""), FakeStt::new(""));
+    let mut detector = transcript_wake(&detect, &command);
+    detector.unload_if_idle(Duration::from_secs(120));
+    assert_eq!(
+        *detect.unloads.lock().unwrap(),
+        vec![Duration::from_secs(120)]
+    );
+    assert_eq!(
+        *command.unloads.lock().unwrap(),
+        vec![Duration::from_secs(120)]
+    );
+}
+
+#[test]
+fn contains_stop_finds_the_stop_vocabulary_anywhere() {
+    for text in [
+        "Stop.",
+        "Je ne vais pas m'arrêter, stop ou encore ?",
+        "Le panneau stop est rouge.",
+        "Fa, stop",
+        "Il a dit vastop hier.",
+        "Ifa stop",
+        "STOP !",
+    ] {
+        assert!(contains_stop(text), "{text}");
+    }
+    for text in [
+        "Il est quinze heures trente.",
+        "Arrête-toi au stopper.",
+        "",
+        "Les stops sont fermés.",
+    ] {
+        assert!(!contains_stop(text), "{text}");
+    }
 }

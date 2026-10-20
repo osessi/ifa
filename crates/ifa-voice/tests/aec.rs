@@ -344,3 +344,51 @@ fn wrong_size_frames_pass_through_and_count_as_time() {
         assert_eq!(aec.active(), i < 32, "trame courte {i}");
     }
 }
+
+/// Le filtre a convergé (sortie ≥ 10 dB sous le micro pendant la lecture) : l'état reste acquis
+/// d'une réponse à l'autre (la pièce n'a pas changé), même après la mise au repos.
+#[test]
+fn convergence_is_kept_across_replies() {
+    let (reference, echo) = echo_scene();
+    let mut aec = EchoCanceller::new(FRAME, AEC_TAIL_MS).unwrap();
+    assert!(!aec.converged());
+    let mut converged_at = None;
+    for (i, (m, r)) in echo
+        .as_chunks::<FRAME>()
+        .0
+        .iter()
+        .zip(reference.as_chunks::<FRAME>().0.iter())
+        .enumerate()
+    {
+        aec.process(m, r);
+        if aec.converged() && converged_at.is_none() {
+            converged_at = Some(i);
+        }
+    }
+    let at = converged_at.expect("convergé pendant la phrase");
+    eprintln!("convergé après {} ms", at * 32);
+    assert!(at > 3, "pas de convergence instantanée");
+    // Repos (1 s sans référence), puis nouvelle réponse : toujours convergé dès la 1re trame.
+    let silence = vec![0.0; FRAME];
+    for _ in 0..32 {
+        aec.process(&silence, &silence);
+    }
+    assert!(!aec.active());
+    assert!(aec.converged());
+    let (m, r) = (&echo[..FRAME], &reference[..FRAME]);
+    aec.process(m, r);
+    assert!(aec.converged());
+}
+
+/// Sans écho dans le micro (casque), rien ne converge : la sortie n'est pas sous le micro.
+#[test]
+fn no_echo_means_not_converged() {
+    let (reference, _) = echo_scene();
+    let mut rnd = Lcg(5);
+    let mut aec = EchoCanceller::new(FRAME, AEC_TAIL_MS).unwrap();
+    for r in reference.as_chunks::<FRAME>().0.iter() {
+        let mic: Vec<f32> = (0..FRAME).map(|_| 0.01 * rnd.next()).collect();
+        aec.process(&mic, r);
+        assert!(!aec.converged());
+    }
+}

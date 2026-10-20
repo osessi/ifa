@@ -93,6 +93,12 @@ const LOUDER_FLOOR: f32 = 1e-8;
 /// Trames consécutives où la sortie lissée dépasse le micro lissé avant de réinitialiser les
 /// filtres.
 const LOUDER_FRAMES: u32 = 3;
+/// Le filtre a convergé quand la sortie lissée est au moins 10 dB sous le micro lissé...
+const CONVERGED_RATIO: f32 = 10.0;
+/// ... pendant ce nombre de trames consécutives de lecture (160 ms) ...
+const CONVERGED_FRAMES: u32 = 5;
+/// ... avec un micro au-dessus de −60 dBFS par échantillon (pas sur les silences).
+const CONVERGED_FLOOR: f32 = 1e-6;
 /// Lissage (par trame) des énergies du garde-fou : environ 5 trames (160 ms).
 const GUARD_SMOOTHING: f32 = 0.8;
 
@@ -122,6 +128,10 @@ pub struct EchoCanceller {
     back_err: f32,
     /// Trames consécutives où la sortie lissée dépassait le micro lissé.
     louder: u32,
+    /// Le filtre annule l'écho de la pièce (voir [`converged`](Self::converged)).
+    converged: bool,
+    /// Trames de lecture consécutives où la sortie est restée 10 dB sous le micro.
+    converge_run: u32,
     /// Énergies lissées du micro et de la sortie du filtre (garde-fou).
     mic_s: f32,
     out_s: f32,
@@ -172,6 +182,8 @@ impl EchoCanceller {
             fore_err: 0.0,
             back_err: 0.0,
             louder: 0,
+            converged: false,
+            converge_run: 0,
             mic_s: 0.0,
             out_s: 0.0,
             silent: usize::MAX,
@@ -186,6 +198,15 @@ impl EchoCanceller {
             mic: vec![0.0; frame],
             reference: vec![0.0; frame],
         })
+    }
+
+    /// Le filtre a convergé : pendant une lecture, la sortie lissée est restée au moins 10 dB
+    /// sous le micro lissé pendant 160 ms. L'état est gardé d'une lecture à l'autre (mise au
+    /// repos comprise : la pièce n'a pas changé) et perdu seulement quand les filtres sont
+    /// réinitialisés (chemin d'écho changé). Avant convergence, l'écho d'Ifa passe presque
+    /// intact.
+    pub fn converged(&self) -> bool {
+        self.converged
     }
 
     /// Une référence a été jouée il y a moins de 500 ms : l'annulation calcule.
@@ -275,6 +296,16 @@ impl EchoCanceller {
         } else {
             out.clone()
         };
+        if playing && self.mic_s > CONVERGED_FLOOR * n as f32 {
+            if self.out_s * CONVERGED_RATIO <= self.mic_s {
+                self.converge_run += 1;
+                if self.converge_run >= CONVERGED_FRAMES {
+                    self.converged = true;
+                }
+            } else {
+                self.converge_run = 0;
+            }
+        }
         if self.louder >= LOUDER_FRAMES {
             if energy(&self.back_e) < mic_energy {
                 for (f, b) in self.fore.iter_mut().zip(&self.back) {
@@ -313,6 +344,8 @@ impl EchoCanceller {
         self.fore_err = 0.0;
         self.back_err = 0.0;
         self.louder = 0;
+        self.converged = false;
+        self.converge_run = 0;
     }
 
     /// Mise au repos : l'historique de la référence est vidé (rien n'a été joué), le filtre est
@@ -325,6 +358,7 @@ impl EchoCanceller {
         self.fore_err = 0.0;
         self.back_err = 0.0;
         self.louder = 0;
+        self.converge_run = 0;
         self.mic_s = 0.0;
         self.out_s = 0.0;
     }

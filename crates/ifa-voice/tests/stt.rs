@@ -319,3 +319,16 @@ fn short_command_latency_under_1s() {
     eprintln!("latence commande 3 s (amorce, audio_ctx 214) : {elapsed:?}");
     assert!(elapsed < Duration::from_secs(1), "latence {elapsed:?}");
 }
+
+#[test]
+fn transcriber_trait_unloads_an_idle_stt() {
+    let mut p = probe();
+    p.stt.transcribe(&[0.0; 16_000], Lang::Fr, None).unwrap();
+    let t: &mut dyn Transcriber = &mut p.stt;
+    t.unload_if_idle(Duration::from_secs(3600));
+    assert!(p.stt.is_loaded(), "pas encore inactif");
+    let t: &mut dyn Transcriber = &mut p.stt;
+    t.unload_if_idle(Duration::ZERO);
+    assert!(!p.stt.is_loaded());
+    assert_eq!(p.drops.load(Ordering::SeqCst), 1);
+}

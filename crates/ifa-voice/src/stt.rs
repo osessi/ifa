@@ -78,6 +78,10 @@ pub trait Transcriber: Send {
         lang: Lang,
         prompt: Option<&str>,
     ) -> Result<String, VoiceError>;
+
+    /// Libère le modèle s'il n'a pas servi depuis au moins `idle` (il se recharge au prochain
+    /// appel). Par défaut, rien à libérer.
+    fn unload_if_idle(&mut self, _idle: Duration) {}
 }
 
 /// Moteur chargé en mémoire. Abstrait pour pouvoir injecter un chargeur factice.
@@ -228,6 +232,10 @@ impl Transcriber for Stt {
         let result = engine.run(pcm, lang, prompt, audio_ctx(pcm.len()));
         self.last_used = Instant::now();
         result.map(collapse_repeats).map(discard_hallucination)
+    }
+
+    fn unload_if_idle(&mut self, idle: Duration) {
+        Stt::unload_if_idle(self, idle);
     }
 }
 
