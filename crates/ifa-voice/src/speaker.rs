@@ -34,14 +34,16 @@ pub const STOP_THRESHOLD: f32 = 0.40;
 /// 0,08 du seuil. 1,5 s refuserait des commandes courtes du propriétaire (« Ifa, quelle heure
 /// est-il ? » : 1,34 s de parole selon le VAD).
 pub const MIN_ACCEPT_MS: u64 = 1000;
-/// Seuil de la suite d'un « Ifa » seul quand elle a moins de [`MIN_ACCEPT_MS`] de parole : son
-/// propre embedding doit l'atteindre (en plus de « Ifa » + suite au seuil d'acceptation), pour
-/// qu'une autre voix ne puisse pas dicter la commande après le « Ifa » du propriétaire.
+/// Seuil d'une voix jugée seule sur un audio court, de [`FOLLOW_UP_MIN_SAMPLES`] (0,75 s) à
+/// 1 s : suite d'un « Ifa » seul, ou commande d'un long segment (au-delà de 1 s, le seuil
+/// d'acceptation s'applique). Le moteur choisit le seuil selon la durée de l'audio, pas selon
+/// sa parole.
 ///
 /// Mesuré sur des morceaux bruts des fixtures (silences compris) : propriétaire min / autre max
-/// 0,544 / 0,432 à 0,75 s, 0,647 / 0,445 à 1 s. 0,49 est au milieu de l'écart à 0,75 s (marge
-/// d'environ 0,05 de chaque côté). Sous [`FOLLOW_UP_MIN_SAMPLES`] les deux voix se
-/// chevauchent : une suite plus courte est refusée.
+/// 0,544 / 0,432 à 0,75 s, 0,647 / 0,445 à 1 s (puis 0,749 / 0,465 à 1,25 s, 0,759 / 0,513 à
+/// 1,5 s, 0,808 / 0,472 à 1,75 s, séparés par le seuil d'acceptation de 0,60). 0,49 est au
+/// milieu de l'écart à 0,75 s (marge d'environ 0,05 de chaque côté). Sous
+/// [`FOLLOW_UP_MIN_SAMPLES`] les deux voix se chevauchent : l'audio est refusé.
 pub const FOLLOW_UP_FLOOR: f32 = 0.49;
 /// Durée minimale (0,75 s) de la suite d'un « Ifa » seul pour juger sa voix ; un segment du
 /// VAD dure au moins ~0,8 s (pré-roll, 250 ms de parole, 250 ms de silence).

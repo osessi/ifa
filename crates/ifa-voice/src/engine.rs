@@ -23,7 +23,12 @@
 //!    quand Ifa commence ou cesse de parler est abandonné. À la fin d'un segment :
 //!    - mode normal : **empreinte vocale d'abord** ([`verify_segment`], seuil
 //!      [`EngineCfg::accept_threshold`], au moins [`MIN_ACCEPT_MS`](crate::MIN_ACCEPT_MS) de
-//!      parole). Refus → [`VoiceEvent::Rejected`] sans rien transcrire. Sinon le détecteur de
+//!      parole) ; un segment dont la parole (silences de tête et de fin retirés) dure 1,5 s ou plus
+//!      est aussi jugé par fenêtres de 1 s (pas de 0,25 s, fenêtres voisées aux trois quarts),
+//!      chacune au seuil d'acceptation, pour qu'une autre
+//!      voix ne puisse pas dicter la commande après le début d'une phrase du propriétaire dit
+//!      d'un trait (de même en pousser-pour-parler). Refus →
+//!      [`VoiceEvent::Rejected`] sans rien transcrire. Sinon le détecteur de
 //!      mot d'éveil, dont la commande ([`WakeMatch::Wake`]) est reprise telle quelle (pas de
 //!      seconde transcription) → [`VoiceEvent::Utterance`]. « Ifa » seul ouvre une fenêtre de
 //!      suite ([`EngineCfg::follow_up`]) ;
@@ -73,9 +78,9 @@
 //! Après « Ifa » seul ([`VoiceEvent::AwaitingCommand`]), le prochain segment qui commence avant
 //! la fin de la fenêtre est traité comme un pousser-pour-parler. L'empreinte est vérifiée sur
 //! « Ifa » et la suite mis bout à bout (paroles additionnées, seuil d'acceptation) **et** sur
-//! la suite seule (seuil d'acceptation, ou [`FOLLOW_UP_FLOOR`] sous
-//! [`MIN_ACCEPT_MS`](crate::MIN_ACCEPT_MS) de parole) : une autre voix ne peut pas dicter la
-//! commande après le « Ifa » du propriétaire. Le tout est ensuite transcrit. Un `say` ou un
+//! la suite seule, au seuil que permet la durée de son audio (refusée sous 0,75 s,
+//! [`FOLLOW_UP_FLOOR`] jusqu'à 1 s, seuil d'acceptation au-delà) : une autre voix ne peut pas
+//! dicter la commande après le « Ifa » du propriétaire. Le tout est ensuite transcrit. Un `say` ou un
 //! appui annule la fenêtre ; à son expiration, retour au repos.
 //!
 //! # Désactivations
@@ -99,8 +104,8 @@ use crate::{
     contains_stop, match_prefix, reference_start, stt, verify, verify_segment, AudioSource,
     EchoCanceller, Embedder, EnergyGate, Lang, ProbSource, Segment, Segmenter, SegmenterCfg,
     Transcriber, VoiceError, Voiceprint, WakeDetector, WakeMatch, ACCEPT_THRESHOLD, AEC_TAIL_MS,
-    FOLLOW_UP_FLOOR, FOLLOW_UP_MIN_SAMPLES, FRAME, MIN_ACCEPT_MS, MIN_EMBED_SAMPLES, SAMPLE_RATE,
-    STOP_THRESHOLD, WAKE_PROMPT,
+    FOLLOW_UP_FLOOR, FOLLOW_UP_MIN_SAMPLES, FRAME, MIN_EMBED_SAMPLES, SAMPLE_RATE, STOP_THRESHOLD,
+    WAKE_PROMPT,
 };
 use crossbeam_channel::{bounded, unbounded, Receiver, Select, Sender, TrySendError};
 use std::collections::VecDeque;
@@ -132,6 +137,30 @@ const SPEECH_OVER_ECHO: f32 = 0.25;
 /// résidu d'écho, que whisper entend comme un début de phrase (« Il va stop » pour « Fa, stop »
 /// sous un écho 6 dB plus fort).
 const SPEAKING_PRE_ROLL_MS: u32 = 96;
+/// Audio à partir duquel une voix jugée seule l'est au seuil d'acceptation (1 s) ; de
+/// [`FOLLOW_UP_MIN_SAMPLES`] à cette durée, au plancher [`FOLLOW_UP_FLOOR`] (mesures :
+/// `tests/speaker.rs`, `follow_up_floor_separates_short_chunks`).
+const FULL_CHECK_SAMPLES: usize = SAMPLE_RATE as usize;
+/// Parole (silences de tête et de fin retirés) à partir de laquelle chaque partie d'un segment
+/// ou d'un pousser-pour-parler est aussi jugée seule : 1,5 s (en dessous, le segment entier
+/// est surtout fait de la commande). Sans cela, le début
+/// d'une phrase du propriétaire (« Ifa, … ») enchaîné sur la commande d'une autre voix
+/// porterait l'embedding du segment entier.
+const WINDOWED_CHECK_SAMPLES: usize = 3 * SAMPLE_RATE as usize / 2;
+/// Fenêtres jugées seules : 1 s (seuil d'acceptation), pas de 0,25 s, la dernière calée sur la
+/// fin du segment. Mesuré sur des morceaux de 1 s : propriétaire min 0,647, autre voix max
+/// 0,445. Avec des fenêtres de 1,5 s, une commande de 1,3 s d'une autre voix après « Ifa, ouvre
+/// mes » du propriétaire n'était refusée qu'à 0,596 (aucune fenêtre entière dans sa voix) ; à
+/// 1 s, à 0,44.
+const WINDOW_SAMPLES: usize = SAMPLE_RATE as usize;
+const WINDOW_HOP_SAMPLES: usize = SAMPLE_RATE as usize / 4;
+/// Une fenêtre n'est jugée que si les trois quarts au moins de ses trames sont voisés : une
+/// pause n'a pas de voix à reconnaître (une fenêtre à moitié silencieuse donne un score bas même
+/// pour le propriétaire).
+const WINDOW_MIN_VOICED: f32 = 0.75;
+/// Une trame est voisée au-dessus de −50 dBFS et à moins de 26 dB (×0,05 en RMS) de la trame la
+/// plus forte du segment (le bruit de fond d'un vrai micro dépasse souvent −50 dBFS).
+const VOICED_BELOW_PEAK: f32 = 0.05;
 /// Décroissance par trame du maximum tenu de l'écho prédit.
 const ECHO_HOLD: f32 = 0.7;
 
@@ -494,6 +523,49 @@ fn sentences(text: &str) -> Vec<String> {
         out.push(s.to_string());
     }
     out
+}
+
+/// Débuts des fenêtres jugées seules d'un segment de `len` échantillons : pas de
+/// [`WINDOW_HOP_SAMPLES`], plus une dernière fenêtre calée sur la fin.
+fn window_starts(len: usize) -> Vec<usize> {
+    if len < WINDOW_SAMPLES {
+        return Vec::new();
+    }
+    let last = len - WINDOW_SAMPLES;
+    let mut starts: Vec<usize> = (0..=last).step_by(WINDOW_HOP_SAMPLES).collect();
+    if starts.last() != Some(&last) {
+        starts.push(last);
+    }
+    starts
+}
+
+/// RMS au-dessus duquel une trame de `pcm` est voisée (voir [`VOICED_BELOW_PEAK`]).
+fn voiced_floor(pcm: &[f32]) -> f32 {
+    let peak = pcm.chunks(FRAME).map(crate::gate::rms).fold(0.0, f32::max);
+    (peak * VOICED_BELOW_PEAK).max(crate::gate::FLOOR_RMS)
+}
+
+/// `pcm` sans ses trames non voisées de tête et de fin.
+fn trim_silence(pcm: &[f32], floor: f32) -> &[f32] {
+    let frames: Vec<&[f32]> = pcm.chunks(FRAME).collect();
+    let voiced = |f: &&[f32]| crate::gate::rms(f) > floor;
+    let (Some(first), Some(last)) = (
+        frames.iter().position(voiced),
+        frames.iter().rposition(voiced),
+    ) else {
+        return &pcm[..0];
+    };
+    &pcm[first * FRAME..((last + 1) * FRAME).min(pcm.len())]
+}
+
+/// Part des trames de [`FRAME`] échantillons voisées.
+fn voiced_ratio(pcm: &[f32], floor: f32) -> f32 {
+    let total = pcm.chunks(FRAME).len().max(1);
+    let voiced = pcm
+        .chunks(FRAME)
+        .filter(|f| crate::gate::rms(f) > floor)
+        .count();
+    voiced as f32 / total as f32
 }
 
 /// Audio du pousser-pour-parler en cours.
@@ -1089,7 +1161,7 @@ impl Core {
 
     /// Vérifie l'empreinte d'une commande : `Some(score)` si acceptée ; sinon `Rejected` est
     /// émis (trop court pour un embedding : score 0, sans calcul) ou l'erreur rapportée.
-    fn accept(&mut self, segment: &Segment) -> Option<f32> {
+    fn accept(&mut self, segment: &Segment, windows: bool) -> Option<f32> {
         self.set_state(VoiceState::Verifying);
         let print = self.print.clone()?;
         if segment.pcm.len() < MIN_EMBED_SAMPLES {
@@ -1099,6 +1171,44 @@ impl Core {
         let emb = self.embed(&segment.pcm)?;
         let (ok, score) =
             verify_segment(&print, &emb, segment.speech_ms, self.cfg.accept_threshold);
+        if !ok {
+            self.emit(VoiceEvent::Rejected { score });
+            return None;
+        }
+        // Chaque partie (dont la commande, après le mot d'éveil) doit aussi être la voix du
+        // propriétaire. Les silences de tête et de fin (pré-roll, clôture, attente du
+        // pousser-pour-parler) sont retirés : ils dilueraient la voix des fenêtres du bord.
+        let floor = voiced_floor(&segment.pcm);
+        let speech = trim_silence(&segment.pcm, floor);
+        if !windows || speech.len() < WINDOWED_CHECK_SAMPLES {
+            return Some(score);
+        }
+        let mut min = score;
+        for start in window_starts(speech.len()) {
+            let window = &speech[start..start + WINDOW_SAMPLES];
+            if voiced_ratio(window, floor) < WINDOW_MIN_VOICED {
+                continue;
+            }
+            min = min.min(self.voice_alone(&print, window)?);
+        }
+        Some(min)
+    }
+
+    /// Juge `pcm` seul, au seuil que permet sa durée : refusé sous
+    /// [`FOLLOW_UP_MIN_SAMPLES`], plancher [`FOLLOW_UP_FLOOR`] jusqu'à 1 s, seuil d'acceptation
+    /// au-delà. `Rejected` est émis en cas de refus.
+    fn voice_alone(&mut self, print: &Voiceprint, pcm: &[f32]) -> Option<f32> {
+        if pcm.len() < FOLLOW_UP_MIN_SAMPLES.max(MIN_EMBED_SAMPLES) {
+            self.emit(VoiceEvent::Rejected { score: 0.0 });
+            return None;
+        }
+        let threshold = if pcm.len() < FULL_CHECK_SAMPLES {
+            FOLLOW_UP_FLOOR
+        } else {
+            self.cfg.accept_threshold
+        };
+        let emb = self.embed(pcm)?;
+        let (ok, score) = verify(print, &emb, threshold);
         if !ok {
             self.emit(VoiceEvent::Rejected { score });
             return None;
@@ -1119,7 +1229,7 @@ impl Core {
                 return;
             }
         }
-        if let Some(score) = self.accept(&segment) {
+        if let Some(score) = self.accept(&segment, true) {
             self.set_state(VoiceState::Transcribing);
             match self.wake.check(&segment) {
                 Ok(WakeMatch::Wake { command }) => {
@@ -1177,8 +1287,9 @@ impl Core {
     }
 
     /// Suite d'un « Ifa » seul. La voix doit être celle du propriétaire sur « Ifa » + suite
-    /// (seuil d'acceptation) **et** sur la suite seule : seuil d'acceptation si elle a assez
-    /// de parole, sinon [`FOLLOW_UP_FLOOR`] (en dessous de [`FOLLOW_UP_MIN_SAMPLES`], refusée).
+    /// (seuil d'acceptation) **et** sur la suite seule, au seuil que permet la durée de son
+    /// audio : refusée sous [`FOLLOW_UP_MIN_SAMPLES`] (0,75 s), [`FOLLOW_UP_FLOOR`] jusqu'à 1 s,
+    /// seuil d'acceptation au-delà.
     /// Sans ce second contrôle, le « Ifa » du propriétaire dominerait l'embedding et une autre
     /// voix pourrait dicter la commande. Le tout est transcrit ensemble.
     fn finish_follow_up(&mut self, wake: Segment, follow_up: Segment) {
@@ -1190,7 +1301,7 @@ impl Core {
             truncated: follow_up.truncated,
             speech_ms: wake.speech_ms + follow_up.speech_ms,
         };
-        let Some(joined_score) = self.accept(&joined) else {
+        let Some(joined_score) = self.accept(&joined, false) else {
             self.settle();
             return;
         };
@@ -1202,25 +1313,10 @@ impl Core {
         self.settle();
     }
 
-    /// Voix de la suite seule ; `Rejected` émis si elle n'est pas celle du propriétaire.
+    /// Voix de la suite seule, au seuil que permet sa durée ([`voice_alone`](Self::voice_alone)).
     fn accept_follow_up(&mut self, segment: &Segment) -> Option<f32> {
         let print = self.print.clone()?;
-        if segment.pcm.len() < FOLLOW_UP_MIN_SAMPLES.max(MIN_EMBED_SAMPLES) {
-            self.emit(VoiceEvent::Rejected { score: 0.0 });
-            return None;
-        }
-        let emb = self.embed(&segment.pcm)?;
-        let threshold = if segment.speech_ms >= MIN_ACCEPT_MS {
-            self.cfg.accept_threshold
-        } else {
-            FOLLOW_UP_FLOOR
-        };
-        let (ok, score) = verify(&print, &emb, threshold);
-        if !ok {
-            self.emit(VoiceEvent::Rejected { score });
-            return None;
-        }
-        Some(score)
+        self.voice_alone(&print, &segment.pcm)
     }
 
     fn finish_push_to_talk(&mut self, ptt: PushToTalk, truncated: bool) {
@@ -1235,7 +1331,7 @@ impl Core {
     /// Commande sans mot d'éveil (pousser-pour-parler, fenêtre de suite) : empreinte, puis
     /// transcription.
     fn finish_command(&mut self, segment: Segment) {
-        if let Some(score) = self.accept(&segment) {
+        if let Some(score) = self.accept(&segment, true) {
             self.transcribe_command(&segment, score);
         }
         self.settle();
@@ -1272,7 +1368,7 @@ impl Core {
 
 #[cfg(test)]
 mod tests {
-    use super::sentences;
+    use super::{sentences, trim_silence, voiced_floor, window_starts, FRAME, WINDOW_SAMPLES};
 
     #[test]
     fn text_is_split_into_sentences() {
@@ -1293,5 +1389,30 @@ mod tests {
         assert_eq!(sentences("Vraiment ?! Oui."), vec!["Vraiment ?!", "Oui."]);
         assert!(sentences("  ").is_empty());
         assert!(sentences("").is_empty());
+    }
+
+    #[test]
+    fn edges_quieter_than_the_voice_are_trimmed() {
+        let voice = vec![0.3f32; 4 * FRAME];
+        let mut pcm = vec![0.001f32; 3 * FRAME];
+        pcm.extend(&voice);
+        pcm.extend(vec![0.0f32; 2 * FRAME]);
+        let floor = voiced_floor(&pcm);
+        assert_eq!(trim_silence(&pcm, floor), &voice[..]);
+        assert!(trim_silence(&[0.0; FRAME], voiced_floor(&[0.0; FRAME])).is_empty());
+    }
+
+    #[test]
+    fn windows_cover_the_segment_up_to_its_end() {
+        let s = 16_000;
+        assert_eq!(WINDOW_SAMPLES, s);
+        assert!(window_starts(s - 1).is_empty());
+        assert_eq!(window_starts(s), vec![0]);
+        assert_eq!(window_starts(3 * s / 2), vec![0, s / 4, s / 2]);
+        assert_eq!(
+            window_starts(3 * s / 2 + 100),
+            vec![0, s / 4, s / 2, s / 2 + 100]
+        );
+        assert_eq!(window_starts(2 * s), vec![0, s / 4, s / 2, 3 * s / 4, s]);
     }
 }

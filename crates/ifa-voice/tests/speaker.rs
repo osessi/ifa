@@ -485,7 +485,7 @@ fn follow_up_floor_separates_short_chunks() {
     };
     let print = enroll(&mut model, &wav_pcm("owner_enroll_30s.wav")).expect("enrôlement");
     let mut measured = Vec::new();
-    for len_s in [0.75, 1.0, 1.25] {
+    for len_s in [0.75, 1.0, 1.25, 1.5, 1.75] {
         let owner = chunk_scores(&mut model, &print, "owner", 4, len_s);
         let other = chunk_scores(&mut model, &print, "other", 2, len_s);
         let (owner_min, other_max) = (owner[0], other[other.len() - 1]);
@@ -497,10 +497,17 @@ fn follow_up_floor_separates_short_chunks() {
         measured.push((len_s, owner_min, other_max));
     }
     assert_eq!(seconds(0.75), FOLLOW_UP_MIN_SAMPLES);
+    // Le seuil appliqué par le moteur dépend de la durée de l'audio jugé : plancher de 0,75 à
+    // 1 s, seuil d'acceptation au-delà.
     for (len_s, owner_min, other_max) in measured {
+        let threshold = if len_s < 1.0 {
+            FOLLOW_UP_FLOOR
+        } else {
+            ACCEPT_THRESHOLD
+        };
         assert!(
-            owner_min > FOLLOW_UP_FLOOR && other_max < FOLLOW_UP_FLOOR,
-            "{len_s} s : propriétaire {owner_min:.3}, autre {other_max:.3}, plancher {FOLLOW_UP_FLOOR}"
+            owner_min > threshold && other_max < threshold,
+            "{len_s} s : propriétaire {owner_min:.3}, autre {other_max:.3}, seuil {threshold}"
         );
     }
 }

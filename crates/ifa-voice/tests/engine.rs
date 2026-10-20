@@ -191,17 +191,34 @@ impl Calls {
     }
 }
 
+/// Crête sous laquelle [`FakeEmbedder`] reconnaît la « deuxième voix » (fixtures à 0,7 de
+/// crête, atténuées par 4 : 0,175).
+const QUIET_PEAK: f32 = 0.3;
+
+/// Atténue des trames : la « deuxième voix » de [`FakeEmbedder::quiet`].
+fn quieter(frames: &[[f32; FRAME]]) -> Vec<[f32; FRAME]> {
+    frames.iter().map(|f| f.map(|s| s * 0.25)).collect()
+}
+
 struct FakeEmbedder {
     /// Embeddings rendus dans l'ordre des appels, puis `result`.
     sequence: std::collections::VecDeque<Vec<f32>>,
+    /// Une « deuxième voix » factice : un clip dont la crête reste sous `QUIET_PEAK` (audio
+    /// atténué par le test) reçoit cet embedding, quel que soit l'ordre des appels.
+    quiet: Option<Vec<f32>>,
     result: Result<Vec<f32>, VoiceError>,
     calls: Arc<Calls>,
 }
 
 impl Embedder for FakeEmbedder {
-    fn embed(&mut self, _pcm: &[f32]) -> Result<Vec<f32>, VoiceError> {
+    fn embed(&mut self, pcm: &[f32]) -> Result<Vec<f32>, VoiceError> {
         self.calls.embed_at.lock().unwrap().push(Instant::now());
         self.calls.embed.fetch_add(1, Ordering::SeqCst);
+        if let Some(quiet) = &self.quiet {
+            if pcm.iter().all(|s| s.abs() < QUIET_PEAK) {
+                return Ok(quiet.clone());
+            }
+        }
         match self.sequence.pop_front() {
             Some(emb) => Ok(emb),
             None => self.result.clone(),
@@ -621,6 +638,8 @@ struct Fakes {
     emb: Result<Vec<f32>, VoiceError>,
     /// Embeddings des premiers appels (avant `emb`).
     emb_sequence: Vec<Vec<f32>>,
+    /// Embedding de la « deuxième voix » (audio atténué, voir [`FakeEmbedder::quiet`]).
+    emb_quiet: Option<Vec<f32>>,
     wake: Result<WakeMatch, VoiceError>,
     stt: String,
     synth_delay: Duration,
@@ -637,6 +656,7 @@ impl Default for Fakes {
         Self {
             emb: Ok(unit(0)),
             emb_sequence: Vec::new(),
+            emb_quiet: None,
             wake: Ok(WakeMatch::Wake {
                 command: "ouvre mes documents".into(),
             }),
@@ -659,6 +679,7 @@ fn fake_deps(fakes: Fakes, calls: &Arc<Calls>) -> EngineDeps {
         }),
         speaker: Box::new(FakeEmbedder {
             sequence: fakes.emb_sequence.into(),
+            quiet: fakes.emb_quiet,
             result: fakes.emb,
             calls: Arc::clone(calls),
         }),
@@ -888,7 +909,8 @@ fn push_to_talk_skips_the_wake_word() {
         0,
         "pas de mot d'éveil en pousser-pour-parler"
     );
-    assert_eq!(calls.embed.load(Ordering::SeqCst), 1, "empreinte vérifiée");
+    // Empreinte vérifiée sur le tout, puis par fenêtres (1,7 s de parole).
+    assert!(calls.embed.load(Ordering::SeqCst) >= 2);
     assert_eq!(
         *calls.transcribe.lock().unwrap(),
         vec![(
@@ -1029,10 +1051,18 @@ fn stop_detected_while_speaking_stops_the_player() {
             VoiceEvent::State(VoiceState::Idle),
         ],
     );
-    // En mode parole : ni écoute, ni vérification, ni transcription de commande.
-    assert_eq!(events.count(is_state(VoiceState::Listening)), 0);
-    assert_eq!(events.count(is_utterance), 0);
-    assert_eq!(calls.transcriptions(), 0);
+    // En mode parole (jusqu'à l'arrêt ; ensuite la voix de la scène continue en mode normal) :
+    // ni écoute, ni vérification, ni transcription de commande.
+    let all = events.all();
+    let stop = all
+        .iter()
+        .position(|e| *e == VoiceEvent::StopRequested)
+        .unwrap();
+    assert!(!all[..stop].iter().any(|e| matches!(
+        e,
+        VoiceEvent::State(VoiceState::Listening | VoiceState::Verifying)
+            | VoiceEvent::Utterance { .. }
+    )));
 }
 
 #[test]
@@ -1404,11 +1434,8 @@ fn bare_wake_word_waits_for_the_command() {
         1,
         "la suite ne repasse pas par le mot d'éveil"
     );
-    assert_eq!(
-        calls.embed.load(Ordering::SeqCst),
-        3,
-        "empreinte de « Ifa », de « Ifa » + suite, puis de la suite seule"
-    );
+    // « Ifa » (entier puis par fenêtres), « Ifa » + suite (idem), puis la suite seule.
+    assert!(calls.embed.load(Ordering::SeqCst) >= 5);
     let transcribed = calls.transcribe.lock().unwrap().clone();
     assert_eq!(transcribed.len(), 1);
     assert!(
@@ -1663,8 +1690,9 @@ fn at_cosine(cos: f32) -> Vec<f32> {
     v
 }
 
-/// « Ifa » seul (empreinte du propriétaire), puis une suite (`follow_up` : trames) dont
-/// l'embedding seul vaut `alone` ; « Ifa » + suite reste dominé par le propriétaire.
+/// « Ifa » seul (empreinte du propriétaire), puis une suite (`follow_up` : trames, atténuées
+/// pour devenir la « deuxième voix ») dont l'embedding seul vaut `alone` ; tout clip qui
+/// contient de l'audio du propriétaire reçoit son empreinte.
 fn follow_up_with(alone: Vec<f32>, follow_up: &[[f32; FRAME]]) -> (Events, Arc<Calls>) {
     let (tx, source) = channel();
     let (engine, events, calls) = launch(
@@ -1674,13 +1702,13 @@ fn follow_up_with(alone: Vec<f32>, follow_up: &[[f32; FRAME]]) -> (Events, Arc<C
             wake: Ok(WakeMatch::Wake {
                 command: String::new(),
             }),
-            emb_sequence: vec![unit(0), unit(0), alone],
+            emb_quiet: Some(alone),
             ..Fakes::default()
         },
     );
     send_command(&tx, "owner_ifa_cmd_1.wav");
     assert!(events.wait_for(WAIT, |e| *e == VoiceEvent::AwaitingCommand));
-    send_frames(&tx, follow_up);
+    send_frames(&tx, &quieter(follow_up));
     send_frames(&tx, &silence(20));
     assert!(events.wait_for(WAIT, |e| is_utterance(e) || is_rejected(e)));
     std::thread::sleep(Duration::from_millis(100));
@@ -1705,17 +1733,94 @@ fn owner_follow_up_is_accepted() {
 
 #[test]
 fn short_follow_up_is_judged_against_the_floor() {
-    // Moins de MIN_ACCEPT_MS de parole : le plancher (0,49) s'applique, pas le seuil (0,60).
-    let short = &frames_of(&wav_pcm("owner_ifa_cmd_2.wav"))[..28];
+    // Audio de 0,75 à 1 s (pré-roll, 9 trames de parole, silence de clôture ≈ 0,86 s) : le
+    // plancher (0,49) s'applique, pas le seuil (0,60).
+    let tone: [f32; FRAME] = std::array::from_fn(|i| 0.6 * (i as f32 * 0.2).sin());
+    let short = &[tone; 9];
     let (events, _) = follow_up_with(at_cosine(0.55), short);
     assert_eq!(events.count(is_utterance), 1, "{:?}", events.all());
     let (events, _) = follow_up_with(at_cosine(0.45), short);
     assert_eq!(events.count(is_utterance), 0, "{:?}", events.all());
     assert!(events.all().iter().any(is_rejected));
-    // Assez de parole : seuil d'acceptation normal.
+    // Plus d'une seconde d'audio : seuil d'acceptation normal.
     let long = frames_of(&wav_pcm("owner_ifa_cmd_2.wav"));
     let (events, _) = follow_up_with(at_cosine(0.55), &long);
     assert_eq!(events.count(is_utterance), 0, "{:?}", events.all());
+}
+
+/// Suite longue (≈ 1,6 s d'audio) mais peu de parole (< MIN_ACCEPT_MS) : jugée sur sa durée,
+/// donc au seuil d'acceptation, pas au plancher.
+#[test]
+fn long_follow_up_with_little_speech_needs_the_accept_threshold() {
+    let tone: [f32; FRAME] = std::array::from_fn(|i| 0.2 * (i as f32 * 0.2).sin());
+    let mut follow_up = Vec::new();
+    for _ in 0..3 {
+        follow_up.extend([tone; 10]);
+        follow_up.extend(silence(7));
+    }
+    let (events, calls) = follow_up_with(at_cosine(0.55), &follow_up);
+    assert_eq!(events.count(is_utterance), 0, "{:?}", events.all());
+    assert!(events.all().iter().any(is_rejected));
+    assert_eq!(calls.transcriptions(), 0);
+}
+
+/// Segment d'au moins 1,5 s de parole : chaque fenêtre de 1,5 s est jugée seule, en plus du
+/// segment entier.
+#[test]
+fn command_portion_of_a_long_segment_must_be_the_owner() {
+    let (engine, events, calls) = launch(
+        EngineCfg::default(),
+        wav("owner_ifa_cmd_1.wav"),
+        Fakes {
+            // Segment entier : propriétaire ; sa première fenêtre : autre voix (entre plancher et
+            // seuil).
+            emb_sequence: vec![unit(0), at_cosine(0.55)],
+            ..Fakes::default()
+        },
+    );
+    assert!(events.wait_for(WAIT, is_rejected));
+    std::thread::sleep(Duration::from_millis(200));
+    engine.shutdown();
+    assert!(events.all().contains(&VoiceEvent::Rejected { score: 0.55 }));
+    assert_eq!(calls.embed.load(Ordering::SeqCst), 2);
+    assert_eq!(calls.checks(), 0, "rien n'est transcrit");
+}
+
+#[test]
+fn command_portion_of_a_long_push_to_talk_must_be_the_owner() {
+    let (tx, source) = channel();
+    let (engine, events, calls) = launch(
+        EngineCfg::default(),
+        source,
+        Fakes {
+            emb_sequence: vec![unit(0), at_cosine(0.55)],
+            ..Fakes::default()
+        },
+    );
+    engine.push_to_talk(true);
+    assert!(events.wait_for(WAIT, is_state(VoiceState::Listening)));
+    send_frames(&tx, &frames_of(&wav_pcm("owner_ifa_cmd_1.wav")));
+    std::thread::sleep(Duration::from_millis(300));
+    engine.push_to_talk(false);
+    assert!(events.wait_for(WAIT, is_rejected));
+    engine.shutdown();
+    assert_eq!(calls.transcriptions(), 0);
+    assert_eq!(events.count(is_utterance), 0);
+}
+
+#[test]
+fn short_segment_is_judged_whole_only() {
+    let (tx, source) = channel();
+    let (engine, events, calls) = launch(EngineCfg::default(), source, Fakes::default());
+    engine.push_to_talk(true);
+    assert!(events.wait_for(WAIT, is_state(VoiceState::Listening)));
+    // 1,3 s de parole : sous la fenêtre de 1,5 s qui déclenche le contrôle par fenêtres.
+    send_frames(&tx, &frames_of(&wav_pcm("owner_ifa_cmd_1.wav"))[..47]);
+    std::thread::sleep(Duration::from_millis(200));
+    engine.push_to_talk(false);
+    assert!(events.wait_for(WAIT, is_utterance));
+    engine.shutdown();
+    assert_eq!(calls.embed.load(Ordering::SeqCst), 1);
 }
 
 // --- tests avec modèles ----------------------------------------------------------------------
@@ -2061,4 +2166,106 @@ fn follow_up_voice_must_be_the_owner() {
     assert!(!other.iter().any(is_utterance));
     let owner = real_follow_up(&paths, "owner_ifa_cmd_2.wav");
     assert!(owner.iter().any(is_utterance), "{owner:?}");
+}
+
+/// Début du propriétaire (ses `owner_frames` premières trames) enchaîné sans pause sur la
+/// commande d'une autre voix.
+fn owner_start_then_other_command(owner_frames: usize) -> Vec<f32> {
+    let owner = wav_pcm("owner_ifa_cmd_1.wav");
+    let other = wav_pcm("other_ifa_cmd_2.wav");
+    // « Ifa, » : trames 6 à 23 du propriétaire ; commande de l'autre voix dès la trame 28.
+    let mut pcm = owner[..owner_frames * FRAME].to_vec();
+    pcm.extend_from_slice(&other[28 * FRAME..]);
+    pcm
+}
+
+/// Vraie empreinte (Silero, WeSpeaker), détecteur et transcription factices : renvoie les
+/// événements pour `pcm` dit d'un trait, ou en pousser-pour-parler.
+fn real_voice_check(paths: &ModelPaths, pcm: &[f32], push_to_talk: bool) -> Vec<VoiceEvent> {
+    let calls = Arc::new(Calls::default());
+    let events = Events::default();
+    let mut speaker = SpeakerModel::new(paths).expect("WeSpeaker");
+    let print = real_print(&mut speaker);
+    let deps = EngineDeps {
+        vad: Box::new(Vad::new(paths).expect("Silero")),
+        wake: Box::new(FakeWake {
+            result: Ok(WakeMatch::Wake {
+                command: "envoie un message à Paul".into(),
+            }),
+            calls: Arc::clone(&calls),
+        }),
+        speaker: Box::new(Spy {
+            inner: speaker,
+            calls: Arc::clone(&calls),
+        }),
+        stt: Box::new(FakeStt {
+            text: "Ifa, envoie un message à Paul.".into(),
+            calls: Arc::clone(&calls),
+        }),
+        synth: Box::new(FakeSynth {
+            pcm: Vec::new(),
+            delay: Duration::ZERO,
+            slow: None,
+            calls: Arc::clone(&calls),
+        }),
+        player: Arc::new(ScenePlayer(Scene::new(None, 0.0, 0.0, false))),
+        voiceprint: Some(print),
+    };
+    let (tx, source) = channel();
+    let engine = VoiceEngine::start(EngineCfg::default(), source, deps, events.sink());
+    if push_to_talk {
+        engine.push_to_talk(true);
+        assert!(events.wait_for(WAIT, is_state(VoiceState::Listening)));
+    }
+    send_frames(&tx, &silence(10));
+    send_frames(&tx, &frames_of(pcm));
+    if push_to_talk {
+        std::thread::sleep(Duration::from_millis(500));
+        engine.push_to_talk(false);
+    } else {
+        send_frames(&tx, &silence(20));
+    }
+    assert!(events.wait_for(Duration::from_secs(15), |e| is_utterance(e)
+        || is_rejected(e)));
+    std::thread::sleep(Duration::from_millis(200));
+    engine.shutdown();
+    let all = events.all();
+    if !all.iter().any(is_utterance) {
+        assert_eq!(
+            calls.checks() + calls.transcriptions(),
+            0,
+            "rien n'est transcrit"
+        );
+    }
+    all
+}
+
+#[test]
+#[ignore = "exige Silero et WeSpeaker (IFA_MODELS_DIR)"]
+fn other_voice_command_after_owner_wake_in_one_breath_is_rejected() {
+    let Some(paths) = models() else { return };
+    // « Ifa, » seul du propriétaire (0,84 s), puis « Ifa, ouvre mes… » (1,4 s) : mesuré hors
+    // moteur, le second mélange passe sur le segment entier (0,70) et n'est refusé que par le
+    // contrôle de la commande seule (0,46).
+    for owner_frames in [27, 45] {
+        let mixed = owner_start_then_other_command(owner_frames);
+        for ptt in [false, true] {
+            let events = real_voice_check(&paths, &mixed, ptt);
+            eprintln!(
+                "propriétaire {owner_frames} trames + autre voix (pousser-pour-parler : {ptt}) : \
+                 {events:?}"
+            );
+            assert!(events.iter().any(is_rejected), "{events:?}");
+            assert!(!events.iter().any(is_utterance), "{events:?}");
+        }
+    }
+    // Pas de faux refus du propriétaire : toutes ses commandes, dites d'un trait.
+    for i in 1..=4 {
+        let owner = wav_pcm(&format!("owner_ifa_cmd_{i}.wav"));
+        for ptt in [false, true] {
+            let events = real_voice_check(&paths, &owner, ptt);
+            eprintln!("propriétaire seul {i} (pousser-pour-parler : {ptt}) : {events:?}");
+            assert!(events.iter().any(is_utterance), "{events:?}");
+        }
+    }
 }
