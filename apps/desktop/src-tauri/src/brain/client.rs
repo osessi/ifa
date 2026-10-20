@@ -233,14 +233,13 @@ pub(crate) async fn read_line_limited<R: AsyncBufRead + Unpin>(
     }
 }
 
-/// Aperçu tronqué d'une ligne, pour le journal.
-pub(crate) fn preview(line: &[u8]) -> String {
-    let text = String::from_utf8_lossy(line);
-    let mut out: String = text.chars().take(200).collect();
-    if text.chars().count() > 200 {
-        out.push('…');
-    }
-    out
+/// Message de journal pour une ligne non JSON : sa taille seulement, jamais son contenu
+/// (elle pourrait contenir un secret).
+pub(crate) fn non_json_line_message(line: &[u8]) -> String {
+    format!(
+        "ligne non JSON ignorée sur la sortie du cerveau ({} octets)",
+        line.len()
+    )
 }
 
 async fn read_responses<R: AsyncRead + Unpin>(
@@ -281,10 +280,7 @@ fn dispatch(
     let msg: Value = match serde_json::from_slice(line) {
         Ok(v) => v,
         Err(_) => {
-            log::warn!(
-                "ligne non JSON ignorée sur la sortie du cerveau : {}",
-                preview(line)
-            );
+            log::warn!("{}", non_json_line_message(line));
             return;
         }
     };
@@ -395,6 +391,21 @@ mod tests {
                 (ReadLine::Line, b"ok".to_vec()),
             ]
         );
+    }
+
+    #[test]
+    fn non_json_line_is_logged_by_length_only() {
+        let line = b"oops sk-ant-abcdefghijklmnopqrstu leaked";
+        let msg = non_json_line_message(line);
+        assert_eq!(
+            msg,
+            format!(
+                "ligne non JSON ignorée sur la sortie du cerveau ({} octets)",
+                line.len()
+            )
+        );
+        assert!(!msg.contains("sk-ant"));
+        assert!(!msg.contains("oops"));
     }
 
     #[tokio::test]

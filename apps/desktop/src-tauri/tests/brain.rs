@@ -446,7 +446,10 @@ async fn supervisor_notify_is_noop_when_brain_down() {
     statuses_until_real(&mut rx, |s| matches!(s, BrainStatus::Failed { .. })).await;
     timeout(
         Duration::from_secs(1),
-        sup.notify("secrets.changed", json!({ "name": "provider.openai.api_key" })),
+        sup.notify(
+            "secrets.changed",
+            json!({ "name": "provider.openai.api_key" }),
+        ),
     )
     .await
     .expect("notify ne doit pas attendre un cerveau absent");
@@ -457,8 +460,11 @@ async fn supervisor_notify_is_noop_when_brain_down() {
 async fn supervisor_notify_reaches_ready_brain() {
     let (sup, mut rx) = supervise(fake_brain(&["healthy"]), SupervisorConfig::default());
     statuses_until_real(&mut rx, |s| matches!(s, BrainStatus::Ready)).await;
-    sup.notify("secrets.changed", json!({ "name": "provider.openai.api_key" }))
-        .await;
+    sup.notify(
+        "secrets.changed",
+        json!({ "name": "provider.openai.api_key" }),
+    )
+    .await;
     let seen = sup.call("test.notifications", json!({})).await.unwrap();
     assert_eq!(seen[0]["method"], json!("secrets.changed"));
     assert!(seen[0].get("id").is_none());
