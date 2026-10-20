@@ -225,8 +225,7 @@ fn segment(pcm: Vec<f32>) -> Segment {
     }
 }
 
-/// « Fa, stop » dit pendant qu'Ifa parle, au même niveau que l'écho (et 6 dB en dessous,
-/// mesuré) : après annulation, `TranscriptWake` en mode parole entend l'interruption ;
+/// « Fa, stop » dit pendant qu'Ifa parle, au même niveau que l'écho et 6 dB en dessous : après annulation, `TranscriptWake` en mode parole entend l'interruption ;
 /// l'écho seul ne déclenche rien.
 #[test]
 #[ignore = "exige ggml-base.bin et ggml-small-q5_1.bin (IFA_MODELS_DIR)"]
@@ -264,9 +263,84 @@ fn stop_survives_echo() {
         outcomes.push((echo_db, cancelled, echo_alone));
     }
     for (echo_db, cancelled, echo_alone) in outcomes {
-        if echo_db == 0.0 {
-            assert_eq!(cancelled, WakeMatch::Stop, "écho {echo_db:+} dB");
-        }
+        assert_eq!(cancelled, WakeMatch::Stop, "écho {echo_db:+} dB");
         assert_eq!(echo_alone, WakeMatch::None, "écho seul {echo_db:+} dB");
+    }
+}
+
+/// Référence de bruit (6 s) et son écho, pour faire converger le filtre.
+fn noise_scene(seconds: usize, seed: u64) -> (Vec<f32>, Vec<f32>) {
+    let mut rnd = Lcg(seed);
+    let reference: Vec<f32> = (0..seconds * SAMPLE_RATE as usize)
+        .map(|_| 0.1 * rnd.next())
+        .collect();
+    let echo = convolve(&reference, &room_ir());
+    (reference, echo)
+}
+
+/// Le chemin d'écho change d'un coup (casque branché, volume baissé) : le filtre convergé
+/// n'ajoute pas l'écho d'avant à la sortie. Au plus 3 dB de plus que le micro sur les trois
+/// premières trames, puis jamais plus que le micro (0,5 dB de marge).
+#[test]
+fn output_is_never_louder_than_the_mic_after_an_echo_path_change() {
+    for gain in [0.0f32, 0.1] {
+        let (reference, echo) = noise_scene(9, 21);
+        let change = (6 * SAMPLE_RATE as usize).next_multiple_of(FRAME);
+        let mut rnd = Lcg(4);
+        let mic: Vec<f32> = echo
+            .iter()
+            .enumerate()
+            .map(|(i, &e)| if i < change { e } else { e * gain } + 1e-3 * rnd.next())
+            .collect();
+        let mut aec = EchoCanceller::new(FRAME, AEC_TAIL_MS).unwrap();
+        let (out, _) = cancel(&mut aec, &mic, &reference);
+        let before = change - 2 * SAMPLE_RATE as usize..change;
+        assert!(
+            db(energy(&mic[before.clone()]) / energy(&out[before])) > 10.0,
+            "convergence avant le changement"
+        );
+        for (i, start) in (change..out.len() - FRAME).step_by(FRAME).enumerate() {
+            let frame = start..start + FRAME;
+            let louder = db(energy(&out[frame.clone()]) / energy(&mic[frame]));
+            let limit = if i < 3 { 3.0 } else { 0.5 };
+            assert!(
+                louder <= limit,
+                "gain {gain} : trame {i} après le changement, sortie {louder:+.1} dB au-dessus du micro"
+            );
+        }
+    }
+}
+
+/// Un échantillon non fini (micro ou référence) ne contamine pas le filtre : la sortie reste
+/// finie et l'annulation reprend.
+#[test]
+fn recovers_from_non_finite_samples() {
+    let (mut reference, echo) = noise_scene(8, 5);
+    let mut mic = echo.clone();
+    mic[2 * SAMPLE_RATE as usize + 7] = f32::NAN;
+    reference[3 * SAMPLE_RATE as usize + 11] = f32::INFINITY;
+    mic[4 * SAMPLE_RATE as usize] = f32::NEG_INFINITY;
+    let mut aec = EchoCanceller::new(FRAME, AEC_TAIL_MS).unwrap();
+    let (out, _) = cancel(&mut aec, &mic, &reference);
+    assert!(out.iter().all(|v| v.is_finite()), "sortie non finie");
+    let tail = 6 * SAMPLE_RATE as usize..out.len();
+    let erle = db(energy(&echo[tail.clone()]) / energy(&out[tail]));
+    assert!(erle >= 10.0, "ERLE après reprise {erle:.1} dB");
+}
+
+/// Une trame micro d'une autre taille ressort telle quelle, mais le temps passe : 500 ms de
+/// trames muettes, quelle que soit leur taille, mettent l'annulation au repos.
+#[test]
+fn wrong_size_frames_pass_through_and_count_as_time() {
+    let (reference, echo) = noise_scene(1, 9);
+    let mut aec = EchoCanceller::new(FRAME, AEC_TAIL_MS).unwrap();
+    cancel(&mut aec, &echo, &reference);
+    assert!(aec.active());
+    let mic = vec![0.02f32; 256];
+    let silence = vec![0.0f32; 256];
+    for i in 1..=32 {
+        assert_eq!(aec.process(&mic, &silence), mic);
+        // 31 × 256 = 7 936 < 8 000 échantillons ; 32 × 256 = 8 192.
+        assert_eq!(aec.active(), i < 32, "trame courte {i}");
     }
 }

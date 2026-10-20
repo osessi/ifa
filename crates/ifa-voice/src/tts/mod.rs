@@ -1046,6 +1046,65 @@ mod tests {
         assert_eq!(out, src);
     }
 
+    /// ERLE (dB) des 2 dernières secondes quand la référence est datée 5 ms trop tard (l'écho,
+    /// trajet direct sans retard, arrive « avant » elle) et lue à `captured_at + lead`.
+    fn erle_with_late_reference(lead: Duration) -> f64 {
+        use crate::{EchoCanceller, AEC_TAIL_MS, FRAME};
+        let mut rig = rig(1);
+        // Bruit blanc (splitmix64) : imprévisible à partir de son passé, l'écho qui précède
+        // la référence ne peut pas être annulé par hasard.
+        let mut seed = 17u64;
+        let src: Vec<f32> = (0..6 * 16_000)
+            .map(|_| {
+                seed = seed.wrapping_add(0x9E37_79B9_7F4A_7C15);
+                let mut z = seed;
+                z = (z ^ (z >> 30)).wrapping_mul(0xBF58_476D_1CE4_E5B9);
+                z = (z ^ (z >> 27)).wrapping_mul(0x94D0_49BB_1331_11EB);
+                z ^= z >> 31;
+                0.1 * ((z >> 40) as f32 / 8_388_608.0 - 1.0)
+            })
+            .collect();
+        rig.player.play(src.clone());
+        let t0 = Instant::now();
+        let late = Duration::from_millis(5);
+        let mut aec = EchoCanceller::new(FRAME, AEC_TAIL_MS).unwrap();
+        let (mut callbacks, mut mic_e, mut out_e) = (0usize, 0.0f64, 0.0f64);
+        let frames = src.len() / FRAME - 2;
+        for i in 0..frames {
+            // Le lecteur a toujours de l'avance sur la capture.
+            while callbacks * 480 < (i + 3) * FRAME * 3 {
+                let mut buf = vec![0.0f32; 480];
+                rig.renderer.fill(&mut buf, at(t0, callbacks * 480) + late);
+                callbacks += 1;
+            }
+            let mic: Vec<f32> = (i * FRAME..(i + 1) * FRAME)
+                .map(|n| 0.8 * src[n] + if n >= 32 { 0.3 * src[n - 32] } else { 0.0 })
+                .collect();
+            let captured = t0 + sample_offset((i * FRAME) as u64, SAMPLE_RATE);
+            let mut reference = [0.0f32; FRAME];
+            rig.tap.pull(&mut reference, captured + lead);
+            let out = aec.process(&mic, &reference);
+            if i * FRAME >= src.len() - 2 * 16_000 - 2 * FRAME {
+                mic_e += mic.iter().map(|&v| f64::from(v * v)).sum::<f64>();
+                out_e += out.iter().map(|&v| f64::from(v * v)).sum::<f64>();
+            }
+        }
+        10.0 * (mic_e / out_e).log10()
+    }
+
+    /// Avance de la référence ([`AEC_REF_LEAD`](crate::AEC_REF_LEAD)) : une référence datée
+    /// 5 ms trop tard reste annulée ; sans avance, l'écho la précède et rien n'est annulé.
+    #[test]
+    fn reference_lead_absorbs_a_5ms_late_reference() {
+        let with_lead = erle_with_late_reference(crate::AEC_REF_LEAD);
+        let without = erle_with_late_reference(Duration::ZERO);
+        eprintln!("avec avance {with_lead:.1} dB, sans {without:.1} dB");
+        assert!(with_lead >= 10.0, "avec avance : {with_lead:.1} dB");
+        assert!(without < 3.0, "sans avance : {without:.1} dB");
+        let t = Instant::now();
+        assert_eq!(crate::reference_start(t), t + crate::AEC_REF_LEAD);
+    }
+
     #[test]
     fn full_reference_drops_oldest_blocks() {
         let mut rig = rig(1);

@@ -21,11 +21,15 @@
 //! - deux filtres : celui d'arrière-plan s'adapte, celui de premier plan produit la sortie et
 //!   n'en reçoit une copie que si elle annule mieux. Pendant la double parole, la voix de
 //!   l'utilisateur fait diverger l'arrière-plan, qui repart alors du premier plan au lieu de
-//!   dégrader la sortie.
+//!   dégrader la sortie ;
+//! - pas effectif de chaque case (somme sur les partitions) plafonné à 1 ;
+//! - garde-fou : la sortie d'une trame ne dépasse jamais le micro de plus de 0,5 dB (sinon le
+//!   micro ressort tel quel) ; un excès durable pendant la lecture (chemin d'écho changé : casque branché, volume
+//!   baissé) réinitialise les filtres. Échantillons non finis comptés pour 0.
 //!
 //! Mesures (tests/aec.rs, écho synthétique, Mac Intel, version optimisée) : réduction d'écho
-//! de 16 dB sur la seconde moitié d'une phrase de 4,4 s, environ 0,05 ms de calcul par trame de
-//! 32 ms ; « Fa, stop » dit par-dessus l'écho à 0 et +6 dB est entendu après annulation, pas
+//! de 15 dB sur la seconde moitié d'une phrase de 4,4 s, moins de 0,1 ms de calcul par trame
+//! de 32 ms ; « Fa, stop » dit par-dessus l'écho à 0 et +6 dB est entendu après annulation, pas
 //! sur le micro brut.
 //!
 //! # Référence
@@ -33,16 +37,26 @@
 //! `reference` est ce que le lecteur a joué sur la fenêtre de capture de la trame micro
 //! ([`RefTap::pull`](crate::tts::RefTap::pull) avec l'instant de
 //! [`AudioSource::next_frame_timed`](crate::AudioSource::next_frame_timed)) : l'écho la suit du
-//! trajet acoustique, que la queue absorbe. Quand rien n'a été joué depuis 500 ms, l'annulation
-//! est au repos : la trame micro ressort telle quelle, sans calcul.
+//! trajet acoustique, que la queue absorbe ; la fenêtre est avancée de [`AEC_REF_LEAD`] pour
+//! rester causale si l'horodatage de la lecture est un peu en retard. Quand rien n'a été joué
+//! depuis 500 ms, l'annulation est au repos : la trame micro ressort telle quelle, sans calcul.
 
 use crate::{VoiceError, SAMPLE_RATE};
 use rustfft::num_complex::Complex32;
 use rustfft::{Fft, FftPlanner};
 use std::sync::Arc;
+use std::time::{Duration, Instant};
 
 /// Longueur d'écho couverte par défaut (trajet direct et réverbération d'une pièce).
 pub const AEC_TAIL_MS: u32 = 300;
+/// Avance donnée à la référence sur la trame micro : la fenêtre de référence commence 5 ms
+/// après l'instant de capture ([`reference_start`]). Le filtre ne modélise qu'un écho
+/// postérieur à la référence (causal) ; si l'horodatage de la lecture est en retard sur celui
+/// du micro (latence de sortie mal annoncée, recalage), l'écho précéderait sa référence et ne
+/// serait pas annulé. Ces 5 ms de coefficients « en avance » absorbent ce retard, au prix de
+/// 5 ms de queue en moins.
+pub const AEC_REF_LEAD: Duration = Duration::from_millis(5);
+
 /// Silence de la référence au-delà duquel l'annulation se met au repos.
 const IDLE_AFTER_MS: u32 = 500;
 /// Pas d'adaptation du NLMS (0 < μ < 2). Mesuré : 0,5 converge trop lentement sur la parole,
@@ -62,6 +76,31 @@ const COPY_RATIO: f32 = 0.8;
 /// L'arrière-plan a divergé (double parole) quand son erreur dépasse celle du premier plan de
 /// ce facteur : il repart du premier plan.
 const RESET_RATIO: f32 = 2.0;
+/// Pas effectif maximal d'une case de fréquence (somme sur les partitions) : au-delà de 1, une
+/// partition dominante (pas proportionnel) rendrait le NLMS instable.
+const MAX_STEP: f32 = 1.0;
+/// Sortie lissée plus forte que le micro lissé de ce facteur (3 dB) pendant
+/// [`LOUDER_FRAMES`] trames : le filtre ajoute de l'écho au lieu d'en retirer (chemin d'écho
+/// changé : casque branché, volume baissé), il est réinitialisé.
+const LOUDER_RATIO: f32 = 2.0;
+/// Sortie d'une trame plus forte que le micro de ce facteur (0,5 dB) : le micro ressort tel
+/// quel pour cette trame. Une marge plutôt que 1 : pendant la double parole, voix et écho
+/// peuvent se compenser dans une trame, le micro est alors plus faible que la voix seule.
+const PASS_RATIO: f32 = 1.12;
+/// Plancher d'énergie par échantillon (−80 dBFS) de cette comparaison, contre le bruit de calcul
+/// dans le silence.
+const LOUDER_FLOOR: f32 = 1e-8;
+/// Trames consécutives où la sortie lissée dépasse le micro lissé avant de réinitialiser les
+/// filtres.
+const LOUDER_FRAMES: u32 = 3;
+/// Lissage (par trame) des énergies du garde-fou : environ 5 trames (160 ms).
+const GUARD_SMOOTHING: f32 = 0.8;
+
+/// Début de la fenêtre de référence à lire ([`RefTap::pull`](crate::tts::RefTap::pull)) pour une
+/// trame micro capturée à `captured_at` : `captured_at + `[`AEC_REF_LEAD`].
+pub fn reference_start(captured_at: Instant) -> Instant {
+    captured_at + AEC_REF_LEAD
+}
 
 /// Annulation d'écho par filtre adaptatif dans le domaine fréquentiel (MDF).
 pub struct EchoCanceller {
@@ -81,6 +120,11 @@ pub struct EchoCanceller {
     /// Énergies lissées de l'erreur de chaque filtre.
     fore_err: f32,
     back_err: f32,
+    /// Trames consécutives où la sortie lissée dépassait le micro lissé.
+    louder: u32,
+    /// Énergies lissées du micro et de la sortie du filtre (garde-fou).
+    mic_s: f32,
+    out_s: f32,
     /// Échantillons de référence muets depuis le dernier échantillon joué.
     silent: usize,
     idle_after: usize,
@@ -92,6 +136,9 @@ pub struct EchoCanceller {
     prop: Vec<f32>,
     fore_e: Vec<f32>,
     back_e: Vec<f32>,
+    /// Trames d'entrée nettoyées (échantillons non finis mis à 0).
+    mic: Vec<f32>,
+    reference: Vec<f32>,
 }
 
 impl EchoCanceller {
@@ -124,6 +171,9 @@ impl EchoCanceller {
             back: zeros(),
             fore_err: 0.0,
             back_err: 0.0,
+            louder: 0,
+            mic_s: 0.0,
+            out_s: 0.0,
             silent: usize::MAX,
             idle_after: (IDLE_AFTER_MS as usize * SAMPLE_RATE as usize).div_ceil(1000),
             buf: vec![Complex32::default(); 2 * frame],
@@ -133,6 +183,8 @@ impl EchoCanceller {
             prop: vec![0.0; m],
             fore_e: vec![0.0; frame],
             back_e: vec![0.0; frame],
+            mic: vec![0.0; frame],
+            reference: vec![0.0; frame],
         })
     }
 
@@ -141,61 +193,126 @@ impl EchoCanceller {
         self.silent < self.idle_after
     }
 
-    /// Retire de `mic` l'écho de `reference` (même fenêtre de temps). Une trame d'une autre
-    /// taille que `frame` ressort telle quelle ; une référence plus courte est complétée de
-    /// zéros, plus longue tronquée.
+    /// Retire de `mic` l'écho de `reference` (fenêtre lue à [`reference_start`]). Les échantillons non finis (micro ou référence) comptent pour 0.
+    ///
+    /// Une trame micro d'une autre taille que `frame` ressort telle quelle (nettoyée) : le
+    /// temps passe quand même (la référence lue sur sa durée fait avancer le compteur de
+    /// repos), mais la continuité de la référence est rompue et son historique vidé. Une
+    /// référence plus courte que la trame est complétée de zéros, plus longue tronquée.
     pub fn process(&mut self, mic: &[f32], reference: &[f32]) -> Vec<f32> {
         let n = self.n;
-        if mic.len() != n {
-            return mic.to_vec();
-        }
-        let reference = &reference[..reference.len().min(n)];
+        let len = mic.len();
+        let reference = &reference[..reference.len().min(len)];
         let was_active = self.active();
-        self.silent = match reference.iter().rposition(|&s| s != 0.0) {
-            Some(last) => n - 1 - last,
-            None => self.silent.saturating_add(n),
+        self.silent = match reference.iter().rposition(|s| s.is_finite() && *s != 0.0) {
+            Some(last) => len - 1 - last,
+            None => self.silent.saturating_add(len),
         };
-        if !self.active() {
+        if len != n || !self.active() {
             if was_active {
                 self.rest();
             }
-            return mic.to_vec();
+            return mic.iter().map(|&s| finite(s)).collect();
         }
-        self.push_reference(reference);
+        for (dst, &s) in self.mic.iter_mut().zip(mic) {
+            *dst = finite(s);
+        }
+        self.reference.fill(0.0);
+        for (dst, &s) in self.reference.iter_mut().zip(reference) {
+            *dst = finite(s);
+        }
+        self.push_reference();
 
         self.estimate(true);
-        for ((e, &m), y) in self.fore_e.iter_mut().zip(mic).zip(&self.buf[n..]) {
+        for ((e, &m), y) in self.fore_e.iter_mut().zip(&self.mic).zip(&self.buf[n..]) {
             *e = m - y.re;
         }
         self.estimate(false);
-        for ((e, &m), y) in self.back_e.iter_mut().zip(mic).zip(&self.buf[n..]) {
+        for ((e, &m), y) in self.back_e.iter_mut().zip(&self.mic).zip(&self.buf[n..]) {
             *e = m - y.re;
         }
-        let smooth = |acc: f32, e: &[f32]| {
-            let block: f32 = e.iter().map(|v| v * v).sum();
-            ERR_SMOOTHING * acc + (1.0 - ERR_SMOOTHING) * block
-        };
+        let smooth = |acc: f32, e: &[f32]| ERR_SMOOTHING * acc + (1.0 - ERR_SMOOTHING) * energy(e);
         self.fore_err = smooth(self.fore_err, &self.fore_e);
         self.back_err = smooth(self.back_err, &self.back_e);
+        if !self.fore_err.is_finite() {
+            // Ne devrait pas arriver (entrées nettoyées) : on repart de zéro.
+            self.clear_filters();
+            return self.mic.clone();
+        }
+        if !self.back_err.is_finite() {
+            self.back_from_fore();
+        }
 
-        let out = if self.back_err < COPY_RATIO * self.fore_err {
+        let use_back = self.back_err < COPY_RATIO * self.fore_err;
+        if use_back {
             for (f, b) in self.fore.iter_mut().zip(&self.back) {
                 f.copy_from_slice(b);
             }
             self.fore_err = self.back_err;
-            self.back_e.clone()
+        }
+        let out = if use_back { &self.back_e } else { &self.fore_e };
+
+        // Garde-fou : un filtre qui rend la sortie plus forte que le micro ajoute de l'écho.
+        // Sur une trame, le micro ressort alors tel quel (la sortie ne dépasse jamais le micro
+        // de plus de 0,5 dB). Si l'excès dure
+        // (énergies lissées) alors que la référence joue, le chemin d'écho a changé (casque
+        // branché, volume baissé) : les filtres repartent, de l'arrière-plan s'il fait mieux
+        // que le micro, sinon de zéro. En fin de rafale (micro quasi muet, queue du filtre) ou
+        // en début de convergence, l'excès est bref : pas de réinitialisation.
+        let mic_energy = energy(&self.mic);
+        let out_energy = energy(out);
+        let floor = LOUDER_FLOOR * n as f32;
+        self.mic_s = GUARD_SMOOTHING * self.mic_s + (1.0 - GUARD_SMOOTHING) * mic_energy;
+        self.out_s = GUARD_SMOOTHING * self.out_s + (1.0 - GUARD_SMOOTHING) * out_energy;
+        let playing = energy(&self.reference) > floor;
+        if playing && self.out_s > LOUDER_RATIO * self.mic_s + floor {
+            self.louder += 1;
         } else {
-            self.fore_e.clone()
+            self.louder = 0;
+        }
+        let out = if out_energy > PASS_RATIO * mic_energy + floor {
+            self.mic.clone()
+        } else {
+            out.clone()
         };
-        if self.back_err > RESET_RATIO * self.fore_err {
-            for (b, f) in self.back.iter_mut().zip(&self.fore) {
-                b.copy_from_slice(f);
+        if self.louder >= LOUDER_FRAMES {
+            if energy(&self.back_e) < mic_energy {
+                for (f, b) in self.fore.iter_mut().zip(&self.back) {
+                    f.copy_from_slice(b);
+                }
+                self.fore_err = self.back_err;
+            } else {
+                self.clear_filters();
             }
-            self.back_err = self.fore_err;
+            self.louder = 0;
+            self.out_s = self.mic_s;
+            return out;
+        }
+
+        if self.back_err > RESET_RATIO * self.fore_err {
+            self.back_from_fore();
         } else {
             self.adapt();
         }
         out
+    }
+
+    /// L'arrière-plan repart du premier plan (divergence).
+    fn back_from_fore(&mut self) {
+        for (b, f) in self.back.iter_mut().zip(&self.fore) {
+            b.copy_from_slice(f);
+        }
+        self.back_err = self.fore_err;
+    }
+
+    /// Filtres remis à zéro (chemin d'écho inconnu).
+    fn clear_filters(&mut self) {
+        for w in self.fore.iter_mut().chain(self.back.iter_mut()) {
+            w.fill(Complex32::default());
+        }
+        self.fore_err = 0.0;
+        self.back_err = 0.0;
+        self.louder = 0;
     }
 
     /// Mise au repos : l'historique de la référence est vidé (rien n'a été joué), le filtre est
@@ -207,6 +324,9 @@ impl EchoCanceller {
         self.prev_ref.fill(0.0);
         self.fore_err = 0.0;
         self.back_err = 0.0;
+        self.louder = 0;
+        self.mic_s = 0.0;
+        self.out_s = 0.0;
     }
 
     fn forward(&mut self) {
@@ -235,16 +355,16 @@ impl EchoCanceller {
     }
 
     /// Spectre de `[référence précédente, référence courante]` en tête de l'historique.
-    fn push_reference(&mut self, reference: &[f32]) {
+    fn push_reference(&mut self) {
         let n = self.n;
-        for (dst, &s) in self.buf.iter_mut().zip(&self.prev_ref) {
+        for (dst, &s) in self
+            .buf
+            .iter_mut()
+            .zip(self.prev_ref.iter().chain(&self.reference))
+        {
             *dst = Complex32::new(s, 0.0);
         }
-        for (i, dst) in self.buf[n..].iter_mut().enumerate() {
-            *dst = Complex32::new(reference.get(i).copied().unwrap_or(0.0), 0.0);
-        }
-        self.prev_ref.fill(0.0);
-        self.prev_ref[..reference.len()].copy_from_slice(reference);
+        self.prev_ref.copy_from_slice(&self.reference);
         self.forward();
         let m = self.history.len();
         self.head = (self.head + m - 1) % m;
@@ -286,7 +406,7 @@ impl EchoCanceller {
             }
         }
         for ((g, &err), &p) in self.grad.iter_mut().zip(&self.buf[..=n]).zip(&self.power) {
-            *g = err * (STEP / p);
+            *g = err / p;
         }
 
         // Pas proportionnel : moyenne 1 sur les partitions.
@@ -305,6 +425,23 @@ impl EchoCanceller {
         } else {
             // Filtre vide (départ) : pas uniforme.
             self.prop.fill(1.0);
+        }
+        for p in &mut self.prop {
+            *p *= STEP;
+        }
+        // Pas effectif d'une case f (réduction de l'erreur a posteriori) :
+        // Σₖ μ·pₖ·|Xₖ(f)|² / P(f), plafonné à 1.
+        for (f, g) in self.grad.iter_mut().enumerate() {
+            let effective: f32 = self
+                .history
+                .iter()
+                .enumerate()
+                .map(|(j, x)| self.prop[(j + m - self.head) % m] * x[f].norm_sqr())
+                .sum::<f32>()
+                / self.power[f];
+            if effective > MAX_STEP {
+                *g *= MAX_STEP / effective;
+            }
         }
 
         for k in 0..m {
@@ -331,6 +468,18 @@ impl EchoCanceller {
         self.forward();
         self.back[k].copy_from_slice(&self.buf[..=n]);
     }
+}
+
+fn finite(s: f32) -> f32 {
+    if s.is_finite() {
+        s
+    } else {
+        0.0
+    }
+}
+
+fn energy(x: &[f32]) -> f32 {
+    x.iter().map(|v| v * v).sum()
 }
 
 impl std::fmt::Debug for EchoCanceller {

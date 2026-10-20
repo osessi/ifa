@@ -86,8 +86,6 @@ fn synth_err(msg: impl Into<String>) -> VoiceError {
     VoiceError::Synth(msg.into())
 }
 
-/// Copie le canal 0 d'un tampon de synthèse (flottant 32/64 bits, entier 16/32 bits). Appelé
-/// sur la file principale, où AVFoundation livre les tampons.
 /// Données du premier tampon d'une liste, si elle en a un (`mBuffers[0]` n'est valide que si
 /// `mNumberBuffers > 0`).
 fn first_f64_channel(list: &AudioBufferList) -> Option<*const f64> {
@@ -98,6 +96,8 @@ fn first_f64_channel(list: &AudioBufferList) -> Option<*const f64> {
     (!data.is_null()).then_some(data)
 }
 
+/// Copie le canal 0 d'un tampon de synthèse (flottant 32/64 bits, entier 16/32 bits). Appelé
+/// sur la file principale, où AVFoundation livre les tampons.
 fn read_buffer(buffer: &AVAudioBuffer) -> Chunk {
     let Some(pcm) = buffer.downcast_ref::<AVAudioPCMBuffer>() else {
         return Chunk::Invalid("tampon de synthèse non PCM".into());

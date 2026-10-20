@@ -17,7 +17,7 @@ pub mod tts;
 mod vad;
 pub mod wake;
 
-pub use aec::{EchoCanceller, AEC_TAIL_MS};
+pub use aec::{reference_start, EchoCanceller, AEC_REF_LEAD, AEC_TAIL_MS};
 pub use error::VoiceError;
 pub use gate::EnergyGate;
 pub use models::{ModelPaths, WhisperSize};
