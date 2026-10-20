@@ -215,6 +215,9 @@ pub enum PrivacyReason {
     /// Sites interdits configurés, mais l'adresse de la page active est
     /// illisible : rien ne prouve que le site est permis.
     UnknownSite,
+    /// Page de mots de passe, d'historique ou d'extension du navigateur :
+    /// toujours refusée.
+    SensitivePage,
 }
 
 impl PrivacyReason {
@@ -225,6 +228,7 @@ impl PrivacyReason {
             PrivacyReason::DeniedSite => "site interdit",
             PrivacyReason::PrivateWindow => "fenêtre de navigation privée",
             PrivacyReason::UnknownSite => "site impossible à vérifier",
+            PrivacyReason::SensitivePage => "page de mots de passe ou d'historique",
         }
     }
 }

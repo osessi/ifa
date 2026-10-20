@@ -1,5 +1,7 @@
 //! Filtres de confidentialité : logique pure, sans OS.
 
+use std::time::{Duration, Instant};
+
 use ifa_screen::{
     host_matches, privacy_verdict, AppAccess, AppInfo, PrivacyReason, PrivacyRules, PrivacyVerdict,
     Rect, WebTreeRequests, WebUrl, WindowInfo, ALWAYS_DENIED_BUNDLES,
@@ -535,7 +537,7 @@ fn web_areas_checked_in_any_app() {
     );
     assert_eq!(
         web(WebUrl::Url("app://local/index.html".into()), &r),
-        allow(vec![], vec![OWN_PID])
+        PrivacyVerdict::Refuse(PrivacyReason::UnknownSite)
     );
     assert_eq!(
         web(WebUrl::Url("about:srcdoc".into()), &r),
@@ -810,43 +812,273 @@ fn window_info_serializes_camel_case() {
 }
 
 #[test]
-fn web_tree_requested_once_per_process() {
+fn web_tree_request_grace_and_launch_date() {
+    let t0 = Instant::now();
+    let sec = Duration::from_secs;
     let mut req = WebTreeRequests::new();
-    assert!(req.first_request(10, 1_000));
-    assert!(!req.first_request(10, 1_000));
+    assert!(req.should_request(10, Some(1)));
+    req.record(10, Some(1), t0);
+    assert!(!req.should_request(10, Some(1)));
     // Pid réutilisé par un autre processus (autre date de lancement).
-    assert!(req.first_request(10, 2_000));
-    assert!(req.first_request(11, 1_000));
-    // Juste après la première demande, « aucune zone web » n'est pas fiable :
-    // l'arbre peut être en cours de construction (Chromium, Electron…).
+    assert!(req.should_request(10, Some(2)));
+    // Pendant la construction de l'arbre (≈ 2 s), « aucune zone web » n'est
+    // pas fiable.
     assert_eq!(
-        WebTreeRequests::settle(true, WebUrl::NoWebArea),
+        req.settle(
+            10,
+            Some(1),
+            t0 + Duration::from_millis(1_500),
+            WebUrl::NoWebArea
+        ),
         WebUrl::Unreadable
     );
     assert_eq!(
-        WebTreeRequests::settle(false, WebUrl::NoWebArea),
+        req.settle(10, Some(1), t0 + sec(2), WebUrl::NoWebArea),
         WebUrl::NoWebArea
     );
     let url = WebUrl::Url("https://exemple.org/".into());
-    assert_eq!(WebTreeRequests::settle(true, url.clone()), url);
-    // Une application Electron lue la première fois sans zone web, sites
-    // interdits : invérifiable.
+    assert_eq!(req.settle(10, Some(1), t0, url.clone()), url);
+    // Date de lancement inconnue : jamais retenu, toujours redemandé, et
+    // « aucune zone web » jamais fiable.
+    req.record(11, None, t0);
+    assert!(req.should_request(11, None));
+    assert_eq!(
+        req.settle(11, None, t0 + sec(60), WebUrl::NoWebArea),
+        WebUrl::Unreadable
+    );
+    // Processus jamais demandé : pas fiable non plus.
+    assert_eq!(
+        req.settle(12, Some(1), t0 + sec(60), WebUrl::NoWebArea),
+        WebUrl::Unreadable
+    );
+    // Une application Electron lue pendant le délai, sites interdits :
+    // invérifiable.
     let mut r = rules();
     r.denied_hosts.push("example-bank.com".into());
-    let first = WebTreeRequests::settle(true, WebUrl::NoWebArea);
+    let early = req.settle(10, Some(1), t0, WebUrl::NoWebArea);
     assert_eq!(
-        privacy_verdict(&editor_front(), Some(&editor()), &first, &r, SCREEN),
+        privacy_verdict(&editor_front(), Some(&editor()), &early, &r, SCREEN),
         PrivacyVerdict::Refuse(PrivacyReason::UnknownSite)
     );
 }
 
 #[test]
+fn no_web_area_cached_five_seconds_per_window() {
+    let t0 = Instant::now();
+    let mut req = WebTreeRequests::new();
+    assert!(!req.cached_no_web_area(10, 77, t0));
+    req.cache_no_web_area(10, 77, t0);
+    assert!(req.cached_no_web_area(10, 77, t0 + Duration::from_millis(4_900)));
+    assert!(!req.cached_no_web_area(10, 77, t0 + Duration::from_secs(5)));
+    assert!(!req.cached_no_web_area(10, 78, t0));
+    assert!(!req.cached_no_web_area(11, 77, t0));
+}
+
+#[test]
 fn web_tree_requests_bounded() {
+    let t0 = Instant::now();
     let mut req = WebTreeRequests::new();
     for pid in 0..10_000 {
-        assert!(req.first_request(pid, 0));
+        req.record(pid, Some(1), t0);
+        req.cache_no_web_area(pid, 1, t0);
     }
-    assert!(req.len() <= 256);
+    assert!(req.len() <= WebTreeRequests::CAPACITY);
     // Le plus récent est retenu.
-    assert!(!req.first_request(9_999, 0));
+    assert!(!req.should_request(9_999, Some(1)));
+    assert!(req.cached_no_web_area(9_999, 1, t0));
+}
+
+#[test]
+fn web_walk_skips_native_subtrees() {
+    for role in [
+        "AXRow",
+        "AXCell",
+        "AXTable",
+        "AXOutline",
+        "AXList",
+        "AXStaticText",
+        "AXImage",
+        "AXMenu",
+        "AXMenuBar",
+        "AXMenuItem",
+        "AXMenuButton",
+    ] {
+        assert!(WebTreeRequests::skips_subtree(role), "{role}");
+    }
+    for role in [
+        "AXGroup",
+        "AXScrollArea",
+        "AXSplitGroup",
+        "AXWebArea",
+        "AXWindow",
+    ] {
+        assert!(!WebTreeRequests::skips_subtree(role), "{role}");
+    }
+}
+
+#[test]
+fn every_web_area_counts() {
+    let a = || Some("https://exemple.org/".to_string());
+    let b = || Some("https://compte.example-bank.com/".to_string());
+    assert_eq!(WebUrl::from_web_areas(vec![], true), WebUrl::NoWebArea);
+    assert_eq!(WebUrl::from_web_areas(vec![], false), WebUrl::Unreadable);
+    assert_eq!(
+        WebUrl::from_web_areas(vec![a()], true),
+        WebUrl::Url("https://exemple.org/".into())
+    );
+    assert_eq!(
+        WebUrl::from_web_areas(vec![a(), b()], true),
+        WebUrl::Urls(vec![
+            "https://exemple.org/".into(),
+            "https://compte.example-bank.com/".into()
+        ])
+    );
+    // Une zone web sans adresse lisible, ou un arbre lu en partie.
+    assert_eq!(
+        WebUrl::from_web_areas(vec![a(), None], true),
+        WebUrl::Unreadable
+    );
+    assert_eq!(WebUrl::from_web_areas(vec![a()], false), WebUrl::Unreadable);
+
+    let mut r = rules();
+    r.denied_hosts.push("example-bank.com".into());
+    let wins = editor_front();
+    let ed = editor();
+    let check = |w: WebUrl| privacy_verdict(&wins, Some(&ed), &w, &r, SCREEN);
+    assert_eq!(
+        check(WebUrl::from_web_areas(vec![a(), b()], true)),
+        PrivacyVerdict::Refuse(PrivacyReason::DeniedSite)
+    );
+    assert_eq!(
+        check(WebUrl::Urls(vec![
+            "https://exemple.org/".into(),
+            "file:///x".into()
+        ])),
+        PrivacyVerdict::Refuse(PrivacyReason::UnknownSite)
+    );
+    assert_eq!(
+        check(WebUrl::Urls(vec![
+            "https://exemple.org/".into(),
+            "https://journal.exemple.org/".into()
+        ])),
+        allow(vec![], vec![OWN_PID])
+    );
+    assert_eq!(
+        check(WebUrl::Urls(vec![])),
+        PrivacyVerdict::Refuse(PrivacyReason::UnknownSite)
+    );
+}
+
+#[test]
+fn only_web_schemes_accepted_when_sites_denied() {
+    let mut r = rules();
+    r.denied_hosts.push("example-bank.com".into());
+    let wins = browser_front(Some("Page"));
+    let check = |url: &str| verdict(&wins, Some(&browser()), Some(url), &r, SCREEN);
+    for url in [
+        "https://exemple.org/",
+        "HTTP://exemple.org/",
+        "blob:https://exemple.org/0f0f",
+        "view-source:https://exemple.org/",
+        "view-source:blob:https://exemple.org/0f0f",
+        "chrome-distiller://abc/?url=https%3A%2F%2Fexemple.org%2F",
+        "read://https_exemple.org/?url=https%3A%2F%2Fexemple.org%2Fa",
+    ] {
+        assert_eq!(check(url), allow(vec![], vec![OWN_PID]), "{url}");
+    }
+    for url in [
+        "blob:https://example-bank.com/0f0f",
+        "view-source:https://compte.example-bank.com/",
+        "read://https_exemple.org/?url=https%3A%2F%2Fexample-bank.com%2F",
+        "chrome-distiller://abc/?url=https%3A%2F%2Fexample-bank.com%2F",
+    ] {
+        assert_eq!(
+            check(url),
+            PrivacyVerdict::Refuse(PrivacyReason::DeniedSite),
+            "{url}"
+        );
+    }
+    for url in [
+        "ftp://exemple.org/",
+        "file:///Users/x/page.html",
+        "chrome://settings",
+        "ws://exemple.org/",
+        "blob:file:///x",
+        "view-source:file:///x",
+        "javascript:alert(1)",
+        "read://https_exemple.org/",
+        "chrome-distiller://abc/?url=file%3A%2F%2F%2Fx",
+        "https:exemple.org",
+    ] {
+        assert_eq!(
+            check(url),
+            PrivacyVerdict::Refuse(PrivacyReason::UnknownSite),
+            "{url}"
+        );
+    }
+    // Sans site interdit, les autres schémas sont permis.
+    assert_eq!(
+        verdict(
+            &wins,
+            Some(&browser()),
+            Some("ftp://exemple.org/"),
+            &rules(),
+            SCREEN
+        ),
+        allow(vec![], vec![OWN_PID])
+    );
+}
+
+#[test]
+fn credential_and_history_pages_always_refused() {
+    assert_eq!(
+        PrivacyReason::SensitivePage.label_fr(),
+        "page de mots de passe ou d'historique"
+    );
+    let wins = browser_front(Some("Page"));
+    for url in [
+        "chrome://password-manager/passwords",
+        "brave://password-manager",
+        "edge://password-manager/passwords",
+        "CHROME://History",
+        "brave://history/",
+        "edge://history/all",
+        "edge://wallet/passwords",
+        "chrome://settings/passwords",
+        "about:logins",
+        "about:logins?filter=x",
+        "chrome-extension://abcdefghijklmnop/popup.html",
+        "moz-extension://0f0f-1234/popup.html",
+        "view-source:chrome://history",
+    ] {
+        // Même sans aucun site interdit.
+        assert_eq!(
+            verdict(&wins, Some(&browser()), Some(url), &rules(), SCREEN),
+            PrivacyVerdict::Refuse(PrivacyReason::SensitivePage),
+            "{url}"
+        );
+    }
+    // Dans une application quelconque aussi, et parmi plusieurs zones web.
+    let ed = editor();
+    assert_eq!(
+        privacy_verdict(
+            &editor_front(),
+            Some(&ed),
+            &WebUrl::Urls(vec!["https://exemple.org/".into(), "about:logins".into()]),
+            &rules(),
+            SCREEN
+        ),
+        PrivacyVerdict::Refuse(PrivacyReason::SensitivePage)
+    );
+    // Les autres pages internes ne sont pas sensibles.
+    assert_eq!(
+        verdict(
+            &wins,
+            Some(&browser()),
+            Some("chrome://settings/appearance"),
+            &rules(),
+            SCREEN
+        ),
+        allow(vec![], vec![OWN_PID])
+    );
 }

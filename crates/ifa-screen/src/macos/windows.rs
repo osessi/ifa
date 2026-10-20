@@ -4,9 +4,12 @@
 //! omet simplement les titres ; l'accessibilité n'est interrogée qu'une fois
 //! `AXIsProcessTrusted()` vrai.
 
+use std::collections::hash_map::DefaultHasher;
 use std::collections::{HashMap, VecDeque};
+use std::hash::{Hash, Hasher};
 use std::ptr::{self, NonNull};
 use std::sync::Mutex;
+use std::time::Instant;
 
 use objc2_app_kit::{NSRunningApplication, NSWorkspace};
 use objc2_application_services::{AXError, AXIsProcessTrusted, AXUIElement};
@@ -136,13 +139,14 @@ impl WindowSource for MacWindows {
         let app = unsafe { AXUIElement::new_application(pid) };
         // SAFETY : réglage local à cette référence.
         unsafe { app.set_messaging_timeout(AX_TIMEOUT_S) };
-        let first = request_web_tree_once(&app, pid);
+        let launch = launch_key(pid);
+        request_web_tree(&app, pid, launch);
         let window = match attribute(&app, "AXFocusedWindow") {
             Ok(Some(v)) => v.downcast::<AXUIElement>().ok(),
             _ => None,
         };
         let url = match window {
-            Some(window) => WebTreeRequests::settle(first, web_area_url(window)),
+            Some(window) => read_window(pid, launch, window),
             None => WebUrl::Unreadable,
         };
         // L'utilisateur a pu changer d'application pendant la lecture : une
@@ -158,34 +162,60 @@ impl WindowSource for MacWindows {
     }
 }
 
-/// Processus à qui l'arbre web a déjà été demandé.
+/// Demandes d'arbre web et fenêtres sans zone web, pour toute la session.
 static WEB_TREE_REQUESTS: Mutex<WebTreeRequests> = Mutex::new(WebTreeRequests::new());
+
+fn requests() -> std::sync::MutexGuard<'static, WebTreeRequests> {
+    WEB_TREE_REQUESTS.lock().unwrap_or_else(|e| e.into_inner())
+}
+
+/// Date de lancement du processus, en bits (`None` si inconnue).
+fn launch_key(pid: i32) -> Option<u64> {
+    NSRunningApplication::runningApplicationWithProcessIdentifier(pid)
+        .and_then(|a| a.launchDate())
+        .map(|d| d.timeIntervalSinceReferenceDate().to_bits())
+}
 
 /// Chromium (Chrome, Brave, Edge, Arc…) et les vues web d'Electron ne
 /// construisent leur arbre web que sur demande : `AXManualAccessibility` le
 /// leur demande, sans invite (l'Accessibilité est déjà accordée). Demandé à
-/// toute application active, une fois par processus (pid et date de
-/// lancement) ; l'arbre reste construit jusqu'à la fermeture de
-/// l'application. Vrai si la demande vient d'être faite.
-fn request_web_tree_once(app: &AXUIElement, pid: i32) -> bool {
-    let launch = NSRunningApplication::runningApplicationWithProcessIdentifier(pid)
-        .and_then(|a| a.launchDate())
-        .map_or(0, |d| d.timeIntervalSinceReferenceDate().to_bits());
-    let first = WEB_TREE_REQUESTS
-        .lock()
-        .unwrap_or_else(|e| e.into_inner())
-        .first_request(pid, launch);
-    if !first {
-        return false;
+/// toute application active ; retenu (pid et date de lancement) seulement si
+/// la demande a réussi ou si l'application ne connaît pas l'attribut. Sans
+/// date de lancement, redemandé à chaque lecture. L'arbre reste construit
+/// jusqu'à la fermeture de l'application.
+fn request_web_tree(app: &AXUIElement, pid: i32, launch: Option<u64>) {
+    if !requests().should_request(pid, launch) {
+        return;
     }
     // SAFETY : attribut booléen sur l'élément application.
-    unsafe {
+    let err = unsafe {
         app.set_attribute_value(
             &CFString::from_static_str("AXManualAccessibility"),
             CFBoolean::new(true),
         )
     };
-    true
+    if err == AXError::Success || err == AXError::AttributeUnsupported {
+        requests().record(pid, launch, Instant::now());
+    }
+}
+
+/// Adresses des zones web de `window`, « aucune zone web » mémorisé
+/// [`WebTreeRequests::NO_WEB_AREA_TTL`] par fenêtre.
+fn read_window(pid: i32, launch: Option<u64>, window: CFRetained<AXUIElement>) -> WebUrl {
+    let key = {
+        let cf: &CFType = &window;
+        let mut h = DefaultHasher::new();
+        cf.hash(&mut h);
+        h.finish()
+    };
+    if requests().cached_no_web_area(pid, key, Instant::now()) {
+        return WebUrl::NoWebArea;
+    }
+    let url = requests().settle(pid, launch, Instant::now(), web_areas(window));
+    if url == WebUrl::NoWebArea {
+        requests().cache_no_web_area(pid, key, Instant::now());
+    }
+    url
 }
 
 /// Valeur d'un attribut d'accessibilité : `Ok(None)` si l'élément n'en a
@@ -208,23 +238,27 @@ fn attribute(
     }
 }
 
-/// Adresse de la première zone web (`AXWebArea`) sous `window`, en largeur.
-/// `NoWebArea` seulement si tout l'arbre a été lu sans erreur.
-fn web_area_url(window: CFRetained<AXUIElement>) -> WebUrl {
+/// Toutes les zones web (`AXWebArea`) sous `window`, en largeur, sans
+/// descendre dans une zone web ni dans les sous-arbres natifs sans vue web
+/// ([`WebTreeRequests::skips_subtree`]). Au plus [`AX_MAX_NODES`] éléments ;
+/// au-delà, ou sur erreur de lecture : `Unreadable`.
+fn web_areas(window: CFRetained<AXUIElement>) -> WebUrl {
     let mut queue = VecDeque::from([window]);
+    let mut areas: Vec<Option<String>> = Vec::new();
     let mut visited = 0;
     while let Some(el) = queue.pop_front() {
         visited += 1;
         if visited > AX_MAX_NODES {
-            return WebUrl::Unreadable;
+            return WebUrl::from_web_areas(areas, false);
         }
         let Ok(role) = attribute(&el, "AXRole") else {
-            return WebUrl::Unreadable;
+            return WebUrl::from_web_areas(areas, false);
         };
         let role = role
             .and_then(|v| v.downcast::<CFString>().ok())
-            .map(|s| s.to_string());
-        if role.as_deref() == Some("AXWebArea") {
+            .map(|s| s.to_string())
+            .unwrap_or_default();
+        if role == "AXWebArea" {
             let url =
                 attribute(&el, "AXURL")
                     .ok()
@@ -233,12 +267,16 @@ fn web_area_url(window: CFRetained<AXUIElement>) -> WebUrl {
                         Ok(url) => Some(url.string().to_string()),
                         Err(v) => v.downcast::<CFString>().ok().map(|s| s.to_string()),
                     });
-            return url.map_or(WebUrl::Unreadable, WebUrl::Url);
+            areas.push(url);
+            continue;
+        }
+        if WebTreeRequests::skips_subtree(&role) {
+            continue;
         }
         let children = match attribute(&el, "AXChildren") {
             Ok(Some(v)) => v.downcast::<CFArray>().ok(),
             Ok(None) => None,
-            Err(_) => return WebUrl::Unreadable,
+            Err(_) => return WebUrl::from_web_areas(areas, false),
         };
         let Some(children) = children else {
             continue;
@@ -248,5 +286,5 @@ fn web_area_url(window: CFRetained<AXUIElement>) -> WebUrl {
             unsafe { CFRetained::cast_unchecked(children) };
         queue.extend(children.iter());
     }
-    WebUrl::NoWebArea
+    WebUrl::from_web_areas(areas, true)
 }

@@ -6,6 +6,8 @@
 //! inconnue est refusée ; une fenêtre de navigateur dont on ne sait pas si
 //! elle est privée est traitée comme privée.
 
+use std::time::{Duration, Instant};
+
 use crate::types::PrivacyReason;
 use crate::types::{AppInfo, Rect, WindowInfo};
 use crate::Result;
@@ -93,59 +95,147 @@ pub trait WindowSource: Send + Sync {
 pub enum WebUrl {
     /// Arbre parcouru en entier : la fenêtre n'a aucune zone web.
     NoWebArea,
-    /// Adresse de la première zone web trouvée.
+    /// Adresse de l'unique zone web.
     Url(String),
+    /// Adresses de toutes les zones web de la fenêtre (vues web juxtaposées,
+    /// panneaux intégrés) : chacune est vérifiée.
+    Urls(Vec<String>),
     /// Impossible à savoir : pas d'Accessibilité, délai, adresse absente,
     /// arbre trop grand, ou application active changée pendant la lecture.
     #[default]
     Unreadable,
 }
 
-/// Processus à qui l'arbre web (`AXManualAccessibility`) a déjà été demandé,
-/// reconnus par pid **et** date de lancement : un pid réutilisé est un
-/// autre processus. Au plus [`WebTreeRequests::CAPACITY`] entrées (les plus
-/// anciennes oubliées : l'arbre est alors redemandé, sans dommage).
+impl WebUrl {
+    /// Résultat d'un parcours : une entrée par zone web (`None` si son
+    /// adresse est illisible), `complete` faux si l'arbre n'a pas été lu en
+    /// entier. Dans le doute (adresse illisible, lecture partielle) :
+    /// `Unreadable`.
+    pub fn from_web_areas(areas: Vec<Option<String>>, complete: bool) -> WebUrl {
+        if !complete || areas.iter().any(Option::is_none) {
+            return WebUrl::Unreadable;
+        }
+        let mut urls: Vec<String> = areas.into_iter().flatten().collect();
+        match urls.len() {
+            0 => WebUrl::NoWebArea,
+            1 => WebUrl::Url(urls.remove(0)),
+            _ => WebUrl::Urls(urls),
+        }
+    }
+}
+
+/// Suivi de la lecture des zones web, par processus (pid **et** date de
+/// lancement : un pid réutilisé est un autre processus) :
+///
+/// - demandes d'arbre web (`AXManualAccessibility`) : tant que l'arbre peut
+///   être en construction ([`WebTreeRequests::GRACE`] après la demande), ou
+///   si la demande n'a pas été retenue (date de lancement inconnue),
+///   « aucune zone web » n'est pas fiable et devient `Unreadable` ;
+/// - « aucune zone web » mémorisé par fenêtre pendant
+///   [`WebTreeRequests::NO_WEB_AREA_TTL`], pour ne pas reparcourir un grand
+///   arbre natif à chaque observation.
+///
+/// Au plus [`WebTreeRequests::CAPACITY`] entrées de chaque sorte (les plus
+/// anciennes oubliées : redemande ou reparcours, sans dommage).
 #[derive(Debug, Default)]
 pub struct WebTreeRequests {
-    seen: Vec<(i32, u64)>,
+    requested: Vec<(i32, u64, Instant)>,
+    no_web_area: Vec<(i32, u64, Instant)>,
 }
 
 impl WebTreeRequests {
     pub const CAPACITY: usize = 256;
+    pub const GRACE: Duration = Duration::from_secs(2);
+    pub const NO_WEB_AREA_TTL: Duration = Duration::from_secs(5);
 
     pub const fn new() -> Self {
-        Self { seen: Vec::new() }
+        Self {
+            requested: Vec::new(),
+            no_web_area: Vec::new(),
+        }
     }
 
-    /// Vrai la première fois pour ce processus : il faut demander l'arbre.
-    pub fn first_request(&mut self, pid: i32, launch: u64) -> bool {
-        if self.seen.contains(&(pid, launch)) {
-            return false;
-        }
-        if self.seen.len() >= Self::CAPACITY {
-            self.seen.remove(0);
-        }
-        self.seen.push((pid, launch));
-        true
+    /// Vrai s'il faut (re)demander l'arbre web : processus jamais retenu, ou
+    /// date de lancement inconnue.
+    pub fn should_request(&self, pid: i32, launch: Option<u64>) -> bool {
+        self.requested_at(pid, launch).is_none()
     }
 
+    /// Retient une demande réussie (ou sans objet pour l'application) faite
+    /// à `at`. Sans date de lancement, rien n'est retenu.
+    pub fn record(&mut self, pid: i32, launch: Option<u64>, at: Instant) {
+        let Some(launch) = launch else {
+            return;
+        };
+        if self.requested_at(pid, Some(launch)).is_none() {
+            push_bounded(&mut self.requested, (pid, launch, at));
+        }
+    }
+
+    /// Lecture faite à `now` : `NoWebArea` n'est gardé que si la demande est
+    /// retenue depuis au moins [`Self::GRACE`].
+    pub fn settle(&self, pid: i32, launch: Option<u64>, now: Instant, url: WebUrl) -> WebUrl {
+        if url != WebUrl::NoWebArea {
+            return url;
+        }
+        let reliable = self
+            .requested_at(pid, launch)
+            .is_some_and(|at| now.saturating_duration_since(at) >= Self::GRACE);
+        if reliable {
+            WebUrl::NoWebArea
+        } else {
+            WebUrl::Unreadable
+        }
+    }
+
+    /// Mémorise « aucune zone web » pour la fenêtre `window` de `pid`.
+    pub fn cache_no_web_area(&mut self, pid: i32, window: u64, at: Instant) {
+        self.no_web_area
+            .retain(|(p, w, _)| !(*p == pid && *w == window));
+        push_bounded(&mut self.no_web_area, (pid, window, at));
+    }
+
+    /// Vrai si « aucune zone web » a été mémorisé il y a moins de
+    /// [`Self::NO_WEB_AREA_TTL`].
+    pub fn cached_no_web_area(&self, pid: i32, window: u64, now: Instant) -> bool {
+        self.no_web_area.iter().any(|(p, w, at)| {
+            *p == pid && *w == window && now.saturating_duration_since(*at) < Self::NO_WEB_AREA_TTL
+        })
+    }
+
+    /// Rôles dont le sous-arbre n'est pas parcouru en cherchant les zones
+    /// web (listes, tableaux, textes, images, menus natifs : jamais de vue
+    /// web dedans, et souvent très grands).
+    pub fn skips_subtree(role: &str) -> bool {
+        matches!(
+            role,
+            "AXRow" | "AXCell" | "AXTable" | "AXOutline" | "AXList" | "AXStaticText" | "AXImage"
+        ) || role.starts_with("AXMenu")
+    }
+
+    /// Demandes retenues.
     pub fn len(&self) -> usize {
-        self.seen.len()
+        self.requested.len()
     }
 
     pub fn is_empty(&self) -> bool {
-        self.seen.is_empty()
+        self.requested.is_empty()
     }
 
-    /// Lecture faite juste après la première demande (`first`) : l'arbre
-    /// peut être en construction, « aucune zone web » n'est donc pas fiable
-    /// et devient `Unreadable`.
-    pub fn settle(first: bool, url: WebUrl) -> WebUrl {
-        match url {
-            WebUrl::NoWebArea if first => WebUrl::Unreadable,
-            other => other,
-        }
+    fn requested_at(&self, pid: i32, launch: Option<u64>) -> Option<Instant> {
+        let launch = launch?;
+        self.requested
+            .iter()
+            .find(|(p, l, _)| *p == pid && *l == launch)
+            .map(|(_, _, at)| *at)
     }
+}
+
+fn push_bounded<T>(list: &mut Vec<T>, item: T) {
+    if list.len() >= WebTreeRequests::CAPACITY {
+        list.remove(0);
+    }
+    list.push(item);
 }
 
 /// Pages `about:` permises sans vérification (internes au navigateur,
@@ -277,14 +367,20 @@ pub fn privacy_verdict(
         .find(|w| w.owner.pid == front.pid && w.layer == 0);
     let title = front_window.and_then(known_title);
 
-    let site = match front_url {
-        WebUrl::Url(url) => classify_url(url),
-        WebUrl::NoWebArea if is_browser(front) => Site::Unknown,
-        WebUrl::NoWebArea => Site::None,
-        WebUrl::Unreadable => Site::Unknown,
+    let sites: Vec<Site> = match front_url {
+        WebUrl::Url(url) => vec![classify_url(url)],
+        WebUrl::Urls(urls) if urls.is_empty() => vec![Site::Unknown],
+        WebUrl::Urls(urls) => urls.iter().map(|u| classify_url(u)).collect(),
+        WebUrl::NoWebArea if is_browser(front) => vec![Site::Unknown],
+        WebUrl::NoWebArea => vec![],
+        WebUrl::Unreadable => vec![Site::Unknown],
     };
-    let url_denied =
-        matches!(&site, Site::Host(h) if rules.denied_hosts.iter().any(|d| host_matches(h, d)));
+    if sites.contains(&Site::Sensitive) {
+        return PrivacyVerdict::Refuse(PrivacyReason::SensitivePage);
+    }
+    let url_denied = sites.iter().any(
+        |site| matches!(site, Site::Host(h) if rules.denied_hosts.iter().any(|d| host_matches(h, d))),
+    );
     if url_denied || title.is_some_and(|t| mentions_denied_host(t, rules)) {
         return PrivacyVerdict::Refuse(PrivacyReason::DeniedSite);
     }
@@ -303,7 +399,7 @@ pub fn privacy_verdict(
         .denied_hosts
         .iter()
         .any(|d| !normalize_rule(d).is_empty());
-    if sites_denied && site == Site::Unknown {
+    if sites_denied && sites.contains(&Site::Unknown) {
         return PrivacyVerdict::Refuse(PrivacyReason::UnknownSite);
     }
 
@@ -423,38 +519,89 @@ fn normalize_host(host: &str) -> String {
 /// Site d'une adresse lue.
 #[derive(Debug, PartialEq, Eq)]
 enum Site {
-    /// Pas de zone web.
-    None,
     /// Page interne du navigateur permise (`about:blank`…).
     Internal,
     Host(String),
+    /// Page de mots de passe, d'historique ou d'extension : toujours refusée.
+    Sensitive,
     /// Invérifiable.
     Unknown,
 }
 
-/// Site d'une adresse : son hôte ; pour `about:`, page interne permise
-/// (liste exacte), hôte de l'adresse `url=` décodée, ou invérifiable.
+/// Navigateurs dont les pages internes `schéma://page` sont reconnues.
+const INTERNAL_SCHEMES: [&str; 5] = ["chrome", "brave", "edge", "vivaldi", "opera"];
+/// Pages internes de mots de passe et d'historique.
+const SENSITIVE_INTERNAL_PAGES: [&str; 3] = ["password-manager", "history", "wallet"];
+
+/// Site d'une adresse. Seuls `http`/`https` donnent un hôte ; `blob:` et
+/// `view-source:` sont vérifiés par l'adresse qu'ils enveloppent ; `about:`
+/// est permis pour la liste exacte, ou vérifié par son paramètre `url=`
+/// décodé, comme `read:` et `chrome-distiller:`. Tout autre schéma est
+/// invérifiable. Les pages sensibles priment.
 fn classify_url(url: &str) -> Site {
-    let url = url.trim();
-    let about = url
-        .get(..6)
-        .is_some_and(|scheme| scheme.eq_ignore_ascii_case("about:"));
-    if !about {
-        return url_host(url).map_or(Site::Unknown, |h| Site::Host(h.to_string()));
+    classify_at(url.trim(), 0)
+}
+
+fn classify_at(url: &str, depth: u8) -> Site {
+    if depth > 3 {
+        return Site::Unknown;
     }
-    let rest = &url[6..];
-    if ABOUT_ALLOWED.iter().any(|a| rest.eq_ignore_ascii_case(a)) {
-        return Site::Internal;
+    if is_sensitive_page(url) {
+        return Site::Sensitive;
     }
-    let inner = rest
-        .split_once('?')
-        .map(|(_, query)| query.split('#').next().unwrap_or(""))
-        .and_then(|query| query.split('&').find_map(|kv| kv.strip_prefix("url=")))
-        .and_then(percent_decode);
-    match inner.as_deref().and_then(url_host) {
-        Some(h) => Site::Host(h.to_string()),
-        None => Site::Unknown,
+    let Some((scheme, rest)) = url.split_once(':') else {
+        return Site::Unknown;
+    };
+    // Adresse enveloppée : jamais une page interne permise.
+    let inner = |u: &str| match classify_at(u, depth + 1) {
+        Site::Internal => Site::Unknown,
+        other => other,
+    };
+    match scheme.to_ascii_lowercase().as_str() {
+        "http" | "https" if rest.starts_with("//") => {
+            url_host(url).map_or(Site::Unknown, |h| Site::Host(h.to_string()))
+        }
+        "blob" | "view-source" => inner(rest),
+        "about" if ABOUT_ALLOWED.iter().any(|a| rest.eq_ignore_ascii_case(a)) => Site::Internal,
+        "about" | "read" | "chrome-distiller" => {
+            url_param(rest).map_or(Site::Unknown, |u| inner(&u))
+        }
+        _ => Site::Unknown,
     }
+}
+
+/// Valeur décodée du paramètre `url=` de la requête de `rest`.
+fn url_param(rest: &str) -> Option<String> {
+    let (_, query) = rest.split_once('?')?;
+    let query = query.split('#').next().unwrap_or("");
+    query
+        .split('&')
+        .find_map(|kv| kv.strip_prefix("url="))
+        .and_then(percent_decode)
+        .filter(|u| !u.is_empty())
+}
+
+/// Pages de mots de passe, d'historique et d'extensions :
+/// `chrome|brave|edge|vivaldi|opera://password-manager|history|wallet`,
+/// `…://settings/passwords`, `about:logins`, `chrome-extension://…`,
+/// `moz-extension://…`.
+fn is_sensitive_page(url: &str) -> bool {
+    let lower = url.to_lowercase();
+    if lower.starts_with("chrome-extension://") || lower.starts_with("moz-extension://") {
+        return true;
+    }
+    if let Some(rest) = lower.strip_prefix("about:logins") {
+        return rest.is_empty() || rest.starts_with(['?', '#', '/']);
+    }
+    let Some((scheme, rest)) = lower.split_once("://") else {
+        return false;
+    };
+    if !INTERNAL_SCHEMES.contains(&scheme) {
+        return false;
+    }
+    let (page, path) = rest.split_at(rest.find(['/', '?', '#']).unwrap_or(rest.len()));
+    SENSITIVE_INTERNAL_PAGES.contains(&page)
+        || (page == "settings" && (path.starts_with("/passwords") || path.starts_with("/autofill")))
 }
 
 /// Décodage `%XX` ; `None` si une séquence est invalide ou si le résultat
