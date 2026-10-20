@@ -173,6 +173,23 @@ def _cmd_train(args: argparse.Namespace) -> int:
     return 0
 
 
+def _cmd_eval(args: argparse.Namespace) -> int:
+    import logging
+
+    from . import evaluate as ev
+
+    logging.basicConfig(level=logging.INFO, format="%(levelname)s %(name)s : %(message)s")
+    cfg = ev.load_eval_cfg(Path(args.config))
+    root = _data_root(args.data)
+    ckpt = ev.checkpoint_of_run(root, cfg.model, args.run or ev.default_run(Path(args.config)))
+    report = ev.evaluate(ckpt, cfg, root, models=args.models, voices_path=args.voices, manifest=args.manifest)
+    print(f"seuil recommandé : {report['threshold']}")
+    print("FA/h : " + ", ".join(f"{k} {v:.3f}" for k, v in report["fa_per_hour"].items()))
+    print("FRR : " + ", ".join(f"{k} {v:.3f}" for k, v in report["frr"].items()))
+    print(f"rapport : {ckpt.parent / 'report.json'}")
+    return 0
+
+
 def _cmd_golden(args: argparse.Namespace) -> int:
     from .features import Embedder, golden, models_dir
 
@@ -248,6 +265,14 @@ def main(argv: list[str] | None = None) -> int:
     p.add_argument("--no-resume", dest="resume", action="store_false", help="efface le run et repart de zéro")
     p.add_argument("--data", help="dossier de données (défaut : $IFA_WW_DATA)")
     p.set_defaults(func=_cmd_train)
+
+    p = sub.add_parser("eval", help="FA/h, faux rejets et règle de pause d'un run (extra train)")
+    p.add_argument("--config", required=True, help="configs/<modèle>.yaml")
+    p.add_argument("--run", help="nom du run (défaut : train.run, « v1 ») ; meilleur point de best.json")
+    p.add_argument("--models", help="dossier des modèles mel / embedding (défaut : $IFA_MODELS_DIR, puis <données>/raw/openwakeword_features)")
+    p.add_argument("--voices", type=Path, default=DEFAULT_VOICES, help="fichier des voix (voix de test)")
+    p.add_argument("--data", help="dossier de données (défaut : $IFA_WW_DATA)")
+    p.set_defaults(func=_cmd_eval)
 
     p = sub.add_parser("golden", help="embeddings en flux d'un WAV, référence du test de parité Rust")
     p.add_argument("wav")

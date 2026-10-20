@@ -118,6 +118,22 @@ uv run --extra train python -m ifa_ww train --config configs/ifa.yaml --no-resum
 - **Reprise** : relancer la même commande reprend depuis `last.pt` (modèle, optimiseur, ordonnanceur, générateurs aléatoires, étape) ; sur CPU, le résultat est identique à un entraînement sans interruption. Une config ou des caractéristiques différentes sont refusées (changer `run` ou `--no-resume`).
 - MPS : le modèle n'utilise que `Linear`, `LayerNorm`, `ReLU` et `Sigmoid`. Si une version de torch manquait une opération : `PYTORCH_ENABLE_MPS_FALLBACK=1`.
 
+## Évaluation
+
+```sh
+uv run --extra train --extra tts python -m ifa_ww eval --config configs/ifa.yaml [--run v1]
+```
+
+Évalue le meilleur point du run (`best.json`) et écrit `$IFA_WW_DATA/runs/<modèle>/<run>/report.json`. Prérequis : `fetch` + `extract` de `voxpopuli_fr`, `mls_fr`, `librispeech_test_clean`, `fsd50k` ; positifs des voix de test (`synth --kind positive --split test --extract`) ; pour `fa_stop`, la parole de la voix d'Ifa (`synth --kind speech --split train`) ; voix de test Piper / Kokoro téléchargées (phrases vodun synthétisées à la volée).
+
+- **Conditions du moteur** : l'état mel / embedding suit tout le flux (jamais de remise à zéro au milieu), les 5 premiers scores d'un flux valent 0. Fichiers longs scorés d'un bout à l'autre ; fichiers courts d'un même dossier mis bout à bout (≤ 1 h par flux). Chaque positif est scoré dans un flux amorce (≥ 2 s, grille quelconque) + clip + queue (≥ 0,6 s), le fond de la condition (bruit, voix d'Ifa, « silence bruité ») mêlé en un seul signal continu.
+- **Morceaux retenus** (règle commune avec le moteur Rust) : pour une portée `[a, b)` en échantillons du flux, les morceaux dont la fin `e` vérifie `a < e ≤ b + 240 ms`.
+- `fa_per_hour` (`fr` : VoxPopuli ≥ 20 h + MLS test ; `en` : LibriSpeech test-clean ; `noise` : FSD50K `eval` CC0 / CC BY, 2 h), détections séparées d'au moins 2 s.
+- `frr` des positifs des voix de test : `clean`, `noise_10db`, `noise_0db`, `far_field` (RIR synthétiques à 3–5 m) et, pour `fa_stop`, `echo_0db` / `echo_-6db` (par-dessus la voix d'Ifa).
+- `ifa`, `he_fa` : `vodun_accept_rate` (phrases `VODUN_EVAL` dites par les voix de test, acceptées après la règle de pause, et sans elle) et `frr_pause_rule` (positifs propres refusés par la règle). Limites de parole : Silero VAD v6.2 (fichier ONNX du paquet `silero-vad`, même SHA-256 que l'app, ou `$IFA_MODELS_DIR/silero_vad.onnx`) et un segmenteur identique à `Segmenter` en Rust.
+- `real_frr` si `$IFA_WW_DATA/real/<modèle>/` contient des enregistrements réels de la phrase (jamais dans le dépôt).
+- `curve` : seuil → FA/h par jeu et FRR par condition ; `threshold` = plus petit seuil dont la FA/h est ≤ `target_fa_per_hour` sur chacun des trois jeux (sinon le moins de FA/h, `meets_target: false`).
+
 ## Faire tourner sur le Mac mini
 
 Complété en Task 7 (entraînement MPS, reprise après interruption, repli sur Colab).

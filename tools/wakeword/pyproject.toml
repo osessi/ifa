@@ -39,6 +39,9 @@ train = [
     "pyroomacoustics==0.10.1",
     "soundfile==0.14.0",
     "torch==2.14.1",
+    # silero-vad (MIT) : seulement son fichier silero_vad.onnx (v6.2, même
+    # SHA-256 que l'app), pour les limites de parole de la règle de pause (eval).
+    "silero-vad==6.2.3",
 ]
 # Référence du test de parité des caractéristiques (`pytest -m models`) :
 # openWakeWord (Apache-2.0), jamais livré ; ses modèles pré-entraînés

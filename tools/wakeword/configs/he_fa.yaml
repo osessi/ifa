@@ -45,3 +45,18 @@ train:
   seed: 0
   target_fa_per_hour: 0.5        # meilleur point : rappel max sous cette cible
   checkpoint_every: 1000        # validation + point de contrôle
+
+# Évaluation (python -m ifa_ww eval --config configs/he_fa.yaml [--run v1]) : runs/he_fa/<run>/report.json.
+eval:
+  fa_hours:                     # heures de FA/h par source (null = toute la source)
+    voxpopuli_fr: 20            # FR parlé, avec tout le split test de MLS FR
+    mls_fr_test: null
+    librispeech_test_clean: null
+    fsd50k_eval: 2              # bruits CC0 / CC BY de FSD50K eval_audio (jamais vus)
+  max_positives: 2000           # positifs des voix de test, par condition
+  vodun_voices: 3               # voix de test par phrase VODUN_EVAL
+  far_rirs: 64                  # RIR synthétiques à 3–5 m
+  level_dbfs: [-30, -10]        # crête de la parole dans le flux
+  max_stream_s: 3600            # fichiers courts mis bout à bout en flux continus
+  seed: 0
+  # target_fa_per_hour : celui de `train` ; seuil recommandé = plus petit seuil sous la cible (fr, en, bruit)
