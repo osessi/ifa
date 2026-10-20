@@ -736,10 +736,17 @@ fn is_ignorable(c: char) -> bool {
     )
 }
 
-/// Lettres et chiffres mathématiques stylés (« 𝐒𝐞𝐧𝐝 », U+1D400 à
-/// U+1D7FF) : un libellé ainsi écrit échappe aux listes de mots.
+/// Lettres et chiffres stylés : un libellé ainsi écrit peut échapper aux
+/// listes de mots ou imiter un autre texte. Symboles de type lettre
+/// (U+2100–214F : ℂ, ℹ), alphanumériques cerclés (U+2460–24FF : Ⓢ),
+/// alphanumériques encadrés (U+1F100–1F1FF : 🅂), formes pleine et demi
+/// chasse (U+FF00–FFEF : Ｓ), alphanumériques mathématiques
+/// (U+1D400–1D7FF : 𝐒).
 fn is_styled_letter(c: char) -> bool {
-    matches!(c as u32, 0x1D400..=0x1D7FF)
+    matches!(
+        c as u32,
+        0x2100..=0x214F | 0x2460..=0x24FF | 0xFF00..=0xFFEF | 0x1D400..=0x1D7FF | 0x1F100..=0x1F1FF
+    )
 }
 
 /// Lettre latine : ASCII, Latin-1, Latin étendu A à E, lettres

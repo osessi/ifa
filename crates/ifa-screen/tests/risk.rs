@@ -933,18 +933,22 @@ fn static_text_value_is_its_label() {
 #[test]
 fn suspicious_labels_fail_closed() {
     for label in [
-        "\u{405}end",                           // S cyrillique
-        "\u{3A1}ay now",                        // Rho grec
-        "Fi\u{200B}chier",                      // espace sans chasse
-        "Fichier\u{FE0F}",                      // sélecteur de variante
-        "\u{202E}reihcif",                      // inversion de sens
-        "Ouvr\u{AD}ir",                         // trait d'union conditionnel
-        "Menu\u{E0041}",                        // étiquette invisible
-        "Ok\u{2061}",                           // opérateur invisible
-        "\u{1D412}\u{1D41E}\u{1D427}\u{1D41D}", // « 𝐒𝐞𝐧𝐝 » mathématique gras
-        "\u{1D7CE}k",                           // chiffre mathématique
-        "Ok\u{2800}",                           // blanc braille
-        "O\u{3164}k",                           // remplissage hangul
+        "\u{405}end",                                       // S cyrillique
+        "\u{3A1}ay now",                                    // Rho grec
+        "Fi\u{200B}chier",                                  // espace sans chasse
+        "Fichier\u{FE0F}",                                  // sélecteur de variante
+        "\u{202E}reihcif",                                  // inversion de sens
+        "Ouvr\u{AD}ir",                                     // trait d'union conditionnel
+        "Menu\u{E0041}",                                    // étiquette invisible
+        "Ok\u{2061}",                                       // opérateur invisible
+        "\u{1D412}\u{1D41E}\u{1D427}\u{1D41D}",             // « 𝐒𝐞𝐧𝐝 » mathématique gras
+        "\u{1D7CE}k",                                       // chiffre mathématique
+        "Ok\u{2800}",                                       // blanc braille
+        "O\u{3164}k",                                       // remplissage hangul
+        "\u{2102}hat",                                      // ℂ, symbole de type lettre
+        "\u{24C8}end",                                      // Ⓢ cerclé
+        "\u{1F182}end",                                     // 🅂 encadré
+        "\u{FF33}\u{FF4F}\u{FF52}\u{FF54}\u{FF49}\u{FF52}", // « Ｓｏｒｔｉｒ »
     ] {
         let (risk, code, matched) = click_on(&button(label));
         assert_eq!(risk, ActionRisk::Consequential, "{label:?}");

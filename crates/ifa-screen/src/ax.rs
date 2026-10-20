@@ -218,6 +218,10 @@ pub const AX_ALT_LABELS_MAX: usize = 3;
 /// ([`AxNode::ancestor_labels`]).
 pub const AX_ANCESTOR_LABELS_MAX: usize = 3;
 
+/// Libellés des ancêtres pressables transmis aux enfants, et s'il en
+/// manque (au-delà de [`AX_ANCESTOR_LABELS_MAX`]).
+type Ancestors = (Vec<String>, bool);
+
 /// Arbre de la fenêtre active.
 #[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
 #[serde(rename_all = "camelCase")]
@@ -344,7 +348,7 @@ pub fn build_snapshot_with_clock(
     let root = src.focused_window(pid)?;
     // Élément, profondeur, dans une page web, libellés des ancêtres
     // pressables (du plus proche au plus lointain) et s'il en manque.
-    let mut queue: VecDeque<(AxRef, u8, bool, Rc<(Vec<String>, bool)>)> = root
+    let mut queue: VecDeque<(AxRef, u8, bool, Rc<Ancestors>)> = root
         .map(|r| (r, 0, false, Rc::new((Vec::new(), false))))
         .into_iter()
         .collect();
