@@ -5,6 +5,7 @@ pub mod brain;
 pub mod core_api;
 pub mod custom_providers;
 pub mod denied_apps;
+pub mod endpoints;
 pub mod protected;
 pub mod window;
 
@@ -105,11 +106,12 @@ async fn settings_get(supervisor: State<'_, Supervisor>, key: String) -> Result<
 
 #[tauri::command]
 async fn settings_set(
+    window: tauri::Window,
     supervisor: State<'_, Supervisor>,
     key: String,
     value: Value,
 ) -> Result<(), String> {
-    check_settings_key(&key)?;
+    check_settings_write(window.label(), &key)?;
     supervisor
         .call("settings.set", json!({ "key": key, "value": value }))
         .await
@@ -175,8 +177,26 @@ fn check_denied_apps_window(label: &str) -> Result<(), String> {
     check_orb_window(label)
 }
 
-fn check_custom_providers_window(label: &str) -> Result<(), String> {
+/// Fournisseurs personnalisés, leurs clés et le point d'accès DashScope : fenêtre de l'orbe seulement.
+fn check_provider_binding_window(label: &str) -> Result<(), String> {
     check_orb_window(label)
+}
+
+/// Réglages qui décident où part une clé ou ce qu'un modèle reçoit : écrits seulement depuis la
+/// fenêtre de l'orbe. Toute future clé de ce genre commence par l'un de ces préfixes.
+const PROVIDER_BINDING_PREFIXES: [&str; 3] =
+    ["models.custom", "models.dashscope.", "models.provider."];
+
+fn is_provider_binding_key(key: &str) -> bool {
+    PROVIDER_BINDING_PREFIXES.iter().any(|p| key.starts_with(p))
+}
+
+fn check_settings_write(window_label: &str, key: &str) -> Result<(), String> {
+    check_settings_key(key)?;
+    if is_provider_binding_key(key) {
+        check_orb_window(window_label)?;
+    }
+    Ok(())
 }
 
 /// Clic sur la bulle : seul le cœur émet le jeton d'approbation, puis le transmet au cerveau.
@@ -325,26 +345,28 @@ async fn provider_keys_status(
 }
 
 /// Enregistre les fournisseurs personnalisés (points d'accès compatibles OpenAI à clé) choisis
-/// dans l'interface ; le cœur tient la liste dans son propre fichier. La clé d'un fournisseur
-/// retiré est effacée et le cerveau en est averti.
+/// dans l'interface, chacun lié à une origine ; le cœur tient la liste dans son propre fichier.
+/// La clé d'un fournisseur retiré, ou dont l'origine change, est effacée et le cerveau averti.
 #[tauri::command]
 async fn custom_providers_set(
     window: tauri::Window,
     core: State<'_, Arc<core_api::CoreApi>>,
     supervisor: State<'_, Supervisor>,
-    slugs: Vec<String>,
-) -> Result<Vec<String>, String> {
-    check_custom_providers_window(window.label())?;
-    let (slugs, removed) = core.save_custom_providers(slugs).await?;
+    entries: Vec<custom_providers::CustomProvider>,
+) -> Result<Vec<custom_providers::CustomProvider>, String> {
+    check_provider_binding_window(window.label())?;
+    let (entries, removed) = core.save_custom_providers(entries).await?;
     for entry in removed {
         notify_secret_changed(&supervisor, entry).await;
     }
-    Ok(slugs)
+    Ok(entries)
 }
 
 /// Fournisseurs personnalisés enregistrés (absente : liste indisponible).
 #[tauri::command]
-fn custom_providers_get(core: State<'_, Arc<core_api::CoreApi>>) -> Option<Vec<String>> {
+fn custom_providers_get(
+    core: State<'_, Arc<core_api::CoreApi>>,
+) -> Option<Vec<custom_providers::CustomProvider>> {
     core.custom_providers()
 }
 
@@ -357,12 +379,8 @@ async fn custom_provider_key_set(
     // Effacée à la libération ; jamais renvoyée ni journalisée.
     key: Zeroizing<String>,
 ) -> Result<(), String> {
-    check_custom_providers_window(window.label())?;
-    let core = core.inner().clone();
-    let entry =
-        tauri::async_runtime::spawn_blocking(move || core.set_custom_provider_key(&slug, &key))
-            .await
-            .map_err(|e| e.to_string())??;
+    check_provider_binding_window(window.label())?;
+    let entry = core.set_custom_provider_key(&slug, &key).await?;
     notify_secret_changed(&supervisor, entry).await;
     Ok(())
 }
@@ -374,14 +392,33 @@ async fn custom_provider_key_delete(
     supervisor: State<'_, Supervisor>,
     slug: String,
 ) -> Result<(), String> {
-    check_custom_providers_window(window.label())?;
-    let core = core.inner().clone();
-    let entry =
-        tauri::async_runtime::spawn_blocking(move || core.delete_custom_provider_key(&slug))
-            .await
-            .map_err(|e| e.to_string())??;
+    check_provider_binding_window(window.label())?;
+    let entry = core.delete_custom_provider_key(&slug).await?;
     notify_secret_changed(&supervisor, entry).await;
     Ok(())
+}
+
+/// Choisit le point d'accès DashScope parmi les points d'accès officiels ; le cerveau relit la
+/// clé et l'origine qui lui est liée.
+#[tauri::command]
+async fn dashscope_endpoint_set(
+    window: tauri::Window,
+    core: State<'_, Arc<core_api::CoreApi>>,
+    supervisor: State<'_, Supervisor>,
+    url: String,
+) -> Result<String, String> {
+    check_provider_binding_window(window.label())?;
+    let origin = core.save_dashscope_endpoint(url).await?;
+    if let Some(entry) = ifa_vault::provider_key_entry("dashscope") {
+        notify_secret_changed(&supervisor, entry).await;
+    }
+    Ok(origin)
+}
+
+/// Origine du point d'accès DashScope (absente : réglage indisponible).
+#[tauri::command]
+fn dashscope_endpoint_get(core: State<'_, Arc<core_api::CoreApi>>) -> Option<String> {
+    core.dashscope_origin()
 }
 
 /// Présence de la clé de chaque fournisseur personnalisé, jamais sa valeur.
@@ -390,7 +427,7 @@ async fn custom_provider_keys_status(
     window: tauri::Window,
     core: State<'_, Arc<core_api::CoreApi>>,
 ) -> Result<std::collections::HashMap<String, bool>, String> {
-    check_custom_providers_window(window.label())?;
+    check_provider_binding_window(window.label())?;
     let core = core.inner().clone();
     tauri::async_runtime::spawn_blocking(move || core.custom_provider_keys_status())
         .await
@@ -436,7 +473,8 @@ pub fn run() {
                     hardware.clone(),
                 )
                 .with_denied_apps_file(data_dir.join(denied_apps::FILE_NAME))
-                .with_custom_providers_file(data_dir.join(custom_providers::FILE_NAME)),
+                .with_custom_providers_file(data_dir.join(custom_providers::FILE_NAME))
+                .with_dashscope_file(data_dir.join(endpoints::DASHSCOPE_FILE_NAME)),
             );
             {
                 let handle = handle.clone();
@@ -486,6 +524,8 @@ pub fn run() {
             custom_provider_key_set,
             custom_provider_key_delete,
             custom_provider_keys_status,
+            dashscope_endpoint_set,
+            dashscope_endpoint_get,
             window::orb_place
         ])
         .build(tauri::generate_context!())
@@ -534,9 +574,23 @@ mod tests {
 
     #[test]
     fn custom_providers_only_from_orb_window() {
-        assert!(check_custom_providers_window("orb").is_ok());
-        assert!(check_custom_providers_window("settings").is_err());
-        assert!(check_custom_providers_window("").is_err());
+        assert!(check_provider_binding_window("orb").is_ok());
+        assert!(check_provider_binding_window("settings").is_err());
+        assert!(check_provider_binding_window("").is_err());
+    }
+
+    #[test]
+    fn provider_binding_settings_only_from_orb_window() {
+        for key in [
+            "models.custom",
+            "models.dashscope.base_url",
+            "models.provider.x",
+        ] {
+            assert!(check_settings_write("orb", key).is_ok(), "{key}");
+            assert!(check_settings_write("other", key).is_err(), "{key}");
+        }
+        assert!(check_settings_write("other", "models.roles").is_ok());
+        assert!(check_settings_write("orb", "legba.denied_apps").is_err());
     }
 
     #[test]

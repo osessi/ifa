@@ -16,7 +16,9 @@ export const approvalActionSchema = z.object({
 export const coreMethods = {
   'secrets.get': {
     params: z.object({ name: z.string().min(1) }),
-    result: z.object({ value: z.string().nullable() }),
+    // `origin` : origine à laquelle le cœur lie la clé (DashScope, fournisseurs personnalisés) ;
+    // le cerveau refuse de l'envoyer ailleurs.
+    result: z.object({ value: z.string().nullable(), origin: z.string().optional() }),
   },
   'system.open': {
     params: z.object({

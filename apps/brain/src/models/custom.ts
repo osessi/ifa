@@ -2,8 +2,10 @@ import { z } from 'zod';
 import { CUSTOM_PROVIDER_SLUG_RE, PROVIDER_IDS, type ProviderId } from '../secrets/providers.js';
 import type { SettingsReader } from '../tools/types.js';
 import { CATALOG } from './catalog.js';
-import { isAllowedBaseUrl } from './providers.js';
-import { ModelError, type ModelInfo, type RoleChoice } from './types.js';
+import { createCloudModel, type CloudModelDeps } from './cloud.js';
+import { baseUrlFor, isAllowedBaseUrl } from './providers.js';
+import type { SecretEntry } from '../secrets/store.js';
+import { ModelError, type ModelClient, type ModelInfo, type RoleChoice } from './types.js';
 
 /**
  * Modèles définis par l'utilisateur (réglage `models.custom`) : n'importe quel modèle d'un
@@ -125,8 +127,14 @@ export function modelInfo(choice: RoleChoice, custom: CustomModel[]): ModelInfo 
 
 /** Accès aux clés (`SecretStore`). */
 export interface KeySource {
-  get(provider: ProviderId): Promise<string | null>;
-  getCustom(slug: string): Promise<string | null>;
+  entry(provider: ProviderId): Promise<SecretEntry>;
+  getCustom(slug: string): Promise<SecretEntry>;
+}
+
+/** Clé à utiliser et origine à laquelle le cœur la lie (`null` : URL fixe du fournisseur). */
+export interface ResolvedKey {
+  key: string;
+  origin: string | null;
 }
 
 /**
@@ -134,15 +142,39 @@ export interface KeySource {
  * personnalisé `keySlug` ; `null` pour Ollama et les points d'accès sans clé. Clé requise
  * absente : `ModelError('bad_key')`.
  */
-export async function resolveApiKey(info: ModelInfo, keys: KeySource): Promise<string | null> {
+export async function resolveApiKey(info: ModelInfo, keys: KeySource): Promise<ResolvedKey | null> {
   if (info.provider === 'ollama') return null;
   if (info.provider === 'openai-compatible') {
     if (info.keySlug === undefined) return null;
-    const key = await keys.getCustom(info.keySlug);
-    if (key === null) throw new ModelError('bad_key', `aucune clé pour le fournisseur ${info.keySlug}`);
-    return key;
+    const { value, origin } = await keys.getCustom(info.keySlug);
+    if (value === null) throw new ModelError('bad_key', `aucune clé pour le fournisseur ${info.keySlug}`);
+    return { key: value, origin };
   }
-  const key = await keys.get(info.provider);
-  if (key === null) throw new ModelError('bad_key', `aucune clé pour ${info.provider}`);
-  return key;
+  const { value, origin } = await keys.entry(info.provider);
+  if (value === null) throw new ModelError('bad_key', `aucune clé pour ${info.provider}`);
+  return { key: value, origin };
+}
+
+/**
+ * Client du modèle `info`, avec sa clé et l'origine liée par le cœur : une URL qui ne
+ * correspond pas à cette origine (réglage altéré) est refusée avant tout envoi.
+ */
+export async function modelClientFor(
+  info: ModelInfo,
+  keys: KeySource,
+  settings: SettingsReader,
+  deps: CloudModelDeps = {},
+): Promise<ModelClient> {
+  const resolved = await resolveApiKey(info, keys);
+  const baseUrl = info.provider === 'openai-compatible' ? info.baseUrl : baseUrlFor(info.provider, settings);
+  return createCloudModel(
+    {
+      provider: info.provider,
+      modelId: info.model,
+      apiKey: resolved?.key ?? null,
+      keyOrigin: resolved?.origin ?? null,
+      ...(baseUrl !== undefined ? { baseUrl } : {}),
+    },
+    deps,
+  );
 }

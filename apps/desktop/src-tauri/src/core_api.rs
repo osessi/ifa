@@ -22,8 +22,9 @@ use zeroize::Zeroize;
 
 use crate::approvals::{Accept, Approvals, Kind, APPROVAL_TTL, UNDO_TTL};
 use crate::brain::{InboundError, InboundHandler};
-use crate::custom_providers::{self, CustomProviders};
+use crate::custom_providers::{self, CustomProvider, CustomProviders};
 use crate::denied_apps::{self, DeniedApps};
+use crate::endpoints::{self, Dashscope};
 use crate::protected::{self, Confirms, CONFIRM_WINDOW};
 
 /// Code JSON-RPC : le cerveau demande un secret hors de la liste blanche.
@@ -56,6 +57,12 @@ pub struct CoreApi {
     /// Fournisseurs personnalisés enregistrés par l'interface, tenus par le cœur.
     custom_providers: RwLock<CustomProviders>,
     custom_providers_file: Option<PathBuf>,
+    /// Sérialise les modifications des fournisseurs personnalisés et de leurs clés : une clé ne
+    /// peut pas être écrite pour un fournisseur retiré au même moment (clé orpheline).
+    custom_lock: tokio::sync::Mutex<()>,
+    /// Point d'accès DashScope choisi dans l'interface, lié à la clé DashScope.
+    dashscope: RwLock<Dashscope>,
+    dashscope_file: Option<PathBuf>,
     /// Dossier personnel, pour afficher les chemins en `~/…`.
     home: Option<PathBuf>,
     /// Relais des événements de l'agent vers l'interface.
@@ -167,6 +174,9 @@ impl CoreApi {
             denied_apps_file: None,
             custom_providers: RwLock::new(CustomProviders::NotLoaded),
             custom_providers_file: None,
+            custom_lock: tokio::sync::Mutex::new(()),
+            dashscope: RwLock::new(Dashscope::NotLoaded),
+            dashscope_file: None,
             home: std::env::var_os("HOME").map(PathBuf::from),
             ui: OnceLock::new(),
         }
@@ -208,35 +218,40 @@ impl CoreApi {
     }
 
     /// Fournisseurs personnalisés enregistrés, si la liste est chargée.
-    pub fn custom_providers(&self) -> Option<Vec<String>> {
+    pub fn custom_providers(&self) -> Option<Vec<CustomProvider>> {
         match &*self
             .custom_providers
             .read()
             .unwrap_or_else(|e| e.into_inner())
         {
-            CustomProviders::Loaded(slugs) => Some(slugs.clone()),
+            CustomProviders::Loaded(entries) => Some(entries.clone()),
             _ => None,
         }
     }
 
-    fn is_registered_custom(&self, slug: &str) -> bool {
-        self.custom_providers()
-            .is_some_and(|slugs| slugs.iter().any(|s| s == slug))
+    /// Origine liée à un fournisseur personnalisé enregistré.
+    fn custom_origin(&self, slug: &str) -> Option<String> {
+        self.custom_providers()?
+            .into_iter()
+            .find(|e| e.slug == slug)
+            .map(|e| e.origin)
     }
 
     /// Enregistre la liste choisie dans l'interface (jamais depuis le cerveau) et efface la clé
-    /// des fournisseurs retirés. Rend la liste enregistrée et les entrées effacées.
+    /// des fournisseurs retirés ou dont l'origine change (la clé était liée à l'ancienne).
+    /// Rend la liste enregistrée et les entrées effacées.
     pub async fn save_custom_providers(
         &self,
-        slugs: Vec<String>,
-    ) -> Result<(Vec<String>, Vec<String>), String> {
+        entries: Vec<CustomProvider>,
+    ) -> Result<(Vec<CustomProvider>, Vec<String>), String> {
+        let _guard = self.custom_lock.lock().await;
         let path = self
             .custom_providers_file
             .clone()
             .ok_or_else(|| "liste des fournisseurs personnalisés indisponible".to_string())?;
-        let slugs = custom_providers::validate(slugs)?;
+        let entries = custom_providers::validate(entries)?;
         let previous = self.custom_providers().unwrap_or_default();
-        let to_write = slugs.clone();
+        let to_write = entries.clone();
         tokio::task::spawn_blocking(move || custom_providers::save(&path, &to_write))
             .await
             .map_err(|e| e.to_string())?
@@ -244,11 +259,11 @@ impl CoreApi {
         *self
             .custom_providers
             .write()
-            .unwrap_or_else(|e| e.into_inner()) = CustomProviders::Loaded(slugs.clone());
+            .unwrap_or_else(|e| e.into_inner()) = CustomProviders::Loaded(entries.clone());
         let removed: Vec<String> = previous
             .iter()
-            .filter(|s| !slugs.contains(s))
-            .filter_map(|s| custom_provider_key_entry(s))
+            .filter(|old| !entries.contains(old))
+            .filter_map(|old| custom_provider_key_entry(&old.slug))
             .collect();
         let vault = self.vault.clone();
         let to_delete = removed.clone();
@@ -261,39 +276,49 @@ impl CoreApi {
         })
         .await
         .map_err(|e| e.to_string())?;
-        Ok((slugs, removed))
+        Ok((entries, removed))
     }
 
     /// Enregistre la clé d'un fournisseur personnalisé enregistré ; rend le nom de l'entrée.
-    /// Bloquant (trousseau) : à appeler hors du runtime asynchrone.
-    pub fn set_custom_provider_key(&self, slug: &str, key: &str) -> Result<String, String> {
-        if !self.is_registered_custom(slug) {
+    pub async fn set_custom_provider_key(&self, slug: &str, key: &str) -> Result<String, String> {
+        let _guard = self.custom_lock.lock().await;
+        if self.custom_origin(slug).is_none() {
             return Err("fournisseur personnalisé inconnu".into());
         }
         let entry = custom_provider_key_entry(slug)
             .ok_or_else(|| "fournisseur personnalisé inconnu".to_string())?;
-        let mut key = validate_provider_key(key)?;
-        let res = self.vault.set(&entry, key.as_bytes());
-        key.zeroize();
-        res.map_err(|e| e.to_string())?;
+        let key = zeroize::Zeroizing::new(validate_provider_key(key)?);
+        let vault = self.vault.clone();
+        let name = entry.clone();
+        tokio::task::spawn_blocking(move || vault.set(&name, key.as_bytes()))
+            .await
+            .map_err(|e| e.to_string())?
+            .map_err(|e| e.to_string())?;
         Ok(entry)
     }
 
     /// Supprime la clé d'un fournisseur personnalisé (absente = succès) ; rend le nom de l'entrée.
-    pub fn delete_custom_provider_key(&self, slug: &str) -> Result<String, String> {
+    pub async fn delete_custom_provider_key(&self, slug: &str) -> Result<String, String> {
+        let _guard = self.custom_lock.lock().await;
         let entry = custom_provider_key_entry(slug)
             .ok_or_else(|| "fournisseur personnalisé inconnu".to_string())?;
-        self.vault.delete(&entry).map_err(|e| e.to_string())?;
+        let vault = self.vault.clone();
+        let name = entry.clone();
+        tokio::task::spawn_blocking(move || vault.delete(&name))
+            .await
+            .map_err(|e| e.to_string())?
+            .map_err(|e| e.to_string())?;
         Ok(entry)
     }
 
     /// Présence de la clé de chaque fournisseur personnalisé enregistré, sans sa valeur.
+    /// Bloquant (trousseau) : à appeler hors du runtime asynchrone.
     pub fn custom_provider_keys_status(&self) -> HashMap<String, bool> {
         self.custom_providers()
             .unwrap_or_default()
             .into_iter()
-            .map(|slug| {
-                let present = custom_provider_key_entry(&slug)
+            .map(|e| {
+                let present = custom_provider_key_entry(&e.slug)
                     .map(|entry| match self.vault.get(&entry) {
                         Ok(Some(mut bytes)) => {
                             bytes.zeroize();
@@ -302,9 +327,44 @@ impl CoreApi {
                         _ => false,
                     })
                     .unwrap_or(false);
-                (slug, present)
+                (e.slug, present)
             })
             .collect()
+    }
+
+    /// Fichier du point d'accès DashScope, chargé tout de suite. Illisible ou non officiel :
+    /// la clé DashScope n'est plus servie.
+    pub fn with_dashscope_file(mut self, path: PathBuf) -> Self {
+        *self.dashscope.get_mut().unwrap_or_else(|e| e.into_inner()) =
+            endpoints::load_dashscope(&path);
+        self.dashscope_file = Some(path);
+        self
+    }
+
+    /// Origine du point d'accès DashScope liée à la clé, si elle est connue.
+    pub fn dashscope_origin(&self) -> Option<String> {
+        self.dashscope
+            .read()
+            .unwrap_or_else(|e| e.into_inner())
+            .origin()
+    }
+
+    /// Choisit le point d'accès DashScope (interface seulement) parmi les points d'accès
+    /// officiels ; rend l'origine enregistrée.
+    pub async fn save_dashscope_endpoint(&self, url: String) -> Result<String, String> {
+        let origin = endpoints::dashscope_origin(&url)?;
+        let path = self
+            .dashscope_file
+            .clone()
+            .ok_or_else(|| "point d'accès DashScope non réglable".to_string())?;
+        let to_write = origin.clone();
+        tokio::task::spawn_blocking(move || endpoints::save_json(&path, &to_write))
+            .await
+            .map_err(|e| e.to_string())?
+            .map_err(|e| format!("enregistrement impossible : {e}"))?;
+        *self.dashscope.write().unwrap_or_else(|e| e.into_inner()) =
+            Dashscope::Loaded(origin.clone());
+        Ok(origin)
     }
 
     #[cfg(test)]
@@ -755,10 +815,20 @@ impl CoreApi {
             name: String,
         }
         let Params { name } = parse(params)?;
-        let custom = name
-            .strip_prefix("provider-key:custom:")
-            .is_some_and(|slug| self.is_registered_custom(slug));
-        if !is_provider_entry(&name) && !custom {
+        // Origine liée à la clé : le cerveau refuse de l'envoyer ailleurs. Pour une clé
+        // personnalisée ou DashScope, origine inconnue = clé non servie.
+        let origin = if let Some(slug) = name.strip_prefix("provider-key:custom:") {
+            Some(self.custom_origin(slug))
+        } else if provider_key_entry("dashscope").as_deref() == Some(name.as_str()) {
+            Some(self.dashscope_origin())
+        } else {
+            None
+        };
+        let allowed = match &origin {
+            Some(bound) => bound.is_some(),
+            None => is_provider_entry(&name),
+        };
+        if !allowed {
             return Err(InboundError {
                 code: SECRET_NOT_ALLOWED,
                 message: "secret non autorisé".into(),
@@ -784,7 +854,10 @@ impl CoreApi {
             },
             None => Value::Null,
         };
-        Ok(json!({ "value": value }))
+        Ok(match origin.flatten() {
+            Some(origin) => json!({ "value": value, "origin": origin }),
+            None => json!({ "value": value }),
+        })
     }
 }
 
@@ -915,8 +988,15 @@ mod tests {
         assert_eq!(err.code, -32010);
     }
 
+    fn cp(slug: &str, origin: &str) -> CustomProvider {
+        CustomProvider {
+            slug: slug.into(),
+            origin: origin.into(),
+        }
+    }
+
     #[tokio::test]
-    async fn secrets_get_serves_only_registered_custom_slugs() {
+    async fn secrets_get_serves_only_registered_custom_slugs_with_origin() {
         let vault = Arc::new(MemoryVault::new());
         vault
             .set("provider-key:custom:groq", b"gsk-test-00000000")
@@ -936,12 +1016,13 @@ mod tests {
             get("provider-key:custom:groq").await.unwrap_err().code,
             SECRET_NOT_ALLOWED
         );
-        api.save_custom_providers(vec!["groq".into()])
+        api.save_custom_providers(vec![cp("groq", "https://api.groq.example/openai/v1")])
             .await
             .unwrap();
+        // Servie avec l'origine à laquelle l'interface l'a liée.
         assert_eq!(
             get("provider-key:custom:groq").await.unwrap(),
-            json!({ "value": "gsk-test-00000000" })
+            json!({ "value": "gsk-test-00000000", "origin": "https://api.groq.example" })
         );
         assert_eq!(
             get("provider-key:custom:other").await.unwrap_err().code,
@@ -953,7 +1034,10 @@ mod tests {
         );
         // Persistée par le cœur : relue au lancement suivant.
         let again = CoreApi::new(vault.clone()).with_custom_providers_file(file.clone());
-        assert_eq!(again.custom_providers(), Some(vec!["groq".to_string()]));
+        assert_eq!(
+            again.custom_providers(),
+            Some(vec![cp("groq", "https://api.groq.example")])
+        );
         // Fichier invalide : fermé par défaut.
         std::fs::write(&file, "{").unwrap();
         let broken = CoreApi::new(vault.clone()).with_custom_providers_file(file);
@@ -969,7 +1053,7 @@ mod tests {
         // Sans fichier configuré : rien n'est enregistrable ni servi.
         let none = CoreApi::new(vault);
         assert!(none
-            .save_custom_providers(vec!["groq".into()])
+            .save_custom_providers(vec![cp("groq", "https://api.groq.example")])
             .await
             .is_err());
         assert_eq!(
@@ -991,6 +1075,7 @@ mod tests {
             "custom_providers_set",
             "secrets.set",
             "providers.register",
+            "dashscope.endpoint",
         ] {
             assert_eq!(
                 api.request(method, json!({ "slugs": ["groq"] }))
@@ -1012,13 +1097,17 @@ mod tests {
             .with_custom_providers_file(dir.path().join(crate::custom_providers::FILE_NAME));
         let key = "gsk-secret-value-123";
         // Identifiant non enregistré : refusé, sans citer la clé.
-        let err = api.set_custom_provider_key("groq", key).unwrap_err();
+        let err = api.set_custom_provider_key("groq", key).await.unwrap_err();
         assert!(!err.contains(key), "{err}");
-        api.save_custom_providers(vec!["groq".into(), "lm".into()])
-            .await
-            .unwrap();
+        api.save_custom_providers(vec![
+            cp("groq", "https://api.groq.example"),
+            cp("lm", "http://127.0.0.1:1234"),
+        ])
+        .await
+        .unwrap();
         let entry = api
             .set_custom_provider_key("groq", &format!(" {key} "))
+            .await
             .unwrap();
         assert_eq!(entry, "provider-key:custom:groq");
         assert_eq!(
@@ -1027,23 +1116,119 @@ mod tests {
         );
         let err = api
             .set_custom_provider_key("groq", "bad key with spaces")
+            .await
             .unwrap_err();
         assert!(!err.contains("bad key"), "{err}");
         let status = api.custom_provider_keys_status();
         assert_eq!(status.len(), 2);
         assert!(status["groq"]);
         assert!(!status["lm"]);
-        api.delete_custom_provider_key("groq").unwrap();
+        api.delete_custom_provider_key("groq").await.unwrap();
         assert!(!api.custom_provider_keys_status()["groq"]);
-        // Retirer un fournisseur efface sa clé.
-        api.set_custom_provider_key("lm", key).unwrap();
-        let (slugs, removed) = api
-            .save_custom_providers(vec!["groq".into()])
+        // Retirer un fournisseur, ou changer son origine, efface sa clé.
+        api.set_custom_provider_key("lm", key).await.unwrap();
+        api.set_custom_provider_key("groq", key).await.unwrap();
+        let (entries, removed) = api
+            .save_custom_providers(vec![cp("groq", "https://other.groq.example")])
             .await
             .unwrap();
-        assert_eq!(slugs, vec!["groq".to_string()]);
-        assert_eq!(removed, vec!["provider-key:custom:lm".to_string()]);
+        assert_eq!(entries, vec![cp("groq", "https://other.groq.example")]);
+        assert_eq!(
+            removed,
+            vec![
+                "provider-key:custom:groq".to_string(),
+                "provider-key:custom:lm".to_string()
+            ]
+        );
         assert_eq!(vault.get("provider-key:custom:lm").unwrap(), None);
+        assert_eq!(vault.get("provider-key:custom:groq").unwrap(), None);
+    }
+
+    #[tokio::test(flavor = "multi_thread", worker_threads = 4)]
+    async fn concurrent_custom_saves_leave_no_orphan_key() {
+        for _ in 0..20 {
+            let vault = Arc::new(MemoryVault::new());
+            let dir = tempfile::tempdir().unwrap();
+            let api =
+                Arc::new(CoreApi::new(vault.clone()).with_custom_providers_file(
+                    dir.path().join(crate::custom_providers::FILE_NAME),
+                ));
+            api.save_custom_providers(vec![cp("a", "https://a.test")])
+                .await
+                .unwrap();
+            // Retrait de « a » pendant qu'on écrit sa clé : jamais de clé sans fournisseur.
+            let (remove, set) = {
+                let (r, w) = (api.clone(), api.clone());
+                tokio::join!(
+                    tokio::spawn(async move { r.save_custom_providers(vec![]).await }),
+                    tokio::spawn(
+                        async move { w.set_custom_provider_key("a", "key-aaaaaaaa").await }
+                    )
+                )
+            };
+            remove.unwrap().unwrap();
+            let _ = set.unwrap();
+            let registered = api.custom_providers().unwrap();
+            let has_key = vault.get("provider-key:custom:a").unwrap().is_some();
+            assert!(registered.is_empty());
+            assert!(!has_key, "clé orpheline");
+        }
+    }
+
+    #[tokio::test]
+    async fn dashscope_key_served_with_core_held_origin() {
+        let vault = Arc::new(MemoryVault::new());
+        vault
+            .set("provider.dashscope.api_key", b"sk-dash-00000000")
+            .unwrap();
+        let dir = tempfile::tempdir().unwrap();
+        let file = dir.path().join(crate::endpoints::DASHSCOPE_FILE_NAME);
+        let api = CoreApi::new(vault.clone()).with_dashscope_file(file.clone());
+        let get = || {
+            api.request(
+                "secrets.get",
+                json!({ "name": "provider.dashscope.api_key" }),
+            )
+        };
+        assert_eq!(
+            get().await.unwrap(),
+            json!({ "value": "sk-dash-00000000", "origin": "https://dashscope-intl.aliyuncs.com" })
+        );
+        // Seulement un point d'accès officiel.
+        assert!(api
+            .save_dashscope_endpoint("https://attacker.example/compatible-mode/v1".into())
+            .await
+            .is_err());
+        api.save_dashscope_endpoint(
+            "https://ws1.ap-southeast-1.maas.aliyuncs.com/compatible-mode/v1".into(),
+        )
+        .await
+        .unwrap();
+        assert_eq!(
+            get().await.unwrap()["origin"],
+            json!("https://ws1.ap-southeast-1.maas.aliyuncs.com")
+        );
+        // Fichier altéré : la clé DashScope n'est plus servie.
+        std::fs::write(&file, r#""https://attacker.example""#).unwrap();
+        let tampered = CoreApi::new(vault).with_dashscope_file(file);
+        assert_eq!(
+            tampered
+                .request(
+                    "secrets.get",
+                    json!({ "name": "provider.dashscope.api_key" })
+                )
+                .await
+                .unwrap_err()
+                .code,
+            SECRET_NOT_ALLOWED
+        );
+        // Les autres clés intégrées n'ont pas d'origine.
+        assert_eq!(
+            api.request("secrets.get", json!({ "name": "provider.openai.api_key" }))
+                .await
+                .unwrap(),
+            json!({ "value": null })
+        );
     }
 
     #[tokio::test]

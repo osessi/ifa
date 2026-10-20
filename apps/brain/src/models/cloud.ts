@@ -10,7 +10,7 @@ import {
   type ToolSet,
 } from 'ai';
 import { registerSecret } from '../log/redact.js';
-import { OLLAMA_DEFAULT_BASE_URL, isAllowedBaseUrl, isLoopback, languageModelFor } from './providers.js';
+import { OLLAMA_DEFAULT_BASE_URL, dashscopeBaseUrl, isAllowedBaseUrl, isLoopback, languageModelFor, originOf } from './providers.js';
 import {
   ModelError,
   type ChatMessage,
@@ -28,6 +28,11 @@ export interface CloudModelConfig {
   /** `null` : pas de clé (seul Ollama s'en passe ; ailleurs, `bad_key` à l'appel). */
   apiKey: string | null;
   baseUrl?: string;
+  /**
+   * Origine à laquelle le cœur a lié la clé (`secrets.get`), pour DashScope et les fournisseurs
+   * personnalisés à clé : la clé n'est jamais envoyée à une autre origine.
+   */
+  keyOrigin?: string | null;
 }
 
 export interface CloudModelDeps {
@@ -45,11 +50,19 @@ export interface CloudModelDeps {
 export function createCloudModel(cfg: CloudModelConfig, deps: CloudModelDeps = {}): ModelClient {
   const { provider, modelId, apiKey } = cfg;
   if (apiKey) registerSecret(apiKey);
-  // Seuls DashScope (espace propre à l'utilisateur), Ollama et les points d'accès compatibles
-  // OpenAI ont une URL réglable ; les autres gardent l'URL fixe du fournisseur.
+  const keyOrigin = cfg.keyOrigin ?? null;
+  // Seuls DashScope (origine tenue par le cœur), Ollama et les points d'accès compatibles
+  // OpenAI ont une URL variable ; les autres gardent l'URL fixe du fournisseur.
   const baseUrl =
-    provider === 'dashscope' || provider === 'ollama' || provider === 'openai-compatible' ? cfg.baseUrl : undefined;
+    provider === 'dashscope'
+      ? (cfg.baseUrl ?? (keyOrigin ? dashscopeBaseUrl(keyOrigin) : undefined))
+      : provider === 'ollama' || provider === 'openai-compatible'
+        ? cfg.baseUrl
+        : undefined;
   const needsKey = provider !== 'ollama' && provider !== 'openai-compatible';
+  // La clé part-elle vers une origine liée par le cœur ? DashScope toujours ; un point d'accès
+  // compatible dès qu'il a une clé.
+  const boundKey = provider === 'dashscope' || (provider === 'openai-compatible' && !!apiKey);
   const local = provider === 'ollama' ? (baseUrl ?? OLLAMA_DEFAULT_BASE_URL) : provider === 'openai-compatible' ? baseUrl : undefined;
   // Ollama et les points d'accès compatibles passent par ce client (`kind: 'cloud'`) mais restent
   // hors ligne sur la boucle locale.
@@ -60,8 +73,8 @@ export function createCloudModel(cfg: CloudModelConfig, deps: CloudModelDeps = {
     if (provider === 'openai-compatible' && !(baseUrl && isAllowedBaseUrl(baseUrl))) {
       throw new ModelError('provider', 'URL du point d’accès absente ou refusée (https, ou http local)');
     }
-    if (provider === 'dashscope' && baseUrl !== undefined && !(baseUrl.startsWith('https://') && isAllowedBaseUrl(baseUrl))) {
-      throw new ModelError('provider', 'URL DashScope refusée (https seulement)');
+    if (boundKey && (!keyOrigin || !baseUrl || originOf(baseUrl) !== keyOrigin)) {
+      throw new ModelError('forbidden_origin', 'point d’accès différent de celui lié à la clé');
     }
     model ??= languageModelFor({ provider, modelId, apiKey: apiKey ?? '', baseUrl, fetch: deps.fetch });
     return model;

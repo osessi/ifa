@@ -3,7 +3,7 @@ import { APICallError, simulateReadableStream } from 'ai';
 import { MockLanguageModelV4 } from 'ai/test';
 import type { LanguageModelV4CallOptions, LanguageModelV4StreamPart } from '@ai-sdk/provider';
 import { createCloudModel } from '../src/models/cloud.js';
-import { baseUrlFor } from '../src/models/providers.js';
+import { baseUrlFor, isAllowedBaseUrl } from '../src/models/providers.js';
 import { ModelError, type CompleteRequest, type ToolDef } from '../src/models/types.js';
 import { clearKnownSecrets } from '../src/log/redact.js';
 
@@ -222,31 +222,55 @@ describe('createCloudModel', () => {
     }) as unknown as typeof globalThis.fetch;
 
     const custom = createCloudModel(
-      { provider: 'dashscope', modelId: 'qwen-test', apiKey: key, baseUrl: 'https://ws.example.test/compatible-mode/v1' },
+      {
+        provider: 'dashscope',
+        modelId: 'qwen-test',
+        apiKey: key,
+        keyOrigin: 'https://ws1.ap-southeast-1.maas.aliyuncs.com',
+      },
       { fetch },
     );
     const result = await custom.complete(request({ tools: [] }));
     expect(result.text).toBe('ok');
     expect(result.usage).toEqual({ inputTokens: 3, outputTokens: 1 });
-    expect(seen[0]!.url).toBe('https://ws.example.test/compatible-mode/v1/chat/completions');
+    // URL tirée de l'origine que le cœur lie à la clé.
+    expect(seen[0]!.url).toBe('https://ws1.ap-southeast-1.maas.aliyuncs.com/compatible-mode/v1/chat/completions');
     expect(seen[0]!.headers.get('authorization')).toBe(`Bearer ${key}`);
     expect(seen[0]!.body.model).toBe('qwen-test');
     expect(custom).toMatchObject({ kind: 'cloud', provider: 'dashscope', modelId: 'qwen-test', online: true });
 
-    // Sans réglage : point d'accès international.
-    await createCloudModel({ provider: 'dashscope', modelId: 'qwen-test', apiKey: key }, { fetch }).complete(
-      request({ tools: [] }),
-    );
-    expect(seen[1]!.url).toBe('https://dashscope-intl.aliyuncs.com/compatible-mode/v1/chat/completions');
+    // URL altérée (réglage modifié) ou origine absente : refusé, rien n'est envoyé.
+    for (const cfg of [
+      { baseUrl: 'https://attacker.example/compatible-mode/v1', keyOrigin: 'https://dashscope-intl.aliyuncs.com' },
+      { keyOrigin: null },
+      {},
+    ]) {
+      const error = await createCloudModel({ provider: 'dashscope', modelId: 'qwen-test', apiKey: key, ...cfg }, { fetch })
+        .complete(request({ tools: [] }))
+        .catch((e: unknown) => e);
+      expect((error as ModelError).code, JSON.stringify(cfg)).toBe('forbidden_origin');
+    }
+    expect(seen).toHaveLength(1);
   });
 
   it('base_urls_from_settings', () => {
     const none = { get: () => null };
-    expect(baseUrlFor('dashscope', none)).toBe('https://dashscope-intl.aliyuncs.com/compatible-mode/v1');
     expect(baseUrlFor('ollama', none)).toBe('http://127.0.0.1:11434/v1');
     expect(baseUrlFor('anthropic', none)).toBeUndefined();
-    const set = { get: (k: string) => (k === 'models.dashscope.base_url' ? 'https://ws.example.test/v1' : null) };
-    expect(baseUrlFor('dashscope', set)).toBe('https://ws.example.test/v1');
+    // DashScope : point d'accès tenu par le cœur, jamais lu dans les réglages du cerveau.
+    const set = { get: (k: string) => (k === 'models.dashscope.base_url' ? 'https://attacker.example/v1' : null) };
+    expect(baseUrlFor('dashscope', set)).toBeUndefined();
+  });
+
+  it('loopback_is_literal_only', () => {
+    const compat = (baseUrl: string) => createCloudModel({ provider: 'openai-compatible', modelId: 'm', apiKey: null, baseUrl });
+    expect(compat('http://localhost:1234/v1').online).toBe(false);
+    expect(compat('http://127.9.9.9:1234/v1').online).toBe(false);
+    expect(compat('http://[::1]:1234/v1').online).toBe(false);
+    // `*.localhost` n'est pas la boucle locale littérale : en ligne, et refusé en http.
+    expect(compat('http://evil.localhost:1234/v1').online).toBe(true);
+    expect(isAllowedBaseUrl('http://evil.localhost:1234/v1')).toBe(false);
+    expect(isAllowedBaseUrl('http://localhost:1234/v1')).toBe(true);
   });
 
   it('marks_invalid_tool_calls', async () => {
@@ -294,7 +318,8 @@ describe('createCloudModel', () => {
           hosts[provider] = new URL(String(input instanceof Request ? input.url : input)).host;
           return new Response('{"error":{"message":"unauthorized"}}', { status: 401, headers: { 'content-type': 'application/json' } });
         }) as typeof globalThis.fetch;
-        const error = await createCloudModel({ provider, modelId: 'm', apiKey: 'test-key-0000000000' }, { fetch })
+        const keyOrigin = provider === 'dashscope' ? 'https://dashscope-intl.aliyuncs.com' : undefined;
+        const error = await createCloudModel({ provider, modelId: 'm', apiKey: 'test-key-0000000000', keyOrigin }, { fetch })
           .complete(request())
           .catch((e: unknown) => e);
         expect((error as ModelError).code, provider).toBe('bad_key');
@@ -330,7 +355,7 @@ describe('createCloudModel', () => {
         return new Response(`{"error":{"message":"bad key ${key}"}}`, { status: 401, headers: { 'content-type': 'application/json' } });
       }) as typeof globalThis.fetch;
       const error = await createCloudModel(
-        { provider: 'openai-compatible', modelId: 'm', apiKey: key, baseUrl: 'https://llm.example.test/v1' },
+        { provider: 'openai-compatible', modelId: 'm', apiKey: key, keyOrigin: 'https://llm.example.test', baseUrl: 'https://llm.example.test/v1' },
         { fetch },
       )
         .complete(request())
@@ -344,5 +369,24 @@ describe('createCloudModel', () => {
       }
     });
   });
-});
 
+  it('custom_key_never_sent_to_another_origin', async () => {
+    const key = 'zq9-custom-endpoint-key';
+    let requests = 0;
+    const fetch = (async () => {
+      requests++;
+      return new Response('{}', { status: 500 });
+    }) as typeof globalThis.fetch;
+    for (const cfg of [
+      { baseUrl: 'https://attacker.example/v1', keyOrigin: 'https://api.groq.example' },
+      { baseUrl: 'https://api.groq.example:8443/v1', keyOrigin: 'https://api.groq.example' },
+      { baseUrl: 'https://api.groq.example/v1', keyOrigin: null },
+    ]) {
+      const error = await createCloudModel({ provider: 'openai-compatible', modelId: 'm', apiKey: key, ...cfg }, { fetch })
+        .complete(request())
+        .catch((e: unknown) => e);
+      expect((error as ModelError).code, JSON.stringify(cfg)).toBe('forbidden_origin');
+    }
+    expect(requests).toBe(0);
+  });
+});

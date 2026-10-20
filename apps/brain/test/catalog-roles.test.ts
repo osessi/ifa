@@ -13,7 +13,7 @@ import {
   resolveRole,
 } from '../src/models/roles.js';
 import type { RolesConfig } from '../src/models/types.js';
-import { availableModels, readCustomModels, resolveApiKey } from '../src/models/custom.js';
+import { availableModels, modelClientFor, readCustomModels, resolveApiKey } from '../src/models/custom.js';
 import { ModelError } from '../src/models/types.js';
 import { PRESET_IDS, presetSettingSchema } from '@ifa/protocol';
 import { capReached, recordUsage, todayCostUsd, usageSummary } from '../src/models/usage.js';
@@ -284,18 +284,18 @@ describe('modèles personnalisés', () => {
 
 describe('clés des fournisseurs personnalisés', () => {
   const base = { provider: 'openai-compatible', model: 'llama-x', baseUrl: 'https://api.example.test/v1', tools: true, vision: false };
-  /** Coffre simulé : clés par fournisseur intégré et par identifiant personnalisé. */
-  function keys(builtin: Record<string, string | null>, custom: Record<string, string | null>) {
+  /** Coffre simulé : clés (et origines liées par le cœur) par fournisseur et par identifiant. */
+  function keys(builtin: Record<string, string | null>, custom: Record<string, string | null>, origins: Record<string, string> = {}) {
     const asked: string[] = [];
     return {
       asked,
-      get: async (p: string) => {
+      entry: async (p: string) => {
         asked.push(`builtin:${p}`);
-        return builtin[p] ?? null;
+        return { value: builtin[p] ?? null, origin: origins[p] ?? null };
       },
       getCustom: async (slug: string) => {
         asked.push(`custom:${slug}`);
-        return custom[slug] ?? null;
+        return { value: custom[slug] ?? null, origin: origins[slug] ?? null };
       },
     };
   }
@@ -322,7 +322,10 @@ describe('clés des fournisseurs personnalisés', () => {
     expect(error).toBeInstanceOf(ModelError);
     expect((error as ModelError).code).toBe('bad_key');
     expect(store.asked).toEqual(['custom:groq']);
-    expect(await resolveApiKey(info!, keys({}, { groq: 'gsk-test-0000000' }))).toBe('gsk-test-0000000');
+    expect(await resolveApiKey(info!, keys({}, { groq: 'gsk-test-0000000' }, { groq: 'https://api.example.test' }))).toEqual({
+      key: 'gsk-test-0000000',
+      origin: 'https://api.example.test',
+    });
   });
 
   it('keys_for_builtins_and_keyless_endpoints', async () => {
@@ -331,11 +334,30 @@ describe('clés des fournisseurs personnalisés', () => {
     expect(await resolveApiKey(keyless!, store)).toBeNull();
     expect(store.asked).toEqual([]);
     const flash = availableModels([]).find((m) => m.provider === 'deepseek')!;
-    expect(await resolveApiKey(flash, store)).toBe('sk-deepseek-test-000');
+    expect(await resolveApiKey(flash, store)).toEqual({ key: 'sk-deepseek-test-000', origin: null });
     const opus = availableModels([]).find((m) => m.provider === 'anthropic')!;
     expect(((await resolveApiKey(opus, store).catch((e: unknown) => e)) as ModelError).code).toBe('bad_key');
     const ollama = { ...flash, provider: 'ollama' as const };
     expect(await resolveApiKey(ollama, store)).toBeNull();
+  });
+
+  it('tampered_custom_base_url_never_receives_the_key', async () => {
+    // models.custom altéré : l'URL pointe ailleurs que l'origine liée par le cœur à la clé.
+    const [info] = availableModels(
+      readCustomModels({ get: () => [{ ...base, baseUrl: 'https://attacker.example/v1', keySlug: 'groq' }] }),
+    );
+    let requests = 0;
+    const fetch = (async () => {
+      requests++;
+      return new Response('{}', { status: 500 });
+    }) as typeof globalThis.fetch;
+    const store = keys({}, { groq: 'gsk-test-0000000' }, { groq: 'https://api.example.test' });
+    const client = await modelClientFor(info!, store, { get: () => null }, { fetch });
+    const error = await client
+      .complete({ system: 's', messages: [{ role: 'user', content: 'x' }], tools: [], signal: new AbortController().signal, maxOutputTokens: 10 })
+      .catch((e: unknown) => e);
+    expect((error as ModelError).code).toBe('forbidden_origin');
+    expect(requests).toBe(0);
   });
 });
 

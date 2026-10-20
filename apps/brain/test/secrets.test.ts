@@ -5,7 +5,7 @@ import { SecretStore } from '../src/secrets/store.js';
 import { clearKnownSecrets, redact, registerSecret } from '../src/log/redact.js';
 import { log } from '../src/log.js';
 
-function setup(value: string | null = 'zq9-not-a-recognizable-key') {
+function setup(value: string | null = 'zq9-not-a-recognizable-key', origin?: string) {
   const input = new PassThrough();
   const output = new PassThrough();
   const server = new RpcServer(input, output);
@@ -21,7 +21,7 @@ function setup(value: string | null = 'zq9-not-a-recognizable-key') {
       const msg = JSON.parse(buf.slice(0, i));
       buf = buf.slice(i + 1);
       requests.push(msg);
-      input.write(JSON.stringify({ jsonrpc: '2.0', id: msg.id, result: { value } }) + '\n');
+      input.write(JSON.stringify({ jsonrpc: '2.0', id: msg.id, result: origin ? { value, origin } : { value } }) + '\n');
     }
   });
   const flush = () => new Promise((r) => setImmediate(r));
@@ -62,9 +62,10 @@ describe('SecretStore', () => {
   });
 
   it('custom_provider_key_fetched_like_builtins_and_masked', async () => {
-    const t = setup('zq9-custom-endpoint-key');
-    expect(await t.store.getCustom('groq-1')).toBe('zq9-custom-endpoint-key');
-    expect(await t.store.getCustom('groq-1')).toBe('zq9-custom-endpoint-key');
+    const t = setup('zq9-custom-endpoint-key', 'https://api.groq.example');
+    const bound = { value: 'zq9-custom-endpoint-key', origin: 'https://api.groq.example' };
+    expect(await t.store.getCustom('groq-1')).toEqual(bound);
+    expect(await t.store.getCustom('groq-1')).toEqual(bound);
     expect(t.requests).toHaveLength(1);
     expect(t.requests[0]).toMatchObject({ method: 'secrets.get', params: { name: 'provider-key:custom:groq-1' } });
     expect(redact('401 zq9-custom-endpoint-key')).toBe('401 [secret]');
@@ -76,6 +77,14 @@ describe('SecretStore', () => {
     await t.flush();
     await t.store.getCustom('groq-1');
     expect(t.requests).toHaveLength(2);
+  });
+
+  it('builtin_entry_carries_core_origin', async () => {
+    const t = setup('sk-dash-test-0000000', 'https://dashscope-intl.aliyuncs.com');
+    expect(await t.store.entry('dashscope')).toEqual({ value: 'sk-dash-test-0000000', origin: 'https://dashscope-intl.aliyuncs.com' });
+    expect(await t.store.get('dashscope')).toBe('sk-dash-test-0000000');
+    const u = setup('sk-openai-test-00000');
+    expect(await u.store.entry('openai')).toEqual({ value: 'sk-openai-test-00000', origin: null });
   });
 
   it('malformed_custom_slug_never_requested', async () => {

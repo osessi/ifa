@@ -69,7 +69,11 @@ export interface ModelClient {
   complete(req: CompleteRequest): Promise<CompleteResult>;
 }
 
-export type ModelErrorCode = 'bad_key' | 'offline' | 'rate_limited' | 'refused' | 'provider';
+/**
+ * `forbidden_origin` : l'URL du point d'accès ne correspond pas à l'origine à laquelle le cœur a
+ * lié la clé (réglage altéré) ; la clé n'est pas envoyée.
+ */
+export type ModelErrorCode = 'bad_key' | 'offline' | 'rate_limited' | 'refused' | 'provider' | 'forbidden_origin';
 
 /** Erreur d'un modèle ; le message est masqué par `redact` (il peut citer une clé). */
 export class ModelError extends Error {

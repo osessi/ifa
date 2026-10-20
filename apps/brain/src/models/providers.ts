@@ -17,7 +17,7 @@ import type { ModelProvider, ProviderId } from './types.js';
  * Model Studio (DashScope) : point d'accès compatible OpenAI, région internationale (Singapour).
  * La doc (2026-10-20) recommande d'y migrer vers
  * `https://{WorkspaceId}.ap-southeast-1.maas.aliyuncs.com/compatible-mode/v1`, propre à chaque
- * espace : réglable par `models.dashscope.base_url` (https seulement).
+ * espace : choisi dans l'interface parmi les points d'accès officiels et tenu par le cœur.
  */
 export const PROVIDER_BASE_URLS: Readonly<Record<ProviderId, string>> = {
   anthropic: 'https://api.anthropic.com/v1',
@@ -47,20 +47,27 @@ export function isAllowedBaseUrl(url: string): boolean {
 }
 
 /**
- * URL de base réglée : `models.dashscope.base_url` (https, la clé y part) et
- * `models.ollama.base_url` ; `undefined` pour les autres (URL fixe). Réglage invalide : défaut.
+ * URL de base réglée dans le cerveau : seulement `models.ollama.base_url` (sans clé). Le point
+ * d'accès DashScope est tenu par le cœur et vient avec la clé (`secrets.get` → `origin`) ;
+ * les autres fournisseurs ont une URL fixe.
  */
 export function baseUrlFor(provider: ModelProvider, settings: SettingsReader): string | undefined {
-  const setting = (key: string, fallback: string, valid: (url: string) => boolean) => {
-    const value = settings.get(key);
-    return typeof value === 'string' && valid(value) ? value : fallback;
-  };
-  if (provider === 'dashscope') {
-    return setting('models.dashscope.base_url', DASHSCOPE_DEFAULT_BASE_URL, (u) => u.startsWith('https://') && isAllowedBaseUrl(u));
-  }
-  if (provider === 'ollama') return setting('models.ollama.base_url', OLLAMA_DEFAULT_BASE_URL, (u) => URL.canParse(u));
-  return undefined;
+  if (provider !== 'ollama') return undefined;
+  const value = settings.get('models.ollama.base_url');
+  return typeof value === 'string' && URL.canParse(value) ? value : OLLAMA_DEFAULT_BASE_URL;
 }
+
+/** Origine (`schéma://hôte[:port]`) d'une URL ; `null` si elle est illisible. */
+export function originOf(url: string): string | null {
+  try {
+    return new URL(url).origin;
+  } catch {
+    return null;
+  }
+}
+
+/** URL compatible OpenAI de DashScope pour une origine tenue par le cœur. */
+export const dashscopeBaseUrl = (origin: string): string => `${origin}/compatible-mode/v1`;
 
 export interface ProviderConfig {
   provider: ModelProvider;
@@ -109,7 +116,10 @@ export function languageModelFor({ provider, modelId, apiKey, baseUrl, fetch }: 
   }
 }
 
-/** Boucle locale : `localhost`, 127.0.0.0/8, ::1. Une URL illisible compte comme en ligne. */
+/**
+ * Boucle locale littérale : `localhost`, 127.0.0.0/8, ::1 (pas `*.localhost`, que rien ne
+ * garantit local). Une URL illisible compte comme en ligne.
+ */
 export function isLoopback(url: string): boolean {
   let host: string;
   try {
@@ -118,7 +128,7 @@ export function isLoopback(url: string): boolean {
     return false;
   }
   if (host.startsWith('[') && host.endsWith(']')) host = host.slice(1, -1);
-  if (host === 'localhost' || host.endsWith('.localhost')) return true;
+  if (host === 'localhost') return true;
   // `URL` normalise déjà les adresses (IPv6 compressée, IPv4 en notation décimale).
   return host === '::1' || /^127(\.\d{1,3}){3}$/.test(host);
 }
