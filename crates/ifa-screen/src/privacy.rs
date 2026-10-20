@@ -334,6 +334,14 @@ pub trait AxElement: Sized {
     /// Nombre d'éléments de `attribute` sans les lire ; `Ok(None)` si
     /// l'élément ne connaît pas l'attribut.
     fn count(&self, attribute: &'static str) -> std::result::Result<Option<usize>, AxUnreadable>;
+    /// Au plus `max` éléments de `attribute` à partir de `index`, sans lire
+    /// les autres ; `Ok(None)` si l'élément ne connaît pas l'attribut.
+    fn children_range(
+        &self,
+        attribute: &'static str,
+        index: usize,
+        max: usize,
+    ) -> std::result::Result<Option<Vec<Self>>, AxUnreadable>;
 }
 
 /// Au-delà de ce nombre d'enfants en plus des lignes visibles, les enfants
@@ -413,11 +421,11 @@ pub fn find_web_areas<N: AxElement>(
 /// groupes…) sont lus par `AXChildren` (lignes écartées) si celui-ci a au
 /// plus [`TABLE_FILTER_WALK_MAX`] éléments de plus que les lignes
 /// visibles ; sinon (des milliers de lignes, comme une liste du Finder),
-/// `AXChildren` n'est pas lu : il doit ne contenir que les lignes
-/// (`AXRows`), les colonnes (`AXColumns`) et l'en-tête (`AXHeader`), dont
-/// seuls les en-têtes (du tableau et des colonnes) sont parcourus. Un
-/// enfant de plus que ce compte, ou un compte illisible ou inconnu :
-/// `Unreadable`.
+/// seuls les enfants de `AXChildren` qui suivent les lignes (`AXRows`) sont
+/// lus, par leur position (au plus [`TABLE_FILTER_WALK_MAX`]) : les
+/// colonnes par leur seul en-tête, tout autre enfant (en-tête, groupe, vue
+/// web…) entièrement. Compte inconnu ou illisible, trop d'enfants hors
+/// lignes, ou une ligne parmi eux : `Unreadable`.
 fn children_to_walk<N: AxElement>(
     el: &N,
     role: &str,
@@ -462,27 +470,42 @@ fn table_extras<N: AxElement>(
         let children = el.children("AXChildren")?.unwrap_or_default();
         return Ok(children.into_iter().map(|c| (c, true)).collect());
     }
-    // Trop d'enfants pour les lire un à un : chacun doit être une ligne, une
-    // colonne ou l'en-tête. Un enfant de plus (groupe, vue web…) ou un
-    // compte inconnu : invérifiable.
+    // Trop d'enfants pour les lire tous : AppKit range d'abord les lignes
+    // (`AXRows`), puis les autres enfants (colonnes, en-tête…). Seuls ces
+    // derniers sont lus, par leur position. Nombre de lignes inconnu, trop
+    // d'autres enfants, une ligne parmi eux (ordre inattendu) ou une lecture
+    // en erreur : invérifiable.
     let Some(rows) = el.count("AXRows")? else {
         return Err(AxUnreadable);
     };
-    let header = el.children("AXHeader")?.unwrap_or_default();
-    let columns = el.children("AXColumns")?.unwrap_or_default();
-    let accounted = rows + usize::from(!header.is_empty()) + columns.len();
-    if total > accounted {
+    let tail = total.checked_sub(rows).ok_or(AxUnreadable)?;
+    if tail > TABLE_FILTER_WALK_MAX {
         return Err(AxUnreadable);
     }
-    let mut out: Vec<(N, bool)> = header.into_iter().map(|h| (h, false)).collect();
-    for column in columns {
-        out.extend(
-            column
-                .children("AXHeader")?
-                .unwrap_or_default()
-                .into_iter()
-                .map(|h| (h, false)),
-        );
+    if tail == 0 {
+        return Ok(Vec::new());
+    }
+    let others = el
+        .children_range("AXChildren", rows, tail)?
+        .ok_or(AxUnreadable)?;
+    if others.len() != tail {
+        return Err(AxUnreadable);
+    }
+    let mut out = Vec::new();
+    for child in others {
+        match child.role()?.as_deref() {
+            Some("AXRow") => return Err(AxUnreadable),
+            // Une colonne contient les cellules de toutes les lignes : seul
+            // son en-tête est parcouru.
+            Some("AXColumn") => out.extend(
+                child
+                    .children("AXHeader")?
+                    .unwrap_or_default()
+                    .into_iter()
+                    .map(|h| (h, false)),
+            ),
+            _ => out.push((child, false)),
+        }
     }
     Ok(out)
 }

@@ -332,6 +332,42 @@ impl AxElement for Element {
         ))
     }
 
+    fn children_range(
+        &self,
+        name: &'static str,
+        index: usize,
+        max: usize,
+    ) -> std::result::Result<Option<Vec<Self>>, AxUnreadable> {
+        let index = CFIndex::try_from(index).map_err(|_| AxUnreadable)?;
+        let max = CFIndex::try_from(max).map_err(|_| AxUnreadable)?;
+        let mut values: *const CFArray = std::ptr::null();
+        // SAFETY : `values` est un emplacement valide ; la liste rendue est à nous (+1).
+        let err = unsafe {
+            self.0.copy_attribute_values(
+                &CFString::from_static_str(name),
+                index,
+                max,
+                NonNull::from(&mut values),
+            )
+        };
+        match err {
+            AXError::Success => {}
+            AXError::NoValue | AXError::AttributeUnsupported => return Ok(None),
+            _ => return Err(AxUnreadable),
+        }
+        let values = NonNull::new(values.cast_mut()).ok_or(AxUnreadable)?;
+        // SAFETY : liste rendue par une fonction « Copy » ; les enfants d'un
+        // élément d'accessibilité sont des AXUIElement.
+        let array: CFRetained<CFArray<AXUIElement>> =
+            unsafe { CFRetained::cast_unchecked(CFRetained::from_raw(values)) };
+        Ok(Some(
+            array
+                .iter()
+                .map(|c| Element(with_timeout(c, WEB_WALK_ELEMENT_TIMEOUT_S)))
+                .collect(),
+        ))
+    }
+
     fn count(&self, name: &'static str) -> std::result::Result<Option<usize>, AxUnreadable> {
         let mut count: CFIndex = 0;
         // SAFETY : `count` est un emplacement valide.

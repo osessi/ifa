@@ -1020,6 +1020,8 @@ struct Node {
     broken: bool,
     /// Attributs qu'il est interdit de lire (le test échoue s'ils le sont).
     forbidden: Vec<&'static str>,
+    /// Lecture par plage en erreur.
+    range_broken: bool,
 }
 
 fn node(role: &'static str, children: Vec<Node>) -> Node {
@@ -1061,6 +1063,22 @@ impl AxElement for Node {
             .iter()
             .find(|(a, _)| *a == attribute)
             .map(|(_, c)| c.clone()))
+    }
+
+    fn children_range(
+        &self,
+        attribute: &'static str,
+        index: usize,
+        max: usize,
+    ) -> Result<Option<Vec<Self>>, AxUnreadable> {
+        if self.range_broken {
+            return Err(AxUnreadable);
+        }
+        Ok(self
+            .attrs
+            .iter()
+            .find(|(a, _)| *a == attribute)
+            .map(|(_, c)| c.iter().skip(index).take(max).cloned().collect()))
     }
 
     fn count(&self, attribute: &'static str) -> Result<Option<usize>, AxUnreadable> {
@@ -1205,82 +1223,85 @@ fn web_walk_visits_table_children_that_are_not_rows() {
     );
 }
 
-#[test]
-fn web_walk_large_table_reads_only_headers() {
-    let bank = Some("https://compte.example-bank.com/");
-    let n = TABLE_FILTER_WALK_MAX + 500;
+/// Grand tableau à la AppKit : `rows` lignes, puis `tail` autres enfants.
+fn large_table(rows: usize, tail: Vec<Node>) -> Node {
     let row = || node("AXRow", vec![]);
-    // Une liste du Finder : des milliers de lignes, rien d'autre.
-    let rows_only = Node {
-        role: Some("AXOutline"),
-        attrs: vec![
-            ("AXVisibleRows", vec![row()]),
-            ("AXChildren", vec![row(); n]),
-            ("AXRows", vec![row(); n]),
-        ],
-        forbidden: vec!["AXChildren"],
-        ..Node::default()
-    };
-    assert_eq!(walk(node("AXWindow", vec![rows_only])), WebUrl::NoWebArea);
-    // D'autres enfants que les lignes : en-têtes du tableau et des colonnes.
-    let column = Node {
-        role: Some("AXColumn"),
-        attrs: vec![("AXHeader", vec![web(Some("https://exemple.org/"))])],
-        forbidden: vec!["AXChildren"],
-        ..Node::default()
-    };
-    let table = Node {
+    let mut children = vec![row(); rows];
+    children.extend(tail);
+    Node {
         role: Some("AXTable"),
         attrs: vec![
             ("AXVisibleRows", vec![row()]),
-            ("AXChildren", vec![row(); n + 2]),
-            ("AXRows", vec![row(); n]),
-            ("AXHeader", vec![node("AXGroup", vec![web(bank)])]),
-            ("AXColumns", vec![column]),
+            ("AXChildren", children),
+            ("AXRows", vec![row(); rows]),
+        ],
+        // Tout lire serait trop coûteux : seule la lecture par plage est
+        // permise.
+        forbidden: vec!["AXChildren"],
+        ..Node::default()
+    }
+}
+
+#[test]
+fn web_walk_large_table_reads_only_trailing_children() {
+    let bank = Some("https://compte.example-bank.com/");
+    let n = TABLE_FILTER_WALK_MAX + 500;
+    // Une liste du Finder : des milliers de lignes, rien d'autre.
+    assert_eq!(
+        walk(node("AXWindow", vec![large_table(n, vec![])])),
+        WebUrl::NoWebArea
+    );
+    // Colonne : seul son en-tête est parcouru (pas ses cellules).
+    let column = Node {
+        role: Some("AXColumn"),
+        attrs: vec![
+            ("AXHeader", vec![web(Some("https://exemple.org/"))]),
+            ("AXChildren", vec![web(bank)]),
         ],
         forbidden: vec!["AXChildren"],
         ..Node::default()
     };
     assert_eq!(
+        walk(node("AXWindow", vec![large_table(n, vec![column])])),
+        WebUrl::Url("https://exemple.org/".into())
+    );
+    // L'en-tête n'est pas un enfant du tableau, mais un groupe avec une vue
+    // web l'est : il est parcouru, la vue web trouvée.
+    let table = large_table(n, vec![node("AXGroup", vec![web(bank)])]);
+    let mut table = table;
+    table
+        .attrs
+        .push(("AXHeader", vec![node("AXGroup", vec![])]));
+    assert_eq!(
         walk(node("AXWindow", vec![table])),
-        // En largeur : l'en-tête de colonne (une zone web) avant le contenu
-        // du groupe d'en-tête.
-        WebUrl::Urls(vec![
-            "https://exemple.org/".into(),
-            "https://compte.example-bank.com/".into()
-        ])
+        WebUrl::Url("https://compte.example-bank.com/".into())
     );
 }
 
 #[test]
-fn web_walk_large_table_with_unexplained_children_is_unreadable() {
-    let bank = Some("https://compte.example-bank.com/");
+fn web_walk_large_table_with_unexpected_children_is_unreadable() {
     let n = TABLE_FILTER_WALK_MAX + 500;
     let row = || node("AXRow", vec![]);
-    // Un groupe avec une vue web, en plus des lignes, colonnes et en-tête.
-    let mut children = vec![row(); n];
-    children.push(node("AXGroup", vec![web(bank)]));
-    let table = Node {
-        role: Some("AXTable"),
-        attrs: vec![
-            ("AXVisibleRows", vec![row()]),
-            ("AXChildren", children),
-            ("AXRows", vec![row(); n]),
-        ],
-        forbidden: vec!["AXChildren"],
-        ..Node::default()
-    };
+    // Une ligne après les autres enfants : l'ordre attendu ne tient pas.
+    let table = large_table(n - 1, vec![node("AXGroup", vec![]), row()]);
     assert_eq!(walk(node("AXWindow", vec![table])), WebUrl::Unreadable);
-    // Nombre de lignes inconnu : invérifiable.
-    let table = Node {
-        role: Some("AXTable"),
-        attrs: vec![
-            ("AXVisibleRows", vec![row()]),
-            ("AXChildren", vec![row(); n]),
-        ],
-        forbidden: vec!["AXChildren"],
-        ..Node::default()
-    };
+    // Trop d'enfants hors lignes.
+    let table = large_table(n, vec![node("AXGroup", vec![]); TABLE_FILTER_WALK_MAX + 1]);
+    assert_eq!(walk(node("AXWindow", vec![table])), WebUrl::Unreadable);
+    // Lecture par plage en erreur.
+    let mut table = large_table(n, vec![node("AXGroup", vec![])]);
+    table.range_broken = true;
+    assert_eq!(walk(node("AXWindow", vec![table])), WebUrl::Unreadable);
+    // Nombre de lignes inconnu.
+    let mut table = large_table(n, vec![]);
+    table.attrs.retain(|(a, _)| *a != "AXRows");
+    assert_eq!(walk(node("AXWindow", vec![table])), WebUrl::Unreadable);
+    // Plus de lignes que d'enfants : incohérent.
+    let mut table = large_table(n, vec![]);
+    table.attrs.push(("AXRows", vec![row(); n + 1]));
+    table
+        .attrs
+        .retain(|(a, c)| *a != "AXRows" || c.len() == n + 1);
     assert_eq!(walk(node("AXWindow", vec![table])), WebUrl::Unreadable);
 }
 
