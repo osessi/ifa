@@ -18,10 +18,14 @@ octets.
 
 from __future__ import annotations
 
+import csv
+import hashlib
 import io
+import json
 import logging
+import re
 import zipfile
-from collections.abc import Sequence
+from collections.abc import Iterable, Sequence
 from dataclasses import dataclass
 from pathlib import Path, PurePosixPath
 
@@ -32,11 +36,13 @@ from scipy.signal import butter, fftconvolve, sosfiltfilt
 from .fetch import ChecksumError, sha256_file
 from .filters import allowed_clips
 from .manifest import Dataset, LicenseError, check_training_sources, load_manifest
-from .synth import SAMPLE_RATE, resample
+from .synth import SAMPLE_RATE, load_voices, resample
 
 log = logging.getLogger(__name__)
 
-DEFAULT_MANIFEST = Path(__file__).resolve().parent.parent / "datasets.json"
+_HERE = Path(__file__).resolve().parent.parent
+DEFAULT_MANIFEST = _HERE / "datasets.json"
+DEFAULT_VOICES = _HERE / "voices.json"
 
 CHUNK = 1280  # 80 ms : pas des caractéristiques openWakeWord
 MIN_WINDOW = 2 * SAMPLE_RATE
@@ -54,7 +60,10 @@ ROOM_HEIGHT_M = (2.4, 3.5)
 RT60_S = (0.2, 0.9)
 SOURCE_MIC_M = (0.5, 5.0)
 WALL_MARGIN_M = 0.3
-MAX_IMAGE_ORDER = 40  # borne le temps de calcul des petites pièces très réverbérantes
+MAX_IMAGE_ORDER = 30  # borne le temps de calcul ; la queue est alors prolongée
+SPEED_OF_SOUND = 343.0
+TAIL_MIN_MATCH_S = 0.03
+TAIL_FADE = SAMPLE_RATE // 50  # 20 ms
 
 # Fond sonore (jamais de zéros numériques) : niveau RMS relatif à la crête de la parole.
 FLOOR_DB = (-65.0, -50.0)
@@ -193,6 +202,16 @@ def _read_wav(source) -> np.ndarray:
     return resample(_to_float(data), rate).astype(np.float64)
 
 
+def _read_audio(path: Path) -> np.ndarray:
+    """WAV (scipy) ou mp3 de Common Voice (soundfile / libsndfile ≥ 1.1)."""
+    if path.suffix.lower() == ".wav":
+        return _read_wav(path)
+    import soundfile as sf
+
+    data, rate = sf.read(str(path), dtype="float64", always_2d=True)
+    return resample(data.mean(axis=1), rate).astype(np.float64)
+
+
 # --- RIR ---------------------------------------------------------------------------
 
 
@@ -205,12 +224,13 @@ def _normalize_rir(rir: np.ndarray) -> np.ndarray | None:
     return (rir / _peak(rir)).astype(np.float32)
 
 
-def _synthetic_rir(rng: np.random.Generator) -> np.ndarray:
+def _draw_room(rng: np.random.Generator) -> tuple[np.ndarray, float, np.ndarray, np.ndarray]:
+    """Tire une pièce (dimensions, RT60, source, micro) réalisable."""
     import pyroomacoustics as pra
 
     for _ in range(1000):
         dims = np.array([rng.uniform(*ROOM_SIDE_M), rng.uniform(*ROOM_SIDE_M), rng.uniform(*ROOM_HEIGHT_M)])
-        rt60 = rng.uniform(*RT60_S)
+        rt60 = float(rng.uniform(*RT60_S))
         dist = rng.uniform(*SOURCE_MIC_M)
         mic = WALL_MARGIN_M + rng.uniform(0, 1, 3) * (dims - 2 * WALL_MARGIN_M)
         az, el = rng.uniform(0, 2 * np.pi), rng.uniform(-0.3, 0.3)
@@ -218,29 +238,61 @@ def _synthetic_rir(rng: np.random.Generator) -> np.ndarray:
         if np.any(src < WALL_MARGIN_M) or np.any(src > dims - WALL_MARGIN_M):
             continue
         try:
-            absorption, order = pra.inverse_sabine(rt60, dims)
+            pra.inverse_sabine(rt60, dims)
         except ValueError:
             continue  # RT60 inatteignable pour cette pièce
-        room = pra.ShoeBox(
-            dims, fs=SAMPLE_RATE, materials=pra.Material(absorption), max_order=min(order, MAX_IMAGE_ORDER)
-        )
-        room.add_source(src)
-        room.add_microphone(mic)
-        room.compute_rir()
-        rir = _normalize_rir(room.rir[0][0])
-        if rir is not None:
-            return rir
+        return dims, rt60, src, mic
     raise RuntimeError("aucune pièce synthétique valide après 1000 tirages")
+
+
+def _extend_tail(rir: np.ndarray, rt60: float, t_match: int, rng: np.random.Generator) -> np.ndarray:
+    """Prolonge une RIR dont l'ordre des images a été borné : à partir de
+    `t_match` échantillons après le son direct (zone où la méthode des images
+    est encore complète), fondu enchaîné de 20 ms vers un bruit gaussien
+    décroissant à la pente du RT60 visé (−60 dB en `rt60`), de même niveau."""
+    direct = int(np.argmax(np.abs(rir)))
+    rir = np.pad(rir, (0, max(0, direct + MAX_RIR - len(rir))))[: direct + MAX_RIR]
+    center, half = direct + t_match, TAIL_FADE // 2
+    level = np.sqrt(np.mean(rir[center - half : center + half] ** 2))
+    t = np.arange(len(rir), dtype=np.float64) - center
+    tail = rng.standard_normal(len(rir)) * level * np.exp(-np.log(1000.0) * t / (rt60 * SAMPLE_RATE))
+    ramp = np.clip((t + half) / TAIL_FADE, 0.0, 1.0)
+    return rir * (1 - ramp) + tail * ramp
+
+
+def synthetic_rir(dims, rt60: float, src, mic, rng: np.random.Generator) -> np.ndarray:
+    """RIR `pyroomacoustics` (méthode des images, absorption de Sabine pour
+    `rt60`). Si l'ordre des images doit être borné (`MAX_IMAGE_ORDER`), la
+    queue est prolongée par `_extend_tail` pour garder le RT60 visé."""
+    import pyroomacoustics as pra
+
+    dims = np.asarray(dims, np.float64)
+    absorption, full_order = pra.inverse_sabine(rt60, dims)
+    order = min(full_order, MAX_IMAGE_ORDER)
+    room = pra.ShoeBox(dims, fs=SAMPLE_RATE, materials=pra.Material(absorption), max_order=order)
+    room.add_source(np.asarray(src, np.float64))
+    room.add_microphone(np.asarray(mic, np.float64))
+    room.compute_rir()
+    rir = np.asarray(room.rir[0][0], np.float64)
+    if order < full_order:
+        # Les images d'ordre ≤ `order` couvrent au moins `order × plus petit côté` de trajet.
+        complete_s = order * float(dims.min()) / SPEED_OF_SOUND
+        t_match = max(round(TAIL_MIN_MATCH_S * SAMPLE_RATE), round(0.5 * complete_s * SAMPLE_RATE))
+        rir = _extend_tail(rir, rt60, t_match, rng)
+    out = _normalize_rir(rir)
+    if out is None:
+        raise RuntimeError("RIR synthétique nulle")
+    return out
+
+
+def _synthetic_rir(rng: np.random.Generator) -> np.ndarray:
+    dims, rt60, src, mic = _draw_room(rng)
+    return synthetic_rir(dims, rt60, src, mic, rng)
 
 
 def _rir_source(datasets: list[Dataset], root: Path) -> Path:
     """Archive OpenSLR 26 après contrôle de licence et de l'empreinte épinglée."""
-    check_training_sources(datasets)
-    ds = next((d for d in datasets if d.id == RIR_DATASET), None)
-    if ds is None:
-        raise LicenseError(f"{RIR_DATASET} absent du manifeste")
-    if ds.use != "train" or not ds.commercial_ok:
-        raise LicenseError(f"{ds.id} ({ds.license}, use={ds.use}) : non admis à l'entraînement")
+    ds = _training_source(datasets, RIR_DATASET)
     path = Path(root) / "raw" / ds.id / RIR_ARCHIVE
     if not path.is_file():
         raise FileNotFoundError(f"{path} absent : `python -m ifa_ww fetch {RIR_DATASET}`")
@@ -338,6 +390,120 @@ def training_noises(root: Path, manifest: Path = DEFAULT_MANIFEST) -> list[Path]
     return out
 
 
+def _training_source(datasets: list[Dataset], ds_id: str) -> Dataset:
+    """Contrôle de licence du manifeste, puis `ds_id` admis à l'entraînement."""
+    check_training_sources(datasets)
+    ds = next((d for d in datasets if d.id == ds_id), None)
+    if ds is None:
+        raise LicenseError(f"{ds_id} absent du manifeste")
+    if ds.use != "train" or not ds.commercial_ok:
+        raise LicenseError(f"{ds.id} ({ds.license}, use={ds.use}) : non admis à l'entraînement")
+    return ds
+
+
+# Nom de clip Common Voice / clip généré : un simple nom de fichier, jamais un chemin.
+_CLIP_NAME = re.compile(r"^[A-Za-z0-9_][A-Za-z0-9_.-]*\.(mp3|wav)$")
+BABBLE_DATASET = "common_voice_fr"
+BABBLE_LIMIT = 20_000
+ECHO_DATASET = "kokoro_v1"
+ECHO_SPEAKER = "ff_siwis"
+
+
+def _cv_dir(raw: Path) -> Path:
+    # Profondeur bornée : ne jamais parcourir les millions de clips.
+    for depth in range(5):
+        if found := sorted(raw.glob("/".join(["*"] * depth + ["train.tsv"]))):
+            return found[0].parent
+    raise FileNotFoundError(
+        f"aucun train.tsv sous {raw} : télécharger puis extraire Common Voice FR "
+        f"(`python -m ifa_ww fetch {BABBLE_DATASET} --manual <archive>`)"
+    )
+
+
+def _read_tsv(path: Path) -> list[dict[str, str]]:
+    with open(path, encoding="utf-8", newline="") as f:
+        return list(csv.DictReader(f, delimiter="\t", quoting=csv.QUOTE_NONE))
+
+
+def cv_speaker(client_id: str) -> str:
+    """Identifiant haché d'un locuteur Common Voice (même forme que
+    `Voice.source_speaker` des voix Chatterbox clonées)."""
+    return "cv:" + hashlib.sha256(f"ifa-ww:{client_id}".encode()).hexdigest()[:12]
+
+
+def training_babble(
+    root: Path,
+    manifest: Path = DEFAULT_MANIFEST,
+    *,
+    exclude_speakers: Iterable[str] = (),
+    limit: int = BABBLE_LIMIT,
+    seed: int = 0,
+) -> list[Path]:
+    """Clips mp3 de Common Voice FR pour le babble : contrôle de licence, split
+    `train.tsv` seulement, locuteurs de `test.tsv` exclus (exigé), ainsi que
+    `exclude_speakers` (identifiants hachés `cv:…`, p. ex. les voix de test
+    Chatterbox). Au plus `limit` clips, tirés de façon déterministe."""
+    ds = _training_source(load_manifest(manifest), BABBLE_DATASET)
+    base = _cv_dir(Path(root) / "raw" / ds.id)
+    test_tsv = base / "test.tsv"
+    if not test_tsv.is_file():
+        raise FileNotFoundError(f"{test_tsv} absent : impossible d'exclure les locuteurs de test")
+    test_clients = {r.get("client_id", "") for r in _read_tsv(test_tsv)}
+    excluded = set(exclude_speakers)
+    names = sorted(
+        {
+            r["path"]
+            for r in _read_tsv(base / "train.tsv")
+            if r.get("client_id")
+            and r["client_id"] not in test_clients
+            and cv_speaker(r["client_id"]) not in excluded
+            and _CLIP_NAME.match(r.get("path") or "")
+        }
+    )
+    names.sort(key=lambda n: hashlib.sha256(f"{seed}:{n}".encode()).hexdigest())
+    clips = base / "clips"
+    out: list[Path] = []
+    for name in names:
+        if len(out) == limit:
+            break
+        if (clips / name).is_file():
+            out.append(clips / name)
+    if not out:
+        raise FileNotFoundError(f"{ds.id} : aucun clip de train.tsv présent sous {clips}")
+    return out
+
+
+def training_echo(
+    out: Path,
+    manifest: Path = DEFAULT_MANIFEST,
+    voices_path: Path = DEFAULT_VOICES,
+) -> list[Path]:
+    """Parole de la voix d'Ifa pour l'écho de `fa_stop` : clips `speech` du
+    split `train` générés (`<out>/clips/*/speech/train/`) par la seule voix
+    Kokoro `ff_siwis`, après contrôle de licence de `kokoro_v1`."""
+    _training_source(load_manifest(manifest), ECHO_DATASET)
+    allowed = {
+        v.id
+        for v in load_voices(voices_path)
+        if v.backend == "kokoro" and v.model == ECHO_DATASET and v.speaker == ECHO_SPEAKER and v.split == "train"
+    }
+    if not allowed:
+        raise LicenseError(f"aucune voix {ECHO_DATASET}/{ECHO_SPEAKER} du split train dans {voices_path}")
+    found: list[Path] = []
+    for index in sorted(Path(out).glob("clips/*/speech/train/index.jsonl")):
+        for line in index.read_text(encoding="utf-8").splitlines():
+            row = json.loads(line)
+            name = str(row.get("file", ""))
+            if row.get("voice") in allowed and _CLIP_NAME.match(name) and (index.parent / name).is_file():
+                found.append(index.parent / name)
+    if not found:
+        raise FileNotFoundError(
+            f"aucun clip `speech` de la voix {ECHO_SPEAKER} sous {Path(out) / 'clips'} : "
+            "générer d'abord la parole (`synth --kind speech`)"
+        )
+    return sorted(found)
+
+
 # --- Augmentation ------------------------------------------------------------------------
 
 
@@ -367,7 +533,7 @@ class Augmenter:
     def _load(self, path: Path) -> np.ndarray:
         audio = self._cache.get(path)
         if audio is None:
-            audio = _read_wav(path)
+            audio = _read_audio(path)
             if len(self._cache) >= _LOAD_CACHE:
                 self._cache.pop(next(iter(self._cache)))
             self._cache[path] = audio

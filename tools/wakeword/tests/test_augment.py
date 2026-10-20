@@ -24,6 +24,9 @@ from ifa_ww.augment import (
     load_rirs,
     place_in_window,
     scale_to_snr,
+    synthetic_rir,
+    training_babble,
+    training_echo,
     training_noises,
 )
 from ifa_ww.manifest import LicenseError
@@ -286,6 +289,39 @@ def test_rir_keeps_phrase_end_in_place(synthetic_rirs):
     assert abs(int(np.argmax(np.abs(out))) - 20_000) <= 2
 
 
+def _t20(rir: np.ndarray) -> float:
+    """RT60 estimé : intégration inverse de Schroeder, pente entre −5 et −25 dB × 3."""
+    edc = np.cumsum((rir.astype(np.float64) ** 2)[::-1])[::-1]
+    db = 10 * np.log10(edc / edc[0])
+    return 3 * (int(np.argmax(db <= -25)) - int(np.argmax(db <= -5))) / SAMPLE_RATE
+
+
+@pytest.mark.parametrize(
+    "dims, rt60",
+    [
+        ((3.0, 3.0, 2.4), 0.9),  # petite pièce très réverbérante : ordre des images borné
+        ((8.0, 7.0, 3.0), 0.9),
+        ((5.0, 4.0, 2.7), 0.5),
+        ((4.0, 6.0, 3.0), 0.7),
+        ((3.0, 4.0, 2.5), 0.3),
+    ],
+)
+def test_synthetic_rir_reaches_target_rt60(dims, rt60):
+    rir = synthetic_rir(dims, rt60, src=(1.0, 1.0, 1.2), mic=(2.2, 2.1, 1.5), rng=np.random.default_rng(30))
+    assert abs(_t20(rir) - rt60) <= 0.2 * rt60
+
+
+def test_drawn_synthetic_rirs_reach_their_rt60():
+    """Les RIR tirées par `load_rirs` suivent la décroissance visée (RT60 rendu par le tirage)."""
+    from ifa_ww.augment import _draw_room
+
+    rng = np.random.default_rng(31)
+    for _ in range(4):
+        dims, rt60, src, mic = _draw_room(rng)
+        rir = synthetic_rir(dims, rt60, src, mic, rng)
+        assert abs(_t20(rir) - rt60) <= 0.2 * rt60
+
+
 def _rir_zip(path: Path, rirs: dict[str, bytes]) -> str:
     path.parent.mkdir(parents=True, exist_ok=True)
     with zipfile.ZipFile(path, "w") as z:
@@ -432,6 +468,132 @@ def test_training_noises_not_extracted(tmp_path):
         wav.unlink()
     with pytest.raises(FileNotFoundError, match="fsd50k"):
         training_noises(tmp_path, manifest=manifest)
+
+
+# --- Babble (Common Voice FR) et écho (voix d'Ifa) -------------------------------
+
+
+def _mp3(path: Path, audio: np.ndarray) -> Path:
+    import soundfile as sf
+
+    path.parent.mkdir(parents=True, exist_ok=True)
+    sf.write(str(path), audio, SAMPLE_RATE, format="MP3")
+    return path
+
+
+def _tsv(path: Path, rows: list[tuple[str, str]]) -> None:
+    lines = ["client_id\tpath\tsentence"] + [f"{c}\t{p}\tUne phrase." for c, p in rows]
+    path.write_text("\n".join(lines) + "\n", encoding="utf-8")
+
+
+def _fake_common_voice(root: Path, **over) -> Path:
+    cv = root / "raw" / "common_voice_fr" / "cv-corpus-25.0" / "fr"
+    clips = cv / "clips"
+    for name in ("a1.mp3", "a2.mp3", "b1.mp3", "t1.mp3", "c1.mp3"):
+        _mp3(clips / name, _sine(4_000, freq=300.0))
+    _tsv(cv / "train.tsv", [("aaa", "a1.mp3"), ("aaa", "a2.mp3"), ("bbb", "b1.mp3"), ("ttt", "t1.mp3"),
+                            ("ccc", "c1.mp3"), ("ddd", "absent.mp3"), ("eee", "../evil.mp3")])
+    _tsv(cv / "test.tsv", [("ttt", "t2.mp3")])
+    entry = _entry(id="common_voice_fr", urls=["https://example.org/cv"], sha256={}, manual=True)
+    entry.update(over)
+    return _manifest(root / "datasets.json", entry)
+
+
+def _cv_digest(client: str) -> str:
+    return "cv:" + hashlib.sha256(f"ifa-ww:{client}".encode()).hexdigest()[:12]
+
+
+def test_training_babble_excludes_test_speakers(tmp_path):
+    manifest = _fake_common_voice(tmp_path)
+    babble = training_babble(tmp_path, manifest=manifest, exclude_speakers={_cv_digest("ccc")})
+    # `ttt` est un locuteur du split test, `ccc` une voix de test Chatterbox ;
+    # les chemins absents ou hors de `clips/` sont écartés.
+    assert sorted(p.name for p in babble) == ["a1.mp3", "a2.mp3", "b1.mp3"]
+    assert all(p.parent.name == "clips" for p in babble)
+
+
+def test_training_babble_limit_is_deterministic(tmp_path):
+    manifest = _fake_common_voice(tmp_path)
+    a = training_babble(tmp_path, manifest=manifest, limit=2, seed=1)
+    assert len(a) == 2
+    assert a == training_babble(tmp_path, manifest=manifest, limit=2, seed=1)
+
+
+def test_training_babble_license_gate(tmp_path):
+    manifest = _fake_common_voice(tmp_path, commercial_ok=False, license="CC-BY-NC-4.0")
+    with pytest.raises(LicenseError, match="common_voice_fr"):
+        training_babble(tmp_path, manifest=manifest)
+
+
+def test_training_babble_refuses_eval_source(tmp_path):
+    manifest = _fake_common_voice(tmp_path, use="eval")
+    with pytest.raises(LicenseError, match="common_voice_fr"):
+        training_babble(tmp_path, manifest=manifest)
+
+
+def test_training_babble_requires_test_split(tmp_path):
+    manifest = _fake_common_voice(tmp_path)
+    next((tmp_path / "raw" / "common_voice_fr").rglob("test.tsv")).unlink()
+    with pytest.raises(FileNotFoundError, match="test.tsv"):
+        training_babble(tmp_path, manifest=manifest)
+
+
+def test_babble_mp3_decoded_by_augmenter(tmp_path):
+    manifest = _fake_common_voice(tmp_path)
+    babble = training_babble(tmp_path, manifest=manifest)
+    cfg = AugCfg(**{**OFF, "p_noise": 1.0, "p_babble": 1.0, "snr_db": (5.0, 5.0)})
+    speech = _sine(freq=1500.0)
+    out = Augmenter([], [], seed=32, cfg=cfg, babble=babble).apply(speech)
+    assert abs(_snr_db(out, speech) - 5.0) <= 0.5
+
+
+def _voice(vid: str, backend: str, model: str, speaker, split: str = "train") -> dict:
+    return {"id": vid, "backend": backend, "model": model, "speaker": speaker, "license": "CC-BY-4.0",
+            "split": split, "source_speaker": vid}
+
+
+def _fake_echo(tmp_path: Path, **over) -> tuple[Path, Path, Path]:
+    voices = tmp_path / "voices.json"
+    voices.write_text(json.dumps({"version": 1, "voices": [
+        _voice("kokoro-ff_siwis", "kokoro", "kokoro_v1", "ff_siwis"),
+        _voice("kokoro-autre", "kokoro", "kokoro_v1", "ff_autre"),
+        _voice("piper-x", "piper", "piper_fr_fr_mls_medium", 3),
+    ]}), encoding="utf-8")
+    entry = _entry(id="kokoro_v1", urls=["https://example.org/kokoro-v1.0.onnx"], sha256={},
+                   license="Apache-2.0 ; voix ff_siwis : CC-BY-4.0")
+    entry.update(over)
+    manifest = _manifest(tmp_path / "datasets.json", entry)
+    rows = [("000000.wav", "kokoro-ff_siwis"), ("000001.wav", "piper-x"), ("000002.wav", "kokoro-autre"),
+            ("000003.wav", "kokoro-ff_siwis"), ("../x.wav", "kokoro-ff_siwis"), ("000009.wav", "kokoro-ff_siwis")]
+    for split in ("train", "test"):
+        dest = tmp_path / "clips" / "fa_stop" / "speech" / split
+        dest.mkdir(parents=True)
+        for name, _ in rows[:4]:
+            _write_wav(dest / name, _sine(4_000))
+        (dest / "index.jsonl").write_text(
+            "".join(json.dumps({"file": f, "text": "Bonjour.", "voice": v}) + "\n" for f, v in rows), encoding="utf-8")
+    return tmp_path, manifest, voices
+
+
+def test_training_echo_only_kokoro_siwis(tmp_path):
+    out, manifest, voices = _fake_echo(tmp_path)
+    echo = training_echo(out, manifest=manifest, voices_path=voices)
+    rel = sorted(p.relative_to(out).as_posix() for p in echo)
+    assert rel == ["clips/fa_stop/speech/train/000000.wav", "clips/fa_stop/speech/train/000003.wav"]
+
+
+def test_training_echo_license_gate(tmp_path):
+    out, manifest, voices = _fake_echo(tmp_path, commercial_ok=False, license="CC-BY-NC-4.0")
+    with pytest.raises(LicenseError, match="kokoro_v1"):
+        training_echo(out, manifest=manifest, voices_path=voices)
+
+
+def test_training_echo_requires_clips(tmp_path):
+    out, manifest, voices = _fake_echo(tmp_path)
+    for idx in (out / "clips").rglob("index.jsonl"):
+        idx.unlink()
+    with pytest.raises(FileNotFoundError, match="ff_siwis"):
+        training_echo(out, manifest=manifest, voices_path=voices)
 
 
 # --- Déterminisme ---------------------------------------------------------------

@@ -22,11 +22,14 @@ tts = [
 chatterbox = [
     "chatterbox-tts==0.1.7",
 ]
-# Entraînement et augmentation (pyroomacoustics : MIT, RIR synthétiques).
+# Entraînement et augmentation (pyroomacoustics : MIT, RIR synthétiques ;
+# soundfile : BSD-3, libsndfile LGPL-2.1 embarquée, lecture des mp3 de
+# Common Voice — outil d'entraînement uniquement, jamais livré).
 train = [
     "numpy==2.4.6",
     "scipy==1.17.1",
     "pyroomacoustics==0.10.1",
+    "soundfile==0.14.0",
     "torch==2.14.1",
 ]
 
@@ -36,6 +39,7 @@ dev = [
     "scipy==1.17.1",
     "pyroomacoustics==0.10.1",
     "pytest==9.1.1",
+    "soundfile==0.14.0",
 ]
 
 [tool.uv]

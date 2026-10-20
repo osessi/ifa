@@ -676,6 +676,7 @@ train = [
     { name = "numpy", version = "2.4.6", source = { registry = "https://pypi.org/simple" } },
     { name = "pyroomacoustics" },
     { name = "scipy" },
+    { name = "soundfile" },
     { name = "torch", version = "2.14.1", source = { registry = "https://pypi.org/simple" } },
 ]
 tts = [
@@ -692,6 +693,7 @@ dev = [
     { name = "pyroomacoustics" },
     { name = "pytest" },
     { name = "scipy" },
+    { name = "soundfile" },
 ]
 
 [package.metadata]
@@ -705,6 +707,7 @@ requires-dist = [
     { name = "pyroomacoustics", marker = "extra == 'train'", specifier = "==0.10.1" },
     { name = "scipy", marker = "extra == 'train'", specifier = "==1.17.1" },
     { name = "scipy", marker = "extra == 'tts'", specifier = "==1.17.1" },
+    { name = "soundfile", marker = "extra == 'train'", specifier = "==0.14.0" },
     { name = "torch", marker = "extra == 'train'", specifier = "==2.14.1" },
 ]
 provides-extras = ["tts", "chatterbox", "train"]
@@ -715,6 +718,7 @@ dev = [
     { name = "pyroomacoustics", specifier = "==0.10.1" },
     { name = "pytest", specifier = "==9.1.1" },
     { name = "scipy", specifier = "==1.17.1" },
+    { name = "soundfile", specifier = "==0.14.0" },
 ]
 
 [[package]]
@@ -1968,7 +1972,8 @@ version = "0.14.0"
 source = { registry = "https://pypi.org/simple" }
 dependencies = [
     { name = "cffi" },
-    { name = "numpy", version = "1.26.4", source = { registry = "https://pypi.org/simple" } },
+    { name = "numpy", version = "1.26.4", source = { registry = "https://pypi.org/simple" }, marker = "extra == 'extra-6-ifa-ww-chatterbox'" },
+    { name = "numpy", version = "2.4.6", source = { registry = "https://pypi.org/simple" }, marker = "extra == 'extra-6-ifa-ww-train' or (extra == 'extra-6-ifa-ww-chatterbox' and extra == 'extra-6-ifa-ww-tts') or (extra != 'extra-6-ifa-ww-tts' and extra == 'group-6-ifa-ww-dev') or (extra != 'extra-6-ifa-ww-chatterbox' and extra == 'group-6-ifa-ww-dev')" },
     { name = "typing-extensions" },
 ]
 sdist = { url = "https://files.pythonhosted.org/packages/d2/db/949331952a6fb1c5b12e9de80fd08747966c2039d1a61db4764fbd3981c2/soundfile-0.14.0.tar.gz", hash = "sha256:ba1c1a2d618bca5c406647c83b89f07cc8810fa506a50622a6993ba130c1de11", size = 47842, upload-time = "2026-06-06T08:58:47.869Z" }
