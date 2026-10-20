@@ -151,8 +151,12 @@ impl CoreApi {
                     target: OpenTarget,
                 }
                 let P { target } = parse(params)?;
-                blocking(move || sys.open(&target)).await?;
-                Ok(ok())
+                let revealed = blocking(move || {
+                    sys.open(&target)
+                        .map(|outcome| outcome == ifa_platform::OpenOutcome::Revealed)
+                })
+                .await?;
+                Ok(json!({ "ok": true, "revealed": revealed }))
             }
             "system.search" => {
                 #[derive(Deserialize)]
@@ -378,8 +382,8 @@ pub fn provider_keys_status(vault: &dyn Vault) -> HashMap<String, bool> {
 mod tests {
     use super::*;
     use ifa_platform::{
-        FakeBiometric, FoundItem, HardwareInfo, MediaAction, OpenTarget, Player, SearchQuery,
-        VolumeAction, VolumeState,
+        FakeBiometric, FoundItem, HardwareInfo, MediaAction, OpenOutcome, OpenTarget, Player,
+        SearchQuery, VolumeAction, VolumeState,
     };
     use ifa_vault::MemoryVault;
     use serde_json::json;
@@ -565,8 +569,12 @@ mod tests {
     }
 
     impl SystemControl for FakeSystem {
-        fn open(&self, t: &OpenTarget) -> Result<(), PlatformError> {
-            self.record(format!("open {t:?}"))
+        fn open(&self, t: &OpenTarget) -> Result<OpenOutcome, PlatformError> {
+            self.record(format!("open {t:?}"))?;
+            Ok(match t {
+                OpenTarget::Reveal { .. } => OpenOutcome::Revealed,
+                _ => OpenOutcome::Opened,
+            })
         }
         fn search(&self, q: &SearchQuery) -> Result<Vec<FoundItem>, PlatformError> {
             self.record(format!("search {q:?}"))?;
@@ -674,12 +682,12 @@ mod tests {
             (
                 "system.open",
                 json!({ "target": { "kind": "reveal", "path": "/h/a.txt" } }),
-                json!({ "ok": true }),
+                json!({ "ok": true, "revealed": true }),
             ),
             (
                 "system.open",
                 json!({ "target": { "kind": "app", "name": "Notes" } }),
-                json!({ "ok": true }),
+                json!({ "ok": true, "revealed": false }),
             ),
             (
                 "system.search",

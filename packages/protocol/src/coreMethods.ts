@@ -19,7 +19,9 @@ export const coreMethods = {
         z.object({ kind: z.literal('app'), name: z.string().min(1) }),
       ]),
     }),
-    result: ok,
+    // `revealed` : l'élément a seulement été montré dans le Finder (application par défaut hors
+    // de la liste sûre), pas ouvert.
+    result: z.object({ ok: z.literal(true), revealed: z.boolean().optional() }),
   },
   'system.search': {
     params: z.object({

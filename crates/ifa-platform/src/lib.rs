@@ -46,6 +46,14 @@ pub enum OpenTarget {
     App { name: String },
 }
 
+/// Ce que `open` a fait : ouvert, ou seulement montré dans le Finder (élément confié à une
+/// application hors de la liste sûre, ou cible `Reveal`).
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum OpenOutcome {
+    Opened,
+    Revealed,
+}
+
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(rename_all = "lowercase")]
 pub enum SearchKind {
@@ -135,7 +143,7 @@ pub struct HardwareInfo {
 /// Actions sur le système. Les implémentations bloquent le fil : à appeler hors du runtime
 /// asynchrone.
 pub trait SystemControl: Send + Sync {
-    fn open(&self, t: &OpenTarget) -> Result<()>;
+    fn open(&self, t: &OpenTarget) -> Result<OpenOutcome>;
     fn search(&self, q: &SearchQuery) -> Result<Vec<FoundItem>>;
     fn volume(&self, a: VolumeAction) -> Result<VolumeState>;
     fn media(&self, player: Player, a: MediaAction) -> Result<()>;

@@ -3,21 +3,22 @@
 
 use std::os::unix::ffi::OsStrExt;
 use std::path::{Component, Path, PathBuf};
-use std::sync::OnceLock;
+use std::sync::{Arc, OnceLock};
 use std::time::{Duration, UNIX_EPOCH};
 
 use objc2::rc::Retained;
 use objc2::runtime::AnyObject;
+use objc2_app_kit::NSWorkspace;
 use objc2_foundation::{
-    NSFileManager, NSNumber, NSString, NSURLContentTypeKey, NSURLIsApplicationKey,
+    NSBundle, NSFileManager, NSNumber, NSString, NSURLContentTypeKey, NSURLIsApplicationKey,
     NSURLIsPackageKey, NSURLResourceKey, NSURL,
 };
 use objc2_uniform_type_identifiers::UTType;
 use regex::Regex;
 
 use crate::{
-    CmdOutput, CommandRunner, FoundItem, MediaAction, OpenTarget, PlatformError, Player, Result,
-    SearchKind, SearchQuery, SystemControl, VolumeAction, VolumeState,
+    CmdOutput, CommandRunner, FoundItem, MediaAction, OpenOutcome, OpenTarget, PlatformError,
+    Player, Result, SearchKind, SearchQuery, SystemControl, VolumeAction, VolumeState,
 };
 
 const OPEN: &str = "/usr/bin/open";
@@ -41,6 +42,7 @@ const READ_VOLUME_SCRIPT: [&str; 2] = [
 pub struct MacSystem<R: CommandRunner> {
     runner: R,
     home: PathBuf,
+    handlers: Arc<dyn HandlerResolver>,
 }
 
 impl<R: CommandRunner> MacSystem<R> {
@@ -54,7 +56,17 @@ impl<R: CommandRunner> MacSystem<R> {
 
     /// Dossier personnel explicite (tests : un dossier temporaire).
     pub fn with_home(runner: R, home: PathBuf) -> Self {
-        Self { runner, home }
+        Self {
+            runner,
+            home,
+            handlers: Arc::new(LaunchServicesHandlers),
+        }
+    }
+
+    /// Remplace la recherche de l'application par défaut (tests : un faux).
+    pub fn with_handlers(mut self, handlers: Arc<dyn HandlerResolver>) -> Self {
+        self.handlers = handlers;
+        self
     }
 
     fn home(&self) -> Result<PathBuf> {
@@ -101,7 +113,7 @@ fn invalid(msg: &str) -> PlatformError {
 
 /// Extensions refusées d'emblée (défense en profondeur, en plus de la liste blanche par type) :
 /// ce qu'`open` lancerait ou installerait au lieu de l'afficher.
-const LAUNCHABLE_EXTENSIONS: [&str; 21] = [
+const LAUNCHABLE_EXTENSIONS: [&str; 29] = [
     "app",
     "command",
     "tool",
@@ -123,6 +135,14 @@ const LAUNCHABLE_EXTENSIONS: [&str; 21] = [
     "saver",
     "mobileconfig",
     "shortcut",
+    "configprofile",
+    "provisionprofile",
+    "jnlp",
+    "wflow",
+    "oxt",
+    "networkconnect",
+    "internetconnect",
+    "crx",
 ];
 
 /// Types jamais ouverts : code, applications, paquets et paquets de fichiers.
@@ -136,7 +156,7 @@ const REFUSED_TYPES: [&str; 5] = [
 
 /// Types qui se conforment à `public.content` (ou pourraient) mais lancent ou installent quelque
 /// chose : profils, raccourcis, sessions Terminal, emplacements Internet, réglages, Java.
-const DENIED_CONTENT_TYPES: [&str; 11] = [
+const DENIED_CONTENT_TYPES: [&str; 18] = [
     "com.apple.mobileconfig",
     "com.apple.shortcut",
     "com.apple.terminal.session",
@@ -148,7 +168,74 @@ const DENIED_CONTENT_TYPES: [&str; 11] = [
     "com.apple.systempreference.prefpane",
     "com.apple.systempreference.screen-saver",
     "com.sun.java-archive",
+    "com.apple.configprofile",
+    "com.apple.provisionprofile",
+    "com.sun.java-web-start",
+    "com.apple.shortcuts.workflow-file",
+    "org.openoffice.extension",
+    "org.chromium.extension",
+    "com.apple.preference.network",
 ];
+
+/// Applications par défaut auxquelles un document peut être confié (dernière barrière de
+/// `system.open`) : lecteurs, éditeurs et navigateurs qui affichent sans installer ni lancer de
+/// code. Toute autre application (ou aucune) : l'élément est montré dans le Finder.
+pub const SAFE_HANDLERS: [&str; 20] = [
+    "com.apple.Preview",
+    "com.apple.TextEdit",
+    "com.apple.QuickTimePlayerX",
+    "com.apple.Photos",
+    "com.apple.Music",
+    "com.apple.TV",
+    "com.apple.iBooksX",
+    "com.apple.iWork.Pages",
+    "com.apple.iWork.Numbers",
+    "com.apple.iWork.Keynote",
+    "com.apple.Safari",
+    "com.brave.Browser",
+    "com.google.Chrome",
+    "org.mozilla.firefox",
+    "company.thebrowser.Browser",
+    "com.microsoft.edgemac",
+    "com.microsoft.Word",
+    "com.microsoft.Excel",
+    "com.microsoft.Powerpoint",
+    "com.microsoft.VSCode",
+];
+
+/// Application par défaut d'un fichier (identifiant de bundle). Injectable : les tests ne
+/// consultent jamais LaunchServices.
+pub trait HandlerResolver: Send + Sync {
+    fn default_handler(&self, path: &Path) -> Option<String>;
+}
+
+impl<F: Fn(&Path) -> Option<String> + Send + Sync> HandlerResolver for F {
+    fn default_handler(&self, path: &Path) -> Option<String> {
+        self(path)
+    }
+}
+
+/// LaunchServices via `NSWorkspace.URLForApplicationToOpenURL:` : simple lecture, sans invite.
+#[derive(Debug, Clone, Copy, Default)]
+pub struct LaunchServicesHandlers;
+
+impl HandlerResolver for LaunchServicesHandlers {
+    fn default_handler(&self, path: &Path) -> Option<String> {
+        let url = NSURL::from_file_path(path)?;
+        let app = NSWorkspace::sharedWorkspace().URLForApplicationToOpenURL(&url)?;
+        let bundle = NSBundle::bundleWithURL(&app)?;
+        bundle.bundleIdentifier().map(|id| id.to_string())
+    }
+}
+
+/// Nature d'un chemin admis par `open_policy`.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+enum OpenKind {
+    /// Dossier ordinaire : ouvert dans le Finder.
+    Folder,
+    /// Document : ouvert seulement si son application par défaut est sûre.
+    Document,
+}
 
 fn io_error(e: std::io::Error) -> PlatformError {
     if e.kind() == std::io::ErrorKind::NotFound || e.raw_os_error() == Some(libc::ENOTDIR) {
@@ -248,12 +335,14 @@ fn conforms(t: &UTType, id: &str) -> bool {
 ///
 /// Les paquets et bundles (`.prefPane`, `.bundle`…) sont refusés plutôt que montrés : la cible
 /// `reveal` reste disponible pour les montrer dans le Finder sans rien lancer.
-/// `public.html` est admis : il s'ouvre dans le navigateur, dans son bac à sable.
+/// Décision acceptée : les types qu'ouvre un navigateur (`public.html`, `.xhtml`, `.svg`,
+/// `.mht`/`.mhtml`, `.xml`, `.webarchive`) sont admis ; ils s'affichent dans le bac à sable du
+/// navigateur, et la liste des applications sûres reste la dernière barrière.
 ///
 /// Course résiduelle acceptée : entre ce contrôle et `open`, l'élément peut être remplacé (aucune
 /// API ne lie le contrôle à l'ouverture) ; seul un processus local de l'utilisateur, qui a déjà
 /// ses droits, pourrait l'exploiter.
-fn open_policy(path: &Path) -> Result<()> {
+fn open_policy(path: &Path) -> Result<OpenKind> {
     let ext = path
         .extension()
         .map(|e| e.to_string_lossy().to_lowercase())
@@ -289,16 +378,16 @@ fn open_policy(path: &Path) -> Result<()> {
     }
     if meta.is_dir() {
         return if conforms(&t, "public.folder") {
-            Ok(())
+            Ok(OpenKind::Folder)
         } else {
             Err(invalid("dossier d'un type non autorisé"))
         };
     }
     if conforms(&t, "public.content") {
-        return Ok(());
+        return Ok(OpenKind::Document);
     }
     if ext.is_empty() && t.identifier().to_string() == "public.data" {
-        return Ok(());
+        return Ok(OpenKind::Document);
     }
     Err(invalid("type de fichier non autorisé à l'ouverture"))
 }
@@ -500,23 +589,39 @@ fn trash_with_file_manager(path: &Path) -> Result<PathBuf> {
 }
 
 impl<R: CommandRunner> SystemControl for MacSystem<R> {
-    fn open(&self, t: &OpenTarget) -> Result<()> {
-        let argv = match t {
+    fn open(&self, t: &OpenTarget) -> Result<OpenOutcome> {
+        let reveal = |p: &Path| vec![OPEN.into(), "-R".into(), "--".into(), path_arg(p)];
+        let (argv, outcome) = match t {
             OpenTarget::Path { path } => {
                 let p = existing_path(path)?;
-                open_policy(&p)?;
-                vec![OPEN.into(), "--".into(), path_arg(&p)]
+                let safe = match open_policy(&p)? {
+                    OpenKind::Folder => true,
+                    OpenKind::Document => self
+                        .handlers
+                        .default_handler(&p)
+                        .is_some_and(|id| SAFE_HANDLERS.contains(&id.as_str())),
+                };
+                if safe {
+                    (
+                        vec![OPEN.into(), "--".into(), path_arg(&p)],
+                        OpenOutcome::Opened,
+                    )
+                } else {
+                    // Application par défaut inconnue ou hors liste : montré, jamais ouvert.
+                    (reveal(&p), OpenOutcome::Revealed)
+                }
             }
-            OpenTarget::Reveal { path } => {
-                let p = existing_path(path)?;
-                vec![OPEN.into(), "-R".into(), "--".into(), path_arg(&p)]
-            }
+            OpenTarget::Reveal { path } => (reveal(&existing_path(path)?), OpenOutcome::Revealed),
             OpenTarget::App { name } => {
                 check_app_name(name)?;
-                vec![OPEN.into(), "-a".into(), name.clone()]
+                (
+                    vec![OPEN.into(), "-a".into(), name.clone()],
+                    OpenOutcome::Opened,
+                )
             }
         };
-        self.run(argv, COMMAND_TIMEOUT).map(|_| ())
+        self.run(argv, COMMAND_TIMEOUT)?;
+        Ok(outcome)
     }
 
     fn search(&self, q: &SearchQuery) -> Result<Vec<FoundItem>> {

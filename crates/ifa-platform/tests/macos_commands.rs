@@ -6,23 +6,39 @@ use std::path::{Path, PathBuf};
 use std::sync::Arc;
 
 use ifa_platform::macos::{
-    check_trash_target, hardware_from_raw, MacBiometric, MacSystem, RawSysctl,
+    check_trash_target, hardware_from_raw, MacBiometric, MacSystem, RawSysctl, SAFE_HANDLERS,
 };
 use ifa_platform::{
-    BiometricUnlock, MediaAction, OpenTarget, PlatformError, Player, RecordingRunner, SearchKind,
-    SearchQuery, SystemControl, VolumeAction,
+    BiometricUnlock, MediaAction, OpenOutcome, OpenTarget, PlatformError, Player, RecordingRunner,
+    SearchKind, SearchQuery, SystemControl, VolumeAction,
 };
 
 fn argv(parts: &[&str]) -> Vec<String> {
     parts.iter().map(|s| s.to_string()).collect()
 }
 
+/// Application par défaut simulée, selon l'extension (jamais LaunchServices en test).
+fn fake_handler(path: &Path) -> Option<String> {
+    let ext = path
+        .extension()
+        .map(|e| e.to_string_lossy().to_lowercase())
+        .unwrap_or_default();
+    let id = match ext.as_str() {
+        "pdf" | "png" => "com.apple.Preview",
+        "txt" | "" => "com.apple.TextEdit",
+        "html" => "com.brave.Browser",
+        "md" => "com.example.UnknownEditor",
+        "csv" => return None,
+        _ => "com.example.Other",
+    };
+    Some(id.to_string())
+}
+
 fn system_in(home: &Path) -> (MacSystem<Arc<RecordingRunner>>, Arc<RecordingRunner>) {
     let runner = Arc::new(RecordingRunner::new());
-    (
-        MacSystem::with_home(runner.clone(), home.to_path_buf()),
-        runner,
-    )
+    let sys = MacSystem::with_home(runner.clone(), home.to_path_buf())
+        .with_handlers(Arc::new(fake_handler));
+    (sys, runner)
 }
 
 fn canonical_tmp() -> (tempfile::TempDir, PathBuf) {
@@ -38,13 +54,20 @@ fn open_path_uses_double_dash() {
     std::fs::write(&file, "x").unwrap();
     let (sys, runner) = system_in(&home);
 
-    sys.open(&OpenTarget::Path { path: file.clone() }).unwrap();
-    sys.open(&OpenTarget::Reveal { path: file.clone() })
-        .unwrap();
-    sys.open(&OpenTarget::App {
-        name: "Calculatrice".into(),
-    })
-    .unwrap();
+    assert_eq!(
+        sys.open(&OpenTarget::Path { path: file.clone() }),
+        Ok(OpenOutcome::Opened)
+    );
+    assert_eq!(
+        sys.open(&OpenTarget::Reveal { path: file.clone() }),
+        Ok(OpenOutcome::Revealed)
+    );
+    assert_eq!(
+        sys.open(&OpenTarget::App {
+            name: "Calculatrice".into(),
+        }),
+        Ok(OpenOutcome::Opened)
+    );
 
     let f = file.to_str().unwrap();
     assert_eq!(
@@ -583,6 +606,114 @@ fn open_path_allows_only_documents_and_plain_folders() {
     assert_eq!(runner.calls().len(), allowed.len());
 }
 
+/// Dernière barrière : l'application par défaut. Hors de la liste sûre, l'élément est montré
+/// dans le Finder (`open -R`) au lieu d'être ouvert.
+#[test]
+fn open_path_reveals_unless_handler_is_safe() {
+    let (_dir, home) = canonical_tmp();
+    let work = home.join("Travail");
+    std::fs::create_dir_all(&work).unwrap();
+    let file = |name: &str| {
+        let p = work.join(name);
+        std::fs::write(&p, "x").unwrap();
+        p
+    };
+    let pdf = file("rapport.pdf");
+    let md = file("notes.md");
+    let csv = file("table.csv");
+    // Types admis par la première barrière mais confiés à une application hors liste
+    // (installeur de profils, LibreOffice qui installe les .oxt) : montrés, jamais ouverts.
+    let profile = file("profil.txt");
+    let office = file("extension.pdf");
+    let runner = Arc::new(RecordingRunner::new());
+    let resolver = {
+        let (profile, office) = (profile.clone(), office.clone());
+        move |p: &Path| {
+            if p == profile {
+                Some("com.apple.ProfileHelper".to_string())
+            } else if p == office {
+                Some("org.libreoffice.script".to_string())
+            } else {
+                fake_handler(p)
+            }
+        }
+    };
+    let sys = MacSystem::with_home(runner.clone(), home.clone()).with_handlers(Arc::new(resolver));
+    let cases = [
+        (&pdf, OpenOutcome::Opened),       // Preview
+        (&profile, OpenOutcome::Revealed), // ProfileHelper
+        (&office, OpenOutcome::Revealed),  // LibreOffice
+        (&md, OpenOutcome::Revealed),      // application inconnue
+        (&csv, OpenOutcome::Revealed),     // aucune application
+    ];
+    for (p, outcome) in cases {
+        assert_eq!(
+            sys.open(&OpenTarget::Path { path: p.clone() }),
+            Ok(outcome),
+            "{}",
+            p.display()
+        );
+    }
+    let s = |p: &Path| p.to_str().unwrap().to_string();
+    assert_eq!(
+        runner.calls(),
+        vec![
+            argv(&["/usr/bin/open", "--", &s(&pdf)]),
+            argv(&["/usr/bin/open", "-R", "--", &s(&profile)]),
+            argv(&["/usr/bin/open", "-R", "--", &s(&office)]),
+            argv(&["/usr/bin/open", "-R", "--", &s(&md)]),
+            argv(&["/usr/bin/open", "-R", "--", &s(&csv)]),
+        ]
+    );
+    // Un dossier ordinaire s'ouvre dans le Finder sans consulter l'application par défaut.
+    let folder = work.join("Dossier");
+    std::fs::create_dir(&folder).unwrap();
+    let sys =
+        MacSystem::with_home(runner.clone(), home.clone()).with_handlers(Arc::new(|_: &Path| None));
+    assert_eq!(
+        sys.open(&OpenTarget::Path {
+            path: folder.clone()
+        }),
+        Ok(OpenOutcome::Opened)
+    );
+    assert_eq!(
+        runner.calls().last().unwrap(),
+        &argv(&["/usr/bin/open", "--", &s(&folder)])
+    );
+    assert!(SAFE_HANDLERS.contains(&"com.apple.Preview"));
+    assert!(!SAFE_HANDLERS.contains(&"com.apple.ProfileHelper"));
+}
+
+/// Types d'installation signalés à la relecture : refusés dès la première barrière, sans appel.
+#[test]
+fn open_path_refuses_reported_install_types() {
+    let (_dir, home) = canonical_tmp();
+    let (sys, runner) = system_in(&home);
+    let work = home.join("Travail");
+    std::fs::create_dir_all(&work).unwrap();
+    for name in [
+        "a.configprofile",
+        "a.provisionprofile",
+        "a.jnlp",
+        "a.wflow",
+        "a.oxt",
+        "a.networkconnect",
+        "a.internetconnect",
+        "a.crx",
+    ] {
+        let p = work.join(name);
+        std::fs::write(&p, "x").unwrap();
+        assert!(
+            matches!(
+                sys.open(&OpenTarget::Path { path: p }),
+                Err(PlatformError::InvalidInput(_))
+            ),
+            "{name}"
+        );
+    }
+    assert!(runner.calls().is_empty());
+}
+
 #[test]
 fn trash_checks_paths_before_touching_files() {
     let (_dir, home) = canonical_tmp();
@@ -783,4 +914,17 @@ fn owner_biometric_prompt() {
         .authenticate("vérifier le déverrouillage d'Ifa")
         .unwrap();
     println!("authentifié : {ok}");
+}
+
+/// Propriétaire seulement : interroge le vrai LaunchServices (lecture, sans ouvrir ni invite).
+#[test]
+#[ignore = "propriétaire : dépend des applications installées"]
+fn owner_launch_services_resolves_text_handler() {
+    use ifa_platform::macos::{HandlerResolver, LaunchServicesHandlers};
+    let (_dir, home) = canonical_tmp();
+    let file = home.join("note.txt");
+    std::fs::write(&file, "x").unwrap();
+    let id = LaunchServicesHandlers.default_handler(&file);
+    println!("application par défaut : {id:?}");
+    assert!(id.is_some());
 }

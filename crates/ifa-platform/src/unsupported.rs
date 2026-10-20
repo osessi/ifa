@@ -3,7 +3,7 @@
 use std::path::{Path, PathBuf};
 
 use crate::{
-    BiometricUnlock, FoundItem, HardwareInfo, HardwareProbe, MediaAction, OpenTarget,
+    BiometricUnlock, FoundItem, HardwareInfo, HardwareProbe, MediaAction, OpenOutcome, OpenTarget,
     PlatformError, Player, Result, SearchQuery, SystemControl, VolumeAction, VolumeState,
 };
 
@@ -12,7 +12,7 @@ use crate::{
 pub struct UnsupportedSystem;
 
 impl SystemControl for UnsupportedSystem {
-    fn open(&self, _t: &OpenTarget) -> Result<()> {
+    fn open(&self, _t: &OpenTarget) -> Result<OpenOutcome> {
         Err(PlatformError::Unsupported)
     }
     fn search(&self, _q: &SearchQuery) -> Result<Vec<FoundItem>> {

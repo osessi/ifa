@@ -1857,6 +1857,7 @@ dependencies = [
  "core-foundation 0.10.1",
  "libc",
  "objc2",
+ "objc2-app-kit",
  "objc2-foundation",
  "objc2-local-authentication",
  "objc2-uniform-type-identifiers",
