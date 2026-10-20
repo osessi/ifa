@@ -102,6 +102,45 @@ impl ModelCapture {
             layout_fingerprint,
         )
     }
+
+    /// Comme [`ModelCapture::capture`], avec la fenêtre effectivement
+    /// capturée et l'état des fenêtres relu juste après la capture (pour la
+    /// session).
+    pub(crate) fn capture_with_scene(
+        &self,
+        windows: &dyn WindowSource,
+        rules: &PrivacyRules,
+        target: CaptureTarget,
+        max_long_edge: u32,
+        layout_fingerprint: u64,
+    ) -> Result<(MaskedCapture, CaptureTarget, Scene)> {
+        let checked = capture_checked(self.backend.as_ref(), windows, rules, target)?;
+        let image = prepare_image(
+            &checked.frame,
+            &checked.mask,
+            max_long_edge,
+            layout_fingerprint,
+        )?;
+        let out = MaskedCapture {
+            image,
+            thumbnail: masked_thumbnail(&checked.frame, &checked.mask),
+            masked: !checked.mask.is_empty(),
+            app: checked.app,
+        };
+        Ok((out, checked.target, checked.scene))
+    }
+
+    /// Miniature masquée seule (sans JPEG), mêmes vérifications que
+    /// [`capture_for_model`] : attente d'un écran stable après une action.
+    pub(crate) fn thumbnail(
+        &self,
+        windows: &dyn WindowSource,
+        rules: &PrivacyRules,
+        target: CaptureTarget,
+    ) -> Result<(Thumbnail, AppInfo)> {
+        let checked = capture_checked(self.backend.as_ref(), windows, rules, target)?;
+        Ok((masked_thumbnail(&checked.frame, &checked.mask), checked.app))
+    }
 }
 
 impl std::fmt::Debug for ModelCapture {
@@ -120,7 +159,7 @@ pub fn front_window<'a>(windows: &'a [WindowInfo], front: &AppInfo) -> Option<&'
 
 /// Région assez grande pour contenir tous les écrans : le verdict pris avant
 /// la capture ne sert qu'au refus et aux processus exclus.
-const EVERYWHERE: Rect = Rect {
+pub(crate) const EVERYWHERE: Rect = Rect {
     x: -1.0e9,
     y: -1.0e9,
     w: 2.0e9,
@@ -128,14 +167,15 @@ const EVERYWHERE: Rect = Rect {
 };
 
 /// État des fenêtres à un instant.
-struct Scene {
-    windows: Vec<WindowInfo>,
-    front: Option<AppInfo>,
-    url: WebUrl,
+#[derive(Debug, Clone)]
+pub(crate) struct Scene {
+    pub(crate) windows: Vec<WindowInfo>,
+    pub(crate) front: Option<AppInfo>,
+    pub(crate) url: WebUrl,
 }
 
 impl Scene {
-    fn read(source: &dyn WindowSource) -> Result<Self> {
+    pub(crate) fn read(source: &dyn WindowSource) -> Result<Self> {
         let windows = source.windows()?;
         let front = source.frontmost()?;
         let url = front
@@ -148,7 +188,7 @@ impl Scene {
         })
     }
 
-    fn verdict(&self, rules: &PrivacyRules, region: Rect) -> PrivacyVerdict {
+    pub(crate) fn verdict(&self, rules: &PrivacyRules, region: Rect) -> PrivacyVerdict {
         privacy_verdict(&self.windows, self.front.as_ref(), &self.url, rules, region)
     }
 }
@@ -171,6 +211,39 @@ pub fn capture_for_model(
     max_long_edge: u32,
     layout_fingerprint: u64,
 ) -> Result<MaskedCapture> {
+    let checked = capture_checked(capture, windows, rules, target)?;
+    let image = prepare_image(
+        &checked.frame,
+        &checked.mask,
+        max_long_edge,
+        layout_fingerprint,
+    )?;
+    Ok(MaskedCapture {
+        image,
+        thumbnail: masked_thumbnail(&checked.frame, &checked.mask),
+        masked: !checked.mask.is_empty(),
+        app: checked.app,
+    })
+}
+
+/// Capture vérifiée, avant préparation : jamais hors de la crate.
+struct Checked {
+    frame: RawFrame,
+    mask: Vec<Rect>,
+    app: AppInfo,
+    /// Cible effectivement capturée (`FrontWindow` résolue).
+    target: CaptureTarget,
+    /// État des fenêtres relu juste après la capture.
+    scene: Scene,
+}
+
+/// Étapes 1 à 3 de [`capture_for_model`].
+fn capture_checked(
+    capture: &dyn ScreenCapture,
+    windows: &dyn WindowSource,
+    rules: &PrivacyRules,
+    target: CaptureTarget,
+) -> Result<Checked> {
     let before = Scene::read(windows)?;
     let exclude_pids = match before.verdict(rules, EVERYWHERE) {
         PrivacyVerdict::Allow { exclude_pids, .. } => exclude_pids,
@@ -207,12 +280,11 @@ pub fn capture_for_model(
     if before.verdict(rules, region) != verdict {
         return Err(ScreenError::StaleSnapshot);
     }
-
-    let image = prepare_image(&frame, &mask, max_long_edge, layout_fingerprint)?;
-    Ok(MaskedCapture {
-        image,
-        thumbnail: masked_thumbnail(&frame, &mask),
+    Ok(Checked {
+        frame,
+        mask,
         app,
-        masked: !mask.is_empty(),
+        target,
+        scene: after,
     })
 }

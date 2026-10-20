@@ -105,6 +105,10 @@ impl AxSource for UnsupportedAx {
         Err(ScreenError::Unsupported)
     }
 
+    fn pid_of(&self, _e: AxRef) -> Result<Option<i32>> {
+        Err(ScreenError::Unsupported)
+    }
+
     fn press(&self, _e: AxRef) -> Result<()> {
         Err(ScreenError::Unsupported)
     }

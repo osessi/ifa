@@ -448,6 +448,15 @@ impl AxSource for MacAx {
         self.element_attribute(&system, "AXFocusedUIElement")
     }
 
+    fn pid_of(&self, e: AxRef) -> Result<Option<i32>> {
+        trusted()?;
+        let el = self.get(e)?;
+        let mut pid: libc::pid_t = 0;
+        // SAFETY : `pid` est un emplacement valide ; lecture sans effet.
+        let err = unsafe { el.pid(NonNull::from(&mut pid)) };
+        Ok((err == AXError::Success && pid > 0).then_some(pid))
+    }
+
     fn press(&self, e: AxRef) -> Result<()> {
         trusted()?;
         let el = self.get(e)?;

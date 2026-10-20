@@ -332,6 +332,9 @@ struct FakeAxElement {
     /// Attributs rendus à la seconde lecture (avec valeur), s'ils diffèrent.
     on_value_read: Option<AxAttrs>,
     children: Vec<AxRef>,
+    /// Processus propriétaire ([`FakeAx::set_pid`]) ; sinon celui de la
+    /// fenêtre ([`FakeAx::set_window`]) dont il descend.
+    pid: Option<i32>,
     broken: bool,
     children_broken: bool,
 }
@@ -373,14 +376,35 @@ impl FakeAx {
             ..FakeAxElement::default()
         });
         if let Some(p) = parent {
+            let pid = els[p.0 as usize].pid;
             els[p.0 as usize].children.push(r);
+            els[r.0 as usize].pid = pid;
         }
         r
+    }
+
+    /// Processus propriétaire de `e` (et des éléments ajoutés ensuite sous lui).
+    pub fn set_pid(&self, e: AxRef, pid: Option<i32>) {
+        self.elements.lock().unwrap()[e.0 as usize].pid = pid;
     }
 
     /// Fenêtre active de `pid`.
     pub fn set_window(&self, pid: i32, window: AxRef) {
         self.windows.lock().unwrap().insert(pid, window);
+        self.set_pid_tree(window, pid);
+    }
+
+    /// `pid` pour `e` et ses descendants sans processus.
+    fn set_pid_tree(&self, e: AxRef, pid: i32) {
+        let mut els = self.elements.lock().unwrap();
+        let mut stack = vec![e];
+        while let Some(r) = stack.pop() {
+            let el = &mut els[r.0 as usize];
+            if r == e || el.pid.is_none() {
+                el.pid = Some(pid);
+                stack.extend(el.children.iter().copied());
+            }
+        }
     }
 
     pub fn set_attrs(&self, e: AxRef, attrs: AxAttrs) {
@@ -511,6 +535,11 @@ impl AxSource for FakeAx {
         self.tick();
         let f = *self.focused.lock().unwrap();
         Ok(f.map(|f| self.hand_out(f)))
+    }
+
+    fn pid_of(&self, e: AxRef) -> Result<Option<i32>> {
+        self.tick();
+        Ok(self.element(e)?.pid)
     }
 
     fn press(&self, e: AxRef) -> Result<()> {
@@ -691,5 +720,352 @@ impl crate::interrupt::ActivityWatch for FakeActivityWatch {
         Ok(crate::interrupt::WatchGuard::new(move || {
             *callback.lock().unwrap() = None;
         }))
+    }
+}
+
+/// Horloge virtuelle : `sleep_ms` avance le temps sans dormir.
+#[derive(Debug, Default)]
+pub struct FakeClock {
+    now: Mutex<u64>,
+}
+
+impl FakeClock {
+    pub fn new() -> Self {
+        Self::default()
+    }
+}
+
+impl crate::session::SessionClock for FakeClock {
+    fn now_ms(&self) -> u64 {
+        *self.now.lock().unwrap()
+    }
+
+    fn sleep_ms(&self, ms: u64) {
+        *self.now.lock().unwrap() += ms;
+    }
+}
+
+/// Pid d'Ifa dans l'écran simulé ([`FakeScreen::rules`]).
+pub const FAKE_IFA_PID: i32 = 900;
+
+/// Effet d'une action reçu par la réaction programmée d'un [`FakeScreen`]
+/// (après qu'il a été pris en compte).
+#[derive(Debug, Clone, PartialEq)]
+pub enum FakeAction {
+    Posted(crate::input::InputEvent),
+    Pressed(AxRef),
+    Focused(AxRef),
+}
+
+type Reaction = std::sync::Arc<dyn Fn(&FakeAction) + Send + Sync>;
+type ReactionSlot = std::sync::Arc<Mutex<Option<Reaction>>>;
+
+fn react_to(slot: &ReactionSlot, action: FakeAction) {
+    let reaction = slot.lock().unwrap().clone();
+    if let Some(reaction) = reaction {
+        reaction(&action);
+    }
+}
+
+/// Éléments de l'arbre simulé d'un [`FakeScreen`].
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub struct FakeScreenRefs {
+    /// Fenêtre « Notes ».
+    pub window: AxRef,
+    /// Zone de texte « Document » (focus clavier au départ).
+    pub document: AxRef,
+    /// Champ secret « Mot de passe ».
+    pub password: AxRef,
+    /// Bouton « Envoyer » (accepte `AXPress`).
+    pub send: AxRef,
+}
+
+/// Écran simulé complet : un écran Retina de 1440 × 900 points, l'éditeur
+/// « Notes » (pid [`FakeScreen::EDITOR_PID`]) au premier plan dans une
+/// fenêtre de 800 × 600 points en (100, 50), la bulle d'Ifa (pid
+/// [`FAKE_IFA_PID`]) par-dessus en (650, 520, 240 × 120), une capture
+/// blanche de la fenêtre et un arbre : document, mot de passe, bouton
+/// « Envoyer ». Toutes les autorisations accordées. Chaque partie est
+/// réglable ; [`FakeScreen::react`] programme une réaction à chaque
+/// événement envoyé, pression ou prise de focus.
+pub struct FakeScreen {
+    pub permissions: std::sync::Arc<FakePermissions>,
+    pub displays: std::sync::Arc<FakeDisplays>,
+    pub windows: std::sync::Arc<FakeWindows>,
+    pub capture: std::sync::Arc<FakeCapture>,
+    pub ax: std::sync::Arc<FakeAx>,
+    pub poster: std::sync::Arc<RecordingPoster>,
+    pub layout: std::sync::Arc<FakeLayout>,
+    pub watch: std::sync::Arc<FakeActivityWatch>,
+    pub clock: std::sync::Arc<FakeClock>,
+    pub refs: FakeScreenRefs,
+    reaction: ReactionSlot,
+}
+
+impl std::fmt::Debug for FakeScreen {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        f.debug_struct("FakeScreen")
+            .field("refs", &self.refs)
+            .finish_non_exhaustive()
+    }
+}
+
+impl Default for FakeScreen {
+    fn default() -> Self {
+        Self::new()
+    }
+}
+
+impl FakeScreen {
+    pub const EDITOR_PID: i32 = 100;
+    /// Fenêtre de l'éditeur, en points globaux.
+    pub const WINDOW: Rect = Rect {
+        x: 100.0,
+        y: 50.0,
+        w: 800.0,
+        h: 600.0,
+    };
+    /// Bulle d'Ifa, en points globaux.
+    pub const BUBBLE: Rect = Rect {
+        x: 650.0,
+        y: 520.0,
+        w: 240.0,
+        h: 120.0,
+    };
+
+    pub fn editor() -> AppInfo {
+        AppInfo {
+            pid: Self::EDITOR_PID,
+            bundle_id: Some("org.exemple.editeur".into()),
+            name: "Éditeur".into(),
+        }
+    }
+
+    pub fn new() -> Self {
+        let editor = Self::editor();
+        let ifa = AppInfo {
+            pid: FAKE_IFA_PID,
+            bundle_id: Some("org.ifa.desktop".into()),
+            name: "Ifa".into(),
+        };
+        let windows = vec![
+            WindowInfo {
+                id: 9,
+                owner: ifa,
+                bounds: Self::BUBBLE,
+                layer: 3,
+                title: Some("Ifa".into()),
+                on_screen: true,
+            },
+            WindowInfo {
+                id: 1,
+                owner: editor.clone(),
+                bounds: Self::WINDOW,
+                layer: 0,
+                title: Some("Notes".into()),
+                on_screen: true,
+            },
+        ];
+        let ax = FakeAx::new();
+        let el = |role: &str, title: &str, frame: Rect, actions: &[&str]| AxAttrs {
+            role: role.into(),
+            title: Some(title.into()),
+            frame: Some(frame),
+            enabled: true,
+            actions: actions.iter().map(|a| a.to_string()).collect(),
+            ..AxAttrs::default()
+        };
+        let window = ax.add(None, el("AXWindow", "Notes", Self::WINDOW, &[]));
+        let document = ax.add(
+            Some(window),
+            AxAttrs {
+                focused: true,
+                ..el(
+                    "AXTextArea",
+                    "Document",
+                    Rect::new(120.0, 100.0, 760.0, 380.0),
+                    &[],
+                )
+            },
+        );
+        let password = ax.add(
+            Some(window),
+            el(
+                "AXSecureTextField",
+                "Mot de passe",
+                Rect::new(120.0, 500.0, 300.0, 24.0),
+                &[],
+            ),
+        );
+        let send = ax.add(
+            Some(window),
+            el(
+                "AXButton",
+                "Envoyer",
+                Rect::new(120.0, 560.0, 100.0, 30.0),
+                &["AXPress"],
+            ),
+        );
+        ax.set_window(Self::EDITOR_PID, window);
+        ax.set_focused(Some(document));
+        let screen = Self {
+            permissions: std::sync::Arc::new(FakePermissions::granted()),
+            displays: std::sync::Arc::new(FakeDisplays::retina()),
+            windows: std::sync::Arc::new(FakeWindows::new(
+                windows,
+                Some(editor),
+                WebUrl::NoWebArea,
+            )),
+            capture: std::sync::Arc::new(FakeCapture::failing(ScreenError::Timeout)),
+            ax: std::sync::Arc::new(ax),
+            poster: std::sync::Arc::new(RecordingPoster::new(Point { x: 0.0, y: 0.0 })),
+            layout: std::sync::Arc::new(FakeLayout::us()),
+            watch: std::sync::Arc::new(FakeActivityWatch::new()),
+            clock: std::sync::Arc::new(FakeClock::new()),
+            refs: FakeScreenRefs {
+                window,
+                document,
+                password,
+                send,
+            },
+            reaction: ReactionSlot::default(),
+        };
+        screen.capture.set(Ok(screen.frame(&[])));
+        screen
+    }
+
+    /// Règles de confidentialité de l'écran simulé (Ifa = [`FAKE_IFA_PID`]).
+    pub fn rules(&self) -> crate::privacy::PrivacyRules {
+        crate::privacy::PrivacyRules::new(FAKE_IFA_PID)
+    }
+
+    /// Capture blanche de la fenêtre de l'éditeur (Retina), les zones
+    /// `dark` (points globaux) en noir.
+    pub fn frame(&self, dark: &[Rect]) -> RawFrame {
+        let r = Self::WINDOW;
+        let (w, h) = ((r.w * 2.0) as u32, (r.h * 2.0) as u32);
+        let mut bgra = vec![255u8; (w * h * 4) as usize];
+        for d in dark {
+            for y in 0..h {
+                for x in 0..w {
+                    let p = Point {
+                        x: r.x + f64::from(x) / 2.0,
+                        y: r.y + f64::from(y) / 2.0,
+                    };
+                    if d.contains(p) {
+                        let i = ((y * w + x) * 4) as usize;
+                        bgra[i..i + 3].fill(0);
+                    }
+                }
+            }
+        }
+        RawFrame::new(w, h, bgra, r, 2.0).expect("image simulée valide")
+    }
+
+    /// Réaction appelée après chaque événement envoyé, pression ou prise de
+    /// focus (remplace la précédente).
+    pub fn react(&self, f: impl Fn(&FakeAction) + Send + Sync + 'static) {
+        *self.reaction.lock().unwrap() = Some(std::sync::Arc::new(f));
+    }
+
+    /// Parties de la session, branchées sur cet écran simulé.
+    pub fn backends(&self) -> crate::session::ScreenBackends {
+        use std::sync::Arc;
+        crate::session::ScreenBackends {
+            permissions: self.permissions.clone(),
+            displays: self.displays.clone(),
+            windows: self.windows.clone(),
+            capture: Arc::new(crate::capture::ModelCapture::new(Box::new(SharedCapture(
+                self.capture.clone(),
+            )))),
+            ax: Arc::new(ReactingAx {
+                inner: self.ax.clone(),
+                reaction: self.reaction.clone(),
+            }),
+            poster: Arc::new(ReactingPoster {
+                inner: self.poster.clone(),
+                reaction: self.reaction.clone(),
+            }),
+            layout: self.layout.clone(),
+            watch: self.watch.clone(),
+            clock: self.clock.clone(),
+        }
+    }
+}
+
+/// [`FakeCapture`] partagée avec le test.
+struct SharedCapture(std::sync::Arc<FakeCapture>);
+
+impl ScreenCapture for SharedCapture {
+    fn capture(&self, req: &CaptureRequest) -> Result<RawFrame> {
+        self.0.capture(req)
+    }
+}
+
+struct ReactingPoster {
+    inner: std::sync::Arc<RecordingPoster>,
+    reaction: ReactionSlot,
+}
+
+impl crate::input::EventPoster for ReactingPoster {
+    fn post(&self, ev: &crate::input::InputEvent) -> Result<()> {
+        self.inner.post(ev)?;
+        react_to(&self.reaction, FakeAction::Posted(ev.clone()));
+        Ok(())
+    }
+
+    fn cursor(&self) -> Result<Point> {
+        self.inner.cursor()
+    }
+
+    fn release_all(&self) -> Result<()> {
+        self.inner.release_all()
+    }
+}
+
+struct ReactingAx {
+    inner: std::sync::Arc<FakeAx>,
+    reaction: ReactionSlot,
+}
+
+impl AxSource for ReactingAx {
+    fn focused_window(&self, pid: i32) -> Result<Option<AxRef>> {
+        self.inner.focused_window(pid)
+    }
+
+    fn children(&self, e: AxRef) -> Result<Vec<AxRef>> {
+        self.inner.children(e)
+    }
+
+    fn attrs(&self, e: AxRef, want_value: bool) -> Result<AxAttrs> {
+        self.inner.attrs(e, want_value)
+    }
+
+    fn element_at(&self, p: Point) -> Result<Option<AxRef>> {
+        self.inner.element_at(p)
+    }
+
+    fn focused_element(&self) -> Result<Option<AxRef>> {
+        self.inner.focused_element()
+    }
+
+    fn pid_of(&self, e: AxRef) -> Result<Option<i32>> {
+        self.inner.pid_of(e)
+    }
+
+    fn press(&self, e: AxRef) -> Result<()> {
+        self.inner.press(e)?;
+        react_to(&self.reaction, FakeAction::Pressed(e));
+        Ok(())
+    }
+
+    fn set_focus(&self, e: AxRef) -> Result<()> {
+        self.inner.set_focus(e)?;
+        react_to(&self.reaction, FakeAction::Focused(e));
+        Ok(())
+    }
+
+    fn release_except(&self, keep: &[AxRef]) {
+        self.inner.release_except(keep)
     }
 }

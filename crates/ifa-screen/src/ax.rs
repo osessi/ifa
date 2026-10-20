@@ -74,6 +74,9 @@ pub trait AxSource: Send + Sync {
     /// Élément qui a le focus clavier, toutes applications. Poignée
     /// valable jusqu'au prochain [`build_snapshot`].
     fn focused_element(&self) -> Result<Option<AxRef>>;
+    /// Processus propriétaire de `e` (`AXUIElementGetPid`) : `None` s'il
+    /// est inconnu.
+    fn pid_of(&self, e: AxRef) -> Result<Option<i32>>;
     fn press(&self, e: AxRef) -> Result<()>;
     fn set_focus(&self, e: AxRef) -> Result<()>;
     /// Oublie toutes les poignées sauf `keep` (appelé à la fin de chaque

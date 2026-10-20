@@ -1,0 +1,835 @@
+//! Session d'observation et d'action : garde-fous dans l'ordre, relâchement
+//! des touches, vérification de l'effet. Écran simulé (`FakeScreen`)
+//! uniquement, sans OS.
+
+use std::sync::atomic::{AtomicUsize, Ordering};
+use std::sync::Arc;
+
+use ifa_screen::fakes::{FakeAction, FakeScreen, FAKE_IFA_PID};
+use ifa_screen::{
+    ActionRisk, AppInfo, AxAttrs, CaptureTarget, InputEvent, MouseButton, ObserveRequest,
+    Permission, PermissionState, Point, PrivacyReason, RawFrame, Rect, ScreenAction, ScreenError,
+    ScreenSession, Target, WindowInfo, AX_MAX_JSON_BYTES, MAX_IMAGE_BYTES,
+};
+use zeroize::Zeroizing;
+
+fn start(screen: &FakeScreen) -> ScreenSession {
+    ScreenSession::start(screen.backends(), screen.rules(), Box::new(|| {})).unwrap()
+}
+
+fn observe(session: &mut ScreenSession) -> ifa_screen::Observation {
+    session.observe(ObserveRequest::default()).unwrap()
+}
+
+/// Numéro du nœud de libellé `label` dans l'observation.
+fn node_id(obs: &ifa_screen::Observation, label: &str) -> u32 {
+    obs.ax
+        .as_ref()
+        .unwrap()
+        .nodes
+        .iter()
+        .find(|n| n.label == label)
+        .unwrap_or_else(|| panic!("nœud « {label} » absent"))
+        .id
+}
+
+fn unicode_count(screen: &FakeScreen) -> usize {
+    screen
+        .poster
+        .events()
+        .iter()
+        .filter(|e| matches!(e, InputEvent::Unicode(_)))
+        .count()
+}
+
+fn input_events(screen: &FakeScreen) -> Vec<InputEvent> {
+    screen
+        .poster
+        .events()
+        .into_iter()
+        .filter(|e| !matches!(e, InputEvent::Sleep(_)))
+        .collect()
+}
+
+fn click_at(x: f64, y: f64) -> ScreenAction {
+    ScreenAction::Click {
+        target: Target::Point { x, y },
+        button: MouseButton::Left,
+        count: 1,
+    }
+}
+
+fn vault() -> AppInfo {
+    AppInfo {
+        pid: 300,
+        bundle_id: Some("com.1password.1password".into()),
+        name: "1Password".into(),
+    }
+}
+
+#[test]
+fn no_capture_without_permission() {
+    let screen = FakeScreen::new();
+    screen
+        .permissions
+        .set(Permission::ScreenRecording, PermissionState::Denied);
+    let mut session = start(&screen);
+    assert_eq!(
+        session.observe(ObserveRequest::default()).err(),
+        Some(ScreenError::PermissionMissing(Permission::ScreenRecording))
+    );
+    assert!(screen.capture.requests().is_empty());
+
+    let obs = session
+        .observe(ObserveRequest {
+            image: false,
+            ax: true,
+            ..ObserveRequest::default()
+        })
+        .unwrap();
+    assert!(obs.image.is_none());
+    assert!(!obs.ax.unwrap().nodes.is_empty());
+    assert_eq!(obs.app.pid, FakeScreen::EDITOR_PID);
+    assert_eq!(obs.window_title.as_deref(), Some("Notes"));
+    assert!(screen.capture.requests().is_empty());
+}
+
+#[test]
+fn no_input_without_accessibility() {
+    let screen = FakeScreen::new();
+    screen
+        .permissions
+        .set(Permission::Accessibility, PermissionState::Denied);
+    let err = ScreenSession::start(screen.backends(), screen.rules(), Box::new(|| {})).err();
+    assert_eq!(
+        err,
+        Some(ScreenError::PermissionMissing(Permission::Accessibility))
+    );
+    assert!(!screen.watch.is_watching());
+    assert!(screen.poster.events().is_empty());
+
+    // Retirée pendant la session : rien n'est envoyé.
+    screen
+        .permissions
+        .set(Permission::Accessibility, PermissionState::Granted);
+    let mut session = start(&screen);
+    assert!(screen.watch.is_watching());
+    let obs = observe(&mut session);
+    screen
+        .permissions
+        .set(Permission::Accessibility, PermissionState::Denied);
+    assert_eq!(
+        session.act(obs.snapshot_id, &click_at(640.0, 480.0)).err(),
+        Some(ScreenError::PermissionMissing(Permission::Accessibility))
+    );
+    assert!(screen.poster.events().is_empty());
+    assert!(screen.ax.pressed().is_empty());
+}
+
+#[test]
+fn refuses_click_on_ifa_window() {
+    let screen = FakeScreen::new();
+    let mut session = start(&screen);
+    let obs = observe(&mut session);
+    // Centre de la bulle (770, 580) points → image ((770 - 100) × 1,6, (580 - 50) × 1,6).
+    let action = click_at(1072.0, 848.0);
+    assert_eq!(
+        session.act(obs.snapshot_id, &action).err(),
+        Some(ScreenError::IfaWindowTarget)
+    );
+    assert!(screen.poster.events().is_empty());
+    assert!(screen.ax.pressed().is_empty());
+}
+
+#[test]
+fn refuses_keys_when_ifa_focused() {
+    let screen = FakeScreen::new();
+    let mut session = start(&screen);
+    let obs = observe(&mut session);
+    // Champ de la bulle d'Ifa (panneau qui prend le clavier sans activer Ifa).
+    let field = screen.ax.add(
+        None,
+        AxAttrs {
+            role: "AXTextField".into(),
+            frame: Some(Rect::new(700.0, 560.0, 100.0, 20.0)),
+            enabled: true,
+            focused: true,
+            ..AxAttrs::default()
+        },
+    );
+    screen.ax.set_pid(field, Some(FAKE_IFA_PID));
+    screen.ax.set_focused(Some(field));
+    let key = ScreenAction::Key {
+        keys: "return".into(),
+    };
+    assert_eq!(
+        session.act(obs.snapshot_id, &key).err(),
+        Some(ScreenError::IfaWindowTarget)
+    );
+    let typing = ScreenAction::Type {
+        text: "oui".into(),
+        target: None,
+    };
+    assert_eq!(
+        session.act(obs.snapshot_id, &typing).err(),
+        Some(ScreenError::IfaWindowTarget)
+    );
+    assert!(screen.poster.events().is_empty());
+}
+
+#[test]
+fn refuses_act_when_denied_app_became_frontmost() {
+    let screen = FakeScreen::new();
+    let mut session = start(&screen);
+    let obs = observe(&mut session);
+    let mut windows = vec![WindowInfo {
+        id: 30,
+        owner: vault(),
+        bounds: Rect::new(200.0, 100.0, 500.0, 400.0),
+        layer: 0,
+        title: Some("Coffre".into()),
+        on_screen: true,
+    }];
+    windows.extend(screen.windows.windows.lock().unwrap().clone());
+    screen.windows.set_windows(windows);
+    screen.windows.set_frontmost(Some(vault()));
+    let typing = ScreenAction::Type {
+        text: "bonjour".into(),
+        target: None,
+    };
+    assert_eq!(
+        session.act(obs.snapshot_id, &typing).err(),
+        Some(ScreenError::PrivacyRefused(PrivacyReason::DeniedApp))
+    );
+    assert!(screen.poster.events().is_empty());
+    // L'instantané est périmé : il faut réobserver (et l'observation est refusée).
+    assert_eq!(
+        session.act(obs.snapshot_id, &typing).err(),
+        Some(ScreenError::StaleSnapshot)
+    );
+    assert_eq!(
+        session.observe(ObserveRequest::default()).err(),
+        Some(ScreenError::PrivacyRefused(PrivacyReason::DeniedApp))
+    );
+    assert!(screen.poster.events().is_empty());
+}
+
+#[test]
+fn stale_snapshot_refused() {
+    let screen = FakeScreen::new();
+    let mut session = start(&screen);
+    let obs = observe(&mut session);
+    session
+        .act(obs.snapshot_id, &click_at(640.0, 480.0))
+        .unwrap();
+    let posted = screen.poster.events().len();
+    // Deuxième action sur le même instantané.
+    assert_eq!(
+        session.act(obs.snapshot_id, &click_at(640.0, 480.0)).err(),
+        Some(ScreenError::StaleSnapshot)
+    );
+    // Instantané inconnu, ou plus ancien que le dernier.
+    let first = observe(&mut session);
+    let second = observe(&mut session);
+    assert!(second.snapshot_id > first.snapshot_id);
+    for id in [first.snapshot_id, second.snapshot_id + 1] {
+        assert_eq!(
+            session.act(id, &click_at(640.0, 480.0)).err(),
+            Some(ScreenError::StaleSnapshot)
+        );
+        assert_eq!(
+            session.classify(id, &click_at(640.0, 480.0)).err(),
+            Some(ScreenError::StaleSnapshot)
+        );
+    }
+    // Échelle changée (écran passé de Retina à 1×) : périmé.
+    let mut layout = screen.displays.layout.lock().unwrap().clone();
+    layout.displays[0] = ifa_screen::DisplayInfo::from_native(
+        1,
+        Rect::new(0.0, 0.0, 1440.0, 900.0),
+        1440,
+        900,
+        true,
+    );
+    screen.displays.set(layout);
+    assert_eq!(
+        session
+            .act(second.snapshot_id, &click_at(640.0, 480.0))
+            .err(),
+        Some(ScreenError::StaleSnapshot)
+    );
+    assert_eq!(screen.poster.events().len(), posted);
+}
+
+#[test]
+fn type_into_secure_field_refused() {
+    let screen = FakeScreen::new();
+    let mut session = start(&screen);
+    let obs = observe(&mut session);
+    let password = node_id(&obs, "Mot de passe");
+    let typing = ScreenAction::Type {
+        text: "hunter2".into(),
+        target: Some(Target::Element { id: password }),
+    };
+    assert_eq!(
+        session.act(obs.snapshot_id, &typing).err(),
+        Some(ScreenError::SecureField)
+    );
+    // Focus déjà dans le champ secret.
+    screen.ax.set_focused(Some(screen.refs.password));
+    let typing = ScreenAction::Type {
+        text: "hunter2".into(),
+        target: None,
+    };
+    assert_eq!(
+        session.act(obs.snapshot_id, &typing).err(),
+        Some(ScreenError::SecureField)
+    );
+    let key = ScreenAction::Key {
+        keys: "return".into(),
+    };
+    assert_eq!(
+        session.act(obs.snapshot_id, &key).err(),
+        Some(ScreenError::SecureField)
+    );
+    assert!(screen.poster.events().is_empty());
+}
+
+#[test]
+fn typing_stops_when_click_lands_focus_in_secure_field() {
+    let screen = FakeScreen::new();
+    let mut session = start(&screen);
+    let obs = observe(&mut session);
+    let document = node_id(&obs, "Document");
+    // Le clic donne le focus à un champ secret (page qui le déplace).
+    let ax = Arc::clone(&screen.ax);
+    let password = screen.refs.password;
+    screen.react(move |a| {
+        if matches!(a, FakeAction::Posted(InputEvent::MouseUp(..))) {
+            ax.set_focused(Some(password));
+        }
+    });
+    let typing = ScreenAction::Type {
+        text: "bonjour".into(),
+        target: Some(Target::Element { id: document }),
+    };
+    assert_eq!(
+        session.act(obs.snapshot_id, &typing).err(),
+        Some(ScreenError::SecureField)
+    );
+    assert_eq!(unicode_count(&screen), 0);
+}
+
+#[test]
+fn type_secret_types_without_model() {
+    const SECRET: &str = "s3cr3t-Ifa";
+    let screen = FakeScreen::new();
+    let mut session = start(&screen);
+    let obs = observe(&mut session);
+    let password = node_id(&obs, "Mot de passe");
+    let out = session
+        .type_secret(
+            obs.snapshot_id,
+            password,
+            Zeroizing::new(SECRET.to_string()),
+        )
+        .unwrap();
+    assert_eq!(screen.ax.focus_calls(), vec![screen.refs.password]);
+    let typed: String = screen
+        .poster
+        .events()
+        .iter()
+        .filter_map(|e| match e {
+            InputEvent::Unicode(s) => Some(s.clone()),
+            _ => None,
+        })
+        .collect();
+    assert_eq!(typed, SECRET);
+    assert!(!screen
+        .poster
+        .events()
+        .iter()
+        .any(|e| matches!(e, InputEvent::Sleep(_))));
+    for text in [
+        format!("{session:?}"),
+        format!("{out:?}"),
+        format!("{:?}", screen.poster.events()),
+    ] {
+        assert!(!text.contains(SECRET), "{text}");
+        assert!(!text.contains("s3cr3t"), "{text}");
+    }
+    // L'instantané est consommé.
+    assert_eq!(
+        session
+            .type_secret(obs.snapshot_id, password, Zeroizing::new(SECRET.into()))
+            .err(),
+        Some(ScreenError::StaleSnapshot)
+    );
+}
+
+#[test]
+fn type_secret_refuses_ordinary_field_and_control_chars() {
+    let screen = FakeScreen::new();
+    let mut session = start(&screen);
+    let obs = observe(&mut session);
+    let document = node_id(&obs, "Document");
+    let err = session
+        .type_secret(obs.snapshot_id, document, Zeroizing::new("abc".into()))
+        .unwrap_err();
+    assert!(matches!(err, ScreenError::InvalidInput(_)), "{err:?}");
+    let obs = observe(&mut session);
+    let password = node_id(&obs, "Mot de passe");
+    let err = session
+        .type_secret(
+            obs.snapshot_id,
+            password,
+            Zeroizing::new("ab\u{7}cd".into()),
+        )
+        .unwrap_err();
+    assert!(!err.to_string().contains("ab"), "{err}");
+    assert!(screen.poster.events().is_empty());
+    assert!(screen.ax.focus_calls().is_empty());
+}
+
+#[test]
+fn interrupt_mid_typing() {
+    let screen = FakeScreen::new();
+    let interrupted = Arc::new(AtomicUsize::new(0));
+    let seen = Arc::clone(&interrupted);
+    let mut session = ScreenSession::start(
+        screen.backends(),
+        screen.rules(),
+        Box::new(move || {
+            seen.fetch_add(1, Ordering::SeqCst);
+        }),
+    )
+    .unwrap();
+    let obs = observe(&mut session);
+    let typed = Arc::new(AtomicUsize::new(0));
+    let (count, watch) = (Arc::clone(&typed), Arc::clone(&screen.watch));
+    screen.react(move |a| {
+        if matches!(a, FakeAction::Posted(InputEvent::Unicode(_)))
+            && count.fetch_add(1, Ordering::SeqCst) + 1 == 5
+        {
+            // L'utilisateur reprend la souris, deux fois de suite.
+            watch.interrupt();
+            watch.interrupt();
+        }
+    });
+    let typing = ScreenAction::Type {
+        text: "Bonjour tout le monde".into(),
+        target: None,
+    };
+    assert_eq!(
+        session.act(obs.snapshot_id, &typing).err(),
+        Some(ScreenError::Interrupted)
+    );
+    assert!(unicode_count(&screen) <= 6, "{}", unicode_count(&screen));
+    assert_eq!(interrupted.load(Ordering::SeqCst), 2);
+    assert!(session.is_cancelled());
+    // L'écoute continue malgré les interruptions répétées.
+    assert!(screen.watch.is_watching());
+    // Toute action suivante est refusée, sans rien envoyer.
+    let posted = screen.poster.events().len();
+    let obs = observe(&mut session);
+    assert_eq!(
+        session.act(obs.snapshot_id, &click_at(10.0, 10.0)).err(),
+        Some(ScreenError::Interrupted)
+    );
+    assert_eq!(screen.poster.events().len(), posted);
+}
+
+#[test]
+fn interrupt_mid_shortcut_releases_modifiers() {
+    let screen = FakeScreen::new();
+    let mut session = start(&screen);
+    let obs = observe(&mut session);
+    let watch = Arc::clone(&screen.watch);
+    screen.react(move |a| {
+        if let FakeAction::Posted(InputEvent::Key { down: true, .. }) = a {
+            watch.interrupt();
+        }
+    });
+    let key = ScreenAction::Key {
+        keys: "cmd+shift+t".into(),
+    };
+    assert_eq!(
+        session.act(obs.snapshot_id, &key).err(),
+        Some(ScreenError::Interrupted)
+    );
+    assert!(screen.poster.held().is_empty());
+    let events = screen.poster.events();
+    assert_eq!(events.len(), 2, "{events:?}");
+    assert!(matches!(events[0], InputEvent::Key { down: true, .. }));
+    assert!(matches!(events[1], InputEvent::Key { down: false, .. }));
+}
+
+#[test]
+fn error_mid_drag_and_end_release_button() {
+    let screen = FakeScreen::new();
+    let mut session = start(&screen);
+    let obs = observe(&mut session);
+    // Le glissement s'interrompt bouton enfoncé.
+    let watch = Arc::clone(&screen.watch);
+    screen.react(move |a| {
+        if matches!(a, FakeAction::Posted(InputEvent::MouseDown(..))) {
+            watch.interrupt();
+        }
+    });
+    let drag = ScreenAction::Drag {
+        from: Target::Point { x: 300.0, y: 300.0 },
+        to: Target::Point { x: 600.0, y: 300.0 },
+    };
+    assert_eq!(
+        session.act(obs.snapshot_id, &drag).err(),
+        Some(ScreenError::Interrupted)
+    );
+    assert!(screen.poster.held().is_empty());
+    assert!(matches!(
+        screen.poster.events().last(),
+        Some(InputEvent::MouseUp(MouseButton::Left, _, 1))
+    ));
+    session.end();
+    assert!(!screen.watch.is_watching());
+}
+
+#[test]
+fn element_click_uses_ax_press() {
+    let screen = FakeScreen::new();
+    let mut session = start(&screen);
+    let obs = observe(&mut session);
+    let send = node_id(&obs, "Envoyer");
+    let action = ScreenAction::Click {
+        target: Target::Element { id: send },
+        button: MouseButton::Left,
+        count: 1,
+    };
+    let (risk, reason, node) = session.classify(obs.snapshot_id, &action).unwrap();
+    assert_eq!(risk, ActionRisk::Consequential);
+    assert_eq!(reason.code, "send");
+    assert_eq!(node.unwrap().label, "Envoyer");
+    session.act(obs.snapshot_id, &action).unwrap();
+    assert_eq!(screen.ax.pressed(), vec![screen.refs.send]);
+    assert!(input_events(&screen).is_empty());
+
+    // Double clic : événements au centre du cadre.
+    let obs = observe(&mut session);
+    let send = node_id(&obs, "Envoyer");
+    let action = ScreenAction::Click {
+        target: Target::Element { id: send },
+        button: MouseButton::Left,
+        count: 2,
+    };
+    session.act(obs.snapshot_id, &action).unwrap();
+    assert!(input_events(&screen).iter().any(|e| matches!(
+        e,
+        InputEvent::MouseDown(MouseButton::Left, Point { x, y }, 2) if (*x, *y) == (170.0, 575.0)
+    )));
+}
+
+#[test]
+fn point_click_maps_retina_coordinates() {
+    let screen = FakeScreen::new();
+    let mut session = start(&screen);
+    let obs = observe(&mut session);
+    let image = obs.image.as_ref().unwrap();
+    // Fenêtre de 800 × 600 points capturée en 1600 × 1200 pixels, réduite à 1280 × 960.
+    assert_eq!((image.width, image.height), (1280, 960));
+    let action = click_at(640.0, 480.0);
+    // Le nœud visé est celui sous le point (élément de l'accessibilité).
+    let (_, _, node) = session.classify(obs.snapshot_id, &action).unwrap();
+    assert_eq!(node.unwrap().label, "Document");
+    session.act(obs.snapshot_id, &action).unwrap();
+    let expected = Point { x: 500.0, y: 350.0 };
+    let events = input_events(&screen);
+    assert_eq!(events[0], InputEvent::MouseMove(expected));
+    assert_eq!(
+        events[1],
+        InputEvent::MouseDown(MouseButton::Left, expected, 1)
+    );
+}
+
+#[test]
+fn point_off_every_display_refused() {
+    let screen = FakeScreen::new();
+    // Fenêtre qui dépasse à droite de l'unique écran (1440 points).
+    let bounds = Rect::new(1000.0, 50.0, 800.0, 600.0);
+    let mut windows = screen.windows.windows.lock().unwrap().clone();
+    windows[1].bounds = bounds;
+    screen.windows.set_windows(windows);
+    screen.capture.set(Ok(RawFrame::new(
+        1600,
+        1200,
+        vec![255; 1600 * 1200 * 4],
+        bounds,
+        2.0,
+    )
+    .unwrap()));
+    let mut session = start(&screen);
+    let obs = observe(&mut session);
+    // x = 1000 + 1200 / 1,6 = 1750 : hors de tout écran.
+    assert_eq!(
+        session.act(obs.snapshot_id, &click_at(1200.0, 100.0)).err(),
+        Some(ScreenError::OutOfBounds)
+    );
+    // Hors de l'image.
+    assert_eq!(
+        session.act(obs.snapshot_id, &click_at(5000.0, 100.0)).err(),
+        Some(ScreenError::OutOfBounds)
+    );
+    assert!(screen.poster.events().is_empty());
+}
+
+#[test]
+fn unchanged_screen_reported() {
+    let screen = FakeScreen::new();
+    let mut session = start(&screen);
+    let obs = observe(&mut session);
+    let out = session
+        .act(obs.snapshot_id, &click_at(640.0, 480.0))
+        .unwrap();
+    assert!(!out.change.changed, "{out:?}");
+    assert!(out.settled_ms <= ifa_screen::SETTLE_MAX_MS as u32);
+
+    // Le clic fait apparaître un menu près du point visé.
+    let (capture, frame) = (
+        Arc::clone(&screen.capture),
+        screen.frame(&[Rect::new(480.0, 330.0, 120.0, 80.0)]),
+    );
+    screen.react(move |a| {
+        if matches!(a, FakeAction::Posted(InputEvent::MouseUp(..))) {
+            capture.set(Ok(frame.clone()));
+        }
+    });
+    let obs = observe(&mut session);
+    let out = session
+        .act(obs.snapshot_id, &click_at(640.0, 480.0))
+        .unwrap();
+    assert!(out.change.changed, "{out:?}");
+}
+
+#[test]
+fn ax_only_change_reported() {
+    let screen = FakeScreen::new();
+    let mut session = start(&screen);
+    let obs = observe(&mut session);
+    let send = node_id(&obs, "Envoyer");
+    let (ax, button) = (Arc::clone(&screen.ax), screen.refs.send);
+    screen.react(move |a| {
+        if matches!(a, FakeAction::Pressed(_)) {
+            ax.set_attrs(
+                button,
+                AxAttrs {
+                    role: "AXButton".into(),
+                    title: Some("Envoyé".into()),
+                    frame: Some(Rect::new(120.0, 560.0, 100.0, 30.0)),
+                    enabled: true,
+                    actions: vec!["AXPress".into()],
+                    ..AxAttrs::default()
+                },
+            );
+        }
+    });
+    let action = ScreenAction::Click {
+        target: Target::Element { id: send },
+        button: MouseButton::Left,
+        count: 1,
+    };
+    let out = session.act(obs.snapshot_id, &action).unwrap();
+    assert!(out.change.changed, "{out:?}");
+}
+
+#[test]
+fn observation_respects_byte_budgets() {
+    let screen = FakeScreen::new();
+    // Bruit : le pire cas pour le JPEG.
+    let mut rng = fastrand::Rng::with_seed(7);
+    let noise: Vec<u8> = (0..2880 * 1800 * 4).map(|_| rng.u8(..)).collect();
+    screen.capture.set(Ok(RawFrame::new(
+        2880,
+        1800,
+        noise,
+        Rect::new(0.0, 0.0, 1440.0, 900.0),
+        2.0,
+    )
+    .unwrap()));
+    // Arbre énorme : des milliers de libellés longs.
+    for i in 0..3000 {
+        screen.ax.add(
+            Some(screen.refs.window),
+            AxAttrs {
+                role: "AXButton".into(),
+                title: Some(format!("{i} {}", "libellé très long ".repeat(10))),
+                frame: Some(Rect::new(110.0 + (i % 70) as f64 * 10.0, 60.0, 8.0, 8.0)),
+                enabled: true,
+                actions: vec!["AXPress".into()],
+                ..AxAttrs::default()
+            },
+        );
+    }
+    let mut session = start(&screen);
+    let obs = session
+        .observe(ObserveRequest {
+            target: CaptureTarget::Display(1),
+            ..ObserveRequest::default()
+        })
+        .unwrap();
+    let image = obs.image.unwrap();
+    assert!(image.jpeg.len() <= MAX_IMAGE_BYTES, "{}", image.jpeg.len());
+    let ax = obs.ax.unwrap();
+    assert!(serde_json::to_vec(&ax).unwrap().len() <= AX_MAX_JSON_BYTES);
+}
+
+#[test]
+fn observe_refuses_when_ifa_is_frontmost() {
+    let screen = FakeScreen::new();
+    let ifa = AppInfo {
+        pid: FAKE_IFA_PID,
+        bundle_id: Some("org.ifa.desktop".into()),
+        name: "Ifa".into(),
+    };
+    screen.windows.set_frontmost(Some(ifa));
+    let mut session = start(&screen);
+    let err = session
+        .observe(ObserveRequest {
+            image: false,
+            ..ObserveRequest::default()
+        })
+        .unwrap_err();
+    assert_eq!(err, ScreenError::IfaWindowTarget);
+}
+
+#[test]
+fn end_and_drop_release_and_stop_watching() {
+    let screen = FakeScreen::new();
+    {
+        let _session = start(&screen);
+        assert!(screen.watch.is_watching());
+    }
+    assert!(!screen.watch.is_watching());
+    let session = start(&screen);
+    session.end();
+    assert!(!screen.watch.is_watching());
+}
+
+#[test]
+fn denied_window_behind_target_does_not_block_click() {
+    let screen = FakeScreen::new();
+    // Le coffre est derrière l'éditeur, sous le point visé.
+    let mut windows = screen.windows.windows.lock().unwrap().clone();
+    windows.push(WindowInfo {
+        id: 30,
+        owner: vault(),
+        bounds: Rect::new(300.0, 200.0, 500.0, 400.0),
+        layer: 0,
+        title: Some("Coffre".into()),
+        on_screen: true,
+    });
+    screen.windows.set_windows(windows.clone());
+    let mut session = start(&screen);
+    let obs = observe(&mut session);
+    session
+        .act(obs.snapshot_id, &click_at(640.0, 480.0))
+        .unwrap();
+    assert!(!input_events(&screen).is_empty());
+
+    // Devant l'éditeur, il bloque.
+    let vault_window = windows.pop().unwrap();
+    windows.insert(0, vault_window);
+    screen.windows.set_windows(windows);
+    let before = screen.poster.events().len();
+    let obs = observe(&mut session);
+    assert!(obs.masked);
+    assert_eq!(
+        session.act(obs.snapshot_id, &click_at(640.0, 480.0)).err(),
+        Some(ScreenError::PrivacyRefused(PrivacyReason::DeniedApp))
+    );
+    assert_eq!(screen.poster.events().len(), before);
+}
+
+fn keyboard_actions() -> [ScreenAction; 2] {
+    [
+        ScreenAction::Key { keys: "tab".into() },
+        ScreenAction::Type {
+            text: "bonjour".into(),
+            target: None,
+        },
+    ]
+}
+
+/// Chaque action clavier est refusée par `err`, sans rien envoyer ; un clic
+/// reste permis.
+fn assert_keyboard_refused(screen: &FakeScreen, err: ScreenError) {
+    let mut session = start(screen);
+    for action in keyboard_actions() {
+        let obs = observe(&mut session);
+        assert_eq!(
+            session.act(obs.snapshot_id, &action).err(),
+            Some(err.clone()),
+            "{action:?}"
+        );
+    }
+    assert!(screen.poster.events().is_empty());
+    let obs = observe(&mut session);
+    session
+        .act(obs.snapshot_id, &click_at(640.0, 480.0))
+        .unwrap();
+}
+
+#[test]
+fn keyboard_refused_without_known_focus() {
+    let screen = FakeScreen::new();
+    screen.ax.set_focused(None);
+    assert_keyboard_refused(&screen, ScreenError::FocusUnknown);
+}
+
+#[test]
+fn keyboard_refused_when_focus_has_no_frame_or_owner() {
+    let screen = FakeScreen::new();
+    let floating = screen.ax.add(
+        None,
+        AxAttrs {
+            role: "AXTextField".into(),
+            enabled: true,
+            ..AxAttrs::default()
+        },
+    );
+    screen.ax.set_pid(floating, Some(FakeScreen::EDITOR_PID));
+    screen.ax.set_focused(Some(floating));
+    assert_keyboard_refused(&screen, ScreenError::FocusUnknown);
+
+    let screen = FakeScreen::new();
+    screen.ax.set_pid(screen.refs.document, None);
+    assert_keyboard_refused(&screen, ScreenError::FocusUnknown);
+}
+
+#[test]
+fn keyboard_refused_when_focus_belongs_to_another_app() {
+    for pid in [300, 555] {
+        let screen = FakeScreen::new();
+        // Champ d'une autre application (panneau flottant), sous la fenêtre
+        // de l'éditeur.
+        let field = screen.ax.add(
+            None,
+            AxAttrs {
+                role: "AXTextField".into(),
+                frame: Some(Rect::new(300.0, 300.0, 200.0, 20.0)),
+                enabled: true,
+                ..AxAttrs::default()
+            },
+        );
+        screen.ax.set_pid(field, Some(pid));
+        screen.ax.set_focused(Some(field));
+        assert_keyboard_refused(
+            &screen,
+            ScreenError::PrivacyRefused(PrivacyReason::DeniedApp),
+        );
+    }
+}
+
+#[test]
+fn keyboard_refused_when_focus_owned_by_ifa_outside_its_windows() {
+    let screen = FakeScreen::new();
+    screen.ax.set_pid(screen.refs.document, Some(FAKE_IFA_PID));
+    assert_keyboard_refused(&screen, ScreenError::IfaWindowTarget);
+}

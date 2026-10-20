@@ -13,6 +13,7 @@ mod interrupt;
 mod permissions;
 mod privacy;
 mod risk;
+mod session;
 mod types;
 mod unsupported;
 
@@ -60,6 +61,10 @@ pub use risk::{
     classify_action, raise, ActionRisk, RiskReason, ScreenAction, Target, ADDRESS_BAR_LABELS,
     CONSEQUENTIAL_WORDS, DROP_WORDS, FINANCIAL_WORDS, HARMLESS_CMD_SHORTCUTS, MAX_WAIT_MS,
 };
+pub use session::{
+    ActOutcome, Observation, ObserveRequest, ScreenBackends, ScreenControl, ScreenSession,
+    SessionClock, SystemClock,
+};
 pub use types::{
     AppInfo, DisplayInfo, Permission, PermissionState, PermissionStatus, Point, PrivacyReason,
     Rect, WindowInfo,
@@ -87,6 +92,8 @@ pub enum ScreenError {
     SecureField,
     #[error("action refusée : la cible est une fenêtre d'Ifa")]
     IfaWindowTarget,
+    #[error("focus clavier inconnu : Ifa ne tape pas sans savoir où")]
+    FocusUnknown,
     #[error("position hors de l'écran")]
     OutOfBounds,
     #[error("interrompu par l'utilisateur")]
@@ -237,6 +244,45 @@ pub fn default_keyboard_layout() -> Result<Box<dyn KeyboardLayout>> {
     #[cfg(not(target_os = "macos"))]
     {
         Err(ScreenError::Unsupported)
+    }
+}
+
+/// Tout le contrôle de la machine du système courant, pour une session
+/// ([`ScreenSession::start`]) : à rappeler pour chaque session. La
+/// disposition du clavier n'est lue qu'au premier raccourci (lecture sur le
+/// fil principal sur macOS). Rien ne tourne avant `start` ; aucune de ces
+/// parties n'affiche d'invite. Hors macOS : implémentations `Unsupported`.
+pub fn default_screen() -> ScreenBackends {
+    use std::sync::Arc;
+    #[cfg(target_os = "macos")]
+    {
+        ScreenBackends {
+            permissions: Arc::new(macos::permissions::MacPermissions),
+            displays: Arc::new(macos::displays::MacDisplays),
+            windows: Arc::new(macos::windows::MacWindows),
+            capture: Arc::new(ModelCapture::new(Box::new(macos::capture_sck::MacCapture))),
+            ax: Arc::new(macos::ax::MacAx::new()),
+            poster: Arc::new(macos::events::MacPoster::new()),
+            layout: Arc::new(session::LazyLayout::new(|| {
+                Ok(Box::new(macos::layout::MacLayout::current()?) as Box<dyn KeyboardLayout>)
+            })),
+            watch: Arc::new(macos::tap::MacTapWatch),
+            clock: Arc::new(SystemClock::new()),
+        }
+    }
+    #[cfg(not(target_os = "macos"))]
+    {
+        ScreenBackends {
+            permissions: Arc::new(UnsupportedPermissions),
+            displays: Arc::new(UnsupportedDisplays),
+            windows: Arc::new(UnsupportedWindows),
+            capture: Arc::new(ModelCapture::new(Box::new(UnsupportedCapture))),
+            ax: Arc::new(UnsupportedAx),
+            poster: Arc::new(UnsupportedPoster),
+            layout: Arc::new(session::LazyLayout::new(|| Err(ScreenError::Unsupported))),
+            watch: Arc::new(UnsupportedActivityWatch),
+            clock: Arc::new(SystemClock::new()),
+        }
     }
 }
 
