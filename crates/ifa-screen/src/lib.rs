@@ -23,9 +23,11 @@ pub use capture::{
     capture_for_model, front_window, CaptureRequest, CaptureTarget, MaskedCapture, ModelCapture,
     ScreenCapture,
 };
+#[cfg(any(test, feature = "fakes"))]
+pub use diff::thumbnail;
 pub use diff::{
-    frame_change, is_settled, thumbnail, FrameChange, Thumbnail, SETTLE_MAX_MS, SETTLE_POLL_MS,
-    THUMBNAIL_H, THUMBNAIL_W,
+    frame_change, is_settled, FrameChange, Thumbnail, LOCAL_MIN_AREA_PT2, MIN_CHANGE_AREA_PT2,
+    SETTLE_MAX_MS, SETTLE_POLL_MS, THUMBNAIL_H, THUMBNAIL_W,
 };
 pub use geometry::{fit, DisplayLayout, DisplaySource, ImageSpace, MAX_IMAGE_LONG_EDGE};
 pub use permissions::{PermissionProbe, PermissionRequester};

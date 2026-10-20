@@ -24,12 +24,34 @@ pub const SETTLE_MAX_MS: u64 = 2000;
 const CELL_DELTA: u8 = 12;
 /// Demi-côté du carré examiné autour du point visé, en points.
 const FOCUS_HALF_SIDE: f64 = 96.0;
-/// Part de cellules changées sur toute l'image qui suffit.
+/// Part de cellules changées sur toute l'image qui suffit (si la surface
+/// changée atteint aussi [`MIN_CHANGE_AREA_PT2`]).
 const GLOBAL_CHANGE: f64 = 0.001;
-/// Part de cellules changées autour du point visé qui suffit.
-const LOCAL_CHANGE: f64 = 0.02;
 /// Part de cellules changées en dessous de laquelle l'écran est stable.
 const SETTLED: f64 = 0.0005;
+
+/// Surface changée (points²) autour du point visé qui suffit à dire que
+/// l'action a eu un effet, quelle que soit la taille de l'écran ou de la
+/// fenêtre capturée.
+///
+/// Une cellule changée compte pour toute sa surface : la surface comptée
+/// dépasse donc la surface réelle d'au plus une rangée de cellules par bord.
+/// 350 points² (≈ 19 × 19 points) se place entre :
+/// - le plus qu'un changement de 6 × 6 points (curseur, coche, puce) peut
+///   compter : 4 cellules de 9 × 9 points sur un écran de 1440 points, soit
+///   324 points² (une seule cellule de 16 × 16 = 256 points² sur 2560) ;
+/// - le moins qu'une surbrillance de 20 × 20 points (petit bouton, case)
+///   compte : environ 400 points² sur une petite fenêtre (cellules de
+///   2,5 × 3 points), 650 et plus sur un écran.
+pub const LOCAL_MIN_AREA_PT2: f64 = 350.0;
+
+/// Surface changée (points²) en dessous de laquelle un changement de toute
+/// l'image n'est que du bruit (curseur qui clignote, ≈ 2 × 18 points), même
+/// sur une petite fenêtre où il dépasse la part [`GLOBAL_CHANGE`] des
+/// cellules : ni « changé », ni obstacle à la stabilité. Même borne que
+/// [`LOCAL_MIN_AREA_PT2`] : un curseur compte au plus ≈ 160 points² sur une
+/// petite fenêtre (500 sur un écran de 1440, où la part le retient déjà).
+pub const MIN_CHANGE_AREA_PT2: f64 = 350.0;
 
 /// Miniature `THUMBNAIL_W × THUMBNAIL_H` en niveaux de gris : chaque cellule
 /// est la moyenne d'un bloc de l'image. `region` : zone couverte, en points
@@ -78,7 +100,10 @@ pub struct FrameChange {
     pub changed: bool,
 }
 
-/// Miniature de `frame`, sans masque.
+/// Miniature de `frame` **sans aucun masque de confidentialité** : réservée
+/// aux tests (images synthétiques). La miniature d'une vraie capture est
+/// celle de [`crate::MaskedCapture`], masques appliqués.
+#[cfg(any(test, feature = "fakes"))]
 pub fn thumbnail(frame: &RawFrame) -> Thumbnail {
     build(frame, &[])
 }
@@ -167,17 +192,38 @@ fn changed_cells(before: &Thumbnail, after: &Thumbnail) -> Option<Vec<bool>> {
     })
 }
 
-fn ratio(changed: usize, total: usize) -> f64 {
-    if total == 0 {
-        0.0
-    } else {
-        changed as f64 / total as f64
+/// Surface d'une cellule, en points².
+fn cell_area(t: &Thumbnail) -> f64 {
+    (t.region.w / f64::from(t.w)) * (t.region.h / f64::from(t.h))
+}
+
+/// Cellules changées d'une zone : nombre et total.
+#[derive(Clone, Copy)]
+struct Count {
+    changed: usize,
+    total: usize,
+}
+
+impl Count {
+    fn ratio(self) -> f64 {
+        if self.total == 0 {
+            0.0
+        } else {
+            self.changed as f64 / self.total as f64
+        }
     }
 }
 
-/// Part des cellules changées dont le centre est dans le carré de ±96 points
-/// autour de `focus` ; `None` si aucune cellule n'y est.
-fn local_ratio(t: &Thumbnail, cells: &[bool], focus: Point) -> Option<f64> {
+fn count_all(cells: &[bool]) -> Count {
+    Count {
+        changed: cells.iter().filter(|&&c| c).count(),
+        total: cells.len(),
+    }
+}
+
+/// Cellules dont le centre est dans le carré de ±96 points autour de
+/// `focus` ; `None` si aucune cellule n'y est.
+fn count_near(t: &Thumbnail, cells: &[bool], focus: Point) -> Option<Count> {
     let cell_w = t.region.w / f64::from(t.w);
     let cell_h = t.region.h / f64::from(t.h);
     // Indices des cellules dont le centre est dans [c - 96, c + 96].
@@ -190,21 +236,29 @@ fn local_ratio(t: &Thumbnail, cells: &[bool], focus: Point) -> Option<f64> {
     };
     let (x0, x1) = range(t.region.x, cell_w, focus.x, t.w)?;
     let (y0, y1) = range(t.region.y, cell_h, focus.y, t.h)?;
-    let mut total = 0;
-    let mut changed = 0;
+    let mut count = Count {
+        changed: 0,
+        total: 0,
+    };
     for y in y0..=y1 {
         for x in x0..=x1 {
-            total += 1;
-            changed += usize::from(cells[(y * t.w + x) as usize]);
+            count.total += 1;
+            count.changed += usize::from(cells[(y * t.w + x) as usize]);
         }
     }
-    Some(ratio(changed, total))
+    Some(count)
 }
 
-/// L'action a-t-elle eu un effet ? Changé si au moins 0,1 % des cellules ont
-/// changé, ou 2 % autour de `focus` (point visé, points globaux), ou si
-/// l'arbre d'accessibilité a changé (`ax_changed`). Deux miniatures de zones
-/// différentes (fenêtre déplacée) : changé.
+/// L'action a-t-elle eu un effet ? Changé si :
+/// - au moins 0,1 % des cellules ont changé **et** au moins
+///   [`MIN_CHANGE_AREA_PT2`] points² ;
+/// - ou au moins [`LOCAL_MIN_AREA_PT2`] points² ont changé dans le carré de
+///   ±96 points autour de `focus` (point visé, points globaux) ;
+/// - ou l'arbre d'accessibilité a changé (`ax_changed`).
+///
+/// Les seuils de surface ne dépendent pas de la taille de l'écran ni de la
+/// fenêtre capturée. Deux miniatures de zones différentes (fenêtre
+/// déplacée) : changé.
 pub fn frame_change(
     before: &Thumbnail,
     after: &Thumbnail,
@@ -218,21 +272,26 @@ pub fn frame_change(
             changed: true,
         };
     };
-    let global_ratio = ratio(cells.iter().filter(|&&c| c).count(), cells.len());
-    let local_ratio = focus.and_then(|p| local_ratio(after, &cells, p));
-    let changed = global_ratio >= GLOBAL_CHANGE
-        || local_ratio.is_some_and(|r| r >= LOCAL_CHANGE)
-        || ax_changed;
+    let area = cell_area(after);
+    let all = count_all(&cells);
+    let near = focus.and_then(|p| count_near(after, &cells, p));
+    let global_hit =
+        all.ratio() >= GLOBAL_CHANGE && all.changed as f64 * area >= MIN_CHANGE_AREA_PT2;
+    let local_hit = near.is_some_and(|n| n.changed as f64 * area >= LOCAL_MIN_AREA_PT2);
     FrameChange {
-        global_ratio,
-        local_ratio,
-        changed,
+        global_ratio: all.ratio(),
+        local_ratio: near.map(Count::ratio),
+        changed: global_hit || local_hit || ax_changed,
     }
 }
 
-/// L'écran est stable : moins de 0,05 % des cellules ont changé entre deux
-/// captures successives de la même zone.
+/// L'écran est stable entre deux captures successives de la même zone :
+/// moins de 0,05 % des cellules ont changé, ou moins de
+/// [`MIN_CHANGE_AREA_PT2`] points² (un curseur qui clignote n'empêche pas
+/// la stabilité).
 pub fn is_settled(prev: &Thumbnail, cur: &Thumbnail) -> bool {
-    changed_cells(prev, cur)
-        .is_some_and(|cells| ratio(cells.iter().filter(|&&c| c).count(), cells.len()) < SETTLED)
+    changed_cells(prev, cur).is_some_and(|cells| {
+        let all = count_all(&cells);
+        all.ratio() < SETTLED || (all.changed as f64 * cell_area(cur)) < MIN_CHANGE_AREA_PT2
+    })
 }
