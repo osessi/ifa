@@ -1,5 +1,6 @@
 import { describe, expect, it } from 'vitest';
-import { ANIMATED_STATES, orbStateFromBrain } from './orbState';
+import { ANIMATED_STATES, orbStateFromAgent, orbStateFromBrain } from './orbState';
+import { initialAgentUi, type AgentUiState } from '../agent/agentStore';
 
 describe('orbStateFromBrain', () => {
   it('maps starting to offline', () => {
@@ -30,5 +31,36 @@ describe('orbStateFromBrain', () => {
 describe('ANIMATED_STATES', () => {
   it('excludes sleeping, offline and error so they render on demand', () => {
     for (const s of ['sleeping', 'offline', 'error'] as const) expect(ANIMATED_STATES.has(s)).toBe(false);
+  });
+});
+
+describe('orbStateFromAgent', () => {
+  const ui = (patch: Partial<AgentUiState>): AgentUiState => ({ ...initialAgentUi, brain: 'ready', ...patch });
+
+  it('maps each agent phase', () => {
+    expect(orbStateFromAgent(ui({ phase: 'routing' }), 'sleeping')).toBe('thinking');
+    expect(orbStateFromAgent(ui({ phase: 'thinking' }), 'sleeping')).toBe('thinking');
+    expect(orbStateFromAgent(ui({ phase: 'acting' }), 'thinking')).toBe('acting');
+    expect(orbStateFromAgent(ui({ phase: 'confirming' }), 'thinking')).toBe('confirming');
+    expect(orbStateFromAgent(ui({ phase: 'done' }), 'acting')).toBe('sleeping');
+    expect(orbStateFromAgent(ui({ phase: 'error' }), 'thinking')).toBe('error');
+    expect(orbStateFromAgent(ui({ phase: 'idle' }), 'error')).toBe('sleeping');
+  });
+
+  it('an open confirmation card keeps the orb confirming', () => {
+    const card = { requestId: 'r', tool: 't', summary: 's', risk: 'local_write' as const, untrusted: false, expiresAt: 0 };
+    expect(orbStateFromAgent(ui({ phase: 'thinking', confirm: card }), 'thinking')).toBe('confirming');
+  });
+
+  it('a brain that is not ready wins over the agent', () => {
+    expect(orbStateFromAgent(ui({ brain: 'restarting', phase: 'thinking' }), 'thinking')).toBe('offline');
+    expect(orbStateFromAgent(ui({ brain: 'starting', phase: 'acting' }), 'acting')).toBe('offline');
+    expect(orbStateFromAgent(ui({ brain: 'failed', phase: 'thinking' }), 'thinking')).toBe('error');
+    expect(orbStateFromAgent(ui({ brain: null, phase: 'idle' }), 'sleeping')).toBe('offline');
+  });
+
+  it('keeps voice states while the agent is idle', () => {
+    expect(orbStateFromAgent(ui({ phase: 'idle' }), 'listening')).toBe('listening');
+    expect(orbStateFromAgent(ui({ phase: 'idle' }), 'speaking')).toBe('speaking');
   });
 });

@@ -9,11 +9,232 @@
       "speaking": "Ifa parle",
       "error": "Ifa a rencontré une erreur",
       "offline": "Ifa démarre ou redémarre"
-    }
+    },
+    "hint": "Clic droit : réglages"
   },
   "settings": {
     "autostart": {
       "label": "Lancer Ifa à l’ouverture de session"
+    }
+  },
+  "ask": {
+    "placeholder": "Demandez quelque chose à Ifa…",
+    "label": "Demande à Ifa",
+    "failed": "Ifa n’est pas disponible pour le moment."
+  },
+  "bubble": {
+    "label": "Réponse d’Ifa",
+    "online": "en ligne · {provider}",
+    "working": "Ifa réfléchit…",
+    "stop": "Arrêter",
+    "close": "Fermer",
+    "suspicious": "Contenu suspect : un résultat contient des instructions inhabituelles. Ifa vous demandera de confirmer toute action.",
+    "notice": {
+      "cap_reached": "Plafond quotidien atteint : seuls les modèles locaux répondent.",
+      "fallback_local": "Modèle en ligne indisponible : réponse du modèle local."
+    },
+    "confirm": {
+      "title": "Confirmer l’action ?",
+      "risk": "Niveau : {risk}",
+      "untrusted": "Contenu externe impliqué",
+      "approve": "Confirmer",
+      "refuse": "Refuser",
+      "countdown": "{seconds} s",
+      "expired": "Délai écoulé",
+      "failed": "Réponse non transmise : la demande a peut-être expiré."
+    },
+    "undo": {
+      "button": "Annuler",
+      "restored": "Action annulée.",
+      "failed": "Impossible d’annuler cette action."
+    }
+  },
+  "risk": {
+    "read": "lecture",
+    "local_write": "modification sur ce Mac",
+    "external": "action extérieure",
+    "irreversible": "irréversible"
+  },
+  "providers": {
+    "anthropic": "Anthropic (Claude)",
+    "openai": "OpenAI",
+    "deepseek": "DeepSeek",
+    "google": "Google (Gemini)",
+    "mistral": "Mistral",
+    "openrouter": "OpenRouter",
+    "dashscope": "Alibaba Model Studio (Qwen)",
+    "ollama": "Ollama",
+    "openai-compatible": "Point d’accès compatible OpenAI",
+    "local": "Modèle local"
+  },
+  "prefs": {
+    "title": "Réglages d’Ifa",
+    "tabs": {
+      "models": "Modèles",
+      "general": "Général",
+      "security": "Sécurité"
+    },
+    "loading": "Chargement…",
+    "brainUnavailable": "Ifa démarre : les réglages seront disponibles dans un instant.",
+    "saved": "Enregistré",
+    "saveFailed": "Échec de l’enregistrement",
+    "save": "Enregistrer",
+    "remove": "Retirer",
+    "add": "Ajouter",
+    "cancel": "Annuler",
+    "advanced": "Avancé",
+    "welcome": "Bienvenue ! Choisissez d’abord comment Ifa répond : vous pourrez tout changer plus tard.",
+    "preset": {
+      "title": "Préréglage",
+      "economique": "Économique",
+      "economiqueHint": "DeepSeek pour l’usage courant et les tâches complexes, Qwen pour les images.",
+      "premium": "Premium",
+      "premiumHint": "Les modèles les plus capables, chez Claude ou OpenAI.",
+      "premiumClaude": "Claude",
+      "premiumOpenai": "OpenAI",
+      "local": "100 % local",
+      "localHint": "Rien ne quitte ce Mac. Les demandes complexes sont moins bien traitées.",
+      "custom": "Personnalisé",
+      "customHint": "Choisissez vous-même un modèle par rôle."
+    },
+    "roles": {
+      "title": "Modèle par rôle",
+      "local_simple": "Commandes simples (local)",
+      "general": "Usage courant",
+      "complex": "Tâches complexes",
+      "vision": "Vision",
+      "none": "Aucun",
+      "other": "Autre modèle…",
+      "fallback": {
+        "general": "utilise : Usage courant",
+        "local_simple": "utilise : Commandes simples (local)",
+        "no_vision": "aucune vision : Ifa ne pourra pas lire l’écran ni les images"
+      },
+      "price": "{price} par million de jetons (entrée / sortie)",
+      "priceUnknown": "prix inconnu",
+      "localModel": "Modèle",
+      "localAuto": "Modèle du palier",
+      "localEnabled": "Modèle local activé",
+      "localState": {
+        "absent": "non téléchargé",
+        "loading": "chargement…",
+        "ready": "prêt",
+        "disabled": "désactivé",
+        "unavailable": "arrêté après deux plantages"
+      }
+    },
+    "other": {
+      "title": "Autre modèle",
+      "provider": "Fournisseur",
+      "model": "Identifiant du modèle",
+      "baseUrl": "Adresse du point d’accès (https://…/v1)",
+      "customProvider": "Fournisseur personnalisé (clé)",
+      "noKey": "Sans clé",
+      "vision": "Accepte les images",
+      "tools": "Sait appeler des outils",
+      "priceIn": "Prix entrée ($ / M)",
+      "priceOut": "Prix sortie ($ / M)",
+      "use": "Utiliser ce modèle"
+    },
+    "keys": {
+      "title": "Clés d’API",
+      "hint": "Seules les clés des fournisseurs choisis sont demandées. Elles vont directement dans le trousseau du Mac.",
+      "none": "Aucune clé nécessaire avec ces choix.",
+      "present": "clé enregistrée",
+      "absent": "aucune clé",
+      "placeholder": "Coller la clé",
+      "delete": "Effacer la clé"
+    },
+    "endpoints": {
+      "ollama": "Adresse d’Ollama",
+      "ollamaHint": "Par défaut : http://localhost:11434",
+      "dashscope": "Point d’accès DashScope (Model Studio)",
+      "dashscopeCurrent": "Actuel : {origin}"
+    },
+    "customProviders": {
+      "title": "Fournisseurs personnalisés",
+      "hint": "Points d’accès compatibles OpenAI avec clé. La clé n’est envoyée qu’à l’adresse enregistrée.",
+      "slug": "Nom court (a-z, 0-9, -)",
+      "url": "Adresse (https://…)",
+      "empty": "Aucun fournisseur personnalisé."
+    },
+    "local": {
+      "title": "Modèle local",
+      "detected": "Palier détecté : {tier}",
+      "current": "Palier utilisé : {tier}",
+      "suggested": "Suggestion : {tier}",
+      "useSuggested": "Utiliser",
+      "tier": "Palier",
+      "tierAuto": "Automatique",
+      "profile": "Profil",
+      "profiles": {
+        "auto": "Automatique",
+        "reactive": "Réactif",
+        "ultralight": "Ultra léger"
+      },
+      "residency": {
+        "resident": "gardé en mémoire",
+        "on_demand": "chargé à la demande"
+      }
+    },
+    "library": {
+      "title": "Bibliothèque de modèles locaux",
+      "hint": "Rien n’est téléchargé sans votre demande.",
+      "free": "Espace libre : {size}",
+      "recommended": "recommandé",
+      "tooBig": "mémoire insuffisante",
+      "installed": "installé",
+      "download": "Télécharger",
+      "cancel": "Interrompre",
+      "delete": "Supprimer",
+      "verifying": "vérification…",
+      "addTitle": "Ajouter un GGUF",
+      "addPlaceholder": "URL Hugging Face, ou dépôt/fichier.gguf",
+      "addButton": "Télécharger",
+      "errors": {
+        "invalid_ref": "référence invalide",
+        "not_found": "introuvable",
+        "gated": "accès restreint sur Hugging Face",
+        "forbidden_host": "hôte non autorisé",
+        "disk_full": "espace disque insuffisant",
+        "size_mismatch": "taille inattendue",
+        "checksum_mismatch": "empreinte incorrecte",
+        "network": "erreur réseau",
+        "busy": "déjà en cours",
+        "io": "erreur d’écriture",
+        "exists": "déjà installé depuis une autre version : supprimez-le d’abord",
+        "unknown_size": "taille inconnue : téléchargement refusé",
+        "other": "échec"
+      }
+    },
+    "replies": {
+      "title": "Réponses",
+      "text": "Afficher le texte",
+      "voice": "Lire à voix haute",
+      "voiceSoon": "disponible avec la voix",
+      "atLeastOne": "Au moins un des deux reste actif."
+    },
+    "cost": {
+      "title": "Coût",
+      "today": "Aujourd’hui : {amount}",
+      "month": "30 derniers jours : {amount}",
+      "unknown": "Certains modèles n’ont pas de prix connu : leur coût n’est pas compté.",
+      "cap": "Plafond quotidien",
+      "capHint": "Au-delà, seuls les modèles locaux répondent."
+    },
+    "shortcut": {
+      "title": "Raccourci de saisie",
+      "hint": "Ouvre et ferme la zone de saisie, depuis n’importe quelle app.",
+      "record": "Modifier",
+      "recording": "Appuyez sur la combinaison…",
+      "invalid": "Combinaison refusée : au moins ⌘, ⌃ ou ⌥ avec une lettre, un chiffre, Espace ou F1–F12."
+    },
+    "denied": {
+      "title": "Applications interdites",
+      "hint": "Ifa ne les ouvrira jamais, même si on le lui demande. Une par ligne : nom de l’app ou identifiant (com.exemple.app).",
+      "applied": "Appliqué : {ids}",
+      "none": "aucune",
+      "unavailable": "Liste indisponible : par sécurité, Ifa n’ouvre aucune application."
     }
   }
 }

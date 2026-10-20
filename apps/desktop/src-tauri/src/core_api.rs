@@ -71,8 +71,27 @@ pub struct CoreApi {
     ui: OnceLock<UiSink>,
 }
 
-/// Reçoit chaque événement de l'agent destiné à l'interface.
-pub type UiSink = Box<dyn Fn(Value) + Send + Sync>;
+/// Événements relayés du cerveau vers l'interface.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum UiEvent {
+    /// `agent.event` (après traitement des confirmations par le cœur).
+    Agent,
+    /// `models.local.progress` : téléchargement d'un modèle local.
+    LocalModelProgress,
+}
+
+impl UiEvent {
+    /// Nom de l'événement Tauri émis vers les fenêtres.
+    pub fn event_name(self) -> &'static str {
+        match self {
+            UiEvent::Agent => "agent-event",
+            UiEvent::LocalModelProgress => "models-local-progress",
+        }
+    }
+}
+
+/// Reçoit chaque événement destiné à l'interface, charge utile telle quelle.
+pub type UiSink = Box<dyn Fn(UiEvent, Value) + Send + Sync>;
 
 pub(crate) fn invalid_params() -> InboundError {
     InboundError {
@@ -438,9 +457,9 @@ impl CoreApi {
         self.approvals.len()
     }
 
-    fn forward(&self, ev: Value) {
+    fn forward(&self, kind: UiEvent, ev: Value) {
         if let Some(sink) = self.ui.get() {
-            sink(ev);
+            sink(kind, ev);
         }
     }
 
@@ -516,7 +535,7 @@ impl CoreApi {
             }
             _ => {}
         }
-        self.forward(Value::Object(ev));
+        self.forward(UiEvent::Agent, Value::Object(ev));
     }
 
     /// Clic de l'utilisateur sur une demande relayée : rend les paramètres d'`agent.confirm`
@@ -898,6 +917,10 @@ impl InboundHandler for CoreApi {
     fn notify(&self, method: &str, params: Value) {
         match method {
             "agent.event" => self.on_agent_event(params),
+            // Progression d'un téléchargement : aucune donnée sensible, relayée telle quelle.
+            "models.local.progress" if params.is_object() => {
+                self.forward(UiEvent::LocalModelProgress, params)
+            }
             _ => log::debug!("notification du cerveau ignorée : {method}"),
         }
     }
@@ -1849,7 +1872,11 @@ mod tests {
     fn ui_events(api: &CoreApi) -> Arc<std::sync::Mutex<Vec<Value>>> {
         let seen = Arc::new(std::sync::Mutex::new(Vec::new()));
         let sink = seen.clone();
-        api.set_ui_sink(Box::new(move |ev| sink.lock().unwrap().push(ev)));
+        api.set_ui_sink(Box::new(move |kind, ev| {
+            if kind == UiEvent::Agent {
+                sink.lock().unwrap().push(ev)
+            }
+        }));
         seen
     }
 
@@ -2446,6 +2473,56 @@ mod tests {
         let ev = json!({ "kind": "text", "turnId": "t1", "delta": "bonjour" });
         api.notify("agent.event", ev.clone());
         assert_eq!(*seen.lock().unwrap(), vec![ev]);
+    }
+
+    /// Faux émetteur : chaque événement destiné à l'interface, avec son nom d'événement Tauri.
+    fn emitted(api: &CoreApi) -> Arc<std::sync::Mutex<Vec<(&'static str, Value)>>> {
+        let seen = Arc::new(std::sync::Mutex::new(Vec::new()));
+        let sink = seen.clone();
+        api.set_ui_sink(Box::new(move |kind, ev| {
+            sink.lock().unwrap().push((kind.event_name(), ev))
+        }));
+        seen
+    }
+
+    #[tokio::test]
+    async fn agent_event_forwarded_verbatim() {
+        let api = approval_api(
+            Arc::new(FakeSystem::default()),
+            RecordingBiometric::new(true),
+        );
+        let seen = emitted(&api);
+        let events = [
+            json!({ "kind": "state", "turnId": "t1", "state": "thinking" }),
+            json!({ "kind": "route", "turnId": "t1", "role": "general", "provider": "deepseek",
+                    "model": "m", "online": true, "reason": "classified" }),
+            json!({ "kind": "done", "turnId": "t1", "text": "fini", "conversationId": "c",
+                    "show": true, "speak": false }),
+        ];
+        for ev in &events {
+            api.notify("agent.event", ev.clone());
+        }
+        let expected: Vec<_> = events.into_iter().map(|v| ("agent-event", v)).collect();
+        assert_eq!(*seen.lock().unwrap(), expected);
+    }
+
+    #[tokio::test]
+    async fn local_model_progress_relayed_to_ui() {
+        let api = approval_api(
+            Arc::new(FakeSystem::default()),
+            RecordingBiometric::new(true),
+        );
+        let seen = emitted(&api);
+        let progress = json!({ "id": "m", "state": "downloading", "receivedBytes": 10,
+                               "totalBytes": 100 });
+        api.notify("models.local.progress", progress.clone());
+        // Une charge qui n'est pas un objet n'est pas relayée ; une autre notification non plus.
+        api.notify("models.local.progress", json!("x"));
+        api.notify("voice.unknown", json!({}));
+        assert_eq!(
+            *seen.lock().unwrap(),
+            vec![("models-local-progress", progress)]
+        );
     }
 
     async fn open_app(api: &CoreApi, name: &str) -> Result<Value, InboundError> {

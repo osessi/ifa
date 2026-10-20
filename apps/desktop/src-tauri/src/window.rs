@@ -1,9 +1,9 @@
-//! Fenêtre orbe : placement sûr à l'écran.
+//! Placement des fenêtres : orbe toujours visible, saisie et bulle près de l'orbe.
 
 use std::sync::atomic::{AtomicBool, Ordering};
 use std::time::Duration;
 
-use tauri::{AppHandle, LogicalPosition, Manager, Monitor, State, WebviewWindow};
+use tauri::{AppHandle, LogicalPosition, LogicalSize, Manager, Monitor, State, WebviewWindow};
 
 /// Rectangle d'écran en pixels logiques.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
@@ -45,6 +45,63 @@ pub fn clamp_to_visible(pos: (i32, i32), size: (u32, u32), monitors: &[Rect]) ->
     (x as i32, y as i32)
 }
 
+/// Écart entre l'orbe et une fenêtre posée à côté, et marge minimale aux bords de l'écran.
+pub const NEAR_ORB_MARGIN: i32 = 12;
+
+/// Rend `v` dans `[lo, hi]` ; si l'intervalle est vide (fenêtre trop grande), `lo`.
+fn clamp_or_low(v: i64, lo: i64, hi: i64) -> i64 {
+    if hi < lo {
+        lo
+    } else {
+        v.clamp(lo, hi)
+    }
+}
+
+/// Position d'une fenêtre de `size` à côté de l'orbe : à gauche, centrée verticalement sur
+/// l'orbe ; s'il n'y a pas la place, à droite ; toujours entièrement dans `monitor`, à `margin`
+/// de ses bords (une fenêtre plus grande que l'écran est collée à son coin haut gauche).
+pub fn place_near_orb(orb: Rect, size: (u32, u32), monitor: Rect, margin: i32) -> (i32, i32) {
+    let (w, h) = (i64::from(size.0), i64::from(size.1));
+    let m = i64::from(margin);
+    let (left, top) = (i64::from(monitor.x) + m, i64::from(monitor.y) + m);
+    let right = i64::from(monitor.x) + i64::from(monitor.width) - m;
+    let bottom = i64::from(monitor.y) + i64::from(monitor.height) - m;
+    let (ox, oy) = (i64::from(orb.x), i64::from(orb.y));
+    let (ow, oh) = (i64::from(orb.width), i64::from(orb.height));
+    let on_left = ox - m - w;
+    let on_right = ox + ow + m;
+    let x = if on_left >= left {
+        on_left
+    } else if on_right + w <= right {
+        on_right
+    } else {
+        // Ni à gauche ni à droite : au plus près de l'orbe, dans l'écran.
+        on_left
+    };
+    let x = clamp_or_low(x, left, right - w);
+    let y = clamp_or_low(oy + oh / 2 - h / 2, top, bottom - h);
+    (x as i32, y as i32)
+}
+
+/// Écran sous le centre de l'orbe ; à défaut, l'écran principal (`monitors[0]`).
+pub fn monitor_for(orb: Rect, monitors: &[Rect]) -> Option<Rect> {
+    let center = (
+        i64::from(orb.x) + i64::from(orb.width) / 2,
+        i64::from(orb.y) + i64::from(orb.height) / 2,
+    );
+    monitors
+        .iter()
+        .find(|m| {
+            let (mx, my) = (i64::from(m.x), i64::from(m.y));
+            center.0 >= mx
+                && center.0 < mx + i64::from(m.width)
+                && center.1 >= my
+                && center.1 < my + i64::from(m.height)
+        })
+        .or_else(|| monitors.first())
+        .copied()
+}
+
 /// Convertit le rectangle physique d'un écran en pixels logiques avec l'échelle de cet écran.
 pub fn monitor_rect(position: (i32, i32), size: (u32, u32), scale: f64) -> Rect {
     Rect {
@@ -75,6 +132,49 @@ fn logical_monitors(window: &WebviewWindow) -> tauri::Result<Vec<Rect>> {
     }
     Ok(rects)
 }
+
+/// Rectangle logique d'une fenêtre (position et taille extérieures).
+fn logical_rect(window: &WebviewWindow) -> Result<Rect, String> {
+    let scale = window.scale_factor().map_err(|e| e.to_string())?;
+    let pos = window
+        .outer_position()
+        .map_err(|e| e.to_string())?
+        .to_logical::<f64>(scale);
+    let size = window
+        .outer_size()
+        .map_err(|e| e.to_string())?
+        .to_logical::<f64>(scale);
+    Ok(Rect {
+        x: pos.x.round() as i32,
+        y: pos.y.round() as i32,
+        width: size.width.round() as u32,
+        height: size.height.round() as u32,
+    })
+}
+
+/// Pose `window` (taille logique `size`) à côté de l'orbe, sur l'écran de l'orbe. Sans orbe ni
+/// écran connu, la fenêtre garde sa place.
+pub fn place_next_to_orb(window: &WebviewWindow, size: (u32, u32)) -> Result<(), String> {
+    let app = window.app_handle();
+    let Some(orb) = app.get_webview_window(ORB_LABEL) else {
+        return Ok(());
+    };
+    let orb_rect = logical_rect(&orb)?;
+    let monitors = logical_monitors(&orb).map_err(|e| e.to_string())?;
+    let Some(monitor) = monitor_for(orb_rect, &monitors) else {
+        return Ok(());
+    };
+    let (x, y) = place_near_orb(orb_rect, size, monitor, NEAR_ORB_MARGIN);
+    window
+        .set_size(LogicalSize::new(f64::from(size.0), f64::from(size.1)))
+        .map_err(|e| e.to_string())?;
+    window
+        .set_position(LogicalPosition::new(f64::from(x), f64::from(y)))
+        .map_err(|e| e.to_string())
+}
+
+/// Étiquette de la fenêtre de l'orbe.
+pub const ORB_LABEL: &str = "orb";
 
 /// Indique si l'orbe a déjà été placée (et donc affichée) ; sert au filet de sécurité du démarrage.
 #[derive(Default)]
@@ -127,7 +227,7 @@ pub fn show_orb_after(app: &AppHandle, delay: Duration) {
         if placed.0.load(Ordering::SeqCst) {
             return;
         }
-        if let Some(window) = app.get_webview_window("orb") {
+        if let Some(window) = app.get_webview_window(ORB_LABEL) {
             log::warn!("l'interface n'a pas placé l'orbe : affichage par défaut");
             let _ = place(&window, None);
         }
@@ -196,6 +296,93 @@ mod tests {
     #[test]
     fn no_monitor_leaves_position_unchanged() {
         assert_eq!(clamp_to_visible((5, 6), (160, 160), &[]), (5, 6));
+    }
+
+    const ORB: (u32, u32) = (160, 160);
+
+    fn orb_at(x: i32, y: i32) -> Rect {
+        Rect {
+            x,
+            y,
+            width: ORB.0,
+            height: ORB.1,
+        }
+    }
+
+    fn inside(pos: (i32, i32), size: (u32, u32), screen: &Rect, margin: i32) -> bool {
+        pos.0 >= screen.x + margin
+            && pos.1 >= screen.y + margin
+            && pos.0 + size.0 as i32 <= screen.x + screen.width as i32 - margin
+            && pos.1 + size.1 as i32 <= screen.y + screen.height as i32 - margin
+    }
+
+    #[test]
+    fn place_near_orb_at_right_edge_goes_left() {
+        let orb = orb_at(1920 - 160 - 24, 500);
+        let (x, y) = place_near_orb(orb, (320, 240), SCREEN, 12);
+        assert_eq!(x, orb.x - 12 - 320);
+        // Centrée verticalement sur l'orbe.
+        assert_eq!(y, 500 + 80 - 120);
+    }
+
+    #[test]
+    fn place_near_orb_at_left_edge_goes_right() {
+        let orb = orb_at(10, 300);
+        let (x, _) = place_near_orb(orb, (320, 240), SCREEN, 12);
+        assert_eq!(x, 10 + 160 + 12);
+    }
+
+    #[test]
+    fn place_near_orb_never_leaves_the_screen() {
+        let sizes = [(320, 240), (360, 52), (1900, 50), (100, 1070)];
+        let spots = [
+            (-500, -500),
+            (0, 0),
+            (1760, 920),
+            (900, 1000),
+            (5000, 5000),
+            (800, -100),
+        ];
+        for size in sizes {
+            for (x, y) in spots {
+                let pos = place_near_orb(orb_at(x, y), size, SCREEN, 12);
+                let fits = size.0 as i32 <= 1920 - 24 && size.1 as i32 <= 1080 - 24;
+                if fits {
+                    assert!(
+                        inside(pos, size, &SCREEN, 12),
+                        "{size:?} {x},{y} -> {pos:?}"
+                    );
+                } else {
+                    // Trop grande pour la marge : collée au coin haut gauche de la zone utile.
+                    assert!(pos.0 >= 12 && pos.1 >= 12, "{size:?} {x},{y} -> {pos:?}");
+                }
+            }
+        }
+        // Écran secondaire décalé : jamais sur l'écran principal.
+        let second = Rect {
+            x: 1920,
+            y: -200,
+            width: 1280,
+            height: 800,
+        };
+        let pos = place_near_orb(orb_at(1925, -190), (320, 240), second, 12);
+        assert!(inside(pos, (320, 240), &second, 12), "{pos:?}");
+    }
+
+    #[test]
+    fn monitor_for_picks_the_screen_under_the_orb_center() {
+        let second = Rect {
+            x: 1920,
+            y: 0,
+            width: 1280,
+            height: 720,
+        };
+        let screens = [SCREEN, second];
+        assert_eq!(monitor_for(orb_at(2000, 100), &screens), Some(second));
+        assert_eq!(monitor_for(orb_at(100, 100), &screens), Some(SCREEN));
+        // Hors de tout écran : l'écran principal.
+        assert_eq!(monitor_for(orb_at(-9000, 0), &screens), Some(SCREEN));
+        assert_eq!(monitor_for(orb_at(0, 0), &[]), None);
     }
 
     #[test]

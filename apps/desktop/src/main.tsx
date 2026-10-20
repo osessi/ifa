@@ -1,10 +1,36 @@
-import { StrictMode } from 'react';
+import { StrictMode, type ComponentType } from 'react';
 import { createRoot } from 'react-dom/client';
-import { App } from './App';
 import './index.css';
 
-createRoot(document.getElementById('root')!).render(
-  <StrictMode>
-    <App />
-  </StrictMode>,
-);
+/** Toutes les fenêtres chargent le même bundle ; `?view=` choisit la vue (l'orbe par défaut). */
+type View = 'orb' | 'ask' | 'bubble' | 'settings';
+
+function currentView(): View {
+  const v = new URLSearchParams(window.location.search).get('view');
+  return v === 'ask' || v === 'bubble' || v === 'settings' ? v : 'orb';
+}
+
+// Chaque vue n'importe que son code : la saisie et la bulle ne chargent pas le rendu 3D de l'orbe.
+const views: Record<View, () => Promise<ComponentType>> = {
+  orb: () => import('./App').then((m) => m.App),
+  ask: () => import('./agent/AskInput').then((m) => m.AskInput),
+  bubble: () => import('./agent/Bubble').then((m) => m.Bubble),
+  settings: () => import('./agent/SettingsView').then((m) => m.SettingsView),
+};
+
+const view = currentView();
+document.documentElement.dataset.view = view;
+// Pas de menu contextuel du navigateur (« Recharger », « Inspecter ») dans l'interface ;
+// les champs gardent le leur (coller une clé, par exemple).
+window.addEventListener('contextmenu', (e) => {
+  const t = e.target;
+  if (!(t instanceof HTMLInputElement || t instanceof HTMLTextAreaElement)) e.preventDefault();
+});
+
+void views[view]().then((Root) => {
+  createRoot(document.getElementById('root')!).render(
+    <StrictMode>
+      <Root />
+    </StrictMode>,
+  );
+});

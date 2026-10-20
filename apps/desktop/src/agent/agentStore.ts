@@ -1,0 +1,183 @@
+import { agentEventSchema, type AgentEventMessage, type BrainStatus, type Risk, type Role } from '@ifa/protocol';
+
+/** Délais de la bulle et de l'orbe (spec §12). */
+export const HIDE_AFTER_MS = 8_000;
+export const UNDO_WINDOW_MS = 30_000;
+export const ERROR_ORB_MS = 4_000;
+
+export type AgentPhase = 'idle' | 'routing' | 'thinking' | 'acting' | 'confirming' | 'done' | 'error';
+
+export interface ConfirmCard {
+  requestId: string;
+  tool: string;
+  /** Rédigé par le cœur pour une action protégée ; affiché en texte brut. */
+  summary: string;
+  risk: Risk;
+  untrusted: boolean;
+  /** Échéance, en millisecondes depuis l'époque Unix. */
+  expiresAt: number;
+}
+
+export interface UndoOffer {
+  callId: string;
+  tool: string;
+}
+
+export type Notice = 'cap_reached' | 'fallback_local';
+
+/** Ce que la bulle et l'orbe montrent du tour en cours. */
+export interface AgentUiState {
+  /** Dernier état connu du cerveau (`null` : pas encore reçu). */
+  brain: BrainStatus['kind'] | null;
+  turnId: string | null;
+  phase: AgentPhase;
+  /** Texte en flux, remplacé par la réponse finale. */
+  text: string;
+  /** Réponse finale non affichée (`done.show` faux). */
+  answerHidden: boolean;
+  route: { role: Role; provider: string; model: string; online: boolean } | null;
+  confirm: ConfirmCard | null;
+  suspicious: boolean;
+  notices: Notice[];
+  undo: UndoOffer | null;
+  undoResult: 'restored' | 'failed' | null;
+  error: { code: string; message: string } | null;
+  /** La bulle peut se masquer (minuteur de 8 s, suspendu au survol). */
+  hideArmed: boolean;
+  dismissed: boolean;
+}
+
+/** Actions locales de l'interface (minuteurs, clics, état du cerveau). */
+export type UiAction =
+  | { kind: 'ui:brain'; status: BrainStatus }
+  | { kind: 'ui:error_expired' }
+  | { kind: 'ui:dismiss' }
+  | { kind: 'ui:undo_expired'; callId: string }
+  | { kind: 'ui:undo_result'; callId: string; ok: boolean };
+
+export type AgentInput = AgentEventMessage | UiAction;
+
+const emptyTurn = {
+  turnId: null,
+  phase: 'idle',
+  text: '',
+  answerHidden: false,
+  route: null,
+  confirm: null,
+  suspicious: false,
+  notices: [],
+  undo: null,
+  undoResult: null,
+  error: null,
+  hideArmed: false,
+  dismissed: false,
+} as const satisfies Omit<AgentUiState, 'brain'>;
+
+export const initialAgentUi: AgentUiState = { brain: null, ...emptyTurn, notices: [] };
+
+/**
+ * Valide un événement relayé par le cœur. L'identifiant du tour est requis ; l'action protégée
+ * (réservée au cœur) n'est jamais gardée. Charge invalide : `null`.
+ */
+export function parseAgentEvent(payload: unknown): AgentEventMessage | null {
+  if (!payload || typeof payload !== 'object') return null;
+  const turnId = (payload as { turnId?: unknown }).turnId;
+  if (typeof turnId !== 'string' || turnId.length === 0) return null;
+  const parsed = agentEventSchema.safeParse(payload);
+  if (!parsed.success) return null;
+  const ev = { ...parsed.data, turnId } as AgentEventMessage;
+  if (ev.kind === 'confirm') delete ev.action;
+  return ev;
+}
+
+function onUi(state: AgentUiState, a: UiAction): AgentUiState {
+  switch (a.kind) {
+    case 'ui:brain':
+      return { ...state, brain: a.status.kind };
+    case 'ui:error_expired':
+      return state.phase === 'error' ? { ...state, phase: 'idle' } : state;
+    case 'ui:dismiss':
+      return { ...state, dismissed: true };
+    case 'ui:undo_expired':
+      return state.undo?.callId === a.callId ? { ...state, undo: null } : state;
+    case 'ui:undo_result':
+      return state.undo?.callId === a.callId
+        ? { ...state, undo: null, undoResult: a.ok ? 'restored' : 'failed' }
+        : state;
+  }
+}
+
+/** État suivant après un événement de l'agent ou une action de l'interface. Pure. */
+export function reduceAgent(state: AgentUiState, input: AgentInput): AgentUiState {
+  if (input.kind.startsWith('ui:')) return onUi(state, input as UiAction);
+  const ev = input as AgentEventMessage;
+  // Un autre tour commence : on repart de zéro (le cerveau ne mêle jamais deux tours).
+  const s: AgentUiState = ev.turnId === state.turnId ? state : { ...state, ...emptyTurn, notices: [], turnId: ev.turnId };
+  switch (ev.kind) {
+    case 'state':
+      if (ev.state === 'done') return { ...s, phase: 'done' };
+      return { ...s, phase: s.confirm ? 'confirming' : ev.state };
+    case 'route':
+      return { ...s, route: { role: ev.role, provider: ev.provider, model: ev.model, online: ev.online } };
+    case 'text':
+      return { ...s, text: s.text + ev.delta };
+    case 'confirm':
+      return {
+        ...s,
+        phase: 'confirming',
+        hideArmed: false,
+        dismissed: false,
+        confirm: {
+          requestId: ev.requestId,
+          tool: ev.tool,
+          summary: ev.summary,
+          risk: ev.risk,
+          untrusted: ev.untrusted,
+          expiresAt: ev.expiresAt,
+        },
+      };
+    case 'confirm_closed': {
+      if (s.confirm?.requestId !== ev.requestId) return s;
+      const finished = s.phase === 'done' || s.phase === 'error';
+      return { ...s, confirm: null, phase: finished ? s.phase : 'thinking', hideArmed: finished };
+    }
+    case 'warning':
+      if (ev.code === 'suspicious_content') return { ...s, suspicious: true };
+      return s.notices.includes(ev.code) ? s : { ...s, notices: [...s.notices, ev.code] };
+    case 'tool':
+      if (ev.status === 'ok' && ev.undoable) return { ...s, undo: { callId: ev.callId, tool: ev.tool }, undoResult: null };
+      return s;
+    case 'done':
+      return {
+        ...s,
+        phase: 'done',
+        text: ev.show ? ev.text : '',
+        answerHidden: !ev.show,
+        hideArmed: s.confirm === null,
+      };
+    case 'error':
+      // Annulé (nouvelle demande, « Arrêter ») : rien à signaler.
+      if (ev.code === 'cancelled') return { ...s, phase: 'idle', confirm: null, hideArmed: true };
+      return { ...s, phase: 'error', confirm: null, error: { code: ev.code, message: ev.message }, hideArmed: true };
+  }
+}
+
+/** Vrai tant que la bulle a quelque chose à montrer. */
+export function bubbleVisible(s: AgentUiState): boolean {
+  if (s.dismissed || s.turnId === null) return false;
+  return (
+    s.confirm !== null ||
+    s.text.length > 0 ||
+    s.error !== null ||
+    s.suspicious ||
+    s.notices.length > 0 ||
+    s.undo !== null ||
+    s.undoResult !== null ||
+    // Les données quittent la machine : l'utilisateur le voit dès le routage.
+    (s.route?.online === true && !s.answerHidden)
+  );
+}
+
+/** Tour en cours (bouton « Arrêter »). */
+export const turnRunning = (s: AgentUiState): boolean =>
+  s.phase === 'routing' || s.phase === 'thinking' || s.phase === 'acting' || s.phase === 'confirming';

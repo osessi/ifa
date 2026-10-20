@@ -1,5 +1,6 @@
 //! Cœur de bureau d'Ifa : lance et supervise le cerveau, relaie les réglages vers l'interface.
 
+pub mod agent;
 pub mod approvals;
 pub mod brain;
 pub mod core_api;
@@ -127,6 +128,10 @@ fn check_settings_key(key: &str) -> Result<(), String> {
     if key == DENIED_APPS_KEY {
         return Err("réglage réservé : utiliser denied_apps_set".into());
     }
+    // Le raccourci n'est enregistré qu'une fois accepté par le système.
+    if key == agent::TEXT_SHORTCUT_KEY {
+        return Err("réglage réservé : utiliser agent_shortcut_set".into());
+    }
     Ok(())
 }
 
@@ -158,32 +163,23 @@ fn denied_apps_get(core: State<'_, Arc<core_api::CoreApi>>) -> Option<Vec<String
     core.denied_apps()
 }
 
-/// Seule fenêtre de l'interface (pas encore de fenêtre de réglages) : elle seule répond aux
-/// demandes de confirmation et modifie la liste des applications interdites.
-const ORB_WINDOW_LABEL: &str = "orb";
-
-fn check_orb_window(label: &str) -> Result<(), String> {
-    if label != ORB_WINDOW_LABEL {
-        return Err("fenêtre non autorisée".into());
-    }
-    Ok(())
-}
-
-fn check_confirm_window(label: &str) -> Result<(), String> {
-    check_orb_window(label)
+/// Seule la fenêtre des réglages (qui n'affiche aucun contenu venu d'un modèle) modifie la liste
+/// des applications interdites, les clés, les fournisseurs personnalisés et le point d'accès
+/// DashScope.
+fn check_settings_window(label: &str) -> Result<(), String> {
+    agent::check_window(label, &[agent::SETTINGS_LABEL])
 }
 
 fn check_denied_apps_window(label: &str) -> Result<(), String> {
-    check_orb_window(label)
+    check_settings_window(label)
 }
 
-/// Fournisseurs personnalisés, leurs clés et le point d'accès DashScope : fenêtre de l'orbe seulement.
 fn check_provider_binding_window(label: &str) -> Result<(), String> {
-    check_orb_window(label)
+    check_settings_window(label)
 }
 
 /// Réglages qui décident où part une clé ou ce qu'un modèle reçoit : écrits seulement depuis la
-/// fenêtre de l'orbe. Toute future clé de ce genre commence par l'un de ces préfixes.
+/// fenêtre des réglages. Toute future clé de ce genre commence par l'un de ces préfixes.
 const PROVIDER_BINDING_PREFIXES: [&str; 3] =
     ["models.custom", "models.dashscope.", "models.provider."];
 
@@ -191,30 +187,20 @@ fn is_provider_binding_key(key: &str) -> bool {
     PROVIDER_BINDING_PREFIXES.iter().any(|p| key.starts_with(p))
 }
 
+/// Seul réglage que la fenêtre de l'orbe écrit (sa position après un glisser).
+const ORB_POSITION_KEY: &str = "orb.position";
+
+/// Réglages écrits par la fenêtre des réglages ; l'orbe n'écrit que sa position ; la saisie et
+/// la bulle (qui affiche du texte venu d'un modèle) n'écrivent rien.
 fn check_settings_write(window_label: &str, key: &str) -> Result<(), String> {
     check_settings_key(key)?;
     if is_provider_binding_key(key) {
-        check_orb_window(window_label)?;
+        return check_settings_window(window_label);
     }
-    Ok(())
-}
-
-/// Clic sur la bulle : seul le cœur émet le jeton d'approbation, puis le transmet au cerveau.
-#[tauri::command]
-async fn confirm_answer(
-    window: tauri::Window,
-    core: State<'_, Arc<core_api::CoreApi>>,
-    supervisor: State<'_, Supervisor>,
-    request_id: String,
-    approved: bool,
-) -> Result<bool, String> {
-    check_confirm_window(window.label())?;
-    let params = core.answer_confirm(&request_id, approved)?;
-    let result = supervisor
-        .call("agent.confirm", params)
-        .await
-        .map_err(|e| e.to_string())?;
-    Ok(result.get("ok").and_then(Value::as_bool).unwrap_or(false))
+    if window_label == window::ORB_LABEL && key == ORB_POSITION_KEY {
+        return Ok(());
+    }
+    check_settings_window(window_label)
 }
 
 /// Réglage `app.autostart` : vrai par défaut au premier lancement (spec §11).
@@ -274,9 +260,11 @@ async fn sync_autostart(app: tauri::AppHandle) {
 #[tauri::command]
 async fn set_autostart(
     app: tauri::AppHandle,
+    window: tauri::Window,
     supervisor: State<'_, Supervisor>,
     enabled: bool,
 ) -> Result<(), String> {
+    check_settings_window(window.label())?;
     // Appliquer d'abord : le réglage n'est enregistré que si le système l'a accepté.
     apply_autostart(&app, enabled)?;
     supervisor
@@ -301,6 +289,7 @@ async fn notify_secret_changed(supervisor: &Supervisor, entry: String) {
 
 #[tauri::command]
 async fn provider_key_set(
+    window: tauri::Window,
     vault: State<'_, SharedVault>,
     supervisor: State<'_, Supervisor>,
     provider: String,
@@ -308,6 +297,7 @@ async fn provider_key_set(
     // désactivée ; même activée, la trace ne porte que le nom de la commande).
     key: Zeroizing<String>,
 ) -> Result<(), String> {
+    check_settings_window(window.label())?;
     let vault = vault.0.clone();
     let entry = tauri::async_runtime::spawn_blocking(move || {
         core_api::set_provider_key(vault.as_ref(), &provider, &key)
@@ -320,10 +310,12 @@ async fn provider_key_set(
 
 #[tauri::command]
 async fn provider_key_delete(
+    window: tauri::Window,
     vault: State<'_, SharedVault>,
     supervisor: State<'_, Supervisor>,
     provider: String,
 ) -> Result<(), String> {
+    check_settings_window(window.label())?;
     let vault = vault.0.clone();
     let entry = tauri::async_runtime::spawn_blocking(move || {
         core_api::delete_provider_key(vault.as_ref(), &provider)
@@ -439,7 +431,7 @@ pub fn run() {
     let app = tauri::Builder::default()
         // En premier : une seconde instance ne doit rien démarrer (ni coffre, ni cerveau).
         .plugin(tauri_plugin_single_instance::init(|app, _args, _cwd| {
-            if let Some(window) = app.get_webview_window("orb") {
+            if let Some(window) = app.get_webview_window(window::ORB_LABEL) {
                 let _ = window.set_focus();
             }
         }))
@@ -455,6 +447,9 @@ pub fn run() {
             MacosLauncher::LaunchAgent,
             None,
         ))
+        // Raccourcis globaux : `RegisterEventHotKey` sur macOS, sans autorisation système. Les
+        // commandes JavaScript du greffon ne sont pas autorisées (aucune permission accordée).
+        .plugin(tauri_plugin_global_shortcut::Builder::new().build())
         .setup(|app| {
             let handle = app.handle().clone();
             let data_dir = app.path().app_data_dir()?;
@@ -478,8 +473,9 @@ pub fn run() {
             );
             {
                 let handle = handle.clone();
-                core.set_ui_sink(Box::new(move |ev| {
-                    let _ = handle.emit("agent-event", ev);
+                // Charge utile relayée telle quelle (l'interface la valide).
+                core.set_ui_sink(Box::new(move |kind, ev| {
+                    let _ = handle.emit(kind.event_name(), ev);
                 }));
             }
             let config = SupervisorConfig {
@@ -491,6 +487,10 @@ pub fn run() {
             app.manage(core);
             // Supervisor::spawn a besoin du runtime tokio de Tauri.
             let autostart_synced = Arc::new(AtomicBool::new(false));
+            app.manage(agent::TextShortcut::default());
+            if let Err(e) = agent::register_text_shortcut(&handle, agent::DEFAULT_TEXT_SHORTCUT) {
+                log::warn!("raccourci de saisie non enregistré : {e}");
+            }
             let supervisor = tauri::async_runtime::block_on(async move {
                 Supervisor::spawn(cmd, config, move |status| {
                     log::info!("brain-status {status:?}");
@@ -500,6 +500,7 @@ pub fn run() {
                         && !autostart_synced.swap(true, Ordering::SeqCst)
                     {
                         tauri::async_runtime::spawn(sync_autostart(handle.clone()));
+                        tauri::async_runtime::spawn(agent::sync_on_ready(handle.clone()));
                     }
                 })
             });
@@ -516,7 +517,23 @@ pub fn run() {
             provider_key_set,
             provider_key_delete,
             provider_keys_status,
-            confirm_answer,
+            agent::agent_ask,
+            agent::agent_confirm,
+            agent::agent_cancel,
+            agent::agent_undo,
+            agent::agent_shortcut_set,
+            agent::models_status,
+            agent::models_catalog,
+            agent::models_local_library,
+            agent::models_local_download,
+            agent::models_local_cancel,
+            agent::models_local_delete,
+            agent::usage_summary,
+            agent::ask_toggle,
+            agent::ask_hide,
+            agent::bubble_show,
+            agent::bubble_hide,
+            agent::settings_open,
             denied_apps_set,
             denied_apps_get,
             custom_providers_set,
@@ -559,44 +576,56 @@ mod tests {
     }
 
     #[test]
-    fn denied_apps_key_is_reserved_to_the_core() {
+    fn reserved_keys_are_refused_by_settings_set() {
         assert!(check_settings_key(DENIED_APPS_KEY).is_err());
+        assert!(check_settings_key(agent::TEXT_SHORTCUT_KEY).is_err());
         assert!(check_settings_key("app.autostart").is_ok());
     }
 
     #[test]
-    fn confirm_answer_only_from_orb_window() {
-        assert!(check_confirm_window("orb").is_ok());
-        for label in ["main", "settings", "Orb", ""] {
-            assert!(check_confirm_window(label).is_err(), "{label}");
+    fn custom_providers_only_from_settings_window() {
+        assert!(check_provider_binding_window("settings").is_ok());
+        for label in ["orb", "bubble", "ask", "Settings", ""] {
+            assert!(check_provider_binding_window(label).is_err(), "{label}");
         }
     }
 
     #[test]
-    fn custom_providers_only_from_orb_window() {
-        assert!(check_provider_binding_window("orb").is_ok());
-        assert!(check_provider_binding_window("settings").is_err());
-        assert!(check_provider_binding_window("").is_err());
-    }
-
-    #[test]
-    fn provider_binding_settings_only_from_orb_window() {
+    fn provider_binding_settings_only_from_settings_window() {
         for key in [
             "models.custom",
             "models.dashscope.base_url",
             "models.provider.x",
         ] {
-            assert!(check_settings_write("orb", key).is_ok(), "{key}");
-            assert!(check_settings_write("other", key).is_err(), "{key}");
+            assert!(check_settings_write("settings", key).is_ok(), "{key}");
+            for label in ["orb", "bubble", "ask"] {
+                assert!(check_settings_write(label, key).is_err(), "{label} {key}");
+            }
         }
-        assert!(check_settings_write("other", "models.roles").is_ok());
-        assert!(check_settings_write("orb", "legba.denied_apps").is_err());
+        assert!(check_settings_write("settings", "models.roles").is_ok());
+        assert!(check_settings_write("settings", "legba.denied_apps").is_err());
     }
 
     #[test]
-    fn denied_apps_set_only_from_orb_window() {
-        assert!(check_denied_apps_window("orb").is_ok());
-        for label in ["main", "settings", "Orb", ""] {
+    fn orb_writes_only_its_position_and_other_windows_nothing() {
+        assert!(check_settings_write("orb", ORB_POSITION_KEY).is_ok());
+        assert!(check_settings_write("orb", "models.roles").is_err());
+        for label in ["bubble", "ask", ""] {
+            assert!(
+                check_settings_write(label, "models.roles").is_err(),
+                "{label}"
+            );
+            assert!(
+                check_settings_write(label, ORB_POSITION_KEY).is_err(),
+                "{label}"
+            );
+        }
+    }
+
+    #[test]
+    fn denied_apps_set_only_from_settings_window() {
+        assert!(check_denied_apps_window("settings").is_ok());
+        for label in ["orb", "bubble", "ask", "main", ""] {
             assert!(check_denied_apps_window(label).is_err(), "{label}");
         }
     }
