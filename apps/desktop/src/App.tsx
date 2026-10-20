@@ -2,6 +2,7 @@ import { useCallback, useEffect, useRef, useState } from 'react';
 import { invoke } from '@tauri-apps/api/core';
 import { listen } from '@tauri-apps/api/event';
 import { getCurrentWindow } from '@tauri-apps/api/window';
+import { getCurrentWebviewWindow } from '@tauri-apps/api/webviewWindow';
 import type { BrainStatus, VoiceEvent } from '@ifa/protocol';
 import fr from './i18n/fr.json';
 import { Orb } from './orb/Orb';
@@ -36,7 +37,8 @@ export function App() {
   useEffect(() => {
     const store = createVoiceStore();
     const unsubscribe = store.subscribe(setVoice);
-    const unlisten = listen<VoiceEvent>('voice-event', (e) => store.dispatch(e.payload));
+    // Scoped to the orb window: the core sends the transcribed command to it alone.
+    const unlisten = getCurrentWebviewWindow().listen<VoiceEvent>('voice-event', (e) => store.dispatch(e.payload));
     const timer = window.setInterval(() => store.expire(), 250);
     return () => {
       unsubscribe();

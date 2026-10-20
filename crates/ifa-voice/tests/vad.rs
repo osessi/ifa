@@ -111,6 +111,28 @@ fn long_speech_is_cut_at_15s() {
 }
 
 #[test]
+fn a_probability_equal_to_the_open_threshold_is_speech() {
+    let cfg = SegmenterCfg::default();
+    let mut segmenter = Segmenter::new(cfg);
+    let frame = tone(0.3);
+    let mut out = Vec::new();
+    // Exactement au seuil d'ouverture : la parole commence et compte comme parole.
+    for _ in 0..10 {
+        out.extend(segmenter.push(&frame, cfg.open));
+    }
+    assert!(segmenter.in_speech(), "prob = open ouvre le segment");
+    for _ in 0..10 {
+        out.extend(segmenter.push(&[0.0; FRAME], 0.0));
+    }
+    assert_eq!(out.len(), 1);
+    assert_eq!(
+        out[0].speech_ms,
+        10 * 32,
+        "les 10 trames au seuil sont de la parole"
+    );
+}
+
+#[test]
 fn segmenter_applies_hysteresis_pre_roll_and_min_silence() {
     let mut segmenter = Segmenter::new(SegmenterCfg::default());
     let frame = tone(0.3);

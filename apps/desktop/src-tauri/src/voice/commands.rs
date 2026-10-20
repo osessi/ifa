@@ -8,8 +8,9 @@ use tauri::{AppHandle, Emitter, Manager, Runtime, State, WebviewUrl, WebviewWind
 use tauri_plugin_global_shortcut::{GlobalShortcutExt, Shortcut, ShortcutState};
 
 use super::{
-    greeting_text, parse_shortcut, reply_text, Backend, Hooks, VoiceHub, VoiceInfoDto, VoiceStatus,
-    DEFAULT_PTT_SHORTCUT, GREETING_KEY, PTT_SHORTCUT_KEY, TTS_VOICE_KEY,
+    enroll_window_title, greeting_text, parse_shortcut, reply_text, settings_window_title,
+    voice_event_windows, Backend, Hooks, VoiceHub, VoiceInfoDto, VoiceStatus, DEFAULT_PTT_SHORTCUT,
+    ENROLL_WINDOW, GREETING_KEY, PTT_SHORTCUT_KEY, SETTINGS_WINDOW, TTS_VOICE_KEY,
 };
 use crate::brain::{BrainStatus, InboundHandler, Supervisor};
 
@@ -23,11 +24,15 @@ pub fn create_hub(app: &AppHandle, backend: Arc<dyn Backend>) -> VoiceHub {
     VoiceHub::new(
         backend,
         Hooks {
+            // Chaque événement ne part que vers les fenêtres qui en ont l'usage (elles
+            // l'écoutent sur leur propre cible, `getCurrentWebviewWindow().listen`).
             emit_voice: Box::new(move |e| {
-                let _ = voice.emit("voice-event", &e);
+                for window in voice_event_windows(&e) {
+                    let _ = voice.emit_to(*window, "voice-event", &e);
+                }
             }),
             emit_enroll: Box::new(move |e| {
-                let _ = enroll.emit("voice-enroll", &e);
+                let _ = enroll.emit_to(ENROLL_WINDOW, "voice-enroll", &e);
             }),
             utterance: Box::new(move |u| {
                 let app = utterance.clone();
@@ -103,7 +108,7 @@ pub fn shortcut_plugin<R: Runtime>() -> tauri::plugin::TauriPlugin<R> {
 /// n'est encore enregistré (le raccourci des réglages, s'il est arrivé avant, l'emporte).
 fn register_shortcut(app: &AppHandle, shortcut: Shortcut, default: bool) -> Result<(), String> {
     let state = app.state::<PttShortcut>();
-    let mut current = state.0.lock().unwrap();
+    let mut current = state.0.lock().unwrap_or_else(|e| e.into_inner());
     if *current == Some(shortcut) || (default && current.is_some()) {
         return Ok(());
     }
@@ -243,12 +248,17 @@ fn open_window(app: &AppHandle, label: &str, title: &str, size: (f64, f64)) -> R
 
 #[tauri::command]
 pub async fn voice_open_settings(app: AppHandle) -> Result<(), String> {
-    open_window(&app, "settings", "Ifa — Voix", (440.0, 600.0))
+    open_window(
+        &app,
+        SETTINGS_WINDOW,
+        settings_window_title(),
+        (440.0, 600.0),
+    )
 }
 
 #[tauri::command]
 pub async fn voice_open_enroll(app: AppHandle) -> Result<(), String> {
-    open_window(&app, "enroll", "Ifa — Enregistrer ma voix", (520.0, 560.0))
+    open_window(&app, ENROLL_WINDOW, enroll_window_title(), (520.0, 560.0))
 }
 
 /// Ouvre le volet « Micro » des réglages du système (macOS).

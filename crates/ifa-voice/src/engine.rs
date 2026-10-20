@@ -1425,7 +1425,8 @@ impl Core {
     }
 
     /// Transcrit une commande acceptée : un mot d'éveil en tête est retiré ; une interruption
-    /// ou une recopie de l'amorce ne donnent rien.
+    /// ou une recopie de l'amorce ne donnent rien ; le texte est borné à
+    /// [`MAX_COMMAND_CHARS`](crate::wake::MAX_COMMAND_CHARS) caractères.
     fn transcribe_command(&mut self, segment: &Segment, score: f32) {
         self.set_state(VoiceState::Transcribing);
         match self
@@ -1439,7 +1440,7 @@ impl Core {
                     WakeMatch::Wake { command } => command,
                     WakeMatch::Stop => String::new(),
                     WakeMatch::None if words(&text) == words(WAKE_PROMPT) => String::new(),
-                    WakeMatch::None => text.trim().to_string(),
+                    WakeMatch::None => crate::wake::capped(text.trim()),
                 };
                 if !text.is_empty() && !self.too_many_words(&segment.pcm, spoken, score) {
                     self.emit(VoiceEvent::Utterance {

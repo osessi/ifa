@@ -149,8 +149,8 @@ fn rest_after<'a>(text: &'a str, last: &Token) -> &'a str {
         .trim_end()
 }
 
-/// Au plus [`MAX_COMMAND_CHARS`] caractères.
-fn capped(command: &str) -> String {
+/// Au plus [`MAX_COMMAND_CHARS`] caractères (aussi pour les commandes sans mot d'éveil).
+pub(crate) fn capped(command: &str) -> String {
     match command.char_indices().nth(MAX_COMMAND_CHARS) {
         Some((end, _)) => command[..end].trim_end().to_string(),
         None => command.to_string(),

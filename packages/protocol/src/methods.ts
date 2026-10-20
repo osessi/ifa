@@ -2,7 +2,11 @@ import { z } from 'zod';
 
 const noParams = z.object({}).strict().optional();
 
-/** Longest spoken command accepted (the core caps a transcript at 400 characters). */
+/**
+ * Longest `voice.utterance` text the brain accepts. The core already caps every transcript
+ * (after the wake word, push-to-talk and follow-up alike) at 400 characters
+ * (`MAX_COMMAND_CHARS` in `crates/ifa-voice/src/wake.rs`); this bound only rejects malformed input.
+ */
 export const MAX_UTTERANCE_CHARS = 4000;
 /** Longest text the brain may ask the core to speak. */
 export const MAX_REPLY_CHARS = 8000;

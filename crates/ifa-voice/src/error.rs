@@ -13,6 +13,4 @@ pub enum VoiceError {
     Stt(String),
     #[error("erreur de synthèse vocale : {0}")]
     Synth(String),
-    #[error("aucune empreinte vocale enregistrée")]
-    NotEnrolled,
 }

@@ -1,9 +1,7 @@
-//! Tests des sources audio, du rééchantillonnage et du tampon circulaire.
+//! Tests des sources audio et du rééchantillonnage.
 //! Aucun test n'ouvre le micro : `MicSource` n'est vérifié que par compilation.
 
-use ifa_voice::{
-    AudioSource, MicSource, Resampler, Ring, VoiceError, WavSource, FRAME, SAMPLE_RATE,
-};
+use ifa_voice::{AudioSource, MicSource, Resampler, VoiceError, WavSource, FRAME, SAMPLE_RATE};
 use std::path::{Path, PathBuf};
 use std::time::Instant;
 
@@ -138,27 +136,6 @@ fn resampler_48k_to_16k_keeps_duration() {
     }
     r.finish(&mut out).unwrap();
     assert_eq!(out.len(), 16_000);
-}
-
-#[test]
-fn ring_keeps_last_1_5s() {
-    let mut ring = Ring::new();
-    assert!(ring.last(10).is_empty());
-    ring.push(&[1.0, 2.0, 3.0]);
-    assert_eq!(ring.last(10), vec![1.0, 2.0, 3.0]);
-
-    let cap = SAMPLE_RATE as usize * 3 / 2;
-    let data: Vec<f32> = (0..cap + 5000).map(|i| i as f32).collect();
-    ring.push(&data[..7000]);
-    ring.push(&data[7000..]);
-    let all = ring.last(cap + 1000);
-    assert_eq!(all.len(), cap, "capacité 1,5 s");
-    assert_eq!(all, data[data.len() - cap..]);
-    let tail = ring.last(100);
-    assert_eq!(tail, data[data.len() - 100..]);
-    // Un seul gros bloc plus long que la capacité.
-    ring.push(&vec![0.5; cap * 2]);
-    assert!(ring.last(cap).iter().all(|&s| s == 0.5));
 }
 
 #[test]

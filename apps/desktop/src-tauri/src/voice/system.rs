@@ -156,7 +156,12 @@ impl Backend for SystemBackend {
     }
 
     fn load_profile(&self) -> Result<Option<VoiceProfile>, String> {
-        if let Some(cached) = self.cached.lock().unwrap().clone() {
+        if let Some(cached) = self
+            .cached
+            .lock()
+            .unwrap_or_else(|e| e.into_inner())
+            .clone()
+        {
             return Ok(cached);
         }
         let stored = self
@@ -168,7 +173,7 @@ impl Backend for SystemBackend {
             Some(bytes) => Some(VoiceProfile::from_bytes(&bytes).map_err(|e| e.to_string())?),
             None => None,
         };
-        *self.cached.lock().unwrap() = Some(profile.clone());
+        *self.cached.lock().unwrap_or_else(|e| e.into_inner()) = Some(profile.clone());
         Ok(profile)
     }
 
@@ -177,7 +182,7 @@ impl Backend for SystemBackend {
         self.vault()
             .set(VOICEPRINT_ENTRY, &bytes)
             .map_err(|e| e.to_string())?;
-        *self.cached.lock().unwrap() = Some(Some(profile.clone()));
+        *self.cached.lock().unwrap_or_else(|e| e.into_inner()) = Some(Some(profile.clone()));
         Ok(())
     }
 

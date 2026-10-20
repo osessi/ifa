@@ -37,8 +37,7 @@
       "phraseTooShort": "Phrase trop courte : redites-la.",
       "finishing": "Calibrage de votre voix…",
       "done": "Votre voix est enregistrée.",
-      "failed": "L’enregistrement a échoué : {message}",
-      "micDenied": "Ifa n’a pas accès au micro. Autorisez-le dans Réglages Système › Confidentialité et sécurité › Micro, puis réessayez.",
+      "failed": "L’enregistrement a échoué. Recommencez.",
       "listening": "Ifa vous écoute…",
       "phrases": [
         {
@@ -74,7 +73,25 @@
           "text": "Fa, stop."
         }
       ],
-      "authFailed": "Authentification refusée : votre empreinte vocale actuelle est conservée."
+      "errors": {
+        "cancelled": "L’enregistrement a été annulé.",
+        "micDenied": "Ifa n’a pas accès au micro. Autorisez-le dans Réglages Système › Confidentialité et sécurité › Micro, puis réessayez.",
+        "authFailed": "Authentification refusée : votre empreinte vocale actuelle est conservée.",
+        "busy": "Un enregistrement est déjà en cours.",
+        "noSession": "Aucun enregistrement en cours.",
+        "interrupted": "L’enregistrement s’est interrompu. Recommencez.",
+        "micFailed": "Le micro n’a pas pu être ouvert. Vérifiez qu’il est branché, puis recommencez.",
+        "modelsMissing": "Les modèles vocaux manquent.",
+        "engineUnavailable": "Le moteur vocal n’a pas pu démarrer. Réinstallez l’application si le problème persiste.",
+        "storeFailed": "Votre empreinte vocale n’a pas pu être rangée dans le trousseau. Autorisez l’accès puis recommencez.",
+        "notEnoughSpeech": "Ifa n’a pas entendu assez de parole. Lisez le texte à voix haute, plus près du micro.",
+        "phraseTimeout": "Une phrase n’a pas été entendue. Dites-la quand elle s’affiche.",
+        "phraseCount": "Le nombre de phrases reçues est incorrect. Recommencez.",
+        "tooShort": "Une phrase était trop courte. Recommencez en la disant en entier.",
+        "weakVoice": "Votre voix n’est pas assez distincte. Recommencez dans un endroit calme.",
+        "thinMargin": "Votre voix se distingue trop peu d’autres voix. Recommencez dans un endroit calme, d’un ton naturel.",
+        "audio": "Le son du micro n’a pas pu être lu. Recommencez."
+      }
     },
     "settings": {
       "title": "Voix",
@@ -107,6 +124,11 @@
     "impostorPhrases": [
       "Ifa, quelle heure est-il ?",
       "Ifa, ouvre mes documents et lis-moi le dernier message."
-    ]
+    ],
+    "windows": {
+      "settings": "Ifa — Voix",
+      "enroll": "Ifa — Enregistrer ma voix"
+    },
+    "reenrollReason": "remplacer votre empreinte vocale"
   }
 }

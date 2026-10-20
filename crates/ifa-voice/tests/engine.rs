@@ -927,6 +927,42 @@ fn push_to_talk_skips_the_wake_word() {
 }
 
 #[test]
+fn push_to_talk_transcripts_are_capped_like_wake_commands() {
+    let calls = Arc::new(Calls::default());
+    let events = Events::default();
+    let (tx, rx) = unbounded();
+    // Un seul « mot » très long : seule la borne en caractères s'applique.
+    let fakes = Fakes {
+        stt: "a".repeat(3 * ifa_voice::wake::MAX_COMMAND_CHARS),
+        ..Fakes::default()
+    };
+    let engine = VoiceEngine::start(
+        EngineCfg::default(),
+        Box::new(ChannelSource(rx)),
+        fake_deps(fakes, &calls),
+        events.sink(),
+    );
+    assert!(events.wait_for(WAIT, is_state(VoiceState::Idle)));
+    engine.push_to_talk(true);
+    assert!(events.wait_for(WAIT, is_state(VoiceState::Listening)));
+    send_frames(&tx, &frames_of(&wav_pcm("owner_ifa_cmd_1.wav")));
+    std::thread::sleep(Duration::from_millis(300));
+    engine.push_to_talk(false);
+    assert!(events.wait_for(WAIT, is_utterance));
+    engine.shutdown();
+    let texts: Vec<String> = events
+        .all()
+        .into_iter()
+        .filter_map(|e| match e {
+            VoiceEvent::Utterance { text, .. } => Some(text),
+            _ => None,
+        })
+        .collect();
+    assert_eq!(texts.len(), 1);
+    assert_eq!(texts[0].chars().count(), ifa_voice::wake::MAX_COMMAND_CHARS);
+}
+
+#[test]
 fn push_to_talk_still_checks_the_voiceprint() {
     let calls = Arc::new(Calls::default());
     let events = Events::default();

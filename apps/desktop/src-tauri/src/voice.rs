@@ -15,8 +15,11 @@
 //!   tourne sourd pour que la voix d'Ifa reste disponible (bouton « Tester ») ;
 //! - pas d'empreinte → `Disabled(NotEnrolled)` : le micro n'est pas ouvert ;
 //! - micro refusé, restreint ou absent → `Disabled(MicUnavailable)`. L'autorisation est lue
-//!   explicitement (un micro refusé livre des zéros sans erreur). Pas de nouvel essai
-//!   automatique : seulement sur le bouton « Réessayer le micro ».
+//!   explicitement (un micro refusé livre des zéros sans erreur). Refusé ou restreint : pas de
+//!   nouvel essai automatique, seulement sur le bouton « Réessayer le micro ».
+//! - micro autorisé mais perdu (périphérique débranché, flux figé après une veille…) → jusqu'à
+//!   trois réouvertures automatiques espacées ([`MicRetryCfg`] : 1 s, 3 s, 10 s), sans jamais
+//!   rien demander ; ensuite `Disabled(MicUnavailable)` jusqu'au bouton « Réessayer le micro ».
 
 mod auth;
 pub mod commands;
@@ -24,11 +27,12 @@ mod enroll;
 pub mod mic;
 pub mod output;
 pub mod system;
+mod texts;
 
 use std::path::{Path, PathBuf};
 use std::sync::atomic::{AtomicBool, Ordering};
 use std::sync::{Arc, Mutex};
-use std::time::{Duration, SystemTime, UNIX_EPOCH};
+use std::time::{Duration, Instant, SystemTime, UNIX_EPOCH};
 
 use crossbeam_channel::{unbounded, Sender};
 use ifa_voice::calibration::{Thresholds, VoiceProfile};
@@ -37,15 +41,14 @@ use ifa_voice::{
     AudioSource, DisabledReason, Embedder, EngineCfg, EngineDeps, Lang, ProbSource, Segment,
     Transcriber, VoiceEngine, VoiceError, VoiceEvent, VoiceState, WakeDetector, WakeMatch, FRAME,
 };
-use serde::{Deserialize, Serialize};
+use serde::Serialize;
 use serde_json::Value;
 
 pub use enroll::{EnrollCfg, EnrollEvent, Phrase, PhraseKind};
 use mic::{ensure_mic, MicAuth, MicPermission};
 use output::{OutputFactory, ResilientOutput, SharedVoiceSynth};
-
-/// Textes français de l'interface, aussi utilisés par le cœur (salut, phrases d'essai).
-const FR_JSON: &str = include_str!("../../src/i18n/fr.json");
+use texts::fr;
+pub use texts::{enroll_window_title, greeting_text, reenroll_reason, settings_window_title};
 
 /// Réglages de la voix (base du cerveau).
 pub const GREETING_KEY: &str = "voice.greeting";
@@ -63,36 +66,26 @@ const IMPOSTOR_VOICES: usize = 4;
 /// Attente maximale de l'arrêt du moteur quand l'app quitte (le fil principal attend).
 const EXIT_WAIT: Duration = Duration::from_millis(1500);
 
-#[derive(Deserialize)]
-struct FrVoice {
-    greeting: String,
-    #[serde(rename = "impostorPhrases")]
-    impostor_phrases: Vec<String>,
-    enroll: FrEnroll,
+/// Réouverture automatique d'un micro autorisé qui a lâché.
+#[derive(Debug, Clone)]
+pub struct MicRetryCfg {
+    /// Délai avant chaque essai ; leur nombre borne les essais.
+    pub backoff: Vec<Duration>,
+    /// Un micro resté ouvert au moins ce temps avant de lâcher remet le compte à zéro.
+    pub stable_after: Duration,
 }
 
-#[derive(Deserialize)]
-struct FrEnroll {
-    phrases: Vec<Phrase>,
-}
-
-#[derive(Deserialize)]
-struct Fr {
-    voice: FrVoice,
-}
-
-fn fr() -> &'static FrVoice {
-    static FR: std::sync::OnceLock<FrVoice> = std::sync::OnceLock::new();
-    FR.get_or_init(|| {
-        serde_json::from_str::<Fr>(FR_JSON)
-            .expect("fr.json : section voice valide")
-            .voice
-    })
-}
-
-/// Salut du démarrage (spec §11).
-pub fn greeting_text() -> &'static str {
-    &fr().greeting
+impl Default for MicRetryCfg {
+    fn default() -> Self {
+        Self {
+            backoff: vec![
+                Duration::from_secs(1),
+                Duration::from_secs(3),
+                Duration::from_secs(10),
+            ],
+            stable_after: Duration::from_secs(60),
+        }
+    }
 }
 
 // --- DTO vers l'interface ---------------------------------------------------------------------
@@ -191,6 +184,20 @@ impl From<&VoiceEvent> for VoiceEventDto {
                 message: message.clone(),
             },
         }
+    }
+}
+
+/// Fenêtres de l'app (libellés Tauri, aussi dans `tauri.conf.json` et `capabilities/`).
+pub const ORB_WINDOW: &str = "orb";
+pub const SETTINGS_WINDOW: &str = "settings";
+pub const ENROLL_WINDOW: &str = "enroll";
+
+/// Fenêtres qui reçoivent un `voice-event` : la commande transcrite ne va qu'à l'orbe (sa
+/// bulle) ; les réglages ne suivent que les changements d'état.
+pub fn voice_event_windows(event: &VoiceEventDto) -> &'static [&'static str] {
+    match event {
+        VoiceEventDto::State { .. } => &[ORB_WINDOW, SETTINGS_WINDOW],
+        _ => &[ORB_WINDOW],
     }
 }
 
@@ -343,7 +350,7 @@ fn no_models() -> Models {
 }
 
 /// Source d'un micro inutilisable : la première lecture échoue, le moteur passe en
-/// `Disabled(MicUnavailable)` sans relance.
+/// `Disabled(MicUnavailable)` (le hub décide d'une réouverture, voir [`MicRetryCfg`]).
 struct UnavailableMic(String);
 
 impl AudioSource for UnavailableMic {
@@ -355,9 +362,6 @@ impl AudioSource for UnavailableMic {
 // --- hub --------------------------------------------------------------------------------------
 
 type Job = Box<dyn FnOnce(&Arc<Inner>) + Send>;
-
-/// Raison donnée au propriétaire qui remplace son empreinte (Touch ID ou mot de passe).
-const REENROLL_REASON: &str = "remplacer votre empreinte vocale";
 
 struct Session {
     id: u64,
@@ -376,6 +380,12 @@ struct HubState {
     profile_unreadable: bool,
     session: Option<Session>,
     next_session: u64,
+    /// Réouvertures automatiques du micro faites depuis le dernier micro stable.
+    mic_attempts: usize,
+    /// Change à chaque (re)démarrage : un essai programmé avant est périmé.
+    mic_retry_token: u64,
+    /// Dernière ouverture réussie du micro.
+    mic_opened_at: Option<Instant>,
 }
 
 struct Inner {
@@ -388,6 +398,7 @@ struct Inner {
     prewarmed: AtomicBool,
     greeted: AtomicBool,
     enroll_cfg: EnrollCfg,
+    mic_retry: MicRetryCfg,
 }
 
 /// Voix de l'app (état géré par Tauri). Clonage bon marché.
@@ -410,6 +421,15 @@ impl VoiceHub {
     }
 
     pub fn with_enroll_cfg(backend: Arc<dyn Backend>, hooks: Hooks, enroll_cfg: EnrollCfg) -> Self {
+        Self::with_cfg(backend, hooks, enroll_cfg, MicRetryCfg::default())
+    }
+
+    pub fn with_cfg(
+        backend: Arc<dyn Backend>,
+        hooks: Hooks,
+        enroll_cfg: EnrollCfg,
+        mic_retry: MicRetryCfg,
+    ) -> Self {
         let output = ResilientOutput::new(backend.output_factory());
         let inner = Arc::new(Inner {
             backend,
@@ -422,6 +442,9 @@ impl VoiceHub {
                 profile_unreadable: false,
                 session: None,
                 next_session: 0,
+                mic_attempts: 0,
+                mic_retry_token: 0,
+                mic_opened_at: None,
             }),
             control: Mutex::new(None),
             voice: Arc::new(Mutex::new(String::new())),
@@ -429,6 +452,7 @@ impl VoiceHub {
             prewarmed: AtomicBool::new(false),
             greeted: AtomicBool::new(false),
             enroll_cfg,
+            mic_retry,
         });
         let (tx, rx) = unbounded::<Job>();
         let weak = Arc::downgrade(&inner);
@@ -482,7 +506,9 @@ impl VoiceHub {
         }
         self.post(|inner| {
             let (unreadable, enrolling) = {
-                let s = inner.state.lock().unwrap_or_else(|e| e.into_inner());
+                let mut s = inner.state.lock().unwrap_or_else(|e| e.into_inner());
+                // Essai demandé : les réouvertures automatiques repartent de zéro.
+                s.mic_attempts = 0;
                 (s.profile_unreadable, s.session.is_some())
             };
             if enrolling {
@@ -678,7 +704,8 @@ impl Inner {
     fn restart(self: &Arc<Self>, may_ask: bool) {
         self.stop_engine();
         let (profile, unreadable) = {
-            let s = self.state.lock().unwrap_or_else(|e| e.into_inner());
+            let mut s = self.state.lock().unwrap_or_else(|e| e.into_inner());
+            s.mic_retry_token += 1;
             (s.profile.clone(), s.profile_unreadable)
         };
         let mut cfg = EngineCfg::default();
@@ -704,7 +731,11 @@ impl Inner {
         let source: Box<dyn AudioSource> = if voiceprint.is_some() {
             if ensure_mic(self.backend.mic(), may_ask) {
                 match self.backend.open_mic() {
-                    Ok(source) => source,
+                    Ok(source) => {
+                        let mut s = self.state.lock().unwrap_or_else(|e| e.into_inner());
+                        s.mic_opened_at = Some(Instant::now());
+                        source
+                    }
                     Err(e) => Box::new(UnavailableMic(e.to_string())),
                 }
             } else {
@@ -751,8 +782,61 @@ impl Inner {
         self.state.lock().unwrap_or_else(|e| e.into_inner()).engine = Some(engine);
     }
 
+    /// Micro autorisé mais perdu : programme une réouverture, dans la limite de
+    /// [`MicRetryCfg::backoff`]. Jamais de demande d'autorisation (refusé : rien).
+    fn schedule_mic_retry(self: &Arc<Self>) {
+        if self.backend.mic().status() != MicAuth::Authorized {
+            return;
+        }
+        let (delay, token) = {
+            let mut s = self.state.lock().unwrap_or_else(|e| e.into_inner());
+            if s.session.is_some() || s.profile.is_none() || s.deaf.is_some() {
+                return;
+            }
+            if s.mic_opened_at
+                .is_some_and(|t| t.elapsed() >= self.mic_retry.stable_after)
+            {
+                s.mic_attempts = 0;
+            }
+            let Some(&delay) = self.mic_retry.backoff.get(s.mic_attempts) else {
+                log::warn!("micro toujours indisponible : plus de réouverture automatique");
+                return;
+            };
+            s.mic_attempts += 1;
+            s.mic_opened_at = None;
+            (delay, s.mic_retry_token)
+        };
+        log::info!("micro perdu : réouverture dans {} ms", delay.as_millis());
+        let weak = Arc::downgrade(self);
+        let spawned = std::thread::Builder::new()
+            .name("ifa-voice-mic-retry".into())
+            .spawn(move || {
+                std::thread::sleep(delay);
+                if let Some(inner) = weak.upgrade() {
+                    inner.post(move |inner| inner.retry_mic_automatically(token));
+                }
+            });
+        if let Err(e) = spawned {
+            log::warn!("réouverture du micro impossible : {e}");
+        }
+    }
+
+    /// Réouverture programmée : seulement si rien n'a changé depuis (aucun redémarrage,
+    /// enrôlement ou essai de l'utilisateur) et si le micro est toujours autorisé.
+    fn retry_mic_automatically(self: &Arc<Self>, token: u64) {
+        let still_lost = {
+            let s = self.state.lock().unwrap_or_else(|e| e.into_inner());
+            s.mic_retry_token == token
+                && s.session.is_none()
+                && s.state == (StateName::Disabled, Some(Reason::MicUnavailable))
+        };
+        if still_lost && self.backend.mic().status() == MicAuth::Authorized {
+            self.restart(false);
+        }
+    }
+
     /// Événement du moteur (sur son fil).
-    fn on_event(&self, event: VoiceEvent) {
+    fn on_event(self: &Arc<Self>, event: VoiceEvent) {
         let mut dto = VoiceEventDto::from(&event);
         match &event {
             VoiceEvent::State(state) => {
@@ -772,6 +856,14 @@ impl Inner {
                     }
                     s.profile.is_some()
                 };
+                if dto
+                    == (VoiceEventDto::State {
+                        state: StateName::Disabled,
+                        reason: Some(Reason::MicUnavailable),
+                    })
+                {
+                    self.schedule_mic_retry();
+                }
                 if *state == VoiceState::Idle
                     && enrolled
                     && !self.greeted.swap(true, Ordering::AcqRel)
@@ -816,25 +908,23 @@ impl Inner {
             .session
             .is_some()
         {
-            return Err("enrôlement déjà en cours".into());
+            return Err(ENROLL_BUSY.into());
         }
         if !ensure_mic(self.backend.mic(), true) {
-            return Err("micDenied".into());
+            return Err(ENROLL_MIC_DENIED.into());
         }
         let vad = self
             .backend
             .enroll_vad()
-            .map_err(|e| match deaf_reason(&e) {
-                Reason::ModelsMissing => "modelsMissing".to_string(),
-                _ => "engineUnavailable".to_string(),
-            })?;
+            .map_err(|e| enroll_message(&enroll::EnrollError::Voice(e)))?;
         // Le moteur libère le micro et se tait pendant l'enrôlement.
         self.stop_engine();
         let mut source = match self.backend.open_mic() {
             Ok(source) => source,
             Err(e) => {
+                log::warn!("enrôlement : micro non ouvert : {e}");
                 self.restart(false);
-                return Err(e.to_string());
+                return Err(ENROLL_MIC_FAILED.into());
             }
         };
         let cancel = Arc::new(AtomicBool::new(false));
@@ -873,7 +963,7 @@ impl Inner {
                 drop(source);
                 let failed = result.is_err();
                 if let Err(message) = &result {
-                    if message != "cancelled" {
+                    if message != ENROLL_CANCELLED {
                         emit(EnrollEvent::Failed {
                             message: message.clone(),
                         });
@@ -894,35 +984,43 @@ impl Inner {
                     }
                 }
             })
-            .map_err(|e| e.to_string())?;
+            .map_err(|e| {
+                log::warn!("enrôlement : fil de capture impossible : {e}");
+                ENROLL_ENGINE_UNAVAILABLE.to_string()
+            })?;
         Ok(())
     }
 
     fn enroll_finish(self: &Arc<Self>) -> Result<(), String> {
-        // La session reste en place pendant l'attente : `voice_enroll_cancel` peut l'arrêter.
-        let done = self
+        // La session reste en place jusqu'au bout (attente, calcul, authentification) :
+        // `voice_enroll_cancel` peut l'annuler tant que l'empreinte n'est pas rangée.
+        let (id, done, cancel) = self
             .state
             .lock()
-            .unwrap()
+            .unwrap_or_else(|e| e.into_inner())
             .session
             .as_ref()
-            .map(|s| s.done.clone())
-            .ok_or("aucun enrôlement en cours")?;
-        let captured = done.recv().map_err(|_| "enrôlement interrompu".to_string());
-        let (session, replacing) = {
-            let mut s = self.state.lock().unwrap_or_else(|e| e.into_inner());
+            .map(|s| (s.id, s.done.clone(), Arc::clone(&s.cancel)))
+            .ok_or(ENROLL_NO_SESSION)?;
+        let captured = done.recv().map_err(|_| ENROLL_INTERRUPTED.to_string());
+        let (open, replacing) = {
+            let s = self.state.lock().unwrap_or_else(|e| e.into_inner());
             // Un coffre illisible contient peut-être une empreinte : même protection.
             (
-                s.session.take(),
+                s.session.as_ref().is_some_and(|s| s.id == id),
                 s.profile.is_some() || s.profile_unreadable,
             )
         };
-        if session.is_none() {
-            // Annulé pendant l'attente : la voix a déjà été relancée.
-            return Err("cancelled".into());
+        if !open {
+            // Close pendant l'attente : la voix a déjà été relancée.
+            return Err(ENROLL_CANCELLED.into());
         }
+        let cancelled = || cancel.load(Ordering::Acquire);
         let result = captured.and_then(|c| c).and_then(|captured| {
-            let mut model = self.backend.speaker().map_err(|e| e.to_string())?;
+            let mut model = self.backend.speaker().map_err(|e| {
+                log::warn!("enrôlement : empreinte indisponible : {e}");
+                enroll_error_code(&enroll::EnrollError::Voice(e)).to_string()
+            })?;
             let mut synth = self.backend.synth();
             let impostors = enroll::impostor_clips(
                 synth.as_mut(),
@@ -932,17 +1030,33 @@ impl Inner {
             );
             let profile = enroll::build_profile(model.as_mut(), &captured, impostors)
                 .map_err(|e| enroll_message(&e))?;
+            if cancelled() {
+                return Err(ENROLL_CANCELLED.into());
+            }
             // Remplacer l'empreinte du propriétaire exige qu'il s'authentifie (Touch ID ou mot
             // de passe) ; le premier enrôlement, non.
-            if replacing && !self.backend.authenticate_owner(REENROLL_REASON) {
-                return Err("authFailed".to_string());
+            if replacing && !self.backend.authenticate_owner(reenroll_reason()) {
+                return Err(ENROLL_AUTH_FAILED.to_string());
             }
-            self.backend.store_profile(&profile)?;
+            // Annulé pendant l'authentification : rien n'est rangé.
+            if cancelled() {
+                return Err(ENROLL_CANCELLED.into());
+            }
+            self.backend.store_profile(&profile).map_err(|e| {
+                log::error!("empreinte vocale non rangée dans le coffre : {e}");
+                ENROLL_STORE_FAILED.to_string()
+            })?;
             let mut s = self.state.lock().unwrap_or_else(|e| e.into_inner());
             s.profile = Some(profile);
             s.profile_unreadable = false;
             Ok(())
         });
+        {
+            let mut s = self.state.lock().unwrap_or_else(|e| e.into_inner());
+            if s.session.as_ref().is_some_and(|s| s.id == id) {
+                s.session = None;
+            }
+        }
         // Nouvelle empreinte ou ancienne, la voix repart ; le micro vient d'être autorisé.
         self.greeted.store(true, Ordering::Release);
         self.restart(false);
@@ -950,14 +1064,78 @@ impl Inner {
     }
 }
 
-/// Message d'échec de l'enrôlement pour l'interface : un code (`micDenied`, `cancelled`) ou un
-/// texte.
-fn enroll_message(e: &enroll::EnrollError) -> String {
+// Codes d'échec de l'enrôlement, traduits par l'interface (`voice.enroll.errors` de fr.json).
+const ENROLL_CANCELLED: &str = "cancelled";
+const ENROLL_MIC_DENIED: &str = "micDenied";
+const ENROLL_AUTH_FAILED: &str = "authFailed";
+const ENROLL_BUSY: &str = "busy";
+const ENROLL_NO_SESSION: &str = "noSession";
+const ENROLL_INTERRUPTED: &str = "interrupted";
+const ENROLL_MIC_FAILED: &str = "micFailed";
+const ENROLL_MODELS_MISSING: &str = "modelsMissing";
+const ENROLL_ENGINE_UNAVAILABLE: &str = "engineUnavailable";
+const ENROLL_STORE_FAILED: &str = "storeFailed";
+const ENROLL_NOT_ENOUGH_SPEECH: &str = "notEnoughSpeech";
+const ENROLL_PHRASE_TIMEOUT: &str = "phraseTimeout";
+const ENROLL_PHRASE_COUNT: &str = "phraseCount";
+const ENROLL_TOO_SHORT: &str = "tooShort";
+const ENROLL_WEAK_VOICE: &str = "weakVoice";
+const ENROLL_THIN_MARGIN: &str = "thinMargin";
+const ENROLL_AUDIO: &str = "audio";
+
+/// Tous les codes d'échec que l'enrôlement peut rendre (chacun a son texte dans fr.json).
+pub const ENROLL_ERROR_CODES: &[&str] = &[
+    ENROLL_CANCELLED,
+    ENROLL_MIC_DENIED,
+    ENROLL_AUTH_FAILED,
+    ENROLL_BUSY,
+    ENROLL_NO_SESSION,
+    ENROLL_INTERRUPTED,
+    ENROLL_MIC_FAILED,
+    ENROLL_MODELS_MISSING,
+    ENROLL_ENGINE_UNAVAILABLE,
+    ENROLL_STORE_FAILED,
+    ENROLL_NOT_ENOUGH_SPEECH,
+    ENROLL_PHRASE_TIMEOUT,
+    ENROLL_PHRASE_COUNT,
+    ENROLL_TOO_SHORT,
+    ENROLL_WEAK_VOICE,
+    ENROLL_THIN_MARGIN,
+    ENROLL_AUDIO,
+];
+
+/// Code d'échec de l'enrôlement pour l'interface (le détail technique va au journal).
+fn enroll_error_code(e: &enroll::EnrollError) -> &'static str {
+    use enroll::EnrollError as E;
+    use ifa_voice::calibration::CalibrationError as C;
+    let voice = |v: &VoiceError| match v {
+        VoiceError::ModelMissing(_) => ENROLL_MODELS_MISSING,
+        VoiceError::Audio(_) => ENROLL_AUDIO,
+        _ => ENROLL_ENGINE_UNAVAILABLE,
+    };
     match e {
-        enroll::EnrollError::MicSilent => "micDenied".into(),
-        enroll::EnrollError::Cancelled => "cancelled".into(),
-        other => other.to_string(),
+        E::Cancelled => ENROLL_CANCELLED,
+        E::MicSilent => ENROLL_MIC_DENIED,
+        E::NotEnoughSpeech => ENROLL_NOT_ENOUGH_SPEECH,
+        E::PhraseTimeout(_) => ENROLL_PHRASE_TIMEOUT,
+        E::Voice(v) => voice(v),
+        E::Calibration(c) => match c {
+            C::PhraseCount { .. } => ENROLL_PHRASE_COUNT,
+            C::TooShort { .. } => ENROLL_TOO_SHORT,
+            C::WeakVoice { .. } => ENROLL_WEAK_VOICE,
+            C::ThinMargin { .. } => ENROLL_THIN_MARGIN,
+            C::Voice(v) => voice(v),
+        },
     }
+}
+
+/// Code d'échec pour l'interface ; le détail (jamais d'audio ni de texte dicté) va au journal.
+fn enroll_message(e: &enroll::EnrollError) -> String {
+    let code = enroll_error_code(e);
+    if code != ENROLL_CANCELLED {
+        log::warn!("enrôlement en échec : {e}");
+    }
+    code.to_string()
 }
 
 fn apply_thresholds(cfg: &mut EngineCfg, t: &Thresholds) {

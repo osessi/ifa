@@ -713,9 +713,14 @@ fn owner_cmd_triggers_wake() {
 }
 
 #[test]
-#[ignore = "exige melspectrogram.onnx, embedding_model.onnx et ONNX Runtime (IFA_MODELS_DIR)"]
+#[ignore = "exige melspectrogram.onnx, embedding_model.onnx (étape 2b) et ONNX Runtime (IFA_MODELS_DIR)"]
 fn oww_embedder_streams_one_embedding_per_chunk() {
     let Some(paths) = models_dir() else { return };
+    // Les modèles openWakeWord ne sont listés dans scripts/models.json qu'à partir de l'étape 2b.
+    if !paths.mel().exists() || !paths.oww_embedding().exists() {
+        eprintln!("modèles openWakeWord absents (ajoutés à l'étape 2b) : test ignoré");
+        return;
+    }
     init_onnx(&paths.onnxruntime_dylib()).expect("init ONNX Runtime");
     let mut embedder = OwwEmbedder::new(&paths).expect("openWakeWord");
     assert!(matches!(

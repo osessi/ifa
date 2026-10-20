@@ -73,6 +73,15 @@ impl AudioSource for ChannelMic {
     }
 }
 
+/// Micro qui lâche à la première lecture (périphérique débranché, flux figé).
+struct FailingMic;
+
+impl AudioSource for FailingMic {
+    fn next_frame(&mut self) -> Result<Option<[f32; FRAME]>, VoiceError> {
+        Err(VoiceError::Audio("micro débranché".into()))
+    }
+}
+
 struct LoudIsSpeech;
 impl ProbSource for LoudIsSpeech {
     fn prob(&mut self, frame: &[f32]) -> Result<f32, VoiceError> {
@@ -167,6 +176,8 @@ struct Fake {
     /// Micros à rendre, dans l'ordre ; ensuite un micro silencieux.
     mics: Mutex<VecDeque<ChannelMic>>,
     opens: AtomicUsize,
+    /// Nombre des prochaines ouvertures qui rendent un micro qui lâche aussitôt.
+    failing_opens: AtomicUsize,
     renders: Renders,
     plays: Arc<AtomicUsize>,
     command: String,
@@ -177,6 +188,8 @@ struct Fake {
     /// Réponse de l'authentification du propriétaire, et nombre de demandes.
     auth_grant: AtomicBool,
     auths: AtomicUsize,
+    /// Annule l'enrôlement de cette voix pendant l'authentification (une fois).
+    cancel_on_auth: Mutex<Option<VoiceHub>>,
 }
 
 impl Fake {
@@ -191,6 +204,7 @@ impl Fake {
             profile: Mutex::new(profile),
             mics: Mutex::default(),
             opens: AtomicUsize::new(0),
+            failing_opens: AtomicUsize::new(0),
             renders: Renders::default(),
             plays: Arc::default(),
             command: "quelle heure est-il ?".into(),
@@ -198,6 +212,7 @@ impl Fake {
             profile_error: AtomicBool::new(false),
             auth_grant: AtomicBool::new(true),
             auths: AtomicUsize::new(0),
+            cancel_on_auth: Mutex::new(None),
         })
     }
 
@@ -227,6 +242,13 @@ impl Backend for Fake {
     }
     fn open_mic(&self) -> Result<Box<dyn AudioSource>, VoiceError> {
         self.opens.fetch_add(1, Ordering::SeqCst);
+        if self
+            .failing_opens
+            .try_update(Ordering::SeqCst, Ordering::SeqCst, |n| n.checked_sub(1))
+            .is_ok()
+        {
+            return Ok(Box::new(FailingMic));
+        }
         let mic = self.mics.lock().unwrap().pop_front().unwrap_or_else(|| {
             let (tx, rx) = unbounded();
             std::mem::forget(tx);
@@ -287,6 +309,9 @@ impl Backend for Fake {
     }
     fn authenticate_owner(&self, _reason: &str) -> bool {
         self.auths.fetch_add(1, Ordering::SeqCst);
+        if let Some(hub) = self.cancel_on_auth.lock().unwrap().take() {
+            hub.enroll_cancel();
+        }
         self.auth_grant.load(Ordering::SeqCst)
     }
 }
@@ -313,6 +338,18 @@ fn hub(backend: Arc<Fake>) -> (VoiceHub, Arc<Seen>) {
 }
 
 fn hub_with(backend: Arc<Fake>, cfg: EnrollCfg) -> (VoiceHub, Arc<Seen>) {
+    hub_full(backend, cfg, MicRetryCfg::default())
+}
+
+fn hub_retry(backend: Arc<Fake>, backoff_ms: [u64; 3]) -> (VoiceHub, Arc<Seen>) {
+    let retry = MicRetryCfg {
+        backoff: backoff_ms.map(Duration::from_millis).to_vec(),
+        stable_after: Duration::from_secs(3600),
+    };
+    hub_full(backend, EnrollCfg::default(), retry)
+}
+
+fn hub_full(backend: Arc<Fake>, cfg: EnrollCfg, retry: MicRetryCfg) -> (VoiceHub, Arc<Seen>) {
     let seen = Arc::new(Seen::default());
     let (a, b, c, d) = (
         Arc::clone(&seen),
@@ -328,7 +365,7 @@ fn hub_with(backend: Arc<Fake>, cfg: EnrollCfg) -> (VoiceHub, Arc<Seen>) {
             d.greets.fetch_add(1, Ordering::SeqCst);
         }),
     };
-    (VoiceHub::with_enroll_cfg(backend, hooks, cfg), seen)
+    (VoiceHub::with_cfg(backend, hooks, cfg, retry), seen)
 }
 
 fn state(state: StateName, reason: Option<Reason>) -> VoiceEventDto {
@@ -648,6 +685,71 @@ fn texts_come_from_fr_json() {
     let stops = phrases.len() - commands;
     assert!(ifa_voice::calibration::COMMANDS.contains(&commands));
     assert!(ifa_voice::calibration::STOPS.contains(&stops));
+}
+
+#[test]
+fn window_titles_auth_reason_and_enroll_errors_come_from_fr_json() {
+    assert_eq!(settings_window_title(), "Ifa — Voix");
+    assert_eq!(enroll_window_title(), "Ifa — Enregistrer ma voix");
+    assert_eq!(reenroll_reason(), "remplacer votre empreinte vocale");
+    let fr: Value = serde_json::from_str(texts::FR_JSON).unwrap();
+    let errors = &fr["voice"]["enroll"]["errors"];
+    for code in ENROLL_ERROR_CODES {
+        assert!(
+            errors[code].as_str().is_some_and(|t| !t.is_empty()),
+            "fr.json : voice.enroll.errors.{code} manquant"
+        );
+    }
+}
+
+#[test]
+fn enroll_failures_are_reported_as_codes() {
+    use ifa_voice::calibration::CalibrationError;
+    let cases = [
+        (enroll::EnrollError::MicSilent, "micDenied"),
+        (enroll::EnrollError::NotEnoughSpeech, "notEnoughSpeech"),
+        (enroll::EnrollError::PhraseTimeout(2), "phraseTimeout"),
+        (
+            enroll::EnrollError::Calibration(CalibrationError::WeakVoice { mean: 0.6 }),
+            "weakVoice",
+        ),
+        (
+            enroll::EnrollError::Voice(VoiceError::ModelMissing("x".into())),
+            "modelsMissing",
+        ),
+        (
+            enroll::EnrollError::Voice(VoiceError::Onnx("x".into())),
+            "engineUnavailable",
+        ),
+    ];
+    for (error, code) in cases {
+        assert_eq!(enroll_message(&error), code);
+        assert!(ENROLL_ERROR_CODES.contains(&code));
+    }
+}
+
+#[test]
+fn utterances_go_to_the_orb_window_only() {
+    let utterance = VoiceEventDto::Utterance {
+        text: "secret".into(),
+        lang: "fr".into(),
+        score: 0.9,
+    };
+    assert_eq!(voice_event_windows(&utterance), [ORB_WINDOW]);
+    assert_eq!(
+        voice_event_windows(&state(StateName::Idle, None)),
+        [ORB_WINDOW, SETTINGS_WINDOW]
+    );
+    for other in [
+        VoiceEventDto::Rejected { score: 0.1 },
+        VoiceEventDto::AwaitingCommand,
+        VoiceEventDto::StopRequested,
+        VoiceEventDto::Error {
+            message: "x".into(),
+        },
+    ] {
+        assert_eq!(voice_event_windows(&other), [ORB_WINDOW], "{other:?}");
+    }
 }
 
 #[test]
@@ -1010,5 +1112,120 @@ fn a_panic_holding_the_state_lock_does_not_break_the_hub() {
     hub.start();
     assert!(eventually(|| backend.opens() == 1));
     assert!(eventually(|| hub.status().state == StateName::Idle));
+    hub.shutdown();
+}
+
+// --- réouverture automatique du micro -----------------------------------------------------------
+
+#[test]
+fn a_lost_authorized_mic_is_reopened_automatically() {
+    let backend = Fake::new(MicAuth::Authorized, true, true, Some(profile()));
+    backend.failing_opens.store(2, Ordering::SeqCst);
+    let (hub, seen) = hub_retry(Arc::clone(&backend), [10, 20, 30]);
+    hub.start();
+    assert!(
+        eventually(|| backend.opens() == 3),
+        "deux micros perdus, le troisième tient"
+    );
+    assert!(eventually(|| hub.status().state == StateName::Idle));
+    std::thread::sleep(Duration::from_millis(200));
+    assert_eq!(backend.opens(), 3, "plus d'essai une fois le micro revenu");
+    assert_eq!(backend.requests(), 0, "jamais de demande d'autorisation");
+    assert!(seen.voice().contains(&disabled(Reason::MicUnavailable)));
+    hub.shutdown();
+}
+
+#[test]
+fn automatic_mic_reopens_stop_after_three_tries_until_the_user_retries() {
+    let backend = Fake::new(MicAuth::Authorized, true, true, Some(profile()));
+    backend.failing_opens.store(usize::MAX, Ordering::SeqCst);
+    let (hub, _seen) = hub_retry(Arc::clone(&backend), [10, 20, 30]);
+    hub.start();
+    assert!(
+        eventually(|| backend.opens() == 4),
+        "ouverture + trois essais"
+    );
+    assert!(eventually(
+        || hub.status().reason == Some(Reason::MicUnavailable)
+    ));
+    std::thread::sleep(Duration::from_millis(300));
+    assert_eq!(backend.opens(), 4, "pas de quatrième essai automatique");
+    assert_eq!(hub.status().reason, Some(Reason::MicUnavailable));
+
+    // Bouton « Réessayer » : un essai, puis de nouveau trois réouvertures automatiques.
+    hub.retry_mic().unwrap();
+    assert!(eventually(|| backend.opens() == 8));
+    std::thread::sleep(Duration::from_millis(300));
+    assert_eq!(backend.opens(), 8);
+    assert_eq!(backend.requests(), 0);
+    hub.shutdown();
+}
+
+#[test]
+fn a_lost_mic_is_not_reopened_once_access_is_withdrawn() {
+    let backend = Fake::new(MicAuth::Authorized, true, true, Some(profile()));
+    backend.failing_opens.store(usize::MAX, Ordering::SeqCst);
+    let (hub, seen) = hub_retry(Arc::clone(&backend), [300, 300, 300]);
+    hub.start();
+    assert!(eventually(|| seen
+        .voice()
+        .contains(&disabled(Reason::MicUnavailable))));
+    // Accès retiré dans les réglages du système avant l'essai programmé.
+    *backend.mic.status.lock().unwrap() = MicAuth::Denied;
+    std::thread::sleep(Duration::from_millis(700));
+    assert_eq!(backend.opens(), 1, "micro refusé : aucune réouverture");
+    assert_eq!(backend.requests(), 0);
+    hub.shutdown();
+}
+
+#[test]
+fn a_pending_automatic_reopen_is_dropped_by_a_user_retry() {
+    let backend = Fake::new(MicAuth::Authorized, true, true, Some(profile()));
+    backend.failing_opens.store(1, Ordering::SeqCst);
+    let (hub, seen) = hub_retry(Arc::clone(&backend), [300, 300, 300]);
+    hub.start();
+    assert!(eventually(|| seen
+        .voice()
+        .contains(&disabled(Reason::MicUnavailable))));
+    hub.retry_mic().unwrap();
+    assert!(eventually(|| backend.opens() == 2));
+    assert!(eventually(|| hub.status().state == StateName::Idle));
+    std::thread::sleep(Duration::from_millis(600));
+    assert_eq!(backend.opens(), 2, "l'essai programmé est périmé");
+    hub.shutdown();
+}
+
+#[test]
+fn a_cancel_during_the_owner_check_keeps_the_previous_voiceprint() {
+    let backend = Fake::new(MicAuth::Authorized, true, true, Some(profile()));
+    let _engine_mic = backend.feed();
+    let tx = backend.feed();
+    let (hub, seen) = hub(Arc::clone(&backend));
+    *backend.cancel_on_auth.lock().unwrap() = Some(hub.clone());
+    let rt = tokio::runtime::Builder::new_current_thread()
+        .enable_all()
+        .build()
+        .unwrap();
+    hub.start();
+    assert!(eventually(|| backend.opens() == 1));
+    wait_until(&rt, hub.enroll_start()).unwrap();
+    send(&tx, enrollment_frames());
+    assert!(eventually(|| seen
+        .enroll()
+        .contains(&EnrollEvent::Captured)));
+    let result = wait_until(&rt, hub.enroll_finish());
+    assert_eq!(result, Err("cancelled".to_string()));
+    assert_eq!(
+        backend.auths.load(Ordering::SeqCst),
+        1,
+        "authentifié, puis annulé"
+    );
+    assert_eq!(
+        backend.profile.lock().unwrap().clone(),
+        Some(profile()),
+        "rien n'est rangé après l'annulation"
+    );
+    assert!(eventually(|| hub.status().state == StateName::Idle));
+    assert!(!hub.status().enrolling);
     hub.shutdown();
 }

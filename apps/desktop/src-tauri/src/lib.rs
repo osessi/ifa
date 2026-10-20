@@ -263,7 +263,7 @@ pub fn run() {
         ])
         // Fermer la fenêtre d'enrôlement l'annule (la voix repart avec l'ancienne empreinte).
         .on_window_event(|window, event| {
-            if window.label() == "enroll" && matches!(event, WindowEvent::Destroyed) {
+            if window.label() == voice::ENROLL_WINDOW && matches!(event, WindowEvent::Destroyed) {
                 if let Some(hub) = window.app_handle().try_state::<VoiceHub>() {
                     hub.enroll_cancel();
                 }

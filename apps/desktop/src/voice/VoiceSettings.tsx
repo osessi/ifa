@@ -1,7 +1,7 @@
 import { useCallback, useEffect, useState } from 'react';
 import { invoke } from '@tauri-apps/api/core';
-import { listen } from '@tauri-apps/api/event';
-import type { VoiceDisabledReason, VoiceStateName } from '@ifa/protocol';
+import { getCurrentWebviewWindow } from '@tauri-apps/api/webviewWindow';
+import type { VoiceDisabledReason, VoiceEvent, VoiceStateName } from '@ifa/protocol';
 import fr from '../i18n/fr.json';
 
 /** Reply of `voice_status`. Mirrors `VoiceStatus` in `src-tauri/src/voice.rs`. */
@@ -54,7 +54,11 @@ export function VoiceSettings() {
     void setting<string>('voice.ptt_shortcut', DEFAULT_SHORTCUT).then((v) =>
       setShortcut(typeof v === 'string' ? v : DEFAULT_SHORTCUT),
     );
-    const unlisten = listen('voice-event', refresh);
+    // Scoped to this window (the core sends it state changes only); the status is fetched
+    // again only when the voice state changes.
+    const unlisten = getCurrentWebviewWindow().listen<VoiceEvent>('voice-event', (e) => {
+      if (e.payload.kind === 'state') refresh();
+    });
     return () => void unlisten.then((f) => f());
   }, [refresh]);
 

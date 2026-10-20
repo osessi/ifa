@@ -24,7 +24,7 @@ cargo test --workspace
 
 ## Modèles
 
-Les modèles de la chaîne vocale (VAD, mot d'éveil, empreinte vocale, whisper) et ONNX Runtime ne sont pas versionnés : `scripts/models.json` liste leurs URL, licences et empreintes SHA-256.
+Les modèles de la chaîne vocale (VAD, empreinte vocale, whisper) et ONNX Runtime ne sont pas versionnés : `scripts/models.json` liste leurs URL, licences et empreintes SHA-256.
 
 ```sh
 node scripts/fetch-models.mjs                # dossier de développement de l'app (affiché à la fin)

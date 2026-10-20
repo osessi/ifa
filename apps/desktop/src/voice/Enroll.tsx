@@ -1,6 +1,6 @@
 import { useCallback, useEffect, useRef, useState } from 'react';
 import { invoke } from '@tauri-apps/api/core';
-import { listen } from '@tauri-apps/api/event';
+import { getCurrentWebviewWindow } from '@tauri-apps/api/webviewWindow';
 import fr from '../i18n/fr.json';
 
 /** Payload of the `voice-enroll` event. Mirrors `EnrollEvent` in `src-tauri/src/voice/enroll.rs`. */
@@ -17,17 +17,14 @@ type Step =
   | { kind: 'phrase'; index: number; total: number; text: string; retry: boolean }
   | { kind: 'finishing' }
   | { kind: 'done' }
-  | { kind: 'failed'; message: string };
+  | { kind: 'failed'; code: string };
 
 const t = fr.voice.enroll;
 
-/** Maps a core error code to a readable message. */
-function errorText(message: string): string {
-  if (message === 'micDenied') return t.micDenied;
-  if (message === 'modelsMissing') return fr.voice.disabled.modelsMissing;
-  if (message === 'engineUnavailable') return fr.voice.settings.engineUnavailable;
-  if (message === 'authFailed') return t.authFailed;
-  return t.failed.replace('{message}', message);
+/** Maps a core error code (`ENROLL_ERROR_CODES` in `src-tauri/src/voice.rs`) to a message. */
+function enrollErrorText(code: string): string {
+  const errors: Record<string, string> = t.errors;
+  return Object.hasOwn(errors, code) ? errors[code] : t.failed;
 }
 
 /** Enrollment window: 30 s of free reading, then each test phrase, then calibration. */
@@ -41,16 +38,19 @@ export function Enroll() {
     setStep({ kind: 'finishing' });
     try {
       await invoke('voice_enroll_finish');
+      // Stored, even if a cancel arrived too late to stop it: say so.
       setStep({ kind: 'done' });
     } catch (e) {
-      if (String(e) !== 'cancelled') setStep({ kind: 'failed', message: errorText(String(e)) });
+      const code = String(e);
+      setStep(code === 'cancelled' ? { kind: 'intro' } : { kind: 'failed', code });
     } finally {
       finishing.current = false;
     }
   }, []);
 
   useEffect(() => {
-    const unlisten = listen<EnrollEvent>('voice-enroll', ({ payload: e }) => {
+    // Scoped to this window: the core sends enrollment events to it alone.
+    const unlisten = getCurrentWebviewWindow().listen<EnrollEvent>('voice-enroll', ({ payload: e }) => {
       switch (e.kind) {
         case 'progress':
           setStep({ kind: 'reading', progress: Math.min(1, e.speechMs / e.targetMs) });
@@ -65,7 +65,7 @@ export function Enroll() {
           void finish();
           break;
         case 'failed':
-          setStep({ kind: 'failed', message: errorText(e.message) });
+          setStep({ kind: 'failed', code: e.message });
           break;
       }
     });
@@ -77,7 +77,7 @@ export function Enroll() {
       setStep({ kind: 'reading', progress: 0 });
       await invoke('voice_enroll_start');
     } catch (e) {
-      setStep({ kind: 'failed', message: errorText(String(e)) });
+      setStep({ kind: 'failed', code: String(e) });
     }
   };
   const cancel = () => {
@@ -115,7 +115,12 @@ export function Enroll() {
           <button onClick={cancel}>{t.cancel}</button>
         </>
       )}
-      {step.kind === 'finishing' && <p>{t.finishing}</p>}
+      {step.kind === 'finishing' && (
+        <>
+          <p>{t.finishing}</p>
+          <button onClick={cancel}>{t.cancel}</button>
+        </>
+      )}
       {step.kind === 'done' && (
         <>
           <p>{t.done}</p>
@@ -124,8 +129,8 @@ export function Enroll() {
       )}
       {step.kind === 'failed' && (
         <>
-          <p className="warn">{step.message}</p>
-          {step.message === t.micDenied && (
+          <p className="warn">{enrollErrorText(step.code)}</p>
+          {step.code === 'micDenied' && (
             <button onClick={() => void invoke('voice_open_mic_settings')}>{fr.voice.settings.openMicSettings}</button>
           )}
           <button onClick={() => void start()}>{t.retry}</button>

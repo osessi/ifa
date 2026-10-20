@@ -164,7 +164,7 @@ impl Segmenter {
         let speech = prob >= self.cfg.open;
 
         if !self.in_speech {
-            if prob > self.cfg.open {
+            if prob >= self.cfg.open {
                 self.in_speech = true;
                 self.silence_samples = 0;
                 self.pcm = self.pre_roll.drain(..).flatten().collect();
@@ -269,6 +269,10 @@ impl Segmenter {
 }
 
 /// Chaîne complète : porte d'énergie, puis VAD (seulement porte ouverte), puis segmenteur.
+///
+/// Outil d'essai et de mesure (tests d'intégration sur les fixtures) : le moteur assemble ces
+/// briques lui-même et ne l'utilise pas.
+#[doc(hidden)]
 pub struct VadPipeline<P: ProbSource = Vad> {
     gate: EnergyGate,
     vad: P,

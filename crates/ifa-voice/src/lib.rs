@@ -9,7 +9,6 @@ mod gate;
 mod models;
 mod onnx;
 mod resample;
-mod ring;
 mod source;
 pub mod speaker;
 pub mod stt;
@@ -30,7 +29,6 @@ pub use gate::EnergyGate;
 pub use models::{ModelPaths, WhisperSize};
 pub use onnx::{init_onnx, session};
 pub use resample::Resampler;
-pub use ring::{Ring, RING_CAPACITY};
 pub use source::{AudioSource, MicSource, WavSource};
 pub use speaker::{
     enroll, fbank, verify, verify_segment, Embedder, SpeakerModel, Voiceprint, ACCEPT_THRESHOLD,
