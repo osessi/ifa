@@ -8,6 +8,7 @@ use ifa_screen::{
     find_web_areas, host_matches, privacy_verdict, AppAccess, AppInfo, AxElement, AxUnreadable,
     NoWebAreaKey, PrivacyReason, PrivacyRules, PrivacyVerdict, Rect, WalkBudget, WebTreeRequests,
     WebUrl, WindowFingerprint, WindowInfo, ALWAYS_DENIED_BUNDLES, DEFAULT_PRIVATE_TITLE_MARKERS,
+    TABLE_FILTER_WALK_MAX,
 };
 
 /// Verdict avec une URL lue (`Some`) ou aucune zone web (`None`).
@@ -1017,6 +1018,8 @@ struct Node {
     attrs: Vec<(&'static str, Vec<Node>)>,
     /// Lecture du rôle en erreur.
     broken: bool,
+    /// Attributs qu'il est interdit de lire (le test échoue s'ils le sont).
+    forbidden: Vec<&'static str>,
 }
 
 fn node(role: &'static str, children: Vec<Node>) -> Node {
@@ -1048,11 +1051,24 @@ impl AxElement for Node {
     }
 
     fn children(&self, attribute: &'static str) -> Result<Option<Vec<Self>>, AxUnreadable> {
+        assert!(
+            !self.forbidden.contains(&attribute),
+            "{attribute} lu sur {:?}",
+            self.role
+        );
         Ok(self
             .attrs
             .iter()
             .find(|(a, _)| *a == attribute)
             .map(|(_, c)| c.clone()))
+    }
+
+    fn count(&self, attribute: &'static str) -> Result<Option<usize>, AxUnreadable> {
+        Ok(self
+            .attrs
+            .iter()
+            .find(|(a, _)| *a == attribute)
+            .map(|(_, c)| c.len()))
     }
 }
 
@@ -1186,6 +1202,53 @@ fn web_walk_visits_table_children_that_are_not_rows() {
     assert_eq!(
         find_web_areas(node("AXWindow", vec![table]), tight, Instant::now),
         WebUrl::NoWebArea
+    );
+}
+
+#[test]
+fn web_walk_large_table_reads_only_headers() {
+    let bank = Some("https://compte.example-bank.com/");
+    let n = TABLE_FILTER_WALK_MAX + 500;
+    let row = || node("AXRow", vec![]);
+    // Une liste du Finder : des milliers de lignes, rien d'autre.
+    let rows_only = Node {
+        role: Some("AXOutline"),
+        attrs: vec![
+            ("AXVisibleRows", vec![row()]),
+            ("AXChildren", vec![row(); n]),
+            ("AXRows", vec![row(); n]),
+        ],
+        forbidden: vec!["AXChildren"],
+        ..Node::default()
+    };
+    assert_eq!(walk(node("AXWindow", vec![rows_only])), WebUrl::NoWebArea);
+    // D'autres enfants que les lignes : en-têtes du tableau et des colonnes.
+    let column = Node {
+        role: Some("AXColumn"),
+        attrs: vec![("AXHeader", vec![web(Some("https://exemple.org/"))])],
+        forbidden: vec!["AXChildren"],
+        ..Node::default()
+    };
+    let table = Node {
+        role: Some("AXTable"),
+        attrs: vec![
+            ("AXVisibleRows", vec![row()]),
+            ("AXChildren", vec![row(); n + 2]),
+            ("AXRows", vec![row(); n]),
+            ("AXHeader", vec![node("AXGroup", vec![web(bank)])]),
+            ("AXColumns", vec![column]),
+        ],
+        forbidden: vec!["AXChildren"],
+        ..Node::default()
+    };
+    assert_eq!(
+        walk(node("AXWindow", vec![table])),
+        // En largeur : l'en-tête de colonne (une zone web) avant le contenu
+        // du groupe d'en-tête.
+        WebUrl::Urls(vec![
+            "https://exemple.org/".into(),
+            "https://compte.example-bank.com/".into()
+        ])
     );
 }
 

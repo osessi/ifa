@@ -33,8 +33,8 @@ use crate::types::{AppInfo, Rect, WindowInfo};
 use crate::{Result, ScreenError};
 
 /// Délai maximal d'une requête d'accessibilité vers une application figée,
-/// réglé sur chaque élément parcouru.
-const AX_TIMEOUT_S: f32 = 0.5;
+/// réglé sur chaque élément du parcours des zones web.
+const WEB_WALK_ELEMENT_TIMEOUT_S: f32 = 0.5;
 
 #[derive(Debug, Default, Clone, Copy)]
 pub(crate) struct MacWindows;
@@ -155,7 +155,10 @@ impl WindowSource for MacWindows {
         }
         set_global_timeout();
         // SAFETY : création d'une référence vers l'application `pid`.
-        let app = with_timeout(unsafe { AXUIElement::new_application(pid) }, AX_TIMEOUT_S);
+        let app = with_timeout(
+            unsafe { AXUIElement::new_application(pid) },
+            WEB_WALK_ELEMENT_TIMEOUT_S,
+        );
         let (bundle_id, launch) = identity(pid);
         request_web_tree(&app, pid, launch);
         let window = match attribute(&app, "AXFocusedWindow") {
@@ -167,7 +170,7 @@ impl WindowSource for MacWindows {
                 pid,
                 launch,
                 bundle_id.as_deref(),
-                with_timeout(window, AX_TIMEOUT_S),
+                with_timeout(window, WEB_WALK_ELEMENT_TIMEOUT_S),
             ),
             None => WebUrl::Unreadable,
         };
@@ -305,6 +308,16 @@ impl AxElement for Element {
         let Some(value) = attribute(&self.0, name).map_err(|_| AxUnreadable)? else {
             return Ok(None);
         };
+        // Un seul élément (`AXHeader`…) : liste d'un élément.
+        let value = match value.downcast::<AXUIElement>() {
+            Ok(one) => {
+                return Ok(Some(vec![Element(with_timeout(
+                    one,
+                    WEB_WALK_ELEMENT_TIMEOUT_S,
+                ))]))
+            }
+            Err(value) => value,
+        };
         // Valeur d'un autre type : attribut inutilisable, comme absent.
         let Ok(array) = value.downcast::<CFArray>() else {
             return Ok(None);
@@ -314,8 +327,23 @@ impl AxElement for Element {
         Ok(Some(
             array
                 .iter()
-                .map(|c| Element(with_timeout(c, AX_TIMEOUT_S)))
+                .map(|c| Element(with_timeout(c, WEB_WALK_ELEMENT_TIMEOUT_S)))
                 .collect(),
         ))
+    }
+
+    fn count(&self, name: &'static str) -> std::result::Result<Option<usize>, AxUnreadable> {
+        let mut count: CFIndex = 0;
+        // SAFETY : `count` est un emplacement valide.
+        let err = unsafe {
+            self.0
+                .attribute_value_count(&CFString::from_static_str(name), NonNull::from(&mut count))
+        };
+        match err {
+            AXError::Success => usize::try_from(count).map(Some).map_err(|_| AxUnreadable),
+            AXError::NoValue => Ok(Some(0)),
+            AXError::AttributeUnsupported => Ok(None),
+            _ => Err(AxUnreadable),
+        }
     }
 }

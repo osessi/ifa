@@ -331,7 +331,15 @@ pub trait AxElement: Sized {
         &self,
         attribute: &'static str,
     ) -> std::result::Result<Option<Vec<Self>>, AxUnreadable>;
+    /// Nombre d'éléments de `attribute` sans les lire ; `Ok(None)` si
+    /// l'élément ne connaît pas l'attribut.
+    fn count(&self, attribute: &'static str) -> std::result::Result<Option<usize>, AxUnreadable>;
 }
+
+/// Au-delà de ce nombre d'enfants en plus des lignes visibles, les enfants
+/// d'un tableau (`AXChildren`) ne sont plus lus un à un : seuls ses en-têtes
+/// le sont ([`children_to_walk`]).
+pub const TABLE_FILTER_WALK_MAX: usize = 64;
 
 /// Limites d'un parcours : au-delà, il est incomplet (`Unreadable`).
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
@@ -400,6 +408,15 @@ pub fn find_web_areas<N: AxElement>(
 /// parcourues » (vrai pour les enfants d'un tableau lus par `AXChildren`
 /// après ses lignes visibles). Une liste visible vide ou absente : tous les
 /// enfants (`AXChildren`).
+///
+/// Tableau avec des lignes visibles : ses autres enfants (en-têtes,
+/// groupes…) sont lus par `AXChildren` (lignes écartées) si celui-ci a au
+/// plus [`TABLE_FILTER_WALK_MAX`] éléments de plus que les lignes
+/// visibles ; sinon (des milliers de lignes, comme une liste du Finder),
+/// `AXChildren` n'est pas lu : seuls l'en-tête du tableau (`AXHeader`) et
+/// ceux de ses colonnes (`AXColumns` → `AXHeader`) sont parcourus, et rien
+/// du tout si `AXChildren` ne contient que des lignes (même nombre que
+/// `AXRows`). Un compte illisible : `Unreadable`.
 fn children_to_walk<N: AxElement>(
     el: &N,
     role: &str,
@@ -411,21 +428,56 @@ fn children_to_walk<N: AxElement>(
     };
     let is_table = matches!(role, "AXTable" | "AXOutline");
     let mut out = Vec::new();
-    let mut shown = false;
     if let Some(visible) = visible {
         if let Some(children) = el.children(visible)?.filter(|c| !c.is_empty()) {
+            let shown = children.len();
             out.extend(children.into_iter().map(|c| (c, false)));
-            shown = true;
             if !is_table {
                 return Ok(out);
             }
+            out.extend(table_extras(el, shown)?);
+            return Ok(out);
         }
     }
     for attribute in rest {
         if let Some(children) = el.children(attribute)? {
-            out.extend(children.into_iter().map(|c| (c, shown)));
+            out.extend(children.into_iter().map(|c| (c, false)));
             break;
         }
+    }
+    Ok(out)
+}
+
+/// Enfants d'un tableau autres que ses lignes, `shown` lignes visibles
+/// étant déjà retenues (voir [`children_to_walk`]).
+fn table_extras<N: AxElement>(
+    el: &N,
+    shown: usize,
+) -> std::result::Result<Vec<(N, bool)>, AxUnreadable> {
+    let Some(total) = el.count("AXChildren")? else {
+        return Ok(Vec::new());
+    };
+    if total <= shown + TABLE_FILTER_WALK_MAX {
+        let children = el.children("AXChildren")?.unwrap_or_default();
+        return Ok(children.into_iter().map(|c| (c, true)).collect());
+    }
+    if el.count("AXRows")? == Some(total) {
+        return Ok(Vec::new());
+    }
+    let mut out: Vec<(N, bool)> = el
+        .children("AXHeader")?
+        .unwrap_or_default()
+        .into_iter()
+        .map(|h| (h, false))
+        .collect();
+    for column in el.children("AXColumns")?.unwrap_or_default() {
+        out.extend(
+            column
+                .children("AXHeader")?
+                .unwrap_or_default()
+                .into_iter()
+                .map(|h| (h, false)),
+        );
     }
     Ok(out)
 }

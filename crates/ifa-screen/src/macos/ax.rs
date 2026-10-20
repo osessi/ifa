@@ -6,6 +6,7 @@
 use std::collections::{HashMap, HashSet};
 use std::ptr::{self, NonNull};
 use std::sync::{Mutex, Once};
+use std::time::{Duration, Instant};
 
 use objc2_application_services::{
     AXCopyMultipleAttributeOptions, AXError, AXIsProcessTrusted, AXUIElement, AXValue, AXValueType,
@@ -19,12 +20,12 @@ use crate::types::{Permission, Point, Rect};
 use crate::{Result, ScreenError};
 
 /// Délai maximal d'une requête vers une application figée, pour chaque
-/// élément lu par [`MacAx`].
-const AX_TIMEOUT_S: f32 = 0.25;
+/// élément lu par [`MacAx`] et [`window_titles`].
+const TREE_ELEMENT_TIMEOUT_S: f32 = 0.25;
 
 /// Délai par défaut de tout élément du processus (réglé une fois sur
 /// l'élément système), pour qu'aucune lecture ne prenne les 6 s du système.
-const AX_GLOBAL_TIMEOUT_S: f32 = 0.5;
+const PROCESS_DEFAULT_TIMEOUT_S: f32 = 0.5;
 
 /// Règle une fois le délai par défaut de toutes les requêtes
 /// d'accessibilité du processus. Sans effet visible, sans invite.
@@ -34,7 +35,7 @@ pub(crate) fn set_global_timeout() {
         // SAFETY : réglage du délai global sur l'élément système.
         unsafe {
             let system = AXUIElement::new_system_wide();
-            system.set_messaging_timeout(AX_GLOBAL_TIMEOUT_S);
+            system.set_messaging_timeout(PROCESS_DEFAULT_TIMEOUT_S);
         }
     });
 }
@@ -118,7 +119,7 @@ impl MacAx {
     }
 
     fn register(&self, el: CFRetained<AXUIElement>) -> AxRef {
-        let el = with_timeout(el, AX_TIMEOUT_S);
+        let el = with_timeout(el, TREE_ELEMENT_TIMEOUT_S);
         let mut h = self.handles();
         let r = h.next;
         h.next += 1;
@@ -143,7 +144,7 @@ impl MacAx {
 }
 
 /// Attributs lus d'un seul appel, dans cet ordre (jamais `AXValue`).
-const ATTRIBUTES: [&str; 10] = [
+const ATTRIBUTES: [&str; 11] = [
     "AXRole",
     "AXSubrole",
     "AXTitle",
@@ -154,11 +155,20 @@ const ATTRIBUTES: [&str; 10] = [
     "AXEnabled",
     "AXFocused",
     "AXURL",
+    "AXTitleUIElement",
 ];
 
-/// Valeurs des [`ATTRIBUTES`] de `el` ; `None` pour un attribut absent ou
-/// en erreur.
-fn read_attributes(el: &AXUIElement) -> Result<Vec<Option<CFRetained<CFType>>>> {
+/// Indices des [`ATTRIBUTES`] qui décident du secret : une erreur de
+/// lecture sur l'un d'eux rend l'élément incertain (`uncertain`).
+const DECIDING: [usize; 6] = [0, 1, 2, 3, 4, 10];
+
+/// Lecture d'un attribut dans une lecture groupée : `Ok(None)` s'il est
+/// absent (`NoValue`, `AttributeUnsupported`), `Err` pour toute autre
+/// erreur (délai, élément disparu…).
+type Slot = std::result::Result<Option<CFRetained<CFType>>, AXError>;
+
+/// Valeurs des [`ATTRIBUTES`] de `el`, chacune décodée en [`Slot`].
+fn read_attributes(el: &AXUIElement) -> Result<Vec<Slot>> {
     let names: Vec<CFRetained<CFString>> = ATTRIBUTES
         .iter()
         .map(|n| CFString::from_static_str(n))
@@ -183,18 +193,35 @@ fn read_attributes(el: &AXUIElement) -> Result<Vec<Option<CFRetained<CFType>>>> 
     let values: CFRetained<CFArray<CFType>> =
         unsafe { CFRetained::cast_unchecked(CFRetained::from_raw(values)) };
     Ok((0..ATTRIBUTES.len())
-        .map(|i| values.get(i).filter(|v| !is_error_value(v)))
+        .map(|i| match values.get(i) {
+            // Liste trop courte : rien ne garantit l'absence.
+            None => Err(AXError::Failure),
+            Some(v) => match slot_error(&v) {
+                None => Ok(Some(v)),
+                Some(AXError::NoValue | AXError::AttributeUnsupported) => Ok(None),
+                Some(e) => Err(e),
+            },
+        })
         .collect())
 }
 
-/// Emplacement d'erreur d'une lecture groupée (`kAXValueAXErrorType`) ou
-/// valeur nulle.
-fn is_error_value(v: &CFType) -> bool {
-    match v.downcast_ref::<AXValue>() {
-        // SAFETY : lecture du type d'une valeur valide.
-        Some(ax) => (unsafe { ax.r#type() }) == AXValueType::AXError,
-        None => false,
+/// Erreur contenue dans un emplacement d'une lecture groupée
+/// (`kAXValueAXErrorType`), `None` pour une vraie valeur. Code illisible :
+/// `Failure`.
+fn slot_error(v: &CFType) -> Option<AXError> {
+    let ax = v.downcast_ref::<AXValue>()?;
+    // SAFETY : lecture du type d'une valeur valide.
+    if unsafe { ax.r#type() } != AXValueType::AXError {
+        return None;
     }
+    let mut code: i32 = 0;
+    // SAFETY : une valeur de type AXError contient un AXError (i32).
+    let ok = unsafe { ax.value(AXValueType::AXError, NonNull::from(&mut code).cast()) };
+    Some(if ok { AXError(code) } else { AXError::Failure })
+}
+
+fn present(slot: &Slot) -> Option<&CFRetained<CFType>> {
+    slot.as_ref().ok()?.as_ref()
 }
 
 fn text(v: Option<&CFRetained<CFType>>) -> Option<String> {
@@ -255,14 +282,26 @@ fn action_names(el: &AXUIElement) -> Vec<String> {
     names.iter().map(|n| n.to_string()).collect()
 }
 
-/// Cadre et titre de chaque fenêtre de l'application `pid`, lus par
-/// l'accessibilité (vide sans Accessibilité ou en cas d'erreur).
+/// Durée maximale de [`window_titles`], toutes fenêtres comprises.
+const WINDOW_TITLES_DEADLINE: Duration = Duration::from_millis(300);
+/// Fenêtres lues au plus par [`window_titles`].
+const WINDOW_TITLES_MAX: usize = 32;
+
+/// Cadre et titre des fenêtres de l'application `pid`, lus par
+/// l'accessibilité (vide sans Accessibilité ou en cas d'erreur). Au plus
+/// [`WINDOW_TITLES_MAX`] fenêtres, et aucune nouvelle lecture après
+/// [`WINDOW_TITLES_DEADLINE`] : les fenêtres non lues restent sans titre
+/// (traitées comme possiblement privées).
 pub(crate) fn window_titles(pid: i32) -> Vec<(Rect, Option<String>)> {
     if trusted().is_err() {
         return Vec::new();
     }
+    let start = Instant::now();
     // SAFETY : création d'une référence vers l'application `pid`.
-    let app = with_timeout(unsafe { AXUIElement::new_application(pid) }, AX_TIMEOUT_S);
+    let app = with_timeout(
+        unsafe { AXUIElement::new_application(pid) },
+        TREE_ELEMENT_TIMEOUT_S,
+    );
     let Ok(Some(value)) = attribute(&app, "AXWindows") else {
         return Vec::new();
     };
@@ -271,23 +310,49 @@ pub(crate) fn window_titles(pid: i32) -> Vec<(Rect, Option<String>)> {
     };
     // SAFETY : les fenêtres d'une application sont des AXUIElement.
     let array: CFRetained<CFArray<AXUIElement>> = unsafe { CFRetained::cast_unchecked(array) };
-    array
-        .iter()
-        .filter_map(|w| {
-            let w = with_timeout(w, AX_TIMEOUT_S);
-            let v = read_attributes(&w).ok()?;
-            let p: CGPoint = ax_value(v[5].as_ref(), AXValueType::CGPoint)?;
-            let s: CGSize = ax_value(v[6].as_ref(), AXValueType::CGSize)?;
-            Some((Rect::new(p.x, p.y, s.width, s.height), text(v[2].as_ref())))
-        })
-        .collect()
+    let mut out = Vec::new();
+    for w in array.iter().take(WINDOW_TITLES_MAX) {
+        if start.elapsed() >= WINDOW_TITLES_DEADLINE {
+            break;
+        }
+        let w = with_timeout(w, TREE_ELEMENT_TIMEOUT_S);
+        let Ok(v) = read_attributes(&w) else {
+            continue;
+        };
+        let (Some(p), Some(s)) = (
+            ax_value::<CGPoint>(present(&v[5]), AXValueType::CGPoint),
+            ax_value::<CGSize>(present(&v[6]), AXValueType::CGSize),
+        ) else {
+            continue;
+        };
+        // Titre illisible : aucun titre (la fenêtre reste inconnue).
+        let title = v[2].as_ref().ok().and_then(|t| text(t.as_ref()));
+        out.push((Rect::new(p.x, p.y, s.width, s.height), title));
+    }
+    out
+}
+
+/// Texte de l'élément libellé (`AXTitleUIElement`) : sa valeur, sinon son
+/// titre. `Err` si la lecture échoue.
+fn label_element_text(v: &CFRetained<CFType>) -> std::result::Result<Option<String>, AXError> {
+    let Ok(el) = v.clone().downcast::<AXUIElement>() else {
+        return Ok(None);
+    };
+    let el = with_timeout(el, TREE_ELEMENT_TIMEOUT_S);
+    if let Some(t) = attribute(&el, "AXValue")?.and_then(|v| value_text(&v)) {
+        return Ok(Some(t));
+    }
+    Ok(attribute(&el, "AXTitle")?.and_then(|v| value_text(&v)))
 }
 
 impl AxSource for MacAx {
     fn focused_window(&self, pid: i32) -> Result<Option<AxRef>> {
         trusted()?;
         // SAFETY : création d'une référence vers l'application `pid`.
-        let app = with_timeout(unsafe { AXUIElement::new_application(pid) }, AX_TIMEOUT_S);
+        let app = with_timeout(
+            unsafe { AXUIElement::new_application(pid) },
+            TREE_ELEMENT_TIMEOUT_S,
+        );
         self.element_attribute(&app, "AXFocusedWindow")
     }
 
@@ -307,31 +372,42 @@ impl AxSource for MacAx {
     fn attrs(&self, e: AxRef, want_value: bool) -> Result<AxAttrs> {
         let el = self.get(e)?;
         let v = read_attributes(&el)?;
-        let role = text(v[0].as_ref()).unwrap_or_default();
-        let position: Option<CGPoint> = ax_value(v[5].as_ref(), AXValueType::CGPoint);
-        let size: Option<CGSize> = ax_value(v[6].as_ref(), AXValueType::CGSize);
+        let mut uncertain = DECIDING.iter().any(|&i| v[i].is_err());
+        let labelled_by = match present(&v[10]).map(label_element_text) {
+            Some(Ok(t)) => t,
+            Some(Err(_)) => {
+                uncertain = true;
+                None
+            }
+            None => None,
+        };
+        let role = text(present(&v[0])).unwrap_or_default();
+        let position: Option<CGPoint> = ax_value(present(&v[5]), AXValueType::CGPoint);
+        let size: Option<CGSize> = ax_value(present(&v[6]), AXValueType::CGSize);
         let frame = match (position, size) {
             (Some(p), Some(s)) => Some(Rect::new(p.x, p.y, s.width, s.height)),
             _ => None,
         };
         let mut attrs = AxAttrs {
-            subrole: text(v[1].as_ref()),
-            title: text(v[2].as_ref()),
-            description: text(v[3].as_ref()),
-            placeholder: text(v[4].as_ref()),
+            subrole: text(present(&v[1])),
+            title: text(present(&v[2])),
+            description: text(present(&v[3])),
+            placeholder: text(present(&v[4])),
             value: None,
             frame,
-            enabled: boolean(v[7].as_ref()).unwrap_or(true),
-            focused: boolean(v[8].as_ref()).unwrap_or(false),
+            enabled: boolean(present(&v[7])).unwrap_or(true),
+            focused: boolean(present(&v[8])).unwrap_or(false),
             actions: action_names(&el),
             url: if role == "AXWebArea" {
-                url(v[9].as_ref())
+                url(present(&v[9]))
             } else {
                 None
             },
             role,
+            labelled_by,
+            uncertain,
         };
-        // Jamais la valeur d'un champ secret, même demandée.
+        // Jamais la valeur d'un champ secret ou incertain, même demandée.
         if want_value && !is_secure(&attrs) {
             attrs.value = attribute(&el, "AXValue")
                 .map_err(failed)?
@@ -343,7 +419,10 @@ impl AxSource for MacAx {
     fn element_at(&self, p: Point) -> Result<Option<AxRef>> {
         trusted()?;
         // SAFETY : élément système, sans effet.
-        let system = with_timeout(unsafe { AXUIElement::new_system_wide() }, AX_TIMEOUT_S);
+        let system = with_timeout(
+            unsafe { AXUIElement::new_system_wide() },
+            TREE_ELEMENT_TIMEOUT_S,
+        );
         let mut found: *const AXUIElement = ptr::null();
         // SAFETY : `found` est un emplacement valide ; l'élément rendu est à nous.
         let err = unsafe {
@@ -361,7 +440,10 @@ impl AxSource for MacAx {
     fn focused_element(&self) -> Result<Option<AxRef>> {
         trusted()?;
         // SAFETY : élément système, sans effet.
-        let system = with_timeout(unsafe { AXUIElement::new_system_wide() }, AX_TIMEOUT_S);
+        let system = with_timeout(
+            unsafe { AXUIElement::new_system_wide() },
+            TREE_ELEMENT_TIMEOUT_S,
+        );
         self.element_attribute(&system, "AXFocusedUIElement")
     }
 

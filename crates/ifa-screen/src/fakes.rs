@@ -329,8 +329,11 @@ impl crate::input::KeyboardLayout for FakeLayout {
 #[derive(Debug, Clone, Default)]
 struct FakeAxElement {
     attrs: AxAttrs,
+    /// Attributs rendus à la seconde lecture (avec valeur), s'ils diffèrent.
+    on_value_read: Option<AxAttrs>,
     children: Vec<AxRef>,
     broken: bool,
+    children_broken: bool,
 }
 
 /// Arbre d'accessibilité programmé. Enregistre chaque demande d'attributs
@@ -384,6 +387,17 @@ impl FakeAx {
     /// Lecture de `e` en erreur.
     pub fn break_element(&self, e: AxRef) {
         self.elements.lock().unwrap()[e.0 as usize].broken = true;
+    }
+
+    /// Lecture des enfants de `e` en erreur.
+    pub fn break_children(&self, e: AxRef) {
+        self.elements.lock().unwrap()[e.0 as usize].children_broken = true;
+    }
+
+    /// L'élément change entre les deux lectures : `attrs` est rendu quand la
+    /// valeur est demandée.
+    pub fn set_attrs_on_value_read(&self, e: AxRef, attrs: AxAttrs) {
+        self.elements.lock().unwrap()[e.0 as usize].on_value_read = Some(attrs);
     }
 
     pub fn set_focused(&self, e: Option<AxRef>) {
@@ -446,13 +460,21 @@ impl AxSource for FakeAx {
 
     fn children(&self, e: AxRef) -> Result<Vec<AxRef>> {
         self.tick();
-        Ok(self.element(e)?.children)
+        let el = self.element(e)?;
+        if el.children_broken {
+            return Err(ScreenError::Timeout);
+        }
+        Ok(el.children)
     }
 
     fn attrs(&self, e: AxRef, want_value: bool) -> Result<AxAttrs> {
         self.tick();
         self.attr_calls.lock().unwrap().push((e, want_value));
-        let mut attrs = self.element(e)?.attrs;
+        let el = self.element(e)?;
+        let mut attrs = match (want_value, el.on_value_read) {
+            (true, Some(changed)) => changed,
+            _ => el.attrs,
+        };
         if !want_value {
             attrs.value = None;
         }

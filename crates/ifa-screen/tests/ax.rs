@@ -134,8 +134,16 @@ fn web_password_input_is_secure() {
     // Mot de passe affiché en clair, code reçu : secrets par leur libellé.
     for label in [
         "Mot de passe",
+        "mot-de-passe",
         "Password",
+        "user_pwd",
+        "Kennwort",
+        "Senha",
+        "Wachtwoord",
         "Code de vérification",
+        "Code d'accès",
+        "Code à usage unique",
+        "Recovery code",
         "Code PIN",
         "CVV",
         "Contraseña",
@@ -151,6 +159,20 @@ fn web_password_input_is_secure() {
             "{label}"
         );
     }
+    // Libellé porté par un autre élément (`AXTitleUIElement`).
+    let labelled = AxAttrs {
+        role: "AXTextField".into(),
+        labelled_by: Some("Mot de passe :".into()),
+        ..AxAttrs::default()
+    };
+    assert!(is_secure(&labelled));
+    // Rôle ou libellé illisible : secret dans le doute.
+    let uncertain = AxAttrs {
+        role: "AXButton".into(),
+        uncertain: true,
+        ..AxAttrs::default()
+    };
+    assert!(is_secure(&uncertain));
     // Un bouton « Mot de passe oublié » n'est pas un champ.
     assert!(!is_secure(&field(
         "AXButton",
@@ -510,4 +532,136 @@ fn ax_titles_fill_unknown_window_titles() {
             Some("Connu"),
         ]
     );
+}
+
+#[test]
+fn secure_field_children_never_visited() {
+    let (fake, root) = fake_with_window();
+    let field = fake.add(Some(root), secure_field("hunter2-secret"));
+    // Certains champs exposent le texte affiché (en clair) comme enfant.
+    let shown = fake.add(
+        Some(field),
+        AxAttrs {
+            value: Some("hunter2-secret".into()),
+            title: Some("hunter2-secret".into()),
+            ..attrs("AXStaticText", None, Rect::new(150.0, 200.0, 200.0, 24.0))
+        },
+    );
+    let (snap, _) = build_snapshot(&fake, PID, window_rect(), AxBudget::DEFAULT).unwrap();
+    assert!(!fake.attr_calls().iter().any(|(r, _)| *r == shown));
+    let json = serde_json::to_string(&snap).unwrap();
+    assert!(!json.contains("hunter2"), "{json}");
+}
+
+#[test]
+fn uncertain_element_value_never_requested() {
+    let (fake, root) = fake_with_window();
+    // Rôle et sous-rôle illisibles (délai) : peut-être un champ secret.
+    let unknown = fake.add(
+        Some(root),
+        AxAttrs {
+            uncertain: true,
+            value: Some("peut-etre-secret".into()),
+            ..attrs("AXTextField", None, Rect::new(150.0, 200.0, 200.0, 24.0))
+        },
+    );
+    let child = fake.add(
+        Some(unknown),
+        AxAttrs {
+            value: Some("peut-etre-secret".into()),
+            ..attrs("AXStaticText", None, Rect::new(150.0, 200.0, 200.0, 24.0))
+        },
+    );
+    let (snap, _) = build_snapshot(&fake, PID, window_rect(), AxBudget::DEFAULT).unwrap();
+    let calls = fake.attr_calls();
+    assert!(!calls.contains(&(unknown, true)));
+    assert!(!calls.iter().any(|(r, _)| *r == child));
+    assert!(snap.truncated);
+    let node = snap.nodes.iter().find(|n| n.role == "AXTextField").unwrap();
+    assert!(node.secure);
+    assert_eq!(node.value, None);
+    assert!(!serde_json::to_string(&snap).unwrap().contains("peut-etre"));
+}
+
+#[test]
+fn element_turning_secure_between_reads_keeps_no_value() {
+    let (fake, root) = fake_with_window();
+    let plain = attrs(
+        "AXTextField",
+        Some("Saisie"),
+        Rect::new(150.0, 200.0, 200.0, 24.0),
+    );
+    let field = fake.add(Some(root), plain.clone());
+    fake.add(
+        Some(field),
+        AxAttrs {
+            value: Some("en-clair-456".into()),
+            ..attrs("AXStaticText", None, Rect::new(150.0, 200.0, 200.0, 24.0))
+        },
+    );
+    // Entre les deux lectures, la page masque le champ (type="password").
+    fake.set_attrs_on_value_read(
+        field,
+        AxAttrs {
+            subrole: Some("AXSecureTextField".into()),
+            value: Some("en-clair-456".into()),
+            ..plain
+        },
+    );
+    let (snap, _) = build_snapshot(&fake, PID, window_rect(), AxBudget::DEFAULT).unwrap();
+    let node = snap.nodes.iter().find(|n| n.role == "AXTextField").unwrap();
+    assert!(node.secure);
+    assert_eq!(node.value, None);
+    assert!(!serde_json::to_string(&snap).unwrap().contains("en-clair"));
+}
+
+#[test]
+fn children_error_marks_truncated() {
+    let (fake, root) = fake_with_window();
+    let group = fake.add(
+        Some(root),
+        button("Groupe", Rect::new(150.0, 150.0, 300.0, 300.0)),
+    );
+    fake.add(
+        Some(group),
+        button("Dessous", Rect::new(160.0, 160.0, 80.0, 30.0)),
+    );
+    fake.add(
+        Some(root),
+        button("OK", Rect::new(500.0, 150.0, 80.0, 30.0)),
+    );
+    fake.break_children(group);
+    let snap = snapshot(&fake);
+    let labels: Vec<&str> = snap.nodes.iter().map(|n| n.label.as_str()).collect();
+    assert_eq!(labels, ["Connexion", "Groupe", "OK"]);
+    assert!(snap.truncated);
+}
+
+#[test]
+fn zero_size_container_children_are_walked() {
+    // Certaines pages web exposent des groupes de taille nulle, hors de la
+    // fenêtre, dont les enfants sont visibles.
+    let (fake, root) = fake_with_window();
+    let empty = fake.add(
+        Some(root),
+        attrs("AXGroup", None, Rect::new(5_000.0, 5_000.0, 0.0, 0.0)),
+    );
+    fake.add(
+        Some(empty),
+        button("Visible", Rect::new(150.0, 150.0, 80.0, 30.0)),
+    );
+    let snap = snapshot(&fake);
+    let labels: Vec<&str> = snap.nodes.iter().map(|n| n.label.as_str()).collect();
+    assert_eq!(labels, ["Connexion", "Visible"]);
+}
+
+#[test]
+fn ax_title_never_fills_two_windows_with_same_bounds() {
+    let a = Rect::new(0.0, 25.0, 800.0, 600.0);
+    // Deux fenêtres Core Graphics aux mêmes bornes (onglets empilés,
+    // fenêtre privée derrière une ordinaire), une seule lue par
+    // l'accessibilité : aucune ne reçoit son titre.
+    let mut windows = vec![window(PID, 1, a, None), window(PID, 2, a, None)];
+    fill_titles_from_ax(&mut windows, PID, &[(a, Some("Accueil".to_string()))]);
+    assert!(windows.iter().all(|w| w.title.is_none()));
 }

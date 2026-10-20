@@ -157,3 +157,37 @@ fn owner_ax_snapshot_frontmost() {
     let json = serde_json::to_vec(&snap).unwrap();
     assert!(json.len() <= ifa_screen::AX_MAX_JSON_BYTES);
 }
+
+/// Liste du propriétaire : ouvrir d'abord, au premier plan, une fenêtre du
+/// Finder en présentation par liste sur un dossier de plus de 1 000
+/// fichiers. Le parcours des zones web doit rendre `NoWebArea` vite (les
+/// lignes ne sont pas lues une à une), pas `Unreadable`.
+#[test]
+#[ignore = "propriétaire : Finder en liste, dossier de plus de 1 000 fichiers, au premier plan"]
+fn owner_web_walk_large_finder_list() {
+    if !cfg!(target_os = "macos") {
+        return;
+    }
+    if default_permissions()
+        .status()
+        .get(Permission::Accessibility)
+        != PermissionState::Granted
+    {
+        println!("Accessibilité non accordée : test sauté");
+        return;
+    }
+    let windows = default_windows();
+    let front = windows
+        .frontmost()
+        .expect("application active")
+        .expect("une application active");
+    println!("application active : {:?}", front.bundle_id);
+    let start = std::time::Instant::now();
+    let url = windows.focused_window_url(front.pid);
+    let took = start.elapsed();
+    println!("parcours : {url:?} en {took:?}");
+    if front.bundle_id.as_deref() == Some("com.apple.finder") {
+        assert_eq!(url, WebUrl::NoWebArea);
+    }
+    assert!(took < std::time::Duration::from_millis(900), "{took:?}");
+}

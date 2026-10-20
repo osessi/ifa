@@ -48,6 +48,12 @@ pub struct AxAttrs {
     pub actions: Vec<String>,
     /// Adresse d'une zone web (`AXWebArea`), `None` pour les autres.
     pub url: Option<String>,
+    /// Texte de l'élément qui sert de libellé (`AXTitleUIElement`), par
+    /// exemple « Mot de passe » à côté d'un champ.
+    pub labelled_by: Option<String>,
+    /// Un attribut qui décide du secret (rôle, sous-rôle, libellés) n'a pas
+    /// pu être lu : l'élément est traité comme secret ([`is_secure`]).
+    pub uncertain: bool,
 }
 
 /// Accès bas niveau à l'accessibilité du système (faux en test). Aucune
@@ -75,53 +81,78 @@ pub trait AxSource: Send + Sync {
 /// Rôles de saisie de texte.
 const TEXT_INPUT_ROLES: [&str; 4] = ["AXTextField", "AXTextArea", "AXComboBox", "AXSearchField"];
 
-/// Mots qui désignent un secret dans le libellé d'un champ de texte (casse
-/// et accents ignorés, mot entier).
-const SECRET_LABEL_WORDS: [&str; 22] = [
+/// Mots qui désignent un secret dans le libellé d'un champ de texte, sous
+/// leur forme normalisée ([`normalize_label`] : sans casse ni accents,
+/// ponctuation et tirets remplacés par des espaces), en mots entiers.
+const SECRET_LABEL_WORDS: [&str; 32] = [
     "password",
     "passwort",
+    "kennwort",
+    "senha",
+    "wachtwoord",
     "contrasena",
     "mot de passe",
     "mdp",
+    "pwd",
     "passcode",
     "passphrase",
     "pin",
     "totp",
     "otp",
     "2fa",
-    "one-time",
-    "one time code",
+    "one time",
     "verification code",
     "code de verification",
     "code de confirmation",
     "security code",
     "code de securite",
+    "code d acces",
+    "access code",
+    "code a usage unique",
+    "recovery code",
+    "code de recuperation",
+    "backup code",
+    "code de secours",
     "cvv",
     "cvc",
     "cryptogramme",
     "secret",
 ];
 
-/// Champ secret : rôle ou sous-rôle `AXSecureTextField` (champs de mot de
-/// passe natifs, et `<input type="password">` dans Safari, Chrome…), ou
-/// champ de texte dont le libellé désigne un secret (mot de passe affiché
-/// en clair, code reçu par SMS…). Dans le doute, secret.
+/// Champ secret, dans le doute :
+/// - rôle ou sous-rôle `AXSecureTextField` (champs de mot de passe natifs,
+///   et `<input type="password">` dans Safari, Chrome…) ;
+/// - champ de texte dont un libellé (titre, description, texte d'aide,
+///   élément libellé `AXTitleUIElement`) désigne un secret (mot de passe
+///   affiché en clair, code reçu par SMS…) ;
+/// - élément dont le rôle ou un libellé n'a pas pu être lu (`uncertain`).
 pub fn is_secure(a: &AxAttrs) -> bool {
     const SECURE: &str = "AXSecureTextField";
-    if a.role == SECURE || a.subrole.as_deref() == Some(SECURE) {
+    if a.uncertain || a.role == SECURE || a.subrole.as_deref() == Some(SECURE) {
         return true;
     }
     let text_input = TEXT_INPUT_ROLES.contains(&a.role.as_str())
         || a.subrole.as_deref() == Some("AXSearchField");
     text_input
-        && [&a.title, &a.description, &a.placeholder]
+        && [&a.title, &a.description, &a.placeholder, &a.labelled_by]
             .into_iter()
             .flatten()
             .any(|label| names_secret(label))
 }
 
+/// Libellé sans casse ni accents, chaque suite de caractères non
+/// alphanumériques (tirets, apostrophes, ponctuation) remplacée par une
+/// espace.
+fn normalize_label(label: &str) -> String {
+    crate::privacy::fold(label)
+        .split(|c: char| !c.is_alphanumeric())
+        .filter(|w| !w.is_empty())
+        .collect::<Vec<_>>()
+        .join(" ")
+}
+
 fn names_secret(label: &str) -> bool {
-    let label = crate::privacy::fold(label);
+    let label = normalize_label(label);
     SECRET_LABEL_WORDS
         .iter()
         .any(|w| crate::privacy::contains_word(&label, w, char::is_alphanumeric))
@@ -246,10 +277,16 @@ pub fn build_snapshot(
 /// visibles (cadre ∩ `window_bounds` non vide) qui ont un libellé, une
 /// valeur, une action ou qui sont des champs. Ne descend pas sous un
 /// élément entièrement hors de la fenêtre. La valeur d'un élément secret
-/// n'est jamais demandée. Budget (nœuds, profondeur, temps mesuré par
-/// `clock` avant chaque appel) ou taille JSON dépassés, ou élément
-/// illisible : arbre tronqué (`truncated`). Sans fenêtre active : arbre
-/// vide. Seules les poignées de l'index restent gardées par `src`.
+/// n'est jamais demandée, et ses enfants ne sont jamais parcourus. Budget
+/// (nœuds, profondeur, temps mesuré par `clock` avant chaque appel) ou
+/// taille JSON dépassés, ou élément illisible : arbre tronqué
+/// (`truncated`). Sans fenêtre active : arbre vide. Seules les poignées de
+/// l'index restent gardées par `src`.
+///
+/// Échéance : vérifiée avant chaque appel à `src`, jamais pendant. La
+/// durée totale peut donc dépasser `max_ms` d'au plus un appel ; chaque
+/// source borne ses appels (`MacAx` : 0,25 s par élément), soit au plus
+/// `max_ms` + 250 ms sur macOS.
 pub fn build_snapshot_with_clock(
     src: &dyn AxSource,
     pid: i32,
@@ -293,7 +330,34 @@ pub fn build_snapshot_with_clock(
         }
         let visible = attrs.frame.and_then(|f| f.intersection(&window_bounds));
         let outside = attrs.frame.is_some_and(|f| f.w > 0.0 && f.h > 0.0) && visible.is_none();
-        if !outside {
+        // Attribut illisible : peut-être un secret, et l'arbre est incomplet.
+        truncated |= attrs.uncertain;
+        let mut secure = is_secure(&attrs);
+        let mut value = None;
+        if visible.is_some() && !secure && VALUE_ROLES.contains(&attrs.role.as_str()) {
+            if out_of_time() {
+                truncated = true;
+            } else {
+                // Second temps : la valeur, sauf si l'élément est devenu
+                // secret entre-temps.
+                match src.attrs(e, true) {
+                    Ok(full) if is_secure(&full) => {
+                        secure = true;
+                        truncated |= full.uncertain;
+                    }
+                    Ok(full) => {
+                        value = full
+                            .value
+                            .as_deref()
+                            .and_then(|v| clip(v, AX_VALUE_MAX_CHARS))
+                    }
+                    Err(_) => truncated = true,
+                }
+            }
+        }
+        // Jamais sous un élément secret : ses enfants (texte affiché en
+        // clair, points…) ne sont pas lus.
+        if !outside && !secure {
             if out_of_time() {
                 truncated = true;
                 break;
@@ -309,26 +373,6 @@ pub fn build_snapshot_with_clock(
         let Some(frame) = visible else {
             continue;
         };
-        let mut secure = is_secure(&attrs);
-        let mut value = None;
-        if !secure && VALUE_ROLES.contains(&attrs.role.as_str()) {
-            if out_of_time() {
-                truncated = true;
-            } else {
-                // Second temps : la valeur, sauf si l'élément est devenu
-                // secret entre-temps.
-                match src.attrs(e, true) {
-                    Ok(full) if is_secure(&full) => secure = true,
-                    Ok(full) => {
-                        value = full
-                            .value
-                            .as_deref()
-                            .and_then(|v| clip(v, AX_VALUE_MAX_CHARS))
-                    }
-                    Err(_) => truncated = true,
-                }
-            }
-        }
         let label = label_of(&attrs);
         let pressable = attrs.actions.iter().any(|a| a == "AXPress");
         let acts = attrs
@@ -375,7 +419,7 @@ pub fn build_snapshot_with_clock(
 
 /// Titre, sinon description, sinon texte d'aide.
 fn label_of(a: &AxAttrs) -> String {
-    [&a.title, &a.description, &a.placeholder]
+    [&a.title, &a.description, &a.placeholder, &a.labelled_by]
         .into_iter()
         .flatten()
         .find_map(|t| clean(t, AX_LABEL_MAX_CHARS))
@@ -442,25 +486,37 @@ const FRAME_TOLERANCE: f64 = 1.0;
 
 /// Complète les titres inconnus des fenêtres de `pid` par ceux lus par
 /// l'accessibilité (`ax` : cadre et titre de chaque fenêtre de
-/// l'application). Une fenêtre reçoit un titre seulement si une seule
-/// fenêtre d'accessibilité a les mêmes bornes, ou si toutes celles qui les
-/// ont portent le même titre non vide ; sinon elle reste sans titre (et
-/// donc traitée comme possiblement privée).
+/// l'application). L'appariement se fait par les bornes, un pour un : une
+/// fenêtre reçoit un titre seulement si elle est la seule fenêtre de `pid`
+/// à ces bornes et si une seule fenêtre d'accessibilité les a (ou si toutes
+/// celles qui les ont portent le même titre non vide). Sinon elle reste
+/// sans titre (et donc traitée comme possiblement privée).
 pub fn fill_titles_from_ax(windows: &mut [WindowInfo], pid: i32, ax: &[(Rect, Option<String>)]) {
-    for w in windows.iter_mut() {
-        let known = w.title.as_deref().is_some_and(|t| !t.trim().is_empty());
-        if w.owner.pid != pid || known {
-            continue;
-        }
-        let mut titles = ax
-            .iter()
-            .filter(|(frame, _)| same_frame(frame, &w.bounds))
-            .map(|(_, title)| title.as_deref().map(str::trim).filter(|t| !t.is_empty()));
-        let Some(Some(first)) = titles.next() else {
-            continue;
-        };
-        if titles.all(|t| t == Some(first)) {
-            w.title = Some(first.to_string());
+    let fills: Vec<Option<String>> = windows
+        .iter()
+        .map(|w| {
+            let known = w.title.as_deref().is_some_and(|t| !t.trim().is_empty());
+            if w.owner.pid != pid || known {
+                return None;
+            }
+            let twins = windows
+                .iter()
+                .filter(|o| o.owner.pid == pid && same_frame(&o.bounds, &w.bounds))
+                .count();
+            if twins != 1 {
+                return None;
+            }
+            let mut titles = ax
+                .iter()
+                .filter(|(frame, _)| same_frame(frame, &w.bounds))
+                .map(|(_, title)| title.as_deref().map(str::trim).filter(|t| !t.is_empty()));
+            let first = titles.next()??;
+            titles.all(|t| t == Some(first)).then(|| first.to_string())
+        })
+        .collect();
+    for (w, title) in windows.iter_mut().zip(fills) {
+        if title.is_some() {
+            w.title = title;
         }
     }
 }

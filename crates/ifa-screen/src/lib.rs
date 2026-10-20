@@ -54,7 +54,7 @@ pub use privacy::{
     find_web_areas, host_matches, privacy_verdict, AppAccess, AxElement, AxUnreadable,
     NoWebAreaKey, PrivacyRules, PrivacyVerdict, WalkBudget, WebTreeRequests, WebUrl,
     WindowFingerprint, WindowSource, ALWAYS_DENIED_BUNDLES, ALWAYS_PRIVATE_BROWSER_BUNDLES,
-    DEFAULT_PRIVATE_TITLE_MARKERS, KNOWN_BROWSER_BUNDLES,
+    DEFAULT_PRIVATE_TITLE_MARKERS, KNOWN_BROWSER_BUNDLES, TABLE_FILTER_WALK_MAX,
 };
 pub use risk::{
     classify_action, raise, ActionRisk, RiskReason, ScreenAction, Target, CONSEQUENTIAL_WORDS,
