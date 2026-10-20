@@ -68,8 +68,8 @@ impl Lang {
 /// Reconnaissance vocale : permet d'injecter un faux transcripteur dans les tests des
 /// couches supérieures. `Send` : le pipeline l'utilise sur un fil dédié.
 ///
-/// Les commandes doivent être transcrites avec l'amorce d'éveil `"Ifa. Hé Fa. Fa, stop."`
-/// comme `prompt` : sans elle, whisper entend mal le mot d'éveil et la commande qui suit.
+/// Les commandes doivent être transcrites avec l'amorce d'éveil [`crate::WAKE_PROMPT`]
+/// (`"Ifa. Hé Fa. Fa, stop."`) comme `prompt` : sans elle, whisper entend mal le mot d'éveil et la commande qui suit.
 /// Le résultat est vide si whisper n'a rien reconnu (silence, bruit, hallucination connue).
 pub trait Transcriber: Send {
     fn transcribe(

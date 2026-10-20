@@ -11,6 +11,7 @@ mod source;
 pub mod speaker;
 pub mod stt;
 mod vad;
+pub mod wake;
 
 pub use error::VoiceError;
 pub use gate::EnergyGate;
@@ -25,6 +26,9 @@ pub use speaker::{
 };
 pub use stt::{Lang, Stt, Transcriber};
 pub use vad::{ProbSource, Segment, Segmenter, SegmenterCfg, Vad, VadPipeline};
+pub use wake::{
+    match_prefix, OwwWake, TranscriptWake, WakeDetector, WakeMatch, WakeWords, WAKE_PROMPT,
+};
 
 /// Fréquence d'échantillonnage de toute la chaîne vocale.
 pub const SAMPLE_RATE: u32 = 16_000;

@@ -6,6 +6,7 @@
 use ifa_voice::stt::{audio_ctx, Engine};
 use ifa_voice::{
     AudioSource, Lang, ModelPaths, Stt, Transcriber, VoiceError, WavSource, WhisperSize, FRAME,
+    WAKE_PROMPT,
 };
 use std::path::PathBuf;
 use std::sync::atomic::{AtomicI32, AtomicU32, Ordering};
@@ -233,10 +234,6 @@ fn missing_model_is_reported_on_first_transcribe() {
         "{err:?}"
     );
 }
-
-/// Amorce de la détection du mot d'éveil (tâche 6), avec laquelle les commandes sont
-/// transcrites (décision de l'étape 2a).
-const WAKE_PROMPT: &str = "Ifa. Hé Fa. Fa, stop.";
 
 #[test]
 #[ignore = "exige ggml-small-q5_1.bin (IFA_MODELS_DIR)"]
