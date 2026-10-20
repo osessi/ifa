@@ -845,4 +845,9 @@ fn ancestor_labels_meaningful_nearest_first_and_bounded() {
         vec!["Ouvrir", "Partager", "Envoyer"]
     );
     assert!(node_of(under_plain).ancestor_labels.is_empty());
+    // Quatre ancêtres utiles (Ouvrir, Partager, Envoyer, Payer) : le plus
+    // lointain manque, le nœud le dit.
+    assert!(node_of(leaf).ancestors_truncated);
+    assert!(!node_of(e).ancestors_truncated);
+    assert!(!node_of(d).ancestors_truncated);
 }

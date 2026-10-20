@@ -483,7 +483,20 @@ fn classify_press(n: &AxNode) -> (ActionRisk, RiskReason) {
     } else {
         (ActionRisk::Navigate, RiskReason::none())
     };
-    worse(out, suspicious_risk(n))
+    worse(worse(out, suspicious_risk(n)), truncated_ancestors_risk(n))
+}
+
+/// Conséquent (`unknown_target`) si des ancêtres pressables manquent
+/// ([`AxNode::ancestors_truncated`]) : l'un d'eux pouvait être « Payer ».
+fn truncated_ancestors_risk(n: &AxNode) -> (ActionRisk, RiskReason) {
+    if n.ancestors_truncated {
+        (
+            ActionRisk::Consequential,
+            RiskReason::new("unknown_target", None),
+        )
+    } else {
+        (ActionRisk::Navigate, RiskReason::none())
+    }
 }
 
 /// Conséquent (`suspicious_label`) si un libellé de `n` contient un
@@ -514,7 +527,7 @@ fn classify_drop(n: &AxNode) -> (ActionRisk, RiskReason) {
         );
     }
     let out = keyword_risk(n).unwrap_or((ActionRisk::Input, RiskReason::none()));
-    worse(out, suspicious_risk(n))
+    worse(worse(out, suspicious_risk(n)), truncated_ancestors_risk(n))
 }
 
 /// Entrée avec le focus sur `focus`. `typed` : retour à la ligne tapé
@@ -690,7 +703,7 @@ fn labels(n: &AxNode) -> Vec<String> {
 /// latines (« Ѕend » avec un S cyrillique). Classé conséquent, même si le
 /// libellé replié ne contient aucun mot des listes.
 fn is_suspicious_label(text: &str) -> bool {
-    if text.chars().any(is_ignorable) {
+    if text.chars().any(|c| is_ignorable(c) || is_styled_letter(c)) {
         return true;
     }
     let letters = || text.chars().filter(|c| c.is_alphabetic());
@@ -712,6 +725,7 @@ fn is_ignorable(c: char) -> bool {
             | 0x200B..=0x200F
             | 0x202A..=0x202E
             | 0x2060..=0x206F
+            | 0x2800
             | 0x3164
             | 0xFE00..=0xFE0F
             | 0xFEFF
@@ -720,6 +734,12 @@ fn is_ignorable(c: char) -> bool {
             | 0x1D173..=0x1D17A
             | 0xE0000..=0xE0FFF
     )
+}
+
+/// Lettres et chiffres mathématiques stylés (« 𝐒𝐞𝐧𝐝 », U+1D400 à
+/// U+1D7FF) : un libellé ainsi écrit échappe aux listes de mots.
+fn is_styled_letter(c: char) -> bool {
+    matches!(c as u32, 0x1D400..=0x1D7FF)
 }
 
 /// Lettre latine : ASCII, Latin-1, Latin étendu A à E, lettres

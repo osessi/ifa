@@ -199,6 +199,12 @@ pub struct AxNode {
     /// caractères.
     #[serde(default, skip_serializing_if = "Vec::is_empty")]
     pub ancestor_labels: Vec<String>,
+    /// Plus d'ancêtres pressables au libellé utile que
+    /// [`AX_ANCESTOR_LABELS_MAX`] : les plus lointains manquent, et l'un
+    /// d'eux pouvait rendre l'action conséquente (classée telle, fermé par
+    /// défaut).
+    #[serde(default, skip_serializing_if = "std::ops::Not::not")]
+    pub ancestors_truncated: bool,
     /// Titre, description et libellé associé quand ils diffèrent de
     /// `label` (au plus [`AX_ALT_LABELS_MAX`], chacun au plus
     /// [`AX_LABEL_MAX_CHARS`] caractères).
@@ -337,9 +343,9 @@ pub fn build_snapshot_with_clock(
 
     let root = src.focused_window(pid)?;
     // Élément, profondeur, dans une page web, libellés des ancêtres
-    // pressables (du plus proche au plus lointain).
-    let mut queue: VecDeque<(AxRef, u8, bool, Rc<Vec<String>>)> = root
-        .map(|r| (r, 0, false, Rc::new(Vec::new())))
+    // pressables (du plus proche au plus lointain) et s'il en manque.
+    let mut queue: VecDeque<(AxRef, u8, bool, Rc<(Vec<String>, bool)>)> = root
+        .map(|r| (r, 0, false, Rc::new((Vec::new(), false))))
         .into_iter()
         .collect();
     while let Some((e, depth, parent_in_web, ancestor_labels)) = queue.pop_front() {
@@ -406,15 +412,12 @@ pub fn build_snapshot_with_clock(
                     // Seul un libellé qui a du sens est transmis ; sinon
                     // ceux des ancêtres plus lointains restent.
                     let inherited = if pressable && label.chars().any(char::is_alphanumeric) {
+                        let (labels, dropped) = ancestor_labels.as_ref();
                         let mut v = Vec::with_capacity(AX_ANCESTOR_LABELS_MAX);
                         v.push(label.clone());
-                        v.extend(
-                            ancestor_labels
-                                .iter()
-                                .take(AX_ANCESTOR_LABELS_MAX - 1)
-                                .cloned(),
-                        );
-                        Rc::new(v)
+                        v.extend(labels.iter().take(AX_ANCESTOR_LABELS_MAX - 1).cloned());
+                        let dropped = *dropped || labels.len() >= AX_ANCESTOR_LABELS_MAX;
+                        Rc::new((v, dropped))
                     } else {
                         Rc::clone(&ancestor_labels)
                     };
@@ -450,7 +453,8 @@ pub fn build_snapshot_with_clock(
             pressable,
             depth,
             in_web_area,
-            ancestor_labels: ancestor_labels.as_ref().clone(),
+            ancestor_labels: ancestor_labels.0.clone(),
+            ancestors_truncated: ancestor_labels.1,
             alt_labels: alt_labels_of(&attrs, &label),
             label,
         });

@@ -1196,6 +1196,7 @@ fn node_from_attrs(a: &AxAttrs, secure: bool, value: Option<String>) -> AxNode {
         depth: 0,
         in_web_area: true,
         ancestor_labels: Vec::new(),
+        ancestors_truncated: false,
         alt_labels,
     }
 }

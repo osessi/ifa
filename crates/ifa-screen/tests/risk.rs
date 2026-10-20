@@ -20,6 +20,7 @@ fn node(role: &str, label: &str) -> AxNode {
         depth: 3,
         in_web_area: false,
         ancestor_labels: Vec::new(),
+        ancestors_truncated: false,
         alt_labels: Vec::new(),
     }
 }
@@ -932,14 +933,18 @@ fn static_text_value_is_its_label() {
 #[test]
 fn suspicious_labels_fail_closed() {
     for label in [
-        "\u{405}end",      // S cyrillique
-        "\u{3A1}ay now",   // Rho grec
-        "Fi\u{200B}chier", // espace sans chasse
-        "Fichier\u{FE0F}", // sélecteur de variante
-        "\u{202E}reihcif", // inversion de sens
-        "Ouvr\u{AD}ir",    // trait d'union conditionnel
-        "Menu\u{E0041}",   // étiquette invisible
-        "Ok\u{2061}",      // opérateur invisible
+        "\u{405}end",                           // S cyrillique
+        "\u{3A1}ay now",                        // Rho grec
+        "Fi\u{200B}chier",                      // espace sans chasse
+        "Fichier\u{FE0F}",                      // sélecteur de variante
+        "\u{202E}reihcif",                      // inversion de sens
+        "Ouvr\u{AD}ir",                         // trait d'union conditionnel
+        "Menu\u{E0041}",                        // étiquette invisible
+        "Ok\u{2061}",                           // opérateur invisible
+        "\u{1D412}\u{1D41E}\u{1D427}\u{1D41D}", // « 𝐒𝐞𝐧𝐝 » mathématique gras
+        "\u{1D7CE}k",                           // chiffre mathématique
+        "Ok\u{2800}",                           // blanc braille
+        "O\u{3164}k",                           // remplissage hangul
     ] {
         let (risk, code, matched) = click_on(&button(label));
         assert_eq!(risk, ActionRisk::Consequential, "{label:?}");
@@ -1018,4 +1023,20 @@ fn control_characters_refused_and_classified() {
             "{text:?}"
         );
     }
+}
+
+#[test]
+fn truncated_ancestors_fail_closed() {
+    let mut icon = node("AXImage", "Aperçu");
+    icon.ancestor_labels = vec!["Ouvrir".into(), "Afficher".into(), "Galerie".into()];
+    assert_eq!(click_on(&icon).0, ActionRisk::Navigate);
+    icon.ancestors_truncated = true;
+    let (risk, code, _) = click_on(&icon);
+    assert_eq!((risk, code), (ActionRisk::Consequential, "unknown_target"));
+}
+
+#[test]
+fn fullwidth_label_still_matches_words() {
+    let (risk, code, _) = click_on(&button("\u{FF33}\u{FF45}\u{FF4E}\u{FF44}"));
+    assert_eq!((risk, code), (ActionRisk::Consequential, "send"));
 }
