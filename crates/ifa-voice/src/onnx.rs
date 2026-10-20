@@ -3,21 +3,49 @@ use ort::session::Session;
 use std::path::Path;
 use std::sync::Mutex;
 
-/// Vrai une fois la bibliothèque chargée. Un échec n'est pas mémorisé : on peut réessayer
-/// avec un autre chemin.
-static LOADED: Mutex<bool> = Mutex::new(false);
+/// État du chargement d'ONNX Runtime pour le processus.
+enum Load {
+    NotLoaded,
+    Loaded,
+    /// `ort` a échoué : son initialisation unique est marquée faite alors que la bibliothèque
+    /// n'est pas chargée. Le rappeler plante (`dlsym` sur un pointeur nul) : on ne le touche plus.
+    Failed(String),
+}
+
+static STATE: Mutex<Load> = Mutex::new(Load::NotLoaded);
 
 /// Charge la bibliothèque ONNX Runtime depuis `dylib_path`. Idempotente : une fois chargée,
-/// les appels suivants réussissent sans rien faire (quel que soit le chemin). Un échec de
-/// chargement est renvoyé en erreur, mais `ort` garde alors un état interne inutilisable :
-/// il faut le traiter comme fatal pour le processus.
+/// les appels suivants réussissent sans rien faire (quel que soit le chemin).
+///
+/// Un chemin qui n'est pas un fichier est refusé (`ModelMissing`) sans toucher à `ort` : on
+/// peut réessayer avec un autre chemin. En revanche, un échec de chargement par `ort` (fichier
+/// présent mais invalide) est définitif pour le processus : tous les appels suivants renvoient
+/// la même erreur, sans rappeler `ort`.
 pub fn init_onnx(dylib_path: &Path) -> Result<(), VoiceError> {
-    let mut loaded = LOADED.lock().unwrap_or_else(|e| e.into_inner());
-    if !*loaded {
-        ort::init_from(dylib_path).map_err(onnx_error)?.commit();
-        *loaded = true;
+    let mut state = STATE.lock().unwrap_or_else(|e| e.into_inner());
+    match &*state {
+        Load::Loaded => return Ok(()),
+        Load::Failed(reason) => {
+            return Err(VoiceError::Onnx(format!(
+                "ONNX Runtime inutilisable après un échec de chargement (redémarrer) : {reason}"
+            )))
+        }
+        Load::NotLoaded => {}
     }
-    Ok(())
+    if !dylib_path.is_file() {
+        return Err(VoiceError::ModelMissing(dylib_path.to_path_buf()));
+    }
+    match ort::init_from(dylib_path) {
+        Ok(builder) => {
+            builder.commit();
+            *state = Load::Loaded;
+            Ok(())
+        }
+        Err(e) => {
+            *state = Load::Failed(e.to_string());
+            Err(onnx_error(e))
+        }
+    }
 }
 
 /// Ouvre une session ONNX avec un thread intra-op et un thread inter-op : au-delà, l'attente
@@ -27,7 +55,10 @@ pub fn session(model_path: &Path) -> Result<Session, VoiceError> {
     if !model_path.is_file() {
         return Err(VoiceError::ModelMissing(model_path.to_path_buf()));
     }
-    if !*LOADED.lock().unwrap_or_else(|e| e.into_inner()) {
+    if !matches!(
+        *STATE.lock().unwrap_or_else(|e| e.into_inner()),
+        Load::Loaded
+    ) {
         return Err(VoiceError::Onnx(
             "ONNX Runtime non initialisé (appeler init_onnx)".into(),
         ));
