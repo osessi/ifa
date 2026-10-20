@@ -1,0 +1,783 @@
+//! Tests de la voix de l'app, entièrement factices : jamais de micro, de sortie audio ni
+//! d'autorisation macOS.
+
+use super::*;
+use crate::voice::output::Output;
+use ifa_voice::speaker::EMBEDDING_DIM;
+use ifa_voice::{Playback, Playing, Reference, Voiceprint};
+use serde_json::json;
+use std::collections::VecDeque;
+use std::sync::atomic::AtomicUsize;
+use std::time::Instant;
+
+const WAIT: Duration = Duration::from_secs(10);
+
+fn eventually(mut cond: impl FnMut() -> bool) -> bool {
+    let start = Instant::now();
+    while start.elapsed() < WAIT {
+        if cond() {
+            return true;
+        }
+        std::thread::sleep(Duration::from_millis(10));
+    }
+    cond()
+}
+
+fn unit() -> Vec<f32> {
+    let mut v = vec![0.0; EMBEDDING_DIM];
+    v[0] = 1.0;
+    v
+}
+
+fn profile() -> VoiceProfile {
+    VoiceProfile {
+        print: Voiceprint::from_vec(unit()),
+        thresholds: Thresholds::default(),
+    }
+}
+
+// --- faux ---------------------------------------------------------------------------------------
+
+struct FakeMic {
+    status: Mutex<MicAuth>,
+    grant: bool,
+    requests: AtomicUsize,
+}
+
+impl MicPermission for FakeMic {
+    fn status(&self) -> MicAuth {
+        *self.status.lock().unwrap()
+    }
+    fn request(&self) -> bool {
+        self.requests.fetch_add(1, Ordering::SeqCst);
+        *self.status.lock().unwrap() = if self.grant {
+            MicAuth::Authorized
+        } else {
+            MicAuth::Denied
+        };
+        self.grant
+    }
+}
+
+/// Micro factice : les trames poussées par le test, sinon un souffle très faible toutes les
+/// 20 ms (comme un micro dans une pièce calme).
+struct ChannelMic(crossbeam_channel::Receiver<[f32; FRAME]>);
+
+impl AudioSource for ChannelMic {
+    fn next_frame(&mut self) -> Result<Option<[f32; FRAME]>, VoiceError> {
+        match self.0.recv_timeout(Duration::from_millis(20)) {
+            Ok(frame) => Ok(Some(frame)),
+            Err(crossbeam_channel::RecvTimeoutError::Timeout) => Ok(Some([1e-4; FRAME])),
+            Err(crossbeam_channel::RecvTimeoutError::Disconnected) => Ok(None),
+        }
+    }
+}
+
+struct LoudIsSpeech;
+impl ProbSource for LoudIsSpeech {
+    fn prob(&mut self, frame: &[f32]) -> Result<f32, VoiceError> {
+        Ok(if frame.iter().any(|s| s.abs() > 0.05) {
+            0.9
+        } else {
+            0.0
+        })
+    }
+    fn reset(&mut self) {}
+}
+
+struct Owner;
+impl Embedder for Owner {
+    fn embed(&mut self, _pcm: &[f32]) -> Result<Vec<f32>, VoiceError> {
+        Ok(unit())
+    }
+}
+
+struct Wake(String);
+impl WakeDetector for Wake {
+    fn check(&mut self, _seg: &Segment) -> Result<WakeMatch, VoiceError> {
+        Ok(WakeMatch::Wake {
+            command: self.0.clone(),
+        })
+    }
+    fn set_speaking(&mut self, _speaking: bool) {}
+}
+
+struct NoStt;
+impl Transcriber for NoStt {
+    fn transcribe(&mut self, _: &[f32], _: Lang, _: Option<&str>) -> Result<String, VoiceError> {
+        Ok(String::new())
+    }
+}
+
+/// Rendus de la synthèse : (fil, texte).
+type Renders = Arc<Mutex<Vec<(String, String)>>>;
+
+struct FakeSynth(Renders);
+impl Synth for FakeSynth {
+    fn voices(&self) -> Vec<VoiceInfo> {
+        Vec::new()
+    }
+    fn render(&mut self, text: &str, _voice: &str) -> Result<Vec<f32>, VoiceError> {
+        let thread = std::thread::current().name().unwrap_or("").to_string();
+        self.0.lock().unwrap().push((thread, text.to_string()));
+        Ok(vec![0.1; 1600])
+    }
+}
+
+struct Done;
+impl Playing for Done {
+    fn is_finished(&self) -> bool {
+        true
+    }
+    fn error(&self) -> Option<VoiceError> {
+        None
+    }
+}
+
+struct Silence;
+impl Reference for Silence {
+    fn pull(&mut self, out: &mut [f32], _at: Instant) -> usize {
+        out.fill(0.0);
+        out.len()
+    }
+}
+
+struct FakeOutput(Arc<AtomicUsize>);
+impl Playback for FakeOutput {
+    fn play(&self, _pcm: Vec<f32>) -> Box<dyn Playing> {
+        self.0.fetch_add(1, Ordering::SeqCst);
+        Box::new(Done)
+    }
+    fn stop(&self) {}
+    fn set_gain(&self, _gain: f32) {}
+    fn reference(&self) -> Box<dyn Reference> {
+        Box::new(Silence)
+    }
+}
+impl Output for FakeOutput {
+    fn is_failed(&self) -> bool {
+        false
+    }
+}
+
+struct Fake {
+    mic: FakeMic,
+    models: bool,
+    profile: Mutex<Option<VoiceProfile>>,
+    /// Micros à rendre, dans l'ordre ; ensuite un micro silencieux.
+    mics: Mutex<VecDeque<ChannelMic>>,
+    opens: AtomicUsize,
+    renders: Renders,
+    plays: Arc<AtomicUsize>,
+    command: String,
+}
+
+impl Fake {
+    fn new(mic: MicAuth, grant: bool, models: bool, profile: Option<VoiceProfile>) -> Arc<Self> {
+        Arc::new(Self {
+            mic: FakeMic {
+                status: Mutex::new(mic),
+                grant,
+                requests: AtomicUsize::new(0),
+            },
+            models,
+            profile: Mutex::new(profile),
+            mics: Mutex::default(),
+            opens: AtomicUsize::new(0),
+            renders: Renders::default(),
+            plays: Arc::default(),
+            command: "quelle heure est-il ?".into(),
+        })
+    }
+
+    /// Micro alimenté par le test.
+    fn feed(&self) -> Sender<[f32; FRAME]> {
+        let (tx, rx) = unbounded();
+        self.mics.lock().unwrap().push_back(ChannelMic(rx));
+        tx
+    }
+
+    fn opens(&self) -> usize {
+        self.opens.load(Ordering::SeqCst)
+    }
+
+    fn requests(&self) -> usize {
+        self.mic.requests.load(Ordering::SeqCst)
+    }
+
+    fn rendered(&self) -> Vec<(String, String)> {
+        self.renders.lock().unwrap().clone()
+    }
+}
+
+impl Backend for Fake {
+    fn mic(&self) -> &dyn MicPermission {
+        &self.mic
+    }
+    fn open_mic(&self) -> Result<Box<dyn AudioSource>, VoiceError> {
+        self.opens.fetch_add(1, Ordering::SeqCst);
+        let mic = self.mics.lock().unwrap().pop_front().unwrap_or_else(|| {
+            let (tx, rx) = unbounded();
+            std::mem::forget(tx);
+            ChannelMic(rx)
+        });
+        Ok(Box::new(mic))
+    }
+    fn models(&self) -> Result<Models, VoiceError> {
+        if !self.models {
+            return Err(VoiceError::ModelMissing("silero_vad.onnx".into()));
+        }
+        Ok(Models {
+            vad: Box::new(LoudIsSpeech),
+            wake: Box::new(Wake(self.command.clone())),
+            speaker: Box::new(Owner),
+            stt: Box::new(NoStt),
+        })
+    }
+    fn enroll_vad(&self) -> Result<Box<dyn ProbSource + Send>, VoiceError> {
+        if !self.models {
+            return Err(VoiceError::ModelMissing("silero_vad.onnx".into()));
+        }
+        Ok(Box::new(LoudIsSpeech))
+    }
+    fn speaker(&self) -> Result<Box<dyn Embedder>, VoiceError> {
+        Ok(Box::new(Owner))
+    }
+    fn synth(&self) -> Box<dyn Synth> {
+        Box::new(FakeSynth(Arc::clone(&self.renders)))
+    }
+    fn voices(&self) -> Vec<VoiceInfo> {
+        vec![VoiceInfo {
+            id: "fr-1".into(),
+            name: "Voix".into(),
+            lang: "fr-FR".into(),
+            quality: VoiceQuality::Enhanced,
+        }]
+    }
+    fn output_factory(&self) -> OutputFactory {
+        let plays = Arc::clone(&self.plays);
+        Box::new(move || Ok(Arc::new(FakeOutput(Arc::clone(&plays))) as Arc<dyn Output>))
+    }
+    fn load_profile(&self) -> Result<Option<VoiceProfile>, String> {
+        Ok(self.profile.lock().unwrap().clone())
+    }
+    fn store_profile(&self, profile: &VoiceProfile) -> Result<(), String> {
+        *self.profile.lock().unwrap() = Some(profile.clone());
+        Ok(())
+    }
+    fn models_command(&self) -> String {
+        "node scripts/fetch-models.mjs".into()
+    }
+}
+
+#[derive(Default)]
+struct Seen {
+    voice: Mutex<Vec<VoiceEventDto>>,
+    enroll: Mutex<Vec<EnrollEvent>>,
+    utterances: Mutex<Vec<Utterance>>,
+    greets: AtomicUsize,
+}
+
+impl Seen {
+    fn voice(&self) -> Vec<VoiceEventDto> {
+        self.voice.lock().unwrap().clone()
+    }
+    fn enroll(&self) -> Vec<EnrollEvent> {
+        self.enroll.lock().unwrap().clone()
+    }
+}
+
+fn hub(backend: Arc<Fake>) -> (VoiceHub, Arc<Seen>) {
+    let seen = Arc::new(Seen::default());
+    let (a, b, c, d) = (
+        Arc::clone(&seen),
+        Arc::clone(&seen),
+        Arc::clone(&seen),
+        Arc::clone(&seen),
+    );
+    let hooks = Hooks {
+        emit_voice: Box::new(move |e| a.voice.lock().unwrap().push(e)),
+        emit_enroll: Box::new(move |e| b.enroll.lock().unwrap().push(e)),
+        utterance: Box::new(move |u| c.utterances.lock().unwrap().push(u)),
+        ready_to_greet: Box::new(move || {
+            d.greets.fetch_add(1, Ordering::SeqCst);
+        }),
+    };
+    (VoiceHub::new(backend, hooks), seen)
+}
+
+fn state(state: StateName, reason: Option<Reason>) -> VoiceEventDto {
+    VoiceEventDto::State { state, reason }
+}
+
+fn disabled(reason: Reason) -> VoiceEventDto {
+    state(StateName::Disabled, Some(reason))
+}
+
+fn tone(n: usize) -> Vec<[f32; FRAME]> {
+    vec![std::array::from_fn(|i| 0.3 * (i as f32 * 0.2).sin()); n]
+}
+
+fn quiet(n: usize) -> Vec<[f32; FRAME]> {
+    vec![[1e-4; FRAME]; n]
+}
+
+fn send(tx: &Sender<[f32; FRAME]>, frames: Vec<[f32; FRAME]>) {
+    for f in frames {
+        tx.send(f).unwrap();
+    }
+}
+
+// --- sérialisation ------------------------------------------------------------------------------
+
+/// Forme attendue par le miroir TypeScript `VoiceEvent` (`packages/protocol/src/voiceEvent.ts`).
+#[test]
+fn voice_event_serializes_like_ts_mirror() {
+    let cases = [
+        (
+            VoiceEvent::State(VoiceState::Listening),
+            json!({ "kind": "state", "state": "listening" }),
+        ),
+        (
+            VoiceEvent::State(VoiceState::Disabled(DisabledReason::MicUnavailable)),
+            json!({ "kind": "state", "state": "disabled", "reason": "micUnavailable" }),
+        ),
+        (
+            VoiceEvent::State(VoiceState::Disabled(DisabledReason::NotEnrolled)),
+            json!({ "kind": "state", "state": "disabled", "reason": "notEnrolled" }),
+        ),
+        (
+            VoiceEvent::State(VoiceState::Disabled(DisabledReason::ModelsMissing)),
+            json!({ "kind": "state", "state": "disabled", "reason": "modelsMissing" }),
+        ),
+        (
+            VoiceEvent::Rejected { score: 0.5 },
+            json!({ "kind": "rejected", "score": 0.5 }),
+        ),
+        (
+            VoiceEvent::Utterance {
+                text: "ouvre mes documents".into(),
+                lang: "fr".into(),
+                score: 0.75,
+            },
+            json!({ "kind": "utterance", "text": "ouvre mes documents", "lang": "fr", "score": 0.75 }),
+        ),
+        (
+            VoiceEvent::AwaitingCommand,
+            json!({ "kind": "awaitingCommand" }),
+        ),
+        (
+            VoiceEvent::StopRequested,
+            json!({ "kind": "stopRequested" }),
+        ),
+        (
+            VoiceEvent::Error("erreur audio : x".into()),
+            json!({ "kind": "error", "message": "erreur audio : x" }),
+        ),
+    ];
+    for state in [
+        VoiceState::Idle,
+        VoiceState::Verifying,
+        VoiceState::Transcribing,
+        VoiceState::Speaking,
+    ] {
+        let v = serde_json::to_value(VoiceEventDto::from(&VoiceEvent::State(state))).unwrap();
+        assert_eq!(v["kind"], "state");
+        assert!(v.get("reason").is_none());
+    }
+    for (event, expected) in cases {
+        assert_eq!(
+            serde_json::to_value(VoiceEventDto::from(&event)).unwrap(),
+            expected
+        );
+    }
+}
+
+#[test]
+fn status_serializes_for_the_settings() {
+    let status = VoiceStatus {
+        state: StateName::Disabled,
+        reason: Some(Reason::ModelsMissing),
+        enrolled: false,
+        mic: MicAuth::NotDetermined,
+        models_command: Some("node scripts/fetch-models.mjs".into()),
+        enrolling: false,
+    };
+    assert_eq!(
+        serde_json::to_value(&status).unwrap(),
+        json!({
+            "state": "disabled",
+            "reason": "modelsMissing",
+            "enrolled": false,
+            "mic": "notDetermined",
+            "modelsCommand": "node scripts/fetch-models.mjs",
+            "enrolling": false
+        })
+    );
+}
+
+// --- démarrage ----------------------------------------------------------------------------------
+
+#[test]
+fn missing_models_disable_the_voice_without_opening_the_mic_but_it_still_speaks() {
+    let backend = Fake::new(MicAuth::Authorized, true, false, Some(profile()));
+    let (hub, seen) = hub(Arc::clone(&backend));
+    hub.start();
+    assert!(eventually(|| seen
+        .voice()
+        .contains(&disabled(Reason::ModelsMissing))));
+    let status = hub.status();
+    assert_eq!(status.reason, Some(Reason::ModelsMissing));
+    assert!(status.models_command.is_some());
+    assert!(!seen.voice().contains(&disabled(Reason::NotEnrolled)));
+    hub.say("Bonjour.").unwrap();
+    assert!(eventually(|| backend.plays.load(Ordering::SeqCst) == 1));
+    assert_eq!(backend.opens(), 0);
+    assert_eq!(backend.requests(), 0);
+    hub.shutdown();
+}
+
+#[test]
+fn without_a_voiceprint_the_mic_is_never_touched() {
+    let backend = Fake::new(MicAuth::NotDetermined, true, true, None);
+    let (hub, seen) = hub(Arc::clone(&backend));
+    hub.start();
+    assert!(eventually(|| seen
+        .voice()
+        .contains(&disabled(Reason::NotEnrolled))));
+    std::thread::sleep(Duration::from_millis(200));
+    assert_eq!(backend.opens(), 0);
+    assert_eq!(backend.requests(), 0, "aucune fenêtre d'autorisation");
+    assert_eq!(
+        seen.greets.load(Ordering::SeqCst),
+        0,
+        "pas de salut sans voix"
+    );
+    hub.shutdown();
+}
+
+#[test]
+fn denied_mic_disables_without_asking_and_retries_only_when_the_user_asks() {
+    let backend = Fake::new(MicAuth::Denied, true, true, Some(profile()));
+    let (hub, seen) = hub(Arc::clone(&backend));
+    hub.start();
+    assert!(eventually(|| seen
+        .voice()
+        .contains(&disabled(Reason::MicUnavailable))));
+    std::thread::sleep(Duration::from_millis(300));
+    assert_eq!(backend.opens(), 0, "un micro refusé n'est pas ouvert");
+    assert_eq!(backend.requests(), 0);
+    let unavailable = |s: &[VoiceEventDto]| {
+        s.iter()
+            .filter(|e| **e == disabled(Reason::MicUnavailable))
+            .count()
+    };
+    assert_eq!(unavailable(&seen.voice()), 1, "pas de boucle");
+
+    // L'utilisateur autorise le micro dans les réglages du système puis réessaie.
+    *backend.mic.status.lock().unwrap() = MicAuth::Authorized;
+    hub.retry_mic();
+    assert!(eventually(|| backend.opens() == 1));
+    assert!(eventually(|| hub.status().state == StateName::Idle));
+    hub.shutdown();
+}
+
+#[test]
+fn undetermined_mic_is_asked_once_at_startup_when_a_voice_is_enrolled() {
+    let backend = Fake::new(MicAuth::NotDetermined, true, true, Some(profile()));
+    let (hub, _seen) = hub(Arc::clone(&backend));
+    hub.start();
+    assert!(eventually(|| backend.opens() == 1));
+    assert_eq!(backend.requests(), 1);
+    hub.shutdown();
+}
+
+#[test]
+fn refused_prompt_disables_the_mic() {
+    let backend = Fake::new(MicAuth::NotDetermined, false, true, Some(profile()));
+    let (hub, seen) = hub(Arc::clone(&backend));
+    hub.start();
+    assert!(eventually(|| seen
+        .voice()
+        .contains(&disabled(Reason::MicUnavailable))));
+    assert_eq!(backend.requests(), 1);
+    assert_eq!(backend.opens(), 0);
+    hub.shutdown();
+}
+
+#[test]
+fn the_voice_is_prewarmed_once_on_the_control_thread() {
+    let backend = Fake::new(MicAuth::Authorized, true, true, Some(profile()));
+    let (hub, _seen) = hub(Arc::clone(&backend));
+    hub.start();
+    assert!(eventually(|| backend.opens() == 1));
+    hub.retry_mic();
+    assert!(eventually(|| backend.opens() == 2));
+    let rendered = backend.rendered();
+    assert_eq!(
+        rendered,
+        [("ifa-voice-control".to_string(), PREWARM_TEXT.to_string())]
+    );
+    assert_eq!(backend.plays.load(Ordering::SeqCst), 0, "rien n'est joué");
+    hub.shutdown();
+}
+
+#[test]
+fn speech_is_rendered_on_the_engine_thread() {
+    let backend = Fake::new(MicAuth::Authorized, true, true, Some(profile()));
+    let (hub, _seen) = hub(Arc::clone(&backend));
+    hub.start();
+    assert!(eventually(|| backend.opens() == 1));
+    hub.say("Il est midi.").unwrap();
+    assert!(eventually(|| backend.plays.load(Ordering::SeqCst) == 1));
+    assert!(backend
+        .rendered()
+        .contains(&("ifa-voice".to_string(), "Il est midi.".to_string())));
+    hub.shutdown();
+}
+
+// --- commande et salut --------------------------------------------------------------------------
+
+#[test]
+fn owner_command_goes_to_the_brain_and_the_greeting_is_offered_once() {
+    let backend = Fake::new(MicAuth::Authorized, true, true, Some(profile()));
+    let tx = backend.feed();
+    let (hub, seen) = hub(Arc::clone(&backend));
+    hub.start();
+    assert!(eventually(|| seen.greets.load(Ordering::SeqCst) == 1));
+    send(&tx, quiet(10));
+    send(&tx, tone(40));
+    send(&tx, quiet(20));
+    assert!(eventually(|| !seen.utterances.lock().unwrap().is_empty()));
+    let utterance = seen.utterances.lock().unwrap()[0].clone();
+    assert_eq!(utterance.text, "quelle heure est-il ?");
+    assert_eq!(utterance.lang, "fr");
+    assert!(utterance.at > 1_600_000_000_000);
+    assert!(seen.voice().contains(&VoiceEventDto::Utterance {
+        text: "quelle heure est-il ?".into(),
+        lang: "fr".into(),
+        score: 1.0
+    }));
+    // Un redémarrage (nouvel essai du micro) ne salue pas une seconde fois.
+    hub.retry_mic();
+    assert!(eventually(|| backend.opens() == 2));
+    std::thread::sleep(Duration::from_millis(200));
+    assert_eq!(seen.greets.load(Ordering::SeqCst), 1);
+    hub.shutdown();
+}
+
+#[test]
+fn calibrated_thresholds_reach_the_engine() {
+    let mut cfg = EngineCfg::default();
+    apply_thresholds(
+        &mut cfg,
+        &Thresholds {
+            accept: 0.66,
+            stop: 0.33,
+            follow_up_floor: 0.55,
+        },
+    );
+    assert_eq!(
+        (
+            cfg.accept_threshold,
+            cfg.stop_threshold,
+            cfg.follow_up_floor
+        ),
+        (0.66, 0.33, 0.55)
+    );
+}
+
+#[test]
+fn reply_text_is_read_from_the_notification() {
+    assert_eq!(
+        reply_text(&json!({ "text": "Tu as dit : bonjour" })),
+        Some("Tu as dit : bonjour")
+    );
+    assert_eq!(reply_text(&json!({ "text": 3 })), None);
+    assert_eq!(reply_text(&json!({})), None);
+    assert_eq!(
+        reply_text(&json!({ "text": "x".repeat(MAX_SAY_CHARS + 1) })),
+        None
+    );
+}
+
+#[test]
+fn shortcuts_are_validated() {
+    assert!(parse_shortcut(DEFAULT_PTT_SHORTCUT).is_ok());
+    assert!(parse_shortcut("CmdOrControl+Shift+K").is_ok());
+    assert!(parse_shortcut("pas un raccourci").is_err());
+    assert!(parse_shortcut("").is_err());
+}
+
+#[test]
+fn texts_come_from_fr_json() {
+    assert_eq!(
+        greeting_text(),
+        "Bonjour, qu'est-ce qu'on fait de beau aujourd'hui ?"
+    );
+    let phrases = &fr().enroll.phrases;
+    let commands = phrases
+        .iter()
+        .filter(|p| p.kind == PhraseKind::Command)
+        .count();
+    let stops = phrases.len() - commands;
+    assert!(ifa_voice::calibration::COMMANDS.contains(&commands));
+    assert!(ifa_voice::calibration::STOPS.contains(&stops));
+}
+
+#[test]
+fn unknown_voices_are_refused() {
+    let backend = Fake::new(MicAuth::Authorized, true, true, None);
+    let (hub, _seen) = hub(backend);
+    assert!(hub.set_voice("fr-1").is_ok());
+    assert!(hub.set_voice("").is_ok());
+    assert!(hub.set_voice("inconnue").is_err());
+    assert_eq!(hub.voices()[0].quality, "enhanced");
+    hub.shutdown();
+}
+
+// --- enrôlement ---------------------------------------------------------------------------------
+
+/// Parole libre (30 s entendues), puis chaque phrase de `fr.json`.
+fn enrollment_frames() -> Vec<[f32; FRAME]> {
+    let mut frames = Vec::new();
+    for _ in 0..24 {
+        frames.extend(tone(40));
+        frames.extend(quiet(10));
+    }
+    for phrase in &fr().enroll.phrases {
+        frames.extend(quiet(10));
+        frames.extend(tone(if phrase.kind == PhraseKind::Command {
+            40
+        } else {
+            15
+        }));
+        frames.extend(quiet(30));
+    }
+    frames
+}
+
+fn wait_until(
+    rt: &tokio::runtime::Runtime,
+    f: impl std::future::Future<Output = Result<(), String>>,
+) -> Result<(), String> {
+    rt.block_on(async {
+        tokio::time::timeout(WAIT, f)
+            .await
+            .unwrap_or(Err("délai".into()))
+    })
+}
+
+#[test]
+fn enrollment_stores_a_calibrated_profile_and_listens_again() {
+    let backend = Fake::new(MicAuth::NotDetermined, true, true, None);
+    let tx_enroll = backend.feed();
+    let (hub, seen) = hub(Arc::clone(&backend));
+    let rt = tokio::runtime::Builder::new_current_thread()
+        .enable_all()
+        .build()
+        .unwrap();
+    hub.start();
+    assert!(eventually(|| seen
+        .voice()
+        .contains(&disabled(Reason::NotEnrolled))));
+
+    wait_until(&rt, hub.enroll_start()).unwrap();
+    assert_eq!(
+        backend.requests(),
+        1,
+        "l'enrôlement demande l'accès au micro"
+    );
+    assert!(hub.status().enrolling);
+    send(&tx_enroll, enrollment_frames());
+    assert!(eventually(|| seen
+        .enroll()
+        .contains(&EnrollEvent::Captured)));
+    wait_until(&rt, hub.enroll_finish()).unwrap();
+
+    let stored = backend
+        .profile
+        .lock()
+        .unwrap()
+        .clone()
+        .expect("profil rangé");
+    assert!(stored.thresholds.is_valid());
+    assert!(eventually(
+        || hub.status().enrolled && hub.status().state == StateName::Idle
+    ));
+    assert_eq!(
+        backend.opens(),
+        2,
+        "micro de l'enrôlement, puis celui du moteur"
+    );
+    assert!(!hub.status().enrolling);
+    assert_eq!(
+        seen.greets.load(Ordering::SeqCst),
+        0,
+        "pas de salut après l'enrôlement"
+    );
+    hub.shutdown();
+}
+
+#[test]
+fn enrollment_with_a_denied_mic_fails_without_stopping_the_voice() {
+    let backend = Fake::new(MicAuth::Denied, true, true, None);
+    let (hub, _seen) = hub(Arc::clone(&backend));
+    let rt = tokio::runtime::Builder::new_current_thread()
+        .enable_all()
+        .build()
+        .unwrap();
+    hub.start();
+    assert_eq!(
+        wait_until(&rt, hub.enroll_start()),
+        Err("micDenied".to_string())
+    );
+    assert_eq!(backend.opens(), 0);
+    assert_eq!(backend.requests(), 0);
+    hub.say("Bonjour.").unwrap();
+    hub.shutdown();
+}
+
+#[test]
+fn a_silent_mic_fails_the_enrollment_and_the_voice_comes_back() {
+    let backend = Fake::new(MicAuth::Authorized, true, true, None);
+    let tx = backend.feed();
+    let (hub, seen) = hub(Arc::clone(&backend));
+    let rt = tokio::runtime::Builder::new_current_thread()
+        .enable_all()
+        .build()
+        .unwrap();
+    hub.start();
+    wait_until(&rt, hub.enroll_start()).unwrap();
+    send(&tx, vec![[0.0; FRAME]; 200]);
+    assert!(eventually(|| seen.enroll().contains(
+        &EnrollEvent::Failed {
+            message: "micDenied".into()
+        }
+    )));
+    assert!(eventually(|| !hub.status().enrolling));
+    assert!(eventually(|| hub.say("Bonjour.").is_ok()));
+    assert_eq!(backend.profile.lock().unwrap().clone(), None);
+    hub.shutdown();
+}
+
+#[test]
+fn cancelled_enrollment_keeps_the_previous_voice() {
+    let backend = Fake::new(MicAuth::Authorized, true, true, Some(profile()));
+    let _tx = backend.feed(); // micro du moteur
+    let tx = backend.feed(); // micro de l'enrôlement
+    let (hub, _seen) = hub(Arc::clone(&backend));
+    let rt = tokio::runtime::Builder::new_current_thread()
+        .enable_all()
+        .build()
+        .unwrap();
+    hub.start();
+    assert!(eventually(|| backend.opens() == 1));
+    wait_until(&rt, hub.enroll_start()).unwrap();
+    send(&tx, tone(20));
+    hub.enroll_cancel();
+    assert!(eventually(|| backend.opens() == 3), "la voix repart");
+    assert!(eventually(|| !hub.status().enrolling));
+    assert_eq!(backend.profile.lock().unwrap().clone(), Some(profile()));
+    hub.shutdown();
+}

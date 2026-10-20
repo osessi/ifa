@@ -80,7 +80,7 @@
 //! la fin de la fenêtre est traité comme un pousser-pour-parler. L'empreinte est vérifiée sur
 //! « Ifa » et la suite mis bout à bout (paroles additionnées, seuil d'acceptation) **et** sur
 //! la suite seule : sous 1 s d'audio, entière au seuil que permet sa durée (refusée sous
-//! 0,75 s, [`FOLLOW_UP_FLOOR`] jusqu'à 1 s) ; au-delà, par fenêtres de 1 s de sa voix comme un
+//! 0,75 s, [`EngineCfg::follow_up_floor`] jusqu'à 1 s) ; au-delà, par fenêtres de 1 s de sa voix comme un
 //! segment. Une autre voix ne peut pas dicter la commande après le « Ifa » du propriétaire. Le
 //! tout est ensuite transcrit. Un `say` ou un appui annule la fenêtre ; à son expiration,
 //! retour au repos.
@@ -220,6 +220,9 @@ pub struct EngineCfg {
     pub segmenter: SegmenterCfg,
     /// Durée d'attente de la commande après « Ifa » seul.
     pub follow_up: Duration,
+    /// Seuil d'une voix jugée seule sur 0,75 à 1 s d'audio (calibré par utilisateur, défaut
+    /// [`FOLLOW_UP_FLOOR`]).
+    pub follow_up_floor: f32,
     /// Inactivité après laquelle les modèles de transcription sont libérés.
     pub idle_unload: Duration,
 }
@@ -233,6 +236,7 @@ impl Default for EngineCfg {
             voice_id: String::new(),
             segmenter: SegmenterCfg::default(),
             follow_up: Duration::from_secs(6),
+            follow_up_floor: FOLLOW_UP_FLOOR,
             idle_unload: stt::DEFAULT_IDLE,
         }
     }
@@ -1215,15 +1219,15 @@ impl Core {
     }
 
     /// Juge `pcm` seul, au seuil que permet sa durée : refusé sous
-    /// [`FOLLOW_UP_MIN_SAMPLES`], plancher [`FOLLOW_UP_FLOOR`] jusqu'à 1 s, seuil d'acceptation
-    /// au-delà. `Rejected` est émis en cas de refus.
+    /// [`FOLLOW_UP_MIN_SAMPLES`], plancher [`EngineCfg::follow_up_floor`] jusqu'à 1 s, seuil
+    /// d'acceptation au-delà. `Rejected` est émis en cas de refus.
     fn voice_alone(&mut self, print: &Voiceprint, pcm: &[f32]) -> Option<f32> {
         if pcm.len() < FOLLOW_UP_MIN_SAMPLES.max(MIN_EMBED_SAMPLES) {
             self.emit(VoiceEvent::Rejected { score: 0.0 });
             return None;
         }
         let threshold = if pcm.len() < FULL_CHECK_SAMPLES {
-            FOLLOW_UP_FLOOR
+            self.cfg.follow_up_floor
         } else {
             self.cfg.accept_threshold
         };
@@ -1309,7 +1313,7 @@ impl Core {
     /// Suite d'un « Ifa » seul. La voix doit être celle du propriétaire sur « Ifa » + suite
     /// (seuil d'acceptation) **et** sur la suite seule ([`windows_check`](Self::windows_check)) :
     /// sous 1 s d'audio, au seuil que permet sa durée (refusée sous [`FOLLOW_UP_MIN_SAMPLES`],
-    /// [`FOLLOW_UP_FLOOR`] jusqu'à 1 s) ; au-delà, chaque fenêtre de 1 s de sa voix au seuil
+    /// [`EngineCfg::follow_up_floor`] jusqu'à 1 s) ; au-delà, chaque fenêtre de 1 s de sa voix au seuil
     /// d'acceptation. « Ifa » a déjà été jugé par fenêtres à son arrivée.
     /// Sans ce second contrôle, le « Ifa » du propriétaire dominerait l'embedding et une autre
     /// voix pourrait dicter la commande. Le tout est transcrit ensemble.

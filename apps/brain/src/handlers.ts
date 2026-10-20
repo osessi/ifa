@@ -4,7 +4,7 @@ import { ErrorCode } from '@ifa/protocol';
 import { RpcError, type RpcServer } from './rpc/server.js';
 import { WrongKeyError, openDatabase, type Db } from './db/open.js';
 import { getSetting, setSetting } from './settings/store.js';
-import { verifyAudit } from './audit/log.js';
+import { appendAudit, verifyAudit } from './audit/log.js';
 
 export interface BrainContext {
   db: Db | null;
@@ -14,7 +14,7 @@ const sameKey = (a: string, b: string): boolean =>
   timingSafeEqual(Buffer.from(a, 'hex'), Buffer.from(b, 'hex'));
 
 /**
- * Registers system.ping, brain.init, settings.* and audit.verify.
+ * Registers system.ping, brain.init, settings.*, audit.verify and the voice.utterance notification.
  * brain.init called again is a no-op returning {ok:true} only if the resolved path and the key
  * both match the first call; otherwise it fails with -32603 (the brain owns exactly one database per run).
  */
@@ -50,6 +50,14 @@ export function registerHandlers(server: RpcServer, version: string): BrainConte
     return { ok: true as const };
   });
   server.register('audit.verify', async () => verifyAudit(db()));
+
+  // A spoken command is audited without its text (only its length): the content belongs to the
+  // memory (step 7), not to the audit log. Until the agent (step 3), the reply is an echo.
+  server.register('voice.utterance', async ({ text, lang, at }) => {
+    appendAudit(db(), { actor: 'user', action: 'voice.utterance', payload: { length: text.length, lang, at } });
+    server.notify('voice.reply', { text: `Tu as dit : ${text}` });
+    return null;
+  });
 
   return ctx;
 }

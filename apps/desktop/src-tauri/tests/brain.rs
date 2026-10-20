@@ -7,8 +7,8 @@ use std::sync::{Arc, Mutex};
 use std::time::Duration;
 
 use ifa_desktop_lib::brain::{
-    spawn_brain, BrainInit, BrainStatus, CommandSpec, InitError, RestartPolicy, RpcError,
-    Supervisor, SupervisorConfig, DEFAULT_CALL_TIMEOUT,
+    spawn_brain, BrainInit, BrainStatus, CommandSpec, InboundHandler, InitError, RestartPolicy,
+    RpcError, Supervisor, SupervisorConfig, DEFAULT_CALL_TIMEOUT,
 };
 use serde_json::json;
 use tokio::sync::mpsc;
@@ -88,7 +88,7 @@ fn fast_policy() -> RestartPolicy {
 async fn brain_does_not_inherit_node_options() {
     // Le test est le seul de ce binaire à modifier l'environnement du parent.
     std::env::set_var("NODE_OPTIONS", "--max-old-space-size=1");
-    let brain = spawn_brain(&fake_brain(&["healthy"]), DEFAULT_CALL_TIMEOUT).unwrap();
+    let brain = spawn_brain(&fake_brain(&["healthy"]), DEFAULT_CALL_TIMEOUT, None).unwrap();
     let env = brain.client.call("test.env", json!({})).await.unwrap();
     std::env::remove_var("NODE_OPTIONS");
     assert_eq!(env["nodeOptions"], json!(null));
@@ -97,14 +97,44 @@ async fn brain_does_not_inherit_node_options() {
 
 #[tokio::test]
 async fn ignores_non_json_lines() {
-    let brain = spawn_brain(&fake_brain(&["noisy"]), DEFAULT_CALL_TIMEOUT).unwrap();
+    let brain = spawn_brain(&fake_brain(&["noisy"]), DEFAULT_CALL_TIMEOUT, None).unwrap();
     let result = brain.client.call("system.ping", json!({})).await.unwrap();
     assert_eq!(result, json!({ "pong": true, "version": "fake" }));
 }
 
+/// Notifications reçues du cerveau.
+struct Inbox(mpsc::UnboundedSender<(String, serde_json::Value)>);
+
+impl InboundHandler for Inbox {
+    fn notify(&self, method: &str, params: serde_json::Value) {
+        let _ = self.0.send((method.to_string(), params));
+    }
+}
+
+#[tokio::test]
+async fn notifications_flow_both_ways_through_the_supervisor() {
+    let (tx, mut rx) = mpsc::unbounded_channel();
+    let config = SupervisorConfig {
+        inbound: Some(Arc::new(Inbox(tx))),
+        ..SupervisorConfig::default()
+    };
+    let (sup, mut statuses) = supervise(fake_brain(&["healthy"]), config);
+    statuses_until_real(&mut statuses, |s| *s == BrainStatus::Ready).await;
+    sup.notify("test.notify", json!({ "text": "bonjour" }))
+        .await
+        .unwrap();
+    let (method, params) = timeout(Duration::from_secs(10), rx.recv())
+        .await
+        .expect("notification du cerveau")
+        .unwrap();
+    assert_eq!(method, "test.notified");
+    assert_eq!(params, json!({ "text": "bonjour" }));
+    sup.shutdown().await;
+}
+
 #[tokio::test]
 async fn remote_error_is_returned() {
-    let brain = spawn_brain(&fake_brain(&["healthy"]), DEFAULT_CALL_TIMEOUT).unwrap();
+    let brain = spawn_brain(&fake_brain(&["healthy"]), DEFAULT_CALL_TIMEOUT, None).unwrap();
     let err = brain.client.call("nope", json!({})).await.unwrap_err();
     assert_eq!(
         err,
@@ -117,14 +147,14 @@ async fn remote_error_is_returned() {
 
 #[tokio::test]
 async fn pending_call_fails_when_brain_exits() {
-    let brain = spawn_brain(&fake_brain(&["healthy"]), DEFAULT_CALL_TIMEOUT).unwrap();
+    let brain = spawn_brain(&fake_brain(&["healthy"]), DEFAULT_CALL_TIMEOUT, None).unwrap();
     let err = brain.client.call("test.exit", json!({})).await.unwrap_err();
     assert_eq!(err, RpcError::Closed);
 }
 
 #[tokio::test(start_paused = true)]
 async fn call_times_out() {
-    let brain = spawn_brain(&fake_brain(&["mute"]), DEFAULT_CALL_TIMEOUT).unwrap();
+    let brain = spawn_brain(&fake_brain(&["mute"]), DEFAULT_CALL_TIMEOUT, None).unwrap();
     let start = Instant::now();
     let err = brain
         .client

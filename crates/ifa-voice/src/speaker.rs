@@ -2,8 +2,8 @@
 //!
 //! L'empreinte du propriétaire est la moyenne normalisée des embeddings de fenêtres de 3 s
 //! (pas de 1,5 s, voisées à 50 % au moins) d'un enregistrement d'au moins 20 s de parole. Elle
-//! se range dans le coffre du système (`ifa_vault::VOICEPRINT_ENTRY`, octets de
-//! [`Voiceprint::to_bytes`]), jamais dans la base ni sur disque en clair. Ses valeurs ne
+//! se range dans le coffre du système (`ifa_vault::VOICEPRINT_ENTRY`, avec ses seuils calibrés :
+//! [`VoiceProfile`](crate::VoiceProfile)), jamais dans la base ni sur disque en clair. Ses valeurs ne
 //! doivent jamais être journalisées : son `Debug` n'affiche que la dimension.
 
 use crate::gate::{rms, FLOOR_RMS};

@@ -1,6 +1,7 @@
 //! Cœur de bureau d'Ifa : lance et supervise le cerveau, relaie les réglages vers l'interface.
 
 pub mod brain;
+pub mod voice;
 pub mod window;
 
 use std::path::{Path, PathBuf};
@@ -11,8 +12,11 @@ use std::time::Duration;
 use brain::{BrainInit, BrainStatus, CommandSpec, InitError, InitFn, Supervisor, SupervisorConfig};
 use ifa_vault::{get_or_create_db_key, key_to_hex, KeyringVault};
 use serde_json::{json, Value};
-use tauri::{Emitter, Manager, RunEvent, State};
+use tauri::{Emitter, Manager, RunEvent, State, WindowEvent};
 use tauri_plugin_autostart::{MacosLauncher, ManagerExt};
+use voice::commands as voice_cmd;
+use voice::system::SystemBackend;
+use voice::VoiceHub;
 use zeroize::Zeroizing;
 
 /// Nom du fichier de base dans le dossier de données de l'application.
@@ -191,12 +195,15 @@ pub fn run() {
             MacosLauncher::LaunchAgent,
             None,
         ))
+        .plugin(voice_cmd::shortcut_plugin())
         .setup(|app| {
             let handle = app.handle().clone();
-            let db_path = app.path().app_data_dir()?.join(DB_FILE);
+            let data_dir = app.path().app_data_dir()?;
+            let db_path = data_dir.join(DB_FILE);
             let cmd = brain_command(&handle)?;
             let config = SupervisorConfig {
                 init: Some(db_init(db_path)),
+                inbound: Some(Arc::new(voice_cmd::VoiceInbound(handle.clone()))),
                 ..SupervisorConfig::default()
             };
             // Supervisor::spawn a besoin du runtime tokio de Tauri.
@@ -210,10 +217,27 @@ pub fn run() {
                         && !autostart_synced.swap(true, Ordering::SeqCst)
                     {
                         tauri::async_runtime::spawn(sync_autostart(handle.clone()));
+                        tauri::async_runtime::spawn(voice_cmd::apply_voice_settings(
+                            handle.clone(),
+                        ));
                     }
                 })
             });
             app.manage(supervisor);
+
+            // Voix : modèles dans <données de l'app>/models ; ONNX Runtime dans Frameworks/
+            // du bundle, sinon à côté des modèles (développement).
+            let frameworks = std::env::current_exe()
+                .ok()
+                .and_then(|exe| Some(exe.parent()?.parent()?.join("Frameworks")));
+            let backend =
+                SystemBackend::new(voice::models_dir(&data_dir), frameworks, KEYCHAIN_SERVICE);
+            let hub = voice_cmd::create_hub(app.handle(), Arc::new(backend));
+            app.manage(hub.clone());
+            app.manage(voice_cmd::PttShortcut::default());
+            hub.start();
+            voice_cmd::register_default_shortcut(app.handle());
+
             app.manage(window::OrbPlaced::default());
             window::show_orb_after(app.handle(), Duration::from_secs(3));
             Ok(())
@@ -223,13 +247,37 @@ pub fn run() {
             settings_get,
             settings_set,
             set_autostart,
-            window::orb_place
+            window::orb_place,
+            voice_cmd::voice_status,
+            voice_cmd::voice_enroll_start,
+            voice_cmd::voice_enroll_finish,
+            voice_cmd::voice_enroll_cancel,
+            voice_cmd::voice_say,
+            voice_cmd::voice_list_voices,
+            voice_cmd::voice_set_voice,
+            voice_cmd::voice_retry_mic,
+            voice_cmd::voice_set_ptt_shortcut,
+            voice_cmd::voice_open_settings,
+            voice_cmd::voice_open_enroll,
+            voice_cmd::voice_open_mic_settings
         ])
+        // Fermer la fenêtre d'enrôlement l'annule (la voix repart avec l'ancienne empreinte).
+        .on_window_event(|window, event| {
+            if window.label() == "enroll" && matches!(event, WindowEvent::Destroyed) {
+                if let Some(hub) = window.app_handle().try_state::<VoiceHub>() {
+                    hub.enroll_cancel();
+                }
+            }
+        })
         .build(tauri::generate_context!())
         .expect("échec du démarrage de l'application");
 
     app.run(|app, event| {
         if let RunEvent::Exit = event {
+            // Fil principal : l'arrêt de la voix n'y attend le moteur que brièvement.
+            if let Some(hub) = app.try_state::<VoiceHub>() {
+                hub.shutdown();
+            }
             if let Some(supervisor) = app.try_state::<Supervisor>() {
                 tauri::async_runtime::block_on(async {
                     let _ =

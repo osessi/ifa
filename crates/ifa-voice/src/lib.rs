@@ -2,6 +2,7 @@
 //! dynamiquement par [`init_onnx`] avant toute création de session.
 
 mod aec;
+pub mod calibration;
 pub mod engine;
 mod error;
 mod gate;
@@ -19,6 +20,7 @@ mod vad;
 pub mod wake;
 
 pub use aec::{reference_start, EchoCanceller, AEC_REF_LEAD, AEC_TAIL_MS};
+pub use calibration::{calibrate, CalibrationError, CalibrationInput, Thresholds, VoiceProfile};
 pub use engine::{
     DisabledReason, EngineCfg, EngineDeps, Playback, Playing, Reference, VoiceEngine, VoiceEvent,
     VoiceState,

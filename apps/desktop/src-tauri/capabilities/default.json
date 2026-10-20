@@ -1,7 +1,7 @@
 {
   "$schema": "../gen/schemas/desktop-schema.json",
   "identifier": "default",
-  "description": "Permissions de la fenêtre de l'orbe.",
-  "windows": ["orb"],
-  "permissions": ["core:default", "core:window:allow-start-dragging"]
+  "description": "Permissions de l'orbe et des fenêtres de la voix (réglages, enrôlement).",
+  "windows": ["orb", "settings", "enroll"],
+  "permissions": ["core:default", "core:window:allow-start-dragging", "core:window:allow-close"]
 }

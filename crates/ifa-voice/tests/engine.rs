@@ -1698,9 +1698,17 @@ fn at_cosine(cos: f32) -> Vec<f32> {
 /// pour devenir la « deuxième voix ») dont l'embedding seul vaut `alone` ; tout clip qui
 /// contient de l'audio du propriétaire reçoit son empreinte.
 fn follow_up_with(alone: Vec<f32>, follow_up: &[[f32; FRAME]]) -> (Events, Arc<Calls>) {
+    follow_up_with_cfg(EngineCfg::default(), alone, follow_up)
+}
+
+fn follow_up_with_cfg(
+    cfg: EngineCfg,
+    alone: Vec<f32>,
+    follow_up: &[[f32; FRAME]],
+) -> (Events, Arc<Calls>) {
     let (tx, source) = channel();
     let (engine, events, calls) = launch(
-        EngineCfg::default(),
+        cfg,
         source,
         Fakes {
             wake: Ok(WakeMatch::Wake {
@@ -1750,6 +1758,27 @@ fn short_follow_up_is_judged_against_the_floor() {
     let long = frames_of(&wav_pcm("owner_ifa_cmd_2.wav"));
     let (events, _) = follow_up_with(at_cosine(0.55), &long);
     assert_eq!(events.count(is_utterance), 0, "{:?}", events.all());
+}
+
+/// Le plancher calibré pour le propriétaire (enrôlement) remplace la valeur par défaut.
+#[test]
+fn follow_up_floor_comes_from_the_calibration() {
+    let tone: [f32; FRAME] = std::array::from_fn(|i| 0.6 * (i as f32 * 0.2).sin());
+    let short = &[tone; 9];
+    let cfg = EngineCfg {
+        follow_up_floor: 0.60,
+        ..EngineCfg::default()
+    };
+    let (events, calls) = follow_up_with_cfg(cfg, at_cosine(0.55), short);
+    assert_eq!(events.count(is_utterance), 0, "{:?}", events.all());
+    assert!(events.all().iter().any(is_rejected));
+    assert_eq!(calls.transcriptions(), 0);
+    let cfg = EngineCfg {
+        follow_up_floor: 0.50,
+        ..EngineCfg::default()
+    };
+    let (events, _) = follow_up_with_cfg(cfg, at_cosine(0.52), short);
+    assert_eq!(events.count(is_utterance), 1, "{:?}", events.all());
 }
 
 /// Suite longue (≈ 2 s d'audio) mais moins de 1 s de voix : rien à juger par fenêtres de 1 s,

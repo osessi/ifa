@@ -10,7 +10,8 @@
     "macOS": {
       "frameworks": [
         "binaries/libonnxruntime.1.23.2.dylib"
-      ]
+      ],
+      "minimumSystemVersion": "10.15"
     }
   }
 }
