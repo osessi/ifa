@@ -5,7 +5,7 @@
 //! `AXIsProcessTrusted()` vrai.
 
 use std::collections::hash_map::DefaultHasher;
-use std::collections::{HashMap, VecDeque};
+use std::collections::HashMap;
 use std::hash::{Hash, Hasher};
 use std::ptr::{self, NonNull};
 use std::sync::Mutex;
@@ -14,7 +14,8 @@ use std::time::Instant;
 use objc2_app_kit::{NSRunningApplication, NSWorkspace};
 use objc2_application_services::{AXError, AXIsProcessTrusted, AXUIElement};
 use objc2_core_foundation::{
-    CFArray, CFBoolean, CFDictionary, CFNumber, CFRetained, CFString, CFType, CGRect, CFURL,
+    CFArray, CFBoolean, CFDictionary, CFIndex, CFNumber, CFRetained, CFString, CFType, CGRect,
+    CFURL,
 };
 use objc2_core_graphics::{
     kCGNullWindowID, kCGWindowBounds, kCGWindowIsOnscreen, kCGWindowLayer, kCGWindowName,
@@ -22,14 +23,15 @@ use objc2_core_graphics::{
     CGWindowListCopyWindowInfo, CGWindowListOption,
 };
 
-use crate::privacy::{WebTreeRequests, WebUrl, WindowSource};
+use crate::privacy::{
+    find_web_areas, AxNode, AxUnreadable, NoWebAreaKey, WalkBudget, WebTreeRequests, WebUrl,
+    WindowFingerprint, WindowSource,
+};
 use crate::types::{AppInfo, Rect, WindowInfo};
 use crate::{Result, ScreenError};
 
 /// Délai maximal d'une requête d'accessibilité vers une application figée.
 const AX_TIMEOUT_S: f32 = 0.5;
-/// Éléments parcourus au plus pour trouver la zone web.
-const AX_MAX_NODES: usize = 400;
 
 #[derive(Debug, Default, Clone, Copy)]
 pub(crate) struct MacWindows;
@@ -139,14 +141,14 @@ impl WindowSource for MacWindows {
         let app = unsafe { AXUIElement::new_application(pid) };
         // SAFETY : réglage local à cette référence.
         unsafe { app.set_messaging_timeout(AX_TIMEOUT_S) };
-        let launch = launch_key(pid);
+        let (bundle_id, launch) = identity(pid);
         request_web_tree(&app, pid, launch);
         let window = match attribute(&app, "AXFocusedWindow") {
             Ok(Some(v)) => v.downcast::<AXUIElement>().ok(),
             _ => None,
         };
         let url = match window {
-            Some(window) => read_window(pid, launch, window),
+            Some(window) => read_window(pid, launch, bundle_id.as_deref(), window),
             None => WebUrl::Unreadable,
         };
         // L'utilisateur a pu changer d'application pendant la lecture : une
@@ -169,11 +171,17 @@ fn requests() -> std::sync::MutexGuard<'static, WebTreeRequests> {
     WEB_TREE_REQUESTS.lock().unwrap_or_else(|e| e.into_inner())
 }
 
-/// Date de lancement du processus, en bits (`None` si inconnue).
-fn launch_key(pid: i32) -> Option<u64> {
-    NSRunningApplication::runningApplicationWithProcessIdentifier(pid)
-        .and_then(|a| a.launchDate())
-        .map(|d| d.timeIntervalSinceReferenceDate().to_bits())
+/// Identifiant et date de lancement (en bits) du processus, `None` si
+/// inconnus.
+fn identity(pid: i32) -> (Option<String>, Option<u64>) {
+    match NSRunningApplication::runningApplicationWithProcessIdentifier(pid) {
+        Some(app) => (
+            app.bundleIdentifier().map(|s| s.to_string()),
+            app.launchDate()
+                .map(|d| d.timeIntervalSinceReferenceDate().to_bits()),
+        ),
+        None => (None, None),
+    }
 }
 
 /// Chromium (Chrome, Brave, Edge, Arc…) et les vues web d'Electron ne
@@ -199,23 +207,57 @@ fn request_web_tree(app: &AXUIElement, pid: i32, launch: Option<u64>) {
     }
 }
 
-/// Adresses des zones web de `window`, « aucune zone web » mémorisé
-/// [`WebTreeRequests::NO_WEB_AREA_TTL`] par fenêtre.
-fn read_window(pid: i32, launch: Option<u64>, window: CFRetained<AXUIElement>) -> WebUrl {
-    let key = {
+/// Adresses des zones web de `window`. « Aucune zone web » est mémorisé
+/// [`WebTreeRequests::NO_WEB_AREA_TTL`] par fenêtre, valable seulement si
+/// l'empreinte de la fenêtre (lue avant le parcours) n'a pas changé ; jamais
+/// pour un navigateur ([`NoWebAreaKey::new`]).
+fn read_window(
+    pid: i32,
+    launch: Option<u64>,
+    bundle_id: Option<&str>,
+    window: CFRetained<AXUIElement>,
+) -> WebUrl {
+    let id = {
         let cf: &CFType = &window;
         let mut h = DefaultHasher::new();
         cf.hash(&mut h);
         h.finish()
     };
-    if requests().cached_no_web_area(pid, key, Instant::now()) {
-        return WebUrl::NoWebArea;
+    let key = NoWebAreaKey::new(pid, launch, bundle_id, id, fingerprint(&window));
+    if let Some(key) = &key {
+        if requests().cached_no_web_area(key, Instant::now()) {
+            return WebUrl::NoWebArea;
+        }
     }
-    let url = requests().settle(pid, launch, Instant::now(), web_areas(window));
-    if url == WebUrl::NoWebArea {
-        requests().cache_no_web_area(pid, key, Instant::now());
+    let found = find_web_areas(Element(window), WalkBudget::DEFAULT, Instant::now);
+    let url = requests().settle(pid, launch, Instant::now(), found);
+    if let (WebUrl::NoWebArea, Some(key)) = (&url, key) {
+        requests().cache_no_web_area(key, Instant::now());
     }
     url
+}
+
+/// Titre (`AXTitle`, vide s'il n'en a pas) et nombre d'enfants directs de
+/// `window` ; `None` si l'un des deux est illisible.
+fn fingerprint(window: &AXUIElement) -> Option<WindowFingerprint> {
+    let title = match attribute(window, "AXTitle").ok()? {
+        Some(v) => v.downcast::<CFString>().ok()?.to_string(),
+        None => String::new(),
+    };
+    let mut count: CFIndex = 0;
+    // SAFETY : `count` est un emplacement valide.
+    let err = unsafe {
+        window.attribute_value_count(
+            &CFString::from_static_str("AXChildren"),
+            NonNull::from(&mut count),
+        )
+    };
+    let children = match err {
+        AXError::Success => usize::try_from(count).ok()?,
+        AXError::NoValue => 0,
+        _ => return None,
+    };
+    Some(WindowFingerprint::new(title, children))
 }
 
 /// Valeur d'un attribut d'accessibilité : `Ok(None)` si l'élément n'en a
@@ -238,53 +280,37 @@ fn attribute(
     }
 }
 
-/// Toutes les zones web (`AXWebArea`) sous `window`, en largeur, sans
-/// descendre dans une zone web ni dans les sous-arbres natifs sans vue web
-/// ([`WebTreeRequests::skips_subtree`]). Au plus [`AX_MAX_NODES`] éléments ;
-/// au-delà, ou sur erreur de lecture : `Unreadable`.
-fn web_areas(window: CFRetained<AXUIElement>) -> WebUrl {
-    let mut queue = VecDeque::from([window]);
-    let mut areas: Vec<Option<String>> = Vec::new();
-    let mut visited = 0;
-    while let Some(el) = queue.pop_front() {
-        visited += 1;
-        if visited > AX_MAX_NODES {
-            return WebUrl::from_web_areas(areas, false);
-        }
-        let Ok(role) = attribute(&el, "AXRole") else {
-            return WebUrl::from_web_areas(areas, false);
-        };
-        let role = role
+/// Élément d'accessibilité parcouru par [`find_web_areas`].
+struct Element(CFRetained<AXUIElement>);
+
+impl AxNode for Element {
+    fn role(&self) -> std::result::Result<Option<String>, AxUnreadable> {
+        let role = attribute(&self.0, "AXRole").map_err(|_| AxUnreadable)?;
+        Ok(role
             .and_then(|v| v.downcast::<CFString>().ok())
-            .map(|s| s.to_string())
-            .unwrap_or_default();
-        if role == "AXWebArea" {
-            let url =
-                attribute(&el, "AXURL")
-                    .ok()
-                    .flatten()
-                    .and_then(|v| match v.downcast::<CFURL>() {
-                        Ok(url) => Some(url.string().to_string()),
-                        Err(v) => v.downcast::<CFString>().ok().map(|s| s.to_string()),
-                    });
-            areas.push(url);
-            continue;
-        }
-        if WebTreeRequests::skips_subtree(&role) {
-            continue;
-        }
-        let children = match attribute(&el, "AXChildren") {
-            Ok(Some(v)) => v.downcast::<CFArray>().ok(),
-            Ok(None) => None,
-            Err(_) => return WebUrl::from_web_areas(areas, false),
+            .map(|s| s.to_string()))
+    }
+
+    fn url(&self) -> Option<String> {
+        attribute(&self.0, "AXURL")
+            .ok()
+            .flatten()
+            .and_then(|v| match v.downcast::<CFURL>() {
+                Ok(url) => Some(url.string().to_string()),
+                Err(v) => v.downcast::<CFString>().ok().map(|s| s.to_string()),
+            })
+    }
+
+    fn children(&self, name: &'static str) -> std::result::Result<Option<Vec<Self>>, AxUnreadable> {
+        let Some(value) = attribute(&self.0, name).map_err(|_| AxUnreadable)? else {
+            return Ok(None);
         };
-        let Some(children) = children else {
-            continue;
+        // Valeur d'un autre type : attribut inutilisable, comme absent.
+        let Ok(array) = value.downcast::<CFArray>() else {
+            return Ok(None);
         };
         // SAFETY : les enfants d'un élément d'accessibilité sont des AXUIElement.
-        let children: CFRetained<CFArray<AXUIElement>> =
-            unsafe { CFRetained::cast_unchecked(children) };
-        queue.extend(children.iter());
+        let array: CFRetained<CFArray<AXUIElement>> = unsafe { CFRetained::cast_unchecked(array) };
+        Ok(Some(array.iter().map(Element).collect()))
     }
-    WebUrl::from_web_areas(areas, true)
 }

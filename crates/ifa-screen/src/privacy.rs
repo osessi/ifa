@@ -6,6 +6,7 @@
 //! inconnue est refusée ; une fenêtre de navigateur dont on ne sait pas si
 //! elle est privée est traitée comme privée.
 
+use std::collections::VecDeque;
 use std::time::{Duration, Instant};
 
 use crate::types::PrivacyReason;
@@ -133,14 +134,15 @@ impl WebUrl {
 ///   « aucune zone web » n'est pas fiable et devient `Unreadable` ;
 /// - « aucune zone web » mémorisé par fenêtre pendant
 ///   [`WebTreeRequests::NO_WEB_AREA_TTL`], pour ne pas reparcourir un grand
-///   arbre natif à chaque observation.
+///   arbre natif à chaque observation, et seulement tant que l'empreinte de
+///   la fenêtre ([`NoWebAreaKey`]) est inchangée.
 ///
 /// Au plus [`WebTreeRequests::CAPACITY`] entrées de chaque sorte (les plus
 /// anciennes oubliées : redemande ou reparcours, sans dommage).
 #[derive(Debug, Default)]
 pub struct WebTreeRequests {
     requested: Vec<(i32, u64, Instant)>,
-    no_web_area: Vec<(i32, u64, Instant)>,
+    no_web_area: Vec<(NoWebAreaKey, Instant)>,
 }
 
 impl WebTreeRequests {
@@ -188,29 +190,52 @@ impl WebTreeRequests {
         }
     }
 
-    /// Mémorise « aucune zone web » pour la fenêtre `window` de `pid`.
-    pub fn cache_no_web_area(&mut self, pid: i32, window: u64, at: Instant) {
-        self.no_web_area
-            .retain(|(p, w, _)| !(*p == pid && *w == window));
-        push_bounded(&mut self.no_web_area, (pid, window, at));
+    /// Mémorise « aucune zone web » pour la fenêtre de `key`, avec son
+    /// empreinte du moment (lue **avant** le parcours).
+    pub fn cache_no_web_area(&mut self, key: NoWebAreaKey, at: Instant) {
+        self.no_web_area.retain(|(k, _)| !k.same_window(&key));
+        push_bounded(&mut self.no_web_area, (key, at));
     }
 
-    /// Vrai si « aucune zone web » a été mémorisé il y a moins de
-    /// [`Self::NO_WEB_AREA_TTL`].
-    pub fn cached_no_web_area(&self, pid: i32, window: u64, now: Instant) -> bool {
-        self.no_web_area.iter().any(|(p, w, at)| {
-            *p == pid && *w == window && now.saturating_duration_since(*at) < Self::NO_WEB_AREA_TTL
-        })
+    /// Vrai si « aucune zone web » a été mémorisé pour cette fenêtre il y a
+    /// moins de [`Self::NO_WEB_AREA_TTL`] **et** si son empreinte n'a pas
+    /// changé depuis ; sinon, il faut reparcourir.
+    pub fn cached_no_web_area(&self, key: &NoWebAreaKey, now: Instant) -> bool {
+        self.no_web_area
+            .iter()
+            .any(|(k, at)| k == key && now.saturating_duration_since(*at) < Self::NO_WEB_AREA_TTL)
     }
 
     /// Rôles dont le sous-arbre n'est pas parcouru en cherchant les zones
-    /// web (listes, tableaux, textes, images, menus natifs : jamais de vue
-    /// web dedans, et souvent très grands).
+    /// web : seulement des éléments natifs qui ne peuvent pas contenir de
+    /// vue web (textes, images, menus, barres de défilement et autres
+    /// commandes simples d'AppKit). Les tableaux, listes, lignes et cellules
+    /// sont parcourus : une vue web peut s'y trouver.
     pub fn skips_subtree(role: &str) -> bool {
         matches!(
             role,
-            "AXRow" | "AXCell" | "AXTable" | "AXOutline" | "AXList" | "AXStaticText" | "AXImage"
+            "AXStaticText"
+                | "AXImage"
+                | "AXScrollBar"
+                | "AXValueIndicator"
+                | "AXIncrementor"
+                | "AXProgressIndicator"
+                | "AXBusyIndicator"
+                | "AXSlider"
+                | "AXSplitter"
         ) || role.starts_with("AXMenu")
+    }
+
+    /// Attributs qui donnent les enfants d'un élément de rôle `role`, par
+    /// ordre de préférence : pour les tableaux et listes, seulement ce qui
+    /// est à l'écran (`AXVisibleRows`, `AXVisibleChildren`) quand
+    /// l'application le fournit, sinon `AXChildren`.
+    pub fn child_attributes(role: &str) -> &'static [&'static str] {
+        match role {
+            "AXTable" | "AXOutline" => &["AXVisibleRows", "AXChildren"],
+            "AXList" | "AXGrid" => &["AXVisibleChildren", "AXChildren"],
+            _ => &["AXChildren"],
+        }
     }
 
     /// Demandes retenues.
@@ -229,6 +254,141 @@ impl WebTreeRequests {
             .find(|(p, l, _)| *p == pid && *l == launch)
             .map(|(_, _, at)| *at)
     }
+}
+
+/// Empreinte peu coûteuse d'une fenêtre : son titre (`AXTitle`, vide s'il
+/// n'en a pas) et le nombre de ses enfants directs. Une fenêtre qui charge
+/// une vue web ou change de page change le plus souvent l'un des deux.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct WindowFingerprint {
+    title: String,
+    children: usize,
+}
+
+impl WindowFingerprint {
+    pub fn new(title: impl Into<String>, children: usize) -> Self {
+        Self {
+            title: title.into(),
+            children,
+        }
+    }
+}
+
+/// Fenêtre dont « aucune zone web » peut être mémorisé : processus (pid et
+/// date de lancement), fenêtre, et empreinte au moment de la lecture.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct NoWebAreaKey {
+    pid: i32,
+    launch: u64,
+    window: u64,
+    fingerprint: WindowFingerprint,
+}
+
+impl NoWebAreaKey {
+    /// `None` (jamais mémorisé, toujours reparcouru) pour un navigateur
+    /// reconnu, une application sans identifiant, une date de lancement
+    /// inconnue ou une empreinte illisible : dans le doute, on relit.
+    pub fn new(
+        pid: i32,
+        launch: Option<u64>,
+        bundle_id: Option<&str>,
+        window: u64,
+        fingerprint: Option<WindowFingerprint>,
+    ) -> Option<Self> {
+        let bundle = bundle_id.filter(|b| !b.trim().is_empty())?;
+        if is_browser_bundle(bundle) {
+            return None;
+        }
+        Some(Self {
+            pid,
+            launch: launch?,
+            window,
+            fingerprint: fingerprint?,
+        })
+    }
+
+    fn same_window(&self, other: &Self) -> bool {
+        self.pid == other.pid && self.launch == other.launch && self.window == other.window
+    }
+}
+
+/// Lecture d'accessibilité impossible (délai, élément disparu…).
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub struct AxUnreadable;
+
+/// Élément d'un arbre d'accessibilité, vu par [`find_web_areas`].
+pub trait AxNode: Sized {
+    /// Rôle (`AXRole`) ; `Ok(None)` s'il n'en a pas.
+    fn role(&self) -> std::result::Result<Option<String>, AxUnreadable>;
+    /// Adresse (`AXURL`) d'une zone web, `None` si illisible.
+    fn url(&self) -> Option<String>;
+    /// Enfants donnés par `attribute` ; `Ok(None)` si l'élément ne connaît
+    /// pas l'attribut ou n'a pas de valeur.
+    fn children(
+        &self,
+        attribute: &'static str,
+    ) -> std::result::Result<Option<Vec<Self>>, AxUnreadable>;
+}
+
+/// Limites d'un parcours : au-delà, il est incomplet (`Unreadable`).
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub struct WalkBudget {
+    pub max_nodes: usize,
+    pub max_time: Duration,
+}
+
+impl WalkBudget {
+    /// Assez pour la partie visible d'une application ordinaire (lignes
+    /// et cellules comprises), sans geler l'observation.
+    pub const DEFAULT: WalkBudget = WalkBudget {
+        max_nodes: 1_500,
+        max_time: Duration::from_millis(300),
+    };
+}
+
+/// Toutes les zones web (`AXWebArea`) sous `root`, en largeur, sans
+/// descendre dans une zone web ni dans les sous-arbres de
+/// [`WebTreeRequests::skips_subtree`] ; les enfants sont lus par
+/// [`WebTreeRequests::child_attributes`]. Budget dépassé (éléments ou temps
+/// mesuré par `clock`) ou erreur de lecture : `Unreadable`.
+pub fn find_web_areas<N: AxNode>(
+    root: N,
+    budget: WalkBudget,
+    clock: impl Fn() -> Instant,
+) -> WebUrl {
+    let start = clock();
+    let mut queue = VecDeque::from([root]);
+    let mut areas: Vec<Option<String>> = Vec::new();
+    let mut visited = 0;
+    while let Some(el) = queue.pop_front() {
+        visited += 1;
+        if visited > budget.max_nodes || clock().saturating_duration_since(start) > budget.max_time
+        {
+            return WebUrl::from_web_areas(areas, false);
+        }
+        let Ok(role) = el.role() else {
+            return WebUrl::from_web_areas(areas, false);
+        };
+        let role = role.unwrap_or_default();
+        if role == "AXWebArea" {
+            areas.push(el.url());
+            continue;
+        }
+        if WebTreeRequests::skips_subtree(&role) {
+            continue;
+        }
+        for attribute in WebTreeRequests::child_attributes(&role) {
+            match el.children(attribute) {
+                Ok(Some(children)) => {
+                    queue.extend(children);
+                    break;
+                }
+                Ok(None) => continue,
+                Err(AxUnreadable) => return WebUrl::from_web_areas(areas, false),
+            }
+        }
+    }
+    WebUrl::from_web_areas(areas, true)
 }
 
 fn push_bounded<T>(list: &mut Vec<T>, item: T) {
@@ -529,9 +689,32 @@ enum Site {
 }
 
 /// Navigateurs dont les pages internes `schéma://page` sont reconnues.
-const INTERNAL_SCHEMES: [&str; 5] = ["chrome", "brave", "edge", "vivaldi", "opera"];
+const INTERNAL_SCHEMES: [&str; 6] = ["chrome", "brave", "edge", "vivaldi", "opera", "arc"];
 /// Pages internes de mots de passe et d'historique.
 const SENSITIVE_INTERNAL_PAGES: [&str; 3] = ["password-manager", "history", "wallet"];
+/// Sections de `…://settings` (à n'importe quel niveau du chemin, comme
+/// `edge://settings/profiles/passwords`) qui montrent mots de passe, clés
+/// d'accès, cartes ou adresses.
+const SENSITIVE_SETTINGS: [&str; 6] = [
+    "passwords",
+    "autofill",
+    "payments",
+    "addresses",
+    "passkeys",
+    "personalinfo",
+];
+/// Schémas des pages d'extensions (gestionnaires de mots de passe…) :
+/// Chromium, Firefox, Safari, ancien Edge, et `extension:` de certains
+/// dérivés de Chromium.
+const EXTENSION_SCHEMES: [&str; 7] = [
+    "chrome-extension",
+    "moz-extension",
+    "safari-web-extension",
+    "safari-extension",
+    "edge-extension",
+    "ms-browser-extension",
+    "extension",
+];
 
 /// Site d'une adresse. Seuls `http`/`https` donnent un hôte ; `blob:` et
 /// `view-source:` sont vérifiés par l'adresse qu'ils enveloppent ; `about:`
@@ -582,12 +765,13 @@ fn url_param(rest: &str) -> Option<String> {
 }
 
 /// Pages de mots de passe, d'historique et d'extensions :
-/// `chrome|brave|edge|vivaldi|opera://password-manager|history|wallet`,
-/// `…://settings/passwords`, `about:logins`, `chrome-extension://…`,
-/// `moz-extension://…`.
+/// `chrome|brave|edge|vivaldi|opera|arc://password-manager|history|wallet`,
+/// `…://settings/…/passwords|autofill|payments|addresses|passkeys|personalinfo`,
+/// `about:logins`, et toute page d'extension ([`EXTENSION_SCHEMES`]).
 fn is_sensitive_page(url: &str) -> bool {
     let lower = url.to_lowercase();
-    if lower.starts_with("chrome-extension://") || lower.starts_with("moz-extension://") {
+    let scheme = lower.split_once(':').map_or("", |(s, _)| s);
+    if EXTENSION_SCHEMES.contains(&scheme) {
         return true;
     }
     if let Some(rest) = lower.strip_prefix("about:logins") {
@@ -601,7 +785,10 @@ fn is_sensitive_page(url: &str) -> bool {
     }
     let (page, path) = rest.split_at(rest.find(['/', '?', '#']).unwrap_or(rest.len()));
     SENSITIVE_INTERNAL_PAGES.contains(&page)
-        || (page == "settings" && (path.starts_with("/passwords") || path.starts_with("/autofill")))
+        || (page == "settings"
+            && path
+                .split(['/', '?', '#'])
+                .any(|seg| SENSITIVE_SETTINGS.iter().any(|p| seg.starts_with(p))))
 }
 
 /// Décodage `%XX` ; `None` si une séquence est invalide ou si le résultat

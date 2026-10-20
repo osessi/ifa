@@ -30,8 +30,9 @@ pub use diff::{
 pub use geometry::{fit, DisplayLayout, DisplaySource, ImageSpace, MAX_IMAGE_LONG_EDGE};
 pub use permissions::{PermissionProbe, PermissionRequester};
 pub use privacy::{
-    host_matches, privacy_verdict, AppAccess, PrivacyRules, PrivacyVerdict, WebTreeRequests,
-    WebUrl, WindowSource, ALWAYS_DENIED_BUNDLES, ALWAYS_PRIVATE_BROWSER_BUNDLES,
+    find_web_areas, host_matches, privacy_verdict, AppAccess, AxNode, AxUnreadable, NoWebAreaKey,
+    PrivacyRules, PrivacyVerdict, WalkBudget, WebTreeRequests, WebUrl, WindowFingerprint,
+    WindowSource, ALWAYS_DENIED_BUNDLES, ALWAYS_PRIVATE_BROWSER_BUNDLES,
     DEFAULT_PRIVATE_TITLE_MARKERS, KNOWN_BROWSER_BUNDLES,
 };
 pub use types::{

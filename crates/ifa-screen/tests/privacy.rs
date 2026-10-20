@@ -2,10 +2,12 @@
 
 use std::time::{Duration, Instant};
 
+use std::cell::Cell;
+
 use ifa_screen::{
-    host_matches, privacy_verdict, AppAccess, AppInfo, PrivacyReason, PrivacyRules, PrivacyVerdict,
-    Rect, WebTreeRequests, WebUrl, WindowInfo, ALWAYS_DENIED_BUNDLES,
-    DEFAULT_PRIVATE_TITLE_MARKERS,
+    find_web_areas, host_matches, privacy_verdict, AppAccess, AppInfo, AxNode, AxUnreadable,
+    NoWebAreaKey, PrivacyReason, PrivacyRules, PrivacyVerdict, Rect, WalkBudget, WebTreeRequests,
+    WebUrl, WindowFingerprint, WindowInfo, ALWAYS_DENIED_BUNDLES, DEFAULT_PRIVATE_TITLE_MARKERS,
 };
 
 /// Verdict avec une URL lue (`Some`) ou aucune zone web (`None`).
@@ -862,16 +864,79 @@ fn web_tree_request_grace_and_launch_date() {
     );
 }
 
+/// Clé d'une fenêtre d'application ordinaire.
+fn key(pid: i32, window: u64, title: &str, children: usize) -> NoWebAreaKey {
+    NoWebAreaKey::new(
+        pid,
+        Some(1),
+        Some("org.exemple.editeur"),
+        window,
+        Some(WindowFingerprint::new(title, children)),
+    )
+    .unwrap()
+}
+
 #[test]
 fn no_web_area_cached_five_seconds_per_window() {
     let t0 = Instant::now();
     let mut req = WebTreeRequests::new();
-    assert!(!req.cached_no_web_area(10, 77, t0));
-    req.cache_no_web_area(10, 77, t0);
-    assert!(req.cached_no_web_area(10, 77, t0 + Duration::from_millis(4_900)));
-    assert!(!req.cached_no_web_area(10, 77, t0 + Duration::from_secs(5)));
-    assert!(!req.cached_no_web_area(10, 78, t0));
-    assert!(!req.cached_no_web_area(11, 77, t0));
+    assert!(!req.cached_no_web_area(&key(10, 77, "Doc", 3), t0));
+    req.cache_no_web_area(key(10, 77, "Doc", 3), t0);
+    assert!(req.cached_no_web_area(&key(10, 77, "Doc", 3), t0 + Duration::from_millis(4_900)));
+    assert!(!req.cached_no_web_area(&key(10, 77, "Doc", 3), t0 + Duration::from_secs(5)));
+    assert!(!req.cached_no_web_area(&key(10, 78, "Doc", 3), t0));
+    assert!(!req.cached_no_web_area(&key(11, 77, "Doc", 3), t0));
+}
+
+#[test]
+fn no_web_area_cache_invalidated_when_window_changes() {
+    let t0 = Instant::now();
+    let mut req = WebTreeRequests::new();
+    req.cache_no_web_area(key(10, 77, "Doc", 3), t0);
+    // Titre changé (navigation) ou enfant ajouté (vue web chargée) :
+    // reparcours.
+    assert!(!req.cached_no_web_area(&key(10, 77, "Banque", 3), t0));
+    assert!(!req.cached_no_web_area(&key(10, 77, "Doc", 4), t0));
+    // Autre processus au même pid (autre date de lancement).
+    let relaunched = NoWebAreaKey::new(
+        10,
+        Some(2),
+        Some("org.exemple.editeur"),
+        77,
+        Some(WindowFingerprint::new("Doc", 3)),
+    )
+    .unwrap();
+    assert!(!req.cached_no_web_area(&relaunched, t0));
+    // La nouvelle empreinte remplace l'ancienne pour cette fenêtre.
+    req.cache_no_web_area(key(10, 77, "Doc", 4), t0);
+    assert!(req.cached_no_web_area(&key(10, 77, "Doc", 4), t0));
+    assert!(!req.cached_no_web_area(&key(10, 77, "Doc", 3), t0));
+}
+
+#[test]
+fn no_web_area_never_cached_when_in_doubt() {
+    let fp = || Some(WindowFingerprint::new("Doc", 3));
+    let ed = Some("org.exemple.editeur");
+    assert!(NoWebAreaKey::new(10, Some(1), ed, 77, fp()).is_some());
+    // Date de lancement, identifiant ou empreinte inconnus.
+    assert!(NoWebAreaKey::new(10, None, ed, 77, fp()).is_none());
+    assert!(NoWebAreaKey::new(10, Some(1), None, 77, fp()).is_none());
+    assert!(NoWebAreaKey::new(10, Some(1), Some(" "), 77, fp()).is_none());
+    assert!(NoWebAreaKey::new(10, Some(1), ed, 77, None).is_none());
+    // Navigateurs reconnus et leurs variantes : toujours reparcourus.
+    for bundle in [
+        "com.apple.Safari",
+        "com.google.Chrome",
+        "com.google.Chrome.canary",
+        "com.brave.Browser",
+        "company.thebrowser.Browser",
+        "org.mozilla.firefox",
+    ] {
+        assert!(
+            NoWebAreaKey::new(10, Some(1), Some(bundle), 77, fp()).is_none(),
+            "{bundle}"
+        );
+    }
 }
 
 #[test]
@@ -880,40 +945,215 @@ fn web_tree_requests_bounded() {
     let mut req = WebTreeRequests::new();
     for pid in 0..10_000 {
         req.record(pid, Some(1), t0);
-        req.cache_no_web_area(pid, 1, t0);
+        req.cache_no_web_area(key(pid, 1, "Doc", 1), t0);
     }
     assert!(req.len() <= WebTreeRequests::CAPACITY);
     // Le plus récent est retenu.
     assert!(!req.should_request(9_999, Some(1)));
-    assert!(req.cached_no_web_area(9_999, 1, t0));
+    assert!(req.cached_no_web_area(&key(9_999, 1, "Doc", 1), t0));
+    assert!(!req.cached_no_web_area(&key(0, 1, "Doc", 1), t0));
 }
 
 #[test]
-fn web_walk_skips_native_subtrees() {
+fn web_walk_skips_only_leaf_subtrees() {
     for role in [
-        "AXRow",
-        "AXCell",
-        "AXTable",
-        "AXOutline",
-        "AXList",
         "AXStaticText",
         "AXImage",
         "AXMenu",
         "AXMenuBar",
         "AXMenuItem",
         "AXMenuButton",
+        "AXScrollBar",
+        "AXValueIndicator",
+        "AXSlider",
     ] {
         assert!(WebTreeRequests::skips_subtree(role), "{role}");
     }
+    // Conteneurs qui peuvent héberger une vue web : parcourus.
     for role in [
+        "AXRow",
+        "AXCell",
+        "AXTable",
+        "AXOutline",
+        "AXList",
+        "AXGrid",
+        "AXColumn",
         "AXGroup",
         "AXScrollArea",
         "AXSplitGroup",
+        "AXTabGroup",
         "AXWebArea",
         "AXWindow",
+        "",
     ] {
         assert!(!WebTreeRequests::skips_subtree(role), "{role}");
     }
+}
+
+#[test]
+fn web_walk_prefers_visible_children_of_tables_and_lists() {
+    assert_eq!(
+        WebTreeRequests::child_attributes("AXTable"),
+        ["AXVisibleRows", "AXChildren"]
+    );
+    assert_eq!(
+        WebTreeRequests::child_attributes("AXOutline"),
+        ["AXVisibleRows", "AXChildren"]
+    );
+    assert_eq!(
+        WebTreeRequests::child_attributes("AXList"),
+        ["AXVisibleChildren", "AXChildren"]
+    );
+    assert_eq!(WebTreeRequests::child_attributes("AXRow"), ["AXChildren"]);
+    assert_eq!(WebTreeRequests::child_attributes("AXGroup"), ["AXChildren"]);
+}
+
+/// Arbre d'accessibilité simulé.
+#[derive(Clone, Default)]
+struct Node {
+    role: Option<&'static str>,
+    url: Option<&'static str>,
+    /// `(attribut, enfants)` ; un attribut absent vaut « non fourni ».
+    attrs: Vec<(&'static str, Vec<Node>)>,
+    /// Lecture du rôle en erreur.
+    broken: bool,
+}
+
+fn node(role: &'static str, children: Vec<Node>) -> Node {
+    Node {
+        role: Some(role),
+        attrs: vec![("AXChildren", children)],
+        ..Node::default()
+    }
+}
+
+fn web(url: Option<&'static str>) -> Node {
+    Node {
+        role: Some("AXWebArea"),
+        url,
+        ..Node::default()
+    }
+}
+
+impl AxNode for Node {
+    fn role(&self) -> Result<Option<String>, AxUnreadable> {
+        if self.broken {
+            return Err(AxUnreadable);
+        }
+        Ok(self.role.map(str::to_string))
+    }
+
+    fn url(&self) -> Option<String> {
+        self.url.map(str::to_string)
+    }
+
+    fn children(&self, attribute: &'static str) -> Result<Option<Vec<Self>>, AxUnreadable> {
+        Ok(self
+            .attrs
+            .iter()
+            .find(|(a, _)| *a == attribute)
+            .map(|(_, c)| c.clone()))
+    }
+}
+
+fn walk(root: Node) -> WebUrl {
+    find_web_areas(root, WalkBudget::DEFAULT, Instant::now)
+}
+
+#[test]
+fn web_walk_finds_web_areas_inside_rows_cells_and_lists() {
+    let bank = Some("https://compte.example-bank.com/");
+    // Vue web dans une cellule de tableau (aperçu de courriel…).
+    let table = node(
+        "AXWindow",
+        vec![node(
+            "AXScrollArea",
+            vec![node(
+                "AXTable",
+                vec![node("AXRow", vec![node("AXCell", vec![web(bank)])])],
+            )],
+        )],
+    );
+    assert_eq!(
+        walk(table),
+        WebUrl::Url("https://compte.example-bank.com/".into())
+    );
+    let list = node("AXWindow", vec![node("AXList", vec![web(bank)])]);
+    assert_eq!(
+        walk(list),
+        WebUrl::Url("https://compte.example-bank.com/".into())
+    );
+    // Les textes, images et menus ne sont pas parcourus.
+    let leaves = node(
+        "AXWindow",
+        vec![
+            node("AXStaticText", vec![web(bank)]),
+            node("AXImage", vec![web(bank)]),
+            node("AXMenuBar", vec![web(bank)]),
+        ],
+    );
+    assert_eq!(walk(leaves), WebUrl::NoWebArea);
+    // Zone web sans adresse : invérifiable.
+    assert_eq!(walk(node("AXWindow", vec![web(None)])), WebUrl::Unreadable);
+}
+
+#[test]
+fn web_walk_uses_visible_rows_when_available() {
+    let bank = Some("https://compte.example-bank.com/");
+    let offscreen = node("AXRow", vec![web(bank)]);
+    let visible = node("AXRow", vec![web(Some("https://exemple.org/"))]);
+    let table = Node {
+        role: Some("AXTable"),
+        attrs: vec![
+            ("AXChildren", vec![visible.clone(), offscreen]),
+            ("AXVisibleRows", vec![visible.clone()]),
+        ],
+        ..Node::default()
+    };
+    assert_eq!(
+        walk(node("AXWindow", vec![table])),
+        WebUrl::Url("https://exemple.org/".into())
+    );
+    // Sans `AXVisibleRows` : tous les enfants.
+    let table = node("AXTable", vec![visible, node("AXRow", vec![web(bank)])]);
+    assert_eq!(
+        walk(node("AXWindow", vec![table])),
+        WebUrl::Urls(vec![
+            "https://exemple.org/".into(),
+            "https://compte.example-bank.com/".into()
+        ])
+    );
+}
+
+#[test]
+fn web_walk_incomplete_is_unreadable() {
+    // Erreur de lecture.
+    let broken = Node {
+        broken: true,
+        ..Node::default()
+    };
+    assert_eq!(walk(node("AXWindow", vec![broken])), WebUrl::Unreadable);
+    // Trop d'éléments.
+    let wide = node("AXWindow", vec![node("AXGroup", vec![]); 2_000]);
+    assert_eq!(walk(wide.clone()), WebUrl::Unreadable);
+    let roomy = WalkBudget {
+        max_nodes: 2_001,
+        ..WalkBudget::DEFAULT
+    };
+    assert_eq!(find_web_areas(wide, roomy, Instant::now), WebUrl::NoWebArea);
+    // Trop long : chaque lecture d'horloge avance de 100 ms.
+    let t0 = Instant::now();
+    let ticks = Cell::new(0u32);
+    let clock = || {
+        ticks.set(ticks.get() + 1);
+        t0 + Duration::from_millis(100) * ticks.get()
+    };
+    let small = node("AXWindow", vec![node("AXGroup", vec![]); 5]);
+    assert_eq!(
+        find_web_areas(small.clone(), WalkBudget::DEFAULT, clock),
+        WebUrl::Unreadable
+    );
+    assert_eq!(walk(small), WebUrl::NoWebArea);
 }
 
 #[test]
@@ -1049,7 +1289,25 @@ fn credential_and_history_pages_always_refused() {
         "about:logins?filter=x",
         "chrome-extension://abcdefghijklmnop/popup.html",
         "moz-extension://0f0f-1234/popup.html",
+        "safari-web-extension://0F0F-1234/popup.html",
+        "Safari-Extension://com.exemple.ext-0000/popup.html",
+        "edge-extension://abc/popup.html",
+        "ms-browser-extension://abc/popup.html",
+        "extension://abc/popup.html",
         "view-source:chrome://history",
+        "view-source:safari-web-extension://0f0f/popup.html",
+        "chrome://settings/payments",
+        "chrome://settings/addresses",
+        "chrome://settings/passkeys",
+        "brave://settings/payments",
+        "brave://settings/addresses",
+        "edge://settings/payments",
+        "edge://settings/profiles/passwords",
+        "edge://settings/personalinfo",
+        "vivaldi://settings/autofill",
+        "arc://password-manager/passwords",
+        "arc://history",
+        "arc://settings/payments?x=1",
     ] {
         // Même sans aucun site interdit.
         assert_eq!(
@@ -1070,15 +1328,20 @@ fn credential_and_history_pages_always_refused() {
         ),
         PrivacyVerdict::Refuse(PrivacyReason::SensitivePage)
     );
-    // Les autres pages internes ne sont pas sensibles.
-    assert_eq!(
-        verdict(
-            &wins,
-            Some(&browser()),
-            Some("chrome://settings/appearance"),
-            &rules(),
-            SCREEN
-        ),
-        allow(vec![], vec![OWN_PID])
-    );
+    // Les autres pages internes, et les sites qui ressemblent, ne sont pas
+    // sensibles.
+    for url in [
+        "chrome://settings/appearance",
+        "arc://settings/appearance",
+        "edge://settings/profiles",
+        "https://exemple.org/settings/payments",
+        "https://extension.exemple.org/popup.html",
+        "https://exemple.org/?u=chrome-extension://abc",
+    ] {
+        assert_eq!(
+            verdict(&wins, Some(&browser()), Some(url), &rules(), SCREEN),
+            allow(vec![], vec![OWN_PID]),
+            "{url}"
+        );
+    }
 }
