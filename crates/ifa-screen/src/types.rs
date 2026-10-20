@@ -10,8 +10,11 @@ pub struct Point {
     pub y: f64,
 }
 
-/// Rectangle en points globaux Core Graphics. `w` et `h` sont positifs ou nuls.
+/// Rectangle en points globaux Core Graphics. `w` et `h` sont positifs ou nuls :
+/// [`Rect::new`] et la désérialisation normalisent une taille négative (le
+/// même rectangle, décrit depuis le coin opposé).
 #[derive(Debug, Clone, Copy, PartialEq, Serialize, Deserialize)]
+#[serde(from = "RawRect")]
 pub struct Rect {
     pub x: f64,
     pub y: f64,
@@ -19,13 +22,40 @@ pub struct Rect {
     pub h: f64,
 }
 
+/// Forme reçue en JSON, avant normalisation.
+#[derive(Deserialize)]
+struct RawRect {
+    x: f64,
+    y: f64,
+    w: f64,
+    h: f64,
+}
+
+impl From<RawRect> for Rect {
+    fn from(r: RawRect) -> Self {
+        Rect::new(r.x, r.y, r.w, r.h)
+    }
+}
+
 impl Rect {
-    /// Les dimensions doivent être positives ou nulles (vérifié en debug).
+    /// Rectangle normalisé : une dimension négative déplace l'origine.
     pub fn new(x: f64, y: f64, w: f64, h: f64) -> Self {
-        debug_assert!(
-            w >= 0.0 && h >= 0.0,
-            "Rect : dimensions négatives ({w} × {h})"
-        );
+        Self { x, y, w, h }.normalized()
+    }
+
+    /// Même rectangle avec `w` et `h` positifs ou nuls (utile après une
+    /// construction par littéral).
+    pub fn normalized(self) -> Self {
+        let (x, w) = if self.w < 0.0 {
+            (self.x + self.w, -self.w)
+        } else {
+            (self.x, self.w)
+        };
+        let (y, h) = if self.h < 0.0 {
+            (self.y + self.h, -self.h)
+        } else {
+            (self.y, self.h)
+        };
         Self { x, y, w, h }
     }
 
@@ -187,10 +217,38 @@ mod tests {
     }
 
     #[test]
-    #[should_panic(expected = "dimensions négatives")]
-    #[cfg(debug_assertions)]
-    fn rect_new_rejects_negative_size() {
-        let _ = Rect::new(0.0, 0.0, -1.0, 5.0);
+    fn rect_new_normalizes_negative_size() {
+        // Même rectangle, décrit depuis le coin opposé ; en debug comme en release.
+        assert_eq!(
+            Rect::new(10.0, 20.0, -4.0, -6.0),
+            Rect::new(6.0, 14.0, 4.0, 6.0)
+        );
+        assert_eq!(
+            Rect::new(0.0, 0.0, -1.0, 5.0),
+            Rect::new(-1.0, 0.0, 1.0, 5.0)
+        );
+    }
+
+    #[test]
+    fn rect_normalized_fixes_literal() {
+        let r = Rect {
+            x: 10.0,
+            y: 0.0,
+            w: -10.0,
+            h: 2.0,
+        };
+        assert_eq!(r.normalized(), Rect::new(0.0, 0.0, 10.0, 2.0));
+    }
+
+    #[test]
+    fn rect_deserialize_normalizes_negative_size() {
+        let r: Rect = serde_json::from_str(r#"{"x":10,"y":20,"w":-4,"h":-6}"#).unwrap();
+        assert_eq!(r, Rect::new(6.0, 14.0, 4.0, 6.0));
+        assert!(r.w >= 0.0 && r.h >= 0.0);
+        assert_eq!(
+            serde_json::to_string(&r).unwrap(),
+            r#"{"x":6.0,"y":14.0,"w":4.0,"h":6.0}"#
+        );
     }
 
     #[test]

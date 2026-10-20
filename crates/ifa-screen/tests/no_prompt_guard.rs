@@ -10,11 +10,18 @@ use std::fs;
 use std::path::{Path, PathBuf};
 
 /// API qui affichent une invite à coup sûr : seulement dans `src/macos/request.rs`.
+/// Les trois premières y sont déjà appelées ; les suivantes (Surveillance des
+/// entrées, envoi d'événements) y seront ajoutées si besoin.
 const REQUEST_ONLY_APIS: &[&str] = &[
     concat!("CGRequest", "ScreenCaptureAccess"),
     concat!("kAXTrustedCheck", "OptionPrompt"),
     concat!("AXIsProcessTrusted", "WithOptions"),
+    concat!("CGRequest", "PostEventAccess"),
+    concat!("CGRequest", "ListenEventAccess"),
 ];
+
+/// Partie de [`REQUEST_ONLY_APIS`] présente dans `src/macos/request.rs`.
+const REQUESTED_APIS: usize = 3;
 
 /// API qui peuvent afficher une invite au premier usage : seulement sous
 /// `src/macos/`, module privé atteignable uniquement par les `default_*()`.
@@ -25,6 +32,8 @@ const FIRST_USE_PROMPT_APIS: &[&str] = &[
     concat!("SCScreenshot", "Manager"),
     concat!("SC", "Stream"),
     concat!("CGEvent", "TapCreate"),
+    concat!("tap", "_create"), // CGEvent::tap_create, tap_create_for_pid…
+    concat!("tap", "_create_for_pid"),
     concat!("IOHID", "RequestAccess"),
     concat!("IOHID", "CheckAccess"),
     concat!("NSApple", "Script"),
@@ -211,7 +220,7 @@ fn prompt_apis_only_in_request_rs() {
 
     // La garde n'a de sens que si les requêtes vivent bien dans request.rs.
     let request = fs::read_to_string(base.join(REQUEST_FILE)).expect("request.rs doit exister");
-    for api in REQUEST_ONLY_APIS {
+    for api in &REQUEST_ONLY_APIS[..REQUESTED_APIS] {
         assert!(request.contains(api), "{api} absent de request.rs");
     }
 }
@@ -244,22 +253,29 @@ fn macos_module_reachable_only_via_defaults() {
     }
 }
 
-/// Aucun appel aux fonctions `default_*()` dans `src/` (seules leurs
-/// définitions), aucun test unitaire dans `src/macos/`.
+/// Aucun appel aux fonctions `default_*()` de `src/lib.rs` dans `src/`
+/// (seules leurs définitions), aucun test unitaire dans `src/macos/`.
 #[test]
 fn no_default_calls_or_os_unit_tests_in_src() {
     let base = crate_dir();
+    let names = factory_names();
     for file in rust_files(&base.join("src")) {
         let rel = relative(&file, &base);
         let text = code_only(&file);
-        for (i, id) in identifiers_with_prefix(&text, DEFAULT_PREFIX) {
-            let is_definition = rel == "src/lib.rs" && text[..i].ends_with("pub fn ");
-            assert!(is_definition, "{rel} : {id} utilisé hors de sa définition");
+        for name in &names {
+            for (i, id) in identifiers_with_prefix(&text, name) {
+                if id != name {
+                    continue;
+                }
+                let is_definition = rel == "src/lib.rs" && text[..i].ends_with("pub fn ");
+                assert!(is_definition, "{rel} : {id} utilisé hors de sa définition");
+            }
         }
         if rel.starts_with("src/macos/") {
+            let found = test_attributes(&text);
             assert!(
-                !text.contains(CFG_TEST),
-                "{rel} : pas de test unitaire dans src/macos/ (tests/owner_*.rs)"
+                found.is_empty(),
+                "{rel} : pas de test dans src/macos/ (tests/owner_*.rs) : {found:?}"
             );
         }
         for region in test_regions(&text) {
@@ -320,7 +336,7 @@ fn attribute_blocks(text: &str) -> Vec<Vec<String>> {
             i += 1;
         } else if rest.starts_with("//") {
             i += rest.find('\n').unwrap_or(rest.len());
-        } else if rest.starts_with("#[") {
+        } else if rest.starts_with("#[") || rest.starts_with("#![") {
             let mut depth = 0usize;
             let mut end = i;
             for (j, c) in rest.char_indices() {
@@ -359,6 +375,46 @@ fn is_test_attribute(attr: &str) -> bool {
         .take_while(|c| c.is_alphanumeric() || *c == '_' || *c == ':')
         .collect();
     path == "test" || path.ends_with("::test") || path.starts_with("test_case") || path == "rstest"
+}
+
+/// Vrai pour un `cfg` ou `cfg_attr` dont le prédicat nomme `test`, même
+/// composé : `cfg(all(test, …))`, `cfg(any(…, test))`, `cfg_attr(test, …)`.
+fn is_test_cfg(attr: &str) -> bool {
+    let attr = attr.replacen("#![", "#[", 1);
+    let inner = attr.trim_start_matches("#[");
+    let Some(args) = inner
+        .strip_prefix("cfg_attr(")
+        .or_else(|| inner.strip_prefix("cfg("))
+    else {
+        return false;
+    };
+    // Mots du prédicat, hors chaînes (`feature = "test"` ne compte pas).
+    let mut in_str = false;
+    let mut word = String::new();
+    for c in args.chars() {
+        if c == '"' {
+            in_str = !in_str;
+        }
+        if !in_str && (c.is_alphanumeric() || c == '_') {
+            word.push(c);
+        } else {
+            if word == "test" {
+                return true;
+            }
+            word.clear();
+        }
+    }
+    false
+}
+
+/// Attributs de test d'un fichier : `#[test]` et variantes, `cfg(test)` et
+/// variantes (attributs internes `#![...]` compris).
+fn test_attributes(text: &str) -> Vec<String> {
+    attribute_blocks(text)
+        .into_iter()
+        .flatten()
+        .filter(|a| is_test_attribute(&a.replacen("#![", "#[", 1)) || is_test_cfg(a))
+        .collect()
 }
 
 #[test]
@@ -441,4 +497,22 @@ fn guard_helpers_detect_violations() {
     let src = format!("fn a() {{}}\n{CFG_TEST}\nmod tests {{ fn b() {{ {DEFAULT_PREFIX}x(); }} }}");
     assert_eq!(test_regions(&src).len(), 1);
     assert!(touches_os(test_regions(&src)[0]));
+    // Attributs de test interdits dans src/macos/ : #[test] nu, cfg composés,
+    // attributs internes, cfg_attr.
+    let cfg = concat!("#[c", "fg(");
+    for attr in [
+        "#[test]".to_string(),
+        format!("{cfg}all(test, feature = \"x\"))]"),
+        format!("{cfg}any(unix, test))]"),
+        concat!("#![c", "fg(test)]").to_string(),
+        concat!("#[c", "fg_attr(test, derive(Debug))]").to_string(),
+    ] {
+        assert_eq!(
+            test_attributes(&format!("{attr}\nfn a() {{}}")),
+            vec![attr.clone()],
+            "{attr} non détecté"
+        );
+    }
+    assert!(test_attributes(&format!("{cfg}target_os = \"macos\")]\nfn a() {{}}")).is_empty());
+    assert!(test_attributes(&format!("{cfg}feature = \"testing\")]\nfn a() {{}}")).is_empty());
 }
