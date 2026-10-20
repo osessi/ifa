@@ -1,0 +1,99 @@
+import { PassThrough } from 'node:stream';
+import { afterEach, describe, expect, it, vi } from 'vitest';
+import { RpcServer } from '../src/rpc/server.js';
+import { SecretStore } from '../src/secrets/store.js';
+import { clearKnownSecrets, redact, registerSecret } from '../src/log/redact.js';
+import { log } from '../src/log.js';
+
+function setup(value: string | null = 'zq9-not-a-recognizable-key') {
+  const input = new PassThrough();
+  const output = new PassThrough();
+  const server = new RpcServer(input, output);
+  server.markInitialized();
+  server.start();
+  const requests: any[] = [];
+  let buf = '';
+  output.setEncoding('utf8');
+  output.on('data', (d: string) => {
+    buf += d;
+    let i;
+    while ((i = buf.indexOf('\n')) >= 0) {
+      const msg = JSON.parse(buf.slice(0, i));
+      buf = buf.slice(i + 1);
+      requests.push(msg);
+      input.write(JSON.stringify({ jsonrpc: '2.0', id: msg.id, result: { value } }) + '\n');
+    }
+  });
+  const flush = () => new Promise((r) => setImmediate(r));
+  return { server, input, requests, flush, store: new SecretStore(server) };
+}
+
+afterEach(() => {
+  clearKnownSecrets();
+  vi.restoreAllMocks();
+});
+
+describe('SecretStore', () => {
+  it('secret_cached_until_changed', async () => {
+    const t = setup();
+    expect(await t.store.get('anthropic')).toBe('zq9-not-a-recognizable-key');
+    expect(await t.store.get('anthropic')).toBe('zq9-not-a-recognizable-key');
+    expect(t.requests).toHaveLength(1);
+    expect(t.requests[0]).toMatchObject({
+      method: 'secrets.get',
+      params: { name: 'provider.anthropic.api_key' },
+    });
+    t.input.write(
+      JSON.stringify({
+        jsonrpc: '2.0',
+        method: 'secrets.changed',
+        params: { name: 'provider.anthropic.api_key' },
+      }) + '\n',
+    );
+    await t.flush();
+    await t.flush();
+    await t.store.get('anthropic');
+    expect(t.requests).toHaveLength(2);
+  });
+
+  it('missing_key_is_null', async () => {
+    const t = setup(null);
+    expect(await t.store.get('openai')).toBeNull();
+  });
+
+  it('obtained_value_is_registered_for_redaction', async () => {
+    const t = setup('zq9-not-a-recognizable-key');
+    await t.store.get('anthropic');
+    expect(redact('oops zq9-not-a-recognizable-key here')).toBe('oops [secret] here');
+  });
+});
+
+describe('redact', () => {
+  it('redact_masks_known_and_patterns', () => {
+    registerSecret('zq9-not-a-recognizable-key');
+    expect(redact('401 for key sk-ant-abcdefghijklmnopqrstu')).toBe('401 for key [secret]');
+    expect(redact('bad zq9-not-a-recognizable-key!')).toBe('bad [secret]!');
+    expect(redact('sk-abcdefghijklmnop1234')).toBe('[secret]');
+    expect(redact('k=AIzaSyA1234567890abcdefghij')).toBe('k=[secret]');
+    expect(redact('Authorization: Bearer abc.def-123')).toBe('Authorization: [secret]');
+    expect(redact('rien à masquer')).toBe('rien à masquer');
+  });
+
+  it('ignores_too_short_values', () => {
+    registerSecret('ab');
+    expect(redact('abab')).toBe('abab');
+  });
+});
+
+describe('log', () => {
+  it('log_never_prints_secret', () => {
+    const key = 'zq9-not-a-recognizable-key';
+    registerSecret(key);
+    const spy = vi.spyOn(process.stderr, 'write').mockImplementation(() => true);
+    log.error(new Error('bad key ' + key));
+    log.info('plain', { k: key });
+    const printed = spy.mock.calls.map((c) => String(c[0])).join('');
+    expect(printed).toContain('bad key');
+    expect(printed).not.toContain(key);
+  });
+});

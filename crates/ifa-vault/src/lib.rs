@@ -35,6 +35,26 @@ pub enum DbKeyError {
 pub trait Vault: Send + Sync {
     fn get(&self, name: &str) -> Result<Option<Vec<u8>>, VaultError>;
     fn set(&self, name: &str, value: &[u8]) -> Result<(), VaultError>;
+    /// Supprime l'entrée ; une entrée absente n'est pas une erreur.
+    fn delete(&self, name: &str) -> Result<(), VaultError>;
+}
+
+/// Fournisseurs de modèles dont la clé d'API peut être stockée (miroir de `ProviderId` côté cerveau).
+pub const PROVIDERS: [&str; 7] = [
+    "anthropic",
+    "openai",
+    "deepseek",
+    "google",
+    "mistral",
+    "openrouter",
+    "dashscope",
+];
+
+/// Nom de l'entrée du coffre pour la clé d'un fournisseur ; `None` hors de la liste blanche.
+pub fn provider_key_entry(provider: &str) -> Option<String> {
+    PROVIDERS
+        .contains(&provider)
+        .then(|| format!("provider.{provider}.api_key"))
 }
 
 /// Rend la clé de la base, en la créant au premier lancement.
@@ -69,6 +89,32 @@ mod tests {
         fn set(&self, _: &str, _: &[u8]) -> Result<(), VaultError> {
             Err(VaultError::AccessDenied)
         }
+        fn delete(&self, _: &str) -> Result<(), VaultError> {
+            Err(VaultError::AccessDenied)
+        }
+    }
+
+    #[test]
+    fn provider_entry_allow_list() {
+        assert_eq!(
+            provider_key_entry("anthropic"),
+            Some("provider.anthropic.api_key".to_string())
+        );
+        for provider in PROVIDERS {
+            assert!(provider_key_entry(provider).is_some());
+        }
+        assert_eq!(provider_key_entry("db-key"), None);
+        assert_eq!(provider_key_entry("../x"), None);
+        assert_eq!(provider_key_entry("ANTHROPIC"), None);
+    }
+
+    #[test]
+    fn memory_vault_delete() {
+        let vault = MemoryVault::new();
+        vault.set("a", b"1").unwrap();
+        vault.delete("a").unwrap();
+        assert_eq!(vault.get("a"), Ok(None));
+        assert_eq!(vault.delete("a"), Ok(()), "absent = Ok");
     }
 
     #[test]

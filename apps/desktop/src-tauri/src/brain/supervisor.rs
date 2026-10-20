@@ -148,6 +148,14 @@ impl Supervisor {
         }
     }
 
+    /// Notifie le cerveau s'il est prêt ; sinon rien (il relira l'état à son prochain démarrage).
+    pub async fn notify(&self, method: &str, params: Value) {
+        let client = self.shared.client.lock().unwrap().clone();
+        if let Some(client) = client {
+            client.notify(method, params).await;
+        }
+    }
+
     /// Arrête la supervision et tue le cerveau ; rend la main une fois le processus terminé.
     pub async fn shutdown(&self) {
         self.shared.shutdown.send_replace(true);

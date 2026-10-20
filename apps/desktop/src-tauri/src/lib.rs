@@ -1,6 +1,7 @@
 //! Cœur de bureau d'Ifa : lance et supervise le cerveau, relaie les réglages vers l'interface.
 
 pub mod brain;
+pub mod core_api;
 pub mod window;
 
 use std::path::{Path, PathBuf};
@@ -9,7 +10,7 @@ use std::sync::Arc;
 use std::time::Duration;
 
 use brain::{BrainInit, BrainStatus, CommandSpec, InitError, InitFn, Supervisor, SupervisorConfig};
-use ifa_vault::{get_or_create_db_key, key_to_hex, KeyringVault};
+use ifa_vault::{get_or_create_db_key, key_to_hex, KeyringVault, Vault};
 use serde_json::{json, Value};
 use tauri::{Emitter, Manager, RunEvent, State};
 use tauri_plugin_autostart::{MacosLauncher, ManagerExt};
@@ -173,6 +174,59 @@ async fn set_autostart(
         .map_err(|e| e.to_string())
 }
 
+/// Coffre partagé entre les commandes Tauri et les requêtes du cerveau.
+struct SharedVault(Arc<dyn Vault>);
+
+/// Après `set`/`delete` : le cerveau invalide son cache (le message ne porte que le nom).
+async fn notify_secret_changed(supervisor: &Supervisor, entry: String) {
+    supervisor
+        .notify("secrets.changed", json!({ "name": entry }))
+        .await;
+}
+
+#[tauri::command]
+async fn provider_key_set(
+    vault: State<'_, SharedVault>,
+    supervisor: State<'_, Supervisor>,
+    provider: String,
+    key: String,
+) -> Result<(), String> {
+    let vault = vault.0.clone();
+    let entry = tauri::async_runtime::spawn_blocking(move || {
+        core_api::set_provider_key(vault.as_ref(), &provider, &key)
+    })
+    .await
+    .map_err(|e| e.to_string())??;
+    notify_secret_changed(&supervisor, entry).await;
+    Ok(())
+}
+
+#[tauri::command]
+async fn provider_key_delete(
+    vault: State<'_, SharedVault>,
+    supervisor: State<'_, Supervisor>,
+    provider: String,
+) -> Result<(), String> {
+    let vault = vault.0.clone();
+    let entry = tauri::async_runtime::spawn_blocking(move || {
+        core_api::delete_provider_key(vault.as_ref(), &provider)
+    })
+    .await
+    .map_err(|e| e.to_string())??;
+    notify_secret_changed(&supervisor, entry).await;
+    Ok(())
+}
+
+#[tauri::command]
+async fn provider_keys_status(
+    vault: State<'_, SharedVault>,
+) -> Result<std::collections::HashMap<String, bool>, String> {
+    let vault = vault.0.clone();
+    tauri::async_runtime::spawn_blocking(move || core_api::provider_keys_status(vault.as_ref()))
+        .await
+        .map_err(|e| e.to_string())
+}
+
 #[cfg_attr(mobile, tauri::mobile_entry_point)]
 pub fn run() {
     let app = tauri::Builder::default()
@@ -195,10 +249,13 @@ pub fn run() {
             let handle = app.handle().clone();
             let db_path = app.path().app_data_dir()?.join(DB_FILE);
             let cmd = brain_command(&handle)?;
+            let vault: Arc<dyn Vault> = Arc::new(KeyringVault::with_service(KEYCHAIN_SERVICE));
             let config = SupervisorConfig {
                 init: Some(db_init(db_path)),
+                inbound: Some(Arc::new(core_api::CoreApi::new(vault.clone()))),
                 ..SupervisorConfig::default()
             };
+            app.manage(SharedVault(vault));
             // Supervisor::spawn a besoin du runtime tokio de Tauri.
             let autostart_synced = Arc::new(AtomicBool::new(false));
             let supervisor = tauri::async_runtime::block_on(async move {
@@ -223,6 +280,9 @@ pub fn run() {
             settings_get,
             settings_set,
             set_autostart,
+            provider_key_set,
+            provider_key_delete,
+            provider_keys_status,
             window::orb_place
         ])
         .build(tauri::generate_context!())

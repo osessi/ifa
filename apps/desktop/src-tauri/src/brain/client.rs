@@ -137,6 +137,15 @@ impl BrainClient {
     }
 }
 
+impl BrainClient {
+    /// Notification vers le cerveau (sans réponse). Ne doit jamais porter de secret.
+    pub async fn notify(&self, method: &str, params: Value) {
+        let message = json!({ "jsonrpc": "2.0", "method": method, "params": params });
+        let line = serde_json::to_vec(&message).expect("une valeur JSON se sérialise toujours");
+        self.inner.write_line(line).await;
+    }
+}
+
 impl Inner {
     /// Écrit un message complet (une ligne) sous le verrou d'écriture partagé avec `call`.
     /// Les réponses à `secrets.get` portent des secrets : la ligne est effacée après l'écriture.
