@@ -138,6 +138,22 @@ pub struct AppInfo {
     pub name: String,
 }
 
+/// Fenêtre à l'écran, telle que listée par le système (de l'avant vers
+/// l'arrière). `title` vaut `None` quand il est inconnu : sur macOS, le titre
+/// n'est lu qu'avec l'Enregistrement de l'écran.
+#[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub struct WindowInfo {
+    pub id: u32,
+    pub owner: AppInfo,
+    pub bounds: Rect,
+    /// Niveau de la fenêtre : 0 pour une fenêtre ordinaire, plus haut pour
+    /// les menus, bulles et panneaux flottants.
+    pub layer: i32,
+    pub title: Option<String>,
+    pub on_screen: bool,
+}
+
 /// Autorisation système nécessaire au contrôle de la machine.
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Hash, Serialize, Deserialize)]
 #[serde(rename_all = "camelCase")]

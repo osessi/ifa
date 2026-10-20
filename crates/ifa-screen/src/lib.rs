@@ -5,6 +5,7 @@
 
 mod geometry;
 mod permissions;
+mod privacy;
 mod types;
 mod unsupported;
 
@@ -16,10 +17,17 @@ mod macos;
 
 pub use geometry::{fit, DisplayLayout, DisplaySource, ImageSpace, MAX_IMAGE_LONG_EDGE};
 pub use permissions::{PermissionProbe, PermissionRequester};
-pub use types::{
-    AppInfo, DisplayInfo, Permission, PermissionState, PermissionStatus, Point, PrivacyReason, Rect,
+pub use privacy::{
+    host_matches, privacy_verdict, AppAccess, PrivacyRules, PrivacyVerdict, WindowSource,
+    ALWAYS_DENIED_BUNDLES, DEFAULT_PRIVATE_TITLE_MARKERS, KNOWN_BROWSER_BUNDLES,
 };
-pub use unsupported::{UnsupportedDisplays, UnsupportedPermissions, UnsupportedRequester};
+pub use types::{
+    AppInfo, DisplayInfo, Permission, PermissionState, PermissionStatus, Point, PrivacyReason,
+    Rect, WindowInfo,
+};
+pub use unsupported::{
+    UnsupportedDisplays, UnsupportedPermissions, UnsupportedRequester, UnsupportedWindows,
+};
 
 /// Erreurs du contrôle de la machine. Messages rédigés par le cœur, en
 /// français ; ils ne contiennent jamais de secret.
@@ -87,6 +95,20 @@ pub fn default_displays() -> Box<dyn DisplaySource> {
     #[cfg(not(target_os = "macos"))]
     {
         Box::new(UnsupportedDisplays)
+    }
+}
+
+/// Fenêtres et application active du système courant. Sans invite : sans
+/// Enregistrement de l'écran les titres sont inconnus, sans Accessibilité
+/// l'URL de la fenêtre active l'est aussi.
+pub fn default_windows() -> Box<dyn WindowSource> {
+    #[cfg(target_os = "macos")]
+    {
+        Box::new(macos::windows::MacWindows)
+    }
+    #[cfg(not(target_os = "macos"))]
+    {
+        Box::new(UnsupportedWindows)
     }
 }
 

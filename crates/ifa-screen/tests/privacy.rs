@@ -1,0 +1,420 @@
+//! Filtres de confidentialité : logique pure, sans OS.
+
+use ifa_screen::{
+    host_matches, privacy_verdict, AppAccess, AppInfo, PrivacyReason, PrivacyRules, PrivacyVerdict,
+    Rect, WindowInfo, ALWAYS_DENIED_BUNDLES, DEFAULT_PRIVATE_TITLE_MARKERS,
+};
+
+const OWN_PID: i32 = 900;
+const SCREEN: Rect = Rect {
+    x: 0.0,
+    y: 0.0,
+    w: 1440.0,
+    h: 900.0,
+};
+
+fn app(pid: i32, bundle: Option<&str>, name: &str) -> AppInfo {
+    AppInfo {
+        pid,
+        bundle_id: bundle.map(str::to_string),
+        name: name.into(),
+    }
+}
+
+fn window(id: u32, owner: &AppInfo, bounds: Rect, title: Option<&str>) -> WindowInfo {
+    WindowInfo {
+        id,
+        owner: owner.clone(),
+        bounds,
+        layer: 0,
+        title: title.map(str::to_string),
+        on_screen: true,
+    }
+}
+
+fn editor() -> AppInfo {
+    app(100, Some("org.exemple.editeur"), "Éditeur")
+}
+
+fn browser() -> AppInfo {
+    app(200, Some("com.apple.Safari"), "Safari")
+}
+
+fn rules() -> PrivacyRules {
+    PrivacyRules::new(OWN_PID)
+}
+
+fn allow(mask: Vec<Rect>, exclude_pids: Vec<i32>) -> PrivacyVerdict {
+    PrivacyVerdict::Allow { mask, exclude_pids }
+}
+
+/// Fenêtres d'un éditeur au premier plan, seul à l'écran.
+fn editor_front() -> Vec<WindowInfo> {
+    vec![window(
+        1,
+        &editor(),
+        Rect::new(0.0, 0.0, 800.0, 600.0),
+        Some("notes.txt"),
+    )]
+}
+
+fn browser_front(title: Option<&str>) -> Vec<WindowInfo> {
+    vec![window(
+        2,
+        &browser(),
+        Rect::new(0.0, 0.0, 1200.0, 800.0),
+        title,
+    )]
+}
+
+#[test]
+fn frontmost_denied_app_refused() {
+    let bank = app(300, Some("org.exemple.banque"), "Banque");
+    let mut r = rules();
+    r.denied_bundles.push("org.exemple.banque".into());
+    let wins = vec![window(3, &bank, Rect::new(0.0, 0.0, 500.0, 500.0), None)];
+    assert_eq!(
+        privacy_verdict(&wins, Some(&bank), None, &r, SCREEN),
+        PrivacyVerdict::Refuse(PrivacyReason::DeniedApp)
+    );
+    // Casse ignorée côté règle comme côté application.
+    let mut r = rules();
+    r.denied_bundles.push("ORG.Exemple.Banque".into());
+    assert_eq!(
+        privacy_verdict(&wins, Some(&bank), None, &r, SCREEN),
+        PrivacyVerdict::Refuse(PrivacyReason::DeniedApp)
+    );
+    assert_eq!(r.app_access(&bank), AppAccess::Denied);
+    assert_eq!(r.app_access(&editor()), AppAccess::Allowed);
+}
+
+#[test]
+fn always_denied_password_manager_refused_even_if_not_listed() {
+    let r = rules();
+    assert!(r.denied_bundles.is_empty());
+    for (i, bundle) in ALWAYS_DENIED_BUNDLES.iter().enumerate() {
+        // Identifiants réels en casse mixte (com.apple.Passwords…).
+        for id in [bundle.to_string(), bundle.to_uppercase()] {
+            let pm = app(400 + i as i32, Some(&id), "Coffre");
+            let wins = vec![window(4, &pm, Rect::new(0.0, 0.0, 400.0, 300.0), None)];
+            assert_eq!(
+                privacy_verdict(&wins, Some(&pm), None, &r, SCREEN),
+                PrivacyVerdict::Refuse(PrivacyReason::DeniedApp),
+                "{id}"
+            );
+        }
+    }
+    // Processus auxiliaire d'un gestionnaire (identifiant prolongé) : interdit aussi.
+    let helper = app(450, Some("com.1password.1password.helper"), "Aide");
+    assert_eq!(r.app_access(&helper), AppAccess::Denied);
+    // Mais pas un identifiant qui ne fait que commencer pareil.
+    let other = app(451, Some("com.1password.1passwordx"), "Autre");
+    assert_eq!(r.app_access(&other), AppAccess::Allowed);
+}
+
+#[test]
+fn background_denied_window_masked() {
+    let pm = app(500, Some("com.bitwarden.desktop"), "Bitwarden");
+    let mut wins = editor_front();
+    // À cheval sur le bord droit de la région.
+    wins.push(window(5, &pm, Rect::new(1300.0, 100.0, 400.0, 300.0), None));
+    // Entièrement hors de la région : rien à masquer, pid tout de même exclu.
+    wins.push(window(6, &pm, Rect::new(2000.0, 0.0, 100.0, 100.0), None));
+    assert_eq!(
+        privacy_verdict(&wins, Some(&editor()), None, &rules(), SCREEN),
+        allow(
+            vec![Rect::new(1300.0, 100.0, 140.0, 300.0)],
+            vec![500, OWN_PID]
+        )
+    );
+}
+
+#[test]
+fn denied_app_unidentified_windows_masked() {
+    // Une fenêtre du gestionnaire est identifiée ; une autre du même pid ne
+    // l'est pas (identifiant inconnu) : masquée quand même.
+    let pm = app(510, Some("com.lastpass.LastPass"), "LastPass");
+    let anonymous = app(510, None, "");
+    let mut wins = editor_front();
+    wins.push(window(7, &pm, Rect::new(900.0, 0.0, 100.0, 100.0), None));
+    wins.push(window(
+        8,
+        &anonymous,
+        Rect::new(900.0, 500.0, 100.0, 100.0),
+        None,
+    ));
+    let mut popup = window(9, &anonymous, Rect::new(10.0, 10.0, 50.0, 20.0), None);
+    popup.layer = 101; // menu, bulle : tous les niveaux comptent
+    wins.insert(0, popup);
+    assert_eq!(
+        privacy_verdict(&wins, Some(&editor()), None, &rules(), SCREEN),
+        allow(
+            vec![
+                Rect::new(10.0, 10.0, 50.0, 20.0),
+                Rect::new(900.0, 0.0, 100.0, 100.0),
+                Rect::new(900.0, 500.0, 100.0, 100.0),
+            ],
+            vec![510, OWN_PID]
+        )
+    );
+    // Application active sans identifiant mais du pid interdit : refusée.
+    assert_eq!(
+        privacy_verdict(&wins, Some(&anonymous), None, &rules(), SCREEN),
+        PrivacyVerdict::Refuse(PrivacyReason::DeniedApp)
+    );
+}
+
+#[test]
+fn ifa_own_windows_always_masked() {
+    let ifa = app(OWN_PID, Some("org.ifa.desktop"), "Ifa");
+    let mut wins = editor_front();
+    let mut orb = window(10, &ifa, Rect::new(1380.0, 840.0, 48.0, 48.0), None);
+    orb.layer = 25;
+    wins.insert(0, orb);
+    wins.push(window(
+        11,
+        &ifa,
+        Rect::new(1000.0, 600.0, 300.0, 120.0),
+        Some("Ifa"),
+    ));
+    assert_eq!(
+        privacy_verdict(&wins, Some(&editor()), None, &rules(), SCREEN),
+        allow(
+            vec![
+                Rect::new(1380.0, 840.0, 48.0, 48.0),
+                Rect::new(1000.0, 600.0, 300.0, 120.0),
+            ],
+            vec![OWN_PID]
+        )
+    );
+    // Sans fenêtre d'Ifa à l'écran : le pid propre reste exclu de la capture.
+    assert_eq!(
+        privacy_verdict(&editor_front(), Some(&editor()), None, &rules(), SCREEN),
+        allow(vec![], vec![OWN_PID])
+    );
+}
+
+#[test]
+fn denied_host_by_url_and_subdomain() {
+    let mut r = rules();
+    r.denied_hosts.push("example-bank.com".into());
+    let wins = browser_front(Some("Compte"));
+    let verdict = |url: &str| privacy_verdict(&wins, Some(&browser()), Some(url), &r, SCREEN);
+    for url in [
+        "https://compte.example-bank.com/x",
+        "https://example-bank.com",
+        "HTTPS://Example-Bank.COM:443/login?x=1",
+        "https://user:pw@example-bank.com./",
+        "https://a.b.example-bank.com#frag",
+    ] {
+        assert_eq!(
+            verdict(url),
+            PrivacyVerdict::Refuse(PrivacyReason::DeniedSite),
+            "{url}"
+        );
+    }
+    for url in [
+        "https://notexample-bank.com/",
+        "https://example-bank.com.evil.org/",
+        "https://exemple.org/?next=example-bank.com",
+        "about:blank",
+    ] {
+        assert_eq!(verdict(url), allow(vec![], vec![OWN_PID]), "{url}");
+    }
+}
+
+#[test]
+fn host_matches_rules() {
+    assert!(host_matches("example-bank.com", "example-bank.com"));
+    assert!(host_matches("compte.example-bank.com", "example-bank.com"));
+    assert!(host_matches(
+        "Compte.Example-Bank.com:8443",
+        "EXAMPLE-BANK.COM"
+    ));
+    assert!(host_matches("example-bank.com.", "example-bank.com"));
+    assert!(host_matches(
+        "compte.example-bank.com",
+        "*.example-bank.com"
+    ));
+    assert!(host_matches("compte.example-bank.com", ".example-bank.com"));
+    // IDN : comparé en minuscules.
+    assert!(host_matches("www.BANQUE-É.fr", "banque-é.fr"));
+    assert!(!host_matches("notexample-bank.com", "example-bank.com"));
+    assert!(!host_matches("example-bank.co", "example-bank.com"));
+    // Règle ou hôte vide : jamais de correspondance.
+    assert!(!host_matches("example-bank.com", ""));
+    assert!(!host_matches("", ""));
+    assert!(!host_matches("", "example-bank.com"));
+}
+
+#[test]
+fn denied_host_in_title() {
+    let mut r = rules();
+    r.denied_hosts.push("example-bank.com".into());
+    for title in [
+        "Ma banque — example-bank.com",
+        "compte.EXAMPLE-BANK.com : relevé",
+        "(example-bank.com)",
+    ] {
+        let wins = browser_front(Some(title));
+        assert_eq!(
+            privacy_verdict(&wins, Some(&browser()), None, &r, SCREEN),
+            PrivacyVerdict::Refuse(PrivacyReason::DeniedSite),
+            "{title}"
+        );
+    }
+    let wins = browser_front(Some("Article sur notexample-bank.com"));
+    assert_eq!(
+        privacy_verdict(&wins, Some(&browser()), None, &r, SCREEN),
+        allow(vec![], vec![OWN_PID])
+    );
+    // Hors navigateur aussi : le titre de la fenêtre active compte.
+    let wins = vec![window(
+        12,
+        &editor(),
+        Rect::new(0.0, 0.0, 800.0, 600.0),
+        Some("relevé example-bank.com.pdf"),
+    )];
+    assert_eq!(
+        privacy_verdict(&wins, Some(&editor()), None, &r, SCREEN),
+        PrivacyVerdict::Refuse(PrivacyReason::DeniedSite)
+    );
+}
+
+#[test]
+fn private_window_refused() {
+    assert_eq!(
+        DEFAULT_PRIVATE_TITLE_MARKERS,
+        [
+            "navigation privée",
+            "private browsing",
+            "incognito",
+            "inprivate"
+        ]
+    );
+    for title in [
+        "Navigation privée",
+        "Accueil — Navigation privée",
+        "NAVIGATION PRIVEE",
+        // Forme décomposée (e + accent combinant).
+        "navigation prive\u{301}e",
+        "Nouvel onglet - Google Chrome (Incognito)",
+        "Page — Mozilla Firefox Private Browsing",
+        "Nouvel onglet - [InPrivate] - Microsoft Edge",
+    ] {
+        let wins = browser_front(Some(title));
+        assert_eq!(
+            privacy_verdict(&wins, Some(&browser()), None, &rules(), SCREEN),
+            PrivacyVerdict::Refuse(PrivacyReason::PrivateWindow),
+            "{title}"
+        );
+    }
+    // Fenêtre active seulement : une fenêtre privée à l'arrière ne refuse pas.
+    let mut wins = browser_front(Some("Actualités"));
+    wins.push(window(
+        13,
+        &browser(),
+        Rect::new(100.0, 100.0, 500.0, 500.0),
+        Some("Navigation privée"),
+    ));
+    assert_eq!(
+        privacy_verdict(&wins, Some(&browser()), None, &rules(), SCREEN),
+        allow(vec![], vec![OWN_PID])
+    );
+}
+
+#[test]
+fn browser_window_of_unknown_privacy_treated_as_private() {
+    // Titre inconnu (sans Enregistrement de l'écran) : privée par défaut.
+    for wins in [browser_front(None), browser_front(Some("")), vec![]] {
+        assert_eq!(
+            privacy_verdict(&wins, Some(&browser()), None, &rules(), SCREEN),
+            PrivacyVerdict::Refuse(PrivacyReason::PrivateWindow),
+            "{wins:?}"
+        );
+    }
+    // Fenêtre du navigateur seulement sur un autre niveau (menu) : pas de
+    // fenêtre active connue, privée par défaut.
+    let mut menu = window(14, &browser(), Rect::new(0.0, 0.0, 200.0, 300.0), Some("x"));
+    menu.layer = 101;
+    assert_eq!(
+        privacy_verdict(&[menu], Some(&browser()), None, &rules(), SCREEN),
+        PrivacyVerdict::Refuse(PrivacyReason::PrivateWindow)
+    );
+    // Autres navigateurs reconnus, variantes comprises.
+    for bundle in [
+        "com.google.Chrome.canary",
+        "org.mozilla.firefox",
+        "com.brave.Browser",
+    ] {
+        let b = app(201, Some(bundle), "Navigateur");
+        let wins = vec![window(15, &b, Rect::new(0.0, 0.0, 800.0, 600.0), None)];
+        assert_eq!(
+            privacy_verdict(&wins, Some(&b), None, &rules(), SCREEN),
+            PrivacyVerdict::Refuse(PrivacyReason::PrivateWindow),
+            "{bundle}"
+        );
+    }
+    // Titre connu sans marqueur : autorisé.
+    assert_eq!(
+        privacy_verdict(
+            &browser_front(Some("Actualités")),
+            Some(&browser()),
+            None,
+            &rules(),
+            SCREEN
+        ),
+        allow(vec![], vec![OWN_PID])
+    );
+    // Hors navigateur, un titre inconnu n'est pas une fenêtre privée.
+    let wins = vec![window(
+        16,
+        &editor(),
+        Rect::new(0.0, 0.0, 800.0, 600.0),
+        None,
+    )];
+    assert_eq!(
+        privacy_verdict(&wins, Some(&editor()), None, &rules(), SCREEN),
+        allow(vec![], vec![OWN_PID])
+    );
+}
+
+#[test]
+fn unknown_frontmost_refused() {
+    assert_eq!(
+        privacy_verdict(&editor_front(), None, None, &rules(), SCREEN),
+        PrivacyVerdict::Refuse(PrivacyReason::DeniedApp)
+    );
+}
+
+#[test]
+fn custom_private_markers_replace_defaults() {
+    let mut r = rules();
+    r.private_title_markers = vec!["Fenêtre Secrète".into()];
+    let wins = browser_front(Some("accueil (fenetre secrete)"));
+    assert_eq!(
+        privacy_verdict(&wins, Some(&browser()), None, &r, SCREEN),
+        PrivacyVerdict::Refuse(PrivacyReason::PrivateWindow)
+    );
+    // Marqueur vide ignoré (il correspondrait à tout).
+    r.private_title_markers = vec![String::new()];
+    assert_eq!(
+        privacy_verdict(
+            &browser_front(Some("Actualités")),
+            Some(&browser()),
+            None,
+            &r,
+            SCREEN
+        ),
+        allow(vec![], vec![OWN_PID])
+    );
+}
+
+#[test]
+fn window_info_serializes_camel_case() {
+    let w = window(1, &editor(), Rect::new(0.0, 0.0, 1.0, 2.0), Some("t"));
+    assert_eq!(
+        serde_json::to_string(&w).unwrap(),
+        r#"{"id":1,"owner":{"pid":100,"bundleId":"org.exemple.editeur","name":"Éditeur"},"bounds":{"x":0.0,"y":0.0,"w":1.0,"h":2.0},"layer":0,"title":"t","onScreen":true}"#
+    );
+}

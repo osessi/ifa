@@ -5,7 +5,10 @@ use std::sync::Mutex;
 
 use crate::geometry::{DisplayLayout, DisplaySource};
 use crate::permissions::{PermissionProbe, PermissionRequester};
-use crate::types::{DisplayInfo, Permission, PermissionState, PermissionStatus, Rect};
+use crate::privacy::WindowSource;
+use crate::types::{
+    AppInfo, DisplayInfo, Permission, PermissionState, PermissionStatus, Rect, WindowInfo,
+};
 use crate::Result;
 
 /// État des autorisations réglable par le test.
@@ -109,6 +112,50 @@ impl DisplaySource for FakeDisplays {
     }
 }
 
+/// Fenêtres, application active et URL réglables par le test.
+#[derive(Debug, Default)]
+pub struct FakeWindows {
+    pub windows: Mutex<Vec<WindowInfo>>,
+    pub frontmost: Mutex<Option<AppInfo>>,
+    pub url: Mutex<Option<String>>,
+}
+
+impl FakeWindows {
+    pub fn new(windows: Vec<WindowInfo>, frontmost: Option<AppInfo>, url: Option<String>) -> Self {
+        Self {
+            windows: Mutex::new(windows),
+            frontmost: Mutex::new(frontmost),
+            url: Mutex::new(url),
+        }
+    }
+
+    pub fn set_windows(&self, windows: Vec<WindowInfo>) {
+        *self.windows.lock().unwrap() = windows;
+    }
+
+    pub fn set_frontmost(&self, app: Option<AppInfo>) {
+        *self.frontmost.lock().unwrap() = app;
+    }
+
+    pub fn set_url(&self, url: Option<String>) {
+        *self.url.lock().unwrap() = url;
+    }
+}
+
+impl WindowSource for FakeWindows {
+    fn windows(&self) -> Result<Vec<WindowInfo>> {
+        Ok(self.windows.lock().unwrap().clone())
+    }
+
+    fn frontmost(&self) -> Result<Option<AppInfo>> {
+        Ok(self.frontmost.lock().unwrap().clone())
+    }
+
+    fn focused_window_url(&self) -> Option<String> {
+        self.url.lock().unwrap().clone()
+    }
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
@@ -161,6 +208,37 @@ mod tests {
                 RequesterCall::Request(Permission::Accessibility),
                 RequesterCall::OpenSettings(Permission::ScreenRecording),
             ]
+        );
+    }
+
+    #[test]
+    fn fake_windows_follow_changes() {
+        let fake = FakeWindows::default();
+        assert_eq!(fake.windows().unwrap(), vec![]);
+        assert_eq!(fake.frontmost().unwrap(), None);
+        assert_eq!(fake.focused_window_url(), None);
+
+        let app = AppInfo {
+            pid: 7,
+            bundle_id: Some("org.exemple.app".into()),
+            name: "Exemple".into(),
+        };
+        let w = WindowInfo {
+            id: 1,
+            owner: app.clone(),
+            bounds: Rect::new(0.0, 0.0, 10.0, 10.0),
+            layer: 0,
+            title: None,
+            on_screen: true,
+        };
+        fake.set_windows(vec![w.clone()]);
+        fake.set_frontmost(Some(app.clone()));
+        fake.set_url(Some("https://exemple.org/".into()));
+        assert_eq!(fake.windows().unwrap(), vec![w]);
+        assert_eq!(fake.frontmost().unwrap(), Some(app));
+        assert_eq!(
+            fake.focused_window_url().as_deref(),
+            Some("https://exemple.org/")
         );
     }
 }

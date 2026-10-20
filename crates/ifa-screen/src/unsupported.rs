@@ -3,7 +3,8 @@
 
 use crate::geometry::{DisplayLayout, DisplaySource};
 use crate::permissions::{PermissionProbe, PermissionRequester};
-use crate::types::{Permission, PermissionState, PermissionStatus};
+use crate::privacy::WindowSource;
+use crate::types::{AppInfo, Permission, PermissionState, PermissionStatus, WindowInfo};
 use crate::{Result, ScreenError};
 
 #[derive(Debug, Default, Clone, Copy)]
@@ -37,6 +38,24 @@ impl DisplaySource for UnsupportedDisplays {
     }
 }
 
+/// Fenêtres inconnues : `Unsupported`.
+#[derive(Debug, Default, Clone, Copy)]
+pub struct UnsupportedWindows;
+
+impl WindowSource for UnsupportedWindows {
+    fn windows(&self) -> Result<Vec<WindowInfo>> {
+        Err(ScreenError::Unsupported)
+    }
+
+    fn frontmost(&self) -> Result<Option<AppInfo>> {
+        Err(ScreenError::Unsupported)
+    }
+
+    fn focused_window_url(&self) -> Option<String> {
+        None
+    }
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
@@ -54,5 +73,15 @@ mod tests {
     #[test]
     fn unsupported_displays_reports_unsupported() {
         assert_eq!(UnsupportedDisplays.layout(), Err(ScreenError::Unsupported));
+    }
+
+    #[test]
+    fn unsupported_windows_reports_unsupported() {
+        assert_eq!(UnsupportedWindows.windows(), Err(ScreenError::Unsupported));
+        assert_eq!(
+            UnsupportedWindows.frontmost(),
+            Err(ScreenError::Unsupported)
+        );
+        assert_eq!(UnsupportedWindows.focused_window_url(), None);
     }
 }
