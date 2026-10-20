@@ -20,6 +20,10 @@ use super::{
 pub struct BrainInit {
     pub db_path: PathBuf,
     pub db_key_hex: Zeroizing<String>,
+    /// Dossier des modèles locaux (`modelsDir`), omis s'il est absent.
+    pub models_dir: Option<PathBuf>,
+    /// Sonde matérielle (`hardware`), omise si elle est absente.
+    pub hardware: Option<ifa_platform::HardwareInfo>,
 }
 
 impl std::fmt::Debug for BrainInit {
@@ -27,6 +31,8 @@ impl std::fmt::Debug for BrainInit {
         f.debug_struct("BrainInit")
             .field("db_path", &self.db_path)
             .field("db_key_hex", &"<masquée>")
+            .field("models_dir", &self.models_dir)
+            .field("hardware", &self.hardware)
             .finish()
     }
 }
@@ -247,7 +253,14 @@ async fn run_once(
             .await
             .map_err(|e| ("system.ping", e))?;
         if let Some(init) = init {
-            let params = json!({ "dbPath": init.db_path, "dbKeyHex": init.db_key_hex.as_str() });
+            let mut params =
+                json!({ "dbPath": init.db_path, "dbKeyHex": init.db_key_hex.as_str() });
+            if let Some(dir) = &init.models_dir {
+                params["modelsDir"] = json!(dir);
+            }
+            if let Some(hardware) = &init.hardware {
+                params["hardware"] = json!(hardware);
+            }
             drop(init);
             client
                 .call("brain.init", params)

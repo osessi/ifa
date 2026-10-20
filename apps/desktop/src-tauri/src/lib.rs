@@ -56,8 +56,16 @@ fn brain_command(app: &tauri::AppHandle) -> Result<CommandSpec, Box<dyn std::err
     })
 }
 
-/// Paramètres de `brain.init` : la clé vient du coffre système, elle n'est créée qu'au premier lancement.
-fn db_init(db_path: PathBuf) -> InitFn {
+/// Dossier des modèles locaux, dans le dossier de données de l'application.
+const MODELS_DIR: &str = "models";
+
+/// Paramètres de `brain.init` : la clé vient du coffre système, elle n'est créée qu'au premier
+/// lancement. Le matériel est sondé à chaque (re)démarrage (l'alimentation change).
+fn db_init(
+    db_path: PathBuf,
+    models_dir: PathBuf,
+    hardware: Arc<dyn ifa_platform::HardwareProbe>,
+) -> InitFn {
     Arc::new(move || {
         let fail = |what: &dyn std::fmt::Display| {
             log::error!("clé de la base indisponible : {what}");
@@ -71,6 +79,8 @@ fn db_init(db_path: PathBuf) -> InitFn {
         Ok(BrainInit {
             db_path: db_path.clone(),
             db_key_hex: Zeroizing::new(key_to_hex(&key)),
+            models_dir: Some(models_dir.clone()),
+            hardware: Some(hardware.probe()),
         })
     })
 }
@@ -252,12 +262,21 @@ pub fn run() {
         ))
         .setup(|app| {
             let handle = app.handle().clone();
-            let db_path = app.path().app_data_dir()?.join(DB_FILE);
+            let data_dir = app.path().app_data_dir()?;
+            let db_path = data_dir.join(DB_FILE);
+            let models_dir = data_dir.join(MODELS_DIR);
+            let hardware: Arc<dyn ifa_platform::HardwareProbe> =
+                Arc::from(ifa_platform::default_hardware());
             let cmd = brain_command(&handle)?;
             let vault: Arc<dyn Vault> = Arc::new(KeyringVault::with_service(KEYCHAIN_SERVICE));
             let config = SupervisorConfig {
-                init: Some(db_init(db_path)),
-                inbound: Some(Arc::new(core_api::CoreApi::new(vault.clone()))),
+                init: Some(db_init(db_path, models_dir, hardware.clone())),
+                inbound: Some(Arc::new(core_api::CoreApi::with_platform(
+                    vault.clone(),
+                    Arc::from(ifa_platform::default_system()),
+                    Arc::from(ifa_platform::default_biometric()),
+                    hardware,
+                ))),
                 ..SupervisorConfig::default()
             };
             app.manage(SharedVault(vault));

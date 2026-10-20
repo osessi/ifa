@@ -13,6 +13,7 @@ tauri-build = { version = "2", features = [] }
 
 [dependencies]
 ifa-vault = { path = "../../../crates/ifa-vault" }
+ifa-platform = { path = "../../../crates/ifa-platform" }
 tauri = { version = "2", features = ["macos-private-api"] }
 tauri-plugin-single-instance = "2"
 tauri-plugin-log = "2"

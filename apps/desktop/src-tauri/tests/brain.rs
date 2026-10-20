@@ -176,6 +176,8 @@ async fn sends_init_after_start() {
         Ok(BrainInit {
             db_path: PathBuf::from("/data/ifa.db"),
             db_key_hex: Zeroizing::new("ab".repeat(32)),
+            models_dir: None,
+            hardware: None,
         })
     });
     let config = SupervisorConfig {
@@ -191,6 +193,41 @@ async fn sends_init_after_start() {
         received,
         json!({ "dbPath": "/data/ifa.db", "dbKeyHex": "ab".repeat(32) })
     );
+    sup.shutdown().await;
+}
+
+#[tokio::test]
+async fn init_sends_models_dir_and_hardware() {
+    let init: ifa_desktop_lib::brain::InitFn = Arc::new(|| {
+        Ok(BrainInit {
+            db_path: PathBuf::from("/data/ifa.db"),
+            db_key_hex: Zeroizing::new("ab".repeat(32)),
+            models_dir: Some(PathBuf::from("/data/models")),
+            hardware: Some(ifa_platform::HardwareInfo {
+                os: "macos".into(),
+                arch: "x86_64".into(),
+                apple_silicon: false,
+                ram_gb: 16.0,
+                physical_cores: 4,
+                gpu: "none".into(),
+                vram_gb: None,
+                on_battery: false,
+                cpu_brand: "Test CPU".into(),
+            }),
+        })
+    });
+    let config = SupervisorConfig {
+        init: Some(init),
+        ..SupervisorConfig::default()
+    };
+    let (sup, mut rx) = supervise(fake_brain(&["healthy"]), config);
+    statuses_until_real(&mut rx, |s| *s == BrainStatus::Ready).await;
+    let received = sup.call("test.lastInit", json!({})).await.unwrap();
+    assert_eq!(received["modelsDir"], json!("/data/models"));
+    assert_eq!(received["hardware"]["appleSilicon"], json!(false));
+    // Le JSON relu par Node rend 16.0 sous la forme 16.
+    assert_eq!(received["hardware"]["ramGb"].as_f64(), Some(16.0));
+    assert_eq!(received["hardware"]["cpuBrand"], json!("Test CPU"));
     sup.shutdown().await;
 }
 
@@ -283,6 +320,8 @@ fn with_init(policy: RestartPolicy) -> SupervisorConfig {
         Ok(BrainInit {
             db_path: PathBuf::from("/data/ifa.db"),
             db_key_hex: Zeroizing::new("ab".repeat(32)),
+            models_dir: None,
+            hardware: None,
         })
     });
     SupervisorConfig {

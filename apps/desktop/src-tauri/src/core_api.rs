@@ -1,4 +1,5 @@
-//! Ce que le cœur offre au cerveau (`secrets.get`…) et gestion des clés d'API des fournisseurs.
+//! Ce que le cœur offre au cerveau (`secrets.get`, `system.*`, `auth.biometric`,
+//! `hardware.probe`) et gestion des clés d'API des fournisseurs.
 //!
 //! Les clés vivent uniquement dans le coffre système. Rien ici ne les journalise ni ne les renvoie
 //! à l'interface : celle-ci ne connaît que « présente / absente ».
@@ -7,8 +8,13 @@ use std::collections::HashMap;
 use std::sync::Arc;
 
 use async_trait::async_trait;
+use ifa_platform::{
+    BiometricUnlock, HardwareProbe, MediaAction, OpenTarget, PlatformError, Player, SearchKind,
+    SearchQuery, SystemControl, VolumeAction,
+};
 use ifa_vault::{provider_key_entry, Vault, PROVIDERS};
-use serde::Deserialize;
+use serde::de::DeserializeOwned;
+use serde::{Deserialize, Serialize};
 use serde_json::{json, Value};
 use zeroize::Zeroize;
 
@@ -20,14 +26,220 @@ pub const SECRET_NOT_ALLOWED: i64 = -32010;
 const KEY_MIN_LEN: usize = 8;
 const KEY_MAX_LEN: usize = 512;
 
+/// Codes JSON-RPC des échecs du système (`PlatformError`).
+pub const PLATFORM_INVALID: i64 = -32020;
+pub const PLATFORM_NOT_FOUND: i64 = -32021;
+pub const PLATFORM_UNSUPPORTED: i64 = -32022;
+pub const PLATFORM_FAILED: i64 = -32023;
+
+/// Longueur maximale de la raison affichée dans l'invite d'authentification.
+const REASON_MAX_CHARS: usize = 200;
+
 /// Requêtes du cerveau vers le cœur.
 pub struct CoreApi {
     vault: Arc<dyn Vault>,
+    system: Arc<dyn SystemControl>,
+    biometric: Arc<dyn BiometricUnlock>,
+    hardware: Arc<dyn HardwareProbe>,
+}
+
+fn invalid_params() -> InboundError {
+    InboundError {
+        code: -32602,
+        message: "Invalid params".into(),
+    }
+}
+
+fn parse<T: DeserializeOwned>(params: Value) -> Result<T, InboundError> {
+    serde_json::from_value(params).map_err(|_| invalid_params())
+}
+
+fn platform_error(e: PlatformError) -> InboundError {
+    let code = match e {
+        PlatformError::InvalidInput(_) => PLATFORM_INVALID,
+        PlatformError::NotFound => PLATFORM_NOT_FOUND,
+        PlatformError::Unsupported => PLATFORM_UNSUPPORTED,
+        PlatformError::Timeout | PlatformError::Failed(_) => PLATFORM_FAILED,
+    };
+    InboundError {
+        code,
+        message: e.to_string(),
+    }
+}
+
+/// Les appels au système bloquent le fil (commandes, invite Touch ID) : hors du runtime.
+async fn blocking<T: Serialize + Send + 'static>(
+    f: impl FnOnce() -> Result<T, PlatformError> + Send + 'static,
+) -> Result<Value, InboundError> {
+    let value = tokio::task::spawn_blocking(f)
+        .await
+        .map_err(|_| InboundError::internal())?
+        .map_err(platform_error)?;
+    serde_json::to_value(value).map_err(|_| InboundError::internal())
+}
+
+fn ok() -> Value {
+    json!({ "ok": true })
+}
+
+#[derive(Deserialize)]
+#[serde(rename_all = "camelCase")]
+enum VolumeParam {
+    Get,
+    Set,
+    Up,
+    Down,
+    Mute,
+    Unmute,
+}
+
+#[derive(Deserialize)]
+#[serde(rename_all = "camelCase")]
+enum MediaParam {
+    Play,
+    Pause,
+    Toggle,
+    Next,
+    Previous,
+    PlayQuery,
 }
 
 impl CoreApi {
+    /// Coffre fourni ; système, biométrie et matériel de la plateforme courante.
     pub fn new(vault: Arc<dyn Vault>) -> Self {
-        Self { vault }
+        Self::with_platform(
+            vault,
+            Arc::from(ifa_platform::default_system()),
+            Arc::from(ifa_platform::default_biometric()),
+            Arc::from(ifa_platform::default_hardware()),
+        )
+    }
+
+    pub fn with_platform(
+        vault: Arc<dyn Vault>,
+        system: Arc<dyn SystemControl>,
+        biometric: Arc<dyn BiometricUnlock>,
+        hardware: Arc<dyn HardwareProbe>,
+    ) -> Self {
+        Self {
+            vault,
+            system,
+            biometric,
+            hardware,
+        }
+    }
+
+    async fn system_call(&self, method: &str, params: Value) -> Result<Value, InboundError> {
+        let sys = self.system.clone();
+        match method {
+            "system.open" => {
+                #[derive(Deserialize)]
+                struct P {
+                    target: OpenTarget,
+                }
+                let P { target } = parse(params)?;
+                blocking(move || sys.open(&target)).await?;
+                Ok(ok())
+            }
+            "system.search" => {
+                #[derive(Deserialize)]
+                struct P {
+                    query: String,
+                    kind: SearchKind,
+                    limit: usize,
+                }
+                let P { query, kind, limit } = parse(params)?;
+                let q = SearchQuery { query, kind, limit };
+                let items = blocking(move || sys.search(&q)).await?;
+                Ok(json!({ "items": items }))
+            }
+            "system.volume" => {
+                #[derive(Deserialize)]
+                struct P {
+                    action: VolumeParam,
+                    level: Option<u8>,
+                }
+                let P { action, level } = parse(params)?;
+                let action = match action {
+                    VolumeParam::Get => VolumeAction::Get,
+                    VolumeParam::Set => VolumeAction::Set(level.ok_or_else(|| {
+                        platform_error(PlatformError::InvalidInput("niveau manquant".into()))
+                    })?),
+                    VolumeParam::Up => VolumeAction::Up,
+                    VolumeParam::Down => VolumeAction::Down,
+                    VolumeParam::Mute => VolumeAction::Mute,
+                    VolumeParam::Unmute => VolumeAction::Unmute,
+                };
+                blocking(move || sys.volume(action)).await
+            }
+            "system.media" => {
+                #[derive(Deserialize)]
+                struct P {
+                    player: Player,
+                    action: MediaParam,
+                    query: Option<String>,
+                }
+                let P {
+                    player,
+                    action,
+                    query,
+                } = parse(params)?;
+                let action = match action {
+                    MediaParam::Play => MediaAction::Play,
+                    MediaParam::Pause => MediaAction::Pause,
+                    MediaParam::Toggle => MediaAction::Toggle,
+                    MediaParam::Next => MediaAction::Next,
+                    MediaParam::Previous => MediaAction::Previous,
+                    MediaParam::PlayQuery => MediaAction::PlayQuery(query.ok_or_else(|| {
+                        platform_error(PlatformError::InvalidInput("recherche manquante".into()))
+                    })?),
+                };
+                blocking(move || sys.media(player, action)).await?;
+                Ok(ok())
+            }
+            "system.trash" => {
+                #[derive(Deserialize)]
+                struct P {
+                    path: std::path::PathBuf,
+                }
+                let P { path } = parse(params)?;
+                let trashed = blocking(move || sys.trash(&path)).await?;
+                Ok(json!({ "trashedPath": trashed }))
+            }
+            "system.move" => {
+                #[derive(Deserialize)]
+                struct P {
+                    from: std::path::PathBuf,
+                    to: std::path::PathBuf,
+                }
+                let P { from, to } = parse(params)?;
+                blocking(move || sys.move_item(&from, &to)).await?;
+                Ok(ok())
+            }
+            _ => Err(InboundError::method_not_found()),
+        }
+    }
+
+    async fn auth_biometric(&self, params: Value) -> Result<Value, InboundError> {
+        #[derive(Deserialize)]
+        struct P {
+            reason: String,
+        }
+        let P { reason } = parse(params)?;
+        let len = reason.chars().count();
+        if len == 0 || len > REASON_MAX_CHARS {
+            return Err(platform_error(PlatformError::InvalidInput(
+                "raison vide ou trop longue".into(),
+            )));
+        }
+        let biometric = self.biometric.clone();
+        let ok = blocking(move || biometric.authenticate(&reason)).await?;
+        Ok(json!({ "ok": ok }))
+    }
+
+    async fn hardware_probe(&self) -> Result<Value, InboundError> {
+        let hardware = self.hardware.clone();
+        blocking(move || Ok(hardware.probe())).await
     }
 
     async fn secrets_get(&self, params: Value) -> Result<Value, InboundError> {
@@ -35,10 +247,7 @@ impl CoreApi {
         struct Params {
             name: String,
         }
-        let Params { name } = serde_json::from_value(params).map_err(|_| InboundError {
-            code: -32602,
-            message: "Invalid params".into(),
-        })?;
+        let Params { name } = parse(params)?;
         if !is_provider_entry(&name) {
             return Err(InboundError {
                 code: SECRET_NOT_ALLOWED,
@@ -81,6 +290,9 @@ impl InboundHandler for CoreApi {
     async fn request(&self, method: &str, params: Value) -> Result<Value, InboundError> {
         match method {
             "secrets.get" => self.secrets_get(params).await,
+            "auth.biometric" => self.auth_biometric(params).await,
+            "hardware.probe" => self.hardware_probe().await,
+            m if m.starts_with("system.") => self.system_call(m, params).await,
             _ => Err(InboundError::method_not_found()),
         }
     }
@@ -152,6 +364,10 @@ pub fn provider_keys_status(vault: &dyn Vault) -> HashMap<String, bool> {
 #[cfg(test)]
 mod tests {
     use super::*;
+    use ifa_platform::{
+        FakeBiometric, FoundItem, HardwareInfo, MediaAction, OpenTarget, Player, SearchQuery,
+        VolumeAction, VolumeState,
+    };
     use ifa_vault::MemoryVault;
     use serde_json::json;
 
@@ -203,11 +419,18 @@ mod tests {
     async fn unknown_method_and_bad_params() {
         let api = api_with(Arc::new(MemoryVault::new()));
         assert_eq!(
-            api.request("system.open", json!({}))
+            api.request("system.nope", json!({}))
                 .await
                 .unwrap_err()
                 .code,
             -32601
+        );
+        assert_eq!(
+            api.request("system.open", json!({}))
+                .await
+                .unwrap_err()
+                .code,
+            -32602
         );
         assert_eq!(
             api.request("secrets.get", json!({ "name": 3 }))
@@ -309,6 +532,218 @@ mod tests {
         assert_eq!(provider_keys_status(&vault).len(), 7);
         delete_provider_key(&vault, "anthropic").unwrap();
         assert!(!provider_keys_status(&vault)["anthropic"]);
+    }
+
+    /// Faux système : rend l'erreur programmée, ou enregistre l'appel et réussit.
+    #[derive(Default)]
+    struct FakeSystem {
+        fail: Option<PlatformError>,
+        calls: std::sync::Mutex<Vec<String>>,
+    }
+
+    impl FakeSystem {
+        fn record(&self, what: String) -> Result<(), PlatformError> {
+            self.calls.lock().unwrap().push(what);
+            match &self.fail {
+                Some(e) => Err(e.clone()),
+                None => Ok(()),
+            }
+        }
+    }
+
+    impl SystemControl for FakeSystem {
+        fn open(&self, t: &OpenTarget) -> Result<(), PlatformError> {
+            self.record(format!("open {t:?}"))
+        }
+        fn search(&self, q: &SearchQuery) -> Result<Vec<FoundItem>, PlatformError> {
+            self.record(format!("search {q:?}"))?;
+            Ok(vec![FoundItem {
+                path: "/h/a.txt".into(),
+                name: "a.txt".into(),
+                kind: "document".into(),
+                parent: "h".into(),
+                modified_at: 7,
+            }])
+        }
+        fn volume(&self, a: VolumeAction) -> Result<VolumeState, PlatformError> {
+            self.record(format!("volume {a:?}"))?;
+            Ok(VolumeState {
+                level: 30,
+                muted: false,
+            })
+        }
+        fn media(&self, player: Player, a: MediaAction) -> Result<(), PlatformError> {
+            self.record(format!("media {player:?} {a:?}"))
+        }
+        fn trash(&self, path: &std::path::Path) -> Result<std::path::PathBuf, PlatformError> {
+            self.record(format!("trash {}", path.display()))?;
+            Ok("/h/.Trash/a.txt".into())
+        }
+        fn move_item(
+            &self,
+            from: &std::path::Path,
+            to: &std::path::Path,
+        ) -> Result<(), PlatformError> {
+            self.record(format!("move {} {}", from.display(), to.display()))
+        }
+    }
+
+    struct FakeHardware;
+
+    impl HardwareProbe for FakeHardware {
+        fn probe(&self) -> HardwareInfo {
+            HardwareInfo {
+                os: "macos".into(),
+                arch: "x86_64".into(),
+                apple_silicon: false,
+                ram_gb: 16.0,
+                physical_cores: 4,
+                gpu: "none".into(),
+                vram_gb: None,
+                on_battery: false,
+                cpu_brand: "Test CPU".into(),
+            }
+        }
+    }
+
+    fn platform_api(system: Arc<FakeSystem>, biometric: Arc<FakeBiometric>) -> CoreApi {
+        CoreApi::with_platform(
+            Arc::new(MemoryVault::new()),
+            system,
+            biometric,
+            Arc::new(FakeHardware),
+        )
+    }
+
+    #[tokio::test]
+    async fn core_api_biometric_uses_fake() {
+        let bio = Arc::new(FakeBiometric::new(false));
+        let api = platform_api(Arc::new(FakeSystem::default()), bio.clone());
+        let got = api
+            .request(
+                "auth.biometric",
+                json!({ "reason": "supprimer un fichier" }),
+            )
+            .await
+            .unwrap();
+        assert_eq!(got, json!({ "ok": false }));
+        assert_eq!(bio.calls(), 1);
+    }
+
+    #[tokio::test]
+    async fn core_api_routes_system_methods() {
+        let sys = Arc::new(FakeSystem::default());
+        let api = platform_api(sys.clone(), Arc::new(FakeBiometric::new(true)));
+        let cases = [
+            (
+                "system.open",
+                json!({ "target": { "kind": "reveal", "path": "/h/a.txt" } }),
+                json!({ "ok": true }),
+            ),
+            (
+                "system.open",
+                json!({ "target": { "kind": "app", "name": "Notes" } }),
+                json!({ "ok": true }),
+            ),
+            (
+                "system.search",
+                json!({ "query": "a", "kind": "document", "limit": 3 }),
+                json!({ "items": [{ "path": "/h/a.txt", "name": "a.txt", "kind": "document", "parent": "h", "modifiedAt": 7 }] }),
+            ),
+            (
+                "system.volume",
+                json!({ "action": "set", "level": 30 }),
+                json!({ "level": 30, "muted": false }),
+            ),
+            (
+                "system.media",
+                json!({ "player": "music", "action": "playQuery", "query": "Fela" }),
+                json!({ "ok": true }),
+            ),
+            (
+                "system.trash",
+                json!({ "path": "/h/a.txt" }),
+                json!({ "trashedPath": "/h/.Trash/a.txt" }),
+            ),
+            (
+                "system.move",
+                json!({ "from": "/h/a.txt", "to": "/h/b" }),
+                json!({ "ok": true }),
+            ),
+        ];
+        for (method, params, expected) in cases {
+            assert_eq!(
+                api.request(method, params).await.unwrap(),
+                expected,
+                "{method}"
+            );
+        }
+        assert_eq!(
+            *sys.calls.lock().unwrap(),
+            vec![
+                "open Reveal { path: \"/h/a.txt\" }".to_string(),
+                "open App { name: \"Notes\" }".to_string(),
+                "search SearchQuery { query: \"a\", kind: Document, limit: 3 }".to_string(),
+                "volume Set(30)".to_string(),
+                "media Music PlayQuery(\"Fela\")".to_string(),
+                "trash /h/a.txt".to_string(),
+                "move /h/a.txt /h/b".to_string(),
+            ]
+        );
+        let hw = api.request("hardware.probe", json!({})).await.unwrap();
+        assert_eq!(hw["appleSilicon"], json!(false));
+        assert_eq!(hw["cpuBrand"], json!("Test CPU"));
+    }
+
+    #[tokio::test]
+    async fn core_api_maps_platform_errors() {
+        let cases = [
+            (PlatformError::InvalidInput("x".into()), -32020),
+            (PlatformError::NotFound, -32021),
+            (PlatformError::Unsupported, -32022),
+            (PlatformError::Timeout, -32023),
+            (PlatformError::Failed("x".into()), -32023),
+        ];
+        for (fail, code) in cases {
+            let sys = Arc::new(FakeSystem {
+                fail: Some(fail.clone()),
+                ..FakeSystem::default()
+            });
+            let api = platform_api(sys, Arc::new(FakeBiometric::new(true)));
+            let err = api
+                .request("system.trash", json!({ "path": "/h/a.txt" }))
+                .await
+                .unwrap_err();
+            assert_eq!(err.code, code, "{fail:?}");
+        }
+        // Paramètres sémantiquement incomplets : invalides côté plateforme.
+        let api = platform_api(
+            Arc::new(FakeSystem::default()),
+            Arc::new(FakeBiometric::new(true)),
+        );
+        for (method, params) in [
+            ("system.volume", json!({ "action": "set" })),
+            (
+                "system.media",
+                json!({ "player": "music", "action": "playQuery" }),
+            ),
+        ] {
+            assert_eq!(
+                api.request(method, params).await.unwrap_err().code,
+                -32020,
+                "{method}"
+            );
+        }
+        assert_eq!(
+            api.request(
+                "system.search",
+                json!({ "query": "a", "kind": "nope", "limit": 3 })
+            )
+            .await
+            .unwrap_err()
+            .code,
+            -32602
+        );
     }
 
     #[test]
