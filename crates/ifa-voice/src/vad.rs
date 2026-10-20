@@ -1,11 +1,11 @@
-//! Silero VAD v5, segmenteur à hystérésis et chaîne porte → VAD → segments.
+//! Silero VAD v6.2, segmenteur à hystérésis et chaîne porte → VAD → segments.
 
 use crate::{session, EnergyGate, ModelPaths, VoiceError, FRAME, SAMPLE_RATE};
 use ort::session::Session;
 use ort::value::Tensor;
 use std::collections::VecDeque;
 
-/// Échantillons de contexte ajoutés devant chaque trame (Silero v5 à 16 kHz).
+/// Échantillons de contexte ajoutés devant chaque trame (Silero v6.2 à 16 kHz).
 const CONTEXT: usize = 64;
 const STATE_LEN: usize = 2 * 128;
 
@@ -15,7 +15,7 @@ pub trait ProbSource {
     fn reset(&mut self);
 }
 
-/// Silero VAD v5 : trames de 512 échantillons, contexte de 64, état `[2,1,128]`.
+/// Silero VAD v6.2 : trames de 512 échantillons, contexte de 64, état `[2,1,128]`.
 pub struct Vad {
     session: Session,
     state: Vec<f32>,
