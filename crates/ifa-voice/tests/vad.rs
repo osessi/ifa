@@ -181,3 +181,104 @@ fn fan_noise_does_not_open_forever() {
         "la porte doit rester fermée après 3 s de bruit appris"
     );
 }
+
+fn rms_of(frame: &[f32]) -> f32 {
+    (frame.iter().map(|s| s * s).sum::<f32>() / frame.len() as f32).sqrt()
+}
+
+#[test]
+fn speech_without_leading_silence_does_not_deafen_the_gate() {
+    for name in [
+        "owner_ifa_cmd_1.wav",
+        "owner_ifa_cmd_2.wav",
+        "owner_ifa_cmd_3.wav",
+        "owner_ifa_cmd_4.wav",
+        "owner_enroll_30s.wav",
+    ] {
+        let frames = wav_frames(name);
+        let start = frames.iter().position(|f| rms_of(f) > 0.01).unwrap();
+        let mut gate = EnergyGate::new();
+        let mut speech_levels = Vec::new();
+        for frame in &frames[start..] {
+            let open = gate.open(frame);
+            if rms_of(frame) > 0.02 {
+                assert!(open, "{name} : parole ignorée par la porte");
+                speech_levels.push(rms_of(frame));
+            }
+        }
+        speech_levels.sort_by(|a, b| a.partial_cmp(b).unwrap());
+        let median = speech_levels[speech_levels.len() / 2];
+        assert!(
+            gate.noise_floor() < median / 6.0,
+            "{name} : bruit appris {} trop proche de la parole {median}",
+            gate.noise_floor()
+        );
+    }
+}
+
+fn quiet_fan() -> Vec<[f32; FRAME]> {
+    let gain = 10f32.powf(-15.0 / 20.0);
+    wav_frames("noise_fan_10s.wav")
+        .into_iter()
+        .map(|mut f| {
+            f.iter_mut().for_each(|s| *s *= gain);
+            f
+        })
+        .collect()
+}
+
+#[test]
+fn quieter_fan_closes_the_gate_and_speech_still_opens_it() {
+    let mut frames = quiet_fan();
+    // Parole superposée au ventilateur à partir de 6 s.
+    let speech_start = 6 * SAMPLE_RATE as usize / FRAME;
+    let speech = wav_frames("owner_ifa_cmd_1.wav");
+    for (frame, voice) in frames[speech_start..].iter_mut().zip(&speech) {
+        frame.iter_mut().zip(voice).for_each(|(a, b)| *a += b);
+    }
+    let mut gate = EnergyGate::new();
+    let opened: Vec<bool> = frames.iter().map(|f| gate.open(f)).collect();
+    let three_seconds = 3 * SAMPLE_RATE as usize / FRAME;
+    assert!(
+        opened[three_seconds..speech_start].iter().all(|o| !o),
+        "la porte doit se fermer sur le ventilateur seul"
+    );
+    assert!(
+        opened[speech_start..speech_start + speech.len()]
+            .iter()
+            .any(|o| *o),
+        "la parole doit rouvrir la porte"
+    );
+}
+
+#[test]
+fn flush_emits_the_command_cut_by_the_end_of_stream() {
+    let mut segmenter = Segmenter::new(SegmenterCfg::default());
+    let frame = tone(0.3);
+    assert!(segmenter.flush().is_none(), "rien à émettre au repos");
+    for _ in 0..10 {
+        assert!(segmenter.push(&frame, 0.9).is_none());
+    }
+    let seg = segmenter.flush().expect("segment en cours");
+    assert!(!seg.truncated);
+    assert_eq!(seg.pcm.len(), 10 * FRAME);
+    assert!(segmenter.flush().is_none());
+}
+
+#[test]
+#[ignore = "exige les modèles : IFA_MODELS_DIR"]
+fn command_at_end_of_wav_is_flushed() {
+    let Some(paths) = models_dir() else { return };
+    init_onnx(&paths.onnxruntime_dylib()).expect("init ONNX Runtime");
+    let mut pipeline = VadPipeline::new(&paths).expect("pipeline");
+    let mut frames = silence_frames(0.5);
+    let command = wav_frames("owner_ifa_cmd_1.wav");
+    // Le flux s'arrête sur la dernière trame audible : aucun silence derrière.
+    let last_audible = command.iter().rposition(|f| rms_of(f) > 0.01).unwrap();
+    frames.extend(&command[..=last_audible]);
+    let (segments, _) = run_pipeline(&mut pipeline, &frames);
+    assert_eq!(segments, 0, "pas de silence final : rien avant flush");
+    let seg = pipeline.flush().expect("segment vidé en fin de flux");
+    assert!(!seg.truncated);
+    assert!(seg.pcm.len() > SAMPLE_RATE as usize);
+}

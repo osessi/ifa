@@ -201,6 +201,22 @@ impl Segmenter {
     }
 }
 
+impl Segmenter {
+    /// Fin de flux : émet le segment en cours (non tronqué), s'il y en a un.
+    pub fn flush(&mut self) -> Option<Segment> {
+        if !self.in_speech {
+            return None;
+        }
+        self.in_speech = false;
+        self.silence_samples = 0;
+        Some(Segment {
+            pcm: std::mem::take(&mut self.pcm),
+            start_ms: self.start_sample * 1000 / u64::from(SAMPLE_RATE),
+            truncated: false,
+        })
+    }
+}
+
 /// Chaîne complète : porte d'énergie, puis VAD (seulement porte ouverte), puis segmenteur.
 pub struct VadPipeline<P: ProbSource = Vad> {
     gate: EnergyGate,
@@ -240,6 +256,11 @@ impl<P: ProbSource> VadPipeline<P> {
         };
         self.gate_was_open = open;
         Ok(self.segmenter.push(frame, prob))
+    }
+
+    /// Fin de flux : émet le segment en cours.
+    pub fn flush(&mut self) -> Option<Segment> {
+        self.segmenter.flush()
     }
 
     /// Accès à la source de probabilités (compteur d'appels dans les tests).
