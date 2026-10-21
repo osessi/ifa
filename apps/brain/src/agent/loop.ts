@@ -8,6 +8,7 @@ import { loadPolicy } from '../legba/policy.js';
 import { detectSuspicious, reportSuspicious } from '../legba/suspicious.js';
 import { TurnTaint, loadLocalOnlySources, type TaintFlags } from '../legba/untrusted.js';
 import { log } from '../log.js';
+import type { AutoRecallBlock } from '../memory/autoRecall.js';
 import { modelInfo, readCustomModels, resolveApiKey, type KeySource } from '../models/custom.js';
 import { classify as classifyLocal, type Route } from '../models/local/classifier.js';
 import { LocalLlama } from '../models/local/llama.js';
@@ -154,6 +155,8 @@ export interface LoopDeps {
   home?: string;
   /** Délais des appels de modèle (tests). */
   modelTimeoutMs?: { cloud: number; local: number };
+  /** Memories for the user message, by target kind (`MemoryService.autoRecall`); absent: none. */
+  autoRecall?: (text: string, target: { online: boolean }) => Promise<AutoRecallBlock | null>;
 }
 
 interface Active {
@@ -212,7 +215,15 @@ export async function runTurn(turn: Turn, deps: LoopDeps): Promise<TurnResult> {
   const taint = TurnTaint.fromHistory(conv.history, loadLocalOnlySources(db));
   const history = conv.history.map((s) => s.message);
   const timeZone = deps.timeZone ?? Intl.DateTimeFormat().resolvedOptions().timeZone;
-  const userMessage: ChatMessage = { role: 'user', content: userMessageFr(turn.text, now(), timeZone) };
+  const baseUserContent = userMessageFr(turn.text, now(), timeZone);
+  const userMessage: Extract<ChatMessage, { role: 'user' }> = { role: 'user', content: baseUserContent };
+  /** Auto-recall blocks, computed at most once per target kind (key: online). */
+  const recalled = new Map<boolean, AutoRecallBlock | null>();
+  /**
+   * A local-only memory was shown to the model since the last restart: what it produced may quote it, so the
+   * turn's messages and flags become local-only (the turn itself is not re-routed: it already runs locally).
+   */
+  let recallLocalOnly = false;
   const custom = readCustomModels(settings);
 
   /** Messages du tour, enregistrés à la fin avec les drapeaux du moment où chacun est apparu. */
@@ -223,6 +234,7 @@ export async function runTurn(turn: Turn, deps: LoopDeps): Promise<TurnResult> {
     produced.push({ message, ts: now().getTime(), tainted: taint.tainted, localOnly: taint.localOnly });
   };
   const restartFromUser = () => {
+    recallLocalOnly = false;
     messages = [...history];
     produced = [];
     push(userMessage);
@@ -249,7 +261,9 @@ export async function runTurn(turn: Turn, deps: LoopDeps): Promise<TurnResult> {
       if (steps >= (isLocal ? MAX_STEPS_LOCAL : MAX_STEPS_CLOUD)) {
         throw new TurnError('step_limit', AGENT_ERRORS_FR.step_limit);
       }
-      const escalateTo = isLocal && !escalated ? escalationTarget() : null;
+      await withRecall(active.client.online);
+      // Escalating without a restart would hand the online model what the local one drew from a local-only memory.
+      const escalateTo = isLocal && !escalated && !(recallLocalOnly && sideEffectsRan) ? escalationTarget() : null;
       const tools = deps.registry.toJsonSchemas();
       if (escalateTo) tools.push(ESCALATE_DEF);
 
@@ -313,7 +327,7 @@ export async function runTurn(turn: Turn, deps: LoopDeps): Promise<TurnResult> {
       text,
       conversationId: conv.id,
       tools: toolLog,
-      flags: { tainted: taint.tainted, localOnly: taint.localOnly },
+      flags: { tainted: taint.tainted, localOnly: taint.localOnly || recallLocalOnly },
       messageRange: null,
       startedAt,
     };
@@ -357,6 +371,27 @@ export async function runTurn(turn: Turn, deps: LoopDeps): Promise<TurnResult> {
   }
 
   // --- fonctions du tour (accès à l'état ci-dessus) ---------------------------------------
+
+  /**
+   * The user message carries the memories for the model about to be called. Not absorbed by `TurnTaint`:
+   * tainted items are never in a block, local-only ones never in a block for an online model.
+   */
+  async function withRecall(online: boolean): Promise<void> {
+    if (!deps.autoRecall) return;
+    if (!recalled.has(online)) {
+      let block: AutoRecallBlock | null = null;
+      try {
+        block = await deps.autoRecall(turn.text, { online });
+      } catch (e) {
+        log.warn('memory.auto_recall.failed', { error: e instanceof Error ? e.name : 'unknown' });
+      }
+      // Defence in depth: whatever the provider returns, nothing local-only reaches an online model.
+      recalled.set(online, block && online && block.localOnly ? null : block);
+    }
+    const block = recalled.get(online) ?? null;
+    if (block?.localOnly) recallLocalOnly = true;
+    userMessage.content = block ? `${block.text}\n\n${baseUserContent}` : baseUserContent;
+  }
 
   /** Présence des clés des rôles configurés : seules celles-là sont demandées au cœur. */
   async function routeEnv(): Promise<RouteEnv> {
@@ -664,7 +699,7 @@ export async function runTurn(turn: Turn, deps: LoopDeps): Promise<TurnResult> {
   function persist(): TurnResult['messageRange'] {
     const ids: number[] = [];
     try {
-      for (const stored of produced) ids.push(appendMessage(db, conv.id, stored));
+      for (const stored of produced) ids.push(appendMessage(db, conv.id, recallLocalOnly ? { ...stored, localOnly: true } : stored));
     } catch (e) {
       log.warn('messages du tour non enregistrés :', e instanceof Error ? e.name : 'erreur');
     }
