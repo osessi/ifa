@@ -64,6 +64,19 @@ describe('voice.utterance', () => {
     expect((await t.call('audit.verify')).result).toEqual({ ok: true, brokenAt: null });
   });
 
+  it('unverified_answer_is_audited_and_never_a_command', async () => {
+    const t = setup();
+    await t.init();
+    t.notify('voice.utterance', { text: 'oui', lang: 'fr', at: 1, unverified: true });
+    expect((await t.call('system.ping')).result.pong).toBe(true);
+    const rows = t.ctx.db!.raw
+      .prepare("SELECT action, payload_json FROM audit_log WHERE action IN ('voice.utterance', 'agent.ask')")
+      .all() as { action: string; payload_json: string }[];
+    expect(rows.map((r) => r.action)).toEqual(['voice.utterance']);
+    expect(JSON.parse(rows[0].payload_json)).toEqual({ length: 3, lang: 'fr', at: 1, unverified: true });
+    expect(t.received.some((r) => r.method === 'voice.reply')).toBe(false);
+  });
+
   it('voice_utterance_before_init_is_dropped', async () => {
     const t = setup();
     t.notify('voice.utterance', { text: TEXT, lang: 'fr', at: 1 });

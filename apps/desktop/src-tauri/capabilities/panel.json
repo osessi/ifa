@@ -1,0 +1,25 @@
+{
+  "$schema": "../gen/schemas/desktop-schema.json",
+  "identifier": "panel",
+  "description": "Daily panel: reminders, tasks, automations, running actions, recap and do-not-disturb. No action confirmation, no settings.",
+  "windows": [
+    "panel"
+  ],
+  "permissions": [
+    "core:event:allow-listen",
+    "core:event:allow-unlisten",
+    "allow-panel-toggle",
+    "allow-panel-snapshot",
+    "allow-reminders-list",
+    "allow-reminder-create",
+    "allow-reminder-act",
+    "allow-task-add",
+    "allow-task-update",
+    "allow-task-remove",
+    "allow-recap-get",
+    "allow-recap-feedback",
+    "allow-automations-list",
+    "allow-automation-act",
+    "allow-dnd-set"
+  ]
+}

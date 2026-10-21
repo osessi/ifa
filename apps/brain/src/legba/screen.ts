@@ -1,6 +1,6 @@
 import { z } from 'zod';
 import type { AgentEventMessage, ScreenAction, ScreenRisk, Trigger, coreMethods } from '@ifa/protocol';
-import { AGENT_ERRORS_FR, AGENT_VOICE_ERRORS_FR } from '../agent/prompts.fr.js';
+import { AGENT_ERRORS_FR, AGENT_VOICE_ERRORS_FR, TOOL_REFUSALS_FR } from '../agent/prompts.fr.js';
 import { visionReady, type KeyRef } from '../agent/router.js';
 import { appendAudit } from '../audit/log.js';
 import type { Db } from '../db/open.js';
@@ -8,12 +8,14 @@ import type { RoleChoice } from '../models/types.js';
 import { SCREEN_FR, screenActionSummaryFr } from '../screen/prompts.fr.js';
 import type { Risk, SettingsReader, ToolSpec } from '../tools/types.js';
 import type { ConfirmBroker } from './confirm.js';
-import { gate, type GateDeps, type GateResult } from './gate.js';
+import { gate, ownerAbsent, type GateDeps, type GateResult } from './gate.js';
+import { sourceForApp, sourcePolicy } from './sources.js';
 import { detectSuspicious, reportSuspicious } from './suspicious.js';
 import type { TurnTaint } from './untrusted.js';
 
 export type ScreenObservation = z.infer<(typeof coreMethods)['screen.observe']['result']>;
 export type ScreenClassify = z.infer<(typeof coreMethods)['screen.classify']['result']>;
+/** `schedule` / `event`: no owner started the session, so nothing is ever asked (`owner_absent`). */
 export type ScreenTrigger = Trigger;
 export type ScreenDecision = 'allow' | 'confirm' | 'biometric';
 
@@ -127,7 +129,7 @@ export type ScreenGateResult =
   | (Extract<GateResult, { verdict: 'run' }> & { approvedRisk: ScreenRisk });
 
 /**
- * Gate for one screen action. An `allow` override never relaxes a screen action (the table has
+ * Gate for one screen action (no owner: `owner_absent`, never a card, see `gate`). An `allow` override never relaxes a screen action (the table has
  * no override); a `confirm` override or a denied `screen_action` tool still apply. Screen content
  * is always untrusted, so the request is always marked so.
  */
@@ -175,11 +177,20 @@ export async function pauseOnSuspicious(
     toolNames: readonly string[];
     signal?: AbortSignal;
   },
-): Promise<'continue' | 'end'> {
+): Promise<'continue' | 'end' | 'owner_absent'> {
   const patterns = session.unapproved(scanScreenContent(obs, deps.toolNames));
   if (patterns.length === 0) return 'continue';
   deps.emit({ kind: 'screen', state: 'paused', turnId: deps.turnId });
   reportSuspicious(deps, { turnId: deps.turnId, source: 'screen', patterns });
+  // No owner to ask (an automation, an event): no card, the session ends and waits for the owner.
+  if (ownerAbsent(session.trigger)) {
+    appendAudit(deps.db, {
+      actor: 'legba',
+      action: 'legba.screen_suspicious_answer',
+      payload: { turnId: deps.turnId, patterns, outcome: 'owner_absent' },
+    });
+    return 'owner_absent';
+  }
   const answer = await deps.broker.ask(
     { turnId: deps.turnId, tool: SCREEN_TOOL, summary: SCREEN_FR.suspicious_confirm, risk: 'external', untrusted: true },
     undefined,
@@ -196,6 +207,8 @@ export async function pauseOnSuspicious(
 }
 
 const WHATSAPP_HOST = 'web.whatsapp.com';
+/** Web pages that show a known source's content, by exact host. */
+const HOST_SOURCES: Readonly<Record<string, string>> = { [WHATSAPP_HOST]: 'whatsapp', 'mail.google.com': 'gmail' };
 
 function hostOf(url: string | null): string | null {
   if (!url) return null;
@@ -207,28 +220,30 @@ function hostOf(url: string | null): string | null {
 }
 
 /**
- * Precise source of what the screen shows, beyond `screen`. Title match fails toward local:
- * a window merely named WhatsApp is routed as WhatsApp.
- * shortcut: fixed WhatsApp rule; replace with `sourceForApp` + the `refuse` policy when step 6 merges.
+ * Precise source of what the screen shows, beyond `screen`: the app's own source (`sourceForApp`), else the page's
+ * host, else WhatsApp by name. The name match fails toward local: a window merely named WhatsApp is routed as WhatsApp.
  */
-export function screenSourceOverride(obs: ScreenObservation): 'whatsapp' | undefined {
+export function screenSourceOverride(obs: ScreenObservation, settings: SettingsReader): string | undefined {
+  const app = obs.app.bundleId ? sourceForApp(obs.app.bundleId, settings) : null;
+  if (app) return app;
+  const host = hostOf(obs.url);
+  if (host !== null && Object.hasOwn(HOST_SOURCES, host)) return HOST_SOURCES[host];
   if ((obs.app.bundleId ?? '').toLowerCase().includes('whatsapp')) return 'whatsapp';
   if (/\bwhatsapp\b/i.test(obs.app.name)) return 'whatsapp';
-  if (hostOf(obs.url) === WHATSAPP_HOST) return 'whatsapp';
   const title = (obs.windowTitle ?? '').toLowerCase();
   return title.includes(WHATSAPP_HOST) || /\bwhatsapp\b/.test(title) ? 'whatsapp' : undefined;
 }
 
 export type ScreenVision =
   | { ok: true; choice: RoleChoice }
-  | { ok: false; code: 'screen_refused' | 'no_vision_model' | 'bad_key'; message: string };
+  | { ok: false; code: 'screen_refused' | 'source_refused' | 'no_vision_model' | 'bad_key'; message: string };
 
 /**
  * The one admission path for screen content, REQUIRED before every model request of the screen
- * loop (with an image or tree-only): the observation enters the turn as untrusted `screen`
- * content plus its precise source, then the vision model is chosen. A local-only turn goes only
- * to an offline vision model; otherwise the session stops with `screen_refused`, before any
- * model request.
+ * loop (with an image or tree-only): a source the owner refused stops the session (`source_refused`) before any
+ * model sees it; otherwise the observation enters the turn as untrusted `screen` content plus its precise source,
+ * then the vision model is chosen. A local-only turn goes only to an offline vision model; otherwise the session stops
+ * with `screen_refused`, before any model request.
  */
 export function admitObservation(
   taint: TurnTaint,
@@ -236,7 +251,11 @@ export function admitObservation(
   settings: SettingsReader,
   keyPresent: (ref: KeyRef) => boolean,
 ): ScreenVision {
-  taint.absorb({ output: 'untrusted', source: 'screen' }, screenSourceOverride(obs));
+  const source = screenSourceOverride(obs, settings);
+  if (source !== undefined && sourcePolicy(settings, source) === 'refuse') {
+    return { ok: false, code: 'source_refused', message: TOOL_REFUSALS_FR.source_refused };
+  }
+  taint.absorb({ output: 'untrusted', source: 'screen' }, source);
   return screenVision(taint, settings, keyPresent);
 }
 
@@ -251,4 +270,23 @@ function screenVision(taint: TurnTaint, settings: SettingsReader, keyPresent: (r
     default:
       return { ok: false, code: 'no_vision_model', message: AGENT_ERRORS_FR.no_vision_model };
   }
+}
+
+/** What the core reports of the owner for an unattended screen read (step 5 wires it). */
+export interface OwnerPresence {
+  /** Time since the owner last typed or moved the mouse. */
+  idleMs: number;
+  locked: boolean;
+}
+
+/** The owner typed or moved within this: an unattended read waits (it would fight the owner for the screen). */
+export const UNATTENDED_READ_IDLE_MS = 60_000;
+
+/**
+ * Ruling: a read-only screen read may run in a turn no owner started, never while the Mac is locked, and deferred
+ * while the owner has been active in the last 60 s. Unknown presence: refused. Interactive actions always wait.
+ */
+export function unattendedReadVerdict(presence: OwnerPresence | null): 'run' | 'defer' | 'refuse' {
+  if (presence === null || presence.locked) return 'refuse';
+  return presence.idleMs < UNATTENDED_READ_IDLE_MS ? 'defer' : 'run';
 }

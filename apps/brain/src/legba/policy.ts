@@ -28,8 +28,8 @@ const RISK_ORDER: Risk[] = ['read', 'local_write', 'external', 'irreversible'];
 
 /**
  * Tools only the owner may use, in person: refused (before Legba) on a tainted turn and on any turn the owner did not
- * start by asking in words (an automation, an event, a tap, a hotkey). Injected text never plants an automation; an
- * automation never creates another one.
+ * start by asking in words (an automation, an event, a tap, a hotkey), and always confirmed by a click whatever the
+ * overrides. Injected text never plants an automation; an automation never creates another one.
  */
 export const OWNER_ONLY_TOOLS: ReadonlySet<string> = new Set(['automation_create']);
 
@@ -134,6 +134,7 @@ export function decide<I>(
   const override = Object.hasOwn(policy.overrides, spec.name) ? policy.overrides[spec.name] : undefined;
   const risk = effectiveRisk(spec);
   if (risk === 'irreversible') return { kind: 'biometric' };
+  if (OWNER_ONLY_TOOLS.has(spec.name)) return { kind: 'confirm' };
   // Une action protégée du cœur demande toujours : sans clic, le cœur n'émet pas de jeton.
   if (spec.approval?.(input)) return { kind: 'confirm' };
   switch (risk) {

@@ -3,7 +3,7 @@ import type { MemoryItemKind } from '@ifa/protocol';
 import { describe, expect, it } from 'vitest';
 import { openDatabase, type Db } from '../src/db/open.js';
 import type { Embedder } from '../src/memory/embedding/embedder.js';
-import { recall, type RecallQuery } from '../src/memory/recall.js';
+import { applyLocalOnlyPolicy, recall, type RecallQuery } from '../src/memory/recall.js';
 import { MemoryStore } from '../src/memory/store.js';
 import { setSetting } from '../src/settings/store.js';
 import { VectorIndex } from '../src/memory/vectors.js';
@@ -252,6 +252,18 @@ describe('hybrid recall', () => {
     // A fact's source episode ids obey it too.
     const hit = (await run(env, { query: 'zorglub', excludeLocalOnly: true, kinds: ['fact'] })).hits;
     expect(hit).toEqual([]);
+  });
+
+  it('whatsapp_policy_flags_recap_and_capture_episodes', () => {
+    const env = setup();
+    const ts = NOW.getTime() - DAY;
+    const of = (source: 'recap' | 'capture') =>
+      env.store.createEpisode({ ts, endedAt: ts + 1, source, title: 'Note', content: 'x', importance: 0.5, localOnly: false, tainted: false, extraction: 'pending' });
+    const [recap, capture, conv] = [of('recap'), of('capture'), episode(env, 'y')];
+    // WhatsApp is local by default: kinds that can carry its content are flagged; conversations keep their own flags.
+    applyLocalOnlyPolicy(env.db);
+    const flag = (id: string) => (env.db.raw.prepare('SELECT local_only AS f FROM episodes WHERE id = ?').get(id) as { f: number }).f;
+    expect([flag(recap), flag(capture), flag(conv)]).toEqual([1, 1, 0]);
   });
 
   it('decay_orders_ties', async () => {

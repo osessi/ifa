@@ -21,9 +21,17 @@ export interface GateCall<I = unknown> {
   /** `schedule` (an automation) / `event`: turns and screen sessions not started by the owner. */
   trigger: Trigger;
   tainted: boolean;
+  /** The owner's message of the turn (`text`, `voice`, `shortcut` only), for the tool's summary. */
+  ownerText?: string;
   /** The call's summary as the loop built it (with the conversation); default `spec.summarize(input)`. */
   summary?: string;
 }
+
+/**
+ * A send the owner pre-approved once for an automation (step 5): the core decides, never the brain. `none` (the
+ * default) for anything else.
+ */
+export type StandingGrant = (call: GateCall) => Promise<'approved' | 'none'>;
 
 export interface GateDeps {
   db: Db;
@@ -36,12 +44,13 @@ export interface GateDeps {
    * utilisé expire de lui-même.
    */
   signal?: AbortSignal;
+  /** Asked only on an automation's turn, for a decision that needs the owner. */
+  standing?: StandingGrant;
 }
 
-/**
- * Turns no owner started (an automation, an event). Step 6's gate turns their confirmations into `owner_absent`
- * (never a card); until step 6 merges, the set only names them.
- */
+const noStandingGrant: StandingGrant = async () => 'none';
+
+/** Turns no owner started (an automation, an event): a confirmation becomes `owner_absent`, never a card. */
 export const OWNER_ABSENT_TRIGGERS: ReadonlySet<Trigger> = new Set(['schedule', 'event']);
 export const ownerAbsent = (trigger: Trigger): boolean => OWNER_ABSENT_TRIGGERS.has(trigger);
 
@@ -67,7 +76,12 @@ export type GateVerdict = 'run' | 'denied' | 'refused';
  * `approval` : jeton du cœur, présent après une biométrie acceptée ; à passer à l'outil
  * (`ToolCtx.approval`) qui le joint à l'appel irréversible.
  */
-export type GateResult = { verdict: 'run'; approval?: string } | { verdict: 'denied' } | { verdict: 'refused' };
+export type GateResult =
+  | { verdict: 'run'; approval?: string }
+  | { verdict: 'denied' }
+  | { verdict: 'refused' }
+  /** An automation's turn needed the owner: no card, no Touch ID, nothing approved; it waits for the owner. */
+  | { verdict: 'refused'; reason: 'owner_absent' };
 
 /**
  * Décide, demande clic ou biométrie, puis écrit une ligne `tool.decision` (avec l'issue) au
@@ -82,7 +96,7 @@ export async function gate<I>(call: GateCall<I>, deps: GateDeps): Promise<GateRe
   const cancelled = resolved === 'cancelled';
   const apps = cancelled ? undefined : resolved;
   const decision = decide(spec, input, { tainted: call.tainted, apps }, deps.policy);
-  const audit = (extra: { outcome?: DecisionOutcome; reason?: 'denied_tool' | 'denied_target' | 'no_approval_action' }) =>
+  const audit = (extra: { outcome?: DecisionOutcome; reason?: 'denied_tool' | 'denied_target' | 'no_approval_action' | 'owner_absent' }) =>
     auditDecision(deps.db, {
       turnId: call.turnId,
       callId: call.callId,
@@ -100,6 +114,23 @@ export async function gate<I>(call: GateCall<I>, deps: GateDeps): Promise<GateRe
   if (cancelled || deps.signal?.aborted) {
     audit({ outcome: 'refused' });
     return { verdict: 'refused' };
+  }
+
+  // No owner started the turn (an automation, an event): nothing is asked, nothing is approved here; only the core
+  // may hold a standing grant.
+  if (ownerAbsent(call.trigger) && (decision.kind === 'confirm' || decision.kind === 'biometric')) {
+    let standing: 'approved' | 'none' = 'none';
+    try {
+      standing = await untilAborted((deps.standing ?? noStandingGrant)(call as GateCall), deps.signal);
+    } catch {
+      standing = 'none';
+    }
+    if (standing === 'approved' && !deps.signal?.aborted) {
+      audit({ outcome: 'approved' });
+      return { verdict: 'run' };
+    }
+    audit({ outcome: 'refused', reason: 'owner_absent' });
+    return { verdict: 'refused', reason: 'owner_absent' };
   }
 
   if (decision.kind === 'confirm' || decision.kind === 'biometric') {
@@ -129,7 +160,7 @@ export async function gate<I>(call: GateCall<I>, deps: GateDeps): Promise<GateRe
         {
           turnId: call.turnId,
           tool: spec.name,
-          summary: call.summary ?? spec.summarize(input),
+          summary: call.summary ?? spec.summarize(input, call.ownerText !== undefined ? { ownerText: call.ownerText } : {}),
           risk,
           untrusted: call.tainted,
           ...(action ? { action } : {}),

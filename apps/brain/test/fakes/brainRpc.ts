@@ -77,6 +77,8 @@ export interface BrainOptions {
   core?: Record<string, CoreFn>;
   onConfirm?: (ev: any, b: Brain) => void;
   home?: string;
+  /** Network seen by the tools (weather); default: every request fails. */
+  fetch?: typeof fetch;
   createLocal?: NonNullable<HandlerDeps['agent']>['createLocal'];
   memory?: NonNullable<HandlerDeps['agent']>['memory'];
   now?: () => Date;
@@ -89,6 +91,7 @@ export function brainHarness(tmp: () => string) {
   afterEach(async () => {
     vi.useRealTimers();
     for (const b of opened.splice(0)) {
+      b.ctx.daily?.close();
       await b.ctx.agent?.close();
       b.ctx.db?.close();
     }
@@ -110,9 +113,11 @@ export function brainHarness(tmp: () => string) {
           if (!model) throw new Error(`aucun faux modèle pour ${cfg.provider}/${cfg.modelId}`);
           return model;
         },
-        fetch: (async () => {
-          throw new Error('réseau interdit en test');
-        }) as typeof fetch,
+        fetch:
+          opts.fetch ??
+          ((async () => {
+            throw new Error('réseau interdit en test');
+          }) as typeof fetch),
         home,
         timeZone: 'Africa/Porto-Novo',
         ...(opts.createLocal ? { createLocal: opts.createLocal } : {}),
@@ -130,6 +135,7 @@ export function brainHarness(tmp: () => string) {
       'system.trash': (p) => ({ trashedPath: `/corbeille/${String(p.path).split('/').pop()}`, undoToken: 'jeton-annulation' }),
       'system.move': () => ({ ok: true }),
       'hardware.probe': () => HARDWARE,
+      'system.quiet': () => ({ cameraInUse: false, fullscreen: false, recordingApp: null, micInUseByOther: false }),
       ...opts.core,
     };
     const pending = new Map<number, (msg: any) => void>();

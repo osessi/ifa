@@ -1,4 +1,5 @@
 import { statSync } from 'node:fs';
+import { speak, speakTemplate } from '../legba/speech.js';
 import {
   ErrorCode,
   type EntityRecord,
@@ -56,7 +57,7 @@ const notFound = () => new RpcError(ErrorCode.InvalidParams, 'unknown memory ite
 /**
  * The memory as the rest of the brain sees it: the agent's tools and automatic recall, the `memory.*` methods of
  * the memory window, and the background worker (Zangbeto). Every write tells the core (`memory.changed`); storage
- * pressure is told to the core and said aloud (`memory.pressure`, `voice.reply`).
+ * pressure is told to the core and said aloud (`memory.pressure`, then the speech module).
  */
 export class MemoryService implements ToolMemory {
   readonly db: Db;
@@ -249,7 +250,7 @@ export class MemoryService implements ToolMemory {
   notifyPressure(p: MemoryPressure): void {
     setSetting(this.db, PRESSURE_LAST_KEY, p.state === 'relieved' ? null : p);
     this.o.server.notify('memory.pressure', p);
-    if (this.o.settings.get('agent.reply_voice') !== false) this.o.server.notify('voice.reply', { text: memoryPressureSpokenFr(p) });
+    if (this.o.settings.get('agent.reply_voice') !== false) speak(this.o.server, speakTemplate(memoryPressureSpokenFr(p)).text);
   }
 
   private changed(c: MemoryChanged): void {

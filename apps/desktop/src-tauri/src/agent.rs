@@ -82,19 +82,27 @@ pub async fn agent_ask(
 ) -> Result<String, String> {
     check_window(window.label(), &[ASK_LABEL])?;
     let text = ask_text(&text)?;
-    // A new request of the owner: screen sessions may start again after an interruption.
+    // The owner's typed request: its turn may listen after its replies, and screen sessions
+    // may start again after an interruption.
+    core.note_owner_input();
     core.screen().owner_request();
     let result = call(
         &supervisor,
         "agent.ask",
         json!({ "text": text, "trigger": "text" }),
     )
-    .await?;
-    result
+    .await;
+    let result = result.inspect_err(|_| core.drop_owner_input())?;
+    let turn = result
         .get("turnId")
         .and_then(Value::as_str)
         .map(String::from)
-        .ok_or_else(|| "réponse du cerveau invalide".into())
+        .ok_or_else(|| {
+            core.drop_owner_input();
+            "réponse du cerveau invalide".to_string()
+        })?;
+    core.bind_owner_turn(&turn);
+    Ok(turn)
 }
 
 /// Clic sur la bulle : seul le cœur émet le jeton d'approbation, puis le transmet au cerveau.
@@ -261,14 +269,40 @@ pub fn bubble_show(window: WebviewWindow, height: f64) -> Result<(), String> {
             ))
             .map_err(|e| e.to_string());
     }
+    // Alerts shown before the bubble are placed again against it, after it, so they never cover it.
+    let app = window.app_handle();
+    crate::window::hold_alerts(app);
     anchor_next_to_orb(&window, size, BUBBLE_MAX_HEIGHT)?;
-    window.show().map_err(|e| e.to_string())
+    let shown = window.show().map_err(|e| e.to_string());
+    crate::window::release_alerts(app);
+    shown
 }
 
 #[tauri::command]
 pub fn bubble_hide(window: WebviewWindow) -> Result<(), String> {
     check_window(window.label(), &[BUBBLE_LABEL])?;
-    window.hide().map_err(|e| e.to_string())
+    let hidden = window.hide().map_err(|e| e.to_string());
+    // Alerts held for want of room beside the bubble come back.
+    crate::window::release_alerts(window.app_handle());
+    hidden
+}
+
+/// A window described in `tauri.conf.json` with `create: false`, built on first use.
+pub fn window_from_config(app: &AppHandle, label: &str) -> Result<WebviewWindow, String> {
+    if let Some(w) = app.get_webview_window(label) {
+        return Ok(w);
+    }
+    let config = app
+        .config()
+        .app
+        .windows
+        .iter()
+        .find(|w| w.label == label)
+        .ok_or("window not described in the config")?
+        .clone();
+    WebviewWindowBuilder::from_config(app, &config)
+        .and_then(|b| b.build())
+        .map_err(|e| e.to_string())
 }
 
 /// Fenêtre des réglages, créée à la première ouverture (décrite dans `tauri.conf.json`).
@@ -278,22 +312,7 @@ pub fn open_settings(app: &AppHandle) -> Result<(), String> {
 
 /// Shows and focuses a window described in `tauri.conf.json`, created on first opening.
 pub fn open_configured(app: &AppHandle, label: &str) -> Result<(), String> {
-    let window = match app.get_webview_window(label) {
-        Some(w) => w,
-        None => {
-            let config = app
-                .config()
-                .app
-                .windows
-                .iter()
-                .find(|w| w.label == label)
-                .ok_or("window not described")?
-                .clone();
-            WebviewWindowBuilder::from_config(app, &config)
-                .and_then(|b| b.build())
-                .map_err(|e| e.to_string())?
-        }
-    };
+    let window = window_from_config(app, label)?;
     window.show().map_err(|e| e.to_string())?;
     window.set_focus().map_err(|e| e.to_string())
 }

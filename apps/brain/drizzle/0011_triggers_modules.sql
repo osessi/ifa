@@ -13,3 +13,5 @@ CREATE TABLE `modules` (
 	CONSTRAINT "modules_kind_check" CHECK("modules"."kind" IN ('mcp_stdio', 'mcp_http', 'ts')),
 	CONSTRAINT "modules_source_policy_check" CHECK("modules"."source_policy" IN ('online', 'local', 'refuse'))
 );
+--> statement-breakpoint
+ALTER TABLE `automations` ADD `on_json` text;

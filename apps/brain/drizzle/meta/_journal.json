@@ -68,8 +68,22 @@
     {
       "idx": 9,
       "version": "6",
-      "when": 1792617412441,
-      "tag": "0009_triggers_modules",
+      "when": 1792615103470,
+      "tag": "0009_daily",
+      "breakpoints": true
+    },
+    {
+      "idx": 10,
+      "version": "6",
+      "when": 1792615107386,
+      "tag": "0010_automations",
+      "breakpoints": true
+    },
+    {
+      "idx": 11,
+      "version": "6",
+      "when": 1792620650884,
+      "tag": "0011_triggers_modules",
       "breakpoints": true
     }
   ]

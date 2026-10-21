@@ -43,7 +43,7 @@ function setup(cloud: FakeModel, over: Partial<Omit<HarnessOptions, 'dir'>> = {}
     cloud: { [GENERAL]: cloud },
     local: new FakeModel([], { kind: 'local' }),
     classify: 'general',
-    extraTools: [writer('note_write'), writer('automation_create')],
+    extraTools: [writer('note_write')],
     onConfirm: () => ({ approved: true }),
     ...over,
     settings: { 'models.roles': ECO, ...over.settings },
@@ -58,9 +58,14 @@ const toolResults = (req: RecordedRequest) =>
     .map((m) => JSON.parse(m.content) as Record<string, unknown>);
 const confirms = (h: Harness) => h.events.filter((e): e is Extract<AgentEventMessage, { kind: 'confirm' }> => e.kind === 'confirm');
 
+const ARGS: Record<string, unknown> = {
+  note_write: { text: 'x' },
+  automation_create: { title: 'x', times: ['18:00'], repeat: { freq: 'daily', interval: 1 } },
+};
+
 async function runWith(tool: string, trigger: Trigger) {
   ran.length = 0;
-  const cloud = new FakeModel([callTools({ name: tool, args: { text: 'x' } }), say('Fait.')]);
+  const cloud = new FakeModel([callTools({ name: tool, args: ARGS[tool] }), say('Fait.')]);
   const h = setup(cloud);
   await h.run('note ça', { trigger });
   return { h, result: toolResults(cloud.requests[1]!)[0]! };
@@ -106,8 +111,9 @@ describe('Legba for tap, hotkey and event triggers', () => {
       expect(confirms(h)).toHaveLength(0);
       expect(ran).toEqual([]);
     }
+    // Asked in words: it reaches the click card (no automation service in this harness, so the run itself fails).
     const { h, result } = await runWith('automation_create', 'text');
-    expect(result.error).toBeUndefined();
+    expect(result.error).not.toBe('owner_only');
     expect(confirms(h)).toHaveLength(1);
   });
 });

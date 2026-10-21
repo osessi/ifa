@@ -5,8 +5,13 @@ import { BUILTIN_MODULES } from '../modules/builtin.js';
 import { RemoteError } from '../rpc/server.js';
 import { getSetting } from '../settings/store.js';
 import { appsOpenTool } from './apps.js';
+import { automationCreateTool, automationDeleteTool, automationListTool, automationPauseTool } from './automations.js';
+import { calendarEventsTool } from './calendar.js';
 import { filesMoveTool, filesOpenTool, filesRevealTool, filesSearchTool, filesTrashTool } from './files.js';
 import { mediaControlTool, musicPlayTool } from './media.js';
+import { recapMuteTool, recapNowTool } from './recap.js';
+import { reminderChangeTool, reminderCreateTool, reminderDoneTool, reminderListTool } from './reminders.js';
+import { taskAddTool, taskDoneTool, taskListTool, taskRemoveTool } from './tasks.js';
 import { memoryTools } from './memory.js';
 import { screenTimeTool } from './screenTime.js';
 import { timeNowTool } from './time.js';
@@ -43,6 +48,11 @@ export const TOOL_NAME_RE = /^[a-z][a-z0-9_]{0,63}$/;
  */
 export const TOOL_NAMES: readonly string[] = [
   'apps_open',
+  'automation_create',
+  'automation_delete',
+  'automation_list',
+  'automation_pause',
+  'calendar_events',
   'computer_use',
   'files_move',
   'files_open',
@@ -54,10 +64,20 @@ export const TOOL_NAMES: readonly string[] = [
   'memory_remember',
   'memory_search',
   'music_play',
+  'recap_mute',
+  'recap_now',
+  'reminder_change',
+  'reminder_create',
+  'reminder_done',
+  'reminder_list',
   'screen_credential',
   'screen_look',
   'screen_time',
   'system_volume',
+  'task_add',
+  'task_done',
+  'task_list',
+  'task_remove',
   'time_now',
   'weather_get',
 ];
@@ -84,15 +104,30 @@ export function createRegistry(deps: ToolDeps, screen?: ScreenToolDeps, opts: Re
     ...(screen ? screenTools(deps, screen, opts.disabledTools?.has('apps_open') ? null : appsOpenTool(deps), () => names) : []),
     timeNowTool(deps),
     weatherTool(deps),
+    calendarEventsTool(deps),
     filesSearchTool(deps),
     filesOpenTool(deps),
     filesRevealTool(deps),
     filesTrashTool(deps),
     filesMoveTool(deps),
     appsOpenTool(deps),
+    automationCreateTool(deps),
+    automationListTool(deps),
+    automationPauseTool(deps),
+    automationDeleteTool(deps),
     volumeTool(deps),
     mediaControlTool(deps),
     musicPlayTool(deps),
+    recapMuteTool(deps),
+    recapNowTool(deps),
+    reminderCreateTool(deps),
+    reminderListTool(deps),
+    reminderChangeTool(deps),
+    reminderDoneTool(deps),
+    taskAddTool(deps),
+    taskListTool(deps),
+    taskDoneTool(deps),
+    taskRemoveTool(deps),
     ...(deps.memory ? [...memoryTools(deps, deps.memory), screenTimeTool(deps, deps.memory)] : []),
   ];
   for (const tool of builtins) {

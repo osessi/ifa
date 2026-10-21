@@ -1,5 +1,5 @@
 import { randomUUID } from 'node:crypto';
-import { MAX_REPLY_CHARS, type AgentEventMessage, type HardwareInfo, type ModelsStatus } from '@ifa/protocol';
+import { type AgentEventMessage, type HardwareInfo, type ModelsStatus } from '@ifa/protocol';
 import { appendAudit } from '../audit/log.js';
 import type { CapturedTurn, MemoryHooks } from '../memory/capture.js';
 import { LocalEmbedder, type Embedder } from '../memory/embedding/embedder.js';
@@ -8,7 +8,11 @@ import type { MemoryModelEnv } from '../memory/models.js';
 import { MemoryService } from '../memory/service.js';
 import { readMemorySettings } from '../memory/settings.js';
 import type { Db } from '../db/open.js';
+import type { JobHandle } from '../daily/feed.js';
+import { pickTriageModel, type TriageModel } from '../daily/models.js';
+import type { DailyService } from '../daily/service.js';
 import { ConfirmBroker } from '../legba/confirm.js';
+import { speak as speakAloud, speakTemplate, speakable } from '../legba/speech.js';
 import { loadPolicy } from '../legba/policy.js';
 import { loadLocalOnlySources } from '../legba/untrusted.js';
 import { ScreenInterrupts } from '../screen/loop.js';
@@ -27,10 +31,11 @@ import { moduleToolSpecs, type ModuleConnections } from '../modules/adapter.js';
 import { disabledBuiltinTools } from '../modules/builtin.js';
 import { listModules } from '../modules/store.js';
 import { createRegistry, settingsFromDb, type ToolRegistry } from '../tools/registry.js';
-import type { SettingsReader } from '../tools/types.js';
+import type { AutomationApi, SettingsReader, ToolDeps } from '../tools/types.js';
+import type { StandingGrant } from '../legba/gate.js';
 import type { Trigger } from './conversation.js';
 import { UndoStore, runTurn, type LoopDeps, type TurnResult } from './loop.js';
-import { AGENT_ERRORS_FR, AGENT_VOICE_ERRORS_FR, SPOKEN_REPLY_CONTINUED_FR, SPOKEN_UNTRUSTED_REPLY_FR } from './prompts.fr.js';
+import { AGENT_ERRORS_FR, AGENT_VOICE_ERRORS_FR, SCHEDULED_TURN_FR } from './prompts.fr.js';
 import { ModelClients, keyRefOf, localReady, modelOnline, usableRoles, type KeyRef, type LocalModel } from './router.js';
 
 /** Demande refusée : le service est arrêté (`close`). */
@@ -41,8 +46,7 @@ export class AgentClosedError extends Error {
   }
 }
 
-/** Longest answer read aloud; the rest stays in the bubble. */
-export const SPOKEN_REPLY_MAX_CHARS = 600;
+export { SPOKEN_REPLY_MAX_CHARS, spokenReply, spokenText } from '../legba/speech.js';
 
 /** Délai d'une annulation (`agent.undo`) : un déplacement du cœur. */
 export const UNDO_TIMEOUT_MS = 15_000;
@@ -83,19 +87,49 @@ export interface AgentServiceOptions {
   timeZone?: string;
   /** Dossier personnel des chemins interdits de Legba ; défaut `os.homedir()`. */
   home?: string;
+  /** Reminders and tasks for the tools; each turn shows as a job and its tool calls in the action feed. */
+  daily?: Pick<DailyService, 'jobs' | 'feed'> & NonNullable<ToolDeps['daily']>;
+  /** Automations for their tools. */
+  automations?: AutomationApi;
+  /** Standing send grants of the core (step 5 wires it); default: none, so an automation never sends alone. */
+  standing?: StandingGrant;
   /** Tests: told when each turn starts and ends, in place of the memory worker. */
   memory?: MemoryHooks;
   /** Module processes (the supervisor); absent: installed modules give no tools. */
   modules?: ModuleConnections;
 }
 
+/** Characters of the request shown as the job label (memory only). */
+const JOB_LABEL_CHARS = 60;
+
 export interface AskParams {
   text: string;
-  trigger: Trigger;
+  trigger: Exclude<Trigger, 'schedule' | 'event'>;
   conversationId?: string;
 }
 
-type DoneListener = (turnId: string, text: string, trigger: Trigger) => void;
+/** An automation's turn (`AutomationRunner`). */
+export interface ScheduledParams {
+  automationId: string;
+  runId: string;
+  title: string;
+  /** The owner's stored words, verbatim. */
+  instruction: string;
+  signal: AbortSignal;
+}
+
+export interface ScheduledResult {
+  /** `interrupted`: an owner turn (or `close`) stopped it; `failed`: the turn ended on an error. */
+  status: 'done' | 'interrupted' | 'failed';
+  text: string;
+  speechUnsafe: boolean;
+  localOnly: boolean;
+  waiting: { tool: string; summary: string }[];
+  conversationId: string | null;
+}
+
+/** `speechUnsafe`: the answer drew on external content not cleared for speech (never read it aloud). */
+type DoneListener = (turnId: string, text: string, trigger: Trigger, speechUnsafe: boolean) => void;
 
 interface RunningTurn {
   turnId: string;
@@ -104,6 +138,9 @@ interface RunningTurn {
   settled: Promise<void>;
   /** Suspicious external content entered the turn: its reply is never read aloud verbatim. */
   suspicious: boolean;
+  job: JobHandle | null;
+  /** An automation's turn: no bubble, no voice, never a confirmation card. */
+  scheduled?: true;
 }
 
 /**
@@ -121,6 +158,8 @@ export class AgentService {
   private readonly clients: ModelClients;
   /** Rebuilt by `reloadTools`; a running turn keeps the one it started with (`loopDeps`). */
   private registry: ToolRegistry;
+  /** What the tools reach the core, the network and the settings through (also the recap's weather and calendar). */
+  readonly toolDeps: ToolDeps;
   /** `screen.interrupted`, routed to the screen task that owns the session. */
   private readonly interrupts = new ScreenInterrupts();
   private readonly listeners: DoneListener[] = [];
@@ -182,6 +221,17 @@ export class AgentService {
       now: () => this.now().getTime(),
       ...(opts.timeZone ? { timeZone: opts.timeZone } : {}),
     });
+    this.toolDeps = {
+      memory: this.memory,
+      core: opts.server,
+      fetch: opts.fetch ?? ((...args) => globalThis.fetch(...args)),
+      settings: this.settings,
+      now: this.now,
+      ...(opts.timeZone ? { timeZone: opts.timeZone } : {}),
+      ...(opts.home ? { home: opts.home } : {}),
+      ...(opts.daily ? { daily: opts.daily } : {}),
+      ...(opts.automations ? { automations: opts.automations } : {}),
+    };
     this.registry = this.buildRegistry();
   }
 
@@ -189,15 +239,7 @@ export class AgentService {
     const opts = this.opts;
     const emit = (ev: AgentEventMessage) => this.emit(ev);
     return createRegistry(
-      {
-        memory: this.memory,
-        core: opts.server,
-        fetch: opts.fetch ?? ((...args) => globalThis.fetch(...args)),
-        settings: this.settings,
-        now: this.now,
-        ...(opts.timeZone ? { timeZone: opts.timeZone } : {}),
-        ...(opts.home ? { home: opts.home } : {}),
-      },
+      this.toolDeps,
       {
         db: this.db,
         broker: this.broker,
@@ -207,12 +249,26 @@ export class AgentService {
         interrupts: this.interrupts,
         policy: () => loadPolicy(this.db, opts.home),
         localOnlySources: () => loadLocalOnlySources(this.db),
+        // Explicit: a screen action on an automation's turn is never pre-approved by the brain.
+        standing: opts.standing ?? (async () => 'none'),
       },
       {
         disabledTools: disabledBuiltinTools(this.settings),
         extraTools: opts.modules ? listModules(this.db).flatMap((m) => moduleToolSpecs(m, opts.modules!)) : [],
       },
     );
+  }
+
+  /** Model for one policy group of the recap triage (`pickTriageModel` over this service's clients and local model). */
+  triageModel(o: { localOnly: boolean }): Promise<TriageModel | null> {
+    return pickTriageModel(o, {
+      db: this.db,
+      settings: this.settings,
+      clients: this.clients,
+      local: this.localView,
+      localModelPresent: (id) => this.opts.store()?.find(id) !== undefined,
+      now: this.now,
+    });
   }
 
   /** Rebuilds the tools (a module or `modules.disabled` changed); a running turn keeps its snapshot. */
@@ -244,7 +300,8 @@ export class AgentService {
     this.current?.controller.abort();
     const controller = new AbortController();
     const previous = this.tail;
-    const turn: RunningTurn = { turnId, controller, settled: Promise.resolve(), suspicious: false };
+    const job = this.opts.daily?.jobs.start('agent_turn', Array.from(p.text.trim()).slice(0, JOB_LABEL_CHARS).join('')) ?? null;
+    const turn: RunningTurn = { turnId, controller, settled: Promise.resolve(), suspicious: false, job };
     const announced = new Promise<void>((r) =>
       setImmediate(() => {
         if (!controller.signal.aborted) this.emit({ kind: 'state', turnId, state: 'routing', trigger: p.trigger });
@@ -256,11 +313,57 @@ export class AgentService {
       .then(() => this.run(turn, p))
       .catch((e: unknown) => log.error('tour de l’agent', e instanceof Error ? e.name : 'erreur'))
       .finally(() => {
+        job?.end();
         if (this.current === turn) this.current = null;
       });
     this.current = turn;
     this.tail = turn.settled;
     return { turnId };
+  }
+
+  /**
+   * Runs an automation's turn once no owner turn is in flight; an owner request arriving meanwhile aborts it (the
+   * owner always comes first). Nothing reaches the bubble or the speaker: the runner shows the result as a card.
+   */
+  async runScheduled(o: ScheduledParams): Promise<ScheduledResult> {
+    const stopped: ScheduledResult = { status: 'interrupted', text: '', speechUnsafe: false, localOnly: false, waiting: [], conversationId: null };
+    while (this.current && !this.closed && !o.signal.aborted) await this.current.settled;
+    if (this.closed || o.signal.aborted) return stopped;
+    const turnId = randomUUID();
+    const controller = new AbortController();
+    const onAbort = () => controller.abort();
+    o.signal.addEventListener('abort', onAbort, { once: true });
+    const job = this.opts.daily?.jobs.start('automation', o.title) ?? null;
+    const turn: RunningTurn = { turnId, controller, settled: Promise.resolve(), suspicious: false, job, scheduled: true };
+    let done!: () => void;
+    turn.settled = new Promise<void>((r) => (done = r));
+    this.current = turn;
+    this.tail = turn.settled;
+    try {
+      await this.localChain;
+      const result = await runTurn(
+        { turnId, text: SCHEDULED_TURN_FR(o.title, o.instruction), trigger: 'schedule', signal: controller.signal },
+        this.loopDeps(turn),
+      );
+      // Stopped by an owner turn or `close`, not by the runner's own deadline.
+      const interrupted = controller.signal.aborted && !o.signal.aborted;
+      return {
+        status: interrupted ? 'interrupted' : result.status === 'done' ? 'done' : 'failed',
+        text: result.status === 'done' ? result.text : '',
+        speechUnsafe: result.speechUnsafe || turn.suspicious,
+        localOnly: result.localOnly,
+        waiting: result.waiting,
+        conversationId: result.conversationId,
+      };
+    } catch (e) {
+      log.warn('automation turn failed:', e instanceof Error ? e.name : 'error');
+      return { ...stopped, status: 'failed' };
+    } finally {
+      o.signal.removeEventListener('abort', onAbort);
+      job?.end();
+      if (this.current === turn) this.current = null;
+      done();
+    }
   }
 
   /** Réponse à une demande de confirmation ; `approval` : jeton émis par le cœur au clic. */
@@ -410,17 +513,27 @@ export class AgentService {
   // --- interne --------------------------------------------------------------------------
 
   private emit(ev: AgentEventMessage): void {
+    // An automation's turn, also from the screen tools and the broker (registry-wide emit): feed only, never the
+    // bubble or the speaker.
+    if (this.current?.scheduled && ev.turnId === this.current.turnId) return this.track(ev);
     this.opts.server.notify('agent.event', ev);
+    this.track(ev);
     // An error is spoken whenever the answer would be; a cancellation never is.
     if (ev.kind === 'error' && ev.code !== 'cancelled' && this.replyChannels().speak) {
-      this.speak(AGENT_VOICE_ERRORS_FR[ev.code]);
+      speakAloud(this.opts.server, speakTemplate(AGENT_VOICE_ERRORS_FR[ev.code]).text);
     }
   }
 
-  /** Asks the core to speak `text` (`voice.reply`), bounded to the protocol's size limit. */
-  private speak(text: string): void {
-    const spoken = spokenText(text);
-    if (spoken) this.opts.server.notify('voice.reply', { text: spoken });
+  /** The panel: a turn waiting for a click shows as waiting; every finished tool call joins the action feed. */
+  private track(ev: AgentEventMessage): void {
+    const daily = this.opts.daily;
+    if (!daily) return;
+    if (ev.kind === 'tool' && ev.status !== 'running') {
+      daily.feed.record({ at: this.now().getTime(), tool: ev.tool, summary: ev.summary ?? '', status: ev.status });
+    }
+    const job = this.current?.turnId === ev.turnId ? this.current.job : null;
+    if (ev.kind === 'confirm') job?.update('waiting');
+    if (ev.kind === 'confirm_closed') job?.update('running');
   }
 
   private async run(turn: RunningTurn, p: AskParams): Promise<void> {
@@ -475,11 +588,15 @@ export class AgentService {
     const { show, speak } = this.replyChannels();
     this.emit({ kind: 'done', turnId, text: result.text, conversationId: result.conversationId, show, speak });
     // Whatever the trigger: a typed request is spoken too when voice replies are on. A reply
-    // drawn from suspicious external content is shown, never read aloud verbatim.
-    if (speak) this.speak(turn.suspicious ? SPOKEN_UNTRUSTED_REPLY_FR : spokenReply(result.text));
+    // drawn from external content (this turn or earlier in the conversation) is shown, never read aloud.
+    const speechUnsafe = result.speechUnsafe || turn.suspicious;
+    if (speak) {
+      const spoken = speakable({ text: result.text, speechUnsafe, toolNames: this.registry.names() });
+      speakAloud(this.opts.server, spoken.text);
+    }
     for (const listener of this.listeners) {
       try {
-        listener(turnId, result.text, p.trigger);
+        listener(turnId, result.text, p.trigger, speechUnsafe);
       } catch (e) {
         log.warn('écouteur de fin de tour :', e instanceof Error ? e.name : 'erreur');
       }
@@ -511,6 +628,11 @@ export class AgentService {
     let routingAnnounced = true;
     const emit = (ev: AgentEventMessage) => {
       if (ev.turnId === turnId && ev.kind === 'warning' && ev.code === 'suspicious_content') turn.suspicious = true;
+      // An automation's turn: its tool calls join the panel's feed; nothing goes to the bubble or the speaker.
+      if (turn.scheduled) {
+        this.track(ev);
+        return;
+      }
       if (routingAnnounced && ev.turnId === turnId && ev.kind === 'state' && ev.state === 'routing') {
         routingAnnounced = false;
         return;
@@ -542,6 +664,7 @@ export class AgentService {
       autoRecall: (text, target) => this.memory.autoRecall(text, target),
       ...(this.opts.timeZone ? { timeZone: this.opts.timeZone } : {}),
       ...(this.opts.home ? { home: this.opts.home } : {}),
+      ...(this.opts.standing ? { standing: this.opts.standing } : {}),
     };
   }
 
@@ -723,28 +846,4 @@ export class AgentService {
     if (!local || sel.residency !== 'resident' || local.state() !== 'ready') return;
     void local.load?.().catch((e: unknown) => log.warn('chargement du modèle local :', e instanceof Error ? e.name : 'erreur'));
   }
-}
-
-/**
- * Text to speak: trimmed and bounded to `MAX_REPLY_CHARS` (cut at the last space, never splitting
- * a surrogate pair). Empty: nothing to say.
- */
-export function spokenText(text: string, max = MAX_REPLY_CHARS): string {
-  const t = text.trim();
-  if (t.length <= max) return t;
-  let cut = t.slice(0, max);
-  const space = cut.lastIndexOf(' ');
-  if (space > max / 2) cut = cut.slice(0, space);
-  else if (/[\uD800-\uDBFF]$/.test(cut)) cut = cut.slice(0, -1);
-  return cut.trimEnd();
-}
-
-/**
- * Answer read aloud: at most `SPOKEN_REPLY_MAX_CHARS` (cut safely by `spokenText`), followed by a
- * pointer to the bubble when cut.
- */
-export function spokenReply(text: string): string {
-  const full = text.trim();
-  const cut = spokenText(full, SPOKEN_REPLY_MAX_CHARS);
-  return cut.length < full.length ? `${cut} ${SPOKEN_REPLY_CONTINUED_FR}` : cut;
 }

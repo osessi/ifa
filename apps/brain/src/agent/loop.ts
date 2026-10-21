@@ -1,12 +1,14 @@
 import { randomUUID } from 'node:crypto';
 import type { AgentEvent, AgentEventMessage } from '@ifa/protocol';
+import { cleanText } from '../daily/repo.js';
 import type { Db } from '../db/open.js';
 import { auditResult, type ResultStatus } from '../legba/audit.js';
 import type { ConfirmBroker } from '../legba/confirm.js';
-import { gate } from '../legba/gate.js';
+import { gate, type StandingGrant } from '../legba/gate.js';
 import { OWNER_ONLY_TOOLS, loadPolicy } from '../legba/policy.js';
 import { USER_TRIGGERS } from '../legba/screen.js';
 import { detectSuspicious, reportSuspicious } from '../legba/suspicious.js';
+import { sourcePolicy } from '../legba/sources.js';
 import { TurnTaint, loadLocalOnlySources, type TaintFlags } from '../legba/untrusted.js';
 import { log } from '../log.js';
 import type { AutoRecallBlock, AutoRecallTarget } from '../memory/autoRecall.js';
@@ -29,7 +31,7 @@ import {
 } from '../models/types.js';
 import { recordUsage, capReached } from '../models/usage.js';
 import { renderToolOutput, settingsFromDb, toolErrorOf, type AnyToolSpec, type ToolRegistry } from '../tools/registry.js';
-import { DEFAULT_TOOL_TIMEOUT_MS, ToolError, type SettingsReader } from '../tools/types.js';
+import { DEFAULT_TOOL_TIMEOUT_MS, ToolError, UNTRUSTED_OUTPUT, type SettingsReader } from '../tools/types.js';
 import { appendMessage, openConversation, recordRecalls, type StoredMessage, type Trigger } from './conversation.js';
 import {
   AGENT_ERRORS_FR,
@@ -78,6 +80,13 @@ const ESCALATE_DEF: ToolDef = {
   },
 };
 
+/** At most `max` UTF-16 units (the protocol's `.max`), never half a surrogate pair. */
+function clip(s: string, max: number): string {
+  if (s.length <= max) return s;
+  const high = s.charCodeAt(max - 1);
+  return s.slice(0, high >= 0xd800 && high <= 0xdbff ? max - 1 : max);
+}
+
 /**
  * Actions annulables (`agent.undo`), en mémoire seulement (perdues à la relance du cerveau),
  * 10 min au plus. Aucune minuterie : les entrées expirées sont retirées à chaque accès.
@@ -124,6 +133,12 @@ export interface TurnResult {
   text: string;
   status: TurnStatus;
   conversationId: string;
+  /** External content not cleared for speech entered the conversation (history included). */
+  speechUnsafe: boolean;
+  /** Content of a local-only source entered the conversation (`TurnTaint.localOnly`). */
+  localOnly: boolean;
+  /** Actions an automation's turn left for the owner (`owner_absent`): tool and its summary. */
+  waiting: { tool: string; summary: string }[];
   /** Tool calls that got past input validation, with their bubble summary (never their output). */
   tools: { name: string; summary: string; status: 'ok' | 'error' | 'denied' | 'refused' }[];
   /** The turn's flags when it ended. */
@@ -157,6 +172,8 @@ export interface LoopDeps {
   home?: string;
   /** Délais des appels de modèle (tests). */
   modelTimeoutMs?: { cloud: number; local: number };
+  /** Standing send grants of the core (step 5), asked on an automation's turn only. */
+  standing?: StandingGrant;
   /** Memories for the user message, by target kind (`MemoryService.autoRecall`); absent: none. */
   autoRecall?: (text: string, target: AutoRecallTarget) => Promise<AutoRecallBlock | null>;
 }
@@ -232,7 +249,13 @@ export async function runTurn(turn: Turn, deps: LoopDeps): Promise<TurnResult> {
   let messages: ChatMessage[] = [];
   const push = (message: ChatMessage) => {
     messages.push(message);
-    produced.push({ message, ts: now().getTime(), tainted: taint.tainted, localOnly: taint.localOnly });
+    produced.push({
+      message,
+      ts: now().getTime(),
+      tainted: taint.tainted,
+      localOnly: taint.localOnly,
+      speechUnsafe: taint.speechUnsafe,
+    });
   };
   const restartFromUser = () => {
     messages = [...history];
@@ -246,6 +269,9 @@ export async function runTurn(turn: Turn, deps: LoopDeps): Promise<TurnResult> {
   let invalidStreak = 0;
   let escalated = false;
   let sideEffectsRan = false;
+  const waiting: TurnResult['waiting'] = [];
+  // The owner's own words: only a turn the owner started carries them (never an automation's turn).
+  const ownerText = turn.trigger === 'schedule' ? undefined : turn.text;
 
   try {
     env = await routeEnv();
@@ -325,6 +351,9 @@ export async function runTurn(turn: Turn, deps: LoopDeps): Promise<TurnResult> {
       status,
       text,
       conversationId: conv.id,
+      speechUnsafe: taint.speechUnsafe,
+      localOnly: taint.localOnly,
+      waiting,
       tools: toolLog,
       flags: { tainted: taint.tainted, localOnly: taint.localOnly },
       messageRange: null,
@@ -595,8 +624,10 @@ export async function runTurn(turn: Turn, deps: LoopDeps): Promise<TurnResult> {
       audit('error', 'unknown_tool');
       return renderToolOutput({ output: 'trusted' }, { error: 'unknown_tool', message: TOOL_REFUSALS_FR.unknown_tool });
     }
+    // Panel feed label: brain-written template over the arguments, one plain line, shown as text only.
+    let summary: string | undefined;
     const toolEvent = (status: 'running' | 'ok' | 'error' | 'denied' | 'refused', undoable = false) =>
-      emit({ kind: 'tool', callId, tool: spec.name, status, undoable });
+      emit({ kind: 'tool', callId, tool: spec.name, status, undoable, ...(summary ? { summary } : {}) });
 
     // Appel mal formé (JSON illisible, entrée qui n'est pas un objet) : jamais exécuté.
     const parsed = call.invalid ? null : spec.input.safeParse(call.args);
@@ -618,14 +649,24 @@ export async function runTurn(turn: Turn, deps: LoopDeps): Promise<TurnResult> {
         return renderToolOutput(spec, toolErrorOf(e));
       }
     }
-    // Memory bookkeeping must never change the tool path: a failing summary falls back to the tool name.
-    let summary: string;
+    // The card's summary (and memory bookkeeping): a failing summary falls back to the tool name.
+    let cardSummary: string;
     try {
-      summary = spec.summarize(input, { conversationId: conv.id });
+      cardSummary = spec.summarize(input, { conversationId: conv.id, ...(ownerText !== undefined ? { ownerText } : {}) });
     } catch {
-      summary = spec.name;
+      cardSummary = spec.name;
     }
-    const logTool = (status: TurnResult['tools'][number]['status']) => toolLog.push({ name: spec.name, summary, status });
+    // A label is never worth failing the call over.
+    summary = clip(cleanText(cardSummary), 200) || undefined;
+    const logTool = (status: TurnResult['tools'][number]['status']) => toolLog.push({ name: spec.name, summary: cardSummary, status });
+
+    // A source the user refused is never read: hard stop, no confirmation possible.
+    if (spec.source !== undefined && sourcePolicy(settings, spec.source) === 'refuse') {
+      toolEvent('denied');
+      audit('denied', 'source_refused');
+      logTool('denied');
+      return renderToolOutput(spec, { error: 'source_refused', message: TOOL_REFUSALS_FR.source_refused });
+    }
 
     // Donnée réservée au local dans le tour : elle pourrait sortir par les arguments d'un outil
     // réseau. Refus sans confirmation possible, l'outil n'est pas lancé.
@@ -636,15 +677,17 @@ export async function runTurn(turn: Turn, deps: LoopDeps): Promise<TurnResult> {
       return renderToolOutput(spec, { error: 'local_only', message: TOOL_REFUSALS_FR.local_only });
     }
 
-    // Owner-only (creating an automation): never from content Ifa read, never from a turn the owner did not ask for in words.
-    if (OWNER_ONLY_TOOLS.has(spec.name) && (taint.tainted || !USER_TRIGGERS.has(turn.trigger))) {
+    // Owner-only (creating an automation): never from content Ifa read, never from a turn the owner did not ask for in
+    // words (an automation, an event, a tap, a hotkey).
+    if (OWNER_ONLY_TOOLS.has(spec.name) && (taint.tainted || ownerText === undefined || !USER_TRIGGERS.has(turn.trigger))) {
       toolEvent('refused');
       audit('refused', 'owner_only');
       logTool('refused');
       return renderToolOutput(spec, { error: 'owner_only', message: TOOL_REFUSALS_FR.owner_only });
     }
 
-    // A refusal known before asking (e.g. an id the turn never saw): the owner is not asked to approve it.
+    // A refusal known before asking (arguments the tool would refuse, an id the turn never saw): no card for an
+    // action that cannot happen.
     const early = spec.precheck?.(input, { turnId: turn.turnId, taint: { tainted: taint.tainted, localOnly: taint.localOnly } }) ?? null;
     if (early) {
       toolEvent('denied');
@@ -654,9 +697,33 @@ export async function runTurn(turn: Turn, deps: LoopDeps): Promise<TurnResult> {
     }
 
     const decision = await gate(
-      { turnId: turn.turnId, callId, spec, input, trigger: turn.trigger, tainted: taint.tainted, summary },
-      { db, policy: loadPolicy(db, deps.home), broker: deps.broker, core: deps.core, signal },
+      {
+        turnId: turn.turnId,
+        callId,
+        spec,
+        input,
+        trigger: turn.trigger,
+        tainted: taint.tainted,
+        summary: cardSummary,
+        ...(ownerText !== undefined ? { ownerText } : {}),
+      },
+      {
+        db,
+        policy: loadPolicy(db, deps.home),
+        broker: deps.broker,
+        core: deps.core,
+        signal,
+        ...(deps.standing ? { standing: deps.standing } : {}),
+      },
     );
+    if (decision.verdict === 'refused' && 'reason' in decision && !signal.aborted) {
+      // The owner is away: the action waits for them (the run's card offers « Lancer maintenant »).
+      waiting.push({ tool: spec.name, summary: summary ?? spec.name });
+      toolEvent('refused');
+      audit('refused', 'owner_absent');
+      logTool('refused');
+      return renderToolOutput(spec, { error: 'owner_absent', message: TOOL_REFUSALS_FR.owner_absent });
+    }
     if (decision.verdict !== 'run' || signal.aborted) {
       const status = decision.verdict === 'denied' ? 'denied' : 'refused';
       toolEvent(status);
@@ -669,20 +736,34 @@ export async function runTurn(turn: Turn, deps: LoopDeps): Promise<TurnResult> {
     if (spec.sideEffects) sideEffectsRan = true;
     // Untrusted content entering the turn: scanned for injections, then the turn's flags.
     // The owner's local-only sources always apply; a tool's own flags only add to them.
-    // The precise source is known only after the run (e.g. WhatsApp seen on screen).
-    const absorb = (output: unknown, raw: string) => {
-      if (spec.output === 'untrusted') {
+    const absorb = (shown: Pick<AnyToolSpec, 'output' | 'source'>, output: unknown, raw: string, override: string | undefined) => {
+      if (shown.output === 'untrusted') {
         const patterns = detectSuspicious(raw, deps.registry.names());
-        reportSuspicious({ db, emit: deps.emit }, { turnId: turn.turnId, source: spec.source ?? 'tool', patterns });
+        reportSuspicious({ db, emit: deps.emit }, { turnId: turn.turnId, source: shown.source ?? 'tool', patterns });
+        if (patterns.length > 0) taint.markSuspicious();
       }
-      taint.absorb({ output: spec.flags ? 'trusted' : spec.output, source: spec.source }, sourceOverrideOf(output));
+      taint.absorb({ output: spec.flags ? 'trusted' : shown.output, source: shown.source }, override);
       if (spec.flags) taint.absorbFlags(spec.flags(output));
     };
     try {
       const output = await runWithTimeout(spec, input, callId, decision.approval);
+      // The precise source is known only after the run (e.g. the app shown on screen): a refused
+      // one means the output is dropped before the model or the taint ever sees it.
+      const override = sourceOverrideOf(output);
+      if (override === null || (override !== undefined && sourcePolicy(settings, override) === 'refuse')) {
+        toolEvent('denied');
+        audit('denied', 'source_refused');
+        logTool('denied');
+        return renderToolOutput(spec, { error: 'source_refused', message: TOOL_REFUSALS_FR.source_refused });
+      }
+      // A trusted tool may hand back stored text an earlier tainted turn wrote (ambiguity candidates).
+      const shown: Pick<AnyToolSpec, 'output' | 'source'> = isUntrustedOutput(output)
+        ? { output: 'untrusted', source: spec.source ?? 'ifa' }
+        : spec;
       const ctxFlags = { tainted: taint.tainted, localOnly: taint.localOnly };
-      absorb(output, JSON.stringify(output) ?? 'null');
-      const undoable = typeof spec.undo === 'function';
+      absorb(shown, output, JSON.stringify(output) ?? 'null', override);
+      // An `{error}` result (ambiguity, nothing done) has nothing to undo.
+      const undoable = typeof spec.undo === 'function' && !isErrorOutput(output);
       if (undoable) {
         deps.undo.remember(callId, (s) =>
           spec.undo!(output, { turnId: turn.turnId, callId, signal: s, taint: ctxFlags, conversationId: conv.id }),
@@ -691,10 +772,12 @@ export async function runTurn(turn: Turn, deps: LoopDeps): Promise<TurnResult> {
       toolEvent('ok', undoable);
       audit('ok');
       logTool('ok');
-      return renderToolOutput(spec, output);
+      return renderToolOutput(shown, output);
     } catch (e) {
       const err = toolErrorOf(e);
-      if (e instanceof ToolError && e.untrusted) absorb(undefined, e.message);
+      if (e instanceof ToolError && e.untrusted) absorb(spec, undefined, e.message, undefined);
+      // A step inside the tool (a screen action) needed the owner on a turn they did not start.
+      if (err.error === 'owner_absent' && !signal.aborted) waiting.push({ tool: spec.name, summary: summary ?? spec.name });
       toolEvent('error');
       audit(err.error === 'timeout' ? 'timeout' : 'error', err.error);
       logTool('error');
@@ -702,11 +785,22 @@ export async function runTurn(turn: Turn, deps: LoopDeps): Promise<TurnResult> {
     }
   }
 
-  /** `sourceOverride` a tool puts on its output object; anything else (or malformed) is ignored. */
-  function sourceOverrideOf(output: unknown): string | undefined {
+  function isErrorOutput(output: unknown): boolean {
+    return typeof output === 'object' && output !== null && Object.hasOwn(output, 'error');
+  }
+
+  function isUntrustedOutput(output: unknown): boolean {
+    return typeof output === 'object' && output !== null && Object.hasOwn(output, UNTRUSTED_OUTPUT);
+  }
+
+  /**
+   * `sourceOverride` a tool puts on its output object; `undefined` if absent, `null` if present but not a source name
+   * (fails closed: the output is refused).
+   */
+  function sourceOverrideOf(output: unknown): string | null | undefined {
     if (typeof output !== 'object' || output === null || !Object.hasOwn(output, 'sourceOverride')) return undefined;
     const value = (output as { sourceOverride: unknown }).sourceOverride;
-    return typeof value === 'string' ? value : undefined;
+    return typeof value === 'string' ? value : null;
   }
 
   async function runWithTimeout(spec: AnyToolSpec, input: unknown, callId: string, approval?: string): Promise<unknown> {
@@ -728,9 +822,11 @@ export async function runTurn(turn: Turn, deps: LoopDeps): Promise<TurnResult> {
           turnId: turn.turnId,
           callId,
           signal: controller.signal,
+          speechUnsafe: taint.speechUnsafe,
           taint: { tainted: taint.tainted, localOnly: taint.localOnly },
           conversationId: conv.id,
           trigger: turn.trigger,
+          ...(ownerText !== undefined ? { ownerText } : {}),
           ...(approval ? { approval } : {}),
         }),
         timeout,
@@ -745,8 +841,9 @@ export async function runTurn(turn: Turn, deps: LoopDeps): Promise<TurnResult> {
   function persist(): TurnResult['messageRange'] {
     const ids: number[] = [];
     try {
+      // Every row of the turn carries the final speech flag, so any later slice of the history keeps it.
       for (const stored of produced) {
-        const id = appendMessage(db, conv.id, stored);
+        const id = appendMessage(db, conv.id, taint.speechUnsafe ? { ...stored, speechUnsafe: true } : stored);
         ids.push(id);
         if (stored.message === userMessage) recordRecalls(db, id, userRecall);
       }
