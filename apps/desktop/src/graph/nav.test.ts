@@ -49,7 +49,7 @@ describe('navReduce', () => {
 
   it('zoom_in_out_round_trip', () => {
     const { run } = setup(october());
-    // Cursor on Tuesday 14 (age 7): overview → its week → the day → its first moment.
+    // Cursor on Wednesday 14 (age 7): overview → its week → the day → its first moment.
     const s = run({ type: 'scrub', delta: 7 }, { type: 'zoomIn' });
     expect(ids(s)).toEqual(['overview', 'month:2026-10', 'summary:w20261012']);
     const d = run({ type: 'scrub', delta: 7 }, { type: 'zoomIn' }, { type: 'zoomIn' });

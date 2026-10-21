@@ -1,5 +1,5 @@
 import { describe, expect, it } from 'vitest';
-import { ARC, B, LOD, R0, ageOf, arcOf, dayKeyOf, lodOf, lodVisible, msUntilNextMidnight, spiralPoint } from './spiral';
+import { ARC, B, LOD, R0, ageAtPoint, ageOf, ageOfArc, arcOf, dayKeyOf, lodOf, lodVisible, msUntilNextMidnight, spiralPoint } from './spiral';
 
 const PARIS = 'Europe/Paris';
 const point = (u: number) => {
@@ -83,5 +83,16 @@ describe('spiral of time', () => {
     expect(lodVisible(LOD.WEEK, 200, 80)).toBe(false);
     expect(lodVisible(LOD.WEEK, 200, 40)).toBe(true);
     expect(lodVisible(LOD.WEEK, 100, 80)).toBe(true);
+  });
+
+  it('point_back_to_age', () => {
+    for (const age of [0, 3.5, 28, 100, 182, 900, 3650]) expect(ageOfArc(arcOf(age))).toBeCloseTo(age, 6);
+    // A click on the arm (or a little off it) gives back that bead's age; a click in the hole gives today.
+    for (const age of [0, 2, 7, 40, 300]) {
+      const p = point(arcOf(age));
+      expect(ageAtPoint(p[0]!, p[2]!)).toBeCloseTo(age, 3);
+      expect(ageAtPoint(p[0]! * 1.03, p[2]! * 1.03)).toBeCloseTo(age, 0);
+    }
+    expect(ageAtPoint(0.1, 0.1)).toBe(0);
   });
 });

@@ -4,3 +4,40 @@
   white-space: pre-wrap;
   overflow-wrap: anywhere;
 }
+
+/* Aido-Hwedo is always dark (owner decision 3). */
+.graph-stage {
+  position: relative;
+  width: 100%;
+  height: 100%;
+  overflow: hidden;
+  background: #07080c;
+}
+
+/* Without a post-processing composer (low quality), the vignette is drawn here instead. */
+.graph-stage.graph-vignette::after {
+  content: '';
+  position: absolute;
+  inset: 0;
+  pointer-events: none;
+  background: radial-gradient(ellipse at center, transparent 55%, rgba(0, 0, 0, 0.55) 100%);
+}
+
+.graph-labels {
+  position: absolute;
+  inset: 0;
+  pointer-events: none;
+  overflow: hidden;
+}
+
+.graph-labels .plain.label {
+  position: absolute;
+  top: 0;
+  left: 0;
+  white-space: nowrap;
+  font: 500 12px/18px -apple-system, BlinkMacSystemFont, 'SF Pro Text', system-ui, sans-serif;
+  letter-spacing: 0.01em;
+  color: rgba(236, 233, 244, 0.86);
+  text-shadow: 0 0 6px rgba(7, 8, 12, 0.9);
+  will-change: transform;
+}

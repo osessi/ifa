@@ -62,6 +62,25 @@ export function arcOf(age: number): number {
   return 28 + 154 / 3 + (age - 182) / 10;
 }
 
+/** Inverse of `arcOf`. */
+export function ageOfArc(u: number): number {
+  if (u <= 28) return Math.max(0, u);
+  if (u <= 28 + 154 / 3) return 28 + 3 * (u - 28);
+  return 182 + 10 * (u - 28 - 154 / 3);
+}
+
+/** The age on the arm nearest the disc point `(x, z)` (a click on the disc). */
+export function ageAtPoint(x: number, z: number): number {
+  // θ is the angle plus whole turns; the turn is the one whose radius R0 + Bθ is closest to the point's.
+  const radius = Math.hypot(x, z);
+  if (radius < R0) return 0;
+  const phi = Math.atan2(z, x);
+  const turns = Math.round(((radius - R0) / B - phi) / (2 * Math.PI));
+  const theta = Math.max(0, phi + 2 * Math.PI * turns);
+  const r = R0 + B * theta;
+  return ageOfArc((r * r - R0 * R0) / (2 * B * ARC));
+}
+
 /** Point `u` along an Archimedean spiral of near-constant spacing along the arm, written at `out[3i..3i+2]`. */
 export function spiralPoint(u: number, out: Float32Array, i: number): void {
   const theta = (-R0 + Math.sqrt(R0 * R0 + 2 * B * ARC * u)) / B;

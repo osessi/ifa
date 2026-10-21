@@ -620,5 +620,8 @@
       "open": "Ouvrir ma mémoire",
       "invalid": "Valeur hors limites."
     }
+  },
+  "graph": {
+    "weekOf": "semaine du {day}"
   }
 }

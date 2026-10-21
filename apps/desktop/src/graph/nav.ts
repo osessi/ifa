@@ -221,6 +221,7 @@ export const FOCUS_DISTANCE = { period: 40, day: 14, node: 6 } as const;
 /** Overview distance per unit of spiral radius (fits the disc in a 50° field of view). */
 const OVERVIEW_K = 2.2;
 const MIN_OVERVIEW = 45;
+const OVERVIEW_SLIDE = 0.5;
 
 /** Where the camera looks and from how far: the focus, or (overview) the arm at the time cursor. */
 export function cameraTarget(s: NavState, positions: { of(id: string): V3 | null; radius: number }): { target: V3; distance: number } {
@@ -229,7 +230,8 @@ export function cameraTarget(s: NavState, positions: { of(id: string): V3 | null
   if (f.level !== 'overview' && p) return { target: p, distance: FOCUS_DISTANCE[f.level] };
   const out = new Float32Array(3);
   spiralPoint(arcOf(s.timeAge), out, 0);
-  return { target: [out[0]!, out[1]!, out[2]!], distance: Math.max(MIN_OVERVIEW, OVERVIEW_K * positions.radius) };
+  // Halfway to the cursor's place on the arm: it slides with time while the whole disc stays in view.
+  return { target: [out[0]! * OVERVIEW_SLIDE, 0, out[2]! * OVERVIEW_SLIDE], distance: Math.max(MIN_OVERVIEW, OVERVIEW_K * positions.radius) };
 }
 
 const DATE = /^\d{4}-\d{2}-\d{2}$/;
