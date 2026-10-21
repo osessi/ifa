@@ -70,7 +70,7 @@ export type ReadResult =
       appName: string;
       /** Every source seen on screen (the app's own included), for the caller's routing. */
       sources: string[];
-      /** The core tagged an observation local-only. */
+      /** Only an on-device model may see the items: the core tagged an observation local-only, or the app's policy is local. */
       localOnly: boolean;
     }
   | { status: 'unavailable'; reason: 'not_signed_in' | 'interrupted' | 'busy' | 'no_permission' | 'refused' | 'error' };
@@ -96,16 +96,15 @@ const FRONT: KindedApp = { id: 'front', source: 'screen', itemKind: 'message' };
 
 /** One row as an item, with the time it showed (`null`: none, read as now). */
 function rowItem(app: KindedApp, row: Row, now: Date, timeZone: string) {
+  // The time column is rightmost: the last text that reads as a time (a sender « Sam » stays a sender).
   let time: ListTime | null = null;
-  let timeText = '';
-  const rest: string[] = [];
-  for (const t of row.texts) {
-    const parsed: ListTime | null = time === null ? parseListTime(t, now, timeZone) : null;
-    if (parsed) {
-      time = parsed;
-      timeText = t;
-    } else if (!UNREAD_MARKERS.has(fold(t))) rest.push(t);
+  let timeIndex = -1;
+  for (let i = row.texts.length - 1; i >= 0 && time === null; i--) {
+    time = parseListTime(row.texts[i]!, now, timeZone);
+    if (time) timeIndex = i;
   }
+  const timeText = row.texts[timeIndex] ?? '';
+  const rest = row.texts.filter((t, i) => i !== timeIndex && !UNREAD_MARKERS.has(fold(t)));
   const from = rest.shift() ?? null;
   const subject = app.itemKind === 'email' ? (rest.shift() ?? null) : null;
   const externalId = createHash('sha256')
@@ -132,7 +131,7 @@ const olderThan = (time: ListTime | null, since: number, timeZone: string) =>
 const withKind = (app: ItemApp): KindedApp | null => (app.itemKind === null ? null : (app as KindedApp));
 
 /**
- * Items of the visible rows: the first text that reads as a time gives `at` (none: now), `from`
+ * Items of the visible rows: the last text that reads as a time gives `at` (none: now), `from`
  * the first other text, `subject` the second one for emails, `text` the rest. Rows older than
  * `since` are dropped; at most `READ_ITEMS_MAX`. Ids are stable from one read to the next.
  */
@@ -175,7 +174,7 @@ const pause = (ms: number, signal: AbortSignal) =>
 /**
  * Reads an app's list from the accessibility tree, with no model and no screenshot: opens the
  * catalog start, waits for the list, reads the visible rows, scrolls down (navigate only, through
- * Legba in a read-only session) until `pages`, no new row, or a row older than `since`. Never
+ * Legba in a read-only session) until `pages`, no new row, or the bottom row older than `since`. Never
  * opens a conversation, never logs in. The owner's app comes back only after a normal end.
  */
 export async function readList(req: ReadRequest, deps: ReadDeps): Promise<ReadResult> {
@@ -202,7 +201,8 @@ export async function readList(req: ReadRequest, deps: ReadDeps): Promise<ReadRe
   let normalEnd = false;
   let announced = false;
   const sources = new Set<string>(app ? [app.source] : []);
-  let localOnly = false;
+  // Local-only: the core tagged an observation so, or the owner's policy keeps this app local.
+  let localOnly = app !== null && deps.policyOf(app.source) === 'local';
   let appName = app?.labelFr ?? '';
   /** The front window's app, set by the first observation of a front-window read. */
   let frontKey: string | null = null;
@@ -282,7 +282,6 @@ export async function readList(req: ReadRequest, deps: ReadDeps): Promise<ReadRe
     const seen = new Set<string>();
     for (let page = 1; ; page++) {
       let fresh = 0;
-      let older = false;
       for (const row of rows) {
         const key = row.texts.join('\u0000');
         if (!seen.has(key)) {
@@ -290,9 +289,10 @@ export async function readList(req: ReadRequest, deps: ReadDeps): Promise<ReadRe
           fresh++;
         }
         const [item] = itemsFromRows(itemApp, [row], now, timeZone, req.since);
-        if (!item) older = true;
-        else if (found.size < READ_ITEMS_MAX) found.set(item.externalId, item);
+        if (item && found.size < READ_ITEMS_MAX) found.set(item.externalId, item);
       }
+      // Pinned or priority rows on top can be old: the bottom row (the oldest shown) decides.
+      const older = rows.length > 0 && itemsFromRows(itemApp, [rows.at(-1)!], now, timeZone, req.since).length === 0;
       if (fresh > 0) pagesRead++;
       if (stopped()) return cutShort();
       if (page >= pages || older || fresh === 0 || found.size >= READ_ITEMS_MAX) break;

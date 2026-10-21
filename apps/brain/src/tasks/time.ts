@@ -56,6 +56,12 @@ function zoned(y: number, m: number, d: number, h: number, mi: number, timeZone:
   return guess - offset(first);
 }
 
+/** First instant of a calendar day: a zone that changes clock at midnight has no 00:00 that day, it starts at 01:00. */
+function midnight(y: number, m: number, d: number, timeZone: string): number {
+  const at = zoned(y, m, d, 0, 0, timeZone);
+  return dayKey(at, timeZone) === y * 10_000 + m * 100 + d ? at : zoned(y, m, d, 1, 0, timeZone);
+}
+
 /** Calendar date `days` before (y, m, d), as UTC parts. */
 function shift(y: number, m: number, d: number, days: number) {
   const t = new Date(Date.UTC(y, m - 1, d - days));
@@ -85,7 +91,7 @@ export function parseListTime(text: string, now: Date, timeZone: string): ListTi
   const nowMs = now.getTime();
   const today = wall(nowMs, timeZone);
   const day = (p: { y: number; m: number; d: number }): ListTime | null => {
-    const at = zoned(p.y, p.m, p.d, 0, 0, timeZone);
+    const at = midnight(p.y, p.m, p.d, timeZone);
     return at <= nowMs ? { at, precision: 'day' } : null;
   };
 
@@ -154,5 +160,5 @@ export function dayKey(t: number, timeZone: string): number {
 /** Local midnight of `t`'s day in `timeZone`. */
 export function startOfDay(t: number, timeZone: string): number {
   const w = wall(t, timeZone);
-  return zoned(w.y, w.m, w.d, 0, 0, timeZone);
+  return midnight(w.y, w.m, w.d, timeZone);
 }

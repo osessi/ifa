@@ -1,5 +1,5 @@
 import { describe, expect, it } from 'vitest';
-import { parseListTime } from '../src/tasks/time.js';
+import { parseListTime, startOfDay } from '../src/tasks/time.js';
 
 const PARIS = 'Europe/Paris';
 const COTONOU = 'Africa/Porto-Novo';
@@ -80,5 +80,6 @@ describe('day boundaries', () => {
     const now = new Date('2026-09-07T15:00:00Z');
     expect(at('Hier', now, SANTIAGO)).toEqual({ when: '2026-09-06 01:00', precision: 'day' });
     expect(at('6 sept.', now, SANTIAGO)).toEqual({ when: '2026-09-06 01:00', precision: 'day' });
+    expect(local(startOfDay(Date.parse('2026-09-06T18:00:00Z'), SANTIAGO), SANTIAGO)).toBe('2026-09-06 01:00');
   });
 });
