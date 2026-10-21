@@ -64,5 +64,29 @@
     "speaker": "none",
     "text": "silence",
     "duration_s": 5.0
+  },
+  {
+    "file": "owner_vodun_1.wav",
+    "speaker": "owner",
+    "text": "Ifa est un système de divination",
+    "duration_s": 2.34
+  },
+  {
+    "file": "owner_vodun_2.wav",
+    "speaker": "owner",
+    "text": "Et Fa dit que la route est ouverte",
+    "duration_s": 2.19
+  },
+  {
+    "file": "owner_vodun_3.wav",
+    "speaker": "owner",
+    "text": "Je suis allé consulter Ifa",
+    "duration_s": 2.06
+  },
+  {
+    "file": "owner_ifa_pause_cmd.wav",
+    "speaker": "owner",
+    "text": "Ifa… ouvre mes documents",
+    "duration_s": 2.61
   }
 ]

@@ -270,6 +270,19 @@
       "phrasesIntro": "Dites maintenant chaque phrase, une par une, quand elle s’affiche.",
       "phraseOf": "Phrase {n} sur {total}",
       "phraseTooShort": "Phrase trop courte : redites-la.",
+      "wakeGuides": [
+        "Dites « Ifa » normalement, puis marquez une pause.",
+        "Un peu plus doucement…",
+        "Comme si vous m’appeliez de l’autre bout de la pièce…",
+        "Plus vite, naturellement…",
+        "Une dernière fois, comme d’habitude."
+      ],
+      "wakeHint": "Après « Ifa », marquez une courte pause.",
+      "wakeCount": "{n} / {total}",
+      "wakeRingLabel": "Prises « Ifa » entendues : {n} sur {total}",
+      "wakeSuccess": "C’est noté : je reconnais votre façon de dire mon nom.",
+      "wakeGiveUp": "Ce n’est pas grave : je vous écouterai quand même.",
+      "wakeRetry": "Je vous entends mal dire mon nom : recommençons, un peu plus près du micro.",
       "finishing": "Calibrage de votre voix…",
       "done": "Votre voix est enregistrée.",
       "failed": "L’enregistrement a échoué. Recommencez.",
@@ -352,6 +365,7 @@
         "disabled": "Voix désactivée"
       },
       "engineUnavailable": "Le moteur vocal n’a pas pu démarrer (bibliothèque ONNX Runtime ou modèle illisible). Réinstallez l’application si le problème persiste.",
+      "wakeModelRefused": "Le modèle du mot d’éveil a été refusé (fichier modifié ou incomplet) : Ifa reconnaît son nom par transcription, plus lentement. Retéléchargez les modèles vocaux pour le rétablir.",
       "profileUnreadable": "Votre empreinte vocale n’a pas pu être lue dans le trousseau. Autorisez l’accès puis réessayez.",
       "retryProfile": "Réessayer"
     },

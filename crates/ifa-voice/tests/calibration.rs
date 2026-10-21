@@ -450,11 +450,52 @@ fn profile_round_trips_through_the_vault_bytes() {
             stop: 0.35,
             follow_up_floor: 0.52,
         },
+        wake_verifier: None,
     };
     let bytes = profile.to_bytes();
     assert_eq!(VoiceProfile::from_bytes(&bytes).unwrap(), profile);
     // Debug ne montre jamais l'empreinte.
     assert!(!format!("{profile:?}").contains("1.0"));
+}
+
+fn verifier(threshold: f32) -> ifa_voice::WakeVerifier {
+    ifa_voice::WakeVerifier {
+        weights: (0..ifa_voice::wake_verifier::VERIFIER_DIM)
+            .map(|i| i as f32 / 1000.0)
+            .collect(),
+        bias: -0.25,
+        threshold,
+    }
+}
+
+#[test]
+fn the_wake_verifier_is_stored_with_the_voiceprint() {
+    let profile = VoiceProfile {
+        print: print(),
+        thresholds: Thresholds::default(),
+        wake_verifier: Some(verifier(0.42)),
+    };
+    let bytes = profile.to_bytes();
+    assert_eq!(VoiceProfile::from_bytes(&bytes).unwrap(), profile);
+    // Never shown in logs either.
+    assert!(!format!("{profile:?}").contains("0.001"));
+    // Out of bounds, not finite or truncated: refused.
+    for bad in [
+        verifier(0.9),
+        verifier(f32::NAN),
+        ifa_voice::WakeVerifier {
+            bias: f32::INFINITY,
+            ..verifier(0.5)
+        },
+    ] {
+        let bytes = VoiceProfile {
+            wake_verifier: Some(bad),
+            ..profile.clone()
+        }
+        .to_bytes();
+        assert!(VoiceProfile::from_bytes(&bytes).is_err());
+    }
+    assert!(VoiceProfile::from_bytes(&bytes[..bytes.len() - 4]).is_err());
 }
 
 #[test]
@@ -496,6 +537,7 @@ fn stored_thresholds_out_of_range_are_refused() {
         let bytes = VoiceProfile {
             print: print(),
             thresholds: t,
+            wake_verifier: None,
         }
         .to_bytes();
         assert!(VoiceProfile::from_bytes(&bytes).is_err(), "{t:?}");
