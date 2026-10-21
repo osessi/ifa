@@ -2,6 +2,7 @@ import { importanceCategorySchema } from '@ifa/protocol';
 import { z } from 'zod';
 import { entryRule, lastSpokenEntry } from '../daily/recap/compose.js';
 import { IMPORTANT_CATEGORIES, senderKey, type MuteRule } from '../daily/recap/triage.js';
+import { sanitizeSender } from '../daily/notices.js';
 import { CATEGORY_LABELS_FR, SOURCE_LABELS_FR } from '../daily/phrases.fr.js';
 import { dailyOf } from './reminders.js';
 import { ToolError, type ToolDeps, type ToolSpec } from './types.js';
@@ -32,8 +33,11 @@ interface MuteOutput {
   muted: ('sender' | 'category' | 'source')[];
 }
 
-/** Categories the agent may not mute: what the recap exists to tell, and the owner's own reminders and tasks. */
-const GUARDED_CATEGORIES: ReadonlySet<string> = new Set([...IMPORTANT_CATEGORIES, 'reminder', 'task']);
+/**
+ * Categories the agent may not mute: what the recap exists to tell, the owner's own reminders and tasks, and `other`
+ * (an injected request could ask to hide everything left unclassified).
+ */
+const GUARDED_CATEGORIES: ReadonlySet<string> = new Set([...IMPORTANT_CATEGORIES, 'reminder', 'task', 'other']);
 
 /**
  * A rule the agent may write. A whole important category, or a whole source, could silence what matters: an injected
@@ -41,24 +45,31 @@ const GUARDED_CATEGORIES: ReadonlySet<string> = new Set([...IMPORTANT_CATEGORIES
  */
 const tooBroad = (r: MuteRule) => (r.category !== null && GUARDED_CATEGORIES.has(r.category)) || (r.source !== null && r.senderKey === null && r.category === null);
 
+/** A rule and the sender name the owner confirms (shown on the card only, never spoken). */
+interface Resolved {
+  rule: MuteRule;
+  sender: string | null;
+}
+
 /** The rule of the request: explicit fields, else the entry named, else the last entry the latest recap spoke. */
-function ruleOf(i: MuteInput, deps: ToolDeps): MuteRule {
+function ruleOf(i: MuteInput, deps: ToolDeps): Resolved {
   if (i.sender !== undefined || i.category !== undefined || i.source !== undefined) {
     const rule = { source: i.source ?? null, senderKey: i.sender !== undefined ? senderKey(i.sender) || null : null, category: i.category ?? null };
     if (rule.source === null && rule.senderKey === null && rule.category === null) throw new ToolError('invalid', 'Rien à faire taire.');
-    return rule;
+    return { rule, sender: i.sender ?? null };
   }
   const recap = dailyOf(deps).recap();
   const entry =
     i.entry_id !== undefined ? (recap?.entries.find((e) => e.id === i.entry_id) ?? null) : recap && lastSpokenEntry(recap, spokenMaxItems(deps.settings));
   if (!entry) throw new ToolError('not_found', i.entry_id !== undefined ? 'Entrée introuvable dans le dernier récapitulatif.' : 'Aucun récapitulatif récent.');
-  return entryRule(entry, null)!;
+  return { rule: entryRule(entry, null)!, sender: entry.from };
 }
 
-/** « Ne plus parler de cet expéditeur sur Gmail… »: never the sender's name (external text). */
-function describe(r: MuteRule): string {
+/** « Ne plus parler de « Ana » sur Gmail… »: the name only when it is name-shaped (`sanitizeSender`). */
+function describe({ rule: r, sender }: Resolved): string {
+  const name = r.senderKey !== null ? sanitizeSender(sender) : null;
   const what = [
-    r.senderKey !== null ? 'de cet expéditeur' : null,
+    r.senderKey !== null ? (name ? `de « ${name} »` : 'd’un expéditeur au nom non affichable') : null,
     r.category !== null ? `de la catégorie « ${CATEGORY_LABELS_FR[r.category] ?? r.category} »` : null,
   ].filter((x) => x !== null);
   const where = r.source !== null ? `${what.length ? 'sur' : 'de la source'} ${SOURCE_LABELS_FR[r.source] ?? r.source}` : null;
@@ -66,6 +77,23 @@ function describe(r: MuteRule): string {
 }
 
 export function recapMuteTool(deps: ToolDeps): ToolSpec<MuteInput, MuteOutput> {
+  // Resolved once per call (the loop hands `summarize` and `run` the same input): what the owner confirmed is what
+  // is written, even if a newer recap lands in between.
+  const resolved = new WeakMap<MuteInput, Resolved | ToolError>();
+  const resolve = (i: MuteInput): Resolved => {
+    let r = resolved.get(i);
+    if (r === undefined) {
+      try {
+        r = ruleOf(i, deps);
+      } catch (e) {
+        if (!(e instanceof ToolError)) throw e;
+        r = e;
+      }
+      resolved.set(i, r);
+    }
+    if (r instanceof ToolError) throw r;
+    return r;
+  };
   return {
     name: 'recap_mute',
     description:
@@ -77,13 +105,13 @@ export function recapMuteTool(deps: ToolDeps): ToolSpec<MuteInput, MuteOutput> {
     input: muteInput,
     summarize: (i) => {
       try {
-        return describe(ruleOf(i, deps));
+        return describe(resolve(i));
       } catch {
         return 'Ne plus en parler dans les récapitulatifs';
       }
     },
     async run(i) {
-      const rule = ruleOf(i, deps);
+      const { rule } = resolve(i);
       if (tooBroad(rule)) throw new ToolError('too_broad', 'Pour ne plus entendre toute une catégorie importante ou toute une source, utilisez le bouton « Ne plus m’en parler » du panneau.');
       const muted = (['sender', 'category', 'source'] as const).filter((k) => (k === 'sender' ? rule.senderKey : rule[k]) !== null);
       return { rule_id: dailyOf(deps).addMuteRule(rule, 'agent'), muted };

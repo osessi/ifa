@@ -24,12 +24,14 @@ export interface TriageModelDeps {
 }
 
 /**
- * Model for one policy group of the recap triage. Local-only items: the local model or nothing. Otherwise the
- * owner's `general` role (key present, daily cap not reached), falling back to the local model.
+ * Model for one policy group of the recap triage. Local-only items: the tiered local model, else an owner's role that
+ * stays on the machine (`general`, then `complex`: Ollama or an endpoint on the loopback, a library model), else
+ * nothing — as the agent routes a local-only turn. Otherwise the owner's `general` role (key present, daily cap not
+ * reached), falling back to the local model.
  */
 export async function pickTriageModel(o: { localOnly: boolean }, deps: TriageModelDeps): Promise<TriageModel | null> {
   const local: TriageModel | null = localReady(deps.local) ? { client: deps.local, role: 'local_simple', info: null } : null;
-  if (o.localOnly) return local;
+  if (o.localOnly && local) return local;
   const custom = readCustomModels(deps.settings);
   const { roles } = usableRoles(
     {
@@ -43,14 +45,17 @@ export async function pickTriageModel(o: { localOnly: boolean }, deps: TriageMod
       capReached: capReached(deps.db, deps.now()),
       classify: () => Promise.reject(new Error('no classifier')),
     },
-    { offlineOnly: false },
+    { offlineOnly: o.localOnly },
   );
-  const resolved = resolveRole('general', roles, custom);
-  if (resolved.role === 'general' && resolved.info) {
+  for (const role of o.localOnly ? (['general', 'complex'] as const) : (['general'] as const)) {
+    const resolved = resolveRole(role, roles, custom);
+    if (resolved.role !== role || !resolved.info) continue;
+    // Checked again: nothing local-only ever reaches a model that leaves the machine.
+    if (o.localOnly && modelOnline(resolved.info, deps.settings)) continue;
     try {
-      return { client: await deps.clients.get(resolved.info), role: 'general', info: resolved.info };
+      return { client: await deps.clients.get(resolved.info), role, info: resolved.info };
     } catch {
-      // Key gone, local library model missing: local.
+      // Key gone, local library model missing: next, then local.
     }
   }
   return local;

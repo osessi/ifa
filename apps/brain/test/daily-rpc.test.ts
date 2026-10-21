@@ -360,4 +360,15 @@ describe('daily RPC', () => {
       [null, 'newsletter', 'user'],
     ]);
   });
+
+  it('recap_feedback_never_mutes_ifa_items', async () => {
+    const b = brain();
+    await ready(b);
+    const reminder = { id: 'e1', sourceId: 'ifa', category: 'reminder' as const, title: 't', from: null, at: T0, detail: null };
+    insertRecap(b.ctx.db!, { id: 'r1', createdAt: T0, since: T0 - 1, until: T0, entries: [reminder], spoken: 's', sources: [] });
+    for (const mute of ['source', 'category', 'sender'] as const) {
+      expect((await b.call('recap.feedback', { recapId: 'r1', entryId: 'e1', mute })).result, mute).toEqual({ ok: false });
+    }
+    expect(listRules(b.ctx.db!)).toEqual([]);
+  });
 });

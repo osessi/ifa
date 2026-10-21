@@ -7,6 +7,7 @@ import {
   methods,
   notifications,
   panelSnapshotSchema,
+  recapEntrySchema,
   recurrenceSchema,
   reminderSchema,
 } from '../src/index';
@@ -87,6 +88,14 @@ describe('daily protocol', () => {
     const event = { id: 'e', title, start: DAY, end: DAY, allDay: false, location: null, calendar: 'c' };
     expect(coreMethods['calendar.events'].result.safeParse({ events: [event] }).success).toBe(true);
     expect(coreMethods['calendar.events'].result.safeParse({ events: [{ ...event, title: title + 'b' }] }).success).toBe(false);
+  });
+
+  it('recap_entry_limits_count_code_points', () => {
+    // `composeRecap` cuts title (200) and detail (600) by code points: emoji count once.
+    const entry = { id: 'e1', sourceId: 'gmail', category: 'client', title: '📩'.repeat(150) + 'a'.repeat(50), from: null, at: DAY, detail: '📩'.repeat(600) };
+    expect(recapEntrySchema.safeParse(entry).success).toBe(true);
+    expect(recapEntrySchema.safeParse({ ...entry, title: entry.title + 'b' }).success).toBe(false);
+    expect(recapEntrySchema.safeParse({ ...entry, detail: entry.detail + 'b' }).success).toBe(false);
   });
 
   it('calendar_event_before_1970_clamped', () => {
