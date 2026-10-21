@@ -1555,11 +1555,49 @@ fn engine_wake_before_speaker() {
         1,
         "the command does not go through the wake word"
     );
-    // « Ifa » + command, then the command alone (whole and by windows).
-    assert!(calls.embed.load(Ordering::SeqCst) >= 2);
+    // « Ifa » alone, « Ifa » + command, then the command alone.
+    assert!(calls.embed.load(Ordering::SeqCst) >= 3);
     let transcribed = calls.transcribe.lock().unwrap().clone();
     assert_eq!(transcribed.len(), 1);
-    assert!(transcribed[0].1 > wav_pcm("owner_ifa_cmd_2.wav").len());
+    // « Ifa » from its speech start (pre-roll and leading silence dropped) + the follow-up.
+    let follow_up = frames_of(&wav_pcm("owner_ifa_cmd_2.wav")).len() * FRAME;
+    assert!(transcribed[0].1 > follow_up);
+    assert!(
+        // Measured: 10 752 samples of « Ifa » from its speech start, 14 336 with the pre-roll.
+        transcribed[0].1 - follow_up < 12_000,
+        "no audio before the wake word's speech: {}",
+        transcribed[0].1
+    );
+}
+
+/// Wake-first: another voice says « Ifa », then the owner gives the command. « Ifa » was not
+/// verified on arrival, so it is judged in the follow-up: rejected, nothing transcribed.
+#[test]
+fn impostor_wake_word_then_owner_command_is_rejected() {
+    let (tx, source) = channel();
+    let (engine, events, calls) = launch(
+        EngineCfg::default(),
+        source,
+        Fakes {
+            wake: Ok(WakeMatch::Wake {
+                command: String::new(),
+            }),
+            wake_before_speaker: true,
+            emb_quiet: Some(at_cosine(0.1)),
+            ..Fakes::default()
+        },
+    );
+    // The « second voice » of the fake embedder: attenuated audio.
+    let ifa = quieter(&frames_of(&wav_pcm("owner_ifa_cmd_1.wav")[..12_800]));
+    send_frames(&tx, &ifa);
+    send_frames(&tx, &silence(20));
+    assert!(events.wait_for(WAIT, |e| *e == VoiceEvent::AwaitingCommand));
+    send_command(&tx, "owner_ifa_cmd_2.wav");
+    assert!(events.wait_for(WAIT, is_rejected));
+    assert!(events.wait_for(WAIT, is_state(VoiceState::Idle)));
+    engine.shutdown();
+    assert_eq!(events.count(is_utterance), 0);
+    assert_eq!(calls.transcriptions(), 0, "nothing transcribed");
 }
 
 /// A wake-first detector that hears nothing: no embedding at all.

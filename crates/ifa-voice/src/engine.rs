@@ -638,6 +638,8 @@ struct FollowUp {
     deadline: Instant,
     /// Segment de « Ifa », vérifié avec la suite.
     wake: Segment,
+    /// Was the voice of `wake` verified on arrival? (No for a wake-first detector.)
+    verified: bool,
 }
 
 /// Contexte d'un segment, fixé à son ouverture.
@@ -1337,7 +1339,7 @@ impl Core {
         }
         if context.follow_up {
             if let Some(follow_up) = self.follow_up.take() {
-                self.finish_follow_up(follow_up.wake, segment);
+                self.finish_follow_up(follow_up.wake, follow_up.verified, segment);
                 return;
             }
         }
@@ -1359,6 +1361,7 @@ impl Core {
                         self.follow_up = Some(FollowUp {
                             deadline: Instant::now() + self.cfg.follow_up,
                             wake: segment,
+                            verified: true,
                         });
                         self.settle();
                         self.emit(VoiceEvent::AwaitingCommand);
@@ -1391,6 +1394,7 @@ impl Core {
                 self.follow_up = Some(FollowUp {
                     deadline: Instant::now() + self.cfg.follow_up,
                     wake: segment,
+                    verified: false,
                 });
                 self.settle();
                 self.emit(VoiceEvent::AwaitingCommand);
@@ -1449,21 +1453,38 @@ impl Core {
     /// sous 1 s d'audio, au seuil que permet sa durée (refusée sous [`FOLLOW_UP_MIN_SAMPLES`],
     /// [`EngineCfg::follow_up_floor`] jusqu'à 1 s) ; au-delà, sa voix par fenêtres de 1 s au
     /// seuil d'acceptation, ou entière au seuil que permet sa durée s'il y en a moins de 1 s.
-    /// « Ifa » a déjà été jugé par fenêtres à son arrivée.
+    /// « Ifa » was judged by windows on arrival, except after a wake-first detector: then it
+    /// is judged here first, alone, like a follow-up. Audio before its speech is dropped.
     /// Sans ce second contrôle, le « Ifa » du propriétaire dominerait l'embedding et une autre
     /// voix pourrait dicter la commande. Le tout est transcrit ensemble.
-    fn finish_follow_up(&mut self, wake: Segment, follow_up: Segment) {
-        let wake_len = wake.pcm.len();
-        let mut pcm = wake.pcm;
+    fn finish_follow_up(&mut self, wake: Segment, verified: bool, follow_up: Segment) {
+        // Nothing from before the wake word's speech is judged or transcribed.
+        let wake_pcm = &wake.pcm[wake.speech_start.min(wake.pcm.len())..];
+        // « Ifa » not verified on arrival (wake-first detector): its own voice, by windows at
+        // the threshold its length allows, so another voice cannot open the window.
+        let wake_score = match verified {
+            true => Some(f32::INFINITY),
+            false => {
+                self.set_state(VoiceState::Verifying);
+                let pcm = wake_pcm.to_vec();
+                self.accept_follow_up(&Segment::whole(pcm, false))
+            }
+        };
+        let Some(wake_score) = wake_score else {
+            self.settle();
+            return;
+        };
+        let mut pcm = wake_pcm.to_vec();
+        let wake_len = pcm.len();
         pcm.extend_from_slice(&follow_up.pcm);
         let joined = Segment {
             speech_end: wake_len + follow_up.speech_end,
             pcm,
             start_ms: wake.start_ms,
-            start_sample: wake.start_sample,
+            start_sample: wake.start_sample + wake.speech_start as u64,
             truncated: follow_up.truncated,
             speech_ms: wake.speech_ms + follow_up.speech_ms,
-            speech_start: wake.speech_start,
+            speech_start: 0,
         };
         let Some(joined_score) = self.accept(&joined, false) else {
             self.settle();
@@ -1473,7 +1494,7 @@ impl Core {
             self.settle();
             return;
         };
-        self.transcribe_command(&joined, joined_score.min(score));
+        self.transcribe_command(&joined, joined_score.min(score).min(wake_score));
         self.settle();
     }
 
