@@ -5,6 +5,8 @@
  * (step 7's Memory settings own activity tracking).
  */
 import type { SourcePolicy } from '@ifa/protocol';
+import fr from '../i18n/fr.json';
+import { fmt } from '../i18n/format';
 
 export type Invoke = <T = unknown>(cmd: string, args?: Record<string, unknown>) => Promise<T>;
 
@@ -39,6 +41,16 @@ export function validateFirstName(raw: string): string | null {
   return v.length <= 40 && FIRST_NAME_RE.test(v) ? v : null;
 }
 
+// Same rule as the brain (`daily/user.ts`): the city goes to the geocoder and on recap cards.
+const HOME_CITY_RE = /^[\p{L}][\p{L}\p{M} '’.-]{0,79}$/u;
+
+/** Trimmed home city; '' when blank (clears it); null when not shaped like a city name. */
+export function validateHomeCity(raw: string): string | null {
+  const v = raw.trim();
+  if (v === '') return '';
+  return HOME_CITY_RE.test(v) ? v : null;
+}
+
 const BUNDLE_ID_RE = /^[A-Za-z0-9.-]{1,255}$/;
 /** Quiet apps at most (the core's cap). */
 export const QUIET_APPS_MAX = 64;
@@ -63,11 +75,12 @@ export function parseQuietApps(text: string): { ids: string[] | null; bad: strin
 
 /** A number of minutes as shown in the selects: « Aucune », « 5 min », « 1 h », « 1 h 30 ». */
 export function snoozeLabel(min: number): string {
-  if (min <= 0) return 'Aucune';
-  if (min < 60) return `${min} min`;
+  const d = fr.prefs.daily.duration;
+  if (min <= 0) return d.none;
+  if (min < 60) return fmt(d.min, { n: min });
   const h = Math.floor(min / 60);
   const m = min % 60;
-  return m ? `${h} h ${String(m).padStart(2, '0')}` : `${h} h`;
+  return m ? fmt(d.hm, { h, m: String(m).padStart(2, '0') }) : fmt(d.h, { h });
 }
 
 const isRecord = (v: unknown): v is Record<string, unknown> => typeof v === 'object' && v !== null && !Array.isArray(v);
@@ -77,6 +90,9 @@ const own = (r: Record<string, unknown>, k: string) => (Object.hasOwn(r, k) ? r[
 export const SENSITIVE_SOURCES = ['calendar', 'files', 'gmail', 'mail', 'messages', 'screen', 'weather', 'whatsapp'] as const;
 const DEFAULT_POLICY: Readonly<Record<string, SourcePolicy>> = { whatsapp: 'local' };
 const POLICIES: readonly SourcePolicy[] = ['online', 'local', 'refuse'];
+const STRICTNESS: Readonly<Record<SourcePolicy, number>> = { online: 0, local: 1, refuse: 2 };
+const stricter = (a: SourcePolicy, b: SourcePolicy) => (STRICTNESS[a] >= STRICTNESS[b] ? a : b);
+const SOURCE_RE = /^[a-z_]{1,32}$/;
 
 export interface SourceRow {
   source: string;
@@ -84,20 +100,33 @@ export interface SourceRow {
   isDefault: boolean;
 }
 
-/** One row per sensitive source, as the brain reads `privacy.sources` (or the legacy local-only list when it is absent). */
+/** Valid entries of the legacy local-only list, when it applies (no `privacy.sources` record); null otherwise. */
+function legacyList(policies: unknown, legacy: unknown): string[] | null {
+  if (isRecord(policies) || !Array.isArray(legacy) || !legacy.every((x) => typeof x === 'string' && SOURCE_RE.test(x))) return null;
+  return legacy as string[];
+}
+
+/**
+ * One row per sensitive source, as the brain reads `privacy.sources` (or, when it is absent, the legacy local-only
+ * list over the defaults: the stricter wins).
+ */
 export function sourceRows(policies: unknown, legacy?: unknown): SourceRow[] {
-  const useLegacy = !isRecord(policies) && Array.isArray(legacy);
+  const list = legacyList(policies, legacy);
   return SENSITIVE_SOURCES.map((source) => {
-    if (useLegacy) return { source, policy: legacy.includes(source) ? 'local' : 'online', isDefault: false };
+    if (list) return { source, policy: stricter(list.includes(source) ? 'local' : 'online', DEFAULT_POLICY[source] ?? 'online'), isDefault: false };
     const v = isRecord(policies) ? own(policies, source) : undefined;
     const stored = POLICIES.includes(v as SourcePolicy) ? (v as SourcePolicy) : null;
     return { source, policy: stored ?? DEFAULT_POLICY[source] ?? 'online', isDefault: stored === null };
   });
 }
 
-/** The full `privacy.sources` map to save: every shown row (so a legacy list is never lost), other entries kept as they are. */
+/**
+ * The full `privacy.sources` map to save: every legacy entry (shown or not) as `local`, every shown row, other entries
+ * kept as they are, then the owner's choice. A first save from the legacy list never loosens a source.
+ */
 export function withSourcePolicy(policies: unknown, legacy: unknown, source: string, policy: SourcePolicy): Record<string, SourcePolicy> {
   const next: Record<string, SourcePolicy> = Object.create(null);
+  for (const s of legacyList(policies, legacy) ?? []) next[s] = 'local';
   if (isRecord(policies)) for (const [k, v] of Object.entries(policies)) if (POLICIES.includes(v as SourcePolicy)) next[k] = v as SourcePolicy;
   for (const r of sourceRows(policies, legacy)) next[r.source] = r.policy;
   next[source] = policy;
@@ -182,11 +211,27 @@ export function saveDaily(invoke: Invoke, field: Exclude<DailyField, 'dndUntil'>
   return invoke('settings_set', { key: KEYS[field], value });
 }
 
-/** Ticking or unticking a calendar only saves the choice; the prompt is the button's alone (`requestCalendarAccess`). */
-export async function tickCalendar(invoke: Invoke, current: CalendarChoice[], choice: CalendarChoice, on: boolean): Promise<CalendarChoice[]> {
-  const next = on ? [...new Set([...current, choice])] : current.filter((c) => c !== choice);
-  await saveDaily(invoke, 'calendarSources', next);
-  return next;
+/** Ticking or unticking a calendar only changes the saved choice; the prompt is the button's alone (`requestCalendarAccess`). */
+export const toggleCalendar = (current: CalendarChoice[], choice: CalendarChoice, on: boolean): CalendarChoice[] =>
+  on ? [...new Set([...current, choice])] : current.filter((c) => c !== choice);
+
+/**
+ * Saves one after another, each built from the state the previous save left: two quick clicks never lose a change.
+ * A failed save leaves that state as it was.
+ */
+export function serialUpdater<T>(initial: T, write: (next: T) => Promise<unknown>): (change: (cur: T) => T) => Promise<T> {
+  let saved = initial;
+  let tail: Promise<unknown> = Promise.resolve();
+  return (change) => {
+    const run = tail.then(async () => {
+      const next = change(saved);
+      await write(next);
+      saved = next;
+      return next;
+    });
+    tail = run.catch(() => undefined);
+    return run;
+  };
 }
 
 /** « Autoriser l’accès au Calendrier »: the only path to the macOS prompt. */

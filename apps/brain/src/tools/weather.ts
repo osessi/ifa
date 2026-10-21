@@ -1,6 +1,7 @@
 import { z } from 'zod';
 import { ToolError, type ToolCtx, type ToolDeps, type ToolSpec } from './types.js';
 import { wmoLabel } from './wmo.fr.js';
+import { homeCitySetting } from '../daily/user.js';
 
 /** Délai total d'une demande météo (géocodage + prévision). */
 export const WEATHER_TIMEOUT_MS = 8_000;
@@ -105,8 +106,7 @@ export function weatherTool(deps: ToolDeps): ToolSpec<Input, Weather> {
     timeoutMs: WEATHER_TIMEOUT_MS,
     summarize: (i) => (i.place ? `Météo à ${i.place}` : 'Météo'),
     async run(i: Input, ctx: ToolCtx) {
-      const home = deps.settings.get('user.home_city');
-      const place = i.place ?? (typeof home === 'string' && home.trim() !== '' ? home.trim() : undefined);
+      const place = i.place ?? homeCitySetting(deps.settings) ?? undefined;
       if (!place) throw new ToolError('place_required', 'Pour quelle ville ?');
       const signals = { cancel: ctx.signal, any: AbortSignal.any([ctx.signal, AbortSignal.timeout(WEATHER_TIMEOUT_MS)]) };
 

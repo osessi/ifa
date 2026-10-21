@@ -32,17 +32,19 @@ function entries<V>(raw: unknown, key: z.ZodType<string>, value: z.ZodType<V>): 
 
 /**
  * `privacy.sources` over the defaults. Absent (or not a record) with the legacy
- * `privacy.local_only_sources` list set: exactly the listed sources are `local`.
+ * `privacy.local_only_sources` list set: the listed sources are `local` on top of the
+ * defaults (the stricter wins, so WhatsApp stays local).
  */
 export function readSourcePolicies(settings: SettingsReader): Record<string, SourcePolicy> {
   // No prototype: a source named like `__proto__` or `constructor` is a plain key.
   const policies: Record<string, SourcePolicy> = Object.create(null);
   const raw = settings.get('privacy.sources');
   const legacy = legacySchema.safeParse(settings.get('privacy.local_only_sources'));
+  Object.assign(policies, DEFAULT_SOURCE_POLICY);
   if (!recordSchema.safeParse(raw).success && legacy.success) {
+    // Every default is `local`, so `local` here is never looser than the default.
     for (const source of legacy.data) policies[source] = 'local';
   } else {
-    Object.assign(policies, DEFAULT_SOURCE_POLICY);
     for (const [k, v] of entries(raw, z.string().regex(SOURCE_RE), sourcePolicySchema)) policies[k] = v;
   }
   for (const source of KNOWN_SOURCES) policies[source] ??= 'online';

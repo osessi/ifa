@@ -1,4 +1,4 @@
-import { useCallback, useEffect, useState } from 'react';
+import { useCallback, useEffect, useRef, useState } from 'react';
 import { invoke as tauriInvoke } from '@tauri-apps/api/core';
 import { getCurrentWindow } from '@tauri-apps/api/window';
 import fr from '../i18n/fr.json';
@@ -12,9 +12,11 @@ import {
   recapRows,
   requestCalendarAccess,
   saveDaily,
+  serialUpdater,
   snoozeLabel,
-  tickCalendar,
+  toggleCalendar,
   validateFirstName,
+  validateHomeCity,
   type CalendarChoice,
   type CalendarStatus,
   type DailyField,
@@ -35,6 +37,9 @@ export function DailySettings() {
   const [v, setV] = useState<DailyValues | null>(null);
   const [flash, setFlash] = useState<'saved' | 'failed' | null>(null);
   const [nameBad, setNameBad] = useState(false);
+  const [cityBad, setCityBad] = useState(false);
+  const [asking, setAsking] = useState(false);
+  const savers = useRef(new Map<DailyField, ReturnType<typeof serialUpdater<unknown>>>());
   const [quietText, setQuietText] = useState('');
   const [quietBad, setQuietBad] = useState<string[]>([]);
 
@@ -59,33 +64,45 @@ export function DailySettings() {
   if (!v) return <p className="muted">{fr.prefs.loading}</p>;
 
   const done = (ok: boolean) => setFlash(ok ? 'saved' : 'failed');
-  const save = <K extends Exclude<DailyField, 'dndUntil'> & keyof DailyValues>(field: K, value: DailyValues[K]) => {
-    setV((s) => (s ? { ...s, [field]: value } : s));
-    saveDaily(invoke, field, value).then(() => done(true), () => done(false));
-  };
-  const saveNameCity = () => {
-    const name = validateFirstName(v.firstName);
-    setNameBad(name === null);
-    if (name === null) return;
-    const city = v.homeCity.trim();
-    Promise.all([saveDaily(invoke, 'firstName', name || null), saveDaily(invoke, 'homeCity', city || null)]).then(
-      () => done(true),
-      () => done(false),
-    );
-  };
-  const tick = (choice: CalendarChoice, on: boolean) => {
-    tickCalendar(invoke, v.calendarSources, choice, on).then(
-      (calendarSources) => {
-        setV((s) => (s ? { ...s, calendarSources } : s));
+  type Saved = Exclude<DailyField, 'dndUntil'> & keyof DailyValues;
+  // One queue per setting: each save starts from the last saved value, so quick clicks never lose a change.
+  const update = <K extends Saved>(field: K, change: (cur: DailyValues[K]) => DailyValues[K]) => {
+    let run = savers.current.get(field);
+    if (!run) {
+      run = serialUpdater<unknown>(v[field], (next) => saveDaily(invoke, field, next));
+      savers.current.set(field, run);
+    }
+    run(change as (cur: unknown) => unknown).then(
+      (next) => {
+        setV((s) => (s ? { ...s, [field]: next } : s));
         done(true);
       },
       () => done(false),
     );
   };
+  const save = <K extends Saved>(field: K, value: DailyValues[K]) => {
+    setV((s) => (s ? { ...s, [field]: value } : s));
+    update(field, () => value);
+  };
+  const saveNameCity = () => {
+    const name = validateFirstName(v.firstName);
+    const city = validateHomeCity(v.homeCity);
+    setNameBad(name === null);
+    setCityBad(city === null);
+    if (name === null || city === null) return;
+    Promise.all([saveDaily(invoke, 'firstName', name || null), saveDaily(invoke, 'homeCity', city || null)]).then(
+      () => done(true),
+      () => done(false),
+    );
+  };
+  const tick = (choice: CalendarChoice, on: boolean) => update('calendarSources', (cur) => toggleCalendar(cur, choice, on));
+  // One request at a time: the button stays disabled until macOS answers.
   const askCalendar = () => {
+    setAsking(true);
     requestCalendarAccess(invoke)
       .then((calendarStatus) => setV((s) => (s ? { ...s, calendarStatus } : s)))
-      .catch(() => done(false));
+      .catch(() => done(false))
+      .finally(() => setAsking(false));
   };
   const saveQuietApps = () => {
     const { ids, bad } = parseQuietApps(quietText);
@@ -111,13 +128,14 @@ export function DailySettings() {
           </label>
           <label className="field grow">
             <span>{t.homeCity}</span>
-            <input type="text" value={v.homeCity} maxLength={80} onChange={(e) => setV({ ...v, homeCity: e.target.value })} />
+            <input type="text" value={v.homeCity} maxLength={80} aria-invalid={cityBad} onChange={(e) => setV({ ...v, homeCity: e.target.value })} />
           </label>
           <button type="button" className="btn" onClick={saveNameCity}>
             {fr.prefs.save}
           </button>
         </div>
         {nameBad && <p className="note note-error">{t.firstNameInvalid}</p>}
+        {cityBad && <p className="note note-error">{t.homeCityInvalid}</p>}
         <p className="hint">{t.homeCityHint}</p>
         <label className="check">
           <input type="checkbox" checked={v.greeting} onChange={(e) => save('greeting', e.target.checked)} />
@@ -153,7 +171,10 @@ export function DailySettings() {
             <input
               type="checkbox"
               checked={r.on}
-              onChange={(e) => save('recapSources', { ...record(v.recapSources), [r.id]: e.target.checked })}
+              onChange={(e) => {
+                const on = e.target.checked;
+                update('recapSources', (cur) => ({ ...record(cur), [r.id]: on }));
+              }}
             />
             <span>{label(fr.daily.sources, r.id)}</span>
             {r.note && <span className="hint">{t.recap.notes[r.note]}</span>}
@@ -173,7 +194,7 @@ export function DailySettings() {
           <>
             <p className="hint">{t.calendar.status[v.calendarStatus]}</p>
             {v.calendarStatus === 'not_determined' && (
-              <button type="button" className="btn" onClick={askCalendar}>
+              <button type="button" className="btn" disabled={asking} onClick={askCalendar}>
                 {t.calendar.request}
               </button>
             )}
@@ -250,7 +271,10 @@ export function DailySettings() {
               <select
                 id={`notify-${r.source}`}
                 value={r.channel}
-                onChange={(e) => save('notifySources', { ...record(v.notifySources), [r.source]: e.target.value })}
+                onChange={(e) => {
+                  const channel = e.target.value;
+                  update('notifySources', (cur) => ({ ...record(cur), [r.source]: channel }));
+                }}
               >
                 {NOTICE_CHANNELS.map((c) => (
                   <option key={c} value={c}>

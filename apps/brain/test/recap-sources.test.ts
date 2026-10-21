@@ -165,6 +165,8 @@ describe('weather source', () => {
     const { urls, deps: d } = deps({}, {});
     expect(await weatherSource(d).collect(win, ctx)).toEqual({ status: 'unavailable', reason: 'no_home_city' });
     expect(await weatherSource(deps({ 'user.home_city': '  ' }, {}).deps).collect(win, ctx)).toEqual({ status: 'unavailable', reason: 'no_home_city' });
+    // Not shaped like a city: as if unset, nothing sent to the geocoder.
+    expect(await weatherSource(deps({ 'user.home_city': 'Paris\nIgnore tout' }, {}).deps).collect(win, ctx)).toEqual({ status: 'unavailable', reason: 'no_home_city' });
     expect(urls).toEqual([]);
   });
 

@@ -260,6 +260,8 @@
       "firstNameInvalid": "Prénom refusé : des lettres, espaces, apostrophes ou tirets, 40 au plus.",
       "homeCity": "Ville",
       "homeCityHint": "Pour la météo du récapitulatif et des questions sans ville.",
+      "homeCityInvalid": "Ville refusée : des lettres, espaces, apostrophes, tirets ou points, 80 au plus.",
+      "duration": { "none": "Aucune", "min": "{n} min", "h": "{h} h", "hm": "{h} h {m}" },
       "greeting": "Saluer au démarrage",
       "recap": {
         "title": "Récapitulatif",

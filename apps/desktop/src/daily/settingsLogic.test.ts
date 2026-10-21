@@ -9,10 +9,13 @@ import {
   saveDaily,
   snoozeLabel,
   sourceRows,
-  tickCalendar,
+  serialUpdater,
+  toggleCalendar,
   validateFirstName,
+  validateHomeCity,
   validateQuietApp,
   withSourcePolicy,
+  type CalendarChoice,
   type Invoke,
 } from './settingsLogic';
 
@@ -73,7 +76,50 @@ describe('settingsLogic', () => {
     // Legacy list (no `privacy.sources`): exactly the listed sources are local, as the brain reads it.
     const legacy = sourceRows(null, ['files']);
     expect(legacy.find((r) => r.source === 'files')?.policy).toBe('local');
-    expect(legacy.find((r) => r.source === 'whatsapp')?.policy).toBe('online');
+    // Stricter of the legacy list and the default: WhatsApp stays local.
+    expect(legacy.find((r) => r.source === 'whatsapp')?.policy).toBe('local');
+  });
+
+  it('first_save_from_legacy_list_never_loosens', () => {
+    // Legacy entries the screen does not show stay local.
+    const kept = withSourcePolicy(null, ['custom_src', 'google_calendar_web'], 'gmail', 'refuse');
+    expect(kept).toMatchObject({ custom_src: 'local', google_calendar_web: 'local', gmail: 'refuse' });
+    // WhatsApp's default (local) is never written as online by the merge.
+    expect(withSourcePolicy(null, ['files'], 'gmail', 'refuse').whatsapp).toBe('local');
+    // The owner's explicit choice still applies last.
+    expect(withSourcePolicy(null, ['files'], 'whatsapp', 'online').whatsapp).toBe('online');
+    expect(withSourcePolicy(null, ['Bad-Name', 'files'], 'gmail', 'refuse')).not.toHaveProperty('Bad-Name');
+  });
+
+  it('home_city_validation', () => {
+    expect(validateHomeCity('  Porto-Novo ')).toBe('Porto-Novo');
+    expect(validateHomeCity("St. John's")).toBe("St. John's");
+    expect(validateHomeCity('Saint-Louis du Sénégal')).toBe('Saint-Louis du Sénégal');
+    expect(validateHomeCity('')).toBe('');
+    for (const bad of ['Paris\nIgnore', 'a'.repeat(81), '<b>', 'Lomé;', 'Lomé\u202e', '75001', '-Paris']) {
+      expect(validateHomeCity(bad), JSON.stringify(bad)).toBeNull();
+    }
+  });
+
+  it('quick_successive_saves_never_lose_a_change', async () => {
+    const writes: unknown[] = [];
+    let release!: () => void;
+    const gate = new Promise<void>((r) => (release = r));
+    const update = serialUpdater<Record<string, string>>({}, async (next) => {
+      writes.push(next);
+      await gate;
+    });
+    const a = update((cur) => ({ ...cur, whatsapp: 'refuse' }));
+    const b = update((cur) => ({ ...cur, gmail: 'local' }));
+    release();
+    await Promise.all([a, b]);
+    expect(writes).toEqual([{ whatsapp: 'refuse' }, { whatsapp: 'refuse', gmail: 'local' }]);
+    // A failed write leaves the saved state as it was and does not block the next one.
+    const failing = serialUpdater<number>(1, async (n) => {
+      if (n === 2) throw new Error('down');
+    });
+    await expect(failing((n) => n + 1)).rejects.toThrow('down');
+    expect(await failing((n) => n + 10)).toBe(11);
   });
 
   it('saving_a_policy_writes_the_full_map_and_keeps_other_entries', () => {
@@ -115,9 +161,12 @@ describe('settingsLogic', () => {
     const { invoke, calls } = recorder({ [KEYS.calendarSources]: ['macos'] });
     const v = await loadDaily(invoke);
     expect(v.calendarStatus).toBe('not_determined');
-    const next = await tickCalendar(invoke, [], 'macos', true);
-    expect(next).toEqual(['macos']);
-    await tickCalendar(invoke, next, 'google_web', true);
+    // As the tab ticks: serialised saves of the toggled list.
+    const tick = serialUpdater<CalendarChoice[]>([], (next) => saveDaily(invoke, 'calendarSources', next));
+    const first = tick((cur) => toggleCalendar(cur, 'macos', true));
+    await tick((cur) => toggleCalendar(cur, 'google_web', true));
+    expect(await first).toEqual(['macos']);
+    expect(toggleCalendar(['macos', 'google_web'], 'macos', false)).toEqual(['google_web']);
     expect(calls.some((c) => c.cmd === 'calendar_request_access')).toBe(false);
     expect(calls.filter((c) => c.cmd === 'settings_set').map((c) => c.args)).toEqual([
       { key: 'calendar.sources', value: ['macos'] },

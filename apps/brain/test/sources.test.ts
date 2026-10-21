@@ -22,8 +22,11 @@ describe('source policy', () => {
   it('legacy_local_only_list_migrates', () => {
     const legacy = settingsOf({ 'privacy.local_only_sources': ['files'] });
     expect(sourcePolicy(legacy, 'files')).toBe('local');
-    // The legacy list replaced the defaults entirely.
-    expect(sourcePolicy(legacy, 'whatsapp')).toBe('online');
+    // Stricter of the legacy list and the defaults: WhatsApp and activity stay local.
+    expect(sourcePolicy(legacy, 'whatsapp')).toBe('local');
+    expect(sourcePolicy(legacy, 'activity')).toBe('local');
+    expect(sourcePolicy(legacy, 'gmail')).toBe('online');
+    expect(sourcePolicy(settingsOf({ 'privacy.local_only_sources': [] }), 'whatsapp')).toBe('local');
     // The new setting wins over the legacy one.
     const both = settingsOf({ 'privacy.local_only_sources': ['files'], 'privacy.sources': { gmail: 'refuse' } });
     expect(sourcePolicy(both, 'files')).toBe('online');

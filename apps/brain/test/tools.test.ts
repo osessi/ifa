@@ -335,6 +335,13 @@ describe('weather_get', () => {
     expect(urls[0]).toContain('name=Porto-Novo&count=1&language=fr');
   });
 
+  it('invalid_home_city_counts_as_unset', async () => {
+    const { fetch, urls } = weatherFetch();
+    const err = await run(registry({ fetch, settings: { 'user.home_city': 'Lomé\u202e<script>' } }), 'weather_get', {}).catch((e: unknown) => e);
+    expect(toolErrorOf(err)).toMatchObject({ error: 'place_required' });
+    expect(urls).toEqual([]);
+  });
+
   it('unknown_place_is_not_found', async () => {
     const { fetch } = fakeFetch({ [GEOCODE]: {} });
     await expect(run(registry({ fetch }), 'weather_get', { place: 'Nullepart' })).rejects.toMatchObject({
