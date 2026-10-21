@@ -212,7 +212,12 @@ pub trait ScreenControl: Sized {
         snapshot_id: u64,
         a: &ScreenAction,
     ) -> Result<(ActionRisk, RiskReason, Option<AxNode>)>;
-    fn act(&mut self, snapshot_id: u64, a: &ScreenAction) -> Result<ActOutcome>;
+    fn act(
+        &mut self,
+        snapshot_id: u64,
+        a: &ScreenAction,
+        approved: ActionRisk,
+    ) -> Result<ActOutcome>;
     fn type_secret(
         &mut self,
         snapshot_id: u64,
@@ -701,7 +706,8 @@ impl ScreenSession {
     fn node_of(&self, r: AxRef) -> Option<AxNode> {
         let attrs = self.b.ax.attrs(r, false).ok()?;
         let secure = is_secure(&attrs);
-        let value = if !secure && attrs.role.ends_with("Button") {
+        let shown = attrs.role.ends_with("Button") || attrs.role == "AXStaticText";
+        let value = if !secure && shown {
             self.b
                 .ax
                 .attrs(r, true)
@@ -1011,7 +1017,18 @@ impl ScreenSession {
     /// au premier événement clavier, tous les [`FOCUS_CHECK_EVERY`] et avant
     /// chaque Entrée) et vérification de l'effet. L'instantané est consommé
     /// dès l'exécution : il faut réobserver.
-    pub fn act(&mut self, snapshot_id: u64, a: &ScreenAction) -> Result<ActOutcome> {
+    ///
+    /// `approved`: the risk the core approved (after Legba's confirmation
+    /// when needed). Right before executing, the target is read again and
+    /// the action classified again: a target whose role or label changed
+    /// since the snapshot, or a risk above `approved`, is refused with
+    /// `StaleSnapshot` (the snapshot is consumed: observe again).
+    pub fn act(
+        &mut self,
+        snapshot_id: u64,
+        a: &ScreenAction,
+        approved: ActionRisk,
+    ) -> Result<ActOutcome> {
         a.validate()?;
         let checked = self.check_state(snapshot_id)?;
         let snap = self.current.take().ok_or(ScreenError::StaleSnapshot)?;
@@ -1023,9 +1040,69 @@ impl ScreenSession {
                 return Err(e);
             }
         };
+        self.check_risk(&snap, &checked, a, approved)?;
         let baseline = self.baseline(&snap);
         self.run(&plan.steps, &snap, 0, None)?;
         Ok(self.verify(&snap, baseline, plan.focus))
+    }
+
+    /// Risk of `a` recomputed from a fresh read of its target and of the
+    /// keyboard focus; above `approved` → `StaleSnapshot`.
+    fn check_risk(
+        &self,
+        snap: &Snapshot,
+        c: &Checked,
+        a: &ScreenAction,
+        approved: ActionRisk,
+    ) -> Result<()> {
+        let target = match a {
+            ScreenAction::Click { target, .. } | ScreenAction::Drag { to: target, .. } => {
+                Some(target)
+            }
+            ScreenAction::Type {
+                target: Some(target),
+                ..
+            } => Some(target),
+            _ => None,
+        };
+        let node = match target {
+            Some(Target::Element { id }) => Some(self.fresh_node(snap, *id)?),
+            Some(t) => self.node_for(snap, Some(c), t)?,
+            None => None,
+        };
+        let focused = match a {
+            ScreenAction::Type { .. } | ScreenAction::Key { .. } => self.focused_node(snap),
+            _ => None,
+        };
+        let (risk, _) = classify_action(a, node.as_ref(), focused.as_ref(), Some(&snap.app));
+        if risk > approved {
+            return Err(ScreenError::StaleSnapshot);
+        }
+        Ok(())
+    }
+
+    /// Snapshot node `id` read again: same role and label required (else
+    /// `StaleSnapshot`); its value, secondary labels and secrecy refreshed,
+    /// its ancestors kept from the snapshot.
+    fn fresh_node(&self, snap: &Snapshot, id: u32) -> Result<AxNode> {
+        let before = snap
+            .nodes
+            .get(id as usize)
+            .ok_or(ScreenError::UnknownElement(id))?;
+        let r = snap
+            .index
+            .get(&id)
+            .copied()
+            .ok_or(ScreenError::UnknownElement(id))?;
+        let fresh = self.node_of(r).ok_or(ScreenError::StaleSnapshot)?;
+        if fresh.role != before.role || fresh.label != before.label {
+            return Err(ScreenError::StaleSnapshot);
+        }
+        let mut node = before.clone();
+        node.value = fresh.value;
+        node.alt_labels = fresh.alt_labels;
+        node.secure |= fresh.secure;
+        Ok(node)
     }
 
     /// Miniature prise juste avant d'agir (l'écran a pu bouger depuis
@@ -1404,8 +1481,13 @@ impl ScreenControl for ScreenSession {
         ScreenSession::classify(self, snapshot_id, a)
     }
 
-    fn act(&mut self, snapshot_id: u64, a: &ScreenAction) -> Result<ActOutcome> {
-        ScreenSession::act(self, snapshot_id, a)
+    fn act(
+        &mut self,
+        snapshot_id: u64,
+        a: &ScreenAction,
+        approved: ActionRisk,
+    ) -> Result<ActOutcome> {
+        ScreenSession::act(self, snapshot_id, a, approved)
     }
 
     fn type_secret(

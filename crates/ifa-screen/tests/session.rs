@@ -119,7 +119,13 @@ fn no_input_without_accessibility() {
         .permissions
         .set(Permission::Accessibility, PermissionState::Denied);
     assert_eq!(
-        session.act(obs.snapshot_id, &click_at(640.0, 480.0)).err(),
+        session
+            .act(
+                obs.snapshot_id,
+                &click_at(640.0, 480.0),
+                ActionRisk::Financial
+            )
+            .err(),
         Some(ScreenError::PermissionMissing(Permission::Accessibility))
     );
     assert!(screen.poster.events().is_empty());
@@ -134,7 +140,9 @@ fn refuses_click_on_ifa_window() {
     // Centre de la bulle (770, 580) points → image ((770 - 100) × 1,6, (580 - 50) × 1,6).
     let action = click_at(1072.0, 848.0);
     assert_eq!(
-        session.act(obs.snapshot_id, &action).err(),
+        session
+            .act(obs.snapshot_id, &action, ActionRisk::Financial)
+            .err(),
         Some(ScreenError::IfaWindowTarget)
     );
     assert!(screen.poster.events().is_empty());
@@ -163,7 +171,9 @@ fn refuses_keys_when_ifa_focused() {
         keys: "return".into(),
     };
     assert_eq!(
-        session.act(obs.snapshot_id, &key).err(),
+        session
+            .act(obs.snapshot_id, &key, ActionRisk::Financial)
+            .err(),
         Some(ScreenError::IfaWindowTarget)
     );
     let typing = ScreenAction::Type {
@@ -171,7 +181,9 @@ fn refuses_keys_when_ifa_focused() {
         target: None,
     };
     assert_eq!(
-        session.act(obs.snapshot_id, &typing).err(),
+        session
+            .act(obs.snapshot_id, &typing, ActionRisk::Financial)
+            .err(),
         Some(ScreenError::IfaWindowTarget)
     );
     assert!(screen.poster.events().is_empty());
@@ -198,13 +210,17 @@ fn refuses_act_when_denied_app_became_frontmost() {
         target: None,
     };
     assert_eq!(
-        session.act(obs.snapshot_id, &typing).err(),
+        session
+            .act(obs.snapshot_id, &typing, ActionRisk::Financial)
+            .err(),
         Some(ScreenError::PrivacyRefused(PrivacyReason::DeniedApp))
     );
     assert!(screen.poster.events().is_empty());
     // L'instantané est périmé : il faut réobserver (et l'observation est refusée).
     assert_eq!(
-        session.act(obs.snapshot_id, &typing).err(),
+        session
+            .act(obs.snapshot_id, &typing, ActionRisk::Financial)
+            .err(),
         Some(ScreenError::StaleSnapshot)
     );
     assert_eq!(
@@ -220,12 +236,22 @@ fn stale_snapshot_refused() {
     let mut session = start(&screen);
     let obs = observe(&mut session);
     session
-        .act(obs.snapshot_id, &click_at(640.0, 480.0))
+        .act(
+            obs.snapshot_id,
+            &click_at(640.0, 480.0),
+            ActionRisk::Financial,
+        )
         .unwrap();
     let posted = screen.poster.events().len();
     // Deuxième action sur le même instantané.
     assert_eq!(
-        session.act(obs.snapshot_id, &click_at(640.0, 480.0)).err(),
+        session
+            .act(
+                obs.snapshot_id,
+                &click_at(640.0, 480.0),
+                ActionRisk::Financial
+            )
+            .err(),
         Some(ScreenError::StaleSnapshot)
     );
     // Instantané inconnu, ou plus ancien que le dernier.
@@ -234,7 +260,9 @@ fn stale_snapshot_refused() {
     assert!(second.snapshot_id > first.snapshot_id);
     for id in [first.snapshot_id, second.snapshot_id + 1] {
         assert_eq!(
-            session.act(id, &click_at(640.0, 480.0)).err(),
+            session
+                .act(id, &click_at(640.0, 480.0), ActionRisk::Financial)
+                .err(),
             Some(ScreenError::StaleSnapshot)
         );
         assert_eq!(
@@ -254,7 +282,11 @@ fn stale_snapshot_refused() {
     screen.displays.set(layout);
     assert_eq!(
         session
-            .act(second.snapshot_id, &click_at(640.0, 480.0))
+            .act(
+                second.snapshot_id,
+                &click_at(640.0, 480.0),
+                ActionRisk::Financial
+            )
             .err(),
         Some(ScreenError::StaleSnapshot)
     );
@@ -272,7 +304,9 @@ fn type_into_secure_field_refused() {
         target: Some(Target::Element { id: password }),
     };
     assert_eq!(
-        session.act(obs.snapshot_id, &typing).err(),
+        session
+            .act(obs.snapshot_id, &typing, ActionRisk::Financial)
+            .err(),
         Some(ScreenError::SecureField)
     );
     // Focus déjà dans le champ secret.
@@ -282,14 +316,18 @@ fn type_into_secure_field_refused() {
         target: None,
     };
     assert_eq!(
-        session.act(obs.snapshot_id, &typing).err(),
+        session
+            .act(obs.snapshot_id, &typing, ActionRisk::Financial)
+            .err(),
         Some(ScreenError::SecureField)
     );
     let key = ScreenAction::Key {
         keys: "return".into(),
     };
     assert_eq!(
-        session.act(obs.snapshot_id, &key).err(),
+        session
+            .act(obs.snapshot_id, &key, ActionRisk::Financial)
+            .err(),
         Some(ScreenError::SecureField)
     );
     assert!(screen.poster.events().is_empty());
@@ -314,7 +352,9 @@ fn typing_stops_when_click_lands_focus_in_secure_field() {
         target: Some(Target::Element { id: document }),
     };
     assert_eq!(
-        session.act(obs.snapshot_id, &typing).err(),
+        session
+            .act(obs.snapshot_id, &typing, ActionRisk::Financial)
+            .err(),
         Some(ScreenError::SecureField)
     );
     assert_eq!(unicode_count(&screen), 0);
@@ -422,7 +462,9 @@ fn interrupt_mid_typing() {
         target: None,
     };
     assert_eq!(
-        session.act(obs.snapshot_id, &typing).err(),
+        session
+            .act(obs.snapshot_id, &typing, ActionRisk::Financial)
+            .err(),
         Some(ScreenError::Interrupted)
     );
     assert!(unicode_count(&screen) <= 6, "{}", unicode_count(&screen));
@@ -434,7 +476,13 @@ fn interrupt_mid_typing() {
     let posted = screen.poster.events().len();
     let obs = observe(&mut session);
     assert_eq!(
-        session.act(obs.snapshot_id, &click_at(10.0, 10.0)).err(),
+        session
+            .act(
+                obs.snapshot_id,
+                &click_at(10.0, 10.0),
+                ActionRisk::Financial
+            )
+            .err(),
         Some(ScreenError::Interrupted)
     );
     assert_eq!(screen.poster.events().len(), posted);
@@ -455,7 +503,9 @@ fn interrupt_mid_shortcut_releases_modifiers() {
         keys: "cmd+shift+t".into(),
     };
     assert_eq!(
-        session.act(obs.snapshot_id, &key).err(),
+        session
+            .act(obs.snapshot_id, &key, ActionRisk::Financial)
+            .err(),
         Some(ScreenError::Interrupted)
     );
     assert!(screen.poster.held().is_empty());
@@ -482,7 +532,9 @@ fn error_mid_drag_and_end_release_button() {
         to: Target::Point { x: 600.0, y: 300.0 },
     };
     assert_eq!(
-        session.act(obs.snapshot_id, &drag).err(),
+        session
+            .act(obs.snapshot_id, &drag, ActionRisk::Financial)
+            .err(),
         Some(ScreenError::Interrupted)
     );
     assert!(screen.poster.held().is_empty());
@@ -509,7 +561,9 @@ fn element_click_uses_ax_press() {
     assert_eq!(risk, ActionRisk::Consequential);
     assert_eq!(reason.code, "send");
     assert_eq!(node.unwrap().label, "Envoyer");
-    session.act(obs.snapshot_id, &action).unwrap();
+    session
+        .act(obs.snapshot_id, &action, ActionRisk::Financial)
+        .unwrap();
     assert_eq!(screen.ax.pressed(), vec![screen.refs.send]);
     assert!(input_events(&screen).is_empty());
 
@@ -521,7 +575,9 @@ fn element_click_uses_ax_press() {
         button: MouseButton::Left,
         count: 2,
     };
-    session.act(obs.snapshot_id, &action).unwrap();
+    session
+        .act(obs.snapshot_id, &action, ActionRisk::Financial)
+        .unwrap();
     assert!(input_events(&screen).iter().any(|e| matches!(
         e,
         InputEvent::MouseDown(MouseButton::Left, Point { x, y }, 2) if (*x, *y) == (170.0, 575.0)
@@ -540,7 +596,9 @@ fn point_click_maps_retina_coordinates() {
     // Le nœud visé est celui sous le point (élément de l'accessibilité).
     let (_, _, node) = session.classify(obs.snapshot_id, &action).unwrap();
     assert_eq!(node.unwrap().label, "Document");
-    session.act(obs.snapshot_id, &action).unwrap();
+    session
+        .act(obs.snapshot_id, &action, ActionRisk::Financial)
+        .unwrap();
     let expected = Point { x: 500.0, y: 350.0 };
     let events = input_events(&screen);
     assert_eq!(events[0], InputEvent::MouseMove(expected));
@@ -570,12 +628,24 @@ fn point_off_every_display_refused() {
     let obs = observe(&mut session);
     // x = 1000 + 1200 / 1,6 = 1750 : hors de tout écran.
     assert_eq!(
-        session.act(obs.snapshot_id, &click_at(1200.0, 100.0)).err(),
+        session
+            .act(
+                obs.snapshot_id,
+                &click_at(1200.0, 100.0),
+                ActionRisk::Financial
+            )
+            .err(),
         Some(ScreenError::OutOfBounds)
     );
     // Hors de l'image.
     assert_eq!(
-        session.act(obs.snapshot_id, &click_at(5000.0, 100.0)).err(),
+        session
+            .act(
+                obs.snapshot_id,
+                &click_at(5000.0, 100.0),
+                ActionRisk::Financial
+            )
+            .err(),
         Some(ScreenError::OutOfBounds)
     );
     assert!(screen.poster.events().is_empty());
@@ -587,7 +657,11 @@ fn unchanged_screen_reported() {
     let mut session = start(&screen);
     let obs = observe(&mut session);
     let out = session
-        .act(obs.snapshot_id, &click_at(640.0, 480.0))
+        .act(
+            obs.snapshot_id,
+            &click_at(640.0, 480.0),
+            ActionRisk::Financial,
+        )
         .unwrap();
     assert!(!out.change.changed, "{out:?}");
     assert!(out.settled_ms <= ifa_screen::SETTLE_MAX_MS as u32);
@@ -604,7 +678,11 @@ fn unchanged_screen_reported() {
     });
     let obs = observe(&mut session);
     let out = session
-        .act(obs.snapshot_id, &click_at(640.0, 480.0))
+        .act(
+            obs.snapshot_id,
+            &click_at(640.0, 480.0),
+            ActionRisk::Financial,
+        )
         .unwrap();
     assert!(out.change.changed, "{out:?}");
 }
@@ -636,7 +714,9 @@ fn ax_only_change_reported() {
         button: MouseButton::Left,
         count: 1,
     };
-    let out = session.act(obs.snapshot_id, &action).unwrap();
+    let out = session
+        .act(obs.snapshot_id, &action, ActionRisk::Financial)
+        .unwrap();
     assert!(out.change.changed, "{out:?}");
 }
 
@@ -730,7 +810,11 @@ fn denied_window_behind_target_does_not_block_click() {
     let mut session = start(&screen);
     let obs = observe(&mut session);
     session
-        .act(obs.snapshot_id, &click_at(640.0, 480.0))
+        .act(
+            obs.snapshot_id,
+            &click_at(640.0, 480.0),
+            ActionRisk::Financial,
+        )
         .unwrap();
     assert!(!input_events(&screen).is_empty());
 
@@ -742,7 +826,13 @@ fn denied_window_behind_target_does_not_block_click() {
     let obs = observe(&mut session);
     assert!(obs.masked);
     assert_eq!(
-        session.act(obs.snapshot_id, &click_at(640.0, 480.0)).err(),
+        session
+            .act(
+                obs.snapshot_id,
+                &click_at(640.0, 480.0),
+                ActionRisk::Financial
+            )
+            .err(),
         Some(ScreenError::PrivacyRefused(PrivacyReason::DeniedApp))
     );
     assert_eq!(screen.poster.events().len(), before);
@@ -765,7 +855,9 @@ fn assert_keyboard_refused(screen: &FakeScreen, err: ScreenError) {
     for action in keyboard_actions() {
         let obs = observe(&mut session);
         assert_eq!(
-            session.act(obs.snapshot_id, &action).err(),
+            session
+                .act(obs.snapshot_id, &action, ActionRisk::Financial)
+                .err(),
             Some(err.clone()),
             "{action:?}"
         );
@@ -773,7 +865,11 @@ fn assert_keyboard_refused(screen: &FakeScreen, err: ScreenError) {
     assert!(screen.poster.events().is_empty());
     let obs = observe(&mut session);
     session
-        .act(obs.snapshot_id, &click_at(640.0, 480.0))
+        .act(
+            obs.snapshot_id,
+            &click_at(640.0, 480.0),
+            ActionRisk::Financial,
+        )
         .unwrap();
 }
 
@@ -1033,7 +1129,13 @@ fn page_change_makes_snapshot_stale() {
         .windows
         .set_url(WebUrl::Url("https://exemple.org/autre".into()));
     assert_eq!(
-        session.act(obs.snapshot_id, &click_at(640.0, 480.0)).err(),
+        session
+            .act(
+                obs.snapshot_id,
+                &click_at(640.0, 480.0),
+                ActionRisk::Financial
+            )
+            .err(),
         Some(ScreenError::StaleSnapshot)
     );
 
@@ -1077,7 +1179,9 @@ fn frontmost_change_mid_typing_stops() {
         target: None,
     };
     assert_eq!(
-        session.act(obs.snapshot_id, &typing).err(),
+        session
+            .act(obs.snapshot_id, &typing, ActionRisk::Financial)
+            .err(),
         Some(ScreenError::StaleSnapshot)
     );
     assert_eq!(unicode_count(&screen), 2);
@@ -1106,7 +1210,9 @@ fn focus_moving_to_secure_field_mid_typing_stops() {
         target: None,
     };
     assert_eq!(
-        session.act(obs.snapshot_id, &typing).err(),
+        session
+            .act(obs.snapshot_id, &typing, ActionRisk::Financial)
+            .err(),
         Some(ScreenError::SecureField)
     );
     assert_eq!(unicode_count(&screen), 8);
@@ -1127,7 +1233,13 @@ fn window_under_point_rechecked_before_mouse_down() {
         }
     });
     assert_eq!(
-        session.act(obs.snapshot_id, &click_at(640.0, 480.0)).err(),
+        session
+            .act(
+                obs.snapshot_id,
+                &click_at(640.0, 480.0),
+                ActionRisk::Financial
+            )
+            .err(),
         Some(ScreenError::IfaWindowTarget)
     );
     assert!(!screen
@@ -1161,7 +1273,13 @@ fn private_window_with_fractional_bounds_blocks_click() {
     let mut session = start(&screen);
     let obs = observe(&mut session);
     assert_eq!(
-        session.act(obs.snapshot_id, &click_at(640.0, 480.0)).err(),
+        session
+            .act(
+                obs.snapshot_id,
+                &click_at(640.0, 480.0),
+                ActionRisk::Financial
+            )
+            .err(),
         Some(ScreenError::PrivacyRefused(PrivacyReason::PrivateWindow))
     );
     assert!(screen.poster.events().is_empty());
@@ -1183,7 +1301,11 @@ fn new_front_window_counts_as_change() {
         }
     });
     let out = session
-        .act(obs.snapshot_id, &click_at(640.0, 480.0))
+        .act(
+            obs.snapshot_id,
+            &click_at(640.0, 480.0),
+            ActionRisk::Financial,
+        )
         .unwrap();
     assert!(out.change.changed, "{out:?}");
 }
@@ -1228,7 +1350,9 @@ fn drop_rechecked_and_returned_to_origin() {
         to: Target::Point { x: 800.0, y: 400.0 },
     };
     assert_eq!(
-        session.act(obs.snapshot_id, &drag).err(),
+        session
+            .act(obs.snapshot_id, &drag, ActionRisk::Financial)
+            .err(),
         Some(ScreenError::IfaWindowTarget)
     );
     let events = input_events(&screen);
@@ -1259,7 +1383,9 @@ fn navigation_after_click_stops_typing() {
         target: Some(Target::Element { id: document }),
     };
     assert_eq!(
-        session.act(obs.snapshot_id, &typing).err(),
+        session
+            .act(obs.snapshot_id, &typing, ActionRisk::Financial)
+            .err(),
         Some(ScreenError::StaleSnapshot)
     );
     assert_eq!(unicode_count(&screen), 0);
@@ -1288,7 +1414,9 @@ fn focus_checked_before_return() {
         target: None,
     };
     assert_eq!(
-        session.act(obs.snapshot_id, &typing).err(),
+        session
+            .act(obs.snapshot_id, &typing, ActionRisk::Financial)
+            .err(),
         Some(ScreenError::SecureField)
     );
     assert_eq!(unicode_count(&screen), 2);
@@ -1321,7 +1449,9 @@ fn window_under_element_rechecked_before_press() {
         count: 1,
     };
     assert_eq!(
-        session.act(obs.snapshot_id, &action).err(),
+        session
+            .act(obs.snapshot_id, &action, ActionRisk::Financial)
+            .err(),
         Some(ScreenError::IfaWindowTarget)
     );
     assert!(screen.ax.pressed().is_empty());
@@ -1352,7 +1482,9 @@ fn interrupt_mid_drag_releases_at_origin() {
         to: Target::Point { x: 800.0, y: 400.0 },
     };
     assert_eq!(
-        session.act(obs.snapshot_id, &drag).err(),
+        session
+            .act(obs.snapshot_id, &drag, ActionRisk::Financial)
+            .err(),
         Some(ScreenError::Interrupted)
     );
     let events = input_events(&screen);
@@ -1363,4 +1495,95 @@ fn interrupt_mid_drag_releases_at_origin() {
         InputEvent::MouseUp(MouseButton::Left, from, 1)
     );
     assert!(screen.poster.held().is_empty());
+}
+
+fn press_button(id: u32) -> ScreenAction {
+    ScreenAction::Click {
+        target: Target::Element { id },
+        button: MouseButton::Left,
+        count: 1,
+    }
+}
+
+fn relabel_send(screen: &FakeScreen, title: &str) {
+    screen.ax.set_attrs(
+        screen.refs.send,
+        AxAttrs {
+            role: "AXButton".into(),
+            title: Some(title.into()),
+            frame: Some(Rect::new(120.0, 560.0, 100.0, 30.0)),
+            enabled: true,
+            actions: vec!["AXPress".into()],
+            ..AxAttrs::default()
+        },
+    );
+}
+
+#[test]
+fn label_change_between_classify_and_act_refused() {
+    let screen = FakeScreen::new();
+    relabel_send(&screen, "Continuer");
+    let mut session = start(&screen);
+    let obs = observe(&mut session);
+    let button = node_id(&obs, "Continuer");
+    let (risk, _, _) = session
+        .classify(obs.snapshot_id, &press_button(button))
+        .unwrap();
+    assert_eq!(risk, ActionRisk::Navigate);
+    // The page swaps the label right after the classification.
+    relabel_send(&screen, "Supprimer");
+    assert_eq!(
+        session
+            .act(obs.snapshot_id, &press_button(button), risk)
+            .err(),
+        Some(ScreenError::StaleSnapshot)
+    );
+    assert!(screen.ax.pressed().is_empty());
+    // The snapshot is consumed.
+    assert_eq!(
+        session
+            .act(
+                obs.snapshot_id,
+                &press_button(button),
+                ActionRisk::Financial
+            )
+            .err(),
+        Some(ScreenError::StaleSnapshot)
+    );
+}
+
+#[test]
+fn act_refuses_risk_above_approval() {
+    let screen = FakeScreen::new();
+    let mut session = start(&screen);
+    let obs = observe(&mut session);
+    let send = node_id(&obs, "Envoyer");
+    // « Envoyer » is consequential: a navigation approval is not enough.
+    assert_eq!(
+        session
+            .act(obs.snapshot_id, &press_button(send), ActionRisk::Navigate)
+            .err(),
+        Some(ScreenError::StaleSnapshot)
+    );
+    assert!(screen.ax.pressed().is_empty());
+    let obs = observe(&mut session);
+    let send = node_id(&obs, "Envoyer");
+    session
+        .act(
+            obs.snapshot_id,
+            &press_button(send),
+            ActionRisk::Consequential,
+        )
+        .unwrap();
+    assert_eq!(screen.ax.pressed(), vec![screen.refs.send]);
+
+    // Typing into the focused document is plain input.
+    let obs = observe(&mut session);
+    let typing = ScreenAction::Type {
+        text: "bonjour".into(),
+        target: None,
+    };
+    session
+        .act(obs.snapshot_id, &typing, ActionRisk::Input)
+        .unwrap();
 }

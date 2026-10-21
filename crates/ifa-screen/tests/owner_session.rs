@@ -6,7 +6,7 @@
 use std::time::Duration;
 
 use ifa_screen::{
-    default_permissions, default_screen, MouseButton, ObserveRequest, PermissionState,
+    default_permissions, default_screen, ActionRisk, MouseButton, ObserveRequest, PermissionState,
     PrivacyRules, ScreenAction, ScreenSession, Target,
 };
 
@@ -60,7 +60,9 @@ fn owner_session_click_in_textedit() {
         button: MouseButton::Left,
         count: 1,
     };
-    let out = session.act(obs.snapshot_id, &click).expect("clic");
+    let out = session
+        .act(obs.snapshot_id, &click, ActionRisk::Financial)
+        .expect("clic");
     println!("clic : {out:?}");
 
     let obs = session
@@ -70,7 +72,9 @@ fn owner_session_click_in_textedit() {
         text: "Bonjour".into(),
         target: None,
     };
-    let out = session.act(obs.snapshot_id, &typing).expect("frappe");
+    let out = session
+        .act(obs.snapshot_id, &typing, ActionRisk::Financial)
+        .expect("frappe");
     println!("frappe : {out:?}");
     assert!(out.change.changed, "« Bonjour » devait changer l'écran");
     session.end();

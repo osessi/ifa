@@ -149,6 +149,13 @@ pub fn is_secure(a: &AxAttrs) -> bool {
             .any(|label| names_secret(label))
 }
 
+/// Whether the text of a labelling element (`AXTitleUIElement`) may be read
+/// from its value: only for static text. A text input, a secure field or any
+/// other role gives its title only — never what the user typed.
+pub(crate) fn label_uses_value(role: &str, subrole: Option<&str>) -> bool {
+    role == "AXStaticText" && subrole != Some("AXSecureTextField")
+}
+
 /// Libellé sans casse ni accents, chaque suite de caractères non
 /// alphanumériques (tirets, apostrophes, ponctuation) remplacée par une
 /// espace.
@@ -609,4 +616,27 @@ fn same_frame(a: &Rect, b: &Rect) -> bool {
         && (a.y - b.y).abs() <= FRAME_TOLERANCE
         && (a.w - b.w).abs() <= FRAME_TOLERANCE
         && (a.h - b.h).abs() <= FRAME_TOLERANCE
+}
+
+#[cfg(test)]
+mod tests {
+    use super::label_uses_value;
+
+    #[test]
+    fn label_value_read_only_from_static_text() {
+        assert!(label_uses_value("AXStaticText", None));
+        for (role, subrole) in [
+            ("AXSecureTextField", None),
+            ("AXTextField", None),
+            ("AXTextField", Some("AXSecureTextField")),
+            ("AXStaticText", Some("AXSecureTextField")),
+            ("AXTextArea", None),
+            ("AXComboBox", None),
+            ("AXSearchField", None),
+            ("AXButton", None),
+            ("", None),
+        ] {
+            assert!(!label_uses_value(role, subrole), "{role} {subrole:?}");
+        }
+    }
 }

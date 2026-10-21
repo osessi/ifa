@@ -15,7 +15,7 @@ use objc2_core_foundation::{
     CFArray, CFBoolean, CFNumber, CFRetained, CFString, CFType, CGPoint, CGSize, CFURL,
 };
 
-use crate::ax::{is_secure, AxAttrs, AxRef, AxSource};
+use crate::ax::{is_secure, label_uses_value, AxAttrs, AxRef, AxSource};
 use crate::types::{Permission, Point, Rect};
 use crate::{Result, ScreenError};
 
@@ -333,15 +333,23 @@ pub(crate) fn window_titles(pid: i32) -> Vec<(Rect, Option<String>)> {
     out
 }
 
-/// Texte de l'élément libellé (`AXTitleUIElement`) : sa valeur, sinon son
-/// titre. `Err` si la lecture échoue.
+/// Text of the labelling element (`AXTitleUIElement`): its value only when
+/// it is static text ([`label_uses_value`]), otherwise its title. Its role
+/// and subrole are read first; `Err` if any read fails (the owner element is
+/// then uncertain).
 fn label_element_text(v: &CFRetained<CFType>) -> std::result::Result<Option<String>, AXError> {
     let Ok(el) = v.clone().downcast::<AXUIElement>() else {
         return Ok(None);
     };
     let el = with_timeout(el, TREE_ELEMENT_TIMEOUT_S);
-    if let Some(t) = attribute(&el, "AXValue")?.and_then(|v| value_text(&v)) {
-        return Ok(Some(t));
+    let role = attribute(&el, "AXRole")?
+        .and_then(|v| value_text(&v))
+        .ok_or(AXError::Failure)?;
+    let subrole = attribute(&el, "AXSubrole")?.and_then(|v| value_text(&v));
+    if label_uses_value(&role, subrole.as_deref()) {
+        if let Some(t) = attribute(&el, "AXValue")?.and_then(|v| value_text(&v)) {
+            return Ok(Some(t));
+        }
     }
     Ok(attribute(&el, "AXTitle")?.and_then(|v| value_text(&v)))
 }
