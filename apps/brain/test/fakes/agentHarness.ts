@@ -2,6 +2,9 @@ import { join } from 'node:path';
 import type { AgentEventMessage } from '@ifa/protocol';
 import { openDatabase, type Db } from '../../src/db/open.js';
 import { ConfirmBroker } from '../../src/legba/confirm.js';
+import { loadPolicy } from '../../src/legba/policy.js';
+import { loadLocalOnlySources } from '../../src/legba/untrusted.js';
+import { ScreenInterrupts } from '../../src/screen/loop.js';
 import { ModelClients, type LocalModel } from '../../src/agent/router.js';
 import { UndoStore, runTurn, type LoopDeps, type Turn, type TurnResult } from '../../src/agent/loop.js';
 import type { CloudModelConfig } from '../../src/models/cloud.js';
@@ -40,6 +43,8 @@ export interface HarnessOptions {
   now?: () => Date;
   /** Registers the memory tools over the harness database (FTS only, no vector index). */
   memory?: boolean;
+  /** Registers the screen tools (`computer_use`, `screen_look`). */
+  screen?: boolean;
 }
 
 export interface Harness {
@@ -129,18 +134,32 @@ export function agentHarness(opts: HarnessOptions): Harness {
     }
   };
   const broker = new ConfirmBroker(emit);
-  const registry = createRegistry({
-    core,
-    fetch: (async (input: string | URL | Request) => {
-      fetchCalls.push(String(input));
-      throw new Error('réseau interdit en test');
-    }) as typeof fetch,
-    settings,
-    now,
-    timeZone: 'Africa/Porto-Novo',
-    home,
-    ...(opts.memory ? { memory: { db, index: null, embedder: () => null, kick: (r: string) => void kicks.push(r) } } : {}),
-  });
+  const registry = createRegistry(
+    {
+      core,
+      fetch: (async (input: string | URL | Request) => {
+        fetchCalls.push(String(input));
+        throw new Error('réseau interdit en test');
+      }) as typeof fetch,
+      settings,
+      now,
+      timeZone: 'Africa/Porto-Novo',
+      home,
+      ...(opts.memory ? { memory: { db, index: null, embedder: () => null, kick: (r: string) => void kicks.push(r) } } : {}),
+    },
+    opts.screen
+      ? {
+          db,
+          broker,
+          emit,
+          keys,
+          clients,
+          interrupts: new ScreenInterrupts(),
+          policy: () => loadPolicy(db, home),
+          localOnlySources: () => loadLocalOnlySources(db),
+        }
+      : undefined,
+  );
 
   const local = opts.local === undefined ? null : opts.local;
   const deps: LoopDeps = {

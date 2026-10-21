@@ -314,6 +314,28 @@ textarea {
   font-size: 12px;
 }
 
+/* Screen control in the bubble */
+.screen-session {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 8px;
+  margin-top: 6px;
+}
+
+.confirm-preview {
+  display: block;
+  max-width: 100%;
+  margin: 6px 0;
+  border: 0.5px solid var(--line);
+  border-radius: 6px;
+}
+
+.fill-input {
+  width: 100%;
+  margin-top: 4px;
+}
+
 /* Réglages */
 .prefs {
   display: flex;
@@ -643,6 +665,71 @@ textarea {
 }
 .panel .warn {
   color: var(--panel-warn);
+}
+/* « Ifa » takes: Touch ID–style ring (Enroll.tsx). */
+:root {
+  --panel-accent: #0a64d8;
+  --panel-track: rgba(0, 0, 0, 0.1);
+}
+@media (prefers-color-scheme: dark) {
+  :root {
+    --panel-accent: #3d8bfd;
+    --panel-track: rgba(255, 255, 255, 0.14);
+  }
+}
+.panel .wake-ring {
+  position: relative;
+  align-self: center;
+  width: 120px;
+  height: 120px;
+}
+.panel .wake-seg {
+  fill: none;
+  stroke: var(--panel-track);
+  stroke-width: 7;
+  stroke-linecap: round;
+  transition: stroke 0.35s ease-out;
+}
+.panel .wake-seg.filled {
+  stroke: var(--panel-accent);
+}
+.panel .wake-seg.animate {
+  animation: wake-seg-fill 0.45s ease-out;
+}
+.panel .wake-level {
+  fill: var(--panel-accent);
+  opacity: 0.16;
+  transform-origin: 60px 60px;
+  transition: transform 0.09s linear;
+}
+.panel .wake-level.still {
+  transition: none;
+}
+.panel .wake-count {
+  position: absolute;
+  inset: 0;
+  display: grid;
+  place-items: center;
+  font-size: 17px;
+  font-weight: 600;
+  font-variant-numeric: tabular-nums;
+}
+@keyframes wake-seg-fill {
+  from {
+    stroke-width: 3;
+    opacity: 0.4;
+  }
+  to {
+    stroke-width: 7;
+    opacity: 1;
+  }
+}
+@media (prefers-reduced-motion: reduce) {
+  .panel .wake-seg,
+  .panel .wake-level {
+    animation: none !important;
+    transition: none !important;
+  }
 }
 .panel .command {
   user-select: all;

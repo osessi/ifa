@@ -1,9 +1,9 @@
 import { createHash } from 'node:crypto';
 import type { LocalModelState, RouteReason } from '@ifa/protocol';
 import { createCloudModel, type CloudModelConfig } from '../models/cloud.js';
-import { modelInfo, resolveApiKey, type CustomModel, type KeySource } from '../models/custom.js';
+import { modelInfo, readCustomModels, resolveApiKey, type CustomModel, type KeySource } from '../models/custom.js';
 import { OLLAMA_DEFAULT_BASE_URL, baseUrlFor, isLoopback } from '../models/providers.js';
-import { resolveRole } from '../models/roles.js';
+import { readRolesConfig, resolveRole, visionCapable } from '../models/roles.js';
 import type { ModelClient, ModelInfo, ProviderId, Role, RoleChoice, RolesConfig } from '../models/types.js';
 import type { SettingsReader } from '../tools/types.js';
 import { AGENT_ERRORS_FR } from './prompts.fr.js';
@@ -37,6 +37,30 @@ export function modelOnline(info: ModelInfo, settings?: SettingsReader): boolean
   }
   if (info.provider === 'openai-compatible') return !(info.baseUrl && isLoopback(info.baseUrl));
   return true;
+}
+
+export type VisionReady =
+  | { ok: true; choice: RoleChoice }
+  | { ok: false; code: 'no_vision_model' | 'model_without_vision' | 'vision_online_only' | 'no_key' };
+
+/**
+ * Can the `vision` role receive a screen image? Same rule as `route()` (`visionCapable`), plus
+ * its key present. `localOnly`: the image holds local-only data, so the model must be offline.
+ */
+export function visionReady(
+  settings: SettingsReader,
+  keyPresent: (ref: KeyRef) => boolean,
+  opts: { localOnly?: boolean } = {},
+): VisionReady {
+  const choice = readRolesConfig(settings).vision;
+  if (!choice) return { ok: false, code: 'no_vision_model' };
+  const info = modelInfo(choice, readCustomModels(settings));
+  if (!info) return { ok: false, code: 'no_vision_model' };
+  if (!visionCapable(info)) return { ok: false, code: 'model_without_vision' };
+  if (opts.localOnly && modelOnline(info, settings)) return { ok: false, code: 'vision_online_only' };
+  const ref = keyRefOf(info);
+  if (ref !== null && !keyPresent(ref)) return { ok: false, code: 'no_key' };
+  return { ok: true, choice };
 }
 
 export interface RouteInput {
@@ -215,6 +239,7 @@ export class ModelClients {
       modelId: info.model,
       apiKey: resolved?.key ?? null,
       keyOrigin: resolved?.origin ?? null,
+      vision: visionCapable(info),
       ...(baseUrl !== undefined ? { baseUrl } : {}),
     };
     const client = this.deps.create

@@ -3,6 +3,10 @@ resolver = "2"
 members = ["crates/*", "apps/desktop/src-tauri"]
 # Cargo refuse un workspace vide : crates/ contient au moins ifa-vault.
 
+# Images de test (réduction, JPEG) : la crate image optimisée même en debug.
+[profile.dev.package.image]
+opt-level = 3
+
 # La chaîne vocale doit tenir le temps réel même en build de développement (VAD, annulation
 # d'écho, fbank, whisper.cpp) : ces paquets sont optimisés en dev.
 [profile.dev.package.ifa-voice]

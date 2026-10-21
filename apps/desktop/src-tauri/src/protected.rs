@@ -51,7 +51,7 @@ pub fn display_text(s: &str, max: usize) -> String {
 /// Remplit `template` (chaque `{}` reçoit une partie, dans l'ordre) en élidant les parties au
 /// milieu pour que le tout tienne en `TEXT_MAX_CHARS` : les plus courtes gardent leur longueur,
 /// le reste est partagé entre les autres. Le texte fixe et la fin de chaque partie restent.
-fn fit(template: &str, parts: &[String]) -> String {
+pub(crate) fn fit(template: &str, parts: &[String]) -> String {
     let pieces: Vec<&str> = template.split("{}").collect();
     debug_assert_eq!(pieces.len(), parts.len() + 1);
     let fixed: usize = pieces.iter().map(|p| p.chars().count()).sum();

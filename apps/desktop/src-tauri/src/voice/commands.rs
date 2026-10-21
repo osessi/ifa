@@ -44,6 +44,8 @@ pub fn create_hub(app: &AppHandle, backend: Arc<dyn Backend>) -> VoiceHub {
             }),
             utterance: Box::new(move |u| {
                 let app = utterance.clone();
+                // A new spoken request of the owner (see `agent_ask`).
+                app.state::<Arc<CoreApi>>().screen().owner_request();
                 tauri::async_runtime::spawn(async move {
                     let supervisor = app.state::<Supervisor>();
                     // Jamais le texte dans le journal.

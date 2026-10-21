@@ -6,7 +6,9 @@ import { MockLanguageModelV4 } from 'ai/test';
 import type { LanguageModelV4CallOptions, LanguageModelV4StreamPart } from '@ai-sdk/provider';
 import { createCloudModel } from '../src/models/cloud.js';
 import { baseUrlFor, isAllowedBaseUrl } from '../src/models/providers.js';
-import { ModelError, type CompleteRequest, type ToolDef } from '../src/models/types.js';
+import { MAX_IMAGE_BYTES, ModelError, type CompleteRequest, type ToolDef } from '../src/models/types.js';
+import { visionReady } from '../src/agent/router.js';
+import { applyPreset } from '../src/models/roles.js';
 import { clearKnownSecrets } from '../src/log/redact.js';
 
 const USAGE = {
@@ -447,5 +449,100 @@ describe('createCloudModel', () => {
       expect((error as Error).message).not.toContain(key);
       expect(reached).toEqual([]);
     });
+  });
+
+  const visionClient = (model: MockLanguageModelV4) =>
+    createCloudModel({ provider: 'anthropic', modelId: 'mock-model', apiKey: 'test-key-0000000000', vision: true }, { model });
+  const imageRequest = (mime: string, data: string) =>
+    request({ messages: [{ role: 'user', content: [{ type: 'image', mime: mime as 'image/jpeg', data }] }] });
+  const done = () => streaming([{ type: 'finish', usage: USAGE, finishReason: { unified: 'stop', raw: undefined } }]);
+
+  it('image_part_forwarded_to_sdk', async () => {
+    const { model, calls } = done();
+    const data = Buffer.from([0xff, 0xd8, 0xff, 0xd9]).toString('base64');
+    await visionClient(model).complete(
+      request({
+        messages: [{ role: 'user', content: [{ type: 'text', text: 'what is on screen?' }, { type: 'image', mime: 'image/jpeg', data }] }],
+      }),
+    );
+    const user = calls[0]!.prompt[1]!;
+    expect(user.role).toBe('user');
+    const parts = user.content as { type: string; mediaType?: string; data?: unknown }[];
+    expect(parts[0]).toEqual({ type: 'text', text: 'what is on screen?' });
+    expect(parts[1]).toMatchObject({ type: 'file', mediaType: 'image/jpeg' });
+    // Bytes, never a string the SDK could read as a URL.
+    const sent = parts[1]!.data as { type?: string; data?: unknown } | Uint8Array;
+    const raw = sent instanceof Uint8Array ? sent : sent.data;
+    expect(raw).toBeInstanceOf(Uint8Array);
+    expect([...(raw as Uint8Array)]).toEqual([0xff, 0xd8, 0xff, 0xd9]);
+  });
+
+  it('non_vision_client_refuses_images', async () => {
+    const { model, calls } = done();
+    const error = await cloud(model)
+      .complete(imageRequest('image/jpeg', 'AAAA'))
+      .catch((e: unknown) => e);
+    expect(error).toBeInstanceOf(ModelError);
+    expect((error as ModelError).code).toBe('provider');
+    expect(calls).toHaveLength(0);
+  });
+
+  it('malformed_image_parts_are_refused_before_sending', async () => {
+    const { model, calls } = done();
+    const client = visionClient(model);
+    const refused = async (mime: string, data: string) => {
+      const error = await client.complete(imageRequest(mime, data)).catch((e: unknown) => e);
+      expect(error, `${mime} ${data.slice(0, 20)}`).toBeInstanceOf(ModelError);
+      return error as ModelError;
+    };
+    expect((await refused('image/png', Buffer.alloc(MAX_IMAGE_BYTES + 1).toString('base64'))).message).toBe('image trop lourde');
+    await refused('image/gif', 'AAAA');
+    await refused('image/jpeg', 'https://example.com/a.jpg');
+    await refused('image/jpeg', 'AAA');
+    await refused('image/jpeg', 'AA=A');
+    await refused('image/jpeg', '');
+    expect(calls).toHaveLength(0);
+    // Exactly the limit is accepted.
+    await client.complete(imageRequest('image/png', Buffer.alloc(MAX_IMAGE_BYTES).toString('base64')));
+    expect(calls).toHaveLength(1);
+  });
+});
+
+describe('visionReady', () => {
+  const settings = (values: Record<string, unknown>) => ({ get: (key: string) => values[key] });
+  const allKeys = () => true;
+
+  it('vision_ready_requires_vision_flag', () => {
+    const roles = { general: null, complex: null, vision: { provider: 'deepseek', model: 'deepseek-flash' } };
+    expect(visionReady(settings({ 'models.roles': roles }), allKeys)).toEqual({ ok: false, code: 'model_without_vision' });
+    // Unknown model ("other model"): no declared image support, never sent.
+    const other = { ...roles, vision: { provider: 'openai', model: 'some-new-model' } };
+    expect(visionReady(settings({ 'models.roles': other }), allKeys)).toEqual({ ok: false, code: 'model_without_vision' });
+    // Custom model: its own `vision` flag decides.
+    const custom = { provider: 'openai-compatible', model: 'vl', baseUrl: 'http://127.0.0.1:8080/v1', tools: true, vision: true };
+    const customRoles = { ...roles, vision: { provider: 'openai-compatible', model: 'vl', baseUrl: 'http://127.0.0.1:8080/v1' } };
+    expect(visionReady(settings({ 'models.roles': customRoles, 'models.custom': [custom] }), allKeys)).toMatchObject({ ok: true });
+    expect(
+      visionReady(settings({ 'models.roles': customRoles, 'models.custom': [{ ...custom, vision: false }] }), allKeys),
+    ).toEqual({ ok: false, code: 'model_without_vision' });
+    expect(visionReady(settings({ 'models.roles': { ...roles, vision: null } }), allKeys)).toEqual({ ok: false, code: 'no_vision_model' });
+    expect(visionReady(settings({}), allKeys)).toEqual({ ok: false, code: 'no_vision_model' });
+  });
+
+  it('local_only_needs_an_offline_vision_model', () => {
+    const roles = applyPreset('economique');
+    expect(visionReady(settings({ 'models.roles': roles }), allKeys, { localOnly: true })).toEqual({ ok: false, code: 'vision_online_only' });
+    const custom = { provider: 'ollama', model: 'qwen-vl', tools: true, vision: true };
+    const local = { ...roles, vision: { provider: 'ollama', model: 'qwen-vl' } };
+    expect(visionReady(settings({ 'models.roles': local, 'models.custom': [custom] }), allKeys, { localOnly: true })).toMatchObject({
+      ok: true,
+    });
+  });
+
+  it('qwen37_flash_is_vision_ready', () => {
+    const roles = applyPreset('economique');
+    const ready = visionReady(settings({ 'models.roles': roles }), (ref) => ref === 'dashscope');
+    expect(ready).toEqual({ ok: true, choice: { provider: 'dashscope', model: 'qwen3.7-flash' } });
+    expect(visionReady(settings({ 'models.roles': roles }), () => false)).toEqual({ ok: false, code: 'no_key' });
   });
 });

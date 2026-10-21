@@ -10,6 +10,7 @@ import { settingsFromDb } from '../src/tools/registry.js';
 import { agentHarness, type Harness, type HarnessOptions } from './fakes/agentHarness.js';
 import { DEEPSEEK, brainHarness, finished, ofTurn, until } from './fakes/brainRpc.js';
 import { FakeModel, callTools, say } from './fakes/fakeModel.js';
+import { fakeScreenCore } from './fakes/fakeScreenCore.js';
 import { useTempDir } from './helpers.js';
 
 const tmp = useTempDir();
@@ -111,6 +112,32 @@ describe('episode capture', () => {
     const { episode } = await turnToEpisode(h, 'cherche le rapport');
     expect(episode).toMatchObject({ tainted: true });
     expect(episode!.content).toContain('Actions : Chercher « rapport » (ok)');
+  });
+
+  it('screen_turn_seeing_whatsapp_gives_local_only_tainted_episode', async () => {
+    const screen = fakeScreenCore({
+      screens: { wa: { app: { bundleId: 'net.whatsapp.WhatsApp', name: 'WhatsApp' }, nodes: [{ id: 1, label: 'Maman : code 4821' }] } },
+      start: 'wa',
+    });
+    const forward = (method: string) => (p: Record<string, unknown>) => screen.request(method as never, p as never);
+    const ollamaVision = { provider: 'ollama', model: 'qwen-vl' };
+    const general = new FakeModel([callTools({ name: 'screen_look', args: { question: 'Que dit le message ?' } })]);
+    const h = setup(general, {
+      keys: { deepseek: 'k', dashscope: 'k' },
+      cloud: {
+        [GENERAL]: general,
+        'ollama/qwen-vl': new FakeModel([say('Le message de Maman dit : code 4821.')]),
+      },
+      local: new FakeModel([say('Maman t’a écrit.')], { kind: 'local' }),
+      screen: true,
+      settings: { 'models.roles': { ...ECO, vision: ollamaVision }, 'models.custom': [{ ...ollamaVision, tools: true, vision: true }] },
+      core: Object.fromEntries(['screen.permissions', 'screen.session.start', 'screen.session.end', 'screen.observe'].map((m) => [m, forward(m)])),
+    });
+    const { episode } = await turnToEpisode(h, 'lis le dernier message à l’écran');
+    expect(episode).toMatchObject({ localOnly: true, tainted: true });
+    // Only the words, the reply and the tool summary: the screen text and the vision answer stay out.
+    expect(episode!.content).not.toContain('4821');
+    expect(episode!.content).toContain('Actions : Regarder l’écran (ok)');
   });
 
   it('forget_turn_not_captured', () => {

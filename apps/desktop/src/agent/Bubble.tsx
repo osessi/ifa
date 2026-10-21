@@ -19,6 +19,8 @@ import {
   type ConfirmCard,
 } from './agentStore';
 import { useAgentUi } from './useAgentUi';
+import { ScreenBubble, useInputBusy } from '../screen/ScreenBubble';
+import { previewFor } from '../screen/screenStore';
 
 const providerLabel = (id: string): string => (fr.providers as Record<string, string>)[id] ?? id;
 
@@ -59,9 +61,11 @@ function Countdown({ expiresAt }: { expiresAt: number }) {
  * que le pointeur n'est pas passé sur la carte depuis. Le cœur refuse de toute façon une
  * approbation trop rapide.
  */
-function useArming(card: HTMLElement | null) {
+function useArming(card: HTMLElement | null, inputBusy: boolean) {
   const [arming, setArming] = useState(() => armingReset(Date.now()));
   const [, tick] = useState(0);
+  // Synthetic input may have moved the pointer over the card: a real move is needed after it.
+  useEffect(() => setArming(armingReset(Date.now())), [inputBusy]);
   useEffect(() => {
     if (!card) return;
     const reset = () => setArming(armingReset(Date.now()));
@@ -91,11 +95,32 @@ function useArming(card: HTMLElement | null) {
   };
 }
 
-function ConfirmBox({ card, onLost }: { card: ConfirmCard; onLost: (requestId: string) => void }) {
+/** Enter never confirms (a stray or synthetic key press); Space and a click still do. */
+export function blockEnter(e: { key: string; preventDefault: () => void }): void {
+  if (e.key === 'Enter') e.preventDefault();
+}
+
+/** « Confirmer » is clickable only when armed, in time, idle, and with no synthetic input. */
+export const approveEnabled = (s: { busy: boolean; expired: boolean; armed: boolean; inputBusy: boolean }): boolean =>
+  !s.busy && !s.expired && s.armed && !s.inputBusy;
+
+export function ConfirmBox({
+  card,
+  preview,
+  inputBusy,
+  onLost,
+}: {
+  card: ConfirmCard;
+  /** Core preview made for this card (`null`: none, or made for another card). */
+  preview: string | null;
+  /** The core posts synthetic input: buttons stay disabled (the core refuses approvals too). */
+  inputBusy: boolean;
+  onLost: (requestId: string) => void;
+}) {
   const [el, setEl] = useState<HTMLElement | null>(null);
-  const { armed, handlers } = useArming(el);
+  const { armed, handlers } = useArming(el, inputBusy);
   const [busy, setBusy] = useState(false);
-  const [tooFast, setTooFast] = useState(false);
+  const [tooFast, setTooFast] = useState<'too_fast' | 'input_busy' | null>(null);
   const [expired, setExpired] = useState(() => Date.now() >= card.expiresAt);
   useEffect(() => {
     const ms = card.expiresAt - Date.now();
@@ -106,7 +131,7 @@ function ConfirmBox({ card, onLost }: { card: ConfirmCard; onLost: (requestId: s
 
   const answer = async (approved: boolean) => {
     setBusy(true);
-    setTooFast(false);
+    setTooFast(null);
     const reply = confirmReply(
       await invoke<boolean>('agent_confirm', { requestId: card.requestId, approved }).then(
         (ok) => ({ ok: ok === true }),
@@ -116,7 +141,7 @@ function ConfirmBox({ card, onLost }: { card: ConfirmCard; onLost: (requestId: s
     // Transmise : la carte se ferme à l'événement `confirm_closed`.
     if (reply === 'sent') return;
     if (reply === 'lost') return onLost(card.requestId);
-    setTooFast(true);
+    setTooFast(reply);
     setBusy(false);
   };
   const titleId = `confirm-${card.requestId}`;
@@ -127,16 +152,23 @@ function ConfirmBox({ card, onLost }: { card: ConfirmCard; onLost: (requestId: s
         <Countdown expiresAt={card.expiresAt} />
       </header>
       <p className="confirm-summary">{card.summary}</p>
+      {preview && <img className="confirm-preview" src={preview} alt={fr.bubble.confirm.previewAlt} />}
       <p className="confirm-meta">
         {fmt(fr.bubble.confirm.risk, { risk: fr.risk[card.risk] })}
         {card.untrusted && <span className="tag tag-warn">{fr.bubble.confirm.untrusted}</span>}
       </p>
-      {tooFast && <p className="note note-error">{fr.bubble.confirm.tooFast}</p>}
+      {tooFast && <p className="note note-error">{tooFast === 'input_busy' ? fr.bubble.confirm.inputBusy : fr.bubble.confirm.tooFast}</p>}
       <div className="actions">
         <button type="button" className="btn" disabled={busy || expired || !armed} onClick={() => void answer(false)}>
           {fr.bubble.confirm.refuse}
         </button>
-        <button type="button" className="btn btn-primary" disabled={busy || expired || !armed} onClick={() => void answer(true)}>
+        <button
+          type="button"
+          className="btn btn-primary"
+          disabled={!approveEnabled({ busy, expired, armed, inputBusy })}
+          onKeyDown={blockEnter}
+          onClick={() => void answer(true)}
+        >
           {fr.bubble.confirm.approve}
         </button>
       </div>
@@ -181,6 +213,10 @@ export function Bubble() {
       if (e.payload.kind === 'utterance' && typeof e.payload.text === 'string') {
         dispatch({ kind: 'ui:heard', text: e.payload.text });
       }
+      // Shown apart: never taken as the owner's command.
+      if (e.payload.kind === 'unverifiedAnswer' && typeof e.payload.text === 'string') {
+        dispatch({ kind: 'ui:unverified', text: e.payload.text });
+      }
     });
     return () => void unlisten.then((f) => f());
   }, [dispatch]);
@@ -191,14 +227,15 @@ export function Bubble() {
   const shown = { ...ui, text };
   const visible = bubbleVisible(shown);
   const running = turnRunning(ui);
+  const inputBusy = useInputBusy(ui.screen.input);
 
   // Masquage automatique.
-  const armed = visible && ui.hideArmed && !hover && ui.confirm === null && ui.undo === null;
+  const armed = visible && ui.hideArmed && !hover && ui.confirm === null && ui.undo === null && ui.screen.fill === null;
   useEffect(() => {
     if (!armed) return;
     const timer = window.setTimeout(() => dispatch({ kind: 'ui:dismiss' }), HIDE_AFTER_MS);
     return () => window.clearTimeout(timer);
-  }, [armed, ui.turnId, ui.heard, dispatch]);
+  }, [armed, ui.turnId, ui.heard, ui.unverified, dispatch]);
 
   // « Annuler » proposé 30 s.
   const undoId = ui.undo?.callId;
@@ -261,6 +298,9 @@ export function Bubble() {
         </header>
 
         {ui.heard !== null && <p className="bubble-heard muted">{fmt(fr.bubble.heard, { text: ui.heard })}</p>}
+        {ui.unverified !== null && <p className="bubble-heard muted">{fmt(fr.bubble.unverified, { text: ui.unverified })}</p>}
+
+        <ScreenBubble screen={ui.screen} inputBusy={inputBusy} />
 
         {ui.suspicious && <p className="note note-warn">{fr.bubble.suspicious}</p>}
         {ui.notices.map((n) => (
@@ -284,6 +324,8 @@ export function Bubble() {
           <ConfirmBox
             key={ui.confirm.requestId}
             card={ui.confirm}
+            preview={previewFor(ui.screen, ui.confirm.requestId)}
+            inputBusy={inputBusy}
             onLost={(requestId) => dispatch({ kind: 'ui:confirm_lost', requestId })}
           />
         )}

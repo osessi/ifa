@@ -5,10 +5,13 @@ pub mod agent;
 pub mod approvals;
 pub mod brain;
 pub mod core_api;
+pub mod credentials;
 pub mod custom_providers;
 pub mod denied_apps;
+pub mod denied_sites;
 pub mod endpoints;
 pub mod protected;
+pub mod screen_api;
 pub mod voice;
 pub mod window;
 
@@ -455,6 +458,128 @@ async fn custom_provider_keys_status(
         .map_err(|e| e.to_string())
 }
 
+/// State of the two machine-control permissions, read without any prompt.
+#[tauri::command]
+fn screen_permissions(
+    window: tauri::Window,
+    core: State<'_, Arc<core_api::CoreApi>>,
+) -> Result<ifa_screen::PermissionStatus, String> {
+    check_settings_window(window.label())?;
+    Ok(core.screen().permissions_status())
+}
+
+/// The only path to a macOS permission prompt: the owner's click on « Autoriser » in the
+/// settings window. Runs on the main thread (synchronous command).
+#[tauri::command]
+fn screen_request_permission(
+    window: tauri::Window,
+    core: State<'_, Arc<core_api::CoreApi>>,
+    p: ifa_screen::Permission,
+) -> Result<(), String> {
+    check_settings_window(window.label())?;
+    core.screen().request_permission(p);
+    Ok(())
+}
+
+/// Opens the System Settings pane that grants `p`.
+#[tauri::command]
+fn screen_open_settings(
+    window: tauri::Window,
+    core: State<'_, Arc<core_api::CoreApi>>,
+    p: ifa_screen::Permission,
+) -> Result<(), String> {
+    check_settings_window(window.label())?;
+    core.screen().open_settings(p);
+    Ok(())
+}
+
+/// Denied sites as the core applies them (absent: unavailable, no screen session starts).
+#[tauri::command]
+fn denied_sites_get(
+    window: tauri::Window,
+    core: State<'_, Arc<core_api::CoreApi>>,
+) -> Result<Option<Vec<String>>, String> {
+    check_settings_window(window.label())?;
+    Ok(core.screen().denied_sites())
+}
+
+/// Saves the denied sites in the core's own file; returns the normalised hosts.
+#[tauri::command]
+async fn denied_sites_set(
+    window: tauri::Window,
+    core: State<'_, Arc<core_api::CoreApi>>,
+    hosts: Vec<String>,
+) -> Result<Vec<String>, String> {
+    check_settings_window(window.label())?;
+    core.screen().save_denied_sites(hosts).await
+}
+
+/// The bubble's Stop button: interrupts the running screen session.
+#[tauri::command]
+fn screen_stop(
+    window: tauri::Window,
+    core: State<'_, Arc<core_api::CoreApi>>,
+) -> Result<(), String> {
+    check_screen_stop_window(window.label())?;
+    core.screen().stop(None);
+    Ok(())
+}
+
+/// Stores a site credential (settings window only); the password goes to the vault only.
+#[tauri::command]
+async fn credential_set(
+    window: tauri::Window,
+    core: State<'_, Arc<core_api::CoreApi>>,
+    host: String,
+    account: String,
+    // Wiped on drop; never logged nor returned.
+    password: Zeroizing<String>,
+) -> Result<credentials::Credential, String> {
+    check_settings_window(window.label())?;
+    core.screen()
+        .set_credential(&host, &account, password)
+        .await
+}
+
+#[tauri::command]
+async fn credential_delete(
+    window: tauri::Window,
+    core: State<'_, Arc<core_api::CoreApi>>,
+    host: String,
+    account: String,
+) -> Result<(), String> {
+    check_settings_window(window.label())?;
+    core.screen().delete_credential(&host, &account).await
+}
+
+/// Stored credentials, without passwords (absent: index unavailable).
+#[tauri::command]
+fn credentials_list(
+    window: tauri::Window,
+    core: State<'_, Arc<core_api::CoreApi>>,
+) -> Result<Option<Vec<credentials::Credential>>, String> {
+    check_settings_window(window.label())?;
+    Ok(core.screen().credentials())
+}
+
+/// The owner's answer to a code asked in the bubble (`None`: refused), typed by the core.
+/// A value sent during synthetic input (or just after) is refused; the request stays open.
+#[tauri::command]
+fn screen_fill_answer(
+    window: tauri::Window,
+    core: State<'_, Arc<core_api::CoreApi>>,
+    request_id: String,
+    value: Option<Zeroizing<String>>,
+) -> Result<bool, String> {
+    check_screen_stop_window(window.label())?;
+    core.screen().answer_fill(&request_id, value)
+}
+
+/// Only the bubble shows the Stop button of a screen session.
+fn check_screen_stop_window(label: &str) -> Result<(), String> {
+    agent::check_window(label, &[agent::BUBBLE_LABEL])
+}
+
 #[cfg_attr(mobile, tauri::mobile_entry_point)]
 pub fn run() {
     let app = tauri::Builder::default()
@@ -499,7 +624,17 @@ pub fn run() {
                 )
                 .with_denied_apps_file(data_dir.join(denied_apps::FILE_NAME))
                 .with_custom_providers_file(data_dir.join(custom_providers::FILE_NAME))
-                .with_dashscope_file(data_dir.join(endpoints::DASHSCOPE_FILE_NAME)),
+                .with_dashscope_file(data_dir.join(endpoints::DASHSCOPE_FILE_NAME))
+                // Nothing runs before a session starts; none of these shows a prompt.
+                .with_screen(
+                    screen_api::ScreenApi::new(
+                        Arc::new(|| Ok(ifa_screen::default_screen())),
+                        Arc::from(ifa_screen::default_permissions()),
+                        Arc::from(ifa_screen::default_requester()),
+                    )
+                    .with_denied_sites_file(data_dir.join(denied_sites::FILE_NAME))
+                    .with_credentials_file(data_dir.join(credentials::FILE_NAME)),
+                ),
             );
             app.manage(Arc::new(activity::Activity::new(
                 Arc::from(ifa_platform::default_activity()),
@@ -510,7 +645,10 @@ pub fn run() {
                 let handle = handle.clone();
                 // Charge utile relayée telle quelle (l'interface la valide).
                 core.set_ui_sink(Box::new(move |kind, ev| {
-                    let _ = handle.emit(kind.event_name(), ev);
+                    let _ = match kind.only_window() {
+                        Some(window) => handle.emit_to(window, kind.event_name(), ev),
+                        None => handle.emit(kind.event_name(), ev),
+                    };
                 }));
             }
             let config = SupervisorConfig {
@@ -552,6 +690,22 @@ pub fn run() {
                 })
             });
             app.manage(supervisor);
+            // `screen.interrupted` to the brain (called from the mouse watch thread).
+            {
+                let handle = app.handle().clone();
+                app.state::<Arc<core_api::CoreApi>>()
+                    .screen()
+                    .set_brain_notifier(Box::new(move |method, params| {
+                        let handle = handle.clone();
+                        tauri::async_runtime::spawn(async move {
+                            if let Some(supervisor) = handle.try_state::<Supervisor>() {
+                                if let Err(e) = supervisor.notify(method, params).await {
+                                    log::debug!("{method} not sent to the brain: {e}");
+                                }
+                            }
+                        });
+                    }));
+            }
 
             // Voix : modèles dans <données de l'app>/models ; ONNX Runtime dans Frameworks/
             // du bundle, sinon à côté des modèles (développement).
@@ -615,6 +769,16 @@ pub fn run() {
             custom_provider_keys_status,
             dashscope_endpoint_set,
             dashscope_endpoint_get,
+            screen_permissions,
+            screen_request_permission,
+            screen_open_settings,
+            denied_sites_get,
+            denied_sites_set,
+            screen_stop,
+            credential_set,
+            credential_delete,
+            credentials_list,
+            screen_fill_answer,
             window::orb_place,
             window::orb_position,
             voice_cmd::voice_status,
@@ -729,6 +893,14 @@ mod tests {
     }
 
     #[test]
+    fn screen_stop_only_from_the_bubble() {
+        assert!(check_screen_stop_window("bubble").is_ok());
+        for label in ["orb", "ask", "settings", "enroll", ""] {
+            assert!(check_screen_stop_window(label).is_err(), "{label}");
+        }
+    }
+
+    #[test]
     fn denied_apps_set_only_from_settings_window() {
         assert!(check_denied_apps_window("settings").is_ok());
         for label in ["orb", "bubble", "ask", "main", ""] {
@@ -830,6 +1002,8 @@ mod tests {
                         "agent_undo",
                         "bubble_show",
                         "bubble_hide",
+                        "screen_stop",
+                        "screen_fill_answer",
                     ],
                 ),
             ),
@@ -861,6 +1035,14 @@ mod tests {
                         "custom_provider_keys_status",
                         "dashscope_endpoint_set",
                         "dashscope_endpoint_get",
+                        "screen_permissions",
+                        "screen_request_permission",
+                        "screen_open_settings",
+                        "denied_sites_get",
+                        "denied_sites_set",
+                        "credential_set",
+                        "credential_delete",
+                        "credentials_list",
                         "voice_status",
                         "voice_list_voices",
                         "voice_set_voice",

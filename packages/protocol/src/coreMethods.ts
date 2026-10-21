@@ -12,6 +12,95 @@ export const approvalActionSchema = z.object({
   params: z.record(z.string(), z.unknown()),
 });
 
+/**
+ * JSON-RPC error codes of the `screen.*` methods. `PermissionMissing` carries
+ * `data.permission` (`screenRecording` | `accessibility`), `Privacy` carries `data.reason`.
+ */
+export const ScreenErrorCode = {
+  /** No valid core-minted approval token for this exact action (shared with `system.*`). */
+  ApprovalRequired: -32024,
+  PermissionMissing: -32030,
+  Privacy: -32031,
+  StaleSnapshot: -32032,
+  SecureField: -32033,
+  IfaWindow: -32034,
+  Interrupted: -32035,
+  OutOfBounds: -32036,
+} as const;
+
+/** Longest text a `type` action may carry (`MAX_TYPED_CHARS` in `crates/ifa-screen`). */
+export const MAX_SCREEN_TYPED_CHARS = 2000;
+/** Longest `wait` action, in milliseconds (`MAX_WAIT_MS`). */
+export const MAX_SCREEN_WAIT_MS = 3000;
+/** Largest scroll per axis, in lines (`MAX_SCROLL_LINES`). */
+export const MAX_SCREEN_SCROLL_LINES = 50;
+
+const finite = z.number().finite();
+/** Action target: an element of the snapshot, or a point in pixels of the image sent to the model. */
+export const screenTargetSchema = z.discriminatedUnion('kind', [
+  z.object({ kind: z.literal('element'), id: z.number().int().nonnegative() }).strict(),
+  z.object({ kind: z.literal('point'), x: finite, y: finite }).strict(),
+]);
+const scrollLines = z.number().int().min(-MAX_SCREEN_SCROLL_LINES).max(MAX_SCREEN_SCROLL_LINES);
+/** One action on the screen (mirror of `ScreenAction` in `crates/ifa-screen`). */
+export const screenActionSchema = z.discriminatedUnion('kind', [
+  z
+    .object({
+      kind: z.literal('click'),
+      target: screenTargetSchema,
+      button: z.enum(['left', 'right']),
+      count: z.number().int().min(1).max(2),
+    })
+    .strict(),
+  z
+    .object({
+      kind: z.literal('type'),
+      text: z.string().min(1).max(MAX_SCREEN_TYPED_CHARS),
+      target: screenTargetSchema.nullable().optional(),
+    })
+    .strict(),
+  z.object({ kind: z.literal('key'), keys: z.string().min(1).max(64) }).strict(),
+  z
+    .object({
+      kind: z.literal('scroll'),
+      target: screenTargetSchema.nullable().optional(),
+      dx: scrollLines,
+      dy: scrollLines,
+    })
+    .strict(),
+  z.object({ kind: z.literal('drag'), from: screenTargetSchema, to: screenTargetSchema }).strict(),
+  z.object({ kind: z.literal('wait'), ms: z.number().int().min(0).max(MAX_SCREEN_WAIT_MS) }).strict(),
+]);
+export type ScreenAction = z.infer<typeof screenActionSchema>;
+
+export const screenRiskSchema = z.enum(['navigate', 'input', 'consequential', 'financial']);
+export type ScreenRisk = z.infer<typeof screenRiskSchema>;
+
+const permissionState = z.enum(['granted', 'denied', 'unsupported']);
+const rect = z.object({ x: z.number(), y: z.number(), w: z.number(), h: z.number() });
+/** Node of the accessibility tree sent to the model. */
+export const axNodeSchema = z.object({
+  id: z.number().int().nonnegative(),
+  role: z.string(),
+  label: z.string(),
+  value: z.string().nullable(),
+  secure: z.boolean(),
+  frame: rect,
+  enabled: z.boolean(),
+  focused: z.boolean(),
+  pressable: z.boolean(),
+  depth: z.number().int().nonnegative(),
+  inWebArea: z.boolean().optional(),
+  ancestorLabels: z.array(z.string()).optional(),
+  ancestorsTruncated: z.boolean().optional(),
+  altLabels: z.array(z.string()).optional(),
+  /** Text field of a window where a secret or code was typed: value withheld, image blacked out. */
+  masked: z.boolean().optional(),
+});
+export type AxNode = z.infer<typeof axNodeSchema>;
+const sessionId = z.string().min(1).max(128);
+const snapshotId = z.string().min(1).max(160);
+
 /** Méthodes que le cerveau appelle sur le cœur (cerveau → cœur). */
 export const coreMethods = {
   'secrets.get': {
@@ -92,6 +181,102 @@ export const coreMethods = {
   'hardware.probe': {
     params: noParams,
     result: hardwareInfoSchema,
+  },
+  /** Accounts stored for exactly the host of the snapshot page (never a password). */
+  'credentials.list': {
+    params: z.object({ sessionId, snapshotId }).strict(),
+    result: z.object({ accounts: z.array(z.string()) }),
+  },
+  /**
+   * The core types the stored credential of `account` for the exact host of the snapshot page
+   * (single https address, default port; both fields in a web area of that host): the account
+   * into `usernameElement` if given, then the password into the real password field
+   * `passwordElement`. Needs a Touch ID token bound to
+   * `{tool: 'screen.fill_credential', params: {snapshotId, account, passwordElement}}`.
+   */
+  'screen.fill_credential': {
+    params: z
+      .object({
+        sessionId,
+        snapshotId,
+        usernameElement: z.number().int().nonnegative().optional(),
+        passwordElement: z.number().int().nonnegative(),
+        account: z.string().min(1).max(254),
+        approval,
+      })
+      .strict(),
+    result: z.object({ changed: z.boolean() }),
+  },
+  /** The owner types a code in the bubble; the core types it into `element` (never the brain). */
+  'screen.fill_from_user': {
+    params: z
+      .object({
+        sessionId,
+        snapshotId,
+        element: z.number().int().nonnegative(),
+        prompt: z.string().min(1).max(120),
+      })
+      .strict(),
+    result: z.object({ filled: z.boolean() }),
+  },
+  /** Permission state, read without any prompt. */
+  'screen.permissions': {
+    params: noParams,
+    result: z.object({ screenRecording: permissionState, accessibility: permissionState }),
+  },
+  /** Opens the (single) screen session of a turn; a new session ends the previous one. */
+  'screen.session.start': {
+    params: z.object({ turnId: z.string().min(1).max(128) }).strict(),
+    result: z.object({ sessionId }),
+  },
+  'screen.session.end': {
+    params: z.object({ sessionId }).strict(),
+    result: ok,
+  },
+  /** Observes the screen. Only the latest snapshot is valid, for a single action. */
+  'screen.observe': {
+    params: z.object({ sessionId, image: z.boolean(), ax: z.boolean() }).strict(),
+    result: z.object({
+      snapshotId,
+      app: z.object({ bundleId: z.string().nullable(), name: z.string() }),
+      windowTitle: z.string().nullable(),
+      url: z.string().nullable(),
+      masked: z.boolean(),
+      image: z
+        .object({
+          mime: z.literal('image/jpeg'),
+          base64: z.string(),
+          width: z.number().int().positive(),
+          height: z.number().int().positive(),
+          /** Captured area in global points: node frames map into image pixels through it. */
+          region: rect,
+        })
+        .nullable(),
+      ax: z.array(axNodeSchema).nullable(),
+      axTruncated: z.boolean(),
+    }),
+  },
+  /** Risk of an action as the core classifies it. */
+  'screen.classify': {
+    params: z.object({ sessionId, snapshotId, action: screenActionSchema }).strict(),
+    result: z.object({ risk: screenRiskSchema, reason: z.string(), targetLabel: z.string().nullable() }),
+  },
+  /**
+   * Runs one action. The core classifies it again and raises the risk to `declaredRisk`;
+   * `consequential` needs a core-minted token (click or biometric) and `financial` a biometric
+   * one, bound to `{tool: 'screen.act', params: {snapshotId, action}}`.
+   */
+  'screen.act': {
+    params: z
+      .object({
+        sessionId,
+        snapshotId,
+        action: screenActionSchema,
+        declaredRisk: screenRiskSchema.optional(),
+        approval: approval.optional(),
+      })
+      .strict(),
+    result: z.object({ changed: z.boolean(), globalRatio: z.number(), localRatio: z.number().nullable() }),
   },
 } as const;
 

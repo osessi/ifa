@@ -411,7 +411,7 @@ describe('memory worker', () => {
         env.setNow(env.now() + DAY);
         await kicks(env, 2);
       }
-      expect(online.requests.filter((r) => r.messages[0]!.content.startsWith('Shorten'))).toHaveLength(0);
+      expect(online.requests.filter((r) => (r.messages[0]!.content as string).startsWith('Shorten'))).toHaveLength(0);
       for (const id of ids) expect(env.store.getEpisode(id)!.content).toBe(long);
       expect(env.pressure.map((p) => p.state)).toEqual(['critical', 'stalled', 'stalled', 'stalled', 'stalled']);
     });
@@ -464,7 +464,7 @@ describe('memory worker', () => {
       env.setNow(env.now() + 3_600_000);
       await kicks(env, 1);
       expect(env.pressure.map((p) => p.state)).toEqual(['critical', 'condensing']);
-      const shorten = () => online.requests.filter((r) => r.messages[0]!.content.startsWith('Shorten')).length;
+      const shorten = () => online.requests.filter((r) => (r.messages[0]!.content as string).startsWith('Shorten')).length;
       expect(shorten()).toBe(3);
 
       // A restart does not start another round within the day.
@@ -513,7 +513,7 @@ describe('memory worker', () => {
       env.setNow(env.now() + DAY);
       await kicks(env, 2);
       expect(env.store.getEpisode(plain)!.content).toBe(long);
-      expect(online.requests.filter((r) => r.messages[0]!.content.startsWith('Shorten'))).toHaveLength(1);
+      expect(online.requests.filter((r) => (r.messages[0]!.content as string).startsWith('Shorten'))).toHaveLength(1);
     });
 
     it('stops_retrying_an_episode_after_three_refusals', async () => {
@@ -527,12 +527,12 @@ describe('memory worker', () => {
         await env.tick(20_000);
       }
       // One try a round (a day), three in all; the other calls are the daily summaries.
-      expect(online.requests.filter((r) => r.messages[0]!.content.startsWith('Shorten')).length).toBe(3);
+      expect(online.requests.filter((r) => (r.messages[0]!.content as string).startsWith('Shorten')).length).toBe(3);
     });
 
     /** Obeys the "at most N characters" target, keeping no number and no name it was not given. */
     const obey: FakeStep = (req) => {
-      const n = Number(/at most (\d+) characters/.exec(req.messages[0]!.content)![1]);
+      const n = Number(/at most (\d+) characters/.exec(req.messages[0]!.content as string)![1]);
       return say(`${'Réunion budget '.repeat(n).slice(0, n - 1)}.`);
     };
     const lengths = (db: ReturnType<typeof setup>['db']) =>

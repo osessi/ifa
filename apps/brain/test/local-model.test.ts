@@ -313,6 +313,26 @@ describe('LocalLlama', () => {
     expect(fake.loads).toEqual([]);
   });
 
+  it('local_model_rejects_images', async () => {
+    const fake = fakeBackend({ agent: [reply({ response: 'never' })] });
+    const local = new LocalLlama({
+      modelsDir: modelsDirWith(cpuS.file),
+      model: cpuS,
+      tier: 'cpu-s',
+      hardware: hw,
+      residency: 'resident',
+      backend: fake.backend,
+    });
+    const image = { type: 'image' as const, mime: 'image/jpeg' as const, data: 'AAAA' };
+    const error = await local
+      .complete(request({ messages: [{ role: 'user', content: [{ type: 'text', text: 'look' }, image] }] }))
+      .catch((e: unknown) => e);
+    expect(error).toBeInstanceOf(ModelError);
+    expect((error as ModelError).code).toBe('provider');
+    expect((error as ModelError).message).toBe('le modèle local ne voit pas les images');
+    expect(fake.calls).toEqual([]);
+  });
+
   it('disabled_never_loads', async () => {
     const fake = fakeBackend();
     const local = new LocalLlama({

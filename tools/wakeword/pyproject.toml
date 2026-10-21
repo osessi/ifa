@@ -1,0 +1,84 @@
+[project]
+name = "ifa-ww"
+version = "0.1.0"
+description = "Chaîne d'entraînement des modèles de mot d'éveil d'Ifa (outil de développement, non livré)."
+requires-python = ">=3.11.4,<3.12"
+# numpy et scipy ne sont pas des dépendances de base : `chatterbox` exige
+# numpy<2 et `tts` numpy>=2. Ils sont épinglés dans chaque extra et dans `dev`.
+# PyYAML (MIT) : configurations `configs/<modèle>.yaml`.
+dependencies = [
+    "pyyaml==6.0.3",
+]
+
+[project.optional-dependencies]
+# Synthèse des positifs. Piper (GPL-3.0) et espeak-ng (GPL, via kokoro-onnx) :
+# outils d'entraînement uniquement, jamais liés au produit ni livrés.
+tts = [
+    "numpy==2.4.6",
+    "scipy==1.17.1",
+    "onnxruntime==1.23.2",
+    "piper-tts==1.8.0",
+    "kokoro-onnx==0.6.1",
+    # onnx (Apache-2.0) : alignements phonème → échantillons de Piper
+    # (bornes des mots pour découper les positifs dans les phrases porteuses).
+    "onnx==1.19.1",
+]
+# Facultatif : exige torch==2.6.0 et numpy<2, incompatible avec `tts`, `train`
+# et `dev` (`uv run --no-dev --extra chatterbox …`).
+chatterbox = [
+    "chatterbox-tts==0.1.7",
+]
+# Entraînement et augmentation (pyroomacoustics : MIT, RIR synthétiques ;
+# soundfile : BSD-3, libsndfile LGPL-2.1 embarquée, lecture des mp3 de
+# Common Voice — outil d'entraînement uniquement, jamais livré ;
+# onnxruntime : mel + embedding openWakeWord, même version que le produit).
+train = [
+    "numpy==2.4.6",
+    "scipy==1.17.1",
+    "onnxruntime==1.23.2",
+    "pyroomacoustics==0.10.1",
+    "soundfile==0.14.0",
+    "torch==2.14.1",
+    # silero-vad (MIT) : seulement son fichier silero_vad.onnx (v6.2, même
+    # SHA-256 que l'app), pour les limites de parole de la règle de pause (eval).
+    "silero-vad==6.2.3",
+    # onnx (Apache-2.0) : écriture du classifieur exporté et de ses métadonnées.
+    "onnx==1.19.1",
+]
+# Référence du test de parité des caractéristiques (`pytest -m models`) :
+# openWakeWord (Apache-2.0), jamais livré ; ses modèles pré-entraînés
+# (CC BY-NC-SA) ne sont jamais téléchargés (`download_models` n'est pas appelé).
+parity = [
+    "numpy==2.4.6",
+    "scipy==1.17.1",
+    "onnxruntime==1.23.2",
+    "openwakeword==0.6.0",
+]
+
+[dependency-groups]
+dev = [
+    "numpy==2.4.6",
+    "scipy==1.17.1",
+    "onnxruntime==1.23.2",
+    "pyroomacoustics==0.10.1",
+    "pytest==9.1.1",
+    "soundfile==0.14.0",
+]
+
+[tool.uv]
+package = false
+conflicts = [
+    [{ extra = "chatterbox" }, { extra = "tts" }],
+    [{ extra = "chatterbox" }, { extra = "train" }],
+    [{ extra = "chatterbox" }, { extra = "parity" }],
+    [{ extra = "chatterbox" }, { group = "dev" }],
+]
+
+[tool.pytest.ini_options]
+testpaths = ["tests"]
+pythonpath = ["."]
+addopts = "-p no:cacheprovider -m 'not tts'"
+markers = [
+    "tts: vraie synthèse (modèles Piper / Kokoro téléchargés, extra tts) ; exclu par défaut, `pytest -m tts`",
+    "models: modèles mel / embedding openWakeWord requis (IFA_MODELS_DIR) ; ignoré sans eux",
+]

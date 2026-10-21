@@ -15,6 +15,7 @@ tauri-build = { version = "2", features = [] }
 ifa-vault = { path = "../../../crates/ifa-vault" }
 ifa-platform = { path = "../../../crates/ifa-platform" }
 ifa-voice = { path = "../../../crates/ifa-voice" }
+ifa-screen = { path = "../../../crates/ifa-screen" }
 tauri = { version = "2", features = ["macos-private-api"] }
 tauri-plugin-single-instance = "2"
 tauri-plugin-log = "2"
@@ -32,6 +33,9 @@ sha2 = "0.10"
 hex = "0.4"
 url = "2"
 crossbeam-channel = "0.5.17"
+# Screen sessions: image sent to the brain, and the confirmation preview cropped from it.
+base64 = "0.22"
+image = { version = "0.25", default-features = false, features = ["jpeg"] }
 
 # Autorisation du micro (AVCaptureDevice) : lue explicitement, car un micro refusé livre des
 # zéros sans erreur.
@@ -45,4 +49,6 @@ objc2-local-authentication = { version = "0.3.2", default-features = false, feat
 
 [dev-dependencies]
 tempfile = "3"
+# Simulated screen for the screen session tests (no OS call, no prompt).
+ifa-screen = { path = "../../../crates/ifa-screen", features = ["fakes"] }
 tokio = { version = "1", features = ["process", "io-util", "sync", "time", "rt-multi-thread", "macros", "test-util"] }

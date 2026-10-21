@@ -101,7 +101,7 @@ function seedFact(h: Harness, statement: string, flags = CLEAN, validFrom: numbe
   }).id;
 }
 
-const userText = (req: RecordedRequest) => (req.messages.find((m) => m.role === 'user') as Extract<ChatMessage, { role: 'user' }>).content;
+const userText = (req: RecordedRequest) => (req.messages.find((m) => m.role === 'user') as Extract<ChatMessage, { role: 'user' }>).content as string;
 const recallDeps = (h: Harness, embedder: Embedder | null = null) => ({
   db: h.db,
   index: null,

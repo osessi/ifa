@@ -216,13 +216,7 @@ fn with_user_voice(echo: &[f32], echo_db: f32) -> (Vec<f32>, Vec<f32>, usize) {
 }
 
 fn segment(pcm: Vec<f32>) -> Segment {
-    let speech_ms = pcm.len() as u64 * 1000 / u64::from(SAMPLE_RATE);
-    Segment {
-        pcm,
-        start_ms: 0,
-        truncated: false,
-        speech_ms,
-    }
+    Segment::whole(pcm, false)
 }
 
 /// « Fa, stop » dit pendant qu'Ifa parle, au même niveau que l'écho et 6 dB en dessous : après annulation, `TranscriptWake` en mode parole entend l'interruption ;

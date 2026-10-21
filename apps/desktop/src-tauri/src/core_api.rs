@@ -26,6 +26,7 @@ use crate::custom_providers::{self, CustomProvider, CustomProviders};
 use crate::denied_apps::{self, DeniedApps};
 use crate::endpoints::{self, Dashscope};
 use crate::protected::{self, Confirms, CONFIRM_WINDOW};
+use crate::screen_api::ScreenApi;
 
 /// Code JSON-RPC : le cerveau demande un secret hors de la liste blanche.
 pub const SECRET_NOT_ALLOWED: i64 = -32010;
@@ -68,11 +69,13 @@ pub struct CoreApi {
     /// Dossier personnel, pour afficher les chemins en `~/…`.
     home: Option<PathBuf>,
     /// Relais des événements de l'agent vers l'interface.
-    ui: OnceLock<UiSink>,
+    ui: Arc<OnceLock<UiSink>>,
     /// Voix d'Ifa : lit à voix haute les réponses `voice.reply` du cerveau.
     voice: OnceLock<VoiceSink>,
     /// The agent's running turn, tracked from its events ("Fa, stop" cancels it).
     turns: Mutex<Turns>,
+    /// Screen sessions (`screen.*`).
+    screen: Arc<ScreenApi>,
 }
 
 /// Turns remembered in start order: enough to recognise a late event from a recent turn.
@@ -134,15 +137,34 @@ pub enum UiEvent {
     LocalModelProgress,
     /// `memory.pressure`: storage is short (numbers only; the text comes from i18n).
     MemoryPressure,
+    /// Preview of a screen action confirmation (`confirm_preview`): for the bubble only.
+    AgentPreview,
+    /// Code asked to the owner (`fill_request`): for the bubble only.
+    FillRequest,
+    /// Synthetic input started or stopped (`screen_input`): for the bubble only.
+    ScreenInput,
 }
 
 impl UiEvent {
     /// Nom de l'événement Tauri émis vers les fenêtres.
     pub fn event_name(self) -> &'static str {
         match self {
-            UiEvent::Agent => "agent-event",
+            UiEvent::Agent
+            | UiEvent::AgentPreview
+            | UiEvent::FillRequest
+            | UiEvent::ScreenInput => "agent-event",
             UiEvent::LocalModelProgress => "models-local-progress",
             UiEvent::MemoryPressure => "memory-pressure",
+        }
+    }
+
+    /// The only window that receives it, if not all of them.
+    pub fn only_window(self) -> Option<&'static str> {
+        match self {
+            UiEvent::AgentPreview | UiEvent::FillRequest | UiEvent::ScreenInput => {
+                Some(crate::agent::BUBBLE_LABEL)
+            }
+            _ => None,
         }
     }
 }
@@ -158,6 +180,7 @@ pub(crate) fn invalid_params() -> InboundError {
     InboundError {
         code: -32602,
         message: "Invalid params".into(),
+        data: None,
     }
 }
 
@@ -175,6 +198,7 @@ pub(crate) fn platform_error(e: PlatformError) -> InboundError {
     InboundError {
         code,
         message: e.to_string(),
+        data: None,
     }
 }
 
@@ -261,10 +285,31 @@ impl CoreApi {
             dashscope_file: None,
             dashscope_lock: tokio::sync::Mutex::new(()),
             home: std::env::var_os("HOME").map(PathBuf::from),
-            ui: OnceLock::new(),
+            ui: Arc::default(),
             voice: OnceLock::new(),
             turns: Mutex::new(Turns::default()),
+            screen: Arc::new(ScreenApi::unsupported()),
         }
+    }
+
+    /// Screen sessions of this core (by default: no machine control).
+    pub fn with_screen(mut self, mut screen: ScreenApi) -> Self {
+        screen.vault = Some(self.vault.clone());
+        let ui = self.ui.clone();
+        let input_events = Box::new(move |ev| {
+            if let Some(sink) = ui.get() {
+                sink(UiEvent::ScreenInput, ev);
+            }
+        });
+        if screen.shared.input_events.set(input_events).is_err() {
+            log::warn!("screen input relay already set");
+        }
+        self.screen = Arc::new(screen);
+        self
+    }
+
+    pub fn screen(&self) -> &Arc<ScreenApi> {
+        &self.screen
     }
 
     /// Dossier personnel utilisé pour l'affichage des chemins.
@@ -291,6 +336,8 @@ impl CoreApi {
     /// The brain is not ready (starting, restarting, failed): its running turn is forgotten.
     pub fn reset_turns(&self) {
         self.turns.lock().unwrap_or_else(|e| e.into_inner()).reset();
+        // No turn survives, so neither does its screen session.
+        self.screen.end_current();
     }
 
     /// Branche la voix (une seule fois).
@@ -517,6 +564,8 @@ impl CoreApi {
             .map_err(|e| format!("enregistrement impossible : {e}"))?;
         *self.denied_apps.write().unwrap_or_else(|e| e.into_inner()) =
             DeniedApps::Loaded(ids.clone());
+        // The running screen session was built with the previous list.
+        self.screen.rules_changed();
         Ok(ids)
     }
 
@@ -525,6 +574,7 @@ impl CoreApi {
         let denied = |message: &str| InboundError {
             code: APP_DENIED,
             message: message.into(),
+            data: None,
         };
         match &*self.denied_apps.read().unwrap_or_else(|e| e.into_inner()) {
             DeniedApps::Loaded(ids) if ids.contains(&bundle_id.to_lowercase()) => {
@@ -558,7 +608,21 @@ impl CoreApi {
             .lock()
             .unwrap_or_else(|e| e.into_inner())
             .observe(&ev);
+        // A turn that ends ends its screen session.
+        let kind = ev.get("kind").and_then(Value::as_str);
+        if matches!(kind, Some("done" | "error"))
+            || ev.get("state").and_then(Value::as_str) == Some("done")
+        {
+            if let Some(turn) = ev.get("turnId").and_then(Value::as_str) {
+                self.screen.end_turn(turn);
+            }
+        }
+        // The preview of a screen action is the core's alone.
+        ev.remove("preview");
+        let mut preview = None;
         match ev.get("kind").and_then(Value::as_str) {
+            // Core-only events: never relayed from the brain.
+            Some("confirm_preview" | "fill_request" | "fill_closed" | "screen_input") => return,
             Some("confirm") => {
                 let Some(request_id) = ev
                     .get("requestId")
@@ -577,14 +641,23 @@ impl CoreApi {
                             params: Value,
                         }
                         // Lecture des métadonnées d'un élément local : brève, faite sur place
-                        // pour garder l'ordre des événements.
+                        // pour garder l'ordre des événements. A screen action is described
+                        // from the current snapshot, unless an action holds the session.
                         let described = parse::<Action>(action).and_then(|a| {
-                            protected::describe(
-                                self.system.as_ref(),
-                                self.home.as_deref(),
-                                &a.tool,
-                                a.params,
-                            )
+                            if a.tool == "screen.act" {
+                                let d = self.screen.describe_act(a.params, false)?;
+                                preview = d.preview;
+                                // The core's risk, not the brain's.
+                                ev.insert("risk".into(), json!(confirm_risk(d.risk)));
+                                Ok(d.described)
+                            } else {
+                                protected::describe(
+                                    self.system.as_ref(),
+                                    self.home.as_deref(),
+                                    &a.tool,
+                                    a.params,
+                                )
+                            }
                         });
                         match described {
                             Ok(d) => {
@@ -627,9 +700,29 @@ impl CoreApi {
                     self.confirms.close(id);
                 }
             }
+            // Brain text shown in the bubble: no invisible or bidi control, bounded.
+            Some("screen") => {
+                if let Some(summary) = ev.get("summary").and_then(Value::as_str) {
+                    let clean = protected::display_text(summary, protected::TEXT_MAX_CHARS);
+                    ev.insert("summary".into(), Value::String(clean));
+                }
+            }
             _ => {}
         }
+        let ids = (ev.get("turnId").cloned(), ev.get("requestId").cloned());
         self.forward(UiEvent::Agent, Value::Object(ev));
+        // The preview follows the card, rendered off the reader task, to the bubble only.
+        if let (Some(src), (Some(turn), Some(request))) = (preview, ids) {
+            let ui = self.ui.clone();
+            self.screen.spawn_preview(src, move |preview| {
+                if let Some(sink) = ui.get() {
+                    sink(
+                        UiEvent::AgentPreview,
+                        json!({ "kind": "confirm_preview", "turnId": turn, "requestId": request, "preview": preview }),
+                    );
+                }
+            });
+        }
     }
 
     /// Clic de l'utilisateur sur une demande relayée : rend les paramètres d'`agent.confirm`
@@ -644,6 +737,11 @@ impl CoreApi {
         approved: bool,
         now: Instant,
     ) -> Result<Value, String> {
+        // Synthetic events could reach the bubble: only a refusal goes through meanwhile
+        // (the card stays).
+        if approved && !self.screen.input_quiet(now) {
+            return Err(crate::screen_api::SYNTHETIC_INPUT_ERROR.into());
+        }
         let digest = self
             .confirms
             .take(request_id, approved, now)
@@ -672,6 +770,7 @@ impl CoreApi {
             None => Err(InboundError {
                 code: APPROVAL_REQUIRED,
                 message: "approbation requise".into(),
+                data: None,
             }),
         }
     }
@@ -907,8 +1006,15 @@ impl CoreApi {
         } = parse(params)?;
         let sys = self.system.clone();
         let home = self.home.clone();
+        let screen = self.screen.clone();
         let described = tokio::task::spawn_blocking(move || {
-            protected::describe(sys.as_ref(), home.as_deref(), &tool, params)
+            if tool == "screen.act" {
+                screen.describe_act(params, true).map(|d| d.described)
+            } else if tool == "screen.fill_credential" {
+                screen.describe_credential(params)
+            } else {
+                protected::describe(sys.as_ref(), home.as_deref(), &tool, params)
+            }
         })
         .await
         .map_err(|_| InboundError::internal())??;
@@ -956,6 +1062,7 @@ impl CoreApi {
             return Err(InboundError {
                 code: SECRET_NOT_ALLOWED,
                 message: "secret non autorisé".into(),
+                data: None,
             });
         }
         // Le trousseau système bloque le fil : hors du runtime asynchrone.
@@ -985,6 +1092,16 @@ impl CoreApi {
     }
 }
 
+/// Risk shown on a screen action's confirmation card, from the core's classification.
+fn confirm_risk(r: ifa_screen::ActionRisk) -> &'static str {
+    match r {
+        ifa_screen::ActionRisk::Navigate => "read",
+        ifa_screen::ActionRisk::Input => "local_write",
+        ifa_screen::ActionRisk::Consequential => "external",
+        ifa_screen::ActionRisk::Financial => "irreversible",
+    }
+}
+
 /// Seuls les noms d'entrée rendus par `provider_key_entry` sont servis.
 fn is_provider_entry(name: &str) -> bool {
     PROVIDERS
@@ -1009,6 +1126,22 @@ impl InboundHandler for CoreApi {
                 serde_json::to_value(app).map_err(|_| InboundError::internal())
             }
             m if m.starts_with("system.") => self.system_call(m, params).await,
+            "screen.fill_from_user" => {
+                self.screen
+                    .fill_from_user(params, |ev| self.forward(UiEvent::FillRequest, ev))
+                    .await
+            }
+            m if m.starts_with("screen.") || m == "credentials.list" => {
+                self.screen
+                    .request(
+                        m,
+                        params,
+                        &self.denied_apps,
+                        self.running_turn(),
+                        &self.approvals,
+                    )
+                    .await
+            }
             _ => Err(InboundError::method_not_found()),
         }
     }

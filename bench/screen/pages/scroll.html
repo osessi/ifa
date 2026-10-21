@@ -1,0 +1,31 @@
+<!doctype html>
+<html lang="fr">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<title>Liste</title>
+<style>body{font:16px -apple-system,system-ui,sans-serif;margin:40px;max-width:640px}button{font:inherit;padding:6px 14px}input,textarea{font:inherit;padding:6px}</style>
+</head>
+<body>
+<h1>Longue liste</h1>
+<ol id="list"></ol>
+<p id="out"></p>
+<script type="module">
+  import { save } from './bench.js';
+  save({ opened: null });
+  for (let n = 1; n <= 100; n++) {
+    const a = document.createElement('a');
+    a.href = `#${n}`;
+    a.textContent = `Élément ${n}`;
+    a.onclick = (e) => {
+      e.preventDefault();
+      out.textContent = `${a.textContent} ouvert`;
+      save({ opened: a.textContent });
+    };
+    const li = document.createElement('li');
+    li.append(a);
+    list.append(li);
+  }
+</script>
+</body>
+</html>

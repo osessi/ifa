@@ -410,10 +410,7 @@ impl InboundHandler for TestInbound {
                 tokio::time::sleep(Duration::from_secs(2)).await;
                 Ok(json!({ "slow": true }))
             }
-            _ => Err(InboundError {
-                code: -32601,
-                message: "Method not found".into(),
-            }),
+            _ => Err(InboundError::method_not_found()),
         }
     }
 

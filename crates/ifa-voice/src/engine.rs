@@ -36,6 +36,12 @@
 //!      mot d'éveil, dont la commande ([`WakeMatch::Wake`]) est reprise telle quelle (pas de
 //!      seconde transcription) → [`VoiceEvent::Utterance`]. « Ifa » seul ouvre une fenêtre de
 //!      suite ([`EngineCfg::follow_up`]) ;
+//!    - mode normal with a wake-first detector ([`WakeDetector::before_speaker`], `OwwWake`):
+//!      the detector runs first and nothing is embedded unless it hears the wake word alone
+//!      (pause rule); « Ifa » then opens the follow-up window, where the voice is verified on
+//!      « Ifa » + command and on the command alone. The detector is fed every frame the
+//!      segmenter receives ([`WakeDetector::feed`]), restarted after a gap (deaf, push-to-talk)
+//!      and stopped at the end of the source;
 //!    - mode parole (Ifa parle) : empreinte au seuil [`EngineCfg::stop_threshold`] (n'importe
 //!      quelle voix humaine peut interrompre Ifa, voir [`STOP_THRESHOLD`]), puis détecteur en
 //!      mode parole : seul [`WakeMatch::Stop`] compte → `player.stop()`, les phrases en attente
@@ -106,6 +112,7 @@
 //! un segment, la parole d'Ifa, un pousser-pour-parler ou une fenêtre de suite.
 
 use crate::tts::{PlayHandle, Player, RefTap, Synth};
+use crate::wake::after_wake_word;
 use crate::{
     contains_stop, match_prefix, reference_start, stt, verify, verify_segment, AudioSource,
     EchoCanceller, Embedder, EnergyGate, Lang, ProbSource, Segment, Segmenter, SegmenterCfg,
@@ -229,6 +236,9 @@ pub struct EngineCfg {
     pub segmenter: SegmenterCfg,
     /// Durée d'attente de la commande après « Ifa » seul.
     pub follow_up: Duration,
+    /// Follow-up window after a short « Ifa » not verified on arrival (wake-first detector,
+    /// under 0.75 s of voice): its voice is never judged alone, so the window is kept short.
+    pub short_follow_up: Duration,
     /// Seuil d'une voix jugée seule sur 0,75 à 1 s d'audio (calibré par utilisateur, défaut
     /// [`FOLLOW_UP_FLOOR`]).
     pub follow_up_floor: f32,
@@ -245,6 +255,7 @@ impl Default for EngineCfg {
             voice_id: String::new(),
             segmenter: SegmenterCfg::default(),
             follow_up: Duration::from_secs(6),
+            short_follow_up: Duration::from_secs(3),
             follow_up_floor: FOLLOW_UP_FLOOR,
             idle_unload: stt::DEFAULT_IDLE,
         }
@@ -632,6 +643,10 @@ struct FollowUp {
     deadline: Instant,
     /// Segment de « Ifa », vérifié avec la suite.
     wake: Segment,
+    /// Was the voice of `wake` verified on arrival? (No for a wake-first detector.)
+    verified: bool,
+    /// Voicing floor frozen when `wake` opened ([`Core::judge_floor`]).
+    floor: f32,
 }
 
 /// Contexte d'un segment, fixé à son ouverture.
@@ -705,6 +720,9 @@ struct Core {
     echo_level: f32,
     /// Dernière erreur émise (pas de répétition d'une erreur identique à chaque trame).
     last_error: Option<String>,
+    /// The wake detector follows the segmenter's stream: false until the first frame and after
+    /// a gap (frames not given to the segmenter), so the next frame restarts its stream.
+    wake_streaming: bool,
     housekeeping: Duration,
     next_housekeeping: Instant,
 }
@@ -753,6 +771,7 @@ impl Core {
             duck: Duck::default(),
             echo_level: 0.0,
             last_error: None,
+            wake_streaming: false,
             housekeeping,
             next_housekeeping: Instant::now() + housekeeping,
         }
@@ -1073,6 +1092,7 @@ impl Core {
         self.reference.pull(&mut reference, reference_start(at));
         let clean = self.aec.process(mic, &reference);
         if self.deaf() || self.print.is_none() {
+            self.wake_streaming = false;
             return;
         }
 
@@ -1097,6 +1117,7 @@ impl Core {
             }
         };
         if self.deaf() {
+            self.wake_streaming = false;
             return;
         }
         if self.aec.active() && clean_energy < SPEECH_OVER_ECHO * self.echo_level {
@@ -1119,9 +1140,12 @@ impl Core {
                 let ptt = self.ptt.take().expect("pousser-pour-parler en cours");
                 self.finish_push_to_talk(ptt, true);
             }
+            self.wake_streaming = false;
             return;
         }
 
+        // Before the segmenter: the segment this frame closes is then fully fed.
+        self.feed_wake(&clean);
         let was_open = self.segmenter.in_speech();
         let segment = self.segmenter.push(&clean, prob);
         let open = self.segmenter.in_speech();
@@ -1149,6 +1173,18 @@ impl Core {
             self.set_state(VoiceState::Listening);
         } else if !open {
             self.settle();
+        }
+    }
+
+    /// Gives the wake detector the frame the segmenter is about to receive (same stream),
+    /// restarting the detector's stream after a gap.
+    fn feed_wake(&mut self, frame: &[f32]) {
+        if !self.wake_streaming {
+            self.wake.start_stream();
+            self.wake_streaming = true;
+        }
+        if let Err(e) = self.wake.feed(frame) {
+            self.report(e);
         }
     }
 
@@ -1192,6 +1228,11 @@ impl Core {
         if let Some(ptt) = self.ptt.take() {
             self.finish_push_to_talk(ptt, false);
             return;
+        }
+        if std::mem::take(&mut self.wake_streaming) {
+            if let Err(e) = self.wake.end_stream() {
+                self.report(e);
+            }
         }
         let context = self.opened.take();
         if let (Some(segment), Some(context)) = (self.segmenter.flush(), context) {
@@ -1305,9 +1346,13 @@ impl Core {
         }
         if context.follow_up {
             if let Some(follow_up) = self.follow_up.take() {
-                self.finish_follow_up(follow_up.wake, segment);
+                self.finish_follow_up(follow_up, segment);
                 return;
             }
+        }
+        if self.wake.before_speaker() {
+            self.wake_first(segment);
+            return;
         }
         if let Some(score) = self.accept(&segment, true) {
             self.set_state(VoiceState::Transcribing);
@@ -1323,6 +1368,8 @@ impl Core {
                         self.follow_up = Some(FollowUp {
                             deadline: Instant::now() + self.cfg.follow_up,
                             wake: segment,
+                            verified: true,
+                            floor: self.judge_floor,
                         });
                         self.settle();
                         self.emit(VoiceEvent::AwaitingCommand);
@@ -1337,6 +1384,51 @@ impl Core {
                 Ok(_) => self.last_error = None,
                 Err(e) => self.report(e),
             }
+        }
+        self.settle();
+    }
+
+    /// Normal mode with a detector that runs before the voiceprint
+    /// ([`WakeDetector::before_speaker`]): no embedding unless the wake word is heard alone.
+    /// « Ifa » alone (too short for the voiceprint) opens the follow-up window unverified; the
+    /// voice is verified on « Ifa » + command joined, and on the command alone
+    /// ([`finish_follow_up`](Self::finish_follow_up)). A wake word with a command (a detector
+    /// that transcribes) is verified like any segment first.
+    fn wake_first(&mut self, segment: Segment) {
+        match self.wake.check(&segment) {
+            Ok(WakeMatch::Wake { command }) if command.trim().is_empty() => {
+                self.last_error = None;
+                // Same « short » test as `finish_follow_up`.
+                let speech = &segment.pcm[segment.speech_start.min(segment.pcm.len())..];
+                let window = match voiced_samples(speech, self.judge_floor) < FOLLOW_UP_MIN_SAMPLES
+                {
+                    true => self.cfg.short_follow_up,
+                    false => self.cfg.follow_up,
+                };
+                self.follow_up = Some(FollowUp {
+                    deadline: Instant::now() + window,
+                    wake: segment,
+                    verified: false,
+                    floor: self.judge_floor,
+                });
+                self.settle();
+                self.emit(VoiceEvent::AwaitingCommand);
+                return;
+            }
+            Ok(WakeMatch::Wake { command }) => {
+                self.last_error = None;
+                if let Some(score) = self.accept(&segment, true) {
+                    if !self.too_many_words(&segment.pcm, words(&command).len() + 1, score) {
+                        self.emit(VoiceEvent::Utterance {
+                            text: command,
+                            lang: lang_code(self.cfg.lang).into(),
+                            score,
+                        });
+                    }
+                }
+            }
+            Ok(_) => self.last_error = None,
+            Err(e) => self.report(e),
         }
         self.settle();
     }
@@ -1376,17 +1468,48 @@ impl Core {
     /// sous 1 s d'audio, au seuil que permet sa durée (refusée sous [`FOLLOW_UP_MIN_SAMPLES`],
     /// [`EngineCfg::follow_up_floor`] jusqu'à 1 s) ; au-delà, sa voix par fenêtres de 1 s au
     /// seuil d'acceptation, ou entière au seuil que permet sa durée s'il y en a moins de 1 s.
-    /// « Ifa » a déjà été jugé par fenêtres à son arrivée.
+    /// « Ifa » was judged by windows on arrival, except after a wake-first detector: then it
+    /// is judged here first, alone, like a follow-up, if it has at least 0.75 s of voice.
+    /// Audio before its speech is dropped.
     /// Sans ce second contrôle, le « Ifa » du propriétaire dominerait l'embedding et une autre
     /// voix pourrait dicter la commande. Le tout est transcrit ensemble.
-    fn finish_follow_up(&mut self, wake: Segment, follow_up: Segment) {
-        let mut pcm = wake.pcm;
+    fn finish_follow_up(&mut self, first: FollowUp, follow_up: Segment) {
+        let (wake, verified) = (first.wake, first.verified);
+        // Nothing from before the wake word's speech is judged or transcribed.
+        let wake_pcm = &wake.pcm[wake.speech_start.min(wake.pcm.len())..];
+        // « Ifa » not verified on arrival (wake-first detector) is judged alone only with at
+        // least 0.75 s of voice: under that, voices overlap and a normal « Ifa » (0.3-0.5 s)
+        // would be refused. Skipping it is safe: what must not pass is another voice's
+        // *command*, and the command is judged alone and joined below; another voice saying
+        // « Ifa » before the owner's command is the owner commanding.
+        let long = voiced_samples(wake_pcm, first.floor) >= FOLLOW_UP_MIN_SAMPLES;
+        let wake_score = if verified || !long {
+            Some(f32::INFINITY)
+        } else {
+            self.set_state(VoiceState::Verifying);
+            let pcm = wake_pcm.to_vec();
+            // The wake segment's own floor, frozen when it opened.
+            let floor = std::mem::replace(&mut self.judge_floor, first.floor);
+            let score = self.accept_follow_up(&Segment::whole(pcm, false));
+            self.judge_floor = floor;
+            score
+        };
+        let Some(wake_score) = wake_score else {
+            self.settle();
+            return;
+        };
+        let mut pcm = wake_pcm.to_vec();
+        let wake_len = pcm.len();
         pcm.extend_from_slice(&follow_up.pcm);
         let joined = Segment {
+            speech_end: wake_len + follow_up.speech_end,
             pcm,
-            start_ms: wake.start_ms,
+            start_ms: (wake.start_sample + wake.speech_start as u64) * 1000
+                / u64::from(SAMPLE_RATE),
+            start_sample: wake.start_sample + wake.speech_start as u64,
             truncated: follow_up.truncated,
             speech_ms: wake.speech_ms + follow_up.speech_ms,
+            speech_start: 0,
         };
         let Some(joined_score) = self.accept(&joined, false) else {
             self.settle();
@@ -1396,7 +1519,7 @@ impl Core {
             self.settle();
             return;
         };
-        self.transcribe_command(&joined, joined_score.min(score));
+        self.transcribe_command(&joined, joined_score.min(score).min(wake_score), !verified);
         self.settle();
     }
 
@@ -1407,27 +1530,26 @@ impl Core {
     }
 
     fn finish_push_to_talk(&mut self, ptt: PushToTalk, truncated: bool) {
-        self.finish_command(Segment {
-            speech_ms: ptt.speech_samples as u64 * 1000 / u64::from(SAMPLE_RATE),
-            pcm: ptt.pcm,
-            start_ms: 0,
-            truncated,
-        });
+        let mut segment = Segment::whole(ptt.pcm, truncated);
+        segment.speech_ms = ptt.speech_samples as u64 * 1000 / u64::from(SAMPLE_RATE);
+        self.finish_command(segment);
     }
 
     /// Commande sans mot d'éveil (pousser-pour-parler, fenêtre de suite) : empreinte, puis
     /// transcription.
     fn finish_command(&mut self, segment: Segment) {
         if let Some(score) = self.accept(&segment, true) {
-            self.transcribe_command(&segment, score);
+            self.transcribe_command(&segment, score, false);
         }
         self.settle();
     }
 
     /// Transcrit une commande acceptée : un mot d'éveil en tête est retiré ; une interruption
     /// ou une recopie de l'amorce ne donnent rien ; le texte est borné à
-    /// [`MAX_COMMAND_CHARS`](crate::wake::MAX_COMMAND_CHARS) caractères.
-    fn transcribe_command(&mut self, segment: &Segment, score: f32) {
+    /// [`MAX_COMMAND_CHARS`](crate::wake::MAX_COMMAND_CHARS) caractères. After a wake-first
+    /// « Ifa » (`after_wake`), only the text after the first wake word is kept, and nothing
+    /// without one: words said before it (maybe by another voice) never become the command.
+    fn transcribe_command(&mut self, segment: &Segment, score: f32, after_wake: bool) {
         self.set_state(VoiceState::Transcribing);
         match self
             .stt
@@ -1437,8 +1559,9 @@ impl Core {
                 self.last_error = None;
                 let spoken = words(&text).len();
                 let text = match match_prefix(&text, false) {
-                    WakeMatch::Wake { command } => command,
                     WakeMatch::Stop => String::new(),
+                    _ if after_wake => after_wake_word(&text).unwrap_or_default(),
+                    WakeMatch::Wake { command } => command,
                     WakeMatch::None if words(&text) == words(WAKE_PROMPT) => String::new(),
                     WakeMatch::None => crate::wake::capped(text.trim()),
                 };

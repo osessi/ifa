@@ -8,6 +8,7 @@ description = "Coffre de secrets (trousseau système) et amorçage de la clé de
 [dependencies]
 thiserror = "2"
 rand = "0.8"
+sha2 = "0.10"
 
 [target.'cfg(target_os = "macos")'.dependencies]
 keyring = { version = "3", features = ["apple-native"] }

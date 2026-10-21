@@ -1,0 +1,305 @@
+{
+  "version": 1,
+  "datasets": [
+    {
+      "id": "common_voice_fr",
+      "urls": [
+        "https://mozilladatacollective.com/datasets/cmn5zugst00w3nv07upovf2bg"
+      ],
+      "sha256": {},
+      "md5": {},
+      "license": "CC0-1.0",
+      "commercial_ok": true,
+      "use": "train",
+      "attribution": "Mozilla Common Voice, Scripted Speech 25.0 - French (CC0-1.0), distribué par Mozilla Data Collective. Téléchargement manuel : compte et acceptation des conditions requis (pas de rediffusion du jeu, pas de tentative d'identification des locuteurs). Sert aussi de corpus de textes FR. Licence vérifiée le 2026-10-20 sur la fiche du jeu (mozilladatacollective.com) ; prendre la version française la plus récente au moment de l'épinglage.",
+      "manual": true,
+      "clip_filter": null
+    },
+    {
+      "id": "mls_fr",
+      "urls": [
+        "https://dl.fbaipublicfiles.com/mls/mls_french_opus.tar.gz"
+      ],
+      "sha256": {},
+      "md5": {
+        "mls_french_opus.tar.gz": "b4716b2fd4f67b07c17c6b2a6068641f"
+      },
+      "license": "CC-BY-4.0",
+      "commercial_ok": true,
+      "use": "train",
+      "attribution": "Multilingual LibriSpeech (MLS), français, version opus. Pratap et al., 2020, « MLS: A Large-Scale Multilingual Dataset for Speech Research ». Licence CC BY 4.0 et liens vérifiés le 2026-10-20 sur https://www.openslr.org/94/ ; MD5 officiel : https://dl.fbaipublicfiles.com/mls/md5sum.txt. Split `test` réservé à l'évaluation.",
+      "manual": false,
+      "clip_filter": null
+    },
+    {
+      "id": "librispeech_360",
+      "urls": [
+        "https://www.openslr.org/resources/12/train-clean-360.tar.gz"
+      ],
+      "sha256": {},
+      "md5": {
+        "train-clean-360.tar.gz": "c0e676e450a7ff2f54aeade5171606fa"
+      },
+      "license": "CC-BY-4.0",
+      "commercial_ok": true,
+      "use": "train",
+      "attribution": "LibriSpeech ASR corpus, train-clean-360. Panayotov et al., 2015. Négatifs anglais (mélange FR/EN). Licence CC BY 4.0 et liens vérifiés le 2026-10-20 sur https://www.openslr.org/12/ ; MD5 officiel : https://www.openslr.org/resources/12/md5sum.txt.",
+      "manual": false,
+      "clip_filter": null
+    },
+    {
+      "id": "fsd50k",
+      "urls": [
+        "https://zenodo.org/records/4060432/files/FSD50K.dev_audio.zip?download=1",
+        "https://zenodo.org/records/4060432/files/FSD50K.dev_audio.z01?download=1",
+        "https://zenodo.org/records/4060432/files/FSD50K.dev_audio.z02?download=1",
+        "https://zenodo.org/records/4060432/files/FSD50K.dev_audio.z03?download=1",
+        "https://zenodo.org/records/4060432/files/FSD50K.dev_audio.z04?download=1",
+        "https://zenodo.org/records/4060432/files/FSD50K.dev_audio.z05?download=1",
+        "https://zenodo.org/records/4060432/files/FSD50K.eval_audio.zip?download=1",
+        "https://zenodo.org/records/4060432/files/FSD50K.eval_audio.z01?download=1",
+        "https://zenodo.org/records/4060432/files/FSD50K.metadata.zip?download=1",
+        "https://zenodo.org/records/4060432/files/FSD50K.doc.zip?download=1"
+      ],
+      "sha256": {},
+      "md5": {
+        "FSD50K.dev_audio.zip": "c480d119b8f7a7e32fdb58f3ea4d6c5a",
+        "FSD50K.dev_audio.z01": "faa7cf4cc076fc34a44a479a5ed862a3",
+        "FSD50K.dev_audio.z02": "8f9b66153e68571164fb1315d00bc7bc",
+        "FSD50K.dev_audio.z03": "1196ef47d267a993d30fa98af54b7159",
+        "FSD50K.dev_audio.z04": "d088ac4e11ba53daf9f7574c11cccac9",
+        "FSD50K.dev_audio.z05": "81356521aa159accd3c35de22da28c7f",
+        "FSD50K.eval_audio.zip": "6fa47636c3a3ad5c7dfeba99f2637982",
+        "FSD50K.eval_audio.z01": "3090670eaeecc013ca1ff84fe4442aeb",
+        "FSD50K.metadata.zip": "b9ea0c829a411c1d42adb9da539ed237",
+        "FSD50K.doc.zip": "3516162b82dc2945d3e7feba0904e800"
+      },
+      "license": "CC0-1.0 / CC-BY-3.0 par clip (jeu entier : CC-BY-4.0)",
+      "commercial_ok": true,
+      "use": "train",
+      "attribution": "FSD50K 1.0, Fonseca et al., 2022 (doi:10.5281/zenodo.4060432). Chaque clip garde la licence choisie par son auteur sur Freesound (CC0, CC BY, CC BY-NC, Sampling+) ; seuls les clips CC0 et CC BY sont retenus (filtre `fsd50k`, d'après dev/eval_clips_info_FSD50K.json, qui donne aussi l'auteur à créditer). Licences et MD5 vérifiés le 2026-10-20 sur https://zenodo.org/records/4060432.",
+      "manual": false,
+      "clip_filter": "fsd50k"
+    },
+    {
+      "id": "musan",
+      "urls": [
+        "https://www.openslr.org/resources/17/musan.tar.gz"
+      ],
+      "sha256": {},
+      "md5": {},
+      "license": "CC-BY-4.0 (jeu entier), licence par sous-dossier",
+      "commercial_ok": true,
+      "use": "train",
+      "attribution": "MUSAN, Snyder, Chen et Povey, 2015 (arXiv:1510.08484). Seuls `noise/` et `speech/` sont retenus, d'après le fichier LICENSE de chaque sous-dossier (domaine public, ou CC BY / domaine public fichier par fichier pour sound-bible) ; `music/` est exclu (filtre `musan`). Licence vérifiée le 2026-10-20 sur https://www.openslr.org/17/ ; pas de MD5 officiel publié.",
+      "manual": false,
+      "clip_filter": "musan"
+    },
+    {
+      "id": "openslr26_sim_rir",
+      "urls": [
+        "https://www.openslr.org/resources/26/sim_rir_16k.zip"
+      ],
+      "sha256": {
+        "sim_rir_16k.zip": "7a2c2e78ce03302bc7dfc1bd5a8a737b21d0776e89b9015f6e2e42300212f731"
+      },
+      "md5": {},
+      "license": "Apache-2.0",
+      "commercial_ok": true,
+      "use": "train",
+      "attribution": "Simulated Room Impulse Responses (OpenSLR 26), Ko et al., 2017, « A study on data augmentation of reverberant speech for robust speech recognition ». Version 16 kHz. Licence Apache 2.0 vérifiée le 2026-10-20 sur https://www.openslr.org/26/ ; pas de MD5 officiel publié.",
+      "manual": false,
+      "clip_filter": null
+    },
+    {
+      "id": "voxpopuli_fr",
+      "urls": [
+        "https://dl.fbaipublicfiles.com/voxpopuli/audios/fr_2020.tar"
+      ],
+      "sha256": {},
+      "md5": {},
+      "license": "CC0-1.0",
+      "commercial_ok": true,
+      "use": "eval",
+      "attribution": "VoxPopuli, Wang et al., 2021, audio non transcrit français (sessions 2020 du Parlement européen). Données CC0 (voir aussi la notice juridique du Parlement européen pour l'audio brut) ; le code et les modèles de VoxPopuli (CC BY-NC 4.0) ne sont pas utilisés. Longues prises de parole, uniquement pour mesurer les fausses détections par heure. Licence et URL (DOWNLOAD_BASE_URL/audios/<langue>_<année>.tar) vérifiées le 2026-10-20 sur https://github.com/facebookresearch/voxpopuli.",
+      "manual": false,
+      "clip_filter": null
+    },
+    {
+      "id": "librispeech_test_clean",
+      "urls": [
+        "https://www.openslr.org/resources/12/test-clean.tar.gz"
+      ],
+      "sha256": {
+        "test-clean.tar.gz": "39fde525e59672dc6d1551919b1478f724438a95aa55f874b576be21967e6c23"
+      },
+      "md5": {
+        "test-clean.tar.gz": "32fa31d27d2e1cad72775fee3f4849a9"
+      },
+      "license": "CC-BY-4.0",
+      "commercial_ok": true,
+      "use": "eval",
+      "attribution": "LibriSpeech ASR corpus, test-clean. Panayotov et al., 2015. Fausses détections par heure en anglais. Licence CC BY 4.0 et liens vérifiés le 2026-10-20 sur https://www.openslr.org/12/ ; MD5 officiel : https://www.openslr.org/resources/12/md5sum.txt.",
+      "manual": false,
+      "clip_filter": null
+    },
+    {
+      "id": "piper_fr_fr_gilles_low",
+      "urls": [
+        "https://huggingface.co/rhasspy/piper-voices/resolve/5041a7a49ae5b3a0f30e6837769eb03fdbb231bd/fr/fr_FR/gilles/low/fr_FR-gilles-low.onnx",
+        "https://huggingface.co/rhasspy/piper-voices/resolve/5041a7a49ae5b3a0f30e6837769eb03fdbb231bd/fr/fr_FR/gilles/low/fr_FR-gilles-low.onnx.json",
+        "https://huggingface.co/rhasspy/piper-voices/resolve/5041a7a49ae5b3a0f30e6837769eb03fdbb231bd/fr/fr_FR/gilles/low/MODEL_CARD"
+      ],
+      "sha256": {
+        "fr_FR-gilles-low.onnx": "5cd711846720e261c2a176f6924c198a7424d0a75dd4b0a5357a5fb9cb739285",
+        "fr_FR-gilles-low.onnx.json": "5a47cc0789e91267d17666bbec842dd92950669271a09023eb6970ee364cf88a",
+        "MODEL_CARD": "29d0964475ce042f5cd59c46bbd996fac785a84476c09d0973295d3528456974"
+      },
+      "md5": {
+        "fr_FR-gilles-low.onnx": "f984386d1f0927597f09a3ec10b11b5d",
+        "fr_FR-gilles-low.onnx.json": "38b1775fef8b9de50f15f63c5d8b8643",
+        "MODEL_CARD": "9317af9efdb0d9986d42357b180f06e2"
+      },
+      "license": "CC0-1.0 (CSS10 French) ; affiné depuis en_US-ryan-low (RyanSpeech, CC-BY-NC-SA-4.0)",
+      "commercial_ok": false,
+      "use": "eval",
+      "attribution": "Voix Piper fr_FR-gilles-low (rhasspy/piper-voices, révision épinglée), entraînée sur CSS10 French (Kyubyong Park, LibriVox, CC0 d'après la page Kaggle du jeu) mais affinée depuis la voix anglaise ryan-low, elle-même entraînée sur RyanSpeech (CC BY-NC-SA 4.0 d'après sa fiche) : poids dérivés d'un jeu non commercial, donc évaluation seulement (voix de test entière). Fiches MODEL_CARD lues le 2026-10-20.",
+      "manual": false,
+      "clip_filter": null
+    },
+    {
+      "id": "piper_fr_fr_mls_medium",
+      "urls": [
+        "https://huggingface.co/rhasspy/piper-voices/resolve/5041a7a49ae5b3a0f30e6837769eb03fdbb231bd/fr/fr_FR/mls/medium/fr_FR-mls-medium.onnx",
+        "https://huggingface.co/rhasspy/piper-voices/resolve/5041a7a49ae5b3a0f30e6837769eb03fdbb231bd/fr/fr_FR/mls/medium/fr_FR-mls-medium.onnx.json",
+        "https://huggingface.co/rhasspy/piper-voices/resolve/5041a7a49ae5b3a0f30e6837769eb03fdbb231bd/fr/fr_FR/mls/medium/MODEL_CARD"
+      ],
+      "sha256": {
+        "fr_FR-mls-medium.onnx": "0ed223f78466917f2bae05ee90096ce69ab1fdeb251f55590d0e7422d234e162",
+        "fr_FR-mls-medium.onnx.json": "252b0b0a6e4cc4949e23eccb956f9c779986c32f934f2f7e2191e5fdc2edca61",
+        "MODEL_CARD": "443ca90f1ed8e57d9fb802da6dc19c302d5d9b51ddbfbf27a17f3fb5c37ad154"
+      },
+      "md5": {
+        "fr_FR-mls-medium.onnx": "87831389d3ae92347d91e38b0c57add9",
+        "fr_FR-mls-medium.onnx.json": "be41a30aab03788f5e5c4fe51620ccbe",
+        "MODEL_CARD": "88d84c1c548aa27c1d119d2964f8fcf0"
+      },
+      "license": "CC-BY-4.0",
+      "commercial_ok": true,
+      "use": "train",
+      "attribution": "Voix Piper fr_FR-mls-medium (rhasspy/piper-voices, révision épinglée ; Michael Hansen), 125 locuteurs, entraînée de zéro sur Multilingual LibriSpeech French (OpenSLR 94, CC BY 4.0 : Pratap et al., 2020). Fiche MODEL_CARD lue le 2026-10-20. 26 locuteurs sont réservés au test (voices.json).",
+      "manual": false,
+      "clip_filter": null
+    },
+    {
+      "id": "piper_fr_fr_mls_1840_low",
+      "urls": [
+        "https://huggingface.co/rhasspy/piper-voices/resolve/5041a7a49ae5b3a0f30e6837769eb03fdbb231bd/fr/fr_FR/mls_1840/low/fr_FR-mls_1840-low.onnx",
+        "https://huggingface.co/rhasspy/piper-voices/resolve/5041a7a49ae5b3a0f30e6837769eb03fdbb231bd/fr/fr_FR/mls_1840/low/fr_FR-mls_1840-low.onnx.json",
+        "https://huggingface.co/rhasspy/piper-voices/resolve/5041a7a49ae5b3a0f30e6837769eb03fdbb231bd/fr/fr_FR/mls_1840/low/MODEL_CARD"
+      ],
+      "sha256": {
+        "fr_FR-mls_1840-low.onnx": "dcea3d495b760f168179b6bd27c7daefa1d8304ce6ec48867e42bae7cb2e507a",
+        "fr_FR-mls_1840-low.onnx.json": "294a643de0ae6a4a885d841d9b74470263efe35c81e7cf37dd43e2d663fbd8b3",
+        "MODEL_CARD": "2816c84deb72d3a46c0a6588852f7d4be16e8b76cac48c8d807c77f1a0df9044"
+      },
+      "md5": {
+        "fr_FR-mls_1840-low.onnx": "1873b5d95cb0aad9909d32d1747ae72b",
+        "fr_FR-mls_1840-low.onnx.json": "eb0a76447f47f9114f832b1a0da9a8b3",
+        "MODEL_CARD": "35d860ab0a8497966c73da525728e711"
+      },
+      "license": "CC-BY-4.0 (MLS French) ; affiné depuis en_US-ryan-low (RyanSpeech, CC-BY-NC-SA-4.0)",
+      "commercial_ok": false,
+      "use": "eval",
+      "attribution": "Voix Piper fr_FR-mls_1840-low (rhasspy/piper-voices, révision épinglée), locuteur 1840 de MLS French (CC BY 4.0), affinée depuis ryan-low (RyanSpeech, CC BY-NC-SA 4.0) : évaluation seulement ; le locuteur 1840 est donc aussi en test dans fr_FR-mls-medium. Fiches MODEL_CARD lues le 2026-10-20.",
+      "manual": false,
+      "clip_filter": null
+    },
+    {
+      "id": "piper_fr_fr_upmc_medium",
+      "urls": [
+        "https://huggingface.co/rhasspy/piper-voices/resolve/5041a7a49ae5b3a0f30e6837769eb03fdbb231bd/fr/fr_FR/upmc/medium/fr_FR-upmc-medium.onnx",
+        "https://huggingface.co/rhasspy/piper-voices/resolve/5041a7a49ae5b3a0f30e6837769eb03fdbb231bd/fr/fr_FR/upmc/medium/fr_FR-upmc-medium.onnx.json",
+        "https://huggingface.co/rhasspy/piper-voices/resolve/5041a7a49ae5b3a0f30e6837769eb03fdbb231bd/fr/fr_FR/upmc/medium/MODEL_CARD"
+      ],
+      "sha256": {
+        "fr_FR-upmc-medium.onnx": "9abb3800c199148897a9ed64e100d224f3de83579f100044174ad19418f1786f",
+        "fr_FR-upmc-medium.onnx.json": "e8636ec15dfd5d72db37a02cb5320a20f2b8d339f2a0e4337da64c58a33a5868",
+        "MODEL_CARD": "cf1ac7309e0e04bb159b7e6ae80bc8f66bfce9bdfb3e62ae93a6f57e210ab98a"
+      },
+      "md5": {
+        "fr_FR-upmc-medium.onnx": "6837ede9408c7e1b39fa4a126af9e865",
+        "fr_FR-upmc-medium.onnx.json": "574571ae93aba72dbd159582981037da",
+        "MODEL_CARD": "9a49df5c79d89290ac626ebe08f05830"
+      },
+      "license": "CC-BY-SA-4.0 (UPMC Pierre / Jessica) ; affiné depuis en_US-lessac-medium (Blizzard 2013, licence de recherche)",
+      "commercial_ok": false,
+      "use": "eval",
+      "attribution": "Voix Piper fr_FR-upmc-medium (rhasspy/piper-voices, révision épinglée), jeu marytts/upmc-pierre-data (CC BY-SA 4.0 d'après le dépôt GitHub), affinée depuis lessac-medium (Blizzard Challenge 2013, licence non commerciale) : évaluation seulement. Voix « other » des fixtures Rust de 2a. Fiches lues le 2026-10-20.",
+      "manual": false,
+      "clip_filter": null
+    },
+    {
+      "id": "kokoro_v1",
+      "urls": [
+        "https://github.com/thewh1teagle/kokoro-onnx/releases/download/model-files-v1.0/kokoro-v1.0.onnx",
+        "https://github.com/thewh1teagle/kokoro-onnx/releases/download/model-files-v1.0/voices-v1.0.bin"
+      ],
+      "sha256": {
+        "kokoro-v1.0.onnx": "7d5df8ecf7d4b1878015a32686053fd0eebe2bc377234608764cc0ef3636a6c5",
+        "voices-v1.0.bin": "bca610b8308e8d99f32e6fe4197e7ec01679264efed0cac9140fe9c29f1fbf7d"
+      },
+      "md5": {},
+      "license": "Apache-2.0 (poids Kokoro-82M) ; voix ff_siwis : CC-BY-4.0 (SIWIS)",
+      "commercial_ok": true,
+      "use": "train",
+      "attribution": "Kokoro-82M (hexgrad, poids Apache-2.0 d'après la fiche Hugging Face), export ONNX de kokoro-onnx (thewh1teagle, MIT), publication model-files-v1.0. Seule la voix ff_siwis sert : entraînée sur SIWIS French (Honnet et al., University of Edinburgh, CC BY 4.0 d'après VOICES.md et la page datashare.ed.ac.uk). Pas d'empreinte officielle publiée : SHA-256 épinglé au premier téléchargement. Vérifié le 2026-10-20.",
+      "manual": false,
+      "clip_filter": null
+    },
+    {
+      "id": "chatterbox_mtl",
+      "urls": [
+        "https://huggingface.co/ResembleAI/chatterbox/resolve/5bb1f6ee58e50c3b8d408bc82a6d3740c2db6e18/ve.pt",
+        "https://huggingface.co/ResembleAI/chatterbox/resolve/5bb1f6ee58e50c3b8d408bc82a6d3740c2db6e18/t3_mtl23ls_v2.safetensors",
+        "https://huggingface.co/ResembleAI/chatterbox/resolve/5bb1f6ee58e50c3b8d408bc82a6d3740c2db6e18/s3gen.pt",
+        "https://huggingface.co/ResembleAI/chatterbox/resolve/5bb1f6ee58e50c3b8d408bc82a6d3740c2db6e18/grapheme_mtl_merged_expanded_v1.json",
+        "https://huggingface.co/ResembleAI/chatterbox/resolve/5bb1f6ee58e50c3b8d408bc82a6d3740c2db6e18/conds.pt",
+        "https://huggingface.co/ResembleAI/chatterbox/resolve/5bb1f6ee58e50c3b8d408bc82a6d3740c2db6e18/Cangjie5_TC.json"
+      ],
+      "sha256": {
+        "ve.pt": "4b16d836bc598509860f6fa068165a8bb5e9ac84f05582dfcf278a5a372879f1",
+        "t3_mtl23ls_v2.safetensors": "b1237586127ce98e7800a68e49938eb5092846862aabcb6e17b2fda7889a6c75",
+        "s3gen.pt": "9b9ff07e60b20c136e2b1b3d7563a24604e8d2c4c267888d1ee929dd0151d2a3",
+        "grapheme_mtl_merged_expanded_v1.json": "69632f47220a788a52ce2661d096453c5655e9bf25289d89a8d832c46ee07dbf",
+        "conds.pt": "6552d70568833628ba019c6b03459e77fe71ca197d5c560cef9411bee9d87f4e",
+        "Cangjie5_TC.json": "7073fd9de919443ae88e0bd2449917a65fe54898a4413ed1edcc4b67f28bce8c"
+      },
+      "md5": {},
+      "license": "MIT",
+      "commercial_ok": true,
+      "use": "train",
+      "attribution": "Chatterbox Multilingual (Resemble AI, MIT d'après la fiche Hugging Face ResembleAI/chatterbox, révision épinglée ; sorties tatouées par Perth). Facultatif, désactivé par défaut ; voix clonées depuis des clips de Common Voice FR (CC0). SHA-256 : empreintes LFS publiées par Hugging Face. Vérifié le 2026-10-20.",
+      "manual": false,
+      "clip_filter": null
+    },
+    {
+      "id": "openwakeword_features",
+      "urls": [
+        "https://github.com/dscripka/openWakeWord/releases/download/v0.5.1/melspectrogram.onnx",
+        "https://github.com/dscripka/openWakeWord/releases/download/v0.5.1/embedding_model.onnx"
+      ],
+      "sha256": {
+        "melspectrogram.onnx": "ba2b0e0f8b7b875369a2c89cb13360ff53bac436f2895cced9f479fa65eb176f",
+        "embedding_model.onnx": "70d164290c1d095d1d4ee149bc5e00543250a7316b59f31d056cff7bd3075c1f"
+      },
+      "md5": {},
+      "license": "Apache-2.0",
+      "commercial_ok": true,
+      "use": "train",
+      "attribution": "openWakeWord v0.5.1 (David Scripka), modèles de caractéristiques partagés seulement : melspectrogram.onnx (export ONNX d'un mel-spectrogramme torchlibrosa à paramètres fixes) et embedding_model.onnx (réimplémentation de speech_embedding de Google, TFHub, Apache-2.0). Dépôt sous Apache-2.0 ; le README place les modèles de mots d'éveil pré-entraînés (jamais téléchargés ici) sous CC BY-NC-SA 4.0 sans nommer ces deux fichiers, et l'auteur n'a pas encore répondu aux demandes de clarification (issues GitHub 313, 338, 346, 348). Mêmes fichiers et SHA-256 que scripts/models.json (livrés avec l'app depuis l'étape 2a). Vérifié le 2026-10-20.",
+      "manual": false,
+      "clip_filter": null
+    }
+  ]
+}

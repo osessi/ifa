@@ -12,6 +12,7 @@ import { timeNowTool } from './time.js';
 import { ToolError, type SettingsReader, type ToolDeps, type ToolSpec } from './types.js';
 import { volumeTool } from './volume.js';
 import { weatherTool } from './weather.js';
+import { screenTools, type ScreenToolDeps } from '../screen/tools.js';
 
 export { ToolError, type SettingsReader, type ToolDeps };
 
@@ -35,9 +36,13 @@ export interface ToolRegistry {
 
 export const TOOL_NAME_RE = /^[a-z][a-z0-9_]{0,63}$/;
 
-/** Names of every registered tool, known without building the registry (memory extraction looks for them). */
+/**
+ * Names of every tool, known without building the registry (memory extraction looks for them).
+ * Includes the screen loop's internal `screen_credential`.
+ */
 export const TOOL_NAMES: readonly string[] = [
   'apps_open',
+  'computer_use',
   'files_move',
   'files_open',
   'files_reveal',
@@ -48,15 +53,22 @@ export const TOOL_NAMES: readonly string[] = [
   'memory_remember',
   'memory_search',
   'music_play',
+  'screen_credential',
+  'screen_look',
   'screen_time',
   'system_volume',
   'time_now',
   'weather_get',
 ];
 
-/** Outils de l'étape 3, et ceux de la mémoire si `deps.memory`. Aucun n'atteint l'OS ni le réseau autrement que par `deps`. */
-export function createRegistry(deps: ToolDeps): ToolRegistry {
+/**
+ * Outils de l'étape 3, plus `computer_use` et `screen_look` avec `screen`, et ceux de la mémoire si
+ * `deps.memory`. Aucun n'atteint l'OS ni le réseau autrement que par `deps`.
+ */
+export function createRegistry(deps: ToolDeps, screen?: ScreenToolDeps): ToolRegistry {
+  let names: string[] = [];
   const tools: AnyToolSpec[] = [
+    ...(screen ? screenTools(deps, screen, appsOpenTool(deps), () => names) : []),
     timeNowTool(deps),
     weatherTool(deps),
     filesSearchTool(deps),
@@ -77,6 +89,7 @@ export function createRegistry(deps: ToolDeps): ToolRegistry {
     if (!TOOL_NAMES.includes(tool.name)) throw new Error(`tool missing from TOOL_NAMES: ${tool.name}`);
     byName.set(tool.name, tool);
   }
+  names = tools.map((t) => t.name);
   const schemas = tools.map((tool) => {
     const { $schema: _ignored, ...parameters } = z.toJSONSchema(tool.input, { io: 'input' }) as Record<string, unknown>;
     if (parameters.type !== 'object') throw new Error(`entrée non objet : ${tool.name}`);

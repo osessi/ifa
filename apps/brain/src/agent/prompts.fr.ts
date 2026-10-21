@@ -77,6 +77,10 @@ export const AGENT_VOICE_ERRORS_FR = {
   bad_key: 'La clé du fournisseur est absente ou refusée.',
   step_limit: 'Je n’ai pas pu terminer.',
   internal: 'Je n’ai pas pu répondre. Réessayez.',
+  interrupted: 'D’accord, j’arrête.',
+  no_screen_permission: 'Je n’ai pas l’autorisation de contrôler l’écran. Ouvrez les réglages.',
+  screen_unchanged: 'L’écran ne change pas, j’arrête.',
+  screen_refused: 'Je ne peux pas agir sur cet écran.',
 } as const;
 
 /** Spoken instead of a reply drawn from suspicious external content (never read verbatim). */

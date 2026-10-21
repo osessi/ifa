@@ -461,7 +461,7 @@ describe('memory extraction', () => {
 
     const msg = model.requests[0]!.messages;
     expect(msg).toHaveLength(1);
-    const user = msg[0]!.content;
+    const user = msg[0]!.content as string;
     const opens = [...user.matchAll(/<ifa:donnees-externes source="memory_episode" id="([0-9a-f]{12})">/g)];
     expect(opens).toHaveLength(1);
     const nonce = opens[0]![1]!;

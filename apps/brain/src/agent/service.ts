@@ -9,6 +9,9 @@ import { MemoryService } from '../memory/service.js';
 import { readMemorySettings } from '../memory/settings.js';
 import type { Db } from '../db/open.js';
 import { ConfirmBroker } from '../legba/confirm.js';
+import { loadPolicy } from '../legba/policy.js';
+import { loadLocalOnlySources } from '../legba/untrusted.js';
+import { ScreenInterrupts } from '../screen/loop.js';
 import { log } from '../log.js';
 import type { CloudModelConfig } from '../models/cloud.js';
 import { modelInfo, readCustomModels, resolveApiKey, type KeySource } from '../models/custom.js';
@@ -112,6 +115,8 @@ export class AgentService {
   private readonly undoStore: UndoStore;
   private readonly clients: ModelClients;
   private readonly registry: ToolRegistry;
+  /** `screen.interrupted`, routed to the screen task that owns the session. */
+  private readonly interrupts = new ScreenInterrupts();
   private readonly listeners: DoneListener[] = [];
   private readonly now: () => Date;
   private current: RunningTurn | null = null;
@@ -171,15 +176,27 @@ export class AgentService {
       now: () => this.now().getTime(),
       ...(opts.timeZone ? { timeZone: opts.timeZone } : {}),
     });
-    this.registry = createRegistry({
-      memory: this.memory,
-      core: opts.server,
-      fetch: opts.fetch ?? ((...args) => globalThis.fetch(...args)),
-      settings: this.settings,
-      now: this.now,
-      ...(opts.timeZone ? { timeZone: opts.timeZone } : {}),
-      ...(opts.home ? { home: opts.home } : {}),
-    });
+    this.registry = createRegistry(
+      {
+        memory: this.memory,
+        core: opts.server,
+        fetch: opts.fetch ?? ((...args) => globalThis.fetch(...args)),
+        settings: this.settings,
+        now: this.now,
+        ...(opts.timeZone ? { timeZone: opts.timeZone } : {}),
+        ...(opts.home ? { home: opts.home } : {}),
+      },
+      {
+        db: this.db,
+        broker: this.broker,
+        emit,
+        keys: opts.keys,
+        clients: this.clients,
+        interrupts: this.interrupts,
+        policy: () => loadPolicy(this.db, opts.home),
+        localOnlySources: () => loadLocalOnlySources(this.db),
+      },
+    );
   }
 
   /** Après `brain.init` : modèle local du palier, chargé en arrière-plan s'il est résident. */
@@ -228,6 +245,11 @@ export class AgentService {
   /** Réponse à une demande de confirmation ; `approval` : jeton émis par le cœur au clic. */
   confirm(requestId: string, approved: boolean, approval?: string): boolean {
     return this.broker.answer(requestId, approved, approval);
+  }
+
+  /** The core interrupted a screen session (owner's mouse, Stop): its task stops at once. */
+  screenInterrupted(sessionId: string): void {
+    this.interrupts.notify(sessionId);
   }
 
   cancel(turnId: string): void {

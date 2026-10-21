@@ -34,6 +34,7 @@
 
 use crate::engine::{voice_groups, WINDOW_SAMPLES};
 use crate::speaker::EMBEDDING_DIM;
+use crate::wake_verifier::{WakeVerifier, VERIFIER_DIM};
 use crate::{
     verify, Embedder, EnergyGate, VoiceError, Voiceprint, ACCEPT_THRESHOLD, FOLLOW_UP_FLOOR,
     FOLLOW_UP_MIN_SAMPLES, FRAME, MIN_EMBED_SAMPLES, SAMPLE_RATE, STOP_THRESHOLD,
@@ -110,6 +111,8 @@ impl Thresholds {
 pub struct VoiceProfile {
     pub print: Voiceprint,
     pub thresholds: Thresholds,
+    /// Owner's « Ifa » verifier, learned when the step 2b models were there at enrollment.
+    pub wake_verifier: Option<WakeVerifier>,
 }
 
 impl fmt::Debug for VoiceProfile {
@@ -118,6 +121,7 @@ impl fmt::Debug for VoiceProfile {
         f.debug_struct("VoiceProfile")
             .field("print", &self.print)
             .field("thresholds", &self.thresholds)
+            .field("wake_verifier", &self.wake_verifier.is_some())
             .finish()
     }
 }
@@ -125,16 +129,23 @@ impl fmt::Debug for VoiceProfile {
 /// En-tête du profil : magie puis version.
 const PROFILE_MAGIC: &[u8; 4] = b"IFVP";
 const PROFILE_VERSION: u8 = 1;
+/// Version 1 followed by the wake verifier.
+const PROFILE_VERSION_VERIFIER: u8 = 2;
 const PRINT_BYTES: usize = EMBEDDING_DIM * 4;
 const PROFILE_BYTES: usize = PROFILE_MAGIC.len() + 1 + 3 * 4 + PRINT_BYTES;
+const VERIFIER_BYTES: usize = (VERIFIER_DIM + 2) * 4;
 
 impl VoiceProfile {
     /// `IFVP`, version (1 octet), seuils d'acceptation, d'interruption et plancher (f32
-    /// petit-boutistes), puis l'empreinte ([`Voiceprint::to_bytes`]).
+    /// petit-boutistes), puis l'empreinte ([`Voiceprint::to_bytes`]). With a wake verifier:
+    /// version 2, then its weights, bias and threshold (f32 little-endian).
     pub fn to_bytes(&self) -> Vec<u8> {
-        let mut out = Vec::with_capacity(PROFILE_BYTES);
+        let mut out = Vec::with_capacity(PROFILE_BYTES + VERIFIER_BYTES);
         out.extend_from_slice(PROFILE_MAGIC);
-        out.push(PROFILE_VERSION);
+        out.push(match self.wake_verifier {
+            Some(_) => PROFILE_VERSION_VERIFIER,
+            None => PROFILE_VERSION,
+        });
         for v in [
             self.thresholds.accept,
             self.thresholds.stop,
@@ -143,6 +154,11 @@ impl VoiceProfile {
             out.extend_from_slice(&v.to_le_bytes());
         }
         out.extend_from_slice(&self.print.to_bytes());
+        if let Some(v) = &self.wake_verifier {
+            for x in v.weights.iter().chain([&v.bias, &v.threshold]) {
+                out.extend_from_slice(&x.to_le_bytes());
+            }
+        }
         out
     }
 
@@ -153,19 +169,25 @@ impl VoiceProfile {
             return Ok(Self {
                 print: Voiceprint::from_bytes(bytes)?,
                 thresholds: Thresholds::default(),
+                wake_verifier: None,
             });
         }
         let invalid = |why: &str| VoiceError::Audio(format!("profil vocal invalide : {why}"));
-        if bytes.len() != PROFILE_BYTES || &bytes[..4] != PROFILE_MAGIC {
+        if bytes.len() < PROFILE_BYTES || &bytes[..4] != PROFILE_MAGIC {
             return Err(invalid("format inconnu"));
         }
-        if bytes[4] != PROFILE_VERSION {
-            return Err(invalid("version inconnue"));
+        let expected = match bytes[4] {
+            PROFILE_VERSION => PROFILE_BYTES,
+            PROFILE_VERSION_VERIFIER => PROFILE_BYTES + VERIFIER_BYTES,
+            _ => return Err(invalid("version inconnue")),
+        };
+        if bytes.len() != expected {
+            return Err(invalid("format inconnu"));
         }
-        let f = |i: usize| {
-            let at = 5 + 4 * i;
+        let at = |at: usize| {
             f32::from_le_bytes([bytes[at], bytes[at + 1], bytes[at + 2], bytes[at + 3]])
         };
+        let f = |i: usize| at(5 + 4 * i);
         let thresholds = Thresholds {
             accept: f(0),
             stop: f(1),
@@ -174,9 +196,27 @@ impl VoiceProfile {
         if !thresholds.is_valid() {
             return Err(invalid("seuils hors bornes"));
         }
+        let wake_verifier = match bytes[4] {
+            PROFILE_VERSION_VERIFIER => {
+                let v: Vec<f32> = (0..VERIFIER_DIM + 2)
+                    .map(|i| at(PROFILE_BYTES + 4 * i))
+                    .collect();
+                let verifier = WakeVerifier {
+                    weights: v[..VERIFIER_DIM].to_vec(),
+                    bias: v[VERIFIER_DIM],
+                    threshold: v[VERIFIER_DIM + 1],
+                };
+                if !verifier.is_valid() {
+                    return Err(invalid("vérificateur d'éveil hors bornes"));
+                }
+                Some(verifier)
+            }
+            _ => None,
+        };
         Ok(Self {
-            print: Voiceprint::from_bytes(&bytes[17..])?,
+            print: Voiceprint::from_bytes(&bytes[17..PROFILE_BYTES])?,
             thresholds,
+            wake_verifier,
         })
     }
 }
