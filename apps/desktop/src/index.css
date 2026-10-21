@@ -267,6 +267,12 @@ textarea {
   gap: 2px;
 }
 
+.bubble-heard {
+  margin: 2px 0 0;
+  font-style: italic;
+  overflow-wrap: anywhere;
+}
+
 .bubble-text {
   margin: 2px 0 0;
   white-space: pre-wrap;
@@ -577,31 +583,6 @@ textarea {
   border-radius: 6px;
   background: var(--field);
   font-family: inherit;
-}
-
-.orb-window {
-  position: relative;
-  width: 100%;
-  height: 100%;
-}
-
-/* Provisional bubble; final visuals come in step 10. */
-.voice-bubble {
-  position: absolute;
-  left: 4px;
-  right: 4px;
-  bottom: 4px;
-  padding: 4px 8px;
-  border-radius: 10px;
-  background: rgba(16, 19, 31, 0.85);
-  color: #f5f5f7;
-  font: 11px/1.3 -apple-system, BlinkMacSystemFont, sans-serif;
-  text-align: center;
-  overflow: hidden;
-  display: -webkit-box;
-  -webkit-line-clamp: 3;
-  -webkit-box-orient: vertical;
-  pointer-events: none;
 }
 
 /* Voice windows (settings, enrollment). */

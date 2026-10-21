@@ -6,7 +6,7 @@
 
 use std::collections::HashMap;
 use std::path::PathBuf;
-use std::sync::{Arc, OnceLock, RwLock};
+use std::sync::{Arc, Mutex, OnceLock, RwLock};
 use std::time::{Instant, SystemTime, UNIX_EPOCH};
 
 use async_trait::async_trait;
@@ -71,6 +71,35 @@ pub struct CoreApi {
     ui: OnceLock<UiSink>,
     /// Voix d'Ifa : lit à voix haute les réponses `voice.reply` du cerveau.
     voice: OnceLock<VoiceSink>,
+    /// The agent's running turn, tracked from its events ("Fa, stop" cancels it).
+    turns: Mutex<Turns>,
+}
+
+/// Tracks the agent's running turn.
+#[derive(Default)]
+struct Turns {
+    running: Option<String>,
+    /// Last finished turn: a late event (`state done`…) does not revive it.
+    ended: Option<String>,
+}
+
+impl Turns {
+    fn observe(&mut self, ev: &serde_json::Map<String, Value>) {
+        let Some(turn) = ev.get("turnId").and_then(Value::as_str) else {
+            return;
+        };
+        let kind = ev.get("kind").and_then(Value::as_str);
+        let state = ev.get("state").and_then(Value::as_str);
+        let ends = matches!(kind, Some("done" | "error")) || state == Some("done");
+        if ends {
+            if self.running.as_deref() == Some(turn) {
+                self.running = None;
+            }
+            self.ended = Some(turn.to_string());
+        } else if self.ended.as_deref() != Some(turn) {
+            self.running = Some(turn.to_string());
+        }
+    }
 }
 
 /// Événements relayés du cerveau vers l'interface.
@@ -208,6 +237,7 @@ impl CoreApi {
             home: std::env::var_os("HOME").map(PathBuf::from),
             ui: OnceLock::new(),
             voice: OnceLock::new(),
+            turns: Mutex::new(Turns::default()),
         }
     }
 
@@ -222,6 +252,15 @@ impl CoreApi {
         if self.ui.set(sink).is_err() {
             log::warn!("relais de l'interface déjà branché");
         }
+    }
+
+    /// Id of the agent's running turn (`None`: none).
+    pub fn running_turn(&self) -> Option<String> {
+        self.turns
+            .lock()
+            .unwrap_or_else(|e| e.into_inner())
+            .running
+            .clone()
     }
 
     /// Branche la voix (une seule fois).
@@ -485,6 +524,10 @@ impl CoreApi {
         let Value::Object(mut ev) = ev else {
             return;
         };
+        self.turns
+            .lock()
+            .unwrap_or_else(|e| e.into_inner())
+            .observe(&ev);
         match ev.get("kind").and_then(Value::as_str) {
             Some("confirm") => {
                 let Some(request_id) = ev
@@ -2622,6 +2665,63 @@ mod tests {
             *seen.lock().unwrap(),
             vec![("models-local-progress", progress)]
         );
+    }
+
+    #[test]
+    fn voice_reply_goes_to_the_voice_only() {
+        let api = api_with(Arc::new(MemoryVault::new()));
+        let ui = Arc::new(Mutex::new(Vec::<&'static str>::new()));
+        let sink = ui.clone();
+        api.set_ui_sink(Box::new(move |kind, _| {
+            sink.lock().unwrap().push(kind.event_name())
+        }));
+        let spoken = Arc::new(Mutex::new(Vec::<String>::new()));
+        let said = spoken.clone();
+        api.set_voice_sink(Box::new(move |text| said.lock().unwrap().push(text.into())));
+        api.notify("voice.reply", json!({ "text": "Il fera beau." }));
+        // Invalid payload: nothing is spoken.
+        api.notify("voice.reply", json!({ "text": 3 }));
+        api.notify("voice.reply", json!({}));
+        assert_eq!(*spoken.lock().unwrap(), vec!["Il fera beau.".to_string()]);
+        assert!(ui.lock().unwrap().is_empty());
+    }
+
+    #[test]
+    fn running_turn_follows_agent_events() {
+        let api = api_with(Arc::new(MemoryVault::new()));
+        let state =
+            |turn: &str, state: &str| json!({ "turnId": turn, "kind": "state", "state": state });
+        assert_eq!(api.running_turn(), None);
+        api.notify("agent.event", state("t1", "routing"));
+        assert_eq!(api.running_turn().as_deref(), Some("t1"));
+        api.notify(
+            "agent.event",
+            json!({ "turnId": "t1", "kind": "text", "delta": "Il" }),
+        );
+        assert_eq!(api.running_turn().as_deref(), Some("t1"));
+        api.notify(
+            "agent.event",
+            json!({ "turnId": "t1", "kind": "done", "text": "Il fait beau.", "conversationId": "c",
+                    "show": true, "speak": true }),
+        );
+        assert_eq!(api.running_turn(), None);
+        // A late event of a finished turn does not revive it.
+        api.notify("agent.event", state("t1", "done"));
+        assert_eq!(api.running_turn(), None);
+        // A new turn replaces the old one; its error ends it.
+        api.notify("agent.event", state("t2", "routing"));
+        api.notify("agent.event", state("t3", "routing"));
+        assert_eq!(api.running_turn().as_deref(), Some("t3"));
+        api.notify(
+            "agent.event",
+            json!({ "turnId": "t2", "kind": "error", "code": "cancelled", "message": "x" }),
+        );
+        assert_eq!(api.running_turn().as_deref(), Some("t3"));
+        api.notify(
+            "agent.event",
+            json!({ "turnId": "t3", "kind": "error", "code": "internal", "message": "x" }),
+        );
+        assert_eq!(api.running_turn(), None);
     }
 
     async fn open_app(api: &CoreApi, name: &str) -> Result<Value, InboundError> {

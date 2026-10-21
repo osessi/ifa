@@ -1,8 +1,9 @@
 import { z } from 'zod';
 import { tierIdSchema, type HardwareInfo, type Residency, type TierId } from '@ifa/protocol';
 import type { SettingsReader } from '../../tools/types.js';
-// Révisions épinglées, SHA-256 et tailles : partagés avec `scripts/fetch-llm.mjs` (inclus dans le paquet).
-import pinnedJson from '../../../../../scripts/llm-models.json' with { type: 'json' };
+// Pinned revisions, SHA-256 and sizes: the `group: "llm"` entries of `scripts/models.json`,
+// shared with `scripts/fetch-models.mjs --llm` (bundled into the package).
+import modelsJson from '../../../../../scripts/models.json' with { type: 'json' };
 
 export type { Residency, TierId };
 
@@ -17,6 +18,7 @@ const pinnedSchema = z.object({
   models: z.array(
     z.object({
       id: z.string().regex(/^[a-z0-9][a-z0-9._-]{0,63}$/),
+      group: z.literal('llm'),
       label: z.string().min(1),
       tier: z.array(tierIdSchema),
       repo: z.string(),
@@ -52,7 +54,9 @@ const MIN_RAM_GB: Record<string, number> = {
   'qwen3-8b-q4km': 16,
 };
 
-const pinned = pinnedSchema.parse(pinnedJson);
+const pinned = pinnedSchema.parse({
+  models: (modelsJson as { group?: string }[]).filter((m) => m.group === 'llm'),
+});
 
 /** Modèles recommandés de la bibliothèque (Qwen3, Apache-2.0), du plus léger au plus lourd. */
 export const LOCAL_MODELS: readonly LocalModelEntry[] = pinned.models.map((m) => {

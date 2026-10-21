@@ -70,7 +70,7 @@ function checkRevision(revision: string): string {
   return revision;
 }
 
-/** Hôtes permis (motifs exacts, partagés avec `scripts/fetch-llm.mjs`). */
+/** Allowed hosts (exact patterns, shared with `scripts/fetch-models.mjs --llm`). */
 export { isAllowedHfHost };
 
 /** Dépôt + fichier (+ révision), ou URL `https://huggingface.co/<dépôt>/(resolve|blob)/<révision>/<fichier>`. */

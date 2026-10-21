@@ -72,11 +72,11 @@ describe('model settings logic', () => {
 
   it('unchecking both reply channels is impossible', () => {
     const both = { text: true, voice: true };
-    expect(setReplyChannel(both, 'text', false, true)).toEqual({ text: false, voice: true });
-    expect(setReplyChannel({ text: false, voice: true }, 'voice', false, true)).toEqual({ text: false, voice: true });
-    expect(setReplyChannel({ text: true, voice: false }, 'text', false, true)).toEqual({ text: true, voice: false });
-    // Sans la voix (avant la fusion de 2a), le texte reste le seul canal.
-    expect(setReplyChannel(both, 'text', false, false)).toEqual({ text: true, voice: true });
+    // Spoken-only answers: the text can be turned off.
+    expect(setReplyChannel(both, 'text', false)).toEqual({ text: false, voice: true });
+    expect(setReplyChannel(both, 'voice', false)).toEqual({ text: true, voice: false });
+    expect(setReplyChannel({ text: false, voice: true }, 'voice', false)).toEqual({ text: false, voice: true });
+    expect(setReplyChannel({ text: true, voice: false }, 'text', false)).toEqual({ text: true, voice: false });
   });
 
   it('offers per-role options from the catalogue, custom and local models', () => {

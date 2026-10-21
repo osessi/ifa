@@ -1,26 +1,34 @@
 #!/usr/bin/env node
-// Télécharge les modèles de la chaîne vocale et ONNX Runtime (scripts/models.json).
+// Downloads the voice pipeline models, ONNX Runtime and, on request, the agent's recommended
+// local models (scripts/models.json, `group: "llm"` entries).
 //
 //   node scripts/fetch-models.mjs [<dossier>] [--runtime-only]
+//   node scripts/fetch-models.mjs [<dir>] --llm <tier|detected|all>
 //
-// Sans dossier : <données de l'app en développement>/models. `--runtime-only` ne récupère que
-// la bibliothèque ONNX Runtime (pour l'embarquer dans le bundle). Chaque téléchargement est
-// écrit dans un fichier temporaire, vérifié par SHA-256, puis renommé ; un fichier déjà valide
-// n'est pas retéléchargé. Les archives ONNX Runtime sont extraites avec `tar`.
+// Without a folder: <dev app data>/models (and its `llm/` subfolder with `--llm`).
+// `--runtime-only` fetches only the ONNX Runtime library (to embed it in the bundle). `--llm`
+// fetches only the tier's GGUF files (`detected`: this machine's tier) from Hugging Face at the
+// pinned revision (redirects to its CDNs only, no credentials); the app itself downloads only
+// when the user asks. Each download is written to a temporary file, checked by SHA-256, then
+// renamed; a file that is already valid is not downloaded again. ONNX Runtime archives are
+// extracted with `tar`.
 import { createHash } from 'node:crypto';
 import { execFileSync } from 'node:child_process';
 import { createReadStream, createWriteStream, existsSync, mkdirSync, mkdtempSync, readFileSync, renameSync, rmSync } from 'node:fs';
-import { homedir } from 'node:os';
+import { homedir, totalmem } from 'node:os';
 import { dirname, join, resolve } from 'node:path';
 import { Readable } from 'node:stream';
 import { pipeline } from 'node:stream/promises';
 import { fileURLToPath } from 'node:url';
+import { isAllowedHfHost } from './hf-hosts.mjs';
 import { hostTriple } from './host-triple.mjs';
 
 const here = dirname(fileURLToPath(import.meta.url));
 const APP_IDENTIFIER = 'app.ifa.desktop'; // tauri.conf.json
-/** Délai maximal d'un téléchargement complet (le plus gros modèle fait ~200 Mo). */
+/** Maximum time for a full download (the largest voice model is ~200 MB). */
 const DOWNLOAD_TIMEOUT_MS = 30 * 60 * 1000;
+/** Maximum time for a GGUF (up to ~5 GB). */
+const LLM_TIMEOUT_MS = 6 * 60 * 60 * 1000;
 
 /** Erreur attendue : message affiché tel quel, sans pile. */
 class FetchError extends Error {}
@@ -47,12 +55,26 @@ function sha256File(path) {
   });
 }
 
+/** Hugging Face request: every redirect must stay on a Hugging Face host. */
+async function hfFetch(url, signal) {
+  let current = new URL(url);
+  for (let hop = 0; hop <= 5; hop++) {
+    if (!isAllowedHfHost(current)) fail(`hôte refusé : ${current.host}`);
+    const res = await fetch(current, { redirect: 'manual', credentials: 'omit', headers: { 'user-agent': 'ifa-dev' }, signal });
+    if (res.status < 300 || res.status >= 400) return res;
+    await res.body?.cancel();
+    current = new URL(res.headers.get('location') ?? fail('redirection sans destination'), current);
+  }
+  fail('trop de redirections');
+}
+
 /** Télécharge `url` vers `dest` en flux, sans jamais laisser un fichier partiel sous le nom final. */
-async function download(url, dest, expected) {
+async function download(url, dest, expected, { hf = false } = {}) {
   const partial = `${dest}.part`;
   try {
     // Le délai couvre la connexion et tout le corps de la réponse.
-    const res = await fetch(url, { redirect: 'follow', signal: AbortSignal.timeout(DOWNLOAD_TIMEOUT_MS) });
+    const signal = AbortSignal.timeout(hf ? LLM_TIMEOUT_MS : DOWNLOAD_TIMEOUT_MS);
+    const res = hf ? await hfFetch(url, signal) : await fetch(url, { redirect: 'follow', signal });
     if (!res.ok || !res.body) fail(`téléchargement impossible (${res.status}) : ${url}`);
     await pipeline(Readable.fromWeb(res.body), createWriteStream(partial));
     const actual = await sha256File(partial);
@@ -68,18 +90,54 @@ async function download(url, dest, expected) {
   }
 }
 
+const USAGE = 'usage : fetch-models.mjs [<dossier>] [--runtime-only | --llm <palier|detected|all>]';
+
+/** Tier detected as `selectTier` does (reactive profile): Metal only on native arm64. */
+function detectedTier() {
+  const ramGb = Math.round(totalmem() / 1024 ** 3);
+  if (process.platform === 'darwin' && process.arch === 'arm64') {
+    return ramGb < 16 ? 'metal-s' : ramGb < 32 ? 'metal-m' : 'metal-l';
+  }
+  return 'cpu-s';
+}
+
+/** The agent's local models for `tier` (GGUF, Hugging Face at the pinned revision). */
+async function fetchLlm(dir, tier, all) {
+  const models = all.filter((e) => e.group === 'llm');
+  const wanted = tier === 'all' ? models : models.filter((m) => m.tier.includes(tier === 'detected' ? detectedTier() : tier));
+  if (wanted.length === 0) fail(`palier inconnu : ${tier}`);
+  mkdirSync(dir, { recursive: true });
+  for (const m of wanted) {
+    const target = join(dir, m.file);
+    if (existsSync(target)) {
+      if ((await sha256File(target)) === m.sha256) {
+        console.error(`fetch-models: ${m.file} déjà à jour`);
+        continue;
+      }
+      fail(`${target} existe mais son SHA-256 diffère : à supprimer à la main`);
+    }
+    console.error(`fetch-models: téléchargement de ${m.id} (${(m.sizeBytes / 1e9).toFixed(2)} Go, ${m.license})`);
+    await download(`https://huggingface.co/${m.repo}/resolve/${m.revision}/${m.file}`, target, m.sha256, { hf: true });
+  }
+  console.error(`fetch-models: terminé, fichiers dans ${dir}`);
+}
+
 async function main() {
   const args = process.argv.slice(2);
   const runtimeOnly = args.includes('--runtime-only');
-  const positional = args.filter((a) => !a.startsWith('--'));
-  const unknown = args.filter((a) => a.startsWith('--') && a !== '--runtime-only');
-  if (unknown.length || positional.length > 1) fail('usage : fetch-models.mjs [<dossier>] [--runtime-only]');
+  const llmAt = args.indexOf('--llm');
+  const llm = llmAt >= 0 ? args[llmAt + 1] : undefined;
+  if (llmAt >= 0 && (!llm || llm.startsWith('--'))) fail(USAGE);
+  const rest = llmAt < 0 ? args : args.filter((_, i) => i !== llmAt && i !== llmAt + 1);
+  const positional = rest.filter((a) => !a.startsWith('--'));
+  const unknown = rest.filter((a) => a.startsWith('--') && a !== '--runtime-only');
+  if (unknown.length || positional.length > 1 || (runtimeOnly && llm)) fail(USAGE);
+  const all = JSON.parse(readFileSync(join(here, 'models.json'), 'utf8'));
+  if (llm) return fetchLlm(resolve(positional[0] ?? join(defaultModelsDir(), 'llm')), llm, all);
   const dir = resolve(positional[0] ?? defaultModelsDir());
 
   const arch = hostTriple().startsWith('aarch64') ? 'arm64' : 'x64';
-  const entries = JSON.parse(readFileSync(join(here, 'models.json'), 'utf8')).filter((e) =>
-    e.runtime ? e.arch === arch : !runtimeOnly,
-  );
+  const entries = all.filter((e) => e.group !== 'llm' && (e.runtime ? e.arch === arch : !runtimeOnly));
   if (!entries.some((e) => e.runtime)) fail(`pas d'ONNX Runtime pour l'architecture ${arch}`);
 
   mkdirSync(dir, { recursive: true });

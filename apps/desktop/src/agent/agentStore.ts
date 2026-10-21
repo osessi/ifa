@@ -47,6 +47,8 @@ export interface AgentUiState {
   /** Réponse à une confirmation non transmise (demande expirée, inconnue, cerveau relancé). */
   confirmLost: boolean;
   error: { code: string; message: string } | null;
+  /** Transcribed voice command, shown above the answer (plain text). */
+  heard: string | null;
   /** La bulle peut se masquer (minuteur de 8 s, suspendu au survol). */
   hideArmed: boolean;
   dismissed: boolean;
@@ -59,7 +61,9 @@ export type UiAction =
   | { kind: 'ui:dismiss' }
   | { kind: 'ui:undo_expired'; callId: string }
   | { kind: 'ui:undo_result'; callId: string; ok: boolean }
-  | { kind: 'ui:confirm_lost'; requestId: string };
+  | { kind: 'ui:confirm_lost'; requestId: string }
+  /** Transcribed voice command (`voice-event` `utterance`), before or just after its turn. */
+  | { kind: 'ui:heard'; text: string };
 
 export type AgentInput = AgentEventMessage | UiAction;
 
@@ -76,6 +80,7 @@ const emptyTurn = {
   undoResult: null,
   confirmLost: false,
   error: null,
+  heard: null,
   hideArmed: false,
   dismissed: false,
 } as const satisfies Omit<AgentUiState, 'brain'>;
@@ -133,6 +138,11 @@ function onUi(state: AgentUiState, a: UiAction): AgentUiState {
       return state.phase === 'error' ? { ...state, phase: 'idle' } : state;
     case 'ui:dismiss':
       return { ...state, dismissed: true };
+    case 'ui:heard':
+      // This command's turn has already started (its event arrived before the transcription).
+      if (turnRunning(state) && state.heard === null && state.text === '') return { ...state, heard: a.text };
+      // Otherwise the bubble starts over and waits for the turn; with no follow-up it hides itself.
+      return { ...state, ...emptyTurn, notices: [], heard: a.text, hideArmed: true };
     case 'ui:undo_expired':
       return state.undo?.callId === a.callId ? { ...state, undo: null } : state;
     case 'ui:undo_result':
@@ -147,7 +157,11 @@ export function reduceAgent(state: AgentUiState, input: AgentInput): AgentUiStat
   if (input.kind.startsWith('ui:')) return onUi(state, input as UiAction);
   const ev = input as AgentEventMessage;
   // Un autre tour commence : on repart de zéro (le cerveau ne mêle jamais deux tours).
-  const s: AgentUiState = ev.turnId === state.turnId ? state : { ...state, ...emptyTurn, notices: [], turnId: ev.turnId };
+  // The transcription heard just before (no turn shown) belongs to this turn.
+  const s: AgentUiState =
+    ev.turnId === state.turnId
+      ? state
+      : { ...state, ...emptyTurn, notices: [], turnId: ev.turnId, heard: state.turnId === null ? state.heard : null };
   switch (ev.kind) {
     case 'state':
       if (ev.state === 'done') return { ...s, phase: 'done' };
@@ -202,7 +216,9 @@ export function reduceAgent(state: AgentUiState, input: AgentInput): AgentUiStat
 
 /** Vrai tant que la bulle a quelque chose à montrer. */
 export function bubbleVisible(s: AgentUiState): boolean {
-  if (s.dismissed || s.turnId === null) return false;
+  if (s.dismissed) return false;
+  if (s.heard !== null) return true;
+  if (s.turnId === null) return false;
   return (
     s.confirm !== null ||
     s.text.length > 0 ||

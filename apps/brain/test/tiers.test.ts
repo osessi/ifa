@@ -48,8 +48,11 @@ const pick = (hw: HardwareInfo, prefs: Parameters<typeof selectTier>[1] = auto) 
   return { tier, residency };
 };
 
-const pinned = JSON.parse(readFileSync(new URL('../../../scripts/llm-models.json', import.meta.url), 'utf8')) as {
-  models: { id: string; tier: string[]; repo: string; revision: string; file: string; sha256: string; sizeBytes: number; license: string }[];
+type PinnedLlm = { id: string; group?: string; tier: string[]; repo: string; revision: string; file: string; sha256: string; sizeBytes: number; license: string };
+const pinned = {
+  models: (JSON.parse(readFileSync(new URL('../../../scripts/models.json', import.meta.url), 'utf8')) as PinnedLlm[]).filter(
+    (m) => m.group === 'llm',
+  ),
 };
 
 describe('paliers', () => {

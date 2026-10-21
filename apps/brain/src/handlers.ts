@@ -36,7 +36,8 @@ const sameKey = (a: string, b: string): boolean =>
   timingSafeEqual(Buffer.from(a, 'hex'), Buffer.from(b, 'hex'));
 
 /**
- * Registers system.ping, brain.init, settings.*, audit.verify and the voice.utterance notification.
+ * Registers system.ping, brain.init, settings.*, audit.verify, agent.*, models.*, usage.summary
+ * and the voice.utterance notification (handed to the agent).
  * brain.init called again is a no-op returning {ok:true} only if the resolved path and the key
  * both match the first call; otherwise it fails with -32603 (the brain owns exactly one database per run).
  */
@@ -174,11 +175,18 @@ export function registerHandlers(server: RpcServer, version: string, deps: Handl
   }));
   server.register('usage.summary', async ({ days }) => ({ rows: usageSummary(db(), days) }));
 
-  // A spoken command is audited without its text (only its length): the content belongs to the
-  // memory (step 7), not to the audit log. Until the agent (step 3), the reply is an echo.
+  // Spoken command: audited without its text (only its length; the content belongs to the
+  // memory, step 7), then handed to the agent. The answer comes back as `voice.reply` at the end
+  // of the turn (or its error, in a few words), as for a typed request.
   server.register('voice.utterance', async ({ text, lang, at }) => {
     appendAudit(db(), { actor: 'user', action: 'voice.utterance', payload: { length: text.length, lang, at } });
-    server.notify('voice.reply', { text: `Tu as dit : ${text}` });
+    const request = text.trim();
+    if (!request) return null;
+    try {
+      agent().ask({ text: request, trigger: 'voice' });
+    } catch (e) {
+      if (!(e instanceof AgentClosedError)) throw e;
+    }
     return null;
   });
 

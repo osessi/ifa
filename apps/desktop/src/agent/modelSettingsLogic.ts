@@ -205,14 +205,10 @@ export interface ReplyChannels {
   voice: boolean;
 }
 
-/**
- * Coche ou décoche un canal de réponse ; refusé s'il ne resterait aucun canal actif. La voix
- * ne compte que si elle est disponible (après la fusion de l'étape 2a).
- */
-export function setReplyChannel(ch: ReplyChannels, which: keyof ReplyChannels, checked: boolean, voiceAvailable: boolean): ReplyChannels {
-  if (which === 'voice' && !voiceAvailable) return ch;
+/** Checks or unchecks a reply channel; refused if no channel would remain active. */
+export function setReplyChannel(ch: ReplyChannels, which: keyof ReplyChannels, checked: boolean): ReplyChannels {
   const next = { ...ch, [which]: checked };
-  return next.text || (next.voice && voiceAvailable) ? next : ch;
+  return next.text || next.voice ? next : ch;
 }
 
 export interface UsageRow {

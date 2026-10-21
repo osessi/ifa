@@ -12,8 +12,9 @@ use super::{
     VoiceHub, VoiceInfoDto, VoiceStatus, DEFAULT_PTT_SHORTCUT, ENROLL_WINDOW, GREETING_KEY,
     PTT_SHORTCUT_KEY, SETTINGS_WINDOW, TTS_VOICE_KEY,
 };
-use crate::agent::check_window;
+use crate::agent::{cancel_running_turn, check_window};
 use crate::brain::{BrainStatus, Supervisor};
+use crate::core_api::CoreApi;
 
 /// Raccourci pousser-pour-parler actuellement enregistré.
 #[derive(Default)]
@@ -21,7 +22,13 @@ pub struct PttShortcut(Mutex<Option<Shortcut>>);
 
 /// Crée la voix ; ses événements partent vers l'interface, les commandes vers le cerveau.
 pub fn create_hub(app: &AppHandle, backend: Arc<dyn Backend>) -> VoiceHub {
-    let (voice, enroll, utterance, greet) = (app.clone(), app.clone(), app.clone(), app.clone());
+    let (voice, enroll, utterance, greet, stop) = (
+        app.clone(),
+        app.clone(),
+        app.clone(),
+        app.clone(),
+        app.clone(),
+    );
     VoiceHub::new(
         backend,
         Hooks {
@@ -47,6 +54,17 @@ pub fn create_hub(app: &AppHandle, backend: Arc<dyn Backend>) -> VoiceHub {
             }),
             ready_to_greet: Box::new(move || {
                 tauri::async_runtime::spawn(greet_when_allowed(greet.clone()));
+            }),
+            // The engine has already cut the speech; the running turn is cancelled.
+            stop_requested: Box::new(move || {
+                let app = stop.clone();
+                tauri::async_runtime::spawn(async move {
+                    let core = app.state::<Arc<CoreApi>>();
+                    let supervisor = app.state::<Supervisor>();
+                    if let Err(e) = cancel_running_turn(&core, &supervisor).await {
+                        log::warn!("tour de l'agent non annulé : {e}");
+                    }
+                });
             }),
         },
     )

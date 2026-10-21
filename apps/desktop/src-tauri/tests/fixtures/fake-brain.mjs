@@ -7,6 +7,7 @@
 //   healthy                répond à system.ping, brain.init, test.lastInit, test.env, test.pid, test.exit
 //   calls-core             comme healthy ; `core.trigger {method}` envoie une requête « b1 » au cœur,
 //                          `echo.last` rend sa réponse (résultat ou erreur) dès qu'elle arrive
+//   (all modes) received requests are kept; `test.requests` returns them; `agent.cancel` answers { ok: true }
 //   (tous modes) les notifications reçues (sans id) sont gardées ; `test.notifications` les rend ;
 //                          la notification test.notify est renvoyée en notification test.notified
 //   flaky <fichier> <n>    quitte (code 1) lors des n premiers lancements, puis se comporte comme healthy
@@ -31,6 +32,7 @@ let lastInit = null;
 let coreReply = null; // réponse du cœur à la requête « b1 » (mode calls-core)
 let waitingEcho = null; // id de la requête echo.last en attente
 const received = []; // notifications du cœur, telles que reçues
+const requests = []; // requests from the core (method and params)
 const sendEcho = (id) => send({ jsonrpc: '2.0', id, result: coreReply.error ? { error: coreReply.error } : { result: coreReply.result } });
 
 createInterface({ input: process.stdin }).on('line', (line) => {
@@ -47,7 +49,12 @@ createInterface({ input: process.stdin }).on('line', (line) => {
     return;
   }
   const reply = (result) => send({ jsonrpc: '2.0', id: req.id, result });
+  if (!req.method.startsWith('test.')) requests.push({ method: req.method, params: req.params ?? null });
   switch (req.method) {
+    case 'agent.cancel':
+      return reply({ ok: true });
+    case 'test.requests':
+      return reply(requests);
     case 'system.ping':
       if (mode === 'ping-error') return send({ jsonrpc: '2.0', id: req.id, error: { code: -32603, message: 'Internal error' } });
       return reply({ pong: true, version: 'fake' });

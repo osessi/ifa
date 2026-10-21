@@ -1,5 +1,5 @@
 import { randomUUID } from 'node:crypto';
-import type { AgentEventMessage, HardwareInfo, ModelsStatus } from '@ifa/protocol';
+import { MAX_REPLY_CHARS, type AgentEventMessage, type HardwareInfo, type ModelsStatus } from '@ifa/protocol';
 import { appendAudit } from '../audit/log.js';
 import type { Db } from '../db/open.js';
 import { ConfirmBroker } from '../legba/confirm.js';
@@ -18,7 +18,7 @@ import { createRegistry, settingsFromDb, type ToolRegistry } from '../tools/regi
 import type { SettingsReader } from '../tools/types.js';
 import type { Trigger } from './conversation.js';
 import { UndoStore, runTurn, type LoopDeps, type TurnResult } from './loop.js';
-import { AGENT_ERRORS_FR } from './prompts.fr.js';
+import { AGENT_ERRORS_FR, AGENT_VOICE_ERRORS_FR } from './prompts.fr.js';
 import { ModelClients, keyRefOf, localReady, modelOnline, usableRoles, type KeyRef, type LocalModel } from './router.js';
 
 /** Demande refusée : le service est arrêté (`close`). */
@@ -327,6 +327,16 @@ export class AgentService {
 
   private emit(ev: AgentEventMessage): void {
     this.opts.server.notify('agent.event', ev);
+    // An error is spoken whenever the answer would be; a cancellation never is.
+    if (ev.kind === 'error' && ev.code !== 'cancelled' && this.replyChannels().speak) {
+      this.speak(AGENT_VOICE_ERRORS_FR[ev.code]);
+    }
+  }
+
+  /** Asks the core to speak `text` (`voice.reply`), bounded to the protocol's size limit. */
+  private speak(text: string): void {
+    const spoken = spokenText(text);
+    if (spoken) this.opts.server.notify('voice.reply', { text: spoken });
   }
 
   private async run(turn: RunningTurn, p: AskParams): Promise<void> {
@@ -360,6 +370,8 @@ export class AgentService {
     if (result.status !== 'done') return;
     const { show, speak } = this.replyChannels();
     this.emit({ kind: 'done', turnId, text: result.text, conversationId: result.conversationId, show, speak });
+    // Whatever the trigger: a typed request is spoken too when voice replies are on.
+    if (speak) this.speak(result.text);
     for (const listener of this.listeners) {
       try {
         listener(turnId, result.text, p.trigger);
@@ -505,4 +517,18 @@ export class AgentService {
     if (!local || sel.residency !== 'resident' || local.state() !== 'ready') return;
     void local.load?.().catch((e: unknown) => log.warn('chargement du modèle local :', e instanceof Error ? e.name : 'erreur'));
   }
+}
+
+/**
+ * Text to speak: trimmed and bounded to `MAX_REPLY_CHARS` (cut at the last space, never splitting
+ * a surrogate pair). Empty: nothing to say.
+ */
+export function spokenText(text: string): string {
+  const t = text.trim();
+  if (t.length <= MAX_REPLY_CHARS) return t;
+  let cut = t.slice(0, MAX_REPLY_CHARS);
+  const space = cut.lastIndexOf(' ');
+  if (space > MAX_REPLY_CHARS / 2) cut = cut.slice(0, space);
+  else if (/[\uD800-\uDBFF]$/.test(cut)) cut = cut.slice(0, -1);
+  return cut.trimEnd();
 }

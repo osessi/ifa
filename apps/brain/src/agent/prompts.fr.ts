@@ -62,6 +62,18 @@ export const AGENT_ERRORS_FR = {
   internal: 'Le modèle n’a pas pu répondre. Réessayez dans un instant.',
 } as const;
 
+/**
+ * Errors spoken aloud (`voice.reply`): short, with no detail meant to be read on screen. A
+ * cancelled request ("Fa, stop", a newer request) is never announced.
+ */
+export const AGENT_VOICE_ERRORS_FR = {
+  no_model: 'Aucun modèle n’est disponible. Ouvrez les réglages.',
+  no_vision_model: 'Aucun modèle de vision n’est configuré.',
+  bad_key: 'La clé du fournisseur est absente ou refusée.',
+  step_limit: 'Je n’ai pas pu terminer.',
+  internal: 'Je n’ai pas pu répondre. Réessayez.',
+} as const;
+
 /** Résultats d'outil rendus au modèle quand l'appel n'est pas exécuté. */
 export const TOOL_REFUSALS_FR = {
   unknown_tool: 'Outil inconnu.',

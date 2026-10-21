@@ -84,7 +84,7 @@ const tools = createRegistry({
 }).toJsonSchemas();
 const local = new LocalLlama({ modelsDir: dir, llmDir: dir, model, tier, hardware: hw, residency: 'resident' });
 if (local.state() === 'absent') {
-  console.error(`modèle absent : node scripts/fetch-llm.mjs ${dir} --tier ${tier}`);
+  console.error(`modèle absent : node scripts/fetch-models.mjs ${dir} --llm ${tier}`);
   process.exit(1);
 }
 

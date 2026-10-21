@@ -51,7 +51,8 @@
       "restored": "Action annulée.",
       "failed": "Impossible d’annuler cette action."
     },
-    "closeGlyph": "×"
+    "closeGlyph": "×",
+    "heard": "« {text} »"
   },
   "risk": {
     "read": "lecture",
@@ -224,9 +225,7 @@
       "title": "Réponses",
       "text": "Afficher le texte",
       "voice": "Lire à voix haute",
-      "voiceSoon": "disponible avec la voix",
-      "atLeastOne": "Au moins un des deux reste actif.",
-      "voiceSoonNote": " — {note}"
+      "atLeastOne": "Au moins un des deux reste actif."
     },
     "cost": {
       "title": "Coût",

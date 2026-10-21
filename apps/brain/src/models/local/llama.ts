@@ -21,7 +21,7 @@ export interface LocalModelRef {
 
 export interface LocalLlamaOptions {
   modelsDir: string;
-  /** Dossier des GGUF (défaut `<modelsDir>/llm` ; banc d'essai : dossier de `fetch-llm.mjs`). */
+  /** GGUF folder (default `<modelsDir>/llm`; benchmark: the folder given to `fetch-models.mjs --llm`). */
   llmDir?: string;
   model: LocalModelRef;
   tier: ActiveTierId;

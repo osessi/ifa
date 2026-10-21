@@ -120,6 +120,16 @@ pub async fn agent_cancel(
         .map(|_| ())
 }
 
+/// "Fa, stop": cancels the running turn, if any. Returns true when a cancellation was sent to
+/// the brain.
+pub async fn cancel_running_turn(core: &CoreApi, supervisor: &Supervisor) -> Result<bool, String> {
+    let Some(turn_id) = core.running_turn() else {
+        return Ok(false);
+    };
+    call(supervisor, "agent.cancel", json!({ "turnId": turn_id })).await?;
+    Ok(true)
+}
+
 #[tauri::command]
 pub async fn agent_undo(
     window: tauri::Window,

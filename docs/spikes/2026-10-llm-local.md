@@ -9,7 +9,7 @@ compare seulement les appels rendus par le modèle.
 système. Aucune mesure sur Apple Silicon.
 
 **Modèle** : palier `cpu-s`, Qwen3-1.7B Q4_K_M (`unsloth/Qwen3-1.7B-GGUF`, commit épinglé dans
-`scripts/llm-models.json`, SHA-256 vérifié par `scripts/fetch-llm.mjs`), contexte 4 096,
+`scripts/models.json` (`group: "llm"`), SHA-256 vérifié par `scripts/fetch-models.mjs --llm`), contexte 4 096,
 node-llama-cpp 3.22.1 (binaire précompilé `mac-x64`), raisonnement Qwen3 désactivé.
 
 **Méthode** : modèle résident, deux cas d'échauffement non mesurés, puis pour chaque cas :
@@ -72,6 +72,6 @@ remesurer sur une machine au repos** avant de conclure sur le seuil de 2,5 s.
 Pour reproduire :
 
 ```sh
-node scripts/fetch-llm.mjs <dossier> --tier cpu-s
+node scripts/fetch-models.mjs <dossier> --llm cpu-s
 pnpm --filter @ifa/brain eval:local -- --tier cpu-s --models <dossier> --out resultats.json
 ```

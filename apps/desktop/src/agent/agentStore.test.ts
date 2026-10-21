@@ -314,3 +314,36 @@ describe('scheduleErrorExpiry', () => {
     }
   });
 });
+
+describe('voice transcription in the bubble', () => {
+  const heard: AgentInput = { kind: 'ui:heard', text: 'quel temps demain ?' };
+  const routing: AgentEventMessage = { kind: 'state', turnId: 't2', state: 'routing' };
+
+  it('shows what was heard, then the agent answer below it', () => {
+    let s = run([ready, heard]);
+    expect(s.heard).toBe('quel temps demain ?');
+    expect(bubbleVisible(s)).toBe(true);
+    // With no follow-up (brain away), the bubble hides by itself.
+    expect(s.hideArmed).toBe(true);
+    s = run([routing, { kind: 'text', turnId: 't2', delta: 'Beau.' }], s);
+    expect(s.heard).toBe('quel temps demain ?');
+    expect(s.turnId).toBe('t2');
+    expect(s.hideArmed).toBe(false);
+    s = run([{ kind: 'done', turnId: 't2', text: 'Beau.', conversationId: 'c', show: true, speak: true }], s);
+    expect(s).toMatchObject({ heard: 'quel temps demain ?', text: 'Beau.', phase: 'done' });
+  });
+
+  it('a heard command replaces a finished turn, and a typed turn shows no transcription', () => {
+    const done: AgentEventMessage = { kind: 'done', turnId: T, text: 'Fini.', conversationId: 'c', show: true, speak: false };
+    let s = run([ready, { kind: 'state', turnId: T, state: 'routing' }, done, heard]);
+    expect(s).toMatchObject({ turnId: null, text: '', heard: 'quel temps demain ?', dismissed: false });
+    // A turn without a prior transcription (typed request) shows none.
+    s = run([routing, { kind: 'state', turnId: 't3', state: 'routing' }], s);
+    expect(s.heard).toBeNull();
+  });
+
+  it('a transcription arriving just after its turn started is kept', () => {
+    const s = run([ready, routing, heard]);
+    expect(s).toMatchObject({ turnId: 't2', heard: 'quel temps demain ?', phase: 'routing' });
+  });
+});

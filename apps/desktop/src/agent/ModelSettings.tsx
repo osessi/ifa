@@ -32,8 +32,6 @@ import {
   type UsageRow,
 } from './modelSettingsLogic';
 
-/** La lecture à voix haute arrive avec l'étape 2a (Task 12). */
-const VOICE_AVAILABLE = false;
 /** Paliers proposés (CUDA et Vulkan réservés à l'étape 11). */
 const CHOOSABLE_TIERS = TIER_IDS.filter((t) => !t.startsWith('cuda') && !t.startsWith('vulkan'));
 const PROFILES = ['auto', 'reactive', 'ultralight'] as const;
@@ -547,26 +545,22 @@ export function ModelSettings() {
             type="checkbox"
             checked={s.replies.text}
             onChange={(e) => {
-              const next = setReplyChannel(s.replies, 'text', e.target.checked, VOICE_AVAILABLE);
+              const next = setReplyChannel(s.replies, 'text', e.target.checked);
               if (next !== s.replies) void save([['agent.reply_text', next.text]]);
             }}
           />
           <span>{fr.prefs.replies.text}</span>
         </label>
-        <label className="check" aria-disabled={!VOICE_AVAILABLE}>
+        <label className="check">
           <input
             type="checkbox"
-            disabled={!VOICE_AVAILABLE}
-            checked={VOICE_AVAILABLE && s.replies.voice}
+            checked={s.replies.voice}
             onChange={(e) => {
-              const next = setReplyChannel(s.replies, 'voice', e.target.checked, VOICE_AVAILABLE);
+              const next = setReplyChannel(s.replies, 'voice', e.target.checked);
               if (next !== s.replies) void save([['agent.reply_voice', next.voice]]);
             }}
           />
-          <span>
-            {fr.prefs.replies.voice}
-            {!VOICE_AVAILABLE && <span className="muted">{fmt(fr.prefs.replies.voiceSoonNote, { note: fr.prefs.replies.voiceSoon })}</span>}
-          </span>
+          <span>{fr.prefs.replies.voice}</span>
         </label>
         <p className="hint">{fr.prefs.replies.atLeastOne}</p>
       </section>

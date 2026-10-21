@@ -551,3 +551,47 @@ async fn supervisor_notify_reaches_ready_brain() {
     assert!(seen[0].get("id").is_none());
     sup.shutdown().await;
 }
+
+/// Test core: never the real system (no `open`, no Touch ID).
+fn test_core() -> Arc<ifa_desktop_lib::core_api::CoreApi> {
+    Arc::new(ifa_desktop_lib::core_api::CoreApi::with_platform(
+        Arc::new(ifa_vault::MemoryVault::new()),
+        Arc::new(ifa_platform::UnsupportedSystem),
+        Arc::new(ifa_platform::UnsupportedBiometric),
+        Arc::new(ifa_platform::BasicHardware),
+    ))
+}
+
+/// "Fa, stop" during a turn: the core sends `agent.cancel` for that turn; with no running turn,
+/// nothing is sent.
+#[tokio::test]
+async fn stop_requested_cancels_turn() {
+    let core = test_core();
+    let config = SupervisorConfig {
+        inbound: Some(core.clone()),
+        ..SupervisorConfig::default()
+    };
+    let (sup, mut statuses) = supervise(fake_brain(&["healthy"]), config);
+    statuses_until_real(&mut statuses, |s| *s == BrainStatus::Ready).await;
+
+    assert!(!ifa_desktop_lib::agent::cancel_running_turn(&core, &sup)
+        .await
+        .unwrap());
+    core.notify(
+        "agent.event",
+        json!({ "turnId": "t1", "kind": "state", "state": "thinking" }),
+    );
+    assert!(ifa_desktop_lib::agent::cancel_running_turn(&core, &sup)
+        .await
+        .unwrap());
+    let seen = sup.call("test.requests", json!({})).await.unwrap();
+    let cancels: Vec<_> = seen
+        .as_array()
+        .unwrap()
+        .iter()
+        .filter(|r| r["method"] == "agent.cancel")
+        .collect();
+    assert_eq!(cancels.len(), 1);
+    assert_eq!(cancels[0]["params"], json!({ "turnId": "t1" }));
+    sup.shutdown().await;
+}

@@ -155,7 +155,7 @@ describe('références Hugging Face', () => {
   });
 
   it('host_allowlist_shared_with_fetch_script', () => {
-    const script = readFileSync(new URL('../../../scripts/fetch-llm.mjs', import.meta.url), 'utf8');
+    const script = readFileSync(new URL('../../../scripts/fetch-models.mjs', import.meta.url), 'utf8');
     expect(script).toContain("from './hf-hosts.mjs'");
   });
 

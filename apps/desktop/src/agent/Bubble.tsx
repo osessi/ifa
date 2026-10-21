@@ -1,5 +1,7 @@
 import { useEffect, useLayoutEffect, useRef, useState } from 'react';
 import { invoke } from '@tauri-apps/api/core';
+import { getCurrentWebviewWindow } from '@tauri-apps/api/webviewWindow';
+import type { VoiceEvent } from '@ifa/protocol';
 import fr from '../i18n/fr.json';
 import { fmt } from '../i18n/format';
 import {
@@ -171,6 +173,17 @@ function UndoButton({ ui, onResult }: { ui: AgentUiState; onResult: (callId: str
 export function Bubble() {
   const [ui, dispatch] = useAgentUi();
   const [hover, setHover] = useState(false);
+
+  // Transcribed voice command: sent by the core to this window only; the agent's answer follows
+  // it in the same bubble.
+  useEffect(() => {
+    const unlisten = getCurrentWebviewWindow().listen<VoiceEvent>('voice-event', (e) => {
+      if (e.payload.kind === 'utterance' && typeof e.payload.text === 'string') {
+        dispatch({ kind: 'ui:heard', text: e.payload.text });
+      }
+    });
+    return () => void unlisten.then((f) => f());
+  }, [dispatch]);
   const stream = useStreamText(ui.turnId);
   const content = useRef<HTMLDivElement>(null);
 
@@ -185,7 +198,7 @@ export function Bubble() {
     if (!armed) return;
     const timer = window.setTimeout(() => dispatch({ kind: 'ui:dismiss' }), HIDE_AFTER_MS);
     return () => window.clearTimeout(timer);
-  }, [armed, ui.turnId, dispatch]);
+  }, [armed, ui.turnId, ui.heard, dispatch]);
 
   // « Annuler » proposé 30 s.
   const undoId = ui.undo?.callId;
@@ -247,6 +260,8 @@ export function Bubble() {
           </span>
         </header>
 
+        {ui.heard !== null && <p className="bubble-heard muted">{fmt(fr.bubble.heard, { text: ui.heard })}</p>}
+
         {ui.suspicious && <p className="note note-warn">{fr.bubble.suspicious}</p>}
         {ui.notices.map((n) => (
           <p key={n} className="note">
@@ -257,7 +272,8 @@ export function Bubble() {
         {text ? (
           <p className="bubble-text">{text}</p>
         ) : (
-          running && !ui.confirm && <p className="bubble-text muted">{fr.bubble.working}</p>
+          (running || (ui.heard !== null && ui.turnId === null)) &&
+          !ui.confirm && <p className="bubble-text muted">{fr.bubble.working}</p>
         )}
 
         {ui.error && <p className="note note-error">{ui.error.message}</p>}

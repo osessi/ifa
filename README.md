@@ -94,7 +94,7 @@ l'attribuer à un rôle (`{ provider: 'local', model: <id> }`). Fichiers dans `<
 Banc d'essai (télécharge le modèle, processeur seul, aucune autorisation système) :
 
 ```sh
-node scripts/fetch-llm.mjs <dossier> --tier cpu-s
+node scripts/fetch-models.mjs <dossier> --llm cpu-s
 pnpm --filter @ifa/brain eval:local -- --tier cpu-s --models <dossier>
 IFA_LLM_DIR=<dossier> pnpm --filter @ifa/brain test -- local-model   # essai réel (facultatif)
 ```
