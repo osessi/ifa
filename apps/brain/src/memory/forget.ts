@@ -22,7 +22,7 @@ export interface ForgetCtx {
 type By = 'user' | 'agent' | 'decay' | 'purge';
 type GraceKind = 'episode' | 'fact' | 'entity';
 type Ref = { kind: GraceKind; id: string };
-type SummaryDoc = { refId: string; text: string; ts: number; localOnly: number; tainted: number };
+type SummaryDoc = { refId: string; text: string; ts: number; localOnly: number; tainted: number; createdAt: number };
 
 const DAY_MS = 86_400_000;
 const HOUR_MS = 3_600_000;
@@ -325,7 +325,7 @@ export function forgetLater(ctx: ForgetCtx, targets: ForgetTarget[], by: 'agent'
       summaries.push(
         ...(db.raw
           .prepare(
-            `SELECT d.ref_id AS refId, d.text, d.ts, d.local_only AS localOnly, d.tainted FROM memory_docs d
+            `SELECT d.ref_id AS refId, d.text, d.ts, d.local_only AS localOnly, d.tainted, s.created_at AS createdAt FROM memory_docs d
              JOIN summaries s ON d.kind = 'summary' AND d.ref_id = s.id, episodes e WHERE e.id = ? AND ${COVERS}`,
           )
           .all(ep) as SummaryDoc[]),
@@ -353,14 +353,17 @@ export function restoreForgotten(ctx: ForgetCtx, token: string): boolean {
       store.reindex(r.kind, r.id);
       n++;
     }
-    // A summary comes back only while it still has content and holds no other episode being forgotten.
+    // A summary comes back only while it still has content and holds no other episode being forgotten. One
+    // rewritten meanwhile (without the hidden episode) keeps its new text and is written again later.
     const showable = ctx.db.raw.prepare(
       `SELECT 1 FROM summaries s WHERE s.id = ? AND s.content != '' AND s.suppressed = 0
          AND NOT EXISTS (SELECT 1 FROM episodes e WHERE e.forget_at IS NOT NULL AND ${COVERS})`,
     );
+    const rewritten = ctx.db.raw.prepare('SELECT 1 FROM summaries WHERE id = ? AND created_at != ?');
     if (n > 0) {
       for (const d of batch.summaries) {
-        if (showable.get(d.refId)) store.indexDoc('summary', d.refId, d.text, d.ts, { localOnly: d.localOnly === 1, tainted: d.tainted === 1 });
+        if (rewritten.get(d.refId, d.createdAt)) ctx.db.raw.prepare('UPDATE summaries SET stale = 1 WHERE id = ? AND suppressed = 0').run(d.refId);
+        else if (showable.get(d.refId)) store.indexDoc('summary', d.refId, d.text, d.ts, { localOnly: d.localOnly === 1, tainted: d.tainted === 1 });
       }
       appendAudit(ctx.db, { actor: 'user', action: 'memory.restore', payload: { restored: n } });
     }

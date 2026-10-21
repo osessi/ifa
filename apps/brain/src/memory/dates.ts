@@ -64,6 +64,12 @@ const isDate = (y: number, m: number, d: number) => {
 /** Epoch ms of the local midnight starting civil date y-m-d in `timeZone`; `null` if the date does not exist. */
 export const localDayStart = (y: number, m: number, d: number, timeZone: string): number | null =>
   isDate(y, m, d) ? local(civil(y, m, d), 0, timeZone) : null;
+/** Epoch ms of local wall time y-m-d at `minutes` past midnight in `timeZone` (DST-safe); `null` if the date does not exist. */
+export function localDateTime(y: number, m: number, d: number, minutes: number, timeZone: string): number | null {
+  if (!isDate(y, m, d)) return null;
+  const guess = civil(y, m, d) * DAY + minutes * 60_000;
+  return guess - offset(guess - offset(guess, timeZone), timeZone);
+}
 /** 0 = Monday … 6 = Sunday (1970-01-01 was a Thursday). */
 const weekday = (days: number) => (((days + 3) % 7) + 7) % 7;
 

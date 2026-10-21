@@ -1,0 +1,264 @@
+import { join } from 'node:path';
+import { describe, expect, it } from 'vitest';
+import { openDatabase, type Db } from '../src/db/open.js';
+import type { MemoryModelEnv } from '../src/memory/models.js';
+import { readMemorySettings } from '../src/memory/settings.js';
+import { MemoryStore } from '../src/memory/store.js';
+import {
+  condense,
+  dayKey,
+  generateDaily,
+  generateWeekly,
+  missingPeriods,
+  nextSummaryAt,
+  weekStartKey,
+  type SummaryDeps,
+} from '../src/memory/summaries.js';
+import { FakeModel, say } from './fakes/fakeModel.js';
+import { KEY_A, useTempDir } from './helpers.js';
+
+const tmp = useTempDir();
+const DAY = 86_400_000;
+/** Tuesday 20 October 2026, noon UTC. */
+const NOW = Date.UTC(2026, 9, 20, 12);
+const ON_19 = Date.UTC(2026, 9, 19, 10);
+
+interface Env {
+  db: Db;
+  store: MemoryStore;
+  deps: (e: { online?: FakeModel | null; offline?: FakeModel | null }) => SummaryDeps;
+}
+
+function setup(): Env {
+  const db = openDatabase(join(tmp(), 'ifa.db'), KEY_A);
+  const store = new MemoryStore(db, () => NOW);
+  const deps = (e: { online?: FakeModel | null; offline?: FakeModel | null }): SummaryDeps => {
+    const env: MemoryModelEnv = { mode: 'auto', offline: () => e.offline ?? null, online: async () => e.online ?? null };
+    return { db, store, env, signal: new AbortController().signal, now: () => NOW, timeZone: 'UTC' };
+  };
+  return { db, store, deps };
+}
+
+const cloud = (...texts: string[]) => new FakeModel(texts.map(say), { modelId: 'cloud-x' });
+const local = (...texts: string[]) => new FakeModel(texts.map(say), { kind: 'local', modelId: 'local-y' });
+
+function episode(env: Env, content: string, o: { ts?: number; localOnly?: boolean; tainted?: boolean; importance?: number; pinned?: boolean } = {}): string {
+  const ts = o.ts ?? ON_19;
+  const id = env.store.createEpisode({
+    ts,
+    endedAt: ts + 1000,
+    source: 'conversation',
+    title: content.slice(0, 40),
+    content,
+    importance: o.importance ?? 0.4,
+    localOnly: o.localOnly ?? false,
+    tainted: o.tainted ?? false,
+    extraction: 'skipped',
+  });
+  if (o.pinned) env.db.raw.prepare('UPDATE episodes SET pinned = 1 WHERE id = ?').run(id);
+  return id;
+}
+
+function summaryRow(env: Env, period: 'day' | 'week', start: string, content: string, o: { stale?: boolean; suppressed?: boolean } = {}): string {
+  const id = `${period}-${start}`;
+  const t = Date.parse(`${start}T00:00:00Z`);
+  env.db.raw
+    .prepare(
+      `INSERT INTO summaries (id, period, period_start, period_end, content, stats_json, stale, suppressed, created_at)
+       VALUES (?, ?, ?, ?, ?, '{}', ?, ?, ?)`,
+    )
+    .run(id, period, start, t + (period === 'day' ? DAY : 7 * DAY), content, +!!o.stale, +!!o.suppressed, t);
+  return id;
+}
+
+const activity = (env: Env, app: string, from: number, to: number) =>
+  env.db.raw
+    .prepare('INSERT INTO activity (app, bundle_id, title, started_at, ended_at) VALUES (?, ?, NULL, ?, ?)')
+    .run(app, `com.exemple.${app.toLowerCase()}`, from, to);
+
+const userText = (m: FakeModel, i = 0) => m.requests[i]!.messages.map((x) => ('content' in x ? String(x.content) : '')).join('\n');
+
+describe('summaries', () => {
+  it('day_and_week_keys', () => {
+    expect(dayKey(Date.UTC(2026, 9, 19, 23, 30), 'Europe/Paris')).toBe('2026-10-20');
+    expect(weekStartKey(Date.UTC(2026, 9, 25, 12), 'UTC')).toBe('2026-10-19');
+    expect(weekStartKey(Date.UTC(2026, 9, 19, 12), 'UTC')).toBe('2026-10-19');
+  });
+
+  it('daily_summary_created_and_indexed', async () => {
+    const env = setup();
+    const eps = [episode(env, 'Réunion avec Awa'), episode(env, 'Déjeuner au marché'), episode(env, 'Appel de Kossi')];
+    const model = cloud('Journée chargée : réunion avec Awa, déjeuner, appel de Kossi.');
+    expect(await generateDaily('2026-10-19', env.deps({ online: model }))).toBe('created');
+    const row = env.db.raw.prepare("SELECT id, period_start AS s, period_end AS e, local_only AS l, tainted, stale FROM summaries WHERE period = 'day'").get() as Record<string, unknown>;
+    expect(row).toMatchObject({ s: '2026-10-19', e: Date.UTC(2026, 9, 20), l: 0, tainted: 0, stale: 0 });
+    const links = env.db.raw.prepare('SELECT episode_id AS e FROM summary_episodes WHERE summary_id = ?').all(row.id) as { e: string }[];
+    expect(links.map((l) => l.e).sort()).toEqual([...eps].sort());
+    const hit = env.db.raw
+      .prepare("SELECT d.kind, d.ts FROM memory_fts f JOIN memory_docs d ON d.id = f.rowid WHERE memory_fts MATCH 'chargee' ")
+      .all();
+    expect(hit).toEqual([{ kind: 'summary', ts: Date.UTC(2026, 9, 19) }]);
+    // Episodes reach the model as data.
+    expect((userText(model).match(/<ifa:donnees-externes/g) ?? []).length).toBeGreaterThanOrEqual(3);
+  });
+
+  it('local_only_input_stays_local', async () => {
+    const env = setup();
+    episode(env, 'Message WhatsApp de Awa', { localOnly: true });
+    episode(env, 'Note ordinaire');
+    const online = cloud('x');
+    expect(await generateDaily('2026-10-19', env.deps({ online }))).toBe('waiting_local');
+    expect(online.calls).toBe(0);
+    expect(await generateDaily('2026-10-19', env.deps({ online, offline: local('Résumé local.') }))).toBe('created');
+    expect(online.calls).toBe(0);
+    expect(env.db.raw.prepare('SELECT local_only AS l FROM summaries').get()).toEqual({ l: 1 });
+  });
+
+  it('activity_is_stats_not_input', async () => {
+    const env = setup();
+    episode(env, 'Travail sur la maquette');
+    activity(env, 'Figma', ON_19, ON_19 + 3_600_000);
+    const model = cloud('Journée de travail.');
+    expect(await generateDaily('2026-10-19', env.deps({ online: model }))).toBe('created');
+    expect(userText(model)).not.toContain('Figma');
+    const row = env.db.raw.prepare('SELECT stats_json AS s, local_only AS l FROM summaries').get() as { s: string; l: number };
+    expect(JSON.parse(row.s).activity).toEqual([{ app: 'Figma', bundleId: 'com.exemple.figma', minutes: 60 }]);
+    expect(row.l).toBe(0);
+
+    // Activity only: numbers, no model.
+    activity(env, 'Notes', Date.UTC(2026, 9, 18, 9), Date.UTC(2026, 9, 18, 10));
+    const none = cloud();
+    expect(await generateDaily('2026-10-18', env.deps({ online: none }))).toBe('created');
+    expect(none.calls).toBe(0);
+    const only = env.db.raw.prepare("SELECT content, stats_json AS s FROM summaries WHERE period_start = '2026-10-18'").get() as { content: string; s: string };
+    expect(only.content).not.toContain('Notes');
+    expect(JSON.parse(only.s).activity[0].app).toBe('Notes');
+  });
+
+  it('empty_day_writes_nothing', async () => {
+    const env = setup();
+    expect(await generateDaily('2026-10-19', env.deps({ online: cloud() }))).toBe('empty');
+    expect(env.db.raw.prepare('SELECT count(*) AS n FROM summaries').get()).toEqual({ n: 0 });
+  });
+
+  it('tainted_input_taints_summary_and_secrets_stay_home', async () => {
+    const env = setup();
+    const key = 'sk-ant-' + 'k'.repeat(30);
+    episode(env, `Page web lue : la clé est ${key}`, { tainted: true });
+    const model = cloud('Lecture d’une page web.');
+    expect(await generateDaily('2026-10-19', env.deps({ online: model }))).toBe('created');
+    expect(userText(model)).not.toContain(key);
+    expect(env.db.raw.prepare('SELECT tainted FROM summaries').get()).toEqual({ tainted: 1 });
+  });
+
+  it('day_with_pending_forget_waits', async () => {
+    const env = setup();
+    const ep = episode(env, 'À oublier');
+    env.db.raw.prepare('UPDATE episodes SET forget_at = ? WHERE id = ?').run(NOW + 60_000, ep);
+    const model = cloud('x');
+    expect(await generateDaily('2026-10-19', env.deps({ online: model }))).toBe('retry');
+    expect(model.calls).toBe(0);
+  });
+
+  it('suppressed_summary_never_rewritten', async () => {
+    const env = setup();
+    episode(env, 'Note');
+    summaryRow(env, 'day', '2026-10-19', '', { suppressed: true });
+    const model = cloud('x');
+    expect(await generateDaily('2026-10-19', env.deps({ online: model }))).toBe('empty');
+    expect(model.calls).toBe(0);
+  });
+
+  it('missing_periods_catch_up', () => {
+    const env = setup();
+    // Computer off on the 17th, 18th and 19th: nothing was summarised.
+    for (const d of [17, 18, 19]) episode(env, `Jour ${d}`, { ts: Date.UTC(2026, 9, d, 10) });
+    episode(env, 'Jour 16', { ts: Date.UTC(2026, 9, 16, 10) });
+    summaryRow(env, 'day', '2026-10-16', '', { suppressed: true });
+    episode(env, 'Jour 15', { ts: Date.UTC(2026, 9, 15, 10) });
+    summaryRow(env, 'day', '2026-10-15', '', { stale: true });
+    episode(env, 'Jour 14', { ts: Date.UTC(2026, 9, 14, 10) });
+    summaryRow(env, 'day', '2026-10-14', 'Déjà résumé');
+    // Today (the 20th) is not over and 21:30 has not passed.
+    episode(env, 'Aujourd’hui', { ts: NOW - 1000 });
+    const m = missingPeriods(env.db, NOW, 'UTC');
+    expect(m.days).toEqual(['2026-10-15', '2026-10-17', '2026-10-18', '2026-10-19']);
+    expect(m.weeks).toEqual(['2026-10-12']);
+    // After 21:30, today is due too.
+    expect(missingPeriods(env.db, Date.UTC(2026, 9, 20, 21, 31), 'UTC').days).toContain('2026-10-20');
+  });
+
+  it('weekly_from_dailies', async () => {
+    const env = setup();
+    const days = Array.from({ length: 7 }, (_, i) => `2026-10-${String(12 + i).padStart(2, '0')}`);
+    for (const [i, d] of days.entries()) summaryRow(env, 'day', d, `texte-du-jour-${i}`);
+    const model = cloud('Semaine productive.');
+    expect(await generateWeekly('2026-10-12', env.deps({ online: model }))).toBe('created');
+    const text = userText(model);
+    for (let i = 0; i < 7; i++) expect(text).toContain(`texte-du-jour-${i}`);
+    expect((text.match(/<ifa:donnees-externes/g) ?? []).length).toBeGreaterThanOrEqual(7);
+    expect(env.db.raw.prepare("SELECT period_end AS e, content FROM summaries WHERE period = 'week'").get()).toEqual({
+      e: Date.UTC(2026, 9, 19),
+      content: 'Semaine productive.',
+    });
+  });
+
+  it('next_summary_time_dst', () => {
+    const s = readMemorySettings({ get: () => undefined });
+    // 01:00 in Paris on 25 October 2026, before the clocks go back at 03:00.
+    const now = Date.UTC(2026, 9, 24, 23);
+    expect(nextSummaryAt(now, s, 'Europe/Paris')).toBe(Date.UTC(2026, 9, 25, 20, 30));
+    // Once 21:30 has passed, the next day's.
+    expect(nextSummaryAt(Date.UTC(2026, 9, 25, 21), s, 'Europe/Paris')).toBe(Date.UTC(2026, 9, 26, 20, 30));
+  });
+});
+
+describe('condense', () => {
+  const long = (core: string) => `${core} ${'bavardage sans importance. '.repeat(40)}`;
+
+  it('keeps_substance_and_audits_counts', async () => {
+    const env = setup();
+    const ep = episode(env, long('Le 12 mars 2026 Awa a décidé de signer le contrat.'));
+    const awa = env.store.insertEntity({ name: 'Awa', kind: 'person', aliases: [], seenAt: NOW, localOnly: false, tainted: false });
+    env.store.addMentions(ep, [awa], NOW);
+    const before = Buffer.byteLength(env.store.getEpisode(ep)!.content);
+    const model = cloud('Le 12 mars 2026, Awa a décidé de signer le contrat.');
+    expect(await condense(ep, 0.5, env.deps({ online: model }))).toBe('condensed');
+    expect(env.store.getEpisode(ep)!.content).toBe('Le 12 mars 2026, Awa a décidé de signer le contrat.');
+    expect(env.db.raw.prepare("SELECT text FROM memory_docs WHERE kind = 'episode' AND ref_id = ?").get(ep)).toMatchObject({
+      text: expect.stringContaining('Awa a décidé'),
+    });
+    const audit = env.db.raw.prepare("SELECT payload_json AS p FROM audit_log WHERE action = 'memory.condense'").get() as { p: string };
+    expect(JSON.parse(audit.p)).toEqual({ episodeId: ep, before, after: Buffer.byteLength('Le 12 mars 2026, Awa a décidé de signer le contrat.'), ratio: 0.5 });
+    expect(audit.p).not.toContain('contrat');
+  });
+
+  it('refuses_output_that_loses_substance', async () => {
+    const env = setup();
+    const ep = episode(env, long('Le 12 mars 2026 Awa a décidé de signer le contrat.'));
+    const awa = env.store.insertEntity({ name: 'Awa', kind: 'person', aliases: [], seenAt: NOW, localOnly: false, tainted: false });
+    env.store.addMentions(ep, [awa], NOW);
+    const content = env.store.getEpisode(ep)!.content;
+    // Drops the person and the date.
+    expect(await condense(ep, 0.5, env.deps({ online: cloud('Un contrat a été signé.') }))).toBe('retry');
+    expect(env.store.getEpisode(ep)!.content).toBe(content);
+  });
+
+  it('pinned_important_and_short_untouched', async () => {
+    const env = setup();
+    const pinned = episode(env, long('Épinglé.'), { pinned: true });
+    const important = episode(env, long('Important.'), { importance: 0.9 });
+    const short = episode(env, 'Court.');
+    const model = cloud('x');
+    for (const id of [pinned, important, short]) expect(await condense(id, 0.5, env.deps({ online: model }))).toBe('skipped');
+    expect(model.calls).toBe(0);
+  });
+
+  it('local_only_condensed_locally_only', async () => {
+    const env = setup();
+    const ep = episode(env, long('Message de Awa.'), { localOnly: true });
+    const online = cloud('x');
+    expect(await condense(ep, 0.5, env.deps({ online }))).toBe('waiting_local');
+    expect(online.calls).toBe(0);
+  });
+});

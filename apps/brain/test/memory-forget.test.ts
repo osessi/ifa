@@ -313,6 +313,21 @@ describe('forgetting', () => {
     expect(audit).toEqual({ actor: 'system' });
   });
 
+  it('restore_never_overwrites_a_rewritten_summary', () => {
+    const env = setup();
+    const day = NOW - (NOW % DAY);
+    const { id: ep } = episode(env, `Note ${MARK}`);
+    const sum = daySummary(env, day, `Journée ${MARK}`, [ep]);
+    const { token } = forgetLater(env.ctx, [{ kind: 'episode', id: ep }], 'agent');
+    // Rewritten during the grace period (without the hidden episode).
+    env.db.raw.prepare("UPDATE summaries SET content = 'Journée réécrite', created_at = created_at + 1 WHERE id = ?").run(sum);
+    env.store.indexDoc('summary', sum, 'Journée réécrite', day, CLEAN);
+    expect(restoreForgotten(env.ctx, token)).toBe(true);
+    expect(env.db.raw.prepare("SELECT text FROM memory_docs WHERE kind = 'summary' AND ref_id = ?").get(sum)).toEqual({ text: 'Journée réécrite' });
+    // Written again later, with the restored episode.
+    expect(env.db.raw.prepare('SELECT stale FROM summaries WHERE id = ?').get(sum)).toEqual({ stale: 1 });
+  });
+
   it('grace_refuses_summary_and_activity', () => {
     const env = setup();
     const sum = daySummary(env, NOW - (NOW % DAY), 'Journée');
