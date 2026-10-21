@@ -1,0 +1,240 @@
+import { join } from 'node:path';
+import { describe, expect, it } from 'vitest';
+import { openDatabase, type Db } from '../src/db/open.js';
+import { effectiveImportance } from '../src/memory/decay.js';
+import { cleanText, normName, normPredicate } from '../src/memory/normalize.js';
+import { readMemorySettings } from '../src/memory/settings.js';
+import { MemoryStore, SELF_ENTITY_ID, type NewEpisode, type NewFact } from '../src/memory/store.js';
+import { KEY_A, useTempDir } from './helpers.js';
+
+const tmp = useTempDir();
+const DAY = 86_400_000;
+const NOW = Date.UTC(2026, 9, 21);
+
+function setup(): { db: Db; store: MemoryStore } {
+  const db = openDatabase(join(tmp(), 'ifa.db'), KEY_A);
+  return { db, store: new MemoryStore(db, () => NOW) };
+}
+
+function episode(store: MemoryStore, over: Partial<NewEpisode> = {}): string {
+  return store.createEpisode({
+    ts: NOW,
+    endedAt: NOW + 1000,
+    source: 'conversation',
+    title: 'Talk',
+    content: 'Content',
+    importance: 0.5,
+    localOnly: false,
+    tainted: false,
+    extraction: 'pending',
+    ...over,
+  });
+}
+
+function entity(store: MemoryStore, name: string, localOnly = false): string {
+  return store.insertEntity({ name, kind: 'person', aliases: [], localOnly, seenAt: NOW });
+}
+
+function fact(over: Partial<NewFact> & Pick<NewFact, 'subjectId' | 'episodeId'>): NewFact {
+  return {
+    predicate: 'likes',
+    objectEntityId: null,
+    objectValue: 'tea',
+    statement: 'Likes tea',
+    level: 'semantic',
+    exclusive: false,
+    validFrom: null,
+    validTo: null,
+    confidence: 0.6,
+    importance: 0.5,
+    localOnly: false,
+    tainted: false,
+    extractor: 'online:test',
+    ...over,
+  };
+}
+
+function docCount(db: Db, kind: string, refId: string): number {
+  return (
+    db.raw.prepare('SELECT count(*) AS n FROM memory_docs WHERE kind = ? AND ref_id = ?').get(kind, refId) as {
+      n: number;
+    }
+  ).n;
+}
+
+describe('memory normalization', () => {
+  it('norm_name_cases', () => {
+    expect(normName('Jean-Christophe  DUPONT')).toBe('jean christophe dupont');
+    expect(normName('Hôtel‑de‑Ville')).toBe('hotel de ville');
+    expect(normPredicate('Travaille chez')).toBe('travaille_chez');
+    expect(normPredicate('<script>')).toBe('related_to');
+  });
+
+  it('clean_text_strips_format_chars', () => {
+    expect(cleanText('a‮b\u0000c', 100)).toBe('abc');
+    expect(cleanText(' a \n\t b ', 100)).toBe('a b');
+    const cut = cleanText('😀'.repeat(300), 120);
+    expect(Array.from(cut)).toHaveLength(120);
+    expect(cut).toBe('😀'.repeat(120));
+  });
+});
+
+describe('memory store', () => {
+  it('exclusive_fact_supersedes', () => {
+    const { db, store } = setup();
+    const ep = episode(store);
+    const awa = entity(store, 'Awa');
+    const from1 = Date.UTC(2025, 0, 1);
+    const from2 = Date.UTC(2026, 2, 1);
+    const a = store.addFact(
+      fact({ subjectId: awa, episodeId: ep, predicate: 'lives_in', objectValue: 'Cotonou', exclusive: true, validFrom: from1 }),
+    );
+    const b = store.addFact(
+      fact({ subjectId: awa, episodeId: ep, predicate: 'lives_in', objectValue: 'Porto-Novo', exclusive: true, validFrom: from2 }),
+    );
+    expect(b.outcome).toBe('created');
+    expect(b.superseded).toEqual([a.id]);
+    const old = store.getFact(a.id)!;
+    expect(old.status).toBe('superseded');
+    expect(old.validTo).toBe(from2);
+    expect(old.supersededBy).toBe(b.id);
+    expect(store.getFact(b.id)!.status).toBe('active');
+    expect(docCount(db, 'fact', a.id)).toBe(1);
+    expect(docCount(db, 'fact', b.id)).toBe(1);
+    db.close();
+  });
+
+  it('non_exclusive_facts_coexist', () => {
+    const { db, store } = setup();
+    const ep = episode(store);
+    const awa = entity(store, 'Awa');
+    const a = store.addFact(fact({ subjectId: awa, episodeId: ep, objectValue: 'tea' }));
+    const b = store.addFact(fact({ subjectId: awa, episodeId: ep, objectValue: 'jazz' }));
+    expect(b.superseded).toEqual([]);
+    expect(store.getFact(a.id)!.status).toBe('active');
+    expect(store.getFact(b.id)!.status).toBe('active');
+    db.close();
+  });
+
+  it('same_fact_corroborates', () => {
+    const { db, store } = setup();
+    const ep1 = episode(store);
+    const ep2 = episode(store);
+    const awa = entity(store, 'Awa');
+    const a = store.addFact(fact({ subjectId: awa, episodeId: ep1, objectValue: 'Thé vert' }));
+    const b = store.addFact(fact({ subjectId: awa, episodeId: ep2, objectValue: 'the  VERT', tainted: true }));
+    expect(b).toEqual({ id: a.id, outcome: 'corroborated', superseded: [] });
+    const row = store.getFact(a.id)!;
+    expect(row.confidence).toBeCloseTo(0.72, 10);
+    expect(row.tainted).toBe(true);
+    expect((db.raw.prepare('SELECT count(*) AS n FROM facts').get() as { n: number }).n).toBe(1);
+    const sources = db.raw.prepare('SELECT episode_id FROM fact_sources WHERE fact_id = ?').all(a.id);
+    expect(sources).toHaveLength(2);
+    // The same episode again adds no source and does not raise confidence.
+    store.addFact(fact({ subjectId: awa, episodeId: ep2, objectValue: 'thé vert' }));
+    expect(store.getFact(a.id)!.confidence).toBeCloseTo(0.72, 10);
+    db.close();
+  });
+
+  it('entity_local_only_is_and', () => {
+    const { db, store } = setup();
+    const a = entity(store, 'Awa', true);
+    store.noteSeen(a, NOW + 1, false);
+    expect(store.getEntity(a)!.localOnly).toBe(false);
+    expect(store.getEntity(a)!.lastSeenAt).toBe(NOW + 1);
+    const b = entity(store, 'Kofi', false);
+    store.noteSeen(b, NOW + 1, true);
+    expect(store.getEntity(b)!.localOnly).toBe(false);
+    db.close();
+  });
+
+  it('co_mentions_build_edges', () => {
+    const { db, store } = setup();
+    const ep = episode(store);
+    const ids = ['Awa', 'Kofi', 'Jean-Christophe Dupont'].map((n) => entity(store, n));
+    const edges = () =>
+      db.raw.prepare('SELECT a_id, b_id, weight FROM edges').all() as { a_id: string; b_id: string; weight: number }[];
+    store.addMentions(ep, ids, NOW);
+    expect(edges()).toHaveLength(3);
+    for (const e of edges()) {
+      expect(e.weight).toBe(1);
+      expect(e.a_id < e.b_id).toBe(true);
+    }
+    store.addMentions(ep, ids, NOW + 5);
+    for (const e of edges()) expect(e.weight).toBe(2);
+    expect(store.getEntity(ids[0]!)!.mentionCount).toBe(2);
+    const link = db.raw.prepare('SELECT count FROM episode_entities WHERE entity_id = ?').get(ids[0]) as {
+      count: number;
+    };
+    expect(link.count).toBe(2);
+    db.close();
+  });
+
+  it('find_entity_by_name_or_alias', () => {
+    const { db, store } = setup();
+    const id = store.insertEntity({ name: 'Jean-Christophe Dupont', kind: 'person', aliases: ['JC'], localOnly: false, seenAt: NOW });
+    expect(store.findEntity('jean christophe dupont', 'person')).toBe(id);
+    expect(store.findEntity('jc', 'person')).toBe(id);
+    expect(store.findEntity('jc', 'organization')).toBeNull();
+    store.addAliases(id, ['Jean-Christophe']);
+    expect(store.findEntity('jean christophe', 'person')).toBe(id);
+    db.close();
+  });
+
+  it('episode_cleaned_and_indexed', () => {
+    const { db, store } = setup();
+    const id = episode(store, { title: `x‮${'y'.repeat(200)}`, messageRange: { first: 3, last: 7 } });
+    const row = store.getEpisode(id)!;
+    expect(row.title).toBe(`x${'y'.repeat(119)}`);
+    expect(row.firstMessageId).toBe(3);
+    const doc = db.raw.prepare("SELECT text FROM memory_docs WHERE kind = 'episode' AND ref_id = ?").get(id) as {
+      text: string;
+    };
+    expect(doc.text).toBe(`${row.title}\nContent`);
+    store.setExtraction(id, 'pending', { retryAt: NOW + 120_000 });
+    store.setExtraction(id, 'failed');
+    const after = store.getEpisode(id)!;
+    expect(after.extraction).toBe('failed');
+    expect(after.extractionAttempts).toBe(2);
+    expect(after.nextAttemptAt).toBeNull();
+    store.touch([{ kind: 'episode', id }], NOW + 9);
+    expect(store.getEpisode(id)!.accessCount).toBe(1);
+    expect(store.getEpisode(id)!.lastAccessAt).toBe(NOW + 9);
+    expect(store.removeDocs([{ kind: 'episode', refId: id }])).toHaveLength(1);
+    expect(docCount(db, 'episode', id)).toBe(0);
+    db.close();
+  });
+
+  it('ensure_self', () => {
+    const { db, store } = setup();
+    expect(store.ensureSelf()).toBe(SELF_ENTITY_ID);
+    expect(store.getEntity(SELF_ENTITY_ID)!.name).toBe('Moi');
+    expect(store.ensureSelf()).toBe(SELF_ENTITY_ID);
+    db.close();
+  });
+});
+
+describe('memory decay and settings', () => {
+  it('decay_half_life', () => {
+    expect(effectiveImportance({ kind: 'fact', importance: 0.8, pinned: false, at: NOW - 180 * DAY }, NOW)).toBeCloseTo(0.4);
+    expect(effectiveImportance({ kind: 'fact', importance: 0.8, pinned: true, at: NOW - 180 * DAY }, NOW)).toBe(1);
+    expect(effectiveImportance({ kind: 'episode', importance: 0.6, pinned: false, at: NOW - 30 * DAY }, NOW)).toBeCloseTo(0.3);
+    expect(effectiveImportance({ kind: 'episode', importance: 0.6, pinned: false, at: NOW + DAY }, NOW)).toBe(0.6);
+  });
+
+  it('settings_fallback', () => {
+    const values: Record<string, unknown> = { 'memory.summary.daily_at': '25:00', 'memory.auto_recall.max_items': 9 };
+    const reader = { get: (k: string) => values[k] ?? null };
+    const s = readMemorySettings(reader);
+    expect(s.dailyAt).toBe('21:30');
+    expect(s.compactAfterDays).toBeNull();
+    expect(s.autoRecallMaxItems).toBe(5);
+    expect(s.activityEnabled).toBe(true);
+    values['memory.decay.compact_after_days'] = 10;
+    expect(readMemorySettings(reader).compactAfterDays).toBeNull();
+    values['memory.decay.compact_after_days'] = 60;
+    values['memory.summary.daily_at'] = '07:05';
+    values['memory.extraction_mode'] = 'local';
+    expect(readMemorySettings(reader)).toMatchObject({ compactAfterDays: 60, dailyAt: '07:05', extractionMode: 'local' });
+  });
+});
