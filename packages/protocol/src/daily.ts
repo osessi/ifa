@@ -31,7 +31,8 @@ export type Recurrence = z.infer<typeof recurrenceSchema>;
 
 export const reminderChannelSchema = z.enum(['bubble', 'voice', 'both']);
 export type ReminderChannel = z.infer<typeof reminderChannelSchema>;
-export const reminderStateSchema = z.enum(['scheduled', 'prealerted', 'ringing', 'done', 'cancelled']);
+/** `missed`: a past occurrence of a recurring reminder that was never done; shown as late until acted on. */
+export const reminderStateSchema = z.enum(['scheduled', 'prealerted', 'ringing', 'done', 'cancelled', 'missed']);
 export type ReminderState = z.infer<typeof reminderStateSchema>;
 export const prealertMinSchema = z.number().int().min(0).max(1440);
 

@@ -1,7 +1,8 @@
 import { randomUUID } from 'node:crypto';
-import type { Recap, Recurrence, ReminderChannel, ReminderState } from '@ifa/protocol';
+import { recurrenceSchema, type Recap, type ReminderChannel, type ReminderState } from '@ifa/protocol';
 import { appendAudit } from '../audit/log.js';
 import type { Db } from '../db/open.js';
+import { log } from '../log.js';
 import type { ReminderRow } from './reminders.js';
 
 // Typed access to the daily tables. Text from the owner, the agent or other apps is cleaned before it is stored.
@@ -9,10 +10,13 @@ import type { ReminderRow } from './reminders.js';
 const DAY = 86_400_000;
 export const RETENTION_MS = 30 * DAY;
 
-/** Control characters, line breaks and bidi overrides become one space: stored text renders on one plain line. */
+/**
+ * Control and format characters (line breaks, bidi overrides, zero-width marks) become one space, so stored text
+ * renders on one plain line; the zero-width joiner stays because emoji sequences need it.
+ */
 export function cleanText(s: string): string {
   return s
-    .replace(/[\p{Cc}\u2028\u2029\u202a-\u202e\u2066-\u2069]+/gu, ' ')
+    .replace(/(?:(?!\u200d)[\p{Cc}\p{Cf}\u2028\u2029])+/gu, ' ')
     .replace(/ {2,}/g, ' ')
     .trim();
 }
@@ -53,7 +57,8 @@ const toReminder = (r: ReminderDbRow): ReminderRow => ({
   dueAt: r.due_at,
   localTime: r.local_time,
   tz: r.tz,
-  recurrence: r.recurrence_json === null ? null : (JSON.parse(r.recurrence_json) as Recurrence),
+  // Throws on a corrupt recurrence (see `reminderRows`).
+  recurrence: r.recurrence_json === null ? null : recurrenceSchema.parse(JSON.parse(r.recurrence_json)),
   prealertMin: r.prealert_min,
   channel: r.channel as ReminderChannel,
   state: r.state as ReminderState,
@@ -78,12 +83,40 @@ const reminderValues = (r: ReminderRow): unknown[] => [
   b(r.late), b(r.speechUnsafe), r.createdBy, r.turnId, r.taskId, r.lastFiredDate,
 ];
 
+/**
+ * Stops a row that cannot be read or advanced: cancelled, never fires again, and its unreadable recurrence is
+ * cleared so the row reads (and warns) only once.
+ */
+export function disableReminder(db: Db, id: string, nowMs: number, why: string): void {
+  log.warn('reminder disabled', { id, why });
+  db.raw
+    .prepare("UPDATE reminders SET state = 'cancelled', next_fire_at = NULL, recurrence_json = NULL, updated_at = ? WHERE id = ?")
+    .run(nowMs, id);
+}
+
+/** Rows that fail to parse are disabled and skipped, so one bad row never blocks the others. */
+function reminderRows(db: Db, rows: ReminderDbRow[]): ReminderRow[] {
+  return rows.flatMap((r) => {
+    try {
+      return [toReminder(r)];
+    } catch (e) {
+      disableReminder(db, r.id, Date.now(), e instanceof Error ? e.name : 'unknown');
+      return [];
+    }
+  });
+}
+
+/** Stores a row as is (no audit): missed-occurrence history. */
+export function storeReminder(db: Db, row: ReminderRow): void {
+  db.raw
+    .prepare(`INSERT INTO reminders (${REMINDER_COLUMNS.join(', ')}) VALUES (${REMINDER_COLUMNS.map(() => '?').join(', ')})`)
+    .run(...reminderValues(row));
+}
+
 /** Stores a new row (from `newReminder`) and audits it without its title. */
 export function insertReminder(db: Db, row: ReminderRow): ReminderRow {
   db.raw.transaction(() => {
-    db.raw
-      .prepare(`INSERT INTO reminders (${REMINDER_COLUMNS.join(', ')}) VALUES (${REMINDER_COLUMNS.map(() => '?').join(', ')})`)
-      .run(...reminderValues(row));
+    storeReminder(db, row);
     appendAudit(db, {
       actor: row.createdBy,
       action: 'reminder.created',
@@ -95,17 +128,17 @@ export function insertReminder(db: Db, row: ReminderRow): ReminderRow {
 
 export function getReminder(db: Db, id: string): ReminderRow | null {
   const r = db.raw.prepare('SELECT * FROM reminders WHERE id = ?').get(id) as ReminderDbRow | undefined;
-  return r ? toReminder(r) : null;
+  return r ? (reminderRows(db, [r])[0] ?? null) : null;
 }
 
-/** `active`: ringing first, then by due time; `done` and `all`: latest first. */
+/** `active` (with missed occurrences): ringing first, then by due time; `done`: latest first; `all`: by due time, latest first. */
 export function listReminders(db: Db, status: 'active' | 'done' | 'all', limit: number): ReminderRow[] {
   const sql = {
-    active: `SELECT * FROM reminders WHERE ${ACTIVE_SQL} ORDER BY state = 'ringing' DESC, due_at, id LIMIT ?`,
+    active: `SELECT * FROM reminders WHERE (${ACTIVE_SQL} OR state = 'missed') ORDER BY state = 'ringing' DESC, due_at, id LIMIT ?`,
     done: "SELECT * FROM reminders WHERE state IN ('done', 'cancelled') ORDER BY updated_at DESC, id LIMIT ?",
     all: 'SELECT * FROM reminders ORDER BY due_at DESC, id LIMIT ?',
   }[status];
-  return (db.raw.prepare(sql).all(limit) as ReminderDbRow[]).map(toReminder);
+  return reminderRows(db, db.raw.prepare(sql).all(limit) as ReminderDbRow[]);
 }
 
 /** Writes every column of `row` but `id` and `created_at`; false if the id is unknown. */
@@ -119,20 +152,20 @@ export function updateReminder(db: Db, id: string, patch: Partial<Omit<ReminderR
 }
 
 export function dueReminders(db: Db, nowMs: number): ReminderRow[] {
-  return (
-    db.raw
-      .prepare(`SELECT * FROM reminders WHERE ${ACTIVE_SQL} AND next_fire_at <= ? ORDER BY next_fire_at, id`)
-      .all(nowMs) as ReminderDbRow[]
-  ).map(toReminder);
+  return reminderRows(
+    db,
+    db.raw.prepare(`SELECT * FROM reminders WHERE ${ACTIVE_SQL} AND next_fire_at <= ? ORDER BY next_fire_at, id`).all(nowMs) as ReminderDbRow[],
+  );
 }
 
 /** Recurring rows not yet rung whose due time was computed in another zone. */
 export function rezoneCandidates(db: Db, tz: string): ReminderRow[] {
-  return (
+  return reminderRows(
+    db,
     db.raw
       .prepare("SELECT * FROM reminders WHERE recurrence_json IS NOT NULL AND state IN ('scheduled', 'prealerted') AND tz != ?")
-      .all(tz) as ReminderDbRow[]
-  ).map(toReminder);
+      .all(tz) as ReminderDbRow[],
+  );
 }
 
 export function nextFireAt(db: Db): number | null {
@@ -385,11 +418,11 @@ export function lastSession(db: Db): SessionRow | null {
 
 // --- Retention ---------------------------------------------------------------
 
-/** Removes finished reminders and tasks, notices and recaps older than the 30-day retention. */
+/** Removes finished or missed reminders, finished tasks, notices and recaps older than the 30-day retention. */
 export function purgeExpired(db: Db, nowMs: number): void {
   const before = nowMs - RETENTION_MS;
   db.raw.transaction(() => {
-    db.raw.prepare("DELETE FROM reminders WHERE state IN ('done', 'cancelled') AND updated_at < ?").run(before);
+    db.raw.prepare("DELETE FROM reminders WHERE state IN ('done', 'cancelled', 'missed') AND updated_at < ?").run(before);
     db.raw.prepare("DELETE FROM tasks WHERE status IN ('done', 'deleted') AND updated_at < ?").run(before);
     db.raw.prepare('DELETE FROM notices WHERE at < ?').run(before);
     db.raw.prepare('DELETE FROM recaps WHERE created_at < ?').run(before);

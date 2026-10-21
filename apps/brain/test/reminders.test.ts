@@ -1,6 +1,6 @@
 import type { Recurrence } from '@ifa/protocol';
 import { describe, expect, it } from 'vitest';
-import { DEFAULT_REMINDER_CFG, act, advance, newReminder, rezone, type NewReminder, type ReminderRow } from '../src/daily/reminders.js';
+import { DEFAULT_REMINDER_CFG, act, advance, newReminder, rezone, type AlertSpec, type NewReminder, type ReminderRow } from '../src/daily/reminders.js';
 import { epochToLocal, localToEpoch } from '../src/daily/time.js';
 
 const PARIS = 'Europe/Paris';
@@ -27,7 +27,73 @@ function fireAt(r: ReminderRow, now: number, type: string, tz = PARIS): Reminder
   return row;
 }
 
+/** Advances at each fire instant up to `until`; collects alerts and missed-occurrence rows. */
+function runUntil(r: ReminderRow, until: number, c = cfg, tz = PARIS) {
+  const fires: AlertSpec[] = [];
+  const missed: ReminderRow[] = [];
+  while (r.nextFireAt !== null && r.nextFireAt <= until) {
+    const step = advance(r, r.nextFireAt, c, tz);
+    if (step.fire) fires.push(step.fire);
+    if (step.missed) missed.push(step.missed);
+    r = step.row;
+  }
+  return { row: r, fires, missed };
+}
+
 describe('reminder state machine', () => {
+  it('undone_recurring_rolls_to_next_occurrence', () => {
+    const r = newReminder(input({ at: at('2026-10-22T08:00'), recurrence: daily }), at('2026-10-21T20:00'), PARIS);
+    const { row, fires, missed } = runUntil(r, at('2026-10-23T08:00'));
+    expect(fires.slice(0, 2).map((f) => f.type)).toEqual(['prealert', 'reminder']);
+    // Follow-ups every 10 min from 08:10 until the next prealert at 07:55, then one fresh cycle.
+    expect(fires.filter((f) => f.type === 'followup')).toHaveLength(143);
+    expect(fires.slice(-2)).toEqual([
+      { type: 'prealert', reminderId: 'r1', at: at('2026-10-23T08:00'), late: false, superseded: true },
+      { type: 'reminder', reminderId: 'r1', at: at('2026-10-23T08:00'), late: false, superseded: false },
+    ]);
+    expect(missed).toHaveLength(1);
+    expect(missed[0]).toMatchObject({ state: 'missed', late: true, recurrence: null, nextFireAt: null, dueAt: at('2026-10-22T08:00') });
+    expect(missed[0]!.id).not.toBe('r1');
+    expect(row).toMatchObject({ id: 'r1', state: 'ringing', repeats: 0, dueAt: at('2026-10-23T08:00') });
+  });
+
+  it('silent_recurring_still_rings_next_occurrence', () => {
+    const r = newReminder(input({ at: at('2026-10-22T08:00'), recurrence: daily, prealertMin: 0 }), at('2026-10-21T20:00'), PARIS);
+    const silent = { ...cfg, maxRepeats: 0 };
+    const { row, fires, missed } = runUntil(r, at('2026-10-24T08:00'), silent);
+    expect(fires.map((f) => [f.type, epochToLocal(f.at, PARIS)])).toEqual([
+      ['reminder', '2026-10-22T08:00'],
+      ['reminder', '2026-10-23T08:00'],
+      ['reminder', '2026-10-24T08:00'],
+    ]);
+    expect(missed).toHaveLength(2);
+    expect(row.nextFireAt).toBe(at('2026-10-25T08:00'));
+  });
+
+  it('snoozed_recurring_survives_zone_change', () => {
+    let r = newReminder(input({ at: at('2026-10-22T08:00'), recurrence: daily, prealertMin: 0 }), at('2026-10-21T20:00'), PARIS);
+    r = fireAt(r, at('2026-10-22T08:00'), 'reminder');
+    const snoozed = act(r, { action: 'snooze', minutes: 30 }, at('2026-10-22T08:05'), cfg, PARIS);
+    const moved = rezone(snoozed, at('2026-10-22T08:06'), NY);
+    expect(moved.dueAt).toBe(at('2026-10-22T08:35'));
+    expect(moved.nextFireAt).toBe(at('2026-10-22T08:35'));
+    // Not a candidate again on the next reconcile.
+    expect(moved.tz).toBe(NY);
+  });
+
+  it('minutes_are_clamped_to_one', () => {
+    const r = fireAt(newReminder(input({ prealertMin: 0 }), at('2026-10-22T10:00'), PARIS), at('2026-10-22T15:00'), 'reminder');
+    expect(act(r, { action: 'snooze', minutes: 0 }, at('2026-10-22T15:01'), cfg, PARIS).dueAt).toBe(at('2026-10-22T15:02'));
+    const ringing = advance(newReminder(input({ prealertMin: 0 }), at('2026-10-22T10:00'), PARIS), at('2026-10-22T15:00'), { ...cfg, repeatMin: 0 }, PARIS);
+    expect(ringing.row.nextFireAt).toBe(at('2026-10-22T15:01'));
+  });
+
+  it('missed_row_can_be_acted_on', () => {
+    const r = newReminder(input({ at: at('2026-10-22T08:00'), recurrence: daily, prealertMin: 0 }), at('2026-10-21T20:00'), PARIS);
+    const { missed } = runUntil(r, at('2026-10-23T08:00'));
+    expect(act(missed[0]!, { action: 'done' }, at('2026-10-23T09:00'), cfg, PARIS)).toMatchObject({ state: 'done', nextFireAt: null });
+  });
+
   it('done_on_recurring_uses_scheduled_time', () => {
     let r = newReminder(input({ at: at('2026-10-22T08:00'), recurrence: daily }), at('2026-10-21T20:00'), PARIS);
     r = fireAt(r, at('2026-10-22T07:55'), 'prealert');
@@ -65,7 +131,7 @@ describe('reminder state machine', () => {
 
   it('not_due_does_nothing', () => {
     const r = newReminder(input({}), at('2026-10-22T10:00'), PARIS);
-    expect(advance(r, at('2026-10-22T14:54'), cfg, PARIS)).toEqual({ row: r, fire: null });
+    expect(advance(r, at('2026-10-22T14:54'), cfg, PARIS)).toEqual({ row: r, fire: null, missed: null });
   });
 
   it('westward_zone_change_does_not_ring_same_local_date_twice', () => {

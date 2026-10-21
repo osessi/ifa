@@ -79,6 +79,9 @@ describe('daily repo', () => {
     expect(t).toMatchObject({ title: 'Pay rent', notes: 'line 1 line 2' });
     updateTask(db, t.id, { title: 'Pay\u2028rent', notes: 'a\u0000b' }, T0);
     expect(getTask(db, t.id)).toMatchObject({ title: 'Pay rent', notes: 'a b' });
+    // Invisible format characters go too; the emoji joiner stays.
+    updateTask(db, t.id, { title: 'Pay\u200b rent \u{1F469}\u200d\u{1F4BB}\ufeff' }, T0);
+    expect(getTask(db, t.id)!.title).toBe('Pay rent \u{1F469}\u200d\u{1F4BB}');
     insertNotice(db, {
       id: 'n',
       source: 'mail',

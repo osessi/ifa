@@ -1,8 +1,26 @@
 import { appendAudit } from '../audit/log.js';
 import type { Db } from '../db/open.js';
 import { log } from '../log.js';
-import { act as applyAction, advance, isActive, rezone, type AlertSpec, type ReminderAction, type ReminderCfg, type ReminderRow } from './reminders.js';
-import { dueReminders, getReminder, listReminders, nextFireAt, rezoneCandidates, updateReminder } from './repo.js';
+import {
+  act as applyAction,
+  advance,
+  isActionable,
+  rezone,
+  type AlertSpec,
+  type ReminderAction,
+  type ReminderCfg,
+  type ReminderRow,
+} from './reminders.js';
+import {
+  disableReminder,
+  dueReminders,
+  getReminder,
+  listReminders,
+  nextFireAt,
+  rezoneCandidates,
+  storeReminder,
+  updateReminder,
+} from './repo.js';
 
 /** The timer never waits longer, so a wall-clock drift or a zone change is caught within this delay. */
 export const MAX_TIMER_MS = 6 * 3_600_000;
@@ -24,7 +42,8 @@ export interface SchedulerDeps {
 export class Scheduler {
   private timer: ReturnType<typeof setTimeout> | null = null;
   private running = false;
-  private paused = false;
+  /** Sleep and lock pause independently: waking while still locked stays paused. */
+  private readonly pausedBy = new Set<'sleep' | 'lock'>();
   private readonly setTimer: typeof setTimeout;
   private readonly clearTimer: typeof clearTimeout;
 
@@ -49,13 +68,14 @@ export class Scheduler {
   }
 
   /** Sleep or lock: nothing fires and follow-ups do not accumulate until `resume`. */
-  pause(_reason: 'sleep' | 'lock'): void {
-    this.paused = true;
+  pause(reason: 'sleep' | 'lock'): void {
+    this.pausedBy.add(reason);
     this.disarm();
   }
 
-  resume(): void {
-    this.paused = false;
+  /** Lifts one pause reason; reconciles once none is left. */
+  resume(reason: 'sleep' | 'lock'): void {
+    this.pausedBy.delete(reason);
     this.run();
   }
 
@@ -65,25 +85,40 @@ export class Scheduler {
   }
 
   /** Applies an owner or agent action; null if the reminder is unknown or already finished. */
-  act(id: string, action: ReminderAction): ReminderRow | null {
+  act(id: string, action: ReminderAction, by: 'user' | 'agent' = 'user'): ReminderRow | null {
     const { db } = this.deps;
     const row = getReminder(db, id);
-    if (!row || !isActive(row.state)) return null;
+    if (!row || !isActionable(row.state)) return null;
     const next = applyAction(row, action, this.deps.now(), this.deps.cfg(), this.deps.timeZone());
     db.raw.transaction(() => {
       updateReminder(db, id, next);
-      appendAudit(db, { actor: 'system', action: 'reminder.acted', payload: { id, action: action.action } });
+      appendAudit(db, { actor: by, action: 'reminder.acted', payload: { id, action: action.action } });
     })();
     this.run();
     return next;
   }
 
-  /** Ids delivered by this pass. */
+  /** Ids delivered by this pass. Never throws: the timer callback calls it. */
   private run(): Set<string> {
     const fired = new Set<string>();
-    if (!this.running || this.paused) return fired;
-    const { db } = this.deps;
+    if (!this.running || this.pausedBy.size > 0) return fired;
     const now = this.deps.now();
+    try {
+      for (const [a, r] of this.advanceDue(now)) {
+        fired.add(r.id);
+        this.deliver(a, r);
+      }
+    } catch (e) {
+      log.error('reminder reconcile failed', { error: e instanceof Error ? e.name : 'unknown' });
+    } finally {
+      this.arm(now);
+    }
+    return fired;
+  }
+
+  /** One transaction: zone follow-up, then `advance` for every due row; returns the alerts to deliver. */
+  private advanceDue(now: number): [AlertSpec, ReminderRow][] {
+    const { db } = this.deps;
     const tz = this.deps.timeZone();
     const cfg = this.deps.cfg();
     const out: [AlertSpec, ReminderRow][] = [];
@@ -92,7 +127,7 @@ export class Scheduler {
         try {
           updateReminder(db, r.id, rezone(r, now, tz));
         } catch (e) {
-          this.drop(r, e);
+          disableReminder(db, r.id, now, e instanceof Error ? e.name : 'unknown');
         }
       }
       for (const r of dueReminders(db, now)) {
@@ -100,31 +135,27 @@ export class Scheduler {
         try {
           step = advance(r, now, cfg, tz);
         } catch (e) {
-          this.drop(r, e);
+          disableReminder(db, r.id, now, e instanceof Error ? e.name : 'unknown');
           continue;
         }
         updateReminder(db, r.id, step.row);
+        if (step.missed) {
+          storeReminder(db, step.missed);
+          appendAudit(db, { actor: 'system', action: 'reminder.missed', payload: { id: r.id, missedId: step.missed.id } });
+        }
         if (!step.fire) continue;
-        appendAudit(db, {
-          actor: 'system',
-          action: 'reminder.fired',
-          payload: { id: r.id, type: step.fire.type, late: step.fire.late },
-        });
+        // Only the ring is audited; prealerts and follow-ups would flood the chain.
+        if (step.fire.type === 'reminder') {
+          appendAudit(db, {
+            actor: 'system',
+            action: 'reminder.fired',
+            payload: { id: r.id, type: step.fire.type, late: step.fire.late },
+          });
+        }
         out.push([step.fire, step.row]);
       }
     })();
-    for (const [a, r] of out) {
-      fired.add(r.id);
-      this.deliver(a, r);
-    }
-    this.arm(now);
-    return fired;
-  }
-
-  /** A row that cannot advance (corrupt recurrence) stops firing instead of waking the timer in a loop. */
-  private drop(r: ReminderRow, e: unknown): void {
-    log.warn('reminder cannot advance', { id: r.id, error: e instanceof Error ? e.name : 'unknown' });
-    updateReminder(this.deps.db, r.id, { nextFireAt: null, updatedAt: this.deps.now() });
+    return out;
   }
 
   private deliver(a: AlertSpec, r: ReminderRow): void {
@@ -137,12 +168,20 @@ export class Scheduler {
 
   private arm(now: number): void {
     this.disarm();
-    const next = nextFireAt(this.deps.db);
-    if (next === null) return;
+    if (!this.running || this.pausedBy.size > 0) return;
+    let delay = MAX_TIMER_MS;
+    try {
+      const next = nextFireAt(this.deps.db);
+      if (next === null) return;
+      delay = Math.min(Math.max(0, next - now), MAX_TIMER_MS);
+    } catch (e) {
+      // Retry later rather than never firing again.
+      log.error('reminder timer failed', { error: e instanceof Error ? e.name : 'unknown' });
+    }
     this.timer = this.setTimer(() => {
       this.timer = null;
       this.run();
-    }, Math.min(Math.max(0, next - now), MAX_TIMER_MS));
+    }, delay);
   }
 
   private disarm(): void {

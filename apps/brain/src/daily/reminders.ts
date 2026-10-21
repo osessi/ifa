@@ -72,7 +72,10 @@ export interface NewReminder {
 }
 
 const ACTIVE: readonly ReminderState[] = ['scheduled', 'prealerted', 'ringing'];
+/** States the scheduler fires for. */
 export const isActive = (s: ReminderState) => ACTIVE.includes(s);
+/** States an action applies to. */
+export const isActionable = (s: ReminderState) => isActive(s) || s === 'missed';
 
 const localDate = (ms: number, tz: string) => epochToLocal(ms, tz).slice(0, 10);
 
@@ -130,24 +133,29 @@ export function newReminder(input: NewReminder, now: number, tz: string): Remind
   };
 }
 
-/** Next occurrence after `afterMs` in `tz`, skipping local dates already handled; null past `until`. */
+/**
+ * Next occurrence after `afterMs` in `tz`, skipping local dates already handled; null once past `until`.
+ * Throws if the skips do not end (never expected: each skip moves at least one occurrence ahead).
+ */
 function nextDue(row: ReminderRow, afterMs: number, tz: string): number | null {
   let after = afterMs;
-  // Bounded: at most a couple of same-date skips after a zone change.
-  for (let i = 0; i < 4; i++) {
+  for (let i = 0; i < 16; i++) {
     const next = nextOccurrence(row.recurrence!, row.localTime, after, tz);
     if (next === null || row.lastFiredDate === null || localDate(next, tz) > row.lastFiredDate) return next;
     after = next;
   }
-  return null;
+  throw new RangeError('recurrence skips exhausted');
 }
+
+const isOccurrence = (r: ReminderRow) => latestOccurrenceAtOrBefore(r.recurrence!, r.localTime, r.dueAt, r.tz) === r.dueAt;
 
 /**
  * A recurring reminder not yet rung follows the current zone: same local date and wall time, recomputed in `tz`.
- * Rows already in `tz`, one-offs and ringing rows are returned unchanged.
+ * A snoozed or rescheduled due time is an absolute instant and keeps it. One-offs and ringing rows are unchanged.
  */
 export function rezone(r: ReminderRow, now: number, tz: string): ReminderRow {
   if (!r.recurrence || r.tz === tz || (r.state !== 'scheduled' && r.state !== 'prealerted')) return r;
+  if (!isOccurrence(r)) return { ...r, tz, updatedAt: now };
   let due: number | null = localToEpoch(epochToLocal(r.dueAt, r.tz), tz);
   if (r.lastFiredDate !== null && localDate(due, tz) <= r.lastFiredDate) due = nextDue(r, due, tz);
   if (due === null) return { ...r, tz, state: 'done', nextFireAt: null, updatedAt: now };
@@ -155,9 +163,40 @@ export function rezone(r: ReminderRow, now: number, tz: string): ReminderRow {
   return { ...r, tz, dueAt: due, nextFireAt: fireFor(due, r.prealertMin, now, prealert), updatedAt: now };
 }
 
+const repeatMs = (cfg: ReminderCfg) => Math.max(1, cfg.repeatMin) * MIN;
+
+/**
+ * When a ringing recurring row hands over to its next occurrence: that occurrence's prealert, or its due time
+ * when the prealert would fall before the current one. Null for one-offs and past `until`.
+ */
+function rollover(r: ReminderRow): { at: number; due: number } | null {
+  if (!r.recurrence) return null;
+  const due = nextDue(r, r.dueAt, r.tz);
+  if (due === null) return null;
+  const pre = due - r.prealertMin * MIN;
+  return { at: pre > r.dueAt ? pre : due, due };
+}
+
+/** Earliest of the next follow-up (none once silent) and the rollover to the next occurrence. */
+function ringingFireAt(r: ReminderRow, now: number, cfg: ReminderCfg): number | null {
+  const followup = cfg.maxRepeats !== null && r.repeats >= cfg.maxRepeats ? null : now + repeatMs(cfg);
+  const roll = rollover(r)?.at ?? null;
+  if (followup === null || roll === null) return followup ?? roll;
+  return Math.min(followup, roll);
+}
+
+const missedId = (r: ReminderRow) => `${r.id.slice(0, 52)}~${r.lastFiredDate ?? localDate(r.dueAt, r.tz)}`;
+
+export interface Advance {
+  row: ReminderRow;
+  fire: AlertSpec | null;
+  /** History row for an occurrence that was never done, when a recurring reminder rolls over. */
+  missed: ReminderRow | null;
+}
+
 /** Applies what is due at `now`: at most one alert per call, whatever the time missed. */
-export function advance(r: ReminderRow, now: number, cfg: ReminderCfg, tz: string): { row: ReminderRow; fire: AlertSpec | null } {
-  if (r.nextFireAt === null || r.nextFireAt > now || !isActive(r.state)) return { row: r, fire: null };
+export function advance(r: ReminderRow, now: number, cfg: ReminderCfg, tz: string): Advance {
+  if (r.nextFireAt === null || r.nextFireAt > now || !isActive(r.state)) return { row: r, fire: null, missed: null };
   const alert = (type: AlertSpec['type'], at: number, late: boolean): AlertSpec => ({
     type,
     reminderId: r.id,
@@ -167,13 +206,18 @@ export function advance(r: ReminderRow, now: number, cfg: ReminderCfg, tz: strin
   });
 
   if (r.state === 'ringing') {
-    if (cfg.maxRepeats !== null && r.repeats >= cfg.maxRepeats) return { row: { ...r, nextFireAt: null, updatedAt: now }, fire: null };
-    const repeats = r.repeats + 1;
-    const silent = cfg.maxRepeats !== null && repeats >= cfg.maxRepeats;
-    return {
-      row: { ...r, repeats, nextFireAt: silent ? null : now + cfg.repeatMin * MIN, updatedAt: now },
-      fire: alert('followup', r.dueAt, false),
-    };
+    const roll = rollover(r);
+    if (roll !== null && now >= roll.at) {
+      // The next occurrence is due: the undone one becomes history and one fresh cycle starts (never two loops).
+      const missed: ReminderRow = { ...r, id: missedId(r), recurrence: null, state: 'missed', late: true, nextFireAt: null, updatedAt: now };
+      const fresh: ReminderRow = { ...r, state: 'scheduled', dueAt: roll.due, repeats: 0, late: false, nextFireAt: roll.at };
+      const step = advance(fresh, now, cfg, tz);
+      // The card on screen belongs to the same reminder: replace it.
+      return { ...step, fire: step.fire && { ...step.fire, superseded: true }, missed };
+    }
+    if (cfg.maxRepeats !== null && r.repeats >= cfg.maxRepeats) return { row: { ...r, nextFireAt: roll?.at ?? null, updatedAt: now }, fire: null, missed: null };
+    const row = { ...r, repeats: r.repeats + 1, updatedAt: now };
+    return { row: { ...row, nextFireAt: ringingFireAt(row, now, cfg) }, fire: alert('followup', r.dueAt, false), missed: null };
   }
 
   let due = r.dueAt;
@@ -184,27 +228,24 @@ export function advance(r: ReminderRow, now: number, cfg: ReminderCfg, tz: strin
   }
   if (now < due) {
     // Only reachable from `scheduled` with a prealert instant.
-    return { row: { ...r, state: 'prealerted', nextFireAt: due, updatedAt: now }, fire: alert('prealert', due, false) };
+    return { row: { ...r, state: 'prealerted', nextFireAt: due, updatedAt: now }, fire: alert('prealert', due, false), missed: null };
   }
   const late = now - due > cfg.lateGraceMs;
-  return {
-    row: {
-      ...r,
-      dueAt: due,
-      state: 'ringing',
-      repeats: 0,
-      late,
-      // Follow-ups count from the ring, so a late ring on wake is never followed by a burst.
-      nextFireAt: cfg.maxRepeats === 0 ? null : now + cfg.repeatMin * MIN,
-      lastFiredDate: r.recurrence ? occurrenceDate(r, due, tz) : r.lastFiredDate,
-      tz: r.recurrence ? tz : r.tz,
-      updatedAt: now,
-    },
-    fire: alert('reminder', due, late),
+  const row: ReminderRow = {
+    ...r,
+    dueAt: due,
+    state: 'ringing',
+    repeats: 0,
+    late,
+    lastFiredDate: r.recurrence ? occurrenceDate(r, due, tz) : r.lastFiredDate,
+    tz: r.recurrence ? tz : r.tz,
+    updatedAt: now,
   };
+  // Follow-ups count from the ring, so a late ring on wake is never followed by a burst.
+  return { row: { ...row, nextFireAt: ringingFireAt(row, now, cfg) }, fire: alert('reminder', due, late), missed: null };
 }
 
-/** Owner or agent action on a reminder. */
+/** Owner or agent action on an active or missed reminder. */
 export function act(r: ReminderRow, a: ReminderAction, now: number, cfg: ReminderCfg, tz: string): ReminderRow {
   const base = { ...r, repeats: 0, late: false, updatedAt: now };
   switch (a.action) {
@@ -224,7 +265,7 @@ export function act(r: ReminderRow, a: ReminderAction, now: number, cfg: Reminde
       };
     }
     case 'snooze': {
-      const due = now + (a.minutes ?? cfg.snoozeMin) * MIN;
+      const due = now + Math.max(1, a.minutes ?? cfg.snoozeMin) * MIN;
       return { ...base, dueAt: due, state: 'scheduled', nextFireAt: due };
     }
     case 'cancel':
