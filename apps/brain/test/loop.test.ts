@@ -385,6 +385,46 @@ describe('runTurn', () => {
     expect(auditRows(h, 'tool.result').at(-1)).toMatchObject({ status: 'denied', error: 'source_refused' });
   });
 
+  function screenLike(sourceOverride: string): AnyToolSpec {
+    return {
+      name: 'screen_read',
+      description: 'screen',
+      risk: 'read',
+      sideEffects: false,
+      output: 'untrusted',
+      source: 'screen',
+      input: z.object({}),
+      summarize: () => 'Lire l’écran',
+      run: async () => ({ sourceOverride, text: 'SECRET-CHAT' }),
+    };
+  }
+
+  it('result_from_refused_source_override_never_reaches_model', async () => {
+    const cloud = new FakeModel([callTools({ name: 'screen_read', args: {} }), say('Je n’ai pas accès.')]);
+    const h = setup(cloud, { settings: { 'privacy.sources': { whatsapp: 'refuse' } } });
+    const fake = screenLike('whatsapp');
+    const base = h.deps.registry;
+    h.deps.registry = { ...base, get: (name) => (name === fake.name ? fake : base.get(name)) };
+    expect(await h.run('lis l’écran')).toMatchObject({ status: 'done' });
+    const content = toolMessages(cloud.requests[1]!).at(-1)!.content;
+    expect(content).toContain('"error":"source_refused"');
+    expect(JSON.stringify(cloud.requests)).not.toContain('SECRET-CHAT');
+    expect(ofKind(h, 'tool').at(-1)).toMatchObject({ tool: 'screen_read', status: 'denied' });
+    expect(auditRows(h, 'tool.result').at(-1)).toMatchObject({ status: 'denied', error: 'source_refused' });
+  });
+
+  it('result_from_local_source_override_goes_local_only', async () => {
+    const cloud = new FakeModel([callTools({ name: 'screen_read', args: {} })]);
+    const local = new FakeModel([say('Lu.')], { kind: 'local' });
+    const h = setup(cloud, { local });
+    const fake = screenLike('whatsapp');
+    const base = h.deps.registry;
+    h.deps.registry = { ...base, get: (name) => (name === fake.name ? fake : base.get(name)) };
+    expect(await h.run('lis l’écran')).toMatchObject({ status: 'done' });
+    expect(cloud.requests).toHaveLength(1);
+    expect(toolMessages(local.requests[0]!).at(-1)!.content).toContain('SECRET-CHAT');
+  });
+
   it('network_tools_run_when_not_local_only', async () => {
     const cloud = new FakeModel([callTools({ name: 'weather_get', args: { place: 'Cotonou' } }), say('Pas de réseau.')]);
     const h = setup(cloud);

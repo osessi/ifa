@@ -588,13 +588,21 @@ export async function runTurn(turn: Turn, deps: LoopDeps): Promise<TurnResult> {
     if (spec.sideEffects) sideEffectsRan = true;
     try {
       const output = await runWithTimeout(spec, input, callId, decision.approval);
+      // The precise source is known only after the run (e.g. the app shown on screen): a refused
+      // one means the output is dropped before the model or the taint ever sees it.
+      const sourceOverride = sourceOverrideOf(output);
+      if (sourceOverride !== undefined && sourcePolicy(settings, sourceOverride) === 'refuse') {
+        toolEvent('denied');
+        audit('denied', 'source_refused');
+        return renderToolOutput(spec, { error: 'source_refused', message: TOOL_REFUSALS_FR.source_refused });
+      }
       if (spec.output === 'untrusted') {
         const raw = JSON.stringify(output) ?? 'null';
         const patterns = detectSuspicious(raw, deps.registry.names());
         reportSuspicious({ db, emit: deps.emit }, { turnId: turn.turnId, source: spec.source ?? 'tool', patterns });
         if (patterns.length > 0) taint.markSuspicious();
       }
-      taint.absorb(spec);
+      taint.absorb(spec, sourceOverride);
       const undoable = typeof spec.undo === 'function';
       if (undoable) {
         deps.undo.remember(callId, (s) => spec.undo!(output, { turnId: turn.turnId, callId, signal: s }));
@@ -608,6 +616,13 @@ export async function runTurn(turn: Turn, deps: LoopDeps): Promise<TurnResult> {
       audit(err.error === 'timeout' ? 'timeout' : 'error', err.error);
       return renderToolOutput(spec, err);
     }
+  }
+
+  /** `sourceOverride` a tool puts on its output object; anything else (or malformed) is ignored. */
+  function sourceOverrideOf(output: unknown): string | undefined {
+    if (typeof output !== 'object' || output === null || !Object.hasOwn(output, 'sourceOverride')) return undefined;
+    const value = (output as { sourceOverride: unknown }).sourceOverride;
+    return typeof value === 'string' ? value : undefined;
   }
 
   async function runWithTimeout(spec: AnyToolSpec, input: unknown, callId: string, approval?: string): Promise<unknown> {
