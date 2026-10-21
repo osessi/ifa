@@ -9,15 +9,16 @@ import { UNTRUSTED_RULES_FR } from '../legba/untrusted.js';
 /** Consigne du classifieur local (`classify`) : une route par demande. */
 export const CLASSIFIER_PROMPT_FR = [
   'Tu classes la demande de l’utilisateur d’un assistant sur Mac. Réponds seulement en JSON {"route": …}.',
-  '- "simple" : un ordre à exécuter sur le Mac avec un seul outil : ouvrir une application, un fichier ou un dossier, chercher un fichier, régler le volume, piloter la musique, donner l’heure ou la météo.',
+  '- "simple" : un ordre à exécuter sur le Mac avec un seul outil : ouvrir une application, un fichier ou un dossier, chercher un fichier, régler le volume, piloter la musique, donner l’heure, la date, la météo ou le temps d’écran (temps passé sur les applications).',
   '- "general" : tout le reste de court : salutation, remerciement, conversation, blague, question de culture générale, traduction, explication brève.',
   '- "complex" : un travail long ou en plusieurs étapes : rédiger un texte long, un plan, un programme, comparer, analyser, raisonner en détail.',
-  'Une question sur le passé de l’utilisateur, ses souvenirs, une personne qu’il connaît ou son temps d’écran, ou une demande de retenir ou d’oublier quelque chose, est "general".',
+  'Une question sur le passé de l’utilisateur, ses souvenirs ou une personne qu’il connaît, ou une demande de retenir ou d’oublier quelque chose, est "general".',
   'Une question qui demande une connaissance n’est jamais "simple". En cas de doute, choisis "general".',
   'Exemples :',
   '« ouvre Mail » → {"route":"simple"}',
   '« mets le son à 20 » → {"route":"simple"}',
   '« quel temps fera-t-il samedi à Paris ? » → {"route":"simple"}',
+  '« combien de temps j’ai passé sur Mail ce matin ? » → {"route":"simple"}',
   '« salut, ça va ? » → {"route":"general"}',
   '« quelle est la capitale du Japon ? » → {"route":"general"}',
   '« qu’est-ce que j’ai fait mardi ? » → {"route":"general"}',

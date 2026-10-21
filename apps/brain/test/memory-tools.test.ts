@@ -308,6 +308,12 @@ describe('memory tools', () => {
     expect(CLASSIFIER_PROMPT_FR).toContain('« qu’est-ce que j’ai fait mardi ? » → {"route":"general"}');
   });
 
+  it('classifier_keeps_screen_time_simple', () => {
+    // Task 20 bench: screen-time questions read as memory questions and went to `general`.
+    expect(CLASSIFIER_PROMPT_FR).not.toMatch(/est "general"[^\n]*temps d’écran|temps d’écran[^\n]*est "general"/);
+    expect(CLASSIFIER_PROMPT_FR).toContain('« combien de temps j’ai passé sur Mail ce matin ? » → {"route":"simple"}');
+  });
+
   it('vector_floor_drops_unrelated', async () => {
     const h = setup(new FakeModel());
     seedFact(h, 'Awa travaille chez Sonatel', { tainted: false, localOnly: false });
