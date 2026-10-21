@@ -568,8 +568,14 @@ export async function runTurn(turn: Turn, deps: LoopDeps): Promise<TurnResult> {
       return renderToolOutput(spec, { error: 'invalid_args', message: TOOL_REFUSALS_FR.invalid_args, issues });
     }
     const input: unknown = parsed.data;
-    const logTool = (status: TurnResult['tools'][number]['status']) =>
-      toolLog.push({ name: spec.name, summary: spec.summarize(input), status });
+    // Memory bookkeeping must never change the tool path: a failing summary falls back to the tool name.
+    let summary: string;
+    try {
+      summary = spec.summarize(input);
+    } catch {
+      summary = spec.name;
+    }
+    const logTool = (status: TurnResult['tools'][number]['status']) => toolLog.push({ name: spec.name, summary, status });
 
     // Donnée réservée au local dans le tour : elle pourrait sortir par les arguments d'un outil
     // réseau. Refus sans confirmation possible, l'outil n'est pas lancé.

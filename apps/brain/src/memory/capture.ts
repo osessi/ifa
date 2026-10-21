@@ -38,7 +38,12 @@ export const COMMAND_TOOLS: readonly string[] = [
 ];
 const LOOKUP_TOOLS: readonly string[] = ['memory_search', 'screen_time'];
 
+/** Redacted before the cut: a cut key would no longer match its pattern. */
+const SUMMARY_MAX = 200;
+
 const head = (text: string, max: number) => Array.from(text).slice(0, max).join('');
+/** The store flattens line breaks, so a label written inside a field would pass for a real speaker. */
+const field = (text: string) => redact(text).replace(/\b(Utilisateur|Ifa|Actions)\s*:/gi, '« $1 » :');
 
 /**
  * Stores a finished turn as a `conversation` episode; `null` when nothing is stored. Only the
@@ -55,11 +60,11 @@ export function captureTurn(
   if (names.includes('memory_forget')) return null;
   if (names.length > 0 && names.every((n) => LOOKUP_TOOLS.includes(n)) && t.reply.length < 200) return null;
 
-  const userText = redact(t.userText);
+  const userText = field(t.userText);
   const content = [
     `Utilisateur : ${userText}`,
-    `Ifa : ${redact(t.reply)}`,
-    ...t.tools.map((x) => `Actions : ${redact(x.summary)} (${x.status})`),
+    `Ifa : ${field(t.reply)}`,
+    ...t.tools.map((x) => `Actions : ${head(field(x.summary), SUMMARY_MAX)} (${x.status})`),
   ].join('\n');
   const command = names.length > 0 && names.every((n) => COMMAND_TOOLS.includes(n)) && Array.from(t.userText).length <= 80;
   return store.createEpisode({
