@@ -2,6 +2,7 @@ import { join } from 'node:path';
 import { ErrorCode, panelSnapshotSchema } from '@ifa/protocol';
 import { describe, expect, it, vi } from 'vitest';
 import { ActionFeed } from '../src/daily/feed.js';
+import { TooManyRemindersError } from '../src/daily/reminders.js';
 import { getReminder, insertTask } from '../src/daily/repo.js';
 import { getSetting } from '../src/settings/store.js';
 import { DEEPSEEK, ECO, brainHarness, finished, tick, until, type Brain } from './fakes/brainRpc.js';
@@ -180,6 +181,93 @@ describe('daily RPC', () => {
     // Never a turn.
     expect(b.events).toEqual([]);
     expect(b.created).toEqual([]);
+  });
+
+  it('unverified_stop_silences_current_ring', async () => {
+    fakeClock();
+    const b = brain();
+    await ready(b);
+    const recurrence = { freq: 'daily', interval: 1 };
+    const { id } = (await b.call('reminders.create', { title: 'Médicament', at: T0 + MIN, prealertMin: 0, recurrence })).result;
+    await advance(MIN + 1);
+    await advance(10 * MIN);
+    expect(spoken(b).at(-1)).toEqual({ text: 'Médicament : c’est fait ?', listenAfter: true });
+    await b.call('voice.utterance', { text: 'Stop', lang: 'fr', at: T0 + 12 * MIN, unverified: true });
+    expect(dailyEvents(b)).toContainEqual({ kind: 'alert_closed', id: `reminder:${id}`, reason: 'dismissed' });
+    const replies = spoken(b).length;
+    const alerts = dailyEvents(b).filter((e) => e.kind === 'alert').length;
+    await advance(30 * MIN);
+    // No follow-up for this occurrence; the card stays ringing in the panel.
+    expect(spoken(b)).toHaveLength(replies);
+    expect(dailyEvents(b).filter((e) => e.kind === 'alert')).toHaveLength(alerts);
+    expect(getReminder(b.ctx.db!, id)!.state).toBe('ringing');
+    const snap = panelSnapshotSchema.parse((await b.call('panel.snapshot')).result);
+    expect(snap.reminders).toContainEqual(expect.objectContaining({ id, state: 'ringing' }));
+    const audit = b.ctx.db!.raw.prepare("SELECT payload_json FROM audit_log WHERE action = 'reminder.acted'").all() as { payload_json: string }[];
+    expect(audit.map((r) => JSON.parse(r.payload_json))).toEqual([{ id, action: 'silence' }]);
+    // The next occurrence still rings.
+    await advance(24 * 60 * MIN);
+    expect(getReminder(b.ctx.db!, id)!).toMatchObject({ state: 'ringing', dueAt: T0 + MIN + 24 * 60 * MIN });
+    expect(dailyEvents(b).filter((e) => e.kind === 'alert').length).toBeGreaterThan(alerts);
+  });
+
+  it('ui_click_cancels_the_pending_question', async () => {
+    fakeClock();
+    const b = brain();
+    await ready(b);
+    const { id } = (await b.call('reminders.create', { title: 'Appeler la banque', at: T0 + MIN, prealertMin: 0 })).result;
+    await advance(MIN + 1);
+    await advance(10 * MIN);
+    expect(spoken(b).at(-1)).toEqual({ text: 'Appeler la banque : c’est fait ?', listenAfter: true });
+    await b.call('reminders.act', { id, action: 'reschedule', at: T0 + 24 * 60 * MIN });
+    await b.call('voice.utterance', { text: 'C’est fait', lang: 'fr', at: T0 + 12 * MIN, unverified: true });
+    expect(getReminder(b.ctx.db!, id)!).toMatchObject({ state: 'scheduled', dueAt: T0 + 24 * 60 * MIN });
+  });
+
+  it('ui_create_respects_active_cap', async () => {
+    fakeClock();
+    const b = brain();
+    await ready(b);
+    const daily = b.ctx.daily!;
+    for (let i = 0; i < 500; i++) daily.createReminder({ title: `r${i}`, at: T0 + 60 * MIN, createdBy: 'agent', speechUnsafe: false, turnId: null });
+    expect((await b.call('reminders.create', { title: 'Encore', at: T0 + 60 * MIN })).error.code).toBe(ErrorCode.InvalidParams);
+    expect(() => daily.createReminder({ title: 'Encore', at: T0 + 60 * MIN, createdBy: 'agent', speechUnsafe: false, turnId: null })).toThrow(
+      TooManyRemindersError,
+    );
+    expect(daily.listReminders('active', 1000)).toHaveLength(500);
+  });
+
+  it('snooze_and_max_repeats_follow_settings', async () => {
+    fakeClock();
+    const b = brain();
+    await ready(b);
+    await b.call('settings.set', { key: 'reminders.snooze_min', value: 30 });
+    await b.call('settings.set', { key: 'reminders.max_repeats', value: 1 });
+    const { id } = (await b.call('reminders.create', { title: 'Appeler la banque', at: T0 + MIN, prealertMin: 0 })).result;
+    await advance(MIN + 1);
+    await advance(10 * MIN);
+    await b.call('voice.utterance', { text: 'plus tard', lang: 'fr', at: T0 + 11 * MIN, unverified: true });
+    let row = getReminder(b.ctx.db!, id)!;
+    expect(row).toMatchObject({ state: 'scheduled', dueAt: T0 + 11 * MIN + 1 + 30 * MIN });
+    // Rings again, one follow-up (max_repeats 1), then silent.
+    await advance(30 * MIN);
+    expect(getReminder(b.ctx.db!, id)!.state).toBe('ringing');
+    await advance(10 * MIN);
+    expect(spoken(b).at(-1)).toEqual({ text: 'Appeler la banque : c’est fait ?', listenAfter: true });
+    const replies = spoken(b).length;
+    await advance(60 * MIN);
+    expect(spoken(b)).toHaveLength(replies);
+    expect(getReminder(b.ctx.db!, id)!).toMatchObject({ state: 'ringing', repeats: 1, nextFireAt: null });
+    // « dans 10 minutes » means 10 minutes whatever snooze_min says.
+    await b.call('settings.set', { key: 'reminders.max_repeats', value: null });
+    await b.call('reminders.act', { id, action: 'snooze', minutes: 1 });
+    await advance(MIN);
+    await advance(10 * MIN);
+    expect(spoken(b).at(-1)).toEqual({ text: 'Appeler la banque : c’est fait ?', listenAfter: true });
+    const now = Date.now();
+    await b.call('voice.utterance', { text: 'dans 10 minutes', lang: 'fr', at: now, unverified: true });
+    row = getReminder(b.ctx.db!, id)!;
+    expect(row).toMatchObject({ state: 'scheduled', dueAt: now + 10 * MIN });
   });
 
   it('timezone_change_reconciles_recurring_reminders', async () => {

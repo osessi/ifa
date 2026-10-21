@@ -40,6 +40,14 @@ export interface ReminderCfg {
   lateGraceMs: number;
 }
 
+/** Active reminders at most: every match, list scan and reconcile sees all of them. */
+export const MAX_ACTIVE_REMINDERS = 500;
+
+/** A new reminder past `MAX_ACTIVE_REMINDERS`. */
+export class TooManyRemindersError extends Error {
+  override name = 'TooManyRemindersError';
+}
+
 export const DEFAULT_REMINDER_CFG: ReminderCfg = { repeatMin: 10, maxRepeats: null, snoozeMin: 10, lateGraceMs: 120_000 };
 
 export interface AlertSpec {
@@ -56,7 +64,9 @@ export type ReminderAction =
   | { action: 'done' }
   | { action: 'snooze'; minutes?: number }
   | { action: 'cancel' }
-  | { action: 'reschedule'; at: number };
+  | { action: 'reschedule'; at: number }
+  /** Stops the current ring's follow-ups; the card stays ringing and later occurrences are kept. */
+  | { action: 'silence' };
 
 export interface NewReminder {
   id: string;
@@ -270,6 +280,8 @@ export function act(r: ReminderRow, a: ReminderAction, now: number, cfg: Reminde
     }
     case 'cancel':
       return { ...base, state: 'cancelled', nextFireAt: null };
+    case 'silence':
+      return r.state === 'ringing' ? { ...r, nextFireAt: rollover(r)?.at ?? null, updatedAt: now } : r;
     case 'reschedule':
       return {
         ...base,

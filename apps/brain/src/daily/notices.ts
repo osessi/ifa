@@ -245,12 +245,20 @@ export class Deliverer {
    * An unverified short answer (`voice.utterance` with `unverified`): it may only act on the reminder whose
    * question was just spoken, once. Anything else is ignored and never reaches the agent.
    */
-  takeAnswer(text: string): { reminderId: string; action: 'done' | 'snooze' | 'dismiss' } | null {
+  takeAnswer(text: string): { reminderId: string; action: 'done' | 'snooze' | 'dismiss'; minutes?: number } | null {
     const q = this.question;
     this.question = null;
     if (!q || this.deps.now() > q.until || speechCount() !== q.spoken) return null;
-    const action = Object.hasOwn(ANSWER_ACTIONS, fold(text)) ? ANSWER_ACTIONS[fold(text)] : null;
-    return action ? { reminderId: q.reminderId, action } : null;
+    const key = fold(text);
+    const action = Object.hasOwn(ANSWER_ACTIONS, key) ? ANSWER_ACTIONS[key] : null;
+    if (!action) return null;
+    // « dans 10 minutes » says its length; « plus tard » takes the snooze setting.
+    return { reminderId: q.reminderId, action, ...(key.startsWith('dans ') ? { minutes: 10 } : {}) };
+  }
+
+  /** The reminder was acted on another way: a later short answer must not act on it again. */
+  forget(reminderId: string): void {
+    if (this.question?.reminderId === reminderId) this.question = null;
   }
 
   /** Serialised: deliveries queued in the same tick are delivered (or held) together. */

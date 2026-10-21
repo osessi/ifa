@@ -430,7 +430,7 @@ describe('Deliverer: unverified answers', () => {
     expect(d.takeAnswer('c’est fait')).toEqual({ reminderId: 'r1', action: 'done' });
     expect(d.takeAnswer('oui')).toBeNull();
     await d.alert({ ...spec('followup'), speech: 'title', channel: 'both', speechUnsafe: false });
-    expect(d.takeAnswer('Dans 10 minutes.')).toEqual({ reminderId: 'r1', action: 'snooze' });
+    expect(d.takeAnswer('Dans 10 minutes.')).toEqual({ reminderId: 'r1', action: 'snooze', minutes: 10 });
     await d.alert({ ...spec('followup'), speech: 'title', channel: 'both', speechUnsafe: false });
     expect(d.takeAnswer('stop')).toEqual({ reminderId: 'r1', action: 'dismiss' });
   });

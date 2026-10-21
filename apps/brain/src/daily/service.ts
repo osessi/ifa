@@ -9,7 +9,16 @@ import { setSetting } from '../settings/store.js';
 import type { DailyApi, SettingsReader } from '../tools/types.js';
 import { ActionFeed, JobRegistry } from './feed.js';
 import { Deliverer, cardId, type Notice } from './notices.js';
-import { DEFAULT_REMINDER_CFG, newReminder, type AlertSpec, type ReminderAction, type ReminderCfg, type ReminderRow } from './reminders.js';
+import {
+  DEFAULT_REMINDER_CFG,
+  MAX_ACTIVE_REMINDERS,
+  TooManyRemindersError,
+  newReminder,
+  type AlertSpec,
+  type ReminderAction,
+  type ReminderCfg,
+  type ReminderRow,
+} from './reminders.js';
 import * as repo from './repo.js';
 import { Scheduler } from './scheduler.js';
 
@@ -26,7 +35,7 @@ export interface DailyServiceOptions {
   clearTimer?: typeof clearTimeout;
 }
 
-const CLOSED_REASON = { done: 'done', snooze: 'snoozed', cancel: 'cancelled', reschedule: 'superseded' } as const;
+const CLOSED_REASON = { done: 'done', snooze: 'snoozed', cancel: 'cancelled', reschedule: 'superseded', silence: 'dismissed' } as const;
 
 /** Integer setting within bounds, else `fallback`. */
 function intSetting(settings: SettingsReader, key: string, min: number, max: number, fallback: number): number {
@@ -144,11 +153,13 @@ export class DailyService implements DailyApi {
   answer(text: string): void {
     const a = this.deliverer.takeAnswer(text);
     if (!a) return;
-    if (a.action === 'dismiss') {
-      this.emit({ kind: 'alert_closed', id: cardId('reminder:', a.reminderId), reason: 'dismissed' });
-      return;
-    }
-    this.actOnReminder(a.reminderId, a.action === 'done' ? { action: 'done' } : { action: 'snooze' }, 'user');
+    const action: ReminderAction =
+      a.action === 'dismiss'
+        ? { action: 'silence' }
+        : a.action === 'done'
+          ? { action: 'done' }
+          : { action: 'snooze', ...(a.minutes ? { minutes: a.minutes } : {}) };
+    this.actOnReminder(a.reminderId, action, 'user');
   }
 
   async submitNotice(n: Notice): Promise<void> {
@@ -181,6 +192,7 @@ export class DailyService implements DailyApi {
   createReminder(r: Parameters<DailyApi['createReminder']>[0]): ReminderRow {
     const title = repo.cleanText(r.title);
     if (!title) throw new RangeError('empty title');
+    if (repo.listReminders(this.o.db, 'active', MAX_ACTIVE_REMINDERS).length >= MAX_ACTIVE_REMINDERS) throw new TooManyRemindersError();
     const row = newReminder(
       {
         ...r,
@@ -199,6 +211,7 @@ export class DailyService implements DailyApi {
   }
 
   actOnReminder(id: string, action: ReminderAction, by: 'user' | 'agent'): ReminderRow | null {
+    this.deliverer.forget(id);
     const next = this.scheduler.act(id, action, by);
     if (!next) return null;
     this.emit({ kind: 'alert_closed', id: cardId('reminder:', id), reason: CLOSED_REASON[action.action] });
@@ -286,7 +299,15 @@ export class DailyService implements DailyApi {
   }
 
   private cfg(): ReminderCfg {
-    return { ...DEFAULT_REMINDER_CFG, repeatMin: intSetting(this.o.settings, 'reminders.repeat_min', 1, 1440, DEFAULT_REMINDER_CFG.repeatMin) };
+    const { settings } = this.o;
+    const d = DEFAULT_REMINDER_CFG;
+    return {
+      ...d,
+      repeatMin: intSetting(settings, 'reminders.repeat_min', 1, 1440, d.repeatMin),
+      // Absent, null or invalid: follow-ups until done.
+      maxRepeats: intSetting(settings, 'reminders.max_repeats', 1, 1000, 0) || d.maxRepeats,
+      snoozeMin: intSetting(settings, 'reminders.snooze_min', 1, 1440, d.snoozeMin),
+    };
   }
 
   private defaultChannel(): ReminderRow['channel'] {

@@ -13,6 +13,7 @@ import { CATALOG } from './models/catalog.js';
 import { applyPreset } from './models/roles.js';
 import { usageSummary } from './models/usage.js';
 import { SecretStore } from './secrets/store.js';
+import { TooManyRemindersError } from './daily/reminders.js';
 import { adoptTimeZone } from './daily/time.js';
 import { DailyService, toReminder, toTask, type DailyServiceOptions } from './daily/service.js';
 import { log } from './log.js';
@@ -237,7 +238,7 @@ export function registerHandlers(server: RpcServer, version: string, deps: Handl
     return at;
   };
   const invalid = (e: unknown): never => {
-    if (e instanceof RangeError) throw new RpcError(ErrorCode.InvalidParams, 'Invalid params');
+    if (e instanceof RangeError || e instanceof TooManyRemindersError) throw new RpcError(ErrorCode.InvalidParams, 'Invalid params');
     throw e;
   };
   server.register('reminders.list', async ({ status, limit }) => ({ items: daily().listReminders(status, limit).map(toReminder) }));

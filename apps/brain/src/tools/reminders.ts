@@ -1,6 +1,6 @@
 import { z } from 'zod';
 import { recurrenceSchema, reminderChannelSchema, weekdaySchema, type Recurrence } from '@ifa/protocol';
-import type { ReminderAction, ReminderRow } from '../daily/reminders.js';
+import { MAX_ACTIVE_REMINDERS, TooManyRemindersError, type ReminderAction, type ReminderRow } from '../daily/reminders.js';
 import { cleanText } from '../daily/repo.js';
 import { epochToLocal, localToEpoch, parseWhen } from '../daily/time.js';
 import { ToolError, UNTRUSTED_OUTPUT, type DailyApi, type ToolCtx, type ToolDeps, type ToolSpec } from './types.js';
@@ -9,8 +9,6 @@ import { ToolError, UNTRUSTED_OUTPUT, type DailyApi, type ToolCtx, type ToolDeps
 // and confirmed on a tainted one (`legba/policy.ts`).
 
 const DAY = 86_400_000;
-/** Active reminders at most (`too_many` beyond): every match and list scan sees all of them. */
-export const MAX_ACTIVE_REMINDERS = 500;
 const MAX_CANDIDATES = 10;
 const MAX_LISTED = 100;
 
@@ -68,11 +66,11 @@ export function ambiguous<R extends { speechUnsafe: boolean }, V>(rows: R[], vie
   return markUnsafe({ error: 'ambiguous' as const, candidates: shown.map(view) }, shown);
 }
 
-/** Refuses a new reminder past the cap. */
+const tooMany = () => new ToolError('too_many', 'Trop de rappels actifs ; terminez-en ou annulez-en d’abord.');
+
+/** Refuses up front (before `task_add` writes its task); `DailyService.createReminder` enforces the same cap. */
 export function assertRoomForReminder(daily: DailyApi): void {
-  if (daily.listReminders('active', MAX_ACTIVE_REMINDERS).length >= MAX_ACTIVE_REMINDERS) {
-    throw new ToolError('too_many', 'Trop de rappels actifs ; terminez-en ou annulez-en d’abord.');
-  }
+  if (daily.listReminders('active', MAX_ACTIVE_REMINDERS).length >= MAX_ACTIVE_REMINDERS) throw tooMany();
 }
 
 /** One row by id, or by title substring; several matches → the candidates. */
@@ -175,6 +173,7 @@ export function reminderCreateTool(deps: ToolDeps): ToolSpec<CreateInput, Create
           turnId: ctx.turnId,
         });
       } catch (e) {
+        if (e instanceof TooManyRemindersError) throw tooMany();
         if (e instanceof RangeError) throw new ToolError('invalid_repeat', 'Répétition invalide.');
         throw e;
       }
