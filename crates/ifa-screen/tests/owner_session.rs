@@ -79,3 +79,48 @@ fn owner_session_click_in_textedit() {
     assert!(out.change.changed, "« Bonjour » devait changer l'écran");
     session.end();
 }
+
+/// Owner check for each browser (Chrome, Brave, Safari): open a page whose password field is
+/// in a cross-origin iframe (env `IFA_IFRAME_HOST` = the iframe's host), bring the browser to
+/// the front, then run this test within 5 s. Every password field must be bound to its own
+/// frame's host (or to none): if an engine does not expose nested web areas, the core must
+/// refuse credentials there.
+#[test]
+#[ignore = "owner: observes the frontmost browser showing a cross-origin login iframe"]
+fn owner_iframe_password_fields_are_bound_to_their_frame() {
+    if !cfg!(target_os = "macos") {
+        return;
+    }
+    let status = default_permissions().status();
+    if status.accessibility != PermissionState::Granted {
+        println!("Accessibility not granted: nothing done.");
+        return;
+    }
+    let Ok(iframe_host) = std::env::var("IFA_IFRAME_HOST") else {
+        println!("IFA_IFRAME_HOST not set: nothing done.");
+        return;
+    };
+    std::thread::sleep(Duration::from_secs(5));
+    let rules = PrivacyRules::new(std::process::id() as i32);
+    let mut session =
+        ScreenSession::start(default_screen(), rules, Box::new(|| {})).expect("session");
+    let obs = session
+        .observe(ObserveRequest {
+            image: false,
+            ..ObserveRequest::default()
+        })
+        .expect("observation");
+    let fields: Vec<_> = obs
+        .ax
+        .iter()
+        .flat_map(|a| &a.nodes)
+        .filter(|n| n.secure)
+        .collect();
+    assert!(!fields.is_empty(), "no password field seen");
+    for n in fields {
+        println!("{:?} → {:?}", n.label, n.web_area_url);
+        if let Some(url) = &n.web_area_url {
+            assert!(url.contains(&iframe_host), "iframe field bound to {url}");
+        }
+    }
+}

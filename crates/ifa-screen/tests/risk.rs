@@ -22,6 +22,7 @@ fn node(role: &str, label: &str) -> AxNode {
         ancestor_labels: Vec::new(),
         ancestors_truncated: false,
         alt_labels: Vec::new(),
+        web_area_url: None,
     }
 }
 

@@ -79,6 +79,10 @@ pub trait AxSource: Send + Sync {
     fn pid_of(&self, e: AxRef) -> Result<Option<i32>>;
     fn press(&self, e: AxRef) -> Result<()>;
     fn set_focus(&self, e: AxRef) -> Result<()>;
+    /// Parent of `e` (`AXParent`); `None` when unknown (callers fail closed).
+    fn parent(&self, _e: AxRef) -> Result<Option<AxRef>> {
+        Ok(None)
+    }
     /// Oublie toutes les poignées sauf `keep` (appelé à la fin de chaque
     /// [`build_snapshot`] : seul le dernier instantané reste valide). Une
     /// poignée oubliée, y compris celle rendue par `element_at` ou
@@ -217,6 +221,11 @@ pub struct AxNode {
     /// [`AX_LABEL_MAX_CHARS`] caractères).
     #[serde(default, skip_serializing_if = "Vec::is_empty")]
     pub alt_labels: Vec<String>,
+    /// Address of the nearest `AXWebArea` around the node, for the core only (never
+    /// serialised to the brain). `None` outside a web area, or when that area's address is
+    /// unreadable (the subtree is then bound to no site).
+    #[serde(skip)]
+    pub web_area_url: Option<String>,
 }
 
 /// Nombre maximal de libellés secondaires d'un nœud ([`AxNode::alt_labels`]).
@@ -355,11 +364,13 @@ pub fn build_snapshot_with_clock(
     let root = src.focused_window(pid)?;
     // Élément, profondeur, dans une page web, libellés des ancêtres
     // pressables (du plus proche au plus lointain) et s'il en manque.
-    let mut queue: VecDeque<(AxRef, u8, bool, Rc<Ancestors>)> = root
-        .map(|r| (r, 0, false, Rc::new((Vec::new(), false))))
+    // Last element: address of the nearest web area (`None`: none, or unreadable).
+    type Item = (AxRef, u8, bool, Rc<Ancestors>, Option<Rc<str>>);
+    let mut queue: VecDeque<Item> = root
+        .map(|r| (r, 0, false, Rc::new((Vec::new(), false)), None))
         .into_iter()
         .collect();
-    while let Some((e, depth, parent_in_web, ancestor_labels)) = queue.pop_front() {
+    while let Some((e, depth, parent_in_web, ancestor_labels, parent_web)) = queue.pop_front() {
         if nodes.len() >= budget.max_nodes || out_of_time() {
             truncated = true;
             break;
@@ -382,6 +393,11 @@ pub fn build_snapshot_with_clock(
                 .and_then(|u| clean(u, AX_TEXT_MAX_CHARS));
         }
         let in_web_area = parent_in_web || attrs.role == "AXWebArea";
+        let web = if attrs.role == "AXWebArea" {
+            attrs.url.as_deref().map(Rc::from)
+        } else {
+            parent_web
+        };
         let label = label_of(&attrs);
         let pressable = attrs.actions.iter().any(|a| a == "AXPress");
         let visible = attrs.frame.and_then(|f| f.intersection(&window_bounds));
@@ -435,7 +451,7 @@ pub fn build_snapshot_with_clock(
                     queue.extend(
                         children
                             .into_iter()
-                            .map(|c| (c, depth + 1, in_web_area, inherited.clone())),
+                            .map(|c| (c, depth + 1, in_web_area, inherited.clone(), web.clone())),
                     );
                 }
                 Ok(children) => truncated |= !children.is_empty(),
@@ -468,6 +484,7 @@ pub fn build_snapshot_with_clock(
             ancestors_truncated: ancestor_labels.1,
             alt_labels: alt_labels_of(&attrs, &label),
             label,
+            web_area_url: web.as_deref().map(String::from),
         });
         refs.push(e);
     }

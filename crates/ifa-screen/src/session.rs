@@ -189,6 +189,9 @@ pub struct Observation {
     pub ax: Option<AxSnapshot>,
     /// Une zone au moins de l'image a été noircie.
     pub masked: bool,
+    /// Page address of the active window as the window source read it (`Url` only when
+    /// there is exactly one readable web area): what credentials are bound to.
+    pub web_url: WebUrl,
 }
 
 /// Effet d'une action.
@@ -289,7 +292,7 @@ struct RunState {
     pace_ms: u64,
     /// Frappe d'un secret : cadre du champ de mot de passe, revérifié juste
     /// avant chaque morceau.
-    secret: Option<Rect>,
+    secret: Option<(Rect, Option<String>)>,
     /// Point d'appui de la souris tant que le bouton est enfoncé.
     down: Option<Point>,
     /// Point de dépôt d'un glisser (relâchement ailleurs qu'à l'appui).
@@ -326,6 +329,8 @@ const FOCUS_CHECK_EVERY: usize = 8;
 /// Écart toléré entre le cadre du focus et celui du champ secret visé, en
 /// points, sur chaque bord.
 const SECRET_FRAME_TOLERANCE: f64 = 2.0;
+/// Ancestors searched for the web area around a secret field.
+const WEB_AREA_SEARCH_DEPTH: usize = 64;
 /// Rôle d'un champ de mot de passe.
 const SECURE_ROLE: &str = "AXSecureTextField";
 
@@ -347,6 +352,9 @@ pub struct ScreenSession {
     /// Origin of a mouse button still held by a running plan (released at
     /// that point on drop).
     held_origin: std::sync::Mutex<Option<Point>>,
+    /// Fields a secret or code was typed into, with the page address at that time: masked
+    /// in every later capture and tree until the address changes.
+    revealed: Vec<(Rect, WebUrl)>,
 }
 
 impl std::fmt::Debug for ScreenSession {
@@ -412,6 +420,7 @@ impl ScreenSession {
             current: None,
             rng: fastrand::Rng::new(),
             held_origin: std::sync::Mutex::new(None),
+            revealed: Vec::new(),
         })
     }
 
@@ -477,6 +486,7 @@ impl ScreenSession {
                 req.target,
                 req.max_long_edge,
                 layout_fingerprint,
+                &self.revealed.iter().map(|(r, _)| *r).collect::<Vec<_>>(),
             )?;
             image = Some(mc.image);
             masked = mc.masked;
@@ -490,6 +500,8 @@ impl ScreenSession {
             }
             scene
         };
+        // Typed secrets stay hidden until the page address changes.
+        self.revealed.retain(|(_, u)| *u == scene.url);
         let app = scene
             .front
             .clone()
@@ -510,6 +522,13 @@ impl ScreenSession {
             let (snapshot, idx) =
                 build_snapshot(self.b.ax.as_ref(), app.pid, bounds, AxBudget::DEFAULT)?;
             self.recheck_after_ax(&app, window.as_ref(), &scene.url, &snapshot)?;
+            let mut snapshot = snapshot;
+            for n in &mut snapshot.nodes {
+                if self.revealed.iter().any(|(r, _)| r.intersects(&n.frame)) {
+                    n.value = None;
+                    n.secure = true;
+                }
+            }
             ax = Some(snapshot);
             index = idx;
         }
@@ -549,6 +568,7 @@ impl ScreenSession {
             image,
             ax,
             masked,
+            web_url: scene.url,
         })
     }
 
@@ -1088,7 +1108,9 @@ impl ScreenSession {
         };
         self.check_risk(&snap, &checked, a, approved)?;
         let baseline = self.baseline(&snap);
-        self.run(&plan.steps, &snap, 0, None)?;
+        // Typed text is wiped once sent.
+        let steps = SecretSteps(plan.steps);
+        self.run(&steps.0, &snap, 0, None)?;
         Ok(self.verify(&snap, baseline, plan.focus))
     }
 
@@ -1247,7 +1269,7 @@ impl ScreenSession {
         steps: &[Step],
         snap: &Snapshot,
         pace_ms: u64,
-        secret: Option<Rect>,
+        secret: Option<(Rect, Option<String>)>,
     ) -> Result<()> {
         let mut state = RunState {
             pace_ms,
@@ -1295,10 +1317,10 @@ impl ScreenSession {
         self.ensure_not_cancelled()?;
         match ev {
             InputEvent::Unicode(_) if state.secret.is_some() => {
-                let frame = state.secret.expect("cadre du secret");
+                let (frame, host) = state.secret.as_ref().expect("cadre du secret");
                 let (windows, front) = self.check_front(snap)?;
                 self.check_url(snap, front.pid)?;
-                self.check_secret_focus(&windows, app_pid, &frame)?;
+                self.check_secret_focus(&windows, app_pid, frame, host.as_deref())?;
             }
             InputEvent::Key { down: true, .. } | InputEvent::Unicode(_) => {
                 let (windows, front) = self.check_front(snap)?;
@@ -1411,6 +1433,29 @@ impl ScreenSession {
         element: u32,
         secret: Zeroizing<String>,
     ) -> Result<ActOutcome> {
+        self.type_secret_on(snapshot_id, element, secret, None)
+    }
+
+    /// [`ScreenSession::type_secret`] bound to a site: before each chunk, the focused field's
+    /// nearest `AXWebArea` must be an `https` page of exactly `host` (no port), else all
+    /// stops and what is held is released.
+    pub fn type_secret_for_host(
+        &mut self,
+        snapshot_id: u64,
+        element: u32,
+        secret: Zeroizing<String>,
+        host: &str,
+    ) -> Result<ActOutcome> {
+        self.type_secret_on(snapshot_id, element, secret, Some(host.to_string()))
+    }
+
+    fn type_secret_on(
+        &mut self,
+        snapshot_id: u64,
+        element: u32,
+        secret: Zeroizing<String>,
+        host: Option<String>,
+    ) -> Result<ActOutcome> {
         let chunks = SecretSteps(secret_chunks(&secret)?);
         drop(secret);
         let checked = self.check_state(snapshot_id)?;
@@ -1424,8 +1469,39 @@ impl ScreenSession {
         };
         let baseline = self.baseline(&snap);
         self.b.ax.set_focus(r)?;
-        self.run(&chunks.0, &snap, SECRET_PACE_MS, Some(frame))?;
+        self.run(&chunks.0, &snap, SECRET_PACE_MS, Some((frame, host)))?;
+        self.revealed.push((frame, snap.url.clone()));
         Ok(self.verify(&snap, baseline, Some(p)))
+    }
+
+    /// Types a code into the plain text field `element` (not a password field) like
+    /// [`ScreenSession::act`] with approved risk `Input`, every typed copy wiped; the field is
+    /// then masked like a secret one. Called by the core with the owner's answer.
+    pub fn type_private(
+        &mut self,
+        snapshot_id: u64,
+        element: u32,
+        text: Zeroizing<String>,
+    ) -> Result<ActOutcome> {
+        let frame = self
+            .snapshot(snapshot_id)?
+            .nodes
+            .get(element as usize)
+            .map(|n| n.frame);
+        let mut a = ScreenAction::Type {
+            text: text.as_str().to_string(),
+            target: Some(Target::Element { id: element }),
+        };
+        drop(text);
+        let url = self.current.as_ref().map(|s| s.url.clone());
+        let done = self.act(snapshot_id, &a, ActionRisk::Input);
+        if let ScreenAction::Type { text, .. } = &mut a {
+            text.zeroize();
+        }
+        if let (Ok(_), Some(frame), Some(url)) = (&done, frame, url) {
+            self.revealed.push((frame, url));
+        }
+        done
     }
 
     /// Champ visé par `type_secret` : élément de l'instantané, relu, vrai
@@ -1468,7 +1544,13 @@ impl ScreenSession {
     /// Le focus est le champ de mot de passe attendu (cadre `frame` à
     /// [`SECRET_FRAME_TOLERANCE`] près) de l'application `app_pid`, hors des
     /// fenêtres d'Ifa.
-    fn check_secret_focus(&self, windows: &[WindowInfo], app_pid: i32, frame: &Rect) -> Result<()> {
+    fn check_secret_focus(
+        &self,
+        windows: &[WindowInfo],
+        app_pid: i32,
+        frame: &Rect,
+        host: Option<&str>,
+    ) -> Result<()> {
         let moved = || ScreenError::Failed("le focus a quitté le champ secret".to_string());
         let r = self.b.ax.focused_element()?.ok_or_else(moved)?;
         let attrs = self.b.ax.attrs(r, false).map_err(|_| moved())?;
@@ -1476,7 +1558,30 @@ impl ScreenSession {
         if !is_password_field(&attrs) || !same_frame(&focus, frame) {
             return Err(moved());
         }
+        if let Some(host) = host {
+            if self.web_area_host(r).as_deref() != Some(host) {
+                return Err(ScreenError::Failed(
+                    "le champ secret n'est plus sur le site attendu".to_string(),
+                ));
+            }
+        }
         Ok(())
+    }
+
+    /// Host of the `https` page of the nearest `AXWebArea` around `e` (lower case; a port
+    /// is kept, so it never matches a bare host). `None` if unknown.
+    fn web_area_host(&self, mut e: AxRef) -> Option<String> {
+        for _ in 0..WEB_AREA_SEARCH_DEPTH {
+            let attrs = self.b.ax.attrs(e, false).ok()?;
+            if attrs.role == "AXWebArea" {
+                let rest = attrs.url?.strip_prefix("https://")?.to_string();
+                let authority = rest.split(['/', '?', '#']).next().unwrap_or("");
+                return (!authority.is_empty() && !authority.contains('@'))
+                    .then(|| authority.to_ascii_lowercase());
+            }
+            e = self.b.ax.parent(e).ok()??;
+        }
+        None
     }
 
     /// Garde-fou 7 : nouvelle miniature toutes les [`SETTLE_POLL_MS`]
@@ -1754,6 +1859,7 @@ fn node_from_attrs(a: &AxAttrs, secure: bool, value: Option<String>) -> AxNode {
         // Ancêtres inconnus : l'un d'eux pouvait rendre l'action conséquente.
         ancestors_truncated: true,
         alt_labels,
+        web_area_url: None,
     }
 }
 

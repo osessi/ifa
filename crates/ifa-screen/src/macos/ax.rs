@@ -490,6 +490,11 @@ impl AxSource for MacAx {
             .ok_or_else(|| failed(err))
     }
 
+    fn parent(&self, e: AxRef) -> Result<Option<AxRef>> {
+        let el = self.get(e)?;
+        self.element_attribute(&el, "AXParent")
+    }
+
     fn release_except(&self, keep: &[AxRef]) {
         let keep: HashSet<u64> = keep.iter().map(|r| r.0).collect();
         self.handles().by_ref.retain(|r, _| keep.contains(r));

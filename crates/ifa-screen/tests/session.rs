@@ -1754,3 +1754,207 @@ fn classify_full_returns_the_focused_field_for_typing() {
     assert_eq!((risk, reason), (c.risk, c.reason));
     assert!(node.is_none());
 }
+
+// --- Origin binding and reveal masking (Task 12 review) ---------------------------------
+
+/// A web area `url` in the editor window with a password field, and the scene URL.
+fn login_area(screen: &FakeScreen, url: Option<&str>, frame: Rect) -> ifa_screen::AxRef {
+    let area = screen.ax.add(
+        Some(screen.refs.window),
+        AxAttrs {
+            role: "AXWebArea".into(),
+            url: url.map(String::from),
+            frame: Some(frame),
+            enabled: true,
+            ..AxAttrs::default()
+        },
+    );
+    screen.ax.add(
+        Some(area),
+        AxAttrs {
+            role: "AXSecureTextField".into(),
+            title: Some("Code secret".into()),
+            frame: Some(Rect::new(frame.x + 10.0, frame.y + 10.0, 200.0, 24.0)),
+            enabled: true,
+            ..AxAttrs::default()
+        },
+    )
+}
+
+fn secret_node<'a>(obs: &'a ifa_screen::Observation, label: &str) -> &'a ifa_screen::AxNode {
+    obs.ax
+        .as_ref()
+        .unwrap()
+        .nodes
+        .iter()
+        .find(|n| n.label == label)
+        .unwrap()
+}
+
+#[test]
+fn nodes_carry_their_web_area_url_for_the_core_only() {
+    let screen = FakeScreen::new();
+    let field = login_area(
+        &screen,
+        Some("https://login.example.com/"),
+        Rect::new(450.0, 100.0, 400.0, 150.0),
+    );
+    screen
+        .windows
+        .set_url(WebUrl::Url("https://login.example.com/".into()));
+    let mut session = start(&screen);
+    let obs = observe(&mut session);
+    assert_eq!(
+        obs.web_url,
+        WebUrl::Url("https://login.example.com/".into())
+    );
+    let node = secret_node(&obs, "Code secret");
+    assert!(node.in_web_area);
+    assert_eq!(
+        node.web_area_url.as_deref(),
+        Some("https://login.example.com/")
+    );
+    // Never sent to the brain.
+    let json = serde_json::to_string(&obs.ax).unwrap();
+    assert!(!json.contains("webAreaUrl"));
+    // The document outside the web area is unbound.
+    assert_eq!(secret_node(&obs, "Document").web_area_url, None);
+    let _ = field;
+}
+
+#[test]
+fn nested_web_area_with_unreadable_url_is_unbound() {
+    let screen = FakeScreen::new();
+    let outer = screen.ax.add(
+        Some(screen.refs.window),
+        AxAttrs {
+            role: "AXWebArea".into(),
+            url: Some("https://login.example.com/".into()),
+            frame: Some(Rect::new(450.0, 100.0, 400.0, 300.0)),
+            enabled: true,
+            ..AxAttrs::default()
+        },
+    );
+    screen.ax.add(
+        Some(outer),
+        AxAttrs {
+            role: "AXWebArea".into(),
+            url: None,
+            frame: Some(Rect::new(450.0, 200.0, 400.0, 150.0)),
+            enabled: true,
+            ..AxAttrs::default()
+        },
+    );
+    let inner = screen.ax.kids(outer)[0];
+    screen.ax.add(
+        Some(inner),
+        AxAttrs {
+            role: "AXSecureTextField".into(),
+            title: Some("Cadre".into()),
+            frame: Some(Rect::new(460.0, 210.0, 200.0, 24.0)),
+            enabled: true,
+            ..AxAttrs::default()
+        },
+    );
+    let mut session = start(&screen);
+    let obs = observe(&mut session);
+    let node = secret_node(&obs, "Cadre");
+    assert!(node.in_web_area);
+    assert_eq!(node.web_area_url, None);
+}
+
+#[test]
+fn secret_typing_bound_to_the_host_of_the_focused_web_area() {
+    let screen = FakeScreen::new();
+    let field = login_area(
+        &screen,
+        Some("https://login.example.com/"),
+        Rect::new(450.0, 100.0, 400.0, 150.0),
+    );
+    let mut session = start(&screen);
+    let obs = observe(&mut session);
+    let id = secret_node(&obs, "Code secret").id;
+    // Wrong host: refused before any character.
+    assert!(session
+        .type_secret_for_host(
+            obs.snapshot_id,
+            id,
+            Zeroizing::new("abc".into()),
+            "evil.test"
+        )
+        .is_err());
+    assert_eq!(unicode_count(&screen), 0);
+    // The page swaps to another origin after the first character: stops.
+    let obs = observe(&mut session);
+    let ax = Arc::clone(&screen.ax);
+    let area = screen.ax.parent_of(field).unwrap();
+    screen.react(move |a| {
+        if matches!(a, FakeAction::Posted(InputEvent::Unicode(_))) {
+            let mut attrs = ax.attrs_of(area);
+            attrs.url = Some("https://evil.test/".into());
+            ax.set_attrs(area, attrs);
+        }
+    });
+    assert!(session
+        .type_secret_for_host(
+            obs.snapshot_id,
+            id,
+            Zeroizing::new("abcdef".into()),
+            "login.example.com"
+        )
+        .is_err());
+    assert_eq!(unicode_count(&screen), 1);
+    assert!(screen.poster.held().is_empty());
+}
+
+#[test]
+fn secret_field_stays_masked_after_fill() {
+    let screen = FakeScreen::new();
+    let mut session = start(&screen);
+    let obs = observe(&mut session);
+    let pw = node_id(&obs, "Mot de passe");
+    session
+        .type_secret(obs.snapshot_id, pw, Zeroizing::new("s3cret".into()))
+        .unwrap();
+    // The page reveals the password in clear.
+    screen.ax.set_attrs(
+        screen.refs.password,
+        AxAttrs {
+            role: "AXTextField".into(),
+            title: Some("Mot de passe".into()),
+            value: Some("s3cret".into()),
+            frame: Some(Rect::new(120.0, 500.0, 300.0, 24.0)),
+            enabled: true,
+            ..AxAttrs::default()
+        },
+    );
+    let obs = observe(&mut session);
+    assert!(obs.masked);
+    let node = secret_node(&obs, "Mot de passe");
+    assert!(node.secure && node.value.is_none());
+    assert!(!serde_json::to_string(&obs.ax).unwrap().contains("s3cret"));
+    // The field's pixels are blacked out in the image sent to the model.
+    let image = obs.image.unwrap();
+    let decoded = ::image::load_from_memory(&image.jpeg).unwrap().to_rgb8();
+    let r = image.space.region;
+    let (sx, sy) = (f64::from(image.width) / r.w, f64::from(image.height) / r.h);
+    let px = decoded.get_pixel(((270.0 - r.x) * sx) as u32, ((512.0 - r.y) * sy) as u32);
+    assert!(px.0.iter().all(|&c| c < 40), "{px:?}");
+}
+
+#[test]
+fn type_private_masks_the_field_afterwards() {
+    let screen = FakeScreen::new();
+    let mut session = start(&screen);
+    let obs = observe(&mut session);
+    let doc = node_id(&obs, "Document");
+    session
+        .type_private(obs.snapshot_id, doc, Zeroizing::new("482913".into()))
+        .unwrap();
+    assert!(input_events(&screen)
+        .iter()
+        .any(|e| matches!(e, InputEvent::Unicode(_))));
+    let obs = observe(&mut session);
+    let node = secret_node(&obs, "Document");
+    assert!(node.secure && node.value.is_none());
+}

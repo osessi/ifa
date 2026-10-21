@@ -332,6 +332,7 @@ struct FakeAxElement {
     /// Attributs rendus à la seconde lecture (avec valeur), s'ils diffèrent.
     on_value_read: Option<AxAttrs>,
     children: Vec<AxRef>,
+    parent: Option<AxRef>,
     /// Processus propriétaire ([`FakeAx::set_pid`]) ; sinon celui de la
     /// fenêtre ([`FakeAx::set_window`]) dont il descend.
     pid: Option<i32>,
@@ -373,6 +374,7 @@ impl FakeAx {
         let r = AxRef(els.len() as u64);
         els.push(FakeAxElement {
             attrs,
+            parent,
             ..FakeAxElement::default()
         });
         if let Some(p) = parent {
@@ -405,6 +407,19 @@ impl FakeAx {
                 stack.extend(el.children.iter().copied());
             }
         }
+    }
+
+    /// Children of `e`, in order.
+    pub fn kids(&self, e: AxRef) -> Vec<AxRef> {
+        self.elements.lock().unwrap()[e.0 as usize].children.clone()
+    }
+
+    pub fn parent_of(&self, e: AxRef) -> Option<AxRef> {
+        self.elements.lock().unwrap()[e.0 as usize].parent
+    }
+
+    pub fn attrs_of(&self, e: AxRef) -> AxAttrs {
+        self.elements.lock().unwrap()[e.0 as usize].attrs.clone()
     }
 
     pub fn set_attrs(&self, e: AxRef, attrs: AxAttrs) {
@@ -555,6 +570,11 @@ impl AxSource for FakeAx {
         self.focus_calls.lock().unwrap().push(e);
         *self.focused.lock().unwrap() = Some(e);
         Ok(())
+    }
+
+    fn parent(&self, e: AxRef) -> Result<Option<AxRef>> {
+        self.tick();
+        Ok(self.element(e)?.parent.map(|p| self.hand_out(p)))
     }
 
     fn release_except(&self, keep: &[AxRef]) {
@@ -1091,6 +1111,10 @@ impl AxSource for ReactingAx {
         self.inner.set_focus(e)?;
         react_to(&self.reaction, FakeAction::Focused(e));
         Ok(())
+    }
+
+    fn parent(&self, e: AxRef) -> Result<Option<AxRef>> {
+        self.inner.parent(e)
     }
 
     fn release_except(&self, keep: &[AxRef]) {
