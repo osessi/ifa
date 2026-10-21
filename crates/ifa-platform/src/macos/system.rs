@@ -89,6 +89,17 @@ impl<R: CommandRunner> MacSystem<R> {
         roots
     }
 
+    /// Apps of the application folders only, with a valid absolute path.
+    fn installed_apps(&self) -> Vec<crate::AppEntry> {
+        let roots = self.app_roots();
+        self.apps
+            .entries(&roots)
+            .into_iter()
+            .filter(|e| e.path.is_absolute() && roots.iter().any(|r| e.path.starts_with(r)))
+            .filter(|e| e.path.to_str().is_some())
+            .collect()
+    }
+
     /// Remplace la recherche de l'application par défaut (tests : un faux).
     pub fn with_handlers(mut self, handlers: Arc<dyn HandlerResolver>) -> Self {
         self.handlers = handlers;
@@ -648,19 +659,20 @@ impl<R: CommandRunner> SystemControl for MacSystem<R> {
 
     fn resolve_app(&self, name: &str) -> Result<AppRef> {
         check_app_name(name)?;
-        let roots = self.app_roots();
-        let entries: Vec<_> = self
-            .apps
-            .entries(&roots)
-            .into_iter()
-            .filter(|e| e.path.is_absolute() && roots.iter().any(|r| e.path.starts_with(r)))
-            .filter(|e| e.path.to_str().is_some())
-            .collect();
+        let entries = self.installed_apps();
         let found = match_app(&super::apps::nfc(name), &entries).ok_or(PlatformError::NotFound)?;
         Ok(AppRef {
             bundle_id: found.bundle_id.clone(),
             path: found.path.clone(),
         })
+    }
+
+    fn app_display_name(&self, bundle_id: &str) -> Result<String> {
+        self.installed_apps()
+            .into_iter()
+            .find(|e| e.bundle_id.eq_ignore_ascii_case(bundle_id))
+            .map(|e| e.display_name)
+            .ok_or(PlatformError::NotFound)
     }
 
     fn item_ref(&self, path: &Path) -> Result<ItemRef> {

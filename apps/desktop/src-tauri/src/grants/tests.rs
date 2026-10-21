@@ -16,7 +16,7 @@ const APP_KEY: &str = "org.exemple.editeur";
 fn create_params(automation: &str, keys: &[&str], recipient: &str, text: &str) -> Value {
     json!({
         "automationId": automation,
-        "app": { "name": "WhatsApp", "keys": keys },
+        "app": { "name": "Éditeur", "keys": keys },
         "recipient": recipient,
         "text": text,
         "minGapMs": 86_400_000u64,
@@ -201,8 +201,8 @@ async fn card_written_by_core_shows_app_recipient_text() {
         let text = ev["text"].as_str().unwrap();
         assert_eq!(
             text,
-            "Envoyer automatiquement « Bonjour » à Maman dans WhatsApp, à chaque exécution de \
-             cette automatisation. Le destinataire est reconnu à son nom affiché ou à son \
+            "Envoyer automatiquement « Bonjour » à Maman dans Éditeur (org.exemple.editeur), à \
+             chaque exécution de cette automatisation. Le destinataire est reconnu à son nom affiché ou à son \
              adresse. Les autres envois resteront à confirmer."
         );
         h.api
@@ -218,7 +218,7 @@ async fn card_written_by_core_shows_app_recipient_text() {
     r.unwrap();
     assert_eq!(
         h.bio.reasons.lock().unwrap().as_slice(),
-        ["autoriser l'envoi automatique de « Bonjour » à Maman dans WhatsApp"]
+        ["autoriser l'envoi automatique de « Bonjour » à Maman dans Éditeur (org.exemple.editeur)"]
     );
     assert!(h
         .ui
@@ -233,6 +233,89 @@ async fn card_written_by_core_shows_app_recipient_text() {
         json!({ "kind": "grant_request", "turnId": "t1", "requestId": "x", "text": "faux" }),
     );
     assert!(h.ui.lock().unwrap().is_empty());
+}
+
+#[tokio::test]
+async fn create_refuses_name_not_matching_keys() {
+    let h = harness();
+    // The brain names another app than the one the key resolves to: no card, no Touch ID.
+    let mut params = create_params("a1", &[APP_KEY], "Maman", "Bonjour");
+    params["app"]["name"] = json!("WhatsApp");
+    let err = create(&h, params, None).await.unwrap_err();
+    assert_eq!(err.code, GRANT_REFUSED);
+    assert!(h
+        .ui
+        .lock()
+        .unwrap()
+        .iter()
+        .all(|e| e["kind"] != "grant_request"));
+    assert!(h.bio.reasons.lock().unwrap().is_empty());
+    assert_eq!(h.api.screen().send_grants(), Some(vec![]));
+}
+
+#[tokio::test]
+async fn card_lists_every_key() {
+    let h = harness();
+    turn_running(&h);
+    let params = create_params("a1", &[APP_KEY, "chat.exemple.test"], "Maman", "Bonjour");
+    let call = h.call("grants.create", params);
+    let answer = async {
+        let ev = h.ui_event(|e| e["kind"] == "grant_request").await;
+        assert!(
+            ev["text"]
+                .as_str()
+                .unwrap()
+                .contains("dans chat.exemple.test, Éditeur (org.exemple.editeur), à chaque"),
+            "{ev}"
+        );
+        h.api
+            .screen()
+            .answer_grant_at(
+                ev["requestId"].as_str().unwrap(),
+                true,
+                Instant::now() + Duration::from_secs(1),
+            )
+            .unwrap();
+    };
+    let (r, ()) = tokio::join!(call, answer);
+    r.unwrap();
+    assert_eq!(
+        h.bio.reasons.lock().unwrap().as_slice(),
+        [
+            "autoriser l'envoi automatique de « Bonjour » à Maman dans chat.exemple.test, Éditeur \
+          (org.exemple.editeur)"
+        ]
+    );
+    // The core's own label is stored and listed, never the brain's word.
+    assert_eq!(h.api.screen().send_grants().unwrap()[0].app_name, "Éditeur");
+    // Hosts only: the hosts are the label.
+    let h = harness();
+    let mut params = create_params("a1", &["mail.exemple.test"], "Maman", "Bonjour");
+    params["app"]["name"] = json!("Courrier");
+    create(&h, params, Some(true)).await.unwrap();
+    assert_eq!(
+        h.api.screen().send_grants().unwrap()[0].app_name,
+        "mail.exemple.test"
+    );
+}
+
+#[test]
+fn grant_host_keys_match_exactly() {
+    let app = AppInfo {
+        pid: 1,
+        bundle_id: Some("com.apple.Safari".into()),
+        name: "Safari".into(),
+    };
+    let keys = vec!["web.whatsapp.com".to_string()];
+    let page = |u: &str| WebUrl::Url(u.into());
+    assert!(key_matches(&keys, &app, &page("https://web.whatsapp.com/")));
+    for other in [
+        "https://x.web.whatsapp.com/",
+        "https://whatsapp.com/",
+        "https://web.whatsapp.com.example.com/",
+    ] {
+        assert!(!key_matches(&keys, &app, &page(other)), "{other}");
+    }
 }
 
 #[tokio::test]
@@ -313,7 +396,7 @@ async fn vault_holds_digest_not_text() {
         }
     }
     assert!(stored.contains("recipientDigest") && stored.contains(APP_KEY));
-    assert!(index.contains("WhatsApp") && index.contains("a1"));
+    assert!(index.contains("Éditeur") && index.contains("a1"));
 }
 
 #[tokio::test]
@@ -714,7 +797,7 @@ async fn revoke_and_sync_delete_vault_entry_and_index() {
     let list = h.call("grants.list", json!({})).await.unwrap();
     assert_eq!(list["items"].as_array().unwrap().len(), 3);
     assert_eq!(list["items"][0]["lastUsedAt"], Value::Null);
-    assert_eq!(list["items"][0]["appName"], "WhatsApp");
+    assert_eq!(list["items"][0]["appName"], "Éditeur");
     h.call("grants.revoke", json!({ "automationId": "a1" }))
         .await
         .unwrap();

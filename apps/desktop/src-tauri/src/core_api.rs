@@ -1268,6 +1268,7 @@ impl InboundHandler for CoreApi {
                 self.screen
                     .grant_create(
                         params,
+                        self.system.clone(),
                         self.biometric.clone(),
                         denied,
                         self.running_turn(),
@@ -1379,7 +1380,7 @@ pub fn provider_keys_status(vault: &dyn Vault) -> HashMap<String, bool> {
 }
 
 #[cfg(test)]
-mod tests {
+pub(crate) mod tests {
     use super::*;
     use ifa_platform::{
         FakeBiometric, FoundItem, HardwareInfo, MediaAction, OpenTarget, Player, SearchQuery,
@@ -1933,7 +1934,7 @@ mod tests {
 
     /// Faux système : rend l'erreur programmée, ou enregistre l'appel et réussit.
     #[derive(Default)]
-    struct FakeSystem {
+    pub(crate) struct FakeSystem {
         fail: Option<PlatformError>,
         calls: std::sync::Mutex<Vec<String>>,
         /// Numéro d'inode simulé par chemin (1 par défaut).
@@ -2031,12 +2032,23 @@ mod tests {
                     "com.apple.Terminal",
                     "/System/Applications/Utilities/Terminal.app",
                 ),
+                "éditeur" | "org.exemple.editeur" => {
+                    ("org.exemple.editeur", "/Applications/Éditeur.app")
+                }
                 _ => return Err(PlatformError::NotFound),
             };
             Ok(ifa_platform::AppRef {
                 bundle_id: id.into(),
                 path: path.into(),
             })
+        }
+        fn app_display_name(&self, bundle_id: &str) -> Result<String, PlatformError> {
+            match bundle_id.to_lowercase().as_str() {
+                "com.apple.notes" => Ok("Notes".into()),
+                "com.apple.terminal" => Ok("Terminal".into()),
+                "org.exemple.editeur" => Ok("Éditeur".into()),
+                _ => Err(PlatformError::NotFound),
+            }
         }
         fn item_ref(&self, path: &std::path::Path) -> Result<ifa_platform::ItemRef, PlatformError> {
             if !path.is_absolute() {

@@ -14,7 +14,7 @@ use std::path::{Path, PathBuf};
 use std::sync::Arc;
 use std::time::{Instant, SystemTime, UNIX_EPOCH};
 
-use ifa_platform::BiometricUnlock;
+use ifa_platform::{BiometricUnlock, SystemControl};
 use ifa_screen::{ActionRisk, AppInfo, ScreenAction, WebUrl};
 use ifa_vault::{send_grant_entry, Vault};
 use serde::{Deserialize, Serialize};
@@ -131,15 +131,36 @@ fn key_ok(k: &str) -> bool {
     crate::denied_sites::is_host(k) && k.contains('.')
 }
 
-/// The front app is covered by `keys`: its bundle id, or the https host of its single page
-/// (subdomains too).
+/// The front app is covered by `keys`: its bundle id, or the https host of its single page,
+/// exactly (no subdomain: a key never covers more than the host the owner saw on the card).
 pub(crate) fn key_matches(keys: &[String], app: &AppInfo, web_url: &WebUrl) -> bool {
     let bundle = app.bundle_id.as_deref().map(str::to_lowercase);
     if bundle.is_some_and(|b| keys.contains(&b)) {
         return true;
     }
-    crate::credentials::page_host(web_url)
-        .is_some_and(|h| keys.iter().any(|k| ifa_screen::host_matches(&h, k)))
+    crate::credentials::page_host(web_url).is_some_and(|h| keys.contains(&h))
+}
+
+/// What the card shows of `keys` (sorted): each installed app as « name (bundle id) », any
+/// other key verbatim; and the grant's label: the installed apps' name, else the keys.
+/// `None`: the keys resolve to more than one app name.
+fn shown_keys(keys: &[String], names: &[Option<String>]) -> Option<(String, String)> {
+    let covers: Vec<String> = keys
+        .iter()
+        .zip(names)
+        .map(|(k, n)| match n {
+            Some(n) => format!("{n} ({k})"),
+            None => k.clone(),
+        })
+        .collect();
+    let mut resolved: Vec<&String> = names.iter().flatten().collect();
+    resolved.dedup();
+    let label = match resolved.as_slice() {
+        [] => keys.join(", "),
+        [name] => (*name).clone(),
+        _ => return None,
+    };
+    Some((covers.join(", "), label))
 }
 
 fn digest_hex(kind: &str, automation: &str, keys: &[String], value: &str) -> String {
@@ -290,6 +311,7 @@ impl ScreenApi {
     pub(crate) async fn grant_create(
         &self,
         params: Value,
+        system: Arc<dyn SystemControl>,
         biometric: Arc<dyn BiometricUnlock>,
         denied_apps: DeniedApps,
         turn: Option<String>,
@@ -377,10 +399,44 @@ impl ScreenApi {
             Some(_) => {}
         }
         let turn = turn.ok_or_else(|| refused("aucune demande en cours"))?;
-        let (shown_app, shown_to) = (
-            protected::display_text(&app.name, NAME_MAX_CHARS),
-            protected::display_text(&recipient, NAME_MAX_CHARS),
+        // The card is written from the keys the grant binds, never from the brain's app name.
+        let names = {
+            let keys = keys.clone();
+            tokio::task::spawn_blocking(move || {
+                keys.iter()
+                    .map(|k| {
+                        system
+                            .app_display_name(k)
+                            .ok()
+                            .map(|n| protected::display_text(&n, NAME_MAX_CHARS))
+                            .filter(|n| !n.trim().is_empty())
+                    })
+                    .collect::<Vec<_>>()
+            })
+            .await
+            .map_err(|_| InboundError::internal())?
+        };
+        let (shown_app, label) = shown_keys(&keys, &names)
+            .ok_or_else(|| refused("plusieurs applications pour un envoi automatique"))?;
+        // The brain's name must be the installed app's (hosts alone: nothing to check it with).
+        if names
+            .iter()
+            .flatten()
+            .any(|n| n.to_lowercase() != app.name.to_lowercase())
+        {
+            return Err(refused(
+                "nom d'application différent de l'application autorisée",
+            ));
+        }
+        let shown_to = protected::display_text(&recipient, NAME_MAX_CHARS);
+        let reason = protected::fit(
+            "autoriser l'envoi automatique de « {} » à {} dans {}",
+            &[text.clone(), shown_to.clone(), shown_app.clone()],
         );
+        // Touch ID names every key too.
+        if !reason.ends_with(&shown_app) {
+            return Err(refused("texte non affichable en entier"));
+        }
         let card = format!(
             "Envoyer automatiquement « {text} » à {shown_to} dans {shown_app}, à chaque exécution \
              de cette automatisation. Le destinataire est reconnu à son nom affiché ou à son \
@@ -398,10 +454,6 @@ impl ScreenApi {
         if !clicked {
             return Err(refused("refusé"));
         }
-        let reason = protected::fit(
-            "autoriser l'envoi automatique de « {} » à {} dans {}",
-            &[text.clone(), shown_to, shown_app],
-        );
         let authenticated = tokio::task::spawn_blocking(move || biometric.authenticate(&reason))
             .await
             .map_err(|_| InboundError::internal())?
@@ -442,7 +494,7 @@ impl ScreenApi {
         let line = GrantIndexEntry {
             automation_id: automation_id.clone(),
             grant_id: stored.grant_id.clone(),
-            app_name: app.name,
+            app_name: label,
             created_at,
         };
         if let Err(e) = self.save_grants(move |l| l.push(line)).await {

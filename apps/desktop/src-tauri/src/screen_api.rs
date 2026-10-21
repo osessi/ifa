@@ -1842,7 +1842,7 @@ pub(crate) mod tests {
         .with_grants_file(dir.path().join(crate::grants::FILE_NAME));
         let api = CoreApi::with_platform(
             Arc::new(MemoryVault::new()),
-            Arc::new(ifa_platform::UnsupportedSystem),
+            Arc::new(crate::core_api::tests::FakeSystem::default()),
             bio.clone(),
             Arc::new(ifa_platform::BasicHardware),
         )
