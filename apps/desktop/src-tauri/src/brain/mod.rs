@@ -1,14 +1,17 @@
 //! Supervision du cerveau Node : lancement, client JSON-RPC (NDJSON sur stdio), relance.
 
 pub mod client;
+pub mod inbound;
 pub mod supervisor;
 
 pub use client::{BrainClient, RpcError, DEFAULT_CALL_TIMEOUT};
+pub use inbound::InboundHandler;
 pub use supervisor::{BrainInit, InitError, InitFn, RestartPolicy, Supervisor, SupervisorConfig};
 
 use std::ffi::OsString;
 use std::io;
 use std::path::PathBuf;
+use std::sync::Arc;
 use std::time::Duration;
 
 use std::process::Stdio;
@@ -61,7 +64,12 @@ pub struct BrainProcess {
 
 /// Lance le cerveau : stdin/stdout pour le protocole, stderr relayé vers le journal de l'app.
 /// Le processus est tué si `child` est détruit. Doit être appelé dans un runtime tokio.
-pub fn spawn_brain(spec: &CommandSpec, call_timeout: Duration) -> io::Result<BrainProcess> {
+/// `inbound` reçoit les notifications du cerveau.
+pub fn spawn_brain(
+    spec: &CommandSpec,
+    call_timeout: Duration,
+    inbound: Option<Arc<dyn InboundHandler>>,
+) -> io::Result<BrainProcess> {
     let mut cmd = tokio::process::Command::new(&spec.program);
     cmd.args(&spec.args)
         .stdin(Stdio::piped())
@@ -89,7 +97,7 @@ pub fn spawn_brain(spec: &CommandSpec, call_timeout: Duration) -> io::Result<Bra
     tokio::spawn(forward_stderr(stderr));
     Ok(BrainProcess {
         child,
-        client: BrainClient::new(stdout, stdin, call_timeout),
+        client: BrainClient::new(stdout, stdin, call_timeout, inbound),
     })
 }
 

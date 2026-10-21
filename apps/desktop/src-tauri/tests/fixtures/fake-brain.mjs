@@ -4,7 +4,8 @@
 //   mute                   lit stdin sans jamais répondre
 //   ping-error             répond une erreur JSON-RPC à system.ping, puis comme healthy
 //   init-error             répond une erreur JSON-RPC à brain.init
-//   healthy                répond à system.ping, brain.init, test.lastInit, test.env, test.pid, test.exit
+//   healthy                répond à system.ping, brain.init, test.lastInit, test.env, test.pid, test.exit ;
+//                          la notification test.notify est renvoyée en notification test.notified
 //   flaky <fichier> <n>    quitte (code 1) lors des n premiers lancements, puis se comporte comme healthy
 import { createInterface } from 'node:readline';
 import { existsSync, readFileSync, writeFileSync } from 'node:fs';
@@ -45,6 +46,8 @@ createInterface({ input: process.stdin }).on('line', (line) => {
       return reply(process.pid);
     case 'test.exit':
       return process.exit(1);
+    case 'test.notify':
+      return send({ jsonrpc: '2.0', method: 'test.notified', params: req.params });
     default:
       return send({ jsonrpc: '2.0', id: req.id, error: { code: -32601, message: 'Method not found' } });
   }

@@ -10,6 +10,8 @@ use tokio::io::{AsyncBufRead, AsyncBufReadExt, AsyncRead, AsyncWrite, AsyncWrite
 use tokio::sync::oneshot;
 use zeroize::Zeroize;
 
+use super::inbound::InboundHandler;
+
 /// Délai maximal d'attente d'une réponse.
 pub const DEFAULT_CALL_TIMEOUT: Duration = Duration::from_secs(10);
 
@@ -56,13 +58,23 @@ pub struct BrainClient {
 impl BrainClient {
     /// Branche le client sur la sortie (`reader`) et l'entrée (`writer`) du cerveau.
     /// Doit être appelé dans un runtime tokio : une tâche lit les réponses.
-    pub fn new<R, W>(reader: R, writer: W, timeout: Duration) -> Self
+    /// `inbound` reçoit les notifications que le cerveau adresse au cœur.
+    pub fn new<R, W>(
+        reader: R,
+        writer: W,
+        timeout: Duration,
+        inbound: Option<Arc<dyn InboundHandler>>,
+    ) -> Self
     where
         R: AsyncRead + Send + Unpin + 'static,
         W: AsyncWrite + Send + Unpin + 'static,
     {
         let pending = SharedPending::default();
-        tokio::spawn(read_responses(BufReader::new(reader), pending.clone()));
+        tokio::spawn(read_responses(
+            BufReader::new(reader),
+            pending.clone(),
+            inbound,
+        ));
         Self {
             inner: Arc::new(Inner {
                 writer: tokio::sync::Mutex::new(Box::new(writer)),
@@ -121,6 +133,26 @@ impl BrainClient {
         tokio::time::timeout(inner.timeout, exchange)
             .await
             .unwrap_or(Err(RpcError::Timeout))
+    }
+
+    /// Notification vers le cerveau (sans réponse). Ne doit jamais porter de secret : rien
+    /// n'est effacé après l'envoi. Un échec d'écriture (cerveau arrêté) est ignoré.
+    pub async fn notify(&self, method: &str, params: Value) -> Result<(), RpcError> {
+        let message = json!({ "jsonrpc": "2.0", "method": method, "params": params });
+        let mut line = serde_json::to_vec(&message).expect("une valeur JSON se sérialise toujours");
+        if line.len() > MAX_MESSAGE_BYTES {
+            return Err(RpcError::TooLarge);
+        }
+        line.push(b'\n');
+        let write = async {
+            let mut writer = self.inner.writer.lock().await;
+            writer.write_all(&line).await?;
+            writer.flush().await
+        };
+        tokio::time::timeout(self.inner.timeout, write)
+            .await
+            .map_err(|_| RpcError::Timeout)?
+            .map_err(|_| RpcError::Closed)
     }
 }
 
@@ -201,11 +233,15 @@ pub(crate) fn preview(line: &[u8]) -> String {
     out
 }
 
-async fn read_responses<R: AsyncRead + Unpin>(mut reader: BufReader<R>, pending: SharedPending) {
+async fn read_responses<R: AsyncRead + Unpin>(
+    mut reader: BufReader<R>,
+    pending: SharedPending,
+    inbound: Option<Arc<dyn InboundHandler>>,
+) {
     let mut buf = Vec::new();
     loop {
         match read_line_limited(&mut reader, &mut buf, MAX_MESSAGE_BYTES).await {
-            Ok(ReadLine::Line) => dispatch(&buf, &pending),
+            Ok(ReadLine::Line) => dispatch(&buf, &pending, inbound.as_deref()),
             Ok(ReadLine::TooLong) => log::warn!("message du cerveau de plus de 1 Mo ignoré"),
             Ok(ReadLine::Eof) => break,
             Err(e) => {
@@ -221,7 +257,7 @@ async fn read_responses<R: AsyncRead + Unpin>(mut reader: BufReader<R>, pending:
     }
 }
 
-fn dispatch(line: &[u8], pending: &SharedPending) {
+fn dispatch(line: &[u8], pending: &SharedPending, inbound: Option<&dyn InboundHandler>) {
     let line = line.strip_suffix(b"\r").unwrap_or(line);
     if line.iter().all(u8::is_ascii_whitespace) {
         return;
@@ -238,7 +274,15 @@ fn dispatch(line: &[u8], pending: &SharedPending) {
     };
     let Some(id) = msg.get("id").and_then(Value::as_u64) else {
         if let Some(method) = msg.get("method").and_then(Value::as_str) {
-            log::debug!("notification du cerveau ignorée : {method}");
+            if msg.get("id").is_some() {
+                log::warn!("requête du cerveau ignorée : {method}");
+                return;
+            }
+            let params = msg.get("params").cloned().unwrap_or(Value::Null);
+            match inbound {
+                Some(handler) => handler.notify(method, params),
+                None => log::debug!("notification du cerveau ignorée : {method}"),
+            }
         } else {
             log::warn!("message du cerveau sans identifiant ignoré");
         }

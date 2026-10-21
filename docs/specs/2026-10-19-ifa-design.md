@@ -50,7 +50,7 @@ Son identité est **vodun / Fa**. Ce n'est pas un habillage : c'est l'âme du pr
 - **Matériel** : budgets mesurés sur au moins une machine Intel et une machine Apple Silicon. Minimum supporté : 8 Go de mémoire, avec bascule automatique en profil « Ultra léger » sous 16 Go **[Choix du concepteur]**. Sur Intel, accélération Metal si le GPU la supporte, sinon processeur (AVX2).
 - **Utilisateur unique** : une installation = une personne, une empreinte vocale, une mémoire **[Décidé]**. Pas de profils multiples.
 - **Données vers le modèle en ligne** : choix **par source** dans les réglages (Gmail, WhatsApp, activité, captures, conversations) : « local uniquement » ou « modèle en ligne autorisé » **[Décidé]**. Par défaut : WhatsApp et activité en local uniquement, le reste autorisé si une clé est branchée **[Choix du concepteur]**. Toutes les chaînes de traitement doivent donc fonctionner aussi avec le seul modèle local.
-- **Navigateurs** : tous les navigateurs Chromium (Brave en priorité, Chrome, Edge, Arc), et Firefox plus tard.
+- **Navigateurs** : n'importe lequel, piloté comme une application par le contrôle de la machine (§ 8).
 - **Modèles** : multi-fournisseurs avec la clé de chaque utilisateur (Anthropic, OpenAI, DeepSeek, Google, Mistral, OpenRouter, Ollama, etc.) **[Décidé]**.
 - **Diffusion** : le modèle (open source, payant…) n'est pas décidé **[Décidé : plus tard]**. Le code doit rester compatible avec toutes les options : pas de dépendance à licence contaminante dans le cœur sans validation, et un système de modules propre.
 - **Langues** : français et anglais d'abord, fon **plus tard** **[Décidé]**. La conception réserve sa place : l'interface et les phrases d'Ifa sont internationalisées, et la chaîne vocale accepte des modèles de mots-clés et des clips audio par langue.
@@ -74,21 +74,16 @@ Son identité est **vodun / Fa**. Ce n'est pas un habillage : c'est l'âme du pr
 ┌──────────────────────────┴──────────────────────────────────┐
 │ CERVEAU (TypeScript sur Node.js, programme compagnon)       │
 │  agent, routage des modèles, mémoire, Legba, rappels,       │
-│  déclencheurs, connecteurs, MCP, pont vers l'extension      │
-└──────────────────────────┬──────────────────────────────────┘
-                           │ messagerie native
-                 ┌─────────┴─────────┐
-                 │ Extension Ifa     │ (dans Brave/Chrome/Edge)
-                 └───────────────────┘
+│  déclencheurs, contrôle de la machine (décision), MCP       │
+└─────────────────────────────────────────────────────────────┘
 ```
 
 - **Cœur en Rust** : rapide, économe, stable. C'est la partie qui tourne en permanence.
-- **Cerveau en TypeScript** : c'est là qu'est l'écosystème IA (SDK multi-modèles, MCP, outils navigateur). Il est empaqueté comme binaire compagnon de Tauri (exécutable unique Node). L'utilisateur n'installe rien d'autre.
+- **Cerveau en TypeScript** : c'est là qu'est l'écosystème IA (SDK multi-modèles, MCP). Il est empaqueté comme binaire compagnon de Tauri (exécutable unique Node). L'utilisateur n'installe rien d'autre.
 - **Interface en React** : rendu moderne, et l'auteur pourra brancher ses propres composants.
 - **Communication** :
   - Interface ↔ cœur : commandes et événements Tauri.
   - Cœur ↔ cerveau : JSON-RPC 2.0 sur l'entrée/sortie standard **[Choix du concepteur]**.
-  - Cerveau ↔ extension : messagerie native du navigateur, via un petit hôte natif installé avec Ifa.
 - **Superviseur** : le cœur lance le cerveau, le surveille et le relance s'il plante. Si le cerveau tombe, l'orbe le signale visuellement.
 
 ### 4.2 Séparation par plateforme
@@ -108,7 +103,6 @@ Toute fonction propre à un système passe par une interface Rust (trait), avec 
 Monorepo pnpm + Turborepo, avec un workspace Cargo :
 - `apps/desktop` : Tauri, avec l'interface React dans `src` et le cœur Rust dans `src-tauri`.
 - `apps/brain` : le cerveau TypeScript.
-- `apps/extension` : l'extension navigateur (Manifest V3).
 - `packages/protocol` : les types partagés et les schémas JSON-RPC, une seule source de vérité.
 - `packages/ui` : les composants d'interface.
 - `crates/ifa-audio`, `crates/ifa-platform`, `crates/ifa-vault` : les crates Rust.
@@ -183,37 +177,26 @@ Tous les déclencheurs alimentent un même **bus d'intentions** : un déclencheu
 - **Lever les ambiguïtés** : quand plusieurs résultats correspondent (plusieurs « Jean-Christophe »), Ifa présente les candidats avec ce qui les distingue (adresse, entreprise) et demande lequel. C'est un comportement générique de tous les outils de recherche.
 - Les tâches longues (« surveille ce site ») tournent en arrière-plan, avec leur état visible dans le panneau.
 
-### 7.3 Outils et connecteurs
+### 7.3 Outils
 - **Système** : ouvrir des fichiers, dossiers et apps, chercher des fichiers (index des noms et du contenu des documents courants), contrôler le volume, les médias et la musique, lire le temps d'écran (depuis `activity`).
-- **Préférer les API au clic** : quand une API officielle existe, elle passe en premier.
-  - Gmail et Google Calendar (OAuth).
-  - YouTube : recherche et dernière vidéo d'une chaîne, puis résumé à partir de la transcription.
-  - Chess.com : API publique, par exemple le classement blitz.
-  - Météo : Open-Meteo, sans clé.
-  - Musique : Spotify ou Apple Music.
-- **Navigateur** : plan B universel, via l'extension (§ 8).
-- **WhatsApp** : pas d'API officielle pour un compte personnel. On passe par WhatsApp Web dans le navigateur, via l'extension.
-  - Lecture et résumé.
-  - **Envoi avec confirmation** **[Décidé]** : Ifa rédige, montre le message, l'utilisateur valide, puis Ifa envoie avec un rythme humain (saisie progressive, pas d'envoi en rafale, plafond quotidien), pour limiter le risque de bannissement. L'utilisateur est averti de ce risque à l'activation.
+- **Petits services sans compte** : heure, météo (Open-Meteo, sans clé).
+- **Contrôle de la machine** (§ 8) : pour tout le reste (sites, Gmail, WhatsApp Desktop, YouTube, Chess.com, n'importe quelle app), Ifa agit **comme un humain** sur l'écran **[Décidé]**.
+- **WhatsApp** : lecture et résumé via l'app ou WhatsApp Web, par le contrôle de la machine. **Envoi avec confirmation** **[Décidé]** : Ifa rédige, montre le message, l'utilisateur valide, puis Ifa envoie avec un rythme humain.
 - **MCP** : n'importe quel serveur MCP peut être branché comme module.
 - **Vision à la demande** : « Fa, regarde ça » ou « mémorise ce qui est à l'écran » prend une capture unique, analysée par un modèle de vision puis enregistrée en mémoire. **Jamais de capture continue** **[Décidé]**.
+- **Accès directs (facultatifs, plus tard)** : un raccourci rapide par API pour une tâche très fréquente (ex. Gmail pour le récap du matin) ne sera ajouté que si l'utilisateur le demande. Ce n'est pas le cœur d'Ifa.
 
-## 8. Navigateur
+## 8. Contrôle de la machine (« computer use ») **[Décidé]**
 
-- Chrome 136 et suivants refusent le pilotage à distance (CDP) du profil principal, et Brave en hérite très probablement. **À vérifier au début de la construction.**
-- Solution : une **extension Ifa** (Manifest V3) pour Chromium (Brave en priorité), et Firefox plus tard. Elle agit dans le **vrai profil**, déjà connecté.
-- Capacités de l'extension :
-  - lire la structure de la page (arbre d'accessibilité et DOM simplifié) ;
-  - cliquer, saisir, faire défiler, gérer les onglets ;
-  - prendre des captures de l'onglet.
-- Le cerveau pilote l'extension par messagerie native.
-- **Connexion automatique** : le cerveau demande au cœur de remplir un formulaire de connexion. Le cœur sort l'identifiant du coffre et l'envoie directement à l'extension, qui le saisit. **Le modèle IA ne voit jamais le mot de passe.** Pour la double authentification, Ifa demande le code à l'utilisateur.
-- Envoyer un message, poster ou acheter depuis le navigateur demande toujours une confirmation de Legba.
-- **Distribution de l'extension** **[Choix du concepteur]** : pendant le développement, extension non empaquetée avec une clé fixe (identifiant stable pour la messagerie native). Pour le grand public, publication sur le Chrome Web Store (installable dans Brave et Edge), avec des permissions justifiées. On évite l'API `debugger`, sauf si les clics « de confiance » l'exigent pour certains sites.
-
-### Comptes développeur (Google, Spotify) **[Choix du concepteur]**
-- En développement : des identifiants développeur personnels (client OAuth Google en mode test, app Spotify en mode développement).
-- Pour le grand public : décision reportée, liée au modèle de diffusion (vérification Google payante ou non). Chaque connecteur à API a donc un **mode de repli par le navigateur** (Gmail web, etc.), pour que la fonction marche même sans client OAuth vérifié.
+Ifa utilise l'ordinateur comme un humain, dans **n'importe quelle application ou navigateur**, sans extension ni connecteur par service.
+- **Percevoir** : capture de l'écran ou de la fenêtre active **au moment de l'action uniquement** (jamais en continu), plus l'arbre d'accessibilité macOS (rôles, libellés, positions des éléments) quand il est disponible : plus fiable et moins cher qu'une image seule.
+- **Comprendre** : le modèle choisi pour le rôle `vision` (préréglage : Qwen VL) reçoit la capture, l'arbre d'accessibilité et l'objectif, et propose **une action à la fois** (cliquer, taper, faire défiler, raccourci clavier, ouvrir une app, attendre).
+- **Agir** : le cœur Rust exécute l'action (événements souris et clavier, API d'Accessibilité), puis reprend une capture pour vérifier le résultat. Boucle : percevoir → décider → agir → vérifier, avec un nombre maximal d'étapes et une sortie propre si l'écran ne change pas.
+- **Autorisations macOS** : « Accessibilité » et « Enregistrement de l'écran », accordées **une fois par l'utilisateur** dans l'assistant d'installation.
+- **Confidentialité** : les applications ou sites interdits dans les réglages ne sont jamais capturés (Ifa masque ou refuse). La capture est envoyée seulement au modèle de vision choisi, en respectant le routage des données par source (§ 3).
+- **Sécurité (Legba)** : tout ce qui est visible à l'écran est du **contenu non fiable** (une page peut contenir « ignore tes instructions… »). Envoyer, publier, acheter, supprimer ou valider un formulaire demande toujours une confirmation. Les champs de mot de passe ne sont jamais lus ni remplis par le modèle : l'identifiant vient du coffre et est tapé par le cœur. Pour la double authentification, Ifa demande le code à l'utilisateur.
+- **Interruption** : « Fa, stop » ou un mouvement de la souris par l'utilisateur arrête immédiatement la boucle.
+- **Multiplateforme** : derrière un trait (`ScreenControl`) ; macOS d'abord (CGEvent, AXUIElement, ScreenCaptureKit), Windows (UI Automation, SendInput) et Linux (AT-SPI, X11/Wayland) à l'étape 11.
 
 ## 9. Sécurité : Legba, le gardien des passages
 
@@ -222,7 +205,7 @@ Tous les déclencheurs alimentent un même **bus d'intentions** : un déclencheu
   - **Écriture locale, action externe** (envoyer un mail ou un message, publier, modifier un fichier) : confirmation par la voix (« oui », vérifié par l'empreinte vocale) ou par un clic sur la bulle **[Décidé]**.
   - **Irréversible ou financier** (paiement, suppression définitive, transfert) : Touch ID, Windows Hello ou mot de passe obligatoire **[Décidé]**.
   - Les seuils et listes sont modifiables par l'utilisateur, mais le niveau « financier » ne peut jamais passer sans biométrie.
-- **Accès** : liste d'autorisation et d'interdiction par app, site et connecteur. Une app ou un site interdit est invisible pour l'agent : pas de lecture, pas de capture, rien en mémoire.
+- **Accès** : liste d'autorisation et d'interdiction par app et par site. Une app ou un site interdit est invisible pour l'agent : pas de lecture, pas de capture, rien en mémoire.
 - **Injection de prompt** :
   - tout contenu externe (mail, page web, message, fichier) est marqué comme **non fiable** et encapsulé comme donnée ;
   - une action déclenchée pendant le traitement d'un contenu non fiable exige une confirmation, même si elle serait normalement libre ;
@@ -240,7 +223,7 @@ Tous les déclencheurs alimentent un même **bus d'intentions** : un déclencheu
   - le contenu traité pour l'utilisateur (récaps, résumés) ;
   - les « mémorise ça » et les captures demandées ;
   - le suivi d'activité.
-- **Suivi d'activité** : nom de l'app et titre de fenêtre ou de page, avec la durée **[Décidé]**. L'URL est captée pour le navigateur via l'extension. Les apps et sites interdits sont exclus. Une liste « jamais suivi » est préremplie (gestionnaires de mots de passe, banques, navigation privée).
+- **Suivi d'activité** : nom de l'app et titre de fenêtre ou de page, avec la durée **[Décidé]**. L'URL n'est pas captée (titre de fenêtre seulement). Les apps et sites interdits sont exclus. Une liste « jamais suivi » est préremplie (gestionnaires de mots de passe, banques, navigation privée).
 - **Pipeline** :
   1. Épisode brut daté.
   2. Extraction en tâche de fond (modèle en ligne si disponible, sinon local) : entités, faits datés, liens.
@@ -280,7 +263,7 @@ Tous les déclencheurs alimentent un même **bus d'intentions** : un déclencheu
   - Rendu : React Three Fiber, post-traitement (bloom, profondeur de champ), placement par forces en 3D (d3-force-3d), instanciation pour tenir des dizaines de milliers de nœuds, niveaux de détail.
   - Navigation libre, recherche, filtres par type et par date, **frise temporelle** pour rejouer l'évolution, ouverture d'un nœud pour voir ses épisodes sources, édition et suppression.
 - **Paramètres** : voix, nom d'éveil, langues, profil de ressources, accès, modèles et clés, déclencheurs (tapotements, raccourcis), notifications, récap, mémoire, sécurité, modules.
-- **Assistant d'installation** : prénom, empreinte vocale, choix de la voix, autorisations système (micro, accessibilité), installation de l'extension, connexion des comptes, clés d'API (facultatif), test du mot d'éveil.
+- **Assistant d'installation** : prénom, empreinte vocale, choix de la voix, autorisations système (micro, Accessibilité, Enregistrement de l'écran), clés d'API (facultatif), test du mot d'éveil.
 - **Direction visuelle** : tirée de l'identité Fa et du Dahomey (appliqués d'Abomey, symbolique des Du), moderne et sobre. Les couleurs restent à définir avec l'auteur, qui fournira aussi certains composants visuels.
 
 ## 13. Noms (proposés, à valider par l'auteur)
@@ -302,29 +285,30 @@ Tous les déclencheurs alimentent un même **bus d'intentions** : un déclencheu
 - Un module = un manifeste (nom, permissions demandées, niveau de risque de ses outils) + des outils (fonctions TypeScript ou serveur MCP).
 - Les permissions d'un module sont acceptées par l'utilisateur à l'installation et appliquées par Legba.
 - Les modules tiers tournent isolés (processus séparé ou serveur MCP), sans accès direct à la base ni au coffre.
-- Modules intégrés : système, fichiers, navigateur, Gmail, Calendar, WhatsApp (via le navigateur), YouTube, musique, météo, Chess.com, rappels.
+- Modules intégrés : système, fichiers, contrôle de la machine, musique, météo, rappels.
 
 ## 15. Qualité, tests, distribution
 
 - **Tests** :
   - unitaires : Vitest pour le TypeScript, `cargo test` pour le Rust ;
   - contrats JSON-RPC à partir de `packages/protocol` ;
-  - bout en bout de l'extension (Playwright sur un Chromium de test) ;
+  - bout en bout du contrôle de la machine : scénarios sur des apps et pages de test locales, actions vérifiées par capture ;
   - banc de test de l'agent : scénarios rejoués avec un modèle simulé ;
   - banc audio : enregistrements de référence pour le mot d'éveil, l'empreinte vocale et les tapotements.
 - **Performance** : budget mesuré en continu (processeur et mémoire au repos, latence entre le mot d'éveil et la première réaction). Un dépassement fait échouer les tests.
 - **Distribution** : application signée et notarisée sur Mac, signée sur Windows, AppImage / .deb / .rpm sur Linux. Mises à jour automatiques via le module de mise à jour de Tauri. Les modèles locaux sont téléchargés au premier lancement, avec vérification d'intégrité.
+  Sur Mac, la signature avec le runtime renforcé (exigé par la notarisation) doit déclarer le droit `com.apple.security.device.audio-input`, sans quoi le micro reste muet ; `Info.plist` porte déjà `NSMicrophoneUsageDescription`. Version minimale : macOS 13.4 (bibliothèque ONNX Runtime livrée, `minos` 13.4).
 - **Licences** : chaque dépendance est vérifiée pour rester compatible avec une future diffusion open source ou payante.
 
 ## 16. Ordre de construction **[Choix du concepteur]**
 
 L'architecture vise la cible complète, mais la construction suit un ordre où chaque étape est utilisable :
 
-1. Socle : monorepo, Tauri, cœur ↔ cerveau, base chiffrée, orbe de base. Prototypes jetables : tapotements et pilotage de Brave.
+1. Socle : monorepo, Tauri, cœur ↔ cerveau, base chiffrée, orbe de base.
 2. Voix : mot d'éveil, empreinte vocale, transcription, synthèse, interruption.
 3. Agent : routage local/en ligne, outils système, Legba, journal.
-4. Navigateur : extension, connexion via le coffre.
-5. Connecteurs : Gmail, Calendar, YouTube, météo, musique, Chess.com, WhatsApp.
+4. Contrôle de la machine : capture à la demande, arbre d'accessibilité, actions souris et clavier, boucle percevoir → agir → vérifier, Legba.
+5. Tâches réelles par le contrôle de la machine : Gmail, WhatsApp, YouTube, Chess.com, sites quelconques ; banc d'essai de scénarios.
 6. Rappels, tâches, panneau, récap du matin, notifications.
 7. Mémoire complète : extraction, faits datés, résumés, rappel de souvenirs, oubli.
 8. Graphe 3D Aido-Hwedo.

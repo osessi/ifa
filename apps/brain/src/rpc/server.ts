@@ -6,8 +6,10 @@ import {
   MessageTooLargeError,
   encode,
   methods,
+  notifications,
   type JsonRpcId,
   type MethodName,
+  type NotificationName,
 } from '@ifa/protocol';
 import { log } from '../log.js';
 
@@ -58,8 +60,18 @@ export class RpcServer {
     return this.initialized;
   }
 
-  notify(method: string, params: object): void {
-    this.output.write(encode({ jsonrpc: '2.0', method, params }));
+  /**
+   * Sends a notification to the core. Its params are checked against the protocol schema: an
+   * invalid notification is logged (without its content) and dropped. Returns whether it was sent.
+   */
+  notify<N extends NotificationName>(method: N, params: z.input<(typeof notifications)[N]['params']>): boolean {
+    const checked = notifications[method].params.safeParse(params);
+    if (!checked.success) {
+      log.error(`notification ${method} violates protocol schema`);
+      return false;
+    }
+    this.output.write(encode({ jsonrpc: '2.0', method, params: checked.data }));
+    return true;
   }
 
   start(): void {
