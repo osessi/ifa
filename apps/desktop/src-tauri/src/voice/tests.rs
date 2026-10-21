@@ -700,6 +700,21 @@ fn utterance_answered_by_the_core_is_not_shown() {
         .voice()
         .iter()
         .any(|e| matches!(e, VoiceEventDto::Utterance { .. })));
+    // No listening start seen: the speech start is unknown (never an approval).
+    assert_eq!(
+        seen.utterances.lock().unwrap()[0].verified.started_at(),
+        None
+    );
+    // The speech start is the engine's last listening start, minus a margin.
+    let before = Instant::now();
+    hub.inner.on_event(VoiceEvent::State(VoiceState::Listening));
+    let after = Instant::now();
+    hub.inner.on_event(utterance("oui"));
+    let started = seen.utterances.lock().unwrap()[1]
+        .verified
+        .started_at()
+        .unwrap();
+    assert!(started < before && started + Duration::from_millis(400) > after);
     seen.answered.store(false, Ordering::SeqCst);
     hub.inner.on_event(utterance("quelle heure est-il ?"));
     assert!(seen

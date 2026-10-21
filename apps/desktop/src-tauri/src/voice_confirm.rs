@@ -4,8 +4,9 @@
 //! only with a short closed phrase: « oui » inside a longer command never approves. The core
 //! answers the card itself, through the same path as a click, when exactly one card is open,
 //! the core marked it voice-eligible (a whole send card, never financial: see
-//! `CoreApi::on_agent_event`), it was shown for the click's minimum time before the utterance,
-//! and, for an approval, no synthetic input is posted now nor within 1 s.
+//! `CoreApi::on_agent_event`), it was shown for the click's minimum time before the owner
+//! started speaking, no card opened or closed since, and, for an approval, no synthetic input
+//! is posted now nor within 1 s.
 
 use std::time::{Duration, Instant};
 
@@ -19,33 +20,45 @@ use crate::protected::MIN_APPROVE_DELAY;
 /// Built only from the voice engine's accepted utterance; no other code can make one:
 ///
 /// ```compile_fail
-/// let _ = ifa_desktop_lib::voice_confirm::VerifiedUtterance::from_engine("oui");
+/// let _ = ifa_desktop_lib::voice_confirm::VerifiedUtterance::from_engine("oui", None);
 /// ```
 ///
 /// ```compile_fail
 /// let _ = ifa_desktop_lib::voice_confirm::VerifiedUtterance {
 ///     text: "oui".into(),
-///     at: std::time::Instant::now(),
+///     started: None,
 /// };
 /// ```
 #[derive(Debug, Clone, PartialEq)]
 pub struct VerifiedUtterance {
     text: String,
-    /// When the engine delivered it (the utterance had ended).
-    at: Instant,
+    /// Earliest instant the owner may have started saying it (`None`: unknown, never an
+    /// approval).
+    started: Option<Instant>,
 }
 
+/// Taken off the engine's listening start: the hub sees it slightly after the speech onset
+/// (audio buffering, event channel).
+const SPEECH_START_MARGIN: Duration = Duration::from_millis(300);
+
 impl VerifiedUtterance {
-    /// Only for `voice.rs`'s `VoiceEvent::Utterance` arm (and tests).
-    pub(crate) fn from_engine(text: &str) -> Self {
-        Self::at(text, Instant::now())
+    /// Only for `voice.rs`'s `VoiceEvent::Utterance` arm: `listening_since`, when the engine
+    /// last started listening (the segment that carried this command opened then or later).
+    pub(crate) fn from_engine(text: &str, listening_since: Option<Instant>) -> Self {
+        let started = listening_since.and_then(|t| t.checked_sub(SPEECH_START_MARGIN));
+        Self::started(text, started)
     }
 
-    pub(crate) fn at(text: &str, at: Instant) -> Self {
+    pub(crate) fn started(text: &str, started: Option<Instant>) -> Self {
         Self {
             text: text.to_string(),
-            at,
+            started,
         }
+    }
+
+    #[cfg(test)]
+    pub(crate) fn started_at(&self) -> Option<Instant> {
+        self.started
     }
 }
 
@@ -107,8 +120,16 @@ pub fn route(u: &VerifiedUtterance, core: &CoreApi, now: Instant) -> Option<Rout
     } else {
         Duration::ZERO
     };
-    // The card must have been on screen before the owner spoke, as long as for a click.
-    if !voice_ok || !core.voice_confirm_enabled() || u.at <= *shown + min {
+    let Some(started) = u.started else {
+        return Some(Routed::Dropped);
+    };
+    // The card was on screen before the owner started speaking, as long as for a click, and
+    // no card opened, closed or was replaced while they spoke.
+    if !voice_ok
+        || !core.voice_confirm_enabled()
+        || started <= *shown + min
+        || core.confirms().changed_since(started)
+    {
         return Some(Routed::Dropped);
     }
     // The synthetic-input guard (now + 1 s) is checked there, as for a click.
@@ -176,8 +197,9 @@ mod tests {
         (session, obs)
     }
 
+    /// `text` that the owner started saying at `at`.
     fn said(text: &str, at: Instant) -> VerifiedUtterance {
-        VerifiedUtterance::at(text, at)
+        VerifiedUtterance::started(text, Some(at))
     }
 
     const LATER: Duration = Duration::from_secs(1);
@@ -413,6 +435,69 @@ mod tests {
         assert_eq!(
             h.api.answer_confirm_at("r1", false, at).unwrap()["approved"],
             false
+        );
+    }
+
+    /// A « oui » begun for one card never answers another: the card must be on screen before
+    /// the owner starts speaking, and no card may open or close while they speak.
+    #[tokio::test]
+    async fn voice_yes_refused_when_cards_change_while_speaking() {
+        let h = harness();
+        let (_, obs) = chat(&h).await;
+        let send = press(node_id(&obs, "Envoyer"));
+        card(&h, "a", &obs, &send, None);
+        // Started before card B was shown: B is not answered.
+        close(&h, "a");
+        let started = Instant::now();
+        let (_, shown_b) = card(&h, "b", &obs, &send, None);
+        let now = shown_b + LATER;
+        assert_eq!(
+            route(&said("oui", started), &h.api, now),
+            Some(Routed::Dropped)
+        );
+        close(&h, "b");
+        // Card A on screen long enough; while the owner speaks, card C opens and closes.
+        let (_, shown) = card(&h, "a2", &obs, &send, None);
+        tokio::time::sleep(MIN_APPROVE_DELAY + Duration::from_millis(50)).await;
+        let started = Instant::now();
+        card(&h, "c", &obs, &send, None);
+        close(&h, "c");
+        let now = Instant::now() + Duration::from_millis(10);
+        assert!(started > shown + MIN_APPROVE_DELAY);
+        assert_eq!(
+            route(&said("oui", started), &h.api, now),
+            Some(Routed::Dropped)
+        );
+        assert_eq!(
+            route(&said("non", started), &h.api, now),
+            Some(Routed::Dropped)
+        );
+        // Speech that starts after the change answers the card.
+        let later = now + Duration::from_millis(10);
+        assert!(matches!(
+            route(&said("oui", later), &h.api, later),
+            Some(Routed::Answered(_))
+        ));
+    }
+
+    #[test]
+    fn unknown_speech_start_never_approves() {
+        let u = VerifiedUtterance::from_engine("oui", None);
+        assert_eq!(u.started_at(), None);
+        let t = Instant::now() + Duration::from_secs(5);
+        let u = VerifiedUtterance::from_engine("oui", Some(t));
+        assert_eq!(u.started_at(), Some(t - SPEECH_START_MARGIN));
+    }
+
+    #[tokio::test]
+    async fn voice_answer_without_speech_start_is_dropped() {
+        let h = harness();
+        let (_, obs) = chat(&h).await;
+        card(&h, "r1", &obs, &press(node_id(&obs, "Envoyer")), None);
+        let u = VerifiedUtterance::started("oui", None);
+        assert_eq!(
+            route(&u, &h.api, Instant::now() + LATER),
+            Some(Routed::Dropped)
         );
     }
 }

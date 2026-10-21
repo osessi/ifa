@@ -202,6 +202,8 @@ struct PendingConfirm {
 #[derive(Default)]
 pub struct Confirms {
     pending: Mutex<HashMap<String, PendingConfirm>>,
+    /// Last time a request was registered or removed (spoken answers check it).
+    changed: Mutex<Option<Instant>>,
 }
 
 /// Pourquoi un clic n'a rien approuvé.
@@ -230,6 +232,7 @@ impl Confirms {
         if pending.contains_key(request_id) {
             return false;
         }
+        self.mark_changed(now);
         pending.insert(
             request_id.to_string(),
             PendingConfirm {
@@ -250,6 +253,17 @@ impl Confirms {
         pending.get(request_id).is_some_and(|p| p.click_only)
     }
 
+    fn mark_changed(&self, now: Instant) {
+        let mut changed = self.changed.lock().unwrap_or_else(|e| e.into_inner());
+        *changed = Some(changed.map_or(now, |c| c.max(now)));
+    }
+
+    /// A request was registered or removed after `t`.
+    pub fn changed_since(&self, t: Instant) -> bool {
+        let changed = self.changed.lock().unwrap_or_else(|e| e.into_inner());
+        changed.is_some_and(|c| c > t)
+    }
+
     /// Requests still open at `now`: `(request_id, shown_at, voice_ok)`.
     pub fn open(&self, now: Instant) -> Vec<(String, Instant, bool)> {
         let pending = self.pending.lock().unwrap_or_else(|e| e.into_inner());
@@ -263,7 +277,9 @@ impl Confirms {
     /// Le cerveau a clos la demande (réponse, expiration, annulation).
     pub fn close(&self, request_id: &str) {
         let mut pending = self.pending.lock().unwrap_or_else(|e| e.into_inner());
-        pending.remove(request_id);
+        if pending.remove(request_id).is_some() {
+            self.mark_changed(Instant::now());
+        }
     }
 
     /// Retire la demande (usage unique) ; rend l'empreinte de l'action protégée, s'il y en a une.
@@ -298,6 +314,7 @@ impl Confirms {
         if approved && now.saturating_duration_since(p.registered_at) < MIN_APPROVE_DELAY {
             return Err(AnswerError::TooFast);
         }
+        self.mark_changed(now);
         Ok(pending.remove(request_id).and_then(|p| p.digest))
     }
 }
