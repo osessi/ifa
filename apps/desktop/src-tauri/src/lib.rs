@@ -11,6 +11,7 @@ pub mod daily;
 pub mod denied_apps;
 pub mod denied_sites;
 pub mod endpoints;
+pub mod folders;
 pub mod hotkeys;
 pub mod memory_cmd;
 pub mod modules_registry;
@@ -138,6 +139,8 @@ async fn settings_set(
         tauri::async_runtime::spawn(hotkeys::sync(app));
     } else if key == system_events::QUIET_APPS_KEY {
         core.set_quiet_apps(&value);
+    } else if key == folders::DENIED_PATHS_KEY {
+        core.folders().set_denied_paths(&value);
     }
     Ok(())
 }
@@ -815,6 +818,11 @@ pub fn run() {
                 .with_modules_file(data_dir.join(modules_registry::FILE_NAME))
                 .with_signals(signals.clone())
                 .with_calendar(Arc::from(ifa_platform::default_calendar()))
+                .with_folders(folders::Folders::new(
+                    Some(data_dir.join(folders::FILE_NAME)),
+                    Arc::from(ifa_platform::default_folder_watcher()),
+                    std::env::var_os("HOME").map(PathBuf::from),
+                ))
                 // Nothing runs before a session starts; none of these shows a prompt.
                 .with_screen(
                     screen_api::ScreenApi::new(
@@ -902,6 +910,7 @@ pub fn run() {
                             }
                         });
                         tauri::async_runtime::spawn(system_events::sync_quiet_apps(handle.clone()));
+                        tauri::async_runtime::spawn(folders::sync_denied_paths(handle.clone()));
                     }
                     // At every ready state: sessions queued while the brain was away are sent.
                     let ready = matches!(status, BrainStatus::Ready);
@@ -941,12 +950,10 @@ pub fn run() {
                 }
                 Err(e) => log::warn!("system signals unavailable: {e}"),
             }
-            // `screen.interrupted` to the brain (called from the mouse watch thread).
+            // `screen.interrupted` (from the mouse watch thread) and the folder events to the brain.
             {
-                let handle = app.handle().clone();
-                app.state::<Arc<core_api::CoreApi>>()
-                    .screen()
-                    .set_brain_notifier(Box::new(move |method, params| {
+                let notifier = |handle: tauri::AppHandle| -> screen_api::BrainNotifier {
+                    Box::new(move |method, params| {
                         let handle = handle.clone();
                         tauri::async_runtime::spawn(async move {
                             if let Some(supervisor) = handle.try_state::<Supervisor>() {
@@ -955,7 +962,13 @@ pub fn run() {
                                 }
                             }
                         });
-                    }));
+                    })
+                };
+                let core = app.state::<Arc<core_api::CoreApi>>();
+                core.screen()
+                    .set_brain_notifier(notifier(app.handle().clone()));
+                core.folders()
+                    .set_brain_notifier(notifier(app.handle().clone()));
             }
 
             // Voix : modèles dans <données de l'app>/models ; ONNX Runtime dans Frameworks/
@@ -1032,6 +1045,7 @@ pub fn run() {
             dashscope_endpoint_set,
             dashscope_endpoint_get,
             daily::calendar_request_access,
+            folders::folder_pick,
             daily::calendar_status,
             daily::panel_toggle,
             daily::panel_snapshot,
@@ -1238,6 +1252,27 @@ mod tests {
         }
     }
 
+    /// The folder prompt texts are the `prefs.folders.usageDescription` of `fr.json`, verbatim.
+    #[test]
+    fn folder_usage_descriptions_match_i18n() {
+        let dir = Path::new(env!("CARGO_MANIFEST_DIR"));
+        let fr: Value = serde_json::from_str(
+            &std::fs::read_to_string(dir.join("../src/i18n/fr.json")).unwrap(),
+        )
+        .unwrap();
+        let text = fr["prefs"]["folders"]["usageDescription"].as_str().unwrap();
+        let plist = std::fs::read_to_string(dir.join("Info.plist")).unwrap();
+        for key in [
+            "NSDesktopFolderUsageDescription",
+            "NSDocumentsFolderUsageDescription",
+            "NSDownloadsFolderUsageDescription",
+            "NSFileProviderDomainUsageDescription",
+        ] {
+            let entry = format!("<key>{key}</key>\n  <string>{text}</string>");
+            assert!(plist.contains(&entry), "{key}");
+        }
+    }
+
     #[test]
     fn screen_stop_only_from_the_bubble() {
         assert!(check_screen_stop_window("bubble").is_ok());
@@ -1426,6 +1461,7 @@ mod tests {
                         "dashscope_endpoint_get",
                         "calendar_request_access",
                         "calendar_status",
+                        "folder_pick",
                         "dnd_set",
                         "screen_permissions",
                         "screen_request_permission",

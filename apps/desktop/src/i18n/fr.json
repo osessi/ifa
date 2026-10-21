@@ -280,6 +280,9 @@
     "calendar": {
       "usageDescription": "Ifa lit les événements de votre calendrier pour vous les rappeler et préparer le résumé de votre journée. Il n’y change rien."
     },
+    "folders": {
+      "usageDescription": "Ifa regarde les nouveaux fichiers du dossier que vous avez choisi, pour lancer les automatisations que vous lui avez demandées."
+    },
     "daily": {
       "you": "Vous",
       "firstName": "Prénom",

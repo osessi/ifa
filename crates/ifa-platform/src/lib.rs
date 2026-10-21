@@ -10,6 +10,7 @@ use serde::{Deserialize, Serialize};
 
 mod activity;
 pub mod calendar;
+pub mod folders;
 mod runner;
 mod signals;
 mod unsupported;
@@ -24,6 +25,10 @@ pub use activity::{
 pub use calendar::{
     read_events, CalEvent, CalendarAuth, CalendarReader, FakeCalendar, UnsupportedCalendar,
     CALENDAR_MAX_EVENTS, CALENDAR_MAX_RANGE_MS,
+};
+pub use folders::{
+    classify_folder, FakeFolderWatcher, FileAdded, FolderCallback, FolderClass, FolderEvent,
+    FolderRefusal, FolderWatcher, GuardedFolder, UnsupportedFolderWatcher, MAX_WATCHED_FOLDERS,
 };
 pub use runner::{CmdOutput, CommandRunner, RecordingRunner, SystemRunner};
 pub use signals::{
@@ -332,6 +337,14 @@ pub fn default_calendar() -> Box<dyn CalendarReader> {
     return Box::new(macos::MacCalendar);
     #[cfg(not(target_os = "macos"))]
     return Box::new(UnsupportedCalendar);
+}
+
+/// New-file observer of the current platform.
+pub fn default_folder_watcher() -> Box<dyn FolderWatcher> {
+    #[cfg(target_os = "macos")]
+    return Box::new(macos::MacFolderWatcher);
+    #[cfg(not(target_os = "macos"))]
+    return Box::new(UnsupportedFolderWatcher);
 }
 
 /// Power events and quiet-moment probe of the current platform.

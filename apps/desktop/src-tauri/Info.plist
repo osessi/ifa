@@ -9,5 +9,14 @@
   <!-- macOS 13 and earlier. -->
   <key>NSCalendarsUsageDescription</key>
   <string>Ifa lit les événements de votre calendrier pour vous les rappeler et préparer le résumé de votre journée. Il n’y change rien.</string>
+  <!-- Shown only after the owner picks one of these folders in the settings. -->
+  <key>NSDesktopFolderUsageDescription</key>
+  <string>Ifa regarde les nouveaux fichiers du dossier que vous avez choisi, pour lancer les automatisations que vous lui avez demandées.</string>
+  <key>NSDocumentsFolderUsageDescription</key>
+  <string>Ifa regarde les nouveaux fichiers du dossier que vous avez choisi, pour lancer les automatisations que vous lui avez demandées.</string>
+  <key>NSDownloadsFolderUsageDescription</key>
+  <string>Ifa regarde les nouveaux fichiers du dossier que vous avez choisi, pour lancer les automatisations que vous lui avez demandées.</string>
+  <key>NSFileProviderDomainUsageDescription</key>
+  <string>Ifa regarde les nouveaux fichiers du dossier que vous avez choisi, pour lancer les automatisations que vous lui avez demandées.</string>
 </dict>
 </plist>

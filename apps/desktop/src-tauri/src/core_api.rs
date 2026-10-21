@@ -26,6 +26,7 @@ use crate::brain::{InboundError, InboundHandler};
 use crate::custom_providers::{self, CustomProvider, CustomProviders};
 use crate::denied_apps::{self, DeniedApps};
 use crate::endpoints::{self, Dashscope};
+use crate::folders::Folders;
 use crate::modules_registry::{self, ModuleEntry, Modules};
 use crate::protected::{self, Confirms, CONFIRM_WINDOW};
 use crate::screen_api::ScreenApi;
@@ -95,6 +96,8 @@ pub struct CoreApi {
     listen: Mutex<ListenGate>,
     /// Screen sessions (`screen.*`).
     screen: Arc<ScreenApi>,
+    /// Watched folders and the owner's folder grants (`events.watch`).
+    folders: Arc<Folders>,
 }
 
 /// Turns remembered in start order: enough to recognise a late event from a recent turn.
@@ -364,6 +367,7 @@ impl CoreApi {
             quiet_apps: RwLock::new(default_quiet_apps()),
             listen: Mutex::new(ListenGate::default()),
             screen: Arc::new(ScreenApi::unsupported()),
+            folders: Arc::new(Folders::unsupported()),
         }
     }
 
@@ -385,6 +389,16 @@ impl CoreApi {
 
     pub fn screen(&self) -> &Arc<ScreenApi> {
         &self.screen
+    }
+
+    /// Folder grants and watch of this core (by default: none).
+    pub fn with_folders(mut self, folders: Folders) -> Self {
+        self.folders = Arc::new(folders);
+        self
+    }
+
+    pub fn folders(&self) -> &Arc<Folders> {
+        &self.folders
     }
 
     /// Quiet-moment probe of the platform (default: unsupported, all false).
@@ -1321,12 +1335,16 @@ impl CoreApi {
                     // Seul le jeton d'annulation d'une mise à la corbeille permet de sortir un
                     // élément de la corbeille.
                     Kind::Undo => {
+                        let dest = to.clone();
                         blocking(move || sys.restore_from_trash(&from, &to)).await?;
+                        self.folders.note_own(&dest);
                         Ok(ok())
                     }
                     // Annulation d'un déplacement : déplacement ordinaire, sans nouveau jeton.
                     Kind::UndoMove => {
+                        let dest = to.clone();
                         blocking(move || sys.move_item(&from, &to)).await?;
+                        self.folders.note_own(&dest);
                         Ok(ok())
                     }
                     Kind::Click | Kind::Biometric => {
@@ -1345,6 +1363,7 @@ impl CoreApi {
                         .map_err(|_| InboundError::internal())?
                         .map_err(platform_error)?;
                         let (moved, original, landed) = landed;
+                        self.folders.note_own(&landed);
                         let mut result = ok();
                         // Jeton du déplacement inverse, lié à l'élément déplacé (identité
                         // comprise) et à son emplacement d'origine, pour l'annulation ; émis
@@ -1530,6 +1549,15 @@ impl InboundHandler for CoreApi {
             }
             "calendar.status" => Ok(json!({ "status": self.calendar_status() })),
             "calendar.events" => self.calendar_events(params).await,
+            "events.watch" => {
+                #[derive(Deserialize)]
+                struct P {
+                    folders: Vec<String>,
+                }
+                let P { folders } = parse(params)?;
+                let me = self.folders.clone();
+                blocking(move || Ok(me.watch(&folders))).await
+            }
             "apps.resolve" => {
                 #[derive(Deserialize)]
                 struct P {

@@ -456,6 +456,10 @@ export const notifications = {
       })
       .strict(),
   },
+  /** A watched folder can no longer be read (access revoked in System Settings): it is no longer watched. */
+  'system.folder_denied': {
+    params: z.object({ folder: z.string().min(1).max(1024), reason: z.literal('access_denied') }).strict(),
+  },
   /** What this Mac can tell about taps: left/right (two microphones) and an accelerometer. */
   'triggers.hardware': {
     params: z.object({ sideAvailable: z.boolean(), accelerometer: z.boolean() }).strict(),

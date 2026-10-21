@@ -35,6 +35,7 @@
     "allow-dashscope-endpoint-get",
     "allow-calendar-request-access",
     "allow-calendar-status",
+    "allow-folder-pick",
     "allow-dnd-set",
     "allow-voice-status",
     "allow-voice-list-voices",

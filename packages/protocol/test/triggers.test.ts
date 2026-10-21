@@ -223,6 +223,8 @@ describe('triggers', () => {
         ownAction: true,
       }).success,
     ).toBe(true);
+    expect(notifications['system.folder_denied'].params.safeParse({ folder: '/a', reason: 'access_denied' }).success).toBe(true);
+    expect(notifications['system.folder_denied'].params.safeParse({ folder: '/a', reason: 'other' }).success).toBe(false);
     expect(
       notifications['triggers.hardware'].params.safeParse({
         sideAvailable: true,

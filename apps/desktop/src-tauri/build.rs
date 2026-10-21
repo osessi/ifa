@@ -37,6 +37,7 @@ const COMMANDS: &[&str] = &[
     "dashscope_endpoint_get",
     "calendar_request_access",
     "calendar_status",
+    "folder_pick",
     "panel_toggle",
     "panel_snapshot",
     "daily_badge",
