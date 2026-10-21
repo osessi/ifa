@@ -117,6 +117,9 @@ describe('rôles', () => {
     expect(resolvedVision.info).toMatchObject({ source: 'catalog', vision: true });
     // Pas de repli : une demande d'image n'est jamais envoyée à un modèle texte.
     expect(resolveRole('vision', { general, complex, vision: null })).toEqual({ role: 'vision', choice: null, info: null });
+    // A catalog model not listed for the vision role never gets an image.
+    expect(resolveRole('vision', { general, complex, vision: choice('deepseek', 'deepseek-flash') }).choice).toBeNull();
+    expect(resolveRole('vision', { general, complex, vision: choice('anthropic', 'claude-opus-5-5') }).choice).toBeNull();
   });
 
   it('providers_needed_by_preset', () => {

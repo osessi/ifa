@@ -39,8 +39,8 @@ export const CATALOG: readonly CatalogEntry[] = [
     provider: 'deepseek',
     label: 'DeepSeek V4 Flash',
     roles: ['general'],
-    // La page indique la vision pour Flash.
-    vision: true,
+    // Not used for images: the vision role goes to Qwen (owner ruling, step 4).
+    vision: false,
     priceInPerM: 0.3,
     priceOutPerM: 1.2,
     verifiedAt: '2026-10-20',

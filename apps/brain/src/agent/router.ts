@@ -1,10 +1,9 @@
 import { createHash } from 'node:crypto';
 import type { LocalModelState, RouteReason } from '@ifa/protocol';
 import { createCloudModel, type CloudModelConfig } from '../models/cloud.js';
-import { catalogEntry } from '../models/catalog.js';
 import { modelInfo, readCustomModels, resolveApiKey, type CustomModel, type KeySource } from '../models/custom.js';
 import { OLLAMA_DEFAULT_BASE_URL, baseUrlFor, isLoopback } from '../models/providers.js';
-import { readRolesConfig, resolveRole } from '../models/roles.js';
+import { readRolesConfig, resolveRole, visionCapable } from '../models/roles.js';
 import type { ModelClient, ModelInfo, ProviderId, Role, RoleChoice, RolesConfig } from '../models/types.js';
 import type { SettingsReader } from '../tools/types.js';
 import { AGENT_ERRORS_FR } from './prompts.fr.js';
@@ -43,20 +42,15 @@ export function modelOnline(info: ModelInfo, settings?: SettingsReader): boolean
 export type VisionReady = { ok: true; choice: RoleChoice } | { ok: false; code: 'no_vision_model' | 'model_without_vision' | 'no_key' };
 
 /**
- * Can the `vision` role receive a screen image? A catalog model must be listed for that role
- * (image input and tool calls checked by the catalog), a custom model must carry its `vision`
- * flag; anything else (other model, local library model) never receives an image.
+ * Can the `vision` role receive a screen image? Same rule as `route()` (`visionCapable`), plus
+ * its key present.
  */
 export function visionReady(settings: SettingsReader, keyPresent: (ref: KeyRef) => boolean): VisionReady {
   const choice = readRolesConfig(settings).vision;
   if (!choice) return { ok: false, code: 'no_vision_model' };
   const info = modelInfo(choice, readCustomModels(settings));
   if (!info) return { ok: false, code: 'no_vision_model' };
-  const capable =
-    info.source === 'catalog'
-      ? (catalogEntry(info.model, info.provider)?.roles.includes('vision') ?? false)
-      : info.source === 'custom' && info.vision;
-  if (!capable) return { ok: false, code: 'model_without_vision' };
+  if (!visionCapable(info)) return { ok: false, code: 'model_without_vision' };
   const ref = keyRefOf(info);
   if (ref !== null && !keyPresent(ref)) return { ok: false, code: 'no_key' };
   return { ok: true, choice };

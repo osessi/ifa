@@ -42,7 +42,7 @@ export function resolveRole(role: Role, roles: RolesConfig, custom: CustomModel[
     const choice = roles[slot];
     const info = choice ? modelInfo(choice, custom) : null;
     if (!choice || !info) return null;
-    if (slot === 'vision' ? !info.vision : !info.tools) return null;
+    if (slot === 'vision' ? !visionCapable(info) : !info.tools) return null;
     return { role: slot, choice, info };
   };
   const none = (r: Role): ResolvedRole => ({ role: r, choice: null, info: null });
@@ -56,6 +56,15 @@ export function resolveRole(role: Role, roles: RolesConfig, custom: CustomModel[
     case 'local_simple':
       return none('local_simple');
   }
+}
+
+/**
+ * May this model receive images? A catalog model must declare image input and be listed for the
+ * `vision` role; a custom model must carry its `vision` flag; other and local models never.
+ */
+export function visionCapable(info: ModelInfo): boolean {
+  if (info.source === 'catalog') return info.vision && (catalogEntry(info.model, info.provider)?.roles.includes('vision') ?? false);
+  return info.source === 'custom' && info.vision;
 }
 
 /** Résolution d'après les réglages du moment : un changement de rôle vaut dès l'appel suivant. */
