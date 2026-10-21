@@ -308,6 +308,25 @@ textarea {
   overflow-wrap: anywhere;
 }
 
+.confirm-send dl {
+  margin: 4px 0;
+}
+
+.confirm-send dl > div {
+  display: flex;
+  gap: 6px;
+}
+
+.confirm-send dt {
+  color: var(--text-2);
+  flex: none;
+}
+
+.confirm-send dd {
+  margin: 0;
+  overflow-wrap: anywhere;
+}
+
 .confirm-meta {
   margin: 0;
   color: var(--text-2);

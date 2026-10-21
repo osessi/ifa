@@ -46,6 +46,25 @@ export const agentEventSchema = z.discriminatedUnion('kind', [
     // Action protégée (corbeille, déplacement) : le cœur en rédige le texte affiché et, au clic,
     // émet lui-même le jeton d'approbation. Retirée avant l'interface.
     action: z.object({ tool: z.string(), params: z.record(z.string(), z.unknown()) }).optional(),
+    /** Send card (core-written only, brain values dropped): where the send happens. */
+    place: z.object({ app: z.string(), title: z.string().nullable() }).optional(),
+    /**
+     * Texts Ifa typed there (`typed`) and the one this action types (`pending`); `complete`
+     * false when shown elided or cleaned (`chars`: full length); `omitted`: older texts not kept.
+     */
+    typed: z
+      .object({
+        items: z.array(
+          z.object({
+            kind: z.enum(['typed', 'pending']),
+            text: z.string(),
+            chars: z.number().int().nonnegative(),
+            complete: z.boolean(),
+          }),
+        ),
+        omitted: z.number().int().nonnegative(),
+      })
+      .optional(),
   }),
   /** Code asked to the owner in the bubble (core → bubble only; the answer goes to the core). */
   z.object({

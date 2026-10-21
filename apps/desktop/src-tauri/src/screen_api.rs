@@ -171,10 +171,43 @@ pub(crate) struct Active {
     gen: u64,
     pub(crate) session: ScreenSession,
     pub(crate) snapshot: Option<SnapshotMeta>,
-    /// Texts the core typed through `screen.act` in the front window, oldest first (at most
-    /// [`TYPED_KEPT`]): shown on send cards. Never fed by secrets or owner-typed codes;
-    /// cleared when the front window changes and after a consequential action runs.
-    typed: Vec<(Option<u32>, zeroize::Zeroizing<String>)>,
+    /// Texts the core typed through `screen.act` in the front window: shown on send cards.
+    typed: TypedLog,
+}
+
+/// Texts the core typed in one window, oldest first (at most [`TYPED_KEPT`], older ones
+/// counted). Never fed by secrets or owner-typed codes; cleared when the front window changes
+/// and after a consequential action runs.
+#[derive(Default)]
+struct TypedLog {
+    window: Option<u32>,
+    texts: VecDeque<zeroize::Zeroizing<String>>,
+    /// Texts typed in this window but no longer kept: the card says how many.
+    omitted: usize,
+}
+
+impl TypedLog {
+    fn clear(&mut self) {
+        *self = Self::default();
+    }
+
+    /// The front window is `window` (`None`: unknown): another one clears the log.
+    fn in_window(&mut self, window: Option<u32>) {
+        if window.is_none() || window != self.window {
+            self.clear();
+            self.window = window;
+        }
+    }
+
+    fn push(&mut self, window: Option<u32>, text: &str) {
+        self.in_window(window);
+        if self.texts.len() == TYPED_KEPT {
+            self.texts.pop_front();
+            self.omitted += 1;
+        }
+        self.texts
+            .push_back(zeroize::Zeroizing::new(text.to_string()));
+    }
 }
 
 /// Typed texts kept for send cards.
@@ -384,6 +417,16 @@ pub struct ScreenDescribed {
     pub described: Described,
     pub risk: ActionRisk,
     pub preview: Option<PreviewSource>,
+    /// What a send card adds, as separate fields (never mixed into the summary).
+    pub send: Option<SendCard>,
+}
+
+/// Where a send happens and what Ifa typed there, each shown in its own element of the card.
+pub struct SendCard {
+    /// `{place: {app, title}, typed: {items: [{kind, text, chars, complete}], omitted}}`.
+    pub fields: Value,
+    /// Every typed text is shown whole: otherwise the card is approved by a click only.
+    pub complete: bool,
 }
 
 /// Screen sessions of the core.
@@ -911,7 +954,7 @@ impl ScreenApi {
                 gen,
                 session,
                 snapshot: None,
-                typed: Vec::new(),
+                typed: TypedLog::default(),
             });
             Ok(())
         })
@@ -981,9 +1024,7 @@ impl ScreenApi {
                 "axTruncated": obs.ax.as_ref().is_some_and(|a| a.truncated),
             });
             // Another front window (or none known): what was typed belongs elsewhere.
-            active
-                .typed
-                .retain(|(w, _)| w.is_some() && *w == obs.window_id);
+            active.typed.in_window(obs.window_id);
             active.snapshot = Some(SnapshotMeta {
                 id,
                 inner: obs.snapshot_id,
@@ -1140,12 +1181,7 @@ impl ScreenApi {
                 .act_paced(inner, &action, approved, pace)
                 .map_err(screen_error)?;
             if let ScreenAction::Type { text, .. } = action.as_ref() {
-                if active.typed.len() == TYPED_KEPT {
-                    active.typed.remove(0);
-                }
-                active
-                    .typed
-                    .push((window, zeroize::Zeroizing::new(text.clone())));
+                active.typed.push(window, text);
             }
             if approved >= ActionRisk::Consequential {
                 active.typed.clear();
@@ -1199,15 +1235,13 @@ impl ScreenApi {
         if matches!(action, ScreenAction::Drag { .. }) && c.source.is_none() {
             return Err(stale("source du glisser illisible"));
         }
-        let typed: Vec<&str> = active.typed.iter().map(|(_, t)| t.as_str()).collect();
         let text = confirmation_text(&action, &c, &meta.app);
-        let text = with_typed_text(
-            text,
+        let send = send_card(
             &action,
             &c,
             &meta.app,
             meta.window_title.as_deref(),
-            &typed,
+            &active.typed,
         );
         let preview = meta.image.as_ref().map(|image| PreviewSource {
             points: preview_points(&action, &c, image),
@@ -1220,6 +1254,7 @@ impl ScreenApi {
             },
             risk: raise(c.risk, declared_risk.unwrap_or(ActionRisk::Navigate)),
             preview,
+            send,
         })
     }
 }
@@ -1375,47 +1410,57 @@ pub fn confirmation_text(action: &ScreenAction, c: &Classification, app: &AppInf
     protected::display_text(&text, protected::TEXT_MAX_CHARS)
 }
 
-/// `text` (a card) followed, for an action whose reason sends what was typed
-/// ([`SEND_REASONS`]), by where it happens (`dans <app> — <window title>`), each text the core
-/// typed in this window (`Texte tapé : « … »`) and, for a typing action, its own text
-/// (`Texte à taper`), sharing [`TYPED_SHOWN_TOTAL_CHARS`]. At most `CARD_TEXT_MAX_CHARS`.
-pub fn with_typed_text(
-    text: String,
+/// Send card of an action whose reason sends what was typed ([`SEND_REASONS`]): where it
+/// happens (app and window title), each text the core typed in this window (`typed`) and, for a
+/// typing action, its own text (`pending`), sharing [`TYPED_SHOWN_TOTAL_CHARS`]. Nothing is
+/// dropped or cut silently: an elided or cleaned text has `complete: false` and its full length
+/// in `chars`, and texts no longer kept are counted in `omitted`. `None`: nothing to add.
+fn send_card(
     action: &ScreenAction,
     c: &Classification,
     app: &AppInfo,
     window_title: Option<&str>,
-    typed: &[&str],
-) -> String {
+    typed: &TypedLog,
+) -> Option<SendCard> {
     if c.risk < ActionRisk::Consequential || !SEND_REASONS.contains(&c.reason.code) {
-        return text;
+        return None;
     }
     let pending = match action {
         ScreenAction::Type { text, .. } => Some(text.as_str()),
         _ => None,
     };
     let entries: Vec<(&str, &str)> = typed
+        .texts
         .iter()
-        .map(|t| ("Texte tapé", *t))
-        .chain(pending.map(|t| ("Texte à taper", t)))
+        .map(|t| ("typed", t.as_str()))
+        .chain(pending.map(|t| ("pending", t)))
         .collect();
-    if entries.is_empty() {
-        return text;
+    if entries.is_empty() && typed.omitted == 0 {
+        return None;
     }
-    let mut out = text;
-    if let Some(title) = window_title.map(|t| protected::display_text(t, 120)) {
-        if !title.trim().is_empty() {
-            let app_name = protected::display_text(&app.name, 60);
-            out.push_str(&format!(" · dans {app_name} — {title}"));
-        }
-    }
-    // Every entry shown, elided in the middle to share the total.
-    let each = TYPED_SHOWN_MAX_CHARS.min(TYPED_SHOWN_TOTAL_CHARS / entries.len());
-    for (label, t) in entries {
-        let shown = protected::display_text(t, each);
-        out.push_str(&format!(" · {label} : « {shown} »"));
-    }
-    protected::display_text(&out, protected::CARD_TEXT_MAX_CHARS)
+    let each = TYPED_SHOWN_MAX_CHARS.min(TYPED_SHOWN_TOTAL_CHARS / entries.len().max(1));
+    let mut complete = typed.omitted == 0;
+    let items: Vec<Value> = entries
+        .into_iter()
+        .map(|(kind, t)| {
+            // A line break typed is a key press: shown as such, not dropped.
+            let t_shown = t.replace('\n', "⏎");
+            let shown = protected::display_text(&t_shown, each);
+            let whole = shown == t_shown;
+            complete &= whole;
+            json!({ "kind": kind, "text": shown, "chars": t.chars().count(), "complete": whole })
+        })
+        .collect();
+    let title = window_title
+        .map(|t| protected::display_text(t, 120))
+        .filter(|t| !t.trim().is_empty());
+    Some(SendCard {
+        fields: json!({
+            "place": { "app": protected::display_text(&app.name, 60), "title": title },
+            "typed": { "items": items, "omitted": typed.omitted },
+        }),
+        complete,
+    })
 }
 
 /// Centre of `node` in pixels of the snapshot image.
@@ -2292,18 +2337,34 @@ mod tests {
         assert_eq!(err.code, -32602);
     }
 
-    /// Summary of the card the core writes for `action` on the current snapshot.
-    fn card(h: &Harness, request_id: &str, obs: &Value, action: &Value) -> String {
+    /// Card the core writes for `action` on the current snapshot (as the interface gets it).
+    fn card_event(h: &Harness, request_id: &str, obs: &Value, action: &Value) -> Value {
         let snapshot = obs["snapshotId"].as_str().unwrap();
         h.api
             .notify("agent.event", confirm_event(request_id, snapshot, action));
         let ui = h.ui.lock().unwrap().clone();
         ui.iter()
             .find(|e| e["kind"] == "confirm" && e["requestId"] == request_id)
-            .unwrap()["summary"]
-            .as_str()
             .unwrap()
-            .to_string()
+            .clone()
+    }
+
+    /// Typed items of a card: `(kind, text, complete)`.
+    fn typed_items(ev: &Value) -> Vec<(String, String, bool)> {
+        ev["typed"]["items"]
+            .as_array()
+            .map(|a| {
+                a.iter()
+                    .map(|i| {
+                        (
+                            i["kind"].as_str().unwrap().to_string(),
+                            i["text"].as_str().unwrap().to_string(),
+                            i["complete"].as_bool().unwrap(),
+                        )
+                    })
+                    .collect()
+            })
+            .unwrap_or_default()
     }
 
     /// Types `text` into the document (input: no token needed).
@@ -2324,39 +2385,78 @@ mod tests {
         type_in_doc(&h, &session, "J'arrive à 15 h").await;
         let obs = h.observe(&session).await;
         let send = press(node_id(&obs, "Envoyer"));
-        let summary = card(&h, "r1", &obs, &send);
-        assert!(
-            summary.starts_with("Ifa veut cliquer sur « Envoyer » dans Éditeur"),
-            "{summary}"
+        // Brain-sent place and typed fields never reach the card.
+        let mut forged = confirm_event("r0", obs["snapshotId"].as_str().unwrap(), &send);
+        forged["place"] = json!({ "app": "Banque", "title": "x" });
+        forged["typed"] = json!({ "items": [], "omitted": 0 });
+        h.api.notify("agent.event", forged);
+        let ev =
+            h.ui.lock()
+                .unwrap()
+                .iter()
+                .find(|e| e["requestId"] == "r0")
+                .unwrap()
+                .clone();
+        // The summary is the core's sentence only; place and texts are separate fields.
+        assert_eq!(
+            ev["summary"],
+            "Ifa veut cliquer sur « Envoyer » dans Éditeur"
         );
-        assert!(summary.contains("dans Éditeur — Notes"), "{summary}");
-        assert!(
-            summary.contains("Texte tapé : « J'arrive à 15 h »"),
-            "{summary}"
+        assert_eq!(ev["place"], json!({ "app": "Éditeur", "title": "Notes" }));
+        assert_eq!(
+            typed_items(&ev),
+            [("typed".into(), "J'arrive à 15 h".into(), true)]
         );
-        // A harmless action shows nothing typed.
+        assert_eq!(ev["typed"]["omitted"], 0);
+        assert_eq!(ev["typed"]["items"][0]["chars"], 15);
+        assert!(!h.api.confirms().is_click_only("r0"));
+        // A harmless action has no send fields.
         let doc = node_id(&obs, "Document");
-        let summary = card(&h, "r2", &obs, &press(doc));
-        assert!(!summary.contains("Texte tapé"), "{summary}");
-        // Typing Enter in a field shows the text to type.
+        let ev = card_event(&h, "r2", &obs, &press(doc));
+        assert!(ev.get("typed").is_none() && ev.get("place").is_none());
+        // Typing Enter in a field shows the text to type, its line break as a key.
         let enter = json!({ "kind": "type", "text": "À tout\n", "target": { "kind": "element", "id": doc } });
-        let summary = card(&h, "r3", &obs, &enter);
-        assert!(summary.contains("Texte à taper : « À tout »"), "{summary}");
-        // The last 4 entries only, each and all bounded.
+        let ev = card_event(&h, "r3", &obs, &enter);
+        assert_eq!(
+            typed_items(&ev),
+            [
+                ("typed".into(), "J'arrive à 15 h".into(), true),
+                ("pending".into(), "À tout⏎".into(), true),
+            ]
+        );
+        // Older texts are counted, long ones marked cut: the card is click-only.
         for i in 0..5 {
             type_in_doc(&h, &session, &format!("{i}{}", "z".repeat(499))).await;
         }
         let obs = h.observe(&session).await;
-        let summary = card(&h, "r4", &obs, &press(node_id(&obs, "Envoyer")));
-        assert_eq!(summary.matches("Texte tapé").count(), 4, "{summary}");
-        assert!(!summary.contains("J'arrive"), "{summary}");
-        assert!(!summary.contains("« 0z"), "{summary}");
-        assert!(
-            summary.contains("« 1z") && summary.contains("« 4z"),
-            "{summary}"
-        );
-        assert!(summary.matches('z').count() <= 900, "{summary}");
-        assert!(summary.chars().count() <= protected::CARD_TEXT_MAX_CHARS);
+        let ev = card_event(&h, "r4", &obs, &press(node_id(&obs, "Envoyer")));
+        let items = typed_items(&ev);
+        assert_eq!(items.len(), 4);
+        assert_eq!(ev["typed"]["omitted"], 2);
+        assert!(items[0].1.starts_with("1z") && items[3].1.starts_with("4z"));
+        assert!(items
+            .iter()
+            .all(|(_, t, complete)| !complete && t.contains('…')));
+        assert_eq!(ev["typed"]["items"][0]["chars"], 500);
+        let shown: usize = items.iter().map(|(_, t, _)| t.chars().count()).sum();
+        assert!(shown <= 900);
+        assert!(h.api.confirms().is_click_only("r4"));
+        // An invisible character is not shown: the text is marked incomplete.
+        type_in_doc(&h, &session, "ok\u{200B}").await;
+        h.call("screen.act", {
+            let obs = h.observe(&session).await;
+            let send = press(node_id(&obs, "Envoyer"));
+            let mut p = act_params(&session, &obs, &send);
+            p["approval"] = json!(h.click_token("r5", obs["snapshotId"].as_str().unwrap(), &send));
+            p
+        })
+        .await
+        .unwrap();
+        type_in_doc(&h, &session, "ok\u{200B}").await;
+        let obs = h.observe(&session).await;
+        let ev = card_event(&h, "r6", &obs, &press(node_id(&obs, "Envoyer")));
+        assert_eq!(typed_items(&ev), [("typed".into(), "ok".into(), false)]);
+        assert!(h.api.confirms().is_click_only("r6"));
     }
 
     #[tokio::test]
@@ -2376,9 +2476,9 @@ mod tests {
         h.call("screen.fill_credential", params).await.unwrap();
         assert!(typed(&h).contains(SECRET));
         let obs = h.observe(&session).await;
-        let summary = card(&h, "r1", &obs, &press(node_id(&obs, "Envoyer")));
-        assert!(!summary.contains("Texte tapé"), "{summary}");
-        assert!(!summary.contains(SECRET) && !summary.contains("482913"));
+        let ev = card_event(&h, "r1", &obs, &press(node_id(&obs, "Envoyer")));
+        assert!(ev.get("typed").is_none(), "{ev}");
+        assert!(!ev.to_string().contains(SECRET) && !ev.to_string().contains("482913"));
     }
 
     #[tokio::test]
@@ -2391,8 +2491,8 @@ mod tests {
         wins.iter_mut().find(|w| w.id == 1).unwrap().id = 2;
         h.screen.windows.set_windows(wins);
         let obs = h.observe(&session).await;
-        let summary = card(&h, "r1", &obs, &press(node_id(&obs, "Envoyer")));
-        assert!(!summary.contains("Texte tapé"), "{summary}");
+        let ev = card_event(&h, "r1", &obs, &press(node_id(&obs, "Envoyer")));
+        assert!(ev.get("typed").is_none(), "{ev}");
     }
 
     #[tokio::test]
@@ -2407,8 +2507,8 @@ mod tests {
         params["approval"] = json!(h.click_token("r1", snapshot, &send));
         h.call("screen.act", params).await.unwrap();
         let obs = h.observe(&session).await;
-        let summary = card(&h, "r2", &obs, &press(node_id(&obs, "Envoyer")));
-        assert!(!summary.contains("Texte tapé"), "{summary}");
+        let ev = card_event(&h, "r2", &obs, &press(node_id(&obs, "Envoyer")));
+        assert!(ev.get("typed").is_none(), "{ev}");
     }
 
     #[tokio::test]
@@ -2610,6 +2710,8 @@ mod tests {
             ev["summary"],
             format!("Ifa veut ouvrir cette adresse dans votre navigateur : {search}")
         );
+        // The core's risk: the brain sent "read".
+        assert_eq!(ev["risk"], "external");
         let long = format!("https://example.com/{}", "p".repeat(2000));
         h.api.notify("agent.event", open_card_event("r5", &long));
         let ui = h.ui.lock().unwrap().clone();

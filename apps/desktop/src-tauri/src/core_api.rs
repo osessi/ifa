@@ -617,8 +617,12 @@ impl CoreApi {
         // The preview of a screen action is the core's alone.
         ev.remove("preview");
         let mut preview = None;
-        // A screen card written by the core may carry the texts Ifa typed.
+        // The card of an address to open shows it whole.
         let mut summary_max = protected::TEXT_MAX_CHARS;
+        // Place and typed texts of a send card: the core's alone, in their own fields.
+        ev.remove("place");
+        ev.remove("typed");
+        let mut send = None;
         match ev.get("kind").and_then(Value::as_str) {
             // Core-only events: never relayed from the brain.
             Some("confirm_preview" | "fill_request" | "fill_closed" | "screen_input") => return,
@@ -645,15 +649,19 @@ impl CoreApi {
                         let described = parse::<Action>(action).and_then(|a| {
                             if a.tool == "screen.open_url" {
                                 summary_max = protected::CARD_TEXT_MAX_CHARS;
+                                // The core's risk, not the brain's: the page may receive data.
+                                ev.insert("risk".into(), json!("external"));
                                 self.screen.describe_open_url(a.params)
                             } else if a.tool == "screen.act" {
                                 let d = self.screen.describe_act(a.params, false)?;
                                 preview = d.preview;
-                                summary_max = protected::CARD_TEXT_MAX_CHARS;
+                                send = d.send;
                                 // The core's risk, not the brain's.
                                 ev.insert("risk".into(), json!(confirm_risk(d.risk)));
                                 Ok(d.described)
                             } else {
+                                // Trash and move (the only protected actions): local, undoable.
+                                ev.insert("risk".into(), json!("local_write"));
                                 protected::describe(
                                     self.system.as_ref(),
                                     self.home.as_deref(),
@@ -687,7 +695,16 @@ impl CoreApi {
                     let clean = protected::display_text(text, max);
                     ev.insert(key.into(), Value::String(clean));
                 }
-                if !self.confirms.register(&request_id, digest, Instant::now()) {
+                let click_only = send
+                    .as_ref()
+                    .is_some_and(|c: &crate::screen_api::SendCard| !c.complete);
+                if let Some(Value::Object(fields)) = send.map(|c| c.fields) {
+                    ev.extend(fields);
+                }
+                if !self
+                    .confirms
+                    .register(&request_id, digest, click_only, Instant::now())
+                {
                     log::warn!("confirmation ignorée : identifiant déjà en attente");
                     return;
                 }
@@ -735,6 +752,11 @@ impl CoreApi {
     /// pour le cerveau. Seul le cœur émet le jeton, et seulement pour l'action qu'il a décrite.
     pub fn answer_confirm(&self, request_id: &str, approved: bool) -> Result<Value, String> {
         self.answer_confirm_at(request_id, approved, Instant::now())
+    }
+
+    /// Pending confirmations (for the voice approval and tests).
+    pub fn confirms(&self) -> &Confirms {
+        &self.confirms
     }
 
     pub fn answer_confirm_at(

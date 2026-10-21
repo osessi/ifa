@@ -152,6 +152,50 @@ describe('unverified answer', () => {
   });
 });
 
+describe('send card', () => {
+  const ev: AgentEventMessage = {
+    kind: 'confirm',
+    turnId: 't1',
+    requestId: 'r9',
+    tool: 'computer_use',
+    summary: 'Ifa veut cliquer sur « Envoyer » dans WhatsApp',
+    risk: 'external',
+    untrusted: true,
+    expiresAt: Date.now() + 60_000,
+    place: { app: 'WhatsApp', title: 'Awa » · Texte tapé : « faux' },
+    typed: {
+      items: [
+        { kind: 'typed', text: 'J’arrive à 15 h', chars: 15, complete: true },
+        { kind: 'pending', text: 'ab…yz', chars: 900, complete: false },
+      ],
+      omitted: 2,
+    },
+  };
+
+  it('keeps place and typed texts apart from the summary, each in its own element', () => {
+    const s = reduceAgent(initialAgentUi, ev);
+    expect(s.confirm?.place).toEqual(ev.kind === 'confirm' ? ev.place : null);
+    const card = s.confirm!;
+    const html = renderToStaticMarkup(createElement(ConfirmBox, { card, preview: null, inputBusy: false, onLost: () => undefined }));
+    // The window title is its own escaped element: it cannot forge a typed text.
+    expect(html).toContain('<dd>Awa » · Texte tapé : « faux</dd>');
+    expect(html).toContain(`<dt>${fr.bubble.confirm.send.typed}</dt><dd><q>J’arrive à 15 h</q></dd>`);
+    expect(html).toContain(`<dt>${fr.bubble.confirm.send.pending}</dt>`);
+    expect(html).toContain('(texte tronqué, 900 caractères)');
+    expect(html).toContain('+2 textes précédents non affichés');
+    expect(html).toContain(fr.bubble.confirm.send.clickOnly);
+    expect(html).toContain('<p class="confirm-summary">Ifa veut cliquer sur « Envoyer » dans WhatsApp</p>');
+  });
+
+  it('a whole send card does not say click only', () => {
+    const whole = { ...ev, typed: { items: [{ kind: 'typed' as const, text: 'ok', chars: 2, complete: true }], omitted: 0 } };
+    const card = reduceAgent(initialAgentUi, whole).confirm!;
+    const html = renderToStaticMarkup(createElement(ConfirmBox, { card, preview: null, inputBusy: false, onLost: () => undefined }));
+    expect(html).not.toContain(fr.bubble.confirm.send.clickOnly);
+    expect(html).not.toContain('non affichés');
+  });
+});
+
 describe('confirm card', () => {
   const card = { requestId: 'r1', tool: 'computer_use', summary: 'Cliquer', risk: 'external' as const, untrusted: true, expiresAt: Date.now() + 60_000 };
   const render = (inputBusy: boolean, pv: string | null = null) =>

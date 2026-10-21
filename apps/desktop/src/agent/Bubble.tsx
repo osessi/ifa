@@ -152,6 +152,7 @@ export function ConfirmBox({
         <Countdown expiresAt={card.expiresAt} />
       </header>
       <p className="confirm-summary">{card.summary}</p>
+      <SendDetails card={card} />
       {preview && <img className="confirm-preview" src={preview} alt={fr.bubble.confirm.previewAlt} />}
       <p className="confirm-meta">
         {fmt(fr.bubble.confirm.risk, { risk: fr.risk[card.risk] })}
@@ -173,6 +174,43 @@ export function ConfirmBox({
         </button>
       </div>
     </section>
+  );
+}
+
+/** Where a send happens and what Ifa typed: each part in its own labelled element, as plain text. */
+export function SendDetails({ card }: { card: ConfirmCard }) {
+  const t = fr.bubble.confirm.send;
+  if (!card.place && !card.typed) return null;
+  const omitted = card.typed?.omitted ?? 0;
+  const partial = omitted > 0 || (card.typed?.items.some((i) => !i.complete) ?? false);
+  return (
+    <div className="confirm-send">
+      <dl>
+        {card.place && (
+          <div>
+            <dt>{t.app}</dt>
+            <dd>{card.place.app}</dd>
+          </div>
+        )}
+        {card.place?.title != null && (
+          <div>
+            <dt>{t.window}</dt>
+            <dd>{card.place.title}</dd>
+          </div>
+        )}
+        {card.typed?.items.map((item, i) => (
+          <div key={i}>
+            <dt>{item.kind === 'pending' ? t.pending : t.typed}</dt>
+            <dd>
+              <q>{item.text}</q>
+              {!item.complete && <span className="note"> {fmt(t.cut, { chars: String(item.chars) })}</span>}
+            </dd>
+          </div>
+        ))}
+      </dl>
+      {omitted > 0 && <p className="note">{fmt(t.omitted, { count: String(omitted) })}</p>}
+      {partial && <p className="note">{t.clickOnly}</p>}
+    </div>
   );
 }
 

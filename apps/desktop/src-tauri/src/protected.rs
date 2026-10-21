@@ -16,8 +16,7 @@ use crate::core_api::{parse, platform_error};
 
 /// Longueur maximale du texte d'une invite ou d'une bulle de confirmation.
 pub const TEXT_MAX_CHARS: usize = 200;
-/// Longest screen card: [`TEXT_MAX_CHARS`] plus the place and the texts Ifa typed, or a full
-/// address to open (2048 bytes at most).
+/// Longest card of an address to open: the full address (2048 bytes at most) and its text.
 pub const CARD_TEXT_MAX_CHARS: usize = 2_200;
 /// Délai, fixé par le cœur, pendant lequel un clic peut approuver une demande.
 pub const CONFIRM_WINDOW: Duration = Duration::from_secs(60);
@@ -189,6 +188,9 @@ pub fn describe(
 
 struct PendingConfirm {
     digest: Option<ActionDigest>,
+    /// The card could not show everything it approves (a typed text cut or not kept): only a
+    /// click approves it, never a spoken « oui ».
+    click_only: bool,
     registered_at: Instant,
     deadline: Instant,
 }
@@ -210,7 +212,13 @@ pub enum AnswerError {
 
 impl Confirms {
     /// Faux si `request_id` est déjà en attente (doublon refusé, la première reste).
-    pub fn register(&self, request_id: &str, digest: Option<ActionDigest>, now: Instant) -> bool {
+    pub fn register(
+        &self,
+        request_id: &str,
+        digest: Option<ActionDigest>,
+        click_only: bool,
+        now: Instant,
+    ) -> bool {
         let mut pending = self.pending.lock().unwrap_or_else(|e| e.into_inner());
         pending.retain(|_, p| p.deadline > now);
         if pending.contains_key(request_id) {
@@ -220,11 +228,19 @@ impl Confirms {
             request_id.to_string(),
             PendingConfirm {
                 digest,
+                click_only,
                 registered_at: now,
                 deadline: now + CONFIRM_WINDOW,
             },
         );
         true
+    }
+
+    /// `request_id` is pending and may only be approved by a click (see `PendingConfirm`);
+    /// the voice approval (step 5 Task 9) must refuse it.
+    pub fn is_click_only(&self, request_id: &str) -> bool {
+        let pending = self.pending.lock().unwrap_or_else(|e| e.into_inner());
+        pending.get(request_id).is_some_and(|p| p.click_only)
     }
 
     /// Le cerveau a clos la demande (réponse, expiration, annulation).
@@ -298,17 +314,17 @@ mod tests {
         let c = Confirms::default();
         let now = Instant::now();
         let later = now + MIN_APPROVE_DELAY;
-        assert!(c.register("r1", Some([1; 32]), now));
-        assert!(!c.register("r1", None, now));
+        assert!(c.register("r1", Some([1; 32]), false, now));
+        assert!(!c.register("r1", None, false, now));
         assert_eq!(c.take("r1", true, later), Ok(Some([1; 32])));
         assert_eq!(c.take("r1", true, later), Err(AnswerError::Unknown));
-        assert!(c.register("r2", None, now));
+        assert!(c.register("r2", None, false, now));
         assert_eq!(
             c.take("r2", true, now + CONFIRM_WINDOW),
             Err(AnswerError::Expired)
         );
         assert_eq!(c.take("r2", false, now), Err(AnswerError::Unknown));
-        assert!(c.register("r3", None, now));
+        assert!(c.register("r3", None, false, now));
         c.close("r3");
         assert_eq!(c.take("r3", false, now), Err(AnswerError::Unknown));
     }
@@ -317,7 +333,7 @@ mod tests {
     fn approval_before_min_delay_is_refused_and_request_stays_pending() {
         let c = Confirms::default();
         let now = Instant::now();
-        assert!(c.register("r1", Some([2; 32]), now));
+        assert!(c.register("r1", Some([2; 32]), false, now));
         assert_eq!(
             c.take("r1", true, now + Duration::from_millis(100)),
             Err(AnswerError::TooFast)
@@ -332,7 +348,7 @@ mod tests {
             Ok(Some([2; 32]))
         );
         // Un refus passe tout de suite.
-        assert!(c.register("r2", Some([3; 32]), now));
+        assert!(c.register("r2", Some([3; 32]), false, now));
         assert_eq!(
             c.take("r2", false, now + Duration::from_millis(50)),
             Ok(Some([3; 32]))

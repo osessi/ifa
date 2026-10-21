@@ -20,6 +20,12 @@ export interface ConfirmCard {
   untrusted: boolean;
   /** Échéance, en millisecondes depuis l'époque Unix. */
   expiresAt: number;
+  /** Send card, written by the core: each part shown in its own element, as plain text. */
+  place?: { app: string; title: string | null };
+  typed?: {
+    items: { kind: 'typed' | 'pending'; text: string; chars: number; complete: boolean }[];
+    omitted: number;
+  };
 }
 
 export interface UndoOffer {
@@ -219,6 +225,8 @@ export function reduceAgent(state: AgentUiState, input: AgentInput): AgentUiStat
           risk: ev.risk,
           untrusted: ev.untrusted,
           expiresAt: ev.expiresAt,
+          ...(ev.place ? { place: ev.place } : {}),
+          ...(ev.typed ? { typed: ev.typed } : {}),
         },
         screen: reduceScreen(s.screen, ev),
       };

@@ -46,7 +46,16 @@
       "tooFast": "Trop rapide, réessayez.",
       "lost": "Réponse non transmise : la demande a expiré ou n’est plus valable.",
       "inputBusy": "Ifa agit à l’écran : attendez un instant, puis confirmez.",
-      "previewAlt": "Aperçu de l’élément visé"
+      "previewAlt": "Aperçu de l’élément visé",
+      "send": {
+        "app": "Application",
+        "window": "Fenêtre",
+        "typed": "Texte tapé",
+        "pending": "Texte à taper",
+        "omitted": "+{count} textes précédents non affichés",
+        "cut": "(texte tronqué, {chars} caractères)",
+        "clickOnly": "Tout n’est pas affiché : confirmez par un clic, pas à la voix."
+      }
     },
     "undo": {
       "button": "Annuler",
