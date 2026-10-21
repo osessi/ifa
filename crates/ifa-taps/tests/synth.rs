@@ -74,10 +74,14 @@ impl Impact {
     }
     /// Adds the impact at `t0` seconds with a 10 ms RMS of `gain`.
     pub fn render(&self, buf: &mut [f32], t0: f64, gain: f64) {
-        let start = (t0 * SR).ceil().max(0.0) as usize;
-        let end = (((t0 + self.len_s) * SR) as usize).min(buf.len());
+        self.render_at(buf, SR, t0, gain);
+    }
+    /// [`render`](Self::render) into a buffer sampled at `sr`.
+    pub fn render_at(&self, buf: &mut [f32], sr: f64, t0: f64, gain: f64) {
+        let start = (t0 * sr).ceil().max(0.0) as usize;
+        let end = (((t0 + self.len_s) * sr) as usize).min(buf.len());
         for (i, s) in buf.iter_mut().enumerate().take(end).skip(start) {
-            *s += (gain * self.at(i as f64 / SR - t0)) as f32;
+            *s += (gain * self.at(i as f64 / sr - t0)) as f32;
         }
     }
 }
@@ -156,7 +160,11 @@ fn noise_burst(buf: &mut [f32], t0: f64, tau: f64, gain: f64, r: &mut Rng, highp
 
 /// `secs` of pink noise (Paul Kellet filter) at `db`.
 pub fn bed(secs: f64, db: f64, r: &mut Rng) -> Vec<f32> {
-    let n = (secs * SR) as usize;
+    pink((secs * SR) as usize, db, r)
+}
+
+/// `n` samples of pink noise at `db` (the filter is the same at any rate).
+pub fn pink(n: usize, db: f64, r: &mut Rng) -> Vec<f32> {
     let mut b = [0f64; 7];
     let mut out: Vec<f32> = Vec::with_capacity(n);
     for _ in 0..n {
@@ -314,4 +322,32 @@ pub fn clip(buf: &mut [f32]) {
 /// Frame `i` is stamped `base + i × 32 ms`.
 pub fn frame_at(base: Instant, i: usize) -> Instant {
     base + Duration::from_micros(i as u64 * 32_000)
+}
+
+/// Rate of the raw two-channel input in the side tests.
+pub const SR_RAW: f64 = 48_000.0;
+
+/// One knock on two channels at 48 kHz, `len` samples, channel 1 delayed by `delay` samples
+/// (negative: channel 0 late). Each channel gets two early reflections (1–5 ms, gain 0.2–0.5)
+/// and its own pink noise `snr_db` below the knock. Returns both channels and the onset (s).
+pub fn stereo_knock(r: &mut Rng, delay: f64, snr_db: f64, len: usize) -> (Vec<f32>, Vec<f32>, f64) {
+    let imp = knock(r);
+    let t0 = 0.005 + r.range(0.0, 0.001);
+    let mut ch = [vec![0f32; len], vec![0f32; len]];
+    for (c, buf) in ch.iter_mut().enumerate() {
+        let start = t0 + if c == 1 { delay / SR_RAW } else { 0.0 };
+        imp.render_at(buf, SR_RAW, start, 1.0);
+        for _ in 0..2 {
+            imp.render_at(
+                buf,
+                SR_RAW,
+                start + r.range(0.001, 0.005),
+                r.range(0.2, 0.5),
+            );
+        }
+        let noise = pink(len, 94.0 - snr_db, r);
+        buf.iter_mut().zip(noise).for_each(|(s, n)| *s += n);
+    }
+    let [a, b] = ch;
+    (a, b, t0)
 }

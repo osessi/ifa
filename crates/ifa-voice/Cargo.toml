@@ -7,6 +7,8 @@ description = "Chaîne vocale d'Ifa : audio, détection de parole, reconnaissanc
 
 [dependencies]
 thiserror = "2"
+# RawRing: the microphone keeps channels 0 and 1 for the side of a knock (dependency-light).
+ifa-taps = { path = "../ifa-taps" }
 # ONNX Runtime est chargé à l'exécution (load-dynamic) : rien n'est lié à la compilation,
 # un clone neuf compile et teste sans la dylib. Version épinglée : rc.12+ ne compile pas sur
 # Mac Intel (voir docs/spikes/2026-10-voice.md §0).

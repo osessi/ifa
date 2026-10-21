@@ -2119,6 +2119,9 @@ dependencies = [
 [[package]]
 name = "ifa-taps"
 version = "0.0.0"
+dependencies = [
+ "rustfft",
+]
 
 [[package]]
 name = "ifa-vault"
@@ -2138,6 +2141,7 @@ dependencies = [
  "cpal",
  "crossbeam-channel",
  "hound",
+ "ifa-taps",
  "libc",
  "ndarray",
  "objc2",

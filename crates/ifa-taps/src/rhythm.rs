@@ -83,6 +83,11 @@ impl Rhythm {
         self.recent_len = (self.recent_len + 1).min(RECENT);
     }
 
+    /// Knocks in the group being formed.
+    pub fn count(&self) -> u32 {
+        self.count
+    }
+
     /// A judged onset. Returns the previous group if this onset comes too late to extend it.
     pub fn on_onset(&mut self, onset: Onset) -> Option<Group> {
         let t = match onset {

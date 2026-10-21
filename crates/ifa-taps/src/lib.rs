@@ -5,9 +5,11 @@ mod detector;
 mod onset;
 mod params;
 mod rhythm;
+mod side;
 
 pub use detector::TapDetector;
 pub use params::TapParams;
+pub use side::{gcc_phat, RawRing, RingWriter, SideError, SideEstimator};
 
 use std::time::Instant;
 

@@ -27,6 +27,7 @@ pub use engine::{
 };
 pub use error::VoiceError;
 pub use gate::EnergyGate;
+pub use ifa_taps::RawRing;
 pub use models::{
     pinned_sha256, sha256_file, verify_pinned, verify_sha256, ModelPaths, WakeModel, WhisperSize,
 };

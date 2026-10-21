@@ -1,7 +1,9 @@
 //! Tests des sources audio et du rééchantillonnage.
 //! Aucun test n'ouvre le micro : `MicSource` n'est vérifié que par compilation.
 
-use ifa_voice::{AudioSource, MicSource, Resampler, VoiceError, WavSource, FRAME, SAMPLE_RATE};
+use ifa_voice::{
+    AudioSource, MicSource, RawRing, Resampler, VoiceError, WavSource, FRAME, SAMPLE_RATE,
+};
 use std::path::{Path, PathBuf};
 use std::time::Instant;
 
@@ -144,6 +146,9 @@ fn mic_source_compiles_but_is_never_constructed() {
     let _open: fn() -> Result<MicSource, VoiceError> = MicSource::open_default;
     let _dropped: fn(&MicSource) -> u64 = MicSource::dropped_samples;
     let _glitches: fn(&MicSource) -> u64 = MicSource::stream_glitches;
+    let _open_raw: fn(bool) -> Result<MicSource, VoiceError> = MicSource::open;
+    let _ring: fn(&MicSource) -> Option<RawRing> = MicSource::raw_ring;
+    let _channels: fn(&MicSource) -> u16 = MicSource::raw_channels;
     fn assert_source<T: AudioSource>() {}
     assert_source::<MicSource>();
 }

@@ -3,10 +3,10 @@
 
 mod synth;
 
-use ifa_taps::{TapDetector, TapParams, FRAME};
+use ifa_taps::{RawRing, SideEstimator, TapDetector, TapParams, FRAME};
 use std::alloc::{GlobalAlloc, Layout, System};
 use std::cell::Cell;
-use std::time::Instant;
+use std::time::{Duration, Instant};
 use synth::*;
 
 /// Counts the current thread's allocations (same idea as ifa-voice's test allocator).
@@ -92,4 +92,51 @@ fn push_frame_does_not_allocate() {
         allocs, 0,
         "allocations during push_frame / reset / set_sensitivity"
     );
+}
+
+/// The microphone callback writes the raw two-channel ring: it must never allocate.
+#[test]
+fn ring_callback_does_not_allocate() {
+    let ring = RawRing::new(2, 48_000).unwrap();
+    let t0 = Instant::now();
+    let callback = |k: usize| {
+        let at = t0 + Duration::from_secs_f64((k * 512) as f64 / 48_000.0);
+        let mut w = ring.writer(at).unwrap();
+        for i in 0..512 {
+            w.push(i as f32, -(i as f32));
+        }
+    };
+    callback(0); // the first lock may set up the mutex
+    let before = ALLOCS.with(Cell::get);
+    (1..200).for_each(callback);
+    assert_eq!(
+        ALLOCS.with(Cell::get) - before,
+        0,
+        "allocations in the ring callback"
+    );
+    assert!(ring.window(t0 + Duration::from_millis(2_000), 20).is_some());
+}
+
+/// The side costs one GCC-PHAT per knock (not per frame), on a 24 ms window at 48 kHz.
+#[test]
+#[cfg_attr(
+    debug_assertions,
+    ignore = "timing is only meaningful in release: --release --test budget"
+)]
+fn side_estimate_under_1ms_per_knock() {
+    let mut r = Rng::new(5);
+    let n = 1152;
+    let (mut a, mut b) = (pink(n, 40.0, &mut r), pink(n, 40.0, &mut r));
+    let imp = knock(&mut r);
+    imp.render_at(&mut a, SR_RAW, 0.004, 0.1);
+    imp.render_at(&mut b, SR_RAW, 0.004 + 6.0 / SR_RAW, 0.1);
+    let est = SideEstimator::new(48_000, 1);
+    let start = Instant::now();
+    let runs = 200;
+    for _ in 0..runs {
+        assert!(std::hint::black_box(est.estimate(&a, &b)).is_some());
+    }
+    let us = start.elapsed().as_secs_f64() * 1e6 / runs as f64;
+    eprintln!("side estimate: {us:.0} µs per knock");
+    assert!(us <= 1000.0, "{us:.0} µs per knock");
 }
