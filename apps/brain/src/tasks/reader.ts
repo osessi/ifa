@@ -1,0 +1,154 @@
+import type { CoreClient } from '../tools/types.js';
+import { catalogApp, type CatalogApp, type Start } from './catalog.js';
+import { READ_FR } from './playbooks.fr.js';
+import { readList, type ReadDeps, type ReadRequest, type ReadResult, type ScreenReadItem } from './read.js';
+
+/** A read waiting longer than this for the screen gives up (`busy`). */
+export const READ_QUEUE_MS = 60_000;
+/** Screens read per app for the recap (the read also stops at `since`). */
+const RECAP_PAGES = 3;
+const WHATSAPP_WEB: Start = { kind: 'url', url: 'https://web.whatsapp.com/' };
+
+// Same names and shapes as step 6's `daily/recap/screen.ts` (Task 12 replaces them with an import).
+export type ScreenApp = 'gmail' | 'whatsapp' | 'google_calendar_web';
+export interface ScreenReader {
+  read(app: ScreenApp, since: number, signal: AbortSignal): Promise<ScreenReadItem[]>;
+}
+
+type Reason = Extract<ReadResult, { status: 'unavailable' }>['reason'];
+
+/** A recap read that could not happen (step 6 maps any throw to `unavailable('error')`). */
+export class ReadUnavailable extends Error {
+  constructor(readonly reason: Reason | 'off') {
+    super(`screen read unavailable: ${reason}`);
+    this.name = 'ReadUnavailable';
+  }
+}
+
+interface Waiter {
+  owner: boolean;
+  go(stop: AbortController): void;
+}
+
+/**
+ * Screen reads, one at a time (FIFO, owner reads before scheduled ones). An owner screen task
+ * (its session start goes through `guard`) stops the running read, and reads wait until its
+ * session ends. The recap reads through `read`; `screen_read` through `readFor`.
+ */
+export class TaskReader implements ScreenReader {
+  #deps: ReadDeps | null = null;
+  #active: { owner: boolean; stop: AbortController } | null = null;
+  #waiting: Waiter[] = [];
+  #ownerSessions = new Set<string>();
+  #ownerStarting = 0;
+
+  /** Wired by `screenTools` once the core and `apps_open` exist. */
+  attach(deps: ReadDeps): void {
+    this.#deps = deps;
+  }
+
+  /** Recap read (setting `tasks.recap_screen`, default `announce`): announced, never asks, its own turn. */
+  async read(id: ScreenApp, since: number, signal: AbortSignal): Promise<ScreenReadItem[]> {
+    const deps = this.#need();
+    if (deps.settings.get('tasks.recap_screen') === 'off') throw new ReadUnavailable('off');
+    const app = catalogApp(id)!;
+    const req = { app, since, pages: RECAP_PAGES, trigger: 'schedule', announceFr: READ_FR.announce(app.labelFr), signal } as const;
+    const res = await this.readFor(req, false);
+    if (res.status !== 'ok') throw new ReadUnavailable(res.reason);
+    return res.items;
+  }
+
+  /** Queued read; `owner`: the owner asked for it (it goes first and stops a scheduled read). */
+  async readFor(req: ReadRequest, owner: boolean): Promise<ReadResult> {
+    const deps = this.#need();
+    const stop = await this.#acquire(owner, req.signal);
+    if (!(stop instanceof AbortController)) return { status: 'unavailable', reason: stop };
+    try {
+      const app = req.app?.id === 'whatsapp' ? await this.#whatsapp(req.app, deps) : req.app;
+      return await readList({ ...req, app, signal: AbortSignal.any([req.signal, stop.signal]) }, deps);
+    } finally {
+      this.#active = null;
+      this.#next();
+    }
+  }
+
+  /** The core for owner screen tasks: a session start stops the running read; reads wait for its end. */
+  guard(core: CoreClient): CoreClient {
+    const request = async (method: string, params: Record<string, unknown>) => {
+      const call = () => core.request(method as never, params as never) as Promise<unknown>;
+      if (method === 'screen.session.start') {
+        this.#ownerStarting++;
+        this.#active?.stop.abort();
+        try {
+          const r = (await call()) as { sessionId: string };
+          this.#ownerSessions.add(r.sessionId);
+          return r;
+        } finally {
+          this.#ownerStarting--;
+          this.#next();
+        }
+      }
+      if (method === 'screen.session.end') {
+        try {
+          return await call();
+        } finally {
+          this.#ownerSessions.delete(String(params.sessionId));
+          this.#next();
+        }
+      }
+      return call();
+    };
+    return { request: request as CoreClient['request'] };
+  }
+
+  #need(): ReadDeps {
+    if (!this.#deps) throw new ReadUnavailable('error');
+    return this.#deps;
+  }
+
+  /** WhatsApp client (`tasks.whatsapp_client`, default `auto`: Desktop when installed, else Web). */
+  async #whatsapp(app: CatalogApp, deps: ReadDeps): Promise<CatalogApp> {
+    const choice = deps.settings.get('tasks.whatsapp_client');
+    const web = { ...app, start: () => WHATSAPP_WEB };
+    if (choice === 'web') return web;
+    if (choice === 'desktop') return app;
+    try {
+      const { bundleId } = await deps.core.request('apps.resolve', { name: 'WhatsApp' });
+      return app.bundles.includes(bundleId) ? app : web;
+    } catch {
+      return web;
+    }
+  }
+
+  #acquire(owner: boolean, signal: AbortSignal): Promise<AbortController | 'busy' | 'interrupted'> {
+    if (signal.aborted) return Promise.resolve('interrupted');
+    // Owner tasks take priority over scheduled reads.
+    if (owner && this.#active && !this.#active.owner) this.#active.stop.abort();
+    return new Promise((resolve) => {
+      const settle = (v: AbortController | 'busy' | 'interrupted') => {
+        clearTimeout(timer);
+        signal.removeEventListener('abort', onAbort);
+        this.#waiting = this.#waiting.filter((x) => x !== w);
+        resolve(v);
+      };
+      const w: Waiter = { owner, go: settle };
+      const timer = setTimeout(() => settle('busy'), READ_QUEUE_MS);
+      const onAbort = () => settle('interrupted');
+      signal.addEventListener('abort', onAbort, { once: true });
+      const at = owner ? this.#waiting.findIndex((x) => !x.owner) : -1;
+      if (at < 0) this.#waiting.push(w);
+      else this.#waiting.splice(at, 0, w);
+      this.#next();
+    });
+  }
+
+  /** Hands the screen to the next waiting read, when no read and no owner session holds it. */
+  #next(): void {
+    if (this.#active || this.#ownerSessions.size > 0 || this.#ownerStarting > 0) return;
+    const w = this.#waiting[0];
+    if (!w) return;
+    const stop = new AbortController();
+    this.#active = { owner: w.owner, stop };
+    w.go(stop);
+  }
+}

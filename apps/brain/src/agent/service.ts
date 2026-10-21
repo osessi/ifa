@@ -6,6 +6,7 @@ import { ConfirmBroker } from '../legba/confirm.js';
 import { loadPolicy } from '../legba/policy.js';
 import { loadLocalOnlySources } from '../legba/untrusted.js';
 import { legacyPolicyOf } from '../tasks/policy.js';
+import { TaskReader } from '../tasks/reader.js';
 import { ScreenInterrupts } from '../screen/loop.js';
 import { log } from '../log.js';
 import type { CloudModelConfig } from '../models/cloud.js';
@@ -110,6 +111,8 @@ export class AgentService {
   private readonly registry: ToolRegistry;
   /** `screen.interrupted`, routed to the screen task that owns the session. */
   private readonly interrupts = new ScreenInterrupts();
+  /** Screen reads for the recap (step 6 `ScreenReader`, wired at the merge) and `screen_read`. */
+  readonly screenReader = new TaskReader();
   private readonly listeners: DoneListener[] = [];
   private readonly now: () => Date;
   private current: RunningTurn | null = null;
@@ -173,6 +176,7 @@ export class AgentService {
         policy: () => loadPolicy(this.db, opts.home),
         localOnlySources: () => loadLocalOnlySources(this.db),
         policyOf: legacyPolicyOf(() => loadLocalOnlySources(this.db)),
+        reader: this.screenReader,
       },
     );
   }

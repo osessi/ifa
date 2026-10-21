@@ -1,11 +1,15 @@
 import { z } from 'zod';
-import { catalogApp, type Start } from '../tasks/catalog.js';
+import { catalogApp, type CatalogApp, type Start } from '../tasks/catalog.js';
+import { READ_FR } from '../tasks/playbooks.fr.js';
+import { strictestSource } from '../tasks/policy.js';
+import { TaskReader } from '../tasks/reader.js';
+import { startOfDay } from '../tasks/time.js';
 import { ToolError, type ToolDeps, type ToolSpec } from '../tools/types.js';
 import { runScreenTask, screenLook, SCREEN_TASK_TIMEOUT_MS, type ScreenDeps, type ScreenTaskResult } from './loop.js';
-import { COMPUTER_USE_CARD_FR, COMPUTER_USE_DESCRIPTION_FR, SCREEN_LOOK_DESCRIPTION_FR } from './prompts.fr.js';
+import { COMPUTER_USE_CARD_FR, COMPUTER_USE_DESCRIPTION_FR, SCREEN_LOOK_DESCRIPTION_FR, SCREEN_READ_DESCRIPTION_FR, SCREEN_READ_FR } from './prompts.fr.js';
 
-/** What the registry adds to the tool deps for the screen tools. */
-export type ScreenToolDeps = Omit<ScreenDeps, 'core' | 'settings' | 'appsOpen' | 'toolNames' | 'now'>;
+/** What the registry adds to the tool deps for the screen tools; `reader`: the service's, else a new one. */
+export type ScreenToolDeps = Omit<ScreenDeps, 'core' | 'settings' | 'appsOpen' | 'toolNames' | 'now'> & { reader?: TaskReader };
 
 /** Errors that mean the task never started: given to the model as `{error, message}`. */
 const START_ERRORS = new Set(['no_vision_model', 'no_screen_permission', 'bad_key']);
@@ -93,8 +97,67 @@ export function screenLookTool(deps: ScreenDeps): ToolSpec<z.infer<typeof lookIn
   };
 }
 
-/** Both screen tools over the registry's deps; `toolNames` is read lazily (registry built after). */
+const DAY_MS = 86_400_000;
+const readInput = z.object({
+  app: z.string().trim().min(1).max(64).optional().describe('Gmail, WhatsApp ou Google Agenda ; sans app : la fenêtre au premier plan.'),
+  pages: z.number().int().min(1).max(5).default(2).describe('Écrans lus, 1 à 5.'),
+  since: z.enum(['today', '24h', '7d']).default('24h').describe('Depuis quand.'),
+});
+type ReadInput = z.infer<typeof readInput>;
+export interface ScreenReadOutput {
+  app: string;
+  items: { from: string | null; subject: string | null; text: string; at: string }[];
+  partial: boolean;
+  sourceOverride?: string;
+  localOnly?: true;
+}
+
+/** `screen_read`: a model-free, read-only list read, in the owner's turn; its source routes the turn. */
+export function screenReadTool(reader: TaskReader, deps: Pick<ScreenDeps, 'policyOf' | 'now'>, timeZone: () => string): ToolSpec<ReadInput, ScreenReadOutput> {
+  return {
+    name: 'screen_read',
+    description: SCREEN_READ_DESCRIPTION_FR,
+    risk: 'read',
+    // It takes the screen.
+    sideEffects: true,
+    output: 'untrusted',
+    source: 'screen',
+    input: readInput as z.ZodType<ReadInput>,
+    timeoutMs: 60_000,
+    summarize: (i) => SCREEN_READ_FR.card(i.app),
+    async run(i, ctx) {
+      let app: CatalogApp | null = null;
+      if (i.app) {
+        app = catalogApp(i.app);
+        if (!app || app.itemKind === null) throw new ToolError('unknown_app', SCREEN_READ_FR.unknown_app);
+      }
+      const now = (deps.now ?? (() => new Date()))().getTime();
+      const since = i.since === 'today' ? startOfDay(now, timeZone()) : now - (i.since === '7d' ? 7 : 1) * DAY_MS;
+      const label = app?.labelFr ?? SCREEN_READ_FR.front;
+      const res = await reader.readFor(
+        { app, since, pages: i.pages, trigger: ctx.trigger ?? 'event', announceFr: READ_FR.announce(label), signal: ctx.signal, turnId: ctx.turnId },
+        true,
+      );
+      if (res.status !== 'ok') throw new ToolError(res.reason, READ_FR.unavailable[res.reason](label));
+      const source = strictestSource(res.sources, deps.policyOf);
+      return {
+        app: res.appName,
+        items: res.items.map((it) => ({ from: it.from, subject: it.subject, text: it.text, at: new Date(it.at).toISOString() })),
+        partial: res.partial,
+        ...(source ? { sourceOverride: source } : {}),
+        ...(res.localOnly ? { localOnly: true as const } : {}),
+      };
+    },
+  };
+}
+
+/** The screen tools over the registry's deps; `toolNames` is read lazily (registry built after). */
 export function screenTools(base: ToolDeps, screen: ScreenToolDeps, appsOpen: ScreenDeps['appsOpen'], toolNames: () => string[]): ToolSpec<any, any>[] {
-  const deps: ScreenDeps = { ...screen, core: base.core, settings: base.settings, appsOpen, toolNames, now: base.now };
-  return [computerUseTool(deps), screenLookTool(deps)];
+  const { reader = new TaskReader(), ...rest } = screen;
+  const timeZone = () => base.timeZone ?? Intl.DateTimeFormat().resolvedOptions().timeZone;
+  const deps: ScreenDeps = { ...rest, core: base.core, settings: base.settings, appsOpen, toolNames, now: base.now };
+  reader.attach({ ...deps, timeZone });
+  // Owner screen tasks stop a running read; reads wait for their session to end.
+  const owner: ScreenDeps = { ...deps, core: reader.guard(base.core) };
+  return [computerUseTool(owner), screenLookTool(owner), screenReadTool(reader, deps, timeZone)];
 }

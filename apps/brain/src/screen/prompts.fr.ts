@@ -105,3 +105,13 @@ export const SCREEN_STEP_SUMMARY_FR = {
   credential_confirm: 'Se connecter avec l’identifiant enregistré pour ce site',
   open_url: 'Ouvrir une adresse dans le navigateur',
 } as const;
+
+export const SCREEN_READ_DESCRIPTION_FR =
+  'Lit une liste à l’écran sans rien modifier ni ouvrir (boîte de réception, discussions, agenda) : rien n’est marqué comme lu. ' +
+  '`app` : Gmail, WhatsApp ou Google Agenda ; sans `app`, lit la fenêtre au premier plan (par exemple la transcription ' +
+  'd’une vidéo YouTube ouverte avec computer_use). `pages` : écrans lus, 1 à 5. `since` : today, 24h ou 7d.';
+export const SCREEN_READ_FR = {
+  card: (app: string | undefined) => (app ? `Lire ${app} à l’écran` : 'Lire la fenêtre au premier plan'),
+  front: 'la fenêtre au premier plan',
+  unknown_app: 'Je ne sais lire que Gmail, WhatsApp et Google Agenda ; sinon, ouvrez la fenêtre et demandez-moi de la lire.',
+} as const;

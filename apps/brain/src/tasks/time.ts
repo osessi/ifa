@@ -150,3 +150,9 @@ export function dayKey(t: number, timeZone: string): number {
   const w = wall(t, timeZone);
   return w.y * 10_000 + w.m * 100 + w.d;
 }
+
+/** Local midnight of `t`'s day in `timeZone`. */
+export function startOfDay(t: number, timeZone: string): number {
+  const w = wall(t, timeZone);
+  return zoned(w.y, w.m, w.d, 0, 0, timeZone);
+}

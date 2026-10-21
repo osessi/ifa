@@ -44,7 +44,7 @@ export const CATALOG: readonly CatalogApp[] = [
     bundles: ['net.whatsapp.WhatsApp', 'desktop.WhatsApp'],
     hosts: ['web.whatsapp.com'],
     names: ['WhatsApp'],
-    // shortcut: always the desktop app; Task 7 picks Desktop or Web from `tasks.whatsapp_client`.
+    // The desktop app; reads pick Desktop or Web from `tasks.whatsapp_client` (`TaskReader`).
     start: () => ({ kind: 'app', name: 'WhatsApp' }),
     humanPace: true,
     aliases: ['wa', 'whatsap'],

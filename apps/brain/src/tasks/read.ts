@@ -49,17 +49,30 @@ export interface ScreenReadItem {
 }
 
 export interface ReadRequest {
-  app: CatalogApp;
+  /** `null`: the window already in front, whatever its app (no start). */
+  app: CatalogApp | null;
   since: number;
   /** Screens read at most, 1..5. */
   pages: number;
   trigger: ScreenTrigger;
   announceFr: string | null;
   signal: AbortSignal;
+  /** The calling turn (`screen_read`); none: the read is its own turn and ends it. */
+  turnId?: string;
 }
 
 export type ReadResult =
-  | { status: 'ok'; items: ScreenReadItem[]; partial: boolean }
+  | {
+      status: 'ok';
+      items: ScreenReadItem[];
+      partial: boolean;
+      /** App read, as shown on screen. */
+      appName: string;
+      /** Every source seen on screen (the app's own included), for the caller's routing. */
+      sources: string[];
+      /** The core tagged an observation local-only. */
+      localOnly: boolean;
+    }
   | { status: 'unavailable'; reason: 'not_signed_in' | 'interrupted' | 'busy' | 'no_permission' | 'refused' | 'error' };
 
 export type ReadDeps = Pick<ScreenDeps, 'core' | 'db' | 'broker' | 'emit' | 'settings' | 'interrupts' | 'policy' | 'appsOpen' | 'policyOf' | 'now'> & {
@@ -75,8 +88,14 @@ const fold = (s: string) =>
     .trim();
 const cut = (s: string, max: number) => Array.from(s).slice(0, max).join('');
 
+/** What an item needs from its app (a catalog app, or the front window). */
+type ItemApp = Pick<CatalogApp, 'source' | 'itemKind'> & { id: string };
+type KindedApp = ItemApp & { itemKind: ScreenReadItem['kind'] };
+/** Items of a front-window read: messages of no known source. */
+const FRONT: KindedApp = { id: 'front', source: 'screen', itemKind: 'message' };
+
 /** One row as an item, with the time it showed (`null`: none, read as now). */
-function rowItem(app: CatalogApp & { itemKind: ScreenReadItem['kind'] }, row: Row, now: Date, timeZone: string) {
+function rowItem(app: KindedApp, row: Row, now: Date, timeZone: string) {
   let time: ListTime | null = null;
   let timeText = '';
   const rest: string[] = [];
@@ -110,15 +129,14 @@ function rowItem(app: CatalogApp & { itemKind: ScreenReadItem['kind'] }, row: Ro
 const olderThan = (time: ListTime | null, since: number, timeZone: string) =>
   time !== null && (time.precision === 'day' ? dayKey(time.at, timeZone) < dayKey(since, timeZone) : time.at < since);
 
-const withKind = (app: CatalogApp): (CatalogApp & { itemKind: ScreenReadItem['kind'] }) | null =>
-  app.itemKind === null ? null : (app as CatalogApp & { itemKind: ScreenReadItem['kind'] });
+const withKind = (app: ItemApp): KindedApp | null => (app.itemKind === null ? null : (app as KindedApp));
 
 /**
  * Items of the visible rows: the first text that reads as a time gives `at` (none: now), `from`
  * the first other text, `subject` the second one for emails, `text` the rest. Rows older than
  * `since` are dropped; at most `READ_ITEMS_MAX`. Ids are stable from one read to the next.
  */
-export function itemsFromRows(app: CatalogApp, rows: readonly Row[], now: Date, timeZone: string, since: number): ScreenReadItem[] {
+export function itemsFromRows(app: ItemApp, rows: readonly Row[], now: Date, timeZone: string, since: number): ScreenReadItem[] {
   const kinded = withKind(app);
   if (!kinded) return [];
   const items: ScreenReadItem[] = [];
@@ -162,12 +180,14 @@ const pause = (ms: number, signal: AbortSignal) =>
  */
 export async function readList(req: ReadRequest, deps: ReadDeps): Promise<ReadResult> {
   const app = req.app;
-  if (app.itemKind === null) return unavailable('error');
-  if (deps.policyOf(app.source) === 'refuse') return unavailable('refused');
+  if (app?.itemKind === null) return unavailable('error');
+  if (app && deps.policyOf(app.source) === 'refuse') return unavailable('refused');
+  const itemApp = app ?? FRONT;
   const pages = Math.min(READ_PAGES_MAX, Math.max(1, Math.trunc(req.pages)));
   const now = (deps.now ?? (() => new Date()))();
   const timeZone = deps.timeZone();
-  const turnId = `read-${randomUUID()}`;
+  const ownTurn = req.turnId === undefined;
+  const turnId = req.turnId ?? `read-${randomUUID()}`;
   const stop = new AbortController();
   const halt = () => stop.abort();
   const stopped = () => stop.signal.aborted;
@@ -180,26 +200,47 @@ export async function readList(req: ReadRequest, deps: ReadDeps): Promise<ReadRe
   let sessionId: string | null = null;
   let unwatch = () => {};
   let normalEnd = false;
-  const ok = (partial: boolean): ReadResult => ({ status: 'ok', items: [...found.values()], partial });
+  let announced = false;
+  const sources = new Set<string>(app ? [app.source] : []);
+  let localOnly = false;
+  let appName = app?.labelFr ?? '';
+  /** The front window's app, set by the first observation of a front-window read. */
+  let frontKey: string | null = null;
+  const ok = (partial: boolean): ReadResult => ({ status: 'ok', items: [...found.values()], partial, appName, sources: [...sources], localOnly });
   const cutShort = (): ReadResult => (pagesRead > 0 ? ok(true) : unavailable('interrupted'));
   const refusedOn = (obs: ScreenObservation) => sourcesOfObservation(obs).some((s) => deps.policyOf(s) === 'refuse');
-  const showsApp = (obs: ScreenObservation) => sourcesOfObservation(obs).includes(app.source);
-  const observe = (sid: string) => deps.core.request('screen.observe', { sessionId: sid, image: false, ax: true });
+  const showsApp = (obs: ScreenObservation) => {
+    if (app) return sourcesOfObservation(obs).includes(app.source);
+    const key = obs.app.bundleId ?? obs.app.name;
+    frontKey ??= key;
+    return key === frontKey;
+  };
+  const observe = async (sid: string) => {
+    const obs = await deps.core.request('screen.observe', { sessionId: sid, image: false, ax: true });
+    for (const s of sourcesOfObservation(obs)) sources.add(s);
+    if (obs.localOnly) localOnly = true;
+    if (!app && frontKey === null) appName = obs.app.name;
+    return obs;
+  };
 
   try {
     const perms = await deps.core.request('screen.permissions', {});
     if (perms.accessibility !== 'granted') return unavailable('no_permission');
     if (stopped()) return cutShort();
+    // Announced first: the bubble shows the read, and the core knows its turn before the session starts.
+    emit({ kind: 'screen', state: 'started', ...(req.announceFr ? { summary: cut(req.announceFr, 400) } : {}) });
+    announced = true;
     const start = { turnId, apps: sensitiveApps(deps.policyOf), restoreFront: true };
     sessionId = (await deps.core.request('screen.session.start', start)).sessionId;
     const sid = sessionId;
     unwatch = deps.interrupts.watch(sid, halt);
-    emit({ kind: 'screen', state: 'started', ...(req.announceFr ? { summary: cut(req.announceFr, 400) } : {}) });
     const gateDeps = { db: deps.db, policy: deps.policy(), broker: deps.broker, core: deps.core, signal: stop.signal };
 
     // Trusted start: the catalog start page (core allowlist) or the app through `apps_open`.
-    const target = app.start();
-    if (target.kind === 'url') {
+    const target = app?.start();
+    if (!target) {
+      // Front window: nothing to open.
+    } else if (target.kind === 'url') {
       await deps.core.request('screen.open_url', { sessionId: sid, url: target.url });
     } else {
       const input = { name: target.name };
@@ -226,11 +267,12 @@ export async function readList(req: ReadRequest, deps: ReadDeps): Promise<ReadRe
         const nodes = obs.ax ?? [];
         rows = rowsFromTree(nodes);
         const listShown = rows.length > 0 && nodes.some((n) => n.role === 'AXRow' || n.role === 'AXCell');
-        if (!listShown && signedOutShown(obs)) {
+        if (app && !listShown && signedOutShown(obs)) {
           normalEnd = true;
           return unavailable('not_signed_in');
         }
-        if (rows.length > 0) break;
+        // A front window shows what it shows: no list to wait for.
+        if (rows.length > 0 || !app) break;
       }
       if (Date.now() >= deadline) return unavailable('error');
       await pause(READ_POLL_MS, stop.signal);
@@ -247,7 +289,7 @@ export async function readList(req: ReadRequest, deps: ReadDeps): Promise<ReadRe
           seen.add(key);
           fresh++;
         }
-        const [item] = itemsFromRows(app, [row], now, timeZone, req.since);
+        const [item] = itemsFromRows(itemApp, [row], now, timeZone, req.since);
         if (!item) older = true;
         else if (found.size < READ_ITEMS_MAX) found.set(item.externalId, item);
       }
@@ -286,7 +328,11 @@ export async function readList(req: ReadRequest, deps: ReadDeps): Promise<ReadRe
     if (sessionId !== null) {
       const restore = normalEnd && !stopped();
       await deps.core.request('screen.session.end', { sessionId, ...(restore ? { restoreFront: true } : {}) }).catch(() => {});
+    }
+    if (announced) {
       emit({ kind: 'screen', state: 'ended' });
+      // The read's own turn is over, for the core and the bubble.
+      if (ownTurn) deps.emit({ kind: 'state', state: 'done', turnId });
     }
   }
 }
