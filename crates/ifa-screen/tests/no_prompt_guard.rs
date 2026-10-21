@@ -63,6 +63,15 @@ const EVENT_POST_APIS: &[&str] = &[
 ];
 const EVENTS_FILE: &str = "src/macos/events.rs";
 
+/// API that open an address (or a file, or another app's custom scheme): only in
+/// `src/macos/open.rs`, reached through `ScreenSession::open_url` after its https check,
+/// and in `src/macos/request.rs` (System Settings, on the owner's click).
+const OPEN_URL_APIS: &[&str] = &[
+    concat!("open", "URL"),
+    concat!("NSWorkspace", "OpenConfiguration"),
+];
+const OPEN_FILES: &[&str] = &["src/macos/open.rs", REQUEST_FILE];
+
 const MACOS_PATH: &str = concat!("mac", "os::");
 const MACOS_MODULE: &str = concat!("mac", "os");
 const DEFAULT_PREFIX: &str = concat!("default", "_");
@@ -400,6 +409,11 @@ fn prompt_apis_only_in_request_rs() {
         }
         for api in EVENT_POST_APIS {
             if rel != EVENTS_FILE && text.contains(api) {
+                offenders.push(format!("{rel} : {api}"));
+            }
+        }
+        for api in OPEN_URL_APIS {
+            if !OPEN_FILES.contains(&rel.as_str()) && text.contains(api) {
                 offenders.push(format!("{rel} : {api}"));
             }
         }

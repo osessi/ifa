@@ -974,6 +974,19 @@ pub fn host_matches(host: &str, denied: &str) -> bool {
             .is_some_and(|prefix| prefix.ends_with('.'))
 }
 
+/// Why the page at `url` may not be opened: sensitive, or a denied or `Refuse` host
+/// (`None`: allowed). An address with no checkable host is `UnknownSite`.
+pub(crate) fn url_refusal(rules: &PrivacyRules, url: &str) -> Option<PrivacyReason> {
+    match classify_url(url) {
+        Site::Sensitive => Some(PrivacyReason::SensitivePage),
+        Site::Host(h) if rules.refused_hosts().any(|d| host_matches(&h, d)) => {
+            Some(PrivacyReason::DeniedSite)
+        }
+        Site::Host(_) => None,
+        Site::Internal | Site::Unknown => Some(PrivacyReason::UnknownSite),
+    }
+}
+
 /// Règle d'hôte normalisée, sans préfixe `*.` ni `.`.
 fn normalize_rule(denied: &str) -> String {
     let denied = denied.trim();

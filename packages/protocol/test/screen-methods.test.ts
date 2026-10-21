@@ -115,6 +115,15 @@ describe('screen methods', () => {
     expect(end.safeParse({ sessionId: 's', restoreFront: 'yes' }).success).toBe(false);
   });
 
+  it('open_url_shape', () => {
+    const open = coreMethods['screen.open_url'].params;
+    expect(open.safeParse({ sessionId: 's', url: 'https://www.youtube.com/' }).success).toBe(true);
+    expect(open.safeParse({ sessionId: 's', url: '' }).success).toBe(false);
+    expect(open.safeParse({ sessionId: 's', url: 'h'.repeat(2049) }).success).toBe(false);
+    expect(open.safeParse({ sessionId: 's', url: 'https://x.example/', approval: 'a' }).success).toBe(false);
+    expect(coreMethods['screen.open_url'].result.safeParse({ ok: true }).success).toBe(true);
+  });
+
   it('screen_agent_events_and_error_codes', () => {
     expect(agentEventSchema.safeParse({ kind: 'screen', state: 'step', step: 2, summary: 'clic' }).success).toBe(true);
     expect(agentEventSchema.safeParse({ kind: 'screen', state: 'running' }).success).toBe(false);

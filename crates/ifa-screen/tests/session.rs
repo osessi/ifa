@@ -2398,3 +2398,150 @@ fn tree_url_local_while_untagged_is_stale() {
     let mut session = ScreenSession::start(screen.backends(), rules, Box::new(|| {})).unwrap();
     assert!(!session.observe(tree_only()).unwrap().local_only);
 }
+
+fn refuse_rule(hosts: &[&str]) -> ifa_screen::PrivacyRules {
+    let mut rules = FakeScreen::new().rules();
+    rules.sensitive.push(ifa_screen::SensitiveRule {
+        source: "bank".into(),
+        bundles: vec![],
+        hosts: hosts.iter().map(|h| h.to_string()).collect(),
+        names: vec![],
+        access: ifa_screen::SensitiveAccess::Refuse,
+    });
+    rules
+}
+
+fn invalid(r: ifa_screen::Result<()>) -> bool {
+    matches!(r, Err(ScreenError::InvalidInput(_)))
+}
+
+#[test]
+fn open_url_https_only() {
+    let screen = FakeScreen::new();
+    let mut session = start(&screen);
+    for url in [
+        "http://example.com/",
+        "javascript:alert(1)",
+        "file:///etc/hosts",
+        "data:text/html,<b>x</b>",
+        "https:example.com",
+        "ftp://example.com/",
+        "",
+    ] {
+        assert!(invalid(session.open_url(url)), "{url}");
+    }
+    assert!(screen.opener.opened().is_empty());
+    session
+        .open_url("https://www.youtube.com/results?search_query=awa")
+        .unwrap();
+    session
+        .open_url("HTTPS://mail.google.com/mail/u/0/#inbox")
+        .unwrap();
+    assert_eq!(
+        screen.opener.opened(),
+        vec![
+            "https://www.youtube.com/results?search_query=awa".to_string(),
+            "HTTPS://mail.google.com/mail/u/0/#inbox".to_string(),
+        ]
+    );
+}
+
+#[test]
+fn open_url_refuses_denied_and_sensitive_hosts() {
+    let screen = FakeScreen::new();
+    let mut rules = refuse_rule(&["banque.example.com"]);
+    rules.denied_hosts.push("casino.example.org".into());
+    let mut session = ScreenSession::start(screen.backends(), rules, Box::new(|| {})).unwrap();
+    for url in [
+        "https://casino.example.org/",
+        "https://www.casino.example.org/jeux",
+        "https://CASINO.example.org.:443/",
+        "https://banque.example.com/comptes",
+        "https://app.banque.example.com/",
+    ] {
+        assert_eq!(
+            session.open_url(url),
+            Err(ScreenError::PrivacyRefused(PrivacyReason::DeniedSite)),
+            "{url}"
+        );
+    }
+    assert!(screen.opener.opened().is_empty());
+    session.open_url("https://example.com/").unwrap();
+    assert_eq!(screen.opener.opened().len(), 1);
+}
+
+#[test]
+fn open_url_rejects_userinfo_and_long() {
+    let screen = FakeScreen::new();
+    let mut session = start(&screen);
+    let long = format!("https://example.com/{}", "a".repeat(2048));
+    for url in [
+        "https://user@example.com/",
+        "https://user:pass@example.com/",
+        "https://example.com@casino.example.org/",
+        "https://example.com\\@evil.example/",
+        "https:///path",
+        "https://exa mple.com/",
+        "https://example.com/a b",
+        "https://example.com/\n",
+        "https://ex%61mple.com/",
+        "https://[::1]/",
+        long.as_str(),
+    ] {
+        assert!(invalid(session.open_url(url)), "{url}");
+    }
+    assert!(screen.opener.opened().is_empty());
+    let max = format!("https://example.com/{}", "a".repeat(2048 - 20));
+    assert_eq!(max.len(), 2048);
+    session.open_url(&max).unwrap();
+}
+
+#[test]
+fn open_url_invalidates_snapshot() {
+    let screen = FakeScreen::new();
+    let mut session = start(&screen);
+    let obs = observe(&mut session);
+    let send = node_id(&obs, "Envoyer");
+    session.open_url("https://example.com/").unwrap();
+    assert_eq!(
+        session
+            .act(
+                obs.snapshot_id,
+                &ScreenAction::Click {
+                    target: Target::Element { id: send },
+                    button: MouseButton::Left,
+                    count: 1,
+                },
+                ActionRisk::Consequential,
+            )
+            .err(),
+        Some(ScreenError::StaleSnapshot)
+    );
+    // A refused address invalidates it too.
+    let obs = observe(&mut session);
+    assert!(invalid(session.open_url("http://example.com/")));
+    assert_eq!(
+        session
+            .act(obs.snapshot_id, &click_at(150.0, 150.0), ActionRisk::Input)
+            .err(),
+        Some(ScreenError::StaleSnapshot)
+    );
+}
+
+#[test]
+fn open_url_after_interrupt_refused() {
+    let screen = FakeScreen::new();
+    let mut session = start(&screen);
+    screen.watch.interrupt();
+    assert_eq!(
+        session.open_url("https://example.com/"),
+        Err(ScreenError::Interrupted)
+    );
+    let mut session = start(&screen);
+    session.cancel_flag().cancel();
+    assert_eq!(
+        session.open_url("https://example.com/"),
+        Err(ScreenError::Interrupted)
+    );
+    assert!(screen.opener.opened().is_empty());
+}

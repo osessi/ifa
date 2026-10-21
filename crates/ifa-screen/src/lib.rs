@@ -10,6 +10,7 @@ mod geometry;
 mod image;
 mod input;
 mod interrupt;
+mod open;
 mod permissions;
 mod privacy;
 mod risk;
@@ -50,6 +51,7 @@ pub use interrupt::{
     ActivityWatch, CancelFlag, InterruptConfig, InterruptDetector, ObservedEvent, ObservedKind,
     WatchGuard,
 };
+pub use open::{UrlOpener, MAX_URL_BYTES};
 pub use permissions::{PermissionProbe, PermissionRequester};
 pub use privacy::{
     find_web_areas, host_matches, privacy_verdict, AppAccess, AxElement, AxUnreadable,
@@ -73,7 +75,8 @@ pub use types::{
 };
 pub use unsupported::{
     UnsupportedActivityWatch, UnsupportedAx, UnsupportedCapture, UnsupportedDisplays,
-    UnsupportedPermissions, UnsupportedPoster, UnsupportedRequester, UnsupportedWindows,
+    UnsupportedOpener, UnsupportedPermissions, UnsupportedPoster, UnsupportedRequester,
+    UnsupportedWindows,
 };
 
 /// Erreurs du contrôle de la machine. Messages rédigés par le cœur, en
@@ -249,6 +252,19 @@ pub fn default_keyboard_layout() -> Result<Box<dyn KeyboardLayout>> {
     }
 }
 
+/// Opens an https address in the owner's default browser (through `NSWorkspace`). No
+/// permission needed, so no prompt.
+pub fn default_url_opener() -> Box<dyn UrlOpener> {
+    #[cfg(target_os = "macos")]
+    {
+        Box::new(macos::open::MacOpener)
+    }
+    #[cfg(not(target_os = "macos"))]
+    {
+        Box::new(UnsupportedOpener)
+    }
+}
+
 /// Tout le contrôle de la machine du système courant, pour une session
 /// ([`ScreenSession::start`]) : à rappeler pour chaque session. La
 /// disposition du clavier n'est lue qu'au premier raccourci (lecture sur le
@@ -269,6 +285,7 @@ pub fn default_screen() -> ScreenBackends {
                 Ok(Box::new(macos::layout::MacLayout::current()?) as Box<dyn KeyboardLayout>)
             })),
             watch: Arc::new(macos::tap::MacTapWatch),
+            opener: Arc::new(macos::open::MacOpener),
             clock: Arc::new(SystemClock::new()),
         }
     }
@@ -283,6 +300,7 @@ pub fn default_screen() -> ScreenBackends {
             poster: Arc::new(UnsupportedPoster),
             layout: Arc::new(session::LazyLayout::new(|| Err(ScreenError::Unsupported))),
             watch: Arc::new(UnsupportedActivityWatch),
+            opener: Arc::new(UnsupportedOpener),
             clock: Arc::new(SystemClock::new()),
         }
     }

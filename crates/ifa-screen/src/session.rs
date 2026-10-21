@@ -144,6 +144,8 @@ pub struct ScreenBackends {
     pub poster: Arc<dyn EventPoster>,
     pub layout: Arc<dyn KeyboardLayout>,
     pub watch: Arc<dyn ActivityWatch>,
+    /// Opens trusted starts in the default browser ([`ScreenSession::open_url`]).
+    pub opener: Arc<dyn crate::open::UrlOpener>,
     pub clock: Arc<dyn SessionClock>,
 }
 
@@ -578,6 +580,18 @@ impl ScreenSession {
         if !self.cancel.is_cancelled() {
             self.restore_front();
         }
+    }
+
+    /// Opens `url` in the owner's default browser (a trusted start, never a model action):
+    /// `Interrupted` once the session is cancelled; `InvalidInput` unless https, at most
+    /// [`crate::MAX_URL_BYTES`], no userinfo and a valid host; `PrivacyRefused` for a denied,
+    /// refused or sensitive page. Nothing is opened on a refusal. The current snapshot is
+    /// stale afterwards, even on failure (the front window is about to change).
+    pub fn open_url(&mut self, url: &str) -> Result<()> {
+        self.current = None;
+        self.ensure_not_cancelled()?;
+        crate::open::check_open_url(url, &self.rules)?;
+        self.b.opener.open(url)
     }
 
     /// Observe l'écran, dans cet ordre :

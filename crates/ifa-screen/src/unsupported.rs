@@ -80,6 +80,16 @@ impl ActivityWatch for UnsupportedActivityWatch {
     }
 }
 
+/// Opening an address is not supported: `Unsupported`.
+#[derive(Debug, Default, Clone, Copy)]
+pub struct UnsupportedOpener;
+
+impl crate::open::UrlOpener for UnsupportedOpener {
+    fn open(&self, _url: &str) -> Result<()> {
+        Err(ScreenError::Unsupported)
+    }
+}
+
 /// Accessibilité impossible : `Unsupported`.
 #[derive(Debug, Default, Clone, Copy)]
 pub struct UnsupportedAx;

@@ -293,6 +293,16 @@ export const coreMethods = {
       axTruncated: z.boolean(),
     }),
   },
+  /**
+   * Opens an https address in the owner's default browser: a trusted start (catalog address or
+   * the owner's explicit `url`), never a model action. The core refuses anything but https, userinfo,
+   * an invalid host, denied, refused and sensitive pages. No approval (navigation); the latest
+   * snapshot is stale afterwards.
+   */
+  'screen.open_url': {
+    params: z.object({ sessionId, url: z.string().min(1).max(2048) }).strict(),
+    result: ok,
+  },
   /** Risk of an action as the core classifies it. */
   'screen.classify': {
     params: z.object({ sessionId, snapshotId, action: screenActionSchema }).strict(),

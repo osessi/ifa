@@ -806,6 +806,7 @@ impl ScreenApi {
                 Ok(json!({ "ok": true }))
             }
             "screen.observe" => self.observe(params, &apps()).await,
+            "screen.open_url" => self.open_url(params, &apps()).await,
             "screen.classify" => self.classify(params).await,
             "screen.act" => self.act(params, approvals).await,
             "screen.fill_credential" => self.fill_credential(params, approvals).await,
@@ -972,6 +973,32 @@ impl ScreenApi {
                 image: obs.image,
             });
             Ok(result)
+        })
+        .await
+    }
+
+    /// A trusted start (catalog address or the owner's explicit `url`), checked by the
+    /// session: https only, no userinfo, denied and sensitive pages refused. No approval
+    /// (navigation); the snapshot is stale afterwards.
+    async fn open_url(
+        &self,
+        params: Value,
+        denied_apps: &DeniedApps,
+    ) -> Result<Value, InboundError> {
+        #[derive(Deserialize)]
+        #[serde(rename_all = "camelCase", deny_unknown_fields)]
+        struct P {
+            session_id: String,
+            url: String,
+        }
+        let P { session_id, url } = parse(params)?;
+        self.rules(denied_apps)?;
+        self.on_session(session_id, move |active| {
+            active.snapshot = None;
+            active.session.open_url(&url).map_err(screen_error)?;
+            // Never the address: it may name a person or a search.
+            log::info!("screen url opened");
+            Ok(json!({ "ok": true }))
         })
         .await
     }
@@ -2182,6 +2209,56 @@ mod tests {
         assert_eq!(rules.denied_hosts, ["banque.example"]);
         assert_eq!(rules.denied_bundles, ["com.x.y"]);
         assert_eq!(rules.own_pid, FAKE_IFA_PID);
+    }
+
+    #[tokio::test]
+    async fn open_url_checked_by_the_core() {
+        let h = harness();
+        h.api
+            .screen()
+            .save_denied_sites(vec!["banque.example".into()])
+            .await
+            .unwrap();
+        let session = h.start().await;
+        let open = |url: &str| json!({ "sessionId": session, "url": url });
+        let obs = h.observe(&session).await;
+        h.call("screen.open_url", open("https://www.youtube.com/"))
+            .await
+            .unwrap();
+        assert_eq!(h.screen.opener.opened(), ["https://www.youtube.com/"]);
+        // The snapshot observed before is stale.
+        let send = node_id(&obs, "Envoyer");
+        assert_eq!(
+            h.call("screen.act", act_params(&session, &obs, &press(send)))
+                .await
+                .unwrap_err()
+                .code,
+            SCREEN_STALE
+        );
+        assert_eq!(
+            h.call("screen.open_url", open("http://www.youtube.com/"))
+                .await
+                .unwrap_err()
+                .code,
+            invalid_params().code
+        );
+        let err = h
+            .call("screen.open_url", open("https://www.banque.example/"))
+            .await
+            .unwrap_err();
+        assert_eq!(err.code, SCREEN_PRIVACY);
+        assert_eq!(err.data, Some(json!({ "reason": "deniedSite" })));
+        assert_eq!(
+            h.call(
+                "screen.open_url",
+                json!({ "sessionId": "other", "url": "https://example.com/" })
+            )
+            .await
+            .unwrap_err()
+            .code,
+            SCREEN_STALE
+        );
+        assert_eq!(h.screen.opener.opened().len(), 1);
     }
 
     #[tokio::test]

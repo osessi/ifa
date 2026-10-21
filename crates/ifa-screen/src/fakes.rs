@@ -307,6 +307,26 @@ impl crate::input::EventPoster for RecordingPoster {
     }
 }
 
+/// Address opener that records each address instead of opening it.
+#[derive(Debug, Default)]
+pub struct RecordingOpener {
+    opened: Mutex<Vec<String>>,
+}
+
+impl RecordingOpener {
+    /// Addresses opened, in order.
+    pub fn opened(&self) -> Vec<String> {
+        self.opened.lock().unwrap().clone()
+    }
+}
+
+impl crate::open::UrlOpener for RecordingOpener {
+    fn open(&self, url: &str) -> Result<()> {
+        self.opened.lock().unwrap().push(url.to_string());
+        Ok(())
+    }
+}
+
 /// Disposition du clavier simulée : caractère → code de touche.
 #[derive(Debug, Clone, Default)]
 pub struct FakeLayout {
@@ -865,6 +885,7 @@ pub struct FakeScreen {
     pub poster: std::sync::Arc<RecordingPoster>,
     pub layout: std::sync::Arc<FakeLayout>,
     pub watch: std::sync::Arc<FakeActivityWatch>,
+    pub opener: std::sync::Arc<RecordingOpener>,
     pub clock: std::sync::Arc<FakeClock>,
     pub refs: FakeScreenRefs,
     reaction: ReactionSlot,
@@ -989,6 +1010,7 @@ impl FakeScreen {
             poster: std::sync::Arc::new(RecordingPoster::new(Point { x: 0.0, y: 0.0 })),
             layout: std::sync::Arc::new(FakeLayout::us()),
             watch: std::sync::Arc::new(FakeActivityWatch::new()),
+            opener: std::sync::Arc::new(RecordingOpener::default()),
             clock: std::sync::Arc::new(FakeClock::new()),
             refs: FakeScreenRefs {
                 window,
@@ -1057,6 +1079,7 @@ impl FakeScreen {
             }),
             layout: self.layout.clone(),
             watch: self.watch.clone(),
+            opener: self.opener.clone(),
             clock: Arc::new(ReactingClock {
                 inner: self.clock.clone(),
                 reaction: self.reaction.clone(),
