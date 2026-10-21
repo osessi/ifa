@@ -86,8 +86,7 @@ describe('Legba for tap, hotkey and event triggers', () => {
     for (const t of ['text', 'voice', 'shortcut', 'tap', 'hotkey'] as const) expect(ownerAbsent(t)).toBe(false);
   });
 
-  // Needs step 6's owner-absent gate path (`{verdict:'refused', reason:'owner_absent'}`): enabled at the step 6 merge.
-  it.skip('event_turn_is_owner_absent', async () => {
+  it('event_turn_is_owner_absent', async () => {
     for (const trigger of ['event', 'schedule'] as const) {
       const { h, result } = await runWith('note_write', trigger);
       expect(confirms(h)).toHaveLength(0);
