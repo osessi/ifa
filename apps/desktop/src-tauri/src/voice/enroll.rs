@@ -30,6 +30,16 @@ const WAKE_PRE_ROLL_MS: u32 = 1_500;
 
 type Window = [OwwEmbedding; OWW_WINDOW];
 
+/// Mic level sent during the takes: every 3 frames (≈ 100 ms), 0 at −60 dBFS, 1 at 0 dBFS.
+const LEVEL_EVERY_FRAMES: usize = 3;
+const LEVEL_FLOOR_DB: f32 = -60.0;
+
+fn level(frame: &[f32]) -> f32 {
+    let rms = (frame.iter().map(|v| v * v).sum::<f32>() / frame.len() as f32).sqrt();
+    let db = 20.0 * rms.max(1e-9).log10();
+    (1.0 - db / LEVEL_FLOOR_DB).clamp(0.0, 1.0)
+}
+
 /// Nature d'une phrase d'essai.
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Deserialize, Serialize)]
 #[serde(rename_all = "camelCase")]
@@ -121,6 +131,15 @@ pub enum EnrollEvent {
         total: usize,
         retry: bool,
     },
+    /// The « Ifa » take `index` was judged: `heard` by the model, or not (nothing said too).
+    WakeHeard {
+        index: usize,
+        heard: bool,
+    },
+    /// Mic level 0..1 while an « Ifa » take is awaited.
+    Level {
+        level: f32,
+    },
     /// Tout est enregistré : `voice_enroll_finish` peut calculer l'empreinte.
     Captured,
     Failed {
@@ -187,7 +206,9 @@ fn next(source: &mut dyn AudioSource, gate: &mut EnergyGate) -> Result<[f32; FRA
 }
 
 /// Next segment of `segmenter`; [`EnrollError::PhraseTimeout`] after
-/// [`EnrollCfg::phrase_timeout_ms`] without one.
+/// [`EnrollCfg::phrase_timeout_ms`] without one. With `levels`, the mic level is sent
+/// ([`EnrollEvent::Level`]).
+#[allow(clippy::too_many_arguments)]
 fn next_segment(
     source: &mut dyn AudioSource,
     vad: &mut dyn ProbSource,
@@ -196,6 +217,7 @@ fn next_segment(
     cfg: &EnrollCfg,
     cancel: &AtomicBool,
     index: usize,
+    levels: Option<&dyn Fn(EnrollEvent)>,
 ) -> Result<Segment, EnrollError> {
     let mut waited_ms = 0u64;
     loop {
@@ -203,6 +225,13 @@ fn next_segment(
             return Err(EnrollError::Cancelled);
         }
         let frame = next(source, gate)?;
+        if let Some(emit) =
+            levels.filter(|_| waited_ms.is_multiple_of(LEVEL_EVERY_FRAMES as u64 * FRAME_MS))
+        {
+            emit(EnrollEvent::Level {
+                level: level(&frame),
+            });
+        }
         waited_ms += FRAME_MS;
         if waited_ms > cfg.phrase_timeout_ms {
             return Err(EnrollError::PhraseTimeout(index));
@@ -244,9 +273,25 @@ fn wake_takes(
             });
             vad.reset();
             let mut segmenter = Segmenter::new(takes_cfg);
-            let take = match next_segment(source, vad, gate, &mut segmenter, cfg, cancel, index) {
+            let take = next_segment(
+                source,
+                vad,
+                gate,
+                &mut segmenter,
+                cfg,
+                cancel,
+                index,
+                Some(emit),
+            );
+            let take = match take {
                 Ok(take) => take,
-                Err(EnrollError::PhraseTimeout(_)) => continue,
+                Err(EnrollError::PhraseTimeout(_)) => {
+                    emit(EnrollEvent::WakeHeard {
+                        index,
+                        heard: false,
+                    });
+                    continue;
+                }
                 Err(e) => return Err(e),
             };
             let mut windows = match wake_windows(features.as_mut(), ifa.as_mut(), &take.pcm) {
@@ -257,10 +302,14 @@ fn wake_takes(
                 }
             };
             windows.sort_by(|a, b| b.0.total_cmp(&a.0));
-            if windows
+            let take_heard = windows
                 .first()
-                .is_some_and(|(score, _)| *score >= threshold)
-            {
+                .is_some_and(|(score, _)| *score >= threshold);
+            emit(EnrollEvent::WakeHeard {
+                index,
+                heard: take_heard,
+            });
+            if take_heard {
                 heard += 1;
                 positives.extend(
                     windows
@@ -359,8 +408,16 @@ pub fn capture(
             false => cfg.phrases,
         });
         let pcm = loop {
-            let mut segment =
-                next_segment(source, vad, &mut gate, &mut segmenter, cfg, cancel, index)?;
+            let mut segment = next_segment(
+                source,
+                vad,
+                &mut gate,
+                &mut segmenter,
+                cfg,
+                cancel,
+                index,
+                None,
+            )?;
             if wake_negative {
                 let start = segment.speech_start.saturating_sub(phrase_pre_roll);
                 stop_streams.push(segment.pcm.clone());
@@ -573,6 +630,17 @@ mod tests {
                 },
                 json!({ "kind": "wakeTake", "index": 2, "total": 5, "retry": true }),
             ),
+            (
+                EnrollEvent::WakeHeard {
+                    index: 2,
+                    heard: false,
+                },
+                json!({ "kind": "wakeHeard", "index": 2, "heard": false }),
+            ),
+            (
+                EnrollEvent::Level { level: 0.5 },
+                json!({ "kind": "level", "level": 0.5 }),
+            ),
             (EnrollEvent::Captured, json!({ "kind": "captured" })),
             (
                 EnrollEvent::Failed {
@@ -704,6 +772,15 @@ mod tests {
         frames.into()
     }
 
+    fn heard_events(log: &[EnrollEvent]) -> Vec<bool> {
+        log.iter()
+            .filter_map(|e| match e {
+                EnrollEvent::WakeHeard { heard, .. } => Some(*heard),
+                _ => None,
+            })
+            .collect()
+    }
+
     fn wake_events(log: &[EnrollEvent]) -> Vec<(usize, bool)> {
         log.iter()
             .filter_map(|e| match e {
@@ -730,6 +807,27 @@ mod tests {
         let log = log.into_inner().unwrap();
         let takes: Vec<(usize, bool)> = (0..5).map(|i| (i, false)).collect();
         assert_eq!(wake_events(&log), takes, "after the phrases, five takes");
+        assert_eq!(heard_events(&log), [true; 5], "each take is judged");
+        let levels: Vec<f32> = log
+            .iter()
+            .filter_map(|e| match e {
+                EnrollEvent::Level { level } => Some(*level),
+                _ => None,
+            })
+            .collect();
+        assert!(levels.iter().all(|l| (0.0..=1.0).contains(l)));
+        assert!(levels.iter().any(|l| *l > 0.5), "the voice moves the level");
+        assert!(levels.iter().any(|l| *l < 0.1), "silence does not");
+        let first_take = log
+            .iter()
+            .position(|e| matches!(e, EnrollEvent::WakeTake { .. }))
+            .unwrap();
+        assert!(
+            !log[..first_take]
+                .iter()
+                .any(|e| matches!(e, EnrollEvent::Level { .. })),
+            "the level is only sent during the takes"
+        );
         assert_eq!(log.last(), Some(&EnrollEvent::Captured));
         assert_eq!(captured.wake_pos.len(), 5 * WAKE_WINDOWS_PER_TAKE);
         // The calibration gets the same phrases as without the wake models.
@@ -806,6 +904,7 @@ mod tests {
             2 * WAKE_TAKES,
             "each take times out"
         );
+        assert_eq!(heard_events(&log), [false; 2 * WAKE_TAKES]);
         assert_eq!(log.last(), Some(&EnrollEvent::Captured));
         assert!(captured.wake_pos.is_empty(), "no verifier");
         assert!(!captured.free.is_empty());
@@ -832,6 +931,7 @@ mod tests {
             .chain((0..5).map(|i| (i, true)))
             .collect();
         assert_eq!(wake_events(&log), takes, "a second round, then no more");
+        assert_eq!(heard_events(&log), [false; 10]);
         assert_eq!(log.last(), Some(&EnrollEvent::Captured));
         assert!(captured.wake_pos.is_empty(), "no verifier");
     }
