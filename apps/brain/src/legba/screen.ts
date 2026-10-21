@@ -75,7 +75,8 @@ export class ScreenSessionState {
  * financial always asks Touch ID. A read-only session runs navigate steps without a card whatever
  * the trigger (nothing untrusted decides its steps) and refuses anything else without asking.
  * An automation run whose grant the core holds (`standingGrant`) skips the first-action card for
- * navigate and input steps: the core ends its session on any action outside the grant's app.
+ * navigate and input `screen.act` steps only (see `openAppDecision`): the core ends its session
+ * on any action outside the grant's app.
  */
 export function screenDecision(
   risk: ScreenRisk,
@@ -85,6 +86,15 @@ export function screenDecision(
   if (risk === 'financial') return 'biometric';
   if (risk === 'consequential') return 'confirm';
   return USER_TRIGGERS.has(ctx.trigger) || !ctx.firstAction || ctx.standingGrant === true ? 'allow' : 'confirm';
+}
+
+/**
+ * Opening an app (the model's `open_app` or a run's start step): a navigate step under the
+ * owner-absent rule. A standing grant never waives it: the core checks the grant's keys only on
+ * `screen.act`, and ends a granted session on any app outside them.
+ */
+export function openAppDecision(session: ScreenSessionState): ScreenDecision {
+  return screenDecision('navigate', { trigger: session.trigger, firstAction: session.firstAction, readOnly: session.readOnly });
 }
 
 /** What the audit sees of a screen action: kind, risk, target label (80 chars), typed length only. */

@@ -4,7 +4,7 @@ import { z } from 'zod';
 import type { ScreenAction } from '@ifa/protocol';
 import { openDatabase, type Db } from '../src/db/open.js';
 import type { GateCall } from '../src/legba/gate.js';
-import { screenDecision } from '../src/legba/screen.js';
+import { ScreenSessionState, openAppDecision, screenDecision } from '../src/legba/screen.js';
 import { CATALOG } from '../src/tasks/catalog.js';
 import { createSendGrant, revokeSendGrant, standingApproval, syncSendGrants } from '../src/tasks/grants.js';
 import type { ToolSpec } from '../src/tools/types.js';
@@ -125,5 +125,14 @@ describe('standing send grants', () => {
     // A send still goes through Legba (the standing check); payments still ask Touch ID.
     expect(screenDecision('consequential', { ...ctx, standingGrant: true })).toBe('confirm');
     expect(screenDecision('financial', { ...ctx, standingGrant: true })).toBe('biometric');
+  });
+
+  it('granted_run_open_app_still_confirms', () => {
+    // Opening an app (the model's open_app, or the run's start) keeps the owner-absent rule.
+    expect(openAppDecision(new ScreenSessionState('schedule', { standingGrant: true }))).toBe('confirm');
+    expect(openAppDecision(new ScreenSessionState('text', { standingGrant: true }))).toBe('allow');
+    const acted = new ScreenSessionState('schedule', { standingGrant: true });
+    acted.markActed();
+    expect(openAppDecision(acted)).toBe('allow');
   });
 });

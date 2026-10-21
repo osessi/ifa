@@ -857,3 +857,34 @@ async fn voice_never_answers_grant_card() {
     assert_eq!(r.unwrap_err().code, GRANT_REFUSED);
     assert!(vault_entry(&h, "a1").is_none());
 }
+
+#[tokio::test]
+async fn granted_run_opens_only_apps_of_its_keys() {
+    let h = harness();
+    h.screen.add_chat("Maman");
+    grant_maman(&h).await;
+    let open = |target: Value| h.call("system.open", json!({ "target": target }));
+    // The grant's own app opens; the session goes on.
+    let (session, _) = start_run(&h, "a1", "r1").await;
+    open(json!({ "kind": "app", "name": "Éditeur" }))
+        .await
+        .unwrap();
+    assert!(h.api.screen().is_live(&session));
+    // Any other app, file or folder ends the granted session, and nothing opens.
+    for target in [
+        json!({ "kind": "app", "name": "Notes" }),
+        json!({ "kind": "path", "path": "/h/a.txt" }),
+        json!({ "kind": "reveal", "path": "/h/a.txt" }),
+    ] {
+        let (session, _) = start_run(&h, "a1", "r1").await;
+        let err = open(target.clone()).await.unwrap_err();
+        assert_eq!(err.data.unwrap()["reason"], "outside_grant_app", "{target}");
+        assert!(!h.api.screen().is_live(&session), "{target}");
+    }
+    // Outside a granted session, apps open as before.
+    let (session, _) = start_run(&h, "a2", "r1").await;
+    open(json!({ "kind": "app", "name": "Notes" }))
+        .await
+        .unwrap();
+    assert!(h.api.screen().is_live(&session));
+}

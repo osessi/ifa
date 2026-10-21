@@ -921,6 +921,12 @@ impl CoreApi {
                 }
                 let P { target } = parse(params)?;
                 let was_revealed = |o: OpenOutcome| o == OpenOutcome::Revealed;
+                // An automation's granted session opens only the apps its grant names.
+                let outside_grant = || InboundError {
+                    code: crate::screen_api::SCREEN_PRIVACY,
+                    message: "application hors de l'envoi automatique".into(),
+                    data: Some(json!({ "reason": "outside_grant_app" })),
+                };
                 let revealed = match target {
                     // Le cœur revérifie l'application résolue contre sa propre liste d'interdits,
                     // puis lance ce bundle-là : le nom n'est pas résolu une seconde fois.
@@ -929,11 +935,17 @@ impl CoreApi {
                         self.check_app_allowed("")?;
                         let app = self.resolve_app(name).await?;
                         self.check_app_allowed(&app.bundle_id)?;
+                        if self.screen.open_outside_grant(Some(&app.bundle_id)) {
+                            return Err(outside_grant());
+                        }
                         blocking(move || sys.launch_app(&app).map(was_revealed)).await?
                     }
                     // L'application validée qui ouvrirait le fichier est elle aussi soumise à la
                     // liste ; liste indisponible : montré seulement.
                     OpenTarget::Path { path } => {
+                        if self.screen.open_outside_grant(None) {
+                            return Err(outside_grant());
+                        }
                         let denied = self.denied_apps();
                         blocking(move || {
                             match denied {
@@ -945,6 +957,9 @@ impl CoreApi {
                         .await?
                     }
                     target @ OpenTarget::Reveal { .. } => {
+                        if self.screen.open_outside_grant(None) {
+                            return Err(outside_grant());
+                        }
                         blocking(move || sys.open(&target).map(was_revealed)).await?
                     }
                 };

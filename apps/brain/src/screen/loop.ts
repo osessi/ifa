@@ -9,9 +9,9 @@ import type { LegbaPolicy } from '../legba/policy.js';
 import {
   ScreenSessionState,
   admitObservation,
+  openAppDecision,
   pauseOnSuspicious,
   scanScreenContent,
-  screenDecision,
   screenGate,
   type ScreenObservation,
   type ScreenTrigger,
@@ -412,7 +412,7 @@ export async function runScreenTask(task: ScreenTask, deps: ScreenDeps): Promise
       } else {
         // Like the model's open_app: a navigate step, with step 3's denied apps.
         const input = { name: start.name };
-        const confirm = screenDecision('navigate', session) === 'confirm';
+        const confirm = openAppDecision(session) === 'confirm';
         const verdict = await gate({ turnId: task.turnId, callId, spec: deps.appsOpen, input, trigger: task.trigger, tainted: confirm }, gateDeps);
         if (stopped()) return stoppedResult();
         if (verdict.verdict !== 'run') return result('refused', SCREEN_RESULT_FR.refused);
@@ -450,7 +450,7 @@ export async function runScreenTask(task: ScreenTask, deps: ScreenDeps): Promise
         case 'open_app': {
           const summary = SCREEN_STEP_SUMMARY_FR.open_app(action.name);
           // An app is opened like a navigate step (screen table), with step 3's denied apps.
-          const confirm = screenDecision('navigate', session) === 'confirm';
+          const confirm = openAppDecision(session) === 'confirm';
           const input = { name: action.name };
           const verdict = await gate({ turnId: task.turnId, callId, spec: deps.appsOpen, input, trigger: task.trigger, tainted: confirm }, gateDeps);
           if (verdict.verdict !== 'run') return refusedBy(verdict.verdict, summary);

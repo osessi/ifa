@@ -307,6 +307,8 @@ struct Current {
     cancel: CancelFlag,
     /// Legba paused the session on suspicious content: no standing grant applies any more.
     paused: bool,
+    /// Keys of the session's standing send grant: `system.open` may open only these apps.
+    grant_keys: Option<Vec<String>>,
 }
 
 /// Interruptions the owner made: no new session for an interrupted turn, nor before the owner
@@ -859,6 +861,20 @@ impl ScreenApi {
         self.shared.end(None);
     }
 
+    /// `system.open` of `bundle_id` (`None`: a file or folder) during an automation's granted
+    /// session: anything the grant's keys do not name ends that session (refused, true).
+    pub(crate) fn open_outside_grant(&self, bundle_id: Option<&str>) -> bool {
+        let outside = lock(&self.shared.current).as_ref().and_then(|c| {
+            let keys = c.grant_keys.as_ref()?;
+            let covered = bundle_id.is_some_and(|b| keys.contains(&b.to_lowercase()));
+            (!covered).then(|| c.id.clone())
+        });
+        let Some(id) = outside else { return false };
+        self.shared.end(Some(&id));
+        log::info!("automation session ended: app outside its grant opened");
+        true
+    }
+
     /// Renders `src` on a blocking thread and hands the preview to `done`. One preview at a
     /// time: while one renders, others are skipped (the card shows without it).
     pub fn spawn_preview(&self, src: PreviewSource, done: impl FnOnce(Value) + Send + 'static) {
@@ -1006,6 +1022,7 @@ impl ScreenApi {
             None => None,
         };
         let standing = grant.is_some();
+        let grant_keys = grant.as_ref().map(|g| g.keys.clone());
         // Read first: rules changed or a Stop after this point refuse the session below.
         let gen = self.shared.rules_gen.load(Ordering::SeqCst);
         let interrupts = {
@@ -1058,6 +1075,7 @@ impl ScreenApi {
                 turn_id,
                 cancel: session.cancel_flag(),
                 paused: false,
+                grant_keys,
             });
             if let Some(previous) = previous {
                 previous.cancel.cancel();
