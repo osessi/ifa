@@ -1,4 +1,4 @@
-//! Textes français dont le cœur a besoin (salut, phrases d'enrôlement, titre de la fenêtre d'enrôlement,
+//! Textes français dont le cœur a besoin (phrases d'enrôlement, titre de la fenêtre d'enrôlement,
 //! raison de l'authentification). Tous viennent de `apps/desktop/src/i18n/fr.json`, la seule
 //! source des textes de l'interface.
 
@@ -10,7 +10,6 @@ pub(crate) const FR_JSON: &str = include_str!("../../../src/i18n/fr.json");
 
 #[derive(Deserialize)]
 pub(crate) struct FrVoice {
-    pub greeting: String,
     #[serde(rename = "impostorPhrases")]
     pub impostor_phrases: Vec<String>,
     pub enroll: FrEnroll,
@@ -42,11 +41,6 @@ pub(crate) fn fr() -> &'static FrVoice {
             .expect("fr.json : section voice valide")
             .voice
     })
-}
-
-/// Salut du démarrage (spec §11).
-pub fn greeting_text() -> &'static str {
-    &fr().greeting
 }
 
 /// Titre de la fenêtre d'enrôlement.

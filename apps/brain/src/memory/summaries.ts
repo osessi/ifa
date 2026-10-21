@@ -26,8 +26,17 @@ export interface SummaryDeps {
   signal: AbortSignal;
   now: () => number;
   timeZone: string;
-  /** Extra sections of a day (tasks and reminders of step 6), given to the model as data. */
-  sections?: ((day: string) => string | null)[];
+  /**
+   * Extra sections of a day (tasks and reminders of step 6), given to the model as data. Their flags fold into the
+   * summary's: a local-only section keeps the whole summary off online models, a tainted one taints it.
+   */
+  sections?: ((day: string) => SummarySection | null)[];
+}
+
+export interface SummarySection {
+  text: string;
+  localOnly: boolean;
+  tainted: boolean;
 }
 
 export type SummaryOutcome = 'created' | 'empty' | 'waiting_local' | 'retry';
@@ -309,6 +318,7 @@ export async function generateDaily(day: string, deps: SummaryDeps): Promise<Sum
   const inputs: Block[] = [
     ...episodes.map((e) => ({ text: e.title, localOnly: e.localOnly === 1, tainted: e.tainted === 1 })),
     ...facts.map((f) => ({ text: f.statement, localOnly: f.localOnly === 1, tainted: f.tainted === 1 })),
+    ...sections,
   ];
 
   if (episodes.length === 0 && facts.length === 0 && sections.length === 0) {
@@ -336,7 +346,7 @@ export async function generateDaily(day: string, deps: SummaryDeps): Promise<Sum
       [
         ...episodes.map((e) => ({ source: 'memory_episode', content: `${e.title}\n${Array.from(redact(e.content)).slice(0, EXCERPT).join('')}` })),
         ...(facts.length > 0 ? [{ source: 'memory_facts', content: facts.map((f) => `- ${f.statement}`).join('\n') }] : []),
-        ...sections.map((content) => ({ source: 'memory_section', content })),
+        ...sections.map((section) => ({ source: 'memory_section', content: section.text })),
       ],
       online ? BUDGET.online : BUDGET.local,
     );

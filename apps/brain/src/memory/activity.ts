@@ -138,8 +138,3 @@ function appTimes(db: Db, range: { from: number; to: number }): { app: string; b
     )
     .all(range) as { app: string; bundleId: string; ms: number }[];
 }
-
-/** Deletes sessions that ended more than `retentionDays` ago; returns rows removed. */
-export function pruneActivity(db: Db, now: number, retentionDays: number): number {
-  return db.raw.prepare('DELETE FROM activity WHERE ended_at < ?').run(now - retentionDays * DAY_MS).changes;
-}

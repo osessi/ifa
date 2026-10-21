@@ -101,6 +101,7 @@
     "tabs": {
       "models": "Modèles",
       "voice": "Voix",
+      "daily": "Quotidien",
       "general": "Général",
       "screen": "Contrôle de la machine",
       "security": "Sécurité",
@@ -276,6 +277,93 @@
       "none": "aucune",
       "unavailable": "Liste indisponible : par sécurité, Ifa n’ouvre aucune application."
     },
+    "calendar": {
+      "usageDescription": "Ifa lit les événements de votre calendrier pour vous les rappeler et préparer le résumé de votre journée. Il n’y change rien."
+    },
+    "daily": {
+      "you": "Vous",
+      "firstName": "Prénom",
+      "firstNameInvalid": "Prénom refusé : des lettres, espaces, apostrophes ou tirets, 40 au plus.",
+      "homeCity": "Ville",
+      "homeCityHint": "Pour la météo du récapitulatif et des questions sans ville.",
+      "homeCityInvalid": "Ville refusée : des lettres, espaces, apostrophes, tirets ou points, 80 au plus.",
+      "duration": { "none": "Aucune", "min": "{n} min", "h": "{h} h", "hm": "{h} h {m}" },
+      "greeting": "Saluer au démarrage",
+      "recap": {
+        "title": "Récapitulatif",
+        "enabled": "Récapitulatif à la première session de la journée",
+        "dayStart": "La journée commence à",
+        "spokenMax": "Éléments lus à voix haute",
+        "sources": "Sources du récapitulatif",
+        "notes": {
+          "needs_screen_control": "Disponible avec le contrôle de l’écran",
+          "refused": "Refusée dans Sécurité › Applications sensibles",
+          "no_home_city": "Ville non renseignée",
+          "no_calendar": "Aucun agenda choisi"
+        }
+      },
+      "calendar": {
+        "title": "Agenda",
+        "hint": "Choisissez d’abord d’où Ifa lit votre agenda. Rien n’est lu tant que rien n’est coché.",
+        "macos": "Calendrier de macOS",
+        "macosHint": "Les agendas Google, iCloud ou Exchange ajoutés dans Réglages Système › Comptes Internet y apparaissent automatiquement, sans clé ni connexion supplémentaire.",
+        "googleWeb": "Google Agenda dans le navigateur",
+        "googleWebHint": "Lu par le contrôle de l’écran (bientôt disponible)",
+        "request": "Autoriser l’accès au Calendrier",
+        "status": {
+          "granted": "Accès au Calendrier autorisé.",
+          "denied": "Accès refusé : autorisez Ifa dans Réglages Système › Confidentialité et sécurité › Calendriers.",
+          "not_determined": "Ifa n’a pas encore accès au Calendrier.",
+          "restricted": "Accès bloqué par une restriction de ce Mac.",
+          "unsupported": "Calendrier indisponible sur ce système."
+        }
+      },
+      "reminders": {
+        "title": "Rappels",
+        "prealert": "Pré-alerte",
+        "channel": "Canal",
+        "channels": {
+          "both": "Bulle et voix",
+          "bubble": "Bulle",
+          "voice": "Voix"
+        },
+        "repeat": "Répéter toutes les",
+        "untilDone": "Répéter jusqu’à validation",
+        "maxRepeats": "Nombre de répétitions"
+      }
+    },
+    "notify": {
+      "title": "Notifications",
+      "hint": "Comment Ifa vous signale ce qui arrive, source par source.",
+      "channels": {
+        "voice": "Voix",
+        "bubble": "Bulle",
+        "recap": "Récapitulatif",
+        "off": "Désactivé"
+      },
+      "intrusive": "Peut être intrusif",
+      "autoQuiet": "Silence automatique",
+      "autoQuietHint": "Rien n’est annoncé pendant que la caméra tourne, qu’une app est en plein écran ou qu’un écran est enregistré : tout attend la fin.",
+      "quietApps": "Applications d’enregistrement",
+      "quietAppsHint": "Un identifiant par ligne (com.exemple.app). Vide : OBS, Cap, Loom, ScreenFlow et Camtasia. Remplie, la liste les remplace.",
+      "quietAppsInvalid": "Identifiants refusés : {ids}"
+    },
+    "sensitive": {
+      "title": "Applications sensibles",
+      "hint": "Pour chaque source, ce que les modèles peuvent en recevoir.",
+      "policies": {
+        "online": "Modèle en ligne",
+        "local": "Modèle local",
+        "refuse": "Refuser"
+      },
+      "explain": {
+        "online": "Modèle en ligne : le contenu peut partir vers le modèle choisi dans Modèles.",
+        "local": "Modèle local : le contenu ne quitte pas ce Mac, seul le modèle local le lit.",
+        "refuse": "Refuser : Ifa ne lit jamais cette source."
+      },
+      "default": "par défaut",
+      "otherApps": "Pour toute autre application : Applications interdites"
+    },
     "screen": {
       "permissions": {
         "title": "Autorisations",
@@ -410,7 +498,6 @@
       "defaultVoice": "Voix par défaut",
       "test": "Tester",
       "testPhrase": "Bonjour, je suis Ifa.",
-      "greeting": "Saluer au démarrage",
       "shortcut": "Raccourci pousser-pour-parler",
       "shortcutSave": "Enregistrer",
       "shortcutInvalid": "Raccourci invalide",
@@ -441,6 +528,155 @@
       "enroll": "Ifa — Enregistrer ma voix"
     },
     "reenrollReason": "remplacer votre empreinte vocale"
+  },
+  "daily": {
+    "panel": {
+      "open": "Ouvrir le panneau du quotidien",
+      "close": "Fermer le panneau",
+      "title": "Aujourd’hui",
+      "reminders": "Rappels",
+      "tasks": "Tâches",
+      "jobs": "En cours",
+      "actions": "Dernières actions",
+      "recap": "Récapitulatif",
+      "empty": "Rien pour l’instant.",
+      "showAll": "Tout afficher",
+      "late": "en retard",
+      "ringing": "sonne",
+      "done": "C’est fait",
+      "later": "Plus tard",
+      "remove": "Supprimer",
+      "newReminder": "Nouveau rappel",
+      "newReminderAt": "Heure du rappel",
+      "add": "Ajouter",
+      "newTask": "Nouvelle tâche",
+      "taskDue": "Échéance",
+      "dueOn": "pour le {date}",
+      "since": "depuis {time}",
+      "failed": "Le cerveau d’Ifa ne répond pas. Réessayez dans un instant.",
+      "recapNone": "Aucun récapitulatif pour l’instant.",
+      "recapAt": "Préparé à {time}",
+      "mute": "Ne plus m’en parler",
+      "muteSender": "De {sender}",
+      "muteCategory": "De toute la catégorie « {category} »",
+      "muteSource": "De toute la source {source}",
+      "muteDone": "Compris, je n’en parlerai plus.",
+      "cancel": "Annuler",
+      "status": {
+        "ok": "fait",
+        "error": "échec",
+        "denied": "refusé",
+        "refused": "refusé"
+      },
+      "automations": {
+        "title": "Automatisations",
+        "empty": "Aucune automatisation. Dites par exemple « tous les jours à 18 h, lis mes mails et fais-moi un résumé ».",
+        "and": " et ",
+        "daily": "tous les jours à {times}",
+        "everyNDays": "tous les {n} jours à {times}",
+        "weekly": "chaque {days} à {times}",
+        "everyNWeeks": "toutes les {n} semaines, le {days} à {times}",
+        "monthly": "chaque mois, le {day} à {times}",
+        "monthlyNoDay": "chaque mois à {times}",
+        "everyNMonths": "tous les {n} mois à {times}",
+        "yearly": "chaque année à {times}",
+        "everyNYears": "tous les {n} ans à {times}",
+        "once": "le {date} à {times}",
+        "weekdays": {
+          "mo": "lundi",
+          "tu": "mardi",
+          "we": "mercredi",
+          "th": "jeudi",
+          "fr": "vendredi",
+          "sa": "samedi",
+          "su": "dimanche"
+        },
+        "state": {
+          "active": "Active",
+          "paused": "En pause"
+        },
+        "last": "Dernier passage : {status} à {time}",
+        "status": {
+          "done": "faite",
+          "waiting_owner": "attend votre accord",
+          "failed": "échec",
+          "missed": "manquée",
+          "interrupted": "interrompue"
+        },
+        "sends": "Envoie à {recipient} sur {app}",
+        "pause": "Mettre en pause",
+        "resume": "Reprendre",
+        "runNow": "Lancer maintenant",
+        "delete": "Supprimer",
+        "confirmDelete": "Supprimer cette automatisation ?",
+        "confirmDeleteYes": "Oui, supprimer"
+      }
+    },
+    "snooze": {
+      "10m": "Dans 10 min",
+      "1h": "Dans 1 h",
+      "evening": "Ce soir 18:00",
+      "eveningTomorrow": "Demain 18:00",
+      "tomorrow": "Demain 9:00"
+    },
+    "dnd": {
+      "label": "Ne pas déranger",
+      "off": "Désactivé",
+      "hour": "1 heure",
+      "tomorrow": "Jusqu’à demain",
+      "disable": "Désactiver",
+      "until": "Ne pas déranger jusqu’à {time}",
+      "auto": {
+        "camera": "Silence : caméra active",
+        "fullscreen": "Silence : plein écran",
+        "recording": "Silence : enregistrement en cours",
+        "mic": "Silence : micro utilisé"
+      }
+    },
+    "alert": {
+      "late": "En retard",
+      "type": {
+        "prealert": "Bientôt",
+        "reminder": "Rappel",
+        "followup": "C’est fait ?",
+        "notice": "Notification",
+        "recap": "Récapitulatif",
+        "greeting": "Ifa",
+        "automation": "Automatisation"
+      },
+      "openPanel": "Ouvrir",
+      "dismiss": "Fermer",
+      "runNow": "Lancer maintenant"
+    },
+    "categories": {
+      "weather": "météo",
+      "prospecting": "démarchage",
+      "newsletter": "lettres d’information",
+      "chit_chat": "conversations"
+    },
+    "sources": {
+      "ifa": "Ifa",
+      "calendar": "Calendrier",
+      "weather": "Météo",
+      "notices": "Notifications",
+      "gmail": "Gmail",
+      "whatsapp": "WhatsApp",
+      "messages": "Messages",
+      "mail": "Mail",
+      "google_calendar_web": "Google Agenda",
+      "files": "Fichiers",
+      "screen": "Écran",
+      "automations": "Automatisations",
+      "automation_local": "Automatisations (sur ce Mac)"
+    },
+    "unavailable": {
+      "needs_screen_control": "Disponible avec le contrôle de l’écran",
+      "permission": "Autorisation requise",
+      "no_home_city": "Ville non renseignée",
+      "offline": "Hors ligne",
+      "error": "Indisponible pour le moment",
+      "timeout": "Indisponible pour le moment"
+    }
   },
   "memory": {
     "pressure": {

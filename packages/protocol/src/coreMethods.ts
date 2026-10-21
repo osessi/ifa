@@ -1,5 +1,6 @@
 import { z } from 'zod';
 import { hardwareInfoSchema } from './hardware.js';
+import { CALENDAR_MAX_RANGE_MS, calendarEventSchema, epochMsSchema, quietSignalsSchema } from './daily.js';
 import { graphNodeIdSchema } from './memory.js';
 
 const noParams = z.object({}).strict().optional();
@@ -182,6 +183,25 @@ export const coreMethods = {
   'hardware.probe': {
     params: noParams,
     result: hardwareInfoSchema,
+  },
+  /** Prompt-free quiet-moment signals, probed only when something is about to be announced. */
+  'system.quiet': {
+    params: noParams,
+    result: quietSignalsSchema,
+  },
+  /** Status read only: never triggers the permission prompt. */
+  'calendar.status': {
+    params: noParams,
+    result: z.object({ status: z.enum(['granted', 'denied', 'not_determined', 'restricted', 'unsupported']) }),
+  },
+  'calendar.events': {
+    params: z
+      .object({ from: epochMsSchema, to: epochMsSchema, limit: z.number().int().min(1).max(200) })
+      .refine((p) => p.to >= p.from && p.to - p.from <= CALENDAR_MAX_RANGE_MS, {
+        message: 'range must be ordered and at most 8 days',
+        path: ['to'],
+      }),
+    result: z.object({ events: z.array(calendarEventSchema).max(200) }),
   },
   /** Accounts stored for exactly the host of the snapshot page (never a password). */
   'credentials.list': {

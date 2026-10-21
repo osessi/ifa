@@ -10,7 +10,7 @@ use serde::Deserialize;
 use serde_json::{json, Value};
 use tauri::{AppHandle, Emitter, Manager, State};
 
-use crate::agent::{check_window, configured};
+use crate::agent::{check_window, window_from_config};
 use crate::brain::Supervisor;
 use crate::memory_cmd::{
     check_memory_window, keepalive, notify_locked, MemoryBrain, MemoryLock, MEMORY_LABEL,
@@ -173,7 +173,7 @@ impl MemoryWindows for AppWindows<'_> {
                 pending.0.lock().unwrap_or_else(|e| e.into_inner()).take();
             }
         }
-        let w = configured(self.0, label)?;
+        let w = window_from_config(self.0, label)?;
         if label == GRAPH_LABEL {
             window::fill_orb_screen(&w)?;
             no_fullscreen_space(&w);

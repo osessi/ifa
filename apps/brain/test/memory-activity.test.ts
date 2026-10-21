@@ -3,7 +3,8 @@ import { join } from 'node:path';
 import type { ActivitySession } from '@ifa/protocol';
 import { describe, expect, it } from 'vitest';
 import { openDatabase, type Db } from '../src/db/open.js';
-import { ACTIVITY_FLOOR_BUNDLES, pruneActivity, recordSessions, screenTime } from '../src/memory/activity.js';
+import { ACTIVITY_FLOOR_BUNDLES, recordSessions, screenTime } from '../src/memory/activity.js';
+import { expireActivity } from '../src/memory/forget.js';
 import { setSetting } from '../src/settings/store.js';
 import { brainHarness, until } from './fakes/brainRpc.js';
 import { KEY_A, useTempDir } from './helpers.js';
@@ -149,7 +150,7 @@ describe('memory activity', () => {
       .prepare('INSERT INTO activity (app, bundle_id, title, started_at, ended_at) VALUES (?, ?, ?, ?, ?)')
       .run('Old', 'com.example.old', null, NOW - 100 * DAY, NOW - 100 * DAY + MIN);
     recordSessions(db, [session()], NOW);
-    expect(pruneActivity(db, NOW, 90)).toBe(1);
+    expect(expireActivity({ db, index: null, now: () => NOW }, NOW, 90)).toBe(1);
     expect(rows(db)).toHaveLength(1);
     expect(rows(db)[0].started_at).toBe(NOW - HOUR);
   });

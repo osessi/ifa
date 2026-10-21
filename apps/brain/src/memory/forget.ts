@@ -3,7 +3,6 @@ import type { ForgetReport, ForgetTarget, MemoryItemKind } from '@ifa/protocol';
 import { appendAudit } from '../audit/log.js';
 import type { Db } from '../db/open.js';
 import { log } from '../log.js';
-import { pruneActivity } from './activity.js';
 import { effectiveImportance } from './decay.js';
 import type { MemorySettings } from './settings.js';
 import { MemoryStore, SELF_ENTITY_ID } from './store.js';
@@ -89,6 +88,37 @@ function dropDocs(ctx: ForgetCtx, refs: { kind: MemoryItemKind; refId: string }[
   const docIds = refs.flatMap((r) => (find.all(r.kind, r.refId) as { id: number }[]).map((d) => d.id));
   report.vectors += ctx.index?.model() ? ctx.index.delete(docIds) : 0;
   report.documents += new MemoryStore(ctx.db, ctx.now).removeDocs(refs).length;
+}
+
+/**
+ * Deletes the activity sessions matching `where`, and their numbers from the day summaries over them (an hour of
+ * slack for DST, as in `COVERS`): per-app stats removed, screen-time-only summaries deleted with their documents.
+ */
+function deleteActivity(db: Db, where: string, params: number[], docs: { kind: MemoryItemKind; refId: string }[], report: ForgetReport): number {
+  const span = db.raw.prepare(`SELECT min(started_at) AS lo, max(ended_at) AS hi FROM activity WHERE ${where}`).get(...params) as {
+    lo: number | null;
+    hi: number | null;
+  };
+  if (span.lo === null || span.hi === null) return 0;
+  const over = `period = 'day' AND period_end > ? AND period_end - ${DAY_MS + HOUR_MS} < ?`;
+  const gone = db.raw.prepare(`DELETE FROM summaries WHERE ${over} AND model IS NULL RETURNING id`).all(span.lo, span.hi) as { id: string }[];
+  for (const g of gone) docs.push({ kind: 'summary', refId: g.id });
+  report.summaries += gone.length;
+  db.raw
+    .prepare(`UPDATE summaries SET stats_json = json_remove(stats_json, '$.activity') WHERE ${over} AND json_type(stats_json, '$.activity') IS NOT NULL`)
+    .run(span.lo, span.hi);
+  return db.raw.prepare(`DELETE FROM activity WHERE ${where}`).run(...params).changes;
+}
+
+/** Activity past retention, and its numbers in summaries (see `deleteActivity`). Returns sessions removed. */
+export function expireActivity(ctx: ForgetCtx, now: number, retentionDays: number): number {
+  const docs: { kind: MemoryItemKind; refId: string }[] = [];
+  const report = emptyReport();
+  return ctx.db.raw.transaction(() => {
+    const removed = deleteActivity(ctx.db, 'ended_at < ?', [now - retentionDays * DAY_MS], docs, report);
+    dropDocs(ctx, docs, report);
+    return removed;
+  })();
 }
 
 /** After a purge: deleted terms merged out of the FTS index, and no deleted page left in a WAL file. */
@@ -303,7 +333,7 @@ function forgetBatch(ctx: ForgetCtx, targets: ForgetTarget[], by: By): ForgetRep
 
     for (const t of targets) {
       if (t.kind !== 'activity') continue;
-      report.activity += db.raw.prepare('DELETE FROM activity WHERE started_at < ? AND ended_at > ?').run(t.to, t.from).changes;
+      report.activity += deleteActivity(db, 'started_at < ? AND ended_at > ?', [t.to, t.from], docs, report);
     }
 
     dropDocs(ctx, docs, report);
@@ -480,7 +510,7 @@ export function compactDecayed(ctx: ForgetCtx, settings: MemorySettings): number
       store.reindex('episode', r.id);
     }
     if (faded.length > 0) appendAudit(db, { actor: 'system', action: 'memory.compact', payload: { episodes: faded.length } });
-    pruneActivity(db, now, settings.activityRetentionDays);
+    expireActivity(ctx, now, settings.activityRetentionDays);
   })();
   if (faded.length > 0) settleFiles(db);
   return faded.length;

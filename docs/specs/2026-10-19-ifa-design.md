@@ -223,7 +223,7 @@ Ifa uses the computer like a human, in **any application or browser**, with no e
   - content processed for the user (recaps, summaries);
   - "mémorise ça" ("remember this") requests and requested captures;
   - activity tracking.
-- **Activity tracking**: app name and window or page title, with duration, on by default and local only **[Decided]**. The URL is not captured (window title only). Forbidden apps and sites are excluded. A "never tracked" list is prefilled (password managers, banks, private browsing).
+- **Activity tracking**: app name and window or page title, with duration, on by default and local only **[Decided]**. The URL is not captured (window title only). For browsers, only the app name is stored: a browser window title is never stored (private windows included) **[Decided]**. Forbidden apps and sites are excluded. A "never tracked" list is prefilled (password managers, banks, private browsing).
 - **Pipeline**:
   1. Raw dated episode.
   2. Background extraction (online model if available, otherwise local): entities, dated facts, links.
@@ -234,6 +234,7 @@ Ifa uses the computer like a human, in **any application or browser**, with no e
 - **Recall**: hybrid search (meaning + exact words + graph traversal + date filter), then ranking. "Il y a deux jours" ("two days ago"), "la semaine dernière" ("last week") or "quand j'ai parlé de X" ("when I talked about X") are resolved into date ranges.
 - **Memory levels**: episodic (moments), semantic (facts), procedural (preferences, rules, ways of doing things).
 - **Forgetting**: the importance of memories decays over time (it lowers their ranking; the raw text is kept by default, and lightening old unimportant memories is an opt-in setting, with the storage growth shown) **[Decided]**. "Fa, oublie ça" ("Fa, forget that") performs a real deletion (episode, derived facts, vectors), confirmed by voice or click and undoable for 10 minutes **[Decided]**. The user can also edit or delete from the graph.
+- **Storage pressure** (owner decision): nothing is condensed by default. Under 5 GB of free disk, Ifa only notifies the owner (voice and panel, at most once a day). Old unpinned episodes are condensed only under 1 GB free, and only at least 1 hour after the first notice; it stops once space is back, or Ifa says it is stuck and stops writing new raw episodes **[Decided]**.
 
 ## 11. Everyday behaviours
 

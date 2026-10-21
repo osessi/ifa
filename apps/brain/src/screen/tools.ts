@@ -1,4 +1,7 @@
 import { z } from 'zod';
+import { TOOL_REFUSALS_FR } from '../agent/prompts.fr.js';
+import { ownerAbsent } from '../legba/gate.js';
+import { unattendedReadVerdict } from '../legba/screen.js';
 import { ToolError, type ToolDeps, type ToolSpec } from '../tools/types.js';
 import { runScreenTask, screenLook, SCREEN_TASK_TIMEOUT_MS, type ScreenDeps, type ScreenTaskResult } from './loop.js';
 import { COMPUTER_USE_DESCRIPTION_FR, SCREEN_LOOK_DESCRIPTION_FR } from './prompts.fr.js';
@@ -42,6 +45,8 @@ export function computerUseTool(deps: ScreenDeps): ToolSpec<z.infer<typeof useIn
         deps,
       );
       if (result.error && START_ERRORS.has(result.error)) throw new ToolError(result.error, result.summary);
+      // An action needed the owner on a turn they did not start: the turn records it as waiting for them.
+      if (result.error === 'owner_absent') throw new ToolError('owner_absent', TOOL_REFUSALS_FR.owner_absent);
       return result;
     },
   };
@@ -61,6 +66,10 @@ export function screenLookTool(deps: ScreenDeps): ToolSpec<z.infer<typeof lookIn
     timeoutMs: 60_000,
     summarize: () => 'Regarder l’écran',
     async run(i, ctx) {
+      // A read-only read on a turn no owner started: only when the owner is away from an unlocked Mac.
+      if (ownerAbsent(ctx.trigger ?? 'event') && unattendedReadVerdict((await deps.presence?.()) ?? null) !== 'run') {
+        throw new ToolError('owner_absent', TOOL_REFUSALS_FR.owner_absent);
+      }
       const result = await screenLook({ turnId: ctx.turnId, question: i.question, signal: ctx.signal, localOnly: ctx.taint.localOnly }, deps);
       if ('error' in result) throw new ToolError(result.error, result.message);
       return result;

@@ -89,6 +89,44 @@
         }
       },
       {
+        "label": "panel",
+        "title": "Ifa",
+        "url": "index.html?view=panel",
+        "create": false,
+        "width": 360,
+        "height": 560,
+        "transparent": true,
+        "decorations": false,
+        "alwaysOnTop": true,
+        "skipTaskbar": true,
+        "resizable": false,
+        "shadow": true,
+        "visible": false,
+        "windowEffects": {
+          "effects": [
+            "popover"
+          ],
+          "state": "active",
+          "radius": 14
+        }
+      },
+      {
+        "label": "alerts",
+        "title": "Ifa",
+        "url": "index.html?view=alerts",
+        "width": 320,
+        "height": 120,
+        "transparent": true,
+        "decorations": false,
+        "alwaysOnTop": true,
+        "skipTaskbar": true,
+        "resizable": false,
+        "visible": false,
+        "focus": false,
+        "focusable": false,
+        "acceptFirstMouse": true
+      },
+      {
         "label": "memory",
         "title": "Ma mémoire",
         "url": "index.html?view=memory",

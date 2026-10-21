@@ -1,5 +1,10 @@
 import type { z } from 'zod';
-import type { Risk } from '@ifa/protocol';
+import type { Recap, Risk } from '@ifa/protocol';
+import type { MuteRule } from '../daily/recap/triage.js';
+import type { ReminderAction, ReminderRow } from '../daily/reminders.js';
+import type { AutomationSchedule, AutomationRunStatus } from '@ifa/protocol';
+import type { AutomationRow, TaskRow } from '../daily/repo.js';
+import type { Trigger } from '../agent/conversation.js';
 import type { Db } from '../db/open.js';
 import type { TaintFlags } from '../legba/untrusted.js';
 import type { Embedder } from '../memory/embedding/embedder.js';
@@ -21,11 +26,18 @@ export interface ToolCtx {
    * l'appel protégé du cœur, qui refuse sans lui.
    */
   approval?: string;
+  /**
+   * The turn holds content not cleared for speech (`TurnTaint.speechUnsafe`: tainted, unless every untrusted source was
+   * speech-safe — weather, numbers mapped to Ifa's own labels). Text the tool stores is then never read aloud.
+   */
+  speechUnsafe?: boolean;
   /** The turn's flags when the tool starts (snapshot); `taint.localOnly`: nothing may go to an online model. */
   taint: TaintFlags;
   conversationId: string;
-  /** Trigger of the turn (screen sessions not started by the owner confirm their first action). */
-  trigger?: 'text' | 'voice' | 'shortcut';
+  /** Trigger of the turn (`schedule` / `event`: no owner; screen sessions they open never ask). */
+  trigger?: Trigger;
+  /** The owner's own message of the turn, verbatim; set by the loop for `text`, `voice` and `shortcut` turns only. */
+  ownerText?: string;
 }
 
 /** Action du cœur décrite de façon structurée : le cœur en rédige lui-même l'invite. */
@@ -64,9 +76,12 @@ export interface ToolSpec<I = unknown, O = unknown> {
    * approves exactly what runs (« oublie ça » while a new capture lands).
    */
   resolve?(input: I, ctx: { conversationId: string }): I;
-  /** Français, pour la bulle. */
-  summarize(input: I, ctx?: { conversationId: string }): string;
-  /** A refusal decided before Legba's gate, so the owner is never asked to approve a call that would be refused. */
+  /** Français, pour la bulle. `ownerText`: the turn's own words, when the owner typed or said them. */
+  summarize(input: I, ctx?: { conversationId?: string; ownerText?: string }): string;
+  /**
+   * A refusal decided before Legba's gate (from the arguments and the turn), so the owner is never asked to approve a
+   * call that would be refused.
+   */
   precheck?(input: I, ctx: { turnId: string; taint: TaintFlags }): ToolError | null;
   run(input: I, ctx: ToolCtx): Promise<O>;
   undo?(output: O, ctx: ToolCtx): Promise<void>;
@@ -96,6 +111,10 @@ export interface ToolDeps {
   timeZone?: string;
   /** Dossier personnel pour développer `~` des chemins interdits ; défaut `os.homedir()`. */
   home?: string;
+  /** Reminders and tasks (`DailyService`); absent, their tools answer `unavailable`. */
+  daily?: DailyApi;
+  /** Automations (`DailyService`); absent, their tools answer `unavailable`. */
+  automations?: AutomationApi;
   /** Memory (the memory service); absent → no memory tools. */
   memory?: ToolMemory;
 }
@@ -109,6 +128,77 @@ export interface ToolMemory {
   /** Tells the background worker (Zangbeto) there is new work; `forget` / `restore` also refresh the memory windows. */
   kick(reason: 'episode' | 'forget' | 'restore'): void;
 }
+
+/** Automations as the agent tools use them (implemented by `DailyService`). Audited with ids only. */
+export interface AutomationApi {
+  /** Throws RangeError on an invalid schedule, `TooManyAutomationsError` past the cap. */
+  createAutomation(a: { title: string; instruction: string; schedule: AutomationSchedule; turnId: string | null }): AutomationRow;
+  /** Not deleted, oldest first. */
+  listAutomations(): AutomationRow[];
+  lastRun(id: string): { at: number; status: AutomationRunStatus } | null;
+  /** Pause or resume; false if unknown. */
+  setAutomationState(id: string, state: AutomationRow['state'], by: 'user' | 'agent'): boolean;
+  /** Soft delete; its pending runs are dropped. */
+  removeAutomation(id: string, by: 'user' | 'agent'): boolean;
+  /** Undoes `removeAutomation` (a send grant is never restored); `TooManyAutomationsError` past the cap. */
+  restoreAutomation(id: string, by: 'user' | 'agent'): boolean;
+}
+
+/** Reminders and tasks as the agent tools use them (implemented by `DailyService`). */
+export interface DailyApi {
+  /** Defaults (prealert, channel) come from the settings; throws RangeError on an invalid recurrence. */
+  createReminder(r: {
+    title: string;
+    at: number;
+    prealertMin?: number;
+    channel?: ReminderRow['channel'];
+    recurrence?: ReminderRow['recurrence'];
+    createdBy: 'user' | 'agent';
+    speechUnsafe: boolean;
+    turnId: string | null;
+    taskId?: string | null;
+  }): ReminderRow;
+  /** null if the reminder is unknown or already finished. */
+  actOnReminder(id: string, action: ReminderAction, by: 'user' | 'agent'): ReminderRow | null;
+  /**
+   * Undo: writes `before` back only if the row was not written since `expectedUpdatedAt` (`repo.restoreReminder`),
+   * then reconciles the scheduler; false if it changed (a newer ring) or is unknown. Throws `TooManyRemindersError`
+   * when it would bring a finished reminder back past the cap.
+   */
+  restoreReminder(before: ReminderRow, expectedUpdatedAt: number, by: 'user' | 'agent'): boolean;
+  /** Reminders still to ring, as the `MAX_ACTIVE_REMINDERS` cap counts them (missed history rows excluded). */
+  activeReminderCount(): number;
+  /** The active reminder linked to a task (`repo.activeReminderForTask`). */
+  reminderForTask(taskId: string): ReminderRow | null;
+  listReminders(status: 'active' | 'done' | 'all', limit: number): ReminderRow[];
+  ringing(): ReminderRow[];
+  addTask(t: { title: string; notes?: string | null; dueAt?: number | null; createdBy: 'user' | 'agent'; speechUnsafe: boolean }): TaskRow;
+  /** `speechUnsafe`: set when the acting turn writes text (title, notes); sticky once set (`repo.updateTask`). */
+  updateTask(
+    id: string,
+    patch: { title?: string; notes?: string | null; dueAt?: number | null; status?: 'open' | 'done'; speechUnsafe?: boolean },
+    by: 'user' | 'agent',
+  ): boolean;
+  listTasks(status: 'open' | 'done' | 'all', limit: number): TaskRow[];
+  /** Soft delete. */
+  removeTask(id: string, by: 'user' | 'agent'): boolean;
+  /** Undoes `removeTask`, back to the status the task had. */
+  restoreTask(id: string, status: 'open' | 'done', by: 'user' | 'agent'): boolean;
+  /** A stored recap; no id: the latest. */
+  recap(id?: string): Recap | null;
+  /** Runs a recap now (or joins the running one); stored and delivered (card, template speech). */
+  runRecap(reason: 'session' | 'manual'): Promise<Recap>;
+  /** « Ne m’en parle plus » (`recap_mute`, `recap.feedback`): a mute rule; returns its id. */
+  addMuteRule(rule: MuteRule, by: 'user' | 'agent'): number;
+  /** Undo of `addMuteRule`. */
+  deleteRule(id: number, by: 'user' | 'agent'): boolean;
+}
+
+/**
+ * Own key of an output that carries stored text an earlier tainted turn wrote (a row with `speechUnsafe`): the loop
+ * renders and absorbs that output as untrusted, source `ifa`. The owner's own items stay trusted and speakable.
+ */
+export const UNTRUSTED_OUTPUT: unique symbol = Symbol('untrustedOutput');
 
 /** Erreur d'outil rendue au modèle telle quelle : `{error: code, message}` (français court). */
 export class ToolError extends Error {

@@ -111,8 +111,13 @@ export function exportMemory(
     section(
       'summaries',
       `id, period, period_start AS periodStart, period_end AS periodEnd, content, stats_json AS stats, local_only AS localOnly,
-         model, created_at AS createdAt FROM summaries WHERE ${LIVE_SUMMARY}`,
-      (r) => ({ ...flags(r, 'localOnly'), stats: parseStats(r.stats) }),
+         model, created_at AS createdAt FROM summaries WHERE ${LIVE_SUMMARY}${opts.includeActivity ? '' : " AND NOT (period = 'day' AND model IS NULL)"}`,
+      (r) => {
+        const stats = parseStats(r.stats) as Row;
+        // Without activity: no per-app numbers, and no screen-time-only summary (filtered above).
+        if (!opts.includeActivity && stats && typeof stats === 'object') delete stats.activity;
+        return { ...flags(r, 'localOnly'), stats };
+      },
     );
     if (opts.includeActivity) {
       section('activity', 'app, bundle_id AS bundleId, title, started_at AS start, ended_at AS end FROM activity WHERE 1');

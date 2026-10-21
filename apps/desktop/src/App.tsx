@@ -37,6 +37,7 @@ export function App() {
   const [ui, dispatch] = useAgentUi();
   const [state, setState] = useState<OrbState>('offline');
   const [voice, setVoice] = useState<VoiceView>(INITIAL_VOICE_VIEW);
+  const [badge, setBadge] = useState(0);
   const dragged = useRef(false);
   // A short notice on the orb (a refused memory unlock): error look and tooltip for a few seconds.
   const [notice, setNotice] = useState<string | null>(null);
@@ -60,6 +61,21 @@ export function App() {
     return () => {
       unsubscribe();
       void unlisten.then((f) => f());
+    };
+  }, []);
+
+  // Badge: ringing reminders, re-read on each payload-free `daily-badge` signal (the orb sees nothing else of them).
+  useEffect(() => {
+    const read = () =>
+      void invoke<number>('daily_badge')
+        .then((n) => setBadge(Number.isInteger(n) && n > 0 ? n : 0))
+        .catch(() => undefined);
+    read();
+    const offDaily = getCurrentWebviewWindow().listen('daily-badge', read);
+    const offStatus = listen<BrainStatus>('brain-status', (e) => e.payload.kind === 'ready' && read());
+    return () => {
+      void offDaily.then((f) => f());
+      void offStatus.then((f) => f());
     };
   }, []);
 
@@ -127,6 +143,10 @@ export function App() {
     void getCurrentWindow().startDragging();
   }, []);
 
+  const onOpenPanel = useCallback(() => {
+    void invoke('panel_toggle').catch(() => undefined);
+  }, []);
+
   // Right click: native menu « Réglages… » / « Ma mémoire… » / « Ma mémoire en 3D » (built once).
   const menu = useRef<Promise<Menu> | null>(null);
   const onOpenMenu = useCallback(() => {
@@ -167,6 +187,9 @@ export function App() {
       hint={fr.orb.hint}
       onDragStart={onDragStart}
       onContextMenu={onOpenMenu}
+      panelLabel={fr.daily.panel.open}
+      onOpenPanel={onOpenPanel}
+      badge={badge}
     />
   );
 }

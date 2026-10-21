@@ -217,7 +217,7 @@ export class LocalEmbedder implements Embedder {
     this.clearIdle();
     this.idleTimer = setTimeout(() => {
       this.idleTimer = null;
-      if (this.active === 0) void this.unload().catch((e: unknown) => log.warn('embedding unload:', e));
+      if (this.active === 0) void this.unload().catch((e: unknown) => log.warn('embedding unload:', e instanceof Error ? e.name : 'error'));
     }, this.idleMs);
     this.idleTimer.unref?.();
   }

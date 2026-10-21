@@ -282,13 +282,13 @@ describe('TurnTaint', () => {
   });
 
   it('seeded_from_history', () => {
-    const clean = { tainted: false, localOnly: false };
+    const clean = { tainted: false, localOnly: false, speechUnsafe: false };
     expect(TurnTaint.fromHistory([clean, clean], ['whatsapp'])).toMatchObject({ tainted: false, localOnly: false });
-    expect(TurnTaint.fromHistory([clean, { tainted: false, localOnly: true }], ['whatsapp'])).toMatchObject({
+    expect(TurnTaint.fromHistory([clean, { tainted: false, localOnly: true, speechUnsafe: false }], ['whatsapp'])).toMatchObject({
       tainted: false,
       localOnly: true,
     });
-    expect(TurnTaint.fromHistory([{ tainted: true, localOnly: false }, clean], ['whatsapp'])).toMatchObject({
+    expect(TurnTaint.fromHistory([{ tainted: true, localOnly: false, speechUnsafe: true }, clean], ['whatsapp'])).toMatchObject({
       tainted: true,
       localOnly: false,
     });
@@ -314,14 +314,17 @@ describe('TurnTaint', () => {
     const db = openDb();
     expect(loadLocalOnlySources(db)).toEqual(['whatsapp', 'activity']);
     setSetting(db, 'privacy.local_only_sources', ['files', 'screen']);
-    expect(loadLocalOnlySources(db)).toEqual(['files', 'screen', 'activity']);
+    expect(loadLocalOnlySources(db)).toEqual(['whatsapp', 'activity', 'files', 'screen']);
     const taint = new TurnTaint(loadLocalOnlySources(db));
     taint.absorb(filesSearch);
     expect(taint.localOnly).toBe(true);
     setSetting(db, 'privacy.local_only_sources', 'whatsapp');
     expect(loadLocalOnlySources(db)).toEqual(['whatsapp', 'activity']);
-    // Activity stays local-only whatever the setting says.
+    // An empty legacy list never drops the defaults (stricter wins).
     setSetting(db, 'privacy.local_only_sources', []);
+    expect(loadLocalOnlySources(db)).toEqual(['whatsapp', 'activity']);
+    // Activity stays local-only whatever the settings say.
+    setSetting(db, 'privacy.sources', { activity: 'online', whatsapp: 'online' });
     expect(loadLocalOnlySources(db)).toEqual(['activity']);
     db.close();
   });

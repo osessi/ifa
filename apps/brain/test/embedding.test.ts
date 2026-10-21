@@ -4,6 +4,7 @@ import { join } from 'node:path';
 import { fileURLToPath } from 'node:url';
 import { afterEach, describe, expect, it, vi } from 'vitest';
 import type { HardwareInfo } from '@ifa/protocol';
+import { log } from '../src/log.js';
 import { LocalEmbedder } from '../src/memory/embedding/embedder.js';
 import { EMBEDDING_MODELS, EMBEDDING_SUBDIR, selectEmbeddingModel, type EmbeddingModelEntry } from '../src/memory/embedding/models.js';
 import { BackendCrashError, type LlamaBackend, type LoadEmbeddingOptions } from '../src/models/local/backend.js';
@@ -170,6 +171,22 @@ describe('LocalEmbedder', () => {
     expect(seen.disposed).toBe(1);
     expect(embedder.state()).toBe('idle');
     expect(seen.loads).toHaveLength(1);
+  });
+
+  it('idle_unload_failure_logs_only_the_error_name', async () => {
+    vi.useFakeTimers();
+    const warn = vi.spyOn(log, 'warn').mockImplementation(() => {});
+    const { backend } = fakeBackend(unit(granite.dim));
+    const load = backend.loadEmbedding!.bind(backend);
+    backend.loadEmbedding = async (o) => ({
+      ...(await load(o)),
+      dispose: () => Promise.reject(new TypeError('/models/embeddings/secret-path.gguf')),
+    });
+    const embedder = new LocalEmbedder({ modelsDir: modelsDirWith(granite), entry: granite, hardware: hw, onBattery: () => false, backend });
+    await embedder.embed(['a'], 'document');
+    await vi.advanceTimersByTimeAsync(120_000);
+    expect(warn).toHaveBeenCalledWith('embedding unload:', 'TypeError');
+    warn.mockRestore();
   });
 
   it('crash_is_absent_then_restarts_once', async () => {
