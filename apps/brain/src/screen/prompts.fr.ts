@@ -60,6 +60,9 @@ export function screenSystemPromptFr(untrustedRules: string): string {
 
 export const SCREEN_LOOK_PROMPT_FR =
   'Tu regardes l’écran du Mac pour répondre à la question de l’utilisateur, sans rien faire à l’écran. ' +
+  'Tu peux juger, expliquer ou conseiller à partir de ce que montre l’écran et de tes propres connaissances : ' +
+  'le meilleur coup sur un plateau de jeu, l’option à choisir dans un formulaire, ce que veut dire un message d’erreur. ' +
+  'Tu ne fais jamais l’action toi-même. ' +
   `Réponds en français, brièvement. ${SCREEN_IMAGE_UNTRUSTED_FR}`;
 
 export const SCREEN_RESULT_FR = {
@@ -77,13 +80,19 @@ export const SCREEN_RESULT_FR = {
 } as const;
 
 export const COMPUTER_USE_DESCRIPTION_FR =
-  'Contrôle l’écran du Mac (clics, frappe) pour accomplir une tâche dans une application. `goal` : le but, précis. ' +
-  '`app` : application à ouvrir d’abord (facultatif).';
-export const SCREEN_LOOK_DESCRIPTION_FR = 'Regarde l’écran et répond à une question sur ce qu’il montre, sans rien toucher.';
+  'Contrôle l’écran du Mac (clics, frappe) pour accomplir une tâche dans une application ou un site. `goal` : le but, précis. ' +
+  '`app` : application à ouvrir d’abord (facultatif). `query` : ce qu’il faut y rechercher (facultatif). ' +
+  '`url` : adresse https à ouvrir d’abord, seulement si l’utilisateur l’a donnée (facultatif). ' +
+  'Agir sur un conseil (« joue ce coup », « clique sur la bonne réponse ») est une tâche computer_use comme une autre : ' +
+  'chaque action passe par Legba.';
+export const SCREEN_LOOK_DESCRIPTION_FR =
+  'Regarde l’écran et répond à une question sur ce qu’il montre, sans rien toucher : décrire, expliquer, juger ou ' +
+  'conseiller (meilleur coup, bonne option, sens d’une erreur) avec tes propres connaissances.';
 
 export const SCREEN_STEP_SUMMARY_FR = {
   open_app: (name: string) => `Ouvrir ${name}`,
   use_credential: 'Se connecter avec un identifiant enregistré',
   ask_user_fill: 'Demander un code à l’utilisateur',
   credential_confirm: 'Se connecter avec l’identifiant enregistré pour ce site',
+  open_url: 'Ouvrir une adresse dans le navigateur',
 } as const;

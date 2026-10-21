@@ -24,7 +24,8 @@ import { ModelError, type ChatMessage, type CompleteResult, type ModelClient, ty
 import { recordUsage } from '../models/usage.js';
 import { readRolesConfig } from '../models/roles.js';
 import { RemoteError } from '../rpc/server.js';
-import { sourcesOfObservation } from '../tasks/catalog.js';
+import { CATALOG, sourcesOfObservation, type CatalogApp, type Start } from '../tasks/catalog.js';
+import { PLAYBOOKS_FR } from '../tasks/playbooks.fr.js';
 import { screenLocalOnlySources, sensitiveApps, strictestSource, type PolicyOf } from '../tasks/policy.js';
 import type { CoreClient, SettingsReader, ToolSpec } from '../tools/types.js';
 import { SCREEN_STEP_DEF, SCREEN_STEP_TOOL, intentRisk, screenStepSchema, type ScreenStep } from './actions.js';
@@ -96,6 +97,10 @@ export interface ScreenTask {
   signal: AbortSignal;
   /** The calling turn already holds local-only data: nothing goes to an online model. */
   localOnly?: boolean;
+  /** Trusted start opened by the brain before the first observation (never by the model). */
+  start?: Start;
+  /** Bring the owner's front app back after a normal finish (`done`), never after an error or a stop. */
+  restoreFront?: boolean;
 }
 
 export type ScreenStatus = 'done' | 'failed' | 'interrupted' | 'step_limit' | 'unchanged' | 'timeout' | 'refused';
@@ -197,6 +202,27 @@ function recordVision(deps: ScreenDeps, turnId: string, info: ModelInfo, res: Co
   }
 }
 
+/** Catalog apps the observation may show (every candidate source). */
+function catalogAppsOn(obs: ScreenObservation): CatalogApp[] {
+  const sources = sourcesOfObservation(obs);
+  return CATALOG.filter((a) => sources.includes(a.source));
+}
+
+/** Brain backstop of the core's account pages: Google account security and Gmail settings. */
+function isAccountPage(url: string | null): boolean {
+  if (!url || !URL.canParse(url)) return false;
+  const u = new URL(url);
+  const host = u.hostname.toLowerCase();
+  return host === 'myaccount.google.com' || host.endsWith('.myaccount.google.com') || (host === 'mail.google.com' && u.hash.toLowerCase().startsWith('#settings'));
+}
+
+/** A bare catalog start page: the core opens it without a card. */
+const isCatalogStart = (url: string) =>
+  CATALOG.some((a) => {
+    const start = a.start();
+    return start.kind === 'url' && start.url === url;
+  });
+
 const BLOCKING = new Map<number, string>([
   [ScreenErrorCode.IfaWindow, 'ifa_window'],
   [ScreenErrorCode.SecureField, 'secure_field'],
@@ -239,26 +265,35 @@ export async function runScreenTask(task: ScreenTask, deps: ScreenDeps): Promise
   let steps = 0;
   let cost: number | null = 0;
   let override: string | undefined;
-  const result = (status: ScreenStatus, summary: string, extra: { error?: string } = {}): ScreenTaskResult => ({
-    status,
-    summary,
-    steps,
-    costUsd: cost,
-    ...extra,
-    ...(override ? { sourceOverride: override } : {}),
-    ...(taint.localOnly ? { localOnly: true as const } : {}),
-  });
+  let finished = false;
+  const result = (status: ScreenStatus, summary: string, extra: { error?: string } = {}): ScreenTaskResult => {
+    finished = status === 'done';
+    return {
+      status,
+      summary,
+      steps,
+      costUsd: cost,
+      ...extra,
+      ...(override ? { sourceOverride: override } : {}),
+      ...(taint.localOnly ? { localOnly: true as const } : {}),
+    };
+  };
   const stopped = () => stop.signal.aborted;
   const stoppedResult = () => (reason === 'timeout' ? result('timeout', SCREEN_RESULT_FR.timeout) : result('interrupted', SCREEN_RESULT_FR.interrupted));
 
   try {
     if (stopped()) return stoppedResult();
-    sessionId = (await deps.core.request('screen.session.start', { turnId: task.turnId, apps: sensitiveApps(deps.policyOf) })).sessionId;
+    const start = { turnId: task.turnId, apps: sensitiveApps(deps.policyOf), ...(task.restoreFront ? { restoreFront: true } : {}) };
+    sessionId = (await deps.core.request('screen.session.start', start)).sessionId;
     const sid = sessionId;
     unwatch = deps.interrupts.watch(sid, () => halt('interrupted'));
     emit({ kind: 'screen', state: 'started' });
 
     const session = new ScreenSessionState(task.trigger);
+    if (task.start) {
+      const ended = await openStart(task.start, sid, session);
+      if (ended) return ended;
+    }
     const messages: ChatMessage[] = [];
     let last: StepHeader['last'];
     let unchanged = 0;
@@ -278,6 +313,7 @@ export async function runScreenTask(task: ScreenTask, deps: ScreenDeps): Promise
       }
       // The strictest source seen during the session, not the last one.
       override = strictestSource([...(override ? [override] : []), ...sourcesOfObservation(obs)], deps.policyOf);
+      if (isAccountPage(obs.url)) return result('refused', SCREEN_RESULT_FR.refused);
       const vision = admitObservation(taint, obs, settings, keyPresent, deps.policyOf);
       if (!vision.ok) return result(vision.code === 'screen_refused' ? 'refused' : 'failed', vision.message, { error: vision.code });
       const paused = await pauseOnSuspicious(obs, session, {
@@ -291,7 +327,11 @@ export async function runScreenTask(task: ScreenTask, deps: ScreenDeps): Promise
       if (stopped()) return stoppedResult();
       if (paused === 'end') return result('refused', SCREEN_RESULT_FR.refused);
 
-      messages.push({ role: 'user', content: perceive(obs, { goal: task.goal, step: steps + 1, maxSteps: max, ...(last ? { last } : {}) }) });
+      const playbook = catalogAppsOn(obs)
+        .map((a) => PLAYBOOKS_FR[a.id])
+        .join('\n');
+      const header: StepHeader = { goal: task.goal, step: steps + 1, maxSteps: max, ...(last ? { last } : {}), ...(playbook ? { playbook } : {}) };
+      messages.push({ role: 'user', content: perceive(obs, header) });
       dropOldImages(messages);
       const info = modelInfo(vision.choice, readCustomModels(settings));
       if (!info) return result('failed', SCREEN_RESULT_FR.model_failed, { error: 'no_vision_model' });
@@ -341,8 +381,45 @@ export async function runScreenTask(task: ScreenTask, deps: ScreenDeps): Promise
     task.signal.removeEventListener('abort', onAbort);
     unwatch();
     if (sessionId !== null) {
-      await deps.core.request('screen.session.end', { sessionId }).catch(() => {});
+      const restore = task.restoreFront && finished && !stopped();
+      await deps.core.request('screen.session.end', { sessionId, ...(restore ? { restoreFront: true } : {}) }).catch(() => {});
       emit({ kind: 'screen', state: 'ended' });
+    }
+  }
+
+  /**
+   * Opens the trusted start before the first observation: a catalog start page at once, any other
+   * address after the core's card (it shows the full address), an app through `apps_open` and Legba.
+   * Returns the end of the task when the start is refused or fails.
+   */
+  async function openStart(start: Start, sid: string, session: ScreenSessionState): Promise<ScreenTaskResult | null> {
+    const gateDeps = { db: deps.db, policy: deps.policy(), broker: deps.broker, core: deps.core, signal: stop.signal };
+    const callId = 'screen_start';
+    try {
+      if (start.kind === 'url') {
+        let approval: string | undefined;
+        if (!isCatalogStart(start.url)) {
+          const spec = openUrlSpec(start.url);
+          const verdict = await gate({ turnId: task.turnId, callId, spec, input: {}, trigger: task.trigger, tainted: true }, gateDeps);
+          if (stopped()) return stoppedResult();
+          if (verdict.verdict !== 'run' || !verdict.approval) return result('refused', SCREEN_RESULT_FR.refused);
+          approval = verdict.approval;
+        }
+        await deps.core.request('screen.open_url', { sessionId: sid, url: start.url, ...(approval ? { approval } : {}) });
+      } else {
+        // Like the model's open_app: a navigate step, with step 3's denied apps.
+        const input = { name: start.name };
+        const confirm = screenDecision('navigate', session) === 'confirm';
+        const verdict = await gate({ turnId: task.turnId, callId, spec: deps.appsOpen, input, trigger: task.trigger, tainted: confirm }, gateDeps);
+        if (stopped()) return stoppedResult();
+        if (verdict.verdict !== 'run') return result('refused', SCREEN_RESULT_FR.refused);
+        session.markActed();
+        await deps.appsOpen.run(input, { turnId: task.turnId, callId, signal: stop.signal });
+      }
+      return null;
+    } catch (e) {
+      if (stopped()) return stoppedResult();
+      return coreEnd(e);
     }
   }
 
@@ -443,10 +520,27 @@ export async function runScreenTask(task: ScreenTask, deps: ScreenDeps): Promise
       snapshotId: obs.snapshotId,
       action,
       declaredRisk: verdict.approvedRisk,
+      // Messaging apps: typing at a person's pace.
+      ...(action.kind === 'type' && catalogAppsOn(obs).some((a) => a.humanPace) ? { pace: 'human' as const } : {}),
       ...(verdict.approval ? { approval: verdict.approval } : {}),
     });
     return { kind: 'acted', changed, summary };
   }
+}
+
+/** Ephemeral spec so an address off the catalog opens only after the core's card (token bound to the URL). */
+function openUrlSpec(url: string): ToolSpec<object, never> {
+  return {
+    name: 'computer_use',
+    description: 'Open an address',
+    risk: 'read',
+    sideEffects: true,
+    output: 'trusted',
+    input: z.object({}),
+    summarize: () => SCREEN_STEP_SUMMARY_FR.open_url,
+    run: () => Promise.reject(new Error('gated only')),
+    approval: () => ({ tool: 'screen.open_url', params: { url } }),
+  };
 }
 
 /** Ephemeral spec so a stored login asks Touch ID through `gate` (bound to this exact fill). */
@@ -484,6 +578,7 @@ export async function screenLook(task: ScreenLookTask, deps: ScreenDeps): Promis
   try {
     const obs = await deps.core.request('screen.observe', { sessionId, image: true, ax: true });
     const override = strictestSource(sourcesOfObservation(obs), deps.policyOf);
+    if (isAccountPage(obs.url)) return { error: 'screen_refused', message: SCREEN_RESULT_FR.refused };
     const vision = admitObservation(pre.taint, obs, deps.settings, pre.keyPresent, deps.policyOf);
     if (!vision.ok) return { error: vision.code, message: vision.message };
     reportSuspicious(deps, { turnId: task.turnId, source: 'screen', patterns: scanScreenContent(obs, deps.toolNames()) });

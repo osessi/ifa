@@ -20,7 +20,7 @@ export interface FakeScreenOptions {
   screens: Record<string, FakeScreen>;
   start: string;
   /** Next screen after an action on `screen` (same name or undefined: nothing changes). */
-  next?: (screen: string, action: ScreenAction | { kind: 'fill_credential' | 'fill_from_user' | 'open_app' }) => string | undefined;
+  next?: (screen: string, action: ScreenAction | { kind: 'fill_credential' | 'fill_from_user' | 'open_app' } | { kind: 'open_url'; url: string }) => string | undefined;
   /** Error thrown by the next `screen.act` calls, in order. */
   actErrors?: number[];
   permissions?: 'granted' | 'denied';
@@ -54,6 +54,9 @@ const node = (n: Partial<AxNode>, i: number): AxNode => ({
 /** The fake capture: a 2x image of a 400x300 pt region. */
 const IMAGE = { width: 800, height: 600 };
 const REGION = { x: 0, y: 0, w: 400, h: 300 };
+
+/** Like the core's allowlist (`crates/ifa-screen/src/open.rs`): these open without a card. */
+const CATALOG_STARTS = ['https://mail.google.com/mail/u/0/#inbox', 'https://web.whatsapp.com/', 'https://calendar.google.com/calendar/r/agenda', 'https://www.youtube.com/'];
 
 const ORDER: ScreenRisk[] = ['navigate', 'input', 'consequential', 'financial'];
 const max = (a: ScreenRisk, b?: ScreenRisk) => (b && ORDER.indexOf(b) > ORDER.indexOf(a) ? b : a);
@@ -131,6 +134,13 @@ export function fakeScreenCore(opts: FakeScreenOptions): FakeScreenCore {
         }
         const changed = move(action);
         return { changed, globalRatio: changed ? 0.5 : 0, localRatio: null };
+      }
+      case 'screen.open_url': {
+        const url = String(params.url);
+        if (!url.startsWith('https://')) throw new RemoteError(-32602, 'invalid url');
+        if (!CATALOG_STARTS.includes(url) && !params.approval) throw new RemoteError(ScreenErrorCode.ApprovalRequired, 'approval required');
+        move({ kind: 'open_url', url });
+        return { ok: true };
       }
       case 'auth.biometric':
         return opts.biometric === 'denied' ? { ok: false } : { ok: true, token: 'bio-token' };

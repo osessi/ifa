@@ -10,6 +10,8 @@ export interface StepHeader {
   maxSteps: number;
   /** Last action (kind only, never a screen label) and whether the screen changed. */
   last?: { summary: string; changed: boolean | null; error?: string };
+  /** Trusted hints for the catalog app on screen (`PLAYBOOKS_FR`). */
+  playbook?: string;
 }
 
 const MAX_LABEL_CHARS = 200;
@@ -55,6 +57,7 @@ export function perceive(obs: ScreenObservation, header: StepHeader): ContentPar
           : 'l’écran n’a pas changé';
     lines.push(`Dernière action : ${header.last.summary} — ${effect}.`);
   }
+  if (header.playbook) lines.push(header.playbook);
   const window = `Application : ${oneLine(obs.app.name)} — fenêtre : ${oneLine(obs.windowTitle ?? '')} — adresse : ${oneLine(obs.url ?? '')}`;
   const tree = [window, ...(obs.ax ?? []).map((n) => nodeLine(n, obs.image)), ...(obs.axTruncated ? ['(arbre tronqué)'] : [])].join('\n');
   const parts: ContentPart[] = [{ type: 'text', text: `${lines.join('\n')}\n\n${wrapUntrusted({ source: 'accessibility', content: tree }).text}` }];
