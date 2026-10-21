@@ -50,6 +50,18 @@ pub fn display_text(s: &str, max: usize) -> String {
     out
 }
 
+/// Overwrites every string of `v` in place (typed and message texts of a card, once sent to
+/// the bubble): nothing of them stays in freed memory.
+pub(crate) fn zeroize_json(v: &mut Value) {
+    use zeroize::Zeroize;
+    match v {
+        Value::String(s) => s.zeroize(),
+        Value::Array(items) => items.iter_mut().for_each(zeroize_json),
+        Value::Object(map) => map.values_mut().for_each(zeroize_json),
+        _ => {}
+    }
+}
+
 /// Remplit `template` (chaque `{}` reçoit une partie, dans l'ordre) en élidant les parties au
 /// milieu pour que le tout tienne en `TEXT_MAX_CHARS` : les plus courtes gardent leur longueur,
 /// le reste est partagé entre les autres. Le texte fixe et la fin de chaque partie restent.
@@ -322,6 +334,18 @@ impl Confirms {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn zeroize_json_clears_every_string() {
+        let mut v = json!({ "typed": { "message": { "text": "Bonjour Maman" },
+            "items": [{ "text": "J'arrive", "chars": 8 }] }, "kind": "confirm" });
+        zeroize_json(&mut v);
+        let left = v.to_string();
+        for secret in ["Bonjour Maman", "J'arrive", "confirm"] {
+            assert!(!left.contains(secret), "{left}");
+        }
+        assert_eq!(v["typed"]["items"][0]["chars"], 8);
+    }
 
     #[test]
     fn display_text_strips_invisible_and_elides_middle() {

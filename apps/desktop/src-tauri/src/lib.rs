@@ -734,11 +734,13 @@ pub fn run() {
             {
                 let handle = handle.clone();
                 // Charge utile relayée telle quelle (l'interface la valide).
-                core.set_ui_sink(Box::new(move |kind, ev| {
+                core.set_ui_sink(Box::new(move |kind, mut ev| {
                     let _ = match kind.only_window() {
-                        Some(window) => handle.emit_to(window, kind.event_name(), ev),
-                        None => handle.emit(kind.event_name(), ev),
+                        Some(window) => handle.emit_to(window, kind.event_name(), &ev),
+                        None => handle.emit(kind.event_name(), &ev),
                     };
+                    // Card texts (typed, message, codes asked) do not outlive the event.
+                    protected::zeroize_json(&mut ev);
                 }));
             }
             let config = SupervisorConfig {
