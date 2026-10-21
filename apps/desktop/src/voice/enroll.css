@@ -1,0 +1,169 @@
+/* Voice enrollment (enroll window and the setup assistant). Every value is a token. */
+
+.enroll-flow {
+  display: flex;
+  flex-direction: column;
+  gap: var(--space-3);
+  align-items: flex-start;
+  width: 100%;
+}
+
+.enroll-text {
+  margin: 0;
+  padding: var(--space-3) var(--space-4);
+  border-radius: var(--radius-m);
+  background: var(--surface);
+  font-size: var(--size-title3);
+  line-height: 23px;
+  user-select: text;
+  -webkit-user-select: text;
+}
+
+.enroll-flow progress {
+  width: 100%;
+}
+
+.enroll-phrase {
+  margin: 0;
+  font: var(--text-title1);
+}
+
+.enroll-warn {
+  margin: 0;
+  color: var(--danger);
+}
+
+.enroll-note {
+  margin: 0;
+  color: var(--text-2);
+}
+
+.enroll-actions {
+  display: flex;
+  gap: var(--space-2);
+  align-items: center;
+}
+
+/* « Ifa » takes: a Touch ID–style ring of five arcs around a disc that follows the mic. */
+.wake-ring {
+  position: relative;
+  align-self: center;
+  width: 132px;
+  height: 132px;
+}
+
+.wake-ring svg {
+  display: block;
+  overflow: visible;
+}
+
+.wake-track,
+.wake-arc,
+.wake-full {
+  fill: none;
+  stroke-width: 7;
+  stroke-linecap: round;
+}
+
+.wake-track {
+  stroke: var(--fill-strong);
+}
+
+.wake-arc {
+  stroke: var(--accent);
+}
+
+.wake-arc.animate {
+  transition: stroke-dashoffset var(--dur-slow) var(--ease-emphasized);
+}
+
+/* A missed take: its arc flashes amber (the ring also shakes, in code). */
+.wake-track.missed {
+  stroke: var(--warn);
+  transition: stroke var(--dur-fast) var(--ease-standard);
+}
+
+.wake-disc {
+  transform-box: fill-box;
+  transform-origin: center;
+}
+
+.wake-level {
+  fill: var(--accent);
+  opacity: 0.16;
+  transform-box: fill-box;
+  transform-origin: center;
+  transition: transform var(--dur-instant) linear;
+}
+
+.wake-level.still {
+  transition: none;
+}
+
+/* Success: the arcs join into one ring, then the check mark draws. */
+.wake-full {
+  stroke: var(--accent);
+  animation: wake-join var(--dur-slow) var(--ease-standard) both;
+}
+
+.wake-check {
+  fill: none;
+  stroke: var(--accent-fg);
+  stroke-width: 6;
+  stroke-linecap: round;
+  stroke-linejoin: round;
+  stroke-dasharray: 1;
+  animation: wake-draw calc(var(--dur-slow) + var(--dur-instant)) var(--ease-standard) var(--dur-slow) both;
+}
+
+@keyframes wake-join {
+  from {
+    opacity: 0;
+  }
+}
+
+@keyframes wake-draw {
+  from {
+    stroke-dashoffset: 1;
+  }
+  to {
+    stroke-dashoffset: 0;
+  }
+}
+
+.wake-count {
+  position: absolute;
+  inset: 0;
+  display: grid;
+  place-items: center;
+  font: var(--text-title2);
+  font-variant-numeric: tabular-nums;
+}
+
+.wake-say {
+  align-self: center;
+  margin: 0;
+  font: var(--text-title3);
+  text-align: center;
+}
+
+.wake-hint {
+  align-self: center;
+  margin: 0;
+  color: var(--text-2);
+  text-align: center;
+}
+
+.enroll-done {
+  align-self: center;
+  margin: 0;
+  font: var(--text-title2);
+  animation: wake-join var(--dur-slow) var(--ease-standard) var(--dur-slow) both;
+}
+
+.enroll-preparing {
+  display: flex;
+  gap: var(--space-2);
+  align-items: center;
+  color: var(--text-2);
+}

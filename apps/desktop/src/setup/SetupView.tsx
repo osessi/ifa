@@ -1,21 +1,21 @@
 import { useCallback, useEffect, useMemo, useState } from 'react';
 import { invoke } from '@tauri-apps/api/core';
 import { listen } from '@tauri-apps/api/event';
-import type { BrainStatus, PresetId, VoicePackStatus } from '@ifa/protocol';
+import { VOICE_PACK_DOWNLOAD_ID, localDownloadProgressSchema, type BrainStatus, type PresetId, type VoicePackStatus } from '@ifa/protocol';
 import fr from '../i18n/fr.json';
 import { fmt } from '../i18n/format';
 import { readPermissions, type PermissionStatus } from '../screen/screenStore';
 import { DuMarks } from '../ui/DuMarks';
 import { Wordmark } from '../ui/Wordmark';
-import { canSkip, nextStep, prevStep, resumeStep, SETUP_STEPS, type SetupCtx, type SetupStep } from './flow';
+import { canSkip, nextStep, prevStep, readVoiceSkipped, resumeStep, SETUP_STEPS, VOICE_SKIPPED_KEY, type SetupCtx, type SetupStep } from './flow';
 import { StepFrame, type Nav } from './StepFrame';
 import { Models } from './steps/Models';
 import { Privacy } from './steps/Privacy';
+import { Voice } from './steps/Voice';
 import { Welcome } from './steps/Welcome';
 import './setup.css';
 
 const t = fr.setup;
-const VOICE_SKIPPED_KEY = 'setup.voice_skipped';
 
 /** Reply of `voice_status` (the fields the assistant reads). */
 interface VoiceStatus {
@@ -62,15 +62,16 @@ function ctxOf(f: Facts): SetupCtx {
 export function SetupView() {
   const [step, setStep] = useState<SetupStep | null>(null);
   const [facts, setFacts] = useState<Facts | null>(null);
+  // Voice pack download progress (0..1) while it runs.
+  const [packPct, setPackPct] = useState<number | null>(null);
 
   const start = useCallback(async () => {
     try {
-      const [state, preset, skipped] = await Promise.all([
-        invoke<{ step: unknown; completed: boolean }>('setup_state'),
+      const [state, preset] = await Promise.all([
+        invoke<{ step: unknown; completed: boolean; voiceSkipped?: unknown }>('setup_state'),
         invoke<unknown>('settings_get', { key: 'models.preset' }),
-        invoke<unknown>('settings_get', { key: VOICE_SKIPPED_KEY }),
       ]);
-      const f: Facts = { preset: isPreset(preset) ? preset : null, voiceSkipped: skipped === true, ...(await readFacts()) };
+      const f: Facts = { preset: isPreset(preset) ? preset : null, voiceSkipped: readVoiceSkipped(state.voiceSkipped), ...(await readFacts()) };
       setFacts(f);
       setStep((s) => s ?? resumeStep(state.step, ctxOf(f)));
     } catch {
@@ -87,7 +88,17 @@ export function SetupView() {
     const offBrain = listen<BrainStatus>('brain-status', (e) => {
       if (e.payload.kind === 'ready') void start();
     });
-    const offProgress = listen<unknown>('models-local-progress', refresh);
+    const offProgress = listen<unknown>('models-local-progress', (e) => {
+      const parsed = localDownloadProgressSchema.safeParse(e.payload);
+      if (!parsed.success || parsed.data.id !== VOICE_PACK_DOWNLOAD_ID) return;
+      const p = parsed.data;
+      if (p.state === 'downloading' || p.state === 'verifying') {
+        setPackPct(p.totalBytes ? p.receivedBytes / p.totalBytes : null);
+        return;
+      }
+      setPackPct(null);
+      refresh();
+    });
     // Permissions granted in System Settings show when the owner comes back (never polled).
     window.addEventListener('focus', refresh);
     return () => {
@@ -115,9 +126,18 @@ export function SetupView() {
     void invoke('setup_set', { key: 'setup.step', value: to }).catch(() => undefined);
   };
   const next = (c: SetupCtx = ctx) => go(nextStep(step, c));
+  const setVoiceSkipped = (voiceSkipped: boolean) => {
+    setFacts((f) => (f ? { ...f, voiceSkipped } : f));
+    void invoke('setup_set', { key: VOICE_SKIPPED_KEY, value: voiceSkipped }).catch(() => undefined);
+  };
+  const skip = () => {
+    if (step !== 'voice') return next();
+    setVoiceSkipped(true);
+    next({ ...ctx, voiceSkipped: true });
+  };
   const nav: Nav = {
     back: step === 'welcome' ? null : () => go(prevStep(step, ctx)),
-    skip: canSkip(step) ? () => next() : null,
+    skip: canSkip(step) ? skip : null,
   };
   const index = SETUP_STEPS.indexOf(step);
 
@@ -139,8 +159,21 @@ export function SetupView() {
             onPreset={(preset) => setFacts((f) => (f ? { ...f, preset } : f))}
           />
         )}
-        {/* shortcut: placeholder screens until Tasks 10 and 11 build them. */}
-        {(step === 'voice' || step === 'permissions' || step === 'wake' || step === 'done') && (
+        {step === 'voice' && (
+          <Voice
+            nav={nav}
+            onNext={() => next()}
+            pack={facts.pack}
+            pct={packPct}
+            enrolled={ctx.enrolled}
+            onEnrolled={() => {
+              if (facts.voiceSkipped) setVoiceSkipped(false);
+              refresh();
+            }}
+          />
+        )}
+        {/* shortcut: placeholder screens until Task 11 builds them. */}
+        {(step === 'permissions' || step === 'wake' || step === 'done') && (
           <StepFrame title={step} nav={nav} onNext={() => next()} />
         )}
       </div>

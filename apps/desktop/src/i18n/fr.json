@@ -442,7 +442,11 @@
         "weakVoice": "Votre voix n’est pas assez distincte. Recommencez dans un endroit calme.",
         "thinMargin": "Votre voix se distingue trop peu d’autres voix. Recommencez dans un endroit calme, d’un ton naturel.",
         "audio": "Le son du micro n’a pas pu être lu. Recommencez."
-      }
+      },
+      "wakeHeardTake": "Entendu : {n} sur {total}.",
+      "wakeMissed": "Pas entendu, réessayez.",
+      "itsYou": "C’est votre voix.",
+      "preparing": "Préparation de la voix… {pct} %"
     },
     "settings": {
       "title": "Voix",
@@ -740,6 +744,11 @@
       "voicePackLicense": "MIT et Apache 2.0",
       "licenseUnknown": "Licence non indiquée",
       "unavailable": "Ifa démarre encore. Cette étape s’affichera dans un instant."
+    },
+    "voice": {
+      "title": "Votre voix",
+      "body": "Je n’obéis qu’à votre voix. Lisez le texte à voix haute, puis dites « Ifa » cinq fois.",
+      "download": "Télécharger la voix ({size})"
     }
   }
 }

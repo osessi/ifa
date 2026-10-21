@@ -75,6 +75,17 @@ describe('enrollment steps', () => {
     expect(run([{ kind: 'level', level: 0.7 }], phrase)).toBe(phrase);
   });
 
+  it('remembers the outcome of the latest take for the live region', () => {
+    expect(wake(run([take(0)])).last).toBeNull();
+    const missed = wake(run([take(0), heard(0, false)]));
+    expect(missed.last).toBe('missed');
+    expect(wakeTakeText(missed).announce).toBe(t.wakeMissed);
+    const ok = wake(run([take(0), heard(0, false), take(1), heard(1, true)]));
+    expect(wakeTakeText(ok).announce).toBe(t.wakeHeardTake.replace('{n}', '1').replace('{total}', '5'));
+    // A new round starts without an outcome.
+    expect(wake(run([take(0, true)], ok)).last).toBeNull();
+  });
+
   it('respects reduced motion: no segment animates', () => {
     const step = wake(run([take(0), heard(0, true)]));
     expect(ringSegments(step, false)[0].animate).toBe(true);

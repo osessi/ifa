@@ -1,9 +1,12 @@
 // @vitest-environment jsdom
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
-import { act, cleanup, fireEvent, render, screen, waitFor } from '@testing-library/react';
+import { act, cleanup, configure, fireEvent, render, screen, waitFor } from '@testing-library/react';
 import fr from '../i18n/fr.json';
 
 const t = fr.setup;
+
+// Generous timeouts: the suite runs beside others on a busy machine.
+configure({ asyncUtilTimeout: 4000 });
 
 // Fake core: records every command; no window, no network, no macOS prompt.
 const calls: { cmd: string; args?: Record<string, unknown> }[] = [];
@@ -66,14 +69,14 @@ vi.mock('@tauri-apps/api/core', () => ({
 vi.mock('@tauri-apps/api/event', () => ({
   listen: vi.fn(async (name: string, cb: (e: { payload: unknown }) => void) => {
     listeners.set(name, cb);
-    return () => listeners.delete(name);
+    return () => listeners.get(name) === cb && listeners.delete(name);
   }),
 }));
 vi.mock('@tauri-apps/api/webviewWindow', () => ({
   getCurrentWebviewWindow: () => ({
     listen: vi.fn(async (name: string, cb: (e: { payload: unknown }) => void) => {
       listeners.set(`window:${name}`, cb);
-      return () => listeners.delete(`window:${name}`);
+      return () => listeners.get(`window:${name}`) === cb && listeners.delete(`window:${name}`);
     }),
   }),
 }));
@@ -210,6 +213,29 @@ describe('setup assistant — welcome, privacy, models', () => {
     expect(name.tagName).toBe('BDI');
     expect(name.textContent).not.toContain('‮');
     expect(document.querySelector('.setup img, .setup b')).toBeNull();
+  });
+});
+
+describe('setup assistant — voice', () => {
+  it('voice_later_saved_and_wake_skipped', async () => {
+    settings['models.preset'] = 'local';
+    answers.voice_pack_status = { files: [], missingBytes: 0, freeBytes: 1e10, downloading: false };
+    await openAt('voice');
+    screen.getByRole('heading', { name: t.voice.title });
+    expect((screen.getByRole('button', { name: t.continue }) as HTMLButtonElement).disabled).toBe(true);
+    fireEvent.click(screen.getByRole('button', { name: t.later }));
+    await waitFor(() => expect(setCalls('setup.voice_skipped').map((c) => c.args?.value)).toEqual([true]));
+    expect(setCalls('setup.step').map((c) => c.args?.value)).toEqual(['permissions']);
+    expect(cmds()).not.toContain('voice_enroll_start');
+  });
+
+  it('missing_voice_pack_offered_on_click', async () => {
+    settings['models.preset'] = 'local';
+    await openAt('voice');
+    expect((screen.getByRole('button', { name: fr.voice.enroll.start }) as HTMLButtonElement).disabled).toBe(true);
+    expect(cmds()).not.toContain('voice_pack_download');
+    fireEvent.click(screen.getByRole('button', { name: /Télécharger la voix/ }));
+    await waitFor(() => expect(cmds()).toContain('voice_pack_download'));
   });
 });
 
