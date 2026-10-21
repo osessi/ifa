@@ -21,6 +21,7 @@ const ECO = applyPreset('economique');
 const GENERAL = `deepseek/${ECO.general!.model}`;
 
 const ran: string[] = [];
+const seenOwnerText: (string | undefined)[] = [];
 const writer = (name: string): AnyToolSpec =>
   ({
     name,
@@ -30,8 +31,9 @@ const writer = (name: string): AnyToolSpec =>
     output: 'trusted',
     input: z.object({ text: z.string() }),
     summarize: () => 'Écrire une note',
-    run: async () => {
+    run: async (_i: unknown, ctx: { ownerText?: string }) => {
       ran.push(name);
+      seenOwnerText.push(ctx.ownerText);
       return { ok: true };
     },
   }) as AnyToolSpec;
@@ -114,5 +116,12 @@ describe('Legba for tap, hotkey and event triggers', () => {
     const { h, result } = await runWith('automation_create', 'text');
     expect(result.error).not.toBe('owner_only');
     expect(confirms(h)).toHaveLength(1);
+  });
+
+  it('only_words_carry_owner_text', async () => {
+    seenOwnerText.length = 0;
+    for (const trigger of ['tap', 'hotkey', 'text', 'voice', 'shortcut'] as const) await runWith('note_write', trigger);
+    // A tap or hotkey replays a stored instruction: never the owner's own words of this turn.
+    expect(seenOwnerText).toEqual([undefined, undefined, 'note ça', 'note ça', 'note ça']);
   });
 });

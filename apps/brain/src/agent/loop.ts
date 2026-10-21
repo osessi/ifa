@@ -270,8 +270,9 @@ export async function runTurn(turn: Turn, deps: LoopDeps): Promise<TurnResult> {
   let escalated = false;
   let sideEffectsRan = false;
   const waiting: TurnResult['waiting'] = [];
-  // The owner's own words: only a turn the owner started carries them (never an automation's turn).
-  const ownerText = turn.trigger === 'schedule' ? undefined : turn.text;
+  // The owner's own words: only a turn the owner asked for in words carries them (never an automation, an event, a
+  // tap or a hotkey: those replay stored text).
+  const ownerText = USER_TRIGGERS.has(turn.trigger) ? turn.text : undefined;
 
   try {
     env = await routeEnv();
@@ -679,7 +680,7 @@ export async function runTurn(turn: Turn, deps: LoopDeps): Promise<TurnResult> {
 
     // Owner-only (creating an automation): never from content Ifa read, never from a turn the owner did not ask for in
     // words (an automation, an event, a tap, a hotkey).
-    if (OWNER_ONLY_TOOLS.has(spec.name) && (taint.tainted || ownerText === undefined || !USER_TRIGGERS.has(turn.trigger))) {
+    if (OWNER_ONLY_TOOLS.has(spec.name) && (taint.tainted || ownerText === undefined)) {
       toolEvent('refused');
       audit('refused', 'owner_only');
       logTool('refused');
