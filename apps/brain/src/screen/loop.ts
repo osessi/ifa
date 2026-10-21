@@ -24,8 +24,8 @@ import { ModelError, type ChatMessage, type CompleteResult, type ModelClient, ty
 import { recordUsage } from '../models/usage.js';
 import { readRolesConfig } from '../models/roles.js';
 import { RemoteError } from '../rpc/server.js';
-import { sourceOfObservation } from '../tasks/catalog.js';
-import { screenLocalOnlySources, sensitiveApps, type PolicyOf } from '../tasks/policy.js';
+import { sourcesOfObservation } from '../tasks/catalog.js';
+import { screenLocalOnlySources, sensitiveApps, strictestSource, type PolicyOf } from '../tasks/policy.js';
 import type { CoreClient, SettingsReader, ToolSpec } from '../tools/types.js';
 import { SCREEN_STEP_DEF, SCREEN_STEP_TOOL, intentRisk, screenStepSchema, type ScreenStep } from './actions.js';
 import { perceive, type StepHeader } from './perceive.js';
@@ -276,7 +276,8 @@ export async function runScreenTask(task: ScreenTask, deps: ScreenDeps): Promise
         if (stopped()) return stoppedResult();
         return coreEnd(e);
       }
-      override = sourceOfObservation(obs) ?? override;
+      // The strictest source seen during the session, not the last one.
+      override = strictestSource([...(override ? [override] : []), ...sourcesOfObservation(obs)], deps.policyOf);
       const vision = admitObservation(taint, obs, settings, keyPresent, deps.policyOf);
       if (!vision.ok) return result(vision.code === 'screen_refused' ? 'refused' : 'failed', vision.message, { error: vision.code });
       const paused = await pauseOnSuspicious(obs, session, {
@@ -482,7 +483,7 @@ export async function screenLook(task: ScreenLookTask, deps: ScreenDeps): Promis
   const signal = AbortSignal.any([task.signal, stop.signal]);
   try {
     const obs = await deps.core.request('screen.observe', { sessionId, image: true, ax: true });
-    const override = sourceOfObservation(obs);
+    const override = strictestSource(sourcesOfObservation(obs), deps.policyOf);
     const vision = admitObservation(pre.taint, obs, deps.settings, pre.keyPresent, deps.policyOf);
     if (!vision.ok) return { error: vision.code, message: vision.message };
     reportSuspicious(deps, { turnId: task.turnId, source: 'screen', patterns: scanScreenContent(obs, deps.toolNames()) });

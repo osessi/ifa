@@ -582,7 +582,7 @@ export async function runTurn(turn: Turn, deps: LoopDeps): Promise<TurnResult> {
       // The precise source is known only after the run (e.g. WhatsApp seen on screen).
       taint.absorb(spec, sourceOverrideOf(output));
       // A screen tool saw local-only content with no listed source (the core's tag).
-      if (isObject(output) && Object.hasOwn(output, 'localOnly') && output.localOnly === true) taint.markLocalOnly();
+      if (outputField(output, 'localOnly') === true) taint.markLocalOnly();
       const undoable = typeof spec.undo === 'function';
       if (undoable) {
         deps.undo.remember(callId, (s) => spec.undo!(output, { turnId: turn.turnId, callId, signal: s }));
@@ -598,15 +598,15 @@ export async function runTurn(turn: Turn, deps: LoopDeps): Promise<TurnResult> {
     }
   }
 
-  function isObject(v: unknown): v is Record<string, unknown> {
-    return typeof v === 'object' && v !== null;
-  }
-
   /** `sourceOverride` a tool puts on its output object; anything else (or malformed) is ignored. */
   function sourceOverrideOf(output: unknown): string | undefined {
-    if (typeof output !== 'object' || output === null || !Object.hasOwn(output, 'sourceOverride')) return undefined;
-    const value = (output as { sourceOverride: unknown }).sourceOverride;
+    const value = outputField(output, 'sourceOverride');
     return typeof value === 'string' ? value : undefined;
+  }
+
+  /** Own field `key` of a tool output object, else undefined. */
+  function outputField(output: unknown, key: string): unknown {
+    return typeof output === 'object' && output !== null && Object.hasOwn(output, key) ? (output as Record<string, unknown>)[key] : undefined;
   }
 
   async function runWithTimeout(spec: AnyToolSpec, input: unknown, callId: string, approval?: string): Promise<unknown> {

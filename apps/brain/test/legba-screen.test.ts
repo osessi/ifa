@@ -1,6 +1,6 @@
 import { join } from 'node:path';
 import { afterEach, describe, expect, it } from 'vitest';
-import { legacyPolicyOf } from '../src/tasks/policy.js';
+import { legacyPolicyOf, type PolicyOf } from '../src/tasks/policy.js';
 import type { AgentEventMessage, AxNode, ScreenAction, ScreenRisk } from '@ifa/protocol';
 import { openDatabase, type Db } from '../src/db/open.js';
 import { ConfirmBroker } from '../src/legba/confirm.js';
@@ -328,6 +328,43 @@ describe('screen routing', () => {
     expect(admitObservation(taint, obs(), eco, () => true, POLICY)).toEqual({ ok: true, choice: applyPreset('economique').vision });
     expect(taint.tainted).toBe(true);
     expect(taint.localOnly).toBe(false);
+  });
+
+  it('strictest_candidate_source_wins', () => {
+    const local = settings({
+      'models.roles': { ...applyPreset('economique'), vision: { provider: 'ollama', model: 'qwen-vl' } },
+      'models.custom': [{ provider: 'ollama', model: 'qwen-vl', tools: true, vision: true }],
+    });
+    const admit = (o: ScreenObservation, policyOf: PolicyOf) => {
+      const taint = new TurnTaint();
+      return { routed: admitObservation(taint, o, local, () => true, policyOf), localOnly: taint.localOnly };
+    };
+    const waLocal: PolicyOf = (s) => (s === 'whatsapp' ? 'local' : 'online');
+    // Online host, title naming WhatsApp: local.
+    expect(admit(obs({ url: 'https://www.youtube.com/watch?v=x', windowTitle: 'WhatsApp - Awa' }), waLocal)).toMatchObject({
+      routed: { ok: true },
+      localOnly: true,
+    });
+    // WhatsApp wrapper whose title names Gmail (a contact can be called that): still local.
+    expect(admit(obs({ app: { bundleId: 'com.example.wrapper', name: 'WhatsApp Desktop' }, windowTitle: 'Gmail', url: null }), waLocal)).toMatchObject({
+      routed: { ok: true },
+      localOnly: true,
+    });
+    // Gmail refused, title naming Gmail on a YouTube page: refused.
+    const gmailRefused: PolicyOf = (s) => (s === 'gmail' ? 'refuse' : 'online');
+    expect(admit(obs({ url: 'https://www.youtube.com/', windowTitle: 'Gmail - Koffi' }), gmailRefused).routed).toMatchObject({
+      ok: false,
+      code: 'screen_refused',
+    });
+    // Core tag online (youtube), WhatsApp bundle: local.
+    expect(admit(obs({ source: 'youtube', app: { bundleId: 'net.whatsapp.WhatsApp', name: 'WhatsApp' } }), waLocal)).toMatchObject({
+      routed: { ok: true },
+      localOnly: true,
+    });
+    // Step 4's substring check on the bundle id.
+    expect(admit(obs({ app: { bundleId: 'com.whatsappdesktop', name: 'Messenger' }, windowTitle: null, url: null }), waLocal).localOnly).toBe(true);
+    // Nothing sensitive: online.
+    expect(admit(obs({ url: 'https://www.youtube.com/' }), waLocal)).toMatchObject({ routed: { ok: true }, localOnly: false });
   });
 
   it('local_vision_model_accepts_whatsapp', () => {

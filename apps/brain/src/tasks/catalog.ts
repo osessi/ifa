@@ -14,18 +14,14 @@ export interface CatalogApp {
   bundles: readonly string[];
   /** Page hosts; subdomains match too. */
   hosts: readonly string[];
-  /** Whole-word names in an app name or window title. */
+  /** Whole-word names in an app name or window title; substrings of a bundle id. */
   names: readonly string[];
-  start(query?: string): Start;
+  /** Bare start page (core allowlist, no card); searches are typed on screen afterwards. */
+  start(): Start;
   /** Typing must look human (messaging apps). */
   humanPace: boolean;
   aliases: readonly string[];
 }
-
-const withQuery = (query: string | undefined, plain: string, search: (q: string) => string): Start => {
-  const q = query?.trim();
-  return { kind: 'url', url: q ? search(encodeURIComponent(q)) : plain };
-};
 
 export const CATALOG: readonly CatalogApp[] = [
   {
@@ -36,7 +32,7 @@ export const CATALOG: readonly CatalogApp[] = [
     bundles: [],
     hosts: ['mail.google.com'],
     names: ['Gmail'],
-    start: (q) => withQuery(q, 'https://mail.google.com/mail/u/0/#inbox', (e) => `https://mail.google.com/mail/u/0/#search/${e}`),
+    start: () => ({ kind: 'url', url: 'https://mail.google.com/mail/u/0/#inbox' }),
     humanPace: true,
     aliases: ['mail', 'mails', 'email', 'emails', 'e-mail', 'courriel', 'courriels'],
   },
@@ -73,7 +69,7 @@ export const CATALOG: readonly CatalogApp[] = [
     bundles: [],
     hosts: ['youtube.com'],
     names: ['YouTube'],
-    start: (q) => withQuery(q, 'https://www.youtube.com/', (e) => `https://www.youtube.com/results?search_query=${e}`),
+    start: () => ({ kind: 'url', url: 'https://www.youtube.com/' }),
     humanPace: false,
     aliases: ['yt'],
   },
@@ -114,23 +110,31 @@ function hostOf(url: string | null): string | null {
 }
 
 const escape = (s: string) => s.replace(/[.*+?^${}()|[\]\\]/g, '\\$&');
-/** `name` as a whole word of `text` (letters and digits around it do not count as a match). */
-const hasWord = (text: string, name: string) => new RegExp(`(^|[^\\p{L}\\p{N}])${escape(fold(name))}($|[^\\p{L}\\p{N}])`, 'u').test(fold(text));
+/** `name` as a whole word (letters and digits around it do not count as a match). */
+const wordRe = (name: string) => new RegExp(`(^|[^\\p{L}\\p{N}])${escape(fold(name))}($|[^\\p{L}\\p{N}])`, 'u');
+/** Each default-catalog app with its name regexes, built once. */
+const NAME_RES = new Map(CATALOG.map((a) => [a, a.names.map(wordRe)]));
 
 /**
- * Precise source of what the screen shows: the core's tag first; else the bundle, then the page
- * host (or a subdomain), then a whole-word catalog name in the bundle id, app name or window title.
- * Fails toward the catalog source: a window merely named WhatsApp is routed as WhatsApp.
+ * Every source the screen may show: the core's tag, the bundle, the page host (or a subdomain),
+ * each catalog name found in the bundle id (as a substring, like step 4) and each whole-word
+ * catalog name in the app name or window title. Names only add candidates; the caller applies
+ * the strictest policy, so a looser match never hides a stricter one.
  */
-export function sourceOfObservation(obs: ScreenObservation, catalog: readonly CatalogApp[] = CATALOG): string | null {
-  if (obs.source) return obs.source;
+export function sourcesOfObservation(obs: ScreenObservation, catalog: readonly CatalogApp[] = CATALOG): string[] {
+  const found = new Set<string>();
+  if (obs.source) found.add(obs.source);
   const bundle = obs.app.bundleId ?? '';
   const byBundle = bundle ? sourceForBundle(bundle) : null;
-  if (byBundle) return byBundle;
+  if (byBundle) found.add(byBundle);
   const host = hostOf(obs.url);
-  const byHost = host ? catalog.find((a) => a.hosts.some((h) => host === h || host.endsWith(`.${h}`))) : undefined;
-  if (byHost) return byHost.source;
-  // Dots split a bundle id into words (`desktop.WhatsApp.Beta`).
-  const texts = [bundle, obs.app.name, obs.windowTitle ?? ''];
-  return catalog.find((a) => a.names.some((n) => texts.some((t) => hasWord(t, n))))?.source ?? null;
+  if (host) for (const a of catalog) if (a.hosts.some((h) => host === h || host.endsWith(`.${h}`))) found.add(a.source);
+  const folded = [obs.app.name, obs.windowTitle ?? ''].map(fold);
+  const bundleId = bundle.toLowerCase();
+  for (const a of catalog) {
+    const res = NAME_RES.get(a) ?? a.names.map(wordRe);
+    const inBundle = bundleId !== '' && a.names.some((n) => bundleId.includes(fold(n)));
+    if (inBundle || res.some((re) => folded.some((t) => re.test(t)))) found.add(a.source);
+  }
+  return [...found];
 }

@@ -276,6 +276,21 @@ describe('runScreenTask', () => {
     }
   });
 
+  it('strictest_source_seen_is_kept', async () => {
+    // WhatsApp (local) seen first, Gmail (online) later: the turn keeps WhatsApp, not the last one.
+    const policyOf: PolicyOf = (s) => (s === 'whatsapp' ? 'local' : 'online');
+    const screens: FakeScreenOptions = {
+      screens: {
+        wa: { app: { bundleId: 'net.whatsapp.WhatsApp', name: 'WhatsApp' }, nodes: [{ id: 1, label: 'Ouvrir Gmail' }] },
+        g: { url: 'https://mail.google.com/mail/u/0/#inbox', nodes: [{ id: 1, label: 'Awa' }] },
+      },
+      start: 'wa',
+      next: () => 'g',
+    };
+    const h = setup([step(click(1)), step({ kind: 'done', summary: 'fin' })], screens, { policyOf, settings: LOCAL_VISION });
+    expect(await h.run()).toMatchObject({ status: 'done', sourceOverride: 'whatsapp', localOnly: true });
+  });
+
   it('core_local_tag_forces_local_vision', async () => {
     // Local-only with no source (e.g. an unreadable page under a local rule): accepted from the core.
     const tagged: FakeScreenOptions = { screens: { p: { localOnly: true, nodes: [{ id: 1, label: 'Koffi' }] } }, start: 'p' };

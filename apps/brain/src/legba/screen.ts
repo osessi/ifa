@@ -6,7 +6,7 @@ import { appendAudit } from '../audit/log.js';
 import type { Db } from '../db/open.js';
 import type { RoleChoice } from '../models/types.js';
 import { SCREEN_FR, SCREEN_RESULT_FR, screenActionSummaryFr } from '../screen/prompts.fr.js';
-import { sourceOfObservation } from '../tasks/catalog.js';
+import { sourcesOfObservation } from '../tasks/catalog.js';
 import type { PolicyOf } from '../tasks/policy.js';
 import type { Risk, SettingsReader, ToolSpec } from '../tools/types.js';
 import type { ConfirmBroker } from './confirm.js';
@@ -203,11 +203,11 @@ export type ScreenVision =
 /**
  * The one admission path for screen content, REQUIRED before every model request of the screen
  * loop (with an image or tree-only): the observation enters the turn as untrusted `screen`
- * content plus its precise source (`sourceOfObservation`), then the vision model is chosen. A
- * source the owner refused stops the session (backstop: the core refuses it before capture). The
- * core's `localOnly` tag (with or without a source) or a source whose policy is not `online`
- * makes the turn local-only: it then goes only to an offline vision model; otherwise the session
- * stops with `screen_refused`, before any model request.
+ * content plus every candidate source (`sourcesOfObservation`), then the vision model is chosen;
+ * the strictest policy applies. A source the owner refused stops the session (backstop: the core
+ * refuses it before capture). The core's `localOnly` tag (with or without a source) or any source
+ * whose policy is not `online` makes the turn local-only: it then goes only to an offline vision
+ * model; otherwise the session stops with `screen_refused`, before any model request.
  */
 export function admitObservation(
   taint: TurnTaint,
@@ -216,11 +216,12 @@ export function admitObservation(
   keyPresent: (ref: KeyRef) => boolean,
   policyOf: PolicyOf,
 ): ScreenVision {
-  const source = sourceOfObservation(obs);
-  taint.absorb({ output: 'untrusted', source: 'screen' }, source ?? undefined);
-  const policy = source === null ? 'online' : policyOf(source);
-  if (obs.localOnly || policy !== 'online') taint.markLocalOnly();
-  if (policy === 'refuse') return { ok: false, code: 'screen_refused', message: SCREEN_RESULT_FR.refused };
+  const sources = sourcesOfObservation(obs);
+  taint.absorb({ output: 'untrusted', source: 'screen' });
+  for (const source of sources) taint.absorb({ output: 'untrusted', source });
+  const policies = sources.map(policyOf);
+  if (obs.localOnly || policies.some((p) => p !== 'online')) taint.markLocalOnly();
+  if (policies.includes('refuse')) return { ok: false, code: 'screen_refused', message: SCREEN_RESULT_FR.refused };
   return screenVision(taint, settings, keyPresent);
 }
 

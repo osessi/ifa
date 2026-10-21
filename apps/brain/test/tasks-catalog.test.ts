@@ -1,8 +1,10 @@
+import { readFileSync } from 'node:fs';
+import { fileURLToPath } from 'node:url';
 import { describe, expect, it } from 'vitest';
 import { sensitiveAppSchema } from '@ifa/protocol';
 import type { ScreenObservation } from '../src/legba/screen.js';
-import { CATALOG, catalogApp, sourceForBundle, sourceOfObservation } from '../src/tasks/catalog.js';
-import { legacyPolicyOf, screenLocalOnlySources, sensitiveApps, type PolicyOf } from '../src/tasks/policy.js';
+import { CATALOG, catalogApp, sourceForBundle, sourcesOfObservation } from '../src/tasks/catalog.js';
+import { legacyPolicyOf, screenLocalOnlySources, sensitiveApps, strictestSource, type PolicyOf } from '../src/tasks/policy.js';
 
 const obs = (over: Partial<ScreenObservation> = {}): ScreenObservation => ({
   snapshotId: 's1',
@@ -42,22 +44,17 @@ describe('catalog', () => {
     expect(CATALOG.map((a) => a.source)).toEqual(['gmail', 'whatsapp', 'google_calendar_web', 'youtube']);
   });
 
-  it('search_start_urls_encoded', () => {
-    const yt = catalogApp('youtube')!;
-    expect(yt.start()).toEqual({ kind: 'url', url: 'https://www.youtube.com/' });
-    const search = yt.start('café & thé');
-    expect(search).toEqual({ kind: 'url', url: 'https://www.youtube.com/results?search_query=caf%C3%A9%20%26%20th%C3%A9' });
-    expect(new URL((search as { url: string }).url).hostname).toBe('www.youtube.com');
-
-    const gmail = catalogApp('gmail')!;
-    expect(gmail.start()).toEqual({ kind: 'url', url: 'https://mail.google.com/mail/u/0/#inbox' });
-    const g = gmail.start('facture #12 / Awa');
-    expect(g).toEqual({ kind: 'url', url: 'https://mail.google.com/mail/u/0/#search/facture%20%2312%20%2F%20Awa' });
-    expect(new URL((g as { url: string }).url).hostname).toBe('mail.google.com');
-    // A blank query is the plain start.
-    expect(gmail.start('   ')).toEqual(gmail.start());
-
-    expect(catalogApp('agenda')!.start('demain')).toEqual({ kind: 'url', url: 'https://calendar.google.com/calendar/r/agenda' });
+  it('start_urls_are_bare_core_starts', () => {
+    // Searches are typed on screen: every URL start is a bare page from the core allowlist.
+    const core = readFileSync(fileURLToPath(new URL('../../../crates/ifa-screen/src/open.rs', import.meta.url)), 'utf8');
+    for (const a of CATALOG) {
+      const start = a.start();
+      if (start.kind !== 'url') continue;
+      expect(core, a.id).toContain(`"${start.url}"`);
+      expect(new URL(start.url).search, a.id).toBe('');
+    }
+    expect(catalogApp('youtube')!.start()).toEqual({ kind: 'url', url: 'https://www.youtube.com/' });
+    expect(catalogApp('gmail')!.start()).toEqual({ kind: 'url', url: 'https://mail.google.com/mail/u/0/#inbox' });
     expect(catalogApp('whatsapp')!.start()).toEqual({ kind: 'app', name: 'WhatsApp' });
     expect(CATALOG.filter((a) => a.humanPace).map((a) => a.id)).toEqual(['gmail', 'whatsapp']);
   });
@@ -70,32 +67,44 @@ describe('catalog', () => {
     expect(sourceForBundle('com.apple.Safari')).toBeNull();
   });
 
-  it('source_from_core_tag_wins', () => {
-    expect(sourceOfObservation(obs({ source: 'gmail', app: { bundleId: 'net.whatsapp.WhatsApp', name: 'WhatsApp' } }))).toBe('gmail');
-    expect(sourceOfObservation(obs({ source: 'whatsapp', localOnly: true }))).toBe('whatsapp');
-  });
-
-  it('source_from_bundle_host_title', () => {
-    // Step 4's WhatsApp cases, kept.
+  it('sources_from_core_tag_bundle_host_title', () => {
+    // Every candidate is kept: the core tag never hides what the bundle or title say.
+    expect(sourcesOfObservation(obs({ source: 'gmail', app: { bundleId: 'net.whatsapp.WhatsApp', name: 'WhatsApp' } }))).toEqual(['gmail', 'whatsapp']);
+    expect(sourcesOfObservation(obs({ source: 'whatsapp', localOnly: true }))).toEqual(['whatsapp']);
+    expect(sourcesOfObservation(obs({ url: 'https://www.youtube.com/', windowTitle: 'WhatsApp' }))).toEqual(['youtube', 'whatsapp']);
+    expect(sourcesOfObservation(obs({ app: { bundleId: 'com.example.wrapper', name: 'WhatsApp Desktop' }, windowTitle: 'Gmail', url: null }))).toEqual([
+      'gmail',
+      'whatsapp',
+    ]);
+    // Step 4's WhatsApp cases, kept (bundle substring included).
     for (const o of [
       obs({ app: { bundleId: 'net.whatsapp.WhatsApp', name: 'WhatsApp' } }),
       obs({ app: { bundleId: 'desktop.WhatsApp.Beta', name: 'Messenger' } }),
+      obs({ app: { bundleId: 'com.whatsappdesktop', name: 'Messenger' } }),
       obs({ app: { bundleId: 'com.example.wrapper', name: 'WhatsApp Desktop' } }),
       obs({ url: 'https://web.whatsapp.com/' }),
       obs({ windowTitle: '(3) WhatsApp', url: null }),
       obs({ windowTitle: 'web.whatsapp.com', url: null }),
     ]) {
-      expect(sourceOfObservation(o)).toBe('whatsapp');
+      expect(sourcesOfObservation(o)).toEqual(['whatsapp']);
     }
-    expect(sourceOfObservation(obs({ app: { bundleId: 'com.apple.MobileSMS', name: 'Messages' } }))).toBe('messages');
-    expect(sourceOfObservation(obs({ url: 'https://mail.google.com/mail/u/0/#inbox' }))).toBe('gmail');
-    expect(sourceOfObservation(obs({ url: 'https://m.youtube.com/watch?v=x' }))).toBe('youtube');
-    expect(sourceOfObservation(obs({ url: 'https://calendar.google.com/calendar/r' }))).toBe('google_calendar_web');
-    expect(sourceOfObservation(obs({ windowTitle: 'Boîte de réception - awa@example.com - Gmail', url: null }))).toBe('gmail');
+    expect(sourcesOfObservation(obs({ app: { bundleId: 'com.apple.MobileSMS', name: 'Messages' } }))).toEqual(['messages']);
+    expect(sourcesOfObservation(obs({ url: 'https://mail.google.com/mail/u/0/#inbox' }))).toEqual(['gmail']);
+    expect(sourcesOfObservation(obs({ url: 'https://m.youtube.com/watch?v=x' }))).toEqual(['youtube']);
+    expect(sourcesOfObservation(obs({ url: 'https://calendar.google.com/calendar/r' }))).toEqual(['google_calendar_web']);
+    expect(sourcesOfObservation(obs({ windowTitle: 'Boîte de réception - awa@example.com - Gmail', url: null }))).toEqual(['gmail']);
     // Not a whole word, a look-alike host, or nothing known: no source.
-    expect(sourceOfObservation(obs({ windowTitle: 'Notgmailer', url: null }))).toBeNull();
-    expect(sourceOfObservation(obs({ url: 'https://youtube.com.example.com/' , windowTitle: null }))).toBeNull();
-    expect(sourceOfObservation(obs())).toBeNull();
+    expect(sourcesOfObservation(obs({ windowTitle: 'Notgmailer', url: null }))).toEqual([]);
+    expect(sourcesOfObservation(obs({ url: 'https://youtube.com.example.com/', windowTitle: null }))).toEqual([]);
+    expect(sourcesOfObservation(obs())).toEqual([]);
+  });
+
+  it('strictest_source', () => {
+    const policyOf: PolicyOf = (s) => (s === 'gmail' ? 'refuse' : s === 'whatsapp' ? 'local' : 'online');
+    expect(strictestSource(['youtube', 'whatsapp'], policyOf)).toBe('whatsapp');
+    expect(strictestSource(['whatsapp', 'gmail', 'youtube'], policyOf)).toBe('gmail');
+    expect(strictestSource(['youtube'], policyOf)).toBe('youtube');
+    expect(strictestSource([], policyOf)).toBeUndefined();
   });
 });
 
