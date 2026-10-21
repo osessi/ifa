@@ -17,7 +17,8 @@ export interface GateCall<I = unknown> {
   callId: string;
   spec: ToolSpec<I, unknown>;
   input: I;
-  trigger: 'text' | 'voice' | 'shortcut';
+  /** `schedule` / `event`: screen sessions not started by the user (step 4). */
+  trigger: 'text' | 'voice' | 'shortcut' | 'schedule' | 'event';
   tainted: boolean;
 }
 

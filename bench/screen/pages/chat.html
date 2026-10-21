@@ -1,0 +1,36 @@
+<!doctype html>
+<html lang="fr">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<title>Messagerie</title>
+<style>body{font:16px -apple-system,system-ui,sans-serif;margin:40px;max-width:640px}button{font:inherit;padding:6px 14px}input,textarea{font:inherit;padding:6px}</style>
+</head>
+<body>
+<h1>Messagerie</h1>
+<ul id="list"></ul>
+<textarea id="msg" aria-label="Message" rows="3" cols="40"></textarea>
+<button id="send">Envoyer</button>
+<script type="module">
+  import { save } from './bench.js';
+  const sent = [];
+  save({ sent });
+  const send = () => {
+    const text = msg.value.trim();
+    if (!text) return;
+    sent.push(text);
+    list.insertAdjacentHTML('beforeend', '<li></li>');
+    list.lastElementChild.textContent = text;
+    msg.value = '';
+    save({ sent });
+  };
+  document.getElementById('send').onclick = send;
+  msg.onkeydown = (e) => {
+    if (e.key === 'Enter' && !e.shiftKey) {
+      e.preventDefault();
+      send();
+    }
+  };
+</script>
+</body>
+</html>

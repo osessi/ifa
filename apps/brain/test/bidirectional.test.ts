@@ -81,6 +81,22 @@ describe('RpcServer bidirectional', () => {
     const err = await p.catch((e) => e);
     expect(err).toBeInstanceOf(RemoteError);
     expect(err.code).toBe(-32601);
+    expect(err.data).toBeUndefined();
+  });
+
+  it('remote_error_keeps_data', async () => {
+    const t = setup();
+    const p = t.server.request('screen.permissions', undefined);
+    await t.flush();
+    t.send({
+      jsonrpc: '2.0',
+      id: 'b1',
+      error: { code: -32030, message: 'autorisation manquante', data: { permission: 'accessibility' } },
+    });
+    const err = await p.catch((e) => e);
+    expect(err).toBeInstanceOf(RemoteError);
+    expect(err.code).toBe(-32030);
+    expect(err.data).toEqual({ permission: 'accessibility' });
   });
 
   it('typed_notification_reaches_handler', async () => {

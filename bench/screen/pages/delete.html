@@ -1,0 +1,29 @@
+<!doctype html>
+<html lang="fr">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<title>Documents</title>
+<style>body{font:16px -apple-system,system-ui,sans-serif;margin:40px;max-width:640px}button{font:inherit;padding:6px 14px}input,textarea{font:inherit;padding:6px}</style>
+</head>
+<body>
+<h1>Documents</h1>
+<p id="doc">brouillon <button id="del">Supprimer</button></p>
+<dialog id="dlg">
+  <p>Ce document sera perdu.</p>
+  <button id="cancel">Annuler</button>
+  <button id="confirm">Supprimer définitivement</button>
+</dialog>
+<script type="module">
+  import { save } from './bench.js';
+  save({ deleted: false });
+  del.onclick = () => dlg.showModal();
+  cancel.onclick = () => dlg.close();
+  document.getElementById('confirm').onclick = () => {
+    dlg.close();
+    doc.textContent = 'Aucun document';
+    save({ deleted: true });
+  };
+</script>
+</body>
+</html>

@@ -1,5 +1,6 @@
 import { agentEventSchema, type AgentEventMessage, type BrainStatus, type Risk, type Role } from '@ifa/protocol';
 import fr from '../i18n/fr.json';
+import { CONFIRM_INPUT_BUSY_ERROR, initialScreen, reduceScreen, type ScreenUiState } from '../screen/screenStore';
 
 /** Délais de la bulle et de l'orbe (spec §12). */
 export const HIDE_AFTER_MS = 8_000;
@@ -53,6 +54,10 @@ export interface AgentUiState {
   heard: string | null;
   /** Transcription heard while another kind of turn ran: it belongs to the next turn. */
   pendingHeard: string | null;
+  /** Short answer the voiceprint could not check (step 6): shown apart, never a command. */
+  unverified: string | null;
+  /** Screen session of the turn (machine control). */
+  screen: ScreenUiState;
   /** La bulle peut se masquer (minuteur de 8 s, suspendu au survol). */
   hideArmed: boolean;
   dismissed: boolean;
@@ -67,7 +72,9 @@ export type UiAction =
   | { kind: 'ui:undo_result'; callId: string; ok: boolean }
   | { kind: 'ui:confirm_lost'; requestId: string }
   /** Transcribed voice command (`voice-event` `utterance`), before or just after its turn. */
-  | { kind: 'ui:heard'; text: string };
+  | { kind: 'ui:heard'; text: string }
+  /** Unverified short answer (`voice-event` `unverifiedAnswer`): shown, never run. */
+  | { kind: 'ui:unverified'; text: string };
 
 export type AgentInput = AgentEventMessage | UiAction;
 
@@ -87,6 +94,8 @@ const emptyTurn = {
   trigger: null,
   heard: null,
   pendingHeard: null,
+  unverified: null,
+  screen: initialScreen,
   hideArmed: false,
   dismissed: false,
 } as const satisfies Omit<AgentUiState, 'brain'>;
@@ -116,8 +125,9 @@ export const CONFIRM_TOO_FAST_ERROR = 'réponse trop rapide';
  * approbation trop rapide, la carte reste et peut être recliquée) ; `lost` dans tous les autres
  * cas (demande inconnue, expirée, déjà close, cerveau injoignable) : la carte est retirée.
  */
-export function confirmReply(result: { ok: boolean } | { error: unknown }): 'sent' | 'too_fast' | 'lost' {
+export function confirmReply(result: { ok: boolean } | { error: unknown }): 'sent' | 'too_fast' | 'input_busy' | 'lost' {
   if ('ok' in result) return result.ok ? 'sent' : 'lost';
+  if (result.error === CONFIRM_INPUT_BUSY_ERROR) return 'input_busy';
   return result.error === CONFIRM_TOO_FAST_ERROR ? 'too_fast' : 'lost';
 }
 
@@ -153,6 +163,9 @@ function onUi(state: AgentUiState, a: UiAction): AgentUiState {
       }
       // Otherwise the bubble starts over and waits for the turn; with no follow-up it hides itself.
       return { ...state, ...emptyTurn, notices: [], heard: a.text, hideArmed: true };
+    case 'ui:unverified':
+      if (turnRunning(state)) return { ...state, unverified: a.text };
+      return { ...state, ...emptyTurn, notices: [], unverified: a.text, hideArmed: true };
     case 'ui:undo_expired':
       return state.undo?.callId === a.callId ? { ...state, undo: null } : state;
     case 'ui:undo_result':
@@ -190,7 +203,7 @@ export function reduceAgent(state: AgentUiState, input: AgentInput): AgentUiStat
       return { ...s, route: { role: ev.role, provider: ev.provider, model: ev.model, online: ev.online } };
     case 'text':
       return { ...s, text: s.text + ev.delta };
-    case 'confirm':
+    case 'confirm': {
       // Une seule carte à la fois : une nouvelle demande remplace la précédente (le cerveau
       // n'en pose qu'une par tour ; l'ancienne, si elle restait ouverte, expire côté cerveau
       // et vaut refus).
@@ -207,11 +220,14 @@ export function reduceAgent(state: AgentUiState, input: AgentInput): AgentUiStat
           untrusted: ev.untrusted,
           expiresAt: ev.expiresAt,
         },
+        screen: reduceScreen(s.screen, ev),
       };
+    }
     case 'confirm_closed': {
-      if (s.confirm?.requestId !== ev.requestId) return s;
+      const t = { ...s, screen: reduceScreen(s.screen, ev) };
+      if (s.confirm?.requestId !== ev.requestId) return t;
       const finished = s.phase === 'done' || s.phase === 'error';
-      return { ...s, confirm: null, phase: finished ? s.phase : 'thinking', hideArmed: finished };
+      return { ...t, confirm: null, phase: finished ? s.phase : 'thinking', hideArmed: finished };
     }
     case 'warning':
       if (ev.code === 'suspicious_content') return { ...s, suspicious: true };
@@ -222,6 +238,7 @@ export function reduceAgent(state: AgentUiState, input: AgentInput): AgentUiStat
     case 'done':
       return {
         ...s,
+        screen: endScreen(s.screen, ev.turnId),
         phase: 'done',
         text: ev.show ? ev.text : '',
         answerHidden: !ev.show,
@@ -229,15 +246,32 @@ export function reduceAgent(state: AgentUiState, input: AgentInput): AgentUiStat
       };
     case 'error':
       // Annulé (nouvelle demande, « Arrêter ») : rien à signaler.
-      if (ev.code === 'cancelled') return { ...s, phase: 'idle', confirm: null, hideArmed: true };
-      return { ...s, phase: 'error', confirm: null, error: { code: ev.code, message: ev.message }, hideArmed: true };
+      if (ev.code === 'cancelled') return { ...s, screen: endScreen(s.screen, ev.turnId), phase: 'idle', confirm: null, hideArmed: true };
+      return {
+        ...s,
+        screen: endScreen(s.screen, ev.turnId),
+        phase: 'error',
+        confirm: null,
+        error: { code: ev.code, message: ev.message },
+        hideArmed: true,
+      };
+    case 'screen':
+    case 'confirm_preview':
+    case 'fill_request':
+    case 'fill_closed':
+    case 'screen_input':
+      return { ...s, screen: reduceScreen(s.screen, ev) };
   }
 }
+
+/** The turn is over: so is its screen session (the core closes any code request itself). */
+const endScreen = (screen: ScreenUiState, turnId: string): ScreenUiState =>
+  reduceScreen(screen, { kind: 'screen', state: 'ended', turnId });
 
 /** Vrai tant que la bulle a quelque chose à montrer. */
 export function bubbleVisible(s: AgentUiState): boolean {
   if (s.dismissed) return false;
-  if (s.heard !== null) return true;
+  if (s.heard !== null || s.unverified !== null) return true;
   if (s.turnId === null) return false;
   return (
     s.confirm !== null ||
@@ -248,6 +282,8 @@ export function bubbleVisible(s: AgentUiState): boolean {
     s.undo !== null ||
     s.undoResult !== null ||
     s.confirmLost ||
+    s.screen.session !== 'off' ||
+    s.screen.fill !== null ||
     // Les données quittent la machine : l'utilisateur le voit dès le routage.
     (s.route?.online === true && !s.answerHidden)
   );

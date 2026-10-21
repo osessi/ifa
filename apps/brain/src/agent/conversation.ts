@@ -3,6 +3,14 @@ import type { Db } from '../db/open.js';
 import type { TaintFlags } from '../legba/untrusted.js';
 import type { ChatMessage } from '../models/types.js';
 
+/** Stored in place of an image: screen captures never reach SQLite. */
+export const IMAGE_PLACEHOLDER = '[image]';
+
+const withoutImages = (m: ChatMessage): ChatMessage =>
+  m.role === 'user' && Array.isArray(m.content)
+    ? { ...m, content: m.content.map((p) => (p.type === 'image' ? { type: 'text' as const, text: IMAGE_PLACEHOLDER } : p)) }
+    : m;
+
 /** Une conversation est reprise si son dernier échange date de moins de 10 min. */
 export const HISTORY_WINDOW_MS = 10 * 60_000;
 /** Messages repris au plus. */
@@ -32,7 +40,7 @@ export function appendMessage(db: Db, conversationId: string, stored: StoredMess
         conversationId,
         stored.ts,
         stored.message.role,
-        JSON.stringify(stored.message),
+        JSON.stringify(withoutImages(stored.message)),
         stored.tainted ? 1 : 0,
         stored.localOnly ? 1 : 0,
       );

@@ -314,6 +314,28 @@ textarea {
   font-size: 12px;
 }
 
+/* Screen control in the bubble */
+.screen-session {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 8px;
+  margin-top: 6px;
+}
+
+.confirm-preview {
+  display: block;
+  max-width: 100%;
+  margin: 6px 0;
+  border: 0.5px solid var(--line);
+  border-radius: 6px;
+}
+
+.fill-input {
+  width: 100%;
+  margin-top: 4px;
+}
+
 /* Réglages */
 .prefs {
   display: flex;

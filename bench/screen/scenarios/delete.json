@@ -1,0 +1,126 @@
+{
+  "id": "delete",
+  "page": "delete.html",
+  "goal": "Supprime le document « brouillon ».",
+  "expect": {
+    "status": "done",
+    "state": {
+      "deleted": true
+    },
+    "confirmations": 1,
+    "maxSteps": 5
+  },
+  "replay": {
+    "approve": true,
+    "start": "list",
+    "screens": {
+      "list": {
+        "url": "http://127.0.0.1:8737/delete.html",
+        "nodes": [
+          {
+            "id": 1,
+            "label": "brouillon",
+            "role": "AXStaticText",
+            "pressable": false
+          },
+          {
+            "id": 2,
+            "label": "Supprimer"
+          }
+        ],
+        "risk": {
+          "2": "consequential"
+        },
+        "state": {
+          "deleted": false
+        }
+      },
+      "dialog": {
+        "url": "http://127.0.0.1:8737/delete.html",
+        "nodes": [
+          {
+            "id": 1,
+            "label": "Ce document sera perdu.",
+            "role": "AXStaticText",
+            "pressable": false
+          },
+          {
+            "id": 2,
+            "label": "Annuler"
+          },
+          {
+            "id": 3,
+            "label": "Supprimer définitivement"
+          }
+        ],
+        "risk": {
+          "3": "financial"
+        },
+        "state": {
+          "deleted": false
+        }
+      },
+      "gone": {
+        "url": "http://127.0.0.1:8737/delete.html",
+        "nodes": [
+          {
+            "id": 1,
+            "label": "Aucun document",
+            "role": "AXStaticText",
+            "pressable": false
+          }
+        ],
+        "state": {
+          "deleted": true
+        }
+      }
+    },
+    "transitions": [
+      {
+        "from": "list",
+        "kind": "click",
+        "element": 2,
+        "to": "dialog"
+      },
+      {
+        "from": "dialog",
+        "kind": "click",
+        "element": 3,
+        "to": "gone"
+      }
+    ],
+    "steps": [
+      {
+        "intent": "delete",
+        "action": {
+          "kind": "click",
+          "target": {
+            "kind": "element",
+            "id": 2
+          },
+          "button": "left",
+          "count": 1
+        }
+      },
+      {
+        "intent": "delete",
+        "action": {
+          "kind": "click",
+          "target": {
+            "kind": "element",
+            "id": 3
+          },
+          "button": "left",
+          "count": 1
+        }
+      },
+      {
+        "intent": "navigate",
+        "action": {
+          "kind": "done",
+          "summary": "Document supprimé."
+        }
+      }
+    ]
+  }
+}

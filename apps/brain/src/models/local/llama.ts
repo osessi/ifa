@@ -5,7 +5,7 @@ import type { ChatHistoryItem, ChatModelFunctionCall, ChatModelFunctions, GbnfJs
 import { log } from '../../log.js';
 import { BackendCrashError, type ChatLike, type ChatResponse, type GenerateOptions, type LlamaBackend, type LoadedModel, type LoadOptions } from './backend.js';
 import { workerBackend } from './worker-client.js';
-import { ModelError, type ChatMessage, type CompleteRequest, type CompleteResult, type ModelClient, type ToolCall, type ToolDef } from '../types.js';
+import { ModelError, type ChatMessage, type ContentPart, type CompleteRequest, type CompleteResult, type ModelClient, type ToolCall, type ToolDef } from '../types.js';
 import { ON_DEMAND_IDLE_MS, TIERS, metalUsable, threadsFor, type ActiveTierId } from './tiers.js';
 
 /** Dossier des fichiers GGUF dans `modelsDir`. */
@@ -182,8 +182,9 @@ export class LocalLlama implements ModelClient {
 
   async complete(req: CompleteRequest): Promise<CompleteResult> {
     req.signal.throwIfAborted();
+    // Before loading: an image is refused without touching the model.
+    const history = toHistory(req.system, req.messages);
     return this.withSequence(0, async (chat) => {
-      const history = toHistory(req.system, req.messages);
       const before = chat.tokens?.();
       let response: ChatResponse;
       try {
@@ -314,6 +315,11 @@ export function toolCallInText(text: string, tools: ToolDef[]): { functionName: 
   return null;
 }
 
+const textOf = (part: ContentPart): string => {
+  if (part.type === 'image') throw new ModelError('provider', 'le modèle local ne voit pas les images');
+  return part.text;
+};
+
 /** Historique du cerveau → historique de `LlamaChat` (résultats d'outils joints à leur appel). */
 export function toHistory(system: string, messages: ChatMessage[]): ChatHistoryItem[] {
   const history: ChatHistoryItem[] = [{ type: 'system', text: system }];
@@ -321,7 +327,7 @@ export function toHistory(system: string, messages: ChatMessage[]): ChatHistoryI
   for (const message of messages) {
     switch (message.role) {
       case 'user':
-        history.push({ type: 'user', text: message.content });
+        history.push({ type: 'user', text: typeof message.content === 'string' ? message.content : message.content.map(textOf).join('\n') });
         break;
       case 'assistant': {
         const response: (string | ChatModelFunctionCall)[] = [];

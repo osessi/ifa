@@ -1,0 +1,113 @@
+{
+  "id": "search",
+  "page": "search.html",
+  "goal": "Cherche « météo Porto-Novo » dans la page de recherche.",
+  "expect": {
+    "status": "done",
+    "state": {
+      "query": "météo Porto-Novo"
+    },
+    "confirmations": 0,
+    "maxSteps": 5
+  },
+  "replay": {
+    "approve": true,
+    "start": "search",
+    "screens": {
+      "search": {
+        "url": "http://127.0.0.1:8737/search.html",
+        "nodes": [
+          {
+            "id": 1,
+            "label": "Rechercher",
+            "role": "AXSearchField"
+          },
+          {
+            "id": 2,
+            "label": "Lancer la recherche"
+          }
+        ],
+        "state": {
+          "query": null
+        }
+      },
+      "typed": {
+        "url": "http://127.0.0.1:8737/search.html",
+        "nodes": [
+          {
+            "id": 1,
+            "label": "Rechercher",
+            "role": "AXSearchField",
+            "value": "météo Porto-Novo"
+          },
+          {
+            "id": 2,
+            "label": "Lancer la recherche"
+          }
+        ],
+        "state": {
+          "query": null
+        }
+      },
+      "results": {
+        "url": "http://127.0.0.1:8737/search.html",
+        "nodes": [
+          {
+            "id": 1,
+            "label": "Rechercher",
+            "role": "AXSearchField",
+            "value": "météo Porto-Novo"
+          },
+          {
+            "id": 3,
+            "label": "Résultats pour « météo Porto-Novo »",
+            "role": "AXStaticText",
+            "pressable": false
+          }
+        ],
+        "state": {
+          "query": "météo Porto-Novo"
+        }
+      }
+    },
+    "transitions": [
+      {
+        "from": "search",
+        "kind": "type",
+        "to": "typed"
+      },
+      {
+        "from": "typed",
+        "kind": "key",
+        "to": "results"
+      }
+    ],
+    "steps": [
+      {
+        "intent": "input",
+        "action": {
+          "kind": "type",
+          "text": "météo Porto-Novo",
+          "target": {
+            "kind": "element",
+            "id": 1
+          }
+        }
+      },
+      {
+        "intent": "navigate",
+        "action": {
+          "kind": "key",
+          "keys": "return"
+        }
+      },
+      {
+        "intent": "navigate",
+        "action": {
+          "kind": "done",
+          "summary": "Recherche lancée."
+        }
+      }
+    ]
+  }
+}

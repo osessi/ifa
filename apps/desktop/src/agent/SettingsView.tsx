@@ -3,11 +3,14 @@ import { invoke } from '@tauri-apps/api/core';
 import fr from '../i18n/fr.json';
 import { fmt } from '../i18n/format';
 import { VoiceSettings } from '../voice/VoiceSettings';
+import { Credentials } from '../screen/Credentials';
+import { DeniedSites, MaxSteps } from '../screen/DeniedSites';
+import { PermissionsPanel } from '../screen/PermissionsPanel';
 import { ModelSettings } from './ModelSettings';
 import { shortcutFromKey, shortcutLabel } from './modelSettingsLogic';
 
-type Tab = 'models' | 'voice' | 'general' | 'security';
-const TABS: readonly Tab[] = ['models', 'voice', 'general', 'security'];
+type Tab = 'models' | 'voice' | 'general' | 'screen' | 'security';
+const TABS: readonly Tab[] = ['models', 'voice', 'general', 'screen', 'security'];
 const DEFAULT_SHORTCUT = 'CommandOrControl+Shift+Space';
 
 function ShortcutField() {
@@ -152,6 +155,14 @@ export function SettingsView() {
           <>
             <ShortcutField />
             <AutostartField />
+          </>
+        )}
+        {tab === 'screen' && (
+          <>
+            <PermissionsPanel />
+            <DeniedSites />
+            <MaxSteps />
+            <Credentials />
           </>
         )}
         {tab === 'security' && <DeniedApps />}
