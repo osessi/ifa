@@ -77,7 +77,7 @@ pub trait WakeDetector: Send {
     /// point where streaming state is reset (never per segment).
     fn start_stream(&mut self) {}
     /// Stream stopped: pending audio is scored (final partial chunk padded with zeros), before
-    /// the segmenter's last segment is flushed and checked.
+    /// the segmenter's last segment is flushed and checked. A later feed starts a new stream.
     fn end_stream(&mut self) -> Result<(), VoiceError> {
         Ok(())
     }
@@ -659,6 +659,10 @@ pub struct OwwWake {
     /// Chunks scored since the last stream start.
     chunks: usize,
     scores: VecDeque<ChunkScores>,
+    /// End of the newest chunk dropped from `scores` (0: none dropped).
+    evicted_end: u64,
+    /// [`end_stream`](WakeDetector::end_stream) was called: the next feed starts a stream.
+    stopped: bool,
 }
 
 impl OwwWake {
@@ -683,6 +687,8 @@ impl OwwWake {
             origin: 0,
             chunks: 0,
             scores: VecDeque::with_capacity(SCORE_HISTORY),
+            evicted_end: 0,
+            stopped: false,
         };
         detector.start_stream();
         detector
@@ -695,7 +701,8 @@ impl OwwWake {
     ///
     /// The segment's stream position comes from `seg.start_ms` (the segmenter's timeline, the
     /// same samples as [`feed`](WakeDetector::feed)); a segment ending after the fed samples is
-    /// an error (wiring bug: frames fed after the segmenter, or not at all).
+    /// an error (wiring bug: frames fed after the segmenter, or not at all), and so is a
+    /// segment starting before the kept scores (20 s; longer than any default segment).
     pub fn peaks(&self, seg: &Segment) -> Result<SegmentPeaks, VoiceError> {
         let a = seg.start_ms * u64::from(SAMPLE_RATE) / 1000;
         let b = a + seg.pcm.len() as u64;
@@ -703,6 +710,12 @@ impl OwwWake {
             return Err(VoiceError::Audio(format!(
                 "segment jusqu'à l'échantillon {b} du flux, {} reçus par le mot d'éveil",
                 self.fed
+            )));
+        }
+        if self.evicted_end > a {
+            return Err(VoiceError::Audio(format!(
+                "segment depuis l'échantillon {a} du flux : scores déjà oubliés jusqu'à {}",
+                self.evicted_end
             )));
         }
         let mut peaks = SegmentPeaks {
@@ -730,10 +743,12 @@ impl OwwWake {
     fn score_pending(&mut self) -> Result<(), VoiceError> {
         let k = self.chunks;
         self.chunks += 1;
-        let result = self.features.push(&self.pending);
+        let embedding = self.features.push(&self.pending);
         self.pending.clear();
+        // On error the window keeps its 16 embeddings (that chunk just has no score).
+        let embedding = embedding?;
         self.window.pop_front();
-        self.window.push_back(result?);
+        self.window.push_back(embedding);
         let (mut wake, mut stop) = (0.0f32, 0.0f32);
         if k >= OWW_WARMUP_CHUNKS {
             let window = self.window.make_contiguous();
@@ -743,7 +758,9 @@ impl OwwWake {
             }
         }
         if self.scores.len() == SCORE_HISTORY {
-            self.scores.pop_front();
+            if let Some(old) = self.scores.pop_front() {
+                self.evicted_end = old.end;
+            }
         }
         self.scores.push_back(ChunkScores {
             end: self.origin + (OWW_CHUNK * (k + 1)) as u64,
@@ -787,7 +804,12 @@ impl WakeDetector for OwwWake {
 
     /// Every sample is taken even if a model fails (the first error is returned): stream
     /// positions stay those of the segmenter.
+    /// After [`end_stream`](WakeDetector::end_stream), the first feed starts a new stream
+    /// ([`start_stream`](WakeDetector::start_stream)) at the current position.
     fn feed(&mut self, pcm: &[f32]) -> Result<(), VoiceError> {
+        if self.stopped && !pcm.is_empty() {
+            self.start_stream();
+        }
         let mut result = Ok(());
         let mut rest = pcm;
         while !rest.is_empty() {
@@ -812,9 +834,11 @@ impl WakeDetector for OwwWake {
         self.pending.clear();
         self.origin = self.fed;
         self.chunks = 0;
+        self.stopped = false;
     }
 
     fn end_stream(&mut self) -> Result<(), VoiceError> {
+        self.stopped = true;
         if self.pending.is_empty() {
             return Ok(());
         }

@@ -31,7 +31,10 @@ of `tests/wake.rs` (`embedder_matches_python_golden`, `oww_wake_matches_python_s
 - `oww_tiny_scores_owner_ifa_cmd_1.json`: that classifier's per-chunk scores over the stream
   (primed window, 5 warm-up scores at 0).
 
-Regenerate them (only needed when the feature semantics change) with:
+The committed files were generated with torch 2.2.2, onnx 1.19.1 and onnxruntime 1.23.2 (CPU).
+The `#[ignore]` tests check the recorded SHA-256 of the WAV and of the classifier and report a
+stale fixture if either changed. Regenerate them (only needed when the feature semantics or
+those files change) with:
 
     cd tools/wakeword && uv run --extra train python ../../scripts/gen-oww-fixtures.py \
         --models <folder with the two feature models>

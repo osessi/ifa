@@ -514,6 +514,8 @@ const PRIMED: f32 = 0.0625;
 struct FakeFeatures {
     pushes: Arc<Mutex<usize>>,
     resets: Arc<Mutex<usize>>,
+    /// Push (counted from 1) that fails.
+    fail_on: Option<usize>,
 }
 
 impl OwwFeatures for FakeFeatures {
@@ -523,7 +525,11 @@ impl OwwFeatures for FakeFeatures {
 
     fn push(&mut self, chunk: &[f32]) -> Result<OwwEmbedding, VoiceError> {
         assert_eq!(chunk.len(), OWW_CHUNK);
-        *self.pushes.lock().unwrap() += 1;
+        let mut pushes = self.pushes.lock().unwrap();
+        *pushes += 1;
+        if Some(*pushes) == self.fail_on {
+            return Err(VoiceError::Onnx("fake failure".into()));
+        }
         let mean = chunk.iter().sum::<f32>() / chunk.len() as f32;
         Ok([mean; OWW_EMBEDDING_DIM])
     }
@@ -591,7 +597,10 @@ struct OwwProbe {
 }
 
 fn oww_probe_with(wake: Rule, stop: Rule) -> OwwProbe {
-    let features = FakeFeatures::default();
+    oww_probe_from(FakeFeatures::default(), wake, stop)
+}
+
+fn oww_probe_from(features: FakeFeatures, wake: Rule, stop: Rule) -> OwwProbe {
     let wake = FakeClassifier::new(wake);
     let command = FakeStt::new("Ifa, ouvre mes documents.");
     let detector = OwwWake::new(
@@ -836,6 +845,72 @@ fn window_primed_on_reset() {
 }
 
 #[test]
+fn feature_error_keeps_the_window() {
+    let features = FakeFeatures {
+        fail_on: Some(8),
+        ..FakeFeatures::default()
+    };
+    let mut p = oww_probe_from(features, Rule::Last, Rule::Constant(0.0));
+    let pcm: Vec<f32> = (0..12)
+        .flat_map(|k| std::iter::repeat_n(k as f32 / 100.0, OWW_CHUNK))
+        .collect();
+    let errors = pcm
+        .chunks(OWW_CHUNK)
+        .filter(|chunk| p.detector.feed(chunk).is_err())
+        .count();
+    assert_eq!(errors, 1);
+    let windows = p.wake.windows();
+    // Chunks 5..=11 scored, except chunk 7 (failed).
+    assert_eq!(windows.len(), 6);
+    assert!(windows.iter().all(|w| w.len() == OWW_WINDOW));
+    // The last window ends with chunks 6, 8, 9, 10, 11: chunk 7 is missing, nothing else.
+    let tail: Vec<f32> = windows.last().unwrap()[OWW_WINDOW - 5..].to_vec();
+    let expected = [0.06, 0.08, 0.09, 0.10, 0.11];
+    assert!(
+        tail.iter().zip(expected).all(|(a, b)| (a - b).abs() < 1e-5),
+        "{tail:?}"
+    );
+    let peaks = p.detector.peaks(&segment_at(0, &pcm)).unwrap();
+    assert_eq!(peaks.chunks, 11);
+    assert!((peaks.wake - 0.11).abs() < 1e-5);
+}
+
+#[test]
+fn feed_after_end_stream_starts_a_new_stream() {
+    let mut p = oww_probe_with(Rule::Constant(1.0), Rule::Constant(0.0));
+    let first = vec![0.0; 10 * OWW_CHUNK + 304];
+    feed(&mut p.detector, &first);
+    p.detector.end_stream().unwrap();
+    assert_eq!(*p.features.resets.lock().unwrap(), 1);
+    let second = vec![0.0; OWW_WARMUP_CHUNKS * OWW_CHUNK];
+    feed(&mut p.detector, &second);
+    assert_eq!(*p.features.resets.lock().unwrap(), 2);
+    // The new stream's grid starts where it starts (13 104) and warms up again: its 5 chunks
+    // after the end of the first stream's padded chunk (14 080) all score 0.
+    let offset = 11 * OWW_CHUNK - first.len();
+    let peaks = p
+        .detector
+        .peaks(&segment_at(11 * OWW_CHUNK, &second[offset..]))
+        .unwrap();
+    assert_eq!((peaks.wake, peaks.chunks), (0.0, OWW_WARMUP_CHUNKS));
+}
+
+#[test]
+fn evicted_scores_are_an_error() {
+    let mut p = oww_probe();
+    let pcm = vec![0.0; 300 * OWW_CHUNK];
+    feed(&mut p.detector, &pcm);
+    let err = p
+        .detector
+        .peaks(&segment_at(0, &pcm[..OWW_CHUNK]))
+        .expect_err("scores evicted");
+    assert!(matches!(err, VoiceError::Audio(_)), "{err:?}");
+    // The last 20 s are still there.
+    let start = pcm.len() - 15 * 16_000;
+    assert!(p.detector.peaks(&segment_at(start, &pcm[start..])).is_ok());
+}
+
+#[test]
 fn peaks_follow_the_shared_chunk_rule() {
     let mut p = oww_probe_with(Rule::Last, Rule::Constant(0.0));
     // Chunk k holds k / 100: its score is k / 100 (from the sixth chunk on).
@@ -991,6 +1066,25 @@ fn json_fixture(name: &str) -> serde_json::Value {
     serde_json::from_str(&text).expect("valid JSON")
 }
 
+fn sha256_hex(name: &str) -> String {
+    use sha2::{Digest, Sha256};
+    let bytes = std::fs::read(fixture(name)).expect("fixture");
+    Sha256::digest(bytes)
+        .iter()
+        .map(|b| format!("{b:02x}"))
+        .collect()
+}
+
+/// The JSON fixture's `key` is the SHA-256 of fixture `file`: otherwise the fixture is stale.
+fn assert_fresh(json: &serde_json::Value, key: &str, file: &str) {
+    assert_eq!(
+        json[key].as_str(),
+        Some(sha256_hex(file).as_str()),
+        "stale fixture: {file} changed since the parity fixtures were generated; rerun \
+         scripts/gen-oww-fixtures.py (see tests/fixtures/README.md)"
+    );
+}
+
 fn floats(value: &serde_json::Value) -> Vec<f32> {
     value
         .as_array()
@@ -1015,6 +1109,7 @@ fn max_diff<'a>(a: impl IntoIterator<Item = &'a f32>, b: impl IntoIterator<Item 
 fn embedder_matches_python_golden() {
     let Some(paths) = oww_models() else { return };
     let golden = json_fixture("oww_golden_owner_ifa_cmd_1.json");
+    assert_fresh(&golden, "sha256_wav", "owner_ifa_cmd_1.wav");
     assert_eq!(golden["priming"], "xorshift32:0x1FA");
     assert_eq!(golden["chunk"], OWW_CHUNK);
     let mut embedder = OwwEmbedder::new(&paths).expect("openWakeWord");
@@ -1083,6 +1178,8 @@ fn tiny_classifier() -> OnnxClassifier {
 fn oww_wake_matches_python_scores() {
     let Some(paths) = oww_models() else { return };
     let reference = json_fixture("oww_tiny_scores_owner_ifa_cmd_1.json");
+    assert_fresh(&reference, "sha256_wav", "owner_ifa_cmd_1.wav");
+    assert_fresh(&reference, "sha256_model", "oww_tiny_classifier.onnx");
     assert_eq!(reference["warmup_chunks"], OWW_WARMUP_CHUNKS);
     let expected = floats(&reference["scores"]);
     assert!(expected[..OWW_WARMUP_CHUNKS].iter().all(|&s| s == 0.0));

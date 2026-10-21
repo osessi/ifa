@@ -39,6 +39,8 @@ objc2-avf-audio = { version = "0.3.2", default-features = false, features = ["st
 libc = "0.2"
 # Reads the openWakeWord parity fixtures (tests/wake.rs).
 serde_json = "1.0.154"
+# Checks that the parity fixtures were generated from the current WAV and model files.
+sha2 = "0.10.9"
 
 # Le lanceur de tests/tts.rs fait tourner la boucle principale (où les tampons sont livrés).
 [target.'cfg(target_os = "macos")'.dev-dependencies]
