@@ -14,10 +14,10 @@ import type {
   SummaryRecord,
 } from '@ifa/protocol';
 import fr from '../i18n/fr.json';
+import { ConfirmDelete } from './ConfirmDelete';
 import { fmt } from '../i18n/format';
 import {
   confidenceLabel,
-  confirmDialogKey,
   createRelockTimer,
   dayHeading,
   dateInputValue,
@@ -100,47 +100,6 @@ export function PressureBanner() {
 interface Confirm {
   text: string;
   run: () => Promise<void>;
-}
-
-/** Destructive confirmation: focus starts on « Annuler » and stays in the dialog (the window behind is inert). */
-function ConfirmDialog({ confirm, onClose }: { confirm: Confirm; onClose: () => void }) {
-  const [busy, setBusy] = useState(false);
-  const del = useRef<HTMLButtonElement>(null);
-  useEffect(() => {
-    // On the window: Escape works even when focus fell to the page body.
-    const onKey = (e: KeyboardEvent) => {
-      const action = confirmDialogKey(e.key, e.target === del.current);
-      if (action) e.preventDefault();
-      if (action === 'cancel') onClose();
-    };
-    window.addEventListener('keydown', onKey, true);
-    return () => window.removeEventListener('keydown', onKey, true);
-  }, [onClose]);
-  return (
-    <div className="mem-overlay">
-      <div className="mem-dialog" role="alertdialog" aria-modal="true" aria-labelledby="mem-confirm-title" aria-describedby="mem-confirm-text">
-        <h3 id="mem-confirm-title">{t.confirm.title}</h3>
-        <p id="mem-confirm-text">{confirm.text}</p>
-        <div className="actions">
-          <button type="button" className="btn" autoFocus onClick={onClose}>
-            {t.confirm.cancel}
-          </button>
-          <button
-            ref={del}
-            type="button"
-            className="btn btn-danger"
-            disabled={busy}
-            onClick={() => {
-              setBusy(true);
-              void confirm.run().finally(onClose);
-            }}
-          >
-            {t.confirm.delete}
-          </button>
-        </div>
-      </div>
-    </div>
-  );
 }
 
 interface Ctx {
@@ -681,7 +640,7 @@ export function MemoryView() {
           </>
         )}
       </div>
-      {confirm && <ConfirmDialog confirm={confirm} onClose={closeConfirm} />}
+      {confirm && <ConfirmDelete text={confirm.text} onConfirm={() => confirm.run().finally(closeConfirm)} onCancel={closeConfirm} />}
     </>
   );
 }
