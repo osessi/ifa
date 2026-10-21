@@ -19,6 +19,7 @@ pub mod oauth;
 pub mod protected;
 pub mod screen_api;
 pub mod system_events;
+pub mod taps;
 pub mod voice;
 pub mod window;
 
@@ -106,6 +107,41 @@ fn db_init(
     })
 }
 
+/// A builtin trigger action: listening as after « Ifa », the « Fa, stop » path, the text input,
+/// the daily panel.
+fn run_brain_action(app: &tauri::AppHandle, action: core_api::BrainAction) {
+    use core_api::BrainAction;
+    match action {
+        BrainAction::Listen => {
+            if let Some(hub) = app.try_state::<VoiceHub>() {
+                hub.listen_now();
+            }
+        }
+        BrainAction::Stop => {
+            if let Some(hub) = app.try_state::<VoiceHub>() {
+                hub.stop_speaking();
+            }
+            let app = app.clone();
+            tauri::async_runtime::spawn(async move {
+                let core = app.state::<Arc<core_api::CoreApi>>();
+                let supervisor = app.state::<Supervisor>();
+                if let Err(e) = agent::cancel_running_turn(&core, &supervisor).await {
+                    log::warn!("agent turn not cancelled: {e}");
+                }
+            });
+        }
+        BrainAction::AskOpen => agent::toggle_ask(app),
+        BrainAction::PanelOpen => {
+            let app = app.clone();
+            tauri::async_runtime::spawn(async move {
+                if let Err(e) = daily::show_panel(&app) {
+                    log::warn!("panel not shown: {e}");
+                }
+            });
+        }
+    }
+}
+
 #[tauri::command]
 fn brain_status(supervisor: State<'_, Supervisor>) -> BrainStatus {
     supervisor.status()
@@ -135,6 +171,9 @@ async fn settings_set(
         .call("settings.set", json!({ "key": key, "value": &value }))
         .await
         .map_err(|e| e.to_string())?;
+    if key.starts_with("triggers.") {
+        tauri::async_runtime::spawn(taps::sync_app(app.clone()));
+    }
     if key == hotkeys::HOTKEYS_KEY {
         tauri::async_runtime::spawn(hotkeys::sync(app));
     } else if key == system_events::QUIET_APPS_KEY {
@@ -910,6 +949,7 @@ pub fn run() {
                             }
                         });
                         tauri::async_runtime::spawn(system_events::sync_quiet_apps(handle.clone()));
+                        tauri::async_runtime::spawn(taps::refresh_app(handle.clone()));
                         tauri::async_runtime::spawn(folders::sync_denied_paths(handle.clone()));
                     }
                     // At every ready state: sessions queued while the brain was away are sent.
@@ -978,8 +1018,30 @@ pub fn run() {
                 .and_then(|exe| Some(exe.parent()?.parent()?.join("Frameworks")));
             let backend =
                 SystemBackend::new(voice::models_dir(&data_dir), frameworks, KEYCHAIN_SERVICE);
+            // Taps: fires leave the engine thread through a small queue, to the brain.
+            {
+                let (fires, rx) = taps::FireQueue::new();
+                app.manage(taps::Taps::new(fires));
+                let handle = app.handle().clone();
+                tauri::async_runtime::spawn(taps::forward_fires(rx, move |params| {
+                    let handle = handle.clone();
+                    async move {
+                        if let Some(supervisor) = handle.try_state::<Supervisor>() {
+                            if let Err(e) = supervisor.call("triggers.fire", params).await {
+                                log::warn!("tap not fired: {e}");
+                            }
+                        }
+                    }
+                }));
+            }
             let hub = voice_cmd::create_hub(app.handle(), Arc::new(backend));
             app.manage(hub.clone());
+            // Builtin trigger actions the brain asks for (a tap or hotkey bound to them).
+            {
+                let handle = app.handle().clone();
+                app.state::<Arc<core_api::CoreApi>>()
+                    .set_action_sink(Box::new(move |action| run_brain_action(&handle, action)));
+            }
             // Réponses du cerveau (`voice.reply`) lues par la voix. Listening after one also
             // needs a quiet moment and no do-not-disturb, checked when the window would open.
             {
@@ -1024,6 +1086,7 @@ pub fn run() {
             agent::agent_undo,
             agent::agent_shortcut_set,
             hotkeys::hotkeys_status,
+            taps::taps_calibrate,
             agent::models_status,
             agent::models_catalog,
             agent::models_local_library,
@@ -1443,6 +1506,7 @@ mod tests {
                         "provider_keys_status",
                         "agent_shortcut_set",
                         "hotkeys_status",
+                        "taps_calibrate",
                         "models_status",
                         "models_catalog",
                         "models_local_library",

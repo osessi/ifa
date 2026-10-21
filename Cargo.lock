@@ -2111,6 +2111,7 @@ dependencies = [
  "hex",
  "ifa-platform",
  "ifa-screen",
+ "ifa-taps",
  "ifa-vault",
  "ifa-voice",
  "image",

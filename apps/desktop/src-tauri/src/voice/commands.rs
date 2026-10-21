@@ -21,7 +21,13 @@ pub struct PttShortcut(Mutex<Option<Shortcut>>);
 
 /// Crée la voix ; ses événements partent vers l'interface, les commandes vers le cerveau.
 pub fn create_hub(app: &AppHandle, backend: Arc<dyn Backend>) -> VoiceHub {
-    let (voice, enroll, utterance, stop) = (app.clone(), app.clone(), app.clone(), app.clone());
+    let (voice, enroll, utterance, stop, frames) = (
+        app.clone(),
+        app.clone(),
+        app.clone(),
+        app.clone(),
+        app.clone(),
+    );
     VoiceHub::new(
         backend,
         Hooks {
@@ -63,6 +69,7 @@ pub fn create_hub(app: &AppHandle, backend: Arc<dyn Backend>) -> VoiceHub {
                     }
                 });
             }),
+            frame_hook: Box::new(move || crate::taps::on_mic_opened(&frames)),
         },
     )
 }

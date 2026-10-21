@@ -7,7 +7,8 @@
 //   healthy                répond à system.ping, brain.init, test.lastInit, test.env, test.pid, test.exit
 //   calls-core             comme healthy ; `core.trigger {method}` envoie une requête « b1 » au cœur,
 //                          `echo.last` rend sa réponse (résultat ou erreur) dès qu'elle arrive
-//   (all modes) received requests are kept; `test.requests` returns them; `agent.cancel` answers { ok: true }
+//   (all modes) received requests are kept; `test.requests` returns them; `agent.cancel` and `triggers.fire` answer
+//                          { ok: true }; `triggers.config` returns one tap binding (`listen`, 2 knocks anywhere)
 //   (tous modes) les notifications reçues (sans id) sont gardées ; `test.notifications` les rend ;
 //                          la notification test.notify est renvoyée en notification test.notified
 //   flaky <fichier> <n>    quitte (code 1) lors des n premiers lancements, puis se comporte comme healthy
@@ -52,6 +53,13 @@ createInterface({ input: process.stdin }).on('line', (line) => {
   if (!req.method.startsWith('test.')) requests.push({ method: req.method, params: req.params ?? null });
   switch (req.method) {
     case 'agent.cancel':
+      return reply({ ok: true });
+    case 'triggers.config':
+      return reply({
+        taps: { enabled: true, sensitivity: 0.5, sideAvailable: false, bindings: [{ id: 'listen', pattern: { count: 2, side: 'any' }, action: { kind: 'builtin', id: 'listen' } }] },
+        hotkeys: [],
+      });
+    case 'triggers.fire':
       return reply({ ok: true });
     case 'test.requests':
       return reply(requests);

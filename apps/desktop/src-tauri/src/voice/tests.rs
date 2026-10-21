@@ -366,6 +366,9 @@ struct Seen {
     enroll: Mutex<Vec<EnrollEvent>>,
     utterances: Mutex<Vec<Utterance>>,
     stops: AtomicUsize,
+    /// Frame hooks handed out (one per engine start on an opened mic), frames they saw.
+    hooks: AtomicUsize,
+    frames: AtomicUsize,
 }
 
 impl Seen {
@@ -395,7 +398,8 @@ fn hub_retry(backend: Arc<Fake>, backoff_ms: [u64; 3]) -> (VoiceHub, Arc<Seen>) 
 
 fn hub_full(backend: Arc<Fake>, cfg: EnrollCfg, retry: MicRetryCfg) -> (VoiceHub, Arc<Seen>) {
     let seen = Arc::new(Seen::default());
-    let (a, b, c, e) = (
+    let (a, b, c, e, f) = (
+        Arc::clone(&seen),
         Arc::clone(&seen),
         Arc::clone(&seen),
         Arc::clone(&seen),
@@ -407,6 +411,13 @@ fn hub_full(backend: Arc<Fake>, cfg: EnrollCfg, retry: MicRetryCfg) -> (VoiceHub
         utterance: Box::new(move |u| c.utterances.lock().unwrap().push(u)),
         stop_requested: Box::new(move || {
             e.stops.fetch_add(1, Ordering::SeqCst);
+        }),
+        frame_hook: Box::new(move || {
+            f.hooks.fetch_add(1, Ordering::SeqCst);
+            let frames = Arc::clone(&f);
+            Some(Box::new(move |_frame: &[f32; FRAME], _at: Instant| {
+                frames.frames.fetch_add(1, Ordering::SeqCst);
+            }))
         }),
     };
     (VoiceHub::with_cfg(backend, hooks, cfg, retry), seen)
@@ -759,6 +770,46 @@ fn stop_requested_reaches_the_stop_hook() {
     assert!(seen.voice().contains(&VoiceEventDto::StopRequested));
     hub.inner.on_event(VoiceEvent::AwaitingCommand);
     assert_eq!(seen.stops.load(Ordering::SeqCst), 1);
+    hub.shutdown();
+}
+
+/// Each engine start on an opened mic gets a new frame hook (the taps' device-change point);
+/// without a voiceprint the mic is not opened and no hook is asked for.
+#[test]
+fn frame_hook_at_each_mic_open() {
+    let backend = Fake::new(MicAuth::Authorized, true, true, Some(profile()));
+    let (hub, seen) = hub(Arc::clone(&backend));
+    hub.start();
+    assert!(eventually(|| seen.frames.load(Ordering::SeqCst) > 0));
+    assert_eq!(seen.hooks.load(Ordering::SeqCst), 1);
+    hub.retry_mic().unwrap();
+    assert!(eventually(|| seen.hooks.load(Ordering::SeqCst) == 2));
+    hub.shutdown();
+
+    let backend = Fake::new(MicAuth::Authorized, true, true, None);
+    let (hub, seen) = self::hub(Arc::clone(&backend));
+    hub.start();
+    assert!(eventually(|| seen
+        .voice()
+        .contains(&disabled(Reason::NotEnrolled))));
+    std::thread::sleep(Duration::from_millis(100));
+    assert_eq!(seen.hooks.load(Ordering::SeqCst), 0);
+    hub.shutdown();
+}
+
+/// A tap bound to listening opens the window of « Ifa » alone.
+#[test]
+fn listen_now_awaits_a_command() {
+    let backend = Fake::new(MicAuth::Authorized, true, true, Some(profile()));
+    let (hub, seen) = hub(Arc::clone(&backend));
+    hub.start();
+    assert!(eventually(|| hub.status().state == StateName::Idle));
+    hub.listen_now();
+    assert!(eventually(|| seen
+        .voice()
+        .contains(&VoiceEventDto::AwaitingCommand)));
+    hub.stop_speaking();
+    assert!(eventually(|| hub.status().state == StateName::Idle));
     hub.shutdown();
 }
 

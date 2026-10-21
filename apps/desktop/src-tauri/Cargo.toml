@@ -15,6 +15,7 @@ tauri-build = { version = "2", features = [] }
 ifa-vault = { path = "../../../crates/ifa-vault" }
 ifa-platform = { path = "../../../crates/ifa-platform" }
 ifa-voice = { path = "../../../crates/ifa-voice" }
+ifa-taps = { path = "../../../crates/ifa-taps" }
 ifa-screen = { path = "../../../crates/ifa-screen" }
 tauri = { version = "2", features = ["macos-private-api"] }
 tauri-plugin-single-instance = "2"

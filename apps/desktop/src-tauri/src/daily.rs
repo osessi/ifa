@@ -83,10 +83,18 @@ pub async fn panel_toggle(
     if show == Some(false) {
         return Ok(());
     }
-    if let Err(e) = place_next_to_orb(&panel, PANEL_SIZE) {
-        log::warn!("panel not placed: {e}");
+    show_panel(&app)
+}
+
+/// Shows the panel next to the orb, focused (also a tap or hotkey's `panel_open`).
+pub fn show_panel(app: &AppHandle) -> Result<(), String> {
+    let panel = window_from_config(app, PANEL_LABEL)?;
+    if !panel.is_visible().unwrap_or(false) {
+        if let Err(e) = place_next_to_orb(&panel, PANEL_SIZE) {
+            log::warn!("panel not placed: {e}");
+        }
+        panel.show().map_err(|e| e.to_string())?;
     }
-    panel.show().map_err(|e| e.to_string())?;
     panel.set_focus().map_err(|e| e.to_string())
 }
 

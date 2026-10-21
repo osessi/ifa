@@ -87,6 +87,8 @@ pub struct CoreApi {
     ui: Arc<OnceLock<UiSink>>,
     /// Voix d'Ifa : lit à voix haute les réponses `voice.reply` du cerveau.
     voice: OnceLock<VoiceSink>,
+    /// Builtin trigger actions the brain asks of the core (`voice.listen`, `ui.panel_open`…).
+    actions: OnceLock<ActionSink>,
     /// The agent's running turn, tracked from its events ("Fa, stop" cancels it).
     turns: Mutex<Turns>,
     /// Quiet-moment probe (`system.quiet`) and the bundle ids that make a moment quiet.
@@ -211,6 +213,22 @@ pub type UiSink = Box<dyn Fn(UiEvent, Value) + Send + Sync>;
 /// whether the core allows listening after it (the quiet probe is still to run). Appelé
 /// depuis la tâche de lecture du client : ne doit pas bloquer.
 pub type VoiceSink = Box<dyn Fn(&str, bool) + Send + Sync>;
+
+/// A builtin trigger action run by the core (a tap or hotkey bound to it, through the brain).
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum BrainAction {
+    /// `voice.listen`: listen as after « Ifa » alone.
+    Listen,
+    /// `voice.stop`: the « Fa, stop » path (speech cut, running turn cancelled, screen stopped).
+    Stop,
+    /// `ui.ask_open`: the text-input shortcut's handler.
+    AskOpen,
+    /// `ui.panel_open`: the daily panel.
+    PanelOpen,
+}
+
+/// Runs a [`BrainAction`]; called from the brain client's task: must not block.
+pub type ActionSink = Box<dyn Fn(BrainAction) + Send + Sync>;
 
 const RECORDING_APP_MAX: usize = 120;
 
@@ -362,6 +380,7 @@ impl CoreApi {
             home: std::env::var_os("HOME").map(PathBuf::from),
             ui: Arc::default(),
             voice: OnceLock::new(),
+            actions: OnceLock::new(),
             turns: Mutex::new(Turns::default()),
             signals: Arc::new(ifa_platform::UnsupportedSignals),
             quiet_apps: RwLock::new(default_quiet_apps()),
@@ -540,6 +559,12 @@ impl CoreApi {
     }
 
     /// Branche la voix (une seule fois).
+    pub fn set_action_sink(&self, sink: ActionSink) {
+        if self.actions.set(sink).is_err() {
+            log::warn!("trigger actions already wired");
+        }
+    }
+
     pub fn set_voice_sink(&self, sink: VoiceSink) {
         if self.voice.set(sink).is_err() {
             log::warn!("voix déjà branchée");
@@ -1566,6 +1591,19 @@ impl InboundHandler for CoreApi {
                 let P { name } = parse(params)?;
                 let app = self.resolve_app(name).await?;
                 serde_json::to_value(app).map_err(|_| InboundError::internal())
+            }
+            "voice.listen" | "voice.stop" | "ui.ask_open" | "ui.panel_open" => {
+                let action = match method {
+                    "voice.listen" => BrainAction::Listen,
+                    "voice.stop" => BrainAction::Stop,
+                    "ui.ask_open" => BrainAction::AskOpen,
+                    _ => BrainAction::PanelOpen,
+                };
+                match self.actions.get() {
+                    Some(run) => run(action),
+                    None => log::debug!("{method} with no action wired"),
+                }
+                Ok(json!({ "ok": true }))
             }
             m if m.starts_with("system.") => self.system_call(m, params).await,
             "screen.fill_from_user" => {
@@ -3626,6 +3664,27 @@ mod tests {
         // Numbers only, as an object: anything else is dropped.
         api.notify("memory.pressure", json!("x"));
         assert_eq!(*seen.lock().unwrap(), vec![("memory-pressure", pressure)]);
+    }
+
+    #[tokio::test]
+    async fn voice_stop_request_takes_stop_path() {
+        let api = api_with(Arc::new(MemoryVault::new()));
+        let seen = Arc::new(Mutex::new(Vec::new()));
+        let sink = Arc::clone(&seen);
+        api.set_action_sink(Box::new(move |a| sink.lock().unwrap().push(a)));
+        for method in ["voice.stop", "voice.listen", "ui.ask_open", "ui.panel_open"] {
+            let res = api.request(method, json!({})).await.unwrap();
+            assert_eq!(res, json!({ "ok": true }));
+        }
+        assert_eq!(
+            *seen.lock().unwrap(),
+            [
+                BrainAction::Stop,
+                BrainAction::Listen,
+                BrainAction::AskOpen,
+                BrainAction::PanelOpen
+            ]
+        );
     }
 
     #[test]

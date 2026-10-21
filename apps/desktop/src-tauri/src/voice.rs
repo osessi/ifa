@@ -39,9 +39,9 @@ use ifa_voice::calibration::{Thresholds, VoiceProfile};
 use ifa_voice::tts::{Synth, VoiceInfo, VoiceQuality};
 use ifa_voice::wake::EnrollWakeModels;
 use ifa_voice::{
-    AudioSource, DisabledReason, Embedder, EngineCfg, EngineDeps, Lang, ListenCheck, ProbSource,
-    Segment, Transcriber, VoiceEngine, VoiceError, VoiceEvent, VoiceState, WakeDetector, WakeMatch,
-    FRAME,
+    AudioSource, DisabledReason, Embedder, EngineCfg, EngineDeps, FrameHook, Lang, ListenCheck,
+    ProbSource, Segment, Transcriber, VoiceEngine, VoiceError, VoiceEvent, VoiceState,
+    WakeDetector, WakeMatch, FRAME,
 };
 use serde::Serialize;
 use serde_json::Value;
@@ -317,6 +317,9 @@ pub struct Hooks {
     pub utterance: Box<dyn Fn(Utterance) + Send + Sync>,
     /// "Fa, stop" heard (speech is already cut): the agent's turn is to be cancelled.
     pub stop_requested: Box<dyn Fn() + Send + Sync>,
+    /// Asked each time the engine starts on a freshly opened microphone (startup, retry, a
+    /// lost or changed device): what sees its post-echo-cancellation frames (the taps).
+    pub frame_hook: Box<dyn Fn() -> Option<FrameHook> + Send + Sync>,
 }
 
 /// Paramètres de la notification `voice.utterance`.
@@ -596,6 +599,32 @@ impl VoiceHub {
         }
     }
 
+    /// Listens as after « Ifa » alone (a tap bound to listening); the voiceprint still decides.
+    pub fn listen_now(&self) {
+        if let Some(engine) = &self
+            .inner
+            .state
+            .lock()
+            .unwrap_or_else(|e| e.into_inner())
+            .engine
+        {
+            engine.listen_now();
+        }
+    }
+
+    /// Cuts Ifa's speech at once (and an open follow-up window), as « Fa, stop » does.
+    pub fn stop_speaking(&self) {
+        if let Some(engine) = &self
+            .inner
+            .state
+            .lock()
+            .unwrap_or_else(|e| e.into_inner())
+            .engine
+        {
+            engine.stop_speaking();
+        }
+    }
+
     pub fn push_to_talk(&self, pressed: bool) {
         if let Some(engine) = &self
             .inner
@@ -785,12 +814,14 @@ impl Inner {
             apply_thresholds(&mut cfg, &p.thresholds);
             models.wake.set_verifier(p.wake_verifier.clone());
         }
+        let mut on_frame = None;
         let source: Box<dyn AudioSource> = if voiceprint.is_some() {
             if ensure_mic(self.backend.mic(), may_ask) {
                 match self.backend.open_mic() {
                     Ok(source) => {
                         let mut s = self.state.lock().unwrap_or_else(|e| e.into_inner());
                         s.mic_opened_at = Some(Instant::now());
+                        on_frame = (self.hooks.frame_hook)();
                         source
                     }
                     Err(e) => Box::new(UnavailableMic(e.to_string())),
@@ -830,6 +861,7 @@ impl Inner {
             synth: Box::new(SharedVoiceSynth::new(synth, Arc::clone(&self.voice))),
             player: self.output.clone(),
             voiceprint,
+            on_frame,
         };
         let weak = Arc::downgrade(self);
         let engine = VoiceEngine::start(cfg, source, deps, move |event| {
