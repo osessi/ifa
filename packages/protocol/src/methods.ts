@@ -256,6 +256,8 @@ export const methods = {
       nodes: z.array(graphNodeSchema),
       edges: z.array(graphEdgeSchema),
       next: z.string().nullable(),
+      /** An `ids` lookup whose edges hit the byte budget. */
+      truncated: z.boolean().optional(),
     }),
   },
   'memory.stats': {

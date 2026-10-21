@@ -1,5 +1,6 @@
 import { z } from 'zod';
 import { hardwareInfoSchema } from './hardware.js';
+import { graphNodeIdSchema } from './memory.js';
 
 const noParams = z.object({}).strict().optional();
 const ok = z.object({ ok: z.literal(true) });
@@ -277,6 +278,25 @@ export const coreMethods = {
       })
       .strict(),
     result: z.object({ changed: z.boolean(), globalRatio: z.number(), localRatio: z.number().nullable() }),
+  },
+  /**
+   * Opens the memory window or the 3D graph (Touch ID on the core side when the lock is on),
+   * optionally focused on a node or a period. Opens only: no edit, no delete.
+   */
+  'ui.show_memory': {
+    params: z
+      .object({
+        view: z.enum(['graph', 'list']),
+        focus: graphNodeIdSchema.optional(),
+        range: z
+          .object({ from: z.number().int(), to: z.number().int() })
+          .strict()
+          .refine((r) => r.from < r.to, { message: 'expected from < to' })
+          .optional(),
+      })
+      .strict()
+      .refine((p) => p.focus === undefined || p.range === undefined, { message: 'focus and range are exclusive' }),
+    result: z.object({ opened: z.boolean(), reason: z.enum(['locked', 'cancelled', 'unavailable']).nullable() }),
   },
 } as const;
 
