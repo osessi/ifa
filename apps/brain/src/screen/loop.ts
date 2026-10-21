@@ -1,5 +1,6 @@
 import { z } from 'zod';
 import { ScreenErrorCode, type AgentEventMessage, type ScreenAction } from '@ifa/protocol';
+import { AGENT_ERRORS_FR, AGENT_VOICE_ERRORS_FR } from '../agent/prompts.fr.js';
 import { keyRefOf, visionReady, type KeyRef, type ModelClients } from '../agent/router.js';
 import type { Db } from '../db/open.js';
 import type { ConfirmBroker } from '../legba/confirm.js';
@@ -140,8 +141,8 @@ async function preflight(deps: ScreenDeps, localOnly: boolean): Promise<Prefligh
   const ready = visionReady(deps.settings, keyPresent, { localOnly: taint.localOnly });
   if (!ready.ok) {
     if (ready.code === 'vision_online_only') return { ok: false, status: 'refused', summary: SCREEN_FR.local_only_refused, error: 'screen_refused' };
-    if (ready.code === 'no_key') return { ok: false, status: 'failed', summary: SCREEN_RESULT_FR.model_failed, error: 'bad_key' };
-    return { ok: false, status: 'failed', summary: SCREEN_RESULT_FR.model_failed, error: 'no_vision_model' };
+    if (ready.code === 'no_key') return { ok: false, status: 'failed', summary: AGENT_VOICE_ERRORS_FR.bad_key, error: 'bad_key' };
+    return { ok: false, status: 'failed', summary: AGENT_ERRORS_FR.no_vision_model, error: 'no_vision_model' };
   }
   const perms = await deps.core.request('screen.permissions', {});
   if (perms.screenRecording !== 'granted' || perms.accessibility !== 'granted') {

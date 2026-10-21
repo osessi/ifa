@@ -282,7 +282,7 @@ describe('runScreenTask', () => {
   it('no_vision_model_fails_fast', async () => {
     const h = setup([], SEARCH, { settings: { 'models.roles': { ...ECO, vision: null } } });
     const started = Date.now();
-    expect(await h.run()).toMatchObject({ status: 'failed', error: 'no_vision_model' });
+    expect(await h.run()).toMatchObject({ status: 'failed', error: 'no_vision_model', summary: 'Aucun modèle de vision n’est configuré.' });
     expect(Date.now() - started).toBeLessThan(1000);
     expect(h.core.calls).toEqual([]);
   });
