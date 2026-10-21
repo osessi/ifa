@@ -508,6 +508,74 @@
       "stalled": "Ifa ne peut plus libérer de place : il ne garde plus le détail des conversations, seulement l’essentiel. Libère de la place.",
       "relieved": "Il y a de nouveau assez de place : la mémoire reprend normalement."
     },
+    "legba": {
+      "intro": "Tout ce que Legba a autorisé, demandé ou bloqué, dans l’ordre. Seulement les faits : jamais le contenu de vos demandes.",
+      "filters": {
+        "all": "Tout",
+        "approved": "Confirmé",
+        "refused": "Refusé",
+        "blocked": "Bloqué"
+      },
+      "verify": "Vérifier l’intégrité",
+      "verifying": "Vérification…",
+      "intact": "Journal intact",
+      "broken": "Journal modifié à partir de l’entrée {id}",
+      "empty": "Rien pour l’instant.",
+      "emptyFilter": "Aucune entrée pour ce filtre dans ce qui est affiché.",
+      "actions": {
+        "tool.request": "Confirmation demandée",
+        "tool.decision": "Décision de Legba",
+        "tool.result": "Action terminée",
+        "agent.ask": "Demande",
+        "agent.undo": "Action annulée",
+        "voice.utterance": "Commande vocale",
+        "settings.set": "Réglage modifié",
+        "memory.edit": "Souvenir modifié",
+        "memory.forget": "Souvenirs effacés",
+        "memory.restore": "Souvenirs restaurés",
+        "memory.merge": "Fiches fusionnées",
+        "memory.compact": "Anciens souvenirs allégés",
+        "memory.condense": "Résumé condensé",
+        "memory.export": "Mémoire exportée",
+        "memory.extract.routing_refused": "Analyse refusée hors de cet ordinateur",
+        "memory.extract.suspicious": "Souvenir suspect écarté",
+        "legba.suspicious": "Contenu suspect repéré",
+        "legba.screen_suspicious_answer": "Contenu suspect à l’écran"
+      },
+      "outcomes": {
+        "tool.decision": {
+          "approved": "Action confirmée",
+          "refused": "Action refusée",
+          "timeout": "Sans réponse, action annulée",
+          "unavailable": "Confirmation impossible",
+          "error": "Action interrompue",
+          "denied": "Action bloquée par Legba",
+          "allowed": "Action autorisée"
+        },
+        "tool.result": {
+          "ok": "Action effectuée",
+          "error": "Échec de l’action",
+          "denied": "Action bloquée par Legba",
+          "refused": "Action refusée",
+          "timeout": "Délai dépassé"
+        }
+      },
+      "badges": {
+        "approved": "confirmé",
+        "allowed": "autorisé",
+        "ok": "fait",
+        "refused": "refusé",
+        "timeout": "sans réponse",
+        "unavailable": "impossible",
+        "error": "échec",
+        "denied": "bloqué"
+      },
+      "triggers": {
+        "voice": "voix",
+        "text": "texte",
+        "shortcut": "raccourci"
+      }
+    },
     "window": "Ma mémoire",
     "unknownDate": "date inconnue",
     "today": "Aujourd’hui",
@@ -555,7 +623,8 @@
       "facts": "Faits",
       "entities": "Personnes et sujets",
       "activity": "Activité",
-      "summaries": "Résumés"
+      "summaries": "Résumés",
+      "legba": "Journal de Legba"
     },
     "search": "Rechercher dans ma mémoire",
     "searchEmpty": "Aucun souvenir ne correspond.",

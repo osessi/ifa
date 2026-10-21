@@ -82,6 +82,8 @@ const COMMANDS: &[&str] = &[
     "memory_graph",
     "memory_stats",
     "memory_screen_time",
+    "memory_audit_list",
+    "memory_audit_verify",
     "memory_export",
     "memory_lock_set",
 ];

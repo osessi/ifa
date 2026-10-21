@@ -29,14 +29,14 @@ export function dayHeading(ms: number, timeZone: string, now: number = Date.now(
   return dayLabel(dayKey(ms, timeZone), dayKey(now, timeZone));
 }
 
-/** Episodes by local day, newest day and newest episode first. */
-export function groupByDay(
-  episodes: EpisodeRecord[],
+/** Rows (episodes, journal entries) by local day, newest day and newest row first. */
+export function groupByDay<T extends { ts: number }>(
+  episodes: T[],
   timeZone: string,
   now: number = Date.now(),
-): { day: string; label: string; items: EpisodeRecord[] }[] {
+): { day: string; label: string; items: T[] }[] {
   const today = dayKey(now, timeZone);
-  const byDay = new Map<string, EpisodeRecord[]>();
+  const byDay = new Map<string, T[]>();
   for (const e of [...episodes].sort((a, b) => b.ts - a.ts)) {
     const day = dayKey(e.ts, timeZone);
     byDay.set(day, [...(byDay.get(day) ?? []), e]);

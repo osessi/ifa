@@ -860,6 +860,8 @@ pub fn run() {
             memory_cmd::memory_graph,
             memory_cmd::memory_stats,
             memory_cmd::memory_screen_time,
+            memory_cmd::memory_audit_list,
+            memory_cmd::memory_audit_verify,
             memory_cmd::memory_export,
             memory_cmd::memory_lock_set
         ])
@@ -1192,6 +1194,8 @@ mod tests {
                         "memory_graph",
                         "memory_stats",
                         "memory_screen_time",
+                        "memory_audit_list",
+                        "memory_audit_verify",
                         "memory_export",
                         "settings_open",
                     ],

@@ -391,7 +391,11 @@ pub fn open_configured(app: &AppHandle, label: &str) -> Result<(), String> {
 }
 
 /// As `open_configured`; a window created now loads `url` instead of its configured address.
-fn open_configured_at(app: &AppHandle, label: &str, url: Option<String>) -> Result<(), String> {
+pub(crate) fn open_configured_at(
+    app: &AppHandle,
+    label: &str,
+    url: Option<String>,
+) -> Result<(), String> {
     let window = match app.get_webview_window(label) {
         Some(w) => w,
         None => {

@@ -17,6 +17,7 @@ import fr from '../i18n/fr.json';
 import { fmt } from '../i18n/format';
 import { Button } from '../ui/Button';
 import { ConfirmDialog } from '../ui/ConfirmDialog';
+import { LegbaJournal } from './Journal';
 import {
   confidenceLabel,
   createRelockTimer,
@@ -38,6 +39,12 @@ import {
 const t = fr.memory;
 type Tab = keyof typeof t.tabs;
 const TABS = Object.keys(t.tabs) as Tab[];
+const isTab = (v: unknown): v is Tab => typeof v === 'string' && (TABS as string[]).includes(v);
+/** The tab the core opened the window on (`?tab=`, set by `memory_open`). */
+const initialTab = (): Tab => {
+  const v = new URLSearchParams(window.location.search).get('tab');
+  return isTab(v) ? v : 'journal';
+};
 const TZ = Intl.DateTimeFormat().resolvedOptions().timeZone;
 const ACTIVITY_DAYS = 14;
 const SEARCH_DEBOUNCE_MS = 250;
@@ -505,7 +512,7 @@ function LockedScreen({ onUnlock }: { onUnlock: () => void }) {
 
 /** The memory window (opened by « Ma mémoire » after the core's unlock). */
 export function MemoryView() {
-  const [tab, setTab] = useState<Tab>('journal');
+  const [tab, setTab] = useState<Tab>(initialTab);
   const [query, setQuery] = useState('');
   const [locked, setLocked] = useState(false);
   const [version, setVersion] = useState(0);
@@ -513,6 +520,11 @@ export function MemoryView() {
   const [notice, setNotice] = useState<{ text: string; error: boolean } | null>(null);
   const [withActivity, setWithActivity] = useState(false);
   const refresh = useRef<ReturnType<typeof setTimeout>>(undefined);
+
+  useEffect(() => {
+    const un = getCurrentWebviewWindow().listen<string>('memory-tab', (e) => isTab(e.payload) && setTab(e.payload));
+    return () => void un.then((f) => f());
+  }, []);
 
   useEffect(() => {
     const un = getCurrentWebviewWindow().listen('memory-changed', () => {
@@ -637,6 +649,7 @@ export function MemoryView() {
               {tab === 'entities' && <Entities ctx={ctx} />}
               {tab === 'activity' && <Activity ctx={ctx} />}
               {tab === 'summaries' && <Summaries ctx={ctx} />}
+              {tab === 'legba' && <LegbaJournal call={call} fail={fail} version={version} />}
             </main>
           </>
         )}

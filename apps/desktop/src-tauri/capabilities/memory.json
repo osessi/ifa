@@ -21,6 +21,8 @@
     "allow-memory-graph",
     "allow-memory-stats",
     "allow-memory-screen-time",
+    "allow-memory-audit-list",
+    "allow-memory-audit-verify",
     "allow-memory-export",
     "allow-settings-open"
   ]
