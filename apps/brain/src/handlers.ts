@@ -151,8 +151,8 @@ export function registerHandlers(server: RpcServer, version: string, deps: Handl
     dailyService.configureRecap({ tools: service.toolDeps, pick: (o) => service.triageModel(o) });
     dailyService.configureAutomations(service);
     ctx.memory = service.memory;
-    // shortcut: no do-not-disturb before step 6 merges (`dnd_toggle` answers `disabled`); then wire DailyService.dnd.
     ctx.bus = new IntentBus({
+      dnd: { toggle: async () => dailyService.toggleDnd() },
       db: opened,
       settings: settingsFromDb(opened),
       agent: service,

@@ -148,6 +148,21 @@ describe('daily RPC', () => {
     await until(() => dailyEvents(c).some((e) => e.kind === 'dnd' && e.dnd.until === T0 + 30 * MIN), 'dnd restored');
   });
 
+  it('tap_toggles_do_not_disturb', async () => {
+    fakeClock();
+    const b = brain();
+    await ready(b);
+    await b.call('settings.set', { key: 'triggers.taps', value: [{ id: 'dnd', pattern: { count: 3, side: 'any' }, action: { kind: 'builtin', id: 'dnd_toggle' } }] });
+    await b.call('settings.set', { key: 'triggers.taps_enabled', value: true });
+    expect((await b.call('triggers.fire', { source: 'tap', ruleId: 'dnd' })).result).toEqual({ ok: true });
+    // On for an hour, like the panel's « pendant 1 h ».
+    expect((await b.call('panel.snapshot')).result.dnd).toEqual({ until: T0 + 60 * MIN, auto: null });
+    await advance(2_000);
+    expect((await b.call('triggers.fire', { source: 'tap', ruleId: 'dnd' })).result).toEqual({ ok: true });
+    expect((await b.call('panel.snapshot')).result.dnd).toEqual({ until: null, auto: null });
+    expect(getSetting(b.ctx.db!, 'notify.dnd_until')).toBeNull();
+  });
+
   it('power_sleep_pauses_wake_reconciles', async () => {
     fakeClock();
     const b = brain();

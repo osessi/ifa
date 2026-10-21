@@ -43,6 +43,7 @@ import { SessionTracker, greeting, sessionPlan, type PowerState, type SessionSta
 const PANEL_MAX = 50;
 const PANEL_NEXT = 20;
 const DAY_MS = 86_400_000;
+const DND_TOGGLE_MS = 3_600_000;
 /** Local day (its start) of the last recap re-run after a restart. */
 const RECAP_RERUN_KEY = 'recap.rerun_day';
 
@@ -305,6 +306,11 @@ export class DailyService implements DailyApi, AutomationApi {
     setSetting(this.o.db, 'notify.dnd_until', until);
     this.deliverer.dnd(until);
     this.changed();
+  }
+
+  /** A tap or hotkey's `dnd_toggle`: off when a manual one is on, else on for an hour (the panel's « pendant 1 h »). */
+  toggleDnd(): void {
+    this.setDnd(this.deliverer.dndState().until !== null ? null : this.now() + DND_TOGGLE_MS);
   }
 
   snapshot(): PanelSnapshot {
