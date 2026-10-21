@@ -18,8 +18,18 @@ export interface JobHandle {
   end(): void;
 }
 
+/** A job that ended, kept (latest `JOBS_MAX`) for the recap. */
+export interface FinishedJob {
+  id: string;
+  kind: Job['kind'];
+  label: string;
+  startedAt: number;
+  endedAt: number;
+}
+
 export class JobRegistry {
   private readonly jobs = new Map<string, Job>();
+  private readonly finished: FinishedJob[] = [];
 
   constructor(
     private readonly now: () => number,
@@ -39,7 +49,12 @@ export class JobRegistry {
         this.changed();
       },
       end: () => {
-        if (this.jobs.delete(id)) this.changed();
+        const job = this.jobs.get(id);
+        if (!job) return;
+        this.jobs.delete(id);
+        this.finished.push({ id, kind: job.kind, label: job.label, startedAt: job.startedAt, endedAt: this.now() });
+        if (this.finished.length > JOBS_MAX) this.finished.shift();
+        this.changed();
       },
     };
   }
@@ -47,6 +62,11 @@ export class JobRegistry {
   /** Oldest first, at most `JOBS_MAX`. */
   list(): Job[] {
     return [...this.jobs.values()].slice(0, JOBS_MAX).map((j) => ({ ...j }));
+  }
+
+  /** Jobs that ended at or after `since`, oldest first. */
+  finishedSince(since: number): FinishedJob[] {
+    return this.finished.filter((j) => j.endedAt >= since).map((j) => ({ ...j }));
   }
 }
 

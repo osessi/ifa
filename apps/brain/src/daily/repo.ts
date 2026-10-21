@@ -141,6 +141,12 @@ export function listReminders(db: Db, status: 'active' | 'done' | 'all', limit: 
   return reminderRows(db, db.raw.prepare(sql).all(limit) as ReminderDbRow[]);
 }
 
+/** Active reminders due before `before` (late or today) and occurrences missed since `since`, by due time. */
+export function recapReminders(db: Db, since: number, before: number, limit: number): ReminderRow[] {
+  const sql = `SELECT * FROM reminders WHERE (${ACTIVE_SQL} AND due_at < ?) OR (state = 'missed' AND due_at >= ?) ORDER BY due_at, id LIMIT ?`;
+  return reminderRows(db, db.raw.prepare(sql).all(before, since, limit) as ReminderDbRow[]);
+}
+
 /**
  * Writes every column of `row` but `id` and `created_at`; false if the id is unknown. `speechUnsafe` is sticky:
  * a patch can set it, never clear it (text an untrusted turn touched stays unspeakable).
