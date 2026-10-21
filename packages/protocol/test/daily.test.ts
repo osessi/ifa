@@ -120,13 +120,7 @@ describe('daily protocol', () => {
     expect(p.safeParse({ text: 'oui', lang: 'fr', at: 1, verified: false }).success).toBe(false);
   });
 
-  it('activity_spans_max_500', () => {
-    const p = notifications['activity.spans'].params;
-    const span = { bundleId: 'com.example.app', name: 'Example', start: 0, end: 1000 };
-    expect(p.safeParse({ spans: Array(500).fill(span) }).success).toBe(true);
-    expect(p.safeParse({ spans: Array(501).fill(span) }).success).toBe(false);
-    expect(p.safeParse({ spans: [{ ...span, bundleId: 'x'.repeat(256) }] }).success).toBe(false);
-    expect(p.safeParse({ spans: [{ ...span, start: 2000 }] }).success).toBe(false);
+  it('system_power_and_timezone_bounds', () => {
     expect(notifications['system.power'].params.safeParse({ state: 'wake', at: 1 }).success).toBe(true);
     expect(notifications['system.power'].params.safeParse({ state: 'reboot', at: 1 }).success).toBe(false);
     expect(notifications['system.timezone'].params.safeParse({ tz: 'Europe/Paris', at: 1 }).success).toBe(true);

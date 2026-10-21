@@ -226,13 +226,3 @@ export const calendarEventSchema = z
 export type CalendarEvent = z.infer<typeof calendarEventSchema>;
 
 export const CALENDAR_MAX_RANGE_MS = 8 * 86_400_000;
-
-export const activitySpanSchema = z
-  .object({
-    bundleId: z.string().min(1).max(255),
-    name: z.string().max(120),
-    start: ms,
-    end: ms,
-  })
-  .refine((s) => s.end >= s.start, { message: 'end before start', path: ['end'] });
-export type ActivitySpan = z.infer<typeof activitySpanSchema>;
