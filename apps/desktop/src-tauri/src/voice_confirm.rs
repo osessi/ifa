@@ -107,9 +107,14 @@ pub enum Routed {
     Dropped,
 }
 
-/// `None`: not an answer, or no card open (the utterance goes to the brain as a turn).
+/// `None`: not an answer, or no card open (the utterance goes to the brain as a turn). Dropped
+/// while one of the core's own cards (grant, code request) is open.
 pub fn route(u: &VerifiedUtterance, core: &CoreApi, now: Instant) -> Option<Routed> {
     let answer = voice_answer(&u.text)?;
+    // A grant card or a code request open too: « oui » could be meant for it.
+    if core.screen().core_card_open() {
+        return Some(Routed::Dropped);
+    }
     let open = core.confirms().open(now);
     let [(request_id, shown, voice_ok)] = open.as_slice() else {
         return (!open.is_empty()).then_some(Routed::Dropped);
@@ -368,6 +373,29 @@ mod tests {
         assert_eq!(h.api.confirms().open(now).len(), 1);
         assert!(matches!(
             route(&said("oui", now), &h.api, now),
+            Some(Routed::Answered(_))
+        ));
+    }
+
+    #[tokio::test]
+    async fn voice_dropped_while_a_core_card_is_open() {
+        let h = harness();
+        let (_, obs) = chat(&h).await;
+        let (_, shown) = card(&h, "r1", &obs, &press(node_id(&obs, "Envoyer")), None);
+        let at = shown + LATER;
+        let screen = h.api.screen();
+        // A grant card, then a code request, open beside the send card.
+        let (tx, _rx) = tokio::sync::oneshot::channel();
+        crate::screen_api::lock(&screen.grant_requests).insert("g1".into(), (Instant::now(), tx));
+        assert_eq!(route(&said("oui", at), &h.api, at), Some(Routed::Dropped));
+        crate::screen_api::lock(&screen.grant_requests).clear();
+        let (tx, _rx) = tokio::sync::oneshot::channel();
+        crate::screen_api::lock(&screen.fills).insert("f1".into(), ("s".into(), tx));
+        assert_eq!(route(&said("non", at), &h.api, at), Some(Routed::Dropped));
+        crate::screen_api::lock(&screen.fills).clear();
+        assert_eq!(h.api.confirms().open(at).len(), 1, "the card stays");
+        assert!(matches!(
+            route(&said("oui", at), &h.api, at),
             Some(Routed::Answered(_))
         ));
     }

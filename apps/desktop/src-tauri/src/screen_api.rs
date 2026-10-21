@@ -861,6 +861,11 @@ impl ScreenApi {
         self.shared.end(None);
     }
 
+    /// A card of the core's own is open in the bubble: a grant card or a code request.
+    pub(crate) fn core_card_open(&self) -> bool {
+        !lock(&self.grant_requests).is_empty() || !lock(&self.fills).is_empty()
+    }
+
     /// Turn of the running session `session_id` (`None`: not running).
     pub(crate) fn session_turn(&self, session_id: &str) -> Option<String> {
         lock(&self.shared.current)

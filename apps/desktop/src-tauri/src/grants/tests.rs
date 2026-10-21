@@ -882,9 +882,9 @@ async fn voice_never_answers_grant_card() {
             Some(Instant::now() - Duration::from_secs(5)),
         );
         // Not a Legba card: a spoken « oui » is never an answer to it.
-        assert!(
-            crate::voice_confirm::route(&u, &h.api, Instant::now() + Duration::from_secs(5))
-                .is_none()
+        assert_eq!(
+            crate::voice_confirm::route(&u, &h.api, Instant::now() + Duration::from_secs(5)),
+            Some(crate::voice_confirm::Routed::Dropped)
         );
         assert!(
             lock(&h.api.screen().grant_requests).contains_key(ev["requestId"].as_str().unwrap())
