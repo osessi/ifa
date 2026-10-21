@@ -8,7 +8,7 @@ use std::sync::Arc;
 
 use ifa_platform::CalendarAuth;
 use serde_json::{json, Value};
-use tauri::{AppHandle, State, WebviewWindow};
+use tauri::{AppHandle, Manager, State, WebviewWindow};
 
 use crate::agent::{check_window, window_from_config, SETTINGS_LABEL};
 use crate::brain::Supervisor;
@@ -146,6 +146,15 @@ pub async fn reminder_create(
     call(&supervisor, "reminders.create", params).await
 }
 
+/// The panel may do anything to a reminder; an alert card only marks it done or snoozes it.
+pub fn check_reminder_act(label: &str, action: &str) -> Result<(), String> {
+    check_window(label, &[PANEL_LABEL, ALERTS_LABEL])?;
+    if label == ALERTS_LABEL && !matches!(action, "done" | "snooze") {
+        return Err("action not allowed from an alert card".into());
+    }
+    Ok(())
+}
+
 #[tauri::command]
 pub async fn reminder_act(
     window: tauri::Window,
@@ -155,7 +164,7 @@ pub async fn reminder_act(
     minutes: Option<u32>,
     at: Option<u64>,
 ) -> Result<bool, String> {
-    check_window(window.label(), &[PANEL_LABEL, ALERTS_LABEL])?;
+    check_reminder_act(window.label(), &action)?;
     let mut params = json!({ "id": id, "action": action });
     if let Some(m) = minutes {
         params["minutes"] = json!(m);
@@ -193,7 +202,7 @@ pub async fn task_update(
 ) -> Result<bool, String> {
     panel_only(&window)?;
     if patch.keys().any(|k| !TASK_PATCH_KEYS.contains(&k.as_str())) {
-        return Err("champ refusé".into());
+        return Err("field not allowed".into());
     }
     let mut params = Value::Object(patch);
     params["id"] = json!(id);
@@ -266,7 +275,11 @@ pub fn alerts_height(requested: f64) -> Option<u32> {
 pub fn alerts_fit(window: WebviewWindow, height: f64) -> Result<(), String> {
     check_window(window.label(), &[ALERTS_LABEL])?;
     match alerts_height(height) {
-        None => window.hide().map_err(|e| e.to_string()),
+        None => {
+            // No card left: nothing to show again once a hold ends.
+            crate::window::drop_held_alerts(window.app_handle());
+            window.hide().map_err(|e| e.to_string())
+        }
         Some(h) => window
             .set_size(tauri::LogicalSize::new(
                 f64::from(crate::window::ALERTS_SIZE.0),
@@ -364,6 +377,23 @@ mod tests {
             (panel["width"].as_u64(), panel["height"].as_u64()),
             (Some(360), Some(560))
         );
+    }
+
+    #[test]
+    fn alerts_may_only_mark_done_or_snooze() {
+        for action in ["done", "snooze"] {
+            assert!(check_reminder_act(ALERTS_LABEL, action).is_ok(), "{action}");
+        }
+        for action in ["cancel", "reschedule", "silence", ""] {
+            assert!(
+                check_reminder_act(ALERTS_LABEL, action).is_err(),
+                "{action}"
+            );
+        }
+        for action in ["done", "snooze", "cancel", "reschedule"] {
+            assert!(check_reminder_act(PANEL_LABEL, action).is_ok(), "{action}");
+        }
+        assert!(check_reminder_act(ORB_LABEL, "done").is_err());
     }
 
     #[test]

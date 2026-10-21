@@ -397,7 +397,7 @@
       "recapAt": "Préparé à {time}",
       "mute": "Ne plus m’en parler",
       "muteSender": "De {sender}",
-      "muteCategory": "De ce genre de messages",
+      "muteCategory": "De toute la catégorie « {category} »",
       "muteSource": "De toute la source {source}",
       "muteDone": "Compris, je n’en parlerai plus.",
       "cancel": "Annuler",
@@ -441,6 +441,12 @@
       },
       "openPanel": "Ouvrir",
       "dismiss": "Fermer"
+    },
+    "categories": {
+      "weather": "météo",
+      "prospecting": "démarchage",
+      "newsletter": "lettres d’information",
+      "chit_chat": "conversations"
     },
     "sources": {
       "ifa": "Ifa",

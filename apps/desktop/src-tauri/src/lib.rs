@@ -499,6 +499,12 @@ pub fn run() {
                 // Charge utile relayée telle quelle (l'interface la valide).
                 core.set_ui_sink(Box::new(move |kind, ev| {
                     let alert = kind == core_api::UiEvent::Daily && ev["kind"] == "alert";
+                    let agent = kind == core_api::UiEvent::Agent;
+                    let closed = agent && ev["kind"] == "confirm_closed";
+                    // No alert card may cover a confirm card: hidden before it is shown.
+                    if agent && ev["kind"] == "confirm" {
+                        window::hold_alerts(&handle);
+                    }
                     match kind.windows() {
                         Some(windows) => {
                             for window in windows {
@@ -509,8 +515,14 @@ pub fn run() {
                             let _ = handle.emit(kind.event_name(), ev);
                         }
                     }
+                    if kind == core_api::UiEvent::Daily {
+                        let _ = handle.emit_to(window::ORB_LABEL, core_api::DAILY_BADGE_EVENT, ());
+                    }
                     if alert {
                         window::show_alerts(&handle);
+                    }
+                    if closed {
+                        window::release_alerts(&handle);
                     }
                 }));
             }
@@ -611,6 +623,7 @@ pub fn run() {
             voice_cmd::register_default_shortcut(app.handle());
 
             app.manage(window::OrbPlaced::default());
+            app.manage(window::AlertsHeld::default());
             window::show_orb_after(app.handle(), Duration::from_secs(3));
             Ok(())
         })

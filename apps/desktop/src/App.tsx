@@ -55,14 +55,14 @@ export function App() {
     };
   }, []);
 
-  // Badge: ringing reminders, re-read on each daily event (the orb shows nothing else of them).
+  // Badge: ringing reminders, re-read on each payload-free `daily-badge` signal (the orb sees nothing else of them).
   useEffect(() => {
     const read = () =>
       void invoke<number>('daily_badge')
         .then((n) => setBadge(Number.isInteger(n) && n > 0 ? n : 0))
         .catch(() => undefined);
     read();
-    const offDaily = getCurrentWebviewWindow().listen('daily-event', read);
+    const offDaily = getCurrentWebviewWindow().listen('daily-badge', read);
     const offStatus = listen<BrainStatus>('brain-status', (e) => e.payload.kind === 'ready' && read());
     return () => {
       void offDaily.then((f) => f());

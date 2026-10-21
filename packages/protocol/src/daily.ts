@@ -143,6 +143,23 @@ export const importanceCategorySchema = z.enum([
 ]);
 export type ImportanceCategory = z.infer<typeof importanceCategorySchema>;
 
+/**
+ * Categories a recap mute without a sender may never cover: what the recap exists to tell, Ifa's own items and the
+ * unclassified (a message crafted to be classified so must not invite the owner to silence the whole category).
+ */
+export const UNMUTABLE_CATEGORIES: ReadonlySet<string> = new Set<ImportanceCategory>([
+  'client',
+  'quote',
+  'invoice',
+  'proposal',
+  'awaiting_reply',
+  'urgent',
+  'event',
+  'reminder',
+  'task',
+  'other',
+]);
+
 export const recapEntrySchema = z.object({
   id,
   sourceId: id,

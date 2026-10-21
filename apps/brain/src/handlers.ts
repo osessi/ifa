@@ -1,6 +1,6 @@
 import { resolve } from 'node:path';
 import { timingSafeEqual } from 'node:crypto';
-import { ErrorCode, LOCAL_MODEL_ERROR_CODE, PRESET_IDS, type HardwareInfo } from '@ifa/protocol';
+import { ErrorCode, LOCAL_MODEL_ERROR_CODE, PRESET_IDS, UNMUTABLE_CATEGORIES, type HardwareInfo } from '@ifa/protocol';
 import { RpcError, type RpcServer } from './rpc/server.js';
 import { WrongKeyError, openDatabase, type Db } from './db/open.js';
 import { getSetting, setSetting } from './settings/store.js';
@@ -281,8 +281,8 @@ export function registerHandlers(server: RpcServer, version: string, deps: Handl
   server.register('recap.feedback', async ({ recapId, entryId, mute }) => {
     const entry = daily().recap(recapId)?.entries.find((e) => e.id === entryId);
     const rule = entry ? entryRule(entry, mute) : null;
-    // Ifa's own reminders and tasks are acted on themselves, never muted wholesale.
-    if (!rule || rule.source === 'ifa' || rule.category === 'reminder' || rule.category === 'task') return { ok: false };
+    // Ifa's own items are acted on themselves; an important category is muted per sender only.
+    if (!rule || rule.source === 'ifa' || (rule.senderKey === null && rule.category !== null && UNMUTABLE_CATEGORIES.has(rule.category))) return { ok: false };
     daily().addMuteRule(rule, 'user');
     return { ok: true };
   });

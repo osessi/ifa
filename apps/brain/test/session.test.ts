@@ -293,6 +293,19 @@ describe('recap after a crash', () => {
     expect(b.spoken()).toEqual([]);
   });
 
+  it('crash_loop_reruns_the_recap_at_most_once_a_day', async () => {
+    const d = fresh();
+    startSession(d, T0 - MIN, 'launch');
+    // Each restarted brain dies before the recap is stored.
+    for (let i = 0; i < 3; i++) {
+      const b = setup({ db: d });
+      const run = vi.spyOn(b.daily, 'startRecap').mockReturnValue({ id: `x${i}`, done: new Promise(() => {}) });
+      b.daily.start();
+      expect(run, `start ${i}`).toHaveBeenCalledTimes(i === 0 ? 1 : 0);
+      b.daily.close();
+    }
+  });
+
   it('no_recap_on_restart_when_disabled_or_session_from_yesterday', async () => {
     const d = fresh();
     startSession(d, T0 - 24 * H, 'launch');

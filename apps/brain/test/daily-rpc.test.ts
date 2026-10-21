@@ -373,6 +373,20 @@ describe('daily RPC', () => {
     expect((await b.call('recap.get', { id: 'nope' })).result).toEqual({ recap: null });
   });
 
+  it('recap_feedback_refuses_important_category', async () => {
+    const b = brain();
+    await ready(b);
+    const cats = ['client', 'quote', 'invoice', 'proposal', 'awaiting_reply', 'urgent', 'event', 'other'] as const;
+    const entries = cats.map((category, i) => ({ id: `e${i}`, sourceId: 'gmail', category, title: 't', from: 'Paul Durand', at: T0, detail: null }));
+    insertRecap(b.ctx.db!, { id: 'r1', createdAt: T0, since: T0 - 1, until: T0, entries, spoken: 's', sources: [] });
+    for (const e of entries) {
+      expect((await b.call('recap.feedback', { recapId: 'r1', entryId: e.id, mute: 'category' })).result, e.category).toEqual({ ok: false });
+    }
+    expect(listRules(b.ctx.db!)).toEqual([]);
+    // The sender of an important message can still be muted.
+    expect((await b.call('recap.feedback', { recapId: 'r1', entryId: 'e0', mute: 'sender' })).result).toEqual({ ok: true });
+  });
+
   it('recap_feedback_never_mutes_ifa_items', async () => {
     const b = brain();
     await ready(b);

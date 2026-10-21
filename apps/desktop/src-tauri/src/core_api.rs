@@ -159,16 +159,15 @@ impl UiEvent {
     /// Windows the event goes to (`None`: all windows).
     pub fn windows(self) -> Option<&'static [&'static str]> {
         match self {
-            // The orb only refreshes its badge count from it.
-            UiEvent::Daily => Some(&[
-                crate::window::PANEL_LABEL,
-                crate::window::ALERTS_LABEL,
-                crate::window::ORB_LABEL,
-            ]),
+            // The orb gets `DAILY_BADGE_EVENT` instead, without the payload.
+            UiEvent::Daily => Some(&[crate::window::PANEL_LABEL, crate::window::ALERTS_LABEL]),
             _ => None,
         }
     }
 }
+
+/// Sent to the orb, with no payload, on each daily event: it re-reads its badge count.
+pub const DAILY_BADGE_EVENT: &str = "daily-badge";
 
 /// Reçoit chaque événement destiné à l'interface, charge utile telle quelle.
 pub type UiSink = Box<dyn Fn(UiEvent, Value) + Send + Sync>;
@@ -804,6 +803,11 @@ impl CoreApi {
             _ => {}
         }
         self.forward(UiEvent::Agent, Value::Object(ev));
+    }
+
+    /// A confirm card is shown (the alert cards are held meanwhile).
+    pub fn confirm_pending(&self) -> bool {
+        self.confirms.any_pending(Instant::now())
     }
 
     /// Clic de l'utilisateur sur une demande relayée : rend les paramètres d'`agent.confirm`
@@ -3020,10 +3024,7 @@ mod tests {
             assert_eq!(ev, want);
         }
         assert_eq!(UiEvent::Daily.event_name(), "daily-event");
-        assert_eq!(
-            UiEvent::Daily.windows(),
-            Some(&["panel", "alerts", "orb"][..])
-        );
+        assert_eq!(UiEvent::Daily.windows(), Some(&["panel", "alerts"][..]));
         assert_eq!(UiEvent::Agent.windows(), None);
     }
 

@@ -254,14 +254,22 @@ pub fn bubble_show(window: WebviewWindow, height: f64) -> Result<(), String> {
             ))
             .map_err(|e| e.to_string());
     }
+    // Alerts shown before the bubble are placed again against it, after it, so they never cover it.
+    let app = window.app_handle();
+    crate::window::hold_alerts(app);
     anchor_next_to_orb(&window, size, BUBBLE_MAX_HEIGHT)?;
-    window.show().map_err(|e| e.to_string())
+    let shown = window.show().map_err(|e| e.to_string());
+    crate::window::release_alerts(app);
+    shown
 }
 
 #[tauri::command]
 pub fn bubble_hide(window: WebviewWindow) -> Result<(), String> {
     check_window(window.label(), &[BUBBLE_LABEL])?;
-    window.hide().map_err(|e| e.to_string())
+    let hidden = window.hide().map_err(|e| e.to_string());
+    // Alerts held for want of room beside the bubble come back.
+    crate::window::release_alerts(window.app_handle());
+    hidden
 }
 
 /// A window described in `tauri.conf.json` with `create: false`, built on first use.
@@ -275,7 +283,7 @@ pub fn window_from_config(app: &AppHandle, label: &str) -> Result<WebviewWindow,
         .windows
         .iter()
         .find(|w| w.label == label)
-        .ok_or("fenêtre non décrite")?
+        .ok_or("window not described in the config")?
         .clone();
     WebviewWindowBuilder::from_config(app, &config)
         .and_then(|b| b.build())

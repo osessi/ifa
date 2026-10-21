@@ -1,7 +1,8 @@
 import { describe, expect, it } from 'vitest';
-import type { Alert, DailyEvent, Reminder } from '@ifa/protocol';
+import type { Alert, DailyEvent, RecapEntry, Reminder } from '@ifa/protocol';
 import {
   INITIAL_DAILY,
+  muteChoices,
   parseDailyEvent,
   panelReminders,
   reduceDaily,
@@ -138,5 +139,31 @@ describe('panel_lists_ringing_first', () => {
       reminder('ring-early', 500, 'ringing'),
     ]);
     expect(list.map((r) => r.id)).toEqual(['ring-early', 'ring-late', 'soon', 'later']);
+  });
+});
+
+describe('muteChoices', () => {
+  const entry = (category: RecapEntry['category'], extra: Partial<RecapEntry> = {}): RecapEntry => ({
+    id: 'e1',
+    sourceId: 'gmail',
+    category,
+    title: 't',
+    from: 'Paul',
+    at: 0,
+    detail: null,
+    ...extra,
+  });
+
+  it('never_offers_a_category_mute_for_important_categories', () => {
+    for (const c of ['client', 'quote', 'invoice', 'proposal', 'awaiting_reply', 'urgent', 'event', 'other'] as const) {
+      expect(muteChoices(entry(c)), c).toEqual(['sender', 'source']);
+    }
+    expect(muteChoices(entry('newsletter'))).toEqual(['sender', 'category', 'source']);
+    expect(muteChoices(entry('prospecting', { from: null }))).toEqual(['category', 'source']);
+  });
+
+  it('offers_nothing_for_ifa_items', () => {
+    expect(muteChoices(entry('reminder', { sourceId: 'ifa', from: null }))).toEqual([]);
+    expect(muteChoices(entry('task', { sourceId: 'ifa' }))).toEqual([]);
   });
 });

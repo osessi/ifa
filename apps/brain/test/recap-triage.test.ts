@@ -565,6 +565,21 @@ describe('recap_mute', () => {
     expect(listRules(d)).toEqual([]);
   });
 
+  it('daily_service_never_writes_a_whole_important_category_rule', () => {
+    const d = fresh();
+    const server = { notify: () => true, request: (async () => ({})) as never };
+    const daily = new DailyService({ db: d, server, settings: settingsOf(), now: () => T0 });
+    for (const category of ['client', 'urgent', 'awaiting_reply', 'event', 'other'] as const) {
+      for (const source of [null, 'gmail']) {
+        expect(() => daily.addMuteRule({ source, senderKey: null, category }, 'user'), `${source} ${category}`).toThrow();
+      }
+    }
+    expect(listRules(d)).toEqual([]);
+    daily.addMuteRule({ source: null, senderKey: null, category: 'newsletter' }, 'user');
+    daily.addMuteRule({ source: null, senderKey: 'paul', category: null }, 'user');
+    expect(listRules(d)).toHaveLength(2);
+  });
+
   it('recap_mute_default_without_sender_refused', async () => {
     const d = fresh();
     const server = { notify: () => true, request: (async () => ({})) as never };

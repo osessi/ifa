@@ -1,4 +1,4 @@
-import { importanceCategorySchema, type RecapEntry } from '@ifa/protocol';
+import { UNMUTABLE_CATEGORIES, importanceCategorySchema, type RecapEntry } from '@ifa/protocol';
 import { z } from 'zod';
 import { entryRule, lastSpokenEntry } from '../daily/recap/compose.js';
 import { IMPORTANT_CATEGORIES, senderKey, type MuteRule } from '../daily/recap/triage.js';
@@ -90,16 +90,11 @@ interface MuteOutput {
 }
 
 /**
- * Categories the agent may not mute: what the recap exists to tell, the owner's own reminders and tasks, and `other`
- * (an injected request could ask to hide everything left unclassified).
+ * A rule the agent may write. A whole source could silence what matters: an injected item could ask for that, so only
+ * the panel button (`recap.feedback`, the owner's click) writes such rules; a guarded category (`UNMUTABLE_CATEGORIES`)
+ * is never muted by the agent, and never wholesale by anyone.
  */
-const GUARDED_CATEGORIES: ReadonlySet<string> = new Set([...IMPORTANT_CATEGORIES, 'reminder', 'task', 'other']);
-
-/**
- * A rule the agent may write. A whole important category, or a whole source, could silence what matters: an injected
- * item could ask for that, so only the panel button (`recap.feedback`, the owner's click) writes such rules.
- */
-const tooBroad = (r: MuteRule) => (r.category !== null && GUARDED_CATEGORIES.has(r.category)) || (r.source !== null && r.senderKey === null && r.category === null);
+const tooBroad = (r: MuteRule) => (r.category !== null && UNMUTABLE_CATEGORIES.has(r.category)) || (r.source !== null && r.senderKey === null && r.category === null);
 
 /** A rule and the sender name the owner confirms (shown on the card only, never spoken). */
 interface Resolved {

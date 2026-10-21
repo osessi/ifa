@@ -1,5 +1,5 @@
 import { randomUUID } from 'node:crypto';
-import type { DailyEvent, DailyTask, PanelSnapshot, Recap, Reminder } from '@ifa/protocol';
+import { UNMUTABLE_CATEGORIES, type DailyEvent, type DailyTask, type PanelSnapshot, type Recap, type Reminder } from '@ifa/protocol';
 import { appendAudit } from '../audit/log.js';
 import type { Db } from '../db/open.js';
 import { speak } from '../legba/speech.js';
@@ -28,6 +28,8 @@ import { SessionTracker, greeting, sessionPlan, type PowerState, type SessionSta
 
 const PANEL_MAX = 50;
 const PANEL_NEXT = 20;
+/** Local day (its start) of the last recap re-run after a restart. */
+const RECAP_RERUN_KEY = 'recap.rerun_day';
 
 export interface DailyServiceOptions {
   db: Db;
@@ -172,9 +174,12 @@ export class DailyService implements DailyApi {
       log.error('reminders not started', { error: e instanceof Error ? e.name : 'unknown' });
     }
     this.syncDnd();
-    // The brain stopped mid-recap: the day's recap runs again, shown only (a restarted brain does not start talking).
+    // The brain stopped mid-recap: the day's recap runs again, shown only (a restarted brain does not start talking),
+    // once a day at most (the attempt is stored first), so a crash loop does not spend a model call per start.
     try {
-      if (recapSettings(this.o.settings).enabled && this.sessions.recapPending()) {
+      const day = recapSettings(this.o.settings).enabled ? this.sessions.recapPending() : null;
+      if (day !== null && this.o.settings.get(RECAP_RERUN_KEY) !== day) {
+        setSetting(this.o.db, RECAP_RERUN_KEY, day);
         this.startRecap('session', { speak: false }).done.catch((e) =>
           log.error('session recap failed', { error: e instanceof Error ? e.name : 'unknown' }),
         );
@@ -351,6 +356,9 @@ export class DailyService implements DailyApi {
   }
 
   addMuteRule(rule: MuteRule, by: 'user' | 'agent'): number {
+    if (rule.senderKey === null && rule.category !== null && UNMUTABLE_CATEGORIES.has(rule.category)) {
+      throw new Error('category not mutable');
+    }
     const { db } = this.o;
     return db.raw.transaction(() => {
       const id = repo.insertRule(db, { kind: 'mute', ...rule, createdAt: this.now(), origin: by });

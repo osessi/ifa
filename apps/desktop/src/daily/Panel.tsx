@@ -4,7 +4,7 @@ import { getCurrentWindow } from '@tauri-apps/api/window';
 import type { DailyEvent, DndState, PanelSnapshot, Recap, RecapEntry, Reminder } from '@ifa/protocol';
 import fr from '../i18n/fr.json';
 import { fmt } from '../i18n/format';
-import { INITIAL_DAILY, panelReminders, reduceDaily, type DailyUiState } from './dailyStore';
+import { INITIAL_DAILY, muteChoices, panelReminders, reduceDaily, type DailyUiState, type MuteChoice } from './dailyStore';
 import { SnoozeChoices, formatTime } from './Alerts';
 import { useDailyEvents } from './useDailyEvents';
 
@@ -156,13 +156,11 @@ function NewTask({ onAdd }: { onAdd: (title: string, dueAt: number | undefined) 
   );
 }
 
-/** Ifa's own reminders and tasks are acted on themselves, never muted (the brain refuses too). */
-const mutable = (e: RecapEntry) => e.sourceId !== 'ifa' && e.category !== 'reminder' && e.category !== 'task';
-
-function RecapEntryRow({ entry, onMute }: { entry: RecapEntry; onMute: (mute: 'sender' | 'category' | 'source') => Promise<boolean> }) {
+function RecapEntryRow({ entry, onMute }: { entry: RecapEntry; onMute: (mute: MuteChoice) => Promise<boolean> }) {
   const [choosing, setChoosing] = useState(false);
   const [muted, setMuted] = useState(false);
-  const pick = async (mute: 'sender' | 'category' | 'source') => {
+  const choices = muteChoices(entry);
+  const pick = async (mute: MuteChoice) => {
     setChoosing(false);
     if (await onMute(mute)) setMuted(true);
   };
@@ -181,14 +179,16 @@ function RecapEntryRow({ entry, onMute }: { entry: RecapEntry; onMute: (mute: 's
       ) : choosing ? (
         // The owner picks how broad the rule is: this second click is the confirmation.
         <div className="daily-actions" role="group" aria-label={fr.daily.panel.mute}>
-          {entry.from && (
+          {choices.includes('sender') && entry.from && (
             <button type="button" className="btn" onClick={() => void pick('sender')}>
               {fmt(fr.daily.panel.muteSender, { sender: entry.from })}
             </button>
           )}
-          <button type="button" className="btn" onClick={() => void pick('category')}>
-            {fr.daily.panel.muteCategory}
-          </button>
+          {choices.includes('category') && (
+            <button type="button" className="btn" onClick={() => void pick('category')}>
+              {fmt(fr.daily.panel.muteCategory, { category: label(fr.daily.categories, entry.category) })}
+            </button>
+          )}
           <button type="button" className="btn" onClick={() => void pick('source')}>
             {fmt(fr.daily.panel.muteSource, { source: sourceLabel(entry.sourceId) })}
           </button>
@@ -197,7 +197,7 @@ function RecapEntryRow({ entry, onMute }: { entry: RecapEntry; onMute: (mute: 's
           </button>
         </div>
       ) : (
-        mutable(entry) && (
+        choices.length > 0 && (
           <button type="button" className="link" onClick={() => setChoosing(true)}>
             {fr.daily.panel.mute}
           </button>
@@ -207,7 +207,7 @@ function RecapEntryRow({ entry, onMute }: { entry: RecapEntry; onMute: (mute: 's
   );
 }
 
-function RecapSection({ recap, onMute }: { recap: Recap | null; onMute: (entryId: string, mute: 'sender' | 'category' | 'source') => Promise<boolean> }) {
+function RecapSection({ recap, onMute }: { recap: Recap | null; onMute: (entryId: string, mute: MuteChoice) => Promise<boolean> }) {
   if (!recap) return <p className="hint">{fr.daily.panel.recapNone}</p>;
   const groups = new Map<string, RecapEntry[]>();
   for (const e of recap.entries) groups.set(e.sourceId, [...(groups.get(e.sourceId) ?? []), e]);

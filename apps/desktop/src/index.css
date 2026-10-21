@@ -660,7 +660,7 @@ textarea {
   font: inherit;
 }
 
-/* Quotidien : bouton de l'orbe, panneau et cartes d'alerte (provisoire, finition à l'étape 10) */
+/* Daily: orb button, panel and alert cards (provisional, finished in step 10) */
 .orb-wrap {
   position: relative;
   width: 100%;

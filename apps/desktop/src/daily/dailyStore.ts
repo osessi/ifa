@@ -1,4 +1,4 @@
-import { dailyEventSchema, type Alert, type DailyEvent, type DndState, type Reminder } from '@ifa/protocol';
+import { UNMUTABLE_CATEGORIES, dailyEventSchema, type Alert, type DailyEvent, type DndState, type RecapEntry, type Reminder } from '@ifa/protocol';
 
 /** Daily state of a window: the alert cards (newest first), whether the panel must refetch, do-not-disturb. */
 export interface DailyUiState {
@@ -71,3 +71,18 @@ export function snoozeChoices(now: Date): SnoozeChoice[] {
 /** Panel order: ringing reminders first, then by due time. */
 export const panelReminders = (items: readonly Reminder[]): Reminder[] =>
   [...items].sort((a, b) => Number(b.state === 'ringing') - Number(a.state === 'ringing') || a.dueAt - b.dueAt);
+
+export type MuteChoice = 'sender' | 'category' | 'source';
+
+/**
+ * How broad a « Ne plus m’en parler » rule may be for a recap entry: never for Ifa's own items, and never a whole
+ * important category (the brain refuses both too).
+ */
+export function muteChoices(e: RecapEntry): MuteChoice[] {
+  if (e.sourceId === 'ifa' || e.category === 'reminder' || e.category === 'task') return [];
+  return [
+    ...(e.from ? (['sender'] as const) : []),
+    ...(UNMUTABLE_CATEGORIES.has(e.category) ? [] : (['category'] as const)),
+    'source' as const,
+  ];
+}

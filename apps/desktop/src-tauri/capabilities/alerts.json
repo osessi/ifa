@@ -1,7 +1,7 @@
 {
   "$schema": "../gen/schemas/desktop-schema.json",
   "identifier": "alerts",
-  "description": "Cartes d'alerte : agir sur un rappel, ouvrir le panneau, ajuster la taille de la fenêtre. Rien d'autre.",
+  "description": "Alert cards: act on a reminder (done or snooze), open the panel, fit the window size. Nothing else.",
   "windows": [
     "alerts"
   ],

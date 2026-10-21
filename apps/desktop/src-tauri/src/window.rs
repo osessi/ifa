@@ -102,28 +102,52 @@ pub fn anchor_near_orb(
     (x, clamp_or_low(i64::from(y), top, lowest) as i32)
 }
 
-/// Position of a window growing to `max_height`, right under `above` (the bubble), left edges
-/// aligned; raised if needed so that at its full height it still fits on `monitor`.
-pub fn anchor_below(
-    above: Rect,
-    size: (u32, u32),
+/// Where the alerts window goes while the bubble is shown: at the alerts' tallest, clear of the
+/// bubble at its tallest (a card must never cover a confirm card), under the bubble, above it, or
+/// on the other side of the orb; `None` when none of these fits on `monitor` (alerts held hidden).
+pub fn place_alerts_by_bubble(
+    orb: Rect,
+    bubble: Rect,
     monitor: Rect,
     margin: i32,
-    max_height: u32,
-) -> (i32, i32) {
+) -> Option<(i32, i32)> {
+    let size = (ALERTS_SIZE.0, ALERTS_MAX_HEIGHT);
+    let bubble = Rect {
+        height: bubble.height.max(crate::agent::BUBBLE_MAX_HEIGHT),
+        ..bubble
+    };
     let m = i64::from(margin);
+    let (w, h) = (i64::from(size.0), i64::from(size.1));
     let left = i64::from(monitor.x) + m;
     let right = i64::from(monitor.x) + i64::from(monitor.width) - m;
     let top = i64::from(monitor.y) + m;
-    let lowest =
-        i64::from(monitor.y) + i64::from(monitor.height) - m - i64::from(max_height.max(size.1));
-    let x = clamp_or_low(i64::from(above.x), left, right - i64::from(size.0));
-    let y = clamp_or_low(
-        i64::from(above.y) + i64::from(above.height) + m,
-        top,
-        lowest,
+    let bottom = i64::from(monitor.y) + i64::from(monitor.height) - m;
+    let (bx, by, bh) = (
+        i64::from(bubble.x),
+        i64::from(bubble.y),
+        i64::from(bubble.height),
     );
-    (x as i32, y as i32)
+    let (ox, oy) = (i64::from(orb.x), i64::from(orb.y));
+    let (ow, oh) = (i64::from(orb.width), i64::from(orb.height));
+    let x_by_bubble = clamp_or_low(bx, left, right - w);
+    let x_other_side = if bx + i64::from(bubble.width) / 2 < ox + ow / 2 {
+        ox + ow + m
+    } else {
+        ox - m - w
+    };
+    let candidates = [
+        (x_by_bubble, by + bh + m),
+        (x_by_bubble, by - m - h),
+        (
+            x_other_side,
+            clamp_or_low(oy + oh / 2 - h / 2, top, bottom - h),
+        ),
+    ];
+    candidates
+        .into_iter()
+        .filter(|&(x, y)| x >= left && x + w <= right && y >= top && y + h <= bottom)
+        .map(|(x, y)| (x as i32, y as i32))
+        .find(|&pos| !intersects(pos, size, &bubble))
 }
 
 /// Écran sous le centre de l'orbe ; à défaut, l'écran principal (`monitors[0]`).
@@ -199,8 +223,9 @@ fn logical_rect(window: &WebviewWindow) -> Result<Rect, String> {
 /// écran connu, la fenêtre garde sa place.
 pub fn place_next_to_orb(window: &WebviewWindow, size: (u32, u32)) -> Result<(), String> {
     place_with(window, size, |orb, monitor| {
-        place_near_orb(orb, size, monitor, NEAR_ORB_MARGIN)
+        Some(place_near_orb(orb, size, monitor, NEAR_ORB_MARGIN))
     })
+    .map(drop)
 }
 
 /// Comme `place_next_to_orb`, mais ancrée pour grandir jusqu'à `max_height` (voir
@@ -211,31 +236,39 @@ pub fn anchor_next_to_orb(
     max_height: u32,
 ) -> Result<(), String> {
     place_with(window, size, |orb, monitor| {
-        anchor_near_orb(orb, size, monitor, NEAR_ORB_MARGIN, max_height)
+        Some(anchor_near_orb(
+            orb,
+            size,
+            monitor,
+            NEAR_ORB_MARGIN,
+            max_height,
+        ))
     })
+    .map(drop)
 }
 
+/// False when the window was not moved: no orb, no known screen, or no `position`.
 fn place_with(
     window: &WebviewWindow,
     size: (u32, u32),
-    position: impl Fn(Rect, Rect) -> (i32, i32),
-) -> Result<(), String> {
+    position: impl Fn(Rect, Rect) -> Option<(i32, i32)>,
+) -> Result<bool, String> {
     let app = window.app_handle();
     let Some(orb) = app.get_webview_window(ORB_LABEL) else {
-        return Ok(());
+        return Ok(false);
     };
     let orb_rect = logical_rect(&orb)?;
     let monitors = logical_monitors(&orb).map_err(|e| e.to_string())?;
-    let Some(monitor) = monitor_for(orb_rect, &monitors) else {
-        return Ok(());
+    let Some((x, y)) = monitor_for(orb_rect, &monitors).and_then(|m| position(orb_rect, m)) else {
+        return Ok(false);
     };
-    let (x, y) = position(orb_rect, monitor);
     window
         .set_size(LogicalSize::new(f64::from(size.0), f64::from(size.1)))
         .map_err(|e| e.to_string())?;
     window
         .set_position(LogicalPosition::new(f64::from(x), f64::from(y)))
-        .map_err(|e| e.to_string())
+        .map_err(|e| e.to_string())?;
+    Ok(true)
 }
 
 /// Étiquette de la fenêtre de l'orbe.
@@ -250,12 +283,38 @@ pub const ALERTS_MAX_HEIGHT: u32 = 420;
 /// Daily panel, beside the orb.
 pub const PANEL_SIZE: (u32, u32) = (360, 560);
 
-/// Shows the alerts window without focus (its window config): under the bubble when it is
+/// Alerts hidden while a confirm card is up (or with no room clear of the bubble), to show again
+/// on `release_alerts`.
+#[derive(Default)]
+pub struct AlertsHeld(AtomicBool);
+
+fn set_held(app: &AppHandle, held: bool) -> bool {
+    app.try_state::<AlertsHeld>()
+        .is_some_and(|h| h.0.swap(held, Ordering::SeqCst))
+}
+
+fn confirm_up(app: &AppHandle) -> bool {
+    app.try_state::<std::sync::Arc<crate::core_api::CoreApi>>()
+        .is_some_and(|core| core.confirm_pending())
+}
+
+fn hold(app: &AppHandle, window: &WebviewWindow) {
+    set_held(app, true);
+    if let Err(e) = window.hide() {
+        log::warn!("alerts window not hidden: {e}");
+    }
+}
+
+/// Shows the alerts window without focus (its window config): clear of the bubble when it is
 /// shown, next to the orb otherwise; nothing if the window does not exist or is already shown.
+/// Held hidden instead while a confirm card is up or when no spot clear of the bubble fits.
 pub fn show_alerts(app: &AppHandle) {
     let Some(window) = app.get_webview_window(ALERTS_LABEL) else {
         return;
     };
+    if confirm_up(app) {
+        return hold(app, &window);
+    }
     if window.is_visible().unwrap_or(false) {
         return;
     }
@@ -270,15 +329,41 @@ pub fn show_alerts(app: &AppHandle) {
         .clamp(ALERTS_MIN_HEIGHT, ALERTS_MAX_HEIGHT);
     let size = (ALERTS_SIZE.0, height);
     let placed = match bubble {
-        Some(above) => place_with(&window, size, |_, monitor| {
-            anchor_below(above, size, monitor, NEAR_ORB_MARGIN, ALERTS_MAX_HEIGHT)
+        Some(bubble) => place_with(&window, size, |orb, monitor| {
+            place_alerts_by_bubble(orb, bubble, monitor, NEAR_ORB_MARGIN)
         }),
-        None => anchor_next_to_orb(&window, size, ALERTS_MAX_HEIGHT),
+        None => anchor_next_to_orb(&window, size, ALERTS_MAX_HEIGHT).map(|()| true),
     };
-    let shown = placed.and_then(|()| window.show().map_err(|e| e.to_string()));
-    if let Err(e) = shown {
-        log::warn!("alerts window not shown: {e}");
+    match placed {
+        Ok(true) => {
+            if let Err(e) = window.show() {
+                log::warn!("alerts window not shown: {e}");
+            }
+        }
+        Ok(false) => hold(app, &window),
+        Err(e) => log::warn!("alerts window not shown: {e}"),
     }
+}
+
+/// A confirm card or a new bubble is coming: shown alerts are hidden until `release_alerts`.
+pub fn hold_alerts(app: &AppHandle) {
+    if let Some(window) = app.get_webview_window(ALERTS_LABEL) {
+        if window.is_visible().unwrap_or(false) {
+            hold(app, &window);
+        }
+    }
+}
+
+/// Shows held alerts again once no confirm card is up, placed against the bubble as it is now.
+pub fn release_alerts(app: &AppHandle) {
+    if !confirm_up(app) && set_held(app, false) {
+        show_alerts(app);
+    }
+}
+
+/// The cards are all gone: nothing to show again.
+pub fn drop_held_alerts(app: &AppHandle) {
+    set_held(app, false);
 }
 
 /// Indique si l'orbe a déjà été placée (et donc affichée) ; sert au filet de sécurité du démarrage.
@@ -545,29 +630,114 @@ mod tests {
         );
     }
 
+    /// The bubble at its tallest, where `bubble_show` anchors it.
+    fn bubble_max(orb: Rect, monitor: Rect, height: u32) -> Rect {
+        let (x, y) = anchor_near_orb(
+            orb,
+            (crate::agent::BUBBLE_WIDTH, height),
+            monitor,
+            NEAR_ORB_MARGIN,
+            crate::agent::BUBBLE_MAX_HEIGHT,
+        );
+        Rect {
+            x,
+            y,
+            width: crate::agent::BUBBLE_WIDTH,
+            height: crate::agent::BUBBLE_MAX_HEIGHT,
+        }
+    }
+
+    /// Whatever the orb position and screen, the alerts at their tallest never cover the bubble at
+    /// its tallest (a card over a confirm card would hide what is confirmed), and stay on screen.
     #[test]
-    fn alerts_go_under_the_bubble_and_stay_on_screen() {
+    fn alerts_never_overlap_the_bubble_max_rect() {
+        let monitors = [
+            (0, 0, 1440, 900),
+            (0, 0, 1280, 800),
+            (0, 0, 1024, 768),
+            (0, 0, 1920, 1080),
+            (1920, -200, 2560, 1440),
+            (0, 0, 800, 600),
+        ];
+        let max = (ALERTS_SIZE.0, ALERTS_MAX_HEIGHT);
+        for (mx, my, mw, mh) in monitors {
+            let monitor = Rect {
+                x: mx,
+                y: my,
+                width: mw,
+                height: mh,
+            };
+            let mut placed = 0;
+            for ox in (mx..mx + mw as i32).step_by(40) {
+                for oy in (my..my + mh as i32).step_by(40) {
+                    let orb = orb_at(ox, oy);
+                    for h in [
+                        crate::agent::BUBBLE_MIN_HEIGHT,
+                        120,
+                        crate::agent::BUBBLE_MAX_HEIGHT,
+                    ] {
+                        let shown = Rect {
+                            height: h,
+                            ..bubble_max(orb, monitor, h)
+                        };
+                        let Some(pos) =
+                            place_alerts_by_bubble(orb, shown, monitor, NEAR_ORB_MARGIN)
+                        else {
+                            continue;
+                        };
+                        placed += 1;
+                        let bubble = bubble_max(orb, monitor, h);
+                        assert!(
+                            !intersects(pos, max, &bubble),
+                            "{monitor:?} {orb:?} {h}: {pos:?}"
+                        );
+                        assert!(
+                            inside(pos, max, &monitor, NEAR_ORB_MARGIN),
+                            "{monitor:?} {orb:?}: {pos:?}"
+                        );
+                    }
+                }
+            }
+            if mh >= 768 {
+                assert!(placed > 0, "{monitor:?}: alerts always held");
+            }
+        }
+    }
+
+    #[test]
+    fn alerts_beside_the_bubble_at_the_default_orb_spot() {
         let monitor = Rect {
             x: 0,
             y: 0,
             width: 1440,
             height: 900,
         };
+        // Bottom-right orb: the bubble sits low on its left; the alerts go above it.
+        let orb = orb_at(1440 - 24 - 160, 900 - 24 - 160);
         let bubble = Rect {
-            x: 1000,
-            y: 200,
-            width: 320,
             height: 120,
+            ..bubble_max(orb, monitor, 120)
+        };
+        let pos = place_alerts_by_bubble(orb, bubble, monitor, NEAR_ORB_MARGIN).unwrap();
+        assert!(
+            pos.1 + ALERTS_MAX_HEIGHT as i32 + NEAR_ORB_MARGIN <= bubble.y,
+            "{pos:?} {bubble:?}"
+        );
+        // Too small a screen: held rather than placed over it.
+        let tiny = Rect {
+            x: 0,
+            y: 0,
+            width: 400,
+            height: 500,
+        };
+        let orb = orb_at(200, 300);
+        let bubble = Rect {
+            height: 44,
+            ..bubble_max(orb, tiny, 44)
         };
         assert_eq!(
-            anchor_below(bubble, (320, 120), monitor, 12, 420),
-            (1000, 332)
+            place_alerts_by_bubble(orb, bubble, tiny, NEAR_ORB_MARGIN),
+            None
         );
-        // Bubble near the bottom: raised so three cards still fit.
-        let low = Rect { y: 700, ..bubble };
-        assert_eq!(anchor_below(low, (320, 120), monitor, 12, 420), (1000, 468));
-        // Bubble past the right edge: kept inside.
-        let right = Rect { x: 1300, ..bubble };
-        assert_eq!(anchor_below(right, (320, 120), monitor, 12, 420).0, 1108);
     }
 }

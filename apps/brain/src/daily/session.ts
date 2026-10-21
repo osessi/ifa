@@ -67,13 +67,13 @@ export class SessionTracker {
 
   /**
    * After a brain restart: the open session started this local day but its recap was never stored (the brain stopped
-   * mid-recap), so it is still due.
+   * mid-recap), so it is still due. Returns the start of that local day, or null.
    */
-  recapPending(): boolean {
+  recapPending(): number | null {
     const last = lastSession(this.deps.db);
-    if (!last || last.endedAt !== null) return false;
+    if (!last || last.endedAt !== null) return null;
     const [from, to] = this.day(this.deps.now());
-    return last.startedAt >= from && !recapCreatedBetween(this.deps.db, from, to);
+    return last.startedAt >= from && !recapCreatedBetween(this.deps.db, from, to) ? from : null;
   }
 
   private day(t: number): [number, number] {
