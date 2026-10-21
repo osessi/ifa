@@ -1,4 +1,4 @@
-import { customProviderKeyEntry, providerKeyEntry, type ProviderId } from './providers.js';
+import { customProviderKeyEntry, moduleSecretEntry, providerKeyEntry, type ProviderId } from './providers.js';
 import { registerSecret } from '../log/redact.js';
 import type { RpcServer } from '../rpc/server.js';
 
@@ -37,6 +37,18 @@ export class SecretStore {
   getCustom(slug: string): Promise<SecretEntry> {
     try {
       return this.fetch(customProviderKeyEntry(slug));
+    } catch (e) {
+      return Promise.reject(e);
+    }
+  }
+
+  /**
+   * A module secret and the origin the core binds it to (`null`: a local module). The core
+   * serves it only for a registered slug that lists the name. Malformed: rejected, no request.
+   */
+  getModule(slug: string, name: string): Promise<SecretEntry> {
+    try {
+      return this.fetch(moduleSecretEntry(slug, name));
     } catch (e) {
       return Promise.reject(e);
     }

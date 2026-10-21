@@ -26,3 +26,14 @@ export function customProviderKeyEntry(slug: string): string {
   if (!CUSTOM_PROVIDER_SLUG_RE.test(slug)) throw new Error('identifiant de fournisseur personnalisé invalide');
   return `provider-key:custom:${slug}`;
 }
+
+/** Module slug (mirror of `is_module_slug`; Task 6 owns the protocol copy). */
+export const MODULE_SLUG_RE = /^[a-z]{2,16}$/;
+/** Module secret name, an environment-variable name (mirror of `is_module_secret_name`). */
+export const MODULE_SECRET_NAME_RE = /^[A-Z][A-Z0-9_]{0,63}$/;
+
+/** Vault entry of a module secret (mirror of `module_secret_entry`). */
+export function moduleSecretEntry(slug: string, name: string): string {
+  if (!MODULE_SLUG_RE.test(slug) || !MODULE_SECRET_NAME_RE.test(name)) throw new Error('invalid module secret name');
+  return `module-secret:${slug}:${name}`;
+}

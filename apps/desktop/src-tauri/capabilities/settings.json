@@ -47,6 +47,10 @@
     "allow-denied-sites-set",
     "allow-credential-set",
     "allow-credential-delete",
-    "allow-credentials-list"
+    "allow-credentials-list",
+    "allow-module-register",
+    "allow-module-secret-set",
+    "allow-module-secret-status",
+    "allow-module-unregister"
   ]
 }

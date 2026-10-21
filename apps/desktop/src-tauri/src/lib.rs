@@ -9,6 +9,7 @@ pub mod custom_providers;
 pub mod denied_apps;
 pub mod denied_sites;
 pub mod endpoints;
+pub mod modules_registry;
 pub mod protected;
 pub mod screen_api;
 pub mod voice;
@@ -404,6 +405,69 @@ async fn custom_provider_key_delete(
     Ok(())
 }
 
+/// Registers (or updates) a module's secret names and, for a remote module, the origin its
+/// secrets are bound to. Secrets no longer listed, or bound to a former origin, are deleted.
+#[tauri::command]
+async fn module_register(
+    window: tauri::Window,
+    core: State<'_, Arc<core_api::CoreApi>>,
+    supervisor: State<'_, Supervisor>,
+    slug: String,
+    secret_names: Vec<String>,
+    origin: Option<String>,
+) -> Result<(), String> {
+    check_settings_window(window.label())?;
+    for entry in core.module_register(&slug, secret_names, origin).await? {
+        notify_secret_changed(&supervisor, entry).await;
+    }
+    Ok(())
+}
+
+#[tauri::command]
+async fn module_secret_set(
+    window: tauri::Window,
+    core: State<'_, Arc<core_api::CoreApi>>,
+    supervisor: State<'_, Supervisor>,
+    slug: String,
+    name: String,
+    // Wiped on drop; never returned nor logged.
+    value: Zeroizing<String>,
+) -> Result<(), String> {
+    check_settings_window(window.label())?;
+    let entry = core.module_secret_set(&slug, &name, &value).await?;
+    notify_secret_changed(&supervisor, entry).await;
+    Ok(())
+}
+
+/// Presence of each secret of a module (« présent / absent »), never a value.
+#[tauri::command]
+async fn module_secret_status(
+    window: tauri::Window,
+    core: State<'_, Arc<core_api::CoreApi>>,
+    slug: String,
+) -> Result<std::collections::HashMap<String, bool>, String> {
+    check_settings_window(window.label())?;
+    let core = core.inner().clone();
+    tauri::async_runtime::spawn_blocking(move || core.module_secret_status(&slug))
+        .await
+        .map_err(|e| e.to_string())?
+}
+
+/// Removes a module's registration and deletes every secret and OAuth token of it.
+#[tauri::command]
+async fn module_unregister(
+    window: tauri::Window,
+    core: State<'_, Arc<core_api::CoreApi>>,
+    supervisor: State<'_, Supervisor>,
+    slug: String,
+) -> Result<(), String> {
+    check_settings_window(window.label())?;
+    for entry in core.module_unregister(&slug).await? {
+        notify_secret_changed(&supervisor, entry).await;
+    }
+    Ok(())
+}
+
 /// Choisit le point d'accès DashScope parmi les points d'accès officiels ; le cerveau relit la
 /// clé et l'origine qui lui est liée.
 #[tauri::command]
@@ -607,6 +671,7 @@ pub fn run() {
                 .with_denied_apps_file(data_dir.join(denied_apps::FILE_NAME))
                 .with_custom_providers_file(data_dir.join(custom_providers::FILE_NAME))
                 .with_dashscope_file(data_dir.join(endpoints::DASHSCOPE_FILE_NAME))
+                .with_modules_file(data_dir.join(modules_registry::FILE_NAME))
                 // Nothing runs before a session starts; none of these shows a prompt.
                 .with_screen(
                     screen_api::ScreenApi::new(
@@ -751,6 +816,10 @@ pub fn run() {
             credential_set,
             credential_delete,
             credentials_list,
+            module_register,
+            module_secret_set,
+            module_secret_status,
+            module_unregister,
             screen_fill_answer,
             window::orb_place,
             window::orb_position,
@@ -1007,6 +1076,10 @@ mod tests {
                         "credential_set",
                         "credential_delete",
                         "credentials_list",
+                        "module_register",
+                        "module_secret_set",
+                        "module_secret_status",
+                        "module_unregister",
                         "voice_status",
                         "voice_list_voices",
                         "voice_set_voice",
