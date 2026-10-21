@@ -10,6 +10,9 @@ import {
 import {
   activitySpanSchema,
   dailyEventSchema,
+  dailyIdSchema as dailyId,
+  dailyTitleSchema as dailyTitle,
+  epochMsSchema as epochMs,
   dailyTaskSchema,
   panelSnapshotSchema,
   prealertMinSchema,
@@ -22,9 +25,6 @@ import {
 } from './daily.js';
 
 const noParams = z.object({}).strict().optional();
-const dailyId = z.string().min(1).max(64);
-const dailyTitle = z.string().min(1).max(200);
-const epochMs = z.number().int().nonnegative();
 const okBool = z.object({ ok: z.boolean() });
 
 /**
@@ -165,18 +165,27 @@ export const methods = {
     result: z.object({ id: dailyId }),
   },
   'reminders.act': {
-    params: z.object({
-      id: dailyId,
-      action: z.enum(['done', 'snooze', 'cancel', 'reschedule']),
-      minutes: z.number().int().min(1).max(10080).optional(),
-      at: epochMs.optional(),
-    }),
+    params: z
+      .object({
+        id: dailyId,
+        action: z.enum(['done', 'snooze', 'cancel', 'reschedule']),
+        minutes: z.number().int().min(1).max(10080).optional(),
+        at: epochMs.optional(),
+      })
+      .refine((p) => p.action !== 'snooze' || p.minutes !== undefined, {
+        message: 'snooze requires minutes',
+        path: ['minutes'],
+      })
+      .refine((p) => p.action !== 'reschedule' || p.at !== undefined, {
+        message: 'reschedule requires at',
+        path: ['at'],
+      }),
     result: okBool,
   },
   'tasks.list': {
     params: z.object({ status: z.enum(['open', 'done', 'all']) }),
-    // shortcut: no paging, at most 200 items; add a cursor if the panel ever needs more.
-    result: z.object({ items: z.array(dailyTaskSchema).max(200) }),
+    // shortcut: no paging, at most 100 items; add a cursor if the panel ever needs more.
+    result: z.object({ items: z.array(dailyTaskSchema).max(100) }),
   },
   'tasks.add': {
     params: z.object({ title: dailyTitle, dueAt: epochMs.optional(), notes: taskNotesSchema.optional() }),

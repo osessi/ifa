@@ -1,6 +1,6 @@
 import { z } from 'zod';
 import { hardwareInfoSchema } from './hardware.js';
-import { CALENDAR_MAX_RANGE_MS, calendarEventSchema, quietSignalsSchema } from './daily.js';
+import { CALENDAR_MAX_RANGE_MS, calendarEventSchema, epochMsSchema, quietSignalsSchema } from './daily.js';
 
 const noParams = z.object({}).strict().optional();
 const ok = z.object({ ok: z.literal(true) });
@@ -106,7 +106,7 @@ export const coreMethods = {
   },
   'calendar.events': {
     params: z
-      .object({ from: z.number().int(), to: z.number().int(), limit: z.number().int().min(1).max(200) })
+      .object({ from: epochMsSchema, to: epochMsSchema, limit: z.number().int().min(1).max(200) })
       .refine((p) => p.to >= p.from && p.to - p.from <= CALENDAR_MAX_RANGE_MS, {
         message: 'range must be ordered and at most 8 days',
         path: ['to'],

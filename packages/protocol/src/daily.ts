@@ -5,10 +5,13 @@ export const sourcePolicySchema = z.enum(['online', 'local', 'refuse']);
 export type SourcePolicy = z.infer<typeof sourcePolicySchema>;
 
 // Every array and string is bounded so a message stays well under the 1 MB frame limit.
-const id = z.string().min(1).max(64);
+export const dailyIdSchema = z.string().min(1).max(64);
 /** Unix time in milliseconds. */
-const ms = z.number().int().nonnegative();
-const title = z.string().min(1).max(200);
+export const epochMsSchema = z.number().int().nonnegative();
+export const dailyTitleSchema = z.string().min(1).max(200);
+const id = dailyIdSchema;
+const ms = epochMsSchema;
+const title = dailyTitleSchema;
 
 export const weekdaySchema = z.enum(['mo', 'tu', 'we', 'th', 'fr', 'sa', 'su']);
 export type Weekday = z.infer<typeof weekdaySchema>;
@@ -109,9 +112,9 @@ export type DndState = z.infer<typeof dndStateSchema>;
 
 export const panelSnapshotSchema = z.object({
   /** Ringing first, then the next 20 by `dueAt`. */
-  reminders: z.array(reminderSchema).max(200),
+  reminders: z.array(reminderSchema).max(50),
   /** Open tasks, by `dueAt` then `createdAt`. */
-  tasks: z.array(dailyTaskSchema).max(200),
+  tasks: z.array(dailyTaskSchema).max(50),
   jobs: z.array(jobSchema).max(50),
   /** Latest 20. */
   actions: z.array(actionEntrySchema).max(20),
@@ -151,7 +154,7 @@ export const recapSchema = z.object({
   createdAt: ms,
   since: ms,
   until: ms,
-  entries: z.array(recapEntrySchema).max(200),
+  entries: z.array(recapEntrySchema).max(100),
   spoken: z.string().max(2000),
   sources: z
     .array(
@@ -180,23 +183,27 @@ export const dailyEventSchema = z.discriminatedUnion('kind', [
 ]);
 export type DailyEvent = z.infer<typeof dailyEventSchema>;
 
-export const calendarEventSchema = z.object({
-  id: z.string().min(1).max(255),
-  title: z.string().max(200),
-  start: z.number().int(),
-  end: z.number().int(),
-  allDay: z.boolean(),
-  location: z.string().max(200).nullable(),
-  calendar: z.string().max(80),
-});
+export const calendarEventSchema = z
+  .object({
+    id: z.string().min(1).max(255),
+    title: z.string().max(200),
+    start: ms,
+    end: ms,
+    allDay: z.boolean(),
+    location: z.string().max(200).nullable(),
+    calendar: z.string().max(80),
+  })
+  .refine((e) => e.end >= e.start, { message: 'end before start', path: ['end'] });
 export type CalendarEvent = z.infer<typeof calendarEventSchema>;
 
 export const CALENDAR_MAX_RANGE_MS = 8 * 86_400_000;
 
-export const activitySpanSchema = z.object({
-  bundleId: z.string().min(1).max(255),
-  name: z.string().max(120),
-  start: ms,
-  end: ms,
-});
+export const activitySpanSchema = z
+  .object({
+    bundleId: z.string().min(1).max(255),
+    name: z.string().max(120),
+    start: ms,
+    end: ms,
+  })
+  .refine((s) => s.end >= s.start, { message: 'end before start', path: ['end'] });
 export type ActivitySpan = z.infer<typeof activitySpanSchema>;

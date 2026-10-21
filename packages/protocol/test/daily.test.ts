@@ -59,6 +59,11 @@ describe('daily protocol', () => {
     expect(p.safeParse({ id: 'r1', action: 'snooze', minutes: 10081 }).success).toBe(false);
     expect(p.safeParse({ id: 'r1', action: 'snooze', minutes: 1.5 }).success).toBe(false);
     expect(p.safeParse({ id: 'r1', action: 'explode' }).success).toBe(false);
+    // Snooze needs minutes, reschedule needs a time.
+    expect(p.safeParse({ id: 'r1', action: 'snooze' }).success).toBe(false);
+    expect(p.safeParse({ id: 'r1', action: 'reschedule' }).success).toBe(false);
+    expect(p.safeParse({ id: 'r1', action: 'reschedule', at: 1 }).success).toBe(true);
+    expect(p.safeParse({ id: 'r1', action: 'done' }).success).toBe(true);
   });
 
   it('calendar_events_range_max_8_days', () => {
@@ -67,6 +72,11 @@ describe('daily protocol', () => {
     expect(p.safeParse({ from: 0, to: 8 * DAY + 1, limit: 50 }).success).toBe(false);
     expect(p.safeParse({ from: DAY, to: 0, limit: 50 }).success).toBe(false);
     expect(p.safeParse({ from: 0, to: DAY, limit: 201 }).success).toBe(false);
+    expect(p.safeParse({ from: -DAY, to: 0, limit: 50 }).success).toBe(false);
+    const event = { id: 'e', title: 't', start: DAY, end: DAY, allDay: false, location: null, calendar: 'c' };
+    const r = coreMethods['calendar.events'].result;
+    expect(r.safeParse({ events: [event] }).success).toBe(true);
+    expect(r.safeParse({ events: [{ ...event, end: DAY - 1 }] }).success).toBe(false);
     expect(coreMethods['calendar.status'].result.safeParse({ status: 'not_determined' }).success).toBe(true);
   });
 
@@ -84,6 +94,7 @@ describe('daily protocol', () => {
     expect(p.safeParse({ spans: Array(500).fill(span) }).success).toBe(true);
     expect(p.safeParse({ spans: Array(501).fill(span) }).success).toBe(false);
     expect(p.safeParse({ spans: [{ ...span, bundleId: 'x'.repeat(256) }] }).success).toBe(false);
+    expect(p.safeParse({ spans: [{ ...span, start: 2000 }] }).success).toBe(false);
     expect(notifications['system.power'].params.safeParse({ state: 'wake', at: 1 }).success).toBe(true);
     expect(notifications['system.power'].params.safeParse({ state: 'reboot', at: 1 }).success).toBe(false);
   });
@@ -111,5 +122,34 @@ describe('daily protocol', () => {
     expect(panelSnapshotSchema.safeParse(snapshot).success).toBe(true);
     const action = { at: 1, tool: 't', summary: 's', status: 'ok' };
     expect(panelSnapshotSchema.safeParse({ ...snapshot, actions: Array(21).fill(action) }).success).toBe(false);
+  });
+
+  it('panel_snapshot_worst_case_under_900_kb', () => {
+    // Control characters serialize as six bytes each (\u0001), the worst case for JSON size.
+    const c = (n: number) => '\u0001'.repeat(n);
+    const big = 9_007_199_254_740_991;
+    const fullReminder = {
+      ...reminder,
+      id: c(64),
+      title: c(200),
+      dueAt: big,
+      recurrence: { freq: 'weekly', interval: 99, byWeekday: ['mo', 'tu', 'we', 'th', 'fr', 'sa', 'su'], until: big },
+      taskId: c(64),
+    };
+    const task = { id: c(64), title: c(200), notes: c(2000), dueAt: big, status: 'open', createdAt: big, doneAt: big };
+    const job = { id: c(64), kind: 'screen_task', label: c(120), startedAt: big, state: 'running' };
+    const action = { at: big, tool: c(64), summary: c(200), status: 'refused' };
+    const snapshot = {
+      reminders: Array(50).fill(fullReminder),
+      tasks: Array(50).fill(task),
+      jobs: Array(50).fill(job),
+      actions: Array(20).fill(action),
+      dnd: { until: big, auto: 'fullscreen' },
+      lastRecapId: c(64),
+    };
+    expect(panelSnapshotSchema.safeParse(snapshot).success).toBe(true);
+    expect(panelSnapshotSchema.safeParse({ ...snapshot, tasks: Array(51).fill(task) }).success).toBe(false);
+    const bytes = Buffer.byteLength(JSON.stringify({ jsonrpc: '2.0', id: 1, result: snapshot }));
+    expect(bytes).toBeLessThan(900 * 1024);
   });
 });
