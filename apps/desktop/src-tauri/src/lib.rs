@@ -1,5 +1,6 @@
 //! Cœur de bureau d'Ifa : lance et supervise le cerveau, relaie les réglages vers l'interface.
 
+pub mod activity;
 pub mod agent;
 pub mod approvals;
 pub mod brain;
@@ -128,6 +129,16 @@ async fn settings_set(
 /// `denied_apps_set`.
 const DENIED_APPS_KEY: &str = "legba.denied_apps";
 
+/// State the brain keeps in the settings table for itself (storage-pressure state, vector index
+/// model, storage history): never written by a window. A deny-list, as the settings window
+/// writes many keys.
+const BRAIN_INTERNAL_KEYS: [&str; 4] = [
+    "memory.pressure_state",
+    "memory.vacuum_failed_at",
+    "memory.vec_model",
+    "memory.storage_history",
+];
+
 fn check_settings_key(key: &str) -> Result<(), String> {
     if key == DENIED_APPS_KEY {
         return Err("réglage réservé : utiliser denied_apps_set".into());
@@ -138,6 +149,13 @@ fn check_settings_key(key: &str) -> Result<(), String> {
     }
     if key == voice::PTT_SHORTCUT_KEY {
         return Err("réglage réservé : utiliser voice_set_ptt_shortcut".into());
+    }
+    // The tracker starts and stops with this setting.
+    if key == activity::ENABLED_KEY {
+        return Err("reserved setting: use activity_set_enabled".into());
+    }
+    if BRAIN_INTERNAL_KEYS.contains(&key) {
+        return Err("reserved setting".into());
     }
     Ok(())
 }
@@ -483,6 +501,11 @@ pub fn run() {
                 .with_custom_providers_file(data_dir.join(custom_providers::FILE_NAME))
                 .with_dashscope_file(data_dir.join(endpoints::DASHSCOPE_FILE_NAME)),
             );
+            app.manage(Arc::new(activity::Activity::new(
+                Arc::from(ifa_platform::default_activity()),
+                data_dir.join(activity::FILE_NAME),
+                activity::denied_from(core.clone()),
+            )));
             {
                 let handle = handle.clone();
                 // Charge utile relayée telle quelle (l'interface la valide).
@@ -511,6 +534,10 @@ pub fn run() {
                     // A brain that is not ready runs no turn: "Fa, stop" has nothing to cancel.
                     if !matches!(status, BrainStatus::Ready) {
                         turns.reset_turns();
+                    }
+                    // At every ready state: sessions queued while the brain was away are sent.
+                    if matches!(status, BrainStatus::Ready) {
+                        tauri::async_runtime::spawn(activity::sync_on_ready(handle.clone()));
                     }
                     // Une seule fois, au premier état prêt (pas à chaque redémarrage du cerveau).
                     if matches!(status, BrainStatus::Ready)
@@ -600,7 +627,10 @@ pub fn run() {
             voice_cmd::voice_retry_mic,
             voice_cmd::voice_set_ptt_shortcut,
             voice_cmd::voice_open_enroll,
-            voice_cmd::voice_open_mic_settings
+            voice_cmd::voice_open_mic_settings,
+            activity::activity_set_enabled,
+            activity::activity_filter_get,
+            activity::activity_filter_set
         ])
         // Fermer la fenêtre d'enrôlement l'annule (la voix repart avec l'ancienne empreinte).
         .on_window_event(|window, event| {
@@ -649,7 +679,13 @@ mod tests {
         assert!(check_settings_key(DENIED_APPS_KEY).is_err());
         assert!(check_settings_key(agent::TEXT_SHORTCUT_KEY).is_err());
         assert!(check_settings_key(voice::PTT_SHORTCUT_KEY).is_err());
+        assert!(check_settings_key(activity::ENABLED_KEY).is_err());
+        for key in BRAIN_INTERNAL_KEYS {
+            assert!(check_settings_key(key).is_err(), "{key}");
+            assert!(check_settings_write("settings", key).is_err(), "{key}");
+        }
         assert!(check_settings_key("app.autostart").is_ok());
+        assert!(check_settings_key("memory.pressure.min_free_gb").is_ok());
     }
 
     #[test]
@@ -833,6 +869,9 @@ mod tests {
                         "voice_set_ptt_shortcut",
                         "voice_open_enroll",
                         "voice_open_mic_settings",
+                        "activity_set_enabled",
+                        "activity_filter_get",
+                        "activity_filter_set",
                     ],
                 ),
             ),

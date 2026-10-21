@@ -39,6 +39,9 @@
     "allow-voice-retry-mic",
     "allow-voice-set-ptt-shortcut",
     "allow-voice-open-enroll",
-    "allow-voice-open-mic-settings"
+    "allow-voice-open-mic-settings",
+    "allow-activity-set-enabled",
+    "allow-activity-filter-get",
+    "allow-activity-filter-set"
   ]
 }

@@ -47,6 +47,9 @@ const COMMANDS: &[&str] = &[
     "voice_set_ptt_shortcut",
     "voice_open_enroll",
     "voice_open_mic_settings",
+    "activity_set_enabled",
+    "activity_filter_get",
+    "activity_filter_set",
 ];
 
 fn main() {
