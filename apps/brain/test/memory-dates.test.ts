@@ -106,9 +106,39 @@ describe('resolveWhen', () => {
 
   it('no_phrase_returns_null', () => {
     expect(resolveWhen('Facture mars 2026.pdf', NOW_PN, PN)).toBeNull();
-    expect(resolveWhen('mardi gras', NOW_PN, PN)?.matched).toBe('mardi'); // a weekday is a phrase
     expect(resolveWhen('the hierarchy', NOW_PN, PN)).toBeNull();
     expect(resolveWhen('', NOW_PN, PN)).toBeNull();
+  });
+
+  it('ignores_fixed_expressions', () => {
+    for (const text of ['Mardi gras', 'mardi-gras', 'vendredi saint', 'lundi de Pâques', 'Black Friday', 'good friday', 'la Saint-Martin en mars']) {
+      expect(resolveWhen(text, NOW_PN, PN)?.matched ?? null, text).toBe(text.endsWith('en mars') ? 'en mars' : null);
+    }
+    expect(resolveWhen('la Saint-Lundi', NOW_PN, PN)).toBeNull();
+    expect(range('ce mardi gras, et lundi')).toEqual(day(1, 2026, 10, 19));
+  });
+
+  it('two_phrase_choice', () => {
+    expect(range('hier et la semaine dernière')).toEqual(day(1, 2026, 10, 19));
+    expect(range('la semaine dernière et hier')).toEqual({ from: at(1, 2026, 10, 12), to: at(1, 2026, 10, 19) });
+    expect(range('ce matin, pas hier')).toEqual({ from: at(1, 2026, 10, 20, 6), to: at(1, 2026, 10, 20, 12) });
+  });
+
+  it('half_hour_zone', () => {
+    const now = new Date(at(5.5, 2026, 10, 20) + 20 * 60_000); // 00:20 in Kolkata, still the 19th in UTC
+    expect(range('hier', now, 'Asia/Kolkata')).toEqual(day(5.5, 2026, 10, 19));
+  });
+
+  it('whitespace_and_long_input', () => {
+    const r = resolveWhen('vu Awa la\n\tsemaine   dernière', NOW_PN, PN)!;
+    expect(r.matched).toBe('la\n\tsemaine   dernière');
+    expect(r.from).toBe(at(1, 2026, 10, 12));
+    expect(resolveWhen(`${'x '.repeat(1000)}hier`, NOW_PN, PN)).toBeNull(); // beyond the 2000-char cap
+    expect(range(`${'x '.repeat(990)}hier`)).toEqual(day(1, 2026, 10, 19));
+  });
+
+  it('unknown_zone_falls_back_to_utc', () => {
+    expect(range('hier', NOW_PN, 'Not/AZone')).toEqual(day(0, 2026, 10, 19));
   });
 
   it('reports the matched text as written', () => {
@@ -121,6 +151,10 @@ describe('splitWhen', () => {
     const { rest, range: r } = splitWhen('quand ai-je parlé de Awa la semaine dernière', NOW_PN, PN);
     expect(rest).toBe('quand ai-je parlé de Awa');
     expect(r).toEqual({ from: at(1, 2026, 10, 12), to: at(1, 2026, 10, 19) });
+  });
+
+  it('keeps the original text around a phrase spread over lines', () => {
+    expect(splitWhen('Awa\nhier  soir ?', NOW_PN, PN).rest).toBe('Awa ?');
   });
 
   it('keeps the query when there is no phrase', () => {

@@ -16,8 +16,7 @@ const formats = new Map<string, Intl.DateTimeFormat>();
 function format(timeZone: string): Intl.DateTimeFormat {
   let f = formats.get(timeZone);
   if (!f) {
-    f = new Intl.DateTimeFormat('en-US', {
-      timeZone,
+    const options: Intl.DateTimeFormatOptions = {
       hourCycle: 'h23',
       year: 'numeric',
       month: 'numeric',
@@ -25,7 +24,12 @@ function format(timeZone: string): Intl.DateTimeFormat {
       hour: 'numeric',
       minute: 'numeric',
       second: 'numeric',
-    });
+    };
+    try {
+      f = new Intl.DateTimeFormat('en-US', { ...options, timeZone });
+    } catch {
+      f = new Intl.DateTimeFormat('en-US', { ...options, timeZone: 'UTC' }); // unknown zone: UTC rather than a throw
+    }
     formats.set(timeZone, f);
   }
   return f;
@@ -116,7 +120,14 @@ const PART_HOURS: Record<string, [number, number]> = {
 };
 
 type Rule = [RegExp, (m: string[], c: Ctx) => WhenRange | null];
-const rule = (src: string, fn: Rule[1]): Rule => [new RegExp(`(?<![\\p{L}\\p{N}])${src}(?![\\p{L}\\p{N}])`, 'u'), fn];
+// Never right after « saint » / « st » (« la Saint-Martin », "St. Monday" are names, not dates).
+const rule = (src: string, fn: Rule[1]): Rule => [
+  new RegExp(`(?<![\\p{L}\\p{N}])(?<!(?:^|[^\\p{L}\\p{N}])(?:saint|st\\.?)[- ])${src}(?![\\p{L}\\p{N}])`, 'u'),
+  fn,
+];
+/** Weekdays inside fixed expressions (« mardi gras », « vendredi saint », "black friday") are not dates. */
+const NOT_BEFORE_WD = '(?<!(?:black|good|cyber|holy)[- ])';
+const NOT_AFTER_WD = '(?![- ](?:gras|saint|de paques|de pentecote))';
 
 function ago(c: Ctx, n: number, unit: string): WhenRange {
   if (/^(jour|day)/.test(unit)) return dayOf(c, c.today - n);
@@ -125,7 +136,7 @@ function ago(c: Ctx, n: number, unit: string): WhenRange {
   return yearOf(c, c.y - n);
 }
 
-// Checked in order; the first rule that matches anywhere in the text wins, so longer phrases come first.
+// The phrase that starts earliest in the text wins; on the same start, the earlier rule (longer phrases first).
 const RULES: Rule[] = [
   rule('(\\d{4})-(\\d{2})-(\\d{2})', (m, c) => pastDay(c, +m[1]!, +m[2]!, +m[3]!)),
   rule('(\\d{1,2})/(\\d{1,2})/(\\d{4})', (m, c) => pastDay(c, +m[3]!, +m[2]!, +m[1]!)),
@@ -145,7 +156,7 @@ const RULES: Rule[] = [
   rule('(?:en|in) (\\d{4})', (m, c) => (+m[1]! <= c.y ? yearOf(c, +m[1]!) : null)),
   rule(`(?:depuis|since) ${WD}`, (m, c) => ({ from: at(c, pastWeekday(c, WD_INDEX.get(m[1]!)!)), to: c.now })),
   rule(`(?:${WD} prochain|next ${WD})`, () => null),
-  rule(`(?:last )?${WD}(?: dernier)?`, (m, c) => dayOf(c, pastWeekday(c, WD_INDEX.get(m[1]!)!))),
+  rule(`${NOT_BEFORE_WD}(?:last )?${WD}${NOT_AFTER_WD}(?: dernier)?`, (m, c) => dayOf(c, pastWeekday(c, WD_INDEX.get(m[1]!)!))),
   rule(`il y a ${NUM} (jours?|semaines?|mois|ans?|annees?)`, (m, c) => ago(c, num(m[1]!), m[2]!)),
   rule(`${NUM} (days?|weeks?|months?|years?) ago`, (m, c) => ago(c, num(m[1]!), m[2]!)),
   rule('(?:avant[- ]hier|the day before yesterday)', (_, c) => dayOf(c, c.today - 2)),
@@ -162,26 +173,45 @@ const RULES: Rule[] = [
   rule("(?:l'?annee (?:derniere|passee)|last year)", (_, c) => yearOf(c, c.y - 1)),
 ];
 
-/** Lowercase, accents and curly apostrophes removed, one output unit per input unit (so indices map back). */
-function fold(text: string): string {
-  let out = '';
-  for (const ch of text) {
-    const f = ch.normalize('NFKD').replace(/\p{M}/gu, '').toLowerCase().replace(/[’‘]/g, "'");
-    out += f.length === ch.length ? f : ch;
+const MAX_INPUT = 2000;
+
+/**
+ * Lowercase, accents and curly apostrophes removed, whitespace runs collapsed to one space;
+ * `origin[i]` is the index in `text` of folded unit `i`, so matches map back to the original.
+ */
+function fold(text: string): { folded: string; origin: number[] } {
+  let folded = '';
+  const origin: number[] = [];
+  let i = 0;
+  for (const ch of text.slice(0, MAX_INPUT)) {
+    if (/\s/u.test(ch)) {
+      if (!folded.endsWith(' ')) {
+        folded += ' ';
+        origin.push(i);
+      }
+    } else {
+      const f = ch.normalize('NFKD').replace(/\p{M}/gu, '').toLowerCase().replace(/[’‘]/g, "'");
+      folded += f.length === ch.length ? f : ch;
+      for (let k = 0; k < ch.length; k++) origin.push(i + k);
+    }
+    i += ch.length;
   }
-  return out;
+  return { folded, origin };
 }
 
 function find(text: string, now: Date, timeZone: string) {
-  const folded = fold(text);
+  const { folded, origin } = fold(text);
+  let best: { m: RegExpExecArray; fn: Rule[1] } | null = null;
+  for (const [re, fn] of RULES) {
+    const m = re.exec(folded);
+    if (m && (!best || m.index < best.m.index)) best = { m, fn };
+  }
+  if (!best) return null;
   const t = now.getTime();
   const w = wall(t, timeZone);
   const c: Ctx = { now: t, today: civil(w.y, w.m, w.d), y: w.y, m: w.m, tz: timeZone };
-  for (const [re, fn] of RULES) {
-    const m = re.exec(folded);
-    if (m) return { start: m.index, end: m.index + m[0].length, range: fn(m, c) };
-  }
-  return null;
+  const { m, fn } = best;
+  return { start: origin[m.index]!, end: origin[m.index + m[0].length - 1]! + 1, range: fn(m, c) };
 }
 
 /** The first time phrase in `text` as a `[from, to)` range, or null (none, or a future one like « mardi prochain »). */
