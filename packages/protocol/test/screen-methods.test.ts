@@ -123,7 +123,8 @@ describe('screen methods', () => {
     expect(open.safeParse({ sessionId: 's', url: 'https://www.youtube.com/' }).success).toBe(true);
     expect(open.safeParse({ sessionId: 's', url: '' }).success).toBe(false);
     expect(open.safeParse({ sessionId: 's', url: 'h'.repeat(2049) }).success).toBe(false);
-    expect(open.safeParse({ sessionId: 's', url: 'https://x.example/', approval: 'a' }).success).toBe(false);
+    expect(open.safeParse({ sessionId: 's', url: 'https://x.example/', approval: 'a'.repeat(64) }).success).toBe(true);
+    expect(open.safeParse({ sessionId: 's', url: 'https://x.example/', extra: 1 }).success).toBe(false);
     expect(coreMethods['screen.open_url'].result.safeParse({ ok: true }).success).toBe(true);
   });
 

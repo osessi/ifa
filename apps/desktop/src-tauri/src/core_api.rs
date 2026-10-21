@@ -643,7 +643,10 @@ impl CoreApi {
                         // pour garder l'ordre des événements. A screen action is described
                         // from the current snapshot, unless an action holds the session.
                         let described = parse::<Action>(action).and_then(|a| {
-                            if a.tool == "screen.act" {
+                            if a.tool == "screen.open_url" {
+                                summary_max = protected::CARD_TEXT_MAX_CHARS;
+                                self.screen.describe_open_url(a.params)
+                            } else if a.tool == "screen.act" {
                                 let d = self.screen.describe_act(a.params, false)?;
                                 preview = d.preview;
                                 summary_max = protected::CARD_TEXT_MAX_CHARS;

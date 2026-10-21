@@ -2519,17 +2519,17 @@ fn open_url_rejects_userinfo_and_long() {
     assert_eq!(max.len(), 2048);
     session.open_url(&max).unwrap();
     session.open_url("https://example.com:65535/").unwrap();
-    session.open_url("https://10.0.0.1/").unwrap();
+    session.open_url("https://203.0.113.7/").unwrap();
 }
 
 #[test]
 fn open_url_refuses_denied_ipv4_host() {
     let screen = FakeScreen::new();
     let mut rules = screen.rules();
-    rules.denied_hosts.push("127.0.0.1".into());
+    rules.denied_hosts.push("203.0.113.7".into());
     let mut session = ScreenSession::start(screen.backends(), rules, Box::new(|| {})).unwrap();
     assert_eq!(
-        session.open_url("https://127.0.0.1/"),
+        session.open_url("https://203.0.113.7/"),
         Err(ScreenError::PrivacyRefused(PrivacyReason::DeniedSite))
     );
     assert!(screen.opener.opened().is_empty());
@@ -2601,4 +2601,96 @@ fn site_keys_use_the_snapshot_page() {
     let obs = observe(&mut session);
     let (risk, _, _) = session.classify(obs.snapshot_id, &k).unwrap();
     assert_eq!(risk, ActionRisk::Navigate);
+}
+
+#[test]
+fn open_url_refuses_local_hosts_and_long_queries() {
+    let screen = FakeScreen::new();
+    let mut session = start(&screen);
+    let long_query = format!("https://example.com/?q={}", "a".repeat(511));
+    for url in [
+        "https://127.0.0.1/",
+        "https://127.8.9.10/",
+        "https://10.1.2.3/",
+        "https://172.16.0.1/",
+        "https://172.31.255.255/",
+        "https://192.168.1.1/admin",
+        "https://169.254.169.254/latest/meta-data",
+        "https://0.0.0.0/",
+        "https://localhost/",
+        "https://LOCALHOST./",
+        "https://app.localhost/",
+        "https://imprimante.local/",
+        "https://nas.LOCAL./",
+        long_query.as_str(),
+    ] {
+        assert!(invalid(session.open_url(url)), "{url}");
+    }
+    assert!(screen.opener.opened().is_empty());
+    // Just under the caps, and look-alikes of local names, are fine.
+    let max_query = format!("https://example.com/?q={}", "a".repeat(510));
+    for url in [
+        max_query.as_str(),
+        "https://172.32.0.1/",
+        "https://local.example.com/",
+        "https://example.com/#q=x",
+    ] {
+        session.open_url(url).unwrap();
+    }
+    // A long fragment is not a query.
+    let long_fragment = format!("https://example.com/#{}", "a".repeat(1000));
+    session.open_url(&long_fragment).unwrap();
+}
+
+#[test]
+fn catalog_starts_are_exact() {
+    for url in ifa_screen::CATALOG_START_URLS {
+        assert!(ifa_screen::is_catalog_start(url));
+    }
+    for url in [
+        "https://www.youtube.com/results?search_query=awa",
+        "https://mail.google.com/mail/u/0/#search/awa",
+        "https://www.youtube.com/?x=1",
+        "https://www.youtube.com",
+        "https://www.youtube.com.example.org/",
+        "https://example.com/",
+    ] {
+        assert!(!ifa_screen::is_catalog_start(url), "{url}");
+    }
+}
+
+#[test]
+fn open_url_is_printable_ascii_with_a_punycode_host() {
+    let screen = FakeScreen::new();
+    let mut session = start(&screen);
+    for url in [
+        "https://example.com/\u{200B}",
+        "https://example.com/a\u{202E}b",
+        "https://example.com/a\u{2066}b",
+        "https://example.com/pay\u{00AD}ment",
+        "https://example.com/x\u{FE0F}",
+        "https://example.com/x\u{E0041}",
+        "https://example.com/café",
+        "https://example.com/?q=thé",
+        "https://example.com/#\u{200D}",
+    ] {
+        assert!(invalid(session.open_url(url)), "{url:?}");
+    }
+    assert!(screen.opener.opened().is_empty());
+    // An internationalised host opens (and is checked) in its punycode form.
+    session.open_url("https://bücher.example/livres").unwrap();
+    session.open_url("https://\u{0430}pple.example/").unwrap();
+    // UTS-46 drops invisible characters of a host: what opens is the plain host.
+    session.open_url("https://exa\u{200B}mple.com/").unwrap();
+    assert_eq!(
+        screen.opener.opened(),
+        [
+            "https://xn--bcher-kva.example/livres",
+            "https://xn--pple-43d.example/",
+            "https://example.com/",
+        ]
+    );
+    for b in screen.opener.opened().concat().bytes() {
+        assert!((0x21..=0x7e).contains(&b));
+    }
 }

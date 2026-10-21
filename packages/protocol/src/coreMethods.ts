@@ -296,11 +296,13 @@ export const coreMethods = {
   /**
    * Opens an https address in the owner's default browser: a trusted start (catalog address or
    * the owner's explicit `url`), never a model action. The core refuses anything but https, userinfo,
-   * an invalid host, denied, refused and sensitive pages. No approval (navigation); the latest
-   * snapshot is stale afterwards.
+   * an invalid or local host (private, loopback, link-local, `.local`), a query over 512 bytes,
+   * denied, refused and sensitive pages. A catalog start address (exact match, no search) opens at
+   * once; any other needs `approval`, a core token for `{tool: 'screen.open_url', params: {url}}`
+   * minted from the core's card showing the full address. The latest snapshot is stale afterwards.
    */
   'screen.open_url': {
-    params: z.object({ sessionId, url: z.string().min(1).max(2048) }).strict(),
+    params: z.object({ sessionId, url: z.string().min(1).max(2048), approval: approval.optional() }).strict(),
     result: ok,
   },
   /** Risk of an action as the core classifies it. */

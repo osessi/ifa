@@ -585,6 +585,13 @@ impl ScreenSession {
         }
     }
 
+    /// The checks of [`ScreenSession::open_url`], without opening (for the owner's card):
+    /// gives the address that would open (ASCII host, printable ASCII only).
+    pub fn check_open_url(&self, url: &str) -> Result<String> {
+        self.ensure_not_cancelled()?;
+        crate::open::check_open_url(url, &self.rules)
+    }
+
     /// Opens `url` in the owner's default browser (a trusted start, never a model action):
     /// `Interrupted` once the session is cancelled; `InvalidInput` unless https, at most
     /// [`crate::MAX_URL_BYTES`], no userinfo and a valid host; `PrivacyRefused` for a denied,
@@ -593,8 +600,8 @@ impl ScreenSession {
     pub fn open_url(&mut self, url: &str) -> Result<()> {
         self.current = None;
         self.ensure_not_cancelled()?;
-        crate::open::check_open_url(url, &self.rules)?;
-        self.b.opener.open(url)
+        let opened = crate::open::check_open_url(url, &self.rules)?;
+        self.b.opener.open(&opened)
     }
 
     /// Observe l'écran, dans cet ordre :

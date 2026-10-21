@@ -51,7 +51,7 @@ pub use interrupt::{
     ActivityWatch, CancelFlag, InterruptConfig, InterruptDetector, ObservedEvent, ObservedKind,
     WatchGuard,
 };
-pub use open::{UrlOpener, MAX_URL_BYTES};
+pub use open::{is_catalog_start, UrlOpener, CATALOG_START_URLS, MAX_QUERY_BYTES, MAX_URL_BYTES};
 pub use permissions::{PermissionProbe, PermissionRequester};
 pub use privacy::{
     find_web_areas, host_matches, privacy_verdict, AppAccess, AxElement, AxUnreadable,

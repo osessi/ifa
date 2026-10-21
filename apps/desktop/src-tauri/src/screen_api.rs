@@ -821,7 +821,7 @@ impl ScreenApi {
                 Ok(json!({ "ok": true }))
             }
             "screen.observe" => self.observe(params, &apps()).await,
-            "screen.open_url" => self.open_url(params, &apps()).await,
+            "screen.open_url" => self.open_url(params, &apps(), approvals).await,
             "screen.classify" => self.classify(params).await,
             "screen.act" => self.act(params, approvals).await,
             "screen.fill_credential" => self.fill_credential(params, approvals).await,
@@ -999,22 +999,46 @@ impl ScreenApi {
         .await
     }
 
-    /// A trusted start (catalog address or the owner's explicit `url`), checked by the
-    /// session: https only, no userinfo, denied and sensitive pages refused. No approval
-    /// (navigation); the snapshot is stale afterwards.
+    /// An address checked by the session (https only, no userinfo, no local host, denied and
+    /// sensitive pages refused), then opened: a catalog start ([`ifa_screen::is_catalog_start`])
+    /// at once, any other address only with the owner's token for this exact address (the
+    /// core's card, [`ScreenApi::describe_open_url`]). The snapshot is stale afterwards.
     async fn open_url(
         &self,
         params: Value,
         denied_apps: &DeniedApps,
+        approvals: &Approvals,
     ) -> Result<Value, InboundError> {
         #[derive(Deserialize)]
         #[serde(rename_all = "camelCase", deny_unknown_fields)]
         struct P {
             session_id: String,
             url: String,
+            approval: Option<String>,
         }
-        let P { session_id, url } = parse(params)?;
+        let P {
+            session_id,
+            url,
+            approval,
+        } = parse(params)?;
         self.rules(denied_apps)?;
+        if !ifa_screen::is_catalog_start(&url) {
+            // Refused addresses are refused for what they are, before any token is spent.
+            let checked = url.clone();
+            self.on_session(session_id.clone(), move |active| {
+                active
+                    .session
+                    .check_open_url(&checked)
+                    .map(|_| ())
+                    .map_err(screen_error)
+            })
+            .await?;
+            let ok = approval
+                .is_some_and(|t| approvals.consume(&t, open_url_digest(&url), Accept::AnyApproval));
+            if !ok {
+                return Err(InboundError::new(APPROVAL_REQUIRED, "approbation requise"));
+            }
+        }
         self.on_session(session_id, move |active| {
             active.snapshot = None;
             active.session.open_url(&url).map_err(screen_error)?;
@@ -1196,6 +1220,44 @@ impl ScreenApi {
             },
             risk: raise(c.risk, declared_risk.unwrap_or(ActionRisk::Navigate)),
             preview,
+        })
+    }
+}
+
+/// Digest of opening this exact address.
+pub fn open_url_digest(url: &str) -> ActionDigest {
+    action_digest("screen.open_url", &json!({ "url": url }))
+}
+
+impl ScreenApi {
+    /// Card of `screen.open_url` with `params` (`{url}`): the full address that opens (host in
+    /// punycode), written by the core, once the running session's checks pass (a refused
+    /// address gets no card). The token covers the address as sent.
+    pub fn describe_open_url(&self, params: Value) -> Result<Described, InboundError> {
+        #[derive(Deserialize)]
+        #[serde(deny_unknown_fields)]
+        struct P {
+            url: String,
+        }
+        let P { url } = parse(params)?;
+        let guard = match self.shared.slot.try_lock() {
+            Ok(g) => g,
+            Err(std::sync::TryLockError::Poisoned(e)) => e.into_inner(),
+            Err(std::sync::TryLockError::WouldBlock) => {
+                return Err(stale("session d'écran occupée"))
+            }
+        };
+        let active = guard
+            .as_ref()
+            .ok_or_else(|| stale("session d'écran terminée ou inconnue"))?;
+        let opened = active.session.check_open_url(&url).map_err(screen_error)?;
+        // Printable ASCII already; checked again so the card can never differ from what opens.
+        if protected::display_text(&opened, usize::MAX) != opened {
+            return Err(invalid_params());
+        }
+        Ok(Described {
+            text: format!("Ifa veut ouvrir cette adresse dans votre navigateur : {opened}"),
+            digest: open_url_digest(&url),
         })
     }
 }
@@ -2504,6 +2566,139 @@ mod tests {
             SCREEN_STALE
         );
         assert_eq!(h.screen.opener.opened().len(), 1);
+    }
+
+    fn open_card_event(request_id: &str, url: &str) -> Value {
+        json!({
+            "kind": "confirm", "turnId": "t1", "requestId": request_id, "tool": "computer_use",
+            "summary": "texte du cerveau", "risk": "read", "untrusted": true, "expiresAt": 0,
+            "action": { "tool": "screen.open_url", "params": { "url": url } },
+        })
+    }
+
+    #[tokio::test]
+    async fn open_url_off_catalog_needs_the_owner() {
+        let h = harness();
+        h.api
+            .screen()
+            .save_denied_sites(vec!["banque.example".into()])
+            .await
+            .unwrap();
+        let session = h.start().await;
+        let open = |url: &str| json!({ "sessionId": session, "url": url });
+        // Catalog starts open at once; anything else (a search included) needs a token.
+        h.call(
+            "screen.open_url",
+            open("https://mail.google.com/mail/u/0/#inbox"),
+        )
+        .await
+        .unwrap();
+        let search = "https://www.youtube.com/results?search_query=awa";
+        assert_eq!(
+            h.call("screen.open_url", open(search))
+                .await
+                .unwrap_err()
+                .code,
+            APPROVAL_REQUIRED
+        );
+        assert_eq!(h.screen.opener.opened().len(), 1);
+        // The core's card shows the full address, never the brain's text.
+        h.api.notify("agent.event", open_card_event("r1", search));
+        let ui = h.ui.lock().unwrap().clone();
+        let ev = ui.iter().find(|e| e["requestId"] == "r1").unwrap();
+        assert_eq!(
+            ev["summary"],
+            format!("Ifa veut ouvrir cette adresse dans votre navigateur : {search}")
+        );
+        let long = format!("https://example.com/{}", "p".repeat(2000));
+        h.api.notify("agent.event", open_card_event("r5", &long));
+        let ui = h.ui.lock().unwrap().clone();
+        let ev = ui.iter().find(|e| e["requestId"] == "r5").unwrap();
+        assert!(ev["summary"].as_str().unwrap().ends_with(&long));
+        let token = h
+            .api
+            .answer_confirm_at("r1", true, Instant::now() + Duration::from_secs(1))
+            .unwrap()["approval"]
+            .clone();
+        // Bound to this exact address.
+        let mut other = open("https://www.youtube.com/results?search_query=koffi");
+        other["approval"] = token.clone();
+        assert_eq!(
+            h.call("screen.open_url", other).await.unwrap_err().code,
+            APPROVAL_REQUIRED
+        );
+        h.api.notify("agent.event", open_card_event("r2", search));
+        let token = h
+            .api
+            .answer_confirm_at("r2", true, Instant::now() + Duration::from_secs(1))
+            .unwrap()["approval"]
+            .clone();
+        let mut params = open(search);
+        params["approval"] = token;
+        h.call("screen.open_url", params.clone()).await.unwrap();
+        assert_eq!(h.screen.opener.opened().last().unwrap(), search);
+        // Single use.
+        assert_eq!(
+            h.call("screen.open_url", params).await.unwrap_err().code,
+            APPROVAL_REQUIRED
+        );
+        // A refused address gets no card and is refused for what it is.
+        h.api.notify(
+            "agent.event",
+            open_card_event("r3", "https://www.banque.example/"),
+        );
+        assert!(!h.ui.lock().unwrap().iter().any(|e| e["requestId"] == "r3"));
+        let err = h
+            .call("screen.open_url", open("https://www.banque.example/"))
+            .await
+            .unwrap_err();
+        assert_eq!(err.code, SCREEN_PRIVACY);
+        assert_eq!(
+            h.call("screen.open_url", open("https://192.168.1.1/"))
+                .await
+                .unwrap_err()
+                .code,
+            invalid_params().code
+        );
+        // The card shows exactly what opens: a homograph host as punycode; nothing invisible.
+        h.api.notify(
+            "agent.event",
+            open_card_event("r6", "https://\u{0430}pple.example/"),
+        );
+        let ui = h.ui.lock().unwrap().clone();
+        let ev = ui.iter().find(|e| e["requestId"] == "r6").unwrap();
+        assert_eq!(
+            ev["summary"],
+            "Ifa veut ouvrir cette adresse dans votre navigateur : https://xn--pple-43d.example/"
+        );
+        for (id, url) in [
+            ("r7", "https://example.com/a\u{200B}b"),
+            ("r8", "https://example.com/a\u{202E}b"),
+            ("r9", "https://example.com/pay\u{00AD}ment"),
+        ] {
+            h.api.notify("agent.event", open_card_event(id, url));
+            assert!(
+                !h.ui.lock().unwrap().iter().any(|e| e["requestId"] == id),
+                "{url:?}"
+            );
+        }
+        // Approval refused during synthetic input and just after.
+        h.api.notify("agent.event", open_card_event("r4", search));
+        let guard = InputGuard::begin(&h.api.screen().shared);
+        assert_eq!(
+            h.api
+                .answer_confirm_at("r4", true, Instant::now() + Duration::from_secs(10))
+                .unwrap_err(),
+            SYNTHETIC_INPUT_ERROR
+        );
+        drop(guard);
+        assert_eq!(
+            h.api
+                .answer_confirm_at("r4", true, Instant::now() + Duration::from_millis(800))
+                .unwrap_err(),
+            SYNTHETIC_INPUT_ERROR
+        );
+        assert_eq!(h.screen.opener.opened().len(), 2);
     }
 
     #[tokio::test]
