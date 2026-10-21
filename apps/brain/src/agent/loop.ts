@@ -581,6 +581,8 @@ export async function runTurn(turn: Turn, deps: LoopDeps): Promise<TurnResult> {
       }
       // The precise source is known only after the run (e.g. WhatsApp seen on screen).
       taint.absorb(spec, sourceOverrideOf(output));
+      // A screen tool saw local-only content with no listed source (the core's tag).
+      if (isObject(output) && Object.hasOwn(output, 'localOnly') && output.localOnly === true) taint.markLocalOnly();
       const undoable = typeof spec.undo === 'function';
       if (undoable) {
         deps.undo.remember(callId, (s) => spec.undo!(output, { turnId: turn.turnId, callId, signal: s }));
@@ -594,6 +596,10 @@ export async function runTurn(turn: Turn, deps: LoopDeps): Promise<TurnResult> {
       audit(err.error === 'timeout' ? 'timeout' : 'error', err.error);
       return renderToolOutput(spec, err);
     }
+  }
+
+  function isObject(v: unknown): v is Record<string, unknown> {
+    return typeof v === 'object' && v !== null;
   }
 
   /** `sourceOverride` a tool puts on its output object; anything else (or malformed) is ignored. */

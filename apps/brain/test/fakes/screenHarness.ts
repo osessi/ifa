@@ -12,6 +12,7 @@ import { appsOpenTool } from '../../src/tools/apps.js';
 import { FakeModel, type FakeStep } from './fakeModel.js';
 import { fakeScreenCore, type FakeScreenCore, type FakeScreenOptions } from './fakeScreenCore.js';
 import { KEY_A } from '../helpers.js';
+import { legacyPolicyOf, type PolicyOf } from '../../src/tasks/policy.js';
 
 export const ECO = applyPreset('economique');
 const keys: KeySource = {
@@ -45,7 +46,7 @@ export function screenHarness(
   dir: string,
   script: FakeStep[],
   screen: FakeScreenOptions,
-  opts: { approve?: Approve; settings?: Record<string, unknown>; onEvent?: (ev: AgentEventMessage) => void } = {},
+  opts: { approve?: Approve; settings?: Record<string, unknown>; onEvent?: (ev: AgentEventMessage) => void; policyOf?: PolicyOf } = {},
 ): ScreenHarness {
   const db = openDatabase(join(dir, 'ifa.db'), KEY_A);
   const model = new FakeModel(script);
@@ -74,6 +75,7 @@ export function screenHarness(
     policy: () => policyFromSettings((k) => values[k] ?? null, dir),
     appsOpen: appsOpenTool({ core, fetch: globalThis.fetch, settings, now: () => new Date() }),
     localOnlySources: () => ['whatsapp'],
+    policyOf: opts.policyOf ?? legacyPolicyOf(() => ['whatsapp']),
   };
   const run = (over: Partial<ScreenTask> = {}) =>
     runScreenTask({ turnId: 't1', goal: 'chercher la météo à Cotonou', trigger: 'text', signal: new AbortController().signal, ...over }, deps);

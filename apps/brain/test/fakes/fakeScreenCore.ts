@@ -8,6 +8,9 @@ export interface FakeScreen {
   app?: { bundleId: string | null; name: string };
   title?: string | null;
   url?: string | null;
+  /** The core's tag: source of a local-only app or page, and whether only an on-device model may see it. */
+  source?: string | null;
+  localOnly?: boolean;
   nodes: Partial<AxNode>[];
   /** Core risk per element id (default `navigate`). */
   risk?: Record<number, ScreenRisk>;
@@ -105,8 +108,8 @@ export function fakeScreenCore(opts: FakeScreenOptions): FakeScreenCore {
           windowTitle: s.title ?? current,
           url: s.url ?? null,
           masked: false,
-          source: null,
-          localOnly: false,
+          source: s.source ?? null,
+          localOnly: s.localOnly ?? false,
           image: params.image ? { mime: 'image/jpeg', base64: Buffer.from(`img-${snap}`).toString('base64'), ...IMAGE, region: REGION } : null,
           ax: params.ax ? s.nodes.map(node) : null,
           axTruncated: false,

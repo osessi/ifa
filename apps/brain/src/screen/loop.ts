@@ -13,7 +13,6 @@ import {
   scanScreenContent,
   screenDecision,
   screenGate,
-  screenSourceOverride,
   type ScreenObservation,
   type ScreenTrigger,
 } from '../legba/screen.js';
@@ -25,6 +24,8 @@ import { ModelError, type ChatMessage, type CompleteResult, type ModelClient, ty
 import { recordUsage } from '../models/usage.js';
 import { readRolesConfig } from '../models/roles.js';
 import { RemoteError } from '../rpc/server.js';
+import { sourceOfObservation } from '../tasks/catalog.js';
+import { screenLocalOnlySources, sensitiveApps, type PolicyOf } from '../tasks/policy.js';
 import type { CoreClient, SettingsReader, ToolSpec } from '../tools/types.js';
 import { SCREEN_STEP_DEF, SCREEN_STEP_TOOL, intentRisk, screenStepSchema, type ScreenStep } from './actions.js';
 import { perceive, type StepHeader } from './perceive.js';
@@ -82,6 +83,8 @@ export interface ScreenDeps {
   /** `apps_open` of step 3 (denied apps included). */
   appsOpen: ToolSpec<{ name: string }, unknown>;
   localOnlySources: () => string[];
+  /** Owner's per-source choice: sensitive apps sent to the core, refused and local sources. */
+  policyOf: PolicyOf;
   now?: () => Date;
   modelTimeoutMs?: number;
 }
@@ -106,6 +109,8 @@ export interface ScreenTaskResult {
   error?: string;
   /** Precise source seen on screen (e.g. `whatsapp`), for the calling turn's routing. */
   sourceOverride?: string;
+  /** Local-only content entered the task (the core's tag, a local source): the calling turn becomes local-only. */
+  localOnly?: true;
 }
 
 function maxSteps(settings: SettingsReader): number {
@@ -137,7 +142,7 @@ type Preflight = { ok: true; keyPresent: (ref: KeyRef) => boolean; taint: TurnTa
 /** Before any capture: a usable vision model, then both permissions (read without a prompt). */
 async function preflight(deps: ScreenDeps, localOnly: boolean): Promise<Preflight> {
   const keyPresent = await visionKeys(deps);
-  const taint = TurnTaint.fromHistory([{ tainted: false, localOnly }], deps.localOnlySources());
+  const taint = TurnTaint.fromHistory([{ tainted: false, localOnly }], screenLocalOnlySources(deps.policyOf, deps.localOnlySources()));
   const ready = visionReady(deps.settings, keyPresent, { localOnly: taint.localOnly });
   if (!ready.ok) {
     if (ready.code === 'vision_online_only') return { ok: false, status: 'refused', summary: SCREEN_FR.local_only_refused, error: 'screen_refused' };
@@ -241,13 +246,14 @@ export async function runScreenTask(task: ScreenTask, deps: ScreenDeps): Promise
     costUsd: cost,
     ...extra,
     ...(override ? { sourceOverride: override } : {}),
+    ...(taint.localOnly ? { localOnly: true as const } : {}),
   });
   const stopped = () => stop.signal.aborted;
   const stoppedResult = () => (reason === 'timeout' ? result('timeout', SCREEN_RESULT_FR.timeout) : result('interrupted', SCREEN_RESULT_FR.interrupted));
 
   try {
     if (stopped()) return stoppedResult();
-    sessionId = (await deps.core.request('screen.session.start', { turnId: task.turnId })).sessionId;
+    sessionId = (await deps.core.request('screen.session.start', { turnId: task.turnId, apps: sensitiveApps(deps.policyOf) })).sessionId;
     const sid = sessionId;
     unwatch = deps.interrupts.watch(sid, () => halt('interrupted'));
     emit({ kind: 'screen', state: 'started' });
@@ -270,8 +276,8 @@ export async function runScreenTask(task: ScreenTask, deps: ScreenDeps): Promise
         if (stopped()) return stoppedResult();
         return coreEnd(e);
       }
-      override = screenSourceOverride(obs) ?? override;
-      const vision = admitObservation(taint, obs, settings, keyPresent);
+      override = sourceOfObservation(obs) ?? override;
+      const vision = admitObservation(taint, obs, settings, keyPresent, deps.policyOf);
       if (!vision.ok) return result(vision.code === 'screen_refused' ? 'refused' : 'failed', vision.message, { error: vision.code });
       const paused = await pauseOnSuspicious(obs, session, {
         db: deps.db,
@@ -464,20 +470,20 @@ export interface ScreenLookTask {
   localOnly?: boolean;
 }
 
-export type ScreenLookResult = { answer: string; sourceOverride?: string } | { error: string; message: string };
+export type ScreenLookResult = { answer: string; sourceOverride?: string; localOnly?: true } | { error: string; message: string };
 
 /** « Fa, regarde ça » : one observation, one vision call without tools, never an action. */
 export async function screenLook(task: ScreenLookTask, deps: ScreenDeps): Promise<ScreenLookResult> {
   const pre = await preflight(deps, task.localOnly ?? false);
   if (!pre.ok) return { error: pre.error, message: pre.summary };
-  const { sessionId } = await deps.core.request('screen.session.start', { turnId: task.turnId });
+  const { sessionId } = await deps.core.request('screen.session.start', { turnId: task.turnId, apps: sensitiveApps(deps.policyOf) });
   const stop = new AbortController();
   const unwatch = deps.interrupts.watch(sessionId, () => stop.abort());
   const signal = AbortSignal.any([task.signal, stop.signal]);
   try {
     const obs = await deps.core.request('screen.observe', { sessionId, image: true, ax: true });
-    const override = screenSourceOverride(obs);
-    const vision = admitObservation(pre.taint, obs, deps.settings, pre.keyPresent);
+    const override = sourceOfObservation(obs);
+    const vision = admitObservation(pre.taint, obs, deps.settings, pre.keyPresent, deps.policyOf);
     if (!vision.ok) return { error: vision.code, message: vision.message };
     reportSuspicious(deps, { turnId: task.turnId, source: 'screen', patterns: scanScreenContent(obs, deps.toolNames()) });
     const info = modelInfo(vision.choice, readCustomModels(deps.settings));
@@ -486,7 +492,7 @@ export async function screenLook(task: ScreenLookTask, deps: ScreenDeps): Promis
     const messages: ChatMessage[] = [{ role: 'user', content: perceive(obs, { goal: task.question, step: 1, maxSteps: 1 }) }];
     const res = await callModel(client, { system: LOOK_SYSTEM, messages, tools: [] }, signal, deps.modelTimeoutMs ?? SCREEN_MODEL_TIMEOUT_MS);
     recordVision(deps, task.turnId, info, res, 0);
-    return { answer: res.text, ...(override ? { sourceOverride: override } : {}) };
+    return { answer: res.text, ...(override ? { sourceOverride: override } : {}), ...(pre.taint.localOnly ? { localOnly: true as const } : {}) };
   } catch (e) {
     if (signal.aborted) return { error: 'interrupted', message: SCREEN_RESULT_FR.interrupted };
     if (e instanceof RemoteError && e.code === ScreenErrorCode.PermissionMissing) return { error: 'no_screen_permission', message: SCREEN_RESULT_FR.no_permission };

@@ -5,6 +5,7 @@ import type { Db } from '../db/open.js';
 import { ConfirmBroker } from '../legba/confirm.js';
 import { loadPolicy } from '../legba/policy.js';
 import { loadLocalOnlySources } from '../legba/untrusted.js';
+import { legacyPolicyOf } from '../tasks/policy.js';
 import { ScreenInterrupts } from '../screen/loop.js';
 import { log } from '../log.js';
 import type { CloudModelConfig } from '../models/cloud.js';
@@ -171,6 +172,7 @@ export class AgentService {
         interrupts: this.interrupts,
         policy: () => loadPolicy(this.db, opts.home),
         localOnlySources: () => loadLocalOnlySources(this.db),
+        policyOf: legacyPolicyOf(() => loadLocalOnlySources(this.db)),
       },
     );
   }

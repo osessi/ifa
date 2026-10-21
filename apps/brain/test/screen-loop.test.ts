@@ -10,6 +10,7 @@ import { agentHarness } from './fakes/agentHarness.js';
 import { callTools } from './fakes/fakeModel.js';
 import { ECO, screenHarness, step, type ScreenHarness } from './fakes/screenHarness.js';
 import { useTempDir } from './helpers.js';
+import { sensitiveApps, type PolicyOf } from '../src/tasks/policy.js';
 
 const tmp = useTempDir();
 const dbs: Db[] = [];
@@ -20,6 +21,11 @@ afterEach(() => {
 const click = (id: number): ScreenAction => ({ kind: 'click', target: { kind: 'element', id }, button: 'left', count: 1 });
 
 type Setup = ScreenHarness;
+
+const LOCAL_VISION = {
+  'models.roles': { ...ECO, vision: { provider: 'ollama', model: 'qwen-vl' } },
+  'models.custom': [{ provider: 'ollama', model: 'qwen-vl', tools: true, vision: true }],
+};
 
 function setup(script: FakeStep[], screen: FakeScreenOptions, opts: Parameters<typeof screenHarness>[3] = {}): Setup {
   const h = screenHarness(tmp(), script, screen, opts);
@@ -250,6 +256,41 @@ describe('runScreenTask', () => {
     expect(h.model.requests).toHaveLength(0);
   });
 
+  it('session_start_sends_sensitive_apps', async () => {
+    const policyOf: PolicyOf = (s) => (s === 'whatsapp' ? 'local' : s === 'gmail' ? 'refuse' : 'online');
+    const h = setup([step({ kind: 'done', summary: 'fin' })], { ...SEARCH, start: 'safari' }, { policyOf });
+    await h.run();
+    const start = h.core.calls.find((c) => c.method === 'screen.session.start')!;
+    expect(start.params).toEqual({ turnId: 't1', apps: sensitiveApps(policyOf) });
+    expect((start.params.apps as { source: string }[]).map((a) => a.source)).toEqual(['gmail', 'whatsapp']);
+  });
+
+  it('refused_source_ends_before_model', async () => {
+    const policyOf: PolicyOf = (s) => (s === 'gmail' ? 'refuse' : 'online');
+    // Recognised by the brain (host), or tagged by the core: both end before any model request.
+    for (const gmail of [{ url: 'https://mail.google.com/mail/u/0/#inbox' }, { source: 'gmail' }]) {
+      const h = setup([step(click(1))], { screens: { g: { ...gmail, nodes: [{ id: 1, label: 'Awa' }] } }, start: 'g' }, { policyOf });
+      expect(await h.run()).toMatchObject({ status: 'refused', error: 'screen_refused', sourceOverride: 'gmail' });
+      expect(h.model.requests).toHaveLength(0);
+      expect(h.core.calls.at(-1)!.method).toBe('screen.session.end');
+    }
+  });
+
+  it('core_local_tag_forces_local_vision', async () => {
+    // Local-only with no source (e.g. an unreadable page under a local rule): accepted from the core.
+    const tagged: FakeScreenOptions = { screens: { p: { localOnly: true, nodes: [{ id: 1, label: 'Koffi' }] } }, start: 'p' };
+    const online = setup([step(click(1))], tagged);
+    expect(await online.run()).toMatchObject({ status: 'refused', error: 'screen_refused', localOnly: true });
+    expect(online.model.requests).toHaveLength(0);
+    const look = await screenLook({ turnId: 't1', question: 'Que vois-tu ?', signal: new AbortController().signal }, online.deps);
+    expect(look).toMatchObject({ error: 'screen_refused' });
+    expect(online.model.requests).toHaveLength(0);
+
+    const local = setup([step({ kind: 'done', summary: 'lu' })], tagged, { settings: LOCAL_VISION });
+    expect(await local.run()).toMatchObject({ status: 'done', localOnly: true });
+    expect(local.model.requests).toHaveLength(1);
+  });
+
   it('local_only_turn_never_goes_online', async () => {
     const h = setup([step(click(1))], { ...SEARCH, start: 'safari' });
     expect(await h.run({ localOnly: true })).toMatchObject({ status: 'refused' });
@@ -291,9 +332,12 @@ describe('screen tools in a turn', () => {
     expect(h.events.filter((e) => e.kind === 'confirm')).toHaveLength(1);
   });
 
-  it('whatsapp_seen_on_screen_makes_the_turn_local', async () => {
+  it.each([
+    ['whatsapp_seen_on_screen_makes_the_turn_local', { app: { bundleId: 'net.whatsapp.WhatsApp', name: 'WhatsApp' } }],
+    ['core_local_tag_makes_the_turn_local', { localOnly: true }],
+  ])('%s', async (_name, wa) => {
     const screen = fakeScreenCore({
-      screens: { wa: { app: { bundleId: 'net.whatsapp.WhatsApp', name: 'WhatsApp' }, nodes: [{ id: 1, label: 'Maman : à ce soir' }] } },
+      screens: { wa: { ...wa, nodes: [{ id: 1, label: 'Maman : à ce soir' }] } },
       start: 'wa',
     });
     const forward = (method: string) => (p: Record<string, unknown>) => screen.request(method as never, p as never);

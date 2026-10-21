@@ -41,7 +41,7 @@ export function computerUseTool(deps: ScreenDeps): ToolSpec<z.infer<typeof useIn
 
 const lookInput = z.object({ question: z.string().trim().min(1).max(300).describe('La question sur ce que montre l’écran.') });
 
-export function screenLookTool(deps: ScreenDeps): ToolSpec<z.infer<typeof lookInput>, { answer: string; sourceOverride?: string }> {
+export function screenLookTool(deps: ScreenDeps): ToolSpec<z.infer<typeof lookInput>, { answer: string; sourceOverride?: string; localOnly?: true }> {
   return {
     name: 'screen_look',
     description: SCREEN_LOOK_DESCRIPTION_FR,

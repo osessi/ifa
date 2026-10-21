@@ -1,5 +1,6 @@
 import { join } from 'node:path';
 import { afterEach, describe, expect, it } from 'vitest';
+import { legacyPolicyOf } from '../src/tasks/policy.js';
 import type { AgentEventMessage, AxNode, ScreenAction, ScreenRisk } from '@ifa/protocol';
 import { openDatabase, type Db } from '../src/db/open.js';
 import { ConfirmBroker } from '../src/legba/confirm.js';
@@ -303,6 +304,7 @@ describe('scanScreenContent', () => {
 });
 
 describe('screen routing', () => {
+  const POLICY = legacyPolicyOf(() => ['whatsapp']);
   const settings = (values: Record<string, unknown>) => ({ get: (key: string) => values[key] });
   const eco = settings({ 'models.roles': applyPreset('economique') });
 
@@ -315,7 +317,7 @@ describe('screen routing', () => {
       obs({ windowTitle: '(3) WhatsApp', url: null }),
     ]) {
       const taint = new TurnTaint();
-      const routed = admitObservation(taint, o, eco, () => true);
+      const routed = admitObservation(taint, o, eco, () => true, POLICY);
       expect(taint.tainted).toBe(true);
       expect(taint.localOnly).toBe(true);
       expect(routed).toMatchObject({ ok: false, code: 'screen_refused' });
@@ -323,7 +325,7 @@ describe('screen routing', () => {
     }
     // An ordinary page stays on the online vision model.
     const taint = new TurnTaint();
-    expect(admitObservation(taint, obs(), eco, () => true)).toEqual({ ok: true, choice: applyPreset('economique').vision });
+    expect(admitObservation(taint, obs(), eco, () => true, POLICY)).toEqual({ ok: true, choice: applyPreset('economique').vision });
     expect(taint.tainted).toBe(true);
     expect(taint.localOnly).toBe(false);
   });
@@ -334,11 +336,11 @@ describe('screen routing', () => {
       'models.custom': [{ provider: 'ollama', model: 'qwen-vl', tools: true, vision: true }],
     });
     const whatsapp = obs({ app: { bundleId: 'net.whatsapp.WhatsApp', name: 'WhatsApp' } });
-    expect(admitObservation(new TurnTaint(), whatsapp, local, () => true)).toMatchObject({ ok: true });
+    expect(admitObservation(new TurnTaint(), whatsapp, local, () => true, POLICY)).toMatchObject({ ok: true });
   });
 
   it('no_vision_model_is_its_own_error', () => {
     const none = settings({ 'models.roles': { ...applyPreset('economique'), vision: null } });
-    expect(admitObservation(new TurnTaint(), obs(), none, () => true)).toMatchObject({ ok: false, code: 'no_vision_model' });
+    expect(admitObservation(new TurnTaint(), obs(), none, () => true, POLICY)).toMatchObject({ ok: false, code: 'no_vision_model' });
   });
 });

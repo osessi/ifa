@@ -197,4 +197,9 @@ export class TurnTaint {
       if (source !== undefined && this.#localOnlySources.has(source)) this.#localOnly = true;
     }
   }
+
+  /** Local-only data entered the turn without a listed source (the core's `localOnly` tag). */
+  markLocalOnly(): void {
+    this.#localOnly = true;
+  }
 }

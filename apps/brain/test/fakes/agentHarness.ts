@@ -4,6 +4,7 @@ import { openDatabase, type Db } from '../../src/db/open.js';
 import { ConfirmBroker } from '../../src/legba/confirm.js';
 import { loadPolicy } from '../../src/legba/policy.js';
 import { loadLocalOnlySources } from '../../src/legba/untrusted.js';
+import { legacyPolicyOf } from '../../src/tasks/policy.js';
 import { ScreenInterrupts } from '../../src/screen/loop.js';
 import { ModelClients, type LocalModel } from '../../src/agent/router.js';
 import { UndoStore, runTurn, type LoopDeps, type Turn, type TurnResult } from '../../src/agent/loop.js';
@@ -151,6 +152,7 @@ export function agentHarness(opts: HarnessOptions): Harness {
           interrupts: new ScreenInterrupts(),
           policy: () => loadPolicy(db, home),
           localOnlySources: () => loadLocalOnlySources(db),
+          policyOf: legacyPolicyOf(() => loadLocalOnlySources(db)),
         }
       : undefined,
   );

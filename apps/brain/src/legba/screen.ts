@@ -5,7 +5,9 @@ import { visionReady, type KeyRef } from '../agent/router.js';
 import { appendAudit } from '../audit/log.js';
 import type { Db } from '../db/open.js';
 import type { RoleChoice } from '../models/types.js';
-import { SCREEN_FR, screenActionSummaryFr } from '../screen/prompts.fr.js';
+import { SCREEN_FR, SCREEN_RESULT_FR, screenActionSummaryFr } from '../screen/prompts.fr.js';
+import { sourceOfObservation } from '../tasks/catalog.js';
+import type { PolicyOf } from '../tasks/policy.js';
 import type { Risk, SettingsReader, ToolSpec } from '../tools/types.js';
 import type { ConfirmBroker } from './confirm.js';
 import { gate, type GateDeps, type GateResult } from './gate.js';
@@ -194,30 +196,6 @@ export async function pauseOnSuspicious(
   return 'continue';
 }
 
-const WHATSAPP_HOST = 'web.whatsapp.com';
-
-function hostOf(url: string | null): string | null {
-  if (!url) return null;
-  try {
-    return new URL(url).hostname.toLowerCase();
-  } catch {
-    return null;
-  }
-}
-
-/**
- * Precise source of what the screen shows, beyond `screen`. Title match fails toward local:
- * a window merely named WhatsApp is routed as WhatsApp.
- * shortcut: fixed WhatsApp rule; replace with `sourceForApp` + the `refuse` policy when step 6 merges.
- */
-export function screenSourceOverride(obs: ScreenObservation): 'whatsapp' | undefined {
-  if ((obs.app.bundleId ?? '').toLowerCase().includes('whatsapp')) return 'whatsapp';
-  if (/\bwhatsapp\b/i.test(obs.app.name)) return 'whatsapp';
-  if (hostOf(obs.url) === WHATSAPP_HOST) return 'whatsapp';
-  const title = (obs.windowTitle ?? '').toLowerCase();
-  return title.includes(WHATSAPP_HOST) || /\bwhatsapp\b/.test(title) ? 'whatsapp' : undefined;
-}
-
 export type ScreenVision =
   | { ok: true; choice: RoleChoice }
   | { ok: false; code: 'screen_refused' | 'no_vision_model' | 'bad_key'; message: string };
@@ -225,17 +203,24 @@ export type ScreenVision =
 /**
  * The one admission path for screen content, REQUIRED before every model request of the screen
  * loop (with an image or tree-only): the observation enters the turn as untrusted `screen`
- * content plus its precise source, then the vision model is chosen. A local-only turn goes only
- * to an offline vision model; otherwise the session stops with `screen_refused`, before any
- * model request.
+ * content plus its precise source (`sourceOfObservation`), then the vision model is chosen. A
+ * source the owner refused stops the session (backstop: the core refuses it before capture). The
+ * core's `localOnly` tag (with or without a source) or a source whose policy is not `online`
+ * makes the turn local-only: it then goes only to an offline vision model; otherwise the session
+ * stops with `screen_refused`, before any model request.
  */
 export function admitObservation(
   taint: TurnTaint,
   obs: ScreenObservation,
   settings: SettingsReader,
   keyPresent: (ref: KeyRef) => boolean,
+  policyOf: PolicyOf,
 ): ScreenVision {
-  taint.absorb({ output: 'untrusted', source: 'screen' }, screenSourceOverride(obs));
+  const source = sourceOfObservation(obs);
+  taint.absorb({ output: 'untrusted', source: 'screen' }, source ?? undefined);
+  const policy = source === null ? 'online' : policyOf(source);
+  if (obs.localOnly || policy !== 'online') taint.markLocalOnly();
+  if (policy === 'refuse') return { ok: false, code: 'screen_refused', message: SCREEN_RESULT_FR.refused };
   return screenVision(taint, settings, keyPresent);
 }
 
