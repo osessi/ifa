@@ -4,7 +4,16 @@ import { describe, expect, it } from 'vitest';
 import { sensitiveAppSchema } from '@ifa/protocol';
 import type { ScreenObservation } from '../src/legba/screen.js';
 import { CATALOG, catalogApp, sourceForBundle, sourcesOfObservation } from '../src/tasks/catalog.js';
-import { legacyPolicyOf, screenLocalOnlySources, sensitiveApps, strictestSource, type PolicyOf } from '../src/tasks/policy.js';
+import { join } from 'node:path';
+import { openDatabase } from '../src/db/open.js';
+import { sourceForApp } from '../src/legba/sources.js';
+import { loadLocalOnlySources } from '../src/legba/untrusted.js';
+import { setSetting } from '../src/settings/store.js';
+import { settingsFromDb } from '../src/tools/registry.js';
+import { screenLocalOnlySources, sensitiveApps, settingsPolicyOf, strictestSource, type PolicyOf } from '../src/tasks/policy.js';
+import { KEY_A, useTempDir } from './helpers.js';
+
+const tmp = useTempDir();
 
 const obs = (over: Partial<ScreenObservation> = {}): ScreenObservation => ({
   snapshotId: 's1',
@@ -112,16 +121,35 @@ describe('catalog', () => {
 });
 
 describe('policy port', () => {
-  it('legacy_policy_matches_local_only_list', () => {
-    let list: readonly string[] = ['whatsapp', 'activity'];
-    const policyOf = legacyPolicyOf(() => list);
+  it('policy_follows_privacy_sources', () => {
+    const db = openDatabase(join(tmp(), 'ifa.db'), KEY_A);
+    const policyOf = settingsPolicyOf(settingsFromDb(db));
     expect(policyOf('whatsapp')).toBe('local');
-    expect(policyOf('activity')).toBe('local');
     expect(policyOf('gmail')).toBe('online');
-    // Read at each call: a changed setting applies at once.
-    list = ['gmail'];
+    // Google Agenda in the browser obeys the calendar choice (the stricter wins).
+    setSetting(db, 'privacy.sources', { calendar: 'local', gmail: 'refuse', whatsapp: 'online' });
+    expect(policyOf('google_calendar_web')).toBe('local');
+    // Read at each call: a changed setting applies at once, and the owner can open WhatsApp up.
+    expect(policyOf('gmail')).toBe('refuse');
     expect(policyOf('whatsapp')).toBe('online');
-    expect(policyOf('gmail')).toBe('local');
+    db.close();
+  });
+
+  it('local_only_sources_agree', () => {
+    const db = openDatabase(join(tmp(), 'ifa.db'), KEY_A);
+    setSetting(db, 'privacy.sources', { calendar: 'local', mail: 'refuse', messages: 'local' });
+    const policyOf = settingsPolicyOf(settingsFromDb(db));
+    const loaded = loadLocalOnlySources(db).sort();
+    expect(screenLocalOnlySources(policyOf, loadLocalOnlySources(db)).sort()).toEqual(loaded);
+    expect(loaded).toEqual(expect.arrayContaining(['whatsapp', 'google_calendar_web', 'mail', 'messages']));
+    db.close();
+  });
+
+  it('source_for_app_is_the_catalog_table', () => {
+    const s = { get: () => undefined };
+    for (const bundle of ['net.whatsapp.WhatsApp', 'desktop.WhatsApp', 'com.apple.MobileSMS', 'com.apple.mail', 'com.example.notes']) {
+      expect(sourceForApp(bundle, s)).toBe(sourceForBundle(bundle));
+    }
   });
 
   it('sensitive_apps_from_policy', () => {

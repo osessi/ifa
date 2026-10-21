@@ -1,6 +1,6 @@
 import { join } from 'node:path';
 import { afterEach, describe, expect, it } from 'vitest';
-import { legacyPolicyOf, type PolicyOf } from '../src/tasks/policy.js';
+import type { PolicyOf } from '../src/tasks/policy.js';
 import type { AgentEventMessage, AxNode, ScreenAction, ScreenRisk } from '@ifa/protocol';
 import { openDatabase, type Db } from '../src/db/open.js';
 import { ConfirmBroker } from '../src/legba/confirm.js';
@@ -325,7 +325,7 @@ describe('owner absent', () => {
 });
 
 describe('screen routing', () => {
-  const POLICY = legacyPolicyOf(() => ['whatsapp']);
+  const POLICY: PolicyOf = (s) => (s === 'whatsapp' ? 'local' : 'online');
   const settings = (values: Record<string, unknown>) => ({ get: (key: string) => values[key] });
   const eco = settings({ 'models.roles': applyPreset('economique') });
 

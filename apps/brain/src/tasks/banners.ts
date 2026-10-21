@@ -7,8 +7,7 @@ import { log } from '../log.js';
 import type { SettingsReader } from '../tools/types.js';
 import { CATALOG, type CatalogId } from './catalog.js';
 import { NOTICE_TITLE_FR } from './playbooks.fr.js';
-import { legacyPolicyOf, type PolicyOf } from './policy.js';
-import { loadLocalOnlySources } from '../legba/untrusted.js';
+import { settingsPolicyOf, type PolicyOf } from './policy.js';
 import { settingsFromDb } from '../tools/registry.js';
 import type { RpcServer } from '../rpc/server.js';
 
@@ -77,12 +76,11 @@ export async function syncBannerWatch(
 
 /**
  * Banner hooks of the brain: `sync` sends the watch list (brain start, banner settings changed),
- * `notice` hands a core banner to the sink. Policy port: `legacyPolicyOf` until the step 6
- * merge (Task 12: `sourcePolicy`, sink: triage + `submitNotice`).
+ * `notice` hands a core banner to the sink. Policy: the owner's `sourcePolicy`.
  */
 export function watchBanners(server: Pick<RpcServer, 'request'>, db: Db, sink: NoticeSink = auditNoticeSink(db)) {
-  const policyOf = legacyPolicyOf(() => loadLocalOnlySources(db));
   const settings = settingsFromDb(db);
+  const policyOf = settingsPolicyOf(settings);
   return {
     sync: (): void => void syncBannerWatch(server, bannerWatchRules(policyOf, settings)),
     notice: (b: NoticeBanner): void => sink(bannerToNotice(b)),

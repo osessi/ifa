@@ -15,7 +15,7 @@ import { ConfirmBroker } from '../legba/confirm.js';
 import { speak as speakAloud, speakTemplate, speakable } from '../legba/speech.js';
 import { loadPolicy } from '../legba/policy.js';
 import { loadLocalOnlySources } from '../legba/untrusted.js';
-import { legacyPolicyOf } from '../tasks/policy.js';
+import { settingsPolicyOf } from '../tasks/policy.js';
 import { isOwnerTrigger, TaskReader } from '../tasks/reader.js';
 import { ScreenInterrupts } from '../screen/loop.js';
 import { log } from '../log.js';
@@ -239,7 +239,7 @@ export class AgentService {
       interrupts: this.interrupts,
       policy: () => loadPolicy(this.db, opts.home),
       localOnlySources: () => loadLocalOnlySources(this.db),
-      policyOf: legacyPolicyOf(() => loadLocalOnlySources(this.db)),
+      policyOf: settingsPolicyOf(this.settings),
       reader: this.screenReader,
       // Explicit: a screen action on an automation's turn is never pre-approved by the brain.
       standing: opts.standing ?? (async () => 'none'),

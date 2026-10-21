@@ -3,7 +3,7 @@ import type { AgentEventMessage, AxNode } from '@ifa/protocol';
 import type { Db } from '../src/db/open.js';
 import { RemoteError } from '../src/rpc/server.js';
 import { screenReadTool, screenTools } from '../src/screen/tools.js';
-import { legacyPolicyOf, type PolicyOf } from '../src/tasks/policy.js';
+import type { PolicyOf } from '../src/tasks/policy.js';
 import { READ_QUEUE_MS, ReadUnavailable, TaskReader, type ScreenApp } from '../src/tasks/reader.js';
 import type { CoreClient } from '../src/tools/types.js';
 import { agentHarness } from './fakes/agentHarness.js';
@@ -467,8 +467,7 @@ describe('screen_read', () => {
 
   it('front_window_of_a_refused_app_is_refused', async () => {
     const front = list([['Zinsou', 'Rendez-vous demain', 'Hier']], MESSAGES);
-    const legacy = legacyPolicyOf(() => ['whatsapp']);
-    const s = setup({ screens: { front }, start: 'front' }, { policyOf: (src) => (src === 'messages' ? 'refuse' : legacy(src)) });
+    const s = setup({ screens: { front }, start: 'front' }, { policyOf: (src) => (src === 'messages' ? 'refuse' : src === 'whatsapp' ? 'local' : 'online') });
     await expect(runFront(s, 3)).rejects.toMatchObject({ code: 'refused' });
     expect(callsOf(s.h, 'screen.act')).toEqual([]);
   });
