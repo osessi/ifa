@@ -579,14 +579,20 @@ mod tests {
             subtitle: subtitle.map(Into::into),
             body: Some(body.into()),
         };
-        // WhatsApp Web whose message mentions Gmail: WhatsApp (local), never Gmail.
+        // WhatsApp Web with a plain message: WhatsApp (local).
+        w.show(shown(
+            "Google Chrome",
+            Some("web.whatsapp.com"),
+            "on se voit demain",
+        ));
+        // Dropped: any host-like text outside the origin line (even « regarde
+        // mail.google.com »), forged origin from a non-browser, host in the body
+        // only, no origin, private-only browser.
         w.show(shown(
             "Google Chrome",
             Some("web.whatsapp.com"),
             "regarde mail.google.com",
         ));
-        // Dropped: a host line in the body (ambiguous origin), forged origin from a
-        // non-browser, host in the body only, no origin, private-only browser.
         w.show(shown(
             "Google Chrome",
             Some("web.whatsapp.com"),
