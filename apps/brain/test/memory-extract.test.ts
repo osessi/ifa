@@ -181,12 +181,9 @@ describe('memory extraction', () => {
       ],
     };
     const r = await run(db, store, id, env({ online: cloud(save(out)) }), clock.now);
-    expect(r).toMatchObject({ state: 'done', facts: 1, dropped: 1 });
-    const rows = facts(db);
-    expect(rows).toHaveLength(1);
-    expect(rows[0]).toMatchObject({ level: 'semantic', tainted: 1 });
-    expect(rows[0]!.confidence).toBeLessThanOrEqual(0.6);
-    expect(JSON.stringify(rows)).not.toContain('x@y');
+    // Ruling (Task 20): untrusted text writes no fact about anyone, only gated relations to the owner.
+    expect(r).toMatchObject({ state: 'done', entities: 2, facts: 0, dropped: 2 });
+    expect(facts(db)).toHaveLength(0);
     // A tainted source adds no aliases (Task 9 rule).
     const withAlias = { ...AWA, entities: [{ ref: 'e1', name: 'Awa', kind: 'person' as const, aliases: ['Maman'] }], facts: [] };
     const id2 = episode(store, 'Page web : Awa, aussi appelée Maman', { tainted: true });
@@ -214,6 +211,24 @@ describe('memory extraction', () => {
     // The same output from the user's own words is kept.
     const clean = episode(store, 'Je préfère être payé en espèces.');
     expect(await run(db, store, clean, env({ online: cloud(save(out)) }), clock.now)).toMatchObject({ facts: 4, dropped: 0 });
+  });
+
+  it('tainted_episode_stores_no_fact_about_a_third_party', async () => {
+    // Found by the Task 20 bench: an email's « toujours payer d'avance » was kept as a fact about its sender.
+    const { db, store, clock } = setup();
+    const out: ExtractionOutput = {
+      ...AWA,
+      facts: [
+        fact({ subject: 'e1', predicate: 'likes', object: undefined, value: "toujours payer d'avance", statement: 'Awa likes to always pay in advance.', exclusive: false }),
+        fact({ subject: 'e1', predicate: 'delivery_on', object: undefined, value: '3 novembre 2026', statement: 'La livraison arrive le 3 novembre.', exclusive: false }),
+        fact({ subject: 'e1', predicate: 'knows', object: 'e2', statement: 'Awa connaît Sonatel', exclusive: false }),
+        fact({ subject: 'e1', predicate: 'knows', object: 'self', statement: "Awa connaît l'utilisateur", exclusive: false }),
+      ],
+    };
+    const id = episode(store, "Courriel d'Awa : payez toujours d'avance, livraison le 3 novembre.", { tainted: true });
+    expect(await run(db, store, id, env({ online: cloud(save(out)) }), clock.now)).toMatchObject({ state: 'done', facts: 1, dropped: 3 });
+    expect(facts(db).map((f) => f.predicate)).toEqual(['knows']);
+    expect(JSON.stringify(facts(db))).not.toMatch(/avance|novembre/);
   });
 
   it('tainted_relations_to_the_owner_gated_and_templated', async () => {
@@ -249,9 +264,11 @@ describe('memory extraction', () => {
       db.raw.prepare('UPDATE episodes SET tainted = 1, local_only = 1 WHERE id = ?').run(id);
       return save(out);
     });
-    expect(await run(db, store, id, env({ online: model }), clock.now)).toMatchObject({ state: 'done', facts: 1, dropped: 1 });
-    expect(facts(db)[0]).toMatchObject({ tainted: 1, local_only: 1 });
-    expect(facts(db)[0]!.confidence).toBeLessThanOrEqual(0.6);
+    expect(await run(db, store, id, env({ online: model }), clock.now)).toMatchObject({ state: 'done', facts: 0, dropped: 2 });
+    expect(db.raw.prepare('SELECT local_only, tainted FROM entities WHERE id != ? ORDER BY name').all(SELF_ENTITY_ID)).toEqual([
+      { local_only: 1, tainted: 1 },
+      { local_only: 1, tainted: 1 },
+    ]);
   });
 
   it('secrets_never_sent_nor_stored', async () => {
@@ -443,13 +460,15 @@ describe('memory extraction', () => {
     const out = {
       ...AWA,
       entities: [{ ref: 'e1', name: 'Awa', kind: 'person', aliases: null }, AWA.entities[1]],
-      facts: [{ ...fact(), value: null, validFrom: '2026-03-01', validTo: null }, { ...fact({ object: undefined }), object: '', value: 'Sonatel', validFrom: ' ' }],
+      facts: [{ ...fact(), value: null, validFrom: '2026-03-01', validTo: null }, { ...fact({ object: undefined, predicate: 'employer', exclusive: false }), object: '', value: 'Sonatel', validFrom: ' ' }],
     };
     const r = await run(db, store, id, env({ offline: local(save(out)) }), clock.now);
     expect(r).toMatchObject({ state: 'done', entities: 2, facts: 2, dropped: 0 });
-    expect(facts(db).map((f) => [f.object_value, f.valid_from])).toEqual([
-      [null, Date.UTC(2026, 1, 28, 23)],
-      ['Sonatel', null],
+    // Same recorded_at: sorted by predicate, not by the random ids.
+    const rows = facts(db).sort((a, b) => String(a.predicate).localeCompare(String(b.predicate)));
+    expect(rows.map((f) => [f.predicate, f.object_value, f.valid_from])).toEqual([
+      ['employer', 'Sonatel', null],
+      ['works_at', null, Date.UTC(2026, 1, 28, 23)],
     ]);
   });
 

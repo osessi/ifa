@@ -116,8 +116,9 @@ function screen(
     const from = day(f.validFrom);
     const to = day(f.validTo);
     const ok =
-      // Untrusted content never teaches Ifa how to behave, nor what the owner is or wants.
-      !(flags.tainted && (f.level === 'procedural' || (aboutSelf && !(f.object !== undefined && TAINTED_SELF_PREDICATES.has(normPredicate(f.predicate)))))) &&
+      // Untrusted content never teaches Ifa how to behave, nor states anything about anyone: its only facts are
+      // allowlisted relations between the owner and an entity (fail closed: a third party's « always … » is a rule too).
+      !(flags.tainted && (f.level === 'procedural' || !(aboutSelf && f.object !== undefined && TAINTED_SELF_PREDICATES.has(normPredicate(f.predicate))))) &&
       known(f.subject) &&
       (f.object === undefined) !== (f.value === undefined) &&
       (f.object === undefined || known(f.object)) &&
