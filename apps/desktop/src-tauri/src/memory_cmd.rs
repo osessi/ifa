@@ -9,7 +9,7 @@ use std::time::Duration;
 use async_trait::async_trait;
 use ifa_platform::BiometricUnlock;
 use serde_json::{json, Value};
-use tauri::{AppHandle, Manager, State};
+use tauri::{AppHandle, Emitter, Manager, State};
 use tokio::time::Instant;
 
 use crate::agent::{check_window, open_configured, SETTINGS_LABEL};
@@ -149,6 +149,8 @@ where
     lock.touch()?;
     if !lock.ask(EXPORT_REASON).await {
         log::info!("memory export refused at the biometric prompt");
+        // Someone at the screen failed the prompt: the view relocks too.
+        lock.clear();
         return Err(REFUSED.into());
     }
     let Some(path) = pick().await else {
@@ -208,6 +210,11 @@ fn check_memory_window(label: &str) -> Result<(), String> {
     check_window(label, &[MEMORY_LABEL])
 }
 
+/// Tells an open memory window the core relocked, so it drops what it shows (no payload).
+fn notify_locked(app: &AppHandle) {
+    let _ = app.emit_to(MEMORY_LABEL, "memory-locked", ());
+}
+
 // --- Tauri commands ----------------------------------------------------------------------
 
 #[tauri::command]
@@ -218,7 +225,10 @@ pub async fn memory_open(
     supervisor: State<'_, Supervisor>,
 ) -> Result<(), String> {
     check_window(window.label(), &[ORB_LABEL, SETTINGS_LABEL, MEMORY_LABEL])?;
-    lock.open(supervisor.inner()).await?;
+    if let Err(e) = lock.open(supervisor.inner()).await {
+        notify_locked(&app);
+        return Err(e);
+    }
     open_configured(&app, MEMORY_LABEL)
 }
 
@@ -301,13 +311,18 @@ pub async fn memory_export(
 
 #[tauri::command]
 pub async fn memory_lock_set(
+    app: AppHandle,
     window: tauri::Window,
     lock: State<'_, Arc<MemoryLock>>,
     supervisor: State<'_, Supervisor>,
     required: bool,
 ) -> Result<(), String> {
     check_window(window.label(), &[SETTINGS_LABEL])?;
-    lock_set(&lock, supervisor.inner(), required).await
+    lock_set(&lock, supervisor.inner(), required).await?;
+    if required {
+        notify_locked(&app);
+    }
+    Ok(())
 }
 
 #[cfg(test)]
@@ -460,9 +475,12 @@ mod tests {
         assert!(!picked.load(Ordering::SeqCst), "no save panel");
         assert!(!brain.methods().contains(&"memory.export".to_string()));
         assert_eq!(bio.calls(), 2, "asked again at export");
+        // A refused prompt relocks the view.
+        assert_eq!(lock.touch(), Err("locked".into()));
 
         // Accepted: the brain gets the panel's path and the authorisation, once.
         bio.answer.store(true, Ordering::SeqCst);
+        lock.open(&brain).await.unwrap();
         export(&lock, &brain, false, || async {
             Some(PathBuf::from("/Users/x/memoire.json"))
         })

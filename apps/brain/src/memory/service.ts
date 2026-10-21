@@ -13,11 +13,12 @@ import {
   type MemoryStats,
   type MemoryUpdateParams,
   type MergeCandidate,
+  memoryPressureSchema,
 } from '@ifa/protocol';
 import { memoryPressureSpokenFr } from '../agent/prompts.fr.js';
 import type { Db } from '../db/open.js';
 import { RpcError, type RpcServer } from '../rpc/server.js';
-import { getSetting } from '../settings/store.js';
+import { getSetting, setSetting } from '../settings/store.js';
 import type { SettingsReader, ToolMemory } from '../tools/types.js';
 import { screenTime } from './activity.js';
 import { autoRecall, type AutoRecallBlock, type AutoRecallTarget } from './autoRecall.js';
@@ -32,6 +33,9 @@ import { LIVE_SUMMARY, getRecord, listRecords, pinRecord, readRecord, updateReco
 import { MemoryStore } from './store.js';
 import { VectorIndex } from './vectors.js';
 import { MemoryWorker, type WorkerDeps } from './worker.js';
+
+/** The last pressure report (`null` once relieved), read back by `memory.stats`. */
+const PRESSURE_LAST_KEY = 'memory.pressure_last';
 
 export interface MemoryServiceOptions {
   db: Db;
@@ -237,11 +241,13 @@ export class MemoryService implements ToolMemory {
       storageHistory: (Array.isArray(history) ? history : [])
         .filter((h): h is { day: string; bytes: number } => typeof h?.day === 'string' && /^\d{4}-\d{2}-\d{2}$/.test(h.day) && Number.isInteger(h?.bytes) && h.bytes >= 0)
         .slice(-90),
+      pressure: memoryPressureSchema.safeParse(getSetting(this.db, PRESSURE_LAST_KEY)).data ?? null,
     };
   }
 
   /** Storage is short: the core shows it (numbers only), and Ifa says it unless voice replies are off. */
   notifyPressure(p: MemoryPressure): void {
+    setSetting(this.db, PRESSURE_LAST_KEY, p.state === 'relieved' ? null : p);
     this.o.server.notify('memory.pressure', p);
     if (this.o.settings.get('agent.reply_voice') !== false) this.o.server.notify('voice.reply', { text: memoryPressureSpokenFr(p) });
   }

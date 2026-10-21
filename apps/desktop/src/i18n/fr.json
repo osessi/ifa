@@ -14,7 +14,8 @@
     "menu": {
       "settings": "Réglages…",
       "memory": "Ma mémoire…"
-    }
+    },
+    "memoryRefused": "Mémoire non déverrouillée"
   },
   "settings": {
     "autostart": {
@@ -450,6 +451,7 @@
       "relieved": "Il y a de nouveau assez de place : la mémoire reprend normalement."
     },
     "window": "Ma mémoire",
+    "unknownDate": "date inconnue",
     "today": "Aujourd’hui",
     "yesterday": "Hier",
     "validity": {

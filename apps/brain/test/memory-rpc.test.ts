@@ -427,6 +427,20 @@ describe('memory RPC', () => {
     expect(s.storageHistory).toEqual([{ day: '2026-10-20', bytes: 1234 }]);
   });
 
+  it('stats_report_the_saved_pressure', async () => {
+    const { b, db } = await started();
+    expect((await b.call('memory.stats', {})).result.pressure).toBeNull();
+    const p = { state: 'stalled', reason: 'disk', freeDiskBytes: 512 * 1024 ** 2, dbBytes: 10, minFreeBytes: 5 * 1024 ** 3, maxDbBytes: null } as const;
+    b.ctx.memory!.notifyPressure(p);
+    // Saved: a window opened later (or after a restart) reads it.
+    expect((await b.call('memory.stats', {})).result.pressure).toEqual(p);
+    b.ctx.memory!.notifyPressure({ ...p, state: 'relieved', reason: null });
+    expect((await b.call('memory.stats', {})).result.pressure).toBeNull();
+    // Anything malformed reads as no pressure.
+    setSetting(db, 'memory.pressure_last', { state: 'stalled', reason: 'disk' });
+    expect((await b.call('memory.stats', {})).result.pressure).toBeNull();
+  });
+
   it('agent_turns_use_memory', async () => {
     const cloud = new FakeModel([say('Chez Sonatel.')]);
     const { b, store } = await started({ cloud: { [DEEPSEEK]: cloud } });

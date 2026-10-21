@@ -100,8 +100,10 @@ export function forgetConfirmText(counts: ForgetCounts): string {
   return `${c.prefix}${list ? ` ${list}` : ''} ? ${c.suffix}`;
 }
 
-// Bidi overrides/isolates and marks, zero-width characters, and control characters except tab and line feed.
-const INVISIBLE = /[\u0000-\u0008\u000B-\u001F\u007F-\u009F؜​-‏‪-‮⁠-⁩﻿]/g;
+// Bidi overrides/isolates and marks, zero-width and other invisible characters (soft hyphen, Hangul fillers,
+// interlinear annotations, tag characters used for ASCII smuggling), and control characters except tab and line feed.
+const INVISIBLE =
+  /[\u0000-\u0008\u000B-\u001F\u007F-\u009F\u00AD\u034F\u061C\u115F\u1160\u180E\u200B-\u200F\u202A-\u202E\u2060-\u2069\u3164\uFEFF\uFFA0\uFFF9-\uFFFB\u{E0000}-\u{E007F}]/gu;
 
 /** Memory text as shown: plain text only (rendered as a text node), without characters that reorder or hide it. */
 export const plain = (s: string): string => s.replace(INVISIBLE, '');
@@ -166,4 +168,33 @@ export function pressureLines(p: MemoryPressure): string[] {
 export function formatMinutes(min: number): string {
   if (min < 60) return `${min} min`;
   return `${Math.floor(min / 60)} h ${pad(min % 60)}`;
+}
+
+/** « 21 octobre » for a `YYYY-MM-DD` day; « date inconnue » when malformed (never throws). */
+export function periodDay(day: string): string {
+  const ms = /^\d{4}-\d{2}-\d{2}$/.test(day) ? Date.parse(`${day}T12:00:00Z`) : NaN;
+  if (Number.isNaN(ms)) return t.unknownDate;
+  return new Intl.DateTimeFormat('fr-FR', { timeZone: 'UTC', day: 'numeric', month: 'long' }).format(ms);
+}
+
+/**
+ * A key in the delete confirmation: Escape cancels; Enter never confirms (`block` on « Supprimer »). Space on a
+ * focused « Supprimer » does confirm, so keyboard-only owners can still delete; focus starts on « Annuler ».
+ */
+export function confirmDialogKey(key: string, onDelete: boolean): 'cancel' | 'block' | null {
+  if (key === 'Escape') return 'cancel';
+  if (key === 'Enter' && onDelete) return 'block';
+  return null;
+}
+
+/** Window-side mirror of the core's idle relock: `touch` after each successful memory command. */
+export function createRelockTimer(ms: number, onLock: () => void): { touch: () => void; stop: () => void } {
+  let id: ReturnType<typeof setTimeout> | undefined;
+  return {
+    touch: () => {
+      clearTimeout(id);
+      id = setTimeout(onLock, ms);
+    },
+    stop: () => clearTimeout(id),
+  };
 }

@@ -1,7 +1,9 @@
 import type { EpisodeRecord, FactRecord, MemoryPressure } from '@ifa/protocol';
-import { describe, expect, it } from 'vitest';
+import { afterEach, describe, expect, it, vi } from 'vitest';
 import {
   confidenceLabel,
+  confirmDialogKey,
+  createRelockTimer,
   dateInputValue,
   factPatch,
   forgetConfirmText,
@@ -9,6 +11,7 @@ import {
   localDayRanges,
   parseDateInput,
   parseIntIn,
+  periodDay,
   plain,
   pressureLines,
   storageGrowth,
@@ -137,6 +140,29 @@ describe('memoryLogic', () => {
     expect(plain('<a href="x">lien</a>')).toBe('<a href="x">lien</a>');
   });
 
+  it('plain_text_strips_soft_hyphen_fillers_and_tag_characters', () => {
+    expect(plain('a\u00ADb\u115Fc\u1160d\u3164e\uFFA0f\u034Fg\u180Eh\uFFF9i')).toBe('abcdefghi');
+    // Invisible tag characters (ASCII smuggling): astral, U+E0000 to U+E007F.
+    expect(plain('ok\u{E0001}\u{E0069}\u{E0067}\u{E006E}\u{E007F}!')).toBe('ok!');
+    // Neighbouring astral characters stay.
+    expect(plain('\u{1F600}\u{E0100}')).toBe('\u{1F600}\u{E0100}');
+  });
+
+  it('period_day_never_throws_on_a_malformed_date', () => {
+    expect(periodDay('2026-10-21')).toBe('21 octobre');
+    for (const bad of ['', 'demain', '2026-13-45', '2026-10-21T99']) expect(periodDay(bad)).toBe('date inconnue');
+  });
+
+  it('confirm_dialog_keys_never_confirm_with_enter', () => {
+    expect(confirmDialogKey('Escape', false)).toBe('cancel');
+    expect(confirmDialogKey('Escape', true)).toBe('cancel');
+    expect(confirmDialogKey('Enter', true)).toBe('block');
+    // On « Annuler », Enter and Space keep the button's own action: cancel.
+    expect(confirmDialogKey('Enter', false)).toBeNull();
+    expect(confirmDialogKey(' ', false)).toBeNull();
+    expect(confirmDialogKey('Tab', true)).toBeNull();
+  });
+
   it('storage_growth_over_30_and_90_days', () => {
     const history = [
       { day: '2026-07-20', bytes: 1_000 },
@@ -185,5 +211,27 @@ describe('memoryLogic', () => {
     expect(pressureLines({ ...base, state: 'condensing' })[1]).toMatch(/raccourcit/);
     expect(pressureLines({ ...base, state: 'relieved', reason: null })).toEqual(['Il y a de nouveau assez de place : la mémoire reprend normalement.']);
     expect(pressureLines({ ...base, reason: 'database', dbBytes: 2e9, maxDbBytes: 1e9 })[0]).toBe('La mémoire d’Ifa dépasse la taille prévue : 2 Go sur 1 Go.');
+  });
+});
+
+describe('relock timer', () => {
+  afterEach(() => vi.useRealTimers());
+
+  it('relocks_after_the_idle_window_each_success_extends_it', () => {
+    vi.useFakeTimers();
+    const onLock = vi.fn();
+    const timer = createRelockTimer(5 * 60_000, onLock);
+    timer.touch();
+    vi.advanceTimersByTime(5 * 60_000 - 1000);
+    timer.touch();
+    vi.advanceTimersByTime(5 * 60_000 - 1000);
+    expect(onLock).not.toHaveBeenCalled();
+    vi.advanceTimersByTime(1000);
+    expect(onLock).toHaveBeenCalledTimes(1);
+    // Stopped: never fires.
+    timer.touch();
+    timer.stop();
+    vi.advanceTimersByTime(10 * 60_000);
+    expect(onLock).toHaveBeenCalledTimes(1);
   });
 });

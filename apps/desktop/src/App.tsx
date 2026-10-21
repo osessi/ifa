@@ -14,6 +14,7 @@ import { INITIAL_VOICE_VIEW, createVoiceStore, orbStateWithVoice, type VoiceView
 
 const POSITION_KEY = 'orb.position';
 const SAVE_DEBOUNCE_MS = 300;
+const NOTICE_MS = 4000;
 
 interface SavedPosition {
   x: number;
@@ -37,6 +38,13 @@ export function App() {
   const [state, setState] = useState<OrbState>('offline');
   const [voice, setVoice] = useState<VoiceView>(INITIAL_VOICE_VIEW);
   const dragged = useRef(false);
+  // A short notice on the orb (a refused memory unlock): error look and tooltip for a few seconds.
+  const [notice, setNotice] = useState<string | null>(null);
+  useEffect(() => {
+    if (!notice) return;
+    const id = window.setTimeout(() => setNotice(null), NOTICE_MS);
+    return () => window.clearTimeout(id);
+  }, [notice]);
 
   // Brain status + agent turn -> orb state.
   useEffect(() => setState((cur) => orbStateFromAgent(ui, cur)), [ui]);
@@ -125,7 +133,14 @@ export function App() {
     menu.current ??= Menu.new({
       items: [
         { id: 'settings', text: fr.orb.menu.settings, action: () => void invoke('settings_open').catch(() => undefined) },
-        { id: 'memory', text: fr.orb.menu.memory, action: () => void invoke('memory_open').catch(() => undefined) },
+        {
+          id: 'memory',
+          text: fr.orb.menu.memory,
+          action: () =>
+            void invoke('memory_open').catch((e) => {
+              if (e === 'refused') setNotice(fr.orb.memoryRefused);
+            }),
+        },
       ],
     });
     void menu.current.then((m) => m.popup()).catch(() => {
@@ -134,11 +149,11 @@ export function App() {
     });
   }, []);
 
-  const shown = orbStateWithVoice(state, voice.orb);
+  const shown = notice ? 'error' : orbStateWithVoice(state, voice.orb);
   return (
     <Orb
       state={shown}
-      label={voice.tooltip ?? fr.orb.label[shown]}
+      label={notice ?? voice.tooltip ?? fr.orb.label[shown]}
       hint={fr.orb.hint}
       onDragStart={onDragStart}
       onContextMenu={onOpenMenu}

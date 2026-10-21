@@ -17,6 +17,8 @@ import fr from '../i18n/fr.json';
 import { fmt } from '../i18n/format';
 import {
   confidenceLabel,
+  confirmDialogKey,
+  createRelockTimer,
   dayHeading,
   dateInputValue,
   factPatch,
@@ -25,6 +27,7 @@ import {
   groupByDay,
   localDayRanges,
   parseDateInput,
+  periodDay,
   plain,
   pressureLines,
   validityLabel,
@@ -37,22 +40,28 @@ const TABS = Object.keys(t.tabs) as Tab[];
 const TZ = Intl.DateTimeFormat().resolvedOptions().timeZone;
 const ACTIVITY_DAYS = 14;
 const SEARCH_DEBOUNCE_MS = 250;
+/** The core's idle relock (`UNLOCK_WINDOW` in memory_cmd.rs). */
+const UNLOCK_WINDOW_MS = 5 * 60_000;
 
 class Locked extends Error {}
 
-/** Memory command through the core's gate; a locked view throws `Locked`. */
+/** Set by the mounted MemoryView: each successful memory command extends its relock timer. */
+let relockTimer: { touch: () => void } | null = null;
+
+/** Memory command through the core's gate; a locked view (or a refused prompt) throws `Locked`. */
 async function call<T>(cmd: string, args: Record<string, unknown> = {}): Promise<T> {
   try {
-    return await invoke<T>(cmd, args);
+    const r = await invoke<T>(cmd, args);
+    relockTimer?.touch();
+    return r;
   } catch (e) {
-    if (e === 'locked') throw new Locked();
+    if (e === 'locked' || e === 'refused') throw new Locked();
     throw e;
   }
 }
 
 const time = (ms: number) => new Intl.DateTimeFormat('fr-FR', { hour: '2-digit', minute: '2-digit' }).format(ms);
 const date = (ms: number) => new Intl.DateTimeFormat('fr-FR', { dateStyle: 'medium' }).format(ms);
-const isoDay = (day: string) => new Intl.DateTimeFormat('fr-FR', { timeZone: 'UTC', day: 'numeric', month: 'long' }).format(Date.parse(`${day}T12:00:00Z`));
 
 /** Memory text: always a text node, never markup, without characters that reorder or hide it. */
 function Plain({ text, className }: { text: string; className?: string }) {
@@ -67,7 +76,15 @@ function LocalTag({ on }: { on: boolean }) {
 export function PressureBanner() {
   const [p, setP] = useState<MemoryPressure | null>(null);
   useEffect(() => {
-    const un = listen<MemoryPressure>('memory-pressure', (e) => setP(e.payload));
+    let live = false;
+    const un = listen<MemoryPressure>('memory-pressure', (e) => {
+      live = true;
+      setP(e.payload);
+    });
+    // The saved state first (the notice may predate this window); a live event wins.
+    invoke<{ pressure: MemoryPressure | null }>('memory_stats')
+      .then((s) => !live && setP(s.pressure))
+      .catch(() => undefined);
     return () => void un.then((f) => f());
   }, []);
   if (!p) return null;
@@ -85,11 +102,22 @@ interface Confirm {
   run: () => Promise<void>;
 }
 
-/** Destructive confirmation: focus starts on « Annuler »; deleting needs an explicit click. */
+/** Destructive confirmation: focus starts on « Annuler » and stays in the dialog (the window behind is inert). */
 function ConfirmDialog({ confirm, onClose }: { confirm: Confirm; onClose: () => void }) {
   const [busy, setBusy] = useState(false);
+  const del = useRef<HTMLButtonElement>(null);
+  useEffect(() => {
+    // On the window: Escape works even when focus fell to the page body.
+    const onKey = (e: KeyboardEvent) => {
+      const action = confirmDialogKey(e.key, e.target === del.current);
+      if (action) e.preventDefault();
+      if (action === 'cancel') onClose();
+    };
+    window.addEventListener('keydown', onKey, true);
+    return () => window.removeEventListener('keydown', onKey, true);
+  }, [onClose]);
   return (
-    <div className="mem-overlay" onKeyDown={(e) => e.key === 'Escape' && onClose()}>
+    <div className="mem-overlay">
       <div className="mem-dialog" role="alertdialog" aria-modal="true" aria-labelledby="mem-confirm-title" aria-describedby="mem-confirm-text">
         <h3 id="mem-confirm-title">{t.confirm.title}</h3>
         <p id="mem-confirm-text">{confirm.text}</p>
@@ -98,11 +126,10 @@ function ConfirmDialog({ confirm, onClose }: { confirm: Confirm; onClose: () => 
             {t.confirm.cancel}
           </button>
           <button
+            ref={del}
             type="button"
             className="btn btn-danger"
             disabled={busy}
-            // Enter never confirms (no default button); a click or Space does.
-            onKeyDown={(e) => e.key === 'Enter' && e.preventDefault()}
             onClick={() => {
               setBusy(true);
               void confirm.run().finally(onClose);
@@ -447,7 +474,7 @@ function Summaries({ ctx }: { ctx: Ctx }) {
         {items?.map((s) => (
           <li key={s.id} className="mem-row">
             <div className="mem-row-head">
-              <strong>{fmt(t.periods[s.period], { start: isoDay(s.periodStart), end: isoDay(s.periodEnd) })}</strong>
+              <strong>{fmt(t.periods[s.period], { start: periodDay(s.periodStart), end: periodDay(s.periodEnd) })}</strong>
               <LocalTag on={s.localOnly} />
               <span className="grow" />
               <DeleteButton onClick={() => ctx.ask({ summaries: 1 }, () => forget([{ kind: 'summary', id: s.id }]).then(() => undefined))} />
@@ -535,10 +562,33 @@ export function MemoryView() {
     return () => void un.then((f) => f());
   }, []);
 
-  const fail = useCallback((e: unknown) => {
-    if (e instanceof Locked) setLocked(true);
-    else setNotice({ text: t.loadFailed, error: true });
+  // Relocked: everything loaded goes (the tabs unmount with their data).
+  const relock = useCallback(() => {
+    setLocked(true);
+    setQuery('');
+    setConfirm(null);
+    setNotice(null);
   }, []);
+
+  useEffect(() => {
+    const timer = createRelockTimer(UNLOCK_WINDOW_MS, relock);
+    relockTimer = timer;
+    timer.touch();
+    const un = getCurrentWebviewWindow().listen('memory-locked', relock);
+    return () => {
+      timer.stop();
+      relockTimer = null;
+      void un.then((f) => f());
+    };
+  }, [relock]);
+
+  const fail = useCallback(
+    (e: unknown) => {
+      if (e instanceof Locked) relock();
+      else setNotice({ text: t.loadFailed, error: true });
+    },
+    [relock],
+  );
   const ctx: Ctx = {
     version,
     fail,
@@ -549,6 +599,8 @@ export function MemoryView() {
       }),
   };
 
+  const closeConfirm = useCallback(() => setConfirm(null), []);
+
   const exportMemory = async () => {
     try {
       const r = await call<{ counts: Record<string, number> } | null>('memory_export', {
@@ -557,7 +609,7 @@ export function MemoryView() {
       });
       if (r) setNotice({ text: fmt(t.exported, r.counts), error: false });
     } catch (e) {
-      if (e instanceof Locked) setLocked(true);
+      if (e instanceof Locked) relock();
       else setNotice({ text: t.exportFailed, error: true });
     }
   };
@@ -567,6 +619,7 @@ export function MemoryView() {
       <div className="memory">
         <LockedScreen
           onUnlock={() => {
+            relockTimer?.touch();
             setLocked(false);
             setVersion((v) => v + 1);
           }}
@@ -575,58 +628,60 @@ export function MemoryView() {
     );
 
   return (
-    <div className="memory">
-      <header className="mem-toolbar">
-        <input
-          type="search"
-          className="grow"
-          placeholder={t.search}
-          aria-label={t.search}
-          value={query}
-          maxLength={500}
-          onChange={(e) => setQuery(e.target.value)}
-        />
-        <label className="check">
-          <input type="checkbox" checked={withActivity} onChange={(e) => setWithActivity(e.target.checked)} />
-          <span>{t.exportActivity}</span>
-        </label>
-        <button type="button" className="btn" onClick={() => void exportMemory()}>
-          {t.export}
-        </button>
-        {/* Step 8 draws the graph (memory_graph). */}
-        <button type="button" className="btn" disabled title={t.graphSoon}>
-          {t.graph}
-        </button>
-      </header>
-      <PressureBanner />
-      {notice && (
-        <p className={`note ${notice.error ? 'note-error' : ''}`} role="status">
-          {notice.text}
-        </p>
-      )}
-      {query.trim() ? (
-        <main className="prefs-body">
-          <SearchResults query={query.trim()} ctx={ctx} />
-        </main>
-      ) : (
-        <>
-          <nav className="tabs" role="tablist" aria-label={t.window}>
-            {TABS.map((x) => (
-              <button key={x} type="button" role="tab" id={`mtab-${x}`} aria-selected={tab === x} aria-controls={`mpanel-${x}`} onClick={() => setTab(x)}>
-                {t.tabs[x]}
-              </button>
-            ))}
-          </nav>
-          <main className="prefs-body" role="tabpanel" id={`mpanel-${tab}`} aria-labelledby={`mtab-${tab}`}>
-            {tab === 'journal' && <Journal ctx={ctx} />}
-            {tab === 'facts' && <Facts ctx={ctx} />}
-            {tab === 'entities' && <Entities ctx={ctx} />}
-            {tab === 'activity' && <Activity ctx={ctx} />}
-            {tab === 'summaries' && <Summaries ctx={ctx} />}
+    <>
+      <div className="memory" inert={!!confirm}>
+        <header className="mem-toolbar">
+          <input
+            type="search"
+            className="grow"
+            placeholder={t.search}
+            aria-label={t.search}
+            value={query}
+            maxLength={500}
+            onChange={(e) => setQuery(e.target.value)}
+          />
+          <label className="check">
+            <input type="checkbox" checked={withActivity} onChange={(e) => setWithActivity(e.target.checked)} />
+            <span>{t.exportActivity}</span>
+          </label>
+          <button type="button" className="btn" onClick={() => void exportMemory()}>
+            {t.export}
+          </button>
+          {/* Step 8 draws the graph (memory_graph). */}
+          <button type="button" className="btn" disabled title={t.graphSoon}>
+            {t.graph}
+          </button>
+        </header>
+        <PressureBanner />
+        {notice && (
+          <p className={`note ${notice.error ? 'note-error' : ''}`} role="status">
+            {notice.text}
+          </p>
+        )}
+        {query.trim() ? (
+          <main className="prefs-body">
+            <SearchResults query={query.trim()} ctx={ctx} />
           </main>
-        </>
-      )}
-      {confirm && <ConfirmDialog confirm={confirm} onClose={() => setConfirm(null)} />}
-    </div>
+        ) : (
+          <>
+            <nav className="tabs" role="tablist" aria-label={t.window}>
+              {TABS.map((x) => (
+                <button key={x} type="button" role="tab" id={`mtab-${x}`} aria-selected={tab === x} aria-controls={`mpanel-${x}`} onClick={() => setTab(x)}>
+                  {t.tabs[x]}
+                </button>
+              ))}
+            </nav>
+            <main className="prefs-body" role="tabpanel" id={`mpanel-${tab}`} aria-labelledby={`mtab-${tab}`}>
+              {tab === 'journal' && <Journal ctx={ctx} />}
+              {tab === 'facts' && <Facts ctx={ctx} />}
+              {tab === 'entities' && <Entities ctx={ctx} />}
+              {tab === 'activity' && <Activity ctx={ctx} />}
+              {tab === 'summaries' && <Summaries ctx={ctx} />}
+            </main>
+          </>
+        )}
+      </div>
+      {confirm && <ConfirmDialog confirm={confirm} onClose={closeConfirm} />}
+    </>
   );
 }

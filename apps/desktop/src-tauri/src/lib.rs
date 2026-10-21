@@ -136,8 +136,9 @@ const DENIED_APPS_KEY: &str = "legba.denied_apps";
 /// State the brain keeps in the settings table for itself (storage-pressure state, vector index
 /// model, storage history): never written by a window. A deny-list, as the settings window
 /// writes many keys.
-const BRAIN_INTERNAL_KEYS: [&str; 4] = [
+const BRAIN_INTERNAL_KEYS: [&str; 5] = [
     "memory.pressure_state",
+    "memory.pressure_last",
     "memory.vacuum_failed_at",
     "memory.vec_model",
     "memory.storage_history",

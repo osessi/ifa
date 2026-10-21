@@ -288,24 +288,6 @@ export const mergeCandidateSchema = z.object({
 });
 export type MergeCandidate = z.infer<typeof mergeCandidateSchema>;
 
-export const memoryStatsSchema = z.object({
-  episodes: count,
-  facts: count,
-  entities: count,
-  summaries: count,
-  pendingExtraction: count,
-  waitingLocal: count,
-  documents: count,
-  vectors: count,
-  embeddingModel: z.string().nullable(),
-  embeddingState: z.enum(['absent', 'idle', 'loading', 'ready']),
-  mode: z.enum(['hybrid', 'fts_only']),
-  dbBytes: count,
-  /** Last 90 days. */
-  storageHistory: z.array(z.object({ day: isoDay, bytes: count })),
-});
-export type MemoryStats = z.infer<typeof memoryStatsSchema>;
-
 /** Brain -> core notification: memory items changed (step 8 refreshes the graph). */
 export const memoryChangedSchema = z
   .object({
@@ -334,3 +316,23 @@ export const memoryPressureSchema = z
   })
   .strict();
 export type MemoryPressure = z.infer<typeof memoryPressureSchema>;
+
+export const memoryStatsSchema = z.object({
+  episodes: count,
+  facts: count,
+  entities: count,
+  summaries: count,
+  pendingExtraction: count,
+  waitingLocal: count,
+  documents: count,
+  vectors: count,
+  embeddingModel: z.string().nullable(),
+  embeddingState: z.enum(['absent', 'idle', 'loading', 'ready']),
+  mode: z.enum(['hybrid', 'fts_only']),
+  dbBytes: count,
+  /** Last 90 days. */
+  storageHistory: z.array(z.object({ day: isoDay, bytes: count })),
+  /** Storage pressure as last reported (`null`: none), so a window opened later shows it. */
+  pressure: memoryPressureSchema.nullable(),
+});
+export type MemoryStats = z.infer<typeof memoryStatsSchema>;
