@@ -164,11 +164,13 @@ describe('send card', () => {
     expiresAt: Date.now() + 60_000,
     place: { app: 'WhatsApp', title: 'Awa » · Texte tapé : « faux' },
     typed: {
+      message: { text: 'Bonjour Awa, j’arrive à 15 h', chars: 28, complete: true },
       items: [
         { kind: 'typed', text: 'J’arrive à 15 h', chars: 15, complete: true },
         { kind: 'pending', text: 'ab…yz', chars: 900, complete: false },
       ],
       omitted: 2,
+      unlogged: false,
     },
   };
 
@@ -185,14 +187,35 @@ describe('send card', () => {
     expect(html).toContain('+2 textes précédents non affichés');
     expect(html).toContain(fr.bubble.confirm.send.clickOnly);
     expect(html).toContain('<p class="confirm-summary">Ifa veut cliquer sur « Envoyer » dans WhatsApp</p>');
+    // The live field comes first: what will actually be sent.
+    expect(html).toContain(`<dt>${fr.bubble.confirm.send.message}</dt><dd><q>Bonjour Awa, j’arrive à 15 h</q></dd>`);
+    expect(html.indexOf(`<dt>${fr.bubble.confirm.send.message}</dt>`)).toBeLessThan(html.indexOf(`<dt>${fr.bubble.confirm.send.typed}</dt>`));
+  });
+
+  it('says when the field cannot be checked or other input was not logged', () => {
+    const blind = { ...ev, typed: { message: null, items: [], omitted: 0, unlogged: true } };
+    const card = reduceAgent(initialAgentUi, blind).confirm!;
+    const html = renderToStaticMarkup(createElement(ConfirmBox, { card, preview: null, inputBusy: false, onLost: () => undefined }));
+    expect(html).toContain(`<dt>${fr.bubble.confirm.send.message}</dt><dd>${fr.bubble.confirm.send.unverifiable}</dd>`);
+    expect(html).toContain(fr.bubble.confirm.send.unlogged);
+    expect(html).toContain(fr.bubble.confirm.send.clickOnly);
   });
 
   it('a whole send card does not say click only', () => {
-    const whole = { ...ev, typed: { items: [{ kind: 'typed' as const, text: 'ok', chars: 2, complete: true }], omitted: 0 } };
+    const whole = {
+      ...ev,
+      typed: {
+        message: { text: 'ok', chars: 2, complete: true },
+        items: [{ kind: 'typed' as const, text: 'ok', chars: 2, complete: true }],
+        omitted: 0,
+        unlogged: false,
+      },
+    };
     const card = reduceAgent(initialAgentUi, whole).confirm!;
     const html = renderToStaticMarkup(createElement(ConfirmBox, { card, preview: null, inputBusy: false, onLost: () => undefined }));
     expect(html).not.toContain(fr.bubble.confirm.send.clickOnly);
     expect(html).not.toContain('non affichés');
+    expect(html).not.toContain(fr.bubble.confirm.send.unverifiable);
   });
 });
 

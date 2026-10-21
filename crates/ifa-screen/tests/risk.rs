@@ -1117,6 +1117,21 @@ fn new_consequential_words() {
         "Block",
         "Leave group",
         "Like",
+        "Enregistrez",
+        "Appliquez",
+        "Autorisez l'accès",
+        "Accordez",
+        "Signalez",
+        "Bloquez",
+        "Soumettez",
+        "Réservez",
+        "Signez",
+        "Effacez",
+        "Retirez",
+        "Postez",
+        "Accepter l'invitation",
+        "Acceptez",
+        "Accept",
     ] {
         let (risk, _, _) = click_on(&button(label));
         assert_eq!(risk, ActionRisk::Consequential, "{label}");
@@ -1125,7 +1140,13 @@ fn new_consequential_words() {
 
 #[test]
 fn whole_word_kept() {
-    for label in ["Enregistrés", "Likes", "Blocked list", "Reports"] {
+    for label in [
+        "Enregistrés",
+        "Likes",
+        "Blocked list",
+        "Reports",
+        "Acceptable use",
+    ] {
         let (risk, _, _) = click_on(&node("AXLink", label));
         assert_eq!(risk, ActionRisk::Navigate, "{label}");
     }
@@ -1141,9 +1162,17 @@ fn youtube_keys_navigate_only_on_youtube() {
             "{k}"
         );
         assert_eq!(
-            key_on_site(k, Some(&player), Some("youtube.com")).0,
+            key_on_site(k, Some(&player), Some("m.youtube.com")).0,
             ActionRisk::Navigate
         );
+        // YouTube Studio and other subdomains have shortcuts of their own.
+        for host in ["studio.youtube.com", "youtube.com", "x.www.youtube.com"] {
+            assert_eq!(
+                key_on_site(k, Some(&player), Some(host)).0,
+                ActionRisk::Consequential,
+                "{k} {host}"
+            );
+        }
         assert_eq!(
             key_on_site(k, Some(&player), Some("example.com")).0,
             ActionRisk::Consequential,

@@ -171,47 +171,94 @@ pub(crate) struct Active {
     gen: u64,
     pub(crate) session: ScreenSession,
     pub(crate) snapshot: Option<SnapshotMeta>,
-    /// Texts the core typed through `screen.act` in the front window: shown on send cards.
+    /// Texts the core typed through `screen.act`, per window: shown on send cards.
     typed: TypedLog,
 }
 
-/// Texts the core typed in one window, oldest first (at most [`TYPED_KEPT`], older ones
-/// counted). Never fed by secrets or owner-typed codes; cleared when the front window changes
-/// and after a consequential action runs.
+/// Texts the core typed, per window id (at most [`TYPED_WINDOWS_KEPT`] windows). Never fed by
+/// secrets or owner-typed codes. A window's log is cleared only after a send in that window
+/// ([`SEND_REASONS`]); nothing is dropped silently.
+///
+/// Invariant (snapshot binding): the log changes only in `act`, after an action. Every action
+/// consumes the snapshot and every observe issues a new id, and a card's token is bound to its
+/// snapshot, so a token can never approve a send whose log changed after its card was shown.
+/// Keep every change to this state inside `act` (or another call that consumes the snapshot).
 #[derive(Default)]
 struct TypedLog {
-    window: Option<u32>,
+    windows: VecDeque<(u32, WindowTyped)>,
+    /// Text was typed in an unknown window, or a window's log was evicted: it may be in any
+    /// field, so every later card is incomplete.
+    lost: bool,
+}
+
+/// What the core typed in one window, oldest first (at most [`TYPED_KEPT`], older ones counted).
+#[derive(Default)]
+struct WindowTyped {
     texts: VecDeque<zeroize::Zeroizing<String>>,
     /// Texts typed in this window but no longer kept: the card says how many.
     omitted: usize,
+    /// Input the log cannot show reached this window (a key, a paste, a delete, a drop, a type
+    /// that failed midway): its cards are incomplete.
+    unlogged: bool,
 }
 
 impl TypedLog {
-    fn clear(&mut self) {
-        *self = Self::default();
+    fn get(&self, window: Option<u32>) -> Option<&WindowTyped> {
+        let window = window?;
+        self.windows
+            .iter()
+            .find(|(id, _)| *id == window)
+            .map(|(_, t)| t)
     }
 
-    /// The front window is `window` (`None`: unknown): another one clears the log.
-    fn in_window(&mut self, window: Option<u32>) {
-        if window.is_none() || window != self.window {
-            self.clear();
-            self.window = window;
-        }
+    /// Log of `window`, created if needed; `None` (unknown window) marks the log lost.
+    fn window(&mut self, window: Option<u32>) -> Option<&mut WindowTyped> {
+        let Some(window) = window else {
+            self.lost = true;
+            return None;
+        };
+        let i = match self.windows.iter().position(|(id, _)| *id == window) {
+            Some(i) => i,
+            None => {
+                if self.windows.len() == TYPED_WINDOWS_KEPT {
+                    self.windows.pop_front();
+                    self.lost = true;
+                }
+                self.windows.push_back((window, WindowTyped::default()));
+                self.windows.len() - 1
+            }
+        };
+        Some(&mut self.windows[i].1)
     }
 
     fn push(&mut self, window: Option<u32>, text: &str) {
-        self.in_window(window);
-        if self.texts.len() == TYPED_KEPT {
-            self.texts.pop_front();
-            self.omitted += 1;
+        if let Some(t) = self.window(window) {
+            if t.texts.len() == TYPED_KEPT {
+                t.texts.pop_front();
+                t.omitted += 1;
+            }
+            t.texts.push_back(zeroize::Zeroizing::new(text.to_string()));
         }
-        self.texts
-            .push_back(zeroize::Zeroizing::new(text.to_string()));
+    }
+
+    fn mark_unlogged(&mut self, window: Option<u32>) {
+        if let Some(t) = self.window(window) {
+            t.unlogged = true;
+        }
+    }
+
+    /// A send ran in `window`: what was typed there has left.
+    fn sent(&mut self, window: Option<u32>) {
+        self.windows.retain(|(id, _)| Some(*id) != window);
     }
 }
 
-/// Typed texts kept for send cards.
+/// Typed texts kept for send cards, per window.
 const TYPED_KEPT: usize = 4;
+/// Windows whose typed texts are kept.
+const TYPED_WINDOWS_KEPT: usize = 8;
+/// Longest live field value shown on a card, in chars.
+const MESSAGE_SHOWN_MAX_CHARS: usize = 1000;
 /// Longest typed text shown on a card, and all of them together, in chars.
 const TYPED_SHOWN_MAX_CHARS: usize = 300;
 const TYPED_SHOWN_TOTAL_CHARS: usize = 900;
@@ -1023,8 +1070,6 @@ impl ScreenApi {
                 "ax": obs.ax.as_ref().map(|a| &a.nodes),
                 "axTruncated": obs.ax.as_ref().is_some_and(|a| a.truncated),
             });
-            // Another front window (or none known): what was typed belongs elsewhere.
-            active.typed.in_window(obs.window_id);
             active.snapshot = Some(SnapshotMeta {
                 id,
                 inner: obs.snapshot_id,
@@ -1155,14 +1200,15 @@ impl ScreenApi {
             let (snapshot_id, action) = (snapshot_id.clone(), action.clone());
             self.on_session(session_id.clone(), move |active| {
                 let inner = active.snapshot(&snapshot_id)?.inner;
-                let (risk, _, _) = active
+                let (risk, reason, _) = active
                     .session
                     .classify(inner, &action)
                     .map_err(screen_error)?;
-                Ok(risk)
+                Ok((risk, reason.code))
             })
             .await?
         };
+        let (risk, reason) = risk;
         let approved = raise(risk, declared_risk.unwrap_or(ActionRisk::Navigate));
         // 2. Token bound to this snapshot and this exact action, consumed before acting.
         if let Some(accept) = required_approval(approved) {
@@ -1176,16 +1222,24 @@ impl ScreenApi {
         self.on_session_input(session_id, move |active| {
             let meta = active.snapshot(&snapshot_id)?;
             let (inner, window) = (meta.inner, meta.window_id);
-            let outcome = active
-                .session
-                .act_paced(inner, &action, approved, pace)
-                .map_err(screen_error)?;
-            if let ScreenAction::Type { text, .. } = action.as_ref() {
-                active.typed.push(window, text);
+            let result = active.session.act_paced(inner, &action, approved, pace);
+            match (action.as_ref(), &result) {
+                (ScreenAction::Type { text, .. }, Ok(_)) => active.typed.push(window, text),
+                // Part of the text may have been typed.
+                (ScreenAction::Type { .. }, Err(_)) => active.typed.mark_unlogged(window),
+                // A character, Space, paste, delete or drop: the field changed unseen.
+                (ScreenAction::Key { .. } | ScreenAction::Drag { .. }, _)
+                    if risk > ActionRisk::Navigate =>
+                {
+                    active.typed.mark_unlogged(window)
+                }
+                _ => {}
             }
-            if approved >= ActionRisk::Consequential {
-                active.typed.clear();
+            if result.is_ok() && risk >= ActionRisk::Consequential && SEND_REASONS.contains(&reason)
+            {
+                active.typed.sent(window);
             }
+            let outcome = result.map_err(screen_error)?;
             Ok(json!({
                 "changed": outcome.change.changed,
                 "globalRatio": outcome.change.global_ratio,
@@ -1236,12 +1290,27 @@ impl ScreenApi {
             return Err(stale("source du glisser illisible"));
         }
         let text = confirmation_text(&action, &c, &meta.app);
+        // What the send would send: the live value of the focused field of a known window. A
+        // typing action aimed at another field than the focused one is not verifiable.
+        let aims_elsewhere = matches!(
+            action,
+            ScreenAction::Type {
+                target: Some(_),
+                ..
+            }
+        ) && !matches!((&c.target, &c.focused), (Some(t), Some(f)) if t.role == f.role && t.frame == f.frame);
+        let message = meta
+            .window_id
+            .filter(|_| !aims_elsewhere)
+            .and_then(|_| active.session.focused_field_text(meta.inner));
         let send = send_card(
             &action,
             &c,
             &meta.app,
             meta.window_title.as_deref(),
+            message.as_deref().map(String::as_str),
             &active.typed,
+            meta.window_id,
         );
         let preview = meta.image.as_ref().map(|image| PreviewSource {
             points: preview_points(&action, &c, image),
@@ -1411,44 +1480,55 @@ pub fn confirmation_text(action: &ScreenAction, c: &Classification, app: &AppInf
 }
 
 /// Send card of an action whose reason sends what was typed ([`SEND_REASONS`]): where it
-/// happens (app and window title), each text the core typed in this window (`typed`) and, for a
-/// typing action, its own text (`pending`), sharing [`TYPED_SHOWN_TOTAL_CHARS`]. Nothing is
-/// dropped or cut silently: an elided or cleaned text has `complete: false` and its full length
-/// in `chars`, and texts no longer kept are counted in `omitted`. `None`: nothing to add.
+/// happens (app and window title), the live value of the field that will be sent (`message`,
+/// `None`: « contenu non vérifiable »), then each text the core typed in this window (`typed`)
+/// and, for a typing action, its own text (`pending`), sharing [`TYPED_SHOWN_TOTAL_CHARS`].
+/// Nothing is dropped or cut silently: an elided or cleaned text has `complete: false` and its
+/// full length in `chars`, texts no longer kept are counted in `omitted`, and input the log did
+/// not see sets `unlogged`. Any of these, or an unverifiable message, makes the card click-only.
 fn send_card(
     action: &ScreenAction,
     c: &Classification,
     app: &AppInfo,
     window_title: Option<&str>,
+    message: Option<&str>,
     typed: &TypedLog,
+    window: Option<u32>,
 ) -> Option<SendCard> {
     if c.risk < ActionRisk::Consequential || !SEND_REASONS.contains(&c.reason.code) {
         return None;
     }
+    let log = typed.get(window);
+    let omitted = log.map_or(0, |l| l.omitted);
+    let unlogged = typed.lost || log.is_some_and(|l| l.unlogged);
     let pending = match action {
         ScreenAction::Type { text, .. } => Some(text.as_str()),
         _ => None,
     };
-    let entries: Vec<(&str, &str)> = typed
-        .texts
-        .iter()
+    let entries: Vec<(&str, &str)> = log
+        .into_iter()
+        .flat_map(|l| l.texts.iter())
         .map(|t| ("typed", t.as_str()))
         .chain(pending.map(|t| ("pending", t)))
         .collect();
-    if entries.is_empty() && typed.omitted == 0 {
-        return None;
-    }
     let each = TYPED_SHOWN_MAX_CHARS.min(TYPED_SHOWN_TOTAL_CHARS / entries.len().max(1));
-    let mut complete = typed.omitted == 0;
+    let mut complete = omitted == 0 && !unlogged && message.is_some();
+    let mut shown = |t: &str, max: usize| {
+        // A line break typed is a key press: shown as such, not dropped. A literal ⏎ would
+        // look the same, so a text holding one is never whole.
+        let t_shown = zeroize::Zeroizing::new(t.replace('\n', "⏎"));
+        let text = zeroize::Zeroizing::new(protected::display_text(&t_shown, max));
+        let whole = *text == *t_shown && !t.contains('⏎');
+        complete &= whole;
+        json!({ "text": text.as_str(), "chars": t.chars().count(), "complete": whole })
+    };
+    let message = message.map(|m| shown(m, MESSAGE_SHOWN_MAX_CHARS));
     let items: Vec<Value> = entries
         .into_iter()
         .map(|(kind, t)| {
-            // A line break typed is a key press: shown as such, not dropped.
-            let t_shown = t.replace('\n', "⏎");
-            let shown = protected::display_text(&t_shown, each);
-            let whole = shown == t_shown;
-            complete &= whole;
-            json!({ "kind": kind, "text": shown, "chars": t.chars().count(), "complete": whole })
+            let mut item = shown(t, each);
+            item["kind"] = json!(kind);
+            item
         })
         .collect();
     let title = window_title
@@ -1457,7 +1537,7 @@ fn send_card(
     Some(SendCard {
         fields: json!({
             "place": { "app": protected::display_text(&app.name, 60), "title": title },
-            "typed": { "items": items, "omitted": typed.omitted },
+            "typed": { "message": message, "items": items, "omitted": omitted, "unlogged": unlogged },
         }),
         complete,
     })
@@ -2378,10 +2458,100 @@ mod tests {
             .unwrap();
     }
 
+    /// Live value of the document field (what the fake accessibility reads at card time).
+    fn set_doc_value(h: &Harness, value: Option<&str>) {
+        h.screen.ax.set_value(h.screen.refs.document, value);
+    }
+
+    /// The card's live field: `Some((text, complete))`, or `None` when not verifiable.
+    fn message(ev: &Value) -> Option<(String, bool)> {
+        let m = &ev["typed"]["message"];
+        (!m.is_null()).then(|| {
+            (
+                m["text"].as_str().unwrap().to_string(),
+                m["complete"].as_bool().unwrap(),
+            )
+        })
+    }
+
+    /// Tree-only observation: with no capture, the front window may stay unknown.
+    async fn observe_tree(h: &Harness, session: &str) -> Value {
+        h.call(
+            "screen.observe",
+            json!({ "sessionId": session, "image": false, "ax": true }),
+        )
+        .await
+        .unwrap()
+    }
+
+    /// Envoyer card on a fresh observation of `session`.
+    async fn send_card_now(h: &Harness, session: &str, request_id: &str) -> Value {
+        let obs = h.observe(session).await;
+        card_event(h, request_id, &obs, &press(node_id(&obs, "Envoyer")))
+    }
+
+    /// Clicks the button labelled `label` with the owner's click token.
+    async fn approved_click(h: &Harness, session: &str, request_id: &str, label: &str) {
+        let obs = h.observe(session).await;
+        let click = press(node_id(&obs, label));
+        let mut p = act_params(session, &obs, &click);
+        p["approval"] =
+            json!(h.click_token(request_id, obs["snapshotId"].as_str().unwrap(), &click));
+        h.call("screen.act", p).await.unwrap();
+    }
+
+    #[tokio::test]
+    async fn send_card_shows_live_field_value() {
+        let h = harness();
+        let session = h.start().await;
+        set_doc_value(&h, Some("Bonjour Awa"));
+        let ev = send_card_now(&h, &session, "r1").await;
+        // Nothing typed by Ifa: the card still shows what the field holds, and is whole.
+        assert_eq!(message(&ev), Some(("Bonjour Awa".into(), true)));
+        assert_eq!(ev["typed"]["message"]["chars"], 11);
+        assert!(typed_items(&ev).is_empty());
+        assert!(!h.api.confirms().is_click_only("r1"));
+        // An empty field or one without a value (web area): « contenu non vérifiable ».
+        set_doc_value(&h, None);
+        let ev = send_card_now(&h, &session, "r2").await;
+        assert_eq!(ev["typed"]["message"], Value::Null);
+        assert!(h.api.confirms().is_click_only("r2"));
+        // Focus outside a text field: not verifiable.
+        set_doc_value(&h, Some("Bonjour Awa"));
+        h.screen.ax.set_focused(Some(h.screen.refs.send));
+        let ev = send_card_now(&h, &session, "r3").await;
+        assert_eq!(ev["typed"]["message"], Value::Null);
+        assert!(h.api.confirms().is_click_only("r3"));
+        h.screen.ax.set_focused(Some(h.screen.refs.document));
+        // Too long to show whole: cut, click-only.
+        let long = "a".repeat(5000);
+        set_doc_value(&h, Some(&long));
+        let ev = send_card_now(&h, &session, "r4").await;
+        let (text, complete) = message(&ev).unwrap();
+        assert!(!complete && text.contains('…'));
+        assert_eq!(ev["typed"]["message"]["chars"], 5000);
+        assert!(h.api.confirms().is_click_only("r4"));
+        // A literal ⏎ would read as a typed line break: never whole (M1).
+        set_doc_value(&h, Some("a\u{23CE}b"));
+        let ev = send_card_now(&h, &session, "r5").await;
+        assert_eq!(message(&ev).map(|m| m.1), Some(false));
+        assert!(h.api.confirms().is_click_only("r5"));
+        // Unknown window: not verifiable.
+        set_doc_value(&h, Some("Bonjour Awa"));
+        let mut wins = h.screen.windows.windows.lock().unwrap().clone();
+        wins.iter_mut().find(|w| w.id == 1).unwrap().layer = 3;
+        h.screen.windows.set_windows(wins);
+        let obs = observe_tree(&h, &session).await;
+        let ev = card_event(&h, "r6", &obs, &press(node_id(&obs, "Envoyer")));
+        assert_eq!(ev["typed"]["message"], Value::Null, "{ev}");
+        assert!(h.api.confirms().is_click_only("r6"));
+    }
+
     #[tokio::test]
     async fn send_card_shows_typed_text() {
         let h = harness();
         let session = h.start().await;
+        set_doc_value(&h, Some("J'arrive à 15 h"));
         type_in_doc(&h, &session, "J'arrive à 15 h").await;
         let obs = h.observe(&session).await;
         let send = press(node_id(&obs, "Envoyer"));
@@ -2409,6 +2579,7 @@ mod tests {
         );
         assert_eq!(ev["typed"]["omitted"], 0);
         assert_eq!(ev["typed"]["items"][0]["chars"], 15);
+        assert_eq!(message(&ev), Some(("J'arrive à 15 h".into(), true)));
         assert!(!h.api.confirms().is_click_only("r0"));
         // A harmless action has no send fields.
         let doc = node_id(&obs, "Document");
@@ -2477,38 +2648,180 @@ mod tests {
         assert!(typed(&h).contains(SECRET));
         let obs = h.observe(&session).await;
         let ev = card_event(&h, "r1", &obs, &press(node_id(&obs, "Envoyer")));
-        assert!(ev.get("typed").is_none(), "{ev}");
+        assert!(typed_items(&ev).is_empty(), "{ev}");
         assert!(!ev.to_string().contains(SECRET) && !ev.to_string().contains("482913"));
+        // Even when the field holds the code, the app is protected: its value is not read.
+        set_doc_value(&h, Some("482913"));
+        let ev = send_card_now(&h, &session, "r2").await;
+        assert_eq!(ev["typed"]["message"], Value::Null);
+        assert!(!ev.to_string().contains("482913"));
     }
 
     #[tokio::test]
-    async fn typed_log_cleared_on_window_change() {
+    async fn typed_log_kept_per_window() {
         let h = harness();
         let session = h.start().await;
+        set_doc_value(&h, Some("J'arrive à 15 h"));
         type_in_doc(&h, &session, "J'arrive à 15 h").await;
-        // Another window of the same app comes to the front.
-        let mut wins = h.screen.windows.windows.lock().unwrap().clone();
-        wins.iter_mut().find(|w| w.id == 1).unwrap().id = 2;
-        h.screen.windows.set_windows(wins);
-        let obs = h.observe(&session).await;
-        let ev = card_event(&h, "r1", &obs, &press(node_id(&obs, "Envoyer")));
-        assert!(ev.get("typed").is_none(), "{ev}");
+        let set_window = |from: u32, to: u32| {
+            let mut wins = h.screen.windows.windows.lock().unwrap().clone();
+            wins.iter_mut().find(|w| w.id == from).unwrap().id = to;
+            h.screen.windows.set_windows(wins);
+        };
+        // (b) Another window comes to the front, then the first one again: its text is kept.
+        set_window(1, 2);
+        let ev = send_card_now(&h, &session, "r1").await;
+        assert!(typed_items(&ev).is_empty(), "{ev}");
+        set_window(2, 1);
+        let ev = send_card_now(&h, &session, "r2").await;
+        assert_eq!(
+            typed_items(&ev),
+            [("typed".into(), "J'arrive à 15 h".into(), true)]
+        );
+        assert!(!h.api.confirms().is_click_only("r2"));
+        // (a) An observation of an unknown window drops nothing.
+        let layer = |l: i32| {
+            let mut wins = h.screen.windows.windows.lock().unwrap().clone();
+            wins.iter_mut().find(|w| w.id == 1).unwrap().layer = l;
+            h.screen.windows.set_windows(wins);
+        };
+        layer(3);
+        observe_tree(&h, &session).await;
+        layer(0);
+        let ev = send_card_now(&h, &session, "r3").await;
+        assert_eq!(typed_items(&ev).len(), 1);
+        assert!(!h.api.confirms().is_click_only("r3"));
+        // (c) A consequential action that is not a send keeps the text.
+        h.relabel_send("Autoriser");
+        approved_click(&h, &session, "r4", "Autoriser").await;
+        h.relabel_send("Envoyer");
+        let ev = send_card_now(&h, &session, "r5").await;
+        assert_eq!(typed_items(&ev).len(), 1);
+        // Text typed while the window is unknown may be anywhere: later cards are click-only.
+        layer(3);
+        let obs = observe_tree(&h, &session).await;
+        let doc = node_id(&obs, "Document");
+        let typing = json!({ "kind": "type", "text": "ailleurs", "target": { "kind": "element", "id": doc } });
+        h.call("screen.act", act_params(&session, &obs, &typing))
+            .await
+            .unwrap();
+        layer(0);
+        let ev = send_card_now(&h, &session, "r6").await;
+        assert_eq!(ev["typed"]["unlogged"], true, "{ev}");
+        assert!(h.api.confirms().is_click_only("r6"));
     }
 
     #[tokio::test]
     async fn typed_log_cleared_after_send() {
         let h = harness();
         let session = h.start().await;
+        set_doc_value(&h, Some("x"));
         type_in_doc(&h, &session, "J'arrive à 15 h").await;
+        approved_click(&h, &session, "r1", "Envoyer").await;
+        let ev = send_card_now(&h, &session, "r2").await;
+        assert!(typed_items(&ev).is_empty(), "{ev}");
+        assert!(!h.api.confirms().is_click_only("r2"));
+    }
+
+    /// Input the typed log does not see (keys, paste, delete, drop, a failed type) makes the
+    /// next send card in that window click-only.
+    #[tokio::test]
+    async fn unlogged_input_makes_send_card_click_only() {
+        for (i, keys) in ["a", "space", "cmd+v", "delete", "forwarddelete"]
+            .iter()
+            .enumerate()
+        {
+            let h = harness();
+            let session = h.start().await;
+            set_doc_value(&h, Some("Bonjour"));
+            let obs = h.observe(&session).await;
+            let key = json!({ "kind": "key", "keys": keys });
+            h.call("screen.act", act_params(&session, &obs, &key))
+                .await
+                .unwrap();
+            let id = format!("k{i}");
+            let ev = send_card_now(&h, &session, &id).await;
+            assert_eq!(ev["typed"]["unlogged"], true, "{keys}: {ev}");
+            assert!(h.api.confirms().is_click_only(&id), "{keys}");
+            // Only a send in that window clears it.
+            approved_click(&h, &session, &format!("{id}s"), "Envoyer").await;
+            let ev = send_card_now(&h, &session, &format!("{id}n")).await;
+            assert_eq!(ev["typed"]["unlogged"], false, "{keys}");
+        }
+        // A navigation key leaves the log whole.
+        let h = harness();
+        let session = h.start().await;
+        set_doc_value(&h, Some("Bonjour"));
+        let obs = h.observe(&session).await;
+        let key = json!({ "kind": "key", "keys": "left" });
+        h.call("screen.act", act_params(&session, &obs, &key))
+            .await
+            .unwrap();
+        send_card_now(&h, &session, "n1").await;
+        assert!(!h.api.confirms().is_click_only("n1"));
+        // A type that fails midway may have typed part of its text.
+        let (ax, posted) = (h.screen.ax.clone(), Arc::new(AtomicU64::new(0)));
+        h.screen.react(move |a| {
+            if matches!(
+                a,
+                ifa_screen::fakes::FakeAction::Posted(InputEvent::Unicode(_))
+            ) && posted.fetch_add(1, Ordering::SeqCst) == 2
+            {
+                ax.set_focused(None);
+            }
+        });
+        let obs = h.observe(&session).await;
+        let typing = json!({ "kind": "type", "text": "z".repeat(40), "target": null });
+        assert!(h
+            .call("screen.act", act_params(&session, &obs, &typing))
+            .await
+            .is_err());
+        h.screen.react(|_| {});
+        h.screen.ax.set_focused(Some(h.screen.refs.document));
+        let ev = send_card_now(&h, &session, "n2").await;
+        assert_eq!(ev["typed"]["unlogged"], true, "{ev}");
+        assert!(typed_items(&ev).is_empty());
+        assert!(h.api.confirms().is_click_only("n2"));
+    }
+
+    /// A drop of text onto a field is input the log does not see.
+    #[tokio::test]
+    async fn text_drop_makes_send_card_click_only() {
+        let h = harness();
+        let session = h.start().await;
+        set_doc_value(&h, Some("Bonjour"));
+        let obs = h.observe(&session).await;
+        let doc = node_id(&obs, "Document");
+        let drag = json!({ "kind": "drag", "from": { "kind": "element", "id": doc }, "to": { "kind": "element", "id": doc } });
+        h.call("screen.act", act_params(&session, &obs, &drag))
+            .await
+            .unwrap();
+        let ev = send_card_now(&h, &session, "d1").await;
+        assert_eq!(ev["typed"]["unlogged"], true, "{ev}");
+        assert!(h.api.confirms().is_click_only("d1"));
+    }
+
+    /// A card's token is bound to its snapshot: any action or observe after the card (here a
+    /// `type` that changes the typed log) makes it stale, so it never approves a send whose
+    /// text changed after the owner saw it.
+    #[tokio::test]
+    async fn card_token_stale_after_typed_log_changes() {
+        let h = harness();
+        let session = h.start().await;
+        set_doc_value(&h, Some("ok"));
         let obs = h.observe(&session).await;
         let send = press(node_id(&obs, "Envoyer"));
-        let snapshot = obs["snapshotId"].as_str().unwrap();
-        let mut params = act_params(&session, &obs, &send);
-        params["approval"] = json!(h.click_token("r1", snapshot, &send));
-        h.call("screen.act", params).await.unwrap();
-        let obs = h.observe(&session).await;
-        let ev = card_event(&h, "r2", &obs, &press(node_id(&obs, "Envoyer")));
-        assert!(ev.get("typed").is_none(), "{ev}");
+        let token = h.click_token("r1", obs["snapshotId"].as_str().unwrap(), &send);
+        let doc = node_id(&obs, "Document");
+        let typing = json!({ "kind": "type", "text": "et plus", "target": { "kind": "element", "id": doc } });
+        h.call("screen.act", act_params(&session, &obs, &typing))
+            .await
+            .unwrap();
+        let mut p = act_params(&session, &obs, &send);
+        p["approval"] = json!(token);
+        let err = h.call("screen.act", p).await.unwrap_err();
+        assert_eq!(err.code, -32032);
+        assert!(h.screen.ax.pressed().is_empty());
     }
 
     #[tokio::test]

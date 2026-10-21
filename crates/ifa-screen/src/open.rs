@@ -88,20 +88,39 @@ pub(crate) fn check_open_url(url: &str, rules: &PrivacyRules) -> Result<String> 
     }
 }
 
-/// A host of the local network or the machine itself: private (RFC 1918), loopback,
-/// link-local or unspecified IPv4, `localhost`, `*.localhost` or `*.local`. `host` passed
-/// [`valid_host`].
+/// A host of the local network or the machine itself: private (RFC 1918), shared (CGNAT,
+/// 100.64.0.0/10), loopback, link-local, "this network" (0.0.0.0/8), benchmarking
+/// (198.18.0.0/15), multicast or broadcast IPv4, or a name under a local-only suffix
+/// ([`LOCAL_SUFFIXES`]). `host` passed [`valid_host`] (no IPv6 literal, mapped ones included).
 fn is_local_host(host: &str) -> bool {
     let ascii = idna::domain_to_ascii(host).unwrap_or_default();
     let ascii = ascii.trim_end_matches('.');
     if let Ok(ip) = ascii.parse::<std::net::Ipv4Addr>() {
-        return ip.is_private() || ip.is_loopback() || ip.is_link_local() || ip.is_unspecified();
+        let [a, b, ..] = ip.octets();
+        return ip.is_private()
+            || ip.is_loopback()
+            || ip.is_link_local()
+            || ip.is_multicast()
+            || ip.is_broadcast()
+            || a == 0
+            || (a == 100 && (64..128).contains(&b))
+            || (a == 198 && (18..20).contains(&b));
     }
-    ascii == "localhost"
-        || ascii.ends_with(".localhost")
-        || ascii == "local"
-        || ascii.ends_with(".local")
+    LOCAL_SUFFIXES
+        .iter()
+        .any(|s| ascii == *s || ascii.ends_with(&format!(".{s}")))
 }
+
+/// Names that resolve only on the machine or the local network.
+const LOCAL_SUFFIXES: [&str; 7] = [
+    "localhost",
+    "local",
+    "internal",
+    "lan",
+    "home",
+    "home.arpa",
+    "localdomain",
+];
 
 /// A domain (internationalised names allowed) or a dotted-quad IPv4 address; no IPv6
 /// literal, no percent-encoding, no empty label (one final dot allowed).

@@ -23,8 +23,11 @@ export interface ConfirmCard {
   /** Send card, written by the core: each part shown in its own element, as plain text. */
   place?: { app: string; title: string | null };
   typed?: {
+    /** Live value of the field that will be sent; `null`: not verifiable. */
+    message?: { text: string; chars: number; complete: boolean } | null;
     items: { kind: 'typed' | 'pending'; text: string; chars: number; complete: boolean }[];
     omitted: number;
+    unlogged?: boolean;
   };
 }
 

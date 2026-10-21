@@ -2601,6 +2601,15 @@ fn site_keys_use_the_snapshot_page() {
     let obs = observe(&mut session);
     let (risk, _, _) = session.classify(obs.snapshot_id, &k).unwrap();
     assert_eq!(risk, ActionRisk::Navigate);
+    // The page left YouTube by itself before the key: the key is not sent as navigation.
+    screen
+        .windows
+        .set_url(WebUrl::Url("https://studio.youtube.com/".into()));
+    assert_eq!(
+        session.act(obs.snapshot_id, &k, ActionRisk::Navigate).err(),
+        Some(ScreenError::StaleSnapshot)
+    );
+    assert!(screen.poster.events().is_empty());
 }
 
 #[test]
@@ -2622,6 +2631,18 @@ fn open_url_refuses_local_hosts_and_long_queries() {
         "https://app.localhost/",
         "https://imprimante.local/",
         "https://nas.LOCAL./",
+        "https://100.64.0.1/",
+        "https://100.127.255.254/",
+        "https://0.1.2.3/",
+        "https://198.18.0.1/",
+        "https://224.0.0.1/",
+        "https://255.255.255.255/",
+        "https://[::ffff:127.0.0.1]/",
+        "https://metadata.google.internal/",
+        "https://routeur.lan/",
+        "https://box.home/",
+        "https://nas.home.arpa/",
+        "https://serveur.localdomain/",
         long_query.as_str(),
     ] {
         assert!(invalid(session.open_url(url)), "{url}");
@@ -2632,7 +2653,10 @@ fn open_url_refuses_local_hosts_and_long_queries() {
     for url in [
         max_query.as_str(),
         "https://172.32.0.1/",
+        "https://100.128.0.1/",
         "https://local.example.com/",
+        "https://internal.example.com/",
+        "https://home.example.com/",
         "https://example.com/#q=x",
     ] {
         session.open_url(url).unwrap();
@@ -2693,4 +2717,46 @@ fn open_url_is_printable_ascii_with_a_punycode_host() {
     for b in screen.opener.opened().concat().bytes() {
         assert!((0x21..=0x7e).contains(&b));
     }
+}
+
+#[test]
+fn focused_field_text_reads_only_a_reliable_live_value() {
+    let screen = FakeScreen::new();
+    let mut session = start(&screen);
+    let doc = screen.refs.document;
+    screen.ax.set_value(doc, Some("J'arrive à 15 h"));
+    let obs = observe(&mut session);
+    let text = |s: &ScreenSession| s.focused_field_text(obs.snapshot_id).map(|t| t.to_string());
+    assert_eq!(text(&session).as_deref(), Some("J'arrive à 15 h"));
+    // An empty field (or a web area with no value) cannot be checked.
+    screen.ax.set_value(doc, None);
+    assert_eq!(text(&session), None);
+    screen.ax.set_value(doc, Some("ok"));
+    // Focus on a button, a secret field, nowhere, or in another app: not readable.
+    for focus in [Some(screen.refs.send), Some(screen.refs.password), None] {
+        screen.ax.set_focused(focus);
+        assert_eq!(text(&session), None);
+    }
+    screen.ax.set_focused(Some(doc));
+    screen.ax.set_pid(doc, Some(4242));
+    assert_eq!(text(&session), None);
+    screen.ax.set_pid(doc, Some(FakeScreen::EDITOR_PID));
+    // A field turning secret between the two reads is not read.
+    let mut secret = screen.ax.attrs_of(doc);
+    secret.role = "AXSecureTextField".into();
+    screen.ax.set_attrs_on_value_read(doc, secret);
+    assert_eq!(text(&session), None);
+    // An app where a secret or code was typed: its fields are never read for a card.
+    let screen = FakeScreen::new();
+    screen.ax.set_value(screen.refs.document, Some("482913"));
+    let mut session = start(&screen);
+    let obs = observe(&mut session);
+    assert!(session.focused_field_text(obs.snapshot_id).is_some());
+    session.set_protected(vec![ifa_screen::Protected {
+        pid: FakeScreen::EDITOR_PID,
+        window: None,
+        pages: Vec::new(),
+        frame: None,
+    }]);
+    assert_eq!(session.focused_field_text(obs.snapshot_id), None);
 }

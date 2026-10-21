@@ -488,6 +488,11 @@ impl FakeAx {
         self.elements.lock().unwrap()[e.0 as usize].attrs = attrs;
     }
 
+    /// Value of `e` (`AXValue`), as read when the value is asked for.
+    pub fn set_value(&self, e: AxRef, value: Option<&str>) {
+        self.elements.lock().unwrap()[e.0 as usize].attrs.value = value.map(String::from);
+    }
+
     /// Lecture de `e` en erreur.
     pub fn break_element(&self, e: AxRef) {
         self.elements.lock().unwrap()[e.0 as usize].broken = true;

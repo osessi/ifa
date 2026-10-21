@@ -1015,6 +1015,32 @@ impl ScreenSession {
         self.node_of(r)
     }
 
+    /// Live text of the focused text field (what a send would send), for the owner's card.
+    /// `None` when it cannot be read reliably: focus unknown or in another app, an app where a
+    /// secret or code was typed, not a text input (a web area without a value), a secret or
+    /// uncertain field, or no value (an empty field reads as none too).
+    pub fn focused_field_text(&self, snapshot_id: u64) -> Option<Zeroizing<String>> {
+        let snap = self.snapshot(snapshot_id).ok()?;
+        if self.protected.iter().any(|p| p.pid == snap.app.pid) {
+            return None;
+        }
+        let r = self.b.ax.focused_element().ok()??;
+        if !matches!(self.b.ax.pid_of(r), Ok(Some(pid)) if pid == snap.app.pid) {
+            return None;
+        }
+        let text_input =
+            |a: &AxAttrs| !is_secure(a) && crate::ax::TEXT_INPUT_ROLES.contains(&a.role.as_str());
+        if !text_input(&self.b.ax.attrs(r, false).ok()?) {
+            return None;
+        }
+        // Read again with the value: the element may have changed in between.
+        let full = self.b.ax.attrs(r, true).ok()?;
+        if !text_input(&full) {
+            return None;
+        }
+        full.value.map(Zeroizing::new)
+    }
+
     /// Nœud d'un élément hors instantané (`id` = `u32::MAX`, compté dans une
     /// page web, ancêtres inconnus : `ancestors_truncated`). La valeur n'est lue que pour un bouton
     /// qui n'est pas secret.
@@ -1416,12 +1442,13 @@ impl ScreenSession {
                 };
                 classify_drag(source.as_ref(), node.as_ref())
             }
+            // The page as read now, not at observe time (a site's own keys).
             _ => classify_action(
                 a,
                 node.as_ref(),
                 focused.as_ref(),
                 Some(&snap.app),
-                page_host(&snap.url).as_deref(),
+                page_host(&c.scene.url).as_deref(),
             ),
         };
         if risk > approved {
@@ -1434,7 +1461,7 @@ impl ScreenSession {
             let target = &snap.nodes[id as usize];
             let live = self.live_node_at(snap, c, target)?;
             if classified {
-                let host = page_host(&snap.url);
+                let host = page_host(&c.scene.url);
                 let (risk, _) = classify_action(
                     a,
                     Some(&live),

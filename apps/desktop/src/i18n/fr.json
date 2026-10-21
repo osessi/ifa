@@ -50,6 +50,9 @@
       "send": {
         "app": "Application",
         "window": "Fenêtre",
+        "message": "Message",
+        "unverifiable": "contenu non vérifiable",
+        "unlogged": "D’autres saisies ne sont pas affichées.",
         "typed": "Texte tapé",
         "pending": "Texte à taper",
         "omitted": "+{count} textes précédents non affichés",

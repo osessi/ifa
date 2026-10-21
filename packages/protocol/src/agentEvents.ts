@@ -51,11 +51,17 @@ export const agentEventSchema = z.discriminatedUnion('kind', [
     /** Send card (core-written only, brain values dropped): where the send happens. */
     place: z.object({ app: z.string(), title: z.string().nullable() }).optional(),
     /**
-     * Texts Ifa typed there (`typed`) and the one this action types (`pending`); `complete`
-     * false when shown elided or cleaned (`chars`: full length); `omitted`: older texts not kept.
+     * `message`: the live value of the field that will be sent (`null`: not verifiable). Then
+     * texts Ifa typed there (`typed`) and the one this action types (`pending`); `complete`
+     * false when shown elided or cleaned (`chars`: full length); `omitted`: older texts not kept;
+     * `unlogged`: other input (keys, paste, drop) reached the field and is not shown.
      */
     typed: z
       .object({
+        message: z
+          .object({ text: z.string(), chars: z.number().int().nonnegative(), complete: z.boolean() })
+          .nullable()
+          .optional(),
         items: z.array(
           z.object({
             kind: z.enum(['typed', 'pending']),
@@ -65,6 +71,7 @@ export const agentEventSchema = z.discriminatedUnion('kind', [
           }),
         ),
         omitted: z.number().int().nonnegative(),
+        unlogged: z.boolean().optional(),
       })
       .optional(),
   }),

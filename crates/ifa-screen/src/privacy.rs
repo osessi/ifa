@@ -1113,7 +1113,13 @@ fn url_param(rest: &str) -> Option<String> {
 
 /// Google account control pages (forwarding addresses, OAuth grants: classic injection
 /// goals): any page of these hosts (or their subdomains), refused like password pages.
-const SENSITIVE_ACCOUNT_HOSTS: [&str; 1] = ["myaccount.google.com"];
+const SENSITIVE_ACCOUNT_HOSTS: [&str; 2] = ["myaccount.google.com", "passwords.google.com"];
+/// Hosts whose pages are sensitive when the path holds the given route (OAuth consent, whose
+/// button is often « Continuer »).
+const SENSITIVE_ACCOUNT_PATHS: [(&str, &str); 2] = [
+    ("accounts.google.com", "/o/oauth2"),
+    ("accounts.google.com", "/signin/oauth"),
+];
 /// Hosts whose pages are sensitive when the fragment starts with the given route (Gmail
 /// settings: `#settings/fwdandpop`…).
 const SENSITIVE_ACCOUNT_FRAGMENTS: [(&str, &str); 1] = [("mail.google.com", "settings")];
@@ -1149,8 +1155,9 @@ fn is_sensitive_page(url: &str) -> bool {
                 .any(|seg| SENSITIVE_SETTINGS.iter().any(|p| seg.starts_with(p))))
 }
 
-/// `http(s)` page of [`SENSITIVE_ACCOUNT_HOSTS`], or of [`SENSITIVE_ACCOUNT_FRAGMENTS`] with
-/// that fragment (percent-decoded first). `lower`: the address in lower case.
+/// `http(s)` page of [`SENSITIVE_ACCOUNT_HOSTS`], of [`SENSITIVE_ACCOUNT_PATHS`] with that
+/// route in its path, or of [`SENSITIVE_ACCOUNT_FRAGMENTS`] with that fragment (each
+/// percent-decoded first). `lower`: the address in lower case.
 fn is_account_page(lower: &str) -> bool {
     if !(lower.starts_with("https://") || lower.starts_with("http://")) {
         return false;
@@ -1161,6 +1168,20 @@ fn is_account_page(lower: &str) -> bool {
     if SENSITIVE_ACCOUNT_HOSTS
         .iter()
         .any(|h| host_matches(host, h))
+    {
+        return true;
+    }
+    let after_host = lower.split_once("://").map_or("", |(_, r)| r);
+    let path = after_host
+        .find('/')
+        .map_or("", |i| &after_host[i..])
+        .split(['?', '#'])
+        .next()
+        .unwrap_or_default();
+    let path = percent_decode(path).unwrap_or_else(|| path.to_string());
+    if SENSITIVE_ACCOUNT_PATHS
+        .iter()
+        .any(|(h, route)| host_matches(host, h) && path.contains(route))
     {
         return true;
     }

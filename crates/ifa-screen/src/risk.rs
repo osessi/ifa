@@ -56,6 +56,7 @@ pub const FINANCIAL_WORDS: &[(&str, &str)] = &[
     // Argent envoyé.
     ("virement", "transfer"),
     ("transférer", "transfer"),
+    ("transférez", "transfer"),
     ("transfer", "transfer"),
     ("send money", "transfer"),
     // Suppression sans retour.
@@ -82,6 +83,7 @@ pub const CONSEQUENTIAL_WORDS: &[(&str, &str)] = &[
     ("publiez", "post"),
     ("republier", "post"),
     ("poster", "post"),
+    ("postez", "post"),
     ("partager", "post"),
     ("partagez", "post"),
     ("post", "post"),
@@ -92,11 +94,14 @@ pub const CONSEQUENTIAL_WORDS: &[(&str, &str)] = &[
     ("valider", "submit"),
     ("validez", "submit"),
     ("soumettre", "submit"),
+    ("soumettez", "submit"),
     ("confirmer", "submit"),
     ("confirmez", "submit"),
     ("s'abonner", "submit"),
     ("réserver", "submit"),
+    ("réservez", "submit"),
     ("signer", "submit"),
+    ("signez", "submit"),
     ("submit", "submit"),
     ("confirm", "submit"),
     ("subscribe", "submit"),
@@ -106,7 +111,9 @@ pub const CONSEQUENTIAL_WORDS: &[(&str, &str)] = &[
     ("supprimer", "delete"),
     ("supprimez", "delete"),
     ("effacer", "delete"),
+    ("effacez", "delete"),
     ("retirer", "delete"),
+    ("retirez", "delete"),
     ("désinstaller", "delete"),
     ("delete", "delete"),
     ("remove", "delete"),
@@ -119,16 +126,26 @@ pub const CONSEQUENTIAL_WORDS: &[(&str, &str)] = &[
     ("archive", "delete"),
     // Settings and account control (a forwarding address, an OAuth grant).
     ("enregistrer", "submit"),
+    ("enregistrez", "submit"),
     ("appliquer", "submit"),
+    ("appliquez", "submit"),
     ("save", "submit"),
     ("apply", "submit"),
     ("autoriser", "grant"),
+    ("autorisez", "grant"),
     ("accorder", "grant"),
+    ("accordez", "grant"),
+    // Invitations and consent.
+    ("accepter", "grant"),
+    ("acceptez", "grant"),
+    ("accept", "grant"),
     ("allow", "grant"),
     ("grant", "grant"),
     // Reports, blocks and reactions others see.
     ("signaler", "report"),
+    ("signalez", "report"),
     ("bloquer", "report"),
+    ("bloquez", "report"),
     ("quitter le groupe", "report"),
     ("report", "report"),
     ("block", "report"),
@@ -137,13 +154,16 @@ pub const CONSEQUENTIAL_WORDS: &[(&str, &str)] = &[
     ("like", "post"),
 ];
 
-/// Single keys (format of [`parse_shortcut`]) that only drive a site's player, by host (and
-/// its subdomains): with the focus outside a text field on that host they are navigation;
-/// everywhere else they stay shortcuts of unknown effect.
-pub const SITE_HARMLESS_KEYS: &[(&str, &[&str])] = &[(
-    "youtube.com",
-    &["k", "space", "j", "l", "m", "f", "c", "shift+n", "shift+p"],
-)];
+/// Single keys (format of [`parse_shortcut`]) that only drive a site's player, by exact host
+/// (YouTube Studio and other subdomains have shortcuts of their own): with the focus outside a
+/// text field on that host they are navigation; everywhere else they stay shortcuts of unknown
+/// effect.
+pub const SITE_HARMLESS_KEYS: &[(&str, &[&str])] = &[
+    ("www.youtube.com", YOUTUBE_PLAYER_KEYS),
+    ("m.youtube.com", YOUTUBE_PLAYER_KEYS),
+];
+
+const YOUTUBE_PLAYER_KEYS: &[&str] = &["k", "space", "j", "l", "m", "f", "c", "shift+n", "shift+p"];
 
 /// Libellés d'une cible de dépôt qui supprime (corbeille, dossier des
 /// éléments supprimés) ou envoie (AirDrop) ce qu'on y glisse, avec le code
@@ -706,10 +726,11 @@ fn classify_key(
     shortcut(matched)
 }
 
-/// `mods`+`key` is one of the [`SITE_HARMLESS_KEYS`] of `host` (or a parent domain).
+/// `mods`+`key` is one of the [`SITE_HARMLESS_KEYS`] of exactly `host`.
 fn is_site_harmless_key(host: &str, mods: crate::input::Modifiers, key: KeyName) -> bool {
+    let host = host.trim_end_matches('.');
     SITE_HARMLESS_KEYS.iter().any(|(site, keys)| {
-        crate::privacy::host_matches(host, site)
+        host.eq_ignore_ascii_case(site)
             && keys
                 .iter()
                 .any(|k| parse_shortcut(k).is_ok_and(|s| s.mods == mods && s.key == key))

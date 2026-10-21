@@ -1609,6 +1609,11 @@ fn account_pages_refused() {
         "https://mail.google.com/mail/u/1/?ui=2#Settings/filters",
         "https://mail.google.com/mail/u/0/#%73ettings/accounts",
         "view-source:https://myaccount.google.com/security",
+        "https://passwords.google.com/",
+        "https://passwords.google.com/options?ep=1",
+        "https://accounts.google.com/o/oauth2/v2/auth?client_id=x",
+        "https://accounts.google.com/signin/oauth/consent?authuser=0",
+        "https://accounts.google.com/%73ignin/oauth/id",
     ] {
         assert_eq!(
             verdict(&wins, Some(&browser()), Some(url), &rules(), SCREEN),
@@ -1621,6 +1626,8 @@ fn account_pages_refused() {
         "https://mail.google.com/mail/u/0/#search/settings",
         "https://www.google.com/search?q=myaccount.google.com",
         "https://exemple.org/#settings",
+        "https://accounts.google.com/ServiceLogin",
+        "https://example.org/o/oauth2/auth",
     ] {
         assert_eq!(
             verdict(&wins, Some(&browser()), Some(url), &rules(), SCREEN),

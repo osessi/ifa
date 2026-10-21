@@ -182,7 +182,13 @@ export function SendDetails({ card }: { card: ConfirmCard }) {
   const t = fr.bubble.confirm.send;
   if (!card.place && !card.typed) return null;
   const omitted = card.typed?.omitted ?? 0;
-  const partial = omitted > 0 || (card.typed?.items.some((i) => !i.complete) ?? false);
+  const message = card.typed?.message;
+  const unlogged = card.typed?.unlogged === true;
+  const partial =
+    omitted > 0 ||
+    unlogged ||
+    (card.typed != null && !message?.complete) ||
+    (card.typed?.items.some((i) => !i.complete) ?? false);
   return (
     <div className="confirm-send">
       <dl>
@@ -198,6 +204,19 @@ export function SendDetails({ card }: { card: ConfirmCard }) {
             <dd>{card.place.title}</dd>
           </div>
         )}
+        {card.typed && (
+          <div>
+            <dt>{t.message}</dt>
+            {message ? (
+              <dd>
+                <q>{message.text}</q>
+                {!message.complete && <span className="note"> {fmt(t.cut, { chars: String(message.chars) })}</span>}
+              </dd>
+            ) : (
+              <dd>{t.unverifiable}</dd>
+            )}
+          </div>
+        )}
         {card.typed?.items.map((item, i) => (
           <div key={i}>
             <dt>{item.kind === 'pending' ? t.pending : t.typed}</dt>
@@ -209,6 +228,7 @@ export function SendDetails({ card }: { card: ConfirmCard }) {
         ))}
       </dl>
       {omitted > 0 && <p className="note">{fmt(t.omitted, { count: String(omitted) })}</p>}
+      {unlogged && <p className="note">{t.unlogged}</p>}
       {partial && <p className="note">{t.clickOnly}</p>}
     </div>
   );
