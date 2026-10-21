@@ -451,10 +451,16 @@ describe('createCloudModel', () => {
     });
   });
 
+  const visionClient = (model: MockLanguageModelV4) =>
+    createCloudModel({ provider: 'anthropic', modelId: 'mock-model', apiKey: 'test-key-0000000000', vision: true }, { model });
+  const imageRequest = (mime: string, data: string) =>
+    request({ messages: [{ role: 'user', content: [{ type: 'image', mime: mime as 'image/jpeg', data }] }] });
+  const done = () => streaming([{ type: 'finish', usage: USAGE, finishReason: { unified: 'stop', raw: undefined } }]);
+
   it('image_part_forwarded_to_sdk', async () => {
-    const { model, calls } = streaming([{ type: 'finish', usage: USAGE, finishReason: { unified: 'stop', raw: undefined } }]);
+    const { model, calls } = done();
     const data = Buffer.from([0xff, 0xd8, 0xff, 0xd9]).toString('base64');
-    await cloud(model).complete(
+    await visionClient(model).complete(
       request({
         messages: [{ role: 'user', content: [{ type: 'text', text: 'what is on screen?' }, { type: 'image', mime: 'image/jpeg', data }] }],
       }),
@@ -464,22 +470,41 @@ describe('createCloudModel', () => {
     const parts = user.content as { type: string; mediaType?: string; data?: unknown }[];
     expect(parts[0]).toEqual({ type: 'text', text: 'what is on screen?' });
     expect(parts[1]).toMatchObject({ type: 'file', mediaType: 'image/jpeg' });
-    // The SDK may hand the provider base64 or bytes; either way it is the same image.
-    const sent = parts[1]!.data as { type?: string; data?: unknown } | string | Uint8Array;
-    const raw = typeof sent === 'object' && sent !== null && 'data' in sent && !(sent instanceof Uint8Array) ? sent.data : sent;
-    const bytes = typeof raw === 'string' ? Buffer.from(raw, 'base64') : Buffer.from(raw as Uint8Array);
-    expect([...bytes]).toEqual([0xff, 0xd8, 0xff, 0xd9]);
+    // Bytes, never a string the SDK could read as a URL.
+    const sent = parts[1]!.data as { type?: string; data?: unknown } | Uint8Array;
+    const raw = sent instanceof Uint8Array ? sent : sent.data;
+    expect(raw).toBeInstanceOf(Uint8Array);
+    expect([...(raw as Uint8Array)]).toEqual([0xff, 0xd8, 0xff, 0xd9]);
   });
 
-  it('oversized_image_is_refused_before_sending', async () => {
-    const { model, calls } = streaming([{ type: 'finish', usage: USAGE, finishReason: { unified: 'stop', raw: undefined } }]);
-    const data = Buffer.alloc(MAX_IMAGE_BYTES + 1).toString('base64');
+  it('non_vision_client_refuses_images', async () => {
+    const { model, calls } = done();
     const error = await cloud(model)
-      .complete(request({ messages: [{ role: 'user', content: [{ type: 'image', mime: 'image/png', data }] }] }))
+      .complete(imageRequest('image/jpeg', 'AAAA'))
       .catch((e: unknown) => e);
     expect(error).toBeInstanceOf(ModelError);
     expect((error as ModelError).code).toBe('provider');
     expect(calls).toHaveLength(0);
+  });
+
+  it('malformed_image_parts_are_refused_before_sending', async () => {
+    const { model, calls } = done();
+    const client = visionClient(model);
+    const refused = async (mime: string, data: string) => {
+      const error = await client.complete(imageRequest(mime, data)).catch((e: unknown) => e);
+      expect(error, `${mime} ${data.slice(0, 20)}`).toBeInstanceOf(ModelError);
+      return error as ModelError;
+    };
+    expect((await refused('image/png', Buffer.alloc(MAX_IMAGE_BYTES + 1).toString('base64'))).message).toBe('image trop lourde');
+    await refused('image/gif', 'AAAA');
+    await refused('image/jpeg', 'https://example.com/a.jpg');
+    await refused('image/jpeg', 'AAA');
+    await refused('image/jpeg', 'AA=A');
+    await refused('image/jpeg', '');
+    expect(calls).toHaveLength(0);
+    // Exactly the limit is accepted.
+    await client.complete(imageRequest('image/png', Buffer.alloc(MAX_IMAGE_BYTES).toString('base64')));
+    expect(calls).toHaveLength(1);
   });
 });
 
@@ -502,6 +527,16 @@ describe('visionReady', () => {
     ).toEqual({ ok: false, code: 'model_without_vision' });
     expect(visionReady(settings({ 'models.roles': { ...roles, vision: null } }), allKeys)).toEqual({ ok: false, code: 'no_vision_model' });
     expect(visionReady(settings({}), allKeys)).toEqual({ ok: false, code: 'no_vision_model' });
+  });
+
+  it('local_only_needs_an_offline_vision_model', () => {
+    const roles = applyPreset('economique');
+    expect(visionReady(settings({ 'models.roles': roles }), allKeys, { localOnly: true })).toEqual({ ok: false, code: 'vision_online_only' });
+    const custom = { provider: 'ollama', model: 'qwen-vl', tools: true, vision: true };
+    const local = { ...roles, vision: { provider: 'ollama', model: 'qwen-vl' } };
+    expect(visionReady(settings({ 'models.roles': local, 'models.custom': [custom] }), allKeys, { localOnly: true })).toMatchObject({
+      ok: true,
+    });
   });
 
   it('qwen37_flash_is_vision_ready', () => {

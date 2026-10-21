@@ -2,7 +2,9 @@ import { presetSettingSchema, type PresetSetting } from '@ifa/protocol';
 import type { ProviderId } from '../secrets/providers.js';
 import type { SettingsReader } from '../tools/types.js';
 import { PRESETS, catalogEntry, type PresetId } from './catalog.js';
-import { modelInfo, readCustomModels, roleChoiceSchema, type CustomModel } from './custom.js';
+import { modelInfo, readCustomModels, roleChoiceSchema, visionCapable, type CustomModel } from './custom.js';
+
+export { visionCapable };
 import type { CloudRole, ModelInfo, Role, RoleChoice, RolesConfig } from './types.js';
 
 export type { PresetSetting };
@@ -56,15 +58,6 @@ export function resolveRole(role: Role, roles: RolesConfig, custom: CustomModel[
     case 'local_simple':
       return none('local_simple');
   }
-}
-
-/**
- * May this model receive images? A catalog model must declare image input and be listed for the
- * `vision` role; a custom model must carry its `vision` flag; other and local models never.
- */
-export function visionCapable(info: ModelInfo): boolean {
-  if (info.source === 'catalog') return info.vision && (catalogEntry(info.model, info.provider)?.roles.includes('vision') ?? false);
-  return info.source === 'custom' && info.vision;
 }
 
 /** Résolution d'après les réglages du moment : un changement de rôle vaut dès l'appel suivant. */

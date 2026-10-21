@@ -568,6 +568,23 @@ describe('conversation', () => {
     });
   });
 
+  it('image_in_messages_forces_vision', async () => {
+    const vision = new FakeModel([say('Je vois une fenêtre.')]);
+    const general = new FakeModel([say('jamais')]);
+    const h = setup(general, { cloud: { [GENERAL]: general, [`dashscope/${ECO.vision!.model}`]: vision } });
+    const now = Date.now();
+    const conv = createConversation(h.db, 'text', now);
+    // A row written without the placeholder (as an older build could have): still routed to vision.
+    const image: ChatMessage = { role: 'user', content: [{ type: 'image', mime: 'image/jpeg', data: 'AAAA' }] };
+    h.db.raw
+      .prepare('INSERT INTO messages (conversation_id, ts, role, content_json, tainted, local_only) VALUES (?, ?, ?, ?, 0, 0)')
+      .run(conv, now, 'user', JSON.stringify(image));
+    await h.run('et maintenant ?', { conversationId: conv });
+    expect(general.requests).toHaveLength(0);
+    expect(vision.requests).toHaveLength(1);
+    expect(h.created.find((c) => c.provider === 'dashscope')).toMatchObject({ vision: true });
+  });
+
   it('sanitize_drops_unanswered_calls', () => {
     const f = { ts: 0, tainted: false, localOnly: false };
     const out = sanitizeHistory([

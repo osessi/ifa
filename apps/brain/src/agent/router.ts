@@ -39,18 +39,25 @@ export function modelOnline(info: ModelInfo, settings?: SettingsReader): boolean
   return true;
 }
 
-export type VisionReady = { ok: true; choice: RoleChoice } | { ok: false; code: 'no_vision_model' | 'model_without_vision' | 'no_key' };
+export type VisionReady =
+  | { ok: true; choice: RoleChoice }
+  | { ok: false; code: 'no_vision_model' | 'model_without_vision' | 'vision_online_only' | 'no_key' };
 
 /**
  * Can the `vision` role receive a screen image? Same rule as `route()` (`visionCapable`), plus
- * its key present.
+ * its key present. `localOnly`: the image holds local-only data, so the model must be offline.
  */
-export function visionReady(settings: SettingsReader, keyPresent: (ref: KeyRef) => boolean): VisionReady {
+export function visionReady(
+  settings: SettingsReader,
+  keyPresent: (ref: KeyRef) => boolean,
+  opts: { localOnly?: boolean } = {},
+): VisionReady {
   const choice = readRolesConfig(settings).vision;
   if (!choice) return { ok: false, code: 'no_vision_model' };
   const info = modelInfo(choice, readCustomModels(settings));
   if (!info) return { ok: false, code: 'no_vision_model' };
   if (!visionCapable(info)) return { ok: false, code: 'model_without_vision' };
+  if (opts.localOnly && modelOnline(info, settings)) return { ok: false, code: 'vision_online_only' };
   const ref = keyRefOf(info);
   if (ref !== null && !keyPresent(ref)) return { ok: false, code: 'no_key' };
   return { ok: true, choice };
@@ -232,6 +239,7 @@ export class ModelClients {
       modelId: info.model,
       apiKey: resolved?.key ?? null,
       keyOrigin: resolved?.origin ?? null,
+      vision: visionCapable(info),
       ...(baseUrl !== undefined ? { baseUrl } : {}),
     };
     const client = this.deps.create

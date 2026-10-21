@@ -15,6 +15,7 @@ import {
   MAX_IMAGE_BYTES,
   ModelError,
   type ChatMessage,
+  type ContentPart,
   type CompleteRequest,
   type CompleteResult,
   type ModelClient,
@@ -34,6 +35,8 @@ export interface CloudModelConfig {
    * personnalisés à clé : la clé n'est jamais envoyée à une autre origine.
    */
   keyOrigin?: string | null;
+  /** The model accepts images (`visionCapable`); otherwise an image part is refused. Default false. */
+  vision?: boolean;
 }
 
 export interface CloudModelDeps {
@@ -88,7 +91,7 @@ export function createCloudModel(cfg: CloudModelConfig, deps: CloudModelDeps = {
     online,
     async complete(req: CompleteRequest): Promise<CompleteResult> {
       try {
-        return await run(sdkModel(), req);
+        return await run(sdkModel(), req, cfg.vision ?? false);
       } catch (e) {
         if (req.signal.aborted) throw req.signal.reason ?? e;
         throw toModelError(e);
@@ -112,11 +115,13 @@ export function refuseRedirects(base?: typeof fetch): typeof fetch {
   }) as typeof fetch;
 }
 
-async function run(model: LanguageModel, req: CompleteRequest): Promise<CompleteResult> {
+async function run(model: LanguageModel, req: CompleteRequest, vision: boolean): Promise<CompleteResult> {
+  // Converted first: an invalid or unexpected image fails before any request.
+  const messages = req.messages.map((m) => toModelMessage(m, vision));
   const result = streamText({
     model,
     instructions: req.system,
-    messages: req.messages.map(toModelMessage),
+    messages,
     tools: toToolSet(req.tools),
     toolChoice: 'auto',
     maxOutputTokens: req.maxOutputTokens,
@@ -176,18 +181,28 @@ function mapFinish(reason: string): CompleteResult['finish'] {
   }
 }
 
-function toModelMessage(message: ChatMessage): ModelMessage {
+const BASE64_RE = /^(?:[A-Za-z0-9+/]{4})*(?:[A-Za-z0-9+/]{2}==|[A-Za-z0-9+/]{3}=)?$/;
+const IMAGE_MIMES: ReadonlySet<string> = new Set(['image/jpeg', 'image/png']);
+
+/** Image part checked at runtime and decoded to bytes (a string could be read as a URL by the SDK). */
+function imagePart(part: Extract<ContentPart, { type: 'image' }>, vision: boolean) {
+  if (!vision) throw new ModelError('provider', 'ce modèle ne voit pas les images');
+  if (!IMAGE_MIMES.has(part.mime)) throw new ModelError('provider', 'format d’image refusé');
+  if (part.data.length === 0 || !BASE64_RE.test(part.data)) throw new ModelError('provider', 'image illisible');
+  // Length check before decoding: never allocate for an oversized string.
+  if ((part.data.length / 4) * 3 > MAX_IMAGE_BYTES + 2) throw new ModelError('provider', 'image trop lourde');
+  const bytes = Buffer.from(part.data, 'base64');
+  if (bytes.length > MAX_IMAGE_BYTES) throw new ModelError('provider', 'image trop lourde');
+  return { type: 'image' as const, image: new Uint8Array(bytes), mediaType: part.mime };
+}
+
+function toModelMessage(message: ChatMessage, vision: boolean): ModelMessage {
   switch (message.role) {
     case 'user':
       if (typeof message.content === 'string') return { role: 'user', content: message.content };
       return {
         role: 'user',
-        content: message.content.map((part) => {
-          if (part.type === 'text') return part;
-          // base64 length → decoded size, so an oversized image is refused before any request.
-          if (Math.floor((part.data.length * 3) / 4) > MAX_IMAGE_BYTES) throw new ModelError('provider', 'image too large');
-          return { type: 'image' as const, image: part.data, mediaType: part.mime };
-        }),
+        content: message.content.map((part) => (part.type === 'text' ? part : imagePart(part, vision))),
       };
     case 'assistant':
       return {

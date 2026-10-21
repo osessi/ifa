@@ -13,6 +13,7 @@ import { classify as classifyLocal, type Route } from '../models/local/classifie
 import { LocalLlama } from '../models/local/llama.js';
 import { readRolesConfig, resolveRole } from '../models/roles.js';
 import {
+  hasImage,
   ModelError,
   type ChatMessage,
   type CompleteResult,
@@ -186,7 +187,8 @@ export async function runTurn(turn: Turn, deps: LoopDeps): Promise<TurnResult> {
   const settings = deps.settings ?? settingsFromDb(db);
   const emit = (ev: AgentEvent) => deps.emit({ ...ev, turnId: turn.turnId } as AgentEventMessage);
   const timeouts = deps.modelTimeoutMs ?? { cloud: MODEL_TIMEOUT_CLOUD_MS, local: MODEL_TIMEOUT_LOCAL_MS };
-  const needsVision = turn.needsVision ?? false;
+  // An image anywhere in the messages forces the vision role, whatever the turn declared.
+  const needsVision = () => (turn.needsVision ?? false) || hasImage(messages);
 
   // Annulé : les confirmations du tour sont fermées tout de suite (refus).
   const onAbort = () => deps.broker.cancelTurn(turn.turnId);
@@ -227,13 +229,13 @@ export async function runTurn(turn: Turn, deps: LoopDeps): Promise<TurnResult> {
 
   try {
     env = await routeEnv();
-    let active = await select(await route({ localOnly: taint.localOnly, needsVision }, env));
+    let active = await select(await route({ localOnly: taint.localOnly, needsVision: needsVision() }, env));
 
     for (;;) {
       if (signal.aborted) return cancelled();
       // Une donnée réservée au local est entrée dans le tour : plus aucun modèle en ligne.
       if (taint.localOnly && active.client.online) {
-        active = await select(await route({ localOnly: true, needsVision }, env));
+        active = await select(await route({ localOnly: true, needsVision: needsVision() }, env));
       }
       const isLocal = active.client.kind === 'local';
       if (steps >= (isLocal ? MAX_STEPS_LOCAL : MAX_STEPS_CLOUD)) {
@@ -342,7 +344,7 @@ export async function runTurn(turn: Turn, deps: LoopDeps): Promise<TurnResult> {
   async function routeEnv(): Promise<RouteEnv> {
     const roles = readRolesConfig(settings);
     const present = new Map<KeyRef, boolean>();
-    const slots = turn.needsVision ? (['general', 'complex', 'vision'] as const) : (['general', 'complex'] as const);
+    const slots = needsVision() ? (['general', 'complex', 'vision'] as const) : (['general', 'complex'] as const);
     for (const slot of slots) {
       const choice = roles[slot];
       const info = choice ? modelInfo(choice, custom) : null;

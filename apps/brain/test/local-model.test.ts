@@ -329,6 +329,7 @@ describe('LocalLlama', () => {
       .catch((e: unknown) => e);
     expect(error).toBeInstanceOf(ModelError);
     expect((error as ModelError).code).toBe('provider');
+    expect((error as ModelError).message).toBe('le modèle local ne voit pas les images');
     expect(fake.calls).toEqual([]);
   });
 

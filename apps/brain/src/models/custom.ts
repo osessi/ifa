@@ -1,7 +1,7 @@
 import { z } from 'zod';
 import { CUSTOM_PROVIDER_SLUG_RE, PROVIDER_IDS, type ProviderId } from '../secrets/providers.js';
 import type { SettingsReader } from '../tools/types.js';
-import { CATALOG } from './catalog.js';
+import { CATALOG, catalogEntry } from './catalog.js';
 import { createCloudModel, type CloudModelDeps } from './cloud.js';
 import { baseUrlFor, isAllowedBaseUrl } from './providers.js';
 import type { SecretEntry } from '../secrets/store.js';
@@ -113,6 +113,15 @@ export function availableModels(custom: CustomModel[]): ModelInfo[] {
 }
 
 /**
+ * May this model receive images? A catalog model must declare image input and be listed for the
+ * `vision` role; a custom model must carry its `vision` flag; other and local models never.
+ */
+export function visionCapable(info: ModelInfo): boolean {
+  if (info.source === 'catalog') return info.vision && (catalogEntry(info.model, info.provider)?.roles.includes('vision') ?? false);
+  return info.source === 'custom' && info.vision;
+}
+
+/**
  * Fiche d'un choix : modèle personnalisé, sinon catalogue, sinon « autre modèle » sans fiche
  * (outils supposés, image non : une image n'est jamais envoyée sans capacité déclarée ; coût
  * inconnu). Un point d'accès compatible OpenAI sans fiche n'est pas utilisable.
@@ -199,6 +208,7 @@ export async function modelClientFor(
       modelId: info.model,
       apiKey: resolved?.key ?? null,
       keyOrigin: resolved?.origin ?? null,
+      vision: visionCapable(info),
       ...(baseUrl !== undefined ? { baseUrl } : {}),
     },
     deps,

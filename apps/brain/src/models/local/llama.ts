@@ -316,7 +316,7 @@ export function toolCallInText(text: string, tools: ToolDef[]): { functionName: 
 }
 
 const textOf = (part: ContentPart): string => {
-  if (part.type === 'image') throw new ModelError('provider', 'the local model cannot see images');
+  if (part.type === 'image') throw new ModelError('provider', 'le modèle local ne voit pas les images');
   return part.text;
 };
 
