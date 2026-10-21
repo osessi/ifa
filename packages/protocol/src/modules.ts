@@ -1,4 +1,5 @@
 import { z } from 'zod';
+import { riskSchema } from './agentEvents.js';
 
 /** Modules (« Bô », step 9): slugs, permissions and what the owner fills in to add one. */
 
@@ -10,7 +11,11 @@ const pathSchema = z.string().min(1).max(1024);
 
 /** Absolute paths (`~` allowed). */
 export const modulePermissionsSchema = z.object({
-  network: z.union([z.literal('none'), z.literal('any'), z.object({ hosts: z.array(z.string().min(1).max(253)).max(16) })]),
+  network: z.union([
+    z.literal('none'),
+    z.literal('any'),
+    z.object({ hosts: z.array(z.string().min(1).max(253)).max(16) }),
+  ]),
   read: z.array(pathSchema).max(8),
   write: z.array(pathSchema).max(8),
 });
@@ -68,3 +73,64 @@ export const moduleDraftSchema = z.discriminatedUnion('kind', [
 ]);
 export type ModuleDraft = z.infer<typeof moduleDraftSchema>;
 export type ModuleKind = ModuleDraft['kind'];
+
+/** A tool a module's server announced, as the install card shows it (description and schema already sanitized). */
+export const discoveredToolSchema = z.object({
+  name: z.string().min(1).max(128),
+  description: z.string().max(300),
+  inputSchema: z.record(z.string(), z.unknown()),
+  annotations: z.object({ readOnly: z.boolean().optional(), destructive: z.boolean().optional() }),
+  warnings: z.array(z.string()),
+});
+export type DiscoveredTool = z.infer<typeof discoveredToolSchema>;
+
+/** A TypeScript module's `module.json`, summarized for the install card. */
+export const manifestSummarySchema = z.object({
+  name: nameSchema,
+  version: z.string().min(1).max(32),
+  permissions: modulePermissionsSchema,
+});
+export type ManifestSummary = z.infer<typeof manifestSummarySchema>;
+
+export const discoverySchema = z.object({
+  tools: z.array(discoveredToolSchema).max(64),
+  manifest: manifestSummarySchema.nullable(),
+  warnings: z.array(z.string()),
+});
+export type Discovery = z.infer<typeof discoverySchema>;
+
+/** What the owner approved on the install card. */
+export const installApprovalSchema = z.object({
+  tools: z
+    .array(
+      z.object({
+        name: z.string().min(1).max(128),
+        exposed: z.boolean(),
+        risk: riskSchema,
+        description: z.string().min(1).max(300),
+      }),
+    )
+    .max(64),
+  permissions: modulePermissionsSchema,
+  sourcePolicy: z.enum(['online', 'local', 'refuse']),
+});
+export type InstallApproval = z.infer<typeof installApprovalSchema>;
+
+export const moduleViewSchema = z.object({
+  id: z.string().min(1).max(64),
+  kind: z.enum(['mcp_stdio', 'mcp_http', 'ts', 'builtin']),
+  name: nameSchema,
+  enabled: z.boolean(),
+  builtin: z.boolean(),
+  permissions: modulePermissionsSchema,
+  tools: z.array(
+    z.object({
+      exposedName: z.string().min(1).max(64),
+      name: z.string().min(1).max(128),
+      risk: riskSchema,
+      pinned: z.enum(['ok', 'changed', 'new']),
+    }),
+  ),
+  status: z.enum(['idle', 'running', 'failed', 'disabled', 'needs_approval']),
+});
+export type ModuleView = z.infer<typeof moduleViewSchema>;

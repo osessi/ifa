@@ -119,6 +119,32 @@ export const coreMethods = {
       expiresAt: z.number().int().nullable(),
     }),
   },
+  // Builtin trigger actions (step 9): open the microphone as after the wake word, stop speaking or listening,
+  // open the ask field, open the daily panel.
+  'voice.listen': { params: noParams, result: ok },
+  'voice.stop': { params: noParams, result: ok },
+  'ui.ask_open': { params: noParams, result: ok },
+  'ui.panel_open': { params: noParams, result: ok },
+  /**
+   * Apps and folders the event automations wait on. The core forwards `system.app_activated` only for these bundle
+   * ids and `system.file_added` only for accepted folders; it never prompts (a folder the owner has not picked is
+   * `needs_pick`).
+   */
+  'events.watch': {
+    params: z.object({ apps: z.array(z.string().min(1).max(255)).max(16), folders: z.array(z.string().min(1).max(1024)).max(8) }).strict(),
+    result: z.object({
+      ok: z.literal(true),
+      folders: z.array(
+        z.object({
+          path: z.string(),
+          ok: z.boolean(),
+          reason: z
+            .enum(['needs_pick', 'access_denied', 'other_apps_data', 'external_volume', 'denied_path', 'missing', 'not_folder'])
+            .optional(),
+        }),
+      ),
+    }),
+  },
   'system.open': {
     params: z.object({
       target: z.discriminatedUnion('kind', [

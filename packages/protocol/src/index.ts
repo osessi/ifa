@@ -9,3 +9,4 @@ export * from './models.js';
 export * from './voiceEvent.js';
 export * from './memory.js';
 export * from './modules.js';
+export * from './triggers.js';
