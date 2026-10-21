@@ -1,45 +1,46 @@
-# Génération des fixtures audio de la chaîne vocale
+# Generating the voice pipeline's audio fixtures
 
-Les fichiers de `crates/ifa-voice/tests/fixtures/` sont produits par
-`scripts/gen-voice-fixtures.py`. Ils sont versionnés ; on ne les régénère que si la liste
-des fixtures change.
+The files in `crates/ifa-voice/tests/fixtures/` are produced by
+`scripts/gen-voice-fixtures.py`. They are versioned; they are only regenerated if the list
+of fixtures changes.
 
-## Prérequis
+## Prerequisites
 
-- Un environnement Python avec `kokoro-onnx`, `piper-tts`, `numpy` et `soundfile`
-  (le venv `spikes/voice/.venv`, local et non versionné, convient).
-- Les modèles déjà téléchargés dans un dossier : `kokoro-v1.0.onnx`, `voices-v1.0.bin`,
-  `fr_FR-upmc-medium.onnx` (+ son `.json`).
+- A Python environment with `kokoro-onnx`, `piper-tts`, `numpy` and `soundfile`
+  (the `spikes/voice/.venv` venv, local and unversioned, works).
+- The models already downloaded into a folder: `kokoro-v1.0.onnx`, `voices-v1.0.bin`,
+  `fr_FR-upmc-medium.onnx` (+ its `.json`).
 
-**Outils de génération uniquement** : `piper-tts` (GPL) et le phonémiseur espeak-ng embarqué par
-`kokoro-onnx` (GPL) ne servent qu'à produire les fichiers ; ils ne sont jamais liés au code
-ni livrés avec l'application.
+**Generation tools only**: `piper-tts` (GPL) and the espeak-ng phonemiser bundled with
+`kokoro-onnx` (GPL) are only used to produce the files; they are never linked into the code
+or shipped with the application.
 
-## Commande
+## Command
 
 ```sh
 spikes/voice/.venv/bin/python scripts/gen-voice-fixtures.py \
   --models spikes/voice/models --out crates/ifa-voice/tests/fixtures
 ```
 
-## Contenu
+## Contents
 
-- Voix A (« owner ») : Kokoro `ff_siwis` (phonémiseur espeak-ng de kokoro-onnx ; vitesse 0,85 pour les commandes courtes, plus intelligibles). Voix B (« other ») : Piper
-  `fr_FR-upmc-medium`. Aucune voix du système n'est utilisée.
-- `owner_enroll_30s.wav` : huit phrases françaises lues (environ 35 s) pour l'enrôlement.
-- Commandes : « Ifa, ouvre mes documents », « Ifa, quelle heure est-il ? »,
-  « Hé Fa, mets de la musique », « Ifa, quel temps fait-il demain ? », « Fa, stop » (A) ;
+- Voice A ("owner"): Kokoro `ff_siwis` (kokoro-onnx's espeak-ng phonemiser; speed 0.85 for short commands, more intelligible). Voice B ("other"): Piper
+  `fr_FR-upmc-medium`. No system voice is used.
+- `owner_enroll_30s.wav`: eight French sentences read aloud (about 35 s) for enrolment.
+- Commands: « Ifa, ouvre mes documents », « Ifa, quelle heure est-il ? »,
+  « Hé Fa, mets de la musique », « Ifa, quel temps fait-il demain ? », « Fa, stop » (A);
   « Ifa, ouvre mes documents », « Ifa, envoie un message à Paul » (B).
-- `ifa_speech_ref.wav` : phrase d'Ifa (voix A), référence pour l'annulation d'écho.
-- `noise_fan_10s.wav` : bruit brun + rose + ronflement 50 Hz et harmoniques (graine fixe).
-- `silence_5s.wav` : zéros.
-- Tout est ramené à 16 kHz mono 16 bits (rééchantillonnage FFT), crête à 0,7, avec 0,2 s
-  de silence avant et 0,3 s après chaque commande. Total : environ 2,3 Mo.
+  (Open my documents / what time is it / put on some music / what's the weather tomorrow / stop / send a message to Paul.)
+- `ifa_speech_ref.wav`: a phrase spoken by Ifa (voice A), reference for echo cancellation.
+- `noise_fan_10s.wav`: brown + pink noise + 50 Hz hum and harmonics (fixed seed).
+- `silence_5s.wav`: zeros.
+- Everything is brought to 16 kHz mono 16-bit (FFT resampling), peak at 0.7, with 0.2 s
+  of silence before and 0.3 s after each command. Total: about 2.3 MB.
 
-Licences et attribution : `crates/ifa-voice/tests/fixtures/README.md`.
+Licences and attribution: `crates/ifa-voice/tests/fixtures/README.md`.
 
-## Vérification d'intelligibilité
+## Intelligibility check
 
-Chaque fixture a été transcrite avec Whisper small (voir le rapport de la tâche). La sortie de
-Piper varie légèrement d'une exécution à l'autre : après régénération, retranscrire
-`other_*.wav` et relancer jusqu'à obtenir le texte attendu.
+Each fixture was transcribed with Whisper small (see the task report). Piper's output
+varies slightly from one run to the next: after regenerating, re-transcribe
+`other_*.wav` and rerun until the expected text is obtained.

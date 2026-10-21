@@ -1,7 +1,6 @@
 import { describe, expect, it } from 'vitest';
 import type { VoiceEvent } from '@ifa/protocol';
 import {
-  BUBBLE_MS,
   INITIAL_VOICE_VIEW,
   createVoiceStore,
   orbStateWithVoice,
@@ -12,8 +11,7 @@ import {
 const state = (s: Extract<VoiceEvent, { kind: 'state' }>['state'], reason?: 'notEnrolled' | 'micUnavailable' | 'modelsMissing'): VoiceEvent =>
   reason ? { kind: 'state', state: s, reason } : { kind: 'state', state: s };
 
-const run = (events: VoiceEvent[], now = 0): VoiceView =>
-  events.reduce((view, e) => reduceVoice(view, e, now), INITIAL_VOICE_VIEW);
+const run = (events: VoiceEvent[]): VoiceView => events.reduce(reduceVoice, INITIAL_VOICE_VIEW);
 
 describe('reduceVoice: orb state', () => {
   it('listens while a segment is captured or the voiceprint is checked', () => {
@@ -32,35 +30,18 @@ describe('reduceVoice: orb state', () => {
   });
 });
 
-describe('reduceVoice: bubble', () => {
-  it('shows the owner command for 5 s', () => {
-    const view = run([{ kind: 'utterance', text: 'ouvre mes documents', lang: 'fr', score: 0.8 }], 1000);
-    expect(view.bubble).toEqual({ text: 'ouvre mes documents', expiresAt: 1000 + BUBBLE_MS });
-    expect(BUBBLE_MS).toBe(5000);
-  });
-
-  it('a rejected voice shows nothing at all', () => {
+describe('reduceVoice: commands', () => {
+  it('a command, a rejected voice, errors and stop requests change nothing on the orb', () => {
     const before = run([state('verifying')]);
-    const after = reduceVoice(before, { kind: 'rejected', score: 0.41 }, 0);
-    expect(after).toBe(before);
-    expect(after.bubble).toBeNull();
-  });
-
-  it('errors and stop requests never show a bubble', () => {
-    const view = run([
+    for (const e of [
+      { kind: 'utterance', text: 'ouvre mes documents', lang: 'fr', score: 0.8 },
+      { kind: 'rejected', score: 0.41 },
       { kind: 'error', message: 'erreur audio : x' },
       { kind: 'stopRequested' },
       { kind: 'awaitingCommand' },
-    ]);
-    expect(view.bubble).toBeNull();
-  });
-
-  it('a new command replaces the previous bubble', () => {
-    const view = run([
-      { kind: 'utterance', text: 'un', lang: 'fr', score: 0.8 },
-      { kind: 'utterance', text: 'deux', lang: 'fr', score: 0.8 },
-    ]);
-    expect(view.bubble?.text).toBe('deux');
+    ] as VoiceEvent[]) {
+      expect(reduceVoice(before, e)).toBe(before);
+    }
   });
 });
 
@@ -89,30 +70,16 @@ describe('orbStateWithVoice', () => {
 });
 
 describe('createVoiceStore', () => {
-  it('notifies subscribers and expires the bubble', () => {
-    let now = 0;
-    const store = createVoiceStore(() => now);
+  it('notifies subscribers of visible changes only', () => {
+    const store = createVoiceStore();
     const seen: VoiceView[] = [];
     const unsubscribe = store.subscribe((v) => seen.push(v));
-    store.dispatch({ kind: 'utterance', text: 'bonjour', lang: 'fr', score: 0.9 });
-    expect(store.get().bubble?.text).toBe('bonjour');
-    now = BUBBLE_MS - 1;
-    store.expire();
-    expect(store.get().bubble?.text).toBe('bonjour');
-    now = BUBBLE_MS;
-    store.expire();
-    expect(store.get().bubble).toBeNull();
-    expect(seen).toHaveLength(2);
-    unsubscribe();
     store.dispatch(state('listening'));
-    expect(seen).toHaveLength(2);
-  });
-
-  it('a rejected voice does not notify', () => {
-    const store = createVoiceStore(() => 0);
-    let calls = 0;
-    store.subscribe(() => calls++);
-    store.dispatch({ kind: 'rejected', score: 0.2 });
-    expect(calls).toBe(0);
+    expect(store.get().orb).toBe('listening');
+    store.dispatch({ kind: 'utterance', text: 'bonjour', lang: 'fr', score: 0.9 });
+    expect(seen).toHaveLength(1);
+    unsubscribe();
+    store.dispatch(state('idle'));
+    expect(seen).toHaveLength(1);
   });
 });

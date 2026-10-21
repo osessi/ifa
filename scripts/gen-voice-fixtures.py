@@ -1,16 +1,16 @@
 #!/usr/bin/env python3
-"""Génère les fixtures audio de crates/ifa-voice/tests/fixtures (16 kHz, mono, 16 bits).
+"""Generates the audio fixtures in crates/ifa-voice/tests/fixtures (16 kHz, mono, 16-bit).
 
-Outil de développement uniquement (rien de ceci n'est livré dans l'application).
-Prérequis : un environnement Python avec kokoro-onnx (phonémiseur espeak-ng embarqué), piper-tts, numpy et
-soundfile (le venv de spikes/voice/.venv convient) et les modèles déjà téléchargés
+Development tool only (none of this ships in the application).
+Prerequisites: a Python environment with kokoro-onnx (bundled espeak-ng phonemiser), piper-tts, numpy and
+soundfile (the venv in spikes/voice/.venv works) and the models already downloaded
 (kokoro-v1.0.onnx, voices-v1.0.bin, fr_FR-upmc-medium.onnx).
 
     spikes/voice/.venv/bin/python scripts/gen-voice-fixtures.py \
         --models spikes/voice/models --out crates/ifa-voice/tests/fixtures
 
-Voix A « owner » : Kokoro ff_siwis. Voix B « other » : Piper fr_FR-upmc-medium.
-Aucune voix du système (Apple `say`) n'est utilisée.
+Voice A "owner": Kokoro ff_siwis. Voice B "other": Piper fr_FR-upmc-medium.
+No system voice (Apple `say`) is used.
 """
 import argparse
 import json
@@ -60,7 +60,7 @@ IFA_REF = "Il est quinze heures trente. Tu as rendez-vous avec le client dans un
 
 
 def resample(x, sr_in, sr_out=SR):
-    """Rééchantillonnage par FFT (sans scipy) ; suffisant pour des fixtures."""
+    """FFT resampling (no scipy); good enough for fixtures."""
     n_out = int(round(len(x) * sr_out / sr_in))
     spec = np.fft.rfft(x)
     out = np.zeros(n_out // 2 + 1, dtype=complex)
@@ -133,12 +133,12 @@ def main():
 
     add("ifa_speech_ref", "owner", IFA_REF, finish(voice_a(IFA_REF)))
 
-    # Bruit de ventilateur : bruit brun + rose + ronflement basse fréquence (50 Hz et harmoniques).
+    # Fan noise: brown + pink noise + low-frequency hum (50 Hz and harmonics).
     rng = np.random.default_rng(42)
     n = 10 * SR
     white = rng.standard_normal(n)
     brown = np.cumsum(white)
-    brown -= np.convolve(brown, np.ones(4000) / 4000, mode="same")  # retire la dérive
+    brown -= np.convolve(brown, np.ones(4000) / 4000, mode="same")  # removes the drift
     brown /= np.max(np.abs(brown))
     f = np.fft.rfft(white)
     f[1:] /= np.sqrt(np.arange(1, len(f)))

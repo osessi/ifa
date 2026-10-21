@@ -1,0 +1,2981 @@
+//! Ce que le cœur offre au cerveau (`secrets.get`, `system.*`, `auth.biometric`,
+//! `hardware.probe`) et gestion des clés d'API des fournisseurs.
+//!
+//! Les clés vivent uniquement dans le coffre système. Rien ici ne les journalise ni ne les renvoie
+//! à l'interface : celle-ci ne connaît que « présente / absente ».
+
+use std::collections::HashMap;
+use std::path::PathBuf;
+use std::sync::{Arc, Mutex, OnceLock, RwLock};
+use std::time::{Instant, SystemTime, UNIX_EPOCH};
+
+use async_trait::async_trait;
+use ifa_platform::{
+    BiometricUnlock, HardwareProbe, MediaAction, OpenOutcome, OpenTarget, PlatformError, Player,
+    SearchKind, SearchQuery, SystemControl, VolumeAction,
+};
+use ifa_vault::{custom_provider_key_entry, provider_key_entry, Vault, PROVIDERS};
+use serde::de::DeserializeOwned;
+use serde::{Deserialize, Serialize};
+use serde_json::{json, Value};
+use zeroize::Zeroize;
+
+use crate::approvals::{Accept, Approvals, Kind, APPROVAL_TTL, UNDO_TTL};
+use crate::brain::{InboundError, InboundHandler};
+use crate::custom_providers::{self, CustomProvider, CustomProviders};
+use crate::denied_apps::{self, DeniedApps};
+use crate::endpoints::{self, Dashscope};
+use crate::protected::{self, Confirms, CONFIRM_WINDOW};
+
+/// Code JSON-RPC : le cerveau demande un secret hors de la liste blanche.
+pub const SECRET_NOT_ALLOWED: i64 = -32010;
+
+const KEY_MIN_LEN: usize = 8;
+const KEY_MAX_LEN: usize = 512;
+
+/// Codes JSON-RPC des échecs du système (`PlatformError`).
+pub const PLATFORM_INVALID: i64 = -32020;
+pub const PLATFORM_NOT_FOUND: i64 = -32021;
+pub const PLATFORM_UNSUPPORTED: i64 = -32022;
+pub const PLATFORM_FAILED: i64 = -32023;
+/// Code JSON-RPC : opération protégée sans jeton d'approbation valide pour cette action.
+pub const APPROVAL_REQUIRED: i64 = -32024;
+/// Code JSON-RPC : application interdite par la liste tenue par le cœur.
+pub const APP_DENIED: i64 = -32025;
+
+/// Requêtes du cerveau vers le cœur.
+pub struct CoreApi {
+    vault: Arc<dyn Vault>,
+    system: Arc<dyn SystemControl>,
+    biometric: Arc<dyn BiometricUnlock>,
+    hardware: Arc<dyn HardwareProbe>,
+    approvals: Approvals,
+    confirms: Confirms,
+    /// Applications interdites, tenues par le cœur dans son propre fichier.
+    denied_apps: RwLock<DeniedApps>,
+    denied_apps_file: Option<PathBuf>,
+    /// Fournisseurs personnalisés enregistrés par l'interface, tenus par le cœur.
+    custom_providers: RwLock<CustomProviders>,
+    custom_providers_file: Option<PathBuf>,
+    /// Sérialise les modifications des fournisseurs personnalisés et de leurs clés : une clé ne
+    /// peut pas être écrite pour un fournisseur retiré au même moment (clé orpheline).
+    custom_lock: tokio::sync::Mutex<()>,
+    /// Point d'accès DashScope choisi dans l'interface, lié à la clé DashScope.
+    dashscope: RwLock<Dashscope>,
+    dashscope_file: Option<PathBuf>,
+    /// Sérialise les choix du point d'accès DashScope : fichier et mémoire restent d'accord.
+    dashscope_lock: tokio::sync::Mutex<()>,
+    /// Dossier personnel, pour afficher les chemins en `~/…`.
+    home: Option<PathBuf>,
+    /// Relais des événements de l'agent vers l'interface.
+    ui: OnceLock<UiSink>,
+    /// Voix d'Ifa : lit à voix haute les réponses `voice.reply` du cerveau.
+    voice: OnceLock<VoiceSink>,
+    /// The agent's running turn, tracked from its events ("Fa, stop" cancels it).
+    turns: Mutex<Turns>,
+}
+
+/// Turns remembered in start order: enough to recognise a late event from a recent turn.
+const TRACKED_TURNS: usize = 32;
+
+/// Tracks the agent's running turn. Turns are ordered by the first event seen for each (the
+/// brain runs them one after another): an event from a turn older than the last-started one
+/// is ignored, so a late event can never make an old turn look running.
+#[derive(Default)]
+struct Turns {
+    /// Recently started turns, oldest first; the last one is the current turn.
+    started: std::collections::VecDeque<String>,
+    /// The current turn has not ended yet.
+    running: bool,
+}
+
+impl Turns {
+    fn observe(&mut self, ev: &serde_json::Map<String, Value>) {
+        let Some(turn) = ev.get("turnId").and_then(Value::as_str) else {
+            return;
+        };
+        let kind = ev.get("kind").and_then(Value::as_str);
+        let state = ev.get("state").and_then(Value::as_str);
+        let ends = matches!(kind, Some("done" | "error")) || state == Some("done");
+        match self.started.iter().position(|t| t == turn) {
+            // A newer turn has started since: this one is over as far as we are concerned.
+            Some(i) if i + 1 < self.started.len() => {}
+            Some(_) => {
+                if ends {
+                    self.running = false;
+                }
+            }
+            None => {
+                if self.started.len() == TRACKED_TURNS {
+                    self.started.pop_front();
+                }
+                self.started.push_back(turn.to_string());
+                self.running = !ends;
+            }
+        }
+    }
+
+    fn running(&self) -> Option<String> {
+        self.running.then(|| self.started.back().cloned()).flatten()
+    }
+
+    /// The brain is no longer ready (restart, failure): no turn of it survives.
+    fn reset(&mut self) {
+        self.running = false;
+    }
+}
+
+/// Événements relayés du cerveau vers l'interface.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum UiEvent {
+    /// `agent.event` (après traitement des confirmations par le cœur).
+    Agent,
+    /// `models.local.progress` : téléchargement d'un modèle local.
+    LocalModelProgress,
+}
+
+impl UiEvent {
+    /// Nom de l'événement Tauri émis vers les fenêtres.
+    pub fn event_name(self) -> &'static str {
+        match self {
+            UiEvent::Agent => "agent-event",
+            UiEvent::LocalModelProgress => "models-local-progress",
+        }
+    }
+}
+
+/// Reçoit chaque événement destiné à l'interface, charge utile telle quelle.
+pub type UiSink = Box<dyn Fn(UiEvent, Value) + Send + Sync>;
+
+/// Reçoit chaque texte que le cerveau demande de lire à voix haute (`voice.reply`). Appelé
+/// depuis la tâche de lecture du client : ne doit pas bloquer.
+pub type VoiceSink = Box<dyn Fn(&str) + Send + Sync>;
+
+pub(crate) fn invalid_params() -> InboundError {
+    InboundError {
+        code: -32602,
+        message: "Invalid params".into(),
+    }
+}
+
+pub(crate) fn parse<T: DeserializeOwned>(params: Value) -> Result<T, InboundError> {
+    serde_json::from_value(params).map_err(|_| invalid_params())
+}
+
+pub(crate) fn platform_error(e: PlatformError) -> InboundError {
+    let code = match e {
+        PlatformError::InvalidInput(_) => PLATFORM_INVALID,
+        PlatformError::NotFound => PLATFORM_NOT_FOUND,
+        PlatformError::Unsupported => PLATFORM_UNSUPPORTED,
+        PlatformError::Timeout | PlatformError::Failed(_) => PLATFORM_FAILED,
+    };
+    InboundError {
+        code,
+        message: e.to_string(),
+    }
+}
+
+/// Les appels au système bloquent le fil (commandes, invite Touch ID) : hors du runtime.
+async fn blocking<T: Serialize + Send + 'static>(
+    f: impl FnOnce() -> Result<T, PlatformError> + Send + 'static,
+) -> Result<Value, InboundError> {
+    let value = tokio::task::spawn_blocking(f)
+        .await
+        .map_err(|_| InboundError::internal())?
+        .map_err(platform_error)?;
+    serde_json::to_value(value).map_err(|_| InboundError::internal())
+}
+
+fn ok() -> Value {
+    json!({ "ok": true })
+}
+
+#[derive(Deserialize)]
+#[serde(rename_all = "camelCase")]
+enum VolumeParam {
+    Get,
+    Set,
+    Up,
+    Down,
+    Mute,
+    Unmute,
+}
+
+#[derive(Deserialize)]
+#[serde(rename_all = "camelCase")]
+enum MediaParam {
+    Play,
+    Pause,
+    Toggle,
+    Next,
+    Previous,
+    PlayQuery,
+}
+
+impl CoreApi {
+    /// Coffre fourni ; système, biométrie et matériel de la plateforme courante.
+    #[cfg(not(test))]
+    pub fn new(vault: Arc<dyn Vault>) -> Self {
+        Self::with_platform(
+            vault,
+            Arc::from(ifa_platform::default_system()),
+            Arc::from(ifa_platform::default_biometric()),
+            Arc::from(ifa_platform::default_hardware()),
+        )
+    }
+
+    /// En test, jamais le vrai système : aucun test ne peut lancer `open`, `osascript` ni
+    /// afficher Touch ID par cette voie.
+    #[cfg(test)]
+    pub fn new(vault: Arc<dyn Vault>) -> Self {
+        Self::with_platform(
+            vault,
+            Arc::new(ifa_platform::UnsupportedSystem),
+            Arc::new(ifa_platform::UnsupportedBiometric),
+            Arc::new(ifa_platform::BasicHardware),
+        )
+    }
+
+    pub fn with_platform(
+        vault: Arc<dyn Vault>,
+        system: Arc<dyn SystemControl>,
+        biometric: Arc<dyn BiometricUnlock>,
+        hardware: Arc<dyn HardwareProbe>,
+    ) -> Self {
+        Self {
+            vault,
+            system,
+            biometric,
+            hardware,
+            approvals: Approvals::new(),
+            confirms: Confirms::default(),
+            denied_apps: RwLock::new(DeniedApps::NotLoaded),
+            denied_apps_file: None,
+            custom_providers: RwLock::new(CustomProviders::NotLoaded),
+            custom_providers_file: None,
+            custom_lock: tokio::sync::Mutex::new(()),
+            dashscope: RwLock::new(Dashscope::NotLoaded),
+            dashscope_file: None,
+            dashscope_lock: tokio::sync::Mutex::new(()),
+            home: std::env::var_os("HOME").map(PathBuf::from),
+            ui: OnceLock::new(),
+            voice: OnceLock::new(),
+            turns: Mutex::new(Turns::default()),
+        }
+    }
+
+    /// Dossier personnel utilisé pour l'affichage des chemins.
+    pub fn with_home(mut self, home: Option<PathBuf>) -> Self {
+        self.home = home;
+        self
+    }
+
+    /// Branche le relais vers l'interface (une seule fois).
+    pub fn set_ui_sink(&self, sink: UiSink) {
+        if self.ui.set(sink).is_err() {
+            log::warn!("relais de l'interface déjà branché");
+        }
+    }
+
+    /// Id of the agent's running turn (`None`: none).
+    pub fn running_turn(&self) -> Option<String> {
+        self.turns
+            .lock()
+            .unwrap_or_else(|e| e.into_inner())
+            .running()
+    }
+
+    /// The brain is not ready (starting, restarting, failed): its running turn is forgotten.
+    pub fn reset_turns(&self) {
+        self.turns.lock().unwrap_or_else(|e| e.into_inner()).reset();
+    }
+
+    /// Branche la voix (une seule fois).
+    pub fn set_voice_sink(&self, sink: VoiceSink) {
+        if self.voice.set(sink).is_err() {
+            log::warn!("voix déjà branchée");
+        }
+    }
+
+    /// Fichier de la liste des applications interdites, chargé tout de suite. Avant cet appel,
+    /// ou si le fichier est illisible ou invalide, aucune application n'est ouverte.
+    pub fn with_denied_apps_file(mut self, path: PathBuf) -> Self {
+        *self
+            .denied_apps
+            .get_mut()
+            .unwrap_or_else(|e| e.into_inner()) = denied_apps::load(&path);
+        self.denied_apps_file = Some(path);
+        self
+    }
+
+    /// Fichier des fournisseurs personnalisés, chargé tout de suite. Avant cet appel, ou si le
+    /// fichier est illisible ou invalide, aucune clé personnalisée n'est servie.
+    pub fn with_custom_providers_file(mut self, path: PathBuf) -> Self {
+        *self
+            .custom_providers
+            .get_mut()
+            .unwrap_or_else(|e| e.into_inner()) = custom_providers::load(&path);
+        self.custom_providers_file = Some(path);
+        self
+    }
+
+    /// Fournisseurs personnalisés enregistrés, si la liste est chargée.
+    pub fn custom_providers(&self) -> Option<Vec<CustomProvider>> {
+        match &*self
+            .custom_providers
+            .read()
+            .unwrap_or_else(|e| e.into_inner())
+        {
+            CustomProviders::Loaded(entries) => Some(entries.clone()),
+            _ => None,
+        }
+    }
+
+    /// Origine liée à un fournisseur personnalisé enregistré.
+    fn custom_origin(&self, slug: &str) -> Option<String> {
+        self.custom_providers()?
+            .into_iter()
+            .find(|e| e.slug == slug)
+            .map(|e| e.origin)
+    }
+
+    /// Enregistre la liste choisie dans l'interface (jamais depuis le cerveau) et efface la clé
+    /// des fournisseurs retirés ou dont l'origine change (la clé était liée à l'ancienne).
+    /// Les clés sont effacées AVANT que la nouvelle liste ne soit adoptée : une ancienne clé
+    /// n'est jamais servie avec une nouvelle origine ; un effacement qui échoue laisse la liste
+    /// précédente en place. Rend la liste enregistrée et les entrées effacées.
+    pub async fn save_custom_providers(
+        &self,
+        entries: Vec<CustomProvider>,
+    ) -> Result<(Vec<CustomProvider>, Vec<String>), String> {
+        let _guard = self.custom_lock.lock().await;
+        let path = self
+            .custom_providers_file
+            .clone()
+            .ok_or_else(|| "liste des fournisseurs personnalisés indisponible".to_string())?;
+        let entries = custom_providers::validate(entries)?;
+        let previous = self.custom_providers().unwrap_or_default();
+        let removed: Vec<String> = previous
+            .iter()
+            .filter(|old| !entries.contains(old))
+            .filter_map(|old| custom_provider_key_entry(&old.slug))
+            .collect();
+        let vault = self.vault.clone();
+        let to_delete = removed.clone();
+        tokio::task::spawn_blocking(move || {
+            to_delete.iter().try_for_each(|entry| vault.delete(entry))
+        })
+        .await
+        .map_err(|e| e.to_string())?
+        .map_err(|e| {
+            log::error!("effacement d'une clé personnalisée impossible : {e}");
+            format!("effacement de l'ancienne clé impossible : {e}")
+        })?;
+        let to_write = entries.clone();
+        tokio::task::spawn_blocking(move || custom_providers::save(&path, &to_write))
+            .await
+            .map_err(|e| e.to_string())?
+            .map_err(|e| format!("enregistrement impossible : {e}"))?;
+        *self
+            .custom_providers
+            .write()
+            .unwrap_or_else(|e| e.into_inner()) = CustomProviders::Loaded(entries.clone());
+        Ok((entries, removed))
+    }
+
+    /// Enregistre la clé d'un fournisseur personnalisé enregistré ; rend le nom de l'entrée.
+    pub async fn set_custom_provider_key(&self, slug: &str, key: &str) -> Result<String, String> {
+        let _guard = self.custom_lock.lock().await;
+        if self.custom_origin(slug).is_none() {
+            return Err("fournisseur personnalisé inconnu".into());
+        }
+        let entry = custom_provider_key_entry(slug)
+            .ok_or_else(|| "fournisseur personnalisé inconnu".to_string())?;
+        let key = zeroize::Zeroizing::new(validate_provider_key(key)?);
+        let vault = self.vault.clone();
+        let name = entry.clone();
+        tokio::task::spawn_blocking(move || vault.set(&name, key.as_bytes()))
+            .await
+            .map_err(|e| e.to_string())?
+            .map_err(|e| e.to_string())?;
+        Ok(entry)
+    }
+
+    /// Supprime la clé d'un fournisseur personnalisé (absente = succès) ; rend le nom de l'entrée.
+    pub async fn delete_custom_provider_key(&self, slug: &str) -> Result<String, String> {
+        let _guard = self.custom_lock.lock().await;
+        let entry = custom_provider_key_entry(slug)
+            .ok_or_else(|| "fournisseur personnalisé inconnu".to_string())?;
+        let vault = self.vault.clone();
+        let name = entry.clone();
+        tokio::task::spawn_blocking(move || vault.delete(&name))
+            .await
+            .map_err(|e| e.to_string())?
+            .map_err(|e| e.to_string())?;
+        Ok(entry)
+    }
+
+    /// Présence de la clé de chaque fournisseur personnalisé enregistré, sans sa valeur.
+    /// Bloquant (trousseau) : à appeler hors du runtime asynchrone.
+    pub fn custom_provider_keys_status(&self) -> HashMap<String, bool> {
+        self.custom_providers()
+            .unwrap_or_default()
+            .into_iter()
+            .map(|e| {
+                let present = custom_provider_key_entry(&e.slug)
+                    .map(|entry| match self.vault.get(&entry) {
+                        Ok(Some(mut bytes)) => {
+                            bytes.zeroize();
+                            true
+                        }
+                        _ => false,
+                    })
+                    .unwrap_or(false);
+                (e.slug, present)
+            })
+            .collect()
+    }
+
+    /// Fichier du point d'accès DashScope, chargé tout de suite. Illisible ou non officiel :
+    /// la clé DashScope n'est plus servie.
+    pub fn with_dashscope_file(mut self, path: PathBuf) -> Self {
+        *self.dashscope.get_mut().unwrap_or_else(|e| e.into_inner()) =
+            endpoints::load_dashscope(&path);
+        self.dashscope_file = Some(path);
+        self
+    }
+
+    /// Origine du point d'accès DashScope liée à la clé, si elle est connue.
+    pub fn dashscope_origin(&self) -> Option<String> {
+        self.dashscope
+            .read()
+            .unwrap_or_else(|e| e.into_inner())
+            .origin()
+    }
+
+    /// Choisit le point d'accès DashScope (interface seulement) parmi les points d'accès
+    /// officiels ; rend l'origine enregistrée.
+    pub async fn save_dashscope_endpoint(&self, url: String) -> Result<String, String> {
+        let _guard = self.dashscope_lock.lock().await;
+        let origin = endpoints::dashscope_origin(&url)?;
+        let path = self
+            .dashscope_file
+            .clone()
+            .ok_or_else(|| "point d'accès DashScope non réglable".to_string())?;
+        let to_write = origin.clone();
+        tokio::task::spawn_blocking(move || endpoints::save_json(&path, &to_write))
+            .await
+            .map_err(|e| e.to_string())?
+            .map_err(|e| format!("enregistrement impossible : {e}"))?;
+        *self.dashscope.write().unwrap_or_else(|e| e.into_inner()) =
+            Dashscope::Loaded(origin.clone());
+        Ok(origin)
+    }
+
+    #[cfg(test)]
+    fn with_loaded_denylist(mut self, ids: Vec<String>) -> Self {
+        *self.denied_apps.get_mut().unwrap() = DeniedApps::Loaded(ids);
+        self
+    }
+
+    /// Liste actuelle, si elle est chargée.
+    pub fn denied_apps(&self) -> Option<Vec<String>> {
+        match &*self.denied_apps.read().unwrap_or_else(|e| e.into_inner()) {
+            DeniedApps::Loaded(ids) => Some(ids.clone()),
+            _ => None,
+        }
+    }
+
+    /// Enregistre la liste choisie dans l'interface : chaque entrée est résolue en identifiant de
+    /// bundle (nom d'application installée, ou identifiant bien formé) ; une seule entrée
+    /// inconnue fait échouer l'enregistrement. Rend la liste enregistrée.
+    pub async fn save_denied_apps(&self, entries: Vec<String>) -> Result<Vec<String>, String> {
+        let path = self
+            .denied_apps_file
+            .clone()
+            .ok_or_else(|| "liste des applications interdites indisponible".to_string())?;
+        let mut ids: Vec<String> = Vec::new();
+        for entry in entries {
+            let entry = entry.trim().to_string();
+            let id = match self.resolve_app(entry.clone()).await {
+                Ok(app) => app.bundle_id,
+                Err(_) if denied_apps::is_bundle_id(&entry) => entry.clone(),
+                Err(_) => return Err(format!("application inconnue : {entry}")),
+            }
+            .to_lowercase();
+            if !ids.contains(&id) {
+                ids.push(id);
+            }
+        }
+        let to_write = ids.clone();
+        tokio::task::spawn_blocking(move || denied_apps::save(&path, &to_write))
+            .await
+            .map_err(|e| e.to_string())?
+            .map_err(|e| format!("enregistrement impossible : {e}"))?;
+        *self.denied_apps.write().unwrap_or_else(|e| e.into_inner()) =
+            DeniedApps::Loaded(ids.clone());
+        Ok(ids)
+    }
+
+    /// Refus si l'application est interdite, ou si la liste n'est pas chargée (fermé par défaut).
+    fn check_app_allowed(&self, bundle_id: &str) -> Result<(), InboundError> {
+        let denied = |message: &str| InboundError {
+            code: APP_DENIED,
+            message: message.into(),
+        };
+        match &*self.denied_apps.read().unwrap_or_else(|e| e.into_inner()) {
+            DeniedApps::Loaded(ids) if ids.contains(&bundle_id.to_lowercase()) => {
+                Err(denied("application interdite"))
+            }
+            DeniedApps::Loaded(_) => Ok(()),
+            _ => Err(denied("liste des applications interdites indisponible")),
+        }
+    }
+
+    #[cfg(test)]
+    fn approvals_len(&self) -> usize {
+        self.approvals.len()
+    }
+
+    fn forward(&self, kind: UiEvent, ev: Value) {
+        if let Some(sink) = self.ui.get() {
+            sink(kind, ev);
+        }
+    }
+
+    /// Événement de l'agent venu du cerveau. Une demande de confirmation portant une action
+    /// protégée est décrite par le cœur (son texte remplace celui du cerveau, l'action brute
+    /// n'est pas relayée) et enregistrée pour le clic ; doublon ou action indescriptible :
+    /// rien n'est relayé (la demande expire côté cerveau, donc refusée).
+    fn on_agent_event(&self, ev: Value) {
+        let Value::Object(mut ev) = ev else {
+            return;
+        };
+        self.turns
+            .lock()
+            .unwrap_or_else(|e| e.into_inner())
+            .observe(&ev);
+        match ev.get("kind").and_then(Value::as_str) {
+            Some("confirm") => {
+                let Some(request_id) = ev
+                    .get("requestId")
+                    .and_then(Value::as_str)
+                    .map(String::from)
+                else {
+                    return;
+                };
+                let digest = match ev.remove("action") {
+                    None => None,
+                    Some(action) => {
+                        #[derive(Deserialize)]
+                        #[serde(deny_unknown_fields)]
+                        struct Action {
+                            tool: String,
+                            params: Value,
+                        }
+                        // Lecture des métadonnées d'un élément local : brève, faite sur place
+                        // pour garder l'ordre des événements.
+                        let described = parse::<Action>(action).and_then(|a| {
+                            protected::describe(
+                                self.system.as_ref(),
+                                self.home.as_deref(),
+                                &a.tool,
+                                a.params,
+                            )
+                        });
+                        match described {
+                            Ok(d) => {
+                                ev.insert("summary".into(), Value::String(d.text));
+                                Some(d.digest)
+                            }
+                            Err(e) => {
+                                log::warn!(
+                                    "confirmation ignorée : action indescriptible ({})",
+                                    e.message
+                                );
+                                return;
+                            }
+                        }
+                    }
+                };
+                // Tout texte affiché (résumé du cerveau ou du cœur, nom de l'outil) : sans
+                // caractère invisible ni de contrôle bidirectionnel, et de longueur bornée.
+                for key in ["summary", "tool"] {
+                    let text = ev.get(key).and_then(Value::as_str).unwrap_or_default();
+                    let clean = protected::display_text(text, protected::TEXT_MAX_CHARS);
+                    ev.insert(key.into(), Value::String(clean));
+                }
+                if !self.confirms.register(&request_id, digest, Instant::now()) {
+                    log::warn!("confirmation ignorée : identifiant déjà en attente");
+                    return;
+                }
+                let cap = SystemTime::now()
+                    .duration_since(UNIX_EPOCH)
+                    .map(|d| (d + CONFIRM_WINDOW).as_millis() as u64)
+                    .unwrap_or(0);
+                let expires = ev
+                    .get("expiresAt")
+                    .and_then(Value::as_u64)
+                    .map_or(cap, |e| e.min(cap));
+                ev.insert("expiresAt".into(), json!(expires));
+            }
+            Some("confirm_closed") => {
+                if let Some(id) = ev.get("requestId").and_then(Value::as_str) {
+                    self.confirms.close(id);
+                }
+            }
+            _ => {}
+        }
+        self.forward(UiEvent::Agent, Value::Object(ev));
+    }
+
+    /// Clic de l'utilisateur sur une demande relayée : rend les paramètres d'`agent.confirm`
+    /// pour le cerveau. Seul le cœur émet le jeton, et seulement pour l'action qu'il a décrite.
+    pub fn answer_confirm(&self, request_id: &str, approved: bool) -> Result<Value, String> {
+        self.answer_confirm_at(request_id, approved, Instant::now())
+    }
+
+    pub fn answer_confirm_at(
+        &self,
+        request_id: &str,
+        approved: bool,
+        now: Instant,
+    ) -> Result<Value, String> {
+        let digest = self
+            .confirms
+            .take(request_id, approved, now)
+            .map_err(|e| match e {
+                protected::AnswerError::Unknown => "demande inconnue".to_string(),
+                protected::AnswerError::Expired => "demande expirée".to_string(),
+                // Texte reconnu par la bulle (`CONFIRM_TOO_FAST_ERROR`) : la carte reste.
+                protected::AnswerError::TooFast => "réponse trop rapide".to_string(),
+            })?;
+        let mut answer = json!({ "requestId": request_id, "approved": approved });
+        if let (true, Some(digest)) = (approved, digest) {
+            answer["approval"] = json!(self.approvals.issue(digest, Kind::Click, APPROVAL_TTL));
+        }
+        Ok(answer)
+    }
+
+    /// Consomme le jeton ; rend sa sorte. Erreur s'il manque ou ne couvre pas exactement
+    /// `digest`.
+    fn require_approval(
+        &self,
+        approval: Option<String>,
+        digest: crate::approvals::ActionDigest,
+    ) -> Result<Kind, InboundError> {
+        match approval.and_then(|t| self.approvals.consume_kind(&t, digest, Accept::AnyApproval)) {
+            Some(kind) => Ok(kind),
+            None => Err(InboundError {
+                code: APPROVAL_REQUIRED,
+                message: "approbation requise".into(),
+            }),
+        }
+    }
+
+    async fn resolve_app(&self, name: String) -> Result<ifa_platform::AppRef, InboundError> {
+        let sys = self.system.clone();
+        tokio::task::spawn_blocking(move || sys.resolve_app(&name))
+            .await
+            .map_err(|_| InboundError::internal())?
+            .map_err(platform_error)
+    }
+
+    async fn system_call(&self, method: &str, params: Value) -> Result<Value, InboundError> {
+        let sys = self.system.clone();
+        match method {
+            "system.open" => {
+                #[derive(Deserialize)]
+                struct P {
+                    target: OpenTarget,
+                }
+                let P { target } = parse(params)?;
+                let was_revealed = |o: OpenOutcome| o == OpenOutcome::Revealed;
+                let revealed = match target {
+                    // Le cœur revérifie l'application résolue contre sa propre liste d'interdits,
+                    // puis lance ce bundle-là : le nom n'est pas résolu une seconde fois.
+                    OpenTarget::App { name } => {
+                        // Liste non chargée : refus avant même de chercher l'application.
+                        self.check_app_allowed("")?;
+                        let app = self.resolve_app(name).await?;
+                        self.check_app_allowed(&app.bundle_id)?;
+                        blocking(move || sys.launch_app(&app).map(was_revealed)).await?
+                    }
+                    // L'application validée qui ouvrirait le fichier est elle aussi soumise à la
+                    // liste ; liste indisponible : montré seulement.
+                    OpenTarget::Path { path } => {
+                        let denied = self.denied_apps();
+                        blocking(move || {
+                            match denied {
+                                Some(denied) => sys.open_path(&path, &denied),
+                                None => sys.open(&OpenTarget::Reveal { path }),
+                            }
+                            .map(was_revealed)
+                        })
+                        .await?
+                    }
+                    target @ OpenTarget::Reveal { .. } => {
+                        blocking(move || sys.open(&target).map(was_revealed)).await?
+                    }
+                };
+                Ok(json!({ "ok": true, "revealed": revealed }))
+            }
+            "system.search" => {
+                #[derive(Deserialize)]
+                struct P {
+                    query: String,
+                    kind: SearchKind,
+                    limit: usize,
+                }
+                let P { query, kind, limit } = parse(params)?;
+                let q = SearchQuery { query, kind, limit };
+                let items = blocking(move || sys.search(&q)).await?;
+                Ok(json!({ "items": items }))
+            }
+            "system.volume" => {
+                #[derive(Deserialize)]
+                struct P {
+                    action: VolumeParam,
+                    level: Option<u8>,
+                }
+                let P { action, level } = parse(params)?;
+                let action = match action {
+                    VolumeParam::Get => VolumeAction::Get,
+                    VolumeParam::Set => VolumeAction::Set(level.ok_or_else(|| {
+                        platform_error(PlatformError::InvalidInput("niveau manquant".into()))
+                    })?),
+                    VolumeParam::Up => VolumeAction::Up,
+                    VolumeParam::Down => VolumeAction::Down,
+                    VolumeParam::Mute => VolumeAction::Mute,
+                    VolumeParam::Unmute => VolumeAction::Unmute,
+                };
+                blocking(move || sys.volume(action)).await
+            }
+            "system.media" => {
+                #[derive(Deserialize)]
+                struct P {
+                    player: Player,
+                    action: MediaParam,
+                    query: Option<String>,
+                }
+                let P {
+                    player,
+                    action,
+                    query,
+                } = parse(params)?;
+                let action = match action {
+                    MediaParam::Play => MediaAction::Play,
+                    MediaParam::Pause => MediaAction::Pause,
+                    MediaParam::Toggle => MediaAction::Toggle,
+                    MediaParam::Next => MediaAction::Next,
+                    MediaParam::Previous => MediaAction::Previous,
+                    MediaParam::PlayQuery => MediaAction::PlayQuery(query.ok_or_else(|| {
+                        platform_error(PlatformError::InvalidInput("recherche manquante".into()))
+                    })?),
+                };
+                blocking(move || sys.media(player, action)).await?;
+                Ok(ok())
+            }
+            "system.trash" => {
+                #[derive(Deserialize)]
+                struct P {
+                    path: PathBuf,
+                    approval: Option<String>,
+                }
+                let P { path, approval } = parse(params)?;
+                // Empreinte calculée sur l'élément canonique et son identité ; jeton consommé
+                // avant tout appel au système, même si la corbeille échoue ensuite.
+                let item = {
+                    let sys = sys.clone();
+                    tokio::task::spawn_blocking(move || sys.item_ref(&path))
+                        .await
+                        .map_err(|_| InboundError::internal())?
+                        .map_err(platform_error)?
+                };
+                self.require_approval(approval, protected::trash_digest(&item)?)?;
+                let (trashed, back) = tokio::task::spawn_blocking(move || {
+                    let trashed = sys.trash(&item.path)?;
+                    Ok::<_, PlatformError>((
+                        trashed.clone(),
+                        sys.item_ref(&trashed).ok().map(|r| (r, item.path)),
+                    ))
+                })
+                .await
+                .map_err(|_| InboundError::internal())?
+                .map_err(platform_error)?;
+                let mut result = json!({ "trashedPath": trashed });
+                // Jeton du déplacement inverse, pour l'annulation (clic déjà donné).
+                if let Some((from, original)) = back {
+                    if let Ok(digest) = protected::move_digest(&from, &original) {
+                        result["undoToken"] =
+                            json!(self.approvals.issue(digest, Kind::Undo, UNDO_TTL));
+                    }
+                }
+                Ok(result)
+            }
+            "system.move" => {
+                #[derive(Deserialize)]
+                struct P {
+                    from: PathBuf,
+                    to: PathBuf,
+                    approval: Option<String>,
+                }
+                let P { from, to, approval } = parse(params)?;
+                let (item, dest) = {
+                    let sys = sys.clone();
+                    let (from, to) = (from.clone(), to.clone());
+                    tokio::task::spawn_blocking(move || {
+                        Ok::<_, PlatformError>((sys.item_ref(&from)?, sys.dest_ref(&to)?))
+                    })
+                    .await
+                    .map_err(|_| InboundError::internal())?
+                    .map_err(platform_error)?
+                };
+                let kind =
+                    self.require_approval(approval, protected::move_digest(&item, &dest)?)?;
+                match kind {
+                    // Seul le jeton d'annulation d'une mise à la corbeille permet de sortir un
+                    // élément de la corbeille.
+                    Kind::Undo => {
+                        blocking(move || sys.restore_from_trash(&from, &to)).await?;
+                        Ok(ok())
+                    }
+                    // Annulation d'un déplacement : déplacement ordinaire, sans nouveau jeton.
+                    Kind::UndoMove => {
+                        blocking(move || sys.move_item(&from, &to)).await?;
+                        Ok(ok())
+                    }
+                    Kind::Click | Kind::Biometric => {
+                        let identity = (item.dev, item.ino);
+                        // Emplacement final, calculé avant le déplacement comme `move_item` le
+                        // fait : dans un dossier existant, l'élément garde son nom.
+                        let landed = tokio::task::spawn_blocking(move || {
+                            let landed = match (dest.is_dir(), item.path.file_name()) {
+                                (true, Some(name)) => dest.join(name),
+                                _ => dest,
+                            };
+                            sys.move_item(&from, &to)?;
+                            Ok::<_, PlatformError>((sys.item_ref(&landed).ok(), item.path, landed))
+                        })
+                        .await
+                        .map_err(|_| InboundError::internal())?
+                        .map_err(platform_error)?;
+                        let (moved, original, landed) = landed;
+                        let mut result = ok();
+                        // Jeton du déplacement inverse, lié à l'élément déplacé (identité
+                        // comprise) et à son emplacement d'origine, pour l'annulation ; émis
+                        // seulement si l'élément arrivé est bien celui qui a été déplacé.
+                        if let Some(moved) = moved {
+                            result["movedPath"] = json!(landed);
+                            if (moved.dev, moved.ino) == identity {
+                                if let Ok(digest) = protected::move_digest(&moved, &original) {
+                                    result["undoToken"] = json!(self.approvals.issue(
+                                        digest,
+                                        Kind::UndoMove,
+                                        UNDO_TTL
+                                    ));
+                                }
+                            }
+                        }
+                        Ok(result)
+                    }
+                }
+            }
+            _ => Err(InboundError::method_not_found()),
+        }
+    }
+
+    /// Le cœur rédige l'invite à partir de l'action structurée et, si l'utilisateur accepte,
+    /// rend un jeton lié à elle. Jamais de texte libre venu du cerveau.
+    async fn auth_biometric(&self, params: Value) -> Result<Value, InboundError> {
+        #[derive(Deserialize)]
+        #[serde(deny_unknown_fields)]
+        struct Action {
+            tool: String,
+            params: Value,
+        }
+        #[derive(Deserialize)]
+        #[serde(deny_unknown_fields)]
+        struct P {
+            action: Action,
+        }
+        let P {
+            action: Action { tool, params },
+        } = parse(params)?;
+        let sys = self.system.clone();
+        let home = self.home.clone();
+        let described = tokio::task::spawn_blocking(move || {
+            protected::describe(sys.as_ref(), home.as_deref(), &tool, params)
+        })
+        .await
+        .map_err(|_| InboundError::internal())??;
+        let biometric = self.biometric.clone();
+        let reason = described.text;
+        let ok = blocking(move || biometric.authenticate(&reason))
+            .await?
+            .as_bool()
+            .unwrap_or(false);
+        if ok {
+            let token = self
+                .approvals
+                .issue(described.digest, Kind::Biometric, APPROVAL_TTL);
+            Ok(json!({ "ok": true, "token": token }))
+        } else {
+            Ok(json!({ "ok": false }))
+        }
+    }
+
+    async fn hardware_probe(&self) -> Result<Value, InboundError> {
+        let hardware = self.hardware.clone();
+        blocking(move || Ok(hardware.probe())).await
+    }
+
+    async fn secrets_get(&self, params: Value) -> Result<Value, InboundError> {
+        #[derive(Deserialize)]
+        struct Params {
+            name: String,
+        }
+        let Params { name } = parse(params)?;
+        // Origine liée à la clé : le cerveau refuse de l'envoyer ailleurs. Pour une clé
+        // personnalisée ou DashScope, origine inconnue = clé non servie.
+        let origin = if let Some(slug) = name.strip_prefix("provider-key:custom:") {
+            Some(self.custom_origin(slug))
+        } else if provider_key_entry("dashscope").as_deref() == Some(name.as_str()) {
+            Some(self.dashscope_origin())
+        } else {
+            None
+        };
+        let allowed = match &origin {
+            Some(bound) => bound.is_some(),
+            None => is_provider_entry(&name),
+        };
+        if !allowed {
+            return Err(InboundError {
+                code: SECRET_NOT_ALLOWED,
+                message: "secret non autorisé".into(),
+            });
+        }
+        // Le trousseau système bloque le fil : hors du runtime asynchrone.
+        let vault = self.vault.clone();
+        let stored = tokio::task::spawn_blocking(move || vault.get(&name))
+            .await
+            .map_err(|_| InboundError::internal())?
+            .map_err(|e| {
+                log::error!("lecture d'un secret impossible : {e}");
+                InboundError::internal()
+            })?;
+        let value = match stored {
+            // Les octets passent dans la chaîne sans copie ; en cas d'échec ils sont effacés.
+            Some(mut bytes) => match String::from_utf8(std::mem::take(&mut bytes)) {
+                Ok(text) => Value::String(text),
+                Err(e) => {
+                    e.into_bytes().zeroize();
+                    return Err(InboundError::internal());
+                }
+            },
+            None => Value::Null,
+        };
+        Ok(match origin.flatten() {
+            Some(origin) => json!({ "value": value, "origin": origin }),
+            None => json!({ "value": value }),
+        })
+    }
+}
+
+/// Seuls les noms d'entrée rendus par `provider_key_entry` sont servis.
+fn is_provider_entry(name: &str) -> bool {
+    PROVIDERS
+        .iter()
+        .any(|p| provider_key_entry(p).as_deref() == Some(name))
+}
+
+#[async_trait]
+impl InboundHandler for CoreApi {
+    async fn request(&self, method: &str, params: Value) -> Result<Value, InboundError> {
+        match method {
+            "secrets.get" => self.secrets_get(params).await,
+            "auth.biometric" => self.auth_biometric(params).await,
+            "hardware.probe" => self.hardware_probe().await,
+            "apps.resolve" => {
+                #[derive(Deserialize)]
+                struct P {
+                    name: String,
+                }
+                let P { name } = parse(params)?;
+                let app = self.resolve_app(name).await?;
+                serde_json::to_value(app).map_err(|_| InboundError::internal())
+            }
+            m if m.starts_with("system.") => self.system_call(m, params).await,
+            _ => Err(InboundError::method_not_found()),
+        }
+    }
+
+    fn notify(&self, method: &str, params: Value) {
+        match method {
+            "agent.event" => self.on_agent_event(params),
+            // Progression d'un téléchargement : aucune donnée sensible, relayée telle quelle.
+            "models.local.progress" if params.is_object() => {
+                self.forward(UiEvent::LocalModelProgress, params)
+            }
+            // Jamais le texte dans le journal.
+            "voice.reply" => match crate::voice::reply_text(&params) {
+                Some(text) => match self.voice.get() {
+                    Some(say) => say(text),
+                    None => log::debug!("voice.reply reçu sans voix branchée"),
+                },
+                None => log::warn!("voice.reply invalide ignoré"),
+            },
+            _ => log::debug!("notification du cerveau ignorée : {method}"),
+        }
+    }
+}
+
+/// Clé rognée, 8 à 512 caractères, ASCII imprimable sans espace, ni `"` ni `\\`
+/// (la valeur reste ainsi identique une fois sérialisée en JSON, donc masquable telle quelle).
+/// Les messages d'erreur ne citent jamais la clé.
+pub fn validate_provider_key(key: &str) -> Result<String, String> {
+    let key = key.trim();
+    if key.len() < KEY_MIN_LEN || key.len() > KEY_MAX_LEN {
+        return Err(format!(
+            "la clé doit faire entre {KEY_MIN_LEN} et {KEY_MAX_LEN} caractères"
+        ));
+    }
+    if !key
+        .bytes()
+        .all(|b| b.is_ascii_graphic() && b != b'"' && b != b'\\')
+    {
+        return Err("la clé contient des caractères non autorisés".into());
+    }
+    Ok(key.to_owned())
+}
+
+fn entry_for(provider: &str) -> Result<String, String> {
+    provider_key_entry(provider).ok_or_else(|| "fournisseur inconnu".to_string())
+}
+
+/// Enregistre la clé ; rend le nom de l'entrée (à signaler au cerveau).
+pub fn set_provider_key(vault: &dyn Vault, provider: &str, key: &str) -> Result<String, String> {
+    let entry = entry_for(provider)?;
+    let mut key = validate_provider_key(key)?;
+    let res = vault.set(&entry, key.as_bytes());
+    key.zeroize();
+    res.map_err(|e| e.to_string())?;
+    Ok(entry)
+}
+
+/// Supprime la clé (absente = succès) ; rend le nom de l'entrée.
+pub fn delete_provider_key(vault: &dyn Vault, provider: &str) -> Result<String, String> {
+    let entry = entry_for(provider)?;
+    vault.delete(&entry).map_err(|e| e.to_string())?;
+    Ok(entry)
+}
+
+/// Présence de chaque clé, sans jamais en exposer la valeur.
+pub fn provider_keys_status(vault: &dyn Vault) -> HashMap<String, bool> {
+    PROVIDERS
+        .iter()
+        .map(|p| {
+            let present = provider_key_entry(p)
+                .map(|entry| match vault.get(&entry) {
+                    Ok(Some(mut bytes)) => {
+                        bytes.zeroize();
+                        true
+                    }
+                    _ => false,
+                })
+                .unwrap_or(false);
+            (p.to_string(), present)
+        })
+        .collect()
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use ifa_platform::{
+        FakeBiometric, FoundItem, HardwareInfo, MediaAction, OpenTarget, Player, SearchQuery,
+        VolumeAction, VolumeState,
+    };
+    use ifa_vault::MemoryVault;
+    use serde_json::json;
+
+    fn api_with(vault: Arc<MemoryVault>) -> CoreApi {
+        CoreApi::new(vault)
+    }
+
+    #[tokio::test]
+    async fn secrets_get_refuses_db_key() {
+        let vault = Arc::new(MemoryVault::new());
+        vault.set("db-key", b"super-secret-db-key").unwrap();
+        let api = api_with(vault);
+        let err = api
+            .request("secrets.get", json!({ "name": "db-key" }))
+            .await
+            .unwrap_err();
+        assert_eq!(err.code, -32010);
+        assert_eq!(err.message, "secret non autorisé");
+        let err = api
+            .request("secrets.get", json!({ "name": "voiceprint" }))
+            .await
+            .unwrap_err();
+        assert_eq!(err.code, -32010);
+    }
+
+    fn cp(slug: &str, origin: &str) -> CustomProvider {
+        CustomProvider {
+            slug: slug.into(),
+            origin: origin.into(),
+        }
+    }
+
+    #[tokio::test]
+    async fn secrets_get_serves_only_registered_custom_slugs_with_origin() {
+        let vault = Arc::new(MemoryVault::new());
+        vault
+            .set("provider-key:custom:groq", b"gsk-test-00000000")
+            .unwrap();
+        vault
+            .set("provider-key:custom:other", b"oth-test-00000000")
+            .unwrap();
+        let dir = tempfile::tempdir().unwrap();
+        let file = dir.path().join(crate::custom_providers::FILE_NAME);
+        let api = CoreApi::new(vault.clone()).with_custom_providers_file(file.clone());
+        let get = |name: &'static str| {
+            let api = &api;
+            async move { api.request("secrets.get", json!({ "name": name })).await }
+        };
+        // Non enregistré : refusé, même si la clé existe.
+        assert_eq!(
+            get("provider-key:custom:groq").await.unwrap_err().code,
+            SECRET_NOT_ALLOWED
+        );
+        api.save_custom_providers(vec![cp("groq", "https://api.groq.example/openai/v1")])
+            .await
+            .unwrap();
+        // Servie avec l'origine à laquelle l'interface l'a liée.
+        assert_eq!(
+            get("provider-key:custom:groq").await.unwrap(),
+            json!({ "value": "gsk-test-00000000", "origin": "https://api.groq.example" })
+        );
+        assert_eq!(
+            get("provider-key:custom:other").await.unwrap_err().code,
+            SECRET_NOT_ALLOWED
+        );
+        assert_eq!(
+            get("provider-key:custom:../db-key").await.unwrap_err().code,
+            SECRET_NOT_ALLOWED
+        );
+        // Persistée par le cœur : relue au lancement suivant.
+        let again = CoreApi::new(vault.clone()).with_custom_providers_file(file.clone());
+        assert_eq!(
+            again.custom_providers(),
+            Some(vec![cp("groq", "https://api.groq.example")])
+        );
+        // Fichier invalide : fermé par défaut.
+        std::fs::write(&file, "{").unwrap();
+        let broken = CoreApi::new(vault.clone()).with_custom_providers_file(file);
+        assert_eq!(broken.custom_providers(), None);
+        assert_eq!(
+            broken
+                .request("secrets.get", json!({ "name": "provider-key:custom:groq" }))
+                .await
+                .unwrap_err()
+                .code,
+            SECRET_NOT_ALLOWED
+        );
+        // Sans fichier configuré : rien n'est enregistrable ni servi.
+        let none = CoreApi::new(vault);
+        assert!(none
+            .save_custom_providers(vec![cp("groq", "https://api.groq.example")])
+            .await
+            .is_err());
+        assert_eq!(
+            none.request("secrets.get", json!({ "name": "provider-key:custom:groq" }))
+                .await
+                .unwrap_err()
+                .code,
+            SECRET_NOT_ALLOWED
+        );
+    }
+
+    #[tokio::test]
+    async fn brain_cannot_register_custom_providers() {
+        let dir = tempfile::tempdir().unwrap();
+        let api = CoreApi::new(Arc::new(MemoryVault::new()))
+            .with_custom_providers_file(dir.path().join(crate::custom_providers::FILE_NAME));
+        for method in [
+            "custom_providers.set",
+            "custom_providers_set",
+            "secrets.set",
+            "providers.register",
+            "dashscope.endpoint",
+        ] {
+            assert_eq!(
+                api.request(method, json!({ "slugs": ["groq"] }))
+                    .await
+                    .unwrap_err()
+                    .code,
+                -32601,
+                "{method}"
+            );
+        }
+        assert_eq!(api.custom_providers(), Some(vec![]));
+    }
+
+    #[tokio::test]
+    async fn custom_provider_keys_set_status_delete() {
+        let vault = Arc::new(MemoryVault::new());
+        let dir = tempfile::tempdir().unwrap();
+        let api = CoreApi::new(vault.clone())
+            .with_custom_providers_file(dir.path().join(crate::custom_providers::FILE_NAME));
+        let key = "gsk-secret-value-123";
+        // Identifiant non enregistré : refusé, sans citer la clé.
+        let err = api.set_custom_provider_key("groq", key).await.unwrap_err();
+        assert!(!err.contains(key), "{err}");
+        api.save_custom_providers(vec![
+            cp("groq", "https://api.groq.example"),
+            cp("lm", "http://127.0.0.1:1234"),
+        ])
+        .await
+        .unwrap();
+        let entry = api
+            .set_custom_provider_key("groq", &format!(" {key} "))
+            .await
+            .unwrap();
+        assert_eq!(entry, "provider-key:custom:groq");
+        assert_eq!(
+            vault.get("provider-key:custom:groq").unwrap().as_deref(),
+            Some(key.as_bytes())
+        );
+        let err = api
+            .set_custom_provider_key("groq", "bad key with spaces")
+            .await
+            .unwrap_err();
+        assert!(!err.contains("bad key"), "{err}");
+        let status = api.custom_provider_keys_status();
+        assert_eq!(status.len(), 2);
+        assert!(status["groq"]);
+        assert!(!status["lm"]);
+        api.delete_custom_provider_key("groq").await.unwrap();
+        assert!(!api.custom_provider_keys_status()["groq"]);
+        // Retirer un fournisseur, ou changer son origine, efface sa clé.
+        api.set_custom_provider_key("lm", key).await.unwrap();
+        api.set_custom_provider_key("groq", key).await.unwrap();
+        let (entries, removed) = api
+            .save_custom_providers(vec![cp("groq", "https://other.groq.example")])
+            .await
+            .unwrap();
+        assert_eq!(entries, vec![cp("groq", "https://other.groq.example")]);
+        assert_eq!(
+            removed,
+            vec![
+                "provider-key:custom:groq".to_string(),
+                "provider-key:custom:lm".to_string()
+            ]
+        );
+        assert_eq!(vault.get("provider-key:custom:lm").unwrap(), None);
+        assert_eq!(vault.get("provider-key:custom:groq").unwrap(), None);
+    }
+
+    #[tokio::test(flavor = "multi_thread", worker_threads = 4)]
+    async fn concurrent_custom_saves_leave_no_orphan_key() {
+        for _ in 0..20 {
+            let vault = Arc::new(MemoryVault::new());
+            let dir = tempfile::tempdir().unwrap();
+            let api =
+                Arc::new(CoreApi::new(vault.clone()).with_custom_providers_file(
+                    dir.path().join(crate::custom_providers::FILE_NAME),
+                ));
+            api.save_custom_providers(vec![cp("a", "https://a.test")])
+                .await
+                .unwrap();
+            // Retrait de « a » pendant qu'on écrit sa clé : jamais de clé sans fournisseur.
+            let (remove, set) = {
+                let (r, w) = (api.clone(), api.clone());
+                tokio::join!(
+                    tokio::spawn(async move { r.save_custom_providers(vec![]).await }),
+                    tokio::spawn(
+                        async move { w.set_custom_provider_key("a", "key-aaaaaaaa").await }
+                    )
+                )
+            };
+            remove.unwrap().unwrap();
+            let _ = set.unwrap();
+            let registered = api.custom_providers().unwrap();
+            let has_key = vault.get("provider-key:custom:a").unwrap().is_some();
+            assert!(registered.is_empty());
+            assert!(!has_key, "clé orpheline");
+        }
+    }
+
+    /// Coffre dont l'effacement s'arrête jusqu'au feu vert du test (ou échoue).
+    struct GateVault {
+        inner: MemoryVault,
+        entered: std::sync::Mutex<Option<std::sync::mpsc::Sender<()>>>,
+        release: std::sync::Mutex<Option<std::sync::mpsc::Receiver<()>>>,
+        fail_delete: bool,
+    }
+
+    impl Vault for GateVault {
+        fn get(&self, name: &str) -> Result<Option<Vec<u8>>, ifa_vault::VaultError> {
+            self.inner.get(name)
+        }
+        fn set(&self, name: &str, value: &[u8]) -> Result<(), ifa_vault::VaultError> {
+            self.inner.set(name, value)
+        }
+        fn delete(&self, name: &str) -> Result<(), ifa_vault::VaultError> {
+            if self.fail_delete {
+                return Err(ifa_vault::VaultError::AccessDenied);
+            }
+            if let Some(tx) = self.entered.lock().unwrap().take() {
+                tx.send(()).unwrap();
+                self.release.lock().unwrap().take().unwrap().recv().unwrap();
+            }
+            self.inner.delete(name)
+        }
+    }
+
+    #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+    async fn rebound_custom_key_never_served_with_new_origin() {
+        let (entered_tx, entered_rx) = std::sync::mpsc::channel();
+        let (release_tx, release_rx) = std::sync::mpsc::channel();
+        let vault = Arc::new(GateVault {
+            inner: MemoryVault::new(),
+            entered: std::sync::Mutex::new(None),
+            release: std::sync::Mutex::new(Some(release_rx)),
+            fail_delete: false,
+        });
+        let dir = tempfile::tempdir().unwrap();
+        let api = Arc::new(
+            CoreApi::new(vault.clone())
+                .with_custom_providers_file(dir.path().join(crate::custom_providers::FILE_NAME)),
+        );
+        api.save_custom_providers(vec![cp("groq", "https://old.groq.example")])
+            .await
+            .unwrap();
+        api.set_custom_provider_key("groq", "old-key-00000000")
+            .await
+            .unwrap();
+        *vault.entered.lock().unwrap() = Some(entered_tx);
+        let saver = api.clone();
+        let save = tokio::spawn(async move {
+            saver
+                .save_custom_providers(vec![cp("groq", "https://new.groq.example")])
+                .await
+        });
+        // Pendant l'effacement de l'ancienne clé : jamais servie avec la nouvelle origine.
+        tokio::task::spawn_blocking(move || entered_rx.recv().unwrap())
+            .await
+            .unwrap();
+        let during = api
+            .request("secrets.get", json!({ "name": "provider-key:custom:groq" }))
+            .await
+            .unwrap();
+        assert_ne!(
+            during,
+            json!({ "value": "old-key-00000000", "origin": "https://new.groq.example" })
+        );
+        release_tx.send(()).unwrap();
+        save.await.unwrap().unwrap();
+        assert_eq!(
+            api.request("secrets.get", json!({ "name": "provider-key:custom:groq" }))
+                .await
+                .unwrap(),
+            json!({ "value": null, "origin": "https://new.groq.example" })
+        );
+    }
+
+    #[tokio::test]
+    async fn failed_key_deletion_keeps_previous_custom_list() {
+        let vault = Arc::new(GateVault {
+            inner: MemoryVault::new(),
+            entered: std::sync::Mutex::new(None),
+            release: std::sync::Mutex::new(None),
+            fail_delete: true,
+        });
+        let dir = tempfile::tempdir().unwrap();
+        let file = dir.path().join(crate::custom_providers::FILE_NAME);
+        let api = CoreApi::new(vault.clone()).with_custom_providers_file(file.clone());
+        api.save_custom_providers(vec![cp("groq", "https://old.groq.example")])
+            .await
+            .unwrap();
+        api.set_custom_provider_key("groq", "old-key-00000000")
+            .await
+            .unwrap();
+        // L'ancienne clé ne peut pas être effacée : la nouvelle origine n'est pas adoptée.
+        assert!(api
+            .save_custom_providers(vec![cp("groq", "https://new.groq.example")])
+            .await
+            .is_err());
+        assert_eq!(
+            api.custom_providers(),
+            Some(vec![cp("groq", "https://old.groq.example")])
+        );
+        let reloaded = CoreApi::new(vault).with_custom_providers_file(file);
+        assert_eq!(
+            reloaded.custom_providers(),
+            Some(vec![cp("groq", "https://old.groq.example")])
+        );
+    }
+
+    #[tokio::test(flavor = "multi_thread", worker_threads = 4)]
+    async fn concurrent_dashscope_saves_keep_file_and_memory_in_step() {
+        let urls = [
+            "https://ws1.ap-southeast-1.maas.aliyuncs.com/compatible-mode/v1",
+            "https://ws2.ap-southeast-1.maas.aliyuncs.com/compatible-mode/v1",
+        ];
+        for _ in 0..30 {
+            let dir = tempfile::tempdir().unwrap();
+            let file = dir.path().join(crate::endpoints::DASHSCOPE_FILE_NAME);
+            let api = Arc::new(
+                CoreApi::new(Arc::new(MemoryVault::new())).with_dashscope_file(file.clone()),
+            );
+            let tasks: Vec<_> = (0..4)
+                .map(|i| {
+                    let api = api.clone();
+                    let url = urls[i % 2].to_string();
+                    tokio::spawn(async move { api.save_dashscope_endpoint(url).await })
+                })
+                .collect();
+            for t in tasks {
+                t.await.unwrap().unwrap();
+            }
+            let reloaded = CoreApi::new(Arc::new(MemoryVault::new())).with_dashscope_file(file);
+            assert_eq!(api.dashscope_origin(), reloaded.dashscope_origin());
+        }
+    }
+
+    #[tokio::test]
+    async fn dashscope_key_served_with_core_held_origin() {
+        let vault = Arc::new(MemoryVault::new());
+        vault
+            .set("provider.dashscope.api_key", b"sk-dash-00000000")
+            .unwrap();
+        let dir = tempfile::tempdir().unwrap();
+        let file = dir.path().join(crate::endpoints::DASHSCOPE_FILE_NAME);
+        let api = CoreApi::new(vault.clone()).with_dashscope_file(file.clone());
+        let get = || {
+            api.request(
+                "secrets.get",
+                json!({ "name": "provider.dashscope.api_key" }),
+            )
+        };
+        assert_eq!(
+            get().await.unwrap(),
+            json!({ "value": "sk-dash-00000000", "origin": "https://dashscope-intl.aliyuncs.com" })
+        );
+        // Seulement un point d'accès officiel.
+        assert!(api
+            .save_dashscope_endpoint("https://attacker.example/compatible-mode/v1".into())
+            .await
+            .is_err());
+        api.save_dashscope_endpoint(
+            "https://ws1.ap-southeast-1.maas.aliyuncs.com/compatible-mode/v1".into(),
+        )
+        .await
+        .unwrap();
+        assert_eq!(
+            get().await.unwrap()["origin"],
+            json!("https://ws1.ap-southeast-1.maas.aliyuncs.com")
+        );
+        // Fichier altéré : la clé DashScope n'est plus servie.
+        std::fs::write(&file, r#""https://attacker.example""#).unwrap();
+        let tampered = CoreApi::new(vault).with_dashscope_file(file);
+        assert_eq!(
+            tampered
+                .request(
+                    "secrets.get",
+                    json!({ "name": "provider.dashscope.api_key" })
+                )
+                .await
+                .unwrap_err()
+                .code,
+            SECRET_NOT_ALLOWED
+        );
+        // Les autres clés intégrées n'ont pas d'origine.
+        assert_eq!(
+            api.request("secrets.get", json!({ "name": "provider.openai.api_key" }))
+                .await
+                .unwrap(),
+            json!({ "value": null })
+        );
+    }
+
+    #[tokio::test]
+    async fn secrets_get_returns_provider_key_or_null() {
+        let vault = Arc::new(MemoryVault::new());
+        vault
+            .set("provider.anthropic.api_key", b"sk-ant-xyz")
+            .unwrap();
+        let api = api_with(vault);
+        let got = api
+            .request(
+                "secrets.get",
+                json!({ "name": "provider.anthropic.api_key" }),
+            )
+            .await
+            .unwrap();
+        assert_eq!(got, json!({ "value": "sk-ant-xyz" }));
+        let none = api
+            .request("secrets.get", json!({ "name": "provider.openai.api_key" }))
+            .await
+            .unwrap();
+        assert_eq!(none, json!({ "value": null }));
+    }
+
+    #[tokio::test]
+    async fn unknown_method_and_bad_params() {
+        let api = api_with(Arc::new(MemoryVault::new()));
+        assert_eq!(
+            api.request("system.nope", json!({}))
+                .await
+                .unwrap_err()
+                .code,
+            -32601
+        );
+        assert_eq!(
+            api.request("system.open", json!({}))
+                .await
+                .unwrap_err()
+                .code,
+            -32602
+        );
+        assert_eq!(
+            api.request("secrets.get", json!({ "name": 3 }))
+                .await
+                .unwrap_err()
+                .code,
+            -32602
+        );
+    }
+
+    #[test]
+    fn key_validation() {
+        assert_eq!(
+            validate_provider_key("  sk-abcdefgh \n").unwrap(),
+            "sk-abcdefgh"
+        );
+        assert!(validate_provider_key("short").is_err());
+        assert!(validate_provider_key(&"a".repeat(513)).is_err());
+        assert!(validate_provider_key(&"a".repeat(512)).is_ok());
+        assert!(validate_provider_key("abcd efgh").is_err());
+        assert!(validate_provider_key("clé-abcdefgh").is_err());
+        // Ni guillemet ni barre oblique inverse : la valeur reste identique une fois en JSON.
+        assert!(validate_provider_key("sk-abc\"defgh").is_err());
+        assert!(validate_provider_key("sk-abc\\defgh").is_err());
+    }
+
+    #[test]
+    fn errors_never_quote_the_key() {
+        let vault = MemoryVault::new();
+        let key = "sk-abc\"defgh-very-secret";
+        for err in [
+            set_provider_key(&vault, "openai", key).unwrap_err(),
+            set_provider_key(&vault, "nope", key).unwrap_err(),
+            set_provider_key(&vault, "openai", &"x".repeat(600)).unwrap_err(),
+        ] {
+            assert!(!err.contains("very-secret"), "{err}");
+            assert!(!err.contains("xxxxxxxx"), "{err}");
+        }
+    }
+
+    #[tokio::test]
+    async fn secrets_get_invalid_utf8_is_internal_error() {
+        let vault = Arc::new(MemoryVault::new());
+        vault
+            .set("provider.openai.api_key", &[0xff, 0xfe, 0x00])
+            .unwrap();
+        let err = api_with(vault)
+            .request("secrets.get", json!({ "name": "provider.openai.api_key" }))
+            .await
+            .unwrap_err();
+        assert_eq!(err.code, -32603);
+    }
+
+    /// Coffre dont la lecture bloque le fil (comme le trousseau système).
+    struct SlowVault;
+
+    impl Vault for SlowVault {
+        fn get(&self, _name: &str) -> Result<Option<Vec<u8>>, ifa_vault::VaultError> {
+            std::thread::sleep(std::time::Duration::from_millis(300));
+            Ok(Some(b"sk-slow-abcdefgh".to_vec()))
+        }
+        fn set(&self, _name: &str, _value: &[u8]) -> Result<(), ifa_vault::VaultError> {
+            Ok(())
+        }
+        fn delete(&self, _name: &str) -> Result<(), ifa_vault::VaultError> {
+            Ok(())
+        }
+    }
+
+    /// Runtime à un seul fil : une lecture bloquante en ligne figerait le minuteur.
+    #[tokio::test]
+    async fn secrets_get_does_not_block_the_runtime() {
+        let api = Arc::new(CoreApi::new(Arc::new(SlowVault)));
+        let pending = tokio::spawn({
+            let api = api.clone();
+            async move {
+                api.request("secrets.get", json!({ "name": "provider.openai.api_key" }))
+                    .await
+            }
+        });
+        let start = std::time::Instant::now();
+        tokio::time::sleep(std::time::Duration::from_millis(20)).await;
+        assert!(
+            start.elapsed() < std::time::Duration::from_millis(150),
+            "runtime bloqué {:?}",
+            start.elapsed()
+        );
+        let got = pending.await.unwrap().unwrap();
+        assert_eq!(got, json!({ "value": "sk-slow-abcdefgh" }));
+    }
+
+    #[test]
+    fn set_status_delete_roundtrip() {
+        let vault = MemoryVault::new();
+        assert!(!provider_keys_status(&vault)["anthropic"]);
+        let entry = set_provider_key(&vault, "anthropic", " sk-ant-abcdefgh ").unwrap();
+        assert_eq!(entry, "provider.anthropic.api_key");
+        assert!(provider_keys_status(&vault)["anthropic"]);
+        assert_eq!(provider_keys_status(&vault).len(), 7);
+        delete_provider_key(&vault, "anthropic").unwrap();
+        assert!(!provider_keys_status(&vault)["anthropic"]);
+    }
+
+    /// Faux système : rend l'erreur programmée, ou enregistre l'appel et réussit.
+    #[derive(Default)]
+    struct FakeSystem {
+        fail: Option<PlatformError>,
+        calls: std::sync::Mutex<Vec<String>>,
+        /// Numéro d'inode simulé par chemin (1 par défaut).
+        inos: std::sync::Mutex<HashMap<String, u64>>,
+        /// Inodes appliqués par `move_item` (autre élément arrivé entre-temps à l'arrivée).
+        inos_after_move: std::sync::Mutex<HashMap<String, u64>>,
+        /// Nombre de résolutions d'application par nom.
+        resolves: std::sync::atomic::AtomicUsize,
+    }
+
+    impl FakeSystem {
+        fn record(&self, what: String) -> Result<(), PlatformError> {
+            self.calls.lock().unwrap().push(what);
+            match &self.fail {
+                Some(e) => Err(e.clone()),
+                None => Ok(()),
+            }
+        }
+    }
+
+    impl SystemControl for FakeSystem {
+        fn open(&self, t: &OpenTarget) -> Result<OpenOutcome, PlatformError> {
+            self.record(format!("open {t:?}"))?;
+            Ok(match t {
+                OpenTarget::Reveal { .. } => OpenOutcome::Revealed,
+                _ => OpenOutcome::Opened,
+            })
+        }
+        /// Tout fichier simulé revient à Aperçu.
+        fn open_path(
+            &self,
+            path: &std::path::Path,
+            denied: &[String],
+        ) -> Result<OpenOutcome, PlatformError> {
+            self.record(format!("open_path {} {denied:?}", path.display()))?;
+            Ok(if denied.iter().any(|d| d == "com.apple.preview") {
+                OpenOutcome::Revealed
+            } else {
+                OpenOutcome::Opened
+            })
+        }
+        fn launch_app(&self, app: &ifa_platform::AppRef) -> Result<OpenOutcome, PlatformError> {
+            self.record(format!("launch {} {}", app.bundle_id, app.path.display()))?;
+            Ok(OpenOutcome::Opened)
+        }
+        fn search(&self, q: &SearchQuery) -> Result<Vec<FoundItem>, PlatformError> {
+            self.record(format!("search {q:?}"))?;
+            Ok(vec![FoundItem {
+                path: "/h/a.txt".into(),
+                name: "a.txt".into(),
+                kind: "document".into(),
+                parent: "h".into(),
+                modified_at: 7,
+            }])
+        }
+        fn volume(&self, a: VolumeAction) -> Result<VolumeState, PlatformError> {
+            self.record(format!("volume {a:?}"))?;
+            Ok(VolumeState {
+                level: 30,
+                muted: false,
+            })
+        }
+        fn media(&self, player: Player, a: MediaAction) -> Result<(), PlatformError> {
+            self.record(format!("media {player:?} {a:?}"))
+        }
+        fn trash(&self, path: &std::path::Path) -> Result<std::path::PathBuf, PlatformError> {
+            self.record(format!("trash {}", path.display()))?;
+            Ok("/h/.Trash/a.txt".into())
+        }
+        fn move_item(
+            &self,
+            from: &std::path::Path,
+            to: &std::path::Path,
+        ) -> Result<(), PlatformError> {
+            self.record(format!("move {} {}", from.display(), to.display()))?;
+            let after = std::mem::take(&mut *self.inos_after_move.lock().unwrap());
+            self.inos.lock().unwrap().extend(after);
+            Ok(())
+        }
+        fn restore_from_trash(
+            &self,
+            from: &std::path::Path,
+            to: &std::path::Path,
+        ) -> Result<(), PlatformError> {
+            self.record(format!("restore {} {}", from.display(), to.display()))
+        }
+        fn resolve_app(&self, name: &str) -> Result<ifa_platform::AppRef, PlatformError> {
+            self.resolves
+                .fetch_add(1, std::sync::atomic::Ordering::SeqCst);
+            let (id, path) = match name.to_lowercase().trim_end_matches(".app") {
+                "notes" | "com.apple.notes" => {
+                    ("com.apple.Notes", "/System/Applications/Notes.app")
+                }
+                "terminal" | "com.apple.terminal" => (
+                    "com.apple.Terminal",
+                    "/System/Applications/Utilities/Terminal.app",
+                ),
+                _ => return Err(PlatformError::NotFound),
+            };
+            Ok(ifa_platform::AppRef {
+                bundle_id: id.into(),
+                path: path.into(),
+            })
+        }
+        fn item_ref(&self, path: &std::path::Path) -> Result<ifa_platform::ItemRef, PlatformError> {
+            if !path.is_absolute() {
+                return Err(PlatformError::InvalidInput("chemin non absolu".into()));
+            }
+            let key = path.to_string_lossy().into_owned();
+            let ino = *self.inos.lock().unwrap().get(&key).unwrap_or(&1);
+            Ok(ifa_platform::ItemRef {
+                path: path.to_path_buf(),
+                dev: 1,
+                ino,
+            })
+        }
+        fn dest_ref(&self, to: &std::path::Path) -> Result<std::path::PathBuf, PlatformError> {
+            Ok(to.to_path_buf())
+        }
+    }
+
+    struct FakeHardware;
+
+    impl HardwareProbe for FakeHardware {
+        fn probe(&self) -> HardwareInfo {
+            HardwareInfo {
+                os: "macos".into(),
+                arch: "x86_64".into(),
+                apple_silicon: false,
+                ram_gb: 16.0,
+                physical_cores: 4,
+                gpu: "none".into(),
+                vram_gb: None,
+                on_battery: false,
+                cpu_brand: "Test CPU".into(),
+            }
+        }
+    }
+
+    fn platform_api(system: Arc<FakeSystem>, biometric: Arc<FakeBiometric>) -> CoreApi {
+        CoreApi::with_platform(
+            Arc::new(MemoryVault::new()),
+            system,
+            biometric,
+            Arc::new(FakeHardware),
+        )
+        .with_loaded_denylist(Vec::new())
+    }
+
+    /// En test, `CoreApi::new` ne branche jamais le vrai système : rien ne peut lancer
+    /// `open`/`osascript` ni afficher Touch ID.
+    #[tokio::test]
+    async fn new_is_unsupported_under_test() {
+        let api = api_with(Arc::new(MemoryVault::new())).with_loaded_denylist(Vec::new());
+        for (method, params) in [
+            ("system.volume", json!({ "action": "get" })),
+            (
+                "system.open",
+                json!({ "target": { "kind": "app", "name": "Notes" } }),
+            ),
+            (
+                "system.open",
+                json!({ "target": { "kind": "path", "path": "/h/a.txt" } }),
+            ),
+            ("auth.biometric", trash_action("/h/a.txt")),
+        ] {
+            assert_eq!(
+                api.request(method, params).await.unwrap_err().code,
+                -32022,
+                "{method}"
+            );
+        }
+        let hw = api.request("hardware.probe", json!({})).await.unwrap();
+        assert_eq!(hw["gpu"], json!("none"));
+    }
+
+    #[tokio::test]
+    async fn core_api_biometric_uses_fake() {
+        let bio = Arc::new(FakeBiometric::new(false));
+        let api = platform_api(Arc::new(FakeSystem::default()), bio.clone());
+        let got = api
+            .request("auth.biometric", trash_action("/h/a.txt"))
+            .await
+            .unwrap();
+        assert_eq!(got, json!({ "ok": false }));
+        assert_eq!(bio.calls(), 1);
+    }
+
+    #[tokio::test]
+    async fn core_api_routes_system_methods() {
+        let sys = Arc::new(FakeSystem::default());
+        let api = platform_api(sys.clone(), Arc::new(FakeBiometric::new(true)));
+        let cases = [
+            (
+                "system.open",
+                json!({ "target": { "kind": "reveal", "path": "/h/a.txt" } }),
+                json!({ "ok": true, "revealed": true }),
+            ),
+            (
+                "system.open",
+                json!({ "target": { "kind": "app", "name": "Notes" } }),
+                json!({ "ok": true, "revealed": false }),
+            ),
+            (
+                "system.search",
+                json!({ "query": "a", "kind": "document", "limit": 3 }),
+                json!({ "items": [{ "path": "/h/a.txt", "name": "a.txt", "kind": "document", "parent": "h", "modifiedAt": 7 }] }),
+            ),
+            (
+                "system.volume",
+                json!({ "action": "set", "level": 30 }),
+                json!({ "level": 30, "muted": false }),
+            ),
+            (
+                "system.media",
+                json!({ "player": "music", "action": "playQuery", "query": "Fela" }),
+                json!({ "ok": true }),
+            ),
+        ];
+        for (method, params, expected) in cases {
+            assert_eq!(
+                api.request(method, params).await.unwrap(),
+                expected,
+                "{method}"
+            );
+        }
+        assert_eq!(
+            *sys.calls.lock().unwrap(),
+            vec![
+                "open Reveal { path: \"/h/a.txt\" }".to_string(),
+                "launch com.apple.Notes /System/Applications/Notes.app".to_string(),
+                "search SearchQuery { query: \"a\", kind: Document, limit: 3 }".to_string(),
+                "volume Set(30)".to_string(),
+                "media Music PlayQuery(\"Fela\")".to_string(),
+            ]
+        );
+        let hw = api.request("hardware.probe", json!({})).await.unwrap();
+        assert_eq!(hw["appleSilicon"], json!(false));
+        assert_eq!(hw["cpuBrand"], json!("Test CPU"));
+    }
+
+    #[tokio::test]
+    async fn core_api_maps_platform_errors() {
+        let cases = [
+            (PlatformError::InvalidInput("x".into()), -32020),
+            (PlatformError::NotFound, -32021),
+            (PlatformError::Unsupported, -32022),
+            (PlatformError::Timeout, -32023),
+            (PlatformError::Failed("x".into()), -32023),
+        ];
+        for (fail, code) in cases {
+            let sys = Arc::new(FakeSystem {
+                fail: Some(fail.clone()),
+                ..FakeSystem::default()
+            });
+            let api = platform_api(sys, Arc::new(FakeBiometric::new(true)));
+            let err = api
+                .request("system.volume", json!({ "action": "get" }))
+                .await
+                .unwrap_err();
+            assert_eq!(err.code, code, "{fail:?}");
+        }
+        // Paramètres sémantiquement incomplets : invalides côté plateforme.
+        let api = platform_api(
+            Arc::new(FakeSystem::default()),
+            Arc::new(FakeBiometric::new(true)),
+        );
+        for (method, params) in [
+            ("system.volume", json!({ "action": "set" })),
+            (
+                "system.media",
+                json!({ "player": "music", "action": "playQuery" }),
+            ),
+        ] {
+            assert_eq!(
+                api.request(method, params).await.unwrap_err().code,
+                -32020,
+                "{method}"
+            );
+        }
+        assert_eq!(
+            api.request(
+                "system.search",
+                json!({ "query": "a", "kind": "nope", "limit": 3 })
+            )
+            .await
+            .unwrap_err()
+            .code,
+            -32602
+        );
+    }
+
+    /// Faux déverrouillage qui garde le texte de chaque invite.
+    struct RecordingBiometric {
+        answer: bool,
+        reasons: std::sync::Mutex<Vec<String>>,
+    }
+
+    impl RecordingBiometric {
+        fn new(answer: bool) -> Arc<Self> {
+            Arc::new(Self {
+                answer,
+                reasons: std::sync::Mutex::new(Vec::new()),
+            })
+        }
+        fn reasons(&self) -> Vec<String> {
+            self.reasons.lock().unwrap().clone()
+        }
+    }
+
+    impl BiometricUnlock for RecordingBiometric {
+        fn authenticate(&self, reason: &str) -> Result<bool, PlatformError> {
+            self.reasons.lock().unwrap().push(reason.to_string());
+            Ok(self.answer)
+        }
+    }
+
+    fn approval_api(sys: Arc<FakeSystem>, bio: Arc<RecordingBiometric>) -> CoreApi {
+        CoreApi::with_platform(
+            Arc::new(MemoryVault::new()),
+            sys,
+            bio,
+            Arc::new(FakeHardware),
+        )
+        .with_home(Some("/h".into()))
+    }
+
+    /// Événements relayés à l'interface.
+    fn ui_events(api: &CoreApi) -> Arc<std::sync::Mutex<Vec<Value>>> {
+        let seen = Arc::new(std::sync::Mutex::new(Vec::new()));
+        let sink = seen.clone();
+        api.set_ui_sink(Box::new(move |kind, ev| {
+            if kind == UiEvent::Agent {
+                sink.lock().unwrap().push(ev)
+            }
+        }));
+        seen
+    }
+
+    fn confirm_event(request_id: &str, action: Option<Value>) -> Value {
+        let mut ev = json!({
+            "kind": "confirm",
+            "turnId": "t1",
+            "requestId": request_id,
+            "tool": "files_trash",
+            "summary": "texte du cerveau",
+            "risk": "local_write",
+            "untrusted": true,
+            "expiresAt": 9_999_999_999_999u64,
+        });
+        if let Some(a) = action {
+            ev["action"] = a;
+        }
+        ev
+    }
+
+    fn trash_of(path: &str) -> Value {
+        json!({ "tool": "system.trash", "params": { "path": path } })
+    }
+
+    fn trash_action(path: &str) -> Value {
+        json!({ "action": trash_of(path) })
+    }
+
+    /// Clic simulé : la demande relayée est approuvée ; rend le jeton émis par le cœur.
+    /// Instant d'un clic humain : après le délai minimal d'approbation.
+    fn later() -> Instant {
+        Instant::now() + protected::MIN_APPROVE_DELAY + std::time::Duration::from_millis(100)
+    }
+
+    fn click(api: &CoreApi, request_id: &str, action: Value) -> String {
+        api.notify("agent.event", confirm_event(request_id, Some(action)));
+        let answer = api.answer_confirm_at(request_id, true, later()).unwrap();
+        answer["approval"].as_str().unwrap().to_string()
+    }
+
+    #[tokio::test]
+    async fn biometric_reason_is_built_by_core_from_action() {
+        let bio = RecordingBiometric::new(true);
+        let api = approval_api(Arc::new(FakeSystem::default()), bio.clone());
+        let got = api
+            .request("auth.biometric", trash_action("/h/Factures/a.txt"))
+            .await
+            .unwrap();
+        assert_eq!(got["ok"], json!(true));
+        let token = got["token"].as_str().unwrap();
+        assert_eq!(token.len(), 64);
+        assert!(token.bytes().all(|b| b.is_ascii_hexdigit()));
+        assert_eq!(
+            bio.reasons(),
+            vec!["Ifa veut mettre à la corbeille « a.txt » (~/Factures)".to_string()]
+        );
+    }
+
+    #[tokio::test]
+    async fn biometric_reason_is_sanitized_and_bounded() {
+        let bio = RecordingBiometric::new(true);
+        let api = approval_api(Arc::new(FakeSystem::default()), bio.clone());
+        let long = format!("/h/Dossier\u{202E}\u{7}/{}.pdf", "é".repeat(300));
+        api.request("auth.biometric", trash_action(&long))
+            .await
+            .unwrap();
+        let reason = &bio.reasons()[0];
+        assert!(reason.chars().count() <= 200, "{reason}");
+        assert!(
+            !reason.chars().any(|c| c.is_control() || c == '\u{202E}'),
+            "{reason}"
+        );
+        assert!(reason.starts_with("Ifa veut mettre à la corbeille « éé"));
+        assert!(
+            reason.contains('…') && reason.contains(".pdf »"),
+            "{reason}"
+        );
+        assert!(reason.ends_with("(~/Dossier)"), "{reason}");
+    }
+
+    #[tokio::test]
+    async fn move_text_fits_without_cutting_destination_tail() {
+        let bio = RecordingBiometric::new(true);
+        let api = approval_api(Arc::new(FakeSystem::default()), bio.clone());
+        let from = format!("/h/{}/{}.txt", "d".repeat(120), "n".repeat(120));
+        let to = format!("/h/{}/fin-de-destination", "x".repeat(150));
+        api.request(
+            "auth.biometric",
+            json!({ "action": { "tool": "system.move", "params": { "from": from, "to": to } } }),
+        )
+        .await
+        .unwrap();
+        let text = &bio.reasons()[0];
+        assert!(text.chars().count() <= 200, "{text}");
+        assert!(text.ends_with("fin-de-destination"), "{text}");
+        assert!(text.starts_with("Ifa veut déplacer « nnn"), "{text}");
+        assert!(text.contains(".txt » (~/ddd"), "{text}");
+        assert_eq!(text.matches('…').count(), 3, "{text}");
+    }
+
+    #[tokio::test]
+    async fn biometric_declined_issues_no_token() {
+        let api = approval_api(
+            Arc::new(FakeSystem::default()),
+            RecordingBiometric::new(false),
+        );
+        let got = api
+            .request("auth.biometric", trash_action("/h/a.txt"))
+            .await
+            .unwrap();
+        assert_eq!(got, json!({ "ok": false }));
+    }
+
+    #[tokio::test]
+    async fn biometric_free_reason_is_refused() {
+        let bio = RecordingBiometric::new(true);
+        let api = approval_api(Arc::new(FakeSystem::default()), bio.clone());
+        let err = api
+            .request("auth.biometric", json!({ "reason": "texte libre" }))
+            .await
+            .unwrap_err();
+        assert_eq!(err.code, -32602);
+        assert!(bio.reasons().is_empty());
+    }
+
+    #[tokio::test]
+    async fn biometric_action_must_be_known_and_exact() {
+        let bio = RecordingBiometric::new(true);
+        let api = approval_api(Arc::new(FakeSystem::default()), bio.clone());
+        let cases = [
+            (
+                json!({ "action": { "tool": "system.open", "params": { "path": "/h/a" } } }),
+                -32020,
+            ),
+            (
+                json!({ "action": { "tool": "system.trash", "params": { "path": "/h/a", "approval": "x" } } }),
+                -32602,
+            ),
+            (
+                json!({ "action": { "tool": "system.trash", "params": { "path": 3 } } }),
+                -32602,
+            ),
+            (trash_action("relatif"), -32020),
+            (json!({ "reason": "x", "action": trash_of("/h/a") }), -32602),
+            (json!({}), -32602),
+        ];
+        for (params, code) in cases {
+            assert_eq!(
+                api.request("auth.biometric", params.clone())
+                    .await
+                    .unwrap_err()
+                    .code,
+                code,
+                "{params}"
+            );
+        }
+        assert!(bio.reasons().is_empty());
+    }
+
+    #[tokio::test]
+    async fn trash_and_move_require_matching_unused_token() {
+        let sys = Arc::new(FakeSystem::default());
+        let api = approval_api(sys.clone(), RecordingBiometric::new(true));
+        let token = |v: Value| v["token"].as_str().unwrap().to_string();
+
+        // Sans jeton, ou jeton inventé : refusé avant tout appel au système.
+        for (method, params) in [
+            ("system.trash", json!({ "path": "/h/a.txt" })),
+            (
+                "system.trash",
+                json!({ "path": "/h/a.txt", "approval": "f".repeat(64) }),
+            ),
+            ("system.move", json!({ "from": "/h/a.txt", "to": "/h/b" })),
+            (
+                "system.move",
+                json!({ "from": "/h/a.txt", "to": "/h/b", "approval": "f".repeat(64) }),
+            ),
+        ] {
+            assert_eq!(
+                api.request(method, params).await.unwrap_err().code,
+                APPROVAL_REQUIRED,
+                "{method}"
+            );
+        }
+        // Jeton d'une autre action.
+        let other = token(
+            api.request("auth.biometric", trash_action("/h/b.txt"))
+                .await
+                .unwrap(),
+        );
+        assert_eq!(
+            api.request(
+                "system.trash",
+                json!({ "path": "/h/a.txt", "approval": other })
+            )
+            .await
+            .unwrap_err()
+            .code,
+            APPROVAL_REQUIRED
+        );
+        assert!(sys.calls.lock().unwrap().is_empty());
+
+        // Bon jeton : une seule fois ; la corbeille rend le jeton d'annulation.
+        let t = token(
+            api.request("auth.biometric", trash_action("/h/a.txt"))
+                .await
+                .unwrap(),
+        );
+        let params = json!({ "path": "/h/a.txt", "approval": t });
+        let trashed = api.request("system.trash", params.clone()).await.unwrap();
+        assert_eq!(trashed["trashedPath"], json!("/h/.Trash/a.txt"));
+        assert_eq!(
+            api.request("system.trash", params).await.unwrap_err().code,
+            APPROVAL_REQUIRED
+        );
+        let undo = trashed["undoToken"].as_str().unwrap().to_string();
+        let back = json!({ "from": "/h/.Trash/a.txt", "to": "/h/a.txt", "approval": undo });
+        assert_eq!(
+            api.request("system.move", back.clone()).await.unwrap(),
+            json!({ "ok": true })
+        );
+        assert_eq!(
+            api.request("system.move", back).await.unwrap_err().code,
+            APPROVAL_REQUIRED
+        );
+        assert_eq!(
+            *sys.calls.lock().unwrap(),
+            vec![
+                "trash /h/a.txt".to_string(),
+                "restore /h/.Trash/a.txt /h/a.txt".to_string()
+            ]
+        );
+    }
+
+    #[tokio::test]
+    async fn token_is_bound_to_file_identity() {
+        let sys = Arc::new(FakeSystem::default());
+        let api = approval_api(sys.clone(), RecordingBiometric::new(true));
+        let got = api
+            .request("auth.biometric", trash_action("/h/a.txt"))
+            .await
+            .unwrap();
+        // L'élément a été remplacé par un autre sous le même nom.
+        sys.inos.lock().unwrap().insert("/h/a.txt".into(), 2);
+        let err = api
+            .request(
+                "system.trash",
+                json!({ "path": "/h/a.txt", "approval": got["token"] }),
+            )
+            .await
+            .unwrap_err();
+        assert_eq!(err.code, APPROVAL_REQUIRED);
+        assert!(sys.calls.lock().unwrap().is_empty());
+    }
+
+    #[tokio::test]
+    async fn click_mints_token_bound_to_core_described_action() {
+        let sys = Arc::new(FakeSystem::default());
+        let api = approval_api(sys.clone(), RecordingBiometric::new(true));
+        let seen = ui_events(&api);
+        api.notify(
+            "agent.event",
+            confirm_event("r1", Some(trash_of("/h/Factures/a.txt"))),
+        );
+        // L'interface reçoit le texte du cœur, jamais l'action brute ni le texte du cerveau.
+        let ev = seen.lock().unwrap()[0].clone();
+        assert_eq!(
+            ev["summary"],
+            json!("Ifa veut mettre à la corbeille « a.txt » (~/Factures)")
+        );
+        assert!(ev.get("action").is_none());
+        assert_eq!(ev["requestId"], json!("r1"));
+        assert!(ev["expiresAt"].as_u64().unwrap() < 9_999_999_999_999);
+
+        let answer = api.answer_confirm_at("r1", true, later()).unwrap();
+        assert_eq!(answer["requestId"], json!("r1"));
+        assert_eq!(answer["approved"], json!(true));
+        let t = answer["approval"].as_str().unwrap().to_string();
+        // Une seule réponse par demande.
+        assert!(api.answer_confirm_at("r1", true, later()).is_err());
+        api.request(
+            "system.trash",
+            json!({ "path": "/h/Factures/a.txt", "approval": t }),
+        )
+        .await
+        .unwrap();
+    }
+
+    #[tokio::test]
+    async fn only_undo_token_restores_from_trash() {
+        let sys = Arc::new(FakeSystem::default());
+        let api = approval_api(sys.clone(), RecordingBiometric::new(true));
+        // Un clic ordinaire sur un déplacement depuis la corbeille passe par `move_item` (que la
+        // plateforme refuse pour une source dans la corbeille), jamais par la restauration.
+        let t = click(
+            &api,
+            "r1",
+            json!({ "tool": "system.move", "params": { "from": "/h/.Trash/a.txt", "to": "/h/a.txt" } }),
+        );
+        api.request(
+            "system.move",
+            json!({ "from": "/h/.Trash/a.txt", "to": "/h/a.txt", "approval": t }),
+        )
+        .await
+        .unwrap();
+        assert_eq!(
+            *sys.calls.lock().unwrap(),
+            vec!["move /h/.Trash/a.txt /h/a.txt".to_string()]
+        );
+    }
+
+    #[tokio::test]
+    async fn move_returns_single_use_undo_token_for_reverse_move() {
+        let sys = Arc::new(FakeSystem::default());
+        let api = approval_api(sys.clone(), RecordingBiometric::new(true));
+        let t = click(
+            &api,
+            "r1",
+            json!({ "tool": "system.move", "params": { "from": "/h/a.txt", "to": "/h/b.txt" } }),
+        );
+        let moved = api
+            .request(
+                "system.move",
+                json!({ "from": "/h/a.txt", "to": "/h/b.txt", "approval": t }),
+            )
+            .await
+            .unwrap();
+        assert_eq!(moved["movedPath"], json!("/h/b.txt"));
+        let undo = moved["undoToken"].as_str().unwrap().to_string();
+
+        // Le déplacement inverse exige ce jeton-là.
+        assert_eq!(
+            api.request(
+                "system.move",
+                json!({ "from": "/h/b.txt", "to": "/h/a.txt" })
+            )
+            .await
+            .unwrap_err()
+            .code,
+            APPROVAL_REQUIRED
+        );
+        let back = json!({ "from": "/h/b.txt", "to": "/h/a.txt", "approval": undo });
+        // L'annulation ne rend pas de nouveau jeton d'annulation.
+        assert_eq!(
+            api.request("system.move", back.clone()).await.unwrap(),
+            json!({ "ok": true })
+        );
+        assert_eq!(
+            api.request("system.move", back).await.unwrap_err().code,
+            APPROVAL_REQUIRED
+        );
+        // Déplacement ordinaire dans les deux sens, jamais la restauration depuis la corbeille.
+        assert_eq!(
+            *sys.calls.lock().unwrap(),
+            vec![
+                "move /h/a.txt /h/b.txt".to_string(),
+                "move /h/b.txt /h/a.txt".to_string()
+            ]
+        );
+    }
+
+    #[tokio::test]
+    async fn move_undo_token_bound_to_moved_item_and_original_place() {
+        let sys = Arc::new(FakeSystem::default());
+        let api = approval_api(sys.clone(), RecordingBiometric::new(true));
+        let mv = |api: &CoreApi, id: &str| {
+            let t = click(
+                api,
+                id,
+                json!({ "tool": "system.move", "params": { "from": "/h/a.txt", "to": "/h/b.txt" } }),
+            );
+            json!({ "from": "/h/a.txt", "to": "/h/b.txt", "approval": t })
+        };
+        let undo = api.request("system.move", mv(&api, "r1")).await.unwrap()["undoToken"].clone();
+        // Vers un autre endroit que l'emplacement d'origine : refusé.
+        assert_eq!(
+            api.request(
+                "system.move",
+                json!({ "from": "/h/b.txt", "to": "/h/c.txt", "approval": undo })
+            )
+            .await
+            .unwrap_err()
+            .code,
+            APPROVAL_REQUIRED
+        );
+        // L'élément déplacé a été remplacé par un autre sous le même nom : refusé.
+        let undo = api.request("system.move", mv(&api, "r2")).await.unwrap()["undoToken"].clone();
+        sys.inos.lock().unwrap().insert("/h/b.txt".into(), 2);
+        assert_eq!(
+            api.request(
+                "system.move",
+                json!({ "from": "/h/b.txt", "to": "/h/a.txt", "approval": undo })
+            )
+            .await
+            .unwrap_err()
+            .code,
+            APPROVAL_REQUIRED
+        );
+    }
+
+    #[tokio::test]
+    async fn move_undo_token_only_if_landed_item_is_the_moved_one() {
+        let sys = Arc::new(FakeSystem::default());
+        let api = approval_api(sys.clone(), RecordingBiometric::new(true));
+        let t = click(
+            &api,
+            "r1",
+            json!({ "tool": "system.move", "params": { "from": "/h/a.txt", "to": "/h/b.txt" } }),
+        );
+        // Un autre élément occupe l'arrivée après le déplacement (course) : pas de jeton.
+        sys.inos_after_move
+            .lock()
+            .unwrap()
+            .insert("/h/b.txt".into(), 2);
+        let moved = api
+            .request(
+                "system.move",
+                json!({ "from": "/h/a.txt", "to": "/h/b.txt", "approval": t }),
+            )
+            .await
+            .unwrap();
+        assert_eq!(moved["movedPath"], json!("/h/b.txt"));
+        assert!(moved.get("undoToken").is_none(), "{moved}");
+    }
+
+    #[tokio::test]
+    async fn move_into_folder_reports_landed_path() {
+        let api = approval_api(
+            Arc::new(FakeSystem::default()),
+            RecordingBiometric::new(true),
+        );
+        let dir = tempfile::tempdir().unwrap();
+        let to = dir.path().to_str().unwrap().to_string();
+        let t = click(
+            &api,
+            "r1",
+            json!({ "tool": "system.move", "params": { "from": "/h/a.txt", "to": to } }),
+        );
+        let moved = api
+            .request(
+                "system.move",
+                json!({ "from": "/h/a.txt", "to": to, "approval": t }),
+            )
+            .await
+            .unwrap();
+        assert_eq!(
+            moved["movedPath"],
+            json!(dir.path().join("a.txt").to_str().unwrap())
+        );
+    }
+
+    #[tokio::test]
+    async fn click_token_for_move_refused_for_trash() {
+        let api = approval_api(
+            Arc::new(FakeSystem::default()),
+            RecordingBiometric::new(true),
+        );
+        let t = click(
+            &api,
+            "r1",
+            json!({ "tool": "system.move", "params": { "from": "/h/a.txt", "to": "/h/b" } }),
+        );
+        assert_eq!(
+            api.request("system.trash", json!({ "path": "/h/a.txt", "approval": t }))
+                .await
+                .unwrap_err()
+                .code,
+            APPROVAL_REQUIRED
+        );
+    }
+
+    #[tokio::test]
+    async fn click_refused_late_unknown_or_unprotected_mints_nothing() {
+        let api = approval_api(
+            Arc::new(FakeSystem::default()),
+            RecordingBiometric::new(true),
+        );
+        let seen = ui_events(&api);
+        // Refus : pas de jeton.
+        api.notify(
+            "agent.event",
+            confirm_event("r1", Some(trash_of("/h/a.txt"))),
+        );
+        assert_eq!(
+            api.answer_confirm("r1", false).unwrap(),
+            json!({ "requestId": "r1", "approved": false })
+        );
+        // Trop tard (au-delà des 60 s fixées par le cœur).
+        api.notify(
+            "agent.event",
+            confirm_event("r2", Some(trash_of("/h/a.txt"))),
+        );
+        assert!(api
+            .answer_confirm_at(
+                "r2",
+                true,
+                std::time::Instant::now() + std::time::Duration::from_secs(61)
+            )
+            .is_err());
+        // Close par le cerveau, puis cliquée.
+        api.notify(
+            "agent.event",
+            confirm_event("r3", Some(trash_of("/h/a.txt"))),
+        );
+        api.notify(
+            "agent.event",
+            json!({ "kind": "confirm_closed", "turnId": "t1", "requestId": "r3", "outcome": "timeout" }),
+        );
+        assert!(api.answer_confirm_at("r3", true, later()).is_err());
+        // Inconnue.
+        assert!(api.answer_confirm_at("inconnue", true, later()).is_err());
+        // Sans action protégée : approuvée, mais sans jeton.
+        api.notify("agent.event", confirm_event("r4", None));
+        assert_eq!(
+            api.answer_confirm_at("r4", true, later()).unwrap(),
+            json!({ "requestId": "r4", "approved": true })
+        );
+        assert_eq!(api.approvals_len(), 0);
+        // Le texte du cerveau reste affiché quand aucune action protégée n'est en jeu.
+        let last = seen
+            .lock()
+            .unwrap()
+            .iter()
+            .rev()
+            .find(|e| e["requestId"] == json!("r4"))
+            .cloned();
+        assert_eq!(last.unwrap()["summary"], json!("texte du cerveau"));
+    }
+
+    #[tokio::test]
+    async fn confirm_texts_are_cleaned_and_bounded() {
+        let api = approval_api(
+            Arc::new(FakeSystem::default()),
+            RecordingBiometric::new(true),
+        );
+        let seen = ui_events(&api);
+        let mut ev = confirm_event("r1", None);
+        // Contrôle bidirectionnel, largeur nulle, saut de ligne, puis un texte trop long.
+        ev["summary"] = json!(format!(
+            "Ouvrir \u{202E}fdp.exe\u{202C}\u{200B}\n{}",
+            "x".repeat(500)
+        ));
+        ev["tool"] = json!("files\u{200B}_open\u{2066}");
+        api.notify("agent.event", ev);
+        let got = seen.lock().unwrap()[0].clone();
+        let summary = got["summary"].as_str().unwrap();
+        assert!(summary.starts_with("Ouvrir fdp.exe"));
+        assert!(!summary
+            .chars()
+            .any(|c| c.is_control()
+                || matches!(c as u32, 0x200B | 0x202A..=0x202E | 0x2066..=0x2069)));
+        assert_eq!(summary.chars().count(), protected::TEXT_MAX_CHARS);
+        assert_eq!(got["tool"], json!("files_open"));
+    }
+
+    #[tokio::test]
+    async fn duplicate_or_undescribable_confirm_is_dropped() {
+        let api = approval_api(
+            Arc::new(FakeSystem::default()),
+            RecordingBiometric::new(true),
+        );
+        let seen = ui_events(&api);
+        api.notify(
+            "agent.event",
+            confirm_event("r1", Some(trash_of("/h/a.txt"))),
+        );
+        // Même identifiant, autre action : ignorée, la première demande reste.
+        api.notify(
+            "agent.event",
+            confirm_event("r1", Some(trash_of("/h/b.txt"))),
+        );
+        api.notify(
+            "agent.event",
+            confirm_event(
+                "r2",
+                Some(json!({ "tool": "system.open", "params": { "path": "/h/a" } })),
+            ),
+        );
+        assert_eq!(seen.lock().unwrap().len(), 1);
+        let t = api.answer_confirm_at("r1", true, later()).unwrap()["approval"]
+            .as_str()
+            .unwrap()
+            .to_string();
+        assert_eq!(
+            api.request("system.trash", json!({ "path": "/h/b.txt", "approval": t }))
+                .await
+                .unwrap_err()
+                .code,
+            APPROVAL_REQUIRED
+        );
+        assert!(api.answer_confirm_at("r2", true, later()).is_err());
+    }
+
+    #[tokio::test]
+    async fn brain_cannot_mint_tokens() {
+        let api = approval_api(
+            Arc::new(FakeSystem::default()),
+            RecordingBiometric::new(true),
+        );
+        api.notify(
+            "agent.event",
+            confirm_event("r1", Some(trash_of("/h/a.txt"))),
+        );
+        // Le cerveau ne peut pas répondre lui-même à une confirmation.
+        assert_eq!(
+            api.request(
+                "agent.confirm",
+                json!({ "requestId": "r1", "approved": true })
+            )
+            .await
+            .unwrap_err()
+            .code,
+            -32601
+        );
+        assert_eq!(api.approvals_len(), 0);
+    }
+
+    #[tokio::test]
+    async fn other_agent_events_are_forwarded_untouched() {
+        let api = approval_api(
+            Arc::new(FakeSystem::default()),
+            RecordingBiometric::new(true),
+        );
+        let seen = ui_events(&api);
+        let ev = json!({ "kind": "text", "turnId": "t1", "delta": "bonjour" });
+        api.notify("agent.event", ev.clone());
+        assert_eq!(*seen.lock().unwrap(), vec![ev]);
+    }
+
+    /// Faux émetteur : chaque événement destiné à l'interface, avec son nom d'événement Tauri.
+    fn emitted(api: &CoreApi) -> Arc<std::sync::Mutex<Vec<(&'static str, Value)>>> {
+        let seen = Arc::new(std::sync::Mutex::new(Vec::new()));
+        let sink = seen.clone();
+        api.set_ui_sink(Box::new(move |kind, ev| {
+            sink.lock().unwrap().push((kind.event_name(), ev))
+        }));
+        seen
+    }
+
+    #[tokio::test]
+    async fn approval_too_soon_after_display_is_refused_and_stays_pending() {
+        use std::time::Duration;
+        let api = approval_api(
+            Arc::new(FakeSystem::default()),
+            RecordingBiometric::new(true),
+        );
+        let t0 = Instant::now();
+        api.notify(
+            "agent.event",
+            confirm_event("r1", Some(trash_of("/h/a.txt"))),
+        );
+        assert_eq!(
+            api.answer_confirm_at("r1", true, t0 + Duration::from_millis(100)),
+            Err("réponse trop rapide".to_string())
+        );
+        assert_eq!(api.approvals_len(), 0);
+        // Toujours en attente : le clic d'après le délai émet le jeton.
+        let answer = api
+            .answer_confirm_at("r1", true, t0 + Duration::from_millis(800))
+            .unwrap();
+        assert!(answer["approval"].is_string());
+        assert_eq!(api.approvals_len(), 1);
+        // Un refus passe tout de suite, sans jeton.
+        api.notify(
+            "agent.event",
+            confirm_event("r2", Some(trash_of("/h/b.txt"))),
+        );
+        let refused = api
+            .answer_confirm_at("r2", false, Instant::now() + Duration::from_millis(50))
+            .unwrap();
+        assert_eq!(refused, json!({ "requestId": "r2", "approved": false }));
+    }
+
+    #[tokio::test]
+    async fn agent_event_forwarded_verbatim() {
+        let api = approval_api(
+            Arc::new(FakeSystem::default()),
+            RecordingBiometric::new(true),
+        );
+        let seen = emitted(&api);
+        let events = [
+            json!({ "kind": "state", "turnId": "t1", "state": "thinking" }),
+            json!({ "kind": "route", "turnId": "t1", "role": "general", "provider": "deepseek",
+                    "model": "m", "online": true, "reason": "classified" }),
+            json!({ "kind": "done", "turnId": "t1", "text": "fini", "conversationId": "c",
+                    "show": true, "speak": false }),
+        ];
+        for ev in &events {
+            api.notify("agent.event", ev.clone());
+        }
+        let expected: Vec<_> = events.into_iter().map(|v| ("agent-event", v)).collect();
+        assert_eq!(*seen.lock().unwrap(), expected);
+    }
+
+    #[tokio::test]
+    async fn local_model_progress_relayed_to_ui() {
+        let api = approval_api(
+            Arc::new(FakeSystem::default()),
+            RecordingBiometric::new(true),
+        );
+        let seen = emitted(&api);
+        let progress = json!({ "id": "m", "state": "downloading", "receivedBytes": 10,
+                               "totalBytes": 100 });
+        api.notify("models.local.progress", progress.clone());
+        // Une charge qui n'est pas un objet n'est pas relayée ; une autre notification non plus.
+        api.notify("models.local.progress", json!("x"));
+        api.notify("voice.unknown", json!({}));
+        assert_eq!(
+            *seen.lock().unwrap(),
+            vec![("models-local-progress", progress)]
+        );
+    }
+
+    #[test]
+    fn voice_reply_goes_to_the_voice_only() {
+        let api = api_with(Arc::new(MemoryVault::new()));
+        let ui = Arc::new(Mutex::new(Vec::<&'static str>::new()));
+        let sink = ui.clone();
+        api.set_ui_sink(Box::new(move |kind, _| {
+            sink.lock().unwrap().push(kind.event_name())
+        }));
+        let spoken = Arc::new(Mutex::new(Vec::<String>::new()));
+        let said = spoken.clone();
+        api.set_voice_sink(Box::new(move |text| said.lock().unwrap().push(text.into())));
+        api.notify("voice.reply", json!({ "text": "Il fera beau." }));
+        // Invalid payload: nothing is spoken.
+        api.notify("voice.reply", json!({ "text": 3 }));
+        api.notify("voice.reply", json!({}));
+        assert_eq!(*spoken.lock().unwrap(), vec!["Il fera beau.".to_string()]);
+        assert!(ui.lock().unwrap().is_empty());
+    }
+
+    #[test]
+    fn running_turn_follows_agent_events() {
+        let api = api_with(Arc::new(MemoryVault::new()));
+        let state =
+            |turn: &str, state: &str| json!({ "turnId": turn, "kind": "state", "state": state });
+        assert_eq!(api.running_turn(), None);
+        api.notify("agent.event", state("t1", "routing"));
+        assert_eq!(api.running_turn().as_deref(), Some("t1"));
+        api.notify(
+            "agent.event",
+            json!({ "turnId": "t1", "kind": "text", "delta": "Il" }),
+        );
+        assert_eq!(api.running_turn().as_deref(), Some("t1"));
+        api.notify(
+            "agent.event",
+            json!({ "turnId": "t1", "kind": "done", "text": "Il fait beau.", "conversationId": "c",
+                    "show": true, "speak": true }),
+        );
+        assert_eq!(api.running_turn(), None);
+        // A late event of a finished turn does not revive it.
+        api.notify("agent.event", state("t1", "done"));
+        assert_eq!(api.running_turn(), None);
+        // A new turn replaces the old one; its error ends it.
+        api.notify("agent.event", state("t2", "routing"));
+        api.notify("agent.event", state("t3", "routing"));
+        assert_eq!(api.running_turn().as_deref(), Some("t3"));
+        api.notify(
+            "agent.event",
+            json!({ "turnId": "t2", "kind": "error", "code": "cancelled", "message": "x" }),
+        );
+        assert_eq!(api.running_turn().as_deref(), Some("t3"));
+        api.notify(
+            "agent.event",
+            json!({ "turnId": "t3", "kind": "error", "code": "internal", "message": "x" }),
+        );
+        assert_eq!(api.running_turn(), None);
+    }
+
+    #[test]
+    fn late_event_of_an_older_turn_never_looks_running() {
+        let api = api_with(Arc::new(MemoryVault::new()));
+        let state =
+            |turn: &str, state: &str| json!({ "turnId": turn, "kind": "state", "state": state });
+        api.notify("agent.event", state("t1", "routing"));
+        api.notify("agent.event", state("t2", "routing"));
+        api.notify(
+            "agent.event",
+            json!({ "turnId": "t2", "kind": "done", "text": "x", "conversationId": "c",
+                    "show": true, "speak": true }),
+        );
+        assert_eq!(api.running_turn(), None);
+        // t1 started before t2: its late events are ignored.
+        api.notify("agent.event", state("t1", "thinking"));
+        api.notify(
+            "agent.event",
+            json!({ "turnId": "t1", "kind": "text", "delta": "x" }),
+        );
+        assert_eq!(api.running_turn(), None);
+        api.notify("agent.event", state("t3", "routing"));
+        api.notify("agent.event", state("t1", "acting"));
+        assert_eq!(api.running_turn().as_deref(), Some("t3"));
+    }
+
+    #[test]
+    fn brain_not_ready_forgets_the_running_turn() {
+        let api = api_with(Arc::new(MemoryVault::new()));
+        api.notify(
+            "agent.event",
+            json!({ "turnId": "t1", "kind": "state", "state": "thinking" }),
+        );
+        assert_eq!(api.running_turn().as_deref(), Some("t1"));
+        api.reset_turns();
+        assert_eq!(api.running_turn(), None);
+        // A late event of that turn does not revive it either.
+        api.notify(
+            "agent.event",
+            json!({ "turnId": "t1", "kind": "text", "delta": "x" }),
+        );
+        assert_eq!(api.running_turn(), None);
+    }
+
+    async fn open_app(api: &CoreApi, name: &str) -> Result<Value, InboundError> {
+        api.request(
+            "system.open",
+            json!({ "target": { "kind": "app", "name": name } }),
+        )
+        .await
+    }
+
+    #[tokio::test]
+    async fn apps_resolve_returns_bundle() {
+        let api = approval_api(
+            Arc::new(FakeSystem::default()),
+            RecordingBiometric::new(true),
+        );
+        assert_eq!(
+            api.request("apps.resolve", json!({ "name": "Terminal.app" }))
+                .await
+                .unwrap(),
+            json!({ "bundleId": "com.apple.Terminal", "path": "/System/Applications/Utilities/Terminal.app" })
+        );
+        assert_eq!(
+            api.request("apps.resolve", json!({ "name": "Inconnue" }))
+                .await
+                .unwrap_err()
+                .code,
+            PLATFORM_NOT_FOUND
+        );
+    }
+
+    #[tokio::test]
+    async fn app_open_refused_until_denylist_loaded() {
+        let sys = Arc::new(FakeSystem::default());
+        // Aucun fichier de liste : rien n'est ouvert (fermé par défaut).
+        let api = approval_api(sys.clone(), RecordingBiometric::new(true));
+        let err = open_app(&api, "Notes").await.unwrap_err();
+        assert_eq!(err.code, APP_DENIED);
+        assert!(err.message.contains("indisponible"), "{}", err.message);
+        // Fichier corrompu : de même.
+        let dir = tempfile::tempdir().unwrap();
+        let file = dir.path().join("denied-apps.json");
+        std::fs::write(&file, "{ pas du json").unwrap();
+        let api = approval_api(sys.clone(), RecordingBiometric::new(true))
+            .with_denied_apps_file(file.clone());
+        assert_eq!(open_app(&api, "Notes").await.unwrap_err().code, APP_DENIED);
+        // Entrée qui n'est pas un identifiant de bundle : fichier invalide.
+        std::fs::write(&file, r#"["Terminal"]"#).unwrap();
+        let api = approval_api(sys.clone(), RecordingBiometric::new(true))
+            .with_denied_apps_file(file.clone());
+        assert_eq!(open_app(&api, "Notes").await.unwrap_err().code, APP_DENIED);
+        assert!(sys.calls.lock().unwrap().is_empty());
+        // Fichier absent (premier lancement) : liste vide, chargée.
+        let api = approval_api(sys.clone(), RecordingBiometric::new(true))
+            .with_denied_apps_file(dir.path().join("absent.json"));
+        open_app(&api, "Notes").await.unwrap();
+    }
+
+    #[tokio::test]
+    async fn denylist_saved_by_core_resolves_names_and_survives_restart() {
+        let sys = Arc::new(FakeSystem::default());
+        let dir = tempfile::tempdir().unwrap();
+        let file = dir.path().join("denied-apps.json");
+        let api = approval_api(sys.clone(), RecordingBiometric::new(true))
+            .with_denied_apps_file(file.clone());
+        // Un nom est résolu en identifiant de bundle ; un nom inconnu fait échouer tout
+        // l'enregistrement (jamais ignoré en silence).
+        assert_eq!(
+            api.save_denied_apps(vec!["Terminal".into(), "com.example.absente".into()])
+                .await,
+            Ok(vec![
+                "com.apple.terminal".to_string(),
+                "com.example.absente".to_string()
+            ])
+        );
+        assert!(api.save_denied_apps(vec!["Inconnue".into()]).await.is_err());
+        for name in ["Terminal", "com.apple.Terminal"] {
+            assert_eq!(
+                open_app(&api, name).await.unwrap_err().code,
+                APP_DENIED,
+                "{name}"
+            );
+        }
+        // Un cerveau compromis n'a aucun moyen de vider la liste du cœur.
+        for (method, params) in [
+            (
+                "settings.set",
+                json!({ "key": "legba.denied_apps", "value": [] }),
+            ),
+            ("legba.denied_apps", json!({ "value": [] })),
+        ] {
+            assert_eq!(api.request(method, params).await.unwrap_err().code, -32601);
+        }
+        api.notify(
+            "settings.changed",
+            json!({ "key": "legba.denied_apps", "value": [] }),
+        );
+        assert_eq!(
+            open_app(&api, "Terminal").await.unwrap_err().code,
+            APP_DENIED
+        );
+        // Relance du cœur : la liste est relue depuis son propre fichier.
+        let again = approval_api(sys.clone(), RecordingBiometric::new(true))
+            .with_denied_apps_file(file.clone());
+        assert_eq!(
+            open_app(&again, "Terminal").await.unwrap_err().code,
+            APP_DENIED
+        );
+        open_app(&again, "Notes").await.unwrap();
+        assert_eq!(
+            *sys.calls.lock().unwrap(),
+            vec!["launch com.apple.Notes /System/Applications/Notes.app".to_string()]
+        );
+    }
+
+    async fn open_path(api: &CoreApi, path: &str) -> Result<Value, InboundError> {
+        api.request(
+            "system.open",
+            json!({ "target": { "kind": "path", "path": path } }),
+        )
+        .await
+    }
+
+    #[tokio::test]
+    async fn path_open_reveals_when_validated_handler_is_denied() {
+        let sys = Arc::new(FakeSystem::default());
+        let api = platform_api(sys.clone(), Arc::new(FakeBiometric::new(true)));
+        assert_eq!(
+            open_path(&api, "/h/a.pdf").await.unwrap(),
+            json!({ "ok": true, "revealed": false })
+        );
+        let denied = platform_api(sys.clone(), Arc::new(FakeBiometric::new(true)))
+            .with_loaded_denylist(vec!["com.apple.preview".into()]);
+        assert_eq!(
+            open_path(&denied, "/h/a.pdf").await.unwrap(),
+            json!({ "ok": true, "revealed": true })
+        );
+        // Liste indisponible : montré seulement (fermé par défaut).
+        let unloaded = approval_api(sys.clone(), RecordingBiometric::new(true));
+        assert_eq!(
+            open_path(&unloaded, "/h/a.pdf").await.unwrap(),
+            json!({ "ok": true, "revealed": true })
+        );
+        assert_eq!(
+            *sys.calls.lock().unwrap(),
+            vec![
+                "open_path /h/a.pdf []".to_string(),
+                "open_path /h/a.pdf [\"com.apple.preview\"]".to_string(),
+                "open Reveal { path: \"/h/a.pdf\" }".to_string(),
+            ]
+        );
+    }
+
+    #[tokio::test]
+    async fn app_open_launches_the_bundle_checked_against_the_denylist() {
+        let sys = Arc::new(FakeSystem::default());
+        let api = platform_api(sys.clone(), Arc::new(FakeBiometric::new(true)));
+        open_app(&api, "Notes").await.unwrap();
+        // Un seul nom résolu : l'application vérifiée est celle qui est lancée.
+        assert_eq!(sys.resolves.load(std::sync::atomic::Ordering::SeqCst), 1);
+        assert_eq!(
+            *sys.calls.lock().unwrap(),
+            vec!["launch com.apple.Notes /System/Applications/Notes.app".to_string()]
+        );
+    }
+
+    #[tokio::test]
+    async fn denylist_save_without_file_is_refused() {
+        let api = approval_api(
+            Arc::new(FakeSystem::default()),
+            RecordingBiometric::new(true),
+        );
+        assert!(api
+            .save_denied_apps(vec!["com.apple.Terminal".into()])
+            .await
+            .is_err());
+    }
+
+    #[test]
+    fn set_refuses_unknown_provider_and_bad_key() {
+        let vault = MemoryVault::new();
+        assert!(set_provider_key(&vault, "db-key", "sk-abcdefgh").is_err());
+        assert!(set_provider_key(&vault, "openai", "x").is_err());
+        assert!(delete_provider_key(&vault, "../x").is_err());
+        assert_eq!(vault.get("db-key"), Ok(None));
+    }
+}

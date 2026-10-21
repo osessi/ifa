@@ -2,7 +2,7 @@
 
 use std::collections::HashMap;
 use std::sync::atomic::{AtomicU64, Ordering};
-use std::sync::{Arc, Mutex};
+use std::sync::{Arc, Mutex, Weak};
 use std::time::Duration;
 
 use serde_json::{json, Value};
@@ -10,7 +10,7 @@ use tokio::io::{AsyncBufRead, AsyncBufReadExt, AsyncRead, AsyncWrite, AsyncWrite
 use tokio::sync::oneshot;
 use zeroize::Zeroize;
 
-use super::inbound::InboundHandler;
+use super::inbound::{InboundError, InboundHandler};
 
 /// Délai maximal d'attente d'une réponse.
 pub const DEFAULT_CALL_TIMEOUT: Duration = Duration::from_secs(10);
@@ -58,7 +58,7 @@ pub struct BrainClient {
 impl BrainClient {
     /// Branche le client sur la sortie (`reader`) et l'entrée (`writer`) du cerveau.
     /// Doit être appelé dans un runtime tokio : une tâche lit les réponses.
-    /// `inbound` reçoit les notifications que le cerveau adresse au cœur.
+    /// `inbound` traite les requêtes et notifications que le cerveau adresse au cœur.
     pub fn new<R, W>(
         reader: R,
         writer: W,
@@ -70,19 +70,20 @@ impl BrainClient {
         W: AsyncWrite + Send + Unpin + 'static,
     {
         let pending = SharedPending::default();
+        let inner = Arc::new(Inner {
+            writer: tokio::sync::Mutex::new(Box::new(writer)),
+            pending: pending.clone(),
+            next_id: AtomicU64::new(1),
+            timeout,
+        });
+        // Référence faible : la tâche de lecture ne doit pas garder l'entrée du cerveau ouverte.
         tokio::spawn(read_responses(
             BufReader::new(reader),
-            pending.clone(),
+            pending,
+            Arc::downgrade(&inner),
             inbound,
         ));
-        Self {
-            inner: Arc::new(Inner {
-                writer: tokio::sync::Mutex::new(Box::new(writer)),
-                pending,
-                next_id: AtomicU64::new(1),
-                timeout,
-            }),
-        }
+        Self { inner }
     }
 
     /// Appelle `method`. `params` nul est omis. Les paramètres sont effacés de la mémoire après l'envoi
@@ -134,9 +135,11 @@ impl BrainClient {
             .await
             .unwrap_or(Err(RpcError::Timeout))
     }
+}
 
+impl BrainClient {
     /// Notification vers le cerveau (sans réponse). Ne doit jamais porter de secret : rien
-    /// n'est effacé après l'envoi. Un échec d'écriture (cerveau arrêté) est ignoré.
+    /// n'est effacé après l'envoi. Rend `Closed` si l'écriture échoue (cerveau arrêté).
     pub async fn notify(&self, method: &str, params: Value) -> Result<(), RpcError> {
         let message = json!({ "jsonrpc": "2.0", "method": method, "params": params });
         let mut line = serde_json::to_vec(&message).expect("une valeur JSON se sérialise toujours");
@@ -153,6 +156,26 @@ impl BrainClient {
             .await
             .map_err(|_| RpcError::Timeout)?
             .map_err(|_| RpcError::Closed)
+    }
+}
+
+impl Inner {
+    /// Écrit un message complet (une ligne) sous le verrou d'écriture partagé avec `call`.
+    /// Les réponses à `secrets.get` portent des secrets : la ligne est effacée après l'écriture.
+    async fn write_line(&self, mut line: Vec<u8>) {
+        line.push(b'\n');
+        {
+            let mut writer = self.writer.lock().await;
+            let res = match writer.write_all(&line).await {
+                Ok(()) => writer.flush().await,
+                Err(e) => Err(e),
+            };
+            if let Err(e) = res {
+                // Jamais le contenu de la ligne.
+                log::debug!("écriture d'une réponse au cerveau impossible : {e}");
+            }
+        }
+        line.zeroize();
     }
 }
 
@@ -223,25 +246,25 @@ pub(crate) async fn read_line_limited<R: AsyncBufRead + Unpin>(
     }
 }
 
-/// Aperçu tronqué d'une ligne, pour le journal.
-pub(crate) fn preview(line: &[u8]) -> String {
-    let text = String::from_utf8_lossy(line);
-    let mut out: String = text.chars().take(200).collect();
-    if text.chars().count() > 200 {
-        out.push('…');
-    }
-    out
+/// Message de journal pour une ligne non JSON : sa taille seulement, jamais son contenu
+/// (elle pourrait contenir un secret).
+pub(crate) fn non_json_line_message(line: &[u8]) -> String {
+    format!(
+        "ligne non JSON ignorée sur la sortie du cerveau ({} octets)",
+        line.len()
+    )
 }
 
 async fn read_responses<R: AsyncRead + Unpin>(
     mut reader: BufReader<R>,
     pending: SharedPending,
+    inner: Weak<Inner>,
     inbound: Option<Arc<dyn InboundHandler>>,
 ) {
     let mut buf = Vec::new();
     loop {
         match read_line_limited(&mut reader, &mut buf, MAX_MESSAGE_BYTES).await {
-            Ok(ReadLine::Line) => dispatch(&buf, &pending, inbound.as_deref()),
+            Ok(ReadLine::Line) => dispatch(&buf, &pending, &inner, &inbound),
             Ok(ReadLine::TooLong) => log::warn!("message du cerveau de plus de 1 Mo ignoré"),
             Ok(ReadLine::Eof) => break,
             Err(e) => {
@@ -257,7 +280,12 @@ async fn read_responses<R: AsyncRead + Unpin>(
     }
 }
 
-fn dispatch(line: &[u8], pending: &SharedPending, inbound: Option<&dyn InboundHandler>) {
+fn dispatch(
+    line: &[u8],
+    pending: &SharedPending,
+    inner: &Weak<Inner>,
+    inbound: &Option<Arc<dyn InboundHandler>>,
+) {
     let line = line.strip_suffix(b"\r").unwrap_or(line);
     if line.iter().all(u8::is_ascii_whitespace) {
         return;
@@ -265,27 +293,26 @@ fn dispatch(line: &[u8], pending: &SharedPending, inbound: Option<&dyn InboundHa
     let msg: Value = match serde_json::from_slice(line) {
         Ok(v) => v,
         Err(_) => {
-            log::warn!(
-                "ligne non JSON ignorée sur la sortie du cerveau : {}",
-                preview(line)
-            );
+            log::warn!("{}", non_json_line_message(line));
             return;
         }
     };
-    let Some(id) = msg.get("id").and_then(Value::as_u64) else {
-        if let Some(method) = msg.get("method").and_then(Value::as_str) {
-            if msg.get("id").is_some() {
-                log::warn!("requête du cerveau ignorée : {method}");
-                return;
+    // Un message avec `method` est une requête (avec `id`) ou une notification du cerveau.
+    if let Some(method) = msg.get("method").and_then(Value::as_str) {
+        let params = msg.get("params").cloned().unwrap_or(Value::Null);
+        match msg.get("id") {
+            Some(id) => {
+                spawn_inbound_request(id.clone(), method.to_owned(), params, inner, inbound)
             }
-            let params = msg.get("params").cloned().unwrap_or(Value::Null);
-            match inbound {
+            None => match inbound {
                 Some(handler) => handler.notify(method, params),
                 None => log::debug!("notification du cerveau ignorée : {method}"),
-            }
-        } else {
-            log::warn!("message du cerveau sans identifiant ignoré");
+            },
         }
+        return;
+    }
+    let Some(id) = msg.get("id").and_then(Value::as_u64) else {
+        log::warn!("message du cerveau sans identifiant ignoré");
         return;
     };
     let reply = if let Some(err) = msg.get("error") {
@@ -309,6 +336,44 @@ fn dispatch(line: &[u8], pending: &SharedPending, inbound: Option<&dyn InboundHa
         }
         None => log::warn!("réponse du cerveau à une requête inconnue ou expirée (id {id})"),
     }
+}
+
+/// Traite une requête du cerveau dans une tâche à part et écrit la réponse sous le verrou commun.
+fn spawn_inbound_request(
+    id: Value,
+    method: String,
+    params: Value,
+    inner: &Weak<Inner>,
+    inbound: &Option<Arc<dyn InboundHandler>>,
+) {
+    if !matches!(id, Value::String(_) | Value::Number(_)) {
+        log::warn!("requête du cerveau avec un identifiant invalide ignorée");
+        return;
+    }
+    let inner = inner.clone();
+    let handler = inbound.clone();
+    tokio::spawn(async move {
+        let outcome = match handler {
+            Some(handler) => handler.request(&method, params).await,
+            None => Err(InboundError::method_not_found()),
+        };
+        let mut response = match outcome {
+            Ok(result) => json!({ "jsonrpc": "2.0", "id": id, "result": result }),
+            Err(e) => {
+                json!({ "jsonrpc": "2.0", "id": id, "error": { "code": e.code, "message": e.message } })
+            }
+        };
+        let mut line =
+            serde_json::to_vec(&response).expect("une valeur JSON se sérialise toujours");
+        if line.len() > MAX_MESSAGE_BYTES {
+            log::warn!("réponse à {method} trop grande, remplacée par une erreur");
+            let e = InboundError::internal();
+            response = json!({ "jsonrpc": "2.0", "id": id, "error": { "code": e.code, "message": e.message } });
+            line = serde_json::to_vec(&response).expect("une valeur JSON se sérialise toujours");
+        }
+        let Some(inner) = inner.upgrade() else { return };
+        inner.write_line(line).await;
+    });
 }
 
 #[cfg(test)]
@@ -339,6 +404,21 @@ mod tests {
                 (ReadLine::Line, b"ok".to_vec()),
             ]
         );
+    }
+
+    #[test]
+    fn non_json_line_is_logged_by_length_only() {
+        let line = b"oops sk-ant-abcdefghijklmnopqrstu leaked";
+        let msg = non_json_line_message(line);
+        assert_eq!(
+            msg,
+            format!(
+                "ligne non JSON ignorée sur la sortie du cerveau ({} octets)",
+                line.len()
+            )
+        );
+        assert!(!msg.contains("sk-ant"));
+        assert!(!msg.contains("oops"));
     }
 
     #[tokio::test]

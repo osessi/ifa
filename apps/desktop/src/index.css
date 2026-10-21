@@ -1,3 +1,46 @@
+/* Visuel provisoire (la finition vient à l'étape 10) : police et couleurs du système, fonds
+   translucides au-dessus de l'effet de vibrance des fenêtres macOS. */
+:root {
+  color-scheme: light dark;
+  --text: rgba(0, 0, 0, 0.88);
+  --text-2: rgba(0, 0, 0, 0.55);
+  --line: rgba(0, 0, 0, 0.1);
+  --fill: rgba(0, 0, 0, 0.05);
+  --fill-strong: rgba(0, 0, 0, 0.09);
+  --surface: rgba(255, 255, 255, 0.72);
+  --field: rgba(255, 255, 255, 0.9);
+  --accent: #0a64d8;
+  --accent-text: #fff;
+  --warn: #9a5b00;
+  --warn-fill: rgba(255, 170, 0, 0.16);
+  --danger: #c4261d;
+  --ok: #1f7a35;
+  --focus: 0 0 0 3px rgba(10, 100, 216, 0.35);
+  font-family: -apple-system, BlinkMacSystemFont, 'SF Pro Text', system-ui, sans-serif;
+  font-size: 13px;
+  line-height: 1.4;
+  color: var(--text);
+  -webkit-font-smoothing: antialiased;
+}
+
+@media (prefers-color-scheme: dark) {
+  :root {
+    --text: rgba(255, 255, 255, 0.9);
+    --text-2: rgba(255, 255, 255, 0.55);
+    --line: rgba(255, 255, 255, 0.12);
+    --fill: rgba(255, 255, 255, 0.07);
+    --fill-strong: rgba(255, 255, 255, 0.13);
+    --surface: rgba(30, 30, 32, 0.62);
+    --field: rgba(0, 0, 0, 0.25);
+    --accent: #3d8bfd;
+    --warn: #f0b44c;
+    --warn-fill: rgba(240, 180, 76, 0.16);
+    --danger: #ff6b61;
+    --ok: #5fd27a;
+    --focus: 0 0 0 3px rgba(61, 139, 253, 0.45);
+  }
+}
+
 html,
 body,
 #root {
@@ -8,6 +51,43 @@ body,
   overflow: hidden;
 }
 
+* {
+  box-sizing: border-box;
+}
+
+button,
+input,
+select,
+textarea {
+  font: inherit;
+  color: inherit;
+}
+
+:focus-visible {
+  outline: none;
+  box-shadow: var(--focus);
+}
+
+.visually-hidden {
+  position: absolute;
+  width: 1px;
+  height: 1px;
+  overflow: hidden;
+  clip: rect(0 0 0 0);
+  white-space: nowrap;
+}
+
+.muted {
+  color: var(--text-2);
+}
+
+.hint {
+  margin: 2px 0 0;
+  color: var(--text-2);
+  font-size: 12px;
+}
+
+/* Orbe */
 .orb {
   width: 100%;
   height: 100%;
@@ -16,29 +96,493 @@ body,
   -webkit-user-select: none;
 }
 
-.orb-window {
-  position: relative;
-  width: 100%;
-  height: 100%;
+/* Contrôles communs */
+.btn {
+  padding: 3px 11px;
+  border: 0.5px solid var(--line);
+  border-radius: 6px;
+  background: var(--field);
+  box-shadow: 0 0.5px 1px rgba(0, 0, 0, 0.12);
+  cursor: default;
+  white-space: nowrap;
 }
 
-/* Provisional bubble; final visuals come in step 10. */
-.voice-bubble {
-  position: absolute;
-  left: 4px;
-  right: 4px;
-  bottom: 4px;
-  padding: 4px 8px;
+.btn:active {
+  background: var(--fill-strong);
+}
+
+.btn:disabled {
+  opacity: 0.45;
+}
+
+.btn-primary {
+  border-color: transparent;
+  background: var(--accent);
+  color: var(--accent-text);
+}
+
+.btn-danger {
+  color: var(--danger);
+}
+
+.link,
+.icon-btn {
+  padding: 0 4px;
+  border: 0;
+  background: none;
+  color: var(--text-2);
+  cursor: default;
+}
+
+.icon-btn {
+  font-size: 16px;
+  line-height: 1;
+}
+
+.link:hover,
+.icon-btn:hover {
+  color: var(--text);
+}
+
+.tag {
+  display: inline-block;
+  margin-left: 6px;
+  padding: 0 6px;
+  border-radius: 4px;
+  background: var(--fill);
+  color: var(--text-2);
+  font-size: 11px;
+  white-space: nowrap;
+}
+
+.tag-ok {
+  color: var(--ok);
+}
+
+.tag-warn {
+  background: var(--warn-fill);
+  color: var(--warn);
+}
+
+.tag-online {
+  margin-left: 0;
+}
+
+.note {
+  margin: 6px 0;
+  padding: 6px 8px;
+  border-radius: 6px;
+  background: var(--fill);
+  font-size: 12px;
+}
+
+.note-warn {
+  background: var(--warn-fill);
+  color: var(--warn);
+}
+
+.note-error {
+  color: var(--danger);
+}
+
+.actions {
+  display: flex;
+  justify-content: flex-end;
+  gap: 8px;
+  margin-top: 8px;
+}
+
+.actions-start {
+  justify-content: flex-start;
+  align-items: center;
+}
+
+/* Saisie (fenêtre « ask ») */
+.ask {
+  display: flex;
+  align-items: center;
+  gap: 10px;
+  height: 100%;
+  padding: 0 14px;
+  border-radius: 12px;
+  background: var(--surface);
+}
+
+.ask-glyph {
+  flex: none;
+  width: 14px;
+  height: 14px;
+  border-radius: 50%;
+  background: radial-gradient(circle at 35% 35%, #c4b5fd, #7c6cf0);
+}
+
+.ask-input {
+  flex: 1;
+  min-width: 0;
+  border: 0;
+  background: none;
+  font-size: 17px;
+  outline: none;
+}
+
+.ask-input:focus-visible {
+  box-shadow: none;
+}
+
+.ask-input::placeholder {
+  color: var(--text-2);
+}
+
+.ask-status {
+  flex: none;
+  color: var(--danger);
+  font-weight: 600;
+}
+
+/* Bulle */
+.bubble {
+  height: 100%;
+  overflow-y: auto;
+  border-radius: 14px;
+  background: var(--surface);
+  user-select: text;
+  -webkit-user-select: text;
+}
+
+.bubble-content {
+  padding: 8px 12px 10px;
+}
+
+.bubble-head {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  min-height: 18px;
+  font-size: 11px;
+}
+
+.bubble-tools {
+  display: flex;
+  align-items: center;
+  gap: 2px;
+}
+
+.bubble-heard {
+  margin: 2px 0 0;
+  font-style: italic;
+  overflow-wrap: anywhere;
+}
+
+.bubble-text {
+  margin: 2px 0 0;
+  white-space: pre-wrap;
+  overflow-wrap: anywhere;
+}
+
+.confirm {
+  margin-top: 8px;
+  padding: 8px 10px;
+  border: 0.5px solid var(--line);
   border-radius: 10px;
-  background: rgba(16, 19, 31, 0.85);
-  color: #f5f5f7;
-  font: 11px/1.3 -apple-system, BlinkMacSystemFont, sans-serif;
-  text-align: center;
-  overflow: hidden;
-  display: -webkit-box;
-  -webkit-line-clamp: 3;
-  -webkit-box-orient: vertical;
-  pointer-events: none;
+  background: var(--fill);
+}
+
+.confirm[data-risk='irreversible'],
+.confirm[data-risk='external'] {
+  border-color: var(--warn);
+}
+
+.confirm-head {
+  display: flex;
+  justify-content: space-between;
+  gap: 8px;
+}
+
+.countdown {
+  color: var(--text-2);
+  font-variant-numeric: tabular-nums;
+}
+
+.confirm-summary {
+  margin: 4px 0;
+  overflow-wrap: anywhere;
+}
+
+.confirm-meta {
+  margin: 0;
+  color: var(--text-2);
+  font-size: 12px;
+}
+
+/* Réglages */
+.prefs {
+  display: flex;
+  flex-direction: column;
+  height: 100%;
+  background: var(--surface);
+}
+
+.prefs-titlebar {
+  flex: none;
+  display: flex;
+  justify-content: center;
+  align-items: center;
+  height: 28px;
+  font-weight: 600;
+  user-select: none;
+  -webkit-user-select: none;
+}
+
+.tabs {
+  flex: none;
+  display: flex;
+  justify-content: center;
+  gap: 4px;
+  padding: 4px 0 10px;
+  border-bottom: 0.5px solid var(--line);
+}
+
+.tabs button {
+  padding: 3px 12px;
+  border: 0;
+  border-radius: 6px;
+  background: none;
+  cursor: default;
+}
+
+.tabs button[aria-selected='true'] {
+  background: var(--fill-strong);
+}
+
+.prefs-body {
+  flex: 1;
+  overflow-y: auto;
+  padding: 12px 20px 24px;
+}
+
+.prefs-page {
+  display: flex;
+  flex-direction: column;
+  gap: 4px;
+}
+
+.group {
+  margin: 0 0 14px;
+}
+
+.group h3 {
+  margin: 0 0 6px;
+  font-size: 13px;
+  font-weight: 600;
+}
+
+.group p {
+  margin: 2px 0;
+}
+
+.advanced > summary {
+  margin-bottom: 10px;
+  font-weight: 600;
+  cursor: default;
+}
+
+.banner {
+  padding: 10px 12px;
+  border-radius: 8px;
+  background: var(--fill);
+}
+
+.flash {
+  position: sticky;
+  top: 0;
+  z-index: 1;
+  align-self: center;
+  margin: 0;
+  padding: 2px 10px;
+  border-radius: 10px;
+  background: var(--fill-strong);
+  font-size: 12px;
+}
+
+.flash-error {
+  color: var(--danger);
+}
+
+.presets {
+  display: grid;
+  grid-template-columns: 1fr 1fr;
+  gap: 8px;
+}
+
+.preset {
+  display: flex;
+  flex-direction: column;
+  gap: 2px;
+  padding: 10px 12px;
+  border: 0.5px solid var(--line);
+  border-radius: 10px;
+  background: var(--fill);
+  cursor: default;
+}
+
+.preset[aria-checked='true'] {
+  border-color: var(--accent);
+  box-shadow: inset 0 0 0 1px var(--accent);
+}
+
+.segmented {
+  display: inline-flex;
+  align-self: flex-start;
+  margin-top: 6px;
+  border-radius: 6px;
+  background: var(--fill-strong);
+}
+
+.segmented button {
+  padding: 1px 10px;
+  border: 0;
+  border-radius: 6px;
+  background: none;
+  cursor: default;
+}
+
+.segmented button[aria-pressed='true'] {
+  background: var(--field);
+  box-shadow: 0 0.5px 1px rgba(0, 0, 0, 0.15);
+}
+
+.role-row {
+  display: grid;
+  grid-template-columns: 170px 1fr;
+  gap: 4px 12px;
+  padding: 6px 0;
+  border-bottom: 0.5px solid var(--line);
+}
+
+.role-label {
+  padding-top: 3px;
+}
+
+.role-body select {
+  width: 100%;
+}
+
+select,
+input[type='text'],
+input[type='url'],
+input[type='password'],
+textarea {
+  padding: 3px 7px;
+  border: 0.5px solid var(--line);
+  border-radius: 6px;
+  background: var(--field);
+}
+
+textarea {
+  width: 100%;
+  resize: vertical;
+}
+
+.check {
+  display: flex;
+  align-items: center;
+  gap: 6px;
+  margin: 4px 0;
+}
+
+.check[aria-disabled='true'] {
+  color: var(--text-2);
+}
+
+.field {
+  display: flex;
+  flex-direction: column;
+  gap: 2px;
+  font-size: 12px;
+  color: var(--text-2);
+}
+
+.field > input,
+.field > select {
+  color: var(--text);
+  font-size: 13px;
+}
+
+.grow {
+  flex: 1;
+  min-width: 0;
+}
+
+.short {
+  width: 70px;
+}
+
+.inline-form {
+  display: flex;
+  align-items: flex-end;
+  gap: 8px;
+  margin: 6px 0;
+}
+
+.other-form {
+  display: flex;
+  flex-direction: column;
+  gap: 6px;
+  margin-top: 8px;
+  padding: 10px;
+  border-radius: 8px;
+  background: var(--fill);
+}
+
+.key-row {
+  display: flex;
+  align-items: center;
+  gap: 8px;
+  margin: 6px 0;
+}
+
+.key-name {
+  width: 150px;
+  flex: none;
+}
+
+.key-row .tag {
+  margin-left: 0;
+}
+
+.list {
+  margin: 0;
+  padding: 0;
+  list-style: none;
+}
+
+.list-row {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 10px;
+  padding: 6px 0;
+  border-bottom: 0.5px solid var(--line);
+}
+
+.list-main {
+  display: flex;
+  flex-direction: column;
+  min-width: 0;
+}
+
+.progress {
+  display: flex;
+  align-items: center;
+  gap: 6px;
+}
+
+.shortcut {
+  padding: 2px 8px;
+  border: 0.5px solid var(--line);
+  border-radius: 6px;
+  background: var(--field);
+  font-family: inherit;
 }
 
 /* Voice windows (settings, enrollment). */
@@ -104,4 +648,14 @@ body,
   user-select: all;
   -webkit-user-select: all;
   word-break: break-all;
+}
+
+/* Onglet « Voix » des réglages : le panneau suit le style de la fenêtre des réglages. */
+.prefs-body .panel {
+  height: auto;
+  padding: 0;
+  overflow: visible;
+  background: none;
+  color: inherit;
+  font: inherit;
 }

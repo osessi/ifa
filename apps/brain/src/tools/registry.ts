@@ -1,0 +1,121 @@
+import { z } from 'zod';
+import type { Db } from '../db/open.js';
+import { wrapUntrusted } from '../legba/untrusted.js';
+import { RemoteError } from '../rpc/server.js';
+import { getSetting } from '../settings/store.js';
+import { appsOpenTool } from './apps.js';
+import { filesMoveTool, filesOpenTool, filesRevealTool, filesSearchTool, filesTrashTool } from './files.js';
+import { mediaControlTool, musicPlayTool } from './media.js';
+import { timeNowTool } from './time.js';
+import { ToolError, type SettingsReader, type ToolDeps, type ToolSpec } from './types.js';
+import { volumeTool } from './volume.js';
+import { weatherTool } from './weather.js';
+
+export { ToolError, type SettingsReader, type ToolDeps };
+
+// Chaque outil a son propre type d'entrée et de sortie ; la boucle valide l'entrée par `input`.
+export type AnyToolSpec = ToolSpec<any, any>;
+
+/** Schéma JSON d'un outil, tel qu'envoyé aux fournisseurs. */
+export interface ToolJsonSchema {
+  name: string;
+  description: string;
+  parameters: { type: 'object' } & Record<string, unknown>;
+}
+
+export interface ToolRegistry {
+  get(name: string): AnyToolSpec | undefined;
+  /** Ordre fixe (alphabétique) : le préfixe du prompt reste identique d'un appel à l'autre (cache). */
+  list(): AnyToolSpec[];
+  names(): string[];
+  toJsonSchemas(): ToolJsonSchema[];
+}
+
+export const TOOL_NAME_RE = /^[a-z][a-z0-9_]{0,63}$/;
+
+/** Outils de l'étape 3. Aucun n'atteint l'OS ni le réseau autrement que par `deps`. */
+export function createRegistry(deps: ToolDeps): ToolRegistry {
+  const tools: AnyToolSpec[] = [
+    timeNowTool(deps),
+    weatherTool(deps),
+    filesSearchTool(deps),
+    filesOpenTool(deps),
+    filesRevealTool(deps),
+    filesTrashTool(deps),
+    filesMoveTool(deps),
+    appsOpenTool(deps),
+    volumeTool(deps),
+    mediaControlTool(deps),
+    musicPlayTool(deps),
+  ].sort((a, b) => (a.name < b.name ? -1 : a.name > b.name ? 1 : 0));
+  const byName = new Map<string, AnyToolSpec>();
+  for (const tool of tools) {
+    if (!TOOL_NAME_RE.test(tool.name)) throw new Error(`nom d'outil invalide : ${tool.name}`);
+    if (byName.has(tool.name)) throw new Error(`outil en double : ${tool.name}`);
+    byName.set(tool.name, tool);
+  }
+  const schemas = tools.map((tool) => {
+    const { $schema: _ignored, ...parameters } = z.toJSONSchema(tool.input, { io: 'input' }) as Record<string, unknown>;
+    if (parameters.type !== 'object') throw new Error(`entrée non objet : ${tool.name}`);
+    return { name: tool.name, description: tool.description, parameters } as ToolJsonSchema;
+  });
+  return {
+    get: (name) => byName.get(name),
+    list: () => [...tools],
+    names: () => tools.map((t) => t.name),
+    toJsonSchemas: () => schemas.map((s) => structuredClone(s)),
+  };
+}
+
+/** Réglages lus dans la base, à chaque appel (un changement prend effet aussitôt). */
+export const settingsFromDb = (db: Db): SettingsReader => ({ get: (key) => getSetting(db, key) });
+
+/** Taille maximale, avant encadrement, d'une sortie d'outil rendue au modèle. */
+export const TOOL_OUTPUT_MAX_CHARS = 8_000;
+
+/**
+ * Texte rendu au modèle pour la sortie d'un outil : JSON tronqué à `maxChars` (avant
+ * l'encadrement, pour que la balise fermante reste entière), encadré par `wrapUntrusted` si
+ * l'outil rend du contenu non fiable. Les clés symboles (jeton d'annulation) ne sont pas
+ * sérialisées.
+ */
+export function renderToolOutput(
+  spec: Pick<ToolSpec, 'output' | 'source'>,
+  output: unknown,
+  maxChars: number = TOOL_OUTPUT_MAX_CHARS,
+): string {
+  let content = JSON.stringify(output) ?? 'null';
+  if (content.length > maxChars) {
+    // Jamais de moitié de paire de substitution (émoji…) à la coupure.
+    const high = content.charCodeAt(maxChars - 1);
+    const end = high >= 0xd800 && high <= 0xdbff ? maxChars - 1 : maxChars;
+    content = `${content.slice(0, end)}…`;
+  }
+  return spec.output === 'untrusted' ? wrapUntrusted({ source: spec.source ?? 'tool', content }).text : content;
+}
+
+const CORE_ERRORS: Record<number, [string, string]> = {
+  [-32000]: ['timeout', 'Le système ne répond pas.'],
+  [-32020]: ['invalid', 'Demande refusée par le système.'],
+  [-32021]: ['not_found', 'Introuvable.'],
+  [-32022]: ['unsupported', 'Non disponible sur ce système.'],
+  [-32023]: ['failed', "L'action a échoué."],
+  [-32024]: ['approval_required', "L'accord de l'utilisateur est requis."],
+  [-32025]: ['app_denied', 'Application interdite par les réglages.'],
+};
+
+/**
+ * Erreur d'outil sous la forme rendue au modèle. Le message d'une erreur inattendue n'est jamais
+ * repris (chemins, détails internes) : seulement un code et un texte fixe.
+ */
+export function toolErrorOf(e: unknown): { error: string; message: string } {
+  if (e instanceof ToolError) return { error: e.code, message: e.message };
+  if (e instanceof RemoteError) {
+    const [error, message] = CORE_ERRORS[e.code] ?? ['failed', "L'action a échoué."];
+    return { error, message };
+  }
+  if (e instanceof Error && (e.name === 'AbortError' || e.name === 'TimeoutError')) {
+    return { error: 'timeout', message: 'Délai dépassé.' };
+  }
+  return { error: 'internal', message: 'Erreur interne.' };
+}

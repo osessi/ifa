@@ -1,0 +1,108 @@
+import { UNTRUSTED_RULES_FR } from '../legba/untrusted.js';
+
+/**
+ * Textes de l'agent (français). Fixes : aucune donnée variable, pour garder le même préfixe
+ * d'un appel à l'autre (cache).
+ */
+
+/** Consigne du classifieur local (`classify`) : une route par demande. */
+export const CLASSIFIER_PROMPT_FR = [
+  'Tu classes la demande de l’utilisateur d’un assistant sur Mac. Réponds seulement en JSON {"route": …}.',
+  '- "simple" : un ordre à exécuter sur le Mac avec un seul outil : ouvrir une application, un fichier ou un dossier, chercher un fichier, régler le volume, piloter la musique, donner l’heure ou la météo.',
+  '- "general" : tout le reste de court : salutation, remerciement, conversation, blague, question de culture générale, traduction, explication brève.',
+  '- "complex" : un travail long ou en plusieurs étapes : rédiger un texte long, un plan, un programme, comparer, analyser, raisonner en détail.',
+  'Une question qui demande une connaissance n’est jamais "simple". En cas de doute, choisis "general".',
+  'Exemples :',
+  '« ouvre Mail » → {"route":"simple"}',
+  '« mets le son à 20 » → {"route":"simple"}',
+  '« quel temps fera-t-il samedi à Paris ? » → {"route":"simple"}',
+  '« salut, ça va ? » → {"route":"general"}',
+  '« quelle est la capitale du Japon ? » → {"route":"general"}',
+  '« rédige un rapport détaillé sur le marché du cacao » → {"route":"complex"}',
+  '« compare trois offres d’assurance et recommande-m’en une » → {"route":"complex"}',
+].join('\n');
+
+/** Consigne du modèle local pour les commandes simples (banc d'essai ; complétée par l'agent, Task 9). */
+export const LOCAL_AGENT_PROMPT_FR = [
+  'Tu es Ifa, un assistant sur Mac. Réponds en français, en une ou deux phrases.',
+  'Pour agir, appelle l’outil adapté avec des arguments exacts ; n’invente pas de résultat.',
+  'Garde les noms tels que l’utilisateur les dit (applications, fichiers, villes).',
+].join('\n');
+
+/**
+ * Prompt système de l'agent, identique pour tous les modèles et d'un tour à l'autre (cache des
+ * fournisseurs et du modèle local) : aucune donnée variable, la date va dans le message utilisateur.
+ */
+export const AGENT_SYSTEM_PROMPT_FR = [
+  'Tu es Ifa, un assistant qui vit sur le Mac de l’utilisateur. Réponds en français.',
+  'Réponds court : une ou deux phrases, sauf si l’utilisateur demande davantage.',
+  'Pour agir sur le Mac, appelle l’outil adapté avec des arguments exacts ; n’invente jamais un résultat d’outil.',
+  'Garde les noms tels que l’utilisateur les dit (applications, fichiers, villes).',
+  'Si plusieurs résultats correspondent, présente les candidats avec ce qui les distingue et demande lequel.',
+  'Si un outil rend une erreur, corrige l’appel ou explique simplement le problème.',
+  UNTRUSTED_RULES_FR,
+].join('\n');
+
+/** Pseudo-outil proposé au modèle local : passer la demande au modèle du rôle `general`. */
+export const ESCALATE_TOOL_DESCRIPTION_FR =
+  'Passe la demande à un modèle plus capable quand elle dépasse une commande simple sur le Mac : ' +
+  'question de connaissance, rédaction, conversation, plusieurs étapes.';
+export const ESCALATE_REASON_DESCRIPTION_FR = 'Pourquoi la demande dépasse tes moyens, en quelques mots.';
+
+/** Messages d'erreur du tour, affichés dans la bulle. */
+export const AGENT_ERRORS_FR = {
+  no_model: 'Aucun modèle disponible : choisissez un modèle en ligne ou téléchargez le modèle local dans les réglages.',
+  no_model_local_only: 'Aucun modèle local disponible pour ces données, qui ne quittent pas le Mac.',
+  cap_reached: 'Plafond quotidien de dépenses atteint, et aucun modèle local n’est disponible. Relevez le plafond ou téléchargez le modèle local dans les réglages.',
+  no_model_offline: 'Le service en ligne est injoignable et aucun modèle local n’est disponible.',
+  no_vision_model: 'Aucun modèle de vision n’est configuré.',
+  bad_key: 'La clé du fournisseur est absente ou refusée, et aucun modèle local n’est disponible.',
+  cancelled: 'Demande annulée.',
+  step_limit: 'Je n’ai pas pu terminer en un nombre raisonnable d’étapes.',
+  internal: 'Le modèle n’a pas pu répondre. Réessayez dans un instant.',
+} as const;
+
+/**
+ * Errors spoken aloud (`voice.reply`): short, with no detail meant to be read on screen. A
+ * cancelled request ("Fa, stop", a newer request) is never announced.
+ */
+export const AGENT_VOICE_ERRORS_FR = {
+  no_model: 'Aucun modèle n’est disponible. Ouvrez les réglages.',
+  no_vision_model: 'Aucun modèle de vision n’est configuré.',
+  bad_key: 'La clé du fournisseur est absente ou refusée.',
+  step_limit: 'Je n’ai pas pu terminer.',
+  internal: 'Je n’ai pas pu répondre. Réessayez.',
+} as const;
+
+/** Spoken instead of a reply drawn from suspicious external content (never read verbatim). */
+export const SPOKEN_UNTRUSTED_REPLY_FR = 'La réponse contient du contenu externe ; je l’affiche dans la bulle.';
+
+/** Appended to a spoken answer cut at `SPOKEN_REPLY_MAX_CHARS`. */
+export const SPOKEN_REPLY_CONTINUED_FR = 'La suite est dans la bulle.';
+
+/** Résultats d'outil rendus au modèle quand l'appel n'est pas exécuté. */
+export const TOOL_REFUSALS_FR = {
+  unknown_tool: 'Outil inconnu.',
+  invalid_args: 'Arguments invalides.',
+  denied: 'Action interdite par les réglages de l’utilisateur.',
+  local_only: 'Impossible : cette conversation contient des données qui ne quittent pas le Mac, et cet outil passe par Internet.',
+  refused: 'L’utilisateur n’a pas donné son accord ; l’action n’a pas été faite.',
+  too_many_calls: 'Trop d’actions demandées d’un coup : celle-ci n’a pas été faite. Demandez-la à nouveau si elle est utile.',
+} as const;
+
+const DATE_FORMAT_FR = (timeZone: string) =>
+  new Intl.DateTimeFormat('fr-FR', {
+    timeZone,
+    weekday: 'long',
+    day: 'numeric',
+    month: 'long',
+    year: 'numeric',
+    hour: '2-digit',
+    minute: '2-digit',
+    hourCycle: 'h23',
+  });
+
+/** Message utilisateur : date et heure locales en tête, puis la demande. */
+export function userMessageFr(text: string, now: Date, timeZone: string): string {
+  return `[${DATE_FORMAT_FR(timeZone).format(now)}, fuseau ${timeZone}]\n${text}`;
+}

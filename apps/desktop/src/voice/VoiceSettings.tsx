@@ -33,7 +33,7 @@ async function setting<T>(key: string, fallback: T): Promise<T> {
   }
 }
 
-/** Voice settings window (opened by a right click on the orb). */
+/** Onglet « Voix » de la fenêtre des réglages. */
 export function VoiceSettings() {
   const [status, setStatus] = useState<VoiceStatus | null>(null);
   const [voices, setVoices] = useState<VoiceInfo[]>([]);
@@ -80,8 +80,7 @@ export function VoiceSettings() {
   };
 
   return (
-    <main className="panel">
-      <h1>{t.title}</h1>
+    <div className="panel">
       {status && (
         <p className="muted">
           {status.state === 'disabled' && status.reason ? fr.voice.disabled[status.reason] : t.status[status.state]}
@@ -137,6 +136,6 @@ export function VoiceSettings() {
       </label>
       <button onClick={() => void saveShortcut()}>{t.shortcutSave}</button>
       {shortcutError && <p className="warn">{t.shortcutInvalid}</p>}
-    </main>
+    </div>
   );
 }

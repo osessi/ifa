@@ -4,9 +4,13 @@ import {
   ErrorCode,
   LineDecoder,
   MessageTooLargeError,
+  coreMethods,
   encode,
   methods,
   notifications,
+  brainNotifications,
+  type BrainNotificationName,
+  type CoreMethodName,
   type JsonRpcId,
   type MethodName,
   type NotificationName,
@@ -17,10 +21,20 @@ export type Handler<M extends MethodName> = (
   params: z.output<(typeof methods)[M]['params']>,
 ) => Promise<z.input<(typeof methods)[M]['result']>>;
 
+export type NotificationHandler<N extends NotificationName> = (
+  params: z.output<(typeof notifications)[N]['params']>,
+) => void | Promise<void>;
+
+/** Délai par défaut d'une requête du cerveau vers le cœur. */
+export const DEFAULT_REQUEST_TIMEOUT_MS = 10_000;
+
 type AnyHandler = (params: unknown) => Promise<unknown>;
 
 /** Methods allowed before brain.init has succeeded. */
 const PRE_INIT_METHODS = new Set<string>(['system.ping', 'brain.init']);
+
+const isKnownNotification = (name: string): name is NotificationName =>
+  Object.hasOwn(notifications, name);
 
 const isKnownMethod = (name: string): name is MethodName => Object.hasOwn(methods, name);
 
@@ -35,7 +49,28 @@ export class RpcError extends Error {
   }
 }
 
+/** Erreur renvoyée par le cœur à une requête du cerveau (`-32000` : délai dépassé). */
+export class RemoteError extends Error {
+  constructor(
+    readonly code: number,
+    message: string,
+  ) {
+    super(message);
+    this.name = 'RemoteError';
+  }
+}
+
+interface PendingRequest {
+  method: CoreMethodName;
+  resolve: (value: unknown) => void;
+  reject: (reason: unknown) => void;
+  timer: ReturnType<typeof setTimeout>;
+}
+
 export class RpcServer {
+  private readonly notificationHandlers = new Map<string, ((params: unknown) => void | Promise<void>)[]>();
+  private readonly pendingRequests = new Map<string, PendingRequest>();
+  private nextRequestId = 1;
   private readonly handlers = new Map<string, AnyHandler>();
   private readonly decoder = new LineDecoder();
   private initialized = false;
@@ -60,23 +95,81 @@ export class RpcServer {
     return this.initialized;
   }
 
+  /** Notification entrante typée (cœur → cerveau). Plusieurs abonnés possibles, appelés dans l'ordre. */
+  onNotification<N extends NotificationName>(method: N, handler: NotificationHandler<N>): void {
+    const list = this.notificationHandlers.get(method) ?? [];
+    list.push(handler as (params: unknown) => void | Promise<void>);
+    this.notificationHandlers.set(method, list);
+  }
+
   /**
-   * Sends a notification to the core. Its params are checked against the protocol schema: an
-   * invalid notification is logged (without its content) and dropped. Returns whether it was sent.
+   * Envoie une notification au cœur. Ses paramètres sont vérifiés contre le protocole : une
+   * notification non conforme est journalisée (sans son contenu) et abandonnée. Rend `true` si
+   * elle est partie.
    */
-  notify<N extends NotificationName>(method: N, params: z.input<(typeof notifications)[N]['params']>): boolean {
-    const checked = notifications[method].params.safeParse(params);
+  notify<N extends BrainNotificationName>(
+    method: N,
+    params: z.input<(typeof brainNotifications)[N]['params']>,
+  ): boolean {
+    const checked = brainNotifications[method].params.safeParse(params);
     if (!checked.success) {
       log.error(`notification ${method} violates protocol schema`);
       return false;
     }
-    this.output.write(encode({ jsonrpc: '2.0', method, params: checked.data }));
+    this.output.write(encode({ jsonrpc: '2.0', method, params: checked.data as object }));
     return true;
+  }
+
+  /**
+   * Appelle le cœur. Identifiants sortants « b1 », « b2 »… (ceux du cœur sont numériques).
+   * Rejette avec `RemoteError` : erreur du cœur, ou `-32000` si aucune réponse avant `timeoutMs`.
+   */
+  request<M extends CoreMethodName>(
+    method: M,
+    params: z.input<(typeof coreMethods)[M]['params']>,
+    opts: { timeoutMs?: number } = {},
+  ): Promise<z.output<(typeof coreMethods)[M]['result']>> {
+    const checked = coreMethods[method].params.safeParse(params);
+    if (!checked.success) return Promise.reject(checked.error);
+    const parsed = checked.data;
+    const id = `b${this.nextRequestId++}`;
+    const message: Record<string, unknown> = { jsonrpc: '2.0', id, method };
+    if (parsed !== undefined) message.params = parsed;
+    return new Promise((resolve, reject) => {
+      const timer = setTimeout(() => {
+        this.pendingRequests.delete(id);
+        reject(new RemoteError(-32000, 'timeout'));
+      }, opts.timeoutMs ?? DEFAULT_REQUEST_TIMEOUT_MS);
+      this.pendingRequests.set(id, {
+        method,
+        resolve: resolve as (value: unknown) => void,
+        reject,
+        timer,
+      });
+      try {
+        this.output.write(encode(message as never));
+      } catch (e) {
+        this.pendingRequests.delete(id);
+        clearTimeout(timer);
+        reject(e);
+      }
+    });
+  }
+
+  /** Flux d'entrée terminé : plus aucune réponse ne viendra, on libère les appels en attente. */
+  private rejectAllPending(): void {
+    for (const [id, pending] of this.pendingRequests) {
+      this.pendingRequests.delete(id);
+      clearTimeout(pending.timer);
+      pending.reject(new RemoteError(-32001, 'connection closed'));
+    }
   }
 
   start(): void {
     this.input.setEncoding('utf8');
     this.input.on('data', (chunk: string) => this.onChunk(chunk));
+    this.input.on('end', () => this.rejectAllPending());
+    this.input.on('close', () => this.rejectAllPending());
   }
 
   private onChunk(chunk: string): void {
@@ -88,7 +181,45 @@ export class RpcServer {
       lines = e.lines;
       this.enqueue(() => this.sendError(null, ErrorCode.InvalidRequest, 'Message too large'));
     }
-    for (const line of lines) this.enqueue(() => this.handleLine(line));
+    for (const line of lines) {
+      // Les réponses du cœur sont résolues tout de suite, hors file : un gestionnaire qui attend
+      // `request()` occupe la file et ne doit pas bloquer sa propre réponse.
+      if (this.tryResolveResponse(line)) continue;
+      this.enqueue(() => this.handleLine(line));
+    }
+  }
+
+  private tryResolveResponse(line: string): boolean {
+    let msg: unknown;
+    try {
+      msg = JSON.parse(line);
+    } catch {
+      return false;
+    }
+    const m = msg as Record<string, unknown> | null;
+    if (typeof m !== 'object' || m === null || Array.isArray(m) || 'method' in m) return false;
+    if (typeof m.id !== 'string' || !('result' in m || 'error' in m)) return false;
+    const pending = this.pendingRequests.get(m.id);
+    if (!pending) {
+      log.warn(`response to unknown or expired request ${m.id}`);
+      return true;
+    }
+    this.pendingRequests.delete(m.id);
+    clearTimeout(pending.timer);
+    if ('error' in m) {
+      const e = (m.error ?? {}) as Record<string, unknown>;
+      pending.reject(
+        new RemoteError(
+          typeof e.code === 'number' ? e.code : ErrorCode.Internal,
+          typeof e.message === 'string' ? e.message : 'Remote error',
+        ),
+      );
+      return true;
+    }
+    const checked = coreMethods[pending.method].result.safeParse(m.result);
+    if (checked.success) pending.resolve(checked.data);
+    else pending.reject(new RemoteError(ErrorCode.Internal, 'Invalid result from core'));
+    return true;
   }
 
   private enqueue(task: () => Promise<void> | void): void {
@@ -128,6 +259,22 @@ export class RpcServer {
         if (!isNotification) this.output.write(encode({ jsonrpc: '2.0', id, result }));
       },
     };
+
+    // Notification entrante typée (cœur → cerveau).
+    if (isNotification && isKnownNotification(method)) {
+      const subscribers = this.notificationHandlers.get(method);
+      const parsed = notifications[method].params.safeParse(m.params);
+      if (!subscribers || !parsed.success) return;
+      // Un abonné en échec n'empêche pas les suivants.
+      for (const onNotification of subscribers) {
+        try {
+          await onNotification(parsed.data);
+        } catch (e) {
+          log.error(`notification handler ${method} failed`, e);
+        }
+      }
+      return;
+    }
 
     // Method known?
     const handler = this.handlers.get(method);

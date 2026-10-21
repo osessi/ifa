@@ -1,19 +1,19 @@
-# Fixtures audio de test
+# Test audio fixtures
 
-**Licence : le code du dépôt n'est pas couvert par la licence de ce dossier, et réciproquement.
-La licence du dépôt ne s'applique pas à `tests/fixtures/`.**
-Ces fichiers sont réservés aux tests : ils ne doivent **jamais** être embarqués dans
-l'application ni inclus dans un paquet livré.
+**Licence: the repository's code is not covered by the licence of this folder, and vice versa.
+The repository's licence does not apply to `tests/fixtures/`.**
+These files are reserved for tests: they must **never** be embedded in
+the application or included in a shipped package.
 
-Fichiers WAV 16 kHz, mono, 16 bits, entièrement synthétiques (aucun enregistrement de
-personne réelle). Liste, locuteur et texte de chaque fichier : `manifest.json`.
-Génération : `scripts/gen-voice-fixtures.py` (voir `scripts/gen-voice-fixtures.md`).
+16 kHz, mono, 16-bit WAV files, entirely synthetic (no recording of a
+real person). List, speaker and text of each file: `manifest.json`.
+Generation: `scripts/gen-voice-fixtures.py` (see `scripts/gen-voice-fixtures.md`).
 
-| Fichiers | Origine | Licence |
+| Files | Origin | Licence |
 |---|---|---|
-| `owner_*.wav`, `ifa_speech_ref.wav` | Kokoro v1.0, voix `ff_siwis` | **CC BY 4.0** (données de la voix) ; poids du modèle Apache-2.0 |
-| `other_*.wav` | Piper, voix `fr_FR-upmc-medium` | **CC BY-SA 4.0** |
-| `noise_fan_10s.wav`, `silence_5s.wav` | calculés par le script (bruit brun et rose, ronflement 50 Hz ; silence) | aucun droit tiers |
+| `owner_*.wav`, `ifa_speech_ref.wav` | Kokoro v1.0, voice `ff_siwis` | **CC BY 4.0** (voice data); model weights Apache-2.0 |
+| `other_*.wav` | Piper, voice `fr_FR-upmc-medium` | **CC BY-SA 4.0** |
+| `noise_fan_10s.wav`, `silence_5s.wav` | computed by the script (brown and pink noise, 50 Hz hum; silence) | no third-party rights |
 | `oww_golden_owner_ifa_cmd_1.json`, `oww_tiny_scores_owner_ifa_cmd_1.json` | derived from `owner_ifa_cmd_1.wav` by `scripts/gen-oww-fixtures.py` | same as `owner_ifa_cmd_1.wav` |
 | `oww_tiny_classifier.onnx`, `oww_test_*.onnx` | `scripts/gen-oww-fixtures.py` (seeded random weights; minimal graphs) | no third-party rights |
 
@@ -48,22 +48,21 @@ those files change) with:
 
 ## Attribution
 
-- **Voix `ff_siwis` de Kokoro** : modèle Kokoro-82M de hexgrad
-  (https://huggingface.co/hexgrad/Kokoro-82M, poids Apache-2.0), exporté en ONNX par le
-  projet kokoro-onnx (https://github.com/thewh1teagle/kokoro-onnx). Les données de la voix
-  `ff_siwis` proviennent du corpus **SIWIS French Speech Synthesis Database** (Honnet, Lazaridis,
-  Garner et Goldman, Idiap Research Institute, 2017 ; https://datashare.ed.ac.uk/handle/10283/2353),
-  sous licence **CC BY 4.0** : https://creativecommons.org/licenses/by/4.0/legalcode
-- **Voix `fr_FR-upmc-medium` de Piper** : projet Piper de Rhasspy / Open Home Foundation
-  (https://huggingface.co/rhasspy/piper-voices, fiche : `fr/fr_FR/upmc/medium/MODEL_CARD`),
-  entraînée sur le jeu de données **UPMC Pierre/Jessica** de MaryTTS
-  (https://github.com/marytts/upmc-pierre-data), licence **CC BY-SA 4.0** :
-  https://creativecommons.org/licenses/by-sa/4.0/legalcode . Les fichiers `other_*.wav`
-  en sont des adaptations et restent diffusés sous CC BY-SA 4.0 (partage dans les mêmes
-  conditions).
+- **Kokoro `ff_siwis` voice**: Kokoro-82M model by hexgrad
+  (https://huggingface.co/hexgrad/Kokoro-82M, Apache-2.0 weights), exported to ONNX by the
+  kokoro-onnx project (https://github.com/thewh1teagle/kokoro-onnx). The data of the `ff_siwis`
+  voice comes from the **SIWIS French Speech Synthesis Database** corpus (Honnet, Lazaridis,
+  Garner and Goldman, Idiap Research Institute, 2017; https://datashare.ed.ac.uk/handle/10283/2353),
+  under the **CC BY 4.0** licence: https://creativecommons.org/licenses/by/4.0/legalcode
+- **Piper `fr_FR-upmc-medium` voice**: Piper project by Rhasspy / Open Home Foundation
+  (https://huggingface.co/rhasspy/piper-voices, model card: `fr/fr_FR/upmc/medium/MODEL_CARD`),
+  trained on the MaryTTS **UPMC Pierre/Jessica** dataset
+  (https://github.com/marytts/upmc-pierre-data), **CC BY-SA 4.0** licence:
+  https://creativecommons.org/licenses/by-sa/4.0/legalcode . The `other_*.wav` files
+  are adaptations of it and remain distributed under CC BY-SA 4.0 (share-alike).
 
-## Modifications apportées
+## Modifications made
 
-Les enregistrements originaux ne sont pas redistribués : les fichiers sont des signaux **synthétisés**
-par ces modèles à partir de textes écrits pour ce projet, puis **rééchantillonnés** à 16 kHz,
-passés en mono 16 bits, **normalisés** en amplitude (crête 0,7) et encadrés de courts silences.
+The original recordings are not redistributed: the files are signals **synthesised**
+by these models from texts written for this project, then **resampled** to 16 kHz,
+converted to 16-bit mono, amplitude-**normalised** (peak 0.7) and framed by short silences.

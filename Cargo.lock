@@ -2033,8 +2033,11 @@ dependencies = [
 name = "ifa-desktop"
 version = "0.1.0"
 dependencies = [
+ "async-trait",
  "block2",
  "crossbeam-channel",
+ "hex",
+ "ifa-platform",
  "ifa-vault",
  "ifa-voice",
  "log",
@@ -2042,17 +2045,41 @@ dependencies = [
  "objc2-av-foundation",
  "objc2-foundation",
  "objc2-local-authentication",
+ "rand",
  "serde",
  "serde_json",
+ "sha2",
  "tauri",
  "tauri-build",
  "tauri-plugin-autostart",
  "tauri-plugin-global-shortcut",
  "tauri-plugin-log",
  "tauri-plugin-single-instance",
+ "tempfile",
  "thiserror 2.0.21",
  "tokio",
+ "url",
  "zeroize",
+]
+
+[[package]]
+name = "ifa-platform"
+version = "0.0.0"
+dependencies = [
+ "block2",
+ "core-foundation 0.10.1",
+ "libc",
+ "objc2",
+ "objc2-app-kit",
+ "objc2-foundation",
+ "objc2-local-authentication",
+ "objc2-uniform-type-identifiers",
+ "regex",
+ "security-framework 3.7.0",
+ "serde",
+ "serde_json",
+ "tempfile",
+ "thiserror 2.0.21",
 ]
 
 [[package]]
@@ -3003,6 +3030,7 @@ dependencies = [
  "block2",
  "objc2",
  "objc2-foundation",
+ "objc2-security",
 ]
 
 [[package]]
@@ -3060,6 +3088,17 @@ dependencies = [
  "objc2-foundation",
  "objc2-quartz-core",
  "objc2-user-notifications",
+]
+
+[[package]]
+name = "objc2-uniform-type-identifiers"
+version = "0.3.2"
+source = "registry+https://github.com/rust-lang/crates.io-index"
+checksum = "7902ac02859fc1f7045f8b598c63f1ae0cc7efeaa06a9bc9f3d9a3c955974fa4"
+dependencies = [
+ "block2",
+ "objc2",
+ "objc2-foundation",
 ]
 
 [[package]]
@@ -6124,6 +6163,7 @@ version = "1.9.1"
 source = "registry+https://github.com/rust-lang/crates.io-index"
 checksum = "e13084392c5e4bc371903e2935a5eaeed24905a7511356b883835e18a78f6879"
 dependencies = [
+ "serde",
  "zeroize_derive",
 ]
 

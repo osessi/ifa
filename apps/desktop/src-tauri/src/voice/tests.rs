@@ -321,6 +321,7 @@ struct Seen {
     voice: Mutex<Vec<VoiceEventDto>>,
     enroll: Mutex<Vec<EnrollEvent>>,
     utterances: Mutex<Vec<Utterance>>,
+    stops: AtomicUsize,
     greets: AtomicUsize,
 }
 
@@ -351,7 +352,8 @@ fn hub_retry(backend: Arc<Fake>, backoff_ms: [u64; 3]) -> (VoiceHub, Arc<Seen>) 
 
 fn hub_full(backend: Arc<Fake>, cfg: EnrollCfg, retry: MicRetryCfg) -> (VoiceHub, Arc<Seen>) {
     let seen = Arc::new(Seen::default());
-    let (a, b, c, d) = (
+    let (a, b, c, d, e) = (
+        Arc::clone(&seen),
         Arc::clone(&seen),
         Arc::clone(&seen),
         Arc::clone(&seen),
@@ -363,6 +365,9 @@ fn hub_full(backend: Arc<Fake>, cfg: EnrollCfg, retry: MicRetryCfg) -> (VoiceHub
         utterance: Box::new(move |u| c.utterances.lock().unwrap().push(u)),
         ready_to_greet: Box::new(move || {
             d.greets.fetch_add(1, Ordering::SeqCst);
+        }),
+        stop_requested: Box::new(move || {
+            e.stops.fetch_add(1, Ordering::SeqCst);
         }),
     };
     (VoiceHub::with_cfg(backend, hooks, cfg, retry), seen)
@@ -628,6 +633,20 @@ fn owner_command_goes_to_the_brain_and_the_greeting_is_offered_once() {
     hub.shutdown();
 }
 
+/// "Fa, stop": the voice has already cut the speech; the rest of the app (the agent's turn) is
+/// told, and the UI sees the event.
+#[test]
+fn stop_requested_reaches_the_stop_hook() {
+    let backend = Fake::new(MicAuth::Authorized, true, true, Some(profile()));
+    let (hub, seen) = hub(Arc::clone(&backend));
+    hub.inner.on_event(VoiceEvent::StopRequested);
+    assert_eq!(seen.stops.load(Ordering::SeqCst), 1);
+    assert!(seen.voice().contains(&VoiceEventDto::StopRequested));
+    hub.inner.on_event(VoiceEvent::AwaitingCommand);
+    assert_eq!(seen.stops.load(Ordering::SeqCst), 1);
+    hub.shutdown();
+}
+
 #[test]
 fn calibrated_thresholds_reach_the_engine() {
     let mut cfg = EngineCfg::default();
@@ -689,7 +708,6 @@ fn texts_come_from_fr_json() {
 
 #[test]
 fn window_titles_auth_reason_and_enroll_errors_come_from_fr_json() {
-    assert_eq!(settings_window_title(), "Ifa — Voix");
     assert_eq!(enroll_window_title(), "Ifa — Enregistrer ma voix");
     assert_eq!(reenroll_reason(), "remplacer votre empreinte vocale");
     let fr: Value = serde_json::from_str(texts::FR_JSON).unwrap();
@@ -729,13 +747,14 @@ fn enroll_failures_are_reported_as_codes() {
 }
 
 #[test]
-fn utterances_go_to_the_orb_window_only() {
+fn utterances_go_to_the_bubble_window_only() {
     let utterance = VoiceEventDto::Utterance {
         text: "secret".into(),
         lang: "fr".into(),
         score: 0.9,
     };
-    assert_eq!(voice_event_windows(&utterance), [ORB_WINDOW]);
+    // The transcription is shown in the agent bubble, the only window that receives it.
+    assert_eq!(voice_event_windows(&utterance), [BUBBLE_WINDOW]);
     assert_eq!(
         voice_event_windows(&state(StateName::Idle, None)),
         [ORB_WINDOW, SETTINGS_WINDOW]
