@@ -101,6 +101,79 @@ const CODE_WORDS: [&str; 22] = [
     "jeton",
 ];
 
+/// Characters that join digit groups of one chain (`123-456`, `482 913`, `48·29·13`).
+fn is_digit_joiner(c: char) -> bool {
+    c.is_whitespace()
+        || matches!(
+            c,
+            '-' | '.'
+                | '·'
+                | '/'
+                | '_'
+                | ','
+                | ':'
+                | '‐'
+                | '‑'
+                | '‒'
+                | '–'
+                | '—'
+                | '−'
+                | '•'
+                | '∙'
+                | '・'
+        )
+}
+
+/// Currency signs and words that make a digit chain an amount (`25 000 FCFA`, `$1,250`).
+const CURRENCIES: [&str; 10] = [
+    "€", "$", "£", "eur", "euro", "euros", "usd", "fcfa", "cfa", "xof",
+];
+
+/// `before` ends, or `after` starts, with a currency (spaces skipped; words stand alone).
+fn next_to_currency(before: &str, after: &str) -> bool {
+    let (before, after) = (before.trim_end(), after.trim_start());
+    CURRENCIES.iter().any(|c| {
+        let alone = |rest: &str| !rest.chars().next().is_some_and(char::is_alphabetic);
+        let pre = before
+            .strip_suffix(c)
+            .is_some_and(|r| alone(&r.chars().rev().collect::<String>()));
+        let post = after.strip_prefix(c).is_some_and(alone);
+        pre || post
+    })
+}
+
+/// A digit chain in a benign format: a full date (`15.10.2026`, `15/10/2026`, `15-10-2026`,
+/// `2026-10-15`), a time (`15:30`, `15:30:00`), a lone year 1900–2099, or an amount
+/// (`12,50`, `1 234 567.50`, or thousands-grouped digits next to a currency).
+fn benign_chain(groups: &[&str], seps: &[&str], currency: bool) -> bool {
+    let lens: Vec<usize> = groups.iter().map(|g| g.chars().count()).collect();
+    let same_sep = |set: &[&str]| seps.iter().all(|s| set.contains(s) && *s == seps[0]);
+    let year =
+        matches!(groups, [y] if lens[0] == 4 && (1900..=2099).contains(&y.parse().unwrap_or(0)));
+    let date = groups.len() == 3
+        && ((same_sep(&[".", "/", "-"])
+            && (1..=2).contains(&lens[0])
+            && (1..=2).contains(&lens[1])
+            && lens[2] == 4)
+            || (same_sep(&["-"]) && lens[0] == 4 && lens[1] == 2 && lens[2] == 2));
+    let time = (2..=3).contains(&groups.len())
+        && same_sep(&[":"])
+        && (1..=2).contains(&lens[0])
+        && lens[1..].iter().all(|l| *l == 2);
+    // Integer part: one group, or 1 to 3 digits then groups of 3 joined by one separator.
+    let thousands = |n: usize| {
+        n == 1
+            || ((1..=3).contains(&lens[0])
+                && lens[1..n].iter().all(|l| *l == 3)
+                && seps[..n - 1].iter().all(|s| [" ", ".", ","].contains(s)))
+    };
+    let n = groups.len();
+    let decimal = n >= 2 && [".", ","].contains(&seps[n - 2]) && (1..=2).contains(&lens[n - 1]);
+    let amount = (decimal && thousands(n - 1))
+        || (currency && (thousands(n) || (decimal && thousands(n - 1))));
+    year || date || time || amount
+}
+
 /// Text as the check sees it: invisible and format characters dropped, control characters
 /// (line breaks) turned into spaces, then NFKC (fullwidth and styled letters and digits
 /// become ASCII).
@@ -116,24 +189,18 @@ pub fn fold_text(s: &str) -> String {
 }
 
 /// A one-time code, checked on [`fold_text`] (any Unicode digit counts, failing closed): a
-/// [`CODE_WORDS`] word and 4 digits or more in total, however split; or, with no code word, a
-/// standalone run of 6 to 8 digits in groups of 3 or more joined by one space or dash
-/// (`482913`, `482 913`, `482-913`). Years, dates, times, amounts and numbers glued to
-/// letters are not runs.
+/// [`CODE_WORDS`] word and 4 digits or more in total, however split; or, with no code word,
+/// any chain of 4 digits or more (groups of any size joined by runs of separators) unless
+/// [`benign_chain`] reads it as a date, a time, a year or an amount.
 pub fn looks_like_code(s: &str) -> bool {
     let folded = fold_text(s);
     let lower = folded.to_lowercase();
     if CODE_WORDS.iter().any(|w| lower.contains(w)) {
         return folded.chars().filter(|c| c.is_numeric()).count() >= 4;
     }
-    let chars: Vec<char> = folded.chars().collect();
-    let digit = |i: usize| chars.get(i).is_some_and(|c| c.is_numeric());
-    // A letter, or a decimal, date or time separator followed by a digit (`1234567,50`).
-    let glued = |next: Option<usize>, beyond: Option<usize>| {
-        next.and_then(|i| chars.get(i)).is_some_and(|c| {
-            c.is_alphanumeric() || (matches!(c, '.' | ',' | '/' | ':') && beyond.is_some_and(digit))
-        })
-    };
+    let chars: Vec<(usize, char)> = lower.char_indices().collect();
+    let digit = |i: usize| chars.get(i).is_some_and(|(_, c)| c.is_numeric());
+    let at = |i: usize| chars.get(i).map_or(lower.len(), |(b, _)| *b);
     let mut i = 0;
     while i < chars.len() {
         if !digit(i) {
@@ -141,23 +208,26 @@ pub fn looks_like_code(s: &str) -> bool {
             continue;
         }
         let start = i;
-        let mut groups = Vec::new();
+        let (mut groups, mut seps) = (Vec::new(), Vec::new());
         loop {
             let g = i;
             while digit(i) {
                 i += 1;
             }
-            groups.push(i - g);
-            if chars.get(i).is_some_and(|c| matches!(c, ' ' | '-')) && digit(i + 1) {
-                i += 1;
-            } else {
+            groups.push(&lower[at(g)..at(i)]);
+            let mut j = i;
+            while chars.get(j).is_some_and(|(_, c)| is_digit_joiner(*c)) {
+                j += 1;
+            }
+            if j == i || !digit(j) {
                 break;
             }
+            seps.push(&lower[at(i)..at(j)]);
+            i = j;
         }
-        let total: usize = groups.iter().sum();
-        let standalone =
-            !glued(start.checked_sub(1), start.checked_sub(2)) && !glued(Some(i), Some(i + 1));
-        if (6..=8).contains(&total) && groups.iter().all(|g| *g >= 3) && standalone {
+        let total: usize = groups.iter().map(|g| g.chars().count()).sum();
+        let currency = next_to_currency(&lower[..at(start)], &lower[at(i)..]);
+        if total >= 4 && !benign_chain(&groups, &seps, currency) {
             return true;
         }
     }

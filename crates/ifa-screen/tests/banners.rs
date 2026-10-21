@@ -90,14 +90,6 @@ fn code_banners_dropped() {
     assert!(!looks_like_code("Le code de la route"), "no digits");
     assert!(!looks_like_code("code 123"), "3 digits");
     assert!(!looks_like_code("Facture 482 payée"), "3 digits");
-    assert!(
-        !looks_like_code("Facture 4829 payée"),
-        "no code word, 4 digits"
-    );
-    assert!(
-        !looks_like_code("Appelle le 01 23 45 67 89"),
-        "10 digits, no code word"
-    );
     // Separators, invisible characters and non-ASCII digits or letters.
     for s in [
         "Votre code WhatsApp : 123-456",
@@ -136,34 +128,52 @@ fn code_banners_dropped() {
         assert!(looks_like_code(s), "{s:?}");
     }
     assert!(looks_like_code("code 1234"));
-    // No code word: a standalone run of 6 to 8 digits, groups split by one space or dash.
+    // No code word: any chain of 4 digits or more, any joiners and group sizes, unless it is
+    // a full date, a time, a lone year or an amount.
     for s in [
-        "Facture 482913 payée",
+        "1 2 3 4 5 6",
+        "12 34 56",
+        "482913",
+        "4829",
+        "Facture 4829 payée",
         "Facture 482 913 payée",
-        "482 913",
         "482-913",
+        "12 -- 34 -- 56",
+        "1.2.3.4",
+        "48·29·13",
+        "48•29",
+        "48:29:13:00",
         "G-123456",
-        "(12345678)",
+        "réf AB482913",
+        "Appelle le 01 23 45 67 89",
+        "en 2100",
+        "15.10.20266",
+        "€ 12 34 56",
+        "4000 eurostar",
     ] {
         assert!(looks_like_code(s), "{s:?}");
     }
-    // Not codes: years, dates, times, amounts, numbers glued to letters, wider separators.
     for s in [
         "on se voit en 2026",
+        "en 1999",
         "15.10.2026",
-        "le 15/10/2026 à 15:30:00",
-        "12,50 €",
-        "1234567,50 €",
-        "1 234 567.50 €",
-        "réf AB482913",
-        "482913km",
-        "12 -- 34 -- 56",
-        "1.2.3.4",
-        "1 2 3 4 5 6",
-        "2026-10-15",
+        "le 15/10/2026",
         "15-10-2026",
-        "Appelle le 01 23 45 67 89",
+        "2026-10-15",
+        "à 15:30",
+        "15:30:00",
+        "12,50 €",
+        "1 234 567.50",
+        "25 000 FCFA",
+        "25 000 CFA",
+        "1500 XOF",
+        "$1,250",
+        "£ 1 250",
+        "4000 EUR",
+        "1 500 euros",
+        "USD 4000",
         "Réunion à 15 h, salle 12",
+        "Facture 482 payée",
     ] {
         assert!(!looks_like_code(s), "{s:?}");
     }
