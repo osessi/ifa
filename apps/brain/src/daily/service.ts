@@ -6,10 +6,12 @@ import { speak } from '../legba/speech.js';
 import { log } from '../log.js';
 import type { RpcServer } from '../rpc/server.js';
 import { setSetting } from '../settings/store.js';
-import type { DailyApi, SettingsReader } from '../tools/types.js';
+import type { DailyApi, SettingsReader, ToolDeps } from '../tools/types.js';
 import { ActionFeed, JobRegistry } from './feed.js';
 import { Deliverer, cardId, type Notice } from './notices.js';
-import type { MuteRule } from './recap/triage.js';
+import { createRecapRegistry, runRecap, type RecapRunDeps } from './recap/run.js';
+import type { ScreenReader } from './recap/screen.js';
+import type { MuteRule, TriageDeps } from './recap/triage.js';
 import {
   DEFAULT_REMINDER_CFG,
   MAX_ACTIVE_REMINDERS,
@@ -81,6 +83,9 @@ export class DailyService implements DailyApi {
   private readonly now: () => number;
   private readonly timeZone: () => string;
   private closed = false;
+  /** Until `configureRecap`: Ifa's own sources, no model (everything external stays unclassified). */
+  private recapEnv: Pick<RecapRunDeps, 'registry' | 'pick'>;
+  private recapRun: { id: string; done: Promise<Recap> } | null = null;
 
   constructor(private readonly o: DailyServiceOptions) {
     this.now = o.now ?? Date.now;
@@ -111,6 +116,38 @@ export class DailyService implements DailyApi {
       deliver: (a, r) => this.ring(a, r),
       ...timers,
     });
+    this.recapEnv = { registry: this.recapRegistry(), pick: async () => null };
+  }
+
+  /** Every recap source (weather and calendar through `tools`) and the triage model, once the agent exists. */
+  configureRecap(env: { tools: ToolDeps; pick: TriageDeps['pick']; screenReader?: () => ScreenReader | null }): void {
+    this.recapEnv = { registry: this.recapRegistry(env.tools, env.screenReader), pick: env.pick };
+  }
+
+  /** Starts a recap, or joins the one already running. */
+  startRecap(reason: 'session' | 'manual'): { id: string; done: Promise<Recap> } {
+    if (this.recapRun) return this.recapRun;
+    const id = randomUUID();
+    const done = runRecap(
+      { reason, now: this.now(), id },
+      {
+        db: this.o.db,
+        settings: this.o.settings,
+        ...this.recapEnv,
+        jobs: this.jobs,
+        emit: (ev) => this.emit(ev),
+        deliver: (r) => this.deliverer.recap(r),
+      },
+    ).finally(() => {
+      this.recapRun = null;
+    });
+    const run = { id, done };
+    this.recapRun = run;
+    return run;
+  }
+
+  runRecap(reason: 'session' | 'manual'): Promise<Recap> {
+    return this.startRecap(reason).done;
   }
 
   /** After `brain.init`: rings what is due and tells the core the do-not-disturb state. */
@@ -303,6 +340,17 @@ export class DailyService implements DailyApi {
   }
 
   // --- internal ---------------------------------------------------------------------------
+
+  private recapRegistry(tools?: ToolDeps, screenReader?: () => ScreenReader | null) {
+    return createRecapRegistry({
+      db: this.o.db,
+      settings: this.o.settings,
+      jobs: this.jobs,
+      timeZone: this.timeZone,
+      ...(tools ? { tools } : {}),
+      ...(screenReader ? { screenReader } : {}),
+    });
+  }
 
   /** One transaction: the change and its audit row (ids only, never the title). */
   private mutateTask(by: 'user' | 'agent', action: string, payload: Record<string, unknown>, write: () => boolean): boolean {

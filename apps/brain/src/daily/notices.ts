@@ -17,6 +17,7 @@ import {
   NOTICE_SPOKEN_FR,
   PREALERT_SPOKEN_FR,
   REMINDER_GENERIC_FR,
+  RECAP_CARD_TITLE_FR,
   REMINDER_SPOKEN_FR,
   SOURCE_LABELS_FR,
 } from './phrases.fr.js';
@@ -85,6 +86,7 @@ export interface DelivererDeps {
 
 type Item =
   | { kind: 'alert'; a: AlertInput; queuedAt: number }
+  | { kind: 'recap'; id: string; spoken: string; queuedAt: number }
   | { kind: 'notice'; n: Notice; wantsVoice: boolean; queuedAt: number; settle?: (r: NoticeRoute) => void };
 
 interface Probe {
@@ -162,6 +164,17 @@ export class Deliverer {
       return Promise.resolve();
     }
     this.pending.push({ kind: 'alert', a, queuedAt: this.deps.now() });
+    return this.flush();
+  }
+
+  /**
+   * A recap: its card, and its spoken templates when voice replies are on and the moment allows; held like any alert.
+   * A newer recap replaces one still waiting.
+   */
+  recap(r: { id: string; spoken: string }): Promise<void> {
+    const at = this.pending.findIndex((it) => it.kind === 'recap');
+    if (at >= 0) this.pending.splice(at, 1);
+    this.pending.push({ kind: 'recap', id: r.id, spoken: r.spoken, queuedAt: this.deps.now() });
     return this.flush();
   }
 
@@ -312,9 +325,34 @@ export class Deliverer {
     }
   }
 
-  private deliver(items: Item[], voiceOk: boolean): void {
+  private deliver(all: Item[], voiceOk: boolean): void {
     const now = this.deps.now();
     const voice = voiceOk && this.deps.voiceEnabled() && !(this.dndUntil !== null && now < this.dndUntil);
+    const items = all.filter((it): it is Exclude<Item, { kind: 'recap' }> => it.kind !== 'recap');
+    this.deliverAlertsAndNotices(items, voice, now);
+    // After the alerts: the recap is the last thing said.
+    for (const it of all) if (it.kind === 'recap') this.deliverRecap(it, voice);
+  }
+
+  private deliverRecap(it: Extract<Item, { kind: 'recap' }>, voice: boolean): void {
+    this.deps.emit({
+      kind: 'alert',
+      alert: {
+        id: cardId('recap:', it.id),
+        type: 'recap',
+        title: RECAP_CARD_TITLE_FR,
+        body: null,
+        at: it.queuedAt,
+        late: false,
+        reminderId: null,
+        recapId: it.id,
+        actions: ['open_panel', 'dismiss'],
+      },
+    });
+    if (voice) this.say(it.spoken);
+  }
+
+  private deliverAlertsAndNotices(items: Exclude<Item, { kind: 'recap' }>[], voice: boolean, now: number): void {
     // One card per reminder: a held reminder whose follow-up is also held rings once, as its latest alert.
     const latest = new Map<string, number>();
     items.forEach((it, i) => it.kind === 'alert' && latest.set(it.a.reminderId, i));
@@ -332,7 +370,7 @@ export class Deliverer {
       const r = getReminder(this.deps.db, it.a.reminderId);
       return r !== null && isActive(r.state);
     });
-    const late = (it: Item) => now - it.queuedAt > LATE_GRACE_MS || (it.kind === 'alert' && it.a.late);
+    const late = (it: Exclude<Item, { kind: 'recap' }>) => now - it.queuedAt > LATE_GRACE_MS || (it.kind === 'alert' && it.a.late);
 
     if (live.length > BURST_MAX) {
       this.deps.emit({

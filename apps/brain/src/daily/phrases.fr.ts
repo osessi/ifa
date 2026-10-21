@@ -52,6 +52,12 @@ Catégories (une seule par élément) :
 Le démarchage, les lettres d'information et les conversations sans enjeu ne sont jamais importants : ne les classe jamais client, quote, invoice, proposal, awaiting_reply ni urgent.
 Réponds uniquement par ce JSON, sans autre texte : {"items":[{"id":"<numéro>","category":"<catégorie>"}]}`;
 
+/** Title of the recap card and of its panel job. */
+export const RECAP_CARD_TITLE_FR = 'Récapitulatif';
+/** What `recap_now` tells the agent of a local-only source: counts only, the text stays in the panel. */
+export const RECAP_LOCAL_COUNT_FR = (n: number, label: string, important: boolean) =>
+  `${n} ${n === 1 ? 'message' : 'messages'} ${label}${important ? (n === 1 ? ' important' : ' importants') : ''}, détails dans le panneau`;
+
 export const RECAP_INTRO_FR = (firstName: string | null) => (firstName ? `${firstName}, voici votre récapitulatif.` : 'Voici votre récapitulatif.');
 export const RECAP_NOTHING_FR = 'Rien d’important depuis votre dernière session.';
 export const RECAP_COUNT_FR = (n: number) => (n === 1 ? 'Une chose importante.' : `${n} choses importantes.`);

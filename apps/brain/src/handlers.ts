@@ -122,6 +122,7 @@ export function registerHandlers(server: RpcServer, version: string, deps: Handl
     ctx.hardware = hardware ?? null;
     ctx.agent = service;
     ctx.daily = dailyService;
+    dailyService.configureRecap({ tools: service.toolDeps, pick: (o) => service.triageModel(o) });
     server.markInitialized();
     // En arrière-plan, après la réponse : palier, modèle local (chargé s'il est résident).
     setImmediate(() => {
@@ -268,6 +269,13 @@ export function registerHandlers(server: RpcServer, version: string, deps: Handl
           ? { action, at: futureAt(at!) }
           : { action };
     return { ok: daily().actOnReminder(id, act, 'user') !== null };
+  });
+  server.register('recap.get', async (params) => ({ recap: daily().recap(params?.id) }));
+  // Answers at once; the panel learns the end from `daily.event {kind:'recap_ready'}`.
+  server.register('recap.run', async () => {
+    const { id, done } = daily().startRecap('manual');
+    done.catch((e) => log.warn('recap failed', { error: e instanceof Error ? e.name : 'unknown' }));
+    return { id };
   });
   // Panel button « Ne plus m’en parler »: the same rule as `recap_mute`.
   server.register('recap.feedback', async ({ recapId, entryId, mute }) => {

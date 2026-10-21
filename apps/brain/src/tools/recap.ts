@@ -1,16 +1,72 @@
-import { importanceCategorySchema } from '@ifa/protocol';
+import { importanceCategorySchema, type RecapEntry } from '@ifa/protocol';
 import { z } from 'zod';
 import { entryRule, lastSpokenEntry } from '../daily/recap/compose.js';
 import { IMPORTANT_CATEGORIES, senderKey, type MuteRule } from '../daily/recap/triage.js';
 import { sanitizeSender } from '../daily/notices.js';
-import { CATEGORY_LABELS_FR, SOURCE_LABELS_FR } from '../daily/phrases.fr.js';
+import { CATEGORY_LABELS_FR, RECAP_LOCAL_COUNT_FR, SOURCE_LABELS_FR } from '../daily/phrases.fr.js';
+import { COLLECT_TIMEOUT_MS, recapSettings } from '../daily/recap/run.js';
+import { TRIAGE_BUDGET_MS } from '../daily/recap/triage.js';
+import { sourcePolicy } from '../legba/sources.js';
 import { dailyOf } from './reminders.js';
 import { ToolError, type ToolDeps, type ToolSpec } from './types.js';
 
 /** `recap.spoken_max_items`: entries the recap speaks one by one (default 3). */
 export function spokenMaxItems(settings: ToolDeps['settings']): number {
-  const v = settings.get('recap.spoken_max_items');
-  return typeof v === 'number' && Number.isInteger(v) && v >= 0 && v <= 20 ? v : 3;
+  return recapSettings(settings).spokenMaxItems;
+}
+
+// --- recap_now ---------------------------------------------------------------
+
+interface NowOutput {
+  recap_id: string;
+  /** Entries of sources allowed online: their text, as untrusted content. */
+  entries: { id: string; source: string; category: RecapEntry['category']; title: string; from: string | null; at: number; detail: string | null }[];
+  /** Sources kept on this Mac: counts only, the text stays in the panel. */
+  local: { source: string; count: number; important: number; note: string }[];
+  unavailable: { source: string; status: string; reason: string | null }[];
+}
+
+export function recapNowTool(deps: ToolDeps): ToolSpec<Record<string, never>, NowOutput> {
+  return {
+    name: 'recap_now',
+    description:
+      'Fait le récapitulatif maintenant (« fais-moi le point », « quoi de neuf ? ») : il s’affiche et se dit tout seul. Rend les éléments des sources en ligne ; les sources gardées sur ce Mac ne donnent que des nombres (détails dans le panneau).',
+    risk: 'read',
+    sideEffects: false,
+    output: 'untrusted',
+    source: 'recap',
+    input: z.object({}),
+    // Every source at once, then the triage budget.
+    timeoutMs: COLLECT_TIMEOUT_MS + TRIAGE_BUDGET_MS + 5_000,
+    summarize: () => 'Faire le récapitulatif',
+    async run() {
+      const recap = await dailyOf(deps).runRecap('manual');
+      const online = (source: string) => sourcePolicy(deps.settings, source) === 'online';
+      const local = new Map<string, { count: number; important: number }>();
+      for (const e of recap.entries) {
+        if (online(e.sourceId)) continue;
+        const c = local.get(e.sourceId) ?? { count: 0, important: 0 };
+        c.count++;
+        if (IMPORTANT_CATEGORIES.has(e.category)) c.important++;
+        local.set(e.sourceId, c);
+      }
+      return {
+        recap_id: recap.id,
+        entries: recap.entries
+          .filter((e) => online(e.sourceId))
+          .map((e) => ({ id: e.id, source: e.sourceId, category: e.category, title: e.title, from: e.from, at: e.at, detail: e.detail })),
+        local: [...local].map(([source, c]) => {
+          const label = SOURCE_LABELS_FR[source] ?? source;
+          return {
+            source,
+            ...c,
+            note: c.important > 0 ? RECAP_LOCAL_COUNT_FR(c.important, label, true) : RECAP_LOCAL_COUNT_FR(c.count, label, false),
+          };
+        }),
+        unavailable: recap.sources.filter((s) => s.status !== 'ok').map((s) => ({ source: s.id, status: s.status, reason: s.reason })),
+      };
+    },
+  };
 }
 
 // --- recap_mute --------------------------------------------------------------

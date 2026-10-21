@@ -1,3 +1,4 @@
+import type { Recap } from '@ifa/protocol';
 import { DEFAULT_REMINDER_CFG, act, isActionable, isActive, newReminder, type ReminderRow } from '../../src/daily/reminders.js';
 import { cleanText, type TaskRow } from '../../src/daily/repo.js';
 import type { DailyApi } from '../../src/tools/types.js';
@@ -110,6 +111,11 @@ export class FakeDaily implements DailyApi {
   // Recap feedback against the real `DailyService`: recap-triage.test.ts.
   recap(): null {
     return null;
+  }
+
+  async runRecap(reason: 'session' | 'manual'): Promise<Recap> {
+    this.log.push({ op: 'runRecap', id: reason, by: 'agent' });
+    return { id: `recap${++this.n}`, createdAt: this.now(), since: this.now(), until: this.now(), entries: [], spoken: 'Rien.', sources: [] };
   }
 
   addMuteRule(_rule: unknown, by: 'user' | 'agent'): number {

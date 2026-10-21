@@ -124,6 +124,8 @@ export interface DailyApi {
   restoreTask(id: string, status: 'open' | 'done', by: 'user' | 'agent'): boolean;
   /** A stored recap; no id: the latest. */
   recap(id?: string): Recap | null;
+  /** Runs a recap now (or joins the running one); stored and delivered (card, template speech). */
+  runRecap(reason: 'session' | 'manual'): Promise<Recap>;
   /** « Ne m’en parle plus » (`recap_mute`, `recap.feedback`): a mute rule; returns its id. */
   addMuteRule(rule: MuteRule, by: 'user' | 'agent'): number;
   /** Undo of `addMuteRule`. */

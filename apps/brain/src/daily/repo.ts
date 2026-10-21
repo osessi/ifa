@@ -369,11 +369,17 @@ export function setNoticeRouted(db: Db, id: string, routed: NoticeRow['routed'])
   db.raw.prepare('UPDATE notices SET routed = ? WHERE id = ?').run(routed, id);
 }
 
-/** Notices held for the recap since `since`, oldest first. */
+/** Notices held for the recap since `since` and not told by one yet, oldest first. */
 export function heldNotices(db: Db, since: number): NoticeRow[] {
   return (
-    db.raw.prepare("SELECT * FROM notices WHERE routed = 'held' AND at >= ? ORDER BY at, id").all(since) as NoticeDbRow[]
+    db.raw.prepare("SELECT * FROM notices WHERE routed = 'held' AND recap_id IS NULL AND at >= ? ORDER BY at, id").all(since) as NoticeDbRow[]
   ).map(toNotice);
+}
+
+/** Held notices a recap told: never told again, never delivered live afterwards. */
+export function consumeNotices(db: Db, ids: readonly string[], recapId: string): void {
+  const stmt = db.raw.prepare("UPDATE notices SET recap_id = ? WHERE id = ? AND routed = 'held' AND recap_id IS NULL");
+  for (const id of ids) stmt.run(recapId, id);
 }
 
 // --- Rules -------------------------------------------------------------------
@@ -441,6 +447,11 @@ export function lastRecap(db: Db): Recap | null {
   return r ? (JSON.parse(r.json) as Recap) : null;
 }
 
+/** Recaps created before `before` (`recap.retention_days`). */
+export function purgeRecaps(db: Db, before: number): void {
+  db.raw.prepare('DELETE FROM recaps WHERE created_at < ?').run(before);
+}
+
 // --- Sessions ----------------------------------------------------------------
 
 export interface SessionRow {
@@ -463,6 +474,12 @@ export function lastSession(db: Db): SessionRow | null {
     | { id: number; started_at: number; reason: string; ended_at: number | null }
     | undefined;
   return s ? { id: s.id, startedAt: s.started_at, reason: s.reason, endedAt: s.ended_at } : null;
+}
+
+/** The latest end of a session at or before `before`; null if none. */
+export function lastSessionEnd(db: Db, before: number): number | null {
+  const r = db.raw.prepare('SELECT MAX(ended_at) AS at FROM sessions WHERE ended_at <= ?').get(before) as { at: number | null };
+  return r.at;
 }
 
 // --- Retention ---------------------------------------------------------------

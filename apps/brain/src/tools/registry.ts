@@ -7,7 +7,7 @@ import { appsOpenTool } from './apps.js';
 import { calendarEventsTool } from './calendar.js';
 import { filesMoveTool, filesOpenTool, filesRevealTool, filesSearchTool, filesTrashTool } from './files.js';
 import { mediaControlTool, musicPlayTool } from './media.js';
-import { recapMuteTool } from './recap.js';
+import { recapMuteTool, recapNowTool } from './recap.js';
 import { reminderChangeTool, reminderCreateTool, reminderDoneTool, reminderListTool } from './reminders.js';
 import { taskAddTool, taskDoneTool, taskListTool, taskRemoveTool } from './tasks.js';
 import { timeNowTool } from './time.js';
@@ -53,6 +53,7 @@ export function createRegistry(deps: ToolDeps): ToolRegistry {
     mediaControlTool(deps),
     musicPlayTool(deps),
     recapMuteTool(deps),
+    recapNowTool(deps),
     reminderCreateTool(deps),
     reminderListTool(deps),
     reminderChangeTool(deps),

@@ -3,6 +3,7 @@ import { type AgentEventMessage, type HardwareInfo, type ModelsStatus } from '@i
 import { appendAudit } from '../audit/log.js';
 import type { Db } from '../db/open.js';
 import type { JobHandle } from '../daily/feed.js';
+import { pickTriageModel, type TriageModel } from '../daily/models.js';
 import type { DailyService } from '../daily/service.js';
 import { ConfirmBroker } from '../legba/confirm.js';
 import { speak as speakAloud, speakTemplate, speakable } from '../legba/speech.js';
@@ -113,6 +114,8 @@ export class AgentService {
   private readonly undoStore: UndoStore;
   private readonly clients: ModelClients;
   private readonly registry: ToolRegistry;
+  /** What the tools reach the core, the network and the settings through (also the recap's weather and calendar). */
+  readonly toolDeps: ToolDeps;
   private readonly listeners: DoneListener[] = [];
   private readonly now: () => Date;
   private current: RunningTurn | null = null;
@@ -157,7 +160,7 @@ export class AgentService {
       state: () => this.local?.state() ?? 'absent',
       complete: (req) => this.local?.complete(req) ?? Promise.reject(new ModelError('provider', 'aucun modèle local')),
     };
-    this.registry = createRegistry({
+    this.toolDeps = {
       core: opts.server,
       fetch: opts.fetch ?? ((...args) => globalThis.fetch(...args)),
       settings: this.settings,
@@ -165,6 +168,19 @@ export class AgentService {
       ...(opts.timeZone ? { timeZone: opts.timeZone } : {}),
       ...(opts.home ? { home: opts.home } : {}),
       ...(opts.daily ? { daily: opts.daily } : {}),
+    };
+    this.registry = createRegistry(this.toolDeps);
+  }
+
+  /** Model for one policy group of the recap triage (`pickTriageModel` over this service's clients and local model). */
+  triageModel(o: { localOnly: boolean }): Promise<TriageModel | null> {
+    return pickTriageModel(o, {
+      db: this.db,
+      settings: this.settings,
+      clients: this.clients,
+      local: this.localView,
+      localModelPresent: (id) => this.opts.store()?.find(id) !== undefined,
+      now: this.now,
     });
   }
 

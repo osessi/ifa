@@ -361,6 +361,18 @@ describe('daily RPC', () => {
     ]);
   });
 
+  it('recap_run_answers_at_once_then_recap_ready_and_get', async () => {
+    const b = brain();
+    await ready(b);
+    expect((await b.call('recap.get')).result).toEqual({ recap: null });
+    const { id } = (await b.call('recap.run')).result;
+    await vi.waitFor(() => expect(dailyEvents(b)).toContainEqual({ kind: 'recap_ready', recapId: id }));
+    const latest = (await b.call('recap.get')).result.recap;
+    expect(latest).toMatchObject({ id, entries: [] });
+    expect((await b.call('recap.get', { id })).result.recap).toEqual(latest);
+    expect((await b.call('recap.get', { id: 'nope' })).result).toEqual({ recap: null });
+  });
+
   it('recap_feedback_never_mutes_ifa_items', async () => {
     const b = brain();
     await ready(b);
