@@ -56,8 +56,14 @@ export const agentEventSchema = z.discriminatedUnion('kind', [
     kind: z.literal('fill_request'),
     requestId: z.string(),
     prompt: z.string(),
-    secure: z.boolean(),
+    /** Written by the core: the frontmost app and the field's site (`null`: not a web page). */
+    app: z.string(),
+    host: z.string().nullable(),
+    /** The field shows what is typed (the bubble then accepts only a short code). */
+    visible: z.boolean(),
   }),
+  /** The code request is over (answered, refused, timed out, or the session stopped). */
+  z.object({ kind: z.literal('fill_closed'), requestId: z.string() }),
   z.object({
     kind: z.literal('confirm_preview'),
     requestId: z.string(),

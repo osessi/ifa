@@ -180,16 +180,17 @@ export const coreMethods = {
     params: noParams,
     result: hardwareInfoSchema,
   },
-  /** Accounts the owner stored for exactly this host (never a password). */
+  /** Accounts stored for exactly the host of the snapshot page (never a password). */
   'credentials.list': {
-    params: z.object({ host: z.string().min(1).max(253) }).strict(),
+    params: z.object({ sessionId, snapshotId }).strict(),
     result: z.object({ accounts: z.array(z.string()) }),
   },
   /**
    * The core types the stored credential of `account` for the exact host of the snapshot page
-   * (https only): the account into `usernameElement` if given, then the password into the
-   * real password field `passwordElement`. Needs a Touch ID token bound to
-   * `{tool: 'screen.fill_credential', params: {snapshotId, account}}`.
+   * (single https address, default port; both fields in a web area of that host): the account
+   * into `usernameElement` if given, then the password into the real password field
+   * `passwordElement`. Needs a Touch ID token bound to
+   * `{tool: 'screen.fill_credential', params: {snapshotId, account, passwordElement}}`.
    */
   'screen.fill_credential': {
     params: z
@@ -212,7 +213,6 @@ export const coreMethods = {
         snapshotId,
         element: z.number().int().nonnegative(),
         prompt: z.string().min(1).max(120),
-        approval: approval.optional(),
       })
       .strict(),
     result: z.object({ filled: z.boolean() }),

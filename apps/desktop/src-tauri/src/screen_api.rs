@@ -137,9 +137,9 @@ pub(crate) struct SnapshotMeta {
     id: String,
     /// The session's own number.
     pub(crate) inner: u64,
-    app: AppInfo,
-    /// Address of the page, for credentials bound to its exact host.
-    pub(crate) url: Option<String>,
+    pub(crate) app: AppInfo,
+    /// Page address as the window source read it, for credentials bound to its exact host.
+    pub(crate) web_url: ifa_screen::WebUrl,
     /// Tree sent to the brain (element ids of this snapshot).
     pub(crate) nodes: Vec<AxNode>,
     /// Masked image sent to the brain, for the confirmation preview.
@@ -321,14 +321,16 @@ pub struct ScreenApi {
     pub(crate) credentials_file: Option<PathBuf>,
     /// Serialises credential saves: vault, file and memory stay in step.
     pub(crate) credentials_lock: tokio::sync::Mutex<()>,
-    /// Codes asked to the owner in the bubble (`screen.fill_from_user`), by request id.
-    pub(crate) fills: Mutex<
-        std::collections::HashMap<
-            String,
-            tokio::sync::oneshot::Sender<Option<zeroize::Zeroizing<String>>>,
-        >,
-    >,
+    /// Codes asked to the owner in the bubble (`screen.fill_from_user`), by request id:
+    /// the session asking, and where the answer goes. At most one per session.
+    pub(crate) fills: Mutex<std::collections::HashMap<String, PendingFill>>,
 }
+
+/// A code request waiting in the bubble: the asking session and where the answer goes.
+pub(crate) type PendingFill = (
+    String,
+    tokio::sync::oneshot::Sender<Option<zeroize::Zeroizing<String>>>,
+);
 
 pub(crate) fn lock<T>(m: &Mutex<T>) -> std::sync::MutexGuard<'_, T> {
     m.lock().unwrap_or_else(|e| e.into_inner())
@@ -504,6 +506,13 @@ impl ScreenApi {
         }
     }
 
+    /// `session_id` is the running, uncancelled session.
+    pub(crate) fn is_live(&self, session_id: &str) -> bool {
+        lock(&self.shared.current)
+            .as_ref()
+            .is_some_and(|c| c.id == session_id && !c.cancel.is_cancelled())
+    }
+
     /// Ends the running session (brain gone, rules changed).
     pub fn end_current(&self) {
         self.shared.end(None);
@@ -587,7 +596,7 @@ impl ScreenApi {
             "screen.classify" => self.classify(params).await,
             "screen.act" => self.act(params, approvals).await,
             "screen.fill_credential" => self.fill_credential(params, approvals).await,
-            "credentials.list" => self.credentials_for(params),
+            "credentials.list" => self.credentials_for(params).await,
             _ => Err(InboundError::method_not_found()),
         }
     }
@@ -725,7 +734,7 @@ impl ScreenApi {
                 id,
                 inner: obs.snapshot_id,
                 app: obs.app,
-                url: obs.url,
+                web_url: obs.web_url,
                 nodes: obs.ax.map(|a| a.nodes).unwrap_or_default(),
                 image: obs.image,
             });
@@ -2002,8 +2011,50 @@ mod tests {
     // --- Credentials and codes typed by the core (Task 12) ---------------------------------
 
     const SECRET: &str = "s3cr3t-Pa55";
+    const LOGIN: &str = "https://login.example.com/session";
 
-    async fn with_login_page(h: &Harness, url: &str) {
+    /// Every log record of the test binary, for the "never in the logs" checks.
+    static LOGS: StdMutex<Vec<String>> = StdMutex::new(Vec::new());
+
+    struct Capture;
+    impl log::Log for Capture {
+        fn enabled(&self, _: &log::Metadata) -> bool {
+            true
+        }
+        fn log(&self, r: &log::Record) {
+            LOGS.lock()
+                .unwrap()
+                .push(format!("{} {}", r.target(), r.args()));
+        }
+        fn flush(&self) {}
+    }
+
+    fn capture_logs() {
+        static ONCE: std::sync::Once = std::sync::Once::new();
+        ONCE.call_once(|| {
+            let _ = log::set_boxed_logger(Box::new(Capture));
+            log::set_max_level(log::LevelFilter::Trace);
+        });
+    }
+
+    fn el(role: &str, title: &str, frame: Rect) -> AxAttrs {
+        AxAttrs {
+            role: role.into(),
+            title: Some(title.into()),
+            frame: Some(frame),
+            enabled: true,
+            ..AxAttrs::default()
+        }
+    }
+
+    /// A login page `area_url` (web area with « Identifiant » and « Mot de passe du site »)
+    /// in the editor window; the window source reports `web_url`. A credential is stored
+    /// for login.example.com. Returns the web area.
+    async fn login_page(
+        h: &Harness,
+        area_url: Option<&str>,
+        web_url: ifa_screen::WebUrl,
+    ) -> ifa_screen::AxRef {
         h.api
             .screen()
             .set_credential(
@@ -2013,9 +2064,31 @@ mod tests {
             )
             .await
             .unwrap();
-        h.screen
-            .windows
-            .set_url(ifa_screen::WebUrl::Url(url.into()));
+        let mut area = el("AXWebArea", "", Rect::new(450.0, 490.0, 400.0, 150.0));
+        area.url = area_url.map(String::from);
+        let area = h.screen.ax.add(Some(h.screen.refs.window), area);
+        h.screen.ax.add(
+            Some(area),
+            el(
+                "AXTextField",
+                "Identifiant",
+                Rect::new(460.0, 530.0, 200.0, 24.0),
+            ),
+        );
+        h.screen.ax.add(
+            Some(area),
+            el(
+                "AXSecureTextField",
+                "Mot de passe du site",
+                Rect::new(460.0, 570.0, 200.0, 24.0),
+            ),
+        );
+        h.screen.windows.set_url(web_url);
+        area
+    }
+
+    fn url(u: &str) -> ifa_screen::WebUrl {
+        ifa_screen::WebUrl::Url(u.into())
     }
 
     fn typed(h: &Harness) -> String {
@@ -2043,31 +2116,57 @@ mod tests {
         p
     }
 
-    async fn touch_id(h: &Harness, obs: &Value) -> Result<Value, InboundError> {
+    async fn touch_id(h: &Harness, obs: &Value, password: u64) -> Result<Value, InboundError> {
         h.call(
             "auth.biometric",
             json!({ "action": { "tool": "screen.fill_credential", "params": {
-                "snapshotId": obs["snapshotId"], "account": "moi@example.com" } } }),
+                "snapshotId": obs["snapshotId"], "account": "moi@example.com",
+                "passwordElement": password } } }),
         )
         .await
     }
 
+    /// Fill refused for `password` (and nothing typed, no Touch ID shown).
+    async fn assert_fill_refused(h: &Harness, session: &str, obs: &Value, password: u64) {
+        assert_eq!(
+            touch_id(h, obs, password).await.unwrap_err().code,
+            SCREEN_PRIVACY
+        );
+        let err = h
+            .call(
+                "screen.fill_credential",
+                fill_params(session, obs, None, password),
+            )
+            .await
+            .unwrap_err();
+        assert_eq!(err.code, SCREEN_PRIVACY);
+        assert!(h.bio.reasons.lock().unwrap().is_empty());
+        assert!(h.nothing_posted());
+    }
+
     #[tokio::test]
     async fn credential_value_never_in_response_or_logs() {
+        capture_logs();
         let h = harness();
-        with_login_page(&h, "https://login.example.com/session").await;
+        let area = login_page(&h, Some(LOGIN), url(LOGIN)).await;
+        let session = h.start().await;
+        let obs = h.observe(&session).await;
         let listed = h
-            .call("credentials.list", json!({ "host": "LOGIN.example.com" }))
+            .call(
+                "credentials.list",
+                json!({ "sessionId": session, "snapshotId": obs["snapshotId"] }),
+            )
             .await
             .unwrap();
         assert_eq!(listed, json!({ "accounts": ["moi@example.com"] }));
-        let session = h.start().await;
-        let obs = h.observe(&session).await;
-        let (doc, pw) = (node_id(&obs, "Document"), node_id(&obs, "Mot de passe"));
+        let (user, pw) = (
+            node_id(&obs, "Identifiant"),
+            node_id(&obs, "Mot de passe du site"),
+        );
         // A click token is not enough: Touch ID only.
         let snapshot = obs["snapshotId"].as_str().unwrap();
-        let mut params = fill_params(&session, &obs, Some(doc), pw);
-        params["approval"] = json!(h.click_token("r1", snapshot, &press(doc)));
+        let mut params = fill_params(&session, &obs, Some(user), pw);
+        params["approval"] = json!(h.click_token("r1", snapshot, &press(user)));
         assert_eq!(
             h.call("screen.fill_credential", params)
                 .await
@@ -2075,104 +2174,180 @@ mod tests {
                 .code,
             APPROVAL_REQUIRED
         );
-        let bio = touch_id(&h, &obs).await.unwrap();
+        // A Touch ID token for another password field does not cover this one.
+        let doc = node_id(&obs, "Document");
+        assert!(touch_id(&h, &obs, doc).await.is_err());
+        let bio = touch_id(&h, &obs, pw).await.unwrap();
         assert_eq!(
             h.bio.reasons.lock().unwrap().last().unwrap(),
             "Ifa veut saisir votre mot de passe de « moi@example.com » sur login.example.com"
         );
-        let mut params = fill_params(&session, &obs, Some(doc), pw);
+        let mut params = fill_params(&session, &obs, Some(user), pw);
         params["approval"] = bio["token"].clone();
         let done = h.call("screen.fill_credential", params).await.unwrap();
         assert!(done["changed"].is_boolean());
-        // Typed by the core: the account, then the password.
         assert_eq!(typed(&h), format!("moi@example.com{SECRET}"));
-        // Nowhere else: response, brain, interface, Touch ID text.
         let everything = format!(
-            "{done} {:?} {:?} {:?} {:?}",
+            "{done} {:?} {:?} {:?} {:?} {:?}",
             h.brain.lock().unwrap(),
             h.ui.lock().unwrap(),
             h.bio.reasons.lock().unwrap(),
-            h.api.screen().credentials()
+            h.api.screen().credentials(),
+            LOGS.lock().unwrap(),
         );
         assert!(!everything.contains(SECRET), "{everything}");
-        // The brain must observe again.
-        let err = h
-            .call("screen.classify", act_params(&session, &obs, &press(doc)))
-            .await
-            .unwrap_err();
-        assert_eq!(err.code, SCREEN_STALE);
+        // The page now shows the password in clear: it stays masked.
+        let field = h.screen.ax.kids(area)[1];
+        let mut shown = el(
+            "AXTextField",
+            "Mot de passe du site",
+            Rect::new(460.0, 570.0, 200.0, 24.0),
+        );
+        shown.value = Some(SECRET.into());
+        h.screen.ax.set_attrs(field, shown);
+        let obs = h.observe(&session).await;
+        let field = obs["ax"]
+            .as_array()
+            .unwrap()
+            .iter()
+            .find(|n| n["label"] == "Mot de passe du site")
+            .unwrap();
+        assert_eq!(field["secure"], true);
+        assert!(field["value"].is_null());
+        assert!(!obs.to_string().contains(SECRET));
+        assert!(obs["masked"].as_bool().unwrap());
     }
 
     #[tokio::test]
     async fn credential_refused_on_other_host() {
-        for url in [
-            "https://example.com.evil.test/login",
-            "https://login.example.com.evil.test/",
-            "https://sub.login.example.com/",
-            "http://login.example.com/",
+        for (area, web) in [
+            (
+                "https://example.com.evil.test/login",
+                "https://example.com.evil.test/login",
+            ),
+            (
+                "https://login.example.com.evil.test/",
+                "https://login.example.com.evil.test/",
+            ),
+            (
+                "https://sub.login.example.com/",
+                "https://sub.login.example.com/",
+            ),
+            ("http://login.example.com/", "http://login.example.com/"),
+            (
+                "https://login.example.com:8443/",
+                "https://login.example.com:8443/",
+            ),
+            // The window shows the site, but the field's own frame is another origin.
+            ("https://ads.evil.test/", LOGIN),
         ] {
             let h = harness();
-            with_login_page(&h, url).await;
+            login_page(&h, Some(area), url(web)).await;
             let session = h.start().await;
             let obs = h.observe(&session).await;
-            let err = touch_id(&h, &obs).await.unwrap_err();
-            assert_eq!(err.code, SCREEN_PRIVACY, "{url}");
-            let pw = node_id(&obs, "Mot de passe");
-            let err = h
-                .call(
-                    "screen.fill_credential",
-                    fill_params(&session, &obs, None, pw),
-                )
-                .await
-                .unwrap_err();
-            assert_eq!(err.code, SCREEN_PRIVACY, "{url}");
-            assert!(h.bio.reasons.lock().unwrap().is_empty());
-            assert!(h.nothing_posted());
+            let pw = node_id(&obs, "Mot de passe du site");
+            assert_fill_refused(&h, &session, &obs, pw).await;
         }
     }
 
     #[tokio::test]
-    async fn credential_refused_on_non_secure_password_element() {
+    async fn credential_needs_a_single_readable_page_address() {
+        for web in [
+            ifa_screen::WebUrl::Urls(vec![LOGIN.into(), "https://ads.evil.test/".into()]),
+            ifa_screen::WebUrl::Unreadable,
+            ifa_screen::WebUrl::NoWebArea,
+        ] {
+            let h = harness();
+            login_page(&h, Some(LOGIN), web.clone()).await;
+            let session = h.start().await;
+            let obs = h.observe(&session).await;
+            let pw = node_id(&obs, "Mot de passe du site");
+            assert_fill_refused(&h, &session, &obs, pw).await;
+        }
+        // A nested frame with an unreadable address leaves its field unbound.
         let h = harness();
-        with_login_page(&h, "https://login.example.com/").await;
+        let area = login_page(&h, Some(LOGIN), url(LOGIN)).await;
+        let mut inner = el("AXWebArea", "", Rect::new(450.0, 600.0, 400.0, 40.0));
+        inner.url = None;
+        let inner = h.screen.ax.add(Some(area), inner);
+        h.screen.ax.add(
+            Some(inner),
+            el(
+                "AXSecureTextField",
+                "Cadre",
+                Rect::new(460.0, 605.0, 200.0, 24.0),
+            ),
+        );
         let session = h.start().await;
         let obs = h.observe(&session).await;
-        let doc = node_id(&obs, "Document");
-        let bio = touch_id(&h, &obs).await.unwrap();
-        let mut params = fill_params(&session, &obs, None, doc);
-        params["approval"] = bio["token"].clone();
-        assert_eq!(
-            h.call("screen.fill_credential", params)
-                .await
-                .unwrap_err()
-                .code,
-            -32602
-        );
+        assert_fill_refused(&h, &session, &obs, node_id(&obs, "Cadre")).await;
+    }
+
+    #[tokio::test]
+    async fn credential_refused_on_non_secure_or_outside_field() {
+        let h = harness();
+        login_page(&h, Some(LOGIN), url(LOGIN)).await;
+        let session = h.start().await;
+        let obs = h.observe(&session).await;
+        // The editor's own password field is outside the page.
+        assert_fill_refused(&h, &session, &obs, node_id(&obs, "Mot de passe")).await;
+        let user = node_id(&obs, "Identifiant");
+        let pw = node_id(&obs, "Mot de passe du site");
+        let err = h
+            .call(
+                "screen.fill_credential",
+                fill_params(&session, &obs, None, user),
+            )
+            .await
+            .unwrap_err();
+        assert_eq!(err.code, -32602);
         // Nor a password field as the username field.
-        let pw = node_id(&obs, "Mot de passe");
-        let mut params = fill_params(&session, &obs, Some(pw), pw);
-        params["approval"] = bio["token"].clone();
-        assert_eq!(
-            h.call("screen.fill_credential", params)
-                .await
-                .unwrap_err()
-                .code,
-            -32602
-        );
+        let err = h
+            .call(
+                "screen.fill_credential",
+                fill_params(&session, &obs, Some(pw), pw),
+            )
+            .await
+            .unwrap_err();
+        assert_eq!(err.code, -32602);
         assert!(h.nothing_posted());
+    }
+
+    #[tokio::test]
+    async fn credential_stops_when_the_frame_changes_origin_mid_typing() {
+        let h = harness();
+        let area = login_page(&h, Some(LOGIN), url(LOGIN)).await;
+        let session = h.start().await;
+        let obs = h.observe(&session).await;
+        let pw = node_id(&obs, "Mot de passe du site");
+        let bio = touch_id(&h, &obs, pw).await.unwrap();
+        let ax = h.screen.ax.clone();
+        h.screen.react(move |a| {
+            if matches!(
+                a,
+                ifa_screen::fakes::FakeAction::Posted(InputEvent::Unicode(_))
+            ) {
+                let mut attrs = ax.attrs_of(area);
+                attrs.url = Some("https://evil.test/".into());
+                ax.set_attrs(area, attrs);
+            }
+        });
+        let mut params = fill_params(&session, &obs, None, pw);
+        params["approval"] = bio["token"].clone();
+        assert!(h.call("screen.fill_credential", params).await.is_err());
+        assert_eq!(typed(&h).chars().count(), 1);
     }
 
     #[tokio::test]
     async fn secrets_get_never_serves_credentials() {
         let h = harness();
-        with_login_page(&h, "https://login.example.com/").await;
+        login_page(&h, Some(LOGIN), url(LOGIN)).await;
         let entry = ifa_vault::credential_entry("login.example.com", "moi@example.com").unwrap();
         let err = h
             .call("secrets.get", json!({ "name": entry }))
             .await
             .unwrap_err();
         assert_eq!(err.code, crate::core_api::SECRET_NOT_ALLOWED);
-        // Deleted: vault entry and index line.
         h.api
             .screen()
             .delete_credential("login.example.com", "moi@example.com")
@@ -2181,46 +2356,123 @@ mod tests {
         assert_eq!(h.api.screen().credentials(), Some(vec![]));
     }
 
+    #[cfg(unix)]
+    #[tokio::test]
+    async fn credentials_index_is_owner_only() {
+        use std::os::unix::fs::PermissionsExt;
+        let h = harness();
+        login_page(&h, Some(LOGIN), url(LOGIN)).await;
+        let mode = std::fs::metadata(h._dir.path().join("credentials.json"))
+            .unwrap()
+            .permissions()
+            .mode();
+        assert_eq!(mode & 0o777, 0o600);
+    }
+
+    #[tokio::test]
+    async fn failed_index_save_restores_the_vault() {
+        let h = harness();
+        login_page(&h, Some(LOGIN), url(LOGIN)).await;
+        // The index can no longer be written: its path becomes a folder.
+        let file = h._dir.path().join("credentials.json");
+        std::fs::remove_file(&file).unwrap();
+        std::fs::create_dir(&file).unwrap();
+        let screen = h.api.screen();
+        assert!(screen
+            .set_credential(
+                "login.example.com",
+                "moi@example.com",
+                Zeroizing::new("new".into())
+            )
+            .await
+            .is_err());
+        assert!(screen
+            .set_credential("other.example.com", "x", Zeroizing::new("p".into()))
+            .await
+            .is_err());
+        let vault = screen.vault.clone().unwrap();
+        let old = vault
+            .get(&ifa_vault::credential_entry("login.example.com", "moi@example.com").unwrap())
+            .unwrap();
+        assert_eq!(old.as_deref(), Some(SECRET.as_bytes()));
+        assert_eq!(
+            vault
+                .get(&ifa_vault::credential_entry("other.example.com", "x").unwrap())
+                .unwrap(),
+            None
+        );
+    }
+
+    /// Runs `screen.fill_from_user` on `element` and answers `answer` in the bubble.
+    async fn ask_owner(
+        h: &Harness,
+        session: &str,
+        element: u64,
+        prompt: &str,
+        answer: Option<&str>,
+    ) -> Value {
+        let obs = h.observe(session).await;
+        let params = json!({ "sessionId": session, "snapshotId": obs["snapshotId"],
+            "element": element, "prompt": prompt });
+        let fill = h.call("screen.fill_from_user", params);
+        let reply = async {
+            let ev = h
+                .ui_event(|e| e["kind"] == "fill_request" && e["prompt"] == prompt)
+                .await;
+            assert!(h.api.screen().answer_fill(
+                ev["requestId"].as_str().unwrap(),
+                answer.map(|a| Zeroizing::new(a.to_string()))
+            ));
+            ev
+        };
+        let (result, ev) = tokio::join!(fill, reply);
+        let closed = h
+            .ui_event(|e| e["kind"] == "fill_closed" && e["requestId"] == ev["requestId"])
+            .await;
+        assert!(closed.is_object());
+        result.unwrap()
+    }
+
     #[tokio::test]
     async fn fill_from_user_bypasses_brain() {
+        capture_logs();
         let h = harness();
         let session = h.start().await;
         let obs = h.observe(&session).await;
         let doc = node_id(&obs, "Document");
-        let params = json!({ "sessionId": session, "snapshotId": obs["snapshotId"], "element": doc,
-            "prompt": "Code reçu par SMS ?" });
-        let fill = h.call("screen.fill_from_user", params);
-        let answer = async {
-            let ev = h.ui_event(|e| e["kind"] == "fill_request").await;
-            assert_eq!(ev["prompt"], "Code reçu par SMS ?");
-            assert_eq!(ev["secure"], false);
-            assert!(h.api.screen().answer_fill(
-                ev["requestId"].as_str().unwrap(),
-                Some(Zeroizing::new("482913".into()))
-            ));
-        };
-        let (result, ()) = tokio::join!(fill, answer);
-        assert_eq!(result.unwrap(), json!({ "filled": true }));
+        // Refused, or not shaped like a code for a visible field: nothing typed.
+        for (prompt, answer) in [
+            ("Code ?", None),
+            ("Code 2 ?", Some("ceci est une phrase entière")),
+            ("Code 3 ?", Some("12\u{200B}34")),
+        ] {
+            let r = ask_owner(&h, &session, doc, prompt, answer).await;
+            assert_eq!(r, json!({ "filled": false }), "{prompt}");
+        }
+        assert!(h.nothing_posted());
+        let r = ask_owner(&h, &session, doc, "Code reçu par SMS ?", Some("482913")).await;
+        assert_eq!(r, json!({ "filled": true }));
         assert_eq!(typed(&h), "482913");
-        assert!(!format!("{:?}", h.brain.lock().unwrap()).contains("482913"));
+        let ev = h
+            .ui_event(|e| e["kind"] == "fill_request" && e["prompt"] == "Code reçu par SMS ?")
+            .await;
+        assert_eq!(ev["app"], "Éditeur");
+        assert_eq!(ev["visible"], true);
+        assert!(ev["host"].is_null());
+        let elsewhere = format!("{:?} {:?}", h.brain.lock().unwrap(), LOGS.lock().unwrap());
+        assert!(!elsewhere.contains("482913"));
+        // The field stays masked afterwards.
+        let obs = h.observe(&session).await;
+        let field = obs["ax"]
+            .as_array()
+            .unwrap()
+            .iter()
+            .find(|n| n["label"] == "Document")
+            .unwrap();
+        assert_eq!(field["secure"], true);
+        assert!(field["value"].is_null());
         assert_eq!(UiEvent::FillRequest.only_window(), Some("bubble"));
 
-        // Refused in the bubble: nothing typed.
-        let obs = h.observe(&session).await;
-        let params = json!({ "sessionId": session, "snapshotId": obs["snapshotId"], "element": doc,
-            "prompt": "Code ?" });
-        let fill = h.call("screen.fill_from_user", params);
-        let refuse = async {
-            let ev = h
-                .ui_event(|e| e["kind"] == "fill_request" && e["prompt"] == "Code ?")
-                .await;
-            h.api
-                .screen()
-                .answer_fill(ev["requestId"].as_str().unwrap(), None);
-        };
-        let (result, ()) = tokio::join!(fill, refuse);
-        assert_eq!(result.unwrap(), json!({ "filled": false }));
-        assert_eq!(typed(&h), "482913");
         // A brain-sent fill_request is never relayed.
         let before = h.ui.lock().unwrap().len();
         h.api.notify(
@@ -2228,5 +2480,29 @@ mod tests {
             json!({ "kind": "fill_request", "turnId": "t1", "requestId": "x", "prompt": "p" }),
         );
         assert_eq!(h.ui.lock().unwrap().len(), before);
+    }
+
+    #[tokio::test]
+    async fn one_pending_fill_per_session_and_stop_closes_it() {
+        let h = harness();
+        let session = h.start().await;
+        let obs = h.observe(&session).await;
+        let doc = node_id(&obs, "Document");
+        let params = json!({ "sessionId": session, "snapshotId": obs["snapshotId"],
+            "element": doc, "prompt": "Code ?" });
+        let first = h.call("screen.fill_from_user", params.clone());
+        let second_then_stop = async {
+            h.ui_event(|e| e["kind"] == "fill_request").await;
+            let err = h
+                .call("screen.fill_from_user", params.clone())
+                .await
+                .unwrap_err();
+            assert_eq!(err.code, -32602);
+            h.api.screen().stop(None);
+        };
+        let (result, ()) = tokio::join!(first, second_then_stop);
+        assert_eq!(result.unwrap(), json!({ "filled": false }));
+        h.ui_event(|e| e["kind"] == "fill_closed").await;
+        assert!(h.nothing_posted());
     }
 }

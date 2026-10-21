@@ -603,7 +603,7 @@ impl CoreApi {
         let mut preview = None;
         match ev.get("kind").and_then(Value::as_str) {
             // Core-only events: never relayed from the brain.
-            Some("confirm_preview" | "fill_request") => return,
+            Some("confirm_preview" | "fill_request" | "fill_closed") => return,
             Some("confirm") => {
                 let Some(request_id) = ev
                     .get("requestId")

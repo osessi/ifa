@@ -100,9 +100,12 @@ describe('screen methods', () => {
     const ask = coreMethods['screen.fill_from_user'].params;
     expect(ask.safeParse({ ...base, element: 1, prompt: 'Code ?' }).success).toBe(true);
     expect(ask.safeParse({ ...base, element: 1, prompt: 'x'.repeat(121) }).success).toBe(false);
+    expect(ask.safeParse({ ...base, element: 1, prompt: 'Code ?', approval: 'a'.repeat(64) }).success).toBe(false);
+    expect(coreMethods['credentials.list'].params.safeParse(base).success).toBe(true);
+    expect(coreMethods['credentials.list'].params.safeParse({ host: 'x.com' }).success).toBe(false);
     expect(coreMethods['credentials.list'].result.safeParse({ accounts: ['moi'] }).success).toBe(true);
-    expect(
-      agentEventSchema.safeParse({ kind: 'fill_request', requestId: 'r', prompt: 'p', secure: false }).success,
-    ).toBe(true);
+    const req = { kind: 'fill_request', requestId: 'r', prompt: 'p', app: 'Safari', host: null, visible: true };
+    expect(agentEventSchema.safeParse(req).success).toBe(true);
+    expect(agentEventSchema.safeParse({ kind: 'fill_closed', requestId: 'r' }).success).toBe(true);
   });
 });

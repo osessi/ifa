@@ -6,7 +6,7 @@ use std::path::{Path, PathBuf};
 use std::sync::Arc;
 use std::time::Duration;
 
-use ifa_screen::{ActionRisk, AxNode, ObserveRequest, ScreenAction, ScreenError, Target};
+use ifa_screen::{ActionRisk, AxNode, ObserveRequest, ScreenAction, ScreenError, Target, WebUrl};
 use ifa_vault::{credential_entry, Vault};
 use serde::{Deserialize, Serialize};
 use serde_json::{json, Value};
@@ -16,7 +16,9 @@ use crate::approvals::{action_digest, Accept, Approvals};
 use crate::brain::InboundError;
 use crate::core_api::{invalid_params, parse, APPROVAL_REQUIRED};
 use crate::protected::{self, Described};
-use crate::screen_api::{lock, random_id, screen_error, stale, ScreenApi, SCREEN_PRIVACY};
+use crate::screen_api::{
+    lock, random_id, screen_error, stale, ScreenApi, SnapshotMeta, SCREEN_PRIVACY,
+};
 
 /// File name in the application data folder.
 pub const FILE_NAME: &str = "credentials.json";
@@ -85,14 +87,36 @@ pub fn save(path: &Path, list: &[Credential]) -> std::io::Result<()> {
         std::fs::create_dir_all(dir)?;
     }
     std::fs::write(&tmp, text)?;
+    // Owner only: the file lists the owner's accounts.
+    #[cfg(unix)]
+    {
+        use std::os::unix::fs::PermissionsExt;
+        std::fs::set_permissions(&tmp, std::fs::Permissions::from_mode(0o600))?;
+    }
     std::fs::rename(&tmp, path)
 }
 
-/// Host a credential may be typed on: the exact host of an `https` page address.
-fn page_host(url: Option<&str>) -> Option<String> {
-    let url = url::Url::parse(url?).ok()?;
-    (url.scheme() == "https")
+/// Exact host of an `https` address on the default port, lower case (IDN in ASCII form).
+fn https_host(url: &str) -> Option<String> {
+    let url = url::Url::parse(url).ok()?;
+    (url.scheme() == "https" && url.port().is_none())
         .then(|| url.host_str().map(str::to_string))
+        .flatten()
+}
+
+/// Host a credential may be typed on: the page address of the window, only when it has a
+/// single readable web area.
+fn page_host(web_url: &WebUrl) -> Option<String> {
+    match web_url {
+        WebUrl::Url(u) => https_host(u),
+        _ => None,
+    }
+}
+
+/// Host of the web area a node is in (`None`: outside one, or unbound).
+fn node_host(n: &AxNode) -> Option<String> {
+    n.in_web_area
+        .then(|| n.web_area_url.as_deref().and_then(https_host))
         .flatten()
 }
 
@@ -104,17 +128,56 @@ fn refused(reason: &str, message: &str) -> InboundError {
     }
 }
 
-/// Digest of typing `account`'s credential on `host` in this snapshot.
-fn fill_digest(host: &str, account: &str, snapshot_id: &str) -> crate::approvals::ActionDigest {
+/// Digest of typing `account`'s credential on `host` into the password field `element`
+/// (id and frame) of this snapshot.
+fn fill_digest(
+    host: &str,
+    account: &str,
+    snapshot_id: &str,
+    element: u32,
+    frame: ifa_screen::Rect,
+) -> crate::approvals::ActionDigest {
     action_digest(
         "screen.fill_credential",
-        &json!({ "host": host, "account": account, "snapshotId": snapshot_id }),
+        &json!({ "host": host, "account": account, "snapshotId": snapshot_id,
+                 "passwordElement": element, "frame": frame }),
     )
+}
+
+/// The password field `element` of the snapshot, on the page's own host; and that host.
+fn password_target(
+    meta: &SnapshotMeta,
+    element: u32,
+) -> Result<(String, ifa_screen::Rect), InboundError> {
+    let host = page_host(&meta.web_url)
+        .ok_or_else(|| refused("credentialHost", "page sans adresse https unique"))?;
+    let node = meta
+        .nodes
+        .get(element as usize)
+        .filter(|n| n.secure)
+        .ok_or_else(|| {
+            screen_error(ScreenError::InvalidInput(
+                "l'élément n'est pas un champ de mot de passe".into(),
+            ))
+        })?;
+    if node_host(node).as_deref() != Some(host.as_str()) {
+        return Err(refused("credentialHost", "champ hors de la page du site"));
+    }
+    Ok((host, node.frame))
 }
 
 /// How long the bubble waits for the owner's code.
 const FILL_WAIT: Duration = Duration::from_secs(120);
 const PROMPT_MAX_CHARS: usize = 120;
+/// Longest code accepted for a plain (visible) field.
+const CODE_MAX_CHARS: usize = 12;
+
+/// An answer typed into a plain field must look like a code.
+fn is_code(s: &str) -> bool {
+    (1..=CODE_MAX_CHARS).contains(&s.chars().count())
+        && s.chars()
+            .all(|c| c.is_ascii_alphanumeric() || c == ' ' || c == '-')
+}
 
 impl ScreenApi {
     /// Index file of the credentials, read now. Before this call, or if it is unreadable, no
@@ -167,7 +230,7 @@ impl ScreenApi {
     }
 
     /// Stores `password` for `account` on `host` (settings window only). Returns the stored
-    /// entry (no password).
+    /// entry (no password). If the index cannot be saved, the vault is put back as it was.
     pub async fn set_credential(
         &self,
         host: &str,
@@ -182,18 +245,37 @@ impl ScreenApi {
         let entry = credential_entry(&host, &account).ok_or("identifiant invalide")?;
         let _guard = self.credentials_lock.lock().await;
         let vault = self.vault()?;
-        tokio::task::spawn_blocking(move || vault.set(&entry, password.as_bytes()))
+        let previous = {
+            let (vault, entry) = (vault.clone(), entry.clone());
+            tokio::task::spawn_blocking(move || {
+                let previous = vault.get(&entry)?.map(Zeroizing::new);
+                vault.set(&entry, password.as_bytes())?;
+                Ok::<_, ifa_vault::VaultError>(previous)
+            })
             .await
             .map_err(|e| e.to_string())?
-            .map_err(|e| e.to_string())?;
+            .map_err(|e| e.to_string())?
+        };
         let c = Credential { host, account };
         let added = c.clone();
-        self.save_index(move |list| {
-            if !list.contains(&added) {
-                list.push(added);
+        let saved = self
+            .save_index(move |list| {
+                if !list.contains(&added) {
+                    list.push(added);
+                }
+            })
+            .await;
+        if let Err(e) = saved {
+            let restored = tokio::task::spawn_blocking(move || match previous {
+                Some(old) => vault.set(&entry, &old),
+                None => vault.delete(&entry),
+            })
+            .await;
+            if !matches!(restored, Ok(Ok(()))) {
+                log::error!("credential vault entry not restored after a failed save");
             }
-        })
-        .await?;
+            return Err(e);
+        }
         Ok(c)
     }
 
@@ -212,45 +294,59 @@ impl ScreenApi {
             .await
     }
 
-    /// `credentials.list {host}`: accounts stored for exactly this host.
-    pub(crate) fn credentials_for(&self, params: Value) -> Result<Value, InboundError> {
+    /// `credentials.list {sessionId, snapshotId}`: accounts stored for exactly the host of the
+    /// snapshot page (none when it has no single https address).
+    pub(crate) async fn credentials_for(&self, params: Value) -> Result<Value, InboundError> {
         #[derive(Deserialize)]
-        #[serde(deny_unknown_fields)]
+        #[serde(rename_all = "camelCase", deny_unknown_fields)]
         struct P {
-            host: String,
+            session_id: String,
+            snapshot_id: String,
         }
-        let P { host } = parse(params)?;
-        let host = crate::denied_sites::normalize(&host).ok_or_else(invalid_params)?;
-        let accounts: Vec<String> = self
-            .credentials()
-            .unwrap_or_default()
-            .into_iter()
-            .filter(|c| c.host == host)
-            .map(|c| c.account)
-            .collect();
+        let P {
+            session_id,
+            snapshot_id,
+        } = parse(params)?;
+        let host = self
+            .on_session(session_id, move |active| {
+                Ok(page_host(&active.snapshot(&snapshot_id)?.web_url))
+            })
+            .await?;
+        let accounts: Vec<String> = match host {
+            Some(host) => self
+                .credentials()
+                .unwrap_or_default()
+                .into_iter()
+                .filter(|c| c.host == host)
+                .map(|c| c.account)
+                .collect(),
+            None => Vec::new(),
+        };
         Ok(json!({ "accounts": accounts }))
     }
 
-    /// Touch ID text and digest of `screen.fill_credential` (`{snapshotId, account}`): the
-    /// host is the snapshot page's own. Blocks the thread.
+    /// Touch ID text and digest of `screen.fill_credential`
+    /// (`{snapshotId, account, passwordElement}`): the host is the snapshot page's own.
+    /// Blocks the thread.
     pub fn describe_credential(&self, params: Value) -> Result<Described, InboundError> {
         #[derive(Deserialize)]
         #[serde(rename_all = "camelCase", deny_unknown_fields)]
         struct P {
             snapshot_id: String,
             account: String,
+            password_element: u32,
         }
         let P {
             snapshot_id,
             account,
+            password_element,
         } = parse(params)?;
-        let host = {
+        let (host, frame) = {
             let slot = lock(&self.shared.slot);
             let active = slot
                 .as_ref()
                 .ok_or_else(|| stale("session d'écran terminée ou inconnue"))?;
-            page_host(active.snapshot(&snapshot_id)?.url.as_deref())
-                .ok_or_else(|| refused("credentialHost", "page sans adresse https"))?
+            password_target(active.snapshot(&snapshot_id)?, password_element)?
         };
         if !self.known(&host, &account) {
             return Err(refused(
@@ -263,12 +359,13 @@ impl ScreenApi {
                 "Ifa veut saisir votre mot de passe de « {} » sur {}",
                 &[account.clone(), host.clone()],
             ),
-            digest: fill_digest(&host, &account, &snapshot_id),
+            digest: fill_digest(&host, &account, &snapshot_id, password_element, frame),
         })
     }
 
     /// `screen.fill_credential`: types the account (if `usernameElement`) then the password
-    /// of the credential stored for the exact host of the snapshot page, after Touch ID.
+    /// of the credential stored for the exact host of the snapshot page, after Touch ID; both
+    /// fields must lie in a web area of that same host.
     pub(crate) async fn fill_credential(
         &self,
         params: Value,
@@ -292,25 +389,22 @@ impl ScreenApi {
             account,
             approval,
         } = parse(params)?;
-        // 1. Host of the page itself, a real password field, a plain username field.
+        // 1. Page host, a real password field and a plain username field, both on it.
         let (host, password_frame) = {
             let snapshot_id = snapshot_id.clone();
             self.on_session(session_id.clone(), move |active| {
                 let meta = active.snapshot(&snapshot_id)?;
-                let host = page_host(meta.url.as_deref())
-                    .ok_or_else(|| refused("credentialHost", "page sans adresse https"))?;
-                let field = |id: u32| meta.nodes.get(id as usize);
-                let password = field(password_element)
-                    .filter(|n| n.secure)
-                    .ok_or_else(|| {
-                        screen_error(ScreenError::InvalidInput(
-                            "l'élément n'est pas un champ de mot de passe".into(),
-                        ))
-                    })?;
-                if username_element.is_some_and(|u| field(u).is_none_or(|n| n.secure)) {
-                    return Err(invalid_params());
+                let (host, frame) = password_target(meta, password_element)?;
+                if let Some(u) = username_element {
+                    let field = meta.nodes.get(u as usize).ok_or_else(invalid_params)?;
+                    if field.secure {
+                        return Err(invalid_params());
+                    }
+                    if node_host(field).as_deref() != Some(host.as_str()) {
+                        return Err(refused("credentialHost", "champ hors de la page du site"));
+                    }
                 }
-                Ok((host, password.frame))
+                Ok((host, frame))
             })
             .await?
         };
@@ -320,8 +414,14 @@ impl ScreenApi {
                 "identifiant inconnu pour ce site",
             ));
         }
-        // 2. Touch ID for exactly this host, account and snapshot.
-        let digest = fill_digest(&host, &account, &snapshot_id);
+        // 2. Touch ID for exactly this host, account, snapshot and password field.
+        let digest = fill_digest(
+            &host,
+            &account,
+            &snapshot_id,
+            password_element,
+            password_frame,
+        );
         if !approval.is_some_and(|t| approvals.consume(&t, digest, Accept::BiometricOnly)) {
             return Err(InboundError::new(APPROVAL_REQUIRED, "approbation requise"));
         }
@@ -341,7 +441,7 @@ impl ScreenApi {
             }
         };
         // 4. Typed by the core: the account as plain input, then the password into the same
-        //    password field read again.
+        //    password field read again, each chunk checked to be on `host`.
         self.on_session(session_id, move |active| {
             let mut inner = active.snapshot(&snapshot_id)?.inner;
             let mut password_id = password_element;
@@ -362,11 +462,12 @@ impl ScreenApi {
                         ..ObserveRequest::default()
                     })
                     .map_err(screen_error)?;
-                if page_host(obs.url.as_deref()).as_deref() != Some(host.as_str()) {
+                if page_host(&obs.web_url).as_deref() != Some(host.as_str()) {
                     return Err(refused("credentialHost", "la page a changé"));
                 }
                 let same = |n: &&AxNode| {
                     n.secure
+                        && node_host(n).as_deref() == Some(host.as_str())
                         && (n.frame.x - password_frame.x).abs() <= 2.0
                         && (n.frame.y - password_frame.y).abs() <= 2.0
                         && (n.frame.w - password_frame.w).abs() <= 2.0
@@ -382,20 +483,21 @@ impl ScreenApi {
             }
             let outcome = active
                 .session
-                .type_secret(inner, password_id, password)
+                .type_secret_for_host(inner, password_id, password, &host)
                 .map_err(screen_error)?;
             Ok(json!({ "changed": outcome.change.changed }))
         })
         .await
     }
 
-    /// `screen.fill_from_user`: asks the owner in the bubble (`ui` gets the `fill_request`
-    /// event) and types the answer straight into the element; the brain only learns whether
-    /// it was filled. Refusal, an empty or multi-line answer, or 120 s → `false`.
+    /// `screen.fill_from_user`: asks the owner in the bubble (`ui` gets `fill_request`, then
+    /// `fill_closed`) and types the answer straight into the element; the brain only learns
+    /// whether it was filled. One request per session at a time; refusal, a malformed answer,
+    /// the end of the session or 120 s → `false`.
     pub(crate) async fn fill_from_user(
         &self,
         params: Value,
-        ui: impl FnOnce(Value),
+        ui: impl Fn(Value),
     ) -> Result<Value, InboundError> {
         #[derive(Deserialize)]
         #[serde(rename_all = "camelCase", deny_unknown_fields)]
@@ -404,67 +506,82 @@ impl ScreenApi {
             snapshot_id: String,
             element: u32,
             prompt: String,
-            // Accepted by the protocol; the answer is typed as plain input (never riskier).
-            #[allow(dead_code)]
-            approval: Option<String>,
         }
         let P {
             session_id,
             snapshot_id,
             element,
             prompt,
-            ..
         } = parse(params)?;
         if !(1..=PROMPT_MAX_CHARS).contains(&prompt.chars().count()) {
             return Err(invalid_params());
         }
-        let secure = {
+        let (secure, host, app) = {
             let snapshot_id = snapshot_id.clone();
             self.on_session(session_id.clone(), move |active| {
                 let meta = active.snapshot(&snapshot_id)?;
-                meta.nodes
+                let node = meta
+                    .nodes
                     .get(element as usize)
-                    .map(|n| n.secure)
-                    .ok_or_else(|| screen_error(ScreenError::UnknownElement(element)))
+                    .ok_or_else(|| screen_error(ScreenError::UnknownElement(element)))?;
+                Ok((node.secure, node_host(node), meta.app.name.clone()))
             })
             .await?
         };
         let request_id = random_id();
-        let (tx, rx) = tokio::sync::oneshot::channel();
-        lock(&self.fills).insert(request_id.clone(), tx);
+        let (tx, mut rx) = tokio::sync::oneshot::channel();
+        {
+            let mut fills = lock(&self.fills);
+            if fills.values().any(|(s, _)| *s == session_id) {
+                return Err(InboundError::new(
+                    invalid_params().code,
+                    "une demande est déjà ouverte",
+                ));
+            }
+            fills.insert(request_id.clone(), (session_id.clone(), tx));
+        }
         ui(json!({
             "kind": "fill_request",
             "requestId": request_id,
             "prompt": protected::display_text(&prompt, PROMPT_MAX_CHARS),
-            "secure": secure,
+            "app": protected::display_text(&app, 80),
+            "host": host,
+            "visible": !secure,
         }));
-        let answer = tokio::time::timeout(FILL_WAIT, rx).await;
+        // The answer, unless the session stops (Stop, end, cancel) or time runs out.
+        let deadline = tokio::time::Instant::now() + FILL_WAIT;
+        let answer = loop {
+            if !self.is_live(&session_id) || tokio::time::Instant::now() >= deadline {
+                break None;
+            }
+            match tokio::time::timeout(Duration::from_millis(100), &mut rx).await {
+                Ok(Ok(answer)) => break answer,
+                Ok(Err(_)) => break None,
+                Err(_) => {}
+            }
+        };
         lock(&self.fills).remove(&request_id);
-        let Ok(Ok(Some(value))) = answer else {
+        ui(json!({ "kind": "fill_closed", "requestId": request_id }));
+        let Some(value) = answer else {
             return Ok(json!({ "filled": false }));
         };
-        if value.is_empty() || value.chars().any(char::is_control) {
+        let clean = !value.is_empty()
+            && !value.chars().any(char::is_control)
+            && protected::display_text(&value, usize::MAX) == *value;
+        if !clean || (!secure && !is_code(&value)) {
             return Ok(json!({ "filled": false }));
         }
         self.on_session(session_id, move |active| {
             let inner = active.snapshot(&snapshot_id)?.inner;
             active.snapshot = None;
-            if secure {
-                active
+            let done = match (secure, host) {
+                (true, Some(host)) => active
                     .session
-                    .type_secret(inner, element, value)
-                    .map_err(screen_error)?;
-            } else {
-                let mut typing = ScreenAction::Type {
-                    text: value.to_string(),
-                    target: Some(Target::Element { id: element }),
-                };
-                let done = active.session.act(inner, &typing, ActionRisk::Input);
-                if let ScreenAction::Type { text, .. } = &mut typing {
-                    text.zeroize();
-                }
-                done.map_err(screen_error)?;
-            }
+                    .type_secret_for_host(inner, element, value, &host),
+                (true, None) => active.session.type_secret(inner, element, value),
+                (false, _) => active.session.type_private(inner, element, value),
+            };
+            done.map_err(screen_error)?;
             Ok(json!({ "filled": true }))
         })
         .await
@@ -474,7 +591,7 @@ impl ScreenApi {
     pub fn answer_fill(&self, request_id: &str, value: Option<Zeroizing<String>>) -> bool {
         lock(&self.fills)
             .remove(request_id)
-            .is_some_and(|tx| tx.send(value).is_ok())
+            .is_some_and(|(_, tx)| tx.send(value).is_ok())
     }
 }
 

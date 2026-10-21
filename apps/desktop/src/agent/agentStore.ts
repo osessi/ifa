@@ -234,6 +234,7 @@ export function reduceAgent(state: AgentUiState, input: AgentInput): AgentUiStat
     case 'screen':
     case 'confirm_preview':
     case 'fill_request':
+    case 'fill_closed':
       // Screen session progress and confirmation previews: shown by the screen bubble (Task 16).
       return s;
   }
