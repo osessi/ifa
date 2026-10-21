@@ -26,6 +26,9 @@ export class ReadUnavailable extends Error {
   }
 }
 
+/** Triggers of turns the owner started (the others: scheduled or automation turns). */
+export const isOwnerTrigger = (t: string | undefined) => t === 'text' || t === 'voice' || t === 'shortcut';
+
 interface Waiter {
   owner: boolean;
   go(stop: AbortController): void;
@@ -34,7 +37,9 @@ interface Waiter {
 /**
  * Screen reads, one at a time (FIFO, owner reads before scheduled ones). An owner screen task
  * (its session start goes through `guard`) stops the running read, and reads wait until its
- * session ends. The recap reads through `read`; `screen_read` through `readFor`.
+ * session ends. While an owner agent turn runs (`ownerTurn`), only owner reads start: a scheduled
+ * read would become the core's current turn and make the owner's turn stale. A waiting read
+ * still gives up after `READ_QUEUE_MS`. The recap reads through `read`; `screen_read` through `readFor`.
  */
 export class TaskReader implements ScreenReader {
   #deps: ReadDeps | null = null;
@@ -42,6 +47,7 @@ export class TaskReader implements ScreenReader {
   #waiting: Waiter[] = [];
   #ownerSessions = new Set<string>();
   #ownerStarting = 0;
+  #ownerTurns = 0;
 
   /** Wired by `screenTools` once the core and `apps_open` exist. */
   attach(deps: ReadDeps): void {
@@ -73,6 +79,17 @@ export class TaskReader implements ScreenReader {
       return await readList({ ...req, app, signal: AbortSignal.any([req.signal, stop.signal]) }, deps);
     } finally {
       this.#active = null;
+      this.#next();
+    }
+  }
+
+  /** The service: an owner agent turn started (`true`) or ended; its start stops a running scheduled read. */
+  ownerTurn(active: boolean): void {
+    if (active) {
+      this.#ownerTurns++;
+      if (this.#active && !this.#active.owner) this.#active.stop.abort();
+    } else {
+      this.#ownerTurns = Math.max(0, this.#ownerTurns - 1);
       this.#next();
     }
   }
@@ -147,11 +164,12 @@ export class TaskReader implements ScreenReader {
     });
   }
 
-  /** Hands the screen to the next waiting read, when no read and no owner session holds it. */
+  /** Hands the screen to the next waiting read, when no read and no owner session holds it (see `ownerTurn`). */
   #next(): void {
     if (this.#active || this.#ownerSessions.size > 0 || this.#ownerStarting > 0) return;
+    // Owner waiters are queued first: when the head is not one, none is.
     const w = this.#waiting[0];
-    if (!w) return;
+    if (!w || (!w.owner && this.#ownerTurns > 0)) return;
     const stop = new AbortController();
     this.#active = { owner: w.owner, stop };
     w.go(stop);

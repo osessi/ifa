@@ -1,14 +1,15 @@
-import { afterEach, describe, expect, expectTypeOf, it } from 'vitest';
+import { afterEach, describe, expect, expectTypeOf, it, vi } from 'vitest';
 import type { AgentEventMessage, AxNode } from '@ifa/protocol';
 import type { Db } from '../src/db/open.js';
 import { RemoteError } from '../src/rpc/server.js';
-import { screenReadTool } from '../src/screen/tools.js';
-import { ReadUnavailable, TaskReader, type ScreenApp } from '../src/tasks/reader.js';
+import { screenReadTool, screenTools } from '../src/screen/tools.js';
+import { legacyPolicyOf, type PolicyOf } from '../src/tasks/policy.js';
+import { READ_QUEUE_MS, ReadUnavailable, TaskReader, type ScreenApp } from '../src/tasks/reader.js';
 import type { CoreClient } from '../src/tools/types.js';
 import { agentHarness } from './fakes/agentHarness.js';
 import { FakeModel, callTools, say } from './fakes/fakeModel.js';
 import { fakeScreenCore, type FakeScreen, type FakeScreenOptions } from './fakes/fakeScreenCore.js';
-import { ECO, screenHarness, type ScreenHarness } from './fakes/screenHarness.js';
+import { ECO, screenHarness, step, type ScreenHarness } from './fakes/screenHarness.js';
 import { useTempDir } from './helpers.js';
 
 const tmp = useTempDir();
@@ -66,8 +67,8 @@ interface Setup {
 }
 
 /** A reader on a fake core; `wrap` may stand in front of the core (tests: interrupt, resolve). */
-function setup(screen: FakeScreenOptions, o: { settings?: Record<string, unknown>; wrap?: (core: CoreClient) => CoreClient } = {}): Setup {
-  const h = screenHarness(tmp(), [], screen, o.settings ? { settings: o.settings } : {});
+function setup(screen: FakeScreenOptions, o: { settings?: Record<string, unknown>; wrap?: (core: CoreClient) => CoreClient; policyOf?: PolicyOf } = {}): Setup {
+  const h = screenHarness(tmp(), [], screen, { ...(o.settings ? { settings: o.settings } : {}), ...(o.policyOf ? { policyOf: o.policyOf } : {}) });
   dbs.push(h.db);
   const log: string[] = [];
   const events: AgentEventMessage[] = [];
@@ -92,6 +93,11 @@ function setup(screen: FakeScreenOptions, o: { settings?: Record<string, unknown
   return { h, reader, log, events };
 }
 const callsOf = (h: ScreenHarness, method: string) => h.core.calls.filter((c) => c.method === method);
+const turnsStarted = (h: ScreenHarness) => callsOf(h, 'screen.session.start').map((c) => String(c.params.turnId));
+const flush = () => new Promise((r) => setTimeout(r, 20));
+/** An owner read of the front window, in the owner's turn `turnId`. */
+const ownerRead = (reader: TaskReader, turnId: string, signal = never()) =>
+  reader.readFor({ app: null, since: SINCE, pages: 1, trigger: 'text', announceFr: 'Je lis.', signal, turnId }, true);
 
 // Local copy of step 6's `daily/recap/screen.ts` and `RecapItem` (kept until Task 12 imports them).
 type Step6ScreenApp = 'gmail' | 'whatsapp' | 'google_calendar_web';
@@ -156,6 +162,112 @@ describe('TaskReader', () => {
     await expect(next).resolves.toHaveLength(2);
     expect(callsOf(s.h, 'screen.session.start')).toHaveLength(3);
     expect(callsOf(s.h, 'screen.session.end').length).toBe(ends + 2);
+  });
+
+  it('owner_read_goes_first_and_stops_a_scheduled_read', async () => {
+    const { reader, h } = setup(opens(INBOX));
+    // A runs, B waits; the owner's read stops A and goes ahead of B.
+    const a = reader.read('gmail', SINCE, never());
+    const b = reader.read('gmail', SINCE, never());
+    const owner = ownerRead(reader, 'owner-1');
+    await expect(a).rejects.toMatchObject({ reason: 'interrupted' });
+    await expect(owner).resolves.toMatchObject({ status: 'ok' });
+    await expect(b).resolves.toHaveLength(2);
+    const turns = turnsStarted(h);
+    expect(turns).toHaveLength(2);
+    expect(turns[0]).toBe('owner-1');
+    expect(turns[1]).toMatch(/^read-/);
+  });
+
+  it('waiting_read_is_busy_after_60_s', async () => {
+    vi.useFakeTimers({ toFake: ['setTimeout', 'clearTimeout'] });
+    try {
+      const { reader, h } = setup(opens(INBOX));
+      const owner = reader.guard(h.core);
+      await owner.request('screen.session.start', { turnId: 'owner' });
+      const waiting = reader.read('gmail', SINCE, never()).catch((e: unknown) => e);
+      await vi.advanceTimersByTimeAsync(READ_QUEUE_MS - 1);
+      expect(callsOf(h, 'screen.session.start')).toHaveLength(1);
+      await vi.advanceTimersByTimeAsync(1);
+      expect(await waiting).toMatchObject({ reason: 'busy' });
+      // Gone from the queue: the end of the owner's session starts nothing.
+      await owner.request('screen.session.end', { sessionId: 'sess-1' });
+      await vi.advanceTimersByTimeAsync(100);
+      expect(callsOf(h, 'screen.session.start')).toHaveLength(1);
+    } finally {
+      vi.useRealTimers();
+    }
+  });
+
+  it('read_stopped_while_waiting', async () => {
+    const { reader, h, events } = setup(opens(INBOX));
+    const owner = reader.guard(h.core);
+    await owner.request('screen.session.start', { turnId: 'owner' });
+    const stop = new AbortController();
+    const waiting = reader.read('gmail', SINCE, stop.signal);
+    await flush();
+    stop.abort();
+    await expect(waiting).rejects.toMatchObject({ reason: 'interrupted' });
+    await owner.request('screen.session.end', { sessionId: 'sess-1' });
+    await flush();
+    expect(callsOf(h, 'screen.session.start')).toHaveLength(1);
+    expect(events).toEqual([]);
+  });
+
+  it('scheduled_read_waits_for_the_owner_turn', async () => {
+    const { reader, h, events } = setup(opens(INBOX));
+    reader.ownerTurn(true);
+    const recap = reader.read('gmail', SINCE, never());
+    await flush();
+    // Nothing reaches the core or the bubble while the owner's turn is on.
+    expect(h.core.calls).toEqual([]);
+    expect(events).toEqual([]);
+    reader.ownerTurn(false);
+    await expect(recap).resolves.toHaveLength(2);
+    expect(turnsStarted(h)[0]).toMatch(/^read-/);
+  });
+
+  it('owner_read_runs_during_the_owner_turn', async () => {
+    const { reader, h } = setup(opens(INBOX));
+    reader.ownerTurn(true);
+    await expect(ownerRead(reader, 'owner-1')).resolves.toMatchObject({ status: 'ok' });
+    expect(turnsStarted(h)).toEqual(['owner-1']);
+    reader.ownerTurn(false);
+  });
+
+  it('owner_turn_stops_a_running_scheduled_read', async () => {
+    const { reader } = setup(opens(INBOX));
+    const recap = reader.read('gmail', SINCE, never());
+    reader.ownerTurn(true);
+    await expect(recap).rejects.toMatchObject({ reason: 'interrupted' });
+    reader.ownerTurn(false);
+  });
+
+  it.each(['computer_use', 'screen_look'])('%s_uses_the_guarded_core', async (name) => {
+    const reader = new TaskReader();
+    let recap: Promise<unknown> | null = null;
+    // While the tool's session runs, a recap read is asked for: it must wait for that session's end.
+    const h = screenHarness(
+      tmp(),
+      [
+        () => {
+          recap = reader.read('gmail', SINCE, never());
+          return name === 'computer_use' ? step({ kind: 'done', summary: 'fait' }) : say('Un bureau.');
+        },
+      ],
+      opens(INBOX),
+    );
+    dbs.push(h.db);
+    const { core, settings, appsOpen: _a, toolNames: _t, now: _n, ...rest } = h.deps;
+    const tools = screenTools({ core, settings, fetch: globalThis.fetch, now: () => NOW, timeZone: TZ }, { ...rest, reader }, h.deps.appsOpen, () => []);
+    const tool = tools.find((t) => t.name === name)!;
+    const input = name === 'computer_use' ? { goal: 'regarder' } : { question: 'que vois-tu ?' };
+    await tool.run(tool.input.parse(input), { turnId: 'owner-1', callId: 'c1', signal: never(), trigger: 'text' });
+    await expect(recap!).resolves.toHaveLength(2);
+    const sessions = h.core.calls.filter((c) => c.method.startsWith('screen.session.')).map((c) => `${c.method} ${String(c.params.turnId ?? '')}`);
+    expect(sessions[0]).toBe('screen.session.start owner-1');
+    expect(sessions[1]).toBe('screen.session.end ');
+    expect(sessions[2]).toMatch(/^screen.session.start read-/);
   });
 
   it('recap_screen_off_throws', async () => {
@@ -303,6 +415,17 @@ describe('screen_read', () => {
     await expect(tool.run(tool.input.parse({ app: 'YouTube' }), { turnId: 't1', callId: 'c2', signal: never() })).rejects.toMatchObject({ code: 'unknown_app' });
   });
 
+  it('screen_read_in_a_scheduled_turn_queues_normally', async () => {
+    const { reader, h } = setup(opens(INBOX));
+    const tool = screenReadTool(reader, { ...h.deps, now: () => NOW }, () => TZ);
+    const recap = reader.read('gmail', SINCE, never());
+    // No owner trigger (a scheduled or automation turn): no priority, the running recap read goes on.
+    const out = tool.run(tool.input.parse({ app: 'gmail' }), { turnId: 'auto-1', callId: 'c1', signal: never() });
+    await expect(recap).resolves.toHaveLength(2);
+    await expect(out).resolves.toMatchObject({ app: 'Gmail' });
+    expect(turnsStarted(h)[1]).toBe('auto-1');
+  });
+
   it('screen_read_front_window', async () => {
     const front = list(
       [
@@ -323,5 +446,46 @@ describe('screen_read', () => {
     expect(callsOf(h, 'screen.open_url')).toEqual([]);
     expect(callsOf(h, 'system.open')).toEqual([]);
     expect(h.model.requests).toHaveLength(0);
+  });
+
+  const MESSAGES = { app: { bundleId: 'com.apple.MobileSMS', name: 'Messages' }, title: 'Messages' };
+  const frontTool = (setupOf: Setup) => screenReadTool(setupOf.reader, { ...setupOf.h.deps, now: () => NOW }, () => TZ);
+  const runFront = (s: Setup, pages = 1) =>
+    frontTool(s).run(frontTool(s).input.parse({ since: '7d', pages }), { turnId: 't1', callId: 'c1', signal: never(), trigger: 'text' });
+
+  it('front_window_never_reads_secure_or_masked_fields', async () => {
+    const front = list([['Zinsou', 'Rendez-vous demain', 'Hier']], MESSAGES);
+    front.nodes.push(
+      { id: ids++, role: 'AXTextField', label: 'mot-de-passe-secret', secure: true, pressable: false, frame: { x: 100, y: 112, w: 150, h: 16 } },
+      { id: ids++, role: 'AXStaticText', label: 'code-masque-123', masked: true, pressable: false, frame: { x: 600, y: 112, w: 150, h: 16 } },
+    );
+    const s = setup({ screens: { front }, start: 'front' });
+    const out = await runFront(s);
+    expect(out.items).toHaveLength(1);
+    expect(JSON.stringify(out)).not.toMatch(/mot-de-passe-secret|code-masque-123/);
+  });
+
+  it('front_window_of_a_refused_app_is_refused', async () => {
+    const front = list([['Zinsou', 'Rendez-vous demain', 'Hier']], MESSAGES);
+    const legacy = legacyPolicyOf(() => ['whatsapp']);
+    const s = setup({ screens: { front }, start: 'front' }, { policyOf: (src) => (src === 'messages' ? 'refuse' : legacy(src)) });
+    await expect(runFront(s, 3)).rejects.toMatchObject({ code: 'refused' });
+    expect(callsOf(s.h, 'screen.act')).toEqual([]);
+  });
+
+  it('front_app_changing_after_a_scroll_stops_the_read', async () => {
+    const front = list(
+      [
+        ['Zinsou', 'Rendez-vous demain', 'Hier'],
+        ['Koffi', 'Merci !', '10:05'],
+      ],
+      MESSAGES,
+    );
+    const other = list([['Awa', 'Autre chose', '09:00']], { app: { bundleId: 'com.apple.Notes', name: 'Notes' }, title: 'Notes' });
+    const s = setup({ screens: { front, other }, start: 'front', next: (_s, a) => (a.kind === 'scroll' ? 'other' : undefined) });
+    const out = await runFront(s, 3);
+    expect(out).toMatchObject({ app: 'Messages', partial: true });
+    expect(out.items.map((i) => i.from)).toEqual(['Zinsou', 'Koffi']);
+    expect(callsOf(s.h, 'screen.act')).toHaveLength(1);
   });
 });

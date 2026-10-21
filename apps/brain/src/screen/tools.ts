@@ -2,7 +2,7 @@ import { z } from 'zod';
 import { catalogApp, type CatalogApp, type Start } from '../tasks/catalog.js';
 import { READ_FR } from '../tasks/playbooks.fr.js';
 import { strictestSource } from '../tasks/policy.js';
-import { TaskReader } from '../tasks/reader.js';
+import { isOwnerTrigger, TaskReader } from '../tasks/reader.js';
 import { startOfDay } from '../tasks/time.js';
 import { ToolError, type ToolDeps, type ToolSpec } from '../tools/types.js';
 import { runScreenTask, screenLook, SCREEN_TASK_TIMEOUT_MS, type ScreenDeps, type ScreenTaskResult } from './loop.js';
@@ -137,7 +137,8 @@ export function screenReadTool(reader: TaskReader, deps: Pick<ScreenDeps, 'polic
       const label = app?.labelFr ?? SCREEN_READ_FR.front;
       const res = await reader.readFor(
         { app, since, pages: i.pages, trigger: ctx.trigger ?? 'event', announceFr: READ_FR.announce(label), signal: ctx.signal, turnId: ctx.turnId },
-        true,
+        // Owner priority only in a turn the owner started.
+        isOwnerTrigger(ctx.trigger),
       );
       if (res.status !== 'ok') throw new ToolError(res.reason, READ_FR.unavailable[res.reason](label));
       const source = strictestSource(res.sources, deps.policyOf);

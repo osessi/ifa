@@ -6,7 +6,7 @@ import { ConfirmBroker } from '../legba/confirm.js';
 import { loadPolicy } from '../legba/policy.js';
 import { loadLocalOnlySources } from '../legba/untrusted.js';
 import { legacyPolicyOf } from '../tasks/policy.js';
-import { TaskReader } from '../tasks/reader.js';
+import { isOwnerTrigger, TaskReader } from '../tasks/reader.js';
 import { ScreenInterrupts } from '../screen/loop.js';
 import { log } from '../log.js';
 import type { CloudModelConfig } from '../models/cloud.js';
@@ -200,6 +200,9 @@ export class AgentService {
     // Jamais le texte : seulement sa longueur.
     appendAudit(this.db, { actor: 'user', action: 'agent.ask', payload: { turnId, trigger: p.trigger, length: p.text.length } });
     this.current?.controller.abort();
+    // From the first event of the turn (`routing`) to its end, scheduled screen reads wait.
+    const owner = isOwnerTrigger(p.trigger);
+    if (owner) this.screenReader.ownerTurn(true);
     const controller = new AbortController();
     const previous = this.tail;
     const turn: RunningTurn = { turnId, controller, settled: Promise.resolve(), suspicious: false };
@@ -214,6 +217,7 @@ export class AgentService {
       .then(() => this.run(turn, p))
       .catch((e: unknown) => log.error('tour de l’agent', e instanceof Error ? e.name : 'erreur'))
       .finally(() => {
+        if (owner) this.screenReader.ownerTurn(false);
         if (this.current === turn) this.current = null;
       });
     this.current = turn;
