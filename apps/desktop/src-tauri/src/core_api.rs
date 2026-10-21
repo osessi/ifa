@@ -371,6 +371,17 @@ impl CoreApi {
         self.listen_gate().bind_owner_turn(turn_id);
     }
 
+    /// The owner's typed request failed: no turn inherits its windows.
+    pub fn drop_owner_input(&self) {
+        self.listen_gate().drop_unbound_owner_input();
+    }
+
+    /// Last check when a reply's window would open: quiet moment or do-not-disturb keeps the
+    /// microphone closed (blocking probe, run on the voice engine thread).
+    pub fn may_open_listen_window(&self) -> bool {
+        !self.listen_gate().dnd_on(system_events::now_ms()) && !self.quiet_blocks_listening_now()
+    }
+
     pub fn note_session(&self) {
         self.listen_gate().session(Instant::now());
     }
@@ -2910,6 +2921,22 @@ mod tests {
                 ("e".to_string(), true),
             ]
         );
+    }
+
+    #[test]
+    fn window_opening_checks_dnd_again() {
+        let api = api_with(Arc::new(MemoryVault::new()));
+        assert!(api.may_open_listen_window());
+        api.notify(
+            "daily.event",
+            json!({ "kind": "dnd", "dnd": { "until": u64::MAX, "auto": null } }),
+        );
+        assert!(!api.may_open_listen_window());
+        api.notify(
+            "daily.event",
+            json!({ "kind": "dnd", "dnd": { "until": null, "auto": null } }),
+        );
+        assert!(api.may_open_listen_window());
     }
 
     #[test]

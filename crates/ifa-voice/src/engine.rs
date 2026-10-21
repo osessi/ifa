@@ -128,8 +128,13 @@ use std::time::{Duration, Instant};
 
 /// Trames en attente entre la capture et le moteur : 15 s (470 × 2 Kio ≈ 1 Mo).
 const CAPTURE_CAPACITY: usize = 470;
-/// After a reply, segments opening sooner than this are Ifa's own echo tail.
+/// After a reply, segments captured sooner than this after its last sample is heard are Ifa's
+/// own echo tail.
 const ECHO_GUARD: Duration = Duration::from_millis(500);
+/// Output latency assumed when the player cannot tell it.
+const UNKNOWN_LATENCY: Duration = Duration::from_millis(300);
+/// Output latency assumed for Bluetooth and AirPlay, whose reported latency is not trusted.
+const WIRELESS_LATENCY: Duration = Duration::from_millis(2500);
 /// Least speech for a short answer in a reply window.
 const MIN_ANSWER_MS: u64 = 200;
 /// Intervalle de vérification de la lecture quand aucune trame n'arrive.
@@ -273,6 +278,11 @@ pub trait Playing: Send {
     /// Joué jusqu'au bout, arrêté ou en échec.
     fn is_finished(&self) -> bool;
     fn error(&self) -> Option<VoiceError>;
+    /// When its last sample is heard (written, plus the output latency), once finished;
+    /// `None` if unknown.
+    fn ends_at(&self) -> Option<Instant> {
+        None
+    }
 }
 
 /// Référence de l'annulation d'écho ([`RefTap`] pour le vrai lecteur).
@@ -291,6 +301,10 @@ pub trait Playback: Send + Sync {
     fn set_gain(&self, gain: f32);
     /// Référence d'écho (un seul consommateur : le moteur la demande une fois).
     fn reference(&self) -> Box<dyn Reference>;
+    /// Bluetooth or AirPlay output, whose real latency is not reported reliably.
+    fn wireless(&self) -> bool {
+        false
+    }
 }
 
 impl Playing for PlayHandle {
@@ -299,6 +313,9 @@ impl Playing for PlayHandle {
     }
     fn error(&self) -> Option<VoiceError> {
         PlayHandle::error(self)
+    }
+    fn ends_at(&self) -> Option<Instant> {
+        PlayHandle::ends_at(self)
     }
 }
 
@@ -320,6 +337,9 @@ impl Playback for Player {
     }
     fn reference(&self) -> Box<dyn Reference> {
         Box::new(Player::reference(self))
+    }
+    fn wireless(&self) -> bool {
+        crate::tts::output_is_wireless()
     }
 }
 
@@ -737,6 +757,8 @@ struct Core {
     ends_at: Option<Instant>,
     ptt: Option<PushToTalk>,
     follow_up: Option<FollowUp>,
+    /// When the last finished sentence is heard (see [`Playing::ends_at`]).
+    heard_until: Option<Instant>,
     /// Generation of the `say` that opens the follow-up window once its speech has played,
     /// and the check that must still pass then.
     listen_after: Option<(u64, ListenCheck)>,
@@ -792,6 +814,7 @@ impl Core {
             ptt: None,
             follow_up: None,
             listen_after: None,
+            heard_until: None,
             opened: None,
             duck: Duck::default(),
             echo_level: 0.0,
@@ -1035,6 +1058,7 @@ impl Core {
             return;
         }
         self.speaking = true;
+        self.heard_until = None;
         self.duck = Duck::default();
         // Le mode d'un segment est celui de son ouverture.
         self.drop_segment();
@@ -1051,6 +1075,9 @@ impl Core {
             if let Some(e) = front.playing.error() {
                 self.emit(VoiceEvent::Error(e.to_string()));
             }
+            if let Some(end) = front.playing.ends_at() {
+                self.heard_until = Some(self.heard_until.map_or(end, |h| h.max(end)));
+            }
             self.in_flight.pop_front();
         }
         let more = self.pending.iter().any(|p| !self.cancelled(p.generation));
@@ -1066,11 +1093,15 @@ impl Core {
 
     fn open_follow_up(&mut self, wake: Option<Segment>) {
         let now = Instant::now();
-        // After Ifa's own speech, its echo tail must not answer its question.
-        let echo_until = if wake.is_none() {
-            now + ECHO_GUARD
-        } else {
+        let heard = self.heard_until.take();
+        // After Ifa's own speech, its echo tail (until it is really heard) must not answer
+        // its question.
+        let echo_until = if wake.is_some() {
             now
+        } else if self.player.wireless() {
+            heard.unwrap_or(now).max(now + WIRELESS_LATENCY) + ECHO_GUARD
+        } else {
+            heard.unwrap_or(now + UNKNOWN_LATENCY) + ECHO_GUARD
         };
         self.follow_up = Some(FollowUp {
             deadline: now + self.cfg.follow_up,
@@ -1208,7 +1239,8 @@ impl Core {
                     .follow_up
                     .as_ref()
                     .is_some_and(|f| Instant::now() < f.deadline),
-                at: Instant::now(),
+                // Capture time of the frame that opened it, compared with the echo guard.
+                at,
             });
         }
         let context = self.opened;

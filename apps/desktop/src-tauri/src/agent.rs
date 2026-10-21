@@ -89,12 +89,16 @@ pub async fn agent_ask(
         "agent.ask",
         json!({ "text": text, "trigger": "text" }),
     )
-    .await?;
+    .await;
+    let result = result.inspect_err(|_| core.drop_owner_input())?;
     let turn = result
         .get("turnId")
         .and_then(Value::as_str)
         .map(String::from)
-        .ok_or_else(|| "réponse du cerveau invalide".to_string())?;
+        .ok_or_else(|| {
+            core.drop_owner_input();
+            "réponse du cerveau invalide".to_string()
+        })?;
     core.bind_owner_turn(&turn);
     Ok(turn)
 }

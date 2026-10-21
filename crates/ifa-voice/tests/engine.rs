@@ -2761,15 +2761,22 @@ fn long_owner_push_to_talk_is_accepted() {
 /// Player whose sentences finish `PLAY_FOR` after they start, one after another; no echo.
 struct TimedPlayer {
     busy_until: Mutex<Instant>,
+    /// Output latency the player reports (`None`: unknown).
+    latency: Option<Duration>,
+    wireless: bool,
 }
 
 const PLAY_FOR: Duration = Duration::from_millis(300);
 
-struct TimedPlaying(Instant);
+/// Written by the player until `.0`; heard `.1` later.
+struct TimedPlaying(Instant, Option<Duration>);
 
 impl Playing for TimedPlaying {
     fn is_finished(&self) -> bool {
         Instant::now() >= self.0
+    }
+    fn ends_at(&self) -> Option<Instant> {
+        self.1.map(|latency| self.0 + latency)
     }
     fn error(&self) -> Option<VoiceError> {
         None
@@ -2789,7 +2796,10 @@ impl Playback for TimedPlayer {
     fn play(&self, _pcm: Vec<f32>) -> Box<dyn Playing> {
         let mut busy = self.busy_until.lock().unwrap();
         *busy = (*busy).max(Instant::now()) + PLAY_FOR;
-        Box::new(TimedPlaying(*busy))
+        Box::new(TimedPlaying(*busy, self.latency))
+    }
+    fn wireless(&self) -> bool {
+        self.wireless
     }
     fn stop(&self) {
         *self.busy_until.lock().unwrap() = Instant::now();
@@ -2804,20 +2814,32 @@ fn reply_engine(
     cfg: EngineCfg,
     fakes: Fakes,
 ) -> (VoiceEngine, Events, Arc<Calls>, Sender<[f32; FRAME]>) {
+    reply_engine_with(cfg, fakes, None, false)
+}
+
+fn reply_engine_with(
+    cfg: EngineCfg,
+    fakes: Fakes,
+    latency: Option<Duration>,
+    wireless: bool,
+) -> (VoiceEngine, Events, Arc<Calls>, Sender<[f32; FRAME]>) {
     let (tx, source) = channel();
     let calls = Arc::new(Calls::default());
     let events = Events::default();
     let mut deps = fake_deps(fakes, &calls);
     deps.player = Arc::new(TimedPlayer {
         busy_until: Mutex::new(Instant::now()),
+        latency,
+        wireless,
     });
     let engine = VoiceEngine::start(cfg, source, deps, events.sink());
     (engine, events, calls, tx)
 }
 
-/// Segments opening within 500 ms of Ifa's last sentence are its own echo tail: ignored.
+/// Segments captured within 500 ms of the real end of Ifa's last sentence are its own echo
+/// tail: ignored. Unknown output latency counts as 300 ms.
 fn past_echo_guard() {
-    std::thread::sleep(Duration::from_millis(600));
+    std::thread::sleep(Duration::from_millis(900));
 }
 
 fn is_awaiting(e: &VoiceEvent) -> bool {
@@ -3144,4 +3166,50 @@ fn failed_listen_check_keeps_the_mic_closed() {
     engine.shutdown();
     assert_eq!(checked.load(Ordering::SeqCst), 1);
     assert_eq!(events.count(is_awaiting), 0);
+}
+
+/// A short closed-set "C'est fait" sent `after` the player has written the last sample.
+fn echo_after(latency: Option<Duration>, wireless: bool, after: Duration) -> Events {
+    let (engine, events, _calls, tx) = reply_engine_with(
+        EngineCfg::default(),
+        Fakes {
+            stt: "C'est fait.".into(),
+            ..Fakes::default()
+        },
+        latency,
+        wireless,
+    );
+    engine.say_then_listen("C'est fait ?", || true);
+    assert!(events.wait_for(WAIT, is_awaiting));
+    std::thread::sleep(after);
+    send_frames(&tx, &tone_frames(0.1, 15));
+    send_frames(&tx, &silence(20));
+    std::thread::sleep(Duration::from_millis(500));
+    engine.shutdown();
+    events
+}
+
+/// The guard runs from when the last sample is heard (write end + output latency), not from
+/// when it was written.
+#[test]
+fn echo_guard_starts_at_the_real_end_of_playback() {
+    let latency = Some(Duration::from_millis(300));
+    let events = echo_after(latency, false, Duration::from_millis(600));
+    assert!(
+        !events.all().iter().any(is_unverified),
+        "heard 300 ms ago: echo"
+    );
+    let events = echo_after(latency, false, Duration::from_millis(1000));
+    assert!(
+        events.all().iter().any(is_unverified),
+        "past the guard: an answer"
+    );
+}
+
+/// Bluetooth or AirPlay: the reported latency is not trusted, 2.5 s is assumed.
+#[test]
+fn wireless_output_gets_a_long_echo_guard() {
+    let latency = Some(Duration::from_millis(50));
+    let events = echo_after(latency, true, Duration::from_millis(1500));
+    assert!(!events.all().iter().any(is_unverified));
 }

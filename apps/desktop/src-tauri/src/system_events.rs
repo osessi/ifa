@@ -223,6 +223,8 @@ const OWNER_TURN_AFTER_END: Duration = Duration::from_secs(30);
 const OWNER_INPUT_BINDS: Duration = Duration::from_secs(30);
 /// Windows one owner request may open.
 const OWNER_WINDOWS: u8 = 2;
+/// Hard limit after the turn starts, even if its end is never seen.
+const OWNER_TURN_MAX: Duration = Duration::from_secs(300);
 /// A reply this soon after a reminder alert is that reminder's question.
 const ALERT_RECENT: Duration = Duration::from_secs(60);
 /// A reply this soon after launch, wake or unlock is the greeting.
@@ -237,6 +239,7 @@ struct OwnerTurn {
     /// `None` until the turn the request starts is seen.
     id: Option<String>,
     input_at: Instant,
+    bound_at: Option<Instant>,
     done_at: Option<Instant>,
     windows_left: u8,
 }
@@ -255,6 +258,8 @@ pub struct ListenGate {
     asleep: bool,
     /// The brain's last `dnd` state: `None` until one arrives.
     dnd: Option<(Option<u64>, bool)>,
+    /// "DND state unknown" has been logged.
+    dnd_unknown_logged: bool,
 }
 
 fn within(at: Option<Instant>, now: Instant, recent: Duration) -> bool {
@@ -267,6 +272,7 @@ impl ListenGate {
         self.owner = Some(OwnerTurn {
             id: None,
             input_at: at,
+            bound_at: None,
             done_at: None,
             windows_left: OWNER_WINDOWS,
         });
@@ -276,6 +282,14 @@ impl ListenGate {
     pub fn bind_owner_turn(&mut self, id: &str) {
         if let Some(owner) = &mut self.owner {
             owner.id = Some(id.to_string());
+            owner.bound_at.get_or_insert_with(Instant::now);
+        }
+    }
+
+    /// The typed request failed: its windows go to no other turn.
+    pub fn drop_unbound_owner_input(&mut self) {
+        if self.owner.as_ref().is_some_and(|o| o.id.is_none()) {
+            self.owner = None;
         }
     }
 
@@ -287,6 +301,7 @@ impl ListenGate {
         match &owner.id {
             None if new && at.saturating_duration_since(owner.input_at) <= OWNER_INPUT_BINDS => {
                 owner.id = Some(id.to_string());
+                owner.bound_at = Some(at);
             }
             Some(own) if own == id => {}
             _ => return,
@@ -340,15 +355,22 @@ impl ListenGate {
         self.dnd = Some((until, auto));
     }
 
+    /// Do-not-disturb is on (checked again when the window would open).
+    pub fn dnd_on(&self, now_ms: u64) -> bool {
+        self.dnd
+            .is_some_and(|(until, auto)| auto || until.is_some_and(|u| u > now_ms))
+    }
+
     pub fn allow(&mut self, now: Instant, now_ms: u64) -> bool {
-        if let Some((until, auto)) = self.dnd {
-            if auto || until.is_some_and(|u| u > now_ms) {
-                return false;
-            }
+        if self.dnd_on(now_ms) {
+            return false;
         }
         if let Some(owner) = &mut self.owner {
             let current = owner.id.is_some()
                 && owner.windows_left > 0
+                && owner
+                    .bound_at
+                    .is_some_and(|b| now.saturating_duration_since(b) <= OWNER_TURN_MAX)
                 && owner
                     .done_at
                     .is_none_or(|d| now.saturating_duration_since(d) <= OWNER_TURN_AFTER_END);
@@ -357,7 +379,14 @@ impl ListenGate {
                 return true;
             }
         }
-        if self.dnd.is_none() || self.locked || self.asleep {
+        if self.dnd.is_none() {
+            if !self.dnd_unknown_logged {
+                log::info!("listen-after refused: do-not-disturb state not received yet");
+                self.dnd_unknown_logged = true;
+            }
+            return false;
+        }
+        if self.locked || self.asleep {
             return false;
         }
         let by_alert = within(self.alert, now, ALERT_RECENT);
@@ -508,6 +537,46 @@ mod tests {
         gate.turn_event("t4", false, true, at(104));
         assert!(gate.allow(at(130), 0));
         assert!(!gate.allow(at(131), 0));
+    }
+
+    #[test]
+    fn owner_windows_end_five_minutes_after_the_turn_starts() {
+        let t0 = Instant::now();
+        let at = |s: u64| t0 + Duration::from_secs(s);
+        let mut gate = ListenGate::default();
+        gate.owner_input(at(0));
+        gate.turn_event("t1", true, false, at(1));
+        // No done/error ever arrives.
+        assert!(!gate.allow(at(302), 0), "past turn start + 5 min");
+    }
+
+    #[test]
+    fn a_failed_typed_request_grants_nothing() {
+        let t0 = Instant::now();
+        let mut gate = ListenGate::default();
+        gate.owner_input(t0);
+        gate.drop_unbound_owner_input();
+        gate.turn_event("brain", true, false, t0);
+        assert!(!gate.allow(t0, 0));
+        // A bound turn is not dropped.
+        gate.owner_input(t0);
+        gate.bind_owner_turn("t1");
+        gate.drop_unbound_owner_input();
+        assert!(gate.allow(t0, 0));
+    }
+
+    #[test]
+    fn dnd_is_checked_again_when_the_window_opens() {
+        let mut gate = ListenGate::default();
+        assert!(
+            !gate.dnd_on(0),
+            "unknown: not on (unprompted windows are refused earlier)"
+        );
+        gate.dnd(&json!({ "until": 5_000, "auto": null }));
+        assert!(gate.dnd_on(4_000));
+        assert!(!gate.dnd_on(5_001));
+        gate.dnd(&json!({ "until": null, "auto": "mic" }));
+        assert!(gate.dnd_on(0));
     }
 
     #[test]

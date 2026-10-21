@@ -584,7 +584,7 @@ pub fn run() {
             let hub = voice_cmd::create_hub(app.handle(), Arc::new(backend));
             app.manage(hub.clone());
             // Réponses du cerveau (`voice.reply`) lues par la voix. Listening after one also
-            // needs a quiet moment, probed by the engine when the window would open.
+            // needs a quiet moment and no do-not-disturb, checked when the window would open.
             {
                 let handle = app.handle().clone();
                 let core = app.state::<Arc<core_api::CoreApi>>().inner().clone();
@@ -595,7 +595,7 @@ pub fn run() {
                         };
                         let said = if listen {
                             let core = core.clone();
-                            hub.say_then_listen(text, move || !core.quiet_blocks_listening_now())
+                            hub.say_then_listen(text, move || core.may_open_listen_window())
                         } else {
                             hub.say(text)
                         };
