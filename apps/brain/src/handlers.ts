@@ -176,7 +176,7 @@ export function registerHandlers(server: RpcServer, version: string, deps: Handl
   server.register('usage.summary', async ({ days }) => ({ rows: usageSummary(db(), days) }));
 
   // Spoken command: audited without its text (only its length; the content belongs to the
-  // memory, step 7), then handed to the agent. The answer comes back as `voice.reply` at the end
+  // memory, step 7), then handed to the agent. The answer is spoken (`legba/speech.ts`) at the end
   // of the turn (or its error, in a few words), as for a typed request.
   server.register('voice.utterance', async ({ text, lang, at }) => {
     appendAudit(db(), { actor: 'user', action: 'voice.utterance', payload: { length: text.length, lang, at } });

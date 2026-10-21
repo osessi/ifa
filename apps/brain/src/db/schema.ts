@@ -44,6 +44,7 @@ export const messages = sqliteTable(
     contentJson: text('content_json').notNull(),
     tainted: integer('tainted', { mode: 'boolean' }).notNull().default(false),
     localOnly: integer('local_only', { mode: 'boolean' }).notNull().default(false),
+    speechUnsafe: integer('speech_unsafe', { mode: 'boolean' }).notNull().default(false),
   },
   // Derniers messages d'une conversation (`recentHistory`).
   (t) => [index('messages_conversation_idx').on(t.conversationId, t.id)],

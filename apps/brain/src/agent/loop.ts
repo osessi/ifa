@@ -121,6 +121,8 @@ export interface TurnResult {
   text: string;
   status: TurnStatus;
   conversationId: string;
+  /** External content not cleared for speech entered the conversation (history included). */
+  speechUnsafe: boolean;
 }
 
 export interface LoopDeps {
@@ -210,7 +212,13 @@ export async function runTurn(turn: Turn, deps: LoopDeps): Promise<TurnResult> {
   let messages: ChatMessage[] = [];
   const push = (message: ChatMessage) => {
     messages.push(message);
-    produced.push({ message, ts: now().getTime(), tainted: taint.tainted, localOnly: taint.localOnly });
+    produced.push({
+      message,
+      ts: now().getTime(),
+      tainted: taint.tainted,
+      localOnly: taint.localOnly,
+      speechUnsafe: taint.speechUnsafe,
+    });
   };
   const restartFromUser = () => {
     messages = [...history];
@@ -297,7 +305,7 @@ export async function runTurn(turn: Turn, deps: LoopDeps): Promise<TurnResult> {
   }
 
   function finishWith(status: TurnStatus, text: string): TurnResult {
-    return { status, text, conversationId: conv.id };
+    return { status, text, conversationId: conv.id, speechUnsafe: taint.speechUnsafe };
   }
 
   function cancelled(): TurnResult {
@@ -576,6 +584,7 @@ export async function runTurn(turn: Turn, deps: LoopDeps): Promise<TurnResult> {
         const raw = JSON.stringify(output) ?? 'null';
         const patterns = detectSuspicious(raw, deps.registry.names());
         reportSuspicious({ db, emit: deps.emit }, { turnId: turn.turnId, source: spec.source ?? 'tool', patterns });
+        if (patterns.length > 0) taint.markSuspicious();
       }
       taint.absorb(spec);
       const undoable = typeof spec.undo === 'function';
@@ -619,7 +628,10 @@ export async function runTurn(turn: Turn, deps: LoopDeps): Promise<TurnResult> {
 
   function persist(): void {
     try {
-      for (const stored of produced) appendMessage(db, conv.id, stored);
+      // Every row of the turn carries the final speech flag, so any later slice of the history keeps it.
+      for (const stored of produced) {
+        appendMessage(db, conv.id, taint.speechUnsafe ? { ...stored, speechUnsafe: true } : stored);
+      }
     } catch (e) {
       log.warn('messages du tour non enregistrés :', e instanceof Error ? e.name : 'erreur');
     }

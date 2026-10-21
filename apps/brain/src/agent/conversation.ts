@@ -21,13 +21,16 @@ interface MessageRow {
   content_json: string;
   tainted: number;
   local_only: number;
+  speech_unsafe: number;
 }
 
 /** Enregistre un message et avance `last_at` de la conversation, en une transaction. */
 export function appendMessage(db: Db, conversationId: string, stored: StoredMessage): void {
   db.raw.transaction(() => {
     db.raw
-      .prepare('INSERT INTO messages (conversation_id, ts, role, content_json, tainted, local_only) VALUES (?, ?, ?, ?, ?, ?)')
+      .prepare(
+        'INSERT INTO messages (conversation_id, ts, role, content_json, tainted, local_only, speech_unsafe) VALUES (?, ?, ?, ?, ?, ?, ?)',
+      )
       .run(
         conversationId,
         stored.ts,
@@ -35,6 +38,7 @@ export function appendMessage(db: Db, conversationId: string, stored: StoredMess
         JSON.stringify(stored.message),
         stored.tainted ? 1 : 0,
         stored.localOnly ? 1 : 0,
+        stored.speechUnsafe ? 1 : 0,
       );
     db.raw.prepare('UPDATE conversations SET last_at = MAX(last_at, ?) WHERE id = ?').run(stored.ts, conversationId);
   })();
@@ -61,7 +65,7 @@ export function recentHistory(db: Db, conversationId: string, now: number): Stor
   if (!conv || !isFresh(conv.last_at, now)) return null;
   const rows = db.raw
     .prepare(
-      'SELECT ts, content_json, tainted, local_only FROM messages WHERE conversation_id = ? ORDER BY id DESC LIMIT ?',
+      'SELECT ts, content_json, tainted, local_only, speech_unsafe FROM messages WHERE conversation_id = ? ORDER BY id DESC LIMIT ?',
     )
     .all(conversationId, HISTORY_MAX_MESSAGES) as MessageRow[];
   const stored = rows.reverse().flatMap((row): StoredMessage[] => {
@@ -72,6 +76,7 @@ export function recentHistory(db: Db, conversationId: string, now: number): Stor
           ts: row.ts,
           tainted: row.tainted !== 0,
           localOnly: row.local_only !== 0,
+          speechUnsafe: row.speech_unsafe !== 0,
         },
       ];
     } catch {

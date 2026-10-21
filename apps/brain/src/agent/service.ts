@@ -1,8 +1,9 @@
 import { randomUUID } from 'node:crypto';
-import { MAX_REPLY_CHARS, type AgentEventMessage, type HardwareInfo, type ModelsStatus } from '@ifa/protocol';
+import { type AgentEventMessage, type HardwareInfo, type ModelsStatus } from '@ifa/protocol';
 import { appendAudit } from '../audit/log.js';
 import type { Db } from '../db/open.js';
 import { ConfirmBroker } from '../legba/confirm.js';
+import { speak as speakAloud, speakTemplate, speakable } from '../legba/speech.js';
 import { log } from '../log.js';
 import type { CloudModelConfig } from '../models/cloud.js';
 import { modelInfo, readCustomModels, resolveApiKey, type KeySource } from '../models/custom.js';
@@ -18,7 +19,7 @@ import { createRegistry, settingsFromDb, type ToolRegistry } from '../tools/regi
 import type { SettingsReader } from '../tools/types.js';
 import type { Trigger } from './conversation.js';
 import { UndoStore, runTurn, type LoopDeps, type TurnResult } from './loop.js';
-import { AGENT_ERRORS_FR, AGENT_VOICE_ERRORS_FR, SPOKEN_REPLY_CONTINUED_FR, SPOKEN_UNTRUSTED_REPLY_FR } from './prompts.fr.js';
+import { AGENT_ERRORS_FR, AGENT_VOICE_ERRORS_FR } from './prompts.fr.js';
 import { ModelClients, keyRefOf, localReady, modelOnline, usableRoles, type KeyRef, type LocalModel } from './router.js';
 
 /** Demande refusée : le service est arrêté (`close`). */
@@ -29,8 +30,7 @@ export class AgentClosedError extends Error {
   }
 }
 
-/** Longest answer read aloud; the rest stays in the bubble. */
-export const SPOKEN_REPLY_MAX_CHARS = 600;
+export { SPOKEN_REPLY_MAX_CHARS, spokenReply, spokenText } from '../legba/speech.js';
 
 /** Délai d'une annulation (`agent.undo`) : un déplacement du cœur. */
 export const UNDO_TIMEOUT_MS = 15_000;
@@ -334,14 +334,8 @@ export class AgentService {
     this.opts.server.notify('agent.event', ev);
     // An error is spoken whenever the answer would be; a cancellation never is.
     if (ev.kind === 'error' && ev.code !== 'cancelled' && this.replyChannels().speak) {
-      this.speak(AGENT_VOICE_ERRORS_FR[ev.code]);
+      speakAloud(this.opts.server, speakTemplate(AGENT_VOICE_ERRORS_FR[ev.code]).text);
     }
-  }
-
-  /** Asks the core to speak `text` (`voice.reply`), bounded to the protocol's size limit. */
-  private speak(text: string): void {
-    const spoken = spokenText(text);
-    if (spoken) this.opts.server.notify('voice.reply', { text: spoken });
   }
 
   private async run(turn: RunningTurn, p: AskParams): Promise<void> {
@@ -376,8 +370,15 @@ export class AgentService {
     const { show, speak } = this.replyChannels();
     this.emit({ kind: 'done', turnId, text: result.text, conversationId: result.conversationId, show, speak });
     // Whatever the trigger: a typed request is spoken too when voice replies are on. A reply
-    // drawn from suspicious external content is shown, never read aloud verbatim.
-    if (speak) this.speak(turn.suspicious ? SPOKEN_UNTRUSTED_REPLY_FR : spokenReply(result.text));
+    // drawn from external content (this turn or earlier in the conversation) is shown, never read aloud.
+    if (speak) {
+      const spoken = speakable({
+        text: result.text,
+        speechUnsafe: result.speechUnsafe || turn.suspicious,
+        toolNames: this.registry.names(),
+      });
+      speakAloud(this.opts.server, spoken.text);
+    }
     for (const listener of this.listeners) {
       try {
         listener(turnId, result.text, p.trigger);
@@ -525,28 +526,4 @@ export class AgentService {
     if (!local || sel.residency !== 'resident' || local.state() !== 'ready') return;
     void local.load?.().catch((e: unknown) => log.warn('chargement du modèle local :', e instanceof Error ? e.name : 'erreur'));
   }
-}
-
-/**
- * Text to speak: trimmed and bounded to `MAX_REPLY_CHARS` (cut at the last space, never splitting
- * a surrogate pair). Empty: nothing to say.
- */
-export function spokenText(text: string, max = MAX_REPLY_CHARS): string {
-  const t = text.trim();
-  if (t.length <= max) return t;
-  let cut = t.slice(0, max);
-  const space = cut.lastIndexOf(' ');
-  if (space > max / 2) cut = cut.slice(0, space);
-  else if (/[\uD800-\uDBFF]$/.test(cut)) cut = cut.slice(0, -1);
-  return cut.trimEnd();
-}
-
-/**
- * Answer read aloud: at most `SPOKEN_REPLY_MAX_CHARS` (cut safely by `spokenText`), followed by a
- * pointer to the bubble when cut.
- */
-export function spokenReply(text: string): string {
-  const full = text.trim();
-  const cut = spokenText(full, SPOKEN_REPLY_MAX_CHARS);
-  return cut.length < full.length ? `${cut} ${SPOKEN_REPLY_CONTINUED_FR}` : cut;
 }

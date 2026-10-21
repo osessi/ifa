@@ -51,10 +51,15 @@ describe('openDatabase', () => {
       ['content_json', 1, null],
       ['tainted', 1, 'false'],
       ['local_only', 1, 'false'],
+      ['speech_unsafe', 1, 'false'],
     ]);
     db.raw.prepare('INSERT INTO conversations VALUES (?, ?, ?, ?)').run('c1', 1, 1, 'text');
     db.raw.prepare('INSERT INTO messages (conversation_id, ts, role, content_json) VALUES (?, ?, ?, ?)').run('c1', 1, 'user', '"a"');
-    expect(db.raw.prepare('SELECT tainted, local_only FROM messages').get()).toEqual({ tainted: 0, local_only: 0 });
+    expect(db.raw.prepare('SELECT tainted, local_only, speech_unsafe FROM messages').get()).toEqual({
+      tainted: 0,
+      local_only: 0,
+      speech_unsafe: 0,
+    });
     db.close();
   });
 

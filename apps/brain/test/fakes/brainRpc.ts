@@ -77,6 +77,8 @@ export interface BrainOptions {
   core?: Record<string, CoreFn>;
   onConfirm?: (ev: any, b: Brain) => void;
   home?: string;
+  /** Network seen by the tools (weather); default: every request fails. */
+  fetch?: typeof fetch;
   createLocal?: NonNullable<HandlerDeps['agent']>['createLocal'];
 }
 
@@ -107,9 +109,11 @@ export function brainHarness(tmp: () => string) {
           if (!model) throw new Error(`aucun faux modèle pour ${cfg.provider}/${cfg.modelId}`);
           return model;
         },
-        fetch: (async () => {
-          throw new Error('réseau interdit en test');
-        }) as typeof fetch,
+        fetch:
+          opts.fetch ??
+          ((async () => {
+            throw new Error('réseau interdit en test');
+          }) as typeof fetch),
         home,
         timeZone: 'Africa/Porto-Novo',
         ...(opts.createLocal ? { createLocal: opts.createLocal } : {}),

@@ -290,7 +290,7 @@ describe('runTurn', () => {
     const h = setup(cloud, { local, classify: 'simple' });
     // Un message réservé au local dans la conversation reprise.
     const conv = createConversation(h.db, 'text', Date.now());
-    appendMessage(h.db, conv, { message: { role: 'user', content: 'résume mes messages WhatsApp' }, ts: Date.now(), tainted: false, localOnly: true });
+    appendMessage(h.db, conv, { message: { role: 'user', content: 'résume mes messages WhatsApp' }, ts: Date.now(), tainted: false, localOnly: true, speechUnsafe: false });
     const res = await h.run('merci', { conversationId: conv });
     expect(res.status).toBe('done');
     expect(local.requests[0]!.tools.map((t) => t.name)).not.toContain(ESCALATE_TOOL);
@@ -538,7 +538,7 @@ describe('conversation', () => {
     const h = setup(new FakeModel());
     const now = Date.now();
     const conv = createConversation(h.db, 'text', now);
-    const add = (message: ChatMessage) => appendMessage(h.db, conv, { message, ts: now, tainted: false, localOnly: false });
+    const add = (message: ChatMessage) => appendMessage(h.db, conv, { message, ts: now, tainted: false, localOnly: false, speechUnsafe: false });
     for (let i = 0; i < 12; i++) {
       add({ role: 'user', content: `q${i}` });
       add({ role: 'assistant', content: '', toolCalls: [{ id: `c${i}`, name: 'time_now', args: {} }] });
@@ -550,7 +550,7 @@ describe('conversation', () => {
   });
 
   it('sanitize_drops_unanswered_calls', () => {
-    const f = { ts: 0, tainted: false, localOnly: false };
+    const f = { ts: 0, tainted: false, localOnly: false, speechUnsafe: false };
     const out = sanitizeHistory([
       { ...f, message: { role: 'tool', callId: 'x', name: 'time_now', content: '{}' } },
       { ...f, message: { role: 'user', content: 'a' } },

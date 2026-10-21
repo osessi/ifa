@@ -63,7 +63,7 @@ export const AGENT_ERRORS_FR = {
 } as const;
 
 /**
- * Errors spoken aloud (`voice.reply`): short, with no detail meant to be read on screen. A
+ * Errors spoken aloud (`legba/speech.ts`): short, with no detail meant to be read on screen. A
  * cancelled request ("Fa, stop", a newer request) is never announced.
  */
 export const AGENT_VOICE_ERRORS_FR = {

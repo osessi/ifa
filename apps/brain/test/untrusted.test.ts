@@ -282,13 +282,13 @@ describe('TurnTaint', () => {
   });
 
   it('seeded_from_history', () => {
-    const clean = { tainted: false, localOnly: false };
+    const clean = { tainted: false, localOnly: false, speechUnsafe: false };
     expect(TurnTaint.fromHistory([clean, clean], ['whatsapp'])).toMatchObject({ tainted: false, localOnly: false });
-    expect(TurnTaint.fromHistory([clean, { tainted: false, localOnly: true }], ['whatsapp'])).toMatchObject({
+    expect(TurnTaint.fromHistory([clean, { tainted: false, localOnly: true, speechUnsafe: false }], ['whatsapp'])).toMatchObject({
       tainted: false,
       localOnly: true,
     });
-    expect(TurnTaint.fromHistory([{ tainted: true, localOnly: false }, clean], ['whatsapp'])).toMatchObject({
+    expect(TurnTaint.fromHistory([{ tainted: true, localOnly: false, speechUnsafe: true }, clean], ['whatsapp'])).toMatchObject({
       tainted: true,
       localOnly: false,
     });
