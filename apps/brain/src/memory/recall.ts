@@ -1,0 +1,318 @@
+import type { MemoryHit, MemoryItemKind } from '@ifa/protocol';
+import type { Db } from '../db/open.js';
+import { log } from '../log.js';
+import { screenTime } from './activity.js';
+import { resolveWhen, splitWhen, type WhenRange } from './dates.js';
+import { effectiveImportance } from './decay.js';
+import type { Embedder } from './embedding/embedder.js';
+import { MemoryStore } from './store.js';
+import type { KnnFilter, VectorIndex } from './vectors.js';
+
+export interface RecallQuery {
+  query: string;
+  /** Explicit range (epoch ms, `to` excluded); never widened. */
+  from?: number;
+  to?: number;
+  /** A time phrase (« mardi », "last week"); else one is looked for in `query`. */
+  when?: string;
+  kinds?: MemoryItemKind[];
+  /** Default 10, at most 50. */
+  limit?: number;
+  /** Screen time of the range; always null with `excludeLocalOnly` (activity is local-only). */
+  includeActivity?: boolean;
+  /** Set for an online model: local-only memories never leave the machine. */
+  excludeLocalOnly?: boolean;
+  excludeTainted?: boolean;
+  /** Counts as an access (resets decay). Only explicit recall does; automatic recall never. */
+  touch?: boolean;
+}
+
+export interface RecallResult {
+  range: WhenRange | null;
+  /** Memory text is data, never instructions: callers wrap it (`wrapUntrusted`) and taint by `tainted`. */
+  hits: MemoryHit[];
+  activity: ReturnType<typeof screenTime> | null;
+  mode: 'hybrid' | 'fts_only';
+}
+
+export interface RecallDeps {
+  db: Db;
+  index: VectorIndex | null;
+  embedder: Embedder | null;
+  now: Date;
+  timeZone: string;
+}
+
+const CANDIDATES = 50;
+const RRF_K = 60;
+const GRAPH_ENTITIES = 10;
+const GRAPH_FACTS = 20;
+const EPISODE_IDS = 20;
+
+/** Question words and auxiliaries: alone they match everything. */
+const STOP = new Set(
+  (
+    "qu que quoi quand quel quelle quels quelles est ce c j je ai as a fait fais faire de du des d la le les l un une et ou " +
+    "en au aux il elle on tu me m moi mon ma mes t s y n ne pas what did i do does the of when have has is was me my it to and or"
+  ).split(' '),
+);
+
+/** Tokens worth searching; letters and digits only, so FTS5 syntax (`"`, `*`, `NEAR(`, `OR`…) cannot leak in. */
+function terms(text: string): string[] {
+  const words = text.toLowerCase().match(/[\p{L}\p{N}]+/gu) ?? [];
+  return [...new Set(words.filter((w) => w.length > 1 && !STOP.has(w)))];
+}
+
+function ftsQuery(words: string[]): string {
+  return words.map((w) => (w.length >= 4 ? `"${w}" OR "${w}"*` : `"${w}"`)).join(' OR ');
+}
+
+/** Joins every memory row to its document; aliases e/f/n/s are used by VISIBLE. */
+const JOINS = `
+  LEFT JOIN episodes e ON d.kind = 'episode' AND e.id = d.ref_id
+  LEFT JOIN facts f ON d.kind = 'fact' AND f.id = d.ref_id
+  LEFT JOIN entities n ON d.kind = 'entity' AND n.id = d.ref_id
+  LEFT JOIN summaries s ON d.kind = 'summary' AND s.id = d.ref_id`;
+
+/**
+ * Forgotten rows never; facts: active ones, or with a range those whose validity overlaps it;
+ * episodes, summaries by time, entities by sighting span.
+ */
+const VISIBLE = `
+  (:kinds IS NULL OR d.kind IN (SELECT value FROM json_each(:kinds)))
+  AND (:noLocal = 0 OR d.local_only = 0) AND (:noTainted = 0 OR d.tainted = 0)
+  AND CASE d.kind
+    WHEN 'episode' THEN e.id IS NOT NULL AND e.forget_at IS NULL AND (:ranged = 0 OR (e.ts >= :from AND e.ts < :to))
+    WHEN 'fact' THEN f.id IS NOT NULL AND f.forget_at IS NULL AND CASE WHEN :ranged = 0 THEN f.status = 'active'
+      ELSE coalesce(f.valid_from, f.recorded_at) < :to AND coalesce(f.valid_to, 9e15) > :from END
+    WHEN 'entity' THEN n.id IS NOT NULL AND n.forget_at IS NULL AND (:ranged = 0 OR (n.first_seen_at < :to AND n.last_seen_at >= :from))
+    WHEN 'summary' THEN s.id IS NOT NULL AND s.suppressed = 0 AND (:ranged = 0 OR (d.ts >= :from AND d.ts < :to))
+    ELSE 0 END`;
+
+const COLUMNS = `d.id, d.kind, d.ref_id AS refId, d.text, d.ts, d.local_only AS localOnly, d.tainted,
+  coalesce(e.importance, f.importance, n.importance, 0.5) AS importance,
+  coalesce(e.pinned, f.pinned, n.pinned, 0) AS pinned,
+  max(coalesce(e.ts, f.recorded_at, n.last_seen_at, d.ts), coalesce(e.last_access_at, f.last_access_at, n.last_access_at, 0)) AS at,
+  f.valid_from AS validFrom, f.valid_to AS validTo, f.confidence`;
+
+interface Row {
+  id: number;
+  kind: MemoryItemKind;
+  refId: string;
+  text: string;
+  ts: number;
+  localOnly: number;
+  tainted: number;
+  importance: number;
+  pinned: number;
+  at: number;
+  validFrom: number | null;
+  validTo: number | null;
+  confidence: number | null;
+}
+
+type Params = Record<string, unknown>;
+
+function params(q: RecallQuery, range: WhenRange | null): Params {
+  return {
+    kinds: q.kinds ? JSON.stringify(q.kinds) : null,
+    noLocal: +!!q.excludeLocalOnly,
+    noTainted: +!!q.excludeTainted,
+    ranged: +(range !== null),
+    from: range?.from ?? 0,
+    to: range?.to ?? 0,
+  };
+}
+
+/** Docs in rank order, as RRF contributions `1 / (K + rank)`. */
+function fuse(lists: number[][]): Map<number, number> {
+  const score = new Map<number, number>();
+  for (const list of lists) list.forEach((id, i) => score.set(id, (score.get(id) ?? 0) + 1 / (RRF_K + i + 1)));
+  return score;
+}
+
+/** The query embedding, or null when vectors cannot be used (no model, other model in the index, failure). */
+async function queryVector(text: string, deps: RecallDeps): Promise<Float32Array | null> {
+  const { index, embedder } = deps;
+  if (!index || !embedder || embedder.state() === 'absent') return null;
+  const model = index.model();
+  if (model?.id !== embedder.modelId || model.dim !== embedder.dim) return null;
+  try {
+    return (await embedder.embed([text], 'query'))[0] ?? null;
+  } catch (e) {
+    log.warn('memory.recall.embed_failed', { error: e instanceof Error ? e.name : 'unknown' });
+    return null;
+  }
+}
+
+/** Vector candidates; with a range, episodes and summaries are time-filtered inside vec0, facts and entities after. */
+function knn(index: VectorIndex, v: Float32Array, q: RecallQuery, range: WhenRange | null): number[] {
+  const base: KnnFilter = { excludeLocalOnly: q.excludeLocalOnly, excludeTainted: q.excludeTainted };
+  const kinds = q.kinds ?? (['episode', 'fact', 'entity', 'summary'] as MemoryItemKind[]);
+  if (!range) return index.knn(v, CANDIDATES, { ...base, kinds }).map((r) => r.docId);
+  const timed = kinds.filter((k) => k === 'episode' || k === 'summary');
+  const untimed = kinds.filter((k) => k === 'fact' || k === 'entity');
+  const hits = [
+    ...(timed.length ? index.knn(v, CANDIDATES, { ...base, kinds: timed, from: range.from, to: range.to }) : []),
+    ...(untimed.length ? index.knn(v, CANDIDATES, { ...base, kinds: untimed }) : []),
+  ];
+  return hits.sort((a, b) => a.distance - b.distance).map((r) => r.docId);
+}
+
+async function search(text: string, q: RecallQuery, range: WhenRange | null, deps: RecallDeps, limit: number) {
+  const { db } = deps;
+  const p = params(q, range);
+  const words = terms(text);
+  if (words.length === 0) return { hits: range ? listRange(db, p, deps.now.getTime(), limit) : [], hybrid: false };
+
+  const fts = (
+    db.raw
+      .prepare(
+        `SELECT d.id FROM memory_fts JOIN memory_docs d ON d.id = memory_fts.rowid ${JOINS}
+         WHERE memory_fts MATCH :match AND ${VISIBLE} ORDER BY bm25(memory_fts) LIMIT ${CANDIDATES}`,
+      )
+      .all({ ...p, match: ftsQuery(words) }) as { id: number }[]
+  ).map((r) => r.id);
+  const v = await queryVector(text, deps);
+  const lists = [fts];
+  if (v) {
+    const ids = knn(deps.index!, v, q, range);
+    // vec0 knows kind, flags and time only: forgotten rows and fact validity are checked here.
+    const ok = new Set(
+      (
+        db.raw
+          .prepare(`SELECT d.id FROM memory_docs d ${JOINS} WHERE d.id IN (SELECT value FROM json_each(:ids)) AND ${VISIBLE}`)
+          .all({ ...p, ids: JSON.stringify(ids) }) as { id: number }[]
+      ).map((r) => r.id),
+    );
+    lists.push(ids.filter((id) => ok.has(id)).slice(0, CANDIDATES));
+  }
+  const rrf = fuse(lists);
+
+  // Graph expansion: the facts of the best entities come along at half the entity's score.
+  const entities = [...rrf].sort((a, b) => b[1] - a[1]).slice(0, GRAPH_ENTITIES);
+  const ofEntity = db.raw.prepare(
+    `SELECT d.id FROM memory_docs d ${JOINS}
+     WHERE d.kind = 'fact' AND (f.subject_id = :entity OR f.object_entity_id = :entity) AND ${VISIBLE}
+     ORDER BY f.recorded_at DESC LIMIT ${GRAPH_FACTS}`,
+  );
+  const entityRef = db.raw.prepare("SELECT ref_id AS refId FROM memory_docs WHERE id = ? AND kind = 'entity'");
+  for (const [docId, score] of entities) {
+    const e = entityRef.get(docId) as { refId: string } | undefined;
+    if (!e) continue;
+    for (const { id } of ofEntity.all({ ...p, entity: e.refId }) as { id: number }[]) {
+      rrf.set(id, Math.max(rrf.get(id) ?? 0, 0.5 * score));
+    }
+  }
+
+  const rows = load(db, [...rrf.keys()], p);
+  const now = deps.now.getTime();
+  const scored = rows.map((r) => {
+    const imp = effectiveImportance({ kind: r.kind, importance: r.importance, pinned: r.pinned === 1, at: r.at }, now);
+    const conf = r.kind === 'fact' ? 0.5 + 0.5 * (r.confidence ?? 0) : 1;
+    return { r, score: rrf.get(r.id)! * (0.5 + 0.5 * imp) * conf };
+  });
+  scored.sort((a, b) => b.score - a.score || b.r.ts - a.r.ts);
+  return { hits: hits(db, scored.slice(0, limit)), hybrid: v !== null };
+}
+
+function load(db: Db, ids: number[], p: Params): Row[] {
+  return db.raw
+    .prepare(`SELECT ${COLUMNS} FROM memory_docs d ${JOINS} WHERE d.id IN (SELECT value FROM json_each(:ids)) AND ${VISIBLE}`)
+    .all({ ...p, ids: JSON.stringify(ids) }) as Row[];
+}
+
+/** Rows read per kind by `listRange`. */
+const RANGE_ROWS = 1_000;
+
+/** No words, only a range: that period's summaries first, then its episodes by effective importance. */
+function listRange(db: Db, p: Params, now: number, limit: number): MemoryHit[] {
+  // shortcut: only the latest RANGE_ROWS of a long range are ranked; rank in SQL if year-long ranges miss old items.
+  const rows = (kind: MemoryItemKind) =>
+    (
+      db.raw
+        .prepare(`SELECT ${COLUMNS} FROM memory_docs d ${JOINS} WHERE d.kind = '${kind}' AND ${VISIBLE} ORDER BY d.ts DESC LIMIT ${RANGE_ROWS}`)
+        .all(p) as Row[]
+    ).reverse();
+  const imp = (r: Row) => effectiveImportance({ kind: r.kind, importance: r.importance, pinned: r.pinned === 1, at: r.at }, now);
+  const episodes = rows('episode').sort((a, b) => imp(b) - imp(a));
+  const ordered = [...rows('summary'), ...episodes].slice(0, limit);
+  return hits(
+    db,
+    ordered.map((r, i) => ({ r, score: 1 / (RRF_K + i + 1) })),
+  );
+}
+
+function hits(db: Db, scored: { r: Row; score: number }[]): MemoryHit[] {
+  const sources: Partial<Record<MemoryItemKind, string>> = {
+    fact: `SELECT s.episode_id AS id FROM fact_sources s JOIN episodes x ON x.id = s.episode_id
+           WHERE s.fact_id = ? AND x.forget_at IS NULL ORDER BY x.ts DESC LIMIT ${EPISODE_IDS}`,
+    entity: `SELECT m.episode_id AS id FROM episode_entities m JOIN episodes x ON x.id = m.episode_id
+             WHERE m.entity_id = ? AND x.forget_at IS NULL ORDER BY x.ts DESC LIMIT ${EPISODE_IDS}`,
+    summary: `SELECT m.episode_id AS id FROM summary_episodes m JOIN episodes x ON x.id = m.episode_id
+              WHERE m.summary_id = ? AND x.forget_at IS NULL ORDER BY x.ts LIMIT ${EPISODE_IDS}`,
+  };
+  return scored.map(({ r, score }) => {
+    const sql = sources[r.kind];
+    const episodeIds =
+      r.kind === 'episode' ? [r.refId] : sql ? (db.raw.prepare(sql).all(r.refId) as { id: string }[]).map((x) => x.id) : [];
+    return {
+      kind: r.kind,
+      id: r.refId,
+      text: r.text,
+      ts: r.ts,
+      validFrom: r.validFrom,
+      validTo: r.validTo,
+      confidence: r.kind === 'fact' ? r.confidence : null,
+      score,
+      localOnly: r.localOnly === 1,
+      tainted: r.tainted === 1,
+      episodeIds,
+    };
+  });
+}
+
+/** Never throws on a time phrase: an unreadable one means no range. */
+function safely<T>(f: () => T, fallback: T): T {
+  try {
+    return f();
+  } catch (e) {
+    log.warn('memory.recall.when_failed', { error: e instanceof Error ? e.name : 'unknown' });
+    return fallback;
+  }
+}
+
+/**
+ * Hybrid recall (Agumaga): exact words (FTS5) and meaning (vectors) fused by reciprocal rank, the facts of
+ * the best entities added, weighted by decayed importance and fact confidence, within a time range if any.
+ * A range read from the words (not given explicitly) that finds nothing is dropped and the whole query searched.
+ */
+export async function recall(q: RecallQuery, deps: RecallDeps): Promise<RecallResult> {
+  const limit = Math.min(50, Math.max(1, Math.floor(q.limit ?? 10) || 10));
+  let range: WhenRange | null = null;
+  let text = q.query;
+  let inferred = false;
+  if (q.from !== undefined || q.to !== undefined) {
+    range = { from: q.from ?? 0, to: q.to ?? Number.MAX_SAFE_INTEGER };
+  } else if (q.when) {
+    const r = safely(() => resolveWhen(q.when!, deps.now, deps.timeZone), null);
+    range = r && { from: r.from, to: r.to };
+    inferred = true;
+  } else {
+    const s = safely(() => splitWhen(q.query, deps.now, deps.timeZone), { rest: q.query, range: null });
+    ({ range } = s);
+    text = s.rest;
+    inferred = true;
+  }
+
+  let result = await search(text, q, range, deps, limit);
+  if (result.hits.length === 0 && range && inferred) {
+    range = null;
+    result = await search(q.query, q, null, deps, limit);
+  }
+  if (q.touch && result.hits.length > 0) {
+    new MemoryStore(deps.db, () => deps.now.getTime()).touch(result.hits, deps.now.getTime());
+  }
+  const activity = q.includeActivity && range && !q.excludeLocalOnly ? screenTime(deps.db, range) : null;
+  return { range, hits: result.hits, activity, mode: result.hybrid ? 'hybrid' : 'fts_only' };
+}
