@@ -17,7 +17,7 @@ pub mod macos;
 
 pub use runner::{CmdOutput, CommandRunner, RecordingRunner, SystemRunner};
 pub use signals::{
-    quiet_verdict, FakeSignals, PowerCallback, PowerEvent, QuietRaw, QuietSignals, Rect,
+    quiet_verdict, Display, FakeSignals, PowerCallback, PowerEvent, QuietRaw, QuietSignals, Rect,
     SignalsGuard, SystemSignals, WindowBounds, DEFAULT_QUIET_APPS,
 };
 pub use unsupported::{BasicHardware, UnsupportedBiometric, UnsupportedSignals, UnsupportedSystem};

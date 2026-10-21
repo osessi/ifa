@@ -1,57 +1,127 @@
-//! Power and lock events (NSWorkspace and distributed notifications) and the quiet-moment
+//! Power and lock events (NSWorkspace and the distributed notification center) and the quiet-moment
 //! probe. Every call here is prompt-free: device and process *status* reads only (CoreMediaIO,
 //! CoreAudio), window bounds and owner pid (never names or contents), running bundle ids.
 
 use std::ffi::c_void;
 use std::panic::{catch_unwind, AssertUnwindSafe};
 use std::ptr::NonNull;
+use std::sync::mpsc::{sync_channel, SyncSender};
 use std::sync::Arc;
+use std::time::Duration;
 
 use block2::RcBlock;
 use core_foundation::array::{CFArray, CFArrayRef};
 use core_foundation::base::{CFType, TCFType};
 use core_foundation::dictionary::{CFDictionary, CFDictionaryRef};
 use core_foundation::number::CFNumber;
-use core_foundation::string::CFString;
+use core_foundation::string::{CFString, CFStringRef};
 use objc2::rc::Retained;
 use objc2::runtime::{AnyObject, ProtocolObject};
+use objc2::{sel, MainThreadMarker};
 use objc2_app_kit::{
-    NSWorkspace, NSWorkspaceDidWakeNotification, NSWorkspaceWillSleepNotification,
+    NSScreen, NSWorkspace, NSWorkspaceDidWakeNotification, NSWorkspaceWillSleepNotification,
 };
 use objc2_foundation::{
-    NSDistributedNotificationCenter, NSNotification, NSNotificationCenter, NSObjectProtocol,
-    NSOperatingSystemVersion, NSProcessInfo, NSString,
+    ns_string, NSNotification, NSNotificationCenter, NSNumber, NSObjectProtocol,
+    NSOperatingSystemVersion, NSProcessInfo,
 };
 
-use crate::{PowerCallback, PowerEvent, QuietRaw, Rect, Result, SignalsGuard, SystemSignals};
+use crate::{
+    Display, PowerCallback, PowerEvent, QuietRaw, Rect, Result, SignalsGuard, SystemSignals,
+};
 
 pub struct MacSignals;
 
+type Callback = Arc<dyn Fn(PowerEvent) + Send + Sync>;
 type Token = Retained<ProtocolObject<dyn NSObjectProtocol>>;
 
-struct Observers(Vec<(Retained<NSNotificationCenter>, Token)>);
+const SCREEN_LOCKED: &str = "com.apple.screenIsLocked";
+const SCREEN_UNLOCKED: &str = "com.apple.screenIsUnlocked";
 
-// SAFETY: NSNotificationCenter is documented thread-safe; the tokens are only handed back to
-// `removeObserver:` on their own center.
+/// Calls the callback, never letting a panic unwind into the framework caller (an abort).
+fn deliver(cb: &Callback, event: PowerEvent) {
+    if catch_unwind(AssertUnwindSafe(|| cb(event))).is_err() {
+        log::error!("power event callback panicked ({event:?})");
+    }
+}
+
+type CFNotificationCallback =
+    extern "C" fn(*mut c_void, *mut c_void, CFStringRef, *const c_void, CFDictionaryRef);
+
+/// `CFNotificationSuspensionBehaviorDeliverImmediately`: delivered even while Ifa is not the
+/// active app (it rarely is when the owner locks the screen).
+const DELIVER_IMMEDIATELY: isize = 4;
+
+#[link(name = "CoreFoundation", kind = "framework")]
+extern "C" {
+    fn CFNotificationCenterGetDistributedCenter() -> *mut c_void;
+    fn CFNotificationCenterAddObserver(
+        center: *mut c_void,
+        observer: *const c_void,
+        callback: CFNotificationCallback,
+        name: CFStringRef,
+        object: *const c_void,
+        suspension_behavior: isize,
+    );
+    fn CFNotificationCenterRemoveEveryObserver(center: *mut c_void, observer: *const c_void);
+}
+
+extern "C" fn on_screen_lock(
+    _center: *mut c_void,
+    observer: *mut c_void,
+    name: CFStringRef,
+    _object: *const c_void,
+    _info: CFDictionaryRef,
+) {
+    if observer.is_null() || name.is_null() {
+        return;
+    }
+    // SAFETY: `observer` is the boxed callback of a live `Observers` (removed before it drops);
+    // `name` is a valid CFString for the duration of the call.
+    let (cb, name) = unsafe {
+        (
+            &*(observer as *const Callback),
+            CFString::wrap_under_get_rule(name).to_string(),
+        )
+    };
+    match name.as_str() {
+        SCREEN_LOCKED => deliver(cb, PowerEvent::Lock),
+        SCREEN_UNLOCKED => deliver(cb, PowerEvent::Unlock),
+        _ => {}
+    }
+}
+
+struct Observers {
+    workspace: Vec<(Retained<NSNotificationCenter>, Token)>,
+    /// Observer pointer of the distributed-center registrations.
+    lock_cb: Box<Callback>,
+}
+
+// SAFETY: NSNotificationCenter and CFNotificationCenter are documented thread-safe; tokens and
+// the observer pointer are only handed back to their own center for removal.
 unsafe impl Send for Observers {}
 
 impl Drop for Observers {
     fn drop(&mut self) {
-        for (center, token) in &self.0 {
+        for (center, token) in &self.workspace {
             // SAFETY: `token` was returned by `addObserverForName:…` on this center.
             unsafe { center.removeObserver(AsRef::<AnyObject>::as_ref(&**token)) };
         }
+        // SAFETY: removes the registrations made with this observer pointer, before the box
+        // it points to is freed.
+        unsafe {
+            CFNotificationCenterRemoveEveryObserver(
+                CFNotificationCenterGetDistributedCenter(),
+                &*self.lock_cb as *const Callback as *const c_void,
+            )
+        };
     }
 }
 
 impl SystemSignals for MacSignals {
     fn subscribe(&self, on_event: PowerCallback) -> Result<SignalsGuard> {
-        let cb: Arc<dyn Fn(PowerEvent) + Send + Sync> = on_event.into();
+        let cb: Callback = on_event.into();
         let workspace = NSWorkspace::sharedWorkspace().notificationCenter();
-        let distributed: Retained<NSNotificationCenter> =
-            Retained::into_super(NSDistributedNotificationCenter::defaultCenter());
-        let locked = NSString::from_str("com.apple.screenIsLocked");
-        let unlocked = NSString::from_str("com.apple.screenIsUnlocked");
         // SAFETY: framework-provided notification name constants.
         let (sleep, wake) = unsafe {
             (
@@ -59,24 +129,34 @@ impl SystemSignals for MacSignals {
                 NSWorkspaceDidWakeNotification,
             )
         };
-        let wanted = [
-            (&workspace, sleep, PowerEvent::Sleep),
-            (&workspace, wake, PowerEvent::Wake),
-            (&distributed, &*locked, PowerEvent::Lock),
-            (&distributed, &*unlocked, PowerEvent::Unlock),
-        ];
-        let mut observers = Observers(Vec::new());
-        for (center, name, event) in wanted {
+        let mut observers = Observers {
+            workspace: Vec::new(),
+            lock_cb: Box::new(cb.clone()),
+        };
+        for (name, event) in [(sleep, PowerEvent::Sleep), (wake, PowerEvent::Wake)] {
             let cb = cb.clone();
-            // A panic must not unwind through the Objective-C caller (that would abort).
-            let block = RcBlock::new(move |_: NonNull<NSNotification>| {
-                let _ = catch_unwind(AssertUnwindSafe(|| cb(event)));
-            });
+            let block = RcBlock::new(move |_: NonNull<NSNotification>| deliver(&cb, event));
             // SAFETY: no object filter; nil queue runs the block on the posting (main) thread.
             let token = unsafe {
-                center.addObserverForName_object_queue_usingBlock(Some(name), None, None, &block)
+                workspace.addObserverForName_object_queue_usingBlock(Some(name), None, None, &block)
             };
-            observers.0.push((center.clone(), token));
+            observers.workspace.push((workspace.clone(), token));
+        }
+        let observer = &*observers.lock_cb as *const Callback as *const c_void;
+        for name in [SCREEN_LOCKED, SCREEN_UNLOCKED] {
+            let name = CFString::new(name);
+            // SAFETY: `observer` stays valid until `Observers` removes it; the center copies
+            // `name`. Delivered on the main thread's run loop.
+            unsafe {
+                CFNotificationCenterAddObserver(
+                    CFNotificationCenterGetDistributedCenter(),
+                    observer,
+                    on_screen_lock,
+                    name.as_concrete_TypeRef(),
+                    std::ptr::null(),
+                    DELIVER_IMMEDIATELY,
+                )
+            };
         }
         Ok(SignalsGuard::new(move || drop(observers)))
     }
@@ -285,7 +365,9 @@ const ON_SCREEN_ONLY: u32 = 1 << 0;
 const EXCLUDE_DESKTOP_ELEMENTS: u32 = 1 << 4;
 
 /// Bounds of the first (frontmost) layer-0 on-screen window owned by `pid`. Reads only the
-/// layer, owner pid and bounds keys, which need no screen-recording permission.
+/// layer, owner pid and bounds keys, which need no screen-recording permission. Limits: a
+/// full-screen app whose front window is not at layer 0, or whose topmost window is a small
+/// palette, reads as not full screen.
 fn front_window(pid: i32) -> Option<Rect> {
     // SAFETY: create-rule CFArray of CFDictionary, or null.
     let raw = unsafe { CGWindowListCopyWindowInfo(ON_SCREEN_ONLY | EXCLUDE_DESKTOP_ELEMENTS, 0) };
@@ -319,7 +401,72 @@ fn front_window(pid: i32) -> Option<Rect> {
     })
 }
 
-fn displays() -> Vec<Rect> {
+#[link(name = "System")]
+extern "C" {
+    static _dispatch_main_q: u8;
+    fn dispatch_async_f(
+        queue: *const c_void,
+        context: *mut c_void,
+        work: extern "C" fn(*mut c_void),
+    );
+}
+
+type Insets = Vec<(u32, f64)>;
+
+/// Top safe-area inset of each screen, by display id. `NSScreen` is main-thread only.
+fn read_insets(mtm: MainThreadMarker) -> Insets {
+    NSScreen::screens(mtm)
+        .iter()
+        .filter_map(|screen| {
+            let id = screen
+                .deviceDescription()
+                .objectForKey(ns_string!("NSScreenNumber"))?
+                .downcast::<NSNumber>()
+                .ok()?
+                .unsignedIntValue();
+            // `safeAreaInsets` exists from macOS 12; earlier Macs have no notch.
+            let top = if screen.respondsToSelector(sel!(safeAreaInsets)) {
+                screen.safeAreaInsets().top
+            } else {
+                0.0
+            };
+            Some((id, top))
+        })
+        .collect()
+}
+
+extern "C" fn read_insets_on_main(context: *mut c_void) {
+    // SAFETY: `context` is the sender boxed by `top_insets`, handed over exactly once.
+    let tx = unsafe { Box::from_raw(context as *mut SyncSender<Insets>) };
+    let insets = catch_unwind(|| MainThreadMarker::new().map(read_insets))
+        .ok()
+        .flatten();
+    let _ = tx.send(insets.unwrap_or_default());
+}
+
+/// Insets read on the main thread (directly, or through the main queue with a short wait);
+/// empty if the main thread does not answer in time.
+fn top_insets() -> Insets {
+    if let Some(mtm) = MainThreadMarker::new() {
+        return read_insets(mtm);
+    }
+    let (tx, rx) = sync_channel(1);
+    let context = Box::into_raw(Box::new(tx)) as *mut c_void;
+    // SAFETY: the main queue object is a process-wide static; `context` is consumed once by
+    // `read_insets_on_main`.
+    unsafe {
+        dispatch_async_f(
+            std::ptr::addr_of!(_dispatch_main_q).cast(),
+            context,
+            read_insets_on_main,
+        )
+    };
+    rx.recv_timeout(Duration::from_millis(500))
+        .unwrap_or_default()
+}
+
+fn displays() -> Vec<Display> {
+    let insets = top_insets();
     let mut ids = [0u32; 32];
     let mut count = 0u32;
     // SAFETY: buffer of `ids.len()` display ids.
@@ -331,11 +478,17 @@ fn displays() -> Vec<Rect> {
         .map(|&d| {
             // SAFETY: plain value call on an active display id.
             let b = unsafe { CGDisplayBounds(d) };
-            Rect {
-                x: b.x,
-                y: b.y,
-                width: b.width,
-                height: b.height,
+            Display {
+                bounds: Rect {
+                    x: b.x,
+                    y: b.y,
+                    width: b.width,
+                    height: b.height,
+                },
+                top_inset: insets
+                    .iter()
+                    .find(|(id, _)| *id == d)
+                    .map_or(0.0, |(_, top)| *top),
             }
         })
         .collect()

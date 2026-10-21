@@ -31,12 +31,22 @@ pub struct Rect {
 /// Bounds of the frontmost app's front window.
 pub type WindowBounds = Rect;
 
-/// Raw probe readings; `quiet_verdict` turns them into `QuietSignals`.
+/// An active display and its top safe-area inset (the camera housing on notched MacBooks,
+/// 0 elsewhere); a full-screen window starts below the inset.
+#[derive(Debug, Clone, Copy, PartialEq, Default)]
+pub struct Display {
+    pub bounds: Rect,
+    pub top_inset: f64,
+}
+
+/// Raw probe readings; `quiet_verdict` turns them into `QuietSignals`. A reading that fails
+/// is left at its default (false, empty or `None`): by design a failed probe never makes the
+/// moment quiet.
 #[derive(Debug, Clone, PartialEq, Default)]
 pub struct QuietRaw {
     pub camera_running: bool,
     pub front_window: Option<WindowBounds>,
-    pub displays: Vec<Rect>,
+    pub displays: Vec<Display>,
     pub running_bundles: Vec<String>,
     /// `None`: no prompt-free way to tell on this system.
     pub mic_in_use_by_other: Option<bool>,
@@ -67,9 +77,10 @@ pub const DEFAULT_QUIET_APPS: [&str; 7] = [
 /// Edge tolerance, in points, for a window to count as covering a display.
 const FULLSCREEN_SLACK: f64 = 2.0;
 
-fn covers(w: &Rect, d: &Rect) -> bool {
+fn covers(w: &Rect, display: &Display) -> bool {
+    let d = &display.bounds;
     w.x <= d.x + FULLSCREEN_SLACK
-        && w.y <= d.y + FULLSCREEN_SLACK
+        && w.y <= d.y + display.top_inset.max(0.0) + FULLSCREEN_SLACK
         && w.x + w.width >= d.x + d.width - FULLSCREEN_SLACK
         && w.y + w.height >= d.y + d.height - FULLSCREEN_SLACK
 }

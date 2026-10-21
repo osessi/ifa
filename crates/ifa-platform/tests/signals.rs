@@ -3,7 +3,7 @@
 use std::sync::{Arc, Mutex};
 
 use ifa_platform::{
-    quiet_verdict, FakeSignals, PowerEvent, QuietRaw, QuietSignals, Rect, SystemSignals,
+    quiet_verdict, Display, FakeSignals, PowerEvent, QuietRaw, QuietSignals, Rect, SystemSignals,
     UnsupportedSignals, DEFAULT_QUIET_APPS,
 };
 
@@ -16,7 +16,18 @@ fn rect(x: f64, y: f64, width: f64, height: f64) -> Rect {
     }
 }
 
+fn flat(bounds: Rect) -> Display {
+    Display {
+        bounds,
+        top_inset: 0.0,
+    }
+}
+
 fn fullscreen(window: Rect, displays: Vec<Rect>) -> bool {
+    fullscreen_on(window, displays.into_iter().map(flat).collect())
+}
+
+fn fullscreen_on(window: Rect, displays: Vec<Display>) -> bool {
     let raw = QuietRaw {
         front_window: Some(window),
         displays,
@@ -45,11 +56,40 @@ fn fullscreen_detected_from_bounds() {
     ));
     // No front window, or no display known.
     let raw = QuietRaw {
-        displays: vec![main],
+        displays: vec![flat(main)],
         ..QuietRaw::default()
     };
     assert!(!quiet_verdict(&raw, &[]).fullscreen);
     assert!(!fullscreen(main, vec![]));
+}
+
+#[test]
+fn fullscreen_on_notched_display_starts_below_the_inset() {
+    // 14-inch MacBook Pro: full-screen apps sit below the 32 pt camera housing.
+    let notched = Display {
+        bounds: rect(0.0, 0.0, 1512.0, 982.0),
+        top_inset: 32.0,
+    };
+    assert!(fullscreen_on(rect(0.0, 32.0, 1512.0, 950.0), vec![notched]));
+    assert!(fullscreen_on(rect(0.0, 0.0, 1512.0, 982.0), vec![notched]));
+    // Still every other edge within 2 pt, and nothing lower than the inset.
+    assert!(!fullscreen_on(
+        rect(0.0, 32.0, 1512.0, 900.0),
+        vec![notched]
+    ));
+    assert!(!fullscreen_on(
+        rect(0.0, 32.0, 1400.0, 950.0),
+        vec![notched]
+    ));
+    assert!(!fullscreen_on(
+        rect(0.0, 60.0, 1512.0, 922.0),
+        vec![notched]
+    ));
+    // The same window on a display without a notch is below the menu bar: not full screen.
+    assert!(!fullscreen(
+        rect(0.0, 32.0, 1512.0, 950.0),
+        vec![rect(0.0, 0.0, 1512.0, 982.0)]
+    ));
 }
 
 #[test]
@@ -81,7 +121,7 @@ fn no_signal_is_not_quiet() {
     let apps: Vec<String> = DEFAULT_QUIET_APPS.iter().map(|s| s.to_string()).collect();
     let raw = QuietRaw {
         running_bundles: vec!["com.apple.finder".into()],
-        displays: vec![rect(0.0, 0.0, 1440.0, 900.0)],
+        displays: vec![flat(rect(0.0, 0.0, 1440.0, 900.0))],
         front_window: Some(rect(100.0, 100.0, 800.0, 600.0)),
         ..QuietRaw::default()
     };

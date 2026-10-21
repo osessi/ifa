@@ -17,7 +17,8 @@ fn owner_quiet_probe_prints() {
     println!("verdict: {:?}", ifa_platform::quiet_verdict(&raw, &apps));
 }
 
-/// Lock the screen and unlock it within 60 s.
+/// Lock the screen and unlock it within 60 s. Task 18 repeats this with the real app in the
+/// background (events must arrive while Ifa is not the active app).
 #[cfg(target_os = "macos")]
 fn owner_lock_unlock_events() {
     use std::sync::{Arc, Mutex};

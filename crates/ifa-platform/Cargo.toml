@@ -9,13 +9,14 @@ description = "Contrôle du système, déverrouillage biométrique et sonde mat�
 serde = { version = "1", features = ["derive"] }
 thiserror = "2"
 regex = "1"
+log = "0.4"
 
 [target.'cfg(target_os = "macos")'.dependencies]
 libc = "0.2"
 block2 = "0.6"
 objc2 = "0.6"
 objc2-foundation = { version = "0.3", features = ["NSBundle", "NSError", "NSFileManager", "NSString", "NSURL", "NSValue"] }
-objc2-app-kit = { version = "0.3", default-features = false, features = ["std", "NSWorkspace", "NSRunningApplication", "libc"] }
+objc2-app-kit = { version = "0.3", default-features = false, features = ["std", "NSWorkspace", "NSRunningApplication", "NSScreen", "NSGraphics", "libc"] }
 objc2-local-authentication = { version = "0.3", features = ["LAContext", "block2"] }
 objc2-uniform-type-identifiers = { version = "0.3", features = ["UTType"] }
 core-foundation = "0.10"
