@@ -837,7 +837,7 @@ fn utterances_go_to_the_bubble_window_only() {
     assert_eq!(voice_event_windows(&utterance), [BUBBLE_WINDOW]);
     assert_eq!(
         voice_event_windows(&state(StateName::Idle, None)),
-        [ORB_WINDOW, SETTINGS_WINDOW]
+        [ORB_WINDOW, SETTINGS_WINDOW, SETUP_WINDOW]
     );
     for other in [
         VoiceEventDto::Rejected { score: 0.1 },

@@ -57,6 +57,7 @@
     "allow-credentials-list",
     "allow-memory-open",
     "allow-memory-stats",
-    "allow-memory-lock-set"
+    "allow-memory-lock-set",
+    "allow-setup-open"
   ]
 }

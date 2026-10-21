@@ -185,15 +185,15 @@ pub async fn models_local_library(supervisor: State<'_, Supervisor>) -> Result<V
     call(&supervisor, "models.local.library", json!({})).await
 }
 
-/// Téléchargement demandé par l'utilisateur dans les réglages (jamais ailleurs) ; le cerveau
-/// valide la référence.
+/// Téléchargement demandé par l'utilisateur dans les réglages ou l'assistant (jamais ailleurs) ;
+/// le cerveau valide la référence.
 #[tauri::command]
 pub async fn models_local_download(
     window: tauri::Window,
     supervisor: State<'_, Supervisor>,
     params: Value,
 ) -> Result<Value, String> {
-    check_window(window.label(), &[SETTINGS_LABEL])?;
+    check_window(window.label(), &[SETTINGS_LABEL, SETUP_LABEL])?;
     if !params.is_object() {
         return Err("référence invalide".into());
     }
@@ -206,7 +206,7 @@ pub async fn models_local_cancel(
     supervisor: State<'_, Supervisor>,
     id: String,
 ) -> Result<bool, String> {
-    check_window(window.label(), &[SETTINGS_LABEL])?;
+    check_window(window.label(), &[SETTINGS_LABEL, SETUP_LABEL])?;
     Ok(ok_flag(
         &call(&supervisor, "models.local.cancel", json!({ "id": id })).await?,
     ))
@@ -408,6 +408,7 @@ fn open_configured_at(app: &AppHandle, label: &str, url: Option<String>) -> Resu
                 .map_err(|e| e.to_string())?
         }
     };
+    crate::setup::place(&window);
     window.show().map_err(|e| e.to_string())?;
     window.set_focus().map_err(|e| e.to_string())
 }
@@ -528,8 +529,8 @@ pub async fn agent_shortcut_set(
     Ok(())
 }
 
-/// Une fois le cerveau prêt (première fois) : raccourci enregistré et, tant qu'aucun
-/// préréglage n'est choisi, ouverture des réglages sur l'onglet « Modèles » (accueil).
+/// Une fois le cerveau prêt (première fois) : raccourci enregistré, puis l'assistant de
+/// configuration tant qu'il n'est pas terminé (`setup::sync_on_ready`).
 pub async fn sync_on_ready(app: AppHandle) {
     let supervisor = app.state::<Supervisor>();
     let get = |key: &'static str| {
@@ -554,15 +555,7 @@ pub async fn sync_on_ready(app: AppHandle) {
             Err(e) => log::warn!("lecture du raccourci de saisie impossible : {e}"),
         }
     }
-    match get("models.preset").await {
-        Ok(Value::Null) => {
-            if let Err(e) = open_settings(&app) {
-                log::warn!("ouverture des réglages impossible : {e}");
-            }
-        }
-        Ok(_) => {}
-        Err(e) => log::warn!("lecture du préréglage impossible : {e}"),
-    }
+    crate::setup::sync_on_ready(&app).await;
 }
 
 #[cfg(test)]

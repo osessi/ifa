@@ -14,6 +14,7 @@ pub mod endpoints;
 pub mod memory_cmd;
 pub mod protected;
 pub mod screen_api;
+pub mod setup;
 pub mod voice;
 pub mod window;
 
@@ -205,6 +206,12 @@ fn check_settings_window(label: &str) -> Result<(), String> {
     agent::check_window(label, &[agent::SETTINGS_LABEL])
 }
 
+/// Keys, permission status and the permission prompt on the owner's click: also from the setup
+/// assistant (which shows no model output either).
+fn check_settings_or_setup_window(label: &str) -> Result<(), String> {
+    agent::check_window(label, &[agent::SETTINGS_LABEL, agent::SETUP_LABEL])
+}
+
 fn check_denied_apps_window(label: &str) -> Result<(), String> {
     check_settings_window(label)
 }
@@ -336,7 +343,7 @@ async fn provider_key_set(
     // désactivée ; même activée, la trace ne porte que le nom de la commande).
     key: Zeroizing<String>,
 ) -> Result<(), String> {
-    check_settings_window(window.label())?;
+    check_settings_or_setup_window(window.label())?;
     let vault = vault.0.clone();
     let entry = tauri::async_runtime::spawn_blocking(move || {
         core_api::set_provider_key(vault.as_ref(), &provider, &key)
@@ -471,19 +478,19 @@ fn screen_permissions(
     window: tauri::Window,
     core: State<'_, Arc<core_api::CoreApi>>,
 ) -> Result<ifa_screen::PermissionStatus, String> {
-    check_settings_window(window.label())?;
+    check_settings_or_setup_window(window.label())?;
     Ok(core.screen().permissions_status())
 }
 
 /// The only path to a macOS permission prompt: the owner's click on « Autoriser » in the
-/// settings window. Runs on the main thread (synchronous command).
+/// settings or setup window. Runs on the main thread (synchronous command).
 #[tauri::command]
 fn screen_request_permission(
     window: tauri::Window,
     core: State<'_, Arc<core_api::CoreApi>>,
     p: ifa_screen::Permission,
 ) -> Result<(), String> {
-    check_settings_window(window.label())?;
+    check_settings_or_setup_window(window.label())?;
     core.screen().request_permission(p);
     Ok(())
 }
@@ -495,7 +502,7 @@ fn screen_open_settings(
     core: State<'_, Arc<core_api::CoreApi>>,
     p: ifa_screen::Permission,
 ) -> Result<(), String> {
-    check_settings_window(window.label())?;
+    check_settings_or_setup_window(window.label())?;
     core.screen().open_settings(p);
     Ok(())
 }
@@ -675,6 +682,7 @@ pub fn run() {
             // Supervisor::spawn a besoin du runtime tokio de Tauri.
             let autostart_synced = Arc::new(AtomicBool::new(false));
             app.manage(agent::TextShortcut::default());
+            app.manage(setup::SetupCompleted::default());
             if let Err(e) = agent::register_text_shortcut(&handle, agent::DEFAULT_TEXT_SHORTCUT) {
                 log::warn!("raccourci de saisie non enregistré : {e}");
             }
@@ -787,6 +795,10 @@ pub fn run() {
             agent::bubble_show,
             agent::bubble_hide,
             agent::settings_open,
+            setup::setup_open,
+            setup::setup_state,
+            setup::setup_set,
+            setup::setup_complete,
             denied_apps_set,
             denied_apps_get,
             custom_providers_set,
@@ -837,7 +849,8 @@ pub fn run() {
             memory_cmd::memory_export,
             memory_cmd::memory_lock_set
         ])
-        // Fermer la fenêtre d'enrôlement l'annule (la voix repart avec l'ancienne empreinte).
+        // Fermer la fenêtre d'enrôlement (ou l'assistant) l'annule (la voix repart avec
+        // l'ancienne empreinte).
         .on_window_event(|window, event| {
             // Closing the memory window relocks the memory.
             if window.label() == memory_cmd::MEMORY_LABEL && matches!(event, WindowEvent::Destroyed)
@@ -849,7 +862,9 @@ pub fn run() {
                     lock.clear();
                 }
             }
-            if window.label() == voice::ENROLL_WINDOW && matches!(event, WindowEvent::Destroyed) {
+            let enrolling_window =
+                window.label() == voice::ENROLL_WINDOW || window.label() == agent::SETUP_LABEL;
+            if enrolling_window && matches!(event, WindowEvent::Destroyed) {
                 if let Some(hub) = window.app_handle().try_state::<VoiceHub>() {
                     hub.enroll_cancel();
                 }
@@ -951,6 +966,19 @@ mod tests {
         for label in ["orb", "ask", "settings", "enroll", ""] {
             assert!(check_screen_stop_window(label).is_err(), "{label}");
         }
+    }
+
+    #[test]
+    fn keys_and_permissions_from_settings_or_setup_only() {
+        for label in ["settings", "setup"] {
+            assert!(check_settings_or_setup_window(label).is_ok(), "{label}");
+        }
+        for label in ["orb", "bubble", "ask", "enroll", "memory", ""] {
+            assert!(check_settings_or_setup_window(label).is_err(), "{label}");
+        }
+        // The rest of the settings window's commands stay there.
+        assert!(check_settings_window("setup").is_err());
+        assert!(check_settings_write("setup", "models.roles").is_err());
     }
 
     #[test]
@@ -1123,6 +1151,7 @@ mod tests {
                         "memory_open",
                         "memory_stats",
                         "memory_lock_set",
+                        "setup_open",
                     ],
                 ),
             ),
@@ -1148,6 +1177,7 @@ mod tests {
                     ],
                 ),
             ),
+            ("setup", setup::capability_permissions()),
             (
                 "enroll",
                 with(
@@ -1175,9 +1205,9 @@ mod tests {
                 assert!(!p.contains("allow-emit"), "{}: {p}", path.display());
             }
             if perms.iter().any(|p| p.starts_with("allow-voice-enroll-")) {
-                assert_eq!(
-                    windows,
-                    [voice::ENROLL_WINDOW],
+                // The setup window enrolls only before setup is completed (`setup::check_enroll_window`).
+                assert!(
+                    windows == [voice::ENROLL_WINDOW] || windows == [agent::SETUP_LABEL],
                     "commandes d'enrôlement hors de sa fenêtre"
                 );
             }

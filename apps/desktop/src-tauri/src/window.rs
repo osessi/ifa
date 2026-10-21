@@ -214,6 +214,148 @@ fn place_with(
         .map_err(|e| e.to_string())
 }
 
+/// Area the orb and Legba's bubble at its tallest can cover (wherever `anchor_near_orb` puts it,
+/// whatever its height when shown), plus `NEAR_ORB_MARGIN`, in screen logical coordinates.
+// shortcut: same geometry as step 8's `graph_keepout` (unclipped); use it once step 8 is merged.
+pub fn orb_keepout(orb: Rect, monitor: Rect) -> Rect {
+    use crate::agent::{BUBBLE_MAX_HEIGHT, BUBBLE_MIN_HEIGHT, BUBBLE_WIDTH};
+    let at = |h| {
+        anchor_near_orb(
+            orb,
+            (BUBBLE_WIDTH, h),
+            monitor,
+            NEAR_ORB_MARGIN,
+            BUBBLE_MAX_HEIGHT,
+        )
+    };
+    // The bubble's top is fixed when shown and moves up as its first height grows.
+    let (bx, top) = at(BUBBLE_MAX_HEIGHT);
+    let (_, low) = at(BUBBLE_MIN_HEIGHT);
+    let m = i64::from(NEAR_ORB_MARGIN);
+    let left = i64::from(orb.x).min(i64::from(bx)) - m;
+    let right =
+        (i64::from(orb.x) + i64::from(orb.width)).max(i64::from(bx) + i64::from(BUBBLE_WIDTH)) + m;
+    let upper = i64::from(orb.y).min(i64::from(top)) - m;
+    let lower = (i64::from(orb.y) + i64::from(orb.height))
+        .max(i64::from(low) + i64::from(BUBBLE_MAX_HEIGHT))
+        + m;
+    Rect {
+        x: left as i32,
+        y: upper as i32,
+        width: (right - left) as u32,
+        height: (lower - upper) as u32,
+    }
+}
+
+fn clear_of(pos: (f64, f64), size: (f64, f64), k: Rect) -> bool {
+    let (kx, ky) = (f64::from(k.x), f64::from(k.y));
+    pos.0 >= kx + f64::from(k.width)
+        || pos.0 + size.0 <= kx
+        || pos.1 >= ky + f64::from(k.height)
+        || pos.1 + size.1 <= ky
+}
+
+/// Position of a window of `size` in `work`: centred if that is clear of `keepout`; else centred
+/// on the side of `work` opposite the keep-out (left/right first, then top/bottom), `margin` from
+/// the edges; if nothing fits, the corner farthest from the keep-out.
+pub fn place_clear_of(keepout: Rect, size: (f64, f64), work: Rect, margin: f64) -> (f64, f64) {
+    let (w, h) = size;
+    let (wx, wy) = (f64::from(work.x), f64::from(work.y));
+    let (ww, wh) = (f64::from(work.width), f64::from(work.height));
+    let centre = (wx + (ww - w) / 2.0, wy + (wh - h) / 2.0);
+    if clear_of(centre, size, keepout) {
+        return centre;
+    }
+    let (kx, ky) = (f64::from(keepout.x), f64::from(keepout.y));
+    let (kw, kh) = (f64::from(keepout.width), f64::from(keepout.height));
+    let (left, top) = (wx + margin, wy + margin);
+    let (right, bottom) = (wx + ww - margin, wy + wh - margin);
+    let (kcx, kcy) = (kx + kw / 2.0, ky + kh / 2.0);
+    // Free band opposite the keep-out on each axis.
+    let (h_lo, h_hi) = if kcx >= wx + ww / 2.0 {
+        (left, kx - margin)
+    } else {
+        (kx + kw + margin, right)
+    };
+    if h_hi - h_lo >= w && bottom - top >= h {
+        return (
+            h_lo + (h_hi - h_lo - w) / 2.0,
+            centre.1.clamp(top, bottom - h),
+        );
+    }
+    let (v_lo, v_hi) = if kcy >= wy + wh / 2.0 {
+        (top, ky - margin)
+    } else {
+        (ky + kh + margin, bottom)
+    };
+    if v_hi - v_lo >= h && right - left >= w {
+        return (
+            centre.0.clamp(left, right - w),
+            v_lo + (v_hi - v_lo - h) / 2.0,
+        );
+    }
+    let corners = [
+        (left, top),
+        (right - w, top),
+        (left, bottom - h),
+        (right - w, bottom - h),
+    ];
+    let distance = |p: &(f64, f64)| (p.0 + w / 2.0 - kcx).hypot(p.1 + h / 2.0 - kcy);
+    corners
+        .into_iter()
+        .max_by(|a, b| distance(a).total_cmp(&distance(b)))
+        .unwrap_or(centre)
+}
+
+/// `place_clear_of` with the first of `sizes` (largest first) that stays clear of `keepout`;
+/// otherwise the last size, wherever `place_clear_of` puts it.
+pub fn fit_clear_of(
+    keepout: Rect,
+    sizes: &[(f64, f64)],
+    work: Rect,
+    margin: f64,
+) -> ((f64, f64), (f64, f64)) {
+    let mut last = ((f64::from(work.x), f64::from(work.y)), (0.0, 0.0));
+    for &size in sizes {
+        let pos = place_clear_of(keepout, size, work, margin);
+        last = (pos, size);
+        if clear_of(pos, size, keepout) {
+            break;
+        }
+    }
+    last
+}
+
+/// Places `window` on the orb's screen, clear of the orb and its bubble (`fit_clear_of`). Without
+/// an orb or a known screen, the window keeps its place.
+pub fn place_clear_of_orb(
+    window: &WebviewWindow,
+    sizes: &[(f64, f64)],
+    margin: f64,
+) -> Result<(), String> {
+    let app = window.app_handle();
+    let Some(orb) = app.get_webview_window(ORB_LABEL) else {
+        return Ok(());
+    };
+    let orb_rect = logical_rect(&orb)?;
+    let monitors = logical_monitors(&orb).map_err(|e| e.to_string())?;
+    let Some(monitor) = monitor_for(orb_rect, &monitors) else {
+        return Ok(());
+    };
+    let ((x, y), (w, h)) = fit_clear_of(orb_keepout(orb_rect, monitor), sizes, monitor, margin);
+    window
+        .set_size(LogicalSize::new(w, h))
+        .map_err(|e| e.to_string())?;
+    window
+        .set_position(LogicalPosition::new(x, y))
+        .map_err(|e| e.to_string())
+}
+
+/// Logical outer size of `window`.
+pub fn logical_size(window: &WebviewWindow) -> Result<(f64, f64), String> {
+    logical_rect(window).map(|r| (f64::from(r.width), f64::from(r.height)))
+}
+
 /// Étiquette de la fenêtre de l'orbe.
 pub const ORB_LABEL: &str = "orb";
 

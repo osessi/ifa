@@ -192,13 +192,15 @@ impl From<&VoiceEvent> for VoiceEventDto {
 pub const ORB_WINDOW: &str = "orb";
 pub const SETTINGS_WINDOW: &str = "settings";
 pub const ENROLL_WINDOW: &str = "enroll";
+/// The setup assistant (enrollment and the wake test).
+pub const SETUP_WINDOW: &str = "setup";
 pub const BUBBLE_WINDOW: &str = "bubble";
 
 /// Windows that receive a `voice-event`: the transcribed command goes to the bubble only (where
-/// the agent's answer follows it); the settings follow state changes only.
+/// the agent's answer follows it); the settings and the setup assistant follow state changes only.
 pub fn voice_event_windows(event: &VoiceEventDto) -> &'static [&'static str] {
     match event {
-        VoiceEventDto::State { .. } => &[ORB_WINDOW, SETTINGS_WINDOW],
+        VoiceEventDto::State { .. } => &[ORB_WINDOW, SETTINGS_WINDOW, SETUP_WINDOW],
         VoiceEventDto::Utterance { .. } => &[BUBBLE_WINDOW],
         _ => &[ORB_WINDOW],
     }

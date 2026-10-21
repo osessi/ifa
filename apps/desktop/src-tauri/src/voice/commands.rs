@@ -10,11 +10,12 @@ use tauri_plugin_global_shortcut::{GlobalShortcutExt, Shortcut, ShortcutEvent, S
 use super::{
     enroll_window_title, greeting_text, parse_shortcut, voice_event_windows, Backend, Hooks,
     VoiceHub, VoiceInfoDto, VoiceStatus, DEFAULT_PTT_SHORTCUT, ENROLL_WINDOW, GREETING_KEY,
-    PTT_SHORTCUT_KEY, SETTINGS_WINDOW, TTS_VOICE_KEY,
+    PTT_SHORTCUT_KEY, SETTINGS_WINDOW, SETUP_WINDOW, TTS_VOICE_KEY,
 };
 use crate::agent::{cancel_running_turn, check_window};
 use crate::brain::{BrainStatus, Supervisor};
 use crate::core_api::CoreApi;
+use crate::setup::{check_enroll_window, SetupCompleted};
 
 /// Raccourci pousser-pour-parler actuellement enregistré.
 #[derive(Default)]
@@ -39,8 +40,11 @@ pub fn create_hub(app: &AppHandle, backend: Arc<dyn Backend>) -> VoiceHub {
                     let _ = voice.emit_to(*window, "voice-event", &e);
                 }
             }),
+            // The setup window enrolls too (before setup is completed).
             emit_enroll: Box::new(move |e| {
-                let _ = enroll.emit_to(ENROLL_WINDOW, "voice-enroll", &e);
+                for window in [ENROLL_WINDOW, SETUP_WINDOW] {
+                    let _ = enroll.emit_to(window, "voice-enroll", &e);
+                }
             }),
             utterance: Box::new(move |u| {
                 let app = utterance.clone();
@@ -73,13 +77,17 @@ pub fn create_hub(app: &AppHandle, backend: Arc<dyn Backend>) -> VoiceHub {
 }
 
 /// Attend le cerveau (au plus 30 s) pour lire `voice.greeting` (vrai par défaut), puis salue.
-async fn greet_when_allowed(app: AppHandle) {
+/// Never while the setup assistant is pending: `setup_complete` greets.
+pub async fn greet_when_allowed(app: AppHandle) {
     let supervisor = app.state::<Supervisor>();
     for _ in 0..60 {
         if supervisor.status() == BrainStatus::Ready {
             break;
         }
         tokio::time::sleep(Duration::from_millis(500)).await;
+    }
+    if !crate::setup::greeting_allowed(&supervisor).await {
+        return;
     }
     let setting = supervisor
         .call("settings.get", json!({ "key": GREETING_KEY }))
@@ -168,7 +176,7 @@ pub fn voice_status(
     window: tauri::Window,
     hub: State<'_, VoiceHub>,
 ) -> Result<VoiceStatus, String> {
-    check_window(window.label(), &[SETTINGS_WINDOW])?;
+    check_window(window.label(), &[SETTINGS_WINDOW, SETUP_WINDOW])?;
     Ok(hub.status())
 }
 
@@ -176,8 +184,9 @@ pub fn voice_status(
 pub async fn voice_enroll_start(
     window: tauri::Window,
     hub: State<'_, VoiceHub>,
+    setup: State<'_, SetupCompleted>,
 ) -> Result<(), String> {
-    check_window(window.label(), &[ENROLL_WINDOW])?;
+    check_enroll_window(window.label(), setup.get())?;
     hub.enroll_start().await
 }
 
@@ -185,14 +194,19 @@ pub async fn voice_enroll_start(
 pub async fn voice_enroll_finish(
     window: tauri::Window,
     hub: State<'_, VoiceHub>,
+    setup: State<'_, SetupCompleted>,
 ) -> Result<(), String> {
-    check_window(window.label(), &[ENROLL_WINDOW])?;
+    check_enroll_window(window.label(), setup.get())?;
     hub.enroll_finish().await
 }
 
 #[tauri::command]
-pub fn voice_enroll_cancel(window: tauri::Window, hub: State<'_, VoiceHub>) -> Result<(), String> {
-    check_window(window.label(), &[ENROLL_WINDOW])?;
+pub fn voice_enroll_cancel(
+    window: tauri::Window,
+    hub: State<'_, VoiceHub>,
+    setup: State<'_, SetupCompleted>,
+) -> Result<(), String> {
+    check_enroll_window(window.label(), setup.get())?;
     hub.enroll_cancel();
     Ok(())
 }
@@ -283,7 +297,10 @@ pub async fn voice_open_enroll(app: AppHandle, window: tauri::Window) -> Result<
 /// Ouvre le volet « Micro » des réglages du système (macOS).
 #[tauri::command]
 pub fn voice_open_mic_settings(window: tauri::Window) -> Result<(), String> {
-    check_window(window.label(), &[SETTINGS_WINDOW, ENROLL_WINDOW])?;
+    check_window(
+        window.label(),
+        &[SETTINGS_WINDOW, ENROLL_WINDOW, SETUP_WINDOW],
+    )?;
     #[cfg(target_os = "macos")]
     {
         std::process::Command::new("open")

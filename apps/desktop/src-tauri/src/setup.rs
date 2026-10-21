@@ -1,0 +1,522 @@
+//! Setup assistant window: first launch, placement clear of the orb, scoped writes, completion.
+
+use std::sync::atomic::{AtomicBool, Ordering};
+
+use serde::Serialize;
+use serde_json::{json, Value};
+use tauri::{AppHandle, Manager, State, WebviewWindow};
+
+use crate::agent::{check_window, open_configured, SETTINGS_LABEL, SETUP_LABEL};
+use crate::brain::Supervisor;
+use crate::voice::commands as voice_cmd;
+use crate::voice::ENROLL_WINDOW;
+use crate::window::{logical_size, place_clear_of_orb, NEAR_ORB_MARGIN};
+
+/// Logical size of the setup window (also in `tauri.conf.json`).
+pub const SETUP_SIZE: (f64, f64) = (640.0, 560.0);
+/// Settings window: preferred size, then its minimum when the preferred one would touch the orb.
+pub const SETTINGS_SIZES: [(f64, f64); 2] = [(760.0, 580.0), (680.0, 480.0)];
+/// Gap kept between a placed window and the screen edges or the keep-out.
+pub const PLACE_MARGIN: f64 = NEAR_ORB_MARGIN as f64;
+
+pub const COMPLETED_KEY: &str = "setup.completed";
+pub const STEP_KEY: &str = "setup.step";
+const PRESET_KEY: &str = "models.preset";
+
+/// The only settings the setup window writes (`setup_set`); the brain validates the values.
+pub const SETUP_KEYS: [&str; 5] = [
+    "user.first_name",
+    "models.preset",
+    "models.roles",
+    "ui.theme",
+    STEP_KEY,
+];
+
+/// `setup.completed` as the core last read or wrote it. Unknown until the brain answers:
+/// treated as completed, so enrollment stays in its own window.
+pub struct SetupCompleted(AtomicBool);
+
+impl Default for SetupCompleted {
+    fn default() -> Self {
+        Self(AtomicBool::new(true))
+    }
+}
+
+impl SetupCompleted {
+    pub fn get(&self) -> bool {
+        self.0.load(Ordering::SeqCst)
+    }
+
+    pub fn set(&self, completed: bool) {
+        self.0.store(completed, Ordering::SeqCst);
+    }
+}
+
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum FirstLaunch {
+    /// `setup.completed` is not `true`: the assistant opens.
+    OpenSetup,
+    /// Install from before the assistant (a preset chosen, no `setup.completed`): marked set up.
+    MarkCompleted,
+    Done,
+}
+
+pub fn first_launch(completed: &Value, preset: &Value) -> FirstLaunch {
+    match (completed, preset) {
+        (Value::Bool(true), _) => FirstLaunch::Done,
+        (Value::Null, p) if !p.is_null() => FirstLaunch::MarkCompleted,
+        _ => FirstLaunch::OpenSetup,
+    }
+}
+
+pub fn check_setup_window(label: &str) -> Result<(), String> {
+    check_window(label, &[SETUP_LABEL])
+}
+
+/// Enrollment runs in its own window; the setup window may run it only until setup is completed.
+pub fn check_enroll_window(label: &str, setup_completed: bool) -> Result<(), String> {
+    if setup_completed {
+        check_window(label, &[ENROLL_WINDOW])
+    } else {
+        check_window(label, &[ENROLL_WINDOW, SETUP_LABEL])
+    }
+}
+
+/// Parameters of the brain's `settings.set` for a setup write; any key outside `SETUP_KEYS` is
+/// refused here, before the brain is called.
+pub fn setup_set_params(key: &str, value: Value) -> Result<Value, String> {
+    if !SETUP_KEYS.contains(&key) {
+        return Err("setting not writable from setup".into());
+    }
+    Ok(json!({ "key": key, "value": value }))
+}
+
+/// Places the setup or settings window clear of the orb and its bubble, at every opening.
+pub fn place(window: &WebviewWindow) {
+    let sizes = match window.label() {
+        SETUP_LABEL => vec![SETUP_SIZE],
+        SETTINGS_LABEL => {
+            vec![
+                logical_size(window).unwrap_or(SETTINGS_SIZES[0]),
+                SETTINGS_SIZES[1],
+            ]
+        }
+        _ => return,
+    };
+    if let Err(e) = place_clear_of_orb(window, &sizes, PLACE_MARGIN) {
+        log::warn!("window not placed clear of the orb: {e}");
+    }
+}
+
+pub fn open_setup(app: &AppHandle) -> Result<(), String> {
+    open_configured(app, SETUP_LABEL)
+}
+
+async fn get(supervisor: &Supervisor, key: &str) -> Result<Value, String> {
+    supervisor
+        .call("settings.get", json!({ "key": key }))
+        .await
+        .map(|r| r.get("value").cloned().unwrap_or(Value::Null))
+        .map_err(|e| e.to_string())
+}
+
+async fn set(supervisor: &Supervisor, key: &str, value: Value) -> Result<(), String> {
+    supervisor
+        .call("settings.set", json!({ "key": key, "value": value }))
+        .await
+        .map(|_| ())
+        .map_err(|e| e.to_string())
+}
+
+/// First ready state of the brain: opens the assistant until setup is completed; an install from
+/// before the assistant is marked set up once.
+pub async fn sync_on_ready(app: &AppHandle) {
+    let supervisor = app.state::<Supervisor>();
+    let (completed, preset) = match (
+        get(&supervisor, COMPLETED_KEY).await,
+        get(&supervisor, PRESET_KEY).await,
+    ) {
+        (Ok(c), Ok(p)) => (c, p),
+        (Err(e), _) | (_, Err(e)) => {
+            log::warn!("setup state unreadable: {e}");
+            return;
+        }
+    };
+    let action = first_launch(&completed, &preset);
+    app.state::<SetupCompleted>()
+        .set(action != FirstLaunch::OpenSetup);
+    match action {
+        FirstLaunch::OpenSetup => {
+            if let Err(e) = open_setup(app) {
+                log::warn!("setup window not opened: {e}");
+            }
+        }
+        FirstLaunch::MarkCompleted => {
+            if let Err(e) = set(&supervisor, COMPLETED_KEY, json!(true)).await {
+                log::warn!("existing install not marked set up: {e}");
+            }
+        }
+        FirstLaunch::Done => {}
+    }
+}
+
+/// Greets only once setup is completed (or for an install from before the assistant).
+pub async fn greeting_allowed(supervisor: &Supervisor) -> bool {
+    match (
+        get(supervisor, COMPLETED_KEY).await,
+        get(supervisor, PRESET_KEY).await,
+    ) {
+        (Ok(c), Ok(p)) => first_launch(&c, &p) != FirstLaunch::OpenSetup,
+        _ => false,
+    }
+}
+
+/// « Revoir l'assistant » in the settings.
+#[tauri::command]
+pub fn setup_open(app: AppHandle, window: tauri::Window) -> Result<(), String> {
+    check_window(window.label(), &[SETTINGS_LABEL])?;
+    open_setup(&app)
+}
+
+#[derive(Debug, Serialize)]
+pub struct SetupState {
+    /// Saved step, as stored (the interface validates it).
+    pub step: Value,
+    pub completed: bool,
+}
+
+#[tauri::command]
+pub async fn setup_state(
+    window: tauri::Window,
+    supervisor: State<'_, Supervisor>,
+) -> Result<SetupState, String> {
+    check_setup_window(window.label())?;
+    let step = get(&supervisor, STEP_KEY).await?;
+    let completed = get(&supervisor, COMPLETED_KEY).await? == Value::Bool(true);
+    Ok(SetupState { step, completed })
+}
+
+#[tauri::command]
+pub async fn setup_set(
+    window: tauri::Window,
+    supervisor: State<'_, Supervisor>,
+    key: String,
+    value: Value,
+) -> Result<(), String> {
+    check_setup_window(window.label())?;
+    let params = setup_set_params(&key, value)?;
+    supervisor
+        .call("settings.set", params)
+        .await
+        .map(|_| ())
+        .map_err(|e| e.to_string())
+}
+
+/// « Terminer »: setup completed, the window closes (cancelling any enrollment), Ifa greets.
+#[tauri::command]
+pub async fn setup_complete(
+    app: AppHandle,
+    window: tauri::Window,
+    supervisor: State<'_, Supervisor>,
+    completed: State<'_, SetupCompleted>,
+) -> Result<(), String> {
+    check_setup_window(window.label())?;
+    set(&supervisor, STEP_KEY, json!("done")).await?;
+    set(&supervisor, COMPLETED_KEY, json!(true)).await?;
+    completed.set(true);
+    if let Err(e) = window.close() {
+        log::warn!("setup window not closed: {e}");
+    }
+    tauri::async_runtime::spawn(voice_cmd::greet_when_allowed(app));
+    Ok(())
+}
+
+/// Permissions of `capabilities/setup.json`: exactly what the assistant's screens use.
+#[cfg(test)]
+pub(crate) fn capability_permissions() -> Vec<String> {
+    let mut perms: Vec<String> = [
+        "core:event:allow-listen",
+        "core:event:allow-unlisten",
+        "core:window:allow-start-dragging",
+    ]
+    .iter()
+    .map(|s| s.to_string())
+    .collect();
+    for cmd in [
+        "a11y_prefs",
+        "settings_get",
+        "setup_state",
+        "setup_set",
+        "setup_complete",
+        "provider_key_set",
+        "provider_keys_status",
+        "models_status",
+        "models_catalog",
+        "models_local_library",
+        "models_local_download",
+        "models_local_cancel",
+        "voice_pack_status",
+        "voice_pack_download",
+        "voice_pack_cancel",
+        "voice_status",
+        "voice_enroll_start",
+        "voice_enroll_finish",
+        "voice_enroll_cancel",
+        "voice_open_mic_settings",
+        "screen_permissions",
+        "screen_request_permission",
+        "screen_open_settings",
+    ] {
+        perms.push(format!("allow-{}", cmd.replace('_', "-")));
+    }
+    perms
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use crate::window::{fit_clear_of, orb_keepout, place_clear_of, Rect, EDGE_MARGIN};
+    use serde_json::json;
+    use std::path::Path;
+
+    fn work(width: u32, height: u32) -> Rect {
+        Rect {
+            x: 0,
+            y: 0,
+            width,
+            height,
+        }
+    }
+
+    /// Keep-outs of an orb at the four corners and the middle of the right edge.
+    fn keepouts(screen: Rect) -> Vec<Rect> {
+        let (w, h) = (screen.width as i32, screen.height as i32);
+        let m = EDGE_MARGIN;
+        let (right, bottom) = (w - 160 - m, h - 160 - m);
+        [
+            (m, m),
+            (right, m),
+            (m, bottom),
+            (right, bottom),
+            (right, h / 2 - 80),
+        ]
+        .into_iter()
+        .map(|(x, y)| {
+            let orb = Rect {
+                x,
+                y,
+                width: 160,
+                height: 160,
+            };
+            orb_keepout(orb, screen)
+        })
+        .collect()
+    }
+
+    fn overlaps(pos: (f64, f64), size: (f64, f64), r: Rect) -> bool {
+        pos.0 < f64::from(r.x) + f64::from(r.width)
+            && pos.0 + size.0 > f64::from(r.x)
+            && pos.1 < f64::from(r.y) + f64::from(r.height)
+            && pos.1 + size.1 > f64::from(r.y)
+    }
+
+    fn inside(pos: (f64, f64), size: (f64, f64), r: Rect) -> bool {
+        pos.0 >= f64::from(r.x)
+            && pos.1 >= f64::from(r.y)
+            && pos.0 + size.0 <= f64::from(r.x) + f64::from(r.width)
+            && pos.1 + size.1 <= f64::from(r.y) + f64::from(r.height)
+    }
+
+    #[test]
+    fn setup_window_clear_of_keepout() {
+        for screen in [work(1440, 900), work(1280, 800)] {
+            for k in keepouts(screen) {
+                let pos = place_clear_of(k, SETUP_SIZE, screen, PLACE_MARGIN);
+                assert!(!overlaps(pos, SETUP_SIZE, k), "{screen:?} {k:?} {pos:?}");
+                assert!(inside(pos, SETUP_SIZE, screen), "{screen:?} {k:?} {pos:?}");
+            }
+        }
+    }
+
+    #[test]
+    fn settings_window_clear_of_keepout() {
+        for screen in [work(1440, 900), work(1280, 800)] {
+            for k in keepouts(screen) {
+                let (pos, size) = fit_clear_of(k, &SETTINGS_SIZES, screen, PLACE_MARGIN);
+                assert!(!overlaps(pos, size, k), "{screen:?} {k:?} {pos:?} {size:?}");
+                assert!(inside(pos, size, screen), "{screen:?} {k:?} {pos:?}");
+            }
+        }
+    }
+
+    #[test]
+    fn centred_when_the_keepout_is_far() {
+        let screen = work(1440, 900);
+        let far = Rect {
+            x: 1300,
+            y: 20,
+            width: 100,
+            height: 100,
+        };
+        assert_eq!(
+            place_clear_of(far, SETUP_SIZE, screen, PLACE_MARGIN),
+            (400.0, 170.0)
+        );
+    }
+
+    #[test]
+    fn farthest_corner_when_nothing_fits() {
+        let screen = work(800, 600);
+        let k = Rect {
+            x: 500,
+            y: 400,
+            width: 200,
+            height: 150,
+        };
+        let pos = place_clear_of(k, (700.0, 500.0), screen, 10.0);
+        assert_eq!(pos, (10.0, 10.0));
+    }
+
+    fn conf_window(label: &str) -> serde_json::Value {
+        let conf: serde_json::Value = serde_json::from_str(
+            &std::fs::read_to_string(Path::new(env!("CARGO_MANIFEST_DIR")).join("tauri.conf.json"))
+                .unwrap(),
+        )
+        .unwrap();
+        conf["app"]["windows"]
+            .as_array()
+            .unwrap()
+            .iter()
+            .find(|w| w["label"] == label)
+            .unwrap_or_else(|| panic!("{label} not described"))
+            .clone()
+    }
+
+    #[test]
+    fn setup_not_always_on_top() {
+        let setup = conf_window("setup");
+        assert!(!setup["alwaysOnTop"].as_bool().unwrap_or(false));
+        assert_eq!(setup["create"], false);
+        assert_eq!(setup["resizable"], false);
+        assert_eq!(setup["titleBarStyle"], "Overlay");
+        assert_eq!(setup["hiddenTitle"], true);
+        assert_eq!(setup["url"], "index.html?view=setup");
+        assert_eq!(
+            (setup["width"].as_f64(), setup["height"].as_f64()),
+            (Some(SETUP_SIZE.0), Some(SETUP_SIZE.1))
+        );
+        let settings = conf_window("settings");
+        assert!(!settings["alwaysOnTop"].as_bool().unwrap_or(false));
+        assert_eq!(
+            (settings["width"].as_f64(), settings["height"].as_f64()),
+            (Some(SETTINGS_SIZES[0].0), Some(SETTINGS_SIZES[0].1))
+        );
+        assert_eq!(
+            (
+                settings["minWidth"].as_f64(),
+                settings["minHeight"].as_f64()
+            ),
+            (Some(SETTINGS_SIZES[1].0), Some(SETTINGS_SIZES[1].1))
+        );
+        assert_eq!(settings["windowEffects"]["effects"], json!(["sidebar"]));
+    }
+
+    #[test]
+    fn first_launch_opens_setup_until_completed() {
+        let null = serde_json::Value::Null;
+        assert_eq!(first_launch(&null, &null), FirstLaunch::OpenSetup);
+        assert_eq!(
+            first_launch(&json!(false), &json!("economique")),
+            FirstLaunch::OpenSetup
+        );
+        assert_eq!(first_launch(&json!("yes"), &null), FirstLaunch::OpenSetup);
+        assert_eq!(first_launch(&json!(true), &null), FirstLaunch::Done);
+        assert_eq!(
+            first_launch(&json!(true), &json!("local")),
+            FirstLaunch::Done
+        );
+    }
+
+    #[test]
+    fn existing_install_marked_completed() {
+        let null = serde_json::Value::Null;
+        assert_eq!(
+            first_launch(&null, &json!("economique")),
+            FirstLaunch::MarkCompleted
+        );
+        assert_eq!(
+            first_launch(&null, &json!("custom")),
+            FirstLaunch::MarkCompleted
+        );
+    }
+
+    #[test]
+    fn setup_set_refuses_other_keys() {
+        // Refused before any brain call: no parameters are built.
+        for key in [
+            "privacy.sources",
+            "setup.completed",
+            "models.custom",
+            "legba.denied_apps",
+            "agent.text_shortcut",
+            "user.first_name ",
+            "",
+        ] {
+            assert!(setup_set_params(key, json!(1)).is_err(), "{key}");
+        }
+        for key in SETUP_KEYS {
+            assert_eq!(
+                setup_set_params(key, json!("x")).unwrap(),
+                json!({ "key": key, "value": "x" })
+            );
+        }
+    }
+
+    #[test]
+    fn setup_commands_only_from_the_setup_window() {
+        assert!(check_setup_window("setup").is_ok());
+        for label in ["settings", "orb", "bubble", "ask", "enroll", "Setup", ""] {
+            assert!(check_setup_window(label).is_err(), "{label}");
+        }
+    }
+
+    #[test]
+    fn enroll_from_setup_only_before_completion() {
+        assert!(check_enroll_window("setup", false).is_ok());
+        assert!(check_enroll_window("setup", true).is_err());
+        for done in [false, true] {
+            assert!(check_enroll_window("enroll", done).is_ok());
+            for label in ["settings", "orb", "bubble", ""] {
+                assert!(check_enroll_window(label, done).is_err(), "{label}");
+            }
+        }
+        // Unknown until the brain answers: treated as completed.
+        assert!(SetupCompleted::default().get());
+    }
+
+    #[test]
+    fn setup_capability_scoped() {
+        let path = Path::new(env!("CARGO_MANIFEST_DIR")).join("capabilities/setup.json");
+        let cap: serde_json::Value =
+            serde_json::from_str(&std::fs::read_to_string(path).unwrap()).unwrap();
+        assert_eq!(cap["windows"], json!(["setup"]));
+        let mut got: Vec<String> = cap["permissions"]
+            .as_array()
+            .unwrap()
+            .iter()
+            .map(|p| p.as_str().unwrap().to_string())
+            .collect();
+        got.sort();
+        let mut want = capability_permissions();
+        want.sort();
+        assert_eq!(got, want);
+        for forbidden in [
+            "allow-settings-set",
+            "allow-agent-confirm",
+            "allow-provider-key-delete",
+        ] {
+            assert!(!got.iter().any(|p| p == forbidden), "{forbidden}");
+        }
+        assert!(!got.iter().any(|p| p.starts_with("allow-memory-")));
+    }
+}
