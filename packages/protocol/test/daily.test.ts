@@ -80,6 +80,21 @@ describe('daily protocol', () => {
     expect(coreMethods['calendar.status'].result.safeParse({ status: 'not_determined' }).success).toBe(true);
   });
 
+  it('calendar_title_limit_counts_code_points', () => {
+    // The core cuts titles at 200 chars (Rust code points): 150 emoji + 50 letters is 350 UTF-16 units.
+    const title = '📅'.repeat(150) + 'a'.repeat(50);
+    expect(Array.from(title)).toHaveLength(200);
+    const event = { id: 'e', title, start: DAY, end: DAY, allDay: false, location: null, calendar: 'c' };
+    expect(coreMethods['calendar.events'].result.safeParse({ events: [event] }).success).toBe(true);
+    expect(coreMethods['calendar.events'].result.safeParse({ events: [{ ...event, title: title + 'b' }] }).success).toBe(false);
+  });
+
+  it('calendar_event_before_1970_clamped', () => {
+    const event = { id: 'e', title: 't', start: -5, end: DAY, allDay: false, location: null, calendar: 'c' };
+    const r = coreMethods['calendar.events'].result.parse({ events: [event] });
+    expect(r.events[0]).toMatchObject({ start: 0, end: DAY });
+  });
+
   it('voice_reply_accepts_listen_after_still_strict', () => {
     const p = brainNotifications['voice.reply'].params;
     expect(p.safeParse({ text: 'Bonjour', listenAfter: true }).success).toBe(true);

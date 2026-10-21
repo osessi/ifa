@@ -2,7 +2,7 @@ import { join } from 'node:path';
 import { describe, expect, it } from 'vitest';
 import { openDatabase } from '../src/db/open.js';
 import { readSourcePolicies, sourceForApp, sourcePolicy } from '../src/legba/sources.js';
-import { loadLocalOnlySources } from '../src/legba/untrusted.js';
+import { TurnTaint, loadLocalOnlySources } from '../src/legba/untrusted.js';
 import { setSetting } from '../src/settings/store.js';
 import type { SettingsReader } from '../src/tools/types.js';
 import { KEY_A, useTempDir } from './helpers.js';
@@ -34,7 +34,22 @@ describe('source policy', () => {
   it('refuse_counts_as_local_only', () => {
     const db = openDatabase(join(tmp(), 'ifa.db'), KEY_A);
     setSetting(db, 'privacy.sources', { calendar: 'refuse', whatsapp: 'online' });
-    expect(loadLocalOnlySources(db).sort()).toEqual(['activity', 'calendar']);
+    // Google Agenda in the browser inherits the calendar's refusal.
+    expect(loadLocalOnlySources(db).sort()).toEqual(['activity', 'calendar', 'google_calendar_web']);
+    db.close();
+  });
+
+  it('child_source_local_only_with_its_parent', () => {
+    const db = openDatabase(join(tmp(), 'ifa.db'), KEY_A);
+    setSetting(db, 'privacy.sources', { calendar: 'local' });
+    const sources = loadLocalOnlySources(db);
+    expect(sources).toContain('google_calendar_web');
+    // Google Agenda read on screen (step 5) makes the turn local-only, like the native calendar.
+    const taint = new TurnTaint(sources);
+    taint.absorb({ output: 'untrusted', source: 'screen' }, 'google_calendar_web');
+    expect(taint.localOnly).toBe(true);
+    setSetting(db, 'privacy.sources', { calendar: 'online' });
+    expect(loadLocalOnlySources(db)).not.toContain('google_calendar_web');
     db.close();
   });
 

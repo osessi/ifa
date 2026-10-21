@@ -188,12 +188,19 @@ export const dailyEventSchema = z.discriminatedUnion('kind', [
 ]);
 export type DailyEvent = z.infer<typeof dailyEventSchema>;
 
+/** EventKit returns ongoing events that began before 1970: such a time reads as 0 (the core clamps too). */
+const clampedMs = z
+  .number()
+  .int()
+  .transform((v) => Math.max(0, v))
+  .pipe(ms);
+
 export const calendarEventSchema = z
   .object({
     id: z.string().min(1).max(255),
     title: z.string().max(200),
-    start: ms,
-    end: ms,
+    start: clampedMs,
+    end: clampedMs,
     allDay: z.boolean(),
     location: z.string().max(200).nullable(),
     calendar: z.string().max(80),

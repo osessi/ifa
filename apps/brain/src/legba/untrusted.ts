@@ -2,7 +2,7 @@ import { randomBytes } from 'node:crypto';
 import type { Db } from '../db/open.js';
 import { getSetting } from '../settings/store.js';
 import type { ToolSpec } from '../tools/types.js';
-import { DEFAULT_SOURCE_POLICY, readSourcePolicies } from './sources.js';
+import { DEFAULT_SOURCE_POLICY, POLICY_PARENT, readSourcePolicies, sourcePolicy } from './sources.js';
 
 /**
  * Sources de contenu non fiable connues. Toute source `[a-z_]{1,32}` est admise : `screen`
@@ -147,8 +147,10 @@ export const DEFAULT_LOCAL_ONLY_SOURCES: readonly string[] = Object.keys(DEFAULT
  * slips into a turn is never sent online either.
  */
 export function loadLocalOnlySources(db: Db): string[] {
-  const policies = readSourcePolicies({ get: (key) => getSetting(db, key) });
-  return Object.keys(policies).filter((source) => policies[source] !== 'online');
+  const settings = { get: (key: string) => getSetting(db, key) };
+  // Every source with a policy, plus those that inherit one (`google_calendar_web` follows `calendar`).
+  const sources = new Set([...Object.keys(readSourcePolicies(settings)), ...Object.keys(POLICY_PARENT)]);
+  return [...sources].filter((source) => sourcePolicy(settings, source) !== 'online');
 }
 
 /** Drapeaux enregistrés avec chaque message (colonnes `messages.tainted`, `messages.local_only`, `messages.speech_unsafe`). */

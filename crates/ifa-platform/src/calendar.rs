@@ -50,10 +50,30 @@ pub(crate) fn permission() -> PlatformError {
     PlatformError::InvalidInput("permission".into())
 }
 
-/// Control characters become spaces (invitations are attacker-written), then cut to `max` chars.
+/// Largest time the protocol's JSON numbers carry exactly (`Number.MAX_SAFE_INTEGER`).
+const MS_MAX: i64 = (1 << 53) - 1;
+
+/// Invisible format characters (bidi overrides and isolates, zero-width marks, BOM, tag characters) and line
+/// separators, as the brain's `cleanText` (`\p{Cf}` + U+2028/U+2029); the zero-width joiner stays (emoji).
+fn invisible(c: char) -> bool {
+    matches!(c,
+        '\u{00AD}' | '\u{0600}'..='\u{0605}' | '\u{061C}' | '\u{06DD}' | '\u{070F}' | '\u{0890}'..='\u{0891}'
+        | '\u{08E2}' | '\u{180E}' | '\u{200B}'..='\u{200C}' | '\u{200E}'..='\u{200F}' | '\u{2028}'..='\u{202E}'
+        | '\u{2060}'..='\u{2064}' | '\u{2066}'..='\u{206F}' | '\u{FEFF}' | '\u{FFF9}'..='\u{FFFB}'
+        | '\u{110BD}' | '\u{110CD}' | '\u{13430}'..='\u{1343F}' | '\u{1BCA0}'..='\u{1BCA3}'
+        | '\u{1D173}'..='\u{1D17A}' | '\u{E0001}' | '\u{E0020}'..='\u{E007F}')
+}
+
+/// Control and invisible characters become spaces (invitations are attacker-written), then cut to `max` chars.
 fn clean(s: &str, max: usize) -> String {
     s.chars()
-        .map(|c| if c.is_control() { ' ' } else { c })
+        .map(|c| {
+            if c.is_control() || invisible(c) {
+                ' '
+            } else {
+                c
+            }
+        })
         .take(max)
         .collect()
 }
@@ -83,6 +103,10 @@ pub fn read_events(
             title: clean(&e.title, TEXT_MAX),
             location: e.location.map(|l| clean(&l, TEXT_MAX)),
             calendar: clean(&e.calendar, CALENDAR_NAME_MAX),
+            // EventKit returns every overlapping event: one that began before 1970 is kept, from 0, rather than
+            // making the whole result invalid (the protocol's times are non-negative).
+            start: e.start.clamp(0, MS_MAX),
+            end: e.end.clamp(e.start.clamp(0, MS_MAX), MS_MAX),
             ..e
         })
         .collect())

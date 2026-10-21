@@ -89,3 +89,46 @@ fn event_serializes_to_protocol_shape() {
         "not_determined"
     );
 }
+
+#[test]
+fn pre_1970_event_clamped_not_failing() {
+    // An ongoing invitation that "started" in 1969 overlaps the range: kept, its times made schema-valid.
+    let mut old = ev("old", -H);
+    old.end = 10 * H;
+    let mut ancient = ev("ancient", -20 * H);
+    ancient.end = -10 * H;
+    let cal = FakeCalendar::new(CalendarAuth::Granted, vec![old, ev("a", 2 * H)]);
+    let got = read_events(&cal, 0, 5 * H, 10).unwrap();
+    assert_eq!(got.len(), 2);
+    assert_eq!(
+        (got[0].id.as_str(), got[0].start, got[0].end),
+        ("old", 0, 10 * H)
+    );
+    assert!(got.iter().all(|e| e.start >= 0 && e.end >= e.start));
+    // A reader returning an event wholly before 1970 cannot produce a negative time either.
+    struct Raw(Vec<CalEvent>);
+    impl CalendarReader for Raw {
+        fn status(&self) -> CalendarAuth {
+            CalendarAuth::Granted
+        }
+        fn events(&self, _: i64, _: i64, _: usize) -> ifa_platform::Result<Vec<CalEvent>> {
+            Ok(self.0.clone())
+        }
+    }
+    let got = read_events(&Raw(vec![ancient]), 0, H, 10).unwrap();
+    assert_eq!((got[0].start, got[0].end), (0, 0));
+}
+
+#[test]
+fn text_cleaned_of_bidi_zero_width_and_line_separators() {
+    let mut e = ev("x", H);
+    e.title = "a\u{202E}b\u{200B}c\u{2028}d\u{2029}e\u{2066}f\u{FEFF}g\u{200D}h".into();
+    e.location = Some("l\u{202A}m".into());
+    e.calendar = "k\u{2069}n".into();
+    let cal = FakeCalendar::new(CalendarAuth::Granted, vec![e]);
+    let got = read_events(&cal, 0, 5 * H, 10).unwrap();
+    // The zero-width joiner stays (emoji sequences need it), like the brain's `cleanText`.
+    assert_eq!(got[0].title, "a b c d e f g\u{200D}h");
+    assert_eq!(got[0].location.as_deref(), Some("l m"));
+    assert_eq!(got[0].calendar, "k n");
+}
