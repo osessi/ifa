@@ -75,3 +75,21 @@ export const RECAP_WEATHER_FR = (place: string, min: number | null, max: number 
   min !== null && max !== null
     ? `Météo à ${place} : ${sky}, de ${Math.round(min)} à ${Math.round(max)} degrés.`
     : `Météo à ${place} : ${sky}.`;
+
+/** Category names in a confirmation (`recap_mute`). */
+export const CATEGORY_LABELS_FR: Readonly<Record<string, string>> = {
+  client: 'clients',
+  quote: 'devis',
+  invoice: 'factures',
+  proposal: 'propositions',
+  awaiting_reply: 'réponses attendues',
+  urgent: 'urgent',
+  reminder: 'rappels',
+  task: 'tâches',
+  event: 'événements',
+  weather: 'météo',
+  other: 'autres',
+  prospecting: 'démarchage',
+  newsletter: 'lettres d’information',
+  chit_chat: 'conversations',
+};

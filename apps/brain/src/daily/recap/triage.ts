@@ -27,9 +27,12 @@ export type TriagedItem = RecapItem & {
 /** Categories the recap tells about; prospecting, newsletters and chit-chat never are. */
 export const IMPORTANT_CATEGORIES: ReadonlySet<ImportanceCategory> = new Set(['client', 'quote', 'invoice', 'proposal', 'awaiting_reply', 'urgent']);
 
-/** Items per source and in all handed to the triage (newest kept): bounds the model calls of one recap. */
+/**
+ * Items per source and in all handed to the triage (newest kept): bounds the model calls of one recap (one call per
+ * sender at worst; the recap keeps 100 entries anyway).
+ */
 export const TRIAGE_PER_SOURCE_MAX = 50;
-export const TRIAGE_ITEMS_MAX = 200;
+export const TRIAGE_ITEMS_MAX = 100;
 const BATCH_MAX = 20;
 const ITEM_CHARS_MAX = 600;
 const TRIAGE_TIMEOUT_MS = 20_000;
@@ -104,8 +107,27 @@ function bounded(items: RecapItem[]): RecapItem[] {
 const SOURCE_RE = /^[a-z_]{1,32}$/;
 
 /**
+ * Batches that each hold one sender's items (same source, same `senderKey`), at most `BATCH_MAX`: an item can only
+ * sway the classification of items its own sender wrote. An item without a sender is classified alone.
+ */
+function senderBatches(items: RecapItem[]): RecapItem[][] {
+  const bySender = new Map<string, RecapItem[]>();
+  const alone: RecapItem[][] = [];
+  for (const i of items) {
+    const key = i.from === null ? '' : senderKey(i.from);
+    if (key === '') alone.push([i]);
+    else bySender.set(`${i.sourceId}\u0000${key}`, [...(bySender.get(`${i.sourceId}\u0000${key}`) ?? []), i]);
+  }
+  const batches = [...bySender.values()].flatMap((list) =>
+    Array.from({ length: Math.ceil(list.length / BATCH_MAX) }, (_, n) => list.slice(n * BATCH_MAX, (n + 1) * BATCH_MAX)),
+  );
+  return [...batches, ...alone];
+}
+
+/**
  * Pre-set categories are kept (decided by category, never by source id); external items are classified per policy
- * group — local-only items never share a call with online ones — at most 20 per call. A refused source is dropped.
+ * group — local-only items never share a call with online ones — and per sender, at most 20 per call. A refused
+ * source is dropped.
  */
 export async function triage(items: RecapItem[], deps: TriageDeps): Promise<TriagedItem[]> {
   const now = deps.now();
@@ -122,8 +144,7 @@ export async function triage(items: RecapItem[], deps: TriageDeps): Promise<Tria
   for (const [group, list] of Object.entries(groups) as ['local' | 'online', RecapItem[]][]) {
     if (list.length === 0) continue;
     const model = await deps.pick({ localOnly: group === 'local' });
-    for (let at = 0; at < list.length; at += BATCH_MAX) {
-      const batch = list.slice(at, at + BATCH_MAX);
+    for (const batch of senderBatches(list)) {
       const categories = model ? await classify(batch, model, deps) : null;
       batch.forEach((item, i) => {
         const category = categories?.get(String(i + 1));
