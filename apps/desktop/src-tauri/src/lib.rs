@@ -165,6 +165,9 @@ fn check_settings_key(key: &str) -> Result<(), String> {
     if key == memory_cmd::VIEW_UNLOCK_KEY {
         return Err("reserved setting: use memory_lock_set".into());
     }
+    if key == setup::COMPLETED_KEY {
+        return Err("reserved setting: use setup_complete".into());
+    }
     if BRAIN_INTERNAL_KEYS.contains(&key) {
         return Err("reserved setting".into());
     }
@@ -683,6 +686,7 @@ pub fn run() {
             let autostart_synced = Arc::new(AtomicBool::new(false));
             app.manage(agent::TextShortcut::default());
             app.manage(setup::SetupCompleted::default());
+            app.manage(setup::FirstLaunchSync::default());
             if let Err(e) = agent::register_text_shortcut(&handle, agent::DEFAULT_TEXT_SHORTCUT) {
                 log::warn!("raccourci de saisie non enregistré : {e}");
             }
@@ -697,6 +701,8 @@ pub fn run() {
                     // At every ready state: sessions queued while the brain was away are sent.
                     if matches!(status, BrainStatus::Ready) {
                         tauri::async_runtime::spawn(activity::sync_on_ready(handle.clone()));
+                        // Until the first-launch decision is applied once (reads may fail).
+                        tauri::async_runtime::spawn(setup::sync_on_ready(handle.clone()));
                     }
                     // Une seule fois, au premier état prêt (pas à chaque redémarrage du cerveau).
                     if matches!(status, BrainStatus::Ready)
@@ -911,6 +917,9 @@ mod tests {
         assert!(check_settings_key(voice::PTT_SHORTCUT_KEY).is_err());
         assert!(check_settings_key(activity::ENABLED_KEY).is_err());
         assert!(check_settings_key(memory_cmd::VIEW_UNLOCK_KEY).is_err());
+        // Only `setup_complete` and the first-launch migration write it.
+        assert!(check_settings_key(setup::COMPLETED_KEY).is_err());
+        assert!(check_settings_write("settings", setup::COMPLETED_KEY).is_err());
         assert!(check_settings_write("settings", memory_cmd::VIEW_UNLOCK_KEY).is_err());
         for key in BRAIN_INTERNAL_KEYS {
             assert!(check_settings_key(key).is_err(), "{key}");

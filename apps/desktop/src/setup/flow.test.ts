@@ -2,7 +2,7 @@ import { describe, expect, it } from 'vitest';
 import type { LocalLibraryEntry } from '@ifa/protocol';
 import { parseCatalog } from '../agent/modelSettingsLogic';
 import type { LibraryInfo } from '../agent/LocalLibrary';
-import { canSkip, nextStep, permissionCards, prevStep, resumeStep, SETUP_STEPS, type SetupCtx, type SetupStep } from './flow';
+import { canSkip, nextStep, permissionCards, prevStep, readVoiceSkipped, resumeStep, SETUP_STEPS, VOICE_SKIPPED_KEY, type SetupCtx, type SetupStep } from './flow';
 import { recommendedDownloads, requiredProviders } from './requirements';
 
 const ready: SetupCtx = {
@@ -69,6 +69,15 @@ describe('setup flow', () => {
     // A saved step past an unmet gate lands back on that gate.
     expect(resumeStep('permissions', { ...ready, preset: null })).toBe('models');
     expect(resumeStep('wake', { ...ready, voiceSkipped: true })).toBe('done');
+  });
+
+  it('resume_after_voice_skipped', () => {
+    // After the Screen Recording relaunch: no pack, no voiceprint, the skip restored from settings.
+    const relaunched: SetupCtx = { ...ready, enrolled: false, voicePackReady: false, voiceSkipped: readVoiceSkipped(true) };
+    expect(VOICE_SKIPPED_KEY).toBe('setup.voice_skipped');
+    expect(resumeStep('permissions', relaunched)).toBe('permissions');
+    expect(permissionCards(relaunched)).toEqual(['accessibility', 'screenRecording']);
+    for (const v of [null, undefined, 'true', 1, {}]) expect(readVoiceSkipped(v)).toBe(false);
   });
 });
 

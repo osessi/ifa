@@ -529,8 +529,8 @@ pub async fn agent_shortcut_set(
     Ok(())
 }
 
-/// Une fois le cerveau prêt (première fois) : raccourci enregistré, puis l'assistant de
-/// configuration tant qu'il n'est pas terminé (`setup::sync_on_ready`).
+/// Une fois le cerveau prêt (première fois) : raccourci enregistré (l'assistant de configuration
+/// suit chaque état prêt, `setup::sync_on_ready`).
 pub async fn sync_on_ready(app: AppHandle) {
     let supervisor = app.state::<Supervisor>();
     let get = |key: &'static str| {
@@ -555,7 +555,6 @@ pub async fn sync_on_ready(app: AppHandle) {
             Err(e) => log::warn!("lecture du raccourci de saisie impossible : {e}"),
         }
     }
-    crate::setup::sync_on_ready(&app).await;
 }
 
 #[cfg(test)]

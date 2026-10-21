@@ -15,6 +15,12 @@ export interface SetupCtx {
   permissions: Record<PermissionCard, PermissionState>;
 }
 
+/** Setting that keeps « Plus tard » on the voice step across a relaunch (`setup_set`). */
+export const VOICE_SKIPPED_KEY = 'setup.voice_skipped';
+
+/** `SetupCtx.voiceSkipped` from the saved setting: only `true` counts. */
+export const readVoiceSkipped = (saved: unknown): boolean => saved === true;
+
 /** The wake test needs an enrolled voice. */
 const showsWake = (ctx: SetupCtx): boolean => !ctx.voiceSkipped && ctx.enrolled;
 

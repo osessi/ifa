@@ -21,15 +21,20 @@ pub const PLACE_MARGIN: f64 = NEAR_ORB_MARGIN as f64;
 
 pub const COMPLETED_KEY: &str = "setup.completed";
 pub const STEP_KEY: &str = "setup.step";
+/// « Plus tard » on the voice step, kept across a relaunch.
+pub const VOICE_SKIPPED_KEY: &str = "setup.voice_skipped";
 const PRESET_KEY: &str = "models.preset";
+/// Reads of the first-launch state per brain ready state, one second apart.
+const READ_ATTEMPTS: u32 = 3;
 
 /// The only settings the setup window writes (`setup_set`); the brain validates the values.
-pub const SETUP_KEYS: [&str; 5] = [
+pub const SETUP_KEYS: [&str; 6] = [
     "user.first_name",
     "models.preset",
     "models.roles",
     "ui.theme",
     STEP_KEY,
+    VOICE_SKIPPED_KEY,
 ];
 
 /// `setup.completed` as the core last read or wrote it. Unknown until the brain answers:
@@ -50,23 +55,44 @@ impl SetupCompleted {
     pub fn set(&self, completed: bool) {
         self.0.store(completed, Ordering::SeqCst);
     }
+
+    /// Marks setup completed; true only when it was not (the greeting runs once).
+    pub fn complete(&self) -> bool {
+        !self.0.swap(true, Ordering::SeqCst)
+    }
 }
+
+/// The first-launch decision has been applied (consumed only after successful reads).
+#[derive(Default)]
+pub struct FirstLaunchSync(tokio::sync::Mutex<bool>);
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub enum FirstLaunch {
     /// `setup.completed` is not `true`: the assistant opens.
     OpenSetup,
-    /// Install from before the assistant (a preset chosen, no `setup.completed`): marked set up.
+    /// Install from before the assistant (a preset chosen, neither `setup.completed` nor
+    /// `setup.step`): marked set up.
     MarkCompleted,
     Done,
 }
 
-pub fn first_launch(completed: &Value, preset: &Value) -> FirstLaunch {
-    match (completed, preset) {
-        (Value::Bool(true), _) => FirstLaunch::Done,
-        (Value::Null, p) if !p.is_null() => FirstLaunch::MarkCompleted,
+/// The core writes `setup.completed = false` when it opens the assistant, and the assistant saves
+/// `setup.step` from its first screen: an interrupted setup is never taken for an old install.
+pub fn first_launch(completed: &Value, preset: &Value, step: &Value) -> FirstLaunch {
+    match (completed, preset, step) {
+        (Value::Bool(true), _, _) => FirstLaunch::Done,
+        (Value::Null, p, Value::Null) if !p.is_null() => FirstLaunch::MarkCompleted,
         _ => FirstLaunch::OpenSetup,
     }
+}
+
+/// `first_launch` once all three settings are read; an error leaves the decision for later.
+pub fn first_launch_reads(
+    completed: Result<Value, String>,
+    preset: Result<Value, String>,
+    step: Result<Value, String>,
+) -> Result<FirstLaunch, String> {
+    Ok(first_launch(&completed?, &preset?, &step?))
 }
 
 pub fn check_setup_window(label: &str) -> Result<(), String> {
@@ -128,27 +154,51 @@ async fn set(supervisor: &Supervisor, key: &str, value: Value) -> Result<(), Str
         .map_err(|e| e.to_string())
 }
 
-/// First ready state of the brain: opens the assistant until setup is completed; an install from
-/// before the assistant is marked set up once.
-pub async fn sync_on_ready(app: &AppHandle) {
+async fn read_first_launch(supervisor: &Supervisor) -> Result<FirstLaunch, String> {
+    first_launch_reads(
+        get(supervisor, COMPLETED_KEY).await,
+        get(supervisor, PRESET_KEY).await,
+        get(supervisor, STEP_KEY).await,
+    )
+}
+
+/// At every ready state of the brain until it has been applied once: opens the assistant until
+/// setup is completed; an install from before the assistant is marked set up once. A failed read
+/// is retried, then left to the next ready state (a failed brain shows on the orb).
+pub async fn sync_on_ready(app: AppHandle) {
+    let sync = app.state::<FirstLaunchSync>();
+    let mut applied = sync.0.lock().await;
+    if *applied {
+        return;
+    }
     let supervisor = app.state::<Supervisor>();
-    let (completed, preset) = match (
-        get(&supervisor, COMPLETED_KEY).await,
-        get(&supervisor, PRESET_KEY).await,
-    ) {
-        (Ok(c), Ok(p)) => (c, p),
-        (Err(e), _) | (_, Err(e)) => {
-            log::warn!("setup state unreadable: {e}");
+    let mut read = read_first_launch(&supervisor).await;
+    for _ in 1..READ_ATTEMPTS {
+        if read.is_ok() {
+            break;
+        }
+        tokio::time::sleep(std::time::Duration::from_secs(1)).await;
+        read = read_first_launch(&supervisor).await;
+    }
+    let action = match read {
+        Ok(action) => action,
+        Err(e) => {
+            log::warn!("setup state unreadable, retried at the next brain ready state: {e}");
             return;
         }
     };
-    let action = first_launch(&completed, &preset);
+    *applied = true;
     app.state::<SetupCompleted>()
         .set(action != FirstLaunch::OpenSetup);
     match action {
         FirstLaunch::OpenSetup => {
-            if let Err(e) = open_setup(app) {
-                log::warn!("setup window not opened: {e}");
+            // From now on « absent » means an install from before the assistant.
+            if let Err(e) = set(&supervisor, COMPLETED_KEY, json!(false)).await {
+                log::warn!("setup start not recorded: {e}");
+            }
+            match open_setup(&app) {
+                Ok(()) => log::info!("setup assistant opened"),
+                Err(e) => log::warn!("setup window not opened: {e}"),
             }
         }
         FirstLaunch::MarkCompleted => {
@@ -162,13 +212,9 @@ pub async fn sync_on_ready(app: &AppHandle) {
 
 /// Greets only once setup is completed (or for an install from before the assistant).
 pub async fn greeting_allowed(supervisor: &Supervisor) -> bool {
-    match (
-        get(supervisor, COMPLETED_KEY).await,
-        get(supervisor, PRESET_KEY).await,
-    ) {
-        (Ok(c), Ok(p)) => first_launch(&c, &p) != FirstLaunch::OpenSetup,
-        _ => false,
-    }
+    read_first_launch(supervisor)
+        .await
+        .is_ok_and(|a| a != FirstLaunch::OpenSetup)
 }
 
 /// « Revoir l'assistant » in the settings.
@@ -179,10 +225,13 @@ pub fn setup_open(app: AppHandle, window: tauri::Window) -> Result<(), String> {
 }
 
 #[derive(Debug, Serialize)]
+#[serde(rename_all = "camelCase")]
 pub struct SetupState {
     /// Saved step, as stored (the interface validates it).
     pub step: Value,
     pub completed: bool,
+    /// « Plus tard » on the voice step (`setup.voice_skipped`).
+    pub voice_skipped: bool,
 }
 
 #[tauri::command]
@@ -193,7 +242,12 @@ pub async fn setup_state(
     check_setup_window(window.label())?;
     let step = get(&supervisor, STEP_KEY).await?;
     let completed = get(&supervisor, COMPLETED_KEY).await? == Value::Bool(true);
-    Ok(SetupState { step, completed })
+    let voice_skipped = get(&supervisor, VOICE_SKIPPED_KEY).await? == Value::Bool(true);
+    Ok(SetupState {
+        step,
+        completed,
+        voice_skipped,
+    })
 }
 
 #[tauri::command]
@@ -212,7 +266,8 @@ pub async fn setup_set(
         .map_err(|e| e.to_string())
 }
 
-/// « Terminer »: setup completed, the window closes (cancelling any enrollment), Ifa greets.
+/// « Terminer »: setup completed, the window closes (cancelling any enrollment), Ifa greets the
+/// first time only.
 #[tauri::command]
 pub async fn setup_complete(
     app: AppHandle,
@@ -223,11 +278,13 @@ pub async fn setup_complete(
     check_setup_window(window.label())?;
     set(&supervisor, STEP_KEY, json!("done")).await?;
     set(&supervisor, COMPLETED_KEY, json!(true)).await?;
-    completed.set(true);
+    let first = completed.complete();
     if let Err(e) = window.close() {
         log::warn!("setup window not closed: {e}");
     }
-    tauri::async_runtime::spawn(voice_cmd::greet_when_allowed(app));
+    if first {
+        tauri::async_runtime::spawn(voice_cmd::greet_when_allowed(app));
+    }
     Ok(())
 }
 
@@ -248,6 +305,7 @@ pub(crate) fn capability_permissions() -> Vec<String> {
         "setup_state",
         "setup_set",
         "setup_complete",
+        "settings_open",
         "provider_key_set",
         "provider_keys_status",
         "models_status",
@@ -424,15 +482,16 @@ mod tests {
     #[test]
     fn first_launch_opens_setup_until_completed() {
         let null = serde_json::Value::Null;
-        assert_eq!(first_launch(&null, &null), FirstLaunch::OpenSetup);
+        let open = FirstLaunch::OpenSetup;
+        assert_eq!(first_launch(&null, &null, &null), open);
         assert_eq!(
-            first_launch(&json!(false), &json!("economique")),
-            FirstLaunch::OpenSetup
+            first_launch(&json!(false), &json!("economique"), &null),
+            open
         );
-        assert_eq!(first_launch(&json!("yes"), &null), FirstLaunch::OpenSetup);
-        assert_eq!(first_launch(&json!(true), &null), FirstLaunch::Done);
+        assert_eq!(first_launch(&json!("yes"), &null, &null), open);
+        assert_eq!(first_launch(&json!(true), &null, &null), FirstLaunch::Done);
         assert_eq!(
-            first_launch(&json!(true), &json!("local")),
+            first_launch(&json!(true), &json!("local"), &json!("done")),
             FirstLaunch::Done
         );
     }
@@ -440,14 +499,50 @@ mod tests {
     #[test]
     fn existing_install_marked_completed() {
         let null = serde_json::Value::Null;
+        let legacy = FirstLaunch::MarkCompleted;
+        assert_eq!(first_launch(&null, &json!("economique"), &null), legacy);
+        assert_eq!(first_launch(&null, &json!("custom"), &null), legacy);
+    }
+
+    #[test]
+    fn interrupted_setup_resumes_after_relaunch() {
+        // Preset saved at the models step, relaunch before « Terminer » (Screen Recording).
+        let null = serde_json::Value::Null;
+        for step in ["models", "permissions", "done"] {
+            assert_eq!(
+                first_launch(&null, &json!("economique"), &json!(step)),
+                FirstLaunch::OpenSetup,
+                "{step}"
+            );
+            assert_eq!(
+                first_launch(&json!(false), &json!("economique"), &json!(step)),
+                FirstLaunch::OpenSetup,
+                "{step}"
+            );
+        }
+    }
+
+    #[test]
+    fn first_launch_retried_until_the_reads_succeed() {
+        let ok = || Ok(serde_json::Value::Null);
+        let err = || Err("brain restarting".to_string());
+        assert!(first_launch_reads(err(), ok(), ok()).is_err());
+        assert!(first_launch_reads(ok(), err(), ok()).is_err());
+        assert!(first_launch_reads(ok(), ok(), err()).is_err());
         assert_eq!(
-            first_launch(&null, &json!("economique")),
-            FirstLaunch::MarkCompleted
+            first_launch_reads(ok(), ok(), ok()),
+            Ok(FirstLaunch::OpenSetup)
         );
-        assert_eq!(
-            first_launch(&null, &json!("custom")),
-            FirstLaunch::MarkCompleted
-        );
+    }
+
+    #[test]
+    fn greeting_once_when_setup_completes() {
+        let flag = SetupCompleted::default();
+        flag.set(false);
+        assert!(flag.complete(), "first completion greets");
+        assert!(!flag.complete(), "a second « Terminer » does not");
+        // Re-opened assistant (already completed): no new greeting.
+        assert!(!SetupCompleted::default().complete());
     }
 
     #[test]
@@ -460,10 +555,13 @@ mod tests {
             "legba.denied_apps",
             "agent.text_shortcut",
             "user.first_name ",
+            "setup.voice_skipped ",
             "",
         ] {
             assert!(setup_set_params(key, json!(1)).is_err(), "{key}");
         }
+        // The voice skip survives a relaunch (resume on permissions, not on voice).
+        assert!(SETUP_KEYS.contains(&"setup.voice_skipped"));
         for key in SETUP_KEYS {
             assert_eq!(
                 setup_set_params(key, json!("x")).unwrap(),

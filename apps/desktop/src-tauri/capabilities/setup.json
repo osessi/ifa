@@ -14,6 +14,7 @@
     "allow-setup-state",
     "allow-setup-set",
     "allow-setup-complete",
+    "allow-settings-open",
     "allow-provider-key-set",
     "allow-provider-keys-status",
     "allow-models-status",
