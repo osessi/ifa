@@ -413,8 +413,11 @@ describe('memory tools hardening (Task 15 review)', () => {
     );
     const res = await h.run('cherche Note');
     const forgets = res.tools.filter((t) => t.name === 'memory_forget').map((t) => t.status);
-    expect(forgets).toEqual(['error', 'ok']);
-    expect(ofKind(h, 'confirm').filter((c) => c.tool === 'memory_forget').every((c) => c.untrusted)).toBe(true);
+    // The id memory_search did not return is refused before any confirmation is shown.
+    expect(forgets).toEqual(['denied', 'ok']);
+    const confirms = ofKind(h, 'confirm').filter((c) => c.tool === 'memory_forget');
+    expect(confirms).toHaveLength(1);
+    expect(confirms.every((c) => c.untrusted)).toBe(true);
     const status = (id: string) => (h.db.raw.prepare('SELECT forget_at AS f FROM facts WHERE id = ?').get(id) as { f: number | null }).f;
     expect(status(other)).toBeNull();
     expect(status(found)).not.toBeNull();

@@ -115,6 +115,33 @@ function deleteMessages(db: Db, e: { conversationId: string | null; first: numbe
 }
 
 /**
+ * Lines auto recall wrote into stored user messages for memories that are gone (their document removed: forgotten,
+ * pending forget, emptied summary) are cut out of those messages, so the history never replays them. Undo puts
+ * nothing back: the next turn recalls the memory again. The prompt-cache prefix changes only here.
+ */
+function stripForgottenRecalls(db: Db): void {
+  const gone = db.raw
+    .prepare(
+      `SELECT r.message_id AS messageId, r.kind, r.ref_id AS refId, r.line, m.content_json AS json FROM message_recalls r
+       JOIN messages m ON m.id = r.message_id
+       WHERE NOT EXISTS (SELECT 1 FROM memory_docs d WHERE d.kind = r.kind AND d.ref_id = r.ref_id)`,
+    )
+    .all() as { messageId: number; kind: string; refId: string; line: string; json: string }[];
+  const write = db.raw.prepare('UPDATE messages SET content_json = ? WHERE id = ?');
+  const drop = db.raw.prepare('DELETE FROM message_recalls WHERE message_id = ? AND kind = ? AND ref_id = ?');
+  const contents = new Map<number, string>();
+  for (const g of gone) {
+    const json = contents.get(g.messageId) ?? g.json;
+    const message = JSON.parse(json) as { content?: unknown };
+    // Each memory is a whole line between the block's tags.
+    if (typeof message.content === 'string') message.content = message.content.replace(`\n${g.line}\n`, '\n');
+    contents.set(g.messageId, JSON.stringify(message));
+    drop.run(g.messageId, g.kind, g.refId);
+  }
+  for (const [id, json] of contents) write.run(json, id);
+}
+
+/**
  * Forgets for good, in one transaction: rows deleted (secure_delete zeroes their pages), documents and vectors
  * removed, summaries holding a forgotten episode or fact emptied and marked stale. Audited with ids and counts only.
  */
@@ -280,6 +307,7 @@ function forgetBatch(ctx: ForgetCtx, targets: ForgetTarget[], by: By): ForgetRep
     }
 
     dropDocs(ctx, docs, report);
+    stripForgottenRecalls(db);
     auditForget(db, by, targets, report);
   })();
   settleFiles(db);
@@ -339,6 +367,7 @@ export function forgetLater(ctx: ForgetCtx, targets: ForgetTarget[], by: 'agent'
     }
     for (const r of refs) if (r.kind === 'fact') summaries.push(...summaryDocs(FACT_COVERS, 'facts', 'f', r.id));
     dropDocs(ctx, [...refs.map((r) => ({ kind: r.kind, refId: r.id })), ...summaries.map((d) => ({ kind: 'summary' as const, refId: d.refId }))], report);
+    stripForgottenRecalls(db);
     auditForget(db, by, targets, report, 'grace');
   })();
   const token = randomBytes(8).toString('hex');

@@ -1,11 +1,13 @@
-import type { MemoryHit } from '@ifa/protocol';
+import type { MemoryHit, MemoryItemKind } from '@ifa/protocol';
 import { SOUVENIRS_LABEL_FR } from '../agent/prompts.fr.js';
+import { appendAudit } from '../audit/log.js';
 import type { Db } from '../db/open.js';
+import { detectSuspicious, type SuspiciousPattern } from '../legba/suspicious.js';
 import { wrapUntrusted } from '../legba/untrusted.js';
 import { log } from '../log.js';
 import type { SettingsReader } from '../tools/types.js';
 import type { Embedder } from './embedding/embedder.js';
-import { recall } from './recall.js';
+import { recall, type RecallQuery } from './recall.js';
 import { readMemorySettings } from './settings.js';
 import { dayKey } from './summaries.js';
 import type { VectorIndex } from './vectors.js';
@@ -32,11 +34,21 @@ export interface AutoRecallDeps {
   timeZone: string;
 }
 
+export interface AutoRecallTarget {
+  online: boolean;
+  /** For the audit of a dropped suspicious memory. */
+  turnId?: string;
+  /** The agent's tool names: a memory naming one is suspicious. */
+  toolNames?: readonly string[];
+}
+
 export interface AutoRecallBlock {
   /** Label then one `wrapUntrusted` block, one line per memory. */
   text: string;
   /** A local-only memory is in it (never for an online target): what the model draws from it stays local. */
   localOnly: boolean;
+  /** Each memory and its line exactly as it appears in `text` (a forget strips it from stored messages). */
+  items: { kind: MemoryItemKind; id: string; line: string }[];
 }
 
 function line(h: MemoryHit, tz: string): string {
@@ -52,39 +64,32 @@ const render = (lines: string[]) =>
 /**
  * Memories that may help with `text`, for the user message of a model call; `null` when off, the text is too
  * short or nothing relevant is found. Never tainted items, never local-only ones for an online target, never
- * superseded facts; no access is recorded (no decay reset). The embedder is used only if already loaded, and
- * the whole call gives up after `AUTO_RECALL_TIMEOUT_MS`.
+ * superseded facts, never a memory that looks like an injection (dropped and audited, kind only); no access is
+ * recorded (no decay reset). The embedder is used only if already loaded; past `AUTO_RECALL_TIMEOUT_MS` the
+ * words-only result is used.
  */
-export async function autoRecall(text: string, target: { online: boolean }, deps: AutoRecallDeps): Promise<AutoRecallBlock | null> {
+export async function autoRecall(text: string, target: AutoRecallTarget, deps: AutoRecallDeps): Promise<AutoRecallBlock | null> {
   const s = readMemorySettings(deps.settings);
   if (!s.autoRecall || text.trim().length < 3) return null;
+  const query: RecallQuery = {
+    query: text,
+    kinds: ['fact', 'entity', 'summary', 'episode'],
+    limit: 2 * s.autoRecallMaxItems,
+    excludeTainted: true,
+    excludeLocalOnly: target.online,
+    minSimilarity: AUTO_RECALL_MIN_SIMILARITY,
+    minScore: AUTO_RECALL_MIN_SCORE,
+  };
+  const base = { db: deps.db, index: deps.index, now: deps.now, timeZone: deps.timeZone };
   let timer: ReturnType<typeof setTimeout> | undefined;
   const timeout = new Promise<null>((resolve) => {
     timer = setTimeout(() => resolve(null), AUTO_RECALL_TIMEOUT_MS);
   });
   try {
-    // shortcut: a timeout gives nothing, not the words-only result; run FTS first if slow embeddings starve recall.
-    const res = await Promise.race([
-      recall(
-        {
-          query: text,
-          kinds: ['fact', 'entity', 'summary', 'episode'],
-          limit: 2 * s.autoRecallMaxItems,
-          excludeTainted: true,
-          excludeLocalOnly: target.online,
-          minSimilarity: AUTO_RECALL_MIN_SIMILARITY,
-        },
-        {
-          db: deps.db,
-          index: deps.index,
-          embedder: deps.embedder?.state() === 'ready' ? deps.embedder : null,
-          now: deps.now,
-          timeZone: deps.timeZone,
-        },
-      ),
-      timeout,
-    ]);
-    if (!res) return null;
+    const embedder = deps.embedder?.state() === 'ready' ? deps.embedder : null;
+    // Too slow (the embedder): words only, synchronous and bounded by the term cap and the limit.
+    const res =
+      (await Promise.race([recall(query, { ...base, embedder }), timeout])) ?? (await recall(query, { ...base, embedder: null }));
     const factIds = res.hits.filter((h) => h.kind === 'fact').map((h) => h.id);
     // With a time phrase recall also returns facts valid back then; only current ones help here.
     const active = new Set(
@@ -99,17 +104,39 @@ export async function autoRecall(text: string, target: { online: boolean }, deps
     const budget = target.online ? AUTO_RECALL_BUDGET_CHARS.online : AUTO_RECALL_BUDGET_CHARS.local;
     const kept: MemoryHit[] = [];
     const lines: string[] = [];
+    const suspicious = new Set<SuspiciousPattern>();
     for (const h of res.hits) {
       if (kept.length >= s.autoRecallMaxItems) break;
-      if (h.tainted || (target.online && h.localOnly) || h.score < AUTO_RECALL_MIN_SCORE) continue;
+      if (h.tainted || (target.online && h.localOnly)) continue;
       if (h.kind === 'fact' && !active.has(h.id)) continue;
       const next = line(h, deps.timeZone);
+      // Untainted is not proof of harmless: the owner may have pasted an injection into a conversation.
+      const patterns = detectSuspicious(next, target.toolNames ?? []);
+      if (patterns.length > 0) {
+        for (const p of patterns) suspicious.add(p);
+        continue;
+      }
       // A memory that does not fit whole is skipped, never cut.
       if (render([...lines, next]).length > budget) continue;
       lines.push(next);
       kept.push(h);
     }
-    return lines.length ? { text: render(lines), localOnly: kept.some((h) => h.localOnly) } : null;
+    if (suspicious.size > 0) {
+      appendAudit(deps.db, {
+        actor: 'legba',
+        action: 'legba.suspicious',
+        payload: { ...(target.turnId ? { turnId: target.turnId } : {}), source: 'memory', patterns: [...suspicious] },
+      });
+    }
+    if (!lines.length) return null;
+    const rendered = render(lines);
+    // Neutralising never adds a line break: the block's inner lines are the memories, in order.
+    const inner = rendered.split('\n').slice(2, -1);
+    return {
+      text: rendered,
+      localOnly: kept.some((h) => h.localOnly),
+      items: kept.map((h, i) => ({ kind: h.kind, id: h.id, line: inner[i]! })),
+    };
   } catch (e) {
     log.warn('memory.auto_recall.failed', { error: e instanceof Error ? e.name : 'unknown' });
     return null;

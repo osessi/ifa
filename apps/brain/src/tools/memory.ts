@@ -231,12 +231,13 @@ function memoryForgetTool(deps: ToolDeps, memory: ToolMemory, found: Found): Too
       const what = describe(i.kind!, i.id!);
       return what ? `Oublier : ${what}` : 'Oublier ce souvenir';
     },
+    // An injected model can name any id: in a tainted turn, only what memory_search showed this turn.
+    precheck: (i, ctx) =>
+      i.target === 'item' && ctx.taint.tainted && !found.get(ctx.turnId)?.has(`${i.kind}:${i.id}`)
+        ? new ToolError('not_found', 'Ce souvenir n’a pas été retrouvé dans cette demande.')
+        : null,
     async run(i: ForgetInput, ctx) {
       const now = deps.now().getTime();
-      // An injected model can name any id: in a tainted turn, only what memory_search showed this turn.
-      if (i.target === 'item' && ctx.taint.tainted && !found.get(ctx.turnId)?.has(`${i.kind}:${i.id}`)) {
-        throw new ToolError('not_found', 'Ce souvenir n’a pas été retrouvé dans cette demande.');
-      }
       const targets: ForgetTarget[] = i.target === 'last' ? lastTargets(ctx.conversationId, now) : [{ kind: i.kind!, id: i.id! }];
       if (targets.length === 0) throw new ToolError('not_found', 'Aucun souvenir à oublier.');
       const { report, token } = forgetLater(ctxOf(), targets, 'agent');

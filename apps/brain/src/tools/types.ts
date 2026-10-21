@@ -59,6 +59,8 @@ export interface ToolSpec<I = unknown, O = unknown> {
   timeoutMs?: number;
   /** Français, pour la bulle. */
   summarize(input: I): string;
+  /** A refusal decided before Legba's gate, so the owner is never asked to approve a call that would be refused. */
+  precheck?(input: I, ctx: { turnId: string; taint: TaintFlags }): ToolError | null;
   run(input: I, ctx: ToolCtx): Promise<O>;
   undo?(output: O, ctx: ToolCtx): Promise<void>;
   targets?(input: I): { apps?: string[]; paths?: string[] };

@@ -50,6 +50,23 @@ export const messages = sqliteTable(
   (t) => [index('messages_conversation_idx').on(t.conversationId, t.id)],
 );
 
+/**
+ * Memories auto recall put into a stored user message, each with its line exactly as written there: forgetting the
+ * memory strips that line from the message, so it is never replayed to a model.
+ */
+export const messageRecalls = sqliteTable(
+  'message_recalls',
+  {
+    messageId: integer('message_id')
+      .notNull()
+      .references(() => messages.id, { onDelete: 'cascade' }),
+    kind: text('kind').notNull(),
+    refId: text('ref_id').notNull(),
+    line: text('line').notNull(),
+  },
+  (t) => [primaryKey({ columns: [t.messageId, t.kind, t.refId] }), index('message_recalls_ref_idx').on(t.kind, t.refId)],
+);
+
 /** Consommation des modèles, un enregistrement par appel ; `cost_usd` nul si le prix est inconnu. */
 export const modelUsage = sqliteTable('model_usage', {
   id: integer('id').primaryKey({ autoIncrement: true }),

@@ -8,7 +8,7 @@ import { loadPolicy } from '../legba/policy.js';
 import { detectSuspicious, reportSuspicious } from '../legba/suspicious.js';
 import { TurnTaint, loadLocalOnlySources, type TaintFlags } from '../legba/untrusted.js';
 import { log } from '../log.js';
-import type { AutoRecallBlock } from '../memory/autoRecall.js';
+import type { AutoRecallBlock, AutoRecallTarget } from '../memory/autoRecall.js';
 import { modelInfo, readCustomModels, resolveApiKey, type KeySource } from '../models/custom.js';
 import { classify as classifyLocal, type Route } from '../models/local/classifier.js';
 import { LocalLlama } from '../models/local/llama.js';
@@ -28,7 +28,7 @@ import {
 import { recordUsage, capReached } from '../models/usage.js';
 import { renderToolOutput, settingsFromDb, toolErrorOf, type AnyToolSpec, type ToolRegistry } from '../tools/registry.js';
 import { DEFAULT_TOOL_TIMEOUT_MS, type SettingsReader } from '../tools/types.js';
-import { appendMessage, openConversation, type StoredMessage, type Trigger } from './conversation.js';
+import { appendMessage, openConversation, recordRecalls, type StoredMessage, type Trigger } from './conversation.js';
 import {
   AGENT_ERRORS_FR,
   AGENT_SYSTEM_PROMPT_FR,
@@ -156,7 +156,7 @@ export interface LoopDeps {
   /** Délais des appels de modèle (tests). */
   modelTimeoutMs?: { cloud: number; local: number };
   /** Memories for the user message, by target kind (`MemoryService.autoRecall`); absent: none. */
-  autoRecall?: (text: string, target: { online: boolean }) => Promise<AutoRecallBlock | null>;
+  autoRecall?: (text: string, target: AutoRecallTarget) => Promise<AutoRecallBlock | null>;
 }
 
 interface Active {
@@ -219,6 +219,8 @@ export async function runTurn(turn: Turn, deps: LoopDeps): Promise<TurnResult> {
   const userMessage: Extract<ChatMessage, { role: 'user' }> = { role: 'user', content: baseUserContent };
   /** Auto-recall blocks, computed at most once per target kind (key: online). */
   const recalled = new Map<boolean, AutoRecallBlock | null>();
+  /** Memories in the user message as sent last: recorded with it so a forget can strip them. */
+  let userRecall: AutoRecallBlock['items'] = [];
 
   const custom = readCustomModels(settings);
 
@@ -376,7 +378,7 @@ export async function runTurn(turn: Turn, deps: LoopDeps): Promise<TurnResult> {
     if (!recalled.has(online)) {
       let block: AutoRecallBlock | null = null;
       try {
-        block = await deps.autoRecall(turn.text, { online });
+        block = await deps.autoRecall(turn.text, { online, turnId: turn.turnId, toolNames: deps.registry.names() });
       } catch (e) {
         log.warn('memory.auto_recall.failed', { error: e instanceof Error ? e.name : 'unknown' });
       }
@@ -391,6 +393,7 @@ export async function runTurn(turn: Turn, deps: LoopDeps): Promise<TurnResult> {
       if (at >= 0) produced[at] = { ...produced[at]!, localOnly: true };
     }
     userMessage.content = block ? `${block.text}\n\n${baseUserContent}` : baseUserContent;
+    userRecall = block?.items ?? [];
   }
 
   /** Présence des clés des rôles configurés : seules celles-là sont demandées au cœur. */
@@ -621,6 +624,15 @@ export async function runTurn(turn: Turn, deps: LoopDeps): Promise<TurnResult> {
       return renderToolOutput(spec, { error: 'local_only', message: TOOL_REFUSALS_FR.local_only });
     }
 
+    // A refusal known before asking (e.g. an id the turn never saw): the owner is not asked to approve it.
+    const early = spec.precheck?.(input, { turnId: turn.turnId, taint: { tainted: taint.tainted, localOnly: taint.localOnly } }) ?? null;
+    if (early) {
+      toolEvent('denied');
+      audit('denied', early.code);
+      logTool('denied');
+      return renderToolOutput(spec, { error: early.code, message: early.message });
+    }
+
     const decision = await gate(
       { turnId: turn.turnId, callId, spec, input, trigger: turn.trigger, tainted: taint.tainted },
       { db, policy: loadPolicy(db, deps.home), broker: deps.broker, core: deps.core, signal },
@@ -700,7 +712,11 @@ export async function runTurn(turn: Turn, deps: LoopDeps): Promise<TurnResult> {
   function persist(): TurnResult['messageRange'] {
     const ids: number[] = [];
     try {
-      for (const stored of produced) ids.push(appendMessage(db, conv.id, stored));
+      for (const stored of produced) {
+        const id = appendMessage(db, conv.id, stored);
+        ids.push(id);
+        if (stored.message === userMessage) recordRecalls(db, id, userRecall);
+      }
     } catch (e) {
       log.warn('messages du tour non enregistrés :', e instanceof Error ? e.name : 'erreur');
     }

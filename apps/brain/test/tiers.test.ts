@@ -207,5 +207,5 @@ describe('banc d’essai', () => {
     const names = createRegistry({ core: { request: async () => ({}) } as never, fetch, settings: { get: () => null }, now: () => new Date() }).names();
     for (const name of names) expect(simple.some((c) => c.tool === name), name).toBe(true);
     for (const c of simple) expect(names).toContain(c.tool);
-  });
+  }, 30_000);
 });

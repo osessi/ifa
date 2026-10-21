@@ -41,6 +41,14 @@ export function appendMessage(db: Db, conversationId: string, stored: StoredMess
   })();
 }
 
+/** The memories auto recall put into stored message `messageId` (see `stripForgottenRecalls`). */
+export function recordRecalls(db: Db, messageId: number, items: { kind: string; id: string; line: string }[]): void {
+  const insert = db.raw.prepare('INSERT OR IGNORE INTO message_recalls (message_id, kind, ref_id, line) VALUES (?, ?, ?, ?)');
+  db.raw.transaction(() => {
+    for (const r of items) insert.run(messageId, r.kind, r.id, r.line);
+  })();
+}
+
 export function createConversation(db: Db, trigger: Trigger, now: number): string {
   const id = randomUUID();
   db.raw.prepare('INSERT INTO conversations (id, started_at, last_at, trigger) VALUES (?, ?, ?, ?)').run(id, now, now, trigger);

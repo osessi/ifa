@@ -27,6 +27,8 @@ export interface RecallQuery {
   touch?: boolean;
   /** Vector candidates below this cosine similarity are dropped (words still match); default none. */
   minSimilarity?: number;
+  /** Hits scoring below this are dropped before the limit is applied (words-and-meaning search only). */
+  minScore?: number;
 }
 
 export interface RecallResult {
@@ -226,7 +228,8 @@ async function search(text: string, q: RecallQuery, range: WhenRange | null, dep
     return { r, score: rrf.get(r.id)! * (0.5 + 0.5 * imp) * conf };
   });
   scored.sort((a, b) => b.score - a.score || b.r.ts - a.r.ts);
-  return { hits: hits(db, scored.slice(0, limit), p), hybrid: v !== null };
+  const kept = q.minScore === undefined ? scored : scored.filter((x) => x.score >= q.minScore!);
+  return { hits: hits(db, kept.slice(0, limit), p), hybrid: v !== null };
 }
 
 function load(db: Db, ids: number[], p: Params): Row[] {
