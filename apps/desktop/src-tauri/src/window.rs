@@ -109,35 +109,58 @@ pub fn graph_frame(orb: Rect, monitors: &[Rect]) -> Option<Rect> {
 }
 
 /// Area of the graph window its HUD must leave free, in the window's local logical coordinates:
-/// the orb and Legba's bubble at its tallest (wherever `anchor_near_orb` puts it, whatever its
-/// height when it was shown), plus `NEAR_ORB_MARGIN`, clipped to the window. `None`: the orb is
-/// elsewhere.
+/// the orb, Legba's bubble at its tallest (wherever `anchor_near_orb` puts it, whatever its
+/// height when it was shown) and the alerts at their tallest (next to the orb, or wherever
+/// `place_alerts_by_bubble` moves them), plus `NEAR_ORB_MARGIN`, clipped to the window. `None`:
+/// the orb is elsewhere.
 pub fn graph_keepout(orb: Rect, monitor: Rect, window: Rect) -> Option<Rect> {
     use crate::agent::{BUBBLE_MAX_HEIGHT, BUBBLE_MIN_HEIGHT, BUBBLE_WIDTH};
-    let at = |h| {
-        anchor_near_orb(
+    let m = i64::from(NEAR_ORB_MARGIN);
+    let (mut left, mut upper) = (i64::from(orb.x), i64::from(orb.y));
+    let mut right = left + i64::from(orb.width);
+    let mut lower = upper + i64::from(orb.height);
+    let mut add = |(x, y): (i32, i32), (w, h): (u32, u32)| {
+        left = left.min(i64::from(x));
+        upper = upper.min(i64::from(y));
+        right = right.max(i64::from(x) + i64::from(w));
+        lower = lower.max(i64::from(y) + i64::from(h));
+    };
+    // Each window's top is fixed when shown (from its first height); it then grows to its max.
+    let bubble_size = (BUBBLE_WIDTH, BUBBLE_MAX_HEIGHT);
+    let alerts_size = (ALERTS_SIZE.0, ALERTS_MAX_HEIGHT);
+    for first in BUBBLE_MIN_HEIGHT..=BUBBLE_MAX_HEIGHT {
+        let (bx, by) = anchor_near_orb(
             orb,
-            (BUBBLE_WIDTH, h),
+            (BUBBLE_WIDTH, first),
             monitor,
             NEAR_ORB_MARGIN,
             BUBBLE_MAX_HEIGHT,
-        )
-    };
-    // The bubble's top is fixed when shown and moves up as its first height grows.
-    let (bx, top) = at(BUBBLE_MAX_HEIGHT);
-    let (_, low) = at(BUBBLE_MIN_HEIGHT);
-    let m = i64::from(NEAR_ORB_MARGIN);
-    let left = i64::from(orb.x).min(i64::from(bx)) - m;
-    let right =
-        (i64::from(orb.x) + i64::from(orb.width)).max(i64::from(bx) + i64::from(BUBBLE_WIDTH)) + m;
-    let upper = i64::from(orb.y).min(i64::from(top)) - m;
-    let lower = (i64::from(orb.y) + i64::from(orb.height))
-        .max(i64::from(low) + i64::from(BUBBLE_MAX_HEIGHT))
-        + m;
+        );
+        add((bx, by), bubble_size);
+        let bubble = Rect {
+            x: bx,
+            y: by,
+            width: BUBBLE_WIDTH,
+            height: first,
+        };
+        if let Some(pos) = place_alerts_by_bubble(orb, bubble, monitor, NEAR_ORB_MARGIN) {
+            add(pos, alerts_size);
+        }
+    }
+    for first in ALERTS_MIN_HEIGHT..=ALERTS_MAX_HEIGHT {
+        let pos = anchor_near_orb(
+            orb,
+            (ALERTS_SIZE.0, first),
+            monitor,
+            NEAR_ORB_MARGIN,
+            ALERTS_MAX_HEIGHT,
+        );
+        add(pos, alerts_size);
+    }
     let (wx, wy) = (i64::from(window.x), i64::from(window.y));
     let (ww, wh) = (i64::from(window.width), i64::from(window.height));
-    let (x0, y0) = ((left - wx).max(0), (upper - wy).max(0));
-    let (x1, y1) = ((right - wx).min(ww), (lower - wy).min(wh));
+    let (x0, y0) = ((left - m - wx).max(0), (upper - m - wy).max(0));
+    let (x1, y1) = ((right + m - wx).min(ww), (lower + m - wy).min(wh));
     (x0 < x1 && y0 < y1).then(|| Rect {
         x: x0 as i32,
         y: y0 as i32,
@@ -701,7 +724,7 @@ mod tests {
     }
 
     #[test]
-    fn keepout_covers_orb_and_tallest_bubble() {
+    fn keepout_covers_orb_tallest_bubble_and_alerts() {
         let screen = Rect {
             x: 0,
             y: 0,
@@ -743,6 +766,49 @@ mod tests {
                     assert!(
                         contains(&k, x, y),
                         "bubble {first} at {bx},{by} outside {k:?}"
+                    );
+                }
+            }
+            // Alerts at their tallest, next to the orb or moved clear of a shown bubble.
+            for first in (ALERTS_MIN_HEIGHT..=ALERTS_MAX_HEIGHT).step_by(8) {
+                let (ax, ay) = anchor_near_orb(
+                    orb,
+                    (ALERTS_SIZE.0, first),
+                    screen,
+                    NEAR_ORB_MARGIN,
+                    ALERTS_MAX_HEIGHT,
+                );
+                let bubble = Rect {
+                    x: 0,
+                    y: 0,
+                    width: BUBBLE_WIDTH,
+                    height: first.min(BUBBLE_MAX_HEIGHT),
+                };
+                let (bx, by) = anchor_near_orb(
+                    orb,
+                    (BUBBLE_WIDTH, bubble.height),
+                    screen,
+                    NEAR_ORB_MARGIN,
+                    BUBBLE_MAX_HEIGHT,
+                );
+                let by_bubble = place_alerts_by_bubble(
+                    orb,
+                    Rect {
+                        x: bx,
+                        y: by,
+                        ..bubble
+                    },
+                    screen,
+                    NEAR_ORB_MARGIN,
+                );
+                for (x, y) in std::iter::once((ax, ay)).chain(by_bubble) {
+                    let far = (
+                        x + ALERTS_SIZE.0 as i32 - 1,
+                        y + ALERTS_MAX_HEIGHT as i32 - 1,
+                    );
+                    assert!(
+                        contains(&k, x, y) && contains(&k, far.0, far.1),
+                        "alerts at {x},{y} outside {k:?}"
                     );
                 }
             }
