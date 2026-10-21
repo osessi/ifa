@@ -4,12 +4,14 @@ import { afterEach, describe, expect, it, vi } from 'vitest';
 import { cleanup, fireEvent, render, screen } from '@testing-library/react';
 import { Button } from './Button';
 import { ConfirmDialog } from './ConfirmDialog';
+import { DuMarks } from './DuMarks';
 import { Field } from './Field';
 import { Icon } from './Icon';
 import { PlainText } from './PlainText';
 import { ProgressRing } from './ProgressRing';
 import { Segmented } from './Segmented';
 import { Switch } from './Switch';
+import { Wordmark } from './Wordmark';
 
 afterEach(cleanup);
 
@@ -183,5 +185,41 @@ describe('PlainText', () => {
   it('cuts long text with an ellipsis', () => {
     const { container } = render(<PlainText value={'é'.repeat(300)} max={10} />);
     expect(container.textContent).toBe(`${'é'.repeat(9)}…`);
+  });
+});
+
+describe('identity', () => {
+  it('du_marks_fill_count', () => {
+    const { container } = render(<DuMarks marks={[1, 2, 1, 1, 2, 2, 1, 1]} filled={3} />);
+    const marks = container.querySelectorAll('.ui-du-mark');
+    expect(marks).toHaveLength(8);
+    expect(container.querySelectorAll('.ui-du-mark[data-filled]')).toHaveLength(3);
+    // A double mark draws two strokes, a single one draws one.
+    expect(marks[1].querySelectorAll('rect')).toHaveLength(2);
+    expect(marks[0].querySelectorAll('rect')).toHaveLength(1);
+  });
+
+  it('du_marks_hidden_from_voiceover_without_label', () => {
+    const { container } = render(<DuMarks filled={2} />);
+    expect(container.querySelector('svg')?.getAttribute('aria-hidden')).toBe('true');
+    render(<DuMarks filled={2} label="Étape 2 sur 8" />);
+    screen.getByRole('img', { name: 'Étape 2 sur 8' });
+  });
+
+  it('wordmark shows the name once, the mark is decorative', () => {
+    const { container } = render(<Wordmark size={17} />);
+    expect(container.textContent).toBe('Ifa');
+    expect(container.querySelector('svg')?.getAttribute('aria-hidden')).toBe('true');
+  });
+
+  it('icon_set_complete', () => {
+    const conf = Object.values(
+      import.meta.glob<{ bundle: { icon: string[] } }>('../../src-tauri/tauri.conf.json', { eager: true, import: 'default' }),
+    )[0];
+    const present = Object.keys(import.meta.glob('../../src-tauri/icons/*', { query: '?url' })).map((p) =>
+      p.replace('../../src-tauri/', ''),
+    );
+    expect(conf.bundle.icon.length).toBeGreaterThan(0);
+    expect(conf.bundle.icon.filter((f) => !present.includes(f))).toEqual([]);
   });
 });

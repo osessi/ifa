@@ -312,3 +312,40 @@
   white-space: pre-wrap;
   overflow-wrap: anywhere;
 }
+
+/* Identity: Du marks and wordmark */
+.ui-du {
+  flex: none;
+}
+
+.ui-du-mark {
+  fill: var(--line);
+  transition: fill var(--dur-base) var(--ease-standard);
+}
+
+.ui-du-mark[data-filled] {
+  fill: var(--brass);
+}
+
+.ui-wordmark {
+  display: inline-flex;
+  align-items: center;
+  gap: 0.35em;
+  font-family: var(--font-rounded);
+  font-weight: 700;
+  line-height: 1;
+  color: var(--text);
+}
+
+.ui-wordmark-light {
+  stop-color: color-mix(in srgb, var(--accent) 60%, var(--knob));
+}
+
+.ui-wordmark-deep {
+  stop-color: var(--accent);
+}
+
+/* The knob token is white in both themes, like the orb's eyes. */
+.ui-wordmark-eye {
+  fill: var(--knob);
+}
