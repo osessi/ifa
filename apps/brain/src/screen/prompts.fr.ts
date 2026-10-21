@@ -92,7 +92,7 @@ export const COMPUTER_USE_CARD_FR = {
   query: (query: string) => ` — recherche : « ${query} »`,
   goal: (goal: string) => ` : ${goal}`,
   url: (url: string) => ` — adresse : ${url}`,
-  cut: ' — recherche coupée, confirmez par un clic',
+  urlCut: ' (adresse abrégée)',
 } as const;
 export const SCREEN_LOOK_DESCRIPTION_FR =
   'Regarde l’écran et répond à une question sur ce qu’il montre, sans rien toucher : décrire, expliquer, juger ou ' +

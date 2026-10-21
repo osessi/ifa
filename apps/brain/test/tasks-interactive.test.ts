@@ -162,27 +162,34 @@ describe('catalog-started tasks', () => {
     expect(tool.summarize(input)).toContain('https://inscription.example.com/');
   });
 
-  it('tainted_turn_card_shows_app_and_query_within_the_cut', () => {
+  it('tainted_turn_card_shows_app_query_and_goal_in_full', () => {
     const h = setup([], { screens: { desktop: DESKTOP }, start: 'desktop' });
     const tool = computerUseTool(h.deps);
-    // The desktop keeps 200 characters of a brain-written card.
-    const shown = (s: string) => Array.from(s).slice(0, 200).join('');
-    const query = `Koffi ${'q'.repeat(90)} fin`;
-    const input = { goal: 'g'.repeat(500), app: 'youtube', query, url: 'https://inscription.example.com/' };
+    // The desktop keeps 2200 characters of a brain-written card; the card is click-only.
+    const max = 2200;
+    expect(tool.clickOnly).toBe(true);
+    const goal = `Koffi ${'g'.repeat(488)} secret`;
+    const query = `Zinsou ${'q'.repeat(189)} fin`;
+    const input = { goal, app: 'a'.repeat(64), query, url: 'https://inscription.example.com/' };
     expect(decide(tool, input, { tainted: true }, h.deps.policy()).kind).toBe('confirm');
     const card = tool.summarize(input);
-    expect(Array.from(card).length).toBeLessThanOrEqual(200);
-    expect(shown(card)).toContain('youtube');
-    expect(shown(card)).toContain(query);
-    expect(card).not.toContain(COMPUTER_USE_CARD_FR.cut);
+    expect(Array.from(card).length).toBeLessThanOrEqual(max);
+    expect(card).toContain(input.app);
+    expect(card).toContain(query);
+    expect(card).toContain(goal);
+    expect(card).toContain(input.url);
+    expect(card).not.toContain(COMPUTER_USE_CARD_FR.urlCut);
 
-    // A query too long for the card: shown cut, and the card says so.
-    const long = { goal: 'cherche', app: 'a'.repeat(64), query: `Zinsou ${'z'.repeat(193)}` };
+    // Only the address may be shortened (the core gives it its own full card), and the card says so.
+    const url = `https://example.com/${'u'.repeat(2020)}`;
+    const long = { ...input, url };
     const cut = tool.summarize(long);
-    expect(Array.from(cut).length).toBeLessThanOrEqual(200);
-    expect(cut).toContain('Zinsou');
-    expect(cut).toContain(COMPUTER_USE_CARD_FR.cut);
-    expect(cut).not.toContain(long.query);
+    expect(Array.from(cut).length).toBeLessThanOrEqual(max);
+    expect(cut).toContain(goal);
+    expect(cut).toContain(query);
+    expect(cut).toContain('https://example.com/uuu');
+    expect(cut).not.toContain(url);
+    expect(cut).toContain(COMPUTER_USE_CARD_FR.urlCut);
   });
 
   it('url_input_https_only', () => {

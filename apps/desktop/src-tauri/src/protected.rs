@@ -16,7 +16,7 @@ use crate::core_api::{parse, platform_error};
 
 /// Longueur maximale du texte d'une invite ou d'une bulle de confirmation.
 pub const TEXT_MAX_CHARS: usize = 200;
-/// Longest card of an address to open: the full address (2048 bytes at most) and its text.
+/// Longest brain-written card, and of an address to open (the full address, 2048 bytes at most, and its text).
 pub const CARD_TEXT_MAX_CHARS: usize = 2_200;
 /// Délai, fixé par le cœur, pendant lequel un clic peut approuver une demande.
 pub const CONFIRM_WINDOW: Duration = Duration::from_secs(60);

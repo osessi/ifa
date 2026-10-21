@@ -49,6 +49,8 @@ export interface ToolSpec<I = unknown, O = unknown> {
   timeoutMs?: number;
   /** Français, pour la bulle. */
   summarize(input: I): string;
+  /** Its confirm card is approved by a click only, never by voice (the core keeps the flag). */
+  clickOnly?: true;
   run(input: I, ctx: ToolCtx): Promise<O>;
   undo?(output: O, ctx: ToolCtx): Promise<void>;
   targets?(input: I): { apps?: string[]; paths?: string[] };

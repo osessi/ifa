@@ -18,6 +18,8 @@ export interface ConfirmRequest {
   untrusted: boolean;
   /** Action protégée : le cœur en rédige le texte affiché et émet le jeton au clic. */
   action?: ApprovalAction;
+  /** Approved by a click only, never by voice. */
+  clickOnly?: true;
 }
 
 export const CONFIRM_TIMEOUT_MS = 60_000;
@@ -69,6 +71,7 @@ export class ConfirmBroker {
         untrusted: req.untrusted,
         expiresAt: this.now() + timeoutMs,
         ...(req.action ? { action: req.action } : {}),
+        ...(req.clickOnly ? { clickOnly: true } : {}),
       });
     });
   }

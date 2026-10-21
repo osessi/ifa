@@ -322,6 +322,23 @@ describe('gate', () => {
     return { db, policy: basePolicy(), broker: new ConfirmBroker((e) => events.push(e)), core };
   }
 
+  it('click_only_tool_marks_its_confirm', async () => {
+    const db = openDb();
+    const events: AgentEventMessage[] = [];
+    const d = deps(db, fakeCore(() => Promise.reject(new Error('non'))), events);
+    const base = { turnId: 't1', input: {}, trigger: 'text' as const, tainted: false };
+    const asked = [
+      gate({ ...base, callId: 'c1', spec: spec('notes_write', 'local_write', true, { clickOnly: true }) }, d),
+      gate({ ...base, callId: 'c2', spec: spec('notes_write', 'local_write', true) }, d),
+    ];
+    const confirms = events.filter((e) => e.kind === 'confirm');
+    expect(confirms[0]).toMatchObject({ clickOnly: true });
+    expect(confirms[1]).not.toHaveProperty('clickOnly');
+    d.broker.cancelTurn('t1');
+    await Promise.all(asked);
+    db.close();
+  });
+
   it('confirm_timeout_is_refusal', async () => {
     vi.useFakeTimers({ toFake: ['setTimeout', 'clearTimeout'] });
     const db = openDb();

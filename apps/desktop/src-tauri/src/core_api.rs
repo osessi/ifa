@@ -617,11 +617,13 @@ impl CoreApi {
         // The preview of a screen action is the core's alone.
         ev.remove("preview");
         let mut preview = None;
-        // The card of an address to open shows it whole.
+        // A brain-written card and the card of an address to open are shown whole.
         let mut summary_max = protected::TEXT_MAX_CHARS;
         // Place and typed texts of a send card: the core's alone, in their own fields.
         ev.remove("place");
         ev.remove("typed");
+        // The brain may only raise click-only (never lower it); stored with the approval.
+        let brain_click_only = ev.remove("clickOnly") == Some(Value::Bool(true));
         let mut send = None;
         match ev.get("kind").and_then(Value::as_str) {
             // Core-only events: never relayed from the brain.
@@ -635,7 +637,10 @@ impl CoreApi {
                     return;
                 };
                 let digest = match ev.remove("action") {
-                    None => None,
+                    None => {
+                        summary_max = protected::CARD_TEXT_MAX_CHARS;
+                        None
+                    }
                     Some(action) => {
                         #[derive(Deserialize)]
                         #[serde(deny_unknown_fields)]
@@ -695,9 +700,10 @@ impl CoreApi {
                     let clean = protected::display_text(text, max);
                     ev.insert(key.into(), Value::String(clean));
                 }
-                let click_only = send
-                    .as_ref()
-                    .is_some_and(|c: &crate::screen_api::SendCard| !c.complete);
+                let click_only = brain_click_only
+                    || send
+                        .as_ref()
+                        .is_some_and(|c: &crate::screen_api::SendCard| !c.complete);
                 if let Some(Value::Object(fields)) = send.map(|c| c.fields) {
                     ev.extend(fields);
                 }
@@ -2682,11 +2688,9 @@ mod tests {
         );
         let seen = ui_events(&api);
         let mut ev = confirm_event("r1", None);
-        // Contrôle bidirectionnel, largeur nulle, saut de ligne, puis un texte trop long.
-        ev["summary"] = json!(format!(
-            "Ouvrir \u{202E}fdp.exe\u{202C}\u{200B}\n{}",
-            "x".repeat(500)
-        ));
+        // Bidi control, zero width, line break, then a brain card of 2200 characters in all.
+        let tail = "x".repeat(protected::CARD_TEXT_MAX_CHARS - "Ouvrir fdp.exe".chars().count());
+        ev["summary"] = json!(format!("Ouvrir \u{202E}fdp.exe\u{202C}\u{200B}\n{tail}"));
         ev["tool"] = json!("files\u{200B}_open\u{2066}");
         api.notify("agent.event", ev);
         let got = seen.lock().unwrap()[0].clone();
@@ -2696,8 +2700,40 @@ mod tests {
             .chars()
             .any(|c| c.is_control()
                 || matches!(c as u32, 0x200B | 0x202A..=0x202E | 0x2066..=0x2069)));
-        assert_eq!(summary.chars().count(), protected::TEXT_MAX_CHARS);
+        // A brain-written card is shown whole up to the card limit, never cut.
+        assert_eq!(summary, format!("Ouvrir fdp.exe{tail}"));
         assert_eq!(got["tool"], json!("files_open"));
+        // Longer than the card limit: bounded.
+        let mut ev = confirm_event("r2", None);
+        ev["summary"] = json!("y".repeat(protected::CARD_TEXT_MAX_CHARS + 50));
+        api.notify("agent.event", ev);
+        let got = seen.lock().unwrap()[1].clone();
+        assert_eq!(
+            got["summary"].as_str().unwrap().chars().count(),
+            protected::CARD_TEXT_MAX_CHARS
+        );
+    }
+
+    #[tokio::test]
+    async fn brain_click_only_is_stored_and_never_lowered() {
+        let api = approval_api(
+            Arc::new(FakeSystem::default()),
+            RecordingBiometric::new(true),
+        );
+        let seen = ui_events(&api);
+        let mut ev = confirm_event("r1", None);
+        ev["clickOnly"] = json!(true);
+        api.notify("agent.event", ev);
+        assert!(api.confirms().is_click_only("r1"));
+        // The flag is the core's once stored: not relayed to the interface.
+        assert!(seen.lock().unwrap()[0].get("clickOnly").is_none());
+        // Anything but `true` leaves the card as the core decides (not click-only here).
+        for (id, flag) in [("r2", json!(false)), ("r3", json!("true"))] {
+            let mut ev = confirm_event(id, None);
+            ev["clickOnly"] = flag;
+            api.notify("agent.event", ev);
+            assert!(!api.confirms().is_click_only(id));
+        }
     }
 
     #[tokio::test]

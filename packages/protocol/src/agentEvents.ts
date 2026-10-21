@@ -46,6 +46,8 @@ export const agentEventSchema = z.discriminatedUnion('kind', [
     // Action protégée (corbeille, déplacement) : le cœur en rédige le texte affiché et, au clic,
     // émet lui-même le jeton d'approbation. Retirée avant l'interface.
     action: z.object({ tool: z.string(), params: z.record(z.string(), z.unknown()) }).optional(),
+    /** Approved by a click only, never by voice: the core may raise it, never lower it. Removed before the interface. */
+    clickOnly: z.literal(true).optional(),
     /** Send card (core-written only, brain values dropped): where the send happens. */
     place: z.object({ app: z.string(), title: z.string().nullable() }).optional(),
     /**

@@ -28,23 +28,22 @@ const useInput = z.object({
     .describe('Adresse https à ouvrir d’abord, donnée par l’utilisateur (facultatif).'),
 });
 
-/** The desktop keeps this many characters of a brain-written card (`protected::TEXT_MAX_CHARS`). */
-const CARD_MAX_CHARS = 200;
+/** The desktop keeps this many characters of a brain-written card (`protected::CARD_TEXT_MAX_CHARS`). */
+const CARD_MAX_CHARS = 2200;
 const chars = (s: string) => Array.from(s);
 
 /**
- * App and search come first so the cut keeps them; a search too long is shown cut and the card
- * says so (a brain-written card is approved by a click only, never by voice).
+ * App, search and goal are always shown whole: their caps (64 + 200 + 500) fit the card by
+ * construction. Only the address may be shortened, and the card says so: an address off the
+ * catalog gets the core's own full card before it opens.
  */
 function useCard(i: z.infer<typeof useInput>): string {
   const c = COMPUTER_USE_CARD_FR;
-  const head = c.title + (i.app ? c.app(i.app) : '');
-  if (i.query && chars(head + c.query(i.query)).length > CARD_MAX_CHARS) {
-    const room = CARD_MAX_CHARS - chars(head + c.query('…') + c.cut).length;
-    return head + c.query(`${chars(i.query).slice(0, room).join('')}…`) + c.cut;
-  }
-  const card = head + (i.query ? c.query(i.query) : '') + c.goal(i.goal) + (i.url ? c.url(i.url) : '');
-  return chars(card).length <= CARD_MAX_CHARS ? card : `${chars(card).slice(0, CARD_MAX_CHARS - 1).join('')}…`;
+  const card = c.title + (i.app ? c.app(i.app) : '') + (i.query ? c.query(i.query) : '') + c.goal(i.goal);
+  if (!i.url) return card;
+  const room = CARD_MAX_CHARS - chars(card + c.url('') + c.urlCut).length - 1;
+  const url = chars(i.url).length <= room ? i.url : `${chars(i.url).slice(0, room).join('')}…${c.urlCut}`;
+  return card + c.url(url);
 }
 
 export function computerUseTool(deps: ScreenDeps): ToolSpec<z.infer<typeof useInput>, ScreenTaskResult> {
@@ -61,6 +60,8 @@ export function computerUseTool(deps: ScreenDeps): ToolSpec<z.infer<typeof useIn
     // A tainted turn confirms this call: the owner sees the app, search and address the model filled in
     // (an address off the catalog gets the core's own full card before it opens).
     summarize: useCard,
+    // The goal is typed on screen with no send card after it: never approved by voice.
+    clickOnly: true,
     async run(i, ctx) {
       // Trusted start: the owner's address, else the catalog app's bare start page (searches are typed on screen).
       const start: Start | undefined = i.url ? { kind: 'url', url: i.url } : i.app ? catalogApp(i.app)?.start() : undefined;

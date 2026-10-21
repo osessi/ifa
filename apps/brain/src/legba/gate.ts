@@ -121,6 +121,7 @@ export async function gate<I>(call: GateCall<I>, deps: GateDeps): Promise<GateRe
           risk,
           untrusted: call.tainted,
           ...(action ? { action } : {}),
+          ...(spec.clickOnly ? { clickOnly: true } : {}),
         },
         undefined,
         deps.signal,
