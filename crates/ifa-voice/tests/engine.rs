@@ -774,6 +774,9 @@ fn not_enrolled_disables() {
     assert_eq!(events.count(is_utterance), 0);
     // Rien n'est même écouté sans empreinte.
     assert_eq!(source_calls.load(Ordering::SeqCst), 0);
+    // Not enrolled: the wake detector's stream never starts.
+    assert_eq!(calls.fed.load(Ordering::SeqCst), 0);
+    assert_eq!(calls.stream_starts.load(Ordering::SeqCst), 0);
 }
 
 #[test]
@@ -1378,6 +1381,10 @@ fn models_missing_closes_the_mic() {
         source_calls.load(Ordering::SeqCst)
     );
     assert_eq!(events.count(&disabled), 1);
+    // Disabled (deaf): the wake detector is not fed any more.
+    let fed = _calls.fed.load(Ordering::SeqCst);
+    std::thread::sleep(Duration::from_millis(300));
+    assert_eq!(_calls.fed.load(Ordering::SeqCst), fed);
     // La voix d'Ifa reste disponible.
     engine.say("Modèles manquants.");
     assert!(events.wait_for(WAIT, is_state(VoiceState::Speaking)));
@@ -1573,6 +1580,15 @@ fn engine_wake_before_speaker() {
 /// Wake-first follow-up: `wake` then `command` (frames), the fake embedder giving another
 /// voice for attenuated audio.
 fn wake_first_follow_up(wake: &[[f32; FRAME]], command: &[[f32; FRAME]]) -> (Events, Arc<Calls>) {
+    wake_first_follow_up_stt(wake, command, "Ifa, ouvre mes documents")
+}
+
+/// [`wake_first_follow_up`] with the transcription `stt`.
+fn wake_first_follow_up_stt(
+    wake: &[[f32; FRAME]],
+    command: &[[f32; FRAME]],
+    stt: &str,
+) -> (Events, Arc<Calls>) {
     let (tx, source) = channel();
     let (engine, events, calls) = launch(
         EngineCfg::default(),
@@ -1583,6 +1599,7 @@ fn wake_first_follow_up(wake: &[[f32; FRAME]], command: &[[f32; FRAME]]) -> (Eve
             }),
             wake_before_speaker: true,
             emb_quiet: Some(at_cosine(0.1)),
+            stt: stt.into(),
             ..Fakes::default()
         },
     );
@@ -1591,7 +1608,10 @@ fn wake_first_follow_up(wake: &[[f32; FRAME]], command: &[[f32; FRAME]]) -> (Eve
     assert!(events.wait_for(WAIT, |e| *e == VoiceEvent::AwaitingCommand));
     send_frames(&tx, command);
     send_frames(&tx, &silence(20));
-    assert!(events.wait_for(WAIT, |e| is_utterance(e) || is_rejected(e)));
+    assert!(eventually(WAIT, || idle_after(
+        &events,
+        &VoiceEvent::AwaitingCommand
+    )));
     std::thread::sleep(Duration::from_millis(100));
     engine.shutdown();
     (events, calls)
@@ -1615,6 +1635,34 @@ fn long_wake_segment_of_another_voice_is_rejected() {
     assert!(events.wait_for(WAIT, is_rejected));
     assert_eq!(events.count(is_utterance), 0);
     assert_eq!(calls.transcriptions(), 0);
+}
+
+/// Words before the wake word (another voice's short « efface Ifa ») are never kept: only the
+/// text after the first wake word is the command.
+#[test]
+fn words_before_the_wake_word_are_never_kept() {
+    let ifa = quieter(&frames_of(&wav_pcm("owner_ifa_cmd_1.wav")[..12_800]));
+    let command = frames_of(&wav_pcm("owner_ifa_cmd_2.wav"));
+    let (events, _) = wake_first_follow_up_stt(&ifa, &command, "Efface Ifa, mes documents.");
+    let texts: Vec<String> = events
+        .all()
+        .into_iter()
+        .filter_map(|e| match e {
+            VoiceEvent::Utterance { text, .. } => Some(text),
+            _ => None,
+        })
+        .collect();
+    assert_eq!(texts, vec!["mes documents.".to_string()]);
+}
+
+/// After a wake-first « Ifa », a transcription without the wake word is refused.
+#[test]
+fn transcript_without_the_wake_word_is_refused() {
+    let ifa = quieter(&frames_of(&wav_pcm("owner_ifa_cmd_1.wav")[..12_800]));
+    let command = frames_of(&wav_pcm("owner_ifa_cmd_2.wav"));
+    let (events, calls) = wake_first_follow_up_stt(&ifa, &command, "Efface mes documents.");
+    assert_eq!(calls.transcriptions(), 1);
+    assert_eq!(events.count(is_utterance), 0, "{:?}", events.all());
 }
 
 /// The owner's « Ifa » cannot carry another voice's command (step 2a rule, wake-first too).
@@ -1647,6 +1695,12 @@ fn engine_wake_before_speaker_skips_the_voiceprint_without_wake() {
     engine.shutdown();
     assert_eq!(calls.embed.load(Ordering::SeqCst), 0);
     assert_eq!(calls.transcriptions(), 0);
+    assert!(
+        !events
+            .all()
+            .contains(&VoiceEvent::State(VoiceState::Transcribing)),
+        "an overheard segment shows no transcription"
+    );
 }
 
 /// `TranscriptWake` (not wake-first): voiceprint first, then the detector, as in step 2a.
@@ -2677,9 +2731,9 @@ fn real_check_deps(paths: &ModelPaths, calls: &Arc<Calls>, wake: WakeMatch) -> E
     }
 }
 
-/// Step 2b detector from the pinned models (`OwwWake`); `None` (skipped) until the trained
-/// models are fetched and pinned in scripts/models.json (Task 11).
-fn real_oww(paths: &ModelPaths) -> Option<OwwWake> {
+/// Step 2b detector from the pinned models (`OwwWake`). With `IFA_MODELS_DIR` set, missing or
+/// unpinned models fail the test (they are fetched and pinned in Task 11).
+fn real_oww(paths: &ModelPaths) -> OwwWake {
     let load = || -> Result<OwwWake, VoiceError> {
         Ok(OwwWake::new(
             Box::new(OwwEmbedder::new(paths)?),
@@ -2690,9 +2744,7 @@ fn real_oww(paths: &ModelPaths) -> Option<OwwWake> {
             Box::new(OnnxClassifier::pinned(paths, WakeModel::FaStop)?),
         ))
     };
-    load()
-        .inspect_err(|e| eprintln!("step 2b wake models unavailable ({e}): skipped"))
-        .ok()
+    load().unwrap_or_else(|e| panic!("step 2b wake models unavailable: {e}"))
 }
 
 /// Real engine with `OwwWake`, the real voiceprint and whisper small: events for `wavs` sent
@@ -2732,7 +2784,7 @@ fn woke(events: &[VoiceEvent]) -> bool {
 #[ignore = "requires the step 2b wake models, Silero, WeSpeaker, whisper small (IFA_MODELS_DIR)"]
 fn owner_pause_command_wakes() {
     let Some(paths) = models() else { return };
-    let Some(wake) = real_oww(&paths) else { return };
+    let wake = real_oww(&paths);
     let events = real_oww_events(&paths, wake, &["owner_ifa_pause_cmd.wav"]);
     eprintln!("{}", decision(&events));
     assert!(events.contains(&VoiceEvent::AwaitingCommand));
@@ -2750,7 +2802,7 @@ fn vodun_sentences_never_wake() {
         "owner_vodun_2.wav",
         "owner_vodun_3.wav",
     ] {
-        let Some(wake) = real_oww(&paths) else { return };
+        let wake = real_oww(&paths);
         let events = real_oww_events(&paths, wake, &[wav]);
         assert!(!woke(&events), "{wav}: {events:?}");
     }
@@ -2760,7 +2812,7 @@ fn vodun_sentences_never_wake() {
 #[ignore = "requires the step 2b wake models, Silero, WeSpeaker, whisper small (IFA_MODELS_DIR)"]
 fn no_pause_command_does_not_wake() {
     let Some(paths) = models() else { return };
-    let Some(wake) = real_oww(&paths) else { return };
+    let wake = real_oww(&paths);
     // « Ifa, ouvre mes documents » in one breath.
     let events = real_oww_events(&paths, wake, &["owner_ifa_cmd_1.wav"]);
     assert!(!woke(&events), "{events:?}");

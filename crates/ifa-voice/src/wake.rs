@@ -8,8 +8,9 @@
 //! Pendant la parole d'Ifa (mode parole, [`WakeDetector::set_speaking`]), seule
 //! l'interruption est recherchée : le moteur n'évalue rien d'autre.
 
+use crate::onnx::session_from_bytes;
 use crate::{
-    session, verify_pinned, verify_sha256, Lang, ModelPaths, Segment, Stt, Transcriber, VoiceError,
+    verify_pinned, verify_sha256, Lang, ModelPaths, Segment, Stt, Transcriber, VoiceError,
     WakeModel, WhisperSize, SAMPLE_RATE,
 };
 use ort::session::Session;
@@ -266,6 +267,19 @@ impl Matcher {
         })
     }
 
+    /// Text after the first wake word anywhere in `text` (echoed prompt removed); `None`
+    /// without a wake word.
+    fn after_wake_word(&self, text: &str) -> Option<String> {
+        let text = self.strip_echo(text);
+        let tokens = tokenize(text);
+        (0..tokens.len()).find_map(|i| {
+            self.wake
+                .iter()
+                .find(|f| starts_with(&tokens[i..], f))
+                .map(|f| capped(rest_after(text, &tokens[i + f.len() - 1])))
+        })
+    }
+
     /// Commande d'une transcription complète si elle commence bien par le mot d'éveil.
     fn confirmed_command(&self, transcript: &str) -> Option<String> {
         match self.match_prefix(transcript, false) {
@@ -301,6 +315,12 @@ impl WakeWords {
     pub fn contains_stop(&self, text: &str) -> bool {
         Matcher::new(self).contains_stop(text)
     }
+}
+
+/// Text after the first wake word (default wake words) anywhere in `text`, capped like a
+/// command; `None` without a wake word. Nothing said before the wake word is ever kept.
+pub fn after_wake_word(text: &str) -> Option<String> {
+    Matcher::new(&WakeWords::default()).after_wake_word(text)
 }
 
 /// [`WakeWords::match_prefix`] avec les mots d'éveil par défaut.
@@ -520,10 +540,8 @@ impl OwwEmbedder {
     /// `init_onnx` must have succeeded first. Both files must match their SHA-256 pins in
     /// `scripts/models.json` ([`verify_pinned`]). Computes the primed window once.
     pub fn new(paths: &ModelPaths) -> Result<Self, VoiceError> {
-        verify_pinned(&paths.mel())?;
-        verify_pinned(&paths.oww_embedding())?;
-        let mut mel = session(&paths.mel())?;
-        let mut embedding = session(&paths.oww_embedding())?;
+        let mut mel = session_from_bytes(&verify_pinned(&paths.mel())?)?;
+        let mut embedding = session_from_bytes(&verify_pinned(&paths.oww_embedding())?)?;
         let mel_input = first_input(&mel, "mel")?;
         let embedding_input = first_input(&embedding, "embedding")?;
         // Batch semantics (`Embedder.windows`): mel over the 4 s, windows of 76 frames every 8,
@@ -606,8 +624,7 @@ impl OnnxClassifier {
     /// is `[1, 16, 96]`. Ifa only loads its own exported models. `init_onnx` must have
     /// succeeded first.
     pub fn new(path: &Path, slot: WakeModel, sha256: &str) -> Result<Self, VoiceError> {
-        verify_sha256(path, sha256)?;
-        let session = session(path)?;
+        let session = session_from_bytes(&verify_sha256(path, sha256)?)?;
         let refuse = |why: String| VoiceError::InvalidModel(format!("{} : {why}", path.display()));
         let metadata = session.metadata().map_err(onnx)?;
         let model = metadata.custom("ifa.model");

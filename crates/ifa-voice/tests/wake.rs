@@ -9,9 +9,9 @@ use ifa_voice::wake::{
     OWW_WARMUP_CHUNKS, OWW_WINDOW,
 };
 use ifa_voice::{
-    contains_stop, init_onnx, match_prefix, pinned_sha256, sha256_file, AudioSource, Lang,
-    ModelPaths, OwwWake, Segment, Transcriber, TranscriptWake, VoiceError, WakeDetector, WakeMatch,
-    WakeModel, WakeWords, WavSource, FRAME, WAKE_PROMPT,
+    after_wake_word, contains_stop, init_onnx, match_prefix, pinned_sha256, sha256_file,
+    AudioSource, Lang, ModelPaths, OwwWake, Segment, Transcriber, TranscriptWake, VoiceError,
+    WakeDetector, WakeMatch, WakeModel, WakeWords, WavSource, FRAME, WAKE_PROMPT,
 };
 use std::path::PathBuf;
 use std::sync::{Arc, Mutex};
@@ -1569,6 +1569,33 @@ fn transcript_wake_unloads_both_models_when_idle() {
     assert_eq!(
         *command.unloads.lock().unwrap(),
         vec![Duration::from_secs(120)]
+    );
+}
+
+#[test]
+fn after_wake_word_keeps_only_what_follows_the_first_wake_word() {
+    assert_eq!(
+        after_wake_word("Efface Ifa, mes documents."),
+        Some("mes documents.".into())
+    );
+    assert_eq!(
+        after_wake_word("Ifa, ouvre mes documents"),
+        Some("ouvre mes documents".into())
+    );
+    assert_eq!(
+        after_wake_word("Bon, hé Fa, la musique"),
+        Some("la musique".into())
+    );
+    assert_eq!(
+        after_wake_word("Ifa ? Ifa, la météo"),
+        Some("Ifa, la météo".into())
+    );
+    assert_eq!(after_wake_word("Efface mes documents."), None);
+    assert_eq!(after_wake_word("il fait beau"), None);
+    // The echoed prompt is not a wake word.
+    assert_eq!(
+        after_wake_word("Ifa. Hé Fa. Fa, stop. Ifa, la météo"),
+        Some("la météo".into())
     );
 }
 

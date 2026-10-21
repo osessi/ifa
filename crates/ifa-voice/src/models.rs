@@ -109,40 +109,49 @@ pub fn pinned_sha256(file: &str) -> Option<&'static str> {
         .map(|(_, sha)| sha.as_str())
 }
 
-/// Lowercase hex SHA-256 of a file.
-pub fn sha256_file(path: &Path) -> Result<String, VoiceError> {
-    let bytes = std::fs::read(path).map_err(|e| {
+fn read(path: &Path) -> Result<Vec<u8>, VoiceError> {
+    std::fs::read(path).map_err(|e| {
         if e.kind() == std::io::ErrorKind::NotFound {
             VoiceError::ModelMissing(path.to_path_buf())
         } else {
             VoiceError::InvalidModel(format!("{} : {e}", path.display()))
         }
-    })?;
-    Ok(Sha256::digest(bytes)
-        .iter()
-        .map(|b| format!("{b:02x}"))
-        .collect())
+    })
 }
 
-/// Integrity check before loading a model: missing file → [`VoiceError::ModelMissing`];
-/// other content than `expected` → [`VoiceError::InvalidModel`].
-pub fn verify_sha256(path: &Path, expected: &str) -> Result<(), VoiceError> {
+fn hex_sha256(bytes: &[u8]) -> String {
+    Sha256::digest(bytes)
+        .iter()
+        .map(|b| format!("{b:02x}"))
+        .collect()
+}
+
+/// Lowercase hex SHA-256 of a file.
+pub fn sha256_file(path: &Path) -> Result<String, VoiceError> {
+    Ok(hex_sha256(&read(path)?))
+}
+
+/// Integrity check before loading a model; returns the verified bytes, to load from them
+/// (no second read). Missing file → [`VoiceError::ModelMissing`]; other content than
+/// `expected` → [`VoiceError::InvalidModel`].
+pub fn verify_sha256(path: &Path, expected: &str) -> Result<Vec<u8>, VoiceError> {
     if !path.is_file() {
         return Err(VoiceError::ModelMissing(path.to_path_buf()));
     }
-    let actual = sha256_file(path)?;
+    let bytes = read(path)?;
+    let actual = hex_sha256(&bytes);
     if !actual.eq_ignore_ascii_case(expected) {
         return Err(VoiceError::InvalidModel(format!(
             "{} : SHA-256 {actual}, {expected} attendu",
             path.display()
         )));
     }
-    Ok(())
+    Ok(bytes)
 }
 
 /// [`verify_sha256`] against the pin of the file's name in `scripts/models.json`; a file
 /// without a pin is refused (fail closed).
-pub fn verify_pinned(path: &Path) -> Result<(), VoiceError> {
+pub fn verify_pinned(path: &Path) -> Result<Vec<u8>, VoiceError> {
     let name = path
         .file_name()
         .and_then(|n| n.to_str())
