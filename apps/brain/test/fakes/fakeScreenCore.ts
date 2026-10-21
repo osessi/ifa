@@ -21,6 +21,8 @@ export interface FakeScreenOptions {
   start: string;
   /** Next screen after an action on `screen` (same name or undefined: nothing changes). */
   next?: (screen: string, action: ScreenAction | { kind: 'fill_credential' | 'fill_from_user' | 'open_app' } | { kind: 'open_url'; url: string }) => string | undefined;
+  /** Screen shown from the `n`-th `screen.observe` on (a page that loads over time). */
+  observed?: (n: number, screen: string) => string | undefined;
   /** Error thrown by the next `screen.act` calls, in order. */
   actErrors?: number[];
   permissions?: 'granted' | 'denied';
@@ -152,6 +154,7 @@ export function fakeScreenCore(opts: FakeScreenOptions): FakeScreenCore {
         return { ok: true };
       case 'screen.observe': {
         snap++;
+        current = opts.observed?.(snap, current) ?? current;
         const s = screen();
         return {
           snapshotId: `snap-${snap}`,

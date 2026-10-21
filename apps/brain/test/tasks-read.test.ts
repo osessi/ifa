@@ -133,6 +133,28 @@ describe('readList', () => {
     expect(calls(h, 'screen.act')).toHaveLength(1);
   });
 
+  it('reader_waits_for_the_list_then_gives_up', async () => {
+    // The inbox page loads empty, then shows its rows at the third look.
+    const loading: FakeScreen = { ...inbox([]), nodes: [] };
+    const clock = (step: number) => {
+      let t = NOW.getTime();
+      return () => new Date((t += step));
+    };
+    const loads = inboxScreens([PAGE1], { observed: (n, s) => (s === 'p1' && n < 3 ? 'loading' : s === 'loading' && n >= 3 ? 'p1' : undefined) });
+    loads.screens.loading = loading;
+    const late = setup(loads);
+    const res = await readList(request({ pages: 1, since: 0 }), { ...late.deps, now: clock(1_000) });
+    expect(res).toMatchObject({ status: 'ok' });
+    expect(calls(late.h, 'screen.observe')).toHaveLength(3);
+    // Never loaded: given up once the injected clock passes the load deadline.
+    const never = inboxScreens([PAGE1], { observed: () => 'loading' });
+    never.screens.loading = loading;
+    const stuck = setup(never);
+    const gaveUp = await readList(request({ pages: 1, since: 0 }), { ...stuck.deps, now: clock(4_000) });
+    expect(gaveUp).toMatchObject({ status: 'unavailable', reason: 'error' });
+    expect(calls(stuck.h, 'screen.observe').length).toBeLessThanOrEqual(4);
+  });
+
   it('reader_login_page_unavailable', async () => {
     const login: FakeScreen = {
       url: 'https://accounts.google.com/v3/signin/identifier',

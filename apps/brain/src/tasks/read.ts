@@ -251,7 +251,9 @@ export async function readList(req: ReadRequest, deps: ReadDeps): Promise<ReadRe
     }
 
     // Wait for the list (or a sign-in screen).
-    const deadline = Date.now() + READ_LOAD_MS;
+    // The injected clock (tests: a clock that moves on each look), the wall clock otherwise.
+    const clock = () => (deps.now ?? (() => new Date()))().getTime();
+    const deadline = clock() + READ_LOAD_MS;
     let obs: ScreenObservation;
     let rows: Row[];
     for (;;) {
@@ -274,7 +276,7 @@ export async function readList(req: ReadRequest, deps: ReadDeps): Promise<ReadRe
         // A front window shows what it shows: no list to wait for.
         if (rows.length > 0 || !app) break;
       }
-      if (Date.now() >= deadline) return unavailable('error');
+      if (clock() >= deadline) return unavailable('error');
       await pause(READ_POLL_MS, stop.signal);
     }
 
