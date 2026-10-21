@@ -106,8 +106,8 @@ export interface ToolMemory {
   index: VectorIndex | null;
   /** The embedder of the moment (it can change or go away); `null`: words only. */
   embedder(): Embedder | null;
-  /** Tells the background worker (Zangbeto) there is new work. */
-  kick(reason: 'episode' | 'forget'): void;
+  /** Tells the background worker (Zangbeto) there is new work; `forget` / `restore` also refresh the memory windows. */
+  kick(reason: 'episode' | 'forget' | 'restore'): void;
 }
 
 /** Erreur d'outil rendue au modèle telle quelle : `{error: code, message}` (français court). */

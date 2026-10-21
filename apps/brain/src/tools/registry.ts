@@ -7,6 +7,7 @@ import { appsOpenTool } from './apps.js';
 import { filesMoveTool, filesOpenTool, filesRevealTool, filesSearchTool, filesTrashTool } from './files.js';
 import { mediaControlTool, musicPlayTool } from './media.js';
 import { memoryTools } from './memory.js';
+import { memoryGraphTool } from './memoryGraph.js';
 import { screenTimeTool } from './screenTime.js';
 import { timeNowTool } from './time.js';
 import { ToolError, type SettingsReader, type ToolDeps, type ToolSpec } from './types.js';
@@ -50,6 +51,7 @@ export const TOOL_NAMES: readonly string[] = [
   'files_trash',
   'media_control',
   'memory_forget',
+  'memory_open_graph',
   'memory_remember',
   'memory_search',
   'music_play',
@@ -80,7 +82,7 @@ export function createRegistry(deps: ToolDeps, screen?: ScreenToolDeps): ToolReg
     volumeTool(deps),
     mediaControlTool(deps),
     musicPlayTool(deps),
-    ...(deps.memory ? [...memoryTools(deps, deps.memory), screenTimeTool(deps, deps.memory)] : []),
+    ...(deps.memory ? [...memoryTools(deps, deps.memory), memoryGraphTool(deps, deps.memory), screenTimeTool(deps, deps.memory)] : []),
   ].sort((a, b) => (a.name < b.name ? -1 : a.name > b.name ? 1 : 0));
   const byName = new Map<string, AnyToolSpec>();
   for (const tool of tools) {

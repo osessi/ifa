@@ -105,8 +105,15 @@ export class MemoryService implements ToolMemory {
     return this.o.embedderFor();
   }
 
-  kick(reason: Parameters<MemoryWorker['kick']>[0]): void {
-    // Every forget (the owner's or the agent's) kicks the worker.
+  /** `forget` / `restore` here come from the agent (« oublie ça », its undo); the window's forget goes through `forget()`. */
+  kick(reason: Parameters<MemoryWorker['kick']>[0] | 'restore'): void {
+    this.wake(reason === 'restore' ? 'episode' : reason);
+    // What the agent's forget took (or its undo brought back) is not listed: the windows refresh in full.
+    if (reason === 'forget' || reason === 'restore') this.changed({ kinds: ['episode', 'fact', 'entity', 'summary'], upserted: [], deleted: [], full: true });
+  }
+
+  private wake(reason: Parameters<MemoryWorker['kick']>[0]): void {
+    // Every forget (the owner's or the agent's) drops the graph snapshots.
     if (reason === 'forget') this.graphSnapshots.invalidate();
     this.worker.kick(reason);
   }
@@ -166,7 +173,7 @@ export class MemoryService implements ToolMemory {
   /** The owner's forget in the memory window: immediate, for good. */
   forget(targets: ForgetTarget[]): ForgetReport {
     const report = forgetNow({ db: this.db, index: this.index, now: this.now }, targets, 'user');
-    this.kick('forget');
+    this.wake('forget');
     const items = targets.filter((t): t is Extract<ForgetTarget, { id: string }> => t.kind !== 'activity');
     const kinds = [...new Set(items.map((t) => t.kind))];
     // What went with the targets (facts resting on them, summaries) is not listed: a full refresh.
