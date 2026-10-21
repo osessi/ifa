@@ -4,6 +4,7 @@ import { listen } from '@tauri-apps/api/event';
 import { localDownloadProgressSchema, type LocalDownloadProgress, type LocalLibraryEntry, type TierId } from '@ifa/protocol';
 import fr from '../i18n/fr.json';
 import { fmt, formatBytes } from '../i18n/format';
+import { Button } from '../ui/Button';
 
 export interface LibraryInfo {
   tier: TierId;
@@ -125,9 +126,9 @@ export function LocalLibrary({ onChanged }: { onChanged: () => void }) {
                     {fr.prefs.library.cancel}
                   </button>
                 ) : m.installed ? (
-                  <button type="button" className="btn btn-danger" onClick={() => void act('models_local_delete', { id: m.id })}>
+                  <Button variant="destructive" onClick={() => void act('models_local_delete', { id: m.id })}>
                     {fr.prefs.library.delete}
-                  </button>
+                  </Button>
                 ) : (
                   <button type="button" className="btn" onClick={() => void act('models_local_download', { params: { id: m.id } })}>
                     {fr.prefs.library.download}

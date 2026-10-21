@@ -45,9 +45,10 @@ function Countdown({ expiresAt }: { expiresAt: number }) {
   const left = Math.max(0, Math.ceil((expiresAt - now) / 1000));
   useEffect(() => {
     if (left === 0) return;
-    const timer = window.setInterval(() => setNow(Date.now()), 1000);
-    return () => window.clearInterval(timer);
-  }, [left === 0]);
+    // One tick per second, rescheduled after each render (no interval timer).
+    const timer = window.setTimeout(() => setNow(Date.now()), 1000);
+    return () => window.clearTimeout(timer);
+  }, [now, left === 0]);
   return (
     <span className="countdown" aria-live="off">
       {left > 0 ? fmt(fr.bubble.confirm.countdown, { seconds: left }) : fr.bubble.confirm.expired}

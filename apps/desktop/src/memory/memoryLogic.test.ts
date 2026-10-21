@@ -2,7 +2,6 @@ import type { EpisodeRecord, FactRecord, MemoryPressure } from '@ifa/protocol';
 import { afterEach, describe, expect, it, vi } from 'vitest';
 import {
   confidenceLabel,
-  confirmDialogKey,
   createRelockTimer,
   dateInputValue,
   factPatch,
@@ -151,16 +150,6 @@ describe('memoryLogic', () => {
   it('period_day_never_throws_on_a_malformed_date', () => {
     expect(periodDay('2026-10-21')).toBe('21 octobre');
     for (const bad of ['', 'demain', '2026-13-45', '2026-10-21T99']) expect(periodDay(bad)).toBe('date inconnue');
-  });
-
-  it('confirm_dialog_keys_never_confirm_with_enter', () => {
-    expect(confirmDialogKey('Escape', false)).toBe('cancel');
-    expect(confirmDialogKey('Escape', true)).toBe('cancel');
-    expect(confirmDialogKey('Enter', true)).toBe('block');
-    // On « Annuler », Enter and Space keep the button's own action: cancel.
-    expect(confirmDialogKey('Enter', false)).toBeNull();
-    expect(confirmDialogKey(' ', false)).toBeNull();
-    expect(confirmDialogKey('Tab', true)).toBeNull();
   });
 
   it('storage_growth_over_30_and_90_days', () => {

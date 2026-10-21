@@ -1,19 +1,8 @@
 import { useEffect, useMemo, useRef } from 'react';
 import { Canvas, useFrame, useThree } from '@react-three/fiber';
 import * as THREE from 'three';
+import { EYE_COLOR, LOOK } from './look';
 import { ANIMATED_STATES, type OrbState } from './orbState';
-
-/** Provisional palette and motion per state; final visual direction comes in step 10. */
-const LOOK: Record<OrbState, { color: string; speed: number; amplitude: number }> = {
-  sleeping: { color: '#6f7fb8', speed: 0, amplitude: 0 },
-  listening: { color: '#4fc3c9', speed: 1.5, amplitude: 0.04 },
-  thinking: { color: '#a78bfa', speed: 3, amplitude: 0.03 },
-  acting: { color: '#60a5fa', speed: 4, amplitude: 0.05 },
-  confirming: { color: '#fbbf24', speed: 2.5, amplitude: 0.06 },
-  speaking: { color: '#4ade80', speed: 5, amplitude: 0.07 },
-  error: { color: '#f87171', speed: 0, amplitude: 0 },
-  offline: { color: '#6b7280', speed: 0, amplitude: 0 },
-};
 
 const VERTEX = /* glsl */ `
   varying vec3 vNormal;
@@ -76,7 +65,7 @@ function Sphere({ state }: { state: OrbState }) {
       {[-0.32, 0.32].map((x) => (
         <mesh key={x} position={[x, 0.12, 0.93]} scale={[1, closed ? 0.15 : 1, 1]}>
           <sphereGeometry args={[0.1, 16, 16]} />
-          <meshBasicMaterial color="#10131f" />
+          <meshBasicMaterial color={EYE_COLOR} />
         </mesh>
       ))}
     </group>

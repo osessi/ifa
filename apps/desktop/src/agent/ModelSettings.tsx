@@ -4,6 +4,7 @@ import { listen } from '@tauri-apps/api/event';
 import { TIER_IDS, modelsStatusSchema, type BrainStatus, type ModelsStatus, type PresetId } from '@ifa/protocol';
 import fr from '../i18n/fr.json';
 import { fmt, formatUsd } from '../i18n/format';
+import { Button } from '../ui/Button';
 import { LocalLibrary, type LibraryInfo } from './LocalLibrary';
 import {
   CLOUD_ROLES,
@@ -169,9 +170,9 @@ function KeyInput({ field, present, onSaved }: { field: KeyField; present: boole
         {fr.prefs.save}
       </button>
       {present && (
-        <button type="button" className="btn btn-danger" onClick={() => void remove()} title={fr.prefs.keys.delete}>
+        <Button variant="destructive" onClick={() => void remove()} title={fr.prefs.keys.delete}>
           {fr.prefs.remove}
-        </button>
+        </Button>
       )}
       {error && <span className="note-error">{fr.prefs.saveFailed}</span>}
     </form>
@@ -729,13 +730,12 @@ function Endpoints({
                 <span>{p.slug}</span>
                 <span className="muted">{p.origin}</span>
               </div>
-              <button
-                type="button"
-                className="btn btn-danger"
+              <Button
+                variant="destructive"
                 onClick={() => void run('custom_providers_set', { entries: providers.filter((q) => q.slug !== p.slug) })}
               >
                 {fr.prefs.remove}
-              </button>
+              </Button>
             </div>
             <KeyInput field={{ kind: 'custom', slug: p.slug }} present={s.customKeys[p.slug] === true} onSaved={onSaved} />
           </div>

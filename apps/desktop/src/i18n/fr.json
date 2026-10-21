@@ -635,5 +635,8 @@
       "open": "Ouvrir ma mémoire",
       "invalid": "Valeur hors limites."
     }
+  },
+  "ui": {
+    "cancel": "Annuler"
   }
 }

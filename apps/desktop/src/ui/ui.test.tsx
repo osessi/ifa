@@ -1,0 +1,187 @@
+// @vitest-environment jsdom
+import { useState } from 'react';
+import { afterEach, describe, expect, it, vi } from 'vitest';
+import { cleanup, fireEvent, render, screen } from '@testing-library/react';
+import { Button } from './Button';
+import { ConfirmDialog } from './ConfirmDialog';
+import { Field } from './Field';
+import { Icon } from './Icon';
+import { PlainText } from './PlainText';
+import { ProgressRing } from './ProgressRing';
+import { Segmented } from './Segmented';
+import { Switch } from './Switch';
+
+afterEach(cleanup);
+
+// jsdom has no modal dialogs yet: the smallest stand-in for what ConfirmDialog uses.
+HTMLDialogElement.prototype.showModal ??= function (this: HTMLDialogElement) {
+  this.open = true;
+};
+HTMLDialogElement.prototype.close ??= function (this: HTMLDialogElement) {
+  this.open = false;
+};
+
+describe('Button', () => {
+  it('destructive_button_ignores_enter_and_is_never_default', () => {
+    const onClick = vi.fn();
+    render(
+      <>
+        <Button variant="secondary">Annuler</Button>
+        <Button variant="destructive" onClick={onClick}>
+          Supprimer
+        </Button>
+      </>,
+    );
+    const del = screen.getByRole('button', { name: 'Supprimer' });
+    expect(del.getAttribute('type')).toBe('button');
+    expect(document.activeElement).not.toBe(del);
+    del.focus();
+    // Enter is refused (the browser would turn it into a click); click and Space still work.
+    expect(fireEvent.keyDown(del, { key: 'Enter' })).toBe(false);
+    expect(fireEvent.keyDown(del, { key: ' ' })).toBe(true);
+    fireEvent.click(del);
+    expect(onClick).toHaveBeenCalledTimes(1);
+    // @ts-expect-error a destructive button cannot take the initial focus
+    void (<Button variant="destructive" autoFocus />);
+  });
+
+  it('every button is type="button"', () => {
+    render(
+      <form>
+        <Button variant="primary">OK</Button>
+      </form>,
+    );
+    expect(screen.getByRole('button', { name: 'OK' }).getAttribute('type')).toBe('button');
+  });
+});
+
+describe('ConfirmDialog', () => {
+  function Harness({ onConfirm, onCancel }: { onConfirm: () => void; onCancel: () => void }) {
+    const [open, setOpen] = useState(true);
+    return open ? (
+      <ConfirmDialog
+        title="Supprimer ce souvenir ?"
+        body="Cette action est irréversible."
+        confirmLabel="Supprimer définitivement"
+        destructive
+        onConfirm={onConfirm}
+        onCancel={() => {
+          onCancel();
+          setOpen(false);
+        }}
+      />
+    ) : null;
+  }
+
+  it('confirm_dialog_focuses_cancel_and_escape_cancels', () => {
+    const onConfirm = vi.fn();
+    const onCancel = vi.fn();
+    render(<Harness onConfirm={onConfirm} onCancel={onCancel} />);
+    const dialog = screen.getByRole('alertdialog', { name: 'Supprimer ce souvenir ?' });
+    expect(dialog.getAttribute('aria-describedby')).toBeTruthy();
+    expect(document.activeElement).toBe(screen.getByRole('button', { name: 'Annuler' }));
+    const del = screen.getByRole('button', { name: 'Supprimer définitivement' });
+    expect(fireEvent.keyDown(del, { key: 'Enter' })).toBe(false);
+    expect(onConfirm).not.toHaveBeenCalled();
+    // Escape on the dialog fires its `cancel` event.
+    fireEvent(dialog, new Event('cancel', { cancelable: true }));
+    expect(onCancel).toHaveBeenCalledTimes(1);
+    expect(onConfirm).not.toHaveBeenCalled();
+    expect(screen.queryByRole('alertdialog')).toBeNull();
+  });
+
+  it('confirms only on its own button', () => {
+    const onConfirm = vi.fn();
+    render(<Harness onConfirm={onConfirm} onCancel={() => undefined} />);
+    fireEvent.click(screen.getByRole('button', { name: 'Supprimer définitivement' }));
+    expect(onConfirm).toHaveBeenCalledTimes(1);
+  });
+});
+
+describe('controls', () => {
+  it('switch_has_role_and_name', () => {
+    const onChange = vi.fn();
+    render(<Switch label="Démarrer avec le Mac" hint="Ifa se lance à l’ouverture de session." checked={false} onChange={onChange} />);
+    const sw = screen.getByRole('switch', { name: 'Démarrer avec le Mac' });
+    expect(sw.getAttribute('aria-checked')).toBe('false');
+    const hint = document.getElementById(sw.getAttribute('aria-describedby')!);
+    expect(hint?.textContent).toBe('Ifa se lance à l’ouverture de session.');
+    fireEvent.click(sw);
+    expect(onChange).toHaveBeenCalledWith(true);
+  });
+
+  it('segmented_arrow_keys', () => {
+    function Theme() {
+      const [v, setV] = useState<'system' | 'light' | 'dark'>('system');
+      return (
+        <Segmented
+          label="Apparence"
+          value={v}
+          onChange={setV}
+          options={[
+            { value: 'system', label: 'Auto' },
+            { value: 'light', label: 'Clair' },
+            { value: 'dark', label: 'Sombre' },
+          ]}
+        />
+      );
+    }
+    render(<Theme />);
+    screen.getByRole('radiogroup', { name: 'Apparence' });
+    const auto = screen.getByRole('radio', { name: 'Auto' });
+    expect(auto.getAttribute('aria-checked')).toBe('true');
+    expect(screen.getByRole('radio', { name: 'Clair' }).tabIndex).toBe(-1);
+    fireEvent.keyDown(auto, { key: 'ArrowRight' });
+    const light = screen.getByRole('radio', { name: 'Clair' });
+    expect(light.getAttribute('aria-checked')).toBe('true');
+    expect(document.activeElement).toBe(light);
+    fireEvent.keyDown(light, { key: 'ArrowLeft' });
+    fireEvent.keyDown(screen.getByRole('radio', { name: 'Auto' }), { key: 'ArrowLeft' });
+    expect(screen.getByRole('radio', { name: 'Sombre' }).getAttribute('aria-checked')).toBe('true');
+  });
+
+  it('field wires label, hint and error', () => {
+    render(
+      <Field label="Prénom" hint="Ifa vous appelle ainsi." error="Trop long">
+        <input />
+      </Field>,
+    );
+    const input = screen.getByRole('textbox', { name: 'Prénom' });
+    expect(input.getAttribute('aria-invalid')).toBe('true');
+    const described = input.getAttribute('aria-describedby')!.split(' ').map((id) => document.getElementById(id)?.textContent);
+    expect(described).toEqual(['Ifa vous appelle ainsi.', 'Trop long']);
+  });
+
+  it('progress_ring_reports_value', () => {
+    const { rerender } = render(<ProgressRing value={0.42} label="Téléchargement" />);
+    const ring = screen.getByRole('progressbar', { name: 'Téléchargement' });
+    expect(ring.getAttribute('aria-valuenow')).toBe('42');
+    rerender(<ProgressRing value={null} label="Téléchargement" />);
+    expect(screen.getByRole('progressbar').hasAttribute('aria-valuenow')).toBe(false);
+  });
+
+  it('icon is hidden without a label', () => {
+    const { container } = render(<Icon name="mic" />);
+    expect(container.querySelector('svg')?.getAttribute('aria-hidden')).toBe('true');
+    render(<Icon name="search" label="Rechercher" />);
+    screen.getByRole('img', { name: 'Rechercher' });
+  });
+});
+
+describe('PlainText', () => {
+  it('plain_text_strips_bidi_and_markup', () => {
+    const { container } = render(<PlainText value={'\u202Eabc<img src=x onerror=1>'} />);
+    const bdi = container.firstElementChild!;
+    expect(bdi.tagName).toBe('BDI');
+    expect(bdi.getAttribute('dir')).toBe('auto');
+    expect(bdi.children).toHaveLength(0);
+    expect(container.querySelector('img')).toBeNull();
+    expect(bdi.textContent).toBe('abc<img src=x onerror=1>');
+    expect(bdi.textContent).not.toContain('\u202E');
+  });
+
+  it('cuts long text with an ellipsis', () => {
+    const { container } = render(<PlainText value={'é'.repeat(300)} max={10} />);
+    expect(container.textContent).toBe(`${'é'.repeat(9)}…`);
+  });
+});

@@ -2,6 +2,7 @@ import { StrictMode, type ComponentType } from 'react';
 import { createRoot } from 'react-dom/client';
 import './theme/tokens.css';
 import './theme/base.css';
+import './ui/ui.css';
 import './index.css';
 import { startAppearance } from './theme/theme';
 
