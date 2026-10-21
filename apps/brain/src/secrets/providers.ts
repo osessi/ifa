@@ -1,3 +1,5 @@
+import { MODULE_SLUG_RE } from '@ifa/protocol';
+
 /** Miroir de `PROVIDERS` dans `crates/ifa-vault`. */
 export const PROVIDER_IDS = [
   'anthropic',
@@ -27,8 +29,8 @@ export function customProviderKeyEntry(slug: string): string {
   return `provider-key:custom:${slug}`;
 }
 
-/** Module slug (mirror of `is_module_slug`; Task 6 owns the protocol copy). */
-export const MODULE_SLUG_RE = /^[a-z]{2,16}$/;
+/** Module slug (mirror of `is_module_slug`); the protocol holds the one copy. */
+export { MODULE_SLUG_RE };
 /** Module secret name, an environment-variable name (mirror of `is_module_secret_name`). */
 export const MODULE_SECRET_NAME_RE = /^[A-Z][A-Z0-9_]{0,63}$/;
 

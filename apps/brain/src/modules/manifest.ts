@@ -1,24 +1,52 @@
 import { createHash } from 'node:crypto';
-import type { Risk } from '@ifa/protocol';
+import { z } from 'zod';
+import { MODULE_SLUG_RE, modulePermissionsSchema, riskSchema } from '@ifa/protocol';
 
-// Minimal shapes Task 13 needs; Task 11 adds the zod schema, `kind`, `permissions` and `exposedName()`.
+export const MAX_MODULE_TOOLS = 64;
+const EXPOSED_RE = /^mod_[a-z]{2,16}_[a-z0-9_]+$/;
 
 /** One tool as the owner approved it; `hash` pins the server's own name, description and schema. */
-export interface ManifestTool {
-  name: string;
-  exposedName: string;
-  description: string;
-  risk: Risk;
-  inputSchema: Record<string, unknown>;
-  timeoutMs: number;
-  hash: string;
-}
+export const manifestToolSchema = z.object({
+  /** The server's own name. */
+  name: z.string().min(1).max(128),
+  /** What the model sees (`exposedName`). */
+  exposedName: z.string().max(64).regex(EXPOSED_RE),
+  description: z.string().min(1).max(300),
+  risk: riskSchema,
+  inputSchema: z.record(z.string(), z.unknown()),
+  timeoutMs: z.number().int().min(1_000).max(120_000).default(30_000),
+  hash: z.string().regex(/^[0-9a-f]{64}$/),
+});
+export type ManifestTool = z.output<typeof manifestToolSchema>;
 
-export interface ModuleManifest {
-  id: string;
-  name: string;
-  version: string;
-  tools: ManifestTool[];
+export const moduleManifestSchema = z
+  .object({
+    id: z.string().regex(MODULE_SLUG_RE),
+    name: z.string().min(1).max(60),
+    version: z.string().min(1).max(32),
+    kind: z.enum(['mcp_stdio', 'mcp_http', 'ts']),
+    permissions: modulePermissionsSchema,
+    tools: z.array(manifestToolSchema).max(MAX_MODULE_TOOLS),
+  })
+  .refine((m) => m.tools.every((t) => t.exposedName.startsWith(`mod_${m.id}_`)), 'tool outside the module prefix')
+  .refine((m) => new Set(m.tools.map((t) => t.exposedName)).size === m.tools.length, 'duplicate tool');
+export type ModuleManifest = z.output<typeof moduleManifestSchema>;
+
+/**
+ * Name the model sees for a module tool: `mod_<slug>_` + the name lower-cased, anything outside
+ * `[a-z0-9_]` turned into `_` (runs collapsed), the whole ≤ 64; `_2`, `_3`… when `taken`.
+ */
+export function exposedName(slug: string, name: string, taken: ReadonlySet<string>): string {
+  if (!MODULE_SLUG_RE.test(slug)) throw new Error('invalid module slug');
+  const prefix = `mod_${slug}_`;
+  const tail = name.toLowerCase().replace(/[^a-z0-9_]+/g, '_').replace(/_+/g, '_').replace(/^_|_$/g, '') || 'tool';
+  const base = (prefix + tail).slice(0, 64);
+  if (!taken.has(base)) return base;
+  for (let n = 2; ; n++) {
+    const suffix = `_${n}`;
+    const candidate = base.slice(0, 64 - suffix.length) + suffix;
+    if (!taken.has(candidate)) return candidate;
+  }
 }
 
 /** JSON with object keys sorted at every level. */

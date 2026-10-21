@@ -21,6 +21,8 @@ function manifest(tools: RemoteTool[]): ModuleManifest {
     id: 'fake',
     name: 'Fake',
     version: '1.0.0',
+    kind: 'mcp_stdio',
+    permissions: { network: 'none', read: [], write: [] },
     tools: tools.map((t) => ({
       name: t.name,
       exposedName: `mod_fake_${t.name}`,

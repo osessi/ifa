@@ -50,6 +50,10 @@ export interface ToolSpec<I = unknown, O = unknown> {
    */
   egress?: boolean;
   input: z.ZodType<I>;
+  /** Module the tool belongs to (a built-in module id, or an installed module's slug). */
+  module?: string;
+  /** Input schema sent to providers instead of `input`'s (a module tool's pinned schema); an object schema. */
+  jsonSchema?: Record<string, unknown>;
   /**
    * The turn's taint from this output, replacing `output === 'untrusted'` (wrapping still follows `output`):
    * for a tool whose output is only sometimes untrusted or local-only (recalled memories).

@@ -1,6 +1,7 @@
 import { z } from 'zod';
 import type { Db } from '../db/open.js';
 import { wrapUntrusted } from '../legba/untrusted.js';
+import { BUILTIN_MODULES } from '../modules/builtin.js';
 import { RemoteError } from '../rpc/server.js';
 import { getSetting } from '../settings/store.js';
 import { appsOpenTool } from './apps.js';
@@ -61,13 +62,24 @@ export const TOOL_NAMES: readonly string[] = [
   'weather_get',
 ];
 
+/** Built-in module of each built-in tool. */
+const MODULE_OF = new Map(BUILTIN_MODULES.flatMap((m) => m.tools.map((t) => [t, m.id] as const)));
+
+export interface RegistryOptions {
+  /** Tools of installed modules, merged and sorted with the built-ins. */
+  extraTools?: AnyToolSpec[];
+  /** Names left out (switched-off modules). */
+  disabledTools?: ReadonlySet<string>;
+}
+
 /**
  * Outils de l'étape 3, plus `computer_use` et `screen_look` avec `screen`, et ceux de la mémoire si
- * `deps.memory`. Aucun n'atteint l'OS ni le réseau autrement que par `deps`.
+ * `deps.memory`, plus `opts.extraTools`, moins `opts.disabledTools`. Aucun n'atteint l'OS ni le
+ * réseau autrement que par `deps`.
  */
-export function createRegistry(deps: ToolDeps, screen?: ScreenToolDeps): ToolRegistry {
+export function createRegistry(deps: ToolDeps, screen?: ScreenToolDeps, opts: RegistryOptions = {}): ToolRegistry {
   let names: string[] = [];
-  const tools: AnyToolSpec[] = [
+  const builtins: AnyToolSpec[] = [
     ...(screen ? screenTools(deps, screen, appsOpenTool(deps), () => names) : []),
     timeNowTool(deps),
     weatherTool(deps),
@@ -81,17 +93,24 @@ export function createRegistry(deps: ToolDeps, screen?: ScreenToolDeps): ToolReg
     mediaControlTool(deps),
     musicPlayTool(deps),
     ...(deps.memory ? [...memoryTools(deps, deps.memory), screenTimeTool(deps, deps.memory)] : []),
-  ].sort((a, b) => (a.name < b.name ? -1 : a.name > b.name ? 1 : 0));
+  ];
+  for (const tool of builtins) {
+    if (!TOOL_NAMES.includes(tool.name)) throw new Error(`tool missing from TOOL_NAMES: ${tool.name}`);
+    tool.module = MODULE_OF.get(tool.name);
+  }
+  const all = [...builtins, ...(opts.extraTools ?? [])].sort((a, b) => (a.name < b.name ? -1 : a.name > b.name ? 1 : 0));
   const byName = new Map<string, AnyToolSpec>();
-  for (const tool of tools) {
+  for (const tool of all) {
     if (!TOOL_NAME_RE.test(tool.name)) throw new Error(`nom d'outil invalide : ${tool.name}`);
     if (byName.has(tool.name)) throw new Error(`outil en double : ${tool.name}`);
-    if (!TOOL_NAMES.includes(tool.name)) throw new Error(`tool missing from TOOL_NAMES: ${tool.name}`);
     byName.set(tool.name, tool);
   }
+  const tools = all.filter((t) => !opts.disabledTools?.has(t.name));
+  for (const n of opts.disabledTools ?? []) byName.delete(n);
   names = tools.map((t) => t.name);
   const schemas = tools.map((tool) => {
-    const { $schema: _ignored, ...parameters } = z.toJSONSchema(tool.input, { io: 'input' }) as Record<string, unknown>;
+    const raw = tool.jsonSchema ? structuredClone(tool.jsonSchema) : (z.toJSONSchema(tool.input, { io: 'input' }) as Record<string, unknown>);
+    const { $schema: _ignored, ...parameters } = raw;
     if (parameters.type !== 'object') throw new Error(`entrée non objet : ${tool.name}`);
     return { name: tool.name, description: tool.description, parameters } as ToolJsonSchema;
   });

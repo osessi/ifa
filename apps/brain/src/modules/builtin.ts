@@ -1,0 +1,21 @@
+import type { SettingsReader } from '../tools/types.js';
+
+/**
+ * Ifa's own tools grouped into built-in modules (« Bô » the owner can switch off). Every
+ * registered built-in tool belongs to exactly one (checked against the registry by a test).
+ */
+export const BUILTIN_MODULES: readonly { id: string; tools: readonly string[] }[] = [
+  { id: 'system', tools: ['time_now', 'apps_open', 'system_volume', 'screen_time'] },
+  { id: 'files', tools: ['files_move', 'files_open', 'files_reveal', 'files_search', 'files_trash'] },
+  { id: 'machine', tools: ['computer_use', 'screen_look'] },
+  { id: 'memory', tools: ['memory_forget', 'memory_remember', 'memory_search'] },
+  { id: 'music', tools: ['media_control', 'music_play'] },
+  { id: 'weather', tools: ['weather_get'] },
+];
+
+/** Tools of the built-in modules listed in the `modules.disabled` setting (unknown ids ignored). */
+export function disabledBuiltinTools(settings: SettingsReader): Set<string> {
+  const v = settings.get('modules.disabled');
+  const ids = new Set(Array.isArray(v) ? v.filter((x): x is string => typeof x === 'string') : []);
+  return new Set(BUILTIN_MODULES.filter((m) => ids.has(m.id)).flatMap((m) => m.tools));
+}

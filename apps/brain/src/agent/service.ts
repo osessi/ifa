@@ -23,6 +23,7 @@ import { readPreset, readRolesConfig, resolveRole } from '../models/roles.js';
 import { ModelError, type ModelClient, type Role } from '../models/types.js';
 import { capReached } from '../models/usage.js';
 import type { RpcServer } from '../rpc/server.js';
+import { disabledBuiltinTools } from '../modules/builtin.js';
 import { createRegistry, settingsFromDb, type ToolRegistry } from '../tools/registry.js';
 import type { SettingsReader } from '../tools/types.js';
 import type { Trigger } from './conversation.js';
@@ -114,7 +115,8 @@ export class AgentService {
   private readonly broker: ConfirmBroker;
   private readonly undoStore: UndoStore;
   private readonly clients: ModelClients;
-  private readonly registry: ToolRegistry;
+  /** Rebuilt by `reloadTools`; a running turn keeps the one it started with (`loopDeps`). */
+  private registry: ToolRegistry;
   /** `screen.interrupted`, routed to the screen task that owns the session. */
   private readonly interrupts = new ScreenInterrupts();
   private readonly listeners: DoneListener[] = [];
@@ -176,7 +178,13 @@ export class AgentService {
       now: () => this.now().getTime(),
       ...(opts.timeZone ? { timeZone: opts.timeZone } : {}),
     });
-    this.registry = createRegistry(
+    this.registry = this.buildRegistry();
+  }
+
+  private buildRegistry(): ToolRegistry {
+    const opts = this.opts;
+    const emit = (ev: AgentEventMessage) => this.emit(ev);
+    return createRegistry(
       {
         memory: this.memory,
         core: opts.server,
@@ -196,7 +204,13 @@ export class AgentService {
         policy: () => loadPolicy(this.db, opts.home),
         localOnlySources: () => loadLocalOnlySources(this.db),
       },
+      { disabledTools: disabledBuiltinTools(this.settings) },
     );
+  }
+
+  /** Rebuilds the tools (a module or `modules.disabled` changed); a running turn keeps its snapshot. */
+  reloadTools(): void {
+    this.registry = this.buildRegistry();
   }
 
   /** Après `brain.init` : modèle local du palier, chargé en arrière-plan s'il est résident. */
@@ -278,6 +292,7 @@ export class AgentService {
     if (isLocalKey(key)) void this.rebuildLocal();
     if (key.startsWith('memory.') || key.startsWith('activity.')) this.memory.kick('settings');
     if (key === 'privacy.local_only_sources') this.memory.policyChanged();
+    if (key === 'modules.disabled') this.reloadTools();
   }
 
   /** Une clé a changé (`secrets.changed`) : les clients sont reconstruits au prochain appel. */

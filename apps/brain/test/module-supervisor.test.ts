@@ -31,6 +31,8 @@ function manifestOf(id: string, tools: RemoteTool[]): ModuleManifest {
     id,
     name: id[0].toUpperCase() + id.slice(1),
     version: '1.0.0',
+    kind: 'mcp_stdio',
+    permissions: { network: 'none', read: [], write: [] },
     tools: tools.map((t) => ({
       name: t.name,
       exposedName: `mod_${id}_${t.name}`,
