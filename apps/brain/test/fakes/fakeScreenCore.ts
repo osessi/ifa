@@ -105,6 +105,8 @@ export function fakeScreenCore(opts: FakeScreenOptions): FakeScreenCore {
           windowTitle: s.title ?? current,
           url: s.url ?? null,
           masked: false,
+          source: null,
+          localOnly: false,
           image: params.image ? { mime: 'image/jpeg', base64: Buffer.from(`img-${snap}`).toString('base64'), ...IMAGE, region: REGION } : null,
           ax: params.ax ? s.nodes.map(node) : null,
           axTruncated: false,

@@ -2140,3 +2140,119 @@ fn unresolved_front_window_of_a_protected_app_stays_masked() {
     let node = secret_node(&obs, "Saisie");
     assert!(node.masked && node.value.is_none(), "{node:?}");
 }
+
+fn editor_rule(access: ifa_screen::SensitiveAccess) -> ifa_screen::PrivacyRules {
+    let mut rules = FakeScreen::new().rules();
+    rules.sensitive.push(ifa_screen::SensitiveRule {
+        source: "notes".into(),
+        bundles: vec!["org.exemple.editeur".into()],
+        hosts: vec![],
+        names: vec![],
+        access,
+    });
+    rules
+}
+
+#[test]
+fn refuse_rule_refuses_before_capture() {
+    let screen = FakeScreen::new();
+    let rules = editor_rule(ifa_screen::SensitiveAccess::Refuse);
+    let mut session = ScreenSession::start(screen.backends(), rules, Box::new(|| {})).unwrap();
+    for req in [
+        ObserveRequest::default(),
+        ObserveRequest {
+            image: false,
+            ..ObserveRequest::default()
+        },
+    ] {
+        assert_eq!(
+            session.observe(req).err(),
+            Some(ScreenError::PrivacyRefused(PrivacyReason::DeniedApp))
+        );
+    }
+    assert!(screen.capture.requests().is_empty());
+    assert!(screen.ax.attr_calls().is_empty());
+}
+
+#[test]
+fn local_rule_tags_observation() {
+    let screen = FakeScreen::new();
+    let rules = editor_rule(ifa_screen::SensitiveAccess::Local);
+    let mut session = ScreenSession::start(screen.backends(), rules, Box::new(|| {})).unwrap();
+    let obs = observe(&mut session);
+    assert_eq!(obs.source.as_deref(), Some("notes"));
+    assert!(obs.local_only);
+    let obs = session
+        .observe(ObserveRequest {
+            image: false,
+            ..ObserveRequest::default()
+        })
+        .unwrap();
+    assert_eq!(obs.source.as_deref(), Some("notes"));
+    assert!(obs.local_only);
+    // Without the rule: untagged.
+    let mut plain = start(&screen);
+    let obs = observe(&mut plain);
+    assert_eq!(obs.source, None);
+    assert!(!obs.local_only);
+}
+
+fn other_app() -> AppInfo {
+    AppInfo {
+        pid: 210,
+        bundle_id: Some("org.exemple.tableur".into()),
+        name: "Tableur".into(),
+    }
+}
+
+fn put_in_front(screen: &FakeScreen, app: AppInfo) {
+    let mut windows = vec![WindowInfo {
+        id: 31,
+        owner: app.clone(),
+        bounds: Rect::new(0.0, 0.0, 400.0, 300.0),
+        layer: 0,
+        title: Some("Feuille".into()),
+        on_screen: true,
+    }];
+    windows.extend(screen.windows.windows.lock().unwrap().clone());
+    screen.windows.set_windows(windows);
+    screen.windows.set_frontmost(Some(app));
+}
+
+#[test]
+fn restore_front_on_end() {
+    // The front app changed during the session: the original one is brought back once.
+    let screen = FakeScreen::new();
+    let mut session = start(&screen);
+    session.restore_front_on_end();
+    put_in_front(&screen, other_app());
+    session.end();
+    assert_eq!(screen.windows.activated(), [FakeScreen::EDITOR_PID]);
+
+    // Dropped (not ended) the same way.
+    let screen = FakeScreen::new();
+    let mut session = start(&screen);
+    session.restore_front_on_end();
+    put_in_front(&screen, other_app());
+    drop(session);
+    assert_eq!(screen.windows.activated(), [FakeScreen::EDITOR_PID]);
+
+    // Not asked, or still in front: nothing.
+    let screen = FakeScreen::new();
+    let session = start(&screen);
+    put_in_front(&screen, other_app());
+    session.end();
+    let mut session = start(&screen);
+    session.restore_front_on_end();
+    session.end();
+    assert!(screen.windows.activated().is_empty());
+
+    // A denied app in front at the start is never brought back.
+    let screen = FakeScreen::new();
+    put_in_front(&screen, vault());
+    let mut session = start(&screen);
+    session.restore_front_on_end();
+    put_in_front(&screen, other_app());
+    session.end();
+    assert!(screen.windows.activated().is_empty());
+}

@@ -36,6 +36,8 @@ describe('screen methods', () => {
       windowTitle: null,
       url: null,
       masked: false,
+      source: null,
+      localOnly: false,
       image: { mime: 'image/jpeg', base64: 'AAAA', width: 10, height: 10, region: { x: 0, y: 0, w: 5, h: 5 } },
       ax: [
         {
@@ -56,6 +58,9 @@ describe('screen methods', () => {
     expect(r.safeParse(ok).success).toBe(true);
     expect(r.safeParse({ ...ok, image: null, ax: null }).success).toBe(true);
     expect(r.safeParse({ ...ok, image: { ...ok.image, mime: 'image/png' } }).success).toBe(false);
+    expect(r.safeParse({ ...ok, source: 'whatsapp', localOnly: true }).success).toBe(true);
+    const { localOnly: _localOnly, ...untagged } = ok;
+    expect(r.safeParse(untagged).success).toBe(false);
   });
 
   it('classify_and_session_shapes', () => {
@@ -75,6 +80,32 @@ describe('screen methods', () => {
       true,
     );
     expect(notifications['screen.interrupted'].params.safeParse({ sessionId: 's', reason: 'other' }).success).toBe(false);
+  });
+
+  it('session_start_apps_bounds', () => {
+    const start = coreMethods['screen.session.start'].params;
+    const app = {
+      source: 'whatsapp',
+      bundles: ['net.whatsapp.WhatsApp'],
+      hosts: ['web.whatsapp.com'],
+      names: ['WhatsApp'],
+      access: 'local',
+    };
+    expect(start.safeParse({ turnId: 't', apps: [app], restoreFront: true }).success).toBe(true);
+    expect(start.safeParse({ turnId: 't', apps: [] }).success).toBe(true);
+    expect(start.safeParse({ turnId: 't', apps: Array(16).fill(app) }).success).toBe(true);
+    expect(start.safeParse({ turnId: 't', apps: Array(17).fill(app) }).success).toBe(false);
+    const bad = (patch: object) => start.safeParse({ turnId: 't', apps: [{ ...app, ...patch }] }).success;
+    expect(bad({ bundles: ['net whatsapp'] })).toBe(false);
+    expect(bad({ bundles: Array(9).fill('a.b') })).toBe(false);
+    expect(bad({ hosts: ['Web.WhatsApp.com'] })).toBe(false);
+    expect(bad({ hosts: ['https://web.whatsapp.com/'] })).toBe(false);
+    expect(bad({ hosts: Array(9).fill('a.example') })).toBe(false);
+    expect(bad({ names: [''] })).toBe(false);
+    expect(bad({ names: ['x'.repeat(41)] })).toBe(false);
+    expect(bad({ names: Array(5).fill('x') })).toBe(false);
+    expect(bad({ source: 'WhatsApp' })).toBe(false);
+    expect(bad({ access: 'online' })).toBe(false);
   });
 
   it('screen_agent_events_and_error_codes', () => {

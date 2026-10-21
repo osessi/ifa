@@ -24,7 +24,8 @@ use base64::Engine as _;
 use ifa_screen::{
     raise, ActionRisk, AppInfo, AxNode, CancelFlag, Classification, KeyName, ObserveRequest,
     Permission, PermissionProbe, PermissionRequester, PermissionStatus, Point, PreparedImage,
-    PrivacyRules, ScreenAction, ScreenBackends, ScreenError, ScreenSession, Target,
+    PrivacyRules, ScreenAction, ScreenBackends, ScreenError, ScreenSession, SensitiveAccess,
+    SensitiveRule, Target,
 };
 use rand::rngs::OsRng;
 use rand::RngCore;
@@ -404,6 +405,72 @@ pub(crate) fn lock<T>(m: &Mutex<T>) -> std::sync::MutexGuard<'_, T> {
 }
 
 /// The protocol's bounds on an action (the crate allows a triple click; the brain may not).
+/// A sensitive app of `screen.session.start` (`sensitiveAppSchema` in the protocol).
+#[derive(Deserialize)]
+#[serde(rename_all = "camelCase", deny_unknown_fields)]
+struct SensitiveApp {
+    source: String,
+    bundles: Vec<String>,
+    hosts: Vec<String>,
+    names: Vec<String>,
+    access: SensitiveAccessParam,
+}
+
+#[derive(Deserialize)]
+#[serde(rename_all = "camelCase")]
+enum SensitiveAccessParam {
+    Local,
+    Refuse,
+}
+
+/// Session rules from the brain's sensitive apps, bounds checked as in the protocol.
+fn sensitive_rules(apps: Vec<SensitiveApp>) -> Result<Vec<SensitiveRule>, InboundError> {
+    let source_ok = |s: &str| {
+        (1..=32).contains(&s.len()) && s.bytes().all(|b| b.is_ascii_lowercase() || b == b'_')
+    };
+    let bundle_ok = |b: &String| {
+        (1..=255).contains(&b.len())
+            && b.bytes()
+                .all(|c| c.is_ascii_alphanumeric() || c == b'.' || c == b'-')
+    };
+    let host_ok = |h: &String| {
+        h.len() <= 253
+            && h.split('.').all(|label| {
+                !label.is_empty()
+                    && label
+                        .bytes()
+                        .all(|c| c.is_ascii_lowercase() || c.is_ascii_digit() || c == b'-')
+            })
+    };
+    let name_ok = |n: &String| (1..=40).contains(&n.chars().count());
+    let valid = apps.len() <= 16
+        && apps.iter().all(|a| {
+            source_ok(&a.source)
+                && a.bundles.len() <= 8
+                && a.bundles.iter().all(bundle_ok)
+                && a.hosts.len() <= 8
+                && a.hosts.iter().all(host_ok)
+                && a.names.len() <= 4
+                && a.names.iter().all(name_ok)
+        });
+    if !valid {
+        return Err(invalid_params());
+    }
+    Ok(apps
+        .into_iter()
+        .map(|a| SensitiveRule {
+            source: a.source,
+            bundles: a.bundles,
+            hosts: a.hosts,
+            names: a.names,
+            access: match a.access {
+                SensitiveAccessParam::Local => SensitiveAccess::Local,
+                SensitiveAccessParam::Refuse => SensitiveAccess::Refuse,
+            },
+        })
+        .collect())
+}
+
 fn check_action(a: &ScreenAction) -> Result<(), InboundError> {
     match a {
         ScreenAction::Click { count, .. } if !(1..=2).contains(count) => Err(invalid_params()),
@@ -703,8 +770,17 @@ impl ScreenApi {
         #[serde(rename_all = "camelCase", deny_unknown_fields)]
         struct P {
             turn_id: String,
+            #[serde(default)]
+            apps: Vec<SensitiveApp>,
+            #[serde(default)]
+            restore_front: bool,
         }
-        let P { turn_id } = parse(params)?;
+        let P {
+            turn_id,
+            apps,
+            restore_front,
+        } = parse(params)?;
+        let sensitive = sensitive_rules(apps)?;
         // Read first: rules changed or a Stop after this point refuse the session below.
         let gen = self.shared.rules_gen.load(Ordering::SeqCst);
         let interrupts = {
@@ -719,7 +795,8 @@ impl ScreenApi {
         if running_turn.as_deref() != Some(turn_id.as_str()) {
             return Err(stale("tour de l'agent inconnu ou terminé"));
         }
-        let rules = self.rules(&denied_apps())?;
+        let mut rules = self.rules(&denied_apps())?;
+        rules.sensitive = sensitive;
         // One session at a time: a new one ends the previous one.
         self.end_current();
         let id = random_id();
@@ -746,6 +823,9 @@ impl ScreenApi {
             let mut session = ScreenSession::start(backends, rules, Box::new(on_interrupt))
                 .map_err(screen_error)?;
             session.set_protected(lock(&shared.protected).clone());
+            if restore_front {
+                session.restore_front_on_end();
+            }
             let previous = lock(&shared.current).replace(Current {
                 id: id.clone(),
                 turn_id,
@@ -821,6 +901,8 @@ impl ScreenApi {
                 "windowTitle": obs.window_title.as_deref().map(clip_observe_text),
                 "url": obs.url.as_deref().map(clip_observe_text),
                 "masked": obs.masked,
+                "source": obs.source,
+                "localOnly": obs.local_only,
                 "image": image_json,
                 "ax": obs.ax.as_ref().map(|a| &a.nodes),
                 "axTruncated": obs.ax.as_ref().is_some_and(|a| a.truncated),
@@ -1467,6 +1549,8 @@ mod tests {
             json!({ "x": w.x, "y": w.y, "w": w.w, "h": w.h })
         );
         assert_eq!(obs["axTruncated"], false);
+        assert_eq!(obs["source"], Value::Null);
+        assert_eq!(obs["localOnly"], false);
         let send = node_id(&obs, "Envoyer");
         // The password node never carries a value.
         let secure = obs["ax"]
@@ -1503,6 +1587,110 @@ mod tests {
             .await
             .unwrap_err();
         assert_eq!(err.code, SCREEN_STALE);
+    }
+
+    fn notes_app(access: &str) -> Value {
+        json!({
+            "source": "notes",
+            "bundles": ["org.exemple.editeur"],
+            "hosts": ["notes.example.com"],
+            "names": ["Carnet"],
+            "access": access,
+        })
+    }
+
+    async fn start_with(h: &Harness, extra: Value) -> Result<String, InboundError> {
+        h.api.notify(
+            "agent.event",
+            json!({ "kind": "state", "state": "acting", "turnId": "t1" }),
+        );
+        let mut params = json!({ "turnId": "t1" });
+        params
+            .as_object_mut()
+            .unwrap()
+            .extend(extra.as_object().unwrap().clone());
+        let r = h.call("screen.session.start", params).await?;
+        Ok(r["sessionId"].as_str().unwrap().to_string())
+    }
+
+    #[tokio::test]
+    async fn session_apps_tag_or_refuse_observations() {
+        let h = harness();
+        let session = start_with(&h, json!({ "apps": [notes_app("local")] }))
+            .await
+            .unwrap();
+        let obs = h.observe(&session).await;
+        assert_eq!(obs["source"], "notes");
+        assert_eq!(obs["localOnly"], true);
+
+        let h = harness();
+        let session = start_with(&h, json!({ "apps": [notes_app("refuse")] }))
+            .await
+            .unwrap();
+        let err = h
+            .call(
+                "screen.observe",
+                json!({ "sessionId": session, "image": true, "ax": true }),
+            )
+            .await
+            .unwrap_err();
+        assert_eq!(err.code, SCREEN_PRIVACY);
+        assert!(h.screen.capture.requests().is_empty());
+    }
+
+    #[tokio::test]
+    async fn session_apps_bounds_checked() {
+        let h = harness();
+        let with = |patch: Value| {
+            let mut app = notes_app("local");
+            app.as_object_mut()
+                .unwrap()
+                .extend(patch.as_object().unwrap().clone());
+            json!({ "apps": [app] })
+        };
+        let many: Vec<Value> = (0..17).map(|_| notes_app("local")).collect();
+        for extra in [
+            json!({ "apps": many }),
+            with(json!({ "bundles": ["org exemple"] })),
+            with(json!({ "bundles": vec!["a.b"; 9] })),
+            with(json!({ "hosts": ["Notes.example.com"] })),
+            with(json!({ "hosts": ["https://notes.example.com/"] })),
+            with(json!({ "hosts": [".example.com"] })),
+            with(json!({ "names": [""] })),
+            with(json!({ "names": ["x".repeat(41)] })),
+            with(json!({ "source": "Notes" })),
+            with(json!({ "access": "online" })),
+            with(json!({ "extra": true })),
+            json!({ "restoreFront": "yes" }),
+        ] {
+            let err = start_with(&h, extra.clone()).await.unwrap_err();
+            assert_eq!(err.code, -32602, "{extra}");
+        }
+        let sixteen: Vec<Value> = (0..16).map(|_| notes_app("local")).collect();
+        assert!(
+            start_with(&h, json!({ "apps": sixteen, "restoreFront": false }))
+                .await
+                .is_ok()
+        );
+    }
+
+    #[tokio::test]
+    async fn session_restores_the_front_app() {
+        let h = harness();
+        let session = start_with(&h, json!({ "restoreFront": true }))
+            .await
+            .unwrap();
+        let other = ifa_screen::AppInfo {
+            pid: 210,
+            bundle_id: Some("org.exemple.tableur".into()),
+            name: "Tableur".into(),
+        };
+        h.screen.windows.set_frontmost(Some(other));
+        h.call("screen.session.end", json!({ "sessionId": session }))
+            .await
+            .unwrap();
+        assert!(h.watch_stopped().await);
+        assert_eq!(h.screen.windows.activated(), [FakeScreen::EDITOR_PID]);
     }
 
     #[tokio::test]

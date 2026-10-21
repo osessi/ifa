@@ -99,6 +99,28 @@ export const axNodeSchema = z.object({
 });
 export type AxNode = z.infer<typeof axNodeSchema>;
 const sessionId = z.string().min(1).max(128);
+/**
+ * A sensitive app of a session (owner's per-source choice): `refuse` is never observed,
+ * `local` only for an on-device model. Recognised by bundle id, page host (subdomains too) or
+ * name in a window title. Only ever adds restrictions.
+ */
+export const sensitiveAppSchema = z
+  .object({
+    source: z.string().regex(/^[a-z_]{1,32}$/),
+    bundles: z.array(z.string().regex(/^[A-Za-z0-9.-]{1,255}$/)).max(8),
+    hosts: z
+      .array(
+        z
+          .string()
+          .max(253)
+          .regex(/^[a-z0-9-]+(\.[a-z0-9-]+)*$/),
+      )
+      .max(8),
+    names: z.array(z.string().min(1).max(40)).max(4),
+    access: z.enum(['local', 'refuse']),
+  })
+  .strict();
+export type SensitiveApp = z.infer<typeof sensitiveAppSchema>;
 const snapshotId = z.string().min(1).max(160);
 
 /** Méthodes que le cerveau appelle sur le cœur (cerveau → cœur). */
@@ -224,9 +246,16 @@ export const coreMethods = {
     params: noParams,
     result: z.object({ screenRecording: permissionState, accessibility: permissionState }),
   },
-  /** Opens the (single) screen session of a turn; a new session ends the previous one. */
+  /** Opens the (single) screen session of a turn; a new session ends the previous one. `apps` adds the session's sensitive apps to the denied lists. */
   'screen.session.start': {
-    params: z.object({ turnId: z.string().min(1).max(128) }).strict(),
+    params: z
+      .object({
+        turnId: z.string().min(1).max(128),
+        apps: z.array(sensitiveAppSchema).max(16).optional(),
+        /** Bring the front app back when the session ends. */
+        restoreFront: z.boolean().optional(),
+      })
+      .strict(),
     result: z.object({ sessionId }),
   },
   'screen.session.end': {
@@ -242,6 +271,10 @@ export const coreMethods = {
       windowTitle: z.string().nullable(),
       url: z.string().nullable(),
       masked: z.boolean(),
+      /** Source of the local-only app or page in front (`null`: none, or unknown). */
+      source: z.string().nullable(),
+      /** Only an on-device model may see this observation. */
+      localOnly: z.boolean(),
       image: z
         .object({
           mime: z.literal('image/jpeg'),

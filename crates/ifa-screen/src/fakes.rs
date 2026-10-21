@@ -125,6 +125,8 @@ pub struct FakeWindows {
     pub url: Mutex<WebUrl>,
     /// Windows that exist but are not on screen (minimised, hidden, other Space).
     pub hidden: Mutex<Vec<WindowInfo>>,
+    /// Pids passed to [`WindowSource::activate`], in order.
+    pub activated: Mutex<Vec<i32>>,
 }
 
 impl FakeWindows {
@@ -134,7 +136,12 @@ impl FakeWindows {
             frontmost: Mutex::new(frontmost),
             url: Mutex::new(url),
             hidden: Mutex::default(),
+            activated: Mutex::default(),
         }
+    }
+
+    pub fn activated(&self) -> Vec<i32> {
+        self.activated.lock().unwrap().clone()
     }
 
     /// Takes window `id` off screen; it still exists.
@@ -195,6 +202,10 @@ impl WindowSource for FakeWindows {
         let is = |w: &WindowInfo| w.owner.pid == pid && w.id == id;
         Ok(self.windows.lock().unwrap().iter().any(is)
             || self.hidden.lock().unwrap().iter().any(is))
+    }
+    fn activate(&self, pid: i32) -> Result<()> {
+        self.activated.lock().unwrap().push(pid);
+        Ok(())
     }
 }
 

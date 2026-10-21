@@ -50,7 +50,7 @@ use crate::input::{
 use crate::interrupt::{ActivityWatch, CancelFlag, WatchGuard};
 use crate::permissions::PermissionProbe;
 use crate::privacy::{
-    privacy_verdict, window_mask, PrivacyRules, PrivacyVerdict, WebUrl, WindowSource,
+    privacy_verdict, window_mask, AppAccess, PrivacyRules, PrivacyVerdict, WebUrl, WindowSource,
 };
 use crate::risk::{classify_action, classify_drag, ActionRisk, RiskReason, ScreenAction, Target};
 use crate::types::{AppInfo, Permission, PermissionState, Point, PrivacyReason, Rect, WindowInfo};
@@ -192,6 +192,10 @@ pub struct Observation {
     /// Page address of the active window as the window source read it (`Url` only when
     /// there is exactly one readable web area): what credentials are bound to.
     pub web_url: WebUrl,
+    /// Source of the local-only rule the front app or page matched.
+    pub source: Option<String>,
+    /// Only an on-device model may see this observation.
+    pub local_only: bool,
 }
 
 /// Effet d'une action.
@@ -354,6 +358,8 @@ pub struct ScreenSession {
     held_origin: std::sync::Mutex<Option<Point>>,
     /// Windows where a secret or code was typed (kept by the core across sessions).
     protected: Vec<Protected>,
+    /// Front app to bring back when the session ends ([`ScreenSession::restore_front_on_end`]).
+    restore: Option<AppInfo>,
 }
 
 /// A window where a secret or code was typed. Whenever that window is on screen and shows
@@ -511,7 +517,34 @@ impl ScreenSession {
             rng: fastrand::Rng::new(),
             held_origin: std::sync::Mutex::new(None),
             protected: Vec::new(),
+            restore: None,
         })
+    }
+
+    /// Records the front app now; when the session ends (or is dropped), it is brought back
+    /// to the front if it is still running, not denied, and no longer in front.
+    pub fn restore_front_on_end(&mut self) {
+        self.restore = self.b.windows.frontmost().ok().flatten();
+    }
+
+    fn restore_front(&mut self) {
+        let Some(app) = self.restore.take() else {
+            return;
+        };
+        let windows = self.b.windows.as_ref();
+        if self.rules.app_access(&app) == AppAccess::Denied
+            || windows
+                .frontmost()
+                .ok()
+                .flatten()
+                .is_some_and(|f| f.pid == app.pid)
+        {
+            return;
+        }
+        // An app that quit cannot be activated: nothing to bring back.
+        if windows.activate(app.pid).is_err() {
+            log::debug!("front app not restored");
+        }
     }
 
     /// Drapeau d'annulation de la session (« Fa, stop », bouton de la bulle).
@@ -631,6 +664,12 @@ impl ScreenSession {
             }
             scene
         };
+        let (source, local_only) = match scene.verdict(&self.rules, EVERYWHERE) {
+            PrivacyVerdict::Allow {
+                source, local_only, ..
+            } => (source, local_only),
+            PrivacyVerdict::Refuse(reason) => return Err(ScreenError::PrivacyRefused(reason)),
+        };
         let src = self.b.windows.as_ref();
         self.protected.retain(|p| p.alive(&scene, src));
         // Fail closed: a protected app whose front window cannot be resolved stays masked.
@@ -662,7 +701,13 @@ impl ScreenSession {
                 Some(tree) => tree,
                 None => build_snapshot(self.b.ax.as_ref(), app.pid, bounds, AxBudget::DEFAULT)?,
             };
-            self.recheck_after_ax(&app, window.as_ref(), &scene.url, &snapshot)?;
+            self.recheck_after_ax(
+                &app,
+                window.as_ref(),
+                &scene.url,
+                (&source, local_only),
+                &snapshot,
+            )?;
             let mut snapshot = snapshot;
             if protect {
                 for n in snapshot.nodes.iter_mut().filter(|n| is_text_input(n)) {
@@ -710,22 +755,29 @@ impl ScreenSession {
             ax,
             masked,
             web_url: scene.url,
+            source,
+            local_only,
         })
     }
 
     /// Après la lecture de l'arbre : même application, même fenêtre et même
     /// adresse au premier plan, verdict toujours permis, et l'adresse lue
-    /// dans l'arbre elle-même permise.
+    /// dans l'arbre elle-même permise. The local-only tag must not have changed.
     fn recheck_after_ax(
         &self,
         app: &AppInfo,
         window: Option<&WindowInfo>,
         url: &WebUrl,
+        tag: (&Option<String>, bool),
         snapshot: &AxSnapshot,
     ) -> Result<()> {
         let after = Scene::read(self.b.windows.as_ref())?;
-        if let PrivacyVerdict::Refuse(reason) = after.verdict(&self.rules, EVERYWHERE) {
-            return Err(ScreenError::PrivacyRefused(reason));
+        match after.verdict(&self.rules, EVERYWHERE) {
+            PrivacyVerdict::Refuse(reason) => return Err(ScreenError::PrivacyRefused(reason)),
+            PrivacyVerdict::Allow {
+                source, local_only, ..
+            } if (&source, local_only) != tag => return Err(ScreenError::StaleSnapshot),
+            PrivacyVerdict::Allow { .. } => {}
         }
         let front = after.front.as_ref();
         let same_window = front
@@ -743,8 +795,13 @@ impl ScreenSession {
                 &self.rules,
                 EVERYWHERE,
             );
-            if let PrivacyVerdict::Refuse(reason) = verdict {
-                return Err(ScreenError::PrivacyRefused(reason));
+            match verdict {
+                PrivacyVerdict::Refuse(reason) => return Err(ScreenError::PrivacyRefused(reason)),
+                // The tree's page is local-only but the observation was not tagged so.
+                PrivacyVerdict::Allow {
+                    local_only: true, ..
+                } if !tag.1 => return Err(ScreenError::StaleSnapshot),
+                PrivacyVerdict::Allow { .. } => {}
             }
         }
         Ok(())
@@ -1845,6 +1902,7 @@ impl Drop for ScreenSession {
         self.release();
         // L'écoute s'arrête après le relâchement (ses événements sont marqués).
         self.guard.take();
+        self.restore_front();
     }
 }
 

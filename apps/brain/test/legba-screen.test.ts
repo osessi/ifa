@@ -61,6 +61,8 @@ const obs = (over: Partial<ScreenObservation> = {}): ScreenObservation => ({
   windowTitle: 'Accueil',
   url: 'https://example.com/',
   masked: false,
+  source: null,
+  localOnly: false,
   image: null,
   ax: [node()],
   axTruncated: false,

@@ -6,9 +6,9 @@ use std::cell::Cell;
 
 use ifa_screen::{
     find_web_areas, host_matches, privacy_verdict, AppAccess, AppInfo, AxElement, AxUnreadable,
-    NoWebAreaKey, PrivacyReason, PrivacyRules, PrivacyVerdict, Rect, WalkBudget, WebTreeRequests,
-    WebUrl, WindowFingerprint, WindowInfo, ALWAYS_DENIED_BUNDLES, DEFAULT_PRIVATE_TITLE_MARKERS,
-    TABLE_FILTER_WALK_MAX,
+    NoWebAreaKey, PrivacyReason, PrivacyRules, PrivacyVerdict, Rect, SensitiveAccess,
+    SensitiveRule, WalkBudget, WebTreeRequests, WebUrl, WindowFingerprint, WindowInfo,
+    ALWAYS_DENIED_BUNDLES, DEFAULT_PRIVATE_TITLE_MARKERS, TABLE_FILTER_WALK_MAX,
 };
 
 /// Verdict avec une URL lue (`Some`) ou aucune zone web (`None`).
@@ -66,7 +66,12 @@ fn rules() -> PrivacyRules {
 }
 
 fn allow(mask: Vec<Rect>, exclude_pids: Vec<i32>) -> PrivacyVerdict {
-    PrivacyVerdict::Allow { mask, exclude_pids }
+    PrivacyVerdict::Allow {
+        mask,
+        exclude_pids,
+        source: None,
+        local_only: false,
+    }
 }
 
 /// Fenêtres d'un éditeur au premier plan, seul à l'écran.
@@ -1583,4 +1588,265 @@ fn credential_and_history_pages_always_refused() {
             "{url}"
         );
     }
+}
+
+fn whatsapp() -> AppInfo {
+    app(400, Some("net.whatsapp.WhatsApp"), "WhatsApp")
+}
+
+fn whatsapp_rule(access: SensitiveAccess) -> SensitiveRule {
+    SensitiveRule {
+        source: "whatsapp".into(),
+        bundles: vec!["net.whatsapp.WhatsApp".into()],
+        hosts: vec!["web.whatsapp.com".into()],
+        names: vec!["WhatsApp".into()],
+        access,
+    }
+}
+
+fn with_rule(access: SensitiveAccess) -> PrivacyRules {
+    let mut r = rules();
+    r.sensitive.push(whatsapp_rule(access));
+    r
+}
+
+fn local(mask: Vec<Rect>, exclude_pids: Vec<i32>, source: Option<&str>) -> PrivacyVerdict {
+    PrivacyVerdict::Allow {
+        mask,
+        exclude_pids,
+        source: source.map(str::to_string),
+        local_only: true,
+    }
+}
+
+#[test]
+fn refuse_rule_refuses_front_app() {
+    let r = with_rule(SensitiveAccess::Refuse);
+    let wins = vec![window(
+        4,
+        &whatsapp(),
+        Rect::new(0.0, 0.0, 800.0, 600.0),
+        Some("Discussions"),
+    )];
+    assert_eq!(
+        verdict(&wins, Some(&whatsapp()), None, &r, SCREEN),
+        PrivacyVerdict::Refuse(PrivacyReason::DeniedApp)
+    );
+    assert_eq!(r.app_access(&whatsapp()), AppAccess::Denied);
+    // Behind another app: masked and excluded like a denied app.
+    let mut wins = editor_front();
+    wins.push(window(
+        4,
+        &whatsapp(),
+        Rect::new(900.0, 0.0, 400.0, 400.0),
+        None,
+    ));
+    assert_eq!(
+        verdict(&wins, Some(&editor()), None, &r, SCREEN),
+        allow(
+            vec![Rect::new(900.0, 0.0, 400.0, 400.0)],
+            vec![400, OWN_PID]
+        )
+    );
+}
+
+#[test]
+fn refuse_rule_by_host_and_subdomain() {
+    let r = with_rule(SensitiveAccess::Refuse);
+    let wins = browser_front(Some("Discussions"));
+    for url in ["https://web.whatsapp.com/", "https://a.web.whatsapp.com/x"] {
+        assert_eq!(
+            verdict(&wins, Some(&browser()), Some(url), &r, SCREEN),
+            PrivacyVerdict::Refuse(PrivacyReason::DeniedSite),
+            "{url}"
+        );
+    }
+    // The front title naming the app refuses too; an unverifiable page as well.
+    let titled = browser_front(Some("(3) WhatsApp"));
+    let url = Some("https://exemple.org/");
+    assert_eq!(
+        verdict(&titled, Some(&browser()), url, &r, SCREEN),
+        PrivacyVerdict::Refuse(PrivacyReason::DeniedSite)
+    );
+    assert_eq!(
+        verdict(&wins, Some(&browser()), None, &r, SCREEN),
+        PrivacyVerdict::Refuse(PrivacyReason::UnknownSite)
+    );
+    assert_eq!(
+        verdict(
+            &wins,
+            Some(&browser()),
+            Some("https://whatsapp.com.evil.org/"),
+            &r,
+            SCREEN
+        ),
+        allow(vec![], vec![OWN_PID])
+    );
+}
+
+#[test]
+fn local_rule_tags_observation() {
+    let r = with_rule(SensitiveAccess::Local);
+    let wins = vec![window(
+        4,
+        &whatsapp(),
+        Rect::new(0.0, 0.0, 800.0, 600.0),
+        Some("Discussions"),
+    )];
+    assert_eq!(
+        verdict(&wins, Some(&whatsapp()), None, &r, SCREEN),
+        local(vec![], vec![OWN_PID], Some("whatsapp"))
+    );
+    assert_eq!(r.app_access(&whatsapp()), AppAccess::LocalOnly);
+    // WhatsApp Web in a browser, by host (subdomain included) or by the front title.
+    let wins = browser_front(Some("Discussions"));
+    assert_eq!(
+        verdict(
+            &wins,
+            Some(&browser()),
+            Some("https://web.whatsapp.com/"),
+            &r,
+            SCREEN
+        ),
+        local(vec![], vec![OWN_PID], Some("whatsapp"))
+    );
+    let titled = browser_front(Some("(2) Whatsapp"));
+    assert_eq!(
+        verdict(
+            &titled,
+            Some(&browser()),
+            Some("https://exemple.org/"),
+            &r,
+            SCREEN
+        ),
+        local(vec![], vec![OWN_PID], Some("whatsapp"))
+    );
+    // Unverifiable page while a local site is configured: local-only, source unknown.
+    assert_eq!(
+        verdict(&wins, Some(&browser()), None, &r, SCREEN),
+        local(vec![], vec![OWN_PID], None)
+    );
+    // Another site: untagged.
+    assert_eq!(
+        verdict(
+            &wins,
+            Some(&browser()),
+            Some("https://exemple.org/"),
+            &r,
+            SCREEN
+        ),
+        allow(vec![], vec![OWN_PID])
+    );
+}
+
+#[test]
+fn local_window_in_background_masked() {
+    let r = with_rule(SensitiveAccess::Local);
+    let mut wins = browser_front(Some("Exemple"));
+    wins.push(window(
+        4,
+        &whatsapp(),
+        Rect::new(1000.0, 100.0, 300.0, 300.0),
+        None,
+    ));
+    assert_eq!(
+        verdict(
+            &wins,
+            Some(&browser()),
+            Some("https://exemple.org/"),
+            &r,
+            SCREEN
+        ),
+        allow(
+            vec![Rect::new(1000.0, 100.0, 300.0, 300.0)],
+            vec![400, OWN_PID]
+        )
+    );
+    // WhatsApp in front: its own other windows are never excluded from the capture.
+    let mut wins = vec![window(
+        4,
+        &whatsapp(),
+        Rect::new(0.0, 0.0, 800.0, 600.0),
+        Some("Discussions"),
+    )];
+    wins.push(window(
+        5,
+        &whatsapp(),
+        Rect::new(900.0, 0.0, 300.0, 300.0),
+        Some("Réglages"),
+    ));
+    assert_eq!(
+        verdict(&wins, Some(&whatsapp()), None, &r, SCREEN),
+        local(vec![], vec![OWN_PID], Some("whatsapp"))
+    );
+}
+
+#[test]
+fn title_mention_of_local_host_masked() {
+    let r = with_rule(SensitiveAccess::Local);
+    let other = app(210, Some("org.mozilla.firefox"), "Firefox");
+    for title in ["WhatsApp", "web.whatsapp.com — Firefox", "(1) WHATSAPP"] {
+        let mut wins = editor_front();
+        wins.push(window(
+            7,
+            &other,
+            Rect::new(900.0, 0.0, 300.0, 300.0),
+            Some(title),
+        ));
+        assert_eq!(
+            verdict(&wins, Some(&editor()), None, &r, SCREEN),
+            // Masked only: the browser's other windows stay capturable.
+            allow(vec![Rect::new(900.0, 0.0, 300.0, 300.0)], vec![OWN_PID]),
+            "{title}"
+        );
+    }
+    // Whole words only.
+    let mut wins = editor_front();
+    wins.push(window(
+        7,
+        &other,
+        Rect::new(900.0, 0.0, 300.0, 300.0),
+        Some("WhatsAppish"),
+    ));
+    assert_eq!(
+        verdict(&wins, Some(&editor()), None, &r, SCREEN),
+        allow(vec![], vec![OWN_PID])
+    );
+}
+
+#[test]
+fn session_rules_only_add() {
+    // A local or refuse entry for a denied app or site never makes it reachable.
+    let bank = app(300, Some("org.exemple.banque"), "Banque");
+    let mut r = rules();
+    r.denied_bundles.push("org.exemple.banque".into());
+    r.denied_hosts.push("example-bank.com".into());
+    r.sensitive.push(SensitiveRule {
+        source: "bank".into(),
+        bundles: vec![
+            "org.exemple.banque".into(),
+            "com.1password.1password".into(),
+        ],
+        hosts: vec!["example-bank.com".into()],
+        names: vec![],
+        access: SensitiveAccess::Local,
+    });
+    assert_eq!(r.app_access(&bank), AppAccess::Denied);
+    let wins = vec![window(3, &bank, Rect::new(0.0, 0.0, 500.0, 500.0), None)];
+    assert_eq!(
+        verdict(&wins, Some(&bank), None, &r, SCREEN),
+        PrivacyVerdict::Refuse(PrivacyReason::DeniedApp)
+    );
+    let pm = app(500, Some("com.1password.1password"), "1Password");
+    assert_eq!(r.app_access(&pm), AppAccess::Denied);
+    assert_eq!(
+        verdict(
+            &browser_front(Some("Compte")),
+            Some(&browser()),
+            Some("https://example-bank.com/"),
+            &r,
+            SCREEN
+        ),
+        PrivacyVerdict::Refuse(PrivacyReason::DeniedSite)
+    );
 }
