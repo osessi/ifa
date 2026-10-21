@@ -113,6 +113,9 @@ export function LocalLibrary({ onChanged }: { onChanged: () => void }) {
                   {m.recommended && <span className="tag">{fr.prefs.library.recommended}</span>}
                   {!m.fits && <span className="tag tag-warn">{fr.prefs.library.tooBig}</span>}
                   {m.installed && <span className="tag tag-ok">{fr.prefs.library.installed}</span>}
+                  {m.installed && (
+                    <span className={m.verified ? 'tag tag-ok' : 'tag'}>{m.verified ? fr.prefs.library.verified : fr.prefs.library.computed}</span>
+                  )}
                 </span>
                 {m.download && <Progress p={m.download} />}
               </div>

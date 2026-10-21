@@ -28,7 +28,8 @@ pub use engine::{
 pub use error::VoiceError;
 pub use gate::EnergyGate;
 pub use models::{
-    pinned_sha256, sha256_file, verify_pinned, verify_sha256, ModelPaths, WakeModel, WhisperSize,
+    pinned_sha256, sha256_file, verified_whispers, verify_pinned, verify_pinned_file,
+    verify_sha256, ModelPaths, WakeModel, WhisperSize,
 };
 pub use onnx::{init_onnx, session};
 pub use resample::Resampler;

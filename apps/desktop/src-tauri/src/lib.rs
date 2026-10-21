@@ -741,6 +741,16 @@ pub fn run() {
                         }
                     }));
             }
+            // Voice pack complete (`voice.models_ready`): restart without a microphone prompt.
+            {
+                let handle = app.handle().clone();
+                app.state::<Arc<core_api::CoreApi>>()
+                    .set_models_ready_sink(Box::new(move || {
+                        if let Some(hub) = handle.try_state::<VoiceHub>() {
+                            hub.models_ready();
+                        }
+                    }));
+            }
             app.manage(voice_cmd::PttShortcut::default());
             hub.start();
             voice_cmd::register_default_shortcut(app.handle());
@@ -769,6 +779,9 @@ pub fn run() {
             agent::models_local_download,
             agent::models_local_cancel,
             agent::models_local_delete,
+            agent::voice_pack_status,
+            agent::voice_pack_download,
+            agent::voice_pack_cancel,
             agent::usage_summary,
             agent::ask_hide,
             agent::bubble_show,
@@ -1072,6 +1085,9 @@ mod tests {
                         "models_local_download",
                         "models_local_cancel",
                         "models_local_delete",
+                        "voice_pack_status",
+                        "voice_pack_download",
+                        "voice_pack_cancel",
                         "usage_summary",
                         "denied_apps_set",
                         "denied_apps_get",

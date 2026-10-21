@@ -540,6 +540,23 @@ impl VoiceHub {
         Ok(())
     }
 
+    /// The brain finished the voice pack (`voice.models_ready`): the voice restarts with the
+    /// new models (each re-verified against its pin by the backend) and never asks for the
+    /// microphone. Ignored during an enrollment, which holds the microphone.
+    pub fn models_ready(&self) {
+        self.post(|inner| {
+            let enrolling = inner
+                .state
+                .lock()
+                .unwrap_or_else(|e| e.into_inner())
+                .session
+                .is_some();
+            if !enrolling {
+                inner.restart(false);
+            }
+        });
+    }
+
     fn enrolling(&self) -> bool {
         self.inner
             .state

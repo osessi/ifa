@@ -26,7 +26,8 @@
     "url": "https://github.com/snakers4/silero-vad/raw/v6.2/src/silero_vad/data/silero_vad.onnx",
     "sha256": "1a153a22f4509e292a94e67d6f9b85e8deb25b4988682b7e174c65279d8788e3",
     "license": "MIT",
-    "file": "silero_vad.onnx"
+    "file": "silero_vad.onnx",
+    "sizeBytes": 2327524
   },
   {
     "id": "openwakeword_melspectrogram",
@@ -34,6 +35,7 @@
     "sha256": "ba2b0e0f8b7b875369a2c89cb13360ff53bac436f2895cced9f479fa65eb176f",
     "license": "unresolved (see note)",
     "file": "melspectrogram.onnx",
+    "sizeBytes": 1087958,
     "note": "Licence unresolved: the openWakeWord repository is Apache-2.0 and this file derives from Google's Apache-2.0 speech_embedding, but the author has not confirmed the licence of the shared feature models (the README puts pre-trained models under CC BY-NC-SA). Regenerate from Apache-2.0 sources (mel with the same parameters, speech_embedding converted from TFHub) and check parity against the golden fixture before any public release."
   },
   {
@@ -42,6 +44,7 @@
     "sha256": "70d164290c1d095d1d4ee149bc5e00543250a7316b59f31d056cff7bd3075c1f",
     "license": "unresolved (see note)",
     "file": "embedding_model.onnx",
+    "sizeBytes": 1326578,
     "note": "Licence unresolved: the openWakeWord repository is Apache-2.0 and this file derives from Google's Apache-2.0 speech_embedding, but the author has not confirmed the licence of the shared feature models (the README puts pre-trained models under CC BY-NC-SA). Regenerate from Apache-2.0 sources (mel with the same parameters, speech_embedding converted from TFHub) and check parity against the golden fixture before any public release."
   },
   {
@@ -49,21 +52,24 @@
     "url": "https://github.com/k2-fsa/sherpa-onnx/releases/download/speaker-recongition-models/wespeaker_en_voxceleb_resnet34.onnx",
     "sha256": "5ef208a9da1453335308a6b6f4e6dfbd7e183a38b604de0a57664f45d257fe94",
     "license": "CC-BY-4.0",
-    "file": "wespeaker_en_voxceleb_resnet34.onnx"
+    "file": "wespeaker_en_voxceleb_resnet34.onnx",
+    "sizeBytes": 26534365
   },
   {
     "id": "whisper_small_q5_1",
     "url": "https://huggingface.co/ggerganov/whisper.cpp/resolve/5359861c739e955e79d9a303bcbc70fb988958b1/ggml-small-q5_1.bin",
     "sha256": "ae85e4a935d7a567bd102fe55afc16bb595bdb618e11b2fc7591bc08120411bb",
     "license": "MIT",
-    "file": "ggml-small-q5_1.bin"
+    "file": "ggml-small-q5_1.bin",
+    "sizeBytes": 190085487
   },
   {
     "id": "whisper_base",
     "url": "https://huggingface.co/ggerganov/whisper.cpp/resolve/5359861c739e955e79d9a303bcbc70fb988958b1/ggml-base.bin",
     "sha256": "60ed5bc3dd14eea856493d334349b405782ddcaf0028d4b5df4088345fba2efe",
     "license": "MIT",
-    "file": "ggml-base.bin"
+    "file": "ggml-base.bin",
+    "sizeBytes": 147951465
   },
   {
     "id": "qwen3-1.7b-q4km",

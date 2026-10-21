@@ -3,6 +3,7 @@ import { invoke } from '@tauri-apps/api/core';
 import { getCurrentWebviewWindow } from '@tauri-apps/api/webviewWindow';
 import type { VoiceDisabledReason, VoiceEvent, VoiceStateName } from '@ifa/protocol';
 import fr from '../i18n/fr.json';
+import { VoicePack } from './VoicePack';
 
 /** Reply of `voice_status`. Mirrors `VoiceStatus` in `src-tauri/src/voice.rs`. */
 interface VoiceStatus {
@@ -87,12 +88,7 @@ export function VoiceSettings() {
           {status.state === 'disabled' && status.reason ? fr.voice.disabled[status.reason] : t.status[status.state]}
         </p>
       )}
-      {status?.reason === 'modelsMissing' && status.modelsCommand && (
-        <>
-          <p>{t.modelsMissing}</p>
-          <code className="command">{status.modelsCommand}</code>
-        </>
-      )}
+      <VoicePack />
       {status?.reason === 'engineUnavailable' && <p>{t.engineUnavailable}</p>}
       {status?.wakeModelRefused && <p>{t.wakeModelRefused}</p>}
       {status?.reason === 'profileUnreadable' && (

@@ -200,7 +200,8 @@ impl Output for FakeOutput {
 
 struct Fake {
     mic: FakeMic,
-    models: bool,
+    /// The voice pack is downloaded (flipped by `models_ready` tests).
+    models: AtomicBool,
     profile: Mutex<Option<VoiceProfile>>,
     /// Micros à rendre, dans l'ordre ; ensuite un micro silencieux.
     mics: Mutex<VecDeque<ChannelMic>>,
@@ -234,7 +235,7 @@ impl Fake {
                 grant,
                 requests: AtomicUsize::new(0),
             },
-            models,
+            models: AtomicBool::new(models),
             profile: Mutex::new(profile),
             mics: Mutex::default(),
             opens: AtomicUsize::new(0),
@@ -297,7 +298,7 @@ impl Backend for Fake {
         if self.engine_broken {
             return Err(VoiceError::Onnx("dylib illisible".into()));
         }
-        if !self.models {
+        if !self.models.load(Ordering::SeqCst) {
             return Err(VoiceError::ModelMissing("silero_vad.onnx".into()));
         }
         Ok(Models {
@@ -311,7 +312,7 @@ impl Backend for Fake {
         })
     }
     fn enroll_vad(&self) -> Result<Box<dyn ProbSource + Send>, VoiceError> {
-        if !self.models {
+        if !self.models.load(Ordering::SeqCst) {
             return Err(VoiceError::ModelMissing("silero_vad.onnx".into()));
         }
         Ok(Box::new(LoudIsSpeech))
@@ -547,6 +548,40 @@ fn missing_models_disable_the_voice_without_opening_the_mic_but_it_still_speaks(
     assert_eq!(backend.opens(), 0);
     assert_eq!(backend.requests(), 0);
     hub.shutdown();
+}
+
+/// The brain finished the voice pack: the voice restarts with the models, never asking for the
+/// microphone (the setup asks for it from a click only).
+#[test]
+fn models_ready_restarts_without_prompt() {
+    let backend = Fake::new(MicAuth::NotDetermined, true, false, Some(profile()));
+    let (hub, seen) = hub(Arc::clone(&backend));
+    hub.start();
+    assert!(eventually(|| seen
+        .voice()
+        .contains(&disabled(Reason::ModelsMissing))));
+    backend.models.store(true, Ordering::SeqCst);
+    hub.models_ready();
+    assert!(eventually(|| seen
+        .voice()
+        .contains(&disabled(Reason::MicUnavailable))));
+    assert_eq!(backend.requests(), 0, "no microphone prompt");
+    assert_eq!(backend.opens(), 0);
+
+    // Microphone already allowed: the voice listens at once.
+    let backend = Fake::new(MicAuth::Authorized, true, false, Some(profile()));
+    let (hub2, seen) = hub_with(Arc::clone(&backend), EnrollCfg::default());
+    hub2.start();
+    assert!(eventually(|| seen
+        .voice()
+        .contains(&disabled(Reason::ModelsMissing))));
+    backend.models.store(true, Ordering::SeqCst);
+    hub2.models_ready();
+    assert!(eventually(|| hub2.status().state == StateName::Idle));
+    assert_eq!(backend.requests(), 0);
+    assert_eq!(backend.opens(), 1);
+    hub.shutdown();
+    hub2.shutdown();
 }
 
 #[test]

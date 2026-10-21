@@ -6,6 +6,7 @@ import { WrongKeyError, openDatabase, type Db } from './db/open.js';
 import { getSetting, setSetting } from './settings/store.js';
 import { appendAudit, verifyAudit } from './audit/log.js';
 import { LocalModelStore, LocalStoreError, type LocalStoreDeps } from './models/local/download.js';
+import { VoicePack } from './models/voicePack.js';
 import { readLocalPrefs, selectTier } from './models/local/tiers.js';
 import { settingsFromDb } from './tools/registry.js';
 import { AgentClosedError, AgentService, type AgentServiceOptions } from './agent/service.js';
@@ -25,6 +26,8 @@ export interface BrainContext {
   hardware: HardwareInfo | null;
   /** Bibliothèque des modèles locaux, créée au premier usage. */
   localModels: LocalModelStore | null;
+  /** Voice pack (files in `modelsDir`, the core's voice models folder), created on first use. */
+  voicePack: VoicePack | null;
   /** Service de l'agent, créé par `brain.init`. */
   agent: AgentService | null;
   /** The memory (owned by the agent service), created by `brain.init`. */
@@ -47,7 +50,7 @@ const sameKey = (a: string, b: string): boolean =>
  * both match the first call; otherwise it fails with -32603 (the brain owns exactly one database per run).
  */
 export function registerHandlers(server: RpcServer, version: string, deps: HandlerDeps = {}): BrainContext {
-  const ctx: BrainContext = { db: null, modelsDir: null, hardware: null, localModels: null, agent: null, memory: null };
+  const ctx: BrainContext = { db: null, modelsDir: null, hardware: null, localModels: null, voicePack: null, agent: null, memory: null };
   const keys = new SecretStore(server);
   // Après l'invalidation du `SecretStore` (abonné le premier) : clients reconstruits.
   server.onNotification('secrets.changed', () => ctx.agent?.secretChanged());
@@ -167,6 +170,21 @@ export function registerHandlers(server: RpcServer, version: string, deps: Handl
       ctx.agent?.localModelsChanged();
     }
   });
+
+  // Voice pack: downloaded only on request, into the core's voice models folder.
+  const voicePack = (): VoicePack => {
+    if (!ctx.modelsDir) throw new RpcError(ErrorCode.Internal, 'dossier des modèles inconnu');
+    ctx.voicePack ??= new VoicePack(ctx.modelsDir, {
+      ...deps,
+      onProgress: (progress) => server.notify('models.local.progress', progress),
+      onReady: () => server.notify('voice.models_ready', {}),
+    });
+    return ctx.voicePack;
+  };
+  const profile = () => readLocalPrefs(settingsFromDb(db())).profile;
+  server.register('models.voice_pack.status', async () => voicePack().status(profile()));
+  server.register('models.voice_pack.download', async () => voicePack().download(profile()));
+  server.register('models.voice_pack.cancel', async () => ({ ok: voicePack().cancel() }));
 
   // Agent : `agent.ask` rend la main tout de suite, le tour tourne hors de la file RPC.
   server.register('agent.ask', async (params) => {

@@ -72,6 +72,8 @@ pub struct CoreApi {
     ui: Arc<OnceLock<UiSink>>,
     /// Voix d'Ifa : lit à voix haute les réponses `voice.reply` du cerveau.
     voice: OnceLock<VoiceSink>,
+    /// Restarts the voice once the brain has the voice pack (`voice.models_ready`).
+    models_ready: OnceLock<Box<dyn Fn() + Send + Sync>>,
     /// The agent's running turn, tracked from its events ("Fa, stop" cancels it).
     turns: Mutex<Turns>,
     /// Screen sessions (`screen.*`).
@@ -291,6 +293,7 @@ impl CoreApi {
             home: std::env::var_os("HOME").map(PathBuf::from),
             ui: Arc::default(),
             voice: OnceLock::new(),
+            models_ready: OnceLock::new(),
             turns: Mutex::new(Turns::default()),
             screen: Arc::new(ScreenApi::unsupported()),
         }
@@ -348,6 +351,13 @@ impl CoreApi {
     pub fn set_voice_sink(&self, sink: VoiceSink) {
         if self.voice.set(sink).is_err() {
             log::warn!("voix déjà branchée");
+        }
+    }
+
+    /// Called when the brain reports the voice pack complete (set once).
+    pub fn set_models_ready_sink(&self, sink: Box<dyn Fn() + Send + Sync>) {
+        if self.models_ready.set(sink).is_err() {
+            log::warn!("models_ready sink already set");
         }
     }
 
@@ -1163,6 +1173,12 @@ impl InboundHandler for CoreApi {
             }
             // Ids only (checked by the brain's protocol).
             "memory.changed" if params.is_object() => self.forward(UiEvent::MemoryChanged, params),
+            // No payload: the voice re-verifies every file itself before loading it.
+            "voice.models_ready" => {
+                if let Some(ready) = self.models_ready.get() {
+                    ready();
+                }
+            }
             // Jamais le texte dans le journal.
             "voice.reply" => match crate::voice::reply_text(&params) {
                 Some(text) => match self.voice.get() {
@@ -2899,6 +2915,20 @@ mod tests {
         api.notify("voice.reply", json!({}));
         assert_eq!(*spoken.lock().unwrap(), vec!["Il fera beau.".to_string()]);
         assert!(ui.lock().unwrap().is_empty());
+    }
+
+    #[test]
+    fn models_ready_restarts_the_voice() {
+        let api = api_with(Arc::new(MemoryVault::new()));
+        api.notify("voice.models_ready", json!({})); // nothing plugged in yet: ignored
+        use std::sync::atomic::{AtomicUsize, Ordering};
+        let count = Arc::new(AtomicUsize::new(0));
+        let seen = count.clone();
+        api.set_models_ready_sink(Box::new(move || {
+            seen.fetch_add(1, Ordering::SeqCst);
+        }));
+        api.notify("voice.models_ready", json!({}));
+        assert_eq!(count.load(Ordering::SeqCst), 1);
     }
 
     #[test]

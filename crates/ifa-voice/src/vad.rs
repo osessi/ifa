@@ -1,6 +1,7 @@
 //! Silero VAD v6.2, segmenteur à hystérésis et chaîne porte → VAD → segments.
 
-use crate::{session, EnergyGate, ModelPaths, VoiceError, FRAME, SAMPLE_RATE};
+use crate::onnx::session_from_bytes;
+use crate::{verify_pinned, EnergyGate, ModelPaths, VoiceError, FRAME, SAMPLE_RATE};
 use ort::session::Session;
 use ort::value::Tensor;
 use std::collections::VecDeque;
@@ -26,7 +27,7 @@ impl Vad {
     /// `init_onnx` doit avoir réussi avant.
     pub fn new(paths: &ModelPaths) -> Result<Self, VoiceError> {
         Ok(Self {
-            session: session(&paths.silero())?,
+            session: session_from_bytes(&verify_pinned(&paths.silero())?)?,
             state: vec![0.0; STATE_LEN],
             context: vec![0.0; CONTEXT],
         })

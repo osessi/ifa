@@ -6,6 +6,8 @@ import {
   localDownloadProgressSchema,
   localLibraryEntrySchema,
   tierIdSchema,
+  voicePackDownloadResultSchema,
+  voicePackStatusSchema,
 } from './models.js';
 import {
   activitySessionSchema,
@@ -123,6 +125,20 @@ export const methods = {
   },
   'models.local.delete': {
     params: z.object({ id: z.string().min(1).max(200) }),
+    result: z.object({ ok: z.boolean() }),
+  },
+  // Voice pack (VAD, wake features, voiceprint, whisper): pinned files, downloaded only on
+  // request; progress on `models.local.progress` with id `voice_pack`.
+  'models.voice_pack.status': {
+    params: noParams,
+    result: voicePackStatusSchema,
+  },
+  'models.voice_pack.download': {
+    params: noParams,
+    result: voicePackDownloadResultSchema,
+  },
+  'models.voice_pack.cancel': {
+    params: noParams,
     result: z.object({ ok: z.boolean() }),
   },
   'usage.summary': {
@@ -297,6 +313,10 @@ export const brainNotifications = {
   /** Avancement d'un téléchargement de modèle local (relayé à l'interface). */
   'models.local.progress': {
     params: localDownloadProgressSchema,
+  },
+  /** Every voice pack file is downloaded and verified: the core restarts the voice. */
+  'voice.models_ready': {
+    params: z.object({}).strict(),
   },
   /** Memory items changed (step 8 refreshes the graph). */
   'memory.changed': {

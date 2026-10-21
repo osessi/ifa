@@ -242,9 +242,12 @@
         "io": "erreur d’écriture",
         "exists": "déjà installé depuis une autre version : supprimez-le d’abord",
         "unknown_size": "taille inconnue : téléchargement refusé",
-        "other": "échec"
+        "other": "échec",
+        "hash_mismatch": "empreinte incorrecte : fichier supprimé"
       },
-      "percent": "{pct} %"
+      "percent": "{pct} %",
+      "verified": "Vérifié",
+      "computed": "Empreinte calculée sur cet ordinateur"
     },
     "replies": {
       "title": "Réponses",
@@ -429,7 +432,19 @@
       "engineUnavailable": "Le moteur vocal n’a pas pu démarrer (bibliothèque ONNX Runtime ou modèle illisible). Réinstallez l’application si le problème persiste.",
       "wakeModelRefused": "Le modèle du mot d’éveil a été refusé (fichier modifié ou incomplet) : Ifa reconnaît son nom par transcription, plus lentement. Retéléchargez les modèles vocaux pour le rétablir.",
       "profileUnreadable": "Votre empreinte vocale n’a pas pu être lue dans le trousseau. Autorisez l’accès puis réessayez.",
-      "retryProfile": "Réessayer"
+      "retryProfile": "Réessayer",
+      "pack": {
+        "title": "Composants vocaux",
+        "missing": "Pour vous entendre, Ifa a besoin de ses composants vocaux ({size}). Ils sont téléchargés une seule fois puis vérifiés.",
+        "ready": "Composants vocaux installés et vérifiés.",
+        "download": "Télécharger",
+        "retry": "Réessayer",
+        "cancel": "Interrompre",
+        "progress": "Préparation de la voix… {pct} %",
+        "diskFull": "Espace disque insuffisant : libérez {size} puis réessayez.",
+        "failed": "Le téléchargement a échoué : {reason}.",
+        "unavailable": "État des composants vocaux indisponible pour le moment."
+      }
     },
     "greeting": "Bonjour, qu'est-ce qu'on fait de beau aujourd'hui ?",
     "impostorPhrases": [

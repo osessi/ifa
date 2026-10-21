@@ -73,6 +73,8 @@ export const localDownloadErrorSchema = z.enum([
   'exists',
   /** Taille inconnue : espace disque non vérifiable, téléchargement refusé. */
   'unknown_size',
+  /** A pinned file whose SHA-256 differs: deleted, never loaded. */
+  'hash_mismatch',
 ]);
 export type LocalDownloadError = z.infer<typeof localDownloadErrorSchema>;
 
@@ -104,6 +106,11 @@ export const localLibraryEntrySchema = z.object({
   /** Tient dans la mémoire de cette machine. */
   fits: z.boolean(),
   installed: z.boolean(),
+  /**
+   * Installed and its SHA-256 came from a trusted source (the pinned table or Hugging Face LFS
+   * metadata) and matched; `false` for a file whose hash was only computed on this computer.
+   */
+  verified: z.boolean(),
   download: localDownloadProgressSchema.nullable(),
   /** Model family; absent means `llm`. */
   group: z.enum(['llm', 'embedding']).optional(),
@@ -123,3 +130,33 @@ export const localDownloadParamsSchema = z.union([
   z.object({ url: z.string().min(1).max(600) }).strict(),
 ]);
 export type LocalDownloadParams = z.infer<typeof localDownloadParamsSchema>;
+
+/** Download id of the voice pack on `models.local.progress`. */
+export const VOICE_PACK_DOWNLOAD_ID = 'voice_pack';
+
+/** One file of the voice pack (`models.voice_pack.status`). */
+export const voicePackFileSchema = z.object({
+  id: z.string(),
+  sizeBytes: z.number().int().nonnegative(),
+  present: z.boolean(),
+  /** Present and matching its pinned SHA-256. */
+  verified: z.boolean(),
+});
+export type VoicePackFile = z.infer<typeof voicePackFileSchema>;
+
+export const voicePackStatusSchema = z.object({
+  files: z.array(voicePackFileSchema),
+  /** Bytes still to download (files not verified). */
+  missingBytes: z.number().int().nonnegative(),
+  /** Free space of the voice models folder (`null`: unknown). */
+  freeBytes: z.number().nullable(),
+  /** A download is running. */
+  downloading: z.boolean(),
+});
+export type VoicePackStatus = z.infer<typeof voicePackStatusSchema>;
+
+export const voicePackDownloadResultSchema = z.union([
+  z.object({ started: z.literal(true) }),
+  z.object({ error: z.enum(['disk_full', 'busy']) }),
+]);
+export type VoicePackDownloadResult = z.infer<typeof voicePackDownloadResultSchema>;

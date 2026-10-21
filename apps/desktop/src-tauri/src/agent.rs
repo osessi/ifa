@@ -17,6 +17,8 @@ use crate::window::{anchor_next_to_orb, place_next_to_orb, ORB_LABEL};
 pub const ASK_LABEL: &str = "ask";
 pub const BUBBLE_LABEL: &str = "bubble";
 pub const SETTINGS_LABEL: &str = "settings";
+/// The setup assistant's window (step 10).
+pub const SETUP_LABEL: &str = "setup";
 
 /// Taille de la fenêtre de saisie (pixels logiques).
 pub const ASK_SIZE: (u32, u32) = (360, 52);
@@ -219,6 +221,37 @@ pub async fn models_local_delete(
     check_window(window.label(), &[SETTINGS_LABEL])?;
     Ok(ok_flag(
         &call(&supervisor, "models.local.delete", json!({ "id": id })).await?,
+    ))
+}
+
+/// Voice pack (VAD, wake features, voiceprint, whisper): status, download on the user's click,
+/// cancel. Only from the settings and the setup assistant.
+#[tauri::command]
+pub async fn voice_pack_status(
+    window: tauri::Window,
+    supervisor: State<'_, Supervisor>,
+) -> Result<Value, String> {
+    check_window(window.label(), &[SETTINGS_LABEL, SETUP_LABEL])?;
+    call(&supervisor, "models.voice_pack.status", json!({})).await
+}
+
+#[tauri::command]
+pub async fn voice_pack_download(
+    window: tauri::Window,
+    supervisor: State<'_, Supervisor>,
+) -> Result<Value, String> {
+    check_window(window.label(), &[SETTINGS_LABEL, SETUP_LABEL])?;
+    call(&supervisor, "models.voice_pack.download", json!({})).await
+}
+
+#[tauri::command]
+pub async fn voice_pack_cancel(
+    window: tauri::Window,
+    supervisor: State<'_, Supervisor>,
+) -> Result<bool, String> {
+    check_window(window.label(), &[SETTINGS_LABEL, SETUP_LABEL])?;
+    Ok(ok_flag(
+        &call(&supervisor, "models.voice_pack.cancel", json!({})).await?,
     ))
 }
 

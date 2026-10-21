@@ -251,6 +251,7 @@ export class LocalModelStore {
           recommended: m.recommended,
           fits: m.fits,
           installed: installed.has(m.id),
+          verified: installed.has(m.id),
           download: this.active.get(m.id)?.progress ?? null,
         }),
       );
@@ -276,6 +277,7 @@ export class LocalModelStore {
         recommended: false,
         fits: m.sizeBytes === null || m.sizeBytes < hw.ramGb * 1024 ** 3 * 0.75,
         installed: installed.has(m.id),
+        verified: installed.has(m.id) && m.shaSource === 'hf',
         download: this.active.get(m.id)?.progress ?? null,
       }),
     );
@@ -296,6 +298,7 @@ export class LocalModelStore {
         recommended: m.id === embeddingDefault,
         fits: true,
         installed: this.hasFile(m.file, m.sizeBytes, this.embeddingDir),
+        verified: this.hasFile(m.file, m.sizeBytes, this.embeddingDir),
         download: this.active.get(m.id)?.progress ?? null,
         group: 'embedding',
       }),
@@ -726,6 +729,131 @@ function fromEntry(m: LocalModelEntry | EmbeddingModelEntry, dir: string): Targe
     license: m.license,
     source: 'recommended',
   };
+}
+
+/** GitHub hosts serving the voice pack (release assets and raw files, redirects included). */
+const GITHUB_HOSTS = new Set(['github.com', 'objects.githubusercontent.com', 'release-assets.githubusercontent.com', 'raw.githubusercontent.com']);
+
+/** Hosts a pinned model may come from: Hugging Face and its CDNs, or GitHub; https, default port, no credentials. */
+export function isAllowedModelHost(url: URL): boolean {
+  if (isAllowedHfHost(url)) return true;
+  return url.protocol === 'https:' && !url.username && !url.password && !url.port && GITHUB_HOSTS.has(url.hostname.toLowerCase());
+}
+
+export interface VerifiedDownloadOptions {
+  url: string;
+  dest: string;
+  sha256: string;
+  /** Expected size: more bytes abort the download. */
+  sizeBytes: number | null;
+  signal: AbortSignal;
+  onProgress(p: { received: number; total: number | null }): void;
+  fetch?: typeof fetch;
+}
+
+/**
+ * Downloads a file whose SHA-256 is known in advance. Every hop (redirects followed by hand)
+ * must be an allowed host ([`isAllowedModelHost`]); the body goes to `<dest>.partial`, resumed
+ * with `Range` when it exists, hashed as it streams (the kept part is re-hashed first). A body
+ * over `sizeBytes` or a hash mismatch deletes the partial; a short body keeps it for a resume.
+ * On a match the partial is renamed to `dest`, so `dest` only ever holds verified bytes.
+ */
+export async function downloadVerified(opts: VerifiedDownloadOptions): Promise<void> {
+  const { dest, sizeBytes, signal } = opts;
+  const fetchImpl = opts.fetch ?? ((...args) => globalThis.fetch(...args));
+  const partial = `${dest}.partial`;
+  const discard = () => rm(partial, { force: true });
+  let offset = 0;
+  try {
+    offset = statSync(partial).size;
+  } catch {
+    offset = 0;
+  }
+  if (sizeBytes !== null && offset > sizeBytes) {
+    await discard();
+    offset = 0;
+  }
+  let hash = createHash('sha256');
+  if (offset > 0) await hashFile(partial, hash);
+  let received = offset;
+  opts.onProgress({ received, total: sizeBytes });
+
+  if (sizeBytes === null || offset < sizeBytes) {
+    let current: URL;
+    try {
+      current = new URL(opts.url);
+    } catch {
+      throw new LocalStoreError('forbidden_host', 'URL illisible');
+    }
+    let response: Response;
+    for (let hop = 0; ; hop++) {
+      if (!isAllowedModelHost(current)) throw new LocalStoreError('forbidden_host', `hôte refusé : ${current.host}`);
+      try {
+        response = await fetchImpl(current.toString(), {
+          // `identity`: byte ranges and sizes are those of the file itself.
+          headers: { 'user-agent': 'ifa', 'accept-encoding': 'identity', ...(offset > 0 ? { range: `bytes=${offset}-` } : {}) },
+          redirect: 'manual',
+          credentials: 'omit',
+          signal,
+        });
+      } catch (e) {
+        if (signal.aborted) throw e;
+        throw new LocalStoreError('network', 'hôte injoignable');
+      }
+      if (response.status < 300 || response.status >= 400) break;
+      await response.body?.cancel().catch(() => {});
+      const location = response.headers.get('location');
+      if (!location || hop >= MAX_REDIRECTS) throw new LocalStoreError('network', 'redirection invalide');
+      try {
+        current = new URL(location, current);
+      } catch {
+        throw new LocalStoreError('forbidden_host', 'redirection illisible');
+      }
+    }
+    signal.throwIfAborted();
+    if (response.status === 404) throw new LocalStoreError('not_found', 'fichier introuvable');
+    let append = false;
+    if (response.status === 206 && offset > 0) {
+      const start = /^bytes (\d+)-/.exec(response.headers.get('content-range') ?? '')?.[1];
+      if (Number(start) !== offset) throw new LocalStoreError('network', 'reprise refusée par le serveur');
+      append = true;
+    } else if (response.status !== 200) {
+      throw new LocalStoreError('network', `réponse inattendue (${response.status})`);
+    }
+    if (!append && offset > 0) {
+      // The server sends the whole file: start again.
+      hash = createHash('sha256');
+      received = 0;
+    }
+    if (!response.body) throw new LocalStoreError('network', 'réponse vide');
+    const handle = await open(partial, append ? 'a' : 'w');
+    try {
+      for await (const chunk of response.body as unknown as AsyncIterable<Uint8Array>) {
+        signal.throwIfAborted();
+        received += chunk.byteLength;
+        if (sizeBytes !== null && received > sizeBytes) throw new LocalStoreError('size_mismatch', 'fichier plus grand qu’annoncé');
+        hash.update(chunk);
+        await handle.write(chunk);
+        opts.onProgress({ received, total: sizeBytes });
+      }
+      signal.throwIfAborted();
+    } catch (e) {
+      if (e instanceof LocalStoreError && e.code === 'size_mismatch') {
+        await handle.close().catch(() => {});
+        await discard();
+      }
+      throw e;
+    } finally {
+      await handle.close().catch(() => {});
+    }
+    if (sizeBytes !== null && received < sizeBytes) throw new LocalStoreError('network', 'téléchargement interrompu');
+  }
+
+  if (hash.digest('hex') !== opts.sha256.toLowerCase()) {
+    await discard();
+    throw new LocalStoreError('hash_mismatch', 'empreinte SHA-256 différente de celle épinglée');
+  }
+  await rename(partial, dest);
 }
 
 async function hashFile(path: string, hash: Hash): Promise<void> {
