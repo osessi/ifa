@@ -117,8 +117,9 @@ const NAME_RES = new Map(CATALOG.map((a) => [a, a.names.map(wordRe)]));
 
 /**
  * Every source the screen may show: the core's tag, the bundle, the page host (or a subdomain),
- * each catalog name found in the bundle id (as a substring, like step 4) and each whole-word
- * catalog name in the app name or window title. Names only add candidates; the caller applies
+ * each catalog name found in the bundle id (as a substring, like step 4), each one-word catalog
+ * name inside the app name (as a substring: letters may touch it, `WhatsApp聊天`) and each
+ * whole-word catalog name in the app name or window title. Names only add candidates; the caller applies
  * the strictest policy, so a looser match never hides a stricter one.
  */
 export function sourcesOfObservation(obs: ScreenObservation, catalog: readonly CatalogApp[] = CATALOG): string[] {
@@ -134,7 +135,8 @@ export function sourcesOfObservation(obs: ScreenObservation, catalog: readonly C
   for (const a of catalog) {
     const res = NAME_RES.get(a) ?? a.names.map(wordRe);
     const inBundle = bundleId !== '' && a.names.some((n) => bundleId.includes(fold(n)));
-    if (inBundle || res.some((re) => folded.some((t) => re.test(t)))) found.add(a.source);
+    const inAppName = a.names.some((n) => !fold(n).includes(' ') && folded[0]!.includes(fold(n)));
+    if (inBundle || inAppName || res.some((re) => folded.some((t) => re.test(t)))) found.add(a.source);
   }
   return [...found];
 }

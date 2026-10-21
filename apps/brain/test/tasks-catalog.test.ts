@@ -85,6 +85,9 @@ describe('catalog', () => {
       obs({ url: 'https://web.whatsapp.com/' }),
       obs({ windowTitle: '(3) WhatsApp', url: null }),
       obs({ windowTitle: 'web.whatsapp.com', url: null }),
+      // A one-word name inside the app name, whatever letters touch it (as in step 4).
+      obs({ app: { bundleId: 'com.example.wrapper', name: 'WhatsApp聊天' } }),
+      obs({ app: { bundleId: 'com.example.wrapper', name: 'ÀWhatsApp' } }),
     ]) {
       expect(sourcesOfObservation(o)).toEqual(['whatsapp']);
     }
