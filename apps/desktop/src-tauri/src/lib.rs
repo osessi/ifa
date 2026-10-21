@@ -583,31 +583,25 @@ pub fn run() {
                 SystemBackend::new(voice::models_dir(&data_dir), frameworks, KEYCHAIN_SERVICE);
             let hub = voice_cmd::create_hub(app.handle(), Arc::new(backend));
             app.manage(hub.clone());
-            // Réponses du cerveau (`voice.reply`) lues par la voix, dans l'ordre ; listening
-            // after one also needs a quiet moment (probe off the reader task).
+            // Réponses du cerveau (`voice.reply`) lues par la voix. Listening after one also
+            // needs a quiet moment, probed by the engine when the window would open.
             {
                 let handle = app.handle().clone();
-                let (tx, mut rx) = tokio::sync::mpsc::unbounded_channel::<(String, bool)>();
-                tauri::async_runtime::spawn(async move {
-                    while let Some((text, listen)) = rx.recv().await {
-                        let core = handle.state::<Arc<core_api::CoreApi>>().inner().clone();
-                        let listen = listen && !core.quiet_blocks_listening().await;
+                let core = app.state::<Arc<core_api::CoreApi>>().inner().clone();
+                app.state::<Arc<core_api::CoreApi>>()
+                    .set_voice_sink(Box::new(move |text, listen| {
                         let Some(hub) = handle.try_state::<VoiceHub>() else {
-                            continue;
+                            return;
                         };
                         let said = if listen {
-                            hub.say_then_listen(&text)
+                            let core = core.clone();
+                            hub.say_then_listen(text, move || !core.quiet_blocks_listening_now())
                         } else {
-                            hub.say(&text)
+                            hub.say(text)
                         };
                         if let Err(e) = said {
                             log::warn!("réponse vocale non prononcée : {e}");
                         }
-                    }
-                });
-                app.state::<Arc<core_api::CoreApi>>()
-                    .set_voice_sink(Box::new(move |text, listen| {
-                        let _ = tx.send((text.to_string(), listen));
                     }));
             }
             app.manage(voice_cmd::PttShortcut::default());

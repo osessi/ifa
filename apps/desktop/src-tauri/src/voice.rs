@@ -38,8 +38,9 @@ use crossbeam_channel::{unbounded, Sender};
 use ifa_voice::calibration::{Thresholds, VoiceProfile};
 use ifa_voice::tts::{Synth, VoiceInfo, VoiceQuality};
 use ifa_voice::{
-    AudioSource, DisabledReason, Embedder, EngineCfg, EngineDeps, Lang, ProbSource, Segment,
-    Transcriber, VoiceEngine, VoiceError, VoiceEvent, VoiceState, WakeDetector, WakeMatch, FRAME,
+    AudioSource, DisabledReason, Embedder, EngineCfg, EngineDeps, Lang, ListenCheck, ProbSource,
+    Segment, Transcriber, VoiceEngine, VoiceError, VoiceEvent, VoiceState, WakeDetector, WakeMatch,
+    FRAME,
 };
 use serde::Serialize;
 use serde_json::Value;
@@ -157,6 +158,11 @@ pub enum VoiceEventDto {
         lang: String,
         score: f32,
     },
+    /// A short closed-set answer the voiceprint could not check, shown apart from commands.
+    UnverifiedAnswer {
+        text: String,
+        lang: String,
+    },
     AwaitingCommand,
     StopRequested,
     Error {
@@ -177,11 +183,9 @@ impl From<&VoiceEvent> for VoiceEventDto {
                 lang: lang.clone(),
                 score: *score,
             },
-            // Shown like a command, with no voiceprint score.
-            VoiceEvent::UnverifiedAnswer { text, lang } => Self::Utterance {
+            VoiceEvent::UnverifiedAnswer { text, lang } => Self::UnverifiedAnswer {
                 text: text.clone(),
                 lang: lang.clone(),
-                score: 0.0,
             },
             VoiceEvent::AwaitingCommand => Self::AwaitingCommand,
             VoiceEvent::StopRequested => Self::StopRequested,
@@ -203,7 +207,9 @@ pub const BUBBLE_WINDOW: &str = "bubble";
 pub fn voice_event_windows(event: &VoiceEventDto) -> &'static [&'static str] {
     match event {
         VoiceEventDto::State { .. } => &[ORB_WINDOW, SETTINGS_WINDOW],
-        VoiceEventDto::Utterance { .. } => &[BUBBLE_WINDOW],
+        VoiceEventDto::Utterance { .. } | VoiceEventDto::UnverifiedAnswer { .. } => {
+            &[BUBBLE_WINDOW]
+        }
         _ => &[ORB_WINDOW],
     }
 }
@@ -541,17 +547,21 @@ impl VoiceHub {
     }
 
     pub fn say(&self, text: &str) -> Result<(), String> {
-        self.say_with(text, false)
+        self.say_with(text, None)
     }
 
-    /// Says `text`, then listens for the owner's answer without the wake word
-    /// ([`VoiceEngine::say_then_listen`]); a deaf engine (no voiceprint, no mic, no models)
-    /// only speaks.
-    pub fn say_then_listen(&self, text: &str) -> Result<(), String> {
-        self.say_with(text, true)
+    /// Says `text`, then listens for the owner's answer without the wake word if `check` still
+    /// passes when the speech ends ([`VoiceEngine::say_then_listen`]); a deaf engine (no
+    /// voiceprint, no mic, no models) only speaks.
+    pub fn say_then_listen(
+        &self,
+        text: &str,
+        check: impl FnOnce() -> bool + Send + 'static,
+    ) -> Result<(), String> {
+        self.say_with(text, Some(Box::new(check)))
     }
 
-    fn say_with(&self, text: &str, listen_after: bool) -> Result<(), String> {
+    fn say_with(&self, text: &str, listen_after: Option<ListenCheck>) -> Result<(), String> {
         let text = text.trim();
         if text.is_empty() {
             return Ok(());
@@ -562,10 +572,9 @@ impl VoiceHub {
         let state = self.inner.state.lock().unwrap_or_else(|e| e.into_inner());
         match &state.engine {
             Some(engine) => {
-                if listen_after {
-                    engine.say_then_listen(text);
-                } else {
-                    engine.say(text);
+                match listen_after {
+                    Some(check) => engine.say_then_listen(text, check),
+                    None => engine.say(text),
                 }
                 Ok(())
             }

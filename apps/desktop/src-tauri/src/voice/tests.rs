@@ -641,7 +641,7 @@ fn listen_after_ignored_when_voice_off() {
     let (hub, seen) = hub(Arc::clone(&backend));
     hub.start();
     assert!(eventually(|| hub.status().state == StateName::Idle));
-    hub.say_then_listen("C'est fait ?").unwrap();
+    hub.say_then_listen("C'est fait ?", || true).unwrap();
     assert!(eventually(|| seen
         .voice()
         .contains(&VoiceEventDto::AwaitingCommand)));
@@ -653,7 +653,7 @@ fn listen_after_ignored_when_voice_off() {
     assert!(eventually(|| seen
         .voice()
         .contains(&disabled(Reason::NotEnrolled))));
-    hub.say_then_listen("C'est fait ?").unwrap();
+    hub.say_then_listen("C'est fait ?", || true).unwrap();
     assert!(eventually(|| backend.plays.load(Ordering::SeqCst) == 1));
     std::thread::sleep(Duration::from_millis(200));
     assert!(!seen.voice().contains(&VoiceEventDto::AwaitingCommand));
@@ -693,6 +693,13 @@ fn unverified_answer_is_marked_for_the_brain() {
             json!({ "text": "quelle heure est-il ?", "lang": "fr" }),
         ]
     );
+    // The bubble gets its own kind for it.
+    let dto = seen.voice()[0].clone();
+    assert_eq!(
+        serde_json::to_value(&dto).unwrap(),
+        json!({ "kind": "unverifiedAnswer", "text": "oui", "lang": "fr" })
+    );
+    assert_eq!(voice_event_windows(&dto), [BUBBLE_WINDOW]);
     hub.shutdown();
 }
 

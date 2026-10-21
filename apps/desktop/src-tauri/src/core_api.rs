@@ -97,14 +97,14 @@ struct Turns {
 }
 
 impl Turns {
-    fn observe(&mut self, ev: &serde_json::Map<String, Value>) {
-        let Some(turn) = ev.get("turnId").and_then(Value::as_str) else {
-            return;
-        };
+    /// Notes the event; returns (turn, first event of a new turn, turn ends).
+    fn observe(&mut self, ev: &serde_json::Map<String, Value>) -> Option<(String, bool, bool)> {
+        let turn = ev.get("turnId").and_then(Value::as_str)?;
         let kind = ev.get("kind").and_then(Value::as_str);
         let state = ev.get("state").and_then(Value::as_str);
         let ends = matches!(kind, Some("done" | "error")) || state == Some("done");
-        match self.started.iter().position(|t| t == turn) {
+        let position = self.started.iter().position(|t| t == turn);
+        match position {
             // A newer turn has started since: this one is over as far as we are concerned.
             Some(i) if i + 1 < self.started.len() => {}
             Some(_) => {
@@ -120,6 +120,7 @@ impl Turns {
                 self.running = !ends;
             }
         }
+        Some((turn.to_string(), position.is_none(), ends))
     }
 
     fn running(&self) -> Option<String> {
@@ -171,6 +172,15 @@ pub type UiSink = Box<dyn Fn(UiEvent, Value) + Send + Sync>;
 pub type VoiceSink = Box<dyn Fn(&str, bool) + Send + Sync>;
 
 const RECORDING_APP_MAX: usize = 120;
+
+fn probe_quiet(signals: &dyn SystemSignals, apps: &[String]) -> QuietSignals {
+    let mut q = ifa_platform::quiet_verdict(&signals.quiet(), apps);
+    // `recordingApp` is at most 120 characters in the protocol (bundle ids are ASCII).
+    if let Some(app) = &mut q.recording_app {
+        app.truncate(RECORDING_APP_MAX);
+    }
+    q
+}
 
 fn default_quiet_apps() -> Vec<String> {
     DEFAULT_QUIET_APPS.iter().map(|s| s.to_string()).collect()
@@ -320,39 +330,45 @@ impl CoreApi {
             ids.unwrap_or_else(default_quiet_apps);
     }
 
-    /// Quiet-moment signals now (the probe blocks briefly: off the runtime).
-    pub async fn quiet(&self) -> Result<QuietSignals, InboundError> {
-        let signals = self.signals.clone();
-        let apps = self
-            .quiet_apps
+    /// Quiet-moment signals now. Blocks briefly: never on the async runtime.
+    pub fn quiet_now(&self) -> QuietSignals {
+        probe_quiet(self.signals.as_ref(), &self.quiet_apps_now())
+    }
+
+    fn quiet_apps_now(&self) -> Vec<String> {
+        self.quiet_apps
             .read()
             .unwrap_or_else(|e| e.into_inner())
-            .clone();
-        let mut q = tokio::task::spawn_blocking(move || {
-            ifa_platform::quiet_verdict(&signals.quiet(), &apps)
-        })
-        .await
-        .map_err(|_| InboundError::internal())?;
-        // `recordingApp` is at most 120 characters in the protocol (bundle ids are ASCII).
-        if let Some(app) = &mut q.recording_app {
-            app.truncate(RECORDING_APP_MAX);
-        }
-        Ok(q)
+            .clone()
+    }
+
+    async fn quiet(&self) -> Result<QuietSignals, InboundError> {
+        let (signals, apps) = (self.signals.clone(), self.quiet_apps_now());
+        tokio::task::spawn_blocking(move || probe_quiet(signals.as_ref(), &apps))
+            .await
+            .map_err(|_| InboundError::internal())
     }
 
     /// Camera, recording app or another app's microphone: keep the microphone closed after a
-    /// reply. A failed probe keeps it closed too.
-    pub async fn quiet_blocks_listening(&self) -> bool {
-        self.quiet()
-            .await
-            .map_or(true, |q| system_events::quiet_blocks_listening(&q))
+    /// reply (blocking probe, run by the voice engine when the window would open).
+    pub fn quiet_blocks_listening_now(&self) -> bool {
+        system_events::quiet_blocks_listening(&self.quiet_now())
     }
 
-    /// Launch, wake and unlock start a session: a greeting may follow.
+    /// Lock, sleep, wake and unlock, for the listen gate.
     pub fn note_power(&self, event: PowerEvent) {
-        if matches!(event, PowerEvent::Wake | PowerEvent::Unlock) {
-            self.note_session();
-        }
+        self.listen_gate().power(event, Instant::now());
+    }
+
+    /// The owner asked something (verified voice command, push-to-talk or a typed request):
+    /// the turn it starts may listen after its replies.
+    pub fn note_owner_input(&self) {
+        self.listen_gate().owner_input(Instant::now());
+    }
+
+    /// The brain's turn id for the owner's typed request.
+    pub fn bind_owner_turn(&self, turn_id: &str) {
+        self.listen_gate().bind_owner_turn(turn_id);
     }
 
     pub fn note_session(&self) {
@@ -370,11 +386,7 @@ impl CoreApi {
         }
         match ev.get("kind").and_then(Value::as_str) {
             Some("alert") => self.listen_gate().alert(Instant::now()),
-            Some("dnd") => {
-                let dnd = &ev["dnd"];
-                self.listen_gate()
-                    .dnd(dnd["until"].as_u64(), !dnd["auto"].is_null());
-            }
+            Some("dnd") => self.listen_gate().dnd(&ev["dnd"]),
             _ => {}
         }
         self.forward(UiEvent::Daily, ev);
@@ -667,12 +679,14 @@ impl CoreApi {
         let Value::Object(mut ev) = ev else {
             return;
         };
-        self.turns
+        let seen = self
+            .turns
             .lock()
             .unwrap_or_else(|e| e.into_inner())
             .observe(&ev);
-        if ev.contains_key("turnId") {
-            self.listen_gate().owner_turn(Instant::now());
+        if let Some((turn, new, ends)) = seen {
+            self.listen_gate()
+                .turn_event(&turn, new, ends, Instant::now());
         }
         match ev.get("kind").and_then(Value::as_str) {
             Some("confirm") => {
@@ -2858,9 +2872,16 @@ mod tests {
         let api = api_with(Arc::new(MemoryVault::new()));
         let spoken = spoken_with_listen(&api);
         let reply = |text: &str| json!({ "text": text, "listenAfter": true });
-        // Nothing the core saw: spoken, microphone closed.
+        // Nothing the core saw: spoken, microphone closed. A turn the brain started on its
+        // own grants nothing either.
         api.notify("voice.reply", reply("a"));
-        // Answer to an owner turn.
+        api.notify(
+            "agent.event",
+            json!({ "turnId": "t0", "kind": "state", "state": "thinking" }),
+        );
+        api.notify("voice.reply", reply("a2"));
+        // Answer to the turn of an owner request.
+        api.note_owner_input();
         api.notify(
             "agent.event",
             json!({ "turnId": "t1", "kind": "state", "state": "thinking" }),
@@ -2882,6 +2903,7 @@ mod tests {
             *spoken.lock().unwrap(),
             vec![
                 ("a".to_string(), false),
+                ("a2".to_string(), false),
                 ("b".to_string(), true),
                 ("c".to_string(), false),
                 ("d".to_string(), false),
@@ -2894,6 +2916,10 @@ mod tests {
     fn reminder_questions_listen_after_within_the_cap() {
         let api = api_with(Arc::new(MemoryVault::new()));
         let spoken = spoken_with_listen(&api);
+        api.notify(
+            "daily.event",
+            json!({ "kind": "dnd", "dnd": { "until": null, "auto": null } }),
+        );
         let alert = json!({ "kind": "alert", "alert": { "id": "a1" } });
         for _ in 0..=crate::system_events::UNPROMPTED_CAP {
             api.notify("daily.event", alert.clone());
@@ -2956,7 +2982,7 @@ mod tests {
                 "micInUseByOther": false
             })
         );
-        assert!(api.quiet_blocks_listening().await);
+        assert!(api.quiet_blocks_listening_now());
         // The owner's list replaces the defaults; an invalid one falls back to them.
         api.set_quiet_apps(&json!(["com.example.rec"]));
         let q = api.request("system.quiet", json!({})).await.unwrap();
@@ -2980,7 +3006,7 @@ mod tests {
         assert_eq!(q["recordingApp"], json!("com.loom.desktop"));
         // Unsupported platform: never quiet.
         let plain = api_with(Arc::new(MemoryVault::new()));
-        assert!(!plain.quiet_blocks_listening().await);
+        assert!(!plain.quiet_blocks_listening_now());
     }
 
     #[test]

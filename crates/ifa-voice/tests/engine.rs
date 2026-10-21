@@ -2815,6 +2815,11 @@ fn reply_engine(
     (engine, events, calls, tx)
 }
 
+/// Segments opening within 500 ms of Ifa's last sentence are its own echo tail: ignored.
+fn past_echo_guard() {
+    std::thread::sleep(Duration::from_millis(600));
+}
+
 fn is_awaiting(e: &VoiceEvent) -> bool {
     *e == VoiceEvent::AwaitingCommand
 }
@@ -2826,7 +2831,7 @@ fn voice_reply_listen_after_opens_follow_up() {
     let (engine, events, calls, tx) = reply_engine(EngineCfg::default(), Fakes::default());
     assert!(events.wait_for(WAIT, is_state(VoiceState::Idle)));
     let asked = Instant::now();
-    engine.say_then_listen("Tu as appelé ta mère. C'est fait ?");
+    engine.say_then_listen("Tu as appelé ta mère. C'est fait ?", || true);
     assert!(events.wait_for(WAIT, is_awaiting));
     let awaiting = events.at(is_awaiting).unwrap();
     assert!(
@@ -2841,6 +2846,7 @@ fn voice_reply_listen_after_opens_follow_up() {
             VoiceEvent::AwaitingCommand,
         ],
     );
+    past_echo_guard();
     send_command(&tx, "owner_ifa_cmd_2.wav");
     assert!(events.wait_for(WAIT, is_utterance));
     assert!(eventually(WAIT, || idle_after(
@@ -2868,8 +2874,9 @@ fn voice_reply_listen_after_opens_follow_up() {
             ..Fakes::default()
         },
     );
-    engine.say_then_listen("C'est fait ?");
+    engine.say_then_listen("C'est fait ?", || true);
     assert!(events.wait_for(WAIT, is_awaiting));
+    past_echo_guard();
     send_command(&tx, "owner_ifa_cmd_2.wav");
     assert!(events.wait_for(WAIT, is_rejected));
     engine.shutdown();
@@ -2901,8 +2908,9 @@ fn stop_cancels_follow_up_after_reply() {
             ..Fakes::default()
         },
     );
-    engine.say_then_listen("C'est fait ?");
+    engine.say_then_listen("C'est fait ?", || true);
     assert!(events.wait_for(WAIT, is_awaiting));
+    past_echo_guard();
     send_command(&tx, "owner_ifa_cmd_2.wav");
     assert!(eventually(WAIT, || calls.transcriptions() == 1));
     assert!(eventually(WAIT, || idle_after(
@@ -2913,7 +2921,7 @@ fn stop_cancels_follow_up_after_reply() {
     assert!(!events.all().iter().any(is_utterance));
 
     let (engine, events, calls, tx) = reply_engine(EngineCfg::default(), Fakes::default());
-    engine.say_then_listen("C'est fait ?");
+    engine.say_then_listen("C'est fait ?", || true);
     assert!(events.wait_for(WAIT, is_awaiting));
     engine.stop_speaking();
     assert!(eventually(WAIT, || idle_after(
@@ -2936,8 +2944,8 @@ fn listen_after_not_stacked() {
     };
     let (engine, events, _calls, _tx) = reply_engine(cfg, Fakes::default());
     let asked = Instant::now();
-    engine.say_then_listen("C'est fait ?");
-    engine.say_then_listen("Et l'autre ?");
+    engine.say_then_listen("C'est fait ?", || true);
+    engine.say_then_listen("Et l'autre ?", || true);
     assert!(events.wait_for(WAIT, is_awaiting));
     assert!(events.at(is_awaiting).unwrap() >= asked + 2 * PLAY_FOR);
     assert!(eventually(WAIT, || idle_after(
@@ -2959,7 +2967,7 @@ fn listen_after_ignored_when_voice_off() {
             ..Fakes::default()
         },
     );
-    engine.say_then_listen("C'est fait ?");
+    engine.say_then_listen("C'est fait ?", || true);
     assert!(events.wait_for(WAIT, is_state(VoiceState::Speaking)));
     assert!(eventually(WAIT, || idle_after(
         &events,
@@ -2983,8 +2991,9 @@ fn short_answer(stt: &str, in_window: bool) -> (Events, Arc<Calls>) {
         },
     );
     if in_window {
-        engine.say_then_listen("C'est fait ?");
+        engine.say_then_listen("C'est fait ?", || true);
         assert!(events.wait_for(WAIT, is_awaiting));
+        past_echo_guard();
     } else {
         assert!(events.wait_for(WAIT, is_state(VoiceState::Idle)));
     }
@@ -3040,4 +3049,99 @@ fn short_answer_outside_a_reply_window_is_not_taken() {
         .iter()
         .any(|e| is_utterance(e) || matches!(e, VoiceEvent::UnverifiedAnswer { .. })));
     assert_eq!(calls.transcriptions(), 0);
+}
+
+fn is_unverified(e: &VoiceEvent) -> bool {
+    matches!(e, VoiceEvent::UnverifiedAnswer { .. })
+}
+
+/// Ifa's own "C'est fait ?" coming back into the mic right after it spoke is not an answer.
+#[test]
+fn ifa_never_answers_its_own_question() {
+    let (engine, events, calls, tx) = reply_engine(
+        EngineCfg::default(),
+        Fakes {
+            stt: "C'est fait ?".into(),
+            ..Fakes::default()
+        },
+    );
+    engine.say_then_listen("C'est fait ?", || true);
+    assert!(events.wait_for(WAIT, is_awaiting));
+    // Echo tail: starts as soon as playback ends.
+    send_frames(&tx, &tone_frames(0.1, 15));
+    send_frames(&tx, &silence(20));
+    std::thread::sleep(Duration::from_millis(400));
+    engine.shutdown();
+    assert!(!events
+        .all()
+        .iter()
+        .any(|e| is_unverified(e) || is_utterance(e)));
+    assert_eq!(calls.transcriptions(), 0, "the echo is never transcribed");
+}
+
+#[test]
+fn short_answer_needs_200_ms_of_speech_and_no_clear_mismatch() {
+    // 96 ms of voice: too little to be an answer.
+    let (engine, events, _calls, tx) = reply_engine(
+        EngineCfg::default(),
+        Fakes {
+            stt: "Oui.".into(),
+            ..Fakes::default()
+        },
+    );
+    engine.say_then_listen("C'est fait ?", || true);
+    assert!(events.wait_for(WAIT, is_awaiting));
+    past_echo_guard();
+    send_frames(&tx, &tone_frames(0.1, 3));
+    send_frames(&tx, &silence(20));
+    std::thread::sleep(Duration::from_millis(400));
+    engine.shutdown();
+    assert!(!events.all().iter().any(is_unverified));
+
+    // Another voice, clearly (below the stop threshold): rejected before transcription.
+    let (engine, events, calls, tx) = reply_engine(
+        EngineCfg::default(),
+        Fakes {
+            stt: "Oui.".into(),
+            emb: Ok(unit(1)),
+            ..Fakes::default()
+        },
+    );
+    engine.say_then_listen("C'est fait ?", || true);
+    assert!(events.wait_for(WAIT, is_awaiting));
+    past_echo_guard();
+    send_frames(&tx, &tone_frames(0.1, 15));
+    send_frames(&tx, &silence(20));
+    assert!(events.wait_for(WAIT, is_rejected));
+    engine.shutdown();
+    assert!(!events.all().iter().any(is_unverified));
+    assert_eq!(calls.transcriptions(), 0);
+}
+
+#[test]
+fn short_answer_is_transcribed_without_the_wake_prompt() {
+    let (events, calls) = short_answer("Oui.", true);
+    assert!(events.all().iter().any(is_unverified));
+    assert_eq!(calls.transcribe.lock().unwrap()[0].0, None);
+}
+
+/// The core's last check (quiet moment) runs when the window would open.
+#[test]
+fn failed_listen_check_keeps_the_mic_closed() {
+    let (engine, events, _calls, _tx) = reply_engine(EngineCfg::default(), Fakes::default());
+    let checked = Arc::new(AtomicUsize::new(0));
+    let c = Arc::clone(&checked);
+    engine.say_then_listen("C'est fait ?", move || {
+        c.fetch_add(1, Ordering::SeqCst);
+        false
+    });
+    assert!(events.wait_for(WAIT, is_state(VoiceState::Speaking)));
+    assert!(eventually(WAIT, || idle_after(
+        &events,
+        &VoiceEvent::State(VoiceState::Speaking)
+    )));
+    std::thread::sleep(Duration::from_millis(100));
+    engine.shutdown();
+    assert_eq!(checked.load(Ordering::SeqCst), 1);
+    assert_eq!(events.count(is_awaiting), 0);
 }

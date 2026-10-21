@@ -47,26 +47,25 @@ pub fn system_zone() -> Option<String> {
     zone_from_link(target.to_str()?)
 }
 
-fn notification(event: PowerEvent, at: u64) -> Option<(&'static str, Value)> {
-    let state = match event {
-        PowerEvent::Sleep => "sleep",
-        PowerEvent::Wake => "wake",
-        PowerEvent::Lock => "lock",
-        PowerEvent::Unlock => "unlock",
-        PowerEvent::TimeZone => {
-            return Some(("system.timezone", json!({ "tz": system_zone()?, "at": at })))
-        }
-    };
-    Some(("system.power", json!({ "state": state, "at": at })))
+fn power_state(event: PowerEvent) -> Option<&'static str> {
+    match event {
+        PowerEvent::Sleep => Some("sleep"),
+        PowerEvent::Wake => Some("wake"),
+        PowerEvent::Lock => Some("lock"),
+        PowerEvent::Unlock => Some("unlock"),
+        PowerEvent::TimeZone => None,
+    }
 }
 
 #[derive(Default)]
 struct Pending {
     /// `launch`, until it has reached a ready brain once.
     launch: Option<u64>,
-    /// (sequence number, method, params), oldest first.
-    events: VecDeque<(u64, &'static str, Value)>,
+    /// (sequence number, `system.power` params), oldest first.
+    events: VecDeque<(u64, Value)>,
     next: u64,
+    /// Latest `system.timezone` params, in their own slot (never evicted by the cap).
+    zone: Option<Value>,
 }
 
 /// Power and session events on their way to the brain.
@@ -89,16 +88,26 @@ impl PowerRelay {
     }
 
     pub fn push(&self, event: PowerEvent, at: u64) {
-        let Some((method, params)) = notification(event, at) else {
+        let Some(state) = power_state(event) else {
+            if let Some(tz) = system_zone() {
+                self.set_zone(&tz, at);
+            }
             return;
         };
+        let params = json!({ "state": state, "at": at });
         let mut p = self.pending.lock().unwrap_or_else(|e| e.into_inner());
         if p.events.len() == KEPT_EVENTS {
             p.events.pop_front();
         }
         let seq = p.next;
         p.next += 1;
-        p.events.push_back((seq, method, params));
+        p.events.push_back((seq, params));
+    }
+
+    /// The system time zone is now `tz` (only the latest is sent).
+    pub fn set_zone(&self, tz: &str, at: u64) {
+        self.pending.lock().unwrap_or_else(|e| e.into_inner()).zone =
+            Some(json!({ "tz": tz, "at": at }));
     }
 
     /// Sends what is pending, in order; stops at the first failure (brain not ready) and keeps
@@ -130,16 +139,35 @@ impl PowerRelay {
                 .events
                 .front()
                 .cloned();
-            let Some((seq, method, params)) = next else {
-                return;
+            let Some((seq, params)) = next else {
+                break;
             };
-            if supervisor.notify(method, params).await.is_err() {
+            if supervisor.notify("system.power", params).await.is_err() {
                 return;
             }
             let mut p = self.pending.lock().unwrap_or_else(|e| e.into_inner());
             // The cap may have evicted it meanwhile.
             if p.events.front().is_some_and(|f| f.0 == seq) {
                 p.events.pop_front();
+            }
+        }
+        let zone = self
+            .pending
+            .lock()
+            .unwrap_or_else(|e| e.into_inner())
+            .zone
+            .clone();
+        if let Some(params) = zone {
+            if supervisor
+                .notify("system.timezone", params.clone())
+                .await
+                .is_ok()
+            {
+                let mut p = self.pending.lock().unwrap_or_else(|e| e.into_inner());
+                // A newer zone set meanwhile is kept for the next flush.
+                if p.zone.as_ref() == Some(&params) {
+                    p.zone = None;
+                }
             }
         }
     }
@@ -189,8 +217,12 @@ pub fn quiet_blocks_listening(q: &QuietSignals) -> bool {
     q.camera_in_use || q.recording_app.is_some() || q.mic_in_use_by_other == Some(true)
 }
 
-/// A reply this soon after an owner turn's last event is the answer to that turn.
-const OWNER_TURN_RECENT: Duration = Duration::from_secs(30);
+/// The owner's turn may listen after its replies until this long after it ends.
+const OWNER_TURN_AFTER_END: Duration = Duration::from_secs(30);
+/// A voice or typed request starts a turn within this long, or it is not bound to one.
+const OWNER_INPUT_BINDS: Duration = Duration::from_secs(30);
+/// Windows one owner request may open.
+const OWNER_WINDOWS: u8 = 2;
 /// A reply this soon after a reminder alert is that reminder's question.
 const ALERT_RECENT: Duration = Duration::from_secs(60);
 /// A reply this soon after launch, wake or unlock is the greeting.
@@ -199,17 +231,30 @@ const SESSION_RECENT: Duration = Duration::from_secs(180);
 pub const UNPROMPTED_CAP: usize = 3;
 const CAP_PERIOD: Duration = Duration::from_secs(600);
 
-/// Decides whether a `listenAfter` reply may open the microphone: only when the core can tie
-/// it to an owner turn (no cap) or to a reminder alert or a greeting it saw (capped), and never
-/// under do-not-disturb.
+/// The turn started by the owner's last request (seen by the core: a verified voice command,
+/// push-to-talk or a typed request it forwarded).
+struct OwnerTurn {
+    /// `None` until the turn the request starts is seen.
+    id: Option<String>,
+    input_at: Instant,
+    done_at: Option<Instant>,
+    windows_left: u8,
+}
+
+/// Decides whether a `listenAfter` reply may open the microphone, from what the core itself
+/// saw: the turn of an owner request (two windows, until 30 s after it ends), or a reminder
+/// alert or session start (one window each, capped, never while locked or asleep, and only
+/// once the brain has told its do-not-disturb state). Never under do-not-disturb.
 #[derive(Default)]
 pub struct ListenGate {
-    owner_turn: Option<Instant>,
+    owner: Option<OwnerTurn>,
     alert: Option<Instant>,
     session: Option<Instant>,
     unprompted: VecDeque<Instant>,
-    dnd_until: Option<u64>,
-    dnd_auto: bool,
+    locked: bool,
+    asleep: bool,
+    /// The brain's last `dnd` state: `None` until one arrives.
+    dnd: Option<(Option<u64>, bool)>,
 }
 
 fn within(at: Option<Instant>, now: Instant, recent: Duration) -> bool {
@@ -217,29 +262,106 @@ fn within(at: Option<Instant>, now: Instant, recent: Duration) -> bool {
 }
 
 impl ListenGate {
-    pub fn owner_turn(&mut self, at: Instant) {
-        self.owner_turn = Some(at);
+    /// The owner asked something (the turn it starts is bound when seen).
+    pub fn owner_input(&mut self, at: Instant) {
+        self.owner = Some(OwnerTurn {
+            id: None,
+            input_at: at,
+            done_at: None,
+            windows_left: OWNER_WINDOWS,
+        });
     }
+
+    /// The brain answered a typed request with its turn id.
+    pub fn bind_owner_turn(&mut self, id: &str) {
+        if let Some(owner) = &mut self.owner {
+            owner.id = Some(id.to_string());
+        }
+    }
+
+    /// An agent event of turn `id` (`new`: first event of a turn not seen before).
+    pub fn turn_event(&mut self, id: &str, new: bool, ends: bool, at: Instant) {
+        let Some(owner) = &mut self.owner else {
+            return;
+        };
+        match &owner.id {
+            None if new && at.saturating_duration_since(owner.input_at) <= OWNER_INPUT_BINDS => {
+                owner.id = Some(id.to_string());
+            }
+            Some(own) if own == id => {}
+            _ => return,
+        }
+        if ends && owner.done_at.is_none() {
+            owner.done_at = Some(at);
+        }
+    }
+
     pub fn alert(&mut self, at: Instant) {
         self.alert = Some(at);
     }
+
     pub fn session(&mut self, at: Instant) {
         self.session = Some(at);
     }
-    /// From `daily.event {kind:'dnd', dnd: {until, auto}}`.
-    pub fn dnd(&mut self, until: Option<u64>, auto: bool) {
-        self.dnd_until = until;
-        self.dnd_auto = auto;
+
+    /// Lock and sleep end the session; unlock (and wake, unless locked) start one.
+    pub fn power(&mut self, event: PowerEvent, at: Instant) {
+        match event {
+            PowerEvent::Lock => {
+                self.locked = true;
+                self.session = None;
+            }
+            PowerEvent::Sleep => {
+                self.asleep = true;
+                self.session = None;
+            }
+            PowerEvent::Unlock => {
+                self.locked = false;
+                self.session = Some(at);
+            }
+            PowerEvent::Wake => {
+                self.asleep = false;
+                if !self.locked {
+                    self.session = Some(at);
+                }
+            }
+            PowerEvent::TimeZone => {}
+        }
+    }
+
+    /// From `daily.event {kind:'dnd', dnd}`; anything malformed counts as do-not-disturb on.
+    pub fn dnd(&mut self, dnd: &Value) {
+        let until = match dnd.get("until") {
+            Some(Value::Null) => None,
+            Some(v) => Some(v.as_u64().unwrap_or(u64::MAX)),
+            None => Some(u64::MAX),
+        };
+        let auto = dnd.get("auto").is_none_or(|a| !a.is_null());
+        self.dnd = Some((until, auto));
     }
 
     pub fn allow(&mut self, now: Instant, now_ms: u64) -> bool {
-        if self.dnd_auto || self.dnd_until.is_some_and(|u| u > now_ms) {
+        if let Some((until, auto)) = self.dnd {
+            if auto || until.is_some_and(|u| u > now_ms) {
+                return false;
+            }
+        }
+        if let Some(owner) = &mut self.owner {
+            let current = owner.id.is_some()
+                && owner.windows_left > 0
+                && owner
+                    .done_at
+                    .is_none_or(|d| now.saturating_duration_since(d) <= OWNER_TURN_AFTER_END);
+            if current {
+                owner.windows_left -= 1;
+                return true;
+            }
+        }
+        if self.dnd.is_none() || self.locked || self.asleep {
             return false;
         }
-        if within(self.owner_turn, now, OWNER_TURN_RECENT) {
-            return true;
-        }
-        if !within(self.alert, now, ALERT_RECENT) && !within(self.session, now, SESSION_RECENT) {
+        let by_alert = within(self.alert, now, ALERT_RECENT);
+        if !by_alert && !within(self.session, now, SESSION_RECENT) {
             return false;
         }
         while self
@@ -253,6 +375,12 @@ impl ListenGate {
             return false;
         }
         self.unprompted.push_back(now);
+        // Each alert or session start grants one window.
+        if by_alert {
+            self.alert = None;
+        } else {
+            self.session = None;
+        }
         true
     }
 }
@@ -294,10 +422,22 @@ mod tests {
         let p = relay.pending.lock().unwrap();
         assert_eq!(p.launch, Some(1));
         assert_eq!(p.events.len(), KEPT_EVENTS);
-        assert_eq!(p.events.front().unwrap().2["at"], json!(2));
+        assert_eq!(p.events.front().unwrap().1["at"], json!(2));
         assert_eq!(
-            p.events.back().unwrap().2,
+            p.events.back().unwrap().1,
             json!({ "state": "lock", "at": 9 })
+        );
+        drop(p);
+        relay.set_zone("Europe/Paris", 3);
+        relay.set_zone("Africa/Porto-Novo", 4);
+        for i in 0..10 {
+            relay.push(PowerEvent::Unlock, 10 + i);
+        }
+        let p = relay.pending.lock().unwrap();
+        assert_eq!(
+            p.zone,
+            Some(json!({ "tz": "Africa/Porto-Novo", "at": 4 })),
+            "latest zone, never evicted"
         );
     }
 
@@ -329,50 +469,114 @@ mod tests {
         }
     }
 
-    #[test]
-    fn listen_gate_needs_an_attributable_reply() {
-        let t0 = Instant::now();
-        let mut gate = ListenGate::default();
-        assert!(!gate.allow(t0, 0), "nothing the core can tie it to");
-        gate.owner_turn(t0);
-        assert!(gate.allow(t0 + Duration::from_secs(10), 0));
-        assert!(!gate.allow(t0 + Duration::from_secs(31), 0), "turn too old");
-        gate.alert(t0);
-        assert!(gate.allow(t0 + Duration::from_secs(5), 0));
-        assert!(!gate.allow(t0 + Duration::from_secs(61), 0));
-        gate.session(t0);
-        assert!(gate.allow(t0 + Duration::from_secs(120), 0));
+    fn open_dnd() -> Value {
+        json!({ "until": null, "auto": null })
     }
 
     #[test]
-    fn unprompted_windows_are_capped_owner_turns_are_not() {
+    fn owner_window_only_for_the_turn_the_owner_started() {
         let t0 = Instant::now();
-        let mut gate = ListenGate::default();
         let at = |s: u64| t0 + Duration::from_secs(s);
-        for s in 0..UNPROMPTED_CAP as u64 {
-            gate.alert(at(s * 10));
-            assert!(gate.allow(at(s * 10), 0));
-        }
-        gate.alert(at(100));
-        assert!(!gate.allow(at(100), 0), "cap reached");
-        gate.owner_turn(at(100));
-        assert!(gate.allow(at(100), 0), "owner turns are not capped");
-        // Ten minutes after the first, one slot frees up.
-        gate.alert(at(601));
-        assert!(gate.allow(at(601), 0));
+        let mut gate = ListenGate::default();
+        // A turn the brain started on its own never grants a window.
+        gate.turn_event("brain", true, false, at(0));
+        assert!(!gate.allow(at(1), 0));
+        // The owner speaks: the next turn to start is theirs; two windows at most.
+        gate.owner_input(at(2));
+        gate.turn_event("brain", false, false, at(3));
+        gate.turn_event("t1", true, false, at(3));
+        assert!(gate.allow(at(4), 0));
+        assert!(gate.allow(at(5), 0));
+        assert!(!gate.allow(at(6), 0), "two windows per owner input");
+
+        // Until 30 s after the turn's end.
+        gate.owner_input(at(10));
+        gate.turn_event("t2", true, false, at(11));
+        gate.turn_event("t2", false, true, at(12));
+        assert!(gate.allow(at(42), 0));
+        gate.owner_input(at(50));
+        gate.turn_event("t3", true, false, at(51));
+        gate.turn_event("t3", false, true, at(52));
+        assert!(!gate.allow(at(83), 0), "turn ended more than 30 s ago");
+
+        // A typed request binds its turn by id.
+        gate.owner_input(at(100));
+        gate.bind_owner_turn("t4");
+        gate.turn_event("other", true, false, at(101));
+        assert!(gate.allow(at(102), 0));
+        gate.turn_event("other", false, true, at(103));
+        gate.turn_event("t4", false, true, at(104));
+        assert!(gate.allow(at(130), 0));
+        assert!(!gate.allow(at(131), 0));
     }
 
     #[test]
-    fn dnd_closes_the_window() {
+    fn unprompted_windows_are_consumed_and_capped() {
+        let t0 = Instant::now();
+        let at = |s: u64| t0 + Duration::from_secs(s);
+        let mut gate = ListenGate::default();
+        gate.dnd(&open_dnd());
+        gate.alert(at(0));
+        assert!(gate.allow(at(5), 0));
+        assert!(!gate.allow(at(6), 0), "one window per alert");
+        gate.alert(at(10));
+        assert!(!gate.allow(at(71), 0), "alert too old");
+        gate.session(at(100));
+        assert!(gate.allow(at(200), 0));
+        assert!(!gate.allow(at(201), 0), "one window per session start");
+        gate.alert(at(300));
+        assert!(gate.allow(at(300), 0));
+        gate.alert(at(310));
+        assert!(
+            !gate.allow(at(310), 0),
+            "cap of {UNPROMPTED_CAP} per 10 min"
+        );
+        gate.alert(at(606));
+        assert!(gate.allow(at(606), 0), "the first slot freed up");
+    }
+
+    #[test]
+    fn lock_and_sleep_block_unprompted_windows() {
         let t0 = Instant::now();
         let mut gate = ListenGate::default();
-        gate.owner_turn(t0);
-        gate.dnd(Some(5_000), false);
+        gate.dnd(&open_dnd());
+        gate.session(t0);
+        gate.power(PowerEvent::Lock, t0);
+        assert!(!gate.allow(t0, 0), "session cleared");
+        gate.alert(t0);
+        assert!(!gate.allow(t0, 0), "locked");
+        gate.power(PowerEvent::Unlock, t0);
+        assert!(gate.allow(t0, 0), "unlock starts a session");
+        gate.power(PowerEvent::Sleep, t0);
+        gate.alert(t0);
+        assert!(!gate.allow(t0, 0), "asleep");
+        gate.power(PowerEvent::Wake, t0);
+        assert!(gate.allow(t0, 0));
+    }
+
+    #[test]
+    fn dnd_fails_closed() {
+        let t0 = Instant::now();
+        let mut gate = ListenGate::default();
+        gate.alert(t0);
+        assert!(!gate.allow(t0, 0), "DND unknown: no unprompted window");
+        gate.owner_input(t0);
+        gate.turn_event("t1", true, false, t0);
+        gate.dnd(&json!({ "until": 5_000, "auto": null }));
         assert!(!gate.allow(t0, 4_000));
         assert!(gate.allow(t0, 5_001), "manual DND over");
-        gate.dnd(None, true);
-        assert!(!gate.allow(t0, 0), "automatic quiet");
-        gate.dnd(None, false);
+        for bad in [
+            json!({ "until": "soon", "auto": null }),
+            json!({ "until": -1, "auto": null }),
+            json!({ "auto": null }),
+            json!(null),
+            json!({ "until": null, "auto": "camera" }),
+        ] {
+            gate.dnd(&bad);
+            assert!(!gate.allow(t0, 0), "{bad}");
+        }
+        gate.dnd(&open_dnd());
+        gate.alert(t0);
         assert!(gate.allow(t0, 0));
     }
 }

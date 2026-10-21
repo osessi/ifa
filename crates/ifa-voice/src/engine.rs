@@ -128,6 +128,10 @@ use std::time::{Duration, Instant};
 
 /// Trames en attente entre la capture et le moteur : 15 s (470 × 2 Kio ≈ 1 Mo).
 const CAPTURE_CAPACITY: usize = 470;
+/// After a reply, segments opening sooner than this are Ifa's own echo tail.
+const ECHO_GUARD: Duration = Duration::from_millis(500);
+/// Least speech for a short answer in a reply window.
+const MIN_ANSWER_MS: u64 = 200;
 /// Intervalle de vérification de la lecture quand aucune trame n'arrive.
 const SPEAKING_POLL: Duration = Duration::from_millis(20);
 /// Plafond de l'intervalle d'entretien (libération des modèles inutilisés).
@@ -334,9 +338,14 @@ pub struct EngineDeps {
     pub voiceprint: Option<Voiceprint>,
 }
 
+/// Last check before a reply's follow-up window opens (the core's quiet-moment probe); runs on
+/// the engine thread, may block briefly.
+pub type ListenCheck = Box<dyn FnOnce() -> bool + Send>;
+
 enum Command {
-    /// Texte, génération d'arrêt au moment de la demande, et écoute après la dernière phrase.
-    Say(String, u64, bool),
+    /// Texte, génération d'arrêt au moment de la demande, et écoute après la dernière phrase
+    /// (si le contrôle l'accepte alors).
+    Say(String, u64, Option<ListenCheck>),
     StopSpeaking,
     PushToTalk(bool),
     Shutdown,
@@ -406,18 +415,19 @@ impl VoiceEngine {
     /// Fait dire `text` à Ifa, phrase par phrase (rendu et lecture sur le fil du moteur ; ne
     /// bloque pas).
     pub fn say(&self, text: &str) {
-        self.send_say(text, false);
+        self.send_say(text, None);
     }
 
     /// Like [`say`](Self::say), then opens the follow-up window ([`EngineCfg::follow_up`]) once
     /// the last sentence has played, as after "Ifa" alone: the answer needs no wake word but is
-    /// still checked against the voiceprint. A later `say` replaces the request (one window at
-    /// most); an interruption cancels it; a deaf engine ignores it.
-    pub fn say_then_listen(&self, text: &str) {
-        self.send_say(text, true);
+    /// still checked against the voiceprint. `check` runs right before the window would open
+    /// and can keep it closed. A later `say` replaces the request (one window at most); an
+    /// interruption cancels it; a deaf engine ignores it.
+    pub fn say_then_listen(&self, text: &str, check: impl FnOnce() -> bool + Send + 'static) {
+        self.send_say(text, Some(Box::new(check)));
     }
 
-    fn send_say(&self, text: &str, listen_after: bool) {
+    fn send_say(&self, text: &str, listen_after: Option<ListenCheck>) {
         let generation = self.stop_generation.load(Ordering::Acquire);
         let _ = self
             .commands
@@ -655,6 +665,8 @@ struct PushToTalk {
 /// « Ifa » seul, or a reply that listens after: the command is awaited until `deadline`.
 struct FollowUp {
     deadline: Instant,
+    /// A segment opening before this is Ifa's own echo tail, ignored (reply windows).
+    echo_until: Instant,
     /// Segment de « Ifa », vérifié avec la suite (`None` after a reply: the answer is judged
     /// alone, like a push-to-talk command).
     wake: Option<Segment>,
@@ -669,6 +681,7 @@ struct Opened {
     cold: bool,
     /// Ouvert pendant une fenêtre de suite.
     follow_up: bool,
+    at: Instant,
 }
 
 /// Phrase en attente de rendu.
@@ -724,8 +737,9 @@ struct Core {
     ends_at: Option<Instant>,
     ptt: Option<PushToTalk>,
     follow_up: Option<FollowUp>,
-    /// Generation of the `say` that opens the follow-up window once its speech has played.
-    listen_after: Option<u64>,
+    /// Generation of the `say` that opens the follow-up window once its speech has played,
+    /// and the check that must still pass then.
+    listen_after: Option<(u64, ListenCheck)>,
     /// Contexte du segment ouvert.
     opened: Option<Opened>,
     duck: Duck,
@@ -944,7 +958,7 @@ impl Core {
                 if self.follow_up.take().is_some() {
                     self.settle();
                 }
-                self.listen_after = listen_after.then_some(generation);
+                self.listen_after = listen_after.map(|check| (generation, check));
                 self.pending.extend(
                     sentences(&text)
                         .into_iter()
@@ -1042,8 +1056,8 @@ impl Core {
         let more = self.pending.iter().any(|p| !self.cancelled(p.generation));
         if self.speaking && self.in_flight.is_empty() && !more {
             self.leave_speaking();
-            if let Some(generation) = self.listen_after.take() {
-                if !self.cancelled(generation) && !self.deaf() && self.ptt.is_none() {
+            if let Some((generation, check)) = self.listen_after.take() {
+                if !self.cancelled(generation) && !self.deaf() && self.ptt.is_none() && check() {
                     self.open_follow_up(None);
                 }
             }
@@ -1051,8 +1065,16 @@ impl Core {
     }
 
     fn open_follow_up(&mut self, wake: Option<Segment>) {
+        let now = Instant::now();
+        // After Ifa's own speech, its echo tail must not answer its question.
+        let echo_until = if wake.is_none() {
+            now + ECHO_GUARD
+        } else {
+            now
+        };
         self.follow_up = Some(FollowUp {
-            deadline: Instant::now() + self.cfg.follow_up,
+            deadline: now + self.cfg.follow_up,
+            echo_until,
             wake,
         });
         self.settle();
@@ -1186,6 +1208,7 @@ impl Core {
                     .follow_up
                     .as_ref()
                     .is_some_and(|f| Instant::now() < f.deadline),
+                at: Instant::now(),
             });
         }
         let context = self.opened;
@@ -1357,6 +1380,12 @@ impl Core {
         }
         if context.follow_up {
             if let Some(follow_up) = self.follow_up.take() {
+                if follow_up.wake.is_none() && context.at < follow_up.echo_until {
+                    // Ifa's echo tail: ignored, the window stays open.
+                    self.follow_up = Some(follow_up);
+                    self.settle();
+                    return;
+                }
                 match follow_up.wake {
                     Some(wake) => self.finish_follow_up(wake, segment),
                     None => self.finish_answer(segment),
@@ -1457,11 +1486,13 @@ impl Core {
         if segment.speech_ms >= crate::MIN_ACCEPT_MS {
             return self.finish_command(segment);
         }
+        if !self.short_answer_voice(&segment) {
+            self.settle();
+            return;
+        }
         self.set_state(VoiceState::Transcribing);
-        match self
-            .stt
-            .transcribe(&segment.pcm, self.cfg.lang, Some(WAKE_PROMPT))
-        {
+        // No wake prompt: whisper must not be steered towards Ifa's own words.
+        match self.stt.transcribe(&segment.pcm, self.cfg.lang, None) {
             Ok(text) => {
                 self.last_error = None;
                 match crate::closed_answer(&text) {
@@ -1475,6 +1506,27 @@ impl Core {
             Err(e) => self.report(e),
         }
         self.settle();
+    }
+
+    /// A short answer has at least [`MIN_ANSWER_MS`] of speech and is not clearly another voice
+    /// (voiceprint below the stop threshold); `Rejected` is emitted otherwise.
+    fn short_answer_voice(&mut self, segment: &Segment) -> bool {
+        self.set_state(VoiceState::Verifying);
+        let Some(print) = self.print.clone() else {
+            return false;
+        };
+        if segment.speech_ms < MIN_ANSWER_MS || segment.pcm.len() < MIN_EMBED_SAMPLES {
+            self.emit(VoiceEvent::Rejected { score: 0.0 });
+            return false;
+        }
+        let Some(emb) = self.embed(&segment.pcm) else {
+            return false;
+        };
+        let (ok, score) = verify(&print, &emb, self.cfg.stop_threshold);
+        if !ok {
+            self.emit(VoiceEvent::Rejected { score });
+        }
+        ok
     }
 
     /// Voix de la suite seule ([`windows_check`](Self::windows_check)).

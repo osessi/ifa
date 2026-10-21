@@ -77,21 +77,26 @@ fn ok_flag(result: &Value) -> bool {
 pub async fn agent_ask(
     window: tauri::Window,
     supervisor: State<'_, Supervisor>,
+    core: State<'_, Arc<CoreApi>>,
     text: String,
 ) -> Result<String, String> {
     check_window(window.label(), &[ASK_LABEL])?;
     let text = ask_text(&text)?;
+    // The owner's typed request: its turn may listen after its replies.
+    core.note_owner_input();
     let result = call(
         &supervisor,
         "agent.ask",
         json!({ "text": text, "trigger": "text" }),
     )
     .await?;
-    result
+    let turn = result
         .get("turnId")
         .and_then(Value::as_str)
         .map(String::from)
-        .ok_or_else(|| "réponse du cerveau invalide".into())
+        .ok_or_else(|| "réponse du cerveau invalide".to_string())?;
+    core.bind_owner_turn(&turn);
+    Ok(turn)
 }
 
 /// Clic sur la bulle : seul le cœur émet le jeton d'approbation, puis le transmet au cerveau.

@@ -37,6 +37,10 @@ pub fn create_hub(app: &AppHandle, backend: Arc<dyn Backend>) -> VoiceHub {
             }),
             utterance: Box::new(move |u| {
                 let app = utterance.clone();
+                // A verified command (wake word, push-to-talk, follow-up) is the owner's request.
+                if !u.unverified {
+                    app.state::<Arc<CoreApi>>().note_owner_input();
+                }
                 tauri::async_runtime::spawn(async move {
                     let supervisor = app.state::<Supervisor>();
                     // Jamais le texte dans le journal.
