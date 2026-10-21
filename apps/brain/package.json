@@ -9,7 +9,8 @@
     "start": "tsx src/main.ts",
     "test": "vitest run",
     "eval:local": "tsx eval/run-local.ts",
-    "eval:screen": "tsx eval/run-screen.ts"
+    "eval:screen": "tsx eval/run-screen.ts",
+    "eval:memory": "tsx eval/memory-bench.ts"
   },
   "dependencies": {
     "@ai-sdk/anthropic": "4.0.84",

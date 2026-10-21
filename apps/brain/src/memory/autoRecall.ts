@@ -21,7 +21,9 @@ export const AUTO_RECALL_TIMEOUT_MS = 300;
  * a best-ranked match at average weights is about 0.011. Below 0.005 are graph-expansion tails and decayed, low-ranked items.
  */
 export const AUTO_RECALL_MIN_SCORE = 0.005;
-// shortcut: same floor as memory_search, fixed on the test embedder; tune on the real models with the Task 20 bench.
+// shortcut: one floor for every model. Measured (docs/spikes/2026-10-memory.md): Granite puts paraphrases at
+// 0.43+ and unrelated text at ~0.47, so 0.3 drops nothing and no single value splits them; a per-model floor
+// in the embedding table is the upgrade once Qwen3-Embedding is measured on Apple Silicon.
 /** Vector-only matches below this cosine similarity are noise. */
 export const AUTO_RECALL_MIN_SIMILARITY = 0.3;
 

@@ -436,6 +436,23 @@ describe('memory extraction', () => {
     expect(facts(db)[0]).toMatchObject({ valid_from: Date.UTC(2026, 1, 28, 23), valid_to: Date.UTC(2026, 8, 29, 22) });
   });
 
+  it('null_or_blank_optional_fields_count_as_absent', async () => {
+    // Small local models write `null` or "" for fields they leave out (found by the Task 20 bench).
+    const { db, store, clock } = setup();
+    const id = episode(store, 'Awa a commencé chez Sonatel le 1er mars 2026');
+    const out = {
+      ...AWA,
+      entities: [{ ref: 'e1', name: 'Awa', kind: 'person', aliases: null }, AWA.entities[1]],
+      facts: [{ ...fact(), value: null, validFrom: '2026-03-01', validTo: null }, { ...fact({ object: undefined }), object: '', value: 'Sonatel', validFrom: ' ' }],
+    };
+    const r = await run(db, store, id, env({ offline: local(save(out)) }), clock.now);
+    expect(r).toMatchObject({ state: 'done', entities: 2, facts: 2, dropped: 0 });
+    expect(facts(db).map((f) => [f.object_value, f.valid_from])).toEqual([
+      [null, Date.UTC(2026, 1, 28, 23)],
+      ['Sonatel', null],
+    ]);
+  });
+
   it('local_model_confidence_capped', async () => {
     const { db, store, clock } = setup();
     const id = episode(store, 'Awa a commencé chez Sonatel');

@@ -8,7 +8,9 @@ import { dayKey } from '../memory/summaries.js';
 import { DATE_RE, dayRange, shownRange, zoneOf } from './screenTime.js';
 import { ToolError, type ToolDeps, type ToolMemory, type ToolSpec } from './types.js';
 
-// shortcut: fixed from the test embedder's scale; tune on the real models with the Task 20 bench.
+// shortcut: one floor for every model. Measured (docs/spikes/2026-10-memory.md): Granite puts paraphrases at
+// 0.43+ and unrelated text at ~0.47, so 0.3 drops nothing and no single value splits them; a per-model floor
+// in the embedding table is the upgrade once Qwen3-Embedding is measured on Apple Silicon.
 /** Vector-only matches below this cosine similarity are noise, not memories. */
 export const MEMORY_SEARCH_MIN_SIMILARITY = 0.3;
 /** Characters of one hit given to the model, so several hits fit in one tool output. */

@@ -47,6 +47,28 @@ export const EXTRACTION_SCHEMA = z.object({
 });
 export type ExtractionOutput = z.infer<typeof EXTRACTION_SCHEMA>;
 
+const OPTIONAL_ITEM_KEYS = ['aliases', 'object', 'value', 'validFrom', 'validTo'];
+
+/**
+ * `save_memory` arguments with optional item fields set to `null` or a blank string removed: small local models
+ * write them for a field they leave out. Parse the result with `EXTRACTION_SCHEMA`.
+ */
+export function withoutBlankOptionals(args: unknown): unknown {
+  if (typeof args !== 'object' || args === null) return args;
+  const clean = (items: unknown) =>
+    Array.isArray(items)
+      ? items.map((item: unknown) =>
+          typeof item === 'object' && item !== null
+            ? Object.fromEntries(
+                Object.entries(item).filter(([k, v]) => !(OPTIONAL_ITEM_KEYS.includes(k) && (v === null || (typeof v === 'string' && !v.trim())))),
+              )
+            : item,
+        )
+      : items;
+  const a = args as Record<string, unknown>;
+  return { ...a, entities: clean(a.entities), facts: clean(a.facts) };
+}
+
 const { $schema: _ignored, ...parameters } = z.toJSONSchema(EXTRACTION_SCHEMA, { io: 'input' }) as Record<string, unknown>;
 
 export const SAVE_MEMORY_TOOL: ToolDef = {

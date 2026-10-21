@@ -12,10 +12,10 @@ import { localDayStart } from './dates.js';
 import { resolveEntity } from './entities.js';
 import { chooseMemoryModel, type MemoryModel, type MemoryModelEnv } from './models.js';
 import { cleanText, normName, normPredicate } from './normalize.js';
-import { EXTRACTION_SCHEMA, EXTRACTION_SYSTEM_PROMPT, SAVE_MEMORY_TOOL, extractionMessage, type ExtractionOutput } from './prompts.js';
+import { EXTRACTION_SCHEMA, EXTRACTION_SYSTEM_PROMPT, SAVE_MEMORY_TOOL, extractionMessage, withoutBlankOptionals, type ExtractionOutput } from './prompts.js';
 import type { MemoryStore } from './store.js';
 
-export { EXTRACTION_SCHEMA, type ExtractionOutput };
+export { EXTRACTION_SCHEMA, withoutBlankOptionals, type ExtractionOutput };
 
 export interface ExtractDeps {
   db: Db;
@@ -208,7 +208,7 @@ export async function extractEpisode(id: string, deps: ExtractDeps): Promise<Ext
   }
 
   const call = res.toolCalls.find((c) => c.name === 'save_memory' && !c.invalid);
-  const parsed = call ? EXTRACTION_SCHEMA.safeParse(call.args) : null;
+  const parsed = call ? EXTRACTION_SCHEMA.safeParse(withoutBlankOptionals(call.args)) : null;
   if (!parsed?.success) return retryLater();
   const out = parsed.data;
 
