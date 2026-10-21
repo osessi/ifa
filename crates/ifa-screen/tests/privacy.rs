@@ -276,6 +276,13 @@ fn host_matches_rules() {
         "EXAMPLE-BANK.COM"
     ));
     assert!(host_matches("example-bank.com.", "example-bank.com"));
+    // A trailing ideographic or full-width dot is a trailing dot after UTS-46.
+    assert!(host_matches("example-bank.com\u{3002}", "example-bank.com"));
+    assert!(host_matches(
+        "www.example-bank.com\u{FF0E}",
+        "example-bank.com"
+    ));
+    assert!(host_matches("example-bank.com", "example-bank.com\u{FF61}"));
     assert!(host_matches(
         "compte.example-bank.com",
         "*.example-bank.com"

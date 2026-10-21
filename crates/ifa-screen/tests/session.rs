@@ -2458,6 +2458,10 @@ fn open_url_refuses_denied_and_sensitive_hosts() {
         "https://CASINO.example.org.:443/",
         "https://banque.example.com/comptes",
         "https://app.banque.example.com/",
+        // UTS-46 maps these dots to `.`: still the denied host once trimmed.
+        "https://casino.example.org\u{3002}/",
+        "https://casino.example.org\u{FF0E}/",
+        "https://www.casino.example.org\u{FF61}/jeux",
     ] {
         assert_eq!(
             session.open_url(url),
@@ -2486,6 +2490,15 @@ fn open_url_rejects_userinfo_and_long() {
         "https://example.com/\n",
         "https://ex%61mple.com/",
         "https://[::1]/",
+        // Non-canonical IPv4 forms browsers read as 127.0.0.1.
+        "https://2130706433/",
+        "https://0x7f.0.0.1/",
+        "https://0177.0.0.1/",
+        "https://127.1/",
+        "https://127.0.0.01/",
+        "https://example.com:0/",
+        "https://example.com:65536/",
+        "https://example.com:99999/",
         long.as_str(),
     ] {
         assert!(invalid(session.open_url(url)), "{url}");
@@ -2494,6 +2507,21 @@ fn open_url_rejects_userinfo_and_long() {
     let max = format!("https://example.com/{}", "a".repeat(2048 - 20));
     assert_eq!(max.len(), 2048);
     session.open_url(&max).unwrap();
+    session.open_url("https://example.com:65535/").unwrap();
+    session.open_url("https://10.0.0.1/").unwrap();
+}
+
+#[test]
+fn open_url_refuses_denied_ipv4_host() {
+    let screen = FakeScreen::new();
+    let mut rules = screen.rules();
+    rules.denied_hosts.push("127.0.0.1".into());
+    let mut session = ScreenSession::start(screen.backends(), rules, Box::new(|| {})).unwrap();
+    assert_eq!(
+        session.open_url("https://127.0.0.1/"),
+        Err(ScreenError::PrivacyRefused(PrivacyReason::DeniedSite))
+    );
+    assert!(screen.opener.opened().is_empty());
 }
 
 #[test]

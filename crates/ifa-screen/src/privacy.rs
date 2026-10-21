@@ -1005,8 +1005,10 @@ fn normalize_host(host: &str) -> String {
     } else {
         host
     };
-    let host = host.trim_end_matches('.').to_lowercase();
-    idna::domain_to_ascii(&host).unwrap_or(host)
+    let host = host.to_lowercase();
+    // Trim after UTS-46: it maps `。`, `．` and `｡` to `.`.
+    let ascii = idna::domain_to_ascii(&host).unwrap_or(host);
+    ascii.trim_end_matches('.').to_string()
 }
 
 /// Site d'une adresse lue.

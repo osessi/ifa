@@ -41,7 +41,9 @@ pub(crate) fn check_open_url(url: &str, rules: &PrivacyRules) -> Result<()> {
         Some((h, p)) => (h, Some(p)),
         None => (authority, None),
     };
-    if port.is_some_and(|p| p.is_empty() || p.len() > 5 || !p.bytes().all(|b| b.is_ascii_digit())) {
+    if port.is_some_and(|p| {
+        !p.bytes().all(|b| b.is_ascii_digit()) || !matches!(p.parse::<u16>(), Ok(1..))
+    }) {
         return invalid("port invalide");
     }
     if !valid_host(host) {
@@ -53,8 +55,8 @@ pub(crate) fn check_open_url(url: &str, rules: &PrivacyRules) -> Result<()> {
     }
 }
 
-/// A domain (internationalised names allowed) or an IPv4 address; no IPv6 literal, no
-/// percent-encoding, no empty label (one final dot allowed).
+/// A domain (internationalised names allowed) or a dotted-quad IPv4 address; no IPv6
+/// literal, no percent-encoding, no empty label (one final dot allowed).
 fn valid_host(host: &str) -> bool {
     if host.is_empty() || host.contains(['%', '[', ']']) {
         return false;
@@ -63,6 +65,14 @@ fn valid_host(host: &str) -> bool {
         return false;
     };
     let ascii = ascii.strip_suffix('.').unwrap_or(&ascii);
+    // Browsers read a host ending in a number as IPv4 (`2130706433`, `0x7f.0.0.1`,
+    // `0177.0.0.1`, `127.1` are all 127.0.0.1): only the canonical form is compared to rules.
+    let last = ascii.rsplit('.').next().unwrap_or("");
+    let numeric =
+        !last.is_empty() && last.bytes().all(|b| b.is_ascii_digit()) || last.starts_with("0x");
+    if numeric {
+        return ascii.parse::<std::net::Ipv4Addr>().is_ok();
+    }
     !ascii.is_empty()
         && ascii.split('.').all(|label| {
             !label.is_empty()
