@@ -2119,3 +2119,24 @@ fn type_private_masks_the_field_afterwards() {
     let node = secret_node(&obs, "Document");
     assert!(node.masked && node.value.is_none() && !node.secure);
 }
+
+#[test]
+fn unresolved_front_window_of_a_protected_app_stays_masked() {
+    let screen = FakeScreen::new();
+    let mut session = fill_secret(&screen);
+    reveal(&screen, "s3cret", Rect::new(120.0, 500.0, 300.0, 24.0));
+    // The editor's window is no longer a plain (layer 0) window: no front window.
+    let mut list = screen.windows.windows.lock().unwrap().clone();
+    list.iter_mut()
+        .filter(|w| w.id == 1)
+        .for_each(|w| w.layer = 3);
+    screen.windows.set_windows(list);
+    let obs = session
+        .observe(ObserveRequest {
+            image: false,
+            ..ObserveRequest::default()
+        })
+        .unwrap();
+    let node = secret_node(&obs, "Saisie");
+    assert!(node.masked && node.value.is_none(), "{node:?}");
+}

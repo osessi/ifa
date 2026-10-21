@@ -633,8 +633,14 @@ impl ScreenSession {
         };
         let src = self.b.windows.as_ref();
         self.protected.retain(|p| p.alive(&scene, src));
-        let protect = front_window_of(&scene)
-            .is_some_and(|w| self.protected.iter().any(|p| p.shows(w, &scene)));
+        // Fail closed: a protected app whose front window cannot be resolved stays masked.
+        let protect = match front_window_of(&scene) {
+            Some(w) => self.protected.iter().any(|p| p.shows(w, &scene)),
+            None => scene
+                .front
+                .as_ref()
+                .is_some_and(|f| self.protected.iter().any(|p| p.pid == f.pid)),
+        };
         let app = scene
             .front
             .clone()
