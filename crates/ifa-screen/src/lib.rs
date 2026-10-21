@@ -15,6 +15,7 @@ mod open;
 mod permissions;
 mod privacy;
 mod risk;
+mod send_to;
 mod session;
 mod types;
 mod unsupported;
@@ -70,9 +71,10 @@ pub use risk::{
     ADDRESS_BAR_LABELS, CONSEQUENTIAL_WORDS, DROP_WORDS, FINANCIAL_WORDS, HARMLESS_CMD_SHORTCUTS,
     MAX_WAIT_MS,
 };
+pub use send_to::{Recipient, RecipientField, SendRecipients};
 pub use session::{
     ActOutcome, Classification, Observation, ObserveRequest, Protected, ScreenBackends,
-    ScreenControl, ScreenSession, SessionClock, SystemClock,
+    ScreenControl, ScreenSession, SendContext, SessionClock, SystemClock,
 };
 pub use types::{
     AppInfo, DisplayInfo, Permission, PermissionState, PermissionStatus, Point, PrivacyReason,

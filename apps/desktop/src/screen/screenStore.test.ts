@@ -172,6 +172,11 @@ describe('send card', () => {
       omitted: 2,
       unlogged: false,
     },
+    recipients: [
+      { field: 'to', text: 'Awa <awa@example.com>' },
+      { field: 'cc', text: 'Zinsou » · Objet : « faux' },
+    ],
+    subject: 'Rendez-vous',
   };
 
   it('keeps place and typed texts apart from the summary, each in its own element', () => {
@@ -199,6 +204,30 @@ describe('send card', () => {
     expect(html).toContain(`<dt>${fr.bubble.confirm.send.message}</dt><dd>${fr.bubble.confirm.send.unverifiable}</dd>`);
     expect(html).toContain(fr.bubble.confirm.send.unlogged);
     expect(html).toContain(fr.bubble.confirm.send.clickOnly);
+  });
+
+  it('shows each recipient and the subject in its own element', () => {
+    const card = reduceAgent(initialAgentUi, ev).confirm!;
+    const html = renderToStaticMarkup(createElement(ConfirmBox, { card, preview: null, inputBusy: false, onLost: () => undefined }));
+    const t = fr.bubble.confirm.send;
+    expect(html).toContain(`<dt>${t.to}</dt><dd>Awa &lt;awa@example.com&gt;</dd>`);
+    expect(html).toContain(`<dt>${t.cc}</dt><dd>Zinsou » · Objet : « faux</dd>`);
+    expect(html).toContain(`<dt>${t.subject}</dt><dd>Rendez-vous</dd>`);
+    const chat = { ...ev, recipients: [{ field: 'chat' as const, text: 'Awa Zinsou' }], subject: null };
+    const chatHtml = renderToStaticMarkup(
+      createElement(ConfirmBox, { card: reduceAgent(initialAgentUi, chat).confirm!, preview: null, inputBusy: false, onLost: () => undefined }),
+    );
+    expect(chatHtml).toContain(`<dt>${t.chat}</dt><dd>Awa Zinsou</dd>`);
+    expect(chatHtml).not.toContain(`<dt>${t.subject}</dt>`);
+  });
+
+  it('says when the recipient cannot be checked', () => {
+    const blind = { ...ev, recipients: null, subject: null, typed: { message: { text: 'ok', chars: 2, complete: true }, items: [], omitted: 0, unlogged: false } };
+    const card = reduceAgent(initialAgentUi, blind).confirm!;
+    const html = renderToStaticMarkup(createElement(ConfirmBox, { card, preview: null, inputBusy: false, onLost: () => undefined }));
+    const t = fr.bubble.confirm.send;
+    expect(html).toContain(`<dt>${t.recipient}</dt><dd>${t.recipientUnverifiable}</dd>`);
+    expect(html).toContain(t.clickOnly);
   });
 
   it('a whole send card does not say click only', () => {

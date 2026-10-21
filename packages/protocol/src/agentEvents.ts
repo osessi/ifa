@@ -74,6 +74,16 @@ export const agentEventSchema = z.discriminatedUnion('kind', [
         unlogged: z.boolean().optional(),
       })
       .optional(),
+    /**
+     * Who receives the send, read live from the same compose or chat region (core-written
+     * only): mail To/Cc/Bcc chips and typed addresses, or the chat's name; `null`: not
+     * verifiable (the card is click-only). `subject`: the mail's subject, when there is one.
+     */
+    recipients: z
+      .array(z.object({ field: z.enum(['to', 'cc', 'bcc', 'chat']), text: z.string() }))
+      .nullable()
+      .optional(),
+    subject: z.string().nullable().optional(),
   }),
   /** Code asked to the owner in the bubble (core → bubble only; the answer goes to the core). */
   z.object({

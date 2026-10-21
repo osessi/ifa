@@ -223,6 +223,15 @@ pub struct Classification {
     pub focused: Option<AxNode>,
 }
 
+/// What a send would send ([`ScreenSession::send_context`]): `None` fields are not verifiable.
+#[derive(Debug)]
+pub struct SendContext {
+    pub message: Option<Zeroizing<String>>,
+    pub recipients: Option<crate::send_to::SendRecipients>,
+    /// Role and visible frame of the focused field the message was read from.
+    pub field: Option<(String, Rect)>,
+}
+
 /// Façade du contrôle de la machine (spec §8), implémentée par
 /// [`ScreenSession`].
 pub trait ScreenControl: Sized {
@@ -1020,6 +1029,96 @@ impl ScreenSession {
     /// secret or code was typed, not a text input (a web area without a value), a secret or
     /// uncertain field, or no value (an empty field reads as none too).
     pub fn focused_field_text(&self, snapshot_id: u64) -> Option<Zeroizing<String>> {
+        self.focused_field(snapshot_id).map(|(_, _, v)| v)
+    }
+
+    /// What a send from the focused text field would send, and to whom, read live: the field's
+    /// value counts only when the field and the send `target` (role and visible frame of the
+    /// button; `None` when the field itself sends by Enter) sit in one compose or chat region
+    /// of the snapshot's window — the nearest ancestor holding recipient fields or a header,
+    /// below the web area and the window. Otherwise nothing is verifiable. A recipient or
+    /// subject field is never the message.
+    pub fn send_context(&self, snapshot_id: u64, target: Option<&AxNode>) -> SendContext {
+        let none = SendContext {
+            message: None,
+            recipients: None,
+            field: None,
+        };
+        let Some((focused, field, value)) = self.focused_field(snapshot_id) else {
+            return none;
+        };
+        if crate::send_to::recipient_field(&field).is_some()
+            || crate::send_to::is_subject_field(&field)
+        {
+            return none;
+        }
+        let Some(window) = self
+            .snapshot(snapshot_id)
+            .ok()
+            .and_then(|s| s.window.as_ref().map(|w| w.bounds))
+        else {
+            return none;
+        };
+        // Ancestors of the field up to its window, which must be the snapshot's.
+        let mut ancestors = Vec::new();
+        let mut r = focused;
+        let in_window = loop {
+            if ancestors.len() == crate::send_to::SEND_REGION_MAX_DEPTH {
+                break false;
+            }
+            let Ok(Some(p)) = self.b.ax.parent(r) else {
+                break false;
+            };
+            let Ok(a) = self.b.ax.attrs(p, false) else {
+                break false;
+            };
+            if a.role == "AXWindow" {
+                break a.frame.is_some_and(|f| frames_match(&f, &window));
+            }
+            ancestors.push((p, a.role));
+            r = p;
+        };
+        if !in_window {
+            return none;
+        }
+        let target = target.map(|t| (t.role.as_str(), &t.frame));
+        let visible = |f: &Rect| f.intersection(&window);
+        let mut budget = crate::send_to::SEND_REGION_MAX_NODES;
+        for (region, role) in ancestors {
+            // The whole page is not a compose region.
+            if role == "AXWebArea" {
+                break;
+            }
+            match crate::send_to::read_region(
+                self.b.ax.as_ref(),
+                region,
+                target,
+                &visible,
+                &frames_match,
+                &mut budget,
+            ) {
+                Some(crate::send_to::Region::Nothing) => continue,
+                Some(crate::send_to::Region::Found {
+                    target_inside: true,
+                    recipients,
+                }) => {
+                    return SendContext {
+                        message: Some(value),
+                        recipients,
+                        field: field
+                            .frame
+                            .and_then(|f| visible(&f))
+                            .map(|f| (field.role.clone(), f)),
+                    }
+                }
+                _ => return none,
+            }
+        }
+        none
+    }
+
+    /// The focused text field of the snapshot's app, its attributes and live value.
+    fn focused_field(&self, snapshot_id: u64) -> Option<(AxRef, AxAttrs, Zeroizing<String>)> {
         let snap = self.snapshot(snapshot_id).ok()?;
         if self.protected.iter().any(|p| p.pid == snap.app.pid) {
             return None;
@@ -1034,11 +1133,12 @@ impl ScreenSession {
             return None;
         }
         // Read again with the value: the element may have changed in between.
-        let full = self.b.ax.attrs(r, true).ok()?;
+        let mut full = self.b.ax.attrs(r, true).ok()?;
         if !text_input(&full) {
             return None;
         }
-        full.value.map(Zeroizing::new)
+        let value = Zeroizing::new(full.value.take()?);
+        Some((r, full, value))
     }
 
     /// Nœud d'un élément hors instantané (`id` = `u32::MAX`, compté dans une

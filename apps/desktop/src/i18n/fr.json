@@ -50,6 +50,13 @@
       "send": {
         "app": "Application",
         "window": "Fenêtre",
+        "to": "À",
+        "cc": "Cc",
+        "bcc": "Cci",
+        "chat": "Discussion",
+        "subject": "Objet",
+        "recipient": "Destinataire",
+        "recipientUnverifiable": "destinataire non vérifiable",
         "message": "Message",
         "unverifiable": "contenu non vérifiable",
         "unlogged": "D’autres saisies ne sont pas affichées.",

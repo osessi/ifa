@@ -24,7 +24,7 @@ use base64::Engine as _;
 use ifa_screen::{
     raise, ActionRisk, AppInfo, AxNode, CancelFlag, Classification, KeyName, ObserveRequest,
     Permission, PermissionProbe, PermissionRequester, PermissionStatus, Point, PreparedImage,
-    PrivacyRules, ScreenAction, ScreenBackends, ScreenError, ScreenSession, SensitiveAccess,
+    PrivacyRules, Rect, ScreenAction, ScreenBackends, ScreenError, ScreenSession, SensitiveAccess,
     SensitiveRule, Target,
 };
 use rand::rngs::OsRng;
@@ -200,6 +200,9 @@ struct WindowTyped {
     /// Input the log cannot show reached this window (a key, a paste, a delete, a drop, a type
     /// that failed midway): its cards are incomplete.
     unlogged: bool,
+    /// Role and frame of the field the last text went to: a send whose focus moved since
+    /// does not show that field's value.
+    field: Option<(String, Rect)>,
 }
 
 impl TypedLog {
@@ -231,8 +234,9 @@ impl TypedLog {
         Some(&mut self.windows[i].1)
     }
 
-    fn push(&mut self, window: Option<u32>, text: &str) {
+    fn push(&mut self, window: Option<u32>, text: &str, field: Option<(String, Rect)>) {
         if let Some(t) = self.window(window) {
+            t.field = field;
             if t.texts.len() == TYPED_KEPT {
                 t.texts.pop_front();
                 t.omitted += 1;
@@ -262,6 +266,9 @@ const MESSAGE_SHOWN_MAX_CHARS: usize = 1000;
 /// Longest typed text shown on a card, and all of them together, in chars.
 const TYPED_SHOWN_MAX_CHARS: usize = 300;
 const TYPED_SHOWN_TOTAL_CHARS: usize = 900;
+/// Recipients shown on a send card, and the longest one (or subject), in chars.
+const RECIPIENTS_SHOWN: usize = 20;
+const RECIPIENT_SHOWN_MAX_CHARS: usize = 200;
 /// Reasons whose card shows the typed text: what was typed leaves with the action.
 const SEND_REASONS: [&str; 4] = ["send", "post", "submit", "enter_in_field"];
 
@@ -470,7 +477,8 @@ pub struct ScreenDescribed {
 
 /// Where a send happens and what Ifa typed there, each shown in its own element of the card.
 pub struct SendCard {
-    /// `{place: {app, title}, typed: {items: [{kind, text, chars, complete}], omitted}}`.
+    /// `{place: {app, title}, recipients: [{field, text}] | null, subject, typed: {message,
+    /// items: [{kind, text, chars, complete}], omitted, unlogged}}`.
     pub fields: Value,
     /// Every typed text is shown whole: otherwise the card is approved by a click only.
     pub complete: bool,
@@ -1200,15 +1208,16 @@ impl ScreenApi {
             let (snapshot_id, action) = (snapshot_id.clone(), action.clone());
             self.on_session(session_id.clone(), move |active| {
                 let inner = active.snapshot(&snapshot_id)?.inner;
-                let (risk, reason, _) = active
+                let c = active
                     .session
-                    .classify(inner, &action)
+                    .classify_full(inner, &action)
                     .map_err(screen_error)?;
-                Ok((risk, reason.code))
+                let field = c.target.or(c.focused).map(|n| (n.role, n.frame));
+                Ok((c.risk, c.reason.code, field))
             })
             .await?
         };
-        let (risk, reason) = risk;
+        let (risk, reason, field) = risk;
         let approved = raise(risk, declared_risk.unwrap_or(ActionRisk::Navigate));
         // 2. Token bound to this snapshot and this exact action, consumed before acting.
         if let Some(accept) = required_approval(approved) {
@@ -1224,7 +1233,7 @@ impl ScreenApi {
             let (inner, window) = (meta.inner, meta.window_id);
             let result = active.session.act_paced(inner, &action, approved, pace);
             match (action.as_ref(), &result) {
-                (ScreenAction::Type { text, .. }, Ok(_)) => active.typed.push(window, text),
+                (ScreenAction::Type { text, .. }, Ok(_)) => active.typed.push(window, text, field),
                 // Part of the text may have been typed.
                 (ScreenAction::Type { .. }, Err(_)) => active.typed.mark_unlogged(window),
                 // A character, Space, paste, delete or drop: the field changed unseen.
@@ -1299,16 +1308,35 @@ impl ScreenApi {
                 ..
             }
         ) && !matches!((&c.target, &c.focused), (Some(t), Some(f)) if t.role == f.role && t.frame == f.frame);
-        let message = meta
+        // To whom, and whether the focused field is what the send submits: the button must sit
+        // in the same compose or chat region; Enter sends the focused field itself.
+        let target = match action {
+            ScreenAction::Click { .. } | ScreenAction::Drag { .. } => c.target.as_ref(),
+            _ => None,
+        };
+        let context = meta
             .window_id
             .filter(|_| !aims_elsewhere)
-            .and_then(|_| active.session.focused_field_text(meta.inner));
+            .map(|_| active.session.send_context(meta.inner, target));
+        let (mut message, recipients, field) =
+            context.map_or((None, None, None), |c| (c.message, c.recipients, c.field));
+        // The focus moved since the last typed text: the focused field may not be the message.
+        let typed_field = active
+            .typed
+            .get(meta.window_id)
+            .and_then(|l| l.field.as_ref());
+        if let Some((role, frame)) = typed_field {
+            if !field.is_some_and(|(r, f)| &r == role && same_frame(&f, frame)) {
+                message = None;
+            }
+        }
         let send = send_card(
             &action,
             &c,
             &meta.app,
             meta.window_title.as_deref(),
             message.as_deref().map(String::as_str),
+            recipients.as_ref(),
             &active.typed,
             meta.window_id,
         );
@@ -1480,18 +1508,22 @@ pub fn confirmation_text(action: &ScreenAction, c: &Classification, app: &AppInf
 }
 
 /// Send card of an action whose reason sends what was typed ([`SEND_REASONS`]): where it
-/// happens (app and window title), the live value of the field that will be sent (`message`,
-/// `None`: « contenu non vérifiable »), then each text the core typed in this window (`typed`)
+/// happens (app and window title), who receives it (`recipients`, `None`: « destinataire non
+/// vérifiable ») and the mail's `subject`, the live value of the field that will be sent
+/// (`message`, `None`: « contenu non vérifiable »), then each text the core typed in this window (`typed`)
 /// and, for a typing action, its own text (`pending`), sharing [`TYPED_SHOWN_TOTAL_CHARS`].
 /// Nothing is dropped or cut silently: an elided or cleaned text has `complete: false` and its
 /// full length in `chars`, texts no longer kept are counted in `omitted`, and input the log did
-/// not see sets `unlogged`. Any of these, or an unverifiable message, makes the card click-only.
+/// not see sets `unlogged`. Any of these, or an unverifiable message or recipient, makes the card
+/// click-only.
+#[allow(clippy::too_many_arguments)] // each part of the card comes from a different reading
 fn send_card(
     action: &ScreenAction,
     c: &Classification,
     app: &AppInfo,
     window_title: Option<&str>,
     message: Option<&str>,
+    recipients: Option<&ifa_screen::SendRecipients>,
     typed: &TypedLog,
     window: Option<u32>,
 ) -> Option<SendCard> {
@@ -1512,7 +1544,7 @@ fn send_card(
         .chain(pending.map(|t| ("pending", t)))
         .collect();
     let each = TYPED_SHOWN_MAX_CHARS.min(TYPED_SHOWN_TOTAL_CHARS / entries.len().max(1));
-    let mut complete = omitted == 0 && !unlogged && message.is_some();
+    let mut complete = omitted == 0 && !unlogged && message.is_some() && recipients.is_some();
     let mut shown = |t: &str, max: usize| {
         // A line break typed is a key press: shown as such, not dropped. A literal ⏎ would
         // look the same, so a text holding one is never whole.
@@ -1534,13 +1566,41 @@ fn send_card(
     let title = window_title
         .map(|t| protected::display_text(t, 120))
         .filter(|t| !t.trim().is_empty());
+    // Who receives it, each as plain text; a cleaned, cut or dropped one is not whole.
+    if recipients.is_some_and(|r| r.recipients.len() > RECIPIENTS_SHOWN) {
+        complete = false;
+    }
+    let mut whole = |t: &str| {
+        let shown = protected::display_text(t, RECIPIENT_SHOWN_MAX_CHARS);
+        complete &= shown == t;
+        shown
+    };
+    let to = recipients.map(|r| {
+        r.recipients
+            .iter()
+            .take(RECIPIENTS_SHOWN)
+            .map(|p| json!({ "field": p.field.as_str(), "text": whole(&p.text) }))
+            .collect::<Vec<_>>()
+    });
+    let subject = recipients
+        .and_then(|r| r.subject.as_deref())
+        .map(&mut whole);
     Some(SendCard {
         fields: json!({
             "place": { "app": protected::display_text(&app.name, 60), "title": title },
+            "recipients": to,
+            "subject": subject,
             "typed": { "message": message, "items": items, "omitted": omitted, "unlogged": unlogged },
         }),
         complete,
     })
+}
+
+/// Same frame within a point on each edge.
+fn same_frame(a: &Rect, b: &Rect) -> bool {
+    [(a.x, b.x), (a.y, b.y), (a.w, b.w), (a.h, b.h)]
+        .iter()
+        .all(|(p, q)| (p - q).abs() <= 1.0)
 }
 
 /// Centre of `node` in pixels of the snapshot image.
@@ -2503,6 +2563,7 @@ mod tests {
     #[tokio::test]
     async fn send_card_shows_live_field_value() {
         let h = harness();
+        h.screen.add_mail_compose();
         let session = h.start().await;
         set_doc_value(&h, Some("Bonjour Awa"));
         let ev = send_card_now(&h, &session, "r1").await;
@@ -2550,6 +2611,7 @@ mod tests {
     #[tokio::test]
     async fn send_card_shows_typed_text() {
         let h = harness();
+        h.screen.add_mail_compose();
         let session = h.start().await;
         set_doc_value(&h, Some("J'arrive à 15 h"));
         type_in_doc(&h, &session, "J'arrive à 15 h").await;
@@ -2660,6 +2722,7 @@ mod tests {
     #[tokio::test]
     async fn typed_log_kept_per_window() {
         let h = harness();
+        h.screen.add_mail_compose();
         let session = h.start().await;
         set_doc_value(&h, Some("J'arrive à 15 h"));
         type_in_doc(&h, &session, "J'arrive à 15 h").await;
@@ -2714,6 +2777,7 @@ mod tests {
     #[tokio::test]
     async fn typed_log_cleared_after_send() {
         let h = harness();
+        h.screen.add_mail_compose();
         let session = h.start().await;
         set_doc_value(&h, Some("x"));
         type_in_doc(&h, &session, "J'arrive à 15 h").await;
@@ -2732,6 +2796,7 @@ mod tests {
             .enumerate()
         {
             let h = harness();
+            h.screen.add_mail_compose();
             let session = h.start().await;
             set_doc_value(&h, Some("Bonjour"));
             let obs = h.observe(&session).await;
@@ -2750,6 +2815,7 @@ mod tests {
         }
         // A navigation key leaves the log whole.
         let h = harness();
+        h.screen.add_mail_compose();
         let session = h.start().await;
         set_doc_value(&h, Some("Bonjour"));
         let obs = h.observe(&session).await;
@@ -2782,6 +2848,180 @@ mod tests {
         assert_eq!(ev["typed"]["unlogged"], true, "{ev}");
         assert!(typed_items(&ev).is_empty());
         assert!(h.api.confirms().is_click_only("n2"));
+    }
+
+    /// Recipients of a card: `(field, text)`, or `None` when not verifiable.
+    fn recipients(ev: &Value) -> Option<Vec<(String, String)>> {
+        ev["recipients"].as_array().map(|a| {
+            a.iter()
+                .map(|r| {
+                    (
+                        r["field"].as_str().unwrap().to_string(),
+                        r["text"].as_str().unwrap().to_string(),
+                    )
+                })
+                .collect()
+        })
+    }
+
+    fn ax_el(role: &str, description: &str, value: Option<&str>, frame: Rect) -> AxAttrs {
+        AxAttrs {
+            role: role.into(),
+            description: Some(description.into()),
+            value: value.map(String::from),
+            frame: Some(frame),
+            enabled: true,
+            ..AxAttrs::default()
+        }
+    }
+
+    #[tokio::test]
+    async fn send_card_shows_mail_recipients_and_subject() {
+        let h = harness();
+        h.screen.add_mail_compose();
+        let session = h.start().await;
+        set_doc_value(&h, Some("Bonjour Awa"));
+        let ev = send_card_now(&h, &session, "m1").await;
+        assert_eq!(
+            recipients(&ev).unwrap(),
+            [
+                ("to".into(), "Awa <awa@example.com>".into()),
+                ("cc".into(), "Zinsou <zinsou@example.com>".into()),
+            ],
+            "{ev}"
+        );
+        assert_eq!(ev["subject"], "Rendez-vous");
+        assert_eq!(message(&ev), Some(("Bonjour Awa".into(), true)));
+        assert!(!h.api.confirms().is_click_only("m1"));
+        // Brain-sent recipients never reach the card.
+        let obs = h.observe(&session).await;
+        let send = press(node_id(&obs, "Envoyer"));
+        let mut forged = confirm_event("m2", obs["snapshotId"].as_str().unwrap(), &send);
+        forged["recipients"] = json!([{ "field": "to", "text": "faux@example.com" }]);
+        forged["subject"] = json!("faux");
+        h.api.notify("agent.event", forged);
+        let ev =
+            h.ui.lock()
+                .unwrap()
+                .iter()
+                .find(|e| e["requestId"] == "m2")
+                .unwrap()
+                .clone();
+        assert!(!ev.to_string().contains("faux"), "{ev}");
+        // A harmless action carries no recipient.
+        let ev = card_event(&h, "m3", &obs, &press(node_id(&obs, "Document")));
+        assert!(ev.get("recipients").is_none() && ev.get("subject").is_none());
+    }
+
+    #[tokio::test]
+    async fn send_card_shows_injected_recipient() {
+        let h = harness();
+        let compose = h.screen.add_mail_compose();
+        h.screen.ax.add(
+            Some(compose.to_row),
+            ax_el(
+                "AXButton",
+                "pirate@example.com",
+                None,
+                Rect::new(820.0, 62.0, 60.0, 16.0),
+            ),
+        );
+        let session = h.start().await;
+        set_doc_value(&h, Some("Bonjour"));
+        let ev = send_card_now(&h, &session, "i1").await;
+        assert!(recipients(&ev)
+            .unwrap()
+            .contains(&("to".into(), "pirate@example.com".into())));
+    }
+
+    #[tokio::test]
+    async fn unverifiable_recipient_makes_send_card_click_only() {
+        // No compose or chat region: neither the message nor the recipient can be checked.
+        let h = harness();
+        let session = h.start().await;
+        set_doc_value(&h, Some("Bonjour"));
+        let ev = send_card_now(&h, &session, "u1").await;
+        assert_eq!(ev["recipients"], Value::Null, "{ev}");
+        assert!(h.api.confirms().is_click_only("u1"));
+        // A compose region with nobody in it: the message is shown, the recipient is not.
+        let h = harness();
+        let compose = h.screen.add_mail_compose();
+        for chip in h.screen.ax.kids(compose.to_row) {
+            if chip != compose.to {
+                h.screen.ax.reparent(chip, h.screen.refs.window);
+            }
+        }
+        let cc_row = h.screen.ax.parent_of(compose.cc).unwrap();
+        h.screen.ax.reparent(cc_row, h.screen.refs.window);
+        let session = h.start().await;
+        set_doc_value(&h, Some("Bonjour"));
+        let ev = send_card_now(&h, &session, "u2").await;
+        assert_eq!(message(&ev), Some(("Bonjour".into(), true)));
+        assert_eq!(ev["recipients"], Value::Null, "{ev}");
+        assert!(h.api.confirms().is_click_only("u2"));
+    }
+
+    #[tokio::test]
+    async fn send_card_shows_chat_name() {
+        let h = harness();
+        h.screen.add_chat("Awa Zinsou");
+        let session = h.start().await;
+        set_doc_value(&h, Some("J'arrive"));
+        let ev = send_card_now(&h, &session, "c1").await;
+        assert_eq!(
+            recipients(&ev).unwrap(),
+            [("chat".into(), "Awa Zinsou".into())],
+            "{ev}"
+        );
+        assert_eq!(ev["subject"], Value::Null);
+        assert!(!h.api.confirms().is_click_only("c1"));
+    }
+
+    #[tokio::test]
+    async fn focus_elsewhere_makes_send_card_click_only() {
+        // Focus in the page's search box while « Envoyer » is clicked.
+        let h = harness();
+        h.screen.add_mail_compose();
+        let search = h.screen.ax.add(
+            Some(h.screen.refs.window),
+            ax_el(
+                "AXTextField",
+                "Rechercher",
+                Some("factures"),
+                Rect::new(120.0, 620.0, 300.0, 20.0),
+            ),
+        );
+        let session = h.start().await;
+        set_doc_value(&h, Some("Bonjour"));
+        h.screen.ax.set_focused(Some(search));
+        let ev = send_card_now(&h, &session, "f1").await;
+        assert_eq!(ev["typed"]["message"], Value::Null, "{ev}");
+        assert!(!ev.to_string().contains("factures"));
+        assert!(h.api.confirms().is_click_only("f1"));
+        // Enter after the focus moved to another field since the last typed text.
+        let h = harness();
+        let compose = h.screen.add_mail_compose();
+        let note = h.screen.ax.add(
+            Some(compose.region),
+            ax_el(
+                "AXTextArea",
+                "Note",
+                Some("autre"),
+                Rect::new(450.0, 530.0, 400.0, 24.0),
+            ),
+        );
+        let session = h.start().await;
+        set_doc_value(&h, Some("Bonjour"));
+        type_in_doc(&h, &session, "Bonjour").await;
+        let obs = h.observe(&session).await;
+        let enter = json!({ "kind": "key", "keys": "return" });
+        card_event(&h, "f2", &obs, &enter);
+        assert!(!h.api.confirms().is_click_only("f2"), "focus unchanged");
+        h.screen.ax.set_focused(Some(note));
+        let obs = h.observe(&session).await;
+        let ev = card_event(&h, "f3", &obs, &enter);
+        assert_eq!(ev["typed"]["message"], Value::Null, "{ev}");
+        assert!(h.api.confirms().is_click_only("f3"));
     }
 
     /// A drop of text onto a field is input the log does not see.

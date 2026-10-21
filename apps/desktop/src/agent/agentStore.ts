@@ -29,6 +29,9 @@ export interface ConfirmCard {
     omitted: number;
     unlogged?: boolean;
   };
+  /** Who receives the send (`null`: not verifiable), and the mail's subject. */
+  recipients?: { field: 'to' | 'cc' | 'bcc' | 'chat'; text: string }[] | null;
+  subject?: string | null;
 }
 
 export interface UndoOffer {
@@ -230,6 +233,8 @@ export function reduceAgent(state: AgentUiState, input: AgentInput): AgentUiStat
           expiresAt: ev.expiresAt,
           ...(ev.place ? { place: ev.place } : {}),
           ...(ev.typed ? { typed: ev.typed } : {}),
+          ...(ev.recipients !== undefined ? { recipients: ev.recipients } : {}),
+          ...(ev.subject != null ? { subject: ev.subject } : {}),
         },
         screen: reduceScreen(s.screen, ev),
       };

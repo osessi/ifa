@@ -177,7 +177,7 @@ export function ConfirmBox({
   );
 }
 
-/** Where a send happens and what Ifa typed: each part in its own labelled element, as plain text. */
+/** Where a send happens, to whom, and what Ifa typed: each part in its own labelled element, as plain text. */
 export function SendDetails({ card }: { card: ConfirmCard }) {
   const t = fr.bubble.confirm.send;
   if (!card.place && !card.typed) return null;
@@ -187,6 +187,7 @@ export function SendDetails({ card }: { card: ConfirmCard }) {
   const partial =
     omitted > 0 ||
     unlogged ||
+    (card.typed != null && !card.recipients) ||
     (card.typed != null && !message?.complete) ||
     (card.typed?.items.some((i) => !i.complete) ?? false);
   return (
@@ -202,6 +203,24 @@ export function SendDetails({ card }: { card: ConfirmCard }) {
           <div>
             <dt>{t.window}</dt>
             <dd>{card.place.title}</dd>
+          </div>
+        )}
+        {card.recipients?.map((r, i) => (
+          <div key={`r${i}`}>
+            <dt>{t[r.field]}</dt>
+            <dd>{r.text}</dd>
+          </div>
+        ))}
+        {card.typed && !card.recipients && (
+          <div>
+            <dt>{t.recipient}</dt>
+            <dd>{t.recipientUnverifiable}</dd>
+          </div>
+        )}
+        {card.subject != null && (
+          <div>
+            <dt>{t.subject}</dt>
+            <dd>{card.subject}</dd>
           </div>
         )}
         {card.typed && (

@@ -493,6 +493,16 @@ impl FakeAx {
         self.elements.lock().unwrap()[e.0 as usize].attrs.value = value.map(String::from);
     }
 
+    /// Moves `e` (and its subtree) under `parent`, as its last child.
+    pub fn reparent(&self, e: AxRef, parent: AxRef) {
+        let mut els = self.elements.lock().unwrap();
+        if let Some(old) = els[e.0 as usize].parent {
+            els[old.0 as usize].children.retain(|&c| c != e);
+        }
+        els[parent.0 as usize].children.push(e);
+        els[e.0 as usize].parent = Some(parent);
+    }
+
     /// Lecture de `e` en erreur.
     pub fn break_element(&self, e: AxRef) {
         self.elements.lock().unwrap()[e.0 as usize].broken = true;
@@ -860,6 +870,29 @@ fn react_to(slot: &ReactionSlot, action: FakeAction) {
     }
 }
 
+/// Elements added by [`FakeScreen::add_mail_compose`] (in a chat, every field is the region).
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub struct FakeComposeRefs {
+    pub region: AxRef,
+    pub to_row: AxRef,
+    pub to: AxRef,
+    pub cc: AxRef,
+    pub subject: AxRef,
+    pub header: Option<AxRef>,
+}
+
+/// An enabled element with `description` and `value`.
+fn fake_el(role: &str, description: Option<&str>, value: Option<&str>, frame: Rect) -> AxAttrs {
+    AxAttrs {
+        role: role.into(),
+        description: description.map(String::from),
+        value: value.map(String::from),
+        frame: Some(frame),
+        enabled: true,
+        ..AxAttrs::default()
+    }
+}
+
 /// Éléments de l'arbre simulé d'un [`FakeScreen`].
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub struct FakeScreenRefs {
@@ -1061,6 +1094,157 @@ impl FakeScreen {
     /// focus (remplace la précédente).
     pub fn react(&self, f: impl Fn(&FakeAction) + Send + Sync + 'static) {
         *self.reaction.lock().unwrap() = Some(std::sync::Arc::new(f));
+    }
+
+    /// Mail compose region (fictional Gmail): a group « Nouveau message » in the window that now
+    /// holds the document (the body) and « Envoyer », a To row (label « À », chip
+    /// « Awa <awa@example.com> » holding its remove button, empty field « À » labelled by it), a
+    /// Cc row (label « Cc », static chip « Zinsou <zinsou@example.com> », empty field « Cc »)
+    /// and « Objet » = « Rendez-vous ».
+    pub fn add_mail_compose(&self) -> FakeComposeRefs {
+        let region = self.add_region("Nouveau message");
+        let row = |y: f64| {
+            self.ax.add(
+                Some(region),
+                fake_el("AXGroup", None, None, Rect::new(110.0, y, 780.0, 16.0)),
+            )
+        };
+        let to_row = row(62.0);
+        self.ax.add(
+            Some(to_row),
+            fake_el(
+                "AXStaticText",
+                None,
+                Some("À"),
+                Rect::new(112.0, 62.0, 10.0, 16.0),
+            ),
+        );
+        // A chip with its own name, and its remove button inside it.
+        let chip = self.ax.add(
+            Some(to_row),
+            fake_el(
+                "AXGroup",
+                Some("Awa <awa@example.com>"),
+                None,
+                Rect::new(130.0, 62.0, 175.0, 16.0),
+            ),
+        );
+        self.ax.add(
+            Some(chip),
+            AxAttrs {
+                actions: vec!["AXPress".into()],
+                ..fake_el(
+                    "AXButton",
+                    Some("Supprimer"),
+                    None,
+                    Rect::new(292.0, 62.0, 12.0, 16.0),
+                )
+            },
+        );
+        let to = self.ax.add(
+            Some(to_row),
+            AxAttrs {
+                labelled_by: Some("À".into()),
+                ..fake_el(
+                    "AXTextField",
+                    Some("À"),
+                    None,
+                    Rect::new(310.0, 62.0, 500.0, 16.0),
+                )
+            },
+        );
+        let cc_row = row(80.0);
+        self.ax.add(
+            Some(cc_row),
+            fake_el(
+                "AXStaticText",
+                None,
+                Some("Cc"),
+                Rect::new(112.0, 80.0, 16.0, 16.0),
+            ),
+        );
+        self.ax.add(
+            Some(cc_row),
+            fake_el(
+                "AXStaticText",
+                None,
+                Some("Zinsou <zinsou@example.com>"),
+                Rect::new(130.0, 80.0, 180.0, 16.0),
+            ),
+        );
+        let cc = self.ax.add(
+            Some(cc_row),
+            AxAttrs {
+                labelled_by: Some("Cc".into()),
+                ..fake_el(
+                    "AXTextField",
+                    Some("Cc"),
+                    None,
+                    Rect::new(310.0, 80.0, 500.0, 16.0),
+                )
+            },
+        );
+        let subject = self.ax.add(
+            Some(region),
+            fake_el(
+                "AXTextField",
+                Some("Objet"),
+                Some("Rendez-vous"),
+                Rect::new(450.0, 500.0, 400.0, 24.0),
+            ),
+        );
+        FakeComposeRefs {
+            region,
+            to_row,
+            to,
+            cc,
+            subject,
+            header: None,
+        }
+    }
+
+    /// Chat region (fictional WhatsApp): a group « Conversation » in the window that now holds
+    /// the document (the composer) and « Envoyer », under a heading whose static text is `name`.
+    pub fn add_chat(&self, name: &str) -> FakeComposeRefs {
+        let region = self.add_region("Conversation");
+        let header = self.ax.add(
+            Some(region),
+            fake_el("AXHeading", None, None, Rect::new(110.0, 62.0, 780.0, 30.0)),
+        );
+        self.ax.add(
+            Some(header),
+            fake_el(
+                "AXStaticText",
+                None,
+                Some(name),
+                Rect::new(112.0, 62.0, 200.0, 30.0),
+            ),
+        );
+        FakeComposeRefs {
+            region,
+            to_row: region,
+            to: region,
+            cc: region,
+            subject: region,
+            header: Some(header),
+        }
+    }
+
+    fn add_region(&self, name: &str) -> AxRef {
+        // A thin strip: the fake's hit test returns the last element added under a point, and
+        // the region is added after the elements it now holds.
+        let region = self.ax.add(
+            Some(self.refs.window),
+            fake_el(
+                "AXGroup",
+                Some(name),
+                None,
+                Rect::new(110.0, 58.0, 780.0, 2.0),
+            ),
+        );
+        self.ax.reparent(self.refs.document, region);
+        self.ax.reparent(self.refs.send, region);
+        region
     }
 
     /// Parties de la session, branchées sur cet écran simulé.

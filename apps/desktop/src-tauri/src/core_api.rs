@@ -630,9 +630,11 @@ impl CoreApi {
         let mut preview = None;
         // A brain-written card and the card of an address to open are shown whole.
         let mut summary_max = protected::TEXT_MAX_CHARS;
-        // Place and typed texts of a send card: the core's alone, in their own fields.
+        // Place, recipients and typed texts of a send card: the core's alone, in their own fields.
         ev.remove("place");
         ev.remove("typed");
+        ev.remove("recipients");
+        ev.remove("subject");
         // The brain may only raise click-only (never lower it); stored with the approval.
         let brain_click_only = ev.remove("clickOnly") == Some(Value::Bool(true));
         let mut send = None;
