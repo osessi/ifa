@@ -298,8 +298,70 @@ describe('memory store', () => {
     // A clean episode confirms Lomé: both are trusted now, the later start wins.
     const c = store.addFact(fact({ ...base, episodeId: clean2, objectValue: 'Lomé' }));
     expect(c).toEqual({ id: b.id, outcome: 'corroborated', superseded: [a.id] });
-    expect(store.getFact(a.id)!).toMatchObject({ status: 'superseded', validTo: Date.UTC(2026, 0, 1), supersededBy: b.id });
+    // The start comes from the clean evidence (its episode time), not from the tainted one.
+    expect(store.getFact(b.id)!.validFrom).toBe(NOW);
+    expect(store.getFact(a.id)!).toMatchObject({ status: 'superseded', validTo: NOW, supersededBy: b.id });
     expect(store.getFact(b.id)!.status).toBe('active');
+    db.close();
+  });
+
+  it('trusted_fact_closes_future_dated_tainted_rival', () => {
+    const { db, store } = setup();
+    const clean = episode(store);
+    const dirty = episode(store, { tainted: true });
+    const awa = entity(store, 'Awa');
+    const base = { subjectId: awa, predicate: 'lives_in', exclusive: true };
+    const bad = store.addFact(fact({ ...base, episodeId: dirty, objectValue: 'Lomé', validFrom: Date.UTC(2099, 0, 1) }));
+    // No future dates from untrusted content: capped at the source episode time.
+    expect(store.getFact(bad.id)!.validFrom).toBe(NOW);
+    const good = store.addFact(fact({ ...base, episodeId: clean, objectValue: 'Cotonou', validFrom: Date.UTC(2026, 2, 1) }));
+    expect(good.superseded).toEqual([bad.id]);
+    expect(store.getFact(good.id)!.status).toBe('active');
+    // Closed regardless of dates, and its interval is not inverted.
+    expect(store.getFact(bad.id)!).toMatchObject({ status: 'superseded', supersededBy: good.id, validTo: NOW });
+    db.close();
+  });
+
+  it('clean_corroboration_rederives_start', () => {
+    const { db, store } = setup();
+    const clean = episode(store);
+    const dirty = episode(store, { tainted: true });
+    const confirm = episode(store, { ts: Date.UTC(2026, 0, 1) });
+    const awa = entity(store, 'Awa');
+    const base = { subjectId: awa, predicate: 'lives_in', exclusive: true };
+    const current = store.addFact(fact({ ...base, episodeId: clean, objectValue: 'Cotonou', validFrom: Date.UTC(2026, 5, 1) }));
+    const bad = store.addFact(fact({ ...base, episodeId: dirty, objectValue: 'Lomé', validFrom: Date.UTC(2099, 0, 1) }));
+    expect(store.getFact(current.id)!.status).toBe('active');
+    store.addFact(fact({ ...base, episodeId: confirm, objectValue: 'Lomé' }));
+    // Re-derived from the clean episode (2026-01-01): older than Cotonou, so it becomes history.
+    expect(store.getFact(bad.id)!).toMatchObject({
+      validFrom: Date.UTC(2026, 0, 1),
+      status: 'superseded',
+      supersededBy: current.id,
+      validTo: Date.UTC(2026, 5, 1),
+    });
+    expect(store.getFact(current.id)!.status).toBe('active');
+    db.close();
+  });
+
+  it('tainted_corroboration_does_not_date_trusted_fact', () => {
+    const { db, store } = setup();
+    const clean = episode(store);
+    const dirty = episode(store, { tainted: true });
+    const awa = entity(store, 'Awa');
+    const a = store.addFact(fact({ subjectId: awa, episodeId: clean }));
+    store.addFact(fact({ subjectId: awa, episodeId: dirty, validFrom: Date.UTC(2020, 0, 1) }));
+    expect(store.getFact(a.id)!.validFrom).toBeNull();
+    db.close();
+  });
+
+  it('inverted_interval_refused', () => {
+    const { db, store } = setup();
+    const ep = episode(store);
+    const awa = entity(store, 'Awa');
+    expect(() =>
+      store.addFact(fact({ subjectId: awa, episodeId: ep, validFrom: Date.UTC(2026, 1, 1), validTo: Date.UTC(2026, 0, 1) })),
+    ).toThrow();
     db.close();
   });
 

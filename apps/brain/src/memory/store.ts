@@ -65,21 +65,22 @@ interface Rival {
   objectEntityId: string | null;
   objectValue: string | null;
   start: number;
+  exclusive: boolean;
   /** Provenance: user-edited, or one live (not forgotten) untainted source episode. Not the sticky taint bit. */
   trusted: boolean;
 }
 
 /**
- * Where an exclusive fact starting at `x.start` fits among the active rivals of its relation.
- * The latest start wins (a tie goes to `x`, the fact being written): a later rival makes `x` historical,
- * otherwise `x` closes the earlier rivals. An untrusted fact never closes a trusted one, and a trusted fact
- * never defers to an untrusted one; such pairs stay active side by side.
+ * Where an exclusive fact fits among the active rivals of its relation. Trust outranks dates: a trusted fact
+ * closes every untrusted rival, an untrusted one never closes a trusted rival (they stay side by side until
+ * trusted evidence settles them). Within one trust level the latest start wins (a tie goes to `x`, the fact
+ * being written): a later rival makes `x` historical, otherwise `x` closes the earlier rivals.
  */
 function settle(x: { start: number; trusted: boolean }, rivals: Rival[]): { successor: Rival | null; closes: Rival[] } {
-  const successor =
-    rivals.filter((r) => r.start > x.start && (r.trusted || !x.trusted)).sort((a, b) => a.start - b.start)[0] ?? null;
+  const peers = rivals.filter((r) => r.trusted === x.trusted);
+  const successor = peers.filter((r) => r.start > x.start).sort((a, b) => a.start - b.start)[0] ?? null;
   if (successor) return { successor, closes: [] };
-  return { successor: null, closes: rivals.filter((r) => r.start <= x.start && (x.trusted || !r.trusted)) };
+  return { successor: null, closes: rivals.filter((r) => (x.trusted && !r.trusted) || (r.trusted === x.trusted && r.start <= x.start)) };
 }
 
 /** Write path of the memory: episodes, entities, dated facts, mentions, links and searchable documents. */
@@ -214,11 +215,18 @@ export class MemoryStore {
       if (!ep) throw new Error('addFact: unknown source episode');
       const flags = { tainted: f.tainted || ep.tainted === 1, localOnly: f.localOnly || ep.localOnly === 1 };
       if (f.level === 'procedural' && flags.tainted) throw new Error('addFact: procedural fact from an untrusted source');
+      if (f.validFrom !== null && f.validTo !== null && f.validTo < f.validFrom) {
+        throw new Error('addFact: validTo before validFrom');
+      }
+      // Untrusted content never dates a fact after the moment it was seen.
+      const cap = (t: number | null) => (t !== null && flags.tainted ? Math.min(t, ep.ts) : t);
+      const validFrom = cap(f.validFrom);
+      const givenTo = cap(f.validTo);
       const predicate = normPredicate(f.predicate);
       const statement = cleanText(f.statement, 300);
       const objectValue = f.objectValue === null ? null : cleanText(f.objectValue, 300);
       const now = this.now();
-      const ended = f.validTo !== null && f.validTo <= now;
+      const ended = givenTo !== null && givenTo <= now;
 
       const rivals = this.activeFacts(f.subjectId, predicate);
       const valueNorm = objectValue === null ? null : normName(objectValue);
@@ -236,23 +244,32 @@ export class MemoryStore {
           .run(same.id, f.episodeId).changes;
         // Only a new source episode corroborates; re-extracting the same episode changes nothing.
         if (added === 0) return { id: same.id, outcome: 'corroborated' as const, superseded: [] };
+        const upgrade = same.exclusive && !same.trusted && !flags.tainted;
         this.db.raw
           .prepare(
             `UPDATE facts SET confidence = 1 - (1 - confidence) * (1 - 0.5 * ?),
-               local_only = local_only OR ?, tainted = tainted OR ?,
-               valid_from = coalesce(valid_from, CASE WHEN valid_to IS NULL OR ? <= valid_to THEN ? END)
-             WHERE id = ?`,
+               local_only = local_only OR ?, tainted = tainted OR ? WHERE id = ?`,
           )
-          .run(f.confidence, +flags.localOnly, +flags.tainted, f.validFrom, f.validFrom, same.id);
+          .run(f.confidence, +flags.localOnly, +flags.tainted, same.id);
+        if (upgrade) {
+          // Trust now rests on this clean source: its dates replace the ones the untrusted sources gave.
+          this.db.raw
+            .prepare('UPDATE facts SET valid_from = ?, valid_to = ? WHERE id = ?')
+            .run(validFrom ?? ep.ts, givenTo, same.id);
+        } else if (!flags.tainted && validFrom !== null) {
+          this.db.raw
+            .prepare(
+              `UPDATE facts SET valid_from = ? WHERE id = ? AND valid_from IS NULL AND (valid_to IS NULL OR ? <= valid_to)`,
+            )
+            .run(validFrom, same.id, validFrom);
+        }
         this.db.raw
           .prepare(
             `UPDATE memory_docs SET local_only = local_only OR ?, tainted = tainted OR ?
              WHERE kind = 'fact' AND ref_id = ?`,
           )
           .run(+flags.localOnly, +flags.tainted, same.id);
-        if (!f.exclusive || same.trusted || flags.tainted) {
-          return { id: same.id, outcome: 'corroborated' as const, superseded: [] };
-        }
+        if (!upgrade) return { id: same.id, outcome: 'corroborated' as const, superseded: [] };
         // A clean source just made this fact trusted: settle it against its rivals again.
         const now2 = this.activeFacts(f.subjectId, predicate);
         const me = now2.find((r) => r.id === same.id)!;
@@ -263,8 +280,8 @@ export class MemoryStore {
       }
 
       const id = randomUUID();
-      const start = f.validFrom ?? ep.ts;
-      let validTo = f.validTo;
+      const start = validFrom ?? ep.ts;
+      let validTo = givenTo;
       let supersededBy: string | null = null;
       let closes: Rival[] = [];
       if (f.exclusive && !ended) {
@@ -293,7 +310,7 @@ export class MemoryStore {
           statement,
           f.level,
           +f.exclusive,
-          f.validFrom,
+          validFrom,
           validTo,
           now,
           status,
@@ -423,25 +440,27 @@ export class MemoryStore {
   private activeFacts(subjectId: string, predicate: string): Rival[] {
     const rows = this.db.raw
       .prepare(
-        `SELECT id, object_entity_id AS objectEntityId, object_value AS objectValue,
+        `SELECT id, object_entity_id AS objectEntityId, object_value AS objectValue, exclusive,
            coalesce(valid_from,
-             (SELECT min(e.ts) FROM fact_sources s JOIN episodes e ON e.id = s.episode_id WHERE s.fact_id = facts.id),
+             (SELECT min(e.ts) FROM fact_sources s JOIN episodes e ON e.id = s.episode_id
+              WHERE s.fact_id = facts.id AND e.forget_at IS NULL),
              recorded_at) AS start,
            (user_edited OR EXISTS (SELECT 1 FROM fact_sources s JOIN episodes e ON e.id = s.episode_id
               WHERE s.fact_id = facts.id AND e.tainted = 0 AND e.forget_at IS NULL)) AS trusted
          FROM facts WHERE subject_id = ? AND predicate = ? AND status = 'active' AND forget_at IS NULL`,
       )
-      .all(subjectId, predicate) as (Omit<Rival, 'trusted'> & { trusted: number })[];
-    return rows.map((r) => ({ ...r, trusted: r.trusted === 1 }));
+      .all(subjectId, predicate) as (Omit<Rival, 'trusted' | 'exclusive'> & { trusted: number; exclusive: number })[];
+    return rows.map((r) => ({ ...r, trusted: r.trusted === 1, exclusive: r.exclusive === 1 }));
   }
 
-  /** Ends a fact at `at` (never later than an end it already had) in favour of `by`. */
+  /** Ends a fact at `at` in favour of `by`: never later than an end it already had, never before its start. */
   private closeFact(id: string, at: number, by: string): void {
     this.db.raw
       .prepare(
-        "UPDATE facts SET status = 'superseded', valid_to = min(coalesce(valid_to, ?), ?), superseded_by = ? WHERE id = ?",
+        `UPDATE facts SET status = 'superseded', superseded_by = ?,
+           valid_to = max(coalesce(valid_from, ?), min(coalesce(valid_to, ?), ?)) WHERE id = ?`,
       )
-      .run(at, at, by, id);
+      .run(by, at, at, at, id);
   }
 
   /** Entity document = name and aliases, flags from the entity row. */
