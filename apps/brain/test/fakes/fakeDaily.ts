@@ -106,6 +106,21 @@ export class FakeDaily implements DailyApi {
     this.log.push({ op: 'restoreTask', id, by });
     return true;
   }
+
+  // Recap feedback against the real `DailyService`: recap-triage.test.ts.
+  recap(): null {
+    return null;
+  }
+
+  addMuteRule(_rule: unknown, by: 'user' | 'agent'): number {
+    this.log.push({ op: 'addMuteRule', id: String(++this.n), by });
+    return this.n;
+  }
+
+  deleteRule(id: number, by: 'user' | 'agent'): boolean {
+    this.log.push({ op: 'deleteRule', id: String(id), by });
+    return true;
+  }
 }
 
 /** A fake with one scheduled reminder (« pain »), one ringing (« banque ») and one open task (« lait »). */

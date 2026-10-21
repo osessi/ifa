@@ -15,6 +15,7 @@ import { usageSummary } from './models/usage.js';
 import { SecretStore } from './secrets/store.js';
 import { TooManyRemindersError } from './daily/reminders.js';
 import { adoptTimeZone } from './daily/time.js';
+import { entryRule } from './daily/recap/compose.js';
 import { DailyService, toReminder, toTask, type DailyServiceOptions } from './daily/service.js';
 import { log } from './log.js';
 
@@ -267,6 +268,14 @@ export function registerHandlers(server: RpcServer, version: string, deps: Handl
           ? { action, at: futureAt(at!) }
           : { action };
     return { ok: daily().actOnReminder(id, act, 'user') !== null };
+  });
+  // Panel button « Ne plus m’en parler »: the same rule as `recap_mute`.
+  server.register('recap.feedback', async ({ recapId, entryId, mute }) => {
+    const entry = daily().recap(recapId)?.entries.find((e) => e.id === entryId);
+    const rule = entry ? entryRule(entry, mute) : null;
+    if (!rule) return { ok: false };
+    daily().addMuteRule(rule, 'user');
+    return { ok: true };
   });
   server.register('tasks.list', async ({ status }) => ({ items: daily().listTasks(status, TASKS_LIST_MAX).map(toTask) }));
   server.register('tasks.add', async ({ title, dueAt, notes }) => {

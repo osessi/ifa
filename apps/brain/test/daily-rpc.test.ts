@@ -3,7 +3,7 @@ import { ErrorCode, panelSnapshotSchema } from '@ifa/protocol';
 import { describe, expect, it, vi } from 'vitest';
 import { ActionFeed } from '../src/daily/feed.js';
 import { TooManyRemindersError } from '../src/daily/reminders.js';
-import { getReminder, insertTask } from '../src/daily/repo.js';
+import { getReminder, insertRecap, insertTask, listRules } from '../src/daily/repo.js';
 import { getSetting } from '../src/settings/store.js';
 import { DEEPSEEK, ECO, brainHarness, finished, tick, until, type Brain } from './fakes/brainRpc.js';
 import { FakeModel, callTools, say } from './fakes/fakeModel.js';
@@ -345,5 +345,19 @@ describe('daily RPC', () => {
     const c = brain();
     await c.init(path);
     expect((await c.call('panel.snapshot')).result.actions).toEqual([]);
+  });
+
+  it('recap_feedback_writes_mute_rule', async () => {
+    const b = brain();
+    await ready(b);
+    const entry = { id: 'e1', sourceId: 'gmail', category: 'newsletter' as const, title: 't', from: 'Élodie Martin', at: T0, detail: null };
+    insertRecap(b.ctx.db!, { id: 'r1', createdAt: T0, since: T0 - 1, until: T0, entries: [entry], spoken: 's', sources: [] });
+    expect((await b.call('recap.feedback', { recapId: 'r1', entryId: 'e1', mute: 'sender' })).result).toEqual({ ok: true });
+    expect((await b.call('recap.feedback', { recapId: 'r1', entryId: 'e1', mute: 'category' })).result).toEqual({ ok: true });
+    expect((await b.call('recap.feedback', { recapId: 'r1', entryId: 'nope', mute: 'source' })).result).toEqual({ ok: false });
+    expect(listRules(b.ctx.db!).map((r) => [r.senderKey, r.category, r.origin])).toEqual([
+      ['elodie martin', null, 'user'],
+      [null, 'newsletter', 'user'],
+    ]);
   });
 });

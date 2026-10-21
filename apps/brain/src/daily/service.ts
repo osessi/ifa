@@ -1,5 +1,5 @@
 import { randomUUID } from 'node:crypto';
-import type { DailyEvent, DailyTask, PanelSnapshot, Reminder } from '@ifa/protocol';
+import type { DailyEvent, DailyTask, PanelSnapshot, Recap, Reminder } from '@ifa/protocol';
 import { appendAudit } from '../audit/log.js';
 import type { Db } from '../db/open.js';
 import { speak } from '../legba/speech.js';
@@ -9,6 +9,7 @@ import { setSetting } from '../settings/store.js';
 import type { DailyApi, SettingsReader } from '../tools/types.js';
 import { ActionFeed, JobRegistry } from './feed.js';
 import { Deliverer, cardId, type Notice } from './notices.js';
+import type { MuteRule } from './recap/triage.js';
 import {
   DEFAULT_REMINDER_CFG,
   MAX_ACTIVE_REMINDERS,
@@ -276,6 +277,29 @@ export class DailyService implements DailyApi {
 
   restoreTask(id: string, status: 'open' | 'done', by: 'user' | 'agent'): boolean {
     return this.mutateTask(by, 'task.restored', { id }, () => repo.restoreTask(this.o.db, id, status, this.now()));
+  }
+
+  recap(id?: string): Recap | null {
+    return id === undefined ? repo.lastRecap(this.o.db) : repo.getRecap(this.o.db, id);
+  }
+
+  addMuteRule(rule: MuteRule, by: 'user' | 'agent'): number {
+    const { db } = this.o;
+    return db.raw.transaction(() => {
+      const id = repo.insertRule(db, { kind: 'mute', ...rule, createdAt: this.now(), origin: by });
+      // Which fields are set, never their values (a sender name is content).
+      appendAudit(db, { actor: by, action: 'recap.muted', payload: { id, fields: Object.keys(rule).filter((k) => rule[k as keyof MuteRule] !== null) } });
+      return id;
+    })();
+  }
+
+  deleteRule(id: number, by: 'user' | 'agent'): boolean {
+    const { db } = this.o;
+    return db.raw.transaction(() => {
+      if (!repo.deleteRule(db, id)) return false;
+      appendAudit(db, { actor: by, action: 'recap.unmuted', payload: { id } });
+      return true;
+    })();
   }
 
   // --- internal ---------------------------------------------------------------------------

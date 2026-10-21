@@ -1,5 +1,6 @@
 import type { z } from 'zod';
-import type { Risk } from '@ifa/protocol';
+import type { Recap, Risk } from '@ifa/protocol';
+import type { MuteRule } from '../daily/recap/triage.js';
 import type { ReminderAction, ReminderRow } from '../daily/reminders.js';
 import type { TaskRow } from '../daily/repo.js';
 import type { RpcServer } from '../rpc/server.js';
@@ -121,6 +122,12 @@ export interface DailyApi {
   removeTask(id: string, by: 'user' | 'agent'): boolean;
   /** Undoes `removeTask`, back to the status the task had. */
   restoreTask(id: string, status: 'open' | 'done', by: 'user' | 'agent'): boolean;
+  /** A stored recap; no id: the latest. */
+  recap(id?: string): Recap | null;
+  /** « Ne m’en parle plus » (`recap_mute`, `recap.feedback`): a mute rule; returns its id. */
+  addMuteRule(rule: MuteRule, by: 'user' | 'agent'): number;
+  /** Undo of `addMuteRule`. */
+  deleteRule(id: number, by: 'user' | 'agent'): boolean;
 }
 
 /**

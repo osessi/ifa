@@ -112,6 +112,7 @@ const SAMPLES: Record<string, unknown> = {
   media_control: { action: 'pause' },
   music_play: { query: 'Angélique Kidjo' },
   reminder_change: { match: 'pain', action: 'snooze', minutes: 10 },
+  recap_mute: { category: 'newsletter' },
   reminder_create: { text: 'Appeler le comptable', at: '2026-10-21T15:00' },
   reminder_done: {},
   reminder_list: {},

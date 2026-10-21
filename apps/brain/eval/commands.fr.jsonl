@@ -54,3 +54,4 @@
 {"text":"J'ai fini la tâche acheter du pain","route":"simple","tool":"task_done"}
 {"text":"Supprime la tâche réserver le restaurant","route":"simple","tool":"task_remove"}
 {"text":"Ajoute une tâche payer le loyer pour vendredi 10 h avec un rappel","route":"simple","tool":"task_add","args":{"remind":true}}
+{"text":"Ne me parle plus de ce genre de message","route":"simple","tool":"recap_mute","args":{}}

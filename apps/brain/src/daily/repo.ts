@@ -395,6 +395,10 @@ export function insertRule(db: Db, r: Omit<RuleRow, 'id'>): number {
   return Number(info.lastInsertRowid);
 }
 
+export function deleteRule(db: Db, id: number): boolean {
+  return db.raw.prepare('DELETE FROM rules WHERE id = ?').run(id).changes > 0;
+}
+
 export function listRules(db: Db): RuleRow[] {
   return (
     db.raw.prepare('SELECT * FROM rules ORDER BY id').all() as {

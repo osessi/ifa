@@ -136,6 +136,10 @@ export const importanceCategorySchema = z.enum([
   'event',
   'weather',
   'other',
+  // Classified by the recap triage; never important.
+  'prospecting',
+  'newsletter',
+  'chit_chat',
 ]);
 export type ImportanceCategory = z.infer<typeof importanceCategorySchema>;
 
