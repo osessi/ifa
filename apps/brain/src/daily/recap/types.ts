@@ -27,7 +27,7 @@ export interface RecapItem {
   automation?: AutomationRunStatus;
 }
 
-export type UnavailableReason = 'needs_screen_control' | 'permission' | 'offline' | 'no_home_city' | 'error';
+export type UnavailableReason = 'needs_screen_control' | 'permission' | 'offline' | 'no_home_city' | 'busy' | 'error';
 
 export type CollectResult = { status: 'ok'; items: RecapItem[] } | { status: 'unavailable'; reason: UnavailableReason };
 
@@ -38,6 +38,8 @@ export interface RecapSource {
   labelFr: string;
   /** Absent: always offered. False: not enabled (e.g. a calendar the owner has not picked). */
   available?(settings: SettingsReader): boolean;
+  /** Its own collect deadline (screen reads); default the recap's `COLLECT_TIMEOUT_MS`. */
+  timeoutMs?: number;
   collect(w: { since: number; until: number }, ctx: { signal: AbortSignal; now: number }): Promise<CollectResult>;
 }
 

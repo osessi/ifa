@@ -45,6 +45,8 @@ const PANEL_NEXT = 20;
 const DAY_MS = 86_400_000;
 /** Local day (its start) of the last recap re-run after a restart. */
 const RECAP_RERUN_KEY = 'recap.rerun_day';
+/** A recap screen read that waited too long for the screen (`busy`) is tried again once, this much later. */
+export const RECAP_RETRY_MS = 20 * 60_000;
 
 export interface DailyServiceOptions {
   db: Db;
@@ -116,6 +118,7 @@ export class DailyService implements DailyApi, AutomationApi {
   /** Until `configureRecap`: Ifa's own sources, no model (everything external stays unclassified). */
   private recapEnv: Pick<RecapRunDeps, 'registry' | 'pick'>;
   private recapRun: { id: string; done: Promise<Recap> } | null = null;
+  private recapRetry: ReturnType<typeof setTimeout> | null = null;
   private readonly sessions: SessionTracker;
   /** The greeting of the last session start, once said (tests await it through `power`). */
   private greeted: Promise<void> = Promise.resolve();
@@ -196,11 +199,14 @@ export class DailyService implements DailyApi, AutomationApi {
   }
 
   /** Starts a recap, or joins the one already running. `speak: false`: its card only. */
-  startRecap(reason: 'session' | 'manual', opts: { speak?: boolean } = {}): { id: string; done: Promise<Recap> } {
+  startRecap(
+    reason: 'session' | 'manual' | 'retry',
+    opts: { speak?: boolean; retry?: { sources: readonly string[]; since: number } } = {},
+  ): { id: string; done: Promise<Recap> } {
     if (this.recapRun) return this.recapRun;
     const id = randomUUID();
     const done = runRecap(
-      { reason, now: this.now(), id },
+      { reason, now: this.now(), id, ...(opts.retry ? { retry: opts.retry } : {}) },
       {
         db: this.o.db,
         settings: this.o.settings,
@@ -209,9 +215,14 @@ export class DailyService implements DailyApi, AutomationApi {
         emit: (ev) => this.emit(ev),
         deliver: (r) => this.deliverer.recap(r, opts),
       },
-    ).finally(() => {
-      this.recapRun = null;
-    });
+    )
+      .then((recap) => {
+        if (reason !== 'retry') this.retryBusy(recap);
+        return recap;
+      })
+      .finally(() => {
+        this.recapRun = null;
+      });
     const run = { id, done };
     this.recapRun = run;
     return run;
@@ -219,6 +230,20 @@ export class DailyService implements DailyApi, AutomationApi {
 
   runRecap(reason: 'session' | 'manual'): Promise<Recap> {
     return this.startRecap(reason).done;
+  }
+
+  /** Screen sources that were `busy` (the owner held the screen): read once more later, shown only, same window. */
+  private retryBusy(recap: Recap): void {
+    const sources = recap.sources.filter((s) => s.reason === 'busy').map((s) => s.id);
+    if (sources.length === 0 || this.closed || this.recapRetry) return;
+    this.recapRetry = setTimeout(() => {
+      this.recapRetry = null;
+      if (this.closed) return;
+      this.startRecap('retry', { speak: false, retry: { sources, since: recap.since } }).done.catch((e) =>
+        log.error('recap retry failed', { error: e instanceof Error ? e.name : 'unknown' }),
+      );
+    }, RECAP_RETRY_MS);
+    this.recapRetry.unref?.();
   }
 
   /** After `brain.init`: rings what is due and tells the core the do-not-disturb state. */
@@ -249,6 +274,7 @@ export class DailyService implements DailyApi, AutomationApi {
 
   close(): void {
     this.closed = true;
+    if (this.recapRetry) clearTimeout(this.recapRetry);
     this.scheduler.stop();
     this.runner.close();
   }

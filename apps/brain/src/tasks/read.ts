@@ -224,6 +224,8 @@ export async function readList(req: ReadRequest, deps: ReadDeps): Promise<ReadRe
   };
 
   try {
+    // A refused app is never opened (backstop: the core refuses its capture).
+    if (app && deps.policyOf(app.source) === 'refuse') return unavailable('refused');
     const perms = await deps.core.request('screen.permissions', {});
     if (perms.accessibility !== 'granted') return unavailable('no_permission');
     if (stopped()) return cutShort();

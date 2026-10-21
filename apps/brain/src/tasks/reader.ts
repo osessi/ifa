@@ -3,6 +3,7 @@ import { catalogApp, type CatalogApp, type Start } from './catalog.js';
 import { READ_FR } from './playbooks.fr.js';
 import { strictestSource } from './policy.js';
 import { readList, type ReadDeps, type ReadRequest, type ReadResult, type ScreenReadItem } from './read.js';
+import type { ScreenApp, ScreenReader } from '../daily/recap/screen.js';
 
 /** A read waiting longer than this for the screen gives up (`busy`). */
 export const READ_QUEUE_MS = 60_000;
@@ -10,11 +11,7 @@ export const READ_QUEUE_MS = 60_000;
 const RECAP_PAGES = 3;
 const WHATSAPP_WEB: Start = { kind: 'url', url: 'https://web.whatsapp.com/' };
 
-// Same names and shapes as step 6's `daily/recap/screen.ts` (Task 12 replaces them with an import).
-export type ScreenApp = 'gmail' | 'whatsapp' | 'google_calendar_web';
-export interface ScreenReader {
-  read(app: ScreenApp, since: number, signal: AbortSignal): Promise<ScreenReadItem[]>;
-}
+export type { ScreenApp };
 
 type Reason = Extract<ReadResult, { status: 'unavailable' }>['reason'];
 

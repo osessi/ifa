@@ -3,7 +3,8 @@ import type { AgentEventMessage, AxNode } from '@ifa/protocol';
 import type { Db } from '../src/db/open.js';
 import { RemoteError } from '../src/rpc/server.js';
 import { screenReadTool, screenTools } from '../src/screen/tools.js';
-import type { PolicyOf } from '../src/tasks/policy.js';
+import { settingsPolicyOf, type PolicyOf } from '../src/tasks/policy.js';
+import { bannerWatchRules } from '../src/tasks/banners.js';
 import { READ_QUEUE_MS, ReadUnavailable, TaskReader, type ScreenApp } from '../src/tasks/reader.js';
 import type { CoreClient } from '../src/tools/types.js';
 import { agentHarness } from './fakes/agentHarness.js';
@@ -11,6 +12,13 @@ import { FakeModel, callTools, say } from './fakes/fakeModel.js';
 import { fakeScreenCore, type FakeScreen, type FakeScreenOptions } from './fakes/fakeScreenCore.js';
 import { ECO, screenHarness, step, type ScreenHarness } from './fakes/screenHarness.js';
 import { useTempDir } from './helpers.js';
+import { JobRegistry } from '../src/daily/feed.js';
+import { RecapRegistry } from '../src/daily/recap/registry.js';
+import { runRecap } from '../src/daily/recap/run.js';
+import { screenSource, SCREEN_COLLECT_TIMEOUT_MS, type ScreenReader as RecapScreenReader } from '../src/daily/recap/screen.js';
+import type { RecapItem } from '../src/daily/recap/types.js';
+import type { ScreenReadItem } from '../src/tasks/read.js';
+import type { CompleteResult } from '../src/models/types.js';
 
 const tmp = useTempDir();
 const dbs: Db[] = [];
@@ -486,5 +494,100 @@ describe('screen_read', () => {
     expect(out).toMatchObject({ app: 'Messages', partial: true });
     expect(out.items.map((i) => i.from)).toEqual(['Zinsou', 'Koffi']);
     expect(callsOf(s.h, 'screen.act')).toHaveLength(1);
+  });
+});
+
+describe('recap screen sources', () => {
+  /** Gmail or WhatsApp Web, by the start address the core opened. */
+  const both = (gmail: FakeScreen, whatsapp: FakeScreen): FakeScreenOptions => ({
+    screens: { desktop: DESKTOP, gmail, whatsapp },
+    start: 'desktop',
+    next: (_s, a) => (a.kind === 'open_url' ? (a.url.includes('whatsapp') ? 'whatsapp' : 'gmail') : undefined),
+  });
+  const answer = (): CompleteResult => ({ text: JSON.stringify({ items: [{ id: '1', category: 'client' }] }), toolCalls: [], usage: { inputTokens: 1, outputTokens: 1 }, finish: 'stop' });
+  const recapWith = (s: Setup, apps: ScreenApp[], models: { local: FakeModel; online: FakeModel }) => {
+    const registry = new RecapRegistry();
+    for (const app of apps) registry.register(screenSource(app, () => s.reader, s.h.deps.settings));
+    return runRecap(
+      { reason: 'manual', now: NOW.getTime() },
+      {
+        db: s.h.db,
+        settings: s.h.deps.settings,
+        registry,
+        pick: async ({ localOnly }) =>
+          localOnly
+            ? { client: models.local, role: 'local_simple', info: null }
+            : { client: models.online, role: 'general', info: { provider: 'deepseek' } as never },
+        jobs: new JobRegistry(() => NOW.getTime(), () => {}),
+        emit: () => {},
+        deliver: () => {},
+      },
+    );
+  };
+  const models = () => ({ local: new FakeModel([], { kind: 'local', otherwise: answer }), online: new FakeModel([], { kind: 'cloud', otherwise: answer }) });
+
+  it('screen_read_item_is_a_recap_item', () => {
+    expectTypeOf<ScreenReadItem>().toMatchTypeOf<RecapItem>();
+    expectTypeOf<TaskReader>().toMatchTypeOf<RecapScreenReader>();
+    expect(screenSource('gmail', () => null, { get: () => undefined }).timeoutMs).toBe(SCREEN_COLLECT_TIMEOUT_MS);
+    expect(SCREEN_COLLECT_TIMEOUT_MS).toBe(90_000);
+  });
+
+  it('recap_reads_gmail_and_whatsapp_sequentially_within_timeout', async () => {
+    const s = setup(both(INBOX, CHATS_WEB), { settings: { 'tasks.whatsapp_client': 'web' } });
+    const m = models();
+    const recap = await recapWith(s, ['gmail', 'whatsapp'], m);
+    expect(recap.sources.map((x) => [x.id, x.status, x.count])).toEqual([
+      ['gmail', 'ok', 2],
+      ['whatsapp', 'ok', 1],
+    ]);
+    // One screen session at a time: each read ends before the next one starts.
+    const sessions = s.log.filter((l) => l === 'screen.session.start' || l === 'screen.session.end');
+    expect(sessions).toEqual(['screen.session.start', 'screen.session.end', 'screen.session.start', 'screen.session.end']);
+  });
+
+  it('whatsapp_items_triaged_locally', async () => {
+    const s = setup(both(INBOX, CHATS_WEB), { settings: { 'tasks.whatsapp_client': 'web' } });
+    const m = models();
+    await recapWith(s, ['whatsapp'], m);
+    expect(m.local.requests).toHaveLength(1);
+    expect(m.online.requests).toHaveLength(0);
+  });
+
+  it('local_tagged_read_never_triaged_online', async () => {
+    // Gmail shown with WhatsApp in the same view, core-tagged local-only; the general role is online.
+    const s = setup(opens({ ...INBOX, title: 'Gmail — WhatsApp', localOnly: true }));
+    const m = models();
+    const recap = await recapWith(s, ['gmail'], m);
+    expect(recap.sources[0]).toMatchObject({ id: 'gmail', status: 'ok', count: 2 });
+    expect(m.local.requests).toHaveLength(2);
+    expect(m.online.requests).toHaveLength(0);
+  });
+
+  it('refused_whatsapp_not_read_nor_watched', async () => {
+    const s = setup(both(INBOX, CHATS_WEB), { settings: { 'privacy.sources': { whatsapp: 'refuse' } } });
+    const registry = new RecapRegistry();
+    registry.register(screenSource('whatsapp', () => s.reader, s.h.deps.settings));
+    expect(registry.enabled(s.h.deps.settings)).toEqual([]);
+    // Even asked directly, a refused app is never opened: no session at all.
+    await expect(s.reader.read('whatsapp', SINCE, never())).rejects.toMatchObject({ reason: 'refused' });
+    expect(callsOf(s.h, 'screen.session.start')).toEqual([]);
+    // Nor are its banners watched.
+    expect(bannerWatchRules(settingsPolicyOf(s.h.deps.settings), s.h.deps.settings).map((r) => r.source)).toEqual(['gmail']);
+  });
+
+  it('busy_read_is_retried_later', async () => {
+    vi.useFakeTimers();
+    try {
+      const s = setup(opens(INBOX));
+      // The owner holds the screen: the recap read waits, then gives up as `busy`.
+      s.reader.ownerTurn(true);
+      const src = screenSource('gmail', () => s.reader, s.h.deps.settings);
+      const out = src.collect({ since: SINCE, until: NOW.getTime() }, { signal: never(), now: NOW.getTime() });
+      await vi.advanceTimersByTimeAsync(READ_QUEUE_MS + 1);
+      expect(await out).toEqual({ status: 'unavailable', reason: 'busy' });
+    } finally {
+      vi.useRealTimers();
+    }
   });
 });

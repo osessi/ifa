@@ -146,7 +146,7 @@ export function registerHandlers(server: RpcServer, version: string, deps: Handl
     ctx.hardware = hardware ?? null;
     ctx.agent = service;
     ctx.daily = dailyService;
-    dailyService.configureRecap({ tools: service.toolDeps, pick: (o) => service.triageModel(o) });
+    dailyService.configureRecap({ tools: service.toolDeps, pick: (o) => service.triageModel(o), screenReader: () => service.screenReader });
     dailyService.configureAutomations(service);
     ctx.memory = service.memory;
     server.markInitialized();

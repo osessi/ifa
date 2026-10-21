@@ -37,7 +37,7 @@ export function calendarEventsTool(deps: ToolDeps): ToolSpec<Input, CalendarDay>
       const choices = calendarChoices(deps.settings);
       if (!choices.has('macos')) {
         if (choices.has('google_web')) {
-          throw new ToolError('needs_screen_control', 'Google Agenda dans le navigateur sera lisible quand Ifa saura lire l’écran.');
+          throw new ToolError('needs_screen_control', 'Google Agenda se lit à l’écran : utilisez screen_read avec l’application Google Agenda.');
         }
         throw new ToolError('no_calendar_source', 'Aucun calendrier choisi : choisissez-en un dans les réglages d’Ifa.');
       }

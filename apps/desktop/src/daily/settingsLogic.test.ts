@@ -140,9 +140,18 @@ describe('settingsLogic', () => {
   });
 
   it('recap_rows_state', () => {
-    const rows = recapRows({ recapSources: { weather: false }, calendarSources: [], homeCity: null, policies: { whatsapp: 'refuse' } });
+    const granted = { screenRecording: 'granted', accessibility: 'granted' } as const;
+    const rows = recapRows({ recapSources: { weather: false }, calendarSources: [], homeCity: null, policies: { whatsapp: 'refuse' }, recapScreen: 'announce', screen: granted });
     const of = (s: string) => rows.find((r) => r.id === s)!;
-    expect(of('gmail').note).toBe('needs_screen_control');
+    // The screen sources show their live state: read on screen, switched off, or waiting for a permission.
+    expect(of('gmail').note).toBe('screen_read');
+    const off = recapRows({ recapSources: {}, calendarSources: [], homeCity: null, policies: {}, recapScreen: 'off', screen: granted });
+    expect(off.find((r) => r.id === 'gmail')!.note).toBe('screen_off');
+    const denied = recapRows({ recapSources: {}, calendarSources: [], homeCity: null, policies: {}, recapScreen: 'announce', screen: { ...granted, accessibility: 'denied' } });
+    expect(denied.find((r) => r.id === 'whatsapp')!.note).toBe('needs_screen_permission');
+    expect(recapRows({ recapSources: {}, calendarSources: [], homeCity: null, policies: {}, recapScreen: 'announce', screen: null }).find((r) => r.id === 'gmail')!.note).toBe(
+      'needs_screen_permission',
+    );
     expect(of('whatsapp').note).toBe('refused');
     expect(of('weather')).toMatchObject({ on: false, note: 'no_home_city' });
     expect(of('calendar').note).toBe('no_calendar');
@@ -150,9 +159,14 @@ describe('settingsLogic', () => {
   });
 
   it('calendar_sources_default_empty', async () => {
-    const { invoke } = recorder();
+    const { invoke, calls } = recorder();
     const v = await loadDaily(invoke);
     expect(v.calendarSources).toEqual([]);
+    // The screen state is read without prompting; unknown → not granted.
+    expect(v.recapScreen).toBe('announce');
+    expect(v.screen).toBeNull();
+    expect(calls.some((c) => c.cmd === 'screen_request_permission')).toBe(false);
+    expect((await loadDaily(recorder({ [KEYS.recapScreen]: 'off' }).invoke)).recapScreen).toBe('off');
     const junk = await loadDaily(recorder({ [KEYS.calendarSources]: ['macos', 'evil', 3] }).invoke);
     expect(junk.calendarSources).toEqual(['macos']);
   });
@@ -187,7 +201,7 @@ describe('settingsLogic', () => {
   it('loading_writes_nothing_and_never_touches_activity', async () => {
     const { invoke, calls } = recorder();
     await loadDaily(invoke);
-    expect(calls.every((c) => c.cmd === 'settings_get' || c.cmd === 'calendar_status')).toBe(true);
+    expect(calls.every((c) => ['settings_get', 'calendar_status', 'screen_permissions'].includes(c.cmd))).toBe(true);
     expect(Object.values(KEYS).some((k) => k.startsWith('activity.'))).toBe(false);
   });
 });

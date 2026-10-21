@@ -322,7 +322,9 @@
         "spokenMax": "Éléments lus à voix haute",
         "sources": "Sources du récapitulatif",
         "notes": {
-          "needs_screen_control": "Disponible avec le contrôle de l’écran",
+          "screen_read": "Lu à l’écran au récapitulatif, en vous prévenant",
+          "screen_off": "Lecture à l’écran désactivée dans Contrôle de la machine › Applications",
+          "needs_screen_permission": "Autorisez l’enregistrement de l’écran et l’accessibilité dans Contrôle de la machine",
           "refused": "Refusée dans Sécurité › Applications sensibles",
           "no_home_city": "Ville non renseignée",
           "no_calendar": "Aucun agenda choisi"
@@ -334,7 +336,7 @@
         "macos": "Calendrier de macOS",
         "macosHint": "Les agendas Google, iCloud ou Exchange ajoutés dans Réglages Système › Comptes Internet y apparaissent automatiquement, sans clé ni connexion supplémentaire.",
         "googleWeb": "Google Agenda dans le navigateur",
-        "googleWebHint": "Lu par le contrôle de l’écran (bientôt disponible)",
+        "googleWebHint": "Lu à l’écran par Ifa au récapitulatif ; suit votre choix pour le Calendrier dans Sécurité › Applications sensibles.",
         "request": "Autoriser l’accès au Calendrier",
         "status": {
           "granted": "Accès au Calendrier autorisé.",
@@ -452,7 +454,7 @@
         "whatsapp": "WhatsApp",
         "note": "Lues dans les bannières de macOS : activez les notifications et leurs aperçus pour ces apps."
       },
-      "privacy": "Le choix en ligne, en local ou jamais pour chaque app se fera dans les réglages de confidentialité.",
+      "privacy": "Le choix en ligne, sur ce Mac seulement ou jamais pour Gmail, WhatsApp et Google Agenda se fait dans Sécurité › Applications sensibles.",
       "grants": {
         "title": "Envois automatiques",
         "hint": "Chacun a été autorisé une fois avec Touch ID, pour un destinataire et un texte exacts. Tout autre envoi reste à confirmer.",
@@ -734,6 +736,7 @@
     "unavailable": {
       "needs_screen_control": "Disponible avec le contrôle de l’écran",
       "permission": "Autorisation requise",
+      "busy": "Écran occupé : nouvel essai plus tard",
       "no_home_city": "Ville non renseignée",
       "offline": "Hors ligne",
       "error": "Indisponible pour le moment",
