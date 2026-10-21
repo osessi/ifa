@@ -19,6 +19,8 @@ export function sceneUniforms() {
     /** Opacity outside the focus (1 = nothing focused). */
     uDim: { value: 1 },
     uHover: { value: -1 },
+    /** View depth of the focused node (0 = no focus softening). */
+    uFocusZ: { value: 0 },
   };
 }
 export type SceneUniforms = ReturnType<typeof sceneUniforms>;
@@ -66,10 +68,14 @@ const SHOWN = /* glsl */ `
   }
 `;
 
+/** Depth range (world units) around the focused node that stays sharp; it softens fully at twice that. */
+export const FOCUS_RANGE = 6;
+
 /** Camera-facing quad per instance; hidden instances collapse outside the clip volume. */
 export const NODE_VERTEX = /* glsl */ `
   ${SHOWN}
   uniform float uHover;
+  uniform float uFocusZ;
   attribute vec3 aPos;
   attribute vec4 aSpan;   // firstDay, lastDay, typeIndex, lod
   attribute vec4 aLook;   // r, g, b, size
@@ -79,6 +85,7 @@ export const NODE_VERTEX = /* glsl */ `
   varying float vAlpha;
   varying float vFlags;
   varying float vGold;
+  varying float vSoft;
 
   void main() {
     if (!shown(aSpan.z, aSpan.x, aSpan.y, aSpan.w, aMeta.x, aMeta.z, aPos)) {
@@ -87,6 +94,9 @@ export const NODE_VERTEX = /* glsl */ `
     }
     float size = aLook.w * (aMeta.z > 1.5 ? 1.35 : 1.0) * (float(gl_InstanceID) == uHover ? 1.5 : 1.0);
     vec4 mv = viewMatrix * vec4(aPos, 1.0);
+    // Depth of field without a depth buffer: away from the focus plane, a node softens and spreads a little.
+    vSoft = uFocusZ > 0.0 && aMeta.z < 1.5 ? smoothstep(${FOCUS_RANGE.toFixed(1)}, ${(2 * FOCUS_RANGE).toFixed(1)}, abs(-mv.z - uFocusZ)) : 0.0;
+    size *= 1.0 + 0.6 * vSoft;
     mv.xy += position.xy * size;
     gl_Position = projectionMatrix * mv;
     vUv = position.xy * 2.0;
@@ -104,12 +114,14 @@ export const NODE_FRAGMENT = /* glsl */ `
   varying float vAlpha;
   varying float vFlags;
   varying float vGold;
+  varying float vSoft;
 
   void main() {
     float d = length(vUv);
     if (d > 1.0) discard;
-    float core = smoothstep(0.3, 0.0, d);
-    float halo = exp(-d * d * 5.0) * (0.3 + 0.25 * vGold) * (1.0 - d);
+    // Out of focus: a wider, dimmer core under the bloom threshold (bokeh-like), the same overall glow.
+    float core = smoothstep(0.3 + 0.45 * vSoft, 0.0, d) * (1.0 - 0.7 * vSoft);
+    float halo = exp(-d * d * mix(5.0, 2.5, vSoft)) * (0.3 + 0.25 * vGold) * (1.0 - d);
     vec3 col = vColor * (core * 1.8 + halo);
     int flags = int(vFlags + 0.5);
     if ((flags & 1) != 0) col += vColor * smoothstep(0.05, 0.0, abs(d - 0.55)) * 0.9;

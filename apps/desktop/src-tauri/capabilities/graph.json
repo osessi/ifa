@@ -21,6 +21,7 @@
     "allow-memory-stats",
     "allow-memory-keepalive",
     "allow-graph-keepout",
-    "allow-graph-focus-take"
+    "allow-graph-focus-take",
+    "allow-graph-cpu-arch"
   ]
 }

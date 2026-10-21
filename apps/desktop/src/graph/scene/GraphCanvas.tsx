@@ -91,6 +91,8 @@ export interface GraphCanvasProps {
   /** Local midnight passed: the new day key (the caller re-runs the layout and `rebase`s). */
   onMidnight: (today: string) => void;
   onQuality?: (q: Quality) => void;
+  /** The core's CPU architecture (`graph_cpu_arch`): picks the tier when WebKit masks the GPU name. */
+  cpuArch?: string | null;
 }
 
 const reducedMotion = () => globalThis.matchMedia?.('(prefers-reduced-motion: reduce)').matches ?? false;
@@ -124,28 +126,35 @@ export function GraphCanvas(props: GraphCanvasProps) {
   const ceiling = useRef<Quality>(initialQuality('low'));
   const onQuality = useRef(props.onQuality);
   onQuality.current = props.onQuality;
-  const noComposer = quality.bloom === 'off' && !(quality.dof && top(props.nav).level === 'node');
+  const noComposer = quality.bloom === 'off';
 
   const setQ = (q: Quality) => {
     setQuality(q);
     onQuality.current?.(q);
   };
 
+  // The tier, once the GPU is known (and again if the core's CPU architecture arrives later).
+  const [gpu, setGpu] = useState<{ renderer: string; maxTextureSize: number } | null>(null);
+  useEffect(() => {
+    if (!gpu) return;
+    ceiling.current = initialQuality(chooseTier({ ...gpu, cpuArch: props.cpuArch }));
+    setQ(ceiling.current);
+    // eslint-disable-next-line react-hooks/exhaustive-deps -- setQ is stable in effect
+  }, [gpu, props.cpuArch]);
+
   return (
     <div className={`graph-stage${noComposer ? ' graph-vignette' : ''}`}>
       <Canvas
         frameloop="demand"
         dpr={quality.dpr}
-        // No default depth/stencil: nothing writes depth, and the composer's multisampled blit fails with them (ANGLE).
+        // No default depth/stencil: nothing writes or reads depth (additive glow; focus softening is in the shader).
         gl={{ antialias: false, powerPreference: 'high-performance', alpha: false, depth: false, stencil: false }}
         camera={{ fov: 50, near: 0.1, far: 3000, position: [0, 46, 38] }}
         onCreated={({ gl }) => {
           const ctx = gl.getContext();
           const info = ctx.getExtension('WEBGL_debug_renderer_info');
           const renderer = String(ctx.getParameter(info ? info.UNMASKED_RENDERER_WEBGL : ctx.RENDERER) ?? '');
-          const tier = chooseTier({ renderer, maxTextureSize: Number(ctx.getParameter(ctx.MAX_TEXTURE_SIZE)) });
-          ceiling.current = initialQuality(tier);
-          setQ(ceiling.current);
+          setGpu({ renderer, maxTextureSize: Number(ctx.getParameter(ctx.MAX_TEXTURE_SIZE)) });
         }}
       >
         <color attach="background" args={[THEME.background]} />
@@ -285,6 +294,7 @@ function SceneRoot(p: GraphCanvasProps & { shared: SceneShared; quality: Quality
 
   // Motion, then labels, before each rendered frame.
   const viewProj = useMemo(() => new THREE.Matrix4(), []);
+  const focusView = useMemo(() => new THREE.Vector3(), []);
   const near = useMemo(() => nearBeads(store, ctx, nav), [store, ctx, nav, version]);
   const focusChain = useMemo(
     () => nav.stack.flatMap((f) => (f.level === 'overview' ? [] : [store.slotOf(f.id)])).filter((s): s is number => s !== undefined),
@@ -316,6 +326,12 @@ function SceneRoot(p: GraphCanvasProps & { shared: SceneShared; quality: Quality
     if (verdict) onAdapt.current(verdict.p90);
     camera.updateMatrixWorld();
     viewProj.multiplyMatrices(camera.projectionMatrix, camera.matrixWorldInverse);
+    // Focus softening: the focused node's view depth (0 = off); farther and nearer nodes soften in the shader.
+    const fz = shared.uniforms.uFocusZ;
+    if (quality.dof && focus.level === 'node' && focusSlot !== undefined) {
+      focusView.fromArray(shared.cur, 3 * focusSlot).applyMatrix4(camera.matrixWorldInverse);
+      fz.value = Math.max(0, -focusView.z);
+    } else fz.value = 0;
     projectSlots(viewProj.elements, shared.cur, store.capacity, size.width, size.height, shared.projected);
     const text = (s: number) => {
       let t = textCache.get(s);
@@ -336,7 +352,6 @@ function SceneRoot(p: GraphCanvasProps & { shared: SceneShared; quality: Quality
     shared.onLabels?.(picked);
   }, -1);
 
-  const focusPos = focus.level === 'node' && focusId !== null ? positionOf(shared, ctx, focusId) : null;
   const oldestAge = ctx.days.length ? Math.max(0, ageOf(ctx.days[ctx.days.length - 1]!, ctx.today)) : 0;
 
   return (
@@ -352,7 +367,7 @@ function SceneRoot(p: GraphCanvasProps & { shared: SceneShared; quality: Quality
         positionOf={(id) => positionOf(shared, ctx, id)}
         radius={spiralRadius(ctx)}
       />
-      <Effects quality={quality} focusPos={focusPos} />
+      <Effects quality={quality} />
     </>
   );
 }

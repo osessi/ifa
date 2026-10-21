@@ -81,7 +81,8 @@ export function CameraRig(p: {
   }, [controls, invalidate]);
 
   useFrame((_, delta) => {
-    if (controls.update(delta)) invalidate();
+    // On demand, `delta` includes the rest before this frame: unclamped, a flight from rest would end in one step.
+    if (controls.update(Math.min(delta, 1 / 30))) invalidate();
     camera.getWorldPosition(shared.camPos);
     const u = shared.uniforms.uCamPos.value;
     u[0] = shared.camPos.x;

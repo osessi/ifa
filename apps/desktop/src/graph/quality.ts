@@ -6,9 +6,12 @@ export type Quality = { dpr: number; bloom: 'full' | 'half' | 'off'; dof: boolea
 const INTEGRATED = /Intel|AMD Radeon( Pro)? Vega|Iris|UHD|HD Graphics|SwiftShader|llvmpipe/i;
 const SLOW_MS = 22;
 const FAST_MS = 12;
-const WINDOW_MS = 2_000;
-/** A longer gap between rendered frames means the scene rested: the window starts over. */
+/** Rendered frames per verdict (about 1.5 s of continuous motion at 60 Hz, gathered across on-demand bursts). */
+export const FRAMES_PER_VERDICT = 90;
+/** A longer gap between rendered frames means the scene rested: it is not a frame time. */
 const GAP_MS = 250;
+/** What WebKit reports when it hides the GPU name. */
+const MASKED = /^(Apple GPU|WebKit WebGL|WebKit)?$/i;
 const BUDGET_STEP = 0.6;
 const BUDGET_FLOOR = 0.3;
 const BLOOM_DOWN = { full: 'half', half: 'off', off: 'off' } as const;
@@ -17,8 +20,14 @@ const BLOOM_RANK = { off: 0, half: 1, full: 2 } as const;
 
 const dprOf = () => Math.min(2, globalThis.devicePixelRatio || 1);
 
-export function chooseTier(gpu: { renderer: string; maxTextureSize: number }): Tier {
-  return INTEGRATED.test(gpu.renderer) || gpu.maxTextureSize < 8192 ? 'low' : 'high';
+/**
+ * `low` for integrated GPUs or small textures. When WebKit masks the GPU name, the CPU architecture from the core
+ * decides: an Intel Mac (`x86_64`) is `low`, Apple Silicon `high`, unknown `low` (quality can only step up to it).
+ */
+export function chooseTier(gpu: { renderer: string; maxTextureSize: number; cpuArch?: string | null }): Tier {
+  if (gpu.maxTextureSize < 8192) return 'low';
+  if (MASKED.test(gpu.renderer.trim())) return gpu.cpuArch === 'aarch64' ? 'high' : 'low';
+  return INTEGRATED.test(gpu.renderer) ? 'low' : 'high';
 }
 
 /** The tier's starting point (and ceiling). `dof` is used only while a node is focused. */
@@ -49,9 +58,11 @@ export function adapt(q: Quality, frameMsP90: number, ceiling: Quality = initial
   return q;
 }
 
-/** Times rendered frames; every 2 s of continuous rendering yields their p90 (a pause starts a new window). */
+/**
+ * Times rendered frames only: intervals over 250 ms are rests between on-demand bursts and are skipped (never a
+ * reset), so short flights add up. Every 90 timed frames yields their p90.
+ */
 export class FrameWindow {
-  private start = -Infinity;
   private last = -Infinity;
   private ms: number[] = [];
 
@@ -59,16 +70,11 @@ export class FrameWindow {
   push(now: number): { p90: number } | null {
     const dt = now - this.last;
     this.last = now;
-    if (dt > GAP_MS) {
-      this.start = now;
-      this.ms = [];
-      return null;
-    }
+    if (dt > GAP_MS) return null;
     this.ms.push(dt);
-    if (now - this.start < WINDOW_MS) return null;
+    if (this.ms.length < FRAMES_PER_VERDICT) return null;
     const sorted = this.ms.sort((a, b) => a - b);
     const p90 = sorted[Math.min(sorted.length - 1, Math.floor(0.9 * sorted.length))]!;
-    this.start = now;
     this.ms = [];
     return { p90 };
   }

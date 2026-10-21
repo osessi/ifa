@@ -283,6 +283,14 @@ pub fn graph_keepout(app: AppHandle, window: tauri::Window) -> Result<Option<Rec
     Ok(window::graph_keepout_now(&app))
 }
 
+/// The CPU architecture (`x86_64`, `aarch64`): the graph picks its quality tier from it when WebKit masks the
+/// GPU name. Read-only, no permission prompt.
+#[tauri::command]
+pub fn graph_cpu_arch(window: tauri::Window) -> Result<&'static str, String> {
+    check_window(window.label(), &[GRAPH_LABEL])?;
+    Ok(std::env::consts::ARCH)
+}
+
 /// The focus asked when the graph window was created, once.
 #[tauri::command]
 pub fn graph_focus_take(

@@ -1,5 +1,5 @@
 import { describe, expect, it } from 'vitest';
-import { FrameWindow, adapt, chooseTier, initialQuality } from './quality';
+import { FRAMES_PER_VERDICT, FrameWindow, adapt, chooseTier, initialQuality } from './quality';
 
 describe('quality', () => {
   it('choose_tier_intel_is_low', () => {
@@ -7,6 +7,18 @@ describe('quality', () => {
     expect(chooseTier({ renderer: 'ANGLE (AMD, AMD Radeon Pro Vega 20, OpenGL 4.1)', maxTextureSize: 16384 })).toBe('low');
     expect(chooseTier({ renderer: 'Apple M2', maxTextureSize: 16384 })).toBe('high');
     expect(chooseTier({ renderer: 'Apple M2', maxTextureSize: 4096 })).toBe('low');
+  });
+
+  it('choose_tier_masked_gpu_uses_cpu_arch', () => {
+    // WebKit hides the GPU name: the core's CPU architecture decides (Intel Macs have integrated or older GPUs).
+    for (const renderer of ['Apple GPU', 'WebKit WebGL', '']) {
+      expect(chooseTier({ renderer, maxTextureSize: 16384, cpuArch: 'x86_64' })).toBe('low');
+      expect(chooseTier({ renderer, maxTextureSize: 16384, cpuArch: 'aarch64' })).toBe('high');
+      // Unknown: the safe side.
+      expect(chooseTier({ renderer, maxTextureSize: 16384 })).toBe('low');
+    }
+    // A real name wins over the architecture.
+    expect(chooseTier({ renderer: 'Apple M2', maxTextureSize: 16384, cpuArch: 'x86_64' })).toBe('high');
   });
 
   it('adapt_steps_down_in_order', () => {
@@ -50,13 +62,17 @@ describe('quality', () => {
     const w = new FrameWindow();
     let t = 0;
     let verdict = null;
-    for (let i = 0; i < 300 && !verdict; i++) verdict = w.push((t += 10));
-    expect(verdict).toEqual({ p90: 10 });
-    for (let i = 0; i < 300 && !(verdict = w.push((t += 30))); i++);
-    expect(verdict!.p90).toBe(30);
-    // A pause (nothing rendered) is not a slow frame: the window starts over from the next frame.
-    t += 10_000;
-    for (let i = 0; i < 300 && !(verdict = w.push((t += 10))); i++);
+    let pushes = 0;
+    // On-demand bursts (a 450 ms flight, then rest): rendered frames add up across the pauses.
+    for (let burst = 0; burst < 10 && !verdict; burst++) {
+      t += 5_000;
+      w.push(t); // the first frame after a rest only starts the timing
+      for (let i = 0; i < 27 && !verdict; i++, pushes++) verdict = w.push((t += 30));
+    }
+    expect(verdict).toEqual({ p90: 30 });
+    expect(pushes).toBe(FRAMES_PER_VERDICT);
+    // The pauses never count as slow frames.
+    for (let i = 0; i < FRAMES_PER_VERDICT * 2 && !(verdict = w.push((t += i % 30 === 0 ? 3_000 : 10))); i++);
     expect(verdict).toEqual({ p90: 10 });
   });
 });

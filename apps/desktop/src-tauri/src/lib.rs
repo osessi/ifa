@@ -835,6 +835,7 @@ pub fn run() {
             graph_cmd::graph_open,
             graph_cmd::graph_keepout,
             graph_cmd::graph_focus_take,
+            graph_cmd::graph_cpu_arch,
             graph_cmd::memory_keepalive
         ])
         // Fermer la fenêtre d'enrôlement l'annule (la voix repart avec l'ancienne empreinte).
@@ -1167,6 +1168,7 @@ mod tests {
                         "memory_keepalive",
                         "graph_keepout",
                         "graph_focus_take",
+                        "graph_cpu_arch",
                     ],
                 ),
             ),
