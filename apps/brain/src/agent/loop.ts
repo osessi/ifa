@@ -770,6 +770,8 @@ export async function runTurn(turn: Turn, deps: LoopDeps): Promise<TurnResult> {
       return renderToolOutput(shown, output);
     } catch (e) {
       const err = toolErrorOf(e);
+      // A step inside the tool (a screen action) needed the owner on a turn they did not start.
+      if (err.error === 'owner_absent' && !signal.aborted) waiting.push({ tool: spec.name, summary: summary ?? spec.name });
       toolEvent('error');
       audit(err.error === 'timeout' ? 'timeout' : 'error', err.error);
       logTool('error');

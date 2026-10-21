@@ -488,6 +488,9 @@ export class AgentService {
   // --- interne --------------------------------------------------------------------------
 
   private emit(ev: AgentEventMessage): void {
+    // An automation's turn, also from the screen tools and the broker (registry-wide emit): feed only, never the
+    // bubble or the speaker.
+    if (this.current?.scheduled && ev.turnId === this.current.turnId) return this.track(ev);
     this.opts.server.notify('agent.event', ev);
     this.track(ev);
     // An error is spoken whenever the answer would be; a cancellation never is.
