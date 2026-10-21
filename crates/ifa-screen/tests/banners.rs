@@ -128,6 +128,21 @@ fn code_banners_dropped() {
         assert!(looks_like_code(s), "{s:?}");
     }
     assert!(looks_like_code("code 1234"));
+    // The code word in other common languages: a lone year-like code is not benign then.
+    for s in [
+        "Tu código es 1987",
+        "Seu codigo: 2024",
+        "Il tuo codice è 1999",
+        "Dein Code lautet 2001",
+        "Twój kod to 2010",
+        "Ваш код: 2015",
+        "Ο κωδικός σας είναι 2020",
+        "認証コード 2021",
+        "验证码 2022",
+        "인증 코드 2023",
+    ] {
+        assert!(looks_like_code(s), "{s:?}");
+    }
     // No code word: any chain of 4 digits or more, any joiners and group sizes, unless it is
     // a full date, a time, a lone year or an amount.
     for s in [

@@ -76,8 +76,19 @@ pub fn banners_from_window(loose: &[String], groups: &[Vec<String>]) -> Vec<Bann
 
 /// Words that mark a one-time code, matched on [`fold_text`] lowercase (`verif` covers
 /// verification and verify; extending the list fails closed).
-const CODE_WORDS: [&str; 22] = [
+const CODE_WORDS: [&str; 31] = [
     "code",
+    // « code » in other common languages (Code, codice, código, kod, код, κωδικός, コード, 码,
+    // 코드).
+    "código",
+    "codigo",
+    "codice",
+    "kod",
+    "код",
+    "κωδικ",
+    "コード",
+    "码",
+    "코드",
     "otp",
     "pin",
     "passcode",
