@@ -63,6 +63,8 @@ export const agentEventSchema = z.discriminatedUnion('kind', [
     tool: z.string(),
     status: z.enum(['running', 'ok', 'error', 'denied', 'refused']),
     undoable: z.boolean(),
+    /** Short French label for the panel's action feed. */
+    summary: z.string().max(200).optional(),
   }),
   z.object({
     kind: z.literal('done'),

@@ -7,8 +7,25 @@ import {
   localLibraryEntrySchema,
   tierIdSchema,
 } from './models.js';
+import {
+  activitySpanSchema,
+  dailyEventSchema,
+  dailyTaskSchema,
+  panelSnapshotSchema,
+  prealertMinSchema,
+  recapSchema,
+  recurrenceSchema,
+  reminderChannelSchema,
+  reminderSchema,
+  taskNotesSchema,
+  taskStatusSchema,
+} from './daily.js';
 
 const noParams = z.object({}).strict().optional();
+const dailyId = z.string().min(1).max(64);
+const dailyTitle = z.string().min(1).max(200);
+const epochMs = z.number().int().nonnegative();
+const okBool = z.object({ ok: z.boolean() });
 
 /**
  * Longest `voice.utterance` text the brain accepts. The core already caps every transcript
@@ -133,12 +150,86 @@ export const methods = {
       .strict(),
     result: z.null(),
   },
+  'reminders.list': {
+    params: z.object({ status: z.enum(['active', 'done', 'all']), limit: z.number().int().min(1).max(200) }),
+    result: z.object({ items: z.array(reminderSchema).max(200) }),
+  },
+  'reminders.create': {
+    params: z.object({
+      title: dailyTitle,
+      at: epochMs,
+      prealertMin: prealertMinSchema.optional(),
+      channel: reminderChannelSchema.optional(),
+      recurrence: recurrenceSchema.optional(),
+    }),
+    result: z.object({ id: dailyId }),
+  },
+  'reminders.act': {
+    params: z.object({
+      id: dailyId,
+      action: z.enum(['done', 'snooze', 'cancel', 'reschedule']),
+      minutes: z.number().int().min(1).max(10080).optional(),
+      at: epochMs.optional(),
+    }),
+    result: okBool,
+  },
+  'tasks.list': {
+    params: z.object({ status: z.enum(['open', 'done', 'all']) }),
+    // shortcut: no paging, at most 200 items; add a cursor if the panel ever needs more.
+    result: z.object({ items: z.array(dailyTaskSchema).max(200) }),
+  },
+  'tasks.add': {
+    params: z.object({ title: dailyTitle, dueAt: epochMs.optional(), notes: taskNotesSchema.optional() }),
+    result: z.object({ id: dailyId }),
+  },
+  'tasks.update': {
+    params: z.object({
+      id: dailyId,
+      title: dailyTitle.optional(),
+      dueAt: epochMs.nullable().optional(),
+      notes: taskNotesSchema.nullable().optional(),
+      status: taskStatusSchema.optional(),
+    }),
+    result: okBool,
+  },
+  'tasks.remove': {
+    params: z.object({ id: dailyId }),
+    result: okBool,
+  },
+  'panel.snapshot': {
+    params: noParams,
+    result: panelSnapshotSchema,
+  },
+  'recap.get': {
+    params: z.object({ id: dailyId.optional() }).optional(),
+    result: z.object({ recap: recapSchema.nullable() }),
+  },
+  'recap.run': {
+    params: noParams,
+    result: z.object({ id: dailyId }),
+  },
+  'recap.feedback': {
+    params: z.object({ recapId: dailyId, entryId: dailyId, mute: z.enum(['sender', 'category', 'source']) }),
+    result: okBool,
+  },
+  'notify.dnd': {
+    params: z.object({ until: epochMs.nullable() }),
+    result: z.object({ ok: z.literal(true) }),
+  },
 } as const;
 
 /** Notifications du cœur vers le cerveau (sans réponse). */
 export const notifications = {
   'secrets.changed': {
     params: z.object({ name: z.string().min(1) }),
+  },
+  /** Power and session events, so the brain reconciles reminders and greets. */
+  'system.power': {
+    params: z.object({ state: z.enum(['launch', 'sleep', 'wake', 'lock', 'unlock']), at: epochMs }),
+  },
+  /** Closed foreground-app spans, for screen time. */
+  'activity.spans': {
+    params: z.object({ spans: z.array(activitySpanSchema).max(500) }),
   },
 } as const;
 
@@ -151,7 +242,8 @@ export type NotificationName = keyof typeof notifications;
 export const brainNotifications = {
   /** Texte que le cœur lit à voix haute. */
   'voice.reply': {
-    params: z.object({ text: z.string().max(MAX_REPLY_CHARS) }).strict(),
+    // `listenAfter`: open the microphone for a short follow-up once speech ends.
+    params: z.object({ text: z.string().max(MAX_REPLY_CHARS), listenAfter: z.boolean().optional() }).strict(),
   },
   /** Événement d'un tour de l'agent, toujours avec l'identifiant du tour. */
   'agent.event': {
@@ -160,6 +252,10 @@ export const brainNotifications = {
   /** Avancement d'un téléchargement de modèle local (relayé à l'interface). */
   'models.local.progress': {
     params: localDownloadProgressSchema,
+  },
+  /** Reminder alerts, panel changes, do-not-disturb and recap readiness. */
+  'daily.event': {
+    params: dailyEventSchema,
   },
 } as const;
 
