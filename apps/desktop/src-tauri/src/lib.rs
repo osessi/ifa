@@ -1025,6 +1025,8 @@ mod tests {
         let with = |base: &[&str], names: &[&str]| -> Vec<String> {
             let mut v: Vec<String> = base.iter().map(|s| s.to_string()).collect();
             v.extend(cmds(names));
+            // Every window reads the accessibility display preferences before its first paint.
+            v.extend(cmds(&["a11y_prefs"]));
             v
         };
         let expected: std::collections::HashMap<&str, Vec<String>> = [
