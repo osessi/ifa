@@ -11,6 +11,11 @@ use rand::{rngs::OsRng, RngCore};
 /// Nom de l'entrée qui contient la clé de la base.
 const DB_KEY_ENTRY: &str = "db-key";
 
+/// Nom de l'entrée qui contient le profil vocal du propriétaire : empreinte et seuils calibrés
+/// (octets de `ifa_voice::VoiceProfile::to_bytes` ; une empreinte seule,
+/// `ifa_voice::Voiceprint::to_bytes`, reste lisible).
+pub const VOICEPRINT_ENTRY: &str = "voiceprint";
+
 /// Erreurs du coffre. Ne contiennent jamais de secret.
 #[derive(Debug, Clone, PartialEq, Eq, thiserror::Error)]
 pub enum VaultError {
@@ -35,6 +40,41 @@ pub enum DbKeyError {
 pub trait Vault: Send + Sync {
     fn get(&self, name: &str) -> Result<Option<Vec<u8>>, VaultError>;
     fn set(&self, name: &str, value: &[u8]) -> Result<(), VaultError>;
+    /// Supprime l'entrée ; une entrée absente n'est pas une erreur.
+    fn delete(&self, name: &str) -> Result<(), VaultError>;
+}
+
+/// Fournisseurs de modèles dont la clé d'API peut être stockée (miroir de `ProviderId` côté cerveau).
+pub const PROVIDERS: [&str; 7] = [
+    "anthropic",
+    "openai",
+    "deepseek",
+    "google",
+    "mistral",
+    "openrouter",
+    "dashscope",
+];
+
+/// Nom de l'entrée du coffre pour la clé d'un fournisseur ; `None` hors de la liste blanche.
+pub fn provider_key_entry(provider: &str) -> Option<String> {
+    PROVIDERS
+        .contains(&provider)
+        .then(|| format!("provider.{provider}.api_key"))
+}
+
+/// Identifiant d'un fournisseur personnalisé (point d'accès compatible OpenAI défini par
+/// l'utilisateur) : `^[a-z0-9-]{1,32}$`.
+pub fn is_custom_provider_slug(slug: &str) -> bool {
+    (1..=32).contains(&slug.len())
+        && slug
+            .bytes()
+            .all(|b| b.is_ascii_lowercase() || b.is_ascii_digit() || b == b'-')
+}
+
+/// Nom de l'entrée du coffre pour la clé d'un fournisseur personnalisé ; `None` si l'identifiant
+/// est mal formé. Le cœur ne la sert que pour un identifiant enregistré par l'interface.
+pub fn custom_provider_key_entry(slug: &str) -> Option<String> {
+    is_custom_provider_slug(slug).then(|| format!("provider-key:custom:{slug}"))
 }
 
 /// Rend la clé de la base, en la créant au premier lancement.
@@ -69,6 +109,44 @@ mod tests {
         fn set(&self, _: &str, _: &[u8]) -> Result<(), VaultError> {
             Err(VaultError::AccessDenied)
         }
+        fn delete(&self, _: &str) -> Result<(), VaultError> {
+            Err(VaultError::AccessDenied)
+        }
+    }
+
+    #[test]
+    fn provider_entry_allow_list() {
+        assert_eq!(
+            provider_key_entry("anthropic"),
+            Some("provider.anthropic.api_key".to_string())
+        );
+        for provider in PROVIDERS {
+            assert!(provider_key_entry(provider).is_some());
+        }
+        assert_eq!(provider_key_entry("db-key"), None);
+        assert_eq!(provider_key_entry("../x"), None);
+        assert_eq!(provider_key_entry("ANTHROPIC"), None);
+    }
+
+    #[test]
+    fn custom_provider_entry_shape() {
+        assert_eq!(
+            custom_provider_key_entry("groq-1").as_deref(),
+            Some("provider-key:custom:groq-1")
+        );
+        assert!(custom_provider_key_entry(&"a".repeat(32)).is_some());
+        for bad in ["", "Groq", "a_b", "a.b", "../x", "a b", &"a".repeat(33)] {
+            assert_eq!(custom_provider_key_entry(bad), None, "{bad}");
+        }
+    }
+
+    #[test]
+    fn memory_vault_delete() {
+        let vault = MemoryVault::new();
+        vault.set("a", b"1").unwrap();
+        vault.delete("a").unwrap();
+        assert_eq!(vault.get("a"), Ok(None));
+        assert_eq!(vault.delete("a"), Ok(()), "absent = Ok");
     }
 
     #[test]

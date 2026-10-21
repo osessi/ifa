@@ -1,0 +1,19 @@
+{
+  "$schema": "../gen/schemas/desktop-schema.json",
+  "identifier": "bubble",
+  "description": "Bulle : écoute des événements du cœur, réponses aux confirmations, arrêt et annulation d'une action, taille de la bulle.",
+  "windows": [
+    "bubble"
+  ],
+  "permissions": [
+    "core:event:allow-listen",
+    "core:event:allow-unlisten",
+    "allow-brain-status",
+    "allow-settings-get",
+    "allow-agent-confirm",
+    "allow-agent-cancel",
+    "allow-agent-undo",
+    "allow-bubble-show",
+    "allow-bubble-hide"
+  ]
+}

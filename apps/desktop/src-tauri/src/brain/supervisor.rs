@@ -12,7 +12,7 @@ use tokio::time::Instant;
 use zeroize::Zeroizing;
 
 use super::{
-    spawn_brain, BrainClient, BrainProcess, BrainStatus, CommandSpec, RpcError,
+    spawn_brain, BrainClient, BrainProcess, BrainStatus, CommandSpec, InboundHandler, RpcError,
     DEFAULT_CALL_TIMEOUT,
 };
 
@@ -20,6 +20,10 @@ use super::{
 pub struct BrainInit {
     pub db_path: PathBuf,
     pub db_key_hex: Zeroizing<String>,
+    /// Dossier des modèles locaux (`modelsDir`), omis s'il est absent.
+    pub models_dir: Option<PathBuf>,
+    /// Sonde matérielle (`hardware`), omise si elle est absente.
+    pub hardware: Option<ifa_platform::HardwareInfo>,
 }
 
 impl std::fmt::Debug for BrainInit {
@@ -27,6 +31,8 @@ impl std::fmt::Debug for BrainInit {
         f.debug_struct("BrainInit")
             .field("db_path", &self.db_path)
             .field("db_key_hex", &"<masquée>")
+            .field("models_dir", &self.models_dir)
+            .field("hardware", &self.hardware)
             .finish()
     }
 }
@@ -63,6 +69,8 @@ pub struct SupervisorConfig {
     pub init: Option<InitFn>,
     pub call_timeout: Duration,
     pub policy: RestartPolicy,
+    /// Traite les requêtes et notifications du cerveau vers le cœur.
+    pub inbound: Option<Arc<dyn InboundHandler>>,
 }
 
 impl Default for SupervisorConfig {
@@ -71,6 +79,7 @@ impl Default for SupervisorConfig {
             init: None,
             call_timeout: DEFAULT_CALL_TIMEOUT,
             policy: RestartPolicy::default(),
+            inbound: None,
         }
     }
 }
@@ -141,6 +150,16 @@ impl Supervisor {
         let client = self.shared.client.lock().unwrap().clone();
         match client {
             Some(client) => client.call(method, params).await,
+            None => Err(RpcError::NotReady),
+        }
+    }
+
+    /// Notifie le cerveau s'il est prêt, sinon `RpcError::NotReady` (la notification est
+    /// perdue : elle n'est pas rejouée au redémarrage).
+    pub async fn notify(&self, method: &str, params: Value) -> Result<(), RpcError> {
+        let client = self.shared.client.lock().unwrap().clone();
+        match client {
+            Some(client) => client.notify(method, params).await,
             None => Err(RpcError::NotReady),
         }
     }
@@ -220,13 +239,14 @@ async fn run_once(
         None => None,
     };
 
-    let BrainProcess { mut child, client } = match spawn_brain(cmd, config.call_timeout) {
-        Ok(process) => process,
-        Err(e) => {
-            log::error!("lancement du cerveau impossible : {e}");
-            return Outcome::Crashed { stable: false };
-        }
-    };
+    let BrainProcess { mut child, client } =
+        match spawn_brain(cmd, config.call_timeout, config.inbound.clone()) {
+            Ok(process) => process,
+            Err(e) => {
+                log::error!("lancement du cerveau impossible : {e}");
+                return Outcome::Crashed { stable: false };
+            }
+        };
 
     // L'erreur indique l'étape : seul un refus de brain.init concerne la base.
     let handshake = async {
@@ -235,7 +255,14 @@ async fn run_once(
             .await
             .map_err(|e| ("system.ping", e))?;
         if let Some(init) = init {
-            let params = json!({ "dbPath": init.db_path, "dbKeyHex": init.db_key_hex.as_str() });
+            let mut params =
+                json!({ "dbPath": init.db_path, "dbKeyHex": init.db_key_hex.as_str() });
+            if let Some(dir) = &init.models_dir {
+                params["modelsDir"] = json!(dir);
+            }
+            if let Some(hardware) = &init.hardware {
+                params["hardware"] = json!(hardware);
+            }
             drop(init);
             client
                 .call("brain.init", params)

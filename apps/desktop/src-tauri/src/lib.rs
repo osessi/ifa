@@ -1,6 +1,14 @@
 //! Cœur de bureau d'Ifa : lance et supervise le cerveau, relaie les réglages vers l'interface.
 
+pub mod agent;
+pub mod approvals;
 pub mod brain;
+pub mod core_api;
+pub mod custom_providers;
+pub mod denied_apps;
+pub mod endpoints;
+pub mod protected;
+pub mod voice;
 pub mod window;
 
 use std::path::{Path, PathBuf};
@@ -9,10 +17,13 @@ use std::sync::Arc;
 use std::time::Duration;
 
 use brain::{BrainInit, BrainStatus, CommandSpec, InitError, InitFn, Supervisor, SupervisorConfig};
-use ifa_vault::{get_or_create_db_key, key_to_hex, KeyringVault};
+use ifa_vault::{get_or_create_db_key, key_to_hex, KeyringVault, Vault};
 use serde_json::{json, Value};
-use tauri::{Emitter, Manager, RunEvent, State};
+use tauri::{Emitter, Manager, RunEvent, State, WindowEvent};
 use tauri_plugin_autostart::{MacosLauncher, ManagerExt};
+use voice::commands as voice_cmd;
+use voice::system::SystemBackend;
+use voice::VoiceHub;
 use zeroize::Zeroizing;
 
 /// Nom du fichier de base dans le dossier de données de l'application.
@@ -55,8 +66,16 @@ fn brain_command(app: &tauri::AppHandle) -> Result<CommandSpec, Box<dyn std::err
     })
 }
 
-/// Paramètres de `brain.init` : la clé vient du coffre système, elle n'est créée qu'au premier lancement.
-fn db_init(db_path: PathBuf) -> InitFn {
+/// Dossier des modèles locaux, dans le dossier de données de l'application.
+const MODELS_DIR: &str = "models";
+
+/// Paramètres de `brain.init` : la clé vient du coffre système, elle n'est créée qu'au premier
+/// lancement. Le matériel est sondé à chaque (re)démarrage (l'alimentation change).
+fn db_init(
+    db_path: PathBuf,
+    models_dir: PathBuf,
+    hardware: Arc<dyn ifa_platform::HardwareProbe>,
+) -> InitFn {
     Arc::new(move || {
         let fail = |what: &dyn std::fmt::Display| {
             log::error!("clé de la base indisponible : {what}");
@@ -70,6 +89,8 @@ fn db_init(db_path: PathBuf) -> InitFn {
         Ok(BrainInit {
             db_path: db_path.clone(),
             db_key_hex: Zeroizing::new(key_to_hex(&key)),
+            models_dir: Some(models_dir.clone()),
+            hardware: Some(hardware.probe()),
         })
     })
 }
@@ -90,15 +111,103 @@ async fn settings_get(supervisor: State<'_, Supervisor>, key: String) -> Result<
 
 #[tauri::command]
 async fn settings_set(
+    window: tauri::Window,
     supervisor: State<'_, Supervisor>,
     key: String,
     value: Value,
 ) -> Result<(), String> {
+    check_settings_write(window.label(), &key)?;
     supervisor
         .call("settings.set", json!({ "key": key, "value": value }))
         .await
         .map(|_| ())
         .map_err(|e| e.to_string())
+}
+
+/// Réglage des applications interdites : tenu par le cœur, modifiable seulement par
+/// `denied_apps_set`.
+const DENIED_APPS_KEY: &str = "legba.denied_apps";
+
+fn check_settings_key(key: &str) -> Result<(), String> {
+    if key == DENIED_APPS_KEY {
+        return Err("réglage réservé : utiliser denied_apps_set".into());
+    }
+    // Le raccourci n'est enregistré qu'une fois accepté par le système.
+    if key == agent::TEXT_SHORTCUT_KEY {
+        return Err("réglage réservé : utiliser agent_shortcut_set".into());
+    }
+    if key == voice::PTT_SHORTCUT_KEY {
+        return Err("réglage réservé : utiliser voice_set_ptt_shortcut".into());
+    }
+    Ok(())
+}
+
+/// Enregistre la liste des applications interdites : le cœur la résout en identifiants de
+/// bundle et l'écrit dans son propre fichier (seule source qu'il croit), puis en donne une
+/// copie au cerveau pour Legba.
+#[tauri::command]
+async fn denied_apps_set(
+    window: tauri::Window,
+    core: State<'_, Arc<core_api::CoreApi>>,
+    supervisor: State<'_, Supervisor>,
+    entries: Vec<String>,
+) -> Result<Vec<String>, String> {
+    check_denied_apps_window(window.label())?;
+    let ids = core.save_denied_apps(entries).await?;
+    supervisor
+        .call(
+            "settings.set",
+            json!({ "key": DENIED_APPS_KEY, "value": ids }),
+        )
+        .await
+        .map_err(|e| e.to_string())?;
+    Ok(ids)
+}
+
+/// Liste des applications interdites telle que le cœur l'applique (absente : indisponible).
+#[tauri::command]
+fn denied_apps_get(core: State<'_, Arc<core_api::CoreApi>>) -> Option<Vec<String>> {
+    core.denied_apps()
+}
+
+/// Seule la fenêtre des réglages (qui n'affiche aucun contenu venu d'un modèle) modifie la liste
+/// des applications interdites, les clés, les fournisseurs personnalisés et le point d'accès
+/// DashScope.
+fn check_settings_window(label: &str) -> Result<(), String> {
+    agent::check_window(label, &[agent::SETTINGS_LABEL])
+}
+
+fn check_denied_apps_window(label: &str) -> Result<(), String> {
+    check_settings_window(label)
+}
+
+fn check_provider_binding_window(label: &str) -> Result<(), String> {
+    check_settings_window(label)
+}
+
+/// Réglages qui décident où part une clé ou ce qu'un modèle reçoit : écrits seulement depuis la
+/// fenêtre des réglages. Toute future clé de ce genre commence par l'un de ces préfixes.
+const PROVIDER_BINDING_PREFIXES: [&str; 3] =
+    ["models.custom", "models.dashscope.", "models.provider."];
+
+fn is_provider_binding_key(key: &str) -> bool {
+    PROVIDER_BINDING_PREFIXES.iter().any(|p| key.starts_with(p))
+}
+
+/// Seul réglage que la fenêtre de l'orbe écrit (sa position après un glisser).
+const ORB_POSITION_KEY: &str = "orb.position";
+
+/// Réglages écrits par la fenêtre des réglages ; l'orbe n'écrit que sa position ; la saisie et
+/// la bulle (qui affiche du texte venu d'un modèle) n'écrivent rien.
+fn check_settings_write(window_label: &str, key: &str) -> Result<(), String> {
+    check_settings_key(key)?;
+    if is_provider_binding_key(key) {
+        return check_settings_window(window_label);
+    }
+    if window_label == window::ORB_LABEL && key == ORB_POSITION_KEY {
+        return Ok(());
+    }
+    check_settings_window(window_label)
 }
 
 /// Réglage `app.autostart` : vrai par défaut au premier lancement (spec §11).
@@ -158,9 +267,11 @@ async fn sync_autostart(app: tauri::AppHandle) {
 #[tauri::command]
 async fn set_autostart(
     app: tauri::AppHandle,
+    window: tauri::Window,
     supervisor: State<'_, Supervisor>,
     enabled: bool,
 ) -> Result<(), String> {
+    check_settings_window(window.label())?;
     // Appliquer d'abord : le réglage n'est enregistré que si le système l'a accepté.
     apply_autostart(&app, enabled)?;
     supervisor
@@ -173,15 +284,171 @@ async fn set_autostart(
         .map_err(|e| e.to_string())
 }
 
+/// Coffre partagé entre les commandes Tauri et les requêtes du cerveau.
+struct SharedVault(Arc<dyn Vault>);
+
+/// Après `set`/`delete` : le cerveau invalide son cache (le message ne porte que le nom). Un
+/// cerveau absent n'a rien en cache : il relira la clé à son prochain démarrage.
+async fn notify_secret_changed(supervisor: &Supervisor, entry: String) {
+    if let Err(e) = supervisor
+        .notify("secrets.changed", json!({ "name": entry }))
+        .await
+    {
+        log::debug!("changement de clé non signalé au cerveau : {e}");
+    }
+}
+
+#[tauri::command]
+async fn provider_key_set(
+    window: tauri::Window,
+    vault: State<'_, SharedVault>,
+    supervisor: State<'_, Supervisor>,
+    provider: String,
+    // Effacée à la libération. Tauri ne journalise pas les arguments d'IPC (fonction `tracing`
+    // désactivée ; même activée, la trace ne porte que le nom de la commande).
+    key: Zeroizing<String>,
+) -> Result<(), String> {
+    check_settings_window(window.label())?;
+    let vault = vault.0.clone();
+    let entry = tauri::async_runtime::spawn_blocking(move || {
+        core_api::set_provider_key(vault.as_ref(), &provider, &key)
+    })
+    .await
+    .map_err(|e| e.to_string())??;
+    notify_secret_changed(&supervisor, entry).await;
+    Ok(())
+}
+
+#[tauri::command]
+async fn provider_key_delete(
+    window: tauri::Window,
+    vault: State<'_, SharedVault>,
+    supervisor: State<'_, Supervisor>,
+    provider: String,
+) -> Result<(), String> {
+    check_settings_window(window.label())?;
+    let vault = vault.0.clone();
+    let entry = tauri::async_runtime::spawn_blocking(move || {
+        core_api::delete_provider_key(vault.as_ref(), &provider)
+    })
+    .await
+    .map_err(|e| e.to_string())??;
+    notify_secret_changed(&supervisor, entry).await;
+    Ok(())
+}
+
+#[tauri::command]
+async fn provider_keys_status(
+    vault: State<'_, SharedVault>,
+) -> Result<std::collections::HashMap<String, bool>, String> {
+    let vault = vault.0.clone();
+    tauri::async_runtime::spawn_blocking(move || core_api::provider_keys_status(vault.as_ref()))
+        .await
+        .map_err(|e| e.to_string())
+}
+
+/// Enregistre les fournisseurs personnalisés (points d'accès compatibles OpenAI à clé) choisis
+/// dans l'interface, chacun lié à une origine ; le cœur tient la liste dans son propre fichier.
+/// La clé d'un fournisseur retiré, ou dont l'origine change, est effacée et le cerveau averti.
+#[tauri::command]
+async fn custom_providers_set(
+    window: tauri::Window,
+    core: State<'_, Arc<core_api::CoreApi>>,
+    supervisor: State<'_, Supervisor>,
+    entries: Vec<custom_providers::CustomProvider>,
+) -> Result<Vec<custom_providers::CustomProvider>, String> {
+    check_provider_binding_window(window.label())?;
+    let (entries, removed) = core.save_custom_providers(entries).await?;
+    for entry in removed {
+        notify_secret_changed(&supervisor, entry).await;
+    }
+    Ok(entries)
+}
+
+/// Fournisseurs personnalisés enregistrés (absente : liste indisponible).
+#[tauri::command]
+fn custom_providers_get(
+    core: State<'_, Arc<core_api::CoreApi>>,
+) -> Option<Vec<custom_providers::CustomProvider>> {
+    core.custom_providers()
+}
+
+#[tauri::command]
+async fn custom_provider_key_set(
+    window: tauri::Window,
+    core: State<'_, Arc<core_api::CoreApi>>,
+    supervisor: State<'_, Supervisor>,
+    slug: String,
+    // Effacée à la libération ; jamais renvoyée ni journalisée.
+    key: Zeroizing<String>,
+) -> Result<(), String> {
+    check_provider_binding_window(window.label())?;
+    let entry = core.set_custom_provider_key(&slug, &key).await?;
+    notify_secret_changed(&supervisor, entry).await;
+    Ok(())
+}
+
+#[tauri::command]
+async fn custom_provider_key_delete(
+    window: tauri::Window,
+    core: State<'_, Arc<core_api::CoreApi>>,
+    supervisor: State<'_, Supervisor>,
+    slug: String,
+) -> Result<(), String> {
+    check_provider_binding_window(window.label())?;
+    let entry = core.delete_custom_provider_key(&slug).await?;
+    notify_secret_changed(&supervisor, entry).await;
+    Ok(())
+}
+
+/// Choisit le point d'accès DashScope parmi les points d'accès officiels ; le cerveau relit la
+/// clé et l'origine qui lui est liée.
+#[tauri::command]
+async fn dashscope_endpoint_set(
+    window: tauri::Window,
+    core: State<'_, Arc<core_api::CoreApi>>,
+    supervisor: State<'_, Supervisor>,
+    url: String,
+) -> Result<String, String> {
+    check_provider_binding_window(window.label())?;
+    let origin = core.save_dashscope_endpoint(url).await?;
+    if let Some(entry) = ifa_vault::provider_key_entry("dashscope") {
+        notify_secret_changed(&supervisor, entry).await;
+    }
+    Ok(origin)
+}
+
+/// Origine du point d'accès DashScope (absente : réglage indisponible).
+#[tauri::command]
+fn dashscope_endpoint_get(core: State<'_, Arc<core_api::CoreApi>>) -> Option<String> {
+    core.dashscope_origin()
+}
+
+/// Présence de la clé de chaque fournisseur personnalisé, jamais sa valeur.
+#[tauri::command]
+async fn custom_provider_keys_status(
+    window: tauri::Window,
+    core: State<'_, Arc<core_api::CoreApi>>,
+) -> Result<std::collections::HashMap<String, bool>, String> {
+    check_provider_binding_window(window.label())?;
+    let core = core.inner().clone();
+    tauri::async_runtime::spawn_blocking(move || core.custom_provider_keys_status())
+        .await
+        .map_err(|e| e.to_string())
+}
+
 #[cfg_attr(mobile, tauri::mobile_entry_point)]
 pub fn run() {
     let app = tauri::Builder::default()
         // En premier : une seconde instance ne doit rien démarrer (ni coffre, ni cerveau).
         .plugin(tauri_plugin_single_instance::init(|app, _args, _cwd| {
-            if let Some(window) = app.get_webview_window("orb") {
+            if let Some(window) = app.get_webview_window(window::ORB_LABEL) {
                 let _ = window.set_focus();
             }
         }))
+        // Cibles par défaut (sortie standard + fichier du dossier de journaux), niveau Info.
+        // Aucun argument d'IPC n'y passe : Tauri ne les journalise pas. Le stderr du cerveau y est
+        // relayé (`ifa::brain`), d'où le masquage des secrets côté cerveau.
         .plugin(
             tauri_plugin_log::Builder::new()
                 .level(log::LevelFilter::Info)
@@ -191,29 +458,99 @@ pub fn run() {
             MacosLauncher::LaunchAgent,
             None,
         ))
+        // Raccourcis globaux : `RegisterEventHotKey` sur macOS, sans autorisation système. Un seul
+        // enregistrement du greffon ; chaque raccourci (saisie, pousser-pour-parler) porte son
+        // propre traitement. Les commandes JavaScript du greffon ne sont pas autorisées.
+        .plugin(tauri_plugin_global_shortcut::Builder::new().build())
         .setup(|app| {
             let handle = app.handle().clone();
-            let db_path = app.path().app_data_dir()?.join(DB_FILE);
+            let data_dir = app.path().app_data_dir()?;
+            let db_path = data_dir.join(DB_FILE);
+            let models_dir = data_dir.join(MODELS_DIR);
+            let hardware: Arc<dyn ifa_platform::HardwareProbe> =
+                Arc::from(ifa_platform::default_hardware());
             let cmd = brain_command(&handle)?;
+            let vault: Arc<dyn Vault> = Arc::new(KeyringVault::with_service(KEYCHAIN_SERVICE));
+            // Liste des applications interdites chargée avant tout appel du cerveau.
+            let core = Arc::new(
+                core_api::CoreApi::with_platform(
+                    vault.clone(),
+                    Arc::from(ifa_platform::default_system()),
+                    Arc::from(ifa_platform::default_biometric()),
+                    hardware.clone(),
+                )
+                .with_denied_apps_file(data_dir.join(denied_apps::FILE_NAME))
+                .with_custom_providers_file(data_dir.join(custom_providers::FILE_NAME))
+                .with_dashscope_file(data_dir.join(endpoints::DASHSCOPE_FILE_NAME)),
+            );
+            {
+                let handle = handle.clone();
+                // Charge utile relayée telle quelle (l'interface la valide).
+                core.set_ui_sink(Box::new(move |kind, ev| {
+                    let _ = handle.emit(kind.event_name(), ev);
+                }));
+            }
             let config = SupervisorConfig {
-                init: Some(db_init(db_path)),
+                init: Some(db_init(db_path, models_dir, hardware)),
+                inbound: Some(core.clone()),
                 ..SupervisorConfig::default()
             };
+            app.manage(SharedVault(vault));
+            let turns = core.clone();
+            app.manage(core);
             // Supervisor::spawn a besoin du runtime tokio de Tauri.
             let autostart_synced = Arc::new(AtomicBool::new(false));
+            app.manage(agent::TextShortcut::default());
+            if let Err(e) = agent::register_text_shortcut(&handle, agent::DEFAULT_TEXT_SHORTCUT) {
+                log::warn!("raccourci de saisie non enregistré : {e}");
+            }
             let supervisor = tauri::async_runtime::block_on(async move {
                 Supervisor::spawn(cmd, config, move |status| {
                     log::info!("brain-status {status:?}");
                     let _ = handle.emit("brain-status", &status);
+                    // A brain that is not ready runs no turn: "Fa, stop" has nothing to cancel.
+                    if !matches!(status, BrainStatus::Ready) {
+                        turns.reset_turns();
+                    }
                     // Une seule fois, au premier état prêt (pas à chaque redémarrage du cerveau).
                     if matches!(status, BrainStatus::Ready)
                         && !autostart_synced.swap(true, Ordering::SeqCst)
                     {
                         tauri::async_runtime::spawn(sync_autostart(handle.clone()));
+                        tauri::async_runtime::spawn(agent::sync_on_ready(handle.clone()));
+                        tauri::async_runtime::spawn(voice_cmd::apply_voice_settings(
+                            handle.clone(),
+                        ));
                     }
                 })
             });
             app.manage(supervisor);
+
+            // Voix : modèles dans <données de l'app>/models ; ONNX Runtime dans Frameworks/
+            // du bundle, sinon à côté des modèles (développement).
+            let frameworks = std::env::current_exe()
+                .ok()
+                .and_then(|exe| Some(exe.parent()?.parent()?.join("Frameworks")));
+            let backend =
+                SystemBackend::new(voice::models_dir(&data_dir), frameworks, KEYCHAIN_SERVICE);
+            let hub = voice_cmd::create_hub(app.handle(), Arc::new(backend));
+            app.manage(hub.clone());
+            // Réponses du cerveau (`voice.reply`) lues par la voix.
+            {
+                let handle = app.handle().clone();
+                app.state::<Arc<core_api::CoreApi>>()
+                    .set_voice_sink(Box::new(move |text| {
+                        if let Some(hub) = handle.try_state::<VoiceHub>() {
+                            if let Err(e) = hub.say(text) {
+                                log::warn!("réponse vocale non prononcée : {e}");
+                            }
+                        }
+                    }));
+            }
+            app.manage(voice_cmd::PttShortcut::default());
+            hub.start();
+            voice_cmd::register_default_shortcut(app.handle());
+
             app.manage(window::OrbPlaced::default());
             window::show_orb_after(app.handle(), Duration::from_secs(3));
             Ok(())
@@ -223,13 +560,65 @@ pub fn run() {
             settings_get,
             settings_set,
             set_autostart,
-            window::orb_place
+            provider_key_set,
+            provider_key_delete,
+            provider_keys_status,
+            agent::agent_ask,
+            agent::agent_confirm,
+            agent::agent_cancel,
+            agent::agent_undo,
+            agent::agent_shortcut_set,
+            agent::models_status,
+            agent::models_catalog,
+            agent::models_local_library,
+            agent::models_local_download,
+            agent::models_local_cancel,
+            agent::models_local_delete,
+            agent::usage_summary,
+            agent::ask_hide,
+            agent::bubble_show,
+            agent::bubble_hide,
+            agent::settings_open,
+            denied_apps_set,
+            denied_apps_get,
+            custom_providers_set,
+            custom_providers_get,
+            custom_provider_key_set,
+            custom_provider_key_delete,
+            custom_provider_keys_status,
+            dashscope_endpoint_set,
+            dashscope_endpoint_get,
+            window::orb_place,
+            window::orb_position,
+            voice_cmd::voice_status,
+            voice_cmd::voice_enroll_start,
+            voice_cmd::voice_enroll_finish,
+            voice_cmd::voice_enroll_cancel,
+            voice_cmd::voice_say,
+            voice_cmd::voice_list_voices,
+            voice_cmd::voice_set_voice,
+            voice_cmd::voice_retry_mic,
+            voice_cmd::voice_set_ptt_shortcut,
+            voice_cmd::voice_open_enroll,
+            voice_cmd::voice_open_mic_settings
         ])
+        // Fermer la fenêtre d'enrôlement l'annule (la voix repart avec l'ancienne empreinte).
+        .on_window_event(|window, event| {
+            if window.label() == voice::ENROLL_WINDOW && matches!(event, WindowEvent::Destroyed) {
+                if let Some(hub) = window.app_handle().try_state::<VoiceHub>() {
+                    hub.enroll_cancel();
+                }
+            }
+        })
         .build(tauri::generate_context!())
         .expect("échec du démarrage de l'application");
 
     app.run(|app, event| {
         if let RunEvent::Exit = event {
+            // Fil principal : l'arrêt de la voix n'y attend le moteur que brièvement.
+            if let Some(hub) = app.try_state::<VoiceHub>() {
+                hub.shutdown();
+            }
             if let Some(supervisor) = app.try_state::<Supervisor>() {
                 tauri::async_runtime::block_on(async {
                     let _ =
@@ -253,6 +642,268 @@ mod tests {
     fn autostart_respects_stored_choice() {
         assert!(!resolve_autostart(Some(false)));
         assert!(resolve_autostart(Some(true)));
+    }
+
+    #[test]
+    fn reserved_keys_are_refused_by_settings_set() {
+        assert!(check_settings_key(DENIED_APPS_KEY).is_err());
+        assert!(check_settings_key(agent::TEXT_SHORTCUT_KEY).is_err());
+        assert!(check_settings_key(voice::PTT_SHORTCUT_KEY).is_err());
+        assert!(check_settings_key("app.autostart").is_ok());
+    }
+
+    #[test]
+    fn custom_providers_only_from_settings_window() {
+        assert!(check_provider_binding_window("settings").is_ok());
+        for label in ["orb", "bubble", "ask", "Settings", ""] {
+            assert!(check_provider_binding_window(label).is_err(), "{label}");
+        }
+    }
+
+    #[test]
+    fn provider_binding_settings_only_from_settings_window() {
+        for key in [
+            "models.custom",
+            "models.dashscope.base_url",
+            "models.provider.x",
+        ] {
+            assert!(check_settings_write("settings", key).is_ok(), "{key}");
+            for label in ["orb", "bubble", "ask"] {
+                assert!(check_settings_write(label, key).is_err(), "{label} {key}");
+            }
+        }
+        assert!(check_settings_write("settings", "models.roles").is_ok());
+        assert!(check_settings_write("settings", "legba.denied_apps").is_err());
+    }
+
+    #[test]
+    fn orb_writes_only_its_position_and_other_windows_nothing() {
+        assert!(check_settings_write("orb", ORB_POSITION_KEY).is_ok());
+        assert!(check_settings_write("orb", "models.roles").is_err());
+        for label in ["bubble", "ask", ""] {
+            assert!(
+                check_settings_write(label, "models.roles").is_err(),
+                "{label}"
+            );
+            assert!(
+                check_settings_write(label, ORB_POSITION_KEY).is_err(),
+                "{label}"
+            );
+        }
+    }
+
+    #[test]
+    fn denied_apps_set_only_from_settings_window() {
+        assert!(check_denied_apps_window("settings").is_ok());
+        for label in ["orb", "bubble", "ask", "main", ""] {
+            assert!(check_denied_apps_window(label).is_err(), "{label}");
+        }
+    }
+
+    /// Fichiers de capacités : (fichier, fenêtres, permissions).
+    fn capabilities() -> Vec<(PathBuf, Vec<String>, Vec<String>)> {
+        let dir = Path::new(env!("CARGO_MANIFEST_DIR")).join("capabilities");
+        let mut out = Vec::new();
+        for entry in std::fs::read_dir(&dir).unwrap() {
+            let path = entry.unwrap().path();
+            if path.extension().and_then(|e| e.to_str()) != Some("json") {
+                continue;
+            }
+            let cap: Value = serde_json::from_str(&std::fs::read_to_string(&path).unwrap())
+                .unwrap_or_else(|e| panic!("{}: {e}", path.display()));
+            assert!(
+                cap.get("remote").is_none(),
+                "{}: aucune origine distante",
+                path.display()
+            );
+            let strings = |key: &str| -> Vec<String> {
+                cap[key]
+                    .as_array()
+                    .unwrap_or_else(|| panic!("{}: pas de {key}", path.display()))
+                    .iter()
+                    .map(|p| {
+                        p.as_str()
+                            .unwrap_or_else(|| panic!("{}: {key} non textuel", path.display()))
+                            .to_string()
+                    })
+                    .collect()
+            };
+            let (windows, perms) = (strings("windows"), strings("permissions"));
+            out.push((path, windows, perms));
+        }
+        out
+    }
+
+    /// Commandes déclarées dans `build.rs` (liste `COMMANDS`).
+    fn declared_commands() -> Vec<String> {
+        let build = std::fs::read_to_string(Path::new(env!("CARGO_MANIFEST_DIR")).join("build.rs"))
+            .unwrap();
+        let start = build.find("COMMANDS: &[&str] = &[").unwrap();
+        let end = start + build[start..].find("];").unwrap();
+        build[start..end]
+            .split('"')
+            .skip(1)
+            .step_by(2)
+            .map(String::from)
+            .collect()
+    }
+
+    /// Chaque fenêtre ne reçoit que ce qu'elle utilise : jamais d'ensemble par défaut, jamais
+    /// d'émission d'événements depuis l'interface, une fenêtre par fichier ; seule la fenêtre
+    /// d'enrôlement peut enregistrer une empreinte et seuls les réglages en modifient.
+    #[test]
+    fn capabilities_grant_each_window_only_what_it_uses() {
+        let listen = ["core:event:allow-listen", "core:event:allow-unlisten"];
+        let drag = "core:window:allow-start-dragging";
+        let cmds = |names: &[&str]| -> Vec<String> {
+            names
+                .iter()
+                .map(|n| format!("allow-{}", n.replace('_', "-")))
+                .collect()
+        };
+        let with = |base: &[&str], names: &[&str]| -> Vec<String> {
+            let mut v: Vec<String> = base.iter().map(|s| s.to_string()).collect();
+            v.extend(cmds(names));
+            v
+        };
+        let expected: std::collections::HashMap<&str, Vec<String>> = [
+            (
+                "orb",
+                with(
+                    &[listen[0], listen[1], drag],
+                    &[
+                        "brain_status",
+                        "settings_get",
+                        "settings_set",
+                        "orb_place",
+                        "orb_position",
+                        "settings_open",
+                    ],
+                ),
+            ),
+            ("ask", with(&listen, &["agent_ask", "ask_hide"])),
+            (
+                "bubble",
+                with(
+                    &listen,
+                    &[
+                        "brain_status",
+                        "settings_get",
+                        "agent_confirm",
+                        "agent_cancel",
+                        "agent_undo",
+                        "bubble_show",
+                        "bubble_hide",
+                    ],
+                ),
+            ),
+            (
+                "settings",
+                with(
+                    &[listen[0], listen[1], drag],
+                    &[
+                        "settings_get",
+                        "settings_set",
+                        "set_autostart",
+                        "provider_key_set",
+                        "provider_key_delete",
+                        "provider_keys_status",
+                        "agent_shortcut_set",
+                        "models_status",
+                        "models_catalog",
+                        "models_local_library",
+                        "models_local_download",
+                        "models_local_cancel",
+                        "models_local_delete",
+                        "usage_summary",
+                        "denied_apps_set",
+                        "denied_apps_get",
+                        "custom_providers_set",
+                        "custom_providers_get",
+                        "custom_provider_key_set",
+                        "custom_provider_key_delete",
+                        "custom_provider_keys_status",
+                        "dashscope_endpoint_set",
+                        "dashscope_endpoint_get",
+                        "voice_status",
+                        "voice_list_voices",
+                        "voice_set_voice",
+                        "voice_say",
+                        "voice_retry_mic",
+                        "voice_set_ptt_shortcut",
+                        "voice_open_enroll",
+                        "voice_open_mic_settings",
+                    ],
+                ),
+            ),
+            (
+                "enroll",
+                with(
+                    &[listen[0], listen[1], "core:window:allow-close"],
+                    &[
+                        "voice_enroll_start",
+                        "voice_enroll_finish",
+                        "voice_enroll_cancel",
+                        "voice_open_mic_settings",
+                    ],
+                ),
+            ),
+        ]
+        .into_iter()
+        .collect();
+
+        let mut seen = std::collections::HashMap::new();
+        for (path, windows, perms) in capabilities() {
+            for p in &perms {
+                assert!(
+                    !p.ends_with(":default") && p != "core:default",
+                    "{}: {p}",
+                    path.display()
+                );
+                assert!(!p.contains("allow-emit"), "{}: {p}", path.display());
+            }
+            if perms.iter().any(|p| p.starts_with("allow-voice-enroll-")) {
+                assert_eq!(
+                    windows,
+                    [voice::ENROLL_WINDOW],
+                    "commandes d'enrôlement hors de sa fenêtre"
+                );
+            }
+            for w in windows {
+                assert!(
+                    seen.insert(w.clone(), perms.clone()).is_none(),
+                    "{w} dans deux fichiers"
+                );
+            }
+        }
+        assert_eq!(seen.len(), expected.len(), "{seen:?}");
+        for (w, want) in &expected {
+            let mut got = seen[*w].clone();
+            got.sort();
+            let mut want = want.clone();
+            want.sort();
+            assert_eq!(got, want, "{w}");
+        }
+
+        // Chaque commande déclarée est accordée à au moins une fenêtre, et seules des commandes
+        // déclarées sont accordées.
+        let declared: Vec<String> = cmds(
+            &declared_commands()
+                .iter()
+                .map(String::as_str)
+                .collect::<Vec<_>>(),
+        );
+        let granted: std::collections::HashSet<&String> = seen
+            .values()
+            .flatten()
+            .filter(|p| p.starts_with("allow-"))
+            .collect();
+        for d in &declared {
+            assert!(granted.contains(d), "{d} accordée à aucune fenêtre");
+        }
+        for g in granted {
+            assert!(declared.contains(g), "{g} non déclarée dans build.rs");
+        }
     }
 
     #[test]

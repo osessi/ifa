@@ -1,0 +1,17 @@
+{
+  "$schema": "../gen/schemas/desktop-schema.json",
+  "identifier": "enroll",
+  "description": "Enregistrement de la voix : seule fenêtre autorisée à enregistrer une empreinte.",
+  "windows": [
+    "enroll"
+  ],
+  "permissions": [
+    "core:event:allow-listen",
+    "core:event:allow-unlisten",
+    "core:window:allow-close",
+    "allow-voice-enroll-start",
+    "allow-voice-enroll-finish",
+    "allow-voice-enroll-cancel",
+    "allow-voice-open-mic-settings"
+  ]
+}

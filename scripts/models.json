@@ -1,0 +1,96 @@
+[
+  {
+    "id": "onnxruntime-osx-x86_64-1.23.2",
+    "url": "https://github.com/microsoft/onnxruntime/releases/download/v1.23.2/onnxruntime-osx-x86_64-1.23.2.tgz",
+    "sha256": "d10359e16347b57d9959f7e80a225a5b4a66ed7d7e007274a15cae86836485a6",
+    "license": "MIT",
+    "file": "libonnxruntime.1.23.2.dylib",
+    "runtime": true,
+    "arch": "x64",
+    "extract": "onnxruntime-osx-x86_64-1.23.2/lib/libonnxruntime.1.23.2.dylib",
+    "fileSha256": "8c9c78de65ea3786f987c0d980e9c1b13a3a5fbc6b3e2965ba05b450e6e4c054"
+  },
+  {
+    "id": "onnxruntime-osx-arm64-1.23.2",
+    "url": "https://github.com/microsoft/onnxruntime/releases/download/v1.23.2/onnxruntime-osx-arm64-1.23.2.tgz",
+    "sha256": "b4d513ab2b26f088c66891dbbc1408166708773d7cc4163de7bdca0e9bbb7856",
+    "license": "MIT",
+    "file": "libonnxruntime.1.23.2.dylib",
+    "runtime": true,
+    "arch": "arm64",
+    "extract": "onnxruntime-osx-arm64-1.23.2/lib/libonnxruntime.1.23.2.dylib",
+    "fileSha256": "d306d2bc768540766c7ed8a1e0ff05d2870c77a934ebeee4a7bafa1b732ef299"
+  },
+  {
+    "id": "silero_vad",
+    "url": "https://github.com/snakers4/silero-vad/raw/v6.2/src/silero_vad/data/silero_vad.onnx",
+    "sha256": "1a153a22f4509e292a94e67d6f9b85e8deb25b4988682b7e174c65279d8788e3",
+    "license": "MIT",
+    "file": "silero_vad.onnx"
+  },
+  {
+    "id": "wespeaker_resnet34",
+    "url": "https://github.com/k2-fsa/sherpa-onnx/releases/download/speaker-recongition-models/wespeaker_en_voxceleb_resnet34.onnx",
+    "sha256": "5ef208a9da1453335308a6b6f4e6dfbd7e183a38b604de0a57664f45d257fe94",
+    "license": "CC-BY-4.0",
+    "file": "wespeaker_en_voxceleb_resnet34.onnx"
+  },
+  {
+    "id": "whisper_small_q5_1",
+    "url": "https://huggingface.co/ggerganov/whisper.cpp/resolve/5359861c739e955e79d9a303bcbc70fb988958b1/ggml-small-q5_1.bin",
+    "sha256": "ae85e4a935d7a567bd102fe55afc16bb595bdb618e11b2fc7591bc08120411bb",
+    "license": "MIT",
+    "file": "ggml-small-q5_1.bin"
+  },
+  {
+    "id": "whisper_base",
+    "url": "https://huggingface.co/ggerganov/whisper.cpp/resolve/5359861c739e955e79d9a303bcbc70fb988958b1/ggml-base.bin",
+    "sha256": "60ed5bc3dd14eea856493d334349b405782ddcaf0028d4b5df4088345fba2efe",
+    "license": "MIT",
+    "file": "ggml-base.bin"
+  },
+  {
+    "id": "qwen3-1.7b-q4km",
+    "group": "llm",
+    "label": "Qwen3 1.7B",
+    "tier": [
+      "cpu-s",
+      "metal-s"
+    ],
+    "repo": "unsloth/Qwen3-1.7B-GGUF",
+    "revision": "d7f544eead698dbd1f15126ef60b45a1e1933222",
+    "file": "Qwen3-1.7B-Q4_K_M.gguf",
+    "sha256": "b139949c5bd74937ad8ed8c8cf3d9ffb1e99c866c823204dc42c0d91fa181897",
+    "sizeBytes": 1107409472,
+    "license": "Apache-2.0"
+  },
+  {
+    "id": "qwen3-4b-instruct-2507-q4km",
+    "group": "llm",
+    "label": "Qwen3 4B Instruct 2507",
+    "tier": [
+      "cpu-m",
+      "metal-m"
+    ],
+    "repo": "unsloth/Qwen3-4B-Instruct-2507-GGUF",
+    "revision": "a06e946bb6b655725eafa393f4a9745d460374c9",
+    "file": "Qwen3-4B-Instruct-2507-Q4_K_M.gguf",
+    "sha256": "3605803b982cb64aead44f6c1b2ae36e3acdb41d8e46c8a94c6533bc4c67e597",
+    "sizeBytes": 2497281120,
+    "license": "Apache-2.0"
+  },
+  {
+    "id": "qwen3-8b-q4km",
+    "group": "llm",
+    "label": "Qwen3 8B",
+    "tier": [
+      "metal-l"
+    ],
+    "repo": "Qwen/Qwen3-8B-GGUF",
+    "revision": "7c41481f57cb95916b40956ab2f0b139b296d974",
+    "file": "Qwen3-8B-Q4_K_M.gguf",
+    "sha256": "d98cdcbd03e17ce47681435b5150e34c1417f50b5c0019dd560e4882c5745785",
+    "sizeBytes": 5027783488,
+    "license": "Apache-2.0"
+  }
+]

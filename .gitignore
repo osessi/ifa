@@ -6,3 +6,5 @@ dist
 .turbo
 apps/desktop/src-tauri/binaries
 /spikes/
+__pycache__/
+.DS_Store

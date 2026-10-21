@@ -86,20 +86,26 @@ function Sphere({ state }: { state: OrbState }) {
 interface OrbProps {
   state: OrbState;
   label: string;
+  hint: string;
   onDragStart: () => void;
+  onContextMenu: () => void;
 }
 
 /** The orb: a draggable transparent canvas. Renders on demand unless the state is active. */
-export function Orb({ state, label, onDragStart }: OrbProps) {
+export function Orb({ state, label, hint, onDragStart, onContextMenu }: OrbProps) {
   return (
     <div
       className="orb"
       role="img"
       aria-label={label}
-      title={label}
+      title={`${label}\n${hint}`}
       data-orb-state={state}
       onMouseDown={(e) => {
         if (e.button === 0) onDragStart();
+      }}
+      onContextMenu={(e) => {
+        e.preventDefault();
+        onContextMenu();
       }}
     >
       <Canvas

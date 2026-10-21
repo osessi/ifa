@@ -40,4 +40,13 @@ impl Vault for MemoryVault {
         map.insert(name.to_owned(), value.to_vec());
         Ok(())
     }
+
+    fn delete(&self, name: &str) -> Result<(), VaultError> {
+        let mut map = self
+            .entries
+            .lock()
+            .map_err(|_| VaultError::Backend("verrou empoisonné".into()))?;
+        map.remove(name);
+        Ok(())
+    }
 }

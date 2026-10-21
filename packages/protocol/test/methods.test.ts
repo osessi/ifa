@@ -1,5 +1,5 @@
 import { describe, expect, it } from 'vitest';
-import { methods } from '../src/index';
+import { MAX_UTTERANCE_CHARS, brainNotifications, methods } from '../src/index';
 
 describe('methods', () => {
   it('brain_init_requires_64_hex_key', () => {
@@ -24,5 +24,21 @@ describe('methods', () => {
     expect(methods['settings.get'].result.safeParse({ value: null }).success).toBe(true);
     expect(methods['settings.set'].params.safeParse({ key: 'k', value: { a: 1 } }).success).toBe(true);
     expect(methods['settings.get'].params.safeParse({}).success).toBe(false);
+  });
+
+  it('voice.utterance takes text, lang and a millisecond timestamp, nothing else', () => {
+    const p = methods['voice.utterance'].params;
+    expect(p.safeParse({ text: 'quelle heure est-il ?', lang: 'fr', at: 1 }).success).toBe(true);
+    expect(p.safeParse({ text: 'x', lang: 'fr', at: 1.5 }).success).toBe(false);
+    expect(p.safeParse({ text: 'x', lang: '', at: 1 }).success).toBe(false);
+    expect(p.safeParse({ text: 'x'.repeat(MAX_UTTERANCE_CHARS + 1), lang: 'fr', at: 1 }).success).toBe(false);
+    expect(p.safeParse({ text: 'x', lang: 'fr', at: 1, score: 0.9 }).success).toBe(false);
+  });
+
+  it('voice.reply carries only the text to speak', () => {
+    const p = brainNotifications['voice.reply'].params;
+    expect(p.safeParse({ text: 'Tu as dit : bonjour' }).success).toBe(true);
+    expect(p.safeParse({}).success).toBe(false);
+    expect(p.safeParse({ text: 1 }).success).toBe(false);
   });
 });
