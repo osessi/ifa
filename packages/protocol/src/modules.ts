@@ -18,6 +18,8 @@ export type ModulePermissions = z.infer<typeof modulePermissionsSchema>;
 
 const nameSchema = z.string().min(1).max(60);
 const LOOPBACK = new Set(['127.0.0.1', '[::1]', 'localhost']);
+// The protocol package builds without DOM or Node typings; URL exists in every runtime it ships to.
+const UrlCtor = (globalThis as unknown as { URL: new (s: string) => { protocol: string; hostname: string } }).URL;
 
 /** What the owner fills in to add a module; never holds a secret value (only names). */
 export const moduleDraftSchema = z.discriminatedUnion('kind', [
@@ -57,7 +59,7 @@ export const moduleDraftSchema = z.discriminatedUnion('kind', [
     })
     .refine(
       (d) => {
-        const u = new URL(d.url);
+        const u = new UrlCtor(d.url);
         return u.protocol === 'https:' || (d.local && u.protocol === 'http:' && LOOPBACK.has(u.hostname));
       },
       { message: 'https only (http only for a local loopback server)', path: ['url'] },
