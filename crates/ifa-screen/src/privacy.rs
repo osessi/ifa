@@ -1124,6 +1124,15 @@ const SENSITIVE_ACCOUNT_PATHS: [(&str, &str); 2] = [
 /// settings: `#settings/fwdandpop`…).
 const SENSITIVE_ACCOUNT_FRAGMENTS: [(&str, &str); 1] = [("mail.google.com", "settings")];
 
+/// `host` (or a parent of it) holds Google account control pages ([`is_account_page`]): no
+/// standing send grant may cover it.
+pub fn is_account_host(host: &str) -> bool {
+    SENSITIVE_ACCOUNT_HOSTS
+        .iter()
+        .chain(SENSITIVE_ACCOUNT_PATHS.iter().map(|(h, _)| h))
+        .any(|h| host_matches(host, h))
+}
+
 /// Pages de mots de passe, d'historique et d'extensions :
 /// `chrome|brave|edge|vivaldi|opera|arc://password-manager|history|wallet`,
 /// `…://settings/…/passwords|autofill|payments|addresses|passkeys|personalinfo`,

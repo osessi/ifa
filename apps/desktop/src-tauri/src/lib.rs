@@ -10,6 +10,7 @@ pub mod custom_providers;
 pub mod denied_apps;
 pub mod denied_sites;
 pub mod endpoints;
+pub mod grants;
 pub mod protected;
 pub mod screen_api;
 pub mod voice;
@@ -607,6 +608,40 @@ fn screen_fill_answer(
     core.screen().answer_fill(&request_id, value)
 }
 
+/// The owner's click on a standing send grant card (`false`: refused); Touch ID follows in the
+/// core. An approval too soon after the card or during synthetic input is refused (card kept).
+#[tauri::command]
+fn send_grant_answer(
+    window: tauri::Window,
+    core: State<'_, Arc<core_api::CoreApi>>,
+    request_id: String,
+    approved: bool,
+) -> Result<bool, String> {
+    check_screen_stop_window(window.label())?;
+    core.screen().answer_grant(&request_id, approved)
+}
+
+/// Standing send grants (no recipient, no text; absent: index unavailable). Settings only.
+#[tauri::command]
+fn send_grants_list(
+    window: tauri::Window,
+    core: State<'_, Arc<core_api::CoreApi>>,
+) -> Result<Option<Vec<grants::GrantIndexEntry>>, String> {
+    check_settings_window(window.label())?;
+    Ok(core.screen().send_grants())
+}
+
+/// « Retirer » in the settings: the grant is deleted from the vault and the index.
+#[tauri::command]
+async fn send_grant_revoke(
+    window: tauri::Window,
+    core: State<'_, Arc<core_api::CoreApi>>,
+    automation_id: String,
+) -> Result<(), String> {
+    check_settings_window(window.label())?;
+    core.screen().revoke_send_grant(&automation_id).await
+}
+
 /// Only the bubble shows the Stop button of a screen session.
 fn check_screen_stop_window(label: &str) -> Result<(), String> {
     agent::check_window(label, &[agent::BUBBLE_LABEL])
@@ -679,7 +714,8 @@ pub fn run() {
                         Arc::from(ifa_screen::default_requester()),
                     )
                     .with_denied_sites_file(data_dir.join(denied_sites::FILE_NAME))
-                    .with_credentials_file(data_dir.join(credentials::FILE_NAME)),
+                    .with_credentials_file(data_dir.join(credentials::FILE_NAME))
+                    .with_grants_file(data_dir.join(grants::FILE_NAME)),
                 )
                 // Event-driven, only while the brain watches a source; never a prompt.
                 .with_banners(
@@ -810,6 +846,9 @@ pub fn run() {
             credential_delete,
             credentials_list,
             screen_fill_answer,
+            send_grant_answer,
+            send_grants_list,
+            send_grant_revoke,
             window::orb_place,
             window::orb_position,
             voice_cmd::voice_status,
@@ -1059,6 +1098,7 @@ mod tests {
                         "bubble_hide",
                         "screen_stop",
                         "screen_fill_answer",
+                        "send_grant_answer",
                     ],
                 ),
             ),
@@ -1098,6 +1138,8 @@ mod tests {
                         "credential_set",
                         "credential_delete",
                         "credentials_list",
+                        "send_grants_list",
+                        "send_grant_revoke",
                         "voice_status",
                         "voice_list_voices",
                         "voice_set_voice",

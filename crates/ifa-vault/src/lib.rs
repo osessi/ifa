@@ -94,6 +94,17 @@ pub fn credential_entry(host: &str, account: &str) -> Option<String> {
     Some(format!("credential:{host}:{hex}"))
 }
 
+/// Vault entry of the standing send grant of automation `automation_id`
+/// (`^[A-Za-z0-9_-]{1,64}$`): `send-grant:<automationId>`. `None` if the id is malformed.
+/// Never served by `secrets.get`.
+pub fn send_grant_entry(automation_id: &str) -> Option<String> {
+    ((1..=64).contains(&automation_id.len())
+        && automation_id
+            .bytes()
+            .all(|b| b.is_ascii_alphanumeric() || b == b'_' || b == b'-'))
+    .then(|| format!("send-grant:{automation_id}"))
+}
+
 /// Rend la clé de la base, en la créant au premier lancement.
 /// Ne régénère jamais une clé si la base existe déjà.
 pub fn get_or_create_db_key(vault: &dyn Vault, db_exists: bool) -> Result<[u8; 32], DbKeyError> {
@@ -164,6 +175,17 @@ mod tests {
             ("ex.com", ""),
         ] {
             assert_eq!(credential_entry(host, account), None, "{host} {account}");
+        }
+    }
+
+    #[test]
+    fn send_grant_entry_shape() {
+        assert_eq!(
+            send_grant_entry("auto_1-x").as_deref(),
+            Some("send-grant:auto_1-x")
+        );
+        for bad in ["", "a b", "a:b", "é", &"a".repeat(65)] {
+            assert_eq!(send_grant_entry(bad), None, "{bad:?}");
         }
     }
 

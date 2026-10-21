@@ -16,6 +16,7 @@
     "allow-bubble-show",
     "allow-bubble-hide",
     "allow-screen-stop",
-    "allow-screen-fill-answer"
+    "allow-screen-fill-answer",
+    "allow-send-grant-answer"
   ]
 }

@@ -107,6 +107,18 @@ describe('reduceScreen', () => {
     expect(s.screen.fill).toBeNull();
   });
 
+  it('opens and closes the standing send grant card', () => {
+    let s = run([ready, { kind: 'grant_request', turnId: T, requestId: 'g1', text: 'Envoyer automatiquement « Bonjour » à Maman' }]);
+    expect(s.screen.grant).toEqual({ requestId: 'g1', text: 'Envoyer automatiquement « Bonjour » à Maman' });
+    expect(bubbleVisible(s)).toBe(true);
+    // Not a Legba card: nothing the voice hint or a spoken answer could attach to.
+    expect(s.confirm).toBeNull();
+    s = reduceAgent(s, { kind: 'grant_closed', turnId: T, requestId: 'other' });
+    expect(s.screen.grant).not.toBeNull();
+    s = reduceAgent(s, { kind: 'grant_closed', turnId: T, requestId: 'g1' });
+    expect(s.screen.grant).toBeNull();
+  });
+
   it('tracks synthetic input; the core refusal keeps the card', () => {
     let s = run([ready, { kind: 'screen', turnId: T, state: 'started' }, { kind: 'screen_input', turnId: T, active: true }]);
     expect(s.screen.input).toBe(true);

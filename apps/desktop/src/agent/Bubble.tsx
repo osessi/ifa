@@ -308,7 +308,7 @@ export function Bubble() {
   const inputBusy = useInputBusy(ui.screen.input);
 
   // Masquage automatique.
-  const armed = visible && ui.hideArmed && !hover && ui.confirm === null && ui.undo === null && ui.screen.fill === null;
+  const armed = visible && ui.hideArmed && !hover && ui.confirm === null && ui.undo === null && ui.screen.fill === null && ui.screen.grant === null;
   useEffect(() => {
     if (!armed) return;
     const timer = window.setTimeout(() => dispatch({ kind: 'ui:dismiss' }), HIDE_AFTER_MS);

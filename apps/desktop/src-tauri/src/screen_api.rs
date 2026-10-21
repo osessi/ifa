@@ -154,7 +154,7 @@ pub(crate) struct SnapshotMeta {
     pub(crate) inner: u64,
     pub(crate) app: AppInfo,
     /// Front window observed, and its title (shown on send cards).
-    window_id: Option<u32>,
+    pub(crate) window_id: Option<u32>,
     window_title: Option<String>,
     /// Page address as the window source read it, for credentials bound to its exact host.
     pub(crate) web_url: ifa_screen::WebUrl,
@@ -162,6 +162,8 @@ pub(crate) struct SnapshotMeta {
     pub(crate) nodes: Vec<AxNode>,
     /// Masked image sent to the brain, for the confirmation preview.
     image: Option<PreparedImage>,
+    /// The tree was cut to its budget: some elements are not in `nodes`.
+    pub(crate) ax_truncated: bool,
 }
 
 /// The running session, used on a blocking thread.
@@ -173,6 +175,8 @@ pub(crate) struct Active {
     pub(crate) snapshot: Option<SnapshotMeta>,
     /// Texts the core typed through `screen.act`, per window: shown on send cards.
     typed: TypedLog,
+    /// The standing send grant of the automation run that started the session (Task 13).
+    pub(crate) grant: Option<crate::grants::SessionGrant>,
 }
 
 /// Texts the core typed, per window id (at most [`TYPED_WINDOWS_KEPT`] windows). Never fed by
@@ -273,6 +277,21 @@ const RECIPIENT_SHOWN_MAX_CHARS: usize = 200;
 const SEND_REASONS: [&str; 4] = ["send", "post", "submit", "enter_in_field"];
 
 impl Active {
+    /// The one text the core typed in `window`, with the field it went to, when the log is
+    /// whole (nothing lost, unlogged or omitted) and holds exactly that text.
+    pub(crate) fn sole_typed(
+        &self,
+        window: Option<u32>,
+    ) -> Option<(&str, Option<&(String, Rect)>)> {
+        let log = self.typed.get(window).filter(|_| !self.typed.lost)?;
+        match log.texts.as_slices() {
+            ([one], []) | ([], [one]) if !log.unlogged && log.omitted == 0 => {
+                Some((one.as_str(), log.field.as_ref()))
+            }
+            _ => None,
+        }
+    }
+
     pub(crate) fn snapshot(&self, snapshot_id: &str) -> Result<&SnapshotMeta, InboundError> {
         self.snapshot
             .as_ref()
@@ -286,6 +305,8 @@ struct Current {
     id: String,
     turn_id: String,
     cancel: CancelFlag,
+    /// Legba paused the session on suspicious content: no standing grant applies any more.
+    paused: bool,
 }
 
 /// Interruptions the owner made: no new session for an interrupted turn, nor before the owner
@@ -505,6 +526,13 @@ pub struct ScreenApi {
     /// Codes asked to the owner in the bubble (`screen.fill_from_user`), by request id:
     /// the session asking, and where the answer goes. At most one per session.
     pub(crate) fills: Mutex<std::collections::HashMap<String, PendingFill>>,
+    /// Standing send grants (Task 13): index, its file, the save lock, and the grant cards
+    /// waiting for the owner's click.
+    pub(crate) grants: RwLock<crate::grants::Grants>,
+    pub(crate) grants_file: Option<PathBuf>,
+    pub(crate) grants_lock: tokio::sync::Mutex<()>,
+    pub(crate) grant_requests:
+        Mutex<std::collections::HashMap<String, crate::grants::PendingGrant>>,
 }
 
 /// A code request waiting in the bubble: the asking session and where the answer goes.
@@ -628,6 +656,10 @@ impl ScreenApi {
             credentials_file: None,
             credentials_lock: tokio::sync::Mutex::new(()),
             fills: Mutex::default(),
+            grants: RwLock::new(crate::grants::Grants::NotLoaded),
+            grants_file: None,
+            grants_lock: tokio::sync::Mutex::new(()),
+            grant_requests: Mutex::default(),
         }
     }
 
@@ -766,6 +798,23 @@ impl ScreenApi {
         if let Some(id) = id {
             self.shared.end(Some(&id));
         }
+    }
+
+    /// Legba paused `turn`'s session on suspicious content (its `screen` `paused` event).
+    pub fn mark_paused(&self, turn: &str) {
+        if let Some(c) = lock(&self.shared.current)
+            .as_mut()
+            .filter(|c| c.turn_id == turn)
+        {
+            c.paused = true;
+        }
+    }
+
+    /// `session_id` is the running session and Legba paused it on suspicious content.
+    pub(crate) fn was_paused(&self, session_id: &str) -> bool {
+        lock(&self.shared.current)
+            .as_ref()
+            .is_some_and(|c| c.id == session_id && c.paused)
     }
 
     /// `session_id` is the running, uncancelled session.
@@ -942,13 +991,21 @@ impl ScreenApi {
             apps: Vec<SensitiveApp>,
             #[serde(default)]
             restore_front: bool,
+            automation: Option<crate::grants::AutomationRun>,
         }
         let P {
             turn_id,
             apps,
             restore_front,
+            automation,
         } = parse(params)?;
         let sensitive = sensitive_rules(apps)?;
+        // An automation's run: the core's own grant for it, if any (never the brain's word).
+        let grant = match automation {
+            Some(run) => self.session_grant(run).await?,
+            None => None,
+        };
+        let standing = grant.is_some();
         // Read first: rules changed or a Stop after this point refuse the session below.
         let gen = self.shared.rules_gen.load(Ordering::SeqCst);
         let interrupts = {
@@ -1000,6 +1057,7 @@ impl ScreenApi {
                 id: id.clone(),
                 turn_id,
                 cancel: session.cancel_flag(),
+                paused: false,
             });
             if let Some(previous) = previous {
                 previous.cancel.cancel();
@@ -1010,13 +1068,14 @@ impl ScreenApi {
                 session,
                 snapshot: None,
                 typed: TypedLog::default(),
+                grant,
             });
             Ok(())
         })
         .await
         .map_err(|_| InboundError::internal())??;
         log::info!("screen session started");
-        Ok(json!({ "sessionId": session_id }))
+        Ok(json!({ "sessionId": session_id, "standingGrant": standing }))
     }
 
     async fn observe(
@@ -1085,6 +1144,7 @@ impl ScreenApi {
                 window_id: obs.window_id,
                 window_title: obs.window_title,
                 web_url: obs.web_url,
+                ax_truncated: obs.ax.as_ref().is_some_and(|a| a.truncated),
                 nodes: obs.ax.map(|a| a.nodes).unwrap_or_default(),
                 image: obs.image,
             });
@@ -1204,20 +1264,35 @@ impl ScreenApi {
         check_action(&action)?;
         let action = Arc::new(action);
         // 1. The core's own classification, raised to the declared risk (never lowered).
-        let risk = {
-            let (snapshot_id, action) = (snapshot_id.clone(), action.clone());
-            self.on_session(session_id.clone(), move |active| {
-                let inner = active.snapshot(&snapshot_id)?.inner;
-                let c = active
-                    .session
-                    .classify_full(inner, &action)
-                    .map_err(screen_error)?;
-                let field = c.target.or(c.focused).map(|n| (n.role, n.frame));
-                Ok((c.risk, c.reason.code, field))
-            })
-            .await?
+        let risk =
+            {
+                let (snapshot_id, action) = (snapshot_id.clone(), action.clone());
+                self.on_session(session_id.clone(), move |active| {
+                    let meta = active.snapshot(&snapshot_id)?;
+                    // An automation's session acts only in the app its grant covers.
+                    if active.grant.as_ref().is_some_and(|g| {
+                        !crate::grants::key_matches(&g.keys, &meta.app, &meta.web_url)
+                    }) {
+                        return Ok(None);
+                    }
+                    let c = active
+                        .session
+                        .classify_full(meta.inner, &action)
+                        .map_err(screen_error)?;
+                    let field = c.target.or(c.focused).map(|n| (n.role, n.frame));
+                    Ok(Some((c.risk, c.reason.code, field)))
+                })
+                .await?
+            };
+        let Some((risk, reason, field)) = risk else {
+            self.shared.end(Some(&session_id));
+            log::info!("automation session ended: action outside its grant's app");
+            return Err(InboundError {
+                code: SCREEN_PRIVACY,
+                message: "action hors de l'application de l'envoi automatique".into(),
+                data: Some(json!({ "reason": "outside_grant_app" })),
+            });
         };
-        let (risk, reason, field) = risk;
         let approved = raise(risk, declared_risk.unwrap_or(ActionRisk::Navigate));
         // 2. Token bound to this snapshot and this exact action, consumed before acting.
         if let Some(accept) = required_approval(approved) {
@@ -1597,7 +1672,7 @@ fn send_card(
 }
 
 /// Same frame within a point on each edge.
-fn same_frame(a: &Rect, b: &Rect) -> bool {
+pub(crate) fn same_frame(a: &Rect, b: &Rect) -> bool {
     [(a.x, b.x), (a.y, b.y), (a.w, b.w), (a.h, b.h)]
         .iter()
         .all(|(p, q)| (p - q).abs() <= 1.0)
@@ -1707,15 +1782,15 @@ pub(crate) mod tests {
     use crate::core_api::{CoreApi, UiEvent};
 
     /// Touch ID simulated: answers `accept`, records the prompt texts.
-    struct FakeBio {
-        accept: bool,
-        reasons: StdMutex<Vec<String>>,
+    pub(crate) struct FakeBio {
+        pub(crate) accept: std::sync::atomic::AtomicBool,
+        pub(crate) reasons: StdMutex<Vec<String>>,
     }
 
     impl ifa_platform::BiometricUnlock for FakeBio {
         fn authenticate(&self, reason: &str) -> ifa_platform::Result<bool> {
             self.reasons.lock().unwrap().push(reason.to_string());
-            Ok(self.accept)
+            Ok(self.accept.load(Ordering::SeqCst))
         }
     }
 
@@ -1726,10 +1801,10 @@ pub(crate) mod tests {
         pub(crate) api: CoreApi,
         hook: Hook,
         pub(crate) screen: Arc<FakeScreen>,
-        bio: Arc<FakeBio>,
+        pub(crate) bio: Arc<FakeBio>,
         pub(crate) ui: Arc<StdMutex<Vec<Value>>>,
         brain: Arc<StdMutex<Vec<(&'static str, Value)>>>,
-        _dir: tempfile::TempDir,
+        pub(crate) _dir: tempfile::TempDir,
     }
 
     /// Core with a simulated screen, empty denied lists (files absent) and Touch ID that
@@ -1743,7 +1818,7 @@ pub(crate) mod tests {
         let (apps, sites) = files(dir.path());
         let screen = Arc::new(FakeScreen::new());
         let bio = Arc::new(FakeBio {
-            accept: true,
+            accept: std::sync::atomic::AtomicBool::new(true),
             reasons: StdMutex::new(Vec::new()),
         });
         let hook: Hook = Arc::default();
@@ -1763,7 +1838,8 @@ pub(crate) mod tests {
         )
         .with_own_pid(FAKE_IFA_PID)
         .with_denied_sites_file(sites)
-        .with_credentials_file(dir.path().join("credentials.json"));
+        .with_credentials_file(dir.path().join("credentials.json"))
+        .with_grants_file(dir.path().join(crate::grants::FILE_NAME));
         let api = CoreApi::with_platform(
             Arc::new(MemoryVault::new()),
             Arc::new(ifa_platform::UnsupportedSystem),
@@ -1781,6 +1857,7 @@ pub(crate) mod tests {
                     UiEvent::Agent
                         | UiEvent::AgentPreview
                         | UiEvent::FillRequest
+                        | UiEvent::GrantRequest
                         | UiEvent::ScreenInput
                 ) {
                     ui.lock().unwrap().push(ev);
@@ -1805,7 +1882,11 @@ pub(crate) mod tests {
     }
 
     impl Harness {
-        async fn call(&self, method: &str, params: Value) -> Result<Value, InboundError> {
+        pub(crate) async fn call(
+            &self,
+            method: &str,
+            params: Value,
+        ) -> Result<Value, InboundError> {
             self.api.request(method, params).await
         }
 
@@ -1813,7 +1894,7 @@ pub(crate) mod tests {
             self.start_turn("t1").await.unwrap()
         }
 
-        async fn start_turn(&self, turn: &str) -> Result<String, InboundError> {
+        pub(crate) async fn start_turn(&self, turn: &str) -> Result<String, InboundError> {
             // The agent runs this turn.
             self.api.notify(
                 "agent.event",
@@ -1872,7 +1953,7 @@ pub(crate) mod tests {
         }
 
         /// UI event matching `f`, waiting up to 5 s (previews render on a blocking thread).
-        async fn ui_event(&self, f: impl Fn(&Value) -> bool) -> Value {
+        pub(crate) async fn ui_event(&self, f: impl Fn(&Value) -> bool) -> Value {
             for _ in 0..500 {
                 if let Some(ev) = self.ui.lock().unwrap().iter().find(|e| f(e)) {
                     return ev.clone();
@@ -1893,7 +1974,7 @@ pub(crate) mod tests {
         }
     }
 
-    fn confirm_event(request_id: &str, snapshot: &str, action: &Value) -> Value {
+    pub(crate) fn confirm_event(request_id: &str, snapshot: &str, action: &Value) -> Value {
         json!({
             "kind": "confirm",
             "turnId": "t1",
@@ -1923,7 +2004,7 @@ pub(crate) mod tests {
         json!({ "kind": "click", "target": { "kind": "element", "id": id }, "button": "left", "count": 1 })
     }
 
-    fn act_params(session: &str, obs: &Value, action: &Value) -> Value {
+    pub(crate) fn act_params(session: &str, obs: &Value, action: &Value) -> Value {
         json!({ "sessionId": session, "snapshotId": obs["snapshotId"], "action": action })
     }
 
@@ -2508,7 +2589,7 @@ pub(crate) mod tests {
     }
 
     /// Types `text` into the document (input: no token needed).
-    async fn type_in_doc(h: &Harness, session: &str, text: &str) {
+    pub(crate) async fn type_in_doc(h: &Harness, session: &str, text: &str) {
         let obs = h.observe(session).await;
         let doc = node_id(&obs, "Document");
         let typing =

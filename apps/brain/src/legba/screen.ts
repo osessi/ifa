@@ -40,12 +40,15 @@ export class ScreenSessionState {
   readonly #approvedPatterns = new Set<string>();
 
   readonly readOnly: boolean;
+  /** The core holds a standing send grant for this automation run (`screen.session.start`). */
+  readonly standingGrant: boolean;
 
   constructor(
     readonly trigger: ScreenTrigger,
-    opts: { readOnly?: boolean } = {},
+    opts: { readOnly?: boolean; standingGrant?: boolean } = {},
   ) {
     this.readOnly = opts.readOnly ?? false;
+    this.standingGrant = opts.standingGrant ?? false;
   }
 
   get firstAction(): boolean {
@@ -71,12 +74,17 @@ export class ScreenSessionState {
  * A session not started by the user confirms its first action; consequential always confirms;
  * financial always asks Touch ID. A read-only session runs navigate steps without a card whatever
  * the trigger (nothing untrusted decides its steps) and refuses anything else without asking.
+ * An automation run whose grant the core holds (`standingGrant`) skips the first-action card for
+ * navigate and input steps: the core ends its session on any action outside the grant's app.
  */
-export function screenDecision(risk: ScreenRisk, ctx: { trigger: ScreenTrigger; firstAction: boolean; readOnly?: boolean }): ScreenDecision {
+export function screenDecision(
+  risk: ScreenRisk,
+  ctx: { trigger: ScreenTrigger; firstAction: boolean; readOnly?: boolean; standingGrant?: boolean },
+): ScreenDecision {
   if (ctx.readOnly) return risk === 'navigate' ? 'allow' : 'refuse';
   if (risk === 'financial') return 'biometric';
   if (risk === 'consequential') return 'confirm';
-  return USER_TRIGGERS.has(ctx.trigger) || !ctx.firstAction ? 'allow' : 'confirm';
+  return USER_TRIGGERS.has(ctx.trigger) || !ctx.firstAction || ctx.standingGrant === true ? 'allow' : 'confirm';
 }
 
 /** What the audit sees of a screen action: kind, risk, target label (80 chars), typed length only. */
@@ -145,7 +153,12 @@ export type ScreenGateResult =
  */
 export async function screenGate(call: ScreenGateCall, deps: GateDeps): Promise<ScreenGateResult> {
   const risk = raise(call.classify.risk, call.declared);
-  const decision = screenDecision(risk, { trigger: call.session.trigger, firstAction: call.session.firstAction, readOnly: call.session.readOnly });
+  const decision = screenDecision(risk, {
+    trigger: call.session.trigger,
+    firstAction: call.session.firstAction,
+    readOnly: call.session.readOnly,
+    standingGrant: call.session.standingGrant,
+  });
   // A read's target is a list row (or its list), whose label is message text: never audited.
   const label = call.session.readOnly ? null : call.classify.targetLabel;
   if (decision === 'refuse') {

@@ -1,5 +1,5 @@
 import type { AxNode, ScreenAction, ScreenRisk } from '@ifa/protocol';
-import { ScreenErrorCode } from '@ifa/protocol';
+import { GRANT_REFUSED, ScreenErrorCode } from '@ifa/protocol';
 import { RemoteError } from '../../src/rpc/server.js';
 import type { CoreClient } from '../../src/tools/types.js';
 
@@ -30,6 +30,9 @@ export interface FakeScreenOptions {
   biometric?: 'approved' | 'denied';
   /** Clock of the synthetic-input guard (default `Date.now`). */
   now?: () => number;
+  /** The core's answer to `grants.standing` (default: no grant), and whether `grants.create` succeeds. */
+  standing?: (params: Record<string, unknown>) => unknown;
+  grantCreate?: 'ok' | 'refused';
 }
 
 /** A Legba card as the core sees it (the `confirm` event). */
@@ -199,6 +202,15 @@ export function fakeScreenCore(opts: FakeScreenOptions): FakeScreenCore {
         return { filled: move({ kind: 'fill_from_user' }) };
       case 'apps.resolve':
         return { bundleId: `com.apple.${String(params.name)}`, path: `/Applications/${String(params.name)}.app` };
+      case 'grants.create':
+        if (opts.grantCreate === 'refused') throw new RemoteError(GRANT_REFUSED, 'refused');
+        return { grantId: 'grant-1' };
+      case 'grants.revoke':
+        return { ok: true };
+      case 'grants.sync':
+        return { revoked: 0 };
+      case 'grants.standing':
+        return opts.standing ? opts.standing(params) : { approved: false, reason: 'no_grant' };
       case 'system.open':
         move({ kind: 'open_app' });
         return { ok: true };

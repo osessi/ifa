@@ -1,15 +1,19 @@
 import { useEffect, useMemo, useRef, useState } from 'react';
 import { invoke } from '@tauri-apps/api/core';
 import fr from '../i18n/fr.json';
+import { fmt } from '../i18n/format';
 import {
   BANNER_APPS,
   createSaver,
+  listSendGrants,
   RECAP_SCREENS,
+  revokeSendGrant,
   TASK_KEYS,
   taskSettingsFromRaw,
   WHATSAPP_CLIENTS,
   withBanner,
   type RecapScreen,
+  type SendGrantItem,
   type TaskSettings,
   type WhatsappClient,
 } from './taskAppsStore';
@@ -132,6 +136,52 @@ export function TaskAppsView({ settings, failed, onChange }: { settings: TaskSet
       <p className="hint">{t.banners.note}</p>
       <p className="hint">{t.privacy}</p>
       {failed && <p className="note-error">{fr.prefs.saveFailed}</p>}
+      <SendGrants />
     </section>
+  );
+}
+
+const grantInvoke = <T,>(cmd: 'send_grants_list' | 'send_grant_revoke', args?: Record<string, unknown>) => invoke<T>(cmd, args);
+
+/** « Envois automatiques »: the standing send grants the core holds, each with « Retirer ». */
+function SendGrants() {
+  const [items, setItems] = useState<SendGrantItem[] | null | undefined>(undefined);
+  const [failed, setFailed] = useState(false);
+  useEffect(() => {
+    listSendGrants(grantInvoke)
+      .then(setItems)
+      .catch(() => setItems(null));
+  }, []);
+  const onRevoke = (automationId: string) =>
+    void revokeSendGrant(grantInvoke, automationId).then(
+      (list) => (setFailed(false), setItems(list)),
+      () => setFailed(true),
+    );
+  if (items === undefined) return null;
+  return <SendGrantsView items={items} failed={failed} onRevoke={onRevoke} />;
+}
+
+export function SendGrantsView({ items, failed, onRevoke }: { items: SendGrantItem[] | null; failed: boolean; onRevoke: (automationId: string) => void }) {
+  const t = fr.prefs.tasks.grants;
+  return (
+    <>
+      <h4>{t.title}</h4>
+      <p className="hint">{t.hint}</p>
+      {items === null && <p className="note note-warn">{t.unavailable}</p>}
+      {items?.length === 0 && <p className="hint">{t.empty}</p>}
+      {items && items.length > 0 && (
+        <ul className="list">
+          {items.map((g) => (
+            <li key={g.automationId}>
+              <span>{fmt(t.item, { app: g.appName, date: new Date(g.createdAt).toLocaleDateString('fr-FR') })}</span>
+              <button type="button" className="btn" onClick={() => onRevoke(g.automationId)}>
+                {t.remove}
+              </button>
+            </li>
+          ))}
+        </ul>
+      )}
+      {failed && <p className="note-error">{t.failed}</p>}
+    </>
   );
 }

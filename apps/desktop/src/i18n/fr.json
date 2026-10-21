@@ -89,6 +89,13 @@
         "refuse": "Refuser",
         "hint": "Le code est saisi par Ifa directement dans le champ, sans passer par le modèle.",
         "inputBusy": "Ifa agit à l’écran : attendez un instant, puis renvoyez le code."
+      },
+      "grant": {
+        "title": "Envoi automatique",
+        "allow": "Autoriser avec Touch ID",
+        "refuse": "Refuser",
+        "hint": "Touch ID vous sera demandé après votre clic. Cette carte ne se confirme pas à la voix.",
+        "inputBusy": "Ifa agit à l’écran : attendez un instant, puis cliquez de nouveau."
       }
     }
   },
@@ -351,7 +358,16 @@
         "whatsapp": "WhatsApp",
         "note": "Lues dans les bannières de macOS : activez les notifications et leurs aperçus pour ces apps."
       },
-      "privacy": "Le choix en ligne, en local ou jamais pour chaque app se fera dans les réglages de confidentialité."
+      "privacy": "Le choix en ligne, en local ou jamais pour chaque app se fera dans les réglages de confidentialité.",
+      "grants": {
+        "title": "Envois automatiques",
+        "hint": "Chacun a été autorisé une fois avec Touch ID, pour un destinataire et un texte exacts. Tout autre envoi reste à confirmer.",
+        "item": "{app} · autorisé le {date}",
+        "remove": "Retirer",
+        "empty": "Aucun envoi automatique autorisé.",
+        "unavailable": "Liste des envois automatiques indisponible.",
+        "failed": "Retrait impossible ; réessayez."
+      }
     }
   },
   "voice": {

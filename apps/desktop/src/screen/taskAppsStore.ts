@@ -51,6 +51,20 @@ export function taskSettingsFromRaw(raw: Readonly<Record<string, unknown>>): Tas
 /** One banner switch changed, the other kept. */
 export const withBanner = (banners: Banners, app: BannerApp, on: boolean): Banners => ({ ...banners, [app]: on });
 
+/** A standing send grant as the core lists it (no recipient, no text). */
+export type SendGrantItem = { automationId: string; grantId: string; appName: string; createdAt: number };
+
+type GrantInvoke = <T>(cmd: 'send_grants_list' | 'send_grant_revoke', args?: Record<string, unknown>) => Promise<T>;
+
+/** The grants the core holds (`null`: its index is unavailable). */
+export const listSendGrants = (invoke: GrantInvoke) => invoke<SendGrantItem[] | null>('send_grants_list');
+
+/** « Retirer »: the core deletes the grant; then the list as the core now holds it. */
+export async function revokeSendGrant(invoke: GrantInvoke, automationId: string): Promise<SendGrantItem[] | null> {
+  await invoke<void>('send_grant_revoke', { automationId });
+  return listSendGrants(invoke);
+}
+
 type SetInvoke = (cmd: 'settings_set', args: { key: string; value: unknown }) => Promise<unknown>;
 
 /** Writes run one after the other, in click order, so two quick changes cannot overwrite each other. */

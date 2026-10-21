@@ -28,6 +28,16 @@ export const ScreenErrorCode = {
   OutOfBounds: -32036,
 } as const;
 
+/** JSON-RPC error of `grants.create` when the core refuses the grant (`data.reason: 'refused'`). */
+export const GRANT_REFUSED = -32040;
+/** Shortest gap between two runs a standing send grant may cover (15 min). */
+export const MIN_GRANT_GAP_MS = 900_000;
+/** Automation id of a standing send grant. */
+export const grantAutomationIdSchema = z.string().regex(/^[A-Za-z0-9_-]{1,64}$/);
+const automationRun = z.object({ automationId: grantAutomationIdSchema, runId: z.string().min(1).max(128) }).strict();
+/** Why the core did not approve a standing send. */
+export const standingRefusalSchema = z.enum(['no_grant', 'session', 'risk', 'app', 'recipient', 'text', 'tainted', 'rate', 'unreadable']);
+
 /** Longest text a `type` action may carry (`MAX_TYPED_CHARS` in `crates/ifa-screen`). */
 export const MAX_SCREEN_TYPED_CHARS = 2000;
 /** Longest `wait` action, in milliseconds (`MAX_WAIT_MS`). */
@@ -270,9 +280,15 @@ export const coreMethods = {
         apps: z.array(sensitiveAppSchema).max(16).optional(),
         /** Record the front app, to bring it back on an end with `restoreFront`. */
         restoreFront: z.boolean().optional(),
+        /** An automation's run (step 5 Task 13): the core looks up its standing send grant. */
+        automation: automationRun.optional(),
       })
       .strict(),
-    result: z.object({ sessionId }),
+    /**
+     * `standingGrant`: the core holds a grant for the automation; its session acts only in the
+     * grant's app (any action elsewhere ends it, `outside_grant_app`).
+     */
+    result: z.object({ sessionId, standingGrant: z.boolean().optional() }),
   },
   'screen.session.end': {
     /**
@@ -344,6 +360,71 @@ export const coreMethods = {
       })
       .strict(),
     result: z.object({ changed: z.boolean(), globalRatio: z.number(), localRatio: z.number().nullable() }),
+  },
+  /**
+   * Standing send grant of an automation (step 5 Task 13): the core checks the request (no
+   * denied, browser, password-manager or account app; no code-like text; text shown whole), shows
+   * its own card in the bubble, and stores the grant only after the owner's click and Touch ID.
+   * `keys`: bundle ids or https hosts of the app (catalog or `apps.resolve`). Errors:
+   * `GRANT_REFUSED` (refused, cancelled, Touch ID declined) or invalid params.
+   */
+  'grants.create': {
+    params: z
+      .object({
+        automationId: grantAutomationIdSchema,
+        app: z.object({ name: z.string().min(1).max(80), keys: z.array(z.string().min(1).max(253)).min(1).max(4) }).strict(),
+        recipient: z.string().min(1).max(80),
+        text: z.string().min(1).max(1000),
+        minGapMs: z.number().int().min(MIN_GRANT_GAP_MS),
+      })
+      .strict(),
+    result: z.object({ grantId: z.string() }),
+  },
+  /** Deletes the grant of an automation (deleted or edited); idempotent. */
+  'grants.revoke': {
+    params: z.object({ automationId: grantAutomationIdSchema }).strict(),
+    result: ok,
+  },
+  /** The core deletes every grant whose automation id is absent (the brain can only remove). */
+  'grants.sync': {
+    params: z.object({ automationIds: z.array(grantAutomationIdSchema).max(50) }).strict(),
+    result: z.object({ revoked: z.number().int().nonnegative() }),
+  },
+  'grants.list': {
+    params: noParams,
+    result: z.object({
+      items: z.array(
+        z.object({
+          automationId: z.string(),
+          grantId: z.string(),
+          appName: z.string(),
+          createdAt: z.number(),
+          lastUsedAt: z.number().nullable(),
+        }),
+      ),
+    }),
+  },
+  /**
+   * One send of an automation's run, matched by the core against its grant (app, recipient and
+   * text read on screen, its own typed log, risk `send`/`enter_in_field`, untainted, unpaused,
+   * rate). Approved: a single-use token for `{tool: 'screen.act', params: {snapshotId, action}}`.
+   * Never shows a card. `tainted` can only restrict.
+   */
+  'grants.standing': {
+    params: z
+      .object({
+        sessionId,
+        snapshotId,
+        action: screenActionSchema,
+        automationId: grantAutomationIdSchema,
+        runId: z.string().min(1).max(128),
+        tainted: z.boolean(),
+      })
+      .strict(),
+    result: z.discriminatedUnion('approved', [
+      z.object({ approved: z.literal(true), token: approval, grantId: z.string() }),
+      z.object({ approved: z.literal(false), reason: standingRefusalSchema }),
+    ]),
   },
   /**
    * Sources whose notification banners the owner watches (step 5, Task 8), strictest first: the

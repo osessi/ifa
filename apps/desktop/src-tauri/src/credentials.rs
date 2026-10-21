@@ -109,7 +109,7 @@ fn https_host(url: &str) -> Option<String> {
 
 /// Host a credential may be typed on: the page address of the window, only when it has a
 /// single readable web area.
-fn page_host(web_url: &WebUrl) -> Option<String> {
+pub(crate) fn page_host(web_url: &WebUrl) -> Option<String> {
     match web_url {
         WebUrl::Url(u) => https_host(u),
         _ => None,

@@ -51,7 +51,7 @@ pub struct CoreApi {
     system: Arc<dyn SystemControl>,
     biometric: Arc<dyn BiometricUnlock>,
     hardware: Arc<dyn HardwareProbe>,
-    approvals: Approvals,
+    pub(crate) approvals: Approvals,
     confirms: Confirms,
     /// Setting `tasks.voice_confirm`: off (also until the stored setting is read), every card
     /// is click-only.
@@ -145,6 +145,8 @@ pub enum UiEvent {
     AgentPreview,
     /// Code asked to the owner (`fill_request`): for the bubble only.
     FillRequest,
+    /// Standing send grant card (`grant_request`, `grant_closed`): for the bubble only.
+    GrantRequest,
     /// Synthetic input started or stopped (`screen_input`): for the bubble only.
     ScreenInput,
 }
@@ -156,6 +158,7 @@ impl UiEvent {
             UiEvent::Agent
             | UiEvent::AgentPreview
             | UiEvent::FillRequest
+            | UiEvent::GrantRequest
             | UiEvent::ScreenInput => "agent-event",
             UiEvent::LocalModelProgress => "models-local-progress",
         }
@@ -164,9 +167,10 @@ impl UiEvent {
     /// The only window that receives it, if not all of them.
     pub fn only_window(self) -> Option<&'static str> {
         match self {
-            UiEvent::AgentPreview | UiEvent::FillRequest | UiEvent::ScreenInput => {
-                Some(crate::agent::BUBBLE_LABEL)
-            }
+            UiEvent::AgentPreview
+            | UiEvent::FillRequest
+            | UiEvent::GrantRequest
+            | UiEvent::ScreenInput => Some(crate::agent::BUBBLE_LABEL),
             _ => None,
         }
     }
@@ -658,7 +662,10 @@ impl CoreApi {
         let mut act_risk = None;
         match ev.get("kind").and_then(Value::as_str) {
             // Core-only events: never relayed from the brain.
-            Some("confirm_preview" | "fill_request" | "fill_closed" | "screen_input") => return,
+            Some(
+                "confirm_preview" | "fill_request" | "fill_closed" | "screen_input"
+                | "grant_request" | "grant_closed",
+            ) => return,
             Some("confirm") => {
                 let Some(request_id) = ev
                     .get("requestId")
@@ -773,6 +780,12 @@ impl CoreApi {
             }
             // Brain text shown in the bubble: no invisible or bidi control, bounded.
             Some("screen") => {
+                // A suspicious-content pause: no standing send grant applies to that session.
+                if ev.get("state").and_then(Value::as_str) == Some("paused") {
+                    if let Some(turn) = ev.get("turnId").and_then(Value::as_str) {
+                        self.screen.mark_paused(turn);
+                    }
+                }
                 if let Some(summary) = ev.get("summary").and_then(Value::as_str) {
                     let clean = protected::display_text(summary, protected::TEXT_MAX_CHARS);
                     ev.insert("summary".into(), Value::String(clean));
@@ -1062,8 +1075,10 @@ impl CoreApi {
                         blocking(move || sys.move_item(&from, &to)).await?;
                         Ok(ok())
                     }
-                    // Voice tokens only cover send cards: never a move.
-                    Kind::Voice => Err(InboundError::new(APPROVAL_REQUIRED, "approbation requise")),
+                    // Voice and grant tokens only cover send cards: never a move.
+                    Kind::Voice | Kind::Grant => {
+                        Err(InboundError::new(APPROVAL_REQUIRED, "approbation requise"))
+                    }
                     Kind::Click | Kind::Biometric => {
                         let identity = (item.dev, item.ino);
                         // Emplacement final, calculé avant le déplacement comme `move_item` le
@@ -1244,6 +1259,26 @@ impl InboundHandler for CoreApi {
             }
             m if m.starts_with("system.") => self.system_call(m, params).await,
             "banners.watch" => self.banners.watch(params, self.denied_apps()),
+            "grants.create" => {
+                let denied = self
+                    .denied_apps
+                    .read()
+                    .unwrap_or_else(|e| e.into_inner())
+                    .clone();
+                self.screen
+                    .grant_create(
+                        params,
+                        self.biometric.clone(),
+                        denied,
+                        self.running_turn(),
+                        |ev| self.forward(UiEvent::GrantRequest, ev),
+                    )
+                    .await
+            }
+            "grants.standing" => self.screen.grant_standing(params, &self.approvals).await,
+            m @ ("grants.revoke" | "grants.sync" | "grants.list") => {
+                self.screen.grants_request(m, params).await
+            }
             "screen.fill_from_user" => {
                 self.screen
                     .fill_from_user(params, |ev| self.forward(UiEvent::FillRequest, ev))

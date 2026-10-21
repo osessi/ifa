@@ -278,6 +278,8 @@ export function reduceAgent(state: AgentUiState, input: AgentInput): AgentUiStat
     case 'confirm_preview':
     case 'fill_request':
     case 'fill_closed':
+    case 'grant_request':
+    case 'grant_closed':
     case 'screen_input':
       return { ...s, screen: reduceScreen(s.screen, ev) };
   }
@@ -303,6 +305,7 @@ export function bubbleVisible(s: AgentUiState): boolean {
     s.confirmLost ||
     s.screen.session !== 'off' ||
     s.screen.fill !== null ||
+    s.screen.grant !== null ||
     // Les données quittent la machine : l'utilisateur le voit dès le routage.
     (s.route?.online === true && !s.answerHidden)
   );

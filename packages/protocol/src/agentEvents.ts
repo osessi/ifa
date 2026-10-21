@@ -101,6 +101,12 @@ export const agentEventSchema = z.discriminatedUnion('kind', [
   /** The code request is over (answered, refused, timed out, or the session stopped). */
   z.object({ kind: z.literal('fill_closed'), requestId: z.string() }),
   /**
+   * Standing send grant card (core → bubble only): the core's text, one button « Autoriser avec
+   * Touch ID » (click only, never a spoken answer); the click goes to the core.
+   */
+  z.object({ kind: z.literal('grant_request'), requestId: z.string(), text: z.string() }),
+  z.object({ kind: z.literal('grant_closed'), requestId: z.string() }),
+  /**
    * Preview of a screen action's confirmation: JPEG crop of the masked snapshot around the
    * target. Sent by the core to the bubble only, after the card; never by or to the brain.
    */

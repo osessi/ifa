@@ -2,8 +2,8 @@ import { createElement } from 'react';
 import { renderToStaticMarkup } from 'react-dom/server';
 import { describe, expect, it } from 'vitest';
 import fr from '../i18n/fr.json';
-import { TaskAppsView } from './TaskApps';
-import { createSaver, TASK_DEFAULTS, taskSettingsFromRaw, withBanner } from './taskAppsStore';
+import { SendGrantsView, TaskAppsView } from './TaskApps';
+import { createSaver, revokeSendGrant, TASK_DEFAULTS, taskSettingsFromRaw, withBanner, type SendGrantItem } from './taskAppsStore';
 
 describe('task settings', () => {
   it('task_settings_defaults', () => {
@@ -80,5 +80,29 @@ describe('task settings', () => {
       expect(html).toContain(s);
     }
     expect(html).not.toContain(fr.prefs.saveFailed);
+  });
+
+  it('send_grants_list_and_revoke', async () => {
+    const g: SendGrantItem = { automationId: 'auto-1', grantId: 'g1', appName: 'WhatsApp', createdAt: Date.UTC(2026, 9, 21, 12) };
+    const t = fr.prefs.tasks.grants;
+    const html = renderToStaticMarkup(createElement(SendGrantsView, { items: [g], failed: false, onRevoke: () => undefined }));
+    expect(html).toContain(t.title);
+    expect(html).toContain('WhatsApp · autorisé le 21/10/2026');
+    expect(html).toContain(t.remove);
+    expect(renderToStaticMarkup(createElement(SendGrantsView, { items: [], failed: false, onRevoke: () => undefined }))).toContain(t.empty);
+    expect(renderToStaticMarkup(createElement(SendGrantsView, { items: null, failed: true, onRevoke: () => undefined }))).toContain(t.unavailable);
+    // « Retirer »: the core deletes it, then the list is read back from the core.
+    const calls: [string, unknown][] = [];
+    let held = [g];
+    const invoke = async <T,>(cmd: string, args?: Record<string, unknown>): Promise<T> => {
+      calls.push([cmd, args]);
+      if (cmd === 'send_grant_revoke') held = held.filter((x) => x.automationId !== args?.automationId);
+      return (cmd === 'send_grants_list' ? held : undefined) as T;
+    };
+    expect(await revokeSendGrant(invoke, 'auto-1')).toEqual([]);
+    expect(calls).toEqual([
+      ['send_grant_revoke', { automationId: 'auto-1' }],
+      ['send_grants_list', undefined],
+    ]);
   });
 });

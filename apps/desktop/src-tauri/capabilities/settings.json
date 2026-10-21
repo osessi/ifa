@@ -47,6 +47,8 @@
     "allow-denied-sites-set",
     "allow-credential-set",
     "allow-credential-delete",
-    "allow-credentials-list"
+    "allow-credentials-list",
+    "allow-send-grants-list",
+    "allow-send-grant-revoke"
   ]
 }
