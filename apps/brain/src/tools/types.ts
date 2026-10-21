@@ -19,7 +19,10 @@ export interface ToolCtx {
    * l'appel protégé du cœur, qui refuse sans lui.
    */
   approval?: string;
-  /** The turn holds content not cleared for speech: rows the tool creates must never be read aloud. */
+  /**
+   * The turn holds content not cleared for speech (`TurnTaint.speechUnsafe`: tainted, unless every untrusted source was
+   * speech-safe — weather, numbers mapped to Ifa's own labels). Text the tool stores is then never read aloud.
+   */
   speechUnsafe?: boolean;
 }
 
@@ -97,15 +100,20 @@ export interface DailyApi {
   }): ReminderRow;
   /** null if the reminder is unknown or already finished. */
   actOnReminder(id: string, action: ReminderAction, by: 'user' | 'agent'): ReminderRow | null;
-  /** Writes back a row as it was before an action (undo); false if the id is unknown. */
-  restoreReminder(row: ReminderRow, by: 'user' | 'agent'): boolean;
+  /**
+   * Undo: writes `before` back only if the row was not written since `expectedUpdatedAt` (`repo.restoreReminder`),
+   * then reconciles the scheduler; false if it changed (a newer ring) or is unknown.
+   */
+  restoreReminder(before: ReminderRow, expectedUpdatedAt: number, by: 'user' | 'agent'): boolean;
+  /** The active reminder linked to a task (`repo.activeReminderForTask`). */
+  reminderForTask(taskId: string): ReminderRow | null;
   listReminders(status: 'active' | 'done' | 'all', limit: number): ReminderRow[];
   ringing(): ReminderRow[];
   addTask(t: { title: string; notes?: string | null; dueAt?: number | null; createdBy: 'user' | 'agent'; speechUnsafe: boolean }): TaskRow;
-  /** `speechUnsafe`: the acting turn's flag; sticky once set (`repo.updateTask`). */
+  /** `speechUnsafe`: set when the acting turn writes text (title, notes); sticky once set (`repo.updateTask`). */
   updateTask(
     id: string,
-    patch: { title?: string; notes?: string | null; dueAt?: number | null; status?: 'open' | 'done'; speechUnsafe: boolean },
+    patch: { title?: string; notes?: string | null; dueAt?: number | null; status?: 'open' | 'done'; speechUnsafe?: boolean },
     by: 'user' | 'agent',
   ): boolean;
   listTasks(status: 'open' | 'done' | 'all', limit: number): TaskRow[];
@@ -116,8 +124,8 @@ export interface DailyApi {
 }
 
 /**
- * Own key of an output that a trusted tool fills with stored text an earlier tainted turn may have written
- * (ambiguity candidates): the loop renders and absorbs that output as untrusted, source `ifa`.
+ * Own key of an output that carries stored text an earlier tainted turn wrote (a row with `speechUnsafe`): the loop
+ * renders and absorbs that output as untrusted, source `ifa`. The owner's own items stay trusted and speakable.
  */
 export const UNTRUSTED_OUTPUT: unique symbol = Symbol('untrustedOutput');
 

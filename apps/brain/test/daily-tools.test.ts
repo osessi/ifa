@@ -116,20 +116,47 @@ describe('reminder tools', () => {
     expect(daily.reminders.get('r2')).toEqual(before);
   });
 
-  it('list_is_untrusted_and_filtered_by_range', async () => {
+  it('list_is_trusted_and_filtered_by_range', async () => {
     const { reg } = setup(seededDaily(() => NOW, TZ));
-    expect(reg.get('reminder_list')).toMatchObject({ output: 'untrusted', source: 'ifa', sideEffects: false });
+    expect(reg.get('reminder_list')).toMatchObject({ output: 'trusted', source: 'ifa', sideEffects: false });
     const out = (await run(reg, 'reminder_list', { range: 'tomorrow' })) as { items: unknown[] };
     expect(out.items).toEqual([]);
     const today = (await run(reg, 'reminder_list', { range: 'today' })) as { items: { title: string }[] };
     expect(today.items.map((i) => i.title)).toEqual(['Appeler la banque', 'Acheter du pain']);
   });
 
-  it('ambiguous_output_is_rendered_untrusted', async () => {
-    const { reg } = setup(seededDaily(() => NOW, TZ));
+  it('ambiguous_output_keeps_the_flag_off_the_model_view', async () => {
+    const daily = seededDaily(() => NOW, TZ);
+    daily.reminders.set('r1', { ...daily.reminders.get('r1')!, speechUnsafe: true });
+    const { reg } = setup(daily);
     const out = await run(reg, 'reminder_change', { match: 'a', action: 'cancel' });
-    // The marker is a symbol key: not in the JSON the model sees.
-    expect(renderToolOutput(reg.get('reminder_change')!, out)).not.toContain('untrusted');
+    // The marker is a symbol key and the flag is not in the view: neither reaches the JSON the model sees.
+    const text = renderToolOutput(reg.get('reminder_change')!, out);
+    expect(text).not.toMatch(/untrusted|speech/i);
+    expect(Object.getOwnPropertySymbols(out)).toHaveLength(1);
+  });
+
+  it('undo_after_newer_ring_keeps_bookkeeping', async () => {
+    const { reg, daily } = setup(seededDaily(() => NOW, TZ));
+    const spec = reg.get('reminder_change')!;
+    const out = await spec.run(spec.input.parse({ action: 'snooze', minutes: 10 }), ctx());
+    const snoozed = daily.reminders.get('r2')!;
+    expect(snoozed).toMatchObject({ state: 'scheduled', dueAt: NOW + 600_000 });
+    expect(daily.ringing()).toEqual([]);
+    // The snoozed reminder rings again before the owner asks to undo.
+    const rung = { ...snoozed, state: 'ringing' as const, repeats: 1, updatedAt: NOW + 600_000 };
+    daily.reminders.set('r2', rung);
+    await expect(spec.undo!(out, ctx())).rejects.toMatchObject({ code: 'undo_unavailable' });
+    expect(daily.reminders.get('r2')).toEqual(rung);
+  });
+
+  it('too_many_active_reminders', async () => {
+    const daily = new FakeDaily(() => NOW, TZ);
+    for (let i = 0; i < 500; i++) daily.createReminder({ title: `r${i}`, at: NOW + 3_600_000, createdBy: 'user', speechUnsafe: false, turnId: null });
+    const { reg } = setup(daily);
+    expect(await run(reg, 'reminder_create', { text: 'Encore', at: '2026-10-21T15:00' })).toMatchObject({ error: 'too_many' });
+    expect(await run(reg, 'task_add', { title: 'Encore', due: '2026-10-21T15:00', remind: true })).toMatchObject({ error: 'too_many' });
+    expect(daily.tasks.size).toBe(0);
   });
 });
 
@@ -151,9 +178,29 @@ describe('task tools', () => {
     expect(daily.tasks.get('t3')!.status).toBe('open');
   });
 
+  it('task_done_stops_linked_reminder_and_undo_restores_it', async () => {
+    const { reg, daily } = setup();
+    await run(reg, 'task_add', { title: 'Payer le loyer', due: '2026-10-20T09:00', remind: true });
+    const linked = daily.reminders.get('r2')!;
+    for (const name of ['task_done', 'task_remove']) {
+      const spec = reg.get(name)!;
+      const out = await spec.run(spec.input.parse({ match: 'loyer' }), ctx());
+      expect(daily.reminders.get('r2')!.state, name).toBe('cancelled');
+      await spec.undo!(out, ctx());
+      expect(daily.reminders.get('r2'), name).toEqual(linked);
+      expect(daily.tasks.get('t1')!.status, name).toBe('open');
+    }
+  });
+
+  it('status_change_does_not_mark_speech_unsafe', async () => {
+    const { reg, daily } = setup(seededDaily(() => NOW, TZ));
+    await run(reg, 'task_done', { match: 'lait' }, ctx({ speechUnsafe: true }));
+    expect(daily.tasks.get('t3')!.speechUnsafe).toBe(false);
+  });
+
   it('done_then_list', async () => {
     const { reg, daily } = setup(seededDaily(() => NOW, TZ));
-    expect(await run(reg, 'task_done', { match: 'lait' })).toEqual({ id: 't3', was: 'open' });
+    expect(await run(reg, 'task_done', { match: 'lait' })).toMatchObject({ id: 't3', was: 'open' });
     expect(daily.tasks.get('t3')!.status).toBe('done');
     expect(await run(reg, 'task_list', {})).toEqual({ items: [] });
     expect(await run(reg, 'task_done', {})).toMatchObject({ error: 'missing_target' });
@@ -255,8 +302,40 @@ describe('agent loop', () => {
     expect(daily.tasks.get('t1')).toMatchObject({ speechUnsafe: false, createdBy: 'agent' });
   });
 
+  const listTurn = async (daily: FakeDaily, tool: string, args: object) => {
+    const model = new FakeModel([callTools({ name: tool, args }), say('Voilà.')]);
+    const h = harness(model, daily);
+    const res = await h.run('qu’est-ce que j’ai à faire ?');
+    const toolMsg = model.requests[1]!.messages.find((m) => m.role === 'tool') as { content: unknown };
+    return { res, h, wrapped: JSON.stringify(toolMsg.content).includes('ifa:donnees-externes source=\\"ifa\\"') };
+  };
+
+  it('list_of_owner_items_stays_clean', async () => {
+    for (const tool of ['task_list', 'reminder_list']) {
+      const { res, wrapped } = await listTurn(seededDaily(() => NOW, 'Africa/Porto-Novo'), tool, {});
+      expect(res.speechUnsafe, tool).toBe(false);
+      expect(wrapped, tool).toBe(false);
+    }
+  });
+
+  it('list_with_unsafe_item_taints', async () => {
+    const daily = seededDaily(() => NOW, 'Africa/Porto-Novo');
+    daily.tasks.set('t3', { ...daily.tasks.get('t3')!, speechUnsafe: true });
+    const { res, wrapped } = await listTurn(daily, 'task_list', {});
+    expect(res.speechUnsafe).toBe(true);
+    expect(wrapped).toBe(true);
+  });
+
+  it('clean_ambiguity_stays_clean_and_is_not_undoable', async () => {
+    const { res, h, wrapped } = await listTurn(seededDaily(() => NOW, 'Africa/Porto-Novo'), 'reminder_change', { match: 'a', action: 'cancel' });
+    expect(res.speechUnsafe).toBe(false);
+    expect(wrapped).toBe(false);
+    expect(h.events.find((e) => e.kind === 'tool' && e.status === 'ok')).toMatchObject({ undoable: false });
+  });
+
   it('ambiguity_candidates_taint_the_turn', async () => {
     const daily = seededDaily(() => NOW, 'Africa/Porto-Novo');
+    daily.reminders.set('r1', { ...daily.reminders.get('r1')!, speechUnsafe: true });
     const model = new FakeModel([
       callTools({ name: 'reminder_change', args: { match: 'a', action: 'cancel' } }),
       callTools({ name: 'reminder_done', args: {} }),
@@ -264,11 +343,22 @@ describe('agent loop', () => {
     ]);
     const h = harness(model, daily);
     const res = await h.run('annule le rappel');
-    // The candidates reached the model wrapped, so the next mutating call needed a click (refused here).
+    // A candidate written by a tainted turn reached the model wrapped, so the next mutating call needed a click (refused).
     expect(res.speechUnsafe).toBe(true);
     const toolMsg = model.requests[1]!.messages.find((m) => m.role === 'tool') as { content: unknown };
     expect(JSON.stringify(toolMsg.content)).toContain('ifa:donnees-externes source=\\"ifa\\"');
     expect(h.events.some((e) => e.kind === 'confirm' && e.tool === 'reminder_done')).toBe(true);
     expect(daily.log).toEqual([]);
+  });
+
+  it('ambiguity_is_not_undoable', async () => {
+    const daily = seededDaily(() => NOW, 'Africa/Porto-Novo');
+    const model = new FakeModel([callTools({ name: 'task_remove', args: { match: 'acheter' } }), say('Lequel ?')]);
+    daily.addTask({ title: 'Acheter des œufs', createdBy: 'user', speechUnsafe: false });
+    const h = harness(model, daily);
+    await h.run('supprime la tâche acheter');
+    const ev = h.events.find((e) => e.kind === 'tool' && e.status === 'ok') as Extract<AgentEventMessage, { kind: 'tool' }>;
+    expect(ev.undoable).toBe(false);
+    expect(h.deps.undo.take(ev.callId)).toBeNull();
   });
 });

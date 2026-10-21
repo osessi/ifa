@@ -9,13 +9,14 @@ import { ToolError, UNTRUSTED_OUTPUT, type DailyApi, type ToolCtx, type ToolDeps
 // and confirmed on a tainted one (`legba/policy.ts`).
 
 const DAY = 86_400_000;
-/** Rows read to filter or match: the panel never holds more active reminders than this in practice. */
-const SCAN_LIMIT = 200;
+/** Active reminders at most (`too_many` beyond): every match and list scan sees all of them. */
+export const MAX_ACTIVE_REMINDERS = 500;
 const MAX_CANDIDATES = 10;
 const MAX_LISTED = 100;
 
-/** Undo snapshot: a symbol key, so never serialised to the model. */
+/** Undo snapshots: symbol keys, so never serialised to the model. */
 const BEFORE: unique symbol = Symbol('before');
+const AFTER_AT: unique symbol = Symbol('afterAt');
 
 const localTime = z
   .string()
@@ -56,9 +57,22 @@ export function futureInstant(at: string, deps: ToolDeps): number {
 /** Case- and accent-insensitive form for `match`. */
 export const fold = (s: string) => s.normalize('NFD').replace(/\p{M}/gu, '').toLowerCase();
 
-/** Stored titles may come from an earlier tainted turn: the loop treats this output as untrusted. */
-export function ambiguous<T>(candidates: T[]): { error: 'ambiguous'; candidates: T[]; [UNTRUSTED_OUTPUT]: true } {
-  return { error: 'ambiguous', candidates: candidates.slice(0, MAX_CANDIDATES), [UNTRUSTED_OUTPUT]: true };
+/** Marks `out` untrusted when one of the rows it shows was written during a tainted turn. */
+export function markUnsafe<T extends object>(out: T, rows: { speechUnsafe: boolean }[]): T {
+  return rows.some((r) => r.speechUnsafe) ? Object.assign(out, { [UNTRUSTED_OUTPUT]: true }) : out;
+}
+
+/** Several matches: their views go to the model, which asks the owner which one. */
+export function ambiguous<R extends { speechUnsafe: boolean }, V>(rows: R[], view: (r: R) => V): { error: 'ambiguous'; candidates: V[] } {
+  const shown = rows.slice(0, MAX_CANDIDATES);
+  return markUnsafe({ error: 'ambiguous' as const, candidates: shown.map(view) }, shown);
+}
+
+/** Refuses a new reminder past the cap. */
+export function assertRoomForReminder(daily: DailyApi): void {
+  if (daily.listReminders('active', MAX_ACTIVE_REMINDERS).length >= MAX_ACTIVE_REMINDERS) {
+    throw new ToolError('too_many', 'Trop de rappels actifs ; terminez-en ou annulez-en d’abord.');
+  }
 }
 
 /** One row by id, or by title substring; several matches → the candidates. */
@@ -79,6 +93,15 @@ export function pick<T extends { id: string; title: string }>(
 
 /** Quoted user text for the bubble and the panel feed: one plain line. */
 const quote = (s: string) => `« ${cleanText(s)} »`;
+
+/** `whenFr` of a local time as given; the raw text if it is not a valid time (`run` refuses it). */
+function localWhenFr(at: string, deps: ToolDeps): string {
+  try {
+    return whenFr(localToEpoch(at, timeZoneOf(deps)), timeZoneOf(deps));
+  } catch {
+    return at;
+  }
+}
 
 /** The most recently rung reminder still ringing. */
 function latestRinging(daily: DailyApi): ReminderRow | null {
@@ -132,20 +155,13 @@ export function reminderCreateTool(deps: ToolDeps): ToolSpec<CreateInput, Create
     sideEffects: true,
     output: 'trusted',
     input: createInput,
-    summarize: (i) => {
-      let when = i.at;
-      try {
-        when = whenFr(localToEpoch(i.at, timeZoneOf(deps)), timeZoneOf(deps));
-      } catch {
-        // An invalid time is refused by `run`; the summary shows it as given.
-      }
-      return `Créer le rappel ${quote(i.text)} pour ${when}`;
-    },
+    summarize: (i) => `Créer le rappel ${quote(i.text)} pour ${localWhenFr(i.at, deps)}`,
     async run(i, ctx: ToolCtx) {
       const daily = dailyOf(deps);
       const tz = timeZoneOf(deps);
       const at = futureInstant(i.at, deps);
       const recurrence = recurrenceOf(i.repeat, tz);
+      assertRoomForReminder(daily);
       let row: ReminderRow;
       try {
         row = daily.createReminder({
@@ -183,8 +199,8 @@ export function reminderListTool(deps: ToolDeps): ToolSpec<ListInput, unknown> {
     description: 'Liste les rappels à venir, en retard ou qui sonnent (aujourd’hui, demain, 7 jours ou tous).',
     risk: 'read',
     sideEffects: false,
-    // Titles may have been written during an earlier tainted turn.
-    output: 'untrusted',
+    // The owner's own items are speakable; a row written during a tainted turn marks the output (`markUnsafe`).
+    output: 'trusted',
     source: 'ifa',
     input: listInput,
     summarize: () => 'Lire les rappels',
@@ -201,12 +217,9 @@ export function reminderListTool(deps: ToolDeps): ToolSpec<ListInput, unknown> {
         week: (r) => r.dueAt < now + 7 * DAY,
         all: () => true,
       };
-      const items = dailyOf(deps)
-        .listReminders('active', SCAN_LIMIT)
-        .filter(keep[i.range])
-        .slice(0, MAX_LISTED)
-        .map((r) => ({ ...reminderView(r, tz), state: r.state, late: r.late, repeats: r.recurrence !== null }));
-      return { items };
+      const rows = dailyOf(deps).listReminders('active', MAX_ACTIVE_REMINDERS).filter(keep[i.range]).slice(0, MAX_LISTED);
+      const items = rows.map((r) => ({ ...reminderView(r, tz), state: r.state, late: r.late, repeats: r.recurrence !== null }));
+      return markUnsafe({ items }, rows);
     },
   };
 }
@@ -226,6 +239,8 @@ interface ActOutput {
   id: string;
   when_fr: string | null;
   [BEFORE]?: ReminderRow;
+  /** `updatedAt` of the row this action wrote: undo is refused once a newer write moved it. */
+  [AFTER_AT]?: number;
 }
 
 /** Without id or match: the reminder ringing now (« décale-le de 10 minutes »). */
@@ -236,19 +251,22 @@ function targetReminder(deps: ToolDeps, target: { id?: string | undefined; match
     if (!r) throw new ToolError('nothing_ringing', 'Aucun rappel ne sonne.');
     return r;
   }
-  return pick(daily.listReminders('active', SCAN_LIMIT), target);
+  return pick(daily.listReminders('active', MAX_ACTIVE_REMINDERS), target);
 }
 
 function applyAct(deps: ToolDeps, row: ReminderRow, action: ReminderAction): ActOutput {
   const next = dailyOf(deps).actOnReminder(row.id, action, 'agent');
   if (!next) throw new ToolError('not_found', 'Ce rappel est déjà terminé.');
   const active = next.state !== 'done' && next.state !== 'cancelled';
-  return { id: row.id, when_fr: active ? whenFr(next.dueAt, timeZoneOf(deps)) : null, [BEFORE]: row };
+  return { id: row.id, when_fr: active ? whenFr(next.dueAt, timeZoneOf(deps)) : null, [BEFORE]: row, [AFTER_AT]: next.updatedAt };
 }
 
 async function restore(deps: ToolDeps, out: ActOutput): Promise<void> {
   const before = out[BEFORE];
-  if (!before || !dailyOf(deps).restoreReminder(before, 'agent')) throw new ToolError('undo_unavailable', 'Annulation impossible.');
+  const afterAt = out[AFTER_AT];
+  if (!before || afterAt === undefined || !dailyOf(deps).restoreReminder(before, afterAt, 'agent')) {
+    throw new ToolError('undo_unavailable', 'Annulation impossible.');
+  }
 }
 
 const CHANGE_VERB = { snooze: 'Décaler', reschedule: 'Déplacer', cancel: 'Annuler' } as const;
@@ -265,7 +283,7 @@ export function reminderChangeTool(deps: ToolDeps): ToolSpec<ChangeInput, ActOut
     summarize: (i) => {
       const what = `${CHANGE_VERB[i.action]} le rappel${i.match ? ` ${quote(i.match)}` : ''}`;
       if (i.action === 'snooze' && i.minutes) return `${what} de ${i.minutes} min`;
-      return i.action === 'reschedule' && i.at ? `${what} au ${i.at.replace('T', ' à ')}` : what;
+      return i.action === 'reschedule' && i.at ? `${what} au ${localWhenFr(i.at, deps)}` : what;
     },
     async run(i) {
       let action: ReminderAction;
@@ -276,13 +294,11 @@ export function reminderChangeTool(deps: ToolDeps): ToolSpec<ChangeInput, ActOut
         action = i.action === 'snooze' ? { action: 'snooze', ...(i.minutes ? { minutes: i.minutes } : {}) } : { action: 'cancel' };
       }
       const found = targetReminder(deps, i);
-      if (Array.isArray(found)) return ambiguous(found.map((r) => reminderView(r, timeZoneOf(deps))));
+      if (Array.isArray(found)) return ambiguous(found, (r) => reminderView(r, timeZoneOf(deps)));
       return applyAct(deps, found, action);
     },
-    async undo(out) {
-      if ('error' in out) return;
-      await restore(deps, out);
-    },
+    // An ambiguity result has nothing to undo: the loop never offers it (`isErrorOutput`).
+    undo: (out) => ('error' in out ? Promise.resolve() : restore(deps, out)),
   };
 }
 
@@ -302,7 +318,9 @@ export function reminderDoneTool(deps: ToolDeps): ToolSpec<DoneInput, ActOutput>
     input: doneInput,
     summarize: () => 'Marquer le rappel comme fait',
     async run(i) {
-      return applyAct(deps, targetReminder(deps, i) as ReminderRow, { action: 'done' });
+      const row = targetReminder(deps, i);
+      if (Array.isArray(row)) throw new ToolError('not_found', 'Introuvable.');
+      return applyAct(deps, row, { action: 'done' });
     },
     undo: (out) => restore(deps, out),
   };

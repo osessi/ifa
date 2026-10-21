@@ -1,12 +1,17 @@
 import { z } from 'zod';
+import type { ReminderRow } from '../daily/reminders.js';
 import { cleanText, type TaskRow } from '../daily/repo.js';
-import { ambiguous, dailyOf, futureInstant, pick, timeZoneOf, whenFr } from './reminders.js';
-import { ToolError, type ToolCtx, type ToolDeps, type ToolSpec } from './types.js';
+import { ambiguous, assertRoomForReminder, dailyOf, futureInstant, markUnsafe, pick, timeZoneOf, whenFr } from './reminders.js';
+import { ToolError, type DailyApi, type ToolCtx, type ToolDeps, type ToolSpec } from './types.js';
 
 // Task tools: same Legba footing as the reminder tools (`read` with side effects, undoable).
 
 const MAX_LISTED = 100;
-const SCAN_LIMIT = 100;
+/** Tasks read for a `match` lookup. shortcut: a longer list is matched on its first 1000 only; filter in SQL if needed. */
+const SCAN_LIMIT = 1_000;
+
+/** Linked reminder as it was before the task action, and the `updatedAt` the action left (undo, symbol key). */
+const LINKED: unique symbol = Symbol('linked');
 
 const quote = (s: string) => `« ${cleanText(s)} »`;
 
@@ -44,6 +49,7 @@ export function taskAddTool(deps: ToolDeps): ToolSpec<AddInput, AddOutput> {
       if (i.remind && !i.due) throw new ToolError('missing_due', 'Il faut une échéance pour le rappel.');
       const dueAt = i.due ? futureInstant(i.due, deps) : null;
       const speechUnsafe = ctx.speechUnsafe ?? false;
+      if (i.remind) assertRoomForReminder(daily);
       const task = daily.addTask({ title: i.title, dueAt, createdBy: 'agent', speechUnsafe });
       const reminder =
         i.remind && dueAt !== null
@@ -70,14 +76,15 @@ export function taskListTool(deps: ToolDeps): ToolSpec<ListInput, unknown> {
     description: 'Liste les tâches à faire (open) ou faites (done).',
     risk: 'read',
     sideEffects: false,
-    // Titles may have been written during an earlier tainted turn.
-    output: 'untrusted',
+    // The owner's own items are speakable; a row written during a tainted turn marks the output (`markUnsafe`).
+    output: 'trusted',
     source: 'ifa',
     input: listInput,
     summarize: () => 'Lire les tâches',
     async run(i) {
       const tz = timeZoneOf(deps);
-      return { items: dailyOf(deps).listTasks(i.status, MAX_LISTED).map((t) => taskView(t, tz)) };
+      const rows = dailyOf(deps).listTasks(i.status, MAX_LISTED);
+      return markUnsafe({ items: rows.map((t) => taskView(t, tz)) }, rows);
     },
   };
 }
@@ -94,6 +101,21 @@ interface TaskOutput {
   id: string;
   /** Status before the change, for undo. */
   was: 'open' | 'done';
+  [LINKED]?: { before: ReminderRow; afterAt: number };
+}
+
+/** A done or removed task silences its reminder; the snapshot lets undo bring it back. */
+function stopLinked(daily: DailyApi, taskId: string): TaskOutput[typeof LINKED] {
+  const before = daily.reminderForTask(taskId);
+  const after = before && daily.actOnReminder(before.id, { action: 'cancel' }, 'agent');
+  return before && after ? { before, afterAt: after.updatedAt } : undefined;
+}
+
+function restoreLinked(daily: DailyApi, out: TaskOutput): void {
+  const linked = out[LINKED];
+  if (linked && !daily.restoreReminder(linked.before, linked.afterAt, 'agent')) {
+    throw new ToolError('undo_unavailable', 'Le rappel lié a changé depuis ; la tâche est rétablie.');
+  }
 }
 
 function targetTask(deps: ToolDeps, i: TargetInput, status: 'open' | 'all'): TaskRow | TaskRow[] {
@@ -110,19 +132,19 @@ export function taskDoneTool(deps: ToolDeps): ToolSpec<TargetInput, TaskOutput |
     output: 'trusted',
     input: targetInput,
     summarize: (i) => `Marquer la tâche${i.match ? ` ${quote(i.match)}` : ''} comme faite`,
-    async run(i, ctx: ToolCtx) {
+    async run(i) {
+      const daily = dailyOf(deps);
       const found = targetTask(deps, i, 'open');
-      if (Array.isArray(found)) return ambiguous(found.map((t) => taskView(t, timeZoneOf(deps))));
-      if (!dailyOf(deps).updateTask(found.id, { status: 'done', speechUnsafe: ctx.speechUnsafe ?? false }, 'agent')) {
-        throw new ToolError('not_found', 'Introuvable.');
-      }
-      return { id: found.id, was: 'open' };
+      if (Array.isArray(found)) return ambiguous(found, (t) => taskView(t, timeZoneOf(deps)));
+      // A status change writes no text: the task keeps its speech flag.
+      if (!daily.updateTask(found.id, { status: 'done' }, 'agent')) throw new ToolError('not_found', 'Introuvable.');
+      return { id: found.id, was: 'open', [LINKED]: stopLinked(daily, found.id) };
     },
-    async undo(out, ctx) {
+    async undo(out) {
       if ('error' in out) return;
-      if (!dailyOf(deps).updateTask(out.id, { status: 'open', speechUnsafe: ctx.speechUnsafe ?? false }, 'agent')) {
-        throw new ToolError('undo_unavailable', 'Annulation impossible.');
-      }
+      const daily = dailyOf(deps);
+      if (!daily.updateTask(out.id, { status: 'open' }, 'agent')) throw new ToolError('undo_unavailable', 'Annulation impossible.');
+      restoreLinked(daily, out);
     },
   };
 }
@@ -137,14 +159,17 @@ export function taskRemoveTool(deps: ToolDeps): ToolSpec<TargetInput, TaskOutput
     input: targetInput,
     summarize: (i) => `Supprimer la tâche${i.match ? ` ${quote(i.match)}` : ''}`,
     async run(i) {
+      const daily = dailyOf(deps);
       const found = targetTask(deps, i, 'all');
-      if (Array.isArray(found)) return ambiguous(found.map((t) => taskView(t, timeZoneOf(deps))));
-      if (!dailyOf(deps).removeTask(found.id, 'agent')) throw new ToolError('not_found', 'Introuvable.');
-      return { id: found.id, was: found.status === 'done' ? 'done' : 'open' };
+      if (Array.isArray(found)) return ambiguous(found, (t) => taskView(t, timeZoneOf(deps)));
+      if (!daily.removeTask(found.id, 'agent')) throw new ToolError('not_found', 'Introuvable.');
+      return { id: found.id, was: found.status === 'done' ? 'done' : 'open', [LINKED]: stopLinked(daily, found.id) };
     },
     async undo(out) {
       if ('error' in out) return;
-      if (!dailyOf(deps).restoreTask(out.id, out.was, 'agent')) throw new ToolError('undo_unavailable', 'Annulation impossible.');
+      const daily = dailyOf(deps);
+      if (!daily.restoreTask(out.id, out.was, 'agent')) throw new ToolError('undo_unavailable', 'Annulation impossible.');
+      restoreLinked(daily, out);
     },
   };
 }

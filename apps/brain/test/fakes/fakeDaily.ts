@@ -1,4 +1,4 @@
-import { DEFAULT_REMINDER_CFG, act, isActionable, newReminder, type ReminderRow } from '../../src/daily/reminders.js';
+import { DEFAULT_REMINDER_CFG, act, isActionable, isActive, newReminder, type ReminderRow } from '../../src/daily/reminders.js';
 import { cleanText, type TaskRow } from '../../src/daily/repo.js';
 import type { DailyApi } from '../../src/tools/types.js';
 
@@ -34,11 +34,15 @@ export class FakeDaily implements DailyApi {
     return next;
   }
 
-  restoreReminder(row: ReminderRow, by: 'user' | 'agent'): boolean {
-    if (!this.reminders.has(row.id)) return false;
-    this.reminders.set(row.id, row);
-    this.log.push({ op: 'restoreReminder', id: row.id, by });
+  restoreReminder(before: ReminderRow, expectedUpdatedAt: number, by: 'user' | 'agent'): boolean {
+    if (this.reminders.get(before.id)?.updatedAt !== expectedUpdatedAt) return false;
+    this.reminders.set(before.id, before);
+    this.log.push({ op: 'restoreReminder', id: before.id, by });
     return true;
+  }
+
+  reminderForTask(taskId: string): ReminderRow | null {
+    return [...this.reminders.values()].find((r) => r.taskId === taskId && isActive(r.state)) ?? null;
   }
 
   listReminders(status: 'active' | 'done' | 'all', limit: number): ReminderRow[] {
@@ -75,7 +79,7 @@ export class FakeDaily implements DailyApi {
     const t = this.tasks.get(id);
     if (!t || t.status === 'deleted') return false;
     const status = patch.status ?? t.status;
-    const speechUnsafe = t.speechUnsafe || patch.speechUnsafe;
+    const speechUnsafe = t.speechUnsafe || (patch.speechUnsafe ?? false);
     this.tasks.set(id, { ...t, ...patch, speechUnsafe, status, doneAt: status === 'done' ? this.now() : null, updatedAt: this.now() });
     this.log.push({ op: 'updateTask', id, by });
     return true;

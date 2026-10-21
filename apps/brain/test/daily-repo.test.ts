@@ -23,7 +23,9 @@ import {
   listRules,
   listTasks,
   nextFireAt,
+  activeReminderForTask,
   purgeExpired,
+  restoreReminder,
   restoreTask,
   startSession,
   updateReminder,
@@ -115,6 +117,29 @@ describe('daily repo', () => {
     expect(restoreTask(db, soon.id, 'open', T0 + 10)).toBe(false);
     expect(restoreTask(db, late.id, 'done', T0 + 10)).toBe(true);
     expect(getTask(db, late.id)).toMatchObject({ status: 'done', updatedAt: T0 + 10 });
+  });
+
+  it('restore_reminder_only_when_unchanged_since', () => {
+    fresh();
+    const before = insertReminder(db, newReminder({ id: 'r1', title: 'Call', at: T0 + DAY, prealertMin: 0, channel: 'voice', createdBy: 'user' }, T0, TZ));
+    updateReminder(db, 'r1', { state: 'cancelled', nextFireAt: null, updatedAt: T0 + 1 });
+    // A newer write (a ring, a follow-up) moved updated_at: the undo is refused and the newer row stays.
+    updateReminder(db, 'r1', { updatedAt: T0 + 2 });
+    expect(restoreReminder(db, before, T0 + 1, T0 + 3)).toBe(false);
+    expect(getReminder(db, 'r1')).toMatchObject({ state: 'cancelled', updatedAt: T0 + 2 });
+    expect(restoreReminder(db, before, T0 + 2, T0 + 3)).toBe(true);
+    expect(getReminder(db, 'r1')).toMatchObject({ state: 'scheduled', nextFireAt: before.nextFireAt, updatedAt: T0 + 3 });
+    expect(restoreReminder(db, { ...before, id: 'nope' }, T0, T0)).toBe(false);
+  });
+
+  it('active_reminder_for_task', () => {
+    fresh();
+    const t = insertTask(db, { title: 'Rent', createdBy: 'user' }, T0);
+    expect(activeReminderForTask(db, t.id)).toBeNull();
+    insertReminder(db, newReminder({ id: 'r1', title: 'Rent', at: T0 + DAY, prealertMin: 0, channel: 'voice', createdBy: 'user', taskId: t.id }, T0, TZ));
+    expect(activeReminderForTask(db, t.id)?.id).toBe('r1');
+    updateReminder(db, 'r1', { state: 'done', nextFireAt: null });
+    expect(activeReminderForTask(db, t.id)).toBeNull();
   });
 
   it('speech_unsafe_is_sticky_on_update', () => {

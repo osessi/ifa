@@ -155,6 +155,26 @@ export function updateReminder(db: Db, id: string, patch: Partial<Omit<ReminderR
   return true;
 }
 
+/**
+ * Undo: writes `before` back (updated at `nowMs`) only if the row was not written since `expectedUpdatedAt`; a newer
+ * ring or follow-up keeps its own state and bookkeeping. The caller reconciles the scheduler after.
+ */
+export function restoreReminder(db: Db, before: ReminderRow, expectedUpdatedAt: number, nowMs: number): boolean {
+  return db.raw.transaction(() => {
+    const current = getReminder(db, before.id);
+    if (!current || current.updatedAt !== expectedUpdatedAt) return false;
+    return updateReminder(db, before.id, { ...before, updatedAt: nowMs });
+  })();
+}
+
+/** The active reminder linked to a task, if any. */
+export function activeReminderForTask(db: Db, taskId: string): ReminderRow | null {
+  const r = db.raw
+    .prepare(`SELECT * FROM reminders WHERE task_id = ? AND ${ACTIVE_SQL} ORDER BY due_at, id LIMIT 1`)
+    .get(taskId) as ReminderDbRow | undefined;
+  return r ? (reminderRows(db, [r])[0] ?? null) : null;
+}
+
 export function dueReminders(db: Db, nowMs: number): ReminderRow[] {
   return reminderRows(
     db,

@@ -567,7 +567,11 @@ export async function runTurn(turn: Turn, deps: LoopDeps): Promise<TurnResult> {
       return renderToolOutput(spec, { error: 'invalid_args', message: TOOL_REFUSALS_FR.invalid_args, issues });
     }
     const input: unknown = parsed.data;
-    summary = clip(cleanText(spec.summarize(input)), 200) || undefined;
+    try {
+      summary = clip(cleanText(spec.summarize(input)), 200) || undefined;
+    } catch {
+      // A label is never worth failing the call over.
+    }
 
     // A source the user refused is never read: hard stop, no confirmation possible.
     if (spec.source !== undefined && sourcePolicy(settings, spec.source) === 'refuse') {
@@ -618,7 +622,8 @@ export async function runTurn(turn: Turn, deps: LoopDeps): Promise<TurnResult> {
         if (patterns.length > 0) taint.markSuspicious();
       }
       taint.absorb(shown, sourceOverride);
-      const undoable = typeof spec.undo === 'function';
+      // An `{error}` result (ambiguity, nothing done) has nothing to undo.
+      const undoable = typeof spec.undo === 'function' && !isErrorOutput(output);
       if (undoable) {
         deps.undo.remember(callId, (s) => spec.undo!(output, { turnId: turn.turnId, callId, signal: s }));
       }
@@ -631,6 +636,10 @@ export async function runTurn(turn: Turn, deps: LoopDeps): Promise<TurnResult> {
       audit(err.error === 'timeout' ? 'timeout' : 'error', err.error);
       return renderToolOutput(spec, err);
     }
+  }
+
+  function isErrorOutput(output: unknown): boolean {
+    return typeof output === 'object' && output !== null && Object.hasOwn(output, 'error');
   }
 
   function isUntrustedOutput(output: unknown): boolean {
