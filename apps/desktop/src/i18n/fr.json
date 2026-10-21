@@ -750,6 +750,48 @@
       "title": "Votre voix",
       "body": "Je n’obéis qu’à votre voix. Lisez le texte à voix haute, puis dites « Ifa » cinq fois.",
       "download": "Télécharger la voix ({size})"
+    },
+    "permissions": {
+      "title": "Vos autorisations",
+      "body": "Une à la fois. macOS vous demandera de confirmer chacune.",
+      "cardOf": "Autorisation {n} sur {total}",
+      "names": {
+        "microphone": "Micro",
+        "accessibility": "Accessibilité",
+        "screenRecording": "Enregistrement de l’écran"
+      },
+      "why": {
+        "microphone": "Pour vous entendre quand vous m’appelez. Déjà demandé à l’enregistrement de votre voix.",
+        "accessibility": "Pour cliquer et taper à votre place quand vous me le demandez.",
+        "screenRecording": "Pour voir l’écran au moment d’agir, jamais en continu."
+      },
+      "relaunch": "macOS peut demander de relancer Ifa : l’assistant reprendra ici."
+    },
+    "wake": {
+      "title": "Essayons",
+      "body": "Dites « Ifa », marquez une courte pause, puis demandez : « Quelle heure est-il ? »",
+      "orType": "Ou appuyez sur {shortcut} pour m’écrire.",
+      "heard": "Je vous ai entendu.",
+      "rejected": "Ce n’était pas reconnu comme votre voix. Réessayez plus près du micro.",
+      "timeout": "Je n’ai rien entendu. Réessayez, ou passez à la suite.",
+      "retry": "Réessayer",
+      "listening": "Je vous écoute…"
+    },
+    "done": {
+      "title": "C’est prêt",
+      "body": "Je suis là, dans le coin de votre écran. Appelez-moi « Ifa », ou appuyez sur {shortcut} pour m’écrire.",
+      "summary": "Récapitulatif",
+      "firstName": "Prénom",
+      "noFirstName": "Non indiqué",
+      "preset": "Préréglage",
+      "custom": "Personnalisé",
+      "voice": "Voix",
+      "voiceEnrolled": "Enregistrée",
+      "voiceNot": "Non enregistrée",
+      "permissions": "Autorisations",
+      "permissionsCount": "{n} sur {total} accordées",
+      "settings": "Tout régler",
+      "start": "Commencer"
     }
   }
 }

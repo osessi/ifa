@@ -1,0 +1,35 @@
+/* Permission cards (settings « Écran », setup assistant). Every value is a token. */
+
+.perm-card {
+  display: flex;
+  align-items: center;
+  gap: var(--space-3);
+  margin: var(--space-2) 0;
+  padding: var(--space-3);
+  border: var(--hairline) solid var(--line);
+  border-radius: var(--radius-m);
+  background: var(--surface);
+}
+
+.perm-icon {
+  display: grid;
+  flex: none;
+  place-items: center;
+  width: 36px;
+  height: 36px;
+  border-radius: var(--radius-m);
+  background: var(--fill);
+  color: var(--accent-fg);
+}
+
+.perm-text {
+  display: flex;
+  flex: 1;
+  flex-direction: column;
+  gap: 2px;
+  min-width: 0;
+}
+
+.perm-title {
+  font: var(--text-headline);
+}

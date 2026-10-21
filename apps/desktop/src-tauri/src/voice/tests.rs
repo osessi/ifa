@@ -864,14 +864,20 @@ fn utterances_go_to_the_bubble_window_only() {
         lang: "fr".into(),
         score: 0.9,
     };
-    // The transcription is shown in the agent bubble, the only window that receives it.
-    assert_eq!(voice_event_windows(&utterance), [BUBBLE_WINDOW]);
+    // The transcription goes to the agent bubble and to the setup's wake test only.
+    assert_eq!(
+        voice_event_windows(&utterance),
+        [BUBBLE_WINDOW, SETUP_WINDOW]
+    );
+    assert_eq!(
+        voice_event_windows(&VoiceEventDto::Rejected { score: 0.1 }),
+        [ORB_WINDOW, SETUP_WINDOW]
+    );
     assert_eq!(
         voice_event_windows(&state(StateName::Idle, None)),
         [ORB_WINDOW, SETTINGS_WINDOW, SETUP_WINDOW]
     );
     for other in [
-        VoiceEventDto::Rejected { score: 0.1 },
         VoiceEventDto::AwaitingCommand,
         VoiceEventDto::StopRequested,
         VoiceEventDto::Error {

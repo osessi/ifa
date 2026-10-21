@@ -239,6 +239,101 @@ describe('setup assistant — voice', () => {
   });
 });
 
+describe('setup assistant — permissions, wake test, done', () => {
+  const enrolled = () => {
+    settings['models.preset'] = 'local';
+    answers.voice_status = { enrolled: true, mic: 'authorized', state: 'idle', enrolling: false };
+    answers.voice_pack_status = { files: [], missingBytes: 0, freeBytes: 1e10, downloading: false };
+  };
+  const requests = () => calls.filter((c) => c.cmd === 'screen_request_permission');
+
+  it('permission_prompt_only_on_click', async () => {
+    enrolled();
+    await openAt('permissions');
+    // The microphone is granted: the first card is Accessibility.
+    screen.getByText(t.permissions.names.accessibility);
+    await act(async () => {
+      window.dispatchEvent(new Event('focus'));
+      listeners.get('models-local-progress')?.({ payload: { id: 'voice_pack', state: 'done', receivedBytes: 1, totalBytes: 1 } });
+      listeners.get('window:voice-event')?.({ payload: { kind: 'state', state: 'idle' } });
+    });
+    expect(requests()).toHaveLength(0);
+    fireEvent.click(screen.getByRole('button', { name: fr.prefs.screen.permissions.allow }));
+    await waitFor(() => expect(requests()).toHaveLength(1));
+    expect(requests()[0]!.args).toEqual({ p: 'accessibility' });
+    // macOS asks once: still refused, the card now opens System Settings instead.
+    fireEvent.click(await screen.findByRole('button', { name: fr.prefs.screen.permissions.openSettings }));
+    await waitFor(() => expect(cmds()).toContain('screen_open_settings'));
+    expect(requests()).toHaveLength(1);
+    expect(cmds()).not.toContain('voice_enroll_start');
+  });
+
+  it('one_card_at_a_time_in_order', async () => {
+    settings['models.preset'] = 'local';
+    answers.voice_pack_status = { files: [], missingBytes: 0, freeBytes: 1e10, downloading: false };
+    await openAt('permissions');
+    const seen: string[] = [];
+    for (let i = 0; i < 3; i++) {
+      expect(document.querySelectorAll('.perm-card')).toHaveLength(1);
+      seen.push(document.querySelector('.perm-title')!.firstChild!.textContent!.trim());
+      fireEvent.click(screen.getByRole('button', { name: t.later }));
+    }
+    const n = t.permissions.names;
+    expect(seen).toEqual([n.microphone, n.accessibility, n.screenRecording]);
+    // Not enrolled: no wake test, straight to the end.
+    await screen.findByRole('heading', { name: t.done.title });
+    // The microphone is never requested from here (its prompt is the enrollment's « Commencer »).
+    expect(requests()).toHaveLength(0);
+  });
+
+  it('relaunch_note_on_screen_recording', async () => {
+    enrolled();
+    answers.screen_permissions = { screenRecording: 'denied', accessibility: 'granted' };
+    await openAt('permissions');
+    screen.getByText(t.permissions.names.screenRecording);
+    screen.getByText(t.permissions.relaunch);
+  });
+
+  it('wake_success_on_verified_utterance', async () => {
+    enrolled();
+    await openAt('wake');
+    const cont = screen.getByRole('button', { name: t.continue }) as HTMLButtonElement;
+    expect(cont.disabled).toBe(true);
+    screen.getByText(t.wake.listening);
+    await waitFor(() => expect(listeners.has('window:voice-event')).toBe(true));
+    await act(async () => listeners.get('window:voice-event')?.({ payload: { kind: 'utterance', text: 'quelle heure est-il', lang: 'fr', score: 0.9 } }));
+    screen.getByText(t.wake.heard);
+    expect(cont.disabled).toBe(false);
+    // The shortcut is offered too.
+    expect(document.querySelector('.ui-kbd')).not.toBeNull();
+  });
+
+  it('wake_rejected_message', async () => {
+    enrolled();
+    await openAt('wake');
+    await waitFor(() => expect(listeners.has('window:voice-event')).toBe(true));
+    await act(async () => listeners.get('window:voice-event')?.({ payload: { kind: 'rejected', score: 0.1 } }));
+    screen.getByText(t.wake.rejected);
+    expect((screen.getByRole('button', { name: t.continue }) as HTMLButtonElement).disabled).toBe(true);
+    screen.getByRole('button', { name: t.later });
+  });
+
+  it('commencer_completes_once', async () => {
+    enrolled();
+    settings['user.first_name'] = 'Koffi';
+    await openAt('done');
+    await screen.findByText('Koffi');
+    screen.getByText(t.done.voiceEnrolled);
+    const start = screen.getByRole('button', { name: t.done.start });
+    fireEvent.click(start);
+    fireEvent.click(start);
+    await waitFor(() => expect(cmds().filter((c) => c === 'setup_complete')).toHaveLength(1));
+    fireEvent.click(screen.getByRole('button', { name: t.done.settings }));
+    await waitFor(() => expect(cmds()).toContain('settings_open'));
+    expect(cmds().filter((c) => c === 'setup_complete')).toHaveLength(1);
+  });
+});
+
 function fmtProgress(n: number, total: number) {
   return t.progress.replace('{n}', String(n)).replace('{total}', String(total));
 }

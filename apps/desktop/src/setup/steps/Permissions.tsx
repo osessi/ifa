@@ -1,0 +1,72 @@
+import { useState } from 'react';
+import { invoke } from '@tauri-apps/api/core';
+import fr from '../../i18n/fr.json';
+import { fmt } from '../../i18n/format';
+import { PermissionCard } from '../../screen/PermissionsPanel';
+import { requestPermission } from '../../screen/screenStore';
+import type { IconName } from '../../ui/Icon';
+import type { PermissionCard as CardName, PermissionState } from '../flow';
+import { StepFrame, type Nav } from '../StepFrame';
+
+const t = fr.setup.permissions;
+const ICON: Record<CardName, IconName> = { microphone: 'mic', accessibility: 'pointer', screenRecording: 'monitor' };
+
+/**
+ * Permissions, one card at a time in order. The only path to a macOS prompt is a click on
+ * « Autoriser » (the microphone was asked at « Commencer » of the enrollment); the status is
+ * re-read by the window on focus.
+ */
+export function Permissions({
+  nav,
+  onNext,
+  cards,
+  states,
+  onChanged,
+}: {
+  nav: Nav;
+  onNext: () => void;
+  cards: readonly CardName[];
+  states: Record<CardName, PermissionState>;
+  onChanged: () => void;
+}) {
+  const [at, setAt] = useState(() => Math.max(0, cards.findIndex((c) => states[c] !== 'granted')));
+  const [asked, setAsked] = useState<ReadonlySet<CardName>>(new Set());
+  const card = cards[at];
+  const advance = () => (at + 1 < cards.length ? setAt(at + 1) : onNext());
+  if (!card) return <StepFrame title={t.title} nav={nav} onNext={onNext} />;
+
+  const allow =
+    card === 'microphone'
+      ? undefined
+      : () => {
+          setAsked((a) => new Set(a).add(card));
+          void requestPermission(invoke, card).then(onChanged, () => undefined);
+        };
+  const openSettings = () =>
+    void (card === 'microphone' ? invoke('voice_open_mic_settings') : invoke('screen_open_settings', { p: card })).catch(() => undefined);
+
+  return (
+    <StepFrame
+      title={t.title}
+      body={t.body}
+      nav={{ back: at > 0 ? () => setAt(at - 1) : nav.back, skip: states[card] === 'granted' ? null : advance }}
+      onNext={advance}
+      nextDisabled={states[card] !== 'granted'}
+    >
+      <p className="ui-hint" aria-live="polite">
+        {fmt(t.cardOf, { n: at + 1, total: cards.length })}
+      </p>
+      <PermissionCard
+        key={card}
+        icon={ICON[card]}
+        title={t.names[card]}
+        why={t.why[card]}
+        state={states[card]}
+        asked={asked.has(card)}
+        onAllow={allow}
+        onOpenSettings={openSettings}
+        note={card === 'screenRecording' ? t.relaunch : undefined}
+      />
+    </StepFrame>
+  );
+}

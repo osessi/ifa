@@ -21,12 +21,14 @@ interface Props {
   top?: boolean;
   /** Above the title (the orb on the welcome screen). */
   hero?: ReactNode;
+  /** A secondary action before the primary button (« Tout régler »). */
+  footerExtra?: ReactNode;
   children?: ReactNode;
 }
 
 /** One screen of the assistant: title, body, content, then « Retour », « Plus tard » and the
  *  primary « Continuer » (the only primary button of the screen). */
-export function StepFrame({ title, body, nav, onNext, nextLabel, nextDisabled, top, hero, children }: Props) {
+export function StepFrame({ title, body, nav, onNext, nextLabel, nextDisabled, top, hero, footerExtra, children }: Props) {
   const heading = useRef<HTMLHeadingElement>(null);
   // VoiceOver reads the new screen from its title.
   useEffect(() => heading.current?.focus({ preventScroll: true }), []);
@@ -54,6 +56,7 @@ export function StepFrame({ title, body, nav, onNext, nextLabel, nextDisabled, t
             {t.later}
           </Button>
         )}
+        {footerExtra}
         <Button variant="primary" disabled={nextDisabled} onClick={onNext}>
           {nextLabel ?? t.continue}
         </Button>

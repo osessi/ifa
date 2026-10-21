@@ -7,11 +7,14 @@ import { fmt } from '../i18n/format';
 import { readPermissions, type PermissionStatus } from '../screen/screenStore';
 import { DuMarks } from '../ui/DuMarks';
 import { Wordmark } from '../ui/Wordmark';
-import { canSkip, nextStep, prevStep, readVoiceSkipped, resumeStep, SETUP_STEPS, VOICE_SKIPPED_KEY, type SetupCtx, type SetupStep } from './flow';
-import { StepFrame, type Nav } from './StepFrame';
+import { canSkip, nextStep, permissionCards, prevStep, readVoiceSkipped, resumeStep, SETUP_STEPS, VOICE_SKIPPED_KEY, type SetupCtx, type SetupStep } from './flow';
+import type { Nav } from './StepFrame';
 import { Models } from './steps/Models';
+import { Done } from './steps/Done';
+import { Permissions } from './steps/Permissions';
 import { Privacy } from './steps/Privacy';
 import { Voice } from './steps/Voice';
+import { WakeTest } from './steps/WakeTest';
 import { Welcome } from './steps/Welcome';
 import './setup.css';
 
@@ -30,6 +33,9 @@ interface Facts {
   pack: VoicePackStatus | null;
   perms: PermissionStatus | null;
 }
+
+/** Same default as the core (`DEFAULT_TEXT_SHORTCUT` in `agent.rs`). */
+const DEFAULT_TEXT_SHORTCUT = 'CommandOrControl+Shift+Space';
 
 const isPreset = (v: unknown): v is PresetId | 'custom' => typeof v === 'string' && v.length > 0;
 const settled = <T,>(r: PromiseSettledResult<T>): T | null => (r.status === 'fulfilled' ? r.value : null);
@@ -62,6 +68,7 @@ function ctxOf(f: Facts): SetupCtx {
 export function SetupView() {
   const [step, setStep] = useState<SetupStep | null>(null);
   const [facts, setFacts] = useState<Facts | null>(null);
+  const [shortcut, setShortcut] = useState(DEFAULT_TEXT_SHORTCUT);
   // Voice pack download progress (0..1) while it runs.
   const [packPct, setPackPct] = useState<number | null>(null);
 
@@ -73,6 +80,9 @@ export function SetupView() {
       ]);
       const f: Facts = { preset: isPreset(preset) ? preset : null, voiceSkipped: readVoiceSkipped(state.voiceSkipped), ...(await readFacts()) };
       setFacts(f);
+      void invoke<unknown>('settings_get', { key: 'agent.text_shortcut' })
+        .then((v) => typeof v === 'string' && setShortcut(v))
+        .catch(() => undefined);
       setStep((s) => s ?? resumeStep(state.step, ctxOf(f)));
     } catch {
       // The brain is not ready yet: `brain-status` brings us back.
@@ -172,10 +182,11 @@ export function SetupView() {
             }}
           />
         )}
-        {/* shortcut: placeholder screens until Task 11 builds them. */}
-        {(step === 'permissions' || step === 'wake' || step === 'done') && (
-          <StepFrame title={step} nav={nav} onNext={() => next()} />
+        {step === 'permissions' && (
+          <Permissions nav={nav} onNext={() => next()} cards={permissionCards(ctx)} states={ctx.permissions} onChanged={refresh} />
         )}
+        {step === 'wake' && <WakeTest nav={nav} onNext={() => next()} shortcut={shortcut} />}
+        {step === 'done' && <Done nav={nav} ctx={ctx} shortcut={shortcut} />}
       </div>
     </main>
   );
