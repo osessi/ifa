@@ -130,7 +130,7 @@ async fn settings_set(
         .await
         .map_err(|e| e.to_string())?;
     if key == VOICE_CONFIRM_KEY {
-        core.set_voice_confirm(value.as_bool() == Some(true));
+        core.set_voice_confirm(voice_confirm_stored(&value));
     }
     Ok(())
 }
@@ -231,9 +231,17 @@ fn is_provider_binding_key(key: &str) -> bool {
 /// Seul réglage que la fenêtre de l'orbe écrit (sa position après un glisser).
 const ORB_POSITION_KEY: &str = "orb.position";
 
-/// Values of the real-app task settings (`tasks.*`): anything else is refused, never stored.
+/// Values of the real-app task settings (`tasks.*`; `null`: back to the default): anything
+/// else is refused, never stored.
 fn check_settings_value(key: &str, value: &Value) -> Result<(), String> {
+    const TASK_KEYS: [&str; 4] = [
+        "tasks.whatsapp_client",
+        "tasks.recap_screen",
+        "tasks.voice_confirm",
+        "tasks.banners",
+    ];
     let valid = match key {
+        k if value.is_null() && TASK_KEYS.contains(&k) => true,
         "tasks.whatsapp_client" => matches!(value.as_str(), Some("auto" | "desktop" | "web")),
         "tasks.recap_screen" => matches!(value.as_str(), Some("announce" | "off")),
         "tasks.voice_confirm" => value.is_boolean(),
@@ -943,6 +951,18 @@ mod tests {
         assert!(!ok("tasks.banners", json!({ "telegram": true })));
         assert!(!ok("tasks.banners", json!("off")));
         assert!(!ok("tasks.unknown", json!(true)));
+        // Each known key may go back to its default; an unknown one never.
+        for k in [
+            "tasks.whatsapp_client",
+            "tasks.recap_screen",
+            "tasks.voice_confirm",
+            "tasks.banners",
+        ] {
+            assert!(ok(k, Value::Null), "{k}");
+        }
+        assert!(!ok("tasks.unknown", Value::Null));
+        // Back to its default, the spoken « oui » is on again in the core.
+        assert!(voice_confirm_stored(&Value::Null));
         assert!(ok("app.autostart", json!(true)));
     }
 
