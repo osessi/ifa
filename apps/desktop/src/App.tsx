@@ -127,7 +127,7 @@ export function App() {
     void getCurrentWindow().startDragging();
   }, []);
 
-  // Right click: native menu « Réglages… » / « Ma mémoire… » (built once).
+  // Right click: native menu « Réglages… » / « Ma mémoire… » / « Ma mémoire en 3D » (built once).
   const menu = useRef<Promise<Menu> | null>(null);
   const onOpenMenu = useCallback(() => {
     menu.current ??= Menu.new({
@@ -140,6 +140,16 @@ export function App() {
             void invoke('memory_open').catch((e) => {
               if (e === 'refused') setNotice(fr.orb.memoryRefused);
             }),
+        },
+        {
+          id: 'graph',
+          text: fr.orb.menu.graph,
+          action: () =>
+            void invoke<{ opened: boolean; reason: string | null }>('graph_open')
+              .then((r) => {
+                if (!r.opened && r.reason !== 'unavailable') setNotice(fr.orb.memoryRefused);
+              })
+              .catch(() => undefined),
         },
       ],
     });

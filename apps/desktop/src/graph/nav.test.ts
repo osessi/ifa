@@ -127,11 +127,14 @@ describe('navReduce', () => {
   });
 
   it('rebase_keeps_focus', () => {
-    const { ctx, run } = setup(october());
+    const { store, ctx, run } = setup(october());
     const s = run({ type: 'select', id: 'episode:call' });
-    const r = navReduce(s, { type: 'rebase', today: '2026-10-22' }, ctx);
+    const r = navReduce(s, { type: 'rebase', from: ctx.today, today: '2026-10-22' }, ctx);
     expect(r.stack).toEqual(s.stack);
     expect(r.timeAge).toBe(s.timeAge + 1);
+    // The old day travels in the action: a context already rebuilt for the new day still shifts by one.
+    const next = navContext(store, '2026-10-22', 'UTC');
+    expect(navReduce(s, { type: 'rebase', from: ctx.today, today: '2026-10-22' }, next).timeAge).toBe(s.timeAge + 1);
   });
 
   it('today_fit_inspector', () => {

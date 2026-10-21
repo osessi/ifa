@@ -1169,6 +1169,7 @@ mod tests {
                         "graph_keepout",
                         "graph_focus_take",
                         "graph_cpu_arch",
+                        "graph_open",
                     ],
                 ),
             ),

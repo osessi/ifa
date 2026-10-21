@@ -23,11 +23,24 @@ describe('keyToAction', () => {
     expect(keyToAction(key('t'), s)).toEqual({ type: 'today' });
     expect(keyToAction(key('T', { shiftKey: true }), s)).toEqual({ type: 'today' });
     expect(keyToAction(key('f'), s)).toEqual({ type: 'fit' });
-    expect(keyToAction(key('Tab'), s)).toEqual({ type: 'cycle', dir: 1 });
-    expect(keyToAction(key('Tab', { shiftKey: true }), s)).toEqual({ type: 'cycle', dir: -1 });
+    const day = { ...s, stack: [...s.stack, { level: 'day' as const, id: '2026-10-13' }] };
+    expect(keyToAction(key('Tab'), day)).toEqual({ type: 'cycle', dir: 1 });
+    expect(keyToAction(key('Tab', { shiftKey: true }), day)).toEqual({ type: 'cycle', dir: -1 });
+    expect(keyToAction(key('Tab', { target: { tagName: 'DIV', dataset: { graphStage: '' } } }), day)).toEqual({ type: 'cycle', dir: 1 });
     // Other shortcuts stay the system's (⌘W, ⌘Q…).
     expect(keyToAction(key('w', { metaKey: true }), s)).toBeNull();
     expect(keyToAction(key('x'), s)).toBeNull();
+  });
+
+  it('tab_reaches_the_hud', () => {
+    // Nothing to cycle at the overview: Tab moves into the HUD.
+    expect(keyToAction(key('Tab'), s)).toBeNull();
+    // From a HUD control (or any element outside the stage), Tab stays the page's, even with a day focused.
+    const day = { ...s, stack: [...s.stack, { level: 'day' as const, id: '2026-10-13' }] };
+    expect(keyToAction(key('Tab', { target: { tagName: 'DIV', dataset: {} } }), day)).toBeNull();
+    // F6 always switches between the scene and the HUD, from a text field too.
+    expect(keyToAction(key('F6'), day)).toBe('hud');
+    expect(keyToAction(key('F6', { target: { tagName: 'INPUT' } }), s)).toBe('hud');
   });
 
   it('keys_ignored_in_text_field', () => {

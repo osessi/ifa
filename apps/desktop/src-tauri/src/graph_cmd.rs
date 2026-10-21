@@ -252,7 +252,8 @@ impl MemoryUi for AppMemoryUi {
 
 // --- Tauri commands ----------------------------------------------------------------------
 
-/// « Ma mémoire en 3D » (orb menu) and « Voir en 3D » (memory window).
+/// « Ma mémoire en 3D » (orb menu), « Voir en 3D » (memory window) and « Déverrouiller » (the graph's own
+/// lock screen).
 #[tauri::command]
 pub async fn graph_open(
     app: AppHandle,
@@ -261,7 +262,7 @@ pub async fn graph_open(
     supervisor: State<'_, Supervisor>,
     focus: Option<String>,
 ) -> Result<Value, String> {
-    check_window(window.label(), &[ORB_LABEL, MEMORY_LABEL])?;
+    check_window(window.label(), &[ORB_LABEL, MEMORY_LABEL, GRAPH_LABEL])?;
     let focus = match focus {
         Some(id) if valid_node_id(&id) => Some(Focus::Node(id)),
         Some(_) => return Err("invalid focus".into()),

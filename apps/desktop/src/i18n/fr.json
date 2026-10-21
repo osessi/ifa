@@ -507,7 +507,6 @@
     "exported": "Mémoire exportée : {episodes} souvenirs, {facts} faits, {entities} personnes et sujets, {summaries} résumés, {activity} sessions d’activité.",
     "exportFailed": "L’export n’a pas abouti.",
     "graph": "Voir en 3D",
-    "graphSoon": "Bientôt : la vue en 3D de ta mémoire.",
     "localOnly": "reste sur cet ordinateur",
     "pinned": "épinglé",
     "pin": "Épingler",
@@ -663,6 +662,55 @@
     },
     "mergeWith": "Fusionner avec {name}",
     "notSame": "Ce n’est pas la même personne",
-    "mergeAsk": "Est-ce la même personne que {name} ?"
+    "mergeAsk": "Est-ce la même personne que {name} ?",
+    "stage": "Votre mémoire dans le temps. Flèches : avancer et zoomer. F6 : passer aux commandes.",
+    "hud": "Commandes de la vue",
+    "search": "Rechercher, ou « il y a deux jours »",
+    "searchLabel": "Rechercher dans votre mémoire",
+    "searchEmpty": "Aucun souvenir ne correspond.",
+    "types": {
+      "label": "Types affichés",
+      "person": "Personnes",
+      "organization": "Organisations",
+      "project": "Projets",
+      "topic": "Sujets",
+      "place": "Lieux",
+      "moments": "Moments",
+      "summaries": "Résumés",
+      "others": "Autres"
+    },
+    "timeline": {
+      "label": "Ligne du temps",
+      "today": "Aujourd’hui",
+      "replay": "Rejouer",
+      "stop": "Arrêter",
+      "all": "Toute la période",
+      "ago": {
+        "days": [
+          "il y a {n} jour",
+          "il y a {n} jours"
+        ],
+        "weeks": [
+          "il y a {n} semaine",
+          "il y a {n} semaines"
+        ],
+        "months": [
+          "il y a {n} mois",
+          "il y a {n} mois"
+        ],
+        "years": [
+          "il y a {n} an",
+          "il y a {n} ans"
+        ]
+      }
+    },
+    "locked": {
+      "title": "Votre mémoire est verrouillée",
+      "hint": "Déverrouillez-la avec Touch ID ou votre mot de passe.",
+      "unlock": "Déverrouiller",
+      "refused": "Déverrouillage refusé."
+    },
+    "empty": "Votre mémoire est encore vide. Parlez avec Ifa, elle se remplira ici.",
+    "loadFailed": "Impossible de lire la mémoire."
   }
 }

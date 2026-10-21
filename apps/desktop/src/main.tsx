@@ -3,11 +3,11 @@ import { createRoot } from 'react-dom/client';
 import './index.css';
 
 /** Toutes les fenêtres chargent le même bundle ; `?view=` choisit la vue (l'orbe par défaut). */
-type View = 'orb' | 'ask' | 'bubble' | 'settings' | 'enroll' | 'memory';
+type View = 'orb' | 'ask' | 'bubble' | 'settings' | 'enroll' | 'memory' | 'graph';
 
 function currentView(): View {
   const v = new URLSearchParams(window.location.search).get('view');
-  return v === 'ask' || v === 'bubble' || v === 'settings' || v === 'enroll' || v === 'memory' ? v : 'orb';
+  return v === 'ask' || v === 'bubble' || v === 'settings' || v === 'enroll' || v === 'memory' || v === 'graph' ? v : 'orb';
 }
 
 // Chaque vue n'importe que son code : la saisie et la bulle ne chargent pas le rendu 3D de l'orbe.
@@ -20,6 +20,8 @@ const views: Record<View, () => Promise<ComponentType>> = {
   enroll: () => import('./voice/Enroll').then((m) => m.Enroll),
   // Memory window, opened by the core once the owner has unlocked it.
   memory: () => import('./memory/MemoryView').then((m) => m.MemoryView),
+  // Aido-Hwedo, the 3D memory graph (same unlock as the memory window).
+  graph: () => import('./graph/hud/GraphView').then((m) => m.GraphView),
 };
 
 const view = currentView();

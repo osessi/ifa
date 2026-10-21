@@ -34,7 +34,8 @@ export type NavAction =
   | { type: 'inspect' }
   | { type: 'closeInspector' }
   | { type: 'deleted'; id: string }
-  | { type: 'rebase'; today: string };
+  /** Midnight passed: `from` is the old day (the context may already be the new day's). */
+  | { type: 'rebase'; from: string; today: string };
 
 /** What the reducer needs to know about the loaded graph (built from the store by `navContext`). */
 export interface NavContext {
@@ -212,7 +213,7 @@ export function navReduce(s: NavState, a: NavAction, ctx: NavContext): NavState 
       return i > 0 ? pop(s, i) : s;
     }
     case 'rebase':
-      return { ...s, timeAge: Math.max(0, s.timeAge + ageOf(ctx.today, a.today)) };
+      return { ...s, timeAge: Math.max(0, s.timeAge + ageOf(a.from, a.today)) };
   }
 }
 
