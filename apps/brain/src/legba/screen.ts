@@ -146,11 +146,13 @@ export type ScreenGateResult =
 export async function screenGate(call: ScreenGateCall, deps: GateDeps): Promise<ScreenGateResult> {
   const risk = raise(call.classify.risk, call.declared);
   const decision = screenDecision(risk, { trigger: call.session.trigger, firstAction: call.session.firstAction, readOnly: call.session.readOnly });
+  // A read's target is a list row (or its list), whose label is message text: never audited.
+  const label = call.session.readOnly ? null : call.classify.targetLabel;
   if (decision === 'refuse') {
     appendAudit(deps.db, {
       actor: 'legba',
       action: 'legba.screen_read_only_refused',
-      payload: { turnId: call.turnId, callId: call.callId, ...auditView(call.action, risk, call.classify.targetLabel) },
+      payload: { turnId: call.turnId, callId: call.callId, ...auditView(call.action, risk, label) },
     });
     return { verdict: 'refused' };
   }
@@ -160,8 +162,8 @@ export async function screenGate(call: ScreenGateCall, deps: GateDeps): Promise<
     {
       turnId: call.turnId,
       callId: call.callId,
-      spec: screenSpec(call.snapshotId, call.action, risk, call.classify.targetLabel, decision),
-      input: auditView(call.action, risk, call.classify.targetLabel),
+      spec: screenSpec(call.snapshotId, call.action, risk, label, decision),
+      input: auditView(call.action, risk, label),
       trigger: call.session.trigger,
       tainted: true,
     },

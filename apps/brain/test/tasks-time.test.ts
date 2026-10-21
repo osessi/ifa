@@ -72,3 +72,13 @@ describe('parseListTime', () => {
     }
   });
 });
+
+describe('day boundaries', () => {
+  it('midnight_dst_zone_keeps_the_day', () => {
+    // Santiago springs forward at midnight (6 Sep 2026, 00:00 -> 01:00): that day has no 00:00.
+    const SANTIAGO = 'America/Santiago';
+    const now = new Date('2026-09-07T15:00:00Z');
+    expect(at('Hier', now, SANTIAGO)).toEqual({ when: '2026-09-06 01:00', precision: 'day' });
+    expect(at('6 sept.', now, SANTIAGO)).toEqual({ when: '2026-09-06 01:00', precision: 'day' });
+  });
+});

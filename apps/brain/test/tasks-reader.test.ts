@@ -256,6 +256,36 @@ describe('screen_read', () => {
     expect(h.events.filter((e) => e.kind === 'confirm')).toEqual([]);
   });
 
+  it('screen_read_local_tag_keeps_turn_local_and_tainted', async () => {
+    // Gmail is `online`, but the core tagged the observation local-only: the turn must still stay local.
+    const screen = fakeScreenCore(opens({ ...INBOX, localOnly: true }));
+    const forward = (method: string) => (p: Record<string, unknown>) => screen.request(method as never, p as never);
+    const general = new FakeModel([callTools({ name: 'screen_read', args: { app: 'Gmail' } }), say('jamais')]);
+    const local = new FakeModel([callTools({ name: 'weather_get', args: { place: 'Cotonou' } }), say('Deux mails.')], { kind: 'local' });
+    const h = agentHarness({
+      dir: tmp(),
+      keys: { deepseek: 'k' },
+      cloud: { [`deepseek/${ECO.general!.model}`]: general },
+      local,
+      classify: 'general',
+      screen: true,
+      settings: { 'models.roles': ECO },
+      core: Object.fromEntries(
+        ['screen.permissions', 'screen.session.start', 'screen.session.end', 'screen.observe', 'screen.open_url', 'screen.classify', 'screen.act'].map((m) => [m, forward(m)]),
+      ),
+    });
+    dbs.push(h.db);
+    expect((await h.run('lis mes mails puis donne la météo')).status).toBe('done');
+    // No online model call after the read; the egress tool is denied before any request.
+    expect(general.requests).toHaveLength(1);
+    expect(local.requests).toHaveLength(2);
+    expect(h.events.filter((e) => e.kind === 'tool' && e.tool === 'weather_get').map((e) => (e as { status: string }).status)).toEqual(['denied']);
+    expect(h.fetchCalls).toEqual([]);
+    // The rows are untrusted: the turn is tainted as well as local-only.
+    const flags = h.db.raw.prepare("SELECT tainted, local_only FROM messages WHERE role = 'tool'").all();
+    expect(flags).toEqual([{ tainted: 1, local_only: 1 }, { tainted: 1, local_only: 1 }]);
+  });
+
   it('screen_read_tool_output', async () => {
     const { reader, h } = setup(opens(CHATS_WEB));
     const tool = screenReadTool(reader, { ...h.deps, now: () => NOW }, () => TZ);

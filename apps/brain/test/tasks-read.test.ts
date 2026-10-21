@@ -246,3 +246,76 @@ describe('read-only sessions', () => {
     expect(screenDecision('navigate', { trigger: 'schedule', firstAction: true })).toBe('confirm');
   });
 });
+
+describe('reader review fixes', () => {
+  /** Like Chrome and WhatsApp: each row's own AX label is its text (sender, subject, preview). */
+  const labelled = (s: FakeScreen): FakeScreen => {
+    const texts = s.nodes.filter((n) => n.role === 'AXStaticText');
+    return {
+      ...s,
+      nodes: s.nodes.map((n) => {
+        if (n.role !== 'AXRow') return n;
+        const inside = texts.filter((t) => t.frame!.y >= n.frame!.y && t.frame!.y < n.frame!.y + n.frame!.h);
+        return { ...n, label: inside.map((t) => t.label).join(', ') };
+      }),
+    };
+  };
+  const auditText = (h: ScreenHarness) => (h.db.raw.prepare('SELECT action, payload_json FROM audit_log').all() as { action: string; payload_json: string }[]).map((r) => r.action + r.payload_json).join('\n');
+  const ROW_WORDS = ['Koffi', 'Facture', 'Voici la facture', 'Awa', 'Dîner', 'On se voit', 'Zinsou', 'Photos'];
+
+  it('read_audit_has_no_row_text', async () => {
+    const { h, deps } = setup(inboxScreens([labelled(PAGE1), labelled(PAGE2)]));
+    const res = await readList(request({ since: 0, pages: 2 }), deps);
+    expect(res.status).toBe('ok');
+    expect(calls(h, 'screen.act')).toHaveLength(1);
+    const audit = auditText(h);
+    expect(audit).toContain('scroll');
+    for (const w of ROW_WORDS) expect(audit).not.toContain(w);
+  });
+
+  it('refused_read_audit_has_no_row_text', async () => {
+    const page = labelled(PAGE1);
+    const risky = { ...page, risk: Object.fromEntries(page.nodes.map((n) => [n.id!, 'consequential' as const])) };
+    const { h, deps } = setup(inboxScreens([risky]));
+    const res = await readList(request({ since: 0, trigger: 'text' }), deps);
+    expect(res).toMatchObject({ status: 'ok', partial: true });
+    const audit = auditText(h);
+    expect(audit).toContain('legba.screen_read_only_refused');
+    for (const w of ROW_WORDS) expect(audit).not.toContain(w);
+  });
+
+  it('result_carries_local_only', async () => {
+    const tagged = setup(inboxScreens([{ ...PAGE1, localOnly: true }]));
+    const a = await readList(request({ pages: 1 }), tagged.deps);
+    expect(a).toMatchObject({ status: 'ok', localOnly: true });
+    const plain = setup(inboxScreens([PAGE1]));
+    const b = await readList(request({ pages: 1 }), plain.deps);
+    expect(b).toMatchObject({ status: 'ok', localOnly: false });
+    // The owner's local policy for the app counts too, whatever the core tagged.
+    const local = setup(inboxScreens([PAGE1]));
+    const c = await readList(request({ pages: 1 }), { ...local.deps, policyOf: (s) => (s === 'gmail' ? 'local' : 'online') });
+    expect(c).toMatchObject({ status: 'ok', localOnly: true });
+  });
+
+  it('weekday_named_senders_stay_senders', () => {
+    const frame = { x: 0, y: 0, w: 10, h: 10 };
+    const yesterday = Date.parse('2026-10-20T00:00:00Z');
+    const [chat] = itemsFromRows(WHATSAPP, [{ id: 1, frame, texts: ['Sam', 'Salut', '10:42'] }], NOW, TZ, yesterday);
+    expect(chat).toMatchObject({ from: 'Sam', text: 'Salut', at: Date.parse('2026-10-21T09:42:00Z') });
+    const [mail] = itemsFromRows(GMAIL, [{ id: 1, frame, texts: ['Mon', 'Objet', 'x', '10:42'] }], NOW, TZ, 0);
+    expect(mail).toMatchObject({ from: 'Mon', subject: 'Objet', text: 'x', at: Date.parse('2026-10-21T09:42:00Z') });
+  });
+
+  it('old_pinned_row_on_top_does_not_stop_the_scroll', async () => {
+    const pinned = inbox([
+      ['Koffi', 'Épinglé', 'Ancien', '1 oct.'],
+      ['Awa', 'Dîner', 'On se voit ce soir ?', '09:15'],
+    ]);
+    const next = inbox([['Zinsou', 'Photos', 'Les photos du week-end', '08:01']]);
+    const { h, deps } = setup(inboxScreens([pinned, next]));
+    const res = await readList(request(), deps);
+    expect(calls(h, 'screen.act').length).toBeGreaterThanOrEqual(1);
+    if (res.status !== 'ok') throw new Error('read failed');
+    expect(res.items.map((i) => i.subject)).toEqual(['Dîner', 'Photos']);
+  });
+});
