@@ -18,7 +18,7 @@ import { createRegistry, settingsFromDb, type ToolRegistry } from '../tools/regi
 import type { SettingsReader } from '../tools/types.js';
 import type { Trigger } from './conversation.js';
 import { UndoStore, runTurn, type LoopDeps, type TurnResult } from './loop.js';
-import { AGENT_ERRORS_FR, AGENT_VOICE_ERRORS_FR } from './prompts.fr.js';
+import { AGENT_ERRORS_FR, AGENT_VOICE_ERRORS_FR, SPOKEN_REPLY_CONTINUED_FR, SPOKEN_UNTRUSTED_REPLY_FR } from './prompts.fr.js';
 import { ModelClients, keyRefOf, localReady, modelOnline, usableRoles, type KeyRef, type LocalModel } from './router.js';
 
 /** Demande refusée : le service est arrêté (`close`). */
@@ -28,6 +28,9 @@ export class AgentClosedError extends Error {
     this.name = 'AgentClosedError';
   }
 }
+
+/** Longest answer read aloud; the rest stays in the bubble. */
+export const SPOKEN_REPLY_MAX_CHARS = 600;
 
 /** Délai d'une annulation (`agent.undo`) : un déplacement du cœur. */
 export const UNDO_TIMEOUT_MS = 15_000;
@@ -83,6 +86,8 @@ interface RunningTurn {
   controller: AbortController;
   /** Résolue quand le tour est entièrement terminé (messages enregistrés). */
   settled: Promise<void>;
+  /** Suspicious external content entered the turn: its reply is never read aloud verbatim. */
+  suspicious: boolean;
 }
 
 /**
@@ -174,10 +179,10 @@ export class AgentService {
     this.current?.controller.abort();
     const controller = new AbortController();
     const previous = this.tail;
-    const turn: RunningTurn = { turnId, controller, settled: Promise.resolve() };
+    const turn: RunningTurn = { turnId, controller, settled: Promise.resolve(), suspicious: false };
     const announced = new Promise<void>((r) =>
       setImmediate(() => {
-        if (!controller.signal.aborted) this.emit({ kind: 'state', turnId, state: 'routing' });
+        if (!controller.signal.aborted) this.emit({ kind: 'state', turnId, state: 'routing', trigger: p.trigger });
         r();
       }),
     );
@@ -358,7 +363,7 @@ export class AgentService {
           ...(p.conversationId !== undefined ? { conversationId: p.conversationId } : {}),
           signal,
         },
-        this.loopDeps(turnId),
+        this.loopDeps(turn),
       );
     } catch (e) {
       // Base en échec avant la boucle (ouverture de la conversation…) : jamais le message.
@@ -370,8 +375,9 @@ export class AgentService {
     if (result.status !== 'done') return;
     const { show, speak } = this.replyChannels();
     this.emit({ kind: 'done', turnId, text: result.text, conversationId: result.conversationId, show, speak });
-    // Whatever the trigger: a typed request is spoken too when voice replies are on.
-    if (speak) this.speak(result.text);
+    // Whatever the trigger: a typed request is spoken too when voice replies are on. A reply
+    // drawn from suspicious external content is shown, never read aloud verbatim.
+    if (speak) this.speak(turn.suspicious ? SPOKEN_UNTRUSTED_REPLY_FR : spokenReply(result.text));
     for (const listener of this.listeners) {
       try {
         listener(turnId, result.text, p.trigger);
@@ -388,10 +394,12 @@ export class AgentService {
     return { show, speak };
   }
 
-  private loopDeps(turnId: string): LoopDeps {
+  private loopDeps(turn: RunningTurn): LoopDeps {
+    const { turnId } = turn;
     // `state routing` est déjà parti à la demande : celui de la boucle n'est pas répété.
     let routingAnnounced = true;
     const emit = (ev: AgentEventMessage) => {
+      if (ev.turnId === turnId && ev.kind === 'warning' && ev.code === 'suspicious_content') turn.suspicious = true;
       if (routingAnnounced && ev.turnId === turnId && ev.kind === 'state' && ev.state === 'routing') {
         routingAnnounced = false;
         return;
@@ -523,12 +531,22 @@ export class AgentService {
  * Text to speak: trimmed and bounded to `MAX_REPLY_CHARS` (cut at the last space, never splitting
  * a surrogate pair). Empty: nothing to say.
  */
-export function spokenText(text: string): string {
+export function spokenText(text: string, max = MAX_REPLY_CHARS): string {
   const t = text.trim();
-  if (t.length <= MAX_REPLY_CHARS) return t;
-  let cut = t.slice(0, MAX_REPLY_CHARS);
+  if (t.length <= max) return t;
+  let cut = t.slice(0, max);
   const space = cut.lastIndexOf(' ');
-  if (space > MAX_REPLY_CHARS / 2) cut = cut.slice(0, space);
+  if (space > max / 2) cut = cut.slice(0, space);
   else if (/[\uD800-\uDBFF]$/.test(cut)) cut = cut.slice(0, -1);
   return cut.trimEnd();
+}
+
+/**
+ * Answer read aloud: at most `SPOKEN_REPLY_MAX_CHARS` (cut safely by `spokenText`), followed by a
+ * pointer to the bubble when cut.
+ */
+export function spokenReply(text: string): string {
+  const full = text.trim();
+  const cut = spokenText(full, SPOKEN_REPLY_MAX_CHARS);
+  return cut.length < full.length ? `${cut} ${SPOKEN_REPLY_CONTINUED_FR}` : cut;
 }

@@ -136,6 +136,9 @@ fn check_settings_key(key: &str) -> Result<(), String> {
     if key == agent::TEXT_SHORTCUT_KEY {
         return Err("réglage réservé : utiliser agent_shortcut_set".into());
     }
+    if key == voice::PTT_SHORTCUT_KEY {
+        return Err("réglage réservé : utiliser voice_set_ptt_shortcut".into());
+    }
     Ok(())
 }
 
@@ -493,6 +496,7 @@ pub fn run() {
                 ..SupervisorConfig::default()
             };
             app.manage(SharedVault(vault));
+            let turns = core.clone();
             app.manage(core);
             // Supervisor::spawn a besoin du runtime tokio de Tauri.
             let autostart_synced = Arc::new(AtomicBool::new(false));
@@ -504,6 +508,10 @@ pub fn run() {
                 Supervisor::spawn(cmd, config, move |status| {
                     log::info!("brain-status {status:?}");
                     let _ = handle.emit("brain-status", &status);
+                    // A brain that is not ready runs no turn: "Fa, stop" has nothing to cancel.
+                    if !matches!(status, BrainStatus::Ready) {
+                        turns.reset_turns();
+                    }
                     // Une seule fois, au premier état prêt (pas à chaque redémarrage du cerveau).
                     if matches!(status, BrainStatus::Ready)
                         && !autostart_synced.swap(true, Ordering::SeqCst)
@@ -640,6 +648,7 @@ mod tests {
     fn reserved_keys_are_refused_by_settings_set() {
         assert!(check_settings_key(DENIED_APPS_KEY).is_err());
         assert!(check_settings_key(agent::TEXT_SHORTCUT_KEY).is_err());
+        assert!(check_settings_key(voice::PTT_SHORTCUT_KEY).is_err());
         assert!(check_settings_key("app.autostart").is_ok());
     }
 

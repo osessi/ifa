@@ -476,6 +476,22 @@ describe('runTurn', () => {
     expect(res.status).toBe('cancelled');
   });
 
+  it('text_deltas_dropped_after_cancel', async () => {
+    const controller = new AbortController();
+    const cloud = new FakeModel([
+      (req) => {
+        req.onTextDelta?.('avant ');
+        controller.abort();
+        req.onTextDelta?.('après');
+        return new Promise(() => {});
+      },
+    ]);
+    const h = setup(cloud);
+    const res = await h.run('salut', { signal: controller.signal });
+    expect(res.status).toBe('cancelled');
+    expect(ofKind(h, 'text').map((e) => e.delta)).toEqual(['avant ']);
+  });
+
   it('model_timeout_counts_as_offline', async () => {
     const cloud = new FakeModel([() => new Promise(() => {})]);
     const local = new FakeModel([say('Réponse locale.')], { kind: 'local' });

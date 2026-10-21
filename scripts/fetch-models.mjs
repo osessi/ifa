@@ -14,12 +14,12 @@
 // extracted with `tar`.
 import { createHash } from 'node:crypto';
 import { execFileSync } from 'node:child_process';
-import { createReadStream, createWriteStream, existsSync, mkdirSync, mkdtempSync, readFileSync, renameSync, rmSync } from 'node:fs';
+import { createReadStream, createWriteStream, existsSync, mkdirSync, mkdtempSync, readFileSync, realpathSync, renameSync, rmSync } from 'node:fs';
 import { homedir, totalmem } from 'node:os';
 import { dirname, join, resolve } from 'node:path';
-import { Readable } from 'node:stream';
+import { Readable, Transform } from 'node:stream';
 import { pipeline } from 'node:stream/promises';
-import { fileURLToPath } from 'node:url';
+import { fileURLToPath, pathToFileURL } from 'node:url';
 import { isAllowedHfHost } from './hf-hosts.mjs';
 import { hostTriple } from './host-triple.mjs';
 
@@ -56,11 +56,11 @@ function sha256File(path) {
 }
 
 /** Hugging Face request: every redirect must stay on a Hugging Face host. */
-async function hfFetch(url, signal) {
+async function hfFetch(url, signal, fetchImpl) {
   let current = new URL(url);
   for (let hop = 0; hop <= 5; hop++) {
     if (!isAllowedHfHost(current)) fail(`hôte refusé : ${current.host}`);
-    const res = await fetch(current, { redirect: 'manual', credentials: 'omit', headers: { 'user-agent': 'ifa-dev' }, signal });
+    const res = await fetchImpl(current, { redirect: 'manual', credentials: 'omit', headers: { 'user-agent': 'ifa-dev' }, signal });
     if (res.status < 300 || res.status >= 400) return res;
     await res.body?.cancel();
     current = new URL(res.headers.get('location') ?? fail('redirection sans destination'), current);
@@ -68,26 +68,50 @@ async function hfFetch(url, signal) {
   fail('trop de redirections');
 }
 
-/** Télécharge `url` vers `dest` en flux, sans jamais laisser un fichier partiel sous le nom final. */
-async function download(url, dest, expected, { hf = false } = {}) {
+/** Passes bytes through, failing once more than `max` bytes have gone by. */
+function byteLimit(max, url) {
+  let received = 0;
+  return new Transform({
+    transform(chunk, _enc, done) {
+      received += chunk.length;
+      if (received > max) done(new FetchError(`taille dépassée pour ${url} : plus de ${max} octets attendus`));
+      else done(null, chunk);
+    },
+  });
+}
+
+/**
+ * Télécharge `url` vers `dest` en flux, sans jamais laisser un fichier partiel sous le nom final.
+ * `sizeBytes` (when known): the download stops as soon as more bytes arrive.
+ */
+export async function download(url, dest, expected, { hf = false, sizeBytes, fetchImpl = fetch, timeoutMs } = {}) {
   const partial = `${dest}.part`;
+  const limitMs = timeoutMs ?? (hf ? LLM_TIMEOUT_MS : DOWNLOAD_TIMEOUT_MS);
   try {
     // Le délai couvre la connexion et tout le corps de la réponse.
-    const signal = AbortSignal.timeout(hf ? LLM_TIMEOUT_MS : DOWNLOAD_TIMEOUT_MS);
-    const res = hf ? await hfFetch(url, signal) : await fetch(url, { redirect: 'follow', signal });
+    const signal = AbortSignal.timeout(limitMs);
+    const res = hf ? await hfFetch(url, signal, fetchImpl) : await fetchImpl(url, { redirect: 'follow', signal });
     if (!res.ok || !res.body) fail(`téléchargement impossible (${res.status}) : ${url}`);
-    await pipeline(Readable.fromWeb(res.body), createWriteStream(partial));
+    const stages = [Readable.fromWeb(res.body)];
+    if (typeof sizeBytes === 'number') stages.push(byteLimit(sizeBytes, url));
+    await pipeline(...stages, createWriteStream(partial));
     const actual = await sha256File(partial);
     if (actual !== expected) fail(`SHA-256 invalide pour ${url} : ${actual} ≠ ${expected}`);
     renameSync(partial, dest);
   } catch (e) {
     if (e?.name === 'TimeoutError') {
-      fail(`délai dépassé (${DOWNLOAD_TIMEOUT_MS / 60000} min) pour ${url} : réseau trop lent ou coupé, relancer`);
+      fail(`délai dépassé (${formatDuration(limitMs)}) pour ${url} : réseau trop lent ou coupé, relancer`);
     }
     throw e;
   } finally {
     rmSync(partial, { force: true });
   }
+}
+
+/** `limitMs` as shown in the timeout message. */
+function formatDuration(limitMs) {
+  if (limitMs >= 60_000) return `${Math.round(limitMs / 60_000)} min`;
+  return limitMs >= 1000 ? `${Math.round(limitMs / 1000)} s` : `${limitMs} ms`;
 }
 
 const USAGE = 'usage : fetch-models.mjs [<dossier>] [--runtime-only | --llm <palier|detected|all>]';
@@ -117,7 +141,10 @@ async function fetchLlm(dir, tier, all) {
       fail(`${target} existe mais son SHA-256 diffère : à supprimer à la main`);
     }
     console.error(`fetch-models: téléchargement de ${m.id} (${(m.sizeBytes / 1e9).toFixed(2)} Go, ${m.license})`);
-    await download(`https://huggingface.co/${m.repo}/resolve/${m.revision}/${m.file}`, target, m.sha256, { hf: true });
+    await download(`https://huggingface.co/${m.repo}/resolve/${m.revision}/${m.file}`, target, m.sha256, {
+      hf: true,
+      sizeBytes: m.sizeBytes,
+    });
   }
   console.error(`fetch-models: terminé, fichiers dans ${dir}`);
 }
@@ -169,9 +196,12 @@ async function main() {
   console.error(`fetch-models: terminé, fichiers dans ${dir}`);
 }
 
-try {
-  await main();
-} catch (e) {
-  console.error(`fetch-models: ${e instanceof FetchError ? e.message : (e?.stack ?? e)}`);
-  process.exitCode = 1;
+// Run as a script only (tests import `download`).
+if (process.argv[1] && import.meta.url === pathToFileURL(realpathSync(resolve(process.argv[1]))).href) {
+  try {
+    await main();
+  } catch (e) {
+    console.error(`fetch-models: ${e instanceof FetchError ? e.message : (e?.stack ?? e)}`);
+    process.exitCode = 1;
+  }
 }

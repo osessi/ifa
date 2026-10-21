@@ -467,7 +467,14 @@ export async function runTurn(turn: Turn, deps: LoopDeps): Promise<TurnResult> {
           tools,
           signal: controller.signal,
           maxOutputTokens: MAX_OUTPUT_TOKENS,
-          ...(client.kind === 'local' ? {} : { onTextDelta: (delta: string) => emit({ kind: 'text', delta }) }),
+          // A cancelled (or timed-out) call streams nothing more: late deltas are dropped.
+          ...(client.kind === 'local'
+            ? {}
+            : {
+                onTextDelta: (delta: string) => {
+                  if (!signal.aborted && !controller.signal.aborted) emit({ kind: 'text', delta });
+                },
+              }),
         }),
         stop,
       ]);

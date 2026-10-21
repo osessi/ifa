@@ -23,6 +23,8 @@ export const agentEventSchema = z.discriminatedUnion('kind', [
   z.object({
     kind: z.literal('state'),
     state: z.enum(['routing', 'thinking', 'acting', 'confirming', 'done']),
+    /** What started the turn; sent with the first `routing` state. */
+    trigger: z.enum(['text', 'voice', 'shortcut']).optional(),
   }),
   z.object({
     kind: z.literal('route'),

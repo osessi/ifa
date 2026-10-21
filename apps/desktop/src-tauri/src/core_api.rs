@@ -75,12 +75,18 @@ pub struct CoreApi {
     turns: Mutex<Turns>,
 }
 
-/// Tracks the agent's running turn.
+/// Turns remembered in start order: enough to recognise a late event from a recent turn.
+const TRACKED_TURNS: usize = 32;
+
+/// Tracks the agent's running turn. Turns are ordered by the first event seen for each (the
+/// brain runs them one after another): an event from a turn older than the last-started one
+/// is ignored, so a late event can never make an old turn look running.
 #[derive(Default)]
 struct Turns {
-    running: Option<String>,
-    /// Last finished turn: a late event (`state done`…) does not revive it.
-    ended: Option<String>,
+    /// Recently started turns, oldest first; the last one is the current turn.
+    started: std::collections::VecDeque<String>,
+    /// The current turn has not ended yet.
+    running: bool,
 }
 
 impl Turns {
@@ -91,14 +97,31 @@ impl Turns {
         let kind = ev.get("kind").and_then(Value::as_str);
         let state = ev.get("state").and_then(Value::as_str);
         let ends = matches!(kind, Some("done" | "error")) || state == Some("done");
-        if ends {
-            if self.running.as_deref() == Some(turn) {
-                self.running = None;
+        match self.started.iter().position(|t| t == turn) {
+            // A newer turn has started since: this one is over as far as we are concerned.
+            Some(i) if i + 1 < self.started.len() => {}
+            Some(_) => {
+                if ends {
+                    self.running = false;
+                }
             }
-            self.ended = Some(turn.to_string());
-        } else if self.ended.as_deref() != Some(turn) {
-            self.running = Some(turn.to_string());
+            None => {
+                if self.started.len() == TRACKED_TURNS {
+                    self.started.pop_front();
+                }
+                self.started.push_back(turn.to_string());
+                self.running = !ends;
+            }
         }
+    }
+
+    fn running(&self) -> Option<String> {
+        self.running.then(|| self.started.back().cloned()).flatten()
+    }
+
+    /// The brain is no longer ready (restart, failure): no turn of it survives.
+    fn reset(&mut self) {
+        self.running = false;
     }
 }
 
@@ -259,8 +282,12 @@ impl CoreApi {
         self.turns
             .lock()
             .unwrap_or_else(|e| e.into_inner())
-            .running
-            .clone()
+            .running()
+    }
+
+    /// The brain is not ready (starting, restarting, failed): its running turn is forgotten.
+    pub fn reset_turns(&self) {
+        self.turns.lock().unwrap_or_else(|e| e.into_inner()).reset();
     }
 
     /// Branche la voix (une seule fois).
@@ -2720,6 +2747,49 @@ mod tests {
         api.notify(
             "agent.event",
             json!({ "turnId": "t3", "kind": "error", "code": "internal", "message": "x" }),
+        );
+        assert_eq!(api.running_turn(), None);
+    }
+
+    #[test]
+    fn late_event_of_an_older_turn_never_looks_running() {
+        let api = api_with(Arc::new(MemoryVault::new()));
+        let state =
+            |turn: &str, state: &str| json!({ "turnId": turn, "kind": "state", "state": state });
+        api.notify("agent.event", state("t1", "routing"));
+        api.notify("agent.event", state("t2", "routing"));
+        api.notify(
+            "agent.event",
+            json!({ "turnId": "t2", "kind": "done", "text": "x", "conversationId": "c",
+                    "show": true, "speak": true }),
+        );
+        assert_eq!(api.running_turn(), None);
+        // t1 started before t2: its late events are ignored.
+        api.notify("agent.event", state("t1", "thinking"));
+        api.notify(
+            "agent.event",
+            json!({ "turnId": "t1", "kind": "text", "delta": "x" }),
+        );
+        assert_eq!(api.running_turn(), None);
+        api.notify("agent.event", state("t3", "routing"));
+        api.notify("agent.event", state("t1", "acting"));
+        assert_eq!(api.running_turn().as_deref(), Some("t3"));
+    }
+
+    #[test]
+    fn brain_not_ready_forgets_the_running_turn() {
+        let api = api_with(Arc::new(MemoryVault::new()));
+        api.notify(
+            "agent.event",
+            json!({ "turnId": "t1", "kind": "state", "state": "thinking" }),
+        );
+        assert_eq!(api.running_turn().as_deref(), Some("t1"));
+        api.reset_turns();
+        assert_eq!(api.running_turn(), None);
+        // A late event of that turn does not revive it either.
+        api.notify(
+            "agent.event",
+            json!({ "turnId": "t1", "kind": "text", "delta": "x" }),
         );
         assert_eq!(api.running_turn(), None);
     }

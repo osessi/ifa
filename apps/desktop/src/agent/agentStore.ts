@@ -47,8 +47,12 @@ export interface AgentUiState {
   /** Réponse à une confirmation non transmise (demande expirée, inconnue, cerveau relancé). */
   confirmLost: boolean;
   error: { code: string; message: string } | null;
+  /** What started the current turn (`null`: not known yet). */
+  trigger: 'text' | 'voice' | 'shortcut' | null;
   /** Transcribed voice command, shown above the answer (plain text). */
   heard: string | null;
+  /** Transcription heard while another kind of turn ran: it belongs to the next turn. */
+  pendingHeard: string | null;
   /** La bulle peut se masquer (minuteur de 8 s, suspendu au survol). */
   hideArmed: boolean;
   dismissed: boolean;
@@ -80,7 +84,9 @@ const emptyTurn = {
   undoResult: null,
   confirmLost: false,
   error: null,
+  trigger: null,
   heard: null,
+  pendingHeard: null,
   hideArmed: false,
   dismissed: false,
 } as const satisfies Omit<AgentUiState, 'brain'>;
@@ -139,8 +145,12 @@ function onUi(state: AgentUiState, a: UiAction): AgentUiState {
     case 'ui:dismiss':
       return { ...state, dismissed: true };
     case 'ui:heard':
-      // This command's turn has already started (its event arrived before the transcription).
-      if (turnRunning(state) && state.heard === null && state.text === '') return { ...state, heard: a.text };
+      if (turnRunning(state)) {
+        // This command's turn has already started (its event arrived before the transcription).
+        if (state.trigger === 'voice' && state.heard === null && state.text === '') return { ...state, heard: a.text };
+        // Another turn (typed, or an earlier voice command) is running: the text waits for the next turn.
+        return { ...state, pendingHeard: a.text };
+      }
       // Otherwise the bubble starts over and waits for the turn; with no follow-up it hides itself.
       return { ...state, ...emptyTurn, notices: [], heard: a.text, hideArmed: true };
     case 'ui:undo_expired':
@@ -157,15 +167,25 @@ export function reduceAgent(state: AgentUiState, input: AgentInput): AgentUiStat
   if (input.kind.startsWith('ui:')) return onUi(state, input as UiAction);
   const ev = input as AgentEventMessage;
   // Un autre tour commence : on repart de zéro (le cerveau ne mêle jamais deux tours).
-  // The transcription heard just before (no turn shown) belongs to this turn.
+  // The transcription heard just before (no turn shown, or held while another turn ran) belongs
+  // to this turn.
   const s: AgentUiState =
     ev.turnId === state.turnId
       ? state
-      : { ...state, ...emptyTurn, notices: [], turnId: ev.turnId, heard: state.turnId === null ? state.heard : null };
+      : {
+          ...state,
+          ...emptyTurn,
+          notices: [],
+          turnId: ev.turnId,
+          heard: state.pendingHeard ?? (state.turnId === null ? state.heard : null),
+        };
   switch (ev.kind) {
-    case 'state':
-      if (ev.state === 'done') return { ...s, phase: 'done' };
-      return { ...s, phase: s.confirm ? 'confirming' : ev.state };
+    case 'state': {
+      // A transcription never belongs to a typed or shortcut turn.
+      const t = ev.trigger ? { ...s, trigger: ev.trigger, heard: ev.trigger === 'voice' ? s.heard : null } : s;
+      if (ev.state === 'done') return { ...t, phase: 'done' };
+      return { ...t, phase: t.confirm ? 'confirming' : ev.state };
+    }
     case 'route':
       return { ...s, route: { role: ev.role, provider: ev.provider, model: ev.model, online: ev.online } };
     case 'text':

@@ -342,8 +342,30 @@ describe('voice transcription in the bubble', () => {
     expect(s.heard).toBeNull();
   });
 
-  it('a transcription arriving just after its turn started is kept', () => {
-    const s = run([ready, routing, heard]);
+  it('a transcription arriving just after its voice turn started is kept', () => {
+    const s = run([ready, { ...routing, trigger: 'voice' } as AgentEventMessage, heard]);
     expect(s).toMatchObject({ turnId: 't2', heard: 'quel temps demain ?', phase: 'routing' });
+  });
+
+  it('a transcription heard during a typed turn waits for the next turn', () => {
+    const typed = { kind: 'state', turnId: 't2', state: 'routing', trigger: 'text' } as AgentEventMessage;
+    let s = run([ready, typed, heard]);
+    expect(s).toMatchObject({ turnId: 't2', heard: null, pendingHeard: 'quel temps demain ?', phase: 'routing' });
+    // The typed turn is cancelled by the voice command, whose turn then shows the transcription.
+    s = run([{ kind: 'error', turnId: 't2', code: 'cancelled', message: 'x' }], s);
+    expect(s.heard).toBeNull();
+    s = run([{ kind: 'state', turnId: 't3', state: 'routing', trigger: 'voice' } as AgentEventMessage], s);
+    expect(s).toMatchObject({ turnId: 't3', heard: 'quel temps demain ?', pendingHeard: null });
+  });
+
+  it('a running turn of unknown trigger does not take the transcription', () => {
+    const s = run([ready, routing, heard]);
+    expect(s).toMatchObject({ turnId: 't2', heard: null, pendingHeard: 'quel temps demain ?' });
+  });
+
+  it('a typed turn drops a transcription carried over to it', () => {
+    let s = run([ready, heard]);
+    s = run([{ kind: 'state', turnId: 't4', state: 'routing', trigger: 'text' } as AgentEventMessage], s);
+    expect(s.heard).toBeNull();
   });
 });

@@ -74,6 +74,12 @@ export const AGENT_VOICE_ERRORS_FR = {
   internal: 'Je n’ai pas pu répondre. Réessayez.',
 } as const;
 
+/** Spoken instead of a reply drawn from suspicious external content (never read verbatim). */
+export const SPOKEN_UNTRUSTED_REPLY_FR = 'La réponse contient du contenu externe ; je l’affiche dans la bulle.';
+
+/** Appended to a spoken answer cut at `SPOKEN_REPLY_MAX_CHARS`. */
+export const SPOKEN_REPLY_CONTINUED_FR = 'La suite est dans la bulle.';
+
 /** Résultats d'outil rendus au modèle quand l'appel n'est pas exécuté. */
 export const TOOL_REFUSALS_FR = {
   unknown_tool: 'Outil inconnu.',
