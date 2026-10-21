@@ -51,6 +51,10 @@ class CountingEmbedder extends HashEmbedder {
   }
 }
 
+/** A model call that hangs until the pass is aborted. */
+const blocking = (): FakeStep => (req) =>
+  new Promise((_, reject) => req.signal.addEventListener('abort', () => reject(new Error('aborted'))));
+
 const turn = (over: Partial<CapturedTurn> = {}): CapturedTurn => ({
   turnId: 't1',
   conversationId: 'c1',
@@ -98,7 +102,7 @@ function setup(o: Partial<Pick<WorkerDeps, 'power' | 'freeDisk'>> & { online?: F
     await vi.advanceTimersByTimeAsync(ms);
     await drain();
   };
-  const episode = (content: string, over: { ts?: number; extraction?: 'pending' | 'skipped'; importance?: number } = {}) =>
+  const episode = (content: string, over: { ts?: number; extraction?: 'pending' | 'skipped'; importance?: number; localOnly?: boolean } = {}) =>
     store.createEpisode({
       ts: over.ts ?? t,
       endedAt: (over.ts ?? t) + 1000,
@@ -106,11 +110,11 @@ function setup(o: Partial<Pick<WorkerDeps, 'power' | 'freeDisk'>> & { online?: F
       title: content.slice(0, 40),
       content,
       importance: over.importance ?? 0.4,
-      localOnly: false,
+      localOnly: over.localOnly ?? false,
       tainted: false,
       extraction: over.extraction ?? 'pending',
     });
-  return { db, store, index, worker, emitted, pressure, embedder, tick, episode, now, setNow: (v: number) => (t = v) };
+  return { db, store, index, worker, emitted, pressure, embedder, tick, episode, now, setNow: (v: number) => (t = v), path: db.path };
 }
 
 beforeEach(() => {
@@ -197,6 +201,33 @@ describe('memory worker', () => {
     expect(env.db.raw.prepare('SELECT extraction FROM episodes').get()).toEqual({ extraction: 'done' });
     expect((env.embedder as CountingEmbedder).calls).toBe(0);
     expect(env.worker.armedTimers().filter((t) => t === 'battery')).toEqual(['battery']);
+  });
+
+  it('local_only_episode_on_battery_never_goes_online', async () => {
+    const online = new FakeModel([save()]);
+    const local = new FakeModel([save()], { kind: 'local' });
+    const env = setup({ online, offline: local, power: async () => ({ onBattery: true, profile: 'auto' }) });
+    const id = env.episode('Awa a commencé chez Sonatel', { localOnly: true });
+    env.worker.kick('episode');
+    await env.tick(20_000);
+    expect(online.calls).toBe(0);
+    expect(local.calls).toBe(0);
+    expect(env.store.getEpisode(id)!.extraction).toBe('waiting_local');
+  });
+
+  it('abort_during_a_summary_is_not_a_failure', async () => {
+    const online = new FakeModel([blocking(), blocking(), blocking(), blocking()], { otherwise: say('Une journée avec Awa.') });
+    const env = setup({ online });
+    env.episode('Dîner avec Awa', { ts: NOW - DAY, extraction: 'skipped' });
+    env.worker.kick('episode');
+    await env.tick(20_000);
+    for (let i = 1; i <= 4; i++) {
+      expect(online.calls).toBe(i);
+      env.worker.turnStarted(`t${i}`);
+      env.worker.turnEnded(null);
+      await env.tick(5_000);
+    }
+    expect(env.db.raw.prepare("SELECT period_start AS d FROM summaries WHERE period = 'day'").all()).toEqual([{ d: '2026-10-20' }]);
   });
 
   it('summary_timer_generates_and_rearms', async () => {
@@ -342,11 +373,138 @@ describe('memory worker', () => {
       const env = setup({ online, freeDisk: async () => GB / 2 });
       env.episode(long, { extraction: 'skipped' });
       for (let i = 0; i < 6; i++) {
+        env.setNow(env.now() + DAY);
         env.worker.kick('start');
         await env.tick(20_000);
       }
-      expect(online.calls).toBe(3);
+      // One try a round (a day), three in all; the other calls are the daily summaries.
+      expect(online.requests.filter((r) => r.messages[0]!.content.startsWith('Shorten')).length).toBe(3);
     });
 
+    /** Obeys the "at most N characters" target, keeping no number and no name it was not given. */
+    const obey: FakeStep = (req) => {
+      const n = Number(/at most (\d+) characters/.exec(req.messages[0]!.content)![1]);
+      return say(`${'Réunion budget '.repeat(n).slice(0, n - 1)}.`);
+    };
+    const lengths = (db: ReturnType<typeof setup>['db']) =>
+      (db.raw.prepare('SELECT length(content) AS n FROM episodes ORDER BY id').all() as { n: number }[]).map((r) => r.n);
+
+    it('condensing_halves_once_a_round_one_round_a_day_and_stops_when_it_frees_nothing', async () => {
+      // The review's probe: 12 episodes, 0.5 GB free, repeated kicks.
+      const online = new FakeModel([], { otherwise: obey });
+      const env = setup({ online, freeDisk: async () => GB / 2 });
+      for (let i = 0; i < 12; i++) env.episode(long, { ts: NOW - (30 - i) * DAY, extraction: 'skipped' });
+      const kicks = async (n: number) => {
+        for (let i = 0; i < n; i++) {
+          env.worker.kick('start');
+          await env.tick(20_000);
+        }
+      };
+      await kicks(5);
+      // Told first, and given an hour even with under 1 GB free.
+      expect(env.pressure.map((p) => p.state)).toEqual(['critical']);
+      expect(online.calls).toBe(0);
+
+      env.setNow(env.now() + 3_600_000);
+      await kicks(5);
+      expect(online.calls).toBe(12);
+      for (const n of lengths(env.db)) expect(n).toBeGreaterThanOrEqual(Math.floor(long.length / 2) - 1);
+      env.setNow(env.now() + 12 * 3_600_000);
+      await kicks(5);
+      // One round a day.
+      expect(online.calls).toBe(12);
+
+      let days = 0;
+      while (!env.pressure.some((p) => p.state === 'stalled') && days++ < 10) {
+        const before = online.calls;
+        env.setNow(env.now() + DAY);
+        await kicks(3);
+        expect(online.calls - before).toBeLessThanOrEqual(12);
+      }
+      // A round that freed nothing ends condensing, and the owner is told.
+      expect(env.pressure.at(-1)).toMatchObject({ state: 'stalled', reason: 'disk' });
+      const calls = online.calls;
+      for (let i = 0; i < 3; i++) {
+        env.setNow(env.now() + DAY);
+        await kicks(2);
+      }
+      expect(online.calls).toBe(calls);
+      for (const n of lengths(env.db)) expect(n).toBeGreaterThanOrEqual(400);
+    });
+
+    it('a_round_reclaims_space_and_converts_the_file_when_the_disk_has_room', async () => {
+      let free = 1000;
+      const online = new FakeModel([], { otherwise: obey });
+      const env = setup({ online, freeDisk: async () => free });
+      // A fresh database is already incremental.
+      expect(env.db.raw.pragma('auto_vacuum', { simple: true })).toBe(2);
+      env.db.raw.pragma('auto_vacuum = NONE');
+      env.db.raw.exec('VACUUM');
+      expect(env.db.raw.pragma('auto_vacuum', { simple: true })).toBe(0);
+      const id = env.episode(long, { ts: NOW - 30 * DAY, extraction: 'skipped' });
+      env.worker.kick('start');
+      await env.tick(20_000);
+      env.setNow(env.now() + 3_600_000);
+      env.worker.kick('start');
+      await env.tick(20_000);
+      expect(online.calls).toBe(1);
+      // Less free disk than the file: no conversion VACUUM, so the round frees nothing and condensing stops.
+      expect(env.db.raw.pragma('auto_vacuum', { simple: true })).toBe(0);
+      expect(env.pressure.map((p) => p.state)).toEqual(['critical', 'condensing', 'stalled']);
+
+      // Relieved, then short again with room for the copy: the next round converts the file.
+      free = 50 * GB;
+      env.worker.kick('start');
+      await env.tick(20_000);
+      free = GB / 2;
+      env.worker.kick('start');
+      await env.tick(20_000);
+      env.setNow(env.now() + 3_600_000);
+      env.worker.kick('start');
+      await env.tick(20_000);
+      expect(online.calls).toBe(2);
+      expect(env.db.raw.pragma('auto_vacuum', { simple: true })).toBe(2);
+      // Still opens with its key and keeps its content.
+      const content = env.store.getEpisode(id)!.content;
+      env.db.close();
+      const again = openDatabase(env.path, KEY_A);
+      expect((again.raw.prepare('SELECT content FROM episodes WHERE id = ?').get(id) as { content: string }).content).toBe(content);
+      again.close();
+    });
+
+    it('importance_raised_during_the_call_keeps_the_text', async () => {
+      let env: ReturnType<typeof setup> | undefined;
+      const raise: FakeStep = (req) => {
+        env!.db.raw.prepare('UPDATE episodes SET importance = 0.9').run();
+        return (obey as (r: typeof req) => ReturnType<typeof say>)(req);
+      };
+      env = setup({ online: new FakeModel([raise]), freeDisk: async () => GB / 2 });
+      const id = env.episode(long, { ts: NOW - 30 * DAY, extraction: 'skipped' });
+      env.worker.kick('start');
+      await env.tick(20_000);
+      env.setNow(env.now() + 3_600_000);
+      env.worker.kick('start');
+      await env.tick(20_000);
+      expect(env.store.getEpisode(id)!.content).toBe(long);
+    });
+
+    it('abort_during_a_condense_is_not_a_refusal', async () => {
+      const online = new FakeModel([blocking(), blocking(), blocking(), blocking()], { otherwise: obey });
+      const env = setup({ online, freeDisk: async () => GB / 2 });
+      const id = env.episode(long, { ts: NOW - 30 * DAY, extraction: 'skipped' });
+      env.worker.kick('start');
+      await env.tick(20_000);
+      env.setNow(env.now() + 3_600_000);
+      env.worker.kick('start');
+      await env.tick(20_000);
+      for (let i = 1; i <= 4; i++) {
+        expect(online.calls).toBe(i);
+        env.worker.turnStarted(`t${i}`);
+        env.worker.turnEnded(null);
+        await env.tick(5_000);
+      }
+      expect(online.calls).toBe(5);
+      expect(env.store.getEpisode(id)!.content.length).toBeLessThan(long.length);
+    });
   });
 });

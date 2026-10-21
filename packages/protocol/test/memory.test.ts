@@ -70,6 +70,7 @@ describe('memory contracts', () => {
     const p = brainNotifications['memory.pressure'].params;
     const ok = { state: 'critical', reason: 'disk', freeDiskBytes: 1, dbBytes: 2, minFreeBytes: 3, maxDbBytes: null };
     expect(p.safeParse(ok).success).toBe(true);
+    expect(p.safeParse({ ...ok, state: 'stalled' }).success).toBe(true);
     expect(p.safeParse({ ...ok, text: 'libère de la place' }).success).toBe(false);
     expect(p.safeParse({ ...ok, freeDiskBytes: -1 }).success).toBe(false);
   });

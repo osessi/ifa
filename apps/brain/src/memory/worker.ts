@@ -64,10 +64,11 @@ const MAX_RETRIES = 3;
 const CONDENSE_PER_PASS = 5;
 /** The owner gets this long to free space before old episodes are condensed... */
 const CONDENSE_AFTER_MS = 24 * 3_600_000;
-/** ...unless the disk is this close to full. */
+/** ...or this long when the disk is under EXTREME_FREE_BYTES. */
+const EXTREME_AFTER_MS = 3_600_000;
 const EXTREME_FREE_BYTES = 1024 ** 3;
-/** Disk pressure: once the database holds this much free room, memory keeps learning without growing its file. */
-const RESERVE_BYTES = 64 * 1024 ** 2;
+/** A condensing round halves each candidate at most once; the next round waits this long. */
+const ROUND_EVERY_MS = 24 * 3_600_000;
 
 const yieldTick = () => new Promise<void>((r) => setImmediate(r));
 const errName = (e: unknown) => (e instanceof Error ? e.name : 'error');
@@ -93,7 +94,15 @@ export class MemoryWorker implements MemoryHooks {
   private readonly retries = new Map<string, number>();
   private readonly condenseTries = new Map<string, number>();
   // shortcut: kept in memory, so a restart tells the owner again and waits again before condensing; persist if that bothers.
-  private pressure: { since: number; notifiedDay: string; condensing: boolean } | null = null;
+  private pressure: {
+    since: number;
+    notifiedDay: string;
+    condensing: boolean;
+    /** A round freed nothing: condensing is over until pressure ends. */
+    stalled: boolean;
+    lastRound: number | null;
+    round: { startedAt: number; startBytes: number; done: Set<string>; condensed: number } | null;
+  } | null = null;
 
   constructor(private readonly deps: WorkerDeps) {}
 
@@ -375,19 +384,34 @@ export class MemoryWorker implements MemoryHooks {
     setSetting(db, 'memory.storage_history', history.slice(-HISTORY_DAYS));
   }
 
-  private dbUse(): { fileBytes: number; usedBytes: number; freeBytes: number } {
+  private dbUse(): { fileBytes: number; usedBytes: number } {
     const { raw, path } = this.deps.db;
     const page = Number(raw.pragma('page_size', { simple: true }));
     const pages = Number(raw.pragma('page_count', { simple: true }));
     const free = Number(raw.pragma('freelist_count', { simple: true }));
-    return { fileBytes: statSync(path).size, usedBytes: (pages - free) * page, freeBytes: free * page };
+    return { fileBytes: statSync(path).size, usedBytes: (pages - free) * page };
+  }
+
+  /**
+   * Gives freed pages back to the disk and returns the real file size. A file not yet in incremental auto-vacuum
+   * is converted once by a full VACUUM, only when the disk can hold the temporary copy.
+   */
+  private reclaim(freeDisk: number): number {
+    const { raw, path } = this.deps.db;
+    if (Number(raw.pragma('auto_vacuum', { simple: true })) === 2) raw.pragma('incremental_vacuum');
+    else if (freeDisk > statSync(path).size) {
+      raw.pragma('auto_vacuum = INCREMENTAL');
+      raw.exec('VACUUM');
+    }
+    return statSync(path).size;
   }
 
   /**
    * Storage pressure (owner decision): the owner is told first, again each day it lasts, and when it ends. Only
-   * in the extreme case (still short a day later, or the disk nearly full) are old, unimportant episodes condensed,
-   * each pass halving them toward the floor that keeps their substance; it stops as soon as there is room.
-   * `true` when condensing should go on.
+   * in the extreme case (still short a day later, or under 1 GB free an hour later) are old, unimportant episodes
+   * condensed: one round a day at most, halving each candidate once toward the floor that keeps its substance.
+   * After a round the freed space is reclaimed and the file measured; a round that frees nothing ends condensing
+   * and the owner is told. `true` when the current round has more episodes to go.
    */
   private async relievePressure(s: MemorySettings, sdeps: SummaryDeps): Promise<boolean> {
     const { db, now, timeZone } = this.deps;
@@ -421,24 +445,29 @@ export class MemoryWorker implements MemoryHooks {
       return false;
     }
     if (!this.pressure) {
-      this.pressure = { since: now(), notifiedDay: today, condensing: false };
+      this.pressure = { since: now(), notifiedDay: today, condensing: false, stalled: false, lastRound: null, round: null };
       report('critical');
       return false;
     }
     if (this.pressure.notifiedDay !== today) {
       this.pressure.notifiedDay = today;
-      report(this.pressure.condensing ? 'condensing' : 'critical');
+      report(this.pressure.stalled ? 'stalled' : this.pressure.condensing ? 'condensing' : 'critical');
     }
-    const extreme = now() - this.pressure.since >= CONDENSE_AFTER_MS || freeDisk < EXTREME_FREE_BYTES;
-    // Condensing frees room inside the database, not on the disk: for a full disk, stop once memory has room.
-    const roomy = () => (database ? !overBudget() : this.dbUse().freeBytes >= RESERVE_BYTES);
-    if (!s.pressureCondense || !extreme || roomy()) return false;
-    if (!this.pressure.condensing) {
-      this.pressure.condensing = true;
-      report('condensing');
+    const p = this.pressure;
+    const waited = now() - p.since;
+    const extreme = waited >= CONDENSE_AFTER_MS || (freeDisk < EXTREME_FREE_BYTES && waited >= EXTREME_AFTER_MS);
+    if (!s.pressureCondense || !extreme || p.stalled) return false;
+    if (!p.round) {
+      if (p.lastRound !== null && now() - p.lastRound < ROUND_EVERY_MS) return false;
+      p.round = { startedAt: now(), startBytes: this.reclaim(freeDisk), done: new Set(), condensed: 0 };
+      if (!p.condensing) {
+        p.condensing = true;
+        report('condensing');
+      }
     }
+    const round = p.round;
 
-    const skip = [...this.condenseTries].filter(([, n]) => n >= MAX_RETRIES).map(([id]) => id);
+    const skip = [...[...this.condenseTries].filter(([, n]) => n >= MAX_RETRIES).map(([id]) => id), ...round.done];
     const candidates = (
       db.raw
         .prepare(
@@ -448,19 +477,30 @@ export class MemoryWorker implements MemoryHooks {
         )
         .all(CONDENSE_FLOOR_CHARS, JSON.stringify(skip), CONDENSE_PER_PASS + 1) as { id: string }[]
     ).map((r) => r.id);
-    let condensed = 0;
     for (const id of candidates.slice(0, CONDENSE_PER_PASS)) {
-      if (sdeps.signal.aborted || roomy()) return false;
+      // Aborted: the round goes on at the next pass, this episode not counted.
+      if (sdeps.signal.aborted) return false;
+      if (database && !overBudget()) break;
       await yieldTick();
       const r = await condense(id, 0.5, sdeps);
+      if (sdeps.signal.aborted) return false;
+      round.done.add(id);
       if (r === 'condensed') {
-        condensed++;
+        round.condensed++;
         this.note('episode', `episode:${id}`);
       } else if (r === 'skipped') this.condenseTries.set(id, MAX_RETRIES);
-      else if (r === 'retry' && !sdeps.signal.aborted) this.condenseTries.set(id, (this.condenseTries.get(id) ?? 0) + 1);
+      else if (r === 'retry') this.condenseTries.set(id, (this.condenseTries.get(id) ?? 0) + 1);
     }
-    // Waiting for a local model, or nothing condensed: tried again on the next kick, not in a loop.
-    return condensed > 0 && !roomy();
+    if (candidates.length > CONDENSE_PER_PASS && !(database && !overBudget())) return true;
+
+    // Round over: give the space back and measure it.
+    p.round = null;
+    p.lastRound = round.startedAt;
+    if (round.condensed > 0 && this.reclaim(freeDisk) >= round.startBytes) {
+      p.stalled = true;
+      report('stalled');
+    }
+    return false;
   }
 
   /** The episode and what its extraction wrote: graph node ids (fact ids for facts). */

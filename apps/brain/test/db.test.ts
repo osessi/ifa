@@ -65,6 +65,18 @@ describe('openDatabase', () => {
     db.close();
   });
 
+  it('new_file_is_incremental_and_an_old_one_is_left_for_the_worker', () => {
+    const path = join(tmp(), 'av.db');
+    const db = openDatabase(path, KEY_A);
+    expect(db.raw.pragma('auto_vacuum', { simple: true })).toBe(2);
+    db.raw.pragma('auto_vacuum = NONE');
+    db.raw.exec('VACUUM');
+    db.close();
+    const old = openDatabase(path, KEY_A);
+    expect(old.raw.pragma('auto_vacuum', { simple: true })).toBe(0);
+    old.close();
+  });
+
   it('creates_missing_parent_directory', () => {
     const path = join(tmp(), 'nested', 'dir', 'ifa.db');
     openDatabase(path, KEY_A).close();

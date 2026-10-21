@@ -419,10 +419,10 @@ export async function condense(id: string, ratio: number, deps: SummaryDeps): Pr
   if (lost) return 'retry';
 
   const written = db.raw.transaction(() => {
-    // Changed, pinned or forgotten meanwhile: leave it.
+    // Changed, pinned, made important or being forgotten meanwhile: leave it.
     const r = db.raw
-      .prepare('UPDATE episodes SET content = ? WHERE id = ? AND content = ? AND pinned = 0 AND forget_at IS NULL')
-      .run(out.text, id, ep.content);
+      .prepare('UPDATE episodes SET content = ? WHERE id = ? AND content = ? AND pinned = 0 AND forget_at IS NULL AND importance < ?')
+      .run(out.text, id, ep.content, CONDENSE_KEEP_IMPORTANCE);
     if (r.changes === 0) return false;
     store.reindex('episode', id);
     appendAudit(db, {

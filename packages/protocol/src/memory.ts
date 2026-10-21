@@ -320,11 +320,12 @@ export type MemoryChanged = z.infer<typeof memoryChangedSchema>;
 /**
  * Brain -> core notification: storage is short (free disk under the threshold, or the memory database over its
  * budget). The owner is told first (voice + panel, text from i18n); `condensing`: the extreme case, old episodes
- * are being shortened. `relieved`: back to normal. Numbers only.
+ * are being shortened. `stalled`: condensing freed nothing and has stopped; only the owner can free space.
+ * `relieved`: back to normal. Numbers only.
  */
 export const memoryPressureSchema = z
   .object({
-    state: z.enum(['critical', 'condensing', 'relieved']),
+    state: z.enum(['critical', 'condensing', 'stalled', 'relieved']),
     reason: z.enum(['disk', 'database']).nullable(),
     freeDiskBytes: count,
     dbBytes: count,

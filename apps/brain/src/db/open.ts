@@ -53,6 +53,8 @@ export function openDatabase(path: string, keyHex: string, migrationsFolder = MI
       throw new WrongKeyError();
     }
     raw.pragma('secure_delete = ON');
+    // Takes effect on a new file only (before any table); an older file is converted later by the memory worker.
+    raw.pragma('auto_vacuum = INCREMENTAL');
     sqliteVec.load(raw);
     const orm = drizzle(raw);
     // The migrator runs in one transaction, where PRAGMA foreign_keys is a no-op: with keys on, a drizzle table
