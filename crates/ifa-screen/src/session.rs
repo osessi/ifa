@@ -52,7 +52,7 @@ use crate::permissions::PermissionProbe;
 use crate::privacy::{
     privacy_verdict, window_mask, PrivacyRules, PrivacyVerdict, WebUrl, WindowSource,
 };
-use crate::risk::{classify_action, ActionRisk, RiskReason, ScreenAction, Target};
+use crate::risk::{classify_action, classify_drag, ActionRisk, RiskReason, ScreenAction, Target};
 use crate::types::{AppInfo, Permission, PermissionState, Point, PrivacyReason, Rect, WindowInfo};
 use crate::{Result, ScreenError};
 
@@ -197,6 +197,18 @@ pub struct ActOutcome {
     pub change: FrameChange,
     /// Temps d'attente de la stabilité de l'écran, en millisecondes.
     pub settled_ms: u32,
+}
+
+/// Classification of an action with the nodes it was read from, for the
+/// core's confirmation text: target (drop target of a drag), drag source,
+/// and keyboard focus for typing and keys.
+#[derive(Debug, Clone, PartialEq)]
+pub struct Classification {
+    pub risk: ActionRisk,
+    pub reason: RiskReason,
+    pub target: Option<AxNode>,
+    pub source: Option<AxNode>,
+    pub focused: Option<AxNode>,
 }
 
 /// Façade du contrôle de la machine (spec §8), implémentée par
@@ -598,6 +610,14 @@ impl ScreenSession {
         snapshot_id: u64,
         a: &ScreenAction,
     ) -> Result<(ActionRisk, RiskReason, Option<AxNode>)> {
+        let c = self.classify_full(snapshot_id, a)?;
+        Ok((c.risk, c.reason, c.target))
+    }
+
+    /// [`ScreenSession::classify`] with every node read: a drag's source is
+    /// resolved like its target and the drag takes the worse of both
+    /// ([`classify_drag`]).
+    pub fn classify_full(&self, snapshot_id: u64, a: &ScreenAction) -> Result<Classification> {
         a.validate()?;
         let snap = self.snapshot(snapshot_id)?;
         let target = match a {
@@ -610,20 +630,39 @@ impl ScreenSession {
             } => Some(target),
             _ => None,
         };
-        let target = match target {
-            Some(t @ Target::Point { .. }) => {
-                let c = self.check_screen(snapshot_id)?;
-                self.node_for(snap, Some(&c), t)?
-            }
-            Some(t) => self.node_for(snap, None, t)?,
-            None => None,
+        let source = match a {
+            ScreenAction::Drag { from, .. } => Some(from),
+            _ => None,
         };
+        let any_point = [target, source]
+            .iter()
+            .any(|t| matches!(t, Some(Target::Point { .. })));
+        let checked = if any_point {
+            Some(self.check_screen(snapshot_id)?)
+        } else {
+            None
+        };
+        let resolve = |t: Option<&Target>| match t {
+            Some(t) => self.node_for(snap, checked.as_ref(), t),
+            None => Ok(None),
+        };
+        let target = resolve(target)?;
+        let source = resolve(source)?;
         let focused = match a {
             ScreenAction::Type { .. } | ScreenAction::Key { .. } => self.focused_node(snap),
             _ => None,
         };
-        let (risk, reason) = classify_action(a, target.as_ref(), focused.as_ref(), Some(&snap.app));
-        Ok((risk, reason, target))
+        let (risk, reason) = match a {
+            ScreenAction::Drag { .. } => classify_drag(source.as_ref(), target.as_ref()),
+            _ => classify_action(a, target.as_ref(), focused.as_ref(), Some(&snap.app)),
+        };
+        Ok(Classification {
+            risk,
+            reason,
+            target,
+            source,
+            focused,
+        })
     }
 
     /// Nœud visé par `t` : celui de l'instantané, ou l'élément sous le point
@@ -1081,7 +1120,16 @@ impl ScreenSession {
             ScreenAction::Type { .. } | ScreenAction::Key { .. } => self.focused_node(snap),
             _ => None,
         };
-        let (risk, _) = classify_action(a, node.as_ref(), focused.as_ref(), Some(&snap.app));
+        let (risk, _) = match a {
+            ScreenAction::Drag { from, .. } => {
+                let source = match from {
+                    Target::Element { id } => Some(self.fresh_node(snap, *id)?),
+                    t => self.node_for(snap, Some(c), t)?,
+                };
+                classify_drag(source.as_ref(), node.as_ref())
+            }
+            _ => classify_action(a, node.as_ref(), focused.as_ref(), Some(&snap.app)),
+        };
         if risk > approved {
             return Err(ScreenError::StaleSnapshot);
         }

@@ -463,6 +463,20 @@ fn worse(a: (ActionRisk, RiskReason), b: (ActionRisk, RiskReason)) -> (ActionRis
     }
 }
 
+/// Risk of a drag: the worse of pressing its source (`None`: unknown, fail
+/// closed) and dropping on its target (as [`classify_action`]).
+pub fn classify_drag(source: Option<&AxNode>, target: Option<&AxNode>) -> (ActionRisk, RiskReason) {
+    let drop = match target {
+        Some(n) => classify_drop(n),
+        None => unknown_target(),
+    };
+    let pick = match source {
+        Some(n) => classify_press(n),
+        None => unknown_target(),
+    };
+    worse(drop, pick)
+}
+
 /// `max(a, declared)` : le risque déclaré par le modèle ne peut que
 /// relever celui calculé, jamais l'abaisser.
 pub fn raise(a: ActionRisk, declared: ActionRisk) -> ActionRisk {

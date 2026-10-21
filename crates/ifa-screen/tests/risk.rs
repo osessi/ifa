@@ -2,8 +2,8 @@
 //! appel au système).
 
 use ifa_screen::{
-    classify_action, raise, ActionRisk, AppInfo, AxNode, MouseButton, Rect, ScreenAction,
-    ScreenError, Target, MAX_WAIT_MS,
+    classify_action, classify_drag, raise, ActionRisk, AppInfo, AxNode, MouseButton, Rect,
+    ScreenAction, ScreenError, Target, MAX_WAIT_MS,
 };
 
 fn node(role: &str, label: &str) -> AxNode {
@@ -1043,4 +1043,38 @@ fn truncated_ancestors_fail_closed() {
 fn fullwidth_label_still_matches_words() {
     let (risk, code, _) = click_on(&button("\u{FF33}\u{FF45}\u{FF4E}\u{FF44}"));
     assert_eq!((risk, code), (ActionRisk::Consequential, "send"));
+}
+
+#[test]
+fn drag_takes_the_worse_of_source_and_drop() {
+    let folder = node("AXGroup", "Documents");
+    // Unknown source: fail closed.
+    let (risk, reason) = classify_drag(None, Some(&folder));
+    assert_eq!(
+        (risk, reason.code),
+        (ActionRisk::Consequential, "unknown_target")
+    );
+    // A source that would pay when pressed makes the drag financial.
+    assert_eq!(
+        classify_drag(Some(&button("Payer")), Some(&folder)).0,
+        ActionRisk::Financial
+    );
+    // A drop on the trash stays consequential whatever the source.
+    let text = node("AXStaticText", "Facture");
+    assert_eq!(
+        classify_drag(Some(&text), Some(&node("AXButton", "Corbeille"))).0,
+        ActionRisk::Consequential
+    );
+    assert_eq!(
+        classify_drag(Some(&text), Some(&folder)),
+        classify_action(
+            &ScreenAction::Drag {
+                from: Target::Element { id: 1 },
+                to: Target::Element { id: 2 },
+            },
+            Some(&folder),
+            None,
+            None
+        )
+    );
 }

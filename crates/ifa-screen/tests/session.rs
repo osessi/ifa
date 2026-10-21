@@ -1713,3 +1713,44 @@ fn decoy_with_same_label_under_point_refused() {
     );
     assert!(input_events(&screen).is_empty());
 }
+
+#[test]
+fn drag_source_is_classified_and_returned() {
+    let screen = FakeScreen::new();
+    let mut session = start(&screen);
+    let obs = observe(&mut session);
+    let doc = node_id(&obs, "Document");
+    let send = node_id(&obs, "Envoyer");
+    let drag = ScreenAction::Drag {
+        from: Target::Element { id: send },
+        to: Target::Element { id: doc },
+    };
+    let c = session.classify_full(obs.snapshot_id, &drag).unwrap();
+    assert_eq!(c.risk, ActionRisk::Consequential);
+    assert_eq!(c.reason.code, "send");
+    assert_eq!(c.source.unwrap().label, "Envoyer");
+    assert_eq!(c.target.unwrap().label, "Document");
+    // The source's risk binds the action too: approved as input, refused.
+    assert_eq!(
+        session.act(obs.snapshot_id, &drag, ActionRisk::Input).err(),
+        Some(ScreenError::StaleSnapshot)
+    );
+    assert!(input_events(&screen).is_empty());
+}
+
+#[test]
+fn classify_full_returns_the_focused_field_for_typing() {
+    let screen = FakeScreen::new();
+    let mut session = start(&screen);
+    let obs = observe(&mut session);
+    let typing = ScreenAction::Type {
+        text: "bonjour".into(),
+        target: None,
+    };
+    let c = session.classify_full(obs.snapshot_id, &typing).unwrap();
+    assert_eq!(c.focused.unwrap().label, "Document");
+    assert!(c.target.is_none() && c.source.is_none());
+    let (risk, reason, node) = session.classify(obs.snapshot_id, &typing).unwrap();
+    assert_eq!((risk, reason), (c.risk, c.reason));
+    assert!(node.is_none());
+}

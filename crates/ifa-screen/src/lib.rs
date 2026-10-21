@@ -58,12 +58,13 @@ pub use privacy::{
     DEFAULT_PRIVATE_TITLE_MARKERS, KNOWN_BROWSER_BUNDLES, TABLE_FILTER_WALK_MAX,
 };
 pub use risk::{
-    classify_action, raise, ActionRisk, RiskReason, ScreenAction, Target, ADDRESS_BAR_LABELS,
-    CONSEQUENTIAL_WORDS, DROP_WORDS, FINANCIAL_WORDS, HARMLESS_CMD_SHORTCUTS, MAX_WAIT_MS,
+    classify_action, classify_drag, raise, ActionRisk, RiskReason, ScreenAction, Target,
+    ADDRESS_BAR_LABELS, CONSEQUENTIAL_WORDS, DROP_WORDS, FINANCIAL_WORDS, HARMLESS_CMD_SHORTCUTS,
+    MAX_WAIT_MS,
 };
 pub use session::{
-    ActOutcome, Observation, ObserveRequest, ScreenBackends, ScreenControl, ScreenSession,
-    SessionClock, SystemClock,
+    ActOutcome, Classification, Observation, ObserveRequest, ScreenBackends, ScreenControl,
+    ScreenSession, SessionClock, SystemClock,
 };
 pub use types::{
     AppInfo, DisplayInfo, Permission, PermissionState, PermissionStatus, Point, PrivacyReason,
