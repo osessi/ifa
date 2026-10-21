@@ -2,6 +2,7 @@
 
 pub mod agent;
 pub mod approvals;
+pub mod banners;
 pub mod brain;
 pub mod core_api;
 pub mod credentials;
@@ -562,6 +563,20 @@ fn check_screen_stop_window(label: &str) -> Result<(), String> {
     agent::check_window(label, &[agent::BUBBLE_LABEL])
 }
 
+/// Notifications to the brain from a core thread (sent once the brain is supervised).
+fn brain_notifier(handle: tauri::AppHandle) -> screen_api::BrainNotifier {
+    Box::new(move |method, params| {
+        let handle = handle.clone();
+        tauri::async_runtime::spawn(async move {
+            if let Some(supervisor) = handle.try_state::<Supervisor>() {
+                if let Err(e) = supervisor.notify(method, params).await {
+                    log::debug!("{method} not sent to the brain: {e}");
+                }
+            }
+        });
+    })
+}
+
 #[cfg_attr(mobile, tauri::mobile_entry_point)]
 pub fn run() {
     let app = tauri::Builder::default()
@@ -616,6 +631,11 @@ pub fn run() {
                     )
                     .with_denied_sites_file(data_dir.join(denied_sites::FILE_NAME))
                     .with_credentials_file(data_dir.join(credentials::FILE_NAME)),
+                )
+                // Event-driven, only while the brain watches a source; never a prompt.
+                .with_banners(
+                    Arc::from(ifa_screen::default_banner_watch()),
+                    brain_notifier(handle.clone()),
                 ),
             );
             {
@@ -664,21 +684,9 @@ pub fn run() {
             });
             app.manage(supervisor);
             // `screen.interrupted` to the brain (called from the mouse watch thread).
-            {
-                let handle = app.handle().clone();
-                app.state::<Arc<core_api::CoreApi>>()
-                    .screen()
-                    .set_brain_notifier(Box::new(move |method, params| {
-                        let handle = handle.clone();
-                        tauri::async_runtime::spawn(async move {
-                            if let Some(supervisor) = handle.try_state::<Supervisor>() {
-                                if let Err(e) = supervisor.notify(method, params).await {
-                                    log::debug!("{method} not sent to the brain: {e}");
-                                }
-                            }
-                        });
-                    }));
-            }
+            app.state::<Arc<core_api::CoreApi>>()
+                .screen()
+                .set_brain_notifier(brain_notifier(app.handle().clone()));
 
             // Voix : modèles dans <données de l'app>/models ; ONNX Runtime dans Frameworks/
             // du bundle, sinon à côté des modèles (développement).

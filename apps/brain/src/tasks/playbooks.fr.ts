@@ -32,3 +32,6 @@ export const READ_FR = {
     error: (label: string) => `Je n’ai pas réussi à lire ${label}.`,
   },
 } as const;
+
+/** Title of a live notice from a notification banner (the banner text is never spoken verbatim). */
+export const NOTICE_TITLE_FR = (label: string) => `Nouveau message ${label}`;

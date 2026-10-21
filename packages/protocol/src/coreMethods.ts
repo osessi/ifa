@@ -122,6 +122,22 @@ export const sensitiveAppSchema = z
   .strict();
 export type SensitiveApp = z.infer<typeof sensitiveAppSchema>;
 const snapshotId = z.string().min(1).max(160);
+/** A watched banner source (`banners.watch`). */
+export const bannerWatchRuleSchema = z
+  .object({
+    source: z.string().regex(/^[a-z_]{1,32}$/),
+    names: z.array(z.string().min(1).max(40)).max(4),
+    hosts: z
+      .array(
+        z
+          .string()
+          .max(253)
+          .regex(/^[a-z0-9-]+(\.[a-z0-9-]+)*$/),
+      )
+      .max(4),
+  })
+  .strict();
+export type BannerWatchRule = z.infer<typeof bannerWatchRuleSchema>;
 
 /** Méthodes que le cerveau appelle sur le cœur (cerveau → cœur). */
 export const coreMethods = {
@@ -328,6 +344,17 @@ export const coreMethods = {
       })
       .strict(),
     result: z.object({ changed: z.boolean(), globalRatio: z.number(), localRatio: z.number().nullable() }),
+  },
+  /**
+   * Sources whose notification banners the owner watches (step 5, Task 8), strictest first: the
+   * first matching rule names the banner's source. An app banner matches by app name, a browser
+   * banner only by its origin line (`hosts`, subdomains too). The core observes only while the
+   * list is not empty and Accessibility is already granted (`active`), never prompts, and sends
+   * each match as `notice.banner`.
+   */
+  'banners.watch': {
+    params: z.object({ rules: z.array(bannerWatchRuleSchema).max(4) }).strict(),
+    result: z.object({ ok: z.literal(true), active: z.boolean() }),
   },
 } as const;
 

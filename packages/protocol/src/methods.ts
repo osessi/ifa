@@ -144,6 +144,22 @@ export const notifications = {
   'screen.interrupted': {
     params: z.object({ sessionId: z.string().min(1), reason: z.enum(['user_mouse', 'user_stop']) }),
   },
+  /**
+   * A notification banner of a watched source (`banners.watch`), already filtered by the core:
+   * denied apps, one-time codes and over 20 a minute dropped, text cleaned. Untrusted text:
+   * shown, never spoken verbatim, never in the audit.
+   */
+  'notice.banner': {
+    params: z
+      .object({
+        source: z.string().regex(/^[a-z_]{1,32}$/),
+        at: z.number().int().nonnegative(),
+        title: z.string().max(200).nullable(),
+        subtitle: z.string().max(200).nullable(),
+        body: z.string().max(500).nullable(),
+      })
+      .strict(),
+  },
 } as const;
 
 export type NotificationName = keyof typeof notifications;

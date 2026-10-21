@@ -21,6 +21,7 @@ use serde_json::{json, Value};
 use zeroize::Zeroize;
 
 use crate::approvals::{Accept, Approvals, Kind, APPROVAL_TTL, UNDO_TTL};
+use crate::banners::{resolver, BannerWatch, Banners, BrainNotifier};
 use crate::brain::{InboundError, InboundHandler};
 use crate::custom_providers::{self, CustomProvider, CustomProviders};
 use crate::denied_apps::{self, DeniedApps};
@@ -76,6 +77,8 @@ pub struct CoreApi {
     turns: Mutex<Turns>,
     /// Screen sessions (`screen.*`).
     screen: Arc<ScreenApi>,
+    /// Notification banner watch (`banners.watch`).
+    banners: Arc<Banners>,
 }
 
 /// Turns remembered in start order: enough to recognise a late event from a recent turn.
@@ -267,6 +270,7 @@ impl CoreApi {
         hardware: Arc<dyn HardwareProbe>,
     ) -> Self {
         Self {
+            banners: Arc::new(Banners::unsupported(&system)),
             vault,
             system,
             biometric,
@@ -302,6 +306,12 @@ impl CoreApi {
             log::warn!("screen input relay already set");
         }
         self.screen = Arc::new(screen);
+        self
+    }
+
+    /// Banner watch (by default: none); matched banners go to the brain through `notify`.
+    pub fn with_banners(mut self, watch: Arc<dyn BannerWatch>, notify: BrainNotifier) -> Self {
+        self.banners = Arc::new(Banners::new(watch, resolver(&self.system)).with_notifier(notify));
         self
     }
 
@@ -563,6 +573,7 @@ impl CoreApi {
             DeniedApps::Loaded(ids.clone());
         // The running screen session was built with the previous list.
         self.screen.rules_changed();
+        self.banners.denied_changed(Some(ids.clone()));
         Ok(ids)
     }
 
@@ -1160,6 +1171,7 @@ impl InboundHandler for CoreApi {
                 serde_json::to_value(app).map_err(|_| InboundError::internal())
             }
             m if m.starts_with("system.") => self.system_call(m, params).await,
+            "banners.watch" => self.banners.watch(params, self.denied_apps()),
             "screen.fill_from_user" => {
                 self.screen
                     .fill_from_user(params, |ev| self.forward(UiEvent::FillRequest, ev))

@@ -124,6 +124,7 @@ export function brainHarness(tmp: () => string) {
       'system.trash': (p) => ({ trashedPath: `/corbeille/${String(p.path).split('/').pop()}`, undoToken: 'jeton-annulation' }),
       'system.move': () => ({ ok: true }),
       'hardware.probe': () => HARDWARE,
+      'banners.watch': () => ({ ok: true, active: false }),
       ...opts.core,
     };
     const pending = new Map<number, (msg: any) => void>();

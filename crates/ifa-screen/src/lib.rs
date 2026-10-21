@@ -4,6 +4,7 @@
 //! `default_*()`. Aucune fonction de lecture n'affiche d'invite.
 
 mod ax;
+mod banners;
 mod capture;
 mod diff;
 mod geometry;
@@ -29,6 +30,10 @@ pub use ax::{
     build_snapshot, build_snapshot_with_clock, fill_titles_from_ax, is_secure, AxAttrs, AxBudget,
     AxIndex, AxNode, AxRef, AxSnapshot, AxSource, AX_ALT_LABELS_MAX, AX_ANCESTOR_LABELS_MAX,
     AX_LABEL_MAX_CHARS, AX_MAX_JSON_BYTES, AX_TEXT_MAX_CHARS, AX_VALUE_MAX_CHARS,
+};
+pub use banners::{
+    banner_from_texts, banner_has_code, looks_like_code, match_banner, Banner, BannerWatch,
+    BannerWatchRule, BANNER_MAX_TEXTS, BANNER_READ_BUDGET_MS, IFA_APP_NAME,
 };
 pub use capture::{
     capture_for_model, front_window, CaptureRequest, CaptureTarget, MaskedCapture, ModelCapture,
@@ -74,9 +79,9 @@ pub use types::{
     Rect, WindowInfo,
 };
 pub use unsupported::{
-    UnsupportedActivityWatch, UnsupportedAx, UnsupportedCapture, UnsupportedDisplays,
-    UnsupportedOpener, UnsupportedPermissions, UnsupportedPoster, UnsupportedRequester,
-    UnsupportedWindows,
+    UnsupportedActivityWatch, UnsupportedAx, UnsupportedBannerWatch, UnsupportedCapture,
+    UnsupportedDisplays, UnsupportedOpener, UnsupportedPermissions, UnsupportedPoster,
+    UnsupportedRequester, UnsupportedWindows,
 };
 
 /// Erreurs du contrôle de la machine. Messages rédigés par le cœur, en
@@ -262,6 +267,20 @@ pub fn default_url_opener() -> Box<dyn UrlOpener> {
     #[cfg(not(target_os = "macos"))]
     {
         Box::new(UnsupportedOpener)
+    }
+}
+
+/// Observer of the notification banners (Notification Center, through Accessibility). Nothing
+/// runs before `start`; without Accessibility already granted, `start` fails with
+/// `PermissionMissing` and creates nothing (no prompt).
+pub fn default_banner_watch() -> Box<dyn BannerWatch> {
+    #[cfg(target_os = "macos")]
+    {
+        Box::new(macos::banners::MacBannerWatch)
+    }
+    #[cfg(not(target_os = "macos"))]
+    {
+        Box::new(UnsupportedBannerWatch)
     }
 }
 

@@ -1194,3 +1194,74 @@ impl AxSource for ReactingAx {
         self.inner.release_except(keep)
     }
 }
+
+type BannerCallback = std::sync::Arc<dyn Fn(crate::banners::Banner) + Send + Sync>;
+
+/// Banner observer for tests: [`FakeBannerWatch::untrusted`] acts like Accessibility not granted (nothing
+/// is created); [`FakeBannerWatch::show`] delivers a banner while it observes.
+#[derive(Default)]
+pub struct FakeBannerWatch {
+    untrusted: bool,
+    callback: std::sync::Arc<Mutex<Option<BannerCallback>>>,
+    starts: std::sync::atomic::AtomicUsize,
+}
+
+impl FakeBannerWatch {
+    pub fn new() -> Self {
+        Self::default()
+    }
+
+    /// Accessibility not granted: `start` fails and observes nothing.
+    pub fn untrusted() -> Self {
+        Self {
+            untrusted: true,
+            ..Self::default()
+        }
+    }
+
+    /// True between a successful `start` and the guard drop.
+    pub fn is_watching(&self) -> bool {
+        self.callback.lock().unwrap().is_some()
+    }
+
+    /// Successful starts so far.
+    pub fn starts(&self) -> usize {
+        self.starts.load(std::sync::atomic::Ordering::SeqCst)
+    }
+
+    /// A banner appears (ignored when not observing).
+    pub fn show(&self, b: crate::banners::Banner) {
+        let callback = self.callback.lock().unwrap().clone();
+        if let Some(callback) = callback {
+            callback(b);
+        }
+    }
+}
+
+impl std::fmt::Debug for FakeBannerWatch {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        f.debug_struct("FakeBannerWatch")
+            .field("watching", &self.is_watching())
+            .finish()
+    }
+}
+
+impl crate::banners::BannerWatch for FakeBannerWatch {
+    fn start(
+        &self,
+        on: Box<dyn Fn(crate::banners::Banner) + Send + Sync>,
+    ) -> Result<crate::interrupt::WatchGuard> {
+        if self.untrusted {
+            return Err(crate::ScreenError::PermissionMissing(
+                crate::types::Permission::Accessibility,
+            ));
+        }
+        self.starts
+            .fetch_add(1, std::sync::atomic::Ordering::SeqCst);
+        *self.callback.lock().unwrap() = Some(std::sync::Arc::from(on));
+        let callback = std::sync::Arc::clone(&self.callback);
+        Ok(crate::interrupt::WatchGuard::new(move || {
+            *callback.lock().unwrap() = None;
+        }))
+    }
+}

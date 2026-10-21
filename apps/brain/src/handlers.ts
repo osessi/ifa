@@ -13,6 +13,7 @@ import { CATALOG } from './models/catalog.js';
 import { applyPreset } from './models/roles.js';
 import { usageSummary } from './models/usage.js';
 import { SecretStore } from './secrets/store.js';
+import { isBannerSettingKey, watchBanners } from './tasks/banners.js';
 
 export interface BrainContext {
   db: Db | null;
@@ -47,6 +48,8 @@ export function registerHandlers(server: RpcServer, version: string, deps: Handl
   // Après l'invalidation du `SecretStore` (abonné le premier) : clients reconstruits.
   server.onNotification('secrets.changed', () => ctx.agent?.secretChanged());
   server.onNotification('screen.interrupted', ({ sessionId }) => ctx.agent?.screenInterrupted(sessionId));
+  let banners: ReturnType<typeof watchBanners> | null = null;
+  server.onNotification('notice.banner', (b) => banners?.notice(b));
   const agent = (): AgentService => {
     if (!ctx.agent) throw new RpcError(ErrorCode.NotInitialized, 'Brain not initialized');
     return ctx.agent;
@@ -96,6 +99,7 @@ export function registerHandlers(server: RpcServer, version: string, deps: Handl
     server.markInitialized();
     // En arrière-plan, après la réponse : palier, modèle local (chargé s'il est résident).
     setImmediate(() => void service.start().catch(() => {}));
+    (banners = watchBanners(server, opened)).sync();
     return { ok: true as const };
   });
 
@@ -103,6 +107,7 @@ export function registerHandlers(server: RpcServer, version: string, deps: Handl
   server.register('settings.set', async ({ key, value }) => {
     setSetting(db(), key, value);
     ctx.agent?.settingChanged(key);
+    if (isBannerSettingKey(key)) banners?.sync();
     return { ok: true as const };
   });
   server.register('audit.verify', async () => verifyAudit(db()));
