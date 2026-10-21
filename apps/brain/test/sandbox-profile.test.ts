@@ -80,6 +80,20 @@ describe('seatbeltProfile', () => {
     }
   });
 
+  it('never-granted locations stay denied under a broader owner grant', () => {
+    const p = seatbeltProfile({
+      ...base,
+      deniedReads: ['/home/u/Library'],
+      writePaths: ['/home/u/Library/Application Support'],
+    });
+    const regrant = p.lastIndexOf('(allow file-write* (subpath "/home/u/Library/Application Support"))');
+    const chrome = p.indexOf('(deny file-read* file-write* (regex #"/Library/Application Support/Google/Chrome(/|$)"))');
+    const keychains = p.indexOf('(deny file-read* file-write* (regex #"/Library/Keychains(/|$)"))');
+    const ssh = p.indexOf('(deny file-read* file-write* (regex #"/\\.ssh(/|$)"))');
+    expect(regrant).toBeGreaterThan(-1);
+    for (const i of [chrome, keychains, ssh]) expect(i).toBeGreaterThan(regrant);
+  });
+
   it('system reads skip Homebrew user data', () => {
     const p = seatbeltProfile(base);
     for (const whole of ['/usr', '/usr/local', '/opt/homebrew']) expect(p).not.toContain(`(subpath "${whole}")`);

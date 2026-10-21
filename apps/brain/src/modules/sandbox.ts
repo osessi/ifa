@@ -65,6 +65,8 @@ function checkPath(p: string): string {
 }
 
 const quote = (p: string) => `"${p.replace(/[\\"]/g, (c) => '\\' + c)}"`;
+/** `/Library/Keychains` → a path regex matching it at any depth, as the folder itself or anything under it. */
+const neverRegex = (n: string) => `(regex #"${n.replace(/[.*+?^${}()|[\]\\"]/g, (c) => '\\' + c)}(/|$)")`;
 const subpath = (p: string) => `(subpath ${quote(p)})`;
 const literal = (p: string) => `(literal ${quote(p)})`;
 const inside = (child: string, parent: string) => child === parent || child.startsWith(parent + '/');
@@ -122,6 +124,8 @@ export function seatbeltProfile(p: ProfileInput): string {
   for (const d of denied) lines.push(`(deny file-read* ${subpath(d)})`, `(deny file-write* ${subpath(d)})`);
   for (const g of reGrantedReads) lines.push(`(allow file-read* ${subpath(g)})`);
   for (const g of reGrantedWrites) lines.push(`(allow file-write* ${subpath(g)})`);
+  // Keys, browser profiles, mail and messages stay denied even under a broader owner grant (e.g. ~/Library/Application Support).
+  for (const n of NEVER_GRANTED) lines.push(`(deny file-read* file-write* ${neverRegex(n)})`);
   return lines.join('\n') + '\n';
 }
 
