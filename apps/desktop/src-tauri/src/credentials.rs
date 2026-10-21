@@ -494,12 +494,14 @@ impl ScreenApi {
     }
 
     /// `screen.fill_from_user`: asks the owner in the bubble (`ui` gets `fill_request`, then
-    /// `fill_closed`) and types the answer straight into the element; the brain only learns
-    /// whether it was filled. One request per session at a time; refusal, a malformed answer,
-    /// the end of the session or 120 s → `false`.
+    /// `fill_closed`, both with the session's turn) and types the answer straight into the
+    /// element; the brain only learns whether it was filled. One request per session at a time;
+    /// refusal, a malformed answer, the end of the session or 120 s → `false`. Refused unless
+    /// the session's turn is `running_turn` (the bubble shows only that turn's events).
     pub(crate) async fn fill_from_user(
         &self,
         params: Value,
+        running_turn: Option<String>,
         ui: impl Fn(Value),
     ) -> Result<Value, InboundError> {
         #[derive(Deserialize)]
@@ -519,6 +521,10 @@ impl ScreenApi {
         if !(1..=PROMPT_MAX_CHARS).contains(&prompt.chars().count()) {
             return Err(invalid_params());
         }
+        let turn = self
+            .session_turn(&session_id)
+            .filter(|t| running_turn.as_deref() == Some(t.as_str()))
+            .ok_or_else(|| stale("tour de l'agent inconnu ou terminé"))?;
         let (secure, host, app) = {
             let snapshot_id = snapshot_id.clone();
             self.on_session(session_id.clone(), move |active| {
@@ -545,6 +551,7 @@ impl ScreenApi {
         }
         ui(json!({
             "kind": "fill_request",
+            "turnId": turn,
             "requestId": request_id,
             "prompt": protected::display_text(&prompt, PROMPT_MAX_CHARS),
             "app": protected::display_text(&app, 80),
@@ -564,7 +571,7 @@ impl ScreenApi {
             }
         };
         lock(&self.fills).remove(&request_id);
-        ui(json!({ "kind": "fill_closed", "requestId": request_id }));
+        ui(json!({ "kind": "fill_closed", "turnId": turn, "requestId": request_id }));
         let Some(value) = answer else {
             return Ok(json!({ "filled": false }));
         };

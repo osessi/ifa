@@ -861,6 +861,14 @@ impl ScreenApi {
         self.shared.end(None);
     }
 
+    /// Turn of the running session `session_id` (`None`: not running).
+    pub(crate) fn session_turn(&self, session_id: &str) -> Option<String> {
+        lock(&self.shared.current)
+            .as_ref()
+            .filter(|c| c.id == session_id)
+            .map(|c| c.turn_id.clone())
+    }
+
     /// `system.open` of `bundle_id` (`None`: a file or folder) during an automation's granted
     /// session: anything the grant's keys do not name ends that session (refused, true).
     pub(crate) fn open_outside_grant(&self, bundle_id: Option<&str>) -> bool {
@@ -4204,6 +4212,34 @@ pub(crate) mod tests {
     }
 
     #[tokio::test]
+    async fn fill_from_user_needs_the_running_turn() {
+        let h = harness();
+        let session = h.start().await;
+        let obs = h.observe(&session).await;
+        // Another turn runs now: the bubble would not show this session's request.
+        h.api.notify(
+            "agent.event",
+            json!({ "kind": "state", "state": "acting", "turnId": "t2" }),
+        );
+        assert!(h.api.screen().is_live(&session));
+        let params = json!({ "sessionId": session, "snapshotId": obs["snapshotId"],
+            "element": node_id(&obs, "Document"), "prompt": "Code ?" });
+        let r = tokio::time::timeout(
+            Duration::from_secs(5),
+            h.call("screen.fill_from_user", params),
+        )
+        .await
+        .expect("refused at once");
+        assert!(r.is_err());
+        assert!(h
+            .ui
+            .lock()
+            .unwrap()
+            .iter()
+            .all(|e| e["kind"] != "fill_request"));
+    }
+
+    #[tokio::test]
     async fn fill_from_user_bypasses_brain() {
         capture_logs();
         let h = harness();
@@ -4229,6 +4265,12 @@ pub(crate) mod tests {
         assert_eq!(ev["app"], "Éditeur");
         assert_eq!(ev["visible"], true);
         assert!(ev["host"].is_null());
+        // The bubble keeps only events of its turn: both carry it.
+        assert_eq!(ev["turnId"], "t1");
+        let closed = h
+            .ui_event(|e| e["kind"] == "fill_closed" && e["requestId"] == ev["requestId"])
+            .await;
+        assert_eq!(closed["turnId"], "t1");
         assert!(!LOGS.lock().unwrap().is_empty(), "no log record captured");
         let elsewhere = format!("{:?} {:?}", h.brain.lock().unwrap(), LOGS.lock().unwrap());
         assert!(!elsewhere.contains("482913"));

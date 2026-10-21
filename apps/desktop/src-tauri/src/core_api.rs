@@ -1297,7 +1297,9 @@ impl InboundHandler for CoreApi {
             }
             "screen.fill_from_user" => {
                 self.screen
-                    .fill_from_user(params, |ev| self.forward(UiEvent::FillRequest, ev))
+                    .fill_from_user(params, self.running_turn(), |ev| {
+                        self.forward(UiEvent::FillRequest, ev)
+                    })
                     .await
             }
             m if m.starts_with("screen.") || m == "credentials.list" => {
