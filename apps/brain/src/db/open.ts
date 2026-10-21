@@ -51,6 +51,9 @@ export function openDatabase(path: string, keyHex: string): Db {
     } catch {
       throw new WrongKeyError();
     }
+    // Explicit even where the build defaults them on: cascades rely on the first, forgetting on the second.
+    raw.pragma('foreign_keys = ON');
+    raw.pragma('secure_delete = ON');
     sqliteVec.load(raw);
     const orm = drizzle(raw);
     migrate(orm, { migrationsFolder: MIGRATIONS_FOLDER });

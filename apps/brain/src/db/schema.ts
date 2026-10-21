@@ -1,4 +1,5 @@
-import { index, integer, real, sqliteTable, text } from 'drizzle-orm/sqlite-core';
+import { sql } from 'drizzle-orm';
+import { check, index, integer, primaryKey, real, sqliteTable, text, unique } from 'drizzle-orm/sqlite-core';
 
 export const settings = sqliteTable('settings', {
   key: text('key').primaryKey(),
@@ -61,3 +62,240 @@ export const modelUsage = sqliteTable('model_usage', {
   outputTokens: integer('output_tokens').notNull(),
   costUsd: real('cost_usd'),
 });
+
+// ---- Memory (step 7). Ids are UUID text unless integer; times are epoch ms. ----
+
+const flag = (name: string) => integer(name, { mode: 'boolean' }).notNull().default(false);
+
+/** One dated thing Ifa lived through (an agent turn, a capture, ...). */
+export const episodes = sqliteTable(
+  'episodes',
+  {
+    id: text('id').primaryKey(),
+    ts: integer('ts').notNull(),
+    endedAt: integer('ended_at').notNull(),
+    source: text('source').notNull(),
+    conversationId: text('conversation_id'),
+    turnId: text('turn_id'),
+    firstMessageId: integer('first_message_id'),
+    lastMessageId: integer('last_message_id'),
+    title: text('title').notNull(),
+    content: text('content').notNull(),
+    importance: real('importance').notNull(),
+    pinned: flag('pinned'),
+    localOnly: flag('local_only'),
+    tainted: flag('tainted'),
+    extraction: text('extraction').notNull().default('pending'),
+    extractionAttempts: integer('extraction_attempts').notNull().default(0),
+    nextAttemptAt: integer('next_attempt_at'),
+    forgetAt: integer('forget_at'),
+    compactedAt: integer('compacted_at'),
+    accessCount: integer('access_count').notNull().default(0),
+    lastAccessAt: integer('last_access_at'),
+    createdAt: integer('created_at').notNull(),
+  },
+  (t) => [
+    index('episodes_ts_idx').on(t.ts),
+    index('episodes_extraction_idx').on(t.extraction, t.nextAttemptAt),
+    index('episodes_forget_at_idx').on(t.forgetAt),
+    index('episodes_conversation_idx').on(t.conversationId, t.ts),
+  ],
+);
+
+export const entities = sqliteTable(
+  'entities',
+  {
+    id: text('id').primaryKey(),
+    kind: text('kind').notNull(),
+    name: text('name').notNull(),
+    nameNorm: text('name_norm').notNull(),
+    importance: real('importance').notNull(),
+    pinned: flag('pinned'),
+    userEdited: flag('user_edited'),
+    firstSeenAt: integer('first_seen_at').notNull(),
+    lastSeenAt: integer('last_seen_at').notNull(),
+    mentionCount: integer('mention_count').notNull().default(0),
+    localOnly: flag('local_only'),
+    forgetAt: integer('forget_at'),
+    accessCount: integer('access_count').notNull().default(0),
+    lastAccessAt: integer('last_access_at'),
+    createdAt: integer('created_at').notNull(),
+    updatedAt: integer('updated_at').notNull(),
+  },
+  (t) => [index('entities_kind_name_idx').on(t.kind, t.nameNorm)],
+);
+
+export const entityAliases = sqliteTable(
+  'entity_aliases',
+  {
+    entityId: text('entity_id')
+      .notNull()
+      .references(() => entities.id, { onDelete: 'cascade' }),
+    alias: text('alias').notNull(),
+    aliasNorm: text('alias_norm').notNull(),
+  },
+  (t) => [primaryKey({ columns: [t.entityId, t.aliasNorm] }), index('entity_aliases_norm_idx').on(t.aliasNorm)],
+);
+
+/** Dated triple: subject -> predicate -> object entity or literal value; superseded, never overwritten. */
+export const facts = sqliteTable(
+  'facts',
+  {
+    id: text('id').primaryKey(),
+    subjectId: text('subject_id')
+      .notNull()
+      .references(() => entities.id),
+    predicate: text('predicate').notNull(),
+    objectEntityId: text('object_entity_id').references(() => entities.id),
+    objectValue: text('object_value'),
+    statement: text('statement').notNull(),
+    level: text('level').notNull(),
+    exclusive: integer('exclusive', { mode: 'boolean' }).notNull(),
+    validFrom: integer('valid_from'),
+    validTo: integer('valid_to'),
+    recordedAt: integer('recorded_at').notNull(),
+    status: text('status').notNull(),
+    supersededBy: text('superseded_by'),
+    confidence: real('confidence').notNull(),
+    importance: real('importance').notNull(),
+    pinned: flag('pinned'),
+    userEdited: flag('user_edited'),
+    localOnly: flag('local_only'),
+    tainted: flag('tainted'),
+    extractor: text('extractor').notNull(),
+    forgetAt: integer('forget_at'),
+    accessCount: integer('access_count').notNull().default(0),
+    lastAccessAt: integer('last_access_at'),
+  },
+  (t) => [
+    index('facts_subject_idx').on(t.subjectId, t.predicate, t.status),
+    index('facts_object_idx').on(t.objectEntityId),
+    index('facts_recorded_at_idx').on(t.recordedAt),
+  ],
+);
+
+export const factSources = sqliteTable(
+  'fact_sources',
+  {
+    factId: text('fact_id')
+      .notNull()
+      .references(() => facts.id, { onDelete: 'cascade' }),
+    episodeId: text('episode_id')
+      .notNull()
+      .references(() => episodes.id, { onDelete: 'cascade' }),
+  },
+  (t) => [primaryKey({ columns: [t.factId, t.episodeId] }), index('fact_sources_episode_idx').on(t.episodeId)],
+);
+
+export const episodeEntities = sqliteTable(
+  'episode_entities',
+  {
+    episodeId: text('episode_id')
+      .notNull()
+      .references(() => episodes.id, { onDelete: 'cascade' }),
+    entityId: text('entity_id')
+      .notNull()
+      .references(() => entities.id, { onDelete: 'cascade' }),
+    count: integer('count').notNull().default(1),
+  },
+  (t) => [primaryKey({ columns: [t.episodeId, t.entityId] }), index('episode_entities_entity_idx').on(t.entityId)],
+);
+
+/** Undirected link between two entities, stored once with `a_id < b_id`. */
+export const edges = sqliteTable(
+  'edges',
+  {
+    id: integer('id').primaryKey({ autoIncrement: true }),
+    aId: text('a_id')
+      .notNull()
+      .references(() => entities.id, { onDelete: 'cascade' }),
+    bId: text('b_id')
+      .notNull()
+      .references(() => entities.id, { onDelete: 'cascade' }),
+    kind: text('kind').notNull().default('co_mention'),
+    weight: real('weight').notNull(),
+    firstAt: integer('first_at').notNull(),
+    lastAt: integer('last_at').notNull(),
+  },
+  (t) => [unique('edges_pair_unique').on(t.aId, t.bId, t.kind), check('edges_order_check', sql`${t.aId} < ${t.bId}`)],
+);
+
+export const summaries = sqliteTable(
+  'summaries',
+  {
+    id: text('id').primaryKey(),
+    period: text('period').notNull(),
+    periodStart: integer('period_start').notNull(),
+    periodEnd: integer('period_end').notNull(),
+    content: text('content').notNull(),
+    statsJson: text('stats_json').notNull(),
+    localOnly: flag('local_only'),
+    model: text('model'),
+    stale: flag('stale'),
+    suppressed: flag('suppressed'),
+    createdAt: integer('created_at').notNull(),
+  },
+  (t) => [unique('summaries_period_unique').on(t.period, t.periodStart)],
+);
+
+export const summaryEpisodes = sqliteTable(
+  'summary_episodes',
+  {
+    summaryId: text('summary_id')
+      .notNull()
+      .references(() => summaries.id, { onDelete: 'cascade' }),
+    episodeId: text('episode_id')
+      .notNull()
+      .references(() => episodes.id, { onDelete: 'cascade' }),
+  },
+  (t) => [primaryKey({ columns: [t.summaryId, t.episodeId] })],
+);
+
+export const mergeCandidates = sqliteTable(
+  'merge_candidates',
+  {
+    id: integer('id').primaryKey({ autoIncrement: true }),
+    entityA: text('entity_a')
+      .notNull()
+      .references(() => entities.id, { onDelete: 'cascade' }),
+    entityB: text('entity_b')
+      .notNull()
+      .references(() => entities.id, { onDelete: 'cascade' }),
+    score: real('score').notNull(),
+    reason: text('reason').notNull(),
+    status: text('status').notNull().default('pending'),
+    createdAt: integer('created_at').notNull(),
+    resolvedAt: integer('resolved_at'),
+  },
+  (t) => [unique('merge_candidates_pair_unique').on(t.entityA, t.entityB)],
+);
+
+/** Foreground app sessions from the core tracker (local-only data). */
+export const activity = sqliteTable(
+  'activity',
+  {
+    id: integer('id').primaryKey({ autoIncrement: true }),
+    app: text('app').notNull(),
+    bundleId: text('bundle_id').notNull(),
+    title: text('title'),
+    startedAt: integer('started_at').notNull(),
+    endedAt: integer('ended_at').notNull(),
+  },
+  (t) => [index('activity_started_at_idx').on(t.startedAt)],
+);
+
+/** One searchable document per memory item; external content of `memory_fts` (0005) and key of the vec0 table. */
+export const memoryDocs = sqliteTable(
+  'memory_docs',
+  {
+    id: integer('id').primaryKey({ autoIncrement: true }),
+    kind: text('kind').notNull(),
+    refId: text('ref_id').notNull(),
+    text: text('text').notNull(),
+    ts: integer('ts').notNull(),
+    localOnly: flag('local_only'),
+    tainted: flag('tainted'),
+    embedState: text('embed_state').notNull().default('pending'),
+  },
+  (t) => [unique('memory_docs_ref_unique').on(t.kind, t.refId), index('memory_docs_embed_state_idx').on(t.embedState)],
+);
