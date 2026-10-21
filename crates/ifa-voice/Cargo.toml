@@ -18,6 +18,9 @@ crossbeam-channel = "0.5.17"
 # fbank de l'empreinte vocale (mêmes versions que celles tirées par ort et rubato).
 ndarray = "0.17.2"
 rustfft = "6.4.1"
+# Integrity of the downloaded models: SHA-256 pins of scripts/models.json, checked at load.
+sha2 = "0.10.9"
+serde_json = "1.0.154"
 # Transcription (whisper.cpp). Nécessite cmake à la compilation (voir README, « Prérequis »).
 # Metal est inutilisable sur Mac Intel (sortie incohérente, spike §4) : activé uniquement
 # sur Apple Silicon, où l'unification des features l'ajoute à la dépendance ci-dessus.
@@ -37,10 +40,6 @@ objc2-avf-audio = { version = "0.3.2", default-features = false, features = ["st
 [dev-dependencies]
 # getrusage : mesure du processeur au repos (tests/engine.rs).
 libc = "0.2"
-# Reads the openWakeWord parity fixtures (tests/wake.rs).
-serde_json = "1.0.154"
-# Checks that the parity fixtures were generated from the current WAV and model files.
-sha2 = "0.10.9"
 
 # Le lanceur de tests/tts.rs fait tourner la boucle principale (où les tampons sont livrés).
 [target.'cfg(target_os = "macos")'.dev-dependencies]

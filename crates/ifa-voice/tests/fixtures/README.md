@@ -15,7 +15,7 @@ Génération : `scripts/gen-voice-fixtures.py` (voir `scripts/gen-voice-fixtures
 | `other_*.wav` | Piper, voix `fr_FR-upmc-medium` | **CC BY-SA 4.0** |
 | `noise_fan_10s.wav`, `silence_5s.wav` | calculés par le script (bruit brun et rose, ronflement 50 Hz ; silence) | aucun droit tiers |
 | `oww_golden_owner_ifa_cmd_1.json`, `oww_tiny_scores_owner_ifa_cmd_1.json` | derived from `owner_ifa_cmd_1.wav` by `scripts/gen-oww-fixtures.py` | same as `owner_ifa_cmd_1.wav` |
-| `oww_tiny_classifier.onnx` | `scripts/gen-oww-fixtures.py` (seeded random weights) | no third-party rights |
+| `oww_tiny_classifier.onnx`, `oww_test_*.onnx` | `scripts/gen-oww-fixtures.py` (seeded random weights; minimal graphs) | no third-party rights |
 
 ## openWakeWord parity fixtures
 
@@ -30,6 +30,13 @@ of `tests/wake.rs` (`embedder_matches_python_golden`, `oww_wake_matches_python_s
   nothing meaningful and only serves parity tests;
 - `oww_tiny_scores_owner_ifa_cmd_1.json`: that classifier's per-chunk scores over the stream
   (primed window, 5 warm-up scores at 0).
+- `oww_test_no_meta.onnx`, `oww_test_bad_threshold.onnx`, `oww_test_bad_shape.onnx`
+  (< 1 KB): models the runtime must refuse (no `ifa.*` metadata, `ifa.threshold` 1.5, input
+  `[1, 16, 32]`).
+
+`owner_vodun_*.wav` (ordinary sentences about Fa that must never wake) and
+`owner_ifa_pause_cmd.wav` (« Ifa », 500 ms of silence, then the command) are Kokoro `ff_siwis`
+like the other `owner_*` files, generated with `scripts/gen-voice-fixtures.py --only …`.
 
 The committed files were generated with torch 2.2.2, onnx 1.19.1 and onnxruntime 1.23.2 (CPU).
 The `#[ignore]` tests check the recorded SHA-256 of the WAV and of the classifier and report a

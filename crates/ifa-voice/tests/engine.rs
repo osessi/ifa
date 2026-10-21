@@ -7,11 +7,12 @@
 
 use crossbeam_channel::{unbounded, Receiver, Sender};
 use ifa_voice::tts::{Synth, VoiceInfo};
+use ifa_voice::wake::{OnnxClassifier, OwwEmbedder, OwwWake};
 use ifa_voice::{
     enroll, init_onnx, AudioSource, DisabledReason, Embedder, EngineCfg, EngineDeps, Lang,
     ModelPaths, Playback, Playing, ProbSource, Reference, Segment, SpeakerModel, Stt, Transcriber,
     TranscriptWake, Vad, VoiceEngine, VoiceError, VoiceEvent, VoiceState, Voiceprint, WakeDetector,
-    WakeMatch, WakeWords, WavSource, WhisperSize, FRAME, SAMPLE_RATE, WAKE_PROMPT,
+    WakeMatch, WakeModel, WakeWords, WavSource, WhisperSize, FRAME, SAMPLE_RATE, WAKE_PROMPT,
 };
 use std::path::PathBuf;
 use std::sync::atomic::{AtomicUsize, Ordering};
@@ -170,6 +171,12 @@ struct Calls {
     check: AtomicUsize,
     /// Fin (échantillon du flux) de chaque segment passé au détecteur factice.
     checked_end: Mutex<Vec<usize>>,
+    /// Samples fed to the fake detector when each segment was checked.
+    fed_at_check: Mutex<Vec<usize>>,
+    /// Samples fed to the fake detector ([`WakeDetector::feed`]).
+    fed: AtomicUsize,
+    stream_starts: AtomicUsize,
+    stream_ends: AtomicUsize,
     /// Amorce et longueur de chaque transcription.
     transcribe: Mutex<Vec<(Option<String>, usize)>>,
     speaking: Mutex<Vec<bool>>,
@@ -230,15 +237,32 @@ impl Embedder for FakeEmbedder {
 
 struct FakeWake {
     result: Result<WakeMatch, VoiceError>,
+    before_speaker: bool,
     calls: Arc<Calls>,
 }
 
 impl WakeDetector for FakeWake {
     fn check(&mut self, seg: &Segment) -> Result<WakeMatch, VoiceError> {
         self.calls.check.fetch_add(1, Ordering::SeqCst);
-        let end = seg.start_ms as usize * SAMPLE_RATE as usize / 1000 + seg.pcm.len();
+        let end = seg.start_sample as usize + seg.pcm.len();
         self.calls.checked_end.lock().unwrap().push(end);
+        let fed = self.calls.fed.load(Ordering::SeqCst);
+        self.calls.fed_at_check.lock().unwrap().push(fed);
         self.result.clone()
+    }
+    fn feed(&mut self, pcm: &[f32]) -> Result<(), VoiceError> {
+        self.calls.fed.fetch_add(pcm.len(), Ordering::SeqCst);
+        Ok(())
+    }
+    fn start_stream(&mut self) {
+        self.calls.stream_starts.fetch_add(1, Ordering::SeqCst);
+    }
+    fn end_stream(&mut self) -> Result<(), VoiceError> {
+        self.calls.stream_ends.fetch_add(1, Ordering::SeqCst);
+        Ok(())
+    }
+    fn before_speaker(&self) -> bool {
+        self.before_speaker
     }
     fn set_speaking(&mut self, speaking: bool) {
         self.calls.speaking.lock().unwrap().push(speaking);
@@ -645,6 +669,8 @@ struct Fakes {
     /// Embedding de la « deuxième voix » (audio atténué, voir [`FakeEmbedder::quiet`]).
     emb_quiet: Option<Vec<f32>>,
     wake: Result<WakeMatch, VoiceError>,
+    /// [`WakeDetector::before_speaker`] of the fake detector.
+    wake_before_speaker: bool,
     stt: String,
     synth_delay: Duration,
     /// Délai de rendu réservé aux textes qui contiennent ce marqueur.
@@ -664,6 +690,7 @@ impl Default for Fakes {
             wake: Ok(WakeMatch::Wake {
                 command: "ouvre mes documents".into(),
             }),
+            wake_before_speaker: false,
             stt: "Ifa, ouvre mes documents".into(),
             synth_delay: Duration::ZERO,
             synth_slow: None,
@@ -679,6 +706,7 @@ fn fake_deps(fakes: Fakes, calls: &Arc<Calls>) -> EngineDeps {
         vad: Box::new(EnergyVad),
         wake: Box::new(FakeWake {
             result: fakes.wake,
+            before_speaker: fakes.wake_before_speaker,
             calls: Arc::clone(calls),
         }),
         speaker: Box::new(FakeEmbedder {
@@ -1484,6 +1512,156 @@ fn bare_wake_word_waits_for_the_command() {
     );
 }
 
+/// Wake-word detector that runs first (`OwwWake`): « Ifa » alone opens the follow-up window
+/// without any voiceprint; the voice is verified on « Ifa » + the command, then transcribed.
+#[test]
+fn engine_wake_before_speaker() {
+    let (tx, source) = channel();
+    let (engine, events, calls) = launch(
+        EngineCfg::default(),
+        source,
+        Fakes {
+            wake: Ok(WakeMatch::Wake {
+                command: String::new(),
+            }),
+            wake_before_speaker: true,
+            ..Fakes::default()
+        },
+    );
+    // About 500 ms of speech, like « Ifa » alone.
+    let ifa: Vec<f32> = wav_pcm("owner_ifa_cmd_1.wav")[..12_800].to_vec();
+    send_frames(&tx, &frames_of(&ifa));
+    send_frames(&tx, &silence(20));
+    assert!(events.wait_for(WAIT, |e| *e == VoiceEvent::AwaitingCommand));
+    assert_eq!(
+        calls.embed.load(Ordering::SeqCst),
+        0,
+        "no voiceprint on « Ifa » alone"
+    );
+    assert_eq!(calls.checks(), 1);
+    assert!(!events
+        .all()
+        .contains(&VoiceEvent::State(VoiceState::Verifying)));
+    send_command(&tx, "owner_ifa_cmd_2.wav");
+    assert!(events.wait_for(WAIT, is_utterance));
+    engine.shutdown();
+    assert!(events.all().contains(&VoiceEvent::Utterance {
+        text: "ouvre mes documents".into(),
+        lang: "fr".into(),
+        score: 1.0,
+    }));
+    assert_eq!(
+        calls.checks(),
+        1,
+        "the command does not go through the wake word"
+    );
+    // « Ifa » + command, then the command alone (whole and by windows).
+    assert!(calls.embed.load(Ordering::SeqCst) >= 2);
+    let transcribed = calls.transcribe.lock().unwrap().clone();
+    assert_eq!(transcribed.len(), 1);
+    assert!(transcribed[0].1 > wav_pcm("owner_ifa_cmd_2.wav").len());
+}
+
+/// A wake-first detector that hears nothing: no embedding at all.
+#[test]
+fn engine_wake_before_speaker_skips_the_voiceprint_without_wake() {
+    let (tx, source) = channel();
+    let (engine, events, calls) = launch(
+        EngineCfg::default(),
+        source,
+        Fakes {
+            wake: Ok(WakeMatch::None),
+            wake_before_speaker: true,
+            ..Fakes::default()
+        },
+    );
+    send_command(&tx, "owner_ifa_cmd_1.wav");
+    assert!(eventually(WAIT, || calls.checks() == 1));
+    assert!(events.wait_for(WAIT, is_state(VoiceState::Idle)));
+    engine.shutdown();
+    assert_eq!(calls.embed.load(Ordering::SeqCst), 0);
+    assert_eq!(calls.transcriptions(), 0);
+}
+
+/// `TranscriptWake` (not wake-first): voiceprint first, then the detector, as in step 2a.
+#[test]
+fn engine_transcript_wake_order_unchanged() {
+    let (tx, source) = channel();
+    let (engine, events, calls) = launch(EngineCfg::default(), source, Fakes::default());
+    send_command(&tx, "owner_ifa_cmd_1.wav");
+    assert!(events.wait_for(WAIT, is_utterance));
+    engine.shutdown();
+    assert_in_order(
+        &events.all(),
+        &[
+            VoiceEvent::State(VoiceState::Verifying),
+            VoiceEvent::State(VoiceState::Transcribing),
+            VoiceEvent::Utterance {
+                text: "ouvre mes documents".into(),
+                lang: "fr".into(),
+                score: 1.0,
+            },
+        ],
+    );
+    assert!(calls.embed.load(Ordering::SeqCst) >= 1);
+    assert_eq!(calls.checks(), 1);
+}
+
+/// The detector gets exactly the segmenter's frames, each one before the segment it closes is
+/// checked; one stream from the first frame to the end of the source.
+#[test]
+fn engine_feeds_the_wake_detector_the_segmenter_stream() {
+    let (tx, source) = channel();
+    let (engine, events, calls) = launch(EngineCfg::default(), source, Fakes::default());
+    let frames = [
+        silence(10),
+        frames_of(&wav_pcm("owner_ifa_cmd_1.wav")),
+        silence(20),
+        frames_of(&wav_pcm("owner_ifa_cmd_2.wav")),
+        silence(20),
+    ]
+    .concat();
+    send_frames(&tx, &frames);
+    drop(tx);
+    assert!(eventually(WAIT, || calls
+        .stream_ends
+        .load(Ordering::SeqCst)
+        == 1));
+    assert!(events.wait_for(WAIT, is_utterance));
+    engine.shutdown();
+    assert_eq!(calls.fed.load(Ordering::SeqCst), frames.len() * FRAME);
+    assert_eq!(calls.stream_starts.load(Ordering::SeqCst), 1);
+    let ends = calls.checked_end.lock().unwrap().clone();
+    let fed = calls.fed_at_check.lock().unwrap().clone();
+    assert_eq!(ends.len(), 2);
+    for (end, fed) in ends.iter().zip(&fed) {
+        assert_eq!(
+            end, fed,
+            "segment checked right after its last frame is fed"
+        );
+    }
+}
+
+/// Frames held by push-to-talk never reach the segmenter: the detector's stream restarts at
+/// the next frame that does.
+#[test]
+fn push_to_talk_restarts_the_wake_stream() {
+    let (tx, source) = channel();
+    let (engine, events, calls) = launch(EngineCfg::default(), source, Fakes::default());
+    send_frames(&tx, &silence(10));
+    assert!(eventually(WAIT, || calls.fed.load(Ordering::SeqCst) == 10 * FRAME));
+    engine.push_to_talk(true);
+    assert!(events.wait_for(WAIT, is_state(VoiceState::Listening)));
+    send_frames(&tx, &frames_of(&wav_pcm("owner_ifa_cmd_1.wav")));
+    std::thread::sleep(Duration::from_millis(300));
+    engine.push_to_talk(false);
+    assert!(events.wait_for(WAIT, is_utterance));
+    send_frames(&tx, &silence(10));
+    assert!(eventually(WAIT, || calls.fed.load(Ordering::SeqCst) == 20 * FRAME));
+    engine.shutdown();
+    assert_eq!(calls.stream_starts.load(Ordering::SeqCst), 2);
+}
+
 fn armed_follow_up(cfg: EngineCfg) -> (VoiceEngine, Events, Arc<Calls>, Sender<[f32; FRAME]>) {
     let (tx, source) = channel();
     let (engine, events, calls) = launch(
@@ -2078,13 +2256,8 @@ fn real_deps(paths: &ModelPaths, calls: &Arc<Calls>, scene: Arc<Scene>) -> Engin
     let print = real_print(&mut speaker);
     let mut wake = TranscriptWake::with_models(paths, THREADS, WakeWords::default());
     // Charge whisper base (passe de détection) avant la mesure.
-    wake.check(&Segment {
-        pcm: vec![0.0; SAMPLE_RATE as usize],
-        start_ms: 0,
-        truncated: false,
-        speech_ms: 0,
-    })
-    .expect("préchauffage");
+    wake.check(&Segment::whole(vec![0.0; SAMPLE_RATE as usize], false))
+        .expect("préchauffage");
     EngineDeps {
         vad: Box::new(Vad::new(paths).expect("Silero")),
         wake: Box::new(Spy {
@@ -2416,6 +2589,7 @@ fn real_check_deps(paths: &ModelPaths, calls: &Arc<Calls>, wake: WakeMatch) -> E
         vad: Box::new(Vad::new(paths).expect("Silero")),
         wake: Box::new(FakeWake {
             result: Ok(wake),
+            before_speaker: false,
             calls: Arc::clone(calls),
         }),
         speaker: Box::new(Spy {
@@ -2435,6 +2609,95 @@ fn real_check_deps(paths: &ModelPaths, calls: &Arc<Calls>, wake: WakeMatch) -> E
         player: Arc::new(ScenePlayer(Scene::new(None, 0.0, 0.0, false))),
         voiceprint: Some(print),
     }
+}
+
+/// Step 2b detector from the pinned models (`OwwWake`); `None` (skipped) until the trained
+/// models are fetched and pinned in scripts/models.json (Task 11).
+fn real_oww(paths: &ModelPaths) -> Option<OwwWake> {
+    let load = || -> Result<OwwWake, VoiceError> {
+        Ok(OwwWake::new(
+            Box::new(OwwEmbedder::new(paths)?),
+            vec![
+                Box::new(OnnxClassifier::pinned(paths, WakeModel::Ifa)?),
+                Box::new(OnnxClassifier::pinned(paths, WakeModel::HeFa)?),
+            ],
+            Box::new(OnnxClassifier::pinned(paths, WakeModel::FaStop)?),
+        ))
+    };
+    load()
+        .inspect_err(|e| eprintln!("step 2b wake models unavailable ({e}): skipped"))
+        .ok()
+}
+
+/// Real engine with `OwwWake`, the real voiceprint and whisper small: events for `wavs` sent
+/// one after the other, each followed by 640 ms of silence.
+fn real_oww_events(paths: &ModelPaths, wake: OwwWake, wavs: &[&str]) -> Vec<VoiceEvent> {
+    let calls = Arc::new(Calls::default());
+    let events = Events::default();
+    let mut deps = real_check_deps(paths, &calls, WakeMatch::None);
+    deps.wake = Box::new(wake);
+    deps.stt = Box::new(Stt::new(paths, WhisperSize::SmallQ5_1, THREADS));
+    let (tx, source) = channel();
+    let engine = VoiceEngine::start(EngineCfg::default(), source, deps, events.sink());
+    send_frames(&tx, &silence(10));
+    for wav in wavs {
+        send_command(&tx, wav);
+    }
+    send_frames(&tx, &silence(60));
+    drop(tx);
+    assert!(eventually(Duration::from_secs(30), || events
+        .all()
+        .iter()
+        .rev()
+        .take(1)
+        .any(|e| matches!(e, VoiceEvent::State(VoiceState::Idle)))));
+    std::thread::sleep(Duration::from_millis(500));
+    engine.shutdown();
+    events.all()
+}
+
+fn woke(events: &[VoiceEvent]) -> bool {
+    events
+        .iter()
+        .any(|e| *e == VoiceEvent::AwaitingCommand || is_utterance(e))
+}
+
+#[test]
+#[ignore = "requires the step 2b wake models, Silero, WeSpeaker, whisper small (IFA_MODELS_DIR)"]
+fn owner_pause_command_wakes() {
+    let Some(paths) = models() else { return };
+    let Some(wake) = real_oww(&paths) else { return };
+    let events = real_oww_events(&paths, wake, &["owner_ifa_pause_cmd.wav"]);
+    eprintln!("{}", decision(&events));
+    assert!(events.contains(&VoiceEvent::AwaitingCommand));
+    assert!(events.iter().any(
+        |e| matches!(e, VoiceEvent::Utterance { text, .. } if text.contains("ouvre mes documents"))
+    ));
+}
+
+#[test]
+#[ignore = "requires the step 2b wake models, Silero, WeSpeaker, whisper small (IFA_MODELS_DIR)"]
+fn vodun_sentences_never_wake() {
+    let Some(paths) = models() else { return };
+    for wav in [
+        "owner_vodun_1.wav",
+        "owner_vodun_2.wav",
+        "owner_vodun_3.wav",
+    ] {
+        let Some(wake) = real_oww(&paths) else { return };
+        let events = real_oww_events(&paths, wake, &[wav]);
+        assert!(!woke(&events), "{wav}: {events:?}");
+    }
+}
+
+#[test]
+#[ignore = "requires the step 2b wake models, Silero, WeSpeaker, whisper small (IFA_MODELS_DIR)"]
+fn no_pause_command_does_not_wake() {
+    let Some(paths) = models() else { return };
+    let Some(wake) = real_oww(&paths) else { return };
+    // « Ifa, ouvre mes documents » in one breath.
+    let events = real_oww_events(&paths, wake, &["owner_ifa_cmd_1.wav"]);
+    assert!(!woke(&events), "{events:?}");
 }
 
 /// Décisions du moteur : refus ou commande, et leur score.

@@ -13,7 +13,11 @@ Writes, next to the WAV fixtures:
 - `oww_golden_owner_ifa_cmd_1.json`: streamed embeddings of `owner_ifa_cmd_1.wav`
   (`python -m ifa_ww golden`, Task 4 reference semantics);
 - `oww_tiny_classifier.onnx`: a `WakeNet(layer_dim=3, n_blocks=0)` with seeded random
-  weights, exported by `ifa_ww.export` (same graph as the real models, < 20 KB);
+  weights, exported by `ifa_ww.export` (same graph and `ifa.*` metadata as the real models,
+  `ifa.model` "ifa", `ifa.threshold` 0.55; < 20 KB);
+- `oww_test_no_meta.onnx`, `oww_test_bad_threshold.onnx`, `oww_test_bad_shape.onnx`: minimal
+  graphs (mean then sigmoid, < 1 KB) that the runtime must refuse: no `ifa.*` metadata,
+  `ifa.threshold` 1.5, input `[1, 16, 32]`;
 - `oww_tiny_scores_owner_ifa_cmd_1.json`: per-chunk scores of that classifier over the
   stream (`evaluate.scores_from_embeddings`: primed window, 5 warm-up scores forced to 0).
 """
@@ -29,6 +33,7 @@ REPO = Path(__file__).resolve().parent.parent
 sys.path.insert(0, str(REPO / "tools" / "wakeword"))
 
 import onnx  # noqa: E402
+from onnx import TensorProto, helper  # noqa: E402
 import onnxruntime as ort  # noqa: E402
 import torch  # noqa: E402
 from scipy.io import wavfile  # noqa: E402
@@ -40,6 +45,27 @@ from ifa_ww.model import WakeNet  # noqa: E402
 FIXTURES = REPO / "crates" / "ifa-voice" / "tests" / "fixtures"
 WAV = "owner_ifa_cmd_1.wav"
 SEED = 0x1FA
+THRESHOLD = 0.55
+
+
+def minimal_graph(meta: dict[str, str], dim: int = 96) -> onnx.ModelProto:
+    """`x [1, 16, dim]` → mean → sigmoid → `score [1, 1]`, with metadata `meta`."""
+    nodes = [
+        helper.make_node("Flatten", ["x"], ["f"], axis=1),
+        helper.make_node("ReduceMean", ["f"], ["m"], axes=[1], keepdims=1),
+        helper.make_node("Sigmoid", ["m"], ["score"]),
+    ]
+    graph = helper.make_graph(
+        nodes,
+        "ifa_wake_test",
+        [helper.make_tensor_value_info("x", TensorProto.FLOAT, [1, 16, dim])],
+        [helper.make_tensor_value_info("score", TensorProto.FLOAT, [1, 1])],
+    )
+    model = helper.make_model(graph, opset_imports=[helper.make_opsetid("", export.OPSET)], producer_name="ifa_ww")
+    model.ir_version = export.IR_VERSION
+    helper.set_model_props(model, meta)
+    onnx.checker.check_model(model, full_check=True)
+    return model
 
 
 def main() -> None:
@@ -54,9 +80,13 @@ def main() -> None:
 
     torch.manual_seed(SEED)
     net = WakeNet(layer_dim=3, n_blocks=0).eval()
-    model = export._graph(net, {"ifa.purpose": "test fixture, seeded random weights"})
+    meta = export.model_metadata("ifa", THRESHOLD, export._HERE / "datasets.json", "CC0-1.0")
+    model = export._graph(net, meta)
     onnx_path = args.out / "oww_tiny_classifier.onnx"
     onnx.save(model, str(onnx_path))
+    onnx.save(minimal_graph({}), str(args.out / "oww_test_no_meta.onnx"))
+    onnx.save(minimal_graph({**meta, "ifa.threshold": "1.5"}), str(args.out / "oww_test_bad_threshold.onnx"))
+    onnx.save(minimal_graph(meta, dim=32), str(args.out / "oww_test_bad_shape.onnx"))
 
     opts = ort.SessionOptions()
     opts.intra_op_num_threads = 1

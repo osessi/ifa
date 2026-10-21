@@ -36,6 +36,12 @@
 //!      mot d'éveil, dont la commande ([`WakeMatch::Wake`]) est reprise telle quelle (pas de
 //!      seconde transcription) → [`VoiceEvent::Utterance`]. « Ifa » seul ouvre une fenêtre de
 //!      suite ([`EngineCfg::follow_up`]) ;
+//!    - mode normal with a wake-first detector ([`WakeDetector::before_speaker`], `OwwWake`):
+//!      the detector runs first and nothing is embedded unless it hears the wake word alone
+//!      (pause rule); « Ifa » then opens the follow-up window, where the voice is verified on
+//!      « Ifa » + command and on the command alone. The detector is fed every frame the
+//!      segmenter receives ([`WakeDetector::feed`]), restarted after a gap (deaf, push-to-talk)
+//!      and stopped at the end of the source;
 //!    - mode parole (Ifa parle) : empreinte au seuil [`EngineCfg::stop_threshold`] (n'importe
 //!      quelle voix humaine peut interrompre Ifa, voir [`STOP_THRESHOLD`]), puis détecteur en
 //!      mode parole : seul [`WakeMatch::Stop`] compte → `player.stop()`, les phrases en attente
@@ -705,6 +711,9 @@ struct Core {
     echo_level: f32,
     /// Dernière erreur émise (pas de répétition d'une erreur identique à chaque trame).
     last_error: Option<String>,
+    /// The wake detector follows the segmenter's stream: false until the first frame and after
+    /// a gap (frames not given to the segmenter), so the next frame restarts its stream.
+    wake_streaming: bool,
     housekeeping: Duration,
     next_housekeeping: Instant,
 }
@@ -753,6 +762,7 @@ impl Core {
             duck: Duck::default(),
             echo_level: 0.0,
             last_error: None,
+            wake_streaming: false,
             housekeeping,
             next_housekeeping: Instant::now() + housekeeping,
         }
@@ -1073,6 +1083,7 @@ impl Core {
         self.reference.pull(&mut reference, reference_start(at));
         let clean = self.aec.process(mic, &reference);
         if self.deaf() || self.print.is_none() {
+            self.wake_streaming = false;
             return;
         }
 
@@ -1097,6 +1108,7 @@ impl Core {
             }
         };
         if self.deaf() {
+            self.wake_streaming = false;
             return;
         }
         if self.aec.active() && clean_energy < SPEECH_OVER_ECHO * self.echo_level {
@@ -1119,9 +1131,12 @@ impl Core {
                 let ptt = self.ptt.take().expect("pousser-pour-parler en cours");
                 self.finish_push_to_talk(ptt, true);
             }
+            self.wake_streaming = false;
             return;
         }
 
+        // Before the segmenter: the segment this frame closes is then fully fed.
+        self.feed_wake(&clean);
         let was_open = self.segmenter.in_speech();
         let segment = self.segmenter.push(&clean, prob);
         let open = self.segmenter.in_speech();
@@ -1149,6 +1164,18 @@ impl Core {
             self.set_state(VoiceState::Listening);
         } else if !open {
             self.settle();
+        }
+    }
+
+    /// Gives the wake detector the frame the segmenter is about to receive (same stream),
+    /// restarting the detector's stream after a gap.
+    fn feed_wake(&mut self, frame: &[f32]) {
+        if !self.wake_streaming {
+            self.wake.start_stream();
+            self.wake_streaming = true;
+        }
+        if let Err(e) = self.wake.feed(frame) {
+            self.report(e);
         }
     }
 
@@ -1192,6 +1219,11 @@ impl Core {
         if let Some(ptt) = self.ptt.take() {
             self.finish_push_to_talk(ptt, false);
             return;
+        }
+        if std::mem::take(&mut self.wake_streaming) {
+            if let Err(e) = self.wake.end_stream() {
+                self.report(e);
+            }
         }
         let context = self.opened.take();
         if let (Some(segment), Some(context)) = (self.segmenter.flush(), context) {
@@ -1309,6 +1341,10 @@ impl Core {
                 return;
             }
         }
+        if self.wake.before_speaker() {
+            self.wake_first(segment);
+            return;
+        }
         if let Some(score) = self.accept(&segment, true) {
             self.set_state(VoiceState::Transcribing);
             match self.wake.check(&segment) {
@@ -1337,6 +1373,43 @@ impl Core {
                 Ok(_) => self.last_error = None,
                 Err(e) => self.report(e),
             }
+        }
+        self.settle();
+    }
+
+    /// Normal mode with a detector that runs before the voiceprint
+    /// ([`WakeDetector::before_speaker`]): no embedding unless the wake word is heard alone.
+    /// « Ifa » alone (too short for the voiceprint) opens the follow-up window unverified; the
+    /// voice is verified on « Ifa » + command joined, and on the command alone
+    /// ([`finish_follow_up`](Self::finish_follow_up)). A wake word with a command (a detector
+    /// that transcribes) is verified like any segment first.
+    fn wake_first(&mut self, segment: Segment) {
+        self.set_state(VoiceState::Transcribing);
+        match self.wake.check(&segment) {
+            Ok(WakeMatch::Wake { command }) if command.trim().is_empty() => {
+                self.last_error = None;
+                self.follow_up = Some(FollowUp {
+                    deadline: Instant::now() + self.cfg.follow_up,
+                    wake: segment,
+                });
+                self.settle();
+                self.emit(VoiceEvent::AwaitingCommand);
+                return;
+            }
+            Ok(WakeMatch::Wake { command }) => {
+                self.last_error = None;
+                if let Some(score) = self.accept(&segment, true) {
+                    if !self.too_many_words(&segment.pcm, words(&command).len() + 1, score) {
+                        self.emit(VoiceEvent::Utterance {
+                            text: command,
+                            lang: lang_code(self.cfg.lang).into(),
+                            score,
+                        });
+                    }
+                }
+            }
+            Ok(_) => self.last_error = None,
+            Err(e) => self.report(e),
         }
         self.settle();
     }
@@ -1380,13 +1453,17 @@ impl Core {
     /// Sans ce second contrôle, le « Ifa » du propriétaire dominerait l'embedding et une autre
     /// voix pourrait dicter la commande. Le tout est transcrit ensemble.
     fn finish_follow_up(&mut self, wake: Segment, follow_up: Segment) {
+        let wake_len = wake.pcm.len();
         let mut pcm = wake.pcm;
         pcm.extend_from_slice(&follow_up.pcm);
         let joined = Segment {
+            speech_end: wake_len + follow_up.speech_end,
             pcm,
             start_ms: wake.start_ms,
+            start_sample: wake.start_sample,
             truncated: follow_up.truncated,
             speech_ms: wake.speech_ms + follow_up.speech_ms,
+            speech_start: wake.speech_start,
         };
         let Some(joined_score) = self.accept(&joined, false) else {
             self.settle();
@@ -1407,12 +1484,9 @@ impl Core {
     }
 
     fn finish_push_to_talk(&mut self, ptt: PushToTalk, truncated: bool) {
-        self.finish_command(Segment {
-            speech_ms: ptt.speech_samples as u64 * 1000 / u64::from(SAMPLE_RATE),
-            pcm: ptt.pcm,
-            start_ms: 0,
-            truncated,
-        });
+        let mut segment = Segment::whole(ptt.pcm, truncated);
+        segment.speech_ms = ptt.speech_samples as u64 * 1000 / u64::from(SAMPLE_RATE);
+        self.finish_command(segment);
     }
 
     /// Commande sans mot d'éveil (pousser-pour-parler, fenêtre de suite) : empreinte, puis

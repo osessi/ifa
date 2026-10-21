@@ -118,9 +118,32 @@ impl Default for SegmenterCfg {
 pub struct Segment {
     pub pcm: Vec<f32>,
     pub start_ms: u64,
+    /// Stream position (samples received by the segmenter) of `pcm[0]`.
+    pub start_sample: u64,
     pub truncated: bool,
     /// Durée des trames de parole (probabilité ≥ seuil d'ouverture) du segment.
     pub speech_ms: u64,
+    /// Start of the first speech frame (probability ≥ the opening threshold), in samples of
+    /// `pcm`.
+    pub speech_start: usize,
+    /// End of the last speech frame, in samples of `pcm` (at most `pcm.len()`).
+    pub speech_end: usize,
+}
+
+impl Segment {
+    /// A segment whose whole `pcm` is speech, at stream position 0 (push-to-talk, tests).
+    pub fn whole(pcm: Vec<f32>, truncated: bool) -> Self {
+        let len = pcm.len();
+        Self {
+            pcm,
+            start_ms: 0,
+            start_sample: 0,
+            truncated,
+            speech_ms: len as u64 * 1000 / u64::from(SAMPLE_RATE),
+            speech_start: 0,
+            speech_end: len,
+        }
+    }
 }
 
 /// Découpe un flux de trames en segments d'après les probabilités de parole.
@@ -133,6 +156,9 @@ pub struct Segmenter {
     silence_samples: usize,
     /// Échantillons de parole du segment en cours.
     speech_samples: usize,
+    /// Speech bounds of the current segment, in samples of `pcm` (see [`Segment`]).
+    speech_start: Option<usize>,
+    speech_end: usize,
     /// Échantillons déjà reçus avant la trame courante.
     seen: u64,
     start_sample: u64,
@@ -152,6 +178,8 @@ impl Segmenter {
             in_speech: false,
             silence_samples: 0,
             speech_samples: 0,
+            speech_start: None,
+            speech_end: 0,
             seen: 0,
             start_sample: 0,
         }
@@ -170,7 +198,9 @@ impl Segmenter {
                 self.pcm = self.pre_roll.drain(..).flatten().collect();
                 self.pre_roll_samples = 0;
                 self.start_sample = frame_start - self.pcm.len() as u64;
+                self.speech_start = Some(self.pcm.len());
                 self.pcm.extend_from_slice(frame);
+                self.speech_end = self.pcm.len();
                 self.speech_samples = frame.len();
             } else {
                 self.pre_roll.push_back(frame.to_vec());
@@ -182,6 +212,9 @@ impl Segmenter {
             self.pcm.extend_from_slice(frame);
             if speech {
                 self.speech_samples += frame.len();
+                self.speech_end = self.pcm.len();
+                self.speech_start
+                    .get_or_insert(self.pcm.len() - frame.len());
             }
             if prob < self.cfg.close {
                 self.silence_samples += frame.len();
@@ -196,6 +229,9 @@ impl Segmenter {
             let pcm = std::mem::replace(&mut self.pcm, rest);
             let segment = self.finish(pcm, true);
             self.start_sample += max as u64;
+            // The next segment starts in the middle of this frame: its speech bounds start
+            // over (same rule as `segment_stream` in tools/wakeword).
+            self.speech_end = self.speech_end.saturating_sub(max);
             return segment;
         }
         if self.silence_samples >= samples(self.cfg.min_silence_ms) {
@@ -209,12 +245,17 @@ impl Segmenter {
     /// Clôt le segment courant ; le jette s'il contient trop peu de parole.
     fn finish(&mut self, pcm: Vec<f32>, truncated: bool) -> Option<Segment> {
         let speech_samples = std::mem::take(&mut self.speech_samples);
+        let speech_start = self.speech_start.take();
         if speech_samples < samples(self.cfg.min_speech_ms) {
             return None;
         }
+        let speech_start = speech_start?;
         Some(Segment {
+            speech_end: self.speech_end.min(pcm.len()),
+            speech_start,
             pcm,
             start_ms: self.start_sample * 1000 / u64::from(SAMPLE_RATE),
+            start_sample: self.start_sample,
             truncated,
             speech_ms: speech_samples as u64 * 1000 / u64::from(SAMPLE_RATE),
         })
@@ -250,6 +291,8 @@ impl Segmenter {
         self.in_speech = false;
         self.silence_samples = 0;
         self.speech_samples = 0;
+        self.speech_start = None;
+        self.speech_end = 0;
         self.pcm.clear();
         self.pre_roll.clear();
         self.pre_roll_samples = 0;

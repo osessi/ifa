@@ -4,13 +4,14 @@
 //! Runtime) : `IFA_MODELS_DIR=... cargo test -p ifa-voice --test wake -- --ignored`.
 
 use ifa_voice::wake::{
-    priming_noise, OnnxClassifier, OwwEmbedder, OwwEmbedding, OwwFeatures, WakeClassifier,
-    MAX_COMMAND_CHARS, OWW_CHUNK, OWW_EMBEDDING_DIM, OWW_WARMUP_CHUNKS, OWW_WINDOW,
+    pause_rule, priming_noise, OnnxClassifier, OwwEmbedder, OwwEmbedding, OwwFeatures,
+    WakeClassifier, MAX_COMMAND_CHARS, OWW_CHUNK, OWW_EMBEDDING_DIM, OWW_THRESHOLD,
+    OWW_WARMUP_CHUNKS, OWW_WINDOW,
 };
 use ifa_voice::{
-    contains_stop, init_onnx, match_prefix, AudioSource, Lang, ModelPaths, OwwWake, Segment,
-    Transcriber, TranscriptWake, VoiceError, WakeDetector, WakeMatch, WakeWords, WavSource, FRAME,
-    WAKE_PROMPT,
+    contains_stop, init_onnx, match_prefix, pinned_sha256, sha256_file, AudioSource, Lang,
+    ModelPaths, OwwWake, Segment, Transcriber, TranscriptWake, VoiceError, WakeDetector, WakeMatch,
+    WakeModel, WakeWords, WavSource, FRAME, WAKE_PROMPT,
 };
 use std::path::PathBuf;
 use std::sync::{Arc, Mutex};
@@ -44,13 +45,7 @@ fn models_dir() -> Option<ModelPaths> {
 }
 
 fn segment(pcm: Vec<f32>) -> Segment {
-    let speech_ms = pcm.len() as u64 * 1000 / 16_000;
-    Segment {
-        pcm,
-        start_ms: 0,
-        truncated: false,
-        speech_ms,
-    }
+    Segment::whole(pcm, false)
 }
 
 fn wake(command: &str) -> WakeMatch {
@@ -514,8 +509,8 @@ const PRIMED: f32 = 0.0625;
 struct FakeFeatures {
     pushes: Arc<Mutex<usize>>,
     resets: Arc<Mutex<usize>>,
-    /// Push (counted from 1) that fails.
-    fail_on: Option<usize>,
+    /// Pushes (counted from 1) that fail.
+    fail: Vec<usize>,
 }
 
 impl OwwFeatures for FakeFeatures {
@@ -527,7 +522,7 @@ impl OwwFeatures for FakeFeatures {
         assert_eq!(chunk.len(), OWW_CHUNK);
         let mut pushes = self.pushes.lock().unwrap();
         *pushes += 1;
-        if Some(*pushes) == self.fail_on {
+        if self.fail.contains(&pushes) {
             return Err(VoiceError::Onnx("fake failure".into()));
         }
         let mean = chunk.iter().sum::<f32>() / chunk.len() as f32;
@@ -544,21 +539,27 @@ enum Rule {
     /// Share of the window's embeddings whose value has this sign (> 0.25 in absolute value).
     Share(f32),
     Constant(f32),
-    /// Value of the last embedding.
-    Last,
+    /// Value of the last embedding, times this factor.
+    Last(f32),
 }
 
 /// Fake classifier: records the first value of each embedding of every window it scores.
 #[derive(Clone)]
 struct FakeClassifier {
     rule: Rule,
+    threshold: f32,
     windows: Arc<Mutex<Vec<Vec<f32>>>>,
 }
 
 impl FakeClassifier {
     fn new(rule: Rule) -> Self {
+        Self::with_threshold(rule, OWW_THRESHOLD)
+    }
+
+    fn with_threshold(rule: Rule, threshold: f32) -> Self {
         Self {
             rule,
+            threshold,
             windows: Arc::new(Mutex::new(Vec::new())),
         }
     }
@@ -584,15 +585,18 @@ impl WakeClassifier for FakeClassifier {
                 window.iter().filter(|e| e[0] * sign > 0.25).count() as f32 / window.len() as f32
             }
             Rule::Constant(v) => v,
-            Rule::Last => window[OWW_WINDOW - 1][0],
+            Rule::Last(factor) => window[OWW_WINDOW - 1][0] * factor,
         })
+    }
+
+    fn threshold(&self) -> f32 {
+        self.threshold
     }
 }
 
 struct OwwProbe {
     features: FakeFeatures,
     wake: FakeClassifier,
-    command: FakeStt,
     detector: OwwWake,
 }
 
@@ -602,18 +606,14 @@ fn oww_probe_with(wake: Rule, stop: Rule) -> OwwProbe {
 
 fn oww_probe_from(features: FakeFeatures, wake: Rule, stop: Rule) -> OwwProbe {
     let wake = FakeClassifier::new(wake);
-    let command = FakeStt::new("Ifa, ouvre mes documents.");
     let detector = OwwWake::new(
         Box::new(features.clone()),
         vec![Box::new(wake.clone())],
         Box::new(FakeClassifier::new(stop)),
-        Box::new(command.clone()),
-        WakeWords::default(),
     );
     OwwProbe {
         features,
         wake,
-        command,
         detector,
     }
 }
@@ -629,13 +629,22 @@ fn feed(detector: &mut OwwWake, pcm: &[f32]) {
     }
 }
 
-/// Segment of `pcm` starting at stream sample `start` (a multiple of 16, like the
-/// segmenter's positions).
+/// Segment of `pcm` starting at stream sample `start`, all of it speech.
 fn segment_at(start: usize, pcm: &[f32]) -> Segment {
-    assert_eq!(start % 16, 0);
     Segment {
-        start_ms: (start / 16) as u64,
+        start_sample: start as u64,
+        start_ms: start as u64 / 16,
         ..segment(pcm.to_vec())
+    }
+}
+
+/// Segment of `pcm` starting at stream sample `start`, with speech in `speech` (samples of
+/// `pcm`).
+fn segment_speech(start: usize, pcm: &[f32], speech: std::ops::Range<usize>) -> Segment {
+    Segment {
+        speech_start: speech.start,
+        speech_end: speech.end,
+        ..segment_at(start, pcm)
     }
 }
 
@@ -646,17 +655,23 @@ fn signal(value: f32, seconds: f32) -> Vec<f32> {
     pcm
 }
 
-/// Feeds `pcm` as a whole stream and checks it as one segment.
+/// Feeds `pcm` as a whole stream and checks it as one segment, all of it speech.
 fn check_stream(p: &mut OwwProbe, pcm: &[f32]) -> WakeMatch {
     feed(&mut p.detector, pcm);
     p.detector.check(&segment_at(0, pcm)).unwrap()
 }
 
+fn bare_wake() -> WakeMatch {
+    wake("")
+}
+
 #[test]
-fn oww_wake_scores_every_chunk_and_transcribes_the_command() {
+fn oww_wake_scores_every_chunk() {
     let mut p = oww_probe();
     let pcm = signal(0.5, 2.0);
-    assert_eq!(check_stream(&mut p, &pcm), wake("ouvre mes documents."));
+    feed(&mut p.detector, &pcm);
+    let peaks = p.detector.peaks(&segment_at(0, &pcm)).unwrap();
+    assert_eq!(peaks.wake[0].score, 1.0);
     // 3 s = 37 chunks of 80 ms (the pending half chunk is not scored yet).
     assert_eq!(*p.features.pushes.lock().unwrap(), 37);
     assert_eq!(
@@ -666,13 +681,10 @@ fn oww_wake_scores_every_chunk_and_transcribes_the_command() {
     );
     // Every chunk after the warm-up is scored (the window starts full).
     assert_eq!(p.wake.calls(), 37 - OWW_WARMUP_CHUNKS);
+    // 2 s of speech after the peak: never a wake word alone.
     assert_eq!(
-        p.command.calls(),
-        vec![Call {
-            samples: pcm.len(),
-            lang: Lang::Fr,
-            prompt: Some(WAKE_PROMPT.to_string())
-        }]
+        p.detector.check(&segment_at(0, &pcm)).unwrap(),
+        WakeMatch::None
     );
 }
 
@@ -685,17 +697,19 @@ fn oww_wake_stop_and_silence() {
     // Too short to fill half a window: nothing.
     let mut p = oww_probe();
     assert_eq!(check_stream(&mut p, &signal(0.5, 0.4)), WakeMatch::None);
-    assert!(p.command.calls().is_empty());
 }
 
 #[test]
 fn oww_wake_speaking_mode_only_decides_stop() {
-    let mut p = oww_probe();
+    let mut p = oww_probe_with(Rule::Last(1.0), Rule::Share(-1.0));
     p.detector.set_speaking(true);
-    let pcm = signal(0.5, 2.0);
-    assert_eq!(check_stream(&mut p, &pcm), WakeMatch::None);
+    let pcm = isolated_word();
+    feed(&mut p.detector, &pcm);
+    assert_eq!(
+        p.detector.check(&isolated_segment(&pcm)).unwrap(),
+        WakeMatch::None
+    );
     assert!(p.wake.calls() > 0, "scores follow the stream in every mode");
-    assert!(p.command.calls().is_empty());
     let stop = signal(-0.5, 2.0);
     feed(&mut p.detector, &stop);
     assert_eq!(
@@ -710,22 +724,22 @@ fn first_five_scores_ignored() {
     let pcm = vec![0.0; OWW_WARMUP_CHUNKS * OWW_CHUNK];
     assert_eq!(check_stream(&mut p, &pcm), WakeMatch::None);
     let peaks = p.detector.peaks(&segment_at(0, &pcm)).unwrap();
-    assert_eq!((peaks.wake, peaks.chunks), (0.0, OWW_WARMUP_CHUNKS));
+    assert_eq!(
+        (peaks.wake[0].score, peaks.chunks),
+        (0.0, OWW_WARMUP_CHUNKS)
+    );
     assert_eq!(p.wake.calls(), 0, "warm-up chunks are not scored");
     // The sixth chunk of the stream is scored.
     feed(&mut p.detector, &[0.0; OWW_CHUNK]);
     let pcm = vec![0.0; (OWW_WARMUP_CHUNKS + 1) * OWW_CHUNK];
-    assert_eq!(
-        p.detector.check(&segment_at(0, &pcm)).unwrap(),
-        wake("ouvre mes documents.")
-    );
+    assert_eq!(p.detector.check(&segment_at(0, &pcm)).unwrap(), bare_wake());
 }
 
 #[test]
 fn warmup_once_per_stream() {
     let mut p = oww_probe_with(Rule::Constant(1.0), Rule::Constant(0.0));
     let first = vec![0.0; 48_000];
-    assert_eq!(check_stream(&mut p, &first), wake("ouvre mes documents."));
+    feed(&mut p.detector, &first);
     // A second segment of the same stream, from its very first chunk: no score forced to 0.
     let second = vec![0.0; 16_000];
     feed(&mut p.detector, &second);
@@ -733,9 +747,10 @@ fn warmup_once_per_stream() {
     let peaks = p.detector.peaks(&seg).unwrap();
     // Chunks ending in ]48 000, 48 000 + 2 560 + 3 840].
     assert_eq!(peaks.chunks, 5);
-    assert_eq!(peaks.wake, 1.0);
+    assert_eq!(peaks.wake[0].score, 1.0);
     // First chunk on a tie, ending 640 samples into the segment (stream grid).
-    assert_eq!(peaks.peak_end, 640);
+    assert_eq!(peaks.wake[0].end, 640);
+    assert_eq!(p.detector.check(&seg).unwrap(), bare_wake());
     assert_eq!(*p.features.resets.lock().unwrap(), 1);
     // A new stream warms up again.
     p.detector.start_stream();
@@ -746,7 +761,10 @@ fn warmup_once_per_stream() {
         .detector
         .peaks(&segment_at(first.len() + second.len(), &third))
         .unwrap();
-    assert_eq!((peaks.wake, peaks.chunks), (0.0, OWW_WARMUP_CHUNKS));
+    assert_eq!(
+        (peaks.wake[0].score, peaks.chunks),
+        (0.0, OWW_WARMUP_CHUNKS)
+    );
 }
 
 #[test]
@@ -776,8 +794,8 @@ fn state_continuous_across_segments() {
     let live_results = [first_result, live.detector.check(&seg(second)).unwrap()];
 
     assert_eq!(live_results, whole_results);
-    assert_eq!(live_results[1], wake("ouvre mes documents."));
     assert_eq!(live.detector.peaks(&seg(second)).unwrap(), whole_peaks);
+    assert_eq!(whole_peaks.wake[0].score, 1.0);
     assert_eq!(live.wake.windows(), whole.wake.windows());
     assert_eq!(*live.features.resets.lock().unwrap(), 1);
     assert_eq!(*live.features.pushes.lock().unwrap(), pcm.len() / OWW_CHUNK);
@@ -792,27 +810,27 @@ fn state_continuous_across_segments() {
 
 #[test]
 fn trailing_chunk_scored() {
-    let mut p = oww_probe_with(Rule::Last, Rule::Constant(0.0));
+    let mut p = oww_probe_with(Rule::Last(1.0), Rule::Constant(0.0));
     // The "word" is in the last 600 samples of a stopped stream.
     let mut pcm = vec![0.0; 20 * OWW_CHUNK];
     pcm.extend(vec![2.0; 600]);
+    let start = 19_200;
+    let seg = segment_speech(start, &pcm[start..], 6_400..7_000);
+    feed(&mut p.detector, &pcm);
     assert_eq!(
-        check_stream(&mut p, &pcm),
+        p.detector.check(&seg).unwrap(),
         WakeMatch::None,
         "partial chunk pending"
     );
     p.detector.end_stream().unwrap();
-    assert_eq!(
-        p.detector.check(&segment_at(0, &pcm)).unwrap(),
-        wake("ouvre mes documents.")
-    );
-    let peaks = p.detector.peaks(&segment_at(0, &pcm)).unwrap();
+    assert_eq!(p.detector.check(&seg).unwrap(), bare_wake());
+    let peaks = p.detector.peaks(&seg).unwrap();
     // Padded with zeros: mean 2 × 600 / 1280.
     assert!(
-        (peaks.wake - 2.0 * 600.0 / 1280.0).abs() < 1e-6,
+        (peaks.wake[0].score - 2.0 * 600.0 / 1280.0).abs() < 1e-6,
         "{peaks:?}"
     );
-    assert_eq!(peaks.peak_end, 21 * OWW_CHUNK);
+    assert_eq!(peaks.wake[0].end, 21 * OWW_CHUNK - start);
     assert_eq!(*p.features.pushes.lock().unwrap(), 21);
     // Nothing left to score.
     p.detector.end_stream().unwrap();
@@ -847,13 +865,11 @@ fn window_primed_on_reset() {
 #[test]
 fn feature_error_keeps_the_window() {
     let features = FakeFeatures {
-        fail_on: Some(8),
+        fail: vec![8],
         ..FakeFeatures::default()
     };
-    let mut p = oww_probe_from(features, Rule::Last, Rule::Constant(0.0));
-    let pcm: Vec<f32> = (0..12)
-        .flat_map(|k| std::iter::repeat_n(k as f32 / 100.0, OWW_CHUNK))
-        .collect();
+    let mut p = oww_probe_from(features, Rule::Last(1.0), Rule::Constant(0.0));
+    let pcm = steps(12);
     let errors = pcm
         .chunks(OWW_CHUNK)
         .filter(|chunk| p.detector.feed(chunk).is_err())
@@ -872,7 +888,24 @@ fn feature_error_keeps_the_window() {
     );
     let peaks = p.detector.peaks(&segment_at(0, &pcm)).unwrap();
     assert_eq!(peaks.chunks, 11);
-    assert!((peaks.wake - 0.11).abs() < 1e-5);
+    assert!((peaks.wake[0].score - 0.11).abs() < 1e-5);
+}
+
+#[test]
+fn repeated_feature_errors_are_reported_once() {
+    let features = FakeFeatures {
+        fail: vec![3, 4, 5, 6, 7, 8, 11],
+        ..FakeFeatures::default()
+    };
+    let mut p = oww_probe_from(features, Rule::Constant(0.0), Rule::Constant(0.0));
+    let failed: Vec<usize> = steps(12)
+        .chunks(OWW_CHUNK)
+        .enumerate()
+        .filter(|(_, chunk)| p.detector.feed(chunk).is_err())
+        .map(|(k, _)| k + 1)
+        .collect();
+    // The first failure of each run (a success in between reports the next one again).
+    assert_eq!(failed, vec![3, 11]);
 }
 
 #[test]
@@ -892,7 +925,10 @@ fn feed_after_end_stream_starts_a_new_stream() {
         .detector
         .peaks(&segment_at(11 * OWW_CHUNK, &second[offset..]))
         .unwrap();
-    assert_eq!((peaks.wake, peaks.chunks), (0.0, OWW_WARMUP_CHUNKS));
+    assert_eq!(
+        (peaks.wake[0].score, peaks.chunks),
+        (0.0, OWW_WARMUP_CHUNKS)
+    );
 }
 
 #[test]
@@ -910,25 +946,34 @@ fn evicted_scores_are_an_error() {
     assert!(p.detector.peaks(&segment_at(start, &pcm[start..])).is_ok());
 }
 
+/// `n` chunks, chunk `k` at the constant value `k / 100`.
+fn steps(n: usize) -> Vec<f32> {
+    (0..n)
+        .flat_map(|k| std::iter::repeat_n(k as f32 / 100.0, OWW_CHUNK))
+        .collect()
+}
+
 #[test]
 fn peaks_follow_the_shared_chunk_rule() {
-    let mut p = oww_probe_with(Rule::Last, Rule::Constant(0.0));
+    let mut p = oww_probe_with(Rule::Last(1.0), Rule::Constant(0.0));
     // Chunk k holds k / 100: its score is k / 100 (from the sixth chunk on).
-    let pcm: Vec<f32> = (0..30)
-        .flat_map(|k| std::iter::repeat_n(k as f32 / 100.0, OWW_CHUNK))
-        .collect();
+    let pcm = steps(30);
     feed(&mut p.detector, &pcm);
-    // a = 4 800 (inside chunk 3), b = 11 200: chunks ending in ]4 800, 15 040], k = 3..=10.
+    // a = 4 800 (inside chunk 3), b = a + speech_end = 11 200: chunks ending in
+    // ]4 800, 15 040], k = 3..=10.
     let seg = segment_at(4_800, &pcm[4_800..11_200]);
     let peaks = p.detector.peaks(&seg).unwrap();
     assert_eq!(peaks.chunks, 8);
-    assert!((peaks.wake - 0.10).abs() < 1e-5, "{peaks:?}");
-    assert_eq!(peaks.peak_end, 11 * OWW_CHUNK - 4_800);
+    assert!((peaks.wake[0].score - 0.10).abs() < 1e-5, "{peaks:?}");
+    assert_eq!(peaks.wake[0].end, 11 * OWW_CHUNK - 4_800);
     // A chunk ending exactly at a is not counted; one ending exactly at b + 240 ms is.
     let seg = segment_at(5_120, &pcm[5_120..(14_080 - 3_840)]);
     let peaks = p.detector.peaks(&seg).unwrap();
     assert_eq!(peaks.chunks, 7, "k = 4..=10");
-    assert_eq!(peaks.peak_end, 14_080 - 5_120);
+    assert_eq!(peaks.wake[0].end, 14_080 - 5_120);
+    // b is the end of speech, not of the segment (its closing silence is not counted).
+    let seg = segment_speech(5_120, &pcm[5_120..20_000], 0..(14_080 - 3_840 - 5_120));
+    assert_eq!(p.detector.peaks(&seg).unwrap().chunks, 7);
 }
 
 #[test]
@@ -956,6 +1001,151 @@ fn priming_noise_is_pinned() {
     assert_eq!(noise.iter().copied().fold(f32::MIN, f32::max), 999.0);
 }
 
+// --- pause rule (fake models) ---------------------------------------------------------------
+
+/// 3 s of stream, silent except chunk 25 (samples 32 000..33 280) at 0.9: with
+/// `Rule::Last(1.0)`, the peak is that chunk (score 0.9, stream end 33 280).
+fn isolated_word() -> Vec<f32> {
+    let mut pcm = vec![0.0; 48_000];
+    pcm[32_000..33_280].fill(0.9);
+    pcm
+}
+
+/// Segment from 28 800 (pre-roll) to the end of the stream; `peak_end` = 4 480.
+const ISOLATED_START: usize = 28_800;
+const ISOLATED_PEAK_END: usize = 33_280 - ISOLATED_START;
+
+fn isolated_speech(pcm: &[f32], speech: std::ops::Range<usize>) -> Segment {
+    segment_speech(ISOLATED_START, &pcm[ISOLATED_START..], speech)
+}
+
+/// Speech from 100 ms into the segment to 1 000 samples after the peak.
+fn isolated_segment(pcm: &[f32]) -> Segment {
+    isolated_speech(pcm, 1_600..ISOLATED_PEAK_END + 1_000)
+}
+
+fn pause_probe() -> (OwwProbe, Vec<f32>) {
+    let mut p = oww_probe_with(Rule::Last(1.0), Rule::Constant(0.0));
+    let pcm = isolated_word();
+    feed(&mut p.detector, &pcm);
+    (p, pcm)
+}
+
+#[test]
+fn wake_accepts_isolated() {
+    let (mut p, pcm) = pause_probe();
+    let peaks = p.detector.peaks(&isolated_segment(&pcm)).unwrap();
+    assert_eq!(peaks.wake[0].end, ISOLATED_PEAK_END);
+    assert_eq!(
+        p.detector.check(&isolated_segment(&pcm)).unwrap(),
+        bare_wake(),
+        "empty command: it comes in the follow-up window"
+    );
+    // Speech ending exactly 240 ms after the peak chunk: still isolated.
+    let seg = isolated_speech(&pcm, 1_600..ISOLATED_PEAK_END + 3_840);
+    assert_eq!(p.detector.check(&seg).unwrap(), bare_wake());
+}
+
+#[test]
+fn wake_requires_pause() {
+    let (mut p, pcm) = pause_probe();
+    // Speech continues 500 ms after the peak chunk (« Ifa, ouvre… » in one breath).
+    let seg = isolated_speech(&pcm, 1_600..ISOLATED_PEAK_END + 8_000);
+    assert_eq!(p.detector.check(&seg).unwrap(), WakeMatch::None);
+    let seg = isolated_speech(&pcm, 1_600..ISOLATED_PEAK_END + 3_841);
+    assert_eq!(p.detector.check(&seg).unwrap(), WakeMatch::None);
+    assert!(pause_rule(4_480, 0, 4_480 + 3_840));
+    assert!(!pause_rule(4_480, 0, 4_480 + 3_841));
+}
+
+#[test]
+fn wake_rejects_long_lead() {
+    let (mut p, pcm) = pause_probe();
+    // More than 1 s of speech before the end of the peak chunk (« … consulter Ifa »).
+    let seg = segment_speech(12_800, &pcm[12_800..], 4_479..21_480);
+    assert_eq!(p.detector.peaks(&seg).unwrap().wake[0].end, 20_480);
+    assert_eq!(p.detector.check(&seg).unwrap(), WakeMatch::None);
+    let seg = segment_speech(12_800, &pcm[12_800..], 4_480..21_480);
+    assert_eq!(p.detector.check(&seg).unwrap(), bare_wake());
+}
+
+#[test]
+fn truncated_segment_never_wakes() {
+    let (mut p, pcm) = pause_probe();
+    let seg = Segment {
+        truncated: true,
+        ..isolated_segment(&pcm)
+    };
+    assert_eq!(p.detector.check(&seg).unwrap(), WakeMatch::None);
+}
+
+#[test]
+fn stop_ignores_pause_rule() {
+    let mut p = oww_probe_with(Rule::Constant(0.0), Rule::Last(1.0));
+    let pcm = isolated_word();
+    feed(&mut p.detector, &pcm);
+    // Speech goes on for a long time on both sides of the stop peak: still a stop, in both
+    // modes, even truncated.
+    let seg = Segment {
+        truncated: true,
+        ..segment_at(0, &pcm)
+    };
+    assert_eq!(p.detector.check(&seg).unwrap(), WakeMatch::Stop);
+    p.detector.set_speaking(true);
+    assert_eq!(p.detector.check(&seg).unwrap(), WakeMatch::Stop);
+}
+
+#[test]
+fn each_wake_model_has_its_own_threshold() {
+    let detector = |thresholds: [f32; 2]| {
+        let mut detector = OwwWake::new(
+            Box::new(FakeFeatures::default()),
+            vec![
+                // Peak 0.9 against its threshold, and 0.45 (0.9 × 0.5) against its own.
+                Box::new(FakeClassifier::with_threshold(
+                    Rule::Last(1.0),
+                    thresholds[0],
+                )),
+                Box::new(FakeClassifier::with_threshold(
+                    Rule::Last(0.5),
+                    thresholds[1],
+                )),
+            ],
+            Box::new(FakeClassifier::new(Rule::Constant(0.0))),
+        );
+        let pcm = isolated_word();
+        feed(&mut detector, &pcm);
+        let seg = isolated_segment(&pcm);
+        let peaks = detector.peaks(&seg).unwrap();
+        assert_eq!(peaks.wake.len(), 2);
+        (detector.check(&seg).unwrap(), peaks)
+    };
+    assert_eq!(detector([0.95, 0.5]).0, WakeMatch::None);
+    assert_eq!(detector([0.95, 0.4]).0, bare_wake(), "second model wakes");
+    assert_eq!(detector([0.85, 0.5]).0, bare_wake(), "first model wakes");
+    let peaks = detector([0.95, 0.5]).1;
+    assert!((peaks.wake[0].score - 0.9).abs() < 1e-4, "{peaks:?}");
+    assert!((peaks.wake[1].score - 0.45).abs() < 1e-4);
+}
+
+#[test]
+fn oww_wake_runs_before_the_voiceprint() {
+    let p = oww_probe();
+    assert!(p.detector.before_speaker());
+    let (detect, command) = (FakeStt::new(""), FakeStt::new(""));
+    assert!(!transcript_wake(&detect, &command).before_speaker());
+}
+
+// --- model loading (no ONNX Runtime needed) --------------------------------------------------
+
+/// Fresh empty folder under the system temp folder.
+fn temp_dir(name: &str) -> PathBuf {
+    let dir = std::env::temp_dir().join(format!("ifa-wake-test-{}-{name}", std::process::id()));
+    let _ = std::fs::remove_dir_all(&dir);
+    std::fs::create_dir_all(&dir).unwrap();
+    dir
+}
+
 #[test]
 fn oww_models_missing_are_typed_errors() {
     let paths = ModelPaths {
@@ -963,10 +1153,66 @@ fn oww_models_missing_are_typed_errors() {
     };
     let err = OwwEmbedder::new(&paths).err().expect("erreur attendue");
     assert!(matches!(err, VoiceError::ModelMissing(_)), "{err:?}");
-    let err = OnnxClassifier::new(&paths.dir.join("ifa.onnx"))
+    let err = OnnxClassifier::new(&paths.dir.join("ifa.onnx"), WakeModel::Ifa, "00")
         .err()
         .expect("erreur attendue");
     assert!(matches!(err, VoiceError::ModelMissing(_)), "{err:?}");
+    let err = OnnxClassifier::pinned(&paths, WakeModel::Ifa)
+        .err()
+        .expect("erreur attendue");
+    assert!(matches!(err, VoiceError::ModelMissing(_)), "{err:?}");
+}
+
+#[test]
+fn classifier_with_another_sha256_is_refused() {
+    let path = fixture("oww_tiny_classifier.onnx");
+    let wrong = "0".repeat(64);
+    let err = OnnxClassifier::new(&path, WakeModel::Ifa, &wrong)
+        .err()
+        .expect("refused");
+    assert!(matches!(err, VoiceError::InvalidModel(_)), "{err:?}");
+}
+
+#[test]
+fn unpinned_wake_model_is_refused() {
+    // No wake-word model is pinned in scripts/models.json yet: any file is refused.
+    let dir = temp_dir("unpinned");
+    std::fs::copy(
+        fixture("oww_tiny_classifier.onnx"),
+        dir.join(WakeModel::Ifa.file()),
+    )
+    .unwrap();
+    let paths = ModelPaths { dir: dir.clone() };
+    let err = OnnxClassifier::pinned(&paths, WakeModel::Ifa)
+        .err()
+        .expect("refused");
+    assert!(matches!(err, VoiceError::InvalidModel(_)), "{err:?}");
+    std::fs::remove_dir_all(dir).unwrap();
+}
+
+#[test]
+fn feature_models_must_match_their_pins() {
+    let dir = temp_dir("features");
+    std::fs::write(dir.join("melspectrogram.onnx"), b"not the pinned model").unwrap();
+    std::fs::write(dir.join("embedding_model.onnx"), b"not the pinned model").unwrap();
+    let err = OwwEmbedder::new(&ModelPaths { dir: dir.clone() })
+        .err()
+        .expect("refused");
+    assert!(matches!(err, VoiceError::InvalidModel(_)), "{err:?}");
+    std::fs::remove_dir_all(dir).unwrap();
+}
+
+#[test]
+fn feature_model_pins_come_from_models_json() {
+    assert_eq!(
+        pinned_sha256("melspectrogram.onnx"),
+        Some("ba2b0e0f8b7b875369a2c89cb13360ff53bac436f2895cced9f479fa65eb176f")
+    );
+    assert_eq!(
+        pinned_sha256("embedding_model.onnx"),
+        Some("70d164290c1d095d1d4ee149bc5e00543250a7316b59f31d056cff7bd3075c1f")
+    );
+    assert_eq!(pinned_sha256(WakeModel::Ifa.file()), None);
 }
 
 // --- modèles réels ---------------------------------------------------------------------------
@@ -1066,20 +1312,11 @@ fn json_fixture(name: &str) -> serde_json::Value {
     serde_json::from_str(&text).expect("valid JSON")
 }
 
-fn sha256_hex(name: &str) -> String {
-    use sha2::{Digest, Sha256};
-    let bytes = std::fs::read(fixture(name)).expect("fixture");
-    Sha256::digest(bytes)
-        .iter()
-        .map(|b| format!("{b:02x}"))
-        .collect()
-}
-
 /// The JSON fixture's `key` is the SHA-256 of fixture `file`: otherwise the fixture is stale.
 fn assert_fresh(json: &serde_json::Value, key: &str, file: &str) {
     assert_eq!(
         json[key].as_str(),
-        Some(sha256_hex(file).as_str()),
+        Some(sha256_file(&fixture(file)).unwrap().as_str()),
         "stale fixture: {file} changed since the parity fixtures were generated; rerun \
          scripts/gen-oww-fixtures.py (see tests/fixtures/README.md)"
     );
@@ -1165,10 +1402,20 @@ impl WakeClassifier for Recording {
         self.scores.lock().unwrap().push(score);
         Ok(score)
     }
+
+    fn threshold(&self) -> f32 {
+        self.inner.threshold()
+    }
+}
+
+/// A test classifier fixture loaded into `slot`, pinned to its own SHA-256.
+fn load_test_classifier(name: &str, slot: WakeModel) -> Result<OnnxClassifier, VoiceError> {
+    let path = fixture(name);
+    OnnxClassifier::new(&path, slot, &sha256_file(&path)?)
 }
 
 fn tiny_classifier() -> OnnxClassifier {
-    OnnxClassifier::new(&fixture("oww_tiny_classifier.onnx")).expect("tiny classifier")
+    load_test_classifier("oww_tiny_classifier.onnx", WakeModel::Ifa).expect("tiny classifier")
 }
 
 /// `OwwWake` over a stream = the Python reference (`evaluate.scores_stream`), with the tiny
@@ -1192,8 +1439,6 @@ fn oww_wake_matches_python_scores() {
             scores: scores.clone(),
         })],
         Box::new(tiny_classifier()),
-        Box::new(FakeStt::new("")),
-        WakeWords::default(),
     );
     let pcm = wav_exact("owner_ifa_cmd_1.wav");
     feed(&mut detector, &pcm);
@@ -1208,7 +1453,64 @@ fn oww_wake_matches_python_scores() {
     let peaks = detector.peaks(&segment_at(0, &pcm)).unwrap();
     assert_eq!(peaks.chunks, expected.len());
     let max = expected.iter().copied().fold(0.0, f32::max);
-    assert!((peaks.wake - max).abs() <= 1e-4, "{peaks:?} vs {max}");
+    assert!(
+        (peaks.wake[0].score - max).abs() <= 1e-4,
+        "{peaks:?} vs {max}"
+    );
+}
+
+/// ONNX Runtime only, for the metadata checks of [`OnnxClassifier`].
+fn onnx_runtime() -> bool {
+    let Some(paths) = models_dir() else {
+        return false;
+    };
+    init_onnx(&paths.onnxruntime_dylib()).expect("init ONNX Runtime");
+    true
+}
+
+#[test]
+#[ignore = "requires ONNX Runtime (IFA_MODELS_DIR)"]
+fn classifier_threshold_from_metadata() {
+    if !onnx_runtime() {
+        return;
+    }
+    // `ifa.threshold` 0.55 in the fixture, not the 0.5 default.
+    assert_eq!(tiny_classifier().threshold(), 0.55);
+}
+
+#[test]
+#[ignore = "requires ONNX Runtime (IFA_MODELS_DIR)"]
+fn classifier_contract_violations_are_refused() {
+    if !onnx_runtime() {
+        return;
+    }
+    for (name, slot, why) in [
+        ("oww_test_no_meta.onnx", WakeModel::Ifa, "no ifa.* metadata"),
+        (
+            "oww_tiny_classifier.onnx",
+            WakeModel::FaStop,
+            "ifa.model of another slot",
+        ),
+        (
+            "oww_tiny_classifier.onnx",
+            WakeModel::HeFa,
+            "ifa.model of another slot",
+        ),
+        (
+            "oww_test_bad_threshold.onnx",
+            WakeModel::Ifa,
+            "ifa.threshold 1.5",
+        ),
+        (
+            "oww_test_bad_shape.onnx",
+            WakeModel::Ifa,
+            "input [1, 16, 32]",
+        ),
+    ] {
+        let err = load_test_classifier(name, slot).err().expect(why);
+        eprintln!("{name} as {slot:?}: {err}");
+        assert!(matches!(err, VoiceError::InvalidModel(_)), "{why}: {err:?}");
+    }
 }
 
 /// CPU cost of the continuous feed: mel + embedding + 3 classifiers on every chunk. Run alone
@@ -1237,8 +1539,6 @@ fn oww_stream_cpu_cost() {
         Box::new(OwwEmbedder::new(&paths).expect("openWakeWord")),
         classifiers,
         Box::new(tiny_classifier()),
-        Box::new(FakeStt::new("")),
-        WakeWords::default(),
     );
     let mut pcm = wav_pcm("noise_fan_10s.wav");
     pcm.extend(wav_pcm("owner_enroll_30s.wav"));

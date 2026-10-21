@@ -42,6 +42,16 @@ OWNER_CMDS = {
     "owner_ifa_cmd_4": "Ifa, quel temps fait-il demain ?",
     "owner_fa_stop": "Fa, stop",
 }
+# Step 2b (pause rule): an ordinary sentence about Fa / vodun never wakes; « Ifa » followed
+# by a pause then the command does.
+OWNER_VODUN = {
+    "owner_vodun_1": "Ifa est un système de divination",
+    "owner_vodun_2": "Et Fa dit que la route est ouverte",
+    "owner_vodun_3": "Je suis allé consulter Ifa",
+}
+PAUSE_CMD = ("owner_ifa_pause_cmd", "Ifa", "ouvre mes documents")
+PAUSE_S = 0.5
+
 OTHER_CMDS = {
     "other_ifa_cmd_1": "Ifa, ouvre mes documents",
     "other_ifa_cmd_2": "Ifa, envoie un message à Paul",
@@ -73,6 +83,8 @@ def main():
     ap = argparse.ArgumentParser()
     ap.add_argument("--models", required=True, type=Path)
     ap.add_argument("--out", required=True, type=Path)
+    ap.add_argument("--only", nargs="+", metavar="NAME",
+                    help="only (re)write these fixtures (names without .wav) and update their manifest entries")
     a = ap.parse_args()
     a.out.mkdir(parents=True, exist_ok=True)
 
@@ -94,6 +106,8 @@ def main():
     manifest = []
 
     def add(name, speaker, text, x):
+        if a.only and name not in a.only:
+            return
         write(a.out / f"{name}.wav", x)
         manifest.append({"file": f"{name}.wav", "speaker": speaker, "text": text,
                          "duration_s": round(len(x) / SR, 2)})
@@ -108,6 +122,12 @@ def main():
 
     for name, text in OWNER_CMDS.items():
         add(name, "owner", text, finish(voice_a(text, speed=0.85)))
+    # Normal speed and a short lead: the four step 2b fixtures stay under 300 KB.
+    for name, text in OWNER_VODUN.items():
+        add(name, "owner", text, finish(voice_a(text), lead=0.1))
+    name, wake, command = PAUSE_CMD
+    pause = np.concatenate([voice_a(wake), np.zeros(int(PAUSE_S * SR)), voice_a(command)])
+    add(name, "owner", f"{wake}… {command}", finish(pause, lead=0.1))
     for name, text in OTHER_CMDS.items():
         add(name, "other", text, finish(voice_b(text)))
 
@@ -131,6 +151,13 @@ def main():
 
     add("silence_5s", "none", "silence", np.zeros(5 * SR))
 
+    if a.only:
+        path = a.out / "manifest.json"
+        kept = [e for e in json.loads(path.read_text(encoding="utf-8")) if e["file"] not in {m["file"] for m in manifest}]
+        missing = set(a.only) - {m["file"][:-4] for m in manifest}
+        if missing:
+            raise SystemExit(f"unknown fixtures: {sorted(missing)}")
+        manifest = kept + manifest
     (a.out / "manifest.json").write_text(
         json.dumps(manifest, ensure_ascii=False, indent=2) + "\n", encoding="utf-8")
     print(f"{len(manifest)} fixtures écrites dans {a.out}")

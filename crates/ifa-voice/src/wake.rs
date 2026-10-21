@@ -9,7 +9,8 @@
 //! l'interruption est recherchée : le moteur n'évalue rien d'autre.
 
 use crate::{
-    session, Lang, ModelPaths, Segment, Stt, Transcriber, VoiceError, WhisperSize, SAMPLE_RATE,
+    session, verify_pinned, verify_sha256, Lang, ModelPaths, Segment, Stt, Transcriber, VoiceError,
+    WakeModel, WhisperSize, SAMPLE_RATE,
 };
 use ort::session::Session;
 use ort::value::Tensor;
@@ -80,6 +81,12 @@ pub trait WakeDetector: Send {
     /// the segmenter's last segment is flushed and checked. A later feed starts a new stream.
     fn end_stream(&mut self) -> Result<(), VoiceError> {
         Ok(())
+    }
+    /// Does [`check`](Self::check) run before the voiceprint? `true` for a detector that only
+    /// recognises the wake word alone (no command): the engine then checks it first and
+    /// verifies the voice on « wake word + command » in the follow-up window.
+    fn before_speaker(&self) -> bool {
+        false
     }
 }
 
@@ -392,7 +399,8 @@ pub const OWW_THRESHOLD: f32 = 0.5;
 /// mostly the priming. Once per stream start, never per segment.
 pub const OWW_WARMUP_CHUNKS: usize = 5;
 /// Classifier peak delay covered by the shared chunk ↔ segment rule: chunks ending up to
-/// 240 ms after the end of a segment's speech still count for it (also the pause rule's tail).
+/// 240 ms after the end of a segment's speech still count for it. Also the pause rule's tail
+/// ([`pause_rule`]).
 pub const WAKE_TAIL_MS: u32 = 240;
 
 pub type OwwEmbedding = [f32; OWW_EMBEDDING_DIM];
@@ -441,6 +449,11 @@ pub trait OwwFeatures: Send {
 /// Classifier of one word over a window of [`OWW_WINDOW`] embeddings: score 0..1.
 pub trait WakeClassifier: Send {
     fn score(&mut self, window: &[OwwEmbedding]) -> Result<f32, VoiceError>;
+    /// Score from which the word is detected (each model has its own, chosen by its
+    /// evaluation).
+    fn threshold(&self) -> f32 {
+        OWW_THRESHOLD
+    }
 }
 
 /// openWakeWord mel + embedding, streamed like the Python reference
@@ -504,8 +517,11 @@ fn embed<'a>(
 }
 
 impl OwwEmbedder {
-    /// `init_onnx` must have succeeded first. Computes the primed window once.
+    /// `init_onnx` must have succeeded first. Both files must match their SHA-256 pins in
+    /// `scripts/models.json` ([`verify_pinned`]). Computes the primed window once.
     pub fn new(paths: &ModelPaths) -> Result<Self, VoiceError> {
+        verify_pinned(&paths.mel())?;
+        verify_pinned(&paths.oww_embedding())?;
         let mut mel = session(&paths.mel())?;
         let mut embedding = session(&paths.oww_embedding())?;
         let mel_input = first_input(&mel, "mel")?;
@@ -572,20 +588,70 @@ impl OwwFeatures for OwwEmbedder {
     }
 }
 
-/// openWakeWord ONNX classifier: `[1, 16, 96]` → `[1, 1]`.
+/// Input shape of an exported classifier.
+const CLASSIFIER_INPUT: [i64; 3] = [1, OWW_WINDOW as i64, OWW_EMBEDDING_DIM as i64];
+
+/// openWakeWord-architecture classifier exported by `tools/wakeword`: `[1, 16, 96]` →
+/// `[1, 1]`, with its `ifa.*` ONNX metadata.
 pub struct OnnxClassifier {
     session: Session,
     input: String,
+    threshold: f32,
 }
 
 impl OnnxClassifier {
-    /// `init_onnx` must have succeeded first.
-    pub fn new(path: &Path) -> Result<Self, VoiceError> {
+    /// Loads the model of `slot` from `path`, fail closed: refused
+    /// ([`VoiceError::InvalidModel`]) unless its SHA-256 is `sha256`, its `ifa.model`
+    /// metadata names `slot`, its `ifa.threshold` metadata is a decimal in ]0, 1[ and its input
+    /// is `[1, 16, 96]`. Ifa only loads its own exported models. `init_onnx` must have
+    /// succeeded first.
+    pub fn new(path: &Path, slot: WakeModel, sha256: &str) -> Result<Self, VoiceError> {
+        verify_sha256(path, sha256)?;
         let session = session(path)?;
+        let refuse = |why: String| VoiceError::InvalidModel(format!("{} : {why}", path.display()));
+        let metadata = session.metadata().map_err(onnx)?;
+        let model = metadata.custom("ifa.model");
+        if model.as_deref() != Some(slot.id()) {
+            return Err(refuse(format!(
+                "ifa.model {model:?}, {:?} attendu",
+                slot.id()
+            )));
+        }
+        let raw = metadata.custom("ifa.threshold");
+        let threshold = raw
+            .as_deref()
+            .and_then(|t| t.trim().parse::<f32>().ok())
+            .filter(|t| t.is_finite() && *t > 0.0 && *t < 1.0)
+            .ok_or_else(|| {
+                refuse(format!(
+                    "ifa.threshold {raw:?} : décimal dans ]0 ; 1[ exigé"
+                ))
+            })?;
+        drop(metadata);
+        let shape = session
+            .inputs()
+            .first()
+            .and_then(|i| i.dtype().tensor_shape().map(|s| s.to_vec()));
+        if shape.as_deref() != Some(&CLASSIFIER_INPUT[..]) {
+            return Err(refuse(format!(
+                "entrée {shape:?}, {CLASSIFIER_INPUT:?} attendue"
+            )));
+        }
         Ok(Self {
             input: first_input(&session, "classifieur")?,
             session,
+            threshold,
         })
+    }
+
+    /// [`new`](Self::new) with the slot's file in `paths` and its SHA-256 pin from
+    /// `scripts/models.json` (refused without a pin).
+    pub fn pinned(paths: &ModelPaths, slot: WakeModel) -> Result<Self, VoiceError> {
+        let path = paths.wake_model(slot);
+        let Some(sha256) = crate::pinned_sha256(slot.file()) else {
+            return Err(verify_pinned(&path).expect_err("no pin"));
+        };
+        Self::new(&path, slot, sha256)
     }
 }
 
@@ -604,26 +670,52 @@ impl WakeClassifier for OnnxClassifier {
             .copied()
             .ok_or_else(|| VoiceError::Onnx("classifieur : sortie vide".into()))
     }
+
+    fn threshold(&self) -> f32 {
+        self.threshold
+    }
+}
+
+/// Speech before the end of the peak chunk that still counts as the wake word alone (« Ifa »
+/// ≈ 0.5 s, a slow « Hé Fa » ≈ 0.8 s).
+pub const WAKE_MAX_SPAN_MS: u32 = 1000;
+const WAKE_MAX_SPAN_SAMPLES: i64 = WAKE_MAX_SPAN_MS as i64 * SAMPLE_RATE as i64 / 1000;
+
+/// Pause rule (same as `evaluate.pause_rule` in `tools/wakeword`), positions in samples of
+/// the segment: nothing spoken more than [`WAKE_TAIL_MS`] after the end of the peak chunk,
+/// and at most [`WAKE_MAX_SPAN_MS`] from the start of speech to the end of the peak chunk.
+/// « Ifa est un système de divination » or « Ifa, ouvre mes documents » said in one breath
+/// does not wake.
+pub fn pause_rule(peak_end: usize, speech_start: usize, speech_end: usize) -> bool {
+    let (peak_end, start, end) = (peak_end as i64, speech_start as i64, speech_end as i64);
+    end - peak_end <= WAKE_TAIL_SAMPLES as i64 && peak_end - start <= WAKE_MAX_SPAN_SAMPLES
 }
 
 /// Scores of one chunk of the stream, known at its end.
-#[derive(Debug, Clone, Copy)]
+#[derive(Debug, Clone)]
 struct ChunkScores {
     /// Stream position (samples) of the end of the chunk.
     end: u64,
-    /// Highest wake-word score.
-    wake: f32,
+    /// One score per wake-word classifier.
+    wake: Vec<f32>,
     stop: f32,
 }
 
-/// Scores of a segment's chunks under the shared chunk ↔ segment rule.
+/// Highest score of one classifier over a segment's chunks.
 #[derive(Debug, Clone, Copy, PartialEq)]
-pub struct SegmentPeaks {
-    /// Highest wake-word score (0 without counted chunks).
-    pub wake: f32,
+pub struct Peak {
+    /// 0 without counted chunks.
+    pub score: f32,
     /// End of the chunk of that score (the first one on a tie), in samples of the segment
     /// (`e_k − a`, not aligned with the segment).
-    pub peak_end: usize,
+    pub end: usize,
+}
+
+/// Scores of a segment's chunks under the shared chunk ↔ segment rule.
+#[derive(Debug, Clone, PartialEq)]
+pub struct SegmentPeaks {
+    /// One peak per wake-word classifier, in their order.
+    pub wake: Vec<Peak>,
     /// Highest stop score.
     pub stop: f32,
     /// Counted chunks.
@@ -638,15 +730,15 @@ pub struct SegmentPeaks {
 /// stream position; [`check`](WakeDetector::check) only reads those of the segment's chunks
 /// (shared chunk ↔ segment rule, see [`peaks`](Self::peaks)).
 ///
-/// The stop phrase wins over the wake word; when the wake word is detected, the command is
-/// transcribed over the whole segment (wake prompt); without the wake word at the head of
-/// that transcription, it is kept whole.
+/// [`check`](WakeDetector::check): the stop phrase (at its classifier's threshold, no pause
+/// rule) wins; outside speaking mode, a wake word wakes only if one classifier's peak reaches
+/// its threshold **and** passes the [`pause_rule`] in a non-truncated segment. The result is
+/// then `Wake` with an empty command: the command comes in the follow-up window. It runs
+/// before the voiceprint ([`WakeDetector::before_speaker`]).
 pub struct OwwWake {
     features: Box<dyn OwwFeatures>,
     wake: Vec<Box<dyn WakeClassifier>>,
     stop: Box<dyn WakeClassifier>,
-    command: Box<dyn Transcriber>,
-    matcher: Matcher,
     speaking: bool,
     /// Last [`OWW_WINDOW`] embeddings.
     window: VecDeque<OwwEmbedding>,
@@ -663,6 +755,8 @@ pub struct OwwWake {
     evicted_end: u64,
     /// [`end_stream`](WakeDetector::end_stream) was called: the next feed starts a stream.
     stopped: bool,
+    /// A chunk failed and no chunk has succeeded since: further failures are not reported.
+    failing: bool,
 }
 
 impl OwwWake {
@@ -671,15 +765,11 @@ impl OwwWake {
         features: Box<dyn OwwFeatures>,
         wake: Vec<Box<dyn WakeClassifier>>,
         stop: Box<dyn WakeClassifier>,
-        command: Box<dyn Transcriber>,
-        words: WakeWords,
     ) -> Self {
         let mut detector = Self {
             features,
             wake,
             stop,
-            command,
-            matcher: Matcher::new(&words),
             speaking: false,
             window: VecDeque::with_capacity(OWW_WINDOW),
             pending: Vec::with_capacity(OWW_CHUNK),
@@ -689,26 +779,25 @@ impl OwwWake {
             scores: VecDeque::with_capacity(SCORE_HISTORY),
             evicted_end: 0,
             stopped: false,
+            failing: false,
         };
         detector.start_stream();
         detector
     }
 
-    /// Scores of the chunks of `seg` under the shared chunk ↔ segment rule: with `a` the stream
-    /// position of the segment's start (pre-roll included) and `b` the end of its speech, the
-    /// chunks ending at `e` with `a < e ≤ b + WAKE_TAIL_MS`. Until segments carry their speech
-    /// bounds, `b` is the end of the segment.
+    /// Scores of the chunks of `seg` under the shared chunk ↔ segment rule: with `a` the
+    /// segment's stream position (`seg.start_sample`, pre-roll included) and
+    /// `b = a + seg.speech_end`, the chunks ending at `e` with `a < e ≤ b + WAKE_TAIL_MS`.
     ///
-    /// The segment's stream position comes from `seg.start_ms` (the segmenter's timeline, the
-    /// same samples as [`feed`](WakeDetector::feed)); a segment ending after the fed samples is
-    /// an error (wiring bug: frames fed after the segmenter, or not at all), and so is a
-    /// segment starting before the kept scores (20 s; longer than any default segment).
+    /// A segment ending after the fed samples is an error (wiring bug: frames fed after the
+    /// segmenter, or not at all), and so is a segment starting before the kept scores (20 s;
+    /// longer than any default segment).
     pub fn peaks(&self, seg: &Segment) -> Result<SegmentPeaks, VoiceError> {
-        let a = seg.start_ms * u64::from(SAMPLE_RATE) / 1000;
-        let b = a + seg.pcm.len() as u64;
-        if b > self.fed {
+        let a = seg.start_sample;
+        let end = a + seg.pcm.len() as u64;
+        if end > self.fed {
             return Err(VoiceError::Audio(format!(
-                "segment jusqu'à l'échantillon {b} du flux, {} reçus par le mot d'éveil",
+                "segment jusqu'à l'échantillon {end} du flux, {} reçus par le mot d'éveil",
                 self.fed
             )));
         }
@@ -718,9 +807,9 @@ impl OwwWake {
                 self.evicted_end
             )));
         }
+        let b = a + seg.speech_end.min(seg.pcm.len()) as u64;
         let mut peaks = SegmentPeaks {
-            wake: 0.0,
-            peak_end: 0,
+            wake: vec![Peak { score: 0.0, end: 0 }; self.wake.len()],
             stop: 0.0,
             chunks: 0,
         };
@@ -729,9 +818,13 @@ impl OwwWake {
             .iter()
             .filter(|c| a < c.end && c.end <= b + WAKE_TAIL_SAMPLES)
         {
-            if peaks.chunks == 0 || c.wake > peaks.wake {
-                peaks.wake = c.wake;
-                peaks.peak_end = (c.end - a) as usize;
+            for (peak, &score) in peaks.wake.iter_mut().zip(&c.wake) {
+                if peaks.chunks == 0 || score > peak.score {
+                    *peak = Peak {
+                        score,
+                        end: (c.end - a) as usize,
+                    };
+                }
             }
             peaks.stop = peaks.stop.max(c.stop);
             peaks.chunks += 1;
@@ -749,18 +842,24 @@ impl OwwWake {
         let embedding = embedding?;
         self.window.pop_front();
         self.window.push_back(embedding);
-        let (mut wake, mut stop) = (0.0f32, 0.0f32);
+        let mut wake = match self.scores.len() == SCORE_HISTORY {
+            true => self.scores.pop_front().map(|old| {
+                self.evicted_end = old.end;
+                old.wake
+            }),
+            false => None,
+        }
+        .unwrap_or_default();
+        wake.clear();
+        let mut stop = 0.0;
         if k >= OWW_WARMUP_CHUNKS {
             let window = self.window.make_contiguous();
             stop = self.stop.score(window)?;
             for classifier in &mut self.wake {
-                wake = wake.max(classifier.score(window)?);
+                wake.push(classifier.score(window)?);
             }
-        }
-        if self.scores.len() == SCORE_HISTORY {
-            if let Some(old) = self.scores.pop_front() {
-                self.evicted_end = old.end;
-            }
+        } else {
+            wake.resize(self.wake.len(), 0.0);
         }
         self.scores.push_back(ChunkScores {
             end: self.origin + (OWW_CHUNK * (k + 1)) as u64,
@@ -774,22 +873,23 @@ impl OwwWake {
 impl WakeDetector for OwwWake {
     fn check(&mut self, seg: &Segment) -> Result<WakeMatch, VoiceError> {
         let peaks = self.peaks(seg)?;
-        if peaks.stop >= OWW_THRESHOLD {
+        if peaks.stop >= self.stop.threshold() {
             return Ok(WakeMatch::Stop);
         }
-        if self.speaking || peaks.wake < OWW_THRESHOLD {
+        if self.speaking || seg.truncated {
             return Ok(WakeMatch::None);
         }
-        let full = self
-            .command
-            .transcribe(&seg.pcm, Lang::Fr, Some(WAKE_PROMPT))?;
-        // The classifier is authoritative: without the wake word at the head of the
-        // transcription, it is kept whole (echoed prompt removed).
-        let command = self
-            .matcher
-            .confirmed_command(&full)
-            .unwrap_or_else(|| capped(self.matcher.strip_echo(&full).trim()));
-        Ok(WakeMatch::Wake { command })
+        let woke = peaks.wake.iter().zip(&self.wake).any(|(peak, classifier)| {
+            peak.score >= classifier.threshold()
+                && pause_rule(peak.end, seg.speech_start, seg.speech_end)
+        });
+        Ok(if woke {
+            WakeMatch::Wake {
+                command: String::new(),
+            }
+        } else {
+            WakeMatch::None
+        })
     }
 
     /// Speaking mode only changes the decision: every classifier still scores every chunk,
@@ -798,14 +898,11 @@ impl WakeDetector for OwwWake {
         self.speaking = speaking;
     }
 
-    fn unload_if_idle(&mut self, idle: Duration) {
-        self.command.unload_if_idle(idle);
-    }
-
-    /// Every sample is taken even if a model fails (the first error is returned): stream
-    /// positions stay those of the segmenter.
-    /// After [`end_stream`](WakeDetector::end_stream), the first feed starts a new stream
-    /// ([`start_stream`](WakeDetector::start_stream)) at the current position.
+    /// Every sample is taken even if a model fails, so stream positions stay those of the
+    /// segmenter. Only the first failure of a run of failures is returned (the next one is
+    /// reported again after a chunk succeeds). After [`end_stream`](WakeDetector::end_stream),
+    /// the first feed starts a new stream ([`start_stream`](WakeDetector::start_stream)) at
+    /// the current position.
     fn feed(&mut self, pcm: &[f32]) -> Result<(), VoiceError> {
         if self.stopped && !pcm.is_empty() {
             self.start_stream();
@@ -818,9 +915,14 @@ impl WakeDetector for OwwWake {
             self.fed += take as u64;
             rest = &rest[take..];
             if self.pending.len() == OWW_CHUNK {
-                let scored = self.score_pending();
-                if result.is_ok() {
-                    result = scored;
+                match self.score_pending() {
+                    Ok(()) => self.failing = false,
+                    Err(e) => {
+                        if !self.failing && result.is_ok() {
+                            result = Err(e);
+                        }
+                        self.failing = true;
+                    }
                 }
             }
         }
@@ -844,5 +946,9 @@ impl WakeDetector for OwwWake {
         }
         self.pending.resize(OWW_CHUNK, 0.0);
         self.score_pending()
+    }
+
+    fn before_speaker(&self) -> bool {
+        true
     }
 }
