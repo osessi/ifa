@@ -346,7 +346,7 @@ const INTERRUPTED_TURNS_KEPT: usize = 32;
 pub(crate) struct Shared {
     pub(crate) slot: Mutex<Option<Active>>,
     current: Mutex<Option<Current>>,
-    notifier: OnceLock<BrainNotifier>,
+    pub(crate) notifier: OnceLock<BrainNotifier>,
     /// Bumped by each request of the owner.
     owner_epoch: AtomicU64,
     interruption: Mutex<Interruption>,
@@ -1829,7 +1829,7 @@ pub(crate) mod tests {
         pub(crate) screen: Arc<FakeScreen>,
         pub(crate) bio: Arc<FakeBio>,
         pub(crate) ui: Arc<StdMutex<Vec<Value>>>,
-        brain: Arc<StdMutex<Vec<(&'static str, Value)>>>,
+        pub(crate) brain: Arc<StdMutex<Vec<(&'static str, Value)>>>,
         pub(crate) _dir: tempfile::TempDir,
     }
 

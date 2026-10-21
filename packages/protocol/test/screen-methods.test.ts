@@ -83,6 +83,9 @@ describe('screen methods', () => {
       true,
     );
     expect(notifications['screen.interrupted'].params.safeParse({ sessionId: 's', reason: 'other' }).success).toBe(false);
+    expect(notifications['grants.revoked'].params.safeParse({ automationId: 'auto-1' }).success).toBe(true);
+    expect(notifications['grants.revoked'].params.safeParse({ automationId: 'a 1' }).success).toBe(false);
+    expect(notifications['grants.revoked'].params.safeParse({ automationId: 'a1', why: 'x' }).success).toBe(false);
   });
 
   it('session_start_apps_bounds', () => {

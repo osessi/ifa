@@ -57,6 +57,11 @@ export async function revokeSendGrant(deps: GrantDeps, automationId: string, why
   audit(deps.db, 'send_grant.revoked', { automationId, why });
 }
 
+/** The core revoked a grant on the owner's « Retirer » in the settings (`grants.revoked`). */
+export function auditOwnerRevoke(db: Db, automationId: string): void {
+  audit(db, 'send_grant.revoked', { automationId, why: 'owner' satisfies RevokeWhy });
+}
+
 /** The core deletes every grant whose automation is not in `automationIds`; returns how many. */
 export async function syncSendGrants(deps: GrantDeps, automationIds: readonly string[]): Promise<number> {
   const r = (await deps.core.request('grants.sync', { automationIds: [...automationIds] })) as { revoked: number };

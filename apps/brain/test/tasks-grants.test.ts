@@ -9,9 +9,11 @@ import { CATALOG } from '../src/tasks/catalog.js';
 import { createSendGrant, revokeSendGrant, standingApproval, syncSendGrants } from '../src/tasks/grants.js';
 import type { ToolSpec } from '../src/tools/types.js';
 import { fakeScreenCore, type FakeScreenOptions } from './fakes/fakeScreenCore.js';
+import { brainHarness, tick } from './fakes/brainRpc.js';
 import { KEY_A, useTempDir } from './helpers.js';
 
 const tmp = useTempDir();
+const { brain, ready } = brainHarness(tmp);
 const dbs: Db[] = [];
 afterEach(() => {
   for (const db of dbs.splice(0)) db.close();
@@ -125,6 +127,17 @@ describe('standing send grants', () => {
     // A send still goes through Legba (the standing check); payments still ask Touch ID.
     expect(screenDecision('consequential', { ...ctx, standingGrant: true })).toBe('confirm');
     expect(screenDecision('financial', { ...ctx, standingGrant: true })).toBe('biometric');
+  });
+
+  it('owner_revoke_in_settings_is_audited', async () => {
+    const b = brain();
+    await ready(b);
+    // The core revoked it on the owner's « Retirer » and says so, ids only.
+    b.input.write(JSON.stringify({ jsonrpc: '2.0', method: 'grants.revoked', params: { automationId: 'auto-1' } }) + '\n');
+    // Malformed: ignored.
+    b.input.write(JSON.stringify({ jsonrpc: '2.0', method: 'grants.revoked', params: { automationId: 'a 1' } }) + '\n');
+    for (let i = 0; i < 5; i++) await tick();
+    expect(auditRows(b.ctx.db!)).toEqual([{ action: 'send_grant.revoked', payload: { automationId: 'auto-1', why: 'owner' } }]);
   });
 
   it('granted_run_open_app_still_confirms', () => {

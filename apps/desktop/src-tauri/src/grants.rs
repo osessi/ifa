@@ -574,15 +574,23 @@ impl ScreenApi {
         Ok(n)
     }
 
-    /// « Retirer » in the settings: removes the grant of `automation_id`.
+    /// « Retirer » in the settings: removes the grant of `automation_id`, then tells the brain
+    /// (`grants.revoked`, ids only) so that its audit records the owner's revocation.
     pub async fn revoke_send_grant(&self, automation_id: &str) -> Result<(), String> {
         if !valid_id(automation_id) {
             return Err("automatisation inconnue".into());
         }
-        self.revoke_grants(&[automation_id.to_string()])
+        let n = self
+            .revoke_grants(&[automation_id.to_string()])
             .await
-            .map(|_| ())
-            .map_err(|e| e.message)
+            .map_err(|e| e.message)?;
+        if n > 0 {
+            match self.shared.notifier.get() {
+                Some(notify) => notify("grants.revoked", json!({ "automationId": automation_id })),
+                None => log::warn!("send grant revoked with no brain notifier"),
+            }
+        }
+        Ok(())
     }
 
     /// `grants.revoke`, `grants.sync` and `grants.list`.

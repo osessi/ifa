@@ -14,6 +14,7 @@ import { applyPreset } from './models/roles.js';
 import { usageSummary } from './models/usage.js';
 import { SecretStore } from './secrets/store.js';
 import { isBannerSettingKey, watchBanners } from './tasks/banners.js';
+import { auditOwnerRevoke } from './tasks/grants.js';
 
 export interface BrainContext {
   db: Db | null;
@@ -50,6 +51,9 @@ export function registerHandlers(server: RpcServer, version: string, deps: Handl
   server.onNotification('screen.interrupted', ({ sessionId }) => ctx.agent?.screenInterrupted(sessionId));
   let banners: ReturnType<typeof watchBanners> | null = null;
   server.onNotification('notice.banner', (b) => banners?.notice(b));
+  server.onNotification('grants.revoked', ({ automationId }) => {
+    if (ctx.db) auditOwnerRevoke(ctx.db, automationId);
+  });
   const agent = (): AgentService => {
     if (!ctx.agent) throw new RpcError(ErrorCode.NotInitialized, 'Brain not initialized');
     return ctx.agent;

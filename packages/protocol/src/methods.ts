@@ -1,6 +1,7 @@
 import { z } from 'zod';
 import { hardwareInfoSchema } from './hardware.js';
 import { agentEventSchema } from './agentEvents.js';
+import { grantAutomationIdSchema } from './coreMethods.js';
 import {
   localDownloadParamsSchema,
   localDownloadProgressSchema,
@@ -149,6 +150,10 @@ export const notifications = {
   /** The screen session was interrupted (the owner moved the mouse, or pressed Stop). */
   'screen.interrupted': {
     params: z.object({ sessionId: z.string().min(1), reason: z.enum(['user_mouse', 'user_stop']) }),
+  },
+  /** The owner removed an automation's standing send grant in the settings (ids only). */
+  'grants.revoked': {
+    params: z.object({ automationId: grantAutomationIdSchema }).strict(),
   },
   /**
    * A notification banner of a watched source (`banners.watch`), already filtered by the core:

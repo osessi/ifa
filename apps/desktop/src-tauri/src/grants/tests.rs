@@ -844,8 +844,17 @@ async fn revoke_and_sync_delete_vault_entry_and_index() {
         .unwrap();
     assert_eq!(r["revoked"], 1);
     assert!(vault_entry(&h, "a3").is_none() && vault_entry(&h, "a2").is_some());
-    // The owner's « Retirer » in the settings.
+    // The brain's own revocations and syncs audit themselves: the core tells it nothing.
+    assert!(h.brain.lock().unwrap().is_empty());
+    // The owner's « Retirer » in the settings: the brain is told, ids only, to audit it.
     h.api.screen().revoke_send_grant("a2").await.unwrap();
+    assert_eq!(
+        h.brain.lock().unwrap().as_slice(),
+        [("grants.revoked", json!({ "automationId": "a2" }))]
+    );
+    // Nothing listed: nothing revoked, nothing told.
+    h.api.screen().revoke_send_grant("a2").await.unwrap();
+    assert_eq!(h.brain.lock().unwrap().len(), 1);
     assert!(vault_entry(&h, "a2").is_none());
     assert_eq!(h.api.screen().send_grants(), Some(vec![]));
     let index = std::fs::read_to_string(h._dir.path().join(FILE_NAME)).unwrap();
