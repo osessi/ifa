@@ -36,6 +36,13 @@
       "when": 1792572812103,
       "tag": "0004_speech",
       "breakpoints": true
+    },
+    {
+      "idx": 5,
+      "version": "6",
+      "when": 1792574105357,
+      "tag": "0006_daily",
+      "breakpoints": true
     }
   ]
 }

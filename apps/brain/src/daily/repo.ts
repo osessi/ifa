@@ -1,0 +1,397 @@
+import { randomUUID } from 'node:crypto';
+import type { Recap, Recurrence, ReminderChannel, ReminderState } from '@ifa/protocol';
+import { appendAudit } from '../audit/log.js';
+import type { Db } from '../db/open.js';
+import type { ReminderRow } from './reminders.js';
+
+// Typed access to the daily tables. Text from the owner, the agent or other apps is cleaned before it is stored.
+
+const DAY = 86_400_000;
+export const RETENTION_MS = 30 * DAY;
+
+/** Control characters, line breaks and bidi overrides become one space: stored text renders on one plain line. */
+export function cleanText(s: string): string {
+  return s
+    .replace(/[\p{Cc}\u2028\u2029\u202a-\u202e\u2066-\u2069]+/gu, ' ')
+    .replace(/ {2,}/g, ' ')
+    .trim();
+}
+const cleanOrNull = (s: string | null | undefined) => (s == null ? null : cleanText(s));
+
+const ACTIVE_SQL = "state IN ('scheduled', 'prealerted', 'ringing')";
+const b = (v: boolean) => (v ? 1 : 0);
+
+// --- Reminders ---------------------------------------------------------------
+
+interface ReminderDbRow {
+  id: string;
+  title: string;
+  created_at: number;
+  updated_at: number;
+  due_at: number;
+  local_time: string;
+  tz: string;
+  recurrence_json: string | null;
+  prealert_min: number;
+  channel: string;
+  state: string;
+  repeats: number;
+  next_fire_at: number | null;
+  late: number;
+  speech_unsafe: number;
+  created_by: string;
+  turn_id: string | null;
+  task_id: string | null;
+  last_fired_date: string | null;
+}
+
+const toReminder = (r: ReminderDbRow): ReminderRow => ({
+  id: r.id,
+  title: r.title,
+  createdAt: r.created_at,
+  updatedAt: r.updated_at,
+  dueAt: r.due_at,
+  localTime: r.local_time,
+  tz: r.tz,
+  recurrence: r.recurrence_json === null ? null : (JSON.parse(r.recurrence_json) as Recurrence),
+  prealertMin: r.prealert_min,
+  channel: r.channel as ReminderChannel,
+  state: r.state as ReminderState,
+  repeats: r.repeats,
+  nextFireAt: r.next_fire_at,
+  late: r.late !== 0,
+  speechUnsafe: r.speech_unsafe !== 0,
+  createdBy: r.created_by as ReminderRow['createdBy'],
+  turnId: r.turn_id,
+  taskId: r.task_id,
+  lastFiredDate: r.last_fired_date,
+});
+
+const REMINDER_COLUMNS = [
+  'id', 'title', 'created_at', 'updated_at', 'due_at', 'local_time', 'tz', 'recurrence_json', 'prealert_min', 'channel',
+  'state', 'repeats', 'next_fire_at', 'late', 'speech_unsafe', 'created_by', 'turn_id', 'task_id', 'last_fired_date',
+] as const;
+
+const reminderValues = (r: ReminderRow): unknown[] => [
+  r.id, cleanText(r.title), r.createdAt, r.updatedAt, r.dueAt, r.localTime, r.tz,
+  r.recurrence ? JSON.stringify(r.recurrence) : null, r.prealertMin, r.channel, r.state, r.repeats, r.nextFireAt,
+  b(r.late), b(r.speechUnsafe), r.createdBy, r.turnId, r.taskId, r.lastFiredDate,
+];
+
+/** Stores a new row (from `newReminder`) and audits it without its title. */
+export function insertReminder(db: Db, row: ReminderRow): ReminderRow {
+  db.raw.transaction(() => {
+    db.raw
+      .prepare(`INSERT INTO reminders (${REMINDER_COLUMNS.join(', ')}) VALUES (${REMINDER_COLUMNS.map(() => '?').join(', ')})`)
+      .run(...reminderValues(row));
+    appendAudit(db, {
+      actor: row.createdBy,
+      action: 'reminder.created',
+      payload: { id: row.id, dueAt: row.dueAt, recurrence: row.recurrence !== null, createdBy: row.createdBy },
+    });
+  })();
+  return getReminder(db, row.id)!;
+}
+
+export function getReminder(db: Db, id: string): ReminderRow | null {
+  const r = db.raw.prepare('SELECT * FROM reminders WHERE id = ?').get(id) as ReminderDbRow | undefined;
+  return r ? toReminder(r) : null;
+}
+
+/** `active`: ringing first, then by due time; `done` and `all`: latest first. */
+export function listReminders(db: Db, status: 'active' | 'done' | 'all', limit: number): ReminderRow[] {
+  const sql = {
+    active: `SELECT * FROM reminders WHERE ${ACTIVE_SQL} ORDER BY state = 'ringing' DESC, due_at, id LIMIT ?`,
+    done: "SELECT * FROM reminders WHERE state IN ('done', 'cancelled') ORDER BY updated_at DESC, id LIMIT ?",
+    all: 'SELECT * FROM reminders ORDER BY due_at DESC, id LIMIT ?',
+  }[status];
+  return (db.raw.prepare(sql).all(limit) as ReminderDbRow[]).map(toReminder);
+}
+
+/** Writes every column of `row` but `id` and `created_at`; false if the id is unknown. */
+export function updateReminder(db: Db, id: string, patch: Partial<Omit<ReminderRow, 'id' | 'createdAt'>>): boolean {
+  const current = getReminder(db, id);
+  if (!current) return false;
+  const values = reminderValues({ ...current, ...patch, id, createdAt: current.createdAt });
+  const cols = REMINDER_COLUMNS.slice(2);
+  db.raw.prepare(`UPDATE reminders SET ${cols.map((c) => `${c} = ?`).join(', ')} WHERE id = ?`).run(...values.slice(2), id);
+  return true;
+}
+
+export function dueReminders(db: Db, nowMs: number): ReminderRow[] {
+  return (
+    db.raw
+      .prepare(`SELECT * FROM reminders WHERE ${ACTIVE_SQL} AND next_fire_at <= ? ORDER BY next_fire_at, id`)
+      .all(nowMs) as ReminderDbRow[]
+  ).map(toReminder);
+}
+
+/** Recurring rows not yet rung whose due time was computed in another zone. */
+export function rezoneCandidates(db: Db, tz: string): ReminderRow[] {
+  return (
+    db.raw
+      .prepare("SELECT * FROM reminders WHERE recurrence_json IS NOT NULL AND state IN ('scheduled', 'prealerted') AND tz != ?")
+      .all(tz) as ReminderDbRow[]
+  ).map(toReminder);
+}
+
+export function nextFireAt(db: Db): number | null {
+  const r = db.raw.prepare(`SELECT MIN(next_fire_at) AS t FROM reminders WHERE ${ACTIVE_SQL}`).get() as { t: number | null };
+  return r.t;
+}
+
+// --- Tasks -------------------------------------------------------------------
+
+export type TaskStatus = 'open' | 'done' | 'deleted';
+
+export interface TaskRow {
+  id: string;
+  title: string;
+  notes: string | null;
+  dueAt: number | null;
+  status: TaskStatus;
+  createdAt: number;
+  updatedAt: number;
+  doneAt: number | null;
+  createdBy: 'user' | 'agent';
+  speechUnsafe: boolean;
+}
+
+interface TaskDbRow {
+  id: string;
+  title: string;
+  notes: string | null;
+  due_at: number | null;
+  status: string;
+  created_at: number;
+  updated_at: number;
+  done_at: number | null;
+  created_by: string;
+  speech_unsafe: number;
+}
+
+const toTask = (t: TaskDbRow): TaskRow => ({
+  id: t.id,
+  title: t.title,
+  notes: t.notes,
+  dueAt: t.due_at,
+  status: t.status as TaskStatus,
+  createdAt: t.created_at,
+  updatedAt: t.updated_at,
+  doneAt: t.done_at,
+  createdBy: t.created_by as TaskRow['createdBy'],
+  speechUnsafe: t.speech_unsafe !== 0,
+});
+
+export function insertTask(
+  db: Db,
+  t: { title: string; notes?: string | null; dueAt?: number | null; createdBy: 'user' | 'agent'; speechUnsafe?: boolean },
+  nowMs: number,
+): TaskRow {
+  const id = randomUUID();
+  db.raw
+    .prepare(
+      "INSERT INTO tasks (id, title, notes, due_at, status, created_at, updated_at, created_by, speech_unsafe) VALUES (?, ?, ?, ?, 'open', ?, ?, ?, ?)",
+    )
+    .run(id, cleanText(t.title), cleanOrNull(t.notes), t.dueAt ?? null, nowMs, nowMs, t.createdBy, b(t.speechUnsafe ?? false));
+  return getTask(db, id)!;
+}
+
+export function getTask(db: Db, id: string): TaskRow | null {
+  const t = db.raw.prepare('SELECT * FROM tasks WHERE id = ?').get(id) as TaskDbRow | undefined;
+  return t ? toTask(t) : null;
+}
+
+/** Undated tasks last; `all` never includes deleted ones. */
+export function listTasks(db: Db, status: 'open' | 'done' | 'all', limit: number): TaskRow[] {
+  const statuses = status === 'all' ? ['open', 'done'] : [status, status];
+  return (
+    db.raw
+      .prepare('SELECT * FROM tasks WHERE status IN (?, ?) ORDER BY due_at IS NULL, due_at, created_at, id LIMIT ?')
+      .all(...statuses, limit) as TaskDbRow[]
+  ).map(toTask);
+}
+
+/** `done_at` follows the status; false if the task is unknown or deleted. */
+export function updateTask(
+  db: Db,
+  id: string,
+  patch: { title?: string; notes?: string | null; dueAt?: number | null; status?: 'open' | 'done' },
+  nowMs: number,
+): boolean {
+  const t = getTask(db, id);
+  if (!t || t.status === 'deleted') return false;
+  const status = patch.status ?? t.status;
+  const doneAt = status === 'done' ? (t.status === 'done' ? t.doneAt : nowMs) : null;
+  db.raw
+    .prepare('UPDATE tasks SET title = ?, notes = ?, due_at = ?, status = ?, done_at = ?, updated_at = ? WHERE id = ?')
+    .run(
+      patch.title === undefined ? t.title : cleanText(patch.title),
+      patch.notes === undefined ? t.notes : cleanOrNull(patch.notes),
+      patch.dueAt === undefined ? t.dueAt : patch.dueAt,
+      status,
+      doneAt,
+      nowMs,
+      id,
+    );
+  return true;
+}
+
+/** Soft delete; the row is purged after the retention. */
+export function deleteTask(db: Db, id: string, nowMs: number): boolean {
+  return db.raw.prepare("UPDATE tasks SET status = 'deleted', updated_at = ? WHERE id = ? AND status != 'deleted'").run(nowMs, id).changes > 0;
+}
+
+// --- Notices -----------------------------------------------------------------
+
+export interface NoticeRow {
+  id: string;
+  source: string;
+  at: number;
+  importance: 'important' | 'normal';
+  title: string;
+  body: string | null;
+  sender: string | null;
+  speechUnsafe: boolean;
+  routed: 'voice' | 'bubble' | 'held' | 'dropped';
+  recapId: string | null;
+}
+
+interface NoticeDbRow {
+  id: string;
+  source: string;
+  at: number;
+  importance: string;
+  title: string;
+  body: string | null;
+  sender: string | null;
+  speech_unsafe: number;
+  routed: string;
+  recap_id: string | null;
+}
+
+const toNotice = (n: NoticeDbRow): NoticeRow => ({
+  id: n.id,
+  source: n.source,
+  at: n.at,
+  importance: n.importance as NoticeRow['importance'],
+  title: n.title,
+  body: n.body,
+  sender: n.sender,
+  speechUnsafe: n.speech_unsafe !== 0,
+  routed: n.routed as NoticeRow['routed'],
+  recapId: n.recap_id,
+});
+
+export function insertNotice(db: Db, n: NoticeRow): void {
+  db.raw
+    .prepare(
+      'INSERT INTO notices (id, source, at, importance, title, body, sender, speech_unsafe, routed, recap_id) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?)',
+    )
+    .run(n.id, n.source, n.at, n.importance, cleanText(n.title), cleanOrNull(n.body), cleanOrNull(n.sender), b(n.speechUnsafe), n.routed, n.recapId);
+}
+
+/** Notices held for the recap since `since`, oldest first. */
+export function heldNotices(db: Db, since: number): NoticeRow[] {
+  return (
+    db.raw.prepare("SELECT * FROM notices WHERE routed = 'held' AND at >= ? ORDER BY at, id").all(since) as NoticeDbRow[]
+  ).map(toNotice);
+}
+
+// --- Rules -------------------------------------------------------------------
+
+export interface RuleRow {
+  id: number;
+  kind: 'mute';
+  source: string | null;
+  senderKey: string | null;
+  category: string | null;
+  createdAt: number;
+  origin: string;
+}
+
+export function insertRule(db: Db, r: Omit<RuleRow, 'id'>): number {
+  const info = db.raw
+    .prepare('INSERT INTO rules (kind, source, sender_key, category, created_at, origin) VALUES (?, ?, ?, ?, ?, ?)')
+    .run(r.kind, r.source, cleanOrNull(r.senderKey), r.category, r.createdAt, r.origin);
+  return Number(info.lastInsertRowid);
+}
+
+export function listRules(db: Db): RuleRow[] {
+  return (
+    db.raw.prepare('SELECT * FROM rules ORDER BY id').all() as {
+      id: number;
+      kind: string;
+      source: string | null;
+      sender_key: string | null;
+      category: string | null;
+      created_at: number;
+      origin: string;
+    }[]
+  ).map((r) => ({
+    id: r.id,
+    kind: r.kind as RuleRow['kind'],
+    source: r.source,
+    senderKey: r.sender_key,
+    category: r.category,
+    createdAt: r.created_at,
+    origin: r.origin,
+  }));
+}
+
+// --- Recaps ------------------------------------------------------------------
+
+export function insertRecap(db: Db, recap: Recap): void {
+  db.raw
+    .prepare('INSERT INTO recaps (id, created_at, since, until, json, spoken) VALUES (?, ?, ?, ?, ?, ?)')
+    .run(recap.id, recap.createdAt, recap.since, recap.until, JSON.stringify(recap), recap.spoken);
+}
+
+export function getRecap(db: Db, id: string): Recap | null {
+  const r = db.raw.prepare('SELECT json FROM recaps WHERE id = ?').get(id) as { json: string } | undefined;
+  return r ? (JSON.parse(r.json) as Recap) : null;
+}
+
+export function lastRecap(db: Db): Recap | null {
+  const r = db.raw.prepare('SELECT json FROM recaps ORDER BY created_at DESC, id DESC LIMIT 1').get() as
+    | { json: string }
+    | undefined;
+  return r ? (JSON.parse(r.json) as Recap) : null;
+}
+
+// --- Sessions ----------------------------------------------------------------
+
+export interface SessionRow {
+  id: number;
+  startedAt: number;
+  reason: string;
+  endedAt: number | null;
+}
+
+export function startSession(db: Db, startedAt: number, reason: string): number {
+  return Number(db.raw.prepare('INSERT INTO sessions (started_at, reason) VALUES (?, ?)').run(startedAt, reason).lastInsertRowid);
+}
+
+export function endSession(db: Db, id: number, endedAt: number): void {
+  db.raw.prepare('UPDATE sessions SET ended_at = ? WHERE id = ? AND ended_at IS NULL').run(endedAt, id);
+}
+
+export function lastSession(db: Db): SessionRow | null {
+  const s = db.raw.prepare('SELECT * FROM sessions ORDER BY id DESC LIMIT 1').get() as
+    | { id: number; started_at: number; reason: string; ended_at: number | null }
+    | undefined;
+  return s ? { id: s.id, startedAt: s.started_at, reason: s.reason, endedAt: s.ended_at } : null;
+}
+
+// --- Retention ---------------------------------------------------------------
+
+/** Removes finished reminders and tasks, notices and recaps older than the 30-day retention. */
+export function purgeExpired(db: Db, nowMs: number): void {
+  const before = nowMs - RETENTION_MS;
+  db.raw.transaction(() => {
+    db.raw.prepare("DELETE FROM reminders WHERE state IN ('done', 'cancelled') AND updated_at < ?").run(before);
+    db.raw.prepare("DELETE FROM tasks WHERE status IN ('done', 'deleted') AND updated_at < ?").run(before);
+    db.raw.prepare('DELETE FROM notices WHERE at < ?').run(before);
+    db.raw.prepare('DELETE FROM recaps WHERE created_at < ?').run(before);
+  })();
+}

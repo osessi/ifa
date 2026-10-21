@@ -62,3 +62,88 @@ export const modelUsage = sqliteTable('model_usage', {
   outputTokens: integer('output_tokens').notNull(),
   costUsd: real('cost_usd'),
 });
+
+// --- Daily life (step 6). Titles, notes and bodies are user or external data: stored here only, never in audit or logs.
+
+/**
+ * `local_time`: wall-clock anchor 'YYYY-MM-DDTHH:mm' (for recurring reminders, the first occurrence);
+ * `tz`: the zone `due_at` was computed in; `last_fired_date`: local date of the last rung or done occurrence,
+ * so a westward zone change never rings the same local date twice.
+ */
+export const reminders = sqliteTable(
+  'reminders',
+  {
+    id: text('id').primaryKey(),
+    title: text('title').notNull(),
+    createdAt: integer('created_at').notNull(),
+    updatedAt: integer('updated_at').notNull(),
+    dueAt: integer('due_at').notNull(),
+    localTime: text('local_time').notNull(),
+    tz: text('tz').notNull(),
+    recurrenceJson: text('recurrence_json'),
+    prealertMin: integer('prealert_min').notNull(),
+    channel: text('channel').notNull(),
+    state: text('state').notNull(),
+    repeats: integer('repeats').notNull().default(0),
+    nextFireAt: integer('next_fire_at'),
+    late: integer('late', { mode: 'boolean' }).notNull().default(false),
+    speechUnsafe: integer('speech_unsafe', { mode: 'boolean' }).notNull().default(false),
+    createdBy: text('created_by').notNull(),
+    turnId: text('turn_id'),
+    taskId: text('task_id'),
+    lastFiredDate: text('last_fired_date'),
+  },
+  (t) => [index('reminders_next_fire_at_idx').on(t.nextFireAt)],
+);
+
+export const tasks = sqliteTable('tasks', {
+  id: text('id').primaryKey(),
+  title: text('title').notNull(),
+  notes: text('notes'),
+  dueAt: integer('due_at'),
+  status: text('status').notNull(),
+  createdAt: integer('created_at').notNull(),
+  updatedAt: integer('updated_at').notNull(),
+  doneAt: integer('done_at'),
+  createdBy: text('created_by').notNull(),
+  speechUnsafe: integer('speech_unsafe', { mode: 'boolean' }).notNull().default(false),
+});
+
+export const notices = sqliteTable('notices', {
+  id: text('id').primaryKey(),
+  source: text('source').notNull(),
+  at: integer('at').notNull(),
+  importance: text('importance').notNull(),
+  title: text('title').notNull(),
+  body: text('body'),
+  sender: text('sender'),
+  speechUnsafe: integer('speech_unsafe', { mode: 'boolean' }).notNull().default(true),
+  routed: text('routed').notNull(),
+  recapId: text('recap_id'),
+});
+
+export const rules = sqliteTable('rules', {
+  id: integer('id').primaryKey({ autoIncrement: true }),
+  kind: text('kind').notNull(),
+  source: text('source'),
+  senderKey: text('sender_key'),
+  category: text('category'),
+  createdAt: integer('created_at').notNull(),
+  origin: text('origin').notNull(),
+});
+
+export const recaps = sqliteTable('recaps', {
+  id: text('id').primaryKey(),
+  createdAt: integer('created_at').notNull(),
+  since: integer('since').notNull(),
+  until: integer('until').notNull(),
+  json: text('json').notNull(),
+  spoken: text('spoken').notNull(),
+});
+
+export const sessions = sqliteTable('sessions', {
+  id: integer('id').primaryKey({ autoIncrement: true }),
+  startedAt: integer('started_at').notNull(),
+  reason: text('reason').notNull(),
+  endedAt: integer('ended_at'),
+});

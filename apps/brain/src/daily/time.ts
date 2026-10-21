@@ -137,6 +137,10 @@ function periodBefore(r: Recurrence, a: Parts, n: number): number {
 
 /** Occurrence instants in order, starting at the period that lies safely before `fromMs` (or `until`, if earlier). */
 function* occurrences(r: Recurrence, anchorLocal: string, fromMs: number, timeZone: string): Generator<number> {
+  // A recurrence that skips the protocol schema (interval 0, weekly without weekdays) would loop forever.
+  if (!Number.isInteger(r.interval) || r.interval < 1 || (r.freq === 'weekly' && !r.byWeekday?.length)) {
+    throw new RangeError('invalid recurrence');
+  }
   const a = parseLocal(anchorLocal);
   const from = Math.min(fromMs, r.until ?? fromMs);
   for (let k = periodBefore(r, a, dayNumber(partsAt(from, timeZone))); ; k++) {

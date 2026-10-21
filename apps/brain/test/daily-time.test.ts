@@ -192,3 +192,17 @@ describe('parseWhen', () => {
     expect(parseWhen({ at: '2026-10-22T15:00' }, now, 'Not/AZone')).toEqual({ ok: false, code: 'invalid' });
   });
 });
+
+describe('recurrence guard', () => {
+  it('invalid_recurrence_throws_instead_of_looping', () => {
+    const bad: Recurrence[] = [
+      { freq: 'daily', interval: 0 },
+      { freq: 'weekly', interval: 1, byWeekday: [] },
+      { freq: 'weekly', interval: 1 } as Recurrence,
+    ];
+    for (const r of bad) {
+      expect(() => nextOccurrence(r, '2026-01-05T09:00', utc('2026-01-06T00:00'), PARIS)).toThrow(RangeError);
+      expect(() => latestOccurrenceAtOrBefore(r, '2026-01-05T09:00', utc('2026-01-06T00:00'), PARIS)).toThrow(RangeError);
+    }
+  });
+});
