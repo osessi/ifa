@@ -2469,6 +2469,17 @@ fn open_url_refuses_denied_and_sensitive_hosts() {
             "{url}"
         );
     }
+    // Account pages take the single sensitive-page path.
+    for url in [
+        "https://myaccount.google.com/security",
+        "https://mail.google.com/mail/u/0/#settings/fwdandpop",
+    ] {
+        assert_eq!(
+            session.open_url(url),
+            Err(ScreenError::PrivacyRefused(PrivacyReason::SensitivePage)),
+            "{url}"
+        );
+    }
     assert!(screen.opener.opened().is_empty());
     session.open_url("https://example.com/").unwrap();
     assert_eq!(screen.opener.opened().len(), 1);
@@ -2572,4 +2583,22 @@ fn open_url_after_interrupt_refused() {
         Err(ScreenError::Interrupted)
     );
     assert!(screen.opener.opened().is_empty());
+}
+
+#[test]
+fn site_keys_use_the_snapshot_page() {
+    let screen = FakeScreen::new();
+    // Focus outside any text field.
+    screen.ax.set_focused(None);
+    let mut session = start(&screen);
+    let k = ScreenAction::Key { keys: "k".into() };
+    let obs = observe(&mut session);
+    let (risk, _, _) = session.classify(obs.snapshot_id, &k).unwrap();
+    assert_eq!(risk, ActionRisk::Consequential);
+    screen
+        .windows
+        .set_url(WebUrl::Url("https://www.youtube.com/watch?v=abc".into()));
+    let obs = observe(&mut session);
+    let (risk, _, _) = session.classify(obs.snapshot_id, &k).unwrap();
+    assert_eq!(risk, ActionRisk::Navigate);
 }

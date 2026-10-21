@@ -17,6 +17,9 @@ describe('screen methods', () => {
     expect(act.safeParse({ ...base, action: noButton }).success).toBe(false);
     expect(act.safeParse({ ...base, action: { kind: 'type', text: 'a'.repeat(2001) } }).success).toBe(false);
     expect(act.safeParse({ ...base, action: { kind: 'type', text: 'a'.repeat(2000) } }).success).toBe(true);
+    const typing = { kind: 'type', text: 'J’arrive' };
+    expect(act.safeParse({ ...base, action: typing, pace: 'human' }).success).toBe(true);
+    expect(act.safeParse({ ...base, action: typing, pace: 'fast' }).success).toBe(false);
     expect(
       act.safeParse({ ...base, action: { kind: 'click', target: { kind: 'point', x: Infinity, y: 1 }, button: 'left', count: 1 } })
         .success,

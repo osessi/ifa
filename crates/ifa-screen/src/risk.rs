@@ -117,7 +117,33 @@ pub const CONSEQUENTIAL_WORDS: &[(&str, &str)] = &[
     ("bin", "delete"),
     ("archiver", "delete"),
     ("archive", "delete"),
+    // Settings and account control (a forwarding address, an OAuth grant).
+    ("enregistrer", "submit"),
+    ("appliquer", "submit"),
+    ("save", "submit"),
+    ("apply", "submit"),
+    ("autoriser", "grant"),
+    ("accorder", "grant"),
+    ("allow", "grant"),
+    ("grant", "grant"),
+    // Reports, blocks and reactions others see.
+    ("signaler", "report"),
+    ("bloquer", "report"),
+    ("quitter le groupe", "report"),
+    ("report", "report"),
+    ("block", "report"),
+    ("leave group", "report"),
+    ("j'aime", "post"),
+    ("like", "post"),
 ];
+
+/// Single keys (format of [`parse_shortcut`]) that only drive a site's player, by host (and
+/// its subdomains): with the focus outside a text field on that host they are navigation;
+/// everywhere else they stay shortcuts of unknown effect.
+pub const SITE_HARMLESS_KEYS: &[(&str, &[&str])] = &[(
+    "youtube.com",
+    &["k", "space", "j", "l", "m", "f", "c", "shift+n", "shift+p"],
+)];
 
 /// Libellés d'une cible de dépôt qui supprime (corbeille, dossier des
 /// éléments supprimés) ou envoie (AirDrop) ce qu'on y glisse, avec le code
@@ -210,7 +236,7 @@ pub enum ActionRisk {
 
 /// Pourquoi une action a reçu son risque. `code` vaut `send`, `submit`,
 /// `post`, `delete`, `buy`, `pay`, `transfer`, `enter_in_field`,
-/// `trash_shortcut`, `shortcut`, `credential`, `open`, `unknown_target`,
+/// `trash_shortcut`, `shortcut`, `credential`, `open`, `unknown_target`, `grant`, `report`,
 /// `suspicious_label` ou `none` ;
 /// `matched` est le mot des listes qui a été reconnu, ou le raccourci en
 /// cause.
@@ -346,12 +372,14 @@ impl ScreenAction {
 /// sur un élément focalisé qui n'est pas un champ, et conséquent quand le
 /// focus est inconnu (le bouton par défaut peut partir). Frappe : voir
 /// [`classify_typing`] ; le risque retenu est le plus grave de ses
-/// composantes.
+/// composantes. `host` : hôte de l'adresse de l'instantané (touches de
+/// [`SITE_HARMLESS_KEYS`]).
 pub fn classify_action(
     a: &ScreenAction,
     target: Option<&AxNode>,
     focused: Option<&AxNode>,
     app: Option<&AppInfo>,
+    host: Option<&str>,
 ) -> (ActionRisk, RiskReason) {
     match a {
         ScreenAction::Click { count, .. } => match target {
@@ -367,7 +395,7 @@ pub fn classify_action(
             None => unknown_target(),
         },
         ScreenAction::Type { text, .. } => classify_typing(text, target, focused, app),
-        ScreenAction::Key { keys } => classify_key(keys, focused, app),
+        ScreenAction::Key { keys } => classify_key(keys, focused, app, host),
         ScreenAction::Drag { .. } => match target {
             Some(n) => classify_drop(n),
             None => unknown_target(),
@@ -581,6 +609,7 @@ fn classify_key(
     keys: &str,
     focus: Option<&AxNode>,
     app: Option<&AppInfo>,
+    host: Option<&str>,
 ) -> (ActionRisk, RiskReason) {
     let Ok(Shortcut { mods, key }) = parse_shortcut(keys) else {
         // Illisible : l'exécution échouera, mais dans le doute on surclasse.
@@ -628,10 +657,17 @@ fn classify_key(
                 | KeyName::PageDown
         );
     if !mods.cmd && !mods.ctrl && !mods.alt {
+        let site_key = !in_text && host.is_some_and(|h| is_site_harmless_key(h, mods, key));
         // Touche seule, ou avec ⇧.
         return match key {
             _ if navigation => (ActionRisk::Navigate, RiskReason::none()),
             KeyName::Char(_) | KeyName::Space if in_text => (ActionRisk::Input, RiskReason::none()),
+            // A player key: Space still presses the focused element.
+            KeyName::Space if site_key => match focus {
+                Some(f) => classify_press(f),
+                None => shortcut(matched),
+            },
+            _ if site_key => (ActionRisk::Navigate, RiskReason::none()),
             // Espace presse l'élément focalisé.
             // Espace hors champ : presse l'élément focalisé, et peut être un
             // raccourci de l'application (à risque égal, la pression, plus
@@ -668,6 +704,16 @@ fn classify_key(
         }
     }
     shortcut(matched)
+}
+
+/// `mods`+`key` is one of the [`SITE_HARMLESS_KEYS`] of `host` (or a parent domain).
+fn is_site_harmless_key(host: &str, mods: crate::input::Modifiers, key: KeyName) -> bool {
+    SITE_HARMLESS_KEYS.iter().any(|(site, keys)| {
+        crate::privacy::host_matches(host, site)
+            && keys
+                .iter()
+                .any(|k| parse_shortcut(k).is_ok_and(|s| s.mods == mods && s.key == key))
+    })
 }
 
 /// Premier mot des listes trouvé dans les libellés de `n`, financier

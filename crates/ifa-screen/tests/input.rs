@@ -575,3 +575,21 @@ fn debug_never_shows_typed_text() {
     let plan = typing_plan("motdepasse", TypingPace::default(), &mut rng()).unwrap();
     assert!(!format!("{plan:?}").contains('m'));
 }
+
+#[test]
+fn human_pace_bounds() {
+    let text = "J'arrive à 15 h, à tout à l'heure !".repeat(4);
+    let plan = typing_plan(&text, TypingPace::HUMAN, &mut rng()).unwrap();
+    let sleeps: Vec<u32> = plan
+        .iter()
+        .filter_map(|e| match e {
+            InputEvent::Sleep(ms) => Some(*ms),
+            _ => None,
+        })
+        .collect();
+    assert!(!sleeps.is_empty());
+    assert!(
+        sleeps.iter().all(|ms| (70..=220).contains(ms)),
+        "{sleeps:?}"
+    );
+}

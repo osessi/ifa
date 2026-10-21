@@ -1524,7 +1524,7 @@ fn only_web_schemes_accepted_when_sites_denied() {
 fn credential_and_history_pages_always_refused() {
     assert_eq!(
         PrivacyReason::SensitivePage.label_fr(),
-        "page de mots de passe ou d'historique"
+        "page de mots de passe, d'historique ou de compte"
     );
     let wins = browser_front(Some("Page"));
     for url in [
@@ -1588,6 +1588,39 @@ fn credential_and_history_pages_always_refused() {
         "https://exemple.org/settings/payments",
         "https://extension.exemple.org/popup.html",
         "https://exemple.org/?u=chrome-extension://abc",
+    ] {
+        assert_eq!(
+            verdict(&wins, Some(&browser()), Some(url), &rules(), SCREEN),
+            allow(vec![], vec![OWN_PID]),
+            "{url}"
+        );
+    }
+}
+
+#[test]
+fn account_pages_refused() {
+    let wins = browser_front(Some("Page"));
+    for url in [
+        "https://myaccount.google.com/security",
+        "https://myaccount.google.com/",
+        "https://MyAccount.Google.com.:443/permissions",
+        "https://mail.google.com/mail/u/0/#settings/fwdandpop",
+        "https://mail.google.com/mail/u/0/#settings",
+        "https://mail.google.com/mail/u/1/?ui=2#Settings/filters",
+        "https://mail.google.com/mail/u/0/#%73ettings/accounts",
+        "view-source:https://myaccount.google.com/security",
+    ] {
+        assert_eq!(
+            verdict(&wins, Some(&browser()), Some(url), &rules(), SCREEN),
+            PrivacyVerdict::Refuse(PrivacyReason::SensitivePage),
+            "{url}"
+        );
+    }
+    for url in [
+        "https://mail.google.com/mail/u/0/#inbox",
+        "https://mail.google.com/mail/u/0/#search/settings",
+        "https://www.google.com/search?q=myaccount.google.com",
+        "https://exemple.org/#settings",
     ] {
         assert_eq!(
             verdict(&wins, Some(&browser()), Some(url), &rules(), SCREEN),

@@ -50,7 +50,8 @@ use crate::input::{
 use crate::interrupt::{ActivityWatch, CancelFlag, WatchGuard};
 use crate::permissions::PermissionProbe;
 use crate::privacy::{
-    privacy_verdict, window_mask, AppAccess, PrivacyRules, PrivacyVerdict, WebUrl, WindowSource,
+    page_host, privacy_verdict, window_mask, AppAccess, PrivacyRules, PrivacyVerdict, WebUrl,
+    WindowSource,
 };
 use crate::risk::{classify_action, classify_drag, ActionRisk, RiskReason, ScreenAction, Target};
 use crate::types::{AppInfo, Permission, PermissionState, Point, PrivacyReason, Rect, WindowInfo};
@@ -184,6 +185,8 @@ pub struct Observation {
     /// À rappeler à [`ScreenSession::act`] ; seul le dernier est valable.
     pub snapshot_id: u64,
     pub app: AppInfo,
+    /// Front window observed (`None`: none found).
+    pub window_id: Option<u32>,
     pub window_title: Option<String>,
     /// Adresse de la page de la fenêtre active, si elle en a une.
     pub url: Option<String>,
@@ -766,6 +769,7 @@ impl ScreenSession {
 
         let id = self.next_id;
         self.next_id += 1;
+        let window_id = window.as_ref().map(|w| w.id);
         self.current = Some(Snapshot {
             id,
             layout_fingerprint,
@@ -782,6 +786,7 @@ impl ScreenSession {
         Ok(Observation {
             snapshot_id: id,
             app,
+            window_id,
             window_title,
             url,
             image,
@@ -905,7 +910,13 @@ impl ScreenSession {
         };
         let (risk, reason) = match a {
             ScreenAction::Drag { .. } => classify_drag(source.as_ref(), target.as_ref()),
-            _ => classify_action(a, target.as_ref(), focused.as_ref(), Some(&snap.app)),
+            _ => classify_action(
+                a,
+                target.as_ref(),
+                focused.as_ref(),
+                Some(&snap.app),
+                page_host(&snap.url).as_deref(),
+            ),
         };
         Ok(Classification {
             risk,
@@ -1197,7 +1208,13 @@ impl ScreenSession {
 
     /// Plan de `a`, après les garde-fous 4 et 5. Aucune action n'a encore
     /// d'effet.
-    fn plan(&mut self, snap: &Snapshot, c: &Checked, a: &ScreenAction) -> Result<Plan> {
+    fn plan(
+        &mut self,
+        snap: &Snapshot,
+        c: &Checked,
+        a: &ScreenAction,
+        pace: TypingPace,
+    ) -> Result<Plan> {
         let mut steps = Vec::new();
         let app_pid = snap.app.pid;
         let focus = match a {
@@ -1231,7 +1248,7 @@ impl ScreenSession {
                 Some(p)
             }
             ScreenAction::Type { text, target } => {
-                let typing = typing_plan(text, TypingPace::default(), &mut self.rng)?;
+                let typing = typing_plan(text, pace, &mut self.rng)?;
                 let p = match target {
                     Some(t) => {
                         let p = self.global_point(snap, t)?;
@@ -1326,10 +1343,21 @@ impl ScreenSession {
         a: &ScreenAction,
         approved: ActionRisk,
     ) -> Result<ActOutcome> {
+        self.act_paced(snapshot_id, a, approved, TypingPace::default())
+    }
+
+    /// [`ScreenSession::act`], typing at `pace` (a `Type` action only).
+    pub fn act_paced(
+        &mut self,
+        snapshot_id: u64,
+        a: &ScreenAction,
+        approved: ActionRisk,
+        pace: TypingPace,
+    ) -> Result<ActOutcome> {
         a.validate()?;
         let checked = self.check_state(snapshot_id)?;
         let snap = self.current.take().ok_or(ScreenError::StaleSnapshot)?;
-        let plan = match self.plan(&snap, &checked, a) {
+        let plan = match self.plan(&snap, &checked, a, pace) {
             Ok(plan) => plan,
             Err(e) => {
                 // Refus sans effet : l'instantané reste valable.
@@ -1381,7 +1409,13 @@ impl ScreenSession {
                 };
                 classify_drag(source.as_ref(), node.as_ref())
             }
-            _ => classify_action(a, node.as_ref(), focused.as_ref(), Some(&snap.app)),
+            _ => classify_action(
+                a,
+                node.as_ref(),
+                focused.as_ref(),
+                Some(&snap.app),
+                page_host(&snap.url).as_deref(),
+            ),
         };
         if risk > approved {
             return Err(ScreenError::StaleSnapshot);
@@ -1393,7 +1427,14 @@ impl ScreenSession {
             let target = &snap.nodes[id as usize];
             let live = self.live_node_at(snap, c, target)?;
             if classified {
-                let (risk, _) = classify_action(a, Some(&live), focused.as_ref(), Some(&snap.app));
+                let host = page_host(&snap.url);
+                let (risk, _) = classify_action(
+                    a,
+                    Some(&live),
+                    focused.as_ref(),
+                    Some(&snap.app),
+                    host.as_deref(),
+                );
                 if risk > approved {
                     return Err(ScreenError::StaleSnapshot);
                 }

@@ -617,6 +617,8 @@ impl CoreApi {
         // The preview of a screen action is the core's alone.
         ev.remove("preview");
         let mut preview = None;
+        // A screen card written by the core may carry the texts Ifa typed.
+        let mut summary_max = protected::TEXT_MAX_CHARS;
         match ev.get("kind").and_then(Value::as_str) {
             // Core-only events: never relayed from the brain.
             Some("confirm_preview" | "fill_request" | "fill_closed" | "screen_input") => return,
@@ -644,6 +646,7 @@ impl CoreApi {
                             if a.tool == "screen.act" {
                                 let d = self.screen.describe_act(a.params, false)?;
                                 preview = d.preview;
+                                summary_max = protected::CARD_TEXT_MAX_CHARS;
                                 // The core's risk, not the brain's.
                                 ev.insert("risk".into(), json!(confirm_risk(d.risk)));
                                 Ok(d.described)
@@ -673,9 +676,12 @@ impl CoreApi {
                 };
                 // Tout texte affiché (résumé du cerveau ou du cœur, nom de l'outil) : sans
                 // caractère invisible ni de contrôle bidirectionnel, et de longueur bornée.
-                for key in ["summary", "tool"] {
+                for (key, max) in [
+                    ("summary", summary_max),
+                    ("tool", protected::TEXT_MAX_CHARS),
+                ] {
                     let text = ev.get(key).and_then(Value::as_str).unwrap_or_default();
-                    let clean = protected::display_text(text, protected::TEXT_MAX_CHARS);
+                    let clean = protected::display_text(text, max);
                     ev.insert(key.into(), Value::String(clean));
                 }
                 if !self.confirms.register(&request_id, digest, Instant::now()) {

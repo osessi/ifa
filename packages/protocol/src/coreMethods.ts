@@ -321,6 +321,8 @@ export const coreMethods = {
         action: screenActionSchema,
         declaredRisk: screenRiskSchema.optional(),
         approval: approval.optional(),
+        /** `human`: type at a person's pace (70–220 ms per grapheme); `type` actions only. */
+        pace: z.literal('human').optional(),
       })
       .strict(),
     result: z.object({ changed: z.boolean(), globalRatio: z.number(), localRatio: z.number().nullable() }),

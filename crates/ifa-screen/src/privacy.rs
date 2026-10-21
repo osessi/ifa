@@ -974,6 +974,18 @@ pub fn host_matches(host: &str, denied: &str) -> bool {
             .is_some_and(|prefix| prefix.ends_with('.'))
 }
 
+/// Host of the single page of `url` (`None`: no page, several pages, unreadable, or not an
+/// `http(s)` page).
+pub(crate) fn page_host(url: &WebUrl) -> Option<String> {
+    match url {
+        WebUrl::Url(u) => match classify_url(u) {
+            Site::Host(h) => Some(h),
+            _ => None,
+        },
+        _ => None,
+    }
+}
+
 /// Why the page at `url` may not be opened: sensitive, or a denied or `Refuse` host
 /// (`None`: allowed). An address with no checkable host is `UnknownSite`.
 pub(crate) fn url_refusal(rules: &PrivacyRules, url: &str) -> Option<PrivacyReason> {
@@ -1099,12 +1111,23 @@ fn url_param(rest: &str) -> Option<String> {
         .filter(|u| !u.is_empty())
 }
 
+/// Google account control pages (forwarding addresses, OAuth grants: classic injection
+/// goals): any page of these hosts (or their subdomains), refused like password pages.
+const SENSITIVE_ACCOUNT_HOSTS: [&str; 1] = ["myaccount.google.com"];
+/// Hosts whose pages are sensitive when the fragment starts with the given route (Gmail
+/// settings: `#settings/fwdandpop`…).
+const SENSITIVE_ACCOUNT_FRAGMENTS: [(&str, &str); 1] = [("mail.google.com", "settings")];
+
 /// Pages de mots de passe, d'historique et d'extensions :
 /// `chrome|brave|edge|vivaldi|opera|arc://password-manager|history|wallet`,
 /// `…://settings/…/passwords|autofill|payments|addresses|passkeys|personalinfo`,
-/// `about:logins`, et toute page d'extension ([`EXTENSION_SCHEMES`]).
+/// `about:logins`, toute page d'extension ([`EXTENSION_SCHEMES`]), and the account pages
+/// ([`is_account_page`]).
 fn is_sensitive_page(url: &str) -> bool {
     let lower = url.to_lowercase();
+    if is_account_page(&lower) {
+        return true;
+    }
     let scheme = lower.split_once(':').map_or("", |(s, _)| s);
     if EXTENSION_SCHEMES.contains(&scheme) {
         return true;
@@ -1124,6 +1147,28 @@ fn is_sensitive_page(url: &str) -> bool {
             && path
                 .split(['/', '?', '#'])
                 .any(|seg| SENSITIVE_SETTINGS.iter().any(|p| seg.starts_with(p))))
+}
+
+/// `http(s)` page of [`SENSITIVE_ACCOUNT_HOSTS`], or of [`SENSITIVE_ACCOUNT_FRAGMENTS`] with
+/// that fragment (percent-decoded first). `lower`: the address in lower case.
+fn is_account_page(lower: &str) -> bool {
+    if !(lower.starts_with("https://") || lower.starts_with("http://")) {
+        return false;
+    }
+    let Some(host) = url_host(lower) else {
+        return false;
+    };
+    if SENSITIVE_ACCOUNT_HOSTS
+        .iter()
+        .any(|h| host_matches(host, h))
+    {
+        return true;
+    }
+    let fragment = lower.split_once('#').map_or("", |(_, f)| f);
+    let fragment = percent_decode(fragment).unwrap_or_else(|| fragment.to_string());
+    SENSITIVE_ACCOUNT_FRAGMENTS
+        .iter()
+        .any(|(h, route)| host_matches(host, h) && fragment.starts_with(route))
 }
 
 /// Décodage `%XX` ; `None` si une séquence est invalide ou si le résultat
