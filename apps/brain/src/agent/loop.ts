@@ -125,6 +125,8 @@ export interface Turn {
   signal: AbortSignal;
   /** Image jointe (à partir de l'étape 4) : rôle `vision`. */
   needsVision?: boolean;
+  /** The text carries external data from this source (an event automation's event): the turn starts tainted. */
+  untrustedSource?: string;
 }
 
 export type TurnStatus = 'done' | 'cancelled' | 'step_limit' | 'error';
@@ -233,6 +235,7 @@ export async function runTurn(turn: Turn, deps: LoopDeps): Promise<TurnResult> {
   });
   // Contamination et données locales du reste de la conversation : reprises par ce tour.
   const taint = TurnTaint.fromHistory(conv.history, loadLocalOnlySources(db));
+  if (turn.untrustedSource !== undefined) taint.absorb({ output: 'untrusted', source: turn.untrustedSource });
   const history = conv.history.map((s) => s.message);
   const timeZone = deps.timeZone ?? Intl.DateTimeFormat().resolvedOptions().timeZone;
   const baseUserContent = userMessageFr(turn.text, now(), timeZone);

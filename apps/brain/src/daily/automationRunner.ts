@@ -15,6 +15,7 @@ import {
   nextRunAt,
   onDue,
 } from './automations.js';
+import { matchEvent, type SystemEvent } from '../triggers/events.js';
 import { QUIET_REPROBE_MS, cardId, type Deliverer } from './notices.js';
 import {
   AUTOMATION_DONE_FR,
@@ -28,6 +29,7 @@ import {
   dueAutomations,
   getAutomation,
   insertRun,
+  listAutomations,
   nextAutomationRunAt,
   pendingRuns,
   runsStartedSince,
@@ -38,6 +40,9 @@ import {
 } from './repo.js';
 
 const DAY = 86_400_000;
+const MIN = 60_000;
+/** Event runs of one automation are at least this far apart (`automations.event_cooldown_min`, 1..1440). */
+export const DEFAULT_EVENT_COOLDOWN_MIN = 10;
 const QUIET_PROBE_TIMEOUT_MS = 5_000;
 
 export interface RunnerDeps {
@@ -61,9 +66,11 @@ interface Queued {
   scheduledAt: number;
   /** Already interrupted once by an owner turn: never retried again. */
   retried: boolean;
+  /** An event automation's run: what happened (memory only). */
+  event?: SystemEvent;
 }
 
-type Reason = 'late' | 'cap' | 'collapsed' | 'timeout' | 'error' | 'owner' | 'deleted' | 'restart';
+type Reason = 'late' | 'cap' | 'collapsed' | 'timeout' | 'error' | 'owner' | 'deleted' | 'restart' | 'cooldown';
 
 /**
  * Runs due automations one at a time, through `AgentService.runScheduled` (owner turns always first), on the
@@ -78,6 +85,8 @@ export class AutomationRunner {
   private readonly retries: (Omit<Queued, 'runId'> & { at: number })[] = [];
   private running: { item: Queued; controller: AbortController; dropped: boolean } | null = null;
   private readonly pausedBy = new Set<'sleep' | 'lock'>();
+  /** Last accepted event per automation, and whether its cooldown already left a `missed` row. */
+  private readonly lastEvent = new Map<string, { at: number; noted: boolean }>();
   private pumping = false;
   private closed = false;
   private quietTimer: ReturnType<typeof setTimeout> | null = null;
@@ -99,7 +108,10 @@ export class AutomationRunner {
   start(): void {
     const { db } = this.deps;
     for (const r of pendingRuns(db)) {
-      if (r.status === 'running') this.finish({ runId: r.id, automationId: r.automationId, scheduledAt: r.scheduledAt, retried: true }, 'interrupted', 'restart', null);
+      const item = { runId: r.id, automationId: r.automationId, scheduledAt: r.scheduledAt, retried: true };
+      if (r.status === 'running') this.finish(item, 'interrupted', 'restart', null);
+      // The event that queued it was in memory only: it never runs without it.
+      else if (getAutomation(db, r.automationId)?.on) this.finish(item, 'missed', 'restart', null);
       else this.queue.push({ runId: r.id, automationId: r.automationId, scheduledAt: r.scheduledAt, retried: false });
     }
     void this.pump();
@@ -153,7 +165,7 @@ export class AutomationRunner {
           }
         }
         for (const r of retries) {
-          const item: Queued = { runId: randomUUID(), automationId: r.automationId, scheduledAt: r.scheduledAt, retried: true };
+          const item: Queued = { runId: randomUUID(), automationId: r.automationId, scheduledAt: r.scheduledAt, retried: true, ...(r.event ? { event: r.event } : {}) };
           insertRun(db, { id: item.runId, automationId: r.automationId, scheduledAt: r.scheduledAt, status: 'queued' });
           queued.push(item);
         }
@@ -167,6 +179,41 @@ export class AutomationRunner {
     this.queue.push(...queued);
     for (const { item, a } of missed) this.card(a, item.runId, 'missed', null);
     if (missed.length > 0 || queued.length > 0) this.deps.changed();
+    void this.pump();
+  }
+
+  /**
+   * Something happened: every active event automation waiting for it (or only `onlyId`) gets a run, at most one per
+   * cooldown (later events dropped, one `missed` row per window). While asleep or locked events are dropped, except
+   * the power ones and the calendar's (`CalendarSoon` decides those); their runs wait for the unlock. Never throws.
+   */
+  onEvent(ev: SystemEvent, onlyId?: string): void {
+    if (this.closed || (this.pausedBy.size > 0 && ev.kind !== 'power' && ev.kind !== 'calendar_soon')) return;
+    const { db } = this.deps;
+    const now = this.deps.now();
+    const raw = this.deps.settings.get('automations.event_cooldown_min');
+    const cooldown = (typeof raw === 'number' && Number.isInteger(raw) && raw >= 1 && raw <= 1440 ? raw : DEFAULT_EVENT_COOLDOWN_MIN) * MIN;
+    let queued = false;
+    try {
+      for (const a of listAutomations(db, 500)) {
+        if (a.state !== 'active' || a.on === null || (onlyId !== undefined && a.id !== onlyId) || !matchEvent(a.on, ev)) continue;
+        const last = this.lastEvent.get(a.id);
+        const item: Queued = { runId: randomUUID(), automationId: a.id, scheduledAt: now, retried: false, event: ev };
+        if (last && now - last.at < cooldown) {
+          if (!last.noted) this.record(item, 'cooldown', now);
+          last.noted = true;
+          continue;
+        }
+        this.lastEvent.set(a.id, { at: now, noted: false });
+        insertRun(db, { id: item.runId, automationId: a.id, scheduledAt: now, status: 'queued' });
+        this.queue.push(item);
+        queued = true;
+      }
+    } catch (e) {
+      log.error('event automations not checked', { error: e instanceof Error ? e.name : 'unknown' });
+      return;
+    }
+    if (queued) this.deps.changed();
     void this.pump();
   }
 
@@ -251,7 +298,14 @@ export class AutomationRunner {
     }, RUN_TIMEOUT_MS);
     let res: ScheduledResult | null = null;
     try {
-      res = await this.agent!.runScheduled({ automationId: a.id, runId: item.runId, title: a.title, instruction: a.instruction, signal: controller.signal });
+      res = await this.agent!.runScheduled({
+        automationId: a.id,
+        runId: item.runId,
+        title: a.title,
+        instruction: a.instruction,
+        signal: controller.signal,
+        ...(item.event ? { event: item.event } : {}),
+      });
     } catch (e) {
       log.warn('automation turn failed', { error: e instanceof Error ? e.name : 'unknown' });
     } finally {
@@ -272,7 +326,7 @@ export class AutomationRunner {
     // The owner came first: one more try later, if still within the catch-up window.
     const retryAt = this.deps.now() + MIN_INTERVAL_MS;
     if (reason === 'owner' && !item.retried && retryAt - item.scheduledAt <= this.catchupMs()) {
-      this.retries.push({ automationId: a.id, scheduledAt: item.scheduledAt, retried: true, at: retryAt });
+      this.retries.push({ automationId: a.id, scheduledAt: item.scheduledAt, retried: true, at: retryAt, ...(item.event ? { event: item.event } : {}) });
       this.deps.rearm();
     } else if (reason !== 'deleted' && !this.closed) this.card(a, item.runId, status, result);
     this.deps.changed();

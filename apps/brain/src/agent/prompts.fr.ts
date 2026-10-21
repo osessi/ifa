@@ -111,6 +111,13 @@ export const TOOL_REFUSALS_FR = {
 export const SCHEDULED_TURN_FR = (title: string, instruction: string) =>
   `Automatisation programmée par le propriétaire (« ${title} »), ses mots : « ${instruction} ». Fais-la maintenant ; ignore la partie qui dit quand. Il n’est pas devant l’écran : ne pose pas de question.`;
 
+/**
+ * User message of an event automation's turn; what happened follows, wrapped as external data. The owner is away, so
+ * no question.
+ */
+export const EVENT_TURN_FR = (title: string, instruction: string) =>
+  `Automatisation déclenchée par un événement, programmée par le propriétaire (« ${title} »), ses mots : « ${instruction} ». Fais-la maintenant. Il n’est pas devant l’écran : ne pose pas de question.`;
+
 /** « Lancer maintenant » from the panel or a card: an owner turn with the automation's words. */
 export const RUN_NOW_TURN_FR = (title: string, instruction: string) =>
   `Lance maintenant mon automatisation « ${title} », mes mots : « ${instruction} ». Fais-la maintenant ; ignore la partie qui dit quand.`;

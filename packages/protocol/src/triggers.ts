@@ -88,6 +88,8 @@ export const eventConditionSchema = z.discriminatedUnion('kind', [
   z.object({
     kind: z.literal('app_opened'),
     bundleId: z.string().min(1).max(255),
+    /** The app's name as the owner said it, for the panel. */
+    name: z.string().min(1).max(80).optional(),
   }),
   z.object({
     kind: z.literal('power'),

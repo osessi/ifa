@@ -30,6 +30,7 @@ import type { RpcServer } from '../rpc/server.js';
 import { moduleToolSpecs, type ModuleConnections } from '../modules/adapter.js';
 import { disabledBuiltinTools } from '../modules/builtin.js';
 import { listModules } from '../modules/store.js';
+import { eventTurn, type SystemEvent } from '../triggers/events.js';
 import { createRegistry, settingsFromDb, type ToolRegistry } from '../tools/registry.js';
 import type { AutomationApi, SettingsReader, ToolDeps } from '../tools/types.js';
 import type { StandingGrant } from '../legba/gate.js';
@@ -116,6 +117,8 @@ export interface ScheduledParams {
   /** The owner's stored words, verbatim. */
   instruction: string;
   signal: AbortSignal;
+  /** An event automation's run: what happened, given to the turn as untrusted data. */
+  event?: SystemEvent;
 }
 
 export interface ScheduledResult {
@@ -341,8 +344,11 @@ export class AgentService {
     this.tail = turn.settled;
     try {
       await this.localChain;
+      const ev = o.event ? eventTurn(o.title, o.instruction, o.event) : null;
       const result = await runTurn(
-        { turnId, text: SCHEDULED_TURN_FR(o.title, o.instruction), trigger: 'schedule', signal: controller.signal },
+        ev
+          ? { turnId, text: ev.text, trigger: 'event', signal: controller.signal, ...(ev.source ? { untrustedSource: ev.source } : {}) }
+          : { turnId, text: SCHEDULED_TURN_FR(o.title, o.instruction), trigger: 'schedule', signal: controller.signal },
         this.loopDeps(turn),
       );
       // Stopped by an owner turn or `close`, not by the runner's own deadline.
