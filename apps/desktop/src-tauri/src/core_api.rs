@@ -82,6 +82,11 @@ pub struct CoreApi {
     voice: OnceLock<VoiceSink>,
     /// The agent's running turn, tracked from its events ("Fa, stop" cancels it).
     turns: Mutex<Turns>,
+    /// An automation's turn (`agent.background`): it may run screen sessions, nothing else of
+    /// the owner's (cards, codes, grants, listening), and nothing of it reaches any window.
+    background: Mutex<Option<String>>,
+    /// Seconds since the owner's last input (`system.presence`); unset: unknown.
+    idle: OnceLock<Arc<dyn ifa_platform::ActivityTracker>>,
     /// Quiet-moment probe (`system.quiet`) and the bundle ids that make a moment quiet.
     signals: Arc<dyn SystemSignals>,
     quiet_apps: RwLock<Vec<String>>,
@@ -358,6 +363,8 @@ impl CoreApi {
             voice: OnceLock::new(),
             turns: Mutex::new(Turns::default()),
             signals: Arc::new(ifa_platform::UnsupportedSignals),
+            background: Mutex::new(None),
+            idle: OnceLock::new(),
             quiet_apps: RwLock::new(default_quiet_apps()),
             listen: Mutex::new(ListenGate::default()),
             screen: Arc::new(ScreenApi::unsupported()),
@@ -524,8 +531,58 @@ impl CoreApi {
     /// The brain is not ready (starting, restarting, failed): its running turn is forgotten.
     pub fn reset_turns(&self) {
         self.turns.lock().unwrap_or_else(|e| e.into_inner()).reset();
+        *self.background.lock().unwrap_or_else(|e| e.into_inner()) = None;
         // No turn survives, so neither does its screen session.
         self.screen.end_current();
+    }
+
+    /// The turn a screen session may start for: the owner's running turn, else an automation's.
+    fn screen_turn(&self) -> Option<String> {
+        self.running_turn().or_else(|| {
+            self.background
+                .lock()
+                .unwrap_or_else(|e| e.into_inner())
+                .clone()
+        })
+    }
+
+    /// `agent.background {turnId, active}`: an automation's turn starts or ends; its end ends its
+    /// screen session. Never relayed.
+    fn on_background_turn(&self, params: &Value) {
+        let (Some(turn), Some(active)) = (
+            params.get("turnId").and_then(Value::as_str),
+            params.get("active").and_then(Value::as_bool),
+        ) else {
+            return;
+        };
+        let mut background = self.background.lock().unwrap_or_else(|e| e.into_inner());
+        if active {
+            *background = Some(turn.to_string());
+        } else if background.as_deref() == Some(turn) {
+            *background = None;
+            drop(background);
+            self.screen.end_turn(turn);
+        }
+    }
+
+    /// Where the owner's idle time comes from (no permission needed); set once.
+    pub fn set_idle_source(&self, tracker: Arc<dyn ifa_platform::ActivityTracker>) {
+        if self.idle.set(tracker).is_err() {
+            log::warn!("idle source already set");
+        }
+    }
+
+    /// `system.presence`: the owner's idle time and whether the Mac is locked or asleep, for
+    /// unattended screen reads. Unknown idle time: refused (the brain then does not read).
+    fn presence(&self) -> Result<Value, InboundError> {
+        let idle = self
+            .idle
+            .get()
+            .and_then(|t| t.idle_seconds())
+            .filter(|s| s.is_finite() && *s >= 0.0)
+            .ok_or_else(|| InboundError::new(PLATFORM_UNSUPPORTED, "idle time unknown"))?;
+        let locked = self.listen_gate().locked();
+        Ok(json!({ "idleMs": (idle * 1000.0) as u64, "locked": locked }))
     }
 
     /// Branche la voix (une seule fois).
@@ -1446,6 +1503,7 @@ impl InboundHandler for CoreApi {
             "secrets.get" => self.secrets_get(params).await,
             "auth.biometric" => self.auth_biometric(params).await,
             "hardware.probe" => self.hardware_probe().await,
+            "system.presence" => self.presence(),
             "system.quiet" => {
                 serde_json::to_value(self.quiet().await?).map_err(|_| InboundError::internal())
             }
@@ -1496,7 +1554,7 @@ impl InboundHandler for CoreApi {
                         m,
                         params,
                         &self.denied_apps,
-                        self.running_turn(),
+                        self.screen_turn(),
                         &self.approvals,
                     )
                     .await
@@ -1508,6 +1566,7 @@ impl InboundHandler for CoreApi {
     fn notify(&self, method: &str, params: Value) {
         match method {
             "agent.event" => self.on_agent_event(params),
+            "agent.background" => self.on_background_turn(&params),
             // Progression d'un téléchargement : aucune donnée sensible, relayée telle quelle.
             "models.local.progress" if params.is_object() => {
                 self.forward(UiEvent::LocalModelProgress, params)
@@ -3541,6 +3600,92 @@ pub(crate) mod tests {
         // Unsupported platform: never quiet.
         let plain = api_with(Arc::new(MemoryVault::new()));
         assert!(!plain.quiet_blocks_listening_now());
+    }
+
+    #[test]
+    fn background_turn_runs_screen_sessions_only_and_is_never_relayed() {
+        let api = api_with(Arc::new(MemoryVault::new()));
+        let ui = Arc::new(Mutex::new(Vec::new()));
+        {
+            let ui = ui.clone();
+            api.set_ui_sink(Box::new(move |_, ev| ui.lock().unwrap().push(ev)));
+        }
+        api.notify(
+            "agent.background",
+            json!({ "turnId": "auto-1", "active": true }),
+        );
+        // A screen session may start for it; it is not the owner's running turn (no card,
+        // code request, grant creation or listening).
+        assert_eq!(api.screen_turn().as_deref(), Some("auto-1"));
+        assert_eq!(api.running_turn(), None);
+        assert!(ui.lock().unwrap().is_empty());
+        // An owner turn takes precedence.
+        api.notify(
+            "agent.event",
+            json!({ "turnId": "t1", "kind": "state", "state": "routing" }),
+        );
+        assert_eq!(api.screen_turn().as_deref(), Some("t1"));
+        api.notify(
+            "agent.event",
+            json!({ "turnId": "t1", "kind": "done", "text": "ok" }),
+        );
+        assert_eq!(api.screen_turn().as_deref(), Some("auto-1"));
+        // Another turn's end changes nothing; its own end clears it, as does a brain restart.
+        api.notify(
+            "agent.background",
+            json!({ "turnId": "auto-2", "active": false }),
+        );
+        assert_eq!(api.screen_turn().as_deref(), Some("auto-1"));
+        api.notify(
+            "agent.background",
+            json!({ "turnId": "auto-1", "active": false }),
+        );
+        assert_eq!(api.screen_turn(), None);
+        api.notify(
+            "agent.background",
+            json!({ "turnId": "auto-3", "active": true }),
+        );
+        api.reset_turns();
+        assert_eq!(api.screen_turn(), None);
+    }
+
+    #[tokio::test]
+    async fn presence_reports_idle_time_and_lock() {
+        struct Idle(Option<f64>);
+        impl ifa_platform::ActivityTracker for Idle {
+            fn start(
+                &self,
+                _: Arc<dyn Fn(ifa_platform::FocusChange) + Send + Sync>,
+                _: ifa_platform::TitleGate,
+            ) -> ifa_platform::Result<Box<dyn ifa_platform::TrackerGuard>> {
+                Err(ifa_platform::PlatformError::Unsupported)
+            }
+            fn idle_seconds(&self) -> Option<f64> {
+                self.0
+            }
+        }
+        // Unknown idle time: refused.
+        let api = api_with(Arc::new(MemoryVault::new()));
+        assert!(api.request("system.presence", json!({})).await.is_err());
+        api.set_idle_source(Arc::new(Idle(None)));
+        assert!(api.request("system.presence", json!({})).await.is_err());
+        let api = api_with(Arc::new(MemoryVault::new()));
+        api.set_idle_source(Arc::new(Idle(Some(90.5))));
+        assert_eq!(
+            api.request("system.presence", json!({})).await.unwrap(),
+            json!({ "idleMs": 90_500, "locked": false })
+        );
+        api.note_power(PowerEvent::Lock);
+        assert_eq!(
+            api.request("system.presence", json!({})).await.unwrap()["locked"],
+            true
+        );
+        api.note_power(PowerEvent::Unlock);
+        api.note_power(PowerEvent::Sleep);
+        assert_eq!(
+            api.request("system.presence", json!({})).await.unwrap()["locked"],
+            true
+        );
     }
 
     #[test]

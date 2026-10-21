@@ -242,6 +242,7 @@ export class AgentService {
       policyOf: settingsPolicyOf(this.settings),
       reader: this.screenReader,
       ...(opts.daily ? { jobs: opts.daily.jobs } : {}),
+      presence: () => opts.server.request('system.presence', {}).catch(() => null),
       // Explicit: a screen action on an automation's turn is never pre-approved by the brain.
       standing: opts.standing ?? (async () => 'none'),
     });
@@ -325,6 +326,8 @@ export class AgentService {
     let done!: () => void;
     turn.settled = new Promise<void>((r) => (done = r));
     this.current = turn;
+    // The core learns the turn for its screen sessions only (nothing reaches a window).
+    this.opts.server.notify('agent.background', { turnId, active: true });
     this.tail = turn.settled;
     try {
       await this.localChain;
@@ -346,6 +349,7 @@ export class AgentService {
       log.warn('automation turn failed:', e instanceof Error ? e.name : 'error');
       return { ...stopped, status: 'failed' };
     } finally {
+      this.opts.server.notify('agent.background', { turnId, active: false });
       o.signal.removeEventListener('abort', onAbort);
       job?.end();
       if (this.current === turn) this.current = null;

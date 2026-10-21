@@ -789,8 +789,12 @@ pub fn run() {
                     brain_notifier(handle.clone()),
                 ),
             );
+            let tracker: Arc<dyn ifa_platform::ActivityTracker> =
+                Arc::from(ifa_platform::default_activity());
+            // Idle time for unattended screen reads (no permission needed).
+            core.set_idle_source(tracker.clone());
             app.manage(Arc::new(activity::Activity::new(
-                Arc::from(ifa_platform::default_activity()),
+                tracker,
                 data_dir.join(activity::FILE_NAME),
                 activity::denied_from(core.clone()),
             )));

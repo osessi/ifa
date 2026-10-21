@@ -236,6 +236,11 @@ export const coreMethods = {
     params: noParams,
     result: quietSignalsSchema,
   },
+  /** The owner's idle time and whether the Mac is locked or asleep (unattended screen reads); unknown → error. */
+  'system.presence': {
+    params: noParams,
+    result: z.object({ idleMs: z.number().int().nonnegative(), locked: z.boolean() }),
+  },
   /** Status read only: never triggers the permission prompt. */
   'calendar.status': {
     params: noParams,

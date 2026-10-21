@@ -444,6 +444,10 @@ export const brainNotifications = {
   'agent.event': {
     params: z.intersection(agentEventSchema, z.object({ turnId: z.string() })),
   },
+  /** An automation's turn starts or ends: the core lets it run screen sessions; nothing of it reaches any window. */
+  'agent.background': {
+    params: z.object({ turnId: z.string().min(1).max(128), active: z.boolean() }).strict(),
+  },
   /** Avancement d'un téléchargement de modèle local (relayé à l'interface). */
   'models.local.progress': {
     params: localDownloadProgressSchema,

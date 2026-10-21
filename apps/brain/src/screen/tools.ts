@@ -133,7 +133,7 @@ export interface ScreenReadOutput {
 }
 
 /** `screen_read`: a model-free, read-only list read, in the owner's turn; its source routes the turn. */
-export function screenReadTool(reader: TaskReader, deps: Pick<ScreenDeps, 'policyOf' | 'now'>, timeZone: () => string): ToolSpec<ReadInput, ScreenReadOutput> {
+export function screenReadTool(reader: TaskReader, deps: Pick<ScreenDeps, 'policyOf' | 'now' | 'presence'>, timeZone: () => string): ToolSpec<ReadInput, ScreenReadOutput> {
   return {
     name: 'screen_read',
     description: SCREEN_READ_DESCRIPTION_FR,
@@ -146,6 +146,10 @@ export function screenReadTool(reader: TaskReader, deps: Pick<ScreenDeps, 'polic
     timeoutMs: 60_000,
     summarize: (i) => SCREEN_READ_FR.card(i.app),
     async run(i, ctx) {
+      // A read on a turn no owner started (ruling): only while the owner is away from an unlocked Mac.
+      if (ownerAbsent(ctx.trigger ?? 'event') && unattendedReadVerdict((await deps.presence?.()) ?? null) !== 'run') {
+        throw new ToolError('owner_absent', TOOL_REFUSALS_FR.owner_absent);
+      }
       let app: CatalogApp | null = null;
       if (i.app) {
         app = catalogApp(i.app);

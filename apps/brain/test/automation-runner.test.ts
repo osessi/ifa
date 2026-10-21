@@ -368,8 +368,14 @@ describe('automation turn', () => {
     expect(card()).toMatchObject({ automationId: a.id, actions: ['open_panel', 'run_now', 'dismiss'] });
     const run = b.ctx.db!.raw.prepare('SELECT status, conversation_id FROM automation_runs').get() as { status: string; conversation_id: string };
     expect(run.status).toBe('waiting_owner');
-    // Nothing of the automation's turn reached the bubble or the speaker.
+    // Nothing of the automation's turn reached the bubble or the speaker; the core only learns
+    // that it started and ended (for its screen sessions).
     expect(b.events).toEqual([]);
+    const background = b.written.filter((m) => m.method === 'agent.background').map((m) => m.params);
+    expect(background).toEqual([
+      { turnId: background[0]!.turnId, active: true },
+      { turnId: background[0]!.turnId, active: false },
+    ]);
     expect(b.written.some((m) => m.method === 'voice.reply' && String(m.params.text).includes('pas pu tout faire'))).toBe(false);
     // Its own conversation, with the schedule trigger; the owner's next turn starts afresh.
     const conv = b.ctx.db!.raw.prepare('SELECT trigger FROM conversations WHERE id = ?').get(run.conversation_id) as { trigger: string };

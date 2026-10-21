@@ -424,9 +424,23 @@ describe('screen_read', () => {
     await expect(tool.run(tool.input.parse({ app: 'YouTube' }), { turnId: 't1', callId: 'c2', signal: never(), taint: { tainted: false, localOnly: false }, conversationId: 'conv' })).rejects.toMatchObject({ code: 'unknown_app' });
   });
 
+  it('unattended_screen_read_follows_presence', async () => {
+    const ctx = { turnId: 'auto-1', callId: 'c1', signal: never(), trigger: 'schedule' as const, taint: { tainted: false, localOnly: false }, conversationId: 'conv' };
+    for (const presence of [null, { idleMs: 600_000, locked: true }, { idleMs: 10_000, locked: false }]) {
+      const { reader, h } = setup(opens(INBOX));
+      const tool = screenReadTool(reader, { ...h.deps, now: () => NOW, presence: async () => presence }, () => TZ);
+      // Unknown, locked, or the owner busy at the Mac: nothing is read, the run waits for the owner.
+      await expect(tool.run(tool.input.parse({ app: 'gmail' }), ctx)).rejects.toMatchObject({ code: 'owner_absent' });
+      expect(callsOf(h, 'screen.session.start')).toEqual([]);
+    }
+    const { reader, h } = setup(opens(INBOX));
+    const tool = screenReadTool(reader, { ...h.deps, now: () => NOW, presence: async () => ({ idleMs: 600_000, locked: false }) }, () => TZ);
+    await expect(tool.run(tool.input.parse({ app: 'gmail' }), ctx)).resolves.toMatchObject({ app: 'Gmail' });
+  });
+
   it('screen_read_in_a_scheduled_turn_queues_normally', async () => {
     const { reader, h } = setup(opens(INBOX));
-    const tool = screenReadTool(reader, { ...h.deps, now: () => NOW }, () => TZ);
+    const tool = screenReadTool(reader, { ...h.deps, now: () => NOW, presence: async () => ({ idleMs: 600_000, locked: false }) }, () => TZ);
     const recap = reader.read('gmail', SINCE, never());
     // No owner trigger (a scheduled or automation turn): no priority, the running recap read goes on.
     const out = tool.run(tool.input.parse({ app: 'gmail' }), { turnId: 'auto-1', callId: 'c1', signal: never(), taint: { tainted: false, localOnly: false }, conversationId: 'conv' });

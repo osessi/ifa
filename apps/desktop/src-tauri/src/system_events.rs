@@ -311,6 +311,11 @@ impl ListenGate {
         }
     }
 
+    /// Locked or asleep, as the system said (unknown at launch: neither).
+    pub fn locked(&self) -> bool {
+        self.locked || self.asleep
+    }
+
     pub fn alert(&mut self, at: Instant) {
         self.alert = Some(at);
     }
