@@ -145,4 +145,15 @@ describe('memory activity', () => {
     expect(b.written.slice(before).filter((m) => !m.method)).toEqual([]);
     expect(rows(b.ctx.db!)[0]).toMatchObject({ app: 'Notes', title: 'Plan' });
   });
+
+  it('notification_drops_only_the_invalid_session', async () => {
+    const b = brain();
+    await ready(b);
+    const now = Date.now();
+    const ok = (app: string) => ({ app, bundleId: `com.example.${app.toLowerCase()}`, title: 'Plan', start: now - 2 * MIN, end: now - MIN });
+    const sessions = [ok('A'), { ...ok('Bad'), title: '😀'.repeat(301) }, ok('C')];
+    b.input.write(JSON.stringify({ jsonrpc: '2.0', method: 'activity.sessions', params: { sessions } }) + '\n');
+    await until(() => rows(b.ctx.db!).length === 2, 'valid sessions stored');
+    expect(rows(b.ctx.db!).map((r) => r.app).sort()).toEqual(['A', 'C']);
+  });
 });

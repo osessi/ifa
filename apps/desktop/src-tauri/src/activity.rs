@@ -30,7 +30,8 @@ const CHUNK: usize = 100;
 const MAX_ENTRIES: usize = 200;
 const MAX_ENTRY_CHARS: usize = 128;
 
-/// The part of the filter the owner edits.
+/// The part of the filter the owner edits. The built-in never-list (password managers, private
+/// browsing, bank titles) always applies too: removing an entry here never re-enables it.
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(rename_all = "camelCase", deny_unknown_fields)]
 pub struct ActivityFilter {
@@ -133,7 +134,7 @@ impl Activity {
             tracker,
             state: Mutex::new(Tracking {
                 filter: load(&file),
-                aggregator: SessionAggregator::default(),
+                aggregator: SessionAggregator::new(TrackFilter::defaults()),
                 outbox: VecDeque::new(),
                 guard: None,
             }),
@@ -187,30 +188,40 @@ impl Activity {
     }
 
     /// Feeds one change; true when a session was queued. Without a usable filter or denied
-    /// list nothing is kept (closed by default).
+    /// list nothing is kept (closed by default), not even a session opened meanwhile.
     fn on_change(&self, change: FocusChange) -> bool {
         let denied = (self.denied)();
         let mut state = self.state();
         let usable = match (&state.filter, denied) {
             (Some(f), Some(denied)) => {
-                state.aggregator.filter = TrackFilter {
-                    never_bundle_ids: f.never_bundle_ids.clone(),
-                    never_title_patterns: f.never_title_patterns.clone(),
-                    denied_bundle_ids: denied,
-                };
+                // The built-in never-list is a floor: the owner's file only adds to it.
+                let mut filter = TrackFilter::defaults();
+                filter
+                    .never_bundle_ids
+                    .extend(f.never_bundle_ids.iter().cloned());
+                filter
+                    .never_title_patterns
+                    .extend(f.never_title_patterns.iter().cloned());
+                filter.denied_bundle_ids = denied;
+                state.aggregator.filter = filter;
                 true
             }
             _ => false,
         };
-        match state.aggregator.push(change) {
-            Some(session) if usable => {
+        let closed = state.aggregator.push(change);
+        if !usable {
+            state.aggregator.discard();
+            return false;
+        }
+        match closed {
+            Some(session) => {
                 if state.outbox.len() >= MAX_BUFFERED {
                     state.outbox.pop_front();
                 }
                 state.outbox.push_back(session);
                 true
             }
-            _ => false,
+            None => false,
         }
     }
 
@@ -506,6 +517,61 @@ mod tests {
         assert_eq!(activity.filter(), None);
         tracker.session(0, "com.apple.Notes");
         assert!(activity.take_chunk().is_empty());
+    }
+
+    #[tokio::test]
+    async fn built_in_never_list_is_a_floor() {
+        let dir = tempfile::tempdir().unwrap();
+        let (activity, tracker, _) = setup(dir.path().join(FILE_NAME), Some(vec![]));
+        activity
+            .set_filter(ActivityFilter {
+                never_bundle_ids: vec![],
+                never_title_patterns: vec![],
+            })
+            .await
+            .unwrap();
+        tracker.session(0, "com.bitwarden.desktop");
+        tracker.play(FocusChange::Focus {
+            at_ms: 20_000,
+            app: "Brave".into(),
+            bundle_id: "com.brave.Browser".into(),
+            title: Some("Incognito".into()),
+        });
+        tracker.play(FocusChange::Idle { at_ms: 60_000 });
+        assert!(activity.take_chunk().is_empty());
+        // Other apps are still tracked.
+        tracker.session(80_000, "com.apple.Notes");
+        assert_eq!(activity.take_chunk().len(), 1);
+    }
+
+    #[test]
+    fn session_opened_while_unusable_is_never_kept() {
+        let dir = tempfile::tempdir().unwrap();
+        let denied: Arc<Mutex<Option<Vec<String>>>> = Arc::new(Mutex::new(None));
+        let d = denied.clone();
+        let tracker = Arc::new(FakeTracker::default());
+        let activity = Arc::new(Activity::new(
+            tracker.clone(),
+            dir.path().join(FILE_NAME),
+            Arc::new(move || d.lock().unwrap().clone()),
+        ));
+        activity.start(Arc::new(|| {})).unwrap();
+        tracker.play(FocusChange::Focus {
+            at_ms: 0,
+            app: "Safari".into(),
+            bundle_id: "com.apple.Safari".into(),
+            title: Some("Navigation privée".into()),
+        });
+        tracker.play(FocusChange::Title {
+            at_ms: 30_000,
+            title: Some("Recherche".into()),
+        });
+        *denied.lock().unwrap() = Some(vec![]);
+        tracker.play(FocusChange::Idle { at_ms: 60_000 });
+        assert!(activity.take_chunk().is_empty());
+        // Once usable, new sessions are kept again.
+        tracker.session(70_000, "com.apple.Notes");
+        assert_eq!(activity.take_chunk().len(), 1);
     }
 
     #[test]

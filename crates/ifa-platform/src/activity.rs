@@ -127,13 +127,24 @@ fn is_format(c: char) -> bool {
         | '\u{E0001}' | '\u{E0020}'..='\u{E007F}')
 }
 
-/// Without control/format characters, trimmed, at most `max` characters; `None` when empty.
+/// At most `max` UTF-16 units (how the protocol counts), cut on a character boundary.
+fn take_utf16(s: &str, max: usize) -> String {
+    let mut units = 0;
+    s.chars()
+        .take_while(|c| {
+            units += c.len_utf16();
+            units <= max
+        })
+        .collect()
+}
+
+/// Without control/format characters, trimmed, at most `max` UTF-16 units; `None` when empty.
 fn clean(s: &str, max: usize) -> Option<String> {
     let kept: String = s
         .chars()
         .filter(|&c| !c.is_control() && !is_format(c))
         .collect();
-    let out: String = kept.trim().chars().take(max).collect();
+    let out = take_utf16(kept.trim(), max);
     let out = out.trim_end().to_string();
     (!out.is_empty()).then_some(out)
 }
@@ -194,7 +205,7 @@ impl SessionAggregator {
                 self.open = clean(&app, APP_MAX_CHARS).map(|app| Open {
                     blocked: self.filter.blocks_title(title.as_deref()),
                     app,
-                    bundle_id: bundle_id.chars().take(BUNDLE_ID_MAX_CHARS).collect(),
+                    bundle_id: take_utf16(&bundle_id, BUNDLE_ID_MAX_CHARS),
                     title,
                     start: at_ms,
                     title_at: at_ms,
@@ -452,6 +463,22 @@ mod tests {
         // An app without a usable name is not tracked.
         a.push(focus(0, "\u{200B}", "com.example.x", None));
         assert_eq!(a.push(FocusChange::Idle { at_ms: 60_000 }), None);
+    }
+
+    #[test]
+    fn emoji_titles_stay_within_protocol_bounds() {
+        let mut a = agg();
+        let title = format!("a{}", "😀".repeat(400));
+        let app = "🎵".repeat(200);
+        let bundle = format!("com.example.{}", "é".repeat(300));
+        a.push(focus(0, &app, &bundle, Some(&title)));
+        let s = a.push(FocusChange::Idle { at_ms: 60_000 }).unwrap();
+        let t = s.title.unwrap();
+        // The protocol counts UTF-16 units; never cut inside a surrogate pair.
+        assert_eq!(t.encode_utf16().count(), 299);
+        assert!(t.starts_with('a') && t.ends_with('😀'));
+        assert_eq!(s.app.encode_utf16().count(), 128);
+        assert!(s.bundle_id.encode_utf16().count() <= 255);
     }
 
     #[test]

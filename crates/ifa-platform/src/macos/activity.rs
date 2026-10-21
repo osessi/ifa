@@ -1,5 +1,5 @@
 //! macOS activity tracker. App switches, sleep and session changes come from `NSWorkspace`
-//! notifications; window titles come from Accessibility, read only when the permission is
+//! notifications, screen lock from distributed notifications; window titles come from Accessibility, read only when the permission is
 //! already granted (`AXIsProcessTrusted`, which never prompts). No timer, no polling.
 //!
 //! Threading: every observer runs on the main queue, and the Accessibility observer lives on
@@ -24,7 +24,10 @@ use objc2_app_kit::{
     NSWorkspaceScreensDidSleepNotification, NSWorkspaceScreensDidWakeNotification,
     NSWorkspaceSessionDidBecomeActiveNotification, NSWorkspaceSessionDidResignActiveNotification,
 };
-use objc2_foundation::{NSBundle, NSNotification, NSNotificationName, NSOperationQueue};
+use objc2_foundation::{
+    ns_string, NSBundle, NSDistributedNotificationCenter, NSNotification, NSNotificationCenter,
+    NSNotificationName, NSOperationQueue,
+};
 
 use crate::{ActivityTracker, FocusChange, Result, TrackerGuard};
 
@@ -66,6 +69,12 @@ fn now_ms() -> u64 {
         .duration_since(UNIX_EPOCH)
         .map(|d| d.as_millis() as u64)
         .unwrap_or(0)
+}
+
+/// Runs code called by macOS: a panic must not unwind into Objective-C or C frames (the
+/// default hook has already reported it).
+fn guarded(f: impl FnOnce()) {
+    let _ = std::panic::catch_unwind(std::panic::AssertUnwindSafe(f));
 }
 
 fn ax_trusted() -> bool {
@@ -146,6 +155,8 @@ impl AxWatch {
     /// Title of the app's focused window.
     fn title(&self) -> Option<String> {
         let window = Self::copy_attribute(self.app.as_CFTypeRef(), "AXFocusedWindow")?;
+        // SAFETY: `window` is a live AX element; the timeout is per element, not inherited.
+        unsafe { AXUIElementSetMessagingTimeout(window.as_CFTypeRef(), AX_TIMEOUT_SECS) };
         Self::copy_attribute(window.as_CFTypeRef(), "AXTitle")?
             .downcast::<CFString>()
             .map(|s| s.to_string())
@@ -155,13 +166,15 @@ impl AxWatch {
 struct Inner {
     sink: Arc<dyn Fn(FocusChange) + Send + Sync>,
     active: AtomicBool,
+    /// Screen locked: nothing is tracked until it unlocks (a wake behind the lock is ignored).
+    locked: AtomicBool,
     own_bundle_id: Option<String>,
     ax: Mutex<Option<AxWatch>>,
 }
 
 impl Inner {
     fn on_activate(self: &Arc<Self>) {
-        if !self.active.load(Ordering::SeqCst) {
+        if !self.active.load(Ordering::SeqCst) || self.locked.load(Ordering::SeqCst) {
             return;
         }
         let front = NSWorkspace::sharedWorkspace().frontmostApplication();
@@ -173,9 +186,11 @@ impl Inner {
             .map(|s| s.to_string())
             .unwrap_or_default();
         let app = front.localizedName().map(|s| s.to_string());
-        // Ifa itself is not tracked: time spent in it closes the previous session.
-        let Some(app) = app.filter(|_| self.own_bundle_id.as_deref() != Some(bundle_id.as_str()))
-        else {
+        // Ifa itself is not tracked (by pid too: a dev build has no bundle id): time spent in
+        // it closes the previous session.
+        let is_self = front.processIdentifier() == std::process::id() as libc::pid_t
+            || self.own_bundle_id.as_deref() == Some(bundle_id.as_str());
+        let Some(app) = app.filter(|_| !is_self) else {
             return self.on_idle();
         };
         let watch = if ax_trusted() {
@@ -224,16 +239,18 @@ unsafe extern "C" fn on_ax_event(
     // SAFETY: `refcon` points to the `Inner` kept alive by the guard or by the teardown block,
     // which removes this observer (on the main thread, like this callback) before letting go.
     if let Some(inner) = unsafe { (refcon as *const Inner).as_ref() } {
-        inner.on_title();
+        guarded(|| inner.on_title());
     }
 }
 
 /// Real tracker.
 pub struct MacActivity;
 
+type ObserverToken = Retained<ProtocolObject<dyn NSObjectProtocol>>;
+
 struct MacGuard {
     inner: Arc<Inner>,
-    tokens: Vec<Retained<ProtocolObject<dyn NSObjectProtocol>>>,
+    tokens: Vec<(Retained<NSNotificationCenter>, ObserverToken)>,
 }
 
 // SAFETY: the tokens are only passed back to `NSNotificationCenter::removeObserver`, which is
@@ -245,14 +262,13 @@ impl TrackerGuard for MacGuard {}
 impl Drop for MacGuard {
     fn drop(&mut self) {
         self.inner.active.store(false, Ordering::SeqCst);
-        let center = NSWorkspace::sharedWorkspace().notificationCenter();
-        for token in &self.tokens {
+        for (center, token) in &self.tokens {
             // SAFETY: tokens returned by this center's `addObserverForName…`.
             unsafe { center.removeObserver(token.as_ref()) };
         }
         let inner = self.inner.clone();
         let teardown = RcBlock::new(move || {
-            inner.ax.lock().unwrap_or_else(|e| e.into_inner()).take();
+            guarded(|| drop(inner.ax.lock().unwrap_or_else(|e| e.into_inner()).take()));
         });
         // SAFETY: the block only touches thread-safe state and runs on the main thread.
         unsafe { NSOperationQueue::mainQueue().addOperationWithBlock(&teardown) };
@@ -264,45 +280,88 @@ impl ActivityTracker for MacActivity {
         let inner = Arc::new(Inner {
             sink,
             active: AtomicBool::new(true),
+            locked: AtomicBool::new(false),
             own_bundle_id: NSBundle::mainBundle()
                 .bundleIdentifier()
                 .map(|s| s.to_string()),
             ax: Mutex::new(None),
         });
-        let center = NSWorkspace::sharedWorkspace().notificationCenter();
+        let workspace = NSWorkspace::sharedWorkspace().notificationCenter();
+        let distributed = Retained::into_super(NSDistributedNotificationCenter::defaultCenter());
         let queue = NSOperationQueue::mainQueue();
-        let observe = |name: &NSNotificationName, idle: bool| {
+        #[derive(Clone, Copy)]
+        enum On {
+            Activate,
+            Idle,
+            Lock,
+            Unlock,
+        }
+        let observe = |center: &Retained<NSNotificationCenter>, name: &NSNotificationName, on| {
             let inner = inner.clone();
             let block = RcBlock::new(move |_: NonNull<NSNotification>| {
-                if idle {
-                    inner.on_idle()
-                } else {
-                    inner.on_activate()
-                }
+                guarded(|| match on {
+                    On::Activate => inner.on_activate(),
+                    On::Idle => inner.on_idle(),
+                    On::Lock => {
+                        inner.locked.store(true, Ordering::SeqCst);
+                        inner.on_idle()
+                    }
+                    On::Unlock => {
+                        inner.locked.store(false, Ordering::SeqCst);
+                        inner.on_activate()
+                    }
+                })
             });
             // SAFETY: the block captures only `Send + Sync` state and runs on the main queue.
-            unsafe {
+            let token = unsafe {
                 center.addObserverForName_object_queue_usingBlock(
                     Some(name),
                     None,
                     Some(&queue),
                     &block,
                 )
-            }
+            };
+            (center.clone(), token)
         };
         // SAFETY: reading AppKit's notification name constants.
         let tokens = unsafe {
             vec![
-                observe(NSWorkspaceDidActivateApplicationNotification, false),
-                observe(NSWorkspaceScreensDidWakeNotification, false),
-                observe(NSWorkspaceSessionDidBecomeActiveNotification, false),
-                observe(NSWorkspaceScreensDidSleepNotification, true),
-                observe(NSWorkspaceSessionDidResignActiveNotification, true),
+                observe(
+                    &workspace,
+                    NSWorkspaceDidActivateApplicationNotification,
+                    On::Activate,
+                ),
+                observe(
+                    &workspace,
+                    NSWorkspaceScreensDidWakeNotification,
+                    On::Activate,
+                ),
+                observe(
+                    &workspace,
+                    NSWorkspaceSessionDidBecomeActiveNotification,
+                    On::Activate,
+                ),
+                observe(&workspace, NSWorkspaceScreensDidSleepNotification, On::Idle),
+                observe(
+                    &workspace,
+                    NSWorkspaceSessionDidResignActiveNotification,
+                    On::Idle,
+                ),
+                observe(
+                    &distributed,
+                    ns_string!("com.apple.screenIsLocked"),
+                    On::Lock,
+                ),
+                observe(
+                    &distributed,
+                    ns_string!("com.apple.screenIsUnlocked"),
+                    On::Unlock,
+                ),
             ]
         };
         // The app already in front when tracking starts.
         let first = inner.clone();
-        let block = RcBlock::new(move || first.on_activate());
+        let block = RcBlock::new(move || guarded(|| first.on_activate()));
         // SAFETY: as above.
         unsafe { queue.addOperationWithBlock(&block) };
         Ok(Box::new(MacGuard { inner, tokens }))
@@ -313,6 +372,17 @@ impl ActivityTracker for MacActivity {
 mod tests {
     use super::*;
     use crate::{SessionAggregator, TrackFilter};
+
+    #[test]
+    fn guarded_swallows_a_panic() {
+        let hook = std::panic::take_hook();
+        std::panic::set_hook(Box::new(|_| {}));
+        guarded(|| panic!("boom"));
+        std::panic::set_hook(hook);
+        let mut ran = false;
+        guarded(|| ran = true);
+        assert!(ran);
+    }
 
     /// Owner only, on the main thread so the main queue runs:
     /// `cargo test -p ifa-platform owner_tracks_real_switches -- --ignored --test-threads=1 --nocapture`,

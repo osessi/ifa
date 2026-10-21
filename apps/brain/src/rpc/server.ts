@@ -14,6 +14,7 @@ import {
   type JsonRpcId,
   type MethodName,
   type NotificationName,
+  activitySessionSchema,
 } from '@ifa/protocol';
 import { log } from '../log.js';
 
@@ -37,6 +38,18 @@ const isKnownNotification = (name: string): name is NotificationName =>
   Object.hasOwn(notifications, name);
 
 const isKnownMethod = (name: string): name is MethodName => Object.hasOwn(methods, name);
+
+/** Activity sessions are checked one by one: one bad session never sinks the batch. */
+function parseNotification(method: NotificationName, params: unknown) {
+  const schema = notifications[method].params;
+  const parsed = schema.safeParse(params);
+  if (parsed.success || method !== 'activity.sessions') return parsed;
+  const sessions = (params as { sessions?: unknown } | null)?.sessions;
+  if (!Array.isArray(sessions)) return parsed;
+  const kept = sessions.filter((s) => activitySessionSchema.safeParse(s).success);
+  log.warn(`activity.sessions: ${sessions.length - kept.length} invalid session(s) dropped`);
+  return schema.safeParse({ ...(params as object), sessions: kept });
+}
 
 /** Thrown by a handler to return a specific JSON-RPC error code to the client. */
 export class RpcError extends Error {
@@ -263,7 +276,7 @@ export class RpcServer {
     // Notification entrante typée (cœur → cerveau).
     if (isNotification && isKnownNotification(method)) {
       const subscribers = this.notificationHandlers.get(method);
-      const parsed = notifications[method].params.safeParse(m.params);
+      const parsed = parseNotification(method, m.params);
       if (!subscribers || !parsed.success) return;
       // Un abonné en échec n'empêche pas les suivants.
       for (const onNotification of subscribers) {
