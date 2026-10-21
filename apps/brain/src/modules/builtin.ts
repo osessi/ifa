@@ -11,6 +11,13 @@ export const BUILTIN_MODULES: readonly { id: string; tools: readonly string[] }[
   { id: 'memory', tools: ['memory_forget', 'memory_remember', 'memory_search'] },
   { id: 'music', tools: ['media_control', 'music_play'] },
   { id: 'weather', tools: ['weather_get'] },
+  {
+    id: 'reminders',
+    tools: ['reminder_change', 'reminder_create', 'reminder_done', 'reminder_list', 'task_add', 'task_done', 'task_list', 'task_remove'],
+  },
+  { id: 'automations', tools: ['automation_create', 'automation_delete', 'automation_list', 'automation_pause'] },
+  { id: 'calendar', tools: ['calendar_events'] },
+  { id: 'recap', tools: ['recap_mute', 'recap_now'] },
 ];
 
 /** Tools of the built-in modules listed in the `modules.disabled` setting (unknown ids ignored). */
