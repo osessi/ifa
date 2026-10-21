@@ -234,6 +234,19 @@ describe('agent RPC', () => {
     expect(ofTurn(b, t2).at(-1)).toMatchObject({ kind: 'done', text: 'Deux.' });
   });
 
+  it('system_timezone_sets_the_process_zone', async () => {
+    const b = brain({ cloud: {} });
+    await ready(b);
+    const before = process.env.TZ;
+    try {
+      b.input.write(JSON.stringify({ jsonrpc: '2.0', method: 'system.timezone', params: { tz: 'Asia/Tokyo', at: 1 } }) + '\n');
+      await until(() => process.env.TZ === 'Asia/Tokyo', 'zone adopted');
+    } finally {
+      if (before === undefined) delete process.env.TZ;
+      else process.env.TZ = before;
+    }
+  });
+
   it('turn_failure_becomes_error_event', async () => {
     const b = brain({ cloud: { [DEEPSEEK]: new FakeModel([say('jamais')]) } });
     await ready(b);

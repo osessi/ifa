@@ -13,6 +13,8 @@ import { CATALOG } from './models/catalog.js';
 import { applyPreset } from './models/roles.js';
 import { usageSummary } from './models/usage.js';
 import { SecretStore } from './secrets/store.js';
+import { adoptTimeZone } from './daily/time.js';
+import { log } from './log.js';
 
 export interface BrainContext {
   db: Db | null;
@@ -46,6 +48,10 @@ export function registerHandlers(server: RpcServer, version: string, deps: Handl
   const keys = new SecretStore(server);
   // Après l'invalidation du `SecretStore` (abonné le premier) : clients reconstruits.
   server.onNotification('secrets.changed', () => ctx.agent?.secretChanged());
+  // Reminders follow the new zone once the daily service reconciles (Task 10 hooks in here).
+  server.onNotification('system.timezone', ({ tz }) => {
+    if (!adoptTimeZone(tz)) log.warn('unknown time zone ignored');
+  });
   const agent = (): AgentService => {
     if (!ctx.agent) throw new RpcError(ErrorCode.NotInitialized, 'Brain not initialized');
     return ctx.agent;

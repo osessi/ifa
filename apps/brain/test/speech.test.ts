@@ -7,7 +7,7 @@ import { migrate } from 'drizzle-orm/better-sqlite3/migrator';
 import { describe, expect, it } from 'vitest';
 import { SPOKEN_UNTRUSTED_REPLY_FR } from '../src/agent/prompts.fr.js';
 import { spokenReply } from '../src/agent/service.js';
-import { SPEECH_SAFE_SOURCES, speakTemplate, speakable } from '../src/legba/speech.js';
+import { SPEECH_SAFE_SOURCES, speak, speakTemplate, speakable } from '../src/legba/speech.js';
 import { TurnTaint } from '../src/legba/untrusted.js';
 import { useTempDir } from './helpers.js';
 
@@ -103,6 +103,19 @@ describe('migration 0004', () => {
       { tainted: 0, speech_unsafe: 0 },
     ]);
     raw.close();
+  });
+});
+
+describe('speak', () => {
+  it('passes_listen_after_only_when_asked', () => {
+    const sent: unknown[] = [];
+    const server = { notify: (method: string, params: unknown) => sent.push([method, params]) } as never;
+    speak(server, speakTemplate('Bonjour.').text);
+    speak(server, speakTemplate('C’est fait ?').text, { listenAfter: true });
+    expect(sent).toEqual([
+      ['voice.reply', { text: 'Bonjour.' }],
+      ['voice.reply', { text: 'C’est fait ?', listenAfter: true }],
+    ]);
   });
 });
 

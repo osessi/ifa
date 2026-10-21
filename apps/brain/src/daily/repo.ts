@@ -324,6 +324,10 @@ export function insertNotice(db: Db, n: NoticeRow): void {
     .run(n.id, n.source, n.at, n.importance, cleanText(n.title), cleanOrNull(n.body), cleanOrNull(n.sender), b(n.speechUnsafe), n.routed, n.recapId);
 }
 
+export function setNoticeRouted(db: Db, id: string, routed: NoticeRow['routed']): void {
+  db.raw.prepare('UPDATE notices SET routed = ? WHERE id = ?').run(routed, id);
+}
+
 /** Notices held for the recap since `since`, oldest first. */
 export function heldNotices(db: Db, since: number): NoticeRow[] {
   return (

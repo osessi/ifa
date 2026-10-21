@@ -35,9 +35,9 @@ export function speakTemplate(text: string): Spoken {
 }
 
 /** Asks the core to speak (`voice.reply`), bounded to the protocol's size limit: the only way out to the speaker. */
-export function speak(server: Pick<RpcServer, 'notify'>, text: SpokenText): void {
+export function speak(server: Pick<RpcServer, 'notify'>, text: SpokenText, opts: { listenAfter?: boolean } = {}): void {
   const spoken = spokenText(text);
-  if (spoken) server.notify('voice.reply', { text: spoken });
+  if (spoken) server.notify('voice.reply', { text: spoken, ...(opts.listenAfter ? { listenAfter: true } : {}) });
 }
 
 /**

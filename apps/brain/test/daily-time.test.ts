@@ -1,6 +1,6 @@
 import type { Recurrence } from '@ifa/protocol';
 import { describe, expect, it } from 'vitest';
-import { epochToLocal, latestOccurrenceAtOrBefore, localToEpoch, nextOccurrence, parseWhen } from '../src/daily/time.js';
+import { adoptTimeZone, epochToLocal, latestOccurrenceAtOrBefore, localToEpoch, nextOccurrence, parseWhen } from '../src/daily/time.js';
 
 const PARIS = 'Europe/Paris';
 const NY = 'America/New_York';
@@ -203,6 +203,21 @@ describe('recurrence guard', () => {
     for (const r of bad) {
       expect(() => nextOccurrence(r, '2026-01-05T09:00', utc('2026-01-06T00:00'), PARIS)).toThrow(RangeError);
       expect(() => latestOccurrenceAtOrBefore(r, '2026-01-05T09:00', utc('2026-01-06T00:00'), PARIS)).toThrow(RangeError);
+    }
+  });
+});
+
+describe('adoptTimeZone', () => {
+  it('sets_the_process_zone_and_refuses_unknown_ones', () => {
+    const before = process.env.TZ;
+    try {
+      expect(adoptTimeZone('Asia/Tokyo')).toBe(true);
+      expect(Intl.DateTimeFormat().resolvedOptions().timeZone).toBe('Asia/Tokyo');
+      expect(adoptTimeZone('Mars/Olympus_Mons')).toBe(false);
+      expect(process.env.TZ).toBe('Asia/Tokyo');
+    } finally {
+      if (before === undefined) delete process.env.TZ;
+      else process.env.TZ = before;
     }
   });
 });

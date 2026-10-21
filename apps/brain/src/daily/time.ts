@@ -188,3 +188,17 @@ export function parseWhen(input: { at: string }, now: Date, timeZone: string): P
   if (ms > limit.getTime()) return { ok: false, code: 'too_far' };
   return { ok: true, ms, local: epochToLocal(ms, timeZone) };
 }
+
+/**
+ * Makes `tz` the process zone (`system.timezone`); false, and nothing changes, for a zone Intl does not know
+ * (Node would silently fall back to UTC). Assigning `process.env.TZ` resets V8's zone cache.
+ */
+export function adoptTimeZone(tz: string): boolean {
+  try {
+    formatter(tz);
+  } catch {
+    return false;
+  }
+  process.env.TZ = tz;
+  return true;
+}
