@@ -47,6 +47,8 @@
       "label": "Rechercher un réglage",
       "placeholder": "Rechercher",
       "results": "Réglages trouvés",
+      "count": "{n} réglages trouvés",
+      "countOne": "1 réglage trouvé",
       "none": "Aucun réglage ne correspond.",
       "noneHint": "Essayez un autre mot, par exemple « clé » ou « micro »."
     },

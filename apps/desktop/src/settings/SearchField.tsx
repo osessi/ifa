@@ -1,5 +1,6 @@
 import { useState, type KeyboardEvent, type ReactNode, type Ref } from 'react';
 import fr from '../i18n/fr.json';
+import { fmt } from '../i18n/format';
 import { Icon } from '../ui/Icon';
 import { searchSettings, type SettingEntry } from './searchIndex';
 
@@ -44,6 +45,9 @@ export function SearchField({ inputRef, onChoose, children }: Props) {
         <input
           ref={inputRef}
           type="search"
+          role="combobox"
+          aria-expanded={searching}
+          aria-autocomplete="list"
           value={query}
           placeholder={fr.settings.search.placeholder}
           aria-label={fr.settings.search.label}
@@ -58,6 +62,9 @@ export function SearchField({ inputRef, onChoose, children }: Props) {
           onKeyDown={onKeyDown}
         />
       </div>
+      <p className="visually-hidden" role="status">
+        {!searching || results.length === 0 ? '' : results.length === 1 ? fr.settings.search.countOne : fmt(fr.settings.search.count, { n: results.length })}
+      </p>
       {!searching ? (
         children
       ) : results.length === 0 ? (

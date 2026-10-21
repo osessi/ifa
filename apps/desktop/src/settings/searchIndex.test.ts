@@ -20,6 +20,25 @@ describe('settings search', () => {
     expect(searchSettings('micro').some((e) => e.section === 'voice')).toBe(true);
   });
 
+  it('search_understands_everyday_french', () => {
+    const cases: [string, string][] = [
+      ['clef', 'models.keys'],
+      ['les clés', 'models.keys'],
+      ['api key', 'models.keys'],
+      ['microphone', 'voice.pack'],
+      ['le micro', 'voice.pack'],
+      ['permissions', 'screen.permissions'],
+      ['mots de passe', 'screen.credentials'],
+      ['password', 'screen.credentials'],
+      ['coûts', 'models.cost'],
+      ['raccourcis clavier', 'triggers.text_shortcut'],
+      ['démarrer', 'general.autostart'],
+    ];
+    for (const [query, id] of cases) expect(searchSettings(query).map((e) => e.id), query).toContain(id);
+    // A query of stop words alone finds nothing.
+    expect(searchSettings('le de la')).toEqual([]);
+  });
+
   it('search_ranks_label_first', () => {
     const index = [
       entry('models.hint', 'Autre chose', { hint: 'Une clé quelque part' }),

@@ -74,7 +74,10 @@ describe('settings shell', () => {
       await act(async () => undefined);
       unmount();
     }
-    expect(calls.filter((c) => /request|prompt|enroll_start|pick/.test(c))).toEqual([]);
+    // Allowlist: opening a section only reads; anything that can prompt runs on a click.
+    const readOnly = /^(settings_get|\w+_status|\w+_get|\w+_list\w*|models_catalog|models_local_library|memory_stats|usage_summary|screen_permissions|voice_list_voices|a11y_prefs)$/;
+    expect(calls.length).toBeGreaterThan(0);
+    expect(calls.filter((c) => !readOnly.test(c))).toEqual([]);
   });
 
   it('sidebar_arrow_keys', () => {
@@ -101,11 +104,17 @@ describe('settings shell', () => {
 
   it('search shows results as a listbox and choosing one opens its section', async () => {
     render(<SettingsShell />);
-    const field = screen.getByRole('searchbox');
+    const field = screen.getByRole('combobox', { name: 'Rechercher un réglage' });
+    expect(field.getAttribute('aria-expanded')).toBe('false');
     fireEvent.keyDown(window, { key: 'f', metaKey: true });
     expect(document.activeElement).toBe(field);
     fireEvent.change(field, { target: { value: 'cle api' } });
     expect(screen.queryByRole('tablist')).toBeNull();
+    expect(field.getAttribute('aria-expanded')).toBe('true');
+    expect(field.getAttribute('aria-autocomplete')).toBe('list');
+    expect(field.getAttribute('aria-controls')).toBe(screen.getByRole('listbox').id);
+    const n = screen.getAllByRole('option').length;
+    expect(screen.getAllByRole('status').map((s) => s.textContent)).toContain(n === 1 ? '1 réglage trouvé' : `${n} réglages trouvés`);
     const first = screen.getAllByRole('option')[0]!;
     expect(first.textContent).toContain('Clé');
     expect(field.getAttribute('aria-activedescendant')).toBe(first.id);
@@ -116,7 +125,7 @@ describe('settings shell', () => {
 
   it('search with no match says so; Escape clears', () => {
     render(<SettingsShell />);
-    const field = screen.getByRole('searchbox');
+    const field = screen.getByRole('combobox');
     fireEvent.change(field, { target: { value: 'zzzz' } });
     screen.getByText('Aucun réglage ne correspond.');
     fireEvent.keyDown(field, { key: 'Escape' });
