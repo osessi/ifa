@@ -273,7 +273,12 @@ pub fn bubble_hide(window: WebviewWindow) -> Result<(), String> {
 
 /// Fenêtre des réglages, créée à la première ouverture (décrite dans `tauri.conf.json`).
 pub fn open_settings(app: &AppHandle) -> Result<(), String> {
-    let window = match app.get_webview_window(SETTINGS_LABEL) {
+    open_configured(app, SETTINGS_LABEL)
+}
+
+/// Shows and focuses a window described in `tauri.conf.json`, created on first opening.
+pub fn open_configured(app: &AppHandle, label: &str) -> Result<(), String> {
+    let window = match app.get_webview_window(label) {
         Some(w) => w,
         None => {
             let config = app
@@ -281,8 +286,8 @@ pub fn open_settings(app: &AppHandle) -> Result<(), String> {
                 .app
                 .windows
                 .iter()
-                .find(|w| w.label == SETTINGS_LABEL)
-                .ok_or("fenêtre des réglages non décrite")?
+                .find(|w| w.label == label)
+                .ok_or("window not described")?
                 .clone();
             WebviewWindowBuilder::from_config(app, &config)
                 .and_then(|b| b.build())

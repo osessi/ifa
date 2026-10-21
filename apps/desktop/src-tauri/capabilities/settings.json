@@ -40,6 +40,9 @@
     "allow-voice-set-ptt-shortcut",
     "allow-voice-open-enroll",
     "allow-voice-open-mic-settings",
+    "allow-activity-set-enabled",
+    "allow-activity-filter-get",
+    "allow-activity-filter-set",
     "allow-screen-permissions",
     "allow-screen-request-permission",
     "allow-screen-open-settings",
@@ -47,6 +50,9 @@
     "allow-denied-sites-set",
     "allow-credential-set",
     "allow-credential-delete",
-    "allow-credentials-list"
+    "allow-credentials-list",
+    "allow-memory-open",
+    "allow-memory-stats",
+    "allow-memory-lock-set"
   ]
 }

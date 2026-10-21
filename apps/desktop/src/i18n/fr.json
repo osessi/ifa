@@ -10,7 +10,12 @@
       "error": "Ifa a rencontré une erreur",
       "offline": "Ifa démarre ou redémarre"
     },
-    "hint": "Clic droit : réglages"
+    "hint": "Clic droit : menu",
+    "menu": {
+      "settings": "Réglages…",
+      "memory": "Ma mémoire…"
+    },
+    "memoryRefused": "Mémoire non déverrouillée"
   },
   "settings": {
     "autostart": {
@@ -97,7 +102,8 @@
       "voice": "Voix",
       "general": "Général",
       "screen": "Contrôle de la machine",
-      "security": "Sécurité"
+      "security": "Sécurité",
+      "memory": "Mémoire"
     },
     "loading": "Chargement…",
     "brainUnavailable": "Ifa démarre : les réglages seront disponibles dans un instant.",
@@ -434,5 +440,185 @@
       "enroll": "Ifa — Enregistrer ma voix"
     },
     "reenrollReason": "remplacer votre empreinte vocale"
+  },
+  "memory": {
+    "pressure": {
+      "disk": "Le disque est presque plein : il reste {free} de libre.",
+      "database": "La mémoire d’Ifa dépasse la taille prévue : {db} sur {max}.",
+      "critical": "Libère de la place pour qu’Ifa continue à apprendre.",
+      "condensing": "Ifa raccourcit ses plus vieux souvenirs, sans toucher à l’essentiel.",
+      "stalled": "Ifa ne peut plus libérer de place : il ne garde plus le détail des conversations, seulement l’essentiel. Libère de la place.",
+      "relieved": "Il y a de nouveau assez de place : la mémoire reprend normalement."
+    },
+    "window": "Ma mémoire",
+    "unknownDate": "date inconnue",
+    "today": "Aujourd’hui",
+    "yesterday": "Hier",
+    "validity": {
+      "since": "depuis {from}",
+      "between": "de {from} à {to}",
+      "until": "jusqu’en {to}"
+    },
+    "confidence": {
+      "sure": "sûr",
+      "probable": "probable",
+      "uncertain": "incertain"
+    },
+    "confirm": {
+      "prefix": "Supprimer définitivement",
+      "suffix": "Cette action est irréversible.",
+      "and": "et",
+      "episodes": [
+        "{n} souvenir",
+        "{n} souvenirs"
+      ],
+      "facts": [
+        "{n} fait",
+        "{n} faits"
+      ],
+      "entities": [
+        "{n} personne ou sujet",
+        "{n} personnes ou sujets"
+      ],
+      "summaries": [
+        "{n} résumé",
+        "{n} résumés"
+      ],
+      "activityDays": [
+        "l’activité d’{n} jour",
+        "l’activité de {n} jours"
+      ],
+      "title": "Supprimer définitivement ?",
+      "delete": "Supprimer",
+      "cancel": "Annuler"
+    },
+    "tabs": {
+      "journal": "Journal",
+      "facts": "Faits",
+      "entities": "Personnes et sujets",
+      "activity": "Activité",
+      "summaries": "Résumés"
+    },
+    "search": "Rechercher dans ma mémoire",
+    "searchEmpty": "Aucun souvenir ne correspond.",
+    "export": "Exporter…",
+    "exportActivity": "Inclure l’activité",
+    "exported": "Mémoire exportée : {episodes} souvenirs, {facts} faits, {entities} personnes et sujets, {summaries} résumés, {activity} sessions d’activité.",
+    "exportFailed": "L’export n’a pas abouti.",
+    "graph": "Voir en 3D",
+    "graphSoon": "Bientôt : la vue en 3D de ta mémoire.",
+    "localOnly": "reste sur cet ordinateur",
+    "pinned": "épinglé",
+    "pin": "Épingler",
+    "unpin": "Désépingler",
+    "delete": "Supprimer…",
+    "edit": "Modifier",
+    "save": "Enregistrer",
+    "cancel": "Annuler",
+    "details": "Détails",
+    "hide": "Masquer",
+    "more": "Plus ancien",
+    "empty": "Rien pour l’instant.",
+    "loadFailed": "Impossible de lire la mémoire.",
+    "showHistory": "afficher l’historique",
+    "superseded": "remplacé",
+    "sources": [
+      "d’après {n} souvenir",
+      "d’après {n} souvenirs"
+    ],
+    "statement": "Énoncé",
+    "validFrom": "Depuis le",
+    "validTo": "Jusqu’au",
+    "aliases": "Aussi appelé : {aliases}",
+    "merge": {
+      "title": "Est-ce la même personne ?",
+      "merge": "Fusionner",
+      "reject": "Ce n’est pas la même personne"
+    },
+    "kinds": {
+      "person": "personne",
+      "organization": "organisation",
+      "project": "projet",
+      "topic": "sujet",
+      "place": "lieu",
+      "file": "fichier",
+      "site": "site",
+      "app": "application",
+      "event": "événement",
+      "other": "autre"
+    },
+    "periods": {
+      "day": "Journée du {start}",
+      "week": "Semaine du {start} au {end}"
+    },
+    "summaryOfDay": "Résumé de la journée",
+    "activity": {
+      "total": "{time} devant l’écran",
+      "none": "Aucune activité enregistrée.",
+      "deleteDay": "Supprimer cette journée…"
+    },
+    "locked": {
+      "title": "Ta mémoire est verrouillée",
+      "hint": "Déverrouille-la avec Touch ID ou ton mot de passe.",
+      "unlock": "Déverrouiller",
+      "refused": "Déverrouillage refusé."
+    },
+    "settings": {
+      "enabled": "Mémoire activée",
+      "extraction": "Analyse des souvenirs",
+      "extractionModes": {
+        "auto": "Automatique",
+        "local": "Sur cet ordinateur seulement"
+      },
+      "dailyAt": "Résumé du soir",
+      "weeklyDay": "Résumé de la semaine le",
+      "weekdays": [
+        "dimanche",
+        "lundi",
+        "mardi",
+        "mercredi",
+        "jeudi",
+        "vendredi",
+        "samedi"
+      ],
+      "keepFull": "Garder le texte complet des anciens souvenirs",
+      "compactAfter": "Alléger les souvenirs de plus de … jours",
+      "size": "Taille de la mémoire : {size}",
+      "growth": "Croissance : {d30} sur 30 jours, {d90} sur 90 jours",
+      "growthUnknown": "inconnue",
+      "autoRecall": "Rappel automatique",
+      "autoRecallHint": "Ifa se souvient tout seul de ce qui compte pour ta demande",
+      "autoRecallItems": "Nombre de souvenirs rappelés",
+      "activity": "Suivi d’activité",
+      "activityHint": "Ifa note le temps passé dans chaque application. Ces données restent toujours sur cet ordinateur.",
+      "retention": "Garder l’activité pendant (jours)",
+      "neverTitle": "Jamais suivies",
+      "neverHint": "Une application par ligne (identifiant, par exemple com.exemple.app).",
+      "neverTitles": "Fenêtres jamais suivies (un mot du titre par ligne)",
+      "floor": "Toujours exclues (gestionnaires de mots de passe, navigation privée) :",
+      "filterUnavailable": "Liste illisible : par sécurité, rien n’est suivi.",
+      "lock": "Verrouiller la vue mémoire",
+      "lockHint": "Touch ID ou ton mot de passe avant d’afficher ta mémoire.",
+      "pressureTitle": "Espace disque",
+      "minFree": "Me prévenir sous (Go libres)",
+      "condense": "En dernier recours, raccourcir les plus vieux souvenirs",
+      "embedding": "Recherche par le sens",
+      "embeddingStates": {
+        "absent": "modèle absent",
+        "idle": "prêt (en veille)",
+        "loading": "chargement",
+        "ready": "prêt"
+      },
+      "embeddingModes": {
+        "hybrid": "par le sens et par les mots",
+        "fts_only": "par les mots seulement"
+      },
+      "download": "Télécharger",
+      "downloading": "Téléchargement…",
+      "counts": "{episodes} souvenirs, {facts} faits, {entities} personnes et sujets, {summaries} résumés",
+      "pending": "{n} en attente d’analyse",
+      "open": "Ouvrir ma mémoire",
+      "invalid": "Valeur hors limites."
+    }
   }
 }

@@ -41,6 +41,8 @@ export interface HarnessOptions {
   core?: Record<string, (params: Record<string, unknown>) => unknown>;
   onConfirm?: (ev: ConfirmEvent, h: Harness) => ConfirmReply;
   now?: () => Date;
+  /** Registers the memory tools over the harness database (FTS only, no vector index). */
+  memory?: boolean;
   /** Registers the screen tools (`computer_use`, `screen_look`). */
   screen?: boolean;
 }
@@ -61,6 +63,8 @@ export interface Harness {
   broker: ConfirmBroker;
   run(text: string, over?: Partial<Turn>): Promise<TurnResult>;
   kinds(): string[];
+  /** Reasons passed to the memory worker's `kick` by the memory tools. */
+  kicks: string[];
 }
 
 let turnSeq = 0;
@@ -75,6 +79,7 @@ export function agentHarness(opts: HarnessOptions): Harness {
   const keyRequests: string[] = [];
   const created: Omit<CloudModelConfig, 'apiKey'>[] = [];
   const fetchCalls: string[] = [];
+  const kicks: string[] = [];
 
   const defaults: Record<string, (params: Record<string, unknown>) => unknown> = {
     'system.open': () => ({ ok: true, revealed: false }),
@@ -140,6 +145,7 @@ export function agentHarness(opts: HarnessOptions): Harness {
       now,
       timeZone: 'Africa/Porto-Novo',
       home,
+      ...(opts.memory ? { memory: { db, index: null, embedder: () => null, kick: (r: string) => void kicks.push(r) } } : {}),
     },
     opts.screen
       ? {
@@ -194,6 +200,7 @@ export function agentHarness(opts: HarnessOptions): Harness {
         { turnId: `tour-${++turnSeq}`, text, trigger: 'text', signal: new AbortController().signal, ...over },
         deps,
       ),
+    kicks,
     kinds: () => events.map((e) => (e.kind === 'state' ? `state ${e.state}` : e.kind)),
   };
   return harness;

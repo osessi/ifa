@@ -73,15 +73,29 @@ export function auditArgs(input: unknown): unknown {
   }
 }
 
+/** Arguments as audited; `redacted` (content tools, `ToolSpec.redactArgs`): their length only. */
+const toolArgs = (input: unknown, redacted?: boolean) =>
+  redacted ? { redacted: true, length: (JSON.stringify(input) ?? '').length } : auditArgs(input);
+
 export type DecisionKind = 'allow' | 'confirm' | 'biometric' | 'deny';
 
 /** Avant de demander un clic ou la biométrie : la demande est journalisée même si rien ne suit. */
 export function auditRequest(
   db: Db,
-  r: { turnId: string; callId: string; tool: string; risk: Risk; decision: 'confirm' | 'biometric'; trigger: string; tainted: boolean; input: unknown },
+  r: {
+    turnId: string;
+    callId: string;
+    tool: string;
+    risk: Risk;
+    decision: 'confirm' | 'biometric';
+    trigger: string;
+    tainted: boolean;
+    input: unknown;
+    redactArgs?: boolean;
+  },
 ): void {
-  const { input, ...rest } = r;
-  appendAudit(db, { actor: 'agent', action: 'tool.request', payload: { ...rest, args: auditArgs(input) } });
+  const { input, redactArgs, ...rest } = r;
+  appendAudit(db, { actor: 'agent', action: 'tool.request', payload: { ...rest, args: toolArgs(input, redactArgs) } });
 }
 export type DecisionOutcome = 'approved' | 'refused' | 'timeout' | 'unavailable' | 'error';
 
@@ -98,10 +112,11 @@ export function auditDecision(
     trigger: string;
     tainted: boolean;
     input: unknown;
+    redactArgs?: boolean;
   },
 ): void {
-  const { input, ...rest } = d;
-  appendAudit(db, { actor: 'agent', action: 'tool.decision', payload: { ...rest, args: auditArgs(input) } });
+  const { input, redactArgs, ...rest } = d;
+  appendAudit(db, { actor: 'agent', action: 'tool.decision', payload: { ...rest, args: toolArgs(input, redactArgs) } });
 }
 
 export type ResultStatus = 'ok' | 'error' | 'denied' | 'refused' | 'timeout';

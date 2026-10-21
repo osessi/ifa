@@ -55,9 +55,28 @@ export interface LoadedModel {
   deathCounts?(): boolean | null;
 }
 
+export interface LoadEmbeddingOptions {
+  modelPath: string;
+  gpu: 'metal' | false;
+  gpuLayers: 'auto' | 0;
+  contextSize: number;
+  threads: number;
+}
+
+/** Embedding model loaded in its own worker process. */
+export interface LoadedEmbedding {
+  /** One raw vector per text (at most 32 texts of at most 4 000 characters). */
+  embed(texts: string[], signal?: AbortSignal): Promise<Float32Array[]>;
+  dispose(): Promise<void>;
+  /** Same meaning as on `LoadedModel`. */
+  alive?(): boolean;
+  deathCounts?(): boolean | null;
+}
+
 /** Moteur du modèle local (processus séparé ; tests : faux `LlamaChat`, aucun modèle chargé). */
 export interface LlamaBackend {
   load(opts: LoadOptions): Promise<LoadedModel>;
+  loadEmbedding?(opts: LoadEmbeddingOptions): Promise<LoadedEmbedding>;
 }
 
 /**

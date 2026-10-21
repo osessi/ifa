@@ -31,10 +31,10 @@ interface MessageRow {
   local_only: number;
 }
 
-/** Enregistre un message et avance `last_at` de la conversation, en une transaction. */
-export function appendMessage(db: Db, conversationId: string, stored: StoredMessage): void {
-  db.raw.transaction(() => {
-    db.raw
+/** Enregistre un message et avance `last_at` de la conversation, en une transaction ; rend l'id du message. */
+export function appendMessage(db: Db, conversationId: string, stored: StoredMessage): number {
+  return db.raw.transaction(() => {
+    const { lastInsertRowid } = db.raw
       .prepare('INSERT INTO messages (conversation_id, ts, role, content_json, tainted, local_only) VALUES (?, ?, ?, ?, ?, ?)')
       .run(
         conversationId,
@@ -45,6 +45,15 @@ export function appendMessage(db: Db, conversationId: string, stored: StoredMess
         stored.localOnly ? 1 : 0,
       );
     db.raw.prepare('UPDATE conversations SET last_at = MAX(last_at, ?) WHERE id = ?').run(stored.ts, conversationId);
+    return Number(lastInsertRowid);
+  })();
+}
+
+/** The memories auto recall put into stored message `messageId` (see `stripForgottenRecalls`). */
+export function recordRecalls(db: Db, messageId: number, items: { kind: string; id: string; line: string }[]): void {
+  const insert = db.raw.prepare('INSERT OR IGNORE INTO message_recalls (message_id, kind, ref_id, line) VALUES (?, ?, ?, ?)');
+  db.raw.transaction(() => {
+    for (const r of items) insert.run(messageId, r.kind, r.id, r.line);
   })();
 }
 
@@ -69,7 +78,11 @@ export function recentHistory(db: Db, conversationId: string, now: number): Stor
   if (!conv || !isFresh(conv.last_at, now)) return null;
   const rows = db.raw
     .prepare(
-      'SELECT ts, content_json, tainted, local_only FROM messages WHERE conversation_id = ? ORDER BY id DESC LIMIT ?',
+      // A turn being forgotten (grace period) leaves the history at once.
+      `SELECT ts, content_json, tainted, local_only FROM messages m WHERE conversation_id = ?
+         AND NOT EXISTS (SELECT 1 FROM episodes e WHERE e.conversation_id = m.conversation_id AND e.forget_at IS NOT NULL
+           AND m.id BETWEEN e.first_message_id AND e.last_message_id)
+       ORDER BY id DESC LIMIT ?`,
     )
     .all(conversationId, HISTORY_MAX_MESSAGES) as MessageRow[];
   const stored = rows.reverse().flatMap((row): StoredMessage[] => {

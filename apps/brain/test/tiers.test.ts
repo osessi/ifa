@@ -204,8 +204,11 @@ describe('banc d’essai', () => {
     expect(simple.length).toBeGreaterThanOrEqual(20);
     expect(cases.filter((c) => c.route === 'general').length).toBeGreaterThanOrEqual(10);
     expect(cases.filter((c) => c.route === 'complex').length).toBeGreaterThanOrEqual(10);
-    const names = createRegistry({ core: { request: async () => ({}) } as never, fetch, settings: { get: () => null }, now: () => new Date() }).names();
+    const base = { core: { request: async () => ({}) } as never, fetch, settings: { get: () => null }, now: () => new Date() };
+    const names = createRegistry(base).names();
     for (const name of names) expect(simple.some((c) => c.tool === name), name).toBe(true);
-    for (const c of simple) expect(names).toContain(c.tool);
-  });
+    // Cases may also use the memory tools (screen_time…); the database is never opened here.
+    const all = createRegistry({ ...base, memory: { db: {} as never, index: null, embedder: () => null, kick: () => {} } }).names();
+    for (const c of simple) expect(all).toContain(c.tool);
+  }, 30_000);
 });

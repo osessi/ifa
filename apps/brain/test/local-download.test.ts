@@ -186,7 +186,7 @@ describe('LocalModelStore', () => {
     const hf = fakeHf();
     const { s } = store(hf.fetch);
     const library = s.library(hw, { profile: 'auto', override: null });
-    expect(library.map((m) => m.id)).toEqual(['tiny-q4km']);
+    expect(library.filter((m) => m.group !== 'embedding').map((m) => m.id)).toEqual(['tiny-q4km']);
     expect(library[0]).toMatchObject({ installed: false, download: null, source: 'recommended', recommended: false });
     expect(s.installed()).toEqual([]);
     expect(hf.seen).toEqual([]);

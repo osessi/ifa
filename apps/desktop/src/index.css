@@ -746,3 +746,120 @@ textarea {
   color: inherit;
   font: inherit;
 }
+
+/* Memory window (provisional; final polish in step 10). Opaque: the window has no vibrancy. */
+.memory {
+  display: flex;
+  flex-direction: column;
+  height: 100%;
+  background: Canvas;
+}
+
+.mem-toolbar {
+  flex: none;
+  display: flex;
+  align-items: center;
+  gap: 8px;
+  padding: 10px 20px;
+  border-bottom: 0.5px solid var(--line);
+}
+
+.mem-toolbar input[type='search'] {
+  padding: 4px 8px;
+  border: 0.5px solid var(--line);
+  border-radius: 6px;
+  background: var(--field);
+}
+
+.memory > .note {
+  margin: 8px 20px 0;
+}
+
+/* Memory text is the owner's (or a model's): one direction per paragraph, never mixed into the UI. */
+.mem-text {
+  unicode-bidi: plaintext;
+  white-space: pre-wrap;
+  overflow-wrap: anywhere;
+}
+
+.mem-row {
+  padding: 6px 0;
+  border-bottom: 0.5px solid var(--line);
+}
+
+.mem-row-head {
+  display: flex;
+  align-items: baseline;
+  gap: 6px;
+}
+
+.mem-row-head .tag {
+  margin-left: 0;
+}
+
+.mem-title {
+  min-width: 0;
+}
+
+.mem-time {
+  flex: none;
+  color: var(--text-2);
+  font-variant-numeric: tabular-nums;
+}
+
+.mem-detail {
+  margin: 6px 0 2px 46px;
+}
+
+.mem-summary {
+  margin: 0 0 6px;
+  padding: 6px 8px;
+  border-radius: 6px;
+  background: var(--fill);
+}
+
+.mem-edit {
+  display: flex;
+  flex-direction: column;
+  gap: 4px;
+}
+
+.mem-apps .mem-row-head {
+  padding: 2px 0;
+}
+
+.mem-locked {
+  display: flex;
+  flex-direction: column;
+  align-items: center;
+  justify-content: center;
+  gap: 8px;
+  height: 100%;
+}
+
+.mem-locked h2 {
+  margin: 0;
+  font-size: 15px;
+}
+
+.mem-overlay {
+  position: fixed;
+  inset: 0;
+  display: flex;
+  align-items: center;
+  justify-content: center;
+  background: rgba(0, 0, 0, 0.25);
+}
+
+.mem-dialog {
+  max-width: 380px;
+  padding: 16px 18px;
+  border-radius: 10px;
+  background: Canvas;
+  box-shadow: 0 8px 30px rgba(0, 0, 0, 0.25);
+}
+
+.mem-dialog h3 {
+  margin: 0 0 6px;
+  font-size: 13px;
+}

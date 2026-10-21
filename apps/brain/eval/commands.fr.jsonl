@@ -40,3 +40,6 @@
 {"text":"Écris une nouvelle de science-fiction d'environ mille mots sur une ville flottante","route":"complex"}
 {"text":"Rédige un contrat de prestation de services type avec toutes les clauses importantes expliquées","route":"complex"}
 {"text":"Résume les causes, le déroulement et les conséquences de la révolution industrielle, puis compare-la à la révolution numérique","route":"complex"}
+{"text":"Combien de temps j'ai passé sur Safari aujourd'hui ?","route":"simple","tool":"screen_time","args":{"day":"today","app":"Safari"}}
+{"text":"Quel est mon temps d'écran cette semaine ?","route":"simple","tool":"screen_time","args":{"when":"cette semaine"}}
+{"text":"Sur quelles applications j'ai passé le plus de temps hier ?","route":"simple","tool":"screen_time","args":{"day":"yesterday"}}

@@ -1,10 +1,12 @@
 //! Implémentations des systèmes sans prise en charge (Windows, Linux pour l'instant).
 
 use std::path::{Path, PathBuf};
+use std::sync::Arc;
 
 use crate::{
-    BiometricUnlock, FoundItem, HardwareInfo, HardwareProbe, MediaAction, OpenOutcome, OpenTarget,
-    PlatformError, Player, Result, SearchQuery, SystemControl, VolumeAction, VolumeState,
+    ActivityTracker, BiometricUnlock, FocusChange, FoundItem, HardwareInfo, HardwareProbe,
+    MediaAction, OpenOutcome, OpenTarget, PlatformError, Player, Result, SearchQuery,
+    SystemControl, TitleGate, TrackerGuard, VolumeAction, VolumeState,
 };
 
 /// Toute action rend `Unsupported`.
@@ -34,6 +36,23 @@ impl SystemControl for UnsupportedSystem {
 
 #[derive(Debug, Clone, Copy, Default)]
 pub struct UnsupportedBiometric;
+
+#[derive(Debug, Clone, Copy, Default)]
+pub struct UnsupportedActivity;
+
+impl ActivityTracker for UnsupportedActivity {
+    fn start(
+        &self,
+        _sink: Arc<dyn Fn(FocusChange) + Send + Sync>,
+        _may_read_title: TitleGate,
+    ) -> Result<Box<dyn TrackerGuard>> {
+        Err(PlatformError::Unsupported)
+    }
+
+    fn idle_seconds(&self) -> Option<f64> {
+        None
+    }
+}
 
 impl BiometricUnlock for UnsupportedBiometric {
     fn authenticate(&self, _reason: &str) -> Result<bool> {
@@ -113,6 +132,11 @@ mod tests {
             UnsupportedBiometric.authenticate("x"),
             Err(PlatformError::Unsupported)
         );
+        assert!(matches!(
+            UnsupportedActivity.start(Arc::new(|_| {}), Arc::new(|_| true)),
+            Err(PlatformError::Unsupported)
+        ));
+        assert_eq!(UnsupportedActivity.idle_seconds(), None);
     }
 
     #[test]

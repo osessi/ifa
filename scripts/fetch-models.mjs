@@ -1,11 +1,13 @@
 #!/usr/bin/env node
 // Downloads the voice pipeline models, ONNX Runtime and, on request, the agent's recommended
-// local models (scripts/models.json, `group: "llm"` entries).
+// local models or the memory's embedding models (scripts/models.json, `group: "llm"` and
+// `group: "embedding"` entries).
 //
 //   node scripts/fetch-models.mjs [<dossier>] [--runtime-only]
 //   node scripts/fetch-models.mjs [<dir>] --llm <tier|detected|all>
+//   node scripts/fetch-models.mjs [<dir>] --embedding <tier|detected|all>
 //
-// Without a folder: <dev app data>/models (and its `llm/` subfolder with `--llm`).
+// Without a folder: <dev app data>/models (and its `llm/` or `embedding/` subfolder).
 // `--runtime-only` fetches only the ONNX Runtime library (to embed it in the bundle). `--llm`
 // fetches only the tier's GGUF files (`detected`: this machine's tier) from Hugging Face at the
 // pinned revision (redirects to its CDNs only, no credentials); the app itself downloads only
@@ -114,7 +116,9 @@ function formatDuration(limitMs) {
   return limitMs >= 1000 ? `${Math.round(limitMs / 1000)} s` : `${limitMs} ms`;
 }
 
-const USAGE = 'usage : fetch-models.mjs [<dossier>] [--runtime-only | --llm <palier|detected|all>]';
+const USAGE = 'usage : fetch-models.mjs [<dossier>] [--runtime-only | --llm <palier|detected|all> | --embedding <palier|detected|all>]';
+/** Flags fetching one GGUF group (`--llm` → `llm`). */
+const GROUP_FLAGS = ['--llm', '--embedding'];
 
 /** Tier detected as `selectTier` does (reactive profile): Metal only on native arm64. */
 function detectedTier() {
@@ -125,9 +129,9 @@ function detectedTier() {
   return 'cpu-s';
 }
 
-/** The agent's local models for `tier` (GGUF, Hugging Face at the pinned revision). */
-async function fetchLlm(dir, tier, all) {
-  const models = all.filter((e) => e.group === 'llm');
+/** The `group` GGUF files for `tier` (Hugging Face at the pinned revision). */
+async function fetchGroup(dir, group, tier, all) {
+  const models = all.filter((e) => e.group === group);
   const wanted = tier === 'all' ? models : models.filter((m) => m.tier.includes(tier === 'detected' ? detectedTier() : tier));
   if (wanted.length === 0) fail(`palier inconnu : ${tier}`);
   mkdirSync(dir, { recursive: true });
@@ -152,19 +156,20 @@ async function fetchLlm(dir, tier, all) {
 async function main() {
   const args = process.argv.slice(2);
   const runtimeOnly = args.includes('--runtime-only');
-  const llmAt = args.indexOf('--llm');
-  const llm = llmAt >= 0 ? args[llmAt + 1] : undefined;
-  if (llmAt >= 0 && (!llm || llm.startsWith('--'))) fail(USAGE);
-  const rest = llmAt < 0 ? args : args.filter((_, i) => i !== llmAt && i !== llmAt + 1);
+  const groupAt = args.findIndex((a) => GROUP_FLAGS.includes(a));
+  const group = groupAt >= 0 ? args[groupAt].slice(2) : undefined;
+  const tier = groupAt >= 0 ? args[groupAt + 1] : undefined;
+  if (groupAt >= 0 && (!tier || tier.startsWith('--'))) fail(USAGE);
+  const rest = groupAt < 0 ? args : args.filter((_, i) => i !== groupAt && i !== groupAt + 1);
   const positional = rest.filter((a) => !a.startsWith('--'));
   const unknown = rest.filter((a) => a.startsWith('--') && a !== '--runtime-only');
-  if (unknown.length || positional.length > 1 || (runtimeOnly && llm)) fail(USAGE);
+  if (unknown.length || positional.length > 1 || (runtimeOnly && group)) fail(USAGE);
   const all = JSON.parse(readFileSync(join(here, 'models.json'), 'utf8'));
-  if (llm) return fetchLlm(resolve(positional[0] ?? join(defaultModelsDir(), 'llm')), llm, all);
+  if (group) return fetchGroup(resolve(positional[0] ?? join(defaultModelsDir(), group)), group, tier, all);
   const dir = resolve(positional[0] ?? defaultModelsDir());
 
   const arch = hostTriple().startsWith('aarch64') ? 'arm64' : 'x64';
-  const entries = all.filter((e) => e.group !== 'llm' && (e.runtime ? e.arch === arch : !runtimeOnly));
+  const entries = all.filter((e) => !e.group && (e.runtime ? e.arch === arch : !runtimeOnly));
   if (!entries.some((e) => e.runtime)) fail(`pas d'ONNX Runtime pour l'architecture ${arch}`);
 
   mkdirSync(dir, { recursive: true });

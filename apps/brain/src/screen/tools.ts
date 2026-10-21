@@ -25,12 +25,20 @@ export function computerUseTool(deps: ScreenDeps): ToolSpec<z.infer<typeof useIn
     source: 'screen',
     input: useInput,
     timeoutMs: SCREEN_TASK_TIMEOUT_MS + 10_000,
-    summarize: (i) => `Contrôler l’écran : ${i.goal}`,
+    // Fixed label: the goal is model-written and may carry screen text into memory.
+    summarize: () => 'Contrôler l’écran',
     async run(i, ctx) {
       // An unknown trigger is not the user's: fail closed (the first action confirms).
       const goal = i.app ? `${i.goal} (application : ${i.app})` : i.goal;
       const result = await runScreenTask(
-        { turnId: ctx.turnId, goal, trigger: ctx.trigger ?? 'event', signal: ctx.signal, localOnly: ctx.localOnly ?? false },
+        {
+          turnId: ctx.turnId,
+          goal,
+          trigger: ctx.trigger ?? 'event',
+          signal: ctx.signal,
+          localOnly: ctx.taint.localOnly,
+          conversationId: ctx.conversationId,
+        },
         deps,
       );
       if (result.error && START_ERRORS.has(result.error)) throw new ToolError(result.error, result.summary);
@@ -53,7 +61,7 @@ export function screenLookTool(deps: ScreenDeps): ToolSpec<z.infer<typeof lookIn
     timeoutMs: 60_000,
     summarize: () => 'Regarder l’écran',
     async run(i, ctx) {
-      const result = await screenLook({ turnId: ctx.turnId, question: i.question, signal: ctx.signal, localOnly: ctx.localOnly ?? false }, deps);
+      const result = await screenLook({ turnId: ctx.turnId, question: i.question, signal: ctx.signal, localOnly: ctx.taint.localOnly }, deps);
       if ('error' in result) throw new ToolError(result.error, result.message);
       return result;
     },
