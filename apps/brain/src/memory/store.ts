@@ -86,7 +86,7 @@ function settle(x: { start: number; trusted: boolean }, rivals: Rival[]): { succ
 /** Write path of the memory: episodes, entities, dated facts, mentions, links and searchable documents. */
 export class MemoryStore {
   constructor(
-    private readonly db: Db,
+    readonly db: Db,
     private readonly now: () => number,
   ) {}
 
@@ -146,22 +146,27 @@ export class MemoryStore {
       .run(state, retryAt, attempt, id);
   }
 
-  /** Entity of this kind whose normalized name, else alias, is `nameNorm` (forgotten ones excluded). */
-  findEntity(nameNorm: string, kind: EntityKind): string | null {
+  /**
+   * Entity of one of these kinds (the first one preferred) whose normalized name, else alias, is `nameNorm`
+   * (forgotten ones excluded). Two indexed lookups.
+   */
+  findEntity(nameNorm: string, kind: EntityKind | readonly EntityKind[]): string | null {
+    const kinds = typeof kind === 'string' ? [kind] : kind;
+    const marks = kinds.map(() => '?').join(', ');
     const byName = this.db.raw
       .prepare(
-        `SELECT id FROM entities WHERE kind = ? AND name_norm = ? AND forget_at IS NULL
-         ORDER BY mention_count DESC LIMIT 1`,
+        `SELECT id FROM entities WHERE kind IN (${marks}) AND name_norm = ? AND forget_at IS NULL
+         ORDER BY kind = ? DESC, mention_count DESC LIMIT 1`,
       )
-      .get(kind, nameNorm) as { id: string } | undefined;
+      .get(...kinds, nameNorm, kinds[0]) as { id: string } | undefined;
     if (byName) return byName.id;
     const byAlias = this.db.raw
       .prepare(
         `SELECT e.id FROM entity_aliases a JOIN entities e ON e.id = a.entity_id
-         WHERE a.alias_norm = ? AND e.kind = ? AND e.forget_at IS NULL
-         ORDER BY e.mention_count DESC LIMIT 1`,
+         WHERE a.alias_norm = ? AND e.kind IN (${marks}) AND e.forget_at IS NULL
+         ORDER BY e.kind = ? DESC, e.mention_count DESC LIMIT 1`,
       )
-      .get(nameNorm, kind) as { id: string } | undefined;
+      .get(nameNorm, ...kinds, kinds[0]) as { id: string } | undefined;
     return byAlias?.id ?? null;
   }
 
