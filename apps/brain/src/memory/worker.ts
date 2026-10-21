@@ -7,12 +7,11 @@ import { loadLocalOnlySources } from '../legba/untrusted.js';
 import { log } from '../log.js';
 import { getSetting, setSetting } from '../settings/store.js';
 import type { SettingsReader } from '../tools/types.js';
-import { pruneActivity } from './activity.js';
 import { captureTurn, type CapturedTurn, type MemoryHooks } from './capture.js';
 import type { Embedder } from './embedding/embedder.js';
 import { detectMergeCandidates } from './entities.js';
 import { extractEpisode } from './extract.js';
-import { compactDecayed, nextPurgeAt, purgeDue, type ForgetCtx } from './forget.js';
+import { compactDecayed, expireActivity, nextPurgeAt, purgeDue, type ForgetCtx } from './forget.js';
 import { indexPending } from './indexer.js';
 import type { MemoryModelEnv } from './models.js';
 import { readMemorySettings, type MemorySettings } from './settings.js';
@@ -365,7 +364,7 @@ export class MemoryWorker implements MemoryHooks {
     if (this.lastDaily !== today && !signal.aborted) {
       this.lastDaily = today;
       this.step('storage history', () => this.snapshot(today));
-      this.step('activity pruning', () => pruneActivity(db, now(), settings.activityRetentionDays));
+      this.step('activity pruning', () => expireActivity(ctx, now(), settings.activityRetentionDays));
       this.step('compaction', () => {
         if (compactDecayed(ctx, settings) > 0) this.changes.full = true;
       });

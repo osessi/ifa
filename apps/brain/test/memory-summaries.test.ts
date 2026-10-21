@@ -1,7 +1,9 @@
 import { join } from 'node:path';
 import { describe, expect, it } from 'vitest';
 import { openDatabase, type Db } from '../src/db/open.js';
-import { forgetLater, forgetNow, purgeDue, restoreForgotten, GRACE_MS, type ForgetCtx } from '../src/memory/forget.js';
+import { readFileSync } from 'node:fs';
+import { exportMemory } from '../src/memory/export.js';
+import { expireActivity, forgetLater, forgetNow, purgeDue, restoreForgotten, GRACE_MS, type ForgetCtx } from '../src/memory/forget.js';
 import type { MemoryModelEnv } from '../src/memory/models.js';
 import { readMemorySettings } from '../src/memory/settings.js';
 import { applyLocalOnlyPolicy } from '../src/memory/recall.js';
@@ -558,5 +560,53 @@ describe('local-only policy and summaries', () => {
     makeLocal(env);
     expect(restoreForgotten(ctxOf(env), token)).toBe(true);
     expect(flagsOf(env, sum)).toEqual({ row: 1, doc: 1 });
+  });
+
+  it('deleted_activity_leaves_no_numbers_in_summaries', async () => {
+    const days = async () => {
+      const env = setup();
+      episode(env, 'Travail sur la maquette');
+      activity(env, 'Figma', ON_19, ON_19 + 3_600_000);
+      activity(env, 'Notes', Date.UTC(2026, 9, 18, 9), Date.UTC(2026, 9, 18, 10));
+      expect(await generateDaily('2026-10-19', env.deps({ online: cloud('Journée de travail.') }))).toBe('created');
+      expect(await generateDaily('2026-10-18', env.deps({ online: cloud() }))).toBe('created');
+      return env;
+    };
+    const check = (env: Env) => {
+      expect(env.db.raw.prepare('SELECT count(*) AS n FROM activity').get()).toEqual({ n: 0 });
+      const rows = env.db.raw.prepare('SELECT period_start AS d, stats_json AS s FROM summaries').all() as { d: string; s: string }[];
+      expect(rows.map((r) => r.d)).toEqual(['2026-10-19']);
+      expect(JSON.parse(rows[0]!.s).activity).toBeUndefined();
+      expect(env.db.raw.prepare("SELECT count(*) AS n FROM memory_docs WHERE kind = 'summary'").get()).toEqual({ n: 1 });
+      expect(env.db.raw.prepare("SELECT count(*) AS n FROM memory_fts WHERE memory_fts MATCH '\"écran\"'").get()).toEqual({ n: 0 });
+    };
+
+    // The owner deletes the two days.
+    const deleted = await days();
+    forgetNow(ctxOf(deleted), [{ kind: 'activity', from: Date.UTC(2026, 9, 18), to: Date.UTC(2026, 9, 20) }], 'user');
+    check(deleted);
+
+    // Retention runs out.
+    const expired = await days();
+    expireActivity(ctxOf(expired), NOW, 0);
+    check(expired);
+  });
+
+  it('export_without_activity_has_no_app_numbers', async () => {
+    const env = setup();
+    episode(env, 'Travail sur la maquette');
+    activity(env, 'Figma', ON_19, ON_19 + 3_600_000);
+    activity(env, 'Notes', Date.UTC(2026, 9, 18, 9), Date.UTC(2026, 9, 18, 10));
+    expect(await generateDaily('2026-10-19', env.deps({ online: cloud('Journée de travail.') }))).toBe('created');
+    expect(await generateDaily('2026-10-18', env.deps({ online: cloud() }))).toBe('created');
+    const path = join(tmp(), 'sans.json');
+    expect(exportMemory(env.db, path, { includeActivity: false }, NOW).summaries).toBe(1);
+    const text = readFileSync(path, 'utf8');
+    expect(text).not.toContain('bundleId');
+    expect(text).not.toContain('Figma');
+    expect(JSON.parse(text).summaries[0].stats).toEqual({ conversations: 0, newFacts: 0 });
+    const all = join(tmp(), 'avec.json');
+    expect(exportMemory(env.db, all, { includeActivity: true }, NOW).summaries).toBe(2);
+    expect(readFileSync(all, 'utf8')).toContain('com.exemple.figma');
   });
 });
