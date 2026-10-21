@@ -77,13 +77,31 @@ describe('TurnTaint speech flag', () => {
   });
 });
 
-describe('migration 0004', () => {
-  it('migration_backfills_from_tainted', () => {
-    const journalPath = join(BRAIN, 'drizzle', 'meta', '_journal.json');
-    const journal = JSON.parse(readFileSync(journalPath, 'utf8')) as { entries: { tag: string }[] };
-    const at = journal.entries.findIndex((e) => e.tag.startsWith('0004_'));
+describe('step 6 migrations after step 7', () => {
+  const journalPath = join(BRAIN, 'drizzle', 'meta', '_journal.json');
+  const journal = JSON.parse(readFileSync(journalPath, 'utf8')) as { entries: { tag: string; when: number }[] };
+  const tables = (raw: Database.Database) =>
+    (raw.prepare("SELECT name FROM sqlite_master WHERE type = 'table'").all() as { name: string }[]).map((r) => r.name);
+
+  it('journal_orders_step_6_after_step_7', () => {
+    const tags = journal.entries.map((e) => e.tag);
+    expect(tags.slice(-3)).toEqual(['0008_episode_user_edited', '0009_daily', '0010_automations']);
+    // drizzle skips a migration older than the last applied one: step 6's must be later than step 7's.
+    const whens = journal.entries.map((e) => e.when);
+    expect([...whens].sort((x, y) => x - y)).toEqual(whens);
+  });
+
+  it('fresh_database_migrates', () => {
+    const raw = new Database(':memory:');
+    migrate(drizzle(raw), { migrationsFolder: join(BRAIN, 'drizzle') });
+    expect(tables(raw)).toEqual(expect.arrayContaining(['episodes', 'activity', 'reminders', 'tasks', 'notices', 'automations', 'automation_runs']));
+    raw.close();
+  });
+
+  it('database_at_step_7_migrates_and_backfills_speech_flag', () => {
+    const at = journal.entries.findIndex((e) => e.tag === '0009_daily');
     expect(at).toBeGreaterThan(0);
-    // Migrations up to 0003 only, from a copy of the folder.
+    // main's migrations (up to 0008, step 7) only, from a copy of the folder.
     const before = join(tmp(), 'drizzle');
     cpSync(join(BRAIN, 'drizzle'), before, { recursive: true });
     writeFileSync(join(before, 'meta', '_journal.json'), JSON.stringify({ ...journal, entries: journal.entries.slice(0, at) }));
@@ -91,12 +109,15 @@ describe('migration 0004', () => {
     const raw = new Database(':memory:');
     const orm = drizzle(raw);
     migrate(orm, { migrationsFolder: before });
+    expect(tables(raw)).toContain('episodes');
+    expect(tables(raw)).not.toContain('reminders');
     raw.prepare("INSERT INTO conversations (id, started_at, last_at, trigger) VALUES ('c', 1, 1, 'text')").run();
     const insert = raw.prepare("INSERT INTO messages (conversation_id, ts, role, content_json, tainted) VALUES ('c', 1, 'user', '{}', ?)");
     insert.run(1);
     insert.run(0);
 
     migrate(orm, { migrationsFolder: join(BRAIN, 'drizzle') });
+    expect(tables(raw)).toEqual(expect.arrayContaining(['reminders', 'automations', 'automation_runs']));
     const rows = raw.prepare('SELECT tainted, speech_unsafe FROM messages ORDER BY id').all();
     expect(rows).toEqual([
       { tainted: 1, speech_unsafe: 1 },
