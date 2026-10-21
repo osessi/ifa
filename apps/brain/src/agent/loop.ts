@@ -643,8 +643,9 @@ export async function runTurn(turn: Turn, deps: LoopDeps): Promise<TurnResult> {
         reportSuspicious({ db, emit: deps.emit }, { turnId: turn.turnId, source: spec.source ?? 'tool', patterns });
       }
       const ctxFlags = { tainted: taint.tainted, localOnly: taint.localOnly };
+      // The owner's local-only sources always apply; a tool's own flags only add to them.
+      taint.absorb({ output: spec.flags ? 'trusted' : spec.output, source: spec.source });
       if (spec.flags) taint.absorbFlags(spec.flags(output));
-      else taint.absorb(spec);
       const undoable = typeof spec.undo === 'function';
       if (undoable) {
         deps.undo.remember(callId, (s) =>

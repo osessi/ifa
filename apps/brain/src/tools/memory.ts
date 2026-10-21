@@ -16,6 +16,10 @@ const HIT_MAX_CHARS = 600;
 /** « oublie ça » with no episode in this conversation: the latest one this recent. */
 const LAST_WINDOW_MS = 30 * 60_000;
 
+/** Turns whose found ids are kept for `memory_forget` (newest last). */
+const FOUND_TURNS = 20;
+const oneLine = (text: string) => text.replace(/\s+/g, ' ').trim();
+
 const head = (text: string, max: number) => {
   const chars = Array.from(text);
   return chars.length > max ? `${chars.slice(0, max).join('')}…` : text;
@@ -42,7 +46,21 @@ interface SearchOutput {
 const FLAGS: unique symbol = Symbol('flags');
 type Flagged<T> = T & { [FLAGS]: { tainted: boolean; localOnly: boolean } };
 
-function memorySearchTool(deps: ToolDeps, memory: ToolMemory): ToolSpec<SearchInput, Flagged<SearchOutput>> {
+/** Memory ids (`kind:id`) each recent turn's `memory_search` returned: in a tainted turn, the only ones forgettable. */
+type Found = Map<string, Set<string>>;
+
+function noteFound(found: Found, turnId: string, refs: { kind: string; id: string }[]): void {
+  const set = found.get(turnId) ?? new Set<string>();
+  for (const r of refs) set.add(`${r.kind}:${r.id}`);
+  found.delete(turnId);
+  found.set(turnId, set);
+  for (const key of found.keys()) {
+    if (found.size <= FOUND_TURNS) break;
+    found.delete(key);
+  }
+}
+
+function memorySearchTool(deps: ToolDeps, memory: ToolMemory, found: Found): ToolSpec<SearchInput, Flagged<SearchOutput>> {
   return {
     name: 'memory_search',
     description:
@@ -57,7 +75,7 @@ function memorySearchTool(deps: ToolDeps, memory: ToolMemory): ToolSpec<SearchIn
     redactArgs: true,
     input: searchInput,
     summarize: () => 'Chercher dans la mémoire',
-    async run(i: SearchInput) {
+    async run(i: SearchInput, ctx) {
       const tz = zoneOf(deps);
       const day = (key: string) => {
         const r = dayRange(key, tz);
@@ -78,6 +96,7 @@ function memorySearchTool(deps: ToolDeps, memory: ToolMemory): ToolSpec<SearchIn
         { db: memory.db, index: memory.index, embedder: memory.embedder(), now: deps.now(), timeZone: tz },
       );
       const activity = res.activity?.apps.length ? res.activity.apps.map((a) => ({ app: a.app, minutes: a.minutes })) : null;
+      noteFound(found, ctx.turnId, res.hits);
       return {
         range: res.range && shownRange(res.range, tz),
         hits: res.hits.map((h) => ({
@@ -90,7 +109,8 @@ function memorySearchTool(deps: ToolDeps, memory: ToolMemory): ToolSpec<SearchIn
           ...(h.validTo !== null ? { validTo: dayKey(h.validTo, tz) } : {}),
         })),
         ...(activity ? { activity } : {}),
-        [FLAGS]: { tainted: res.hits.some((h) => h.tainted), localOnly: activity !== null || res.hits.some((h) => h.localOnly) },
+        // Activity (app names, window titles) is untrusted as in `screen_time`, and always local-only.
+        [FLAGS]: { tainted: activity !== null || res.hits.some((h) => h.tainted), localOnly: activity !== null || res.hits.some((h) => h.localOnly) },
       };
     },
   };
@@ -113,7 +133,8 @@ function memoryRememberTool(deps: ToolDeps, memory: ToolMemory): ToolSpec<Rememb
     output: 'trusted',
     redactArgs: true,
     input: rememberInput,
-    summarize: (i) => `Mémoriser : ${head(i.content, 30)}`,
+    // Redacted before the cut: a cut secret would no longer match a pattern.
+    summarize: (i) => `Mémoriser : ${head(oneLine(redact(i.content)), 30)}`,
     async run(i: RememberInput, ctx) {
       const now = deps.now().getTime();
       const content = redact(i.content);
@@ -154,7 +175,7 @@ interface ForgetOutput {
   [UNDO]: string;
 }
 
-function memoryForgetTool(deps: ToolDeps, memory: ToolMemory): ToolSpec<ForgetInput, ForgetOutput> {
+function memoryForgetTool(deps: ToolDeps, memory: ToolMemory, found: Found): ToolSpec<ForgetInput, ForgetOutput> {
   const ctxOf = (): ForgetCtx => ({ db: memory.db, index: memory.index, now: () => deps.now().getTime() });
 
   /** The latest exchange: every episode of the newest turn of this conversation, else of the last 30 min. */
@@ -164,7 +185,9 @@ function memoryForgetTool(deps: ToolDeps, memory: ToolMemory): ToolSpec<ForgetIn
       .prepare('SELECT id, turn_id AS turnId FROM episodes WHERE forget_at IS NULL AND conversation_id = ? ORDER BY ts DESC LIMIT 1')
       .get(conversationId) ??
       raw
-        .prepare('SELECT id, turn_id AS turnId FROM episodes WHERE forget_at IS NULL AND ts >= ? ORDER BY ts DESC LIMIT 1')
+        .prepare(
+          "SELECT id, turn_id AS turnId FROM episodes WHERE forget_at IS NULL AND source IN ('conversation', 'remember') AND ts >= ? ORDER BY ts DESC LIMIT 1",
+        )
         .get(now - LAST_WINDOW_MS)) as { id: string; turnId: string | null } | undefined;
     if (!latest) return [];
     // The turn's own capture and what it asked to remember go together.
@@ -175,6 +198,26 @@ function memoryForgetTool(deps: ToolDeps, memory: ToolMemory): ToolSpec<ForgetIn
     return ids.map((id) => ({ kind: 'episode', id }));
   }
 
+  /** What the owner is asked to forget: a short, redacted, single-line excerpt of the target. */
+  function describe(kind: 'episode' | 'fact' | 'entity', id: string): string | null {
+    const { raw } = memory.db;
+    const excerpt = (text: string) => head(oneLine(redact(text)), 40);
+    if (kind === 'episode') {
+      const r = raw.prepare('SELECT title FROM episodes WHERE id = ? AND forget_at IS NULL').get(id) as { title: string } | undefined;
+      return r ? excerpt(r.title) : null;
+    }
+    if (kind === 'fact') {
+      const r = raw.prepare('SELECT statement FROM facts WHERE id = ? AND forget_at IS NULL').get(id) as { statement: string } | undefined;
+      return r ? excerpt(r.statement) : null;
+    }
+    const r = raw.prepare('SELECT name FROM entities WHERE id = ? AND forget_at IS NULL').get(id) as { name: string } | undefined;
+    if (!r) return null;
+    const { n } = raw
+      .prepare('SELECT count(*) AS n FROM facts WHERE forget_at IS NULL AND (subject_id = ? OR object_entity_id = ?)')
+      .get(id, id) as { n: number };
+    return n === 0 ? excerpt(r.name) : `${excerpt(r.name)} et ${n === 1 ? 'son fait' : `ses ${n} faits`}`;
+  }
+
   return {
     name: 'memory_forget',
     description: 'Oublie vraiment un souvenir : le dernier échange, ou un souvenir précis. Annulable pendant 10 minutes.',
@@ -183,9 +226,17 @@ function memoryForgetTool(deps: ToolDeps, memory: ToolMemory): ToolSpec<ForgetIn
     output: 'trusted',
     redactArgs: true,
     input: forgetInput,
-    summarize: (i) => (i.target === 'last' ? 'Oublier le dernier échange' : 'Oublier ce souvenir'),
+    summarize: (i) => {
+      if (i.target === 'last') return 'Oublier le dernier échange';
+      const what = describe(i.kind!, i.id!);
+      return what ? `Oublier : ${what}` : 'Oublier ce souvenir';
+    },
     async run(i: ForgetInput, ctx) {
       const now = deps.now().getTime();
+      // An injected model can name any id: in a tainted turn, only what memory_search showed this turn.
+      if (i.target === 'item' && ctx.taint.tainted && !found.get(ctx.turnId)?.has(`${i.kind}:${i.id}`)) {
+        throw new ToolError('not_found', 'Ce souvenir n’a pas été retrouvé dans cette demande.');
+      }
       const targets: ForgetTarget[] = i.target === 'last' ? lastTargets(ctx.conversationId, now) : [{ kind: i.kind!, id: i.id! }];
       if (targets.length === 0) throw new ToolError('not_found', 'Aucun souvenir à oublier.');
       const { report, token } = forgetLater(ctxOf(), targets, 'agent');
@@ -207,5 +258,6 @@ function memoryForgetTool(deps: ToolDeps, memory: ToolMemory): ToolSpec<ForgetIn
 
 /** Memory tools of the agent (step 7). */
 export function memoryTools(deps: ToolDeps, memory: ToolMemory): ToolSpec<any, any>[] {
-  return [memorySearchTool(deps, memory), memoryRememberTool(deps, memory), memoryForgetTool(deps, memory)];
+  const found: Found = new Map();
+  return [memorySearchTool(deps, memory, found), memoryRememberTool(deps, memory), memoryForgetTool(deps, memory, found)];
 }

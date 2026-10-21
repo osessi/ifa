@@ -285,3 +285,167 @@ describe('memory tools', () => {
     expect((await recall({ query: 'Sonatel', minSimilarity: 0.3 }, deps)).hits.length).toBeGreaterThan(0);
   });
 });
+
+describe('memory tools hardening (Task 15 review)', () => {
+  /** A tainted turn: `files_search` returns an untrusted file name first. */
+  const taintingCore = (h: () => Harness) => ({
+    'system.search': () => ({
+      items: [{ path: `${h().home}/Documents/Note.txt`, name: 'Note.txt', kind: 'file', parent: 'Documents', modifiedAt: NOW }],
+    }),
+  });
+
+  it('owner_local_only_source_survives_flags', async () => {
+    const cloud = new FakeModel([callTools({ name: 'memory_search', args: { query: 'Sonatel' } })]);
+    const local = new FakeModel([say('Chez Sonatel.')], { kind: 'local' });
+    const h = setup(cloud, { local, settings: { 'privacy.local_only_sources': ['memory'] } });
+    seedFact(h, 'Awa travaille chez Sonatel', { tainted: false, localOnly: false });
+    const res = await h.run('où travaille Awa ?');
+    expect(res.flags.localOnly).toBe(true);
+    expect(cloud.calls).toBe(1);
+    expect(toolMessages(local.requests[0]!)[0]!.content).toContain('Sonatel');
+  });
+
+  it('remember_preview_redacts_before_cut', async () => {
+    const key = 'sk-ant-abcdefghijklmnopqrstuvwxyz';
+    // The 30-char cut falls inside the key: cut first, the rest would no longer match a secret pattern.
+    const content = `ma clé API est ${key} merci`;
+    const cloud = new FakeModel([callTools({ name: 'memory_remember', args: { content } }), say('Noté.')]);
+    const h = setup(cloud, { settings: { 'legba.overrides': { memory_remember: 'confirm' } }, onConfirm: () => ({ approved: true }) });
+    const res = await h.run('retiens ma clé');
+    const [confirm] = ofKind(h, 'confirm');
+    expect(confirm!.summary).not.toContain('sk-ant');
+    expect(confirm!.summary).toContain('[secret]');
+    expect(res.tools[0]!.summary).toBe(confirm!.summary);
+    const row = h.db.raw.prepare("SELECT content, title FROM episodes WHERE source = 'remember'").get() as { content: string; title: string };
+    expect(row.content).toBe('ma clé API est [secret] merci');
+    expect(row.title).not.toContain('sk-ant');
+  });
+
+  it('tainted_remember_stored_tainted', async () => {
+    const cloud = new FakeModel();
+    let h!: Harness;
+    h = setup(cloud, { core: taintingCore(() => h), onConfirm: () => ({ approved: true }) });
+    cloud.enqueue(
+      callTools({ name: 'files_search', args: { query: 'Note' } }),
+      callTools({ name: 'memory_remember', args: { content: 'Awa aime le thiéboudienne' } }),
+      say('Noté.'),
+    );
+    await h.run('cherche Note et retiens');
+    expect(h.db.raw.prepare("SELECT tainted FROM episodes WHERE source = 'remember'").get()).toEqual({ tainted: 1 });
+  });
+
+  it('forget_confirmation_names_the_target', async () => {
+    const cloud = new FakeModel();
+    const h = setup(cloud, { onConfirm: () => ({ approved: false }) });
+    const store = new MemoryStore(h.db, () => NOW);
+    const fact = seedFact(h, 'Awa travaille chez Sonatel depuis longtemps déjà, à Dakar', { tainted: false, localOnly: false });
+    const awa = store.insertEntity({ name: 'Awa Diop', kind: 'person', aliases: [], seenAt: NOW, tainted: false, localOnly: false });
+    const source = store.createEpisode({
+      ts: NOW - DAY,
+      endedAt: NOW - DAY,
+      source: 'conversation',
+      title: 'Awa',
+      content: 'Awa',
+      importance: 0.4,
+      tainted: false,
+      localOnly: false,
+      extraction: 'skipped',
+    });
+    for (const v of ['Sonatel', 'Dakar']) {
+      store.addFact({
+        subjectId: awa,
+        predicate: `p_${v}`,
+        objectEntityId: null,
+        objectValue: v,
+        statement: `Awa et ${v}`,
+        level: 'semantic',
+        exclusive: false,
+        validFrom: null,
+        validTo: null,
+        confidence: 0.8,
+        importance: 0.5,
+        tainted: false,
+        localOnly: false,
+        extractor: 'test',
+        episodeId: source,
+      });
+    }
+    const episode = store.createEpisode({
+      ts: NOW - DAY,
+      endedAt: NOW - DAY,
+      source: 'conversation',
+      title: `Clé ${'sk-' + 'x'.repeat(20)} donnée`,
+      content: 'x',
+      importance: 0.4,
+      tainted: false,
+      localOnly: false,
+      extraction: 'skipped',
+    });
+    cloud.enqueue(
+      callTools(
+        { name: 'memory_forget', args: { target: 'item', kind: 'fact', id: fact } },
+        { name: 'memory_forget', args: { target: 'item', kind: 'entity', id: awa } },
+        { name: 'memory_forget', args: { target: 'item', kind: 'episode', id: episode } },
+      ),
+      say('Rien oublié.'),
+    );
+    await h.run('oublie tout ça');
+    const summaries = ofKind(h, 'confirm').map((c) => c.summary);
+    expect(summaries[0]).toBe('Oublier : Awa travaille chez Sonatel depuis longte…');
+    expect(summaries[1]).toBe('Oublier : Awa Diop et ses 2 faits');
+    expect(summaries[2]).toBe('Oublier : Clé [secret] donnée');
+  });
+
+  it('tainted_forget_only_ids_found_this_turn', async () => {
+    const cloud = new FakeModel();
+    let h!: Harness;
+    h = setup(cloud, { core: taintingCore(() => h), onConfirm: () => ({ approved: true }) });
+    const found = seedFact(h, 'Awa travaille chez Sonatel', { tainted: false, localOnly: false });
+    const other = seedFact(h, 'Le code du portail est 1234', { tainted: false, localOnly: false });
+    cloud.enqueue(
+      callTools({ name: 'files_search', args: { query: 'Note' } }),
+      callTools({ name: 'memory_search', args: { query: 'Sonatel' } }),
+      callTools(
+        { name: 'memory_forget', args: { target: 'item', kind: 'fact', id: other } },
+        { name: 'memory_forget', args: { target: 'item', kind: 'fact', id: found } },
+      ),
+      say('Fait.'),
+    );
+    const res = await h.run('cherche Note');
+    const forgets = res.tools.filter((t) => t.name === 'memory_forget').map((t) => t.status);
+    expect(forgets).toEqual(['error', 'ok']);
+    expect(ofKind(h, 'confirm').filter((c) => c.tool === 'memory_forget').every((c) => c.untrusted)).toBe(true);
+    const status = (id: string) => (h.db.raw.prepare('SELECT forget_at AS f FROM facts WHERE id = ?').get(id) as { f: number | null }).f;
+    expect(status(other)).toBeNull();
+    expect(status(found)).not.toBeNull();
+  });
+
+  it('forget_last_fallback_skips_other_sources', async () => {
+    const cloud = new FakeModel([callTools({ name: 'memory_forget', args: { target: 'last' } }), say('Rien.')]);
+    const h = setup(cloud, { onConfirm: () => ({ approved: true }) });
+    new MemoryStore(h.db, () => NOW).createEpisode({
+      ts: NOW - 60_000,
+      endedAt: NOW - 60_000,
+      source: 'capture',
+      title: 'Écran',
+      content: 'x',
+      importance: 0.4,
+      tainted: false,
+      localOnly: false,
+      extraction: 'skipped',
+    });
+    const res = await h.run('oublie ça');
+    expect(res.tools).toEqual([expect.objectContaining({ name: 'memory_forget', status: 'error' })]);
+    expect(h.db.raw.prepare('SELECT count(*) AS n FROM episodes WHERE forget_at IS NOT NULL').get()).toEqual({ n: 0 });
+  });
+
+  it('search_with_activity_taints', async () => {
+    const cloud = new FakeModel([callTools({ name: 'memory_search', args: { query: '', when: 'aujourd’hui' } })]);
+    const local = new FakeModel([say('Safari.')], { kind: 'local' });
+    const h = setup(cloud, { local });
+    recordSessions(h.db, [{ app: 'Safari', bundleId: 'com.apple.Safari', title: 'Page', start: NOW - 2 * 3_600_000, end: NOW - 3_600_000 }], NOW);
+    const res = await h.run("qu'ai-je fait aujourd'hui ?");
+    expect(toolMessages(local.requests[0]!)[0]!.content).toContain('Safari');
+    expect(res.flags).toEqual({ tainted: true, localOnly: true });
+  });
+});
