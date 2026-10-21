@@ -2117,6 +2117,10 @@ dependencies = [
 ]
 
 [[package]]
+name = "ifa-taps"
+version = "0.0.0"
+
+[[package]]
 name = "ifa-vault"
 version = "0.0.0"
 dependencies = [
