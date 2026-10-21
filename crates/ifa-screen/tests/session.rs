@@ -1326,3 +1326,41 @@ fn window_under_element_rechecked_before_press() {
     );
     assert!(screen.ax.pressed().is_empty());
 }
+
+#[test]
+fn interrupt_mid_drag_releases_at_origin() {
+    let screen = FakeScreen::new();
+    let mut session = start(&screen);
+    let obs = observe(&mut session);
+    let (moves, watch) = (Arc::new(AtomicUsize::new(0)), Arc::clone(&screen.watch));
+    let seen = Arc::clone(&moves);
+    let held = Arc::new(std::sync::atomic::AtomicBool::new(false));
+    let down = Arc::clone(&held);
+    screen.react(move |a| match a {
+        FakeAction::Posted(InputEvent::MouseDown(..)) => down.store(true, Ordering::SeqCst),
+        // Three moves toward the drop target, then the user takes the mouse.
+        FakeAction::Posted(InputEvent::MouseMove(_))
+            if down.load(Ordering::SeqCst) && seen.fetch_add(1, Ordering::SeqCst) + 1 == 3 =>
+        {
+            watch.interrupt()
+        }
+        _ => {}
+    });
+    let from = Point { x: 300.0, y: 300.0 };
+    let drag = ScreenAction::Drag {
+        from: Target::Point { x: 320.0, y: 400.0 },
+        to: Target::Point { x: 800.0, y: 400.0 },
+    };
+    assert_eq!(
+        session.act(obs.snapshot_id, &drag).err(),
+        Some(ScreenError::Interrupted)
+    );
+    let events = input_events(&screen);
+    let n = events.len();
+    assert_eq!(events[n - 2], InputEvent::MouseMove(from), "{events:?}");
+    assert_eq!(
+        events[n - 1],
+        InputEvent::MouseUp(MouseButton::Left, from, 1)
+    );
+    assert!(screen.poster.held().is_empty());
+}

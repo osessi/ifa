@@ -326,6 +326,9 @@ pub struct ScreenSession {
     next_id: u64,
     current: Option<Snapshot>,
     rng: fastrand::Rng,
+    /// Origin of a mouse button still held by a running plan (released at
+    /// that point on drop).
+    held_origin: std::sync::Mutex<Option<Point>>,
 }
 
 impl std::fmt::Debug for ScreenSession {
@@ -390,6 +393,7 @@ impl ScreenSession {
             next_id: 1,
             current: None,
             rng: fastrand::Rng::new(),
+            held_origin: std::sync::Mutex::new(None),
         })
     }
 
@@ -1062,11 +1066,13 @@ impl ScreenSession {
         };
         for step in steps {
             if let Err(e) = self.run_step(step, snap, &mut state) {
+                self.abort_drag(state.down);
                 self.release();
                 return Err(e);
             }
         }
         if self.cancel.is_cancelled() {
+            self.abort_drag(state.down);
             self.release();
             return Err(ScreenError::Interrupted);
         }
@@ -1115,6 +1121,7 @@ impl ScreenSession {
             InputEvent::MouseDown(_, p, _) => {
                 self.check_live_point(snap, *p)?;
                 state.down = Some(*p);
+                *self.held_origin() = Some(*p);
             }
             InputEvent::MouseMove(p) | InputEvent::MouseUp(_, p, _) => {
                 let dropping = match ev {
@@ -1122,13 +1129,8 @@ impl ScreenSession {
                     _ => state.down.is_some() && state.drop_at == Some(*p),
                 };
                 if dropping {
-                    if let Err(e) = self.check_live_point(snap, *p) {
-                        // Le dépôt revient à l'origine avant le relâchement.
-                        if let Some(from) = state.down {
-                            let _ = self.b.poster.post(&InputEvent::MouseMove(from));
-                        }
-                        return Err(e);
-                    }
+                    // On failure, `run` moves back to the origin before releasing.
+                    self.check_live_point(snap, *p)?;
                 }
                 if matches!(ev, InputEvent::MouseUp(..)) {
                     state.down = None;
@@ -1137,7 +1139,27 @@ impl ScreenSession {
             _ => {}
         }
         state.posted += 1;
-        self.b.poster.post(ev)
+        let posted = self.b.poster.post(ev);
+        if matches!(ev, InputEvent::MouseUp(..)) {
+            *self.held_origin() = None;
+        }
+        posted
+    }
+
+    /// Where the mouse button went down, while it is held.
+    fn held_origin(&self) -> std::sync::MutexGuard<'_, Option<Point>> {
+        self.held_origin.lock().unwrap_or_else(|e| e.into_inner())
+    }
+
+    /// Before releasing an aborted plan (error, cancellation, interruption,
+    /// end of session) with the button still held: move back to where it went
+    /// down, so the release never drops anything on the drag target.
+    fn abort_drag(&self, down: Option<Point>) {
+        let origin = down.or_else(|| self.held_origin().take());
+        if let Some(from) = origin {
+            let _ = self.b.poster.post(&InputEvent::MouseMove(from));
+        }
+        *self.held_origin() = None;
     }
 
     fn ensure_not_cancelled(&self) -> Result<()> {
@@ -1354,6 +1376,7 @@ impl ScreenSession {
 
 impl Drop for ScreenSession {
     fn drop(&mut self) {
+        self.abort_drag(None);
         self.release();
         // L'écoute s'arrête après le relâchement (ses événements sont marqués).
         self.guard.take();
