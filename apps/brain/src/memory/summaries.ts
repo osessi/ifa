@@ -219,6 +219,20 @@ function inputsIntact(db: Db, i: Inputs): boolean {
   );
 }
 
+/** OR of the stored flags of the inputs, read now. */
+function currentFlags(db: Db, i: Inputs): { localOnly: boolean; tainted: boolean } {
+  const ids = (list: string[]) => JSON.stringify(list);
+  const r = db.raw
+    .prepare(
+      `SELECT max(local_only) AS l, max(tainted) AS t FROM (
+         SELECT local_only, tainted FROM episodes WHERE id IN (SELECT value FROM json_each(?))
+         UNION ALL SELECT local_only, tainted FROM facts WHERE id IN (SELECT value FROM json_each(?))
+         UNION ALL SELECT local_only, tainted FROM summaries WHERE id IN (SELECT value FROM json_each(?)))`,
+    )
+    .get(ids(i.episodeIds), ids(i.factIds), ids((i.dailies ?? []).map((d) => d.id))) as { l: number | null; t: number | null };
+  return { localOnly: r.l === 1, tainted: r.t === 1 };
+}
+
 /** Writes (or rewrites) the summary of a period, its episode links and its document. */
 function saveSummary(
   deps: SummaryDeps,
@@ -241,20 +255,27 @@ function saveSummary(
     // Forgotten, changed or suppressed while the model was writing: keep nothing.
     const quoted = (s.inputs.dailies ?? []).map((d) => d.content);
     if (pendingForget(db, s.from, s.to, quoted) || suppressed(db, s.period, s.key) || !inputsIntact(db, s.inputs)) return false;
+    // The policy may have re-flagged an input during the call: an online result is dropped, any result takes the flags.
+    const now = currentFlags(db, s.inputs);
+    if (now.localOnly && !s.flags.localOnly && s.model?.startsWith('online:')) return false;
+    const flags = { localOnly: s.flags.localOnly || now.localOnly, tainted: s.flags.tainted || now.tainted };
     const row = db.raw
       .prepare(
         `INSERT INTO summaries (id, period, period_start, period_end, content, stats_json, local_only, tainted, model, stale, created_at)
          VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, 0, ?)
          ON CONFLICT (period, period_start) DO UPDATE SET period_end = excluded.period_end, content = excluded.content,
-           stats_json = excluded.stats_json, local_only = excluded.local_only, tainted = excluded.tainted,
+           stats_json = excluded.stats_json, local_only = max(local_only, excluded.local_only), tainted = excluded.tainted,
            model = excluded.model, stale = 0, created_at = excluded.created_at
-         RETURNING id`,
+         RETURNING id, local_only AS localOnly`,
       )
-      .get(randomUUID(), s.period, s.key, s.to, s.content, JSON.stringify(s.stats), +s.flags.localOnly, +s.flags.tainted, s.model, s.readAt) as { id: string };
+      .get(randomUUID(), s.period, s.key, s.to, s.content, JSON.stringify(s.stats), +flags.localOnly, +flags.tainted, s.model, s.readAt) as {
+      id: string;
+      localOnly: number;
+    };
     db.raw.prepare('DELETE FROM summary_episodes WHERE summary_id = ?').run(row.id);
     const link = db.raw.prepare('INSERT OR IGNORE INTO summary_episodes (summary_id, episode_id) VALUES (?, ?)');
     for (const e of s.inputs.episodeIds) link.run(row.id, e);
-    deps.store.indexDoc('summary', row.id, s.content, s.from, s.flags);
+    deps.store.indexDoc('summary', row.id, s.content, s.from, { localOnly: row.localOnly === 1, tainted: flags.tainted });
     return true;
   })();
 }

@@ -5,6 +5,7 @@ import { log } from '../log.js';
 import { screenTime } from './activity.js';
 import { resolveWhen, splitWhen, type WhenRange } from './dates.js';
 import { effectiveImportance } from './decay.js';
+import { FACT_COVERS } from './forget.js';
 import type { Embedder } from './embedding/embedder.js';
 import { MemoryStore } from './store.js';
 import type { KnnFilter, VectorIndex } from './vectors.js';
@@ -101,6 +102,20 @@ export function applyLocalOnlyPolicy(db: Db): void {
     raw.prepare(`UPDATE episodes SET local_only = 1 WHERE local_only = 0 AND id IN (${covered})`).run(src);
     raw.prepare(`UPDATE facts SET local_only = 1 WHERE local_only = 0 AND id IN (SELECT fact_id FROM fact_sources WHERE episode_id IN (${covered}))`).run(src);
     raw.prepare(`UPDATE summaries SET local_only = 1 WHERE local_only = 0 AND id IN (SELECT summary_id FROM summary_episodes WHERE episode_id IN (${covered}))`).run(src);
+    // Summaries that took or quote one of those facts, whatever day its episode is from.
+    raw
+      .prepare(
+        `UPDATE summaries AS s SET local_only = 1 WHERE local_only = 0 AND EXISTS (SELECT 1 FROM facts f
+           WHERE f.id IN (SELECT fact_id FROM fact_sources WHERE episode_id IN (${covered})) AND ${FACT_COVERS})`,
+      )
+      .run(src);
+    // Weeks that took a now local-only daily as input.
+    raw
+      .prepare(
+        `UPDATE summaries AS s SET local_only = 1 WHERE period = 'week' AND local_only = 0 AND EXISTS (SELECT 1 FROM summaries d
+           WHERE d.period = 'day' AND d.local_only = 1 AND d.model IS NOT NULL AND d.period_start >= s.period_start AND d.period_start < date(s.period_start, '+7 days'))`,
+      )
+      .run();
     raw
       .prepare(`UPDATE entities SET local_only = 1 WHERE local_only = 0 AND id != 'self' AND id IN (SELECT entity_id FROM episode_entities WHERE episode_id IN (${covered}))`)
       .run(src);

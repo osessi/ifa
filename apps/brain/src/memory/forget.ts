@@ -37,7 +37,7 @@ const COVERS = `(s.id IN (SELECT summary_id FROM summary_episodes WHERE episode_
   OR (e.ts < s.period_end AND e.ts >= s.period_end - CASE s.period WHEN 'week' THEN ${7 * DAY_MS + HOUR_MS} ELSE ${DAY_MS + HOUR_MS} END))`;
 
 /** Summaries `s` that may hold fact `f`: their period took it as input, or their text quotes its statement. */
-const FACT_COVERS = `((f.recorded_at < s.period_end AND f.recorded_at >= s.period_end - CASE s.period WHEN 'week' THEN ${7 * DAY_MS + HOUR_MS} ELSE ${DAY_MS + HOUR_MS} END)
+export const FACT_COVERS = `((f.recorded_at < s.period_end AND f.recorded_at >= s.period_end - CASE s.period WHEN 'week' THEN ${7 * DAY_MS + HOUR_MS} ELSE ${DAY_MS + HOUR_MS} END)
   OR (f.statement != '' AND instr(s.content, f.statement) > 0))`;
 
 /**
@@ -392,7 +392,7 @@ export function restoreForgotten(ctx: ForgetCtx, token: string): boolean {
     // A summary comes back only while it still has content and holds no other episode or fact being forgotten. One
     // rewritten meanwhile (without the hidden episode) keeps its new text and is written again later.
     const showable = ctx.db.raw.prepare(
-      `SELECT 1 FROM summaries s WHERE s.id = ? AND s.content != '' AND s.suppressed = 0
+      `SELECT s.local_only AS localOnly FROM summaries s WHERE s.id = ? AND s.content != '' AND s.suppressed = 0
          AND NOT EXISTS (SELECT 1 FROM episodes e WHERE e.forget_at IS NOT NULL AND ${COVERS})
          AND NOT EXISTS (SELECT 1 FROM facts f WHERE f.forget_at IS NOT NULL AND ${FACT_COVERS})`,
     );
@@ -400,7 +400,11 @@ export function restoreForgotten(ctx: ForgetCtx, token: string): boolean {
     if (n > 0) {
       for (const d of batch.summaries) {
         if (rewritten.get(d.refId, d.createdAt)) ctx.db.raw.prepare('UPDATE summaries SET stale = 1 WHERE id = ? AND suppressed = 0').run(d.refId);
-        else if (showable.get(d.refId)) store.indexDoc('summary', d.refId, d.text, d.ts, { localOnly: d.localOnly === 1, tainted: d.tainted === 1 });
+        else {
+          // The policy may have re-flagged the summary during the grace period.
+          const live = showable.get(d.refId) as { localOnly: number } | undefined;
+          if (live) store.indexDoc('summary', d.refId, d.text, d.ts, { localOnly: d.localOnly === 1 || live.localOnly === 1, tainted: d.tainted === 1 });
+        }
       }
       appendAudit(ctx.db, { actor: 'user', action: 'memory.restore', payload: { restored: n } });
     }

@@ -4,7 +4,9 @@ import { openDatabase, type Db } from '../src/db/open.js';
 import { forgetLater, forgetNow, purgeDue, restoreForgotten, GRACE_MS, type ForgetCtx } from '../src/memory/forget.js';
 import type { MemoryModelEnv } from '../src/memory/models.js';
 import { readMemorySettings } from '../src/memory/settings.js';
+import { applyLocalOnlyPolicy } from '../src/memory/recall.js';
 import { MemoryStore } from '../src/memory/store.js';
+import { setSetting } from '../src/settings/store.js';
 import {
   condense,
   dayKey,
@@ -453,5 +455,108 @@ describe('condense', () => {
     const online = cloud('x');
     expect(await condense(ep, 0.5, env.deps({ online }))).toBe('waiting_local');
     expect(online.calls).toBe(0);
+  });
+});
+
+describe('local-only policy and summaries', () => {
+  // The owner makes conversations local-only while a summary is being written.
+  const makeLocal = (env: Env) => {
+    setSetting(env.db, 'privacy.local_only_sources', ['conversations']);
+    applyLocalOnlyPolicy(env.db);
+  };
+  const flagsOf = (env: Env, id: string) =>
+    env.db.raw
+      .prepare("SELECT s.local_only AS row, (SELECT local_only FROM memory_docs WHERE kind = 'summary' AND ref_id = s.id) AS doc FROM summaries s WHERE s.id = ?")
+      .get(id);
+
+  it('daily_policy_reflag_mid_online_call_keeps_nothing_online', async () => {
+    const env = setup();
+    const ep = episode(env, 'Dîner avec Awa');
+    // An older, stale summary of the day: the re-flag marks it local-only.
+    const old = summaryRow(env, 'day', '2026-10-19', 'Ancien résumé', { stale: true });
+    env.db.raw.prepare('INSERT INTO summary_episodes (summary_id, episode_id) VALUES (?, ?)').run(old, ep);
+    env.store.indexDoc('summary', old, 'Ancien résumé', Date.UTC(2026, 9, 19), { localOnly: false, tainted: false });
+    const online = new FakeModel([
+      () => {
+        makeLocal(env);
+        return say('Résumé en ligne.');
+      },
+    ]);
+    expect(await generateDaily('2026-10-19', env.deps({ online }))).toBe('retry');
+    expect(env.db.raw.prepare('SELECT content FROM summaries WHERE id = ?').get(old)).toEqual({ content: 'Ancien résumé' });
+    expect(flagsOf(env, old)).toEqual({ row: 1, doc: 1 });
+    // The next attempt never goes online.
+    expect(await generateDaily('2026-10-19', env.deps({ online: cloud('x') }))).toBe('waiting_local');
+  });
+
+  it('weekly_policy_reflag_mid_online_call_keeps_nothing_online', async () => {
+    const env = setup();
+    const ep = episode(env, 'Dîner avec Awa', { ts: Date.UTC(2026, 9, 13, 10) });
+    const daily = summaryRow(env, 'day', '2026-10-13', 'Dîner avec Awa.');
+    env.db.raw.prepare('INSERT INTO summary_episodes (summary_id, episode_id) VALUES (?, ?)').run(daily, ep);
+    const online = new FakeModel([
+      () => {
+        makeLocal(env);
+        return say('Semaine en ligne.');
+      },
+    ]);
+    expect(await generateWeekly('2026-10-12', env.deps({ online }))).toBe('retry');
+    expect(env.db.raw.prepare("SELECT count(*) AS n FROM summaries WHERE period = 'week'").get()).toEqual({ n: 0 });
+    expect(await generateWeekly('2026-10-12', env.deps({ online: cloud('x') }))).toBe('waiting_local');
+  });
+
+  it('local_summary_takes_the_current_flags_of_its_inputs', async () => {
+    const env = setup();
+    episode(env, 'Dîner avec Awa');
+    const model = new FakeModel(
+      [
+        () => {
+          makeLocal(env);
+          return say('Résumé local.');
+        },
+      ],
+      { kind: 'local', modelId: 'local-y' },
+    );
+    expect(await generateDaily('2026-10-19', env.deps({ offline: model }))).toBe('created');
+    const id = (env.db.raw.prepare("SELECT id FROM summaries WHERE period = 'day'").get() as { id: string }).id;
+    expect(flagsOf(env, id)).toEqual({ row: 1, doc: 1 });
+  });
+
+  it('rewrite_never_clears_a_local_only_summary', async () => {
+    const env = setup();
+    episode(env, 'Note ordinaire');
+    const old = summaryRow(env, 'day', '2026-10-19', 'Ancien résumé', { stale: true });
+    env.db.raw.prepare('UPDATE summaries SET local_only = 1 WHERE id = ?').run(old);
+    expect(await generateDaily('2026-10-19', env.deps({ offline: local('Nouveau résumé.') }))).toBe('created');
+    expect(flagsOf(env, old)).toEqual({ row: 1, doc: 1 });
+  });
+
+  it('reflag_marks_summaries_quoting_a_fact_from_another_day', async () => {
+    const env = setup();
+    const ep = episode(env, 'Awa au marché', { ts: Date.UTC(2026, 9, 5, 10) });
+    const f = fact(env, ep, 'Awa aime le thé');
+    env.db.raw.prepare('UPDATE facts SET recorded_at = ? WHERE id = ?').run(Date.UTC(2026, 9, 5, 11), f);
+    const daily = summaryRow(env, 'day', '2026-10-19', 'Awa aime le thé, a-t-on appris.');
+    env.store.indexDoc('summary', daily, 'Awa aime le thé, a-t-on appris.', Date.UTC(2026, 9, 19), { localOnly: false, tainted: false });
+    // The week took that daily as input without quoting the fact.
+    const week = summaryRow(env, 'week', '2026-10-19', 'Semaine calme.');
+    env.store.indexDoc('summary', week, 'Semaine calme.', Date.UTC(2026, 9, 19), { localOnly: false, tainted: false });
+    const other = summaryRow(env, 'day', '2026-10-18', 'Rien à signaler.');
+    makeLocal(env);
+    expect(flagsOf(env, daily)).toEqual({ row: 1, doc: 1 });
+    expect(flagsOf(env, week)).toEqual({ row: 1, doc: 1 });
+    expect(flagsOf(env, other)).toEqual({ row: 0, doc: null });
+  });
+
+  it('undo_forget_restores_a_summary_with_its_current_flags', () => {
+    const env = setup();
+    const ep = episode(env, 'Dîner avec Awa');
+    const sum = summaryRow(env, 'day', '2026-10-19', 'Dîner avec Awa.');
+    env.db.raw.prepare('INSERT INTO summary_episodes (summary_id, episode_id) VALUES (?, ?)').run(sum, ep);
+    env.store.indexDoc('summary', sum, 'Dîner avec Awa.', Date.UTC(2026, 9, 19), { localOnly: false, tainted: false });
+    const { token } = forgetLater(ctxOf(env), [{ kind: 'episode', id: ep }], 'agent');
+    makeLocal(env);
+    expect(restoreForgotten(ctxOf(env), token)).toBe(true);
+    expect(flagsOf(env, sum)).toEqual({ row: 1, doc: 1 });
   });
 });
