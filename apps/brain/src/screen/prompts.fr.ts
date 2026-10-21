@@ -85,6 +85,15 @@ export const COMPUTER_USE_DESCRIPTION_FR =
   '`url` : adresse https à ouvrir d’abord, seulement si l’utilisateur l’a donnée (facultatif). ' +
   'Agir sur un conseil (« joue ce coup », « clique sur la bonne réponse ») est une tâche computer_use comme une autre : ' +
   'chaque action passe par Legba.';
+/** Card of a `computer_use` call in a tainted turn: app and search first, so the desktop's cut keeps them. */
+export const COMPUTER_USE_CARD_FR = {
+  title: 'Contrôler l’écran',
+  app: (app: string) => ` (${app})`,
+  query: (query: string) => ` — recherche : « ${query} »`,
+  goal: (goal: string) => ` : ${goal}`,
+  url: (url: string) => ` — adresse : ${url}`,
+  cut: ' — recherche coupée, confirmez par un clic',
+} as const;
 export const SCREEN_LOOK_DESCRIPTION_FR =
   'Regarde l’écran et répond à une question sur ce qu’il montre, sans rien toucher : décrire, expliquer, juger ou ' +
   'conseiller (meilleur coup, bonne option, sens d’une erreur) avec tes propres connaissances.';

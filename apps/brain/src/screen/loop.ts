@@ -241,7 +241,10 @@ type StepOutcome =
  * session always ends (`screen.session.end`).
  */
 export async function runScreenTask(task: ScreenTask, deps: ScreenDeps): Promise<ScreenTaskResult> {
-  const pre = await preflight(deps, task.localOnly ?? false);
+  // A local-only catalog start (WhatsApp) needs a local vision model before the app opens.
+  const startApp = task.start && CATALOG.find((a) => JSON.stringify(a.start()) === JSON.stringify(task.start));
+  const startLocal = startApp !== undefined && screenLocalOnlySources(deps.policyOf, deps.localOnlySources()).includes(startApp.source);
+  const pre = await preflight(deps, (task.localOnly ?? false) || startLocal);
   if (!pre.ok) return { status: pre.status, summary: pre.summary, steps: 0, costUsd: null, error: pre.error };
   const { keyPresent, taint } = pre;
   const settings = deps.settings;

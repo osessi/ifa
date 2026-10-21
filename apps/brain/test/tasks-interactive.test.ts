@@ -4,7 +4,7 @@ import type { Db } from '../src/db/open.js';
 import { decide } from '../src/legba/policy.js';
 import { UNTRUSTED_RULES_FR } from '../src/legba/untrusted.js';
 import { screenLook } from '../src/screen/loop.js';
-import { COMPUTER_USE_DESCRIPTION_FR, SCREEN_LOOK_DESCRIPTION_FR, SCREEN_LOOK_PROMPT_FR, screenSystemPromptFr } from '../src/screen/prompts.fr.js';
+import { COMPUTER_USE_CARD_FR, COMPUTER_USE_DESCRIPTION_FR, SCREEN_LOOK_DESCRIPTION_FR, SCREEN_LOOK_PROMPT_FR, screenSystemPromptFr } from '../src/screen/prompts.fr.js';
 import { computerUseTool } from '../src/screen/tools.js';
 import { PLAYBOOKS_FR } from '../src/tasks/playbooks.fr.js';
 import { CATALOG } from '../src/tasks/catalog.js';
@@ -111,6 +111,22 @@ describe('catalog-started tasks', () => {
     expect(denied.model.requests).toHaveLength(0);
   });
 
+  it('local_only_start_refused_before_opening_without_local_model', async () => {
+    const h = setup([step({ kind: 'done', summary: 'ouvert' })], {
+      screens: {
+        desktop: DESKTOP,
+        wa: { app: { bundleId: 'net.whatsapp.WhatsApp', name: 'WhatsApp' }, source: 'whatsapp', localOnly: true, nodes: [] },
+      },
+      start: 'desktop',
+      next: (_s, a) => (a.kind === 'open_app' ? 'wa' : undefined),
+    });
+    // Default settings: an online vision model only.
+    expect(await computerUseTool(h.deps).run({ goal: 'ouvre la discussion avec Awa', app: 'WhatsApp' }, ctx())).toMatchObject({ status: 'refused' });
+    expect(methods(h)).not.toContain('system.open');
+    expect(methods(h)).not.toContain('screen.observe');
+    expect(h.model.requests).toHaveLength(0);
+  });
+
   it('owner_url_opens_only_after_the_card', async () => {
     const url = 'https://inscription.example.com/compte';
     const screens: FakeScreenOptions = {
@@ -146,6 +162,29 @@ describe('catalog-started tasks', () => {
     expect(tool.summarize(input)).toContain('https://inscription.example.com/');
   });
 
+  it('tainted_turn_card_shows_app_and_query_within_the_cut', () => {
+    const h = setup([], { screens: { desktop: DESKTOP }, start: 'desktop' });
+    const tool = computerUseTool(h.deps);
+    // The desktop keeps 200 characters of a brain-written card.
+    const shown = (s: string) => Array.from(s).slice(0, 200).join('');
+    const query = `Koffi ${'q'.repeat(90)} fin`;
+    const input = { goal: 'g'.repeat(500), app: 'youtube', query, url: 'https://inscription.example.com/' };
+    expect(decide(tool, input, { tainted: true }, h.deps.policy()).kind).toBe('confirm');
+    const card = tool.summarize(input);
+    expect(Array.from(card).length).toBeLessThanOrEqual(200);
+    expect(shown(card)).toContain('youtube');
+    expect(shown(card)).toContain(query);
+    expect(card).not.toContain(COMPUTER_USE_CARD_FR.cut);
+
+    // A query too long for the card: shown cut, and the card says so.
+    const long = { goal: 'cherche', app: 'a'.repeat(64), query: `Zinsou ${'z'.repeat(193)}` };
+    const cut = tool.summarize(long);
+    expect(Array.from(cut).length).toBeLessThanOrEqual(200);
+    expect(cut).toContain('Zinsou');
+    expect(cut).toContain(COMPUTER_USE_CARD_FR.cut);
+    expect(cut).not.toContain(long.query);
+  });
+
   it('url_input_https_only', () => {
     const h = setup([], { screens: { desktop: DESKTOP }, start: 'desktop' });
     const { input } = computerUseTool(h.deps);
@@ -156,6 +195,8 @@ describe('catalog-started tasks', () => {
     expect(ok('file:///etc/passwd')).toBe(false);
     expect(ok('pas une adresse')).toBe(false);
     expect(ok(`https://example.com/${'a'.repeat(2048)}`)).toBe(false);
+    // Bytes, like the core: 1100 « é » are 2200 bytes.
+    expect(ok(`https://example.com/${'é'.repeat(1100)}`)).toBe(false);
     expect(input.safeParse({ goal: 'ouvre', query: 'x'.repeat(201) }).success).toBe(false);
     expect(input.safeParse({ goal: 'ouvre', app: 'x'.repeat(65) }).success).toBe(false);
   });
@@ -290,6 +331,17 @@ describe('look and advise', () => {
     expect(methods(h).filter((m) => m === 'screen.act' || m === 'screen.classify')).toEqual([]);
     expect(h.model.requests[0]!.tools).toEqual([]);
     expect(h.model.requests[0]!.system).toContain(SCREEN_LOOK_PROMPT_FR);
+  });
+
+  it('screen_look_refuses_account_pages', async () => {
+    const h = setup([say('Votre mot de passe est…')], {
+      screens: { s: { url: 'https://myaccount.google.com/security', nodes: [] } },
+      start: 's',
+    });
+    const result = await screenLook({ turnId: 't1', question: 'que vois-tu ?', signal: new AbortController().signal }, h.deps);
+    expect(result).toMatchObject({ error: 'screen_refused' });
+    expect(h.model.requests).toHaveLength(0);
+    expect(methods(h).at(-1)).toBe('screen.session.end');
   });
 
   it('look_prompts_are_site_neutral', () => {

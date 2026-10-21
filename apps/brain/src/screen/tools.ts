@@ -2,7 +2,7 @@ import { z } from 'zod';
 import { catalogApp, type Start } from '../tasks/catalog.js';
 import { ToolError, type ToolDeps, type ToolSpec } from '../tools/types.js';
 import { runScreenTask, screenLook, SCREEN_TASK_TIMEOUT_MS, type ScreenDeps, type ScreenTaskResult } from './loop.js';
-import { COMPUTER_USE_DESCRIPTION_FR, SCREEN_LOOK_DESCRIPTION_FR } from './prompts.fr.js';
+import { COMPUTER_USE_CARD_FR, COMPUTER_USE_DESCRIPTION_FR, SCREEN_LOOK_DESCRIPTION_FR } from './prompts.fr.js';
 
 /** What the registry adds to the tool deps for the screen tools. */
 export type ScreenToolDeps = Omit<ScreenDeps, 'core' | 'settings' | 'appsOpen' | 'toolNames' | 'now'>;
@@ -17,11 +17,31 @@ const useInput = z.object({
   url: z
     .string()
     .min(1)
-    .max(2048)
+    // Bytes, as the core counts them.
+    .refine((u) => Buffer.byteLength(u) <= 2048, 'adresse trop longue')
     .refine((u) => URL.canParse(u) && new URL(u).protocol === 'https:', 'https uniquement')
     .optional()
     .describe('Adresse https à ouvrir d’abord, donnée par l’utilisateur (facultatif).'),
 });
+
+/** The desktop keeps this many characters of a brain-written card (`protected::TEXT_MAX_CHARS`). */
+const CARD_MAX_CHARS = 200;
+const chars = (s: string) => Array.from(s);
+
+/**
+ * App and search come first so the cut keeps them; a search too long is shown cut and the card
+ * says so (a brain-written card is approved by a click only, never by voice).
+ */
+function useCard(i: z.infer<typeof useInput>): string {
+  const c = COMPUTER_USE_CARD_FR;
+  const head = c.title + (i.app ? c.app(i.app) : '');
+  if (i.query && chars(head + c.query(i.query)).length > CARD_MAX_CHARS) {
+    const room = CARD_MAX_CHARS - chars(head + c.query('…') + c.cut).length;
+    return head + c.query(`${chars(i.query).slice(0, room).join('')}…`) + c.cut;
+  }
+  const card = head + (i.query ? c.query(i.query) : '') + c.goal(i.goal) + (i.url ? c.url(i.url) : '');
+  return chars(card).length <= CARD_MAX_CHARS ? card : `${chars(card).slice(0, CARD_MAX_CHARS - 1).join('')}…`;
+}
 
 export function computerUseTool(deps: ScreenDeps): ToolSpec<z.infer<typeof useInput>, ScreenTaskResult> {
   return {
@@ -34,8 +54,9 @@ export function computerUseTool(deps: ScreenDeps): ToolSpec<z.infer<typeof useIn
     source: 'screen',
     input: useInput,
     timeoutMs: SCREEN_TASK_TIMEOUT_MS + 10_000,
-    // A tainted turn confirms this call: the owner sees the address the model filled in.
-    summarize: (i) => `Contrôler l’écran : ${i.goal}${i.url ? ` (adresse : ${i.url})` : ''}`,
+    // A tainted turn confirms this call: the owner sees the app, search and address the model filled in
+    // (an address off the catalog gets the core's own full card before it opens).
+    summarize: useCard,
     async run(i, ctx) {
       // Trusted start: the owner's address, else the catalog app's bare start page (searches are typed on screen).
       const start: Start | undefined = i.url ? { kind: 'url', url: i.url } : i.app ? catalogApp(i.app)?.start() : undefined;
