@@ -236,6 +236,9 @@ pub struct EngineCfg {
     pub segmenter: SegmenterCfg,
     /// Durée d'attente de la commande après « Ifa » seul.
     pub follow_up: Duration,
+    /// Follow-up window after a short « Ifa » not verified on arrival (wake-first detector,
+    /// under 0.75 s of voice): its voice is never judged alone, so the window is kept short.
+    pub short_follow_up: Duration,
     /// Seuil d'une voix jugée seule sur 0,75 à 1 s d'audio (calibré par utilisateur, défaut
     /// [`FOLLOW_UP_FLOOR`]).
     pub follow_up_floor: f32,
@@ -252,6 +255,7 @@ impl Default for EngineCfg {
             voice_id: String::new(),
             segmenter: SegmenterCfg::default(),
             follow_up: Duration::from_secs(6),
+            short_follow_up: Duration::from_secs(3),
             follow_up_floor: FOLLOW_UP_FLOOR,
             idle_unload: stt::DEFAULT_IDLE,
         }
@@ -1394,8 +1398,15 @@ impl Core {
         match self.wake.check(&segment) {
             Ok(WakeMatch::Wake { command }) if command.trim().is_empty() => {
                 self.last_error = None;
+                // Same « short » test as `finish_follow_up`.
+                let speech = &segment.pcm[segment.speech_start.min(segment.pcm.len())..];
+                let window = match voiced_samples(speech, self.judge_floor) < FOLLOW_UP_MIN_SAMPLES
+                {
+                    true => self.cfg.short_follow_up,
+                    false => self.cfg.follow_up,
+                };
                 self.follow_up = Some(FollowUp {
-                    deadline: Instant::now() + self.cfg.follow_up,
+                    deadline: Instant::now() + window,
                     wake: segment,
                     verified: false,
                     floor: self.judge_floor,

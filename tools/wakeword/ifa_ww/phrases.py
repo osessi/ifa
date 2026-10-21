@@ -51,7 +51,20 @@ _HOMOPHONES = {"ifa": {"Iffa", "if a"}, "he_fa": {"et fat"}}
 ADVERSARIAL: dict[str, list[str]] = {
     "ifa": [*(p for p in _ADVERSARIAL_COMMON if p not in _HOMOPHONES["ifa"]), "Hé Fa"],
     "he_fa": [*(p for p in _ADVERSARIAL_COMMON if p not in _HOMOPHONES["he_fa"]), "Ifa"],
-    "fa_stop": [*_ADVERSARIAL_COMMON, "ça stoppe", "va, stop", "fast-food", "Fa, stade", "arrête"],
+    "fa_stop": [
+        *_ADVERSARIAL_COMMON,
+        "ça stoppe",
+        "va, stop",
+        "fast-food",
+        "Fa, stade",
+        "arrête",
+        # Wake words and « Ifa, <command> » openings: the stop model must not fire on them.
+        "Ifa",
+        "Hé Fa",
+        "Ifa, écoute",
+        "Ifa, ouvre mes documents",
+        "Ifa, quelle heure est-il",
+    ],
 }
 
 # Phrases porteuses : `{}` reçoit la cible (un positif sans ponctuation finale),

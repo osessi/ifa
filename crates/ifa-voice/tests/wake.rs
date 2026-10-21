@@ -691,6 +691,7 @@ fn oww_wake_scores_every_chunk() {
 #[test]
 fn oww_wake_stop_and_silence() {
     let mut p = oww_probe();
+    p.detector.set_speaking(true);
     assert_eq!(check_stream(&mut p, &signal(-0.5, 1.5)), WakeMatch::Stop);
     let mut p = oww_probe();
     assert_eq!(check_stream(&mut p, &signal(0.0, 2.0)), WakeMatch::None);
@@ -1084,15 +1085,33 @@ fn stop_ignores_pause_rule() {
     let mut p = oww_probe_with(Rule::Constant(0.0), Rule::Last(1.0));
     let pcm = isolated_word();
     feed(&mut p.detector, &pcm);
-    // Speech goes on for a long time on both sides of the stop peak: still a stop, in both
-    // modes, even truncated.
+    // Speech goes on for a long time on both sides of the stop peak: still a stop while
+    // speaking, even truncated.
     let seg = Segment {
         truncated: true,
         ..segment_at(0, &pcm)
     };
-    assert_eq!(p.detector.check(&seg).unwrap(), WakeMatch::Stop);
     p.detector.set_speaking(true);
     assert_eq!(p.detector.check(&seg).unwrap(), WakeMatch::Stop);
+}
+
+#[test]
+fn stop_model_never_hides_a_wake_in_normal_mode() {
+    // Both models fire on the isolated « Ifa »: outside speaking mode the stop model is ignored.
+    let mut p = oww_probe_with(Rule::Last(1.0), Rule::Last(1.0));
+    let pcm = isolated_word();
+    feed(&mut p.detector, &pcm);
+    assert_eq!(
+        p.detector.check(&isolated_segment(&pcm)).unwrap(),
+        bare_wake()
+    );
+    // A stop hit alone, outside speaking mode: nothing.
+    let mut p = oww_probe_with(Rule::Constant(0.0), Rule::Last(1.0));
+    feed(&mut p.detector, &pcm);
+    assert_eq!(
+        p.detector.check(&isolated_segment(&pcm)).unwrap(),
+        WakeMatch::None
+    );
 }
 
 #[test]
@@ -1582,6 +1601,12 @@ fn oww_stream_cpu_cost() {
         cpu.as_secs_f64() * 1000.0 / chunks as f64,
         wall.as_secs_f64() * 1000.0 / chunks as f64,
         100.0 * cpu.as_secs_f64() / audio.as_secs_f64()
+    );
+    let share = cpu.as_secs_f64() / audio.as_secs_f64();
+    assert!(
+        share < 0.03,
+        "CPU budget: {:.2} % of one core ≥ 3 %",
+        100.0 * share
     );
 }
 

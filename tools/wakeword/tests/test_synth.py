@@ -98,6 +98,14 @@ def test_ifa_and_he_fa_are_mutual_adversarials():
     assert "Ifa" in ADVERSARIAL["he_fa"]
 
 
+def test_wake_words_are_stop_adversarials():
+    # The stop model must not fire on a wake word or on « Ifa, <command> ».
+    negatives = ADVERSARIAL["fa_stop"]
+    assert {"Ifa", "Hé Fa"} <= set(negatives)
+    openings = [p for p in negatives if normalize(p).startswith("ifa ")]
+    assert len(openings) >= 3 and all("stop" not in normalize(p) for p in openings)
+
+
 def test_vodun_eval_sentences():
     assert len(VODUN_EVAL) >= 30
     assert len(set(VODUN_EVAL)) == len(VODUN_EVAL)

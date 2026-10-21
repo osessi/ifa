@@ -755,8 +755,9 @@ pub struct SegmentPeaks {
 /// stream position; [`check`](WakeDetector::check) only reads those of the segment's chunks
 /// (shared chunk ↔ segment rule, see [`peaks`](Self::peaks)).
 ///
-/// [`check`](WakeDetector::check): the stop phrase (at its classifier's threshold, no pause
-/// rule) wins; outside speaking mode, a wake word wakes only if one classifier's peak reaches
+/// [`check`](WakeDetector::check): in speaking mode only the stop phrase counts (at its
+/// classifier's threshold, no pause rule); outside it the stop model is ignored (a stop hit
+/// never hides a wake word) and a wake word wakes only if one classifier's peak reaches
 /// its threshold **and** passes the [`pause_rule`] in a non-truncated segment. The result is
 /// then `Wake` with an empty command: the command comes in the follow-up window. It runs
 /// before the voiceprint ([`WakeDetector::before_speaker`]). With the owner's verifier
@@ -913,10 +914,13 @@ impl OwwWake {
 impl WakeDetector for OwwWake {
     fn check(&mut self, seg: &Segment) -> Result<WakeMatch, VoiceError> {
         let peaks = self.peaks(seg)?;
-        if peaks.stop >= self.stop.threshold() {
-            return Ok(WakeMatch::Stop);
+        if self.speaking {
+            return Ok(match peaks.stop >= self.stop.threshold() {
+                true => WakeMatch::Stop,
+                false => WakeMatch::None,
+            });
         }
-        if self.speaking || seg.truncated {
+        if seg.truncated {
             return Ok(WakeMatch::None);
         }
         let verifier = self.verifier.as_ref();
@@ -1132,6 +1136,12 @@ mod tests {
         dir
     }
 
+    fn remove(dirs: &[PathBuf]) {
+        for dir in dirs {
+            std::fs::remove_dir_all(dir).unwrap();
+        }
+    }
+
     /// Pins every file of `dir` to its own SHA-256 (a model "shipped" but unreadable).
     fn own_pins(dir: &Path) -> impl Fn(&str) -> Option<String> + '_ {
         move |file| sha256_file(&dir.join(file)).ok()
@@ -1158,6 +1168,7 @@ mod tests {
         let unpinned = dir("unpinned", &[Ifa, HeFa, FaStop]);
         let (detector, error) = detect(&unpinned, &WakeWords::default(), &|_| None);
         assert!(!detector.before_speaker() && error.is_none(), "{error:?}");
+        remove(&[empty, unpinned]);
     }
 
     #[test]
@@ -1175,6 +1186,7 @@ mod tests {
             matches!(error, Some(VoiceError::InvalidModel(_))),
             "{error:?}"
         );
+        remove(&[bad]);
     }
 
     #[test]
@@ -1197,6 +1209,7 @@ mod tests {
             enroll_wake_models_with(&paths(&bad), &|_| Some("0".repeat(64))),
             Err(VoiceError::InvalidModel(_))
         ));
+        remove(&[empty, bad]);
     }
 
     #[test]
@@ -1213,6 +1226,7 @@ mod tests {
         };
         let (_, error) = detect(&no_alias, &words, &own_pins(&no_alias));
         assert!(error.is_some(), "he_fa not required");
+        remove(&[no_alias]);
     }
 
     #[test]
@@ -1225,5 +1239,6 @@ mod tests {
         };
         let (detector, error) = detect(&models, &words, &own_pins(&models));
         assert!(!detector.before_speaker() && error.is_none(), "{error:?}");
+        remove(&[models]);
     }
 }

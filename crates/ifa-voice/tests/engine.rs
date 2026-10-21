@@ -1627,6 +1627,45 @@ fn short_wake_word_of_another_voice_then_owner_command_is_accepted() {
     assert_eq!(calls.transcriptions(), 1);
 }
 
+/// After an unverified short « Ifa », the follow-up window is
+/// [`EngineCfg::short_follow_up`], not [`EngineCfg::follow_up`]; a long one keeps the latter.
+#[test]
+fn unverified_short_wake_has_the_short_window() {
+    let window_closes = |wake: &[[f32; FRAME]]| {
+        let (tx, source) = channel();
+        let cfg = EngineCfg {
+            follow_up: Duration::from_secs(60),
+            short_follow_up: Duration::from_millis(300),
+            ..EngineCfg::default()
+        };
+        let fakes = Fakes {
+            wake: Ok(WakeMatch::Wake {
+                command: String::new(),
+            }),
+            wake_before_speaker: true,
+            ..Fakes::default()
+        };
+        let (engine, events, _) = launch(cfg, source, fakes);
+        send_frames(&tx, wake);
+        send_frames(&tx, &silence(20));
+        assert!(events.wait_for(WAIT, |e| *e == VoiceEvent::AwaitingCommand));
+        assert!(events
+            .all()
+            .contains(&VoiceEvent::State(VoiceState::Listening)));
+        // Keep frames flowing so the engine checks the deadline.
+        let closed = eventually(Duration::from_secs(2), || {
+            send_frames(&tx, &silence(1));
+            idle_after(&events, &VoiceEvent::AwaitingCommand)
+        });
+        engine.shutdown();
+        closed
+    };
+    let short = frames_of(&wav_pcm("owner_ifa_cmd_1.wav")[..12_800]);
+    assert!(window_closes(&short), "short wake: 300 ms window");
+    let long = frames_of(&wav_pcm("owner_ifa_cmd_1.wav"));
+    assert!(!window_closes(&long), "long wake: the normal window");
+}
+
 /// With at least 0.75 s of voice, the wake segment is judged alone: another voice is refused.
 #[test]
 fn long_wake_segment_of_another_voice_is_rejected() {

@@ -196,8 +196,6 @@ fn oww_wake_applies_verifier() {
 #[test]
 fn stop_ignores_verifier() {
     let mut d = detector(Some(0.9), Some(fixed_verifier(false)));
-    assert_eq!(run(&mut d), WakeMatch::Stop);
-    let mut d = detector(Some(0.9), Some(fixed_verifier(false)));
     d.set_speaking(true);
     assert_eq!(run(&mut d), WakeMatch::Stop);
 }
