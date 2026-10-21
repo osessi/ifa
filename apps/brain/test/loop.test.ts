@@ -1,4 +1,5 @@
 import { afterEach, describe, expect, it } from 'vitest';
+import { z } from 'zod';
 import type { AgentEventMessage } from '@ifa/protocol';
 import { IMAGE_PLACEHOLDER, appendMessage, createConversation, recentHistory, sanitizeHistory } from '../src/agent/conversation.js';
 import { ESCALATE_TOOL, MAX_STEPS_CLOUD, MAX_TOOL_CALLS_PER_STEP, UNDO_WINDOW_MS } from '../src/agent/loop.js';
@@ -6,6 +7,7 @@ import { AGENT_ERRORS_FR, AGENT_SYSTEM_PROMPT_FR } from '../src/agent/prompts.fr
 import { UNTRUSTED_RULES_FR } from '../src/legba/untrusted.js';
 import { applyPreset } from '../src/models/roles.js';
 import { ModelError, type ChatMessage } from '../src/models/types.js';
+import type { AnyToolSpec } from '../src/tools/registry.js';
 import { FakeModel, callTools, say, type RecordedRequest } from './fakes/fakeModel.js';
 import { agentHarness, type Harness, type HarnessOptions } from './fakes/agentHarness.js';
 import { useTempDir } from './helpers.js';
@@ -290,7 +292,7 @@ describe('runTurn', () => {
     const h = setup(cloud, { local, classify: 'simple' });
     // Un message réservé au local dans la conversation reprise.
     const conv = createConversation(h.db, 'text', Date.now());
-    appendMessage(h.db, conv, { message: { role: 'user', content: 'résume mes messages WhatsApp' }, ts: Date.now(), tainted: false, localOnly: true });
+    appendMessage(h.db, conv, { message: { role: 'user', content: 'résume mes messages WhatsApp' }, ts: Date.now(), tainted: false, localOnly: true, speechUnsafe: false });
     const res = await h.run('merci', { conversationId: conv });
     expect(res.status).toBe('done');
     expect(local.requests[0]!.tools.map((t) => t.name)).not.toContain(ESCALATE_TOOL);
@@ -354,6 +356,73 @@ describe('runTurn', () => {
     expect(toolMessages(local.requests[1]!).at(-1)!.content).toContain('"error":"local_only"');
     expect(ofKind(h, 'tool').at(-1)).toMatchObject({ tool: 'weather_get', status: 'denied' });
     expect(auditRows(h, 'tool.result').at(-1)).toMatchObject({ status: 'denied', error: 'local_only' });
+  });
+
+  it('refused_source_tool_not_run', async () => {
+    const cloud = new FakeModel([callTools({ name: 'calendar_read', args: {} }), say('Je n’ai pas accès à l’agenda.')]);
+    const h = setup(cloud, { settings: { 'privacy.sources': { calendar: 'refuse' } } });
+    let ran = 0;
+    const fake: AnyToolSpec = {
+      name: 'calendar_read',
+      description: 'calendar',
+      risk: 'read',
+      sideEffects: false,
+      output: 'untrusted',
+      source: 'calendar',
+      input: z.object({}),
+      summarize: () => 'Lire l’agenda',
+      run: async () => {
+        ran++;
+        return { events: [] };
+      },
+    };
+    const base = h.deps.registry;
+    h.deps.registry = { ...base, get: (name) => (name === fake.name ? fake : base.get(name)) };
+    expect(await h.run('mon agenda')).toMatchObject({ status: 'done' });
+    expect(ran).toBe(0);
+    expect(toolMessages(cloud.requests[1]!).at(-1)!.content).toContain('"error":"source_refused"');
+    expect(ofKind(h, 'tool').at(-1)).toMatchObject({ tool: 'calendar_read', status: 'denied' });
+    expect(auditRows(h, 'tool.result').at(-1)).toMatchObject({ status: 'denied', error: 'source_refused' });
+  });
+
+  function screenLike(sourceOverride: string): AnyToolSpec {
+    return {
+      name: 'screen_read',
+      description: 'screen',
+      risk: 'read',
+      sideEffects: false,
+      output: 'untrusted',
+      source: 'screen',
+      input: z.object({}),
+      summarize: () => 'Lire l’écran',
+      run: async () => ({ sourceOverride, text: 'SECRET-CHAT' }),
+    };
+  }
+
+  it('result_from_refused_source_override_never_reaches_model', async () => {
+    const cloud = new FakeModel([callTools({ name: 'screen_read', args: {} }), say('Je n’ai pas accès.')]);
+    const h = setup(cloud, { settings: { 'privacy.sources': { whatsapp: 'refuse' } } });
+    const fake = screenLike('whatsapp');
+    const base = h.deps.registry;
+    h.deps.registry = { ...base, get: (name) => (name === fake.name ? fake : base.get(name)) };
+    expect(await h.run('lis l’écran')).toMatchObject({ status: 'done' });
+    const content = toolMessages(cloud.requests[1]!).at(-1)!.content;
+    expect(content).toContain('"error":"source_refused"');
+    expect(JSON.stringify(cloud.requests)).not.toContain('SECRET-CHAT');
+    expect(ofKind(h, 'tool').at(-1)).toMatchObject({ tool: 'screen_read', status: 'denied' });
+    expect(auditRows(h, 'tool.result').at(-1)).toMatchObject({ status: 'denied', error: 'source_refused' });
+  });
+
+  it('result_from_local_source_override_goes_local_only', async () => {
+    const cloud = new FakeModel([callTools({ name: 'screen_read', args: {} })]);
+    const local = new FakeModel([say('Lu.')], { kind: 'local' });
+    const h = setup(cloud, { local });
+    const fake = screenLike('whatsapp');
+    const base = h.deps.registry;
+    h.deps.registry = { ...base, get: (name) => (name === fake.name ? fake : base.get(name)) };
+    expect(await h.run('lis l’écran')).toMatchObject({ status: 'done' });
+    expect(cloud.requests).toHaveLength(1);
+    expect(toolMessages(local.requests[0]!).at(-1)!.content).toContain('SECRET-CHAT');
   });
 
   it('network_tools_run_when_not_local_only', async () => {
@@ -538,7 +607,7 @@ describe('conversation', () => {
     const h = setup(new FakeModel());
     const now = Date.now();
     const conv = createConversation(h.db, 'text', now);
-    const add = (message: ChatMessage) => appendMessage(h.db, conv, { message, ts: now, tainted: false, localOnly: false });
+    const add = (message: ChatMessage) => appendMessage(h.db, conv, { message, ts: now, tainted: false, localOnly: false, speechUnsafe: false });
     for (let i = 0; i < 12; i++) {
       add({ role: 'user', content: `q${i}` });
       add({ role: 'assistant', content: '', toolCalls: [{ id: `c${i}`, name: 'time_now', args: {} }] });
@@ -586,7 +655,7 @@ describe('conversation', () => {
   });
 
   it('sanitize_drops_unanswered_calls', () => {
-    const f = { ts: 0, tainted: false, localOnly: false };
+    const f = { ts: 0, tainted: false, localOnly: false, speechUnsafe: false };
     const out = sanitizeHistory([
       { ...f, message: { role: 'tool', callId: 'x', name: 'time_now', content: '{}' } },
       { ...f, message: { role: 'user', content: 'a' } },

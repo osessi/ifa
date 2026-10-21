@@ -1,19 +1,18 @@
 //! Branchement de la voix dans Tauri : commandes, événements, fenêtres, raccourci global.
 
 use std::sync::{Arc, Mutex};
-use std::time::Duration;
 
 use serde_json::{json, Value};
 use tauri::{AppHandle, Emitter, Manager, State, WebviewUrl, WebviewWindowBuilder};
 use tauri_plugin_global_shortcut::{GlobalShortcutExt, Shortcut, ShortcutEvent, ShortcutState};
 
 use super::{
-    enroll_window_title, greeting_text, parse_shortcut, voice_event_windows, Backend, Hooks,
-    VoiceHub, VoiceInfoDto, VoiceStatus, DEFAULT_PTT_SHORTCUT, ENROLL_WINDOW, GREETING_KEY,
-    PTT_SHORTCUT_KEY, SETTINGS_WINDOW, TTS_VOICE_KEY,
+    enroll_window_title, parse_shortcut, voice_event_windows, Backend, Hooks, VoiceHub,
+    VoiceInfoDto, VoiceStatus, DEFAULT_PTT_SHORTCUT, ENROLL_WINDOW, PTT_SHORTCUT_KEY,
+    SETTINGS_WINDOW, TTS_VOICE_KEY,
 };
 use crate::agent::{cancel_running_turn, check_window};
-use crate::brain::{BrainStatus, Supervisor};
+use crate::brain::Supervisor;
 use crate::core_api::CoreApi;
 
 /// Raccourci pousser-pour-parler actuellement enregistré.
@@ -22,13 +21,7 @@ pub struct PttShortcut(Mutex<Option<Shortcut>>);
 
 /// Crée la voix ; ses événements partent vers l'interface, les commandes vers le cerveau.
 pub fn create_hub(app: &AppHandle, backend: Arc<dyn Backend>) -> VoiceHub {
-    let (voice, enroll, utterance, greet, stop) = (
-        app.clone(),
-        app.clone(),
-        app.clone(),
-        app.clone(),
-        app.clone(),
-    );
+    let (voice, enroll, utterance, stop) = (app.clone(), app.clone(), app.clone(), app.clone());
     VoiceHub::new(
         backend,
         Hooks {
@@ -44,8 +37,13 @@ pub fn create_hub(app: &AppHandle, backend: Arc<dyn Backend>) -> VoiceHub {
             }),
             utterance: Box::new(move |u| {
                 let app = utterance.clone();
-                // A new spoken request of the owner (see `agent_ask`).
-                app.state::<Arc<CoreApi>>().screen().owner_request();
+                // A verified command (wake word, push-to-talk, follow-up) is the owner's request;
+                // an unverified short answer never counts as one (listen-after nor screen).
+                if !u.unverified {
+                    let core = app.state::<Arc<CoreApi>>();
+                    core.note_owner_input();
+                    core.screen().owner_request();
+                }
                 tauri::async_runtime::spawn(async move {
                     let supervisor = app.state::<Supervisor>();
                     // Jamais le texte dans le journal.
@@ -53,9 +51,6 @@ pub fn create_hub(app: &AppHandle, backend: Arc<dyn Backend>) -> VoiceHub {
                         log::warn!("commande vocale non transmise au cerveau : {e}");
                     }
                 });
-            }),
-            ready_to_greet: Box::new(move || {
-                tauri::async_runtime::spawn(greet_when_allowed(greet.clone()));
             }),
             // The engine has already cut the speech; the running turn is cancelled.
             stop_requested: Box::new(move || {
@@ -70,27 +65,6 @@ pub fn create_hub(app: &AppHandle, backend: Arc<dyn Backend>) -> VoiceHub {
             }),
         },
     )
-}
-
-/// Attend le cerveau (au plus 30 s) pour lire `voice.greeting` (vrai par défaut), puis salue.
-async fn greet_when_allowed(app: AppHandle) {
-    let supervisor = app.state::<Supervisor>();
-    for _ in 0..60 {
-        if supervisor.status() == BrainStatus::Ready {
-            break;
-        }
-        tokio::time::sleep(Duration::from_millis(500)).await;
-    }
-    let setting = supervisor
-        .call("settings.get", json!({ "key": GREETING_KEY }))
-        .await
-        .ok()
-        .and_then(|r| r.get("value").and_then(Value::as_bool));
-    if setting.unwrap_or(true) {
-        if let Some(Err(e)) = app.try_state::<VoiceHub>().map(|h| h.say(greeting_text())) {
-            log::warn!("salut non prononcé : {e}");
-        }
-    }
 }
 
 /// Appui et relâchement du raccourci pousser-pour-parler. Chaque raccourci global a son propre

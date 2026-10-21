@@ -1,6 +1,6 @@
 import { resolve } from 'node:path';
 import { timingSafeEqual } from 'node:crypto';
-import { ErrorCode, LOCAL_MODEL_ERROR_CODE, PRESET_IDS, type HardwareInfo } from '@ifa/protocol';
+import { ErrorCode, LOCAL_MODEL_ERROR_CODE, PRESET_IDS, UNMUTABLE_CATEGORIES, type HardwareInfo } from '@ifa/protocol';
 import { RpcError, type RpcServer } from './rpc/server.js';
 import { WrongKeyError, openDatabase, type Db } from './db/open.js';
 import { getSetting, setSetting } from './settings/store.js';
@@ -13,6 +13,11 @@ import { CATALOG } from './models/catalog.js';
 import { applyPreset } from './models/roles.js';
 import { usageSummary } from './models/usage.js';
 import { SecretStore } from './secrets/store.js';
+import { TooManyRemindersError } from './daily/reminders.js';
+import { adoptTimeZone } from './daily/time.js';
+import { entryRule } from './daily/recap/compose.js';
+import { DailyService, toAutomation, toReminder, toTask, type DailyServiceOptions } from './daily/service.js';
+import { RUN_NOW_TURN_FR } from './agent/prompts.fr.js';
 import { recordSessions } from './memory/activity.js';
 import type { MemoryService } from './memory/service.js';
 import { log } from './log.js';
@@ -27,6 +32,8 @@ export interface BrainContext {
   localModels: LocalModelStore | null;
   /** Service de l'agent, créé par `brain.init`. */
   agent: AgentService | null;
+  /** Reminders, tasks, notices and the panel, created by `brain.init`. */
+  daily: DailyService | null;
   /** The memory (owned by the agent service), created by `brain.init`. */
   memory: MemoryService | null;
 }
@@ -35,7 +42,12 @@ export interface BrainContext {
 export type HandlerDeps = Pick<LocalStoreDeps, 'fetch' | 'statfs'> & {
   /** Dépendances du service de l'agent (tests : faux modèles, faux `fetch`, dossier personnel). */
   agent?: Pick<AgentServiceOptions, 'createCloud' | 'createLocal' | 'classify' | 'fetch' | 'now' | 'timeZone' | 'home' | 'memory'>;
+  daily?: Pick<DailyServiceOptions, 'now' | 'timeZone' | 'setTimer' | 'clearTimer'>;
 };
+
+const MAX_AHEAD_MS = 5 * 365 * 86_400_000;
+/** `tasks.list` answers at most this many (protocol cap). */
+const TASKS_LIST_MAX = 100;
 
 const sameKey = (a: string, b: string): boolean =>
   timingSafeEqual(Buffer.from(a, 'hex'), Buffer.from(b, 'hex'));
@@ -47,16 +59,25 @@ const sameKey = (a: string, b: string): boolean =>
  * both match the first call; otherwise it fails with -32603 (the brain owns exactly one database per run).
  */
 export function registerHandlers(server: RpcServer, version: string, deps: HandlerDeps = {}): BrainContext {
-  const ctx: BrainContext = { db: null, modelsDir: null, hardware: null, localModels: null, agent: null, memory: null };
+  const ctx: BrainContext = { db: null, modelsDir: null, hardware: null, localModels: null, agent: null, daily: null, memory: null };
   const keys = new SecretStore(server);
   // Après l'invalidation du `SecretStore` (abonné le premier) : clients reconstruits.
   server.onNotification('secrets.changed', () => ctx.agent?.secretChanged());
+  server.onNotification('system.timezone', ({ tz }) => {
+    if (!adoptTimeZone(tz)) return log.warn('unknown time zone ignored');
+    ctx.daily?.timeZoneChanged();
+  });
+  server.onNotification('system.power', ({ state, at }) => ctx.daily?.power(state, at));
   server.onNotification('screen.interrupted', ({ sessionId }) => ctx.agent?.screenInterrupted(sessionId));
   const agent = (): AgentService => {
     if (!ctx.agent) throw new RpcError(ErrorCode.NotInitialized, 'Brain not initialized');
     return ctx.agent;
   };
   let initKeyHex = '';
+  const daily = (): DailyService => {
+    if (!ctx.daily) throw new RpcError(ErrorCode.NotInitialized, 'Brain not initialized');
+    return ctx.daily;
+  };
   const db = (): Db => {
     if (!ctx.db) throw new RpcError(ErrorCode.NotInitialized, 'Brain not initialized');
     return ctx.db;
@@ -76,7 +97,11 @@ export function registerHandlers(server: RpcServer, version: string, deps: Handl
 
   server.register('brain.init', async ({ dbPath, dbKeyHex, modelsDir, hardware }) => {
     if (ctx.db) {
-      if (ctx.db.path === resolve(dbPath) && sameKey(initKeyHex, dbKeyHex)) return { ok: true as const };
+      if (ctx.db.path === resolve(dbPath) && sameKey(initKeyHex, dbKeyHex)) {
+        // A core that (re)connects learns the do-not-disturb state again.
+        setImmediate(() => ctx.daily?.syncDnd());
+        return { ok: true as const };
+      }
       throw new RpcError(ErrorCode.Internal, 'Brain already initialized with a different database or key');
     }
     let opened: Db;
@@ -89,8 +114,13 @@ export function registerHandlers(server: RpcServer, version: string, deps: Handl
     // Tout est construit avant d'engager le contexte : un échec laisse le cerveau non initialisé.
     const dir = modelsDir ? resolve(modelsDir) : null;
     let service: AgentService;
+    let dailyService: DailyService;
     try {
+      // Holds nothing until `start`: no timer, no event.
+      dailyService = new DailyService({ ...(deps.daily ?? {}), db: opened, server, settings: settingsFromDb(opened) });
       service = new AgentService({
+        daily: dailyService,
+        automations: dailyService,
         ...(deps.agent ?? {}),
         db: opened,
         server,
@@ -108,10 +138,16 @@ export function registerHandlers(server: RpcServer, version: string, deps: Handl
     ctx.modelsDir = dir;
     ctx.hardware = hardware ?? null;
     ctx.agent = service;
+    ctx.daily = dailyService;
+    dailyService.configureRecap({ tools: service.toolDeps, pick: (o) => service.triageModel(o) });
+    dailyService.configureAutomations(service);
     ctx.memory = service.memory;
     server.markInitialized();
     // En arrière-plan, après la réponse : palier, modèle local (chargé s'il est résident).
-    setImmediate(() => void service.start().catch(() => {}));
+    setImmediate(() => {
+      void service.start().catch(() => {});
+      dailyService.start();
+    });
     return { ok: true as const };
   });
 
@@ -211,10 +247,19 @@ export function registerHandlers(server: RpcServer, version: string, deps: Handl
   server.register('memory.stats', async () => memory().stats());
 
   // Spoken command: audited without its text (only its length; the content belongs to the
-  // memory, step 7), then handed to the agent. The answer comes back as `voice.reply` at the end
+  // memory, step 7), then handed to the agent. The answer is spoken (`legba/speech.ts`) at the end
   // of the turn (or its error, in a few words), as for a typed request.
-  server.register('voice.utterance', async ({ text, lang, at }) => {
-    appendAudit(db(), { actor: 'user', action: 'voice.utterance', payload: { length: text.length, lang, at } });
+  server.register('voice.utterance', async ({ text, lang, at, unverified }) => {
+    appendAudit(db(), {
+      actor: 'user',
+      action: 'voice.utterance',
+      payload: { length: text.length, lang, at, ...(unverified ? { unverified: true } : {}) },
+    });
+    // Not checked against the voiceprint: never a command, only the pending reminder's own actions.
+    if (unverified) {
+      ctx.daily?.answer(text);
+      return null;
+    }
     const request = text.trim();
     if (!request) return null;
     try {
@@ -223,6 +268,96 @@ export function registerHandlers(server: RpcServer, version: string, deps: Handl
       if (!(e instanceof AgentClosedError)) throw e;
     }
     return null;
+  });
+
+  // Daily: the owner's own actions from the interface (`by: 'user'`, always speakable).
+  const futureAt = (at: number) => {
+    const now = deps.daily?.now?.() ?? Date.now();
+    if (at <= now || at > now + MAX_AHEAD_MS) throw new RpcError(ErrorCode.InvalidParams, 'Invalid params');
+    return at;
+  };
+  const invalid = (e: unknown): never => {
+    if (e instanceof RangeError || e instanceof TooManyRemindersError) throw new RpcError(ErrorCode.InvalidParams, 'Invalid params');
+    throw e;
+  };
+  server.register('reminders.list', async ({ status, limit }) => ({ items: daily().listReminders(status, limit).map(toReminder) }));
+  server.register('reminders.create', async ({ title, at, prealertMin, channel, recurrence }) => {
+    try {
+      const row = daily().createReminder({
+        title,
+        at: futureAt(at),
+        ...(prealertMin !== undefined ? { prealertMin } : {}),
+        ...(channel ? { channel } : {}),
+        ...(recurrence ? { recurrence } : {}),
+        createdBy: 'user',
+        speechUnsafe: false,
+        turnId: null,
+      });
+      return { id: row.id };
+    } catch (e) {
+      return invalid(e);
+    }
+  });
+  server.register('reminders.act', async ({ id, action, minutes, at }) => {
+    const act =
+      action === 'snooze'
+        ? { action, minutes: minutes! }
+        : action === 'reschedule'
+          ? { action, at: futureAt(at!) }
+          : { action };
+    return { ok: daily().actOnReminder(id, act, 'user') !== null };
+  });
+  server.register('recap.get', async (params) => ({ recap: daily().recap(params?.id) }));
+  // Answers at once; the panel learns the end from `daily.event {kind:'recap_ready'}`.
+  server.register('recap.run', async () => {
+    const { id, done } = daily().startRecap('manual');
+    done.catch((e) => log.warn('recap failed', { error: e instanceof Error ? e.name : 'unknown' }));
+    return { id };
+  });
+  // Panel button « Ne plus m’en parler »: the same rule as `recap_mute`.
+  server.register('recap.feedback', async ({ recapId, entryId, mute }) => {
+    const entry = daily().recap(recapId)?.entries.find((e) => e.id === entryId);
+    const rule = entry ? entryRule(entry, mute) : null;
+    // Ifa's own items are acted on themselves; an important category is muted per sender only.
+    if (!rule || rule.source === 'ifa' || (rule.senderKey === null && rule.category !== null && UNMUTABLE_CATEGORIES.has(rule.category))) return { ok: false };
+    daily().addMuteRule(rule, 'user');
+    return { ok: true };
+  });
+  server.register('tasks.list', async ({ status }) => ({ items: daily().listTasks(status, TASKS_LIST_MAX).map(toTask) }));
+  server.register('tasks.add', async ({ title, dueAt, notes }) => {
+    try {
+      return { id: daily().addTask({ title, dueAt: dueAt ?? null, notes: notes ?? null, createdBy: 'user', speechUnsafe: false }).id };
+    } catch (e) {
+      return invalid(e);
+    }
+  });
+  server.register('tasks.update', async ({ id, ...patch }) => ({ ok: daily().updateTask(id, patch, 'user') }));
+  server.register('tasks.remove', async ({ id }) => ({ ok: daily().removeTask(id, 'user') }));
+  server.register('panel.snapshot', async () => daily().snapshot());
+  server.register('automations.list', async () => ({
+    items: daily()
+      .listAutomations()
+      .map((a) => toAutomation(a, daily().lastRun(a.id))),
+  }));
+  // The owner's click. « Lancer maintenant » is an owner turn with the stored words: every card shows as usual.
+  server.register('automations.act', async ({ id, action }) => {
+    const d = daily();
+    if (action === 'pause' || action === 'resume') return { ok: d.setAutomationState(id, action === 'pause' ? 'paused' : 'active', 'user') };
+    if (action === 'delete') return { ok: d.removeAutomation(id, 'user') };
+    const a = d.listAutomations().find((x) => x.id === id);
+    if (!a) return { ok: false };
+    appendAudit(db(), { actor: 'user', action: 'automation.acted', payload: { id, action } });
+    try {
+      agent().ask({ text: RUN_NOW_TURN_FR(a.title, a.instruction), trigger: 'text' });
+    } catch (e) {
+      if (e instanceof AgentClosedError) return { ok: false };
+      throw e;
+    }
+    return { ok: true };
+  });
+  server.register('notify.dnd', async ({ until }) => {
+    daily().setDnd(until);
+    return { ok: true as const };
   });
 
   return ctx;

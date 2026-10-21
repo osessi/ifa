@@ -4,5 +4,10 @@
 <dict>
   <key>NSMicrophoneUsageDescription</key>
   <string>Ifa écoute uniquement pour détecter son nom et vos commandes. Rien n'est enregistré.</string>
+  <key>NSCalendarsFullAccessUsageDescription</key>
+  <string>Ifa lit les événements de votre calendrier pour vous les rappeler et préparer le résumé de votre journée. Il n’y change rien.</string>
+  <!-- macOS 13 and earlier. -->
+  <key>NSCalendarsUsageDescription</key>
+  <string>Ifa lit les événements de votre calendrier pour vous les rappeler et préparer le résumé de votre journée. Il n’y change rien.</string>
 </dict>
 </plist>

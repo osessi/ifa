@@ -88,7 +88,11 @@ const JOINS = `
   LEFT JOIN summaries s ON d.kind = 'summary' AND s.id = d.ref_id`;
 
 /** Episode sources each `privacy.local_only_sources` entry covers. */
-const EPISODE_SOURCES: Record<string, string[]> = { conversations: ['conversation', 'remember'] };
+const EPISODE_SOURCES: Record<string, string[]> = {
+  conversations: ['conversation', 'remember'],
+  // Kinds that can carry WhatsApp content (screen captures, recaps); conversations carry their own message flags.
+  whatsapp: ['capture', 'recap'],
+};
 
 /**
  * The owner made more sources local-only: what is stored from them is flagged `local_only` for good, so extraction

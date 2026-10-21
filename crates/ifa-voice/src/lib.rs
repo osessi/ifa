@@ -22,8 +22,8 @@ pub mod wake_verifier;
 pub use aec::{reference_start, EchoCanceller, AEC_REF_LEAD, AEC_TAIL_MS};
 pub use calibration::{calibrate, CalibrationError, CalibrationInput, Thresholds, VoiceProfile};
 pub use engine::{
-    DisabledReason, EngineCfg, EngineDeps, Playback, Playing, Reference, VoiceEngine, VoiceEvent,
-    VoiceState,
+    DisabledReason, EngineCfg, EngineDeps, ListenCheck, Playback, Playing, Reference, VoiceEngine,
+    VoiceEvent, VoiceState,
 };
 pub use error::VoiceError;
 pub use gate::EnergyGate;
@@ -40,8 +40,8 @@ pub use speaker::{
 pub use stt::{Lang, Stt, Transcriber};
 pub use vad::{ProbSource, Segment, Segmenter, SegmenterCfg, Vad, VadPipeline};
 pub use wake::{
-    after_wake_word, contains_stop, enroll_wake_models, match_prefix, wake_detector, OwwWake,
-    TranscriptWake, WakeDetector, WakeMatch, WakeWords, WAKE_PROMPT,
+    after_wake_word, closed_answer, contains_stop, enroll_wake_models, match_prefix, wake_detector,
+    OwwWake, TranscriptWake, WakeDetector, WakeMatch, WakeWords, CLOSED_ANSWERS, WAKE_PROMPT,
 };
 pub use wake_verifier::{wake_windows, WakeVerifier};
 

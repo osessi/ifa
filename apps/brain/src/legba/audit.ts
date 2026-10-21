@@ -108,7 +108,7 @@ export function auditDecision(
     risk: Risk;
     decision: DecisionKind;
     outcome?: DecisionOutcome;
-    reason?: 'denied_tool' | 'denied_target' | 'no_approval_action';
+    reason?: 'denied_tool' | 'denied_target' | 'no_approval_action' | 'owner_absent';
     trigger: string;
     tainted: boolean;
     input: unknown;

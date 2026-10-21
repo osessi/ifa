@@ -150,6 +150,20 @@ describe('summaries', () => {
     expect(env.db.raw.prepare('SELECT local_only AS l FROM summaries').get()).toEqual({ l: 1 });
   });
 
+  it('section_flags_fold_into_the_summary', async () => {
+    const env = setup();
+    const section = { text: 'Tâche : payer le loyer', localOnly: true, tainted: true };
+    const deps = (e: { online?: FakeModel; offline?: FakeModel }) => ({ ...env.deps(e), sections: [(day: string) => (day === '2026-10-19' ? section : null)] });
+    const online = cloud('x');
+    // A local-only section alone: never sent online.
+    expect(await generateDaily('2026-10-19', deps({ online }))).toBe('waiting_local');
+    expect(online.calls).toBe(0);
+    const offline = local('Loyer à payer.');
+    expect(await generateDaily('2026-10-19', deps({ online, offline }))).toBe('created');
+    expect(userText(offline)).toContain('payer le loyer');
+    expect(env.db.raw.prepare('SELECT local_only AS l, tainted AS t FROM summaries').get()).toEqual({ l: 1, t: 1 });
+  });
+
   it('activity_is_stats_not_input', async () => {
     const env = setup();
     episode(env, 'Travail sur la maquette');

@@ -9,7 +9,9 @@ use std::sync::atomic::{AtomicU32, Ordering};
 use serde::{Deserialize, Serialize};
 
 mod activity;
+pub mod calendar;
 mod runner;
+mod signals;
 mod unsupported;
 
 #[cfg(target_os = "macos")]
@@ -19,9 +21,17 @@ pub use activity::{
     ActivitySessionOut, ActivityTracker, FocusChange, SessionAggregator, TitleGate, TrackFilter,
     TrackerGuard, DEFAULT_NEVER_TITLE_PATTERNS,
 };
+pub use calendar::{
+    read_events, CalEvent, CalendarAuth, CalendarReader, FakeCalendar, UnsupportedCalendar,
+    CALENDAR_MAX_EVENTS, CALENDAR_MAX_RANGE_MS,
+};
 pub use runner::{CmdOutput, CommandRunner, RecordingRunner, SystemRunner};
+pub use signals::{
+    quiet_verdict, Display, FakeSignals, PowerCallback, PowerEvent, QuietRaw, QuietSignals, Rect,
+    SignalsGuard, SystemSignals, WindowBounds, DEFAULT_QUIET_APPS,
+};
 pub use unsupported::{
-    BasicHardware, UnsupportedActivity, UnsupportedBiometric, UnsupportedSystem,
+    BasicHardware, UnsupportedActivity, UnsupportedBiometric, UnsupportedSignals, UnsupportedSystem,
 };
 
 /// Échec d'une opération du système. Les messages ne contiennent jamais de secret.
@@ -314,6 +324,22 @@ pub fn default_hardware() -> Box<dyn HardwareProbe> {
     return Box::new(macos::MacHardware);
     #[cfg(not(target_os = "macos"))]
     return Box::new(BasicHardware);
+}
+
+/// Calendar of the current platform (status read and event read only, never a prompt).
+pub fn default_calendar() -> Box<dyn CalendarReader> {
+    #[cfg(target_os = "macos")]
+    return Box::new(macos::MacCalendar);
+    #[cfg(not(target_os = "macos"))]
+    return Box::new(UnsupportedCalendar);
+}
+
+/// Power events and quiet-moment probe of the current platform.
+pub fn default_signals() -> Box<dyn SystemSignals> {
+    #[cfg(target_os = "macos")]
+    return Box::new(macos::MacSignals);
+    #[cfg(not(target_os = "macos"))]
+    return Box::new(UnsupportedSignals);
 }
 
 #[cfg(test)]

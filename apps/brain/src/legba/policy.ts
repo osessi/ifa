@@ -27,6 +27,13 @@ export type Decision =
 const RISK_ORDER: Risk[] = ['read', 'local_write', 'external', 'irreversible'];
 
 /**
+ * Tools only the owner may use, in person: refused (before Legba) on a tainted turn and on an automation's own turn,
+ * and always confirmed by a click whatever the overrides. Injected text never plants an automation; an automation
+ * never creates another one.
+ */
+export const OWNER_ONLY_TOOLS: ReadonlySet<string> = new Set(['automation_create']);
+
+/**
  * Risque effectif : ouvrir un fichier avec une application peut lancer du code (application par
  * défaut, macros), c'est donc au moins une action externe, quel que soit le risque déclaré.
  */
@@ -127,6 +134,7 @@ export function decide<I>(
   const override = Object.hasOwn(policy.overrides, spec.name) ? policy.overrides[spec.name] : undefined;
   const risk = effectiveRisk(spec);
   if (risk === 'irreversible') return { kind: 'biometric' };
+  if (OWNER_ONLY_TOOLS.has(spec.name)) return { kind: 'confirm' };
   // Une action protégée du cœur demande toujours : sans clic, le cœur n'émet pas de jeton.
   if (spec.approval) return { kind: 'confirm' };
   switch (risk) {

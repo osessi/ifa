@@ -7,12 +7,14 @@ pub mod brain;
 pub mod core_api;
 pub mod credentials;
 pub mod custom_providers;
+pub mod daily;
 pub mod denied_apps;
 pub mod denied_sites;
 pub mod endpoints;
 pub mod memory_cmd;
 pub mod protected;
 pub mod screen_api;
+pub mod system_events;
 pub mod voice;
 pub mod window;
 
@@ -118,15 +120,20 @@ async fn settings_get(supervisor: State<'_, Supervisor>, key: String) -> Result<
 async fn settings_set(
     window: tauri::Window,
     supervisor: State<'_, Supervisor>,
+    core: State<'_, Arc<core_api::CoreApi>>,
     key: String,
     value: Value,
 ) -> Result<(), String> {
     check_settings_write(window.label(), &key)?;
+    check_settings_value(&key, &value)?;
     supervisor
-        .call("settings.set", json!({ "key": key, "value": value }))
+        .call("settings.set", json!({ "key": key, "value": &value }))
         .await
-        .map(|_| ())
-        .map_err(|e| e.to_string())
+        .map_err(|e| e.to_string())?;
+    if key == system_events::QUIET_APPS_KEY {
+        core.set_quiet_apps(&value);
+    }
+    Ok(())
 }
 
 /// Réglage des applications interdites : tenu par le cœur, modifiable seulement par
@@ -136,12 +143,15 @@ const DENIED_APPS_KEY: &str = "legba.denied_apps";
 /// State the brain keeps in the settings table for itself (storage-pressure state, vector index
 /// model, storage history): never written by a window. A deny-list, as the settings window
 /// writes many keys.
-const BRAIN_INTERNAL_KEYS: [&str; 5] = [
+const BRAIN_INTERNAL_KEYS: [&str; 7] = [
     "memory.pressure_state",
     "memory.pressure_last",
     "memory.vacuum_failed_at",
     "memory.vec_model",
     "memory.storage_history",
+    // Do-not-disturb goes through `dnd_set` (the brain persists it); the recap re-run day is the brain's own.
+    "notify.dnd_until",
+    "recap.rerun_day",
 ];
 
 fn check_settings_key(key: &str) -> Result<(), String> {
@@ -165,6 +175,17 @@ fn check_settings_key(key: &str) -> Result<(), String> {
     }
     if BRAIN_INTERNAL_KEYS.contains(&key) {
         return Err("reserved setting".into());
+    }
+    Ok(())
+}
+
+/// Values the core also reads are checked here, so the brain never stores one the core would ignore.
+fn check_settings_value(key: &str, value: &Value) -> Result<(), String> {
+    if key == system_events::QUIET_APPS_KEY
+        && !value.is_null()
+        && core_api::parse_quiet_apps(value).is_none()
+    {
+        return Err("invalid quiet apps list".into());
     }
     Ok(())
 }
@@ -620,6 +641,9 @@ pub fn run() {
             let models_dir = data_dir.join(MODELS_DIR);
             let hardware: Arc<dyn ifa_platform::HardwareProbe> =
                 Arc::from(ifa_platform::default_hardware());
+            let signals: Arc<dyn ifa_platform::SystemSignals> =
+                Arc::from(ifa_platform::default_signals());
+            let relay = Arc::new(system_events::PowerRelay::new(system_events::now_ms()));
             let cmd = brain_command(&handle)?;
             let vault: Arc<dyn Vault> = Arc::new(KeyringVault::with_service(KEYCHAIN_SERVICE));
             let biometric: Arc<dyn ifa_platform::BiometricUnlock> =
@@ -636,6 +660,8 @@ pub fn run() {
                 .with_denied_apps_file(data_dir.join(denied_apps::FILE_NAME))
                 .with_custom_providers_file(data_dir.join(custom_providers::FILE_NAME))
                 .with_dashscope_file(data_dir.join(endpoints::DASHSCOPE_FILE_NAME))
+                .with_signals(signals.clone())
+                .with_calendar(Arc::from(ifa_platform::default_calendar()))
                 // Nothing runs before a session starts; none of these shows a prompt.
                 .with_screen(
                     screen_api::ScreenApi::new(
@@ -656,10 +682,39 @@ pub fn run() {
                 let handle = handle.clone();
                 // Charge utile relayée telle quelle (l'interface la valide).
                 core.set_ui_sink(Box::new(move |kind, ev| {
-                    let _ = match kind.only_window() {
-                        Some(window) => handle.emit_to(window, kind.event_name(), ev),
-                        None => handle.emit(kind.event_name(), ev),
-                    };
+                    let alert = kind == core_api::UiEvent::Daily && ev["kind"] == "alert";
+                    let agent = kind == core_api::UiEvent::Agent;
+                    let closed = agent && ev["kind"] == "confirm_closed";
+                    // No alert card may cover a confirm card, a code request or synthetic
+                    // input (a click could land on « C'est fait »): hidden before it shows.
+                    let holds = (agent && ev["kind"] == "confirm")
+                        || kind == core_api::UiEvent::FillRequest && ev["kind"] == "fill_request"
+                        || kind == core_api::UiEvent::ScreenInput && ev["active"] == true;
+                    let releases = closed
+                        || kind == core_api::UiEvent::FillRequest && ev["kind"] == "fill_closed"
+                        || kind == core_api::UiEvent::ScreenInput && ev["active"] == false;
+                    if holds {
+                        window::hold_alerts(&handle);
+                    }
+                    match kind.windows() {
+                        Some(windows) => {
+                            for window in windows {
+                                let _ = handle.emit_to(*window, kind.event_name(), &ev);
+                            }
+                        }
+                        None => {
+                            let _ = handle.emit(kind.event_name(), ev);
+                        }
+                    }
+                    if kind == core_api::UiEvent::Daily {
+                        let _ = handle.emit_to(window::ORB_LABEL, core_api::DAILY_BADGE_EVENT, ());
+                    }
+                    if alert {
+                        window::show_alerts(&handle);
+                    }
+                    if releases {
+                        window::release_alerts(&handle);
+                    }
                 }));
             }
             let config = SupervisorConfig {
@@ -670,6 +725,7 @@ pub fn run() {
             app.manage(SharedVault(vault));
             let turns = core.clone();
             app.manage(core);
+            let on_ready_relay = relay.clone();
             // Supervisor::spawn a besoin du runtime tokio de Tauri.
             let autostart_synced = Arc::new(AtomicBool::new(false));
             app.manage(agent::TextShortcut::default());
@@ -683,6 +739,15 @@ pub fn run() {
                     // A brain that is not ready runs no turn: "Fa, stop" has nothing to cancel.
                     if !matches!(status, BrainStatus::Ready) {
                         turns.reset_turns();
+                    } else {
+                        // Power events kept while the brain was away, then the quiet apps.
+                        let (app, relay) = (handle.clone(), on_ready_relay.clone());
+                        tauri::async_runtime::spawn(async move {
+                            if let Some(supervisor) = app.try_state::<Supervisor>() {
+                                relay.flush(&supervisor).await;
+                            }
+                        });
+                        tauri::async_runtime::spawn(system_events::sync_quiet_apps(handle.clone()));
                     }
                     // At every ready state: sessions queued while the brain was away are sent.
                     if matches!(status, BrainStatus::Ready) {
@@ -692,6 +757,8 @@ pub fn run() {
                     if matches!(status, BrainStatus::Ready)
                         && !autostart_synced.swap(true, Ordering::SeqCst)
                     {
+                        // The brain greets after `launch`: its reply may listen after.
+                        turns.note_session();
                         tauri::async_runtime::spawn(sync_autostart(handle.clone()));
                         tauri::async_runtime::spawn(agent::sync_on_ready(handle.clone()));
                         tauri::async_runtime::spawn(voice_cmd::apply_voice_settings(
@@ -701,6 +768,20 @@ pub fn run() {
                 })
             });
             app.manage(supervisor);
+            // In case the brain was ready before the supervisor was managed.
+            {
+                let (app, relay) = (app.handle().clone(), relay.clone());
+                tauri::async_runtime::spawn(async move {
+                    relay.flush(&app.state::<Supervisor>()).await;
+                });
+            }
+            // Setup runs on the main thread, whose run loop delivers the OS events.
+            match system_events::start(app.handle(), signals, relay) {
+                Ok(guard) => {
+                    app.manage(std::sync::Mutex::new(guard));
+                }
+                Err(e) => log::warn!("system signals unavailable: {e}"),
+            }
             // `screen.interrupted` to the brain (called from the mouse watch thread).
             {
                 let handle = app.handle().clone();
@@ -727,15 +808,24 @@ pub fn run() {
                 SystemBackend::new(voice::models_dir(&data_dir), frameworks, KEYCHAIN_SERVICE);
             let hub = voice_cmd::create_hub(app.handle(), Arc::new(backend));
             app.manage(hub.clone());
-            // Réponses du cerveau (`voice.reply`) lues par la voix.
+            // Réponses du cerveau (`voice.reply`) lues par la voix. Listening after one also
+            // needs a quiet moment and no do-not-disturb, checked when the window would open.
             {
                 let handle = app.handle().clone();
+                let core = app.state::<Arc<core_api::CoreApi>>().inner().clone();
                 app.state::<Arc<core_api::CoreApi>>()
-                    .set_voice_sink(Box::new(move |text| {
-                        if let Some(hub) = handle.try_state::<VoiceHub>() {
-                            if let Err(e) = hub.say(text) {
-                                log::warn!("réponse vocale non prononcée : {e}");
-                            }
+                    .set_voice_sink(Box::new(move |text, listen| {
+                        let Some(hub) = handle.try_state::<VoiceHub>() else {
+                            return;
+                        };
+                        let said = if listen {
+                            let core = core.clone();
+                            hub.say_then_listen(text, move || core.may_open_listen_window())
+                        } else {
+                            hub.say(text)
+                        };
+                        if let Err(e) = said {
+                            log::warn!("réponse vocale non prononcée : {e}");
                         }
                     }));
             }
@@ -744,6 +834,7 @@ pub fn run() {
             voice_cmd::register_default_shortcut(app.handle());
 
             app.manage(window::OrbPlaced::default());
+            app.manage(window::AlertsHeld::default());
             window::show_orb_after(app.handle(), Duration::from_secs(3));
             Ok(())
         })
@@ -780,6 +871,23 @@ pub fn run() {
             custom_provider_keys_status,
             dashscope_endpoint_set,
             dashscope_endpoint_get,
+            daily::calendar_request_access,
+            daily::calendar_status,
+            daily::panel_toggle,
+            daily::panel_snapshot,
+            daily::daily_badge,
+            daily::reminders_list,
+            daily::reminder_create,
+            daily::reminder_act,
+            daily::task_add,
+            daily::task_update,
+            daily::task_remove,
+            daily::recap_get,
+            daily::recap_feedback,
+            daily::automations_list,
+            daily::automation_act,
+            daily::dnd_set,
+            daily::alerts_fit,
             screen_permissions,
             screen_request_permission,
             screen_open_settings,
@@ -889,6 +997,19 @@ mod tests {
         assert!(check_settings_key("memory.pressure.min_free_gb").is_ok());
     }
 
+    /// The brain stores only a quiet-apps list the core accepts (or null for the defaults): both always agree.
+    #[test]
+    fn quiet_apps_value_checked_before_storing() {
+        let ok = |v: Value| check_settings_value(system_events::QUIET_APPS_KEY, &v).is_ok();
+        assert!(ok(json!(null)));
+        assert!(ok(json!([])));
+        assert!(ok(json!(["com.example.rec"])));
+        assert!(!ok(json!(["bad id!"])));
+        assert!(!ok(json!("com.example.rec")));
+        assert!(!ok(json!(vec!["com.a"; 65])));
+        assert!(check_settings_value("app.autostart", &json!("anything")).is_ok());
+    }
+
     #[test]
     fn custom_providers_only_from_settings_window() {
         assert!(check_provider_binding_window("settings").is_ok());
@@ -926,6 +1047,27 @@ mod tests {
                 check_settings_write(label, ORB_POSITION_KEY).is_err(),
                 "{label}"
             );
+        }
+    }
+
+    /// The calendar prompt text is the `prefs.calendar.usageDescription` of `fr.json`, verbatim.
+    #[test]
+    fn calendar_usage_description_matches_i18n() {
+        let dir = Path::new(env!("CARGO_MANIFEST_DIR"));
+        let fr: Value = serde_json::from_str(
+            &std::fs::read_to_string(dir.join("../src/i18n/fr.json")).unwrap(),
+        )
+        .unwrap();
+        let text = fr["prefs"]["calendar"]["usageDescription"]
+            .as_str()
+            .unwrap();
+        let plist = std::fs::read_to_string(dir.join("Info.plist")).unwrap();
+        for key in [
+            "NSCalendarsFullAccessUsageDescription",
+            "NSCalendarsUsageDescription",
+        ] {
+            let entry = format!("<key>{key}</key>\n  <string>{text}</string>");
+            assert!(plist.contains(&entry), "{key}");
         }
     }
 
@@ -1029,11 +1171,46 @@ mod tests {
                         "orb_place",
                         "orb_position",
                         "settings_open",
+                        "panel_toggle",
+                        "daily_badge",
                         "memory_open",
                     ],
                 ),
             ),
             ("ask", with(&listen, &["agent_ask", "ask_hide"])),
+            (
+                "panel",
+                with(
+                    &listen,
+                    &[
+                        "panel_toggle",
+                        "panel_snapshot",
+                        "reminders_list",
+                        "reminder_create",
+                        "reminder_act",
+                        "task_add",
+                        "task_update",
+                        "task_remove",
+                        "recap_get",
+                        "recap_feedback",
+                        "automations_list",
+                        "automation_act",
+                        "dnd_set",
+                    ],
+                ),
+            ),
+            (
+                "alerts",
+                with(
+                    &listen,
+                    &[
+                        "reminder_act",
+                        "automation_act",
+                        "panel_toggle",
+                        "alerts_fit",
+                    ],
+                ),
+            ),
             (
                 "bubble",
                 with(
@@ -1079,6 +1256,9 @@ mod tests {
                         "custom_provider_keys_status",
                         "dashscope_endpoint_set",
                         "dashscope_endpoint_get",
+                        "calendar_request_access",
+                        "calendar_status",
+                        "dnd_set",
                         "screen_permissions",
                         "screen_request_permission",
                         "screen_open_settings",
