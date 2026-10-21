@@ -92,5 +92,44 @@
     "sha256": "d98cdcbd03e17ce47681435b5150e34c1417f50b5c0019dd560e4882c5745785",
     "sizeBytes": 5027783488,
     "license": "Apache-2.0"
+  },
+  {
+    "id": "granite-embedding-278m-multilingual-q8",
+    "group": "embedding",
+    "label": "Granite Embedding 278M multilingual",
+    "tier": [
+      "cpu-s",
+      "cpu-m",
+      "metal-s"
+    ],
+    "repo": "lmstudio-community/granite-embedding-278m-multilingual-GGUF",
+    "revision": "970a6f4b2352a49669c36cc67b77f26e7c047311",
+    "file": "granite-embedding-278m-multilingual-Q8_0.gguf",
+    "sha256": "b8b3ebc5f98d179493adf28e6e9e16508766ed85b72cedfbd9bc1540c4905a23",
+    "sizeBytes": 303137952,
+    "license": "Apache-2.0",
+    "dim": 768,
+    "queryPrefix": "",
+    "documentPrefix": "",
+    "contextSize": 512
+  },
+  {
+    "id": "qwen3-embedding-0.6b-q8",
+    "group": "embedding",
+    "label": "Qwen3 Embedding 0.6B",
+    "tier": [
+      "metal-m",
+      "metal-l"
+    ],
+    "repo": "Qwen/Qwen3-Embedding-0.6B-GGUF",
+    "revision": "370f27d7550e0def9b39c1f16d3fbaa13aa67728",
+    "file": "Qwen3-Embedding-0.6B-Q8_0.gguf",
+    "sha256": "06507c7b42688469c4e7298b0a1e16deff06caf291cf0a5b278c308249c3e439",
+    "sizeBytes": 639150592,
+    "license": "Apache-2.0",
+    "dim": 1024,
+    "queryPrefix": "Instruct: Given a question, retrieve the personal memories that answer it\nQuery: ",
+    "documentPrefix": "",
+    "contextSize": 512
   }
 ]

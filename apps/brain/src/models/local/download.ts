@@ -6,8 +6,9 @@ import { z } from 'zod';
 import type { HardwareInfo, LocalDownloadError, LocalDownloadParams, LocalDownloadProgress, LocalLibraryEntry } from '@ifa/protocol';
 import { isAllowedHfHost } from '../../../../../scripts/hf-hosts.mjs';
 import { log } from '../../log.js';
+import { EMBEDDING_MODELS, EMBEDDING_SUBDIR, type EmbeddingModelEntry } from '../../memory/embedding/models.js';
 import { LLM_SUBDIR, type LocalModelRef } from './llama.js';
-import { LOCAL_MODELS, TIERS, libraryFor, type ActiveTierId, type LocalModelEntry, type TierPrefs } from './tiers.js';
+import { ACTIVE_TIERS, LOCAL_MODELS, TIERS, libraryFor, selectTier, type ActiveTierId, type LocalModelEntry, type TierPrefs } from './tiers.js';
 
 /**
  * Bibliothèque des modèles locaux : modèles recommandés du tableau des paliers et GGUF ajoutés
@@ -144,6 +145,8 @@ const customSchema = z.object({
 });
 
 interface Target {
+  /** Folder of the file: `<modelsDir>/llm` or `<modelsDir>/embedding`. */
+  dir: string;
   id: string;
   file: string;
   label: string;
@@ -170,15 +173,19 @@ export interface LocalStoreDeps {
   statfs?: (dir: string) => Promise<{ bavail: number | bigint; bsize: number | bigint }>;
   /** Modèles recommandés (défaut : `LOCAL_MODELS`). */
   catalog?: readonly LocalModelEntry[];
+  /** Embedding models (default `EMBEDDING_MODELS`), files in `<modelsDir>/embedding/`. */
+  embeddingCatalog?: readonly EmbeddingModelEntry[];
   onProgress?: (progress: LocalDownloadProgress) => void;
   now?: () => number;
 }
 
 export class LocalModelStore {
   readonly dir: string;
+  readonly embeddingDir: string;
   private readonly fetch: typeof fetch;
   private readonly statfs: NonNullable<LocalStoreDeps['statfs']>;
   private readonly catalog: readonly LocalModelEntry[];
+  private readonly embeddingCatalog: readonly EmbeddingModelEntry[];
   private readonly onProgress: (p: LocalDownloadProgress) => void;
   private readonly now: () => number;
   private readonly active = new Map<string, Active>();
@@ -186,9 +193,11 @@ export class LocalModelStore {
 
   constructor(modelsDir: string, deps: LocalStoreDeps = {}) {
     this.dir = join(modelsDir, LLM_SUBDIR);
+    this.embeddingDir = join(modelsDir, EMBEDDING_SUBDIR);
     this.fetch = deps.fetch ?? ((...args) => globalThis.fetch(...args));
     this.statfs = deps.statfs ?? ((dir) => statfs(dir, { bigint: true }));
     this.catalog = deps.catalog ?? LOCAL_MODELS;
+    this.embeddingCatalog = deps.embeddingCatalog ?? EMBEDDING_MODELS;
     this.onProgress = deps.onProgress ?? (() => {});
     this.now = deps.now ?? Date.now;
   }
@@ -197,7 +206,7 @@ export class LocalModelStore {
   installed(): InstalledModel[] {
     const recommended = this.catalog
       .filter((m) => this.hasFile(m.file, m.sizeBytes))
-      .map((m): InstalledModel => ({ ...fromEntry(m), shaSource: 'hf' }));
+      .map((m): InstalledModel => ({ ...fromEntry(m, this.dir), shaSource: 'hf' }));
     return [...recommended, ...this.readManifest().filter((m) => this.hasFile(m.file, m.sizeBytes))];
   }
 
@@ -270,7 +279,28 @@ export class LocalModelStore {
         download: this.active.get(m.id)?.progress ?? null,
       }),
     );
-    return [...recommended, ...custom];
+    const { detectedTier } = selectTier(hw, prefs);
+    const embeddingDefault = this.embeddingCatalog.find((m) => m.tier.includes(detectedTier))?.id;
+    const embedding = this.embeddingCatalog.map(
+      (m): LocalLibraryEntry => ({
+        id: m.id,
+        label: m.label,
+        repo: m.repo,
+        revision: m.revision,
+        file: m.file,
+        sizeBytes: m.sizeBytes,
+        sha256: m.sha256,
+        license: m.license,
+        source: 'recommended',
+        tiers: ACTIVE_TIERS.filter((t) => m.tier.includes(t)),
+        recommended: m.id === embeddingDefault,
+        fits: true,
+        installed: this.hasFile(m.file, m.sizeBytes, this.embeddingDir),
+        download: this.active.get(m.id)?.progress ?? null,
+        group: 'embedding',
+      }),
+    );
+    return [...recommended, ...embedding, ...custom];
   }
 
   /** Espace libre du dossier des modèles, en octets (`null` : inconnu). */
@@ -330,12 +360,15 @@ export class LocalModelStore {
     }
     const custom = this.readManifest();
     const own = custom.find((m) => m.id === id);
+    const embedding = this.embeddingCatalog.find((m) => m.id === id);
+    const dir = embedding ? this.embeddingDir : this.dir;
     // GGUF ajouté dont le premier téléchargement n'a pas abouti : seul son fichier partiel existe.
-    const file = this.catalog.find((m) => m.id === id)?.file ?? own?.file ?? (CUSTOM_ID_RE.test(id) ? `${id}.gguf` : undefined);
+    const file =
+      embedding?.file ?? this.catalog.find((m) => m.id === id)?.file ?? own?.file ?? (CUSTOM_ID_RE.test(id) ? `${id}.gguf` : undefined);
     if (!file) return false;
     let removed = false;
     for (const name of [file, `${file}.part`, `${file}.part.json`]) {
-      const path = join(this.dir, name);
+      const path = join(dir, name);
       if (existsSync(path)) {
         await rm(path, { force: true });
         removed = true;
@@ -350,18 +383,20 @@ export class LocalModelStore {
 
   private plan(params: LocalDownloadParams): { id: string; prepare: (signal: AbortSignal) => Promise<Target> } {
     if ('id' in params) {
+      const embedding = this.embeddingCatalog.find((m) => m.id === params.id);
+      if (embedding) return { id: embedding.id, prepare: async () => fromEntry(embedding, this.embeddingDir) };
       const entry = this.catalog.find((m) => m.id === params.id);
       if (!entry) {
         const own = this.readManifest().find((m) => m.id === params.id);
         if (!own) throw new LocalStoreError('not_found', 'modèle inconnu');
         // Reprise d'un GGUF ajouté : mêmes métadonnées, même commit.
-        return { id: own.id, prepare: async () => ({ ...own }) };
+        return { id: own.id, prepare: async () => ({ ...own, dir: this.dir }) };
       }
-      return { id: entry.id, prepare: async () => fromEntry(entry) };
+      return { id: entry.id, prepare: async () => fromEntry(entry, this.dir) };
     }
     const ref = parseHfRef(params);
     const id = customModelId(ref);
-    if (this.catalog.some((m) => m.id === id)) throw invalid('identifiant réservé');
+    if (this.catalog.some((m) => m.id === id) || this.embeddingCatalog.some((m) => m.id === id)) throw invalid('identifiant réservé');
     return { id, prepare: (signal) => this.describe(ref, id, signal) };
   }
 
@@ -388,6 +423,7 @@ export class LocalModelStore {
     if (sizeBytes === undefined) throw new LocalStoreError('unknown_size', 'taille du fichier inconnue');
     const license = info.data.cardData?.license;
     return {
+      dir: this.dir,
       id,
       file: `${id}.gguf`,
       label: ref.file.split('/').pop()!.replace(/\.gguf$/i, ''),
@@ -436,8 +472,8 @@ export class LocalModelStore {
     signal: AbortSignal,
     emit: (p: Partial<LocalDownloadProgress>) => void,
   ): Promise<InstalledModel> {
-    await mkdir(this.dir, { recursive: true });
-    const finalPath = join(this.dir, target.file);
+    await mkdir(target.dir, { recursive: true });
+    const finalPath = join(target.dir, target.file);
     const partPath = `${finalPath}.part`;
     const metaPath = `${partPath}.json`;
     const result = (sha256: string | null, shaSource: InstalledModel['shaSource'], sizeBytes: number | null): InstalledModel => ({
@@ -456,7 +492,7 @@ export class LocalModelStore {
     // Fichier valide déjà là : jamais écrasé ni retéléchargé ; d'une autre provenance (autre
     // commit ou autre fichier du dépôt) : refusé, l'utilisateur le supprime d'abord.
     if (target.source === 'recommended') {
-      if (target.sizeBytes !== null && target.sha256 !== null && this.hasFile(target.file, target.sizeBytes)) {
+      if (target.sizeBytes !== null && target.sha256 !== null && this.hasFile(target.file, target.sizeBytes, target.dir)) {
         return result(target.sha256, 'hf', target.sizeBytes);
       }
     } else {
@@ -470,7 +506,7 @@ export class LocalModelStore {
     // Fichier présent sans fiche correspondante : jamais écrasé ; adopté seulement si son
     // empreinte est celle attendue.
     if (existsSync(finalPath)) {
-      if (target.sha256 !== null && this.hasFile(target.file, target.sizeBytes)) {
+      if (target.sha256 !== null && this.hasFile(target.file, target.sizeBytes, target.dir)) {
         const hash = createHash('sha256');
         await hashFile(finalPath, hash);
         if (hash.digest('hex') === target.sha256) return result(target.sha256, 'hf', target.sizeBytes);
@@ -632,9 +668,9 @@ export class LocalModelStore {
     }
   }
 
-  private hasFile(file: string, size: number | null): boolean {
+  private hasFile(file: string, size: number | null, dir = this.dir): boolean {
     try {
-      const s = statSync(join(this.dir, file));
+      const s = statSync(join(dir, file));
       return s.isFile() && (size === null || s.size === size);
     } catch {
       return false;
@@ -676,8 +712,9 @@ export class LocalModelStore {
   }
 }
 
-function fromEntry(m: LocalModelEntry): Target {
+function fromEntry(m: LocalModelEntry | EmbeddingModelEntry, dir: string): Target {
   return {
+    dir,
     id: m.id,
     file: m.file,
     label: m.label,

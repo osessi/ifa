@@ -56,6 +56,21 @@ createInterface({ input: process.stdin }).on('line', (line) => {
       });
       return;
     }
+    case 'load_embedding':
+      send({ id: request.id, result: {} });
+      return;
+    case 'embed': {
+      // Vector [length, 1] per text, Float32 little-endian base64; `bad-vectors`: wrong count.
+      if (request.texts[0] === 'bad-vectors') return void send({ id: request.id, result: { vectors: [] } });
+      const vectors = request.texts.map((t) => {
+        const b = Buffer.alloc(8);
+        b.writeFloatLE(t.length, 0);
+        b.writeFloatLE(1, 4);
+        return b.toString('base64');
+      });
+      send({ id: request.id, result: { vectors } });
+      return;
+    }
     case 'cancel':
       if (waiting.delete(request.target)) send({ id: request.target, error: { message: 'aborted', aborted: true } });
       return;
