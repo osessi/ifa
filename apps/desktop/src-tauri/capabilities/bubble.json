@@ -15,6 +15,7 @@
     "allow-agent-undo",
     "allow-bubble-show",
     "allow-bubble-hide",
-    "allow-screen-stop"
+    "allow-screen-stop",
+    "allow-screen-fill-answer"
   ]
 }

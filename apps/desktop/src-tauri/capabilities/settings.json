@@ -44,6 +44,9 @@
     "allow-screen-request-permission",
     "allow-screen-open-settings",
     "allow-denied-sites-get",
-    "allow-denied-sites-set"
+    "allow-denied-sites-set",
+    "allow-credential-set",
+    "allow-credential-delete",
+    "allow-credentials-list"
   ]
 }

@@ -233,6 +233,7 @@ export function reduceAgent(state: AgentUiState, input: AgentInput): AgentUiStat
       return { ...s, phase: 'error', confirm: null, error: { code: ev.code, message: ev.message }, hideArmed: true };
     case 'screen':
     case 'confirm_preview':
+    case 'fill_request':
       // Screen session progress and confirmation previews: shown by the screen bubble (Task 16).
       return s;
   }

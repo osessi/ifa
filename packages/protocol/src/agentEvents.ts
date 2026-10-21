@@ -51,6 +51,13 @@ export const agentEventSchema = z.discriminatedUnion('kind', [
    * Preview of a screen action's confirmation: JPEG crop of the masked snapshot around the
    * target. Sent by the core to the bubble only, after the card; never by or to the brain.
    */
+  /** Code asked to the owner in the bubble (core → bubble only; the answer goes to the core). */
+  z.object({
+    kind: z.literal('fill_request'),
+    requestId: z.string(),
+    prompt: z.string(),
+    secure: z.boolean(),
+  }),
   z.object({
     kind: z.literal('confirm_preview'),
     requestId: z.string(),

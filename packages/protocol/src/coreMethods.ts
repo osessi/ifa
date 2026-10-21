@@ -180,6 +180,43 @@ export const coreMethods = {
     params: noParams,
     result: hardwareInfoSchema,
   },
+  /** Accounts the owner stored for exactly this host (never a password). */
+  'credentials.list': {
+    params: z.object({ host: z.string().min(1).max(253) }).strict(),
+    result: z.object({ accounts: z.array(z.string()) }),
+  },
+  /**
+   * The core types the stored credential of `account` for the exact host of the snapshot page
+   * (https only): the account into `usernameElement` if given, then the password into the
+   * real password field `passwordElement`. Needs a Touch ID token bound to
+   * `{tool: 'screen.fill_credential', params: {snapshotId, account}}`.
+   */
+  'screen.fill_credential': {
+    params: z
+      .object({
+        sessionId,
+        snapshotId,
+        usernameElement: z.number().int().nonnegative().optional(),
+        passwordElement: z.number().int().nonnegative(),
+        account: z.string().min(1).max(254),
+        approval,
+      })
+      .strict(),
+    result: z.object({ changed: z.boolean() }),
+  },
+  /** The owner types a code in the bubble; the core types it into `element` (never the brain). */
+  'screen.fill_from_user': {
+    params: z
+      .object({
+        sessionId,
+        snapshotId,
+        element: z.number().int().nonnegative(),
+        prompt: z.string().min(1).max(120),
+        approval: approval.optional(),
+      })
+      .strict(),
+    result: z.object({ filled: z.boolean() }),
+  },
   /** Permission state, read without any prompt. */
   'screen.permissions': {
     params: noParams,

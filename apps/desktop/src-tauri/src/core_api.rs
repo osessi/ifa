@@ -137,13 +137,15 @@ pub enum UiEvent {
     LocalModelProgress,
     /// Preview of a screen action confirmation (`confirm_preview`): for the bubble only.
     AgentPreview,
+    /// Code asked to the owner (`fill_request`): for the bubble only.
+    FillRequest,
 }
 
 impl UiEvent {
     /// Nom de l'événement Tauri émis vers les fenêtres.
     pub fn event_name(self) -> &'static str {
         match self {
-            UiEvent::Agent | UiEvent::AgentPreview => "agent-event",
+            UiEvent::Agent | UiEvent::AgentPreview | UiEvent::FillRequest => "agent-event",
             UiEvent::LocalModelProgress => "models-local-progress",
         }
     }
@@ -151,7 +153,7 @@ impl UiEvent {
     /// The only window that receives it, if not all of them.
     pub fn only_window(self) -> Option<&'static str> {
         match self {
-            UiEvent::AgentPreview => Some(crate::agent::BUBBLE_LABEL),
+            UiEvent::AgentPreview | UiEvent::FillRequest => Some(crate::agent::BUBBLE_LABEL),
             _ => None,
         }
     }
@@ -281,7 +283,8 @@ impl CoreApi {
     }
 
     /// Screen sessions of this core (by default: no machine control).
-    pub fn with_screen(mut self, screen: ScreenApi) -> Self {
+    pub fn with_screen(mut self, mut screen: ScreenApi) -> Self {
+        screen.vault = Some(self.vault.clone());
         self.screen = Arc::new(screen);
         self
     }
@@ -599,7 +602,8 @@ impl CoreApi {
         ev.remove("preview");
         let mut preview = None;
         match ev.get("kind").and_then(Value::as_str) {
-            Some("confirm_preview") => return,
+            // Core-only events: never relayed from the brain.
+            Some("confirm_preview" | "fill_request") => return,
             Some("confirm") => {
                 let Some(request_id) = ev
                     .get("requestId")
@@ -982,6 +986,8 @@ impl CoreApi {
         let described = tokio::task::spawn_blocking(move || {
             if tool == "screen.act" {
                 screen.describe_act(params, true).map(|d| d.described)
+            } else if tool == "screen.fill_credential" {
+                screen.describe_credential(params)
             } else {
                 protected::describe(sys.as_ref(), home.as_deref(), &tool, params)
             }
@@ -1096,7 +1102,12 @@ impl InboundHandler for CoreApi {
                 serde_json::to_value(app).map_err(|_| InboundError::internal())
             }
             m if m.starts_with("system.") => self.system_call(m, params).await,
-            m if m.starts_with("screen.") => {
+            "screen.fill_from_user" => {
+                self.screen
+                    .fill_from_user(params, |ev| self.forward(UiEvent::FillRequest, ev))
+                    .await
+            }
+            m if m.starts_with("screen.") || m == "credentials.list" => {
                 self.screen
                     .request(
                         m,

@@ -89,4 +89,20 @@ describe('screen methods', () => {
     expect(ScreenErrorCode.PermissionMissing).toBe(-32030);
     expect(ScreenErrorCode.OutOfBounds).toBe(-32036);
   });
+
+  it('credential_and_fill_shapes', () => {
+    const fill = coreMethods['screen.fill_credential'].params;
+    const ok = { ...base, passwordElement: 4, account: 'moi', approval: 'a'.repeat(64) };
+    expect(fill.safeParse(ok).success).toBe(true);
+    expect(fill.safeParse({ ...ok, usernameElement: 2 }).success).toBe(true);
+    expect(fill.safeParse({ ...ok, approval: undefined }).success).toBe(false);
+    expect(fill.safeParse({ ...ok, password: 'x' }).success).toBe(false);
+    const ask = coreMethods['screen.fill_from_user'].params;
+    expect(ask.safeParse({ ...base, element: 1, prompt: 'Code ?' }).success).toBe(true);
+    expect(ask.safeParse({ ...base, element: 1, prompt: 'x'.repeat(121) }).success).toBe(false);
+    expect(coreMethods['credentials.list'].result.safeParse({ accounts: ['moi'] }).success).toBe(true);
+    expect(
+      agentEventSchema.safeParse({ kind: 'fill_request', requestId: 'r', prompt: 'p', secure: false }).success,
+    ).toBe(true);
+  });
 });

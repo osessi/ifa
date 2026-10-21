@@ -4,6 +4,7 @@ pub mod agent;
 pub mod approvals;
 pub mod brain;
 pub mod core_api;
+pub mod credentials;
 pub mod custom_providers;
 pub mod denied_apps;
 pub mod denied_sites;
@@ -506,6 +507,55 @@ fn screen_stop(
     Ok(())
 }
 
+/// Stores a site credential (settings window only); the password goes to the vault only.
+#[tauri::command]
+async fn credential_set(
+    window: tauri::Window,
+    core: State<'_, Arc<core_api::CoreApi>>,
+    host: String,
+    account: String,
+    // Wiped on drop; never logged nor returned.
+    password: Zeroizing<String>,
+) -> Result<credentials::Credential, String> {
+    check_settings_window(window.label())?;
+    core.screen()
+        .set_credential(&host, &account, password)
+        .await
+}
+
+#[tauri::command]
+async fn credential_delete(
+    window: tauri::Window,
+    core: State<'_, Arc<core_api::CoreApi>>,
+    host: String,
+    account: String,
+) -> Result<(), String> {
+    check_settings_window(window.label())?;
+    core.screen().delete_credential(&host, &account).await
+}
+
+/// Stored credentials, without passwords (absent: index unavailable).
+#[tauri::command]
+fn credentials_list(
+    window: tauri::Window,
+    core: State<'_, Arc<core_api::CoreApi>>,
+) -> Result<Option<Vec<credentials::Credential>>, String> {
+    check_settings_window(window.label())?;
+    Ok(core.screen().credentials())
+}
+
+/// The owner's answer to a code asked in the bubble (`None`: refused), typed by the core.
+#[tauri::command]
+fn screen_fill_answer(
+    window: tauri::Window,
+    core: State<'_, Arc<core_api::CoreApi>>,
+    request_id: String,
+    value: Option<Zeroizing<String>>,
+) -> Result<bool, String> {
+    check_screen_stop_window(window.label())?;
+    Ok(core.screen().answer_fill(&request_id, value))
+}
+
 /// Only the bubble shows the Stop button of a screen session.
 fn check_screen_stop_window(label: &str) -> Result<(), String> {
     agent::check_window(label, &[agent::BUBBLE_LABEL])
@@ -563,7 +613,8 @@ pub fn run() {
                         Arc::from(ifa_screen::default_permissions()),
                         Arc::from(ifa_screen::default_requester()),
                     )
-                    .with_denied_sites_file(data_dir.join(denied_sites::FILE_NAME)),
+                    .with_denied_sites_file(data_dir.join(denied_sites::FILE_NAME))
+                    .with_credentials_file(data_dir.join(credentials::FILE_NAME)),
                 ),
             );
             {
@@ -696,6 +747,10 @@ pub fn run() {
             denied_sites_get,
             denied_sites_set,
             screen_stop,
+            credential_set,
+            credential_delete,
+            credentials_list,
+            screen_fill_answer,
             window::orb_place,
             window::orb_position,
             voice_cmd::voice_status,
@@ -911,6 +966,7 @@ mod tests {
                         "bubble_show",
                         "bubble_hide",
                         "screen_stop",
+                        "screen_fill_answer",
                     ],
                 ),
             ),
@@ -947,6 +1003,9 @@ mod tests {
                         "screen_open_settings",
                         "denied_sites_get",
                         "denied_sites_set",
+                        "credential_set",
+                        "credential_delete",
+                        "credentials_list",
                         "voice_status",
                         "voice_list_voices",
                         "voice_set_voice",
