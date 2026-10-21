@@ -85,7 +85,11 @@ impl ActivityWatch for UnsupportedActivityWatch {
 pub struct UnsupportedBannerWatch;
 
 impl crate::banners::BannerWatch for UnsupportedBannerWatch {
-    fn start(&self, _on: Box<dyn Fn(crate::banners::Banner) + Send + Sync>) -> Result<WatchGuard> {
+    fn start(
+        &self,
+        _on: Box<dyn Fn(crate::banners::Banner) + Send + Sync>,
+        _ended: Box<dyn Fn() + Send + Sync>,
+    ) -> Result<WatchGuard> {
         Err(ScreenError::Unsupported)
     }
 }

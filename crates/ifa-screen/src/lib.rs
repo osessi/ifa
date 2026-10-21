@@ -33,8 +33,9 @@ pub use ax::{
     AX_LABEL_MAX_CHARS, AX_MAX_JSON_BYTES, AX_TEXT_MAX_CHARS, AX_VALUE_MAX_CHARS,
 };
 pub use banners::{
-    banner_from_texts, banner_has_code, looks_like_code, match_banner, Banner, BannerWatch,
-    BannerWatchRule, BANNER_MAX_TEXTS, BANNER_READ_BUDGET_MS, IFA_APP_NAME,
+    banner_from_texts, banner_has_code, banners_from_window, fold_text, looks_like_code,
+    match_banner, Banner, BannerWatch, BannerWatchRule, BANNER_MAX_GROUP_TEXTS, BANNER_MAX_TEXTS,
+    BANNER_READ_BUDGET_MS, IFA_APP_NAME,
 };
 pub use capture::{
     capture_for_model, front_window, CaptureRequest, CaptureTarget, MaskedCapture, ModelCapture,

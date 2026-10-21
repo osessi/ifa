@@ -2,18 +2,25 @@
 //!
 //! The brain sends the sources the owner watches (Gmail, WhatsApp: switched on and not
 //! refused); the core observes the banners only while that list is not empty, and only when
-//! Accessibility is already granted (no prompt). Each banner goes to the brain only when it
+//! Accessibility is already granted (no prompt). While the list is not empty, a check once a
+//! minute ([`REARM_EVERY`]) re-arms the watch when it could not start (Accessibility granted
+//! later) or ended (Notification Center restarted). Each banner goes to the brain only when it
 //! matches a watched source ([`match_banner`]), comes from an app that is not denied, does not
-//! look like a one-time code, and at most [`MAX_PER_MINUTE`] times a minute. Banner text never
-//! reaches the logs.
+//! look like a one-time code once cleaned exactly as sent, was not already sent in the last
+//! minute, and at most [`MAX_PER_MINUTE`] times a minute per source. Banner text never reaches
+//! the logs.
 
+use std::collections::hash_map::DefaultHasher;
 use std::collections::{HashMap, VecDeque};
-use std::sync::{Arc, Mutex, OnceLock, RwLock};
+use std::hash::{Hash, Hasher};
+use std::sync::atomic::{AtomicBool, AtomicU64, Ordering};
+use std::sync::{mpsc, Arc, Mutex, OnceLock, RwLock};
 use std::time::{Duration, Instant, SystemTime, UNIX_EPOCH};
 
 use ifa_screen::{
-    banner_has_code, match_banner, AppAccess, AppInfo, Banner, BannerWatchRule, PrivacyRules,
-    UnsupportedBannerWatch, WatchGuard, ALWAYS_PRIVATE_BROWSER_BUNDLES, KNOWN_BROWSER_BUNDLES,
+    banner_has_code, fold_text, match_banner, AppAccess, AppInfo, Banner, BannerWatchRule,
+    PrivacyRules, UnsupportedBannerWatch, WatchGuard, ALWAYS_PRIVATE_BROWSER_BUNDLES,
+    KNOWN_BROWSER_BUNDLES,
 };
 use serde::Deserialize;
 use serde_json::{json, Value};
@@ -24,8 +31,12 @@ use crate::protected::display_text;
 pub use crate::screen_api::BrainNotifier;
 pub use ifa_screen::BannerWatch;
 
-/// Most banners sent to the brain in any minute.
+/// Most banners of one source sent to the brain in any minute.
 pub const MAX_PER_MINUTE: usize = 20;
+/// How often the watch is re-armed while the list is not empty.
+pub const REARM_EVERY: Duration = Duration::from_secs(60);
+/// An identical banner of the same source within this window is sent once.
+const DEDUPE_WINDOW: Duration = Duration::from_secs(60);
 const MAX_RULES: usize = 4;
 const MAX_NAMES: usize = 4;
 const MAX_HOSTS: usize = 4;
@@ -82,8 +93,27 @@ struct Inner {
     resolve: AppResolver,
     /// App name → bundle id, resolved once per name.
     bundles: Mutex<HashMap<String, Option<String>>>,
-    rate: Mutex<RateCap>,
+    /// Per-source rate caps.
+    rate: Mutex<HashMap<String, RateCap>>,
+    /// Hashes of the banners sent in the last [`DEDUPE_WINDOW`].
+    recent: Mutex<VecDeque<(Instant, u64)>>,
     notifier: OnceLock<BrainNotifier>,
+}
+
+/// `t` cleaned as sent: [`fold_text`], no control or format character, at most `max` UTF-16
+/// units (the protocol's count), elided in the middle.
+fn clean_text(t: &str, max: usize) -> Option<String> {
+    let folded = fold_text(t);
+    let mut chars = max;
+    let out = loop {
+        let out = display_text(&folded, chars);
+        let units = out.encode_utf16().count();
+        if units <= max || chars <= 1 {
+            break out;
+        }
+        chars -= (units - max).div_ceil(2).max(1);
+    };
+    Some(out).filter(|t| !t.trim().is_empty())
 }
 
 impl Inner {
@@ -141,33 +171,62 @@ impl Inner {
         let Some(source) = match_banner(&b, &rules, &[], kind == AppKind::Browser) else {
             return;
         };
-        if banner_has_code(&b) {
+        // The check runs on the text exactly as sent, and on the whole cleaned text.
+        let clean = |t: &Option<String>, max: usize| t.as_deref().and_then(|t| clean_text(t, max));
+        let sent = Banner {
+            app_name: b.app_name.clone(),
+            title: clean(&b.title, TITLE_MAX_CHARS),
+            subtitle: clean(&b.subtitle, TITLE_MAX_CHARS),
+            body: clean(&b.body, BODY_MAX_CHARS),
+        };
+        let whole = Banner {
+            title: clean(&b.title, usize::MAX),
+            subtitle: clean(&b.subtitle, usize::MAX),
+            body: clean(&b.body, usize::MAX),
+            ..sent.clone()
+        };
+        if banner_has_code(&sent) || banner_has_code(&whole) {
             log::debug!("banner dropped: looks like a one-time code ({source})");
             return;
         }
-        if !self
-            .rate
-            .lock()
-            .unwrap_or_else(|e| e.into_inner())
-            .admit(Instant::now())
+        let now = Instant::now();
+        let mut h = DefaultHasher::new();
+        (&source, &sent.title, &sent.subtitle, &sent.body).hash(&mut h);
+        let digest = h.finish();
         {
-            log::debug!("banner dropped: more than {MAX_PER_MINUTE} a minute ({source})");
-            return;
+            let mut recent = self.recent.lock().unwrap_or_else(|e| e.into_inner());
+            while recent
+                .front()
+                .is_some_and(|(t, _)| now.duration_since(*t) >= DEDUPE_WINDOW)
+            {
+                recent.pop_front();
+            }
+            if recent.iter().any(|(_, d)| *d == digest) {
+                log::debug!("banner dropped: already sent ({source})");
+                return;
+            }
+            let admitted = self
+                .rate
+                .lock()
+                .unwrap_or_else(|e| e.into_inner())
+                .entry(source.clone())
+                .or_insert_with(|| RateCap::new(MAX_PER_MINUTE, Duration::from_secs(60)))
+                .admit(now);
+            if !admitted {
+                log::debug!("banner dropped: more than {MAX_PER_MINUTE} a minute ({source})");
+                return;
+            }
+            recent.push_back((now, digest));
         }
-        let clean = |t: &Option<String>, max: usize| {
-            t.as_deref()
-                .map(|t| display_text(t, max))
-                .filter(|t| !t.trim().is_empty())
-        };
         let at = SystemTime::now()
             .duration_since(UNIX_EPOCH)
             .map_or(0, |d| d.as_millis() as u64);
         let params = json!({
             "source": source,
             "at": at,
-            "title": clean(&b.title, TITLE_MAX_CHARS),
-            "subtitle": clean(&b.subtitle, TITLE_MAX_CHARS),
-            "body": clean(&b.body, BODY_MAX_CHARS),
+            "title": sent.title,
+            "subtitle": sent.subtitle,
+            "body": sent.body,
         });
         match self.notifier.get() {
             Some(notify) => notify("notice.banner", params),
@@ -185,11 +244,61 @@ enum AppKind {
 /// Ifa's own bundle id: its banners never reach the brain.
 const IFA_BUNDLE: &str = "app.ifa.desktop";
 
-/// The banner watch held by the core.
-pub struct Banners {
+/// The running watch and what re-arms it.
+struct Armed {
     watch: Arc<dyn BannerWatch>,
     inner: Arc<Inner>,
     guard: Mutex<Option<WatchGuard>>,
+    /// Number of the last start; an `ended` of an older start is ignored.
+    generation: Arc<AtomicU64>,
+    /// The last started watch ended on its own.
+    ended: Arc<AtomicBool>,
+}
+
+impl Armed {
+    /// Starts the watch when the list is not empty and it is not running (never started,
+    /// refused, or ended); true when it runs.
+    fn ensure(&self) -> bool {
+        let mut guard = self.guard.lock().unwrap_or_else(|e| e.into_inner());
+        if self.ended.swap(false, Ordering::SeqCst) {
+            *guard = None;
+        }
+        if self
+            .inner
+            .rules
+            .read()
+            .unwrap_or_else(|e| e.into_inner())
+            .is_empty()
+        {
+            *guard = None;
+            return false;
+        }
+        if guard.is_none() {
+            let inner = Arc::clone(&self.inner);
+            let generation = self.generation.fetch_add(1, Ordering::SeqCst) + 1;
+            let (current, ended) = (Arc::clone(&self.generation), Arc::clone(&self.ended));
+            let on_end = move || {
+                if current.load(Ordering::SeqCst) == generation {
+                    ended.store(true, Ordering::SeqCst);
+                }
+            };
+            match self
+                .watch
+                .start(Box::new(move |b| inner.on_banner(b)), Box::new(on_end))
+            {
+                Ok(g) => *guard = Some(g),
+                Err(e) => log::info!("banner watch not started: {e}"),
+            }
+        }
+        guard.is_some() && !self.ended.load(Ordering::SeqCst)
+    }
+}
+
+/// The banner watch held by the core.
+pub struct Banners {
+    armed: Arc<Armed>,
+    /// Stops the re-arm check when dropped (`None`: not running).
+    rearm: Mutex<Option<mpsc::Sender<()>>>,
 }
 
 #[derive(Deserialize)]
@@ -231,16 +340,22 @@ fn valid_rule(r: &RuleParam) -> bool {
 impl Banners {
     pub fn new(watch: Arc<dyn BannerWatch>, resolve: AppResolver) -> Self {
         Self {
-            watch,
-            inner: Arc::new(Inner {
-                rules: RwLock::default(),
-                denied: RwLock::default(),
-                resolve,
-                bundles: Mutex::default(),
-                rate: Mutex::new(RateCap::new(MAX_PER_MINUTE, Duration::from_secs(60))),
-                notifier: OnceLock::new(),
+            armed: Arc::new(Armed {
+                watch,
+                inner: Arc::new(Inner {
+                    rules: RwLock::default(),
+                    denied: RwLock::default(),
+                    resolve,
+                    bundles: Mutex::default(),
+                    rate: Mutex::default(),
+                    recent: Mutex::default(),
+                    notifier: OnceLock::new(),
+                }),
+                guard: Mutex::default(),
+                generation: Arc::default(),
+                ended: Arc::default(),
             }),
-            guard: Mutex::default(),
+            rearm: Mutex::default(),
         }
     }
 
@@ -251,7 +366,7 @@ impl Banners {
 
     /// Notices go to the brain through `notifier`.
     pub fn with_notifier(self, notifier: BrainNotifier) -> Self {
-        if self.inner.notifier.set(notifier).is_err() {
+        if self.armed.inner.notifier.set(notifier).is_err() {
             log::warn!("brain notifier already set for the banners");
         }
         self
@@ -259,7 +374,12 @@ impl Banners {
 
     /// The core's denied apps changed (`None`: not loaded).
     pub fn denied_changed(&self, denied: Option<Vec<String>>) {
-        *self.inner.denied.write().unwrap_or_else(|e| e.into_inner()) = denied;
+        *self
+            .armed
+            .inner
+            .denied
+            .write()
+            .unwrap_or_else(|e| e.into_inner()) = denied;
     }
 
     /// `banners.watch`: the watch runs while `rules` is not empty and Accessibility is granted.
@@ -278,18 +398,45 @@ impl Banners {
             })
             .collect();
         let empty = rules.is_empty();
-        *self.inner.rules.write().unwrap_or_else(|e| e.into_inner()) = rules;
-        let mut guard = self.guard.lock().unwrap_or_else(|e| e.into_inner());
+        *self
+            .armed
+            .inner
+            .rules
+            .write()
+            .unwrap_or_else(|e| e.into_inner()) = rules;
+        let active = self.armed.ensure();
+        let mut rearm = self.rearm.lock().unwrap_or_else(|e| e.into_inner());
         if empty {
-            *guard = None;
-        } else if guard.is_none() {
-            let inner = Arc::clone(&self.inner);
-            match self.watch.start(Box::new(move |b| inner.on_banner(b))) {
-                Ok(g) => *guard = Some(g),
-                Err(e) => log::info!("banner watch not started: {e}"),
+            *rearm = None;
+        } else if rearm.is_none() {
+            let (tx, rx) = mpsc::channel::<()>();
+            let armed = Arc::clone(&self.armed);
+            let spawned = std::thread::Builder::new()
+                .name("ifa-notifications-rearm".into())
+                .spawn(move || {
+                    // Ends when the sender drops (empty list, or the core goes away).
+                    while let Err(mpsc::RecvTimeoutError::Timeout) = rx.recv_timeout(REARM_EVERY) {
+                        armed.ensure();
+                    }
+                });
+            match spawned {
+                Ok(_) => *rearm = Some(tx),
+                Err(e) => log::warn!("banner re-arm check not started: {e}"),
             }
         }
-        Ok(json!({ "ok": true, "active": guard.is_some() }))
+        Ok(json!({ "ok": true, "active": active }))
+    }
+
+    /// One re-arm check, as the minute check runs it.
+    #[cfg(test)]
+    fn rearm(&self) {
+        self.armed.ensure();
+    }
+
+    /// The minute re-arm check runs.
+    #[cfg(test)]
+    fn rearm_running(&self) -> bool {
+        self.rearm.lock().unwrap().is_some()
     }
 }
 
@@ -396,6 +543,11 @@ mod tests {
         b.watch(rules(), Some(vec!["com.google.chrome".into()]))
             .unwrap();
         w.show(wa("Votre code : 482913"));
+        // Hidden behind invisible or non-ASCII characters, cleaned before the check.
+        w.show(wa("co\u{200B}de : 482\u{200B}913"));
+        w.show(wa("Votre code WhatsApp : 123-456"));
+        w.show(wa("ｃｏｄｅ ４８２９１３"));
+        w.show(wa("Votre code : ٤٨٢٩١٣"));
         w.show(Banner {
             app_name: "Google Chrome".into(),
             title: Some("Koffi".into()),
@@ -431,10 +583,15 @@ mod tests {
         w.show(shown(
             "Google Chrome",
             Some("web.whatsapp.com"),
+            "regarde mail.google.com",
+        ));
+        // Dropped: a host line in the body (ambiguous origin), forged origin from a
+        // non-browser, host in the body only, no origin, private-only browser.
+        w.show(shown(
+            "Google Chrome",
+            Some("web.whatsapp.com"),
             "mail.google.com\nlien",
         ));
-        // Dropped: forged origin from a non-browser, host in the body only, no origin,
-        // private-only browser.
         w.show(shown("Notes", Some("mail.google.com"), "x"));
         w.show(shown("Google Chrome", None, "mail.google.com\nx"));
         w.show(shown("Google Chrome", Some("Nouveau message"), "x"));
@@ -459,6 +616,86 @@ mod tests {
         assert!((0..20).all(|_| cap.admit(t0)));
         assert!(!cap.admit(t0 + Duration::from_secs(59)));
         assert!(cap.admit(t0 + Duration::from_secs(60)));
+    }
+
+    #[test]
+    fn rate_capped_per_source_and_duplicates_dropped() {
+        let w = Arc::new(FakeBannerWatch::new());
+        let (b, sent) = banners(w.clone());
+        b.watch(rules(), Some(vec![])).unwrap();
+        // The same banner delivered twice is forwarded once.
+        w.show(wa("Salut"));
+        w.show(wa("Salut"));
+        assert_eq!(sent.lock().unwrap().len(), 1);
+        // A busy WhatsApp group does not starve Gmail.
+        for i in 0..25 {
+            w.show(wa(&format!("message {i}")));
+        }
+        w.show(Banner {
+            app_name: "Google Chrome".into(),
+            title: Some("Koffi".into()),
+            subtitle: Some("mail.google.com".into()),
+            body: Some("Bonjour".into()),
+        });
+        let sent = sent.lock().unwrap();
+        assert_eq!(sent.len(), MAX_PER_MINUTE + 1);
+        assert_eq!(sent.last().unwrap().1["source"], "gmail");
+    }
+
+    #[test]
+    fn capped_in_utf16_units_like_the_protocol() {
+        let w = Arc::new(FakeBannerWatch::new());
+        let (b, sent) = banners(w.clone());
+        b.watch(rules(), Some(vec![])).unwrap();
+        w.show(Banner {
+            title: Some("😀".repeat(150)),
+            ..wa(&"😀".repeat(400))
+        });
+        let sent = sent.lock().unwrap();
+        let units = |k: &str| sent[0].1[k].as_str().unwrap().encode_utf16().count();
+        assert!(units("title") <= TITLE_MAX_CHARS);
+        assert!(units("body") <= BODY_MAX_CHARS);
+        assert!(units("body") >= BODY_MAX_CHARS - 2);
+    }
+
+    #[test]
+    fn watch_rearms_once_accessibility_is_granted() {
+        let w = Arc::new(FakeBannerWatch::untrusted());
+        let (b, sent) = banners(w.clone());
+        assert_eq!(b.watch(rules(), Some(vec![])).unwrap()["active"], false);
+        assert!(b.rearm_running());
+        b.rearm();
+        assert!(!w.is_watching());
+        w.set_trusted(true);
+        b.rearm();
+        assert!(w.is_watching());
+        w.show(wa("Salut"));
+        assert_eq!(sent.lock().unwrap().len(), 1);
+        assert_eq!(b.watch(rules(), Some(vec![])).unwrap()["active"], true);
+        assert_eq!(w.starts(), 1);
+        b.watch(json!({ "rules": [] }), Some(vec![])).unwrap();
+        assert!(!b.rearm_running());
+        // Never re-armed with no rules.
+        b.rearm();
+        assert!(!w.is_watching());
+    }
+
+    #[test]
+    fn watch_rearms_after_notification_center_restarts() {
+        let w = Arc::new(FakeBannerWatch::new());
+        let (b, _) = banners(w.clone());
+        b.watch(rules(), Some(vec![])).unwrap();
+        w.die();
+        // Not trusted any more: the restart fails and `active` says so.
+        w.set_trusted(false);
+        assert_eq!(b.watch(rules(), Some(vec![])).unwrap()["active"], false);
+        w.set_trusted(true);
+        b.rearm();
+        assert!(w.is_watching());
+        assert_eq!(w.starts(), 2);
+        // A healthy watch is left alone.
+        b.rearm();
+        assert_eq!(w.starts(), 2);
     }
 
     #[test]

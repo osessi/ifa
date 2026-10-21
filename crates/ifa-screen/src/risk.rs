@@ -794,7 +794,7 @@ fn is_suspicious_label(text: &str) -> bool {
 /// Points de code ignorables par défaut, de mise en forme (Cf) ou
 /// sélecteurs de variante : invisibles à l'écran, ils peuvent couper un
 /// mot des listes.
-fn is_ignorable(c: char) -> bool {
+pub(crate) fn is_ignorable(c: char) -> bool {
     matches!(
         c as u32,
         0x00AD

@@ -25,9 +25,12 @@ fn owner_banner_watch_reads_a_banner() {
     let (tx, rx) = std::sync::mpsc::channel();
     let tx = std::sync::Mutex::new(tx);
     let _guard = default_banner_watch()
-        .start(Box::new(move |b| {
-            let _ = tx.lock().unwrap().send(b);
-        }))
+        .start(
+            Box::new(move |b| {
+                let _ = tx.lock().unwrap().send(b);
+            }),
+            Box::new(|| println!("Notification Center ended")),
+        )
         .expect("the banner watch starts (Accessibility already granted)");
     let b = rx
         .recv_timeout(std::time::Duration::from_secs(60))

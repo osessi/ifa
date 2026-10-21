@@ -2,8 +2,8 @@
 
 use ifa_screen::fakes::FakeBannerWatch;
 use ifa_screen::{
-    banner_from_texts, banner_has_code, looks_like_code, match_banner, Banner, BannerWatch,
-    BannerWatchRule, ScreenError,
+    banner_from_texts, banner_has_code, banners_from_window, looks_like_code, match_banner, Banner,
+    BannerWatch, BannerWatchRule, ScreenError,
 };
 
 fn texts(t: &[&str]) -> Vec<String> {
@@ -55,10 +55,26 @@ fn banner_texts_parsed() {
             Some("Réunion demain\nà 10 h")
         ))
     );
+    // Empty slots stay positional: an empty title never shifts the origin line.
     assert_eq!(
         banner_from_texts(&texts(&["WhatsApp", "", "Zinsou"])),
-        Some(banner("WhatsApp", "Zinsou", None, None))
+        Some(Banner {
+            app_name: "WhatsApp".into(),
+            title: None,
+            subtitle: None,
+            body: Some("Zinsou".into()),
+        })
     );
+    assert_eq!(
+        banner_from_texts(&texts(&["Google Chrome", " ", "evil.example", "Salut"])),
+        Some(Banner {
+            app_name: "Google Chrome".into(),
+            title: None,
+            subtitle: Some("evil.example".into()),
+            body: Some("Salut".into()),
+        })
+    );
+    assert_eq!(banner_from_texts(&texts(&["", "Awa", "Salut"])), None);
     assert_eq!(banner_from_texts(&texts(&["WhatsApp", "  "])), None);
     assert_eq!(banner_from_texts(&[]), None);
 }
@@ -75,6 +91,39 @@ fn code_banners_dropped() {
     assert!(!looks_like_code("code 123"), "3 digits");
     assert!(!looks_like_code("code 123456789"), "9 digits");
     assert!(!looks_like_code("Facture 482913 payée"), "no code word");
+    assert!(!looks_like_code("Facture 482 913 payée"), "no code word");
+    // Separators, invisible characters and non-ASCII digits or letters.
+    for s in [
+        "Votre code WhatsApp : 123-456",
+        "Your code is 482 913",
+        "code 48·29·13",
+        "code 48.29.13",
+        "code : 482\u{a0}913",
+        "code : 482\u{200B}913",
+        "co\u{200B}de 482913",
+        "c\u{00AD}ode : 482913",
+        "ｃｏｄｅ ４８２９１３",
+        "Votre code : ٤٨٢٩١٣",
+        "Votre code : ۴۸۲۹۱۳",
+        "𝐜𝐨𝐝𝐞 482913",
+        "PIN : 4821",
+        "Connexion : 482913",
+        "Login 4829",
+        "Your passcode 4829",
+        "Mot de passe à usage unique : 77 31",
+        "Authentification 482913",
+        "2FA 482913",
+    ] {
+        assert!(looks_like_code(s), "{s:?}");
+    }
+    assert!(!looks_like_code("code 1-2-3"), "3 digits");
+    // Fields split by the layout still count together.
+    assert!(banner_has_code(&banner(
+        "WhatsApp",
+        "Awa",
+        Some("Votre code"),
+        Some("482\n913")
+    )));
     // Title and body together.
     assert!(banner_has_code(&banner(
         "Google Chrome",
@@ -158,29 +207,77 @@ fn unknown_app_ignored() {
 fn fake_watch_untrusted_creates_nothing() {
     let w = FakeBannerWatch::untrusted();
     assert!(matches!(
-        w.start(Box::new(|_| {})),
+        w.start(Box::new(|_| {}), Box::new(|| {})),
         Err(ScreenError::PermissionMissing(_))
     ));
     assert!(!w.is_watching());
-    let w = FakeBannerWatch::new();
-    let guard = w.start(Box::new(|_| {})).unwrap();
+    w.set_trusted(true);
+    let guard = w.start(Box::new(|_| {}), Box::new(|| {})).unwrap();
     assert!(w.is_watching());
     drop(guard);
     assert!(!w.is_watching());
+    // Notification Center ends: the observer reports it once and stops observing.
+    let ended = std::sync::Arc::new(std::sync::atomic::AtomicUsize::new(0));
+    let e = ended.clone();
+    let _guard = w
+        .start(
+            Box::new(|_| {}),
+            Box::new(move || {
+                e.fetch_add(1, std::sync::atomic::Ordering::SeqCst);
+            }),
+        )
+        .unwrap();
+    w.die();
+    assert!(!w.is_watching());
+    assert_eq!(ended.load(std::sync::atomic::Ordering::SeqCst), 1);
 }
 
 #[test]
 fn host_never_read_from_body_or_non_browser() {
-    // A WhatsApp Web banner whose message mentions Gmail stays WhatsApp.
+    // A WhatsApp Web banner whose message mentions Gmail in a sentence stays WhatsApp.
     let wa_web = banner(
         "Google Chrome",
         "Awa",
         Some("web.whatsapp.com"),
-        Some("mail.google.com\nregarde ce lien"),
+        Some("regarde mail.google.com stp"),
     );
     assert_eq!(
         match_banner(&wa_web, &rules(), &[], true),
         Some("whatsapp".into())
+    );
+    // Any other line that is a host makes the origin ambiguous: dropped.
+    for (title, body) in [
+        ("Awa", "mail.google.com\nregarde ce lien"),
+        ("Awa", "Salut\nevil.example"),
+        ("https://mail.google.com/", "Salut"),
+        ("Awa", "WEB.WHATSAPP.COM"),
+    ] {
+        let b = banner("Google Chrome", title, Some("web.whatsapp.com"), Some(body));
+        assert_eq!(
+            match_banner(&b, &rules(), &[], true),
+            None,
+            "{title:?} {body:?}"
+        );
+    }
+    // The forged layout: an empty title and a host as the first body line.
+    let forged = banner_from_texts(&texts(&[
+        "Google Chrome",
+        " ",
+        "evil.example",
+        "mail.google.com\nVotre facture",
+    ]))
+    .unwrap();
+    assert_eq!(match_banner(&forged, &rules(), &[], true), None);
+    // Dates and amounts are not hosts.
+    let dated = banner(
+        "Google Chrome",
+        "Koffi",
+        Some("mail.google.com"),
+        Some("Le 15.10.2026\n12.50"),
+    );
+    assert_eq!(
+        match_banner(&dated, &rules(), &[], true),
+        Some("gmail".into())
     );
     // A host only in the body is never an origin.
     let body_only = banner("Safari", "Koffi", None, Some("mail.google.com\nBonjour"));
@@ -223,4 +320,47 @@ fn first_rule_wins_when_several_match() {
     ];
     let g = banner("Google Chrome", "Koffi", Some("mail.google.com"), None);
     assert_eq!(match_banner(&g, &r, &[], true), Some("whatsapp".into()));
+}
+
+#[test]
+fn rule_name_inside_another_banner_drops_it() {
+    // A second app name among the texts: the window may hold another app's notification.
+    let b = banner("WhatsApp", "Awa", None, Some("Salut\nGmail\nKoffi"));
+    assert_eq!(match_banner(&b, &rules(), &[], false), None);
+    let b = banner("WhatsApp", "gmail", None, Some("Salut"));
+    assert_eq!(match_banner(&b, &rules(), &[], false), None);
+}
+
+#[test]
+fn window_split_per_notification() {
+    // One group per notification, each attributed on its own; loose texts are dropped.
+    let groups = vec![
+        texts(&["WhatsApp", "Awa", "Salut"]),
+        texts(&["Messages", "Koffi", "Votre code : 482913"]),
+    ];
+    assert_eq!(
+        banners_from_window(&texts(&["Centre de notifications"]), &groups),
+        vec![
+            banner("WhatsApp", "Awa", None, Some("Salut")),
+            banner("Messages", "Koffi", None, Some("Votre code : 482913")),
+        ]
+    );
+    // No group: the whole window is one banner, when it can be one.
+    assert_eq!(
+        banners_from_window(&texts(&["WhatsApp", "Awa", "Salut"]), &[]),
+        vec![banner("WhatsApp", "Awa", None, Some("Salut"))]
+    );
+    // Several notifications merged in one window with no group: unattributable, dropped.
+    let merged = texts(&[
+        "WhatsApp",
+        "Awa",
+        "Salut",
+        "Messages",
+        "Koffi",
+        "Votre code",
+        "482913",
+    ]);
+    assert!(banners_from_window(&merged, &[]).is_empty());
+    let big_group = vec![merged];
+    assert!(banners_from_window(&[], &big_group).is_empty());
 }

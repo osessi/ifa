@@ -1380,13 +1380,16 @@ impl AxSource for ReactingAx {
 }
 
 type BannerCallback = std::sync::Arc<dyn Fn(crate::banners::Banner) + Send + Sync>;
+type EndedCallback = Box<dyn Fn() + Send + Sync>;
 
 /// Banner observer for tests: [`FakeBannerWatch::untrusted`] acts like Accessibility not granted (nothing
-/// is created); [`FakeBannerWatch::show`] delivers a banner while it observes.
+/// is created) until [`FakeBannerWatch::set_trusted`]; [`FakeBannerWatch::show`] delivers a banner
+/// while it observes; [`FakeBannerWatch::die`] acts like Notification Center ending.
 #[derive(Default)]
 pub struct FakeBannerWatch {
-    untrusted: bool,
+    untrusted: std::sync::atomic::AtomicBool,
     callback: std::sync::Arc<Mutex<Option<BannerCallback>>>,
+    ended: Mutex<Option<EndedCallback>>,
     starts: std::sync::atomic::AtomicUsize,
 }
 
@@ -1397,13 +1400,18 @@ impl FakeBannerWatch {
 
     /// Accessibility not granted: `start` fails and observes nothing.
     pub fn untrusted() -> Self {
-        Self {
-            untrusted: true,
-            ..Self::default()
-        }
+        let w = Self::default();
+        w.set_trusted(false);
+        w
     }
 
-    /// True between a successful `start` and the guard drop.
+    /// Accessibility granted (`true`) or withdrawn.
+    pub fn set_trusted(&self, trusted: bool) {
+        self.untrusted
+            .store(!trusted, std::sync::atomic::Ordering::SeqCst);
+    }
+
+    /// True between a successful `start` and the guard drop (or [`Self::die`]).
     pub fn is_watching(&self) -> bool {
         self.callback.lock().unwrap().is_some()
     }
@@ -1420,6 +1428,14 @@ impl FakeBannerWatch {
             callback(b);
         }
     }
+
+    /// Notification Center ends: observing stops and `ended` is called once.
+    pub fn die(&self) {
+        *self.callback.lock().unwrap() = None;
+        if let Some(ended) = self.ended.lock().unwrap().take() {
+            ended();
+        }
+    }
 }
 
 impl std::fmt::Debug for FakeBannerWatch {
@@ -1434,8 +1450,9 @@ impl crate::banners::BannerWatch for FakeBannerWatch {
     fn start(
         &self,
         on: Box<dyn Fn(crate::banners::Banner) + Send + Sync>,
+        ended: Box<dyn Fn() + Send + Sync>,
     ) -> Result<crate::interrupt::WatchGuard> {
-        if self.untrusted {
+        if self.untrusted.load(std::sync::atomic::Ordering::SeqCst) {
             return Err(crate::ScreenError::PermissionMissing(
                 crate::types::Permission::Accessibility,
             ));
@@ -1443,6 +1460,7 @@ impl crate::banners::BannerWatch for FakeBannerWatch {
         self.starts
             .fetch_add(1, std::sync::atomic::Ordering::SeqCst);
         *self.callback.lock().unwrap() = Some(std::sync::Arc::from(on));
+        *self.ended.lock().unwrap() = Some(ended);
         let callback = std::sync::Arc::clone(&self.callback);
         Ok(crate::interrupt::WatchGuard::new(move || {
             *callback.lock().unwrap() = None;
