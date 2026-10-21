@@ -137,56 +137,36 @@ pub fn fold_text(s: &str) -> String {
         .into_owned()
 }
 
-/// A one-time code: 4 to 8 digits in up to 3 groups joined by one separator (`482913`,
-/// `123-456`, `482 913`), or `G-` and digits, in a text that also has a [`CODE_WORDS`] word.
-/// Checked on [`fold_text`]; any Unicode digit counts (Arabic-Indic too), failing closed.
+/// A one-time code, checked on [`fold_text`] (any Unicode digit counts, failing closed): a
+/// [`CODE_WORDS`] word and 4 digits or more in total, however split; or, with no code word, a
+/// chain of 4 to 8 digits whose groups are joined by runs of separators (`482913`,
+/// `12 -- 34 -- 56`, `1.2.3.4`).
 pub fn looks_like_code(s: &str) -> bool {
     let folded = fold_text(s);
     let lower = folded.to_lowercase();
-    if !CODE_WORDS.iter().any(|w| lower.contains(w)) {
-        return false;
+    if CODE_WORDS.iter().any(|w| lower.contains(w)) {
+        return folded.chars().filter(|c| c.is_numeric()).count() >= 4;
     }
-    let chars: Vec<char> = folded.chars().collect();
-    let digit = |i: usize| chars.get(i).is_some_and(|c| c.is_numeric());
-    let mut i = 0;
-    while i < chars.len() {
-        if !digit(i) {
-            i += 1;
-            continue;
-        }
-        if i >= 2 && chars[i - 1] == '-' && chars[i - 2].eq_ignore_ascii_case(&'g') {
-            return true;
-        }
-        // Lengths of the digit groups of one chain.
-        let mut groups = Vec::new();
-        loop {
-            let start = i;
-            while digit(i) {
-                i += 1;
+    let mut chain = 0;
+    for c in folded.chars() {
+        if c.is_numeric() {
+            chain += 1;
+        } else if chain > 0 && !is_digit_joiner(c) {
+            if (4..=8).contains(&chain) {
+                return true;
             }
-            groups.push(i - start);
-            if chars.get(i).is_some_and(|c| is_digit_joiner(*c)) && digit(i + 1) {
-                i += 1;
-            } else {
-                break;
-            }
-        }
-        let code = (0..groups.len()).any(|a| {
-            (a + 1..=(a + 3).min(groups.len()))
-                .any(|b| (4..=8).contains(&groups[a..b].iter().sum::<usize>()))
-        });
-        if code {
-            return true;
+            chain = 0;
         }
     }
-    false
+    (4..=8).contains(&chain)
 }
 
-/// True when the banner's texts, taken together, look like a one-time code.
+/// True when the banner's texts, app name included, taken together look like a one-time code.
 pub fn banner_has_code(b: &Banner) -> bool {
-    let text: Vec<&str> = [&b.title, &b.subtitle, &b.body]
-        .iter()
-        .filter_map(|t| t.as_deref())
+    let text: Vec<&str> = [Some(b.app_name.as_str())]
+        .into_iter()
+        .chain([&b.title, &b.subtitle, &b.body].map(|t| t.as_deref()))
+        .flatten()
         .collect();
     looks_like_code(&text.join("\n"))
 }
@@ -210,26 +190,48 @@ fn line_host(line: &str) -> &str {
     line.trim_end_matches('/')
 }
 
-/// `line` reads as a bare host (`evil.example`, `https://mail.google.com/`): two labels or
-/// more of letters, digits or `-`, the last one letters only.
-fn is_bare_host(line: &str) -> bool {
-    let host = line_host(line);
-    let labels: Vec<&str> = host.split('.').collect();
-    labels.len() >= 2
-        && labels
-            .iter()
-            .all(|l| !l.is_empty() && l.chars().all(|c| c.is_alphanumeric() || c == '-'))
-        && labels
-            .last()
-            .is_some_and(|l| l.chars().count() >= 2 && l.chars().all(char::is_alphabetic))
+/// `text` ([`fold_text`]) holds something a browser could read as an address: a scheme,
+/// `www.`, `localhost`, a dot followed by two letters (`x.com`), or an IPv4 or IPv6 literal.
+/// Fails closed: `ok.Merci` counts too.
+fn has_host_like(text: &str) -> bool {
+    let lower = fold_text(text).to_lowercase();
+    if ["://", "www.", "localhost"]
+        .iter()
+        .any(|p| lower.contains(p))
+    {
+        return true;
+    }
+    let chars: Vec<char> = lower.chars().collect();
+    let dotted_word = chars
+        .windows(3)
+        .any(|w| w[0] == '.' && w[1].is_alphabetic() && w[2].is_alphabetic());
+    let ipv4 = lower
+        .split(|c: char| !c.is_ascii_digit() && c != '.')
+        .any(|p| {
+            let parts: Vec<&str> = p.trim_matches('.').split('.').collect();
+            parts.len() >= 4 && parts.iter().all(|n| !n.is_empty())
+        });
+    // `::1`, `fe80::1`, `2001:db8:0:0:0:0:0:1`; times such as `15:30:00` are not.
+    let ipv6 = lower
+        .split(|c: char| !c.is_ascii_hexdigit() && c != ':')
+        .any(|p| {
+            let colons = p.matches(':').count();
+            p.contains(|c: char| c.is_ascii_digit())
+                && (p.contains("::")
+                    || colons >= 7
+                    || (colons >= 2 && p.contains(|c: char| c.is_ascii_alphabetic())))
+        });
+    dotted_word || ipv4 || ipv6
 }
 
 /// Source of a watched banner. An app banner matches when its app name equals a rule name;
 /// a browser banner (`from_browser`: the app resolves to a known browser) only when its
 /// subtitle, the origin line the browser writes, is a rule host. Body text is never read as
 /// an origin (the sender writes it), a browser with no recognised origin matches nothing, and
-/// denied app names and Ifa itself never match. A browser banner whose title or a body line is
-/// also a host has an ambiguous origin (a page can write one): no match. A banner holding a
+/// denied app names and Ifa itself never match. The origin must be a bare host (scheme, port
+/// and trailing slash allowed; no userinfo, path or query). A browser banner whose title or
+/// body holds anything URL- or host-like has an ambiguous origin (a page can write one): no
+/// match. A banner holding a
 /// rule's app name besides its own may hold another app's notification: no match. When several
 /// rules match, the first wins: the brain sends them strictest first (refuse > local > online).
 pub fn match_banner(
@@ -261,18 +263,21 @@ pub fn match_banner(
             .flat_map(|r| &r.hosts)
             .any(|h| host_matches(line_host(l), h))
     };
-    if from_browser && others.iter().any(|l| is_bare_host(l) || ruled_host(l)) {
+    if from_browser && others.iter().any(|l| has_host_like(l) || ruled_host(l)) {
         return None;
     }
     let hit = |r: &&BannerWatchRule| {
         if !from_browser {
             return r.names.iter().any(|n| same(app, n));
         }
-        let Some(origin) = b.subtitle.as_deref().map(line_host) else {
+        let Some(origin) = b.subtitle.as_deref().map(fold_text) else {
             return false;
         };
+        let origin = line_host(&origin);
         !origin.is_empty()
-            && !origin.contains(char::is_whitespace)
+            && origin
+                .chars()
+                .all(|c| c.is_alphanumeric() || matches!(c, '.' | '-' | ':'))
             && r.hosts.iter().any(|h| host_matches(origin, h))
     };
     rules.iter().find(hit).map(|r| r.source.clone())

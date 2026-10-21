@@ -89,9 +89,11 @@ fn code_banners_dropped() {
     assert!(!looks_like_code("Réunion à 15 h, salle 12"));
     assert!(!looks_like_code("Le code de la route"), "no digits");
     assert!(!looks_like_code("code 123"), "3 digits");
-    assert!(!looks_like_code("code 123456789"), "9 digits");
-    assert!(!looks_like_code("Facture 482913 payée"), "no code word");
-    assert!(!looks_like_code("Facture 482 913 payée"), "no code word");
+    assert!(!looks_like_code("Facture 482 payée"), "3 digits");
+    assert!(
+        !looks_like_code("Appelle le 01 23 45 67 89"),
+        "10 digits, no code word"
+    );
     // Separators, invisible characters and non-ASCII digits or letters.
     for s in [
         "Votre code WhatsApp : 123-456",
@@ -117,6 +119,37 @@ fn code_banners_dropped() {
         assert!(looks_like_code(s), "{s:?}");
     }
     assert!(!looks_like_code("code 1-2-3"), "3 digits");
+    // A code word anywhere and 4 digits or more in total, however they are split.
+    for s in [
+        "code : 1 2 3 4 5 6",
+        "code 12 -- 34 -- 56",
+        "Votre code est 1.2.3.4",
+        "code 1 - 2 - 3 - 4",
+        "code 123456789",
+        "Your code: 12, then 34",
+        "Le code 48 arrive, 29 aussi",
+    ] {
+        assert!(looks_like_code(s), "{s:?}");
+    }
+    // No code word: a code-shaped chain of 4 to 8 digits, any separator runs between groups.
+    for s in [
+        "Facture 482913 payée",
+        "Facture 482 913 payée",
+        "1 2 3 4 5 6",
+        "12 -- 34 -- 56",
+        "1.2.3.4",
+        "G-123456",
+    ] {
+        assert!(looks_like_code(s), "{s:?}");
+    }
+    assert!(!looks_like_code("Réunion à 15 h, salle 12"));
+    // The code word may be in the app name.
+    assert!(banner_has_code(&banner(
+        "Authenticator",
+        "Koffi",
+        None,
+        Some("48 h, 29 min")
+    )));
     // Fields split by the layout still count together.
     assert!(banner_has_code(&banner(
         "WhatsApp",
@@ -234,17 +267,14 @@ fn fake_watch_untrusted_creates_nothing() {
 
 #[test]
 fn host_never_read_from_body_or_non_browser() {
-    // A WhatsApp Web banner whose message mentions Gmail in a sentence stays WhatsApp.
+    // A WhatsApp Web banner whose message mentions a host, even in a sentence, is dropped.
     let wa_web = banner(
         "Google Chrome",
         "Awa",
         Some("web.whatsapp.com"),
         Some("regarde mail.google.com stp"),
     );
-    assert_eq!(
-        match_banner(&wa_web, &rules(), &[], true),
-        Some("whatsapp".into())
-    );
+    assert_eq!(match_banner(&wa_web, &rules(), &[], true), None);
     // Any other line that is a host makes the origin ambiguous: dropped.
     for (title, body) in [
         ("Awa", "mail.google.com\nregarde ce lien"),
@@ -258,6 +288,68 @@ fn host_never_read_from_body_or_non_browser() {
             None,
             "{title:?} {body:?}"
         );
+    }
+    // Anything URL- or host-like in another text makes the origin ambiguous: dropped.
+    for (title, body) in [
+        ("Awa", "voir https://evil.example/x"),
+        ("Awa", "voir evil://x"),
+        ("Awa", "voir www.evil"),
+        ("Awa", "voir WWW.EVIL"),
+        ("Awa", "voir x.com stp"),
+        ("Awa", "voir (x.com)"),
+        ("Awa", "voir x．com"),
+        ("Awa", "évite mail.google.com:443/inbox"),
+        ("Awa", "évite user@evil.example"),
+        ("Awa", "évite koffi:secret@evil.example"),
+        ("Awa", "sur localhost:8080"),
+        ("Awa", "sur LOCALHOST"),
+        ("Awa", "sur 10.0.0.1"),
+        ("Awa", "sur 10.0.0.1:8080/x"),
+        ("Awa", "sur [::1]:80"),
+        ("Awa", "sur fe80::1"),
+        ("Awa", "sur 2001:db8:0:0:0:0:0:1"),
+        ("evil.example", "Salut"),
+    ] {
+        let b = banner("Google Chrome", title, Some("web.whatsapp.com"), Some(body));
+        assert_eq!(
+            match_banner(&b, &rules(), &[], true),
+            None,
+            "{title:?} {body:?}"
+        );
+    }
+    // Plain text, times, dates and amounts are not hosts.
+    let plain = banner(
+        "Google Chrome",
+        "Awa",
+        Some("web.whatsapp.com"),
+        Some("À 15:30, ok. Merci ! 12.50 le 15.10.2026"),
+    );
+    assert_eq!(
+        match_banner(&plain, &rules(), &[], true),
+        Some("whatsapp".into())
+    );
+    // The origin line itself is a bare host (scheme, port and trailing slash allowed).
+    let port = banner(
+        "Safari",
+        "Koffi",
+        Some("https://mail.google.com:443/"),
+        None,
+    );
+    assert_eq!(
+        match_banner(&port, &rules(), &[], true),
+        Some("gmail".into())
+    );
+    let mut r = rules();
+    r[0].hosts.push("google.com".into());
+    for origin in [
+        "https://evil.example@mail.google.com/",
+        "evil.example@mail.google.com",
+        "https://mail.google.com/inbox",
+        "mail.google.com/x",
+        "mail.google.com?x",
+    ] {
+        let b = banner("Safari", "Koffi", Some(origin), None);
+        assert_eq!(match_banner(&b, &r, &[], true), None, "{origin:?}");
     }
     // The forged layout: an empty title and a host as the first body line.
     let forged = banner_from_texts(&texts(&[
