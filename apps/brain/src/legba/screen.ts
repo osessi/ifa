@@ -17,7 +17,7 @@ import type { TurnTaint } from './untrusted.js';
 export type ScreenObservation = z.infer<(typeof coreMethods)['screen.observe']['result']>;
 export type ScreenClassify = z.infer<(typeof coreMethods)['screen.classify']['result']>;
 export type ScreenTrigger = 'text' | 'voice' | 'shortcut' | 'schedule' | 'event';
-export type ScreenDecision = 'allow' | 'confirm' | 'biometric';
+export type ScreenDecision = 'allow' | 'confirm' | 'biometric' | 'refuse';
 
 export const SCREEN_TOOL = 'screen_action';
 const USER_TRIGGERS: ReadonlySet<ScreenTrigger> = new Set(['text', 'voice', 'shortcut']);
@@ -32,13 +32,21 @@ const raise = (risk: ScreenRisk, declared?: ScreenRisk): ScreenRisk =>
 
 /**
  * State Legba keeps for one screen session: whether an action has run yet (the first action of a
- * session not started by the owner is confirmed) and the suspicious patterns the owner accepted.
+ * session not started by the owner is confirmed), the suspicious patterns the owner accepted, and
+ * whether the session is a model-free read (`readOnly`: navigate steps only).
  */
 export class ScreenSessionState {
   #acted = false;
   readonly #approvedPatterns = new Set<string>();
 
-  constructor(readonly trigger: ScreenTrigger) {}
+  readonly readOnly: boolean;
+
+  constructor(
+    readonly trigger: ScreenTrigger,
+    opts: { readOnly?: boolean } = {},
+  ) {
+    this.readOnly = opts.readOnly ?? false;
+  }
 
   get firstAction(): boolean {
     return !this.#acted;
@@ -61,9 +69,11 @@ export class ScreenSessionState {
 /**
  * Legba's table for one screen action (risk from the core, raised to the declared intent).
  * A session not started by the user confirms its first action; consequential always confirms;
- * financial always asks Touch ID.
+ * financial always asks Touch ID. A read-only session runs navigate steps without a card whatever
+ * the trigger (nothing untrusted decides its steps) and refuses anything else without asking.
  */
-export function screenDecision(risk: ScreenRisk, ctx: { trigger: ScreenTrigger; firstAction: boolean }): ScreenDecision {
+export function screenDecision(risk: ScreenRisk, ctx: { trigger: ScreenTrigger; firstAction: boolean; readOnly?: boolean }): ScreenDecision {
+  if (ctx.readOnly) return risk === 'navigate' ? 'allow' : 'refuse';
   if (risk === 'financial') return 'biometric';
   if (risk === 'consequential') return 'confirm';
   return USER_TRIGGERS.has(ctx.trigger) || !ctx.firstAction ? 'allow' : 'confirm';
@@ -81,7 +91,7 @@ function auditView(action: ScreenAction, risk: ScreenRisk, targetLabel: string |
 type AuditView = ReturnType<typeof auditView>;
 
 /** Legba risk that makes `decide()` return the screen decision (see `screenGate` for overrides). */
-const GATE_RISK: Record<ScreenDecision, Risk> = { allow: 'read', confirm: 'external', biometric: 'irreversible' };
+const GATE_RISK: Record<Exclude<ScreenDecision, 'refuse'>, Risk> = { allow: 'read', confirm: 'external', biometric: 'irreversible' };
 
 /**
  * Ephemeral spec so a screen action goes through `gate` and its `tool.decision` audit. Its input
@@ -93,7 +103,7 @@ function screenSpec(
   action: ScreenAction,
   risk: ScreenRisk,
   targetLabel: string | null,
-  decision: ScreenDecision,
+  decision: Exclude<ScreenDecision, 'refuse'>,
 ): ToolSpec<AuditView, never> {
   const protectedAction = risk === 'consequential' || risk === 'financial';
   return {
@@ -129,12 +139,21 @@ export type ScreenGateResult =
 
 /**
  * Gate for one screen action. An `allow` override never relaxes a screen action (the table has
- * no override); a `confirm` override or a denied `screen_action` tool still apply. Screen content
+ * no override); a `confirm` override or a denied `screen_action` tool still apply. A read-only
+ * session refuses anything but navigate here, without a card. Screen content
  * is always untrusted, so the request is always marked so.
  */
 export async function screenGate(call: ScreenGateCall, deps: GateDeps): Promise<ScreenGateResult> {
   const risk = raise(call.classify.risk, call.declared);
-  const decision = screenDecision(risk, { trigger: call.session.trigger, firstAction: call.session.firstAction });
+  const decision = screenDecision(risk, { trigger: call.session.trigger, firstAction: call.session.firstAction, readOnly: call.session.readOnly });
+  if (decision === 'refuse') {
+    appendAudit(deps.db, {
+      actor: 'legba',
+      action: 'legba.screen_read_only_refused',
+      payload: { turnId: call.turnId, callId: call.callId, ...auditView(call.action, risk, call.classify.targetLabel) },
+    });
+    return { verdict: 'refused' };
+  }
   const overrides = { ...deps.policy.overrides };
   if (overrides[SCREEN_TOOL] === 'allow') delete overrides[SCREEN_TOOL];
   const result = await gate(
