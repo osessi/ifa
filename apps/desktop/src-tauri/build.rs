@@ -47,6 +47,8 @@ const COMMANDS: &[&str] = &[
     "task_remove",
     "recap_get",
     "recap_feedback",
+    "automations_list",
+    "automation_act",
     "dnd_set",
     "alerts_fit",
     "orb_place",

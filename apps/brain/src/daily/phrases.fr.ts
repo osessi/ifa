@@ -1,3 +1,5 @@
+import type { Recurrence } from '@ifa/protocol';
+
 // French phrases Ifa speaks or shows for reminders and notices. Every spoken phrase is a template over
 // fields Ifa checked (a safe title, a cleaned sender, a known source label); external text is never read.
 
@@ -29,6 +31,8 @@ export const SOURCE_LABELS_FR: Readonly<Record<string, string>> = {
   mail: 'Mail',
   messages: 'Messages',
   whatsapp: 'WhatsApp',
+  automations: 'Automatisations',
+  automation_local: 'Automatisations',
 };
 
 // --- Greeting ------------------------------------------------------------------------------
@@ -108,3 +112,59 @@ export const CATEGORY_LABELS_FR: Readonly<Record<string, string>> = {
   newsletter: 'lettres d’information',
   chit_chat: 'conversations',
 };
+
+// --- Automations ---------------------------------------------------------------------------
+// Spoken only from these templates over the owner's own title (`speakTemplate`); a run's result is shown, never spoken.
+
+export const AUTOMATION_DONE_FR = (title: string) => `« ${title} » est fait ; le résultat est dans le panneau.`;
+export const AUTOMATION_WAITING_FR = (title: string) => `« ${title} » attend votre accord.`;
+export const AUTOMATION_MISSED_FR = (title: string) => `« ${title} » n’a pas pu se faire à l’heure.`;
+export const AUTOMATION_FAILED_FR = (title: string) => `« ${title} » n’a pas abouti ; les détails sont dans le panneau.`;
+/** When the title cannot be spoken. */
+export const AUTOMATION_GENERIC_FR = 'Une automatisation a un résultat ; je l’affiche dans le panneau.';
+
+export const AUTOMATION_STATUS_FR: Readonly<Record<string, string>> = {
+  done: 'Faite',
+  waiting_owner: 'Attend votre accord',
+  failed: 'Échec',
+  missed: 'Manquée',
+  interrupted: 'Interrompue',
+};
+
+/** « 2 automatisations faites, 1 attend votre accord. » */
+export const RECAP_AUTOMATIONS_FR = (nDone: number, nWaiting: number) => {
+  const done = nDone > 0 ? `${plural(nDone, 'automatisation')} ${nDone > 1 ? 'faites' : 'faite'}` : null;
+  const waiting = nWaiting > 0 ? `${done ? nWaiting : plural(nWaiting, 'automatisation')} ${nWaiting > 1 ? 'attendent' : 'attend'} votre accord` : null;
+  const s = [done, waiting].filter((x) => x !== null).join(', ');
+  return s ? `${s.charAt(0).toUpperCase()}${s.slice(1)}.` : '';
+};
+
+const WEEKDAYS_FR: Readonly<Record<string, string>> = { mo: 'lundi', tu: 'mardi', we: 'mercredi', th: 'jeudi', fr: 'vendredi', sa: 'samedi', su: 'dimanche' };
+const MONTHS_FR = ['janvier', 'février', 'mars', 'avril', 'mai', 'juin', 'juillet', 'août', 'septembre', 'octobre', 'novembre', 'décembre'];
+const list = (xs: string[]) => (xs.length <= 1 ? (xs[0] ?? '') : `${xs.slice(0, -1).join(', ')} et ${xs.at(-1)}`);
+/** Day of week of a 'YYYY-MM-DD', in French. */
+const weekdayOf = (day: string) => ['dimanche', 'lundi', 'mardi', 'mercredi', 'jeudi', 'vendredi', 'samedi'][new Date(`${day}T12:00:00Z`).getUTCDay()]!;
+
+/**
+ * « tous les jours à 18:00 », « chaque lundi et jeudi à 09:00 », « le jeudi 22 octobre à 08:00 et 18:00 ».
+ * `day`: the one-off's date or the repeat's first day.
+ */
+export function AUTOMATION_WHEN_FR(s: { times: string[]; repeat: Recurrence | null }, day: string): string {
+  const at = `à ${list(s.times)}`;
+  const [, m, d] = day.split('-').map(Number) as [number, number, number];
+  const r = s.repeat;
+  if (r === null) return `le ${weekdayOf(day)} ${d} ${MONTHS_FR[m - 1]} ${at}`;
+  const every = (one: string, many: string) => (r.interval === 1 ? one : many.replace('{n}', String(r.interval)));
+  switch (r.freq) {
+    case 'daily':
+      return `${every('tous les jours', 'tous les {n} jours')} ${at}`;
+    case 'weekly': {
+      const days = list((r.byWeekday ?? []).map((w) => WEEKDAYS_FR[w]!));
+      return r.interval === 1 ? `chaque ${days} ${at}` : `toutes les ${r.interval} semaines, le ${days} ${at}`;
+    }
+    case 'monthly':
+      return `${every('chaque mois', 'tous les {n} mois')}, le ${d} ${at}`;
+    case 'yearly':
+      return `${every('chaque année', 'tous les {n} ans')}, le ${d} ${MONTHS_FR[m - 1]} ${at}`;
+  }
+}

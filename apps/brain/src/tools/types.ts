@@ -2,7 +2,9 @@ import type { z } from 'zod';
 import type { Recap, Risk } from '@ifa/protocol';
 import type { MuteRule } from '../daily/recap/triage.js';
 import type { ReminderAction, ReminderRow } from '../daily/reminders.js';
-import type { TaskRow } from '../daily/repo.js';
+import type { AutomationSchedule, AutomationRunStatus } from '@ifa/protocol';
+import type { AutomationRow, TaskRow } from '../daily/repo.js';
+import type { Trigger } from '../agent/conversation.js';
 import type { RpcServer } from '../rpc/server.js';
 
 export type { Risk };
@@ -25,6 +27,9 @@ export interface ToolCtx {
    * speech-safe — weather, numbers mapped to Ifa's own labels). Text the tool stores is then never read aloud.
    */
   speechUnsafe?: boolean;
+  trigger?: Trigger;
+  /** The owner's own message of the turn, verbatim; set by the loop for `text`, `voice` and `shortcut` turns only. */
+  ownerText?: string;
 }
 
 /** Action du cœur décrite de façon structurée : le cœur en rédige lui-même l'invite. */
@@ -51,8 +56,8 @@ export interface ToolSpec<I = unknown, O = unknown> {
   input: z.ZodType<I>;
   /** Défaut 15 000 ms. */
   timeoutMs?: number;
-  /** Français, pour la bulle. */
-  summarize(input: I): string;
+  /** Français, pour la bulle. `ownerText`: the turn's own words, when the owner typed or said them. */
+  summarize(input: I, ctx?: { ownerText?: string }): string;
   run(input: I, ctx: ToolCtx): Promise<O>;
   undo?(output: O, ctx: ToolCtx): Promise<void>;
   targets?(input: I): { apps?: string[]; paths?: string[] };
@@ -83,6 +88,23 @@ export interface ToolDeps {
   home?: string;
   /** Reminders and tasks (`DailyService`); absent, their tools answer `unavailable`. */
   daily?: DailyApi;
+  /** Automations (`DailyService`); absent, their tools answer `unavailable`. */
+  automations?: AutomationApi;
+}
+
+/** Automations as the agent tools use them (implemented by `DailyService`). Audited with ids only. */
+export interface AutomationApi {
+  /** Throws RangeError on an invalid schedule, `TooManyAutomationsError` past the cap. */
+  createAutomation(a: { title: string; instruction: string; schedule: AutomationSchedule; turnId: string | null }): AutomationRow;
+  /** Not deleted, oldest first. */
+  listAutomations(): AutomationRow[];
+  lastRun(id: string): { at: number; status: AutomationRunStatus } | null;
+  /** Pause or resume; false if unknown. */
+  setAutomationState(id: string, state: AutomationRow['state'], by: 'user' | 'agent'): boolean;
+  /** Soft delete; its pending runs are dropped. */
+  removeAutomation(id: string, by: 'user' | 'agent'): boolean;
+  /** Undoes `removeAutomation` (a send grant is never restored). */
+  restoreAutomation(id: string, by: 'user' | 'agent'): boolean;
 }
 
 /** Reminders and tasks as the agent tools use them (implemented by `DailyService`). */

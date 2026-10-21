@@ -5,7 +5,8 @@ import type { Db } from '../../db/open.js';
 import type { ToolDeps, SettingsReader } from '../../tools/types.js';
 import type { JobRegistry } from '../feed.js';
 import { RECAP_CARD_TITLE_FR } from '../phrases.fr.js';
-import { consumeNotices, insertRecap, lastRecap, lastSessionEnd, listRules, purgeRecaps } from '../repo.js';
+import { consumeNotices, insertRecap, lastRecap, lastSessionEnd, listRules, markRunsRecapped, purgeRecaps } from '../repo.js';
+import { automationsSource } from './automations.js';
 import { calendarRecapSources } from './calendar.js';
 import { composeRecap } from './compose.js';
 import { ifaSource } from './ifa.js';
@@ -57,6 +58,7 @@ export function createRecapRegistry(deps: {
   registry.register(ifaSource(deps));
   if (deps.tools) for (const s of calendarRecapSources({ core: deps.tools.core, settings: deps.settings, timeZone: deps.timeZone, screenReader: reader })) registry.register(s);
   registry.register(noticesSource(deps));
+  registry.register(automationsSource(deps));
   if (deps.tools) registry.register(weatherSource(deps.tools));
   registry.register(screenSource('gmail', reader));
   registry.register(screenSource('whatsapp', reader));
@@ -149,6 +151,7 @@ export async function runRecap(o: { reason: 'session' | 'manual'; now: number; i
     db.raw.transaction(() => {
       insertRecap(db, recap);
       consumeNotices(db, notices, id);
+      markRunsRecapped(db, items.filter((i) => i.externalId.startsWith('automation:')).map((i) => i.externalId.slice('automation:'.length)), id);
       purgeRecaps(db, o.now - cfg.retentionDays * 24 * H);
       appendAudit(db, {
         actor: 'system',

@@ -1,10 +1,20 @@
 import { useCallback, useEffect, useReducer, useState, type FormEvent } from 'react';
 import { invoke } from '@tauri-apps/api/core';
 import { getCurrentWindow } from '@tauri-apps/api/window';
-import type { DailyEvent, DndState, PanelSnapshot, Recap, RecapEntry, Reminder } from '@ifa/protocol';
+import type { Automation, DailyEvent, DndState, PanelSnapshot, Recap, RecapEntry, Reminder } from '@ifa/protocol';
 import fr from '../i18n/fr.json';
 import { fmt } from '../i18n/format';
-import { INITIAL_DAILY, muteChoices, panelReminders, reduceDaily, type DailyUiState, type MuteChoice } from './dailyStore';
+import {
+  INITIAL_DAILY,
+  automationActArgs,
+  automationRow,
+  muteChoices,
+  panelReminders,
+  reduceDaily,
+  type AutomationAction,
+  type DailyUiState,
+  type MuteChoice,
+} from './dailyStore';
 import { SnoozeChoices, formatTime } from './Alerts';
 import { useDailyEvents } from './useDailyEvents';
 
@@ -103,6 +113,60 @@ function ReminderRow({ r, run }: { r: Reminder; run: (id: string, action: string
           <button type="button" className="btn btn-danger" onClick={() => run(r.id, 'cancel')}>
             {fr.daily.panel.remove}
           </button>
+        </div>
+      )}
+    </li>
+  );
+}
+
+const AUTOMATION_LABELS: Record<Exclude<AutomationAction, 'delete'>, string> = {
+  pause: fr.daily.panel.automations.pause,
+  resume: fr.daily.panel.automations.resume,
+  run_now: fr.daily.panel.automations.runNow,
+};
+
+/** One automation: its words stay in the brain; the row shows the title, when, state and last run as plain text. */
+function AutomationRowView({ a, run }: { a: Automation; run: (action: AutomationAction) => void }) {
+  // Deleting takes a second, deliberate click; no button is a form default, so Enter never deletes.
+  const [confirming, setConfirming] = useState(false);
+  const row = automationRow(a);
+  return (
+    <li className="daily-row">
+      <div className="daily-row-main">
+        <span className="daily-title">{a.title}</span>
+        <span className="muted">
+          {row.when}
+          {a.state === 'paused' && <span className="tag tag-warn">{row.state}</span>}
+        </span>
+      </div>
+      {row.last && <p className="hint">{row.last}</p>}
+      {row.sends && <p className="hint">{row.sends}</p>}
+      {confirming ? (
+        <div className="daily-actions" role="group" aria-label={fr.daily.panel.automations.confirmDelete}>
+          <span className="hint">{fr.daily.panel.automations.confirmDelete}</span>
+          <button type="button" className="btn btn-danger" onClick={() => {
+              setConfirming(false);
+              run('delete');
+            }}>
+            {fr.daily.panel.automations.confirmDeleteYes}
+          </button>
+          <button type="button" className="link" onClick={() => setConfirming(false)}>
+            {fr.daily.panel.cancel}
+          </button>
+        </div>
+      ) : (
+        <div className="daily-actions">
+          {row.actions.map((action) =>
+            action === 'delete' ? (
+              <button key={action} type="button" className="btn btn-danger" onClick={() => setConfirming(true)}>
+                {fr.daily.panel.automations.delete}
+              </button>
+            ) : (
+              <button key={action} type="button" className="btn" onClick={() => run(action)}>
+                {AUTOMATION_LABELS[action]}
+              </button>
+            ),
+          )}
         </div>
       )}
     </li>
@@ -259,6 +323,7 @@ export function Panel() {
   const [expanded, setExpanded] = useState(false);
   const [all, setAll] = useState<Reminder[] | null>(null);
   const [recap, setRecap] = useState<Recap | null>(null);
+  const [automations, setAutomations] = useState<Automation[]>([]);
   const [failed, setFailed] = useState(false);
   const onFail = useCallback(() => setFailed(true), []);
   const cmd = useCommand(onFail);
@@ -274,6 +339,8 @@ export function Panel() {
       const r = await cmd<{ items: Reminder[] }>('reminders_list');
       if (r) setAll(r.items);
     }
+    const autos = await cmd<{ items: Automation[] }>('automations_list');
+    if (autos) setAutomations(autos.items);
     if (s.lastRecapId) {
       const r = await cmd<{ recap: Recap | null }>('recap_get', { id: s.lastRecapId });
       if (r) setRecap(r.recap);
@@ -354,6 +421,18 @@ export function Panel() {
             ))}
           </ul>
           <NewTask onAdd={async (title, dueAt) => (await cmd('task_add', { title, dueAt })) !== undefined} />
+        </Section>
+
+        <Section title={fr.daily.panel.automations.title}>
+          {automations.length === 0 ? (
+            <p className="hint">{fr.daily.panel.automations.empty}</p>
+          ) : (
+            <ul className="daily-list">
+              {automations.map((a) => (
+                <AutomationRowView key={a.id} a={a} run={(action) => void cmd(...automationActArgs(a.id, action))} />
+              ))}
+            </ul>
+          )}
         </Section>
 
         <Section title={fr.daily.panel.jobs}>

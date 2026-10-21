@@ -56,3 +56,11 @@
 {"text":"Ajoute une tâche payer le loyer pour vendredi 10 h avec un rappel","route":"simple","tool":"task_add","args":{"remind":true}}
 {"text":"Ne me parle plus de ce genre de message","route":"simple","tool":"recap_mute","args":{}}
 {"text":"Fais-moi le point sur ce que j'ai raté","route":"simple","tool":"recap_now","args":{}}
+{"text": "Tous les jours à 18 h, lis mes mails et fais-moi un résumé", "route": "simple", "tool": "automation_create"}
+{"text": "Chaque lundi à 9 h, dis-moi ma semaine", "route": "simple", "tool": "automation_create"}
+{"text": "Chaque matin à 8 h, envoie « Bonjour » à Maman sur WhatsApp", "route": "simple", "tool": "automation_create"}
+{"text": "Mets en pause l'automatisation des mails", "route": "simple", "tool": "automation_pause", "args": {"match": "mails"}}
+{"text": "Reprends l'automatisation des mails", "route": "simple", "tool": "automation_pause", "args": {"match": "mails", "resume": true}}
+{"text": "Supprime l'automatisation du matin", "route": "simple", "tool": "automation_delete", "args": {"match": "matin"}}
+{"text": "Quelles automatisations j'ai ?", "route": "simple", "tool": "automation_list", "args": {}}
+{"text": "Liste mes tâches programmées", "route": "simple", "tool": "automation_list", "args": {}}

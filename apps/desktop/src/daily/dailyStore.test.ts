@@ -1,7 +1,10 @@
 import { describe, expect, it } from 'vitest';
-import type { Alert, DailyEvent, RecapEntry, Reminder } from '@ifa/protocol';
+import type { Alert, Automation, DailyEvent, RecapEntry, Reminder } from '@ifa/protocol';
 import {
   INITIAL_DAILY,
+  automationActArgs,
+  automationRow,
+  automationWhen,
   muteChoices,
   parseDailyEvent,
   panelReminders,
@@ -165,5 +168,41 @@ describe('muteChoices', () => {
   it('offers_nothing_for_ifa_items', () => {
     expect(muteChoices(entry('reminder', { sourceId: 'ifa', from: null }))).toEqual([]);
     expect(muteChoices(entry('task', { sourceId: 'ifa' }))).toEqual([]);
+  });
+});
+
+describe('automations', () => {
+  const auto = (extra: Partial<Automation> = {}): Automation => ({
+    id: 'a1',
+    title: 'Résumé des mails',
+    instruction: 'tous les jours à 18 h, lis mes mails et fais-moi un résumé',
+    schedule: { times: ['18:00'], date: null, repeat: { freq: 'daily', interval: 1 } },
+    state: 'active',
+    nextRunAt: null,
+    lastRun: null,
+    sends: null,
+    ...extra,
+  });
+
+  it('panel_lists_automations_with_state', () => {
+    expect(automationRow(auto())).toMatchObject({ when: 'tous les jours à 18:00', state: 'Active', last: null, sends: null, actions: ['pause', 'run_now', 'delete'] });
+    const paused = automationRow(
+      auto({ state: 'paused', lastRun: { at: new Date(2026, 9, 21, 18, 2).getTime(), status: 'waiting_owner' }, sends: { app: 'WhatsApp', recipient: 'Maman' } }),
+    );
+    expect(paused).toMatchObject({ state: 'En pause', last: 'Dernier passage : attend votre accord à 18:02', sends: 'Envoie à Maman sur WhatsApp', actions: ['resume', 'run_now', 'delete'] });
+  });
+
+  it('schedule_in_words', () => {
+    expect(automationWhen({ times: ['08:00', '12:00', '18:00'], date: null, repeat: { freq: 'daily', interval: 1 } })).toBe('tous les jours à 08:00, 12:00 et 18:00');
+    expect(automationWhen({ times: ['09:00'], date: null, repeat: { freq: 'weekly', interval: 1, byWeekday: ['mo', 'th'] } })).toBe('chaque lundi et jeudi à 09:00');
+    expect(automationWhen({ times: ['09:00'], date: null, repeat: { freq: 'weekly', interval: 2, byWeekday: ['tu'] } })).toBe('toutes les 2 semaines, le mardi à 09:00');
+    expect(automationWhen({ times: ['07:30'], date: '2026-10-22', repeat: null })).toBe('le 22/10/2026 à 07:30');
+    expect(automationWhen({ times: ['09:00'], date: '2026-11-05', repeat: { freq: 'monthly', interval: 1 } })).toBe('chaque mois, le 5 à 09:00');
+  });
+
+  it('automation_act_buttons_call_command', () => {
+    for (const action of ['pause', 'resume', 'delete', 'run_now'] as const) {
+      expect(automationActArgs('a1', action)).toEqual(['automation_act', { id: 'a1', action }]);
+    }
   });
 });

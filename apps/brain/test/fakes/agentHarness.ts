@@ -12,7 +12,8 @@ import { RemoteError } from '../../src/rpc/server.js';
 import type { SecretEntry } from '../../src/secrets/store.js';
 import { setSetting } from '../../src/settings/store.js';
 import { createRegistry, settingsFromDb } from '../../src/tools/registry.js';
-import type { CoreClient, DailyApi } from '../../src/tools/types.js';
+import type { AutomationApi, CoreClient, DailyApi } from '../../src/tools/types.js';
+import type { StandingGrant } from '../../src/legba/gate.js';
 import { KEY_A } from '../helpers.js';
 import type { FakeModel } from './fakeModel.js';
 
@@ -39,6 +40,10 @@ export interface HarnessOptions {
   onConfirm?: (ev: ConfirmEvent, h: Harness) => ConfirmReply;
   now?: () => Date;
   daily?: DailyApi;
+  automations?: AutomationApi;
+  /** Database to use instead of a new one (shared with a `DailyService`). */
+  db?: Db;
+  standing?: StandingGrant;
 }
 
 export interface Harness {
@@ -63,7 +68,7 @@ let turnSeq = 0;
 
 /** Agent complet sur une base temporaire : faux cœur, faux modèles, aucun réseau. */
 export function agentHarness(opts: HarnessOptions): Harness {
-  const db = openDatabase(join(opts.dir, 'ifa.db'), KEY_A);
+  const db = opts.db ?? openDatabase(join(opts.dir, 'ifa.db'), KEY_A);
   for (const [key, value] of Object.entries(opts.settings ?? {})) setSetting(db, key, value);
   const home = join(opts.dir, 'home');
   const events: AgentEventMessage[] = [];
@@ -136,6 +141,7 @@ export function agentHarness(opts: HarnessOptions): Harness {
     timeZone: 'Africa/Porto-Novo',
     home,
     ...(opts.daily ? { daily: opts.daily } : {}),
+    ...(opts.automations ? { automations: opts.automations } : {}),
   });
 
   const local = opts.local === undefined ? null : opts.local;
@@ -159,6 +165,7 @@ export function agentHarness(opts: HarnessOptions): Harness {
     now,
     timeZone: 'Africa/Porto-Novo',
     home,
+    ...(opts.standing ? { standing: opts.standing } : {}),
   };
 
   harness = {

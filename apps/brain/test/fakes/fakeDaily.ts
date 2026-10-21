@@ -1,7 +1,7 @@
 import type { Recap } from '@ifa/protocol';
 import { DEFAULT_REMINDER_CFG, act, isActionable, isActive, newReminder, type ReminderRow } from '../../src/daily/reminders.js';
-import { cleanText, type TaskRow } from '../../src/daily/repo.js';
-import type { DailyApi } from '../../src/tools/types.js';
+import { cleanText, type AutomationRow, type TaskRow } from '../../src/daily/repo.js';
+import type { AutomationApi, DailyApi } from '../../src/tools/types.js';
 
 /** In-memory `DailyApi` over the real reminder state machine; records every mutation with its actor. */
 export class FakeDaily implements DailyApi {
@@ -139,4 +139,49 @@ export function seededDaily(now: () => number, tz: string): FakeDaily {
   daily.addTask({ title: 'Acheter du lait', createdBy: 'user', speechUnsafe: false });
   daily.log.length = 0;
   return daily;
+}
+
+/** In-memory `AutomationApi`, seeded with « Résumé des mails » (daily at 18:00). */
+export class FakeAutomations implements AutomationApi {
+  readonly rows = new Map<string, AutomationRow>();
+  private n = 0;
+
+  constructor(private readonly now: () => number) {
+    this.createAutomation({ title: 'Résumé des mails', instruction: 'tous les jours à 18 h, lis mes mails', schedule: { times: ['18:00'], date: null, repeat: { freq: 'daily', interval: 1 } }, turnId: null });
+  }
+
+  createAutomation(a: Parameters<AutomationApi['createAutomation']>[0]): AutomationRow {
+    const row: AutomationRow = { id: `a${++this.n}`, ...a, tz: 'UTC', state: 'active', nextRunAt: null, createdAt: this.now(), updatedAt: this.now(), sends: null, deletedAt: null };
+    this.rows.set(row.id, row);
+    return row;
+  }
+
+  listAutomations(): AutomationRow[] {
+    return [...this.rows.values()].filter((r) => r.deletedAt === null);
+  }
+
+  lastRun(): null {
+    return null;
+  }
+
+  setAutomationState(id: string, state: AutomationRow['state']): boolean {
+    const row = this.rows.get(id);
+    if (!row || row.deletedAt !== null) return false;
+    row.state = state;
+    return true;
+  }
+
+  removeAutomation(id: string): boolean {
+    const row = this.rows.get(id);
+    if (!row || row.deletedAt !== null) return false;
+    row.deletedAt = this.now();
+    return true;
+  }
+
+  restoreAutomation(id: string): boolean {
+    const row = this.rows.get(id);
+    if (!row || row.deletedAt === null) return false;
+    row.deletedAt = null;
+    return true;
+  }
 }

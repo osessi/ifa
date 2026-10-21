@@ -255,6 +255,43 @@ pub async fn recap_feedback(
     Ok(ok_flag(&call(&supervisor, "recap.feedback", params).await?))
 }
 
+/// Automations for the panel (the brain checks and caps the list).
+#[tauri::command]
+pub async fn automations_list(
+    window: tauri::Window,
+    supervisor: State<'_, Supervisor>,
+) -> Result<Value, String> {
+    panel_only(&window)?;
+    call(&supervisor, "automations.list", json!({})).await
+}
+
+/// The panel may pause, resume, delete or run an automation; an alert card only runs it now
+/// (an owner turn, whose actions are confirmed as usual).
+pub fn check_automation_act(label: &str, action: &str) -> Result<(), String> {
+    check_window(label, &[PANEL_LABEL, ALERTS_LABEL])?;
+    if !matches!(action, "pause" | "resume" | "delete" | "run_now") {
+        return Err("unknown action".into());
+    }
+    if label == ALERTS_LABEL && action != "run_now" {
+        return Err("action not allowed from an alert card".into());
+    }
+    Ok(())
+}
+
+#[tauri::command]
+pub async fn automation_act(
+    window: tauri::Window,
+    supervisor: State<'_, Supervisor>,
+    id: String,
+    action: String,
+) -> Result<bool, String> {
+    check_automation_act(window.label(), &action)?;
+    let params = json!({ "id": id, "action": action });
+    Ok(ok_flag(
+        &call(&supervisor, "automations.act", params).await?,
+    ))
+}
+
 /// The panel and the settings both set do-not-disturb.
 pub fn check_dnd_window(label: &str) -> Result<(), String> {
     check_window(label, &[PANEL_LABEL, SETTINGS_LABEL])
@@ -341,6 +378,8 @@ mod tests {
                     "allow-task-remove",
                     "allow-recap-get",
                     "allow-recap-feedback",
+                    "allow-automations-list",
+                    "allow-automation-act",
                     "allow-dnd-set",
                 ],
             ),
@@ -348,6 +387,7 @@ mod tests {
                 "alerts",
                 &[
                     "allow-reminder-act",
+                    "allow-automation-act",
                     "allow-panel-toggle",
                     "allow-alerts-fit",
                 ],
@@ -409,6 +449,27 @@ mod tests {
             assert!(check_reminder_act(PANEL_LABEL, action).is_ok(), "{action}");
         }
         assert!(check_reminder_act(ORB_LABEL, "done").is_err());
+    }
+
+    #[test]
+    fn alerts_may_only_run_an_automation_now() {
+        assert!(check_automation_act(ALERTS_LABEL, "run_now").is_ok());
+        for action in ["pause", "resume", "delete", ""] {
+            assert!(
+                check_automation_act(ALERTS_LABEL, action).is_err(),
+                "{action}"
+            );
+        }
+        for action in ["pause", "resume", "delete", "run_now"] {
+            assert!(
+                check_automation_act(PANEL_LABEL, action).is_ok(),
+                "{action}"
+            );
+        }
+        assert!(check_automation_act(PANEL_LABEL, "edit").is_err());
+        for label in [ORB_LABEL, SETTINGS_LABEL, "bubble", "ask", ""] {
+            assert!(check_automation_act(label, "run_now").is_err(), "{label}");
+        }
     }
 
     #[test]

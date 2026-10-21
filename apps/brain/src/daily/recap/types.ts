@@ -1,4 +1,4 @@
-import type { ImportanceCategory } from '@ifa/protocol';
+import type { AutomationRunStatus, ImportanceCategory } from '@ifa/protocol';
 import type { SettingsReader } from '../../tools/types.js';
 import type { Weather } from '../../tools/weather.js';
 
@@ -23,6 +23,8 @@ export interface RecapItem {
   category?: ImportanceCategory;
   /** Weather items: the structured forecast the spoken recap is built from (never the provider's text). */
   weather?: Weather;
+  /** Automation runs: the run's status (importance and the spoken count). */
+  automation?: AutomationRunStatus;
 }
 
 export type UnavailableReason = 'needs_screen_control' | 'permission' | 'offline' | 'no_home_city' | 'error';

@@ -490,6 +490,49 @@
         "error": "échec",
         "denied": "refusé",
         "refused": "refusé"
+      },
+      "automations": {
+        "title": "Automatisations",
+        "empty": "Aucune automatisation. Dites par exemple « tous les jours à 18 h, lis mes mails et fais-moi un résumé ».",
+        "and": " et ",
+        "daily": "tous les jours à {times}",
+        "everyNDays": "tous les {n} jours à {times}",
+        "weekly": "chaque {days} à {times}",
+        "everyNWeeks": "toutes les {n} semaines, le {days} à {times}",
+        "monthly": "chaque mois, le {day} à {times}",
+        "monthlyNoDay": "chaque mois à {times}",
+        "everyNMonths": "tous les {n} mois à {times}",
+        "yearly": "chaque année à {times}",
+        "everyNYears": "tous les {n} ans à {times}",
+        "once": "le {date} à {times}",
+        "weekdays": {
+          "mo": "lundi",
+          "tu": "mardi",
+          "we": "mercredi",
+          "th": "jeudi",
+          "fr": "vendredi",
+          "sa": "samedi",
+          "su": "dimanche"
+        },
+        "state": {
+          "active": "Active",
+          "paused": "En pause"
+        },
+        "last": "Dernier passage : {status} à {time}",
+        "status": {
+          "done": "faite",
+          "waiting_owner": "attend votre accord",
+          "failed": "échec",
+          "missed": "manquée",
+          "interrupted": "interrompue"
+        },
+        "sends": "Envoie à {recipient} sur {app}",
+        "pause": "Mettre en pause",
+        "resume": "Reprendre",
+        "runNow": "Lancer maintenant",
+        "delete": "Supprimer",
+        "confirmDelete": "Supprimer cette automatisation ?",
+        "confirmDeleteYes": "Oui, supprimer"
       }
     },
     "snooze": {
@@ -521,10 +564,12 @@
         "followup": "C’est fait ?",
         "notice": "Notification",
         "recap": "Récapitulatif",
-        "greeting": "Ifa"
+        "greeting": "Ifa",
+        "automation": "Automatisation"
       },
       "openPanel": "Ouvrir",
-      "dismiss": "Fermer"
+      "dismiss": "Fermer",
+      "runNow": "Lancer maintenant"
     },
     "categories": {
       "weather": "météo",
@@ -543,7 +588,9 @@
       "mail": "Mail",
       "google_calendar_web": "Google Agenda",
       "files": "Fichiers",
-      "screen": "Écran"
+      "screen": "Écran",
+      "automations": "Automatisations",
+      "automation_local": "Automatisations (sur ce Mac)"
     },
     "unavailable": {
       "needs_screen_control": "Disponible avec le contrôle de l’écran",

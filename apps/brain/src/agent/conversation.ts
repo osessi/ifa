@@ -8,7 +8,8 @@ export const HISTORY_WINDOW_MS = 10 * 60_000;
 /** Messages repris au plus. */
 export const HISTORY_MAX_MESSAGES = 20;
 
-export type Trigger = 'text' | 'voice' | 'shortcut';
+/** `schedule`: an automation the owner scheduled, run while the owner may be away. */
+export type Trigger = 'text' | 'voice' | 'shortcut' | 'schedule';
 
 /** Message enregistré : le message et les drapeaux du tour au moment où il a été écrit. */
 export interface StoredMessage extends TaintFlags {
@@ -88,15 +89,21 @@ export function recentHistory(db: Db, conversationId: string, now: number): Stor
 
 /**
  * Conversation du tour : celle demandée (ou, sans identifiant, la plus récente) si elle est
- * encore ouverte, avec son historique ; sinon une nouvelle conversation.
+ * encore ouverte, avec son historique ; sinon une nouvelle conversation. An automation's turn always starts its own
+ * conversation, and the owner's turns never resume one.
  */
 export function openConversation(
   db: Db,
   opts: { conversationId?: string; trigger: Trigger; now: number },
 ): { id: string; history: StoredMessage[] } {
+  if (opts.trigger === 'schedule') return { id: createConversation(db, opts.trigger, opts.now), history: [] };
   const id =
     opts.conversationId ??
-    (db.raw.prepare('SELECT id FROM conversations ORDER BY last_at DESC, rowid DESC LIMIT 1').get() as { id: string } | undefined)?.id;
+    (
+      db.raw.prepare("SELECT id FROM conversations WHERE trigger != 'schedule' ORDER BY last_at DESC, rowid DESC LIMIT 1").get() as
+        | { id: string }
+        | undefined
+    )?.id;
   if (id !== undefined) {
     const history = recentHistory(db, id, opts.now);
     if (history) return { id, history };

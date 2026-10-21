@@ -1,4 +1,16 @@
-import { UNMUTABLE_CATEGORIES, dailyEventSchema, type Alert, type DailyEvent, type DndState, type RecapEntry, type Reminder } from '@ifa/protocol';
+import {
+  UNMUTABLE_CATEGORIES,
+  dailyEventSchema,
+  type Alert,
+  type Automation,
+  type AutomationSchedule,
+  type DailyEvent,
+  type DndState,
+  type RecapEntry,
+  type Reminder,
+} from '@ifa/protocol';
+import fr from '../i18n/fr.json';
+import { fmt } from '../i18n/format';
 
 /** Daily state of a window: the alert cards (newest first), whether the panel must refetch, do-not-disturb. */
 export interface DailyUiState {
@@ -86,3 +98,49 @@ export function muteChoices(e: RecapEntry): MuteChoice[] {
     'source' as const,
   ];
 }
+
+// --- Automations -----------------------------------------------------------------------
+
+const A = fr.daily.panel.automations;
+const words = (xs: string[]) => (xs.length <= 1 ? (xs[0] ?? '') : `${xs.slice(0, -1).join(', ')}${A.and}${xs.at(-1)}`);
+const time = new Intl.DateTimeFormat('fr-FR', { hour: '2-digit', minute: '2-digit' });
+
+/** « tous les jours à 18:00 », « chaque lundi et jeudi à 09:00 », « le 22/10/2026 à 07:30 ». */
+export function automationWhen(s: AutomationSchedule): string {
+  const times = words(s.times);
+  const r = s.repeat;
+  if (r === null) return fmt(A.once, { date: (s.date ?? '').split('-').reverse().join('/'), times });
+  const n = r.interval;
+  switch (r.freq) {
+    case 'daily':
+      return n === 1 ? fmt(A.daily, { times }) : fmt(A.everyNDays, { n, times });
+    case 'weekly': {
+      const days = words((r.byWeekday ?? []).map((w) => A.weekdays[w]));
+      return n === 1 ? fmt(A.weekly, { days, times }) : fmt(A.everyNWeeks, { n, days, times });
+    }
+    case 'monthly':
+      if (n !== 1) return fmt(A.everyNMonths, { n, times });
+      return s.date ? fmt(A.monthly, { day: Number(s.date.slice(8)), times }) : fmt(A.monthlyNoDay, { times });
+    case 'yearly':
+      return n === 1 ? fmt(A.yearly, { times }) : fmt(A.everyNYears, { n, times });
+  }
+}
+
+export type AutomationAction = 'pause' | 'resume' | 'delete' | 'run_now';
+
+/** What a panel row shows (plain text only) and the buttons it offers. */
+export function automationRow(a: Automation): { when: string; state: string; last: string | null; sends: string | null; actions: AutomationAction[] } {
+  return {
+    when: automationWhen(a.schedule),
+    state: A.state[a.state],
+    last: a.lastRun ? fmt(A.last, { status: A.status[a.lastRun.status], time: time.format(a.lastRun.at) }) : null,
+    sends: a.sends ? fmt(A.sends, { recipient: a.sends.recipient, app: a.sends.app }) : null,
+    actions: [a.state === 'active' ? 'pause' : 'resume', 'run_now', 'delete'],
+  };
+}
+
+/** The one command a panel or card button calls (the core checks the window and the action again). */
+export const automationActArgs = (id: string, action: AutomationAction): ['automation_act', { id: string; action: AutomationAction }] => [
+  'automation_act',
+  { id, action },
+];

@@ -1,6 +1,9 @@
 import { describe, expect, it } from 'vitest';
 import {
   agentEventSchema,
+  alertSchema,
+  automationScheduleSchema,
+  automationSchema,
   brainNotifications,
   coreMethods,
   dailyEventSchema,
@@ -181,5 +184,71 @@ describe('daily protocol', () => {
     expect(panelSnapshotSchema.safeParse({ ...snapshot, tasks: Array(51).fill(task) }).success).toBe(false);
     const bytes = Buffer.byteLength(JSON.stringify({ jsonrpc: '2.0', id: 1, result: snapshot }));
     expect(bytes).toBeLessThan(900 * 1024);
+  });
+  it('automation_schedule_bounds', () => {
+    const ok = { times: ['08:00', '18:00'], date: null, repeat: { freq: 'daily', interval: 1 } };
+    expect(automationScheduleSchema.safeParse(ok).success).toBe(true);
+    const hours = Array.from({ length: 25 }, (_, h) => `${String(Math.min(h, 23)).padStart(2, '0')}:${h === 24 ? '59' : '00'}`);
+    expect(automationScheduleSchema.safeParse({ ...ok, times: hours }).success).toBe(false);
+    expect(automationScheduleSchema.safeParse({ ...ok, times: hours.slice(0, 24) }).success).toBe(true);
+    expect(automationScheduleSchema.safeParse({ ...ok, times: ['18:00', '08:00'] }).success).toBe(false);
+    expect(automationScheduleSchema.safeParse({ ...ok, times: ['08:00', '08:00'] }).success).toBe(false);
+    expect(automationScheduleSchema.safeParse({ ...ok, times: ['08:00', '08:10'] }).success).toBe(false);
+    expect(automationScheduleSchema.safeParse({ ...ok, times: ['8:00'] }).success).toBe(false);
+    expect(automationScheduleSchema.safeParse({ ...ok, times: ['24:00'] }).success).toBe(false);
+    expect(automationScheduleSchema.safeParse({ ...ok, times: [] }).success).toBe(false);
+    // A one-off needs its date.
+    expect(automationScheduleSchema.safeParse({ ...ok, repeat: null }).success).toBe(false);
+    expect(automationScheduleSchema.safeParse({ ...ok, repeat: null, date: '2026-10-22' }).success).toBe(true);
+    expect(automationScheduleSchema.safeParse({ ...ok, repeat: null, date: '22/10/2026' }).success).toBe(false);
+  });
+
+  it('automations_list_and_act_shapes', () => {
+    const a = {
+      id: 'a1',
+      title: 'Résumé des mails',
+      instruction: 'tous les jours à 18 h, lis mes mails et fais-moi un résumé',
+      schedule: { times: ['18:00'], date: null, repeat: { freq: 'daily', interval: 1 } },
+      state: 'active',
+      nextRunAt: 1,
+      lastRun: { at: 1, status: 'waiting_owner' },
+      sends: null,
+    };
+    expect(automationSchema.safeParse(a).success).toBe(true);
+    expect(automationSchema.safeParse({ ...a, title: 'x'.repeat(81) }).success).toBe(false);
+    expect(automationSchema.safeParse({ ...a, instruction: 'x'.repeat(501) }).success).toBe(false);
+    expect(automationSchema.safeParse({ ...a, lastRun: { at: 1, status: 'queued' } }).success).toBe(false);
+    const list = methods['automations.list'];
+    expect(list.result.safeParse({ items: Array(50).fill(a) }).success).toBe(true);
+    expect(list.result.safeParse({ items: Array(51).fill(a) }).success).toBe(false);
+    const act = methods['automations.act'];
+    for (const action of ['pause', 'resume', 'delete', 'run_now']) expect(act.params.safeParse({ id: 'a1', action }).success, action).toBe(true);
+    expect(act.params.safeParse({ id: 'a1', action: 'edit' }).success).toBe(false);
+    // Worst case: the list stays well under the 1 MB frame.
+    const c = (n: number) => '\u0001'.repeat(n);
+    const big = 9_007_199_254_740_991;
+    const worst = {
+      ...a,
+      id: c(64),
+      title: c(80),
+      instruction: c(500),
+      schedule: { times: Array.from({ length: 24 }, (_, h) => `${String(h).padStart(2, '0')}:00`), date: '2026-10-22', repeat: { freq: 'weekly', interval: 99, byWeekday: ['mo', 'tu', 'we', 'th', 'fr', 'sa', 'su'], until: big } },
+      nextRunAt: big,
+      lastRun: { at: big, status: 'interrupted' },
+      sends: { app: c(80), recipient: c(80) },
+    };
+    expect(automationSchema.safeParse(worst).success).toBe(true);
+    expect(Buffer.byteLength(JSON.stringify({ jsonrpc: '2.0', id: 1, result: { items: Array(50).fill(worst) } }))).toBeLessThan(400 * 1024);
+  });
+
+  it('automation_alert_and_job', () => {
+    const card = { id: 'automation:r1', type: 'automation', title: '« Résumé »', body: 'ok', at: 1, late: false, reminderId: null, recapId: null, automationId: 'a1', actions: ['open_panel', 'run_now', 'dismiss'] };
+    expect(alertSchema.safeParse(card).success).toBe(true);
+    // Older alerts carry no automationId.
+    const { automationId: _a, ...plain } = card;
+    expect(alertSchema.safeParse({ ...plain, type: 'notice', actions: ['dismiss'] }).success).toBe(true);
+    expect(dailyEventSchema.safeParse({ kind: 'alert', alert: card }).success).toBe(true);
+    const job = { id: 'j', kind: 'automation', label: 'Résumé', startedAt: 1, state: 'running' };
+    expect(panelSnapshotSchema.shape.jobs.element.safeParse(job).success).toBe(true);
   });
 });

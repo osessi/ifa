@@ -19,10 +19,11 @@ import { ModelError, type ModelClient, type Role } from '../models/types.js';
 import { capReached } from '../models/usage.js';
 import type { RpcServer } from '../rpc/server.js';
 import { createRegistry, settingsFromDb, type ToolRegistry } from '../tools/registry.js';
-import type { SettingsReader, ToolDeps } from '../tools/types.js';
+import type { AutomationApi, SettingsReader, ToolDeps } from '../tools/types.js';
+import type { StandingGrant } from '../legba/gate.js';
 import type { Trigger } from './conversation.js';
 import { UndoStore, runTurn, type LoopDeps, type TurnResult } from './loop.js';
-import { AGENT_ERRORS_FR, AGENT_VOICE_ERRORS_FR } from './prompts.fr.js';
+import { AGENT_ERRORS_FR, AGENT_VOICE_ERRORS_FR, SCHEDULED_TURN_FR } from './prompts.fr.js';
 import { ModelClients, keyRefOf, localReady, modelOnline, usableRoles, type KeyRef, type LocalModel } from './router.js';
 
 /** Demande refusée : le service est arrêté (`close`). */
@@ -76,6 +77,10 @@ export interface AgentServiceOptions {
   home?: string;
   /** Reminders and tasks for the tools; each turn shows as a job and its tool calls in the action feed. */
   daily?: Pick<DailyService, 'jobs' | 'feed'> & NonNullable<ToolDeps['daily']>;
+  /** Automations for their tools. */
+  automations?: AutomationApi;
+  /** Standing send grants of the core (step 5 wires it); default: none, so an automation never sends alone. */
+  standing?: StandingGrant;
 }
 
 /** Characters of the request shown as the job label (memory only). */
@@ -83,8 +88,28 @@ const JOB_LABEL_CHARS = 60;
 
 export interface AskParams {
   text: string;
-  trigger: Trigger;
+  trigger: Exclude<Trigger, 'schedule'>;
   conversationId?: string;
+}
+
+/** An automation's turn (`AutomationRunner`). */
+export interface ScheduledParams {
+  automationId: string;
+  runId: string;
+  title: string;
+  /** The owner's stored words, verbatim. */
+  instruction: string;
+  signal: AbortSignal;
+}
+
+export interface ScheduledResult {
+  /** `interrupted`: an owner turn (or `close`) stopped it; `failed`: the turn ended on an error. */
+  status: 'done' | 'interrupted' | 'failed';
+  text: string;
+  speechUnsafe: boolean;
+  localOnly: boolean;
+  waiting: { tool: string; summary: string }[];
+  conversationId: string | null;
 }
 
 /** `speechUnsafe`: the answer drew on external content not cleared for speech (never read it aloud). */
@@ -98,6 +123,8 @@ interface RunningTurn {
   /** Suspicious external content entered the turn: its reply is never read aloud verbatim. */
   suspicious: boolean;
   job: JobHandle | null;
+  /** An automation's turn: no bubble, no voice, never a confirmation card. */
+  scheduled?: true;
 }
 
 /**
@@ -168,6 +195,7 @@ export class AgentService {
       ...(opts.timeZone ? { timeZone: opts.timeZone } : {}),
       ...(opts.home ? { home: opts.home } : {}),
       ...(opts.daily ? { daily: opts.daily } : {}),
+      ...(opts.automations ? { automations: opts.automations } : {}),
     };
     this.registry = createRegistry(this.toolDeps);
   }
@@ -224,6 +252,51 @@ export class AgentService {
     this.current = turn;
     this.tail = turn.settled;
     return { turnId };
+  }
+
+  /**
+   * Runs an automation's turn once no owner turn is in flight; an owner request arriving meanwhile aborts it (the
+   * owner always comes first). Nothing reaches the bubble or the speaker: the runner shows the result as a card.
+   */
+  async runScheduled(o: ScheduledParams): Promise<ScheduledResult> {
+    const stopped: ScheduledResult = { status: 'interrupted', text: '', speechUnsafe: false, localOnly: false, waiting: [], conversationId: null };
+    while (this.current && !this.closed && !o.signal.aborted) await this.current.settled;
+    if (this.closed || o.signal.aborted) return stopped;
+    const turnId = randomUUID();
+    const controller = new AbortController();
+    const onAbort = () => controller.abort();
+    o.signal.addEventListener('abort', onAbort, { once: true });
+    const job = this.opts.daily?.jobs.start('automation', o.title) ?? null;
+    const turn: RunningTurn = { turnId, controller, settled: Promise.resolve(), suspicious: false, job, scheduled: true };
+    let done!: () => void;
+    turn.settled = new Promise<void>((r) => (done = r));
+    this.current = turn;
+    this.tail = turn.settled;
+    try {
+      await this.localChain;
+      const result = await runTurn(
+        { turnId, text: SCHEDULED_TURN_FR(o.title, o.instruction), trigger: 'schedule', signal: controller.signal },
+        this.loopDeps(turn),
+      );
+      // Stopped by an owner turn or `close`, not by the runner's own deadline.
+      const interrupted = controller.signal.aborted && !o.signal.aborted;
+      return {
+        status: interrupted ? 'interrupted' : result.status === 'done' ? 'done' : 'failed',
+        text: result.status === 'done' ? result.text : '',
+        speechUnsafe: result.speechUnsafe || turn.suspicious,
+        localOnly: result.localOnly,
+        waiting: result.waiting,
+        conversationId: result.conversationId,
+      };
+    } catch (e) {
+      log.warn('automation turn failed:', e instanceof Error ? e.name : 'error');
+      return { ...stopped, status: 'failed' };
+    } finally {
+      o.signal.removeEventListener('abort', onAbort);
+      job?.end();
+      if (this.current === turn) this.current = null;
+      done();
+    }
   }
 
   /** Réponse à une demande de confirmation ; `approval` : jeton émis par le cœur au clic. */
@@ -439,6 +512,11 @@ export class AgentService {
     let routingAnnounced = true;
     const emit = (ev: AgentEventMessage) => {
       if (ev.turnId === turnId && ev.kind === 'warning' && ev.code === 'suspicious_content') turn.suspicious = true;
+      // An automation's turn: its tool calls join the panel's feed; nothing goes to the bubble or the speaker.
+      if (turn.scheduled) {
+        this.track(ev);
+        return;
+      }
       if (routingAnnounced && ev.turnId === turnId && ev.kind === 'state' && ev.state === 'routing') {
         routingAnnounced = false;
         return;
@@ -469,6 +547,7 @@ export class AgentService {
       now: this.now,
       ...(this.opts.timeZone ? { timeZone: this.opts.timeZone } : {}),
       ...(this.opts.home ? { home: this.opts.home } : {}),
+      ...(this.opts.standing ? { standing: this.opts.standing } : {}),
     };
   }
 

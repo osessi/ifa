@@ -16,7 +16,8 @@ import { SecretStore } from './secrets/store.js';
 import { TooManyRemindersError } from './daily/reminders.js';
 import { adoptTimeZone } from './daily/time.js';
 import { entryRule } from './daily/recap/compose.js';
-import { DailyService, toReminder, toTask, type DailyServiceOptions } from './daily/service.js';
+import { DailyService, toAutomation, toReminder, toTask, type DailyServiceOptions } from './daily/service.js';
+import { RUN_NOW_TURN_FR } from './agent/prompts.fr.js';
 import { log } from './log.js';
 
 export interface BrainContext {
@@ -104,6 +105,7 @@ export function registerHandlers(server: RpcServer, version: string, deps: Handl
       dailyService = new DailyService({ ...(deps.daily ?? {}), db: opened, server, settings: settingsFromDb(opened) });
       service = new AgentService({
         daily: dailyService,
+        automations: dailyService,
         ...(deps.agent ?? {}),
         db: opened,
         server,
@@ -123,6 +125,7 @@ export function registerHandlers(server: RpcServer, version: string, deps: Handl
     ctx.agent = service;
     ctx.daily = dailyService;
     dailyService.configureRecap({ tools: service.toolDeps, pick: (o) => service.triageModel(o) });
+    dailyService.configureAutomations(service);
     server.markInitialized();
     // En arrière-plan, après la réponse : palier, modèle local (chargé s'il est résident).
     setImmediate(() => {
@@ -297,6 +300,27 @@ export function registerHandlers(server: RpcServer, version: string, deps: Handl
   server.register('tasks.update', async ({ id, ...patch }) => ({ ok: daily().updateTask(id, patch, 'user') }));
   server.register('tasks.remove', async ({ id }) => ({ ok: daily().removeTask(id, 'user') }));
   server.register('panel.snapshot', async () => daily().snapshot());
+  server.register('automations.list', async () => ({
+    items: daily()
+      .listAutomations()
+      .map((a) => toAutomation(a, daily().lastRun(a.id))),
+  }));
+  // The owner's click. « Lancer maintenant » is an owner turn with the stored words: every card shows as usual.
+  server.register('automations.act', async ({ id, action }) => {
+    const d = daily();
+    if (action === 'pause' || action === 'resume') return { ok: d.setAutomationState(id, action === 'pause' ? 'paused' : 'active', 'user') };
+    if (action === 'delete') return { ok: d.removeAutomation(id, 'user') };
+    const a = d.listAutomations().find((x) => x.id === id);
+    if (!a) return { ok: false };
+    appendAudit(db(), { actor: 'user', action: 'automation.acted', payload: { id, action } });
+    try {
+      agent().ask({ text: RUN_NOW_TURN_FR(a.title, a.instruction), trigger: 'text' });
+    } catch (e) {
+      if (e instanceof AgentClosedError) return { ok: false };
+      throw e;
+    }
+    return { ok: true };
+  });
   server.register('notify.dnd', async ({ until }) => {
     daily().setDnd(until);
     return { ok: true as const };

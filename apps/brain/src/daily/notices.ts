@@ -88,7 +88,11 @@ type Item =
   | { kind: 'alert'; a: AlertInput; queuedAt: number }
   | { kind: 'recap'; id: string; spoken: string; speak: boolean; queuedAt: number }
   | { kind: 'greeting'; title: string; spoken: string; validUntil: number; queuedAt: number }
-  | { kind: 'notice'; n: Notice; wantsVoice: boolean; queuedAt: number; settle?: (r: NoticeRoute) => void };
+  | { kind: 'notice'; n: Notice; wantsVoice: boolean; queuedAt: number; settle?: (r: NoticeRoute) => void }
+  | { kind: 'automation'; card: Alert; spoken: string | null; queuedAt: number };
+
+/** Alerts, notices and automation results: delivered together, as one burst card when there are too many. */
+type LiveItem = Exclude<Item, { kind: 'recap' | 'greeting' }>;
 
 interface Probe {
   /** Hold everything: no card, no voice. */
@@ -186,6 +190,19 @@ export class Deliverer {
   greeting(g: { title: string; spoken: string; validUntil: number }): Promise<void> {
     this.dropGreeting();
     this.pending.push({ kind: 'greeting', ...g, queuedAt: this.deps.now() });
+    return this.flush();
+  }
+
+  /**
+   * An automation's result: its card (text shown only), and `spoken` (a template, never the result) when the moment
+   * allows. Held like any alert; dropped when the queue is full (the run stays in the panel and the recap).
+   */
+  automation(a: { card: Alert; spoken: string | null }): Promise<void> {
+    if (this.pending.length >= PENDING_MAX) {
+      log.warn('alert queue full', { id: a.card.id });
+      return Promise.resolve();
+    }
+    this.pending.push({ kind: 'automation', ...a, queuedAt: this.deps.now() });
     return this.flush();
   }
 
@@ -345,7 +362,7 @@ export class Deliverer {
   private deliver(all: Item[], voiceOk: boolean): void {
     const now = this.deps.now();
     const voice = voiceOk && this.deps.voiceEnabled() && !(this.dndUntil !== null && now < this.dndUntil);
-    const items = all.filter((it): it is Exclude<Item, { kind: 'recap' | 'greeting' }> => it.kind !== 'recap' && it.kind !== 'greeting');
+    const items = all.filter((it): it is LiveItem => it.kind !== 'recap' && it.kind !== 'greeting');
     this.deliverAlertsAndNotices(items, voice, now);
     // After the alerts: the recap, then the greeting (which may listen after) are the last things said.
     for (const it of all) if (it.kind === 'recap') this.deliverRecap(it, voice);
@@ -391,7 +408,7 @@ export class Deliverer {
     if (voice && it.speak) this.say(it.spoken);
   }
 
-  private deliverAlertsAndNotices(items: Exclude<Item, { kind: 'recap' | 'greeting' }>[], voice: boolean, now: number): void {
+  private deliverAlertsAndNotices(items: LiveItem[], voice: boolean, now: number): void {
     // One card per reminder: a held reminder whose follow-up is also held rings once, as its latest alert.
     const latest = new Map<string, number>();
     items.forEach((it, i) => it.kind === 'alert' && latest.set(it.a.reminderId, i));
@@ -405,11 +422,13 @@ export class Deliverer {
         if (!waiting) it.settle?.('held');
         return waiting;
       }
+      if (it.kind === 'automation') return true;
       if (latest.get(it.a.reminderId) !== i) return false;
       const r = getReminder(this.deps.db, it.a.reminderId);
       return r !== null && isActive(r.state);
     });
-    const late = (it: Exclude<Item, { kind: 'recap' | 'greeting' }>) => now - it.queuedAt > LATE_GRACE_MS || (it.kind === 'alert' && it.a.late);
+    const late = (it: LiveItem) => now - it.queuedAt > LATE_GRACE_MS || (it.kind === 'alert' && it.a.late);
+    const wants = (it: LiveItem) => (it.kind === 'notice' ? it.wantsVoice : it.kind === 'automation' ? it.spoken !== null : this.alertWantsVoice(it.a));
 
     if (live.length > BURST_MAX) {
       this.deps.emit({
@@ -426,20 +445,23 @@ export class Deliverer {
           actions: ['open_panel', 'dismiss'],
         },
       });
-      const wantsVoice = live.some((it) => (it.kind === 'notice' ? it.wantsVoice : this.alertWantsVoice(it.a)));
+      const wantsVoice = live.some(wants);
       if (voice && wantsVoice) this.say(BURST_SPOKEN_FR(live.length));
       for (const it of live) if (it.kind === 'notice') this.routed(it, 'bubble', 'burst');
     } else {
       // One question per pass, and only as the last thing said: other follow-ups stay as cards.
       let last = -1;
       live.forEach((it, i) => {
-        if (voice && (it.kind === 'notice' ? it.wantsVoice : this.alertWantsVoice(it.a))) last = i;
+        if (voice && wants(it)) last = i;
       });
       const lastItem = live[last];
       const ask = lastItem?.kind === 'alert' && lastItem.a.type === 'followup' ? last : -1;
       live.forEach((it, i) => {
         if (it.kind === 'notice') this.deliverNotice(it, voice, late(it));
-        else this.deliverAlert(it.a, voice, late(it), i === ask);
+        else if (it.kind === 'automation') {
+          this.deps.emit({ kind: 'alert', alert: { ...it.card, late: late(it) } });
+          if (voice && it.spoken !== null) this.say(it.spoken);
+        } else this.deliverAlert(it.a, voice, late(it), i === ask);
       });
     }
   }

@@ -1,5 +1,5 @@
 import { randomUUID } from 'node:crypto';
-import { recurrenceSchema, type Recap, type ReminderChannel, type ReminderState } from '@ifa/protocol';
+import { automationScheduleSchema, recurrenceSchema, type AutomationRunStatus, type AutomationSchedule, type Recap, type ReminderChannel, type ReminderState } from '@ifa/protocol';
 import { appendAudit } from '../audit/log.js';
 import type { Db } from '../db/open.js';
 import { log } from '../log.js';
@@ -507,5 +507,253 @@ export function purgeExpired(db: Db, nowMs: number): void {
     db.raw.prepare("DELETE FROM tasks WHERE status IN ('done', 'deleted') AND updated_at < ?").run(before);
     db.raw.prepare('DELETE FROM notices WHERE at < ?').run(before);
     db.raw.prepare('DELETE FROM recaps WHERE created_at < ?').run(before);
+    db.raw.prepare('DELETE FROM automation_runs WHERE COALESCE(ended_at, scheduled_at) < ?').run(before);
+    db.raw.prepare('DELETE FROM automations WHERE deleted_at < ?').run(before);
   })();
+}
+
+// --- Automations -------------------------------------------------------------
+
+export interface AutomationRow {
+  id: string;
+  title: string;
+  /** The owner's own words, verbatim (cleaned to one line). */
+  instruction: string;
+  schedule: AutomationSchedule;
+  tz: string;
+  state: 'active' | 'paused';
+  nextRunAt: number | null;
+  createdAt: number;
+  updatedAt: number;
+  turnId: string | null;
+  sends: { app: string; recipient: string } | null;
+  deletedAt: number | null;
+}
+
+interface AutomationDbRow {
+  id: string;
+  title: string;
+  instruction: string;
+  times_json: string;
+  date: string | null;
+  recurrence_json: string | null;
+  tz: string;
+  state: string;
+  next_run_at: number | null;
+  created_at: number;
+  updated_at: number;
+  turn_id: string | null;
+  sends_json: string | null;
+  deleted_at: number | null;
+}
+
+/** Throws on a corrupt row (`automationRows` skips it). */
+const toAutomation = (r: AutomationDbRow): AutomationRow => ({
+  id: r.id,
+  title: r.title,
+  instruction: r.instruction,
+  schedule: automationScheduleSchema.parse({
+    times: JSON.parse(r.times_json),
+    date: r.date,
+    repeat: r.recurrence_json === null ? null : JSON.parse(r.recurrence_json),
+  }),
+  tz: r.tz,
+  state: r.state === 'paused' ? 'paused' : 'active',
+  nextRunAt: r.next_run_at,
+  createdAt: r.created_at,
+  updatedAt: r.updated_at,
+  turnId: r.turn_id,
+  sends: r.sends_json === null ? null : (JSON.parse(r.sends_json) as AutomationRow['sends']),
+  deletedAt: r.deleted_at,
+});
+
+function automationRows(rows: AutomationDbRow[]): AutomationRow[] {
+  return rows.flatMap((r) => {
+    try {
+      return [toAutomation(r)];
+    } catch (e) {
+      log.warn('automation unreadable', { id: r.id, error: e instanceof Error ? e.name : 'unknown' });
+      return [];
+    }
+  });
+}
+
+/** Stores a new automation (title and instruction cleaned to one line). */
+export function insertAutomation(db: Db, a: AutomationRow): void {
+  db.raw
+    .prepare(
+      `INSERT INTO automations (id, title, instruction, times_json, date, recurrence_json, tz, state, next_run_at, created_at, updated_at, turn_id, sends_json, deleted_at)
+       VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)`,
+    )
+    .run(
+      a.id, cleanText(a.title), cleanText(a.instruction), JSON.stringify(a.schedule.times), a.schedule.date,
+      a.schedule.repeat ? JSON.stringify(a.schedule.repeat) : null, a.tz, a.state, a.nextRunAt, a.createdAt, a.updatedAt,
+      a.turnId, a.sends ? JSON.stringify(a.sends) : null, a.deletedAt,
+    );
+}
+
+/** Not deleted. */
+export function getAutomation(db: Db, id: string): AutomationRow | null {
+  const r = db.raw.prepare('SELECT * FROM automations WHERE id = ? AND deleted_at IS NULL').get(id) as AutomationDbRow | undefined;
+  return r ? (automationRows([r])[0] ?? null) : null;
+}
+
+/** Not deleted, oldest first. */
+export function listAutomations(db: Db, limit: number): AutomationRow[] {
+  return automationRows(db.raw.prepare('SELECT * FROM automations WHERE deleted_at IS NULL ORDER BY created_at, id LIMIT ?').all(limit) as AutomationDbRow[]);
+}
+
+export function countAutomations(db: Db): number {
+  return (db.raw.prepare('SELECT COUNT(*) AS n FROM automations WHERE deleted_at IS NULL').get() as { n: number }).n;
+}
+
+export function updateAutomation(db: Db, id: string, patch: { state?: AutomationRow['state']; nextRunAt?: number | null; deletedAt?: number | null }, nowMs: number): boolean {
+  const sets: string[] = ['updated_at = ?'];
+  const values: unknown[] = [nowMs];
+  if (patch.state !== undefined) (sets.push('state = ?'), values.push(patch.state));
+  if (patch.nextRunAt !== undefined) (sets.push('next_run_at = ?'), values.push(patch.nextRunAt));
+  if (patch.deletedAt !== undefined) (sets.push('deleted_at = ?'), values.push(patch.deletedAt));
+  return db.raw.prepare(`UPDATE automations SET ${sets.join(', ')} WHERE id = ?`).run(...values, id).changes > 0;
+}
+
+/** Undoes a soft delete. */
+export function undeleteAutomation(db: Db, id: string, nowMs: number): boolean {
+  return db.raw.prepare('UPDATE automations SET deleted_at = NULL, updated_at = ? WHERE id = ? AND deleted_at IS NOT NULL').run(nowMs, id).changes > 0;
+}
+
+/** Active automations whose next run is due. */
+export function dueAutomations(db: Db, nowMs: number): AutomationRow[] {
+  return automationRows(
+    db.raw
+      .prepare("SELECT * FROM automations WHERE deleted_at IS NULL AND state = 'active' AND next_run_at IS NOT NULL AND next_run_at <= ? ORDER BY next_run_at")
+      .all(nowMs) as AutomationDbRow[],
+  );
+}
+
+export function nextAutomationRunAt(db: Db): number | null {
+  const r = db.raw
+    .prepare("SELECT MIN(next_run_at) AS at FROM automations WHERE deleted_at IS NULL AND state = 'active'")
+    .get() as { at: number | null };
+  return r.at;
+}
+
+/** `queued` and `running` while pending; then the final status. */
+export type RunDbStatus = AutomationRunStatus | 'queued' | 'running';
+
+export interface AutomationRunRow {
+  id: string;
+  automationId: string;
+  scheduledAt: number;
+  startedAt: number | null;
+  endedAt: number | null;
+  status: RunDbStatus;
+  result: string | null;
+  speechUnsafe: boolean;
+  localOnly: boolean;
+  conversationId: string | null;
+  recapId: string | null;
+}
+
+interface RunDbRow {
+  id: string;
+  automation_id: string;
+  scheduled_at: number;
+  started_at: number | null;
+  ended_at: number | null;
+  status: string;
+  result: string | null;
+  speech_unsafe: number;
+  local_only: number;
+  conversation_id: string | null;
+  recap_id: string | null;
+}
+
+const toRun = (r: RunDbRow): AutomationRunRow => ({
+  id: r.id,
+  automationId: r.automation_id,
+  scheduledAt: r.scheduled_at,
+  startedAt: r.started_at,
+  endedAt: r.ended_at,
+  status: r.status as RunDbStatus,
+  result: r.result,
+  speechUnsafe: r.speech_unsafe !== 0,
+  localOnly: r.local_only !== 0,
+  conversationId: r.conversation_id,
+  recapId: r.recap_id,
+});
+
+/** Characters of a stored run result at most. */
+export const RUN_RESULT_MAX = 4000;
+
+export function insertRun(db: Db, r: { id: string; automationId: string; scheduledAt: number; status: RunDbStatus; endedAt?: number | null }): void {
+  db.raw
+    .prepare('INSERT INTO automation_runs (id, automation_id, scheduled_at, status, ended_at) VALUES (?, ?, ?, ?, ?)')
+    .run(r.id, r.automationId, r.scheduledAt, r.status, r.endedAt ?? null);
+}
+
+export function updateRun(
+  db: Db,
+  id: string,
+  patch: Partial<Pick<AutomationRunRow, 'startedAt' | 'endedAt' | 'status' | 'result' | 'speechUnsafe' | 'localOnly' | 'conversationId'>>,
+): void {
+  const cols: Record<string, unknown> = {
+    started_at: patch.startedAt,
+    ended_at: patch.endedAt,
+    status: patch.status,
+    result: patch.result === undefined || patch.result === null ? patch.result : Array.from(cleanText(patch.result)).slice(0, RUN_RESULT_MAX).join(''),
+    speech_unsafe: patch.speechUnsafe === undefined ? undefined : b(patch.speechUnsafe),
+    local_only: patch.localOnly === undefined ? undefined : b(patch.localOnly),
+    conversation_id: patch.conversationId,
+  };
+  const set = Object.entries(cols).filter(([, v]) => v !== undefined);
+  if (set.length === 0) return;
+  db.raw.prepare(`UPDATE automation_runs SET ${set.map(([k]) => `${k} = ?`).join(', ')} WHERE id = ?`).run(...set.map(([, v]) => v), id);
+}
+
+export function getRun(db: Db, id: string): AutomationRunRow | null {
+  const r = db.raw.prepare('SELECT * FROM automation_runs WHERE id = ?').get(id) as RunDbRow | undefined;
+  return r ? toRun(r) : null;
+}
+
+/** Runs still `queued` or `running` (a brain that stopped mid-way), oldest first. */
+export function pendingRuns(db: Db): AutomationRunRow[] {
+  return (db.raw.prepare("SELECT * FROM automation_runs WHERE status IN ('queued', 'running') ORDER BY scheduled_at, id").all() as RunDbRow[]).map(toRun);
+}
+
+/** Drops an automation's queued runs (paused or deleted). */
+export function deleteQueuedRuns(db: Db, automationId: string): void {
+  db.raw.prepare("DELETE FROM automation_runs WHERE automation_id = ? AND status = 'queued'").run(automationId);
+}
+
+/** Runs started since `sinceMs` (the daily cap). */
+export function runsStartedSince(db: Db, sinceMs: number): number {
+  return (db.raw.prepare('SELECT COUNT(*) AS n FROM automation_runs WHERE started_at >= ?').get(sinceMs) as { n: number }).n;
+}
+
+/** The latest finished run of an automation. */
+export function lastRun(db: Db, automationId: string): { at: number; status: AutomationRunStatus } | null {
+  const r = db.raw
+    .prepare(
+      "SELECT COALESCE(ended_at, scheduled_at) AS at, status FROM automation_runs WHERE automation_id = ? AND status NOT IN ('queued', 'running') ORDER BY at DESC, rowid DESC LIMIT 1",
+    )
+    .get(automationId) as { at: number; status: AutomationRunStatus } | undefined;
+  return r ?? null;
+}
+
+/** Finished runs not yet told by a recap, ended in the window, with their automation's title (deleted ones included). */
+export function recapRuns(db: Db, since: number, until: number, limit: number): (AutomationRunRow & { title: string })[] {
+  const rows = db.raw
+    .prepare(
+      `SELECT r.*, a.title AS title FROM automation_runs r JOIN automations a ON a.id = r.automation_id
+       WHERE r.recap_id IS NULL AND r.status NOT IN ('queued', 'running') AND COALESCE(r.ended_at, r.scheduled_at) BETWEEN ? AND ?
+       ORDER BY COALESCE(r.ended_at, r.scheduled_at) DESC LIMIT ?`,
+    )
+    .all(since, until, limit) as (RunDbRow & { title: string })[];
+  return rows.map((r) => ({ ...toRun(r), title: r.title }));
+}
+
+/** The runs a recap told. */
+export function markRunsRecapped(db: Db, ids: readonly string[], recapId: string): void {
+  const stmt = db.raw.prepare('UPDATE automation_runs SET recap_id = ? WHERE id = ? AND recap_id IS NULL');
+  for (const id of ids) stmt.run(recapId, id);
 }

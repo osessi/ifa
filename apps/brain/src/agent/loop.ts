@@ -4,8 +4,8 @@ import { cleanText } from '../daily/repo.js';
 import type { Db } from '../db/open.js';
 import { auditResult, type ResultStatus } from '../legba/audit.js';
 import type { ConfirmBroker } from '../legba/confirm.js';
-import { gate } from '../legba/gate.js';
-import { loadPolicy } from '../legba/policy.js';
+import { gate, type StandingGrant } from '../legba/gate.js';
+import { OWNER_ONLY_TOOLS, loadPolicy } from '../legba/policy.js';
 import { detectSuspicious, reportSuspicious } from '../legba/suspicious.js';
 import { sourcePolicy } from '../legba/sources.js';
 import { TurnTaint, loadLocalOnlySources } from '../legba/untrusted.js';
@@ -132,6 +132,10 @@ export interface TurnResult {
   conversationId: string;
   /** External content not cleared for speech entered the conversation (history included). */
   speechUnsafe: boolean;
+  /** Content of a local-only source entered the conversation (`TurnTaint.localOnly`). */
+  localOnly: boolean;
+  /** Actions an automation's turn left for the owner (`owner_absent`): tool and its summary. */
+  waiting: { tool: string; summary: string }[];
 }
 
 export interface LoopDeps {
@@ -158,6 +162,8 @@ export interface LoopDeps {
   home?: string;
   /** Délais des appels de modèle (tests). */
   modelTimeoutMs?: { cloud: number; local: number };
+  /** Standing send grants of the core (step 5), asked on an automation's turn only. */
+  standing?: StandingGrant;
 }
 
 interface Active {
@@ -241,6 +247,9 @@ export async function runTurn(turn: Turn, deps: LoopDeps): Promise<TurnResult> {
   let invalidStreak = 0;
   let escalated = false;
   let sideEffectsRan = false;
+  const waiting: TurnResult['waiting'] = [];
+  // The owner's own words: only a turn the owner started carries them (never an automation's turn).
+  const ownerText = turn.trigger === 'schedule' ? undefined : turn.text;
 
   try {
     env = await routeEnv();
@@ -314,7 +323,7 @@ export async function runTurn(turn: Turn, deps: LoopDeps): Promise<TurnResult> {
   }
 
   function finishWith(status: TurnStatus, text: string): TurnResult {
-    return { status, text, conversationId: conv.id, speechUnsafe: taint.speechUnsafe };
+    return { status, text, conversationId: conv.id, speechUnsafe: taint.speechUnsafe, localOnly: taint.localOnly, waiting };
   }
 
   function cancelled(): TurnResult {
@@ -568,7 +577,7 @@ export async function runTurn(turn: Turn, deps: LoopDeps): Promise<TurnResult> {
     }
     const input: unknown = parsed.data;
     try {
-      summary = clip(cleanText(spec.summarize(input)), 200) || undefined;
+      summary = clip(cleanText(spec.summarize(input, ownerText !== undefined ? { ownerText } : {})), 200) || undefined;
     } catch {
       // A label is never worth failing the call over.
     }
@@ -588,10 +597,31 @@ export async function runTurn(turn: Turn, deps: LoopDeps): Promise<TurnResult> {
       return renderToolOutput(spec, { error: 'local_only', message: TOOL_REFUSALS_FR.local_only });
     }
 
+    // Owner-only (creating an automation): never from content Ifa read, never from an automation's own turn.
+    if (OWNER_ONLY_TOOLS.has(spec.name) && (taint.tainted || ownerText === undefined)) {
+      toolEvent('refused');
+      audit('refused', 'owner_only');
+      return renderToolOutput(spec, { error: 'owner_only', message: TOOL_REFUSALS_FR.owner_only });
+    }
+
     const decision = await gate(
-      { turnId: turn.turnId, callId, spec, input, trigger: turn.trigger, tainted: taint.tainted },
-      { db, policy: loadPolicy(db, deps.home), broker: deps.broker, core: deps.core, signal },
+      { turnId: turn.turnId, callId, spec, input, trigger: turn.trigger, tainted: taint.tainted, ...(ownerText !== undefined ? { ownerText } : {}) },
+      {
+        db,
+        policy: loadPolicy(db, deps.home),
+        broker: deps.broker,
+        core: deps.core,
+        signal,
+        ...(deps.standing ? { standing: deps.standing } : {}),
+      },
     );
+    if (decision.verdict === 'refused' && 'reason' in decision && !signal.aborted) {
+      // The owner is away: the action waits for them (the run's card offers « Lancer maintenant »).
+      waiting.push({ tool: spec.name, summary: summary ?? spec.name });
+      toolEvent('refused');
+      audit('refused', 'owner_absent');
+      return renderToolOutput(spec, { error: 'owner_absent', message: TOOL_REFUSALS_FR.owner_absent });
+    }
     if (decision.verdict !== 'run' || signal.aborted) {
       const status = decision.verdict === 'denied' ? 'denied' : 'refused';
       toolEvent(status);
@@ -673,6 +703,8 @@ export async function runTurn(turn: Turn, deps: LoopDeps): Promise<TurnResult> {
           callId,
           signal: controller.signal,
           speechUnsafe: taint.speechUnsafe,
+          trigger: turn.trigger,
+          ...(ownerText !== undefined ? { ownerText } : {}),
           ...(approval ? { approval } : {}),
         }),
         timeout,

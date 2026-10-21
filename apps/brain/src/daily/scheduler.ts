@@ -31,6 +31,8 @@ export interface SchedulerDeps {
   timeZone: () => string;
   cfg: () => ReminderCfg;
   deliver: (a: AlertSpec, r: ReminderRow) => void;
+  /** Other timed work on the same timer (automations): its next time, and what to do when the timer fires. */
+  extra?: { nextAt(): number | null; due(now: number): void };
   setTimer?: typeof setTimeout;
   clearTimer?: typeof clearTimeout;
 }
@@ -110,6 +112,11 @@ export class Scheduler {
       }
     } catch (e) {
       log.error('reminder reconcile failed', { error: e instanceof Error ? e.name : 'unknown' });
+    }
+    try {
+      this.deps.extra?.due(now);
+    } catch (e) {
+      log.error('timed work failed', { error: e instanceof Error ? e.name : 'unknown' });
     } finally {
       this.arm(now);
     }
@@ -171,8 +178,9 @@ export class Scheduler {
     if (!this.running || this.pausedBy.size > 0) return;
     let delay = MAX_TIMER_MS;
     try {
-      const next = nextFireAt(this.deps.db);
-      if (next === null) return;
+      const times = [nextFireAt(this.deps.db), this.deps.extra?.nextAt() ?? null].filter((t): t is number => t !== null);
+      if (times.length === 0) return;
+      const next = Math.min(...times);
       delay = Math.min(Math.max(0, next - now), MAX_TIMER_MS);
     } catch (e) {
       // Retry later rather than never firing again.

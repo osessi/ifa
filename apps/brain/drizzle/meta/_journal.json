@@ -43,6 +43,13 @@
       "when": 1792574105357,
       "tag": "0006_daily",
       "breakpoints": true
+    },
+    {
+      "idx": 6,
+      "version": "6",
+      "when": 1792592945502,
+      "tag": "0008_automations",
+      "breakpoints": true
     }
   ]
 }

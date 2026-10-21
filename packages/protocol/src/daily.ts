@@ -68,20 +68,21 @@ export type DailyTask = z.infer<typeof dailyTaskSchema>;
 
 export const alertSchema = z.object({
   id,
-  type: z.enum(['prealert', 'reminder', 'followup', 'notice', 'recap', 'greeting']),
+  type: z.enum(['prealert', 'reminder', 'followup', 'notice', 'recap', 'greeting', 'automation']),
   title: z.string().max(200),
   body: z.string().max(500).nullable(),
   at: ms,
   late: z.boolean(),
   reminderId: id.nullable(),
   recapId: id.nullable(),
-  actions: z.array(z.enum(['done', 'snooze', 'reschedule', 'open_panel', 'mute', 'dismiss'])).max(6),
+  automationId: id.nullable().optional(),
+  actions: z.array(z.enum(['done', 'snooze', 'reschedule', 'open_panel', 'mute', 'dismiss', 'run_now'])).max(6),
 });
 export type Alert = z.infer<typeof alertSchema>;
 
 export const jobSchema = z.object({
   id,
-  kind: z.enum(['agent_turn', 'recap', 'screen_task', 'other']),
+  kind: z.enum(['agent_turn', 'recap', 'screen_task', 'automation', 'other']),
   label: z.string().max(120),
   startedAt: ms,
   state: z.enum(['running', 'waiting']),
@@ -123,6 +124,50 @@ export const panelSnapshotSchema = z.object({
   lastRecapId: id.nullable(),
 });
 export type PanelSnapshot = z.infer<typeof panelSnapshotSchema>;
+
+// --- Automations: instructions the owner schedules, run by Ifa unattended -------------------
+
+/** Times of an automation are at least this far apart (also across midnight, checked by the brain). */
+export const AUTOMATION_MIN_GAP_MIN = 15;
+const HHMM_RE = /^([01]\d|2[0-3]):[0-5]\d$/;
+const minuteOfDay = (t: string) => Number(t.slice(0, 2)) * 60 + Number(t.slice(3));
+
+export const automationScheduleSchema = z
+  .object({
+    /** Local 'HH:mm', sorted, distinct, consecutive ones at least 15 min apart. */
+    times: z.array(z.string().regex(HHMM_RE)).min(1).max(24),
+    /** 'YYYY-MM-DD': the day of a one-off, or the first day of a repeat (null: the day it was created). */
+    date: z
+      .string()
+      .regex(/^\d{4}-\d{2}-\d{2}$/)
+      .nullable(),
+    /** null: one-off on `date`. */
+    repeat: recurrenceSchema.nullable(),
+  })
+  .refine((s) => s.times.every((t, i) => i === 0 || minuteOfDay(t) - minuteOfDay(s.times[i - 1]!) >= AUTOMATION_MIN_GAP_MIN), {
+    message: 'times must be sorted and at least 15 min apart',
+    path: ['times'],
+  })
+  .refine((s) => s.repeat !== null || s.date !== null, { message: 'a one-off needs its date', path: ['date'] });
+export type AutomationSchedule = z.infer<typeof automationScheduleSchema>;
+
+export const automationRunStatusSchema = z.enum(['done', 'waiting_owner', 'failed', 'missed', 'interrupted']);
+export type AutomationRunStatus = z.infer<typeof automationRunStatusSchema>;
+
+export const automationSchema = z.object({
+  id,
+  title: z.string().min(1).max(80),
+  /** The owner's own words, verbatim (shown only). */
+  instruction: z.string().min(1).max(500),
+  schedule: automationScheduleSchema,
+  state: z.enum(['active', 'paused']),
+  nextRunAt: ms.nullable(),
+  lastRun: z.object({ at: ms, status: automationRunStatusSchema }).nullable(),
+  /** Display only; the send grant itself lives in the core. */
+  sends: z.object({ app: z.string().max(80), recipient: z.string().max(80) }).nullable(),
+});
+export type Automation = z.infer<typeof automationSchema>;
+export const AUTOMATIONS_MAX = 50;
 
 export const importanceCategorySchema = z.enum([
   'client',

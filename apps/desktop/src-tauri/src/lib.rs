@@ -685,6 +685,8 @@ pub fn run() {
             daily::task_remove,
             daily::recap_get,
             daily::recap_feedback,
+            daily::automations_list,
+            daily::automation_act,
             daily::dnd_set,
             daily::alerts_fit,
             window::orb_place,
@@ -932,13 +934,23 @@ mod tests {
                         "task_remove",
                         "recap_get",
                         "recap_feedback",
+                        "automations_list",
+                        "automation_act",
                         "dnd_set",
                     ],
                 ),
             ),
             (
                 "alerts",
-                with(&listen, &["reminder_act", "panel_toggle", "alerts_fit"]),
+                with(
+                    &listen,
+                    &[
+                        "reminder_act",
+                        "automation_act",
+                        "panel_toggle",
+                        "alerts_fit",
+                    ],
+                ),
             ),
             (
                 "bubble",

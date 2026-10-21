@@ -12,7 +12,7 @@ import {
   type ToolRegistry,
 } from '../src/tools/registry.js';
 import type { CoreClient, ToolCtx, ToolSpec } from '../src/tools/types.js';
-import { seededDaily } from './fakes/fakeDaily.js';
+import { FakeAutomations, seededDaily } from './fakes/fakeDaily.js';
 import { useTempDir } from './helpers.js';
 
 const tmp = useTempDir();
@@ -83,6 +83,7 @@ function registry(
     timeZone: 'Africa/Porto-Novo',
     home: opts.home ?? tmp(),
     daily: seededDaily(() => NOW.getTime(), 'Africa/Porto-Novo'),
+    automations: new FakeAutomations(() => NOW.getTime()),
   });
 }
 
@@ -90,6 +91,8 @@ const ctx = (over: Partial<ToolCtx> = {}): ToolCtx => ({
   turnId: 't1',
   callId: 'c1',
   signal: new AbortController().signal,
+  trigger: 'text',
+  ownerText: 'tous les jours à 18 h, lis mes mails et fais-moi un résumé',
   ...over,
 });
 
@@ -103,6 +106,10 @@ async function run(reg: ToolRegistry, name: string, args: unknown, c: ToolCtx = 
 /** Une entrée plausible par outil : tout outil ajouté doit en avoir une. */
 const SAMPLES: Record<string, unknown> = {
   apps_open: { name: 'Notes' },
+  automation_create: { title: 'Résumé des mails', times: ['18:00'], repeat: { freq: 'daily' } },
+  automation_delete: { match: 'mails' },
+  automation_list: {},
+  automation_pause: { match: 'mails' },
   calendar_events: { day: 'tomorrow' },
   files_move: { from: '/tmp/ifa-a/rapport.pdf', to: '/tmp/ifa-b/rapport.pdf' },
   files_open: { path: '/tmp/ifa-a/rapport.pdf' },

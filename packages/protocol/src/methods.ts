@@ -8,6 +8,8 @@ import {
   tierIdSchema,
 } from './models.js';
 import {
+  AUTOMATIONS_MAX,
+  automationSchema,
   dailyEventSchema,
   dailyIdSchema as dailyId,
   dailyTitleSchema as dailyTitle,
@@ -229,6 +231,16 @@ export const methods = {
   'notify.dnd': {
     params: z.object({ until: epochMs.nullable() }),
     result: z.object({ ok: z.literal(true) }),
+  },
+  /** Automations for the panel (not in `panel.snapshot`, which keeps its size budget). */
+  'automations.list': {
+    params: noParams,
+    result: z.object({ items: z.array(automationSchema).max(AUTOMATIONS_MAX) }),
+  },
+  /** The owner's panel or card button; `run_now` starts an owner turn with the automation's words. */
+  'automations.act': {
+    params: z.object({ id: dailyId, action: z.enum(['pause', 'resume', 'delete', 'run_now']) }),
+    result: okBool,
   },
 } as const;
 

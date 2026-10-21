@@ -2,6 +2,7 @@ import type { Recap, RecapEntry } from '@ifa/protocol';
 import { speakTemplate, spokenText } from '../../legba/speech.js';
 import { sanitizeSender } from '../notices.js';
 import {
+  RECAP_AUTOMATIONS_FR,
   RECAP_COUNT_FR,
   RECAP_ENTRY_FR,
   RECAP_INTRO_FR,
@@ -57,7 +58,7 @@ export function composeRecap(
   const count = (f: (i: TriagedItem) => boolean) => important.filter(f).length;
   const lateReminders = count((i) => i.category === 'reminder' && i.late === true);
   const todayReminders = count((i) => i.category === 'reminder' && i.late !== true);
-  const overdueTasks = count((i) => i.category === 'task');
+  const overdueTasks = count((i) => i.category === 'task' && i.automation === undefined);
   const each = important.filter((i) => SPOKEN_EACH.has(i.category));
   const maxSpoken = Math.max(0, Math.floor(cfg.maxSpoken));
   const told = each.slice(0, maxSpoken);
@@ -72,6 +73,9 @@ export function composeRecap(
     if (told.length) parts.push(`${capitalised(told.map((i) => RECAP_ENTRY_FR[i.category as SpokenCategory](sanitizeSender(i.from))).join(', '))}.`);
     if (each.length > told.length) parts.push(RECAP_MORE_FR(each.length - told.length));
   }
+  // Counts only: a run's title and result are shown, never spoken here.
+  const automations = RECAP_AUTOMATIONS_FR(items.filter((i) => i.automation === 'done').length, items.filter((i) => i.automation === 'waiting_owner').length);
+  if (automations) parts.push(automations);
   // The only external text spoken as is: the place the owner asked for, with Ifa's sky label and the numbers.
   const w = items.find((i) => i.category === 'weather' && i.weather)?.weather;
   if (w) parts.push(RECAP_WEATHER_FR(cut(w.place, PLACE_MAX), w.min, w.max, w.sky));

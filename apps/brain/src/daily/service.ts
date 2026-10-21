@@ -1,12 +1,25 @@
 import { randomUUID } from 'node:crypto';
-import { UNMUTABLE_CATEGORIES, type DailyEvent, type DailyTask, type PanelSnapshot, type Recap, type Reminder } from '@ifa/protocol';
+import {
+  UNMUTABLE_CATEGORIES,
+  type Automation,
+  type AutomationRunStatus,
+  type AutomationSchedule,
+  type DailyEvent,
+  type DailyTask,
+  type PanelSnapshot,
+  type Recap,
+  type Reminder,
+} from '@ifa/protocol';
+import type { ScheduledParams, ScheduledResult } from '../agent/service.js';
 import { appendAudit } from '../audit/log.js';
 import type { Db } from '../db/open.js';
 import { speak } from '../legba/speech.js';
 import { log } from '../log.js';
 import type { RpcServer } from '../rpc/server.js';
 import { setSetting } from '../settings/store.js';
-import type { DailyApi, SettingsReader, ToolDeps } from '../tools/types.js';
+import type { AutomationApi, DailyApi, SettingsReader, ToolDeps } from '../tools/types.js';
+import { AutomationRunner } from './automationRunner.js';
+import { MAX_AUTOMATIONS, TooManyAutomationsError, nextRunAt, validateSchedule } from './automations.js';
 import { ActionFeed, JobRegistry } from './feed.js';
 import { Deliverer, cardId, type Notice } from './notices.js';
 import { createRecapRegistry, recapSettings, runRecap, type RecapRunDeps } from './recap/run.js';
@@ -64,6 +77,17 @@ export const toReminder = (r: ReminderRow): Reminder => ({
   taskId: r.taskId,
 });
 
+export const toAutomation = (a: repo.AutomationRow, lastRun: Automation['lastRun']): Automation => ({
+  id: a.id,
+  title: a.title,
+  instruction: a.instruction,
+  schedule: a.schedule,
+  state: a.state,
+  nextRunAt: a.state === 'active' ? a.nextRunAt : null,
+  lastRun,
+  sends: a.sends,
+});
+
 export const toTask = (t: repo.TaskRow): DailyTask => ({
   id: t.id,
   title: t.title,
@@ -78,11 +102,12 @@ export const toTask = (t: repo.TaskRow): DailyTask => ({
  * Reminders, tasks and notices for the RPC handlers and the agent tools: the scheduler rings, the deliverer decides
  * where each alert goes, and every change tells the panel (`daily.event {kind:'panel_changed'}`) once committed.
  */
-export class DailyService implements DailyApi {
+export class DailyService implements DailyApi, AutomationApi {
   readonly jobs: JobRegistry;
   readonly feed: ActionFeed;
   private readonly scheduler: Scheduler;
   private readonly deliverer: Deliverer;
+  private readonly runner: AutomationRunner;
   private readonly now: () => number;
   private readonly timeZone: () => string;
   private closed = false;
@@ -114,12 +139,25 @@ export class DailyService implements DailyApi {
       now: this.now,
       ...timers,
     });
+    this.runner = new AutomationRunner({
+      db: o.db,
+      settings: o.settings,
+      deliver: this.deliverer,
+      core: o.server,
+      now: this.now,
+      timeZone: this.timeZone,
+      rearm: () => this.scheduler.reconcile(),
+      changed,
+      ...timers,
+    });
+    // One timer for reminders and automations.
     this.scheduler = new Scheduler({
       db: o.db,
       now: this.now,
       timeZone: this.timeZone,
       cfg: () => this.cfg(),
       deliver: (a, r) => this.ring(a, r),
+      extra: { nextAt: () => this.runner.nextAt(), due: (now) => this.runner.due(now) },
       ...timers,
     });
     this.recapEnv = { registry: this.recapRegistry(), pick: async () => null };
@@ -137,6 +175,11 @@ export class DailyService implements DailyApi {
   /** Every recap source (weather and calendar through `tools`) and the triage model, once the agent exists. */
   configureRecap(env: { tools: ToolDeps; pick: TriageDeps['pick']; screenReader?: () => ScreenReader | null }): void {
     this.recapEnv = { registry: this.recapRegistry(env.tools, env.screenReader), pick: env.pick };
+  }
+
+  /** The agent runs automations' turns from now on. */
+  configureAutomations(agent: { runScheduled(o: ScheduledParams): Promise<ScheduledResult> }): void {
+    this.runner.configure(agent);
   }
 
   /** Starts a recap, or joins the one already running. `speak: false`: its card only. */
@@ -169,6 +212,7 @@ export class DailyService implements DailyApi {
   start(): void {
     if (this.closed) return;
     try {
+      this.runner.start();
       this.scheduler.start();
     } catch (e) {
       log.error('reminders not started', { error: e instanceof Error ? e.name : 'unknown' });
@@ -192,6 +236,7 @@ export class DailyService implements DailyApi {
   close(): void {
     this.closed = true;
     this.scheduler.stop();
+    this.runner.close();
   }
 
   /** Re-sends the do-not-disturb state to a core that just became ready. */
@@ -205,6 +250,7 @@ export class DailyService implements DailyApi {
     if (state === 'wake') this.scheduler.resume('sleep');
     if (state === 'unlock') this.scheduler.resume('lock');
     this.deliverer.power(state);
+    this.runner.power(state);
     try {
       this.sessions.power(state, at);
     } catch (e) {
@@ -377,7 +423,104 @@ export class DailyService implements DailyApi {
     })();
   }
 
+  // --- AutomationApi ----------------------------------------------------------------------
+
+  createAutomation(a: { title: string; instruction: string; schedule: AutomationSchedule; turnId: string | null }): repo.AutomationRow {
+    const { db } = this.o;
+    const cut = (s: string, max: number) => Array.from(repo.cleanText(s)).slice(0, max).join('');
+    const now = this.now();
+    const tz = this.timeZone();
+    const v = validateSchedule(a.schedule, new Date(now), tz);
+    if (!v.ok) throw new RangeError(v.code);
+    const title = cut(a.title, 80);
+    const instruction = cut(a.instruction, 500);
+    if (!title || !instruction) throw new RangeError('empty');
+    const row: repo.AutomationRow = {
+      id: randomUUID(),
+      title,
+      instruction,
+      schedule: a.schedule,
+      tz,
+      state: 'active',
+      nextRunAt: null,
+      createdAt: now,
+      updatedAt: now,
+      turnId: a.turnId,
+      sends: null,
+      deletedAt: null,
+    };
+    row.nextRunAt = nextRunAt(row, now, tz);
+    db.raw.transaction(() => {
+      if (repo.countAutomations(db) >= MAX_AUTOMATIONS) throw new TooManyAutomationsError();
+      repo.insertAutomation(db, row);
+      appendAudit(db, {
+        actor: 'user',
+        action: 'automation.created',
+        payload: { id: row.id, times: row.schedule.times.length, repeat: row.schedule.repeat?.freq ?? null, sends: false },
+      });
+    })();
+    this.scheduler.reconcile();
+    this.changed();
+    return repo.getAutomation(db, row.id)!;
+  }
+
+  listAutomations(): repo.AutomationRow[] {
+    return repo.listAutomations(this.o.db, MAX_AUTOMATIONS);
+  }
+
+  lastRun(id: string): { at: number; status: AutomationRunStatus } | null {
+    return repo.lastRun(this.o.db, id);
+  }
+
+  /** Resuming skips what fell due during the pause: the next run is computed from now. */
+  setAutomationState(id: string, state: repo.AutomationRow['state'], by: 'user' | 'agent'): boolean {
+    const row = repo.getAutomation(this.o.db, id);
+    if (!row) return false;
+    const now = this.now();
+    const next = state === 'active' ? this.safeNextRun(row, now) : row.nextRunAt;
+    return this.mutateAutomation(id, by, state === 'paused' ? 'pause' : 'resume', () => repo.updateAutomation(this.o.db, id, { state, nextRunAt: next }, now), state === 'paused');
+  }
+
+  removeAutomation(id: string, by: 'user' | 'agent'): boolean {
+    if (!repo.getAutomation(this.o.db, id)) return false;
+    // shortcut: the core's send grant bound to this id is revoked here once step 5 brings grants (merge item).
+    return this.mutateAutomation(id, by, 'delete', () => repo.updateAutomation(this.o.db, id, { deletedAt: this.now() }, this.now()), true);
+  }
+
+  restoreAutomation(id: string, by: 'user' | 'agent'): boolean {
+    const { db } = this.o;
+    const now = this.now();
+    return this.mutateAutomation(id, by, 'restore', () => {
+      if (!repo.undeleteAutomation(db, id, now)) return false;
+      const row = repo.getAutomation(db, id);
+      return row !== null && repo.updateAutomation(db, id, { nextRunAt: this.safeNextRun(row, now) }, now);
+    }, false);
+  }
+
   // --- internal ---------------------------------------------------------------------------
+
+  private safeNextRun(row: repo.AutomationRow, now: number): number | null {
+    try {
+      return nextRunAt(row, now, this.timeZone());
+    } catch {
+      return null;
+    }
+  }
+
+  /** One transaction: the change and its audit line (ids only); then the timer and the panel follow. */
+  private mutateAutomation(id: string, by: 'user' | 'agent', action: string, write: () => boolean, drop: boolean): boolean {
+    const { db } = this.o;
+    const ok = db.raw.transaction(() => {
+      if (!write()) return false;
+      appendAudit(db, { actor: by, action: 'automation.acted', payload: { id, action } });
+      return true;
+    })();
+    if (!ok) return false;
+    if (drop) this.runner.drop(id);
+    this.scheduler.reconcile();
+    this.changed();
+    return true;
+  }
 
   /** The morning recap first (shown, said by the greeting), then the greeting; never throws. */
   private async sessionStarted(s: SessionStart): Promise<void> {

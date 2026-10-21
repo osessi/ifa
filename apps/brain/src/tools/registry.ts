@@ -4,6 +4,7 @@ import { wrapUntrusted } from '../legba/untrusted.js';
 import { RemoteError } from '../rpc/server.js';
 import { getSetting } from '../settings/store.js';
 import { appsOpenTool } from './apps.js';
+import { automationCreateTool, automationDeleteTool, automationListTool, automationPauseTool } from './automations.js';
 import { calendarEventsTool } from './calendar.js';
 import { filesMoveTool, filesOpenTool, filesRevealTool, filesSearchTool, filesTrashTool } from './files.js';
 import { mediaControlTool, musicPlayTool } from './media.js';
@@ -49,6 +50,10 @@ export function createRegistry(deps: ToolDeps): ToolRegistry {
     filesTrashTool(deps),
     filesMoveTool(deps),
     appsOpenTool(deps),
+    automationCreateTool(deps),
+    automationListTool(deps),
+    automationPauseTool(deps),
+    automationDeleteTool(deps),
     volumeTool(deps),
     mediaControlTool(deps),
     musicPlayTool(deps),

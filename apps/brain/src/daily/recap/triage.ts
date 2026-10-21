@@ -96,6 +96,8 @@ export interface TriageDeps {
 
 /** Ifa's own items keep their pre-set category: late or today's reminders and overdue tasks are important. */
 function internal(item: RecapItem & { category: ImportanceCategory }, now: number): TriagedItem {
+  // An automation that needs the owner, failed or was missed is news; a done one is listed.
+  if (item.automation !== undefined) return { ...item, important: item.automation !== 'done' && item.automation !== 'interrupted' };
   const late = item.at < now;
   // `job:` items are finished background work (kind `task` too): news, not a task left undone.
   const important = item.category === 'reminder' || (item.category === 'task' && late && item.externalId.startsWith('task:'));
