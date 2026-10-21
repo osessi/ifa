@@ -16,6 +16,7 @@
     "allow-provider-key-delete",
     "allow-provider-keys-status",
     "allow-agent-shortcut-set",
+    "allow-hotkeys-status",
     "allow-models-status",
     "allow-models-catalog",
     "allow-models-local-library",

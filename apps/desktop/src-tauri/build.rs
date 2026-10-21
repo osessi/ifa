@@ -14,6 +14,7 @@ const COMMANDS: &[&str] = &[
     "agent_cancel",
     "agent_undo",
     "agent_shortcut_set",
+    "hotkeys_status",
     "models_status",
     "models_catalog",
     "models_local_library",

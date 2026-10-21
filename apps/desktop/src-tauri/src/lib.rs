@@ -10,6 +10,7 @@ pub mod custom_providers;
 pub mod denied_apps;
 pub mod denied_sites;
 pub mod endpoints;
+pub mod hotkeys;
 pub mod memory_cmd;
 pub mod modules_registry;
 pub mod oauth;
@@ -118,6 +119,7 @@ async fn settings_get(supervisor: State<'_, Supervisor>, key: String) -> Result<
 
 #[tauri::command]
 async fn settings_set(
+    app: tauri::AppHandle,
     window: tauri::Window,
     supervisor: State<'_, Supervisor>,
     key: String,
@@ -127,8 +129,11 @@ async fn settings_set(
     supervisor
         .call("settings.set", json!({ "key": key, "value": value }))
         .await
-        .map(|_| ())
-        .map_err(|e| e.to_string())
+        .map_err(|e| e.to_string())?;
+    if key == hotkeys::HOTKEYS_KEY {
+        tauri::async_runtime::spawn(hotkeys::sync(app));
+    }
+    Ok(())
 }
 
 /// Réglage des applications interdites : tenu par le cœur, modifiable seulement par
@@ -822,6 +827,7 @@ pub fn run() {
             // Supervisor::spawn a besoin du runtime tokio de Tauri.
             let autostart_synced = Arc::new(AtomicBool::new(false));
             app.manage(agent::TextShortcut::default());
+            app.manage(hotkeys::Hotkeys::default());
             if let Err(e) = agent::register_text_shortcut(&handle, agent::DEFAULT_TEXT_SHORTCUT) {
                 log::warn!("raccourci de saisie non enregistré : {e}");
             }
@@ -834,13 +840,18 @@ pub fn run() {
                         turns.reset_turns();
                     }
                     // At every ready state: sessions queued while the brain was away are sent.
-                    if matches!(status, BrainStatus::Ready) {
+                    let ready = matches!(status, BrainStatus::Ready);
+                    let first_ready = ready && !autostart_synced.swap(true, Ordering::SeqCst);
+                    if ready {
                         tauri::async_runtime::spawn(activity::sync_on_ready(handle.clone()));
                     }
+                    // The first time, agent::sync_on_ready applies the hotkeys once the saved
+                    // text shortcut is registered.
+                    if ready && !first_ready {
+                        tauri::async_runtime::spawn(hotkeys::sync(handle.clone()));
+                    }
                     // Une seule fois, au premier état prêt (pas à chaque redémarrage du cerveau).
-                    if matches!(status, BrainStatus::Ready)
-                        && !autostart_synced.swap(true, Ordering::SeqCst)
-                    {
+                    if first_ready {
                         tauri::async_runtime::spawn(sync_autostart(handle.clone()));
                         tauri::async_runtime::spawn(agent::sync_on_ready(handle.clone()));
                         tauri::async_runtime::spawn(voice_cmd::apply_voice_settings(
@@ -909,6 +920,7 @@ pub fn run() {
             agent::agent_cancel,
             agent::agent_undo,
             agent::agent_shortcut_set,
+            hotkeys::hotkeys_status,
             agent::models_status,
             agent::models_catalog,
             agent::models_local_library,
@@ -1219,6 +1231,7 @@ mod tests {
                         "provider_key_delete",
                         "provider_keys_status",
                         "agent_shortcut_set",
+                        "hotkeys_status",
                         "models_status",
                         "models_catalog",
                         "models_local_library",
