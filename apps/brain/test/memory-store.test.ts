@@ -185,6 +185,25 @@ describe('memory store', () => {
     db.close();
   });
 
+  it('trust_comes_from_provenance', () => {
+    const { db, store } = setup();
+    const clean = episode(store);
+    const dirty = episode(store, { tainted: true });
+    const awa = entity(store, 'Awa');
+    const base = { subjectId: awa, predicate: 'lives_in', exclusive: true };
+    const trusted = store.addFact(fact({ ...base, episodeId: clean, objectValue: 'Cotonou' }));
+    // An untrusted corroboration sets the sticky taint bit but not the trust.
+    store.addFact(fact({ ...base, episodeId: dirty, objectValue: 'Cotonou', tainted: true }));
+    expect(store.getFact(trusted.id)!.tainted).toBe(true);
+    const attack = store.addFact(fact({ ...base, episodeId: dirty, objectValue: 'Lomé', tainted: true }));
+    expect(attack.superseded).toEqual([]);
+    expect(store.getFact(trusted.id)!.status).toBe('active');
+    // A fact with only untrusted sources can be superseded by another untrusted one.
+    const next = store.addFact(fact({ ...base, episodeId: dirty, objectValue: 'Kara', tainted: true }));
+    expect(next.superseded).toEqual([attack.id]);
+    db.close();
+  });
+
   it('supersede_never_inverts_interval', () => {
     const { db, store } = setup();
     const ep = episode(store);

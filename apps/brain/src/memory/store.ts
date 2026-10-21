@@ -189,7 +189,9 @@ export class MemoryStore {
       const active = this.db.raw
         .prepare(
           `SELECT id, object_entity_id AS objectEntityId, object_value AS objectValue, valid_from AS validFrom,
-             tainted FROM facts
+             (user_edited OR EXISTS (SELECT 1 FROM fact_sources s JOIN episodes e ON e.id = s.episode_id
+                                     WHERE s.fact_id = facts.id AND e.tainted = 0)) AS trusted
+           FROM facts
            WHERE subject_id = ? AND predicate = ? AND status = 'active' AND forget_at IS NULL`,
         )
         .all(f.subjectId, f.predicate) as {
@@ -197,7 +199,7 @@ export class MemoryStore {
         objectEntityId: string | null;
         objectValue: string | null;
         validFrom: number | null;
-        tainted: number;
+        trusted: number;
       }[];
       const valueNorm = f.objectValue === null ? null : normName(f.objectValue);
       const sameObject = (r: (typeof active)[number]) =>
@@ -230,8 +232,9 @@ export class MemoryStore {
 
       const id = randomUUID();
       const now = this.now();
-      // An untrusted fact never closes a trusted one: both stay active, the new one flagged tainted.
-      const superseded = f.exclusive ? active.filter((r) => !f.tainted || r.tainted) : [];
+      // Trust comes from provenance (a clean source episode or a user edit), not from the sticky taint bit:
+      // an untrusted fact never closes a trusted one; both stay active, the new one flagged tainted.
+      const superseded = f.exclusive ? active.filter((r) => !f.tainted || !r.trusted) : [];
       // Closing never goes before the old fact's start, so no interval is inverted.
       const floor = Math.max(-Infinity, ...superseded.map((r) => r.validFrom ?? -Infinity));
       const validFrom = f.validFrom === null ? null : Math.max(f.validFrom, floor);
