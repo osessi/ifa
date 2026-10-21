@@ -1,10 +1,10 @@
 import { z } from 'zod';
 import { ScreenErrorCode, type AgentEventMessage, type ScreenAction } from '@ifa/protocol';
-import { AGENT_ERRORS_FR, AGENT_VOICE_ERRORS_FR } from '../agent/prompts.fr.js';
+import { AGENT_ERRORS_FR, AGENT_VOICE_ERRORS_FR, TOOL_REFUSALS_FR } from '../agent/prompts.fr.js';
 import { keyRefOf, visionReady, type KeyRef, type ModelClients } from '../agent/router.js';
 import type { Db } from '../db/open.js';
 import type { ConfirmBroker } from '../legba/confirm.js';
-import { gate } from '../legba/gate.js';
+import { gate, ownerAbsent, type GateResult, type StandingGrant } from '../legba/gate.js';
 import type { LegbaPolicy } from '../legba/policy.js';
 import {
   ScreenSessionState,
@@ -13,6 +13,7 @@ import {
   pauseOnSuspicious,
   scanScreenContent,
   screenGate,
+  type OwnerPresence,
   type ScreenObservation,
   type ScreenTrigger,
 } from '../legba/screen.js';
@@ -86,6 +87,10 @@ export interface ScreenDeps {
   localOnlySources: () => string[];
   /** Owner's per-source choice: sensitive apps sent to the core, refused and local sources. */
   policyOf: PolicyOf;
+  /** Standing grants of the core (step 5), asked on a turn no owner started; absent: none. */
+  standing?: StandingGrant;
+  /** The owner's presence, for an unattended read-only read (`unattendedReadVerdict`); step 5 wires it. Absent: refused. */
+  presence?: () => Promise<OwnerPresence | null>;
   now?: () => Date;
   modelTimeoutMs?: number;
 }
@@ -101,6 +106,8 @@ export interface ScreenTask {
   start?: Start;
   /** Bring the owner's front app back after a normal finish (`done`), never after an error or a stop. */
   restoreFront?: boolean;
+  /** Conversation of the calling turn (given to the tools the task runs). */
+  conversationId?: string;
 }
 
 export type ScreenStatus = 'done' | 'failed' | 'interrupted' | 'step_limit' | 'unchanged' | 'timeout' | 'refused';
@@ -318,7 +325,7 @@ export async function runScreenTask(task: ScreenTask, deps: ScreenDeps): Promise
       override = strictestSource([...(override ? [override] : []), ...sourcesOfObservation(obs)], deps.policyOf);
       if (isAccountPage(obs.url)) return result('refused', SCREEN_RESULT_FR.refused);
       const vision = admitObservation(taint, obs, settings, keyPresent, deps.policyOf);
-      if (!vision.ok) return result(vision.code === 'screen_refused' ? 'refused' : 'failed', vision.message, { error: vision.code });
+      if (!vision.ok) return result(vision.code === 'screen_refused' || vision.code === 'source_refused' ? 'refused' : 'failed', vision.message, { error: vision.code });
       const paused = await pauseOnSuspicious(obs, session, {
         db: deps.db,
         emit: deps.emit,
@@ -329,6 +336,7 @@ export async function runScreenTask(task: ScreenTask, deps: ScreenDeps): Promise
       });
       if (stopped()) return stoppedResult();
       if (paused === 'end') return result('refused', SCREEN_RESULT_FR.refused);
+      if (paused === 'owner_absent') return result('refused', TOOL_REFUSALS_FR.owner_absent, { error: 'owner_absent' });
 
       const playbook = catalogAppsOn(obs)
         .map((a) => PLAYBOOKS_FR[a.id])
@@ -417,7 +425,13 @@ export async function runScreenTask(task: ScreenTask, deps: ScreenDeps): Promise
         if (stopped()) return stoppedResult();
         if (verdict.verdict !== 'run') return result('refused', SCREEN_RESULT_FR.refused);
         session.markActed();
-        await deps.appsOpen.run(input, { turnId: task.turnId, callId, signal: stop.signal });
+        await deps.appsOpen.run(input, {
+          turnId: task.turnId,
+          callId,
+          signal: stop.signal,
+          taint: { tainted: false, localOnly: task.localOnly ?? false },
+          conversationId: task.conversationId ?? '',
+        });
       }
       return null;
     } catch (e) {
@@ -439,8 +453,11 @@ export async function runScreenTask(task: ScreenTask, deps: ScreenDeps): Promise
   /** Runs the step the model chose, under Legba; a core refusal is given back to the model. */
   async function perform(step: ScreenStep, obs: ScreenObservation, sid: string, session: ScreenSessionState, callId: string): Promise<StepOutcome> {
     const { action } = step;
-    const gateDeps = { db: deps.db, policy: deps.policy(), broker: deps.broker, core: deps.core, signal: stop.signal };
+    const gateDeps = { db: deps.db, policy: deps.policy(), broker: deps.broker, core: deps.core, signal: stop.signal, ...(deps.standing ? { standing: deps.standing } : {}) };
     const refusedBy = (verdict: 'denied' | 'refused', summary: string): StepOutcome => ({ kind: 'error', error: verdict, summary });
+    // No owner to ask (`owner_absent`): the session ends, the action waits for the owner.
+    const absent = (v: GateResult): boolean => v.verdict === 'refused' && 'reason' in v;
+    const waitOwner: StepOutcome = { kind: 'end', status: 'refused', summary: TOOL_REFUSALS_FR.owner_absent, error: 'owner_absent' };
     try {
       switch (action.kind) {
         case 'done':
@@ -453,11 +470,19 @@ export async function runScreenTask(task: ScreenTask, deps: ScreenDeps): Promise
           const confirm = openAppDecision(session) === 'confirm';
           const input = { name: action.name };
           const verdict = await gate({ turnId: task.turnId, callId, spec: deps.appsOpen, input, trigger: task.trigger, tainted: confirm }, gateDeps);
+          if (absent(verdict)) return waitOwner;
           if (verdict.verdict !== 'run') return refusedBy(verdict.verdict, summary);
           // A brain-side stop (turn cancel, deadline) may land while the card is open.
           if (stopped()) return { kind: 'end', ...stoppedResult() };
           session.markActed();
-          await deps.appsOpen.run(input, { turnId: task.turnId, callId, signal: stop.signal });
+          await deps.appsOpen.run(input, {
+            turnId: task.turnId,
+            callId,
+            signal: stop.signal,
+            // The task acts on what the screen showed: untrusted content.
+            taint: { tainted: true, localOnly: task.localOnly ?? false },
+            conversationId: task.conversationId ?? '',
+          });
           return { kind: 'acted', changed: true, summary };
         }
         case 'use_credential': {
@@ -465,6 +490,7 @@ export async function runScreenTask(task: ScreenTask, deps: ScreenDeps): Promise
           const params = { snapshotId: obs.snapshotId, account: action.account, passwordElement: action.passwordElement };
           const spec = credentialSpec(params);
           const verdict = await gate({ turnId: task.turnId, callId, spec, input: {}, trigger: task.trigger, tainted: true }, gateDeps);
+          if (absent(verdict)) return waitOwner;
           if (verdict.verdict !== 'run' || !verdict.approval) return refusedBy(verdict.verdict === 'denied' ? 'denied' : 'refused', summary);
           if (stopped()) return { kind: 'end', ...stoppedResult() };
           session.markActed();
@@ -477,6 +503,8 @@ export async function runScreenTask(task: ScreenTask, deps: ScreenDeps): Promise
           return { kind: 'acted', changed, summary };
         }
         case 'ask_user_fill': {
+          // Nobody to type a code: never asked on a turn no owner started.
+          if (ownerAbsent(task.trigger)) return waitOwner;
           const { filled } = await deps.core.request('screen.fill_from_user', {
             sessionId: sid,
             snapshotId: obs.snapshotId,
@@ -516,6 +544,9 @@ export async function runScreenTask(task: ScreenTask, deps: ScreenDeps): Promise
       { turnId: task.turnId, callId, snapshotId: obs.snapshotId, action, classify, declared: intentRisk(step.intent), session },
       gateDeps,
     );
+    if (verdict.verdict === 'refused' && 'reason' in verdict) {
+      return { kind: 'end', status: 'refused', summary: TOOL_REFUSALS_FR.owner_absent, error: 'owner_absent' };
+    }
     if (verdict.verdict !== 'run') return { kind: 'error', error: verdict.verdict, summary };
     if (stopped()) return { kind: 'end', ...stoppedResult() };
     const { changed } = await deps.core.request('screen.act', {

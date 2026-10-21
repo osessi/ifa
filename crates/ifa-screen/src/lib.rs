@@ -62,11 +62,11 @@ pub use interrupt::{
 pub use open::{is_catalog_start, UrlOpener, CATALOG_START_URLS, MAX_QUERY_BYTES, MAX_URL_BYTES};
 pub use permissions::{PermissionProbe, PermissionRequester};
 pub use privacy::{
-    find_web_areas, host_matches, is_account_host, privacy_verdict, AppAccess, AxElement,
-    AxUnreadable, NoWebAreaKey, PrivacyRules, PrivacyVerdict, SensitiveAccess, SensitiveRule,
-    WalkBudget, WebTreeRequests, WebUrl, WindowFingerprint, WindowSource, ALWAYS_DENIED_BUNDLES,
-    ALWAYS_PRIVATE_BROWSER_BUNDLES, DEFAULT_PRIVATE_TITLE_MARKERS, KNOWN_BROWSER_BUNDLES,
-    TABLE_FILTER_WALK_MAX,
+    find_web_areas, host_matches, is_account_host, is_known_browser, privacy_verdict, AppAccess,
+    AxElement, AxUnreadable, NoWebAreaKey, PrivacyRules, PrivacyVerdict, SensitiveAccess,
+    SensitiveRule, WalkBudget, WebTreeRequests, WebUrl, WindowFingerprint, WindowSource,
+    ALWAYS_DENIED_BUNDLES, ALWAYS_PRIVATE_BROWSER_BUNDLES, DEFAULT_PRIVATE_TITLE_MARKERS,
+    KNOWN_BROWSER_BUNDLES, TABLE_FILTER_WALK_MAX,
 };
 pub use recipient::{
     email_address, fold_identity, grant_text, name_groups, recipient_identity, recipient_key,

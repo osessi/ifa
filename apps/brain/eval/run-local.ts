@@ -81,6 +81,8 @@ const tools = createRegistry({
   fetch: (async () => new Response('{}')) as typeof fetch,
   settings: { get: () => null },
   now: () => new Date(),
+  // Schemas only (memory tools included): no tool runs, the database is never opened.
+  memory: { db: {} as never, index: null, embedder: () => null, kick: () => {} },
 }).toJsonSchemas();
 const local = new LocalLlama({ modelsDir: dir, llmDir: dir, model, tier, hardware: hw, residency: 'resident' });
 if (local.state() === 'absent') {

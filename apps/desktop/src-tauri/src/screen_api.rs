@@ -952,6 +952,12 @@ impl ScreenApi {
         .await
     }
 
+    /// Synthetic input is being posted, or a code request or grant card waits in the bubble:
+    /// the alert cards stay hidden, so no click lands on one.
+    pub fn holds_alerts(&self) -> bool {
+        lock(&self.shared.input).0 > 0 || self.core_card_open()
+    }
+
     /// No synthetic input posted now nor within [`SYNTHETIC_INPUT_TAIL`] before `now`.
     pub fn input_quiet(&self, now: std::time::Instant) -> bool {
         let input = lock(&self.shared.input);
@@ -2535,8 +2541,8 @@ pub(crate) mod tests {
             .ui_event(|e| e["kind"] == "confirm_preview" && e["requestId"] == "r1")
             .await;
         assert_eq!(pv["turnId"], "t1");
-        assert_eq!(UiEvent::AgentPreview.only_window(), Some("bubble"));
-        assert_eq!(UiEvent::Agent.only_window(), None);
+        assert_eq!(UiEvent::AgentPreview.windows(), Some(&["bubble"][..]));
+        assert_eq!(UiEvent::Agent.windows(), None);
         let preview = &pv["preview"];
         assert_eq!(preview["mime"], "image/jpeg");
         let jpeg = base64::engine::general_purpose::STANDARD
@@ -4290,7 +4296,7 @@ pub(crate) mod tests {
         assert!(field["value"].is_null());
         assert_eq!(field["masked"], true);
         assert_eq!(field["secure"], false);
-        assert_eq!(UiEvent::FillRequest.only_window(), Some("bubble"));
+        assert_eq!(UiEvent::FillRequest.windows(), Some(&["bubble"][..]));
         // A new session (new turn) after the fill: still hidden, even shown in clear.
         let mut shown = el(
             "AXTextArea",
@@ -4357,6 +4363,8 @@ pub(crate) mod tests {
             let ev = h.ui_event(|e| e["kind"] == "fill_request").await;
             let id = ev["requestId"].as_str().unwrap();
             let screen = h.api.screen();
+            // A code request in the bubble holds the alert cards hidden.
+            assert!(screen.holds_alerts());
             // While the core posts events, a value is refused and the request stays open.
             let guard = InputGuard::begin(&screen.shared);
             let later = Instant::now() + Duration::from_secs(10);
@@ -4375,6 +4383,7 @@ pub(crate) mod tests {
         };
         let (result, ()) = tokio::join!(fill, answers);
         assert_eq!(result.unwrap(), json!({ "filled": true }));
+        assert!(!h.api.screen().holds_alerts());
 
         // A refusal always goes through, even during synthetic input.
         let obs = h.observe(&session).await;
@@ -4405,12 +4414,15 @@ pub(crate) mod tests {
         h.api
             .notify("agent.event", confirm_event("r1", snapshot, &send));
         let guard = InputGuard::begin(&h.api.screen().shared);
+        // Synthetic input holds the alert cards hidden: no posted click can land on one.
+        assert!(h.api.screen().holds_alerts());
         let later = Instant::now() + Duration::from_secs(10);
         assert_eq!(
             h.api.answer_confirm_at("r1", true, later).unwrap_err(),
             SYNTHETIC_INPUT_ERROR
         );
         drop(guard);
+        assert!(!h.api.screen().holds_alerts());
         // Just after: still refused; a refusal always goes through.
         let soon = Instant::now() + Duration::from_millis(800);
         assert_eq!(
@@ -4446,7 +4458,7 @@ pub(crate) mod tests {
                 json!({ "kind": "screen_input", "turnId": "t1", "active": false }),
             ]
         );
-        assert_eq!(UiEvent::ScreenInput.only_window(), Some("bubble"));
+        assert_eq!(UiEvent::ScreenInput.windows(), Some(&["bubble"][..]));
         h.api
             .notify("agent.event", confirm_event("r4", snapshot, &send));
         let soon = Instant::now() + Duration::from_millis(800);

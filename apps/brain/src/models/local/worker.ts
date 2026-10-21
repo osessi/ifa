@@ -6,8 +6,8 @@
  */
 import { createInterface } from 'node:readline';
 import type { ChatHistoryItem } from 'node-llama-cpp';
-import type { ChatLike, ChatResponse, GenerateOptions, LoadedModel, LoadOptions } from './backend.js';
-import type { GenerateResult, WorkerMessage, WorkerRequest } from './worker-protocol.js';
+import type { ChatLike, ChatResponse, GenerateOptions, LoadEmbeddingOptions, LoadedModel, LoadOptions } from './backend.js';
+import { encodeVector, type GenerateResult, type WorkerMessage, type WorkerRequest } from './worker-protocol.js';
 
 // Stdout est réservé au protocole.
 const toStderr = (...args: unknown[]) => process.stderr.write(`${args.map(String).join(' ')}\n`);
@@ -19,9 +19,9 @@ console.debug = toStderr;
 const send = (message: WorkerMessage) => process.stdout.write(`${JSON.stringify(message)}\n`);
 
 /** llama.cpp par node-llama-cpp : binaire précompilé de la plate-forme, jamais compilé ni téléchargé. */
-async function loadModel({ modelPath, gpu, gpuLayers, contextSize, threads, sequences }: LoadOptions): Promise<LoadedModel> {
-  const { getLlama, LlamaChat, LlamaLogLevel, resolveChatWrapper } = await import('node-llama-cpp');
-  const llama = await getLlama({
+async function llamaFor(gpu: 'metal' | false) {
+  const { getLlama, LlamaLogLevel } = await import('node-llama-cpp');
+  return getLlama({
     gpu,
     build: 'never',
     skipDownload: true,
@@ -29,6 +29,11 @@ async function loadModel({ modelPath, gpu, gpuLayers, contextSize, threads, sequ
     logLevel: LlamaLogLevel.warn,
     logger: (_level, message) => toStderr(`llama.cpp: ${message}`),
   });
+}
+
+async function loadModel({ modelPath, gpu, gpuLayers, contextSize, threads, sequences }: LoadOptions): Promise<LoadedModel> {
+  const { LlamaChat, resolveChatWrapper } = await import('node-llama-cpp');
+  const llama = await llamaFor(gpu);
   try {
     const model = await llama.loadModel({ modelPath, gpuLayers });
     const context = await model.createContext({ contextSize, threads, sequences });
@@ -58,7 +63,36 @@ async function loadModel({ modelPath, gpu, gpuLayers, contextSize, threads, sequ
   }
 }
 
+interface Embedding {
+  embed(text: string): Promise<readonly number[]>;
+  dispose(): Promise<void>;
+}
+
+async function loadEmbedding({ modelPath, gpu, gpuLayers, contextSize, threads }: LoadEmbeddingOptions): Promise<Embedding> {
+  const llama = await llamaFor(gpu);
+  try {
+    const model = await llama.loadModel({ modelPath, gpuLayers });
+    const context = await model.createEmbeddingContext({ contextSize, threads });
+    return {
+      async embed(text) {
+        // Cut to the context, leaving room for the begin/end tokens: llama.cpp refuses longer input.
+        const tokens = model.tokenize(text).slice(0, contextSize - 3);
+        return (await context.getEmbeddingFor(tokens)).vector;
+      },
+      async dispose() {
+        await context.dispose();
+        await model.dispose();
+        await llama.dispose();
+      },
+    };
+  } catch (e) {
+    await llama.dispose().catch(() => {});
+    throw e;
+  }
+}
+
 let loaded: LoadedModel | null = null;
+let embedding: Embedding | null = null;
 const grammars = new Map<string, Promise<unknown>>();
 const running = new Map<number, AbortController>();
 
@@ -112,6 +146,31 @@ async function handle(request: WorkerRequest): Promise<void> {
       }
       return;
     }
+    case 'load_embedding': {
+      await embedding?.dispose();
+      embedding = null;
+      embedding = await loadEmbedding(request.options);
+      send({ id: request.id, result: {} });
+      return;
+    }
+    case 'embed': {
+      if (!embedding) throw new Error('no embedding model loaded');
+      const controller = new AbortController();
+      running.set(request.id, controller);
+      try {
+        const vectors: string[] = [];
+        for (const text of request.texts) {
+          controller.signal.throwIfAborted();
+          vectors.push(encodeVector(await embedding.embed(text)));
+        }
+        send({ id: request.id, result: { vectors } });
+      } catch (e) {
+        send({ id: request.id, error: { message: String((e as Error)?.message ?? e), aborted: controller.signal.aborted } });
+      } finally {
+        running.delete(request.id);
+      }
+      return;
+    }
     case 'cancel':
       running.get(request.target)?.abort();
       return;
@@ -125,8 +184,11 @@ async function handle(request: WorkerRequest): Promise<void> {
 async function shutdown(): Promise<void> {
   for (const controller of running.values()) controller.abort();
   const model = loaded;
+  const embedder = embedding;
   loaded = null;
+  embedding = null;
   await model?.dispose().catch(() => {});
+  await embedder?.dispose().catch(() => {});
 }
 
 const lines = createInterface({ input: process.stdin, crlfDelay: Infinity });

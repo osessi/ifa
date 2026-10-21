@@ -5,8 +5,8 @@ use std::time::{Duration, Instant};
 use std::cell::Cell;
 
 use ifa_screen::{
-    find_web_areas, host_matches, privacy_verdict, AppAccess, AppInfo, AxElement, AxUnreadable,
-    NoWebAreaKey, PrivacyReason, PrivacyRules, PrivacyVerdict, Rect, SensitiveAccess,
+    find_web_areas, host_matches, is_known_browser, privacy_verdict, AppAccess, AppInfo, AxElement,
+    AxUnreadable, NoWebAreaKey, PrivacyReason, PrivacyRules, PrivacyVerdict, Rect, SensitiveAccess,
     SensitiveRule, WalkBudget, WebTreeRequests, WebUrl, WindowFingerprint, WindowInfo,
     ALWAYS_DENIED_BUNDLES, DEFAULT_PRIVATE_TITLE_MARKERS, TABLE_FILTER_WALK_MAX,
 };
@@ -1946,4 +1946,38 @@ fn background_browser_window_makes_local_only() {
         ),
         allow(vec![], vec![OWN_PID])
     );
+}
+
+#[test]
+fn known_browsers_and_their_variants() {
+    for bundle in [
+        "com.apple.Safari",
+        "com.google.Chrome.canary",
+        "com.brave.Browser",
+        "com.microsoft.edgemac.Beta",
+        "org.chromium.Chromium",
+        "com.vivaldi.Vivaldi",
+        "company.thebrowser.Browser",
+        "company.thebrowser.dia",
+        "app.zen-browser.zen",
+        "com.duckduckgo.macos.browser",
+        "com.kagi.kagimacOS",
+        "com.kagi.kagimacOS.RC",
+        "com.operasoftware.Opera",
+        "com.operasoftware.OperaGX",
+        "io.gitlab.librewolf-community",
+        "net.waterfox.waterfox",
+        "one.ablaze.floorp",
+        "ru.yandex.desktop.yandex-browser",
+        "org.torproject.torbrowser",
+    ] {
+        assert!(is_known_browser(bundle), "{bundle}");
+    }
+    for bundle in [
+        "com.apple.Notes",
+        "com.operasoftwarefake",
+        "com.kagi.search",
+    ] {
+        assert!(!is_known_browser(bundle), "{bundle}");
+    }
 }

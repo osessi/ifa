@@ -11,8 +11,9 @@ use std::time::{Instant, SystemTime, UNIX_EPOCH};
 
 use async_trait::async_trait;
 use ifa_platform::{
-    BiometricUnlock, HardwareProbe, MediaAction, OpenOutcome, OpenTarget, PlatformError, Player,
-    SearchKind, SearchQuery, SystemControl, VolumeAction,
+    BiometricUnlock, CalendarReader, HardwareProbe, MediaAction, OpenOutcome, OpenTarget,
+    PlatformError, Player, PowerEvent, QuietSignals, SearchKind, SearchQuery, SystemControl,
+    SystemSignals, VolumeAction, DEFAULT_QUIET_APPS,
 };
 use ifa_vault::{custom_provider_key_entry, provider_key_entry, Vault, PROVIDERS};
 use serde::de::DeserializeOwned;
@@ -28,6 +29,7 @@ use crate::denied_apps::{self, DeniedApps};
 use crate::endpoints::{self, Dashscope};
 use crate::protected::{self, Confirms, CONFIRM_WINDOW};
 use crate::screen_api::ScreenApi;
+use crate::system_events::{self, ListenGate};
 
 /// Code JSON-RPC : le cerveau demande un secret hors de la liste blanche.
 pub const SECRET_NOT_ALLOWED: i64 = -32010;
@@ -51,6 +53,8 @@ pub struct CoreApi {
     system: Arc<dyn SystemControl>,
     biometric: Arc<dyn BiometricUnlock>,
     hardware: Arc<dyn HardwareProbe>,
+    /// Status and event reads only: no request here can show the permission prompt.
+    calendar: Arc<dyn CalendarReader>,
     pub(crate) approvals: Approvals,
     confirms: Confirms,
     /// Setting `tasks.voice_confirm`: off (also until the stored setting is read), every card
@@ -78,6 +82,11 @@ pub struct CoreApi {
     voice: OnceLock<VoiceSink>,
     /// The agent's running turn, tracked from its events ("Fa, stop" cancels it).
     turns: Mutex<Turns>,
+    /// Quiet-moment probe (`system.quiet`) and the bundle ids that make a moment quiet.
+    signals: Arc<dyn SystemSignals>,
+    quiet_apps: RwLock<Vec<String>>,
+    /// Whether a `voice.reply {listenAfter}` may open the microphone.
+    listen: Mutex<ListenGate>,
     /// Screen sessions (`screen.*`).
     screen: Arc<ScreenApi>,
     /// Notification banner watch (`banners.watch`).
@@ -99,14 +108,14 @@ struct Turns {
 }
 
 impl Turns {
-    fn observe(&mut self, ev: &serde_json::Map<String, Value>) {
-        let Some(turn) = ev.get("turnId").and_then(Value::as_str) else {
-            return;
-        };
+    /// Notes the event; returns (turn, first event of a new turn, turn ends).
+    fn observe(&mut self, ev: &serde_json::Map<String, Value>) -> Option<(String, bool, bool)> {
+        let turn = ev.get("turnId").and_then(Value::as_str)?;
         let kind = ev.get("kind").and_then(Value::as_str);
         let state = ev.get("state").and_then(Value::as_str);
         let ends = matches!(kind, Some("done" | "error")) || state == Some("done");
-        match self.started.iter().position(|t| t == turn) {
+        let position = self.started.iter().position(|t| t == turn);
+        match position {
             // A newer turn has started since: this one is over as far as we are concerned.
             Some(i) if i + 1 < self.started.len() => {}
             Some(_) => {
@@ -122,6 +131,7 @@ impl Turns {
                 self.running = !ends;
             }
         }
+        Some((turn.to_string(), position.is_none(), ends))
     }
 
     fn running(&self) -> Option<String> {
@@ -141,6 +151,12 @@ pub enum UiEvent {
     Agent,
     /// `models.local.progress` : téléchargement d'un modèle local.
     LocalModelProgress,
+    /// `daily.event`: reminder alerts, panel changes, do-not-disturb, recap readiness.
+    Daily,
+    /// `memory.pressure`: storage is short (numbers only; the text comes from i18n).
+    MemoryPressure,
+    /// `memory.changed`: ids of changed memory items, for the memory window only.
+    MemoryChanged,
     /// Preview of a screen action confirmation (`confirm_preview`): for the bubble only.
     AgentPreview,
     /// Code asked to the owner (`fill_request`): for the bubble only.
@@ -161,27 +177,70 @@ impl UiEvent {
             | UiEvent::GrantRequest
             | UiEvent::ScreenInput => "agent-event",
             UiEvent::LocalModelProgress => "models-local-progress",
+            UiEvent::Daily => "daily-event",
+            UiEvent::MemoryPressure => "memory-pressure",
+            UiEvent::MemoryChanged => "memory-changed",
         }
     }
 
-    /// The only window that receives it, if not all of them.
-    pub fn only_window(self) -> Option<&'static str> {
+    /// Windows the event goes to (`None`: all windows).
+    pub fn windows(self) -> Option<&'static [&'static str]> {
         match self {
+            // The orb gets `DAILY_BADGE_EVENT` instead, without the payload.
+            UiEvent::Daily => Some(&[crate::window::PANEL_LABEL, crate::window::ALERTS_LABEL]),
             UiEvent::AgentPreview
             | UiEvent::FillRequest
             | UiEvent::GrantRequest
-            | UiEvent::ScreenInput => Some(crate::agent::BUBBLE_LABEL),
+            | UiEvent::ScreenInput => Some(&[crate::agent::BUBBLE_LABEL]),
+            UiEvent::MemoryChanged => Some(&[crate::memory_cmd::MEMORY_LABEL]),
             _ => None,
         }
     }
 }
 
+/// Sent to the orb, with no payload, on each daily event: it re-reads its badge count.
+pub const DAILY_BADGE_EVENT: &str = "daily-badge";
+
 /// Reçoit chaque événement destiné à l'interface, charge utile telle quelle.
 pub type UiSink = Box<dyn Fn(UiEvent, Value) + Send + Sync>;
 
-/// Reçoit chaque texte que le cerveau demande de lire à voix haute (`voice.reply`). Appelé
+/// Reçoit chaque texte que le cerveau demande de lire à voix haute (`voice.reply`), and
+/// whether the core allows listening after it (the quiet probe is still to run). Appelé
 /// depuis la tâche de lecture du client : ne doit pas bloquer.
-pub type VoiceSink = Box<dyn Fn(&str) + Send + Sync>;
+pub type VoiceSink = Box<dyn Fn(&str, bool) + Send + Sync>;
+
+const RECORDING_APP_MAX: usize = 120;
+
+fn probe_quiet(signals: &dyn SystemSignals, apps: &[String]) -> QuietSignals {
+    let mut q = ifa_platform::quiet_verdict(&signals.quiet(), apps);
+    // `recordingApp` is at most 120 characters in the protocol (bundle ids are ASCII).
+    if let Some(app) = &mut q.recording_app {
+        app.truncate(RECORDING_APP_MAX);
+    }
+    q
+}
+
+/// A `notify.quiet_apps` value: an array of bundle ids (`^[A-Za-z0-9.-]{1,255}$`, at most 64).
+pub fn parse_quiet_apps(value: &Value) -> Option<Vec<String>> {
+    let items = value.as_array()?;
+    (items.len() <= 64).then_some(())?;
+    items
+        .iter()
+        .map(|v| {
+            v.as_str()
+                .filter(|s| {
+                    (1..=255).contains(&s.len())
+                        && s.chars()
+                            .all(|c| c.is_ascii_alphanumeric() || ".-".contains(c))
+                })
+                .map(String::from)
+        })
+        .collect()
+}
+
+fn default_quiet_apps() -> Vec<String> {
+    DEFAULT_QUIET_APPS.iter().map(|s| s.to_string()).collect()
+}
 
 pub(crate) fn invalid_params() -> InboundError {
     InboundError {
@@ -282,6 +341,7 @@ impl CoreApi {
             system,
             biometric,
             hardware,
+            calendar: Arc::new(ifa_platform::UnsupportedCalendar),
             approvals: Approvals::new(),
             confirms: Confirms::default(),
             voice_confirm: std::sync::atomic::AtomicBool::new(false),
@@ -297,6 +357,9 @@ impl CoreApi {
             ui: Arc::default(),
             voice: OnceLock::new(),
             turns: Mutex::new(Turns::default()),
+            signals: Arc::new(ifa_platform::UnsupportedSignals),
+            quiet_apps: RwLock::new(default_quiet_apps()),
+            listen: Mutex::new(ListenGate::default()),
             screen: Arc::new(ScreenApi::unsupported()),
         }
     }
@@ -325,6 +388,116 @@ impl CoreApi {
 
     pub fn screen(&self) -> &Arc<ScreenApi> {
         &self.screen
+    }
+
+    /// Quiet-moment probe of the platform (default: unsupported, all false).
+    pub fn with_signals(mut self, signals: Arc<dyn SystemSignals>) -> Self {
+        self.signals = signals;
+        self
+    }
+
+    /// Calendar reader of the platform (default: unsupported).
+    pub fn with_calendar(mut self, calendar: Arc<dyn CalendarReader>) -> Self {
+        self.calendar = calendar;
+        self
+    }
+
+    /// Authorization status only; never prompts.
+    pub fn calendar_status(&self) -> ifa_platform::CalendarAuth {
+        self.calendar.status()
+    }
+
+    async fn calendar_events(&self, params: Value) -> Result<Value, InboundError> {
+        #[derive(Deserialize)]
+        struct P {
+            from: i64,
+            to: i64,
+            limit: usize,
+        }
+        let P { from, to, limit } = parse(params)?;
+        let cal = self.calendar.clone();
+        let events =
+            blocking(move || ifa_platform::read_events(cal.as_ref(), from, to, limit)).await?;
+        Ok(json!({ "events": events }))
+    }
+
+    /// Cache of the `notify.quiet_apps` setting (see `parse_quiet_apps`); anything else → the defaults.
+    pub fn set_quiet_apps(&self, value: &Value) {
+        *self.quiet_apps.write().unwrap_or_else(|e| e.into_inner()) =
+            parse_quiet_apps(value).unwrap_or_else(default_quiet_apps);
+    }
+
+    /// Quiet-moment signals now. Blocks briefly: never on the async runtime.
+    pub fn quiet_now(&self) -> QuietSignals {
+        probe_quiet(self.signals.as_ref(), &self.quiet_apps_now())
+    }
+
+    fn quiet_apps_now(&self) -> Vec<String> {
+        self.quiet_apps
+            .read()
+            .unwrap_or_else(|e| e.into_inner())
+            .clone()
+    }
+
+    async fn quiet(&self) -> Result<QuietSignals, InboundError> {
+        let (signals, apps) = (self.signals.clone(), self.quiet_apps_now());
+        tokio::task::spawn_blocking(move || probe_quiet(signals.as_ref(), &apps))
+            .await
+            .map_err(|_| InboundError::internal())
+    }
+
+    /// Camera, recording app or another app's microphone: keep the microphone closed after a
+    /// reply (blocking probe, run by the voice engine when the window would open).
+    pub fn quiet_blocks_listening_now(&self) -> bool {
+        system_events::quiet_blocks_listening(&self.quiet_now())
+    }
+
+    /// Lock, sleep, wake and unlock, for the listen gate.
+    pub fn note_power(&self, event: PowerEvent) {
+        self.listen_gate().power(event, Instant::now());
+    }
+
+    /// The owner asked something (verified voice command, push-to-talk or a typed request):
+    /// the turn it starts may listen after its replies.
+    pub fn note_owner_input(&self) {
+        self.listen_gate().owner_input(Instant::now());
+    }
+
+    /// The brain's turn id for the owner's typed request.
+    pub fn bind_owner_turn(&self, turn_id: &str) {
+        self.listen_gate().bind_owner_turn(turn_id);
+    }
+
+    /// The owner's typed request failed: no turn inherits its windows.
+    pub fn drop_owner_input(&self) {
+        self.listen_gate().drop_unbound_owner_input();
+    }
+
+    /// Last check when a reply's window would open: quiet moment or do-not-disturb keeps the
+    /// microphone closed (blocking probe, run on the voice engine thread).
+    pub fn may_open_listen_window(&self) -> bool {
+        !self.listen_gate().dnd_on(system_events::now_ms()) && !self.quiet_blocks_listening_now()
+    }
+
+    pub fn note_session(&self) {
+        self.listen_gate().session(Instant::now());
+    }
+
+    fn listen_gate(&self) -> std::sync::MutexGuard<'_, ListenGate> {
+        self.listen.lock().unwrap_or_else(|e| e.into_inner())
+    }
+
+    /// `daily.event`: noted for the listen gate (alerts, do-not-disturb), relayed verbatim.
+    fn on_daily_event(&self, ev: Value) {
+        if !ev.is_object() {
+            return;
+        }
+        match ev.get("kind").and_then(Value::as_str) {
+            Some("alert") => self.listen_gate().alert(Instant::now()),
+            Some("dnd") => self.listen_gate().dnd(&ev["dnd"]),
+            _ => {}
+        }
+        self.forward(UiEvent::Daily, ev);
     }
 
     /// Dossier personnel utilisé pour l'affichage des chemins.
@@ -631,10 +804,15 @@ impl CoreApi {
         let Value::Object(mut ev) = ev else {
             return;
         };
-        self.turns
+        let seen = self
+            .turns
             .lock()
             .unwrap_or_else(|e| e.into_inner())
             .observe(&ev);
+        if let Some((turn, new, ends)) = seen {
+            self.listen_gate()
+                .turn_event(&turn, new, ends, Instant::now());
+        }
         // A turn that ends ends its screen session.
         let kind = ev.get("kind").and_then(Value::as_str);
         if matches!(kind, Some("done" | "error"))
@@ -807,6 +985,11 @@ impl CoreApi {
                 }
             });
         }
+    }
+
+    /// A confirm card is shown (the alert cards are held meanwhile).
+    pub fn confirm_pending(&self) -> bool {
+        self.confirms.any_pending(Instant::now())
     }
 
     /// Clic de l'utilisateur sur une demande relayée : rend les paramètres d'`agent.confirm`
@@ -1263,6 +1446,11 @@ impl InboundHandler for CoreApi {
             "secrets.get" => self.secrets_get(params).await,
             "auth.biometric" => self.auth_biometric(params).await,
             "hardware.probe" => self.hardware_probe().await,
+            "system.quiet" => {
+                serde_json::to_value(self.quiet().await?).map_err(|_| InboundError::internal())
+            }
+            "calendar.status" => Ok(json!({ "status": self.calendar_status() })),
+            "calendar.events" => self.calendar_events(params).await,
             "apps.resolve" => {
                 #[derive(Deserialize)]
                 struct P {
@@ -1324,10 +1512,23 @@ impl InboundHandler for CoreApi {
             "models.local.progress" if params.is_object() => {
                 self.forward(UiEvent::LocalModelProgress, params)
             }
+            "daily.event" => self.on_daily_event(params),
+            // Numbers only (checked by the brain's protocol): relayed as is.
+            "memory.pressure" if params.is_object() => {
+                self.forward(UiEvent::MemoryPressure, params)
+            }
+            // Ids only (checked by the brain's protocol).
+            "memory.changed" if params.is_object() => self.forward(UiEvent::MemoryChanged, params),
             // Jamais le texte dans le journal.
             "voice.reply" => match crate::voice::reply_text(&params) {
                 Some(text) => match self.voice.get() {
-                    Some(say) => say(text),
+                    Some(say) => {
+                        let listen = params.get("listenAfter") == Some(&Value::Bool(true))
+                            && self
+                                .listen_gate()
+                                .allow(Instant::now(), system_events::now_ms());
+                        say(text, listen)
+                    }
                     None => log::debug!("voice.reply reçu sans voix branchée"),
                 },
                 None => log::warn!("voice.reply invalide ignoré"),
@@ -3043,6 +3244,48 @@ pub(crate) mod tests {
         );
     }
 
+    #[tokio::test]
+    async fn memory_changed_routed_to_memory_window_only() {
+        let api = approval_api(
+            Arc::new(FakeSystem::default()),
+            RecordingBiometric::new(true),
+        );
+        let seen = Arc::new(std::sync::Mutex::new(Vec::new()));
+        let sink = seen.clone();
+        api.set_ui_sink(Box::new(move |kind, ev| {
+            sink.lock()
+                .unwrap()
+                .push((kind.event_name(), kind.windows(), ev))
+        }));
+        let changed =
+            json!({ "kinds": ["fact"], "upserted": ["fact:1"], "deleted": [], "full": false });
+        api.notify("memory.changed", changed.clone());
+        api.notify("memory.changed", json!(["x"]));
+        assert_eq!(
+            *seen.lock().unwrap(),
+            vec![(
+                "memory-changed",
+                Some(&[crate::memory_cmd::MEMORY_LABEL][..]),
+                changed
+            )]
+        );
+    }
+
+    #[tokio::test]
+    async fn memory_pressure_relayed_to_ui() {
+        let api = approval_api(
+            Arc::new(FakeSystem::default()),
+            RecordingBiometric::new(true),
+        );
+        let seen = emitted(&api);
+        let pressure = json!({ "state": "stalled", "reason": "disk", "freeDiskBytes": 1,
+                               "dbBytes": 2, "minFreeBytes": 3, "maxDbBytes": null });
+        api.notify("memory.pressure", pressure.clone());
+        // Numbers only, as an object: anything else is dropped.
+        api.notify("memory.pressure", json!("x"));
+        assert_eq!(*seen.lock().unwrap(), vec![("memory-pressure", pressure)]);
+    }
+
     #[test]
     fn voice_reply_goes_to_the_voice_only() {
         let api = api_with(Arc::new(MemoryVault::new()));
@@ -3053,13 +3296,251 @@ pub(crate) mod tests {
         }));
         let spoken = Arc::new(Mutex::new(Vec::<String>::new()));
         let said = spoken.clone();
-        api.set_voice_sink(Box::new(move |text| said.lock().unwrap().push(text.into())));
+        api.set_voice_sink(Box::new(move |text, _| {
+            said.lock().unwrap().push(text.into())
+        }));
         api.notify("voice.reply", json!({ "text": "Il fera beau." }));
         // Invalid payload: nothing is spoken.
         api.notify("voice.reply", json!({ "text": 3 }));
         api.notify("voice.reply", json!({}));
         assert_eq!(*spoken.lock().unwrap(), vec!["Il fera beau.".to_string()]);
         assert!(ui.lock().unwrap().is_empty());
+    }
+
+    fn spoken_with_listen(api: &CoreApi) -> Arc<Mutex<Vec<(String, bool)>>> {
+        let spoken = Arc::new(Mutex::new(Vec::new()));
+        let said = spoken.clone();
+        api.set_voice_sink(Box::new(move |text, listen| {
+            said.lock().unwrap().push((text.to_string(), listen))
+        }));
+        spoken
+    }
+
+    #[test]
+    fn voice_reply_listens_after_only_when_the_core_can_tie_it() {
+        let api = api_with(Arc::new(MemoryVault::new()));
+        let spoken = spoken_with_listen(&api);
+        let reply = |text: &str| json!({ "text": text, "listenAfter": true });
+        // Nothing the core saw: spoken, microphone closed. A turn the brain started on its
+        // own grants nothing either.
+        api.notify("voice.reply", reply("a"));
+        api.notify(
+            "agent.event",
+            json!({ "turnId": "t0", "kind": "state", "state": "thinking" }),
+        );
+        api.notify("voice.reply", reply("a2"));
+        // Answer to the turn of an owner request.
+        api.note_owner_input();
+        api.notify(
+            "agent.event",
+            json!({ "turnId": "t1", "kind": "state", "state": "thinking" }),
+        );
+        api.notify("voice.reply", reply("b"));
+        api.notify("voice.reply", json!({ "text": "c", "listenAfter": false }));
+        // Do-not-disturb closes it, its end reopens it.
+        api.notify(
+            "daily.event",
+            json!({ "kind": "dnd", "dnd": { "until": u64::MAX, "auto": null } }),
+        );
+        api.notify("voice.reply", reply("d"));
+        api.notify(
+            "daily.event",
+            json!({ "kind": "dnd", "dnd": { "until": null, "auto": null } }),
+        );
+        api.notify("voice.reply", reply("e"));
+        assert_eq!(
+            *spoken.lock().unwrap(),
+            vec![
+                ("a".to_string(), false),
+                ("a2".to_string(), false),
+                ("b".to_string(), true),
+                ("c".to_string(), false),
+                ("d".to_string(), false),
+                ("e".to_string(), true),
+            ]
+        );
+    }
+
+    #[test]
+    fn window_opening_checks_dnd_again() {
+        let api = api_with(Arc::new(MemoryVault::new()));
+        assert!(api.may_open_listen_window());
+        api.notify(
+            "daily.event",
+            json!({ "kind": "dnd", "dnd": { "until": u64::MAX, "auto": null } }),
+        );
+        assert!(!api.may_open_listen_window());
+        api.notify(
+            "daily.event",
+            json!({ "kind": "dnd", "dnd": { "until": null, "auto": null } }),
+        );
+        assert!(api.may_open_listen_window());
+    }
+
+    #[test]
+    fn reminder_questions_listen_after_within_the_cap() {
+        let api = api_with(Arc::new(MemoryVault::new()));
+        let spoken = spoken_with_listen(&api);
+        api.notify(
+            "daily.event",
+            json!({ "kind": "dnd", "dnd": { "until": null, "auto": null } }),
+        );
+        let alert = json!({ "kind": "alert", "alert": { "id": "a1" } });
+        for _ in 0..=crate::system_events::UNPROMPTED_CAP {
+            api.notify("daily.event", alert.clone());
+            api.notify(
+                "voice.reply",
+                json!({ "text": "C'est fait ?", "listenAfter": true }),
+            );
+        }
+        let listens: Vec<bool> = spoken.lock().unwrap().iter().map(|s| s.1).collect();
+        let mut want = vec![true; crate::system_events::UNPROMPTED_CAP];
+        want.push(false);
+        assert_eq!(listens, want);
+    }
+
+    #[test]
+    fn daily_event_forwarded_verbatim() {
+        let api = api_with(Arc::new(MemoryVault::new()));
+        let seen = Arc::new(Mutex::new(Vec::new()));
+        let sink = seen.clone();
+        api.set_ui_sink(Box::new(move |kind, ev| {
+            sink.lock().unwrap().push((kind, ev))
+        }));
+        let events = [
+            json!({ "kind": "panel_changed" }),
+            json!({ "kind": "alert", "alert": { "id": "a1", "title": "Appeler" } }),
+            json!({ "kind": "recap_ready", "recapId": "r1" }),
+        ];
+        for ev in &events {
+            api.notify("daily.event", ev.clone());
+        }
+        api.notify("daily.event", json!("not an object"));
+        let seen = seen.lock().unwrap();
+        assert_eq!(seen.len(), events.len());
+        for ((kind, ev), want) in seen.iter().zip(&events) {
+            assert_eq!(*kind, UiEvent::Daily);
+            assert_eq!(ev, want);
+        }
+        assert_eq!(UiEvent::Daily.event_name(), "daily-event");
+        assert_eq!(UiEvent::Daily.windows(), Some(&["panel", "alerts"][..]));
+        assert_eq!(UiEvent::Agent.windows(), None);
+    }
+
+    #[tokio::test]
+    async fn calendar_status_and_events_through_the_reader() {
+        use ifa_platform::{CalEvent, CalendarAuth, FakeCalendar};
+        const H: i64 = 3_600_000;
+        let event = CalEvent {
+            id: "e1".into(),
+            title: "x".repeat(300),
+            start: H,
+            end: 2 * H,
+            all_day: false,
+            location: Some("Cotonou".into()),
+            calendar: "Travail".into(),
+        };
+        // Not granted: status served, events refused without reaching the calendar.
+        let pending = Arc::new(FakeCalendar::new(
+            CalendarAuth::NotDetermined,
+            vec![event.clone()],
+        ));
+        let api = api_with(Arc::new(MemoryVault::new())).with_calendar(pending.clone());
+        assert_eq!(
+            api.request("calendar.status", json!({})).await.unwrap(),
+            json!({ "status": "not_determined" })
+        );
+        let err = api
+            .request(
+                "calendar.events",
+                json!({ "from": 0, "to": 3 * H, "limit": 10 }),
+            )
+            .await
+            .unwrap_err();
+        assert_eq!(err.code, PLATFORM_INVALID);
+        assert_eq!(pending.api_calls(), 0);
+
+        let granted = Arc::new(FakeCalendar::new(CalendarAuth::Granted, vec![event]));
+        let api = api_with(Arc::new(MemoryVault::new())).with_calendar(granted.clone());
+        // Over 8 days, unordered, or an unknown field: refused before any read.
+        for params in [
+            json!({ "from": 0, "to": 8 * 24 * H + 1, "limit": 10 }),
+            json!({ "from": 5, "to": 1, "limit": 10 }),
+            json!({ "from": 0, "to": H, "limit": 0 }),
+            json!({ "from": 0, "to": H }),
+        ] {
+            assert!(
+                api.request("calendar.events", params.clone())
+                    .await
+                    .is_err(),
+                "{params}"
+            );
+        }
+        assert_eq!(granted.api_calls(), 0);
+        let got = api
+            .request(
+                "calendar.events",
+                json!({ "from": 0, "to": 3 * H, "limit": 10 }),
+            )
+            .await
+            .unwrap();
+        let events = got["events"].as_array().unwrap();
+        assert_eq!(events.len(), 1);
+        assert_eq!(events[0]["title"].as_str().unwrap().chars().count(), 200);
+        assert_eq!(events[0]["allDay"], json!(false));
+        // Default core (tests and other platforms): unsupported, never a read.
+        let plain = api_with(Arc::new(MemoryVault::new()));
+        assert_eq!(
+            plain.request("calendar.status", json!({})).await.unwrap(),
+            json!({ "status": "unsupported" })
+        );
+    }
+
+    #[tokio::test]
+    async fn system_quiet_uses_fake_signals() {
+        let signals = Arc::new(ifa_platform::FakeSignals::default());
+        *signals.raw.lock().unwrap() = ifa_platform::QuietRaw {
+            camera_running: true,
+            running_bundles: vec!["com.loom.desktop".into(), "com.example.rec".into()],
+            mic_in_use_by_other: Some(false),
+            ..ifa_platform::QuietRaw::default()
+        };
+        let api_signals = signals.clone();
+        let api = api_with(Arc::new(MemoryVault::new())).with_signals(signals);
+        assert_eq!(
+            api.request("system.quiet", json!({})).await.unwrap(),
+            json!({
+                "cameraInUse": true,
+                "fullscreen": false,
+                "recordingApp": "com.loom.desktop",
+                "micInUseByOther": false
+            })
+        );
+        assert!(api.quiet_blocks_listening_now());
+        // The owner's list replaces the defaults; an invalid one falls back to them.
+        api.set_quiet_apps(&json!(["com.example.rec"]));
+        let q = api.request("system.quiet", json!({})).await.unwrap();
+        assert_eq!(q["recordingApp"], json!("com.example.rec"));
+        let long = format!("com.{}", "a".repeat(200));
+        *api_signals.raw.lock().unwrap() = ifa_platform::QuietRaw {
+            running_bundles: vec![long.clone()],
+            ..ifa_platform::QuietRaw::default()
+        };
+        api.set_quiet_apps(&json!([long]));
+        let q = api.request("system.quiet", json!({})).await.unwrap();
+        assert_eq!(q["recordingApp"], json!(long[..120]));
+        *api_signals.raw.lock().unwrap() = ifa_platform::QuietRaw {
+            camera_running: true,
+            running_bundles: vec!["com.loom.desktop".into(), "com.example.rec".into()],
+            mic_in_use_by_other: Some(false),
+            ..ifa_platform::QuietRaw::default()
+        };
+        api.set_quiet_apps(&json!(["bad id!"]));
+        let q = api.request("system.quiet", json!({})).await.unwrap();
+        assert_eq!(q["recordingApp"], json!("com.loom.desktop"));
+        // Unsupported platform: never quiet.
+        let plain = api_with(Arc::new(MemoryVault::new()));
+        assert!(!plain.quiet_blocks_listening_now());
     }
 
     #[test]

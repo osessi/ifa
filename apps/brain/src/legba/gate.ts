@@ -1,5 +1,6 @@
 import type { Db } from '../db/open.js';
 import { RemoteError } from '../rpc/server.js';
+import type { Trigger } from '../agent/conversation.js';
 import type { ApprovalAction, CoreClient, ToolSpec } from '../tools/types.js';
 import { auditDecision, auditRequest, type DecisionOutcome } from './audit.js';
 import type { ConfirmBroker } from './confirm.js';
@@ -17,10 +18,20 @@ export interface GateCall<I = unknown> {
   callId: string;
   spec: ToolSpec<I, unknown>;
   input: I;
-  /** `schedule` / `event`: screen sessions not started by the user (step 4). */
-  trigger: 'text' | 'voice' | 'shortcut' | 'schedule' | 'event';
+  /** `schedule` (an automation) / `event`: turns and screen sessions not started by the owner. */
+  trigger: Trigger;
   tainted: boolean;
+  /** The owner's message of the turn (`text`, `voice`, `shortcut` only), for the tool's summary. */
+  ownerText?: string;
+  /** The call's summary as the loop built it (with the conversation); default `spec.summarize(input)`. */
+  summary?: string;
 }
+
+/**
+ * A send the owner pre-approved once for an automation (step 5): the core decides, never the brain. `none` (the
+ * default) for anything else.
+ */
+export type StandingGrant = (call: GateCall) => Promise<'approved' | 'none'>;
 
 export interface GateDeps {
   db: Db;
@@ -33,7 +44,14 @@ export interface GateDeps {
    * utilisé expire de lui-même.
    */
   signal?: AbortSignal;
+  /** Asked only on an automation's turn, for a decision that needs the owner. */
+  standing?: StandingGrant;
 }
+
+const noStandingGrant: StandingGrant = async () => 'none';
+
+/** Turns no owner started: a confirmation becomes `owner_absent`, never a card. */
+export const ownerAbsent = (trigger: Trigger): boolean => trigger === 'schedule' || trigger === 'event';
 
 /** Tour annulé pendant une attente de Legba : la demande vaut refus. */
 const isCancelled = (e: unknown, signal?: AbortSignal): boolean =>
@@ -57,7 +75,12 @@ export type GateVerdict = 'run' | 'denied' | 'refused';
  * `approval` : jeton du cœur, présent après une biométrie acceptée ; à passer à l'outil
  * (`ToolCtx.approval`) qui le joint à l'appel irréversible.
  */
-export type GateResult = { verdict: 'run'; approval?: string } | { verdict: 'denied' } | { verdict: 'refused' };
+export type GateResult =
+  | { verdict: 'run'; approval?: string }
+  | { verdict: 'denied' }
+  | { verdict: 'refused' }
+  /** An automation's turn needed the owner: no card, no Touch ID, nothing approved; it waits for the owner. */
+  | { verdict: 'refused'; reason: 'owner_absent' };
 
 /**
  * Décide, demande clic ou biométrie, puis écrit une ligne `tool.decision` (avec l'issue) au
@@ -72,7 +95,7 @@ export async function gate<I>(call: GateCall<I>, deps: GateDeps): Promise<GateRe
   const cancelled = resolved === 'cancelled';
   const apps = cancelled ? undefined : resolved;
   const decision = decide(spec, input, { tainted: call.tainted, apps }, deps.policy);
-  const audit = (extra: { outcome?: DecisionOutcome; reason?: 'denied_tool' | 'denied_target' | 'no_approval_action'; via?: 'voice' }) =>
+  const audit = (extra: { outcome?: DecisionOutcome; reason?: 'denied_tool' | 'denied_target' | 'no_approval_action' | 'owner_absent'; via?: 'voice' }) =>
     auditDecision(deps.db, {
       turnId: call.turnId,
       callId: call.callId,
@@ -83,12 +106,30 @@ export async function gate<I>(call: GateCall<I>, deps: GateDeps): Promise<GateRe
       trigger: call.trigger,
       tainted: call.tainted,
       input,
+      redactArgs: spec.redactArgs === true,
     });
 
   // Tour annulé (pendant la résolution des applications ou avant) : refus, sans rien demander.
   if (cancelled || deps.signal?.aborted) {
     audit({ outcome: 'refused' });
     return { verdict: 'refused' };
+  }
+
+  // No owner started the turn (an automation, an event): nothing is asked, nothing is approved here; only the core
+  // may hold a standing grant.
+  if (ownerAbsent(call.trigger) && (decision.kind === 'confirm' || decision.kind === 'biometric')) {
+    let standing: 'approved' | 'none' = 'none';
+    try {
+      standing = await untilAborted((deps.standing ?? noStandingGrant)(call as GateCall), deps.signal);
+    } catch {
+      standing = 'none';
+    }
+    if (standing === 'approved' && !deps.signal?.aborted) {
+      audit({ outcome: 'approved' });
+      return { verdict: 'run' };
+    }
+    audit({ outcome: 'refused', reason: 'owner_absent' });
+    return { verdict: 'refused', reason: 'owner_absent' };
   }
 
   if (decision.kind === 'confirm' || decision.kind === 'biometric') {
@@ -101,6 +142,7 @@ export async function gate<I>(call: GateCall<I>, deps: GateDeps): Promise<GateRe
       trigger: call.trigger,
       tainted: call.tainted,
       input,
+      redactArgs: spec.redactArgs === true,
     });
   }
 
@@ -117,7 +159,7 @@ export async function gate<I>(call: GateCall<I>, deps: GateDeps): Promise<GateRe
         {
           turnId: call.turnId,
           tool: spec.name,
-          summary: spec.summarize(input),
+          summary: call.summary ?? spec.summarize(input, call.ownerText !== undefined ? { ownerText: call.ownerText } : {}),
           risk,
           untrusted: call.tainted,
           ...(action ? { action } : {}),

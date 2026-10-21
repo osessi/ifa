@@ -1,6 +1,7 @@
 import { z } from 'zod';
 import { ToolError, type ToolCtx, type ToolDeps, type ToolSpec } from './types.js';
 import { wmoLabel } from './wmo.fr.js';
+import { homeCitySetting } from '../daily/user.js';
 
 /** Délai total d'une demande météo (géocodage + prévision). */
 export const WEATHER_TIMEOUT_MS = 8_000;
@@ -19,8 +20,8 @@ const input = z.object({
 type Input = z.infer<typeof input>;
 
 export interface Weather {
+  /** The place the user asked for (or `user.home_city`), never the geocoder's text. */
   place: string;
-  country?: string;
   day: string;
   min: number | null;
   max: number | null;
@@ -35,10 +36,8 @@ const geocodeSchema = z.object({
   results: z
     .array(
       z.object({
-        name: z.string(),
         latitude: z.number(),
         longitude: z.number(),
-        country: z.string().optional(),
       }),
     )
     .optional(),
@@ -107,8 +106,7 @@ export function weatherTool(deps: ToolDeps): ToolSpec<Input, Weather> {
     timeoutMs: WEATHER_TIMEOUT_MS,
     summarize: (i) => (i.place ? `Météo à ${i.place}` : 'Météo'),
     async run(i: Input, ctx: ToolCtx) {
-      const home = deps.settings.get('user.home_city');
-      const place = i.place ?? (typeof home === 'string' && home.trim() !== '' ? home.trim() : undefined);
+      const place = i.place ?? homeCitySetting(deps.settings) ?? undefined;
       if (!place) throw new ToolError('place_required', 'Pour quelle ville ?');
       const signals = { cancel: ctx.signal, any: AbortSignal.any([ctx.signal, AbortSignal.timeout(WEATHER_TIMEOUT_MS)]) };
 
@@ -133,8 +131,8 @@ export function weatherTool(deps: ToolDeps): ToolSpec<Input, Weather> {
       }
       const at = (s: (number | null)[]) => s[index] ?? null;
       const out: Weather = {
-        place: hit.name,
-        ...(hit.country ? { country: hit.country } : {}),
+        // Weather is read aloud: the model only gets numbers, Ifa's labels and the requested place.
+        place,
         day: date,
         min: at(daily.temperature_2m_min),
         max: at(daily.temperature_2m_max),

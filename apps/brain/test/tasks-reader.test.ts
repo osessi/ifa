@@ -262,7 +262,7 @@ describe('TaskReader', () => {
     const tools = screenTools({ core, settings, fetch: globalThis.fetch, now: () => NOW, timeZone: TZ }, { ...rest, reader }, h.deps.appsOpen, () => []);
     const tool = tools.find((t) => t.name === name)!;
     const input = name === 'computer_use' ? { goal: 'regarder' } : { question: 'que vois-tu ?' };
-    await tool.run(tool.input.parse(input), { turnId: 'owner-1', callId: 'c1', signal: never(), trigger: 'text' });
+    await tool.run(tool.input.parse(input), { turnId: 'owner-1', callId: 'c1', signal: never(), trigger: 'text', taint: { tainted: false, localOnly: false }, conversationId: 'conv' });
     await expect(recap!).resolves.toHaveLength(2);
     const sessions = h.core.calls.filter((c) => c.method.startsWith('screen.session.')).map((c) => `${c.method} ${String(c.params.turnId ?? '')}`);
     expect(sessions[0]).toBe('screen.session.start owner-1');
@@ -402,7 +402,7 @@ describe('screen_read', () => {
     const { reader, h } = setup(opens(CHATS_WEB));
     const tool = screenReadTool(reader, { ...h.deps, now: () => NOW }, () => TZ);
     expect(tool).toMatchObject({ risk: 'read', sideEffects: true, output: 'untrusted', source: 'screen', timeoutMs: 60_000 });
-    const out = await tool.run(tool.input.parse({ app: 'whatsapp' }), { turnId: 't1', callId: 'c1', signal: never(), trigger: 'voice' });
+    const out = await tool.run(tool.input.parse({ app: 'whatsapp' }), { turnId: 't1', callId: 'c1', signal: never(), trigger: 'voice', taint: { tainted: false, localOnly: false }, conversationId: 'conv' });
     expect(out).toEqual({
       app: 'WhatsApp',
       items: [{ from: 'Awa', subject: null, text: 'J’arrive à 15 h', at: '2026-10-21T11:01:00.000Z' }],
@@ -412,7 +412,7 @@ describe('screen_read', () => {
     });
     // The read runs in the owner's turn.
     expect(callsOf(h, 'screen.session.start')[0]!.params).toMatchObject({ turnId: 't1' });
-    await expect(tool.run(tool.input.parse({ app: 'YouTube' }), { turnId: 't1', callId: 'c2', signal: never() })).rejects.toMatchObject({ code: 'unknown_app' });
+    await expect(tool.run(tool.input.parse({ app: 'YouTube' }), { turnId: 't1', callId: 'c2', signal: never(), taint: { tainted: false, localOnly: false }, conversationId: 'conv' })).rejects.toMatchObject({ code: 'unknown_app' });
   });
 
   it('screen_read_in_a_scheduled_turn_queues_normally', async () => {
@@ -420,7 +420,7 @@ describe('screen_read', () => {
     const tool = screenReadTool(reader, { ...h.deps, now: () => NOW }, () => TZ);
     const recap = reader.read('gmail', SINCE, never());
     // No owner trigger (a scheduled or automation turn): no priority, the running recap read goes on.
-    const out = tool.run(tool.input.parse({ app: 'gmail' }), { turnId: 'auto-1', callId: 'c1', signal: never() });
+    const out = tool.run(tool.input.parse({ app: 'gmail' }), { turnId: 'auto-1', callId: 'c1', signal: never(), taint: { tainted: false, localOnly: false }, conversationId: 'conv' });
     await expect(recap).resolves.toHaveLength(2);
     await expect(out).resolves.toMatchObject({ app: 'Gmail' });
     expect(turnsStarted(h)[1]).toBe('auto-1');
@@ -436,7 +436,7 @@ describe('screen_read', () => {
     );
     const { reader, h } = setup({ screens: { front }, start: 'front' });
     const tool = screenReadTool(reader, { ...h.deps, now: () => NOW }, () => TZ);
-    const out = await tool.run(tool.input.parse({ since: '7d' }), { turnId: 't1', callId: 'c1', signal: never(), trigger: 'text' });
+    const out = await tool.run(tool.input.parse({ since: '7d' }), { turnId: 't1', callId: 'c1', signal: never(), trigger: 'text', taint: { tainted: false, localOnly: false }, conversationId: 'conv' });
     expect(out).toMatchObject({ app: 'Messages', partial: false, sourceOverride: 'messages' });
     expect(out.items.map((i) => [i.from, i.text])).toEqual([
       ['Zinsou', 'Rendez-vous demain'],
@@ -451,7 +451,7 @@ describe('screen_read', () => {
   const MESSAGES = { app: { bundleId: 'com.apple.MobileSMS', name: 'Messages' }, title: 'Messages' };
   const frontTool = (setupOf: Setup) => screenReadTool(setupOf.reader, { ...setupOf.h.deps, now: () => NOW }, () => TZ);
   const runFront = (s: Setup, pages = 1) =>
-    frontTool(s).run(frontTool(s).input.parse({ since: '7d', pages }), { turnId: 't1', callId: 'c1', signal: never(), trigger: 'text' });
+    frontTool(s).run(frontTool(s).input.parse({ since: '7d', pages }), { turnId: 't1', callId: 'c1', signal: never(), trigger: 'text', taint: { tainted: false, localOnly: false }, conversationId: 'conv' });
 
   it('front_window_never_reads_secure_or_masked_fields', async () => {
     const front = list([['Zinsou', 'Rendez-vous demain', 'Hier']], MESSAGES);

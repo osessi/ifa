@@ -7,3 +7,5 @@ export * from './agentEvents.js';
 export * from './coreMethods.js';
 export * from './models.js';
 export * from './voiceEvent.js';
+export * from './daily.js';
+export * from './memory.js';

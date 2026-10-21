@@ -20,6 +20,8 @@
 {"text":"On est quel jour aujourd'hui ?","route":"simple","tool":"time_now","args":{}}
 {"text":"Quel temps fait-il à Cotonou ?","route":"simple","tool":"weather_get","args":{"place":"Cotonou"}}
 {"text":"Va-t-il pleuvoir demain à Lyon ?","route":"simple","tool":"weather_get","args":{"place":"Lyon","day":"tomorrow"}}
+{"text":"Qu'est-ce que j'ai dans mon agenda demain ?","route":"simple","tool":"calendar_events","args":{"day":"tomorrow"}}
+{"text":"J'ai des rendez-vous aujourd'hui ?","route":"simple","tool":"calendar_events"}
 {"text":"Bonjour, comment vas-tu ?","route":"general"}
 {"text":"Merci beaucoup pour ton aide !","route":"general"}
 {"text":"Tu peux me raconter une blague ?","route":"general"}
@@ -40,3 +42,28 @@
 {"text":"Écris une nouvelle de science-fiction d'environ mille mots sur une ville flottante","route":"complex"}
 {"text":"Rédige un contrat de prestation de services type avec toutes les clauses importantes expliquées","route":"complex"}
 {"text":"Résume les causes, le déroulement et les conséquences de la révolution industrielle, puis compare-la à la révolution numérique","route":"complex"}
+{"text":"Rappelle-moi demain à 9 h d'appeler la banque","route":"simple","tool":"reminder_create"}
+{"text":"Rappelle-moi mercredi à 15 h d'appeler le comptable","route":"simple","tool":"reminder_create"}
+{"text":"Rappelle-moi tous les lundis à 8 h de sortir les poubelles","route":"simple","tool":"reminder_create"}
+{"text":"C'est fait","route":"simple","tool":"reminder_done","args":{}}
+{"text":"Décale le rappel de 10 minutes","route":"simple","tool":"reminder_change","args":{"action":"snooze","minutes":10}}
+{"text":"Annule le rappel du dentiste","route":"simple","tool":"reminder_change","args":{"action":"cancel"}}
+{"text":"Quels sont mes rappels pour demain ?","route":"simple","tool":"reminder_list","args":{"range":"tomorrow"}}
+{"text":"Ajoute acheter du pain à mes tâches","route":"simple","tool":"task_add","args":{"title":"acheter du pain"}}
+{"text":"Qu'est-ce que j'ai à faire ?","route":"simple","tool":"task_list"}
+{"text":"J'ai fini la tâche acheter du pain","route":"simple","tool":"task_done"}
+{"text":"Supprime la tâche réserver le restaurant","route":"simple","tool":"task_remove"}
+{"text":"Ajoute une tâche payer le loyer pour vendredi 10 h avec un rappel","route":"simple","tool":"task_add","args":{"remind":true}}
+{"text":"Ne me parle plus de ce genre de message","route":"simple","tool":"recap_mute","args":{}}
+{"text":"Fais-moi le point sur ce que j'ai raté","route":"simple","tool":"recap_now","args":{}}
+{"text": "Tous les jours à 18 h, lis mes mails et fais-moi un résumé", "route": "simple", "tool": "automation_create"}
+{"text": "Chaque lundi à 9 h, dis-moi ma semaine", "route": "simple", "tool": "automation_create"}
+{"text": "Chaque matin à 8 h, envoie « Bonjour » à Maman sur WhatsApp", "route": "simple", "tool": "automation_create"}
+{"text": "Mets en pause l'automatisation des mails", "route": "simple", "tool": "automation_pause", "args": {"match": "mails"}}
+{"text": "Reprends l'automatisation des mails", "route": "simple", "tool": "automation_pause", "args": {"match": "mails", "resume": true}}
+{"text": "Supprime l'automatisation du matin", "route": "simple", "tool": "automation_delete", "args": {"match": "matin"}}
+{"text": "Quelles automatisations j'ai ?", "route": "simple", "tool": "automation_list", "args": {}}
+{"text": "Liste mes tâches programmées", "route": "simple", "tool": "automation_list", "args": {}}
+{"text":"Combien de temps j'ai passé sur Safari aujourd'hui ?","route":"simple","tool":"screen_time","args":{"day":"today","app":"Safari"}}
+{"text":"Quel est mon temps d'écran cette semaine ?","route":"simple","tool":"screen_time","args":{"when":"cette semaine"}}
+{"text":"Sur quelles applications j'ai passé le plus de temps hier ?","route":"simple","tool":"screen_time","args":{"day":"yesterday"}}

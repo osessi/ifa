@@ -140,7 +140,7 @@ function replay(s: Scenario, over: Over = {}) {
     let main: ReadResult | null = null;
     let answerText: string | null = null;
     if (s.kind === 'task') {
-      const ctx = { turnId: 't1', callId: 'c1', signal, trigger: 'voice' as const };
+      const ctx = { turnId: 't1', callId: 'c1', signal, trigger: 'voice' as const, taint: { tainted: false, localOnly: false }, conversationId: 'conv' };
       task = await computerUseTool(h.deps).run({ goal: s.goal, ...(s.app ? { app: s.app } : {}) }, ctx);
     } else if (s.kind === 'read') {
       main = await read(s.app!);

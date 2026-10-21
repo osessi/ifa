@@ -1,0 +1,1 @@
+ALTER TABLE `episodes` ADD `user_edited` integer DEFAULT false NOT NULL;

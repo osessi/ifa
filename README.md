@@ -98,3 +98,45 @@ node scripts/fetch-models.mjs <dossier> --llm cpu-s
 pnpm --filter @ifa/brain eval:local -- --tier cpu-s --models <dossier>
 IFA_LLM_DIR=<dossier> pnpm --filter @ifa/brain test -- local-model   # essai réel (facultatif)
 ```
+
+## Daily life
+
+Reminders, tasks, the daily recap and live notices live in the brain (`apps/brain/src/daily/`); the orb's
+button opens the panel (tasks, reminders, running jobs, latest actions). Everything is set in the
+**Quotidien** settings tab:
+
+- first name and home city (greeting and weather), « Saluer au démarrage », recap on/off, day start time,
+  number of items read aloud, and a switch per recap source (Gmail and WhatsApp wait for screen control);
+- calendar: nothing is read until a source is ticked. « Calendrier de macOS » reads the native Calendar
+  (Google, iCloud and Exchange accounts added in System Settings › Internet Accounts come with it, no key);
+  the macOS permission prompt appears only when « Autoriser l’accès au Calendrier » is clicked;
+- reminders: pre-alert, channel (bubble, voice, both), repeat interval, repeat until done or a fixed count;
+- notifications: voice, bubble, recap or off per source; automatic silence while the camera runs, a window
+  is full screen or the screen is recorded (recorder apps editable); do-not-disturb.
+
+The **Sécurité** tab sets, per sensitive source, whether its content may reach an online model, only the
+local model, or is refused. Activity tracking and screen time belong to the Memory settings.
+
+## Modèle d'embeddings
+
+La mémoire range ses souvenirs par le sens grâce à un petit modèle d'embeddings local (GGUF), choisi
+une fois pour toutes d'après le palier *détecté* (`apps/brain/src/memory/embedding/models.ts`, seul
+endroit où figurent ces modèles ; commits, SHA-256 et tailles dans `scripts/models.json`, groupe
+`embedding`) :
+
+| paliers | modèle | dimensions | taille | licence |
+|---|---|---|---|---|
+| `cpu-s`, `cpu-m`, `metal-s` | IBM Granite Embedding 278M multilingual Q8_0 | 768 | ≈ 0,30 Go | Apache-2.0 |
+| `metal-m`, `metal-l` | Qwen3-Embedding-0.6B Q8_0 | 1 024 | ≈ 0,64 Go | Apache-2.0 |
+
+Il tourne dans son propre processus `llm-worker` (environnement vide, sortie vérifiée, priorité
+basse `nice 10`), chargé à la première demande et déchargé après 120 s d'inactivité ; 2 fils sur
+batterie, sinon `min(4, max(1, cœurs physiques / 2))` ; Metal seulement sur Apple Silicon natif. Il
+apparaît dans la bibliothèque (`models.local.library`, `group: 'embedding'`) et ne se télécharge que
+sur demande (`models.local.download`, mêmes contrôles), dans `<modelsDir>/embedding/`. Sans lui, la
+mémoire cherche par les mots seulement.
+
+```sh
+node scripts/fetch-models.mjs <dossier> --embedding cpu-s
+IFA_EMBED_DIR=<dossier> pnpm --filter @ifa/brain test -- embedding   # essai réel (facultatif)
+```

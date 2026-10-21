@@ -5,7 +5,7 @@ use super::*;
 use crate::voice::output::Output;
 use ifa_voice::speaker::EMBEDDING_DIM;
 use ifa_voice::{Playback, Playing, Reference, Voiceprint};
-use serde_json::json;
+use serde_json::{json, Value};
 use std::collections::VecDeque;
 use std::sync::atomic::AtomicUsize;
 use std::time::Instant;
@@ -368,7 +368,6 @@ struct Seen {
     /// What the utterance hook answers (true: the core answered a card with it).
     answered: AtomicBool,
     stops: AtomicUsize,
-    greets: AtomicUsize,
 }
 
 impl Seen {
@@ -398,8 +397,7 @@ fn hub_retry(backend: Arc<Fake>, backoff_ms: [u64; 3]) -> (VoiceHub, Arc<Seen>) 
 
 fn hub_full(backend: Arc<Fake>, cfg: EnrollCfg, retry: MicRetryCfg) -> (VoiceHub, Arc<Seen>) {
     let seen = Arc::new(Seen::default());
-    let (a, b, c, d, e) = (
-        Arc::clone(&seen),
+    let (a, b, c, e) = (
         Arc::clone(&seen),
         Arc::clone(&seen),
         Arc::clone(&seen),
@@ -411,9 +409,6 @@ fn hub_full(backend: Arc<Fake>, cfg: EnrollCfg, retry: MicRetryCfg) -> (VoiceHub
         utterance: Box::new(move |u| {
             c.utterances.lock().unwrap().push(u);
             c.answered.load(Ordering::SeqCst)
-        }),
-        ready_to_greet: Box::new(move || {
-            d.greets.fetch_add(1, Ordering::SeqCst);
         }),
         stop_requested: Box::new(move || {
             e.stops.fetch_add(1, Ordering::SeqCst);
@@ -565,11 +560,6 @@ fn without_a_voiceprint_the_mic_is_never_touched() {
     std::thread::sleep(Duration::from_millis(200));
     assert_eq!(backend.opens(), 0);
     assert_eq!(backend.requests(), 0, "aucune fenêtre d'autorisation");
-    assert_eq!(
-        seen.greets.load(Ordering::SeqCst),
-        0,
-        "pas de salut sans voix"
-    );
     hub.shutdown();
 }
 
@@ -656,12 +646,12 @@ fn speech_is_rendered_on_the_engine_thread() {
 // --- commande et salut --------------------------------------------------------------------------
 
 #[test]
-fn owner_command_goes_to_the_brain_and_the_greeting_is_offered_once() {
+fn owner_command_goes_to_the_brain() {
     let backend = Fake::new(MicAuth::Authorized, true, true, Some(profile()));
     let tx = backend.feed();
     let (hub, seen) = hub(Arc::clone(&backend));
     hub.start();
-    assert!(eventually(|| seen.greets.load(Ordering::SeqCst) == 1));
+    assert!(eventually(|| hub.status().state == StateName::Idle));
     send(&tx, quiet(10));
     send(&tx, tone(40));
     send(&tx, quiet(20));
@@ -675,11 +665,91 @@ fn owner_command_goes_to_the_brain_and_the_greeting_is_offered_once() {
         lang: "fr".into(),
         score: 1.0
     }));
-    // Un redémarrage (nouvel essai du micro) ne salue pas une seconde fois.
+    hub.shutdown();
+}
+
+/// The brain greets (it knows the session and the setting): the core never speaks on its own
+/// at startup, nor after a mic retry.
+#[test]
+fn no_greeting_from_core() {
+    let backend = Fake::new(MicAuth::Authorized, true, true, Some(profile()));
+    let (hub, _seen) = hub(Arc::clone(&backend));
+    hub.start();
+    assert!(eventually(|| hub.status().state == StateName::Idle));
     hub.retry_mic().unwrap();
     assert!(eventually(|| backend.opens() == 2));
+    std::thread::sleep(Duration::from_millis(300));
+    assert_eq!(backend.plays.load(Ordering::SeqCst), 0);
+    hub.shutdown();
+}
+
+/// `listenAfter` reaches the engine: the window opens after the reply with an enrolled voice;
+/// without one, the reply is only spoken.
+#[test]
+fn listen_after_ignored_when_voice_off() {
+    let backend = Fake::new(MicAuth::Authorized, true, true, Some(profile()));
+    let (hub, seen) = hub(Arc::clone(&backend));
+    hub.start();
+    assert!(eventually(|| hub.status().state == StateName::Idle));
+    hub.say_then_listen("C'est fait ?", || true).unwrap();
+    assert!(eventually(|| seen
+        .voice()
+        .contains(&VoiceEventDto::AwaitingCommand)));
+    hub.shutdown();
+
+    let backend = Fake::new(MicAuth::NotDetermined, true, true, None);
+    let (hub, seen) = self::hub(Arc::clone(&backend));
+    hub.start();
+    assert!(eventually(|| seen
+        .voice()
+        .contains(&disabled(Reason::NotEnrolled))));
+    hub.say_then_listen("C'est fait ?", || true).unwrap();
+    assert!(eventually(|| backend.plays.load(Ordering::SeqCst) == 1));
     std::thread::sleep(Duration::from_millis(200));
-    assert_eq!(seen.greets.load(Ordering::SeqCst), 1);
+    assert!(!seen.voice().contains(&VoiceEventDto::AwaitingCommand));
+    assert_eq!(backend.opens(), 0);
+    hub.shutdown();
+}
+
+/// A short closed-set answer reaches the brain marked `unverified`; a command never is.
+#[test]
+fn unverified_answer_is_marked_for_the_brain() {
+    let backend = Fake::new(MicAuth::Authorized, true, true, Some(profile()));
+    let (hub, seen) = hub(Arc::clone(&backend));
+    hub.inner.on_event(VoiceEvent::UnverifiedAnswer {
+        text: "oui".into(),
+        lang: "fr".into(),
+    });
+    hub.inner.on_event(VoiceEvent::Utterance {
+        text: "quelle heure est-il ?".into(),
+        lang: "fr".into(),
+        score: 0.9,
+    });
+    let sent: Vec<Value> = seen
+        .utterances
+        .lock()
+        .unwrap()
+        .iter()
+        .map(|u| {
+            let mut v = serde_json::to_value(u).unwrap();
+            v.as_object_mut().unwrap().remove("at");
+            v
+        })
+        .collect();
+    assert_eq!(
+        sent,
+        vec![
+            json!({ "text": "oui", "lang": "fr", "unverified": true }),
+            json!({ "text": "quelle heure est-il ?", "lang": "fr" }),
+        ]
+    );
+    // The bubble gets its own kind for it.
+    let dto = seen.voice()[0].clone();
+    assert_eq!(
+        serde_json::to_value(&dto).unwrap(),
+        json!({ "kind": "unverifiedAnswer", "text": "oui", "lang": "fr" })
+    );
+    assert_eq!(voice_event_windows(&dto), [BUBBLE_WINDOW]);
     hub.shutdown();
 }
 
@@ -702,7 +772,11 @@ fn utterance_answered_by_the_core_is_not_shown() {
         .any(|e| matches!(e, VoiceEventDto::Utterance { .. })));
     // No listening start seen: the speech start is unknown (never an approval).
     assert_eq!(
-        seen.utterances.lock().unwrap()[0].verified.started_at(),
+        seen.utterances.lock().unwrap()[0]
+            .verified
+            .as_ref()
+            .unwrap()
+            .started_at(),
         None
     );
     // The speech start is the engine's last listening start, minus a margin.
@@ -712,6 +786,8 @@ fn utterance_answered_by_the_core_is_not_shown() {
     hub.inner.on_event(utterance("oui"));
     let started = seen.utterances.lock().unwrap()[1]
         .verified
+        .as_ref()
+        .unwrap()
         .started_at()
         .unwrap();
     assert!(started < before && started + Duration::from_millis(400) > after);
@@ -783,10 +859,6 @@ fn shortcuts_are_validated() {
 
 #[test]
 fn texts_come_from_fr_json() {
-    assert_eq!(
-        greeting_text(),
-        "Bonjour, qu'est-ce qu'on fait de beau aujourd'hui ?"
-    );
     let phrases = &fr().enroll.phrases;
     let commands = phrases
         .iter()
@@ -959,11 +1031,6 @@ fn enrollment_stores_a_calibrated_profile_and_listens_again() {
         "micro de l'enrôlement, puis celui du moteur"
     );
     assert!(!hub.status().enrolling);
-    assert_eq!(
-        seen.greets.load(Ordering::SeqCst),
-        0,
-        "pas de salut après l'enrôlement"
-    );
     assert_eq!(
         backend.auths.load(Ordering::SeqCst),
         0,

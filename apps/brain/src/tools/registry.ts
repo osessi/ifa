@@ -4,8 +4,15 @@ import { wrapUntrusted } from '../legba/untrusted.js';
 import { RemoteError } from '../rpc/server.js';
 import { getSetting } from '../settings/store.js';
 import { appsOpenTool } from './apps.js';
+import { automationCreateTool, automationDeleteTool, automationListTool, automationPauseTool } from './automations.js';
+import { calendarEventsTool } from './calendar.js';
 import { filesMoveTool, filesOpenTool, filesRevealTool, filesSearchTool, filesTrashTool } from './files.js';
 import { mediaControlTool, musicPlayTool } from './media.js';
+import { recapMuteTool, recapNowTool } from './recap.js';
+import { reminderChangeTool, reminderCreateTool, reminderDoneTool, reminderListTool } from './reminders.js';
+import { taskAddTool, taskDoneTool, taskListTool, taskRemoveTool } from './tasks.js';
+import { memoryTools } from './memory.js';
+import { screenTimeTool } from './screenTime.js';
 import { timeNowTool } from './time.js';
 import { ToolError, type SettingsReader, type ToolDeps, type ToolSpec } from './types.js';
 import { volumeTool } from './volume.js';
@@ -35,8 +42,49 @@ export interface ToolRegistry {
 export const TOOL_NAME_RE = /^[a-z][a-z0-9_]{0,63}$/;
 
 /**
- * Outils de l'étape 3, plus `computer_use` et `screen_look` avec `screen`. Aucun n'atteint l'OS
- * ni le réseau autrement que par `deps`.
+ * Names of every tool, known without building the registry (memory extraction looks for them).
+ * Includes the screen loop's internal `screen_credential`.
+ */
+export const TOOL_NAMES: readonly string[] = [
+  'apps_open',
+  'automation_create',
+  'automation_delete',
+  'automation_list',
+  'automation_pause',
+  'calendar_events',
+  'computer_use',
+  'files_move',
+  'files_open',
+  'files_reveal',
+  'files_search',
+  'files_trash',
+  'media_control',
+  'memory_forget',
+  'memory_remember',
+  'memory_search',
+  'music_play',
+  'recap_mute',
+  'recap_now',
+  'reminder_change',
+  'reminder_create',
+  'reminder_done',
+  'reminder_list',
+  'screen_credential',
+  'screen_look',
+  'screen_read',
+  'screen_time',
+  'system_volume',
+  'task_add',
+  'task_done',
+  'task_list',
+  'task_remove',
+  'time_now',
+  'weather_get',
+];
+
+/**
+ * Outils de l'étape 3, plus `computer_use` et `screen_look` avec `screen`, et ceux de la mémoire si
+ * `deps.memory`. Aucun n'atteint l'OS ni le réseau autrement que par `deps`.
  */
 export function createRegistry(deps: ToolDeps, screen?: ScreenToolDeps): ToolRegistry {
   let names: string[] = [];
@@ -44,20 +92,37 @@ export function createRegistry(deps: ToolDeps, screen?: ScreenToolDeps): ToolReg
     ...(screen ? screenTools(deps, screen, appsOpenTool(deps), () => names) : []),
     timeNowTool(deps),
     weatherTool(deps),
+    calendarEventsTool(deps),
     filesSearchTool(deps),
     filesOpenTool(deps),
     filesRevealTool(deps),
     filesTrashTool(deps),
     filesMoveTool(deps),
     appsOpenTool(deps),
+    automationCreateTool(deps),
+    automationListTool(deps),
+    automationPauseTool(deps),
+    automationDeleteTool(deps),
     volumeTool(deps),
     mediaControlTool(deps),
     musicPlayTool(deps),
+    recapMuteTool(deps),
+    recapNowTool(deps),
+    reminderCreateTool(deps),
+    reminderListTool(deps),
+    reminderChangeTool(deps),
+    reminderDoneTool(deps),
+    taskAddTool(deps),
+    taskListTool(deps),
+    taskDoneTool(deps),
+    taskRemoveTool(deps),
+    ...(deps.memory ? [...memoryTools(deps, deps.memory), screenTimeTool(deps, deps.memory)] : []),
   ].sort((a, b) => (a.name < b.name ? -1 : a.name > b.name ? 1 : 0));
   const byName = new Map<string, AnyToolSpec>();
   for (const tool of tools) {
     if (!TOOL_NAME_RE.test(tool.name)) throw new Error(`nom d'outil invalide : ${tool.name}`);
     if (byName.has(tool.name)) throw new Error(`outil en double : ${tool.name}`);
+    if (!TOOL_NAMES.includes(tool.name)) throw new Error(`tool missing from TOOL_NAMES: ${tool.name}`);
     byName.set(tool.name, tool);
   }
   names = tools.map((t) => t.name);

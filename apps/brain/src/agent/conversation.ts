@@ -16,12 +16,16 @@ export const HISTORY_WINDOW_MS = 10 * 60_000;
 /** Messages repris au plus. */
 export const HISTORY_MAX_MESSAGES = 20;
 
-export type Trigger = 'text' | 'voice' | 'shortcut';
+/** `schedule`: an automation the owner scheduled, run while the owner may be away. */
+/** `schedule`: an automation's turn; `event`: a turn or screen session started by an event. Neither has the owner. */
+export type Trigger = 'text' | 'voice' | 'shortcut' | 'schedule' | 'event';
 
 /** Message enregistré : le message et les drapeaux du tour au moment où il a été écrit. */
 export interface StoredMessage extends TaintFlags {
   message: ChatMessage;
   ts: number;
+  /** Not cleared for speech; absent: false when written, read back as stored. */
+  speechUnsafe?: boolean;
 }
 
 interface MessageRow {
@@ -29,13 +33,16 @@ interface MessageRow {
   content_json: string;
   tainted: number;
   local_only: number;
+  speech_unsafe: number;
 }
 
-/** Enregistre un message et avance `last_at` de la conversation, en une transaction. */
-export function appendMessage(db: Db, conversationId: string, stored: StoredMessage): void {
-  db.raw.transaction(() => {
-    db.raw
-      .prepare('INSERT INTO messages (conversation_id, ts, role, content_json, tainted, local_only) VALUES (?, ?, ?, ?, ?, ?)')
+/** Enregistre un message et avance `last_at` de la conversation, en une transaction ; rend l'id du message. */
+export function appendMessage(db: Db, conversationId: string, stored: StoredMessage): number {
+  return db.raw.transaction(() => {
+    const { lastInsertRowid } = db.raw
+      .prepare(
+        'INSERT INTO messages (conversation_id, ts, role, content_json, tainted, local_only, speech_unsafe) VALUES (?, ?, ?, ?, ?, ?, ?)',
+      )
       .run(
         conversationId,
         stored.ts,
@@ -43,8 +50,18 @@ export function appendMessage(db: Db, conversationId: string, stored: StoredMess
         JSON.stringify(withoutImages(stored.message)),
         stored.tainted ? 1 : 0,
         stored.localOnly ? 1 : 0,
+        stored.speechUnsafe ? 1 : 0,
       );
     db.raw.prepare('UPDATE conversations SET last_at = MAX(last_at, ?) WHERE id = ?').run(stored.ts, conversationId);
+    return Number(lastInsertRowid);
+  })();
+}
+
+/** The memories auto recall put into stored message `messageId` (see `stripForgottenRecalls`). */
+export function recordRecalls(db: Db, messageId: number, items: { kind: string; id: string; line: string }[]): void {
+  const insert = db.raw.prepare('INSERT OR IGNORE INTO message_recalls (message_id, kind, ref_id, line) VALUES (?, ?, ?, ?)');
+  db.raw.transaction(() => {
+    for (const r of items) insert.run(messageId, r.kind, r.id, r.line);
   })();
 }
 
@@ -69,7 +86,11 @@ export function recentHistory(db: Db, conversationId: string, now: number): Stor
   if (!conv || !isFresh(conv.last_at, now)) return null;
   const rows = db.raw
     .prepare(
-      'SELECT ts, content_json, tainted, local_only FROM messages WHERE conversation_id = ? ORDER BY id DESC LIMIT ?',
+      // A turn being forgotten (grace period) leaves the history at once.
+      `SELECT ts, content_json, tainted, local_only, speech_unsafe FROM messages m WHERE conversation_id = ?
+         AND NOT EXISTS (SELECT 1 FROM episodes e WHERE e.conversation_id = m.conversation_id AND e.forget_at IS NOT NULL
+           AND m.id BETWEEN e.first_message_id AND e.last_message_id)
+       ORDER BY id DESC LIMIT ?`,
     )
     .all(conversationId, HISTORY_MAX_MESSAGES) as MessageRow[];
   const stored = rows.reverse().flatMap((row): StoredMessage[] => {
@@ -80,6 +101,7 @@ export function recentHistory(db: Db, conversationId: string, now: number): Stor
           ts: row.ts,
           tainted: row.tainted !== 0,
           localOnly: row.local_only !== 0,
+          speechUnsafe: row.speech_unsafe !== 0,
         },
       ];
     } catch {
@@ -91,15 +113,21 @@ export function recentHistory(db: Db, conversationId: string, now: number): Stor
 
 /**
  * Conversation du tour : celle demandée (ou, sans identifiant, la plus récente) si elle est
- * encore ouverte, avec son historique ; sinon une nouvelle conversation.
+ * encore ouverte, avec son historique ; sinon une nouvelle conversation. An automation's turn always starts its own
+ * conversation, and the owner's turns never resume one.
  */
 export function openConversation(
   db: Db,
   opts: { conversationId?: string; trigger: Trigger; now: number },
 ): { id: string; history: StoredMessage[] } {
+  if (opts.trigger === 'schedule') return { id: createConversation(db, opts.trigger, opts.now), history: [] };
   const id =
     opts.conversationId ??
-    (db.raw.prepare('SELECT id FROM conversations ORDER BY last_at DESC, rowid DESC LIMIT 1').get() as { id: string } | undefined)?.id;
+    (
+      db.raw.prepare("SELECT id FROM conversations WHERE trigger != 'schedule' ORDER BY last_at DESC, rowid DESC LIMIT 1").get() as
+        | { id: string }
+        | undefined
+    )?.id;
   if (id !== undefined) {
     const history = recentHistory(db, id, opts.now);
     if (history) return { id, history };

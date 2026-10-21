@@ -89,34 +89,62 @@ interface OrbProps {
   hint: string;
   onDragStart: () => void;
   onContextMenu: () => void;
+  /** Round button at the orb's edge (shown on hover) opening the daily panel. */
+  panelLabel: string;
+  onOpenPanel: () => void;
+  /** Ringing reminders, shown as a badge on that button (always visible when > 0). */
+  badge: number;
 }
 
 /** The orb: a draggable transparent canvas. Renders on demand unless the state is active. */
-export function Orb({ state, label, hint, onDragStart, onContextMenu }: OrbProps) {
+export function Orb({
+  state,
+  label,
+  hint,
+  onDragStart,
+  onContextMenu,
+  panelLabel,
+  onOpenPanel,
+  badge,
+}: OrbProps) {
   return (
-    <div
-      className="orb"
-      role="img"
-      aria-label={label}
-      title={`${label}\n${hint}`}
-      data-orb-state={state}
-      onMouseDown={(e) => {
-        if (e.button === 0) onDragStart();
-      }}
-      onContextMenu={(e) => {
-        e.preventDefault();
-        onContextMenu();
-      }}
-    >
-      <Canvas
-        frameloop={ANIMATED_STATES.has(state) ? 'always' : 'demand'}
-        dpr={[1, 2]}
-        gl={{ alpha: true, antialias: true }}
-        camera={{ position: [0, 0, 3.4], fov: 40 }}
-        style={{ background: 'transparent', pointerEvents: 'none' }}
+    <div className="orb-wrap">
+      <div
+        className="orb"
+        role="img"
+        aria-label={label}
+        title={`${label}\n${hint}`}
+        data-orb-state={state}
+        onMouseDown={(e) => {
+          if (e.button === 0) onDragStart();
+        }}
+        onContextMenu={(e) => {
+          e.preventDefault();
+          onContextMenu();
+        }}
       >
-        <Sphere state={state} />
-      </Canvas>
+        <Canvas
+          frameloop={ANIMATED_STATES.has(state) ? 'always' : 'demand'}
+          dpr={[1, 2]}
+          gl={{ alpha: true, antialias: true }}
+          camera={{ position: [0, 0, 3.4], fov: 40 }}
+          style={{ background: 'transparent', pointerEvents: 'none' }}
+        >
+          <Sphere state={state} />
+        </Canvas>
+      </div>
+      <button
+        type="button"
+        className="orb-panel-btn"
+        data-badge={badge > 0}
+        aria-label={badge > 0 ? `${panelLabel} (${badge})` : panelLabel}
+        title={panelLabel}
+        // Not a drag of the orb.
+        onMouseDown={(e) => e.stopPropagation()}
+        onClick={onOpenPanel}
+      >
+        {badge > 0 ? (badge > 9 ? '9+' : badge) : '≡'}
+      </button>
     </div>
   );
 }

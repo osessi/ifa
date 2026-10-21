@@ -1,12 +1,13 @@
 import { spawn, type ChildProcessWithoutNullStreams } from 'node:child_process';
+import { setPriority as osSetPriority } from 'node:os';
 import { dirname } from 'node:path';
 import type { Readable } from 'node:stream';
 import { fileURLToPath } from 'node:url';
 import type { ChatHistoryItem } from 'node-llama-cpp';
 import { z } from 'zod';
 import { log } from '../../log.js';
-import { BackendCrashError, type ChatLike, type ChatResponse, type GenerateOptions, type LlamaBackend, type LoadedModel } from './backend.js';
-import type { GenerateResult, WorkerMessage, WorkerRequest } from './worker-protocol.js';
+import { BackendCrashError, type ChatLike, type ChatResponse, type GenerateOptions, type LlamaBackend, type LoadedEmbedding, type LoadedModel } from './backend.js';
+import { EMBED_MAX_CHARS, EMBED_MAX_TEXTS, decodeVector, type GenerateResult, type WorkerMessage, type WorkerRequest } from './worker-protocol.js';
 
 declare const __IFA_BUNDLED__: boolean | undefined;
 
@@ -76,6 +77,10 @@ export interface WorkerOptions {
   generateTimeoutMs?: number;
   /** Délai laissé au processus pour s'arrêter après une annulation (défaut 5 s), sinon il est tué. */
   cancelGraceMs?: number;
+  /** Run the process at nice 10 (background work such as embeddings). */
+  lowPriority?: boolean;
+  /** Default `os.setPriority` (tests: recorded). */
+  setPriority?: (pid: number, priority: number) => void;
 }
 
 function defaultLaunch(): { args: string[]; cwd: string } {
@@ -92,7 +97,11 @@ function defaultLaunch(): { args: string[]; cwd: string } {
 }
 
 /** Requête sans identifiant (distribué sur l'union). */
-type RequestBody = WorkerRequest extends infer R ? (R extends { op: 'load' | 'generate' | 'dispose' } ? Omit<R, 'id'> : never) : never;
+type RequestBody = WorkerRequest extends infer R ? (R extends { op: 'load' | 'generate' | 'dispose' | 'load_embedding' | 'embed' } ? Omit<R, 'id'> : never) : never;
+
+type ProcessOptions = Required<Omit<WorkerOptions, 'command' | 'args' | 'cwd'>> & { command: string; args: string[]; cwd: string };
+
+const embedResultSchema = z.object({ vectors: z.array(z.string().max(WORKER_MAX_LINE_BYTES)) }).strict();
 
 interface Pending {
   resolve(value: unknown): void;
@@ -108,9 +117,16 @@ class WorkerProcess {
   private dead: BackendCrashError | null = null;
   readonly exited: Promise<void>;
 
-  constructor(private readonly opts: Required<Omit<WorkerOptions, 'command' | 'args' | 'cwd'>> & { command: string; args: string[]; cwd: string }) {
+  constructor(private readonly opts: ProcessOptions) {
     // Environnement vide : aucun secret, aucune variable du cerveau.
     this.child = spawn(opts.command, opts.args, { cwd: opts.cwd, env: {}, stdio: ['pipe', 'pipe', 'pipe'] });
+    if (opts.lowPriority && this.child.pid !== undefined) {
+      try {
+        opts.setPriority(this.child.pid, 10);
+      } catch {
+        // Normal priority then: still works, only less polite.
+      }
+    }
     this.exited = new Promise((resolve) => {
       this.child.once('exit', (code, signal) => {
         this.fail(new BackendCrashError(`processus du modèle local arrêté (${signal ?? code})`));
@@ -252,8 +268,41 @@ export function workerBackend(options: WorkerOptions = {}): LlamaBackend {
     loadTimeoutMs: options.loadTimeoutMs ?? 120_000,
     generateTimeoutMs: options.generateTimeoutMs ?? 120_000,
     cancelGraceMs: options.cancelGraceMs ?? 5_000,
+    lowPriority: options.lowPriority ?? false,
+    setPriority: options.setPriority ?? osSetPriority,
   };
   return {
+    async loadEmbedding(loadOptions): Promise<LoadedEmbedding> {
+      const worker = new WorkerProcess(opts);
+      try {
+        await worker.call({ op: 'load_embedding', options: loadOptions }, opts.loadTimeoutMs);
+      } catch (e) {
+        await worker.dispose();
+        throw e;
+      }
+      return {
+        async embed(texts, signal) {
+          if (texts.length === 0) return [];
+          if (texts.length > EMBED_MAX_TEXTS || texts.some((t) => t.length > EMBED_MAX_CHARS)) {
+            throw new RangeError(`embed: at most ${EMBED_MAX_TEXTS} texts of ${EMBED_MAX_CHARS} characters`);
+          }
+          const raw = await worker.call({ op: 'embed', texts }, opts.generateTimeoutMs, signal);
+          const parsed = embedResultSchema.safeParse(raw);
+          const vectors = parsed.success ? parsed.data.vectors.map(decodeVector) : [];
+          const dim = vectors[0]?.length ?? 0;
+          const valid =
+            vectors.length === texts.length && dim > 0 && vectors.every((v) => v !== null && v.length === dim && v.every(Number.isFinite));
+          if (!valid) {
+            worker.violation('vecteurs non conformes');
+            throw new BackendCrashError('vecteurs du modèle local non conformes');
+          }
+          return vectors as Float32Array[];
+        },
+        dispose: () => worker.dispose(),
+        alive: () => worker.alive,
+        deathCounts: () => worker.deathCounts,
+      };
+    },
     async load(loadOptions): Promise<LoadedModel> {
       const worker = new WorkerProcess(opts);
       try {

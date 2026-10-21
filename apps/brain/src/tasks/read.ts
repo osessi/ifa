@@ -247,7 +247,7 @@ export async function readList(req: ReadRequest, deps: ReadDeps): Promise<ReadRe
       const verdict = await gate({ turnId, callId: 'read_start', spec: deps.appsOpen, input, trigger: req.trigger, tainted: false }, gateDeps);
       if (stopped()) return cutShort();
       if (verdict.verdict !== 'run') return unavailable('refused');
-      await deps.appsOpen.run(input, { turnId, callId: 'read_start', signal: stop.signal });
+      await deps.appsOpen.run(input, { turnId, callId: 'read_start', signal: stop.signal, taint: { tainted: false, localOnly }, conversationId: '' });
     }
 
     // Wait for the list (or a sign-in screen).

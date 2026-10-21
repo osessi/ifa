@@ -31,6 +31,8 @@ const ctx = () => ({
   callId: 'c1',
   signal: new AbortController().signal,
   trigger: 'voice' as const,
+  taint: { tainted: false, localOnly: false },
+  conversationId: 'conv',
 });
 const methods = (h: ScreenHarness) => h.core.calls.map((c) => c.method);
 const afterStart = (h: ScreenHarness) => methods(h).slice(methods(h).indexOf('screen.session.start') + 1);

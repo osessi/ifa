@@ -8,8 +8,47 @@ import {
   localLibraryEntrySchema,
   tierIdSchema,
 } from './models.js';
+import {
+  AUTOMATIONS_MAX,
+  automationSchema,
+  dailyEventSchema,
+  dailyIdSchema as dailyId,
+  dailyTitleSchema as dailyTitle,
+  epochMsSchema as epochMs,
+  dailyTaskSchema,
+  panelSnapshotSchema,
+  prealertMinSchema,
+  recapSchema,
+  recurrenceSchema,
+  reminderChannelSchema,
+  reminderSchema,
+  taskNotesSchema,
+  taskStatusSchema,
+} from './daily.js';
+import {
+  activitySessionSchema,
+  episodeRecordSchema,
+  entityRecordSchema,
+  factRecordSchema,
+  forgetReportSchema,
+  forgetTargetSchema,
+  graphEdgeSchema,
+  graphNodeSchema,
+  memoryChangedSchema,
+  memoryPressureSchema,
+  memoryGraphParamsSchema,
+  memoryHitSchema,
+  memoryItemKindSchema,
+  memoryListParamsSchema,
+  memoryRecordSchema,
+  memorySearchParamsSchema,
+  memoryStatsSchema,
+  memoryUpdateParamsSchema,
+  mergeCandidateSchema,
+} from './memory.js';
 
 const noParams = z.object({}).strict().optional();
+const okBool = z.object({ ok: z.boolean() });
 
 /**
  * Longest `voice.utterance` text the brain accepts. The core already caps every transcript
@@ -136,9 +175,208 @@ export const methods = {
         text: z.string().max(MAX_UTTERANCE_CHARS),
         lang: z.string().min(1).max(16),
         at: z.number().int().nonnegative(),
+        /**
+         * A short closed-set answer (« oui », « c'est fait », « plus tard »…) given after Ifa's
+         * own question, too short for the voiceprint to check. The brain may use it only for the
+         * pending reminder's own actions, never as a command.
+         */
+        unverified: z.boolean().optional(),
       })
       .strict(),
     result: z.null(),
+  },
+  'reminders.list': {
+    params: z.object({ status: z.enum(['active', 'done', 'all']), limit: z.number().int().min(1).max(200) }),
+    result: z.object({ items: z.array(reminderSchema).max(200) }),
+  },
+  'reminders.create': {
+    params: z.object({
+      title: dailyTitle,
+      at: epochMs,
+      prealertMin: prealertMinSchema.optional(),
+      channel: reminderChannelSchema.optional(),
+      recurrence: recurrenceSchema.optional(),
+    }),
+    result: z.object({ id: dailyId }),
+  },
+  'reminders.act': {
+    params: z
+      .object({
+        id: dailyId,
+        action: z.enum(['done', 'snooze', 'cancel', 'reschedule']),
+        minutes: z.number().int().min(1).max(10080).optional(),
+        at: epochMs.optional(),
+      })
+      .refine((p) => p.action !== 'snooze' || p.minutes !== undefined, {
+        message: 'snooze requires minutes',
+        path: ['minutes'],
+      })
+      .refine((p) => p.action !== 'reschedule' || p.at !== undefined, {
+        message: 'reschedule requires at',
+        path: ['at'],
+      }),
+    result: okBool,
+  },
+  'tasks.list': {
+    params: z.object({ status: z.enum(['open', 'done', 'all']) }),
+    // shortcut: no paging, at most 100 items; add a cursor if the panel ever needs more.
+    result: z.object({ items: z.array(dailyTaskSchema).max(100) }),
+  },
+  'tasks.add': {
+    params: z.object({ title: dailyTitle, dueAt: epochMs.optional(), notes: taskNotesSchema.optional() }),
+    result: z.object({ id: dailyId }),
+  },
+  'tasks.update': {
+    params: z.object({
+      id: dailyId,
+      title: dailyTitle.optional(),
+      dueAt: epochMs.nullable().optional(),
+      notes: taskNotesSchema.nullable().optional(),
+      status: taskStatusSchema.optional(),
+    }),
+    result: okBool,
+  },
+  'tasks.remove': {
+    params: z.object({ id: dailyId }),
+    result: okBool,
+  },
+  'panel.snapshot': {
+    params: noParams,
+    result: panelSnapshotSchema,
+  },
+  'recap.get': {
+    params: z.object({ id: dailyId.optional() }).optional(),
+    result: z.object({ recap: recapSchema.nullable() }),
+  },
+  'recap.run': {
+    params: noParams,
+    result: z.object({ id: dailyId }),
+  },
+  'recap.feedback': {
+    params: z.object({ recapId: dailyId, entryId: dailyId, mute: z.enum(['sender', 'category', 'source']) }),
+    result: okBool,
+  },
+  'notify.dnd': {
+    params: z.object({ until: epochMs.nullable() }),
+    result: z.object({ ok: z.literal(true) }),
+  },
+  /** Automations for the panel (not in `panel.snapshot`, which keeps its size budget). */
+  'automations.list': {
+    params: noParams,
+    result: z.object({ items: z.array(automationSchema).max(AUTOMATIONS_MAX) }),
+  },
+  /** The owner's panel or card button; `run_now` starts an owner turn with the automation's words. */
+  'automations.act': {
+    params: z.object({ id: dailyId, action: z.enum(['pause', 'resume', 'delete', 'run_now']) }),
+    result: okBool,
+  },
+  // Memory (step 7). Lists are paginated: one message stays under 1 MB.
+  'memory.search': {
+    params: memorySearchParamsSchema,
+    result: z.object({
+      hits: z.array(memoryHitSchema),
+      range: z.object({ from: z.number().int(), to: z.number().int() }).nullable(),
+      mode: z.enum(['hybrid', 'fts_only']),
+    }),
+  },
+  'memory.list': {
+    params: memoryListParamsSchema,
+    result: z.object({ items: z.array(memoryRecordSchema), next: z.string().nullable() }),
+  },
+  'memory.get': {
+    params: z.object({ kind: memoryItemKindSchema, id: z.string().min(1).max(200) }).strict(),
+    result: z.object({
+      record: memoryRecordSchema,
+      facts: z.array(factRecordSchema),
+      episodes: z.array(episodeRecordSchema),
+      entities: z.array(entityRecordSchema),
+    }),
+  },
+  'memory.update': {
+    params: memoryUpdateParamsSchema,
+    result: z.object({ ok: z.literal(true) }),
+  },
+  /** Immediate hard delete (the unlocked memory window); the agent tool goes through undo. */
+  'memory.forget': {
+    params: z.object({ targets: z.array(forgetTargetSchema).min(1).max(500) }).strict(),
+    result: forgetReportSchema,
+  },
+  'memory.pin': {
+    params: z
+      .object({ kind: memoryItemKindSchema, id: z.string().min(1).max(200), pinned: z.boolean() })
+      .strict(),
+    result: z.object({ ok: z.boolean() }),
+  },
+  'memory.merges': {
+    params: noParams,
+    result: z.object({ candidates: z.array(mergeCandidateSchema) }),
+  },
+  'memory.merge': {
+    params: z
+      .object({
+        candidateId: z.number().int(),
+        decision: z.enum(['merge', 'reject']),
+        keep: z.enum(['a', 'b']).optional(),
+      })
+      .strict(),
+    result: z.object({ ok: z.boolean() }),
+  },
+  'memory.export': {
+    params: z
+      .object({
+        path: z.string().min(1).max(4096),
+        includeActivity: z.boolean(),
+        /** How the core authorised it (fresh biometric), recorded in the audit log. */
+        authorization: z.literal('biometric').optional(),
+      })
+      .strict(),
+    result: z.object({
+      counts: z.object({
+        episodes: z.number().int().nonnegative(),
+        facts: z.number().int().nonnegative(),
+        entities: z.number().int().nonnegative(),
+        summaries: z.number().int().nonnegative(),
+        activity: z.number().int().nonnegative(),
+      }),
+    }),
+  },
+  /** Screen time per range (the memory window's days, local midnights computed by the window); activity is local-only. */
+  'memory.screen_time': {
+    params: z
+      .object({
+        ranges: z
+          .array(
+            z
+              .object({ from: z.number().int().nonnegative(), to: z.number().int().nonnegative() })
+              .strict()
+              .refine((r) => r.from < r.to, { message: 'expected from < to' }),
+          )
+          .min(1)
+          .max(62),
+      })
+      .strict(),
+    result: z.object({
+      days: z.array(
+        z.object({
+          from: z.number().int(),
+          to: z.number().int(),
+          totalMinutes: z.number().nonnegative(),
+          apps: z.array(z.object({ app: z.string(), bundleId: z.string(), minutes: z.number().nonnegative() })),
+        }),
+      ),
+    }),
+  },
+  'memory.graph': {
+    params: memoryGraphParamsSchema,
+    result: z.object({
+      nodes: z.array(graphNodeSchema),
+      edges: z.array(graphEdgeSchema),
+      next: z.string().nullable(),
+    }),
+  },
+  'memory.stats': {
+    params: noParams,
+    result: memoryStatsSchema,
   },
 } as const;
 
@@ -146,6 +384,18 @@ export const methods = {
 export const notifications = {
   'secrets.changed': {
     params: z.object({ name: z.string().min(1) }),
+  },
+  /** Power and session events, so the brain reconciles reminders and greets. */
+  'system.power': {
+    params: z.object({ state: z.enum(['launch', 'sleep', 'wake', 'lock', 'unlock']), at: epochMs }),
+  },
+  /** The system time zone changed (IANA name): the brain adopts it and reconciles reminders. */
+  'system.timezone': {
+    params: z.object({ tz: z.string().regex(/^[A-Za-z0-9_+\-]+(\/[A-Za-z0-9_+\-]+)*$/).max(64), at: epochMs }),
+  },
+  /** Closed app/window sessions from the core's activity tracker (local-only data). */
+  'activity.sessions': {
+    params: z.object({ sessions: z.array(activitySessionSchema).min(1).max(100) }).strict(),
   },
   /** The screen session was interrupted (the owner moved the mouse, or pressed Stop). */
   'screen.interrupted': {
@@ -182,7 +432,8 @@ export type NotificationName = keyof typeof notifications;
 export const brainNotifications = {
   /** Texte que le cœur lit à voix haute. */
   'voice.reply': {
-    params: z.object({ text: z.string().max(MAX_REPLY_CHARS) }).strict(),
+    // `listenAfter`: open the microphone for a short follow-up once speech ends.
+    params: z.object({ text: z.string().max(MAX_REPLY_CHARS), listenAfter: z.boolean().optional() }).strict(),
   },
   /** Événement d'un tour de l'agent, toujours avec l'identifiant du tour. */
   'agent.event': {
@@ -191,6 +442,18 @@ export const brainNotifications = {
   /** Avancement d'un téléchargement de modèle local (relayé à l'interface). */
   'models.local.progress': {
     params: localDownloadProgressSchema,
+  },
+  /** Reminder alerts, panel changes, do-not-disturb and recap readiness. */
+  'daily.event': {
+    params: dailyEventSchema,
+  },
+  /** Memory items changed (step 8 refreshes the graph). */
+  'memory.changed': {
+    params: memoryChangedSchema,
+  },
+  /** Storage is short: the owner is asked to free space (numbers only, text from i18n). */
+  'memory.pressure': {
+    params: memoryPressureSchema,
   },
 } as const;
 

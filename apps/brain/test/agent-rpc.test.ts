@@ -199,11 +199,11 @@ describe('agent RPC', () => {
   it('done_listener_receives_turn', async () => {
     const b = brain({ cloud: { [DEEPSEEK]: new FakeModel([say('Voilà.')]) } });
     await ready(b);
-    const seen: [string, string, string][] = [];
-    b.ctx.agent!.onDone((turnId, text, trigger) => seen.push([turnId, text, trigger]));
+    const seen: [string, string, string, boolean][] = [];
+    b.ctx.agent!.onDone((turnId, text, trigger, speechUnsafe) => seen.push([turnId, text, trigger, speechUnsafe]));
     const { turnId } = (await b.call('agent.ask', { text: 'vas-y', trigger: 'voice' })).result;
     await until(finished(b, turnId), 'fin du tour');
-    expect(seen).toEqual([[turnId, 'Voilà.', 'voice']]);
+    expect(seen).toEqual([[turnId, 'Voilà.', 'voice', false]]);
   });
 
   it('roles_change_rebuilds_clients', async () => {
@@ -234,6 +234,19 @@ describe('agent RPC', () => {
     await until(finished(b, t2), 'fin du tour');
     expect(asked()).toBeGreaterThan(before);
     expect(ofTurn(b, t2).at(-1)).toMatchObject({ kind: 'done', text: 'Deux.' });
+  });
+
+  it('system_timezone_sets_the_process_zone', async () => {
+    const b = brain({ cloud: {} });
+    await ready(b);
+    const before = process.env.TZ;
+    try {
+      b.input.write(JSON.stringify({ jsonrpc: '2.0', method: 'system.timezone', params: { tz: 'Asia/Tokyo', at: 1 } }) + '\n');
+      await until(() => process.env.TZ === 'Asia/Tokyo', 'zone adopted');
+    } finally {
+      if (before === undefined) delete process.env.TZ;
+      else process.env.TZ = before;
+    }
   });
 
   it('turn_failure_becomes_error_event', async () => {
@@ -448,6 +461,7 @@ describe('agent RPC', () => {
       expect(ctx.agent).not.toBeNull();
     } finally {
       stderr.mockRestore();
+      ctx.daily?.close();
       await ctx.agent?.close();
       ctx.db?.close();
     }
