@@ -1,3 +1,4 @@
+import type { JobRegistry } from '../daily/feed.js';
 import { z } from 'zod';
 import { ScreenErrorCode, type AgentEventMessage, type ScreenAction } from '@ifa/protocol';
 import { AGENT_ERRORS_FR, AGENT_VOICE_ERRORS_FR, TOOL_REFUSALS_FR } from '../agent/prompts.fr.js';
@@ -34,6 +35,7 @@ import { perceive, type StepHeader } from './perceive.js';
 import {
   IMAGE_REMOVED_FR,
   SCREEN_FR,
+  SCREEN_JOB_LABEL_FR,
   SCREEN_LOOK_PROMPT_FR,
   SCREEN_RESULT_FR,
   SCREEN_STEP_SUMMARY_FR,
@@ -87,6 +89,8 @@ export interface ScreenDeps {
   localOnlySources: () => string[];
   /** Owner's per-source choice: sensitive apps sent to the core, refused and local sources. */
   policyOf: PolicyOf;
+  /** The panel's running jobs (step 6): a run no owner started shows a fixed label there. */
+  jobs?: Pick<JobRegistry, 'start'>;
   /** Standing grants of the core (step 5), asked on a turn no owner started; absent: none. */
   standing?: StandingGrant;
   /** The owner's presence, for an unattended read-only read (`unattendedReadVerdict`); step 5 wires it. Absent: refused. */
@@ -254,6 +258,8 @@ export async function runScreenTask(task: ScreenTask, deps: ScreenDeps): Promise
   const pre = await preflight(deps, (task.localOnly ?? false) || startLocal);
   if (!pre.ok) return { status: pre.status, summary: pre.summary, steps: 0, costUsd: null, error: pre.error };
   const { keyPresent, taint } = pre;
+  // Fixed label, never the goal nor screen text: the recap tells finished jobs as Ifa's own words.
+  const job = ownerAbsent(task.trigger) ? (deps.jobs?.start('screen_task', SCREEN_JOB_LABEL_FR) ?? null) : null;
   const settings = deps.settings;
   const max = maxSteps(settings);
   const cap = taskCap(settings);
@@ -388,6 +394,7 @@ export async function runScreenTask(task: ScreenTask, deps: ScreenDeps): Promise
       }
     }
   } finally {
+    job?.end();
     clearTimeout(deadline);
     task.signal.removeEventListener('abort', onAbort);
     unwatch();

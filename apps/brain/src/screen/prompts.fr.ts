@@ -115,3 +115,6 @@ export const SCREEN_READ_FR = {
   front: 'la fenêtre au premier plan',
   unknown_app: 'Je ne sais lire que Gmail, WhatsApp et Google Agenda ; sinon, ouvrez la fenêtre et demandez-moi de la lire.',
 } as const;
+
+/** Panel job of a screen task no owner started (fixed: never the goal nor screen text). */
+export const SCREEN_JOB_LABEL_FR = 'Contrôle de l’écran';

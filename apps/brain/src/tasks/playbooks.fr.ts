@@ -23,6 +23,8 @@ export const PLAYBOOKS_FR: Record<CatalogId, string> = {
 /** Reader texts (model-free list reads): the announce bubble and why a read could not happen. */
 export const READ_FR = {
   announce: (label: string) => `Je lis ${label}… — bougez la souris pour arrêter`,
+  /** Panel job of a read no owner started: the catalog name only. */
+  job: (label: string | null) => (label ? `Lecture de ${label}` : 'Lecture de l’écran'),
   unavailable: {
     not_signed_in: (label: string) => `${label} n’est pas connecté sur cet ordinateur : connectez-vous, puis redemandez-moi.`,
     interrupted: (label: string) => `J’ai arrêté de lire ${label} : vous avez repris la main.`,

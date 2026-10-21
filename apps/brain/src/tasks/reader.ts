@@ -57,7 +57,7 @@ export class TaskReader implements ScreenReader {
     if (deps.settings.get('tasks.recap_screen') === 'off') throw new ReadUnavailable('off');
     const app = catalogApp(id)!;
     const req = { app, since, pages: RECAP_PAGES, trigger: 'schedule', announceFr: READ_FR.announce(app.labelFr), signal } as const;
-    const res = await this.readFor(req, false);
+    const res = await this.readFor(req, false, { job: false });
     if (res.status !== 'ok') throw new ReadUnavailable(res.reason);
     // Items are routed by their source: the strictest one seen on screen. A local-only read whose
     // strictest source is still online cannot be routed local, so it is dropped (fail closed).
@@ -66,15 +66,20 @@ export class TaskReader implements ScreenReader {
     return source === app.source ? res.items : res.items.map((i) => ({ ...i, sourceId: source }));
   }
 
-  /** Queued read; `owner`: the owner asked for it (it goes first and stops a scheduled read). */
-  async readFor(req: ReadRequest, owner: boolean): Promise<ReadResult> {
+  /**
+   * Queued read; `owner`: the owner asked for it (it goes first and stops a scheduled read). A read no owner started
+   * shows a panel job with the catalog name (`job: false`: the recap's reads, already the recap's job).
+   */
+  async readFor(req: ReadRequest, owner: boolean, opts: { job?: boolean } = {}): Promise<ReadResult> {
     const deps = this.#need();
     const stop = await this.#acquire(owner, req.signal);
     if (!(stop instanceof AbortController)) return { status: 'unavailable', reason: stop };
+    const job = opts.job !== false && !isOwnerTrigger(req.trigger) ? (deps.jobs?.start('screen_task', READ_FR.job(req.app?.labelFr ?? null)) ?? null) : null;
     try {
       const app = req.app?.id === 'whatsapp' ? await this.#whatsapp(req.app, deps) : req.app;
       return await readList({ ...req, app, signal: AbortSignal.any([req.signal, stop.signal]) }, deps);
     } finally {
+      job?.end();
       this.#active = null;
       this.#next();
     }

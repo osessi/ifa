@@ -241,6 +241,7 @@ export class AgentService {
       localOnlySources: () => loadLocalOnlySources(this.db),
       policyOf: settingsPolicyOf(this.settings),
       reader: this.screenReader,
+      ...(opts.daily ? { jobs: opts.daily.jobs } : {}),
       // Explicit: a screen action on an automation's turn is never pre-approved by the brain.
       standing: opts.standing ?? (async () => 'none'),
     });

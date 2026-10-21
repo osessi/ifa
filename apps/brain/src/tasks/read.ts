@@ -75,7 +75,7 @@ export type ReadResult =
     }
   | { status: 'unavailable'; reason: 'not_signed_in' | 'interrupted' | 'busy' | 'no_permission' | 'refused' | 'error' };
 
-export type ReadDeps = Pick<ScreenDeps, 'core' | 'db' | 'broker' | 'emit' | 'settings' | 'interrupts' | 'policy' | 'appsOpen' | 'policyOf' | 'now'> & {
+export type ReadDeps = Pick<ScreenDeps, 'core' | 'db' | 'broker' | 'emit' | 'settings' | 'interrupts' | 'policy' | 'appsOpen' | 'policyOf' | 'now' | 'jobs'> & {
   timeZone: () => string;
 };
 

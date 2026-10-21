@@ -49,7 +49,34 @@ const SEARCH: FakeScreenOptions = {
   },
 };
 
+/** Jobs registered for the panel: label and whether it ended. */
+const jobsOf = (h: Setup) => {
+  const jobs: { kind: string; label: string; ended: boolean }[] = [];
+  h.deps.jobs = {
+    start: (kind, label) => {
+      const j = { kind, label, ended: false };
+      jobs.push(j);
+      return { id: String(jobs.length), update: () => {}, end: () => void (j.ended = true) };
+    },
+  };
+  return jobs;
+};
+
 describe('runScreenTask', () => {
+  it('job_label_is_catalog_label', async () => {
+    const goal = 'réponds « Code 4821 » à Koffi';
+    const h = setup([step({ kind: 'done', summary: 'ok' })], SEARCH);
+    const jobs = jobsOf(h);
+    await h.run({ trigger: 'schedule', goal });
+    // A fixed label, never the goal nor screen text: the recap tells finished jobs as Ifa's own words.
+    expect(jobs).toEqual([{ kind: 'screen_task', label: 'Contrôle de l’écran', ended: true }]);
+    // The owner's own task is already their turn's job.
+    const owner = setup([step({ kind: 'done', summary: 'ok' })], SEARCH);
+    const none = jobsOf(owner);
+    await owner.run({ trigger: 'voice', goal });
+    expect(none).toEqual([]);
+  });
+
   it('search_flow_completes', async () => {
     const h = setup(
       [

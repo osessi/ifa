@@ -4,6 +4,7 @@ import type { Db } from '../src/db/open.js';
 import { RemoteError } from '../src/rpc/server.js';
 import { screenReadTool, screenTools } from '../src/screen/tools.js';
 import { settingsPolicyOf, type PolicyOf } from '../src/tasks/policy.js';
+import { catalogApp } from '../src/tasks/catalog.js';
 import { bannerWatchRules } from '../src/tasks/banners.js';
 import { READ_QUEUE_MS, ReadUnavailable, TaskReader, type ScreenApp } from '../src/tasks/reader.js';
 import type { CoreClient } from '../src/tools/types.js';
@@ -574,6 +575,18 @@ describe('recap screen sources', () => {
     expect(callsOf(s.h, 'screen.session.start')).toEqual([]);
     // Nor are its banners watched.
     expect(bannerWatchRules(settingsPolicyOf(s.h.deps.settings), s.h.deps.settings).map((r) => r.source)).toEqual(['gmail']);
+  });
+
+  it('read_job_label_is_catalog_label', async () => {
+    const s = setup(opens(INBOX));
+    const labels: string[] = [];
+    s.reader.attach({ ...s.h.deps, jobs: { start: (_k, label) => (labels.push(label), { id: 'j', update: () => {}, end: () => {} }) }, now: () => NOW, timeZone: () => TZ });
+    // An automation's read: its job shows the app's catalog name only.
+    await s.reader.readFor({ app: catalogApp('gmail')!, since: SINCE, pages: 1, trigger: 'schedule', announceFr: 'Je lis.', signal: never(), turnId: 'auto-1' }, false);
+    expect(labels).toEqual(['Lecture de Gmail']);
+    // The recap's own read is the recap's job.
+    await s.reader.read('gmail', SINCE, never());
+    expect(labels).toEqual(['Lecture de Gmail']);
   });
 
   it('busy_read_is_retried_later', async () => {
