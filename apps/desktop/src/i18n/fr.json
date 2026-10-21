@@ -710,7 +710,8 @@
       },
       "openPanel": "Ouvrir",
       "dismiss": "Fermer",
-      "runNow": "Lancer maintenant"
+      "runNow": "Lancer maintenant",
+      "mute": "Ne plus me prévenir pour cet expéditeur"
     },
     "categories": {
       "weather": "météo",

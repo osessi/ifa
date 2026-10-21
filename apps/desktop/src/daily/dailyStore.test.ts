@@ -6,6 +6,7 @@ import {
   automationRow,
   automationWhen,
   muteChoices,
+  noticeIdOf,
   parseDailyEvent,
   panelReminders,
   reduceDaily,
@@ -204,5 +205,13 @@ describe('automations', () => {
     for (const action of ['pause', 'resume', 'delete', 'run_now'] as const) {
       expect(automationActArgs('a1', action)).toEqual(['automation_act', { id: 'a1', action }]);
     }
+  });
+});
+
+describe('noticeIdOf', () => {
+  it('notice_card_mute_targets_its_notice', () => {
+    expect(noticeIdOf(alert('notice:abc123', { type: 'notice' }))).toBe('abc123');
+    expect(noticeIdOf(alert('reminder:r1'))).toBeNull();
+    expect(noticeIdOf(alert('notice:bad id', { type: 'notice' }))).toBeNull();
   });
 });

@@ -24,7 +24,7 @@ import { ActionFeed, JobRegistry } from './feed.js';
 import { Deliverer, cardId, type Notice } from './notices.js';
 import { createRecapRegistry, recapSettings, runRecap, type RecapRunDeps } from './recap/run.js';
 import type { ScreenReader } from './recap/screen.js';
-import type { MuteRule, TriageDeps } from './recap/triage.js';
+import { senderKey, type MuteRule, type TriageDeps } from './recap/triage.js';
 import {
   DEFAULT_REMINDER_CFG,
   MAX_ACTIVE_REMINDERS,
@@ -448,6 +448,14 @@ export class DailyService implements DailyApi, AutomationApi {
 
   recap(id?: string): Recap | null {
     return id === undefined ? repo.lastRecap(this.o.db) : repo.getRecap(this.o.db, id);
+  }
+
+  /** The notice card's « mute » button: that sender of that source is not told about again (never a broader rule). */
+  muteNotice(noticeId: string): boolean {
+    const n = repo.getNotice(this.o.db, noticeId);
+    if (!n || n.sender === null || senderKey(n.sender) === '') return false;
+    this.addMuteRule({ source: n.source, senderKey: senderKey(n.sender), category: null }, 'user');
+    return true;
   }
 
   addMuteRule(rule: MuteRule, by: 'user' | 'agent'): number {

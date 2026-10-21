@@ -252,6 +252,11 @@ export const methods = {
     params: noParams,
     result: z.object({ id: dailyId }),
   },
+  /** The notice card's « mute » button (alerts window): that sender of that source is not told about again. */
+  'notice.mute': {
+    params: z.object({ noticeId: z.string().regex(/^[A-Za-z0-9_-]{1,48}$/) }),
+    result: okBool,
+  },
   'recap.feedback': {
     params: z.object({ recapId: dailyId, entryId: dailyId, mute: z.enum(['sender', 'category', 'source']) }),
     result: okBool,

@@ -984,6 +984,7 @@ pub fn run() {
             daily::task_remove,
             daily::recap_get,
             daily::recap_feedback,
+            daily::notice_mute,
             daily::automations_list,
             daily::automation_act,
             daily::dnd_set,
@@ -1354,6 +1355,7 @@ mod tests {
                     &[
                         "reminder_act",
                         "automation_act",
+                        "notice_mute",
                         "panel_toggle",
                         "alerts_fit",
                     ],

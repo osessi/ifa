@@ -13,7 +13,7 @@ import { CATALOG } from './models/catalog.js';
 import { applyPreset } from './models/roles.js';
 import { usageSummary } from './models/usage.js';
 import { SecretStore } from './secrets/store.js';
-import { isBannerSettingKey, watchBanners } from './tasks/banners.js';
+import { isBannerSettingKey, triagedNoticeSink, watchBanners } from './tasks/banners.js';
 import { auditOwnerRevoke } from './tasks/grants.js';
 import { TooManyRemindersError } from './daily/reminders.js';
 import { adoptTimeZone } from './daily/time.js';
@@ -155,7 +155,8 @@ export function registerHandlers(server: RpcServer, version: string, deps: Handl
       void service.start().catch(() => {});
       dailyService.start();
     });
-    (banners = watchBanners(server, opened)).sync();
+    const noticeSink = triagedNoticeSink({ db: opened, settings: settingsFromDb(opened), pick: (o) => service.triageModel(o), submit: (n) => dailyService.submitNotice(n) });
+    (banners = watchBanners(server, opened, noticeSink)).sync();
     return { ok: true as const };
   });
 
@@ -323,6 +324,8 @@ export function registerHandlers(server: RpcServer, version: string, deps: Handl
     done.catch((e) => log.warn('recap failed', { error: e instanceof Error ? e.name : 'unknown' }));
     return { id };
   });
+  // Notice card « mute »: that sender of that source only.
+  server.register('notice.mute', async ({ noticeId }) => ({ ok: daily().muteNotice(noticeId) }));
   // Panel button « Ne plus m’en parler »: the same rule as `recap_mute`.
   server.register('recap.feedback', async ({ recapId, entryId, mute }) => {
     const entry = daily().recap(recapId)?.entries.find((e) => e.id === entryId);

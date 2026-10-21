@@ -144,3 +144,7 @@ export const automationActArgs = (id: string, action: AutomationAction): ['autom
   'automation_act',
   { id, action },
 ];
+
+/** The stored notice behind a notice card (`notice:<id>`), else null. */
+export const noticeIdOf = (alert: Alert): string | null =>
+  alert.type === 'notice' && /^notice:[A-Za-z0-9_-]{1,48}$/.test(alert.id) ? alert.id.slice('notice:'.length) : null;

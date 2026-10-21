@@ -370,6 +370,11 @@ export function insertNotice(db: Db, n: NoticeRow): void {
     .run(n.id, n.source, n.at, n.importance, cleanText(n.title), cleanOrNull(n.body), cleanOrNull(n.sender), b(n.speechUnsafe), n.routed, n.recapId);
 }
 
+export function getNotice(db: Db, id: string): NoticeRow | null {
+  const r = db.raw.prepare('SELECT * FROM notices WHERE id = ?').get(id) as NoticeDbRow | undefined;
+  return r ? toNotice(r) : null;
+}
+
 export function setNoticeRouted(db: Db, id: string, routed: NoticeRow['routed']): void {
   db.raw.prepare('UPDATE notices SET routed = ? WHERE id = ?').run(routed, id);
 }

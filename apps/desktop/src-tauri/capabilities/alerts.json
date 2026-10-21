@@ -1,7 +1,7 @@
 {
   "$schema": "../gen/schemas/desktop-schema.json",
   "identifier": "alerts",
-  "description": "Alert cards: act on a reminder (done or snooze), run an automation now, open the panel, fit the window size. Nothing else.",
+  "description": "Alert cards: act on a reminder (done or snooze), run an automation now, mute a notice's sender, open the panel, fit the window size. Nothing else.",
   "windows": [
     "alerts"
   ],
@@ -10,6 +10,7 @@
     "core:event:allow-unlisten",
     "allow-reminder-act",
     "allow-automation-act",
+    "allow-notice-mute",
     "allow-panel-toggle",
     "allow-alerts-fit"
   ]
