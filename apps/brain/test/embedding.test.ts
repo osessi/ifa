@@ -1,5 +1,5 @@
 import { createHash } from 'node:crypto';
-import { existsSync, mkdirSync, readFileSync, writeFileSync } from 'node:fs';
+import { existsSync, mkdirSync, readFileSync, truncateSync, utimesSync, writeFileSync } from 'node:fs';
 import { join } from 'node:path';
 import { fileURLToPath } from 'node:url';
 import { afterEach, describe, expect, it, vi } from 'vitest';
@@ -33,21 +33,23 @@ const hw: HardwareInfo = {
 const granite = EMBEDDING_MODELS.find((m) => m.id === 'granite-embedding-278m-multilingual-q8')!;
 const qwen3 = EMBEDDING_MODELS.find((m) => m.id === 'qwen3-embedding-0.6b-q8')!;
 
-/** Models dir holding a stub file for `entry`. */
+/** Models dir holding a stub file of the expected size for `entry` (sparse: no disk used). */
 function modelsDirWith(entry: EmbeddingModelEntry): string {
   const dir = tmp();
   mkdirSync(join(dir, EMBEDDING_SUBDIR));
   writeFileSync(join(dir, EMBEDDING_SUBDIR, entry.file), 'gguf');
+  truncateSync(join(dir, EMBEDDING_SUBDIR, entry.file), entry.sizeBytes);
   return dir;
 }
 
 /** Fake backend: records loads and texts, answers `vector(text)`. */
 function fakeBackend(vector: (text: string) => number[]) {
-  const seen = { loads: [] as LoadEmbeddingOptions[], texts: [] as string[], disposed: 0, crashNext: false };
+  const seen = { loads: [] as LoadEmbeddingOptions[], texts: [] as string[], disposed: 0, crashNext: false, failLoad: false };
   const backend: LlamaBackend = {
     load: () => Promise.reject(new Error('unused')),
     async loadEmbedding(options) {
       seen.loads.push(options);
+      if (seen.failLoad) throw new Error('llama.cpp: failed to load model');
       return {
         async embed(texts) {
           if (seen.crashNext) {
@@ -188,6 +190,68 @@ describe('LocalEmbedder', () => {
     expect(seen.loads).toHaveLength(2);
   });
 
+  it('empty_texts_never_reach_the_worker', async () => {
+    const { backend, seen } = fakeBackend(unit(qwen3.dim));
+    const embedder = new LocalEmbedder({ modelsDir: modelsDirWith(qwen3), entry: qwen3, hardware: hw, onBattery: () => false, backend });
+    expect(await embedder.embed(['', ' \n\t'], 'query')).toEqual([null, null]);
+    expect(seen.loads).toEqual([]);
+    const out = await embedder.embed(['', 'Awa', '  '], 'document');
+    expect(out.map((v) => v === null)).toEqual([true, false, true]);
+    expect(seen.texts).toEqual(['Awa']);
+    await embedder.unload();
+  });
+
+  it('bad_model_file_loads_once', async () => {
+    const { backend, seen } = fakeBackend(unit(granite.dim));
+    const modelsDir = modelsDirWith(granite);
+    const embedder = new LocalEmbedder({ modelsDir, entry: granite, hardware: hw, onBattery: () => false, backend });
+    seen.failLoad = true;
+    for (let i = 0; i < 3; i++) await expect(embedder.embed(['a'], 'document')).rejects.toBeInstanceOf(ModelError);
+    expect(seen.loads).toHaveLength(1);
+    expect(embedder.state()).toBe('absent');
+    // A new file (downloaded again): tried again.
+    seen.failLoad = false;
+    utimesSync(join(modelsDir, EMBEDDING_SUBDIR, granite.file), new Date(), new Date(Date.now() + 5_000));
+    expect(embedder.state()).toBe('idle');
+    await embedder.embed(['a'], 'document');
+    expect(seen.loads).toHaveLength(2);
+    await embedder.unload();
+  });
+
+  it('wrong_size_file_is_absent', async () => {
+    const { backend, seen } = fakeBackend(unit(granite.dim));
+    const modelsDir = tmp();
+    mkdirSync(join(modelsDir, EMBEDDING_SUBDIR));
+    writeFileSync(join(modelsDir, EMBEDDING_SUBDIR, granite.file), 'gguf');
+    const embedder = new LocalEmbedder({ modelsDir, entry: granite, hardware: hw, onBattery: () => false, backend });
+    expect(embedder.state()).toBe('absent');
+    await expect(embedder.embed(['a'], 'document')).rejects.toBeInstanceOf(ModelError);
+    expect(seen.loads).toEqual([]);
+  });
+
+  it('wrong_dimension_or_zero_vector_is_a_violation', async () => {
+    let bad: number[] = [1, 0];
+    const { backend, seen } = fakeBackend(() => bad);
+    const embedder = new LocalEmbedder({ modelsDir: modelsDirWith(granite), entry: granite, hardware: hw, onBattery: () => false, backend });
+    await expect(embedder.embed(['a'], 'document')).rejects.toBeInstanceOf(ModelError);
+    expect(seen.disposed).toBe(1);
+    expect(embedder.state()).toBe('absent');
+    bad = new Array<number>(granite.dim).fill(0);
+    await expect(embedder.embed(['a'], 'document')).rejects.toBeInstanceOf(ModelError);
+    expect(seen.disposed).toBe(2);
+    // Two violations: the crash budget is spent.
+    await expect(embedder.embed(['a'], 'document')).rejects.toBeInstanceOf(ModelError);
+    expect(seen.loads).toHaveLength(2);
+  });
+
+  it('cut_never_splits_a_surrogate_pair', async () => {
+    const { backend, seen } = fakeBackend(unit(granite.dim));
+    const embedder = new LocalEmbedder({ modelsDir: modelsDirWith(granite), entry: granite, hardware: hw, onBattery: () => false, backend });
+    await embedder.embed(['a'.repeat(3_999) + '😀'], 'document');
+    expect(seen.texts[0]).toBe('a'.repeat(3_999));
+    await embedder.unload();
+  });
+
   it('hash_embedder_puts_shared_words_close', async () => {
     const e = new HashEmbedder();
     const [a, b, c] = await e.embed(['Réunion avec Awa', 'rendez-vous avec awa', 'météo à Paris'], 'document');
@@ -274,6 +338,16 @@ describe('library', () => {
     // Wrong content: refused, nothing left behind.
     const bad = new LocalModelStore(tmp(), { fetch, statfs, catalog: [], embeddingCatalog: [{ ...tiny, sha256: 'f'.repeat(64) }] });
     await expect(bad.download({ id: 'tiny-embed' })).rejects.toMatchObject({ code: 'checksum_mismatch' });
+    // Disk space is checked on the embedding folder.
+    const dirs: string[] = [];
+    const full = new LocalModelStore(tmp(), {
+      fetch,
+      statfs: async (d) => (dirs.push(d), { bavail: 10n, bsize: 1n }),
+      catalog: [],
+      embeddingCatalog: [tiny],
+    });
+    await expect(full.download({ id: 'tiny-embed' })).rejects.toMatchObject({ code: 'disk_full' });
+    expect(dirs.every((d) => d === full.embeddingDir)).toBe(true);
     expect(await store.delete('tiny-embed')).toBe(true);
     expect(existsSync(join(dir, EMBEDDING_SUBDIR, tiny.file))).toBe(false);
   });

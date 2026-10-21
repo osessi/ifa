@@ -304,10 +304,10 @@ export class LocalModelStore {
   }
 
   /** Espace libre du dossier des modèles, en octets (`null` : inconnu). */
-  async freeBytes(): Promise<number | null> {
+  async freeBytes(dir = this.dir): Promise<number | null> {
     try {
-      await mkdir(this.dir, { recursive: true });
-      const s = await this.statfs(this.dir);
+      await mkdir(dir, { recursive: true });
+      const s = await this.statfs(dir);
       return Number(BigInt(s.bavail) * BigInt(s.bsize));
     } catch {
       return null;
@@ -531,7 +531,7 @@ export class LocalModelStore {
     await writeFile(metaPath, JSON.stringify(meta));
 
     if (target.sizeBytes !== null) {
-      const free = await this.freeBytes();
+      const free = await this.freeBytes(target.dir);
       // Les autres téléchargements en cours ont déjà besoin de leur reste.
       let pending = 0;
       for (const [id, other] of this.active) {

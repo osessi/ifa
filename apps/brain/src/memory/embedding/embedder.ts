@@ -1,4 +1,4 @@
-import { existsSync } from 'node:fs';
+import { statSync } from 'node:fs';
 import { join } from 'node:path';
 import type { HardwareInfo } from '@ifa/protocol';
 import { log } from '../../log.js';
@@ -12,10 +12,13 @@ import { EMBEDDING_SUBDIR, type EmbeddingModelEntry } from './models.js';
 export interface Embedder {
   readonly modelId: string;
   readonly dim: number;
-  /** `absent`: no file (or stopped twice); `idle`: file present, not loaded. */
+  /** `absent`: no usable file (missing, wrong size, failed to load) or stopped; `idle`: file present, not loaded. */
   state(): 'absent' | 'idle' | 'loading' | 'ready';
-  /** L2-normalised vectors, one per text. */
-  embed(texts: string[], purpose: 'query' | 'document', signal?: AbortSignal): Promise<Float32Array[]>;
+  /**
+   * L2-normalised vectors, one per text; `null` for an empty or whitespace-only text (never sent
+   * to the model: it has no meaning to index).
+   */
+  embed(texts: string[], purpose: 'query' | 'document', signal?: AbortSignal): Promise<(Float32Array | null)[]>;
   unload(): Promise<void>;
 }
 
@@ -37,11 +40,18 @@ export function l2normalize(v: Float32Array): Float32Array {
   return norm > 0 ? v.map((x) => x / norm) : v;
 }
 
+/** First `max` UTF-16 units of `s`, never ending on half a surrogate pair. */
+function cut(s: string, max: number): string {
+  const head = s.slice(0, max);
+  return /[\uD800-\uDBFF]$/.test(head) ? head.slice(0, -1) : head;
+}
+
 /**
  * Embedding model in its own low-priority worker process (empty env, validated output), loaded
  * on the first `embed` and unloaded after `idleMs` without a call. Never downloads anything.
- * A crash: `absent` until the next `embed`, which restarts once; a second crash: `absent` for
- * the session.
+ * Only a file of the table's size is loaded; a file that fails to load is not tried again
+ * until it changes. A crash, or vectors of the wrong dimension or zero length: `absent` until
+ * the next `embed`, which restarts once; a second one: `absent` for the session.
  */
 export class LocalEmbedder implements Embedder {
   readonly modelId: string;
@@ -59,6 +69,8 @@ export class LocalEmbedder implements Embedder {
   private crashes = 0;
   /** Stopped since the last successful load. */
   private stopped = false;
+  /** Stamp (`fileStamp`) of a file that failed to load. */
+  private badFile: string | null = null;
 
   constructor(opts: LocalEmbedderOptions) {
     this.entry = opts.entry;
@@ -74,24 +86,37 @@ export class LocalEmbedder implements Embedder {
   state(): 'absent' | 'idle' | 'loading' | 'ready' {
     if (this.loading) return 'loading';
     if (this.loaded) return 'ready';
-    if (this.stopped || !existsSync(this.modelPath)) return 'absent';
+    const stamp = this.fileStamp();
+    if (this.stopped || stamp === null || stamp === this.badFile) return 'absent';
     return 'idle';
   }
 
-  async embed(texts: string[], purpose: 'query' | 'document', signal?: AbortSignal): Promise<Float32Array[]> {
+  /** Size and modification time of the model file; `null` if missing or not the table's size. */
+  private fileStamp(): string | null {
+    try {
+      const s = statSync(this.modelPath);
+      return s.isFile() && s.size === this.entry.sizeBytes ? `${s.size}:${s.mtimeMs}` : null;
+    } catch {
+      return null;
+    }
+  }
+
+  async embed(texts: string[], purpose: 'query' | 'document', signal?: AbortSignal): Promise<(Float32Array | null)[]> {
     signal?.throwIfAborted();
-    if (texts.length === 0) return [];
+    const out: (Float32Array | null)[] = texts.map(() => null);
+    const todo = texts.flatMap((t, i) => (t.trim() ? [i] : []));
+    if (todo.length === 0) return out;
     const prefix = purpose === 'query' ? this.entry.queryPrefix : this.entry.documentPrefix;
-    const inputs = texts.map((t) => prefix + t.slice(0, EMBED_MAX_CHARS - prefix.length));
     this.active++;
     this.clearIdle();
     try {
-      const out: Float32Array[] = [];
-      for (let i = 0; i < inputs.length; i += EMBED_MAX_TEXTS) {
-        for (const v of await this.embedBatch(inputs.slice(i, i + EMBED_MAX_TEXTS), signal)) {
-          if (v.length !== this.dim) throw new ModelError('provider', `embedding of ${v.length} dimensions, ${this.dim} expected`);
-          out.push(l2normalize(v));
-        }
+      for (let start = 0; start < todo.length; start += EMBED_MAX_TEXTS) {
+        const batch = todo.slice(start, start + EMBED_MAX_TEXTS);
+        const vectors = await this.embedBatch(
+          batch.map((i) => prefix + cut(texts[i]!, EMBED_MAX_CHARS - prefix.length)),
+          signal,
+        );
+        batch.forEach((i, k) => (out[i] = vectors[k]!));
       }
       return out;
     } finally {
@@ -116,8 +141,9 @@ export class LocalEmbedder implements Embedder {
       if (this.loaded === model) this.onCrash(model.deathCounts?.() ?? true);
       model = await this.ensureLoaded();
     }
+    let vectors: Float32Array[];
     try {
-      return await model.embed(texts, signal);
+      vectors = await model.embed(texts, signal);
     } catch (e) {
       if (signal?.aborted) throw signal.reason ?? e;
       if (e instanceof BackendCrashError) {
@@ -126,13 +152,22 @@ export class LocalEmbedder implements Embedder {
       }
       throw e instanceof ModelError ? e : new ModelError('provider', `embedding: ${String((e as Error)?.message ?? e)}`);
     }
+    const normalised = vectors.map((v) => (v.length === this.dim ? l2normalize(v) : null));
+    if (normalised.some((v) => v === null || v.every((x) => x === 0))) {
+      // Not this model's output: treated like a crash (worker stopped, counts in the budget).
+      if (this.loaded === model) this.onCrash(true);
+      throw new ModelError('provider', `embedding of the wrong dimension or zero length (${this.dim} expected)`);
+    }
+    return normalised as Float32Array[];
   }
 
   private ensureLoaded(): Promise<LoadedEmbedding> {
     if (this.loaded) return Promise.resolve(this.loaded);
     if (this.loading) return this.loading;
     if (this.crashes >= 2) return Promise.reject(new ModelError('provider', 'embedding model unavailable (stopped twice)'));
-    if (!existsSync(this.modelPath)) return Promise.reject(new ModelError('provider', 'embedding model absent: download it in the settings'));
+    const stamp = this.fileStamp();
+    if (stamp === null) return Promise.reject(new ModelError('provider', 'embedding model absent: download it in the settings'));
+    if (stamp === this.badFile) return Promise.reject(new ModelError('provider', 'embedding model file does not load: download it again'));
     const loadEmbedding = this.backend.loadEmbedding?.bind(this.backend);
     if (!loadEmbedding) return Promise.reject(new ModelError('provider', 'backend without embeddings'));
     this.loading = loadEmbedding(this.loadOptions())
@@ -142,7 +177,8 @@ export class LocalEmbedder implements Embedder {
         return model;
       })
       .catch((e: unknown) => {
-        if (e instanceof BackendCrashError) this.onCrash(e.counts);
+        // Not retried until the file changes (an intended stop of the worker excepted).
+        if (!(e instanceof BackendCrashError && !e.counts)) this.badFile = stamp;
         throw e instanceof ModelError ? e : new ModelError('provider', `embedding model failed to load: ${String((e as Error)?.message ?? e)}`);
       })
       .finally(() => {

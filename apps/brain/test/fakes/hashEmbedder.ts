@@ -18,9 +18,10 @@ export class HashEmbedder implements Embedder {
     return 'ready';
   }
 
-  async embed(texts: string[], _purpose: 'query' | 'document', signal?: AbortSignal): Promise<Float32Array[]> {
+  async embed(texts: string[], _purpose: 'query' | 'document', signal?: AbortSignal): Promise<(Float32Array | null)[]> {
     signal?.throwIfAborted();
     return texts.map((text) => {
+      if (!text.trim()) return null;
       const v = new Float32Array(this.dim);
       for (const token of normName(text).split(' ').filter(Boolean)) v[fnv1a(token) % this.dim]! += 1;
       return l2normalize(v);
