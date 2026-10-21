@@ -5,11 +5,15 @@ import { fmt } from '../i18n/format';
 import { DailySettings } from '../daily/DailySettings';
 import { SourcesSettings } from '../daily/SourcesSettings';
 import { VoiceSettings } from '../voice/VoiceSettings';
+import { Credentials } from '../screen/Credentials';
+import { DeniedSites, MaxSteps } from '../screen/DeniedSites';
+import { PermissionsPanel } from '../screen/PermissionsPanel';
+import { MemorySettings } from '../memory/MemorySettings';
 import { ModelSettings } from './ModelSettings';
 import { shortcutFromKey, shortcutLabel } from './modelSettingsLogic';
 
-type Tab = 'models' | 'voice' | 'daily' | 'general' | 'security';
-const TABS: readonly Tab[] = ['models', 'voice', 'daily', 'general', 'security'];
+type Tab = 'models' | 'voice' | 'daily' | 'memory' | 'general' | 'screen' | 'security';
+const TABS: readonly Tab[] = ['models', 'voice', 'daily', 'memory', 'general', 'screen', 'security'];
 const DEFAULT_SHORTCUT = 'CommandOrControl+Shift+Space';
 
 function ShortcutField() {
@@ -151,10 +155,19 @@ export function SettingsView() {
         {tab === 'models' && <ModelSettings />}
         {tab === 'voice' && <VoiceSettings />}
         {tab === 'daily' && <DailySettings />}
+        {tab === 'memory' && <MemorySettings />}
         {tab === 'general' && (
           <>
             <ShortcutField />
             <AutostartField />
+          </>
+        )}
+        {tab === 'screen' && (
+          <>
+            <PermissionsPanel />
+            <DeniedSites />
+            <MaxSteps />
+            <Credentials />
           </>
         )}
         {tab === 'security' && (

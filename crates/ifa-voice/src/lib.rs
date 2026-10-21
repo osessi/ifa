@@ -17,6 +17,7 @@ mod test_alloc;
 pub mod tts;
 mod vad;
 pub mod wake;
+pub mod wake_verifier;
 
 pub use aec::{reference_start, EchoCanceller, AEC_REF_LEAD, AEC_TAIL_MS};
 pub use calibration::{calibrate, CalibrationError, CalibrationInput, Thresholds, VoiceProfile};
@@ -26,7 +27,9 @@ pub use engine::{
 };
 pub use error::VoiceError;
 pub use gate::EnergyGate;
-pub use models::{ModelPaths, WhisperSize};
+pub use models::{
+    pinned_sha256, sha256_file, verify_pinned, verify_sha256, ModelPaths, WakeModel, WhisperSize,
+};
 pub use onnx::{init_onnx, session};
 pub use resample::Resampler;
 pub use source::{AudioSource, MicSource, WavSource};
@@ -37,9 +40,10 @@ pub use speaker::{
 pub use stt::{Lang, Stt, Transcriber};
 pub use vad::{ProbSource, Segment, Segmenter, SegmenterCfg, Vad, VadPipeline};
 pub use wake::{
-    closed_answer, contains_stop, match_prefix, OwwWake, TranscriptWake, WakeDetector, WakeMatch,
-    WakeWords, CLOSED_ANSWERS, WAKE_PROMPT,
+    after_wake_word, closed_answer, contains_stop, enroll_wake_models, match_prefix, wake_detector,
+    OwwWake, TranscriptWake, WakeDetector, WakeMatch, WakeWords, CLOSED_ANSWERS, WAKE_PROMPT,
 };
+pub use wake_verifier::{wake_windows, WakeVerifier};
 
 /// Fréquence d'échantillonnage de toute la chaîne vocale.
 pub const SAMPLE_RATE: u32 = 16_000;

@@ -283,7 +283,7 @@ describe('automation runner', () => {
     // What goes online from a recap: `recap_now`'s answer to the model, and any triage call.
     const reg = createRegistry({ core: { request: async () => ({}) } as never, fetch, settings: settingsFromDb(db), now: () => new Date(), timeZone: PARIS, daily: service });
     const spec = reg.get('recap_now')!;
-    const out = await spec.run({}, { turnId: 't', callId: 'c', signal: new AbortController().signal });
+    const out = await spec.run({}, { turnId: 't', callId: 'c', signal: new AbortController().signal, taint: { tainted: false, localOnly: false }, conversationId: 'conv' });
     expect(JSON.stringify(out)).not.toContain('4521');
     expect(JSON.stringify(online.requests)).not.toContain('4521');
     expect(out).toMatchObject({ local: [{ source: 'automation_local', count: 1, important: 0 }] });

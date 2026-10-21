@@ -30,7 +30,7 @@ function setup(daily: FakeDaily = new FakeDaily(() => NOW, TZ)): { reg: ToolRegi
   return { reg, daily };
 }
 
-const ctx = (over: Partial<ToolCtx> = {}): ToolCtx => ({ turnId: 'turn-1', callId: 'c1', signal: new AbortController().signal, ...over });
+const ctx = (over: Partial<ToolCtx> = {}): ToolCtx => ({ turnId: 'turn-1', callId: 'c1', signal: new AbortController().signal, taint: { tainted: false, localOnly: false }, conversationId: 'conv', ...over });
 
 async function run(reg: ToolRegistry, name: string, args: unknown, c: ToolCtx = ctx()): Promise<unknown> {
   const spec = reg.get(name)!;

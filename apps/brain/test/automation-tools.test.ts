@@ -44,7 +44,7 @@ function setup() {
   return { db, service, reg };
 }
 
-const ctx = (over: Partial<ToolCtx> = {}): ToolCtx => ({ turnId: 't1', callId: 'c1', signal: new AbortController().signal, trigger: 'text', ownerText: OWNER, ...over });
+const ctx = (over: Partial<ToolCtx> = {}): ToolCtx => ({ turnId: 't1', callId: 'c1', signal: new AbortController().signal, taint: { tainted: false, localOnly: false }, conversationId: 'conv', trigger: 'text', ownerText: OWNER, ...over });
 
 async function run(reg: ToolRegistry, name: string, args: unknown, c: ToolCtx = ctx()): Promise<unknown> {
   const spec = reg.get(name)!;

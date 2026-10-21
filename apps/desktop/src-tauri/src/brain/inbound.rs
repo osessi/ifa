@@ -8,21 +8,35 @@ use serde_json::Value;
 pub struct InboundError {
     pub code: i64,
     pub message: String,
+    /// JSON-RPC `error.data` (for example the missing permission of a screen action).
+    pub data: Option<Value>,
 }
 
 impl InboundError {
-    pub fn method_not_found() -> Self {
+    /// Error without `data`.
+    pub fn new(code: i64, message: impl Into<String>) -> Self {
         Self {
-            code: -32601,
-            message: "Method not found".into(),
+            code,
+            message: message.into(),
+            data: None,
         }
     }
 
+    pub fn method_not_found() -> Self {
+        Self::new(-32601, "Method not found")
+    }
+
     pub fn internal() -> Self {
-        Self {
-            code: -32603,
-            message: "Internal error".into(),
+        Self::new(-32603, "Internal error")
+    }
+
+    /// The `error` object of a JSON-RPC response.
+    pub fn to_json(&self) -> Value {
+        let mut error = serde_json::json!({ "code": self.code, "message": self.message });
+        if let Some(data) = &self.data {
+            error["data"] = data.clone();
         }
+        error
     }
 }
 

@@ -3,11 +3,11 @@ import { createRoot } from 'react-dom/client';
 import './index.css';
 
 /** Toutes les fenêtres chargent le même bundle ; `?view=` choisit la vue (l'orbe par défaut). */
-type View = 'orb' | 'ask' | 'bubble' | 'settings' | 'enroll' | 'panel' | 'alerts';
+type View = 'orb' | 'ask' | 'bubble' | 'settings' | 'enroll' | 'panel' | 'alerts' | 'memory';
 
 function currentView(): View {
   const v = new URLSearchParams(window.location.search).get('view');
-  const known: readonly string[] = ['ask', 'bubble', 'settings', 'enroll', 'panel', 'alerts'];
+  const known: readonly string[] = ['ask', 'bubble', 'settings', 'enroll', 'panel', 'alerts', 'memory'];
   return v !== null && known.includes(v) ? (v as View) : 'orb';
 }
 
@@ -22,6 +22,8 @@ const views: Record<View, () => Promise<ComponentType>> = {
   // Daily panel (orb button) and reminder alert cards.
   panel: () => import('./daily/Panel').then((m) => m.Panel),
   alerts: () => import('./daily/Alerts').then((m) => m.Alerts),
+  // Memory window, opened by the core once the owner has unlocked it.
+  memory: () => import('./memory/MemoryView').then((m) => m.MemoryView),
 };
 
 const view = currentView();

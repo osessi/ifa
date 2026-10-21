@@ -37,6 +37,7 @@ use std::time::{Duration, Instant, SystemTime, UNIX_EPOCH};
 use crossbeam_channel::{unbounded, Sender};
 use ifa_voice::calibration::{Thresholds, VoiceProfile};
 use ifa_voice::tts::{Synth, VoiceInfo, VoiceQuality};
+use ifa_voice::wake::EnrollWakeModels;
 use ifa_voice::{
     AudioSource, DisabledReason, Embedder, EngineCfg, EngineDeps, Lang, ListenCheck, ProbSource,
     Segment, Transcriber, VoiceEngine, VoiceError, VoiceEvent, VoiceState, WakeDetector, WakeMatch,
@@ -227,6 +228,10 @@ pub struct VoiceStatus {
     #[serde(skip_serializing_if = "Option::is_none")]
     pub models_command: Option<String>,
     pub enrolling: bool,
+    /// A shipped wake-word model was refused (integrity or contract check): the voice still
+    /// listens with the transcript detector.
+    #[serde(skip_serializing_if = "std::ops::Not::not")]
+    pub wake_model_refused: bool,
 }
 
 /// Raison pour laquelle le moteur tourne sourd, à la place du « non enrôlé » qu'il annonce.
@@ -270,6 +275,8 @@ pub struct Models {
     pub wake: Box<dyn WakeDetector>,
     pub speaker: Box<dyn Embedder>,
     pub stt: Box<dyn Transcriber>,
+    /// Why the step 2b wake detector was refused (`wake` is then the transcript detector).
+    pub wake_error: Option<VoiceError>,
 }
 
 /// Ce que la voix demande à la machine : réel en production, factice dans les tests (qui
@@ -284,6 +291,9 @@ pub trait Backend: Send + Sync + 'static {
     fn enroll_vad(&self) -> Result<Box<dyn ProbSource + Send>, VoiceError>;
     /// Empreinte seule (calcul de l'enrôlement).
     fn speaker(&self) -> Result<Box<dyn Embedder>, VoiceError>;
+    /// Step 2b feature models and « Ifa » classifier for the enrollment's « Ifa » takes;
+    /// `None` when not shipped (the takes are skipped) or refused (logged).
+    fn enroll_wake_models(&self) -> Option<EnrollWakeModels>;
     fn synth(&self) -> Box<dyn Synth>;
     fn voices(&self) -> Vec<VoiceInfo>;
     /// Ouvre la sortie audio (appelé au premier énoncé, puis si elle est perdue).
@@ -363,6 +373,7 @@ fn no_models() -> Models {
         wake: Box::new(NoModel),
         speaker: Box::new(NoModel),
         stt: Box::new(NoModel),
+        wake_error: None,
     }
 }
 
@@ -403,6 +414,8 @@ struct HubState {
     mic_retry_token: u64,
     /// Dernière ouverture réussie du micro.
     mic_opened_at: Option<Instant>,
+    /// See [`VoiceStatus::wake_model_refused`].
+    wake_refused: bool,
 }
 
 struct Inner {
@@ -461,6 +474,7 @@ impl VoiceHub {
                 mic_attempts: 0,
                 mic_retry_token: 0,
                 mic_opened_at: None,
+                wake_refused: false,
             }),
             control: Mutex::new(None),
             voice: Arc::new(Mutex::new(String::new())),
@@ -595,9 +609,14 @@ impl VoiceHub {
     }
 
     pub fn status(&self) -> VoiceStatus {
-        let ((name, reason), enrolled, enrolling) = {
+        let ((name, reason), enrolled, enrolling, wake_model_refused) = {
             let s = self.inner.state.lock().unwrap_or_else(|e| e.into_inner());
-            (s.state, s.profile.is_some(), s.session.is_some())
+            (
+                s.state,
+                s.profile.is_some(),
+                s.session.is_some(),
+                s.wake_refused,
+            )
         };
         VoiceStatus {
             state: name,
@@ -607,6 +626,7 @@ impl VoiceHub {
             models_command: (reason == Some(Reason::ModelsMissing))
                 .then(|| self.inner.backend.models_command()),
             enrolling,
+            wake_model_refused,
         }
     }
 
@@ -742,13 +762,16 @@ impl Inner {
             (s.profile.clone(), s.profile_unreadable)
         };
         let mut cfg = EngineCfg::default();
-        let (models, mut deaf) = match self.backend.models() {
+        let (mut models, mut deaf) = match self.backend.models() {
             Ok(models) => (models, None),
             Err(e) => {
                 log::warn!("voix sans modèles : {e}");
                 (no_models(), Some(deaf_reason(&e)))
             }
         };
+        if let Some(e) = &models.wake_error {
+            log::warn!("wake-word model refused, transcript detector used: {e}");
+        }
         if deaf.is_none() && unreadable {
             deaf = Some(Reason::ProfileUnreadable);
         }
@@ -760,6 +783,7 @@ impl Inner {
         };
         if let Some(p) = &profile {
             apply_thresholds(&mut cfg, &p.thresholds);
+            models.wake.set_verifier(p.wake_verifier.clone());
         }
         let source: Box<dyn AudioSource> = if voiceprint.is_some() {
             if ensure_mic(self.backend.mic(), may_ask) {
@@ -782,6 +806,7 @@ impl Inner {
         {
             let mut s = self.state.lock().unwrap_or_else(|e| e.into_inner());
             s.deaf = deaf;
+            s.wake_refused = models.wake_error.is_some();
             if let Some(reason) = deaf {
                 s.state = (StateName::Disabled, Some(reason));
             } else if voiceprint.is_none() {
@@ -985,10 +1010,15 @@ impl Inner {
                         (inner.hooks.emit_enroll)(e);
                     }
                 };
+                // Loaded here, off the start path (`voice_enroll_start` answers at once).
+                let wake = weak
+                    .upgrade()
+                    .and_then(|inner| inner.backend.enroll_wake_models());
                 let result = enroll::capture(
                     source.as_mut(),
                     vad.as_mut(),
                     &fr().enroll.phrases,
+                    wake,
                     &cfg,
                     &cancel,
                     &emit,

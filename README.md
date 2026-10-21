@@ -116,3 +116,27 @@ button opens the panel (tasks, reminders, running jobs, latest actions). Everyth
 
 The **Sécurité** tab sets, per sensitive source, whether its content may reach an online model, only the
 local model, or is refused. Activity tracking and screen time belong to the Memory settings.
+
+## Modèle d'embeddings
+
+La mémoire range ses souvenirs par le sens grâce à un petit modèle d'embeddings local (GGUF), choisi
+une fois pour toutes d'après le palier *détecté* (`apps/brain/src/memory/embedding/models.ts`, seul
+endroit où figurent ces modèles ; commits, SHA-256 et tailles dans `scripts/models.json`, groupe
+`embedding`) :
+
+| paliers | modèle | dimensions | taille | licence |
+|---|---|---|---|---|
+| `cpu-s`, `cpu-m`, `metal-s` | IBM Granite Embedding 278M multilingual Q8_0 | 768 | ≈ 0,30 Go | Apache-2.0 |
+| `metal-m`, `metal-l` | Qwen3-Embedding-0.6B Q8_0 | 1 024 | ≈ 0,64 Go | Apache-2.0 |
+
+Il tourne dans son propre processus `llm-worker` (environnement vide, sortie vérifiée, priorité
+basse `nice 10`), chargé à la première demande et déchargé après 120 s d'inactivité ; 2 fils sur
+batterie, sinon `min(4, max(1, cœurs physiques / 2))` ; Metal seulement sur Apple Silicon natif. Il
+apparaît dans la bibliothèque (`models.local.library`, `group: 'embedding'`) et ne se télécharge que
+sur demande (`models.local.download`, mêmes contrôles), dans `<modelsDir>/embedding/`. Sans lui, la
+mémoire cherche par les mots seulement.
+
+```sh
+node scripts/fetch-models.mjs <dossier> --embedding cpu-s
+IFA_EMBED_DIR=<dossier> pnpm --filter @ifa/brain test -- embedding   # essai réel (facultatif)
+```

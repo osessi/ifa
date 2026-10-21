@@ -57,10 +57,10 @@ describe('reminder cap', () => {
     const reg = createRegistry({ core, fetch, settings, now: () => new Date(NOW), timeZone: TZ, daily: service });
     updateReminder(db, 'r10', { state: 'missed', nextFireAt: null });
     const spec = reg.get('reminder_create')!;
-    expect(await spec.run(spec.input.parse({ text: 'Encore', at: '2026-10-22T15:00' }), { turnId: 't', callId: 'c', signal: new AbortController().signal })).toMatchObject({
+    expect(await spec.run(spec.input.parse({ text: 'Encore', at: '2026-10-22T15:00' }), { turnId: 't', callId: 'c', signal: new AbortController().signal, taint: { tainted: false, localOnly: false }, conversationId: 'conv' })).toMatchObject({
       id: expect.any(String),
     });
-    const refused = await spec.run(spec.input.parse({ text: 'Trop', at: '2026-10-22T15:00' }), { turnId: 't', callId: 'c', signal: new AbortController().signal }).catch(toolErrorOf);
+    const refused = await spec.run(spec.input.parse({ text: 'Trop', at: '2026-10-22T15:00' }), { turnId: 't', callId: 'c', signal: new AbortController().signal, taint: { tainted: false, localOnly: false }, conversationId: 'conv' }).catch(toolErrorOf);
     expect(refused).toMatchObject({ error: 'too_many' });
   });
 

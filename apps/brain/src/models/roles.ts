@@ -2,7 +2,9 @@ import { presetSettingSchema, type PresetSetting } from '@ifa/protocol';
 import type { ProviderId } from '../secrets/providers.js';
 import type { SettingsReader } from '../tools/types.js';
 import { PRESETS, catalogEntry, type PresetId } from './catalog.js';
-import { modelInfo, readCustomModels, roleChoiceSchema, type CustomModel } from './custom.js';
+import { modelInfo, readCustomModels, roleChoiceSchema, visionCapable, type CustomModel } from './custom.js';
+
+export { visionCapable };
 import type { CloudRole, ModelInfo, Role, RoleChoice, RolesConfig } from './types.js';
 
 export type { PresetSetting };
@@ -42,7 +44,7 @@ export function resolveRole(role: Role, roles: RolesConfig, custom: CustomModel[
     const choice = roles[slot];
     const info = choice ? modelInfo(choice, custom) : null;
     if (!choice || !info) return null;
-    if (slot === 'vision' ? !info.vision : !info.tools) return null;
+    if (slot === 'vision' ? !visionCapable(info) : !info.tools) return null;
     return { role: slot, choice, info };
   };
   const none = (r: Role): ResolvedRole => ({ role: r, choice: null, info: null });

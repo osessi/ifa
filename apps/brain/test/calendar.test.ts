@@ -61,7 +61,7 @@ const toolDeps = (core: CoreClient, settings: SettingsReader) => ({
   timeZone: TZ,
 });
 const runTool = (core: CoreClient, settings: SettingsReader, day?: string) =>
-  calendarEventsTool(toolDeps(core, settings)).run(day === undefined ? {} : { day }, { turnId: 't', callId: 'c', signal: ctx.signal });
+  calendarEventsTool(toolDeps(core, settings)).run(day === undefined ? {} : { day }, { turnId: 't', callId: 'c', signal: ctx.signal, taint: { tainted: false, localOnly: false }, conversationId: 'conv' });
 
 const MACOS = { 'calendar.sources': ['macos'] };
 

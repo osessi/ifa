@@ -1,0 +1,76 @@
+# Modèle « ifa » — une config par modèle (sections lues par chaque étape).
+model: ifa
+
+# Synthèse (étape de `python -m ifa_ww all`) : clips/ifa/<kind>/<split>/tts/ ; positifs découpés
+# dans des phrases porteuses. Split test : voix de test seulement (évaluation).
+synth:
+  seed: 0
+  clips:
+    positive: {train: 15000, test: 1000}
+    adversarial: {train: 15000}
+    speech: {train: 15000}       # phrases génériques
+
+# Caractéristiques (python -m ifa_ww features --config configs/ifa.yaml).
+features:
+  total: 32000                  # fenêtre de 2 s = 16 embeddings
+  counts:                       # fenêtres tirées des clips (train + val)
+    positive: 50000
+    adversarial: 50000
+    speech: 50000
+  sources:                      # poids des sources de clips (clips/ifa/<kind>/train/<source>/)
+    tts: 1.0
+  negatives:                    # heures de négatifs (train + val) par jeu ; ≈ 300 h
+    common_voice_fr: 120
+    mls_fr: 80
+    librispeech_360: 60
+    fsd50k: 25
+    musan: 15
+  hop: 1280                     # pas des fenêtres de négatifs (80 ms)
+  val_fraction: 0.05            # tirée par fichier source
+  seed: 0
+  batch: 256
+  n_threads: 0                  # onnxruntime : tous les cœurs
+  rir_openslr: 3000
+  rir_synthetic: 1000
+  noises: true
+  babble: true
+  echo: false
+
+# Entraînement (python -m ifa_ww train --config configs/ifa.yaml [--device mps] [--no-resume]).
+train:
+  run: v1                       # runs/ifa/v1/
+  steps: 50000
+  batch:                        # fenêtres par lot, tirées avec remise
+    positive: 64
+    adversarial: 64
+    speech: 128
+    negative: 1024
+  lr: 1.0e-4                    # Adam ; montée sur 20 % des étapes, puis cosinus
+  warmup: 0.2
+  max_negative_weight: 1500     # poids des négatifs : de 1 à 1500 (openWakeWord)
+  layer_dim: 32
+  n_blocks: 1
+  device: auto                  # CUDA, sinon MPS, sinon CPU
+  seed: 0
+  target_fa_per_hour: 0.5        # meilleur point : rappel max sous cette cible
+  checkpoint_every: 1000        # validation + point de contrôle
+
+# Évaluation (python -m ifa_ww eval --config configs/ifa.yaml [--run v1]) : runs/ifa/<run>/report.json.
+eval:
+  fa_hours:                     # heures de FA/h par source (null = toute la source)
+    voxpopuli_fr: 20            # FR parlé, avec tout le split test de MLS FR
+    mls_fr_test: null
+    librispeech_test_clean: null
+    fsd50k_eval: 2              # bruits CC0 / CC BY de FSD50K eval_audio (jamais vus)
+  max_positives: 2000           # positifs des voix de test, par condition
+  vodun_voices: 3               # voix de test par phrase VODUN_EVAL
+  far_rirs: 64                  # RIR synthétiques à 3–5 m
+  level_dbfs: [-30, -10]        # crête de la parole dans le flux
+  max_stream_s: 3600            # fichiers courts mis bout à bout en flux continus
+  seed: 0
+  # target_fa_per_hour : celui de `train` ; seuil recommandé = plus petit seuil sous la cible (fr, en, bruit)
+
+# Export (python -m ifa_ww export --config configs/ifa.yaml) : out/ifa-v<version>/.
+export:
+  license: Apache-2.0           # licence du modèle (texte : licenses/<SPDX>.txt)
+  version: 1

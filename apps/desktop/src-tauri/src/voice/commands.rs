@@ -37,9 +37,12 @@ pub fn create_hub(app: &AppHandle, backend: Arc<dyn Backend>) -> VoiceHub {
             }),
             utterance: Box::new(move |u| {
                 let app = utterance.clone();
-                // A verified command (wake word, push-to-talk, follow-up) is the owner's request.
+                // A verified command (wake word, push-to-talk, follow-up) is the owner's request;
+                // an unverified short answer never counts as one (listen-after nor screen).
                 if !u.unverified {
-                    app.state::<Arc<CoreApi>>().note_owner_input();
+                    let core = app.state::<Arc<CoreApi>>();
+                    core.note_owner_input();
+                    core.screen().owner_request();
                 }
                 tauri::async_runtime::spawn(async move {
                     let supervisor = app.state::<Supervisor>();

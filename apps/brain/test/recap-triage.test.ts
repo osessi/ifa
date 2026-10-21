@@ -48,7 +48,7 @@ const answer = (text: string): CompleteResult => ({ text, toolCalls: [], usage: 
 
 /** Wrapped blocks of a triage request, by Ifa's item number. */
 function blocks(req: Pick<CompleteRequest, 'messages'>): { id: string; content: string }[] {
-  const user = req.messages.find((m) => m.role === 'user')!.content;
+  const user = String(req.messages.find((m) => m.role === 'user')!.content);
   return [...user.matchAll(/\[(\d+)\]\n<ifa:donnees-externes source="[a-z_]+" id="[0-9a-f]+">\n([\s\S]*?)\n<\/ifa:donnees-externes id="[0-9a-f]+">/g)].map(
     (m) => ({ id: m[1]!, content: m[2]! }),
   );
@@ -500,7 +500,7 @@ describe('recap_mute', () => {
     const server = { notify: () => true, request: (async () => ({})) as never };
     const daily = new DailyService({ db: d, server, settings: settingsOf(), now: () => T0 });
     const toolDeps = { daily, settings: settingsOf() } as unknown as ToolDeps;
-    const ctx = { turnId: 't', callId: 'c', signal: new AbortController().signal };
+    const ctx = { turnId: 't', callId: 'c', signal: new AbortController().signal, taint: { tainted: false, localOnly: false }, conversationId: 'conv' };
     const subject = 'Point projet';
     const { entries, spoken } = composeRecap([{ ...ext({ subject, from: 'Élodie Martin' }), category: 'client', important: true }], { maxSpoken: 3, firstName: null });
     insertRecap(d, { id: 'r1', createdAt: T0, since: T0 - H, until: T0, entries, spoken, sources: [] });
@@ -588,7 +588,7 @@ describe('recap_mute', () => {
     const { entries, spoken } = composeRecap([{ ...ext({ subject: 'x', from: null }), category: 'urgent', important: true }], { maxSpoken: 3, firstName: null });
     insertRecap(d, { id: 'r1', createdAt: T0, since: T0 - H, until: T0, entries, spoken, sources: [] });
     // « urgent » on Gmail as a whole: only the panel button may do that.
-    await expect(tool.run(tool.input.parse({}), { turnId: 't', callId: 'c', signal: new AbortController().signal })).rejects.toMatchObject({ code: 'too_broad' });
+    await expect(tool.run(tool.input.parse({}), { turnId: 't', callId: 'c', signal: new AbortController().signal, taint: { tainted: false, localOnly: false }, conversationId: 'conv' })).rejects.toMatchObject({ code: 'too_broad' });
     expect(listRules(d)).toEqual([]);
   });
 });

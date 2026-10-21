@@ -97,8 +97,8 @@ interface CreateOutput {
 }
 
 /** shortcut: standing send grants arrive with step 5 (core-held, Touch ID); until then a send is refused before the card. */
-function refuseSends(i: CreateInput): void {
-  if (i.sends) throw new ToolError('send_grant_unavailable', 'Les envois automatiques ne sont pas encore disponibles ; rien n’a été programmé.');
+function refuseSends(i: CreateInput): ToolError | null {
+  return i.sends ? new ToolError('send_grant_unavailable', 'Les envois automatiques ne sont pas encore disponibles ; rien n’a été programmé.') : null;
 }
 
 export function automationCreateTool(deps: ToolDeps): ToolSpec<CreateInput, CreateOutput> {
@@ -119,7 +119,8 @@ export function automationCreateTool(deps: ToolDeps): ToolSpec<CreateInput, Crea
       // Defence in depth: the loop refuses first (`OWNER_ONLY_TOOLS`, `precheck`).
       if (ctx.trigger === 'schedule' || !ctx.ownerText) throw new ToolError('owner_only', 'Seul le propriétaire peut programmer une automatisation.');
       const auto = automationsOf(deps);
-      refuseSends(i);
+      const refused = refuseSends(i);
+      if (refused) throw refused;
       const tz = timeZoneOf(deps);
       const schedule = scheduleOf(i, tz);
       const v = validateSchedule(schedule, deps.now(), tz);

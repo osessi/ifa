@@ -328,7 +328,7 @@ describe('DailyService recap', () => {
     const { daily, tools, cards, spoken } = setup({ reader, online: keyword('cloud'), local: keyword('local') });
     const tool = recapNowTool(tools);
     expect(tool).toMatchObject({ name: 'recap_now', risk: 'read', sideEffects: false, output: 'untrusted', source: 'recap' });
-    const out = await tool.run(tool.input.parse({}), { turnId: 't', callId: 'c', signal: new AbortController().signal });
+    const out = await tool.run(tool.input.parse({}), { turnId: 't', callId: 'c', signal: new AbortController().signal, taint: { tainted: false, localOnly: false }, conversationId: 'conv' });
     expect(out.entries).toEqual([expect.objectContaining({ source: 'gmail', category: 'invoice', title: 'Votre facture', from: 'Comptable' })]);
     // Delivered like a session recap.
     expect(cards()).toHaveLength(1);
@@ -338,7 +338,7 @@ describe('DailyService recap', () => {
   it('recap_now_hides_local_only_text', async () => {
     const { tools } = setup({ reader, online: keyword('cloud'), local: keyword('local') });
     const tool = recapNowTool(tools);
-    const out = await tool.run(tool.input.parse({}), { turnId: 't', callId: 'c', signal: new AbortController().signal });
+    const out = await tool.run(tool.input.parse({}), { turnId: 't', callId: 'c', signal: new AbortController().signal, taint: { tainted: false, localOnly: false }, conversationId: 'conv' });
     expect(out.local).toEqual([{ source: 'whatsapp', count: 2, important: 1, note: '1 message WhatsApp important, détails dans le panneau' }]);
     const json = JSON.stringify(out);
     for (const w of ['Bâtir', 'Koffi', 'Mensah', 'Ama', 'soirée']) expect(json).not.toContain(w);

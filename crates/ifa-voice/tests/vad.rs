@@ -162,6 +162,56 @@ fn segmenter_applies_hysteresis_pre_roll_and_min_silence() {
     assert_eq!(seg.pcm.len(), (10 + 10 + 5 + 7 + 1 + 8) * FRAME);
 }
 
+#[test]
+fn segment_speech_bounds() {
+    // Same scenario as above: speech bounds are the first and last frames at or above the
+    // opening threshold, in samples of `pcm` (pre-roll and closing silence excluded).
+    let mut segmenter = Segmenter::new(SegmenterCfg::default());
+    let frame = tone(0.3);
+    let mut out = Vec::new();
+    for _ in 0..20 {
+        out.extend(segmenter.push(&[0.0; FRAME], 0.0));
+    }
+    for _ in 0..10 {
+        out.extend(segmenter.push(&frame, 0.9));
+    }
+    for _ in 0..5 {
+        out.extend(segmenter.push(&frame, 0.4)); // below the opening threshold: not speech
+    }
+    for _ in 0..7 {
+        out.extend(segmenter.push(&[0.0; FRAME], 0.1));
+    }
+    out.extend(segmenter.push(&frame, 0.9));
+    for _ in 0..8 {
+        out.extend(segmenter.push(&[0.0; FRAME], 0.1));
+    }
+    assert_eq!(out.len(), 1);
+    let seg = &out[0];
+    assert_eq!(seg.start_sample, 10 * FRAME as u64);
+    assert_eq!(seg.speech_start, 10 * FRAME, "after the 10 pre-roll frames");
+    assert_eq!(seg.speech_end, (10 + 10 + 5 + 7 + 1) * FRAME);
+}
+
+#[test]
+fn speech_bounds_of_truncated_and_flushed_segments() {
+    let mut segmenter = Segmenter::new(SegmenterCfg::default());
+    let frame = tone(0.3);
+    let mut segments = Vec::new();
+    for _ in 0..625 {
+        segments.extend(segmenter.push(&frame, 0.9));
+    }
+    let max = 15 * SAMPLE_RATE as usize;
+    assert_eq!((segments[0].speech_start, segments[0].speech_end), (0, max));
+    // The cut falls inside frame 468: the next segment's speech starts at its next frame
+    // (same rule as `segment_stream` in tools/wakeword).
+    let flushed = segmenter.flush().expect("open segment flushed");
+    assert_eq!(flushed.start_sample, max as u64);
+    assert_eq!(flushed.speech_start, 469 * FRAME - max);
+    assert_eq!(flushed.speech_end, 625 * FRAME - max);
+    assert_eq!(flushed.speech_end, flushed.pcm.len());
+    assert!(!flushed.truncated);
+}
+
 fn run_pipeline(pipeline: &mut VadPipeline, frames: &[[f32; FRAME]]) -> (usize, Vec<bool>) {
     let mut segments = 0;
     let mut gate = Vec::new();

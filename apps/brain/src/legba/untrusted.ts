@@ -2,7 +2,7 @@ import { randomBytes } from 'node:crypto';
 import type { Db } from '../db/open.js';
 import { getSetting } from '../settings/store.js';
 import type { ToolSpec } from '../tools/types.js';
-import { DEFAULT_SOURCE_POLICY, POLICY_PARENT, readSourcePolicies, sourcePolicy } from './sources.js';
+import { ALWAYS_LOCAL_ONLY, DEFAULT_SOURCE_POLICY, POLICY_PARENT, readSourcePolicies, sourcePolicy } from './sources.js';
 
 /**
  * Sources de contenu non fiable connues. Toute source `[a-z_]{1,32}` est admise : `screen`
@@ -19,6 +19,8 @@ export type UntrustedSource =
   | 'weather'
   | 'whatsapp'
   | 'activity'
+  | 'memory'
+  | 'memory_episode'
   | (string & {});
 
 const SOURCE_RE = /^[a-z_]{1,32}$/;
@@ -142,14 +144,17 @@ export const SPEECH_SAFE_SOURCES: readonly string[] = ['weather'];
 
 export const DEFAULT_LOCAL_ONLY_SOURCES: readonly string[] = Object.keys(DEFAULT_SOURCE_POLICY);
 
+/** Sources that stay local-only whatever the settings say (`sourcePolicy` never answers `online` for them). */
+export { ALWAYS_LOCAL_ONLY };
+
 /**
- * Sources whose policy is `local` or `refuse` (`legba/sources.ts`): a refused source that still
- * slips into a turn is never sent online either.
+ * Sources whose policy is `local` or `refuse` (`legba/sources.ts`), plus `ALWAYS_LOCAL_ONLY`: a refused source that
+ * still slips into a turn is never sent online either.
  */
 export function loadLocalOnlySources(db: Db): string[] {
   const settings = { get: (key: string) => getSetting(db, key) };
   // Every source with a policy, plus those that inherit one (`google_calendar_web` follows `calendar`).
-  const sources = new Set([...Object.keys(readSourcePolicies(settings)), ...Object.keys(POLICY_PARENT)]);
+  const sources = new Set([...Object.keys(readSourcePolicies(settings)), ...Object.keys(POLICY_PARENT), ...ALWAYS_LOCAL_ONLY]);
   return [...sources].filter((source) => sourcePolicy(settings, source) !== 'online');
 }
 
@@ -157,8 +162,11 @@ export function loadLocalOnlySources(db: Db): string[] {
 export interface TaintFlags {
   readonly tainted: boolean;
   readonly localOnly: boolean;
-  /** External content not cleared for speech (or a suspicious pattern) entered the conversation. */
-  readonly speechUnsafe: boolean;
+}
+
+/** A stored message's flags; `speechUnsafe`: external content not cleared for speech (or a suspicious pattern). */
+export interface MessageFlags extends TaintFlags {
+  readonly speechUnsafe?: boolean;
 }
 
 /**
@@ -183,7 +191,7 @@ export class TurnTaint {
   }
 
   /** Tour amorcé par l'historique repris : un seul message contaminé ou local suffit. */
-  static fromHistory(messages: readonly TaintFlags[], localOnlySources?: readonly string[]): TurnTaint {
+  static fromHistory(messages: readonly MessageFlags[], localOnlySources?: readonly string[]): TurnTaint {
     const taint = new TurnTaint(localOnlySources);
     taint.#tainted = messages.some((m) => m.tainted);
     taint.#localOnly = messages.some((m) => m.localOnly);
@@ -226,5 +234,11 @@ export class TurnTaint {
     for (const source of [spec.source, sourceOverride]) {
       if (source !== undefined && this.#localOnlySources.has(source)) this.#localOnly = true;
     }
+  }
+
+  /** Flags computed by a tool from its output (`ToolSpec.flags`); one-way latches, like `absorb`. */
+  absorbFlags(f: Partial<TaintFlags>): void {
+    if (f.tainted) this.#tainted = true;
+    if (f.localOnly) this.#localOnly = true;
   }
 }

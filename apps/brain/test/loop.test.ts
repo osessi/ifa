@@ -1,7 +1,7 @@
 import { afterEach, describe, expect, it } from 'vitest';
 import { z } from 'zod';
 import type { AgentEventMessage } from '@ifa/protocol';
-import { appendMessage, createConversation, recentHistory, sanitizeHistory } from '../src/agent/conversation.js';
+import { IMAGE_PLACEHOLDER, appendMessage, createConversation, recentHistory, sanitizeHistory } from '../src/agent/conversation.js';
 import { ESCALATE_TOOL, MAX_STEPS_CLOUD, MAX_TOOL_CALLS_PER_STEP, UNDO_WINDOW_MS } from '../src/agent/loop.js';
 import { AGENT_ERRORS_FR, AGENT_SYSTEM_PROMPT_FR } from '../src/agent/prompts.fr.js';
 import { UNTRUSTED_RULES_FR } from '../src/legba/untrusted.js';
@@ -616,6 +616,42 @@ describe('conversation', () => {
     const history = recentHistory(h.db, conv, now)!;
     expect(history.length).toBeLessThanOrEqual(20);
     expect(history[0]!.message.role).toBe('user');
+  });
+
+  it('image_bytes_never_persisted', () => {
+    const h = setup(new FakeModel());
+    const now = Date.now();
+    const conv = createConversation(h.db, 'text', now);
+    const data = Buffer.from('jpeg-bytes-marker').toString('base64');
+    appendMessage(h.db, conv, {
+      message: { role: 'user', content: [{ type: 'text', text: 'look' }, { type: 'image', mime: 'image/jpeg', data }] },
+      ts: now,
+      tainted: false,
+      localOnly: false,
+    });
+    const rows = h.db.raw.prepare('SELECT content_json FROM messages WHERE conversation_id = ?').all(conv) as { content_json: string }[];
+    expect(rows[0]!.content_json).not.toContain(data);
+    expect(recentHistory(h.db, conv, now)![0]!.message).toEqual({
+      role: 'user',
+      content: [{ type: 'text', text: 'look' }, { type: 'text', text: IMAGE_PLACEHOLDER }],
+    });
+  });
+
+  it('image_in_messages_forces_vision', async () => {
+    const vision = new FakeModel([say('Je vois une fenêtre.')]);
+    const general = new FakeModel([say('jamais')]);
+    const h = setup(general, { cloud: { [GENERAL]: general, [`dashscope/${ECO.vision!.model}`]: vision } });
+    const now = Date.now();
+    const conv = createConversation(h.db, 'text', now);
+    // A row written without the placeholder (as an older build could have): still routed to vision.
+    const image: ChatMessage = { role: 'user', content: [{ type: 'image', mime: 'image/jpeg', data: 'AAAA' }] };
+    h.db.raw
+      .prepare('INSERT INTO messages (conversation_id, ts, role, content_json, tainted, local_only) VALUES (?, ?, ?, ?, 0, 0)')
+      .run(conv, now, 'user', JSON.stringify(image));
+    await h.run('et maintenant ?', { conversationId: conv });
+    expect(general.requests).toHaveLength(0);
+    expect(vision.requests).toHaveLength(1);
+    expect(h.created.find((c) => c.provider === 'dashscope')).toMatchObject({ vision: true });
   });
 
   it('sanitize_drops_unanswered_calls', () => {

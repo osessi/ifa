@@ -118,6 +118,17 @@ describe('route', () => {
     expect(noKey).toMatchObject({ role: 'local_simple', choice: null });
   });
 
+  it('vision_needs_a_vision_listed_model', async () => {
+    // deepseek-flash is a text model for Ifa: never chosen for an image.
+    const flash = { ...ECO, vision: ECO.general };
+    await expect(route({ localOnly: false, needsVision: true }, env({ roles: flash }))).rejects.toMatchObject({ code: 'no_vision_model' });
+    // Same rule as visionReady: its key must be present too.
+    await expect(route({ localOnly: false, needsVision: true }, env({ keyPresent: () => false }))).rejects.toMatchObject({
+      code: 'no_vision_model',
+    });
+    await expect(route({ localOnly: false, needsVision: true }, env())).resolves.toMatchObject({ role: 'vision', choice: ECO.vision });
+  });
+
   it('vision_without_model_errors', async () => {
     let classified = 0;
     const e = env({

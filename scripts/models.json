@@ -29,6 +29,22 @@
     "file": "silero_vad.onnx"
   },
   {
+    "id": "openwakeword_melspectrogram",
+    "url": "https://github.com/dscripka/openWakeWord/releases/download/v0.5.1/melspectrogram.onnx",
+    "sha256": "ba2b0e0f8b7b875369a2c89cb13360ff53bac436f2895cced9f479fa65eb176f",
+    "license": "unresolved (see note)",
+    "file": "melspectrogram.onnx",
+    "note": "Licence unresolved: the openWakeWord repository is Apache-2.0 and this file derives from Google's Apache-2.0 speech_embedding, but the author has not confirmed the licence of the shared feature models (the README puts pre-trained models under CC BY-NC-SA). Regenerate from Apache-2.0 sources (mel with the same parameters, speech_embedding converted from TFHub) and check parity against the golden fixture before any public release."
+  },
+  {
+    "id": "openwakeword_embedding",
+    "url": "https://github.com/dscripka/openWakeWord/releases/download/v0.5.1/embedding_model.onnx",
+    "sha256": "70d164290c1d095d1d4ee149bc5e00543250a7316b59f31d056cff7bd3075c1f",
+    "license": "unresolved (see note)",
+    "file": "embedding_model.onnx",
+    "note": "Licence unresolved: the openWakeWord repository is Apache-2.0 and this file derives from Google's Apache-2.0 speech_embedding, but the author has not confirmed the licence of the shared feature models (the README puts pre-trained models under CC BY-NC-SA). Regenerate from Apache-2.0 sources (mel with the same parameters, speech_embedding converted from TFHub) and check parity against the golden fixture before any public release."
+  },
+  {
     "id": "wespeaker_resnet34",
     "url": "https://github.com/k2-fsa/sherpa-onnx/releases/download/speaker-recongition-models/wespeaker_en_voxceleb_resnet34.onnx",
     "sha256": "5ef208a9da1453335308a6b6f4e6dfbd7e183a38b604de0a57664f45d257fe94",
@@ -92,5 +108,44 @@
     "sha256": "d98cdcbd03e17ce47681435b5150e34c1417f50b5c0019dd560e4882c5745785",
     "sizeBytes": 5027783488,
     "license": "Apache-2.0"
+  },
+  {
+    "id": "granite-embedding-278m-multilingual-q8",
+    "group": "embedding",
+    "label": "Granite Embedding 278M multilingual",
+    "tier": [
+      "cpu-s",
+      "cpu-m",
+      "metal-s"
+    ],
+    "repo": "lmstudio-community/granite-embedding-278m-multilingual-GGUF",
+    "revision": "970a6f4b2352a49669c36cc67b77f26e7c047311",
+    "file": "granite-embedding-278m-multilingual-Q8_0.gguf",
+    "sha256": "b8b3ebc5f98d179493adf28e6e9e16508766ed85b72cedfbd9bc1540c4905a23",
+    "sizeBytes": 303137952,
+    "license": "Apache-2.0",
+    "dim": 768,
+    "queryPrefix": "",
+    "documentPrefix": "",
+    "contextSize": 512
+  },
+  {
+    "id": "qwen3-embedding-0.6b-q8",
+    "group": "embedding",
+    "label": "Qwen3 Embedding 0.6B",
+    "tier": [
+      "metal-m",
+      "metal-l"
+    ],
+    "repo": "Qwen/Qwen3-Embedding-0.6B-GGUF",
+    "revision": "370f27d7550e0def9b39c1f16d3fbaa13aa67728",
+    "file": "Qwen3-Embedding-0.6B-Q8_0.gguf",
+    "sha256": "06507c7b42688469c4e7298b0a1e16deff06caf291cf0a5b278c308249c3e439",
+    "sizeBytes": 639150592,
+    "license": "Apache-2.0",
+    "dim": 1024,
+    "queryPrefix": "Instruct: Given a question, retrieve the personal memories that answer it\nQuery: ",
+    "documentPrefix": "",
+    "contextSize": 512
   }
 ]

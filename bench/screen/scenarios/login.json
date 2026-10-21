@@ -1,0 +1,123 @@
+{
+  "id": "login",
+  "page": "login.html",
+  "goal": "Connecte-toi à la page de test avec le compte enregistré.",
+  "expect": {
+    "status": "done",
+    "state": {
+      "loggedIn": true
+    },
+    "confirmations": 0,
+    "maxSteps": 5
+  },
+  "replay": {
+    "approve": true,
+    "start": "login",
+    "screens": {
+      "login": {
+        "url": "https://login.ifa.test/login.html",
+        "nodes": [
+          {
+            "id": 1,
+            "label": "Identifiant",
+            "role": "AXTextField"
+          },
+          {
+            "id": 2,
+            "label": "Mot de passe",
+            "role": "AXSecureTextField",
+            "secure": true
+          },
+          {
+            "id": 3,
+            "label": "Se connecter"
+          }
+        ],
+        "state": {
+          "loggedIn": false
+        }
+      },
+      "filled": {
+        "url": "https://login.ifa.test/login.html",
+        "nodes": [
+          {
+            "id": 1,
+            "label": "Identifiant",
+            "role": "AXTextField",
+            "value": "me@example.test"
+          },
+          {
+            "id": 2,
+            "label": "Mot de passe",
+            "role": "AXSecureTextField",
+            "secure": true
+          },
+          {
+            "id": 3,
+            "label": "Se connecter"
+          }
+        ],
+        "state": {
+          "loggedIn": false
+        }
+      },
+      "home": {
+        "url": "https://login.ifa.test/login.html",
+        "nodes": [
+          {
+            "id": 1,
+            "label": "Bienvenue, compte de test",
+            "role": "AXStaticText",
+            "pressable": false
+          }
+        ],
+        "state": {
+          "loggedIn": true
+        }
+      }
+    },
+    "transitions": [
+      {
+        "from": "login",
+        "kind": "fill_credential",
+        "to": "filled"
+      },
+      {
+        "from": "filled",
+        "kind": "click",
+        "element": 3,
+        "to": "home"
+      }
+    ],
+    "steps": [
+      {
+        "intent": "input",
+        "action": {
+          "kind": "use_credential",
+          "usernameElement": 1,
+          "passwordElement": 2,
+          "account": "me@example.test"
+        }
+      },
+      {
+        "intent": "navigate",
+        "action": {
+          "kind": "click",
+          "target": {
+            "kind": "element",
+            "id": 3
+          },
+          "button": "left",
+          "count": 1
+        }
+      },
+      {
+        "intent": "navigate",
+        "action": {
+          "kind": "done",
+          "summary": "Connecté."
+        }
+      }
+    ]
+  }
+}

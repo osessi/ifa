@@ -13,7 +13,7 @@ export function weatherSource(deps: ToolDeps): RecapSource {
     async collect(_w, ctx) {
       if (homeCitySetting(deps.settings) === null) return unavailable('no_home_city');
       try {
-        const w = await tool.run({ day: 'today' }, { turnId: 'recap', callId: 'weather', signal: ctx.signal });
+        const w = await tool.run({ day: 'today' }, { turnId: 'recap', callId: 'weather', signal: ctx.signal, taint: { tainted: false, localOnly: false }, conversationId: 'recap' });
         const range = w.min !== null && w.max !== null ? ` : ${Math.round(w.min)} à ${Math.round(w.max)} °C` : '';
         const rain = w.rain !== null ? `, pluie ${w.rain} %` : '';
         return {

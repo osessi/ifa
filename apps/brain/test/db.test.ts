@@ -1,7 +1,8 @@
 import { closeSync, openSync, readFileSync, readSync, statSync } from 'node:fs';
 import { join } from 'node:path';
 import { describe, expect, it } from 'vitest';
-import { WrongKeyError, openDatabase } from '../src/db/open.js';
+import { totalmem } from 'node:os';
+import { WrongKeyError, openDatabase, pageCacheKib, sizePageCache } from '../src/db/open.js';
 import { KEY_A, KEY_B, useTempDir } from './helpers.js';
 
 const tmp = useTempDir();
@@ -70,9 +71,44 @@ describe('openDatabase', () => {
     db.close();
   });
 
+  it('new_file_is_incremental_and_an_old_one_is_left_for_the_worker', () => {
+    const path = join(tmp(), 'av.db');
+    const db = openDatabase(path, KEY_A);
+    expect(db.raw.pragma('auto_vacuum', { simple: true })).toBe(2);
+    db.raw.pragma('auto_vacuum = NONE');
+    db.raw.exec('VACUUM');
+    db.close();
+    const old = openDatabase(path, KEY_A);
+    expect(old.raw.pragma('auto_vacuum', { simple: true })).toBe(0);
+    old.close();
+  });
+
   it('creates_missing_parent_directory', () => {
     const path = join(tmp(), 'nested', 'dir', 'ifa.db');
     openDatabase(path, KEY_A).close();
     expect(statSync(path).size).toBeGreaterThan(0);
+  });
+});
+
+describe('page cache', () => {
+  const GB = 1024 ** 3;
+
+  it('page_cache_follows_the_vectors_within_bounds', () => {
+    expect(pageCacheKib(0, 32 * GB)).toBe(16 * 1024);
+    expect(pageCacheKib(20_000, 32 * GB)).toBe(4 * 20_000 + 16 * 1024);
+    expect(pageCacheKib(1_000_000, 32 * GB)).toBe(256 * 1024);
+    expect(pageCacheKib(20_000, GB / 2)).toBe(Math.floor(GB / 2 / 1024 / 10));
+  });
+
+  it('open_and_indexing_size_the_page_cache', () => {
+    const db = openDatabase(join(tmp(), 'cache.db'), KEY_A);
+    expect(db.raw.pragma('cache_size', { simple: true })).toBe(-pageCacheKib(0, totalmem()));
+    const add = db.raw.prepare("INSERT INTO memory_docs (kind, ref_id, text, ts, local_only, tainted, embed_state) VALUES ('episode', ?, 'x', 0, 0, 0, 'done')");
+    db.raw.transaction(() => {
+      for (let i = 0; i < 1000; i++) add.run(`e${i}`);
+    })();
+    expect(sizePageCache(db.raw, 32 * GB)).toBe(4 * 1000 + 16 * 1024);
+    expect(db.raw.pragma('cache_size', { simple: true })).toBe(-(4 * 1000 + 16 * 1024));
+    db.close();
   });
 });

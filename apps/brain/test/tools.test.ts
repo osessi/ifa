@@ -93,6 +93,8 @@ const ctx = (over: Partial<ToolCtx> = {}): ToolCtx => ({
   signal: new AbortController().signal,
   trigger: 'text',
   ownerText: 'tous les jours à 18 h, lis mes mails et fais-moi un résumé',
+  taint: { tainted: false, localOnly: false },
+  conversationId: 'conv-1',
   ...over,
 });
 

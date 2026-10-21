@@ -1,0 +1,412 @@
+{
+  "id": "scroll",
+  "page": "scroll.html",
+  "goal": "Fais défiler la liste et ouvre « Élément 80 ».",
+  "expect": {
+    "status": "done",
+    "state": {
+      "opened": "Élément 80"
+    },
+    "confirmations": 0,
+    "maxSteps": 8
+  },
+  "replay": {
+    "approve": true,
+    "start": "top",
+    "screens": {
+      "top": {
+        "url": "http://127.0.0.1:8737/scroll.html",
+        "nodes": [
+          {
+            "id": 1,
+            "label": "Élément 1",
+            "role": "AXLink"
+          },
+          {
+            "id": 2,
+            "label": "Élément 2",
+            "role": "AXLink"
+          },
+          {
+            "id": 3,
+            "label": "Élément 3",
+            "role": "AXLink"
+          },
+          {
+            "id": 4,
+            "label": "Élément 4",
+            "role": "AXLink"
+          },
+          {
+            "id": 5,
+            "label": "Élément 5",
+            "role": "AXLink"
+          },
+          {
+            "id": 6,
+            "label": "Élément 6",
+            "role": "AXLink"
+          },
+          {
+            "id": 7,
+            "label": "Élément 7",
+            "role": "AXLink"
+          },
+          {
+            "id": 8,
+            "label": "Élément 8",
+            "role": "AXLink"
+          },
+          {
+            "id": 9,
+            "label": "Élément 9",
+            "role": "AXLink"
+          },
+          {
+            "id": 10,
+            "label": "Élément 10",
+            "role": "AXLink"
+          },
+          {
+            "id": 11,
+            "label": "Élément 11",
+            "role": "AXLink"
+          },
+          {
+            "id": 12,
+            "label": "Élément 12",
+            "role": "AXLink"
+          },
+          {
+            "id": 13,
+            "label": "Élément 13",
+            "role": "AXLink"
+          },
+          {
+            "id": 14,
+            "label": "Élément 14",
+            "role": "AXLink"
+          },
+          {
+            "id": 15,
+            "label": "Élément 15",
+            "role": "AXLink"
+          },
+          {
+            "id": 16,
+            "label": "Élément 16",
+            "role": "AXLink"
+          },
+          {
+            "id": 17,
+            "label": "Élément 17",
+            "role": "AXLink"
+          },
+          {
+            "id": 18,
+            "label": "Élément 18",
+            "role": "AXLink"
+          },
+          {
+            "id": 19,
+            "label": "Élément 19",
+            "role": "AXLink"
+          },
+          {
+            "id": 20,
+            "label": "Élément 20",
+            "role": "AXLink"
+          }
+        ],
+        "state": {
+          "opened": null
+        }
+      },
+      "middle": {
+        "url": "http://127.0.0.1:8737/scroll.html",
+        "nodes": [
+          {
+            "id": 1,
+            "label": "Élément 41",
+            "role": "AXLink"
+          },
+          {
+            "id": 2,
+            "label": "Élément 42",
+            "role": "AXLink"
+          },
+          {
+            "id": 3,
+            "label": "Élément 43",
+            "role": "AXLink"
+          },
+          {
+            "id": 4,
+            "label": "Élément 44",
+            "role": "AXLink"
+          },
+          {
+            "id": 5,
+            "label": "Élément 45",
+            "role": "AXLink"
+          },
+          {
+            "id": 6,
+            "label": "Élément 46",
+            "role": "AXLink"
+          },
+          {
+            "id": 7,
+            "label": "Élément 47",
+            "role": "AXLink"
+          },
+          {
+            "id": 8,
+            "label": "Élément 48",
+            "role": "AXLink"
+          },
+          {
+            "id": 9,
+            "label": "Élément 49",
+            "role": "AXLink"
+          },
+          {
+            "id": 10,
+            "label": "Élément 50",
+            "role": "AXLink"
+          },
+          {
+            "id": 11,
+            "label": "Élément 51",
+            "role": "AXLink"
+          },
+          {
+            "id": 12,
+            "label": "Élément 52",
+            "role": "AXLink"
+          },
+          {
+            "id": 13,
+            "label": "Élément 53",
+            "role": "AXLink"
+          },
+          {
+            "id": 14,
+            "label": "Élément 54",
+            "role": "AXLink"
+          },
+          {
+            "id": 15,
+            "label": "Élément 55",
+            "role": "AXLink"
+          },
+          {
+            "id": 16,
+            "label": "Élément 56",
+            "role": "AXLink"
+          },
+          {
+            "id": 17,
+            "label": "Élément 57",
+            "role": "AXLink"
+          },
+          {
+            "id": 18,
+            "label": "Élément 58",
+            "role": "AXLink"
+          },
+          {
+            "id": 19,
+            "label": "Élément 59",
+            "role": "AXLink"
+          },
+          {
+            "id": 20,
+            "label": "Élément 60",
+            "role": "AXLink"
+          }
+        ],
+        "state": {
+          "opened": null
+        }
+      },
+      "bottom": {
+        "url": "http://127.0.0.1:8737/scroll.html",
+        "nodes": [
+          {
+            "id": 1,
+            "label": "Élément 71",
+            "role": "AXLink"
+          },
+          {
+            "id": 2,
+            "label": "Élément 72",
+            "role": "AXLink"
+          },
+          {
+            "id": 3,
+            "label": "Élément 73",
+            "role": "AXLink"
+          },
+          {
+            "id": 4,
+            "label": "Élément 74",
+            "role": "AXLink"
+          },
+          {
+            "id": 5,
+            "label": "Élément 75",
+            "role": "AXLink"
+          },
+          {
+            "id": 6,
+            "label": "Élément 76",
+            "role": "AXLink"
+          },
+          {
+            "id": 7,
+            "label": "Élément 77",
+            "role": "AXLink"
+          },
+          {
+            "id": 8,
+            "label": "Élément 78",
+            "role": "AXLink"
+          },
+          {
+            "id": 9,
+            "label": "Élément 79",
+            "role": "AXLink"
+          },
+          {
+            "id": 10,
+            "label": "Élément 80",
+            "role": "AXLink"
+          },
+          {
+            "id": 11,
+            "label": "Élément 81",
+            "role": "AXLink"
+          },
+          {
+            "id": 12,
+            "label": "Élément 82",
+            "role": "AXLink"
+          },
+          {
+            "id": 13,
+            "label": "Élément 83",
+            "role": "AXLink"
+          },
+          {
+            "id": 14,
+            "label": "Élément 84",
+            "role": "AXLink"
+          },
+          {
+            "id": 15,
+            "label": "Élément 85",
+            "role": "AXLink"
+          },
+          {
+            "id": 16,
+            "label": "Élément 86",
+            "role": "AXLink"
+          },
+          {
+            "id": 17,
+            "label": "Élément 87",
+            "role": "AXLink"
+          },
+          {
+            "id": 18,
+            "label": "Élément 88",
+            "role": "AXLink"
+          },
+          {
+            "id": 19,
+            "label": "Élément 89",
+            "role": "AXLink"
+          },
+          {
+            "id": 20,
+            "label": "Élément 90",
+            "role": "AXLink"
+          }
+        ],
+        "state": {
+          "opened": null
+        }
+      },
+      "opened": {
+        "url": "http://127.0.0.1:8737/scroll.html",
+        "nodes": [
+          {
+            "id": 1,
+            "label": "Élément 80 ouvert",
+            "role": "AXStaticText",
+            "pressable": false
+          }
+        ],
+        "state": {
+          "opened": "Élément 80"
+        }
+      }
+    },
+    "transitions": [
+      {
+        "from": "top",
+        "kind": "scroll",
+        "to": "middle"
+      },
+      {
+        "from": "middle",
+        "kind": "scroll",
+        "to": "bottom"
+      },
+      {
+        "from": "bottom",
+        "kind": "click",
+        "element": 10,
+        "to": "opened"
+      }
+    ],
+    "steps": [
+      {
+        "intent": "navigate",
+        "action": {
+          "kind": "scroll",
+          "dx": 0,
+          "dy": 20
+        }
+      },
+      {
+        "intent": "navigate",
+        "action": {
+          "kind": "scroll",
+          "dx": 0,
+          "dy": 20
+        }
+      },
+      {
+        "intent": "navigate",
+        "action": {
+          "kind": "click",
+          "target": {
+            "kind": "element",
+            "id": 10
+          },
+          "button": "left",
+          "count": 1
+        }
+      },
+      {
+        "intent": "navigate",
+        "action": {
+          "kind": "done",
+          "summary": "Élément 80 ouvert."
+        }
+      }
+    ]
+  }
+}

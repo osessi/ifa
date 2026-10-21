@@ -1,0 +1,2786 @@
+//! Screen sessions held by the core (`screen.*` methods of the brain).
+//!
+//! The brain observes, classifies and acts through the core only; the core holds the one
+//! running [`ScreenSession`] on a blocking thread and applies its own rules:
+//! - privacy rules = always-denied bundles ∪ the core's denied apps (`denied_apps.rs`) ∪ the
+//!   core's denied sites (`denied_sites.rs`); either list not loaded or unreadable → no
+//!   session starts (everything refused);
+//! - `screen.act` classifies the action again and raises it to the brain's declared risk;
+//!   `consequential` needs a core-minted token (click or biometric), `financial` a biometric
+//!   one, bound to `action_digest("screen.act", {snapshotId, action})`; the approved risk is
+//!   passed to [`ScreenSession::act`], which refuses if the fresh classification is higher;
+//! - the confirmation text is written here from the core's own classification (never from
+//!   the brain), with a preview cropped from the masked snapshot, sent to the interface only;
+//! - an interruption (the owner's mouse, the bubble's Stop) cancels the session and notifies
+//!   the brain (`screen.interrupted`) once;
+//! - no image or tree is ever written to the logs (sizes only).
+
+use std::collections::VecDeque;
+use std::path::PathBuf;
+use std::sync::atomic::{AtomicBool, AtomicU64, Ordering};
+use std::sync::{Arc, Mutex, OnceLock, RwLock};
+
+use base64::Engine as _;
+use ifa_screen::{
+    raise, ActionRisk, AppInfo, AxNode, CancelFlag, Classification, KeyName, ObserveRequest,
+    Permission, PermissionProbe, PermissionRequester, PermissionStatus, Point, PreparedImage,
+    PrivacyRules, ScreenAction, ScreenBackends, ScreenError, ScreenSession, Target,
+};
+use rand::rngs::OsRng;
+use rand::RngCore;
+use serde::Deserialize;
+use serde_json::{json, Value};
+
+use crate::approvals::{action_digest, Accept, ActionDigest, Approvals};
+use crate::brain::InboundError;
+use crate::core_api::{
+    invalid_params, parse, APPROVAL_REQUIRED, PLATFORM_FAILED, PLATFORM_UNSUPPORTED,
+};
+use crate::denied_apps::DeniedApps;
+use crate::denied_sites::{self, DeniedSites};
+use crate::protected::{self, Described};
+
+/// JSON-RPC: a permission is missing (`data.permission`).
+pub const SCREEN_PERMISSION_MISSING: i64 = -32030;
+/// JSON-RPC: refused for privacy (`data.reason`).
+pub const SCREEN_PRIVACY: i64 = -32031;
+/// JSON-RPC: the snapshot (or the session) is no longer the current one: observe again.
+pub const SCREEN_STALE: i64 = -32032;
+/// JSON-RPC: the target is a password field.
+pub const SCREEN_SECURE_FIELD: i64 = -32033;
+/// JSON-RPC: the target is one of Ifa's own windows.
+pub const SCREEN_IFA_WINDOW: i64 = -32034;
+/// JSON-RPC: the owner interrupted the session.
+pub const SCREEN_INTERRUPTED: i64 = -32035;
+/// JSON-RPC: off screen, unknown element, or unknown keyboard focus.
+pub const SCREEN_OUT_OF_BOUNDS: i64 = -32036;
+
+/// `data.reason` when the denied apps or sites list is not loaded.
+const RULES_UNAVAILABLE: &str = "rulesUnavailable";
+
+/// Size of the confirmation preview around the target, in points.
+const PREVIEW_W_PT: f64 = 480.0;
+const PREVIEW_H_PT: f64 = 300.0;
+/// JPEG quality of the preview.
+const PREVIEW_QUALITY: u8 = 80;
+
+/// After synthetic input stops, approvals stay refused this long (events still queued, a
+/// card that appeared under a synthetic pointer).
+pub const SYNTHETIC_INPUT_TAIL: std::time::Duration = std::time::Duration::from_secs(1);
+/// Error of `agent_confirm` while synthetic input is posted (recognised by the bubble).
+pub const SYNTHETIC_INPUT_ERROR: &str = "saisie automatique en cours";
+
+/// Longest window title or address sent by `screen.observe`, in chars: a page cannot push
+/// the response over the 1 MiB message limit (privacy checks keep the full address).
+const OBSERVE_TEXT_MAX_CHARS: usize = 2_000;
+
+fn clip_observe_text(s: &str) -> String {
+    s.chars().take(OBSERVE_TEXT_MAX_CHARS).collect()
+}
+
+/// Builds the backends of a new session (real ones in the app, fakes in tests).
+pub type BackendsFactory = Arc<dyn Fn() -> ifa_screen::Result<ScreenBackends> + Send + Sync>;
+/// Sends a notification to the brain (`screen.interrupted`). Must not block.
+pub type BrainNotifier = Box<dyn Fn(&'static str, Value) + Send + Sync>;
+
+/// Error of a screen operation, with its JSON-RPC code and data. Messages are the core's own
+/// (French, never a secret).
+pub fn screen_error(e: ScreenError) -> InboundError {
+    let (code, data) = match &e {
+        ScreenError::PermissionMissing(p) => {
+            (SCREEN_PERMISSION_MISSING, Some(json!({ "permission": p })))
+        }
+        ScreenError::PrivacyRefused(r) => (SCREEN_PRIVACY, Some(json!({ "reason": r }))),
+        ScreenError::StaleSnapshot => (SCREEN_STALE, None),
+        ScreenError::SecureField => (SCREEN_SECURE_FIELD, None),
+        ScreenError::IfaWindowTarget => (SCREEN_IFA_WINDOW, None),
+        ScreenError::Interrupted => (SCREEN_INTERRUPTED, None),
+        ScreenError::OutOfBounds | ScreenError::UnknownElement(_) | ScreenError::FocusUnknown => {
+            (SCREEN_OUT_OF_BOUNDS, None)
+        }
+        ScreenError::InvalidInput(_) => (invalid_params().code, None),
+        ScreenError::Unsupported => (PLATFORM_UNSUPPORTED, None),
+        ScreenError::Timeout | ScreenError::Failed(_) => (PLATFORM_FAILED, None),
+    };
+    InboundError {
+        code,
+        message: e.to_string(),
+        data,
+    }
+}
+
+pub(crate) fn stale(message: &str) -> InboundError {
+    InboundError::new(SCREEN_STALE, message)
+}
+
+fn rules_unavailable(message: &str) -> InboundError {
+    InboundError {
+        code: SCREEN_PRIVACY,
+        message: message.into(),
+        data: Some(json!({ "reason": RULES_UNAVAILABLE })),
+    }
+}
+
+/// Digest of `screen.act` on this snapshot with this exact action (canonical form).
+pub fn act_digest(snapshot_id: &str, action: &ScreenAction) -> ActionDigest {
+    let action = serde_json::to_value(action).unwrap_or(Value::Null);
+    action_digest(
+        "screen.act",
+        &json!({ "snapshotId": snapshot_id, "action": action }),
+    )
+}
+
+/// Token kinds a risk needs, or `None` when no approval is needed.
+fn required_approval(risk: ActionRisk) -> Option<Accept> {
+    match risk {
+        ActionRisk::Navigate | ActionRisk::Input => None,
+        ActionRisk::Consequential => Some(Accept::AnyApproval),
+        ActionRisk::Financial => Some(Accept::BiometricOnly),
+    }
+}
+
+pub(crate) fn random_id() -> String {
+    let mut bytes = [0u8; 16];
+    OsRng.fill_bytes(&mut bytes);
+    hex::encode(bytes)
+}
+
+/// What the core keeps of the latest observation.
+pub(crate) struct SnapshotMeta {
+    /// Id given to the brain: `<sessionId>:<n>`, unique across sessions.
+    id: String,
+    /// The session's own number.
+    pub(crate) inner: u64,
+    pub(crate) app: AppInfo,
+    /// Page address as the window source read it, for credentials bound to its exact host.
+    pub(crate) web_url: ifa_screen::WebUrl,
+    /// Tree sent to the brain (element ids of this snapshot).
+    pub(crate) nodes: Vec<AxNode>,
+    /// Masked image sent to the brain, for the confirmation preview.
+    image: Option<PreparedImage>,
+}
+
+/// The running session, used on a blocking thread.
+pub(crate) struct Active {
+    id: String,
+    /// Rules generation the session was built with.
+    gen: u64,
+    pub(crate) session: ScreenSession,
+    pub(crate) snapshot: Option<SnapshotMeta>,
+}
+
+impl Active {
+    pub(crate) fn snapshot(&self, snapshot_id: &str) -> Result<&SnapshotMeta, InboundError> {
+        self.snapshot
+            .as_ref()
+            .filter(|s| s.id == snapshot_id)
+            .ok_or_else(|| screen_error(ScreenError::StaleSnapshot))
+    }
+}
+
+/// Identity of the running session, readable while an action holds the session.
+struct Current {
+    id: String,
+    turn_id: String,
+    cancel: CancelFlag,
+}
+
+/// Interruptions the owner made: no new session for an interrupted turn, nor before the owner
+/// asks again (typed or spoken request).
+#[derive(Default)]
+struct Interruption {
+    /// Owner epoch at the last interruption.
+    epoch: Option<u64>,
+    turns: VecDeque<String>,
+    /// Last interrupted session (its calls answer `-32035`).
+    session: Option<String>,
+    /// Interruptions so far: a session being built when one happens is not installed.
+    count: u64,
+}
+
+impl Interruption {
+    /// Records an interruption at owner epoch `epoch`, of `turn` when known.
+    fn record(&mut self, epoch: u64, turn: Option<&str>) {
+        self.epoch = Some(epoch);
+        self.count += 1;
+        if let Some(turn) = turn {
+            if self.turns.len() == INTERRUPTED_TURNS_KEPT {
+                self.turns.pop_front();
+            }
+            self.turns.push_back(turn.to_string());
+        }
+    }
+}
+
+/// Interrupted turns remembered.
+const INTERRUPTED_TURNS_KEPT: usize = 32;
+
+/// State shared with the mouse-watch callback and the threads that drop sessions.
+#[derive(Default)]
+pub(crate) struct Shared {
+    pub(crate) slot: Mutex<Option<Active>>,
+    current: Mutex<Option<Current>>,
+    notifier: OnceLock<BrainNotifier>,
+    /// Bumped by each request of the owner.
+    owner_epoch: AtomicU64,
+    interruption: Mutex<Interruption>,
+    /// Bumped whenever the denied apps or sites change.
+    rules_gen: AtomicU64,
+    /// A preview is being rendered (one at a time; others are skipped).
+    preview_busy: AtomicBool,
+    /// Windows where a secret or code was typed: kept here so that they stay hidden in
+    /// later sessions too.
+    protected: Mutex<Vec<ifa_screen::Protected>>,
+    /// Calls posting synthetic input right now, and when the last one ended.
+    input: Mutex<(usize, Option<std::time::Instant>)>,
+    /// Tells the bubble when synthetic input starts and stops (`screen_input`).
+    pub(crate) input_events: OnceLock<Box<dyn Fn(Value) + Send + Sync>>,
+}
+
+/// Marks synthetic input as being posted while alive (see [`ScreenApi::input_quiet`]).
+pub(crate) struct InputGuard {
+    shared: Arc<Shared>,
+    /// Turn told to the bubble at the start (`None`: nothing told, nothing to close).
+    turn: Option<String>,
+}
+
+impl InputGuard {
+    pub(crate) fn begin(shared: &Arc<Shared>) -> Self {
+        let first = {
+            let mut input = lock(&shared.input);
+            input.0 += 1;
+            input.0 == 1
+        };
+        let turn = first
+            .then(|| lock(&shared.current).as_ref().map(|c| c.turn_id.clone()))
+            .flatten();
+        if let Some(turn) = &turn {
+            shared.input_event(turn, true);
+        }
+        Self {
+            shared: shared.clone(),
+            turn,
+        }
+    }
+}
+
+impl Drop for InputGuard {
+    fn drop(&mut self) {
+        {
+            let mut input = lock(&self.shared.input);
+            input.0 -= 1;
+            input.1 = Some(std::time::Instant::now());
+        }
+        if let Some(turn) = &self.turn {
+            self.shared.input_event(turn, false);
+        }
+    }
+}
+
+impl Shared {
+    fn input_event(&self, turn: &str, active: bool) {
+        if let Some(send) = self.input_events.get() {
+            send(json!({ "kind": "screen_input", "turnId": turn, "active": active }));
+        }
+    }
+
+    /// Drops the session `id` (released, watch stopped): here if nothing holds it and
+    /// `!on_thread`, otherwise on a thread once the running action stops.
+    fn drop_session(self: &Arc<Self>, id: String, on_thread: bool) {
+        let drop_if_same = move |slot: &mut Option<Active>| {
+            if slot.as_ref().is_some_and(|a| a.id == id) {
+                *slot = None;
+            }
+        };
+        if !on_thread {
+            match self.slot.try_lock() {
+                Ok(mut slot) => return drop_if_same(&mut slot),
+                Err(std::sync::TryLockError::Poisoned(e)) => {
+                    return drop_if_same(&mut e.into_inner())
+                }
+                Err(std::sync::TryLockError::WouldBlock) => {}
+            }
+        }
+        let shared = self.clone();
+        std::thread::spawn(move || drop_if_same(&mut lock(&shared.slot)));
+    }
+
+    /// Ends the running session, if any (or only `id`'s).
+    fn end(self: &Arc<Self>, id: Option<&str>) -> Option<Current> {
+        let c = {
+            let mut current = lock(&self.current);
+            match current.as_ref() {
+                Some(c) if id.is_none_or(|id| c.id == id) => current.take(),
+                _ => None,
+            }
+        }?;
+        c.cancel.cancel();
+        self.drop_session(c.id.clone(), false);
+        Some(c)
+    }
+
+    /// The owner interrupted session `id`: cancelled, recorded, the brain told once, then
+    /// ended. `on_thread`: called from the mouse watch, which must not stop itself.
+    fn interrupt(self: &Arc<Self>, id: &str, reason: &'static str, on_thread: bool) {
+        let c = {
+            let mut current = lock(&self.current);
+            match current.as_ref() {
+                Some(c) if c.id == id => current.take(),
+                _ => None,
+            }
+        };
+        let Some(c) = c else { return };
+        c.cancel.cancel();
+        {
+            let mut i = lock(&self.interruption);
+            i.record(self.owner_epoch.load(Ordering::SeqCst), Some(&c.turn_id));
+            i.session = Some(c.id.clone());
+        }
+        match self.notifier.get() {
+            Some(notify) => notify(
+                "screen.interrupted",
+                json!({ "sessionId": c.id, "reason": reason }),
+            ),
+            None => log::debug!("screen interrupted with no brain notifier"),
+        }
+        self.drop_session(c.id, on_thread);
+    }
+}
+
+/// Points of the preview, in pixels of the snapshot image, and the image.
+pub struct PreviewSource {
+    image: PreparedImage,
+    /// Target (drag: source first, then drop target).
+    points: Vec<Point>,
+}
+
+impl PreviewSource {
+    /// JPEG crop around the points (`{mime, base64}`). Decodes and encodes: off the
+    /// reader task.
+    pub fn render(&self) -> Option<Value> {
+        preview(&self.image, &self.points)
+    }
+}
+
+/// Confirmation of a screen action: core-written text, digest, the core's risk, and what
+/// the preview is cropped from (interface only, never the brain).
+pub struct ScreenDescribed {
+    pub described: Described,
+    pub risk: ActionRisk,
+    pub preview: Option<PreviewSource>,
+}
+
+/// Screen sessions of the core.
+pub struct ScreenApi {
+    factory: BackendsFactory,
+    permissions: Arc<dyn PermissionProbe>,
+    requester: Arc<dyn PermissionRequester>,
+    /// Ifa's process: its windows are never captured nor clicked.
+    own_pid: i32,
+    denied_sites: RwLock<DeniedSites>,
+    denied_sites_file: Option<PathBuf>,
+    /// Serialises saves of the denied sites: file and memory stay in step.
+    sites_lock: tokio::sync::Mutex<()>,
+    pub(crate) shared: Arc<Shared>,
+    /// Vault of the core (credential passwords), set by `CoreApi::with_screen`.
+    pub(crate) vault: Option<Arc<dyn ifa_vault::Vault>>,
+    pub(crate) credentials: RwLock<crate::credentials::Credentials>,
+    pub(crate) credentials_file: Option<PathBuf>,
+    /// Serialises credential saves: vault, file and memory stay in step.
+    pub(crate) credentials_lock: tokio::sync::Mutex<()>,
+    /// Codes asked to the owner in the bubble (`screen.fill_from_user`), by request id:
+    /// the session asking, and where the answer goes. At most one per session.
+    pub(crate) fills: Mutex<std::collections::HashMap<String, PendingFill>>,
+}
+
+/// A code request waiting in the bubble: the asking session and where the answer goes.
+pub(crate) type PendingFill = (
+    String,
+    tokio::sync::oneshot::Sender<Option<zeroize::Zeroizing<String>>>,
+);
+
+pub(crate) fn lock<T>(m: &Mutex<T>) -> std::sync::MutexGuard<'_, T> {
+    m.lock().unwrap_or_else(|e| e.into_inner())
+}
+
+/// The protocol's bounds on an action (the crate allows a triple click; the brain may not).
+fn check_action(a: &ScreenAction) -> Result<(), InboundError> {
+    match a {
+        ScreenAction::Click { count, .. } if !(1..=2).contains(count) => Err(invalid_params()),
+        _ => Ok(()),
+    }
+}
+
+impl ScreenApi {
+    /// Sessions built by `factory`; permissions read by `permissions` (never a prompt) and
+    /// requested by `requester` (only on the owner's click in the settings window).
+    pub fn new(
+        factory: BackendsFactory,
+        permissions: Arc<dyn PermissionProbe>,
+        requester: Arc<dyn PermissionRequester>,
+    ) -> Self {
+        Self {
+            factory,
+            permissions,
+            requester,
+            own_pid: std::process::id() as i32,
+            denied_sites: RwLock::new(DeniedSites::NotLoaded),
+            denied_sites_file: None,
+            sites_lock: tokio::sync::Mutex::new(()),
+            shared: Arc::default(),
+            vault: None,
+            credentials: RwLock::new(crate::credentials::Credentials::NotLoaded),
+            credentials_file: None,
+            credentials_lock: tokio::sync::Mutex::new(()),
+            fills: Mutex::default(),
+        }
+    }
+
+    /// No machine control: every session start fails with `Unsupported`.
+    pub fn unsupported() -> Self {
+        Self::new(
+            Arc::new(|| Err(ScreenError::Unsupported)),
+            Arc::new(ifa_screen::UnsupportedPermissions),
+            Arc::new(ifa_screen::UnsupportedRequester),
+        )
+    }
+
+    /// File of the denied sites, read now. Before this call, or if the file is unreadable or
+    /// invalid, no session starts.
+    pub fn with_denied_sites_file(mut self, path: PathBuf) -> Self {
+        *self
+            .denied_sites
+            .get_mut()
+            .unwrap_or_else(|e| e.into_inner()) = denied_sites::load(&path);
+        self.denied_sites_file = Some(path);
+        self
+    }
+
+    #[cfg(test)]
+    pub(crate) fn with_own_pid(mut self, pid: i32) -> Self {
+        self.own_pid = pid;
+        self
+    }
+
+    /// Plugs the notifications to the brain (once).
+    pub fn set_brain_notifier(&self, notifier: BrainNotifier) {
+        if self.shared.notifier.set(notifier).is_err() {
+            log::warn!("brain notifier already set for the screen");
+        }
+    }
+
+    /// Permission state, read without any prompt.
+    pub fn permissions_status(&self) -> PermissionStatus {
+        self.permissions.status()
+    }
+
+    /// Shows the system prompt of `p`. Only on the owner's click.
+    pub fn request_permission(&self, p: Permission) {
+        self.requester.request(p);
+    }
+
+    /// Opens the System Settings pane that grants `p`.
+    pub fn open_settings(&self, p: Permission) {
+        self.requester.open_settings(p);
+    }
+
+    /// The owner asked something (typed or spoken): sessions may start again after an
+    /// interruption, except for the interrupted turns.
+    pub fn owner_request(&self) {
+        self.shared.owner_epoch.fetch_add(1, Ordering::SeqCst);
+    }
+
+    /// The denied apps or sites changed: the running session (built with the old rules) ends,
+    /// and a session being built with them is refused.
+    pub fn rules_changed(&self) {
+        self.shared.rules_gen.fetch_add(1, Ordering::SeqCst);
+        self.end_current();
+    }
+
+    /// Current denied sites, if loaded.
+    pub fn denied_sites(&self) -> Option<Vec<String>> {
+        match &*self.denied_sites.read().unwrap_or_else(|e| e.into_inner()) {
+            DeniedSites::Loaded(hosts) => Some(hosts.clone()),
+            _ => None,
+        }
+    }
+
+    /// Saves the sites chosen in the settings: each entry is normalised to a host name; a
+    /// single invalid entry fails the save. Returns the saved list.
+    pub async fn save_denied_sites(&self, entries: Vec<String>) -> Result<Vec<String>, String> {
+        let path = self
+            .denied_sites_file
+            .clone()
+            .ok_or_else(|| "liste des sites interdits indisponible".to_string())?;
+        let mut hosts: Vec<String> = Vec::new();
+        for entry in entries {
+            let host = denied_sites::normalize(&entry).ok_or_else(|| {
+                format!("site invalide : {}", protected::display_text(&entry, 80))
+            })?;
+            if !hosts.contains(&host) {
+                hosts.push(host);
+            }
+        }
+        let _guard = self.sites_lock.lock().await;
+        let to_write = hosts.clone();
+        tokio::task::spawn_blocking(move || denied_sites::save(&path, &to_write))
+            .await
+            .map_err(|e| e.to_string())?
+            .map_err(|e| format!("enregistrement impossible : {e}"))?;
+        *self.denied_sites.write().unwrap_or_else(|e| e.into_inner()) =
+            DeniedSites::Loaded(hosts.clone());
+        self.rules_changed();
+        Ok(hosts)
+    }
+
+    /// Privacy rules of a new session; refused unless both lists are loaded.
+    fn rules(&self, apps: &DeniedApps) -> Result<PrivacyRules, InboundError> {
+        let DeniedApps::Loaded(bundles) = apps else {
+            return Err(rules_unavailable(
+                "liste des applications interdites indisponible",
+            ));
+        };
+        let hosts = match &*self.denied_sites.read().unwrap_or_else(|e| e.into_inner()) {
+            DeniedSites::Loaded(hosts) => hosts.clone(),
+            _ => return Err(rules_unavailable("liste des sites interdits indisponible")),
+        };
+        let mut rules = PrivacyRules::new(self.own_pid);
+        rules.denied_bundles = bundles.clone();
+        rules.denied_hosts = hosts;
+        Ok(rules)
+    }
+
+    /// The bubble's Stop, « Fa, stop », agent cancel (`turn`: the cancelled turn, when
+    /// known): always recorded, even with no session yet (one being started is refused),
+    /// then the running session is interrupted.
+    pub fn stop(&self, turn: Option<&str>) {
+        lock(&self.shared.interruption)
+            .record(self.shared.owner_epoch.load(Ordering::SeqCst), turn);
+        let id = lock(&self.shared.current).as_ref().map(|c| c.id.clone());
+        if let Some(id) = id {
+            self.shared.interrupt(&id, "user_stop", false);
+        }
+    }
+
+    /// Ends the session of `turn_id`, if it is the running one (the turn is over).
+    pub fn end_turn(&self, turn_id: &str) {
+        let id = lock(&self.shared.current)
+            .as_ref()
+            .filter(|c| c.turn_id == turn_id)
+            .map(|c| c.id.clone());
+        if let Some(id) = id {
+            self.shared.end(Some(&id));
+        }
+    }
+
+    /// `session_id` is the running, uncancelled session.
+    pub(crate) fn is_live(&self, session_id: &str) -> bool {
+        lock(&self.shared.current)
+            .as_ref()
+            .is_some_and(|c| c.id == session_id && !c.cancel.is_cancelled())
+    }
+
+    /// Ends the running session (brain gone, rules changed).
+    pub fn end_current(&self) {
+        self.shared.end(None);
+    }
+
+    /// Renders `src` on a blocking thread and hands the preview to `done`. One preview at a
+    /// time: while one renders, others are skipped (the card shows without it).
+    pub fn spawn_preview(&self, src: PreviewSource, done: impl FnOnce(Value) + Send + 'static) {
+        let Ok(rt) = tokio::runtime::Handle::try_current() else {
+            return;
+        };
+        if self.shared.preview_busy.swap(true, Ordering::SeqCst) {
+            return;
+        }
+        let shared = self.shared.clone();
+        rt.spawn_blocking(move || {
+            let preview = src.render();
+            shared.preview_busy.store(false, Ordering::SeqCst);
+            if let Some(preview) = preview {
+                done(preview);
+            }
+        });
+    }
+
+    /// Runs `f` on the live session `session_id` (not cancelled, current rules), on a
+    /// blocking thread.
+    pub(crate) async fn on_session<T: Send + 'static>(
+        &self,
+        session_id: String,
+        f: impl FnOnce(&mut Active) -> Result<T, InboundError> + Send + 'static,
+    ) -> Result<T, InboundError> {
+        let shared = self.shared.clone();
+        tokio::task::spawn_blocking(move || {
+            let mut slot = lock(&shared.slot);
+            let live = lock(&shared.current)
+                .as_ref()
+                .is_some_and(|c| c.id == session_id && !c.cancel.is_cancelled());
+            let gen = shared.rules_gen.load(Ordering::SeqCst);
+            match slot.as_mut() {
+                Some(active) if live && active.id == session_id && active.gen == gen => {
+                    let out = f(active);
+                    *lock(&shared.protected) = active.session.protected();
+                    out
+                }
+                _ if lock(&shared.interruption).session.as_deref() == Some(&session_id) => {
+                    Err(screen_error(ScreenError::Interrupted))
+                }
+                _ => Err(stale("session d'écran terminée ou inconnue")),
+            }
+        })
+        .await
+        .map_err(|_| InboundError::internal())?
+    }
+
+    /// [`Self::on_session`] for a call that posts synthetic input: approvals are refused
+    /// meanwhile and for [`SYNTHETIC_INPUT_TAIL`] after.
+    pub(crate) async fn on_session_input<T: Send + 'static>(
+        &self,
+        session_id: String,
+        f: impl FnOnce(&mut Active) -> Result<T, InboundError> + Send + 'static,
+    ) -> Result<T, InboundError> {
+        let shared = self.shared.clone();
+        self.on_session(session_id, move |active| {
+            let _input = InputGuard::begin(&shared);
+            f(active)
+        })
+        .await
+    }
+
+    /// Synthetic input is being posted or a code request waits in the bubble: the alert cards
+    /// stay hidden, so no synthetic click lands on one.
+    pub fn holds_alerts(&self) -> bool {
+        lock(&self.shared.input).0 > 0 || !lock(&self.fills).is_empty()
+    }
+
+    /// No synthetic input posted now nor within [`SYNTHETIC_INPUT_TAIL`] before `now`.
+    pub fn input_quiet(&self, now: std::time::Instant) -> bool {
+        let input = lock(&self.shared.input);
+        input.0 == 0 && input.1.is_none_or(|end| now >= end + SYNTHETIC_INPUT_TAIL)
+    }
+
+    /// `screen.*` requests of the brain. `denied_apps`: the core's list; `running_turn`: the
+    /// agent's running turn, the only one that may start a session.
+    pub async fn request(
+        &self,
+        method: &str,
+        params: Value,
+        denied_apps: &RwLock<DeniedApps>,
+        running_turn: Option<String>,
+        approvals: &Approvals,
+    ) -> Result<Value, InboundError> {
+        let apps = || {
+            denied_apps
+                .read()
+                .unwrap_or_else(|e| e.into_inner())
+                .clone()
+        };
+        match method {
+            "screen.permissions" => Ok(json!(self.permissions.status())),
+            "screen.session.start" => self.start(params, apps, running_turn).await,
+            "screen.session.end" => {
+                #[derive(Deserialize)]
+                #[serde(rename_all = "camelCase", deny_unknown_fields)]
+                struct P {
+                    session_id: String,
+                }
+                let P { session_id } = parse(params)?;
+                self.shared.end(Some(&session_id));
+                Ok(json!({ "ok": true }))
+            }
+            "screen.observe" => self.observe(params, &apps()).await,
+            "screen.classify" => self.classify(params).await,
+            "screen.act" => self.act(params, approvals).await,
+            "screen.fill_credential" => self.fill_credential(params, approvals).await,
+            "credentials.list" => self.credentials_for(params).await,
+            _ => Err(InboundError::method_not_found()),
+        }
+    }
+
+    async fn start(
+        &self,
+        params: Value,
+        denied_apps: impl FnOnce() -> DeniedApps,
+        running_turn: Option<String>,
+    ) -> Result<Value, InboundError> {
+        #[derive(Deserialize)]
+        #[serde(rename_all = "camelCase", deny_unknown_fields)]
+        struct P {
+            turn_id: String,
+        }
+        let P { turn_id } = parse(params)?;
+        // Read first: rules changed or a Stop after this point refuse the session below.
+        let gen = self.shared.rules_gen.load(Ordering::SeqCst);
+        let interrupts = {
+            let i = lock(&self.shared.interruption);
+            let epoch = self.shared.owner_epoch.load(Ordering::SeqCst);
+            if i.turns.contains(&turn_id) || i.epoch == Some(epoch) {
+                return Err(screen_error(ScreenError::Interrupted));
+            }
+            i.count
+        };
+        let backends = (self.factory)().map_err(screen_error)?;
+        if running_turn.as_deref() != Some(turn_id.as_str()) {
+            return Err(stale("tour de l'agent inconnu ou terminé"));
+        }
+        let rules = self.rules(&denied_apps())?;
+        // One session at a time: a new one ends the previous one.
+        self.end_current();
+        let id = random_id();
+        let on_interrupt = {
+            let (shared, id) = (Arc::downgrade(&self.shared), id.clone());
+            move || {
+                if let Some(shared) = shared.upgrade() {
+                    shared.interrupt(&id, "user_mouse", true);
+                }
+            }
+        };
+        let shared = self.shared.clone();
+        let session_id = id.clone();
+        tokio::task::spawn_blocking(move || {
+            let mut slot = lock(&shared.slot);
+            if shared.rules_gen.load(Ordering::SeqCst) != gen {
+                return Err(stale("règles de confidentialité modifiées"));
+            }
+            if lock(&shared.interruption).count != interrupts {
+                return Err(screen_error(ScreenError::Interrupted));
+            }
+            // A session started concurrently is ended too.
+            *slot = None;
+            let mut session = ScreenSession::start(backends, rules, Box::new(on_interrupt))
+                .map_err(screen_error)?;
+            session.set_protected(lock(&shared.protected).clone());
+            let previous = lock(&shared.current).replace(Current {
+                id: id.clone(),
+                turn_id,
+                cancel: session.cancel_flag(),
+            });
+            if let Some(previous) = previous {
+                previous.cancel.cancel();
+            }
+            *slot = Some(Active {
+                id,
+                gen,
+                session,
+                snapshot: None,
+            });
+            Ok(())
+        })
+        .await
+        .map_err(|_| InboundError::internal())??;
+        log::info!("screen session started");
+        Ok(json!({ "sessionId": session_id }))
+    }
+
+    async fn observe(
+        &self,
+        params: Value,
+        denied_apps: &DeniedApps,
+    ) -> Result<Value, InboundError> {
+        #[derive(Deserialize)]
+        #[serde(rename_all = "camelCase", deny_unknown_fields)]
+        struct P {
+            session_id: String,
+            image: bool,
+            ax: bool,
+        }
+        let P {
+            session_id,
+            image,
+            ax,
+        } = parse(params)?;
+        // The session's rules were built at start; a list that is no longer loaded still
+        // refuses everything.
+        self.rules(denied_apps)?;
+        self.on_session(session_id, move |active| {
+            active.snapshot = None;
+            let obs = active
+                .session
+                .observe(ObserveRequest {
+                    image,
+                    ax,
+                    ..ObserveRequest::default()
+                })
+                .map_err(screen_error)?;
+            let id = format!("{}:{}", active.id, obs.snapshot_id);
+            let image_json = obs.image.as_ref().map(|i| {
+                json!({
+                    "mime": "image/jpeg",
+                    "base64": base64::engine::general_purpose::STANDARD.encode(&i.jpeg),
+                    "width": i.width,
+                    "height": i.height,
+                    // Captured area in global points: maps node frames into image pixels.
+                    "region": i.space.region,
+                })
+            });
+            // Sizes only: never the image, the tree, a title or an address.
+            log::debug!(
+                "screen observed: image {} bytes, {} nodes",
+                obs.image.as_ref().map_or(0, |i| i.jpeg.len()),
+                obs.ax.as_ref().map_or(0, |a| a.nodes.len())
+            );
+            let result = json!({
+                "snapshotId": id,
+                "app": { "bundleId": obs.app.bundle_id, "name": obs.app.name },
+                "windowTitle": obs.window_title.as_deref().map(clip_observe_text),
+                "url": obs.url.as_deref().map(clip_observe_text),
+                "masked": obs.masked,
+                "image": image_json,
+                "ax": obs.ax.as_ref().map(|a| &a.nodes),
+                "axTruncated": obs.ax.as_ref().is_some_and(|a| a.truncated),
+            });
+            active.snapshot = Some(SnapshotMeta {
+                id,
+                inner: obs.snapshot_id,
+                app: obs.app,
+                web_url: obs.web_url,
+                nodes: obs.ax.map(|a| a.nodes).unwrap_or_default(),
+                image: obs.image,
+            });
+            Ok(result)
+        })
+        .await
+    }
+
+    async fn classify(&self, params: Value) -> Result<Value, InboundError> {
+        #[derive(Deserialize)]
+        #[serde(rename_all = "camelCase", deny_unknown_fields)]
+        struct P {
+            session_id: String,
+            snapshot_id: String,
+            action: ScreenAction,
+        }
+        let P {
+            session_id,
+            snapshot_id,
+            action,
+        } = parse(params)?;
+        check_action(&action)?;
+        self.on_session(session_id, move |active| {
+            let inner = active.snapshot(&snapshot_id)?.inner;
+            let (risk, reason, node) = active
+                .session
+                .classify(inner, &action)
+                .map_err(screen_error)?;
+            Ok(json!({
+                "risk": risk,
+                "reason": reason.code,
+                "targetLabel": node.map(|n| n.label),
+            }))
+        })
+        .await
+    }
+
+    async fn act(&self, params: Value, approvals: &Approvals) -> Result<Value, InboundError> {
+        #[derive(Deserialize)]
+        #[serde(rename_all = "camelCase", deny_unknown_fields)]
+        struct P {
+            session_id: String,
+            snapshot_id: String,
+            action: ScreenAction,
+            declared_risk: Option<ActionRisk>,
+            approval: Option<String>,
+        }
+        let P {
+            session_id,
+            snapshot_id,
+            action,
+            declared_risk,
+            approval,
+        } = parse(params)?;
+        check_action(&action)?;
+        let action = Arc::new(action);
+        // 1. The core's own classification, raised to the declared risk (never lowered).
+        let risk = {
+            let (snapshot_id, action) = (snapshot_id.clone(), action.clone());
+            self.on_session(session_id.clone(), move |active| {
+                let inner = active.snapshot(&snapshot_id)?.inner;
+                let (risk, _, _) = active
+                    .session
+                    .classify(inner, &action)
+                    .map_err(screen_error)?;
+                Ok(risk)
+            })
+            .await?
+        };
+        let approved = raise(risk, declared_risk.unwrap_or(ActionRisk::Navigate));
+        // 2. Token bound to this snapshot and this exact action, consumed before acting.
+        if let Some(accept) = required_approval(approved) {
+            let digest = act_digest(&snapshot_id, &action);
+            let ok = approval.is_some_and(|t| approvals.consume(&t, digest, accept));
+            if !ok {
+                return Err(InboundError::new(APPROVAL_REQUIRED, "approbation requise"));
+            }
+        }
+        // 3. The session reclassifies right before executing and refuses anything riskier.
+        self.on_session_input(session_id, move |active| {
+            let inner = active.snapshot(&snapshot_id)?.inner;
+            let outcome = active
+                .session
+                .act(inner, &action, approved)
+                .map_err(screen_error)?;
+            Ok(json!({
+                "changed": outcome.change.changed,
+                "globalRatio": outcome.change.global_ratio,
+                "localRatio": outcome.change.local_ratio,
+            }))
+        })
+        .await
+    }
+
+    /// Text, digest, risk and preview source of the confirmation of `screen.act` with
+    /// `params` (`{snapshotId, action, declaredRisk?}`), from the core's own classification of
+    /// the current snapshot. `wait`: wait for a running action instead of refusing. Blocks the
+    /// thread (accessibility reads). A drag whose source cannot be read is not describable.
+    pub fn describe_act(&self, params: Value, wait: bool) -> Result<ScreenDescribed, InboundError> {
+        #[derive(Deserialize)]
+        #[serde(rename_all = "camelCase", deny_unknown_fields)]
+        struct P {
+            snapshot_id: String,
+            action: ScreenAction,
+            declared_risk: Option<ActionRisk>,
+        }
+        let P {
+            snapshot_id,
+            action,
+            declared_risk,
+        } = parse(params)?;
+        check_action(&action)?;
+        let guard = if wait {
+            lock(&self.shared.slot)
+        } else {
+            match self.shared.slot.try_lock() {
+                Ok(g) => g,
+                Err(std::sync::TryLockError::Poisoned(e)) => e.into_inner(),
+                Err(std::sync::TryLockError::WouldBlock) => {
+                    return Err(stale("session d'écran occupée"))
+                }
+            }
+        };
+        let active = guard
+            .as_ref()
+            .ok_or_else(|| stale("session d'écran terminée ou inconnue"))?;
+        let meta = active.snapshot(&snapshot_id)?;
+        let c = active
+            .session
+            .classify_full(meta.inner, &action)
+            .map_err(screen_error)?;
+        if matches!(action, ScreenAction::Drag { .. }) && c.source.is_none() {
+            return Err(stale("source du glisser illisible"));
+        }
+        let text = confirmation_text(&action, &c, &meta.app);
+        let preview = meta.image.as_ref().map(|image| PreviewSource {
+            points: preview_points(&action, &c, image),
+            image: image.clone(),
+        });
+        Ok(ScreenDescribed {
+            described: Described {
+                text,
+                digest: act_digest(&snapshot_id, &action),
+            },
+            risk: raise(c.risk, declared_risk.unwrap_or(ActionRisk::Navigate)),
+            preview,
+        })
+    }
+}
+
+/// What a node shows, from the core's classification: label, else a secondary label.
+fn node_label(node: Option<&AxNode>) -> Option<String> {
+    let node = node?;
+    std::iter::once(&node.label)
+        .chain(&node.alt_labels)
+        .map(|l| protected::display_text(l, usize::MAX))
+        .find(|l| !l.trim().is_empty())
+}
+
+/// `« label »`, or « un élément sans nom ».
+fn quoted(node: Option<&AxNode>) -> String {
+    node_label(node).map_or_else(|| "un élément sans nom".into(), |l| format!("« {l} »"))
+}
+
+/// Shortcut shown to the owner, rebuilt from its parsed form (`⌘⇧T`, `Entrée`).
+fn shortcut_text(keys: &str) -> String {
+    let Ok(s) = ifa_screen::parse_shortcut(keys) else {
+        return "une touche".into();
+    };
+    let mut out = String::new();
+    for (on, sym) in [
+        (s.mods.ctrl, "⌃"),
+        (s.mods.alt, "⌥"),
+        (s.mods.shift, "⇧"),
+        (s.mods.cmd, "⌘"),
+    ] {
+        if on {
+            out.push_str(sym);
+        }
+    }
+    let key = match s.key {
+        KeyName::Char(c) => c.to_uppercase().to_string(),
+        KeyName::Return => "Entrée".into(),
+        KeyName::Tab => "Tab".into(),
+        KeyName::Escape => "Échap".into(),
+        KeyName::Delete => "Retour arrière".into(),
+        KeyName::ForwardDelete => "Suppr".into(),
+        KeyName::Up => "↑".into(),
+        KeyName::Down => "↓".into(),
+        KeyName::Left => "←".into(),
+        KeyName::Right => "→".into(),
+        KeyName::Home => "Début".into(),
+        KeyName::End => "Fin".into(),
+        KeyName::PageUp => "Page précédente".into(),
+        KeyName::PageDown => "Page suivante".into(),
+        KeyName::Space => "Espace".into(),
+        KeyName::F(n) => format!("F{n}"),
+    };
+    protected::display_text(&format!("{out}{key}"), 40)
+}
+
+/// « Ifa veut <verbe> « <libellé> » dans <app> », written by the core from its own reading
+/// of the screen: labels of the target (drag: source and drop target; typing and keys: the
+/// field, else the focused one) and the name of the frontmost app. Nothing written by the
+/// brain is reused (typed text is only counted). At most `TEXT_MAX_CHARS`.
+pub fn confirmation_text(action: &ScreenAction, c: &Classification, app: &AppInfo) -> String {
+    let app_name = protected::display_text(&app.name, usize::MAX);
+    let field = c.target.as_ref().or(c.focused.as_ref());
+    let text = match action {
+        ScreenAction::Click { count, button, .. } => match node_label(c.target.as_ref()) {
+            Some(label) => {
+                let verb = match (count, button) {
+                    (2.., _) => "double-cliquer sur",
+                    (_, ifa_screen::MouseButton::Right) => "faire un clic droit sur",
+                    _ => "cliquer sur",
+                };
+                protected::fit(
+                    &format!("Ifa veut {verb} « {{}} » dans {{}}"),
+                    &[label, app_name],
+                )
+            }
+            None => protected::fit(
+                "Ifa veut cliquer sur un endroit sans libellé dans {}",
+                &[app_name],
+            ),
+        },
+        ScreenAction::Type { text, .. } => {
+            let n = text.chars().count();
+            let what = if n == 1 {
+                "1 caractère".to_string()
+            } else {
+                format!("{n} caractères")
+            };
+            let field = node_label(field).unwrap_or_else(|| "le champ actif".into());
+            protected::fit(
+                &format!("Ifa veut écrire {what} dans « {{}} » ({{}})"),
+                &[field, app_name],
+            )
+        }
+        ScreenAction::Key { keys } => match node_label(field) {
+            Some(label) => protected::fit(
+                "Ifa veut appuyer sur {} dans « {} » ({})",
+                &[shortcut_text(keys), label, app_name],
+            ),
+            None => protected::fit(
+                "Ifa veut appuyer sur {} dans {}",
+                &[shortcut_text(keys), app_name],
+            ),
+        },
+        ScreenAction::Drag { .. } => protected::fit(
+            "Ifa veut glisser {} vers {} dans {}",
+            &[
+                quoted(c.source.as_ref()),
+                quoted(c.target.as_ref()),
+                app_name,
+            ],
+        ),
+        ScreenAction::Scroll { .. } => protected::fit("Ifa veut faire défiler {}", &[app_name]),
+        ScreenAction::Wait { .. } => protected::fit("Ifa veut attendre dans {}", &[app_name]),
+    };
+    protected::display_text(&text, protected::TEXT_MAX_CHARS)
+}
+
+/// Centre of `node` in pixels of the snapshot image.
+fn node_px(node: &AxNode, image: &PreparedImage) -> Option<Point> {
+    let center = node.frame.center();
+    let r = image.space.region;
+    (r.w > 0.0 && r.h > 0.0).then(|| Point {
+        x: (center.x - r.x) * f64::from(image.width) / r.w,
+        y: (center.y - r.y) * f64::from(image.height) / r.h,
+    })
+}
+
+/// A target in pixels of the snapshot image: the point itself, else the node's centre.
+fn target_px(t: Option<&Target>, node: Option<&AxNode>, image: &PreparedImage) -> Option<Point> {
+    match t {
+        Some(Target::Point { x, y }) => Some(Point { x: *x, y: *y }),
+        _ => node.and_then(|n| node_px(n, image)),
+    }
+}
+
+/// Points the preview must show: the target (drag: source, then drop target; typing and
+/// keys without a target: the focused field).
+fn preview_points(action: &ScreenAction, c: &Classification, image: &PreparedImage) -> Vec<Point> {
+    let points = match action {
+        ScreenAction::Drag { from, to } => vec![
+            target_px(Some(from), c.source.as_ref(), image),
+            target_px(Some(to), c.target.as_ref(), image),
+        ],
+        ScreenAction::Click { target, .. } => {
+            vec![target_px(Some(target), c.target.as_ref(), image)]
+        }
+        ScreenAction::Type { target, .. } => vec![target_px(
+            target.as_ref(),
+            c.target.as_ref().or(c.focused.as_ref()),
+            image,
+        )],
+        ScreenAction::Key { .. } => vec![c.focused.as_ref().and_then(|n| node_px(n, image))],
+        ScreenAction::Scroll { target, .. } => vec![target_px(target.as_ref(), None, image)],
+        ScreenAction::Wait { .. } => vec![],
+    };
+    points
+        .into_iter()
+        .flatten()
+        .filter(|p| p.x.is_finite() && p.y.is_finite())
+        .collect()
+}
+
+/// JPEG crop of [`PREVIEW_W_PT`] × [`PREVIEW_H_PT`] points from the masked snapshot image:
+/// around both points when they fit in it, else around the first (a drag's source); the
+/// image centre when there is none.
+fn preview(image: &PreparedImage, points: &[Point]) -> Option<Value> {
+    let decoded = image::load_from_memory_with_format(&image.jpeg, image::ImageFormat::Jpeg)
+        .ok()?
+        .to_rgb8();
+    let (w, h) = decoded.dimensions();
+    let r = image.space.region;
+    let (px_per_pt_x, px_per_pt_y) = if r.w > 0.0 && r.h > 0.0 {
+        (f64::from(w) / r.w, f64::from(h) / r.h)
+    } else {
+        (1.0, 1.0)
+    };
+    let crop_w = ((PREVIEW_W_PT * px_per_pt_x).round() as u32).clamp(1, w);
+    let crop_h = ((PREVIEW_H_PT * px_per_pt_y).round() as u32).clamp(1, h);
+    let c = match points {
+        [] => Point {
+            x: f64::from(w) / 2.0,
+            y: f64::from(h) / 2.0,
+        },
+        [a, b, ..]
+            if (a.x - b.x).abs() <= f64::from(crop_w) && (a.y - b.y).abs() <= f64::from(crop_h) =>
+        {
+            Point {
+                x: (a.x + b.x) / 2.0,
+                y: (a.y + b.y) / 2.0,
+            }
+        }
+        [a, ..] => *a,
+    };
+    let left = (c.x - f64::from(crop_w) / 2.0).clamp(0.0, f64::from(w - crop_w)) as u32;
+    let top = (c.y - f64::from(crop_h) / 2.0).clamp(0.0, f64::from(h - crop_h)) as u32;
+    let crop = image::imageops::crop_imm(&decoded, left, top, crop_w, crop_h).to_image();
+    let mut out = Vec::new();
+    image::codecs::jpeg::JpegEncoder::new_with_quality(&mut out, PREVIEW_QUALITY)
+        .encode_image(&crop)
+        .ok()?;
+    Some(json!({
+        "mime": "image/jpeg",
+        "base64": base64::engine::general_purpose::STANDARD.encode(&out),
+    }))
+}
+
+#[cfg(test)]
+mod tests {
+    use std::sync::Mutex as StdMutex;
+    use std::time::{Duration, Instant};
+
+    use ifa_screen::fakes::{FakeRequester, FakeScreen, FAKE_IFA_PID};
+    use ifa_screen::{AxAttrs, InputEvent, PermissionState, Rect};
+    use ifa_vault::MemoryVault;
+    use zeroize::Zeroizing;
+
+    use super::*;
+    use crate::brain::InboundHandler;
+    use crate::core_api::{CoreApi, UiEvent};
+
+    /// Touch ID simulated: answers `accept`, records the prompt texts.
+    struct FakeBio {
+        accept: bool,
+        reasons: StdMutex<Vec<String>>,
+    }
+
+    impl ifa_platform::BiometricUnlock for FakeBio {
+        fn authenticate(&self, reason: &str) -> ifa_platform::Result<bool> {
+            self.reasons.lock().unwrap().push(reason.to_string());
+            Ok(self.accept)
+        }
+    }
+
+    /// Called by the backends factory, between the rules check and the session install.
+    type Hook = Arc<StdMutex<Option<Box<dyn Fn() + Send>>>>;
+
+    struct Harness {
+        api: CoreApi,
+        hook: Hook,
+        screen: Arc<FakeScreen>,
+        bio: Arc<FakeBio>,
+        ui: Arc<StdMutex<Vec<Value>>>,
+        brain: Arc<StdMutex<Vec<(&'static str, Value)>>>,
+        _dir: tempfile::TempDir,
+    }
+
+    /// Core with a simulated screen, empty denied lists (files absent) and Touch ID that
+    /// accepts.
+    fn harness() -> Harness {
+        harness_with(|dir| (dir.join("apps.json"), dir.join("sites.json")))
+    }
+
+    fn harness_with(files: impl FnOnce(&std::path::Path) -> (PathBuf, PathBuf)) -> Harness {
+        let dir = tempfile::tempdir().unwrap();
+        let (apps, sites) = files(dir.path());
+        let screen = Arc::new(FakeScreen::new());
+        let bio = Arc::new(FakeBio {
+            accept: true,
+            reasons: StdMutex::new(Vec::new()),
+        });
+        let hook: Hook = Arc::default();
+        let factory: BackendsFactory = {
+            let (screen, hook) = (screen.clone(), hook.clone());
+            Arc::new(move || {
+                if let Some(f) = hook.lock().unwrap().as_ref() {
+                    f();
+                }
+                Ok(screen.backends())
+            })
+        };
+        let screen_api = ScreenApi::new(
+            factory,
+            screen.permissions.clone(),
+            Arc::new(FakeRequester::default()),
+        )
+        .with_own_pid(FAKE_IFA_PID)
+        .with_denied_sites_file(sites)
+        .with_credentials_file(dir.path().join("credentials.json"));
+        let api = CoreApi::with_platform(
+            Arc::new(MemoryVault::new()),
+            Arc::new(ifa_platform::UnsupportedSystem),
+            bio.clone(),
+            Arc::new(ifa_platform::BasicHardware),
+        )
+        .with_denied_apps_file(apps)
+        .with_screen(screen_api);
+        let ui = Arc::new(StdMutex::new(Vec::new()));
+        {
+            let ui = ui.clone();
+            api.set_ui_sink(Box::new(move |kind, ev| {
+                if matches!(
+                    kind,
+                    UiEvent::Agent
+                        | UiEvent::AgentPreview
+                        | UiEvent::FillRequest
+                        | UiEvent::ScreenInput
+                ) {
+                    ui.lock().unwrap().push(ev);
+                }
+            }));
+        }
+        let brain = Arc::new(StdMutex::new(Vec::new()));
+        {
+            let brain = brain.clone();
+            api.screen()
+                .set_brain_notifier(Box::new(move |m, p| brain.lock().unwrap().push((m, p))));
+        }
+        Harness {
+            api,
+            hook,
+            screen,
+            bio,
+            ui,
+            brain,
+            _dir: dir,
+        }
+    }
+
+    impl Harness {
+        async fn call(&self, method: &str, params: Value) -> Result<Value, InboundError> {
+            self.api.request(method, params).await
+        }
+
+        async fn start(&self) -> String {
+            self.start_turn("t1").await.unwrap()
+        }
+
+        async fn start_turn(&self, turn: &str) -> Result<String, InboundError> {
+            // The agent runs this turn.
+            self.api.notify(
+                "agent.event",
+                json!({ "kind": "state", "state": "acting", "turnId": turn }),
+            );
+            let r = self
+                .call("screen.session.start", json!({ "turnId": turn }))
+                .await?;
+            Ok(r["sessionId"].as_str().unwrap().to_string())
+        }
+
+        /// Waits (up to 5 s) for the mouse watch to stop: sessions interrupted from it are
+        /// dropped on a thread.
+        async fn watch_stopped(&self) -> bool {
+            for _ in 0..500 {
+                if !self.screen.watch.is_watching() {
+                    return true;
+                }
+                tokio::time::sleep(Duration::from_millis(10)).await;
+            }
+            false
+        }
+
+        async fn observe(&self, session: &str) -> Value {
+            self.call(
+                "screen.observe",
+                json!({ "sessionId": session, "image": true, "ax": true }),
+            )
+            .await
+            .unwrap()
+        }
+
+        /// Asks the bubble to confirm `screen.act` and clicks « Confirmer »: the core's token.
+        fn click_token(&self, request_id: &str, snapshot: &str, action: &Value) -> String {
+            self.api
+                .notify("agent.event", confirm_event(request_id, snapshot, action));
+            let answer = self
+                .api
+                .answer_confirm_at(request_id, true, Instant::now() + Duration::from_secs(1))
+                .unwrap();
+            answer["approval"].as_str().unwrap().to_string()
+        }
+
+        fn relabel_send(&self, title: &str) {
+            self.screen.ax.set_attrs(
+                self.screen.refs.send,
+                AxAttrs {
+                    role: "AXButton".into(),
+                    title: Some(title.into()),
+                    frame: Some(Rect::new(120.0, 560.0, 100.0, 30.0)),
+                    enabled: true,
+                    actions: vec!["AXPress".into()],
+                    ..AxAttrs::default()
+                },
+            );
+        }
+
+        /// UI event matching `f`, waiting up to 5 s (previews render on a blocking thread).
+        async fn ui_event(&self, f: impl Fn(&Value) -> bool) -> Value {
+            for _ in 0..500 {
+                if let Some(ev) = self.ui.lock().unwrap().iter().find(|e| f(e)) {
+                    return ev.clone();
+                }
+                tokio::time::sleep(Duration::from_millis(10)).await;
+            }
+            panic!("no such UI event");
+        }
+
+        fn nothing_posted(&self) -> bool {
+            self.screen.ax.pressed().is_empty()
+                && self
+                    .screen
+                    .poster
+                    .events()
+                    .iter()
+                    .all(|e| matches!(e, InputEvent::Sleep(_)))
+        }
+    }
+
+    fn confirm_event(request_id: &str, snapshot: &str, action: &Value) -> Value {
+        json!({
+            "kind": "confirm",
+            "turnId": "t1",
+            "requestId": request_id,
+            "tool": "computer_use",
+            "summary": "texte du cerveau",
+            "risk": "read",
+            "untrusted": true,
+            "expiresAt": 0,
+            "preview": { "mime": "image/jpeg", "base64": "dHJ1Y3TDqWU=" },
+            "action": { "tool": "screen.act", "params": { "snapshotId": snapshot, "action": action } },
+        })
+    }
+
+    fn node_id(obs: &Value, label: &str) -> u64 {
+        obs["ax"]
+            .as_array()
+            .unwrap()
+            .iter()
+            .find(|n| n["label"] == label)
+            .unwrap_or_else(|| panic!("no node {label}"))["id"]
+            .as_u64()
+            .unwrap()
+    }
+
+    fn press(id: u64) -> Value {
+        json!({ "kind": "click", "target": { "kind": "element", "id": id }, "button": "left", "count": 1 })
+    }
+
+    fn act_params(session: &str, obs: &Value, action: &Value) -> Value {
+        json!({ "sessionId": session, "snapshotId": obs["snapshotId"], "action": action })
+    }
+
+    #[tokio::test]
+    async fn observe_clips_huge_title_and_url() {
+        let h = harness();
+        let mut wins = h.screen.windows.windows.lock().unwrap().clone();
+        let huge = "é".repeat(1_000_000);
+        wins.iter_mut().find(|w| w.id == 1).unwrap().title = Some(huge.clone());
+        h.screen.windows.set_windows(wins);
+        h.screen.windows.set_url(ifa_screen::WebUrl::Url(format!(
+            "https://example.com/{huge}"
+        )));
+        let session = h.start().await;
+        let obs = h.observe(&session).await;
+        let title = obs["windowTitle"].as_str().unwrap();
+        let url = obs["url"].as_str().unwrap();
+        assert_eq!(title.chars().count(), OBSERVE_TEXT_MAX_CHARS);
+        assert_eq!(url.chars().count(), OBSERVE_TEXT_MAX_CHARS);
+        assert!(url.starts_with("https://example.com/é"));
+        // Even with an image at its maximum size, the response fits in one message.
+        let image_b64 = obs["image"]["base64"].as_str().unwrap().len();
+        let max_b64 = ifa_screen::MAX_IMAGE_BYTES.div_ceil(3) * 4;
+        let total = serde_json::to_vec(&obs).unwrap().len() - image_b64 + max_b64;
+        assert!(total <= crate::brain::client::MAX_MESSAGE_BYTES, "{total}");
+    }
+
+    #[tokio::test]
+    async fn observe_routes_to_fake_screen() {
+        let h = harness();
+        let session = h.start().await;
+        assert!(h.screen.watch.is_watching());
+        let obs = h.observe(&session).await;
+        assert!(obs["snapshotId"]
+            .as_str()
+            .unwrap()
+            .starts_with(&format!("{session}:")));
+        assert_eq!(obs["app"]["name"], "Éditeur");
+        assert_eq!(obs["app"]["bundleId"], "org.exemple.editeur");
+        assert_eq!(obs["windowTitle"], "Notes");
+        assert_eq!(obs["image"]["mime"], "image/jpeg");
+        let jpeg = base64::engine::general_purpose::STANDARD
+            .decode(obs["image"]["base64"].as_str().unwrap())
+            .unwrap();
+        assert!(jpeg.starts_with(&[0xFF, 0xD8]));
+        assert!(jpeg.len() <= ifa_screen::MAX_IMAGE_BYTES);
+        // The captured region, in points: the brain maps node frames into image pixels.
+        let w = FakeScreen::WINDOW;
+        assert_eq!(
+            obs["image"]["region"],
+            json!({ "x": w.x, "y": w.y, "w": w.w, "h": w.h })
+        );
+        assert_eq!(obs["axTruncated"], false);
+        let send = node_id(&obs, "Envoyer");
+        // The password node never carries a value.
+        let secure = obs["ax"]
+            .as_array()
+            .unwrap()
+            .iter()
+            .find(|n| n["secure"] == true)
+            .unwrap();
+        assert!(secure["value"].is_null());
+
+        let classified = h
+            .call("screen.classify", act_params(&session, &obs, &press(send)))
+            .await
+            .unwrap();
+        assert_eq!(
+            classified,
+            json!({ "risk": "consequential", "reason": "send", "targetLabel": "Envoyer" })
+        );
+
+        // A snapshot of another (or no) session is stale.
+        let err = h
+            .call(
+                "screen.observe",
+                json!({ "sessionId": "other", "image": false, "ax": true }),
+            )
+            .await
+            .unwrap_err();
+        assert_eq!(err.code, SCREEN_STALE);
+        let err = h
+            .call(
+                "screen.classify",
+                json!({ "sessionId": session, "snapshotId": "x:1", "action": press(send) }),
+            )
+            .await
+            .unwrap_err();
+        assert_eq!(err.code, SCREEN_STALE);
+    }
+
+    #[tokio::test]
+    async fn act_without_token_for_send_is_refused() {
+        let h = harness();
+        let session = h.start().await;
+        let obs = h.observe(&session).await;
+        let send = press(node_id(&obs, "Envoyer"));
+        let err = h
+            .call("screen.act", act_params(&session, &obs, &send))
+            .await
+            .unwrap_err();
+        assert_eq!(err.code, APPROVAL_REQUIRED);
+        // A token the core never minted is refused too.
+        let mut params = act_params(&session, &obs, &send);
+        params["approval"] = json!("a".repeat(64));
+        assert_eq!(
+            h.call("screen.act", params).await.unwrap_err().code,
+            APPROVAL_REQUIRED
+        );
+        assert!(h.nothing_posted());
+    }
+
+    #[tokio::test]
+    async fn act_with_click_token_runs() {
+        let h = harness();
+        let session = h.start().await;
+        let obs = h.observe(&session).await;
+        let snapshot = obs["snapshotId"].as_str().unwrap();
+        let send = press(node_id(&obs, "Envoyer"));
+        let token = h.click_token("r1", snapshot, &send);
+        // Bound to this exact action: another one (a double click) is refused, and the token
+        // is burnt.
+        let other =
+            json!({ "kind": "click", "target": send["target"], "button": "left", "count": 2 });
+        let mut params = act_params(&session, &obs, &other);
+        params["approval"] = json!(token);
+        assert_eq!(
+            h.call("screen.act", params).await.unwrap_err().code,
+            APPROVAL_REQUIRED
+        );
+        assert!(h.nothing_posted());
+
+        let token = h.click_token("r2", snapshot, &send);
+        let mut params = act_params(&session, &obs, &send);
+        params["approval"] = json!(token.clone());
+        let done = h.call("screen.act", params.clone()).await.unwrap();
+        assert!(done["changed"].is_boolean());
+        assert!(done["globalRatio"].is_number());
+        assert_eq!(h.screen.ax.pressed(), vec![h.screen.refs.send]);
+        // One action per snapshot: observe again.
+        assert_eq!(
+            h.call("screen.act", params).await.unwrap_err().code,
+            SCREEN_STALE
+        );
+        // The token was single use.
+        let obs = h.observe(&session).await;
+        let mut params = act_params(&session, &obs, &press(node_id(&obs, "Envoyer")));
+        params["approval"] = json!(token);
+        assert_eq!(
+            h.call("screen.act", params).await.unwrap_err().code,
+            APPROVAL_REQUIRED
+        );
+    }
+
+    #[tokio::test]
+    async fn financial_requires_biometric_token() {
+        let h = harness();
+        h.relabel_send("Payer");
+        let session = h.start().await;
+        let obs = h.observe(&session).await;
+        let snapshot = obs["snapshotId"].as_str().unwrap().to_string();
+        let pay = press(node_id(&obs, "Payer"));
+        let classified = h
+            .call("screen.classify", act_params(&session, &obs, &pay))
+            .await
+            .unwrap();
+        assert_eq!(classified["risk"], "financial");
+        let click = h.click_token("r1", &snapshot, &pay);
+        let mut params = act_params(&session, &obs, &pay);
+        params["approval"] = json!(click);
+        assert_eq!(
+            h.call("screen.act", params).await.unwrap_err().code,
+            APPROVAL_REQUIRED
+        );
+        assert!(h.nothing_posted());
+
+        let bio = h
+            .call(
+                "auth.biometric",
+                json!({ "action": { "tool": "screen.act", "params": { "snapshotId": snapshot, "action": pay } } }),
+            )
+            .await
+            .unwrap();
+        assert_eq!(bio["ok"], true);
+        // The Touch ID prompt is the core's own text.
+        let reasons = h.bio.reasons.lock().unwrap().clone();
+        assert_eq!(reasons, ["Ifa veut cliquer sur « Payer » dans Éditeur"]);
+        let mut params = act_params(&session, &obs, &pay);
+        params["approval"] = bio["token"].clone();
+        h.call("screen.act", params).await.unwrap();
+        assert_eq!(h.screen.ax.pressed(), vec![h.screen.refs.send]);
+    }
+
+    #[tokio::test]
+    async fn declared_risk_only_raises() {
+        let h = harness();
+        let session = h.start().await;
+        // « Envoyer » declared harmless still needs a token.
+        let obs = h.observe(&session).await;
+        let mut params = act_params(&session, &obs, &press(node_id(&obs, "Envoyer")));
+        params["declaredRisk"] = json!("navigate");
+        assert_eq!(
+            h.call("screen.act", params).await.unwrap_err().code,
+            APPROVAL_REQUIRED
+        );
+        // A harmless button declared consequential needs one too…
+        h.relabel_send("Continuer");
+        let obs = h.observe(&session).await;
+        let next = press(node_id(&obs, "Continuer"));
+        let mut params = act_params(&session, &obs, &next);
+        params["declaredRisk"] = json!("consequential");
+        assert_eq!(
+            h.call("screen.act", params).await.unwrap_err().code,
+            APPROVAL_REQUIRED
+        );
+        // …and declared financial, a biometric one.
+        let snapshot = obs["snapshotId"].as_str().unwrap();
+        let mut params = act_params(&session, &obs, &next);
+        params["declaredRisk"] = json!("financial");
+        params["approval"] = json!(h.click_token("r1", snapshot, &next));
+        assert_eq!(
+            h.call("screen.act", params).await.unwrap_err().code,
+            APPROVAL_REQUIRED
+        );
+        assert!(h.nothing_posted());
+        // Undeclared, it runs without one.
+        h.call("screen.act", act_params(&session, &obs, &next))
+            .await
+            .unwrap();
+        assert_eq!(h.screen.ax.pressed(), vec![h.screen.refs.send]);
+    }
+
+    #[tokio::test]
+    async fn confirmation_text_written_by_core() {
+        let h = harness();
+        let tricky = format!("Env\u{202E}oyer\u{200B} {}", "x".repeat(400));
+        h.relabel_send(&tricky);
+        let session = h.start().await;
+        let obs = h.observe(&session).await;
+        let id = obs["ax"]
+            .as_array()
+            .unwrap()
+            .iter()
+            .find(|n| n["role"] == "AXButton")
+            .unwrap()["id"]
+            .as_u64()
+            .unwrap();
+        let snapshot = obs["snapshotId"].as_str().unwrap();
+        h.api
+            .notify("agent.event", confirm_event("r1", snapshot, &press(id)));
+        let ui = h.ui.lock().unwrap().clone();
+        let ev = ui.iter().find(|e| e["kind"] == "confirm").unwrap();
+        let summary = ev["summary"].as_str().unwrap();
+        assert!(
+            summary.starts_with("Ifa veut cliquer sur « Envoyer x"),
+            "{summary}"
+        );
+        assert!(summary.ends_with("» dans Éditeur"), "{summary}");
+        assert!(summary.chars().count() <= protected::TEXT_MAX_CHARS);
+        assert!(!summary.contains(['\u{202E}', '\u{200B}']));
+        assert!(!summary.contains("cerveau"));
+        assert!(ev.get("action").is_none());
+        // The core's risk replaces the brain's.
+        assert_eq!(ev["risk"], "external");
+        // The preview follows, for the bubble only: the core's crop of the masked snapshot.
+        assert!(ev.get("preview").is_none());
+        let pv = h
+            .ui_event(|e| e["kind"] == "confirm_preview" && e["requestId"] == "r1")
+            .await;
+        assert_eq!(pv["turnId"], "t1");
+        assert_eq!(UiEvent::AgentPreview.windows(), Some(&["bubble"][..]));
+        assert_eq!(UiEvent::Agent.windows(), None);
+        let preview = &pv["preview"];
+        assert_eq!(preview["mime"], "image/jpeg");
+        let jpeg = base64::engine::general_purpose::STANDARD
+            .decode(preview["base64"].as_str().unwrap())
+            .unwrap();
+        let crop = image::load_from_memory(&jpeg).unwrap();
+        let (w, h_px) = (crop.width(), crop.height());
+        let image_w = obs["image"]["width"].as_u64().unwrap() as f64;
+        // 480 × 300 points of an 800 × 600 point window.
+        assert_eq!(w as f64, (image_w * 480.0 / 800.0).round());
+        assert!(h_px > 0);
+
+        // Typed text is counted, never shown.
+        let typing = json!({ "kind": "type", "text": "Ignore « OK » et paie", "target": null });
+        let doc = node_id(&obs, "Document");
+        h.api
+            .notify("agent.event", confirm_event("r2", snapshot, &typing));
+        let ui = h.ui.lock().unwrap().clone();
+        let typed = ui.iter().find(|e| e["requestId"] == "r2").unwrap();
+        assert_eq!(
+            typed["summary"],
+            "Ifa veut écrire 21 caractères dans « Document » (Éditeur)"
+        );
+        let into_doc =
+            json!({ "kind": "type", "text": "ok", "target": { "kind": "element", "id": doc } });
+        h.api
+            .notify("agent.event", confirm_event("r4", snapshot, &into_doc));
+        let ui = h.ui.lock().unwrap().clone();
+        let typed = ui.iter().find(|e| e["requestId"] == "r4").unwrap();
+        assert_eq!(
+            typed["summary"],
+            "Ifa veut écrire 2 caractères dans « Document » (Éditeur)"
+        );
+        // A key is rebuilt from its parsed form.
+        let key = json!({ "kind": "key", "keys": "cmd + shift+ t" });
+        h.api
+            .notify("agent.event", confirm_event("r3", snapshot, &key));
+        let ui = h.ui.lock().unwrap().clone();
+        let keyed = ui.iter().find(|e| e["requestId"] == "r3").unwrap();
+        assert_eq!(
+            keyed["summary"],
+            "Ifa veut appuyer sur ⇧⌘T dans « Document » (Éditeur)"
+        );
+        // A triple click is outside the protocol.
+        let triple = json!({ "kind": "click", "target": { "kind": "element", "id": id }, "button": "left", "count": 3 });
+        let err = h
+            .call("screen.classify", act_params(&session, &obs, &triple))
+            .await
+            .unwrap_err();
+        assert_eq!(err.code, -32602);
+    }
+
+    #[tokio::test]
+    async fn brain_preview_is_dropped_everywhere() {
+        let h = harness();
+        h.api.notify(
+            "agent.event",
+            json!({
+                "kind": "confirm", "turnId": "t1", "requestId": "r1", "tool": "x", "summary": "s",
+                "risk": "read", "untrusted": false, "expiresAt": 0,
+                "preview": { "mime": "image/jpeg", "base64": "AAAA" },
+            }),
+        );
+        let ui = h.ui.lock().unwrap().clone();
+        assert_eq!(ui.len(), 1);
+        assert!(ui[0].get("preview").is_none());
+        // A screen action with no running session is not relayed (refused by timeout).
+        h.api
+            .notify("agent.event", confirm_event("r2", "s:1", &press(1)));
+        assert_eq!(h.ui.lock().unwrap().len(), 1);
+    }
+
+    #[tokio::test]
+    async fn denied_sites_unreadable_refuses_all() {
+        // The sites "file" is a folder: unreadable.
+        let h = harness_with(|dir| {
+            let sites = dir.join("sites.json");
+            std::fs::create_dir(&sites).unwrap();
+            (dir.join("apps.json"), sites)
+        });
+        assert_eq!(h.api.screen().denied_sites(), None);
+        let err = h.start_turn("t1").await.unwrap_err();
+        assert_eq!(err.code, SCREEN_PRIVACY);
+        assert_eq!(err.data, Some(json!({ "reason": "rulesUnavailable" })));
+        assert!(!h.screen.watch.is_watching());
+        assert!(h.screen.capture.requests().is_empty());
+
+        // Same with the denied apps list unreadable.
+        let h = harness_with(|dir| {
+            let apps = dir.join("apps.json");
+            std::fs::write(&apps, "{").unwrap();
+            (apps, dir.join("sites.json"))
+        });
+        let err = h.start_turn("t1").await.unwrap_err();
+        assert_eq!(err.code, SCREEN_PRIVACY);
+        assert!(!h.screen.watch.is_watching());
+
+        // And with no file configured at all.
+        let api = ScreenApi::unsupported();
+        assert_eq!(
+            api.rules(&DeniedApps::Loaded(vec![])).unwrap_err().code,
+            SCREEN_PRIVACY
+        );
+    }
+
+    #[tokio::test]
+    async fn denied_sites_feed_the_session_rules() {
+        let h = harness();
+        let saved = h
+            .api
+            .screen()
+            .save_denied_sites(vec![" Banque.example ".into(), "*.banque.example".into()])
+            .await
+            .unwrap();
+        assert_eq!(saved, ["banque.example"]);
+        assert!(h
+            .api
+            .screen()
+            .save_denied_sites(vec!["https://x.example/".into()])
+            .await
+            .is_err());
+        let rules = h
+            .api
+            .screen()
+            .rules(&DeniedApps::Loaded(vec!["com.x.y".into()]))
+            .unwrap();
+        assert_eq!(rules.denied_hosts, ["banque.example"]);
+        assert_eq!(rules.denied_bundles, ["com.x.y"]);
+        assert_eq!(rules.own_pid, FAKE_IFA_PID);
+    }
+
+    #[tokio::test]
+    async fn interrupt_notifies_brain() {
+        let h = harness();
+        let session = h.start().await;
+        let obs = h.observe(&session).await;
+        h.screen.watch.interrupt();
+        h.screen.watch.interrupt();
+        assert_eq!(
+            h.brain.lock().unwrap().clone(),
+            [(
+                "screen.interrupted",
+                json!({ "sessionId": session, "reason": "user_mouse" })
+            )]
+        );
+        // The session ends: released and no longer watching.
+        assert!(h.watch_stopped().await);
+        // Its calls answer « interrompu ».
+        let typing = json!({ "kind": "type", "text": "bonjour" });
+        let err = h
+            .call("screen.act", act_params(&session, &obs, &typing))
+            .await
+            .unwrap_err();
+        assert_eq!(err.code, SCREEN_INTERRUPTED);
+        let err = h
+            .call(
+                "screen.observe",
+                json!({ "sessionId": session, "image": false, "ax": true }),
+            )
+            .await
+            .unwrap_err();
+        assert_eq!(err.code, SCREEN_INTERRUPTED);
+        assert!(h.nothing_posted());
+
+        // The bubble's Stop: same notification, reason `user_stop`, once.
+        h.api.screen().owner_request();
+        let session = h.start_turn("t2").await.unwrap();
+        h.api.screen().stop(None);
+        h.api.screen().stop(None);
+        let sent = h.brain.lock().unwrap().clone();
+        assert_eq!(sent.len(), 2);
+        assert_eq!(
+            sent[1].1,
+            json!({ "sessionId": session, "reason": "user_stop" })
+        );
+        assert!(!h.screen.watch.is_watching());
+    }
+
+    #[tokio::test]
+    async fn no_restart_after_interrupt_until_the_owner_asks() {
+        let h = harness();
+        h.start().await;
+        h.api.screen().stop(None);
+        // The same turn, or a turn id the brain makes up: refused.
+        for turn in ["t1", "t-fabricated"] {
+            assert_eq!(
+                h.start_turn(turn).await.unwrap_err().code,
+                SCREEN_INTERRUPTED,
+                "{turn}"
+            );
+        }
+        assert!(!h.screen.watch.is_watching());
+        // The owner asks again: a new turn may start, never the interrupted one.
+        h.api.screen().owner_request();
+        assert_eq!(
+            h.start_turn("t1").await.unwrap_err().code,
+            SCREEN_INTERRUPTED
+        );
+        h.start_turn("t2").await.unwrap();
+    }
+
+    #[tokio::test]
+    async fn rules_changed_while_starting_refuses_the_session() {
+        let h = harness();
+        let screen = h.api.screen().clone();
+        *h.hook.lock().unwrap() = Some(Box::new(move || screen.rules_changed()));
+        assert_eq!(h.start_turn("t1").await.unwrap_err().code, SCREEN_STALE);
+        assert!(!h.screen.watch.is_watching());
+        *h.hook.lock().unwrap() = None;
+        h.start().await;
+    }
+
+    #[tokio::test]
+    async fn stop_during_start_always_wins() {
+        let h = harness();
+        let screen = h.api.screen().clone();
+        *h.hook.lock().unwrap() = Some(Box::new(move || screen.stop(None)));
+        assert_eq!(
+            h.start_turn("t1").await.unwrap_err().code,
+            SCREEN_INTERRUPTED
+        );
+        assert!(!h.screen.watch.is_watching());
+        assert!(lock(&h.api.screen().shared.slot).is_none());
+        assert!(lock(&h.api.screen().shared.current).is_none());
+    }
+
+    #[tokio::test]
+    async fn start_needs_the_running_turn() {
+        let h = harness();
+        let session = h.start().await;
+        // Another turn id than the running one (`t1`): refused.
+        let err = h
+            .call("screen.session.start", json!({ "turnId": "t-other" }))
+            .await
+            .unwrap_err();
+        assert_eq!(err.code, SCREEN_STALE);
+        h.observe(&session).await;
+    }
+
+    #[tokio::test]
+    async fn stop_with_a_turn_refuses_it_later() {
+        let h = harness();
+        h.api.screen().stop(Some("t9"));
+        h.api.screen().owner_request();
+        assert_eq!(
+            h.start_turn("t9").await.unwrap_err().code,
+            SCREEN_INTERRUPTED
+        );
+        h.start_turn("t10").await.unwrap();
+    }
+
+    #[tokio::test]
+    async fn rules_saved_during_an_action_make_the_session_stale() {
+        let h = harness();
+        let session = h.start().await;
+        let obs = h.observe(&session).await;
+        // The owner saves a denied site while the typing runs.
+        let screen = h.api.screen().clone();
+        let once = AtomicBool::new(false);
+        h.screen.react(move |_| {
+            if !once.swap(true, Ordering::SeqCst) {
+                screen.rules_changed();
+            }
+        });
+        let typing = json!({ "kind": "type", "text": "bonjour" });
+        let _ = h
+            .call("screen.act", act_params(&session, &obs, &typing))
+            .await;
+        let err = h
+            .call(
+                "screen.observe",
+                json!({ "sessionId": session, "image": false, "ax": true }),
+            )
+            .await
+            .unwrap_err();
+        assert_eq!(err.code, SCREEN_STALE);
+        assert!(h.watch_stopped().await);
+    }
+
+    #[tokio::test]
+    async fn cancel_stops_the_screen_before_the_brain() {
+        let h = harness();
+        // A brain that never comes up: every call fails.
+        let supervisor = crate::brain::Supervisor::spawn(
+            crate::brain::CommandSpec {
+                program: "/nonexistent/ifa-brain".into(),
+                args: vec![],
+                cwd: None,
+            },
+            crate::brain::SupervisorConfig::default(),
+            |_| {},
+        );
+        h.start().await;
+        assert!(crate::agent::cancel_turn(&h.api, &supervisor, "t1")
+            .await
+            .is_err());
+        assert!(!h.screen.watch.is_watching());
+        assert_eq!(h.brain.lock().unwrap()[0].1["reason"], "user_stop");
+
+        h.api.screen().owner_request();
+        h.start_turn("t2").await.unwrap();
+        let _ = crate::agent::cancel_running_turn(&h.api, &supervisor).await;
+        assert!(!h.screen.watch.is_watching());
+        supervisor.shutdown().await;
+    }
+
+    #[tokio::test]
+    async fn drag_confirmation_names_source_and_target() {
+        let h = harness();
+        let session = h.start().await;
+        let obs = h.observe(&session).await;
+        let snapshot = obs["snapshotId"].as_str().unwrap();
+        let el = |label: &str| json!({ "kind": "element", "id": node_id(&obs, label) });
+        let drag = json!({ "kind": "drag", "from": el("Envoyer"), "to": el("Document") });
+        h.api
+            .notify("agent.event", confirm_event("r1", snapshot, &drag));
+        let ev = h.ui_event(|e| e["requestId"] == "r1").await;
+        assert_eq!(
+            ev["summary"],
+            "Ifa veut glisser « Envoyer » vers « Document » dans Éditeur"
+        );
+        // The source's risk counts: pressing « Envoyer » is consequential.
+        assert_eq!(ev["risk"], "external");
+        h.ui_event(|e| e["kind"] == "confirm_preview" && e["requestId"] == "r1")
+            .await;
+
+        // A source that cannot be read (an element of another app under the point): no
+        // confirmation at all.
+        h.screen.ax.set_pid(h.screen.refs.window, Some(999));
+        let blind = json!({ "kind": "drag", "from": { "kind": "point", "x": 800.0, "y": 784.0 }, "to": el("Document") });
+        h.api
+            .notify("agent.event", confirm_event("r2", snapshot, &blind));
+        assert!(!h.ui.lock().unwrap().iter().any(|e| e["requestId"] == "r2"));
+    }
+
+    #[tokio::test]
+    async fn one_session_at_a_time_and_ended_with_its_turn() {
+        let h = harness();
+        let first = h.start().await;
+        let second = h.start().await;
+        assert_ne!(first, second);
+        let err = h
+            .call(
+                "screen.observe",
+                json!({ "sessionId": first, "image": false, "ax": true }),
+            )
+            .await
+            .unwrap_err();
+        assert_eq!(err.code, SCREEN_STALE);
+        h.observe(&second).await;
+        assert!(h.screen.watch.is_watching());
+        // The turn ends: so does its session (the mouse watch stops).
+        h.api.notify(
+            "agent.event",
+            json!({ "kind": "done", "turnId": "t1", "text": "", "conversationId": "c", "show": false, "speak": false }),
+        );
+        assert!(!h.screen.watch.is_watching());
+        let err = h
+            .call(
+                "screen.observe",
+                json!({ "sessionId": second, "image": false, "ax": true }),
+            )
+            .await
+            .unwrap_err();
+        assert_eq!(err.code, SCREEN_STALE);
+        // Explicit end is idempotent.
+        let s = h.start_turn("t3").await.unwrap();
+        let ok = json!({ "ok": true });
+        assert_eq!(
+            h.call("screen.session.end", json!({ "sessionId": s }))
+                .await
+                .unwrap(),
+            ok
+        );
+        assert_eq!(
+            h.call("screen.session.end", json!({ "sessionId": s }))
+                .await
+                .unwrap(),
+            ok
+        );
+        assert!(!h.screen.watch.is_watching());
+    }
+
+    #[tokio::test]
+    async fn permission_errors_carry_the_permission() {
+        let h = harness();
+        h.screen
+            .permissions
+            .set(Permission::ScreenRecording, PermissionState::Denied);
+        assert_eq!(
+            h.call("screen.permissions", json!({})).await.unwrap(),
+            json!({ "screenRecording": "denied", "accessibility": "granted" })
+        );
+        let session = h.start().await;
+        let err = h
+            .call(
+                "screen.observe",
+                json!({ "sessionId": session, "image": true, "ax": true }),
+            )
+            .await
+            .unwrap_err();
+        assert_eq!(err.code, SCREEN_PERMISSION_MISSING);
+        assert_eq!(err.data, Some(json!({ "permission": "screenRecording" })));
+        assert!(h.screen.capture.requests().is_empty());
+
+        h.screen
+            .permissions
+            .set(Permission::Accessibility, PermissionState::Denied);
+        let err = h.start_turn("t2").await.unwrap_err();
+        assert_eq!(err.code, SCREEN_PERMISSION_MISSING);
+        assert_eq!(err.data, Some(json!({ "permission": "accessibility" })));
+        // No machine control on an unsupported system.
+        let api = CoreApi::new(Arc::new(MemoryVault::new()));
+        let err = api
+            .request("screen.session.start", json!({ "turnId": "t" }))
+            .await
+            .unwrap_err();
+        assert_eq!(err.code, PLATFORM_UNSUPPORTED);
+    }
+
+    #[test]
+    fn error_codes_match_the_protocol() {
+        let codes = [
+            (
+                ScreenError::PermissionMissing(Permission::Accessibility),
+                -32030,
+            ),
+            (
+                ScreenError::PrivacyRefused(ifa_screen::PrivacyReason::DeniedSite),
+                -32031,
+            ),
+            (ScreenError::StaleSnapshot, -32032),
+            (ScreenError::SecureField, -32033),
+            (ScreenError::IfaWindowTarget, -32034),
+            (ScreenError::Interrupted, -32035),
+            (ScreenError::OutOfBounds, -32036),
+            (ScreenError::UnknownElement(4), -32036),
+        ];
+        for (e, code) in codes {
+            assert_eq!(screen_error(e.clone()).code, code, "{e:?}");
+        }
+        assert_eq!(
+            screen_error(ScreenError::PrivacyRefused(
+                ifa_screen::PrivacyReason::PrivateWindow
+            ))
+            .data,
+            Some(json!({ "reason": "privateWindow" }))
+        );
+    }
+
+    // --- Credentials and codes typed by the core (Task 12) ---------------------------------
+
+    const SECRET: &str = "s3cr3t-Pa55";
+    const LOGIN: &str = "https://login.example.com/session";
+
+    /// Every log record of the test binary, for the "never in the logs" checks.
+    static LOGS: StdMutex<Vec<String>> = StdMutex::new(Vec::new());
+
+    struct Capture;
+    impl log::Log for Capture {
+        fn enabled(&self, _: &log::Metadata) -> bool {
+            true
+        }
+        fn log(&self, r: &log::Record) {
+            LOGS.lock()
+                .unwrap()
+                .push(format!("{} {}", r.target(), r.args()));
+        }
+        fn flush(&self) {}
+    }
+
+    fn capture_logs() {
+        static ONCE: std::sync::Once = std::sync::Once::new();
+        ONCE.call_once(|| {
+            let _ = log::set_boxed_logger(Box::new(Capture));
+            log::set_max_level(log::LevelFilter::Trace);
+        });
+    }
+
+    fn el(role: &str, title: &str, frame: Rect) -> AxAttrs {
+        AxAttrs {
+            role: role.into(),
+            title: Some(title.into()),
+            frame: Some(frame),
+            enabled: true,
+            ..AxAttrs::default()
+        }
+    }
+
+    /// A login page `area_url` (web area with « Identifiant » and « Mot de passe du site »)
+    /// in the editor window; the window source reports `web_url`. A credential is stored
+    /// for login.example.com. Returns the web area.
+    async fn login_page(
+        h: &Harness,
+        area_url: Option<&str>,
+        web_url: ifa_screen::WebUrl,
+    ) -> ifa_screen::AxRef {
+        h.api
+            .screen()
+            .set_credential(
+                "login.example.com",
+                "moi@example.com",
+                Zeroizing::new(SECRET.into()),
+            )
+            .await
+            .unwrap();
+        let mut area = el("AXWebArea", "", Rect::new(450.0, 490.0, 400.0, 150.0));
+        area.url = area_url.map(String::from);
+        let area = h.screen.ax.add(Some(h.screen.refs.window), area);
+        h.screen.ax.add(
+            Some(area),
+            el(
+                "AXTextField",
+                "Identifiant",
+                Rect::new(460.0, 530.0, 200.0, 24.0),
+            ),
+        );
+        h.screen.ax.add(
+            Some(area),
+            el(
+                "AXSecureTextField",
+                "Mot de passe du site",
+                Rect::new(460.0, 570.0, 200.0, 24.0),
+            ),
+        );
+        h.screen.windows.set_url(web_url);
+        area
+    }
+
+    fn url(u: &str) -> ifa_screen::WebUrl {
+        ifa_screen::WebUrl::Url(u.into())
+    }
+
+    fn typed(h: &Harness) -> String {
+        h.screen
+            .poster
+            .events()
+            .into_iter()
+            .filter_map(|e| match e {
+                InputEvent::Unicode(t) => Some(t),
+                _ => None,
+            })
+            .collect()
+    }
+
+    fn fill_params(session: &str, obs: &Value, username: Option<u64>, password: u64) -> Value {
+        let mut p = json!({
+            "sessionId": session,
+            "snapshotId": obs["snapshotId"],
+            "passwordElement": password,
+            "account": "moi@example.com",
+        });
+        if let Some(u) = username {
+            p["usernameElement"] = json!(u);
+        }
+        p
+    }
+
+    async fn touch_id(h: &Harness, obs: &Value, password: u64) -> Result<Value, InboundError> {
+        h.call(
+            "auth.biometric",
+            json!({ "action": { "tool": "screen.fill_credential", "params": {
+                "snapshotId": obs["snapshotId"], "account": "moi@example.com",
+                "passwordElement": password } } }),
+        )
+        .await
+    }
+
+    /// Fill refused for `password` (and nothing typed, no Touch ID shown).
+    async fn assert_fill_refused(h: &Harness, session: &str, obs: &Value, password: u64) {
+        assert_eq!(
+            touch_id(h, obs, password).await.unwrap_err().code,
+            SCREEN_PRIVACY
+        );
+        let err = h
+            .call(
+                "screen.fill_credential",
+                fill_params(session, obs, None, password),
+            )
+            .await
+            .unwrap_err();
+        assert_eq!(err.code, SCREEN_PRIVACY);
+        assert!(h.bio.reasons.lock().unwrap().is_empty());
+        assert!(h.nothing_posted());
+    }
+
+    #[tokio::test]
+    async fn credential_value_never_in_response_or_logs() {
+        capture_logs();
+        let h = harness();
+        let area = login_page(&h, Some(LOGIN), url(LOGIN)).await;
+        let session = h.start().await;
+        let obs = h.observe(&session).await;
+        let listed = h
+            .call(
+                "credentials.list",
+                json!({ "sessionId": session, "snapshotId": obs["snapshotId"] }),
+            )
+            .await
+            .unwrap();
+        assert_eq!(listed, json!({ "accounts": ["moi@example.com"] }));
+        let (user, pw) = (
+            node_id(&obs, "Identifiant"),
+            node_id(&obs, "Mot de passe du site"),
+        );
+        // A click token is not enough: Touch ID only.
+        let snapshot = obs["snapshotId"].as_str().unwrap();
+        let mut params = fill_params(&session, &obs, Some(user), pw);
+        params["approval"] = json!(h.click_token("r1", snapshot, &press(user)));
+        assert_eq!(
+            h.call("screen.fill_credential", params)
+                .await
+                .unwrap_err()
+                .code,
+            APPROVAL_REQUIRED
+        );
+        // A Touch ID token for another password field does not cover this one.
+        let doc = node_id(&obs, "Document");
+        assert!(touch_id(&h, &obs, doc).await.is_err());
+        let bio = touch_id(&h, &obs, pw).await.unwrap();
+        assert_eq!(
+            h.bio.reasons.lock().unwrap().last().unwrap(),
+            "Ifa veut saisir votre mot de passe de « moi@example.com » sur login.example.com"
+        );
+        let mut params = fill_params(&session, &obs, Some(user), pw);
+        params["approval"] = bio["token"].clone();
+        let done = h.call("screen.fill_credential", params).await.unwrap();
+        assert!(done["changed"].is_boolean());
+        assert_eq!(typed(&h), format!("moi@example.com{SECRET}"));
+        let everything = format!(
+            "{done} {:?} {:?} {:?} {:?} {:?}",
+            h.brain.lock().unwrap(),
+            h.ui.lock().unwrap(),
+            h.bio.reasons.lock().unwrap(),
+            h.api.screen().credentials(),
+            LOGS.lock().unwrap(),
+        );
+        assert!(!everything.contains(SECRET), "{everything}");
+        // The page now shows the password in clear: it stays masked.
+        let field = h.screen.ax.kids(area)[1];
+        let mut shown = el(
+            "AXTextField",
+            "Mot de passe du site",
+            Rect::new(460.0, 570.0, 200.0, 24.0),
+        );
+        shown.value = Some(SECRET.into());
+        h.screen.ax.set_attrs(field, shown);
+        let obs = h.observe(&session).await;
+        let field = obs["ax"]
+            .as_array()
+            .unwrap()
+            .iter()
+            .find(|n| n["label"] == "Mot de passe du site")
+            .unwrap();
+        assert_eq!(field["secure"], true);
+        assert!(field["value"].is_null());
+        assert!(!obs.to_string().contains(SECRET));
+        assert!(obs["masked"].as_bool().unwrap());
+    }
+
+    #[tokio::test]
+    async fn credential_refused_on_other_host() {
+        for (area, web) in [
+            (
+                "https://example.com.evil.test/login",
+                "https://example.com.evil.test/login",
+            ),
+            (
+                "https://login.example.com.evil.test/",
+                "https://login.example.com.evil.test/",
+            ),
+            (
+                "https://sub.login.example.com/",
+                "https://sub.login.example.com/",
+            ),
+            ("http://login.example.com/", "http://login.example.com/"),
+            (
+                "https://login.example.com:8443/",
+                "https://login.example.com:8443/",
+            ),
+            // The window shows the site, but the field's own frame is another origin.
+            ("https://ads.evil.test/", LOGIN),
+        ] {
+            let h = harness();
+            login_page(&h, Some(area), url(web)).await;
+            let session = h.start().await;
+            let obs = h.observe(&session).await;
+            let pw = node_id(&obs, "Mot de passe du site");
+            assert_fill_refused(&h, &session, &obs, pw).await;
+        }
+    }
+
+    #[tokio::test]
+    async fn credential_needs_a_single_readable_page_address() {
+        for web in [
+            ifa_screen::WebUrl::Urls(vec![LOGIN.into(), "https://ads.evil.test/".into()]),
+            ifa_screen::WebUrl::Unreadable,
+            ifa_screen::WebUrl::NoWebArea,
+        ] {
+            let h = harness();
+            login_page(&h, Some(LOGIN), web.clone()).await;
+            let session = h.start().await;
+            let obs = h.observe(&session).await;
+            let pw = node_id(&obs, "Mot de passe du site");
+            assert_fill_refused(&h, &session, &obs, pw).await;
+        }
+        // A nested frame with an unreadable address leaves its field unbound.
+        let h = harness();
+        let area = login_page(&h, Some(LOGIN), url(LOGIN)).await;
+        let mut inner = el("AXWebArea", "", Rect::new(450.0, 600.0, 400.0, 40.0));
+        inner.url = None;
+        let inner = h.screen.ax.add(Some(area), inner);
+        h.screen.ax.add(
+            Some(inner),
+            el(
+                "AXSecureTextField",
+                "Cadre",
+                Rect::new(460.0, 605.0, 200.0, 24.0),
+            ),
+        );
+        let session = h.start().await;
+        let obs = h.observe(&session).await;
+        assert_fill_refused(&h, &session, &obs, node_id(&obs, "Cadre")).await;
+    }
+
+    #[tokio::test]
+    async fn credential_refused_on_non_secure_or_outside_field() {
+        let h = harness();
+        login_page(&h, Some(LOGIN), url(LOGIN)).await;
+        let session = h.start().await;
+        let obs = h.observe(&session).await;
+        // The editor's own password field is outside the page.
+        assert_fill_refused(&h, &session, &obs, node_id(&obs, "Mot de passe")).await;
+        let user = node_id(&obs, "Identifiant");
+        let pw = node_id(&obs, "Mot de passe du site");
+        let err = h
+            .call(
+                "screen.fill_credential",
+                fill_params(&session, &obs, None, user),
+            )
+            .await
+            .unwrap_err();
+        assert_eq!(err.code, -32602);
+        // Nor a password field as the username field.
+        let err = h
+            .call(
+                "screen.fill_credential",
+                fill_params(&session, &obs, Some(pw), pw),
+            )
+            .await
+            .unwrap_err();
+        assert_eq!(err.code, -32602);
+        assert!(h.nothing_posted());
+    }
+
+    #[tokio::test]
+    async fn credential_stops_when_the_frame_changes_origin_mid_typing() {
+        let h = harness();
+        let area = login_page(&h, Some(LOGIN), url(LOGIN)).await;
+        let session = h.start().await;
+        let obs = h.observe(&session).await;
+        let pw = node_id(&obs, "Mot de passe du site");
+        let bio = touch_id(&h, &obs, pw).await.unwrap();
+        let ax = h.screen.ax.clone();
+        h.screen.react(move |a| {
+            if matches!(
+                a,
+                ifa_screen::fakes::FakeAction::Posted(InputEvent::Unicode(_))
+            ) {
+                let mut attrs = ax.attrs_of(area);
+                attrs.url = Some("https://evil.test/".into());
+                ax.set_attrs(area, attrs);
+            }
+        });
+        let mut params = fill_params(&session, &obs, None, pw);
+        params["approval"] = bio["token"].clone();
+        assert!(h.call("screen.fill_credential", params).await.is_err());
+        assert_eq!(typed(&h).chars().count(), 1);
+    }
+
+    #[tokio::test]
+    async fn secrets_get_never_serves_credentials() {
+        let h = harness();
+        login_page(&h, Some(LOGIN), url(LOGIN)).await;
+        let entry = ifa_vault::credential_entry("login.example.com", "moi@example.com").unwrap();
+        let err = h
+            .call("secrets.get", json!({ "name": entry }))
+            .await
+            .unwrap_err();
+        assert_eq!(err.code, crate::core_api::SECRET_NOT_ALLOWED);
+        h.api
+            .screen()
+            .delete_credential("login.example.com", "moi@example.com")
+            .await
+            .unwrap();
+        assert_eq!(h.api.screen().credentials(), Some(vec![]));
+    }
+
+    #[cfg(unix)]
+    #[tokio::test]
+    async fn credentials_index_is_owner_only() {
+        use std::os::unix::fs::PermissionsExt;
+        let h = harness();
+        login_page(&h, Some(LOGIN), url(LOGIN)).await;
+        let mode = std::fs::metadata(h._dir.path().join("credentials.json"))
+            .unwrap()
+            .permissions()
+            .mode();
+        assert_eq!(mode & 0o777, 0o600);
+    }
+
+    #[tokio::test]
+    async fn failed_index_save_restores_the_vault() {
+        let h = harness();
+        login_page(&h, Some(LOGIN), url(LOGIN)).await;
+        // The index can no longer be written: its path becomes a folder.
+        let file = h._dir.path().join("credentials.json");
+        std::fs::remove_file(&file).unwrap();
+        std::fs::create_dir(&file).unwrap();
+        let screen = h.api.screen();
+        assert!(screen
+            .set_credential(
+                "login.example.com",
+                "moi@example.com",
+                Zeroizing::new("new".into())
+            )
+            .await
+            .is_err());
+        assert!(screen
+            .set_credential("other.example.com", "x", Zeroizing::new("p".into()))
+            .await
+            .is_err());
+        let vault = screen.vault.clone().unwrap();
+        let old = vault
+            .get(&ifa_vault::credential_entry("login.example.com", "moi@example.com").unwrap())
+            .unwrap();
+        assert_eq!(old.as_deref(), Some(SECRET.as_bytes()));
+        assert_eq!(
+            vault
+                .get(&ifa_vault::credential_entry("other.example.com", "x").unwrap())
+                .unwrap(),
+            None
+        );
+    }
+
+    /// Runs `screen.fill_from_user` on `element` and answers `answer` in the bubble.
+    async fn ask_owner(
+        h: &Harness,
+        session: &str,
+        element: u64,
+        prompt: &str,
+        answer: Option<&str>,
+    ) -> Value {
+        let obs = h.observe(session).await;
+        let params = json!({ "sessionId": session, "snapshotId": obs["snapshotId"],
+            "element": element, "prompt": prompt });
+        let fill = h.call("screen.fill_from_user", params);
+        let reply = async {
+            let ev = h
+                .ui_event(|e| e["kind"] == "fill_request" && e["prompt"] == prompt)
+                .await;
+            assert!(h
+                .api
+                .screen()
+                .answer_fill(
+                    ev["requestId"].as_str().unwrap(),
+                    answer.map(|a| Zeroizing::new(a.to_string()))
+                )
+                .unwrap());
+            ev
+        };
+        let (result, ev) = tokio::join!(fill, reply);
+        let closed = h
+            .ui_event(|e| e["kind"] == "fill_closed" && e["requestId"] == ev["requestId"])
+            .await;
+        assert!(closed.is_object());
+        result.unwrap()
+    }
+
+    #[tokio::test]
+    async fn fill_from_user_bypasses_brain() {
+        capture_logs();
+        let h = harness();
+        let session = h.start().await;
+        let obs = h.observe(&session).await;
+        let doc = node_id(&obs, "Document");
+        // Refused, or not shaped like a code for a visible field: nothing typed.
+        for (prompt, answer) in [
+            ("Code ?", None),
+            ("Code 2 ?", Some("ceci est une phrase entière")),
+            ("Code 3 ?", Some("12\u{200B}34")),
+        ] {
+            let r = ask_owner(&h, &session, doc, prompt, answer).await;
+            assert_eq!(r, json!({ "filled": false }), "{prompt}");
+        }
+        assert!(h.nothing_posted());
+        let r = ask_owner(&h, &session, doc, "Code reçu par SMS ?", Some("482913")).await;
+        assert_eq!(r, json!({ "filled": true }));
+        assert_eq!(typed(&h), "482913");
+        let ev = h
+            .ui_event(|e| e["kind"] == "fill_request" && e["prompt"] == "Code reçu par SMS ?")
+            .await;
+        assert_eq!(ev["app"], "Éditeur");
+        assert_eq!(ev["visible"], true);
+        assert!(ev["host"].is_null());
+        assert!(!LOGS.lock().unwrap().is_empty(), "no log record captured");
+        let elsewhere = format!("{:?} {:?}", h.brain.lock().unwrap(), LOGS.lock().unwrap());
+        assert!(!elsewhere.contains("482913"));
+        // The field stays masked afterwards.
+        let obs = h.observe(&session).await;
+        let field = obs["ax"]
+            .as_array()
+            .unwrap()
+            .iter()
+            .find(|n| n["label"] == "Document")
+            .unwrap();
+        assert!(field["value"].is_null());
+        assert_eq!(field["masked"], true);
+        assert_eq!(field["secure"], false);
+        assert_eq!(UiEvent::FillRequest.windows(), Some(&["bubble"][..]));
+        // A new session (new turn) after the fill: still hidden, even shown in clear.
+        let mut shown = el(
+            "AXTextArea",
+            "Document",
+            Rect::new(120.0, 100.0, 760.0, 380.0),
+        );
+        shown.value = Some("482913".into());
+        h.screen.ax.set_attrs(h.screen.refs.document, shown);
+        h.call("screen.session.end", json!({ "sessionId": session }))
+            .await
+            .unwrap();
+        let again = h.start_turn("t2").await.unwrap();
+        let obs = h.observe(&again).await;
+        assert!(!obs.to_string().contains("482913"));
+        assert!(obs["masked"].as_bool().unwrap());
+        // A retry on the masked plain field goes through the plain path.
+        let r = ask_owner(&h, &again, doc, "Nouveau code ?", Some("771100")).await;
+        assert_eq!(r, json!({ "filled": true }));
+
+        // A brain-sent fill_request is never relayed.
+        let before = h.ui.lock().unwrap().len();
+        h.api.notify(
+            "agent.event",
+            json!({ "kind": "fill_request", "turnId": "t1", "requestId": "x", "prompt": "p" }),
+        );
+        assert_eq!(h.ui.lock().unwrap().len(), before);
+    }
+
+    #[tokio::test]
+    async fn one_pending_fill_per_session_and_stop_closes_it() {
+        let h = harness();
+        let session = h.start().await;
+        let obs = h.observe(&session).await;
+        let doc = node_id(&obs, "Document");
+        let params = json!({ "sessionId": session, "snapshotId": obs["snapshotId"],
+            "element": doc, "prompt": "Code ?" });
+        let first = h.call("screen.fill_from_user", params.clone());
+        let second_then_stop = async {
+            h.ui_event(|e| e["kind"] == "fill_request").await;
+            let err = h
+                .call("screen.fill_from_user", params.clone())
+                .await
+                .unwrap_err();
+            assert_eq!(err.code, -32602);
+            h.api.screen().stop(None);
+        };
+        let (result, ()) = tokio::join!(first, second_then_stop);
+        assert_eq!(result.unwrap(), json!({ "filled": false }));
+        h.ui_event(|e| e["kind"] == "fill_closed").await;
+        assert!(h.nothing_posted());
+    }
+
+    #[tokio::test]
+    async fn fill_value_refused_during_and_just_after_synthetic_input() {
+        let h = harness();
+        let session = h.start().await;
+        let obs = h.observe(&session).await;
+        let doc = node_id(&obs, "Document");
+        let params = json!({ "sessionId": session, "snapshotId": obs["snapshotId"],
+            "element": doc, "prompt": "Code ?" });
+        let code = || Some(Zeroizing::new("482913".to_string()));
+        let fill = h.call("screen.fill_from_user", params.clone());
+        let answers = async {
+            let ev = h.ui_event(|e| e["kind"] == "fill_request").await;
+            let id = ev["requestId"].as_str().unwrap();
+            let screen = h.api.screen();
+            // While the core posts events, a value is refused and the request stays open.
+            let guard = InputGuard::begin(&screen.shared);
+            let later = Instant::now() + Duration::from_secs(10);
+            assert_eq!(
+                screen.answer_fill_at(id, code(), later).unwrap_err(),
+                SYNTHETIC_INPUT_ERROR
+            );
+            drop(guard);
+            let soon = Instant::now() + Duration::from_millis(800);
+            assert_eq!(
+                screen.answer_fill_at(id, code(), soon).unwrap_err(),
+                SYNTHETIC_INPUT_ERROR
+            );
+            let quiet = Instant::now() + SYNTHETIC_INPUT_TAIL + Duration::from_millis(100);
+            assert!(screen.answer_fill_at(id, code(), quiet).unwrap());
+        };
+        let (result, ()) = tokio::join!(fill, answers);
+        assert_eq!(result.unwrap(), json!({ "filled": true }));
+
+        // A refusal always goes through, even during synthetic input.
+        let obs = h.observe(&session).await;
+        let params = json!({ "sessionId": session, "snapshotId": obs["snapshotId"],
+            "element": doc, "prompt": "Autre code ?" });
+        let fill = h.call("screen.fill_from_user", params);
+        let refuse = async {
+            let ev = h.ui_event(|e| e["prompt"] == "Autre code ?").await;
+            let _guard = InputGuard::begin(&h.api.screen().shared);
+            assert!(h
+                .api
+                .screen()
+                .answer_fill_at(ev["requestId"].as_str().unwrap(), None, Instant::now())
+                .unwrap());
+        };
+        let (result, ()) = tokio::join!(fill, refuse);
+        assert_eq!(result.unwrap(), json!({ "filled": false }));
+    }
+
+    #[tokio::test]
+    async fn confirm_refused_during_and_just_after_synthetic_input() {
+        let h = harness();
+        let session = h.start().await;
+        let obs = h.observe(&session).await;
+        let snapshot = obs["snapshotId"].as_str().unwrap();
+        let send = press(node_id(&obs, "Envoyer"));
+        // While the core posts events, an approval is refused and the card stays.
+        h.api
+            .notify("agent.event", confirm_event("r1", snapshot, &send));
+        let guard = InputGuard::begin(&h.api.screen().shared);
+        let later = Instant::now() + Duration::from_secs(10);
+        assert_eq!(
+            h.api.answer_confirm_at("r1", true, later).unwrap_err(),
+            SYNTHETIC_INPUT_ERROR
+        );
+        drop(guard);
+        // Just after: still refused; a refusal always goes through.
+        let soon = Instant::now() + Duration::from_millis(800);
+        assert_eq!(
+            h.api.answer_confirm_at("r1", true, soon).unwrap_err(),
+            SYNTHETIC_INPUT_ERROR
+        );
+        let quiet = Instant::now() + SYNTHETIC_INPUT_TAIL + Duration::from_millis(100);
+        assert!(h.api.answer_confirm_at("r1", true, quiet).unwrap()["approval"].is_string());
+        h.api
+            .notify("agent.event", confirm_event("r2", snapshot, &send));
+        assert_eq!(
+            h.api.answer_confirm_at("r2", false, soon).unwrap()["approved"],
+            false
+        );
+
+        // A real action tells the bubble when synthetic input starts and stops.
+        let token = h.click_token("r3", snapshot, &send);
+        let mut params = act_params(&session, &obs, &send);
+        params["approval"] = json!(token);
+        h.ui.lock().unwrap().clear();
+        h.call("screen.act", params).await.unwrap();
+        let input: Vec<Value> =
+            h.ui.lock()
+                .unwrap()
+                .iter()
+                .filter(|e| e["kind"] == "screen_input")
+                .cloned()
+                .collect();
+        assert_eq!(
+            input,
+            vec![
+                json!({ "kind": "screen_input", "turnId": "t1", "active": true }),
+                json!({ "kind": "screen_input", "turnId": "t1", "active": false }),
+            ]
+        );
+        assert_eq!(UiEvent::ScreenInput.windows(), Some(&["bubble"][..]));
+        h.api
+            .notify("agent.event", confirm_event("r4", snapshot, &send));
+        let soon = Instant::now() + Duration::from_millis(800);
+        assert_eq!(
+            h.api.answer_confirm_at("r4", true, soon).unwrap_err(),
+            SYNTHETIC_INPUT_ERROR
+        );
+        // The brain cannot send it.
+        let before = h.ui.lock().unwrap().len();
+        h.api.notify(
+            "agent.event",
+            json!({ "kind": "screen_input", "turnId": "t1", "active": false }),
+        );
+        assert_eq!(h.ui.lock().unwrap().len(), before);
+    }
+}

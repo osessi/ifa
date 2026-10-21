@@ -1,12 +1,21 @@
 import { randomUUID } from 'node:crypto';
 import { type AgentEventMessage, type HardwareInfo, type ModelsStatus } from '@ifa/protocol';
 import { appendAudit } from '../audit/log.js';
+import type { CapturedTurn, MemoryHooks } from '../memory/capture.js';
+import { LocalEmbedder, type Embedder } from '../memory/embedding/embedder.js';
+import { selectEmbeddingModel } from '../memory/embedding/models.js';
+import type { MemoryModelEnv } from '../memory/models.js';
+import { MemoryService } from '../memory/service.js';
+import { readMemorySettings } from '../memory/settings.js';
 import type { Db } from '../db/open.js';
 import type { JobHandle } from '../daily/feed.js';
 import { pickTriageModel, type TriageModel } from '../daily/models.js';
 import type { DailyService } from '../daily/service.js';
 import { ConfirmBroker } from '../legba/confirm.js';
 import { speak as speakAloud, speakTemplate, speakable } from '../legba/speech.js';
+import { loadPolicy } from '../legba/policy.js';
+import { loadLocalOnlySources } from '../legba/untrusted.js';
+import { ScreenInterrupts } from '../screen/loop.js';
 import { log } from '../log.js';
 import type { CloudModelConfig } from '../models/cloud.js';
 import { modelInfo, readCustomModels, resolveApiKey, type KeySource } from '../models/custom.js';
@@ -81,6 +90,8 @@ export interface AgentServiceOptions {
   automations?: AutomationApi;
   /** Standing send grants of the core (step 5 wires it); default: none, so an automation never sends alone. */
   standing?: StandingGrant;
+  /** Tests: told when each turn starts and ends, in place of the memory worker. */
+  memory?: MemoryHooks;
 }
 
 /** Characters of the request shown as the job label (memory only). */
@@ -88,7 +99,7 @@ const JOB_LABEL_CHARS = 60;
 
 export interface AskParams {
   text: string;
-  trigger: Exclude<Trigger, 'schedule'>;
+  trigger: Exclude<Trigger, 'schedule' | 'event'>;
   conversationId?: string;
 }
 
@@ -143,6 +154,8 @@ export class AgentService {
   private readonly registry: ToolRegistry;
   /** What the tools reach the core, the network and the settings through (also the recap's weather and calendar). */
   readonly toolDeps: ToolDeps;
+  /** `screen.interrupted`, routed to the screen task that owns the session. */
+  private readonly interrupts = new ScreenInterrupts();
   private readonly listeners: DoneListener[] = [];
   private readonly now: () => Date;
   private current: RunningTurn | null = null;
@@ -156,6 +169,11 @@ export class AgentService {
   /** Paramètres du modèle local construit : identiques, il est gardé (pas de rechargement). */
   private localKey: string | null = null;
   private closed = false;
+  /** Memory: tools, automatic recall, capture and the background worker. */
+  readonly memory: MemoryService;
+  private embedderInstance: { key: string; embedder: Embedder } | null = null;
+  /** Last power reading (the embedder's thread count). */
+  private onBattery = false;
   /**
    * Modèle local vu par les tours : délègue à l'instance du moment, pour qu'un tour en cours
    * passe au modèle reconstruit (l'ancien, retiré, n'est jamais rechargé).
@@ -187,7 +205,18 @@ export class AgentService {
       state: () => this.local?.state() ?? 'absent',
       complete: (req) => this.local?.complete(req) ?? Promise.reject(new ModelError('provider', 'aucun modèle local')),
     };
+    this.memory = new MemoryService({
+      db: opts.db,
+      server: opts.server,
+      embedderFor: () => this.embedder(),
+      env: this.memoryEnv(),
+      settings: this.settings,
+      power: () => this.power(),
+      now: () => this.now().getTime(),
+      ...(opts.timeZone ? { timeZone: opts.timeZone } : {}),
+    });
     this.toolDeps = {
+      memory: this.memory,
       core: opts.server,
       fetch: opts.fetch ?? ((...args) => globalThis.fetch(...args)),
       settings: this.settings,
@@ -197,7 +226,18 @@ export class AgentService {
       ...(opts.daily ? { daily: opts.daily } : {}),
       ...(opts.automations ? { automations: opts.automations } : {}),
     };
-    this.registry = createRegistry(this.toolDeps);
+    this.registry = createRegistry(this.toolDeps, {
+      db: this.db,
+      broker: this.broker,
+      emit,
+      keys: opts.keys,
+      clients: this.clients,
+      interrupts: this.interrupts,
+      policy: () => loadPolicy(this.db, opts.home),
+      localOnlySources: () => loadLocalOnlySources(this.db),
+      // Explicit: a screen action on an automation's turn is never pre-approved by the brain.
+      standing: opts.standing ?? (async () => 'none'),
+    });
   }
 
   /** Model for one policy group of the recap triage (`pickTriageModel` over this service's clients and local model). */
@@ -214,6 +254,9 @@ export class AgentService {
 
   /** Après `brain.init` : modèle local du palier, chargé en arrière-plan s'il est résident. */
   start(): Promise<void> {
+    // Closed before the deferred start ran (the database may be closed too): nothing starts.
+    if (this.closed) return Promise.resolve();
+    this.memory.start();
     return this.rebuildLocal();
   }
 
@@ -304,6 +347,11 @@ export class AgentService {
     return this.broker.answer(requestId, approved, approval);
   }
 
+  /** The core interrupted a screen session (owner's mouse, Stop): its task stops at once. */
+  screenInterrupted(sessionId: string): void {
+    this.interrupts.notify(sessionId);
+  }
+
   cancel(turnId: string): void {
     if (this.current?.turnId === turnId) this.current.controller.abort();
   }
@@ -328,6 +376,8 @@ export class AgentService {
   settingChanged(key: string): void {
     if (CLIENT_KEYS.has(key)) this.clients.invalidate();
     if (isLocalKey(key)) void this.rebuildLocal();
+    if (key.startsWith('memory.') || key.startsWith('activity.')) this.memory.kick('settings');
+    if (key === 'privacy.local_only_sources') this.memory.policyChanged();
   }
 
   /** Une clé a changé (`secrets.changed`) : les clients sont reconstruits au prochain appel. */
@@ -337,7 +387,9 @@ export class AgentService {
 
   /** Bibliothèque locale changée (installation, suppression) : modèle local reconstruit si besoin. */
   localModelsChanged(): void {
-    void this.rebuildLocal();
+    void this.rebuildLocal()
+      .catch(() => {})
+      .then(() => this.memory.kick('local_ready'));
   }
 
   /** Avant la suppression d'un modèle local : ses instances sont retirées (processus arrêtés). */
@@ -422,7 +474,11 @@ export class AgentService {
     this.closed = true;
     this.current?.controller.abort();
     await this.tail;
+    await this.memory.stop();
     await this.localChain;
+    const embedder = this.embedderInstance?.embedder;
+    this.embedderInstance = null;
+    await embedder?.unload().catch(() => {});
     const locals = [this.local, ...this.roleLocals.values()];
     this.local = null;
     this.roleLocals.clear();
@@ -453,11 +509,31 @@ export class AgentService {
   }
 
   private async run(turn: RunningTurn, p: AskParams): Promise<void> {
+    this.memoryHook((m) => m.turnStarted(turn.turnId));
+    let captured: CapturedTurn | null = null;
+    try {
+      captured = await this.runTurn(turn, p);
+    } finally {
+      this.memoryHook((m) => m.turnEnded(captured));
+    }
+  }
+
+  /** Memory must never break a turn. */
+  private memoryHook(call: (m: MemoryHooks) => void): void {
+    try {
+      call(this.opts.memory ?? this.memory.worker);
+    } catch (e) {
+      log.warn('memory hook:', e instanceof Error ? e.name : 'error');
+    }
+  }
+
+  /** Runs the turn; the finished turn for memory, `null` if it was cancelled or failed. */
+  private async runTurn(turn: RunningTurn, p: AskParams): Promise<CapturedTurn | null> {
     const { turnId, controller } = turn;
     const signal = controller.signal;
     if (signal.aborted) {
       this.emit({ kind: 'error', turnId, code: 'cancelled', message: AGENT_ERRORS_FR.cancelled });
-      return;
+      return null;
     }
     let result: TurnResult;
     try {
@@ -478,9 +554,9 @@ export class AgentService {
       // Le contrôleur du tour n'est plus référencé : son écouteur d'annulation part avec lui.
       log.warn('tour de l’agent en échec :', e instanceof Error ? e.name : 'erreur');
       this.emit({ kind: 'error', turnId, code: 'internal', message: AGENT_ERRORS_FR.internal });
-      return;
+      return null;
     }
-    if (result.status !== 'done') return;
+    if (result.status !== 'done') return null;
     const { show, speak } = this.replyChannels();
     this.emit({ kind: 'done', turnId, text: result.text, conversationId: result.conversationId, show, speak });
     // Whatever the trigger: a typed request is spoken too when voice replies are on. A reply
@@ -497,6 +573,18 @@ export class AgentService {
         log.warn('écouteur de fin de tour :', e instanceof Error ? e.name : 'erreur');
       }
     }
+    return {
+      turnId,
+      conversationId: result.conversationId,
+      trigger: p.trigger,
+      userText: p.text,
+      reply: result.text,
+      tools: result.tools,
+      flags: result.flags,
+      startedAt: result.startedAt,
+      endedAt: this.now().getTime(),
+      messageRange: result.messageRange,
+    };
   }
 
   /** Réglages `agent.reply_text` et `agent.reply_voice` (défaut vrai) ; jamais les deux coupés. */
@@ -545,10 +633,97 @@ export class AgentService {
       localModelPresent: (id) => this.opts.store()?.find(id) !== undefined,
       settings: this.settings,
       now: this.now,
+      autoRecall: (text, target) => this.memory.autoRecall(text, target),
       ...(this.opts.timeZone ? { timeZone: this.opts.timeZone } : {}),
       ...(this.opts.home ? { home: this.opts.home } : {}),
       ...(this.opts.standing ? { standing: this.opts.standing } : {}),
     };
+  }
+
+  /**
+   * Where memory work finds a model: offline, the tier's local model or a role served offline (local library,
+   * Ollama on loopback); online, the `general` role (else `complex`) with its key, under the daily cap.
+   */
+  private memoryEnv(): MemoryModelEnv {
+    const settings = this.settings;
+    const roleInfos = () => {
+      const roles = readRolesConfig(settings);
+      const custom = readCustomModels(settings);
+      return (['general', 'complex'] as const).flatMap((slot) => {
+        const choice = roles[slot];
+        const info = choice ? modelInfo(choice, custom) : null;
+        return info ? [info] : [];
+      });
+    };
+    return {
+      get mode() {
+        return readMemorySettings(settings).extractionMode;
+      },
+      offline: () => {
+        if (localReady(this.local)) return this.localView;
+        for (const info of roleInfos()) {
+          if (modelOnline(info, settings)) continue;
+          if (info.provider === 'local') {
+            const client = this.localFor(info.model);
+            if (client) return client;
+            continue;
+          }
+          // Ollama or an endpoint on loopback: nothing leaves the machine.
+          return {
+            kind: 'cloud',
+            provider: info.provider,
+            modelId: info.model,
+            online: false,
+            complete: async (req) => (await this.clients.get(info)).complete(req),
+          };
+        }
+        return null;
+      },
+      online: async () => {
+        if (capReached(this.db, this.now())) return null;
+        for (const info of roleInfos()) {
+          if (!modelOnline(info, settings)) continue;
+          try {
+            await resolveApiKey(info, this.opts.keys);
+            return await this.clients.get(info);
+          } catch {
+            // No key (or a bad one): the next role.
+          }
+        }
+        return null;
+      },
+    };
+  }
+
+  /** Power for the memory worker: battery read from the core at each pass, the owner's resource profile. */
+  private async power(): Promise<{ onBattery: boolean; profile: 'auto' | 'reactive' | 'ultralight' }> {
+    try {
+      this.onBattery = (await this.opts.server.request('hardware.probe', {}, { timeoutMs: 5_000 })).onBattery;
+    } catch {
+      this.onBattery = this.selection?.hardware.onBattery ?? this.onBattery;
+    }
+    return { onBattery: this.onBattery, profile: readLocalPrefs(this.settings).profile };
+  }
+
+  /**
+   * The embedding model of this installation (from the detected tier, or the owner's choice), built once the
+   * hardware is known; `null` without a models folder. A changed choice unloads the previous one.
+   */
+  private embedder(): Embedder | null {
+    const selection = this.selection;
+    if (!selection || !this.opts.modelsDir || this.closed) return null;
+    let entry;
+    try {
+      entry = selectEmbeddingModel(selection.sel.detectedTier, readMemorySettings(this.settings).embeddingModel);
+    } catch {
+      return null;
+    }
+    if (this.embedderInstance?.key === entry.id) return this.embedderInstance.embedder;
+    const previous = this.embedderInstance?.embedder;
+    if (previous) void previous.unload().catch(() => {});
+    const embedder = new LocalEmbedder({ modelsDir: this.opts.modelsDir, entry, hardware: selection.hardware, onBattery: () => this.onBattery });
+    this.embedderInstance = { key: entry.id, embedder };
+    return embedder;
   }
 
   private async ensureSelection(): Promise<NonNullable<AgentService['selection']>> {

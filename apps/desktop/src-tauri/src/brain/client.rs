@@ -359,16 +359,14 @@ fn spawn_inbound_request(
         };
         let mut response = match outcome {
             Ok(result) => json!({ "jsonrpc": "2.0", "id": id, "result": result }),
-            Err(e) => {
-                json!({ "jsonrpc": "2.0", "id": id, "error": { "code": e.code, "message": e.message } })
-            }
+            Err(e) => json!({ "jsonrpc": "2.0", "id": id, "error": e.to_json() }),
         };
         let mut line =
             serde_json::to_vec(&response).expect("une valeur JSON se sérialise toujours");
         if line.len() > MAX_MESSAGE_BYTES {
             log::warn!("réponse à {method} trop grande, remplacée par une erreur");
             let e = InboundError::internal();
-            response = json!({ "jsonrpc": "2.0", "id": id, "error": { "code": e.code, "message": e.message } });
+            response = json!({ "jsonrpc": "2.0", "id": id, "error": e.to_json() });
             line = serde_json::to_vec(&response).expect("une valeur JSON se sérialise toujours");
         }
         let Some(inner) = inner.upgrade() else { return };

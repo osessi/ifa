@@ -293,9 +293,10 @@ fn set_held(app: &AppHandle, held: bool) -> bool {
         .is_some_and(|h| h.0.swap(held, Ordering::SeqCst))
 }
 
+/// A confirm card, a code request or synthetic input is up: alert cards stay hidden.
 fn confirm_up(app: &AppHandle) -> bool {
     app.try_state::<std::sync::Arc<crate::core_api::CoreApi>>()
-        .is_some_and(|core| core.confirm_pending())
+        .is_some_and(|core| core.confirm_pending() || core.screen().holds_alerts())
 }
 
 fn hold(app: &AppHandle, window: &WebviewWindow) {

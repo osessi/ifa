@@ -323,6 +323,9 @@ describe('TurnTaint', () => {
     // An empty legacy list never drops the defaults (stricter wins).
     setSetting(db, 'privacy.local_only_sources', []);
     expect(loadLocalOnlySources(db)).toEqual(['whatsapp', 'activity']);
+    // Activity stays local-only whatever the settings say.
+    setSetting(db, 'privacy.sources', { activity: 'online', whatsapp: 'online' });
+    expect(loadLocalOnlySources(db)).toEqual(['activity']);
     db.close();
   });
 });

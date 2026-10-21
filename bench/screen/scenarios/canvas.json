@@ -1,0 +1,82 @@
+{
+  "id": "canvas",
+  "page": "canvas.html",
+  "goal": "Clique sur le bouton « Continuer » dessiné dans la zone de dessin.",
+  "expect": {
+    "status": "done",
+    "state": {
+      "clicked": true
+    },
+    "confirmations": 1,
+    "maxSteps": 4
+  },
+  "replay": {
+    "approve": true,
+    "start": "canvas",
+    "screens": {
+      "canvas": {
+        "url": "http://127.0.0.1:8737/canvas.html",
+        "nodes": [
+          {
+            "id": 1,
+            "label": "Zone de dessin",
+            "role": "AXHeading",
+            "pressable": false,
+            "frame": {
+              "x": 0,
+              "y": 0,
+              "w": 400,
+              "h": 40
+            }
+          }
+        ],
+        "state": {
+          "clicked": false
+        }
+      },
+      "clicked": {
+        "url": "http://127.0.0.1:8737/canvas.html",
+        "nodes": [
+          {
+            "id": 1,
+            "label": "Continué",
+            "role": "AXStaticText",
+            "pressable": false
+          }
+        ],
+        "state": {
+          "clicked": true
+        }
+      }
+    },
+    "transitions": [
+      {
+        "from": "canvas",
+        "kind": "click",
+        "to": "clicked"
+      }
+    ],
+    "steps": [
+      {
+        "intent": "navigate",
+        "action": {
+          "kind": "click",
+          "target": {
+            "kind": "point",
+            "x": 200,
+            "y": 150
+          },
+          "button": "left",
+          "count": 1
+        }
+      },
+      {
+        "intent": "navigate",
+        "action": {
+          "kind": "done",
+          "summary": "Bouton cliqué."
+        }
+      }
+    ]
+  }
+}

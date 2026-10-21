@@ -77,6 +77,23 @@ pub fn custom_provider_key_entry(slug: &str) -> Option<String> {
     is_custom_provider_slug(slug).then(|| format!("provider-key:custom:{slug}"))
 }
 
+/// Vault entry of the password of `account` on `host` (lower-case ASCII host name):
+/// `credential:<host>:<first 16 hex chars of sha256(account)>`, so the entry name does not
+/// show the account. `None` if the host or account is malformed. Never served by `secrets.get`.
+pub fn credential_entry(host: &str, account: &str) -> Option<String> {
+    use sha2::{Digest, Sha256};
+    let host_ok = !host.is_empty()
+        && host
+            .bytes()
+            .all(|b| b.is_ascii_lowercase() || b.is_ascii_digit() || b == b'.' || b == b'-');
+    if !host_ok || account.is_empty() {
+        return None;
+    }
+    let hash = Sha256::digest(account.as_bytes());
+    let hex: String = hash[..8].iter().map(|b| format!("{b:02x}")).collect();
+    Some(format!("credential:{host}:{hex}"))
+}
+
 /// Rend la clé de la base, en la créant au premier lancement.
 /// Ne régénère jamais une clé si la base existe déjà.
 pub fn get_or_create_db_key(vault: &dyn Vault, db_exists: bool) -> Result<[u8; 32], DbKeyError> {
@@ -126,6 +143,28 @@ mod tests {
         assert_eq!(provider_key_entry("db-key"), None);
         assert_eq!(provider_key_entry("../x"), None);
         assert_eq!(provider_key_entry("ANTHROPIC"), None);
+    }
+
+    #[test]
+    fn credential_entry_binds_host_and_hides_account() {
+        let e = credential_entry("login.example.com", "moi@example.com").unwrap();
+        assert!(e.starts_with("credential:login.example.com:"), "{e}");
+        let hash = e.rsplit(':').next().unwrap();
+        assert_eq!(hash.len(), 16);
+        assert!(!e.contains("moi"));
+        assert_ne!(
+            Some(e.clone()),
+            credential_entry("example.com", "moi@example.com")
+        );
+        assert_ne!(Some(e), credential_entry("login.example.com", "autre"));
+        for (host, account) in [
+            ("", "a"),
+            ("Login.example.com", "a"),
+            ("a/b", "a"),
+            ("ex.com", ""),
+        ] {
+            assert_eq!(credential_entry(host, account), None, "{host} {account}");
+        }
     }
 
     #[test]

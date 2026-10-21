@@ -11,10 +11,13 @@ import { mediaControlTool, musicPlayTool } from './media.js';
 import { recapMuteTool, recapNowTool } from './recap.js';
 import { reminderChangeTool, reminderCreateTool, reminderDoneTool, reminderListTool } from './reminders.js';
 import { taskAddTool, taskDoneTool, taskListTool, taskRemoveTool } from './tasks.js';
+import { memoryTools } from './memory.js';
+import { screenTimeTool } from './screenTime.js';
 import { timeNowTool } from './time.js';
 import { ToolError, type SettingsReader, type ToolDeps, type ToolSpec } from './types.js';
 import { volumeTool } from './volume.js';
 import { weatherTool } from './weather.js';
+import { screenTools, type ScreenToolDeps } from '../screen/tools.js';
 
 export { ToolError, type SettingsReader, type ToolDeps };
 
@@ -38,9 +41,54 @@ export interface ToolRegistry {
 
 export const TOOL_NAME_RE = /^[a-z][a-z0-9_]{0,63}$/;
 
-/** Outils de l'étape 3. Aucun n'atteint l'OS ni le réseau autrement que par `deps`. */
-export function createRegistry(deps: ToolDeps): ToolRegistry {
+/**
+ * Names of every tool, known without building the registry (memory extraction looks for them).
+ * Includes the screen loop's internal `screen_credential`.
+ */
+export const TOOL_NAMES: readonly string[] = [
+  'apps_open',
+  'automation_create',
+  'automation_delete',
+  'automation_list',
+  'automation_pause',
+  'calendar_events',
+  'computer_use',
+  'files_move',
+  'files_open',
+  'files_reveal',
+  'files_search',
+  'files_trash',
+  'media_control',
+  'memory_forget',
+  'memory_remember',
+  'memory_search',
+  'music_play',
+  'recap_mute',
+  'recap_now',
+  'reminder_change',
+  'reminder_create',
+  'reminder_done',
+  'reminder_list',
+  'screen_credential',
+  'screen_look',
+  'screen_time',
+  'system_volume',
+  'task_add',
+  'task_done',
+  'task_list',
+  'task_remove',
+  'time_now',
+  'weather_get',
+];
+
+/**
+ * Outils de l'étape 3, plus `computer_use` et `screen_look` avec `screen`, et ceux de la mémoire si
+ * `deps.memory`. Aucun n'atteint l'OS ni le réseau autrement que par `deps`.
+ */
+export function createRegistry(deps: ToolDeps, screen?: ScreenToolDeps): ToolRegistry {
+  let names: string[] = [];
   const tools: AnyToolSpec[] = [
+    ...(screen ? screenTools(deps, screen, appsOpenTool(deps), () => names) : []),
     timeNowTool(deps),
     weatherTool(deps),
     calendarEventsTool(deps),
@@ -67,13 +115,16 @@ export function createRegistry(deps: ToolDeps): ToolRegistry {
     taskListTool(deps),
     taskDoneTool(deps),
     taskRemoveTool(deps),
+    ...(deps.memory ? [...memoryTools(deps, deps.memory), screenTimeTool(deps, deps.memory)] : []),
   ].sort((a, b) => (a.name < b.name ? -1 : a.name > b.name ? 1 : 0));
   const byName = new Map<string, AnyToolSpec>();
   for (const tool of tools) {
     if (!TOOL_NAME_RE.test(tool.name)) throw new Error(`nom d'outil invalide : ${tool.name}`);
     if (byName.has(tool.name)) throw new Error(`outil en double : ${tool.name}`);
+    if (!TOOL_NAMES.includes(tool.name)) throw new Error(`tool missing from TOOL_NAMES: ${tool.name}`);
     byName.set(tool.name, tool);
   }
+  names = tools.map((t) => t.name);
   const schemas = tools.map((tool) => {
     const { $schema: _ignored, ...parameters } = z.toJSONSchema(tool.input, { io: 'input' }) as Record<string, unknown>;
     if (parameters.type !== 'object') throw new Error(`entrée non objet : ${tool.name}`);

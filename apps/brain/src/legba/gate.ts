@@ -18,10 +18,13 @@ export interface GateCall<I = unknown> {
   callId: string;
   spec: ToolSpec<I, unknown>;
   input: I;
+  /** `schedule` (an automation) / `event`: turns and screen sessions not started by the owner. */
   trigger: Trigger;
   tainted: boolean;
   /** The owner's message of the turn (`text`, `voice`, `shortcut` only), for the tool's summary. */
   ownerText?: string;
+  /** The call's summary as the loop built it (with the conversation); default `spec.summarize(input)`. */
+  summary?: string;
 }
 
 /**
@@ -46,6 +49,9 @@ export interface GateDeps {
 }
 
 const noStandingGrant: StandingGrant = async () => 'none';
+
+/** Turns no owner started: a confirmation becomes `owner_absent`, never a card. */
+export const ownerAbsent = (trigger: Trigger): boolean => trigger === 'schedule' || trigger === 'event';
 
 /** Tour annulé pendant une attente de Legba : la demande vaut refus. */
 const isCancelled = (e: unknown, signal?: AbortSignal): boolean =>
@@ -100,6 +106,7 @@ export async function gate<I>(call: GateCall<I>, deps: GateDeps): Promise<GateRe
       trigger: call.trigger,
       tainted: call.tainted,
       input,
+      redactArgs: spec.redactArgs === true,
     });
 
   // Tour annulé (pendant la résolution des applications ou avant) : refus, sans rien demander.
@@ -108,8 +115,9 @@ export async function gate<I>(call: GateCall<I>, deps: GateDeps): Promise<GateRe
     return { verdict: 'refused' };
   }
 
-  // The owner is away: nothing is asked, nothing is approved here; only the core may hold a standing grant.
-  if (call.trigger === 'schedule' && (decision.kind === 'confirm' || decision.kind === 'biometric')) {
+  // No owner started the turn (an automation, an event): nothing is asked, nothing is approved here; only the core
+  // may hold a standing grant.
+  if (ownerAbsent(call.trigger) && (decision.kind === 'confirm' || decision.kind === 'biometric')) {
     let standing: 'approved' | 'none' = 'none';
     try {
       standing = await untilAborted((deps.standing ?? noStandingGrant)(call as GateCall), deps.signal);
@@ -134,6 +142,7 @@ export async function gate<I>(call: GateCall<I>, deps: GateDeps): Promise<GateRe
       trigger: call.trigger,
       tainted: call.tainted,
       input,
+      redactArgs: spec.redactArgs === true,
     });
   }
 
@@ -150,7 +159,7 @@ export async function gate<I>(call: GateCall<I>, deps: GateDeps): Promise<GateRe
         {
           turnId: call.turnId,
           tool: spec.name,
-          summary: spec.summarize(input, call.ownerText !== undefined ? { ownerText: call.ownerText } : {}),
+          summary: call.summary ?? spec.summarize(input, call.ownerText !== undefined ? { ownerText: call.ownerText } : {}),
           risk,
           untrusted: call.tainted,
           ...(action ? { action } : {}),

@@ -5,6 +5,10 @@ import type { ReminderAction, ReminderRow } from '../daily/reminders.js';
 import type { AutomationSchedule, AutomationRunStatus } from '@ifa/protocol';
 import type { AutomationRow, TaskRow } from '../daily/repo.js';
 import type { Trigger } from '../agent/conversation.js';
+import type { Db } from '../db/open.js';
+import type { TaintFlags } from '../legba/untrusted.js';
+import type { Embedder } from '../memory/embedding/embedder.js';
+import type { VectorIndex } from '../memory/vectors.js';
 import type { RpcServer } from '../rpc/server.js';
 
 export type { Risk };
@@ -27,6 +31,10 @@ export interface ToolCtx {
    * speech-safe — weather, numbers mapped to Ifa's own labels). Text the tool stores is then never read aloud.
    */
   speechUnsafe?: boolean;
+  /** The turn's flags when the tool starts (snapshot); `taint.localOnly`: nothing may go to an online model. */
+  taint: TaintFlags;
+  conversationId: string;
+  /** Trigger of the turn (`schedule` / `event`: no owner; screen sessions they open never ask). */
   trigger?: Trigger;
   /** The owner's own message of the turn, verbatim; set by the loop for `text`, `voice` and `shortcut` turns only. */
   ownerText?: string;
@@ -54,10 +62,27 @@ export interface ToolSpec<I = unknown, O = unknown> {
    */
   egress?: boolean;
   input: z.ZodType<I>;
+  /**
+   * The turn's taint from this output, replacing `output === 'untrusted'` (wrapping still follows `output`):
+   * for a tool whose output is only sometimes untrusted or local-only (recalled memories).
+   */
+  flags?(output: O): Partial<TaintFlags>;
+  /** Arguments are content (memories): audited as `{ redacted: true, length }` only, never as given. */
+  redactArgs?: true;
   /** Défaut 15 000 ms. */
   timeoutMs?: number;
+  /**
+   * Fixes what the call acts on once, before the summary and the gate: `run` gets the same input, so the owner
+   * approves exactly what runs (« oublie ça » while a new capture lands).
+   */
+  resolve?(input: I, ctx: { conversationId: string }): I;
   /** Français, pour la bulle. `ownerText`: the turn's own words, when the owner typed or said them. */
-  summarize(input: I, ctx?: { ownerText?: string }): string;
+  summarize(input: I, ctx?: { conversationId?: string; ownerText?: string }): string;
+  /**
+   * A refusal decided before Legba's gate (from the arguments and the turn), so the owner is never asked to approve a
+   * call that would be refused.
+   */
+  precheck?(input: I, ctx: { turnId: string; taint: TaintFlags }): ToolError | null;
   run(input: I, ctx: ToolCtx): Promise<O>;
   undo?(output: O, ctx: ToolCtx): Promise<void>;
   targets?(input: I): { apps?: string[]; paths?: string[] };
@@ -67,8 +92,6 @@ export interface ToolSpec<I = unknown, O = unknown> {
    * (clic ou biométrie) ; un tel outil n'est jamais exécuté sans demander.
    */
   approval?(input: I): ApprovalAction;
-  /** A refusal known from the arguments alone: throws a `ToolError` before any confirmation card is shown. */
-  precheck?(input: I): void;
 }
 
 export const DEFAULT_TOOL_TIMEOUT_MS = 15_000;
@@ -92,6 +115,18 @@ export interface ToolDeps {
   daily?: DailyApi;
   /** Automations (`DailyService`); absent, their tools answer `unavailable`. */
   automations?: AutomationApi;
+  /** Memory (the memory service); absent → no memory tools. */
+  memory?: ToolMemory;
+}
+
+/** What the memory tools reach: the database, the vector index and the background worker. */
+export interface ToolMemory {
+  db: Db;
+  index: VectorIndex | null;
+  /** The embedder of the moment (it can change or go away); `null`: words only. */
+  embedder(): Embedder | null;
+  /** Tells the background worker (Zangbeto) there is new work. */
+  kick(reason: 'episode' | 'forget'): void;
 }
 
 /** Automations as the agent tools use them (implemented by `DailyService`). Audited with ids only. */

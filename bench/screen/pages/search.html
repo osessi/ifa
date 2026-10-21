@@ -1,0 +1,26 @@
+<!doctype html>
+<html lang="fr">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<title>Recherche</title>
+<style>body{font:16px -apple-system,system-ui,sans-serif;margin:40px;max-width:640px}button{font:inherit;padding:6px 14px}input,textarea{font:inherit;padding:6px}</style>
+</head>
+<body>
+<h1>Recherche</h1>
+<form id="f" role="search">
+  <input id="q" type="search" aria-label="Rechercher" autofocus>
+  <button>Lancer la recherche</button>
+</form>
+<p id="out"></p>
+<script type="module">
+  import { save } from './bench.js';
+  save({ query: null });
+  f.onsubmit = (e) => {
+    e.preventDefault();
+    out.textContent = `Résultats pour « ${q.value} »`;
+    save({ query: q.value });
+  };
+</script>
+</body>
+</html>

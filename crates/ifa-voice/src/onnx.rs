@@ -55,6 +55,15 @@ pub fn session(model_path: &Path) -> Result<Session, VoiceError> {
     if !model_path.is_file() {
         return Err(VoiceError::ModelMissing(model_path.to_path_buf()));
     }
+    builder()?.commit_from_file(model_path).map_err(onnx_error)
+}
+
+/// [`session`] from model bytes already read (and verified): the file is not read twice.
+pub(crate) fn session_from_bytes(model: &[u8]) -> Result<Session, VoiceError> {
+    builder()?.commit_from_memory(model).map_err(onnx_error)
+}
+
+fn builder() -> Result<ort::session::builder::SessionBuilder, VoiceError> {
     if !matches!(
         *STATE.lock().unwrap_or_else(|e| e.into_inner()),
         Load::Loaded
@@ -66,7 +75,6 @@ pub fn session(model_path: &Path) -> Result<Session, VoiceError> {
     Session::builder()
         .and_then(|b| b.with_intra_threads(1))
         .and_then(|b| b.with_inter_threads(1))
-        .and_then(|b| b.commit_from_file(model_path))
         .map_err(onnx_error)
 }
 

@@ -1,14 +1,19 @@
 //! Cœur de bureau d'Ifa : lance et supervise le cerveau, relaie les réglages vers l'interface.
 
+pub mod activity;
 pub mod agent;
 pub mod approvals;
 pub mod brain;
 pub mod core_api;
+pub mod credentials;
 pub mod custom_providers;
 pub mod daily;
 pub mod denied_apps;
+pub mod denied_sites;
 pub mod endpoints;
+pub mod memory_cmd;
 pub mod protected;
+pub mod screen_api;
 pub mod system_events;
 pub mod voice;
 pub mod window;
@@ -135,6 +140,17 @@ async fn settings_set(
 /// `denied_apps_set`.
 const DENIED_APPS_KEY: &str = "legba.denied_apps";
 
+/// State the brain keeps in the settings table for itself (storage-pressure state, vector index
+/// model, storage history): never written by a window. A deny-list, as the settings window
+/// writes many keys.
+const BRAIN_INTERNAL_KEYS: [&str; 5] = [
+    "memory.pressure_state",
+    "memory.pressure_last",
+    "memory.vacuum_failed_at",
+    "memory.vec_model",
+    "memory.storage_history",
+];
+
 fn check_settings_key(key: &str) -> Result<(), String> {
     if key == DENIED_APPS_KEY {
         return Err("réglage réservé : utiliser denied_apps_set".into());
@@ -145,6 +161,17 @@ fn check_settings_key(key: &str) -> Result<(), String> {
     }
     if key == voice::PTT_SHORTCUT_KEY {
         return Err("réglage réservé : utiliser voice_set_ptt_shortcut".into());
+    }
+    // The tracker starts and stops with this setting.
+    if key == activity::ENABLED_KEY {
+        return Err("reserved setting: use activity_set_enabled".into());
+    }
+    // Turning the memory lock off asks the owner first.
+    if key == memory_cmd::VIEW_UNLOCK_KEY {
+        return Err("reserved setting: use memory_lock_set".into());
+    }
+    if BRAIN_INTERNAL_KEYS.contains(&key) {
+        return Err("reserved setting".into());
     }
     Ok(())
 }
@@ -455,6 +482,128 @@ async fn custom_provider_keys_status(
         .map_err(|e| e.to_string())
 }
 
+/// State of the two machine-control permissions, read without any prompt.
+#[tauri::command]
+fn screen_permissions(
+    window: tauri::Window,
+    core: State<'_, Arc<core_api::CoreApi>>,
+) -> Result<ifa_screen::PermissionStatus, String> {
+    check_settings_window(window.label())?;
+    Ok(core.screen().permissions_status())
+}
+
+/// The only path to a macOS permission prompt: the owner's click on « Autoriser » in the
+/// settings window. Runs on the main thread (synchronous command).
+#[tauri::command]
+fn screen_request_permission(
+    window: tauri::Window,
+    core: State<'_, Arc<core_api::CoreApi>>,
+    p: ifa_screen::Permission,
+) -> Result<(), String> {
+    check_settings_window(window.label())?;
+    core.screen().request_permission(p);
+    Ok(())
+}
+
+/// Opens the System Settings pane that grants `p`.
+#[tauri::command]
+fn screen_open_settings(
+    window: tauri::Window,
+    core: State<'_, Arc<core_api::CoreApi>>,
+    p: ifa_screen::Permission,
+) -> Result<(), String> {
+    check_settings_window(window.label())?;
+    core.screen().open_settings(p);
+    Ok(())
+}
+
+/// Denied sites as the core applies them (absent: unavailable, no screen session starts).
+#[tauri::command]
+fn denied_sites_get(
+    window: tauri::Window,
+    core: State<'_, Arc<core_api::CoreApi>>,
+) -> Result<Option<Vec<String>>, String> {
+    check_settings_window(window.label())?;
+    Ok(core.screen().denied_sites())
+}
+
+/// Saves the denied sites in the core's own file; returns the normalised hosts.
+#[tauri::command]
+async fn denied_sites_set(
+    window: tauri::Window,
+    core: State<'_, Arc<core_api::CoreApi>>,
+    hosts: Vec<String>,
+) -> Result<Vec<String>, String> {
+    check_settings_window(window.label())?;
+    core.screen().save_denied_sites(hosts).await
+}
+
+/// The bubble's Stop button: interrupts the running screen session.
+#[tauri::command]
+fn screen_stop(
+    window: tauri::Window,
+    core: State<'_, Arc<core_api::CoreApi>>,
+) -> Result<(), String> {
+    check_screen_stop_window(window.label())?;
+    core.screen().stop(None);
+    Ok(())
+}
+
+/// Stores a site credential (settings window only); the password goes to the vault only.
+#[tauri::command]
+async fn credential_set(
+    window: tauri::Window,
+    core: State<'_, Arc<core_api::CoreApi>>,
+    host: String,
+    account: String,
+    // Wiped on drop; never logged nor returned.
+    password: Zeroizing<String>,
+) -> Result<credentials::Credential, String> {
+    check_settings_window(window.label())?;
+    core.screen()
+        .set_credential(&host, &account, password)
+        .await
+}
+
+#[tauri::command]
+async fn credential_delete(
+    window: tauri::Window,
+    core: State<'_, Arc<core_api::CoreApi>>,
+    host: String,
+    account: String,
+) -> Result<(), String> {
+    check_settings_window(window.label())?;
+    core.screen().delete_credential(&host, &account).await
+}
+
+/// Stored credentials, without passwords (absent: index unavailable).
+#[tauri::command]
+fn credentials_list(
+    window: tauri::Window,
+    core: State<'_, Arc<core_api::CoreApi>>,
+) -> Result<Option<Vec<credentials::Credential>>, String> {
+    check_settings_window(window.label())?;
+    Ok(core.screen().credentials())
+}
+
+/// The owner's answer to a code asked in the bubble (`None`: refused), typed by the core.
+/// A value sent during synthetic input (or just after) is refused; the request stays open.
+#[tauri::command]
+fn screen_fill_answer(
+    window: tauri::Window,
+    core: State<'_, Arc<core_api::CoreApi>>,
+    request_id: String,
+    value: Option<Zeroizing<String>>,
+) -> Result<bool, String> {
+    check_screen_stop_window(window.label())?;
+    core.screen().answer_fill(&request_id, value)
+}
+
+/// Only the bubble shows the Stop button of a screen session.
+fn check_screen_stop_window(label: &str) -> Result<(), String> {
+    agent::check_window(label, &[agent::BUBBLE_LABEL])
+}
+
 #[cfg_attr(mobile, tauri::mobile_entry_point)]
 pub fn run() {
     let app = tauri::Builder::default()
@@ -480,6 +629,8 @@ pub fn run() {
         // enregistrement du greffon ; chaque raccourci (saisie, pousser-pour-parler) porte son
         // propre traitement. Les commandes JavaScript du greffon ne sont pas autorisées.
         .plugin(tauri_plugin_global_shortcut::Builder::new().build())
+        // Native save panel, used only by the core (no dialog permission is granted to a window).
+        .plugin(tauri_plugin_dialog::init())
         .setup(|app| {
             let handle = app.handle().clone();
             let data_dir = app.path().app_data_dir()?;
@@ -492,20 +643,38 @@ pub fn run() {
             let relay = Arc::new(system_events::PowerRelay::new(system_events::now_ms()));
             let cmd = brain_command(&handle)?;
             let vault: Arc<dyn Vault> = Arc::new(KeyringVault::with_service(KEYCHAIN_SERVICE));
+            let biometric: Arc<dyn ifa_platform::BiometricUnlock> =
+                Arc::from(ifa_platform::default_biometric());
+            app.manage(Arc::new(memory_cmd::MemoryLock::new(biometric.clone())));
             // Liste des applications interdites chargée avant tout appel du cerveau.
             let core = Arc::new(
                 core_api::CoreApi::with_platform(
                     vault.clone(),
                     Arc::from(ifa_platform::default_system()),
-                    Arc::from(ifa_platform::default_biometric()),
+                    biometric,
                     hardware.clone(),
                 )
                 .with_denied_apps_file(data_dir.join(denied_apps::FILE_NAME))
                 .with_custom_providers_file(data_dir.join(custom_providers::FILE_NAME))
                 .with_dashscope_file(data_dir.join(endpoints::DASHSCOPE_FILE_NAME))
                 .with_signals(signals.clone())
-                .with_calendar(Arc::from(ifa_platform::default_calendar())),
+                .with_calendar(Arc::from(ifa_platform::default_calendar()))
+                // Nothing runs before a session starts; none of these shows a prompt.
+                .with_screen(
+                    screen_api::ScreenApi::new(
+                        Arc::new(|| Ok(ifa_screen::default_screen())),
+                        Arc::from(ifa_screen::default_permissions()),
+                        Arc::from(ifa_screen::default_requester()),
+                    )
+                    .with_denied_sites_file(data_dir.join(denied_sites::FILE_NAME))
+                    .with_credentials_file(data_dir.join(credentials::FILE_NAME)),
+                ),
             );
+            app.manage(Arc::new(activity::Activity::new(
+                Arc::from(ifa_platform::default_activity()),
+                data_dir.join(activity::FILE_NAME),
+                activity::denied_from(core.clone()),
+            )));
             {
                 let handle = handle.clone();
                 // Charge utile relayée telle quelle (l'interface la valide).
@@ -513,8 +682,15 @@ pub fn run() {
                     let alert = kind == core_api::UiEvent::Daily && ev["kind"] == "alert";
                     let agent = kind == core_api::UiEvent::Agent;
                     let closed = agent && ev["kind"] == "confirm_closed";
-                    // No alert card may cover a confirm card: hidden before it is shown.
-                    if agent && ev["kind"] == "confirm" {
+                    // No alert card may cover a confirm card, a code request or synthetic
+                    // input (a click could land on « C'est fait »): hidden before it shows.
+                    let holds = (agent && ev["kind"] == "confirm")
+                        || kind == core_api::UiEvent::FillRequest && ev["kind"] == "fill_request"
+                        || kind == core_api::UiEvent::ScreenInput && ev["active"] == true;
+                    let releases = closed
+                        || kind == core_api::UiEvent::FillRequest && ev["kind"] == "fill_closed"
+                        || kind == core_api::UiEvent::ScreenInput && ev["active"] == false;
+                    if holds {
                         window::hold_alerts(&handle);
                     }
                     match kind.windows() {
@@ -533,7 +709,7 @@ pub fn run() {
                     if alert {
                         window::show_alerts(&handle);
                     }
-                    if closed {
+                    if releases {
                         window::release_alerts(&handle);
                     }
                 }));
@@ -570,6 +746,10 @@ pub fn run() {
                         });
                         tauri::async_runtime::spawn(system_events::sync_quiet_apps(handle.clone()));
                     }
+                    // At every ready state: sessions queued while the brain was away are sent.
+                    if matches!(status, BrainStatus::Ready) {
+                        tauri::async_runtime::spawn(activity::sync_on_ready(handle.clone()));
+                    }
                     // Une seule fois, au premier état prêt (pas à chaque redémarrage du cerveau).
                     if matches!(status, BrainStatus::Ready)
                         && !autostart_synced.swap(true, Ordering::SeqCst)
@@ -598,6 +778,22 @@ pub fn run() {
                     app.manage(std::sync::Mutex::new(guard));
                 }
                 Err(e) => log::warn!("system signals unavailable: {e}"),
+            }
+            // `screen.interrupted` to the brain (called from the mouse watch thread).
+            {
+                let handle = app.handle().clone();
+                app.state::<Arc<core_api::CoreApi>>()
+                    .screen()
+                    .set_brain_notifier(Box::new(move |method, params| {
+                        let handle = handle.clone();
+                        tauri::async_runtime::spawn(async move {
+                            if let Some(supervisor) = handle.try_state::<Supervisor>() {
+                                if let Err(e) = supervisor.notify(method, params).await {
+                                    log::debug!("{method} not sent to the brain: {e}");
+                                }
+                            }
+                        });
+                    }));
             }
 
             // Voix : modèles dans <données de l'app>/models ; ONNX Runtime dans Frameworks/
@@ -689,6 +885,16 @@ pub fn run() {
             daily::automation_act,
             daily::dnd_set,
             daily::alerts_fit,
+            screen_permissions,
+            screen_request_permission,
+            screen_open_settings,
+            denied_sites_get,
+            denied_sites_set,
+            screen_stop,
+            credential_set,
+            credential_delete,
+            credentials_list,
+            screen_fill_answer,
             window::orb_place,
             window::orb_position,
             voice_cmd::voice_status,
@@ -701,10 +907,37 @@ pub fn run() {
             voice_cmd::voice_retry_mic,
             voice_cmd::voice_set_ptt_shortcut,
             voice_cmd::voice_open_enroll,
-            voice_cmd::voice_open_mic_settings
+            voice_cmd::voice_open_mic_settings,
+            activity::activity_set_enabled,
+            activity::activity_filter_get,
+            activity::activity_filter_set,
+            memory_cmd::memory_open,
+            memory_cmd::memory_search,
+            memory_cmd::memory_list,
+            memory_cmd::memory_get,
+            memory_cmd::memory_update,
+            memory_cmd::memory_forget,
+            memory_cmd::memory_pin,
+            memory_cmd::memory_merges,
+            memory_cmd::memory_merge,
+            memory_cmd::memory_graph,
+            memory_cmd::memory_stats,
+            memory_cmd::memory_screen_time,
+            memory_cmd::memory_export,
+            memory_cmd::memory_lock_set
         ])
         // Fermer la fenêtre d'enrôlement l'annule (la voix repart avec l'ancienne empreinte).
         .on_window_event(|window, event| {
+            // Closing the memory window relocks the memory.
+            if window.label() == memory_cmd::MEMORY_LABEL && matches!(event, WindowEvent::Destroyed)
+            {
+                if let Some(lock) = window
+                    .app_handle()
+                    .try_state::<Arc<memory_cmd::MemoryLock>>()
+                {
+                    lock.clear();
+                }
+            }
             if window.label() == voice::ENROLL_WINDOW && matches!(event, WindowEvent::Destroyed) {
                 if let Some(hub) = window.app_handle().try_state::<VoiceHub>() {
                     hub.enroll_cancel();
@@ -750,7 +983,15 @@ mod tests {
         assert!(check_settings_key(DENIED_APPS_KEY).is_err());
         assert!(check_settings_key(agent::TEXT_SHORTCUT_KEY).is_err());
         assert!(check_settings_key(voice::PTT_SHORTCUT_KEY).is_err());
+        assert!(check_settings_key(activity::ENABLED_KEY).is_err());
+        assert!(check_settings_key(memory_cmd::VIEW_UNLOCK_KEY).is_err());
+        assert!(check_settings_write("settings", memory_cmd::VIEW_UNLOCK_KEY).is_err());
+        for key in BRAIN_INTERNAL_KEYS {
+            assert!(check_settings_key(key).is_err(), "{key}");
+            assert!(check_settings_write("settings", key).is_err(), "{key}");
+        }
         assert!(check_settings_key("app.autostart").is_ok());
+        assert!(check_settings_key("memory.pressure.min_free_gb").is_ok());
     }
 
     /// The brain stores only a quiet-apps list the core accepts (or null for the defaults): both always agree.
@@ -824,6 +1065,14 @@ mod tests {
         ] {
             let entry = format!("<key>{key}</key>\n  <string>{text}</string>");
             assert!(plist.contains(&entry), "{key}");
+        }
+    }
+
+    #[test]
+    fn screen_stop_only_from_the_bubble() {
+        assert!(check_screen_stop_window("bubble").is_ok());
+        for label in ["orb", "ask", "settings", "enroll", ""] {
+            assert!(check_screen_stop_window(label).is_err(), "{label}");
         }
     }
 
@@ -905,7 +1154,13 @@ mod tests {
             (
                 "orb",
                 with(
-                    &[listen[0], listen[1], drag],
+                    &[
+                        listen[0],
+                        listen[1],
+                        drag,
+                        "core:menu:allow-new",
+                        "core:menu:allow-popup",
+                    ],
                     &[
                         "brain_status",
                         "settings_get",
@@ -915,6 +1170,7 @@ mod tests {
                         "settings_open",
                         "panel_toggle",
                         "daily_badge",
+                        "memory_open",
                     ],
                 ),
             ),
@@ -964,6 +1220,8 @@ mod tests {
                         "agent_undo",
                         "bubble_show",
                         "bubble_hide",
+                        "screen_stop",
+                        "screen_fill_answer",
                     ],
                 ),
             ),
@@ -998,6 +1256,14 @@ mod tests {
                         "calendar_request_access",
                         "calendar_status",
                         "dnd_set",
+                        "screen_permissions",
+                        "screen_request_permission",
+                        "screen_open_settings",
+                        "denied_sites_get",
+                        "denied_sites_set",
+                        "credential_set",
+                        "credential_delete",
+                        "credentials_list",
                         "voice_status",
                         "voice_list_voices",
                         "voice_set_voice",
@@ -1006,6 +1272,33 @@ mod tests {
                         "voice_set_ptt_shortcut",
                         "voice_open_enroll",
                         "voice_open_mic_settings",
+                        "activity_set_enabled",
+                        "activity_filter_get",
+                        "activity_filter_set",
+                        "memory_open",
+                        "memory_stats",
+                        "memory_lock_set",
+                    ],
+                ),
+            ),
+            (
+                "memory",
+                with(
+                    &listen,
+                    &[
+                        "memory_open",
+                        "memory_search",
+                        "memory_list",
+                        "memory_get",
+                        "memory_update",
+                        "memory_forget",
+                        "memory_pin",
+                        "memory_merges",
+                        "memory_merge",
+                        "memory_graph",
+                        "memory_stats",
+                        "memory_screen_time",
+                        "memory_export",
                     ],
                 ),
             ),

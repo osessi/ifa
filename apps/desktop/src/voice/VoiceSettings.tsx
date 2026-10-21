@@ -12,6 +12,7 @@ interface VoiceStatus {
   mic: 'notDetermined' | 'restricted' | 'denied' | 'authorized';
   modelsCommand?: string;
   enrolling: boolean;
+  wakeModelRefused?: boolean;
 }
 
 interface VoiceInfo {
@@ -87,6 +88,7 @@ export function VoiceSettings() {
         </>
       )}
       {status?.reason === 'engineUnavailable' && <p>{t.engineUnavailable}</p>}
+      {status?.wakeModelRefused && <p>{t.wakeModelRefused}</p>}
       {status?.reason === 'profileUnreadable' && (
         <p>
           {t.profileUnreadable}{' '}

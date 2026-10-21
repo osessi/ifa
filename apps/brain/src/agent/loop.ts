@@ -8,13 +8,15 @@ import { gate, type StandingGrant } from '../legba/gate.js';
 import { OWNER_ONLY_TOOLS, loadPolicy } from '../legba/policy.js';
 import { detectSuspicious, reportSuspicious } from '../legba/suspicious.js';
 import { sourcePolicy } from '../legba/sources.js';
-import { TurnTaint, loadLocalOnlySources } from '../legba/untrusted.js';
+import { TurnTaint, loadLocalOnlySources, type TaintFlags } from '../legba/untrusted.js';
 import { log } from '../log.js';
+import type { AutoRecallBlock, AutoRecallTarget } from '../memory/autoRecall.js';
 import { modelInfo, readCustomModels, resolveApiKey, type KeySource } from '../models/custom.js';
 import { classify as classifyLocal, type Route } from '../models/local/classifier.js';
 import { LocalLlama } from '../models/local/llama.js';
 import { readRolesConfig, resolveRole } from '../models/roles.js';
 import {
+  hasImage,
   ModelError,
   type ChatMessage,
   type CompleteResult,
@@ -29,7 +31,7 @@ import {
 import { recordUsage, capReached } from '../models/usage.js';
 import { renderToolOutput, settingsFromDb, toolErrorOf, type AnyToolSpec, type ToolRegistry } from '../tools/registry.js';
 import { DEFAULT_TOOL_TIMEOUT_MS, UNTRUSTED_OUTPUT, type SettingsReader } from '../tools/types.js';
-import { appendMessage, openConversation, type StoredMessage, type Trigger } from './conversation.js';
+import { appendMessage, openConversation, recordRecalls, type StoredMessage, type Trigger } from './conversation.js';
 import {
   AGENT_ERRORS_FR,
   AGENT_SYSTEM_PROMPT_FR,
@@ -136,6 +138,13 @@ export interface TurnResult {
   localOnly: boolean;
   /** Actions an automation's turn left for the owner (`owner_absent`): tool and its summary. */
   waiting: { tool: string; summary: string }[];
+  /** Tool calls that got past input validation, with their bubble summary (never their output). */
+  tools: { name: string; summary: string; status: 'ok' | 'error' | 'denied' | 'refused' }[];
+  /** The turn's flags when it ended. */
+  flags: TaintFlags;
+  /** Ids of the messages `persist` wrote; `null` if none. */
+  messageRange: { first: number; last: number } | null;
+  startedAt: number;
 }
 
 export interface LoopDeps {
@@ -164,6 +173,8 @@ export interface LoopDeps {
   modelTimeoutMs?: { cloud: number; local: number };
   /** Standing send grants of the core (step 5), asked on an automation's turn only. */
   standing?: StandingGrant;
+  /** Memories for the user message, by target kind (`MemoryService.autoRecall`); absent: none. */
+  autoRecall?: (text: string, target: AutoRecallTarget) => Promise<AutoRecallBlock | null>;
 }
 
 interface Active {
@@ -203,7 +214,11 @@ export async function runTurn(turn: Turn, deps: LoopDeps): Promise<TurnResult> {
   const settings = deps.settings ?? settingsFromDb(db);
   const emit = (ev: AgentEvent) => deps.emit({ ...ev, turnId: turn.turnId } as AgentEventMessage);
   const timeouts = deps.modelTimeoutMs ?? { cloud: MODEL_TIMEOUT_CLOUD_MS, local: MODEL_TIMEOUT_LOCAL_MS };
-  const needsVision = turn.needsVision ?? false;
+  // An image anywhere in the messages forces the vision role, whatever the turn declared.
+  const needsVision = () => (turn.needsVision ?? false) || hasImage(messages);
+  const startedAt = now().getTime();
+  const toolLog: TurnResult['tools'] = [];
+  let result: TurnResult | undefined;
 
   // Annulé : les confirmations du tour sont fermées tout de suite (refus).
   const onAbort = () => deps.broker.cancelTurn(turn.turnId);
@@ -219,7 +234,13 @@ export async function runTurn(turn: Turn, deps: LoopDeps): Promise<TurnResult> {
   const taint = TurnTaint.fromHistory(conv.history, loadLocalOnlySources(db));
   const history = conv.history.map((s) => s.message);
   const timeZone = deps.timeZone ?? Intl.DateTimeFormat().resolvedOptions().timeZone;
-  const userMessage: ChatMessage = { role: 'user', content: userMessageFr(turn.text, now(), timeZone) };
+  const baseUserContent = userMessageFr(turn.text, now(), timeZone);
+  const userMessage: Extract<ChatMessage, { role: 'user' }> = { role: 'user', content: baseUserContent };
+  /** Auto-recall blocks, computed at most once per target kind (key: online). */
+  const recalled = new Map<boolean, AutoRecallBlock | null>();
+  /** Memories in the user message as sent last: recorded with it so a forget can strip them. */
+  let userRecall: AutoRecallBlock['items'] = [];
+
   const custom = readCustomModels(settings);
 
   /** Messages du tour, enregistrés à la fin avec les drapeaux du moment où chacun est apparu. */
@@ -253,18 +274,19 @@ export async function runTurn(turn: Turn, deps: LoopDeps): Promise<TurnResult> {
 
   try {
     env = await routeEnv();
-    let active = await select(await route({ localOnly: taint.localOnly, needsVision }, env));
+    let active = await select(await route({ localOnly: taint.localOnly, needsVision: needsVision() }, env));
 
     for (;;) {
       if (signal.aborted) return cancelled();
       // Une donnée réservée au local est entrée dans le tour : plus aucun modèle en ligne.
       if (taint.localOnly && active.client.online) {
-        active = await select(await route({ localOnly: true, needsVision }, env));
+        active = await select(await route({ localOnly: true, needsVision: needsVision() }, env));
       }
       const isLocal = active.client.kind === 'local';
       if (steps >= (isLocal ? MAX_STEPS_LOCAL : MAX_STEPS_CLOUD)) {
         throw new TurnError('step_limit', AGENT_ERRORS_FR.step_limit);
       }
+      await withRecall(active.client.online);
       const escalateTo = isLocal && !escalated ? escalationTarget() : null;
       const tools = deps.registry.toJsonSchemas();
       if (escalateTo) tools.push(ESCALATE_DEF);
@@ -319,11 +341,24 @@ export async function runTurn(turn: Turn, deps: LoopDeps): Promise<TurnResult> {
     return fail(e);
   } finally {
     signal.removeEventListener('abort', onAbort);
-    persist();
+    const range = persist();
+    if (result) result.messageRange = range;
   }
 
   function finishWith(status: TurnStatus, text: string): TurnResult {
-    return { status, text, conversationId: conv.id, speechUnsafe: taint.speechUnsafe, localOnly: taint.localOnly, waiting };
+    result = {
+      status,
+      text,
+      conversationId: conv.id,
+      speechUnsafe: taint.speechUnsafe,
+      localOnly: taint.localOnly,
+      waiting,
+      tools: toolLog,
+      flags: { tainted: taint.tainted, localOnly: taint.localOnly },
+      messageRange: null,
+      startedAt,
+    };
+    return result;
   }
 
   function cancelled(): TurnResult {
@@ -364,11 +399,39 @@ export async function runTurn(turn: Turn, deps: LoopDeps): Promise<TurnResult> {
 
   // --- fonctions du tour (accès à l'état ci-dessus) ---------------------------------------
 
+  /**
+   * The user message carries the memories for the model about to be called. Tainted items are never in a block,
+   * local-only ones never in a block for an online model; a local-only one makes the whole turn local-only, like
+   * any local-only tool output (no egress tool, no escalation, local-only messages and captures).
+   */
+  async function withRecall(online: boolean): Promise<void> {
+    if (!deps.autoRecall) return;
+    if (!recalled.has(online)) {
+      let block: AutoRecallBlock | null = null;
+      try {
+        block = await deps.autoRecall(turn.text, { online, turnId: turn.turnId, toolNames: deps.registry.names() });
+      } catch (e) {
+        log.warn('memory.auto_recall.failed', { error: e instanceof Error ? e.name : 'unknown' });
+      }
+      // Defence in depth: whatever the provider returns, nothing local-only reaches an online model.
+      recalled.set(online, block && online && block.localOnly ? null : block);
+    }
+    const block = recalled.get(online) ?? null;
+    if (block?.localOnly && !taint.localOnly) {
+      taint.absorbFlags({ localOnly: true });
+      // The user message was stored before the block joined it: it now holds local-only data.
+      const at = produced.findIndex((p) => p.message === userMessage);
+      if (at >= 0) produced[at] = { ...produced[at]!, localOnly: true };
+    }
+    userMessage.content = block ? `${block.text}\n\n${baseUserContent}` : baseUserContent;
+    userRecall = block?.items ?? [];
+  }
+
   /** Présence des clés des rôles configurés : seules celles-là sont demandées au cœur. */
   async function routeEnv(): Promise<RouteEnv> {
     const roles = readRolesConfig(settings);
     const present = new Map<KeyRef, boolean>();
-    const slots = turn.needsVision ? (['general', 'complex', 'vision'] as const) : (['general', 'complex'] as const);
+    const slots = needsVision() ? (['general', 'complex', 'vision'] as const) : (['general', 'complex'] as const);
     for (const slot of slots) {
       const choice = roles[slot];
       const info = choice ? modelInfo(choice, custom) : null;
@@ -575,17 +638,32 @@ export async function runTurn(turn: Turn, deps: LoopDeps): Promise<TurnResult> {
       audit('error', 'invalid_args');
       return renderToolOutput(spec, { error: 'invalid_args', message: TOOL_REFUSALS_FR.invalid_args, issues });
     }
-    const input: unknown = parsed.data;
-    try {
-      summary = clip(cleanText(spec.summarize(input, ownerText !== undefined ? { ownerText } : {})), 200) || undefined;
-    } catch {
-      // A label is never worth failing the call over.
+    let input: unknown = parsed.data;
+    if (spec.resolve) {
+      try {
+        input = spec.resolve(input, { conversationId: conv.id });
+      } catch (e) {
+        toolEvent('error');
+        audit('error', 'resolve');
+        return renderToolOutput(spec, toolErrorOf(e));
+      }
     }
+    // The card's summary (and memory bookkeeping): a failing summary falls back to the tool name.
+    let cardSummary: string;
+    try {
+      cardSummary = spec.summarize(input, { conversationId: conv.id, ...(ownerText !== undefined ? { ownerText } : {}) });
+    } catch {
+      cardSummary = spec.name;
+    }
+    // A label is never worth failing the call over.
+    summary = clip(cleanText(cardSummary), 200) || undefined;
+    const logTool = (status: TurnResult['tools'][number]['status']) => toolLog.push({ name: spec.name, summary: cardSummary, status });
 
     // A source the user refused is never read: hard stop, no confirmation possible.
     if (spec.source !== undefined && sourcePolicy(settings, spec.source) === 'refuse') {
       toolEvent('denied');
       audit('denied', 'source_refused');
+      logTool('denied');
       return renderToolOutput(spec, { error: 'source_refused', message: TOOL_REFUSALS_FR.source_refused });
     }
 
@@ -594,6 +672,7 @@ export async function runTurn(turn: Turn, deps: LoopDeps): Promise<TurnResult> {
     if (taint.localOnly && spec.egress) {
       toolEvent('denied');
       audit('denied', 'local_only');
+      logTool('denied');
       return renderToolOutput(spec, { error: 'local_only', message: TOOL_REFUSALS_FR.local_only });
     }
 
@@ -601,21 +680,31 @@ export async function runTurn(turn: Turn, deps: LoopDeps): Promise<TurnResult> {
     if (OWNER_ONLY_TOOLS.has(spec.name) && (taint.tainted || ownerText === undefined)) {
       toolEvent('refused');
       audit('refused', 'owner_only');
+      logTool('refused');
       return renderToolOutput(spec, { error: 'owner_only', message: TOOL_REFUSALS_FR.owner_only });
     }
 
-    // Arguments the tool would refuse anyway: no card for an action that cannot happen.
-    try {
-      spec.precheck?.(input);
-    } catch (e) {
-      const err = toolErrorOf(e);
-      toolEvent('refused');
-      audit('refused', err.error);
-      return renderToolOutput(spec, err);
+    // A refusal known before asking (arguments the tool would refuse, an id the turn never saw): no card for an
+    // action that cannot happen.
+    const early = spec.precheck?.(input, { turnId: turn.turnId, taint: { tainted: taint.tainted, localOnly: taint.localOnly } }) ?? null;
+    if (early) {
+      toolEvent('denied');
+      audit('denied', early.code);
+      logTool('denied');
+      return renderToolOutput(spec, { error: early.code, message: early.message });
     }
 
     const decision = await gate(
-      { turnId: turn.turnId, callId, spec, input, trigger: turn.trigger, tainted: taint.tainted, ...(ownerText !== undefined ? { ownerText } : {}) },
+      {
+        turnId: turn.turnId,
+        callId,
+        spec,
+        input,
+        trigger: turn.trigger,
+        tainted: taint.tainted,
+        summary: cardSummary,
+        ...(ownerText !== undefined ? { ownerText } : {}),
+      },
       {
         db,
         policy: loadPolicy(db, deps.home),
@@ -630,12 +719,14 @@ export async function runTurn(turn: Turn, deps: LoopDeps): Promise<TurnResult> {
       waiting.push({ tool: spec.name, summary: summary ?? spec.name });
       toolEvent('refused');
       audit('refused', 'owner_absent');
+      logTool('refused');
       return renderToolOutput(spec, { error: 'owner_absent', message: TOOL_REFUSALS_FR.owner_absent });
     }
     if (decision.verdict !== 'run' || signal.aborted) {
       const status = decision.verdict === 'denied' ? 'denied' : 'refused';
       toolEvent(status);
       audit(status);
+      logTool(status);
       return renderToolOutput(spec, { error: status, message: TOOL_REFUSALS_FR[status] });
     }
 
@@ -645,10 +736,11 @@ export async function runTurn(turn: Turn, deps: LoopDeps): Promise<TurnResult> {
       const output = await runWithTimeout(spec, input, callId, decision.approval);
       // The precise source is known only after the run (e.g. the app shown on screen): a refused
       // one means the output is dropped before the model or the taint ever sees it.
-      const sourceOverride = sourceOverrideOf(output);
-      if (sourceOverride !== undefined && sourcePolicy(settings, sourceOverride) === 'refuse') {
+      const override = sourceOverrideOf(output);
+      if (override === null || (override !== undefined && sourcePolicy(settings, override) === 'refuse')) {
         toolEvent('denied');
         audit('denied', 'source_refused');
+        logTool('denied');
         return renderToolOutput(spec, { error: 'source_refused', message: TOOL_REFUSALS_FR.source_refused });
       }
       // A trusted tool may hand back stored text an earlier tainted turn wrote (ambiguity candidates).
@@ -661,19 +753,26 @@ export async function runTurn(turn: Turn, deps: LoopDeps): Promise<TurnResult> {
         reportSuspicious({ db, emit: deps.emit }, { turnId: turn.turnId, source: shown.source ?? 'tool', patterns });
         if (patterns.length > 0) taint.markSuspicious();
       }
-      taint.absorb(shown, sourceOverride);
+      const ctxFlags = { tainted: taint.tainted, localOnly: taint.localOnly };
+      // The owner's local-only sources always apply; a tool's own flags only add to them.
+      taint.absorb({ output: spec.flags ? 'trusted' : shown.output, source: shown.source }, override);
+      if (spec.flags) taint.absorbFlags(spec.flags(output));
       // An `{error}` result (ambiguity, nothing done) has nothing to undo.
       const undoable = typeof spec.undo === 'function' && !isErrorOutput(output);
       if (undoable) {
-        deps.undo.remember(callId, (s) => spec.undo!(output, { turnId: turn.turnId, callId, signal: s }));
+        deps.undo.remember(callId, (s) =>
+          spec.undo!(output, { turnId: turn.turnId, callId, signal: s, taint: ctxFlags, conversationId: conv.id }),
+        );
       }
       toolEvent('ok', undoable);
       audit('ok');
+      logTool('ok');
       return renderToolOutput(shown, output);
     } catch (e) {
       const err = toolErrorOf(e);
       toolEvent('error');
       audit(err.error === 'timeout' ? 'timeout' : 'error', err.error);
+      logTool('error');
       return renderToolOutput(spec, err);
     }
   }
@@ -686,11 +785,14 @@ export async function runTurn(turn: Turn, deps: LoopDeps): Promise<TurnResult> {
     return typeof output === 'object' && output !== null && Object.hasOwn(output, UNTRUSTED_OUTPUT);
   }
 
-  /** `sourceOverride` a tool puts on its output object; anything else (or malformed) is ignored. */
-  function sourceOverrideOf(output: unknown): string | undefined {
+  /**
+   * `sourceOverride` a tool puts on its output object; `undefined` if absent, `null` if present but not a source name
+   * (fails closed: the output is refused).
+   */
+  function sourceOverrideOf(output: unknown): string | null | undefined {
     if (typeof output !== 'object' || output === null || !Object.hasOwn(output, 'sourceOverride')) return undefined;
     const value = (output as { sourceOverride: unknown }).sourceOverride;
-    return typeof value === 'string' ? value : undefined;
+    return typeof value === 'string' ? value : null;
   }
 
   async function runWithTimeout(spec: AnyToolSpec, input: unknown, callId: string, approval?: string): Promise<unknown> {
@@ -713,6 +815,8 @@ export async function runTurn(turn: Turn, deps: LoopDeps): Promise<TurnResult> {
           callId,
           signal: controller.signal,
           speechUnsafe: taint.speechUnsafe,
+          taint: { tainted: taint.tainted, localOnly: taint.localOnly },
+          conversationId: conv.id,
           trigger: turn.trigger,
           ...(ownerText !== undefined ? { ownerText } : {}),
           ...(approval ? { approval } : {}),
@@ -725,14 +829,19 @@ export async function runTurn(turn: Turn, deps: LoopDeps): Promise<TurnResult> {
     }
   }
 
-  function persist(): void {
+  /** Writes the turn's messages; returns the ids written (a failure keeps those already written). */
+  function persist(): TurnResult['messageRange'] {
+    const ids: number[] = [];
     try {
       // Every row of the turn carries the final speech flag, so any later slice of the history keeps it.
       for (const stored of produced) {
-        appendMessage(db, conv.id, taint.speechUnsafe ? { ...stored, speechUnsafe: true } : stored);
+        const id = appendMessage(db, conv.id, taint.speechUnsafe ? { ...stored, speechUnsafe: true } : stored);
+        ids.push(id);
+        if (stored.message === userMessage) recordRecalls(db, id, userRecall);
       }
     } catch (e) {
       log.warn('messages du tour non enregistrés :', e instanceof Error ? e.name : 'erreur');
     }
+    return ids.length > 0 ? { first: ids[0]!, last: ids.at(-1)! } : null;
   }
 }

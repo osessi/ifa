@@ -76,14 +76,16 @@ fn ok_flag(result: &Value) -> bool {
 #[tauri::command]
 pub async fn agent_ask(
     window: tauri::Window,
-    supervisor: State<'_, Supervisor>,
     core: State<'_, Arc<CoreApi>>,
+    supervisor: State<'_, Supervisor>,
     text: String,
 ) -> Result<String, String> {
     check_window(window.label(), &[ASK_LABEL])?;
     let text = ask_text(&text)?;
-    // The owner's typed request: its turn may listen after its replies.
+    // The owner's typed request: its turn may listen after its replies, and screen sessions
+    // may start again after an interruption.
     core.note_owner_input();
+    core.screen().owner_request();
     let result = call(
         &supervisor,
         "agent.ask",
@@ -120,19 +122,32 @@ pub async fn agent_confirm(
 #[tauri::command]
 pub async fn agent_cancel(
     window: tauri::Window,
+    core: State<'_, Arc<CoreApi>>,
     supervisor: State<'_, Supervisor>,
     turn_id: String,
 ) -> Result<(), String> {
     check_window(window.label(), &[BUBBLE_LABEL, ASK_LABEL])?;
-    call(&supervisor, "agent.cancel", json!({ "turnId": turn_id }))
+    cancel_turn(&core, &supervisor, &turn_id).await
+}
+
+/// Cancels `turn_id`: the screen session stops first, without waiting for the brain.
+pub async fn cancel_turn(
+    core: &CoreApi,
+    supervisor: &Supervisor,
+    turn_id: &str,
+) -> Result<(), String> {
+    core.screen().stop(Some(turn_id));
+    call(supervisor, "agent.cancel", json!({ "turnId": turn_id }))
         .await
         .map(|_| ())
 }
 
 /// "Fa, stop": cancels the running turn, if any. Returns true when a cancellation was sent to
-/// the brain.
+/// the brain. The screen session stops first, whatever the brain does.
 pub async fn cancel_running_turn(core: &CoreApi, supervisor: &Supervisor) -> Result<bool, String> {
-    let Some(turn_id) = core.running_turn() else {
+    let running = core.running_turn();
+    core.screen().stop(running.as_deref());
+    let Some(turn_id) = running else {
         return Ok(false);
     };
     call(supervisor, "agent.cancel", json!({ "turnId": turn_id })).await?;
@@ -292,7 +307,12 @@ pub fn window_from_config(app: &AppHandle, label: &str) -> Result<WebviewWindow,
 
 /// Fenêtre des réglages, créée à la première ouverture (décrite dans `tauri.conf.json`).
 pub fn open_settings(app: &AppHandle) -> Result<(), String> {
-    let window = window_from_config(app, SETTINGS_LABEL)?;
+    open_configured(app, SETTINGS_LABEL)
+}
+
+/// Shows and focuses a window described in `tauri.conf.json`, created on first opening.
+pub fn open_configured(app: &AppHandle, label: &str) -> Result<(), String> {
+    let window = window_from_config(app, label)?;
     window.show().map_err(|e| e.to_string())?;
     window.set_focus().map_err(|e| e.to_string())
 }

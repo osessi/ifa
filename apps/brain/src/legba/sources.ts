@@ -55,6 +55,9 @@ export function readSourcePolicies(settings: SettingsReader): Record<string, Sou
 /** A run of an automation that touched a local-only source: its result never leaves the Mac, whatever the settings. */
 export const AUTOMATION_LOCAL_SOURCE = 'automation_local';
 
+/** Sources forced local whatever the settings say (activity: owner decision, step 7); `refuse` still wins. */
+export const ALWAYS_LOCAL_ONLY: readonly string[] = ['activity'];
+
 export const POLICY_PARENT: Readonly<Record<string, string>> = { google_calendar_web: 'calendar' };
 const STRICTNESS: Readonly<Record<SourcePolicy, number>> = { online: 0, local: 1, refuse: 2 };
 
@@ -62,7 +65,7 @@ export function sourcePolicy(settings: SettingsReader, source: string): SourcePo
   const policies = readSourcePolicies(settings);
   const of = (s: string): SourcePolicy => (Object.hasOwn(policies, s) ? policies[s]! : 'online');
   const own = of(source);
-  if (source === AUTOMATION_LOCAL_SOURCE) return own === 'refuse' ? 'refuse' : 'local';
+  if (source === AUTOMATION_LOCAL_SOURCE || ALWAYS_LOCAL_ONLY.includes(source)) return own === 'refuse' ? 'refuse' : 'local';
   if (!Object.hasOwn(POLICY_PARENT, source)) return own;
   const parent = of(POLICY_PARENT[source]!);
   return STRICTNESS[parent] > STRICTNESS[own] ? parent : own;

@@ -8,6 +8,7 @@ use std::sync::atomic::{AtomicU32, Ordering};
 
 use serde::{Deserialize, Serialize};
 
+mod activity;
 pub mod calendar;
 mod runner;
 mod signals;
@@ -16,6 +17,10 @@ mod unsupported;
 #[cfg(target_os = "macos")]
 pub mod macos;
 
+pub use activity::{
+    ActivitySessionOut, ActivityTracker, FocusChange, SessionAggregator, TitleGate, TrackFilter,
+    TrackerGuard, DEFAULT_NEVER_TITLE_PATTERNS,
+};
 pub use calendar::{
     read_events, CalEvent, CalendarAuth, CalendarReader, FakeCalendar, UnsupportedCalendar,
     CALENDAR_MAX_EVENTS, CALENDAR_MAX_RANGE_MS,
@@ -25,7 +30,9 @@ pub use signals::{
     quiet_verdict, Display, FakeSignals, PowerCallback, PowerEvent, QuietRaw, QuietSignals, Rect,
     SignalsGuard, SystemSignals, WindowBounds, DEFAULT_QUIET_APPS,
 };
-pub use unsupported::{BasicHardware, UnsupportedBiometric, UnsupportedSignals, UnsupportedSystem};
+pub use unsupported::{
+    BasicHardware, UnsupportedActivity, UnsupportedBiometric, UnsupportedSignals, UnsupportedSystem,
+};
 
 /// Échec d'une opération du système. Les messages ne contiennent jamais de secret.
 #[derive(Debug, Clone, PartialEq, Eq, thiserror::Error)]
@@ -301,6 +308,14 @@ pub fn default_biometric() -> Box<dyn BiometricUnlock> {
     return Box::new(macos::MacBiometric::new());
     #[cfg(not(target_os = "macos"))]
     return Box::new(UnsupportedBiometric);
+}
+
+/// Activity tracker of the current platform.
+pub fn default_activity() -> Box<dyn ActivityTracker> {
+    #[cfg(target_os = "macos")]
+    return Box::new(macos::MacActivity);
+    #[cfg(not(target_os = "macos"))]
+    return Box::new(UnsupportedActivity);
 }
 
 /// Sonde matérielle de la plateforme courante.

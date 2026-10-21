@@ -1,0 +1,1203 @@
+{
+  "version": 1,
+  "voices": [
+    {
+      "id": "kokoro-ff_siwis",
+      "backend": "kokoro",
+      "model": "kokoro_v1",
+      "speaker": "ff_siwis",
+      "license": "Apache-2.0 (poids Kokoro-82M) ; voix ff_siwis : CC-BY-4.0 (SIWIS)",
+      "split": "train",
+      "source_speaker": "siwis",
+      "in_rust_fixtures": true
+    },
+    {
+      "id": "piper-mls-medium-1840",
+      "backend": "piper",
+      "model": "piper_fr_fr_mls_medium",
+      "speaker": 0,
+      "license": "CC-BY-4.0",
+      "split": "test",
+      "source_speaker": "mls:1840"
+    },
+    {
+      "id": "piper-mls-medium-3698",
+      "backend": "piper",
+      "model": "piper_fr_fr_mls_medium",
+      "speaker": 1,
+      "license": "CC-BY-4.0",
+      "split": "train",
+      "source_speaker": "mls:3698"
+    },
+    {
+      "id": "piper-mls-medium-123",
+      "backend": "piper",
+      "model": "piper_fr_fr_mls_medium",
+      "speaker": 2,
+      "license": "CC-BY-4.0",
+      "split": "train",
+      "source_speaker": "mls:123"
+    },
+    {
+      "id": "piper-mls-medium-1474",
+      "backend": "piper",
+      "model": "piper_fr_fr_mls_medium",
+      "speaker": 3,
+      "license": "CC-BY-4.0",
+      "split": "train",
+      "source_speaker": "mls:1474"
+    },
+    {
+      "id": "piper-mls-medium-12709",
+      "backend": "piper",
+      "model": "piper_fr_fr_mls_medium",
+      "speaker": 4,
+      "license": "CC-BY-4.0",
+      "split": "test",
+      "source_speaker": "mls:12709"
+    },
+    {
+      "id": "piper-mls-medium-7423",
+      "backend": "piper",
+      "model": "piper_fr_fr_mls_medium",
+      "speaker": 5,
+      "license": "CC-BY-4.0",
+      "split": "train",
+      "source_speaker": "mls:7423"
+    },
+    {
+      "id": "piper-mls-medium-9242",
+      "backend": "piper",
+      "model": "piper_fr_fr_mls_medium",
+      "speaker": 6,
+      "license": "CC-BY-4.0",
+      "split": "train",
+      "source_speaker": "mls:9242"
+    },
+    {
+      "id": "piper-mls-medium-8778",
+      "backend": "piper",
+      "model": "piper_fr_fr_mls_medium",
+      "speaker": 7,
+      "license": "CC-BY-4.0",
+      "split": "train",
+      "source_speaker": "mls:8778"
+    },
+    {
+      "id": "piper-mls-medium-3060",
+      "backend": "piper",
+      "model": "piper_fr_fr_mls_medium",
+      "speaker": 8,
+      "license": "CC-BY-4.0",
+      "split": "train",
+      "source_speaker": "mls:3060"
+    },
+    {
+      "id": "piper-mls-medium-4512",
+      "backend": "piper",
+      "model": "piper_fr_fr_mls_medium",
+      "speaker": 9,
+      "license": "CC-BY-4.0",
+      "split": "test",
+      "source_speaker": "mls:4512"
+    },
+    {
+      "id": "piper-mls-medium-6249",
+      "backend": "piper",
+      "model": "piper_fr_fr_mls_medium",
+      "speaker": 10,
+      "license": "CC-BY-4.0",
+      "split": "train",
+      "source_speaker": "mls:6249"
+    },
+    {
+      "id": "piper-mls-medium-12541",
+      "backend": "piper",
+      "model": "piper_fr_fr_mls_medium",
+      "speaker": 11,
+      "license": "CC-BY-4.0",
+      "split": "train",
+      "source_speaker": "mls:12541"
+    },
+    {
+      "id": "piper-mls-medium-13634",
+      "backend": "piper",
+      "model": "piper_fr_fr_mls_medium",
+      "speaker": 12,
+      "license": "CC-BY-4.0",
+      "split": "train",
+      "source_speaker": "mls:13634"
+    },
+    {
+      "id": "piper-mls-medium-10065",
+      "backend": "piper",
+      "model": "piper_fr_fr_mls_medium",
+      "speaker": 13,
+      "license": "CC-BY-4.0",
+      "split": "train",
+      "source_speaker": "mls:10065"
+    },
+    {
+      "id": "piper-mls-medium-6128",
+      "backend": "piper",
+      "model": "piper_fr_fr_mls_medium",
+      "speaker": 14,
+      "license": "CC-BY-4.0",
+      "split": "test",
+      "source_speaker": "mls:6128"
+    },
+    {
+      "id": "piper-mls-medium-5232",
+      "backend": "piper",
+      "model": "piper_fr_fr_mls_medium",
+      "speaker": 15,
+      "license": "CC-BY-4.0",
+      "split": "train",
+      "source_speaker": "mls:5232"
+    },
+    {
+      "id": "piper-mls-medium-5764",
+      "backend": "piper",
+      "model": "piper_fr_fr_mls_medium",
+      "speaker": 16,
+      "license": "CC-BY-4.0",
+      "split": "train",
+      "source_speaker": "mls:5764"
+    },
+    {
+      "id": "piper-mls-medium-12713",
+      "backend": "piper",
+      "model": "piper_fr_fr_mls_medium",
+      "speaker": 17,
+      "license": "CC-BY-4.0",
+      "split": "train",
+      "source_speaker": "mls:12713"
+    },
+    {
+      "id": "piper-mls-medium-12823",
+      "backend": "piper",
+      "model": "piper_fr_fr_mls_medium",
+      "speaker": 18,
+      "license": "CC-BY-4.0",
+      "split": "train",
+      "source_speaker": "mls:12823"
+    },
+    {
+      "id": "piper-mls-medium-6070",
+      "backend": "piper",
+      "model": "piper_fr_fr_mls_medium",
+      "speaker": 19,
+      "license": "CC-BY-4.0",
+      "split": "test",
+      "source_speaker": "mls:6070"
+    },
+    {
+      "id": "piper-mls-medium-12501",
+      "backend": "piper",
+      "model": "piper_fr_fr_mls_medium",
+      "speaker": 20,
+      "license": "CC-BY-4.0",
+      "split": "train",
+      "source_speaker": "mls:12501"
+    },
+    {
+      "id": "piper-mls-medium-9121",
+      "backend": "piper",
+      "model": "piper_fr_fr_mls_medium",
+      "speaker": 21,
+      "license": "CC-BY-4.0",
+      "split": "train",
+      "source_speaker": "mls:9121"
+    },
+    {
+      "id": "piper-mls-medium-1649",
+      "backend": "piper",
+      "model": "piper_fr_fr_mls_medium",
+      "speaker": 22,
+      "license": "CC-BY-4.0",
+      "split": "train",
+      "source_speaker": "mls:1649"
+    },
+    {
+      "id": "piper-mls-medium-2776",
+      "backend": "piper",
+      "model": "piper_fr_fr_mls_medium",
+      "speaker": 23,
+      "license": "CC-BY-4.0",
+      "split": "train",
+      "source_speaker": "mls:2776"
+    },
+    {
+      "id": "piper-mls-medium-11772",
+      "backend": "piper",
+      "model": "piper_fr_fr_mls_medium",
+      "speaker": 24,
+      "license": "CC-BY-4.0",
+      "split": "test",
+      "source_speaker": "mls:11772"
+    },
+    {
+      "id": "piper-mls-medium-5612",
+      "backend": "piper",
+      "model": "piper_fr_fr_mls_medium",
+      "speaker": 25,
+      "license": "CC-BY-4.0",
+      "split": "train",
+      "source_speaker": "mls:5612"
+    },
+    {
+      "id": "piper-mls-medium-11822",
+      "backend": "piper",
+      "model": "piper_fr_fr_mls_medium",
+      "speaker": 26,
+      "license": "CC-BY-4.0",
+      "split": "train",
+      "source_speaker": "mls:11822"
+    },
+    {
+      "id": "piper-mls-medium-1590",
+      "backend": "piper",
+      "model": "piper_fr_fr_mls_medium",
+      "speaker": 27,
+      "license": "CC-BY-4.0",
+      "split": "train",
+      "source_speaker": "mls:1590"
+    },
+    {
+      "id": "piper-mls-medium-5525",
+      "backend": "piper",
+      "model": "piper_fr_fr_mls_medium",
+      "speaker": 28,
+      "license": "CC-BY-4.0",
+      "split": "train",
+      "source_speaker": "mls:5525"
+    },
+    {
+      "id": "piper-mls-medium-10827",
+      "backend": "piper",
+      "model": "piper_fr_fr_mls_medium",
+      "speaker": 29,
+      "license": "CC-BY-4.0",
+      "split": "test",
+      "source_speaker": "mls:10827"
+    },
+    {
+      "id": "piper-mls-medium-1243",
+      "backend": "piper",
+      "model": "piper_fr_fr_mls_medium",
+      "speaker": 30,
+      "license": "CC-BY-4.0",
+      "split": "train",
+      "source_speaker": "mls:1243"
+    },
+    {
+      "id": "piper-mls-medium-13142",
+      "backend": "piper",
+      "model": "piper_fr_fr_mls_medium",
+      "speaker": 31,
+      "license": "CC-BY-4.0",
+      "split": "train",
+      "source_speaker": "mls:13142"
+    },
+    {
+      "id": "piper-mls-medium-62",
+      "backend": "piper",
+      "model": "piper_fr_fr_mls_medium",
+      "speaker": 32,
+      "license": "CC-BY-4.0",
+      "split": "train",
+      "source_speaker": "mls:62"
+    },
+    {
+      "id": "piper-mls-medium-13177",
+      "backend": "piper",
+      "model": "piper_fr_fr_mls_medium",
+      "speaker": 33,
+      "license": "CC-BY-4.0",
+      "split": "train",
+      "source_speaker": "mls:13177"
+    },
+    {
+      "id": "piper-mls-medium-10620",
+      "backend": "piper",
+      "model": "piper_fr_fr_mls_medium",
+      "speaker": 34,
+      "license": "CC-BY-4.0",
+      "split": "test",
+      "source_speaker": "mls:10620"
+    },
+    {
+      "id": "piper-mls-medium-8102",
+      "backend": "piper",
+      "model": "piper_fr_fr_mls_medium",
+      "speaker": 35,
+      "license": "CC-BY-4.0",
+      "split": "train",
+      "source_speaker": "mls:8102"
+    },
+    {
+      "id": "piper-mls-medium-8582",
+      "backend": "piper",
+      "model": "piper_fr_fr_mls_medium",
+      "speaker": 36,
+      "license": "CC-BY-4.0",
+      "split": "train",
+      "source_speaker": "mls:8582"
+    },
+    {
+      "id": "piper-mls-medium-11875",
+      "backend": "piper",
+      "model": "piper_fr_fr_mls_medium",
+      "speaker": 37,
+      "license": "CC-BY-4.0",
+      "split": "train",
+      "source_speaker": "mls:11875"
+    },
+    {
+      "id": "piper-mls-medium-7239",
+      "backend": "piper",
+      "model": "piper_fr_fr_mls_medium",
+      "speaker": 38,
+      "license": "CC-BY-4.0",
+      "split": "train",
+      "source_speaker": "mls:7239"
+    },
+    {
+      "id": "piper-mls-medium-9854",
+      "backend": "piper",
+      "model": "piper_fr_fr_mls_medium",
+      "speaker": 39,
+      "license": "CC-BY-4.0",
+      "split": "test",
+      "source_speaker": "mls:9854"
+    },
+    {
+      "id": "piper-mls-medium-7377",
+      "backend": "piper",
+      "model": "piper_fr_fr_mls_medium",
+      "speaker": 40,
+      "license": "CC-BY-4.0",
+      "split": "train",
+      "source_speaker": "mls:7377"
+    },
+    {
+      "id": "piper-mls-medium-10082",
+      "backend": "piper",
+      "model": "piper_fr_fr_mls_medium",
+      "speaker": 41,
+      "license": "CC-BY-4.0",
+      "split": "train",
+      "source_speaker": "mls:10082"
+    },
+    {
+      "id": "piper-mls-medium-12512",
+      "backend": "piper",
+      "model": "piper_fr_fr_mls_medium",
+      "speaker": 42,
+      "license": "CC-BY-4.0",
+      "split": "train",
+      "source_speaker": "mls:12512"
+    },
+    {
+      "id": "piper-mls-medium-1329",
+      "backend": "piper",
+      "model": "piper_fr_fr_mls_medium",
+      "speaker": 43,
+      "license": "CC-BY-4.0",
+      "split": "train",
+      "source_speaker": "mls:1329"
+    },
+    {
+      "id": "piper-mls-medium-2506",
+      "backend": "piper",
+      "model": "piper_fr_fr_mls_medium",
+      "speaker": 44,
+      "license": "CC-BY-4.0",
+      "split": "test",
+      "source_speaker": "mls:2506"
+    },
+    {
+      "id": "piper-mls-medium-6856",
+      "backend": "piper",
+      "model": "piper_fr_fr_mls_medium",
+      "speaker": 45,
+      "license": "CC-BY-4.0",
+      "split": "train",
+      "source_speaker": "mls:6856"
+    },
+    {
+      "id": "piper-mls-medium-10058",
+      "backend": "piper",
+      "model": "piper_fr_fr_mls_medium",
+      "speaker": 46,
+      "license": "CC-BY-4.0",
+      "split": "train",
+      "source_speaker": "mls:10058"
+    },
+    {
+      "id": "piper-mls-medium-103",
+      "backend": "piper",
+      "model": "piper_fr_fr_mls_medium",
+      "speaker": 47,
+      "license": "CC-BY-4.0",
+      "split": "train",
+      "source_speaker": "mls:103"
+    },
+    {
+      "id": "piper-mls-medium-14",
+      "backend": "piper",
+      "model": "piper_fr_fr_mls_medium",
+      "speaker": 48,
+      "license": "CC-BY-4.0",
+      "split": "train",
+      "source_speaker": "mls:14"
+    },
+    {
+      "id": "piper-mls-medium-6381",
+      "backend": "piper",
+      "model": "piper_fr_fr_mls_medium",
+      "speaker": 49,
+      "license": "CC-BY-4.0",
+      "split": "test",
+      "source_speaker": "mls:6381"
+    },
+    {
+      "id": "piper-mls-medium-1664",
+      "backend": "piper",
+      "model": "piper_fr_fr_mls_medium",
+      "speaker": 50,
+      "license": "CC-BY-4.0",
+      "split": "train",
+      "source_speaker": "mls:1664"
+    },
+    {
+      "id": "piper-mls-medium-11954",
+      "backend": "piper",
+      "model": "piper_fr_fr_mls_medium",
+      "speaker": 51,
+      "license": "CC-BY-4.0",
+      "split": "train",
+      "source_speaker": "mls:11954"
+    },
+    {
+      "id": "piper-mls-medium-66",
+      "backend": "piper",
+      "model": "piper_fr_fr_mls_medium",
+      "speaker": 52,
+      "license": "CC-BY-4.0",
+      "split": "train",
+      "source_speaker": "mls:66"
+    },
+    {
+      "id": "piper-mls-medium-1127",
+      "backend": "piper",
+      "model": "piper_fr_fr_mls_medium",
+      "speaker": 53,
+      "license": "CC-BY-4.0",
+      "split": "train",
+      "source_speaker": "mls:1127"
+    },
+    {
+      "id": "piper-mls-medium-3270",
+      "backend": "piper",
+      "model": "piper_fr_fr_mls_medium",
+      "speaker": 54,
+      "license": "CC-BY-4.0",
+      "split": "test",
+      "source_speaker": "mls:3270"
+    },
+    {
+      "id": "piper-mls-medium-13611",
+      "backend": "piper",
+      "model": "piper_fr_fr_mls_medium",
+      "speaker": 55,
+      "license": "CC-BY-4.0",
+      "split": "train",
+      "source_speaker": "mls:13611"
+    },
+    {
+      "id": "piper-mls-medium-13658",
+      "backend": "piper",
+      "model": "piper_fr_fr_mls_medium",
+      "speaker": 56,
+      "license": "CC-BY-4.0",
+      "split": "train",
+      "source_speaker": "mls:13658"
+    },
+    {
+      "id": "piper-mls-medium-12968",
+      "backend": "piper",
+      "model": "piper_fr_fr_mls_medium",
+      "speaker": 57,
+      "license": "CC-BY-4.0",
+      "split": "train",
+      "source_speaker": "mls:12968"
+    },
+    {
+      "id": "piper-mls-medium-1989",
+      "backend": "piper",
+      "model": "piper_fr_fr_mls_medium",
+      "speaker": 58,
+      "license": "CC-BY-4.0",
+      "split": "train",
+      "source_speaker": "mls:1989"
+    },
+    {
+      "id": "piper-mls-medium-12981",
+      "backend": "piper",
+      "model": "piper_fr_fr_mls_medium",
+      "speaker": 59,
+      "license": "CC-BY-4.0",
+      "split": "test",
+      "source_speaker": "mls:12981"
+    },
+    {
+      "id": "piper-mls-medium-7193",
+      "backend": "piper",
+      "model": "piper_fr_fr_mls_medium",
+      "speaker": 60,
+      "license": "CC-BY-4.0",
+      "split": "train",
+      "source_speaker": "mls:7193"
+    },
+    {
+      "id": "piper-mls-medium-6348",
+      "backend": "piper",
+      "model": "piper_fr_fr_mls_medium",
+      "speaker": 61,
+      "license": "CC-BY-4.0",
+      "split": "train",
+      "source_speaker": "mls:6348"
+    },
+    {
+      "id": "piper-mls-medium-7679",
+      "backend": "piper",
+      "model": "piper_fr_fr_mls_medium",
+      "speaker": 62,
+      "license": "CC-BY-4.0",
+      "split": "train",
+      "source_speaker": "mls:7679"
+    },
+    {
+      "id": "piper-mls-medium-2284",
+      "backend": "piper",
+      "model": "piper_fr_fr_mls_medium",
+      "speaker": 63,
+      "license": "CC-BY-4.0",
+      "split": "train",
+      "source_speaker": "mls:2284"
+    },
+    {
+      "id": "piper-mls-medium-3182",
+      "backend": "piper",
+      "model": "piper_fr_fr_mls_medium",
+      "speaker": 64,
+      "license": "CC-BY-4.0",
+      "split": "test",
+      "source_speaker": "mls:3182"
+    },
+    {
+      "id": "piper-mls-medium-3503",
+      "backend": "piper",
+      "model": "piper_fr_fr_mls_medium",
+      "speaker": 65,
+      "license": "CC-BY-4.0",
+      "split": "train",
+      "source_speaker": "mls:3503"
+    },
+    {
+      "id": "piper-mls-medium-2033",
+      "backend": "piper",
+      "model": "piper_fr_fr_mls_medium",
+      "speaker": 66,
+      "license": "CC-BY-4.0",
+      "split": "train",
+      "source_speaker": "mls:2033"
+    },
+    {
+      "id": "piper-mls-medium-2771",
+      "backend": "piper",
+      "model": "piper_fr_fr_mls_medium",
+      "speaker": 67,
+      "license": "CC-BY-4.0",
+      "split": "train",
+      "source_speaker": "mls:2771"
+    },
+    {
+      "id": "piper-mls-medium-7614",
+      "backend": "piper",
+      "model": "piper_fr_fr_mls_medium",
+      "speaker": 68,
+      "license": "CC-BY-4.0",
+      "split": "train",
+      "source_speaker": "mls:7614"
+    },
+    {
+      "id": "piper-mls-medium-125",
+      "backend": "piper",
+      "model": "piper_fr_fr_mls_medium",
+      "speaker": 69,
+      "license": "CC-BY-4.0",
+      "split": "test",
+      "source_speaker": "mls:125"
+    },
+    {
+      "id": "piper-mls-medium-3204",
+      "backend": "piper",
+      "model": "piper_fr_fr_mls_medium",
+      "speaker": 70,
+      "license": "CC-BY-4.0",
+      "split": "train",
+      "source_speaker": "mls:3204"
+    },
+    {
+      "id": "piper-mls-medium-5595",
+      "backend": "piper",
+      "model": "piper_fr_fr_mls_medium",
+      "speaker": 71,
+      "license": "CC-BY-4.0",
+      "split": "train",
+      "source_speaker": "mls:5595"
+    },
+    {
+      "id": "piper-mls-medium-5553",
+      "backend": "piper",
+      "model": "piper_fr_fr_mls_medium",
+      "speaker": 72,
+      "license": "CC-BY-4.0",
+      "split": "train",
+      "source_speaker": "mls:5553"
+    },
+    {
+      "id": "piper-mls-medium-694",
+      "backend": "piper",
+      "model": "piper_fr_fr_mls_medium",
+      "speaker": 73,
+      "license": "CC-BY-4.0",
+      "split": "train",
+      "source_speaker": "mls:694"
+    },
+    {
+      "id": "piper-mls-medium-1624",
+      "backend": "piper",
+      "model": "piper_fr_fr_mls_medium",
+      "speaker": 74,
+      "license": "CC-BY-4.0",
+      "split": "test",
+      "source_speaker": "mls:1624"
+    },
+    {
+      "id": "piper-mls-medium-1887",
+      "backend": "piper",
+      "model": "piper_fr_fr_mls_medium",
+      "speaker": 75,
+      "license": "CC-BY-4.0",
+      "split": "train",
+      "source_speaker": "mls:1887"
+    },
+    {
+      "id": "piper-mls-medium-2926",
+      "backend": "piper",
+      "model": "piper_fr_fr_mls_medium",
+      "speaker": 76,
+      "license": "CC-BY-4.0",
+      "split": "train",
+      "source_speaker": "mls:2926"
+    },
+    {
+      "id": "piper-mls-medium-7150",
+      "backend": "piper",
+      "model": "piper_fr_fr_mls_medium",
+      "speaker": 77,
+      "license": "CC-BY-4.0",
+      "split": "train",
+      "source_speaker": "mls:7150"
+    },
+    {
+      "id": "piper-mls-medium-3190",
+      "backend": "piper",
+      "model": "piper_fr_fr_mls_medium",
+      "speaker": 78,
+      "license": "CC-BY-4.0",
+      "split": "train",
+      "source_speaker": "mls:3190"
+    },
+    {
+      "id": "piper-mls-medium-3344",
+      "backend": "piper",
+      "model": "piper_fr_fr_mls_medium",
+      "speaker": 79,
+      "license": "CC-BY-4.0",
+      "split": "test",
+      "source_speaker": "mls:3344"
+    },
+    {
+      "id": "piper-mls-medium-4699",
+      "backend": "piper",
+      "model": "piper_fr_fr_mls_medium",
+      "speaker": 80,
+      "license": "CC-BY-4.0",
+      "split": "train",
+      "source_speaker": "mls:4699"
+    },
+    {
+      "id": "piper-mls-medium-1798",
+      "backend": "piper",
+      "model": "piper_fr_fr_mls_medium",
+      "speaker": 81,
+      "license": "CC-BY-4.0",
+      "split": "train",
+      "source_speaker": "mls:1798"
+    },
+    {
+      "id": "piper-mls-medium-1745",
+      "backend": "piper",
+      "model": "piper_fr_fr_mls_medium",
+      "speaker": 82,
+      "license": "CC-BY-4.0",
+      "split": "train",
+      "source_speaker": "mls:1745"
+    },
+    {
+      "id": "piper-mls-medium-5077",
+      "backend": "piper",
+      "model": "piper_fr_fr_mls_medium",
+      "speaker": 83,
+      "license": "CC-BY-4.0",
+      "split": "train",
+      "source_speaker": "mls:5077"
+    },
+    {
+      "id": "piper-mls-medium-753",
+      "backend": "piper",
+      "model": "piper_fr_fr_mls_medium",
+      "speaker": 84,
+      "license": "CC-BY-4.0",
+      "split": "test",
+      "source_speaker": "mls:753"
+    },
+    {
+      "id": "piper-mls-medium-52",
+      "backend": "piper",
+      "model": "piper_fr_fr_mls_medium",
+      "speaker": 85,
+      "license": "CC-BY-4.0",
+      "split": "train",
+      "source_speaker": "mls:52"
+    },
+    {
+      "id": "piper-mls-medium-4174",
+      "backend": "piper",
+      "model": "piper_fr_fr_mls_medium",
+      "speaker": 86,
+      "license": "CC-BY-4.0",
+      "split": "train",
+      "source_speaker": "mls:4174"
+    },
+    {
+      "id": "piper-mls-medium-4018",
+      "backend": "piper",
+      "model": "piper_fr_fr_mls_medium",
+      "speaker": 87,
+      "license": "CC-BY-4.0",
+      "split": "train",
+      "source_speaker": "mls:4018"
+    },
+    {
+      "id": "piper-mls-medium-12899",
+      "backend": "piper",
+      "model": "piper_fr_fr_mls_medium",
+      "speaker": 88,
+      "license": "CC-BY-4.0",
+      "split": "train",
+      "source_speaker": "mls:12899"
+    },
+    {
+      "id": "piper-mls-medium-1844",
+      "backend": "piper",
+      "model": "piper_fr_fr_mls_medium",
+      "speaker": 89,
+      "license": "CC-BY-4.0",
+      "split": "test",
+      "source_speaker": "mls:1844"
+    },
+    {
+      "id": "piper-mls-medium-4396",
+      "backend": "piper",
+      "model": "piper_fr_fr_mls_medium",
+      "speaker": 90,
+      "license": "CC-BY-4.0",
+      "split": "train",
+      "source_speaker": "mls:4396"
+    },
+    {
+      "id": "piper-mls-medium-1817",
+      "backend": "piper",
+      "model": "piper_fr_fr_mls_medium",
+      "speaker": 91,
+      "license": "CC-BY-4.0",
+      "split": "train",
+      "source_speaker": "mls:1817"
+    },
+    {
+      "id": "piper-mls-medium-2155",
+      "backend": "piper",
+      "model": "piper_fr_fr_mls_medium",
+      "speaker": 92,
+      "license": "CC-BY-4.0",
+      "split": "train",
+      "source_speaker": "mls:2155"
+    },
+    {
+      "id": "piper-mls-medium-2946",
+      "backend": "piper",
+      "model": "piper_fr_fr_mls_medium",
+      "speaker": 93,
+      "license": "CC-BY-4.0",
+      "split": "train",
+      "source_speaker": "mls:2946"
+    },
+    {
+      "id": "piper-mls-medium-4336",
+      "backend": "piper",
+      "model": "piper_fr_fr_mls_medium",
+      "speaker": 94,
+      "license": "CC-BY-4.0",
+      "split": "test",
+      "source_speaker": "mls:4336"
+    },
+    {
+      "id": "piper-mls-medium-4609",
+      "backend": "piper",
+      "model": "piper_fr_fr_mls_medium",
+      "speaker": 95,
+      "license": "CC-BY-4.0",
+      "split": "train",
+      "source_speaker": "mls:4609"
+    },
+    {
+      "id": "piper-mls-medium-1977",
+      "backend": "piper",
+      "model": "piper_fr_fr_mls_medium",
+      "speaker": 96,
+      "license": "CC-BY-4.0",
+      "split": "train",
+      "source_speaker": "mls:1977"
+    },
+    {
+      "id": "piper-mls-medium-10957",
+      "backend": "piper",
+      "model": "piper_fr_fr_mls_medium",
+      "speaker": 97,
+      "license": "CC-BY-4.0",
+      "split": "train",
+      "source_speaker": "mls:10957"
+    },
+    {
+      "id": "piper-mls-medium-204",
+      "backend": "piper",
+      "model": "piper_fr_fr_mls_medium",
+      "speaker": 98,
+      "license": "CC-BY-4.0",
+      "split": "train",
+      "source_speaker": "mls:204"
+    },
+    {
+      "id": "piper-mls-medium-4650",
+      "backend": "piper",
+      "model": "piper_fr_fr_mls_medium",
+      "speaker": 99,
+      "license": "CC-BY-4.0",
+      "split": "test",
+      "source_speaker": "mls:4650"
+    },
+    {
+      "id": "piper-mls-medium-5295",
+      "backend": "piper",
+      "model": "piper_fr_fr_mls_medium",
+      "speaker": 100,
+      "license": "CC-BY-4.0",
+      "split": "train",
+      "source_speaker": "mls:5295"
+    },
+    {
+      "id": "piper-mls-medium-5968",
+      "backend": "piper",
+      "model": "piper_fr_fr_mls_medium",
+      "speaker": 101,
+      "license": "CC-BY-4.0",
+      "split": "train",
+      "source_speaker": "mls:5968"
+    },
+    {
+      "id": "piper-mls-medium-4744",
+      "backend": "piper",
+      "model": "piper_fr_fr_mls_medium",
+      "speaker": 102,
+      "license": "CC-BY-4.0",
+      "split": "train",
+      "source_speaker": "mls:4744"
+    },
+    {
+      "id": "piper-mls-medium-2825",
+      "backend": "piper",
+      "model": "piper_fr_fr_mls_medium",
+      "speaker": 103,
+      "license": "CC-BY-4.0",
+      "split": "train",
+      "source_speaker": "mls:2825"
+    },
+    {
+      "id": "piper-mls-medium-9804",
+      "backend": "piper",
+      "model": "piper_fr_fr_mls_medium",
+      "speaker": 104,
+      "license": "CC-BY-4.0",
+      "split": "test",
+      "source_speaker": "mls:9804"
+    },
+    {
+      "id": "piper-mls-medium-707",
+      "backend": "piper",
+      "model": "piper_fr_fr_mls_medium",
+      "speaker": 105,
+      "license": "CC-BY-4.0",
+      "split": "train",
+      "source_speaker": "mls:707"
+    },
+    {
+      "id": "piper-mls-medium-30",
+      "backend": "piper",
+      "model": "piper_fr_fr_mls_medium",
+      "speaker": 106,
+      "license": "CC-BY-4.0",
+      "split": "train",
+      "source_speaker": "mls:30"
+    },
+    {
+      "id": "piper-mls-medium-115",
+      "backend": "piper",
+      "model": "piper_fr_fr_mls_medium",
+      "speaker": 107,
+      "license": "CC-BY-4.0",
+      "split": "train",
+      "source_speaker": "mls:115"
+    },
+    {
+      "id": "piper-mls-medium-5840",
+      "backend": "piper",
+      "model": "piper_fr_fr_mls_medium",
+      "speaker": 108,
+      "license": "CC-BY-4.0",
+      "split": "train",
+      "source_speaker": "mls:5840"
+    },
+    {
+      "id": "piper-mls-medium-2587",
+      "backend": "piper",
+      "model": "piper_fr_fr_mls_medium",
+      "speaker": 109,
+      "license": "CC-BY-4.0",
+      "split": "test",
+      "source_speaker": "mls:2587"
+    },
+    {
+      "id": "piper-mls-medium-2607",
+      "backend": "piper",
+      "model": "piper_fr_fr_mls_medium",
+      "speaker": 110,
+      "license": "CC-BY-4.0",
+      "split": "train",
+      "source_speaker": "mls:2607"
+    },
+    {
+      "id": "piper-mls-medium-2544",
+      "backend": "piper",
+      "model": "piper_fr_fr_mls_medium",
+      "speaker": 111,
+      "license": "CC-BY-4.0",
+      "split": "train",
+      "source_speaker": "mls:2544"
+    },
+    {
+      "id": "piper-mls-medium-28",
+      "backend": "piper",
+      "model": "piper_fr_fr_mls_medium",
+      "speaker": 112,
+      "license": "CC-BY-4.0",
+      "split": "train",
+      "source_speaker": "mls:28"
+    },
+    {
+      "id": "piper-mls-medium-27",
+      "backend": "piper",
+      "model": "piper_fr_fr_mls_medium",
+      "speaker": 113,
+      "license": "CC-BY-4.0",
+      "split": "train",
+      "source_speaker": "mls:27"
+    },
+    {
+      "id": "piper-mls-medium-177",
+      "backend": "piper",
+      "model": "piper_fr_fr_mls_medium",
+      "speaker": 114,
+      "license": "CC-BY-4.0",
+      "split": "test",
+      "source_speaker": "mls:177"
+    },
+    {
+      "id": "piper-mls-medium-112",
+      "backend": "piper",
+      "model": "piper_fr_fr_mls_medium",
+      "speaker": 115,
+      "license": "CC-BY-4.0",
+      "split": "train",
+      "source_speaker": "mls:112"
+    },
+    {
+      "id": "piper-mls-medium-94",
+      "backend": "piper",
+      "model": "piper_fr_fr_mls_medium",
+      "speaker": 116,
+      "license": "CC-BY-4.0",
+      "split": "train",
+      "source_speaker": "mls:94"
+    },
+    {
+      "id": "piper-mls-medium-2596",
+      "backend": "piper",
+      "model": "piper_fr_fr_mls_medium",
+      "speaker": 117,
+      "license": "CC-BY-4.0",
+      "split": "train",
+      "source_speaker": "mls:2596"
+    },
+    {
+      "id": "piper-mls-medium-3595",
+      "backend": "piper",
+      "model": "piper_fr_fr_mls_medium",
+      "speaker": 118,
+      "license": "CC-BY-4.0",
+      "split": "train",
+      "source_speaker": "mls:3595"
+    },
+    {
+      "id": "piper-mls-medium-7032",
+      "backend": "piper",
+      "model": "piper_fr_fr_mls_medium",
+      "speaker": 119,
+      "license": "CC-BY-4.0",
+      "split": "test",
+      "source_speaker": "mls:7032"
+    },
+    {
+      "id": "piper-mls-medium-7848",
+      "backend": "piper",
+      "model": "piper_fr_fr_mls_medium",
+      "speaker": 120,
+      "license": "CC-BY-4.0",
+      "split": "train",
+      "source_speaker": "mls:7848"
+    },
+    {
+      "id": "piper-mls-medium-11247",
+      "backend": "piper",
+      "model": "piper_fr_fr_mls_medium",
+      "speaker": 121,
+      "license": "CC-BY-4.0",
+      "split": "train",
+      "source_speaker": "mls:11247"
+    },
+    {
+      "id": "piper-mls-medium-7439",
+      "backend": "piper",
+      "model": "piper_fr_fr_mls_medium",
+      "speaker": 122,
+      "license": "CC-BY-4.0",
+      "split": "train",
+      "source_speaker": "mls:7439"
+    },
+    {
+      "id": "piper-mls-medium-2904",
+      "backend": "piper",
+      "model": "piper_fr_fr_mls_medium",
+      "speaker": 123,
+      "license": "CC-BY-4.0",
+      "split": "train",
+      "source_speaker": "mls:2904"
+    },
+    {
+      "id": "piper-mls-medium-6362",
+      "backend": "piper",
+      "model": "piper_fr_fr_mls_medium",
+      "speaker": 124,
+      "license": "CC-BY-4.0",
+      "split": "test",
+      "source_speaker": "mls:6362"
+    },
+    {
+      "id": "piper-mls_1840-low",
+      "backend": "piper",
+      "model": "piper_fr_fr_mls_1840_low",
+      "speaker": null,
+      "license": "CC-BY-4.0 (MLS French) ; affiné depuis en_US-ryan-low (RyanSpeech, CC-BY-NC-SA-4.0)",
+      "split": "test",
+      "source_speaker": "mls:1840"
+    },
+    {
+      "id": "piper-gilles-low",
+      "backend": "piper",
+      "model": "piper_fr_fr_gilles_low",
+      "speaker": null,
+      "license": "CC0-1.0 (CSS10 French) ; affiné depuis en_US-ryan-low (RyanSpeech, CC-BY-NC-SA-4.0)",
+      "split": "test",
+      "source_speaker": "css10:fr"
+    },
+    {
+      "id": "piper-upmc-medium-jessica",
+      "backend": "piper",
+      "model": "piper_fr_fr_upmc_medium",
+      "speaker": 0,
+      "license": "CC-BY-SA-4.0 (UPMC Pierre / Jessica) ; affiné depuis en_US-lessac-medium (Blizzard 2013, licence de recherche)",
+      "split": "test",
+      "source_speaker": "upmc:jessica",
+      "in_rust_fixtures": true
+    },
+    {
+      "id": "piper-upmc-medium-pierre",
+      "backend": "piper",
+      "model": "piper_fr_fr_upmc_medium",
+      "speaker": 1,
+      "license": "CC-BY-SA-4.0 (UPMC Pierre / Jessica) ; affiné depuis en_US-lessac-medium (Blizzard 2013, licence de recherche)",
+      "split": "test",
+      "source_speaker": "upmc:pierre",
+      "in_rust_fixtures": false
+    }
+  ],
+  "excluded": [
+    {
+      "model": "fr_FR-siwis-low",
+      "license": "CC-BY-4.0 (SIWIS) ; affiné depuis en_US-ryan-low (CC-BY-NC-SA-4.0)",
+      "reason": "poids dérivés d'un jeu non commercial : pas d'entraînement ; même locutrice que Kokoro ff_siwis (entraînement) : pas de test non plus"
+    },
+    {
+      "model": "fr_FR-siwis-medium",
+      "license": "CC-BY-4.0 (SIWIS) ; affiné depuis en_US-lessac-medium (Blizzard 2013, recherche)",
+      "reason": "poids dérivés d'un jeu de recherche : pas d'entraînement ; même locutrice que Kokoro ff_siwis : pas de test"
+    },
+    {
+      "model": "fr_FR-tom-medium",
+      "license": "AGPL-3.0",
+      "reason": "licence AGPL de la voix : ni entraînement ni évaluation"
+    }
+  ],
+  "chatterbox": {
+    "enabled": false,
+    "model": "chatterbox_mtl",
+    "license": "MIT (Chatterbox) ; voix de référence Common Voice FR CC0-1.0",
+    "clone_from": "common_voice_fr",
+    "train_speakers": 200,
+    "test_speakers": 50
+  }
+}

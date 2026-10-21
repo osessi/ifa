@@ -1,0 +1,25 @@
+{
+  "$schema": "../gen/schemas/desktop-schema.json",
+  "identifier": "memory",
+  "description": "Memory window: reads and edits the memory through the core's unlock gate; export through the native save panel only.",
+  "windows": [
+    "memory"
+  ],
+  "permissions": [
+    "core:event:allow-listen",
+    "core:event:allow-unlisten",
+    "allow-memory-open",
+    "allow-memory-search",
+    "allow-memory-list",
+    "allow-memory-get",
+    "allow-memory-update",
+    "allow-memory-forget",
+    "allow-memory-pin",
+    "allow-memory-merges",
+    "allow-memory-merge",
+    "allow-memory-graph",
+    "allow-memory-stats",
+    "allow-memory-screen-time",
+    "allow-memory-export"
+  ]
+}
