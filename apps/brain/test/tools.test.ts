@@ -12,6 +12,7 @@ import {
   type ToolRegistry,
 } from '../src/tools/registry.js';
 import type { CoreClient, ToolCtx, ToolSpec } from '../src/tools/types.js';
+import { seededDaily } from './fakes/fakeDaily.js';
 import { useTempDir } from './helpers.js';
 
 const tmp = useTempDir();
@@ -78,6 +79,7 @@ function registry(
     now: () => NOW,
     timeZone: 'Africa/Porto-Novo',
     home: opts.home ?? tmp(),
+    daily: seededDaily(() => NOW.getTime(), 'Africa/Porto-Novo'),
   });
 }
 
@@ -105,6 +107,14 @@ const SAMPLES: Record<string, unknown> = {
   files_trash: { path: '/tmp/ifa-a/rapport.pdf' },
   media_control: { action: 'pause' },
   music_play: { query: 'Angélique Kidjo' },
+  reminder_change: { match: 'pain', action: 'snooze', minutes: 10 },
+  reminder_create: { text: 'Appeler le comptable', at: '2026-10-21T15:00' },
+  reminder_done: {},
+  reminder_list: {},
+  task_add: { title: 'Acheter du pain' },
+  task_done: { match: 'lait' },
+  task_list: {},
+  task_remove: { match: 'lait' },
   system_volume: { action: 'up' },
   time_now: {},
   weather_get: { place: 'Cotonou' },
@@ -139,7 +149,7 @@ describe('registry', () => {
 
     const schemas = reg.toJsonSchemas();
     expect(schemas.map((s) => s.name)).toEqual(names);
-    const allowed = new Set(['object', 'string', 'number', 'integer', 'boolean']);
+    const allowed = new Set(['object', 'array', 'string', 'number', 'integer', 'boolean']);
     const walk = (node: unknown): void => {
       if (node === null || typeof node !== 'object') return;
       const n = node as Record<string, unknown>;

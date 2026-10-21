@@ -1,5 +1,6 @@
 import { randomUUID } from 'node:crypto';
 import type { AgentEvent, AgentEventMessage } from '@ifa/protocol';
+import { cleanText } from '../daily/repo.js';
 import type { Db } from '../db/open.js';
 import { auditResult, type ResultStatus } from '../legba/audit.js';
 import type { ConfirmBroker } from '../legba/confirm.js';
@@ -27,7 +28,7 @@ import {
 } from '../models/types.js';
 import { recordUsage, capReached } from '../models/usage.js';
 import { renderToolOutput, settingsFromDb, toolErrorOf, type AnyToolSpec, type ToolRegistry } from '../tools/registry.js';
-import { DEFAULT_TOOL_TIMEOUT_MS, type SettingsReader } from '../tools/types.js';
+import { DEFAULT_TOOL_TIMEOUT_MS, UNTRUSTED_OUTPUT, type SettingsReader } from '../tools/types.js';
 import { appendMessage, openConversation, type StoredMessage, type Trigger } from './conversation.js';
 import {
   AGENT_ERRORS_FR,
@@ -75,6 +76,13 @@ const ESCALATE_DEF: ToolDef = {
     required: ['reason'],
   },
 };
+
+/** At most `max` UTF-16 units (the protocol's `.max`), never half a surrogate pair. */
+function clip(s: string, max: number): string {
+  if (s.length <= max) return s;
+  const high = s.charCodeAt(max - 1);
+  return s.slice(0, high >= 0xd800 && high <= 0xdbff ? max - 1 : max);
+}
 
 /**
  * Actions annulables (`agent.undo`), en mémoire seulement (perdues à la relance du cerveau),
@@ -543,8 +551,10 @@ export async function runTurn(turn: Turn, deps: LoopDeps): Promise<TurnResult> {
       audit('error', 'unknown_tool');
       return renderToolOutput({ output: 'trusted' }, { error: 'unknown_tool', message: TOOL_REFUSALS_FR.unknown_tool });
     }
+    // Panel feed label: brain-written template over the arguments, one plain line, shown as text only.
+    let summary: string | undefined;
     const toolEvent = (status: 'running' | 'ok' | 'error' | 'denied' | 'refused', undoable = false) =>
-      emit({ kind: 'tool', callId, tool: spec.name, status, undoable });
+      emit({ kind: 'tool', callId, tool: spec.name, status, undoable, ...(summary ? { summary } : {}) });
 
     // Appel mal formé (JSON illisible, entrée qui n'est pas un objet) : jamais exécuté.
     const parsed = call.invalid ? null : spec.input.safeParse(call.args);
@@ -557,6 +567,7 @@ export async function runTurn(turn: Turn, deps: LoopDeps): Promise<TurnResult> {
       return renderToolOutput(spec, { error: 'invalid_args', message: TOOL_REFUSALS_FR.invalid_args, issues });
     }
     const input: unknown = parsed.data;
+    summary = clip(cleanText(spec.summarize(input)), 200) || undefined;
 
     // A source the user refused is never read: hard stop, no confirmation possible.
     if (spec.source !== undefined && sourcePolicy(settings, spec.source) === 'refuse') {
@@ -596,26 +607,34 @@ export async function runTurn(turn: Turn, deps: LoopDeps): Promise<TurnResult> {
         audit('denied', 'source_refused');
         return renderToolOutput(spec, { error: 'source_refused', message: TOOL_REFUSALS_FR.source_refused });
       }
-      if (spec.output === 'untrusted') {
+      // A trusted tool may hand back stored text an earlier tainted turn wrote (ambiguity candidates).
+      const shown: Pick<AnyToolSpec, 'output' | 'source'> = isUntrustedOutput(output)
+        ? { output: 'untrusted', source: spec.source ?? 'ifa' }
+        : spec;
+      if (shown.output === 'untrusted') {
         const raw = JSON.stringify(output) ?? 'null';
         const patterns = detectSuspicious(raw, deps.registry.names());
-        reportSuspicious({ db, emit: deps.emit }, { turnId: turn.turnId, source: spec.source ?? 'tool', patterns });
+        reportSuspicious({ db, emit: deps.emit }, { turnId: turn.turnId, source: shown.source ?? 'tool', patterns });
         if (patterns.length > 0) taint.markSuspicious();
       }
-      taint.absorb(spec, sourceOverride);
+      taint.absorb(shown, sourceOverride);
       const undoable = typeof spec.undo === 'function';
       if (undoable) {
         deps.undo.remember(callId, (s) => spec.undo!(output, { turnId: turn.turnId, callId, signal: s }));
       }
       toolEvent('ok', undoable);
       audit('ok');
-      return renderToolOutput(spec, output);
+      return renderToolOutput(shown, output);
     } catch (e) {
       const err = toolErrorOf(e);
       toolEvent('error');
       audit(err.error === 'timeout' ? 'timeout' : 'error', err.error);
       return renderToolOutput(spec, err);
     }
+  }
+
+  function isUntrustedOutput(output: unknown): boolean {
+    return typeof output === 'object' && output !== null && Object.hasOwn(output, UNTRUSTED_OUTPUT);
   }
 
   /** `sourceOverride` a tool puts on its output object; anything else (or malformed) is ignored. */
@@ -640,7 +659,13 @@ export async function runTurn(turn: Turn, deps: LoopDeps): Promise<TurnResult> {
     timeout.catch(() => {});
     try {
       return await Promise.race([
-        spec.run(input, { turnId: turn.turnId, callId, signal: controller.signal, ...(approval ? { approval } : {}) }),
+        spec.run(input, {
+          turnId: turn.turnId,
+          callId,
+          signal: controller.signal,
+          speechUnsafe: taint.speechUnsafe,
+          ...(approval ? { approval } : {}),
+        }),
         timeout,
       ]);
     } finally {

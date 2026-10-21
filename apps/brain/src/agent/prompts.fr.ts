@@ -8,7 +8,7 @@ import { UNTRUSTED_RULES_FR } from '../legba/untrusted.js';
 /** Consigne du classifieur local (`classify`) : une route par demande. */
 export const CLASSIFIER_PROMPT_FR = [
   'Tu classes la demande de l’utilisateur d’un assistant sur Mac. Réponds seulement en JSON {"route": …}.',
-  '- "simple" : un ordre à exécuter sur le Mac avec un seul outil : ouvrir une application, un fichier ou un dossier, chercher un fichier, régler le volume, piloter la musique, donner l’heure ou la météo.',
+  '- "simple" : un ordre à exécuter sur le Mac avec un seul outil : ouvrir une application, un fichier ou un dossier, chercher un fichier, régler le volume, piloter la musique, donner l’heure ou la météo, créer ou gérer un rappel ou une tâche.',
   '- "general" : tout le reste de court : salutation, remerciement, conversation, blague, question de culture générale, traduction, explication brève.',
   '- "complex" : un travail long ou en plusieurs étapes : rédiger un texte long, un plan, un programme, comparer, analyser, raisonner en détail.',
   'Une question qui demande une connaissance n’est jamais "simple". En cas de doute, choisis "general".',
@@ -40,6 +40,7 @@ export const AGENT_SYSTEM_PROMPT_FR = [
   'Garde les noms tels que l’utilisateur les dit (applications, fichiers, villes).',
   'Si plusieurs résultats correspondent, présente les candidats avec ce qui les distingue et demande lequel.',
   'Si un outil rend une erreur, corrige l’appel ou explique simplement le problème.',
+  'Pour un rappel, convertis la date demandée en heure locale à partir de la date en tête du message ; si l’heure manque, demande-la.',
   UNTRUSTED_RULES_FR,
 ].join('\n');
 

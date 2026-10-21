@@ -24,6 +24,7 @@ import {
   listTasks,
   nextFireAt,
   purgeExpired,
+  restoreTask,
   startSession,
   updateReminder,
   updateTask,
@@ -111,6 +112,22 @@ describe('daily repo', () => {
     expect(deleteTask(db, late.id, T0 + 8)).toBe(false);
     expect(updateTask(db, late.id, { title: 'back' }, T0 + 9)).toBe(false);
     expect(listTasks(db, 'all', 10).map((t) => t.id)).toEqual([soon.id]);
+    expect(restoreTask(db, soon.id, 'open', T0 + 10)).toBe(false);
+    expect(restoreTask(db, late.id, 'done', T0 + 10)).toBe(true);
+    expect(getTask(db, late.id)).toMatchObject({ status: 'done', updatedAt: T0 + 10 });
+  });
+
+  it('speech_unsafe_is_sticky_on_update', () => {
+    fresh();
+    const t = insertTask(db, { title: 'Clean', createdBy: 'user' }, T0);
+    updateTask(db, t.id, { title: 'Renamed by a tainted turn', speechUnsafe: true }, T0 + 1);
+    expect(getTask(db, t.id)!.speechUnsafe).toBe(true);
+    updateTask(db, t.id, { title: 'Again', speechUnsafe: false }, T0 + 2);
+    expect(getTask(db, t.id)!.speechUnsafe).toBe(true);
+    const r = insertReminder(db, newReminder({ id: 'r1', title: 'Call', at: T0 + DAY, prealertMin: 0, channel: 'voice', createdBy: 'user' }, T0, TZ));
+    updateReminder(db, r.id, { title: 'Renamed', speechUnsafe: true });
+    updateReminder(db, r.id, { speechUnsafe: false });
+    expect(getReminder(db, r.id)!.speechUnsafe).toBe(true);
   });
 
   it('notices_rules_recaps_sessions', () => {

@@ -6,6 +6,8 @@ import { getSetting } from '../settings/store.js';
 import { appsOpenTool } from './apps.js';
 import { filesMoveTool, filesOpenTool, filesRevealTool, filesSearchTool, filesTrashTool } from './files.js';
 import { mediaControlTool, musicPlayTool } from './media.js';
+import { reminderChangeTool, reminderCreateTool, reminderDoneTool, reminderListTool } from './reminders.js';
+import { taskAddTool, taskDoneTool, taskListTool, taskRemoveTool } from './tasks.js';
 import { timeNowTool } from './time.js';
 import { ToolError, type SettingsReader, type ToolDeps, type ToolSpec } from './types.js';
 import { volumeTool } from './volume.js';
@@ -47,6 +49,14 @@ export function createRegistry(deps: ToolDeps): ToolRegistry {
     volumeTool(deps),
     mediaControlTool(deps),
     musicPlayTool(deps),
+    reminderCreateTool(deps),
+    reminderListTool(deps),
+    reminderChangeTool(deps),
+    reminderDoneTool(deps),
+    taskAddTool(deps),
+    taskListTool(deps),
+    taskDoneTool(deps),
+    taskRemoveTool(deps),
   ].sort((a, b) => (a.name < b.name ? -1 : a.name > b.name ? 1 : 0));
   const byName = new Map<string, AnyToolSpec>();
   for (const tool of tools) {

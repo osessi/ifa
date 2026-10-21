@@ -1,5 +1,7 @@
 import type { z } from 'zod';
 import type { Risk } from '@ifa/protocol';
+import type { ReminderAction, ReminderRow } from '../daily/reminders.js';
+import type { TaskRow } from '../daily/repo.js';
 import type { RpcServer } from '../rpc/server.js';
 
 export type { Risk };
@@ -17,6 +19,8 @@ export interface ToolCtx {
    * l'appel protégé du cœur, qui refuse sans lui.
    */
   approval?: string;
+  /** The turn holds content not cleared for speech: rows the tool creates must never be read aloud. */
+  speechUnsafe?: boolean;
 }
 
 /** Action du cœur décrite de façon structurée : le cœur en rédige lui-même l'invite. */
@@ -73,7 +77,49 @@ export interface ToolDeps {
   timeZone?: string;
   /** Dossier personnel pour développer `~` des chemins interdits ; défaut `os.homedir()`. */
   home?: string;
+  /** Reminders and tasks (`DailyService`); absent, their tools answer `unavailable`. */
+  daily?: DailyApi;
 }
+
+/** Reminders and tasks as the agent tools use them (implemented by `DailyService`). */
+export interface DailyApi {
+  /** Defaults (prealert, channel) come from the settings; throws RangeError on an invalid recurrence. */
+  createReminder(r: {
+    title: string;
+    at: number;
+    prealertMin?: number;
+    channel?: ReminderRow['channel'];
+    recurrence?: ReminderRow['recurrence'];
+    createdBy: 'user' | 'agent';
+    speechUnsafe: boolean;
+    turnId: string | null;
+    taskId?: string | null;
+  }): ReminderRow;
+  /** null if the reminder is unknown or already finished. */
+  actOnReminder(id: string, action: ReminderAction, by: 'user' | 'agent'): ReminderRow | null;
+  /** Writes back a row as it was before an action (undo); false if the id is unknown. */
+  restoreReminder(row: ReminderRow, by: 'user' | 'agent'): boolean;
+  listReminders(status: 'active' | 'done' | 'all', limit: number): ReminderRow[];
+  ringing(): ReminderRow[];
+  addTask(t: { title: string; notes?: string | null; dueAt?: number | null; createdBy: 'user' | 'agent'; speechUnsafe: boolean }): TaskRow;
+  /** `speechUnsafe`: the acting turn's flag; sticky once set (`repo.updateTask`). */
+  updateTask(
+    id: string,
+    patch: { title?: string; notes?: string | null; dueAt?: number | null; status?: 'open' | 'done'; speechUnsafe: boolean },
+    by: 'user' | 'agent',
+  ): boolean;
+  listTasks(status: 'open' | 'done' | 'all', limit: number): TaskRow[];
+  /** Soft delete. */
+  removeTask(id: string, by: 'user' | 'agent'): boolean;
+  /** Undoes `removeTask`, back to the status the task had. */
+  restoreTask(id: string, status: 'open' | 'done', by: 'user' | 'agent'): boolean;
+}
+
+/**
+ * Own key of an output that a trusted tool fills with stored text an earlier tainted turn may have written
+ * (ambiguity candidates): the loop renders and absorbs that output as untrusted, source `ifa`.
+ */
+export const UNTRUSTED_OUTPUT: unique symbol = Symbol('untrustedOutput');
 
 /** Erreur d'outil rendue au modèle telle quelle : `{error: code, message}` (français court). */
 export class ToolError extends Error {

@@ -12,7 +12,7 @@ import { RemoteError } from '../../src/rpc/server.js';
 import type { SecretEntry } from '../../src/secrets/store.js';
 import { setSetting } from '../../src/settings/store.js';
 import { createRegistry, settingsFromDb } from '../../src/tools/registry.js';
-import type { CoreClient } from '../../src/tools/types.js';
+import type { CoreClient, DailyApi } from '../../src/tools/types.js';
 import { KEY_A } from '../helpers.js';
 import type { FakeModel } from './fakeModel.js';
 
@@ -38,6 +38,7 @@ export interface HarnessOptions {
   core?: Record<string, (params: Record<string, unknown>) => unknown>;
   onConfirm?: (ev: ConfirmEvent, h: Harness) => ConfirmReply;
   now?: () => Date;
+  daily?: DailyApi;
 }
 
 export interface Harness {
@@ -134,6 +135,7 @@ export function agentHarness(opts: HarnessOptions): Harness {
     now,
     timeZone: 'Africa/Porto-Novo',
     home,
+    ...(opts.daily ? { daily: opts.daily } : {}),
   });
 
   const local = opts.local === undefined ? null : opts.local;

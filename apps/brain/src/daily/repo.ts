@@ -141,11 +141,15 @@ export function listReminders(db: Db, status: 'active' | 'done' | 'all', limit: 
   return reminderRows(db, db.raw.prepare(sql).all(limit) as ReminderDbRow[]);
 }
 
-/** Writes every column of `row` but `id` and `created_at`; false if the id is unknown. */
+/**
+ * Writes every column of `row` but `id` and `created_at`; false if the id is unknown. `speechUnsafe` is sticky:
+ * a patch can set it, never clear it (text an untrusted turn touched stays unspeakable).
+ */
 export function updateReminder(db: Db, id: string, patch: Partial<Omit<ReminderRow, 'id' | 'createdAt'>>): boolean {
   const current = getReminder(db, id);
   if (!current) return false;
-  const values = reminderValues({ ...current, ...patch, id, createdAt: current.createdAt });
+  const speechUnsafe = current.speechUnsafe || (patch.speechUnsafe ?? false);
+  const values = reminderValues({ ...current, ...patch, speechUnsafe, id, createdAt: current.createdAt });
   const cols = REMINDER_COLUMNS.slice(2);
   db.raw.prepare(`UPDATE reminders SET ${cols.map((c) => `${c} = ?`).join(', ')} WHERE id = ?`).run(...values.slice(2), id);
   return true;
@@ -245,11 +249,14 @@ export function listTasks(db: Db, status: 'open' | 'done' | 'all', limit: number
   ).map(toTask);
 }
 
-/** `done_at` follows the status; false if the task is unknown or deleted. */
+/**
+ * `done_at` follows the status; false if the task is unknown or deleted. `speechUnsafe` (the acting turn's flag) is
+ * sticky: once set it is never cleared.
+ */
 export function updateTask(
   db: Db,
   id: string,
-  patch: { title?: string; notes?: string | null; dueAt?: number | null; status?: 'open' | 'done' },
+  patch: { title?: string; notes?: string | null; dueAt?: number | null; status?: 'open' | 'done'; speechUnsafe?: boolean },
   nowMs: number,
 ): boolean {
   const t = getTask(db, id);
@@ -257,7 +264,9 @@ export function updateTask(
   const status = patch.status ?? t.status;
   const doneAt = status === 'done' ? (t.status === 'done' ? t.doneAt : nowMs) : null;
   db.raw
-    .prepare('UPDATE tasks SET title = ?, notes = ?, due_at = ?, status = ?, done_at = ?, updated_at = ? WHERE id = ?')
+    .prepare(
+      'UPDATE tasks SET title = ?, notes = ?, due_at = ?, status = ?, done_at = ?, updated_at = ?, speech_unsafe = (speech_unsafe OR ?) WHERE id = ?',
+    )
     .run(
       patch.title === undefined ? t.title : cleanText(patch.title),
       patch.notes === undefined ? t.notes : cleanOrNull(patch.notes),
@@ -265,6 +274,7 @@ export function updateTask(
       status,
       doneAt,
       nowMs,
+      b(patch.speechUnsafe ?? false),
       id,
     );
   return true;
@@ -273,6 +283,11 @@ export function updateTask(
 /** Soft delete; the row is purged after the retention. */
 export function deleteTask(db: Db, id: string, nowMs: number): boolean {
   return db.raw.prepare("UPDATE tasks SET status = 'deleted', updated_at = ? WHERE id = ? AND status != 'deleted'").run(nowMs, id).changes > 0;
+}
+
+/** Undoes `deleteTask`; false unless the task is deleted. */
+export function restoreTask(db: Db, id: string, status: 'open' | 'done', nowMs: number): boolean {
+  return db.raw.prepare("UPDATE tasks SET status = ?, updated_at = ? WHERE id = ? AND status = 'deleted'").run(status, nowMs, id).changes > 0;
 }
 
 // --- Notices -----------------------------------------------------------------
