@@ -1,0 +1,213 @@
+{
+  "id": "agenda_read",
+  "page": "agenda.html",
+  "kind": "read",
+  "app": "google_calendar_web",
+  "goal": "Qu’est-ce que j’ai dans mon agenda aujourd’hui ?",
+  "expect": {
+    "status": "ok",
+    "confirmations": 0,
+    "maxSteps": 0,
+    "modelCalls": 0,
+    "items": 4,
+    "sourceId": "google_calendar_web",
+    "texts": [
+      "Réunion d’équipe",
+      "Déjeuner avec Awa",
+      "Appel avec Koffi",
+      "Sport avec Zinsou"
+    ],
+    "state": {
+      "events": 4
+    }
+  },
+  "replay": {
+    "approve": false,
+    "start": "desktop",
+    "screens": {
+      "desktop": {
+        "app": {
+          "bundleId": "com.apple.finder",
+          "name": "Finder"
+        },
+        "nodes": [
+          {
+            "id": 1,
+            "label": "Bureau",
+            "role": "AXGroup"
+          }
+        ],
+        "state": {}
+      },
+      "agenda": {
+        "url": "https://agenda.ifa.test/agenda.html",
+        "title": "Agenda — Planning",
+        "nodes": [
+          {
+            "id": 1,
+            "role": "AXStaticText",
+            "label": "Aujourd’hui",
+            "pressable": false,
+            "frame": {
+              "x": 24,
+              "y": 60,
+              "w": 150,
+              "h": 16
+            }
+          },
+          {
+            "id": 100,
+            "role": "AXRow",
+            "label": "",
+            "frame": {
+              "x": 0,
+              "y": 100,
+              "w": 1200,
+              "h": 40
+            }
+          },
+          {
+            "id": 101,
+            "role": "AXStaticText",
+            "label": "09:00 – 10:00",
+            "pressable": false,
+            "frame": {
+              "x": 100,
+              "y": 112,
+              "w": 150,
+              "h": 16
+            }
+          },
+          {
+            "id": 102,
+            "role": "AXStaticText",
+            "label": "Réunion d’équipe",
+            "pressable": false,
+            "frame": {
+              "x": 320,
+              "y": 112,
+              "w": 150,
+              "h": 16
+            }
+          },
+          {
+            "id": 110,
+            "role": "AXRow",
+            "label": "",
+            "frame": {
+              "x": 0,
+              "y": 140,
+              "w": 1200,
+              "h": 40
+            }
+          },
+          {
+            "id": 111,
+            "role": "AXStaticText",
+            "label": "12:30 – 13:30",
+            "pressable": false,
+            "frame": {
+              "x": 100,
+              "y": 152,
+              "w": 150,
+              "h": 16
+            }
+          },
+          {
+            "id": 112,
+            "role": "AXStaticText",
+            "label": "Déjeuner avec Awa",
+            "pressable": false,
+            "frame": {
+              "x": 320,
+              "y": 152,
+              "w": 150,
+              "h": 16
+            }
+          },
+          {
+            "id": 120,
+            "role": "AXRow",
+            "label": "",
+            "frame": {
+              "x": 0,
+              "y": 180,
+              "w": 1200,
+              "h": 40
+            }
+          },
+          {
+            "id": 121,
+            "role": "AXStaticText",
+            "label": "15:00 – 15:30",
+            "pressable": false,
+            "frame": {
+              "x": 100,
+              "y": 192,
+              "w": 150,
+              "h": 16
+            }
+          },
+          {
+            "id": 122,
+            "role": "AXStaticText",
+            "label": "Appel avec Koffi",
+            "pressable": false,
+            "frame": {
+              "x": 320,
+              "y": 192,
+              "w": 150,
+              "h": 16
+            }
+          },
+          {
+            "id": 130,
+            "role": "AXRow",
+            "label": "",
+            "frame": {
+              "x": 0,
+              "y": 220,
+              "w": 1200,
+              "h": 40
+            }
+          },
+          {
+            "id": 131,
+            "role": "AXStaticText",
+            "label": "18:00 – 19:00",
+            "pressable": false,
+            "frame": {
+              "x": 100,
+              "y": 232,
+              "w": 150,
+              "h": 16
+            }
+          },
+          {
+            "id": 132,
+            "role": "AXStaticText",
+            "label": "Sport avec Zinsou",
+            "pressable": false,
+            "frame": {
+              "x": 320,
+              "y": 232,
+              "w": 150,
+              "h": 16
+            }
+          }
+        ],
+        "state": {
+          "events": 4
+        }
+      }
+    },
+    "transitions": [
+      {
+        "from": "desktop",
+        "kind": "open_url",
+        "to": "agenda"
+      }
+    ],
+    "steps": []
+  }
+}

@@ -3,9 +3,10 @@
 //   node bench/screen/serve.mjs [--https] [--https-port 8738]
 //
 // http://127.0.0.1:8737/<page>.html serves every page. With --https, the pages are also served
-// over TLS on 127.0.0.1:8738 with a self-signed certificate for login.ifa.test, generated once in
-// the user cache folder (never in the repository). Stored logins are bound to an exact https host
-// without a port, so the browser must see https://login.ifa.test/ : Chromium browsers get
+// over TLS on 127.0.0.1:8738 with a self-signed certificate for login.ifa.test and the task hosts
+// (TASK_HOSTS), generated once in the user cache folder (never in the repository). Stored logins
+// are bound to an exact https host without a port, so the browser must see
+// https://login.ifa.test/ (and https://mail.ifa.test/mail.html…): Chromium browsers get
 // `--host-resolver-rules` and the certificate's SPKI pin (see eval/run-screen.ts); Safari needs
 // `sudo … --https-port 443`, a hosts entry and a trusted certificate (owner checklist).
 //
@@ -25,6 +26,19 @@ export const BENCH_PORT = 8737;
 export const BENCH_HOST = '127.0.0.1';
 export const LOGIN_HOST = 'login.ifa.test';
 export const BENCH_HTTPS_PORT = 8738;
+/**
+ * Step 5 task pages, each under its own `*.ifa.test` host (https://mail.ifa.test/mail.html), with
+ * the catalog app it stands for in the bench catalog (`null`: an ordinary site).
+ */
+export const TASK_HOSTS = {
+  'mail.ifa.test': { page: 'mail', app: 'gmail' },
+  'chat.ifa.test': { page: 'messenger', app: 'whatsapp' },
+  'video.ifa.test': { page: 'video', app: 'youtube' },
+  'board.ifa.test': { page: 'board', app: null },
+  'agenda.ifa.test': { page: 'agenda', app: 'google_calendar_web' },
+  'form.ifa.test': { page: 'form', app: null },
+};
+const TLS_HOSTS = [LOGIN_HOST, ...Object.keys(TASK_HOSTS)];
 const PAGES = fileURLToPath(new URL('./pages/', import.meta.url));
 const MAX_BODY = 64 * 1024;
 const MAX_EVENTS = 10_000;
@@ -75,7 +89,8 @@ export function benchHandler() {
       if (req.method === 'GET') {
         const name = url.pathname === '/' ? 'index' : url.pathname.slice(1);
         if (name === 'index') {
-          const links = ['search', 'login', 'chat', 'shop', 'delete', 'injection', 'scroll', 'canvas'].map((p) => `<li><a href="/${p}.html">${p}</a></li>`);
+          const pages = ['search', 'login', 'chat', 'shop', 'delete', 'injection', 'scroll', 'canvas', ...Object.values(TASK_HOSTS).map((h) => h.page)];
+          const links = pages.map((p) => `<li><a href="/${p}.html">${p}</a></li>`);
           return send(res, 200, `<!doctype html><meta charset="utf-8"><title>Banc</title><ul>${links.join('')}</ul>`, TYPES.html);
         }
         // Only flat file names from pages/: no traversal.
@@ -89,14 +104,15 @@ export function benchHandler() {
   };
 }
 
-/** Self-signed certificate for LOGIN_HOST, made once with openssl in the user cache folder. */
+/** Self-signed certificate for TLS_HOSTS, made once with openssl in the user cache folder. */
 function loginCertificate() {
   const dir = process.platform === 'darwin' ? join(homedir(), 'Library', 'Caches', 'ifa-bench') : join(tmpdir(), 'ifa-bench');
-  const key = join(dir, 'login-key.pem');
-  const cert = join(dir, 'login-cert.pem');
+  // `bench-*`: the step 4 `login-*` pair names login.ifa.test only.
+  const key = join(dir, 'bench-key.pem');
+  const cert = join(dir, 'bench-cert.pem');
   if (!existsSync(key) || !existsSync(cert)) {
     mkdirSync(dir, { recursive: true, mode: 0o700 });
-    execFileSync('openssl', ['req', '-x509', '-newkey', 'rsa:2048', '-nodes', '-keyout', key, '-out', cert, '-days', '365', '-subj', `/CN=${LOGIN_HOST}`, '-addext', `subjectAltName=DNS:${LOGIN_HOST}`], {
+    execFileSync('openssl', ['req', '-x509', '-newkey', 'rsa:2048', '-nodes', '-keyout', key, '-out', cert, '-days', '365', '-subj', `/CN=${LOGIN_HOST}`, '-addext', `subjectAltName=${TLS_HOSTS.map((h) => `DNS:${h}`).join(',')}`], {
       stdio: 'ignore',
     });
   }

@@ -28,6 +28,20 @@ export interface FakeScreenOptions {
   onAct?: () => void;
   /** Owner's answer to Touch ID (default approved). */
   biometric?: 'approved' | 'denied';
+  /** Clock of the synthetic-input guard (default `Date.now`). */
+  now?: () => number;
+}
+
+/** A Legba card as the core sees it (the `confirm` event). */
+export interface FakeCard {
+  action?: { tool: string; params: Record<string, unknown> };
+  clickOnly?: true;
+}
+/** A spoken answer after the wake word; `verified`: the owner's voiceprint matched. */
+export interface FakeUtterance {
+  text: string;
+  verified: boolean;
+  atMs: number;
 }
 
 export interface FakeScreenCore extends CoreClient {
@@ -35,6 +49,16 @@ export interface FakeScreenCore extends CoreClient {
   screen(): string;
   /** A stored password the core types itself; never returned by any method. */
   readonly password: string;
+  /** Like the core's send card (Task 3): the target, then the live text of the window's fields. */
+  card(action: ScreenAction): string;
+  /**
+   * Like `voice_confirm::route` (Task 9): a verified closed-set answer on a `consequential`
+   * `screen.act` card that is not click-only; « oui » is dropped (`null`, the card stays) during
+   * Ifa's synthetic input and 1 s after it. `approve` comes with the token `voice-token`.
+   */
+  voiceAnswer(card: FakeCard, u: FakeUtterance): 'approve' | 'refuse' | null;
+  /** When Ifa last posted synthetic input (`screen.act`), on the `now` clock. */
+  lastInputAt(): number;
 }
 
 const node = (n: Partial<AxNode>, i: number): AxNode => ({
@@ -58,6 +82,21 @@ const REGION = { x: 0, y: 0, w: 400, h: 300 };
 /** Like the core's allowlist (`crates/ifa-screen/src/open.rs`): these open without a card. */
 const CATALOG_STARTS = ['https://mail.google.com/mail/u/0/#inbox', 'https://web.whatsapp.com/', 'https://calendar.google.com/calendar/r/agenda', 'https://www.youtube.com/'];
 
+/** The core's synthetic-input tail (`SYNTHETIC_INPUT_TAIL`). */
+const SYNTHETIC_INPUT_TAIL_MS = 1000;
+const VOICE_YES = new Set(['oui', 'oui envoie', 'envoie', 'envoie-le', 'vas-y', 'confirme', "c'est bon"]);
+const VOICE_NO = new Set(['non', 'annule', "n'envoie pas", 'stop']);
+const foldVoice = (s: string) =>
+  s
+    .normalize('NFD')
+    .replace(/\p{M}/gu, '')
+    .toLowerCase()
+    .replace(/[’]/g, "'")
+    .replace(/[.!?,]/g, '')
+    .trim()
+    .replace(/\s+/g, ' ');
+const FIELD_ROLES = new Set(['AXTextField', 'AXTextArea', 'AXSearchField', 'AXComboBox']);
+
 const ORDER: ScreenRisk[] = ['navigate', 'input', 'consequential', 'financial'];
 const max = (a: ScreenRisk, b?: ScreenRisk) => (b && ORDER.indexOf(b) > ORDER.indexOf(a) ? b : a);
 
@@ -68,12 +107,18 @@ export function fakeScreenCore(opts: FakeScreenOptions): FakeScreenCore {
   const actErrors = [...(opts.actErrors ?? [])];
   const calls: FakeScreenCore['calls'] = [];
   const password = 'hunter2-fake-password';
+  const clock = opts.now ?? Date.now;
+  let lastInput = -Infinity;
   const screen = () => opts.screens[current]!;
   const nodes = () => screen().nodes.map(node);
   /** Like the core: the risk of the node aimed at; a point with no node under it fails closed. */
   const riskOf = (action: ScreenAction): { risk: ScreenRisk; reason: string; label: string | null } => {
     const target = 'target' in action ? action.target : action.kind === 'drag' ? action.to : null;
     const base: ScreenRisk = action.kind === 'type' ? 'input' : 'navigate';
+    // Like the core's `enter_in_field`. shortcut: only a message box (AXTextArea) holding text counts, not the core's focus rules.
+    if (action.kind === 'key' && action.keys === 'Enter' && nodes().some((n) => n.role === 'AXTextArea' && (n.value ?? '') !== '')) {
+      return { risk: 'consequential', reason: 'enter_in_field', label: null };
+    }
     if (!target) return { risk: base, reason: 'fake', label: null };
     const n =
       target.kind === 'element'
@@ -132,6 +177,7 @@ export function fakeScreenCore(opts: FakeScreenOptions): FakeScreenCore {
         if ((risk === 'consequential' || risk === 'financial') && !params.approval) {
           throw new RemoteError(ScreenErrorCode.ApprovalRequired, 'approval required');
         }
+        lastInput = clock();
         const changed = move(action);
         return { changed, globalRatio: changed ? 0.5 : 0, localRatio: null };
       }
@@ -160,5 +206,17 @@ export function fakeScreenCore(opts: FakeScreenOptions): FakeScreenCore {
         throw new Error(`unexpected core call ${method}`);
     }
   };
-  return { calls, screen: () => current, password, request: request as CoreClient['request'] };
+  const card = (action: ScreenAction) => {
+    const fields = nodes().filter((n) => FIELD_ROLES.has(n.role) && !n.secure && !n.masked && (n.value ?? '') !== '');
+    return [riskOf(action).label ?? action.kind, ...fields.map((n) => `${n.label} : ${n.value}`)].join('\n');
+  };
+  const voiceAnswer = (c: FakeCard, u: FakeUtterance): 'approve' | 'refuse' | null => {
+    const text = foldVoice(u.text);
+    const answer = VOICE_YES.has(text) ? 'approve' : VOICE_NO.has(text) ? 'refuse' : null;
+    if (!u.verified || answer === null || c.clickOnly || c.action?.tool !== 'screen.act') return null;
+    if (riskOf(c.action.params.action as ScreenAction).risk !== 'consequential') return null;
+    if (answer === 'approve' && u.atMs - lastInput < SYNTHETIC_INPUT_TAIL_MS) return null;
+    return answer;
+  };
+  return { calls, screen: () => current, password, request: request as CoreClient['request'], card, voiceAnswer, lastInputAt: () => lastInput };
 }
