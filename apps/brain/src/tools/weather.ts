@@ -19,8 +19,8 @@ const input = z.object({
 type Input = z.infer<typeof input>;
 
 export interface Weather {
+  /** The place the user asked for (or `user.home_city`), never the geocoder's text. */
   place: string;
-  country?: string;
   day: string;
   min: number | null;
   max: number | null;
@@ -35,18 +35,12 @@ const geocodeSchema = z.object({
   results: z
     .array(
       z.object({
-        name: z.string(),
         latitude: z.number(),
         longitude: z.number(),
-        country: z.string().optional(),
       }),
     )
     .optional(),
 });
-
-/** Place names that may be read aloud (weather is speech-safe): letters, spaces, ' ’ . - only. */
-const PLACE_NAME = /^[\p{L}\p{M} '’.-]{1,40}$/u;
-const validName = (name: string | undefined) => (name !== undefined && PLACE_NAME.test(name) ? name : undefined);
 
 const series = z.array(z.number().nullable());
 const forecastSchema = z.object({
@@ -136,11 +130,9 @@ export function weatherTool(deps: ToolDeps): ToolSpec<Input, Weather> {
         throw new ToolError('day_out_of_range', 'Prévision disponible pour les 7 prochains jours seulement.');
       }
       const at = (s: (number | null)[]) => s[index] ?? null;
-      const country = validName(hit.country);
       const out: Weather = {
-        // The geocoder's text is external: anything but a plain name gives way to the requested place.
-        place: validName(hit.name) ?? place,
-        ...(country ? { country } : {}),
+        // Weather is read aloud: the model only gets numbers, Ifa's labels and the requested place.
+        place,
         day: date,
         min: at(daily.temperature_2m_min),
         max: at(daily.temperature_2m_max),

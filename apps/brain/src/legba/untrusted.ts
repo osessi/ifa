@@ -135,7 +135,8 @@ export const UNTRUSTED_RULES_FR =
 
 /**
  * Untrusted sources whose content may still be read aloud: weather is numbers mapped to Ifa's own
- * labels, plus place and country names that pass `weather.ts`'s plain-name check. Re-exported by `legba/speech.ts`; defined here so this module never imports it (prompts.fr cycle).
+ * labels, and the place the user asked for (never the geocoder's name, `weather.ts`). Re-exported
+ * by `legba/speech.ts`; defined here so this module never imports it (prompts.fr cycle).
  */
 export const SPEECH_SAFE_SOURCES: readonly string[] = ['weather'];
 
