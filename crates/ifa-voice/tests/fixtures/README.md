@@ -14,6 +14,27 @@ Génération : `scripts/gen-voice-fixtures.py` (voir `scripts/gen-voice-fixtures
 | `owner_*.wav`, `ifa_speech_ref.wav` | Kokoro v1.0, voix `ff_siwis` | **CC BY 4.0** (données de la voix) ; poids du modèle Apache-2.0 |
 | `other_*.wav` | Piper, voix `fr_FR-upmc-medium` | **CC BY-SA 4.0** |
 | `noise_fan_10s.wav`, `silence_5s.wav` | calculés par le script (bruit brun et rose, ronflement 50 Hz ; silence) | aucun droit tiers |
+| `oww_golden_owner_ifa_cmd_1.json`, `oww_tiny_scores_owner_ifa_cmd_1.json` | derived from `owner_ifa_cmd_1.wav` by `scripts/gen-oww-fixtures.py` | same as `owner_ifa_cmd_1.wav` |
+| `oww_tiny_classifier.onnx` | `scripts/gen-oww-fixtures.py` (seeded random weights) | no third-party rights |
+
+## openWakeWord parity fixtures
+
+Reference outputs of the Python pipeline (`tools/wakeword`), checked by the `#[ignore]` tests
+of `tests/wake.rs` (`embedder_matches_python_golden`, `oww_wake_matches_python_scores`):
+
+- `oww_golden_owner_ifa_cmd_1.json`: streamed embeddings of `owner_ifa_cmd_1.wav` and the
+  primed window (`python -m ifa_ww golden`), computed with openWakeWord v0.5.1's
+  `melspectrogram.onnx` and `embedding_model.onnx` (SHA-256 pinned in `scripts/models.json`);
+- `oww_tiny_classifier.onnx` (19 KB): a `WakeNet(layer_dim=3, n_blocks=0)` with seeded random
+  weights, exported like the real models (input `[1, 16, 96]`, output `[1, 1]`); it detects
+  nothing meaningful and only serves parity tests;
+- `oww_tiny_scores_owner_ifa_cmd_1.json`: that classifier's per-chunk scores over the stream
+  (primed window, 5 warm-up scores at 0).
+
+Regenerate them (only needed when the feature semantics change) with:
+
+    cd tools/wakeword && uv run --extra train python ../../scripts/gen-oww-fixtures.py \
+        --models <folder with the two feature models>
 
 ## Attribution
 

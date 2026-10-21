@@ -37,6 +37,8 @@ objc2-avf-audio = { version = "0.3.2", default-features = false, features = ["st
 [dev-dependencies]
 # getrusage : mesure du processeur au repos (tests/engine.rs).
 libc = "0.2"
+# Reads the openWakeWord parity fixtures (tests/wake.rs).
+serde_json = "1.0.154"
 
 # Le lanceur de tests/tts.rs fait tourner la boucle principale (où les tampons sont livrés).
 [target.'cfg(target_os = "macos")'.dev-dependencies]
