@@ -105,6 +105,8 @@ export const localLibraryEntrySchema = z.object({
   fits: z.boolean(),
   installed: z.boolean(),
   download: localDownloadProgressSchema.nullable(),
+  /** Model family; absent means `llm`. */
+  group: z.enum(['llm', 'embedding']).optional(),
 });
 export type LocalLibraryEntry = z.infer<typeof localLibraryEntrySchema>;
 

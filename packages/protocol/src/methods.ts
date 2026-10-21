@@ -7,6 +7,26 @@ import {
   localLibraryEntrySchema,
   tierIdSchema,
 } from './models.js';
+import {
+  activitySessionSchema,
+  episodeRecordSchema,
+  entityRecordSchema,
+  factRecordSchema,
+  forgetReportSchema,
+  forgetTargetSchema,
+  graphEdgeSchema,
+  graphNodeSchema,
+  memoryChangedSchema,
+  memoryGraphParamsSchema,
+  memoryHitSchema,
+  memoryItemKindSchema,
+  memoryListParamsSchema,
+  memoryRecordSchema,
+  memorySearchParamsSchema,
+  memoryStatsSchema,
+  memoryUpdateParamsSchema,
+  mergeCandidateSchema,
+} from './memory.js';
 
 const noParams = z.object({}).strict().optional();
 
@@ -133,12 +153,91 @@ export const methods = {
       .strict(),
     result: z.null(),
   },
+  // Memory (step 7). Lists are paginated: one message stays under 1 MB.
+  'memory.search': {
+    params: memorySearchParamsSchema,
+    result: z.object({
+      hits: z.array(memoryHitSchema),
+      range: z.object({ from: z.number().int(), to: z.number().int() }).nullable(),
+      mode: z.enum(['hybrid', 'fts_only']),
+    }),
+  },
+  'memory.list': {
+    params: memoryListParamsSchema,
+    result: z.object({ items: z.array(memoryRecordSchema), next: z.string().nullable() }),
+  },
+  'memory.get': {
+    params: z.object({ kind: memoryItemKindSchema, id: z.string().min(1).max(200) }).strict(),
+    result: z.object({
+      record: memoryRecordSchema,
+      facts: z.array(factRecordSchema),
+      episodes: z.array(episodeRecordSchema),
+      entities: z.array(entityRecordSchema),
+    }),
+  },
+  'memory.update': {
+    params: memoryUpdateParamsSchema,
+    result: z.object({ ok: z.literal(true) }),
+  },
+  /** Immediate hard delete (the unlocked memory window); the agent tool goes through undo. */
+  'memory.forget': {
+    params: z.object({ targets: z.array(forgetTargetSchema).min(1).max(500) }).strict(),
+    result: forgetReportSchema,
+  },
+  'memory.pin': {
+    params: z
+      .object({ kind: memoryItemKindSchema, id: z.string().min(1).max(200), pinned: z.boolean() })
+      .strict(),
+    result: z.object({ ok: z.boolean() }),
+  },
+  'memory.merges': {
+    params: noParams,
+    result: z.object({ candidates: z.array(mergeCandidateSchema) }),
+  },
+  'memory.merge': {
+    params: z
+      .object({
+        candidateId: z.number().int(),
+        decision: z.enum(['merge', 'reject']),
+        keep: z.enum(['a', 'b']).optional(),
+      })
+      .strict(),
+    result: z.object({ ok: z.boolean() }),
+  },
+  'memory.export': {
+    params: z.object({ path: z.string().min(1).max(4096), includeActivity: z.boolean() }).strict(),
+    result: z.object({
+      counts: z.object({
+        episodes: z.number().int().nonnegative(),
+        facts: z.number().int().nonnegative(),
+        entities: z.number().int().nonnegative(),
+        summaries: z.number().int().nonnegative(),
+        activity: z.number().int().nonnegative(),
+      }),
+    }),
+  },
+  'memory.graph': {
+    params: memoryGraphParamsSchema,
+    result: z.object({
+      nodes: z.array(graphNodeSchema),
+      edges: z.array(graphEdgeSchema),
+      next: z.string().nullable(),
+    }),
+  },
+  'memory.stats': {
+    params: noParams,
+    result: memoryStatsSchema,
+  },
 } as const;
 
 /** Notifications du cœur vers le cerveau (sans réponse). */
 export const notifications = {
   'secrets.changed': {
     params: z.object({ name: z.string().min(1) }),
+  },
+  /** Closed app/window sessions from the core's activity tracker (local-only data). */
+  'activity.sessions': {
+    params: z.object({ sessions: z.array(activitySessionSchema).min(1).max(100) }).strict(),
   },
 } as const;
 
@@ -160,6 +259,10 @@ export const brainNotifications = {
   /** Avancement d'un téléchargement de modèle local (relayé à l'interface). */
   'models.local.progress': {
     params: localDownloadProgressSchema,
+  },
+  /** Memory items changed (step 8 refreshes the graph). */
+  'memory.changed': {
+    params: memoryChangedSchema,
   },
 } as const;
 
