@@ -17,6 +17,7 @@ import {
   graphEdgeSchema,
   graphNodeSchema,
   memoryChangedSchema,
+  memoryPressureSchema,
   memoryGraphParamsSchema,
   memoryHitSchema,
   memoryItemKindSchema,
@@ -263,6 +264,10 @@ export const brainNotifications = {
   /** Memory items changed (step 8 refreshes the graph). */
   'memory.changed': {
     params: memoryChangedSchema,
+  },
+  /** Storage is short: the owner is asked to free space (numbers only, text from i18n). */
+  'memory.pressure': {
+    params: memoryPressureSchema,
   },
 } as const;
 

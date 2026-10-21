@@ -16,6 +16,12 @@ export interface MemorySettings {
   activityEnabled: boolean;
   activityRetentionDays: number;
   language: string;
+  /** Storage pressure (owner decision): under this much free disk, the owner is told to free space. */
+  pressureMinFreeGb: number;
+  /** Memory database budget; `null`: none. */
+  pressureMaxDbMb: number | null;
+  /** Extreme case only: old episodes may be condensed once the owner has been told. */
+  pressureCondense: boolean;
 }
 
 const int = (min: number, max: number) => z.number().int().min(min).max(max);
@@ -40,5 +46,8 @@ export function readMemorySettings(settings: SettingsReader): MemorySettings {
     activityEnabled: pick('activity.enabled', z.boolean(), true),
     activityRetentionDays: pick('activity.retention_days', int(7, 3650), 90),
     language: pick('user.language', z.string().regex(/^[a-z]{2,3}(-[A-Za-z0-9]{2,8})?$/), 'fr'),
+    pressureMinFreeGb: pick('memory.pressure.min_free_gb', int(1, 1000), 5),
+    pressureMaxDbMb: pick('memory.pressure.max_db_mb', int(100, 10_000_000).nullable(), null),
+    pressureCondense: pick('memory.pressure.condense', z.boolean(), true),
   };
 }

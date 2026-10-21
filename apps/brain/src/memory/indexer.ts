@@ -52,13 +52,13 @@ function mean(pieces: string[], vectors: (Float32Array | null)[], dim: number): 
 
 /**
  * Embeds pending documents in one pass, oldest first, `batch` documents at a time; stops between
- * batches when `signal` aborts. A blank document is marked done with no vector (FTS still finds it).
+ * batches when `signal` aborts or once `limit` documents were looked at. A blank document is marked done with no vector (FTS still finds it).
  * A document changed, deleted or forgotten while it was being embedded is left as it is now; a
  * model change during the pass stops it with nothing written.
  */
 export async function indexPending(
   deps: { db: Db; store: MemoryStore; index: VectorIndex; embedder: Embedder },
-  opts: { batch?: number; signal?: AbortSignal },
+  opts: { batch?: number; signal?: AbortSignal; limit?: number },
 ): Promise<{ embedded: number; remaining: number }> {
   const { db, index, embedder } = deps;
   const batch = opts.batch ?? 32;
@@ -69,8 +69,11 @@ export async function indexPending(
   const done = db.raw.prepare("UPDATE memory_docs SET embed_state = 'done' WHERE id = ?");
   let embedded = 0;
   let after = { ts: -Infinity, id: 0 };
-  while (!opts.signal?.aborted) {
-    const docs = next.all(after.ts, after.id, batch) as PendingDoc[];
+  let seen = 0;
+  const limit = opts.limit ?? Infinity;
+  while (!opts.signal?.aborted && seen < limit) {
+    const docs = next.all(after.ts, after.id, Math.min(batch, limit - seen)) as PendingDoc[];
+    seen += docs.length;
     if (docs.length === 0) break;
     after = docs[docs.length - 1]!;
     const pieces = docs.map((d) => chunks(d.text));

@@ -1,0 +1,514 @@
+import { statSync } from 'node:fs';
+import { statfs } from 'node:fs/promises';
+import { dirname } from 'node:path';
+import type { MemoryChanged, MemoryItemKind, MemoryPressure } from '@ifa/protocol';
+import type { Db } from '../db/open.js';
+import { loadLocalOnlySources } from '../legba/untrusted.js';
+import { log } from '../log.js';
+import { getSetting, setSetting } from '../settings/store.js';
+import type { SettingsReader } from '../tools/types.js';
+import { pruneActivity } from './activity.js';
+import { captureTurn, type CapturedTurn, type MemoryHooks } from './capture.js';
+import type { Embedder } from './embedding/embedder.js';
+import { detectMergeCandidates } from './entities.js';
+import { extractEpisode } from './extract.js';
+import { compactDecayed, nextPurgeAt, purgeDue, type ForgetCtx } from './forget.js';
+import { indexPending } from './indexer.js';
+import type { MemoryModelEnv } from './models.js';
+import { readMemorySettings, type MemorySettings } from './settings.js';
+import type { MemoryStore } from './store.js';
+import {
+  CONDENSE_FLOOR_CHARS,
+  condense,
+  dayKey,
+  generateDaily,
+  generateWeekly,
+  missingPeriods,
+  nextSummaryAt,
+  type SummaryDeps,
+} from './summaries.js';
+import type { VectorIndex } from './vectors.js';
+
+export interface WorkerDeps {
+  db: Db;
+  store: MemoryStore;
+  index: VectorIndex;
+  embedder: Embedder | null;
+  env: MemoryModelEnv;
+  settings: SettingsReader;
+  power: () => Promise<{ onBattery: boolean; profile: 'auto' | 'reactive' | 'ultralight' }>;
+  now: () => number;
+  timeZone: string;
+  emitChanged: (c: MemoryChanged) => void;
+  /** Tells the owner storage is short (voice + panel, wired by the memory service). */
+  notifyPressure: (p: MemoryPressure) => void;
+  /** Free bytes on the database's volume (tests); default `statfs`. */
+  freeDisk?: () => Promise<number>;
+}
+
+type TimerName = 'summary' | 'purge' | 'kick' | 'resume' | 'battery';
+type KickReason = 'episode' | 'local_ready' | 'settings' | 'start' | 'forget';
+
+const KICK_DEBOUNCE_MS = 20_000;
+const RESUME_MS = 5_000;
+const START_DELAY_MS = 60_000;
+const BATTERY_RECHECK_MS = 15 * 60_000;
+const EMIT_MIN_MS = 1_000;
+const MAX_IDS = 500;
+const EXTRACT_PER_PASS = 5;
+const INDEX_BATCH = 32;
+const INDEX_PER_PASS = 200;
+const HISTORY_DAYS = 90;
+/** A summary period or an episode to condense that keeps failing is left alone after this many tries (a day, for periods). */
+const MAX_RETRIES = 3;
+const CONDENSE_PER_PASS = 5;
+/** The owner gets this long to free space before old episodes are condensed... */
+const CONDENSE_AFTER_MS = 24 * 3_600_000;
+/** ...unless the disk is this close to full. */
+const EXTREME_FREE_BYTES = 1024 ** 3;
+/** Disk pressure: once the database holds this much free room, memory keeps learning without growing its file. */
+const RESERVE_BYTES = 64 * 1024 ** 2;
+
+const yieldTick = () => new Promise<void>((r) => setImmediate(r));
+const errName = (e: unknown) => (e instanceof Error ? e.name : 'error');
+
+/**
+ * Zangbeto: memory's background work, one pass at a time, never during a turn. A pass purges forgets whose grace
+ * has ended, extracts episodes, embeds documents, writes missing summaries, keeps the daily storage history and,
+ * only when storage is short, tells the owner and in the extreme case condenses old episodes.
+ */
+export class MemoryWorker implements MemoryHooks {
+  private readonly timers = new Map<TimerName, NodeJS.Timeout>();
+  private controller: AbortController | null = null;
+  private running: Promise<void> | null = null;
+  private busy = false;
+  private wanted = false;
+  private stopped = false;
+  private lastDaily: string | null = null;
+  private retriesDay: string | null = null;
+  private changes = { kinds: new Set<MemoryItemKind>(), upserted: new Set<string>(), full: false };
+  private lastEmit = -Infinity;
+  private emitTimer: NodeJS.Timeout | null = null;
+  /** Periods (`day:…`, `week:…`) that keep failing or have nothing to say, and episodes that keep refusing to condense. */
+  private readonly retries = new Map<string, number>();
+  private readonly condenseTries = new Map<string, number>();
+  // shortcut: kept in memory, so a restart tells the owner again and waits again before condensing; persist if that bothers.
+  private pressure: { since: number; notifiedDay: string; condensing: boolean } | null = null;
+
+  constructor(private readonly deps: WorkerDeps) {}
+
+  start(): void {
+    this.stopped = false;
+    this.arm('kick', START_DELAY_MS, () => this.requestPass());
+    this.armScheduled();
+  }
+
+  kick(reason: KickReason): void {
+    if (this.stopped) return;
+    if (reason === 'local_ready' || reason === 'settings') this.wakeWaiting();
+    // New content may give a period that had nothing to say something to say.
+    if (reason === 'episode' || reason === 'settings') for (const [k, n] of this.retries) if (n === Infinity) this.retries.delete(k);
+    this.arm('kick', KICK_DEBOUNCE_MS, () => this.requestPass());
+  }
+
+  turnStarted(_turnId: string): void {
+    this.busy = true;
+    this.clear('resume');
+    this.controller?.abort();
+  }
+
+  turnEnded(t: CapturedTurn | null): void {
+    // Off the response path: the reply is never held up by memory.
+    if (t)
+      setImmediate(() => {
+        try {
+          const { db } = this.deps;
+          if (captureTurn(this.deps.store, t, { settings: this.deps.settings, localOnlySources: loadLocalOnlySources(db) })) this.kick('episode');
+        } catch (e) {
+          log.warn('memory capture failed:', errName(e));
+        }
+      });
+    this.arm('resume', RESUME_MS, () => {
+      this.busy = false;
+      if (this.wanted) this.requestPass();
+    });
+  }
+
+  async stop(): Promise<void> {
+    this.stopped = true;
+    for (const name of [...this.timers.keys()]) this.clear(name);
+    if (this.emitTimer) clearTimeout(this.emitTimer);
+    this.emitTimer = null;
+    this.controller?.abort();
+    await this.running;
+  }
+
+  armedTimers(): TimerName[] {
+    return [...this.timers.keys()];
+  }
+
+  private arm(name: TimerName, ms: number, fire: () => void): void {
+    this.clear(name);
+    const t = setTimeout(() => {
+      this.timers.delete(name);
+      fire();
+    }, Math.max(0, Math.min(ms, 2 ** 31 - 1)));
+    t.unref();
+    this.timers.set(name, t);
+  }
+
+  private clear(name: TimerName): void {
+    const t = this.timers.get(name);
+    if (t) clearTimeout(t);
+    this.timers.delete(name);
+  }
+
+  /** Summary time, end of the next grace period, next extraction retry. */
+  private armScheduled(): void {
+    if (this.stopped) return;
+    const { db, now, timeZone } = this.deps;
+    const at = now();
+    try {
+      this.arm('summary', nextSummaryAt(at, readMemorySettings(this.deps.settings), timeZone) - at, () => this.requestPass());
+      const purge = nextPurgeAt(db);
+      if (purge === null) this.clear('purge');
+      else this.arm('purge', purge - at, () => this.requestPass());
+      const retry = db.raw
+        .prepare("SELECT min(next_attempt_at) AS t FROM episodes WHERE extraction = 'pending' AND forget_at IS NULL AND next_attempt_at > ?")
+        .get(at) as { t: number | null };
+      if (retry.t !== null && !this.timers.has('kick')) this.arm('kick', retry.t - at, () => this.requestPass());
+    } catch (e) {
+      log.warn('memory timers:', errName(e));
+    }
+  }
+
+  /** Episodes waiting for a local model are tried again. */
+  private wakeWaiting(): void {
+    try {
+      this.deps.db.raw.prepare("UPDATE episodes SET extraction = 'pending' WHERE extraction = 'waiting_local'").run();
+    } catch (e) {
+      log.warn('memory wake:', errName(e));
+    }
+  }
+
+  private requestPass(): void {
+    if (this.stopped) return;
+    if (this.busy || this.running) {
+      this.wanted = true;
+      return;
+    }
+    this.wanted = false;
+    const controller = new AbortController();
+    this.controller = controller;
+    this.running = this.pass(controller.signal)
+      .catch((e) => {
+        log.warn('memory pass failed:', errName(e));
+        return false;
+      })
+      .then((more) => {
+        this.running = null;
+        this.controller = null;
+        // Interrupted by a turn: resumed after it.
+        if (controller.signal.aborted) this.wanted = true;
+        this.flush();
+        this.armScheduled();
+        if (!this.stopped && (more || this.wanted)) setImmediate(() => this.requestPass());
+      });
+  }
+
+  /** One pass; `true` when work remains. */
+  private async pass(signal: AbortSignal): Promise<boolean> {
+    const { db, store, index, now, timeZone } = this.deps;
+    const settings = readMemorySettings(this.deps.settings);
+    const ctx: ForgetCtx = { db, index, now };
+    let more = false;
+
+    this.step('purge', () => {
+      const r = purgeDue(ctx);
+      if (r.episodes + r.facts + r.entities + r.summaries > 0) this.changes.full = true;
+    });
+
+    let p: Awaited<ReturnType<WorkerDeps['power']>> = { onBattery: false, profile: 'auto' };
+    try {
+      p = await this.deps.power();
+    } catch (e) {
+      log.warn('memory power:', errName(e));
+    }
+    const deferLocal = p.profile === 'ultralight' || (p.onBattery && p.profile === 'auto');
+    let deferred = false;
+    const env: MemoryModelEnv = deferLocal
+      ? {
+          ...this.deps.env,
+          offline: () => {
+            deferred = true;
+            return null;
+          },
+        }
+      : this.deps.env;
+    const sdeps: SummaryDeps = { db, store, env, signal, now, timeZone };
+
+    // Extraction.
+    const due = db.raw
+      .prepare(
+        `SELECT id, extraction_attempts AS attempts FROM episodes WHERE extraction = 'pending' AND forget_at IS NULL
+           AND (next_attempt_at IS NULL OR next_attempt_at <= ?) ORDER BY ts LIMIT ?`,
+      )
+      .all(now(), EXTRACT_PER_PASS + 1) as { id: string; attempts: number }[];
+    if (due.length > EXTRACT_PER_PASS) more = true;
+    for (const ep of due.slice(0, EXTRACT_PER_PASS)) {
+      if (signal.aborted) return true;
+      await yieldTick();
+      try {
+        const r = await extractEpisode(ep.id, { db, store, env, signal, now, timeZone });
+        if (r.state === 'done') this.noteEpisode(ep.id);
+      } catch (e) {
+        log.warn('memory extraction failed:', errName(e));
+        // Thrown, not answered: counted as an attempt so a broken episode cannot hold the queue.
+        this.step('extraction state', () =>
+          store.setExtraction(ep.id, ep.attempts + 1 >= MAX_RETRIES ? 'failed' : 'pending', ep.attempts + 1 >= MAX_RETRIES ? {} : { retryAt: now() + 10 * 60_000 }),
+        );
+      }
+    }
+
+    // Indexing, then merge suggestions for the entities embedded.
+    const { embedder } = this.deps;
+    const pendingDocs = db.raw.prepare("SELECT 1 FROM memory_docs WHERE embed_state = 'pending' LIMIT 1").get() !== undefined;
+    if (embedder && pendingDocs && !signal.aborted) {
+      if (deferLocal) deferred = true;
+      else {
+        const entities = (
+          db.raw.prepare("SELECT ref_id AS id FROM memory_docs WHERE kind = 'entity' AND embed_state = 'pending'").all() as { id: string }[]
+        ).map((r) => r.id);
+        try {
+          const r = await indexPending({ db, store, index, embedder }, { batch: INDEX_BATCH, signal, limit: INDEX_PER_PASS });
+          // Only while it moves: a model change mid-pass leaves everything pending.
+          if (r.remaining > 0 && r.embedded > 0 && !signal.aborted) more = true;
+        } catch (e) {
+          log.warn('memory indexing failed:', errName(e));
+        }
+        const embeddedNow = db.raw.prepare(
+          "SELECT 1 FROM memory_docs d JOIN memory_vec v ON v.doc_id = d.id WHERE d.kind = 'entity' AND d.ref_id = ? AND d.embed_state = 'done'",
+        );
+        for (const id of entities) {
+          if (signal.aborted) return true;
+          this.step('merge candidates', () => {
+            if (embeddedNow.get(id)) detectMergeCandidates(db, id);
+          });
+        }
+      }
+    }
+
+    // Missing summaries; a period that keeps failing, or has nothing to say, is not asked again every pass.
+    // A failing one gets its tries again each local day.
+    const today = dayKey(now(), timeZone);
+    if (this.retriesDay !== today) {
+      this.retriesDay = today;
+      for (const [k, n] of this.retries) if (n !== Infinity) this.retries.delete(k);
+    }
+    let periods = { days: [] as string[], weeks: [] as string[] };
+    this.step('summaries', () => (periods = missingPeriods(db, now(), timeZone)));
+    const todo = [
+      ...periods.days.map((key) => ({ key: `day:${key}`, run: () => generateDaily(key, sdeps), period: 'day', start: key })),
+      ...periods.weeks.map((key) => ({ key: `week:${key}`, run: () => generateWeekly(key, sdeps), period: 'week', start: key })),
+    ].filter((t) => (this.retries.get(t.key) ?? 0) < MAX_RETRIES);
+    for (const t of todo) {
+      if (signal.aborted) return true;
+      await yieldTick();
+      try {
+        const out = await t.run();
+        if (out === 'created') {
+          this.retries.delete(t.key);
+          const row = db.raw.prepare('SELECT id FROM summaries WHERE period = ? AND period_start = ?').get(t.period, t.start) as { id: string } | undefined;
+          if (row) this.note('summary', `summary:${row.id}`);
+        } else if (out === 'empty') this.retries.set(t.key, Infinity);
+        else if (out === 'retry' && !signal.aborted) this.retries.set(t.key, (this.retries.get(t.key) ?? 0) + 1);
+      } catch (e) {
+        log.warn('memory summary failed:', errName(e));
+        this.retries.set(t.key, (this.retries.get(t.key) ?? 0) + 1);
+      }
+    }
+
+    // Once per local day: storage history, activity pruning, compaction (only if enabled).
+    if (this.lastDaily !== today && !signal.aborted) {
+      this.lastDaily = today;
+      this.step('storage history', () => this.snapshot(today));
+      this.step('activity pruning', () => pruneActivity(db, now(), settings.activityRetentionDays));
+      this.step('compaction', () => {
+        if (compactDecayed(ctx, settings) > 0) this.changes.full = true;
+      });
+    }
+
+    if (!signal.aborted) {
+      try {
+        if (await this.relievePressure(settings, sdeps)) more = true;
+      } catch (e) {
+        log.warn('memory pressure check failed:', errName(e));
+      }
+    }
+
+    if (deferred && !this.timers.has('battery'))
+      this.arm('battery', BATTERY_RECHECK_MS, () => {
+        this.wakeWaiting();
+        this.requestPass();
+      });
+    return more && !signal.aborted;
+  }
+
+  /** Runs a synchronous step; its failure never stops the pass. */
+  private step(name: string, fn: () => void): void {
+    try {
+      fn();
+    } catch (e) {
+      log.warn(`memory ${name} failed:`, errName(e));
+    }
+  }
+
+  /** Database file size for the day, last HISTORY_DAYS days kept. */
+  private snapshot(day: string): void {
+    const { db } = this.deps;
+    const raw = getSetting(db, 'memory.storage_history');
+    const history = (Array.isArray(raw) ? raw : []).filter(
+      (h): h is { day: string; bytes: number } => typeof h?.day === 'string' && Number.isInteger(h?.bytes) && h.day !== day,
+    );
+    history.push({ day, bytes: statSync(db.path).size });
+    history.sort((a, b) => a.day.localeCompare(b.day));
+    setSetting(db, 'memory.storage_history', history.slice(-HISTORY_DAYS));
+  }
+
+  private dbUse(): { fileBytes: number; usedBytes: number; freeBytes: number } {
+    const { raw, path } = this.deps.db;
+    const page = Number(raw.pragma('page_size', { simple: true }));
+    const pages = Number(raw.pragma('page_count', { simple: true }));
+    const free = Number(raw.pragma('freelist_count', { simple: true }));
+    return { fileBytes: statSync(path).size, usedBytes: (pages - free) * page, freeBytes: free * page };
+  }
+
+  /**
+   * Storage pressure (owner decision): the owner is told first, again each day it lasts, and when it ends. Only
+   * in the extreme case (still short a day later, or the disk nearly full) are old, unimportant episodes condensed,
+   * each pass halving them toward the floor that keeps their substance; it stops as soon as there is room.
+   * `true` when condensing should go on.
+   */
+  private async relievePressure(s: MemorySettings, sdeps: SummaryDeps): Promise<boolean> {
+    const { db, now, timeZone } = this.deps;
+    const freeDisk = await (this.deps.freeDisk ?? (async () => {
+      const f = await statfs(dirname(db.path));
+      return f.bavail * f.bsize;
+    }))();
+    const minFree = s.pressureMinFreeGb * 1024 ** 3;
+    const maxDb = s.pressureMaxDbMb === null ? null : s.pressureMaxDbMb * 1024 ** 2;
+    const use = this.dbUse();
+    const overBudget = () => maxDb !== null && this.dbUse().usedBytes > maxDb;
+    const disk = freeDisk < minFree;
+    const database = overBudget();
+    const report = (state: MemoryPressure['state']) =>
+      this.deps.notifyPressure({
+        state,
+        reason: state === 'relieved' ? null : database ? 'database' : 'disk',
+        freeDiskBytes: Math.max(0, Math.floor(freeDisk)),
+        dbBytes: use.fileBytes,
+        minFreeBytes: minFree,
+        maxDbBytes: maxDb,
+      });
+    const today = dayKey(now(), timeZone);
+
+    if (!disk && !database) {
+      if (this.pressure) {
+        this.pressure = null;
+        this.condenseTries.clear();
+        report('relieved');
+      }
+      return false;
+    }
+    if (!this.pressure) {
+      this.pressure = { since: now(), notifiedDay: today, condensing: false };
+      report('critical');
+      return false;
+    }
+    if (this.pressure.notifiedDay !== today) {
+      this.pressure.notifiedDay = today;
+      report(this.pressure.condensing ? 'condensing' : 'critical');
+    }
+    const extreme = now() - this.pressure.since >= CONDENSE_AFTER_MS || freeDisk < EXTREME_FREE_BYTES;
+    // Condensing frees room inside the database, not on the disk: for a full disk, stop once memory has room.
+    const roomy = () => (database ? !overBudget() : this.dbUse().freeBytes >= RESERVE_BYTES);
+    if (!s.pressureCondense || !extreme || roomy()) return false;
+    if (!this.pressure.condensing) {
+      this.pressure.condensing = true;
+      report('condensing');
+    }
+
+    const skip = [...this.condenseTries].filter(([, n]) => n >= MAX_RETRIES).map(([id]) => id);
+    const candidates = (
+      db.raw
+        .prepare(
+          `SELECT id FROM episodes WHERE pinned = 0 AND forget_at IS NULL AND extraction IN ('done', 'skipped')
+             AND length(content) > ? AND id NOT IN (SELECT value FROM json_each(?))
+           ORDER BY importance, ts LIMIT ?`,
+        )
+        .all(CONDENSE_FLOOR_CHARS, JSON.stringify(skip), CONDENSE_PER_PASS + 1) as { id: string }[]
+    ).map((r) => r.id);
+    let condensed = 0;
+    for (const id of candidates.slice(0, CONDENSE_PER_PASS)) {
+      if (sdeps.signal.aborted || roomy()) return false;
+      await yieldTick();
+      const r = await condense(id, 0.5, sdeps);
+      if (r === 'condensed') {
+        condensed++;
+        this.note('episode', `episode:${id}`);
+      } else if (r === 'skipped') this.condenseTries.set(id, MAX_RETRIES);
+      else if (r === 'retry' && !sdeps.signal.aborted) this.condenseTries.set(id, (this.condenseTries.get(id) ?? 0) + 1);
+    }
+    // Waiting for a local model, or nothing condensed: tried again on the next kick, not in a loop.
+    return condensed > 0 && !roomy();
+  }
+
+  /** The episode and what its extraction wrote: graph node ids (fact ids for facts). */
+  private noteEpisode(id: string): void {
+    const { db } = this.deps;
+    this.note('episode', `episode:${id}`);
+    for (const r of db.raw.prepare('SELECT fact_id AS id FROM fact_sources WHERE episode_id = ?').all(id) as { id: string }[]) this.note('fact', r.id);
+    for (const r of db.raw.prepare('SELECT entity_id AS id FROM episode_entities WHERE episode_id = ?').all(id) as { id: string }[])
+      this.note('entity', `entity:${r.id}`);
+  }
+
+  private note(kind: MemoryItemKind, id: string): void {
+    this.changes.kinds.add(kind);
+    this.changes.upserted.add(id);
+  }
+
+  /** At most one notification per second; past MAX_IDS ids, `full`. */
+  private flush(): void {
+    const c = this.changes;
+    if (!c.full && c.upserted.size === 0) return;
+    if (this.emitTimer) return;
+    const wait = this.lastEmit + EMIT_MIN_MS - this.deps.now();
+    if (wait > 0) {
+      this.emitTimer = setTimeout(() => {
+        this.emitTimer = null;
+        this.emitNow();
+      }, wait);
+      this.emitTimer.unref();
+      return;
+    }
+    this.emitNow();
+  }
+
+  private emitNow(): void {
+    const c = this.changes;
+    this.changes = { kinds: new Set(), upserted: new Set(), full: false };
+    this.lastEmit = this.deps.now();
+    const full = c.full || c.upserted.size > MAX_IDS;
+    try {
+      this.deps.emitChanged({
+        kinds: full && c.kinds.size === 0 ? ['episode', 'fact', 'entity', 'summary'] : [...c.kinds],
+        upserted: full ? [] : [...c.upserted],
+        // Deletions come from purges and compaction, whose ids are not known here: they are sent as `full`.
+        deleted: [],
+        full,
+      });
+    } catch (e) {
+      log.warn('memory changed notification failed:', errName(e));
+    }
+  }
+}
