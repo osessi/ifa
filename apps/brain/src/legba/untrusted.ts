@@ -19,6 +19,8 @@ export type UntrustedSource =
   | 'weather'
   | 'whatsapp'
   | 'activity'
+  | 'memory'
+  | 'memory_episode'
   | (string & {});
 
 const SOURCE_RE = /^[a-z_]{1,32}$/;

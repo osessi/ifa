@@ -61,6 +61,9 @@ const isDate = (y: number, m: number, d: number) => {
   const t = new Date(Date.UTC(y, m - 1, d));
   return m >= 1 && m <= 12 && t.getUTCFullYear() === y && t.getUTCMonth() === m - 1 && t.getUTCDate() === d;
 };
+/** Epoch ms of the local midnight starting civil date y-m-d in `timeZone`; `null` if the date does not exist. */
+export const localDayStart = (y: number, m: number, d: number, timeZone: string): number | null =>
+  isDate(y, m, d) ? local(civil(y, m, d), 0, timeZone) : null;
 /** 0 = Monday … 6 = Sunday (1970-01-01 was a Thursday). */
 const weekday = (days: number) => (((days + 3) % 7) + 7) % 7;
 
