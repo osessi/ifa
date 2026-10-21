@@ -51,6 +51,9 @@
     "allow-module-register",
     "allow-module-secret-set",
     "allow-module-secret-status",
-    "allow-module-unregister"
+    "allow-module-unregister",
+    "allow-oauth-begin",
+    "allow-oauth-sign-out",
+    "allow-oauth-status"
   ]
 }

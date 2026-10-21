@@ -27,6 +27,45 @@ pub struct ModuleEntry {
     pub secrets: Vec<String>,
     /// `scheme://host[:port]` of a remote module; `None` for a local (stdio) one.
     pub origin: Option<String>,
+    /// OAuth client of a remote module once its sign-in started (Task 16): no secret here,
+    /// the client secret and the tokens live in the vault.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub oauth: Option<OAuthClient>,
+}
+
+/// What the core needs to refresh and revoke a module's OAuth tokens: the client id (the
+/// owner's, or the one dynamic registration returned) and the authorization server's
+/// endpoints, all https, discovered and validated at sign-in.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(deny_unknown_fields, rename_all = "camelCase")]
+pub struct OAuthClient {
+    pub client_id: String,
+    pub issuer: String,
+    /// RFC 8707 resource indicator: the MCP server's URL, on the module's origin.
+    pub resource: String,
+    pub token_endpoint: String,
+    pub revocation_endpoint: Option<String>,
+}
+
+impl OAuthClient {
+    /// Well-formed client id, every URL https without credentials, the resource on `origin`.
+    pub fn is_valid(&self, origin: Option<&str>) -> bool {
+        let https = |u: &str| {
+            url::Url::parse(u).is_ok_and(|u| {
+                u.scheme() == "https"
+                    && u.host().is_some()
+                    && u.username().is_empty()
+                    && u.password().is_none()
+            })
+        };
+        crate::oauth::tokens::validate_client_id(&self.client_id).is_ok()
+            && https(&self.issuer)
+            && https(&self.token_endpoint)
+            && self.revocation_endpoint.as_deref().is_none_or(https)
+            && https(&self.resource)
+            && url::Url::parse(&self.resource)
+                .is_ok_and(|u| Some(u.origin().ascii_serialization().as_str()) == origin)
+    }
 }
 
 pub type Registry = BTreeMap<String, ModuleEntry>;
@@ -62,7 +101,11 @@ pub fn validate(
         }
     }
     let origin = origin.map(|o| normalize_origin(&o)).transpose()?;
-    Ok(ModuleEntry { secrets, origin })
+    Ok(ModuleEntry {
+        secrets,
+        origin,
+        oauth: None,
+    })
 }
 
 /// Every vault entry a module may own: its listed secrets and its OAuth entries.
@@ -95,7 +138,11 @@ pub fn load(path: &Path) -> Modules {
     match serde_json::from_str::<Registry>(&text) {
         Ok(reg)
             if reg.iter().all(|(slug, e)| {
-                validate(slug, e.secrets.clone(), e.origin.clone()).as_ref() == Ok(e)
+                validate(slug, e.secrets.clone(), e.origin.clone())
+                    .is_ok_and(|v| v.secrets == e.secrets && v.origin == e.origin)
+                    && e.oauth
+                        .as_ref()
+                        .is_none_or(|o| o.is_valid(e.origin.as_deref()))
             }) =>
         {
             Modules::Loaded(reg)
@@ -140,6 +187,29 @@ mod tests {
         );
     }
 
+    fn oauth(token: &str, resource: &str, client: &str) -> String {
+        format!(
+            r#"{{"notes":{{"secrets":[],"origin":"https://mcp.example","oauth":{{"clientId":"{client}","issuer":"https://as.example","resource":"{resource}","tokenEndpoint":"{token}","revocationEndpoint":null}}}}}}"#
+        )
+    }
+
+    #[test]
+    fn oauth_client_roundtrip() {
+        let dir = tempfile::tempdir().unwrap();
+        let file = dir.path().join(FILE_NAME);
+        std::fs::write(
+            &file,
+            oauth("https://as.example/token", "https://mcp.example/mcp", "c"),
+        )
+        .unwrap();
+        let Modules::Loaded(reg) = load(&file) else {
+            panic!("valid OAuth client refused")
+        };
+        assert_eq!(reg["notes"].oauth.as_ref().unwrap().client_id, "c");
+        save(&file, &reg).unwrap();
+        assert_eq!(load(&file), Modules::Loaded(reg));
+    }
+
     #[test]
     fn save_then_load_roundtrip_fail_closed() {
         let dir = tempfile::tempdir().unwrap();
@@ -160,6 +230,10 @@ mod tests {
             r#"{"mail":{"secrets":["bad name"],"origin":null}}"#,
             r#"{"mail":{"secrets":[],"origin":"http://evil.example"}}"#,
             r#"{"mail":{"secrets":[],"origin":"https://A.example/x"}}"#,
+            // OAuth client: http token endpoint, resource on another origin, bad client id.
+            &oauth("http://as.example/token", "https://mcp.example/mcp", "c"),
+            &oauth("https://as.example/token", "https://evil.example/mcp", "c"),
+            &oauth("https://as.example/token", "https://mcp.example/mcp", "a b"),
         ] {
             std::fs::write(&file, bad).unwrap();
             assert_eq!(load(&file), Modules::Unavailable, "{bad}");

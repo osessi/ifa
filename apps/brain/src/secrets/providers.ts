@@ -37,3 +37,12 @@ export function moduleSecretEntry(slug: string, name: string): string {
   if (!MODULE_SLUG_RE.test(slug) || !MODULE_SECRET_NAME_RE.test(name)) throw new Error('invalid module secret name');
   return `module-secret:${slug}:${name}`;
 }
+
+/**
+ * Vault entry of a module's OAuth access token (`module-oauth:<slug>:access`), refreshed by the
+ * core; the module's other OAuth entries (refresh token, client secret) are never served.
+ */
+export function moduleOAuthAccessEntry(slug: string): string {
+  if (!MODULE_SLUG_RE.test(slug)) throw new Error('invalid module id');
+  return `module-oauth:${slug}:access`;
+}

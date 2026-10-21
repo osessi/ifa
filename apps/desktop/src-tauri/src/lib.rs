@@ -10,6 +10,7 @@ pub mod denied_apps;
 pub mod denied_sites;
 pub mod endpoints;
 pub mod modules_registry;
+pub mod oauth;
 pub mod protected;
 pub mod screen_api;
 pub mod voice;
@@ -468,6 +469,89 @@ async fn module_unregister(
     Ok(())
 }
 
+/// Starts the OAuth sign-in of a registered remote module, only from the owner's click in
+/// the settings window: opens the authorization page in the default browser and returns its
+/// host and the scopes asked. `oauth-done {slug, ok}` follows on the settings window.
+#[tauri::command]
+async fn oauth_begin(
+    window: tauri::Window,
+    app: tauri::AppHandle,
+    core: State<'_, Arc<core_api::CoreApi>>,
+    slug: String,
+    url: String,
+    client_id: Option<String>,
+    scopes: Vec<String>,
+) -> Result<oauth::OAuthBegin, String> {
+    check_settings_window(window.label())?;
+    let req = oauth::BeginRequest {
+        url,
+        client_id,
+        scopes,
+    };
+    let (info, pending) = core.oauth_begin(&slug, req, open_in_browser).await?;
+    tauri::async_runtime::spawn(async move {
+        // Cancelled by a newer sign-in or a sign-out: that one reports.
+        let Ok(result) = pending.await else { return };
+        if result.is_ok() {
+            let supervisor = app.state::<Supervisor>();
+            notify_secret_changed(&supervisor, oauth::entry(&slug, "access")).await;
+        }
+        let _ = app.emit_to(
+            agent::SETTINGS_LABEL,
+            "oauth-done",
+            json!({ "slug": slug, "ok": result.is_ok() }),
+        );
+    });
+    Ok(info)
+}
+
+/// Signs a module out: revokes its token at the server when possible and deletes its tokens.
+#[tauri::command]
+async fn oauth_sign_out(
+    window: tauri::Window,
+    core: State<'_, Arc<core_api::CoreApi>>,
+    supervisor: State<'_, Supervisor>,
+    slug: String,
+) -> Result<(), String> {
+    check_settings_window(window.label())?;
+    core.oauth_sign_out(&slug).await?;
+    notify_secret_changed(&supervisor, oauth::entry(&slug, "access")).await;
+    Ok(())
+}
+
+/// Signed in or not, the granted scopes and the token's expiry; never a token.
+#[tauri::command]
+async fn oauth_status(
+    window: tauri::Window,
+    core: State<'_, Arc<core_api::CoreApi>>,
+    slug: String,
+) -> Result<oauth::OAuthStatus, String> {
+    check_settings_window(window.label())?;
+    core.oauth_status(&slug).await
+}
+
+/// Opens an https page in the default browser (`NSWorkspace.openURL`); the URL never goes
+/// through a command line.
+#[cfg(target_os = "macos")]
+fn open_in_browser(url: &str) -> Result<(), String> {
+    use objc2_app_kit::NSWorkspace;
+    use objc2_foundation::{NSString, NSURL};
+    if !url.starts_with("https://") {
+        return Err("https only".into());
+    }
+    let ns = NSURL::URLWithString(&NSString::from_str(url)).ok_or("invalid URL")?;
+    if NSWorkspace::sharedWorkspace().openURL(&ns) {
+        Ok(())
+    } else {
+        Err("could not open the browser".into())
+    }
+}
+
+#[cfg(not(target_os = "macos"))]
+fn open_in_browser(_url: &str) -> Result<(), String> {
+    Err("sign-in is not supported on this system yet".into())
+}
+
 /// Choisit le point d'accès DashScope parmi les points d'accès officiels ; le cerveau relit la
 /// clé et l'origine qui lui est liée.
 #[tauri::command]
@@ -820,6 +904,9 @@ pub fn run() {
             module_secret_set,
             module_secret_status,
             module_unregister,
+            oauth_begin,
+            oauth_sign_out,
+            oauth_status,
             screen_fill_answer,
             window::orb_place,
             window::orb_position,
@@ -1080,6 +1167,9 @@ mod tests {
                         "module_secret_set",
                         "module_secret_status",
                         "module_unregister",
+                        "oauth_begin",
+                        "oauth_sign_out",
+                        "oauth_status",
                         "voice_status",
                         "voice_list_voices",
                         "voice_set_voice",

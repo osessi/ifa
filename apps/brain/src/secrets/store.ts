@@ -1,4 +1,4 @@
-import { customProviderKeyEntry, moduleSecretEntry, providerKeyEntry, type ProviderId } from './providers.js';
+import { customProviderKeyEntry, moduleOAuthAccessEntry, moduleSecretEntry, providerKeyEntry, type ProviderId } from './providers.js';
 import { registerSecret } from '../log/redact.js';
 import type { RpcServer } from '../rpc/server.js';
 
@@ -52,6 +52,16 @@ export class SecretStore {
     } catch (e) {
       return Promise.reject(e);
     }
+  }
+
+  /**
+   * A module's OAuth access token and its bound origin. Never cached: the core refreshes it
+   * before it expires, so each call asks the core. Malformed slug: rejected, no request.
+   */
+  async getModuleOAuth(slug: string): Promise<SecretEntry> {
+    const { value, origin } = await this.server.request('secrets.get', { name: moduleOAuthAccessEntry(slug) });
+    if (value !== null) registerSecret(value);
+    return { value, origin: origin ?? null };
   }
 
   private fetch(name: string): Promise<SecretEntry> {

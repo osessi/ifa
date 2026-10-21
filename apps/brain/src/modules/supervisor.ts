@@ -67,6 +67,21 @@ export function moduleHttpAuth(
   };
 }
 
+/**
+ * The `Authorization: Bearer` header of an OAuth module (`McpConnection.http`'s `auth`, with
+ * `authKind: 'oauth'`): a fresh access token from the core on each call, sent only when the
+ * configured URL's origin is the one the core bound it to. No token (never signed in, or the
+ * core's refresh failed): `null`, and the server's 401 marks the module `needs_sign_in`.
+ */
+export function moduleOAuthAuth(store: SecretStore, slug: string, url: string): HttpAuth {
+  const origin = new URL(url).origin;
+  return async () => {
+    const entry = await store.getModuleOAuth(slug);
+    if (entry.value === null || entry.origin !== origin) return null;
+    return { name: 'Authorization', value: `Bearer ${entry.value}` };
+  };
+}
+
 export const MODULE_IDLE_STOP_MS = 300_000;
 const MAX_LIVE = 4;
 const BACKOFF_MS = [1_000, 5_000, 30_000];
@@ -118,7 +133,7 @@ export interface SupervisorDeps {
   reloadTools(): void;
   /** Owner notice (step 6 `submitNotice`, source `ifa`). */
   notice(text: string): void;
-  /** Header of an HTTP module (`moduleHttpAuth` for keys, Task 16 for OAuth). */
+  /** Header of an HTTP module (`moduleHttpAuth` for keys, `moduleOAuthAuth` for OAuth). */
   httpAuth?: (m: SupervisedModule & { kind: 'mcp_http' }) => HttpAuth;
   spawn?: StdioDeps['spawn'];
   http?: HttpDeps;

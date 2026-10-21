@@ -47,7 +47,7 @@ pub const APP_DENIED: i64 = -32025;
 
 /// Requêtes du cerveau vers le cœur.
 pub struct CoreApi {
-    vault: Arc<dyn Vault>,
+    pub(crate) vault: Arc<dyn Vault>,
     system: Arc<dyn SystemControl>,
     biometric: Arc<dyn BiometricUnlock>,
     hardware: Arc<dyn HardwareProbe>,
@@ -72,7 +72,10 @@ pub struct CoreApi {
     modules_file: Option<PathBuf>,
     /// Serialises registry and module-secret changes: no secret is written for a module being
     /// removed at the same moment (orphan secret).
-    modules_lock: tokio::sync::Mutex<()>,
+    pub(crate) modules_lock: tokio::sync::Mutex<()>,
+    /// HTTPS client of the OAuth sign-ins (Task 16), and the pending sign-in of each module.
+    pub(crate) oauth_http: Arc<dyn crate::oauth::OAuthHttp>,
+    pub(crate) oauth_flows: Mutex<HashMap<String, tokio::task::AbortHandle>>,
     /// Dossier personnel, pour afficher les chemins en `~/…`.
     home: Option<PathBuf>,
     /// Relais des événements de l'agent vers l'interface.
@@ -291,6 +294,8 @@ impl CoreApi {
             modules: RwLock::new(Modules::NotLoaded),
             modules_file: None,
             modules_lock: tokio::sync::Mutex::new(()),
+            oauth_http: Arc::new(crate::oauth::ReqwestHttp::default()),
+            oauth_flows: Mutex::default(),
             home: std::env::var_os("HOME").map(PathBuf::from),
             ui: Arc::default(),
             voice: OnceLock::new(),
@@ -501,7 +506,13 @@ impl CoreApi {
         self
     }
 
-    fn module_entry(&self, slug: &str) -> Option<ModuleEntry> {
+    /// HTTPS client of the OAuth sign-ins (a fake authorization server in tests).
+    pub fn with_oauth_http(mut self, http: Arc<dyn crate::oauth::OAuthHttp>) -> Self {
+        self.oauth_http = http;
+        self
+    }
+
+    pub(crate) fn module_entry(&self, slug: &str) -> Option<ModuleEntry> {
         match &*self.modules.read().unwrap_or_else(|e| e.into_inner()) {
             Modules::Loaded(reg) => reg.get(slug).cloned(),
             _ => None,
@@ -524,7 +535,7 @@ impl CoreApi {
 
     /// Writes the registry (with `slug` set to `entry`, or removed when `None`), after
     /// deleting the vault entries in `delete`. A failed deletion keeps the previous registry.
-    async fn modules_commit(
+    pub(crate) async fn modules_commit(
         &self,
         slug: &str,
         entry: Option<ModuleEntry>,
@@ -574,8 +585,13 @@ impl CoreApi {
         origin: Option<String>,
     ) -> Result<Vec<String>, String> {
         let _guard = self.modules_lock.lock().await;
-        let entry = modules_registry::validate(slug, secrets, origin)?;
+        let mut entry = modules_registry::validate(slug, secrets, origin)?;
         let old = self.module_entry(slug);
+        // The OAuth client stays while the origin does (its tokens are deleted with it).
+        entry.oauth = old
+            .as_ref()
+            .filter(|o| o.origin == entry.origin)
+            .and_then(|o| o.oauth.clone());
         let mut changed = modules_registry::vault_entries(slug, &entry);
         let delete: Vec<String> = match &old {
             Some(old) if old.origin != entry.origin => modules_registry::vault_entries(slug, old),
@@ -651,6 +667,15 @@ impl CoreApi {
     /// Removes a module: deletes every secret and OAuth token of the slug, then its entry.
     /// Returns the deleted vault entries (an unknown slug: nothing to delete).
     pub async fn module_unregister(&self, slug: &str) -> Result<Vec<String>, String> {
+        // A pending sign-in of the module ends now (it would store nothing anyway).
+        if let Some(flow) = self
+            .oauth_flows
+            .lock()
+            .unwrap_or_else(|e| e.into_inner())
+            .remove(slug)
+        {
+            flow.abort();
+        }
         let _guard = self.modules_lock.lock().await;
         let Some(old) = self.module_entry(slug) else {
             return Ok(Vec::new());
@@ -1219,6 +1244,21 @@ impl CoreApi {
             name: String,
         }
         let Params { name } = parse(params)?;
+        // A module's OAuth access token, refreshed by the core; its other OAuth entries
+        // (refresh token, client secret) are never served.
+        if let Some(slug) = name
+            .strip_prefix("module-oauth:")
+            .and_then(|r| r.strip_suffix(":access"))
+        {
+            let Some((value, origin)) = self
+                .oauth_access(slug)
+                .await
+                .map_err(|_| InboundError::internal())?
+            else {
+                return Err(InboundError::new(SECRET_NOT_ALLOWED, "secret non autorisé"));
+            };
+            return Ok(json!({ "value": value.as_deref().map(String::as_str), "origin": origin }));
+        }
         // `Some(origin)`: served, bound to `origin` if any (the brain refuses to send it
         // elsewhere). A custom or DashScope key with no known origin is not served; a module
         // secret only for a registered slug that lists the name.
@@ -1290,6 +1330,18 @@ impl InboundHandler for CoreApi {
             "secrets.get" => self.secrets_get(params).await,
             "auth.biometric" => self.auth_biometric(params).await,
             "hardware.probe" => self.hardware_probe().await,
+            "oauth.status" => {
+                #[derive(Deserialize)]
+                struct P {
+                    slug: String,
+                }
+                let P { slug } = parse(params)?;
+                let status = self
+                    .oauth_status(&slug)
+                    .await
+                    .map_err(|_| invalid_params())?;
+                serde_json::to_value(status).map_err(|_| InboundError::internal())
+            }
             "apps.resolve" => {
                 #[derive(Deserialize)]
                 struct P {

@@ -109,6 +109,16 @@ export const coreMethods = {
     // le cerveau refuse de l'envoyer ailleurs.
     result: z.object({ value: z.string().nullable(), origin: z.string().optional() }),
   },
+  // Sign-in state of a remote module (Task 16): never a token; `expiresAt` in seconds since
+  // the epoch, `scopes` the granted ones.
+  'oauth.status': {
+    params: z.object({ slug: z.string().regex(/^[a-z]{2,16}$/) }),
+    result: z.object({
+      signedIn: z.boolean(),
+      scopes: z.array(z.string()),
+      expiresAt: z.number().int().nullable(),
+    }),
+  },
   'system.open': {
     params: z.object({
       target: z.discriminatedUnion('kind', [
