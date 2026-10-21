@@ -78,9 +78,10 @@ export interface ToolSpec<I = unknown, O = unknown> {
   /**
    * Action protégée du cœur (corbeille, déplacement…) : obligatoire pour tout outil qui en
    * appelle une, et pour tout outil `irreversible`. Le cœur la décrit lui-même et émet le jeton
-   * (clic ou biométrie) ; un tel outil n'est jamais exécuté sans demander.
+   * (clic ou biométrie) ; un tel outil n'est jamais exécuté sans demander. `null`: no protected
+   * action for this input (a module tool whose arguments fit the card).
    */
-  approval?(input: I): ApprovalAction;
+  approval?(input: I): ApprovalAction | null;
 }
 
 export const DEFAULT_TOOL_TIMEOUT_MS = 15_000;
@@ -116,11 +117,15 @@ export interface ToolMemory {
 
 /** Erreur d'outil rendue au modèle telle quelle : `{error: code, message}` (français court). */
 export class ToolError extends Error {
+  /** The message comes from outside Ifa (a module's error text): wrapped, scanned and tainting like an untrusted output. */
+  readonly untrusted: boolean;
   constructor(
     readonly code: string,
     message: string,
+    o: { untrusted?: boolean } = {},
   ) {
     super(message);
     this.name = 'ToolError';
+    this.untrusted = o.untrusted === true;
   }
 }

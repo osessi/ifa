@@ -2675,6 +2675,47 @@ mod tests {
     }
 
     #[tokio::test]
+    async fn module_call_biometric_names_module_tool_and_arguments() {
+        let bio = RecordingBiometric::new(true);
+        let api = approval_api(Arc::new(FakeSystem::default()), bio.clone());
+        let digest = "a".repeat(64);
+        let action = |module: &str, shown: &str, d: &str| {
+            json!({ "action": { "tool": "module.call", "params": {
+                "module": module, "tool": "purge", "argsDigest": d, "shown": shown
+            } } })
+        };
+        let got = api
+            .request("auth.biometric", action("Mail", "box: inbox", &digest))
+            .await
+            .unwrap();
+        assert_eq!(got["ok"], json!(true));
+        let hidden = api
+            .request("auth.biometric", action("Ma\u{202E}il", "", &digest))
+            .await
+            .unwrap();
+        assert_eq!(hidden["ok"], json!(true));
+        assert_eq!(
+            bio.reasons(),
+            vec![
+                "Ifa veut utiliser « purge » du module « Mail » : box: inbox".to_string(),
+                "Ifa veut utiliser « purge » du module « Mail »".to_string()
+            ]
+        );
+        // The token is bound to the arguments: a digest is required, and nothing else is accepted.
+        assert!(api
+            .request("auth.biometric", action("Mail", "", "not-a-digest"))
+            .await
+            .is_err());
+        assert!(api
+            .request(
+                "auth.biometric",
+                json!({ "action": { "tool": "module.call", "params": { "module": "Mail", "tool": "purge", "shown": "", "argsDigest": digest, "x": 1 } } })
+            )
+            .await
+            .is_err());
+    }
+
+    #[tokio::test]
     async fn biometric_reason_is_sanitized_and_bounded() {
         let bio = RecordingBiometric::new(true);
         let api = approval_api(Arc::new(FakeSystem::default()), bio.clone());

@@ -62,6 +62,16 @@ describe('runScreenTask', () => {
     expect(h.events.some((e) => e.kind === 'screen' && e.state === 'ended')).toBe(true);
   });
 
+  it('open_app_refused_when_system_module_off', async () => {
+    const h = setup([step({ kind: 'open_app', name: 'Safari' }), step({ kind: 'done', summary: 'fin' })], SEARCH);
+    // `apps_open` switched off with the « system » module: the screen task cannot open apps either.
+    h.deps.appsOpen = null;
+    expect(await h.run()).toMatchObject({ status: 'done' });
+    expect(h.events.filter((e) => e.kind === 'confirm')).toEqual([]);
+    expect(h.core.calls.some((c) => c.method === 'system.open' || c.method === 'apps.resolve')).toBe(false);
+    expect(JSON.stringify(h.model.requests[1]!.messages)).toContain('denied');
+  });
+
   it('send_requires_confirmation_and_token', async () => {
     const screens: FakeScreenOptions = {
       screens: { chat: { nodes: [{ id: 1, label: 'Envoyer' }], risk: { 1: 'consequential' } }, sent: { nodes: [{ id: 1, label: 'Envoyé' }] } },

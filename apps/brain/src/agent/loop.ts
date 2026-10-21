@@ -28,7 +28,7 @@ import {
 } from '../models/types.js';
 import { recordUsage, capReached } from '../models/usage.js';
 import { renderToolOutput, settingsFromDb, toolErrorOf, type AnyToolSpec, type ToolRegistry } from '../tools/registry.js';
-import { DEFAULT_TOOL_TIMEOUT_MS, type SettingsReader } from '../tools/types.js';
+import { DEFAULT_TOOL_TIMEOUT_MS, ToolError, type SettingsReader } from '../tools/types.js';
 import { appendMessage, openConversation, recordRecalls, type StoredMessage, type Trigger } from './conversation.js';
 import {
   AGENT_ERRORS_FR,
@@ -658,18 +658,21 @@ export async function runTurn(turn: Turn, deps: LoopDeps): Promise<TurnResult> {
 
     toolEvent('running');
     if (spec.sideEffects) sideEffectsRan = true;
-    try {
-      const output = await runWithTimeout(spec, input, callId, decision.approval);
+    // Untrusted content entering the turn: scanned for injections, then the turn's flags.
+    // The owner's local-only sources always apply; a tool's own flags only add to them.
+    // The precise source is known only after the run (e.g. WhatsApp seen on screen).
+    const absorb = (output: unknown, raw: string) => {
       if (spec.output === 'untrusted') {
-        const raw = JSON.stringify(output) ?? 'null';
         const patterns = detectSuspicious(raw, deps.registry.names());
         reportSuspicious({ db, emit: deps.emit }, { turnId: turn.turnId, source: spec.source ?? 'tool', patterns });
       }
-      const ctxFlags = { tainted: taint.tainted, localOnly: taint.localOnly };
-      // The owner's local-only sources always apply; a tool's own flags only add to them.
-      // The precise source is known only after the run (e.g. WhatsApp seen on screen).
       taint.absorb({ output: spec.flags ? 'trusted' : spec.output, source: spec.source }, sourceOverrideOf(output));
       if (spec.flags) taint.absorbFlags(spec.flags(output));
+    };
+    try {
+      const output = await runWithTimeout(spec, input, callId, decision.approval);
+      const ctxFlags = { tainted: taint.tainted, localOnly: taint.localOnly };
+      absorb(output, JSON.stringify(output) ?? 'null');
       const undoable = typeof spec.undo === 'function';
       if (undoable) {
         deps.undo.remember(callId, (s) =>
@@ -682,6 +685,7 @@ export async function runTurn(turn: Turn, deps: LoopDeps): Promise<TurnResult> {
       return renderToolOutput(spec, output);
     } catch (e) {
       const err = toolErrorOf(e);
+      if (e instanceof ToolError && e.untrusted) absorb(undefined, e.message);
       toolEvent('error');
       audit(err.error === 'timeout' ? 'timeout' : 'error', err.error);
       logTool('error');

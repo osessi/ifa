@@ -167,6 +167,21 @@ describe('installed modules table', () => {
     ...over,
   });
 
+  it('installed_module_tools_reach_the_agent_on_reload', async () => {
+    const cloud = new FakeModel([say('Rien.'), say('Toujours rien.')]);
+    const modules = { connection: async () => ({}) as never, pins: () => undefined };
+    const b = brain({ cloud: { [DEEPSEEK]: cloud }, modules });
+    await ready(b);
+    const first = (await b.call('agent.ask', { text: 'mes notes ?', trigger: 'text' })).result.turnId;
+    await until(finished(b, first), 'first turn');
+    expect(cloud.requests[0].tools.map((t) => t.name)).not.toContain('mod_notes_list');
+    putModule(b.ctx.db!, installed());
+    b.ctx.agent!.reloadTools();
+    const second = (await b.call('agent.ask', { text: 'et maintenant ?', trigger: 'text' })).result.turnId;
+    await until(finished(b, second), 'second turn');
+    expect(cloud.requests[1].tools.map((t) => t.name)).toContain('mod_notes_list');
+  });
+
   it('module_store_round_trip_and_supervisor_port', () => {
     const db = openDatabase(join(tmp(), 'ifa.db'), KEY_A);
     try {

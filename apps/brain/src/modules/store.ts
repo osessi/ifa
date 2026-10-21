@@ -1,10 +1,18 @@
 import fs from 'node:fs';
 import os from 'node:os';
 import path from 'node:path';
+import { fileURLToPath } from 'node:url';
 import { moduleDraftSchema, type ModuleDraft } from '@ifa/protocol';
 import type { Db } from '../db/open.js';
+import type { SecretStore } from '../secrets/store.js';
 import { moduleManifestSchema, type ModuleManifest } from './manifest.js';
-import type { ModuleStatus, SupervisedModule, SupervisorDeps } from './supervisor.js';
+import { moduleHttpAuth, moduleOAuthAuth, type ModuleStatus, type SupervisedModule, type SupervisorDeps } from './supervisor.js';
+
+declare const __IFA_BUNDLED__: boolean | undefined;
+
+/** Ifa's TypeScript-module host: next to the bundled brain; in development, the last `node build.mjs` output. */
+export const moduleHostPath = (): string =>
+  fileURLToPath(new URL(typeof __IFA_BUNDLED__ !== 'undefined' && __IFA_BUNDLED__ ? './module-host.mjs' : '../../dist/module-host.mjs', import.meta.url));
 
 export type SourcePolicy = 'online' | 'local' | 'refuse';
 
@@ -97,12 +105,12 @@ const realOr = (p: string) => {
   }
 };
 
-/** How the supervisor starts an installed module; `null` when it cannot be started yet. */
-export function supervisedOf(m: InstalledModule, home: string = os.homedir()): SupervisedModule | null {
+/** How the supervisor starts an installed module. */
+export function supervisedOf(m: InstalledModule, home: string = os.homedir(), hostPath: string = moduleHostPath()): SupervisedModule {
   const base = { id: m.id, name: m.name, manifest: m.manifest, enabled: m.enabled, status: m.status };
   const c = m.config;
+  const grant = (ps: string[]) => ps.map((p) => realOr(expandHome(p, home)));
   if (c.kind === 'mcp_stdio') {
-    const grant = (ps: string[]) => ps.map((p) => realOr(expandHome(p, home)));
     return {
       ...base,
       kind: 'mcp_stdio',
@@ -124,7 +132,34 @@ export function supervisedOf(m: InstalledModule, home: string = os.homedir()): S
       launch: { url: c.url, local: c.local, auth: c.auth.kind === 'header' ? 'key' : c.auth.kind === 'oauth' ? 'oauth' : null },
     };
   }
-  return null; // shortcut: TS-function modules need Ifa's module host, Task 14 adds their launch.
+  // A TS module runs in Ifa's host under the same sandbox: its permissions are the approved manifest's.
+  const p = m.manifest.permissions;
+  const folder = realOr(c.folder);
+  return {
+    ...base,
+    kind: 'ts',
+    launch: {
+      command: process.execPath,
+      args: [hostPath, folder],
+      env: {},
+      secrets: [],
+      network: p.network,
+      readPaths: [folder, realOr(hostPath), ...grant(p.read)],
+      writePaths: grant(p.write),
+    },
+  };
+}
+
+/**
+ * The supervisor's `httpAuth`: the pasted key's header (`moduleHttpAuth`) or the OAuth access
+ * token (`moduleOAuthAuth`), each sent only to the origin the core bound it to; nothing without auth.
+ */
+export function supervisorHttpAuth(get: (id: string) => InstalledModule | null, store: SecretStore): NonNullable<SupervisorDeps['httpAuth']> {
+  return (s) => {
+    const c = get(s.id)?.config;
+    if (c?.kind !== 'mcp_http' || c.auth.kind === 'none') return async () => null;
+    return c.auth.kind === 'oauth' ? moduleOAuthAuth(store, s.id, c.url) : moduleHttpAuth(store, s.id, c.auth, c.url);
+  };
 }
 
 /** The supervisor's `modules` port on the table. */

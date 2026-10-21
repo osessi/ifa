@@ -1,5 +1,5 @@
 // Bundles the brain for the desktop app: dist/brain.mjs (ESM), dist/llm-worker.mjs (local model
-// process) plus what they load at runtime:
+// process), dist/module-host.mjs (TypeScript-module host) plus what they load at runtime:
 //   dist/drizzle/                       SQL migrations
 //   dist/node_modules/better-sqlite3/   SQLCipher addon (JS + prebuilt .node for this platform)
 //   dist/node_modules/sqlite-vec*/      vector extension (+ its .dylib/.so/.dll for this platform)
@@ -52,6 +52,18 @@ await build({
   format: 'esm',
   target: 'node22',
   external: ['node-llama-cpp'],
+  logLevel: 'warning',
+});
+
+// Host of TypeScript-function modules (started by the supervisor inside a module's sandbox).
+await build({
+  entryPoints: [join(root, 'src/modules/host.ts')],
+  outfile: join(dist, 'module-host.mjs'),
+  bundle: true,
+  platform: 'node',
+  format: 'esm',
+  target: 'node22',
+  banner: { js: "import { createRequire as __ifaCreateRequire } from 'node:module'; const require = __ifaCreateRequire(import.meta.url);" },
   logLevel: 'warning',
 });
 

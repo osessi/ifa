@@ -80,7 +80,8 @@ export interface RegistryOptions {
 export function createRegistry(deps: ToolDeps, screen?: ScreenToolDeps, opts: RegistryOptions = {}): ToolRegistry {
   let names: string[] = [];
   const builtins: AnyToolSpec[] = [
-    ...(screen ? screenTools(deps, screen, appsOpenTool(deps), () => names) : []),
+    // A switched-off « system » module also stops the screen task from opening apps.
+    ...(screen ? screenTools(deps, screen, opts.disabledTools?.has('apps_open') ? null : appsOpenTool(deps), () => names) : []),
     timeNowTool(deps),
     weatherTool(deps),
     filesSearchTool(deps),

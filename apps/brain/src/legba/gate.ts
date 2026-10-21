@@ -116,7 +116,7 @@ export async function gate<I>(call: GateCall<I>, deps: GateDeps): Promise<GateRe
       audit({ reason: decision.reason });
       return { verdict: 'denied' };
     case 'confirm': {
-      const action = spec.approval?.(input);
+      const action = spec.approval?.(input) ?? undefined;
       const answer = await deps.broker.ask(
         {
           turnId: call.turnId,
@@ -148,7 +148,7 @@ export async function gate<I>(call: GateCall<I>, deps: GateDeps): Promise<GateRe
     case 'biometric': {
       // Le texte de l'invite est rédigé par le cœur à partir de l'action structurée,
       // jamais à partir d'un texte venu du modèle.
-      const action = spec.approval?.(input);
+      const action = spec.approval?.(input) ?? undefined;
       if (!action) {
         audit({ outcome: 'refused', reason: 'no_approval_action' });
         return { verdict: 'refused' };

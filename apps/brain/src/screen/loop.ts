@@ -79,8 +79,8 @@ export interface ScreenDeps {
   /** Registry tool names, searched in screen content. */
   toolNames: () => string[];
   policy: () => LegbaPolicy;
-  /** `apps_open` of step 3 (denied apps included). */
-  appsOpen: ToolSpec<{ name: string }, unknown>;
+  /** `apps_open` of step 3 (denied apps included); `null` when the owner switched its module off. */
+  appsOpen: ToolSpec<{ name: string }, unknown> | null;
   localOnlySources: () => string[];
   now?: () => Date;
   modelTimeoutMs?: number;
@@ -364,6 +364,7 @@ export async function runScreenTask(task: ScreenTask, deps: ScreenDeps): Promise
           return { kind: 'end', status: 'failed', summary: action.reason };
         case 'open_app': {
           const summary = SCREEN_STEP_SUMMARY_FR.open_app(action.name);
+          if (!deps.appsOpen) return refusedBy('denied', summary);
           // An app is opened like a navigate step (screen table), with step 3's denied apps.
           const confirm = screenDecision('navigate', session) === 'confirm';
           const input = { name: action.name };

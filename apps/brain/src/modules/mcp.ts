@@ -67,6 +67,7 @@ class ChildTransport implements Transport {
     child.on('error', (e) => this.onerror?.(e));
     child.on('close', () => {
       this.exited = true;
+      this.signal('SIGKILL'); // what the module started dies with it
       this.onclose?.();
     });
   }
@@ -108,7 +109,18 @@ class ChildTransport implements Transport {
     this.reason = reason;
     this.pending = Buffer.alloc(0);
     this.child.stdout.removeAllListeners('data');
-    this.child.kill('SIGKILL');
+    this.signal('SIGKILL');
+  }
+
+  /** The module's whole process group (it is spawned detached, as the group leader); the child alone otherwise. */
+  private signal(sig: NodeJS.Signals): void {
+    const pid = this.child.pid;
+    try {
+      if (pid !== undefined) return void process.kill(-pid, sig);
+    } catch {
+      // no such group: not spawned detached, or already gone
+    }
+    if (!this.exited) this.child.kill(sig);
   }
 
   send(message: JSONRPCMessage): Promise<void> {
@@ -122,8 +134,8 @@ class ChildTransport implements Transport {
     if (this.reason === 'crashed') this.reason = 'closed';
     if (this.exited) return;
     const done = new Promise((r) => this.child.once('close', r));
-    this.child.kill('SIGTERM');
-    const force = setTimeout(() => this.child.kill('SIGKILL'), 2_000);
+    this.signal('SIGTERM');
+    const force = setTimeout(() => this.signal('SIGKILL'), 2_000);
     await done;
     clearTimeout(force);
   }

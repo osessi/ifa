@@ -23,7 +23,9 @@ import { readPreset, readRolesConfig, resolveRole } from '../models/roles.js';
 import { ModelError, type ModelClient, type Role } from '../models/types.js';
 import { capReached } from '../models/usage.js';
 import type { RpcServer } from '../rpc/server.js';
+import { moduleToolSpecs, type ModuleConnections } from '../modules/adapter.js';
 import { disabledBuiltinTools } from '../modules/builtin.js';
+import { listModules } from '../modules/store.js';
 import { createRegistry, settingsFromDb, type ToolRegistry } from '../tools/registry.js';
 import type { SettingsReader } from '../tools/types.js';
 import type { Trigger } from './conversation.js';
@@ -83,6 +85,8 @@ export interface AgentServiceOptions {
   home?: string;
   /** Tests: told when each turn starts and ends, in place of the memory worker. */
   memory?: MemoryHooks;
+  /** Module processes (the supervisor); absent: installed modules give no tools. */
+  modules?: ModuleConnections;
 }
 
 export interface AskParams {
@@ -204,7 +208,10 @@ export class AgentService {
         policy: () => loadPolicy(this.db, opts.home),
         localOnlySources: () => loadLocalOnlySources(this.db),
       },
-      { disabledTools: disabledBuiltinTools(this.settings) },
+      {
+        disabledTools: disabledBuiltinTools(this.settings),
+        extraTools: opts.modules ? listModules(this.db).flatMap((m) => moduleToolSpecs(m, opts.modules!)) : [],
+      },
     );
   }
 

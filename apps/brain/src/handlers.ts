@@ -34,7 +34,7 @@ export interface BrainContext {
 /** Dépendances injectables (tests : `fetch` simulé, disque simulé ; aucun réseau). */
 export type HandlerDeps = Pick<LocalStoreDeps, 'fetch' | 'statfs'> & {
   /** Dépendances du service de l'agent (tests : faux modèles, faux `fetch`, dossier personnel). */
-  agent?: Pick<AgentServiceOptions, 'createCloud' | 'createLocal' | 'classify' | 'fetch' | 'now' | 'timeZone' | 'home' | 'memory'>;
+  agent?: Pick<AgentServiceOptions, 'createCloud' | 'createLocal' | 'classify' | 'fetch' | 'now' | 'timeZone' | 'home' | 'memory' | 'modules'>;
 };
 
 const sameKey = (a: string, b: string): boolean =>

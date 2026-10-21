@@ -14,7 +14,7 @@ import type { ModelClient } from '../../src/models/types.js';
 import { RemoteError } from '../../src/rpc/server.js';
 import type { SecretEntry } from '../../src/secrets/store.js';
 import { setSetting } from '../../src/settings/store.js';
-import { createRegistry, settingsFromDb } from '../../src/tools/registry.js';
+import { createRegistry, settingsFromDb, type AnyToolSpec } from '../../src/tools/registry.js';
 import type { CoreClient } from '../../src/tools/types.js';
 import { KEY_A } from '../helpers.js';
 import type { FakeModel } from './fakeModel.js';
@@ -45,6 +45,8 @@ export interface HarnessOptions {
   memory?: boolean;
   /** Registers the screen tools (`computer_use`, `screen_look`). */
   screen?: boolean;
+  /** Extra tools (installed modules' tools). */
+  extraTools?: AnyToolSpec[];
 }
 
 export interface Harness {
@@ -159,6 +161,7 @@ export function agentHarness(opts: HarnessOptions): Harness {
           localOnlySources: () => loadLocalOnlySources(db),
         }
       : undefined,
+    { extraTools: opts.extraTools ?? [] },
   );
 
   const local = opts.local === undefined ? null : opts.local;

@@ -128,7 +128,7 @@ export function decide<I>(
   const risk = effectiveRisk(spec);
   if (risk === 'irreversible') return { kind: 'biometric' };
   // Une action protégée du cœur demande toujours : sans clic, le cœur n'émet pas de jeton.
-  if (spec.approval) return { kind: 'confirm' };
+  if (spec.approval?.(input)) return { kind: 'confirm' };
   switch (risk) {
     case 'read':
       if (override === 'confirm') return { kind: 'confirm' };

@@ -50,7 +50,7 @@ export function exposedName(slug: string, name: string, taken: ReadonlySet<strin
 }
 
 /** JSON with object keys sorted at every level. */
-function canonical(v: unknown): string {
+export function canonical(v: unknown): string {
   if (Array.isArray(v)) return `[${v.map(canonical).join(',')}]`;
   if (v && typeof v === 'object') {
     const o = v as Record<string, unknown>;

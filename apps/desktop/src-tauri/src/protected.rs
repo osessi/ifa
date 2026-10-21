@@ -172,6 +172,40 @@ pub fn describe(
                 move_digest(&item, &dest)?,
             )
         }
+        // A module tool call (step 9): the brain runs it only with the exact arguments whose
+        // digest this approval is bound to; `shown` is its bounded view of them.
+        "module.call" => {
+            #[derive(Deserialize)]
+            #[serde(deny_unknown_fields, rename_all = "camelCase")]
+            struct P {
+                module: String,
+                tool: String,
+                args_digest: String,
+                shown: String,
+            }
+            let p: P = parse(params)?;
+            if p.args_digest.len() != 64 || !p.args_digest.bytes().all(|b| b.is_ascii_hexdigit()) {
+                return Err(platform_error(PlatformError::InvalidInput(
+                    "empreinte invalide".into(),
+                )));
+            }
+            let text = if display_text(&p.shown, TEXT_MAX_CHARS).is_empty() {
+                fit(
+                    "Ifa veut utiliser « {} » du module « {} »",
+                    &[p.tool.clone(), p.module.clone()],
+                )
+            } else {
+                fit(
+                    "Ifa veut utiliser « {} » du module « {} » : {}",
+                    &[p.tool.clone(), p.module.clone(), p.shown.clone()],
+                )
+            };
+            let digest = action_digest(
+                "module.call",
+                &json!({ "module": p.module, "tool": p.tool, "argsDigest": p.args_digest, "shown": p.shown }),
+            );
+            (text, digest)
+        }
         _ => {
             return Err(platform_error(PlatformError::InvalidInput(
                 "action non approuvable".into(),

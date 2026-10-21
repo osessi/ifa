@@ -138,7 +138,8 @@ export function sandboxedSpawn(
   if (process.platform !== 'darwin') {
     throw new ToolError('unsupported', 'Les modules locaux ne sont pas encore pris en charge sur ce système.');
   }
-  return spawn('/usr/bin/sandbox-exec', ['-p', o.profile, '--', cmd, ...args], { env: o.env, cwd: o.cwd });
+  // Its own process group: stopping the module stops everything it started.
+  return spawn('/usr/bin/sandbox-exec', ['-p', o.profile, '--', cmd, ...args], { env: o.env, cwd: o.cwd, detached: true });
 }
 
 const RESERVED_ENV = new Set(['PATH', 'HOME', 'TMPDIR', 'HTTP_PROXY', 'HTTPS_PROXY', 'ALL_PROXY', 'NO_PROXY']);
