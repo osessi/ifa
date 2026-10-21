@@ -1,0 +1,106 @@
+import fs from 'node:fs';
+import net from 'node:net';
+import os from 'node:os';
+import path from 'node:path';
+import { afterAll, beforeAll, describe, expect, it } from 'vitest';
+import { EgressProxy } from '../src/modules/proxy.js';
+import { moduleEnv, sandboxedSpawn, seatbeltProfile } from '../src/modules/sandbox.js';
+
+// Real /usr/bin/sandbox-exec on throwaway temp dirs only: no TCC folder is touched, no prompt.
+describe.skipIf(process.platform !== 'darwin')('sandbox under Seatbelt (macOS)', () => {
+  const node = fs.realpathSync(process.execPath);
+  const runtime = path.dirname(path.dirname(node));
+  let root: string;
+  let moduleDir: string;
+  let tmpDir: string;
+  let ifaData: string;
+  let outside: string;
+
+  beforeAll(() => {
+    // Seatbelt matches resolved paths (/var -> /private/var).
+    root = fs.realpathSync(fs.mkdtempSync(path.join(os.tmpdir(), 'ifa-sbx-')));
+    moduleDir = path.join(root, 'modules', 'alpha');
+    tmpDir = path.join(root, 'tmp-alpha');
+    ifaData = path.join(root, 'ifa-data');
+    outside = path.join(root, 'outside');
+    for (const d of [moduleDir, path.join(moduleDir, 'home'), tmpDir, ifaData, outside]) fs.mkdirSync(d, { recursive: true });
+    fs.writeFileSync(path.join(ifaData, 'secret.db'), 'private');
+  });
+  afterAll(() => fs.rmSync(root, { recursive: true, force: true }));
+
+  function run(script: string, o: { deniedReads?: string[]; runtimeReads?: string[]; proxy?: { port: number; token: string } } = {}) {
+    const profile = seatbeltProfile({
+      moduleDir,
+      tmpDir,
+      runtimeReads: o.runtimeReads ?? [runtime],
+      readPaths: [],
+      writePaths: [],
+      deniedReads: o.deniedReads ?? [],
+      proxyPort: o.proxy?.port ?? null,
+    });
+    const env = moduleEnv({ moduleDir, tmpDir, proxy: o.proxy ?? null, declared: {}, secrets: {} });
+    const child = sandboxedSpawn(node, ['-e', script], { profile, env, cwd: moduleDir });
+    return new Promise<{ code: number | null; out: string }>((resolve) => {
+      let out = '';
+      child.stdout.on('data', (d) => (out += d));
+      child.stderr.on('data', (d) => (out += d));
+      child.on('close', (code) => resolve({ code, out: out.trim() }));
+    });
+  }
+
+  it('node_runs_under_profile', async () => {
+    const r = await run(`require('fs').writeFileSync('ok.txt', 'x'); console.log('ok', process.env.HOME)`);
+    expect(r).toEqual({ code: 0, out: `ok ${path.join(moduleDir, 'home')}` });
+  });
+
+  it('read_of_denied_temp_dir_fails', async () => {
+    const script = `try { require('fs').readFileSync(${JSON.stringify(path.join(ifaData, 'secret.db'))}, 'utf8'); console.log('read') } catch (e) { console.log(e.code) }`;
+    // Control: the folder is readable when a broad runtime read covers it and nothing re-denies it.
+    expect((await run(script, { runtimeReads: [runtime, root] })).out).toBe('read');
+    expect((await run(script, { runtimeReads: [runtime, root], deniedReads: [ifaData] })).out).toBe('EPERM');
+  });
+
+  it('write_outside_module_dir_fails', async () => {
+    const r = await run(
+      `const fs = require('fs'); fs.writeFileSync(${JSON.stringify(path.join(tmpDir, 'a'))}, 'x');` +
+        `try { fs.writeFileSync(${JSON.stringify(path.join(outside, 'b'))}, 'x'); console.log('wrote') } catch (e) { console.log(e.code) }`,
+    );
+    expect(r.out).toBe('EPERM');
+    expect(fs.existsSync(path.join(outside, 'b'))).toBe(false);
+    expect(fs.existsSync(path.join(tmpDir, 'a'))).toBe(true);
+  });
+
+  it('direct_network_fails_proxy_works', async () => {
+    const upstream = net.createServer((s) => s.on('data', (d) => s.end(`echo:${d}`)));
+    await new Promise<void>((r) => upstream.listen(0, '127.0.0.1', r));
+    const upstreamPort = (upstream.address() as net.AddressInfo).port;
+    const proxy = new EgressProxy({
+      resolve: async () => ['93.184.216.34'],
+      connect: () => net.connect(upstreamPort, '127.0.0.1'),
+    });
+    const port = await proxy.start();
+    proxy.allow('tok', { hosts: ['api.example.com'] });
+    try {
+      const script = `
+        const net = require('net');
+        const direct = net.connect(${upstreamPort}, '127.0.0.1');
+        direct.on('connect', () => { console.log('direct-connected'); process.exit(1) });
+        direct.on('error', (e) => {
+          console.log('direct', e.code);
+          const p = net.connect(${port}, '127.0.0.1');
+          let buf = '';
+          p.on('data', (d) => {
+            buf += d;
+            if (buf.startsWith('HTTP/1.1 200') && buf.includes('\\r\\n\\r\\n') && !p.sent) { p.sent = true; p.write('ping'); }
+            if (buf.includes('echo:ping')) { console.log('proxy ok'); p.destroy(); }
+          });
+          p.write('CONNECT api.example.com:443 HTTP/1.1\\r\\nProxy-Authorization: Basic ' + Buffer.from('ifa:tok').toString('base64') + '\\r\\n\\r\\n');
+        });`;
+      const r = await run(script, { proxy: { port, token: 'tok' } });
+      expect(r.out).toBe('direct EPERM\nproxy ok');
+    } finally {
+      await proxy.close();
+      await new Promise((r) => upstream.close(r));
+    }
+  });
+});
