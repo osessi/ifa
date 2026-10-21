@@ -139,13 +139,18 @@ pub enum UiEvent {
     AgentPreview,
     /// Code asked to the owner (`fill_request`): for the bubble only.
     FillRequest,
+    /// Synthetic input started or stopped (`screen_input`): for the bubble only.
+    ScreenInput,
 }
 
 impl UiEvent {
     /// Nom de l'événement Tauri émis vers les fenêtres.
     pub fn event_name(self) -> &'static str {
         match self {
-            UiEvent::Agent | UiEvent::AgentPreview | UiEvent::FillRequest => "agent-event",
+            UiEvent::Agent
+            | UiEvent::AgentPreview
+            | UiEvent::FillRequest
+            | UiEvent::ScreenInput => "agent-event",
             UiEvent::LocalModelProgress => "models-local-progress",
         }
     }
@@ -153,7 +158,9 @@ impl UiEvent {
     /// The only window that receives it, if not all of them.
     pub fn only_window(self) -> Option<&'static str> {
         match self {
-            UiEvent::AgentPreview | UiEvent::FillRequest => Some(crate::agent::BUBBLE_LABEL),
+            UiEvent::AgentPreview | UiEvent::FillRequest | UiEvent::ScreenInput => {
+                Some(crate::agent::BUBBLE_LABEL)
+            }
             _ => None,
         }
     }
@@ -285,6 +292,15 @@ impl CoreApi {
     /// Screen sessions of this core (by default: no machine control).
     pub fn with_screen(mut self, mut screen: ScreenApi) -> Self {
         screen.vault = Some(self.vault.clone());
+        let ui = self.ui.clone();
+        let input_events = Box::new(move |ev| {
+            if let Some(sink) = ui.get() {
+                sink(UiEvent::ScreenInput, ev);
+            }
+        });
+        if screen.shared.input_events.set(input_events).is_err() {
+            log::warn!("screen input relay already set");
+        }
         self.screen = Arc::new(screen);
         self
     }
@@ -603,7 +619,7 @@ impl CoreApi {
         let mut preview = None;
         match ev.get("kind").and_then(Value::as_str) {
             // Core-only events: never relayed from the brain.
-            Some("confirm_preview" | "fill_request" | "fill_closed") => return,
+            Some("confirm_preview" | "fill_request" | "fill_closed" | "screen_input") => return,
             Some("confirm") => {
                 let Some(request_id) = ev
                     .get("requestId")
@@ -718,6 +734,11 @@ impl CoreApi {
         approved: bool,
         now: Instant,
     ) -> Result<Value, String> {
+        // Synthetic events could reach the bubble: only a refusal goes through meanwhile
+        // (the card stays).
+        if approved && !self.screen.input_quiet(now) {
+            return Err(crate::screen_api::SYNTHETIC_INPUT_ERROR.into());
+        }
         let digest = self
             .confirms
             .take(request_id, approved, now)

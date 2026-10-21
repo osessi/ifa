@@ -39,6 +39,7 @@ export function reduceVoice(view: VoiceView, event: VoiceEvent): VoiceView {
       return { ...view, orb, tooltip };
     }
     case 'utterance':
+    case 'unverifiedAnswer':
     case 'rejected':
     case 'awaitingCommand':
     case 'stopRequested':

@@ -107,5 +107,7 @@ describe('screen methods', () => {
     const req = { kind: 'fill_request', requestId: 'r', prompt: 'p', app: 'Safari', host: null, visible: true };
     expect(agentEventSchema.safeParse(req).success).toBe(true);
     expect(agentEventSchema.safeParse({ kind: 'fill_closed', requestId: 'r' }).success).toBe(true);
+    expect(agentEventSchema.safeParse({ kind: 'screen_input', active: true }).success).toBe(true);
+    expect(agentEventSchema.safeParse({ kind: 'screen_input', active: 'yes' }).success).toBe(false);
   });
 });

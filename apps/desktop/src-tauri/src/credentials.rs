@@ -445,7 +445,7 @@ impl ScreenApi {
         };
         // 4. Typed by the core: the account as plain input, then the password into the same
         //    password field read again, each chunk checked to be on `host`.
-        self.on_session(session_id, move |active| {
+        self.on_session_input(session_id, move |active| {
             let mut inner = active.snapshot(&snapshot_id)?.inner;
             let mut password_id = password_element;
             active.snapshot = None;
@@ -574,7 +574,7 @@ impl ScreenApi {
         if !clean || (!secure && !is_code(&value)) {
             return Ok(json!({ "filled": false }));
         }
-        self.on_session(session_id, move |active| {
+        self.on_session_input(session_id, move |active| {
             let inner = active.snapshot(&snapshot_id)?.inner;
             active.snapshot = None;
             let done = match (secure, host) {

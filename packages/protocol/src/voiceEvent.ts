@@ -17,6 +17,8 @@ export type VoiceEvent =
   /** The voiceprint refused the speaker: nothing was transcribed, so there is never any text. */
   | { kind: 'rejected'; score: number }
   | { kind: 'utterance'; text: string; lang: string; score: number }
+  /** A short closed-set answer the voiceprint could not check: shown apart, never a command. */
+  | { kind: 'unverifiedAnswer'; text: string; lang: string }
   | { kind: 'awaitingCommand' }
   | { kind: 'stopRequested' }
   | { kind: 'error'; message: string };

@@ -64,6 +64,12 @@ const PREVIEW_H_PT: f64 = 300.0;
 /// JPEG quality of the preview.
 const PREVIEW_QUALITY: u8 = 80;
 
+/// After synthetic input stops, approvals stay refused this long (events still queued, a
+/// card that appeared under a synthetic pointer).
+pub const SYNTHETIC_INPUT_TAIL: std::time::Duration = std::time::Duration::from_secs(1);
+/// Error of `agent_confirm` while synthetic input is posted (recognised by the bubble).
+pub const SYNTHETIC_INPUT_ERROR: &str = "saisie automatique en cours";
+
 /// Builds the backends of a new session (real ones in the app, fakes in tests).
 pub type BackendsFactory = Arc<dyn Fn() -> ifa_screen::Result<ScreenBackends> + Send + Sync>;
 /// Sends a notification to the brain (`screen.interrupted`). Must not block.
@@ -217,9 +223,59 @@ pub(crate) struct Shared {
     /// Windows where a secret or code was typed: kept here so that they stay hidden in
     /// later sessions too.
     protected: Mutex<Vec<ifa_screen::Protected>>,
+    /// Calls posting synthetic input right now, and when the last one ended.
+    input: Mutex<(usize, Option<std::time::Instant>)>,
+    /// Tells the bubble when synthetic input starts and stops (`screen_input`).
+    pub(crate) input_events: OnceLock<Box<dyn Fn(Value) + Send + Sync>>,
+}
+
+/// Marks synthetic input as being posted while alive (see [`ScreenApi::input_quiet`]).
+pub(crate) struct InputGuard {
+    shared: Arc<Shared>,
+    /// Turn told to the bubble at the start (`None`: nothing told, nothing to close).
+    turn: Option<String>,
+}
+
+impl InputGuard {
+    pub(crate) fn begin(shared: &Arc<Shared>) -> Self {
+        let first = {
+            let mut input = lock(&shared.input);
+            input.0 += 1;
+            input.0 == 1
+        };
+        let turn = first
+            .then(|| lock(&shared.current).as_ref().map(|c| c.turn_id.clone()))
+            .flatten();
+        if let Some(turn) = &turn {
+            shared.input_event(turn, true);
+        }
+        Self {
+            shared: shared.clone(),
+            turn,
+        }
+    }
+}
+
+impl Drop for InputGuard {
+    fn drop(&mut self) {
+        {
+            let mut input = lock(&self.shared.input);
+            input.0 -= 1;
+            input.1 = Some(std::time::Instant::now());
+        }
+        if let Some(turn) = &self.turn {
+            self.shared.input_event(turn, false);
+        }
+    }
 }
 
 impl Shared {
+    fn input_event(&self, turn: &str, active: bool) {
+        if let Some(send) = self.input_events.get() {
+            send(json!({ "kind": "screen_input", "turnId": turn, "active": active }));
+        }
+    }
+
     /// Drops the session `id` (released, watch stopped): here if nothing holds it and
     /// `!on_thread`, otherwise on a thread once the running action stops.
     fn drop_session(self: &Arc<Self>, id: String, on_thread: bool) {
@@ -570,6 +626,27 @@ impl ScreenApi {
         .map_err(|_| InboundError::internal())?
     }
 
+    /// [`Self::on_session`] for a call that posts synthetic input: approvals are refused
+    /// meanwhile and for [`SYNTHETIC_INPUT_TAIL`] after.
+    pub(crate) async fn on_session_input<T: Send + 'static>(
+        &self,
+        session_id: String,
+        f: impl FnOnce(&mut Active) -> Result<T, InboundError> + Send + 'static,
+    ) -> Result<T, InboundError> {
+        let shared = self.shared.clone();
+        self.on_session(session_id, move |active| {
+            let _input = InputGuard::begin(&shared);
+            f(active)
+        })
+        .await
+    }
+
+    /// No synthetic input posted now nor within [`SYNTHETIC_INPUT_TAIL`] before `now`.
+    pub fn input_quiet(&self, now: std::time::Instant) -> bool {
+        let input = lock(&self.shared.input);
+        input.0 == 0 && input.1.is_none_or(|end| now >= end + SYNTHETIC_INPUT_TAIL)
+    }
+
     /// `screen.*` requests of the brain. `denied_apps`: the core's list; `running_turn`: the
     /// agent's running turn, the only one that may start a session.
     pub async fn request(
@@ -824,7 +901,7 @@ impl ScreenApi {
             }
         }
         // 3. The session reclassifies right before executing and refuses anything riskier.
-        self.on_session(session_id, move |active| {
+        self.on_session_input(session_id, move |active| {
             let inner = active.snapshot(&snapshot_id)?.inner;
             let outcome = active
                 .session
@@ -1183,7 +1260,10 @@ mod tests {
             api.set_ui_sink(Box::new(move |kind, ev| {
                 if matches!(
                     kind,
-                    UiEvent::Agent | UiEvent::AgentPreview | UiEvent::FillRequest
+                    UiEvent::Agent
+                        | UiEvent::AgentPreview
+                        | UiEvent::FillRequest
+                        | UiEvent::ScreenInput
                 ) {
                     ui.lock().unwrap().push(ev);
                 }
@@ -2540,5 +2620,74 @@ mod tests {
         assert_eq!(result.unwrap(), json!({ "filled": false }));
         h.ui_event(|e| e["kind"] == "fill_closed").await;
         assert!(h.nothing_posted());
+    }
+
+    #[tokio::test]
+    async fn confirm_refused_during_and_just_after_synthetic_input() {
+        let h = harness();
+        let session = h.start().await;
+        let obs = h.observe(&session).await;
+        let snapshot = obs["snapshotId"].as_str().unwrap();
+        let send = press(node_id(&obs, "Envoyer"));
+        // While the core posts events, an approval is refused and the card stays.
+        h.api
+            .notify("agent.event", confirm_event("r1", snapshot, &send));
+        let guard = InputGuard::begin(&h.api.screen().shared);
+        let later = Instant::now() + Duration::from_secs(10);
+        assert_eq!(
+            h.api.answer_confirm_at("r1", true, later).unwrap_err(),
+            SYNTHETIC_INPUT_ERROR
+        );
+        drop(guard);
+        // Just after: still refused; a refusal always goes through.
+        let soon = Instant::now() + Duration::from_millis(800);
+        assert_eq!(
+            h.api.answer_confirm_at("r1", true, soon).unwrap_err(),
+            SYNTHETIC_INPUT_ERROR
+        );
+        let quiet = Instant::now() + SYNTHETIC_INPUT_TAIL + Duration::from_millis(100);
+        assert!(h.api.answer_confirm_at("r1", true, quiet).unwrap()["approval"].is_string());
+        h.api
+            .notify("agent.event", confirm_event("r2", snapshot, &send));
+        assert_eq!(
+            h.api.answer_confirm_at("r2", false, soon).unwrap()["approved"],
+            false
+        );
+
+        // A real action tells the bubble when synthetic input starts and stops.
+        let token = h.click_token("r3", snapshot, &send);
+        let mut params = act_params(&session, &obs, &send);
+        params["approval"] = json!(token);
+        h.ui.lock().unwrap().clear();
+        h.call("screen.act", params).await.unwrap();
+        let input: Vec<Value> =
+            h.ui.lock()
+                .unwrap()
+                .iter()
+                .filter(|e| e["kind"] == "screen_input")
+                .cloned()
+                .collect();
+        assert_eq!(
+            input,
+            vec![
+                json!({ "kind": "screen_input", "turnId": "t1", "active": true }),
+                json!({ "kind": "screen_input", "turnId": "t1", "active": false }),
+            ]
+        );
+        assert_eq!(UiEvent::ScreenInput.only_window(), Some("bubble"));
+        h.api
+            .notify("agent.event", confirm_event("r4", snapshot, &send));
+        let soon = Instant::now() + Duration::from_millis(800);
+        assert_eq!(
+            h.api.answer_confirm_at("r4", true, soon).unwrap_err(),
+            SYNTHETIC_INPUT_ERROR
+        );
+        // The brain cannot send it.
+        let before = h.ui.lock().unwrap().len();
+        h.api.notify(
+            "agent.event",
+            json!({ "kind": "screen_input", "turnId": "t1", "active": false }),
+        );
+        assert_eq!(h.ui.lock().unwrap().len(), before);
     }
 }

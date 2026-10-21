@@ -44,7 +44,9 @@
       "countdown": "{seconds} s",
       "expired": "Délai écoulé",
       "tooFast": "Trop rapide, réessayez.",
-      "lost": "Réponse non transmise : la demande a expiré ou n’est plus valable."
+      "lost": "Réponse non transmise : la demande a expiré ou n’est plus valable.",
+      "inputBusy": "Ifa agit à l’écran : attendez un instant, puis confirmez.",
+      "previewAlt": "Aperçu de l’élément visé"
     },
     "undo": {
       "button": "Annuler",
@@ -52,7 +54,22 @@
       "failed": "Impossible d’annuler cette action."
     },
     "closeGlyph": "×",
-    "heard": "« {text} »"
+    "heard": "« {text} »",
+    "unverified": "Réponse entendue (voix non vérifiée) : « {text} »",
+    "screen": {
+      "running": "Ifa contrôle l’écran — bougez la souris pour l’arrêter",
+      "stop": "Stop",
+      "step": "Étape {step} : {summary}",
+      "paused": "Contenu suspect à l’écran : Ifa attend votre décision avant de continuer.",
+      "fill": {
+        "title": "Ifa a besoin d’un code",
+        "where": "{app} · {host}",
+        "label": "Code à saisir",
+        "send": "Envoyer",
+        "refuse": "Refuser",
+        "hint": "Le code est saisi par Ifa directement dans le champ, sans passer par le modèle."
+      }
+    }
   },
   "risk": {
     "read": "lecture",
@@ -78,6 +95,7 @@
       "models": "Modèles",
       "voice": "Voix",
       "general": "Général",
+      "screen": "Contrôle de la machine",
       "security": "Sécurité"
     },
     "loading": "Chargement…",
@@ -249,6 +267,43 @@
       "applied": "Appliqué : {ids}",
       "none": "aucune",
       "unavailable": "Liste indisponible : par sécurité, Ifa n’ouvre aucune application."
+    },
+    "screen": {
+      "permissions": {
+        "title": "Autorisations",
+        "hint": "Ifa a besoin de ces deux autorisations pour voir l’écran et agir comme vous le feriez.",
+        "screenRecording": "Enregistrement de l’écran",
+        "accessibility": "Accessibilité",
+        "granted": "Accordée",
+        "denied": "Non accordée",
+        "unsupported": "Indisponible sur ce système",
+        "allow": "Autoriser",
+        "openSettings": "Ouvrir les Réglages",
+        "restart": "Après l’autorisation de l’enregistrement de l’écran, macOS peut demander de relancer Ifa."
+      },
+      "sites": {
+        "title": "Sites interdits",
+        "hint": "Un hôte par ligne (exemple : banque.fr). Ifa ne regarde ni ne touche ces sites.",
+        "unavailable": "Liste indisponible : Ifa ne contrôlera pas l’écran tant qu’elle n’est pas lisible.",
+        "invalid": "Hôte invalide : {hosts}",
+        "applied": "Appliqués : {hosts}",
+        "none": "aucun"
+      },
+      "always": "Toujours exclus : 1Password, Bitwarden, LastPass, Trousseau d’accès, Mots de passe, la navigation privée, Tor Browser, Mullvad Browser et les fenêtres d’Ifa.",
+      "steps": {
+        "title": "Nombre maximal d’étapes",
+        "hint": "Ifa s’arrête après ce nombre d’actions par tâche (de 5 à 60)."
+      },
+      "credentials": {
+        "title": "Identifiants",
+        "hint": "Gardés dans le trousseau d’Ifa, chacun lié à un seul site. Ifa les saisit lui-même après Touch ID ; le modèle ne voit jamais le mot de passe.",
+        "host": "Site (hôte exact)",
+        "account": "Compte",
+        "password": "Mot de passe",
+        "none": "Aucun identifiant enregistré.",
+        "unavailable": "Liste des identifiants indisponible.",
+        "entry": "{account} · {host}"
+      }
     }
   },
   "voice": {

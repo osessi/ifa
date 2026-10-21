@@ -47,10 +47,6 @@ export const agentEventSchema = z.discriminatedUnion('kind', [
     // émet lui-même le jeton d'approbation. Retirée avant l'interface.
     action: z.object({ tool: z.string(), params: z.record(z.string(), z.unknown()) }).optional(),
   }),
-  /**
-   * Preview of a screen action's confirmation: JPEG crop of the masked snapshot around the
-   * target. Sent by the core to the bubble only, after the card; never by or to the brain.
-   */
   /** Code asked to the owner in the bubble (core → bubble only; the answer goes to the core). */
   z.object({
     kind: z.literal('fill_request'),
@@ -64,11 +60,17 @@ export const agentEventSchema = z.discriminatedUnion('kind', [
   }),
   /** The code request is over (answered, refused, timed out, or the session stopped). */
   z.object({ kind: z.literal('fill_closed'), requestId: z.string() }),
+  /**
+   * Preview of a screen action's confirmation: JPEG crop of the masked snapshot around the
+   * target. Sent by the core to the bubble only, after the card; never by or to the brain.
+   */
   z.object({
     kind: z.literal('confirm_preview'),
     requestId: z.string(),
     preview: z.object({ mime: z.literal('image/jpeg'), base64: z.string() }),
   }),
+  /** The core posts synthetic input (core → bubble only): approvals are refused meanwhile. */
+  z.object({ kind: z.literal('screen_input'), active: z.boolean() }),
   z.object({
     kind: z.literal('confirm_closed'),
     requestId: z.string(),
