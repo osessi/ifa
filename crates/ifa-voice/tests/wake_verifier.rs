@@ -98,6 +98,20 @@ fn verifier_roundtrip_serde() {
     let v = WakeVerifier::train(&cloud(&mut rng, &pos_c, 4), &cloud(&mut rng, &neg_c, 10)).unwrap();
     let back: WakeVerifier = serde_json::from_str(&serde_json::to_string(&v).unwrap()).unwrap();
     assert_eq!(back, v);
+    // Deserializing validates like the vault does.
+    for bad in [
+        WakeVerifier {
+            threshold: 0.9,
+            ..v.clone()
+        },
+        WakeVerifier {
+            weights: vec![0.0; 3],
+            ..v.clone()
+        },
+    ] {
+        let json = serde_json::to_string(&bad).unwrap();
+        assert!(serde_json::from_str::<WakeVerifier>(&json).is_err());
+    }
 }
 
 /// Fake features: a chunk's embedding repeats its mean value.

@@ -947,7 +947,6 @@ impl Inner {
             .backend
             .enroll_vad()
             .map_err(|e| enroll_message(&enroll::EnrollError::Voice(e)))?;
-        let wake = self.backend.enroll_wake_models();
         // Le moteur libère le micro et se tait pendant l'enrôlement.
         self.stop_engine();
         let mut source = match self.backend.open_mic() {
@@ -982,6 +981,10 @@ impl Inner {
                         (inner.hooks.emit_enroll)(e);
                     }
                 };
+                // Loaded here, off the start path (`voice_enroll_start` answers at once).
+                let wake = weak
+                    .upgrade()
+                    .and_then(|inner| inner.backend.enroll_wake_models());
                 let result = enroll::capture(
                     source.as_mut(),
                     vad.as_mut(),

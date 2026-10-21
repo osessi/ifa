@@ -154,7 +154,7 @@ pub struct Captured {
     pub commands: Vec<Vec<f32>>,
     pub stops: Vec<Vec<f32>>,
     /// Wake verifier windows: the best of each heard « Ifa » take, and every window of the
-    /// free reading. Empty without the step 2b models or when too few takes were heard.
+    /// raw reading and the « Fa, stop » segments (past the priming). Empty without the step 2b models or when too few takes were heard.
     pub wake_pos: Vec<Window>,
     pub wake_neg: Vec<Window>,
     /// Seuil de voisement appris sur tout le micro pendant la capture (celui avec lequel le
@@ -216,8 +216,8 @@ fn next_segment(
 
 /// The « Ifa » takes: rounds of [`WAKE_TAKES`] until the model hears at least
 /// [`WAKE_TAKES_HEARD`] of one round, at most [`WAKE_ROUNDS`]. Gives the best windows of the
-/// heard takes, or nothing (no verifier; the base model stays alone). A model failure only
-/// skips the step.
+/// heard takes, or nothing (no verifier; the base model stays alone). A take nobody says
+/// (timeout) is an unheard take; a model failure only skips the step.
 fn wake_takes(
     source: &mut dyn AudioSource,
     vad: &mut dyn ProbSource,
@@ -244,7 +244,11 @@ fn wake_takes(
             });
             vad.reset();
             let mut segmenter = Segmenter::new(takes_cfg);
-            let take = next_segment(source, vad, gate, &mut segmenter, cfg, cancel, index)?;
+            let take = match next_segment(source, vad, gate, &mut segmenter, cfg, cancel, index) {
+                Ok(take) => take,
+                Err(EnrollError::PhraseTimeout(_)) => continue,
+                Err(e) => return Err(e),
+            };
             let mut windows = match wake_windows(features.as_mut(), ifa.as_mut(), &take.pcm) {
                 Ok(windows) => windows,
                 Err(e) => {
@@ -291,6 +295,10 @@ pub fn capture(
     let mut speech_ms = 0u64;
     let mut elapsed_ms = 0u64;
     let mut heard_anything = false;
+    // Raw reading, pauses included, and the « Fa, stop » segments with a long pre-roll: the
+    // verifier's negatives (only with the wake models).
+    let mut reading = Vec::new();
+    let mut stop_streams: Vec<Vec<f32>> = Vec::new();
     let close = cfg.phrases.close;
     emit(EnrollEvent::Progress {
         speech_ms: 0,
@@ -309,6 +317,9 @@ pub fn capture(
         if elapsed_ms > cfg.max_free_ms {
             return Err(EnrollError::NotEnoughSpeech);
         }
+        if wake.is_some() {
+            reading.extend_from_slice(&frame);
+        }
         let prob = vad.prob(&frame)?;
         // Les trames proches de la parole sont gardées (fins de mots), les longs silences non.
         if prob >= close {
@@ -326,6 +337,9 @@ pub fn capture(
     }
 
     let total = phrases.len();
+    // Pre-roll the segmenter keeps for a phrase (whole frames, at least `pre_roll_ms`).
+    let phrase_pre_roll =
+        (cfg.phrases.pre_roll_ms * SAMPLE_RATE / 1000).div_ceil(FRAME as u32) as usize * FRAME;
     for (index, phrase) in phrases.iter().enumerate() {
         emit(EnrollEvent::Phrase {
             index,
@@ -333,9 +347,25 @@ pub fn capture(
             text: phrase.text.clone(),
         });
         vad.reset();
-        let mut segmenter = Segmenter::new(cfg.phrases);
+        // With the wake models, a « Fa, stop » is also a verifier negative: recorded with the
+        // takes' longer pre-roll so its windows hold room audio, as live; the calibration
+        // still gets the usual pre-roll.
+        let wake_negative = wake.is_some() && phrase.kind == PhraseKind::Stop;
+        let mut segmenter = Segmenter::new(match wake_negative {
+            true => SegmenterCfg {
+                pre_roll_ms: WAKE_PRE_ROLL_MS,
+                ..cfg.phrases
+            },
+            false => cfg.phrases,
+        });
         let pcm = loop {
-            let segment = next_segment(source, vad, &mut gate, &mut segmenter, cfg, cancel, index)?;
+            let mut segment =
+                next_segment(source, vad, &mut gate, &mut segmenter, cfg, cancel, index)?;
+            if wake_negative {
+                let start = segment.speech_start.saturating_sub(phrase_pre_roll);
+                stop_streams.push(segment.pcm.clone());
+                segment.pcm.drain(..start);
+            }
             let long_enough = match phrase.kind {
                 PhraseKind::Command => segment.speech_ms >= MIN_ACCEPT_MS,
                 PhraseKind::Stop => segment.pcm.len() >= MIN_EMBED_SAMPLES,
@@ -356,9 +386,19 @@ pub fn capture(
     if let Some(models) = wake.as_mut() {
         captured.wake_pos = wake_takes(source, vad, &mut gate, models, cfg, cancel, emit)?;
         if !captured.wake_pos.is_empty() {
+            // Negatives like live candidates: one stream of the raw reading then each
+            // « Fa, stop » segment (no « Ifa »; room audio before, silence after), without
+            // the windows that still hold the stream-start priming.
+            reading.extend(stop_streams.iter().flatten());
             let (features, ifa) = models;
-            match wake_windows(features.as_mut(), ifa.as_mut(), &captured.free) {
-                Ok(windows) => captured.wake_neg = windows.into_iter().map(|(_, w)| w).collect(),
+            match wake_windows(features.as_mut(), ifa.as_mut(), &reading) {
+                Ok(windows) => {
+                    captured.wake_neg = windows
+                        .into_iter()
+                        .skip(OWW_WINDOW)
+                        .map(|(_, w)| w)
+                        .collect()
+                }
                 Err(e) => {
                     log::warn!("enrôlement : lecture non jugée par le mot d'éveil : {e}");
                     captured.wake_pos.clear();
@@ -597,13 +637,22 @@ mod tests {
         assert!(captured.wake_pos.is_empty() && captured.wake_neg.is_empty());
     }
 
-    /// Fake features: a chunk's embedding repeats its mean absolute value.
+    /// Fake features: a chunk's mean absolute value (first half of the embedding) and its
+    /// mean (second half): a sine « Ifa » and a constant « other word » differ only there.
     struct Loudness;
     impl OwwFeatures for Loudness {
         fn reset(&mut self) {}
         fn push(&mut self, chunk: &[f32]) -> Result<OwwEmbedding, VoiceError> {
-            let mean = chunk.iter().map(|v| v.abs()).sum::<f32>() / chunk.len() as f32;
-            Ok([mean; OWW_EMBEDDING_DIM])
+            let n = chunk.len() as f32;
+            let loud = chunk.iter().map(|v| v.abs()).sum::<f32>() / n;
+            let mean = chunk.iter().sum::<f32>() / n;
+            Ok(std::array::from_fn(|i| {
+                if i < OWW_EMBEDDING_DIM / 2 {
+                    loud
+                } else {
+                    mean
+                }
+            }))
         }
         fn primed_window(&self) -> [OwwEmbedding; OWW_WINDOW] {
             [[0.0; OWW_EMBEDDING_DIM]; OWW_WINDOW]
@@ -628,16 +677,23 @@ mod tests {
         Some((Box::new(Loudness), Box::new(HearsLoud { deaf })))
     }
 
-    /// Reading and the two phrases, then `takes` « Ifa » takes, each after a pause.
+    /// A word that is not « Ifa » for [`Loudness`]: constant signal.
+    fn other_word(n: usize) -> Vec<[f32; FRAME]> {
+        vec![[0.3; FRAME]; n]
+    }
+
+    /// Reading and the two phrases (other words), then `takes` sine « Ifa » takes, each
+    /// after a pause.
     fn frames_with_takes(takes: usize) -> VecDeque<[f32; FRAME]> {
         let mut frames = Vec::new();
         for _ in 0..5 {
-            frames.extend(voiced(20));
+            frames.extend(other_word(20));
             frames.extend(quiet(30));
         }
         for n in [40, 15] {
-            frames.extend(quiet(10));
-            frames.extend(voiced(n));
+            // The next phrase is said after a pause longer than the takes' pre-roll.
+            frames.extend(quiet(50));
+            frames.extend(other_word(n));
             frames.extend(quiet(40));
         }
         for _ in 0..takes {
@@ -676,8 +732,31 @@ mod tests {
         assert_eq!(wake_events(&log), takes, "after the phrases, five takes");
         assert_eq!(log.last(), Some(&EnrollEvent::Captured));
         assert_eq!(captured.wake_pos.len(), 5 * WAKE_WINDOWS_PER_TAKE);
-        // Every window of the 3.2 s reading (chunks of 80 ms).
-        assert_eq!(captured.wake_neg.len(), captured.free.len() / 1280);
+        // The calibration gets the same phrases as without the wake models.
+        let without = capture(
+            &mut Frames(frames_with_takes(5)),
+            &mut LoudIsSpeech,
+            &phrases(),
+            None,
+            &cfg(),
+            &AtomicBool::new(false),
+            &|_| {},
+        )
+        .unwrap();
+        assert_eq!(
+            (&captured.commands, &captured.stops),
+            (&without.commands, &without.stops)
+        );
+        // The raw reading (pauses included) and the « stop » segment, minus the priming.
+        assert!(captured.wake_neg.len() > captured.free.len() / 1280);
+        assert!(
+            !captured
+                .wake_neg
+                .iter()
+                .flatten()
+                .any(|e| e.iter().all(|v| *v == 0.0)),
+            "no window holds the priming"
+        );
         let tone = |s: f32| -> Vec<f32> {
             (0..(s * SAMPLE_RATE as f32) as usize)
                 .map(|i| 0.3 * (i as f32 * 0.2).sin())
@@ -691,7 +770,46 @@ mod tests {
             ..captured
         };
         let profile = build_profile(&mut SameVoice, &captured, Vec::new()).unwrap();
-        assert!(profile.wake_verifier.is_some_and(|v| v.is_valid()));
+        let verifier = profile.wake_verifier.expect("verifier");
+        assert!(verifier.is_valid());
+        // An isolated word between silences, accepted by the base model: only « Ifa » passes.
+        let peak_score = |word: Vec<[f32; FRAME]>| {
+            let clip: Vec<f32> = [quiet(50), word, quiet(30)].concat().concat();
+            let windows =
+                wake_windows(&mut Loudness, &mut HearsLoud { deaf: false }, &clip).unwrap();
+            let best = windows.iter().map(|(s, _)| *s).fold(0.0, f32::max);
+            let (score, window) = windows.iter().find(|(s, _)| *s == best).unwrap();
+            assert!(*score >= 0.5, "the base model accepts it");
+            verifier.score(window)
+        };
+        assert!(peak_score(other_word(15)) < verifier.threshold);
+        assert!(peak_score(voiced(15)) >= verifier.threshold);
+    }
+
+    #[test]
+    fn silent_wake_takes_never_abort_the_enrollment() {
+        let mut source = Frames(frames_with_takes(0));
+        let (log, push) = events();
+        let captured = capture(
+            &mut source,
+            &mut LoudIsSpeech,
+            &phrases(),
+            wake_models(false),
+            &cfg(),
+            &AtomicBool::new(false),
+            &|e| push(&log, e),
+        )
+        .unwrap();
+        let log = log.into_inner().unwrap();
+        assert_eq!(
+            wake_events(&log).len(),
+            2 * WAKE_TAKES,
+            "each take times out"
+        );
+        assert_eq!(log.last(), Some(&EnrollEvent::Captured));
+        assert!(captured.wake_pos.is_empty(), "no verifier");
+        assert!(!captured.free.is_empty());
+        assert_eq!((captured.commands.len(), captured.stops.len()), (1, 1));
     }
 
     #[test]
