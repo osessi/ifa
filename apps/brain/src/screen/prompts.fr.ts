@@ -27,3 +27,56 @@ export function screenActionSummaryFr(action: ScreenAction, target: string | nul
       return 'Attendre';
   }
 }
+
+/** Stands in for an older screenshot in the screen loop's history. */
+export const IMAGE_REMOVED_FR = '[capture retirée]';
+
+export const SCREEN_STEP_DESCRIPTION_FR =
+  'Une seule action à l’écran par réponse. `thought` : ton raisonnement en une phrase. `intent` : ce que fait ' +
+  'l’action (navigate, input, submit, send, buy, delete). `action` : clic, frappe, touche, défilement, glisser, ' +
+  'attente, open_app, use_credential (identifiant enregistré : jamais de mot de passe tapé), ask_user_fill ' +
+  '(code reçu par SMS ou e-mail, tapé par l’utilisateur), done (but atteint, avec un résumé) ou fail.';
+
+/** Fixed system prompt of the screen loop (same bytes every step). */
+export function screenSystemPromptFr(untrustedRules: string): string {
+  return [
+    'Tu contrôles l’écran du Mac pour atteindre le but de l’utilisateur, comme une personne le ferait.',
+    'À chaque étape tu reçois l’arbre d’accessibilité de la fenêtre au premier plan et une capture d’écran. ' +
+      'Réponds toujours par un seul appel de l’outil screen_step : une action à la fois.',
+    'Préfère les éléments numérotés de l’arbre (cible `element`) ; une cible `point` est en pixels de la capture.',
+    'Ne tape jamais de mot de passe : utilise use_credential. Pour un code reçu par SMS ou e-mail : ask_user_fill.',
+    'Déclare honnêtement l’intention : submit, send, delete ou buy pour toute action qui valide, envoie, supprime ou paie.',
+    'Quand le but est atteint, réponds done avec un court résumé ; si c’est impossible, fail avec la raison.',
+    untrustedRules,
+  ].join('\n\n');
+}
+
+export const SCREEN_LOOK_PROMPT_FR =
+  'Tu regardes l’écran du Mac pour répondre à la question de l’utilisateur, sans rien faire à l’écran. ' +
+  'Réponds en français, brièvement.';
+
+export const SCREEN_RESULT_FR = {
+  interrupted: 'D’accord, j’arrête.',
+  unchanged: 'L’écran ne change pas, j’arrête.',
+  step_limit: 'Trop d’étapes : j’arrête avant d’avoir fini.',
+  timeout: 'La tâche prend trop de temps : j’arrête.',
+  refused: 'Je ne peux pas agir sur cet écran.',
+  cap: 'Plafond de dépense de la tâche atteint : j’arrête.',
+  no_permission:
+    'Ifa n’a pas l’autorisation de voir ou de contrôler l’écran. Ouvrez Réglages Système › Confidentialité et sécurité, ' +
+    'puis autorisez Ifa dans « Enregistrement de l’écran » et « Accessibilité ».',
+  model_failed: 'Le modèle de vision n’a pas répondu.',
+  use_tool: 'Réponds par un appel de l’outil screen_step.',
+} as const;
+
+export const COMPUTER_USE_DESCRIPTION_FR =
+  'Contrôle l’écran du Mac (clics, frappe) pour accomplir une tâche dans une application. `goal` : le but, précis. ' +
+  '`app` : application à ouvrir d’abord (facultatif).';
+export const SCREEN_LOOK_DESCRIPTION_FR = 'Regarde l’écran et répond à une question sur ce qu’il montre, sans rien toucher.';
+
+export const SCREEN_STEP_SUMMARY_FR = {
+  open_app: (name: string) => `Ouvrir ${name}`,
+  use_credential: 'Se connecter avec un identifiant enregistré',
+  ask_user_fill: 'Demander un code à l’utilisateur',
+  credential_confirm: 'Se connecter avec l’identifiant enregistré pour ce site',
+} as const;

@@ -579,7 +579,8 @@ export async function runTurn(turn: Turn, deps: LoopDeps): Promise<TurnResult> {
         const patterns = detectSuspicious(raw, deps.registry.names());
         reportSuspicious({ db, emit: deps.emit }, { turnId: turn.turnId, source: spec.source ?? 'tool', patterns });
       }
-      taint.absorb(spec);
+      // The precise source is known only after the run (e.g. WhatsApp seen on screen).
+      taint.absorb(spec, sourceOverrideOf(output));
       const undoable = typeof spec.undo === 'function';
       if (undoable) {
         deps.undo.remember(callId, (s) => spec.undo!(output, { turnId: turn.turnId, callId, signal: s }));
@@ -593,6 +594,13 @@ export async function runTurn(turn: Turn, deps: LoopDeps): Promise<TurnResult> {
       audit(err.error === 'timeout' ? 'timeout' : 'error', err.error);
       return renderToolOutput(spec, err);
     }
+  }
+
+  /** `sourceOverride` a tool puts on its output object; anything else (or malformed) is ignored. */
+  function sourceOverrideOf(output: unknown): string | undefined {
+    if (typeof output !== 'object' || output === null || !Object.hasOwn(output, 'sourceOverride')) return undefined;
+    const value = (output as { sourceOverride: unknown }).sourceOverride;
+    return typeof value === 'string' ? value : undefined;
   }
 
   async function runWithTimeout(spec: AnyToolSpec, input: unknown, callId: string, approval?: string): Promise<unknown> {
@@ -610,7 +618,14 @@ export async function runTurn(turn: Turn, deps: LoopDeps): Promise<TurnResult> {
     timeout.catch(() => {});
     try {
       return await Promise.race([
-        spec.run(input, { turnId: turn.turnId, callId, signal: controller.signal, ...(approval ? { approval } : {}) }),
+        spec.run(input, {
+          turnId: turn.turnId,
+          callId,
+          signal: controller.signal,
+          trigger: turn.trigger,
+          localOnly: taint.localOnly,
+          ...(approval ? { approval } : {}),
+        }),
         timeout,
       ]);
     } finally {

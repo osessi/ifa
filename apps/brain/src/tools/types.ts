@@ -17,6 +17,10 @@ export interface ToolCtx {
    * l'appel protégé du cœur, qui refuse sans lui.
    */
   approval?: string;
+  /** Trigger of the turn (screen sessions not started by the owner confirm their first action). */
+  trigger?: 'text' | 'voice' | 'shortcut';
+  /** The turn holds local-only data: the tool must not send anything to an online model. */
+  localOnly?: boolean;
 }
 
 /** Action du cœur décrite de façon structurée : le cœur en rédige lui-même l'invite. */
