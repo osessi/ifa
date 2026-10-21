@@ -15,15 +15,16 @@
 //!   the brain (`screen.interrupted`) once;
 //! - no image or tree is ever written to the logs (sizes only).
 
+use std::collections::VecDeque;
 use std::path::PathBuf;
-use std::sync::atomic::{AtomicBool, Ordering};
+use std::sync::atomic::{AtomicBool, AtomicU64, Ordering};
 use std::sync::{Arc, Mutex, OnceLock, RwLock};
 
 use base64::Engine as _;
 use ifa_screen::{
-    raise, ActionRisk, AppInfo, AxNode, CancelFlag, KeyName, ObserveRequest, Permission,
-    PermissionProbe, PermissionRequester, PermissionStatus, Point, PreparedImage, PrivacyRules,
-    ScreenAction, ScreenBackends, ScreenError, ScreenSession, Target,
+    raise, ActionRisk, AppInfo, AxNode, CancelFlag, Classification, KeyName, ObserveRequest,
+    Permission, PermissionProbe, PermissionRequester, PermissionStatus, Point, PreparedImage,
+    PrivacyRules, ScreenAction, ScreenBackends, ScreenError, ScreenSession, Target,
 };
 use rand::rngs::OsRng;
 use rand::RngCore;
@@ -144,6 +145,8 @@ struct SnapshotMeta {
 /// The running session, used on a blocking thread.
 struct Active {
     id: String,
+    /// Rules generation the session was built with.
+    gen: u64,
     session: ScreenSession,
     snapshot: Option<SnapshotMeta>,
 }
@@ -158,41 +161,130 @@ impl Active {
 }
 
 /// Identity of the running session, readable while an action holds the session.
-#[derive(Clone)]
 struct Current {
     id: String,
     turn_id: String,
     cancel: CancelFlag,
-    /// `screen.interrupted` already sent.
-    notified: Arc<AtomicBool>,
 }
 
-/// Sends `screen.interrupted` once per session.
-fn notify_interrupted(
-    notifier: &OnceLock<BrainNotifier>,
-    session_id: &str,
-    notified: &AtomicBool,
-    reason: &'static str,
-) {
-    if notified.swap(true, Ordering::SeqCst) {
-        return;
+/// Interruptions the owner made: no new session for an interrupted turn, nor before the owner
+/// asks again (typed or spoken request).
+#[derive(Default)]
+struct Interruption {
+    /// Owner epoch at the last interruption.
+    epoch: Option<u64>,
+    turns: VecDeque<String>,
+    /// Last interrupted session (its calls answer `-32035`).
+    session: Option<String>,
+}
+
+/// Interrupted turns remembered.
+const INTERRUPTED_TURNS_KEPT: usize = 32;
+
+/// State shared with the mouse-watch callback and the threads that drop sessions.
+#[derive(Default)]
+struct Shared {
+    slot: Mutex<Option<Active>>,
+    current: Mutex<Option<Current>>,
+    notifier: OnceLock<BrainNotifier>,
+    /// Bumped by each request of the owner.
+    owner_epoch: AtomicU64,
+    interruption: Mutex<Interruption>,
+    /// Bumped whenever the denied apps or sites change.
+    rules_gen: AtomicU64,
+    /// A preview is being rendered (one at a time; others are skipped).
+    preview_busy: AtomicBool,
+}
+
+impl Shared {
+    /// Drops the session `id` (released, watch stopped): here if nothing holds it and
+    /// `!on_thread`, otherwise on a thread once the running action stops.
+    fn drop_session(self: &Arc<Self>, id: String, on_thread: bool) {
+        let drop_if_same = move |slot: &mut Option<Active>| {
+            if slot.as_ref().is_some_and(|a| a.id == id) {
+                *slot = None;
+            }
+        };
+        if !on_thread {
+            match self.slot.try_lock() {
+                Ok(mut slot) => return drop_if_same(&mut slot),
+                Err(std::sync::TryLockError::Poisoned(e)) => {
+                    return drop_if_same(&mut e.into_inner())
+                }
+                Err(std::sync::TryLockError::WouldBlock) => {}
+            }
+        }
+        let shared = self.clone();
+        std::thread::spawn(move || drop_if_same(&mut lock(&shared.slot)));
     }
-    match notifier.get() {
-        Some(notify) => notify(
-            "screen.interrupted",
-            json!({ "sessionId": session_id, "reason": reason }),
-        ),
-        None => log::debug!("screen interrupted with no brain notifier"),
+
+    /// Ends the running session, if any (or only `id`'s).
+    fn end(self: &Arc<Self>, id: Option<&str>) -> Option<Current> {
+        let c = {
+            let mut current = lock(&self.current);
+            match current.as_ref() {
+                Some(c) if id.is_none_or(|id| c.id == id) => current.take(),
+                _ => None,
+            }
+        }?;
+        c.cancel.cancel();
+        self.drop_session(c.id.clone(), false);
+        Some(c)
+    }
+
+    /// The owner interrupted session `id`: cancelled, recorded, the brain told once, then
+    /// ended. `on_thread`: called from the mouse watch, which must not stop itself.
+    fn interrupt(self: &Arc<Self>, id: &str, reason: &'static str, on_thread: bool) {
+        let c = {
+            let mut current = lock(&self.current);
+            match current.as_ref() {
+                Some(c) if c.id == id => current.take(),
+                _ => None,
+            }
+        };
+        let Some(c) = c else { return };
+        c.cancel.cancel();
+        {
+            let mut i = lock(&self.interruption);
+            i.epoch = Some(self.owner_epoch.load(Ordering::SeqCst));
+            if i.turns.len() == INTERRUPTED_TURNS_KEPT {
+                i.turns.pop_front();
+            }
+            i.turns.push_back(c.turn_id.clone());
+            i.session = Some(c.id.clone());
+        }
+        match self.notifier.get() {
+            Some(notify) => notify(
+                "screen.interrupted",
+                json!({ "sessionId": c.id, "reason": reason }),
+            ),
+            None => log::debug!("screen interrupted with no brain notifier"),
+        }
+        self.drop_session(c.id, on_thread);
     }
 }
 
-/// Confirmation of a screen action: core-written text, digest, and preview for the
-/// interface (never for the brain).
-#[derive(Debug)]
+/// Points of the preview, in pixels of the snapshot image, and the image.
+pub struct PreviewSource {
+    image: PreparedImage,
+    /// Target (drag: source first, then drop target).
+    points: Vec<Point>,
+}
+
+impl PreviewSource {
+    /// JPEG crop around the points (`{mime, base64}`). Decodes and encodes: off the
+    /// reader task.
+    pub fn render(&self) -> Option<Value> {
+        preview(&self.image, &self.points)
+    }
+}
+
+/// Confirmation of a screen action: core-written text, digest, the core's risk, and what
+/// the preview is cropped from (interface only, never the brain).
 pub struct ScreenDescribed {
     pub described: Described,
-    /// `{mime: "image/jpeg", base64}`.
-    pub preview: Option<Value>,
+    pub risk: ActionRisk,
+    pub preview: Option<PreviewSource>,
 }
 
 /// Screen sessions of the core.
@@ -206,13 +298,19 @@ pub struct ScreenApi {
     denied_sites_file: Option<PathBuf>,
     /// Serialises saves of the denied sites: file and memory stay in step.
     sites_lock: tokio::sync::Mutex<()>,
-    slot: Arc<Mutex<Option<Active>>>,
-    current: Arc<Mutex<Option<Current>>>,
-    notifier: Arc<OnceLock<BrainNotifier>>,
+    shared: Arc<Shared>,
 }
 
 fn lock<T>(m: &Mutex<T>) -> std::sync::MutexGuard<'_, T> {
     m.lock().unwrap_or_else(|e| e.into_inner())
+}
+
+/// The protocol's bounds on an action (the crate allows a triple click; the brain may not).
+fn check_action(a: &ScreenAction) -> Result<(), InboundError> {
+    match a {
+        ScreenAction::Click { count, .. } if !(1..=2).contains(count) => Err(invalid_params()),
+        _ => Ok(()),
+    }
 }
 
 impl ScreenApi {
@@ -231,9 +329,7 @@ impl ScreenApi {
             denied_sites: RwLock::new(DeniedSites::NotLoaded),
             denied_sites_file: None,
             sites_lock: tokio::sync::Mutex::new(()),
-            slot: Arc::new(Mutex::new(None)),
-            current: Arc::new(Mutex::new(None)),
-            notifier: Arc::new(OnceLock::new()),
+            shared: Arc::default(),
         }
     }
 
@@ -265,7 +361,7 @@ impl ScreenApi {
 
     /// Plugs the notifications to the brain (once).
     pub fn set_brain_notifier(&self, notifier: BrainNotifier) {
-        if self.notifier.set(notifier).is_err() {
+        if self.shared.notifier.set(notifier).is_err() {
             log::warn!("brain notifier already set for the screen");
         }
     }
@@ -285,6 +381,19 @@ impl ScreenApi {
         self.requester.open_settings(p);
     }
 
+    /// The owner asked something (typed or spoken): sessions may start again after an
+    /// interruption, except for the interrupted turns.
+    pub fn owner_request(&self) {
+        self.shared.owner_epoch.fetch_add(1, Ordering::SeqCst);
+    }
+
+    /// The denied apps or sites changed: the running session (built with the old rules) ends,
+    /// and a session being built with them is refused.
+    pub fn rules_changed(&self) {
+        self.shared.rules_gen.fetch_add(1, Ordering::SeqCst);
+        self.end_current();
+    }
+
     /// Current denied sites, if loaded.
     pub fn denied_sites(&self) -> Option<Vec<String>> {
         match &*self.denied_sites.read().unwrap_or_else(|e| e.into_inner()) {
@@ -294,8 +403,7 @@ impl ScreenApi {
     }
 
     /// Saves the sites chosen in the settings: each entry is normalised to a host name; a
-    /// single invalid entry fails the save. The running session (built with the old rules)
-    /// ends. Returns the saved list.
+    /// single invalid entry fails the save. Returns the saved list.
     pub async fn save_denied_sites(&self, entries: Vec<String>) -> Result<Vec<String>, String> {
         let path = self
             .denied_sites_file
@@ -318,7 +426,7 @@ impl ScreenApi {
             .map_err(|e| format!("enregistrement impossible : {e}"))?;
         *self.denied_sites.write().unwrap_or_else(|e| e.into_inner()) =
             DeniedSites::Loaded(hosts.clone());
-        self.end_current();
+        self.rules_changed();
         Ok(hosts)
     }
 
@@ -339,58 +447,68 @@ impl ScreenApi {
         Ok(rules)
     }
 
-    /// The bubble's Stop: cancels the running session and tells the brain.
+    /// The bubble's Stop, « Fa, stop », agent cancel: interrupts the running session.
     pub fn stop(&self) {
-        let current = lock(&self.current).clone();
-        if let Some(c) = current {
-            c.cancel.cancel();
-            notify_interrupted(&self.notifier, &c.id, &c.notified, "user_stop");
+        let id = lock(&self.shared.current).as_ref().map(|c| c.id.clone());
+        if let Some(id) = id {
+            self.shared.interrupt(&id, "user_stop", false);
         }
     }
 
     /// Ends the session of `turn_id`, if it is the running one (the turn is over).
     pub fn end_turn(&self, turn_id: &str) {
-        let matches = lock(&self.current)
+        let id = lock(&self.shared.current)
             .as_ref()
-            .is_some_and(|c| c.turn_id == turn_id);
-        if matches {
-            self.end_current();
+            .filter(|c| c.turn_id == turn_id)
+            .map(|c| c.id.clone());
+        if let Some(id) = id {
+            self.shared.end(Some(&id));
         }
     }
 
-    /// Ends the running session (brain gone, rules changed). Cancelled at once; released and
-    /// dropped here if no action holds it, otherwise on a thread once the action stops.
+    /// Ends the running session (brain gone, rules changed).
     pub fn end_current(&self) {
-        let Some(c) = lock(&self.current).take() else {
+        self.shared.end(None);
+    }
+
+    /// Renders `src` on a blocking thread and hands the preview to `done`. One preview at a
+    /// time: while one renders, others are skipped (the card shows without it).
+    pub fn spawn_preview(&self, src: PreviewSource, done: impl FnOnce(Value) + Send + 'static) {
+        let Ok(rt) = tokio::runtime::Handle::try_current() else {
             return;
         };
-        c.cancel.cancel();
-        let drop_if_same = move |slot: &mut Option<Active>| {
-            if slot.as_ref().is_some_and(|a| a.id == c.id) {
-                *slot = None;
-            }
-        };
-        match self.slot.try_lock() {
-            Ok(mut slot) => drop_if_same(&mut slot),
-            Err(std::sync::TryLockError::Poisoned(e)) => drop_if_same(&mut e.into_inner()),
-            Err(std::sync::TryLockError::WouldBlock) => {
-                let slot = self.slot.clone();
-                std::thread::spawn(move || drop_if_same(&mut lock(&slot)));
-            }
+        if self.shared.preview_busy.swap(true, Ordering::SeqCst) {
+            return;
         }
+        let shared = self.shared.clone();
+        rt.spawn_blocking(move || {
+            let preview = src.render();
+            shared.preview_busy.store(false, Ordering::SeqCst);
+            if let Some(preview) = preview {
+                done(preview);
+            }
+        });
     }
 
-    /// Runs `f` on the session `session_id`, on a blocking thread.
+    /// Runs `f` on the live session `session_id` (not cancelled, current rules), on a
+    /// blocking thread.
     async fn on_session<T: Send + 'static>(
         &self,
         session_id: String,
         f: impl FnOnce(&mut Active) -> Result<T, InboundError> + Send + 'static,
     ) -> Result<T, InboundError> {
-        let slot = self.slot.clone();
+        let shared = self.shared.clone();
         tokio::task::spawn_blocking(move || {
-            let mut slot = lock(&slot);
+            let mut slot = lock(&shared.slot);
+            let live = lock(&shared.current)
+                .as_ref()
+                .is_some_and(|c| c.id == session_id && !c.cancel.is_cancelled());
+            let gen = shared.rules_gen.load(Ordering::SeqCst);
             match slot.as_mut() {
-                Some(active) if active.id == session_id => f(active),
+                Some(active) if live && active.id == session_id && active.gen == gen => f(active),
+                _ if lock(&shared.interruption).session.as_deref() == Some(&session_id) => {
+                    Err(screen_error(ScreenError::Interrupted))
+                }
                 _ => Err(stale("session d'écran terminée ou inconnue")),
             }
         })
@@ -416,12 +534,7 @@ impl ScreenApi {
                     session_id: String,
                 }
                 let P { session_id } = parse(params)?;
-                let running = lock(&self.current)
-                    .as_ref()
-                    .is_some_and(|c| c.id == session_id);
-                if running {
-                    self.end_current();
-                }
+                self.shared.end(Some(&session_id));
                 Ok(json!({ "ok": true }))
             }
             "screen.observe" => self.observe(params, denied_apps).await,
@@ -438,39 +551,54 @@ impl ScreenApi {
             turn_id: String,
         }
         let P { turn_id } = parse(params)?;
+        // Read first: rules changed after this point refuse the session below.
+        let gen = self.shared.rules_gen.load(Ordering::SeqCst);
+        {
+            let i = lock(&self.shared.interruption);
+            let epoch = self.shared.owner_epoch.load(Ordering::SeqCst);
+            if i.turns.contains(&turn_id) || i.epoch == Some(epoch) {
+                return Err(screen_error(ScreenError::Interrupted));
+            }
+        }
+        let backends = (self.factory)().map_err(screen_error)?;
         let rules = self.rules(denied_apps)?;
         // One session at a time: a new one ends the previous one.
         self.end_current();
-        let backends = (self.factory)().map_err(screen_error)?;
         let id = random_id();
-        let notified = Arc::new(AtomicBool::new(false));
         let on_interrupt = {
-            let (notifier, id, notified) = (self.notifier.clone(), id.clone(), notified.clone());
-            move || notify_interrupted(&notifier, &id, &notified, "user_mouse")
+            let (shared, id) = (Arc::downgrade(&self.shared), id.clone());
+            move || {
+                if let Some(shared) = shared.upgrade() {
+                    shared.interrupt(&id, "user_mouse", true);
+                }
+            }
         };
-        let (slot, current) = (self.slot.clone(), self.current.clone());
+        let shared = self.shared.clone();
         let session_id = id.clone();
         tokio::task::spawn_blocking(move || {
-            let mut slot = lock(&slot);
+            let mut slot = lock(&shared.slot);
+            if shared.rules_gen.load(Ordering::SeqCst) != gen {
+                return Err(stale("règles de confidentialité modifiées"));
+            }
             // A session started concurrently is ended too.
             *slot = None;
             let session = ScreenSession::start(backends, rules, Box::new(on_interrupt))
                 .map_err(screen_error)?;
-            let previous = lock(&current).replace(Current {
+            let previous = lock(&shared.current).replace(Current {
                 id: id.clone(),
                 turn_id,
                 cancel: session.cancel_flag(),
-                notified,
             });
             if let Some(previous) = previous {
                 previous.cancel.cancel();
             }
             *slot = Some(Active {
                 id,
+                gen,
                 session,
                 snapshot: None,
             });
-            Ok::<_, InboundError>(())
+            Ok(())
         })
         .await
         .map_err(|_| InboundError::internal())??;
@@ -557,6 +685,7 @@ impl ScreenApi {
             snapshot_id,
             action,
         } = parse(params)?;
+        check_action(&action)?;
         self.on_session(session_id, move |active| {
             let inner = active.snapshot(&snapshot_id)?.inner;
             let (risk, reason, node) = active
@@ -589,6 +718,7 @@ impl ScreenApi {
             declared_risk,
             approval,
         } = parse(params)?;
+        check_action(&action)?;
         let action = Arc::new(action);
         // 1. The core's own classification, raised to the declared risk (never lowered).
         let risk = {
@@ -628,28 +758,28 @@ impl ScreenApi {
         .await
     }
 
-    /// Text, digest and preview of the confirmation of `screen.act` with `params`
-    /// (`{snapshotId, action, declaredRisk?}`), from the core's own classification of the
-    /// current snapshot. `wait`: wait for a running action instead of refusing. Blocks the
-    /// thread (accessibility reads).
+    /// Text, digest, risk and preview source of the confirmation of `screen.act` with
+    /// `params` (`{snapshotId, action, declaredRisk?}`), from the core's own classification of
+    /// the current snapshot. `wait`: wait for a running action instead of refusing. Blocks the
+    /// thread (accessibility reads). A drag whose source cannot be read is not describable.
     pub fn describe_act(&self, params: Value, wait: bool) -> Result<ScreenDescribed, InboundError> {
         #[derive(Deserialize)]
         #[serde(rename_all = "camelCase", deny_unknown_fields)]
         struct P {
             snapshot_id: String,
             action: ScreenAction,
-            #[allow(dead_code)]
             declared_risk: Option<ActionRisk>,
         }
         let P {
             snapshot_id,
             action,
-            ..
+            declared_risk,
         } = parse(params)?;
+        check_action(&action)?;
         let guard = if wait {
-            lock(&self.slot)
+            lock(&self.shared.slot)
         } else {
-            match self.slot.try_lock() {
+            match self.shared.slot.try_lock() {
                 Ok(g) => g,
                 Err(std::sync::TryLockError::Poisoned(e)) => e.into_inner(),
                 Err(std::sync::TryLockError::WouldBlock) => {
@@ -661,32 +791,41 @@ impl ScreenApi {
             .as_ref()
             .ok_or_else(|| stale("session d'écran terminée ou inconnue"))?;
         let meta = active.snapshot(&snapshot_id)?;
-        let (_, _, node) = active
+        let c = active
             .session
-            .classify(meta.inner, &action)
+            .classify_full(meta.inner, &action)
             .map_err(screen_error)?;
-        let text = confirmation_text(&action, node.as_ref(), &meta.app);
-        let preview = meta
-            .image
-            .as_ref()
-            .and_then(|image| preview(image, preview_center(&action, node.as_ref(), image)));
+        if matches!(action, ScreenAction::Drag { .. }) && c.source.is_none() {
+            return Err(stale("source du glisser illisible"));
+        }
+        let text = confirmation_text(&action, &c, &meta.app);
+        let preview = meta.image.as_ref().map(|image| PreviewSource {
+            points: preview_points(&action, &c, image),
+            image: image.clone(),
+        });
         Ok(ScreenDescribed {
             described: Described {
                 text,
                 digest: act_digest(&snapshot_id, &action),
             },
+            risk: raise(c.risk, declared_risk.unwrap_or(ActionRisk::Navigate)),
             preview,
         })
     }
 }
 
-/// What the target shows, from the core's classification: label, else a secondary label.
-fn target_label(node: Option<&AxNode>) -> Option<String> {
+/// What a node shows, from the core's classification: label, else a secondary label.
+fn node_label(node: Option<&AxNode>) -> Option<String> {
     let node = node?;
     std::iter::once(&node.label)
         .chain(&node.alt_labels)
         .map(|l| protected::display_text(l, usize::MAX))
         .find(|l| !l.trim().is_empty())
+}
+
+/// `« label »`, or « un élément sans nom ».
+fn quoted(node: Option<&AxNode>) -> String {
+    node_label(node).map_or_else(|| "un élément sans nom".into(), |l| format!("« {l} »"))
 }
 
 /// Shortcut shown to the owner, rebuilt from its parsed form (`⌘⇧T`, `Entrée`).
@@ -727,87 +866,116 @@ fn shortcut_text(keys: &str) -> String {
 }
 
 /// « Ifa veut <verbe> « <libellé> » dans <app> », written by the core from its own reading
-/// of the screen: the label of the target and the name of the frontmost app. Nothing written
-/// by the brain is reused (typed text is only counted). At most `TEXT_MAX_CHARS`.
-pub fn confirmation_text(action: &ScreenAction, node: Option<&AxNode>, app: &AppInfo) -> String {
+/// of the screen: labels of the target (drag: source and drop target; typing and keys: the
+/// field, else the focused one) and the name of the frontmost app. Nothing written by the
+/// brain is reused (typed text is only counted). At most `TEXT_MAX_CHARS`.
+pub fn confirmation_text(action: &ScreenAction, c: &Classification, app: &AppInfo) -> String {
     let app_name = protected::display_text(&app.name, usize::MAX);
-    let label = target_label(node);
-    let text = match (action, label) {
-        (ScreenAction::Click { count, button, .. }, Some(label)) => {
-            let verb = match (count, button) {
-                (2.., _) => "double-cliquer sur",
-                (_, ifa_screen::MouseButton::Right) => "faire un clic droit sur",
-                _ => "cliquer sur",
-            };
-            protected::fit(
-                &format!("Ifa veut {verb} « {{}} » dans {{}}"),
-                &[label, app_name],
-            )
-        }
-        (ScreenAction::Click { .. }, None) => protected::fit(
-            "Ifa veut cliquer sur un endroit sans libellé dans {}",
-            &[app_name],
-        ),
-        (ScreenAction::Type { text, .. }, label) => {
+    let field = c.target.as_ref().or(c.focused.as_ref());
+    let text = match action {
+        ScreenAction::Click { count, button, .. } => match node_label(c.target.as_ref()) {
+            Some(label) => {
+                let verb = match (count, button) {
+                    (2.., _) => "double-cliquer sur",
+                    (_, ifa_screen::MouseButton::Right) => "faire un clic droit sur",
+                    _ => "cliquer sur",
+                };
+                protected::fit(
+                    &format!("Ifa veut {verb} « {{}} » dans {{}}"),
+                    &[label, app_name],
+                )
+            }
+            None => protected::fit(
+                "Ifa veut cliquer sur un endroit sans libellé dans {}",
+                &[app_name],
+            ),
+        },
+        ScreenAction::Type { text, .. } => {
             let n = text.chars().count();
             let what = if n == 1 {
                 "1 caractère".to_string()
             } else {
                 format!("{n} caractères")
             };
-            let field = label.unwrap_or_else(|| "le champ actif".into());
+            let field = node_label(field).unwrap_or_else(|| "le champ actif".into());
             protected::fit(
                 &format!("Ifa veut écrire {what} dans « {{}} » ({{}})"),
                 &[field, app_name],
             )
         }
-        (ScreenAction::Key { keys }, _) => protected::fit(
-            "Ifa veut appuyer sur {} dans {}",
-            &[shortcut_text(keys), app_name],
+        ScreenAction::Key { keys } => match node_label(field) {
+            Some(label) => protected::fit(
+                "Ifa veut appuyer sur {} dans « {} » ({})",
+                &[shortcut_text(keys), label, app_name],
+            ),
+            None => protected::fit(
+                "Ifa veut appuyer sur {} dans {}",
+                &[shortcut_text(keys), app_name],
+            ),
+        },
+        ScreenAction::Drag { .. } => protected::fit(
+            "Ifa veut glisser {} vers {} dans {}",
+            &[
+                quoted(c.source.as_ref()),
+                quoted(c.target.as_ref()),
+                app_name,
+            ],
         ),
-        (ScreenAction::Drag { .. }, Some(label)) => protected::fit(
-            "Ifa veut glisser un élément vers « {} » dans {}",
-            &[label, app_name],
-        ),
-        (ScreenAction::Drag { .. }, None) => {
-            protected::fit("Ifa veut glisser un élément dans {}", &[app_name])
-        }
-        (ScreenAction::Scroll { .. }, _) => {
-            protected::fit("Ifa veut faire défiler {}", &[app_name])
-        }
-        (ScreenAction::Wait { .. }, _) => protected::fit("Ifa veut attendre dans {}", &[app_name]),
+        ScreenAction::Scroll { .. } => protected::fit("Ifa veut faire défiler {}", &[app_name]),
+        ScreenAction::Wait { .. } => protected::fit("Ifa veut attendre dans {}", &[app_name]),
     };
-    text.chars().take(protected::TEXT_MAX_CHARS).collect()
+    protected::display_text(&text, protected::TEXT_MAX_CHARS)
 }
 
-/// Target of the action in pixels of the snapshot image.
-fn preview_center(
-    action: &ScreenAction,
-    node: Option<&AxNode>,
-    image: &PreparedImage,
-) -> Option<Point> {
-    let target = match action {
-        ScreenAction::Click { target, .. } | ScreenAction::Drag { to: target, .. } => Some(target),
-        ScreenAction::Type { target, .. } | ScreenAction::Scroll { target, .. } => target.as_ref(),
-        _ => None,
-    };
-    if let Some(Target::Point { x, y }) = target {
-        return Some(Point { x: *x, y: *y });
-    }
-    let center = node?.frame.center();
+/// Centre of `node` in pixels of the snapshot image.
+fn node_px(node: &AxNode, image: &PreparedImage) -> Option<Point> {
+    let center = node.frame.center();
     let r = image.space.region;
-    if r.w <= 0.0 || r.h <= 0.0 {
-        return None;
-    }
-    Some(Point {
+    (r.w > 0.0 && r.h > 0.0).then(|| Point {
         x: (center.x - r.x) * f64::from(image.width) / r.w,
         y: (center.y - r.y) * f64::from(image.height) / r.h,
     })
 }
 
-/// JPEG crop of [`PREVIEW_W_PT`] × [`PREVIEW_H_PT`] points around `center` (image pixels;
-/// the image centre when unknown), from the masked snapshot image.
-fn preview(image: &PreparedImage, center: Option<Point>) -> Option<Value> {
+/// A target in pixels of the snapshot image: the point itself, else the node's centre.
+fn target_px(t: Option<&Target>, node: Option<&AxNode>, image: &PreparedImage) -> Option<Point> {
+    match t {
+        Some(Target::Point { x, y }) => Some(Point { x: *x, y: *y }),
+        _ => node.and_then(|n| node_px(n, image)),
+    }
+}
+
+/// Points the preview must show: the target (drag: source, then drop target; typing and
+/// keys without a target: the focused field).
+fn preview_points(action: &ScreenAction, c: &Classification, image: &PreparedImage) -> Vec<Point> {
+    let points = match action {
+        ScreenAction::Drag { from, to } => vec![
+            target_px(Some(from), c.source.as_ref(), image),
+            target_px(Some(to), c.target.as_ref(), image),
+        ],
+        ScreenAction::Click { target, .. } => {
+            vec![target_px(Some(target), c.target.as_ref(), image)]
+        }
+        ScreenAction::Type { target, .. } => vec![target_px(
+            target.as_ref(),
+            c.target.as_ref().or(c.focused.as_ref()),
+            image,
+        )],
+        ScreenAction::Key { .. } => vec![c.focused.as_ref().and_then(|n| node_px(n, image))],
+        ScreenAction::Scroll { target, .. } => vec![target_px(target.as_ref(), None, image)],
+        ScreenAction::Wait { .. } => vec![],
+    };
+    points
+        .into_iter()
+        .flatten()
+        .filter(|p| p.x.is_finite() && p.y.is_finite())
+        .collect()
+}
+
+/// JPEG crop of [`PREVIEW_W_PT`] × [`PREVIEW_H_PT`] points from the masked snapshot image:
+/// around both points when they fit in it, else around the first (a drag's source); the
+/// image centre when there is none.
+fn preview(image: &PreparedImage, points: &[Point]) -> Option<Value> {
     let decoded = image::load_from_memory_with_format(&image.jpeg, image::ImageFormat::Jpeg)
         .ok()?
         .to_rgb8();
@@ -820,12 +988,21 @@ fn preview(image: &PreparedImage, center: Option<Point>) -> Option<Value> {
     };
     let crop_w = ((PREVIEW_W_PT * px_per_pt_x).round() as u32).clamp(1, w);
     let crop_h = ((PREVIEW_H_PT * px_per_pt_y).round() as u32).clamp(1, h);
-    let c = center
-        .filter(|c| c.x.is_finite() && c.y.is_finite())
-        .unwrap_or(Point {
+    let c = match points {
+        [] => Point {
             x: f64::from(w) / 2.0,
             y: f64::from(h) / 2.0,
-        });
+        },
+        [a, b, ..]
+            if (a.x - b.x).abs() <= f64::from(crop_w) && (a.y - b.y).abs() <= f64::from(crop_h) =>
+        {
+            Point {
+                x: (a.x + b.x) / 2.0,
+                y: (a.y + b.y) / 2.0,
+            }
+        }
+        [a, ..] => *a,
+    };
     let left = (c.x - f64::from(crop_w) / 2.0).clamp(0.0, f64::from(w - crop_w)) as u32;
     let top = (c.y - f64::from(crop_h) / 2.0).clamp(0.0, f64::from(h - crop_h)) as u32;
     let crop = image::imageops::crop_imm(&decoded, left, top, crop_w, crop_h).to_image();
@@ -865,8 +1042,12 @@ mod tests {
         }
     }
 
+    /// Called by the backends factory, between the rules check and the session install.
+    type Hook = Arc<StdMutex<Option<Box<dyn Fn() + Send>>>>;
+
     struct Harness {
         api: CoreApi,
+        hook: Hook,
         screen: Arc<FakeScreen>,
         bio: Arc<FakeBio>,
         ui: Arc<StdMutex<Vec<Value>>>,
@@ -888,9 +1069,15 @@ mod tests {
             accept: true,
             reasons: StdMutex::new(Vec::new()),
         });
+        let hook: Hook = Arc::default();
         let factory: BackendsFactory = {
-            let screen = screen.clone();
-            Arc::new(move || Ok(screen.backends()))
+            let (screen, hook) = (screen.clone(), hook.clone());
+            Arc::new(move || {
+                if let Some(f) = hook.lock().unwrap().as_ref() {
+                    f();
+                }
+                Ok(screen.backends())
+            })
         };
         let screen_api = ScreenApi::new(
             factory,
@@ -911,7 +1098,7 @@ mod tests {
         {
             let ui = ui.clone();
             api.set_ui_sink(Box::new(move |kind, ev| {
-                if kind == UiEvent::Agent {
+                if matches!(kind, UiEvent::Agent | UiEvent::AgentPreview) {
                     ui.lock().unwrap().push(ev);
                 }
             }));
@@ -924,6 +1111,7 @@ mod tests {
         }
         Harness {
             api,
+            hook,
             screen,
             bio,
             ui,
@@ -938,11 +1126,26 @@ mod tests {
         }
 
         async fn start(&self) -> String {
+            self.start_turn("t1").await.unwrap()
+        }
+
+        async fn start_turn(&self, turn: &str) -> Result<String, InboundError> {
             let r = self
-                .call("screen.session.start", json!({ "turnId": "t1" }))
-                .await
-                .unwrap();
-            r["sessionId"].as_str().unwrap().to_string()
+                .call("screen.session.start", json!({ "turnId": turn }))
+                .await?;
+            Ok(r["sessionId"].as_str().unwrap().to_string())
+        }
+
+        /// Waits (up to 5 s) for the mouse watch to stop: sessions interrupted from it are
+        /// dropped on a thread.
+        async fn watch_stopped(&self) -> bool {
+            for _ in 0..500 {
+                if !self.screen.watch.is_watching() {
+                    return true;
+                }
+                tokio::time::sleep(Duration::from_millis(10)).await;
+            }
+            false
         }
 
         async fn observe(&self, session: &str) -> Value {
@@ -979,6 +1182,17 @@ mod tests {
             );
         }
 
+        /// UI event matching `f`, waiting up to 5 s (previews render on a blocking thread).
+        async fn ui_event(&self, f: impl Fn(&Value) -> bool) -> Value {
+            for _ in 0..500 {
+                if let Some(ev) = self.ui.lock().unwrap().iter().find(|e| f(e)) {
+                    return ev.clone();
+                }
+                tokio::time::sleep(Duration::from_millis(10)).await;
+            }
+            panic!("no such UI event");
+        }
+
         fn nothing_posted(&self) -> bool {
             self.screen.ax.pressed().is_empty()
                 && self
@@ -997,7 +1211,7 @@ mod tests {
             "requestId": request_id,
             "tool": "computer_use",
             "summary": "texte du cerveau",
-            "risk": "external",
+            "risk": "read",
             "untrusted": true,
             "expiresAt": 0,
             "preview": { "mime": "image/jpeg", "base64": "dHJ1Y3TDqWU=" },
@@ -1253,8 +1467,17 @@ mod tests {
         assert!(!summary.contains(['\u{202E}', '\u{200B}']));
         assert!(!summary.contains("cerveau"));
         assert!(ev.get("action").is_none());
-        // The preview is the core's crop of the masked snapshot, not the brain's.
-        let preview = &ev["preview"];
+        // The core's risk replaces the brain's.
+        assert_eq!(ev["risk"], "external");
+        // The preview follows, for the bubble only: the core's crop of the masked snapshot.
+        assert!(ev.get("preview").is_none());
+        let pv = h
+            .ui_event(|e| e["kind"] == "confirm_preview" && e["requestId"] == "r1")
+            .await;
+        assert_eq!(pv["turnId"], "t1");
+        assert_eq!(UiEvent::AgentPreview.only_window(), Some("bubble"));
+        assert_eq!(UiEvent::Agent.only_window(), None);
+        let preview = &pv["preview"];
         assert_eq!(preview["mime"], "image/jpeg");
         let jpeg = base64::engine::general_purpose::STANDARD
             .decode(preview["base64"].as_str().unwrap())
@@ -1275,7 +1498,7 @@ mod tests {
         let typed = ui.iter().find(|e| e["requestId"] == "r2").unwrap();
         assert_eq!(
             typed["summary"],
-            "Ifa veut écrire 21 caractères dans « le champ actif » (Éditeur)"
+            "Ifa veut écrire 21 caractères dans « Document » (Éditeur)"
         );
         let into_doc =
             json!({ "kind": "type", "text": "ok", "target": { "kind": "element", "id": doc } });
@@ -1293,7 +1516,17 @@ mod tests {
             .notify("agent.event", confirm_event("r3", snapshot, &key));
         let ui = h.ui.lock().unwrap().clone();
         let keyed = ui.iter().find(|e| e["requestId"] == "r3").unwrap();
-        assert_eq!(keyed["summary"], "Ifa veut appuyer sur ⇧⌘T dans Éditeur");
+        assert_eq!(
+            keyed["summary"],
+            "Ifa veut appuyer sur ⇧⌘T dans « Document » (Éditeur)"
+        );
+        // A triple click is outside the protocol.
+        let triple = json!({ "kind": "click", "target": { "kind": "element", "id": id }, "button": "left", "count": 3 });
+        let err = h
+            .call("screen.classify", act_params(&session, &obs, &triple))
+            .await
+            .unwrap_err();
+        assert_eq!(err.code, -32602);
     }
 
     #[tokio::test]
@@ -1395,17 +1628,28 @@ mod tests {
                 json!({ "sessionId": session, "reason": "user_mouse" })
             )]
         );
-        // Typing into the document is plain input, but the session is interrupted.
+        // The session ends: released and no longer watching.
+        assert!(h.watch_stopped().await);
+        // Its calls answer « interrompu ».
         let typing = json!({ "kind": "type", "text": "bonjour" });
         let err = h
             .call("screen.act", act_params(&session, &obs, &typing))
             .await
             .unwrap_err();
         assert_eq!(err.code, SCREEN_INTERRUPTED);
+        let err = h
+            .call(
+                "screen.observe",
+                json!({ "sessionId": session, "image": false, "ax": true }),
+            )
+            .await
+            .unwrap_err();
+        assert_eq!(err.code, SCREEN_INTERRUPTED);
         assert!(h.nothing_posted());
 
         // The bubble's Stop: same notification, reason `user_stop`, once.
-        let session = h.start().await;
+        h.api.screen().owner_request();
+        let session = h.start_turn("t2").await.unwrap();
         h.api.screen().stop();
         h.api.screen().stop();
         let sent = h.brain.lock().unwrap().clone();
@@ -1414,6 +1658,125 @@ mod tests {
             sent[1].1,
             json!({ "sessionId": session, "reason": "user_stop" })
         );
+        assert!(!h.screen.watch.is_watching());
+    }
+
+    #[tokio::test]
+    async fn no_restart_after_interrupt_until_the_owner_asks() {
+        let h = harness();
+        h.start().await;
+        h.api.screen().stop();
+        // The same turn, or a turn id the brain makes up: refused.
+        for turn in ["t1", "t-fabricated"] {
+            assert_eq!(
+                h.start_turn(turn).await.unwrap_err().code,
+                SCREEN_INTERRUPTED,
+                "{turn}"
+            );
+        }
+        assert!(!h.screen.watch.is_watching());
+        // The owner asks again: a new turn may start, never the interrupted one.
+        h.api.screen().owner_request();
+        assert_eq!(
+            h.start_turn("t1").await.unwrap_err().code,
+            SCREEN_INTERRUPTED
+        );
+        h.start_turn("t2").await.unwrap();
+    }
+
+    #[tokio::test]
+    async fn rules_changed_while_starting_refuses_the_session() {
+        let h = harness();
+        let screen = h.api.screen().clone();
+        *h.hook.lock().unwrap() = Some(Box::new(move || screen.rules_changed()));
+        assert_eq!(h.start_turn("t1").await.unwrap_err().code, SCREEN_STALE);
+        assert!(!h.screen.watch.is_watching());
+        *h.hook.lock().unwrap() = None;
+        h.start().await;
+    }
+
+    #[tokio::test]
+    async fn rules_saved_during_an_action_make_the_session_stale() {
+        let h = harness();
+        let session = h.start().await;
+        let obs = h.observe(&session).await;
+        // The owner saves a denied site while the typing runs.
+        let screen = h.api.screen().clone();
+        let once = AtomicBool::new(false);
+        h.screen.react(move |_| {
+            if !once.swap(true, Ordering::SeqCst) {
+                screen.rules_changed();
+            }
+        });
+        let typing = json!({ "kind": "type", "text": "bonjour" });
+        let _ = h
+            .call("screen.act", act_params(&session, &obs, &typing))
+            .await;
+        let err = h
+            .call(
+                "screen.observe",
+                json!({ "sessionId": session, "image": false, "ax": true }),
+            )
+            .await
+            .unwrap_err();
+        assert_eq!(err.code, SCREEN_STALE);
+        assert!(h.watch_stopped().await);
+    }
+
+    #[tokio::test]
+    async fn cancel_stops_the_screen_before_the_brain() {
+        let h = harness();
+        // A brain that never comes up: every call fails.
+        let supervisor = crate::brain::Supervisor::spawn(
+            crate::brain::CommandSpec {
+                program: "/nonexistent/ifa-brain".into(),
+                args: vec![],
+                cwd: None,
+            },
+            crate::brain::SupervisorConfig::default(),
+            |_| {},
+        );
+        h.start().await;
+        assert!(crate::agent::cancel_turn(&h.api, &supervisor, "t1")
+            .await
+            .is_err());
+        assert!(!h.screen.watch.is_watching());
+        assert_eq!(h.brain.lock().unwrap()[0].1["reason"], "user_stop");
+
+        h.api.screen().owner_request();
+        h.start_turn("t2").await.unwrap();
+        let _ = crate::agent::cancel_running_turn(&h.api, &supervisor).await;
+        assert!(!h.screen.watch.is_watching());
+        supervisor.shutdown().await;
+    }
+
+    #[tokio::test]
+    async fn drag_confirmation_names_source_and_target() {
+        let h = harness();
+        let session = h.start().await;
+        let obs = h.observe(&session).await;
+        let snapshot = obs["snapshotId"].as_str().unwrap();
+        let el = |label: &str| json!({ "kind": "element", "id": node_id(&obs, label) });
+        let drag = json!({ "kind": "drag", "from": el("Envoyer"), "to": el("Document") });
+        h.api
+            .notify("agent.event", confirm_event("r1", snapshot, &drag));
+        let ev = h.ui_event(|e| e["requestId"] == "r1").await;
+        assert_eq!(
+            ev["summary"],
+            "Ifa veut glisser « Envoyer » vers « Document » dans Éditeur"
+        );
+        // The source's risk counts: pressing « Envoyer » is consequential.
+        assert_eq!(ev["risk"], "external");
+        h.ui_event(|e| e["kind"] == "confirm_preview" && e["requestId"] == "r1")
+            .await;
+
+        // A source that cannot be read (an element of another app under the point): no
+        // confirmation at all.
+        h.screen.ax.set_pid(h.screen.refs.window, Some(999));
+        let blind = json!({ "kind": "drag", "from": { "kind": "point", "x": 800.0, "y": 784.0 }, "to": el("Document") });
+        h.api
+            .notify("agent.event", confirm_event("r2", snapshot, &blind));
+        assert!(!h.ui.lock().unwrap().iter().any(|e| e["requestId"] == "r2"));
     }
 
     #[tokio::test]
@@ -1501,7 +1864,7 @@ mod tests {
             .request("screen.session.start", json!({ "turnId": "t" }))
             .await
             .unwrap_err();
-        assert_eq!(err.code, SCREEN_PRIVACY);
+        assert_eq!(err.code, PLATFORM_UNSUPPORTED);
     }
 
     #[test]

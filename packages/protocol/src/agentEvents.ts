@@ -46,9 +46,15 @@ export const agentEventSchema = z.discriminatedUnion('kind', [
     // Action protégée (corbeille, déplacement) : le cœur en rédige le texte affiché et, au clic,
     // émet lui-même le jeton d'approbation. Retirée avant l'interface.
     action: z.object({ tool: z.string(), params: z.record(z.string(), z.unknown()) }).optional(),
-    // Screen action: JPEG crop around the target, taken from the masked snapshot. Added by the
-    // core for the interface only (one sent by the brain is dropped); never sent to the brain.
-    preview: z.object({ mime: z.literal('image/jpeg'), base64: z.string() }).optional(),
+  }),
+  /**
+   * Preview of a screen action's confirmation: JPEG crop of the masked snapshot around the
+   * target. Sent by the core to the bubble only, after the card; never by or to the brain.
+   */
+  z.object({
+    kind: z.literal('confirm_preview'),
+    requestId: z.string(),
+    preview: z.object({ mime: z.literal('image/jpeg'), base64: z.string() }),
   }),
   z.object({
     kind: z.literal('confirm_closed'),

@@ -232,7 +232,8 @@ export function reduceAgent(state: AgentUiState, input: AgentInput): AgentUiStat
       if (ev.code === 'cancelled') return { ...s, phase: 'idle', confirm: null, hideArmed: true };
       return { ...s, phase: 'error', confirm: null, error: { code: ev.code, message: ev.message }, hideArmed: true };
     case 'screen':
-      // Screen session progress: shown by the screen bubble (step 4, Task 16).
+    case 'confirm_preview':
+      // Screen session progress and confirmation previews: shown by the screen bubble (Task 16).
       return s;
   }
 }

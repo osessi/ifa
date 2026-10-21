@@ -76,11 +76,14 @@ fn ok_flag(result: &Value) -> bool {
 #[tauri::command]
 pub async fn agent_ask(
     window: tauri::Window,
+    core: State<'_, Arc<CoreApi>>,
     supervisor: State<'_, Supervisor>,
     text: String,
 ) -> Result<String, String> {
     check_window(window.label(), &[ASK_LABEL])?;
     let text = ask_text(&text)?;
+    // A new request of the owner: screen sessions may start again after an interruption.
+    core.screen().owner_request();
     let result = call(
         &supervisor,
         "agent.ask",
@@ -111,18 +114,30 @@ pub async fn agent_confirm(
 #[tauri::command]
 pub async fn agent_cancel(
     window: tauri::Window,
+    core: State<'_, Arc<CoreApi>>,
     supervisor: State<'_, Supervisor>,
     turn_id: String,
 ) -> Result<(), String> {
     check_window(window.label(), &[BUBBLE_LABEL, ASK_LABEL])?;
-    call(&supervisor, "agent.cancel", json!({ "turnId": turn_id }))
+    cancel_turn(&core, &supervisor, &turn_id).await
+}
+
+/// Cancels `turn_id`: the screen session stops first, without waiting for the brain.
+pub async fn cancel_turn(
+    core: &CoreApi,
+    supervisor: &Supervisor,
+    turn_id: &str,
+) -> Result<(), String> {
+    core.screen().stop();
+    call(supervisor, "agent.cancel", json!({ "turnId": turn_id }))
         .await
         .map(|_| ())
 }
 
 /// "Fa, stop": cancels the running turn, if any. Returns true when a cancellation was sent to
-/// the brain.
+/// the brain. The screen session stops first, whatever the brain does.
 pub async fn cancel_running_turn(core: &CoreApi, supervisor: &Supervisor) -> Result<bool, String> {
+    core.screen().stop();
     let Some(turn_id) = core.running_turn() else {
         return Ok(false);
     };

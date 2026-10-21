@@ -69,7 +69,7 @@ pub struct CoreApi {
     /// Dossier personnel, pour afficher les chemins en `~/…`.
     home: Option<PathBuf>,
     /// Relais des événements de l'agent vers l'interface.
-    ui: OnceLock<UiSink>,
+    ui: Arc<OnceLock<UiSink>>,
     /// Voix d'Ifa : lit à voix haute les réponses `voice.reply` du cerveau.
     voice: OnceLock<VoiceSink>,
     /// The agent's running turn, tracked from its events ("Fa, stop" cancels it).
@@ -135,14 +135,24 @@ pub enum UiEvent {
     Agent,
     /// `models.local.progress` : téléchargement d'un modèle local.
     LocalModelProgress,
+    /// Preview of a screen action confirmation (`confirm_preview`): for the bubble only.
+    AgentPreview,
 }
 
 impl UiEvent {
     /// Nom de l'événement Tauri émis vers les fenêtres.
     pub fn event_name(self) -> &'static str {
         match self {
-            UiEvent::Agent => "agent-event",
+            UiEvent::Agent | UiEvent::AgentPreview => "agent-event",
             UiEvent::LocalModelProgress => "models-local-progress",
+        }
+    }
+
+    /// The only window that receives it, if not all of them.
+    pub fn only_window(self) -> Option<&'static str> {
+        match self {
+            UiEvent::AgentPreview => Some(crate::agent::BUBBLE_LABEL),
+            _ => None,
         }
     }
 }
@@ -263,7 +273,7 @@ impl CoreApi {
             dashscope_file: None,
             dashscope_lock: tokio::sync::Mutex::new(()),
             home: std::env::var_os("HOME").map(PathBuf::from),
-            ui: OnceLock::new(),
+            ui: Arc::default(),
             voice: OnceLock::new(),
             turns: Mutex::new(Turns::default()),
             screen: Arc::new(ScreenApi::unsupported()),
@@ -533,7 +543,7 @@ impl CoreApi {
         *self.denied_apps.write().unwrap_or_else(|e| e.into_inner()) =
             DeniedApps::Loaded(ids.clone());
         // The running screen session was built with the previous list.
-        self.screen.end_current();
+        self.screen.rules_changed();
         Ok(ids)
     }
 
@@ -587,7 +597,9 @@ impl CoreApi {
         }
         // The preview of a screen action is the core's alone.
         ev.remove("preview");
+        let mut preview = None;
         match ev.get("kind").and_then(Value::as_str) {
+            Some("confirm_preview") => return,
             Some("confirm") => {
                 let Some(request_id) = ev
                     .get("requestId")
@@ -608,11 +620,12 @@ impl CoreApi {
                         // Lecture des métadonnées d'un élément local : brève, faite sur place
                         // pour garder l'ordre des événements. A screen action is described
                         // from the current snapshot, unless an action holds the session.
-                        let mut preview = None;
                         let described = parse::<Action>(action).and_then(|a| {
                             if a.tool == "screen.act" {
                                 let d = self.screen.describe_act(a.params, false)?;
                                 preview = d.preview;
+                                // The core's risk, not the brain's.
+                                ev.insert("risk".into(), json!(confirm_risk(d.risk)));
                                 Ok(d.described)
                             } else {
                                 protected::describe(
@@ -626,9 +639,6 @@ impl CoreApi {
                         match described {
                             Ok(d) => {
                                 ev.insert("summary".into(), Value::String(d.text));
-                                if let Some(preview) = preview {
-                                    ev.insert("preview".into(), preview);
-                                }
                                 Some(d.digest)
                             }
                             Err(e) => {
@@ -676,7 +686,20 @@ impl CoreApi {
             }
             _ => {}
         }
+        let ids = (ev.get("turnId").cloned(), ev.get("requestId").cloned());
         self.forward(UiEvent::Agent, Value::Object(ev));
+        // The preview follows the card, rendered off the reader task, to the bubble only.
+        if let (Some(src), (Some(turn), Some(request))) = (preview, ids) {
+            let ui = self.ui.clone();
+            self.screen.spawn_preview(src, move |preview| {
+                if let Some(sink) = ui.get() {
+                    sink(
+                        UiEvent::AgentPreview,
+                        json!({ "kind": "confirm_preview", "turnId": turn, "requestId": request, "preview": preview }),
+                    );
+                }
+            });
+        }
     }
 
     /// Clic de l'utilisateur sur une demande relayée : rend les paramètres d'`agent.confirm`
@@ -1036,6 +1059,16 @@ impl CoreApi {
             Some(origin) => json!({ "value": value, "origin": origin }),
             None => json!({ "value": value }),
         })
+    }
+}
+
+/// Risk shown on a screen action's confirmation card, from the core's classification.
+fn confirm_risk(r: ifa_screen::ActionRisk) -> &'static str {
+    match r {
+        ifa_screen::ActionRisk::Navigate => "read",
+        ifa_screen::ActionRisk::Input => "local_write",
+        ifa_screen::ActionRisk::Consequential => "external",
+        ifa_screen::ActionRisk::Financial => "irreversible",
     }
 }
 

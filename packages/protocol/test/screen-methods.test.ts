@@ -12,6 +12,9 @@ describe('screen methods', () => {
     expect(act.safeParse({ ...base, action: { kind: 'wait', ms: 3000 } }).success).toBe(true);
     expect(act.safeParse({ ...base, action: { ...click, count: 3 } }).success).toBe(false);
     expect(act.safeParse({ ...base, action: { ...click, count: 2 } }).success).toBe(true);
+    expect(act.safeParse({ ...base, action: { ...click, button: 'right' } }).success).toBe(true);
+    const { button: _button, ...noButton } = click;
+    expect(act.safeParse({ ...base, action: noButton }).success).toBe(false);
     expect(act.safeParse({ ...base, action: { kind: 'type', text: 'a'.repeat(2001) } }).success).toBe(false);
     expect(act.safeParse({ ...base, action: { kind: 'type', text: 'a'.repeat(2000) } }).success).toBe(true);
     expect(
@@ -77,6 +80,8 @@ describe('screen methods', () => {
   it('screen_agent_events_and_error_codes', () => {
     expect(agentEventSchema.safeParse({ kind: 'screen', state: 'step', step: 2, summary: 'clic' }).success).toBe(true);
     expect(agentEventSchema.safeParse({ kind: 'screen', state: 'running' }).success).toBe(false);
+    const preview = { mime: 'image/jpeg', base64: 'AAAA' };
+    expect(agentEventSchema.safeParse({ kind: 'confirm_preview', requestId: 'r', preview }).success).toBe(true);
     for (const code of ['interrupted', 'no_screen_permission', 'screen_unchanged', 'screen_refused']) {
       expect(agentEventSchema.safeParse({ kind: 'error', code, message: 'm' }).success).toBe(true);
     }

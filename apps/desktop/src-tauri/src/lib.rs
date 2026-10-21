@@ -570,7 +570,10 @@ pub fn run() {
                 let handle = handle.clone();
                 // Charge utile relayée telle quelle (l'interface la valide).
                 core.set_ui_sink(Box::new(move |kind, ev| {
-                    let _ = handle.emit(kind.event_name(), ev);
+                    let _ = match kind.only_window() {
+                        Some(window) => handle.emit_to(window, kind.event_name(), ev),
+                        None => handle.emit(kind.event_name(), ev),
+                    };
                 }));
             }
             let config = SupervisorConfig {
