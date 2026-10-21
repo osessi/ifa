@@ -1,6 +1,9 @@
 import { StrictMode, type ComponentType } from 'react';
 import { createRoot } from 'react-dom/client';
+import './theme/tokens.css';
+import './theme/base.css';
 import './index.css';
+import { startAppearance } from './theme/theme';
 
 /** Toutes les fenêtres chargent le même bundle ; `?view=` choisit la vue (l'orbe par défaut). */
 type View = 'orb' | 'ask' | 'bubble' | 'settings' | 'enroll' | 'memory';
@@ -31,7 +34,8 @@ window.addEventListener('contextmenu', (e) => {
   if (!(t instanceof HTMLInputElement || t instanceof HTMLTextAreaElement)) e.preventDefault();
 });
 
-void views[view]().then((Root) => {
+// Theme, accent and accessibility preferences are on the root before the first paint.
+void Promise.all([views[view](), startAppearance()]).then(([Root]) => {
   createRoot(document.getElementById('root')!).render(
     <StrictMode>
       <Root />

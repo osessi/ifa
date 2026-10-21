@@ -2,6 +2,7 @@
 /// capacités lui accordent (`capabilities/`). Une commande absente de cette liste est refusée
 /// à toutes les fenêtres.
 const COMMANDS: &[&str] = &[
+    "a11y_prefs",
     "brain_status",
     "settings_get",
     "settings_set",

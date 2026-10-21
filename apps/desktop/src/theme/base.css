@@ -1,0 +1,44 @@
+/* Resets and element defaults; every value comes from tokens.css. */
+
+:root {
+  font: var(--text-body);
+  color: var(--text);
+  -webkit-font-smoothing: antialiased;
+}
+
+/* Transparent: the orb draws on nothing, the other windows paint their own surface. */
+html,
+body,
+#root {
+  margin: 0;
+  width: 100%;
+  height: 100%;
+  background: transparent;
+  overflow: hidden;
+}
+
+* {
+  box-sizing: border-box;
+}
+
+button,
+input,
+select,
+textarea {
+  font: inherit;
+  color: inherit;
+}
+
+:focus-visible {
+  outline: none;
+  box-shadow: var(--focus-ring);
+}
+
+.visually-hidden {
+  position: absolute;
+  width: 1px;
+  height: 1px;
+  overflow: hidden;
+  clip: rect(0 0 0 0);
+  white-space: nowrap;
+}

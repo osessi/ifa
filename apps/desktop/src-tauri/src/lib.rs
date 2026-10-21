@@ -1,5 +1,6 @@
 //! Cœur de bureau d'Ifa : lance et supervise le cerveau, relaie les réglages vers l'interface.
 
+pub mod a11y;
 pub mod activity;
 pub mod agent;
 pub mod approvals;
@@ -615,6 +616,7 @@ pub fn run() {
         .plugin(tauri_plugin_dialog::init())
         .setup(|app| {
             let handle = app.handle().clone();
+            a11y::install(&handle, ifa_platform::default_a11y());
             let data_dir = app.path().app_data_dir()?;
             let db_path = data_dir.join(DB_FILE);
             let models_dir = data_dir.join(MODELS_DIR);
@@ -748,6 +750,7 @@ pub fn run() {
             Ok(())
         })
         .invoke_handler(tauri::generate_handler![
+            a11y::a11y_prefs,
             brain_status,
             settings_get,
             settings_set,

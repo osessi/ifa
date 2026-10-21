@@ -4,9 +4,10 @@ use std::path::{Path, PathBuf};
 use std::sync::Arc;
 
 use crate::{
-    ActivityTracker, BiometricUnlock, FocusChange, FoundItem, HardwareInfo, HardwareProbe,
-    MediaAction, OpenOutcome, OpenTarget, PlatformError, Player, Result, SearchQuery,
-    SystemControl, TitleGate, TrackerGuard, VolumeAction, VolumeState,
+    A11yPrefs, A11yPrefsSource, ActivityTracker, BiometricUnlock, FocusChange, FoundItem,
+    HardwareInfo, HardwareProbe, MediaAction, OpenOutcome, OpenTarget, PlatformError, Player,
+    Result, SearchQuery, SystemControl, TitleGate, TrackerGuard, VolumeAction, VolumeState,
+    WatchGuard,
 };
 
 /// Toute action rend `Unsupported`.
@@ -31,6 +32,19 @@ impl SystemControl for UnsupportedSystem {
     }
     fn move_item(&self, _from: &Path, _to: &Path) -> Result<()> {
         Err(PlatformError::Unsupported)
+    }
+}
+
+/// Systems without the read: everything off, never notified.
+#[derive(Debug, Clone, Copy, Default)]
+pub struct UnsupportedA11y;
+
+impl A11yPrefsSource for UnsupportedA11y {
+    fn read(&self) -> A11yPrefs {
+        A11yPrefs::default()
+    }
+    fn watch(&self, _on_change: Box<dyn Fn(A11yPrefs) + Send + Sync>) -> WatchGuard {
+        WatchGuard::new(())
     }
 }
 

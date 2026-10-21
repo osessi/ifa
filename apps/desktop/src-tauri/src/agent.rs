@@ -281,7 +281,7 @@ pub fn open_configured(app: &AppHandle, label: &str) -> Result<(), String> {
     let window = match app.get_webview_window(label) {
         Some(w) => w,
         None => {
-            let config = app
+            let mut config = app
                 .config()
                 .app
                 .windows
@@ -289,6 +289,9 @@ pub fn open_configured(app: &AppHandle, label: &str) -> Result<(), String> {
                 .find(|w| w.label == label)
                 .ok_or("window not described")?
                 .clone();
+            if crate::a11y::reduce_transparency(app) {
+                config.window_effects = None;
+            }
             WebviewWindowBuilder::from_config(app, &config)
                 .and_then(|b| b.build())
                 .map_err(|e| e.to_string())?
