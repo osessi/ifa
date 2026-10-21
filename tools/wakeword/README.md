@@ -18,7 +18,7 @@ uv run --extra tts --extra train pytest   # + tests d'entraînement (torch)
 
 Use the same extras for every command once the full pipeline is installed (`uv run --extra tts --extra train …`): `uv run` syncs the environment to the extras it is given, so switching extras between commands reinstalls packages.
 
-torch 2.14 n'existe que pour macOS Apple Silicon, Linux et Windows : sur un Mac Intel, l'extra `train` ne s'installe pas et `tests/test_train.py` est ignoré (entraînement sur le Mac mini ou Colab).
+torch 2.14 n'existe que pour macOS Apple Silicon, Linux et Windows : sur un Mac Intel, l'extra `train` ne s'installe pas et `tests/test_train.py` est ignoré (train on an Apple Silicon Mac or Colab).
 
 Test de parité des caractéristiques avec openWakeWord (facultatif, marqueur `models`) : `IFA_MODELS_DIR=<dossier contenant melspectrogram.onnx et embedding_model.onnx> uv run --extra parity pytest tests/test_features.py`. L'extra `parity` installe le paquet `openwakeword` (Apache-2.0) comme simple référence : jamais livré, et ses modèles pré-entraînés ne sont jamais téléchargés.
 
@@ -102,7 +102,7 @@ uv run --extra tts --extra train python -m ifa_ww golden <fichier.wav> <sortie.j
 
 - **Lot** (entraînement) : fenêtre de `total` échantillons (2 s), mel sur tout le clip à l'échelle int16, `x / 10 + 2`, fenêtres de 76 trames au pas de 8, 16 derniers embeddings → `[16, 96]`.
 - **Flux** (évaluation, et référence de `OwwWake` en Rust) : morceaux de 1280 échantillons, mel sur le morceau et 480 échantillons de contexte (tampon brut initialisé à 0), tampon mel initialisé à 1, dernier morceau partiel complété de zéros. La fenêtre du classifieur démarre amorcée par les 16 derniers embeddings de 4 s de bruit déterministe (`xorshift32`, graine `0x1FA`). Identique à `AudioFeatures` d'openWakeWord dont le tampon brut serait préchargé de 480 zéros ; avec son tampon brut vide d'origine, seuls les 9 premiers embeddings diffèrent (son 1er morceau ne donne que 5 trames mel).
-- **`features`** : écrit `$IFA_WW_DATA/features/<modèle>/{positive,adversarial,speech}_{train,val}.npy` (float16 `[N, 16, 96]`, lisibles en memmap), les négatifs en embeddings par fichier `negative_{train,val}_emb.npy` (float16 `[M, 96]`) + `negative_{train,val}_offsets.npy` (début de chaque fichier), refenêtrés à la lecture au pas `hop` (`load_negative_set` ; 16 fois moins de place que des fenêtres : ≈ 2,5 Go pour 300 h au lieu de ≈ 40 Go par modèle), et `meta.json` (comptes, heures de négatifs = fenêtres × pas, fichiers utilisés, hash du manifeste). Fichiers cachés et `__MACOSX/` ignorés. Clips du split `train` seulement (placés en fin de fenêtre puis augmentés) ; négatifs : Common Voice FR (`train.tsv`, locuteurs de test exclus), MLS (`train/` seulement, locuteurs de `dev`/`test` et des voix Piper de test exclus), LibriSpeech 360, FSD50K `dev` filtré, MUSAN `noise` et `speech` filtrés. Une source `use: "eval"` est refusée en la nommant. Validation (5 %) tirée par fichier source, d'après son nom seul.
+- **`features`** : écrit `$IFA_WW_DATA/features/<modèle>/{positive,adversarial,speech}_{train,val}.npy` (float16 `[N, 16, 96]`, lisibles en memmap), les négatifs en embeddings par fichier `negative_{train,val}_emb.npy` (float16 `[M, 96]`) + `negative_{train,val}_offsets.npy` (début de chaque fichier), refenêtrés à la lecture au pas `hop` (`load_negative_set` ; 16 fois moins de place que des fenêtres : ≈ 2,5 Go pour 300 h au lieu de ≈ 40 Go par modèle), et `meta.json` (comptes, heures de négatifs = fenêtres × pas, fichiers utilisés, hash du manifeste). Fichiers cachés et `__MACOSX/` ignorés. Clips du split `train` seulement (placés en fin de fenêtre puis augmentés) ; négatifs : Common Voice FR (`train.tsv`, locuteurs de test exclus), MLS (`train/` seulement, locuteurs de `dev`/`test` et des voix Piper de test exclus), LibriSpeech 360, FSD50K `dev` filtré, MUSAN `noise` et `speech` filtrés. Une source `use: "eval"` est refusée en la nommant. Validation (5 %) drawn per speaker (clips: voice id; Common Voice: hashed `client_id`; MLS / LibriSpeech: speaker folder; noise sources: per file), so no voice is on both sides.
 - **`golden`** : embeddings en flux d'un WAV 16 kHz mono 16 bits, en JSON, pour le test de parité Rust (Task 9).
 - Toutes les fenêtres d'entraînement sont calculées sur de l'audio réel en continu : aucune ne suppose un état remis à zéro. Le moteur doit donc garder l'état mel / embedding en continu sur le flux du micro (pas de remise à zéro par segment du VAD).
 
@@ -159,9 +159,9 @@ synth (section `synth` : clips par genre et split) → features → train → ev
 
 Resume rules: before training starts, `all` records the training hash as `train:started`; an interrupted run resumes from `last.pt` only if that hash is unchanged, otherwise (config or features changed upstream) training starts from scratch. The hashes cover config sections and input files (manifest, voices, `phrases.py`, `$IFA_WW_DATA/voices.chatterbox.json`), not module code: after a code change that alters a result, rerun with `--force <step>` (that step and every later one; `--force` alone starts at `synth`). The evaluation cache key includes `STREAM_VERSION` and the pinned SHA-256 of the feature models; an unreadable cache entry is recomputed. `export` refuses to replace a bundle from another run unless `--overwrite` is given.
 
-## Faire tourner sur le Mac mini
+## Run on an Apple Silicon Mac
 
-Sur un Mac Apple Silicon (le Mac Intel de développement ne sert qu'à piloter et à recevoir les modèles).
+On an Apple Silicon Mac (MPS); the development machine only drives the run and receives the models.
 
 1. **Prérequis** : Mac Apple Silicon, macOS 14 ou plus récent, outils de ligne de commande Xcode (`xcode-select --install`), [uv](https://docs.astral.sh/uv/) ; un disque avec **≈ 200 Go libres** pour `IFA_WW_DATA`.
 2. **Installation** :
