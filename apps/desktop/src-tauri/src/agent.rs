@@ -276,24 +276,27 @@ pub fn open_settings(app: &AppHandle) -> Result<(), String> {
     open_configured(app, SETTINGS_LABEL)
 }
 
+/// A window described in `tauri.conf.json`, created (hidden if so described) on first use.
+pub fn configured(app: &AppHandle, label: &str) -> Result<tauri::WebviewWindow, String> {
+    if let Some(w) = app.get_webview_window(label) {
+        return Ok(w);
+    }
+    let config = app
+        .config()
+        .app
+        .windows
+        .iter()
+        .find(|w| w.label == label)
+        .ok_or("window not described")?
+        .clone();
+    WebviewWindowBuilder::from_config(app, &config)
+        .and_then(|b| b.build())
+        .map_err(|e| e.to_string())
+}
+
 /// Shows and focuses a window described in `tauri.conf.json`, created on first opening.
 pub fn open_configured(app: &AppHandle, label: &str) -> Result<(), String> {
-    let window = match app.get_webview_window(label) {
-        Some(w) => w,
-        None => {
-            let config = app
-                .config()
-                .app
-                .windows
-                .iter()
-                .find(|w| w.label == label)
-                .ok_or("window not described")?
-                .clone();
-            WebviewWindowBuilder::from_config(app, &config)
-                .and_then(|b| b.build())
-                .map_err(|e| e.to_string())?
-        }
-    };
+    let window = configured(app, label)?;
     window.show().map_err(|e| e.to_string())?;
     window.set_focus().map_err(|e| e.to_string())
 }

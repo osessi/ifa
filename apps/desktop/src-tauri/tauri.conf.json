@@ -99,6 +99,24 @@
         "minHeight": 480,
         "center": true,
         "visible": false
+      },
+      {
+        "label": "graph",
+        "title": "Mémoire d'Ifa",
+        "url": "index.html?view=graph",
+        "create": false,
+        "width": 1280,
+        "height": 800,
+        "minWidth": 960,
+        "minHeight": 600,
+        "titleBarStyle": "Overlay",
+        "hiddenTitle": true,
+        "decorations": true,
+        "transparent": false,
+        "backgroundColor": "#07080C",
+        "alwaysOnTop": false,
+        "fullscreen": false,
+        "visible": false
       }
     ],
     "macOSPrivateApi": true,
@@ -115,7 +133,7 @@
         "form-action": "'none'",
         "frame-ancestors": "'none'",
         "frame-src": "'none'",
-        "worker-src": "'none'"
+        "worker-src": "'self'"
       },
       "devCsp": {
         "default-src": "'self'",
@@ -129,7 +147,7 @@
         "form-action": "'none'",
         "frame-ancestors": "'none'",
         "frame-src": "'none'",
-        "worker-src": "'none'"
+        "worker-src": "'self'"
       }
     }
   },

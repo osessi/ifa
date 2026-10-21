@@ -6,7 +6,7 @@ use std::time::Duration;
 use tauri::{AppHandle, LogicalPosition, LogicalSize, Manager, Monitor, State, WebviewWindow};
 
 /// Rectangle d'écran en pixels logiques.
-#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+#[derive(Debug, Clone, Copy, PartialEq, Eq, serde::Serialize)]
 pub struct Rect {
     pub x: i32,
     pub y: i32,
@@ -100,6 +100,50 @@ pub fn anchor_near_orb(
         - i64::from(margin)
         - i64::from(max_height.max(size.1));
     (x, clamp_or_low(i64::from(y), top, lowest) as i32)
+}
+
+/// Frame of the memory graph window: the work area of the orb's screen (a normal window, never a
+/// separate full-screen Space).
+pub fn graph_frame(orb: Rect, monitors: &[Rect]) -> Option<Rect> {
+    monitor_for(orb, monitors)
+}
+
+/// Area of the graph window its HUD must leave free, in the window's local logical coordinates:
+/// the orb and Legba's bubble at its tallest (wherever `anchor_near_orb` puts it, whatever its
+/// height when it was shown), plus `NEAR_ORB_MARGIN`, clipped to the window. `None`: the orb is
+/// elsewhere.
+pub fn graph_keepout(orb: Rect, monitor: Rect, window: Rect) -> Option<Rect> {
+    use crate::agent::{BUBBLE_MAX_HEIGHT, BUBBLE_MIN_HEIGHT, BUBBLE_WIDTH};
+    let at = |h| {
+        anchor_near_orb(
+            orb,
+            (BUBBLE_WIDTH, h),
+            monitor,
+            NEAR_ORB_MARGIN,
+            BUBBLE_MAX_HEIGHT,
+        )
+    };
+    // The bubble's top is fixed when shown and moves up as its first height grows.
+    let (bx, top) = at(BUBBLE_MAX_HEIGHT);
+    let (_, low) = at(BUBBLE_MIN_HEIGHT);
+    let m = i64::from(NEAR_ORB_MARGIN);
+    let left = i64::from(orb.x).min(i64::from(bx)) - m;
+    let right =
+        (i64::from(orb.x) + i64::from(orb.width)).max(i64::from(bx) + i64::from(BUBBLE_WIDTH)) + m;
+    let upper = i64::from(orb.y).min(i64::from(top)) - m;
+    let lower = (i64::from(orb.y) + i64::from(orb.height))
+        .max(i64::from(low) + i64::from(BUBBLE_MAX_HEIGHT))
+        + m;
+    let (wx, wy) = (i64::from(window.x), i64::from(window.y));
+    let (ww, wh) = (i64::from(window.width), i64::from(window.height));
+    let (x0, y0) = ((left - wx).max(0), (upper - wy).max(0));
+    let (x1, y1) = ((right - wx).min(ww), (lower - wy).min(wh));
+    (x0 < x1 && y0 < y1).then(|| Rect {
+        x: x0 as i32,
+        y: y0 as i32,
+        width: (x1 - x0) as u32,
+        height: (y1 - y0) as u32,
+    })
 }
 
 /// Écran sous le centre de l'orbe ; à défaut, l'écran principal (`monitors[0]`).
@@ -214,6 +258,37 @@ fn place_with(
         .map_err(|e| e.to_string())
 }
 
+/// Sizes the graph window to the work area of the orb's screen (no orb or screen: unchanged).
+pub fn fill_orb_screen(window: &WebviewWindow) -> Result<(), String> {
+    let app = window.app_handle();
+    let Some(orb) = app.get_webview_window(ORB_LABEL) else {
+        return Ok(());
+    };
+    let monitors = logical_monitors(&orb).map_err(|e| e.to_string())?;
+    let Some(frame) = graph_frame(logical_rect(&orb)?, &monitors) else {
+        return Ok(());
+    };
+    window
+        .set_size(LogicalSize::new(
+            f64::from(frame.width),
+            f64::from(frame.height),
+        ))
+        .map_err(|e| e.to_string())?;
+    window
+        .set_position(LogicalPosition::new(f64::from(frame.x), f64::from(frame.y)))
+        .map_err(|e| e.to_string())
+}
+
+/// `graph_keepout` for the current orb and graph windows; `None` if either is missing.
+pub fn graph_keepout_now(app: &AppHandle) -> Option<Rect> {
+    let orb = app.get_webview_window(ORB_LABEL)?;
+    let graph = app.get_webview_window(crate::graph_cmd::GRAPH_LABEL)?;
+    let orb_rect = logical_rect(&orb).ok()?;
+    let monitor = monitor_for(orb_rect, &logical_monitors(&orb).ok()?)?;
+    // The title bar is an overlay: the webview starts at the window's top-left corner.
+    graph_keepout(orb_rect, monitor, logical_rect(&graph).ok()?)
+}
+
 /// Étiquette de la fenêtre de l'orbe.
 pub const ORB_LABEL: &str = "orb";
 
@@ -269,6 +344,7 @@ pub fn orb_position(window: WebviewWindow) -> Result<(i32, i32), String> {
         return Err("fenêtre non autorisée".into());
     }
     let r = logical_rect(&window)?;
+    crate::graph_cmd::emit_keepout(window.app_handle());
     Ok((r.x, r.y))
 }
 
@@ -454,6 +530,99 @@ mod tests {
         // Hors de tout écran : l'écran principal.
         assert_eq!(monitor_for(orb_at(-9000, 0), &screens), Some(SCREEN));
         assert_eq!(monitor_for(orb_at(0, 0), &[]), None);
+    }
+
+    #[test]
+    fn graph_frame_uses_orb_monitor() {
+        let second = Rect {
+            x: 1920,
+            y: -100,
+            width: 1440,
+            height: 875,
+        };
+        assert_eq!(
+            graph_frame(orb_at(1920 + 1200, 600), &[SCREEN, second]),
+            Some(second)
+        );
+        assert_eq!(
+            graph_frame(orb_at(100, 100), &[SCREEN, second]),
+            Some(SCREEN)
+        );
+    }
+
+    #[test]
+    fn keepout_covers_orb_and_tallest_bubble() {
+        let screen = Rect {
+            x: 0,
+            y: 0,
+            width: 1440,
+            height: 900,
+        };
+        use crate::agent::{BUBBLE_MAX_HEIGHT, BUBBLE_MIN_HEIGHT, BUBBLE_WIDTH};
+        let contains = |k: &Rect, x: i32, y: i32| {
+            x >= k.x && y >= k.y && x < k.x + k.width as i32 && y < k.y + k.height as i32
+        };
+        // Bottom right, middle right and top left; window = the whole screen.
+        for orb in [
+            orb_at(1440 - 160 - 24, 900 - 160 - 24),
+            orb_at(1256, 380),
+            orb_at(24, 24),
+        ] {
+            let k = graph_keepout(orb, screen, screen).expect("on this screen");
+            for (x, y) in [(orb.x, orb.y), (orb.x + 159, orb.y + 159)] {
+                assert!(contains(&k, x, y), "orb {orb:?} {k:?}");
+            }
+            // Whatever height the bubble had when shown, it then grows down to 240.
+            for first in (BUBBLE_MIN_HEIGHT..=BUBBLE_MAX_HEIGHT).step_by(4) {
+                let (bx, by) = anchor_near_orb(
+                    orb,
+                    (BUBBLE_WIDTH, first),
+                    screen,
+                    NEAR_ORB_MARGIN,
+                    BUBBLE_MAX_HEIGHT,
+                );
+                for (x, y) in [
+                    (bx, by),
+                    (bx + BUBBLE_WIDTH as i32 - 1, by),
+                    (bx, by + BUBBLE_MAX_HEIGHT as i32 - 1),
+                    (
+                        bx + BUBBLE_WIDTH as i32 - 1,
+                        by + BUBBLE_MAX_HEIGHT as i32 - 1,
+                    ),
+                ] {
+                    assert!(
+                        contains(&k, x, y),
+                        "bubble {first} at {bx},{by} outside {k:?}"
+                    );
+                }
+            }
+            // Never larger than the window.
+            assert!(k.x >= 0 && k.y >= 0);
+            assert!(k.x + k.width as i32 <= 1440 && k.y + k.height as i32 <= 900);
+        }
+        // In the window's own coordinates: a window offset by (100, 50) shifts the keep-out.
+        let orb = orb_at(1256, 380);
+        let whole = graph_keepout(orb, screen, screen).unwrap();
+        let window = Rect {
+            x: 100,
+            y: 50,
+            width: 1340,
+            height: 850,
+        };
+        let local = graph_keepout(orb, screen, window).unwrap();
+        assert_eq!((local.x, local.y), (whole.x - 100, whole.y - 50));
+    }
+
+    #[test]
+    fn keepout_none_on_other_monitor() {
+        let second = Rect {
+            x: 1920,
+            y: 0,
+            width: 1440,
+            height: 900,
+        };
+        // The orb on the main screen, the graph filling the second one.
+        assert_eq!(graph_keepout(orb_at(1736, 896), SCREEN, second), None);
     }
 
     #[test]

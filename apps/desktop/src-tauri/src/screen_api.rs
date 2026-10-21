@@ -1684,8 +1684,8 @@ mod tests {
             .ui_event(|e| e["kind"] == "confirm_preview" && e["requestId"] == "r1")
             .await;
         assert_eq!(pv["turnId"], "t1");
-        assert_eq!(UiEvent::AgentPreview.only_window(), Some("bubble"));
-        assert_eq!(UiEvent::Agent.only_window(), None);
+        assert_eq!(UiEvent::AgentPreview.only_windows(), Some(&["bubble"][..]));
+        assert_eq!(UiEvent::Agent.only_windows(), None);
         let preview = &pv["preview"];
         assert_eq!(preview["mime"], "image/jpeg");
         let jpeg = base64::engine::general_purpose::STANDARD
@@ -2605,7 +2605,7 @@ mod tests {
         assert!(field["value"].is_null());
         assert_eq!(field["masked"], true);
         assert_eq!(field["secure"], false);
-        assert_eq!(UiEvent::FillRequest.only_window(), Some("bubble"));
+        assert_eq!(UiEvent::FillRequest.only_windows(), Some(&["bubble"][..]));
         // A new session (new turn) after the fill: still hidden, even shown in clear.
         let mut shown = el(
             "AXTextArea",
@@ -2761,7 +2761,7 @@ mod tests {
                 json!({ "kind": "screen_input", "turnId": "t1", "active": false }),
             ]
         );
-        assert_eq!(UiEvent::ScreenInput.only_window(), Some("bubble"));
+        assert_eq!(UiEvent::ScreenInput.only_windows(), Some(&["bubble"][..]));
         h.api
             .notify("agent.event", confirm_event("r4", snapshot, &send));
         let soon = Instant::now() + Duration::from_millis(800);

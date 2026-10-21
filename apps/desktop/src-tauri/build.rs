@@ -74,6 +74,10 @@ const COMMANDS: &[&str] = &[
     "memory_screen_time",
     "memory_export",
     "memory_lock_set",
+    "graph_open",
+    "graph_keepout",
+    "graph_focus_take",
+    "memory_keepalive",
 ];
 
 fn main() {

@@ -76,6 +76,8 @@ pub struct CoreApi {
     turns: Mutex<Turns>,
     /// Screen sessions (`screen.*`).
     screen: Arc<ScreenApi>,
+    /// Memory windows for `ui.show_memory` (absent: `unavailable`).
+    memory_ui: OnceLock<Arc<dyn crate::graph_cmd::MemoryUi>>,
 }
 
 /// Turns remembered in start order: enough to recognise a late event from a recent turn.
@@ -137,7 +139,7 @@ pub enum UiEvent {
     LocalModelProgress,
     /// `memory.pressure`: storage is short (numbers only; the text comes from i18n).
     MemoryPressure,
-    /// `memory.changed`: ids of changed memory items, for the memory window only.
+    /// `memory.changed`: ids of changed memory items, for the memory windows only.
     MemoryChanged,
     /// Preview of a screen action confirmation (`confirm_preview`): for the bubble only.
     AgentPreview,
@@ -161,13 +163,14 @@ impl UiEvent {
         }
     }
 
-    /// The only window that receives it, if not all of them.
-    pub fn only_window(self) -> Option<&'static str> {
+    /// The only windows that receive it, if not all of them. Webviews listen on their own
+    /// window (`getCurrentWebviewWindow().listen`): a global listener would hear every target.
+    pub fn only_windows(self) -> Option<&'static [&'static str]> {
         match self {
             UiEvent::AgentPreview | UiEvent::FillRequest | UiEvent::ScreenInput => {
-                Some(crate::agent::BUBBLE_LABEL)
+                Some(&[crate::agent::BUBBLE_LABEL])
             }
-            UiEvent::MemoryChanged => Some(crate::memory_cmd::MEMORY_LABEL),
+            UiEvent::MemoryChanged => Some(&crate::memory_cmd::MEMORY_WINDOWS),
             _ => None,
         }
     }
@@ -293,6 +296,7 @@ impl CoreApi {
             voice: OnceLock::new(),
             turns: Mutex::new(Turns::default()),
             screen: Arc::new(ScreenApi::unsupported()),
+            memory_ui: OnceLock::new(),
         }
     }
 
@@ -342,6 +346,13 @@ impl CoreApi {
         self.turns.lock().unwrap_or_else(|e| e.into_inner()).reset();
         // No turn survives, so neither does its screen session.
         self.screen.end_current();
+    }
+
+    /// Plugs the memory windows opened by `ui.show_memory` (once).
+    pub fn set_memory_ui(&self, ui: Arc<dyn crate::graph_cmd::MemoryUi>) {
+        if self.memory_ui.set(ui).is_err() {
+            log::warn!("memory windows already plugged");
+        }
     }
 
     /// Branche la voix (une seule fois).
@@ -1130,6 +1141,14 @@ impl InboundHandler for CoreApi {
                 serde_json::to_value(app).map_err(|_| InboundError::internal())
             }
             m if m.starts_with("system.") => self.system_call(m, params).await,
+            // Opens only (Touch ID in the core when the lock is on): the brain learns nothing more.
+            "ui.show_memory" => {
+                let req = crate::graph_cmd::parse_show(params).map_err(|_| invalid_params())?;
+                Ok(match self.memory_ui.get() {
+                    Some(ui) => ui.show(req).await,
+                    None => json!({ "opened": false, "reason": "unavailable" }),
+                })
+            }
             "screen.fill_from_user" => {
                 self.screen
                     .fill_from_user(params, |ev| self.forward(UiEvent::FillRequest, ev))
@@ -2841,7 +2860,53 @@ mod tests {
     }
 
     #[tokio::test]
-    async fn memory_changed_routed_to_memory_window_only() {
+    async fn show_memory_checked_by_the_core() {
+        let api = approval_api(
+            Arc::new(FakeSystem::default()),
+            RecordingBiometric::new(true),
+        );
+        let err = api
+            .request(
+                "ui.show_memory",
+                json!({ "view": "graph", "focus": "x;rm" }),
+            )
+            .await
+            .unwrap_err();
+        assert_eq!(err.code, -32602);
+        // No windows plugged (no display yet): never opened.
+        assert_eq!(
+            api.request("ui.show_memory", json!({ "view": "graph" }))
+                .await
+                .unwrap(),
+            json!({ "opened": false, "reason": "unavailable" })
+        );
+
+        struct Ui(std::sync::Mutex<Vec<crate::graph_cmd::ShowMemory>>);
+        #[async_trait]
+        impl crate::graph_cmd::MemoryUi for Ui {
+            async fn show(&self, req: crate::graph_cmd::ShowMemory) -> Value {
+                self.0.lock().unwrap().push(req);
+                json!({ "opened": true, "reason": null })
+            }
+        }
+        let ui = Arc::new(Ui(std::sync::Mutex::default()));
+        api.set_memory_ui(ui.clone());
+        api.request(
+            "ui.show_memory",
+            json!({ "view": "graph", "range": { "from": 1, "to": 2 } }),
+        )
+        .await
+        .unwrap();
+        assert_eq!(
+            *ui.0.lock().unwrap(),
+            vec![crate::graph_cmd::ShowMemory::Graph(Some(
+                crate::graph_cmd::Focus::Range { from: 1, to: 2 }
+            ))]
+        );
+    }
+
+    #[tokio::test]
+    async fn memory_changed_routed_to_memory_windows_only() {
         let api = approval_api(
             Arc::new(FakeSystem::default()),
             RecordingBiometric::new(true),
@@ -2851,7 +2916,7 @@ mod tests {
         api.set_ui_sink(Box::new(move |kind, ev| {
             sink.lock()
                 .unwrap()
-                .push((kind.event_name(), kind.only_window(), ev))
+                .push((kind.event_name(), kind.only_windows(), ev))
         }));
         let changed =
             json!({ "kinds": ["fact"], "upserted": ["fact:1"], "deleted": [], "full": false });
@@ -2859,11 +2924,7 @@ mod tests {
         api.notify("memory.changed", json!(["x"]));
         assert_eq!(
             *seen.lock().unwrap(),
-            vec![(
-                "memory-changed",
-                Some(crate::memory_cmd::MEMORY_LABEL),
-                changed
-            )]
+            vec![("memory-changed", Some(&["memory", "graph"][..]), changed)]
         );
     }
 

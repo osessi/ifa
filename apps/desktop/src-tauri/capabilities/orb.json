@@ -17,6 +17,7 @@
     "allow-orb-place",
     "allow-orb-position",
     "allow-settings-open",
-    "allow-memory-open"
+    "allow-memory-open",
+    "allow-graph-open"
   ]
 }
