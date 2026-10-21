@@ -35,6 +35,7 @@ export function App() {
   const [ui, dispatch] = useAgentUi();
   const [state, setState] = useState<OrbState>('offline');
   const [voice, setVoice] = useState<VoiceView>(INITIAL_VOICE_VIEW);
+  const [badge, setBadge] = useState(0);
   const dragged = useRef(false);
 
   // Brain status + agent turn -> orb state.
@@ -51,6 +52,21 @@ export function App() {
     return () => {
       unsubscribe();
       void unlisten.then((f) => f());
+    };
+  }, []);
+
+  // Badge: ringing reminders, re-read on each daily event (the orb shows nothing else of them).
+  useEffect(() => {
+    const read = () =>
+      void invoke<number>('daily_badge')
+        .then((n) => setBadge(Number.isInteger(n) && n > 0 ? n : 0))
+        .catch(() => undefined);
+    read();
+    const offDaily = getCurrentWebviewWindow().listen('daily-event', read);
+    const offStatus = listen<BrainStatus>('brain-status', (e) => e.payload.kind === 'ready' && read());
+    return () => {
+      void offDaily.then((f) => f());
+      void offStatus.then((f) => f());
     };
   }, []);
 
@@ -118,6 +134,10 @@ export function App() {
     void getCurrentWindow().startDragging();
   }, []);
 
+  const onOpenPanel = useCallback(() => {
+    void invoke('panel_toggle').catch(() => undefined);
+  }, []);
+
   const onOpenSettings = useCallback(() => {
     void invoke('settings_open').catch(() => undefined);
   }, []);
@@ -130,6 +150,9 @@ export function App() {
       hint={fr.orb.hint}
       onDragStart={onDragStart}
       onContextMenu={onOpenSettings}
+      panelLabel={fr.daily.panel.open}
+      onOpenPanel={onOpenPanel}
+      badge={badge}
     />
   );
 }

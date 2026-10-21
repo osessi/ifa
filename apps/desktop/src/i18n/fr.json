@@ -367,5 +367,99 @@
       "enroll": "Ifa — Enregistrer ma voix"
     },
     "reenrollReason": "remplacer votre empreinte vocale"
+  },
+  "daily": {
+    "panel": {
+      "open": "Ouvrir le panneau du quotidien",
+      "close": "Fermer le panneau",
+      "title": "Aujourd’hui",
+      "reminders": "Rappels",
+      "tasks": "Tâches",
+      "jobs": "En cours",
+      "actions": "Dernières actions",
+      "recap": "Récapitulatif",
+      "empty": "Rien pour l’instant.",
+      "showAll": "Tout afficher",
+      "late": "en retard",
+      "ringing": "sonne",
+      "done": "C’est fait",
+      "later": "Plus tard",
+      "remove": "Supprimer",
+      "newReminder": "Nouveau rappel",
+      "newReminderAt": "Heure du rappel",
+      "add": "Ajouter",
+      "newTask": "Nouvelle tâche",
+      "taskDue": "Échéance",
+      "dueOn": "pour le {date}",
+      "since": "depuis {time}",
+      "failed": "Le cerveau d’Ifa ne répond pas. Réessayez dans un instant.",
+      "recapNone": "Aucun récapitulatif pour l’instant.",
+      "recapAt": "Préparé à {time}",
+      "mute": "Ne plus m’en parler",
+      "muteSender": "De {sender}",
+      "muteCategory": "De ce genre de messages",
+      "muteSource": "De toute la source {source}",
+      "muteDone": "Compris, je n’en parlerai plus.",
+      "cancel": "Annuler",
+      "status": {
+        "ok": "fait",
+        "error": "échec",
+        "denied": "refusé",
+        "refused": "refusé"
+      }
+    },
+    "snooze": {
+      "10m": "Dans 10 min",
+      "1h": "Dans 1 h",
+      "evening": "Ce soir 18:00",
+      "eveningTomorrow": "Demain 18:00",
+      "tomorrow": "Demain 9:00"
+    },
+    "dnd": {
+      "label": "Ne pas déranger",
+      "off": "Désactivé",
+      "hour": "1 heure",
+      "tomorrow": "Jusqu’à demain",
+      "disable": "Désactiver",
+      "until": "Ne pas déranger jusqu’à {time}",
+      "auto": {
+        "camera": "Silence : caméra active",
+        "fullscreen": "Silence : plein écran",
+        "recording": "Silence : enregistrement en cours",
+        "mic": "Silence : micro utilisé"
+      }
+    },
+    "alert": {
+      "late": "En retard",
+      "type": {
+        "prealert": "Bientôt",
+        "reminder": "Rappel",
+        "followup": "C’est fait ?",
+        "notice": "Notification",
+        "recap": "Récapitulatif",
+        "greeting": "Ifa"
+      },
+      "openPanel": "Ouvrir",
+      "dismiss": "Fermer"
+    },
+    "sources": {
+      "ifa": "Ifa",
+      "calendar": "Calendrier",
+      "weather": "Météo",
+      "notices": "Notifications",
+      "gmail": "Gmail",
+      "whatsapp": "WhatsApp",
+      "messages": "Messages",
+      "mail": "Mail",
+      "google_calendar_web": "Google Agenda"
+    },
+    "unavailable": {
+      "needs_screen_control": "Disponible avec le contrôle de l’écran",
+      "permission": "Autorisation requise",
+      "no_home_city": "Ville non renseignée",
+      "offline": "Hors ligne",
+      "error": "Indisponible pour le moment",
+      "timeout": "Indisponible pour le moment"
+    }
   }
 }

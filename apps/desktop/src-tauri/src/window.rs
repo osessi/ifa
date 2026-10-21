@@ -102,6 +102,30 @@ pub fn anchor_near_orb(
     (x, clamp_or_low(i64::from(y), top, lowest) as i32)
 }
 
+/// Position of a window growing to `max_height`, right under `above` (the bubble), left edges
+/// aligned; raised if needed so that at its full height it still fits on `monitor`.
+pub fn anchor_below(
+    above: Rect,
+    size: (u32, u32),
+    monitor: Rect,
+    margin: i32,
+    max_height: u32,
+) -> (i32, i32) {
+    let m = i64::from(margin);
+    let left = i64::from(monitor.x) + m;
+    let right = i64::from(monitor.x) + i64::from(monitor.width) - m;
+    let top = i64::from(monitor.y) + m;
+    let lowest =
+        i64::from(monitor.y) + i64::from(monitor.height) - m - i64::from(max_height.max(size.1));
+    let x = clamp_or_low(i64::from(above.x), left, right - i64::from(size.0));
+    let y = clamp_or_low(
+        i64::from(above.y) + i64::from(above.height) + m,
+        top,
+        lowest,
+    );
+    (x as i32, y as i32)
+}
+
 /// Écran sous le centre de l'orbe ; à défaut, l'écran principal (`monitors[0]`).
 pub fn monitor_for(orb: Rect, monitors: &[Rect]) -> Option<Rect> {
     let center = (
@@ -221,10 +245,13 @@ pub const PANEL_LABEL: &str = "panel";
 pub const ALERTS_LABEL: &str = "alerts";
 /// Alerts window: one card, growing down to three.
 pub const ALERTS_SIZE: (u32, u32) = (320, 120);
+pub const ALERTS_MIN_HEIGHT: u32 = 60;
 pub const ALERTS_MAX_HEIGHT: u32 = 420;
+/// Daily panel, beside the orb.
+pub const PANEL_SIZE: (u32, u32) = (360, 560);
 
-/// Shows the alerts window next to the orb, without focus (its window config); nothing if the
-/// window does not exist or is already shown.
+/// Shows the alerts window without focus (its window config): under the bubble when it is
+/// shown, next to the orb otherwise; nothing if the window does not exist or is already shown.
 pub fn show_alerts(app: &AppHandle) {
     let Some(window) = app.get_webview_window(ALERTS_LABEL) else {
         return;
@@ -232,8 +259,23 @@ pub fn show_alerts(app: &AppHandle) {
     if window.is_visible().unwrap_or(false) {
         return;
     }
-    let shown = anchor_next_to_orb(&window, ALERTS_SIZE, ALERTS_MAX_HEIGHT)
-        .and_then(|()| window.show().map_err(|e| e.to_string()));
+    let bubble = app
+        .get_webview_window(crate::agent::BUBBLE_LABEL)
+        .filter(|b| b.is_visible().unwrap_or(false))
+        .and_then(|b| logical_rect(&b).ok());
+    // The cards may already have sized the window (`alerts_fit`) before it is shown.
+    let height = logical_rect(&window)
+        .map(|r| r.height)
+        .unwrap_or(ALERTS_SIZE.1)
+        .clamp(ALERTS_MIN_HEIGHT, ALERTS_MAX_HEIGHT);
+    let size = (ALERTS_SIZE.0, height);
+    let placed = match bubble {
+        Some(above) => place_with(&window, size, |_, monitor| {
+            anchor_below(above, size, monitor, NEAR_ORB_MARGIN, ALERTS_MAX_HEIGHT)
+        }),
+        None => anchor_next_to_orb(&window, size, ALERTS_MAX_HEIGHT),
+    };
+    let shown = placed.and_then(|()| window.show().map_err(|e| e.to_string()));
     if let Err(e) = shown {
         log::warn!("alerts window not shown: {e}");
     }
@@ -501,5 +543,31 @@ mod tests {
                 height: 1080
             }
         );
+    }
+
+    #[test]
+    fn alerts_go_under_the_bubble_and_stay_on_screen() {
+        let monitor = Rect {
+            x: 0,
+            y: 0,
+            width: 1440,
+            height: 900,
+        };
+        let bubble = Rect {
+            x: 1000,
+            y: 200,
+            width: 320,
+            height: 120,
+        };
+        assert_eq!(
+            anchor_below(bubble, (320, 120), monitor, 12, 420),
+            (1000, 332)
+        );
+        // Bubble near the bottom: raised so three cards still fit.
+        let low = Rect { y: 700, ..bubble };
+        assert_eq!(anchor_below(low, (320, 120), monitor, 12, 420), (1000, 468));
+        // Bubble past the right edge: kept inside.
+        let right = Rect { x: 1300, ..bubble };
+        assert_eq!(anchor_below(right, (320, 120), monitor, 12, 420).0, 1108);
     }
 }

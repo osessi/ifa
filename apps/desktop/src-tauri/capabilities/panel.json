@@ -1,0 +1,23 @@
+{
+  "$schema": "../gen/schemas/desktop-schema.json",
+  "identifier": "panel",
+  "description": "Panneau du quotidien : rappels, tâches, actions en cours, récapitulatif et ne pas déranger. Ni confirmation d'action ni réglages.",
+  "windows": [
+    "panel"
+  ],
+  "permissions": [
+    "core:event:allow-listen",
+    "core:event:allow-unlisten",
+    "allow-panel-toggle",
+    "allow-panel-snapshot",
+    "allow-reminders-list",
+    "allow-reminder-create",
+    "allow-reminder-act",
+    "allow-task-add",
+    "allow-task-update",
+    "allow-task-remove",
+    "allow-recap-get",
+    "allow-recap-feedback",
+    "allow-dnd-set"
+  ]
+}

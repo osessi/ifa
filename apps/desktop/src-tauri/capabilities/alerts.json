@@ -1,0 +1,15 @@
+{
+  "$schema": "../gen/schemas/desktop-schema.json",
+  "identifier": "alerts",
+  "description": "Cartes d'alerte : agir sur un rappel, ouvrir le panneau, ajuster la taille de la fenêtre. Rien d'autre.",
+  "windows": [
+    "alerts"
+  ],
+  "permissions": [
+    "core:event:allow-listen",
+    "core:event:allow-unlisten",
+    "allow-reminder-act",
+    "allow-panel-toggle",
+    "allow-alerts-fit"
+  ]
+}

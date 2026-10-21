@@ -1,7 +1,7 @@
 {
   "$schema": "../gen/schemas/desktop-schema.json",
   "identifier": "orb",
-  "description": "Orbe : écoute des événements du cœur, glisser de la fenêtre, état du cerveau, sa position et l'ouverture des réglages.",
+  "description": "Orbe : écoute des événements du cœur, glisser de la fenêtre, état du cerveau, sa position, l'ouverture des réglages, le bouton du panneau et son badge.",
   "windows": [
     "orb"
   ],
@@ -14,6 +14,8 @@
     "allow-settings-set",
     "allow-orb-place",
     "allow-orb-position",
-    "allow-settings-open"
+    "allow-settings-open",
+    "allow-panel-toggle",
+    "allow-daily-badge"
   ]
 }

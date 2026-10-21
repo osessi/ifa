@@ -264,24 +264,27 @@ pub fn bubble_hide(window: WebviewWindow) -> Result<(), String> {
     window.hide().map_err(|e| e.to_string())
 }
 
+/// A window described in `tauri.conf.json` with `create: false`, built on first use.
+pub fn window_from_config(app: &AppHandle, label: &str) -> Result<WebviewWindow, String> {
+    if let Some(w) = app.get_webview_window(label) {
+        return Ok(w);
+    }
+    let config = app
+        .config()
+        .app
+        .windows
+        .iter()
+        .find(|w| w.label == label)
+        .ok_or("fenêtre non décrite")?
+        .clone();
+    WebviewWindowBuilder::from_config(app, &config)
+        .and_then(|b| b.build())
+        .map_err(|e| e.to_string())
+}
+
 /// Fenêtre des réglages, créée à la première ouverture (décrite dans `tauri.conf.json`).
 pub fn open_settings(app: &AppHandle) -> Result<(), String> {
-    let window = match app.get_webview_window(SETTINGS_LABEL) {
-        Some(w) => w,
-        None => {
-            let config = app
-                .config()
-                .app
-                .windows
-                .iter()
-                .find(|w| w.label == SETTINGS_LABEL)
-                .ok_or("fenêtre des réglages non décrite")?
-                .clone();
-            WebviewWindowBuilder::from_config(app, &config)
-                .and_then(|b| b.build())
-                .map_err(|e| e.to_string())?
-        }
-    };
+    let window = window_from_config(app, SETTINGS_LABEL)?;
     window.show().map_err(|e| e.to_string())?;
     window.set_focus().map_err(|e| e.to_string())
 }

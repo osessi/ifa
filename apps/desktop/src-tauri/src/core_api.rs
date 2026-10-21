@@ -159,7 +159,12 @@ impl UiEvent {
     /// Windows the event goes to (`None`: all windows).
     pub fn windows(self) -> Option<&'static [&'static str]> {
         match self {
-            UiEvent::Daily => Some(&[crate::window::PANEL_LABEL, crate::window::ALERTS_LABEL]),
+            // The orb only refreshes its badge count from it.
+            UiEvent::Daily => Some(&[
+                crate::window::PANEL_LABEL,
+                crate::window::ALERTS_LABEL,
+                crate::window::ORB_LABEL,
+            ]),
             _ => None,
         }
     }
@@ -3015,7 +3020,10 @@ mod tests {
             assert_eq!(ev, want);
         }
         assert_eq!(UiEvent::Daily.event_name(), "daily-event");
-        assert_eq!(UiEvent::Daily.windows(), Some(&["panel", "alerts"][..]));
+        assert_eq!(
+            UiEvent::Daily.windows(),
+            Some(&["panel", "alerts", "orb"][..])
+        );
         assert_eq!(UiEvent::Agent.windows(), None);
     }
 
