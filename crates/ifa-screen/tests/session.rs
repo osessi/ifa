@@ -1907,39 +1907,107 @@ fn secret_typing_bound_to_the_host_of_the_focused_web_area() {
     assert!(screen.poster.held().is_empty());
 }
 
-#[test]
-fn secret_field_stays_masked_after_fill() {
-    let screen = FakeScreen::new();
-    let mut session = start(&screen);
+/// Global point `p` is dark in the observation's image.
+fn dark_at(obs: &ifa_screen::Observation, p: Point) -> bool {
+    let image = obs.image.as_ref().unwrap();
+    let decoded = ::image::load_from_memory(&image.jpeg).unwrap().to_rgb8();
+    let r = image.space.region;
+    let (sx, sy) = (f64::from(image.width) / r.w, f64::from(image.height) / r.h);
+    let px = decoded.get_pixel(((p.x - r.x) * sx) as u32, ((p.y - r.y) * sy) as u32);
+    px.0.iter().all(|&c| c < 40)
+}
+
+/// The editor's password field now shows `value` in clear, at `frame`.
+fn reveal(screen: &FakeScreen, value: &str, frame: Rect) {
+    screen.ax.set_attrs(
+        screen.refs.password,
+        AxAttrs {
+            role: "AXTextField".into(),
+            // Not a "password" label, so its value would be read.
+            title: Some("Saisie".into()),
+            value: Some(value.into()),
+            frame: Some(frame),
+            enabled: true,
+            ..AxAttrs::default()
+        },
+    );
+}
+
+const PAGE: &str = "https://login.example.com/session";
+
+/// Types a secret into the editor's password field on page `PAGE`; returns the session.
+fn fill_secret(screen: &FakeScreen) -> ScreenSession {
+    screen.windows.set_url(WebUrl::Url(PAGE.into()));
+    let mut session = start(screen);
     let obs = observe(&mut session);
     let pw = node_id(&obs, "Mot de passe");
     session
         .type_secret(obs.snapshot_id, pw, Zeroizing::new("s3cret".into()))
         .unwrap();
-    // The page reveals the password in clear.
-    screen.ax.set_attrs(
-        screen.refs.password,
-        AxAttrs {
-            role: "AXTextField".into(),
-            title: Some("Mot de passe".into()),
-            value: Some("s3cret".into()),
-            frame: Some(Rect::new(120.0, 500.0, 300.0, 24.0)),
-            enabled: true,
-            ..AxAttrs::default()
-        },
-    );
-    let obs = observe(&mut session);
-    assert!(obs.masked);
-    let node = secret_node(&obs, "Mot de passe");
-    assert!(node.secure && node.value.is_none());
+    session
+}
+
+fn assert_hidden(obs: &ifa_screen::Observation, at: Point) {
+    let node = secret_node(obs, "Saisie");
+    assert!(node.masked && node.value.is_none(), "{node:?}");
     assert!(!serde_json::to_string(&obs.ax).unwrap().contains("s3cret"));
-    // The field's pixels are blacked out in the image sent to the model.
-    let image = obs.image.unwrap();
-    let decoded = ::image::load_from_memory(&image.jpeg).unwrap().to_rgb8();
-    let r = image.space.region;
-    let (sx, sy) = (f64::from(image.width) / r.w, f64::from(image.height) / r.h);
-    let px = decoded.get_pixel(((270.0 - r.x) * sx) as u32, ((512.0 - r.y) * sy) as u32);
-    assert!(px.0.iter().all(|&c| c < 40), "{px:?}");
+    assert!(obs.masked);
+    assert!(dark_at(obs, at));
+}
+
+#[test]
+fn secret_field_stays_masked_after_fill() {
+    let screen = FakeScreen::new();
+    let mut session = fill_secret(&screen);
+    reveal(&screen, "s3cret", Rect::new(120.0, 500.0, 300.0, 24.0));
+    let obs = observe(&mut session);
+    assert_hidden(&obs, Point { x: 270.0, y: 512.0 });
+    // Every text field of the window is hidden, not only the filled one.
+    let doc = secret_node(&obs, "Document");
+    assert!(doc.masked && doc.value.is_none());
+    assert!(!doc.secure);
+}
+
+#[test]
+fn hidden_in_a_new_session_and_after_the_field_moves() {
+    let screen = FakeScreen::new();
+    let session = fill_secret(&screen);
+    let protected = session.protected();
+    session.end();
+    // The page shows the password, moved elsewhere in the window.
+    reveal(&screen, "s3cret", Rect::new(500.0, 300.0, 300.0, 24.0));
+    let mut session = start(&screen);
+    session.set_protected(protected);
+    let obs = observe(&mut session);
+    assert_hidden(&obs, Point { x: 650.0, y: 312.0 });
+    // Tree only: still no value.
+    let obs = session
+        .observe(ObserveRequest {
+            image: false,
+            ..ObserveRequest::default()
+        })
+        .unwrap();
+    assert!(secret_node(&obs, "Saisie").value.is_none());
+}
+
+#[test]
+fn hidden_until_origin_or_path_changes() {
+    let screen = FakeScreen::new();
+    let mut session = fill_secret(&screen);
+    reveal(&screen, "s3cret", Rect::new(120.0, 500.0, 300.0, 24.0));
+    // A fragment or query change keeps it hidden.
+    for u in [format!("{PAGE}#step2"), format!("{PAGE}?next=1")] {
+        screen.windows.set_url(WebUrl::Url(u));
+        let obs = observe(&mut session);
+        assert_hidden(&obs, Point { x: 270.0, y: 512.0 });
+    }
+    // Another path: released.
+    screen
+        .windows
+        .set_url(WebUrl::Url("https://login.example.com/home".into()));
+    let obs = observe(&mut session);
+    assert_eq!(secret_node(&obs, "Saisie").value.as_deref(), Some("s3cret"));
+    assert!(session.protected().is_empty());
 }
 
 #[test]
@@ -1956,5 +2024,5 @@ fn type_private_masks_the_field_afterwards() {
         .any(|e| matches!(e, InputEvent::Unicode(_))));
     let obs = observe(&mut session);
     let node = secret_node(&obs, "Document");
-    assert!(node.secure && node.value.is_none());
+    assert!(node.masked && node.value.is_none() && !node.secure);
 }

@@ -86,13 +86,16 @@ pub fn save(path: &Path, list: &[Credential]) -> std::io::Result<()> {
     if let Some(dir) = path.parent() {
         std::fs::create_dir_all(dir)?;
     }
-    std::fs::write(&tmp, text)?;
-    // Owner only: the file lists the owner's accounts.
+    // Owner only from creation: the file lists the owner's accounts.
+    let _ = std::fs::remove_file(&tmp);
+    let mut options = std::fs::OpenOptions::new();
+    options.write(true).create_new(true);
     #[cfg(unix)]
     {
-        use std::os::unix::fs::PermissionsExt;
-        std::fs::set_permissions(&tmp, std::fs::Permissions::from_mode(0o600))?;
+        use std::os::unix::fs::OpenOptionsExt;
+        options.mode(0o600);
     }
+    std::io::Write::write_all(&mut options.open(&tmp)?, text.as_bytes())?;
     std::fs::rename(&tmp, path)
 }
 

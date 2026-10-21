@@ -113,13 +113,14 @@ impl ModelCapture {
         target: CaptureTarget,
         max_long_edge: u32,
         layout_fingerprint: u64,
-        extra_mask: &[Rect],
+        extra_mask: &mut dyn FnMut(&Scene) -> Result<Vec<Rect>>,
     ) -> Result<(MaskedCapture, CaptureTarget, Scene)> {
         let mut checked = capture_checked(self.backend.as_ref(), windows, rules, target)?;
         let region = checked.frame.region();
+        let extra = extra_mask(&checked.scene)?;
         checked
             .mask
-            .extend(extra_mask.iter().filter_map(|r| r.intersection(&region)));
+            .extend(extra.iter().filter_map(|r| r.intersection(&region)));
         let image = prepare_image(
             &checked.frame,
             &checked.mask,

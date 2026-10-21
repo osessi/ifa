@@ -92,7 +92,8 @@ pub trait AxSource: Send + Sync {
 }
 
 /// Rôles de saisie de texte.
-const TEXT_INPUT_ROLES: [&str; 4] = ["AXTextField", "AXTextArea", "AXComboBox", "AXSearchField"];
+pub(crate) const TEXT_INPUT_ROLES: [&str; 4] =
+    ["AXTextField", "AXTextArea", "AXComboBox", "AXSearchField"];
 
 /// Mots qui désignent un secret dans le libellé d'un champ de texte, sous
 /// leur forme normalisée ([`normalize_label`] : sans casse ni accents,
@@ -226,6 +227,10 @@ pub struct AxNode {
     /// unreadable (the subtree is then bound to no site).
     #[serde(skip)]
     pub web_area_url: Option<String>,
+    /// Text field of a window where a secret or code was typed: its value is withheld and
+    /// its frame blacked out in the image (not necessarily a password field).
+    #[serde(default, skip_serializing_if = "std::ops::Not::not")]
+    pub masked: bool,
 }
 
 /// Nombre maximal de libellés secondaires d'un nœud ([`AxNode::alt_labels`]).
@@ -485,6 +490,7 @@ pub fn build_snapshot_with_clock(
             alt_labels: alt_labels_of(&attrs, &label),
             label,
             web_area_url: web.as_deref().map(String::from),
+            masked: false,
         });
         refs.push(e);
     }

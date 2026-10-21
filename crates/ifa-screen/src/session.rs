@@ -352,9 +352,75 @@ pub struct ScreenSession {
     /// Origin of a mouse button still held by a running plan (released at
     /// that point on drop).
     held_origin: std::sync::Mutex<Option<Point>>,
-    /// Fields a secret or code was typed into, with the page address at that time: masked
-    /// in every later capture and tree until the address changes.
-    revealed: Vec<(Rect, WebUrl)>,
+    /// Windows where a secret or code was typed (kept by the core across sessions).
+    protected: Vec<Protected>,
+}
+
+/// A window where a secret or code was typed: while it is in front, every text field in it
+/// has no value in the tree and is blacked out in the image. Released when the window
+/// closes, or when its page's origin or path changes (not a fragment or query).
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct Protected {
+    pub pid: i32,
+    /// `None`: every window of `pid`.
+    pub window: Option<u32>,
+    /// Origin and path of the page (`None`: not a readable web page).
+    pub page: Option<String>,
+}
+
+/// `scheme://host[:port]/path` of `url`, lower-case origin, without query or fragment.
+fn page_of(url: &str) -> Option<String> {
+    let (scheme, rest) = url.split_once("://")?;
+    let end = rest.find(['/', '?', '#']).unwrap_or(rest.len());
+    let (authority, tail) = rest.split_at(end);
+    let path = &tail[..tail.find(['?', '#']).unwrap_or(tail.len())];
+    Some(format!(
+        "{}://{}{}",
+        scheme.to_ascii_lowercase(),
+        authority.to_ascii_lowercase(),
+        path
+    ))
+}
+
+/// Page key of the window's address (several web areas: all of them).
+fn page_key(url: &WebUrl) -> Option<String> {
+    match url {
+        WebUrl::Url(u) => page_of(u),
+        WebUrl::Urls(us) => {
+            let keys: Option<Vec<String>> = us.iter().map(|u| page_of(u)).collect();
+            keys.map(|k| k.join(" "))
+        }
+        WebUrl::NoWebArea | WebUrl::Unreadable => None,
+    }
+}
+
+impl Protected {
+    fn covers(&self, scene: &Scene) -> bool {
+        let Some(front) = &scene.front else {
+            return false;
+        };
+        front.pid == self.pid
+            && match self.window {
+                None => true,
+                Some(w) => front_window(&scene.windows, front).is_some_and(|f| f.id == w),
+            }
+    }
+
+    /// Still in force in `scene`: its window is open and, when in front, its page is the same.
+    fn holds(&self, scene: &Scene) -> bool {
+        let open = scene
+            .windows
+            .iter()
+            .any(|w| w.owner.pid == self.pid && self.window.is_none_or(|id| w.id == id));
+        let moved = self.covers(scene)
+            && matches!((&self.page, page_key(&scene.url)), (Some(a), Some(b)) if *a != b);
+        open && !moved
+    }
+}
+
+/// Text input of the tree (password field included).
+fn is_text_input(n: &AxNode) -> bool {
+    n.secure || crate::ax::TEXT_INPUT_ROLES.contains(&n.role.as_str()) || n.role == SECURE_ROLE
 }
 
 impl std::fmt::Debug for ScreenSession {
@@ -420,7 +486,7 @@ impl ScreenSession {
             current: None,
             rng: fastrand::Rng::new(),
             held_origin: std::sync::Mutex::new(None),
-            revealed: Vec::new(),
+            protected: Vec::new(),
         })
     }
 
@@ -479,14 +545,37 @@ impl ScreenSession {
         let mut masked = false;
         let mut capture_target = None;
         let mut thumbnail = None;
+        // Tree read right after the capture when a protected window is in front: its text
+        // fields are blacked out wherever they are now.
+        let mut early_tree: Option<(AxSnapshot, AxIndex)> = None;
         let scene = if req.image {
+            let ax_src = self.b.ax.as_ref();
+            let permissions = self.b.permissions.as_ref();
+            let protected = &self.protected;
+            let mut mask_fields = |scene: &Scene| -> Result<Vec<Rect>> {
+                let active = protected.iter().any(|p| p.holds(scene) && p.covers(scene));
+                let Some(front) = scene.front.as_ref().filter(|_| active) else {
+                    return Ok(Vec::new());
+                };
+                require(permissions, Permission::Accessibility)?;
+                let bounds = front_window(&scene.windows, front).map_or(EVERYWHERE, |w| w.bounds);
+                let (tree, idx) = build_snapshot(ax_src, front.pid, bounds, AxBudget::DEFAULT)?;
+                let frames = tree
+                    .nodes
+                    .iter()
+                    .filter(|n| is_text_input(n))
+                    .map(|n| n.frame)
+                    .collect();
+                early_tree = Some((tree, idx));
+                Ok(frames)
+            };
             let (mc, target, scene) = self.b.capture.capture_with_scene(
                 windows,
                 &self.rules,
                 req.target,
                 req.max_long_edge,
                 layout_fingerprint,
-                &self.revealed.iter().map(|(r, _)| *r).collect::<Vec<_>>(),
+                &mut mask_fields,
             )?;
             image = Some(mc.image);
             masked = mc.masked;
@@ -500,8 +589,8 @@ impl ScreenSession {
             }
             scene
         };
-        // Typed secrets stay hidden until the page address changes.
-        self.revealed.retain(|(_, u)| *u == scene.url);
+        self.protected.retain(|p| p.holds(&scene));
+        let protect = self.protected.iter().any(|p| p.covers(&scene));
         let app = scene
             .front
             .clone()
@@ -519,14 +608,16 @@ impl ScreenSession {
                 .map(|w| w.bounds)
                 .or(image.as_ref().map(|i: &PreparedImage| i.space.region))
                 .unwrap_or(EVERYWHERE);
-            let (snapshot, idx) =
-                build_snapshot(self.b.ax.as_ref(), app.pid, bounds, AxBudget::DEFAULT)?;
+            let (snapshot, idx) = match early_tree.take() {
+                Some(tree) => tree,
+                None => build_snapshot(self.b.ax.as_ref(), app.pid, bounds, AxBudget::DEFAULT)?,
+            };
             self.recheck_after_ax(&app, window.as_ref(), &scene.url, &snapshot)?;
             let mut snapshot = snapshot;
-            for n in &mut snapshot.nodes {
-                if self.revealed.iter().any(|(r, _)| r.intersects(&n.frame)) {
+            if protect {
+                for n in snapshot.nodes.iter_mut().filter(|n| is_text_input(n)) {
                     n.value = None;
-                    n.secure = true;
+                    n.masked = true;
                 }
             }
             ax = Some(snapshot);
@@ -1470,7 +1561,7 @@ impl ScreenSession {
         let baseline = self.baseline(&snap);
         self.b.ax.set_focus(r)?;
         self.run(&chunks.0, &snap, SECRET_PACE_MS, Some((frame, host)))?;
-        self.revealed.push((frame, snap.url.clone()));
+        self.protect(&snap);
         Ok(self.verify(&snap, baseline, Some(p)))
     }
 
@@ -1483,25 +1574,47 @@ impl ScreenSession {
         element: u32,
         text: Zeroizing<String>,
     ) -> Result<ActOutcome> {
-        let frame = self
-            .snapshot(snapshot_id)?
-            .nodes
-            .get(element as usize)
-            .map(|n| n.frame);
+        let snap_key = self
+            .snapshot(snapshot_id)
+            .map(|s| (s.app.pid, s.window_id(), page_key(&s.url)))?;
         let mut a = ScreenAction::Type {
             text: text.as_str().to_string(),
             target: Some(Target::Element { id: element }),
         };
         drop(text);
-        let url = self.current.as_ref().map(|s| s.url.clone());
         let done = self.act(snapshot_id, &a, ActionRisk::Input);
         if let ScreenAction::Type { text, .. } = &mut a {
             text.zeroize();
         }
-        if let (Ok(_), Some(frame), Some(url)) = (&done, frame, url) {
-            self.revealed.push((frame, url));
+        if done.is_ok() {
+            let (pid, window, page) = snap_key;
+            self.add_protected(Protected { pid, window, page });
         }
         done
+    }
+
+    /// Windows where a secret or code was typed, for the core to keep across sessions.
+    pub fn protected(&self) -> Vec<Protected> {
+        self.protected.clone()
+    }
+
+    /// Windows to protect, kept by the core from earlier sessions.
+    pub fn set_protected(&mut self, protected: Vec<Protected>) {
+        self.protected = protected;
+    }
+
+    fn protect(&mut self, snap: &Snapshot) {
+        self.add_protected(Protected {
+            pid: snap.app.pid,
+            window: snap.window_id(),
+            page: page_key(&snap.url),
+        });
+    }
+
+    fn add_protected(&mut self, p: Protected) {
+        if !self.protected.contains(&p) {
+            self.protected.push(p);
+        }
     }
 
     /// Champ visé par `type_secret` : élément de l'instantané, relu, vrai
@@ -1860,6 +1973,7 @@ fn node_from_attrs(a: &AxAttrs, secure: bool, value: Option<String>) -> AxNode {
         ancestors_truncated: true,
         alt_labels,
         web_area_url: None,
+        masked: false,
     }
 }
 

@@ -63,8 +63,8 @@ pub use risk::{
     MAX_WAIT_MS,
 };
 pub use session::{
-    ActOutcome, Classification, Observation, ObserveRequest, ScreenBackends, ScreenControl,
-    ScreenSession, SessionClock, SystemClock,
+    ActOutcome, Classification, Observation, ObserveRequest, Protected, ScreenBackends,
+    ScreenControl, ScreenSession, SessionClock, SystemClock,
 };
 pub use types::{
     AppInfo, DisplayInfo, Permission, PermissionState, PermissionStatus, Point, PrivacyReason,

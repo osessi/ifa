@@ -214,6 +214,9 @@ pub(crate) struct Shared {
     rules_gen: AtomicU64,
     /// A preview is being rendered (one at a time; others are skipped).
     preview_busy: AtomicBool,
+    /// Windows where a secret or code was typed: kept here so that they stay hidden in
+    /// later sessions too.
+    protected: Mutex<Vec<ifa_screen::Protected>>,
 }
 
 impl Shared {
@@ -552,7 +555,11 @@ impl ScreenApi {
                 .is_some_and(|c| c.id == session_id && !c.cancel.is_cancelled());
             let gen = shared.rules_gen.load(Ordering::SeqCst);
             match slot.as_mut() {
-                Some(active) if live && active.id == session_id && active.gen == gen => f(active),
+                Some(active) if live && active.id == session_id && active.gen == gen => {
+                    let out = f(active);
+                    *lock(&shared.protected) = active.session.protected();
+                    out
+                }
                 _ if lock(&shared.interruption).session.as_deref() == Some(&session_id) => {
                     Err(screen_error(ScreenError::Interrupted))
                 }
@@ -651,8 +658,9 @@ impl ScreenApi {
             }
             // A session started concurrently is ended too.
             *slot = None;
-            let session = ScreenSession::start(backends, rules, Box::new(on_interrupt))
+            let mut session = ScreenSession::start(backends, rules, Box::new(on_interrupt))
                 .map_err(screen_error)?;
+            session.set_protected(lock(&shared.protected).clone());
             let previous = lock(&shared.current).replace(Current {
                 id: id.clone(),
                 turn_id,
@@ -2459,6 +2467,7 @@ mod tests {
         assert_eq!(ev["app"], "Éditeur");
         assert_eq!(ev["visible"], true);
         assert!(ev["host"].is_null());
+        assert!(!LOGS.lock().unwrap().is_empty(), "no log record captured");
         let elsewhere = format!("{:?} {:?}", h.brain.lock().unwrap(), LOGS.lock().unwrap());
         assert!(!elsewhere.contains("482913"));
         // The field stays masked afterwards.
@@ -2469,9 +2478,28 @@ mod tests {
             .iter()
             .find(|n| n["label"] == "Document")
             .unwrap();
-        assert_eq!(field["secure"], true);
         assert!(field["value"].is_null());
+        assert_eq!(field["masked"], true);
+        assert_eq!(field["secure"], false);
         assert_eq!(UiEvent::FillRequest.only_window(), Some("bubble"));
+        // A new session (new turn) after the fill: still hidden, even shown in clear.
+        let mut shown = el(
+            "AXTextArea",
+            "Document",
+            Rect::new(120.0, 100.0, 760.0, 380.0),
+        );
+        shown.value = Some("482913".into());
+        h.screen.ax.set_attrs(h.screen.refs.document, shown);
+        h.call("screen.session.end", json!({ "sessionId": session }))
+            .await
+            .unwrap();
+        let again = h.start_turn("t2").await.unwrap();
+        let obs = h.observe(&again).await;
+        assert!(!obs.to_string().contains("482913"));
+        assert!(obs["masked"].as_bool().unwrap());
+        // A retry on the masked plain field goes through the plain path.
+        let r = ask_owner(&h, &again, doc, "Nouveau code ?", Some("771100")).await;
+        assert_eq!(r, json!({ "filled": true }));
 
         // A brain-sent fill_request is never relayed.
         let before = h.ui.lock().unwrap().len();

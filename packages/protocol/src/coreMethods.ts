@@ -94,6 +94,8 @@ export const axNodeSchema = z.object({
   ancestorLabels: z.array(z.string()).optional(),
   ancestorsTruncated: z.boolean().optional(),
   altLabels: z.array(z.string()).optional(),
+  /** Text field of a window where a secret or code was typed: value withheld, image blacked out. */
+  masked: z.boolean().optional(),
 });
 export type AxNode = z.infer<typeof axNodeSchema>;
 const sessionId = z.string().min(1).max(128);
