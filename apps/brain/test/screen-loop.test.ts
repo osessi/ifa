@@ -10,6 +10,7 @@ import type { CompleteRequest, CompleteResult, ModelClient } from '../src/models
 import { ScreenInterrupts, runScreenTask, screenLook, type ScreenDeps, type ScreenTask } from '../src/screen/loop.js';
 import { SCREEN_STEP_TOOL } from '../src/screen/actions.js';
 import { appsOpenTool } from '../src/tools/apps.js';
+import { computerUseTool } from '../src/screen/tools.js';
 import { FakeModel, say, type FakeStep } from './fakes/fakeModel.js';
 import { fakeScreenCore, type FakeScreenCore, type FakeScreenOptions } from './fakes/fakeScreenCore.js';
 import { agentHarness } from './fakes/agentHarness.js';
@@ -306,6 +307,14 @@ describe('screenLook', () => {
 });
 
 describe('screen tools in a turn', () => {
+  it('missing_trigger_fails_closed', async () => {
+    const h = setup([step(click(1)), step({ kind: 'done', summary: 'ok' })], { ...SEARCH, start: 'safari' }, { approve: true });
+    const ctx = { turnId: 't1', callId: 'c1', signal: new AbortController().signal };
+    expect(await computerUseTool(h.deps).run({ goal: 'cliquer' }, ctx)).toMatchObject({ status: 'done' });
+    // No trigger known: treated as not started by the user, so the first action confirms.
+    expect(h.events.filter((e) => e.kind === 'confirm')).toHaveLength(1);
+  });
+
   it('whatsapp_seen_on_screen_makes_the_turn_local', async () => {
     const screen = fakeScreenCore({
       screens: { wa: { app: { bundleId: 'net.whatsapp.WhatsApp', name: 'WhatsApp' }, nodes: [{ id: 1, label: 'Maman : à ce soir' }] } },

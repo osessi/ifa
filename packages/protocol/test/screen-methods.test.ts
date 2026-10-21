@@ -36,7 +36,7 @@ describe('screen methods', () => {
       windowTitle: null,
       url: null,
       masked: false,
-      image: { mime: 'image/jpeg', base64: 'AAAA', width: 10, height: 10 },
+      image: { mime: 'image/jpeg', base64: 'AAAA', width: 10, height: 10, region: { x: 0, y: 0, w: 5, h: 5 } },
       ax: [
         {
           id: 1,

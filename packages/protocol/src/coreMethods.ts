@@ -248,6 +248,8 @@ export const coreMethods = {
           base64: z.string(),
           width: z.number().int().positive(),
           height: z.number().int().positive(),
+          /** Captured area in global points: node frames map into image pixels through it. */
+          region: rect,
         })
         .nullable(),
       ax: z.array(axNodeSchema).nullable(),

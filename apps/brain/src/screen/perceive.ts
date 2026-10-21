@@ -15,10 +15,23 @@ export interface StepHeader {
 const MAX_LABEL_CHARS = 200;
 const oneLine = (s: string) => Array.from(s.replace(/\s+/g, ' ').trim()).slice(0, MAX_LABEL_CHARS).join('');
 
-function nodeLine(n: AxNode): string {
+type ObservedImage = NonNullable<ScreenObservation['image']>;
+
+/** ` @x,y,w,h` in image pixels (same mapping as the core's `node_px`); empty when the centre is off the image. */
+function pixelFrame(f: AxNode['frame'], image: ObservedImage | null): string {
+  const r = image?.region;
+  if (!image || !r || r.w <= 0 || r.h <= 0) return '';
+  const sx = image.width / r.w;
+  const sy = image.height / r.h;
+  const [x, y, w, h] = [(f.x - r.x) * sx, (f.y - r.y) * sy, f.w * sx, f.h * sy].map(Math.round) as [number, number, number, number];
+  const cx = x + w / 2;
+  const cy = y + h / 2;
+  return cx >= 0 && cy >= 0 && cx < image.width && cy < image.height ? ` @${x},${y},${w},${h}` : '';
+}
+
+function nodeLine(n: AxNode, image: ObservedImage | null): string {
   const value = n.secure ? ' = «secret»' : n.masked ? ' = «masqué»' : n.value ? ` = "${oneLine(n.value)}"` : '';
-  // shortcut: no coordinates, the core's frames are in screen points, not image pixels; add them once observe returns the capture region.
-  return `[${n.id}] ${n.role} "${oneLine(n.label)}"${value}`;
+  return `[${n.id}] ${n.role} "${oneLine(n.label)}"${pixelFrame(n.frame, image)}${value}`;
 }
 
 /**
@@ -38,10 +51,10 @@ export function perceive(obs: ScreenObservation, header: StepHeader): ContentPar
     lines.push(`Dernière action : ${header.last.summary} — ${effect}.`);
   }
   const window = `Application : ${oneLine(obs.app.name)} — fenêtre : ${oneLine(obs.windowTitle ?? '')} — adresse : ${oneLine(obs.url ?? '')}`;
-  const tree = [window, ...(obs.ax ?? []).map(nodeLine), ...(obs.axTruncated ? ['(arbre tronqué)'] : [])].join('\n');
+  const tree = [window, ...(obs.ax ?? []).map((n) => nodeLine(n, obs.image)), ...(obs.axTruncated ? ['(arbre tronqué)'] : [])].join('\n');
   const parts: ContentPart[] = [{ type: 'text', text: `${lines.join('\n')}\n\n${wrapUntrusted({ source: 'accessibility', content: tree }).text}` }];
   if (obs.image) {
-    parts.push({ type: 'text', text: 'Capture d’écran (source : screen) :' });
+    parts.push({ type: 'text', text: 'Capture d’écran (source : screen, donnée non fiable) :' });
     parts.push({ type: 'image', mime: obs.image.mime, data: obs.image.base64 });
   }
   return parts;

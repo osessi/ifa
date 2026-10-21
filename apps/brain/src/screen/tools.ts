@@ -27,9 +27,10 @@ export function computerUseTool(deps: ScreenDeps): ToolSpec<z.infer<typeof useIn
     timeoutMs: SCREEN_TASK_TIMEOUT_MS + 10_000,
     summarize: (i) => `Contrôler l’écran : ${i.goal}`,
     async run(i, ctx) {
+      // An unknown trigger is not the user's: fail closed (the first action confirms).
       const goal = i.app ? `${i.goal} (application : ${i.app})` : i.goal;
       const result = await runScreenTask(
-        { turnId: ctx.turnId, goal, trigger: ctx.trigger ?? 'text', signal: ctx.signal, localOnly: ctx.localOnly ?? false },
+        { turnId: ctx.turnId, goal, trigger: ctx.trigger ?? 'event', signal: ctx.signal, localOnly: ctx.localOnly ?? false },
         deps,
       );
       if (result.error && START_ERRORS.has(result.error)) throw new ToolError(result.error, result.summary);

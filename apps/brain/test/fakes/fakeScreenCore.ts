@@ -88,7 +88,7 @@ export function fakeScreenCore(opts: FakeScreenOptions): FakeScreenCore {
           windowTitle: s.title ?? current,
           url: s.url ?? null,
           masked: false,
-          image: params.image ? { mime: 'image/jpeg', base64: Buffer.from(`img-${snap}`).toString('base64'), width: 800, height: 600 } : null,
+          image: params.image ? { mime: 'image/jpeg', base64: Buffer.from(`img-${snap}`).toString('base64'), width: 800, height: 600, region: { x: 0, y: 0, w: 400, h: 300 } } : null,
           ax: params.ax ? s.nodes.map(node) : null,
           axTruncated: false,
         };

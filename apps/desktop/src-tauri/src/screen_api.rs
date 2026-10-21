@@ -720,6 +720,8 @@ impl ScreenApi {
                     "base64": base64::engine::general_purpose::STANDARD.encode(&i.jpeg),
                     "width": i.width,
                     "height": i.height,
+                    // Captured area in global points: maps node frames into image pixels.
+                    "region": i.space.region,
                 })
             });
             // Sizes only: never the image, the tree, a title or an address.
@@ -1346,6 +1348,12 @@ mod tests {
             .unwrap();
         assert!(jpeg.starts_with(&[0xFF, 0xD8]));
         assert!(jpeg.len() <= ifa_screen::MAX_IMAGE_BYTES);
+        // The captured region, in points: the brain maps node frames into image pixels.
+        let w = FakeScreen::WINDOW;
+        assert_eq!(
+            obs["image"]["region"],
+            json!({ "x": w.x, "y": w.y, "w": w.w, "h": w.h })
+        );
         assert_eq!(obs["axTruncated"], false);
         let send = node_id(&obs, "Envoyer");
         // The password node never carries a value.
