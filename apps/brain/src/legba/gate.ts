@@ -82,6 +82,7 @@ export async function gate<I>(call: GateCall<I>, deps: GateDeps): Promise<GateRe
       trigger: call.trigger,
       tainted: call.tainted,
       input,
+      redactArgs: spec.redactArgs === true,
     });
 
   // Tour annulé (pendant la résolution des applications ou avant) : refus, sans rien demander.
@@ -100,6 +101,7 @@ export async function gate<I>(call: GateCall<I>, deps: GateDeps): Promise<GateRe
       trigger: call.trigger,
       tainted: call.tainted,
       input,
+      redactArgs: spec.redactArgs === true,
     });
   }
 

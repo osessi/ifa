@@ -6,6 +6,8 @@ import { getSetting } from '../settings/store.js';
 import { appsOpenTool } from './apps.js';
 import { filesMoveTool, filesOpenTool, filesRevealTool, filesSearchTool, filesTrashTool } from './files.js';
 import { mediaControlTool, musicPlayTool } from './media.js';
+import { memoryTools } from './memory.js';
+import { screenTimeTool } from './screenTime.js';
 import { timeNowTool } from './time.js';
 import { ToolError, type SettingsReader, type ToolDeps, type ToolSpec } from './types.js';
 import { volumeTool } from './volume.js';
@@ -42,13 +44,17 @@ export const TOOL_NAMES: readonly string[] = [
   'files_search',
   'files_trash',
   'media_control',
+  'memory_forget',
+  'memory_remember',
+  'memory_search',
   'music_play',
+  'screen_time',
   'system_volume',
   'time_now',
   'weather_get',
 ];
 
-/** Outils de l'étape 3. Aucun n'atteint l'OS ni le réseau autrement que par `deps`. */
+/** Outils de l'étape 3, et ceux de la mémoire si `deps.memory`. Aucun n'atteint l'OS ni le réseau autrement que par `deps`. */
 export function createRegistry(deps: ToolDeps): ToolRegistry {
   const tools: AnyToolSpec[] = [
     timeNowTool(deps),
@@ -62,6 +68,7 @@ export function createRegistry(deps: ToolDeps): ToolRegistry {
     volumeTool(deps),
     mediaControlTool(deps),
     musicPlayTool(deps),
+    ...(deps.memory ? [...memoryTools(deps, deps.memory), screenTimeTool(deps, deps.memory)] : []),
   ].sort((a, b) => (a.name < b.name ? -1 : a.name > b.name ? 1 : 0));
   const byName = new Map<string, AnyToolSpec>();
   for (const tool of tools) {

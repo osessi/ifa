@@ -203,4 +203,10 @@ export class TurnTaint {
       if (source !== undefined && this.#localOnlySources.has(source)) this.#localOnly = true;
     }
   }
+
+  /** Flags computed by a tool from its output (`ToolSpec.flags`); one-way latches, like `absorb`. */
+  absorbFlags(f: Partial<TaintFlags>): void {
+    if (f.tainted) this.#tainted = true;
+    if (f.localOnly) this.#localOnly = true;
+  }
 }

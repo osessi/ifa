@@ -607,10 +607,14 @@ export async function runTurn(turn: Turn, deps: LoopDeps): Promise<TurnResult> {
         const patterns = detectSuspicious(raw, deps.registry.names());
         reportSuspicious({ db, emit: deps.emit }, { turnId: turn.turnId, source: spec.source ?? 'tool', patterns });
       }
-      taint.absorb(spec);
+      const ctxFlags = { tainted: taint.tainted, localOnly: taint.localOnly };
+      if (spec.flags) taint.absorbFlags(spec.flags(output));
+      else taint.absorb(spec);
       const undoable = typeof spec.undo === 'function';
       if (undoable) {
-        deps.undo.remember(callId, (s) => spec.undo!(output, { turnId: turn.turnId, callId, signal: s }));
+        deps.undo.remember(callId, (s) =>
+          spec.undo!(output, { turnId: turn.turnId, callId, signal: s, taint: ctxFlags, conversationId: conv.id }),
+        );
       }
       toolEvent('ok', undoable);
       audit('ok');
@@ -640,7 +644,14 @@ export async function runTurn(turn: Turn, deps: LoopDeps): Promise<TurnResult> {
     timeout.catch(() => {});
     try {
       return await Promise.race([
-        spec.run(input, { turnId: turn.turnId, callId, signal: controller.signal, ...(approval ? { approval } : {}) }),
+        spec.run(input, {
+          turnId: turn.turnId,
+          callId,
+          signal: controller.signal,
+          taint: { tainted: taint.tainted, localOnly: taint.localOnly },
+          conversationId: conv.id,
+          ...(approval ? { approval } : {}),
+        }),
         timeout,
       ]);
     } finally {

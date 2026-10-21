@@ -25,6 +25,8 @@ export interface RecallQuery {
   excludeTainted?: boolean;
   /** Counts as an access (resets decay). Only explicit recall does; automatic recall never. */
   touch?: boolean;
+  /** Vector candidates below this cosine similarity are dropped (words still match); default none. */
+  minSimilarity?: number;
 }
 
 export interface RecallResult {
@@ -152,18 +154,22 @@ async function queryVector(text: string, deps: RecallDeps): Promise<Float32Array
   }
 }
 
+/** Doc ids of vector hits close enough (vec0 cosine distance = 1 - similarity). */
+const near = (hits: { docId: number; distance: number }[], q: RecallQuery) =>
+  hits.filter((r) => q.minSimilarity === undefined || 1 - r.distance >= q.minSimilarity).map((r) => r.docId);
+
 /** Vector candidates; with a range, episodes and summaries are time-filtered inside vec0, facts and entities after. */
 function knn(index: VectorIndex, v: Float32Array, q: RecallQuery, range: WhenRange | null): number[] {
   const base: KnnFilter = { excludeLocalOnly: q.excludeLocalOnly, excludeTainted: q.excludeTainted };
   const kinds = q.kinds ?? (['episode', 'fact', 'entity', 'summary'] as MemoryItemKind[]);
-  if (!range) return index.knn(v, CANDIDATES, { ...base, kinds }).map((r) => r.docId);
+  if (!range) return near(index.knn(v, CANDIDATES, { ...base, kinds }), q);
   const timed = kinds.filter((k) => k === 'episode' || k === 'summary');
   const untimed = kinds.filter((k) => k === 'fact' || k === 'entity');
   const hits = [
     ...(timed.length ? index.knn(v, CANDIDATES, { ...base, kinds: timed, from: range.from, to: range.to }) : []),
     ...(untimed.length ? index.knn(v, CANDIDATES, { ...base, kinds: untimed }) : []),
   ];
-  return hits.sort((a, b) => a.distance - b.distance).map((r) => r.docId);
+  return near(hits.sort((a, b) => a.distance - b.distance), q);
 }
 
 async function search(text: string, q: RecallQuery, range: WhenRange | null, deps: RecallDeps, limit: number) {

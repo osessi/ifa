@@ -1,5 +1,9 @@
 import type { z } from 'zod';
 import type { Risk } from '@ifa/protocol';
+import type { Db } from '../db/open.js';
+import type { TaintFlags } from '../legba/untrusted.js';
+import type { Embedder } from '../memory/embedding/embedder.js';
+import type { VectorIndex } from '../memory/vectors.js';
 import type { RpcServer } from '../rpc/server.js';
 
 export type { Risk };
@@ -17,6 +21,9 @@ export interface ToolCtx {
    * l'appel protégé du cœur, qui refuse sans lui.
    */
   approval?: string;
+  /** The turn's flags when the tool starts (snapshot). */
+  taint: TaintFlags;
+  conversationId: string;
 }
 
 /** Action du cœur décrite de façon structurée : le cœur en rédige lui-même l'invite. */
@@ -41,6 +48,13 @@ export interface ToolSpec<I = unknown, O = unknown> {
    */
   egress?: boolean;
   input: z.ZodType<I>;
+  /**
+   * The turn's taint from this output, replacing `output === 'untrusted'` (wrapping still follows `output`):
+   * for a tool whose output is only sometimes untrusted or local-only (recalled memories).
+   */
+  flags?(output: O): Partial<TaintFlags>;
+  /** Arguments are content (memories): audited as `{ redacted: true, length }` only, never as given. */
+  redactArgs?: true;
   /** Défaut 15 000 ms. */
   timeoutMs?: number;
   /** Français, pour la bulle. */
@@ -73,6 +87,18 @@ export interface ToolDeps {
   timeZone?: string;
   /** Dossier personnel pour développer `~` des chemins interdits ; défaut `os.homedir()`. */
   home?: string;
+  /** Memory (the memory service); absent → no memory tools. */
+  memory?: ToolMemory;
+}
+
+/** What the memory tools reach: the database, the vector index and the background worker. */
+export interface ToolMemory {
+  db: Db;
+  index: VectorIndex | null;
+  /** The embedder of the moment (it can change or go away); `null`: words only. */
+  embedder(): Embedder | null;
+  /** Tells the background worker (Zangbeto) there is new work. */
+  kick(reason: 'episode' | 'forget'): void;
 }
 
 /** Erreur d'outil rendue au modèle telle quelle : `{error: code, message}` (français court). */

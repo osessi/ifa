@@ -85,6 +85,8 @@ const ctx = (over: Partial<ToolCtx> = {}): ToolCtx => ({
   turnId: 't1',
   callId: 'c1',
   signal: new AbortController().signal,
+  taint: { tainted: false, localOnly: false },
+  conversationId: 'conv-1',
   ...over,
 });
 
