@@ -19,28 +19,33 @@ pub enum FocusChange {
     },
     /// The front window's title changed (or another window of the same app took focus).
     Title { at_ms: u64, title: Option<String> },
-    /// Screen asleep, session switched away, or nothing worth tracking in front.
+    /// Screen asleep or locked, session switched away, or nothing worth tracking in front.
     Idle { at_ms: u64 },
+    /// No input for a while (`at_ms` = the last input): the session ends there, but the front
+    /// app is remembered for [`FocusChange::Resume`].
+    InputIdle { at_ms: u64 },
+    /// Input came back after an [`FocusChange::InputIdle`]: the remembered front app reopens.
+    Resume { at_ms: u64 },
 }
 
 /// Removes the OS observers when dropped.
 pub trait TrackerGuard: Send {}
 
-pub trait ActivityTracker: Send + Sync {
-    /// Starts observing; `sink` receives every change until the guard is dropped.
-    fn start(&self, sink: Arc<dyn Fn(FocusChange) + Send + Sync>) -> Result<Box<dyn TrackerGuard>>;
-}
+/// Whether the front window's title of an app (by bundle id) may be read at all.
+pub type TitleGate = Arc<dyn Fn(&str) -> bool + Send + Sync>;
 
-/// Password managers and the keychain: never tracked.
-pub const DEFAULT_NEVER_BUNDLE_IDS: [&str; 7] = [
-    "com.1password.1password",
-    "com.agilebits.onepassword7",
-    "com.bitwarden.desktop",
-    "com.lastpass.lastpass",
-    "org.keepassxc.keepassxc",
-    "com.apple.keychainaccess",
-    "com.apple.passwords",
-];
+pub trait ActivityTracker: Send + Sync {
+    /// Starts observing; `sink` receives every change until the guard is dropped. Window titles
+    /// are read only for apps `may_read_title` accepts.
+    fn start(
+        &self,
+        sink: Arc<dyn Fn(FocusChange) + Send + Sync>,
+        may_read_title: TitleGate,
+    ) -> Result<Box<dyn TrackerGuard>>;
+    /// Seconds since the last keyboard, mouse or trackpad input (no permission needed);
+    /// `None` where unsupported.
+    fn idle_seconds(&self) -> Option<f64>;
+}
 
 /// Private browsing and banking windows: never tracked (case- and accent-insensitive substring).
 pub const DEFAULT_NEVER_TITLE_PATTERNS: [&str; 8] = [
@@ -54,7 +59,8 @@ pub const DEFAULT_NEVER_TITLE_PATTERNS: [&str; 8] = [
     "bank",
 ];
 
-/// Sessions that match are dropped whole.
+/// Sessions that match are dropped whole. Bundle entries also cover their helpers and
+/// variants (`<entry>.…`), case-insensitively.
 #[derive(Debug, Clone, Default, PartialEq, Eq)]
 pub struct TrackFilter {
     pub never_bundle_ids: Vec<String>,
@@ -64,19 +70,32 @@ pub struct TrackFilter {
 }
 
 impl TrackFilter {
+    /// Title patterns only: the core adds the never-tracked apps (its floor) and denied apps.
     pub fn defaults() -> Self {
         Self {
-            never_bundle_ids: DEFAULT_NEVER_BUNDLE_IDS.map(String::from).to_vec(),
+            never_bundle_ids: Vec::new(),
             never_title_patterns: DEFAULT_NEVER_TITLE_PATTERNS.map(String::from).to_vec(),
             denied_bundle_ids: Vec::new(),
         }
     }
 
-    fn blocks_app(&self, bundle_id: &str) -> bool {
+    pub fn blocks_app(&self, bundle_id: &str) -> bool {
+        let bundle_id = bundle_id.trim().to_ascii_lowercase();
         self.never_bundle_ids
             .iter()
             .chain(&self.denied_bundle_ids)
-            .any(|id| id.eq_ignore_ascii_case(bundle_id))
+            .map(|id| id.trim().to_ascii_lowercase())
+            .any(|id| {
+                !id.is_empty()
+                    && bundle_id
+                        .strip_prefix(&id)
+                        .is_some_and(|rest| rest.is_empty() || rest.starts_with('.'))
+            })
+    }
+
+    /// The session (as queued) would be dropped by this filter.
+    pub fn blocks_session(&self, s: &ActivitySessionOut) -> bool {
+        self.blocks_app(&s.bundle_id) || self.blocks_title(s.title.as_deref())
     }
 
     fn blocks_title(&self, title: Option<&str>) -> bool {
@@ -168,7 +187,7 @@ pub struct ActivitySessionOut {
     pub end: u64,
 }
 
-#[derive(Debug)]
+#[derive(Debug, Clone)]
 struct Open {
     app: String,
     bundle_id: String,
@@ -184,11 +203,17 @@ struct Open {
 pub struct SessionAggregator {
     pub filter: TrackFilter,
     open: Option<Open>,
+    /// Front app remembered during input idle (reopened by `Resume`).
+    paused: Option<Open>,
 }
 
 impl SessionAggregator {
     pub fn new(filter: TrackFilter) -> Self {
-        Self { filter, open: None }
+        Self {
+            filter,
+            open: None,
+            paused: None,
+        }
     }
 
     /// Feeds one change; returns the session it closed, if it is kept.
@@ -201,6 +226,7 @@ impl SessionAggregator {
                 title,
             } => {
                 let closed = self.close(at_ms);
+                self.paused = None;
                 let title = title.as_deref().and_then(|t| clean(t, TITLE_MAX_CHARS));
                 self.open = clean(&app, APP_MAX_CHARS).map(|app| Open {
                     blocked: self.filter.blocks_title(title.as_deref()),
@@ -212,10 +238,38 @@ impl SessionAggregator {
                 });
                 closed
             }
-            FocusChange::Idle { at_ms } => self.close(at_ms),
+            FocusChange::Idle { at_ms } => {
+                // Wake and unlock send a fresh Focus: nothing to remember.
+                self.paused = None;
+                self.close(at_ms)
+            }
+            FocusChange::InputIdle { at_ms } => {
+                if let Some(open) = &self.open {
+                    self.paused = Some(open.clone());
+                }
+                self.close(at_ms)
+            }
+            FocusChange::Resume { at_ms } => {
+                if let (None, Some(front)) = (&self.open, self.paused.take()) {
+                    self.open = Some(Open {
+                        start: at_ms,
+                        title_at: at_ms,
+                        ..front
+                    });
+                }
+                None
+            }
             FocusChange::Title { at_ms, title } => {
                 let title = title.as_deref().and_then(|t| clean(t, TITLE_MAX_CHARS));
                 let blocked = self.filter.blocks_title(title.as_deref());
+                if self.open.is_none() {
+                    // Idle: the remembered front takes the new title (and keeps a private latch).
+                    if let Some(front) = self.paused.as_mut() {
+                        front.blocked |= blocked;
+                        front.title = title;
+                    }
+                    return None;
+                }
                 let open = self.open.as_mut()?;
                 if open.title == title {
                     return None;
@@ -247,9 +301,27 @@ impl SessionAggregator {
         }
     }
 
+    /// Closes the open session at `at_ms` and reopens the same app and title there (periodic
+    /// flush; the brain joins the pieces). Nothing while the open session is still too short.
+    pub fn cut(&mut self, at_ms: u64) -> Option<ActivitySessionOut> {
+        let open = self.open.as_ref()?;
+        if at_ms < open.start.saturating_add(MIN_SESSION_MS) {
+            return None;
+        }
+        let next = Open {
+            start: at_ms,
+            title_at: at_ms,
+            ..open.clone()
+        };
+        let closed = self.close(at_ms);
+        self.open = Some(next);
+        closed
+    }
+
     /// Forgets the open session without emitting it (tracking stopped).
     pub fn discard(&mut self) {
         self.open = None;
+        self.paused = None;
     }
 
     fn close(&mut self, at_ms: u64) -> Option<ActivitySessionOut> {
@@ -292,7 +364,111 @@ mod tests {
     }
 
     fn agg() -> SessionAggregator {
-        SessionAggregator::new(TrackFilter::defaults())
+        let mut filter = TrackFilter::defaults();
+        filter.never_bundle_ids = vec!["com.bitwarden.desktop".into()];
+        SessionAggregator::new(filter)
+    }
+
+    fn at(s: Option<ActivitySessionOut>) -> Option<(Option<String>, u64, u64)> {
+        s.map(|s| (s.title, s.start, s.end))
+    }
+
+    #[test]
+    fn idle_end_is_last_input() {
+        let mut a = agg();
+        a.push(focus(0, "Notes", "com.apple.Notes", Some("Courses")));
+        let s = a.push(FocusChange::InputIdle { at_ms: 120_000 });
+        assert_eq!(at(s), Some((Some("Courses".into()), 0, 120_000)));
+        // Nothing open while idle.
+        assert_eq!(a.push(FocusChange::InputIdle { at_ms: 400_000 }), None);
+        assert_eq!(a.cut(500_000), None);
+    }
+
+    #[test]
+    fn resume_after_idle_reopens_front() {
+        let mut a = agg();
+        a.push(focus(0, "Safari", "com.apple.Safari", Some("A")));
+        a.push(FocusChange::InputIdle { at_ms: 60_000 });
+        // A title change while idle is remembered.
+        assert_eq!(a.push(title(100_000, "B")), None);
+        assert_eq!(a.push(FocusChange::Resume { at_ms: 400_000 }), None);
+        let s = a.push(FocusChange::Idle { at_ms: 460_000 }).unwrap();
+        assert_eq!(
+            (s.app.as_str(), s.title.as_deref(), s.start, s.end),
+            ("Safari", Some("B"), 400_000, 460_000)
+        );
+        // Resume with something already open (a Focus came first) changes nothing.
+        a.push(focus(500_000, "Notes", "com.apple.Notes", None));
+        assert_eq!(a.push(FocusChange::Resume { at_ms: 510_000 }), None);
+        let s = a.push(FocusChange::Idle { at_ms: 560_000 }).unwrap();
+        assert_eq!((s.app.as_str(), s.start), ("Notes", 500_000));
+    }
+
+    #[test]
+    fn sleep_or_lock_forgets_the_front() {
+        let mut a = agg();
+        a.push(focus(0, "Notes", "com.apple.Notes", None));
+        a.push(FocusChange::InputIdle { at_ms: 60_000 });
+        a.push(FocusChange::Idle { at_ms: 70_000 });
+        assert_eq!(a.push(FocusChange::Resume { at_ms: 400_000 }), None);
+        assert_eq!(a.push(FocusChange::Idle { at_ms: 500_000 }), None);
+    }
+
+    #[test]
+    fn private_latch_survives_idle_and_cut() {
+        let mut a = agg();
+        a.push(focus(
+            0,
+            "Safari",
+            "com.apple.Safari",
+            Some("Navigation privée"),
+        ));
+        a.push(FocusChange::InputIdle { at_ms: 60_000 });
+        a.push(FocusChange::Resume { at_ms: 400_000 });
+        assert_eq!(a.cut(500_000), None);
+        a.push(title(560_000, "Accueil"));
+        assert_eq!(a.push(FocusChange::Idle { at_ms: 600_000 }), None);
+    }
+
+    #[test]
+    fn cut_splits_and_reopens() {
+        let mut a = agg();
+        a.push(focus(0, "Notes", "com.apple.Notes", Some("X")));
+        // Too short to cut: the open session keeps its start.
+        assert_eq!(a.cut(3_000), None);
+        assert_eq!(at(a.cut(300_000)), Some((Some("X".into()), 0, 300_000)));
+        assert_eq!(
+            at(a.cut(600_000)),
+            Some((Some("X".into()), 300_000, 600_000))
+        );
+        assert_eq!(
+            at(a.push(FocusChange::Idle { at_ms: 610_000 })),
+            Some((Some("X".into()), 600_000, 610_000))
+        );
+    }
+
+    #[test]
+    fn excluded_bundle_and_helpers_never_span() {
+        let mut a = agg();
+        a.filter.never_bundle_ids = vec!["com.dashlane".into(), "COM.1password.1password".into()];
+        for bundle in [
+            "com.dashlane.Dashlane",
+            "com.dashlane",
+            "com.1password.1password.helper",
+        ] {
+            a.push(focus(0, "X", bundle, None));
+            assert_eq!(
+                a.push(FocusChange::Idle { at_ms: 60_000 }),
+                None,
+                "{bundle}"
+            );
+        }
+        // A longer name is another vendor.
+        a.push(focus(0, "X", "com.dashlanefake", None));
+        assert!(a.push(FocusChange::Idle { at_ms: 60_000 }).is_some());
+        a.filter.denied_bundle_ids = vec!["com.apple.terminal".into()];
+        a.push(focus(0, "X", "com.apple.Terminal.helper", None));
+        assert_eq!(a.push(FocusChange::Idle { at_ms: 60_000 }), None);
     }
 
     #[test]

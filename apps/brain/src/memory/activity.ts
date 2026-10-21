@@ -11,6 +11,33 @@ const MAX_SESSION_MS = 12 * 3_600_000;
 const MERGE_GAP_MS = 10_000;
 const DAY_MS = 86_400_000;
 
+/**
+ * Never tracked, whatever the settings say: the core's floor (`ALWAYS_DENIED_BUNDLES` and
+ * `ALWAYS_PRIVATE_BROWSER_BUNDLES` in `crates/ifa-screen/src/privacy.rs`; a test keeps them equal).
+ */
+export const ACTIVITY_FLOOR_BUNDLES: readonly string[] = [
+  'com.1password.1password',
+  'com.agilebits.onepassword7',
+  'com.bitwarden.desktop',
+  'com.apple.keychainaccess',
+  'com.apple.passwords',
+  'com.lastpass.lastpass',
+  'org.keepassxc.keepassxc',
+  'com.dashlane',
+  'me.proton.pass',
+  'in.sinew.enpass-desktop',
+  'com.nordsec.nordpass',
+  'org.torproject.torbrowser',
+  'net.mullvad.mullvadbrowser',
+];
+
+/** `bundleId` is `entry` or one of its helpers and variants (`entry.…`), case-insensitively. */
+const covers = (entry: string, bundleId: string) => {
+  const e = entry.trim().toLowerCase();
+  const b = bundleId.trim().toLowerCase();
+  return e !== '' && (b === e || b.startsWith(`${e}.`));
+};
+
 export interface ScreenTime {
   totalMinutes: number;
   apps: { app: string; bundleId: string; minutes: number }[];
@@ -25,8 +52,8 @@ export interface ScreenTime {
 export function recordSessions(db: Db, sessions: ActivitySession[], now: number): number {
   const settings = readMemorySettings(settingsFromDb(db));
   if (!settings.activityEnabled) return 0;
-  // Backstop: the core already drops Legba's denied apps.
-  const denied = new Set(loadPolicy(db).deniedApps.map((id) => id.trim().toLowerCase()));
+  // Backstop: the core already drops the floor and Legba's denied apps.
+  const never = [...ACTIVITY_FLOOR_BUNDLES, ...loadPolicy(db).deniedApps];
   const oldest = now - settings.activityRetentionDays * DAY_MS;
   const kept = sessions
     .filter(
@@ -35,7 +62,7 @@ export function recordSessions(db: Db, sessions: ActivitySession[], now: number)
         s.end >= oldest &&
         s.end - s.start >= MIN_SESSION_MS &&
         s.end - s.start <= MAX_SESSION_MS &&
-        !denied.has(s.bundleId.trim().toLowerCase()),
+        !never.some((entry) => covers(entry, s.bundleId)),
     )
     .map((s) => ({
       app: cleanText(s.app, 128),
@@ -78,18 +105,38 @@ export function recordSessions(db: Db, sessions: ActivitySession[], now: number)
 
 /** Time per app inside `[from, to)` (sessions clipped to the range), longest first, top `limit`; the total covers every app. */
 export function screenTime(db: Db, range: { from: number; to: number }, limit = 10): ScreenTime {
-  const rows = db.raw
+  const rows = appTimes(db, range);
+  const minutes = (ms: number) => Math.round(ms / 60_000);
+  return {
+    totalMinutes: minutes(rows.reduce((t, r) => t + r.ms, 0)),
+    apps: rows.slice(0, limit).map((r) => ({ app: r.app, bundleId: r.bundleId, minutes: minutes(r.ms) })),
+  };
+}
+
+/**
+ * Screen time of one app: exact name or bundle id (case-insensitive), else every app whose name
+ * contains `query`.
+ */
+export function appScreenTime(db: Db, range: { from: number; to: number }, query: string): ScreenTime {
+  const rows = appTimes(db, range);
+  const q = query.trim().toLowerCase();
+  const exact = rows.filter((r) => r.app.toLowerCase() === q || r.bundleId.toLowerCase() === q);
+  const hits = exact.length > 0 ? exact : rows.filter((r) => r.app.toLowerCase().includes(q));
+  const minutes = (ms: number) => Math.round(ms / 60_000);
+  return {
+    totalMinutes: minutes(hits.reduce((t, r) => t + r.ms, 0)),
+    apps: hits.map((r) => ({ app: r.app, bundleId: r.bundleId, minutes: minutes(r.ms) })),
+  };
+}
+
+function appTimes(db: Db, range: { from: number; to: number }): { app: string; bundleId: string; ms: number }[] {
+  return db.raw
     .prepare(
       `SELECT app, bundle_id AS bundleId, sum(min(ended_at, :to) - max(started_at, :from)) AS ms
        FROM activity WHERE started_at < :to AND started_at >= :from - ${MAX_SESSION_MS} AND ended_at > :from
        GROUP BY app, bundle_id ORDER BY ms DESC, app`,
     )
     .all(range) as { app: string; bundleId: string; ms: number }[];
-  const minutes = (ms: number) => Math.round(ms / 60_000);
-  return {
-    totalMinutes: minutes(rows.reduce((t, r) => t + r.ms, 0)),
-    apps: rows.slice(0, limit).map((r) => ({ app: r.app, bundleId: r.bundleId, minutes: minutes(r.ms) })),
-  };
 }
 
 /** Deletes sessions that ended more than `retentionDays` ago; returns rows removed. */

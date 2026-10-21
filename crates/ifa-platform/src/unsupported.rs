@@ -6,7 +6,7 @@ use std::sync::Arc;
 use crate::{
     ActivityTracker, BiometricUnlock, FocusChange, FoundItem, HardwareInfo, HardwareProbe,
     MediaAction, OpenOutcome, OpenTarget, PlatformError, Player, Result, SearchQuery,
-    SystemControl, TrackerGuard, VolumeAction, VolumeState,
+    SystemControl, TitleGate, TrackerGuard, VolumeAction, VolumeState,
 };
 
 /// Toute action rend `Unsupported`.
@@ -44,8 +44,13 @@ impl ActivityTracker for UnsupportedActivity {
     fn start(
         &self,
         _sink: Arc<dyn Fn(FocusChange) + Send + Sync>,
+        _may_read_title: TitleGate,
     ) -> Result<Box<dyn TrackerGuard>> {
         Err(PlatformError::Unsupported)
+    }
+
+    fn idle_seconds(&self) -> Option<f64> {
+        None
     }
 }
 
@@ -128,9 +133,10 @@ mod tests {
             Err(PlatformError::Unsupported)
         );
         assert!(matches!(
-            UnsupportedActivity.start(Arc::new(|_| {})),
+            UnsupportedActivity.start(Arc::new(|_| {}), Arc::new(|_| true)),
             Err(PlatformError::Unsupported)
         ));
+        assert_eq!(UnsupportedActivity.idle_seconds(), None);
     }
 
     #[test]

@@ -1,6 +1,7 @@
 import { z } from 'zod';
-import { screenTime } from '../memory/activity.js';
+import { appScreenTime, screenTime } from '../memory/activity.js';
 import { localDayStart, resolveWhen } from '../memory/dates.js';
+import { readMemorySettings } from '../memory/settings.js';
 import { dayKey } from '../memory/summaries.js';
 import { ToolError, type ToolDeps, type ToolMemory, type ToolSpec } from './types.js';
 
@@ -29,11 +30,14 @@ const input = z.object({
     .optional()
     .describe('Jour : today, yesterday ou AAAA-MM-JJ ; défaut today.'),
   when: z.string().trim().min(1).max(100).optional().describe('Période en mots, ex. « la semaine dernière » (remplace day).'),
+  app: z.string().trim().min(1).max(64).optional().describe("Nom de l'application, pour son temps seul."),
 });
 type Input = z.infer<typeof input>;
 
 export interface ScreenTimeOutput {
   range: { from: string; to: string };
+  /** The app asked for (its matches are in `apps`). */
+  app?: string;
   totalMinutes: number;
   apps: { app: string; minutes: number }[];
 }
@@ -48,8 +52,11 @@ export function screenTimeTool(deps: ToolDeps, memory: ToolMemory): ToolSpec<Inp
     output: 'untrusted',
     source: 'activity',
     input,
-    summarize: () => "Temps d'écran",
+    summarize: (i) => (i.app ? `Temps d’écran sur ${i.app}` : "Temps d'écran"),
     async run(i: Input) {
+      if (!readMemorySettings(deps.settings).activityEnabled) {
+        throw new ToolError('disabled', 'Le suivi du temps d’écran est désactivé dans les réglages d’Ifa.');
+      }
       const tz = zoneOf(deps);
       const now = deps.now();
       let range: { from: number; to: number } | null;
@@ -62,9 +69,10 @@ export function screenTimeTool(deps: ToolDeps, memory: ToolMemory): ToolSpec<Inp
         range = dayRange(key, tz);
         if (!range) throw new ToolError('invalid', 'Date invalide.');
       }
-      const st = screenTime(memory.db, { from: range.from, to: range.to });
+      const st = i.app ? appScreenTime(memory.db, range, i.app) : screenTime(memory.db, range);
       return {
         range: shownRange(range, tz),
+        ...(i.app ? { app: i.app } : {}),
         totalMinutes: st.totalMinutes,
         apps: st.apps.map((a) => ({ app: a.app, minutes: a.minutes })),
       };

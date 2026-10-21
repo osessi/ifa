@@ -16,8 +16,8 @@ mod unsupported;
 pub mod macos;
 
 pub use activity::{
-    ActivitySessionOut, ActivityTracker, FocusChange, SessionAggregator, TrackFilter, TrackerGuard,
-    DEFAULT_NEVER_BUNDLE_IDS, DEFAULT_NEVER_TITLE_PATTERNS,
+    ActivitySessionOut, ActivityTracker, FocusChange, SessionAggregator, TitleGate, TrackFilter,
+    TrackerGuard, DEFAULT_NEVER_TITLE_PATTERNS,
 };
 pub use runner::{CmdOutput, CommandRunner, RecordingRunner, SystemRunner};
 pub use unsupported::{

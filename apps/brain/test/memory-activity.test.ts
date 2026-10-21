@@ -1,8 +1,9 @@
+import { readFileSync } from 'node:fs';
 import { join } from 'node:path';
 import type { ActivitySession } from '@ifa/protocol';
 import { describe, expect, it } from 'vitest';
 import { openDatabase, type Db } from '../src/db/open.js';
-import { pruneActivity, recordSessions, screenTime } from '../src/memory/activity.js';
+import { ACTIVITY_FLOOR_BUNDLES, pruneActivity, recordSessions, screenTime } from '../src/memory/activity.js';
 import { setSetting } from '../src/settings/store.js';
 import { brainHarness, until } from './fakes/brainRpc.js';
 import { KEY_A, useTempDir } from './helpers.js';
@@ -77,6 +78,27 @@ describe('memory activity', () => {
     );
     expect(written).toBe(0);
     expect(rows(db)).toHaveLength(0);
+  });
+
+  it('floor_bundle_dropped_by_brain', () => {
+    const db = setup();
+    setSetting(db, 'legba.denied_apps', ['com.apple.Terminal']);
+    const bundles = ['com.dashlane.Dashlane', 'com.1password.1password.helper', 'org.torproject.torbrowser', 'com.apple.Terminal.helper', 'com.apple.Notes'];
+    recordSessions(
+      db,
+      bundles.map((bundleId, i) => session({ app: 'X', title: null, bundleId, start: NOW - HOUR + i * 2 * MIN, end: NOW - HOUR + i * 2 * MIN + MIN })),
+      NOW,
+    );
+    expect(rows(db).map((r) => r.bundle_id)).toEqual(['com.apple.Notes']);
+  });
+
+  it('floor_matches_the_core', () => {
+    const rust = readFileSync(new URL('../../../crates/ifa-screen/src/privacy.rs', import.meta.url), 'utf8');
+    const list = (name: string) => {
+      const body = new RegExp(`pub const ${name}: \\[&str; \\d+\\] =\\s*\\[([^\\]]*)\\]`).exec(rust)![1]!;
+      return [...body.replace(/\/\/.*$/gm, '').matchAll(/"([^"]+)"/g)].map((m) => m[1]);
+    };
+    expect([...ACTIVITY_FLOOR_BUNDLES].sort()).toEqual([...list('ALWAYS_DENIED_BUNDLES'), ...list('ALWAYS_PRIVATE_BROWSER_BUNDLES')].sort());
   });
 
   it('text_cleaned', () => {

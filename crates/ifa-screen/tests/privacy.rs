@@ -5,10 +5,10 @@ use std::time::{Duration, Instant};
 use std::cell::Cell;
 
 use ifa_screen::{
-    find_web_areas, host_matches, privacy_verdict, AppAccess, AppInfo, AxElement, AxUnreadable,
-    NoWebAreaKey, PrivacyReason, PrivacyRules, PrivacyVerdict, Rect, WalkBudget, WebTreeRequests,
-    WebUrl, WindowFingerprint, WindowInfo, ALWAYS_DENIED_BUNDLES, DEFAULT_PRIVATE_TITLE_MARKERS,
-    TABLE_FILTER_WALK_MAX,
+    browser_title_allowed, find_web_areas, host_matches, privacy_verdict, AppAccess, AppInfo,
+    AxElement, AxUnreadable, NoWebAreaKey, PrivacyReason, PrivacyRules, PrivacyVerdict, Rect,
+    WalkBudget, WebTreeRequests, WebUrl, WindowFingerprint, WindowInfo, ALWAYS_DENIED_BUNDLES,
+    DEFAULT_PRIVATE_TITLE_MARKERS, TABLE_FILTER_WALK_MAX,
 };
 
 /// Verdict avec une URL lue (`Some`) ou aucune zone web (`None`).
@@ -1583,4 +1583,47 @@ fn credential_and_history_pages_always_refused() {
             "{url}"
         );
     }
+}
+
+#[test]
+fn browser_titles_kept_only_when_provably_not_private() {
+    let mut r = rules();
+    r.denied_hosts.push("example-bank.com".into());
+    // Not a browser: kept, whatever it says.
+    assert!(browser_title_allowed(
+        "org.exemple.editeur",
+        Some("Navigation privée"),
+        &r
+    ));
+    assert!(browser_title_allowed("org.exemple.editeur", None, &r));
+    // A browser with an ordinary title: kept.
+    assert!(browser_title_allowed(
+        "com.apple.Safari",
+        Some("Accueil — Wikipédia"),
+        &r
+    ));
+    // Unknown title, private marker (rules or the browser's own), denied site: dropped.
+    assert!(!browser_title_allowed("com.apple.Safari", None, &r));
+    assert!(!browser_title_allowed("com.apple.Safari", Some("  "), &r));
+    assert!(!browser_title_allowed(
+        "com.google.Chrome",
+        Some("Nouvel onglet - Incognito"),
+        &r
+    ));
+    assert!(!browser_title_allowed(
+        "com.brave.Browser",
+        Some("Brave Private"),
+        &r
+    ));
+    assert!(!browser_title_allowed(
+        "com.apple.Safari",
+        Some("Compte — example-bank.com"),
+        &r
+    ));
+    // Always-private browsers: never.
+    assert!(!browser_title_allowed(
+        "org.torproject.torbrowser",
+        Some("Accueil"),
+        &r
+    ));
 }

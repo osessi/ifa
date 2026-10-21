@@ -1,6 +1,8 @@
 //! macOS activity tracker. App switches, sleep and session changes come from `NSWorkspace`
 //! notifications, screen lock from distributed notifications; window titles come from Accessibility, read only when the permission is
-//! already granted (`AXIsProcessTrusted`, which never prompts). No timer, no polling.
+//! already granted (`AXIsProcessTrusted`, which never prompts) and the core allows it for the
+//! app. Input idle time comes from `CGEventSourceSecondsSinceLastEventType` (no permission, no
+//! event read). No timer, no polling here.
 //!
 //! Threading: every observer runs on the main queue, and the Accessibility observer lives on
 //! the main run loop, so all tracker state is touched on the main thread only (teardown too).
@@ -29,7 +31,7 @@ use objc2_foundation::{
     NSNotificationName, NSOperationQueue,
 };
 
-use crate::{ActivityTracker, FocusChange, Result, TrackerGuard};
+use crate::{ActivityTracker, FocusChange, Result, TitleGate, TrackerGuard};
 
 type AXUIElementRef = *const c_void;
 type AXObserverRef = *const c_void;
@@ -62,6 +64,16 @@ extern "C" {
         refcon: *mut c_void,
     ) -> i32;
     fn AXObserverGetRunLoopSource(observer: AXObserverRef) -> CFRunLoopSourceRef;
+}
+
+/// `kCGEventSourceStateCombinedSessionState`.
+const COMBINED_SESSION_STATE: i32 = 0;
+/// `kCGAnyInputEventType`.
+const ANY_INPUT_EVENT: u32 = !0;
+
+#[link(name = "CoreGraphics", kind = "framework")]
+extern "C" {
+    fn CGEventSourceSecondsSinceLastEventType(state: i32, event_type: u32) -> f64;
 }
 
 fn now_ms() -> u64 {
@@ -169,6 +181,7 @@ struct Inner {
     /// Screen locked: nothing is tracked until it unlocks (a wake behind the lock is ignored).
     locked: AtomicBool,
     own_bundle_id: Option<String>,
+    may_read_title: TitleGate,
     ax: Mutex<Option<AxWatch>>,
 }
 
@@ -193,7 +206,8 @@ impl Inner {
         let Some(app) = app.filter(|_| !is_self) else {
             return self.on_idle();
         };
-        let watch = if ax_trusted() {
+        // No Accessibility observer at all on apps whose titles are off limits.
+        let watch = if ax_trusted() && (self.may_read_title)(&bundle_id) {
             AxWatch::new(front.processIdentifier(), Arc::as_ptr(self))
         } else {
             None
@@ -276,9 +290,22 @@ impl Drop for MacGuard {
 }
 
 impl ActivityTracker for MacActivity {
-    fn start(&self, sink: Arc<dyn Fn(FocusChange) + Send + Sync>) -> Result<Box<dyn TrackerGuard>> {
+    fn idle_seconds(&self) -> Option<f64> {
+        // SAFETY: plain value call.
+        let s = unsafe {
+            CGEventSourceSecondsSinceLastEventType(COMBINED_SESSION_STATE, ANY_INPUT_EVENT)
+        };
+        s.is_finite().then_some(s.max(0.0))
+    }
+
+    fn start(
+        &self,
+        sink: Arc<dyn Fn(FocusChange) + Send + Sync>,
+        may_read_title: TitleGate,
+    ) -> Result<Box<dyn TrackerGuard>> {
         let inner = Arc::new(Inner {
             sink,
+            may_read_title,
             active: AtomicBool::new(true),
             locked: AtomicBool::new(false),
             own_bundle_id: NSBundle::mainBundle()
@@ -397,12 +424,15 @@ mod tests {
         let agg = Arc::new(Mutex::new(SessionAggregator::new(TrackFilter::defaults())));
         let sink_agg = agg.clone();
         let guard = MacActivity
-            .start(Arc::new(move |c| {
-                println!("{c:?}");
-                if let Some(s) = sink_agg.lock().unwrap().push(c) {
-                    println!("SESSION {}", serde_json::to_string(&s).unwrap());
-                }
-            }))
+            .start(
+                Arc::new(move |c| {
+                    println!("{c:?}");
+                    if let Some(s) = sink_agg.lock().unwrap().push(c) {
+                        println!("SESSION {}", serde_json::to_string(&s).unwrap());
+                    }
+                }),
+                Arc::new(|_| true),
+            )
             .unwrap();
         CFRunLoop::run_in_mode(
             // SAFETY: reading a CF constant.

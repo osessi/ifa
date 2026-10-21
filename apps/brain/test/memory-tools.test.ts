@@ -9,6 +9,8 @@ import { VectorIndex } from '../src/memory/vectors.js';
 import { applyPreset } from '../src/models/roles.js';
 import type { ChatMessage } from '../src/models/types.js';
 import { TOOL_NAME_RE, createRegistry } from '../src/tools/registry.js';
+import { screenTimeTool } from '../src/tools/screenTime.js';
+import { ToolError } from '../src/tools/types.js';
 import type { CoreClient } from '../src/tools/types.js';
 import { agentHarness, type Harness, type HarnessOptions } from './fakes/agentHarness.js';
 import { FakeModel, callTools, say, type RecordedRequest } from './fakes/fakeModel.js';
@@ -242,6 +244,45 @@ describe('memory tools', () => {
     expect(content).toMatch(/^<ifa:donnees-externes source="activity"/);
     expect(content).toContain('"totalMinutes":60');
     expect(content).toContain('Safari');
+  });
+
+  it('screen_time_app_filter', async () => {
+    const h = setup(new FakeModel());
+    const hour = 3_600_000;
+    recordSessions(
+      h.db,
+      [
+        { app: 'Safari', bundleId: 'com.apple.Safari', title: null, start: NOW - 3 * hour, end: NOW - 2 * hour },
+        { app: 'Safari Technology Preview', bundleId: 'com.apple.SafariTechnologyPreview', title: null, start: NOW - 2 * hour, end: NOW - 1.5 * hour },
+        { app: 'Notes', bundleId: 'com.apple.Notes', title: null, start: NOW - hour, end: NOW - 0.5 * hour },
+      ],
+      NOW,
+    );
+    const settings = { get: () => null };
+    const tool = screenTimeTool(
+      { core: {} as CoreClient, fetch, settings, now: () => new Date(NOW), timeZone: TZ },
+      { db: h.db, index: null, embedder: () => null, kick: () => {} },
+    );
+    const ctx = { turnId: 't', callId: 'c', signal: new AbortController().signal, taint: { tainted: false, localOnly: false }, conversationId: 'x' };
+    // Exact name first, then bundle id, then a part of the name.
+    expect(await tool.run({ app: 'safari' }, ctx)).toMatchObject({ app: 'safari', totalMinutes: 60, apps: [{ app: 'Safari', minutes: 60 }] });
+    expect(await tool.run({ app: 'com.apple.Notes' }, ctx)).toMatchObject({ totalMinutes: 30, apps: [{ app: 'Notes' }] });
+    expect(await tool.run({ app: 'preview' }, ctx)).toMatchObject({ totalMinutes: 30, apps: [{ app: 'Safari Technology Preview' }] });
+    expect(await tool.run({ app: 'Word' }, ctx)).toMatchObject({ totalMinutes: 0, apps: [] });
+    expect(tool.input.safeParse({ app: '' }).success).toBe(false);
+    expect(tool.input.safeParse({ app: 'x'.repeat(65) }).success).toBe(false);
+  });
+
+  it('screen_time_disabled', async () => {
+    const h = setup(new FakeModel());
+    const tool = screenTimeTool(
+      { core: {} as CoreClient, fetch, settings: { get: (k) => (k === 'activity.enabled' ? false : null) }, now: () => new Date(NOW), timeZone: TZ },
+      { db: h.db, index: null, embedder: () => null, kick: () => {} },
+    );
+    const ctx = { turnId: 't', callId: 'c', signal: new AbortController().signal, taint: { tainted: false, localOnly: false }, conversationId: 'x' };
+    const err = await tool.run({}, ctx).catch((e: unknown) => e);
+    expect(err).toBeInstanceOf(ToolError);
+    expect((err as ToolError).code).toBe('disabled');
   });
 
   it('registry_names_and_schemas', () => {

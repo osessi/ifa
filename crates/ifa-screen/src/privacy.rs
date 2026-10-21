@@ -823,11 +823,20 @@ fn known_title(w: &WindowInfo) -> Option<&str> {
 /// marqueur (règles, ou marqueurs propres au navigateur), ou fenêtre d'un
 /// navigateur au titre inconnu.
 fn window_is_private(w: &WindowInfo, rules: &PrivacyRules) -> bool {
-    if is_always_private(&w.owner) {
+    title_is_private(w.owner.bundle_id.as_deref(), known_title(w), rules)
+}
+
+fn title_is_private(bundle: Option<&str>, title: Option<&str>, rules: &PrivacyRules) -> bool {
+    let w = AppInfo {
+        pid: 0,
+        bundle_id: bundle.map(str::to_string),
+        name: String::new(),
+    };
+    if is_always_private(&w) {
         return true;
     }
-    let Some(title) = known_title(w) else {
-        return is_browser(&w.owner);
+    let Some(title) = title.filter(|t| !t.trim().is_empty()) else {
+        return is_browser(&w);
     };
     let title = fold(title);
     let by_rules = rules
@@ -835,7 +844,7 @@ fn window_is_private(w: &WindowInfo, rules: &PrivacyRules) -> bool {
         .iter()
         .map(|m| fold(m))
         .any(|m| !m.trim().is_empty() && title.contains(&m));
-    let by_browser = w.owner.bundle_id.as_deref().is_some_and(|b| {
+    let by_browser = bundle.is_some_and(|b| {
         BROWSER_PRIVATE_MARKERS
             .iter()
             .filter(|(k, _)| bundle_matches(b, k))
@@ -843,6 +852,15 @@ fn window_is_private(w: &WindowInfo, rules: &PrivacyRules) -> bool {
             .any(|m| contains_word(&title, &fold(m), |c| c.is_alphanumeric()))
     });
     by_rules || by_browser
+}
+
+/// Activity tracking, same rule as screen reads: the window title of `bundle_id` may be kept,
+/// unless the app is a browser and its title does not prove the window is not private (title
+/// unknown, private marker, always-private browser) or names a denied site.
+pub fn browser_title_allowed(bundle_id: &str, title: Option<&str>, rules: &PrivacyRules) -> bool {
+    !is_browser_bundle(bundle_id)
+        || (!title_is_private(Some(bundle_id), title, rules)
+            && !title.is_some_and(|t| mentions_denied_host(t, rules)))
 }
 
 fn mentions_denied_host(title: &str, rules: &PrivacyRules) -> bool {
