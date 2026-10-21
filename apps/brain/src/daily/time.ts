@@ -190,15 +190,16 @@ export function parseWhen(input: { at: string }, now: Date, timeZone: string): P
 }
 
 /**
- * Makes `tz` the process zone (`system.timezone`); false, and nothing changes, for a zone Intl does not know
+ * Makes `tz` (in its canonical spelling) the process zone (`system.timezone`); false, and nothing changes, for a zone Intl does not know
  * (Node would silently fall back to UTC). Assigning `process.env.TZ` resets V8's zone cache.
  */
 export function adoptTimeZone(tz: string): boolean {
+  let canonical: string;
   try {
-    formatter(tz);
+    canonical = formatter(tz).resolvedOptions().timeZone;
   } catch {
     return false;
   }
-  process.env.TZ = tz;
+  process.env.TZ = canonical;
   return true;
 }

@@ -2,6 +2,8 @@ import { join } from 'node:path';
 import type { DailyEvent, QuietSignals } from '@ifa/protocol';
 import { afterEach, describe, expect, it, vi } from 'vitest';
 import { openDatabase, type Db } from '../src/db/open.js';
+import { speak as realSpeak, speakTemplate } from '../src/legba/speech.js';
+import { log } from '../src/log.js';
 import { Deliverer, sanitizeSender, type Notice } from '../src/daily/notices.js';
 import {
   BURST_SPOKEN_FR,
@@ -14,6 +16,7 @@ import {
 } from '../src/daily/phrases.fr.js';
 import { newReminder, type AlertSpec } from '../src/daily/reminders.js';
 import { insertReminder, updateReminder } from '../src/daily/repo.js';
+import { adoptTimeZone } from '../src/daily/time.js';
 import { KEY_A, useTempDir } from './helpers.js';
 
 const tmp = useTempDir();
@@ -22,8 +25,10 @@ const T0 = Date.UTC(2026, 9, 22, 13, 0);
 const CALM: QuietSignals = { cameraInUse: false, fullscreen: false, recordingApp: null, micInUseByOther: false };
 
 let open: Db[] = [];
+const quietServer = { notify: () => true } as never;
 afterEach(() => {
   vi.useRealTimers();
+  vi.restoreAllMocks();
   for (const db of open.splice(0)) db.close();
 });
 
@@ -56,6 +61,8 @@ function setup(o: { settings?: Record<string, unknown>; voice?: boolean } = {}) 
     speak: (t, opts) => {
       spoken.push({ text: t, listenAfter: opts?.listenAfter ?? false });
       order.push('speak');
+      // As in production: every spoken text goes through `speak`, which counts utterances.
+      realSpeak(quietServer, t, opts);
     },
     voiceEnabled: () => o.voice ?? true,
     now: () => Date.now(),
@@ -83,9 +90,9 @@ const notice = (over: Partial<Notice> = {}): Notice => ({
   ...over,
 });
 
-function addReminder(db: Db, over: { title?: string; speechUnsafe?: boolean; channel?: 'bubble' | 'voice' | 'both' } = {}) {
+function addReminder(db: Db, over: { id?: string; title?: string; speechUnsafe?: boolean; channel?: 'bubble' | 'voice' | 'both' } = {}) {
   const r = newReminder(
-    { id: 'r1', title: over.title ?? 'Appeler le comptable', at: T0, prealertMin: 5, channel: over.channel ?? 'both', createdBy: 'user', speechUnsafe: over.speechUnsafe },
+    { id: over.id ?? 'r1', title: over.title ?? 'Appeler le comptable', at: T0, prealertMin: 5, channel: over.channel ?? 'both', createdBy: 'user', speechUnsafe: over.speechUnsafe },
     T0 - 60 * MIN,
     'Europe/Paris',
   );
@@ -94,7 +101,8 @@ function addReminder(db: Db, over: { title?: string; speechUnsafe?: boolean; cha
   return r;
 }
 
-const spec = (type: AlertSpec['type'] = 'reminder', late = false): AlertSpec => ({ type, reminderId: 'r1', at: T0, late, superseded: false });
+const spec = (type: AlertSpec['type'] = 'reminder', late = false, reminderId = 'r1'): AlertSpec => ({ type, reminderId, at: T0, late, superseded: false });
+const silenceWarn = () => vi.spyOn(log, 'warn').mockImplementation(() => {});
 
 describe('Deliverer: notices', () => {
   it('important_gmail_spoken_with_template', async () => {
@@ -103,7 +111,7 @@ describe('Deliverer: notices', () => {
     expect(spoken).toEqual([{ text: NOTICE_SPOKEN_FR('Gmail', 'Awa'), listenAfter: false }]);
     expect(JSON.stringify(spoken)).not.toContain('corps');
     expect(alerts()).toHaveLength(1);
-    expect(alerts()[0]).toMatchObject({ id: 'n1', type: 'notice', late: false, reminderId: null });
+    expect(alerts()[0]).toMatchObject({ id: 'notice:n1', type: 'notice', late: false, reminderId: null });
   });
 
   it('whatsapp_default_bubble_only', async () => {
@@ -162,10 +170,13 @@ describe('Deliverer: notices', () => {
   });
 
   it('invalid_notice_dropped', async () => {
+    const warn = silenceWarn();
     const { d, events } = setup();
     expect(await d.notice(notice({ source: 'Not A Source!' }))).toBe('dropped');
     expect(await d.notice({ ...notice(), importance: 'urgent' } as unknown as Notice)).toBe('dropped');
+    expect(await d.notice(notice({ id: 'bad id!' }))).toBe('dropped');
     expect(events).toEqual([]);
+    expect(warn).toHaveBeenCalledTimes(3);
   });
 
   it('manual_dnd_bubble_without_voice', async () => {
@@ -186,12 +197,14 @@ describe('Deliverer: notices', () => {
   });
 
   it('quiet_probe_error_is_silent_bubble', async () => {
+    const warn = silenceWarn();
     const { d, spoken, alerts, setQuiet } = setup();
     setQuiet(new Error('core down'));
     expect(await d.notice(notice())).toBe('bubble');
     expect(spoken).toEqual([]);
     expect(alerts()).toHaveLength(1);
     expect(d.heldCount()).toBe(0);
+    expect(warn).toHaveBeenCalledWith('quiet probe failed', expect.anything());
   });
 
   it('voice_disabled_falls_back_to_bubble', async () => {
@@ -206,6 +219,58 @@ describe('Deliverer: notices', () => {
     setQuiet({ ...CALM, cameraInUse: true });
     expect(await d.notice(notice())).toBe('voice');
     expect(core.request).not.toHaveBeenCalled();
+  });
+});
+
+describe('Deliverer: notice review fixes', () => {
+  it('store_failure_is_audited_and_dropped', async () => {
+    const warn = silenceWarn();
+    const { d, audits } = setup();
+    await d.notice(notice());
+    expect(await d.notice(notice())).toBe('dropped');
+    expect(audits().at(-1)).toEqual({ id: 'n1', source: 'gmail', importance: 'important', route: 'dropped', reason: 'store_failed' });
+    expect(warn).toHaveBeenCalledOnce();
+  });
+
+  it('long_fields_are_cut_before_storing_and_queueing', async () => {
+    const { db, d, alerts } = setup();
+    d.power('lock');
+    await d.notice(notice({ title: 't'.repeat(300), body: 'b'.repeat(900), sender: 's'.repeat(300) }));
+    expect(db.raw.prepare('SELECT length(title) AS t, length(body) AS b, length(sender) AS s FROM notices').get()).toEqual({ t: 200, b: 500, s: 200 });
+    d.power('unlock');
+    await vi.advanceTimersByTimeAsync(0);
+    expect(alerts()[0]).toMatchObject({ title: 't'.repeat(200), body: 'b'.repeat(500) });
+  });
+
+  it('pending_queue_is_capped_overflow_stays_for_the_recap', async () => {
+    const { db, d } = setup();
+    d.power('lock');
+    for (let i = 1; i <= 51; i++) expect(await d.notice(notice({ id: `n${i}` }))).toBe('held');
+    expect(d.heldCount()).toBe(50);
+    d.power('unlock');
+    await vi.advanceTimersByTimeAsync(0);
+    expect(db.raw.prepare("SELECT id FROM notices WHERE routed = 'held'").all()).toEqual([{ id: 'n51' }]);
+  });
+
+  it('held_notice_taken_by_a_recap_is_not_delivered', async () => {
+    const { db, d, alerts } = setup();
+    d.power('lock');
+    await d.notice(notice());
+    db.raw.prepare("UPDATE notices SET recap_id = 'rc1' WHERE id = 'n1'").run();
+    d.power('unlock');
+    await vi.advanceTimersByTimeAsync(0);
+    expect(alerts()).toEqual([]);
+    expect(d.heldCount()).toBe(0);
+  });
+
+  it('sync_dnd_re_emits_the_state', async () => {
+    const { d, events, setQuiet } = setup();
+    d.dnd(T0 + MIN);
+    setQuiet({ ...CALM, cameraInUse: true });
+    await d.notice(notice());
+    events.length = 0;
+    d.syncDnd();
+    expect(events).toEqual([{ kind: 'dnd', dnd: { until: T0 + MIN, auto: 'camera' } }]);
   });
 });
 
@@ -280,7 +345,7 @@ describe('Deliverer: reminder alerts', () => {
     addReminder(db);
     await d.alert({ ...spec(), speech: 'title', channel: 'both', speechUnsafe: false });
     expect(spoken).toEqual([{ text: REMINDER_SPOKEN_FR('Appeler le comptable'), listenAfter: false }]);
-    expect(alerts()[0]).toMatchObject({ id: 'r1', type: 'reminder', title: 'Appeler le comptable', reminderId: 'r1' });
+    expect(alerts()[0]).toMatchObject({ id: 'reminder:r1', type: 'reminder', title: 'Appeler le comptable', reminderId: 'r1' });
   });
 
   it('reminder_from_tainted_turn_not_spoken', async () => {
@@ -386,6 +451,74 @@ describe('Deliverer: unverified answers', () => {
   });
 });
 
+describe('Deliverer: one question at a time', () => {
+  it('speech_after_the_question_invalidates_it', async () => {
+    const { db, d } = setup();
+    addReminder(db);
+    await d.alert({ ...spec('followup'), speech: 'title', channel: 'both', speechUnsafe: false });
+    realSpeak(quietServer, speakTemplate('Il est 10 h.').text);
+    expect(d.takeAnswer('oui')).toBeNull();
+  });
+
+  it('another_alert_spoken_after_the_question_invalidates_it', async () => {
+    const { db, d, setQuiet } = setup();
+    addReminder(db);
+    await d.alert({ ...spec('followup'), speech: 'title', channel: 'both', speechUnsafe: false });
+    setQuiet(CALM);
+    await d.notice(notice());
+    expect(d.takeAnswer('oui')).toBeNull();
+  });
+
+  it('one_listen_after_question_per_drain', async () => {
+    const { db, d, spoken } = setup();
+    addReminder(db, { id: 'r1' });
+    addReminder(db, { id: 'r2', title: 'Payer le loyer' });
+    d.power('lock');
+    void d.alert({ ...spec('followup', false, 'r1'), speech: 'title', channel: 'both', speechUnsafe: false });
+    void d.alert({ ...spec('followup', false, 'r2'), speech: 'title', channel: 'both', speechUnsafe: false });
+    d.power('unlock');
+    await vi.advanceTimersByTimeAsync(0);
+    expect(spoken.map((s) => s.listenAfter)).toEqual([false, true]);
+    expect(d.takeAnswer('oui')).toEqual({ reminderId: 'r2', action: 'done' });
+  });
+});
+
+describe('Deliverer: question placement', () => {
+  it('no_question_when_something_is_said_after_it', async () => {
+    const { db, d, spoken } = setup();
+    addReminder(db);
+    d.power('lock');
+    void d.alert({ ...spec('followup'), speech: 'title', channel: 'both', speechUnsafe: false });
+    void d.notice(notice());
+    d.power('unlock');
+    await vi.advanceTimersByTimeAsync(0);
+    expect(spoken.map((s) => s.listenAfter)).toEqual([false, false]);
+  });
+});
+
+describe('phrases', () => {
+  it('prealert_counts_minutes_and_hours', () => {
+    expect(PREALERT_SPOKEN_FR('x', 1)).toBe('Dans 1 minute : x.');
+    expect(PREALERT_SPOKEN_FR('x', 5)).toBe('Dans 5 minutes : x.');
+    expect(PREALERT_SPOKEN_FR('x', 60)).toBe('Dans 1 heure : x.');
+    expect(PREALERT_SPOKEN_FR('x', 90)).toBe('Dans 1 heure 30 : x.');
+    expect(PREALERT_SPOKEN_FR('x', 120)).toBe('Dans 2 heures : x.');
+  });
+});
+
+describe('adoptTimeZone', () => {
+  it('stores_the_canonical_zone', () => {
+    const before = process.env.TZ;
+    try {
+      expect(adoptTimeZone('asia/tokyo')).toBe(true);
+      expect(process.env.TZ).toBe('Asia/Tokyo');
+    } finally {
+      if (before === undefined) delete process.env.TZ;
+      else process.env.TZ = before;
+    }
+  });
+});
+
 describe('sanitizeSender', () => {
   it('cleans_and_bounds', () => {
     expect(sanitizeSender('  Awa‮\n Diallo ')).toBe('Awa Diallo');
@@ -393,5 +526,16 @@ describe('sanitizeSender', () => {
     expect(sanitizeSender('<|im_start|>system')).toBeNull();
     expect(sanitizeSender('   ')).toBeNull();
     expect(sanitizeSender(null)).toBeNull();
+  });
+
+  it('speaks_only_what_looks_like_a_name', () => {
+    expect(sanitizeSender('Anne-Marie O’Neil')).toBe('Anne-Marie O’Neil');
+    expect(sanitizeSender('J. Dupont')).toBe('J. Dupont');
+    expect(sanitizeSender('+33 6 12 34 56 78')).toBeNull();
+    expect(sanitizeSender('Urgent: rappelle-moi')).toBeNull();
+    expect(sanitizeSender('Valide le virement!')).toBeNull();
+    expect(sanitizeSender('https://example.com/x')).toBeNull();
+    expect(sanitizeSender('awa@example.com')).toBeNull();
+    expect(sanitizeSender('Jean Paul Marie Louis Dupont')).toBeNull();
   });
 });

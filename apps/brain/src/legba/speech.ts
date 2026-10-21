@@ -34,10 +34,17 @@ export function speakTemplate(text: string): Spoken {
   return { text: text.trim() as SpokenText, guarded: false };
 }
 
+let spokenCount = 0;
+
+/** Utterances sent so far: a question is answerable only while nothing else was said after it. */
+export const speechCount = (): number => spokenCount;
+
 /** Asks the core to speak (`voice.reply`), bounded to the protocol's size limit: the only way out to the speaker. */
 export function speak(server: Pick<RpcServer, 'notify'>, text: SpokenText, opts: { listenAfter?: boolean } = {}): void {
   const spoken = spokenText(text);
-  if (spoken) server.notify('voice.reply', { text: spoken, ...(opts.listenAfter ? { listenAfter: true } : {}) });
+  if (!spoken) return;
+  spokenCount++;
+  server.notify('voice.reply', { text: spoken, ...(opts.listenAfter ? { listenAfter: true } : {}) });
 }
 
 /**

@@ -1,8 +1,9 @@
-import { dailyIdSchema, epochMsSchema, type Alert, type DailyEvent, type DndState, type ReminderChannel } from '@ifa/protocol';
+import { createHash } from 'node:crypto';
+import { epochMsSchema, type Alert, type DailyEvent, type DndState, type ReminderChannel } from '@ifa/protocol';
 import { z } from 'zod';
 import { appendAudit } from '../audit/log.js';
 import type { Db } from '../db/open.js';
-import { speakTemplate, type SpokenText } from '../legba/speech.js';
+import { speakTemplate, speechCount, type SpokenText } from '../legba/speech.js';
 import { sourcePolicy } from '../legba/sources.js';
 import { detectSuspicious } from '../legba/suspicious.js';
 import { log } from '../log.js';
@@ -35,6 +36,11 @@ export const ANSWER_WINDOW_MS = 2 * MIN;
 const QUIET_PROBE_TIMEOUT_MS = 5_000;
 const SPOKEN_TITLE_MAX = 120;
 const SENDER_MAX = 40;
+const SENDER_WORDS_MAX = 4;
+const STORED_SENDER_MAX = 200;
+/** Live deliveries waiting in memory; beyond it a notice stays held for the recap. */
+export const PENDING_MAX = 50;
+const CARD_ID_MAX = 64;
 
 export type NoticeChannel = 'voice' | 'bubble' | 'recap' | 'off';
 export type NoticeRoute = 'voice' | 'bubble' | 'held' | 'dropped';
@@ -49,7 +55,8 @@ export const DEFAULT_NOTICE_CHANNELS: Readonly<Record<string, NoticeChannel>> = 
 };
 
 const noticeSchema = z.object({
-  id: dailyIdSchema,
+  // Restricted: the id reaches the audit log and, prefixed, the card id.
+  id: z.string().regex(/^[A-Za-z0-9_-]{1,48}$/),
   source: z.string().regex(/^[a-z_]{1,32}$/),
   at: epochMsSchema,
   importance: z.enum(['important', 'normal']),
@@ -87,11 +94,18 @@ interface Probe {
   voiceOk: boolean;
 }
 
-/** Trimmed, one line, at most 40 characters; null when empty or when it reads like an instruction. */
+/** Letters, spaces and - ' ’ . only: no digits, no « : @ / ! », so no phone number, address or order. */
+const NAME_RE = /^\p{L}[\p{L}\p{M} '’.-]*$/u;
+
+/**
+ * A sender name fit to speak: trimmed, one line, at most 40 characters and 4 words, shaped like a name;
+ * null otherwise (the phrase then names only the source).
+ */
 export function sanitizeSender(s: string | null): string | null {
   if (s === null) return null;
   const clean = Array.from(cleanText(s)).slice(0, SENDER_MAX).join('').trim();
-  return clean && detectSuspicious(clean).length === 0 ? clean : null;
+  if (!clean || !NAME_RE.test(clean) || clean.split(/\s+/).length > SENDER_WORDS_MAX) return null;
+  return detectSuspicious(clean).length === 0 ? clean : null;
 }
 
 const fold = (s: string) =>
@@ -112,6 +126,9 @@ const ANSWER_ACTIONS: Readonly<Record<string, 'done' | 'snooze' | 'dismiss' | nu
 const titleSpeakable = (t: string, unsafe: boolean) =>
   !unsafe && t.length <= SPOKEN_TITLE_MAX && detectSuspicious(t).length === 0;
 const cut = (s: string, max: number) => Array.from(s).slice(0, max).join('');
+/** `prefix:id`, or `prefix:` and a hash of the id when that would not fit the protocol's 64 characters. */
+const cardId = (prefix: string, id: string) =>
+  prefix.length + id.length <= CARD_ID_MAX ? prefix + id : prefix + createHash('sha256').update(id).digest('hex').slice(0, 40);
 
 /**
  * Notice and alert policy. Order: source refused or off → dropped; normal or `recap` channel → held for the recap;
@@ -125,7 +142,8 @@ export class Deliverer {
   private auto: DndState['auto'] = null;
   private timer: ReturnType<typeof setTimeout> | null = null;
   private chain: Promise<void> = Promise.resolve();
-  private question: { reminderId: string; until: number } | null = null;
+  /** The follow-up question last spoken, answerable while nothing else was said after it (`speechCount`). */
+  private question: { reminderId: string; until: number; spoken: number } | null = null;
   private readonly setTimer: typeof setTimeout;
   private readonly clearTimer: typeof clearTimeout;
 
@@ -138,6 +156,11 @@ export class Deliverer {
 
   /** A reminder alert (from the scheduler). */
   alert(a: AlertInput): Promise<void> {
+    // Overflow: the reminder stays ringing in the panel and its next follow-up comes back.
+    if (this.pending.length >= PENDING_MAX) {
+      log.warn('alert queue full', { id: a.reminderId });
+      return Promise.resolve();
+    }
     this.pending.push({ kind: 'alert', a, queuedAt: this.deps.now() });
     return this.flush();
   }
@@ -148,7 +171,14 @@ export class Deliverer {
       log.warn('notice rejected', { issues: parsed.error.issues.length });
       return 'dropped';
     }
-    const n = parsed.data;
+    const raw = parsed.data;
+    // Cut once: what is stored is what waits in memory and what the card shows.
+    const n: Notice = {
+      ...raw,
+      title: cut(raw.title, 200),
+      body: raw.body === null ? null : cut(raw.body, 500),
+      sender: raw.sender === null ? null : cut(raw.sender, STORED_SENDER_MAX),
+    };
     const audit = (route: NoticeRoute, reason: string) =>
       appendAudit(this.deps.db, {
         actor: 'system',
@@ -160,19 +190,18 @@ export class Deliverer {
     if (channel === 'off') return (audit('dropped', 'off'), 'dropped');
     // Stored as held first: a notice waiting for a quiet moment is still in the recap if the brain stops.
     try {
-      insertNotice(this.deps.db, {
-        ...n,
-        title: cut(n.title, 200),
-        body: n.body === null ? null : cut(n.body, 500),
-        routed: 'held',
-        recapId: null,
-      });
+      insertNotice(this.deps.db, { ...n, routed: 'held', recapId: null });
     } catch (e) {
       log.warn('notice not stored', { error: e instanceof Error ? e.name : 'unknown' });
+      audit('dropped', 'store_failed');
       return 'dropped';
     }
     if (n.importance === 'normal' || channel === 'recap') {
       audit('held', n.importance === 'normal' ? 'normal' : 'recap_channel');
+      return 'held';
+    }
+    if (this.pending.length >= PENDING_MAX) {
+      audit('held', 'overflow');
       return 'held';
     }
     return new Promise((settle) => {
@@ -184,6 +213,11 @@ export class Deliverer {
   /** Manual do-not-disturb until `until` (null: off). Cards still show; nothing is spoken. */
   dnd(until: number | null): void {
     this.dndUntil = until !== null && until > this.deps.now() ? until : null;
+    this.emitDnd();
+  }
+
+  /** Re-sends the do-not-disturb state (`{until, auto}`), e.g. to a core that just (re)started. */
+  syncDnd(): void {
     this.emitDnd();
   }
 
@@ -208,7 +242,7 @@ export class Deliverer {
   takeAnswer(text: string): { reminderId: string; action: 'done' | 'snooze' | 'dismiss' } | null {
     const q = this.question;
     this.question = null;
-    if (!q || this.deps.now() > q.until) return null;
+    if (!q || this.deps.now() > q.until || speechCount() !== q.spoken) return null;
     const action = Object.hasOwn(ANSWER_ACTIONS, fold(text)) ? ANSWER_ACTIONS[fold(text)] : null;
     return action ? { reminderId: q.reminderId, action } : null;
   }
@@ -271,7 +305,15 @@ export class Deliverer {
     const latest = new Map<string, number>();
     items.forEach((it, i) => it.kind === 'alert' && latest.set(it.a.reminderId, i));
     const live = items.filter((it, i) => {
-      if (it.kind === 'notice') return true;
+      if (it.kind === 'notice') {
+        // Still waiting for us, not taken by a recap meanwhile.
+        const row = this.deps.db.raw.prepare('SELECT routed, recap_id FROM notices WHERE id = ?').get(it.n.id) as
+          | { routed: string; recap_id: string | null }
+          | undefined;
+        const waiting = row?.routed === 'held' && row.recap_id === null;
+        if (!waiting) it.settle?.('held');
+        return waiting;
+      }
       if (latest.get(it.a.reminderId) !== i) return false;
       const r = getReminder(this.deps.db, it.a.reminderId);
       return r !== null && isActive(r.state);
@@ -282,7 +324,7 @@ export class Deliverer {
       this.deps.emit({
         kind: 'alert',
         alert: {
-          id: `burst-${now}`,
+          id: `burst:${now}`,
           type: 'notice',
           title: BURST_TITLE_FR(live.length),
           body: null,
@@ -297,10 +339,17 @@ export class Deliverer {
       if (voice && wantsVoice) this.say(BURST_SPOKEN_FR(live.length));
       for (const it of live) if (it.kind === 'notice') this.routed(it, 'bubble', 'burst');
     } else {
-      for (const it of live) {
+      // One question per pass, and only as the last thing said: other follow-ups stay as cards.
+      let last = -1;
+      live.forEach((it, i) => {
+        if (voice && (it.kind === 'notice' ? it.wantsVoice : this.alertWantsVoice(it.a))) last = i;
+      });
+      const lastItem = live[last];
+      const ask = lastItem?.kind === 'alert' && lastItem.a.type === 'followup' ? last : -1;
+      live.forEach((it, i) => {
         if (it.kind === 'notice') this.deliverNotice(it, voice, late(it));
-        else this.deliverAlert(it.a, voice, late(it));
-      }
+        else this.deliverAlert(it.a, voice, late(it), i === ask);
+      });
     }
   }
 
@@ -309,10 +358,10 @@ export class Deliverer {
     this.deps.emit({
       kind: 'alert',
       alert: {
-        id: n.id,
+        id: cardId('notice:', n.id),
         type: 'notice',
-        title: cut(cleanText(n.title), 200),
-        body: n.body === null ? null : cut(cleanText(n.body), 500),
+        title: cleanText(n.title),
+        body: n.body === null ? null : cleanText(n.body),
         at: n.at,
         late,
         reminderId: null,
@@ -329,11 +378,11 @@ export class Deliverer {
     this.routed(it, spoken ? 'voice' : 'bubble', spoken ? 'voice' : it.wantsVoice ? 'voice_unavailable' : 'bubble');
   }
 
-  private deliverAlert(a: AlertInput, voice: boolean, late: boolean): void {
+  private deliverAlert(a: AlertInput, voice: boolean, late: boolean, ask: boolean): void {
     const r = getReminder(this.deps.db, a.reminderId)!;
     const card: Alert = {
       // One card per reminder: a later alert of the same reminder replaces it.
-      id: a.reminderId,
+      id: cardId('reminder:', a.reminderId),
       type: a.type,
       title: cut(r.title, 200),
       body: null,
@@ -353,8 +402,8 @@ export class Deliverer {
         : a.type === 'followup'
           ? safe ? FOLLOWUP_SPOKEN_FR(r.title) : FOLLOWUP_GENERIC_FR
           : safe ? REMINDER_SPOKEN_FR(r.title) : REMINDER_GENERIC_FR;
-    const asked = this.say(text, late, a.type === 'followup');
-    if (asked) this.question = { reminderId: a.reminderId, until: this.deps.now() + ANSWER_WINDOW_MS };
+    const asked = this.say(text, late, ask);
+    if (asked) this.question = { reminderId: a.reminderId, until: this.deps.now() + ANSWER_WINDOW_MS, spoken: speechCount() };
   }
 
   private alertWantsVoice(a: AlertInput): boolean {
