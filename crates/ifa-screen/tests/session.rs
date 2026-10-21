@@ -1688,3 +1688,28 @@ fn other_element_over_planned_point_refused() {
         .unwrap();
     assert!(!input_events(&screen).is_empty());
 }
+
+#[test]
+fn decoy_with_same_label_under_point_refused() {
+    let screen = FakeScreen::new();
+    relabel_send(&screen, "Continuer");
+    let mut session = start(&screen);
+    let obs = observe(&mut session);
+    let button = node_id(&obs, "Continuer");
+    // Same role and label, another frame, now on top of the planned point.
+    screen.ax.add(
+        Some(screen.refs.window),
+        button_attrs("Continuer", Rect::new(110.0, 550.0, 300.0, 50.0)),
+    );
+    assert_eq!(
+        session
+            .act(
+                obs.snapshot_id,
+                &double_click(button),
+                ActionRisk::Consequential
+            )
+            .err(),
+        Some(ScreenError::StaleSnapshot)
+    );
+    assert!(input_events(&screen).is_empty());
+}

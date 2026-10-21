@@ -1085,31 +1085,62 @@ impl ScreenSession {
         if risk > approved {
             return Err(ScreenError::StaleSnapshot);
         }
-        // Element targets executed as pointer events: the element under the
-        // planned point must still be the target (or inside it), and the
+        // Element targets executed as pointer events: the live element under
+        // the planned point must still be the target (or inside it), and the
         // action on it must not be riskier than approved.
         for (id, classified) in pointer_element_targets(snap, a) {
             let target = &snap.nodes[id as usize];
-            let p = target.frame.center();
-            let under = self
-                .node_at(snap, c, p)?
-                .ok_or(ScreenError::StaleSnapshot)?;
-            let same = under.role == target.role && under.label == target.label;
-            let inside = under
-                .frame
-                .intersection(&target.frame)
-                .is_some_and(|i| frames_match(&i, &under.frame));
-            if !same && !inside {
-                return Err(ScreenError::StaleSnapshot);
-            }
+            let live = self.live_node_at(snap, c, target)?;
             if classified {
-                let (risk, _) = classify_action(a, Some(&under), focused.as_ref(), Some(&snap.app));
+                let (risk, _) = classify_action(a, Some(&live), focused.as_ref(), Some(&snap.app));
                 if risk > approved {
                     return Err(ScreenError::StaleSnapshot);
                 }
             }
         }
         Ok(())
+    }
+
+    /// Live element under the centre of `target` (never a snapshot copy):
+    /// from the snapshot app, and either the target itself (same role and
+    /// label, same visible frame within [`FRAME_TOLERANCE`]: it keeps the
+    /// target's ancestors) or an element lying inside the target's frame
+    /// (ancestors unknown: `ancestors_truncated`). Anything else, a decoy
+    /// with the same label elsewhere included → `StaleSnapshot`.
+    fn live_node_at(&self, snap: &Snapshot, c: &Checked, target: &AxNode) -> Result<AxNode> {
+        let p = target.frame.center();
+        self.check_point(c, p)?;
+        let r = self
+            .b
+            .ax
+            .element_at(p)
+            .ok()
+            .flatten()
+            .ok_or(ScreenError::StaleSnapshot)?;
+        if !matches!(self.b.ax.pid_of(r), Ok(Some(pid)) if pid == snap.app.pid) {
+            return Err(ScreenError::StaleSnapshot);
+        }
+        let mut live = self.node_of(r).ok_or(ScreenError::StaleSnapshot)?;
+        let visible = match &snap.window {
+            Some(w) => live.frame.intersection(&w.bounds),
+            None => Some(live.frame),
+        }
+        .ok_or(ScreenError::StaleSnapshot)?;
+        let itself = live.role == target.role
+            && live.label == target.label
+            && frames_match(&visible, &target.frame);
+        let inside = visible
+            .intersection(&target.frame)
+            .is_some_and(|i| frames_match(&i, &visible));
+        if itself {
+            live.ancestor_labels = target.ancestor_labels.clone();
+            live.ancestors_truncated = target.ancestors_truncated;
+            live.in_web_area = target.in_web_area;
+        } else if !inside {
+            return Err(ScreenError::StaleSnapshot);
+        }
+        live.frame = visible;
+        Ok(live)
     }
 
     /// Snapshot node `id` read again: same role and label required (else
