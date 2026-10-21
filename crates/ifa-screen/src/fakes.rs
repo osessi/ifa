@@ -821,6 +821,8 @@ pub enum FakeAction {
     Slept(u64),
     /// Capture demandée (avant que l'image ne soit rendue).
     Captured,
+    /// Focused window of `pid` read (the start of a tree read), before it is returned.
+    WindowRead(i32),
 }
 
 type Reaction = std::sync::Arc<dyn Fn(&FakeAction) + Send + Sync>;
@@ -1120,6 +1122,7 @@ struct ReactingAx {
 
 impl AxSource for ReactingAx {
     fn focused_window(&self, pid: i32) -> Result<Option<AxRef>> {
+        react_to(&self.reaction, FakeAction::WindowRead(pid));
         self.inner.focused_window(pid)
     }
 

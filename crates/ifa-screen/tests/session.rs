@@ -2226,25 +2226,17 @@ fn restore_front_on_end() {
     let mut session = start(&screen);
     session.restore_front_on_end();
     put_in_front(&screen, other_app());
-    session.end();
-    assert_eq!(screen.windows.activated(), [FakeScreen::EDITOR_PID]);
-
-    // Dropped (not ended) the same way.
-    let screen = FakeScreen::new();
-    let mut session = start(&screen);
-    session.restore_front_on_end();
-    put_in_front(&screen, other_app());
-    drop(session);
+    session.end_and_restore();
     assert_eq!(screen.windows.activated(), [FakeScreen::EDITOR_PID]);
 
     // Not asked, or still in front: nothing.
     let screen = FakeScreen::new();
     let session = start(&screen);
     put_in_front(&screen, other_app());
-    session.end();
+    session.end_and_restore();
     let mut session = start(&screen);
     session.restore_front_on_end();
-    session.end();
+    session.end_and_restore();
     assert!(screen.windows.activated().is_empty());
 
     // A denied app in front at the start is never brought back.
@@ -2253,6 +2245,156 @@ fn restore_front_on_end() {
     let mut session = start(&screen);
     session.restore_front_on_end();
     put_in_front(&screen, other_app());
-    session.end();
+    session.end_and_restore();
     assert!(screen.windows.activated().is_empty());
+}
+
+#[test]
+fn restore_front_only_on_normal_end() {
+    // Dropped, plainly ended, cancelled (« Fa, stop ») or interrupted by the owner's mouse:
+    // the owner's current front app is left alone.
+    let teardowns: [fn(&FakeScreen, ScreenSession); 4] = [
+        |_, s| drop(s),
+        |_, s| s.end(),
+        |_, s| {
+            s.cancel_flag().cancel();
+            s.end_and_restore();
+        },
+        |screen, s| {
+            screen.watch.interrupt();
+            s.end_and_restore();
+        },
+    ];
+    for (i, teardown) in teardowns.into_iter().enumerate() {
+        let screen = FakeScreen::new();
+        let mut session = start(&screen);
+        session.restore_front_on_end();
+        put_in_front(&screen, other_app());
+        teardown(&screen, session);
+        assert!(screen.windows.activated().is_empty(), "teardown {i}");
+    }
+}
+
+/// `app` in front in a window titled `title`.
+fn put_titled_in_front(screen: &FakeScreen, app: AppInfo, title: &str) {
+    put_in_front(screen, app);
+    let mut windows = screen.windows.windows.lock().unwrap().clone();
+    windows[0].title = Some(title.into());
+    screen.windows.set_windows(windows);
+}
+
+#[test]
+fn restore_front_skipped_when_front_is_denied_or_protected() {
+    let ifa = AppInfo {
+        pid: FAKE_IFA_PID,
+        bundle_id: Some("org.ifa.desktop".into()),
+        name: "Ifa".into(),
+    };
+    let firefox = AppInfo {
+        pid: 220,
+        bundle_id: Some("org.mozilla.firefox".into()),
+        name: "Firefox".into(),
+    };
+    let tor = AppInfo {
+        pid: 230,
+        bundle_id: Some("org.torproject.torbrowser".into()),
+        name: "Tor Browser".into(),
+    };
+    let fronts: [(AppInfo, &str); 4] = [
+        (vault(), "Coffre"),
+        (firefox, "Navigation privée — Firefox"),
+        (tor, "Tor Browser"),
+        (ifa, "Ifa"),
+    ];
+    for (app, title) in fronts {
+        let screen = FakeScreen::new();
+        let mut session = start(&screen);
+        session.restore_front_on_end();
+        put_titled_in_front(&screen, app.clone(), title);
+        session.end_and_restore();
+        assert!(screen.windows.activated().is_empty(), "{}", app.name);
+    }
+    // A protected window (a secret was typed there) in front.
+    let screen = FakeScreen::new();
+    let mut session = start(&screen);
+    session.restore_front_on_end();
+    session.set_protected(vec![ifa_screen::Protected {
+        pid: other_app().pid,
+        window: None,
+        pages: vec![],
+        frame: None,
+    }]);
+    put_in_front(&screen, other_app());
+    session.end_and_restore();
+    assert!(screen.windows.activated().is_empty());
+}
+
+fn local_rule(names: &[&str], hosts: &[&str]) -> ifa_screen::PrivacyRules {
+    let mut rules = FakeScreen::new().rules();
+    rules.sensitive.push(ifa_screen::SensitiveRule {
+        source: "notes".into(),
+        bundles: vec![],
+        hosts: hosts.iter().map(|h| h.to_string()).collect(),
+        names: names.iter().map(|n| n.to_string()).collect(),
+        access: ifa_screen::SensitiveAccess::Local,
+    });
+    rules
+}
+
+fn tree_only() -> ObserveRequest {
+    ObserveRequest {
+        image: false,
+        ..ObserveRequest::default()
+    }
+}
+
+#[test]
+fn tag_change_during_tree_read_is_stale() {
+    // The front window's title starts naming a local app while its tree is read.
+    let screen = FakeScreen::new();
+    let rules = local_rule(&["Carnet"], &[]);
+    let mut session = ScreenSession::start(screen.backends(), rules, Box::new(|| {})).unwrap();
+    let obs = session.observe(tree_only()).unwrap();
+    assert!(!obs.local_only);
+    let windows = Arc::clone(&screen.windows);
+    screen.react(move |a| {
+        if matches!(a, FakeAction::WindowRead(_)) {
+            let mut list = windows.windows.lock().unwrap().clone();
+            for w in list.iter_mut().filter(|w| w.id == 1) {
+                w.title = Some("Carnet".into());
+            }
+            windows.set_windows(list);
+        }
+    });
+    assert_eq!(
+        session.observe(tree_only()).err(),
+        Some(ScreenError::StaleSnapshot)
+    );
+}
+
+#[test]
+fn tree_url_local_while_untagged_is_stale() {
+    // The scene shows no web area, but the tree holds a local page.
+    let screen = FakeScreen::new();
+    login_area(
+        &screen,
+        Some("https://notes.example.com/"),
+        Rect::new(450.0, 100.0, 400.0, 150.0),
+    );
+    let rules = local_rule(&[], &["notes.example.com"]);
+    let mut session = ScreenSession::start(screen.backends(), rules, Box::new(|| {})).unwrap();
+    assert_eq!(
+        session.observe(tree_only()).err(),
+        Some(ScreenError::StaleSnapshot)
+    );
+    // Another page in the tree: observed, untagged.
+    let screen = FakeScreen::new();
+    login_area(
+        &screen,
+        Some("https://exemple.org/"),
+        Rect::new(450.0, 100.0, 400.0, 150.0),
+    );
+    let rules = local_rule(&[], &["notes.example.com"]);
+    let mut session = ScreenSession::start(screen.backends(), rules, Box::new(|| {})).unwrap();
+    assert!(!session.observe(tree_only()).unwrap().local_only);
 }

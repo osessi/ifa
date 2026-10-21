@@ -806,7 +806,17 @@ pub fn privacy_verdict(
         .rules(SensitiveAccess::Local)
         .any(|r| r.hosts.iter().any(|h| !normalize_rule(h).is_empty()));
     let source = local_rule.map(|r| r.source.clone());
-    let local_only = source.is_some() || (local_sites && sites.contains(&Site::Unknown));
+    // A browser window other than the front one may show a local site under any title
+    // (its address is never read): in doubt, local-only. Menus of the front app do not count.
+    let background_browser = windows.iter().any(|w| {
+        w.on_screen
+            && is_browser(&w.owner)
+            && w.bounds.intersects(&region)
+            && front_window.is_none_or(|f| f.id != w.id || f.owner.pid != w.owner.pid)
+            && !(w.owner.pid == front.pid && w.layer != 0)
+    });
+    let local_only =
+        source.is_some() || (local_sites && (sites.contains(&Site::Unknown) || background_browser));
 
     let mut mask = Vec::new();
     let mut exclude_pids = Vec::new();

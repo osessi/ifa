@@ -108,6 +108,13 @@ describe('screen methods', () => {
     expect(bad({ access: 'online' })).toBe(false);
   });
 
+  it('session_end_restore_front_opt_in', () => {
+    const end = coreMethods['screen.session.end'].params;
+    expect(end.safeParse({ sessionId: 's' }).success).toBe(true);
+    expect(end.safeParse({ sessionId: 's', restoreFront: true }).success).toBe(true);
+    expect(end.safeParse({ sessionId: 's', restoreFront: 'yes' }).success).toBe(false);
+  });
+
   it('screen_agent_events_and_error_codes', () => {
     expect(agentEventSchema.safeParse({ kind: 'screen', state: 'step', step: 2, summary: 'clic' }).success).toBe(true);
     expect(agentEventSchema.safeParse({ kind: 'screen', state: 'running' }).success).toBe(false);

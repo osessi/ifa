@@ -521,8 +521,8 @@ impl ScreenSession {
         })
     }
 
-    /// Records the front app now; when the session ends (or is dropped), it is brought back
-    /// to the front if it is still running, not denied, and no longer in front.
+    /// Records the front app now; [`Self::end_and_restore`] brings it back to the front if it
+    /// is still running, not denied, and no longer in front.
     pub fn restore_front_on_end(&mut self) {
         self.restore = self.b.windows.frontmost().ok().flatten();
     }
@@ -532,12 +532,22 @@ impl ScreenSession {
             return;
         };
         let windows = self.b.windows.as_ref();
+        let Ok(scene) = Scene::read(windows) else {
+            return;
+        };
+        // Never over a front app Ifa may not see (denied, private, unverifiable page), Ifa
+        // itself or a protected window: the owner went there on purpose.
+        let Some(front) = scene.front.as_ref() else {
+            return;
+        };
         if self.rules.app_access(&app) == AppAccess::Denied
-            || windows
-                .frontmost()
-                .ok()
-                .flatten()
-                .is_some_and(|f| f.pid == app.pid)
+            || front.pid == app.pid
+            || front.pid == self.rules.own_pid
+            || self.protected.iter().any(|p| p.pid == front.pid)
+            || matches!(
+                scene.verdict(&self.rules, EVERYWHERE),
+                PrivacyVerdict::Refuse(_)
+            )
         {
             return;
         }
@@ -559,6 +569,15 @@ impl ScreenSession {
     /// Termine la session : relâche ce qui reste enfoncé, arrête l'écoute.
     pub fn end(self) {
         drop(self);
+    }
+
+    /// Ends the session after a normal finish: the front app recorded by
+    /// [`Self::restore_front_on_end`] is brought back unless the session was cancelled or
+    /// interrupted. Plain [`Self::end`] or a drop never restores.
+    pub fn end_and_restore(mut self) {
+        if !self.cancel.is_cancelled() {
+            self.restore_front();
+        }
     }
 
     /// Observe l'écran, dans cet ordre :
@@ -1902,7 +1921,6 @@ impl Drop for ScreenSession {
         self.release();
         // L'écoute s'arrête après le relâchement (ses événements sont marqués).
         self.guard.take();
-        self.restore_front();
     }
 }
 

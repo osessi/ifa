@@ -252,14 +252,18 @@ export const coreMethods = {
       .object({
         turnId: z.string().min(1).max(128),
         apps: z.array(sensitiveAppSchema).max(16).optional(),
-        /** Bring the front app back when the session ends. */
+        /** Record the front app, to bring it back on an end with `restoreFront`. */
         restoreFront: z.boolean().optional(),
       })
       .strict(),
     result: z.object({ sessionId }),
   },
   'screen.session.end': {
-    params: z.object({ sessionId }).strict(),
+    /**
+     * `restoreFront`: a normal finish; the front app recorded at the start comes back unless
+     * the session was cancelled or interrupted. Never set after an error.
+     */
+    params: z.object({ sessionId, restoreFront: z.boolean().optional() }).strict(),
     result: ok,
   },
   /** Observes the screen. Only the latest snapshot is valid, for a single action. */

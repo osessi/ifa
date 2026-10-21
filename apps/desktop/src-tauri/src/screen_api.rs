@@ -423,6 +423,21 @@ enum SensitiveAccessParam {
     Refuse,
 }
 
+/// Sensitive apps the core enforces in every session, whatever the brain sends: WhatsApp
+/// (Desktop and Web) is local-only by default (owner ruling).
+/// shortcut: always applied, since the owner's per-source choice is not held by the core yet;
+/// when step 6's `privacy.sources` merges, the core must keep that choice in its own file
+/// (like `denied_sites`) and drop this default only on an owner-made change.
+fn core_sensitive_defaults() -> Vec<SensitiveRule> {
+    vec![SensitiveRule {
+        source: "whatsapp".into(),
+        bundles: vec!["net.whatsapp.WhatsApp".into(), "desktop.WhatsApp".into()],
+        hosts: vec!["web.whatsapp.com".into()],
+        names: vec!["WhatsApp".into()],
+        access: SensitiveAccess::Local,
+    }]
+}
+
 /// Session rules from the brain's sensitive apps, bounds checked as in the protocol.
 fn sensitive_rules(apps: Vec<SensitiveApp>) -> Result<Vec<SensitiveRule>, InboundError> {
     let source_ok = |s: &str| {
@@ -647,6 +662,36 @@ impl ScreenApi {
             .is_some_and(|c| c.id == session_id && !c.cancel.is_cancelled())
     }
 
+    /// `screen.session.end` with `restoreFront` (the brain's normal finish): the live,
+    /// uncancelled session `session_id` ends and brings back the front app recorded at its
+    /// start. Any other session is ended without a restore.
+    async fn end_and_restore(&self, session_id: String) -> Result<(), InboundError> {
+        let shared = self.shared.clone();
+        tokio::task::spawn_blocking(move || {
+            // Slot first, as in `on_session`: waits for a running action to stop.
+            let mut slot = lock(&shared.slot);
+            let current = {
+                let mut current = lock(&shared.current);
+                match current.as_ref() {
+                    Some(c) if c.id == session_id && !c.cancel.is_cancelled() => current.take(),
+                    _ => None,
+                }
+            };
+            let Some(c) = current else {
+                drop(slot);
+                shared.end(Some(&session_id));
+                return;
+            };
+            match slot.take() {
+                Some(active) if active.id == c.id => active.session.end_and_restore(),
+                other => *slot = other,
+            }
+            c.cancel.cancel();
+        })
+        .await
+        .map_err(|_| InboundError::internal())
+    }
+
     /// Ends the running session (brain gone, rules changed).
     pub fn end_current(&self) {
         self.shared.end(None);
@@ -746,9 +791,18 @@ impl ScreenApi {
                 #[serde(rename_all = "camelCase", deny_unknown_fields)]
                 struct P {
                     session_id: String,
+                    #[serde(default)]
+                    restore_front: bool,
                 }
-                let P { session_id } = parse(params)?;
-                self.shared.end(Some(&session_id));
+                let P {
+                    session_id,
+                    restore_front,
+                } = parse(params)?;
+                if restore_front {
+                    self.end_and_restore(session_id).await?;
+                } else {
+                    self.shared.end(Some(&session_id));
+                }
                 Ok(json!({ "ok": true }))
             }
             "screen.observe" => self.observe(params, &apps()).await,
@@ -796,7 +850,9 @@ impl ScreenApi {
             return Err(stale("tour de l'agent inconnu ou terminé"));
         }
         let mut rules = self.rules(&denied_apps())?;
-        rules.sensitive = sensitive;
+        // The core's own defaults first; the brain's entries only add (stricter wins).
+        rules.sensitive = core_sensitive_defaults();
+        rules.sensitive.extend(sensitive);
         // One session at a time: a new one ends the previous one.
         self.end_current();
         let id = random_id();
@@ -1674,23 +1730,146 @@ mod tests {
         );
     }
 
+    fn put_other_in_front(h: &Harness) {
+        h.screen.windows.set_frontmost(Some(ifa_screen::AppInfo {
+            pid: 210,
+            bundle_id: Some("org.exemple.tableur".into()),
+            name: "Tableur".into(),
+        }));
+    }
+
     #[tokio::test]
     async fn session_restores_the_front_app() {
+        // Asked at the start and at a normal end of the live session: brought back.
         let h = harness();
         let session = start_with(&h, json!({ "restoreFront": true }))
             .await
             .unwrap();
-        let other = ifa_screen::AppInfo {
-            pid: 210,
-            bundle_id: Some("org.exemple.tableur".into()),
-            name: "Tableur".into(),
-        };
-        h.screen.windows.set_frontmost(Some(other));
+        put_other_in_front(&h);
+        h.call(
+            "screen.session.end",
+            json!({ "sessionId": session, "restoreFront": true }),
+        )
+        .await
+        .unwrap();
+        assert!(h.watch_stopped().await);
+        assert_eq!(h.screen.windows.activated(), [FakeScreen::EDITOR_PID]);
+    }
+
+    #[tokio::test]
+    async fn session_end_restores_front_only_when_asked() {
+        // An end without the opt-in (e.g. after a brain error): left alone.
+        let h = harness();
+        let session = start_with(&h, json!({ "restoreFront": true }))
+            .await
+            .unwrap();
+        put_other_in_front(&h);
         h.call("screen.session.end", json!({ "sessionId": session }))
             .await
             .unwrap();
         assert!(h.watch_stopped().await);
-        assert_eq!(h.screen.windows.activated(), [FakeScreen::EDITOR_PID]);
+        assert!(h.screen.windows.activated().is_empty());
+        // Interrupted by the owner, then ended with the opt-in: left alone.
+        let h = harness();
+        let session = start_with(&h, json!({ "restoreFront": true }))
+            .await
+            .unwrap();
+        put_other_in_front(&h);
+        h.screen.watch.interrupt();
+        h.call(
+            "screen.session.end",
+            json!({ "sessionId": session, "restoreFront": true }),
+        )
+        .await
+        .unwrap();
+        assert!(h.watch_stopped().await);
+        assert!(h.screen.windows.activated().is_empty());
+        // Replaced by a new session: left alone.
+        let h = harness();
+        let first = start_with(&h, json!({ "restoreFront": true }))
+            .await
+            .unwrap();
+        put_other_in_front(&h);
+        let second = start_with(&h, json!({ "restoreFront": true }))
+            .await
+            .unwrap();
+        h.call(
+            "screen.session.end",
+            json!({ "sessionId": first, "restoreFront": true }),
+        )
+        .await
+        .unwrap();
+        // Then « Fa, stop » (the owner went back to the editor): left alone.
+        h.screen.windows.set_frontmost(Some(FakeScreen::editor()));
+        h.api.screen().stop(Some("t1"));
+        h.call(
+            "screen.session.end",
+            json!({ "sessionId": second, "restoreFront": true }),
+        )
+        .await
+        .unwrap();
+        assert!(h.watch_stopped().await);
+        assert!(h.screen.windows.activated().is_empty());
+        let err = h
+            .call(
+                "screen.session.end",
+                json!({ "sessionId": second, "restoreFront": "yes" }),
+            )
+            .await
+            .unwrap_err();
+        assert_eq!(err.code, -32602);
+    }
+
+    #[tokio::test]
+    async fn core_keeps_whatsapp_local_by_default() {
+        let whatsapp_front = |h: &Harness| {
+            h.screen.windows.set_frontmost(Some(ifa_screen::AppInfo {
+                pid: FakeScreen::EDITOR_PID,
+                bundle_id: Some("net.whatsapp.WhatsApp".into()),
+                name: "WhatsApp".into(),
+            }));
+        };
+        // The brain sends no rule, or another one: WhatsApp stays local-only.
+        for extra in [json!({}), json!({ "apps": [notes_app("local")] })] {
+            let h = harness();
+            whatsapp_front(&h);
+            let session = start_with(&h, extra).await.unwrap();
+            let obs = h.observe(&session).await;
+            assert_eq!(obs["source"], "whatsapp");
+            assert_eq!(obs["localOnly"], true);
+        }
+        // WhatsApp Web too.
+        let h = harness();
+        let mut wins = h.screen.windows.windows.lock().unwrap().clone();
+        wins.iter_mut().find(|w| w.id == 1).unwrap().title = Some("Discussions".into());
+        h.screen.windows.set_windows(wins);
+        h.screen
+            .windows
+            .set_url(ifa_screen::WebUrl::Url("https://web.whatsapp.com/".into()));
+        let session = start_with(&h, json!({})).await.unwrap();
+        let obs = h.observe(&session).await;
+        assert_eq!(obs["source"], "whatsapp");
+        assert_eq!(obs["localOnly"], true);
+        // A stricter choice from the brain wins: refused before any capture.
+        let h = harness();
+        whatsapp_front(&h);
+        let refuse = json!({
+            "source": "whatsapp",
+            "bundles": ["net.whatsapp.WhatsApp"],
+            "hosts": ["web.whatsapp.com"],
+            "names": ["WhatsApp"],
+            "access": "refuse",
+        });
+        let session = start_with(&h, json!({ "apps": [refuse] })).await.unwrap();
+        let err = h
+            .call(
+                "screen.observe",
+                json!({ "sessionId": session, "image": true, "ax": true }),
+            )
+            .await
+            .unwrap_err();
+        assert_eq!(err.code, SCREEN_PRIVACY);
+        assert!(h.screen.capture.requests().is_empty());
     }
 
     #[tokio::test]

@@ -1795,8 +1795,13 @@ fn title_mention_of_local_host_masked() {
         ));
         assert_eq!(
             verdict(&wins, Some(&editor()), None, &r, SCREEN),
-            // Masked only: the browser's other windows stay capturable.
-            allow(vec![Rect::new(900.0, 0.0, 300.0, 300.0)], vec![OWN_PID]),
+            // Masked only: the browser's other windows stay capturable. A background
+            // browser window under a local site makes the observation local-only.
+            local(
+                vec![Rect::new(900.0, 0.0, 300.0, 300.0)],
+                vec![OWN_PID],
+                None
+            ),
             "{title}"
         );
     }
@@ -1810,7 +1815,7 @@ fn title_mention_of_local_host_masked() {
     ));
     assert_eq!(
         verdict(&wins, Some(&editor()), None, &r, SCREEN),
-        allow(vec![], vec![OWN_PID])
+        local(vec![], vec![OWN_PID], None)
     );
 }
 
@@ -1848,5 +1853,50 @@ fn session_rules_only_add() {
             SCREEN
         ),
         PrivacyVerdict::Refuse(PrivacyReason::DeniedSite)
+    );
+}
+
+#[test]
+fn background_browser_window_makes_local_only() {
+    // A background browser window may show the local site under any title.
+    let firefox = app(210, Some("org.mozilla.firefox"), "Firefox");
+    let behind = |bounds| {
+        let mut wins = editor_front();
+        wins.push(window(7, &firefox, bounds, Some("Exemple")));
+        wins
+    };
+    let inside = behind(Rect::new(900.0, 0.0, 300.0, 300.0));
+    let r = with_rule(SensitiveAccess::Local);
+    assert_eq!(
+        verdict(&inside, Some(&editor()), None, &r, SCREEN),
+        local(vec![], vec![OWN_PID], None)
+    );
+    // Outside the captured region: untagged.
+    let outside = behind(Rect::new(1500.0, 0.0, 300.0, 300.0));
+    assert_eq!(
+        verdict(&outside, Some(&editor()), None, &r, SCREEN),
+        allow(vec![], vec![OWN_PID])
+    );
+    // A local rule without hosts: untagged.
+    let mut r = rules();
+    r.sensitive.push(SensitiveRule {
+        hosts: vec![],
+        ..whatsapp_rule(SensitiveAccess::Local)
+    });
+    assert_eq!(
+        verdict(&inside, Some(&editor()), None, &r, SCREEN),
+        allow(vec![], vec![OWN_PID])
+    );
+    // The front browser window itself does not count (its page is checked).
+    let r = with_rule(SensitiveAccess::Local);
+    assert_eq!(
+        verdict(
+            &browser_front(Some("Exemple")),
+            Some(&browser()),
+            Some("https://exemple.org/"),
+            &r,
+            SCREEN
+        ),
+        allow(vec![], vec![OWN_PID])
     );
 }
