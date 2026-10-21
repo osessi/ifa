@@ -12,6 +12,7 @@ import {
 import { registerSecret } from '../log/redact.js';
 import { OLLAMA_DEFAULT_BASE_URL, dashscopeBaseUrl, isAllowedBaseUrl, isLoopback, languageModelFor, originOf } from './providers.js';
 import {
+  MAX_IMAGE_BYTES,
   ModelError,
   type ChatMessage,
   type CompleteRequest,
@@ -178,7 +179,16 @@ function mapFinish(reason: string): CompleteResult['finish'] {
 function toModelMessage(message: ChatMessage): ModelMessage {
   switch (message.role) {
     case 'user':
-      return { role: 'user', content: message.content };
+      if (typeof message.content === 'string') return { role: 'user', content: message.content };
+      return {
+        role: 'user',
+        content: message.content.map((part) => {
+          if (part.type === 'text') return part;
+          // base64 length → decoded size, so an oversized image is refused before any request.
+          if (Math.floor((part.data.length * 3) / 4) > MAX_IMAGE_BYTES) throw new ModelError('provider', 'image too large');
+          return { type: 'image' as const, image: part.data, mediaType: part.mime };
+        }),
+      };
     case 'assistant':
       return {
         role: 'assistant',

@@ -31,8 +31,16 @@ export interface ToolCall {
   invalid?: true;
 }
 
+/** Largest image sent to a model, before base64 (keeps a JSON-RPC message under 1 MB). */
+export const MAX_IMAGE_BYTES = 600_000;
+
+/** Part of a user message; `image` is base64 and only ever goes to a `vision` model. */
+export type ContentPart =
+  | { type: 'text'; text: string }
+  | { type: 'image'; mime: 'image/jpeg' | 'image/png'; data: string };
+
 export type ChatMessage =
-  | { role: 'user'; content: string }
+  | { role: 'user'; content: string | ContentPart[] }
   | { role: 'assistant'; content: string; toolCalls?: ToolCall[] }
   | { role: 'tool'; callId: string; name: string; content: string };
 
