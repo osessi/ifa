@@ -48,6 +48,10 @@ const node = (n: Partial<AxNode>, i: number): AxNode => ({
   ...(n.masked ? { masked: true } : {}),
 });
 
+/** The fake capture: a 2x image of a 400x300 pt region. */
+const IMAGE = { width: 800, height: 600 };
+const REGION = { x: 0, y: 0, w: 400, h: 300 };
+
 const ORDER: ScreenRisk[] = ['navigate', 'input', 'consequential', 'financial'];
 const max = (a: ScreenRisk, b?: ScreenRisk) => (b && ORDER.indexOf(b) > ORDER.indexOf(a) ? b : a);
 
@@ -68,7 +72,12 @@ export function fakeScreenCore(opts: FakeScreenOptions): FakeScreenCore {
     const n =
       target.kind === 'element'
         ? nodes().find((x) => x.id === target.id)
-        : [...nodes()].reverse().find((x) => target.x >= x.frame.x && target.x < x.frame.x + x.frame.w && target.y >= x.frame.y && target.y < x.frame.y + x.frame.h);
+        : [...nodes()].reverse().find((x) => {
+            // Like the core: a point is in image pixels, node frames in points.
+            const px = REGION.x + (target.x * REGION.w) / IMAGE.width;
+            const py = REGION.y + (target.y * REGION.h) / IMAGE.height;
+            return px >= x.frame.x && px < x.frame.x + x.frame.w && py >= x.frame.y && py < x.frame.y + x.frame.h;
+          });
     if (!n) return target.kind === 'point' ? { risk: 'consequential', reason: 'unknown_target', label: null } : { risk: base, reason: 'fake', label: null };
     return { risk: max(base, screen().risk?.[n.id]), reason: 'fake', label: n.label };
   };
@@ -96,7 +105,7 @@ export function fakeScreenCore(opts: FakeScreenOptions): FakeScreenCore {
           windowTitle: s.title ?? current,
           url: s.url ?? null,
           masked: false,
-          image: params.image ? { mime: 'image/jpeg', base64: Buffer.from(`img-${snap}`).toString('base64'), width: 800, height: 600, region: { x: 0, y: 0, w: 400, h: 300 } } : null,
+          image: params.image ? { mime: 'image/jpeg', base64: Buffer.from(`img-${snap}`).toString('base64'), ...IMAGE, region: REGION } : null,
           ax: params.ax ? s.nodes.map(node) : null,
           axTruncated: false,
         };

@@ -70,6 +70,14 @@ pub const SYNTHETIC_INPUT_TAIL: std::time::Duration = std::time::Duration::from_
 /// Error of `agent_confirm` while synthetic input is posted (recognised by the bubble).
 pub const SYNTHETIC_INPUT_ERROR: &str = "saisie automatique en cours";
 
+/// Longest window title or address sent by `screen.observe`, in chars: a page cannot push
+/// the response over the 1 MiB message limit (privacy checks keep the full address).
+const OBSERVE_TEXT_MAX_CHARS: usize = 2_000;
+
+fn clip_observe_text(s: &str) -> String {
+    s.chars().take(OBSERVE_TEXT_MAX_CHARS).collect()
+}
+
 /// Builds the backends of a new session (real ones in the app, fakes in tests).
 pub type BackendsFactory = Arc<dyn Fn() -> ifa_screen::Result<ScreenBackends> + Send + Sync>;
 /// Sends a notification to the brain (`screen.interrupted`). Must not block.
@@ -810,8 +818,8 @@ impl ScreenApi {
             let result = json!({
                 "snapshotId": id,
                 "app": { "bundleId": obs.app.bundle_id, "name": obs.app.name },
-                "windowTitle": obs.window_title,
-                "url": obs.url,
+                "windowTitle": obs.window_title.as_deref().map(clip_observe_text),
+                "url": obs.url.as_deref().map(clip_observe_text),
                 "masked": obs.masked,
                 "image": image_json,
                 "ax": obs.ax.as_ref().map(|a| &a.nodes),
@@ -1407,6 +1415,30 @@ mod tests {
 
     fn act_params(session: &str, obs: &Value, action: &Value) -> Value {
         json!({ "sessionId": session, "snapshotId": obs["snapshotId"], "action": action })
+    }
+
+    #[tokio::test]
+    async fn observe_clips_huge_title_and_url() {
+        let h = harness();
+        let mut wins = h.screen.windows.windows.lock().unwrap().clone();
+        let huge = "é".repeat(1_000_000);
+        wins.iter_mut().find(|w| w.id == 1).unwrap().title = Some(huge.clone());
+        h.screen.windows.set_windows(wins);
+        h.screen.windows.set_url(ifa_screen::WebUrl::Url(format!(
+            "https://example.com/{huge}"
+        )));
+        let session = h.start().await;
+        let obs = h.observe(&session).await;
+        let title = obs["windowTitle"].as_str().unwrap();
+        let url = obs["url"].as_str().unwrap();
+        assert_eq!(title.chars().count(), OBSERVE_TEXT_MAX_CHARS);
+        assert_eq!(url.chars().count(), OBSERVE_TEXT_MAX_CHARS);
+        assert!(url.starts_with("https://example.com/é"));
+        // Even with an image at its maximum size, the response fits in one message.
+        let image_b64 = obs["image"]["base64"].as_str().unwrap().len();
+        let max_b64 = ifa_screen::MAX_IMAGE_BYTES.div_ceil(3) * 4;
+        let total = serde_json::to_vec(&obs).unwrap().len() - image_b64 + max_b64;
+        assert!(total <= crate::brain::client::MAX_MESSAGE_BYTES, "{total}");
     }
 
     #[tokio::test]

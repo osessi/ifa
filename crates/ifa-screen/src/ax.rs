@@ -157,6 +157,7 @@ pub fn is_secure(a: &AxAttrs) -> bool {
 /// Whether the text of a labelling element (`AXTitleUIElement`) may be read
 /// from its value: only for static text. A text input, a secure field or any
 /// other role gives its title only — never what the user typed.
+#[cfg_attr(not(target_os = "macos"), allow(dead_code))] // used by the macOS bindings only
 pub(crate) fn label_uses_value(role: &str, subrole: Option<&str>) -> bool {
     role == "AXStaticText" && subrole != Some("AXSecureTextField")
 }

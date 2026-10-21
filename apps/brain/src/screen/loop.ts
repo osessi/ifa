@@ -367,6 +367,8 @@ export async function runScreenTask(task: ScreenTask, deps: ScreenDeps): Promise
           const input = { name: action.name };
           const verdict = await gate({ turnId: task.turnId, callId, spec: deps.appsOpen, input, trigger: task.trigger, tainted: confirm }, gateDeps);
           if (verdict.verdict !== 'run') return refusedBy(verdict.verdict, summary);
+          // A brain-side stop (turn cancel, deadline) may land while the card is open.
+          if (stopped()) return { kind: 'end', ...stoppedResult() };
           session.markActed();
           await deps.appsOpen.run(input, { turnId: task.turnId, callId, signal: stop.signal });
           return { kind: 'acted', changed: true, summary };
@@ -377,6 +379,7 @@ export async function runScreenTask(task: ScreenTask, deps: ScreenDeps): Promise
           const spec = credentialSpec(params);
           const verdict = await gate({ turnId: task.turnId, callId, spec, input: {}, trigger: task.trigger, tainted: true }, gateDeps);
           if (verdict.verdict !== 'run' || !verdict.approval) return refusedBy(verdict.verdict === 'denied' ? 'denied' : 'refused', summary);
+          if (stopped()) return { kind: 'end', ...stoppedResult() };
           session.markActed();
           const { changed } = await deps.core.request('screen.fill_credential', {
             sessionId: sid,
@@ -427,6 +430,7 @@ export async function runScreenTask(task: ScreenTask, deps: ScreenDeps): Promise
       gateDeps,
     );
     if (verdict.verdict !== 'run') return { kind: 'error', error: verdict.verdict, summary };
+    if (stopped()) return { kind: 'end', ...stoppedResult() };
     const { changed } = await deps.core.request('screen.act', {
       sessionId: sid,
       snapshotId: obs.snapshotId,

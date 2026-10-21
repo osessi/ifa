@@ -45,7 +45,7 @@ export function screenHarness(
   dir: string,
   script: FakeStep[],
   screen: FakeScreenOptions,
-  opts: { approve?: Approve; settings?: Record<string, unknown> } = {},
+  opts: { approve?: Approve; settings?: Record<string, unknown>; onEvent?: (ev: AgentEventMessage) => void } = {},
 ): ScreenHarness {
   const db = openDatabase(join(dir, 'ifa.db'), KEY_A);
   const model = new FakeModel(script);
@@ -53,6 +53,7 @@ export function screenHarness(
   const events: AgentEventMessage[] = [];
   const broker: ConfirmBroker = new ConfirmBroker((ev) => {
     events.push(ev);
+    opts.onEvent?.(ev);
     if (ev.kind !== 'confirm' || opts.approve === undefined) return;
     const yes = typeof opts.approve === 'function' ? opts.approve(ev) : opts.approve;
     queueMicrotask(() => broker.answer(ev.requestId, yes, yes && ev.action ? 'click-token' : undefined));

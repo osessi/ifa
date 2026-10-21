@@ -8,7 +8,7 @@ import { FakeModel, say, type FakeStep } from './fakes/fakeModel.js';
 import { fakeScreenCore, type FakeScreenOptions } from './fakes/fakeScreenCore.js';
 import { agentHarness } from './fakes/agentHarness.js';
 import { callTools } from './fakes/fakeModel.js';
-import { ECO, screenHarness, step, type Approve, type ScreenHarness } from './fakes/screenHarness.js';
+import { ECO, screenHarness, step, type ScreenHarness } from './fakes/screenHarness.js';
 import { useTempDir } from './helpers.js';
 
 const tmp = useTempDir();
@@ -21,7 +21,7 @@ const click = (id: number): ScreenAction => ({ kind: 'click', target: { kind: 'e
 
 type Setup = ScreenHarness;
 
-function setup(script: FakeStep[], screen: FakeScreenOptions, opts: { approve?: Approve; settings?: Record<string, unknown> } = {}): Setup {
+function setup(script: FakeStep[], screen: FakeScreenOptions, opts: Parameters<typeof screenHarness>[3] = {}): Setup {
   const h = screenHarness(tmp(), script, screen, opts);
   dbs.push(h.db);
   return h;
@@ -141,6 +141,41 @@ describe('runScreenTask', () => {
     expect(await h.run({ signal: controller.signal })).toMatchObject({ status: 'interrupted' });
     expect(h.core.calls.some((c) => c.method === 'screen.act')).toBe(false);
     expect(h.core.calls.at(-1)!.method).toBe('screen.session.end');
+  });
+
+  it('stop_between_approval_and_action_sends_nothing', async () => {
+    // The turn is cancelled as the card closes approved: the approval arrives, the action must not go out.
+    const stopOnApproval = () => {
+      const controller = new AbortController();
+      const onEvent = (ev: { kind: string; outcome?: string }) => {
+        if (ev.kind === 'confirm_closed' && ev.outcome === 'approved') controller.abort();
+      };
+      return { signal: controller.signal, onEvent };
+    };
+    const send = stopOnApproval();
+    const act = setup(
+      [step(click(1), 'send')],
+      { screens: { chat: { nodes: [{ id: 1, label: 'Envoyer' }], risk: { 1: 'consequential' } } }, start: 'chat' },
+      { approve: true, onEvent: send.onEvent },
+    );
+    expect(await act.run({ signal: send.signal })).toMatchObject({ status: 'interrupted' });
+    expect(act.events.some((e) => e.kind === 'confirm_closed' && e.outcome === 'approved')).toBe(true);
+    expect(act.core.calls.some((c) => c.method === 'screen.act')).toBe(false);
+
+    // A scheduled task confirms its first action, here opening an app.
+    const open = stopOnApproval();
+    const app = setup([step({ kind: 'open_app', name: 'Safari' })], SEARCH, { approve: true, onEvent: open.onEvent });
+    expect(await app.run({ signal: open.signal, trigger: 'schedule' })).toMatchObject({ status: 'interrupted' });
+    expect(app.events.some((e) => e.kind === 'confirm_closed' && e.outcome === 'approved')).toBe(true);
+    expect(app.core.calls.some((c) => c.method === 'system.open')).toBe(false);
+  });
+
+  it('fake_core_maps_image_pixels_to_points', async () => {
+    const core = fakeScreenCore({ screens: { s: { nodes: [{ id: 1, label: 'Valider', frame: { x: 100, y: 50, w: 80, h: 24 } }], risk: { 1: 'input' } } }, start: 's' });
+    // Node centre (140, 62) pt is (280, 124) px in the 2x image.
+    const at = (x: number, y: number): ScreenAction => ({ kind: 'click', target: { kind: 'point', x, y }, button: 'left', count: 1 });
+    expect(await core.request('screen.classify', { sessionId: 'sess-1', snapshotId: 'snap-1', action: at(280, 124) })).toMatchObject({ targetLabel: 'Valider', risk: 'input' });
+    expect(await core.request('screen.classify', { sessionId: 'sess-1', snapshotId: 'snap-1', action: at(140, 62) })).toMatchObject({ targetLabel: null, risk: 'consequential' });
   });
 
   it('only_latest_image_kept', async () => {

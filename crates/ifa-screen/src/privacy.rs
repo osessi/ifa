@@ -15,13 +15,23 @@ use crate::Result;
 
 /// Gestionnaires de mots de passe : toujours interdits, en plus des règles
 /// de l'utilisateur.
-pub const ALWAYS_DENIED_BUNDLES: [&str; 6] = [
+/// Entries also cover their helpers and variants (`<entry>.…`); vendor
+/// prefixes are used when the vendor only ships the password manager.
+pub const ALWAYS_DENIED_BUNDLES: [&str; 11] = [
     "com.1password.1password",
     "com.agilebits.onepassword7",
     "com.bitwarden.desktop",
     "com.apple.keychainaccess",
     "com.apple.passwords",
     "com.lastpass.lastpass",
+    "org.keepassxc.keepassxc",
+    // Dashlane (com.dashlane.Dashlane, App Store com.dashlane.dashlanephonefinal).
+    "com.dashlane",
+    // Proton Pass (me.proton.pass.electron).
+    "me.proton.pass",
+    // Enpass (in.sinew.Enpass-Desktop, in.sinew.Enpass-Desktop.App).
+    "in.sinew.enpass-desktop",
+    "com.nordsec.nordpass",
 ];
 
 /// Marqueurs de navigation privée dans un titre de fenêtre (casse et accents

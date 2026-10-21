@@ -134,6 +134,24 @@ fn always_denied_password_manager_refused_even_if_not_listed() {
 }
 
 #[test]
+fn third_party_password_managers_always_denied() {
+    let r = rules();
+    for id in [
+        "org.keepassxc.keepassxc",
+        "com.dashlane.Dashlane",
+        "com.dashlane.dashlanephonefinal",
+        "me.proton.pass.electron",
+        "in.sinew.Enpass-Desktop",
+        "in.sinew.Enpass-Desktop.App",
+        "com.nordsec.nordpass",
+        "com.nordsec.nordpass.helper",
+    ] {
+        let pm = app(460, Some(id), "Vault");
+        assert_eq!(r.app_access(&pm), AppAccess::Denied, "{id}");
+    }
+}
+
+#[test]
 fn background_denied_window_masked() {
     let pm = app(500, Some("com.bitwarden.desktop"), "Bitwarden");
     let mut wins = editor_front();

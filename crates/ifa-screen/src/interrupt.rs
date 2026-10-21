@@ -180,6 +180,7 @@ impl Drop for WatchGuard {
 
 /// Fin d'une tranche de la boucle d'exécution de l'écoute (codes de
 /// `CFRunLoopRunInMode`).
+#[cfg_attr(not(target_os = "macos"), allow(dead_code))] // used by the macOS bindings only
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub(crate) enum SliceEnd {
     Finished,
@@ -190,6 +191,7 @@ pub(crate) enum SliceEnd {
 
 impl SliceEnd {
     /// Code inconnu : traité comme une boucle terminée (prudence).
+    #[cfg_attr(not(target_os = "macos"), allow(dead_code))] // used by the macOS bindings only
     pub(crate) fn from_code(code: i32) -> Self {
         match code {
             2 => Self::Stopped,
@@ -201,6 +203,7 @@ impl SliceEnd {
 }
 
 /// État de l'écoute relevé après chaque tranche.
+#[cfg_attr(not(target_os = "macos"), allow(dead_code))] // used by the macOS bindings only
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub(crate) struct WatchHealth {
     /// Arrêt demandé par le garde.
@@ -214,6 +217,7 @@ pub(crate) struct WatchHealth {
 }
 
 /// Suite de la boucle d'écoute.
+#[cfg_attr(not(target_os = "macos"), allow(dead_code))] // used by the macOS bindings only
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub(crate) enum WatchStep {
     Continue,
@@ -225,6 +229,7 @@ pub(crate) enum WatchStep {
 /// Décide de la suite après une tranche : arrêt demandé ou interruption
 /// déjà signalée → arrêt ; panique, port invalide, boucle terminée ou
 /// arrêtée sans demande → interruption par prudence puis arrêt.
+#[cfg_attr(not(target_os = "macos"), allow(dead_code))] // used by the macOS bindings only
 pub(crate) fn next_watch_step(h: WatchHealth, end: SliceEnd) -> WatchStep {
     if h.stop_requested || h.dead {
         return WatchStep::Stop;
