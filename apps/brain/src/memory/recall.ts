@@ -57,10 +57,17 @@ const STOP = new Set(
   ).split(' '),
 );
 
-/** Tokens worth searching; letters and digits only, so FTS5 syntax (`"`, `*`, `NEAR(`, `OR`…) cannot leak in. */
+const MAX_TERMS = 20;
+
+/**
+ * Tokens worth searching, longest first; letters, marks and digits only, so FTS5 syntax (`"`, `*`, `NEAR(`,
+ * `OR`…) cannot leak in. An all-caps word (« AI », « IT ») is kept even when its lower case is a stop word.
+ */
 function terms(text: string): string[] {
-  const words = text.toLowerCase().match(/[\p{L}\p{N}]+/gu) ?? [];
-  return [...new Set(words.filter((w) => w.length > 1 && !STOP.has(w)))];
+  const words = (text.normalize('NFC').match(/[\p{L}\p{M}\p{N}]+/gu) ?? []).filter(
+    (w) => w.length > 1 && (!STOP.has(w.toLowerCase()) || (w === w.toUpperCase() && /\p{Lu}/u.test(w))),
+  );
+  return [...new Set(words.map((w) => w.toLowerCase()))].sort((a, b) => b.length - a.length).slice(0, MAX_TERMS);
 }
 
 function ftsQuery(words: string[]): string {
@@ -213,7 +220,7 @@ async function search(text: string, q: RecallQuery, range: WhenRange | null, dep
     return { r, score: rrf.get(r.id)! * (0.5 + 0.5 * imp) * conf };
   });
   scored.sort((a, b) => b.score - a.score || b.r.ts - a.r.ts);
-  return { hits: hits(db, scored.slice(0, limit)), hybrid: v !== null };
+  return { hits: hits(db, scored.slice(0, limit), p), hybrid: v !== null };
 }
 
 function load(db: Db, ids: number[], p: Params): Row[] {
@@ -231,7 +238,11 @@ function listRange(db: Db, p: Params, now: number, limit: number): MemoryHit[] {
   const rows = (kind: MemoryItemKind) =>
     (
       db.raw
-        .prepare(`SELECT ${COLUMNS} FROM memory_docs d ${JOINS} WHERE d.kind = '${kind}' AND ${VISIBLE} ORDER BY d.ts DESC LIMIT ${RANGE_ROWS}`)
+        .prepare(
+          // d.ts bounds outside VISIBLE's CASE let SQLite use the ts index (episode and summary docs carry their time).
+          `SELECT ${COLUMNS} FROM memory_docs d ${JOINS} WHERE d.kind = '${kind}' AND d.ts >= :from AND d.ts < :to
+           AND ${VISIBLE} ORDER BY d.ts DESC LIMIT ${RANGE_ROWS}`,
+        )
         .all(p) as Row[]
     ).reverse();
   const imp = (r: Row) => effectiveImportance({ kind: r.kind, importance: r.importance, pinned: r.pinned === 1, at: r.at }, now);
@@ -240,22 +251,27 @@ function listRange(db: Db, p: Params, now: number, limit: number): MemoryHit[] {
   return hits(
     db,
     ordered.map((r, i) => ({ r, score: 1 / (RRF_K + i + 1) })),
+    p,
   );
 }
 
-function hits(db: Db, scored: { r: Row; score: number }[]): MemoryHit[] {
-  const sources: Partial<Record<MemoryItemKind, string>> = {
-    fact: `SELECT s.episode_id AS id FROM fact_sources s JOIN episodes x ON x.id = s.episode_id
-           WHERE s.fact_id = ? AND x.forget_at IS NULL ORDER BY x.ts DESC LIMIT ${EPISODE_IDS}`,
-    entity: `SELECT m.episode_id AS id FROM episode_entities m JOIN episodes x ON x.id = m.episode_id
-             WHERE m.entity_id = ? AND x.forget_at IS NULL ORDER BY x.ts DESC LIMIT ${EPISODE_IDS}`,
-    summary: `SELECT m.episode_id AS id FROM summary_episodes m JOIN episodes x ON x.id = m.episode_id
-              WHERE m.summary_id = ? AND x.forget_at IS NULL ORDER BY x.ts LIMIT ${EPISODE_IDS}`,
+/** Source episodes obey the same privacy filters as the hits: an id is a pointer into that episode. */
+const LIVE_SOURCE = `x.forget_at IS NULL AND (:noLocal = 0 OR x.local_only = 0) AND (:noTainted = 0 OR x.tainted = 0)`;
+
+function hits(db: Db, scored: { r: Row; score: number }[], p: Params): MemoryHit[] {
+  const sources: Partial<Record<MemoryItemKind, ReturnType<Db['raw']['prepare']>>> = {
+    fact: db.raw.prepare(`SELECT s.episode_id AS id FROM fact_sources s JOIN episodes x ON x.id = s.episode_id
+      WHERE s.fact_id = :id AND ${LIVE_SOURCE} ORDER BY x.ts DESC LIMIT ${EPISODE_IDS}`),
+    entity: db.raw.prepare(`SELECT m.episode_id AS id FROM episode_entities m JOIN episodes x ON x.id = m.episode_id
+      WHERE m.entity_id = :id AND ${LIVE_SOURCE} ORDER BY x.ts DESC LIMIT ${EPISODE_IDS}`),
+    summary: db.raw.prepare(`SELECT m.episode_id AS id FROM summary_episodes m JOIN episodes x ON x.id = m.episode_id
+      WHERE m.summary_id = :id AND ${LIVE_SOURCE} ORDER BY x.ts LIMIT ${EPISODE_IDS}`),
   };
+  const flags = { noLocal: p.noLocal, noTainted: p.noTainted };
   return scored.map(({ r, score }) => {
-    const sql = sources[r.kind];
+    const stmt = sources[r.kind];
     const episodeIds =
-      r.kind === 'episode' ? [r.refId] : sql ? (db.raw.prepare(sql).all(r.refId) as { id: string }[]).map((x) => x.id) : [];
+      r.kind === 'episode' ? [r.refId] : stmt ? (stmt.all({ ...flags, id: r.refId }) as { id: string }[]).map((x) => x.id) : [];
     return {
       kind: r.kind,
       id: r.refId,
@@ -285,7 +301,8 @@ function safely<T>(f: () => T, fallback: T): T {
 /**
  * Hybrid recall (Agumaga): exact words (FTS5) and meaning (vectors) fused by reciprocal rank, the facts of
  * the best entities added, weighted by decayed importance and fact confidence, within a time range if any.
- * A range read from the words (not given explicitly) that finds nothing is dropped and the whole query searched.
+ * A range read from the query's own words that finds nothing is dropped and the whole query searched; an explicit
+ * range (`from`/`to` or `when`) is never widened.
  */
 export async function recall(q: RecallQuery, deps: RecallDeps): Promise<RecallResult> {
   const limit = Math.min(50, Math.max(1, Math.floor(q.limit ?? 10) || 10));
@@ -297,7 +314,6 @@ export async function recall(q: RecallQuery, deps: RecallDeps): Promise<RecallRe
   } else if (q.when) {
     const r = safely(() => resolveWhen(q.when!, deps.now, deps.timeZone), null);
     range = r && { from: r.from, to: r.to };
-    inferred = true;
   } else {
     const s = safely(() => splitWhen(q.query, deps.now, deps.timeZone), { rest: q.query, range: null });
     ({ range } = s);

@@ -253,6 +253,54 @@ describe('hybrid recall', () => {
     expect(env.store.getEpisode(ep)!.lastAccessAt).toBe(NOW.getTime());
   });
 
+  it('source_ids_respect_privacy', async () => {
+    const env = setup();
+    const ama = person(env, 'Amadou');
+    const clean = episode(env, 'déjeuner tranquille', { ts: NOW.getTime() - 3 * DAY });
+    const local = episode(env, 'message WhatsApp privé', { ts: NOW.getTime() - 2 * DAY, localOnly: true });
+    const bad = episode(env, 'mail douteux reçu', { ts: NOW.getTime() - DAY, tainted: true });
+    env.store.addMentions(clean, [ama], NOW.getTime());
+    env.store.addMentions(local, [ama], NOW.getTime());
+    env.store.addMentions(bad, [ama], NOW.getTime());
+    const f = fact(env, { subject: ama, predicate: 'plays', value: 'kora', statement: 'Amadou joue de la kora', episodeId: clean });
+    env.db.raw.prepare('INSERT INTO fact_sources (fact_id, episode_id) VALUES (?, ?), (?, ?)').run(f, local, f, bad);
+    const day = Date.UTC(2026, 9, 17);
+    const sum = daySummary(env, day, 'Journée avec Amadou');
+    env.db.raw.prepare('INSERT INTO summary_episodes (summary_id, episode_id) VALUES (?, ?), (?, ?), (?, ?)').run(sum, clean, sum, local, sum, bad);
+    const sources = async (filtered: boolean) => {
+      const r = await run(env, { query: 'Amadou', ...(filtered && { excludeLocalOnly: true, excludeTainted: true }) }, null);
+      return Object.fromEntries(r.hits.map((h) => [h.kind, new Set(h.episodeIds)]));
+    };
+    const all = await sources(false);
+    for (const kind of ['entity', 'fact', 'summary']) expect(all[kind]).toEqual(new Set([clean, local, bad]));
+    const onlyClean = await sources(true);
+    for (const kind of ['entity', 'fact', 'summary']) expect(onlyClean[kind]).toEqual(new Set([clean]));
+  });
+
+  it('explicit_ranges_never_widened', async () => {
+    const env = setup();
+    const old = episode(env, 'fête du quartier', { ts: Date.UTC(2026, 1, 17) });
+    expect((await run(env, { query: 'fête', when: 'mardi' }, null)).hits).toEqual([]);
+    // A from-only range is open-ended.
+    const r = await run(env, { query: 'fête', from: Date.UTC(2026, 0, 1) }, null);
+    expect(r.range).toEqual({ from: Date.UTC(2026, 0, 1), to: Number.MAX_SAFE_INTEGER });
+    expect(ids(r.hits)).toEqual([old]);
+    expect((await run(env, { query: '', from: Date.UTC(2026, 1, 18) }, null)).hits).toEqual([]);
+    expect(ids((await run(env, { query: '', from: Date.UTC(2026, 1, 17) }, null)).hits)).toEqual([old]);
+  });
+
+  it('query_words_normalised', async () => {
+    const env = setup();
+    const ep = episode(env, 'atelier AI et IT pour les élèves');
+    // Decomposed accents (NFD) still form one word.
+    expect(ids((await run(env, { query: 'e\u0301le\u0300ves' }, null)).hits)).toEqual([ep]);
+    // All-caps « AI » / « IT » are searched although « it » is a stop word.
+    expect(ids((await run(env, { query: 'IT' }, null)).hits)).toEqual([ep]);
+    expect((await run(env, { query: 'it' }, null)).hits).toEqual([]);
+    // Many words: capped, never an error.
+    expect((await run(env, { query: Array.from({ length: 200 }, (_, i) => `mot${i}`).join(' ') }, null)).hits).toEqual([]);
+  });
+
   it('recall_latency_budget', async () => {
     const env = setup();
     const words = ['awa', 'devis', 'banque', 'garage', 'cotonou', 'marché', 'facture', 'réunion', 'projet', 'école', 'santé', 'voyage'];
