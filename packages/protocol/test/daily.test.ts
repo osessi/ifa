@@ -88,6 +88,14 @@ describe('daily protocol', () => {
     expect(p.safeParse({ text: 'Bonjour', volume: 3 }).success).toBe(false);
   });
 
+  it('voice_utterance_unverified_optional_still_strict', () => {
+    const p = methods['voice.utterance'].params;
+    expect(p.safeParse({ text: 'oui', lang: 'fr', at: 1, unverified: true }).success).toBe(true);
+    expect(p.safeParse({ text: 'oui', lang: 'fr', at: 1 }).success).toBe(true);
+    expect(p.safeParse({ text: 'oui', lang: 'fr', at: 1, unverified: 'yes' }).success).toBe(false);
+    expect(p.safeParse({ text: 'oui', lang: 'fr', at: 1, verified: false }).success).toBe(false);
+  });
+
   it('activity_spans_max_500', () => {
     const p = notifications['activity.spans'].params;
     const span = { bundleId: 'com.example.app', name: 'Example', start: 0, end: 1000 };

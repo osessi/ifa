@@ -177,6 +177,12 @@ impl From<&VoiceEvent> for VoiceEventDto {
                 lang: lang.clone(),
                 score: *score,
             },
+            // Shown like a command, with no voiceprint score.
+            VoiceEvent::UnverifiedAnswer { text, lang } => Self::Utterance {
+                text: text.clone(),
+                lang: lang.clone(),
+                score: 0.0,
+            },
             VoiceEvent::AwaitingCommand => Self::AwaitingCommand,
             VoiceEvent::StopRequested => Self::StopRequested,
             VoiceEvent::Error(message) => Self::Error {
@@ -304,6 +310,10 @@ pub struct Utterance {
     pub lang: String,
     /// Heure Unix en millisecondes.
     pub at: u64,
+    /// A short closed-set answer after Ifa's question that the voiceprint could not check: the
+    /// brain uses it only for the pending reminder's own actions.
+    #[serde(skip_serializing_if = "std::ops::Not::not")]
+    pub unverified: bool,
 }
 
 // --- moteur indisponible ----------------------------------------------------------------------
@@ -882,6 +892,13 @@ impl Inner {
                 text: text.clone(),
                 lang: lang.clone(),
                 at: now_ms(),
+                unverified: false,
+            }),
+            VoiceEvent::UnverifiedAnswer { text, lang } => (self.hooks.utterance)(Utterance {
+                text: text.clone(),
+                lang: lang.clone(),
+                at: now_ms(),
+                unverified: true,
             }),
             VoiceEvent::StopRequested => (self.hooks.stop_requested)(),
             VoiceEvent::Error(message) => log::warn!("voix : {message}"),

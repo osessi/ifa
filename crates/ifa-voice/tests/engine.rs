@@ -2971,3 +2971,73 @@ fn listen_after_ignored_when_voice_off() {
     engine.shutdown();
     assert_eq!(events.count(is_awaiting), 0);
 }
+
+/// Under 1 s of voice the voiceprint cannot vouch for the answer: only a closed-set answer
+/// passes, as `UnverifiedAnswer`; anything else short is rejected.
+fn short_answer(stt: &str, in_window: bool) -> (Events, Arc<Calls>) {
+    let (engine, events, calls, tx) = reply_engine(
+        EngineCfg::default(),
+        Fakes {
+            stt: stt.into(),
+            ..Fakes::default()
+        },
+    );
+    if in_window {
+        engine.say_then_listen("C'est fait ?");
+        assert!(events.wait_for(WAIT, is_awaiting));
+    } else {
+        assert!(events.wait_for(WAIT, is_state(VoiceState::Idle)));
+    }
+    // 0.48 s of voice, then the silence that closes the segment.
+    send_frames(&tx, &silence(5));
+    send_frames(&tx, &tone_frames(0.1, 15));
+    send_frames(&tx, &silence(20));
+    assert!(events.wait_for(WAIT, |e| is_rejected(e)
+        || matches!(e, VoiceEvent::UnverifiedAnswer { .. })
+        || is_utterance(e)));
+    std::thread::sleep(Duration::from_millis(100));
+    engine.shutdown();
+    (events, calls)
+}
+
+#[test]
+fn short_closed_set_answer_is_unverified() {
+    let (events, calls) = short_answer("Oui.", true);
+    assert!(events.all().contains(&VoiceEvent::UnverifiedAnswer {
+        text: "oui".into(),
+        lang: "fr".into(),
+    }));
+    assert!(!events.all().iter().any(is_utterance));
+    assert_eq!(calls.transcriptions(), 1);
+
+    let (events, _) = short_answer("C'est fait.", true);
+    assert!(events.all().contains(&VoiceEvent::UnverifiedAnswer {
+        text: "c'est fait".into(),
+        lang: "fr".into(),
+    }));
+}
+
+#[test]
+fn short_other_answer_is_rejected() {
+    for stt in ["Ouvre le terminal.", "Fa, stop"] {
+        let (events, _) = short_answer(stt, true);
+        assert!(events.all().iter().any(is_rejected), "{stt}");
+        assert!(
+            !events
+                .all()
+                .iter()
+                .any(|e| is_utterance(e) || matches!(e, VoiceEvent::UnverifiedAnswer { .. })),
+            "{stt}"
+        );
+    }
+}
+
+#[test]
+fn short_answer_outside_a_reply_window_is_not_taken() {
+    let (events, calls) = short_answer("Oui.", false);
+    assert!(!events
+        .all()
+        .iter()
+        .any(|e| is_utterance(e) || matches!(e, VoiceEvent::UnverifiedAnswer { .. })));
+    assert_eq!(calls.transcriptions(), 0);
+}

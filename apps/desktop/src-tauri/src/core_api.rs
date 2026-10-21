@@ -170,6 +170,8 @@ pub type UiSink = Box<dyn Fn(UiEvent, Value) + Send + Sync>;
 /// depuis la tâche de lecture du client : ne doit pas bloquer.
 pub type VoiceSink = Box<dyn Fn(&str, bool) + Send + Sync>;
 
+const RECORDING_APP_MAX: usize = 120;
+
 fn default_quiet_apps() -> Vec<String> {
     DEFAULT_QUIET_APPS.iter().map(|s| s.to_string()).collect()
 }
@@ -297,8 +299,7 @@ impl CoreApi {
     }
 
     /// Cache of the `notify.quiet_apps` setting: an array of bundle ids
-    /// (`^[A-Za-z0-9.-]{1,120}$`, the `recordingApp` bound of `system.quiet`; at most 64);
-    /// anything else → the defaults.
+    /// (`^[A-Za-z0-9.-]{1,255}$`, at most 64); anything else → the defaults.
     pub fn set_quiet_apps(&self, value: &Value) {
         let ids = value.as_array().and_then(|items| {
             (items.len() <= 64).then_some(())?;
@@ -307,7 +308,7 @@ impl CoreApi {
                 .map(|v| {
                     v.as_str()
                         .filter(|s| {
-                            (1..=120).contains(&s.len())
+                            (1..=255).contains(&s.len())
                                 && s.chars()
                                     .all(|c| c.is_ascii_alphanumeric() || ".-".contains(c))
                         })
@@ -327,9 +328,16 @@ impl CoreApi {
             .read()
             .unwrap_or_else(|e| e.into_inner())
             .clone();
-        tokio::task::spawn_blocking(move || ifa_platform::quiet_verdict(&signals.quiet(), &apps))
-            .await
-            .map_err(|_| InboundError::internal())
+        let mut q = tokio::task::spawn_blocking(move || {
+            ifa_platform::quiet_verdict(&signals.quiet(), &apps)
+        })
+        .await
+        .map_err(|_| InboundError::internal())?;
+        // `recordingApp` is at most 120 characters in the protocol (bundle ids are ASCII).
+        if let Some(app) = &mut q.recording_app {
+            app.truncate(RECORDING_APP_MAX);
+        }
+        Ok(q)
     }
 
     /// Camera, recording app or another app's microphone: keep the microphone closed after a
@@ -2937,6 +2945,7 @@ mod tests {
             mic_in_use_by_other: Some(false),
             ..ifa_platform::QuietRaw::default()
         };
+        let api_signals = signals.clone();
         let api = api_with(Arc::new(MemoryVault::new())).with_signals(signals);
         assert_eq!(
             api.request("system.quiet", json!({})).await.unwrap(),
@@ -2952,6 +2961,20 @@ mod tests {
         api.set_quiet_apps(&json!(["com.example.rec"]));
         let q = api.request("system.quiet", json!({})).await.unwrap();
         assert_eq!(q["recordingApp"], json!("com.example.rec"));
+        let long = format!("com.{}", "a".repeat(200));
+        *api_signals.raw.lock().unwrap() = ifa_platform::QuietRaw {
+            running_bundles: vec![long.clone()],
+            ..ifa_platform::QuietRaw::default()
+        };
+        api.set_quiet_apps(&json!([long]));
+        let q = api.request("system.quiet", json!({})).await.unwrap();
+        assert_eq!(q["recordingApp"], json!(long[..120]));
+        *api_signals.raw.lock().unwrap() = ifa_platform::QuietRaw {
+            camera_running: true,
+            running_bundles: vec!["com.loom.desktop".into(), "com.example.rec".into()],
+            mic_in_use_by_other: Some(false),
+            ..ifa_platform::QuietRaw::default()
+        };
         api.set_quiet_apps(&json!(["bad id!"]));
         let q = api.request("system.quiet", json!({})).await.unwrap();
         assert_eq!(q["recordingApp"], json!("com.loom.desktop"));

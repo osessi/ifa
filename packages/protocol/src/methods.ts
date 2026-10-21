@@ -146,6 +146,12 @@ export const methods = {
         text: z.string().max(MAX_UTTERANCE_CHARS),
         lang: z.string().min(1).max(16),
         at: z.number().int().nonnegative(),
+        /**
+         * A short closed-set answer (« oui », « c'est fait », « plus tard »…) given after Ifa's
+         * own question, too short for the voiceprint to check. The brain may use it only for the
+         * pending reminder's own actions, never as a command.
+         */
+        unverified: z.boolean().optional(),
       })
       .strict(),
     result: z.null(),

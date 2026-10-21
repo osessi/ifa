@@ -37,8 +37,8 @@ pub use speaker::{
 pub use stt::{Lang, Stt, Transcriber};
 pub use vad::{ProbSource, Segment, Segmenter, SegmenterCfg, Vad, VadPipeline};
 pub use wake::{
-    contains_stop, match_prefix, OwwWake, TranscriptWake, WakeDetector, WakeMatch, WakeWords,
-    WAKE_PROMPT,
+    closed_answer, contains_stop, match_prefix, OwwWake, TranscriptWake, WakeDetector, WakeMatch,
+    WakeWords, CLOSED_ANSWERS, WAKE_PROMPT,
 };
 
 /// Fréquence d'échantillonnage de toute la chaîne vocale.

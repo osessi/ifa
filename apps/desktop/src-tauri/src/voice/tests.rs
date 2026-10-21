@@ -5,7 +5,7 @@ use super::*;
 use crate::voice::output::Output;
 use ifa_voice::speaker::EMBEDDING_DIM;
 use ifa_voice::{Playback, Playing, Reference, Voiceprint};
-use serde_json::json;
+use serde_json::{json, Value};
 use std::collections::VecDeque;
 use std::sync::atomic::AtomicUsize;
 use std::time::Instant;
@@ -658,6 +658,41 @@ fn listen_after_ignored_when_voice_off() {
     std::thread::sleep(Duration::from_millis(200));
     assert!(!seen.voice().contains(&VoiceEventDto::AwaitingCommand));
     assert_eq!(backend.opens(), 0);
+    hub.shutdown();
+}
+
+/// A short closed-set answer reaches the brain marked `unverified`; a command never is.
+#[test]
+fn unverified_answer_is_marked_for_the_brain() {
+    let backend = Fake::new(MicAuth::Authorized, true, true, Some(profile()));
+    let (hub, seen) = hub(Arc::clone(&backend));
+    hub.inner.on_event(VoiceEvent::UnverifiedAnswer {
+        text: "oui".into(),
+        lang: "fr".into(),
+    });
+    hub.inner.on_event(VoiceEvent::Utterance {
+        text: "quelle heure est-il ?".into(),
+        lang: "fr".into(),
+        score: 0.9,
+    });
+    let sent: Vec<Value> = seen
+        .utterances
+        .lock()
+        .unwrap()
+        .iter()
+        .map(|u| {
+            let mut v = serde_json::to_value(u).unwrap();
+            v.as_object_mut().unwrap().remove("at");
+            v
+        })
+        .collect();
+    assert_eq!(
+        sent,
+        vec![
+            json!({ "text": "oui", "lang": "fr", "unverified": true }),
+            json!({ "text": "quelle heure est-il ?", "lang": "fr" }),
+        ]
+    );
     hub.shutdown();
 }
 

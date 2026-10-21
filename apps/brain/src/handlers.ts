@@ -178,8 +178,15 @@ export function registerHandlers(server: RpcServer, version: string, deps: Handl
   // Spoken command: audited without its text (only its length; the content belongs to the
   // memory, step 7), then handed to the agent. The answer is spoken (`legba/speech.ts`) at the end
   // of the turn (or its error, in a few words), as for a typed request.
-  server.register('voice.utterance', async ({ text, lang, at }) => {
-    appendAudit(db(), { actor: 'user', action: 'voice.utterance', payload: { length: text.length, lang, at } });
+  server.register('voice.utterance', async ({ text, lang, at, unverified }) => {
+    appendAudit(db(), {
+      actor: 'user',
+      action: 'voice.utterance',
+      payload: { length: text.length, lang, at, ...(unverified ? { unverified: true } : {}) },
+    });
+    // Not checked against the voiceprint: never a command (the pending reminder's actions take
+    // it, step 6 Task 8).
+    if (unverified) return null;
     const request = text.trim();
     if (!request) return null;
     try {

@@ -91,8 +91,9 @@
 //!
 //! [`VoiceEngine::say_then_listen`] opens the same window once its last sentence has played.
 //! With no "Ifa" segment to join, the answer is judged alone like a push-to-talk command
-//! (voiceprint, then transcription); "Fa, stop" in it gives nothing and the stop button
-//! closes it.
+//! (voiceprint, then transcription); under 1 s of voice, only a closed-set answer
+//! ([`CLOSED_ANSWERS`](crate::CLOSED_ANSWERS)) passes, as [`VoiceEvent::UnverifiedAnswer`].
+//! "Fa, stop" in it gives nothing and the stop button closes it.
 //!
 //! # Désactivations
 //!
@@ -214,6 +215,13 @@ pub enum VoiceEvent {
     },
     /// « Ifa » seul : la commande est attendue pendant [`EngineCfg::follow_up`].
     AwaitingCommand,
+    /// Under 1 s of voice in the window after Ifa's question: one of
+    /// [`CLOSED_ANSWERS`](crate::CLOSED_ANSWERS), not checked against the voiceprint (too
+    /// short). Only for the pending reminder's own actions.
+    UnverifiedAnswer {
+        text: String,
+        lang: String,
+    },
     /// « Fa, stop » entendu pendant qu'Ifa parlait : la lecture est coupée.
     StopRequested,
     Error(String),
@@ -1351,7 +1359,7 @@ impl Core {
             if let Some(follow_up) = self.follow_up.take() {
                 match follow_up.wake {
                     Some(wake) => self.finish_follow_up(wake, segment),
-                    None => self.finish_command(segment),
+                    None => self.finish_answer(segment),
                 }
                 return;
             }
@@ -1439,6 +1447,33 @@ impl Core {
             return;
         };
         self.transcribe_command(&joined, joined_score.min(score));
+        self.settle();
+    }
+
+    /// Answer in the window after Ifa's question. From 1 s of voice, a command like any other
+    /// (voiceprint, then transcription); shorter, the voiceprint cannot judge it, so only a
+    /// closed-set answer passes, as [`VoiceEvent::UnverifiedAnswer`].
+    fn finish_answer(&mut self, segment: Segment) {
+        if segment.speech_ms >= crate::MIN_ACCEPT_MS {
+            return self.finish_command(segment);
+        }
+        self.set_state(VoiceState::Transcribing);
+        match self
+            .stt
+            .transcribe(&segment.pcm, self.cfg.lang, Some(WAKE_PROMPT))
+        {
+            Ok(text) => {
+                self.last_error = None;
+                match crate::closed_answer(&text) {
+                    Some(answer) => self.emit(VoiceEvent::UnverifiedAnswer {
+                        text: answer.into(),
+                        lang: lang_code(self.cfg.lang).into(),
+                    }),
+                    None => self.emit(VoiceEvent::Rejected { score: 0.0 }),
+                }
+            }
+            Err(e) => self.report(e),
+        }
         self.settle();
     }
 
