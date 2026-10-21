@@ -1570,10 +1570,9 @@ fn engine_wake_before_speaker() {
     );
 }
 
-/// Wake-first: another voice says « Ifa », then the owner gives the command. « Ifa » was not
-/// verified on arrival, so it is judged in the follow-up: rejected, nothing transcribed.
-#[test]
-fn impostor_wake_word_then_owner_command_is_rejected() {
+/// Wake-first follow-up: `wake` then `command` (frames), the fake embedder giving another
+/// voice for attenuated audio.
+fn wake_first_follow_up(wake: &[[f32; FRAME]], command: &[[f32; FRAME]]) -> (Events, Arc<Calls>) {
     let (tx, source) = channel();
     let (engine, events, calls) = launch(
         EngineCfg::default(),
@@ -1587,15 +1586,44 @@ fn impostor_wake_word_then_owner_command_is_rejected() {
             ..Fakes::default()
         },
     );
-    // The « second voice » of the fake embedder: attenuated audio.
-    let ifa = quieter(&frames_of(&wav_pcm("owner_ifa_cmd_1.wav")[..12_800]));
-    send_frames(&tx, &ifa);
+    send_frames(&tx, wake);
     send_frames(&tx, &silence(20));
     assert!(events.wait_for(WAIT, |e| *e == VoiceEvent::AwaitingCommand));
-    send_command(&tx, "owner_ifa_cmd_2.wav");
-    assert!(events.wait_for(WAIT, is_rejected));
-    assert!(events.wait_for(WAIT, is_state(VoiceState::Idle)));
+    send_frames(&tx, command);
+    send_frames(&tx, &silence(20));
+    assert!(events.wait_for(WAIT, |e| is_utterance(e) || is_rejected(e)));
+    std::thread::sleep(Duration::from_millis(100));
     engine.shutdown();
+    (events, calls)
+}
+
+/// A short « Ifa » (under 0.75 s of voice) is not judged alone: another voice saying it before
+/// the owner's command is the owner commanding.
+#[test]
+fn short_wake_word_of_another_voice_then_owner_command_is_accepted() {
+    let ifa = quieter(&frames_of(&wav_pcm("owner_ifa_cmd_1.wav")[..12_800]));
+    let (events, calls) = wake_first_follow_up(&ifa, &frames_of(&wav_pcm("owner_ifa_cmd_2.wav")));
+    assert_eq!(events.count(is_utterance), 1, "{:?}", events.all());
+    assert_eq!(calls.transcriptions(), 1);
+}
+
+/// With at least 0.75 s of voice, the wake segment is judged alone: another voice is refused.
+#[test]
+fn long_wake_segment_of_another_voice_is_rejected() {
+    let long = quieter(&frames_of(&wav_pcm("owner_ifa_cmd_1.wav")));
+    let (events, calls) = wake_first_follow_up(&long, &frames_of(&wav_pcm("owner_ifa_cmd_2.wav")));
+    assert!(events.wait_for(WAIT, is_rejected));
+    assert_eq!(events.count(is_utterance), 0);
+    assert_eq!(calls.transcriptions(), 0);
+}
+
+/// The owner's « Ifa » cannot carry another voice's command (step 2a rule, wake-first too).
+#[test]
+fn owner_wake_word_then_other_voice_command_is_rejected() {
+    let ifa = frames_of(&wav_pcm("owner_ifa_cmd_1.wav")[..12_800]);
+    let other = quieter(&frames_of(&wav_pcm("other_ifa_cmd_2.wav")));
+    let (events, calls) = wake_first_follow_up(&ifa, &other);
+    assert!(events.wait_for(WAIT, is_rejected));
     assert_eq!(events.count(is_utterance), 0);
     assert_eq!(calls.transcriptions(), 0, "nothing transcribed");
 }

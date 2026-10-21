@@ -1454,21 +1454,25 @@ impl Core {
     /// [`EngineCfg::follow_up_floor`] jusqu'à 1 s) ; au-delà, sa voix par fenêtres de 1 s au
     /// seuil d'acceptation, ou entière au seuil que permet sa durée s'il y en a moins de 1 s.
     /// « Ifa » was judged by windows on arrival, except after a wake-first detector: then it
-    /// is judged here first, alone, like a follow-up. Audio before its speech is dropped.
+    /// is judged here first, alone, like a follow-up, if it has at least 0.75 s of voice.
+    /// Audio before its speech is dropped.
     /// Sans ce second contrôle, le « Ifa » du propriétaire dominerait l'embedding et une autre
     /// voix pourrait dicter la commande. Le tout est transcrit ensemble.
     fn finish_follow_up(&mut self, wake: Segment, verified: bool, follow_up: Segment) {
         // Nothing from before the wake word's speech is judged or transcribed.
         let wake_pcm = &wake.pcm[wake.speech_start.min(wake.pcm.len())..];
-        // « Ifa » not verified on arrival (wake-first detector): its own voice, by windows at
-        // the threshold its length allows, so another voice cannot open the window.
-        let wake_score = match verified {
-            true => Some(f32::INFINITY),
-            false => {
-                self.set_state(VoiceState::Verifying);
-                let pcm = wake_pcm.to_vec();
-                self.accept_follow_up(&Segment::whole(pcm, false))
-            }
+        // « Ifa » not verified on arrival (wake-first detector) is judged alone only with at
+        // least 0.75 s of voice: under that, voices overlap and a normal « Ifa » (0.3-0.5 s)
+        // would be refused. Skipping it is safe: what must not pass is another voice's
+        // *command*, and the command is judged alone and joined below; another voice saying
+        // « Ifa » before the owner's command is the owner commanding.
+        let long = voiced_samples(wake_pcm, self.judge_floor) >= FOLLOW_UP_MIN_SAMPLES;
+        let wake_score = if verified || !long {
+            Some(f32::INFINITY)
+        } else {
+            self.set_state(VoiceState::Verifying);
+            let pcm = wake_pcm.to_vec();
+            self.accept_follow_up(&Segment::whole(pcm, false))
         };
         let Some(wake_score) = wake_score else {
             self.settle();
