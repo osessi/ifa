@@ -49,9 +49,17 @@ export function readSourcePolicies(settings: SettingsReader): Record<string, Sou
   return policies;
 }
 
+/** A source that is a way of reading another one also obeys that one's policy (the stricter wins). */
+const POLICY_PARENT: Readonly<Record<string, string>> = { google_calendar_web: 'calendar' };
+const STRICTNESS: Readonly<Record<SourcePolicy, number>> = { online: 0, local: 1, refuse: 2 };
+
 export function sourcePolicy(settings: SettingsReader, source: string): SourcePolicy {
   const policies = readSourcePolicies(settings);
-  return Object.hasOwn(policies, source) ? policies[source]! : 'online';
+  const of = (s: string): SourcePolicy => (Object.hasOwn(policies, s) ? policies[s]! : 'online');
+  const own = of(source);
+  if (!Object.hasOwn(POLICY_PARENT, source)) return own;
+  const parent = of(POLICY_PARENT[source]!);
+  return STRICTNESS[parent] > STRICTNESS[own] ? parent : own;
 }
 
 /**

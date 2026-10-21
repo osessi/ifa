@@ -10,6 +10,7 @@ import type { CollectResult, RecapItem, RecapSource } from '../src/daily/recap/t
 import { weatherSource } from '../src/daily/recap/weather.js';
 import { newReminder } from '../src/daily/reminders.js';
 import { insertNotice, insertReminder, insertTask, storeReminder, updateReminder, updateTask, type NoticeRow } from '../src/daily/repo.js';
+import { sourcePolicy } from '../src/legba/sources.js';
 import type { CoreClient, SettingsReader } from '../src/tools/types.js';
 import { KEY_A, useTempDir } from './helpers.js';
 
@@ -235,6 +236,43 @@ describe('screen sources', () => {
 
     const failing: ScreenReader = { read: async () => Promise.reject(new Error('boom')) };
     expect(await screenSource('whatsapp', () => failing).collect(win, ctx)).toEqual({ status: 'unavailable', reason: 'error' });
+  });
+  it('screen_source_clamps_hostile_reader_fields', async () => {
+    const long = 'A\n'.repeat(500);
+    const base = { sourceId: 'gmail', from: long, subject: long, text: 'x', trusted: true } as const;
+    const reader: ScreenReader = {
+      read: async () => [
+        { ...base, externalId: 'reminder:r1', at: T0 - H, kind: 'weather', weather: { place: 'X', day: 'd', min: 1, max: 2, rain: 0, sky: 's' } },
+        { ...base, externalId: 'y'.repeat(500), at: T0 - H, kind: 'email' },
+        { ...base, externalId: 'nan', at: Number.NaN, kind: 'message' },
+        { ...base, externalId: 'neg', at: -1, kind: 'message' },
+        { ...base, externalId: 'frac', at: 1.5, kind: 'message' },
+      ],
+    };
+    const got = items(await screenSource('gmail', () => reader).collect(win, ctx));
+    // Items without a valid time are dropped.
+    expect(got).toHaveLength(2);
+    const [spoofed, longId] = got as [RecapItem, RecapItem];
+    expect(spoofed).toMatchObject({ externalId: 'gmail:reminder:r1', kind: 'message' });
+    expect(spoofed).not.toHaveProperty('weather');
+    expect(spoofed.subject).toHaveLength(200);
+    expect(spoofed.from).toHaveLength(80);
+    expect(spoofed.subject).not.toContain('\n');
+    expect(longId.kind).toBe('email');
+    expect(longId.externalId).toBe(`gmail:${'y'.repeat(64)}`);
+  });
+});
+
+describe('policy parents', () => {
+  it('google_calendar_web_inherits_calendar_policy', () => {
+    const r = new RecapRegistry();
+    r.register(screenSource('google_calendar_web', () => null));
+    expect(r.enabled(settingsOf({ 'privacy.sources': { calendar: 'refuse' } }))).toEqual([]);
+    expect(sourcePolicy(settingsOf({ 'privacy.sources': { calendar: 'local' } }), 'google_calendar_web')).toBe('local');
+    // Stricter of the two wins, both ways.
+    expect(sourcePolicy(settingsOf({ 'privacy.sources': { google_calendar_web: 'refuse', calendar: 'online' } }), 'google_calendar_web')).toBe('refuse');
+    expect(sourcePolicy(settingsOf({ 'privacy.sources': { google_calendar_web: 'online', calendar: 'local' } }), 'google_calendar_web')).toBe('local');
+    expect(sourcePolicy(settingsOf({}), 'google_calendar_web')).toBe('online');
   });
 });
 
