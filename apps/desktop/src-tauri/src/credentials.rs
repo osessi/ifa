@@ -591,10 +591,28 @@ impl ScreenApi {
     }
 
     /// The owner's answer in the bubble (`None`: refused). False if nothing waits for it.
-    pub fn answer_fill(&self, request_id: &str, value: Option<Zeroizing<String>>) -> bool {
-        lock(&self.fills)
+    /// A value is refused while the core posts synthetic input and just after
+    /// ([`ScreenApi::input_quiet`]): the request stays open. A refusal always goes through.
+    pub fn answer_fill(
+        &self,
+        request_id: &str,
+        value: Option<Zeroizing<String>>,
+    ) -> Result<bool, String> {
+        self.answer_fill_at(request_id, value, std::time::Instant::now())
+    }
+
+    pub(crate) fn answer_fill_at(
+        &self,
+        request_id: &str,
+        value: Option<Zeroizing<String>>,
+        now: std::time::Instant,
+    ) -> Result<bool, String> {
+        if value.is_some() && !self.input_quiet(now) {
+            return Err(crate::screen_api::SYNTHETIC_INPUT_ERROR.into());
+        }
+        Ok(lock(&self.fills)
             .remove(request_id)
-            .is_some_and(|(_, tx)| tx.send(value).is_ok())
+            .is_some_and(|(_, tx)| tx.send(value).is_ok()))
     }
 }
 

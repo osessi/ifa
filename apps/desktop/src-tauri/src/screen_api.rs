@@ -2515,10 +2515,14 @@ mod tests {
             let ev = h
                 .ui_event(|e| e["kind"] == "fill_request" && e["prompt"] == prompt)
                 .await;
-            assert!(h.api.screen().answer_fill(
-                ev["requestId"].as_str().unwrap(),
-                answer.map(|a| Zeroizing::new(a.to_string()))
-            ));
+            assert!(h
+                .api
+                .screen()
+                .answer_fill(
+                    ev["requestId"].as_str().unwrap(),
+                    answer.map(|a| Zeroizing::new(a.to_string()))
+                )
+                .unwrap());
             ev
         };
         let (result, ev) = tokio::join!(fill, reply);
@@ -2620,6 +2624,57 @@ mod tests {
         assert_eq!(result.unwrap(), json!({ "filled": false }));
         h.ui_event(|e| e["kind"] == "fill_closed").await;
         assert!(h.nothing_posted());
+    }
+
+    #[tokio::test]
+    async fn fill_value_refused_during_and_just_after_synthetic_input() {
+        let h = harness();
+        let session = h.start().await;
+        let obs = h.observe(&session).await;
+        let doc = node_id(&obs, "Document");
+        let params = json!({ "sessionId": session, "snapshotId": obs["snapshotId"],
+            "element": doc, "prompt": "Code ?" });
+        let code = || Some(Zeroizing::new("482913".to_string()));
+        let fill = h.call("screen.fill_from_user", params.clone());
+        let answers = async {
+            let ev = h.ui_event(|e| e["kind"] == "fill_request").await;
+            let id = ev["requestId"].as_str().unwrap();
+            let screen = h.api.screen();
+            // While the core posts events, a value is refused and the request stays open.
+            let guard = InputGuard::begin(&screen.shared);
+            let later = Instant::now() + Duration::from_secs(10);
+            assert_eq!(
+                screen.answer_fill_at(id, code(), later).unwrap_err(),
+                SYNTHETIC_INPUT_ERROR
+            );
+            drop(guard);
+            let soon = Instant::now() + Duration::from_millis(800);
+            assert_eq!(
+                screen.answer_fill_at(id, code(), soon).unwrap_err(),
+                SYNTHETIC_INPUT_ERROR
+            );
+            let quiet = Instant::now() + SYNTHETIC_INPUT_TAIL + Duration::from_millis(100);
+            assert!(screen.answer_fill_at(id, code(), quiet).unwrap());
+        };
+        let (result, ()) = tokio::join!(fill, answers);
+        assert_eq!(result.unwrap(), json!({ "filled": true }));
+
+        // A refusal always goes through, even during synthetic input.
+        let obs = h.observe(&session).await;
+        let params = json!({ "sessionId": session, "snapshotId": obs["snapshotId"],
+            "element": doc, "prompt": "Autre code ?" });
+        let fill = h.call("screen.fill_from_user", params);
+        let refuse = async {
+            let ev = h.ui_event(|e| e["prompt"] == "Autre code ?").await;
+            let _guard = InputGuard::begin(&h.api.screen().shared);
+            assert!(h
+                .api
+                .screen()
+                .answer_fill_at(ev["requestId"].as_str().unwrap(), None, Instant::now())
+                .unwrap());
+        };
+        let (result, ()) = tokio::join!(fill, refuse);
+        assert_eq!(result.unwrap(), json!({ "filled": false }));
     }
 
     #[tokio::test]

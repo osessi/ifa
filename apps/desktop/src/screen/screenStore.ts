@@ -6,6 +6,20 @@ export const SYNTHETIC_TAIL_MS = 1_000;
 /** Error of `agent_confirm` while the core posts synthetic input (the card stays). */
 export const CONFIRM_INPUT_BUSY_ERROR = 'saisie automatique en cours';
 
+/** Outcome of `screen_fill_answer`: refused during synthetic input (the request stays open), or closed. */
+export function fillReply(result: { ok: boolean } | { error: unknown }): 'input_busy' | 'closed' {
+  return 'error' in result && result.error === CONFIRM_INPUT_BUSY_ERROR ? 'input_busy' : 'closed';
+}
+
+export const STEPS_MIN = 5;
+export const STEPS_MAX = 60;
+
+/** Committed text of the max-steps field, clamped to 5..60 (`null`: not a whole number). */
+export function clampSteps(text: string): number | null {
+  const n = text.trim() === '' ? NaN : Number(text);
+  return Number.isInteger(n) ? Math.min(STEPS_MAX, Math.max(STEPS_MIN, n)) : null;
+}
+
 /** Code asked by the core in the bubble (`fill_request`). */
 export interface FillRequest {
   requestId: string;

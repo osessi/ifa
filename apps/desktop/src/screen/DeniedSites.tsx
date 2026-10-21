@@ -2,11 +2,9 @@ import { useEffect, useState } from 'react';
 import { invoke } from '@tauri-apps/api/core';
 import fr from '../i18n/fr.json';
 import { fmt } from '../i18n/format';
-import { parseDeniedHosts } from './screenStore';
+import { clampSteps, parseDeniedHosts, STEPS_MAX, STEPS_MIN } from './screenStore';
 
 const MAX_STEPS_KEY = 'screen.max_steps';
-const STEPS_MIN = 5;
-const STEPS_MAX = 60;
 const STEPS_DEFAULT = 25;
 
 /** Sites Ifa never looks at nor touches (kept by the core), and the apps always excluded. */
@@ -59,17 +57,18 @@ export function DeniedSites() {
 
 /** Maximum number of actions per screen task (the brain clamps it to 5..60 too). */
 export function MaxSteps() {
-  const [steps, setSteps] = useState(STEPS_DEFAULT);
+  const [steps, setSteps] = useState(String(STEPS_DEFAULT));
   const [failed, setFailed] = useState(false);
   useEffect(() => {
     invoke<unknown>('settings_get', { key: MAX_STEPS_KEY })
-      .then((v) => typeof v === 'number' && Number.isInteger(v) && setSteps(v))
+      .then((v) => typeof v === 'number' && Number.isInteger(v) && setSteps(String(v)))
       .catch(() => undefined);
   }, []);
-  const save = (n: number) => {
-    if (!Number.isInteger(n)) return;
-    const v = Math.min(STEPS_MAX, Math.max(STEPS_MIN, n));
-    setSteps(v);
+  // Clamped and saved only when committed (blur or Enter), never on each keystroke.
+  const commit = () => {
+    const v = clampSteps(steps);
+    if (v === null) return;
+    setSteps(String(v));
     void invoke('settings_set', { key: MAX_STEPS_KEY, value: v })
       .then(() => setFailed(false))
       .catch(() => setFailed(true));
@@ -87,7 +86,9 @@ export function MaxSteps() {
           step={1}
           value={steps}
           aria-label={fr.prefs.screen.steps.title}
-          onChange={(e) => save(e.target.valueAsNumber)}
+          onChange={(e) => setSteps(e.target.value)}
+          onBlur={commit}
+          onKeyDown={(e) => e.key === 'Enter' && commit()}
         />
         {failed && <span className="note-error">{fr.prefs.saveFailed}</span>}
       </div>

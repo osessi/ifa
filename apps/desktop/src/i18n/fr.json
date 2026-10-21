@@ -67,7 +67,8 @@
         "label": "Code à saisir",
         "send": "Envoyer",
         "refuse": "Refuser",
-        "hint": "Le code est saisi par Ifa directement dans le champ, sans passer par le modèle."
+        "hint": "Le code est saisi par Ifa directement dans le champ, sans passer par le modèle.",
+        "inputBusy": "Ifa agit à l’écran : attendez un instant, puis renvoyez le code."
       }
     }
   },

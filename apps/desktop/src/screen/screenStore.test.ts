@@ -9,6 +9,8 @@ import { approveEnabled, blockEnter, ConfirmBox } from '../agent/Bubble';
 import { bubbleVisible, confirmReply, initialAgentUi, reduceAgent, type AgentInput } from '../agent/agentStore';
 import {
   CONFIRM_INPUT_BUSY_ERROR,
+  clampSteps,
+  fillReply,
   initialScreen,
   parseDeniedHosts,
   previewFor,
@@ -111,6 +113,29 @@ describe('reduceScreen', () => {
     s = reduceAgent(s, { kind: 'screen_input', turnId: T, active: false });
     expect(s.screen.input).toBe(false);
     expect(confirmReply({ error: CONFIRM_INPUT_BUSY_ERROR })).toBe('input_busy');
+  });
+
+  it('fill_answer_refused_during_synthetic_input_keeps_the_box', () => {
+    expect(fillReply({ error: CONFIRM_INPUT_BUSY_ERROR })).toBe('input_busy');
+    expect(fillReply({ ok: true })).toBe('closed');
+    expect(fillReply({ ok: false })).toBe('closed');
+    expect(fillReply({ error: 'autre' })).toBe('closed');
+    expect(fr.bubble.screen.fill.inputBusy).toMatch(/Ifa agit à l’écran/);
+  });
+});
+
+describe('max steps field', () => {
+  it('clamps_only_a_committed_value', () => {
+    // "3" while typing "30" is not saved as 5: only the committed text is clamped.
+    expect(clampSteps('30')).toBe(30);
+    expect(clampSteps('3')).toBe(5);
+    expect(clampSteps('99')).toBe(60);
+    expect(clampSteps('')).toBeNull();
+    expect(clampSteps('2.5')).toBeNull();
+    const src = readFileSync(new URL('./DeniedSites.tsx', import.meta.url), 'utf8');
+    const field = src.slice(src.indexOf('export function MaxSteps'));
+    expect(field).toMatch(/onBlur=/);
+    expect(field).not.toMatch(/onChange=\{\(e\) => save\(/);
   });
 });
 

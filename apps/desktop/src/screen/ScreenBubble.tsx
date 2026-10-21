@@ -2,7 +2,7 @@ import { useEffect, useState, type FormEvent } from 'react';
 import { invoke } from '@tauri-apps/api/core';
 import fr from '../i18n/fr.json';
 import { fmt } from '../i18n/format';
-import { SYNTHETIC_TAIL_MS, type FillRequest, type ScreenUiState } from './screenStore';
+import { SYNTHETIC_TAIL_MS, fillReply, type FillRequest, type ScreenUiState } from './screenStore';
 
 /** True while the core posts synthetic input, and `SYNTHETIC_TAIL_MS` after. */
 export function useInputBusy(input: boolean): boolean {
@@ -19,11 +19,17 @@ export function useInputBusy(input: boolean): boolean {
 function FillBox({ fill, inputBusy }: { fill: FillRequest; inputBusy: boolean }) {
   const [value, setValue] = useState('');
   const [busy, setBusy] = useState(false);
+  const [refused, setRefused] = useState(false);
   const answer = async (v: string | null) => {
     setBusy(true);
-    setValue('');
-    // The core closes the request (`fill_closed`) whatever the outcome.
-    await invoke('screen_fill_answer', { requestId: fill.requestId, value: v }).catch(() => undefined);
+    // The core refuses a code while it posts synthetic input (the request stays open);
+    // otherwise it closes the request (`fill_closed`) whatever the outcome.
+    const reply = await invoke<boolean>('screen_fill_answer', { requestId: fill.requestId, value: v }).then(
+      (ok) => fillReply({ ok }),
+      (error: unknown) => fillReply({ error }),
+    );
+    setRefused(reply === 'input_busy');
+    if (reply !== 'input_busy') setValue('');
     setBusy(false);
   };
   const submit = (e: FormEvent) => {
@@ -49,6 +55,7 @@ function FillBox({ fill, inputBusy }: { fill: FillRequest; inputBusy: boolean })
         onChange={(e) => setValue(e.target.value)}
       />
       <p className="hint">{fr.bubble.screen.fill.hint}</p>
+      {refused && <p className="note-error">{fr.bubble.screen.fill.inputBusy}</p>}
       <div className="actions">
         <button type="button" className="btn" disabled={busy} onClick={() => void answer(null)}>
           {fr.bubble.screen.fill.refuse}

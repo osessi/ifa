@@ -545,6 +545,7 @@ fn credentials_list(
 }
 
 /// The owner's answer to a code asked in the bubble (`None`: refused), typed by the core.
+/// A value sent during synthetic input (or just after) is refused; the request stays open.
 #[tauri::command]
 fn screen_fill_answer(
     window: tauri::Window,
@@ -553,7 +554,7 @@ fn screen_fill_answer(
     value: Option<Zeroizing<String>>,
 ) -> Result<bool, String> {
     check_screen_stop_window(window.label())?;
-    Ok(core.screen().answer_fill(&request_id, value))
+    core.screen().answer_fill(&request_id, value)
 }
 
 /// Only the bubble shows the Stop button of a screen session.
