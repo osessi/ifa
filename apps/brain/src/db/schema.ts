@@ -116,13 +116,18 @@ export const entities = sqliteTable(
     lastSeenAt: integer('last_seen_at').notNull(),
     mentionCount: integer('mention_count').notNull().default(0),
     localOnly: flag('local_only'),
+    tainted: flag('tainted'),
     forgetAt: integer('forget_at'),
     accessCount: integer('access_count').notNull().default(0),
     lastAccessAt: integer('last_access_at'),
     createdAt: integer('created_at').notNull(),
     updatedAt: integer('updated_at').notNull(),
   },
-  (t) => [index('entities_kind_name_idx').on(t.kind, t.nameNorm)],
+  (t) => [
+    index('entities_kind_name_idx').on(t.kind, t.nameNorm),
+    index('entities_forget_at_idx').on(t.forgetAt),
+    index('entities_last_seen_at_idx').on(t.lastSeenAt),
+  ],
 );
 
 export const entityAliases = sqliteTable(
@@ -171,6 +176,7 @@ export const facts = sqliteTable(
     index('facts_subject_idx').on(t.subjectId, t.predicate, t.status),
     index('facts_object_idx').on(t.objectEntityId),
     index('facts_recorded_at_idx').on(t.recordedAt),
+    index('facts_forget_at_idx').on(t.forgetAt),
   ],
 );
 
@@ -217,7 +223,11 @@ export const edges = sqliteTable(
     firstAt: integer('first_at').notNull(),
     lastAt: integer('last_at').notNull(),
   },
-  (t) => [unique('edges_pair_unique').on(t.aId, t.bId, t.kind), check('edges_order_check', sql`${t.aId} < ${t.bId}`)],
+  (t) => [
+    unique('edges_pair_unique').on(t.aId, t.bId, t.kind),
+    index('edges_b_idx').on(t.bId),
+    check('edges_order_check', sql`${t.aId} < ${t.bId}`),
+  ],
 );
 
 export const summaries = sqliteTable(
@@ -225,11 +235,13 @@ export const summaries = sqliteTable(
   {
     id: text('id').primaryKey(),
     period: text('period').notNull(),
-    periodStart: integer('period_start').notNull(),
+    /** Day key `YYYY-MM-DD` of the period's first day, in the user's time zone. */
+    periodStart: text('period_start').notNull(),
     periodEnd: integer('period_end').notNull(),
     content: text('content').notNull(),
     statsJson: text('stats_json').notNull(),
     localOnly: flag('local_only'),
+    tainted: flag('tainted'),
     model: text('model'),
     stale: flag('stale'),
     suppressed: flag('suppressed'),
@@ -248,7 +260,7 @@ export const summaryEpisodes = sqliteTable(
       .notNull()
       .references(() => episodes.id, { onDelete: 'cascade' }),
   },
-  (t) => [primaryKey({ columns: [t.summaryId, t.episodeId] })],
+  (t) => [primaryKey({ columns: [t.summaryId, t.episodeId] }), index('summary_episodes_episode_idx').on(t.episodeId)],
 );
 
 export const mergeCandidates = sqliteTable(
@@ -267,7 +279,11 @@ export const mergeCandidates = sqliteTable(
     createdAt: integer('created_at').notNull(),
     resolvedAt: integer('resolved_at'),
   },
-  (t) => [unique('merge_candidates_pair_unique').on(t.entityA, t.entityB)],
+  (t) => [
+    unique('merge_candidates_pair_unique').on(t.entityA, t.entityB),
+    index('merge_candidates_b_idx').on(t.entityB),
+    check('merge_candidates_order_check', sql`${t.entityA} < ${t.entityB}`),
+  ],
 );
 
 /** Foreground app sessions from the core tracker (local-only data). */
@@ -297,5 +313,9 @@ export const memoryDocs = sqliteTable(
     tainted: flag('tainted'),
     embedState: text('embed_state').notNull().default('pending'),
   },
-  (t) => [unique('memory_docs_ref_unique').on(t.kind, t.refId), index('memory_docs_embed_state_idx').on(t.embedState)],
+  (t) => [
+    unique('memory_docs_ref_unique').on(t.kind, t.refId),
+    index('memory_docs_embed_state_idx').on(t.embedState),
+    index('memory_docs_ts_idx').on(t.ts),
+  ],
 );

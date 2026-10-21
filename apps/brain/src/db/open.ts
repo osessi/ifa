@@ -37,8 +37,9 @@ export interface Db {
 /**
  * Opens (or creates) the SQLCipher database at `path` with the 256-bit key `keyHex`.
  * An existing file is never recreated or modified when the key is wrong.
+ * `migrationsFolder` is overridden by tests only.
  */
-export function openDatabase(path: string, keyHex: string): Db {
+export function openDatabase(path: string, keyHex: string, migrationsFolder = MIGRATIONS_FOLDER): Db {
   if (!/^[0-9a-fA-F]{64}$/.test(keyHex)) throw new Error('keyHex must be 64 hex characters');
   mkdirSync(dirname(path), { recursive: true });
 
@@ -51,12 +52,15 @@ export function openDatabase(path: string, keyHex: string): Db {
     } catch {
       throw new WrongKeyError();
     }
-    // Explicit even where the build defaults them on: cascades rely on the first, forgetting on the second.
-    raw.pragma('foreign_keys = ON');
     raw.pragma('secure_delete = ON');
     sqliteVec.load(raw);
     const orm = drizzle(raw);
-    migrate(orm, { migrationsFolder: MIGRATIONS_FOLDER });
+    // The migrator runs in one transaction, where PRAGMA foreign_keys is a no-op: with keys on, a drizzle table
+    // rebuild (DROP TABLE) would cascade-delete child rows. So migrate with keys off, then verify and turn them on.
+    raw.pragma('foreign_keys = OFF');
+    migrate(orm, { migrationsFolder });
+    if ((raw.pragma('foreign_key_check') as unknown[]).length > 0) throw new Error('Migration left foreign key violations');
+    raw.pragma('foreign_keys = ON');
     return { raw, orm, path: resolve(path), close: () => void raw.close() };
   } catch (e) {
     raw.close();

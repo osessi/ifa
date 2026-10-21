@@ -21,6 +21,7 @@ CREATE TABLE `edges` (
 	CONSTRAINT "edges_order_check" CHECK("edges"."a_id" < "edges"."b_id")
 );
 --> statement-breakpoint
+CREATE INDEX `edges_b_idx` ON `edges` (`b_id`);--> statement-breakpoint
 CREATE UNIQUE INDEX `edges_pair_unique` ON `edges` (`a_id`,`b_id`,`kind`);--> statement-breakpoint
 CREATE TABLE `entities` (
 	`id` text PRIMARY KEY NOT NULL,
@@ -34,6 +35,7 @@ CREATE TABLE `entities` (
 	`last_seen_at` integer NOT NULL,
 	`mention_count` integer DEFAULT 0 NOT NULL,
 	`local_only` integer DEFAULT false NOT NULL,
+	`tainted` integer DEFAULT false NOT NULL,
 	`forget_at` integer,
 	`access_count` integer DEFAULT 0 NOT NULL,
 	`last_access_at` integer,
@@ -42,6 +44,8 @@ CREATE TABLE `entities` (
 );
 --> statement-breakpoint
 CREATE INDEX `entities_kind_name_idx` ON `entities` (`kind`,`name_norm`);--> statement-breakpoint
+CREATE INDEX `entities_forget_at_idx` ON `entities` (`forget_at`);--> statement-breakpoint
+CREATE INDEX `entities_last_seen_at_idx` ON `entities` (`last_seen_at`);--> statement-breakpoint
 CREATE TABLE `entity_aliases` (
 	`entity_id` text NOT NULL,
 	`alias` text NOT NULL,
@@ -130,6 +134,7 @@ CREATE TABLE `facts` (
 CREATE INDEX `facts_subject_idx` ON `facts` (`subject_id`,`predicate`,`status`);--> statement-breakpoint
 CREATE INDEX `facts_object_idx` ON `facts` (`object_entity_id`);--> statement-breakpoint
 CREATE INDEX `facts_recorded_at_idx` ON `facts` (`recorded_at`);--> statement-breakpoint
+CREATE INDEX `facts_forget_at_idx` ON `facts` (`forget_at`);--> statement-breakpoint
 CREATE TABLE `memory_docs` (
 	`id` integer PRIMARY KEY AUTOINCREMENT NOT NULL,
 	`kind` text NOT NULL,
@@ -142,6 +147,7 @@ CREATE TABLE `memory_docs` (
 );
 --> statement-breakpoint
 CREATE INDEX `memory_docs_embed_state_idx` ON `memory_docs` (`embed_state`);--> statement-breakpoint
+CREATE INDEX `memory_docs_ts_idx` ON `memory_docs` (`ts`);--> statement-breakpoint
 CREATE UNIQUE INDEX `memory_docs_ref_unique` ON `memory_docs` (`kind`,`ref_id`);--> statement-breakpoint
 CREATE TABLE `merge_candidates` (
 	`id` integer PRIMARY KEY AUTOINCREMENT NOT NULL,
@@ -153,18 +159,21 @@ CREATE TABLE `merge_candidates` (
 	`created_at` integer NOT NULL,
 	`resolved_at` integer,
 	FOREIGN KEY (`entity_a`) REFERENCES `entities`(`id`) ON UPDATE no action ON DELETE cascade,
-	FOREIGN KEY (`entity_b`) REFERENCES `entities`(`id`) ON UPDATE no action ON DELETE cascade
+	FOREIGN KEY (`entity_b`) REFERENCES `entities`(`id`) ON UPDATE no action ON DELETE cascade,
+	CONSTRAINT "merge_candidates_order_check" CHECK("merge_candidates"."entity_a" < "merge_candidates"."entity_b")
 );
 --> statement-breakpoint
+CREATE INDEX `merge_candidates_b_idx` ON `merge_candidates` (`entity_b`);--> statement-breakpoint
 CREATE UNIQUE INDEX `merge_candidates_pair_unique` ON `merge_candidates` (`entity_a`,`entity_b`);--> statement-breakpoint
 CREATE TABLE `summaries` (
 	`id` text PRIMARY KEY NOT NULL,
 	`period` text NOT NULL,
-	`period_start` integer NOT NULL,
+	`period_start` text NOT NULL,
 	`period_end` integer NOT NULL,
 	`content` text NOT NULL,
 	`stats_json` text NOT NULL,
 	`local_only` integer DEFAULT false NOT NULL,
+	`tainted` integer DEFAULT false NOT NULL,
 	`model` text,
 	`stale` integer DEFAULT false NOT NULL,
 	`suppressed` integer DEFAULT false NOT NULL,
@@ -179,3 +188,5 @@ CREATE TABLE `summary_episodes` (
 	FOREIGN KEY (`summary_id`) REFERENCES `summaries`(`id`) ON UPDATE no action ON DELETE cascade,
 	FOREIGN KEY (`episode_id`) REFERENCES `episodes`(`id`) ON UPDATE no action ON DELETE cascade
 );
+--> statement-breakpoint
+CREATE INDEX `summary_episodes_episode_idx` ON `summary_episodes` (`episode_id`);

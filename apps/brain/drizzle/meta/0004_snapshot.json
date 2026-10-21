@@ -1,7 +1,7 @@
 {
   "version": "6",
   "dialect": "sqlite",
-  "id": "579d7418-4c99-4f65-ae24-a6fdfb72cebc",
+  "id": "fce3aead-f4fd-45ed-b425-c4175999134c",
   "prevId": "fa471038-cb70-463b-96d3-96582eaf819f",
   "tables": {
     "activity": {
@@ -224,6 +224,13 @@
         }
       },
       "indexes": {
+        "edges_b_idx": {
+          "name": "edges_b_idx",
+          "columns": [
+            "b_id"
+          ],
+          "isUnique": false
+        },
         "edges_pair_unique": {
           "name": "edges_pair_unique",
           "columns": [
@@ -355,6 +362,14 @@
           "autoincrement": false,
           "default": false
         },
+        "tainted": {
+          "name": "tainted",
+          "type": "integer",
+          "primaryKey": false,
+          "notNull": true,
+          "autoincrement": false,
+          "default": false
+        },
         "forget_at": {
           "name": "forget_at",
           "type": "integer",
@@ -398,6 +413,20 @@
           "columns": [
             "kind",
             "name_norm"
+          ],
+          "isUnique": false
+        },
+        "entities_forget_at_idx": {
+          "name": "entities_forget_at_idx",
+          "columns": [
+            "forget_at"
+          ],
+          "isUnique": false
+        },
+        "entities_last_seen_at_idx": {
+          "name": "entities_last_seen_at_idx",
+          "columns": [
+            "last_seen_at"
           ],
           "isUnique": false
         }
@@ -1004,6 +1033,13 @@
             "recorded_at"
           ],
           "isUnique": false
+        },
+        "facts_forget_at_idx": {
+          "name": "facts_forget_at_idx",
+          "columns": [
+            "forget_at"
+          ],
+          "isUnique": false
         }
       },
       "foreignKeys": {
@@ -1109,6 +1145,13 @@
           ],
           "isUnique": false
         },
+        "memory_docs_ts_idx": {
+          "name": "memory_docs_ts_idx",
+          "columns": [
+            "ts"
+          ],
+          "isUnique": false
+        },
         "memory_docs_ref_unique": {
           "name": "memory_docs_ref_unique",
           "columns": [
@@ -1185,6 +1228,13 @@
         }
       },
       "indexes": {
+        "merge_candidates_b_idx": {
+          "name": "merge_candidates_b_idx",
+          "columns": [
+            "entity_b"
+          ],
+          "isUnique": false
+        },
         "merge_candidates_pair_unique": {
           "name": "merge_candidates_pair_unique",
           "columns": [
@@ -1224,7 +1274,12 @@
       },
       "compositePrimaryKeys": {},
       "uniqueConstraints": {},
-      "checkConstraints": {}
+      "checkConstraints": {
+        "merge_candidates_order_check": {
+          "name": "merge_candidates_order_check",
+          "value": "\"merge_candidates\".\"entity_a\" < \"merge_candidates\".\"entity_b\""
+        }
+      }
     },
     "messages": {
       "name": "messages",
@@ -1433,7 +1488,7 @@
         },
         "period_start": {
           "name": "period_start",
-          "type": "integer",
+          "type": "text",
           "primaryKey": false,
           "notNull": true,
           "autoincrement": false
@@ -1461,6 +1516,14 @@
         },
         "local_only": {
           "name": "local_only",
+          "type": "integer",
+          "primaryKey": false,
+          "notNull": true,
+          "autoincrement": false,
+          "default": false
+        },
+        "tainted": {
+          "name": "tainted",
           "type": "integer",
           "primaryKey": false,
           "notNull": true,
@@ -1531,7 +1594,15 @@
           "autoincrement": false
         }
       },
-      "indexes": {},
+      "indexes": {
+        "summary_episodes_episode_idx": {
+          "name": "summary_episodes_episode_idx",
+          "columns": [
+            "episode_id"
+          ],
+          "isUnique": false
+        }
+      },
       "foreignKeys": {
         "summary_episodes_summary_id_summaries_id_fk": {
           "name": "summary_episodes_summary_id_summaries_id_fk",
