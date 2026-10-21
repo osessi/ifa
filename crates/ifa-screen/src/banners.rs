@@ -101,28 +101,6 @@ const CODE_WORDS: [&str; 22] = [
     "jeton",
 ];
 
-/// Characters that join digit groups of one code (`123-456`, `482 913`, `48·29·13`).
-fn is_digit_joiner(c: char) -> bool {
-    c.is_whitespace()
-        || matches!(
-            c,
-            '-' | '.'
-                | '·'
-                | '/'
-                | '_'
-                | ','
-                | '‐'
-                | '‑'
-                | '‒'
-                | '–'
-                | '—'
-                | '−'
-                | '•'
-                | '∙'
-                | '・'
-        )
-}
-
 /// Text as the check sees it: invisible and format characters dropped, control characters
 /// (line breaks) turned into spaces, then NFKC (fullwidth and styled letters and digits
 /// become ASCII).
@@ -139,26 +117,51 @@ pub fn fold_text(s: &str) -> String {
 
 /// A one-time code, checked on [`fold_text`] (any Unicode digit counts, failing closed): a
 /// [`CODE_WORDS`] word and 4 digits or more in total, however split; or, with no code word, a
-/// chain of 4 to 8 digits whose groups are joined by runs of separators (`482913`,
-/// `12 -- 34 -- 56`, `1.2.3.4`).
+/// standalone run of 6 to 8 digits in groups of 3 or more joined by one space or dash
+/// (`482913`, `482 913`, `482-913`). Years, dates, times, amounts and numbers glued to
+/// letters are not runs.
 pub fn looks_like_code(s: &str) -> bool {
     let folded = fold_text(s);
     let lower = folded.to_lowercase();
     if CODE_WORDS.iter().any(|w| lower.contains(w)) {
         return folded.chars().filter(|c| c.is_numeric()).count() >= 4;
     }
-    let mut chain = 0;
-    for c in folded.chars() {
-        if c.is_numeric() {
-            chain += 1;
-        } else if chain > 0 && !is_digit_joiner(c) {
-            if (4..=8).contains(&chain) {
-                return true;
+    let chars: Vec<char> = folded.chars().collect();
+    let digit = |i: usize| chars.get(i).is_some_and(|c| c.is_numeric());
+    // A letter, or a decimal, date or time separator followed by a digit (`1234567,50`).
+    let glued = |next: Option<usize>, beyond: Option<usize>| {
+        next.and_then(|i| chars.get(i)).is_some_and(|c| {
+            c.is_alphanumeric() || (matches!(c, '.' | ',' | '/' | ':') && beyond.is_some_and(digit))
+        })
+    };
+    let mut i = 0;
+    while i < chars.len() {
+        if !digit(i) {
+            i += 1;
+            continue;
+        }
+        let start = i;
+        let mut groups = Vec::new();
+        loop {
+            let g = i;
+            while digit(i) {
+                i += 1;
             }
-            chain = 0;
+            groups.push(i - g);
+            if chars.get(i).is_some_and(|c| matches!(c, ' ' | '-')) && digit(i + 1) {
+                i += 1;
+            } else {
+                break;
+            }
+        }
+        let total: usize = groups.iter().sum();
+        let standalone =
+            !glued(start.checked_sub(1), start.checked_sub(2)) && !glued(Some(i), Some(i + 1));
+        if (6..=8).contains(&total) && groups.iter().all(|g| *g >= 3) && standalone {
+            return true;
         }
     }
-    (4..=8).contains(&chain)
+    false
 }
 
 /// True when the banner's texts, app name included, taken together look like a one-time code.

@@ -91,6 +91,10 @@ fn code_banners_dropped() {
     assert!(!looks_like_code("code 123"), "3 digits");
     assert!(!looks_like_code("Facture 482 payée"), "3 digits");
     assert!(
+        !looks_like_code("Facture 4829 payée"),
+        "no code word, 4 digits"
+    );
+    assert!(
         !looks_like_code("Appelle le 01 23 45 67 89"),
         "10 digits, no code word"
     );
@@ -131,18 +135,38 @@ fn code_banners_dropped() {
     ] {
         assert!(looks_like_code(s), "{s:?}");
     }
-    // No code word: a code-shaped chain of 4 to 8 digits, any separator runs between groups.
+    assert!(looks_like_code("code 1234"));
+    // No code word: a standalone run of 6 to 8 digits, groups split by one space or dash.
     for s in [
         "Facture 482913 payée",
         "Facture 482 913 payée",
-        "1 2 3 4 5 6",
-        "12 -- 34 -- 56",
-        "1.2.3.4",
+        "482 913",
+        "482-913",
         "G-123456",
+        "(12345678)",
     ] {
         assert!(looks_like_code(s), "{s:?}");
     }
-    assert!(!looks_like_code("Réunion à 15 h, salle 12"));
+    // Not codes: years, dates, times, amounts, numbers glued to letters, wider separators.
+    for s in [
+        "on se voit en 2026",
+        "15.10.2026",
+        "le 15/10/2026 à 15:30:00",
+        "12,50 €",
+        "1234567,50 €",
+        "1 234 567.50 €",
+        "réf AB482913",
+        "482913km",
+        "12 -- 34 -- 56",
+        "1.2.3.4",
+        "1 2 3 4 5 6",
+        "2026-10-15",
+        "15-10-2026",
+        "Appelle le 01 23 45 67 89",
+        "Réunion à 15 h, salle 12",
+    ] {
+        assert!(!looks_like_code(s), "{s:?}");
+    }
     // The code word may be in the app name.
     assert!(banner_has_code(&banner(
         "Authenticator",
