@@ -350,6 +350,22 @@ describe('forgetting', () => {
     expect(env.store.getFact(old)).toMatchObject({ status: 'superseded' });
   });
 
+  it('delayed_entity_forget_resurrects_nothing', () => {
+    const env = setup();
+    const self = env.store.ensureSelf();
+    const awa = person(env, 'Awa');
+    const kossi = person(env, 'Kossi');
+    const { id: e1 } = episode(env, 'Je vis avec Awa', { ts: NOW - 10 * DAY });
+    const { id: e2 } = episode(env, 'Je vis avec Kossi', { ts: NOW - DAY });
+    const old = fact(env, e1, self, 'Vit avec Awa', { predicate: 'lives_with', exclusive: true, object: awa });
+    const newer = fact(env, e2, self, 'Vit avec Kossi', { predicate: 'lives_with', exclusive: true, object: kossi });
+    forgetLater(env.ctx, [{ kind: 'entity', id: kossi }], 'agent');
+    env.clock.t += GRACE_MS;
+    expect(purgeDue(env.ctx)).toMatchObject({ entities: 1, facts: 1 });
+    expect(env.store.getFact(newer)).toBeNull();
+    expect(env.store.getFact(old)).toMatchObject({ status: 'superseded' });
+  });
+
   it('restore_refused_after_grace', () => {
     const env = setup();
     const { id: ep } = episode(env, 'Note');

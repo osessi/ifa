@@ -178,12 +178,15 @@ function forgetBatch(ctx: ForgetCtx, targets: ForgetTarget[], by: By): ForgetRep
         .run(f).changes;
       if (n > 0) relations.set(`${row.subject}\u0000${row.predicate}`, row);
     };
+    // An entity being forgotten later (purged target by target) counts as forgotten here too.
+    const pendingEntity = db.raw.prepare('SELECT 1 FROM entities WHERE id = ? AND forget_at IS NOT NULL');
+    const goingEntity = (id: string) => entityIds.has(id) || pendingEntity.get(id) !== undefined;
     for (const f of factIds) {
       const row = factRow.get(f) as { subject: string; object: string | null; predicate: string } | undefined;
       if (!row) continue;
       touched.add(row.subject);
       if (row.object) touched.add(row.object);
-      if (!viaEntity.has(f)) reopen(f, row);
+      if (!viaEntity.has(f) && !goingEntity(row.subject) && !(row.object && goingEntity(row.object))) reopen(f, row);
       db.raw.prepare('UPDATE facts SET superseded_by = NULL WHERE superseded_by = ?').run(f);
       report.facts += db.raw.prepare('DELETE FROM facts WHERE id = ?').run(f).changes;
       docs.push({ kind: 'fact', refId: f });
@@ -370,7 +373,7 @@ export function restoreForgotten(ctx: ForgetCtx, token: string): boolean {
 export function purgeDue(ctx: ForgetCtx): ForgetReport {
   const now = ctx.now();
   prunePending(now);
-  const targets: ForgetTarget[] = (['episode', 'fact', 'entity'] as const).flatMap((kind) =>
+  const targets: Ref[] = (['episode', 'fact', 'entity'] as const).flatMap((kind) =>
     ids(ctx.db.raw.prepare(`SELECT id FROM ${TABLE[kind]} WHERE forget_at <= ?`).all(now)).map((id) => ({ kind, id })),
   );
   const total = emptyReport();
@@ -379,7 +382,7 @@ export function purgeDue(ctx: ForgetCtx): ForgetReport {
       const r = forgetBatch(ctx, [t], 'purge');
       for (const k of Object.keys(total) as (keyof ForgetReport)[]) total[k] += r[k];
     } catch (e) {
-      if (t.kind !== 'activity') log.warn('memory purge failed:', `${t.kind}:${t.id}`, e instanceof Error ? e.name : 'error');
+      log.warn('memory purge failed:', `${t.kind}:${t.id}`, e instanceof Error ? e.name : 'error');
     }
   }
   if (targets.length > 0 || walRetry) settleFiles(ctx.db);
