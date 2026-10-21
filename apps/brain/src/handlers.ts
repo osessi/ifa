@@ -14,6 +14,7 @@ import { applyPreset } from './models/roles.js';
 import { usageSummary } from './models/usage.js';
 import { SecretStore } from './secrets/store.js';
 import { recordSessions } from './memory/activity.js';
+import type { MemoryService } from './memory/service.js';
 import { log } from './log.js';
 
 export interface BrainContext {
@@ -26,6 +27,8 @@ export interface BrainContext {
   localModels: LocalModelStore | null;
   /** Service de l'agent, créé par `brain.init`. */
   agent: AgentService | null;
+  /** The memory (owned by the agent service), created by `brain.init`. */
+  memory: MemoryService | null;
 }
 
 /** Dépendances injectables (tests : `fetch` simulé, disque simulé ; aucun réseau). */
@@ -44,7 +47,7 @@ const sameKey = (a: string, b: string): boolean =>
  * both match the first call; otherwise it fails with -32603 (the brain owns exactly one database per run).
  */
 export function registerHandlers(server: RpcServer, version: string, deps: HandlerDeps = {}): BrainContext {
-  const ctx: BrainContext = { db: null, modelsDir: null, hardware: null, localModels: null, agent: null };
+  const ctx: BrainContext = { db: null, modelsDir: null, hardware: null, localModels: null, agent: null, memory: null };
   const keys = new SecretStore(server);
   // Après l'invalidation du `SecretStore` (abonné le premier) : clients reconstruits.
   server.onNotification('secrets.changed', () => ctx.agent?.secretChanged());
@@ -104,6 +107,7 @@ export function registerHandlers(server: RpcServer, version: string, deps: Handl
     ctx.modelsDir = dir;
     ctx.hardware = hardware ?? null;
     ctx.agent = service;
+    ctx.memory = service.memory;
     server.markInitialized();
     // En arrière-plan, après la réponse : palier, modèle local (chargé s'il est résident).
     setImmediate(() => void service.start().catch(() => {}));
@@ -186,6 +190,23 @@ export function registerHandlers(server: RpcServer, version: string, deps: Handl
     presets: Object.fromEntries(PRESET_IDS.map((id) => [id, applyPreset(id)])),
   }));
   server.register('usage.summary', async ({ days }) => ({ rows: usageSummary(db(), days) }));
+
+  // Memory window (the core checks the owner's unlock first). Lists stay under the 1 MB frame.
+  const memory = (): MemoryService => {
+    if (!ctx.memory) throw new RpcError(ErrorCode.NotInitialized, 'Brain not initialized');
+    return ctx.memory;
+  };
+  server.register('memory.search', async (p) => memory().search(p));
+  server.register('memory.list', async (p) => memory().list(p));
+  server.register('memory.get', async (p) => memory().get(p));
+  server.register('memory.update', async (p) => memory().update(p));
+  server.register('memory.forget', async ({ targets }) => memory().forget(targets));
+  server.register('memory.pin', async (p) => memory().pin(p));
+  server.register('memory.merges', async () => memory().merges());
+  server.register('memory.merge', async (p) => memory().merge(p));
+  server.register('memory.export', async (p) => memory().export(p));
+  server.register('memory.graph', async (p) => memory().graph(p));
+  server.register('memory.stats', async () => memory().stats());
 
   // Spoken command: audited without its text (only its length; the content belongs to the
   // memory, step 7), then handed to the agent. The answer comes back as `voice.reply` at the end

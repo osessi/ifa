@@ -79,6 +79,7 @@ export interface BrainOptions {
   home?: string;
   createLocal?: NonNullable<HandlerDeps['agent']>['createLocal'];
   memory?: NonNullable<HandlerDeps['agent']>['memory'];
+  now?: () => Date;
 }
 
 /** Test brain factory; the brains it creates are closed after each test. */
@@ -115,6 +116,7 @@ export function brainHarness(tmp: () => string) {
         timeZone: 'Africa/Porto-Novo',
         ...(opts.createLocal ? { createLocal: opts.createLocal } : {}),
         ...(opts.memory ? { memory: opts.memory } : {}),
+        ...(opts.now ? { now: opts.now } : {}),
       },
     };
     const ctx = registerHandlers(server, '0.1.0', deps);

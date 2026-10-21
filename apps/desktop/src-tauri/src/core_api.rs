@@ -132,6 +132,8 @@ pub enum UiEvent {
     Agent,
     /// `models.local.progress` : téléchargement d'un modèle local.
     LocalModelProgress,
+    /// `memory.pressure`: storage is short (numbers only; the text comes from i18n).
+    MemoryPressure,
 }
 
 impl UiEvent {
@@ -140,6 +142,7 @@ impl UiEvent {
         match self {
             UiEvent::Agent => "agent-event",
             UiEvent::LocalModelProgress => "models-local-progress",
+            UiEvent::MemoryPressure => "memory-pressure",
         }
     }
 }
@@ -1016,6 +1019,10 @@ impl InboundHandler for CoreApi {
             // Progression d'un téléchargement : aucune donnée sensible, relayée telle quelle.
             "models.local.progress" if params.is_object() => {
                 self.forward(UiEvent::LocalModelProgress, params)
+            }
+            // Numbers only (checked by the brain's protocol): relayed as is.
+            "memory.pressure" if params.is_object() => {
+                self.forward(UiEvent::MemoryPressure, params)
             }
             // Jamais le texte dans le journal.
             "voice.reply" => match crate::voice::reply_text(&params) {
@@ -2692,6 +2699,21 @@ mod tests {
             *seen.lock().unwrap(),
             vec![("models-local-progress", progress)]
         );
+    }
+
+    #[tokio::test]
+    async fn memory_pressure_relayed_to_ui() {
+        let api = approval_api(
+            Arc::new(FakeSystem::default()),
+            RecordingBiometric::new(true),
+        );
+        let seen = emitted(&api);
+        let pressure = json!({ "state": "stalled", "reason": "disk", "freeDiskBytes": 1,
+                               "dbBytes": 2, "minFreeBytes": 3, "maxDbBytes": null });
+        api.notify("memory.pressure", pressure.clone());
+        // Numbers only, as an object: anything else is dropped.
+        api.notify("memory.pressure", json!("x"));
+        assert_eq!(*seen.lock().unwrap(), vec![("memory-pressure", pressure)]);
     }
 
     #[test]

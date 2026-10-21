@@ -364,5 +364,15 @@
       "enroll": "Ifa — Enregistrer ma voix"
     },
     "reenrollReason": "remplacer votre empreinte vocale"
+  },
+  "memory": {
+    "pressure": {
+      "disk": "Le disque est presque plein : il reste {free} de libre.",
+      "database": "La mémoire d’Ifa dépasse la taille prévue : {db} sur {max}.",
+      "critical": "Libère de la place pour qu’Ifa continue à apprendre.",
+      "condensing": "Ifa raccourcit ses plus vieux souvenirs, sans toucher à l’essentiel.",
+      "stalled": "Ifa ne peut plus libérer de place : il ne garde plus le détail des conversations, seulement l’essentiel. Libère de la place.",
+      "relieved": "Il y a de nouveau assez de place : la mémoire reprend normalement."
+    }
   }
 }

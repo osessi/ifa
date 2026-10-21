@@ -5,6 +5,7 @@ import { openDatabase, type Db } from '../src/db/open.js';
 import type { Embedder } from '../src/memory/embedding/embedder.js';
 import { recall, type RecallQuery } from '../src/memory/recall.js';
 import { MemoryStore } from '../src/memory/store.js';
+import { setSetting } from '../src/settings/store.js';
 import { VectorIndex } from '../src/memory/vectors.js';
 import { HashEmbedder } from './fakes/hashEmbedder.js';
 import { KEY_A, useTempDir } from './helpers.js';
@@ -230,6 +231,27 @@ describe('hybrid recall', () => {
     expect(all.hits.find((h) => h.id === bad)!.tainted).toBe(true);
     const online = await run(env, { query: 'zorglub', excludeLocalOnly: true, excludeTainted: true });
     expect(ids(online.hits)).toEqual([ok]);
+  });
+
+  it('local_only_follows_the_current_policy', async () => {
+    const env = setup();
+    const ep = episode(env, 'zorglub au marché');
+    const awa = person(env, 'Zorglub');
+    env.store.addMentions(ep, [awa], NOW.getTime() - DAY);
+    const f = fact(env, { subject: awa, predicate: 'lieu', value: 'marché', statement: 'Zorglub va au marché', episodeId: ep });
+    daySummary(env, NOW.getTime() - DAY, 'Journée zorglub');
+    env.db.raw.prepare('INSERT INTO summary_episodes (summary_id, episode_id) VALUES (?, ?)').run(`sum-${NOW.getTime() - DAY}`, ep);
+    await embedAll(env);
+    expect((await run(env, { query: 'zorglub marché', excludeLocalOnly: true })).hits.length).toBeGreaterThan(0);
+    // Conversations made local-only after they were stored: what came from them is local-only now.
+    setSetting(env.db, 'privacy.local_only_sources', ['whatsapp', 'conversations']);
+    expect((await run(env, { query: 'zorglub marché', excludeLocalOnly: true })).hits).toEqual([]);
+    const all = await run(env, { query: 'zorglub marché' });
+    expect(new Set(ids(all.hits))).toEqual(new Set([ep, awa, f, `sum-${NOW.getTime() - DAY}`]));
+    expect(all.hits.every((h) => h.localOnly)).toBe(true);
+    // A fact's source episode ids obey it too.
+    const hit = (await run(env, { query: 'zorglub', excludeLocalOnly: true, kinds: ['fact'] })).hits;
+    expect(hit).toEqual([]);
   });
 
   it('decay_orders_ties', async () => {

@@ -215,8 +215,8 @@ export async function extractEpisode(id: string, deps: ExtractDeps): Promise<Ext
   const extractor = `${client.online ? 'online' : 'local'}:${client.modelId}`;
   const write = db.raw.transaction(() => {
     const live = db.raw
-      .prepare('SELECT forget_at AS forgetAt, local_only AS localOnly, tainted, importance, pinned FROM episodes WHERE id = ?')
-      .get(id) as { forgetAt: number | null; localOnly: number; tainted: number; importance: number; pinned: number } | undefined;
+      .prepare('SELECT forget_at AS forgetAt, local_only AS localOnly, tainted, importance, pinned, user_edited AS userEdited FROM episodes WHERE id = ?')
+      .get(id) as { forgetAt: number | null; localOnly: number; tainted: number; importance: number; pinned: number; userEdited: number } | undefined;
     // Forgotten while the model was working: write nothing (an undo puts it back in the queue).
     if (!live || live.forgetAt !== null) return null;
     // Flags may have hardened during the call: screen with the current ones.
@@ -256,14 +256,13 @@ export async function extractEpisode(id: string, deps: ExtractDeps): Promise<Ext
       facts++;
     }
     // Conversation titles are provisional (the start of the user's words, Task 11); others were chosen.
-    if (ep.source === 'conversation' && s.title) {
+    if (ep.source === 'conversation' && s.title && live.userEdited === 0) {
       db.raw.prepare('UPDATE episodes SET title = ? WHERE id = ?').run(s.title, id);
       store.indexDoc('episode', id, `${s.title}\n${ep.content}`, ep.ts, flags);
     }
     // The model may only raise a clean episode's importance, and never over a value the user set (pinned,
-    // or changed since the episode was read). shortcut: a hand edit made before extraction started looks
-    // like the captured value; Task 17 must lock it (carried).
-    if (!flags.tainted && live.pinned === 0 && live.importance === ep.importance && out.importance > live.importance) {
+    // edited, or changed since the episode was read).
+    if (!flags.tainted && live.pinned === 0 && live.userEdited === 0 && live.importance === ep.importance && out.importance > live.importance) {
       db.raw.prepare('UPDATE episodes SET importance = ? WHERE id = ?').run(out.importance, id);
     }
     store.setExtraction(id, 'done');

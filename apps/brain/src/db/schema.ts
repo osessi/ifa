@@ -100,6 +100,8 @@ export const episodes = sqliteTable(
     content: text('content').notNull(),
     importance: real('importance').notNull(),
     pinned: flag('pinned'),
+    /** The owner set the title or importance: extraction never overwrites them. */
+    userEdited: flag('user_edited'),
     localOnly: flag('local_only'),
     tainted: flag('tainted'),
     extraction: text('extraction').notNull().default('pending'),

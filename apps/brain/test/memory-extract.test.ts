@@ -305,6 +305,12 @@ describe('memory extraction', () => {
     });
     await run(db, store, edited, env({ online: model }), clock.now);
     expect(imp(edited)).toBe(0.3);
+    // Set by the owner before extraction, to the very value captured: locked all the same, title too.
+    const locked = episode(store, 'Awa chez Sonatel');
+    db.raw.prepare("UPDATE episodes SET importance = 0.4, title = 'Mon titre', user_edited = 1 WHERE id = ?").run(locked);
+    await run(db, store, locked, env({ online: cloud(save(high)) }), clock.now);
+    expect(imp(locked)).toBe(0.4);
+    expect(store.getEpisode(locked)!.title).toBe('Mon titre');
   });
 
   it('routing_refused_waits_and_audits', async () => {

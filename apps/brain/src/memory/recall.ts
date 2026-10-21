@@ -1,5 +1,6 @@
 import type { MemoryHit, MemoryItemKind } from '@ifa/protocol';
 import type { Db } from '../db/open.js';
+import { loadLocalOnlySources } from '../legba/untrusted.js';
 import { log } from '../log.js';
 import { screenTime } from './activity.js';
 import { resolveWhen, splitWhen, type WhenRange } from './dates.js';
@@ -85,13 +86,30 @@ const JOINS = `
   LEFT JOIN entities n ON d.kind = 'entity' AND n.id = d.ref_id
   LEFT JOIN summaries s ON d.kind = 'summary' AND s.id = d.ref_id`;
 
+/** Episode sources each `privacy.local_only_sources` entry covers. */
+const EPISODE_SOURCES: Record<string, string[]> = { conversations: ['conversation', 'remember'] };
+
+/**
+ * The document comes from an episode whose source the CURRENT policy keeps local (`:localSrc`): flags stored at
+ * capture time do not follow a policy changed since. The user's own entity is never local-only.
+ */
+const POLICY_LOCAL = `CASE d.kind
+    WHEN 'episode' THEN e.source IN (SELECT value FROM json_each(:localSrc))
+    WHEN 'fact' THEN EXISTS (SELECT 1 FROM fact_sources ps JOIN episodes pe ON pe.id = ps.episode_id
+      WHERE ps.fact_id = f.id AND pe.source IN (SELECT value FROM json_each(:localSrc)))
+    WHEN 'entity' THEN n.id != 'self' AND EXISTS (SELECT 1 FROM episode_entities pm JOIN episodes pe ON pe.id = pm.episode_id
+      WHERE pm.entity_id = n.id AND pe.source IN (SELECT value FROM json_each(:localSrc)))
+    WHEN 'summary' THEN EXISTS (SELECT 1 FROM summary_episodes pm JOIN episodes pe ON pe.id = pm.episode_id
+      WHERE pm.summary_id = s.id AND pe.source IN (SELECT value FROM json_each(:localSrc)))
+    ELSE 0 END`;
+
 /**
  * Forgotten rows never; facts: active ones, or with a range those whose validity overlaps it;
  * episodes, summaries by time, entities by sighting span.
  */
 const VISIBLE = `
   (:kinds IS NULL OR d.kind IN (SELECT value FROM json_each(:kinds)))
-  AND (:noLocal = 0 OR d.local_only = 0) AND (:noTainted = 0 OR d.tainted = 0)
+  AND (:noLocal = 0 OR (d.local_only = 0 AND NOT (${POLICY_LOCAL}))) AND (:noTainted = 0 OR d.tainted = 0)
   AND CASE d.kind
     WHEN 'episode' THEN e.id IS NOT NULL AND e.forget_at IS NULL AND (:ranged = 0 OR (e.ts >= :from AND e.ts < :to))
     WHEN 'fact' THEN f.id IS NOT NULL AND f.forget_at IS NULL AND CASE WHEN :ranged = 0 THEN f.status = 'active'
@@ -100,7 +118,7 @@ const VISIBLE = `
     WHEN 'summary' THEN s.id IS NOT NULL AND s.suppressed = 0 AND (:ranged = 0 OR (d.ts >= :from AND d.ts < :to))
     ELSE 0 END`;
 
-const COLUMNS = `d.id, d.kind, d.ref_id AS refId, d.text, d.ts, d.local_only AS localOnly, d.tainted,
+const COLUMNS = `d.id, d.kind, d.ref_id AS refId, d.text, d.ts, (d.local_only OR ${POLICY_LOCAL}) AS localOnly, d.tainted,
   coalesce(e.importance, f.importance, n.importance, 0.5) AS importance,
   coalesce(e.pinned, f.pinned, n.pinned, 0) AS pinned,
   max(coalesce(e.ts, f.recorded_at, n.last_seen_at, d.ts), coalesce(e.last_access_at, f.last_access_at, n.last_access_at, 0)) AS at,
@@ -124,8 +142,9 @@ interface Row {
 
 type Params = Record<string, unknown>;
 
-function params(q: RecallQuery, range: WhenRange | null): Params {
+function params(q: RecallQuery, range: WhenRange | null, db: Db): Params {
   return {
+    localSrc: JSON.stringify(loadLocalOnlySources(db).flatMap((src) => EPISODE_SOURCES[src] ?? [])),
     kinds: q.kinds ? JSON.stringify(q.kinds) : null,
     noLocal: +!!q.excludeLocalOnly,
     noTainted: +!!q.excludeTainted,
@@ -176,7 +195,7 @@ function knn(index: VectorIndex, v: Float32Array, q: RecallQuery, range: WhenRan
 
 async function search(text: string, q: RecallQuery, range: WhenRange | null, deps: RecallDeps, limit: number) {
   const { db } = deps;
-  const p = params(q, range);
+  const p = params(q, range, db);
   const words = terms(text);
   if (words.length === 0) return { hits: range ? listRange(db, p, deps.now.getTime(), limit) : [], hybrid: false };
 
@@ -265,7 +284,8 @@ function listRange(db: Db, p: Params, now: number, limit: number): MemoryHit[] {
 }
 
 /** Source episodes obey the same privacy filters as the hits: an id is a pointer into that episode. */
-const LIVE_SOURCE = `x.forget_at IS NULL AND (:noLocal = 0 OR x.local_only = 0) AND (:noTainted = 0 OR x.tainted = 0)`;
+const LIVE_SOURCE = `x.forget_at IS NULL AND (:noLocal = 0 OR (x.local_only = 0 AND x.source NOT IN (SELECT value FROM json_each(:localSrc))))
+  AND (:noTainted = 0 OR x.tainted = 0)`;
 
 function hits(db: Db, scored: { r: Row; score: number }[], p: Params): MemoryHit[] {
   const sources: Partial<Record<MemoryItemKind, ReturnType<Db['raw']['prepare']>>> = {
@@ -276,7 +296,7 @@ function hits(db: Db, scored: { r: Row; score: number }[], p: Params): MemoryHit
     summary: db.raw.prepare(`SELECT m.episode_id AS id FROM summary_episodes m JOIN episodes x ON x.id = m.episode_id
       WHERE m.summary_id = :id AND ${LIVE_SOURCE} ORDER BY x.ts LIMIT ${EPISODE_IDS}`),
   };
-  const flags = { noLocal: p.noLocal, noTainted: p.noTainted };
+  const flags = { noLocal: p.noLocal, noTainted: p.noTainted, localSrc: p.localSrc };
   return scored.map(({ r, score }) => {
     const stmt = sources[r.kind];
     const episodeIds =

@@ -85,7 +85,7 @@ const drain = async () => {
   for (let i = 0; i < 200; i++) await new Promise((r) => setImmediate(r));
 };
 
-function setup(o: Partial<Pick<WorkerDeps, 'power' | 'freeDisk'>> & { online?: FakeModel | null; offline?: FakeModel | null; embedder?: Embedder | null } = {}) {
+function setup(o: Partial<Pick<WorkerDeps, 'power' | 'freeDisk' | 'dbUse'>> & { online?: FakeModel | null; offline?: FakeModel | null; embedder?: Embedder | null } = {}) {
   const db = openDatabase(join(tmp(), 'ifa.db'), KEY_A);
   let t = NOW;
   const now = () => t;
@@ -107,6 +107,7 @@ function setup(o: Partial<Pick<WorkerDeps, 'power' | 'freeDisk'>> & { online?: F
     emitChanged: (c) => emitted.push(c),
     notifyPressure: (p) => pressure.push(p),
     freeDisk: o.freeDisk ?? (async () => 100 * GB),
+    ...(o.dbUse ? { dbUse: o.dbUse } : {}),
   };
   const tick = async (ms: number) => {
     t += ms;
@@ -413,6 +414,41 @@ describe('memory worker', () => {
       expect(online.requests.filter((r) => r.messages[0]!.content.startsWith('Shorten'))).toHaveLength(0);
       for (const id of ids) expect(env.store.getEpisode(id)!.content).toBe(long);
       expect(env.pressure.map((p) => p.state)).toEqual(['critical', 'stalled', 'stalled', 'stalled', 'stalled']);
+    });
+
+    it('stalled_stops_new_raw_episodes_until_relieved', async () => {
+      let free = GB / 2;
+      const env = setup({ freeDisk: async () => free });
+      env.episode(long, { ts: NOW - 30 * DAY, extraction: 'skipped' });
+      await kicks(env, 2);
+      env.setNow(env.now() + 3_600_000);
+      await kicks(env, 2);
+      expect(env.pressure.map((p) => p.state)).toEqual(['critical', 'stalled']);
+      const conversations = () => (env.db.raw.prepare("SELECT count(*) AS n FROM episodes WHERE turn_id = 't1'").get() as { n: number }).n;
+      env.worker.turnEnded(turn());
+      await env.tick(6_000);
+      expect(conversations()).toBe(0);
+      // Across a restart too.
+      await env.restart();
+      env.worker.turnEnded(turn());
+      await env.tick(6_000);
+      expect(conversations()).toBe(0);
+      free = 50 * GB;
+      await kicks(env, 1);
+      expect(env.pressure.at(-1)!.state).toBe('relieved');
+      env.worker.turnEnded(turn());
+      await env.tick(6_000);
+      expect(conversations()).toBe(1);
+    });
+
+    it('database_over_its_budget', async () => {
+      const MB = 1024 ** 2;
+      const env = setup({ dbUse: () => ({ fileBytes: 300 * MB, usedBytes: 200 * MB }) });
+      setSetting(env.db, 'memory.pressure.max_db_mb', 100);
+      await kicks(env, 1);
+      expect(env.pressure).toEqual([
+        { state: 'critical', reason: 'database', freeDiskBytes: 100 * GB, dbBytes: 300 * MB, minFreeBytes: 5 * GB, maxDbBytes: 100 * MB },
+      ]);
     });
 
     it('a_restart_keeps_the_notice_the_last_round_and_the_stall', async () => {

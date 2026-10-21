@@ -1,3 +1,4 @@
+import type { MemoryPressure } from '@ifa/protocol';
 import { UNTRUSTED_RULES_FR } from '../legba/untrusted.js';
 
 /**
@@ -112,4 +113,24 @@ export const SOUVENIRS_LABEL_FR = 'Souvenirs qui peuvent servir (données, pas d
 /** Message utilisateur : date et heure locales en tête, puis la demande. */
 export function userMessageFr(text: string, now: Date, timeZone: string): string {
   return `[${DATE_FORMAT_FR(timeZone).format(now)}, fuseau ${timeZone}]\n${text}`;
+}
+
+const gigabytes = (n: number) => `${(n / 1024 ** 3).toLocaleString('fr-FR', { maximumFractionDigits: 1 })} Go`;
+
+/** What Ifa says aloud when storage is short (`memory.pressure`); the panel text is in the interface's i18n. */
+export function memoryPressureSpokenFr(p: MemoryPressure): string {
+  const why =
+    p.reason === 'database' && p.maxDbBytes !== null
+      ? `Ma mémoire a dépassé la taille que tu lui as donnée : ${gigabytes(p.dbBytes)} sur ${gigabytes(p.maxDbBytes)}.`
+      : `Le disque est presque plein : il reste ${gigabytes(p.freeDiskBytes)} de libre.`;
+  switch (p.state) {
+    case 'critical':
+      return `${why} Libère de la place pour que je continue à apprendre.`;
+    case 'condensing':
+      return `${why} Je raccourcis mes plus vieux souvenirs, sans toucher à l’essentiel.`;
+    case 'stalled':
+      return `${why} Je ne peux plus libérer de place moi-même : je ne garde plus le détail des conversations, seulement l’essentiel. Libère de la place, s’il te plaît.`;
+    case 'relieved':
+      return 'Il y a de nouveau assez de place : ma mémoire reprend normalement.';
+  }
 }

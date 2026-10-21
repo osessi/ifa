@@ -196,7 +196,8 @@ describe('memory tools', () => {
     cloud.enqueue(callTools({ name: 'memory_forget', args: { target: 'last' } }), say('Oublié.'));
     const second = await h.run('oublie ça', { conversationId: first.conversationId });
     expect(second.tools).toEqual([expect.objectContaining({ name: 'memory_forget', status: 'ok' })]);
-    expect(ofKind(h, 'confirm')).toEqual([expect.objectContaining({ tool: 'memory_forget' })]);
+    // The owner is told which exchange goes.
+    expect(ofKind(h, 'confirm')).toEqual([expect.objectContaining({ tool: 'memory_forget', summary: `Oublier le dernier échange : « Awa adore le ${MARK} »` })]);
     expect((await recall({ query: MARK }, recallDeps(h))).hits).toEqual([]);
     expect(h.kicks).toContain('forget');
     // The forget turn itself is not remembered.

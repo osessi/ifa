@@ -58,7 +58,7 @@ export interface ToolSpec<I = unknown, O = unknown> {
   /** Défaut 15 000 ms. */
   timeoutMs?: number;
   /** Français, pour la bulle. */
-  summarize(input: I): string;
+  summarize(input: I, ctx?: { conversationId: string }): string;
   /** A refusal decided before Legba's gate, so the owner is never asked to approve a call that would be refused. */
   precheck?(input: I, ctx: { turnId: string; taint: TaintFlags }): ToolError | null;
   run(input: I, ctx: ToolCtx): Promise<O>;

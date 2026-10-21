@@ -609,7 +609,7 @@ export async function runTurn(turn: Turn, deps: LoopDeps): Promise<TurnResult> {
     // Memory bookkeeping must never change the tool path: a failing summary falls back to the tool name.
     let summary: string;
     try {
-      summary = spec.summarize(input);
+      summary = spec.summarize(input, { conversationId: conv.id });
     } catch {
       summary = spec.name;
     }
@@ -634,7 +634,7 @@ export async function runTurn(turn: Turn, deps: LoopDeps): Promise<TurnResult> {
     }
 
     const decision = await gate(
-      { turnId: turn.turnId, callId, spec, input, trigger: turn.trigger, tainted: taint.tainted },
+      { turnId: turn.turnId, callId, spec, input, trigger: turn.trigger, tainted: taint.tainted, summary },
       { db, policy: loadPolicy(db, deps.home), broker: deps.broker, core: deps.core, signal },
     );
     if (decision.verdict !== 'run' || signal.aborted) {

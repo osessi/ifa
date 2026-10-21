@@ -1,0 +1,239 @@
+import { statSync } from 'node:fs';
+import {
+  ErrorCode,
+  type EntityRecord,
+  type ForgetReport,
+  type ForgetTarget,
+  type MemoryChanged,
+  type MemoryGraphParams,
+  type MemoryItemKind,
+  type MemoryListParams,
+  type MemoryPressure,
+  type MemorySearchParams,
+  type MemoryStats,
+  type MemoryUpdateParams,
+  type MergeCandidate,
+} from '@ifa/protocol';
+import { memoryPressureSpokenFr } from '../agent/prompts.fr.js';
+import type { Db } from '../db/open.js';
+import { RpcError, type RpcServer } from '../rpc/server.js';
+import { getSetting } from '../settings/store.js';
+import type { SettingsReader, ToolMemory } from '../tools/types.js';
+import { autoRecall, type AutoRecallBlock, type AutoRecallTarget } from './autoRecall.js';
+import type { Embedder } from './embedding/embedder.js';
+import { mergeEntities, pendingMerges, rejectMerge } from './entities.js';
+import { exportMemory, type ExportCounts } from './export.js';
+import { forgetNow } from './forget.js';
+import { projectGraph } from './graph.js';
+import type { MemoryModelEnv } from './models.js';
+import { recall } from './recall.js';
+import { getRecord, listRecords, pinRecord, readRecord, updateRecord } from './records.js';
+import { MemoryStore } from './store.js';
+import { VectorIndex } from './vectors.js';
+import { MemoryWorker, type WorkerDeps } from './worker.js';
+
+export interface MemoryServiceOptions {
+  db: Db;
+  server: Pick<RpcServer, 'notify'>;
+  /** The embedder of the moment (it can change or go away); `null`: words only. */
+  embedderFor: () => Embedder | null;
+  env: MemoryModelEnv;
+  settings: SettingsReader;
+  power: WorkerDeps['power'];
+  now?: () => number;
+  timeZone?: string;
+}
+
+/** Graph node id of an item; facts are edges, known by their own id. */
+const nodeId = (kind: MemoryItemKind, id: string) => (kind === 'fact' ? id : `${kind}:${id}`);
+const notFound = () => new RpcError(ErrorCode.InvalidParams, 'unknown memory item');
+
+/**
+ * The memory as the rest of the brain sees it: the agent's tools and automatic recall, the `memory.*` methods of
+ * the memory window, and the background worker (Zangbeto). Every write tells the core (`memory.changed`); storage
+ * pressure is told to the core and said aloud (`memory.pressure`, `voice.reply`).
+ */
+export class MemoryService implements ToolMemory {
+  readonly db: Db;
+  readonly index: VectorIndex;
+  readonly worker: MemoryWorker;
+  private readonly now: () => number;
+  private readonly timeZone: string;
+
+  constructor(private readonly o: MemoryServiceOptions) {
+    this.db = o.db;
+    this.index = new VectorIndex(o.db);
+    this.now = o.now ?? Date.now;
+    this.timeZone = o.timeZone ?? Intl.DateTimeFormat().resolvedOptions().timeZone;
+    const store = new MemoryStore(o.db, this.now);
+    this.worker = new MemoryWorker({
+      db: o.db,
+      store,
+      index: this.index,
+      // Read at each pass: the embedder can change with the settings or the hardware.
+      get embedder() {
+        return o.embedderFor();
+      },
+      env: o.env,
+      settings: o.settings,
+      power: o.power,
+      now: this.now,
+      timeZone: this.timeZone,
+      emitChanged: (c) => this.changed(c),
+      notifyPressure: (p) => this.notifyPressure(p),
+    });
+  }
+
+  start(): void {
+    this.worker.start();
+  }
+
+  stop(): Promise<void> {
+    return this.worker.stop();
+  }
+
+  embedder(): Embedder | null {
+    return this.o.embedderFor();
+  }
+
+  kick(reason: Parameters<MemoryWorker['kick']>[0]): void {
+    this.worker.kick(reason);
+  }
+
+  autoRecall(text: string, target: AutoRecallTarget): Promise<AutoRecallBlock | null> {
+    return autoRecall(text, target, {
+      db: this.db,
+      index: this.index,
+      embedder: this.embedder(),
+      settings: this.o.settings,
+      now: new Date(this.now()),
+      timeZone: this.timeZone,
+    });
+  }
+
+  /** The owner's search in the memory window: everything, local-only and untrusted included; no access counted. */
+  async search(p: MemorySearchParams) {
+    const res = await recall(
+      {
+        query: p.query,
+        ...(p.from !== undefined ? { from: p.from } : {}),
+        ...(p.to !== undefined ? { to: p.to } : {}),
+        ...(p.when !== undefined ? { when: p.when } : {}),
+        ...(p.kinds ? { kinds: p.kinds } : {}),
+        ...(p.limit !== undefined ? { limit: p.limit } : {}),
+      },
+      { db: this.db, index: this.index, embedder: this.embedder(), now: new Date(this.now()), timeZone: this.timeZone },
+    );
+    return { hits: res.hits, range: res.range && { from: res.range.from, to: res.range.to }, mode: res.mode };
+  }
+
+  list(p: MemoryListParams) {
+    return listRecords(this.db, p, this.now());
+  }
+
+  get(p: { kind: MemoryItemKind; id: string }) {
+    const r = getRecord(this.db, p.kind, p.id, this.now());
+    if (!r) throw notFound();
+    return r;
+  }
+
+  update(p: MemoryUpdateParams): { ok: true } {
+    updateRecord(this.db, p, this.now());
+    // The changed text is embedded again.
+    this.kick('episode');
+    this.changed({ kinds: [p.kind], upserted: [nodeId(p.kind, p.id)], deleted: [], full: false });
+    return { ok: true };
+  }
+
+  /** The owner's forget in the memory window: immediate, for good. */
+  forget(targets: ForgetTarget[]): ForgetReport {
+    const report = forgetNow({ db: this.db, index: this.index, now: this.now }, targets, 'user');
+    this.kick('forget');
+    const items = targets.filter((t): t is Extract<ForgetTarget, { id: string }> => t.kind !== 'activity');
+    const kinds = [...new Set(items.map((t) => t.kind))];
+    // What went with the targets (facts resting on them, summaries) is not listed: a full refresh.
+    const cascaded = report.episodes + report.facts + report.entities + report.summaries > items.length;
+    this.changed({ kinds, upserted: [], deleted: items.map((t) => nodeId(t.kind, t.id)), full: cascaded });
+    return report;
+  }
+
+  pin(p: { kind: MemoryItemKind; id: string; pinned: boolean }): { ok: boolean } {
+    const ok = pinRecord(this.db, p);
+    if (ok) this.changed({ kinds: [p.kind], upserted: [nodeId(p.kind, p.id)], deleted: [], full: false });
+    return { ok };
+  }
+
+  merges(): { candidates: MergeCandidate[] } {
+    const now = this.now();
+    const candidates: MergeCandidate[] = [];
+    for (const m of pendingMerges(this.db)) {
+      const a = readRecord(this.db, 'entity', m.a, now) as EntityRecord | null;
+      const b = readRecord(this.db, 'entity', m.b, now) as EntityRecord | null;
+      if (a && b) candidates.push({ id: m.id, a, b, score: m.score, reason: m.reason });
+    }
+    return { candidates };
+  }
+
+  /** The owner's decision on a suggested merge; `keep` defaults to `a`. */
+  merge(p: { candidateId: number; decision: 'merge' | 'reject'; keep?: 'a' | 'b' }): { ok: boolean } {
+    if (p.decision === 'reject') return { ok: rejectMerge(this.db, p.candidateId) };
+    const c = this.db.raw
+      .prepare("SELECT entity_a AS a, entity_b AS b FROM merge_candidates WHERE id = ? AND status = 'pending'")
+      .get(p.candidateId) as { a: string; b: string } | undefined;
+    if (!c) return { ok: false };
+    const [keep, drop] = p.keep === 'b' ? [c.b, c.a] : [c.a, c.b];
+    try {
+      mergeEntities(this.db, keep, drop, 'user');
+    } catch {
+      // One side is gone (forgotten meanwhile).
+      return { ok: false };
+    }
+    this.changed({ kinds: ['entity', 'fact'], upserted: [], deleted: [], full: true });
+    return { ok: true };
+  }
+
+  export(p: { path: string; includeActivity: boolean }): { counts: ExportCounts } {
+    return { counts: exportMemory(this.db, p.path, { includeActivity: p.includeActivity }, this.now()) };
+  }
+
+  graph(p: MemoryGraphParams) {
+    return projectGraph(this.db, p, this.now());
+  }
+
+  stats(): MemoryStats {
+    const n = (sql: string) => (this.db.raw.prepare(sql).get() as { n: number }).n;
+    const embedder = this.embedder();
+    const state = embedder?.state() ?? 'absent';
+    const model = this.index.model();
+    const history = getSetting(this.db, 'memory.storage_history');
+    return {
+      episodes: n('SELECT count(*) AS n FROM episodes WHERE forget_at IS NULL'),
+      facts: n('SELECT count(*) AS n FROM facts WHERE forget_at IS NULL'),
+      entities: n('SELECT count(*) AS n FROM entities WHERE forget_at IS NULL'),
+      summaries: n("SELECT count(*) AS n FROM summaries WHERE suppressed = 0 AND content != ''"),
+      pendingExtraction: n("SELECT count(*) AS n FROM episodes WHERE extraction = 'pending' AND forget_at IS NULL"),
+      waitingLocal: n("SELECT count(*) AS n FROM episodes WHERE extraction = 'waiting_local' AND forget_at IS NULL"),
+      documents: n('SELECT count(*) AS n FROM memory_docs'),
+      vectors: model ? this.index.count() : 0,
+      embeddingModel: embedder?.modelId ?? null,
+      embeddingState: state,
+      mode: embedder && state !== 'absent' && model?.id === embedder.modelId ? 'hybrid' : 'fts_only',
+      dbBytes: statSync(this.db.path).size,
+      storageHistory: (Array.isArray(history) ? history : [])
+        .filter((h): h is { day: string; bytes: number } => typeof h?.day === 'string' && /^\d{4}-\d{2}-\d{2}$/.test(h.day) && Number.isInteger(h?.bytes) && h.bytes >= 0)
+        .slice(-90),
+    };
+  }
+
+  /** Storage is short: the core shows it (numbers only), and Ifa says it unless voice replies are off. */
+  notifyPressure(p: MemoryPressure): void {
+    this.o.server.notify('memory.pressure', p);
+    if (this.o.settings.get('agent.reply_voice') !== false) this.o.server.notify('voice.reply', { text: memoryPressureSpokenFr(p) });
+  }
+
+  private changed(c: MemoryChanged): void {
+    // The protocol caps the id lists: past them, a full refresh.
+    const full = c.full || c.upserted.length > 500 || c.deleted.length > 500;
+    this.o.server.notify('memory.changed', full ? { ...c, upserted: c.upserted.slice(0, 500), deleted: c.deleted.slice(0, 500), full } : c);
+  }
+}

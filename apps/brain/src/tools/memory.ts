@@ -226,8 +226,13 @@ function memoryForgetTool(deps: ToolDeps, memory: ToolMemory, found: Found): Too
     output: 'trusted',
     redactArgs: true,
     input: forgetInput,
-    summarize: (i) => {
-      if (i.target === 'last') return 'Oublier le dernier échange';
+    summarize: (i, ctx) => {
+      if (i.target === 'last') {
+        // The exchange that would go, named; without the conversation (or nothing found), the bare action.
+        const [first] = ctx ? lastTargets(ctx.conversationId, deps.now().getTime()) : [];
+        const what = first && first.kind !== 'activity' ? describe('episode', first.id) : null;
+        return what ? `Oublier le dernier échange : « ${what} »` : 'Oublier le dernier échange';
+      }
       const what = describe(i.kind!, i.id!);
       return what ? `Oublier : ${what}` : 'Oublier ce souvenir';
     },

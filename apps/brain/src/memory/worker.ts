@@ -45,6 +45,8 @@ export interface WorkerDeps {
   notifyPressure: (p: MemoryPressure) => void;
   /** Free bytes on the database's volume (tests); default `statfs`. */
   freeDisk?: () => Promise<number>;
+  /** Database file size and bytes in use (tests: a database over its budget); default from the file and its pages. */
+  dbUse?: () => { fileBytes: number; usedBytes: number };
 }
 
 type TimerName = 'summary' | 'purge' | 'kick' | 'resume' | 'battery';
@@ -142,6 +144,8 @@ export class MemoryWorker implements MemoryHooks {
       setImmediate(() => {
         try {
           const { db } = this.deps;
+          // No space can be freed: new raw episodes wait until the owner frees some (facts and summaries go on).
+          if (this.rawPaused()) return;
           if (captureTurn(this.deps.store, t, { settings: this.deps.settings, localOnlySources: loadLocalOnlySources(db) })) this.kick('episode');
         } catch (e) {
           log.warn('memory capture failed:', errName(e));
@@ -151,6 +155,12 @@ export class MemoryWorker implements MemoryHooks {
       this.busy = false;
       if (this.wanted) this.requestPass();
     });
+  }
+
+  /** Condensing stalled under pressure: raw conversation episodes are not written. */
+  rawPaused(): boolean {
+    this.ensurePressure();
+    return this.pressure?.stalled === true;
   }
 
   async stop(): Promise<void> {
@@ -395,6 +405,7 @@ export class MemoryWorker implements MemoryHooks {
   }
 
   private dbUse(): { fileBytes: number; usedBytes: number } {
+    if (this.deps.dbUse) return this.deps.dbUse();
     const { raw, path } = this.deps.db;
     const page = Number(raw.pragma('page_size', { simple: true }));
     const pages = Number(raw.pragma('page_count', { simple: true }));
@@ -424,6 +435,12 @@ export class MemoryWorker implements MemoryHooks {
       }
     }
     return statSync(path).size;
+  }
+
+  private ensurePressure(): void {
+    if (this.pressure !== undefined) return;
+    const saved = this.loadPressure();
+    this.pressure = saved && { ...saved, round: null };
   }
 
   private loadPressure(): PressureState | null {
@@ -491,10 +508,7 @@ export class MemoryWorker implements MemoryHooks {
       });
     const today = dayKey(now(), timeZone);
 
-    if (this.pressure === undefined) {
-      const saved = this.loadPressure();
-      this.pressure = saved && { ...saved, round: null };
-    }
+    this.ensurePressure();
     if (!disk && !database) {
       if (this.pressure) {
         this.pressure = null;

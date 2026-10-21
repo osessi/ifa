@@ -19,6 +19,8 @@ export interface GateCall<I = unknown> {
   input: I;
   trigger: 'text' | 'voice' | 'shortcut';
   tainted: boolean;
+  /** The call's summary as the loop built it (with the conversation); default `spec.summarize(input)`. */
+  summary?: string;
 }
 
 export interface GateDeps {
@@ -118,7 +120,7 @@ export async function gate<I>(call: GateCall<I>, deps: GateDeps): Promise<GateRe
         {
           turnId: call.turnId,
           tool: spec.name,
-          summary: spec.summarize(input),
+          summary: call.summary ?? spec.summarize(input),
           risk,
           untrusted: call.tainted,
           ...(action ? { action } : {}),
