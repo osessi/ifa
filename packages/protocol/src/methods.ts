@@ -55,7 +55,13 @@ export const methods = {
   },
   'agent.confirm': {
     // `approval` : jeton émis par le cœur au clic, pour une action protégée.
-    params: z.object({ requestId: z.string(), approved: z.boolean(), approval: z.string().min(1).max(128).optional() }),
+    // `via`: how the owner answered (default `click`); `voice`: the core heard a verified « oui » / « non ».
+    params: z.object({
+      requestId: z.string(),
+      approved: z.boolean(),
+      approval: z.string().min(1).max(128).optional(),
+      via: z.enum(['click', 'voice']).optional(),
+    }),
     result: z.object({ ok: z.boolean() }),
   },
   'agent.cancel': {

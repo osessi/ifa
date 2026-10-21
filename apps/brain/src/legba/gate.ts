@@ -72,7 +72,7 @@ export async function gate<I>(call: GateCall<I>, deps: GateDeps): Promise<GateRe
   const cancelled = resolved === 'cancelled';
   const apps = cancelled ? undefined : resolved;
   const decision = decide(spec, input, { tainted: call.tainted, apps }, deps.policy);
-  const audit = (extra: { outcome?: DecisionOutcome; reason?: 'denied_tool' | 'denied_target' | 'no_approval_action' }) =>
+  const audit = (extra: { outcome?: DecisionOutcome; reason?: 'denied_tool' | 'denied_target' | 'no_approval_action'; via?: 'voice' }) =>
     auditDecision(deps.db, {
       turnId: call.turnId,
       callId: call.callId,
@@ -126,20 +126,22 @@ export async function gate<I>(call: GateCall<I>, deps: GateDeps): Promise<GateRe
         undefined,
         deps.signal,
       );
+      // A spoken answer is audited as such (the core decided it, as for a click).
+      const via = answer.via ? { via: answer.via } : {};
       if (answer.outcome !== 'approved') {
-        audit({ outcome: answer.outcome });
+        audit({ outcome: answer.outcome, ...via });
         return { verdict: 'refused' };
       }
       if (!action) {
-        audit({ outcome: 'approved' });
+        audit({ outcome: 'approved', ...via });
         return { verdict: 'run' };
       }
       // Action protégée : sans jeton du cœur, l'appel serait refusé par lui de toute façon.
       if (!answer.approval) {
-        audit({ outcome: 'error' });
+        audit({ outcome: 'error', ...via });
         return { verdict: 'refused' };
       }
-      audit({ outcome: 'approved' });
+      audit({ outcome: 'approved', ...via });
       return { verdict: 'run', approval: answer.approval };
     }
     case 'biometric': {

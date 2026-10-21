@@ -53,6 +53,9 @@ pub struct CoreApi {
     hardware: Arc<dyn HardwareProbe>,
     approvals: Approvals,
     confirms: Confirms,
+    /// Setting `tasks.voice_confirm`: off (also until the stored setting is read), every card
+    /// is click-only.
+    voice_confirm: std::sync::atomic::AtomicBool,
     /// Applications interdites, tenues par le cœur dans son propre fichier.
     denied_apps: RwLock<DeniedApps>,
     denied_apps_file: Option<PathBuf>,
@@ -277,6 +280,7 @@ impl CoreApi {
             hardware,
             approvals: Approvals::new(),
             confirms: Confirms::default(),
+            voice_confirm: std::sync::atomic::AtomicBool::new(false),
             denied_apps: RwLock::new(DeniedApps::NotLoaded),
             denied_apps_file: None,
             custom_providers: RwLock::new(CustomProviders::NotLoaded),
@@ -593,6 +597,17 @@ impl CoreApi {
         }
     }
 
+    /// Kind of `token` if it approves exactly `digest` (consumed).
+    #[cfg(test)]
+    pub(crate) fn consume_approval(
+        &self,
+        token: &str,
+        digest: crate::approvals::ActionDigest,
+    ) -> Option<Kind> {
+        self.approvals
+            .consume_kind(token, digest, Accept::AnyApproval)
+    }
+
     #[cfg(test)]
     fn approvals_len(&self) -> usize {
         self.approvals.len()
@@ -637,7 +652,10 @@ impl CoreApi {
         ev.remove("subject");
         // The brain may only raise click-only (never lower it); stored with the approval.
         let brain_click_only = ev.remove("clickOnly") == Some(Value::Bool(true));
+        // Whether a spoken answer may close the card: the core's alone.
+        ev.remove("voice");
         let mut send = None;
+        let mut act_risk = None;
         match ev.get("kind").and_then(Value::as_str) {
             // Core-only events: never relayed from the brain.
             Some("confirm_preview" | "fill_request" | "fill_closed" | "screen_input") => return,
@@ -674,6 +692,7 @@ impl CoreApi {
                                 let d = self.screen.describe_act(a.params, false)?;
                                 preview = d.preview;
                                 send = d.send;
+                                act_risk = Some(d.risk);
                                 // The core's risk, not the brain's.
                                 ev.insert("risk".into(), json!(confirm_risk(d.risk)));
                                 Ok(d.described)
@@ -717,13 +736,23 @@ impl CoreApi {
                     || send
                         .as_ref()
                         .is_some_and(|c: &crate::screen_api::SendCard| !c.complete);
+                // A spoken « oui » only for a whole send card (send, post, submit, Enter in a
+                // field) whose risk is not financial: Touch ID stays required there.
+                let voice_ok = !click_only
+                    && send.is_some()
+                    && act_risk == Some(ifa_screen::ActionRisk::Consequential)
+                    && self.voice_confirm_enabled();
+                ev.insert("voice".into(), json!(voice_ok));
                 if let Some(Value::Object(fields)) = send.map(|c| c.fields) {
                     ev.extend(fields);
                 }
-                if !self
-                    .confirms
-                    .register(&request_id, digest, click_only, Instant::now())
-                {
+                if !self.confirms.register(
+                    &request_id,
+                    digest,
+                    click_only,
+                    voice_ok,
+                    Instant::now(),
+                ) {
                     log::warn!("confirmation ignorée : identifiant déjà en attente");
                     return;
                 }
@@ -784,6 +813,44 @@ impl CoreApi {
         approved: bool,
         now: Instant,
     ) -> Result<Value, String> {
+        self.answer_confirm_as(request_id, approved, now, Kind::Click)
+    }
+
+    /// Setting `tasks.voice_confirm`, set by the interface.
+    pub fn set_voice_confirm(&self, on: bool) {
+        self.voice_confirm
+            .store(on, std::sync::atomic::Ordering::Relaxed);
+    }
+
+    pub fn voice_confirm_enabled(&self) -> bool {
+        self.voice_confirm
+            .load(std::sync::atomic::Ordering::Relaxed)
+    }
+
+    /// Like a click, for the owner's verified spoken answer (`crate::voice_confirm::route`
+    /// checks the card first): token `Kind::Voice`, `via: 'voice'` for the brain.
+    pub(crate) fn answer_confirm_voice(
+        &self,
+        request_id: &str,
+        approved: bool,
+        now: Instant,
+    ) -> Result<Value, String> {
+        let mut answer = self.answer_confirm_as(request_id, approved, now, Kind::Voice)?;
+        answer["via"] = json!("voice");
+        Ok(answer)
+    }
+
+    fn answer_confirm_as(
+        &self,
+        request_id: &str,
+        approved: bool,
+        now: Instant,
+        kind: Kind,
+    ) -> Result<Value, String> {
+        // Voice approvals off: the card is the click's alone.
+        if kind == Kind::Voice && !self.voice_confirm_enabled() {
+            return Err("confirmation par clic seulement".into());
+        }
         // Synthetic events could reach the bubble: only a refusal goes through meanwhile
         // (the card stays).
         if approved && !self.screen.input_quiet(now) {
@@ -791,16 +858,17 @@ impl CoreApi {
         }
         let digest = self
             .confirms
-            .take(request_id, approved, now)
+            .take_as(request_id, approved, kind == Kind::Voice, now)
             .map_err(|e| match e {
                 protected::AnswerError::Unknown => "demande inconnue".to_string(),
                 protected::AnswerError::Expired => "demande expirée".to_string(),
                 // Texte reconnu par la bulle (`CONFIRM_TOO_FAST_ERROR`) : la carte reste.
                 protected::AnswerError::TooFast => "réponse trop rapide".to_string(),
+                protected::AnswerError::NotVoice => "confirmation par clic seulement".to_string(),
             })?;
         let mut answer = json!({ "requestId": request_id, "approved": approved });
         if let (true, Some(digest)) = (approved, digest) {
-            answer["approval"] = json!(self.approvals.issue(digest, Kind::Click, APPROVAL_TTL));
+            answer["approval"] = json!(self.approvals.issue(digest, kind, APPROVAL_TTL));
         }
         Ok(answer)
     }
@@ -994,6 +1062,8 @@ impl CoreApi {
                         blocking(move || sys.move_item(&from, &to)).await?;
                         Ok(ok())
                     }
+                    // Voice tokens only cover send cards: never a move.
+                    Kind::Voice => Err(InboundError::new(APPROVAL_REQUIRED, "approbation requise")),
                     Kind::Click | Kind::Biometric => {
                         let identity = (item.dev, item.ino);
                         // Emplacement final, calculé avant le déplacement comme `move_item` le

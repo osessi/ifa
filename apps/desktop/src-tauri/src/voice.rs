@@ -302,8 +302,9 @@ pub struct Hooks {
     /// Émet un événement vers l'interface.
     pub emit_voice: Box<dyn Fn(VoiceEventDto) + Send + Sync>,
     pub emit_enroll: Box<dyn Fn(EnrollEvent) + Send + Sync>,
-    /// Commande du propriétaire, à transmettre au cerveau (`voice.utterance`).
-    pub utterance: Box<dyn Fn(Utterance) + Send + Sync>,
+    /// Commande du propriétaire, à transmettre au cerveau (`voice.utterance`). True when the
+    /// core answered an open card with it instead: it is then not shown as a command.
+    pub utterance: Box<dyn Fn(Utterance) -> bool + Send + Sync>,
     /// Première écoute prête avec une voix enregistrée : le salut est à décider (réglage).
     pub ready_to_greet: Box<dyn Fn() + Send + Sync>,
     /// "Fa, stop" heard (speech is already cut): the agent's turn is to be cancelled.
@@ -317,6 +318,9 @@ pub struct Utterance {
     pub lang: String,
     /// Heure Unix en millisecondes.
     pub at: u64,
+    /// The same command, for the core's spoken answer to a card (never sent to the brain).
+    #[serde(skip)]
+    pub verified: crate::voice_confirm::VerifiedUtterance,
 }
 
 // --- moteur indisponible ----------------------------------------------------------------------
@@ -900,11 +904,19 @@ impl Inner {
                     (self.hooks.ready_to_greet)();
                 }
             }
-            VoiceEvent::Utterance { text, lang, .. } => (self.hooks.utterance)(Utterance {
-                text: text.clone(),
-                lang: lang.clone(),
-                at: now_ms(),
-            }),
+            VoiceEvent::Utterance { text, lang, .. } => {
+                // Emitted only after the wake word and the voiceprint check (step 2).
+                let verified = crate::voice_confirm::VerifiedUtterance::from_engine(text);
+                let u = Utterance {
+                    text: text.clone(),
+                    lang: lang.clone(),
+                    at: now_ms(),
+                    verified,
+                };
+                if (self.hooks.utterance)(u) {
+                    return;
+                }
+            }
             VoiceEvent::StopRequested => (self.hooks.stop_requested)(),
             VoiceEvent::Error(message) => log::warn!("voix : {message}"),
             VoiceEvent::Rejected { score } => log::debug!("voix refusée (score {score:.2})"),

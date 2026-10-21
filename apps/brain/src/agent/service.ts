@@ -226,8 +226,8 @@ export class AgentService {
   }
 
   /** Réponse à une demande de confirmation ; `approval` : jeton émis par le cœur au clic. */
-  confirm(requestId: string, approved: boolean, approval?: string): boolean {
-    return this.broker.answer(requestId, approved, approval);
+  confirm(requestId: string, approved: boolean, approval?: string, via?: 'click' | 'voice'): boolean {
+    return this.broker.answer(requestId, approved, approval, via);
   }
 
   /** The core interrupted a screen session (owner's mouse, Stop): its task stops at once. */

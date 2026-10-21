@@ -44,8 +44,22 @@ pub fn create_hub(app: &AppHandle, backend: Arc<dyn Backend>) -> VoiceHub {
             }),
             utterance: Box::new(move |u| {
                 let app = utterance.clone();
+                let core = app.state::<Arc<CoreApi>>().inner().clone();
+                // « Ifa, oui » / « Ifa, non » on the open card: the core answers it, as a click.
+                let now = std::time::Instant::now();
+                if let Some(routed) = crate::voice_confirm::route(&u.verified, &core, now) {
+                    if let crate::voice_confirm::Routed::Answered(params) = routed {
+                        tauri::async_runtime::spawn(async move {
+                            let supervisor = app.state::<Supervisor>();
+                            if let Err(e) = supervisor.call("agent.confirm", params).await {
+                                log::warn!("spoken answer not sent to the brain: {e}");
+                            }
+                        });
+                    }
+                    return true;
+                }
                 // A new spoken request of the owner (see `agent_ask`).
-                app.state::<Arc<CoreApi>>().screen().owner_request();
+                core.screen().owner_request();
                 tauri::async_runtime::spawn(async move {
                     let supervisor = app.state::<Supervisor>();
                     // Jamais le texte dans le journal.
@@ -53,6 +67,7 @@ pub fn create_hub(app: &AppHandle, backend: Arc<dyn Backend>) -> VoiceHub {
                         log::warn!("commande vocale non transmise au cerveau : {e}");
                     }
                 });
+                false
             }),
             ready_to_greet: Box::new(move || {
                 tauri::async_runtime::spawn(greet_when_allowed(greet.clone()));

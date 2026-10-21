@@ -166,8 +166,8 @@ export function registerHandlers(server: RpcServer, version: string, deps: Handl
       throw e;
     }
   });
-  server.register('agent.confirm', async ({ requestId, approved, approval }) => ({
-    ok: agent().confirm(requestId, approved, approval),
+  server.register('agent.confirm', async ({ requestId, approved, approval, via }) => ({
+    ok: agent().confirm(requestId, approved, approval, via),
   }));
   server.register('agent.cancel', async ({ turnId }) => {
     agent().cancel(turnId);

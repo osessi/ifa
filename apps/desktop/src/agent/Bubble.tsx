@@ -249,6 +249,7 @@ export function SendDetails({ card }: { card: ConfirmCard }) {
       {omitted > 0 && <p className="note">{fmt(t.omitted, { count: String(omitted) })}</p>}
       {unlogged && <p className="note">{t.unlogged}</p>}
       {partial && <p className="note">{t.clickOnly}</p>}
+      {card.voice === true && <p className="note">{t.voiceHint}</p>}
     </div>
   );
 }

@@ -13,6 +13,7 @@ pub mod endpoints;
 pub mod protected;
 pub mod screen_api;
 pub mod voice;
+pub mod voice_confirm;
 pub mod window;
 
 use std::path::{Path, PathBuf};
@@ -116,6 +117,7 @@ async fn settings_get(supervisor: State<'_, Supervisor>, key: String) -> Result<
 #[tauri::command]
 async fn settings_set(
     window: tauri::Window,
+    core: State<'_, Arc<core_api::CoreApi>>,
     supervisor: State<'_, Supervisor>,
     key: String,
     value: Value,
@@ -125,8 +127,34 @@ async fn settings_set(
     supervisor
         .call("settings.set", json!({ "key": key, "value": value }))
         .await
-        .map(|_| ())
-        .map_err(|e| e.to_string())
+        .map_err(|e| e.to_string())?;
+    if key == VOICE_CONFIRM_KEY {
+        core.set_voice_confirm(value.as_bool() == Some(true));
+    }
+    Ok(())
+}
+
+/// Spoken « oui » on send cards (step 5 Task 9); the core holds a copy, off until read.
+const VOICE_CONFIRM_KEY: &str = "tasks.voice_confirm";
+
+/// Stored `tasks.voice_confirm`: on when never set (the default), otherwise only `true`.
+fn voice_confirm_stored(value: &Value) -> bool {
+    matches!(value, Value::Null | Value::Bool(true))
+}
+
+/// Once the brain is ready: the core loads the stored voice-approval setting (until then, and
+/// if the read fails, every card is click-only).
+async fn sync_voice_confirm(app: tauri::AppHandle) {
+    let supervisor = app.state::<Supervisor>();
+    match supervisor
+        .call("settings.get", json!({ "key": VOICE_CONFIRM_KEY }))
+        .await
+    {
+        Ok(r) => app
+            .state::<Arc<core_api::CoreApi>>()
+            .set_voice_confirm(voice_confirm_stored(r.get("value").unwrap_or(&Value::Null))),
+        Err(e) => log::warn!("voice approval setting not read: {e}"),
+    }
 }
 
 /// Réglage des applications interdites : tenu par le cœur, modifiable seulement par
@@ -695,6 +723,7 @@ pub fn run() {
                     if matches!(status, BrainStatus::Ready)
                         && !autostart_synced.swap(true, Ordering::SeqCst)
                     {
+                        tauri::async_runtime::spawn(sync_voice_confirm(handle.clone()));
                         tauri::async_runtime::spawn(sync_autostart(handle.clone()));
                         tauri::async_runtime::spawn(agent::sync_on_ready(handle.clone()));
                         tauri::async_runtime::spawn(voice_cmd::apply_voice_settings(
@@ -829,6 +858,15 @@ mod tests {
     #[test]
     fn autostart_defaults_to_true_on_first_launch() {
         assert!(resolve_autostart(None));
+    }
+
+    #[test]
+    fn voice_confirm_on_by_default_and_only_when_true() {
+        assert!(voice_confirm_stored(&Value::Null));
+        assert!(voice_confirm_stored(&json!(true)));
+        for v in [json!(false), json!("true"), json!(1)] {
+            assert!(!voice_confirm_stored(&v), "{v}");
+        }
     }
 
     #[test]

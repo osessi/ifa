@@ -95,6 +95,7 @@ export function auditDecision(
     decision: DecisionKind;
     outcome?: DecisionOutcome;
     reason?: 'denied_tool' | 'denied_target' | 'no_approval_action';
+    via?: 'voice';
     trigger: string;
     tainted: boolean;
     input: unknown;

@@ -191,6 +191,9 @@ struct PendingConfirm {
     /// The card could not show everything it approves (a typed text cut or not kept): only a
     /// click approves it, never a spoken « oui ».
     click_only: bool,
+    /// A verified spoken answer may close it (step 5 Task 9: a whole send card, risk not
+    /// financial, voice approvals on).
+    voice_ok: bool,
     registered_at: Instant,
     deadline: Instant,
 }
@@ -208,6 +211,8 @@ pub enum AnswerError {
     Expired,
     /// Approbation arrivée avant `MIN_APPROVE_DELAY` : la demande reste en attente.
     TooFast,
+    /// A spoken answer to a card that is not voice-eligible: the request stays pending.
+    NotVoice,
 }
 
 impl Confirms {
@@ -217,6 +222,7 @@ impl Confirms {
         request_id: &str,
         digest: Option<ActionDigest>,
         click_only: bool,
+        voice_ok: bool,
         now: Instant,
     ) -> bool {
         let mut pending = self.pending.lock().unwrap_or_else(|e| e.into_inner());
@@ -229,6 +235,7 @@ impl Confirms {
             PendingConfirm {
                 digest,
                 click_only,
+                voice_ok: voice_ok && !click_only,
                 registered_at: now,
                 deadline: now + CONFIRM_WINDOW,
             },
@@ -241,6 +248,16 @@ impl Confirms {
     pub fn is_click_only(&self, request_id: &str) -> bool {
         let pending = self.pending.lock().unwrap_or_else(|e| e.into_inner());
         pending.get(request_id).is_some_and(|p| p.click_only)
+    }
+
+    /// Requests still open at `now`: `(request_id, shown_at, voice_ok)`.
+    pub fn open(&self, now: Instant) -> Vec<(String, Instant, bool)> {
+        let pending = self.pending.lock().unwrap_or_else(|e| e.into_inner());
+        pending
+            .iter()
+            .filter(|(_, p)| p.deadline > now)
+            .map(|(id, p)| (id.clone(), p.registered_at, p.voice_ok))
+            .collect()
     }
 
     /// Le cerveau a clos la demande (réponse, expiration, annulation).
@@ -257,11 +274,26 @@ impl Confirms {
         approved: bool,
         now: Instant,
     ) -> Result<Option<ActionDigest>, AnswerError> {
+        self.take_as(request_id, approved, false, now)
+    }
+
+    /// [`Self::take`]; `voice`: a spoken answer, refused (request kept) unless the card is
+    /// voice-eligible.
+    pub fn take_as(
+        &self,
+        request_id: &str,
+        approved: bool,
+        voice: bool,
+        now: Instant,
+    ) -> Result<Option<ActionDigest>, AnswerError> {
         let mut pending = self.pending.lock().unwrap_or_else(|e| e.into_inner());
         let p = pending.get(request_id).ok_or(AnswerError::Unknown)?;
         if p.deadline <= now {
             pending.remove(request_id);
             return Err(AnswerError::Expired);
+        }
+        if voice && !p.voice_ok {
+            return Err(AnswerError::NotVoice);
         }
         if approved && now.saturating_duration_since(p.registered_at) < MIN_APPROVE_DELAY {
             return Err(AnswerError::TooFast);
@@ -314,17 +346,17 @@ mod tests {
         let c = Confirms::default();
         let now = Instant::now();
         let later = now + MIN_APPROVE_DELAY;
-        assert!(c.register("r1", Some([1; 32]), false, now));
-        assert!(!c.register("r1", None, false, now));
+        assert!(c.register("r1", Some([1; 32]), false, false, now));
+        assert!(!c.register("r1", None, false, false, now));
         assert_eq!(c.take("r1", true, later), Ok(Some([1; 32])));
         assert_eq!(c.take("r1", true, later), Err(AnswerError::Unknown));
-        assert!(c.register("r2", None, false, now));
+        assert!(c.register("r2", None, false, false, now));
         assert_eq!(
             c.take("r2", true, now + CONFIRM_WINDOW),
             Err(AnswerError::Expired)
         );
         assert_eq!(c.take("r2", false, now), Err(AnswerError::Unknown));
-        assert!(c.register("r3", None, false, now));
+        assert!(c.register("r3", None, false, false, now));
         c.close("r3");
         assert_eq!(c.take("r3", false, now), Err(AnswerError::Unknown));
     }
@@ -333,7 +365,7 @@ mod tests {
     fn approval_before_min_delay_is_refused_and_request_stays_pending() {
         let c = Confirms::default();
         let now = Instant::now();
-        assert!(c.register("r1", Some([2; 32]), false, now));
+        assert!(c.register("r1", Some([2; 32]), false, false, now));
         assert_eq!(
             c.take("r1", true, now + Duration::from_millis(100)),
             Err(AnswerError::TooFast)
@@ -348,7 +380,7 @@ mod tests {
             Ok(Some([2; 32]))
         );
         // Un refus passe tout de suite.
-        assert!(c.register("r2", Some([3; 32]), false, now));
+        assert!(c.register("r2", Some([3; 32]), false, false, now));
         assert_eq!(
             c.take("r2", false, now + Duration::from_millis(50)),
             Ok(Some([3; 32]))

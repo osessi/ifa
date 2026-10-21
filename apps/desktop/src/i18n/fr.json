@@ -64,7 +64,8 @@
         "pending": "Texte à taper",
         "omitted": "+{count} textes précédents non affichés",
         "cut": "(texte tronqué, {chars} caractères)",
-        "clickOnly": "Tout n’est pas affiché : confirmez par un clic, pas à la voix."
+        "clickOnly": "Tout n’est pas affiché : confirmez par un clic, pas à la voix.",
+        "voiceHint": "Dites « Ifa, oui » pour confirmer ou « Ifa, non » pour annuler."
       }
     },
     "undo": {

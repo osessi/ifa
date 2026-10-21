@@ -1693,7 +1693,7 @@ fn preview(image: &PreparedImage, points: &[Point]) -> Option<Value> {
 }
 
 #[cfg(test)]
-mod tests {
+pub(crate) mod tests {
     use std::sync::Mutex as StdMutex;
     use std::time::{Duration, Instant};
 
@@ -1722,19 +1722,19 @@ mod tests {
     /// Called by the backends factory, between the rules check and the session install.
     type Hook = Arc<StdMutex<Option<Box<dyn Fn() + Send>>>>;
 
-    struct Harness {
-        api: CoreApi,
+    pub(crate) struct Harness {
+        pub(crate) api: CoreApi,
         hook: Hook,
-        screen: Arc<FakeScreen>,
+        pub(crate) screen: Arc<FakeScreen>,
         bio: Arc<FakeBio>,
-        ui: Arc<StdMutex<Vec<Value>>>,
+        pub(crate) ui: Arc<StdMutex<Vec<Value>>>,
         brain: Arc<StdMutex<Vec<(&'static str, Value)>>>,
         _dir: tempfile::TempDir,
     }
 
     /// Core with a simulated screen, empty denied lists (files absent) and Touch ID that
     /// accepts.
-    fn harness() -> Harness {
+    pub(crate) fn harness() -> Harness {
         harness_with(|dir| (dir.join("apps.json"), dir.join("sites.json")))
     }
 
@@ -1809,7 +1809,7 @@ mod tests {
             self.api.request(method, params).await
         }
 
-        async fn start(&self) -> String {
+        pub(crate) async fn start(&self) -> String {
             self.start_turn("t1").await.unwrap()
         }
 
@@ -1837,7 +1837,7 @@ mod tests {
             false
         }
 
-        async fn observe(&self, session: &str) -> Value {
+        pub(crate) async fn observe(&self, session: &str) -> Value {
             self.call(
                 "screen.observe",
                 json!({ "sessionId": session, "image": true, "ax": true }),
@@ -1857,7 +1857,7 @@ mod tests {
             answer["approval"].as_str().unwrap().to_string()
         }
 
-        fn relabel_send(&self, title: &str) {
+        pub(crate) fn relabel_send(&self, title: &str) {
             self.screen.ax.set_attrs(
                 self.screen.refs.send,
                 AxAttrs {
@@ -1908,7 +1908,7 @@ mod tests {
         })
     }
 
-    fn node_id(obs: &Value, label: &str) -> u64 {
+    pub(crate) fn node_id(obs: &Value, label: &str) -> u64 {
         obs["ax"]
             .as_array()
             .unwrap()
@@ -1919,7 +1919,7 @@ mod tests {
             .unwrap()
     }
 
-    fn press(id: u64) -> Value {
+    pub(crate) fn press(id: u64) -> Value {
         json!({ "kind": "click", "target": { "kind": "element", "id": id }, "button": "left", "count": 1 })
     }
 
@@ -2519,7 +2519,7 @@ mod tests {
     }
 
     /// Live value of the document field (what the fake accessibility reads at card time).
-    fn set_doc_value(h: &Harness, value: Option<&str>) {
+    pub(crate) fn set_doc_value(h: &Harness, value: Option<&str>) {
         h.screen.ax.set_value(h.screen.refs.document, value);
     }
 

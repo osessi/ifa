@@ -29,6 +29,8 @@ pub type ActionDigest = [u8; 32];
 pub enum Kind {
     Click,
     Biometric,
+    /// The owner's verified spoken « oui » on a send card (step 5 Task 9): never biometric.
+    Voice,
     /// Annulation d'une mise à la corbeille, émise par le cœur avec son résultat.
     Undo,
     /// Annulation d'un déplacement (déplacement inverse), émise par le cœur avec son résultat.
@@ -215,6 +217,10 @@ mod tests {
         assert!(!approvals.consume(&click, d, Accept::BiometricOnly));
         let bio = approvals.issue(d, Kind::Biometric, APPROVAL_TTL);
         assert!(approvals.consume(&bio, d, Accept::BiometricOnly));
+        let voice = approvals.issue(d, Kind::Voice, APPROVAL_TTL);
+        assert!(!approvals.consume(&voice, d, Accept::BiometricOnly));
+        let voice = approvals.issue(d, Kind::Voice, APPROVAL_TTL);
+        assert!(approvals.consume(&voice, d, Accept::AnyApproval));
     }
 
     #[test]

@@ -48,6 +48,8 @@ export const agentEventSchema = z.discriminatedUnion('kind', [
     action: z.object({ tool: z.string(), params: z.record(z.string(), z.unknown()) }).optional(),
     /** Approved by a click only, never by voice: the core may raise it, never lower it. Removed before the interface. */
     clickOnly: z.literal(true).optional(),
+    /** Core-written only: the owner's verified « Ifa, oui » / « Ifa, non » may answer this card. */
+    voice: z.boolean().optional(),
     /** Send card (core-written only, brain values dropped): where the send happens. */
     place: z.object({ app: z.string(), title: z.string().nullable() }).optional(),
     /**

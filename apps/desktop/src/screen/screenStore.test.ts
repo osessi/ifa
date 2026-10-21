@@ -230,6 +230,19 @@ describe('send card', () => {
     expect(html).toContain(t.clickOnly);
   });
 
+  it('bubble_shows_voice_hint_only_when_eligible', () => {
+    const render = (voice: boolean | undefined) =>
+      renderToStaticMarkup(
+        createElement(ConfirmBox, { card: reduceAgent(initialAgentUi, { ...ev, voice }).confirm!, preview: null, inputBusy: false, onLost: () => undefined }),
+      );
+    const hint = fr.bubble.confirm.send.voiceHint;
+    expect(render(true)).toContain(hint);
+    // Under the typed text.
+    expect(render(true).indexOf(hint)).toBeGreaterThan(render(true).indexOf(`<dt>${fr.bubble.confirm.send.message}</dt>`));
+    expect(render(false)).not.toContain(hint);
+    expect(render(undefined)).not.toContain(hint);
+  });
+
   it('a whole send card does not say click only', () => {
     const whole = {
       ...ev,

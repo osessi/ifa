@@ -365,6 +365,8 @@ struct Seen {
     voice: Mutex<Vec<VoiceEventDto>>,
     enroll: Mutex<Vec<EnrollEvent>>,
     utterances: Mutex<Vec<Utterance>>,
+    /// What the utterance hook answers (true: the core answered a card with it).
+    answered: AtomicBool,
     stops: AtomicUsize,
     greets: AtomicUsize,
 }
@@ -406,7 +408,10 @@ fn hub_full(backend: Arc<Fake>, cfg: EnrollCfg, retry: MicRetryCfg) -> (VoiceHub
     let hooks = Hooks {
         emit_voice: Box::new(move |e| a.voice.lock().unwrap().push(e)),
         emit_enroll: Box::new(move |e| b.enroll.lock().unwrap().push(e)),
-        utterance: Box::new(move |u| c.utterances.lock().unwrap().push(u)),
+        utterance: Box::new(move |u| {
+            c.utterances.lock().unwrap().push(u);
+            c.answered.load(Ordering::SeqCst)
+        }),
         ready_to_greet: Box::new(move || {
             d.greets.fetch_add(1, Ordering::SeqCst);
         }),
@@ -675,6 +680,32 @@ fn owner_command_goes_to_the_brain_and_the_greeting_is_offered_once() {
     assert!(eventually(|| backend.opens() == 2));
     std::thread::sleep(Duration::from_millis(200));
     assert_eq!(seen.greets.load(Ordering::SeqCst), 1);
+    hub.shutdown();
+}
+
+/// A command the core used to answer a card is not shown as a command.
+#[test]
+fn utterance_answered_by_the_core_is_not_shown() {
+    let backend = Fake::new(MicAuth::Authorized, true, true, Some(profile()));
+    let (hub, seen) = hub(Arc::clone(&backend));
+    seen.answered.store(true, Ordering::SeqCst);
+    let utterance = |text: &str| VoiceEvent::Utterance {
+        text: text.into(),
+        lang: "fr".into(),
+        score: 0.9,
+    };
+    hub.inner.on_event(utterance("oui"));
+    assert_eq!(seen.utterances.lock().unwrap()[0].text, "oui");
+    assert!(!seen
+        .voice()
+        .iter()
+        .any(|e| matches!(e, VoiceEventDto::Utterance { .. })));
+    seen.answered.store(false, Ordering::SeqCst);
+    hub.inner.on_event(utterance("quelle heure est-il ?"));
+    assert!(seen
+        .voice()
+        .iter()
+        .any(|e| matches!(e, VoiceEventDto::Utterance { .. })));
     hub.shutdown();
 }
 

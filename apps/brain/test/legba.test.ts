@@ -339,6 +339,32 @@ describe('gate', () => {
     db.close();
   });
 
+  it('voice_answer_is_audited_with_via', async () => {
+    const db = openDb();
+    const events: AgentEventMessage[] = [];
+    const d = deps(db, fakeCore(() => Promise.reject(new Error('non'))), events);
+    const base = { turnId: 't1', input: {}, trigger: 'text' as const, tainted: false, spec: spec('notes_write', 'local_write', true) };
+    const answerLast = (approved: boolean, via?: 'click' | 'voice') => {
+      const ev = events.filter((e) => e.kind === 'confirm').at(-1);
+      if (ev?.kind !== 'confirm') throw new Error('confirm attendu');
+      expect(d.broker.answer(ev.requestId, approved, undefined, via)).toBe(true);
+    };
+    const voiced = gate({ ...base, callId: 'c1' }, d);
+    answerLast(true, 'voice');
+    expect(await voiced).toEqual({ verdict: 'run' });
+    const refused = gate({ ...base, callId: 'c2' }, d);
+    answerLast(false, 'voice');
+    expect(await refused).toEqual({ verdict: 'refused' });
+    const clicked = gate({ ...base, callId: 'c3' }, d);
+    answerLast(true, 'click');
+    await clicked;
+    const rows = auditRows(db, 'tool.decision');
+    expect(rows[0]).toMatchObject({ callId: 'c1', outcome: 'approved', via: 'voice' });
+    expect(rows[1]).toMatchObject({ callId: 'c2', outcome: 'refused', via: 'voice' });
+    expect(rows[2]).not.toHaveProperty('via');
+    db.close();
+  });
+
   it('confirm_timeout_is_refusal', async () => {
     vi.useFakeTimers({ toFake: ['setTimeout', 'clearTimeout'] });
     const db = openDb();
