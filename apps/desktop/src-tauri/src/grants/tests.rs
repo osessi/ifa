@@ -257,15 +257,25 @@ async fn create_refuses_name_not_matching_keys() {
 async fn card_lists_every_key() {
     let h = harness();
     turn_running(&h);
-    let params = create_params("a1", &[APP_KEY, "chat.exemple.test"], "Maman", "Bonjour");
+    // One catalog app: its installed bundle, its other bundle and its web host.
+    let mut params = create_params(
+        "a1",
+        &[
+            "net.whatsapp.WhatsApp",
+            "desktop.WhatsApp",
+            "web.whatsapp.com",
+        ],
+        "Maman",
+        "Bonjour",
+    );
+    params["app"]["name"] = json!("WhatsApp");
+    let every_key = "desktop.whatsapp, WhatsApp (net.whatsapp.whatsapp), web.whatsapp.com";
     let call = h.call("grants.create", params);
     let answer = async {
         let ev = h.ui_event(|e| e["kind"] == "grant_request").await;
+        let text = ev["text"].as_str().unwrap();
         assert!(
-            ev["text"]
-                .as_str()
-                .unwrap()
-                .contains("dans chat.exemple.test, Éditeur (org.exemple.editeur), à chaque"),
+            text.contains(&format!("dans {every_key}, à chaque")),
             "{ev}"
         );
         h.api
@@ -281,13 +291,12 @@ async fn card_lists_every_key() {
     r.unwrap();
     assert_eq!(
         h.bio.reasons.lock().unwrap().as_slice(),
-        [
-            "autoriser l'envoi automatique de « Bonjour » à Maman dans chat.exemple.test, Éditeur \
-          (org.exemple.editeur)"
-        ]
+        [format!(
+            "autoriser l'envoi automatique de « Bonjour » à Maman dans {every_key}"
+        )]
     );
-    // The core's own label is stored and listed, never the brain's word.
-    assert_eq!(h.api.screen().send_grants().unwrap()[0].app_name, "Éditeur");
+    // The core's own label, every key in it, is stored and listed; never the brain's word.
+    assert_eq!(h.api.screen().send_grants().unwrap()[0].app_name, every_key);
     // Hosts only: the hosts are the label.
     let h = harness();
     let mut params = create_params("a1", &["mail.exemple.test"], "Maman", "Bonjour");
@@ -297,6 +306,29 @@ async fn card_lists_every_key() {
         h.api.screen().send_grants().unwrap()[0].app_name,
         "mail.exemple.test"
     );
+}
+
+#[tokio::test]
+async fn create_refuses_keys_of_different_apps() {
+    let h = harness();
+    // Several keys only for one catalog app (its bundles and hosts): never an app plus a site,
+    // nor two apps.
+    for keys in [
+        &[APP_KEY, "chat.exemple.test"][..],
+        &[APP_KEY, "org.exemple.autre"][..],
+        &["net.whatsapp.WhatsApp", "chat.exemple.test"][..],
+    ] {
+        let err = create(&h, create_params("a1", keys, "Maman", "Bonjour"), None)
+            .await
+            .unwrap_err();
+        assert_eq!(err.code, GRANT_REFUSED, "{keys:?}");
+        let shown =
+            h.ui.lock()
+                .unwrap()
+                .iter()
+                .any(|e| e["kind"] == "grant_request");
+        assert!(!shown, "{keys:?}: refused before any card");
+    }
 }
 
 #[test]
@@ -396,7 +428,7 @@ async fn vault_holds_digest_not_text() {
         }
     }
     assert!(stored.contains("recipientDigest") && stored.contains(APP_KEY));
-    assert!(index.contains("Éditeur") && index.contains("a1"));
+    assert!(index.contains("Éditeur (org.exemple.editeur)") && index.contains("a1"));
 }
 
 #[tokio::test]
@@ -797,7 +829,7 @@ async fn revoke_and_sync_delete_vault_entry_and_index() {
     let list = h.call("grants.list", json!({})).await.unwrap();
     assert_eq!(list["items"].as_array().unwrap().len(), 3);
     assert_eq!(list["items"][0]["lastUsedAt"], Value::Null);
-    assert_eq!(list["items"][0]["appName"], "Éditeur");
+    assert_eq!(list["items"][0]["appName"], "Éditeur (org.exemple.editeur)");
     h.call("grants.revoke", json!({ "automationId": "a1" }))
         .await
         .unwrap();

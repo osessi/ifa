@@ -141,26 +141,33 @@ pub(crate) fn key_matches(keys: &[String], app: &AppInfo, web_url: &WebUrl) -> b
     crate::credentials::page_host(web_url).is_some_and(|h| keys.contains(&h))
 }
 
-/// What the card shows of `keys` (sorted): each installed app as « name (bundle id) », any
-/// other key verbatim; and the grant's label: the installed apps' name, else the keys.
-/// `None`: the keys resolve to more than one app name.
-fn shown_keys(keys: &[String], names: &[Option<String>]) -> Option<(String, String)> {
-    let covers: Vec<String> = keys
-        .iter()
+/// What the card shows of `keys` (sorted), every one of them: each installed app as « name
+/// (bundle id) », any other key verbatim. Also the grant's stored label.
+fn shown_keys(keys: &[String], names: &[Option<String>]) -> String {
+    keys.iter()
         .zip(names)
         .map(|(k, n)| match n {
             Some(n) => format!("{n} ({k})"),
             None => k.clone(),
         })
-        .collect();
-    let mut resolved: Vec<&String> = names.iter().flatten().collect();
-    resolved.dedup();
-    let label = match resolved.as_slice() {
-        [] => keys.join(", "),
-        [name] => (*name).clone(),
-        _ => return None,
-    };
-    Some((covers.join(", "), label))
+        .collect::<Vec<_>>()
+        .join(", ")
+}
+
+/// One key, or keys of one app of the core's catalog (its bundles and hosts): never an app
+/// and an unrelated site, nor two apps.
+fn one_app(keys: &[String]) -> bool {
+    keys.len() == 1
+        || crate::screen_api::core_sensitive_defaults()
+            .iter()
+            .any(|r| {
+                keys.iter().all(|k| {
+                    r.bundles
+                        .iter()
+                        .chain(&r.hosts)
+                        .any(|x| x.eq_ignore_ascii_case(k))
+                })
+            })
 }
 
 fn digest_hex(kind: &str, automation: &str, keys: &[String], value: &str) -> String {
@@ -390,6 +397,9 @@ impl ScreenApi {
         if keys.iter().any(covered_elsewhere) {
             return Err(refused("application ou site non autorisé"));
         }
+        if !one_app(&keys) {
+            return Err(refused("plusieurs applications pour un envoi automatique"));
+        }
         match self.send_grants() {
             None => return Err(refused("liste des envois automatiques indisponible")),
             Some(l) if l.len() >= MAX_GRANTS => return Err(refused("trop d'envois automatiques")),
@@ -416,8 +426,7 @@ impl ScreenApi {
             .await
             .map_err(|_| InboundError::internal())?
         };
-        let (shown_app, label) = shown_keys(&keys, &names)
-            .ok_or_else(|| refused("plusieurs applications pour un envoi automatique"))?;
+        let shown_app = shown_keys(&keys, &names);
         // The brain's name must be the installed app's (hosts alone: nothing to check it with).
         if names
             .iter()
@@ -494,7 +503,7 @@ impl ScreenApi {
         let line = GrantIndexEntry {
             automation_id: automation_id.clone(),
             grant_id: stored.grant_id.clone(),
-            app_name: label,
+            app_name: shown_app,
             created_at,
         };
         if let Err(e) = self.save_grants(move |l| l.push(line)).await {

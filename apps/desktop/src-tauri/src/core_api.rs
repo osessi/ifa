@@ -2062,6 +2062,7 @@ pub(crate) mod tests {
                 "com.apple.notes" => Ok("Notes".into()),
                 "com.apple.terminal" => Ok("Terminal".into()),
                 "org.exemple.editeur" => Ok("Éditeur".into()),
+                "net.whatsapp.whatsapp" => Ok("WhatsApp".into()),
                 _ => Err(PlatformError::NotFound),
             }
         }

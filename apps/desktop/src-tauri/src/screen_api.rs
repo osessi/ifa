@@ -571,7 +571,7 @@ enum SensitiveAccessParam {
 /// shortcut: always applied, since the owner's per-source choice is not held by the core yet;
 /// when step 6's `privacy.sources` merges, the core must keep that choice in its own file
 /// (like `denied_sites`) and drop this default only on an owner-made change.
-fn core_sensitive_defaults() -> Vec<SensitiveRule> {
+pub(crate) fn core_sensitive_defaults() -> Vec<SensitiveRule> {
     vec![SensitiveRule {
         source: "whatsapp".into(),
         bundles: vec!["net.whatsapp.WhatsApp".into(), "desktop.WhatsApp".into()],
