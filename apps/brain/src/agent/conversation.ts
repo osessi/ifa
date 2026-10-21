@@ -62,7 +62,11 @@ export function recentHistory(db: Db, conversationId: string, now: number): Stor
   if (!conv || !isFresh(conv.last_at, now)) return null;
   const rows = db.raw
     .prepare(
-      'SELECT ts, content_json, tainted, local_only FROM messages WHERE conversation_id = ? ORDER BY id DESC LIMIT ?',
+      // A turn being forgotten (grace period) leaves the history at once.
+      `SELECT ts, content_json, tainted, local_only FROM messages m WHERE conversation_id = ?
+         AND NOT EXISTS (SELECT 1 FROM episodes e WHERE e.conversation_id = m.conversation_id AND e.forget_at IS NOT NULL
+           AND m.id BETWEEN e.first_message_id AND e.last_message_id)
+       ORDER BY id DESC LIMIT ?`,
     )
     .all(conversationId, HISTORY_MAX_MESSAGES) as MessageRow[];
   const stored = rows.reverse().flatMap((row): StoredMessage[] => {

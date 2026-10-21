@@ -1,6 +1,6 @@
 import { join } from 'node:path';
 import { describe, expect, it } from 'vitest';
-import { appendMessage, createConversation } from '../src/agent/conversation.js';
+import { appendMessage, createConversation, recentHistory } from '../src/agent/conversation.js';
 import { verifyAudit } from '../src/audit/log.js';
 import { openDatabase, type Db } from '../src/db/open.js';
 import {
@@ -280,6 +280,74 @@ describe('forgetting', () => {
     expect(purgeDue(env.ctx)).toMatchObject({ episodes: 1, facts: 1, messages: 2 });
     expect(residue(env.db, MARK)).toEqual([]);
     expect(nextPurgeAt(env.db)).toBeNull();
+  });
+
+  it('pending_forget_leaves_history_at_once', () => {
+    const env = setup();
+    const { id: ep, conv } = episode(env, `Note ${MARK}`);
+    appendMessage(env.db, conv, { message: { role: 'user', content: 'autre chose' }, ts: NOW - 1000, ...CLEAN });
+    expect(recentHistory(env.db, conv, NOW)!.map((m) => m.message.content)).toHaveLength(3);
+    const { token } = forgetLater(env.ctx, [{ kind: 'episode', id: ep }], 'agent');
+    expect(recentHistory(env.db, conv, NOW)!.map((m) => m.message.content)).toEqual(['autre chose']);
+    restoreForgotten(env.ctx, token);
+    expect(recentHistory(env.db, conv, NOW)).toHaveLength(3);
+  });
+
+  it('grace_hides_summaries_then_purge_empties_them', async () => {
+    const env = setup();
+    const day = NOW - (NOW % DAY);
+    const { id: ep } = episode(env, `Note ${MARK}`);
+    const sum = daySummary(env, day, `Journée ${MARK}`, [ep]);
+    const docText = () => env.db.raw.prepare("SELECT text, ts FROM memory_docs WHERE kind = 'summary' AND ref_id = ?").get(sum);
+    const before = docText();
+    const { token } = forgetLater(env.ctx, [{ kind: 'episode', id: ep }], 'agent');
+    expect(docText()).toBeUndefined();
+    expect(await search(env, MARK)).toEqual([]);
+    expect(restoreForgotten(env.ctx, token)).toBe(true);
+    expect(docText()).toEqual(before);
+    forgetLater(env.ctx, [{ kind: 'episode', id: ep }], 'agent');
+    env.clock.t += GRACE_MS;
+    purgeDue(env.ctx);
+    expect(env.db.raw.prepare('SELECT content, stale FROM summaries WHERE id = ?').get(sum)).toEqual({ content: '', stale: 1 });
+    const audit = env.db.raw.prepare("SELECT actor FROM audit_log WHERE action = 'memory.forget' ORDER BY id DESC LIMIT 1").get();
+    expect(audit).toEqual({ actor: 'system' });
+  });
+
+  it('grace_refuses_summary_and_activity', () => {
+    const env = setup();
+    const sum = daySummary(env, NOW - (NOW % DAY), 'Journée');
+    expect(() => forgetLater(env.ctx, [{ kind: 'summary', id: sum }], 'agent')).toThrow();
+    expect(() => forgetLater(env.ctx, [{ kind: 'activity', from: NOW - 1000, to: NOW }], 'agent')).toThrow();
+    expect(env.db.raw.prepare('SELECT content FROM summaries WHERE id = ?').get(sum)).toEqual({ content: 'Journée' });
+  });
+
+  it('losing_trusted_source_resettles', () => {
+    const env = setup();
+    const self = env.store.ensureSelf();
+    const { id: e1 } = episode(env, 'Je vis à Cotonou', { ts: NOW - 10 * DAY });
+    const { id: e2 } = episode(env, 'Je vis à Lomé', { ts: NOW - 2 * DAY });
+    const { id: e3 } = episode(env, 'Page web : il vit à Lomé', { ts: NOW - DAY, tainted: true });
+    const f1 = fact(env, e1, self, 'Vit à Cotonou', { predicate: 'lives_in', exclusive: true });
+    const f2 = fact(env, e2, self, 'Vit à Lomé', { predicate: 'lives_in', exclusive: true });
+    expect(fact(env, e3, self, 'Vit à Lomé', { predicate: 'lives_in', exclusive: true })).toBe(f2);
+    expect(env.store.getFact(f1)).toMatchObject({ status: 'superseded', supersededBy: f2 });
+    // Only the untrusted page still says Lomé: the trusted Cotonou fact is current again.
+    forgetNow(env.ctx, [{ kind: 'episode', id: e2 }], 'user');
+    expect(env.store.getFact(f1)).toMatchObject({ status: 'active' });
+    expect(env.store.getFact(f2)).toMatchObject({ tainted: true });
+  });
+
+  it('entity_forget_resurrects_nothing', () => {
+    const env = setup();
+    const self = env.store.ensureSelf();
+    const awa = person(env, 'Awa');
+    const kossi = person(env, 'Kossi');
+    const { id: e1 } = episode(env, 'Je vis avec Awa', { ts: NOW - 10 * DAY });
+    const { id: e2 } = episode(env, 'Je vis avec Kossi', { ts: NOW - DAY });
+    const old = fact(env, e1, self, 'Vit avec Awa', { predicate: 'lives_with', exclusive: true, object: awa });
+    fact(env, e2, self, 'Vit avec Kossi', { predicate: 'lives_with', exclusive: true, object: kossi });
+    forgetNow(env.ctx, [{ kind: 'entity', id: kossi }], 'user');
+    expect(env.store.getFact(old)).toMatchObject({ status: 'superseded' });
   });
 
   it('restore_refused_after_grace', () => {

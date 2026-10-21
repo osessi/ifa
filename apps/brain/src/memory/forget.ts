@@ -2,6 +2,7 @@ import { randomBytes } from 'node:crypto';
 import type { ForgetReport, ForgetTarget, MemoryItemKind } from '@ifa/protocol';
 import { appendAudit } from '../audit/log.js';
 import type { Db } from '../db/open.js';
+import { log } from '../log.js';
 import { pruneActivity } from './activity.js';
 import { effectiveImportance } from './decay.js';
 import type { MemorySettings } from './settings.js';
@@ -17,17 +18,35 @@ export interface ForgetCtx {
   now: () => number;
 }
 
-type By = 'user' | 'agent' | 'decay';
+/** `purge`: the end of a grace period, done by the system. */
+type By = 'user' | 'agent' | 'decay' | 'purge';
 type GraceKind = 'episode' | 'fact' | 'entity';
 type Ref = { kind: GraceKind; id: string };
+type SummaryDoc = { refId: string; text: string; ts: number; localOnly: number; tainted: number };
 
 const DAY_MS = 86_400_000;
 const HOUR_MS = 3_600_000;
 const AUDIT_TARGETS = 50;
 const TABLE: Record<GraceKind, string> = { episode: 'episodes', fact: 'facts', entity: 'entities' };
 
-/** Grace batches (`token → refs`), in memory only: after a restart the purge simply happens. */
-const pending = new Map<string, Ref[]>();
+/**
+ * Summaries `s` holding episode `e`: linked to it, or whose period contains its time (an hour of slack for DST;
+ * a neighbouring summary may be caught too, which only means it is written again).
+ */
+const COVERS = `(s.id IN (SELECT summary_id FROM summary_episodes WHERE episode_id = e.id)
+  OR (e.ts < s.period_end AND e.ts >= s.period_end - CASE s.period WHEN 'week' THEN ${7 * DAY_MS + HOUR_MS} ELSE ${DAY_MS + HOUR_MS} END))`;
+
+/**
+ * Grace batches, in memory only: after a restart the purge simply happens. Hidden summary documents are kept
+ * here to be put back as they were.
+ */
+const pending = new Map<string, { refs: Ref[]; summaries: SummaryDoc[]; expiresAt: number }>();
+/** A WAL checkpoint was busy: tried again after the next purge. */
+let walRetry = false;
+
+function prunePending(now: number): void {
+  for (const [token, batch] of pending) if (batch.expiresAt <= now) pending.delete(token);
+}
 
 const emptyReport = (): ForgetReport => ({
   episodes: 0,
@@ -45,7 +64,7 @@ const ids = (rows: unknown[]) => (rows as { id: string }[]).map((r) => r.id);
 /** Audit payload: ids and counts only, never content. */
 function auditForget(db: Db, by: By, targets: ForgetTarget[], report: ForgetReport, mode?: 'grace'): void {
   appendAudit(db, {
-    actor: by === 'decay' ? 'system' : by,
+    actor: by === 'user' || by === 'agent' ? by : 'system',
     action: 'memory.forget',
     payload: {
       by,
@@ -72,7 +91,10 @@ function dropDocs(ctx: ForgetCtx, refs: { kind: MemoryItemKind; refId: string }[
 function settleFiles(db: Db): void {
   db.raw.exec("INSERT INTO memory_fts(memory_fts) VALUES ('optimize')");
   if (String(db.raw.pragma('journal_mode', { simple: true })).toLowerCase() === 'wal') {
-    db.raw.pragma('wal_checkpoint(TRUNCATE)');
+    const [r] = db.raw.pragma('wal_checkpoint(TRUNCATE)') as { busy: number }[];
+    walRetry = r?.busy !== 0;
+  } else {
+    walRetry = false;
   }
 }
 
@@ -92,7 +114,13 @@ function deleteMessages(db: Db, e: { conversationId: string | null; first: numbe
  * Forgets for good, in one transaction: rows deleted (secure_delete zeroes their pages), documents and vectors
  * removed, summaries holding a forgotten episode emptied and marked stale. Audited with ids and counts only.
  */
-export function forgetNow(ctx: ForgetCtx, targets: ForgetTarget[], by: By): ForgetReport {
+export function forgetNow(ctx: ForgetCtx, targets: ForgetTarget[], by: Exclude<By, 'purge'>): ForgetReport {
+  const report = forgetBatch(ctx, targets, by);
+  settleFiles(ctx.db);
+  return report;
+}
+
+function forgetBatch(ctx: ForgetCtx, targets: ForgetTarget[], by: By): ForgetReport {
   const { db } = ctx;
   const report = emptyReport();
   const store = new MemoryStore(db, ctx.now);
@@ -116,8 +144,13 @@ export function forgetNow(ctx: ForgetCtx, targets: ForgetTarget[], by: By): Forg
         else losing.add(f);
       }
     }
+    // Facts that go with a forgotten entity reopen nothing: « lives with Kossi » gone does not bring back « lives with Awa ».
+    const viaEntity = new Set<string>();
     for (const ent of entityIds) {
-      for (const f of ids(db.raw.prepare('SELECT id FROM facts WHERE subject_id = ? OR object_entity_id = ?').all(ent, ent))) factIds.add(f);
+      for (const f of ids(db.raw.prepare('SELECT id FROM facts WHERE subject_id = ? OR object_entity_id = ?').all(ent, ent))) {
+        factIds.add(f);
+        viaEntity.add(f);
+      }
     }
     // An explicitly forgotten fact must not come back from its episode.
     for (const t of targets) {
@@ -127,35 +160,33 @@ export function forgetNow(ctx: ForgetCtx, targets: ForgetTarget[], by: By): Forg
       }
     }
 
-    // Facts (before entities: their foreign keys do not cascade). A fact closed by a forgotten one is reopened.
+    // Facts (before entities: their foreign keys do not cascade). What a forgotten or no longer trusted fact
+    // closed is reopened, then its relation settled again.
     const relations = new Map<string, { subject: string; predicate: string }>();
+    const factRow = db.raw.prepare('SELECT subject_id AS subject, object_entity_id AS object, predicate FROM facts WHERE id = ?');
+    // Provenance trust (sources being forgotten included, as they still exist here); the taint bit is sticky.
+    const trusted = db.raw.prepare(
+      `SELECT (user_edited OR EXISTS (SELECT 1 FROM fact_sources s JOIN episodes e ON e.id = s.episode_id
+         WHERE s.fact_id = facts.id AND e.tainted = 0)) AS t FROM facts WHERE id = ?`,
+    );
+    const isTrusted = (f: string) => (trusted.get(f) as { t: number } | undefined)?.t === 1;
+    const wasTrusted = new Set([...losing].filter(isTrusted));
+    const reopen = (f: string, row: { subject: string; predicate: string }) => {
+      // shortcut: an end date the closed fact had before it was closed is lost; it comes back open-ended.
+      const n = db.raw
+        .prepare("UPDATE facts SET status = 'active', superseded_by = NULL, valid_to = NULL WHERE superseded_by = ? AND forget_at IS NULL")
+        .run(f).changes;
+      if (n > 0) relations.set(`${row.subject}\u0000${row.predicate}`, row);
+    };
     for (const f of factIds) {
-      const row = db.raw
-        .prepare(
-          `SELECT subject_id AS subject, object_entity_id AS object, predicate,
-             coalesce(valid_from, (SELECT min(e.ts) FROM fact_sources s JOIN episodes e ON e.id = s.episode_id WHERE s.fact_id = facts.id),
-               recorded_at) AS start
-           FROM facts WHERE id = ?`,
-        )
-        .get(f) as { subject: string; object: string | null; predicate: string; start: number } | undefined;
+      const row = factRow.get(f) as { subject: string; object: string | null; predicate: string } | undefined;
       if (!row) continue;
       touched.add(row.subject);
       if (row.object) touched.add(row.object);
-      for (const older of ids(
-        db.raw
-          .prepare('SELECT id FROM facts WHERE superseded_by = ? AND forget_at IS NULL AND valid_to >= ?')
-          .all(f, row.start),
-      )) {
-        if (factIds.has(older)) continue;
-        db.raw.prepare("UPDATE facts SET status = 'active', superseded_by = NULL, valid_to = NULL WHERE id = ?").run(older);
-        relations.set(`${row.subject}\u0000${row.predicate}`, { subject: row.subject, predicate: row.predicate });
-      }
+      if (!viaEntity.has(f)) reopen(f, row);
       db.raw.prepare('UPDATE facts SET superseded_by = NULL WHERE superseded_by = ?').run(f);
       report.facts += db.raw.prepare('DELETE FROM facts WHERE id = ?').run(f).changes;
       docs.push({ kind: 'fact', refId: f });
-    }
-    for (const r of relations.values()) {
-      if (!entityIds.has(r.subject)) store.resettle(r.subject, r.predicate);
     }
 
     // Episodes.
@@ -183,23 +214,17 @@ export function forgetNow(ctx: ForgetCtx, targets: ForgetTarget[], by: By): Forg
       }
       db.raw.prepare('DELETE FROM edges WHERE weight <= 0').run();
       report.messages += deleteMessages(db, e);
-      for (const s of ids(
-        db.raw
-          .prepare(
-            `SELECT id FROM summaries WHERE suppressed = 0 AND (
-               id IN (SELECT summary_id FROM summary_episodes WHERE episode_id = ?)
-               OR (? < period_end AND ? >= period_end - CASE period WHEN 'week' THEN ? ELSE ? END))`,
-          )
-          .all(ep, e.ts, e.ts, 7 * DAY_MS + HOUR_MS, DAY_MS + HOUR_MS),
-      )) {
+      for (const s of ids(db.raw.prepare(`SELECT s.id FROM summaries s, episodes e WHERE e.id = ? AND s.suppressed = 0 AND ${COVERS}`).all(ep))) {
         stale.add(s);
       }
       report.episodes += db.raw.prepare('DELETE FROM episodes WHERE id = ?').run(ep).changes;
       docs.push({ kind: 'episode', refId: ep });
     }
-    // Facts that kept other sources: flags from those sources only.
+    // Facts that kept other sources: flags from those sources only. One left with untrusted sources only no
+    // longer outranks what it closed.
     for (const f of losing) {
       if (factIds.has(f)) continue;
+      const row = factRow.get(f) as { subject: string; predicate: string } | undefined;
       db.raw
         .prepare(
           `UPDATE facts SET
@@ -211,6 +236,10 @@ export function forgetNow(ctx: ForgetCtx, targets: ForgetTarget[], by: By): Forg
       db.raw
         .prepare(`UPDATE memory_docs SET (local_only, tainted) = (SELECT local_only, tainted FROM facts WHERE id = ?) WHERE kind = 'fact' AND ref_id = ?`)
         .run(f, f);
+      if (row && wasTrusted.has(f) && !isTrusted(f)) reopen(f, row);
+    }
+    for (const r of relations.values()) {
+      if (!entityIds.has(r.subject)) store.resettle(r.subject, r.predicate);
     }
 
     // Summaries: emptied; stale ones are written again (Task 13), suppressed ones never.
@@ -249,17 +278,21 @@ export function forgetNow(ctx: ForgetCtx, targets: ForgetTarget[], by: By): Forg
 }
 
 /**
- * The agent's forget: targets and the facts that rest only on them are hidden at once (documents and vectors
- * removed) and purged after `GRACE_MS`, unless `restoreForgotten(token)` comes first. The rows stay in the
- * encrypted database meanwhile. Summaries and activity have no grace: they are forgotten at once.
+ * The agent's forget: targets, the facts that rest only on them and the summaries holding them are hidden at once
+ * (documents and vectors removed, the turn's messages out of the history) and purged after `GRACE_MS`, unless
+ * `restoreForgotten(token)` comes first. The rows stay in the encrypted database meanwhile. Summaries and
+ * activity cannot wait out a grace period: only the user's direct `forgetNow` forgets them.
  */
 export function forgetLater(ctx: ForgetCtx, targets: ForgetTarget[], by: 'agent'): { report: ForgetReport; token: string } {
   const { db } = ctx;
   const deferred = targets.filter((t): t is Ref => t.kind === 'episode' || t.kind === 'fact' || t.kind === 'entity');
-  const rest = targets.filter((t) => !deferred.includes(t as Ref));
-  const report = rest.length > 0 ? forgetNow(ctx, rest, by) : emptyReport();
+  if (deferred.length !== targets.length) throw new Error('forgetLater: only episodes, facts and entities can be forgotten later');
+  const report = emptyReport();
   const refs: Ref[] = [];
-  const at = ctx.now() + GRACE_MS;
+  const summaries: SummaryDoc[] = [];
+  const now = ctx.now();
+  const at = now + GRACE_MS;
+  prunePending(now);
 
   db.raw.transaction(() => {
     const hide = (kind: GraceKind, id: string) => {
@@ -274,54 +307,83 @@ export function forgetLater(ctx: ForgetCtx, targets: ForgetTarget[], by: 'agent'
         for (const f of ids(db.raw.prepare('SELECT id FROM facts WHERE subject_id = ? OR object_entity_id = ?').all(t.id, t.id))) hide('fact', f);
       }
     }
-    // Facts with no source left that is not being forgotten.
-    for (const t of deferred) {
-      if (t.kind !== 'episode') continue;
+    const hiddenEpisodes = refs.filter((r) => r.kind === 'episode').map((r) => r.id);
+    for (const ep of hiddenEpisodes) {
+      // Facts with no source left that is not being forgotten.
       const facts = ids(
         db.raw
           .prepare(
             `SELECT s.fact_id AS id FROM fact_sources s WHERE s.episode_id = ? AND NOT EXISTS (
                SELECT 1 FROM fact_sources o JOIN episodes e ON e.id = o.episode_id WHERE o.fact_id = s.fact_id AND e.forget_at IS NULL)`,
           )
-          .all(t.id),
+          .all(ep),
       );
       for (const f of facts) hide('fact', f);
+      summaries.push(
+        ...(db.raw
+          .prepare(
+            `SELECT d.ref_id AS refId, d.text, d.ts, d.local_only AS localOnly, d.tainted FROM memory_docs d
+             JOIN summaries s ON d.kind = 'summary' AND d.ref_id = s.id, episodes e WHERE e.id = ? AND ${COVERS}`,
+          )
+          .all(ep) as SummaryDoc[]),
+      );
     }
-    dropDocs(ctx, refs.map((r) => ({ kind: r.kind, refId: r.id })), report);
+    dropDocs(ctx, [...refs.map((r) => ({ kind: r.kind, refId: r.id })), ...summaries.map((d) => ({ kind: 'summary' as const, refId: d.refId }))], report);
     auditForget(db, by, targets, report, 'grace');
   })();
   const token = randomBytes(8).toString('hex');
-  pending.set(token, refs);
+  pending.set(token, { refs, summaries, expiresAt: at });
   return { report, token };
 }
 
 /** Undoes a `forgetLater` batch within its grace period: rows shown again, documents re-indexed (embedded again). */
 export function restoreForgotten(ctx: ForgetCtx, token: string): boolean {
-  const refs = pending.get(token);
-  if (!refs) return false;
+  const batch = pending.get(token);
+  if (!batch) return false;
   pending.delete(token);
   const store = new MemoryStore(ctx.db, ctx.now);
   const now = ctx.now();
   const restored = ctx.db.raw.transaction(() => {
     let n = 0;
-    for (const r of refs) {
+    for (const r of batch.refs) {
       if (ctx.db.raw.prepare(`UPDATE ${TABLE[r.kind]} SET forget_at = NULL WHERE id = ? AND forget_at > ?`).run(r.id, now).changes === 0) continue;
       store.reindex(r.kind, r.id);
       n++;
     }
-    if (n > 0) appendAudit(ctx.db, { actor: 'user', action: 'memory.restore', payload: { restored: n } });
+    // A summary comes back only while it still has content and holds no other episode being forgotten.
+    const showable = ctx.db.raw.prepare(
+      `SELECT 1 FROM summaries s WHERE s.id = ? AND s.content != '' AND s.suppressed = 0
+         AND NOT EXISTS (SELECT 1 FROM episodes e WHERE e.forget_at IS NOT NULL AND ${COVERS})`,
+    );
+    if (n > 0) {
+      for (const d of batch.summaries) {
+        if (showable.get(d.refId)) store.indexDoc('summary', d.refId, d.text, d.ts, { localOnly: d.localOnly === 1, tainted: d.tainted === 1 });
+      }
+      appendAudit(ctx.db, { actor: 'user', action: 'memory.restore', payload: { restored: n } });
+    }
     return n;
   })();
   return restored > 0;
 }
 
-/** Purges every row whose grace period has ended. */
+/** Purges every row whose grace period has ended, one target at a time: one failure does not hold back the rest. */
 export function purgeDue(ctx: ForgetCtx): ForgetReport {
   const now = ctx.now();
+  prunePending(now);
   const targets: ForgetTarget[] = (['episode', 'fact', 'entity'] as const).flatMap((kind) =>
     ids(ctx.db.raw.prepare(`SELECT id FROM ${TABLE[kind]} WHERE forget_at <= ?`).all(now)).map((id) => ({ kind, id })),
   );
-  return targets.length > 0 ? forgetNow(ctx, targets, 'agent') : emptyReport();
+  const total = emptyReport();
+  for (const t of targets) {
+    try {
+      const r = forgetBatch(ctx, [t], 'purge');
+      for (const k of Object.keys(total) as (keyof ForgetReport)[]) total[k] += r[k];
+    } catch (e) {
+      if (t.kind !== 'activity') log.warn('memory purge failed:', `${t.kind}:${t.id}`, e instanceof Error ? e.name : 'error');
+    }
+  }
+  if (targets.length > 0 || walRetry) settleFiles(ctx.db);
+  return total;
 }
 
 export function nextPurgeAt(db: Db): number | null {
