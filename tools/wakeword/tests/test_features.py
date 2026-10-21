@@ -225,7 +225,7 @@ def _clips(root: Path, model: str, kind: str, split: str, n: int, source: str = 
     for i in range(n):
         name = f"{i:06d}.wav"
         paths.append(_write_wav(dest / name, _speech(0.6, seed=zlib.crc32(f"{model}{kind}{split}{i}".encode())) * 0.8))
-        rows.append(json.dumps({"file": name, "text": "Ifa", "voice": "fake", "speed": 1.0, "pitch": 0.0}))
+        rows.append(json.dumps({"file": name, "text": "Ifa", "voice": f"fake{i // 2}", "speed": 1.0, "pitch": 0.0}))
     (dest / "index.jsonl").write_text("\n".join(rows) + "\n", encoding="utf-8")
     return paths
 
@@ -426,16 +426,39 @@ def test_features_cli_honours_ifa_models_dir(tmp_path, monkeypatch):
     assert seen["dir"] == tmp_path / "m2"
 
 
-def test_validation_split_is_by_source_file(tmp_path, read_log):
+def _speaker_of(name: str, root: Path) -> str:
+    """Speaker key of a file listed in meta.json (clip: voice of its index row)."""
+    if name.startswith("clips/"):
+        _, model, kind, source, file = name.split("/")
+        rows = (root / "clips" / model / kind / "train" / source / "index.jsonl").read_text(encoding="utf-8")
+        return next(row["voice"] for row in map(json.loads, rows.splitlines()) if row["file"] == file)
+    ds_id = name.split("/")[1]
+    return features.negative_speaker(ds_id, name, features._cv_clients(root) if ds_id == "common_voice_fr" else {})
+
+
+def test_negative_speaker_keys():
+    clients = {"a1.wav": "ca", "a2.wav": "ca", "b1.wav": "cb"}
+    cv = lambda f: features.negative_speaker("common_voice_fr", f"raw/common_voice_fr/fr/clips/{f}", clients)  # noqa: E731
+    assert cv("a1.wav") == cv("a2.wav") == augment.cv_speaker("ca") != cv("b1.wav")
+    mls = "raw/mls_fr/mls_french_opus/train/audio/2000/1/2000_1_000001.wav"
+    assert features.negative_speaker("mls_fr", mls, {}) == "mls_fr:2000"
+    ls = "raw/librispeech_360/LibriSpeech/train-clean-360/100/10/100-10-0000.flac"
+    assert features.negative_speaker("librispeech_360", ls, {}) == "librispeech_360:100"
+    noise = "raw/fsd50k/FSD50K.dev_audio/1.wav"
+    assert features.negative_speaker("fsd50k", noise, {}) == noise
+
+
+def test_validation_split_is_by_speaker(tmp_path, read_log):
     _fake_tree(tmp_path)
     out = features.build_features("ifa", _cfg(), tmp_path, embedder=FakeEmbedder(), manifest=REPO_MANIFEST)
     meta = json.loads((out / "meta.json").read_text(encoding="utf-8"))
     files = meta["files"]
     for kind in ("positive", "adversarial", "speech", "negative"):
-        train, val = set(files[f"{kind}_train"]), set(files[f"{kind}_val"])
-        assert not train & val
-        assert all(features.is_val(f, 0.3) for f in val) and not any(features.is_val(f, 0.3) for f in train)
-    # Le tirage ne dépend que du nom du fichier, pas de la graine.
+        train = {_speaker_of(f, tmp_path) for f in files[f"{kind}_train"]}
+        val = {_speaker_of(f, tmp_path) for f in files[f"{kind}_val"]}
+        assert not train & val, kind
+        assert all(features.is_val(k, 0.3) for k in val) and not any(features.is_val(k, 0.3) for k in train)
+    # Le tirage ne dépend que du locuteur, pas de la graine.
     out2 = features.build_features("ifa", _cfg(seed=5), tmp_path, embedder=FakeEmbedder(), manifest=REPO_MANIFEST)
     meta2 = json.loads((out2 / "meta.json").read_text(encoding="utf-8"))
     for kind in ("positive", "negative"):

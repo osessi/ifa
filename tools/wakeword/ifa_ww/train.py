@@ -88,6 +88,11 @@ class TrainCfg:
     def __post_init__(self):
         for name in ("lr", "warmup", "max_negative_weight", "target_fa_per_hour"):  # YAML : « 1e9 » est une chaîne
             object.__setattr__(self, name, float(getattr(self, name)))
+        ints = {n: getattr(self, n) for n in ("steps", "layer_dim", "n_blocks", "seed", "checkpoint_every")}
+        if bad := [n for n, v in (ints | {f"batch.{k}": v for k, v in self.batch.items()}).items() if not _is_int(v)]:
+            raise ValueError(f"train : entiers exigés pour {bad}")
+        if self.seed < 0:
+            raise ValueError("train.seed ≥ 0 exigé")
         if self.model not in MODELS:
             raise ValueError(f"train : modèle {self.model!r} (attendu : {MODELS})")
         if not self.run or "/" in self.run or self.run.startswith("."):
@@ -105,6 +110,10 @@ class TrainCfg:
         if self.device not in DEVICES:
             raise ValueError(f"train.device {self.device!r} (attendu : {DEVICES})")
         WakeNet(self.layer_dim, self.n_blocks)  # valide l'architecture
+
+
+def _is_int(v: object) -> bool:
+    return isinstance(v, int) and not isinstance(v, bool)
 
 
 def load_train_cfg(path: Path) -> TrainCfg:
@@ -312,14 +321,16 @@ def train(cfg: TrainCfg, root: Path, resume: bool = True, *, stop_at: int | None
     hors device et nom du run) ; faux : efface le run et repart de zéro.
     `stop_at` : s'arrête après cette étape (session limitée), `last.pt` écrit ;
     relancer pour continuer."""
+    if stop_at is not None and not (_is_int(stop_at) and stop_at > 0):
+        raise ValueError(f"stop_at {stop_at!r} : entier > 0 exigé")
     root = Path(root)
     data = _Data(root / "features" / cfg.model)
     run_dir = root / "runs" / cfg.model / cfg.run
+    device = pick_device(cfg.device)  # type: ignore[arg-type]  # before erasing anything
     if not resume:
         shutil.rmtree(run_dir, ignore_errors=True)
     run_dir.mkdir(parents=True, exist_ok=True)
     last_path, metrics_path = run_dir / "last.pt", run_dir / "metrics.jsonl"
-    device = pick_device(cfg.device)  # type: ignore[arg-type]
 
     torch.manual_seed(cfg.seed)
     model = WakeNet(cfg.layer_dim, cfg.n_blocks).to(device)
@@ -341,6 +352,8 @@ def train(cfg: TrainCfg, root: Path, resume: bool = True, *, stop_at: int | None
         torch.set_rng_state(state["rng"]["torch"])
         start, best = state["step"], state["best"]
         log.info("%s : reprise à l'étape %d", run_dir, start)
+    if stop_at is not None and stop_at <= start:
+        raise ValueError(f"stop_at {stop_at} : le run {run_dir} est déjà à l'étape {start}")
     rows = _read_metrics(metrics_path, start)
     _write_metrics(metrics_path, rows)
 
@@ -393,7 +406,7 @@ def train(cfg: TrainCfg, root: Path, resume: bool = True, *, stop_at: int | None
             break
 
     if best is None:
-        return last_path
+        raise RuntimeError(f"{run_dir} : no validated checkpoint yet (first at step {cfg.checkpoint_every}); last.pt saved, rerun to continue")
     if not best["meets_target"]:
         log.warning("%s : aucun point sous %.2f FA/h ; meilleur = le moins de FA/h", run_dir, cfg.target_fa_per_hour)
     return run_dir / f"step_{best['step']}.pt"

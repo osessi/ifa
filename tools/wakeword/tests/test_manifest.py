@@ -372,7 +372,8 @@ def test_pin_rejects_official_md5_mismatch(tmp_path, http_root):
 
 @pytest.mark.parametrize(
     "license",
-    ["CC-BY-NC-4.0", "CC-BY-SA-4.0", "CC BY-ND 4.0", "CC BY-NC-SA 3.0", "Research only", "licence de recherche"],
+    ["CC-BY-NC-4.0", "CC-BY-SA-4.0", "CC BY-ND 4.0", "CC BY-NC-SA 3.0", "Research only", "licence de recherche",
+     "cc-by-nc-4.0", "cc-by-sa-4.0"],
 )
 def test_restrictive_license_string_rejected_even_if_marked_commercial(license):
     ds = _ds(id="jeu_douteux", license=license, commercial_ok=True, use="train")

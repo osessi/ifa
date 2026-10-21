@@ -254,3 +254,49 @@ def test_train_cli(tmp_path, capsys):
     assert (run / "step_10.pt").is_file() and (run / "step_20.pt").is_file() and (run / "last.pt").is_file()
     out = capsys.readouterr().out
     assert "meilleur point de contrôle" in out and str(run / "step_") in out
+
+
+# --- End-of-step review: argument checks ----------------------------------------------------------
+
+
+@pytest.mark.parametrize(
+    "bad",
+    [{"steps": True}, {"steps": 10.0}, {"checkpoint_every": 2.5}, {"seed": -1}, {"seed": 1.0},
+     {"layer_dim": True}, {"n_blocks": 1.5}, {"batch": {"positive": 32.0, "adversarial": 16, "speech": 16, "negative": 64}}],
+)
+def test_cfg_rejects_non_int_fields(bad):
+    with pytest.raises(ValueError):
+        _cfg(**bad)
+
+
+def test_no_resume_checks_the_device_before_erasing_the_run(tmp_path):
+    _fake_features(tmp_path)
+    tr.train(_cfg(steps=100, checkpoint_every=50), tmp_path, stop_at=50)
+    run = tmp_path / "runs" / "ifa" / "t"
+    missing = "cuda" if not torch.cuda.is_available() else "mps"
+    if missing == "mps" and torch.backends.mps.is_available():
+        pytest.skip("both cuda and mps available")
+    with pytest.raises(RuntimeError, match=missing):
+        tr.train(_cfg(steps=100, checkpoint_every=50, device=missing), tmp_path, resume=False)
+    assert (run / "last.pt").is_file(), "run erased before the device check"
+
+
+def test_stop_at_is_validated(tmp_path):
+    _fake_features(tmp_path)
+    cfg = _cfg(steps=100, checkpoint_every=50)
+    for bad in (0, -1, True, 1.5):
+        with pytest.raises(ValueError, match="stop_at"):
+            tr.train(cfg, tmp_path, stop_at=bad)
+    tr.train(cfg, tmp_path, stop_at=75)
+    assert torch.load(tmp_path / "runs" / "ifa" / "t" / "last.pt", weights_only=True)["step"] == 75
+    # Already past it: refused rather than training to the end.
+    with pytest.raises(ValueError, match="stop_at"):
+        tr.train(cfg, tmp_path, stop_at=60)
+
+
+def test_train_without_a_checkpoint_raises(tmp_path):
+    _fake_features(tmp_path)
+    with pytest.raises(RuntimeError, match="checkpoint"):
+        tr.train(_cfg(steps=100, checkpoint_every=50), tmp_path, stop_at=10)
+    # last.pt is kept: the next run resumes.
+    assert torch.load(tmp_path / "runs" / "ifa" / "t" / "last.pt", weights_only=True)["step"] == 10

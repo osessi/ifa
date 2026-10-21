@@ -38,8 +38,8 @@ _REQUIRED = {
     "clip_filter",
 }
 _OPTIONAL = {"md5"}
-# Clauses restrictives : sigles CC en majuscules (mot entier), et mentions en clair.
-_RESTRICTIVE_TAGS = re.compile(r"(?<![A-Za-z])(NC|SA|ND)(?![A-Za-z])")
+# Clauses restrictives : sigles CC (mot entier, any case: « cc-by-nc-4.0 »), et mentions en clair.
+_RESTRICTIVE_TAGS = re.compile(r"(?<![A-Za-z])(NC|SA|ND)(?![A-Za-z])", re.IGNORECASE)
 _RESTRICTIVE_WORDS = re.compile(
     r"non[- ]?commercial|share[- ]?alike|no[- ]?deriv|research|recherche|personal use|usage personnel",
     re.IGNORECASE,

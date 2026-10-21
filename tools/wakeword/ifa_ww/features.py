@@ -32,7 +32,8 @@ segment.
 
 `build_features` écrit le jeu d'entraînement d'un modèle ; il ne lit jamais
 une source `use: "eval"` ni un split `test`, et la validation est tirée par
-fichier source.
+speaker (voice id, Common Voice client, MLS / LibriSpeech speaker): no voice
+is on both sides.
 """
 
 from __future__ import annotations
@@ -359,14 +360,34 @@ def load_feature_cfg(path: Path) -> tuple[str, FeatureCfg]:
 
 
 def is_val(name: str, fraction: float) -> bool:
-    """Le fichier source `name` est-il en validation ? Ne dépend que du nom (ni de
-    la graine, ni de l'ordre) : un fichier ne change jamais de côté."""
+    """Is the speaker key `name` (see `negative_speaker`, clip voice ids) on the
+    validation side? Depends on the key only (not the seed or the order): a
+    speaker never changes side."""
     h = int.from_bytes(hashlib.sha256(f"ifa-ww-val:{name}".encode()).digest()[:8], "big")
     return h < fraction * 2.0**64
 
 
 def _order(names: list[str], seed: int) -> list[str]:
     return sorted(names, key=lambda n: hashlib.sha256(f"{seed}:{n}".encode()).hexdigest())
+
+
+def negative_speaker(ds_id: str, rel: str, cv_clients: dict[str, str]) -> str:
+    """Speaker key of a negative file (`rel`: path relative to the data root), so
+    that no speaker is on both sides: Common Voice → hashed `client_id`, MLS /
+    LibriSpeech → speaker folder; sources without speakers (noise) → the file."""
+    parts = rel.split("/")
+    if ds_id == "common_voice_fr":
+        return augment.cv_speaker(cv_clients[parts[-1]])
+    anchor = {"mls_fr": "audio", "librispeech_360": "train-clean-360"}.get(ds_id)
+    if anchor in parts and parts.index(anchor) + 2 < len(parts):
+        return f"{ds_id}:{parts[parts.index(anchor) + 1]}"
+    return rel
+
+
+def _cv_clients(root: Path) -> dict[str, str]:
+    """Common Voice clip file name → `client_id` (`train.tsv`)."""
+    base = augment._cv_dir(Path(root) / "raw" / "common_voice_fr")
+    return {r["path"]: r["client_id"] for r in augment._read_tsv(base / "train.tsv")}
 
 
 def _seed(seed: int, *keys: str) -> int:
@@ -376,14 +397,14 @@ def _seed(seed: int, *keys: str) -> int:
 # --- Entrées de build_features ------------------------------------------------------------------
 
 
-def _clip_inputs(root: Path, model: str, kind: str, sources: dict[str, float]) -> list[tuple[str, Path, float]]:
-    """Clips du split `train` (jamais `test`) : (nom stable, chemin, poids)."""
+def _clip_inputs(root: Path, model: str, kind: str, sources: dict[str, float]) -> list[tuple[str, Path, float, str]]:
+    """Clips du split `train` (jamais `test`) : (nom stable, chemin, poids, voix)."""
     base = Path(root) / "clips" / model / kind / "train"
     out = []
     for row in load_clip_index(root, model, kind, "train", sources):
         if not augment._CLIP_NAME.match(str(row["file"])):
             raise ValueError(f"{base / row['source']} : nom de clip invalide {row['file']!r}")
-        out.append((f"clips/{model}/{kind}/{row['path']}", base / row["path"], float(row["weight"])))
+        out.append((f"clips/{model}/{kind}/{row['path']}", base / row["path"], float(row["weight"]), str(row["voice"])))
     return out
 
 
@@ -523,7 +544,7 @@ def _augmenter_sources(cfg: FeatureCfg, root: Path, manifest: Path, voices_path:
 
 def _clip_windows(
     embedder: Embedder,
-    items: list[tuple[str, Path, float]],
+    items: list[tuple[str, Path, float, str]],
     n: int,
     cfg: FeatureCfg,
     aug: Augmenter,
@@ -534,11 +555,11 @@ def _clip_windows(
     if n and not items:
         raise FileNotFoundError(f"aucun clip pour {writer.path.stem}")
     used: set[str] = set()
-    p = np.array([w for *_, w in items], np.float64)
+    p = np.array([it[2] for it in items], np.float64)
     p = p / p.sum() if n else p
     batch: list[np.ndarray] = []
     for _ in range(n):
-        name, path, _w = items[int(rng.choice(len(items), p=p))]
+        name, path, *_ = items[int(rng.choice(len(items), p=p))]
         used.add(name)
         clip = augment._read_audio(path)
         batch.append(aug.apply(place_in_window(clip, cfg.total, rng=rng)))
@@ -568,11 +589,12 @@ def _negatives(
     for ds_id, paths in inputs.items():
         hours = cfg.negatives[ds_id]
         by_name = {p.relative_to(root).as_posix(): p for p in paths}
+        cv_clients = _cv_clients(root) if ds_id == "common_voice_fr" and paths else {}
         budget = {"train": hours * (1 - cfg.val_fraction) * 3600, "val": hours * cfg.val_fraction * 3600}
         done = {"train": 0.0, "val": 0.0}
         count = {"train": 0, "val": 0}
         for name in _order(list(by_name), cfg.seed):
-            split = "val" if is_val(name, cfg.val_fraction) else "train"
+            split = "val" if is_val(negative_speaker(ds_id, name, cv_clients), cfg.val_fraction) else "train"
             if done[split] >= budget[split]:
                 if all(done[s] >= budget[s] for s in SPLITS):
                     break
@@ -611,7 +633,8 @@ def build_features(
 
     Entrées : clips `clips/<model>/<kind>/train/` (le split `test` n'est jamais
     lu), négatifs `cfg.negatives` (sources `use: "train"` seulement). Validation
-    (`val_fraction`) tirée par fichier source avec `is_val`."""
+    (`val_fraction`) drawn per speaker with `is_val` (clips: voice id; negatives:
+    `negative_speaker`)."""
     if model not in MODELS:
         raise ValueError(f"modèle {model!r} (attendu : {MODELS})")
     root = Path(root)
@@ -633,7 +656,7 @@ def build_features(
         items = _clip_inputs(root, model, kind, cfg.sources) if n else []
         n_val = round(n * cfg.val_fraction)
         for split, n_split in (("train", n - n_val), ("val", n_val)):
-            chosen = [it for it in items if is_val(it[0], cfg.val_fraction) == (split == "val")]
+            chosen = [it for it in items if is_val(it[3], cfg.val_fraction) == (split == "val")]
             if n_split and not chosen:
                 raise FileNotFoundError(f"{model}/{kind} : aucun clip côté {split} (trop peu de clips ?)")
             aug = Augmenter(sources["rirs"], sources["noises"], _seed(cfg.seed, kind, split), augment.AugCfg(),
