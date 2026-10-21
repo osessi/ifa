@@ -55,6 +55,17 @@ export function hostAllowed(host: string, rule: HostRule): boolean {
   });
 }
 
+// RFC 9110 §7.6.1 connection-specific fields, never forwarded (plus the proxy credentials).
+const HOP_BY_HOP = ['connection', 'keep-alive', 'proxy-connection', 'proxy-authenticate', 'proxy-authorization', 'te', 'trailer', 'transfer-encoding', 'upgrade'];
+
+/** Copy of `h` without hop-by-hop fields, including those the Connection header names. */
+function endToEnd(h: http.IncomingHttpHeaders): http.IncomingHttpHeaders {
+  const named = String(h.connection ?? '').split(',').map((n) => n.trim().toLowerCase());
+  const out = { ...h };
+  for (const k of [...HOP_BY_HOP, ...named]) delete out[k];
+  return out;
+}
+
 const digest = (s: string) => createHash('sha256').update(s).digest();
 
 export interface EgressProxyDeps {
@@ -118,7 +129,8 @@ export class EgressProxy {
     const m = /^Basic\s+([A-Za-z0-9+/=]+)$/i.exec(req.headers['proxy-authorization'] ?? '');
     if (!m) return null;
     const cred = Buffer.from(m[1], 'base64').toString();
-    const token = cred.slice(cred.indexOf(':') + 1);
+    if (!cred.startsWith('ifa:')) return null;
+    const token = cred.slice(4);
     const d = digest(token);
     let found: [string, Grant] | null = null;
     for (const entry of this.grants) if (timingSafeEqual(entry[1].digest, d)) found = entry;
@@ -167,6 +179,11 @@ export class EgressProxy {
       return void fail(ip);
     }
     if (client.destroyed) return;
+    // Revoked or narrowed during the lookup: the old verdict no longer holds.
+    if (this.grants.get(token) !== g) {
+      g.open.delete(client);
+      return void fail(403);
+    }
     const upstream = this.connect(ip, Number(m[2]));
     let connected = false;
     upstream.on('error', () => (connected ? client.destroy() : fail(502)));
@@ -203,14 +220,14 @@ export class EgressProxy {
     res.on('close', () => g.open.delete(slot));
     const ip = await this.check(token, g, url.hostname, url.port ? Number(url.port) : 80, 80);
     if (typeof ip === 'number') return fail(ip);
-    const headers = { ...req.headers };
-    delete headers['proxy-authorization'];
-    delete headers['proxy-connection'];
+    if (req.destroyed || res.destroyed) return;
+    if (this.grants.get(token) !== g) return fail(403);
+    const headers = endToEnd(req.headers);
     headers.host = url.host; // the checked host, whatever the client sent
     const up = http.request(
       { method: req.method, path: url.pathname + url.search, headers, createConnection: () => this.connect(ip, 80) },
       (ures) => {
-        res.writeHead(ures.statusCode ?? 502, ures.headers);
+        res.writeHead(ures.statusCode ?? 502, endToEnd(ures.headers));
         ures.pipe(res);
       },
     );

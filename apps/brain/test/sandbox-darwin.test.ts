@@ -28,13 +28,16 @@ describe.skipIf(process.platform !== 'darwin')('sandbox under Seatbelt (macOS)',
   });
   afterAll(() => fs.rmSync(root, { recursive: true, force: true }));
 
-  function run(script: string, o: { deniedReads?: string[]; runtimeReads?: string[]; proxy?: { port: number; token: string } } = {}) {
+  function run(
+    script: string,
+    o: { deniedReads?: string[]; runtimeReads?: string[]; writePaths?: string[]; proxy?: { port: number; token: string } } = {},
+  ) {
     const profile = seatbeltProfile({
       moduleDir,
       tmpDir,
       runtimeReads: o.runtimeReads ?? [runtime],
       readPaths: [],
-      writePaths: [],
+      writePaths: o.writePaths ?? [],
       deniedReads: o.deniedReads ?? [],
       proxyPort: o.proxy?.port ?? null,
     });
@@ -58,6 +61,36 @@ describe.skipIf(process.platform !== 'darwin')('sandbox under Seatbelt (macOS)',
     // Control: the folder is readable when a broad runtime read covers it and nothing re-denies it.
     expect((await run(script, { runtimeReads: [runtime, root] })).out).toBe('read');
     expect((await run(script, { runtimeReads: [runtime, root], deniedReads: [ifaData] })).out).toBe('EPERM');
+  });
+
+  it('write_into_denied_dir_fails', async () => {
+    const proj = path.join(ifaData, 'proj');
+    fs.mkdirSync(proj, { recursive: true });
+    fs.writeFileSync(path.join(proj, 'p.txt'), 'proj');
+    const j = JSON.stringify;
+    const attempt = (label: string, code: string) =>
+      `try { ${code}; console.log(${j(label)}, 'ok') } catch (e) { console.log(${j(label)}, e.code) }`;
+    const script = [
+      `const fs = require('fs');`,
+      attempt('write', `fs.writeFileSync(${j(path.join(ifaData, 'w'))}, 'x')`),
+      attempt('move-out', `fs.renameSync(${j(path.join(ifaData, 'secret.db'))}, ${j(path.join(moduleDir, 's'))})`),
+      // The owner's nested grant is readable and writable, not a write-only half-grant.
+      attempt('granted-read', `fs.readFileSync(${j(path.join(proj, 'p.txt'))})`),
+      attempt('granted-write', `fs.writeFileSync(${j(path.join(proj, 'q.txt'))}, 'x')`),
+    ].join('\n');
+    const r = await run(script, { runtimeReads: [runtime, root], deniedReads: [ifaData], writePaths: [proj] });
+    expect(r.out).toBe('write EPERM\nmove-out EPERM\ngranted-read ok\ngranted-write ok');
+    expect(fs.existsSync(path.join(ifaData, 'secret.db'))).toBe(true);
+  });
+
+  it('homebrew_user_data_unreadable', async () => {
+    // Read-only listing of system folders (no TCC folder); a prefix absent on this Mac reports ENOENT.
+    const dirs = ['/usr/local/var', '/usr/local/etc', '/opt/homebrew/var', '/opt/homebrew/etc'];
+    const r = await run(
+      `for (const d of ${JSON.stringify(dirs)}) {` +
+        `try { require('fs').readdirSync(d); console.log(d, 'listed') } catch (e) { console.log(d, e.code) } }`,
+    );
+    expect(r.out.split('\n')).toEqual(dirs.map((d) => `${d} ${fs.existsSync(d) ? 'EPERM' : 'ENOENT'}`));
   });
 
   it('write_outside_module_dir_fails', async () => {

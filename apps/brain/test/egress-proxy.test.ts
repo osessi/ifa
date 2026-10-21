@@ -178,6 +178,115 @@ describe('EgressProxy', () => {
     expect((await get('http://evil.example.com/')).status).toBe(403);
   });
 
+  it('credentials must be ifa:<token>', async () => {
+    const raw = async (cred: string) => {
+      const socket = net.connect(proxyPort, '127.0.0.1');
+      const status = await new Promise<number>((r) => {
+        socket.once('data', (d) => r(Number(d.toString().split(' ')[1])));
+        socket.write(`CONNECT api.example.com:443 HTTP/1.1\r\nProxy-Authorization: Basic ${Buffer.from(cred).toString('base64')}\r\n\r\n`);
+      });
+      socket.destroy();
+      return status;
+    };
+    expect(await raw('tokA')).toBe(407);
+    expect(await raw('bob:tokA')).toBe(407);
+    expect(await raw('ifa:tokA')).toBe(200);
+  });
+
+  it('revoke or narrowing during the lookup never opens the upstream', async () => {
+    let release: () => void = () => {};
+    let looked: () => void = () => {};
+    const gate = () => {
+      const lookup = new Promise<void>((r) => (looked = r));
+      const done = new Promise<void>((r) => (release = r));
+      return { lookup, done };
+    };
+    let g = gate();
+    const slow = new EgressProxy({
+      resolve: async () => {
+        looked();
+        await g.done;
+        return ['93.184.216.34'];
+      },
+      connect: (ip, port) => {
+        connects.push([ip, port]);
+        return net.connect(port === 80 ? httpUpstreamPort : upstreamPort, '127.0.0.1');
+      },
+    });
+    const port = await slow.start();
+    const send = (raw: string) => {
+      const socket = net.connect(port, '127.0.0.1');
+      const reply = new Promise<string>((r) => {
+        let buf = '';
+        socket.on('data', (d) => (buf += d));
+        socket.on('close', () => r(buf));
+        socket.on('error', () => r(buf));
+      });
+      socket.write(raw);
+      return { socket, reply };
+    };
+    const connectReq = `CONNECT api.example.com:443 HTTP/1.1\r\nProxy-Authorization: ${basic('t')}\r\n\r\n`;
+    const getReq = `GET http://api.example.com/ HTTP/1.1\r\nHost: api.example.com\r\nProxy-Authorization: ${basic('t')}\r\nConnection: close\r\n\r\n`;
+    try {
+      for (const raw of [connectReq, getReq]) {
+        for (const change of [() => slow.revoke('t'), () => slow.allow('t', { hosts: ['other.example.net'] })]) {
+          slow.allow('t', { hosts: ['api.example.com'] });
+          g = gate();
+          const { socket, reply } = send(raw);
+          await g.lookup;
+          change();
+          release();
+          const text = await Promise.race([reply, new Promise<string>((r) => setTimeout(() => r('timeout'), 1000))]);
+          socket.destroy();
+          expect(text.startsWith('HTTP/1.1 200'), text).toBe(false);
+          expect(connects).toEqual([]);
+        }
+      }
+    } finally {
+      await slow.close();
+    }
+  });
+
+  it('hop-by-hop headers are stripped both ways', async () => {
+    let seen = '';
+    const rawUp = net.createServer((s) =>
+      s.on('data', (d) => {
+        seen += d;
+        if (!seen.includes('\r\n\r\n')) return;
+        s.end('HTTP/1.1 200 OK\r\nConnection: x-up-hop\r\nX-Up-Hop: 1\r\nKeep-Alive: timeout=5\r\nX-Up-End: 1\r\nContent-Length: 2\r\n\r\nok');
+      }),
+    );
+    await new Promise<void>((r) => rawUp.listen(0, '127.0.0.1', r));
+    const p = new EgressProxy({
+      resolve: async () => ['93.184.216.34'],
+      connect: () => net.connect((rawUp.address() as net.AddressInfo).port, '127.0.0.1'),
+    });
+    const port = await p.start();
+    p.allow('t', 'any');
+    try {
+      const res = await new Promise<http.IncomingMessage>((resolve, reject) => {
+        const req = http.request({
+          host: '127.0.0.1',
+          port,
+          path: 'http://api.example.com/',
+          headers: { 'proxy-authorization': basic('t'), connection: 'x-down-hop', 'x-down-hop': '1', 'x-down-end': '1', te: 'trailers' },
+        }, resolve);
+        req.on('error', reject);
+        req.end();
+      });
+      res.resume();
+      expect(res.headers['x-up-end']).toBe('1');
+      expect(res.headers['x-up-hop']).toBeUndefined();
+      const lower = seen.toLowerCase();
+      expect(lower).toContain('x-down-end: 1');
+      expect(lower).not.toContain('x-down-hop');
+      expect(lower).not.toContain('te: trailers');
+    } finally {
+      await p.close();
+      await new Promise((r) => rawUp.close(r));
+    }
+  });
+
   it('caps concurrent tunnels per module', async () => {
     const open = [];
     for (let i = 0; i < 32; i++) open.push(await connectVia('api.example.com:443', 'tokA'));

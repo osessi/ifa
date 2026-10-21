@@ -33,9 +33,67 @@ describe('seatbeltProfile', () => {
     expect(() => seatbeltProfile({ ...base, writePaths: ['/home/u'] })).toThrow();
   });
 
+  it('protected folders are denied for writes too, and module folders never touch them', () => {
+    const p = seatbeltProfile(base);
+    const readDeny = p.indexOf('(deny file-read* (subpath "/data/ifa"))');
+    const writeDeny = p.indexOf('(deny file-write* (subpath "/data/ifa"))');
+    expect(writeDeny).toBeGreaterThan(-1);
+    expect(writeDeny).toBeGreaterThan(p.lastIndexOf('(allow file-write*'));
+    expect(readDeny).toBeGreaterThan(-1);
+    for (const bad of [
+      { moduleDir: '/data/ifa' },
+      { moduleDir: '/data/ifa/mods/alpha' },
+      { moduleDir: '/data' },
+      { tmpDir: '/mods/beta' },
+      { tmpDir: '/mods/beta/tmp' },
+      { tmpDir: '/mods' },
+      { writePaths: ['/data/ifa'] },
+      { readPaths: ['/data/ifa'] },
+    ]) {
+      expect(() => seatbeltProfile({ ...base, ...bad }), JSON.stringify(bad)).toThrow();
+    }
+  });
+
+  it('owner-approved write grant inside a protected folder is re-allowed for read and write', () => {
+    const p = seatbeltProfile({ ...base, writePaths: ['/home/u/Documents/proj'], deniedReads: ['/home/u/Documents'] });
+    const deny = p.indexOf('(deny file-write* (subpath "/home/u/Documents"))');
+    expect(deny).toBeGreaterThan(-1);
+    expect(p.lastIndexOf('(allow file-read* (subpath "/home/u/Documents/proj"))')).toBeGreaterThan(deny);
+    expect(p.lastIndexOf('(allow file-write* (subpath "/home/u/Documents/proj"))')).toBeGreaterThan(deny);
+  });
+
+  it('keychains, ssh and gpg keys, browser profiles and mail are never re-granted', () => {
+    for (const g of [
+      '/home/u/Library/Keychains/x',
+      '/home/u/.ssh/keys',
+      '/home/u/.gnupg/private',
+      '/home/u/Library/Application Support/Google/Chrome/Default',
+      '/home/u/Library/Application Support/BraveSoftware/Brave-Browser',
+      '/home/u/Library/Application Support/Firefox/Profiles',
+      '/home/u/Library/Safari',
+      '/home/u/Library/Mail/V10',
+      '/home/u/Library/Messages',
+    ]) {
+      const deniedReads = ['/home/u/Library', '/home/u/.ssh', '/home/u/.gnupg'];
+      expect(() => seatbeltProfile({ ...base, deniedReads, readPaths: [g] }), g).toThrow();
+      expect(() => seatbeltProfile({ ...base, deniedReads, writePaths: [g] }), g).toThrow();
+    }
+  });
+
+  it('system reads skip Homebrew user data', () => {
+    const p = seatbeltProfile(base);
+    for (const whole of ['/usr', '/usr/local', '/opt/homebrew']) expect(p).not.toContain(`(subpath "${whole}")`);
+    for (const prefix of ['/usr/local', '/opt/homebrew']) {
+      for (const d of ['bin', 'lib', 'opt', 'Cellar', 'share']) expect(p).toContain(`(subpath "${prefix}/${d}")`);
+      for (const d of ['var', 'etc']) {
+        expect(p.indexOf(`(deny file-read* (subpath "${prefix}/${d}"))`)).toBeGreaterThan(p.lastIndexOf('(allow file-read*'));
+      }
+    }
+  });
+
   it('profile_writes_only_module_dirs', () => {
     const p = seatbeltProfile({ ...base, writePaths: ['/granted/out'] });
-    const writes = p.split('\n').filter((l) => l.includes('file-write'));
+    const writes = p.split('\n').filter((l) => l.startsWith('(allow file-write'));
     expect(writes).toEqual([
       '(allow file-write* (subpath "/mods/alpha") (subpath "/tmpx/alpha") (subpath "/granted/out") (literal "/dev/null"))',
     ]);
@@ -100,6 +158,13 @@ describe('moduleEnv', () => {
     expect(() =>
       moduleEnv({ moduleDir: '/m', tmpDir: '/t', proxy: null, declared: { API_KEY: 'x' }, secrets: { API_KEY: 'y' } }),
     ).toThrow();
+  });
+  it('module variables cannot override the fixed ones', () => {
+    const o = { moduleDir: '/m', tmpDir: '/t', proxy: { port: 4321, token: 'tok' } };
+    for (const k of ['PATH', 'HOME', 'TMPDIR', 'HTTP_PROXY', 'https_proxy', 'ALL_PROXY', 'NO_PROXY', 'no_proxy']) {
+      expect(() => moduleEnv({ ...o, declared: { [k]: 'x' }, secrets: {} }), k).toThrow();
+      expect(() => moduleEnv({ ...o, declared: {}, secrets: { [k]: 'x' } }), k).toThrow();
+    }
   });
 });
 

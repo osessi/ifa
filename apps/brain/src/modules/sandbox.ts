@@ -3,16 +3,40 @@ import path from 'node:path';
 import { ToolError } from '../tools/types.js';
 
 /** System and runtime locations every sandboxed module may read. */
+// Homebrew prefixes: programs and libraries only; their `var` and `etc` hold local databases and service configs.
+const BREW_READS = ['/usr/local', '/opt/homebrew'].flatMap((p) => ['bin', 'lib', 'opt', 'Cellar', 'share'].map((d) => `${p}/${d}`));
 const SYSTEM_READS = [
   '/System',
-  '/usr',
+  '/usr/bin',
+  '/usr/lib',
+  '/usr/libexec',
+  '/usr/sbin',
+  '/usr/share',
+  ...BREW_READS,
   '/bin',
   '/sbin',
   '/Library/Frameworks',
-  '/opt/homebrew',
-  '/usr/local',
   '/private/etc',
   '/private/var/db/timezone',
+];
+/** Re-denied even when a runtime or owner grant covers them. */
+const SYSTEM_DENIED = ['/usr/local/var', '/usr/local/etc', '/opt/homebrew/var', '/opt/homebrew/etc'];
+/** Never re-granted inside a protected folder: keychains, SSH/GPG keys, browser profiles, mail and messages. */
+const NEVER_GRANTED = [
+  '/Library/Keychains',
+  '/.ssh',
+  '/.gnupg',
+  '/Library/Safari',
+  '/Library/Cookies',
+  '/Library/Mail',
+  '/Library/Messages',
+  '/Library/Containers/com.apple.mail',
+  '/Library/Application Support/Google/Chrome',
+  '/Library/Application Support/BraveSoftware',
+  '/Library/Application Support/Firefox',
+  '/Library/Application Support/Microsoft Edge',
+  '/Library/Application Support/Arc',
+  '/Library/Application Support/Chromium',
 ];
 /** Symlinks the runtimes resolve at startup (`/etc/localtime`, temp paths). */
 const SYMLINK_STATS = ['/etc', '/var', '/tmp'];
@@ -25,9 +49,12 @@ export interface ProfileInput {
   runtimeReads: string[];
   readPaths: string[];
   writePaths: string[];
+  /** Denied for reads and writes; owner grants strictly inside one are re-allowed (both ways for write grants). */
   deniedReads: string[];
   proxyPort: number | null;
 }
+// Caller contract (Tasks 13/17): every path is `fs.realpathSync.native` output (canonical case, /private/var);
+// the containment checks below are case-sensitive string logic.
 
 /** Absolute, normalised, no control characters; Seatbelt matches resolved paths, so callers pass realpaths. */
 function checkPath(p: string): string {
@@ -60,15 +87,24 @@ export function seatbeltProfile(p: ProfileInput): string {
     throw new Error('sandbox: invalid proxy port');
   }
 
-  const writes = [moduleDir, tmpDir, ...writePaths];
-  for (const g of [...readPaths, ...writes]) {
-    const covered = denied.find((d) => d !== g && inside(d, g));
-    if (covered) throw new Error(`sandbox: grant ${JSON.stringify(g)} contains a protected folder`);
+  for (const g of [moduleDir, tmpDir]) {
+    if (denied.some((d) => inside(d, g) || inside(g, d))) throw new Error(`sandbox: ${JSON.stringify(g)} overlaps a protected folder`);
   }
+  for (const g of [...readPaths, ...writePaths]) {
+    if (denied.some((d) => inside(d, g))) throw new Error(`sandbox: grant ${JSON.stringify(g)} contains or is a protected folder`);
+    const nested = denied.some((d) => inside(g, d));
+    if (nested && NEVER_GRANTED.some((n) => g.includes(n + '/') || g.endsWith(n))) {
+      throw new Error(`sandbox: grant ${JSON.stringify(g)} can never be granted`);
+    }
+  }
+  const writes = [moduleDir, tmpDir, ...writePaths];
   const reads = [...SYSTEM_READS, ...runtimeReads, moduleDir, ...readPaths];
   const stats = [...new Set([...SYMLINK_STATS, ...[...reads, ...writes].flatMap(ancestors)])].sort();
-  // Owner grants inside a protected folder (e.g. one project in ~/Documents) are re-allowed after the denials.
-  const reGranted = readPaths.filter((g) => denied.some((d) => inside(g, d)));
+  // Owner grants inside a protected folder (e.g. one project in ~/Documents) are re-allowed after the denials;
+  // a write grant there is readable too (no write-only half-grant).
+  const nestedIn = (g: string) => denied.some((d) => inside(g, d));
+  const reGrantedReads = [...new Set([...readPaths, ...writePaths].filter(nestedIn))];
+  const reGrantedWrites = writePaths.filter(nestedIn);
 
   const lines = [
     '(version 1)',
@@ -81,9 +117,11 @@ export function seatbeltProfile(p: ProfileInput): string {
     `(allow file-write* ${writes.map(subpath).join(' ')} ${literal('/dev/null')})`,
   ];
   if (p.proxyPort !== null) lines.push(`(allow network-outbound (remote ip "localhost:${p.proxyPort}"))`);
-  // Last match wins: protected folders are re-denied after every allowance.
-  for (const d of denied) lines.push(`(deny file-read* ${subpath(d)})`);
-  for (const g of reGranted) lines.push(`(allow file-read* ${subpath(g)})`);
+  // Last match wins: protected folders are re-denied after every allowance, for writes too (a move out is a read).
+  for (const d of SYSTEM_DENIED) lines.push(`(deny file-read* ${subpath(d)})`);
+  for (const d of denied) lines.push(`(deny file-read* ${subpath(d)})`, `(deny file-write* ${subpath(d)})`);
+  for (const g of reGrantedReads) lines.push(`(allow file-read* ${subpath(g)})`);
+  for (const g of reGrantedWrites) lines.push(`(allow file-write* ${subpath(g)})`);
   return lines.join('\n') + '\n';
 }
 
@@ -99,6 +137,8 @@ export function sandboxedSpawn(
   return spawn('/usr/bin/sandbox-exec', ['-p', o.profile, '--', cmd, ...args], { env: o.env, cwd: o.cwd });
 }
 
+const RESERVED_ENV = new Set(['PATH', 'HOME', 'TMPDIR', 'HTTP_PROXY', 'HTTPS_PROXY', 'ALL_PROXY', 'NO_PROXY']);
+
 /** Environment built from scratch for a module process. */
 export function moduleEnv(o: {
   moduleDir: string;
@@ -109,6 +149,8 @@ export function moduleEnv(o: {
 }): Record<string, string> {
   const clash = Object.keys(o.declared).find((k) => Object.hasOwn(o.secrets, k));
   if (clash) throw new Error(`sandbox: variable ${clash} is both declared and a secret`);
+  const reserved = [...Object.keys(o.declared), ...Object.keys(o.secrets)].find((k) => RESERVED_ENV.has(k.toUpperCase()));
+  if (reserved) throw new Error(`sandbox: variable ${reserved} is set by Ifa`);
   const env: Record<string, string> = {
     PATH: '/usr/bin:/bin:/usr/sbin:/sbin:/opt/homebrew/bin:/usr/local/bin',
     HOME: path.join(o.moduleDir, 'home'),
