@@ -1,21 +1,15 @@
-import { join } from 'node:path';
 import { afterEach, describe, expect, it } from 'vitest';
-import { ScreenErrorCode, type AgentEventMessage, type ScreenAction } from '@ifa/protocol';
-import { openDatabase, type Db } from '../src/db/open.js';
-import { ConfirmBroker } from '../src/legba/confirm.js';
-import { policyFromSettings } from '../src/legba/policy.js';
-import type { KeySource } from '../src/models/custom.js';
-import { applyPreset } from '../src/models/roles.js';
-import type { CompleteRequest, CompleteResult, ModelClient } from '../src/models/types.js';
-import { ScreenInterrupts, runScreenTask, screenLook, type ScreenDeps, type ScreenTask } from '../src/screen/loop.js';
-import { SCREEN_STEP_TOOL } from '../src/screen/actions.js';
-import { appsOpenTool } from '../src/tools/apps.js';
+import { ScreenErrorCode, type ScreenAction } from '@ifa/protocol';
+import type { Db } from '../src/db/open.js';
+import type { CompleteRequest, CompleteResult } from '../src/models/types.js';
+import { screenLook } from '../src/screen/loop.js';
 import { computerUseTool } from '../src/screen/tools.js';
 import { FakeModel, say, type FakeStep } from './fakes/fakeModel.js';
-import { fakeScreenCore, type FakeScreenCore, type FakeScreenOptions } from './fakes/fakeScreenCore.js';
+import { fakeScreenCore, type FakeScreenOptions } from './fakes/fakeScreenCore.js';
 import { agentHarness } from './fakes/agentHarness.js';
 import { callTools } from './fakes/fakeModel.js';
-import { KEY_A, useTempDir } from './helpers.js';
+import { ECO, screenHarness, step, type Approve, type ScreenHarness } from './fakes/screenHarness.js';
+import { useTempDir } from './helpers.js';
 
 const tmp = useTempDir();
 const dbs: Db[] = [];
@@ -23,67 +17,14 @@ afterEach(() => {
   for (const db of dbs.splice(0)) db.close();
 });
 
-const ECO = applyPreset('economique');
-const keys: KeySource = {
-  entry: async (p) => ({ value: `key-${p}`, origin: p === 'dashscope' ? 'https://dashscope-intl.aliyuncs.com' : null }),
-  getCustom: async () => ({ value: null, origin: null }),
-};
-
-let seq = 0;
-/** One `screen_step` call (the model's whole answer for a step). */
-const step = (action: unknown, intent = 'navigate', thought = 'je continue'): CompleteResult => ({
-  text: '',
-  toolCalls: [{ id: `s${++seq}`, name: SCREEN_STEP_TOOL, args: { thought, intent, action } }],
-  usage: { inputTokens: 100, outputTokens: 20 },
-  finish: 'tool_calls',
-});
 const click = (id: number): ScreenAction => ({ kind: 'click', target: { kind: 'element', id }, button: 'left', count: 1 });
 
-interface Setup {
-  model: FakeModel;
-  core: FakeScreenCore;
-  deps: ScreenDeps;
-  events: AgentEventMessage[];
-  interrupts: ScreenInterrupts;
-  run(over?: Partial<ScreenTask>): ReturnType<typeof runScreenTask>;
-}
+type Setup = ScreenHarness;
 
-function setup(
-  script: FakeStep[],
-  screen: FakeScreenOptions,
-  opts: { approve?: boolean | ((ev: Extract<AgentEventMessage, { kind: 'confirm' }>) => boolean); settings?: Record<string, unknown> } = {},
-): Setup {
-  const db = openDatabase(join(tmp(), 'ifa.db'), KEY_A);
-  dbs.push(db);
-  const model = new FakeModel(script);
-  const core = fakeScreenCore(screen);
-  const events: AgentEventMessage[] = [];
-  const broker: ConfirmBroker = new ConfirmBroker((ev) => {
-    events.push(ev);
-    if (ev.kind !== 'confirm' || opts.approve === undefined) return;
-    const yes = typeof opts.approve === 'function' ? opts.approve(ev) : opts.approve;
-    queueMicrotask(() => broker.answer(ev.requestId, yes, yes && ev.action ? 'click-token' : undefined));
-  });
-  const values: Record<string, unknown> = { 'models.roles': ECO, ...opts.settings };
-  const settings = { get: (key: string) => values[key] };
-  const interrupts = new ScreenInterrupts();
-  const deps: ScreenDeps = {
-    core,
-    db,
-    broker,
-    emit: (ev) => events.push(ev),
-    settings,
-    keys,
-    clients: { get: async (): Promise<ModelClient> => model },
-    interrupts,
-    toolNames: () => ['computer_use', 'files_trash', 'screen_look'],
-    policy: () => policyFromSettings((k) => values[k] ?? null, tmp()),
-    appsOpen: appsOpenTool({ core, fetch: globalThis.fetch, settings, now: () => new Date() }),
-    localOnlySources: () => ['whatsapp'],
-  };
-  const run = (over: Partial<ScreenTask> = {}) =>
-    runScreenTask({ turnId: 't1', goal: 'chercher la météo à Cotonou', trigger: 'text', signal: new AbortController().signal, ...over }, deps);
-  return { model, core, deps, events, interrupts, run };
+function setup(script: FakeStep[], screen: FakeScreenOptions, opts: { approve?: Approve; settings?: Record<string, unknown> } = {}): Setup {
+  const h = screenHarness(tmp(), script, screen, opts);
+  dbs.push(h.db);
+  return h;
 }
 
 const SEARCH: FakeScreenOptions = {

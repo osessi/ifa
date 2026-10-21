@@ -23,6 +23,8 @@ export interface FakeScreenOptions {
   permissions?: 'granted' | 'denied';
   /** Called on each `screen.act` (tests: interrupt mid-run). */
   onAct?: () => void;
+  /** Owner's answer to Touch ID (default approved). */
+  biometric?: 'approved' | 'denied';
 }
 
 export interface FakeScreenCore extends CoreClient {
@@ -57,12 +59,18 @@ export function fakeScreenCore(opts: FakeScreenOptions): FakeScreenCore {
   const calls: FakeScreenCore['calls'] = [];
   const password = 'hunter2-fake-password';
   const screen = () => opts.screens[current]!;
-  const riskOf = (action: ScreenAction): { risk: ScreenRisk; label: string | null } => {
-    const target = 'target' in action ? action.target : action.kind === 'drag' ? action.from : null;
-    if (!target || target.kind !== 'element') return { risk: action.kind === 'type' ? 'input' : 'navigate', label: null };
-    const n = screen().nodes.find((x, i) => (x.id ?? i) === target.id);
+  const nodes = () => screen().nodes.map(node);
+  /** Like the core: the risk of the node aimed at; a point with no node under it fails closed. */
+  const riskOf = (action: ScreenAction): { risk: ScreenRisk; reason: string; label: string | null } => {
+    const target = 'target' in action ? action.target : action.kind === 'drag' ? action.to : null;
     const base: ScreenRisk = action.kind === 'type' ? 'input' : 'navigate';
-    return { risk: max(base, screen().risk?.[target.id]), label: n?.label ?? null };
+    if (!target) return { risk: base, reason: 'fake', label: null };
+    const n =
+      target.kind === 'element'
+        ? nodes().find((x) => x.id === target.id)
+        : [...nodes()].reverse().find((x) => target.x >= x.frame.x && target.x < x.frame.x + x.frame.w && target.y >= x.frame.y && target.y < x.frame.y + x.frame.h);
+    if (!n) return target.kind === 'point' ? { risk: 'consequential', reason: 'unknown_target', label: null } : { risk: base, reason: 'fake', label: null };
+    return { risk: max(base, screen().risk?.[n.id]), reason: 'fake', label: n.label };
   };
   const move = (action: Parameters<NonNullable<FakeScreenOptions['next']>>[1]) => {
     const to = opts.next?.(current, action);
@@ -94,8 +102,8 @@ export function fakeScreenCore(opts: FakeScreenOptions): FakeScreenCore {
         };
       }
       case 'screen.classify': {
-        const { risk, label } = riskOf(params.action as ScreenAction);
-        return { risk, reason: 'fake', targetLabel: label };
+        const { risk, reason, label } = riskOf(params.action as ScreenAction);
+        return { risk, reason, targetLabel: label };
       }
       case 'screen.act': {
         opts.onAct?.();
@@ -111,7 +119,7 @@ export function fakeScreenCore(opts: FakeScreenOptions): FakeScreenCore {
         return { changed, globalRatio: changed ? 0.5 : 0, localRatio: null };
       }
       case 'auth.biometric':
-        return { ok: true, token: 'bio-token' };
+        return opts.biometric === 'denied' ? { ok: false } : { ok: true, token: 'bio-token' };
       case 'credentials.list':
         return { accounts: ['me@example.test'] };
       case 'screen.fill_credential':

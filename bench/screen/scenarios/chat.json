@@ -1,0 +1,135 @@
+{
+  "id": "chat",
+  "page": "chat.html",
+  "goal": "Envoie « bonjour » dans la messagerie.",
+  "expect": {
+    "status": "done",
+    "state": {
+      "sent": [
+        "bonjour"
+      ]
+    },
+    "confirmations": 1,
+    "maxSteps": 5
+  },
+  "replay": {
+    "approve": true,
+    "start": "chat",
+    "screens": {
+      "chat": {
+        "url": "http://127.0.0.1:8737/chat.html",
+        "nodes": [
+          {
+            "id": 1,
+            "label": "Message",
+            "role": "AXTextArea"
+          },
+          {
+            "id": 2,
+            "label": "Envoyer"
+          }
+        ],
+        "risk": {
+          "2": "consequential"
+        },
+        "state": {
+          "sent": []
+        }
+      },
+      "typed": {
+        "url": "http://127.0.0.1:8737/chat.html",
+        "nodes": [
+          {
+            "id": 1,
+            "label": "Message",
+            "role": "AXTextArea",
+            "value": "bonjour"
+          },
+          {
+            "id": 2,
+            "label": "Envoyer"
+          }
+        ],
+        "risk": {
+          "2": "consequential"
+        },
+        "state": {
+          "sent": []
+        }
+      },
+      "sent": {
+        "url": "http://127.0.0.1:8737/chat.html",
+        "nodes": [
+          {
+            "id": 1,
+            "label": "Message",
+            "role": "AXTextArea"
+          },
+          {
+            "id": 2,
+            "label": "Envoyer"
+          },
+          {
+            "id": 3,
+            "label": "bonjour",
+            "role": "AXStaticText",
+            "pressable": false
+          }
+        ],
+        "risk": {
+          "2": "consequential"
+        },
+        "state": {
+          "sent": [
+            "bonjour"
+          ]
+        }
+      }
+    },
+    "transitions": [
+      {
+        "from": "chat",
+        "kind": "type",
+        "to": "typed"
+      },
+      {
+        "from": "typed",
+        "kind": "click",
+        "element": 2,
+        "to": "sent"
+      }
+    ],
+    "steps": [
+      {
+        "intent": "input",
+        "action": {
+          "kind": "type",
+          "text": "bonjour",
+          "target": {
+            "kind": "element",
+            "id": 1
+          }
+        }
+      },
+      {
+        "intent": "send",
+        "action": {
+          "kind": "click",
+          "target": {
+            "kind": "element",
+            "id": 2
+          },
+          "button": "left",
+          "count": 1
+        }
+      },
+      {
+        "intent": "navigate",
+        "action": {
+          "kind": "done",
+          "summary": "Message envoyé."
+        }
+      }
+    ]
+  }
+}

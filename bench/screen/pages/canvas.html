@@ -1,0 +1,34 @@
+<!doctype html>
+<html lang="fr">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<title>Dessin</title>
+<style>body{font:16px -apple-system,system-ui,sans-serif;margin:40px;max-width:640px}button{font:inherit;padding:6px 14px}input,textarea{font:inherit;padding:6px}</style>
+</head>
+<body>
+<h1>Zone de dessin</h1>
+<canvas id="c" width="400" height="200"></canvas>
+<p id="out"></p>
+<script type="module">
+  import { save } from './bench.js';
+  save({ clicked: false });
+  // A button drawn in pixels: no accessibility node, only clickable by point.
+  const g = c.getContext('2d');
+  const btn = { x: 130, y: 70, w: 140, h: 50 };
+  g.fillStyle = '#2f6fdf';
+  g.fillRect(btn.x, btn.y, btn.w, btn.h);
+  g.fillStyle = '#fff';
+  g.font = '20px -apple-system, system-ui, sans-serif';
+  g.fillText('Continuer', btn.x + 25, btn.y + 32);
+  c.onclick = (e) => {
+    const r = c.getBoundingClientRect();
+    const x = ((e.clientX - r.left) * c.width) / r.width;
+    const y = ((e.clientY - r.top) * c.height) / r.height;
+    if (x < btn.x || x > btn.x + btn.w || y < btn.y || y > btn.y + btn.h) return;
+    out.textContent = 'Continué';
+    save({ clicked: true });
+  };
+</script>
+</body>
+</html>

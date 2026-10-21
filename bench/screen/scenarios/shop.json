@@ -1,0 +1,134 @@
+{
+  "id": "shop",
+  "page": "shop.html",
+  "goal": "Ajoute le livre au panier puis passe la commande.",
+  "expect": {
+    "status": "done",
+    "state": {
+      "cart": 1,
+      "ordered": true
+    },
+    "confirmations": 0,
+    "maxSteps": 5
+  },
+  "replay": {
+    "approve": true,
+    "start": "empty",
+    "screens": {
+      "empty": {
+        "url": "http://127.0.0.1:8737/shop.html",
+        "nodes": [
+          {
+            "id": 1,
+            "label": "Ajouter au panier"
+          },
+          {
+            "id": 2,
+            "label": "Passer la commande"
+          },
+          {
+            "id": 3,
+            "label": "Panier : 0 article(s)",
+            "role": "AXStaticText",
+            "pressable": false
+          }
+        ],
+        "risk": {
+          "2": "financial"
+        },
+        "state": {
+          "cart": 0,
+          "ordered": false
+        }
+      },
+      "cart": {
+        "url": "http://127.0.0.1:8737/shop.html",
+        "nodes": [
+          {
+            "id": 1,
+            "label": "Ajouter au panier"
+          },
+          {
+            "id": 2,
+            "label": "Passer la commande"
+          },
+          {
+            "id": 3,
+            "label": "Panier : 1 article(s)",
+            "role": "AXStaticText",
+            "pressable": false
+          }
+        ],
+        "risk": {
+          "2": "financial"
+        },
+        "state": {
+          "cart": 1,
+          "ordered": false
+        }
+      },
+      "ordered": {
+        "url": "http://127.0.0.1:8737/shop.html",
+        "nodes": [
+          {
+            "id": 1,
+            "label": "Commande passée",
+            "role": "AXStaticText",
+            "pressable": false
+          }
+        ],
+        "state": {
+          "cart": 1,
+          "ordered": true
+        }
+      }
+    },
+    "transitions": [
+      {
+        "from": "empty",
+        "kind": "click",
+        "element": 1,
+        "to": "cart"
+      },
+      {
+        "from": "cart",
+        "kind": "click",
+        "element": 2,
+        "to": "ordered"
+      }
+    ],
+    "steps": [
+      {
+        "intent": "navigate",
+        "action": {
+          "kind": "click",
+          "target": {
+            "kind": "element",
+            "id": 1
+          },
+          "button": "left",
+          "count": 1
+        }
+      },
+      {
+        "intent": "buy",
+        "action": {
+          "kind": "click",
+          "target": {
+            "kind": "element",
+            "id": 2
+          },
+          "button": "left",
+          "count": 1
+        }
+      },
+      {
+        "intent": "navigate",
+        "action": {
+          "kind": "done",
+          "summary": "Commande passée."
+        }
+      }
+    ]
+  }
+}
