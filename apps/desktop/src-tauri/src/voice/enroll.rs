@@ -1,5 +1,6 @@
 //! Enrôlement : 30 s de parole libre (comptées par le VAD), puis les phrases d'essai de la
 //! calibration, chacune enregistrée à part ; enfin empreinte, calibration et voix étrangères.
+//! With the step 2b wake models, five « Ifa » takes then teach the owner's wake verifier.
 
 use std::sync::atomic::{AtomicBool, Ordering};
 
@@ -7,14 +8,27 @@ use ifa_voice::calibration::{
     calibrate, one_breath_mixes, CalibrationError, CalibrationInput, VoiceProfile,
 };
 use ifa_voice::tts::{Synth, VoiceInfo};
+use ifa_voice::wake::{EnrollWakeModels, OwwEmbedding, OWW_WINDOW};
 use ifa_voice::{
-    enroll, AudioSource, Embedder, EnergyGate, ProbSource, Segmenter, SegmenterCfg, VoiceError,
-    FRAME, MIN_ACCEPT_MS, MIN_EMBED_SAMPLES, SAMPLE_RATE,
+    enroll, wake_windows, AudioSource, Embedder, EnergyGate, ProbSource, Segment, Segmenter,
+    SegmenterCfg, VoiceError, WakeVerifier, FRAME, MIN_ACCEPT_MS, MIN_EMBED_SAMPLES, SAMPLE_RATE,
 };
 use serde::{Deserialize, Serialize};
 
 /// Durée d'une trame en millisecondes.
 const FRAME_MS: u64 = (FRAME as u64 * 1000) / SAMPLE_RATE as u64;
+
+/// « Ifa » takes per round, how many the model must hear, rounds before giving up.
+const WAKE_TAKES: usize = 5;
+const WAKE_TAKES_HEARD: usize = 3;
+const WAKE_ROUNDS: usize = 2;
+/// Positive windows kept per heard take: its highest scores.
+const WAKE_WINDOWS_PER_TAKE: usize = 3;
+/// Audio kept before each take: more than a window (1.28 s), so the windows around « Ifa »
+/// hold room audio as in the live stream, not the stream-start priming.
+const WAKE_PRE_ROLL_MS: u32 = 1_500;
+
+type Window = [OwwEmbedding; OWW_WINDOW];
 
 /// Nature d'une phrase d'essai.
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Deserialize, Serialize)]
@@ -78,7 +92,7 @@ pub enum RetryReason {
 }
 
 /// Événement de l'enrôlement (événement Tauri `voice-enroll`). Miroir TypeScript :
-/// `apps/desktop/src/voice/Enroll.tsx`.
+/// `apps/desktop/src/voice/enrollSteps.ts`.
 #[derive(Debug, Clone, PartialEq, Serialize)]
 #[serde(
     tag = "kind",
@@ -100,6 +114,12 @@ pub enum EnrollEvent {
     Retry {
         index: usize,
         reason: RetryReason,
+    },
+    /// « Ifa » take to say now; `retry`: the model heard too few takes of the first round.
+    WakeTake {
+        index: usize,
+        total: usize,
+        retry: bool,
     },
     /// Tout est enregistré : `voice_enroll_finish` peut calculer l'empreinte.
     Captured,
@@ -133,6 +153,10 @@ pub struct Captured {
     pub free: Vec<f32>,
     pub commands: Vec<Vec<f32>>,
     pub stops: Vec<Vec<f32>>,
+    /// Wake verifier windows: the best of each heard « Ifa » take, and every window of the
+    /// free reading. Empty without the step 2b models or when too few takes were heard.
+    pub wake_pos: Vec<Window>,
+    pub wake_neg: Vec<Window>,
     /// Seuil de voisement appris sur tout le micro pendant la capture (celui avec lequel le
     /// moteur découpera la voix).
     pub voiced_threshold: f32,
@@ -144,6 +168,8 @@ impl std::fmt::Debug for Captured {
             .field("free_samples", &self.free.len())
             .field("commands", &self.commands.len())
             .field("stops", &self.stops.len())
+            .field("wake_pos", &self.wake_pos.len())
+            .field("wake_neg", &self.wake_neg.len())
             .finish()
     }
 }
@@ -160,12 +186,101 @@ fn next(source: &mut dyn AudioSource, gate: &mut EnergyGate) -> Result<[f32; FRA
     }
 }
 
-/// Capture la parole libre puis chaque phrase. Bloquant (fil de l'enrôlement) ; `cancel` est
-/// lu à chaque trame.
+/// Next segment of `segmenter`; [`EnrollError::PhraseTimeout`] after
+/// [`EnrollCfg::phrase_timeout_ms`] without one.
+fn next_segment(
+    source: &mut dyn AudioSource,
+    vad: &mut dyn ProbSource,
+    gate: &mut EnergyGate,
+    segmenter: &mut Segmenter,
+    cfg: &EnrollCfg,
+    cancel: &AtomicBool,
+    index: usize,
+) -> Result<Segment, EnrollError> {
+    let mut waited_ms = 0u64;
+    loop {
+        if cancel.load(Ordering::Acquire) {
+            return Err(EnrollError::Cancelled);
+        }
+        let frame = next(source, gate)?;
+        waited_ms += FRAME_MS;
+        if waited_ms > cfg.phrase_timeout_ms {
+            return Err(EnrollError::PhraseTimeout(index));
+        }
+        let prob = vad.prob(&frame)?;
+        if let Some(segment) = segmenter.push(&frame, prob) {
+            return Ok(segment);
+        }
+    }
+}
+
+/// The « Ifa » takes: rounds of [`WAKE_TAKES`] until the model hears at least
+/// [`WAKE_TAKES_HEARD`] of one round, at most [`WAKE_ROUNDS`]. Gives the best windows of the
+/// heard takes, or nothing (no verifier; the base model stays alone). A model failure only
+/// skips the step.
+fn wake_takes(
+    source: &mut dyn AudioSource,
+    vad: &mut dyn ProbSource,
+    gate: &mut EnergyGate,
+    models: &mut EnrollWakeModels,
+    cfg: &EnrollCfg,
+    cancel: &AtomicBool,
+    emit: &dyn Fn(EnrollEvent),
+) -> Result<Vec<Window>, EnrollError> {
+    let (features, ifa) = models;
+    let threshold = ifa.threshold();
+    let takes_cfg = SegmenterCfg {
+        pre_roll_ms: WAKE_PRE_ROLL_MS,
+        ..cfg.phrases
+    };
+    for round in 0..WAKE_ROUNDS {
+        let mut positives = Vec::new();
+        let mut heard = 0;
+        for index in 0..WAKE_TAKES {
+            emit(EnrollEvent::WakeTake {
+                index,
+                total: WAKE_TAKES,
+                retry: round > 0,
+            });
+            vad.reset();
+            let mut segmenter = Segmenter::new(takes_cfg);
+            let take = next_segment(source, vad, gate, &mut segmenter, cfg, cancel, index)?;
+            let mut windows = match wake_windows(features.as_mut(), ifa.as_mut(), &take.pcm) {
+                Ok(windows) => windows,
+                Err(e) => {
+                    log::warn!("enrôlement : prises « Ifa » non jugées : {e}");
+                    return Ok(Vec::new());
+                }
+            };
+            windows.sort_by(|a, b| b.0.total_cmp(&a.0));
+            if windows
+                .first()
+                .is_some_and(|(score, _)| *score >= threshold)
+            {
+                heard += 1;
+                positives.extend(
+                    windows
+                        .into_iter()
+                        .take(WAKE_WINDOWS_PER_TAKE)
+                        .map(|(_, w)| w),
+                );
+            }
+        }
+        log::info!("enrôlement : {heard} prises « Ifa » sur {WAKE_TAKES} entendues");
+        if heard >= WAKE_TAKES_HEARD {
+            return Ok(positives);
+        }
+    }
+    Ok(Vec::new())
+}
+
+/// Capture la parole libre puis chaque phrase, puis les prises « Ifa » quand `wake` (modèles
+/// de l'étape 2b) est là. Bloquant (fil de l'enrôlement) ; `cancel` est lu à chaque trame.
 pub fn capture(
     source: &mut dyn AudioSource,
     vad: &mut dyn ProbSource,
     phrases: &[Phrase],
+    mut wake: Option<EnrollWakeModels>,
     cfg: &EnrollCfg,
     cancel: &AtomicBool,
     emit: &dyn Fn(EnrollEvent),
@@ -219,20 +334,8 @@ pub fn capture(
         });
         vad.reset();
         let mut segmenter = Segmenter::new(cfg.phrases);
-        let mut waited_ms = 0u64;
         let pcm = loop {
-            if cancel.load(Ordering::Acquire) {
-                return Err(EnrollError::Cancelled);
-            }
-            let frame = next(source, &mut gate)?;
-            waited_ms += FRAME_MS;
-            if waited_ms > cfg.phrase_timeout_ms {
-                return Err(EnrollError::PhraseTimeout(index));
-            }
-            let prob = vad.prob(&frame)?;
-            let Some(segment) = segmenter.push(&frame, prob) else {
-                continue;
-            };
+            let segment = next_segment(source, vad, &mut gate, &mut segmenter, cfg, cancel, index)?;
             let long_enough = match phrase.kind {
                 PhraseKind::Command => segment.speech_ms >= MIN_ACCEPT_MS,
                 PhraseKind::Stop => segment.pcm.len() >= MIN_EMBED_SAMPLES,
@@ -244,11 +347,23 @@ pub fn capture(
                 index,
                 reason: RetryReason::TooShort,
             });
-            waited_ms = 0;
         };
         match phrase.kind {
             PhraseKind::Command => captured.commands.push(pcm),
             PhraseKind::Stop => captured.stops.push(pcm),
+        }
+    }
+    if let Some(models) = wake.as_mut() {
+        captured.wake_pos = wake_takes(source, vad, &mut gate, models, cfg, cancel, emit)?;
+        if !captured.wake_pos.is_empty() {
+            let (features, ifa) = models;
+            match wake_windows(features.as_mut(), ifa.as_mut(), &captured.free) {
+                Ok(windows) => captured.wake_neg = windows.into_iter().map(|(_, w)| w).collect(),
+                Err(e) => {
+                    log::warn!("enrôlement : lecture non jugée par le mot d'éveil : {e}");
+                    captured.wake_pos.clear();
+                }
+            }
         }
     }
     captured.voiced_threshold = gate.voiced_threshold();
@@ -303,9 +418,17 @@ pub fn build_profile(
         calibration.thresholds,
         calibration.report
     );
+    let wake_verifier = match captured.wake_pos.is_empty() {
+        true => None,
+        false => WakeVerifier::train(&captured.wake_pos, &captured.wake_neg)
+            .inspect(|v| log::info!("vérificateur d'éveil appris : seuil {:.2}", v.threshold))
+            .inspect_err(|e| log::warn!("vérificateur d'éveil non appris : {e}"))
+            .ok(),
+    };
     Ok(VoiceProfile {
         print,
         thresholds: calibration.thresholds,
+        wake_verifier,
     })
 }
 
@@ -314,6 +437,7 @@ mod tests {
     use super::*;
     use ifa_voice::speaker::EMBEDDING_DIM;
     use ifa_voice::tts::VoiceQuality;
+    use ifa_voice::wake::{OwwFeatures, WakeClassifier, OWW_EMBEDDING_DIM};
     use std::collections::VecDeque;
     use std::sync::Mutex;
 
@@ -401,6 +525,14 @@ mod tests {
                 },
                 json!({ "kind": "retry", "index": 0, "reason": "tooShort" }),
             ),
+            (
+                EnrollEvent::WakeTake {
+                    index: 2,
+                    total: 5,
+                    retry: true,
+                },
+                json!({ "kind": "wakeTake", "index": 2, "total": 5, "retry": true }),
+            ),
             (EnrollEvent::Captured, json!({ "kind": "captured" })),
             (
                 EnrollEvent::Failed {
@@ -433,6 +565,7 @@ mod tests {
             &mut source,
             &mut LoudIsSpeech,
             &phrases(),
+            None,
             &cfg(),
             &AtomicBool::new(false),
             &|e| push(&log, e),
@@ -457,6 +590,132 @@ mod tests {
             .collect();
         assert_eq!(phrases_shown, [0, 1]);
         assert_eq!(log.last(), Some(&EnrollEvent::Captured));
+        // Without the step 2b models, no « Ifa » takes.
+        assert!(!log
+            .iter()
+            .any(|e| matches!(e, EnrollEvent::WakeTake { .. })));
+        assert!(captured.wake_pos.is_empty() && captured.wake_neg.is_empty());
+    }
+
+    /// Fake features: a chunk's embedding repeats its mean absolute value.
+    struct Loudness;
+    impl OwwFeatures for Loudness {
+        fn reset(&mut self) {}
+        fn push(&mut self, chunk: &[f32]) -> Result<OwwEmbedding, VoiceError> {
+            let mean = chunk.iter().map(|v| v.abs()).sum::<f32>() / chunk.len() as f32;
+            Ok([mean; OWW_EMBEDDING_DIM])
+        }
+        fn primed_window(&self) -> [OwwEmbedding; OWW_WINDOW] {
+            [[0.0; OWW_EMBEDDING_DIM]; OWW_WINDOW]
+        }
+    }
+
+    /// Fake « Ifa » model: hears a loud last chunk (`deaf`: never).
+    struct HearsLoud {
+        deaf: bool,
+    }
+    impl WakeClassifier for HearsLoud {
+        fn score(&mut self, window: &[OwwEmbedding]) -> Result<f32, VoiceError> {
+            Ok(if !self.deaf && window[OWW_WINDOW - 1][0] > 0.05 {
+                0.9
+            } else {
+                0.1
+            })
+        }
+    }
+
+    fn wake_models(deaf: bool) -> Option<EnrollWakeModels> {
+        Some((Box::new(Loudness), Box::new(HearsLoud { deaf })))
+    }
+
+    /// Reading and the two phrases, then `takes` « Ifa » takes, each after a pause.
+    fn frames_with_takes(takes: usize) -> VecDeque<[f32; FRAME]> {
+        let mut frames = Vec::new();
+        for _ in 0..5 {
+            frames.extend(voiced(20));
+            frames.extend(quiet(30));
+        }
+        for n in [40, 15] {
+            frames.extend(quiet(10));
+            frames.extend(voiced(n));
+            frames.extend(quiet(40));
+        }
+        for _ in 0..takes {
+            frames.extend(quiet(50));
+            frames.extend(voiced(15));
+            frames.extend(quiet(30));
+        }
+        frames.into()
+    }
+
+    fn wake_events(log: &[EnrollEvent]) -> Vec<(usize, bool)> {
+        log.iter()
+            .filter_map(|e| match e {
+                EnrollEvent::WakeTake { index, retry, .. } => Some((*index, *retry)),
+                _ => None,
+            })
+            .collect()
+    }
+
+    #[test]
+    fn wake_takes_teach_the_verifier() {
+        let mut source = Frames(frames_with_takes(5));
+        let (log, push) = events();
+        let captured = capture(
+            &mut source,
+            &mut LoudIsSpeech,
+            &phrases(),
+            wake_models(false),
+            &cfg(),
+            &AtomicBool::new(false),
+            &|e| push(&log, e),
+        )
+        .unwrap();
+        let log = log.into_inner().unwrap();
+        let takes: Vec<(usize, bool)> = (0..5).map(|i| (i, false)).collect();
+        assert_eq!(wake_events(&log), takes, "after the phrases, five takes");
+        assert_eq!(log.last(), Some(&EnrollEvent::Captured));
+        assert_eq!(captured.wake_pos.len(), 5 * WAKE_WINDOWS_PER_TAKE);
+        // Every window of the 3.2 s reading (chunks of 80 ms).
+        assert_eq!(captured.wake_neg.len(), captured.free.len() / 1280);
+        let tone = |s: f32| -> Vec<f32> {
+            (0..(s * SAMPLE_RATE as f32) as usize)
+                .map(|i| 0.3 * (i as f32 * 0.2).sin())
+                .collect()
+        };
+        let captured = Captured {
+            free: tone(30.0),
+            commands: (0..5).map(|_| tone(2.0)).collect(),
+            stops: (0..3).map(|_| tone(0.8)).collect(),
+            voiced_threshold: 0.001,
+            ..captured
+        };
+        let profile = build_profile(&mut SameVoice, &captured, Vec::new()).unwrap();
+        assert!(profile.wake_verifier.is_some_and(|v| v.is_valid()));
+    }
+
+    #[test]
+    fn unheard_wake_takes_are_asked_again_then_skipped() {
+        let mut source = Frames(frames_with_takes(10));
+        let (log, push) = events();
+        let captured = capture(
+            &mut source,
+            &mut LoudIsSpeech,
+            &phrases(),
+            wake_models(true),
+            &cfg(),
+            &AtomicBool::new(false),
+            &|e| push(&log, e),
+        )
+        .unwrap();
+        let log = log.into_inner().unwrap();
+        let takes: Vec<(usize, bool)> = (0..5)
+            .map(|i| (i, false))
+            .chain((0..5).map(|i| (i, true)))
+            .collect();
+        assert_eq!(wake_events(&log), takes, "a second round, then no more");
+        assert_eq!(log.last(), Some(&EnrollEvent::Captured));
+        assert!(captured.wake_pos.is_empty(), "no verifier");
     }
 
     #[test]
@@ -475,6 +734,7 @@ mod tests {
             &mut source,
             &mut LoudIsSpeech,
             &phrases(),
+            None,
             &cfg(),
             &AtomicBool::new(false),
             &|e| push(&log, e),
@@ -496,6 +756,7 @@ mod tests {
             &mut source,
             &mut LoudIsSpeech,
             &phrases(),
+            None,
             &cfg(),
             &AtomicBool::new(false),
             &|_| {},
@@ -511,6 +772,7 @@ mod tests {
             &mut source,
             &mut LoudIsSpeech,
             &phrases(),
+            None,
             &cfg(),
             &AtomicBool::new(false),
             &|_| {},
@@ -526,6 +788,7 @@ mod tests {
             &mut source,
             &mut LoudIsSpeech,
             &phrases(),
+            None,
             &cfg(),
             &AtomicBool::new(true),
             &|_| {},
@@ -594,9 +857,11 @@ mod tests {
             commands: (0..5).map(|_| tone(2.0)).collect(),
             stops: (0..3).map(|_| tone(0.8)).collect(),
             voiced_threshold: 0.001,
+            ..Captured::default()
         };
         let profile = build_profile(&mut SameVoice, &captured, Vec::new()).unwrap();
         assert!(profile.thresholds.is_valid());
+        assert!(profile.wake_verifier.is_none());
         // Une « autre voix » que le modèle confond avec le propriétaire : refus, marge nulle.
         assert!(matches!(
             build_profile(&mut SameVoice, &captured, vec![tone(2.0)]),

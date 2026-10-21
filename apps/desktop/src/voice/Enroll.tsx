@@ -2,22 +2,7 @@ import { useCallback, useEffect, useRef, useState } from 'react';
 import { invoke } from '@tauri-apps/api/core';
 import { getCurrentWebviewWindow } from '@tauri-apps/api/webviewWindow';
 import fr from '../i18n/fr.json';
-
-/** Payload of the `voice-enroll` event. Mirrors `EnrollEvent` in `src-tauri/src/voice/enroll.rs`. */
-export type EnrollEvent =
-  | { kind: 'progress'; speechMs: number; targetMs: number }
-  | { kind: 'phrase'; index: number; total: number; text: string }
-  | { kind: 'retry'; index: number; reason: 'tooShort' }
-  | { kind: 'captured' }
-  | { kind: 'failed'; message: string };
-
-type Step =
-  | { kind: 'intro' }
-  | { kind: 'reading'; progress: number }
-  | { kind: 'phrase'; index: number; total: number; text: string; retry: boolean }
-  | { kind: 'finishing' }
-  | { kind: 'done' }
-  | { kind: 'failed'; code: string };
+import { INITIAL_STEP, reduceEnroll, wakeTakeText, type EnrollEvent, type Step } from './enrollSteps';
 
 const t = fr.voice.enroll;
 
@@ -27,9 +12,10 @@ function enrollErrorText(code: string): string {
   return Object.hasOwn(errors, code) ? errors[code] : t.failed;
 }
 
-/** Enrollment window: 30 s of free reading, then each test phrase, then calibration. */
+/** Enrollment window: 30 s of free reading, then each test phrase, the « Ifa » takes (with
+ * the step 2b wake models), then calibration. */
 export function Enroll() {
-  const [step, setStep] = useState<Step>({ kind: 'intro' });
+  const [step, setStep] = useState<Step>(INITIAL_STEP);
   const finishing = useRef(false);
 
   const finish = useCallback(async () => {
@@ -51,23 +37,8 @@ export function Enroll() {
   useEffect(() => {
     // Scoped to this window: the core sends enrollment events to it alone.
     const unlisten = getCurrentWebviewWindow().listen<EnrollEvent>('voice-enroll', ({ payload: e }) => {
-      switch (e.kind) {
-        case 'progress':
-          setStep({ kind: 'reading', progress: Math.min(1, e.speechMs / e.targetMs) });
-          break;
-        case 'phrase':
-          setStep({ kind: 'phrase', index: e.index, total: e.total, text: e.text, retry: false });
-          break;
-        case 'retry':
-          setStep((s) => (s.kind === 'phrase' ? { ...s, retry: true } : s));
-          break;
-        case 'captured':
-          void finish();
-          break;
-        case 'failed':
-          setStep({ kind: 'failed', code: e.message });
-          break;
-      }
+      if (e.kind === 'captured') void finish();
+      else setStep((s) => reduceEnroll(s, e));
     });
     return () => void unlisten.then((f) => f());
   }, [finish]);
@@ -85,6 +56,7 @@ export function Enroll() {
     setStep({ kind: 'intro' });
   };
   const close = () => void import('@tauri-apps/api/window').then((w) => w.getCurrentWindow().close());
+  const wake = step.kind === 'wake' ? wakeTakeText(step) : null;
 
   return (
     <main className="panel">
@@ -112,6 +84,14 @@ export function Enroll() {
           </p>
           <p className="phrase">{step.text}</p>
           {step.retry && <p className="warn">{t.phraseTooShort}</p>}
+          <button onClick={cancel}>{t.cancel}</button>
+        </>
+      )}
+      {wake && (
+        <>
+          <p>{wake.say}</p>
+          <p className="muted">{wake.count}</p>
+          {wake.warn && <p className="warn">{wake.warn}</p>}
           <button onClick={cancel}>{t.cancel}</button>
         </>
       )}

@@ -7,9 +7,11 @@ use std::sync::{Arc, Mutex, OnceLock};
 use ifa_vault::{KeyringVault, Vault, VOICEPRINT_ENTRY};
 use ifa_voice::calibration::VoiceProfile;
 use ifa_voice::tts::{system_synth, Player, Synth, VoiceInfo};
+use ifa_voice::wake::EnrollWakeModels;
 use ifa_voice::{
-    init_onnx, wake_detector, AudioSource, Embedder, MicSource, ModelPaths, ProbSource,
-    SpeakerModel, Stt, Transcriber, TranscriptWake, Vad, VoiceError, WakeWords, WhisperSize,
+    enroll_wake_models, init_onnx, wake_detector, AudioSource, Embedder, MicSource, ModelPaths,
+    ProbSource, SpeakerModel, Stt, Transcriber, TranscriptWake, Vad, VoiceError, WakeWords,
+    WhisperSize,
 };
 use zeroize::Zeroizing;
 
@@ -145,6 +147,19 @@ impl Backend for SystemBackend {
         Self::require(&self.paths.wespeaker())?;
         self.onnx()?;
         Ok(Box::new(SpeakerModel::new(&self.paths)?))
+    }
+
+    fn enroll_wake_models(&self) -> Option<EnrollWakeModels> {
+        if let Err(e) = self.onnx() {
+            log::warn!("enrollment: no « Ifa » takes, ONNX Runtime unavailable: {e}");
+            return None;
+        }
+        enroll_wake_models(&self.paths)
+            .inspect_err(|e| {
+                log::warn!("enrollment: wake-word model refused, no « Ifa » takes: {e}")
+            })
+            .ok()
+            .flatten()
     }
 
     fn synth(&self) -> Box<dyn Synth> {

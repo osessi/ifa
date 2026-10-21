@@ -9,6 +9,7 @@
 //! l'interruption est recherchée : le moteur n'évalue rien d'autre.
 
 use crate::onnx::session_from_bytes;
+use crate::wake_verifier::WakeVerifier;
 use crate::{
     verify_pinned, verify_sha256, Lang, ModelPaths, Segment, Stt, Transcriber, VoiceError,
     WakeModel, WhisperSize, SAMPLE_RATE,
@@ -67,6 +68,9 @@ pub trait WakeDetector: Send {
     fn check(&mut self, seg: &Segment) -> Result<WakeMatch, VoiceError>;
     /// Mode parole (Ifa parle) : seule l'interruption est recherchée.
     fn set_speaking(&mut self, speaking: bool);
+    /// Owner's « Ifa » verifier from enrollment (`None`: the base model alone). Only the
+    /// step 2b detector uses it; set before feeding.
+    fn set_verifier(&mut self, _verifier: Option<WakeVerifier>) {}
     /// Libère les modèles inutilisés depuis `idle` (voir [`Transcriber::unload_if_idle`]).
     fn unload_if_idle(&mut self, _idle: Duration) {}
     /// Every captured sample of the stream, in order: exactly the frames the segmenter
@@ -716,6 +720,8 @@ struct ChunkScores {
     /// One score per wake-word classifier.
     wake: Vec<f32>,
     stop: f32,
+    /// Verifier score of the chunk's window (0 without verifier).
+    verified: f32,
 }
 
 /// Highest score of one classifier over a segment's chunks.
@@ -726,6 +732,8 @@ pub struct Peak {
     /// End of the chunk of that score (the first one on a tie), in samples of the segment
     /// (`e_k − a`, not aligned with the segment).
     pub end: usize,
+    /// Verifier score of that chunk (0 without verifier).
+    pub verified: f32,
 }
 
 /// Scores of a segment's chunks under the shared chunk ↔ segment rule.
@@ -751,11 +759,15 @@ pub struct SegmentPeaks {
 /// rule) wins; outside speaking mode, a wake word wakes only if one classifier's peak reaches
 /// its threshold **and** passes the [`pause_rule`] in a non-truncated segment. The result is
 /// then `Wake` with an empty command: the command comes in the follow-up window. It runs
-/// before the voiceprint ([`WakeDetector::before_speaker`]).
+/// before the voiceprint ([`WakeDetector::before_speaker`]). With the owner's verifier
+/// ([`WakeDetector::set_verifier`]), the first wake classifier (« Ifa ») also needs the
+/// verifier's score of its peak chunk to reach the verifier's threshold; the stop phrase never
+/// uses it.
 pub struct OwwWake {
     features: Box<dyn OwwFeatures>,
     wake: Vec<Box<dyn WakeClassifier>>,
     stop: Box<dyn WakeClassifier>,
+    verifier: Option<WakeVerifier>,
     speaking: bool,
     /// Last [`OWW_WINDOW`] embeddings.
     window: VecDeque<OwwEmbedding>,
@@ -787,6 +799,7 @@ impl OwwWake {
             features,
             wake,
             stop,
+            verifier: None,
             speaking: false,
             window: VecDeque::with_capacity(OWW_WINDOW),
             pending: Vec::with_capacity(OWW_CHUNK),
@@ -826,7 +839,14 @@ impl OwwWake {
         }
         let b = a + seg.speech_end.min(seg.pcm.len()) as u64;
         let mut peaks = SegmentPeaks {
-            wake: vec![Peak { score: 0.0, end: 0 }; self.wake.len()],
+            wake: vec![
+                Peak {
+                    score: 0.0,
+                    end: 0,
+                    verified: 0.0,
+                };
+                self.wake.len()
+            ],
             stop: 0.0,
             chunks: 0,
         };
@@ -840,6 +860,7 @@ impl OwwWake {
                     *peak = Peak {
                         score,
                         end: (c.end - a) as usize,
+                        verified: c.verified,
                     };
                 }
             }
@@ -868,13 +889,14 @@ impl OwwWake {
         }
         .unwrap_or_default();
         wake.clear();
-        let mut stop = 0.0;
+        let (mut stop, mut verified) = (0.0, 0.0);
         if k >= OWW_WARMUP_CHUNKS {
             let window = self.window.make_contiguous();
             stop = self.stop.score(window)?;
             for classifier in &mut self.wake {
                 wake.push(classifier.score(window)?);
             }
+            verified = self.verifier.as_ref().map_or(0.0, |v| v.score(window));
         } else {
             wake.resize(self.wake.len(), 0.0);
         }
@@ -882,6 +904,7 @@ impl OwwWake {
             end: self.origin + (OWW_CHUNK * (k + 1)) as u64,
             wake,
             stop,
+            verified,
         });
         Ok(())
     }
@@ -896,10 +919,17 @@ impl WakeDetector for OwwWake {
         if self.speaking || seg.truncated {
             return Ok(WakeMatch::None);
         }
-        let woke = peaks.wake.iter().zip(&self.wake).any(|(peak, classifier)| {
-            peak.score >= classifier.threshold()
-                && pause_rule(peak.end, seg.speech_start, seg.speech_end)
-        });
+        let verifier = self.verifier.as_ref();
+        let woke = peaks
+            .wake
+            .iter()
+            .zip(&self.wake)
+            .enumerate()
+            .any(|(i, (peak, classifier))| {
+                peak.score >= classifier.threshold()
+                    && pause_rule(peak.end, seg.speech_start, seg.speech_end)
+                    && (i > 0 || verifier.is_none_or(|v| peak.verified >= v.threshold))
+            });
         Ok(if woke {
             WakeMatch::Wake {
                 command: String::new(),
@@ -913,6 +943,10 @@ impl WakeDetector for OwwWake {
     /// so the scores of a segment do not depend on when the mode changed.
     fn set_speaking(&mut self, speaking: bool) {
         self.speaking = speaking;
+    }
+
+    fn set_verifier(&mut self, verifier: Option<WakeVerifier>) {
+        self.verifier = verifier;
     }
 
     /// Every sample is taken even if a model fails, so stream positions stay those of the
@@ -1041,9 +1075,39 @@ fn wake_detector_with(
     }
 }
 
+/// Feature models and « Ifa » classifier.
+pub type EnrollWakeModels = (Box<dyn OwwFeatures>, Box<dyn WakeClassifier>);
+
+/// Feature models and « Ifa » classifier for the enrollment's « Ifa » takes (learning the
+/// owner's [`WakeVerifier`]): `None` when they are not shipped (file missing or unpinned,
+/// feature models not fetched): the takes are then skipped. A shipped model that fails its
+/// checks or does not load is an error. `init_onnx` must have succeeded first.
+pub fn enroll_wake_models(paths: &ModelPaths) -> Result<Option<EnrollWakeModels>, VoiceError> {
+    enroll_wake_models_with(paths, &|file| {
+        crate::pinned_sha256(file).map(str::to_string)
+    })
+}
+
+fn enroll_wake_models_with(
+    paths: &ModelPaths,
+    pin: &dyn Fn(&str) -> Option<String>,
+) -> Result<Option<EnrollWakeModels>, VoiceError> {
+    let slot = WakeModel::Ifa;
+    let path = paths.wake_model(slot);
+    let Some(sha256) = pin(slot.file()).filter(|_| path.is_file()) else {
+        return Ok(None);
+    };
+    let ifa = OnnxClassifier::new(&path, slot, &sha256)?;
+    match OwwEmbedder::new(paths) {
+        Ok(features) => Ok(Some((Box::new(features), Box::new(ifa)))),
+        Err(VoiceError::ModelMissing(_)) => Ok(None),
+        Err(e) => Err(e),
+    }
+}
+
 #[cfg(test)]
 mod tests {
-    use super::{wake_detector_with, WakeDetector, WakeMatch, WakeWords};
+    use super::{enroll_wake_models_with, wake_detector_with, WakeDetector, WakeMatch, WakeWords};
     use crate::{sha256_file, ModelPaths, Segment, VoiceError, WakeModel};
     use std::path::{Path, PathBuf};
 
@@ -1111,6 +1175,28 @@ mod tests {
             matches!(error, Some(VoiceError::InvalidModel(_))),
             "{error:?}"
         );
+    }
+
+    #[test]
+    fn enroll_wake_models_only_when_shipped() {
+        use WakeModel::*;
+        let paths = |d: &Path| ModelPaths {
+            dir: d.to_path_buf(),
+        };
+        let empty = dir("enroll-empty", &[]);
+        assert!(matches!(
+            enroll_wake_models_with(&paths(&empty), &own_pins(&empty)),
+            Ok(None)
+        ));
+        let bad = dir("enroll-bad", &[Ifa]);
+        assert!(matches!(
+            enroll_wake_models_with(&paths(&bad), &|_| None),
+            Ok(None)
+        ));
+        assert!(matches!(
+            enroll_wake_models_with(&paths(&bad), &|_| Some("0".repeat(64))),
+            Err(VoiceError::InvalidModel(_))
+        ));
     }
 
     #[test]

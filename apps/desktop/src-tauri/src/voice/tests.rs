@@ -33,6 +33,7 @@ fn profile() -> VoiceProfile {
     VoiceProfile {
         print: Voiceprint::from_vec(unit()),
         thresholds: Thresholds::default(),
+        wake_verifier: None,
     }
 }
 
@@ -101,7 +102,10 @@ impl Embedder for Owner {
     }
 }
 
-struct Wake(String);
+/// Verifiers handed to the engine's wake detector (`true`: one was there), in order.
+type Verifiers = Arc<Mutex<Vec<bool>>>;
+
+struct Wake(String, Verifiers);
 impl WakeDetector for Wake {
     fn check(&mut self, _seg: &Segment) -> Result<WakeMatch, VoiceError> {
         Ok(WakeMatch::Wake {
@@ -109,6 +113,31 @@ impl WakeDetector for Wake {
         })
     }
     fn set_speaking(&mut self, _speaking: bool) {}
+    fn set_verifier(&mut self, verifier: Option<ifa_voice::WakeVerifier>) {
+        self.1.lock().unwrap().push(verifier.is_some());
+    }
+}
+
+/// Fake step 2b features: a chunk's embedding repeats its mean absolute value.
+struct Loudness;
+impl ifa_voice::wake::OwwFeatures for Loudness {
+    fn reset(&mut self) {}
+    fn push(&mut self, chunk: &[f32]) -> Result<ifa_voice::wake::OwwEmbedding, VoiceError> {
+        let mean = chunk.iter().map(|v| v.abs()).sum::<f32>() / chunk.len() as f32;
+        Ok([mean; ifa_voice::wake::OWW_EMBEDDING_DIM])
+    }
+    fn primed_window(&self) -> [ifa_voice::wake::OwwEmbedding; ifa_voice::wake::OWW_WINDOW] {
+        [[0.0; ifa_voice::wake::OWW_EMBEDDING_DIM]; ifa_voice::wake::OWW_WINDOW]
+    }
+}
+
+/// Fake « Ifa » model: hears a loud last chunk.
+struct HearsLoud;
+impl ifa_voice::wake::WakeClassifier for HearsLoud {
+    fn score(&mut self, window: &[ifa_voice::wake::OwwEmbedding]) -> Result<f32, VoiceError> {
+        let last = window[window.len() - 1][0];
+        Ok(if last > 0.05 { 0.9 } else { 0.1 })
+    }
 }
 
 struct NoStt;
@@ -185,6 +214,9 @@ struct Fake {
     engine_broken: bool,
     /// A shipped wake-word model was refused: the transcript detector stands in.
     wake_refused: bool,
+    /// The step 2b models are shipped: enrollment asks for the « Ifa » takes.
+    wake_models: bool,
+    verifiers: Verifiers,
     /// Le coffre ne se lit pas.
     profile_error: AtomicBool,
     /// Réponse de l'authentification du propriétaire, et nombre de demandes.
@@ -212,6 +244,8 @@ impl Fake {
             command: "quelle heure est-il ?".into(),
             engine_broken: false,
             wake_refused: false,
+            wake_models: false,
+            verifiers: Verifiers::default(),
             profile_error: AtomicBool::new(false),
             auth_grant: AtomicBool::new(true),
             auths: AtomicUsize::new(0),
@@ -268,7 +302,7 @@ impl Backend for Fake {
         }
         Ok(Models {
             vad: Box::new(LoudIsSpeech),
-            wake: Box::new(Wake(self.command.clone())),
+            wake: Box::new(Wake(self.command.clone(), Arc::clone(&self.verifiers))),
             speaker: Box::new(Owner),
             stt: Box::new(NoStt),
             wake_error: self
@@ -284,6 +318,10 @@ impl Backend for Fake {
     }
     fn speaker(&self) -> Result<Box<dyn Embedder>, VoiceError> {
         Ok(Box::new(Owner))
+    }
+    fn enroll_wake_models(&self) -> Option<EnrollWakeModels> {
+        self.wake_models
+            .then(|| (Box::new(Loudness) as _, Box::new(HearsLoud) as _))
     }
     fn synth(&self) -> Box<dyn Synth> {
         Box::new(FakeSynth(Arc::clone(&self.renders)))
@@ -810,6 +848,17 @@ fn enrollment_frames() -> Vec<[f32; FRAME]> {
     frames
 }
 
+/// [`enrollment_frames`], then five « Ifa » takes, each after a pause.
+fn enrollment_frames_with_takes() -> Vec<[f32; FRAME]> {
+    let mut frames = enrollment_frames();
+    for _ in 0..5 {
+        frames.extend(quiet(50));
+        frames.extend(tone(15));
+        frames.extend(quiet(30));
+    }
+    frames
+}
+
 fn wait_until(
     rt: &tokio::runtime::Runtime,
     f: impl std::future::Future<Output = Result<(), String>>,
@@ -875,6 +924,39 @@ fn enrollment_stores_a_calibrated_profile_and_listens_again() {
         "premier enrôlement : pas d'authentification"
     );
     hub.shutdown();
+}
+
+#[test]
+fn enrollment_learns_the_wake_verifier_only_with_the_wake_models() {
+    for wake_models in [false, true] {
+        let mut backend = Fake::new(MicAuth::Authorized, true, true, None);
+        Arc::get_mut(&mut backend).unwrap().wake_models = wake_models;
+        let tx = backend.feed();
+        let (hub, seen) = hub(Arc::clone(&backend));
+        let rt = tokio::runtime::Builder::new_current_thread()
+            .enable_all()
+            .build()
+            .unwrap();
+        hub.start();
+        wait_until(&rt, hub.enroll_start()).unwrap();
+        send(&tx, enrollment_frames_with_takes());
+        assert!(eventually(|| seen
+            .enroll()
+            .contains(&EnrollEvent::Captured)));
+        wait_until(&rt, hub.enroll_finish()).unwrap();
+        let takes = seen
+            .enroll()
+            .iter()
+            .filter(|e| matches!(e, EnrollEvent::WakeTake { .. }))
+            .count();
+        assert_eq!(takes, if wake_models { 5 } else { 0 });
+        let stored = backend.profile.lock().unwrap().clone().unwrap();
+        assert_eq!(stored.wake_verifier.is_some(), wake_models);
+        // The restarted engine gets it with the voiceprint.
+        assert!(eventually(|| hub.status().state == StateName::Idle));
+        assert_eq!(backend.verifiers.lock().unwrap().last(), Some(&wake_models));
+        hub.shutdown();
+    }
 }
 
 #[test]

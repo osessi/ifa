@@ -37,6 +37,7 @@ use std::time::{Duration, Instant, SystemTime, UNIX_EPOCH};
 use crossbeam_channel::{unbounded, Sender};
 use ifa_voice::calibration::{Thresholds, VoiceProfile};
 use ifa_voice::tts::{Synth, VoiceInfo, VoiceQuality};
+use ifa_voice::wake::EnrollWakeModels;
 use ifa_voice::{
     AudioSource, DisabledReason, Embedder, EngineCfg, EngineDeps, Lang, ProbSource, Segment,
     Transcriber, VoiceEngine, VoiceError, VoiceEvent, VoiceState, WakeDetector, WakeMatch, FRAME,
@@ -279,6 +280,9 @@ pub trait Backend: Send + Sync + 'static {
     fn enroll_vad(&self) -> Result<Box<dyn ProbSource + Send>, VoiceError>;
     /// Empreinte seule (calcul de l'enrôlement).
     fn speaker(&self) -> Result<Box<dyn Embedder>, VoiceError>;
+    /// Step 2b feature models and « Ifa » classifier for the enrollment's « Ifa » takes;
+    /// `None` when not shipped (the takes are skipped) or refused (logged).
+    fn enroll_wake_models(&self) -> Option<EnrollWakeModels>;
     fn synth(&self) -> Box<dyn Synth>;
     fn voices(&self) -> Vec<VoiceInfo>;
     /// Ouvre la sortie audio (appelé au premier énoncé, puis si elle est perdue).
@@ -729,7 +733,7 @@ impl Inner {
             (s.profile.clone(), s.profile_unreadable)
         };
         let mut cfg = EngineCfg::default();
-        let (models, mut deaf) = match self.backend.models() {
+        let (mut models, mut deaf) = match self.backend.models() {
             Ok(models) => (models, None),
             Err(e) => {
                 log::warn!("voix sans modèles : {e}");
@@ -750,6 +754,7 @@ impl Inner {
         };
         if let Some(p) = &profile {
             apply_thresholds(&mut cfg, &p.thresholds);
+            models.wake.set_verifier(p.wake_verifier.clone());
         }
         let source: Box<dyn AudioSource> = if voiceprint.is_some() {
             if ensure_mic(self.backend.mic(), may_ask) {
@@ -942,6 +947,7 @@ impl Inner {
             .backend
             .enroll_vad()
             .map_err(|e| enroll_message(&enroll::EnrollError::Voice(e)))?;
+        let wake = self.backend.enroll_wake_models();
         // Le moteur libère le micro et se tait pendant l'enrôlement.
         self.stop_engine();
         let mut source = match self.backend.open_mic() {
@@ -980,6 +986,7 @@ impl Inner {
                     source.as_mut(),
                     vad.as_mut(),
                     &fr().enroll.phrases,
+                    wake,
                     &cfg,
                     &cancel,
                     &emit,

@@ -21,6 +21,8 @@ rustfft = "6.4.1"
 # Integrity of the downloaded models: SHA-256 pins of scripts/models.json, checked at load.
 sha2 = "0.10.9"
 serde_json = "1.0.154"
+# Per-user wake verifier (stored with the voice profile).
+serde = { version = "1", features = ["derive"] }
 # Transcription (whisper.cpp). Nécessite cmake à la compilation (voir README, « Prérequis »).
 # Metal est inutilisable sur Mac Intel (sortie incohérente, spike §4) : activé uniquement
 # sur Apple Silicon, où l'unification des features l'ajoute à la dépendance ci-dessus.
