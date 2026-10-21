@@ -1,4 +1,5 @@
 import { randomUUID } from 'node:crypto';
+import type { Trigger } from '@ifa/protocol';
 import type { Db } from '../db/open.js';
 import type { TaintFlags } from '../legba/untrusted.js';
 import type { ChatMessage } from '../models/types.js';
@@ -16,7 +17,8 @@ export const HISTORY_WINDOW_MS = 10 * 60_000;
 /** Messages repris au plus. */
 export const HISTORY_MAX_MESSAGES = 20;
 
-export type Trigger = 'text' | 'voice' | 'shortcut';
+/** What started the turn: the owner (`text`, `voice`, `shortcut`, `tap`, `hotkey`) or not (`schedule`, `event`). */
+export type { Trigger };
 
 /** Message enregistré : le message et les drapeaux du tour au moment où il a été écrit. */
 export interface StoredMessage extends TaintFlags {

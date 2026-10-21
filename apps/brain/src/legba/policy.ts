@@ -27,6 +27,13 @@ export type Decision =
 const RISK_ORDER: Risk[] = ['read', 'local_write', 'external', 'irreversible'];
 
 /**
+ * Tools only the owner may use, in person: refused (before Legba) on a tainted turn and on any turn the owner did not
+ * start by asking in words (an automation, an event, a tap, a hotkey). Injected text never plants an automation; an
+ * automation never creates another one.
+ */
+export const OWNER_ONLY_TOOLS: ReadonlySet<string> = new Set(['automation_create']);
+
+/**
  * Risque effectif : ouvrir un fichier avec une application peut lancer du code (application par
  * défaut, macros), c'est donc au moins une action externe, quel que soit le risque déclaré.
  */

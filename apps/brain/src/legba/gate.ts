@@ -1,5 +1,6 @@
 import type { Db } from '../db/open.js';
 import { RemoteError } from '../rpc/server.js';
+import type { Trigger } from '../agent/conversation.js';
 import type { ApprovalAction, CoreClient, ToolSpec } from '../tools/types.js';
 import { auditDecision, auditRequest, type DecisionOutcome } from './audit.js';
 import type { ConfirmBroker } from './confirm.js';
@@ -17,8 +18,8 @@ export interface GateCall<I = unknown> {
   callId: string;
   spec: ToolSpec<I, unknown>;
   input: I;
-  /** `schedule` / `event`: screen sessions not started by the user (step 4). */
-  trigger: 'text' | 'voice' | 'shortcut' | 'schedule' | 'event';
+  /** `schedule` (an automation) / `event`: turns and screen sessions not started by the owner. */
+  trigger: Trigger;
   tainted: boolean;
   /** The call's summary as the loop built it (with the conversation); default `spec.summarize(input)`. */
   summary?: string;
@@ -36,6 +37,13 @@ export interface GateDeps {
    */
   signal?: AbortSignal;
 }
+
+/**
+ * Turns no owner started (an automation, an event). Step 6's gate turns their confirmations into `owner_absent`
+ * (never a card); until step 6 merges, the set only names them.
+ */
+export const OWNER_ABSENT_TRIGGERS: ReadonlySet<Trigger> = new Set(['schedule', 'event']);
+export const ownerAbsent = (trigger: Trigger): boolean => OWNER_ABSENT_TRIGGERS.has(trigger);
 
 /** Tour annulé pendant une attente de Legba : la demande vaut refus. */
 const isCancelled = (e: unknown, signal?: AbortSignal): boolean =>

@@ -180,6 +180,20 @@ describe('agent RPC', () => {
     expect((await b.call('audit.verify')).result).toEqual({ ok: true, brokenAt: null });
   });
 
+  it('triggers_rpc_through_the_bus', async () => {
+    const b = brain({ cloud: { [DEEPSEEK]: new FakeModel([say('Voici le résumé.')]) } });
+    await ready(b);
+    const hotkeys = [{ id: 'brief', accelerator: 'Alt+Shift+B', action: { kind: 'instruction', text: 'Résume ma journée' } }];
+    await b.call('settings.set', { key: 'triggers.hotkeys', value: hotkeys });
+    const config = (await b.call('triggers.config', {})).result;
+    expect(config.hotkeys).toEqual([{ id: 'brief', accelerator: 'Alt+Shift+B', action: { kind: 'instruction' } }]);
+    expect(JSON.stringify(config)).not.toContain('Résume');
+    expect((await b.call('triggers.fire', { source: 'tap', ruleId: 'brief' })).result).toEqual({ ok: false, reason: 'unknown_rule' });
+    expect((await b.call('triggers.fire', { source: 'hotkey', ruleId: 'brief' })).result).toEqual({ ok: true });
+    await until(() => b.events.some((e) => e.kind === 'done'), 'fin du tour');
+    expect(b.events.find((e) => e.kind === 'state' && e.trigger)).toMatchObject({ state: 'routing', trigger: 'hotkey' });
+  });
+
   it('done_carries_reply_channels', async () => {
     const b = brain({ cloud: { [DEEPSEEK]: new FakeModel([say('Un.'), say('Deux.')]) } });
     await ready(b);

@@ -1,5 +1,5 @@
 import { z } from 'zod';
-import type { AgentEventMessage, ScreenAction, ScreenRisk, coreMethods } from '@ifa/protocol';
+import type { AgentEventMessage, ScreenAction, ScreenRisk, Trigger, coreMethods } from '@ifa/protocol';
 import { AGENT_ERRORS_FR, AGENT_VOICE_ERRORS_FR } from '../agent/prompts.fr.js';
 import { visionReady, type KeyRef } from '../agent/router.js';
 import { appendAudit } from '../audit/log.js';
@@ -14,11 +14,12 @@ import type { TurnTaint } from './untrusted.js';
 
 export type ScreenObservation = z.infer<(typeof coreMethods)['screen.observe']['result']>;
 export type ScreenClassify = z.infer<(typeof coreMethods)['screen.classify']['result']>;
-export type ScreenTrigger = 'text' | 'voice' | 'shortcut' | 'schedule' | 'event';
+export type ScreenTrigger = Trigger;
 export type ScreenDecision = 'allow' | 'confirm' | 'biometric';
 
 export const SCREEN_TOOL = 'screen_action';
-const USER_TRIGGERS: ReadonlySet<ScreenTrigger> = new Set(['text', 'voice', 'shortcut']);
+/** Turns the owner started by asking in words: a screen session's first action needs no card (taps, hotkeys and events confirm it). */
+export const USER_TRIGGERS: ReadonlySet<ScreenTrigger> = new Set(['text', 'voice', 'shortcut']);
 const MAX_AUDIT_LABEL_CHARS = 80;
 const MAX_SUMMARY_LABEL_CHARS = 200;
 const RISK_ORDER: readonly ScreenRisk[] = ['navigate', 'input', 'consequential', 'financial'];

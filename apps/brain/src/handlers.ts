@@ -15,6 +15,7 @@ import { usageSummary } from './models/usage.js';
 import { SecretStore } from './secrets/store.js';
 import { recordSessions } from './memory/activity.js';
 import type { MemoryService } from './memory/service.js';
+import { IntentBus } from './triggers/bus.js';
 import { log } from './log.js';
 
 export interface BrainContext {
@@ -29,6 +30,8 @@ export interface BrainContext {
   agent: AgentService | null;
   /** The memory (owned by the agent service), created by `brain.init`. */
   memory: MemoryService | null;
+  /** Every intent (asks, taps, hotkeys) goes through it; created by `brain.init`. */
+  bus: IntentBus | null;
 }
 
 /** Dépendances injectables (tests : `fetch` simulé, disque simulé ; aucun réseau). */
@@ -47,11 +50,17 @@ const sameKey = (a: string, b: string): boolean =>
  * both match the first call; otherwise it fails with -32603 (the brain owns exactly one database per run).
  */
 export function registerHandlers(server: RpcServer, version: string, deps: HandlerDeps = {}): BrainContext {
-  const ctx: BrainContext = { db: null, modelsDir: null, hardware: null, localModels: null, agent: null, memory: null };
+  const ctx: BrainContext = { db: null, modelsDir: null, hardware: null, localModels: null, agent: null, memory: null, bus: null };
   const keys = new SecretStore(server);
   // Après l'invalidation du `SecretStore` (abonné le premier) : clients reconstruits.
   server.onNotification('secrets.changed', () => ctx.agent?.secretChanged());
   server.onNotification('screen.interrupted', ({ sessionId }) => ctx.agent?.screenInterrupted(sessionId));
+  // Before `brain.init` the report is lost; the core sends it again when the brain is ready.
+  server.onNotification('triggers.hardware', (report) => ctx.bus?.hardware(report));
+  const bus = (): IntentBus => {
+    if (!ctx.bus) throw new RpcError(ErrorCode.NotInitialized, 'Brain not initialized');
+    return ctx.bus;
+  };
   const agent = (): AgentService => {
     if (!ctx.agent) throw new RpcError(ErrorCode.NotInitialized, 'Brain not initialized');
     return ctx.agent;
@@ -109,6 +118,15 @@ export function registerHandlers(server: RpcServer, version: string, deps: Handl
     ctx.hardware = hardware ?? null;
     ctx.agent = service;
     ctx.memory = service.memory;
+    // shortcut: no do-not-disturb before step 6 merges (`dnd_toggle` answers `disabled`); then wire DailyService.dnd.
+    ctx.bus = new IntentBus({
+      db: opened,
+      settings: settingsFromDb(opened),
+      agent: service,
+      core: server,
+      emit: (ev) => server.notify('agent.event', ev),
+      now: Date.now,
+    });
     server.markInitialized();
     // En arrière-plan, après la réponse : palier, modèle local (chargé s'il est résident).
     setImmediate(() => void service.start().catch(() => {}));
@@ -119,6 +137,7 @@ export function registerHandlers(server: RpcServer, version: string, deps: Handl
   server.register('settings.set', async ({ key, value }) => {
     setSetting(db(), key, value);
     ctx.agent?.settingChanged(key);
+    ctx.bus?.settingChanged(key);
     return { ok: true as const };
   });
   server.register('audit.verify', async () => verifyAudit(db()));
@@ -171,12 +190,14 @@ export function registerHandlers(server: RpcServer, version: string, deps: Handl
   // Agent : `agent.ask` rend la main tout de suite, le tour tourne hors de la file RPC.
   server.register('agent.ask', async (params) => {
     try {
-      return agent().ask(params);
+      return bus().ask(params);
     } catch (e) {
       if (e instanceof AgentClosedError) throw new RpcError(ErrorCode.Internal, 'Agent stopped');
       throw e;
     }
   });
+  server.register('triggers.config', async () => bus().config());
+  server.register('triggers.fire', async (params) => bus().fire(params));
   server.register('agent.confirm', async ({ requestId, approved, approval }) => ({
     ok: agent().confirm(requestId, approved, approval),
   }));
@@ -218,7 +239,7 @@ export function registerHandlers(server: RpcServer, version: string, deps: Handl
     const request = text.trim();
     if (!request) return null;
     try {
-      agent().ask({ text: request, trigger: 'voice' });
+      bus().ask({ text: request, trigger: 'voice' });
     } catch (e) {
       if (!(e instanceof AgentClosedError)) throw e;
     }

@@ -4,7 +4,8 @@ import type { Db } from '../db/open.js';
 import { auditResult, type ResultStatus } from '../legba/audit.js';
 import type { ConfirmBroker } from '../legba/confirm.js';
 import { gate } from '../legba/gate.js';
-import { loadPolicy } from '../legba/policy.js';
+import { OWNER_ONLY_TOOLS, loadPolicy } from '../legba/policy.js';
+import { USER_TRIGGERS } from '../legba/screen.js';
 import { detectSuspicious, reportSuspicious } from '../legba/suspicious.js';
 import { TurnTaint, loadLocalOnlySources, type TaintFlags } from '../legba/untrusted.js';
 import { log } from '../log.js';
@@ -633,6 +634,14 @@ export async function runTurn(turn: Turn, deps: LoopDeps): Promise<TurnResult> {
       audit('denied', 'local_only');
       logTool('denied');
       return renderToolOutput(spec, { error: 'local_only', message: TOOL_REFUSALS_FR.local_only });
+    }
+
+    // Owner-only (creating an automation): never from content Ifa read, never from a turn the owner did not ask for in words.
+    if (OWNER_ONLY_TOOLS.has(spec.name) && (taint.tainted || !USER_TRIGGERS.has(turn.trigger))) {
+      toolEvent('refused');
+      audit('refused', 'owner_only');
+      logTool('refused');
+      return renderToolOutput(spec, { error: 'owner_only', message: TOOL_REFUSALS_FR.owner_only });
     }
 
     // A refusal known before asking (e.g. an id the turn never saw): the owner is not asked to approve it.

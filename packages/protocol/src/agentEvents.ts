@@ -79,7 +79,7 @@ export const agentEventSchema = z.discriminatedUnion('kind', [
   }),
   z.object({
     kind: z.literal('warning'),
-    code: z.enum(['suspicious_content', 'cap_reached', 'fallback_local']),
+    code: z.enum(['suspicious_content', 'cap_reached', 'fallback_local', 'trigger_rate_limited']),
     detail: z.string(),
   }),
   z.object({

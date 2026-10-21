@@ -38,7 +38,8 @@
     "suspicious": "Contenu suspect : un résultat contient des instructions inhabituelles. Ifa vous demandera de confirmer toute action.",
     "notice": {
       "cap_reached": "Plafond quotidien atteint : seuls les modèles locaux répondent.",
-      "fallback_local": "Modèle en ligne indisponible : réponse du modèle local."
+      "fallback_local": "Modèle en ligne indisponible : réponse du modèle local.",
+      "trigger_rate_limited": "Trop de déclenchements d’affilée : les suivants sont ignorés un instant."
     },
     "confirm": {
       "title": "Confirmer l’action ?",

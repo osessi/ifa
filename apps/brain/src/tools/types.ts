@@ -1,5 +1,5 @@
 import type { z } from 'zod';
-import type { Risk } from '@ifa/protocol';
+import type { Risk, Trigger } from '@ifa/protocol';
 import type { Db } from '../db/open.js';
 import type { TaintFlags } from '../legba/untrusted.js';
 import type { Embedder } from '../memory/embedding/embedder.js';
@@ -25,7 +25,7 @@ export interface ToolCtx {
   taint: TaintFlags;
   conversationId: string;
   /** Trigger of the turn (screen sessions not started by the owner confirm their first action). */
-  trigger?: 'text' | 'voice' | 'shortcut';
+  trigger?: Trigger;
 }
 
 /** Action du cœur décrite de façon structurée : le cœur en rédige lui-même l'invite. */
