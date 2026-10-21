@@ -42,6 +42,10 @@ export class FakeDaily implements DailyApi {
     return true;
   }
 
+  activeReminderCount(): number {
+    return [...this.reminders.values()].filter((r) => isActive(r.state)).length;
+  }
+
   reminderForTask(taskId: string): ReminderRow | null {
     return [...this.reminders.values()].find((r) => r.taskId === taskId && isActive(r.state)) ?? null;
   }

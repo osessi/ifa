@@ -67,6 +67,8 @@ export interface ToolSpec<I = unknown, O = unknown> {
    * (clic ou biométrie) ; un tel outil n'est jamais exécuté sans demander.
    */
   approval?(input: I): ApprovalAction;
+  /** A refusal known from the arguments alone: throws a `ToolError` before any confirmation card is shown. */
+  precheck?(input: I): void;
 }
 
 export const DEFAULT_TOOL_TIMEOUT_MS = 15_000;
@@ -103,7 +105,7 @@ export interface AutomationApi {
   setAutomationState(id: string, state: AutomationRow['state'], by: 'user' | 'agent'): boolean;
   /** Soft delete; its pending runs are dropped. */
   removeAutomation(id: string, by: 'user' | 'agent'): boolean;
-  /** Undoes `removeAutomation` (a send grant is never restored). */
+  /** Undoes `removeAutomation` (a send grant is never restored); `TooManyAutomationsError` past the cap. */
   restoreAutomation(id: string, by: 'user' | 'agent'): boolean;
 }
 
@@ -125,9 +127,12 @@ export interface DailyApi {
   actOnReminder(id: string, action: ReminderAction, by: 'user' | 'agent'): ReminderRow | null;
   /**
    * Undo: writes `before` back only if the row was not written since `expectedUpdatedAt` (`repo.restoreReminder`),
-   * then reconciles the scheduler; false if it changed (a newer ring) or is unknown.
+   * then reconciles the scheduler; false if it changed (a newer ring) or is unknown. Throws `TooManyRemindersError`
+   * when it would bring a finished reminder back past the cap.
    */
   restoreReminder(before: ReminderRow, expectedUpdatedAt: number, by: 'user' | 'agent'): boolean;
+  /** Reminders still to ring, as the `MAX_ACTIVE_REMINDERS` cap counts them (missed history rows excluded). */
+  activeReminderCount(): number;
   /** The active reminder linked to a task (`repo.activeReminderForTask`). */
   reminderForTask(taskId: string): ReminderRow | null;
   listReminders(status: 'active' | 'done' | 'all', limit: number): ReminderRow[];

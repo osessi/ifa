@@ -70,7 +70,17 @@ const tooMany = () => new ToolError('too_many', 'Trop de rappels actifs ; termin
 
 /** Refuses up front (before `task_add` writes its task); `DailyService.createReminder` enforces the same cap. */
 export function assertRoomForReminder(daily: DailyApi): void {
-  if (daily.listReminders('active', MAX_ACTIVE_REMINDERS).length >= MAX_ACTIVE_REMINDERS) throw tooMany();
+  if (daily.activeReminderCount() >= MAX_ACTIVE_REMINDERS) throw tooMany();
+}
+
+/** `DailyApi.restoreReminder`, the cap refusal turned into the tool's `too_many`. */
+export function restoreWithinCap(daily: DailyApi, before: ReminderRow, afterAt: number): boolean {
+  try {
+    return daily.restoreReminder(before, afterAt, 'agent');
+  } catch (e) {
+    if (e instanceof TooManyRemindersError) throw tooMany();
+    throw e;
+  }
 }
 
 /** One row by id, or by title substring; several matches → the candidates. */
@@ -263,7 +273,7 @@ function applyAct(deps: ToolDeps, row: ReminderRow, action: ReminderAction): Act
 async function restore(deps: ToolDeps, out: ActOutput): Promise<void> {
   const before = out[BEFORE];
   const afterAt = out[AFTER_AT];
-  if (!before || afterAt === undefined || !dailyOf(deps).restoreReminder(before, afterAt, 'agent')) {
+  if (!before || afterAt === undefined || !restoreWithinCap(dailyOf(deps), before, afterAt)) {
     throw new ToolError('undo_unavailable', 'Annulation impossible.');
   }
 }

@@ -604,6 +604,16 @@ export async function runTurn(turn: Turn, deps: LoopDeps): Promise<TurnResult> {
       return renderToolOutput(spec, { error: 'owner_only', message: TOOL_REFUSALS_FR.owner_only });
     }
 
+    // Arguments the tool would refuse anyway: no card for an action that cannot happen.
+    try {
+      spec.precheck?.(input);
+    } catch (e) {
+      const err = toolErrorOf(e);
+      toolEvent('refused');
+      audit('refused', err.error);
+      return renderToolOutput(spec, err);
+    }
+
     const decision = await gate(
       { turnId: turn.turnId, callId, spec, input, trigger: turn.trigger, tainted: taint.tainted, ...(ownerText !== undefined ? { ownerText } : {}) },
       {

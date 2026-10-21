@@ -1,7 +1,7 @@
 import { z } from 'zod';
 import type { ReminderRow } from '../daily/reminders.js';
 import { cleanText, type TaskRow } from '../daily/repo.js';
-import { ambiguous, assertRoomForReminder, dailyOf, futureInstant, markUnsafe, pick, timeZoneOf, whenFr } from './reminders.js';
+import { ambiguous, assertRoomForReminder, dailyOf, futureInstant, markUnsafe, pick, restoreWithinCap, timeZoneOf, whenFr } from './reminders.js';
 import { ToolError, type DailyApi, type ToolCtx, type ToolDeps, type ToolSpec } from './types.js';
 
 // Task tools: same Legba footing as the reminder tools (`read` with side effects, undoable).
@@ -113,7 +113,7 @@ function stopLinked(daily: DailyApi, taskId: string): TaskOutput[typeof LINKED] 
 
 function restoreLinked(daily: DailyApi, out: TaskOutput): void {
   const linked = out[LINKED];
-  if (linked && !daily.restoreReminder(linked.before, linked.afterAt, 'agent')) {
+  if (linked && !restoreWithinCap(daily, linked.before, linked.afterAt)) {
     throw new ToolError('undo_unavailable', 'Le rappel lié a changé depuis ; la tâche est rétablie.');
   }
 }

@@ -9,7 +9,9 @@ import { RecapRegistry } from '../src/daily/recap/registry.js';
 import { runRecap, type RecapRunDeps } from '../src/daily/recap/run.js';
 import type { ScreenApp, ScreenReader } from '../src/daily/recap/screen.js';
 import type { RecapItem, RecapSource } from '../src/daily/recap/types.js';
-import { endSession, getRecap, insertNotice, insertRecap, insertRule, startSession } from '../src/daily/repo.js';
+import { endSession, getRecap, insertNotice, insertRecap, insertRule, insertRun, startSession } from '../src/daily/repo.js';
+import { automationsSource } from '../src/daily/recap/automations.js';
+import { noticesSource } from '../src/daily/recap/notices.js';
 import { DailyService } from '../src/daily/service.js';
 import type { CompleteRequest, CompleteResult } from '../src/models/types.js';
 import { setSetting } from '../src/settings/store.js';
@@ -171,6 +173,32 @@ describe('runRecap', () => {
       model: 'deepseek',
     });
     for (const w of ['facture', 'Élodie', 'Martin', 'confidentiel']) expect(rows[0]!.payload_json).not.toContain(w);
+  });
+
+  it('only_items_shown_are_marked_told', async () => {
+    const d = fresh();
+    // 95 important reminders first, then a run waiting for the owner, then 60 held notices (no model: untriaged).
+    const reminders = Array.from({ length: 95 }, (_, i) => item({ sourceId: 'ifa', externalId: `reminder:r${i}`, subject: `Rappel ${i}`, category: 'reminder', kind: 'reminder', trusted: true }));
+    for (let i = 0; i < 60; i++) {
+      insertNotice(d, { id: `n${i}`, source: 'gmail', at: T0 - H - i * 1000, importance: 'important', title: `Avis ${i}`, body: null, sender: 'Awa', speechUnsafe: true, routed: 'held', recapId: null });
+    }
+    const daily = new DailyService({ db: d, server: { notify: () => true, request: async () => ({}) } as never, settings: settingsFromDb(d), now: () => T0 });
+    const a = daily.createAutomation({ title: 'Mails du soir', instruction: 'lis mes mails', schedule: { times: ['18:00'], date: null, repeat: { freq: 'daily', interval: 1 } }, turnId: null });
+    insertRun(d, { id: 'run-1', automationId: a.id, scheduledAt: T0 - 2 * H, status: 'waiting_owner', endedAt: T0 - 2 * H });
+    insertRun(d, { id: 'run-2', automationId: a.id, scheduledAt: T0 - 3 * H, status: 'done', endedAt: T0 - 3 * H });
+    const deps = runDeps(d, [source('ifa', async () => ({ status: 'ok', items: reminders })), noticesSource({ db: d, settings: settingsFromDb(d) }), automationsSource({ db: d })]);
+    const recap = await runRecap({ reason: 'manual', now: T0 }, deps);
+    daily.close();
+    expect(recap.entries).toHaveLength(100);
+    // The waiting run is important, so it is shown; the done one falls after the cut and stays for the next recap.
+    expect(d.raw.prepare('SELECT id, recap_id FROM automation_runs ORDER BY id').all()).toEqual([
+      { id: 'run-1', recap_id: recap.id },
+      { id: 'run-2', recap_id: null },
+    ]);
+    const told = (d.raw.prepare('SELECT id FROM notices WHERE recap_id IS NOT NULL').all() as { id: string }[]).map((r) => r.id);
+    const shownNotices = recap.entries.filter((e) => e.title.startsWith('Avis ')).map((e) => `n${e.title.slice(5)}`);
+    expect(shownNotices).toHaveLength(4);
+    expect(told.sort()).toEqual(shownNotices.sort());
   });
 
   it('old_recaps_purged_after_retention', async () => {

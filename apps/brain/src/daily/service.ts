@@ -29,6 +29,7 @@ import {
   DEFAULT_REMINDER_CFG,
   MAX_ACTIVE_REMINDERS,
   TooManyRemindersError,
+  isActive,
   newReminder,
   type AlertSpec,
   type ReminderAction,
@@ -41,6 +42,7 @@ import { SessionTracker, greeting, sessionPlan, type PowerState, type SessionSta
 
 const PANEL_MAX = 50;
 const PANEL_NEXT = 20;
+const DAY_MS = 86_400_000;
 /** Local day (its start) of the last recap re-run after a restart. */
 const RECAP_RERUN_KEY = 'recap.rerun_day';
 
@@ -117,6 +119,8 @@ export class DailyService implements DailyApi, AutomationApi {
   private readonly sessions: SessionTracker;
   /** The greeting of the last session start, once said (tests await it through `power`). */
   private greeted: Promise<void> = Promise.resolve();
+  /** The retention purge runs at start, then once a day on the shared timer. */
+  private nextPurgeAt = Infinity;
 
   constructor(private readonly o: DailyServiceOptions) {
     this.now = o.now ?? Date.now;
@@ -157,7 +161,16 @@ export class DailyService implements DailyApi, AutomationApi {
       timeZone: this.timeZone,
       cfg: () => this.cfg(),
       deliver: (a, r) => this.ring(a, r),
-      extra: { nextAt: () => this.runner.nextAt(), due: (now) => this.runner.due(now) },
+      extra: {
+        nextAt: () => {
+          const t = Math.min(this.runner.nextAt() ?? Infinity, this.nextPurgeAt);
+          return Number.isFinite(t) ? t : null;
+        },
+        due: (now) => {
+          if (now >= this.nextPurgeAt) this.purge(now);
+          this.runner.due(now);
+        },
+      },
       ...timers,
     });
     this.recapEnv = { registry: this.recapRegistry(), pick: async () => null };
@@ -211,6 +224,7 @@ export class DailyService implements DailyApi, AutomationApi {
   /** After `brain.init`: rings what is due and tells the core the do-not-disturb state. */
   start(): void {
     if (this.closed) return;
+    this.purge(this.now());
     try {
       this.runner.start();
       this.scheduler.start();
@@ -311,7 +325,7 @@ export class DailyService implements DailyApi, AutomationApi {
   createReminder(r: Parameters<DailyApi['createReminder']>[0]): ReminderRow {
     const title = repo.cleanText(r.title);
     if (!title) throw new RangeError('empty title');
-    if (repo.listReminders(this.o.db, 'active', MAX_ACTIVE_REMINDERS).length >= MAX_ACTIVE_REMINDERS) throw new TooManyRemindersError();
+    if (this.activeReminderCount() >= MAX_ACTIVE_REMINDERS) throw new TooManyRemindersError();
     const row = newReminder(
       {
         ...r,
@@ -341,6 +355,11 @@ export class DailyService implements DailyApi, AutomationApi {
   restoreReminder(before: ReminderRow, expectedUpdatedAt: number, by: 'user' | 'agent'): boolean {
     const { db } = this.o;
     const ok = db.raw.transaction(() => {
+      // Bringing a finished reminder back takes a place under the cap.
+      const current = repo.getReminder(db, before.id);
+      if (current && isActive(before.state) && !isActive(current.state) && this.activeReminderCount() >= MAX_ACTIVE_REMINDERS) {
+        throw new TooManyRemindersError();
+      }
       if (!repo.restoreReminder(db, before, expectedUpdatedAt, this.now())) return false;
       appendAudit(db, { actor: by, action: 'reminder.restored', payload: { id: before.id } });
       return true;
@@ -352,6 +371,10 @@ export class DailyService implements DailyApi, AutomationApi {
     if (row?.state === 'ringing') this.ring({ type: 'reminder', reminderId: row.id, at: row.dueAt, late: row.late, superseded: true }, row);
     this.changed();
     return true;
+  }
+
+  activeReminderCount(): number {
+    return repo.countActiveReminders(this.o.db);
   }
 
   reminderForTask(taskId: string): ReminderRow | null {
@@ -491,6 +514,7 @@ export class DailyService implements DailyApi, AutomationApi {
     const { db } = this.o;
     const now = this.now();
     return this.mutateAutomation(id, by, 'restore', () => {
+      if (repo.getAutomation(db, id) === null && repo.countAutomations(db) >= MAX_AUTOMATIONS) throw new TooManyAutomationsError();
       if (!repo.undeleteAutomation(db, id, now)) return false;
       const row = repo.getAutomation(db, id);
       return row !== null && repo.updateAutomation(db, id, { nextRunAt: this.safeNextRun(row, now) }, now);
@@ -498,6 +522,17 @@ export class DailyService implements DailyApi, AutomationApi {
   }
 
   // --- internal ---------------------------------------------------------------------------
+
+  /** Retention (`recap.retention_days`); audited with counts only. Never throws: the timer calls it. */
+  private purge(now: number): void {
+    this.nextPurgeAt = now + DAY_MS;
+    try {
+      const counts = repo.purgeExpired(this.o.db, now, recapSettings(this.o.settings).retentionDays * DAY_MS);
+      if (Object.values(counts).some((n) => n > 0)) appendAudit(this.o.db, { actor: 'system', action: 'daily.purged', payload: counts });
+    } catch (e) {
+      log.error('retention purge failed', { error: e instanceof Error ? e.name : 'unknown' });
+    }
+  }
 
   private safeNextRun(row: repo.AutomationRow, now: number): number | null {
     try {

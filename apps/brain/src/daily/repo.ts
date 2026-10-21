@@ -141,6 +141,11 @@ export function listReminders(db: Db, status: 'active' | 'done' | 'all', limit: 
   return reminderRows(db, db.raw.prepare(sql).all(limit) as ReminderDbRow[]);
 }
 
+/** Reminders still to ring (missed history rows excluded): what the active cap counts. */
+export function countActiveReminders(db: Db): number {
+  return (db.raw.prepare(`SELECT COUNT(*) AS n FROM reminders WHERE ${ACTIVE_SQL}`).get() as { n: number }).n;
+}
+
 /** Active reminders due before `before` (late or today) and occurrences missed since `since`, by due time. */
 export function recapReminders(db: Db, since: number, before: number, limit: number): ReminderRow[] {
   const sql = `SELECT * FROM reminders WHERE (${ACTIVE_SQL} AND due_at < ?) OR (state = 'missed' AND due_at >= ?) ORDER BY due_at, id LIMIT ?`;
@@ -499,17 +504,21 @@ export function lastSessionEnd(db: Db, before: number): number | null {
 
 // --- Retention ---------------------------------------------------------------
 
-/** Removes finished or missed reminders, finished tasks, notices and recaps older than the 30-day retention. */
-export function purgeExpired(db: Db, nowMs: number): void {
-  const before = nowMs - RETENTION_MS;
-  db.raw.transaction(() => {
-    db.raw.prepare("DELETE FROM reminders WHERE state IN ('done', 'cancelled', 'missed') AND updated_at < ?").run(before);
-    db.raw.prepare("DELETE FROM tasks WHERE status IN ('done', 'deleted') AND updated_at < ?").run(before);
-    db.raw.prepare('DELETE FROM notices WHERE at < ?').run(before);
-    db.raw.prepare('DELETE FROM recaps WHERE created_at < ?').run(before);
-    db.raw.prepare('DELETE FROM automation_runs WHERE COALESCE(ended_at, scheduled_at) < ?').run(before);
-    db.raw.prepare('DELETE FROM automations WHERE deleted_at < ?').run(before);
-  })();
+/**
+ * Removes finished or missed reminders, finished tasks, notices, recaps, automation runs and deleted automations older
+ * than the retention (default 30 days); returns the counts removed.
+ */
+export function purgeExpired(db: Db, nowMs: number, retentionMs = RETENTION_MS) {
+  const before = nowMs - retentionMs;
+  const del = (sql: string) => db.raw.prepare(sql).run(before).changes;
+  return db.raw.transaction(() => ({
+    reminders: del("DELETE FROM reminders WHERE state IN ('done', 'cancelled', 'missed') AND updated_at < ?"),
+    tasks: del("DELETE FROM tasks WHERE status IN ('done', 'deleted') AND updated_at < ?"),
+    notices: del('DELETE FROM notices WHERE at < ?'),
+    recaps: del('DELETE FROM recaps WHERE created_at < ?'),
+    automationRuns: del('DELETE FROM automation_runs WHERE COALESCE(ended_at, scheduled_at) < ?'),
+    automations: del('DELETE FROM automations WHERE deleted_at < ?'),
+  }))();
 }
 
 // --- Automations -------------------------------------------------------------

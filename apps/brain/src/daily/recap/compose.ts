@@ -33,14 +33,14 @@ function ordered(items: TriagedItem[]): TriagedItem[] {
 }
 
 /**
- * Panel entries (source text kept for display only) and the spoken recap, built only from the templates of
- * `phrases.fr.ts`: counts, category words, a name-shaped sender, the weather's numbers and the owner's place.
+ * Panel entries (source text kept for display only), the items they show (`shown`, same order) and the spoken recap,
+ * built only from the templates of `phrases.fr.ts`: counts, category words, a name-shaped sender, the weather's numbers and the owner's place.
  * Unavailable sources are not spoken; their statuses go to `Recap.sources`.
  */
 export function composeRecap(
   triaged: TriagedItem[],
   cfg: { maxSpoken: number; firstName: string | null },
-): { entries: RecapEntry[]; spoken: string } {
+): { entries: RecapEntry[]; spoken: string; shown: TriagedItem[] } {
   const items = ordered(triaged);
   const entries = items.map(
     (i, n): RecapEntry => ({
@@ -79,7 +79,7 @@ export function composeRecap(
   // The only external text spoken as is: the place the owner asked for, with Ifa's sky label and the numbers.
   const w = items.find((i) => i.category === 'weather' && i.weather)?.weather;
   if (w) parts.push(RECAP_WEATHER_FR(cut(w.place, PLACE_MAX), w.min, w.max, w.sky));
-  return { entries, spoken: speakTemplate(spokenText(parts.join(' '), SPOKEN_MAX)).text };
+  return { entries, spoken: speakTemplate(spokenText(parts.join(' '), SPOKEN_MAX)).text, shown: items };
 }
 
 /** The last entry the recap spoke one by one (`composeRecap` puts them first). */

@@ -96,6 +96,11 @@ interface CreateOutput {
   when_fr: string;
 }
 
+/** shortcut: standing send grants arrive with step 5 (core-held, Touch ID); until then a send is refused before the card. */
+function refuseSends(i: CreateInput): void {
+  if (i.sends) throw new ToolError('send_grant_unavailable', 'Les envois automatiques ne sont pas encore disponibles ; rien n’a été programmé.');
+}
+
 export function automationCreateTool(deps: ToolDeps): ToolSpec<CreateInput, CreateOutput> {
   return {
     name: 'automation_create',
@@ -109,12 +114,12 @@ export function automationCreateTool(deps: ToolDeps): ToolSpec<CreateInput, Crea
       const words = c?.ownerText ? ` : ${quote(cut(c.ownerText, 200))}` : '';
       return `Programmer l’automatisation ${quote(i.title)}, ${whenOf(i, deps)}${words}`;
     },
+    precheck: refuseSends,
     async run(i, ctx: ToolCtx) {
-      // Defence in depth: the loop refuses first (`OWNER_ONLY_TOOLS`).
+      // Defence in depth: the loop refuses first (`OWNER_ONLY_TOOLS`, `precheck`).
       if (ctx.trigger === 'schedule' || !ctx.ownerText) throw new ToolError('owner_only', 'Seul le propriétaire peut programmer une automatisation.');
       const auto = automationsOf(deps);
-      // shortcut: standing send grants arrive with step 5 (core-held, Touch ID); until then nothing is stored.
-      if (i.sends) throw new ToolError('send_grant_unavailable', 'Les envois automatiques ne sont pas encore disponibles ; rien n’a été programmé.');
+      refuseSends(i);
       const tz = timeZoneOf(deps);
       const schedule = scheduleOf(i, tz);
       const v = validateSchedule(schedule, deps.now(), tz);
@@ -248,7 +253,14 @@ export function automationDeleteTool(deps: ToolDeps): ToolSpec<TargetInput, Dele
     // A send grant bound to it is not restored: the owner approves again.
     async undo(out) {
       if ('error' in out) return;
-      if (!automationsOf(deps).restoreAutomation(out.id, 'agent')) throw new ToolError('undo_unavailable', 'Annulation impossible.');
+      let ok: boolean;
+      try {
+        ok = automationsOf(deps).restoreAutomation(out.id, 'agent');
+      } catch (e) {
+        if (e instanceof TooManyAutomationsError) throw new ToolError('too_many', 'Trop d’automatisations ; supprimez-en une d’abord.');
+        throw e;
+      }
+      if (!ok) throw new ToolError('undo_unavailable', 'Annulation impossible.');
     },
   };
 }

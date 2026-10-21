@@ -2,7 +2,7 @@ import { join } from 'node:path';
 import { afterEach, describe, expect, it } from 'vitest';
 import type { AgentEventMessage, AutomationSchedule } from '@ifa/protocol';
 import { appendMessage, createConversation } from '../src/agent/conversation.js';
-import { MAX_AUTOMATIONS } from '../src/daily/automations.js';
+import { MAX_AUTOMATIONS, TooManyAutomationsError } from '../src/daily/automations.js';
 import { getRun, insertRun } from '../src/daily/repo.js';
 import { DailyService } from '../src/daily/service.js';
 import { openDatabase, type Db } from '../src/db/open.js';
@@ -156,6 +156,35 @@ describe('automation tools', () => {
     });
     expect(out).toMatchObject({ error: 'send_grant_unavailable' });
     expect(service.listAutomations()).toEqual([]);
+  });
+
+  it('sends_refused_before_any_card', async () => {
+    const { db, service } = setup();
+    const model = new FakeModel([
+      callTools({
+        name: 'automation_create',
+        args: { title: 'Bonjour à Maman', times: ['08:00'], repeat: { freq: 'daily', interval: 1 }, sends: { app: 'WhatsApp', recipient: 'Maman', text: 'Bonjour' } },
+      }),
+      say('Pas encore possible.'),
+    ]);
+    let asked = 0;
+    const h = turn(db, service, model, () => (asked++, { approved: true }));
+    await h.run('tous les jours à 8 h, envoie Bonjour à Maman sur WhatsApp');
+    expect(asked).toBe(0);
+    expect(h.events.some((e) => e.kind === 'confirm')).toBe(false);
+    expect(JSON.stringify(model.requests[1]!.messages)).toContain('send_grant_unavailable');
+    expect(service.listAutomations()).toEqual([]);
+  });
+
+  it('restore_respects_cap_50', async () => {
+    const { service, reg } = setup();
+    const a = service.createAutomation({ title: 'Résumé des mails', instruction: OWNER, schedule: DAILY, turnId: null });
+    const del = reg.get('automation_delete')!;
+    const removed = await del.run(del.input.parse({ id: a.id }), ctx());
+    for (let i = 0; i < MAX_AUTOMATIONS; i++) service.createAutomation({ title: `a${i}`, instruction: 'x', schedule: DAILY, turnId: null });
+    expect(() => service.restoreAutomation(a.id, 'user')).toThrow(TooManyAutomationsError);
+    await expect(del.undo!(removed, ctx())).rejects.toMatchObject({ code: 'too_many' });
+    expect(service.listAutomations()).toHaveLength(MAX_AUTOMATIONS);
   });
 
   it('pause_resume_delete_and_undo', async () => {

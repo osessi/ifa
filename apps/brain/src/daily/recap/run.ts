@@ -122,7 +122,8 @@ export async function runRecap(o: { reason: 'session' | 'manual'; now: number; i
     const items = collected.flatMap((c) => c.items);
     const rules = listRules(db);
     let model: string | null = null;
-    const triaged = await triage(applyRules(items, rules).kept, {
+    const unmuted = applyRules(items, rules).kept;
+    const triaged = await triage(unmuted, {
       db,
       settings,
       recapId: id,
@@ -137,7 +138,7 @@ export async function runRecap(o: { reason: 'session' | 'manual'; now: number; i
     });
     const kept = applyRules(triaged, rules).kept;
     // A session recap is said inside the greeting, which already names the owner.
-    const { entries, spoken } = composeRecap(kept, { maxSpoken: cfg.spokenMaxItems, firstName: o.reason === 'session' ? null : firstNameSetting(settings) });
+    const { entries, spoken, shown } = composeRecap(kept, { maxSpoken: cfg.spokenMaxItems, firstName: o.reason === 'session' ? null : firstNameSetting(settings) });
     const recap: Recap = {
       id,
       createdAt: o.now,
@@ -147,11 +148,17 @@ export async function runRecap(o: { reason: 'session' | 'manual'; now: number; i
       spoken,
       sources: collected.map((c) => ({ id: c.source.id, status: c.status, reason: c.reason, count: c.items.length })),
     };
-    const notices = items.filter((i) => i.kind === 'notice' && i.externalId.startsWith('notice:')).map((i) => i.externalId.slice('notice:'.length));
+    // Told: what reached the entries, and what a mute rule hid. Items cut by a cap wait for the next recap.
+    const ids = (list: RecapItem[]) => new Set(list.map((i) => i.externalId));
+    const [shownIds, unmutedIds, triagedIds, keptIds] = [ids(shown), ids(unmuted), ids(triaged), ids(kept)];
+    const told = items
+      .map((i) => i.externalId)
+      .filter((x) => shownIds.has(x) || !unmutedIds.has(x) || (triagedIds.has(x) && !keptIds.has(x)));
+    const withPrefix = (prefix: string) => told.filter((x) => x.startsWith(prefix)).map((x) => x.slice(prefix.length));
     db.raw.transaction(() => {
       insertRecap(db, recap);
-      consumeNotices(db, notices, id);
-      markRunsRecapped(db, items.filter((i) => i.externalId.startsWith('automation:')).map((i) => i.externalId.slice('automation:'.length)), id);
+      consumeNotices(db, withPrefix('notice:'), id);
+      markRunsRecapped(db, withPrefix('automation:'), id);
       purgeRecaps(db, o.now - cfg.retentionDays * 24 * H);
       appendAudit(db, {
         actor: 'system',
