@@ -183,6 +183,18 @@ describe('TaskReader', () => {
     expect(events.every((e) => e.turnId === turnId)).toBe(true);
   });
 
+  it('local_only_read_stays_local', async () => {
+    // WhatsApp Web is local: its items carry the WhatsApp source.
+    const wa = setup(opens(CHATS_WEB), { settings: { 'tasks.whatsapp_client': 'web' } });
+    expect((await wa.reader.read('whatsapp', SINCE, never())).map((i) => i.sourceId)).toEqual(['whatsapp']);
+    // Gmail shown with WhatsApp in the same view: the stricter source routes the items.
+    const mixed = setup(opens({ ...INBOX, title: 'Gmail — WhatsApp', localOnly: true }));
+    expect((await mixed.reader.read('gmail', SINCE, never())).every((i) => i.sourceId === 'whatsapp')).toBe(true);
+    // Tagged local-only by the core with no local source known: dropped, never routed online.
+    const tagged = setup(opens({ ...INBOX, localOnly: true }));
+    await expect(tagged.reader.read('gmail', SINCE, never())).rejects.toMatchObject({ reason: 'refused' });
+  });
+
   it('whatsapp_auto_client', async () => {
     const resolving = (bundleId: string | null) => (core: CoreClient) => ({
       request: (async (method: string, params: Record<string, unknown>) => {

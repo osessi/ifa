@@ -1,6 +1,7 @@
 import type { CoreClient } from '../tools/types.js';
 import { catalogApp, type CatalogApp, type Start } from './catalog.js';
 import { READ_FR } from './playbooks.fr.js';
+import { strictestSource } from './policy.js';
 import { readList, type ReadDeps, type ReadRequest, type ReadResult, type ScreenReadItem } from './read.js';
 
 /** A read waiting longer than this for the screen gives up (`busy`). */
@@ -55,7 +56,11 @@ export class TaskReader implements ScreenReader {
     const req = { app, since, pages: RECAP_PAGES, trigger: 'schedule', announceFr: READ_FR.announce(app.labelFr), signal } as const;
     const res = await this.readFor(req, false);
     if (res.status !== 'ok') throw new ReadUnavailable(res.reason);
-    return res.items;
+    // Items are routed by their source: the strictest one seen on screen. A local-only read whose
+    // strictest source is still online cannot be routed local, so it is dropped (fail closed).
+    const source = strictestSource(res.sources, deps.policyOf) ?? app.source;
+    if (res.localOnly && deps.policyOf(source) === 'online') throw new ReadUnavailable('refused');
+    return source === app.source ? res.items : res.items.map((i) => ({ ...i, sourceId: source }));
   }
 
   /** Queued read; `owner`: the owner asked for it (it goes first and stops a scheduled read). */
