@@ -125,8 +125,11 @@ fn emit(ev: &InputEvent, button: Option<MouseButton>) -> Result<()> {
         }
         InputEvent::Unicode(text) => {
             // Effacé à la fin de l'appel : le texte peut être un secret.
-            let units: zeroize::Zeroizing<Vec<u16>> =
-                zeroize::Zeroizing::new(text.encode_utf16().collect());
+            // Capacité suffisante d'avance : pas de réallocation qui
+            // laisserait une copie non effacée.
+            let mut units: zeroize::Zeroizing<Vec<u16>> =
+                zeroize::Zeroizing::new(Vec::with_capacity(text.len()));
+            units.extend(text.encode_utf16());
             for down in [true, false] {
                 let e = CGEvent::new_keyboard_event(None, 0, down).ok_or_else(creation_failed)?;
                 CGEvent::set_flags(Some(&e), CGEventFlags::empty());

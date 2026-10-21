@@ -1187,3 +1187,142 @@ fn new_front_window_counts_as_change() {
         .unwrap();
     assert!(out.change.changed, "{out:?}");
 }
+
+#[test]
+fn secret_focus_checked_after_each_pause() {
+    let screen = FakeScreen::new();
+    let mut session = start(&screen);
+    let obs = observe(&mut session);
+    let password = node_id(&obs, "Mot de passe");
+    let (ax, document) = (Arc::clone(&screen.ax), screen.refs.document);
+    screen.react(move |a| {
+        // Le focus part pendant la pause entre deux morceaux.
+        if matches!(a, FakeAction::Slept(_)) {
+            ax.set_focused(Some(document));
+        }
+    });
+    let err = type_secret(&mut session, obs.snapshot_id, password).unwrap_err();
+    assert!(matches!(err, ScreenError::Failed(_)), "{err:?}");
+    assert_eq!(unicode_count(&screen), 1);
+}
+
+#[test]
+fn drop_rechecked_and_returned_to_origin() {
+    let screen = FakeScreen::new();
+    let mut session = start(&screen);
+    let obs = observe(&mut session);
+    let windows = Arc::clone(&screen.windows);
+    screen.react(move |a| {
+        if matches!(a, FakeAction::Posted(InputEvent::MouseDown(..))) {
+            // La bulle d'Ifa passe sous le point de dépôt (600, 300).
+            let mut list = windows.windows.lock().unwrap().clone();
+            list[0].bounds = Rect::new(560.0, 260.0, 100.0, 100.0);
+            windows.set_windows(list);
+        }
+    });
+    let from = Point { x: 300.0, y: 300.0 };
+    let to = Point { x: 600.0, y: 300.0 };
+    // Points globaux → image : ((x - 100) × 1,6, (y - 50) × 1,6).
+    let drag = ScreenAction::Drag {
+        from: Target::Point { x: 320.0, y: 400.0 },
+        to: Target::Point { x: 800.0, y: 400.0 },
+    };
+    assert_eq!(
+        session.act(obs.snapshot_id, &drag).err(),
+        Some(ScreenError::IfaWindowTarget)
+    );
+    let events = input_events(&screen);
+    assert!(!events.contains(&InputEvent::MouseMove(to)), "{events:?}");
+    let n = events.len();
+    assert_eq!(events[n - 2], InputEvent::MouseMove(from));
+    assert_eq!(
+        events[n - 1],
+        InputEvent::MouseUp(MouseButton::Left, from, 1)
+    );
+    assert!(screen.poster.held().is_empty());
+}
+
+#[test]
+fn navigation_after_click_stops_typing() {
+    let screen = FakeScreen::new();
+    let mut session = start(&screen);
+    let obs = observe(&mut session);
+    let document = node_id(&obs, "Document");
+    let windows = Arc::clone(&screen.windows);
+    screen.react(move |a| {
+        if matches!(a, FakeAction::Posted(InputEvent::MouseUp(..))) {
+            windows.set_url(WebUrl::Url("https://exemple.org/".into()));
+        }
+    });
+    let typing = ScreenAction::Type {
+        text: "bonjour".into(),
+        target: Some(Target::Element { id: document }),
+    };
+    assert_eq!(
+        session.act(obs.snapshot_id, &typing).err(),
+        Some(ScreenError::StaleSnapshot)
+    );
+    assert_eq!(unicode_count(&screen), 0);
+}
+
+#[test]
+fn focus_checked_before_return() {
+    let screen = FakeScreen::new();
+    let mut session = start(&screen);
+    let obs = observe(&mut session);
+    let (count, ax, password) = (
+        Arc::new(AtomicUsize::new(0)),
+        Arc::clone(&screen.ax),
+        screen.refs.password,
+    );
+    let seen = Arc::clone(&count);
+    screen.react(move |a| {
+        if matches!(a, FakeAction::Posted(InputEvent::Unicode(_)))
+            && seen.fetch_add(1, Ordering::SeqCst) + 1 == 2
+        {
+            ax.set_focused(Some(password));
+        }
+    });
+    let typing = ScreenAction::Type {
+        text: "ab\ncd".into(),
+        target: None,
+    };
+    assert_eq!(
+        session.act(obs.snapshot_id, &typing).err(),
+        Some(ScreenError::SecureField)
+    );
+    assert_eq!(unicode_count(&screen), 2);
+    assert!(!screen
+        .poster
+        .events()
+        .iter()
+        .any(|e| matches!(e, InputEvent::Key { down: true, .. })));
+}
+
+#[test]
+fn window_under_element_rechecked_before_press() {
+    let screen = FakeScreen::new();
+    let mut session = start(&screen);
+    let obs = observe(&mut session);
+    let send = node_id(&obs, "Envoyer");
+    let windows = Arc::clone(&screen.windows);
+    screen.react(move |a| {
+        // Juste avant la pression (miniature de référence) : la bulle d'Ifa
+        // passe sur le bouton (centre (170, 575)).
+        if matches!(a, FakeAction::Captured) {
+            let mut list = windows.windows.lock().unwrap().clone();
+            list[0].bounds = Rect::new(120.0, 540.0, 120.0, 60.0);
+            windows.set_windows(list);
+        }
+    });
+    let action = ScreenAction::Click {
+        target: Target::Element { id: send },
+        button: MouseButton::Left,
+        count: 1,
+    };
+    assert_eq!(
+        session.act(obs.snapshot_id, &action).err(),
+        Some(ScreenError::IfaWindowTarget)
+    );
+    assert!(screen.ax.pressed().is_empty());
+}

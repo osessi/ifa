@@ -264,16 +264,18 @@ enum Step {
     Press(AxRef, Point),
     /// Après le clic qui précède une frappe : focus vérifié en entier.
     CheckFocus,
-    /// Avant chaque morceau d'un secret : le focus est toujours le champ
-    /// secret visé (cadre attendu), dans la même application, la même
-    /// fenêtre et la même page.
-    CheckSecretFocus(Rect),
 }
 
 /// Suivi d'une exécution ([`ScreenSession::run`]).
 struct RunState {
     pace_ms: u64,
-    secret: bool,
+    /// Frappe d'un secret : cadre du champ de mot de passe, revérifié juste
+    /// avant chaque morceau.
+    secret: Option<Rect>,
+    /// Point d'appui de la souris tant que le bouton est enfoncé.
+    down: Option<Point>,
+    /// Point de dépôt d'un glisser (relâchement ailleurs qu'à l'appui).
+    drop_at: Option<Point>,
     /// Événements clavier déjà vérifiés.
     keyboard: usize,
     /// Événements déjà envoyés.
@@ -1018,7 +1020,7 @@ impl ScreenSession {
             }
         };
         let baseline = self.baseline(&snap);
-        self.run(&plan.steps, &snap, 0, false)?;
+        self.run(&plan.steps, &snap, 0, None)?;
         Ok(self.verify(&snap, baseline, plan.focus))
     }
 
@@ -1038,22 +1040,27 @@ impl ScreenSession {
         }
     }
 
-    /// Exécute les étapes, avec les vérifications de chaque étape ;
-    /// `pace_ms` : pause avant chaque événement après le premier (hors
-    /// plan) ; `secret` : les textes sont les morceaux d'un secret. Sur
+    /// Exécute les étapes. Chaque contrôle a lieu juste avant l'envoi
+    /// qu'il protège, après la pause éventuelle ; `pace_ms` : pause avant
+    /// chaque événement après le premier (hors plan) ; `secret` : les textes
+    /// sont les morceaux d'un secret pour le champ de ce cadre. Sur
     /// interruption ou erreur, tout est relâché.
-    fn run(&self, steps: &[Step], snap: &Snapshot, pace_ms: u64, secret: bool) -> Result<()> {
+    fn run(
+        &self,
+        steps: &[Step],
+        snap: &Snapshot,
+        pace_ms: u64,
+        secret: Option<Rect>,
+    ) -> Result<()> {
         let mut state = RunState {
             pace_ms,
             secret,
+            down: None,
+            drop_at: drop_point(steps),
             keyboard: 0,
             posted: 0,
         };
         for step in steps {
-            if self.cancel.is_cancelled() {
-                self.release();
-                return Err(ScreenError::Interrupted);
-            }
             if let Err(e) = self.run_step(step, snap, &mut state) {
                 self.release();
                 return Err(e);
@@ -1068,54 +1075,93 @@ impl ScreenSession {
 
     fn run_step(&self, step: &Step, snap: &Snapshot, state: &mut RunState) -> Result<()> {
         let app_pid = snap.app.pid;
-        match step {
-            Step::Event(ev) => {
-                match ev {
-                    // Morceau d'un secret : vérifié par `CheckSecretFocus` juste avant.
-                    InputEvent::Unicode(_) if state.secret => {
-                        self.check_front(snap)?;
-                    }
-                    InputEvent::Key { down: true, .. } | InputEvent::Unicode(_) => {
-                        let (windows, _) = self.check_front(snap)?;
-                        let is_return = matches!(ev,
-                            InputEvent::Key { keycode, .. }
-                                if Some(*keycode) == KeyName::Return.named_keycode());
-                        if state.keyboard.is_multiple_of(FOCUS_CHECK_EVERY) || is_return {
-                            self.check_focus(&windows, app_pid)?;
-                        }
-                        state.keyboard += 1;
-                    }
-                    InputEvent::MouseDown(_, p, _) => self.check_live_point(snap, *p)?,
-                    _ => {}
+        let Step::Event(ev) = step else {
+            self.ensure_not_cancelled()?;
+            return match step {
+                Step::Press(r, p) => {
+                    self.check_live_point(snap, *p)?;
+                    self.b.ax.press(*r)
                 }
-                if state.posted > 0 && state.pace_ms > 0 {
-                    self.b.clock.sleep_ms(state.pace_ms);
+                Step::CheckFocus => {
+                    let (windows, front) = self.check_front(snap)?;
+                    self.check_url(snap, front.pid)?;
+                    self.check_focus(&windows, app_pid)
                 }
-                state.posted += 1;
-                self.b.poster.post(ev)
-            }
-            Step::Press(r, p) => {
-                self.check_live_point(snap, *p)?;
-                self.b.ax.press(*r)
-            }
-            Step::CheckFocus => {
-                let (windows, _) = self.check_front(snap)?;
-                self.check_focus(&windows, app_pid)
-            }
-            Step::CheckSecretFocus(frame) => {
+                Step::Event(_) => unreachable!(),
+            };
+        };
+        if state.posted > 0 && state.pace_ms > 0 {
+            self.b.clock.sleep_ms(state.pace_ms);
+        }
+        self.ensure_not_cancelled()?;
+        match ev {
+            InputEvent::Unicode(_) if state.secret.is_some() => {
+                let frame = state.secret.expect("cadre du secret");
                 let (windows, front) = self.check_front(snap)?;
-                if self.b.windows.focused_window_url(front.pid) != snap.url {
-                    return Err(ScreenError::StaleSnapshot);
-                }
-                self.check_secret_focus(&windows, app_pid, frame)
+                self.check_url(snap, front.pid)?;
+                self.check_secret_focus(&windows, app_pid, &frame)?;
             }
+            InputEvent::Key { down: true, .. } | InputEvent::Unicode(_) => {
+                let (windows, front) = self.check_front(snap)?;
+                let is_return = matches!(ev,
+                    InputEvent::Key { keycode, .. }
+                        if Some(*keycode) == KeyName::Return.named_keycode());
+                if state.keyboard.is_multiple_of(FOCUS_CHECK_EVERY) || is_return {
+                    self.check_url(snap, front.pid)?;
+                    self.check_focus(&windows, app_pid)?;
+                }
+                state.keyboard += 1;
+            }
+            InputEvent::MouseDown(_, p, _) => {
+                self.check_live_point(snap, *p)?;
+                state.down = Some(*p);
+            }
+            InputEvent::MouseMove(p) | InputEvent::MouseUp(_, p, _) => {
+                let dropping = match ev {
+                    InputEvent::MouseUp(..) => state.down.is_some_and(|from| from != *p),
+                    _ => state.down.is_some() && state.drop_at == Some(*p),
+                };
+                if dropping {
+                    if let Err(e) = self.check_live_point(snap, *p) {
+                        // Le dépôt revient à l'origine avant le relâchement.
+                        if let Some(from) = state.down {
+                            let _ = self.b.poster.post(&InputEvent::MouseMove(from));
+                        }
+                        return Err(e);
+                    }
+                }
+                if matches!(ev, InputEvent::MouseUp(..)) {
+                    state.down = None;
+                }
+            }
+            _ => {}
+        }
+        state.posted += 1;
+        self.b.poster.post(ev)
+    }
+
+    fn ensure_not_cancelled(&self) -> Result<()> {
+        if self.cancel.is_cancelled() {
+            Err(ScreenError::Interrupted)
+        } else {
+            Ok(())
         }
     }
 
-    /// Fenêtre sous `p` relue maintenant (avec l'application et la fenêtre
-    /// actives) : garde-fou 4 juste avant l'appui.
+    /// La page de la fenêtre active (`front_pid`) est toujours celle de
+    /// l'instantané, sinon `StaleSnapshot`.
+    fn check_url(&self, snap: &Snapshot, front_pid: i32) -> Result<()> {
+        if self.b.windows.focused_window_url(front_pid) != snap.url {
+            return Err(ScreenError::StaleSnapshot);
+        }
+        Ok(())
+    }
+
+    /// Fenêtre sous `p` relue maintenant (avec l'application, la fenêtre et
+    /// la page actives) : garde-fou 4 juste avant l'appui ou le dépôt.
     fn check_live_point(&self, snap: &Snapshot, p: Point) -> Result<()> {
         let (windows, front) = self.check_front(snap)?;
+        self.check_url(snap, front.pid)?;
         let layout = self.b.displays.layout()?;
         if layout.fingerprint() != snap.layout_fingerprint {
             return Err(ScreenError::StaleSnapshot);
@@ -1161,16 +1207,9 @@ impl ScreenSession {
                 return Err(e);
             }
         };
-        // Chaque morceau précédé de sa vérification ; déplacés, jamais copiés.
-        let mut steps = SecretSteps(Vec::with_capacity(chunks.0.len() * 2));
-        let mut chunks = chunks;
-        for step in chunks.0.drain(..) {
-            steps.0.push(Step::CheckSecretFocus(frame));
-            steps.0.push(step);
-        }
         let baseline = self.baseline(&snap);
         self.b.ax.set_focus(r)?;
-        self.run(&steps.0, &snap, SECRET_PACE_MS, true)?;
+        self.run(&chunks.0, &snap, SECRET_PACE_MS, Some(frame))?;
         Ok(self.verify(&snap, baseline, Some(p)))
     }
 
@@ -1358,6 +1397,22 @@ impl ScreenControl for ScreenSession {
     fn end(self) {
         ScreenSession::end(self)
     }
+}
+
+/// Point de dépôt d'un plan : relâchement de la souris ailleurs qu'à
+/// l'appui qui le précède (glisser).
+fn drop_point(steps: &[Step]) -> Option<Point> {
+    let mut down = None;
+    for step in steps {
+        match step {
+            Step::Event(InputEvent::MouseDown(_, p, _)) => down = Some(*p),
+            Step::Event(InputEvent::MouseUp(_, p, _)) if down.is_some_and(|d| d != *p) => {
+                return Some(*p)
+            }
+            _ => {}
+        }
+    }
+    None
 }
 
 /// Morceaux Unicode d'un secret : un par graphème (découpé à

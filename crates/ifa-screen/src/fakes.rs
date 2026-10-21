@@ -755,6 +755,10 @@ pub enum FakeAction {
     Posted(crate::input::InputEvent),
     Pressed(AxRef),
     Focused(AxRef),
+    /// Pause de la session, en millisecondes (avant qu'elle ne reprenne).
+    Slept(u64),
+    /// Capture demandée (avant que l'image ne soit rendue).
+    Captured,
 }
 
 type Reaction = std::sync::Arc<dyn Fn(&FakeAction) + Send + Sync>;
@@ -975,9 +979,10 @@ impl FakeScreen {
             permissions: self.permissions.clone(),
             displays: self.displays.clone(),
             windows: self.windows.clone(),
-            capture: Arc::new(crate::capture::ModelCapture::new(Box::new(SharedCapture(
-                self.capture.clone(),
-            )))),
+            capture: Arc::new(crate::capture::ModelCapture::new(Box::new(SharedCapture {
+                inner: self.capture.clone(),
+                reaction: self.reaction.clone(),
+            }))),
             ax: Arc::new(ReactingAx {
                 inner: self.ax.clone(),
                 reaction: self.reaction.clone(),
@@ -988,17 +993,40 @@ impl FakeScreen {
             }),
             layout: self.layout.clone(),
             watch: self.watch.clone(),
-            clock: self.clock.clone(),
+            clock: Arc::new(ReactingClock {
+                inner: self.clock.clone(),
+                reaction: self.reaction.clone(),
+            }),
         }
     }
 }
 
+struct ReactingClock {
+    inner: std::sync::Arc<FakeClock>,
+    reaction: ReactionSlot,
+}
+
+impl crate::session::SessionClock for ReactingClock {
+    fn now_ms(&self) -> u64 {
+        crate::session::SessionClock::now_ms(self.inner.as_ref())
+    }
+
+    fn sleep_ms(&self, ms: u64) {
+        crate::session::SessionClock::sleep_ms(self.inner.as_ref(), ms);
+        react_to(&self.reaction, FakeAction::Slept(ms));
+    }
+}
+
 /// [`FakeCapture`] partagée avec le test.
-struct SharedCapture(std::sync::Arc<FakeCapture>);
+struct SharedCapture {
+    inner: std::sync::Arc<FakeCapture>,
+    reaction: ReactionSlot,
+}
 
 impl ScreenCapture for SharedCapture {
     fn capture(&self, req: &CaptureRequest) -> Result<RawFrame> {
-        self.0.capture(req)
+        react_to(&self.reaction, FakeAction::Captured);
+        self.inner.capture(req)
     }
 }
 
