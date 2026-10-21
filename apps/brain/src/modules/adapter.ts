@@ -1,4 +1,5 @@
 import { createHash } from 'node:crypto';
+import { fileURLToPath } from 'node:url';
 import { z } from 'zod';
 import type { AnyToolSpec } from '../tools/registry.js';
 import { ToolError } from '../tools/types.js';
@@ -20,18 +21,23 @@ const argsSchema = z
 const SHOWN_MAX = 120;
 const VALUE_MAX = 40;
 const TARGET_VALUE_MAX = 80;
+const TARGETS_MAX = 160;
 const KEY_MAX = 32;
-// What the action reaches: shown first and never dropped.
+// What the action reaches: shown first, bounded, never masked.
 const TARGET_KEY = /recipient|^(to|cc|bcc)$|target|dest|email|address|path|url|channel|phone|account|user/i;
-const SECRET_KEY = /pass|secret|token|api.?key|auth|cookie|session|otp|^pin$|cvv|card/i;
+// Whole words of the key (camelCase, `_`, `-`, `.` split), so `author` or `compass` stay visible.
+const SECRET_KEY =
+  /(^|[^a-z0-9])(pass(word|wd|phrase|code)?|secret|token|api_?key|private_?key|auth(orization)?|cookies?|session(_?id)?|otp|pin|cvc|cvv|card(_?number)?)([^a-z0-9]|$)/;
+const keyWords = (k: string) => k.replace(/([a-z0-9])([A-Z])/g, '$1_$2').toLowerCase();
 const INVISIBLE = /[\p{Cc}\p{Cf}]/gu;
 
 const clip = (s: string, max: number) => (s.length > max ? { text: s.slice(0, max - 1) + '…', cut: true } : { text: s, cut: false });
 
 /**
- * The arguments as the owner sees them on the card: `key: value`, targets first and never left
- * out, secret-looking fields masked, invisible characters removed, values and the whole bounded.
- * `cut`: something is not shown in full (the card then needs a click bound to the exact arguments).
+ * The arguments as the owner sees them on the card: `key: value`, targets first, secret-looking
+ * fields masked, invisible characters removed, values, targets and the whole bounded.
+ * `cut`: something is not shown as it is (clipped, left out, masked or cleaned); the card then
+ * needs a click bound to the exact arguments.
  */
 export function argsView(args: Record<string, unknown>): { shown: string; cut: boolean } {
   const keys = Object.keys(args);
@@ -39,23 +45,50 @@ export function argsView(args: Record<string, unknown>): { shown: string; cut: b
   const parts: string[] = [];
   let cut = false;
   let size = 0;
+  let targetSize = 0;
   for (const k of ordered) {
     const target = TARGET_KEY.test(k);
     const v = args[k];
-    const raw = SECRET_KEY.test(k) ? '•••' : typeof v === 'string' ? v : (JSON.stringify(v) ?? 'null');
-    const key = clip(k.replace(INVISIBLE, ''), KEY_MAX);
-    const value = clip(raw.replace(INVISIBLE, ''), target ? TARGET_VALUE_MAX : VALUE_MAX);
+    const secret = !target && SECRET_KEY.test(keyWords(k));
+    const raw = secret ? '•••' : typeof v === 'string' ? v : (JSON.stringify(v) ?? 'null');
+    const cleanKey = k.replace(INVISIBLE, '');
+    const cleanValue = raw.replace(INVISIBLE, '');
+    const key = clip(cleanKey, KEY_MAX);
+    const value = clip(cleanValue, target ? TARGET_VALUE_MAX : VALUE_MAX);
     const part = `${key.text}: ${value.text}`;
-    if (!target && size + part.length > SHOWN_MAX) {
+    const over = size + part.length > SHOWN_MAX;
+    // Targets go past SHOWN_MAX (cut) up to their own cap; other fields stop there.
+    if (target ? targetSize + part.length > TARGETS_MAX : over) {
       cut = true;
       break;
     }
-    cut ||= key.cut || value.cut;
+    cut ||= over || secret || key.cut || value.cut || cleanKey !== k || cleanValue !== raw;
     parts.push(part);
     size += part.length + 2;
+    if (target) targetSize += part.length + 2;
   }
-  // shortcut: many target fields can make the view longer than SHOWN_MAX; the core bounds its card text.
-  return { shown: parts.join(', ') + (cut && parts.length < ordered.length ? ', …' : ''), cut };
+  return { shown: parts.join(', ') + (parts.length < ordered.length ? ', …' : ''), cut };
+}
+
+/**
+ * Path-like string arguments, anywhere in the arguments (absolute, `~`, `file:` URLs), for
+ * Legba's denied paths. An unreadable `file:` URL stays as is (not absolute: Legba refuses it).
+ */
+export function pathArgs(args: Record<string, unknown>): string[] {
+  const paths: string[] = [];
+  JSON.stringify(args, (_k, v: unknown) => {
+    if (typeof v !== 'string') return v;
+    const s = v.trim();
+    if (/^file:/i.test(s)) {
+      try {
+        paths.push(fileURLToPath(s));
+      } catch {
+        paths.push(s);
+      }
+    } else if (s.startsWith('/') || s === '~' || s.startsWith('~/')) paths.push(s);
+    return v;
+  });
+  return paths;
 }
 
 /** SHA-256 hex of the arguments' canonical JSON: what an approval is bound to. */
@@ -90,6 +123,7 @@ export function moduleToolSpecs(m: InstalledModule, sup: ModuleConnections): Any
         module: m.id,
         input: argsSchema,
         jsonSchema: t.inputSchema,
+        targets: (input: Record<string, unknown>) => ({ paths: pathArgs(input) }),
         timeoutMs: t.timeoutMs,
         ...(flags && { flags }),
         summarize: (input: Record<string, unknown>) => {

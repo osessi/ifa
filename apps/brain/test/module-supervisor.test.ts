@@ -3,7 +3,7 @@ import fs from 'node:fs';
 import os from 'node:os';
 import path from 'node:path';
 import { fileURLToPath } from 'node:url';
-import { afterAll, afterEach, beforeAll, describe, expect, it, vi } from 'vitest';
+import { afterAll, afterEach, beforeAll, describe, expect, it, onTestFinished, vi } from 'vitest';
 import { clearKnownSecrets } from '../src/log/redact.js';
 import { toolHash, type ModuleManifest } from '../src/modules/manifest.js';
 import { McpConnection, type RemoteTool, type StdioDeps } from '../src/modules/mcp.js';
@@ -45,7 +45,7 @@ function manifestOf(id: string, tools: RemoteTool[]): ModuleManifest {
   };
 }
 
-function setup(o: { ids?: string[]; tools?: RemoteTool[]; secrets?: Record<string, string>; args?: string[] } = {}) {
+function setup(o: { ids?: string[]; tools?: RemoteTool[]; secrets?: Record<string, string>; args?: string[]; deniedPaths?: string[] } = {}) {
   const ids = o.ids ?? ['fake'];
   const mods = new Map<string, SupervisedModule>(
     ids.map((id) => [
@@ -69,6 +69,7 @@ function setup(o: { ids?: string[]; tools?: RemoteTool[]; secrets?: Record<strin
     notice: vi.fn(),
     advance: (ms: number) => (now += ms),
     sup: undefined as unknown as ModuleSupervisor,
+    profiles: [] as string[],
   };
   t.sup = new ModuleSupervisor({
     modules: { get: (id) => mods.get(id) ?? null, update: t.update },
@@ -78,7 +79,8 @@ function setup(o: { ids?: string[]; tools?: RemoteTool[]; secrets?: Record<strin
     now: () => now,
     reloadTools: t.reloadTools,
     notice: t.notice,
-    spawn: plainSpawn,
+    deniedPaths: () => o.deniedPaths ?? [],
+    spawn: (cmd, args, so) => (t.profiles.push(so.profile), plainSpawn!(cmd, args, so)),
   });
   sups.push(t.sup);
   return t;
@@ -141,6 +143,18 @@ describe('module supervisor', () => {
     }
     expect(t.update).not.toHaveBeenCalled();
     expect((await call(t.sup, 'fake', 'echo', { text: 'up' })).text).toBe('up');
+  });
+
+  it('legba_denied_paths_denied_in_the_profile', async () => {
+    // Outside the modules folder (its sub-folders are denied as sibling modules anyway).
+    const denied = fs.realpathSync(fs.mkdtempSync(path.join(os.tmpdir(), 'ifa-denied-')));
+    onTestFinished(() => fs.rmSync(denied, { recursive: true, force: true }));
+    const t = setup({ deniedPaths: [denied + '/', 'relative/ignored'] });
+    await t.sup.connection('fake');
+    const [profile] = t.profiles;
+    expect(profile).toContain(`(deny file-read* (subpath "${denied}"))`);
+    expect(profile).toContain(`(deny file-write* (subpath "${denied}"))`);
+    expect(profile).not.toContain('relative/ignored');
   });
 
   it('idle_process_stopped', async () => {

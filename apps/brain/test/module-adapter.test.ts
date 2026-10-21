@@ -13,6 +13,8 @@ import { ToolError, type ToolCtx } from '../src/tools/types.js';
 import { FakeModel, callTools, say, type RecordedRequest } from './fakes/fakeModel.js';
 import { agentHarness, type Harness, type HarnessOptions } from './fakes/agentHarness.js';
 import { useTempDir } from './helpers.js';
+import path from 'node:path';
+import { decide } from '../src/legba/policy.js';
 
 const tmp = useTempDir();
 const opened: Harness[] = [];
@@ -169,10 +171,53 @@ describe('module tools', () => {
     expect(shown).not.toContain('hunter2');
     expect(shown).not.toContain('sk-123');
     expect(shown.length).toBeLessThanOrEqual(200);
-    expect(argsView({ password: 'hunter2' })).toEqual({ shown: 'password: •••', cut: false });
+    // A masked value is not shown in full: a click bound to the exact arguments.
+    expect(argsView({ password: 'hunter2' })).toEqual({ shown: 'password: •••', cut: true });
     expect(argsView({ body: 'x'.repeat(500) }).cut).toBe(true);
     expect(argsView(many).cut).toBe(true);
     expect(argsView({ a: 'court', b: 2 })).toEqual({ shown: 'a: court, b: 2', cut: false });
+  });
+
+  it('secret_keys_matched_on_words_and_targets_never_masked', () => {
+    for (const k of ['password', 'api_key', 'apiKey', 'X-Auth-Token', 'sessionId', 'pin', 'cvv', 'clientSecret', 'access_token']) {
+      expect(argsView({ [k]: 'v' }).shown, k).toBe(`${k}: •••`);
+    }
+    // Word boundaries: no false positives on ordinary keys.
+    for (const k of ['author', 'passage', 'compass', 'spinner', 'tokenizer_name', 'cardinal', 'oauthor']) {
+      expect(argsView({ [k]: 'v' }), k).toEqual({ shown: `${k}: v`, cut: false });
+    }
+    // A target key is always shown (bounded), never masked.
+    expect(argsView({ auth_url: 'https://example.com/login' })).toEqual({ shown: 'auth_url: https://example.com/login', cut: false });
+    expect(argsView({ session_path: '/tmp/a' })).toEqual({ shown: 'session_path: /tmp/a', cut: false });
+  });
+
+  it('invisible_characters_removed_make_the_view_cut', () => {
+    expect(argsView({ q: 'pay\u200bpal' })).toEqual({ shown: 'q: paypal', cut: true });
+    expect(argsView({ ['q\u202e']: 'a' })).toEqual({ shown: 'q: a', cut: true });
+    expect(argsView({ q: 'plain' }).cut).toBe(false);
+  });
+
+  it('long_target_views_are_cut_and_bounded', () => {
+    const targets = Object.fromEntries(Array.from({ length: 10 }, (_, i) => [`path${i}`, `/p/${'x'.repeat(70)}`]));
+    const v = argsView(targets);
+    expect(v.cut).toBe(true);
+    expect(v.shown.length).toBeLessThanOrEqual(200);
+    expect(v.shown.endsWith(', …')).toBe(true);
+    // Targets alone over SHOWN_MAX, nothing clipped: still cut.
+    const two = { to: 'a'.repeat(70), cc: 'b'.repeat(70) };
+    expect(argsView(two)).toMatchObject({ cut: true });
+  });
+
+  it('path_like_arguments_are_legba_targets', () => {
+    const [s] = moduleToolSpecs(mod(), fakeSup(() => text('')));
+    expect(
+      s!.targets?.({ q: 'factures', a: '/Users/x/.ssh/id', b: { c: ['~/Documents/f.txt', 'file:///etc/hosts'] }, d: ' /tmp/y', e: 'relative/p', n: 3 }),
+    ).toEqual({ paths: ['/Users/x/.ssh/id', '~/Documents/f.txt', '/etc/hosts', '/tmp/y'] });
+    const home = tmp();
+    const policy = { overrides: {}, deniedTools: [], deniedApps: [], deniedPaths: [path.join(home, '.ssh')], home };
+    expect(decide(s!, { file: '~/.ssh/id_rsa' }, { tainted: false }, policy)).toEqual({ kind: 'deny', reason: 'denied_target' });
+    expect(decide(s!, { file: `file://${home}/.ssh/id_rsa` }, { tainted: false }, policy)).toEqual({ kind: 'deny', reason: 'denied_target' });
+    expect(decide(s!, { file: `${home}/notes.txt` }, { tainted: false }, policy).kind).not.toBe('deny');
   });
 
   it('argument_size_cap', () => {

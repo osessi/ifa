@@ -139,6 +139,7 @@ describe('TypeScript module host', () => {
         now: () => Date.now(),
         reloadTools: () => {},
         notice: () => {},
+        deniedPaths: () => [],
         spawn: plainSpawn,
       });
       fs.mkdirSync(path.join(dir, 'modules'), { recursive: true });

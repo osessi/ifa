@@ -133,6 +133,8 @@ export interface SupervisorDeps {
   reloadTools(): void;
   /** Owner notice (step 6 `submitNotice`, source `ifa`). */
   notice(text: string): void;
+  /** The owner's Legba denied paths (`LegbaPolicy.deniedPaths`, `~` expanded), read at each spawn. */
+  deniedPaths: () => string[];
   /** Header of an HTTP module (`moduleHttpAuth` for keys, `moduleOAuthAuth` for OAuth). */
   httpAuth?: (m: SupervisedModule & { kind: 'mcp_http' }) => HttpAuth;
   spawn?: StdioDeps['spawn'];
@@ -325,6 +327,8 @@ export class ModuleSupervisor {
       ...siblings,
       ...HOME_DENIED.map((p) => path.join(home, p)),
       ...HOME_TCC.map((p) => path.join(home, p)).filter((p) => !grants.has(p)),
+      // Relative entries match nothing in Legba either.
+      ...this.deps.deniedPaths().filter((p) => path.isAbsolute(p)).map(realOr),
     ];
     let token: string | null = null;
     let proxy: { port: number; token: string } | null = null;
