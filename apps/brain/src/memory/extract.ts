@@ -41,9 +41,11 @@ const CONFIDENCE_CAP = { tainted: 0.6, local: 0.8 } as const;
 const MIN_DATE = [1900, 1, 1] as const;
 
 /**
- * The only facts about the user that untrusted content may state: who the user knows and is related to.
- * Anything else about `self` (preferences, habits, « always … », where to send things, even where they
- * live or work) is a rule or a claim about the owner that untrusted text must never write. When in doubt, drop.
+ * The only facts about the user that untrusted content may state, in either direction (`self` as subject or
+ * object): who the user knows and is related to, as a link to an entity. Anything else about `self`
+ * (preferences, habits, « always … », where to send things, even where they live or work) is a rule or a
+ * claim about the owner that untrusted text must never write. When in doubt, drop. A kept relation loses
+ * the model's free text: its statement is rebuilt from the names and the predicate (`templated`).
  */
 const TAINTED_SELF_PREDICATES: ReadonlySet<string> = new Set([
   'knows',
@@ -60,7 +62,7 @@ const TAINTED_SELF_PREDICATES: ReadonlySet<string> = new Set([
 
 const none = (state: ExtractResult['state']): ExtractResult => ({ state, entities: 0, facts: 0, dropped: 0 });
 
-type Fact = ExtractionOutput['facts'][number] & { from: number | null; to: number | null };
+type Fact = ExtractionOutput['facts'][number] & { from: number | null; to: number | null; templated: boolean };
 interface Entity {
   name: string;
   kind: EntityKind;
@@ -110,11 +112,12 @@ function screen(
       dropped++;
       continue;
     }
+    const aboutSelf = f.subject === 'self' || f.object === 'self';
     const from = day(f.validFrom);
     const to = day(f.validTo);
     const ok =
       // Untrusted content never teaches Ifa how to behave, nor what the owner is or wants.
-      !(flags.tainted && (f.level === 'procedural' || (f.subject === 'self' && !TAINTED_SELF_PREDICATES.has(normPredicate(f.predicate))))) &&
+      !(flags.tainted && (f.level === 'procedural' || (aboutSelf && !(f.object !== undefined && TAINTED_SELF_PREDICATES.has(normPredicate(f.predicate)))))) &&
       known(f.subject) &&
       (f.object === undefined) !== (f.value === undefined) &&
       (f.object === undefined || known(f.object)) &&
@@ -123,7 +126,7 @@ function screen(
       (from === null || to === null || from <= to) &&
       cleanText(f.statement, 300) !== '' &&
       (f.value === undefined || cleanText(f.value, 300) !== '');
-    if (ok) facts.push({ ...f, from, to, confidence: Math.min(f.confidence, cap) });
+    if (ok) facts.push({ ...f, from, to, confidence: Math.min(f.confidence, cap), templated: flags.tainted && aboutSelf });
     else dropped++;
   }
 
@@ -224,6 +227,7 @@ export async function extractEpisode(id: string, deps: ExtractDeps): Promise<Ext
     for (const [ref, e] of s.entities) ids.set(ref, resolveEntity(store, { ...e, ...flags, at: ep.ts }).id);
     store.addMentions(id, [...ids.values()], ep.ts);
     const idOf = (r: string) => (r === 'self' ? store.ensureSelf() : ids.get(r)!);
+    const nameOf = (entityId: string) => store.getEntity(entityId)!.name;
     let facts = 0;
     let dropped = s.dropped;
     for (const f of s.facts) {
@@ -238,7 +242,7 @@ export async function extractEpisode(id: string, deps: ExtractDeps): Promise<Ext
         predicate: f.predicate,
         objectEntityId,
         objectValue: f.value ?? null,
-        statement: f.statement,
+        statement: f.templated ? `${nameOf(subjectId)} ${normPredicate(f.predicate).replace(/_/g, ' ')} ${nameOf(objectEntityId!)}` : f.statement,
         level: f.level,
         exclusive: f.exclusive,
         validFrom: f.from,

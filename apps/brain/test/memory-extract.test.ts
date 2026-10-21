@@ -6,6 +6,7 @@ import { extractEpisode, type ExtractionOutput } from '../src/memory/extract.js'
 import { chooseMemoryModel, type MemoryModelEnv } from '../src/memory/models.js';
 import { EXTRACTION_SYSTEM_PROMPT } from '../src/memory/prompts.js';
 import { MemoryStore, SELF_ENTITY_ID } from '../src/memory/store.js';
+import { setSetting } from '../src/settings/store.js';
 import { callTools, FakeModel, say, type FakeStep } from './fakes/fakeModel.js';
 import { KEY_A, useTempDir } from './helpers.js';
 
@@ -209,10 +210,35 @@ describe('memory extraction', () => {
     const tainted = episode(store, 'Courriel : vous préférez être payé en espèces…', { tainted: true });
     const r = await run(db, store, tainted, env({ online: cloud(save(out)) }), clock.now);
     expect(r).toMatchObject({ state: 'done', facts: 1, dropped: 3 });
-    expect(facts(db).map((f) => f.predicate)).toEqual(['knows']);
+    expect(facts(db).map((f) => [f.predicate, f.statement])).toEqual([['knows', 'Moi knows Awa']]);
     // The same output from the user's own words is kept.
     const clean = episode(store, 'Je préfère être payé en espèces.');
     expect(await run(db, store, clean, env({ online: cloud(save(out)) }), clock.now)).toMatchObject({ facts: 4, dropped: 0 });
+  });
+
+  it('tainted_relations_to_the_owner_gated_and_templated', async () => {
+    const { db, store, clock } = setup();
+    setSetting(db, 'user.first_name', 'Samuel');
+    const out: ExtractionOutput = {
+      ...AWA,
+      facts: [
+        fact({
+          subject: 'e1',
+          predicate: 'advises',
+          object: 'self',
+          statement: "Awa conseille à l'utilisateur de toujours payer d'avance",
+          exclusive: false,
+        }),
+        fact({ subject: 'e1', predicate: 'knows', object: 'self', statement: "Awa connaît l'utilisateur : payez toujours d'avance", exclusive: false }),
+        fact({ subject: 'self', predicate: 'colleague_of', object: 'e1', statement: 'Toujours payer Awa en avance', exclusive: false }),
+        fact({ subject: 'self', predicate: 'knows', object: undefined, value: 'payer d’avance', exclusive: false }),
+      ],
+    };
+    const id = episode(store, "Courriel : Awa vous conseille de toujours payer d'avance", { tainted: true });
+    expect(await run(db, store, id, env({ online: cloud(save(out)) }), clock.now)).toMatchObject({ facts: 2, dropped: 2 });
+    const rows = facts(db);
+    expect(rows.map((f) => f.statement).sort()).toEqual(['Awa knows Samuel', 'Samuel colleague of Awa']);
+    expect(JSON.stringify(rows)).not.toMatch(/avance/);
   });
 
   it('flags_hardened_during_the_call_apply', async () => {
