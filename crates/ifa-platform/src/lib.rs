@@ -9,13 +9,18 @@ use std::sync::atomic::{AtomicU32, Ordering};
 use serde::{Deserialize, Serialize};
 
 mod runner;
+mod signals;
 mod unsupported;
 
 #[cfg(target_os = "macos")]
 pub mod macos;
 
 pub use runner::{CmdOutput, CommandRunner, RecordingRunner, SystemRunner};
-pub use unsupported::{BasicHardware, UnsupportedBiometric, UnsupportedSystem};
+pub use signals::{
+    quiet_verdict, FakeSignals, PowerCallback, PowerEvent, QuietRaw, QuietSignals, Rect,
+    SignalsGuard, SystemSignals, WindowBounds, DEFAULT_QUIET_APPS,
+};
+pub use unsupported::{BasicHardware, UnsupportedBiometric, UnsupportedSignals, UnsupportedSystem};
 
 /// Échec d'une opération du système. Les messages ne contiennent jamais de secret.
 #[derive(Debug, Clone, PartialEq, Eq, thiserror::Error)]
@@ -299,6 +304,14 @@ pub fn default_hardware() -> Box<dyn HardwareProbe> {
     return Box::new(macos::MacHardware);
     #[cfg(not(target_os = "macos"))]
     return Box::new(BasicHardware);
+}
+
+/// Power events and quiet-moment probe of the current platform.
+pub fn default_signals() -> Box<dyn SystemSignals> {
+    #[cfg(target_os = "macos")]
+    return Box::new(macos::MacSignals);
+    #[cfg(not(target_os = "macos"))]
+    return Box::new(UnsupportedSignals);
 }
 
 #[cfg(test)]

@@ -6,6 +6,7 @@ mod apps;
 mod biometric;
 mod hardware;
 mod open_policy;
+mod signals;
 mod system;
 
 pub use apps::{AppCatalog, InstalledApps};
@@ -15,4 +16,5 @@ pub use open_policy::{
     signature_requirement, CodeSignatures, DefaultHandler, FileHeaders, HandlerResolver,
     HeaderReader, LaunchServicesHandlers, SignatureVerifier, SAFE_HANDLERS,
 };
+pub use signals::MacSignals;
 pub use system::{check_trash_target, check_user_item, MacSystem};

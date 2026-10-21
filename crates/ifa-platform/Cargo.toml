@@ -15,7 +15,7 @@ libc = "0.2"
 block2 = "0.6"
 objc2 = "0.6"
 objc2-foundation = { version = "0.3", features = ["NSBundle", "NSError", "NSFileManager", "NSString", "NSURL", "NSValue"] }
-objc2-app-kit = { version = "0.3", default-features = false, features = ["std", "NSWorkspace"] }
+objc2-app-kit = { version = "0.3", default-features = false, features = ["std", "NSWorkspace", "NSRunningApplication", "libc"] }
 objc2-local-authentication = { version = "0.3", features = ["LAContext", "block2"] }
 objc2-uniform-type-identifiers = { version = "0.3", features = ["UTType"] }
 core-foundation = "0.10"
@@ -24,3 +24,9 @@ security-framework = "3"
 [dev-dependencies]
 tempfile = "3"
 serde_json = "1"
+
+# Lock and sleep events arrive on the main run loop: this owner-only test has its own runner,
+# whose main thread runs the loop as the app's does.
+[[test]]
+name = "owner_signals"
+harness = false

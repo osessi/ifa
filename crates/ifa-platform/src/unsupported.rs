@@ -4,7 +4,8 @@ use std::path::{Path, PathBuf};
 
 use crate::{
     BiometricUnlock, FoundItem, HardwareInfo, HardwareProbe, MediaAction, OpenOutcome, OpenTarget,
-    PlatformError, Player, Result, SearchQuery, SystemControl, VolumeAction, VolumeState,
+    PlatformError, Player, PowerCallback, QuietRaw, Result, SearchQuery, SignalsGuard,
+    SystemControl, SystemSignals, VolumeAction, VolumeState,
 };
 
 /// Toute action rend `Unsupported`.
@@ -38,6 +39,19 @@ pub struct UnsupportedBiometric;
 impl BiometricUnlock for UnsupportedBiometric {
     fn authenticate(&self, _reason: &str) -> Result<bool> {
         Err(PlatformError::Unsupported)
+    }
+}
+
+/// Never emits an event; the probe reads all-false.
+#[derive(Debug, Clone, Copy, Default)]
+pub struct UnsupportedSignals;
+
+impl SystemSignals for UnsupportedSignals {
+    fn subscribe(&self, _on_event: PowerCallback) -> Result<SignalsGuard> {
+        Ok(SignalsGuard::new(|| {}))
+    }
+    fn quiet(&self) -> QuietRaw {
+        QuietRaw::default()
     }
 }
 
