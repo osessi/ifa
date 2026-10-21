@@ -447,6 +447,11 @@ export function lastRecap(db: Db): Recap | null {
   return r ? (JSON.parse(r.json) as Recap) : null;
 }
 
+/** Some recap was stored in `[from, to)`. */
+export function recapCreatedBetween(db: Db, from: number, to: number): boolean {
+  return db.raw.prepare('SELECT 1 FROM recaps WHERE created_at >= ? AND created_at < ? LIMIT 1').get(from, to) !== undefined;
+}
+
 /** Recaps created before `before` (`recap.retention_days`). */
 export function purgeRecaps(db: Db, before: number): void {
   db.raw.prepare('DELETE FROM recaps WHERE created_at < ?').run(before);

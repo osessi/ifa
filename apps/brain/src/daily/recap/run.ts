@@ -6,7 +6,6 @@ import type { ToolDeps, SettingsReader } from '../../tools/types.js';
 import type { JobRegistry } from '../feed.js';
 import { RECAP_CARD_TITLE_FR } from '../phrases.fr.js';
 import { consumeNotices, insertRecap, lastRecap, lastSessionEnd, listRules, purgeRecaps } from '../repo.js';
-import { firstNameSetting } from '../session.js';
 import { calendarRecapSources } from './calendar.js';
 import { composeRecap } from './compose.js';
 import { ifaSource } from './ifa.js';
@@ -16,6 +15,7 @@ import { screenSource, type ScreenReader } from './screen.js';
 import { applyRules, triage, type TriageDeps } from './triage.js';
 import { unavailable, type CollectResult, type RecapItem, type RecapSource } from './types.js';
 import { weatherSource } from './weather.js';
+import { firstNameSetting } from '../user.js';
 
 const H = 3_600_000;
 /** All sources together; a source still collecting then counts as an error. */
@@ -134,7 +134,8 @@ export async function runRecap(o: { reason: 'session' | 'manual'; now: number; i
       },
     });
     const kept = applyRules(triaged, rules).kept;
-    const { entries, spoken } = composeRecap(kept, { maxSpoken: cfg.spokenMaxItems, firstName: firstNameSetting(settings) });
+    // A session recap is said inside the greeting, which already names the owner.
+    const { entries, spoken } = composeRecap(kept, { maxSpoken: cfg.spokenMaxItems, firstName: o.reason === 'session' ? null : firstNameSetting(settings) });
     const recap: Recap = {
       id,
       createdAt: o.now,

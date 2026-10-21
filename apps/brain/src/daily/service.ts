@@ -9,7 +9,7 @@ import { setSetting } from '../settings/store.js';
 import type { DailyApi, SettingsReader, ToolDeps } from '../tools/types.js';
 import { ActionFeed, JobRegistry } from './feed.js';
 import { Deliverer, cardId, type Notice } from './notices.js';
-import { createRecapRegistry, runRecap, type RecapRunDeps } from './recap/run.js';
+import { createRecapRegistry, recapSettings, runRecap, type RecapRunDeps } from './recap/run.js';
 import type { ScreenReader } from './recap/screen.js';
 import type { MuteRule, TriageDeps } from './recap/triage.js';
 import {
@@ -172,6 +172,16 @@ export class DailyService implements DailyApi {
       log.error('reminders not started', { error: e instanceof Error ? e.name : 'unknown' });
     }
     this.syncDnd();
+    // The brain stopped mid-recap: the day's recap runs again, shown only (a restarted brain does not start talking).
+    try {
+      if (recapSettings(this.o.settings).enabled && this.sessions.recapPending()) {
+        this.startRecap('session', { speak: false }).done.catch((e) =>
+          log.error('session recap failed', { error: e instanceof Error ? e.name : 'unknown' }),
+        );
+      }
+    } catch (e) {
+      log.error('session recap not checked', { error: e instanceof Error ? e.name : 'unknown' });
+    }
   }
 
   close(): void {
@@ -363,6 +373,7 @@ export class DailyService implements DailyApi {
 
   /** The morning recap first (shown, said by the greeting), then the greeting; never throws. */
   private async sessionStarted(s: SessionStart): Promise<void> {
+    this.deliverer.dropGreeting();
     const plan = sessionPlan(s, this.o.settings);
     let spoken: string | null = null;
     // A recap already running (manual) speaks for itself: the greeting stays plain.

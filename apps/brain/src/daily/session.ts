@@ -2,22 +2,16 @@ import type { Db } from '../db/open.js';
 import type { SettingsReader } from '../tools/types.js';
 import { GREETING_FR, GREETING_RECAP_FR } from './phrases.fr.js';
 import { recapSettings } from './recap/run.js';
-import { endSession, lastSession, reopenSession, sessionStartedBetween, startSession } from './repo.js';
+import { endSession, lastSession, recapCreatedBetween, reopenSession, sessionStartedBetween, startSession } from './repo.js';
 import { epochToLocal, localToEpoch } from './time.js';
+import { firstNameSetting } from './user.js';
 
 /** An absence (sleep, lock) at least this long starts a new session on wake or unlock. */
 export const SESSION_GAP_MS = 3 * 3_600_000;
 
 export type PowerState = 'launch' | 'sleep' | 'wake' | 'lock' | 'unlock';
-export type SessionStart = { reason: 'launch' | 'return'; firstOfDay: boolean };
-
-const FIRST_NAME_RE = /^[\p{L}][\p{L} '’-]{0,39}$/u;
-
-/** `user.first_name` when it is 1–40 characters shaped like a name; null otherwise. */
-export function firstNameSetting(settings: SettingsReader): string | null {
-  const v = settings.get('user.first_name');
-  return typeof v === 'string' && v.length <= 40 && FIRST_NAME_RE.test(v) ? v : null;
-}
+/** `recapDue`: no recap stored yet this local day (one that died unfinished does not count). */
+export type SessionStart = { reason: 'launch' | 'return'; firstOfDay: boolean; recapDue: boolean };
 
 const shiftDate = (date: string, days: number) => {
   const t = new Date(`${date}T00:00:00Z`);
@@ -71,12 +65,27 @@ export class SessionTracker {
     this.begin('return', t);
   }
 
+  /**
+   * After a brain restart: the open session started this local day but its recap was never stored (the brain stopped
+   * mid-recap), so it is still due.
+   */
+  recapPending(): boolean {
+    const last = lastSession(this.deps.db);
+    if (!last || last.endedAt !== null) return false;
+    const [from, to] = this.day(this.deps.now());
+    return last.startedAt >= from && !recapCreatedBetween(this.deps.db, from, to);
+  }
+
+  private day(t: number): [number, number] {
+    return localDay(t, recapSettings(this.deps.settings).dayStartsAt, this.deps.timeZone());
+  }
+
   private begin(reason: SessionStart['reason'], t: number): void {
-    const { db, settings, timeZone } = this.deps;
-    const [from, to] = localDay(t, recapSettings(settings).dayStartsAt, timeZone());
+    const { db } = this.deps;
+    const [from, to] = this.day(t);
     const firstOfDay = !sessionStartedBetween(db, from, to);
     startSession(db, t, reason);
-    this.deps.onSessionStart({ reason, firstOfDay });
+    this.deps.onSessionStart({ reason, firstOfDay, recapDue: !recapCreatedBetween(db, from, to) });
   }
 }
 
@@ -84,14 +93,24 @@ export class SessionTracker {
 export function sessionPlan(s: SessionStart, settings: SettingsReader): { greet: boolean; recap: boolean } {
   return {
     greet: settings.get('voice.greeting') !== false && (s.reason === 'launch' || s.firstOfDay),
-    recap: s.firstOfDay && recapSettings(settings).enabled,
+    recap: s.recapDue && recapSettings(settings).enabled,
   };
 }
 
-/** The greeting card's title and the spoken greeting (with the recap's templates when there is one). */
-export function greeting(settings: SettingsReader, at: number, timeZone: string, recapSpoken: string | null): { title: string; spoken: string } {
+/**
+ * The greeting card's title and the spoken greeting (with the recap's templates when there is one), and until when it
+ * may still be said: « Bonjour » until 18:00, « Bonsoir » until the next local day starts.
+ */
+export function greeting(
+  settings: SettingsReader,
+  at: number,
+  timeZone: string,
+  recapSpoken: string | null,
+): { title: string; spoken: string; validUntil: number } {
   const name = firstNameSetting(settings);
-  const hour = Number(epochToLocal(at, timeZone).slice(11, 13));
+  const local = epochToLocal(at, timeZone);
+  const hour = Number(local.slice(11, 13));
   const title = GREETING_FR(name, hour);
-  return { title, spoken: recapSpoken === null ? title : GREETING_RECAP_FR(name, hour, recapSpoken) };
+  const validUntil = hour < 18 ? localToEpoch(`${local.slice(0, 10)}T18:00`, timeZone) : localDay(at, recapSettings(settings).dayStartsAt, timeZone)[1];
+  return { title, spoken: recapSpoken === null ? title : GREETING_RECAP_FR(name, hour, recapSpoken), validUntil };
 }

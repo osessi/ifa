@@ -87,7 +87,7 @@ export interface DelivererDeps {
 type Item =
   | { kind: 'alert'; a: AlertInput; queuedAt: number }
   | { kind: 'recap'; id: string; spoken: string; speak: boolean; queuedAt: number }
-  | { kind: 'greeting'; title: string; spoken: string; queuedAt: number }
+  | { kind: 'greeting'; title: string; spoken: string; validUntil: number; queuedAt: number }
   | { kind: 'notice'; n: Notice; wantsVoice: boolean; queuedAt: number; settle?: (r: NoticeRoute) => void };
 
 interface Probe {
@@ -179,10 +179,20 @@ export class Deliverer {
     return this.flush();
   }
 
-  /** The session greeting: spoken with `listenAfter` when voice replies are on, else its card. Held like any alert. */
-  greeting(g: { title: string; spoken: string }): Promise<void> {
+  /**
+   * The session greeting: spoken with `listenAfter` when voice replies are on, else its card. Held like any alert; it
+   * replaces one still waiting, and is dropped once past `validUntil` (never a « Bonjour » said at night).
+   */
+  greeting(g: { title: string; spoken: string; validUntil: number }): Promise<void> {
+    this.dropGreeting();
     this.pending.push({ kind: 'greeting', ...g, queuedAt: this.deps.now() });
     return this.flush();
+  }
+
+  /** A new session began: the previous session's greeting, if still waiting, is not said late. */
+  dropGreeting(): void {
+    const at = this.pending.findIndex((it) => it.kind === 'greeting');
+    if (at >= 0) this.pending.splice(at, 1);
   }
 
   async notice(input: Notice): Promise<NoticeRoute> {
@@ -339,7 +349,7 @@ export class Deliverer {
     this.deliverAlertsAndNotices(items, voice, now);
     // After the alerts: the recap, then the greeting (which may listen after) are the last things said.
     for (const it of all) if (it.kind === 'recap') this.deliverRecap(it, voice);
-    for (const it of all) if (it.kind === 'greeting') this.deliverGreeting(it, voice);
+    for (const it of all) if (it.kind === 'greeting' && now < it.validUntil) this.deliverGreeting(it, voice);
   }
 
   private deliverGreeting(it: Extract<Item, { kind: 'greeting' }>, voice: boolean): void {
