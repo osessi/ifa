@@ -188,6 +188,24 @@ fn probe_quiet(signals: &dyn SystemSignals, apps: &[String]) -> QuietSignals {
     q
 }
 
+/// A `notify.quiet_apps` value: an array of bundle ids (`^[A-Za-z0-9.-]{1,255}$`, at most 64).
+pub fn parse_quiet_apps(value: &Value) -> Option<Vec<String>> {
+    let items = value.as_array()?;
+    (items.len() <= 64).then_some(())?;
+    items
+        .iter()
+        .map(|v| {
+            v.as_str()
+                .filter(|s| {
+                    (1..=255).contains(&s.len())
+                        && s.chars()
+                            .all(|c| c.is_ascii_alphanumeric() || ".-".contains(c))
+                })
+                .map(String::from)
+        })
+        .collect()
+}
+
 fn default_quiet_apps() -> Vec<String> {
     DEFAULT_QUIET_APPS.iter().map(|s| s.to_string()).collect()
 }
@@ -340,26 +358,10 @@ impl CoreApi {
         Ok(json!({ "events": events }))
     }
 
-    /// Cache of the `notify.quiet_apps` setting: an array of bundle ids
-    /// (`^[A-Za-z0-9.-]{1,255}$`, at most 64); anything else → the defaults.
+    /// Cache of the `notify.quiet_apps` setting (see `parse_quiet_apps`); anything else → the defaults.
     pub fn set_quiet_apps(&self, value: &Value) {
-        let ids = value.as_array().and_then(|items| {
-            (items.len() <= 64).then_some(())?;
-            items
-                .iter()
-                .map(|v| {
-                    v.as_str()
-                        .filter(|s| {
-                            (1..=255).contains(&s.len())
-                                && s.chars()
-                                    .all(|c| c.is_ascii_alphanumeric() || ".-".contains(c))
-                        })
-                        .map(String::from)
-                })
-                .collect::<Option<Vec<_>>>()
-        });
         *self.quiet_apps.write().unwrap_or_else(|e| e.into_inner()) =
-            ids.unwrap_or_else(default_quiet_apps);
+            parse_quiet_apps(value).unwrap_or_else(default_quiet_apps);
     }
 
     /// Quiet-moment signals now. Blocks briefly: never on the async runtime.

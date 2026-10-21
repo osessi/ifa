@@ -2,12 +2,14 @@ import { useEffect, useState, type KeyboardEvent } from 'react';
 import { invoke } from '@tauri-apps/api/core';
 import fr from '../i18n/fr.json';
 import { fmt } from '../i18n/format';
+import { DailySettings } from '../daily/DailySettings';
+import { SourcesSettings } from '../daily/SourcesSettings';
 import { VoiceSettings } from '../voice/VoiceSettings';
 import { ModelSettings } from './ModelSettings';
 import { shortcutFromKey, shortcutLabel } from './modelSettingsLogic';
 
-type Tab = 'models' | 'voice' | 'general' | 'security';
-const TABS: readonly Tab[] = ['models', 'voice', 'general', 'security'];
+type Tab = 'models' | 'voice' | 'daily' | 'general' | 'security';
+const TABS: readonly Tab[] = ['models', 'voice', 'daily', 'general', 'security'];
 const DEFAULT_SHORTCUT = 'CommandOrControl+Shift+Space';
 
 function ShortcutField() {
@@ -114,7 +116,7 @@ function DeniedApps() {
     }
   };
   return (
-    <section className="group">
+    <section className="group" id="denied-apps">
       <h3>{fr.prefs.denied.title}</h3>
       <p className="hint">{fr.prefs.denied.hint}</p>
       {applied === null && <p className="note note-warn">{fr.prefs.denied.unavailable}</p>}
@@ -148,13 +150,19 @@ export function SettingsView() {
       <main className="prefs-body" role="tabpanel" id={`panel-${tab}`} aria-labelledby={`tab-${tab}`}>
         {tab === 'models' && <ModelSettings />}
         {tab === 'voice' && <VoiceSettings />}
+        {tab === 'daily' && <DailySettings />}
         {tab === 'general' && (
           <>
             <ShortcutField />
             <AutostartField />
           </>
         )}
-        {tab === 'security' && <DeniedApps />}
+        {tab === 'security' && (
+          <>
+            <SourcesSettings />
+            <DeniedApps />
+          </>
+        )}
       </main>
     </div>
   );

@@ -33,6 +33,8 @@
     "allow-dashscope-endpoint-set",
     "allow-dashscope-endpoint-get",
     "allow-calendar-request-access",
+    "allow-calendar-status",
+    "allow-dnd-set",
     "allow-voice-status",
     "allow-voice-list-voices",
     "allow-voice-set-voice",

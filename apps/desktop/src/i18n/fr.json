@@ -77,6 +77,7 @@
     "tabs": {
       "models": "Modèles",
       "voice": "Voix",
+      "daily": "Quotidien",
       "general": "Général",
       "security": "Sécurité"
     },
@@ -252,6 +253,88 @@
     },
     "calendar": {
       "usageDescription": "Ifa lit les événements de votre calendrier pour vous les rappeler et préparer le résumé de votre journée. Il n’y change rien."
+    },
+    "daily": {
+      "you": "Vous",
+      "firstName": "Prénom",
+      "firstNameInvalid": "Prénom refusé : des lettres, espaces, apostrophes ou tirets, 40 au plus.",
+      "homeCity": "Ville",
+      "homeCityHint": "Pour la météo du récapitulatif et des questions sans ville.",
+      "greeting": "Saluer au démarrage",
+      "recap": {
+        "title": "Récapitulatif",
+        "enabled": "Récapitulatif à la première session de la journée",
+        "dayStart": "La journée commence à",
+        "spokenMax": "Éléments lus à voix haute",
+        "sources": "Sources du récapitulatif",
+        "notes": {
+          "needs_screen_control": "Disponible avec le contrôle de l’écran",
+          "refused": "Refusée dans Sécurité › Applications sensibles",
+          "no_home_city": "Ville non renseignée",
+          "no_calendar": "Aucun agenda choisi"
+        }
+      },
+      "calendar": {
+        "title": "Agenda",
+        "hint": "Choisissez d’abord d’où Ifa lit votre agenda. Rien n’est lu tant que rien n’est coché.",
+        "macos": "Calendrier de macOS",
+        "macosHint": "Les agendas Google, iCloud ou Exchange ajoutés dans Réglages Système › Comptes Internet y apparaissent automatiquement, sans clé ni connexion supplémentaire.",
+        "googleWeb": "Google Agenda dans le navigateur",
+        "googleWebHint": "Lu par le contrôle de l’écran (bientôt disponible)",
+        "request": "Autoriser l’accès au Calendrier",
+        "status": {
+          "granted": "Accès au Calendrier autorisé.",
+          "denied": "Accès refusé : autorisez Ifa dans Réglages Système › Confidentialité et sécurité › Calendriers.",
+          "not_determined": "Ifa n’a pas encore accès au Calendrier.",
+          "restricted": "Accès bloqué par une restriction de ce Mac.",
+          "unsupported": "Calendrier indisponible sur ce système."
+        }
+      },
+      "reminders": {
+        "title": "Rappels",
+        "prealert": "Pré-alerte",
+        "channel": "Canal",
+        "channels": {
+          "both": "Bulle et voix",
+          "bubble": "Bulle",
+          "voice": "Voix"
+        },
+        "repeat": "Répéter toutes les",
+        "untilDone": "Répéter jusqu’à validation",
+        "maxRepeats": "Nombre de répétitions"
+      }
+    },
+    "notify": {
+      "title": "Notifications",
+      "hint": "Comment Ifa vous signale ce qui arrive, source par source.",
+      "channels": {
+        "voice": "Voix",
+        "bubble": "Bulle",
+        "recap": "Récapitulatif",
+        "off": "Désactivé"
+      },
+      "intrusive": "Peut être intrusif",
+      "autoQuiet": "Silence automatique",
+      "autoQuietHint": "Rien n’est annoncé pendant que la caméra tourne, qu’une app est en plein écran ou qu’un écran est enregistré : tout attend la fin.",
+      "quietApps": "Applications d’enregistrement",
+      "quietAppsHint": "Un identifiant par ligne (com.exemple.app). Vide : OBS, Cap, Loom, ScreenFlow et Camtasia. Remplie, la liste les remplace.",
+      "quietAppsInvalid": "Identifiants refusés : {ids}"
+    },
+    "sensitive": {
+      "title": "Applications sensibles",
+      "hint": "Pour chaque source, ce que les modèles peuvent en recevoir.",
+      "policies": {
+        "online": "Modèle en ligne",
+        "local": "Modèle local",
+        "refuse": "Refuser"
+      },
+      "explain": {
+        "online": "Modèle en ligne : le contenu peut partir vers le modèle choisi dans Modèles.",
+        "local": "Modèle local : le contenu ne quitte pas ce Mac, seul le modèle local le lit.",
+        "refuse": "Refuser : Ifa ne lit jamais cette source."
+      },
+      "default": "par défaut",
+      "otherApps": "Pour toute autre application : Applications interdites"
     }
   },
   "voice": {
@@ -337,7 +420,6 @@
       "defaultVoice": "Voix par défaut",
       "test": "Tester",
       "testPhrase": "Bonjour, je suis Ifa.",
-      "greeting": "Saluer au démarrage",
       "shortcut": "Raccourci pousser-pour-parler",
       "shortcutSave": "Enregistrer",
       "shortcutInvalid": "Raccourci invalide",
@@ -457,7 +539,9 @@
       "whatsapp": "WhatsApp",
       "messages": "Messages",
       "mail": "Mail",
-      "google_calendar_web": "Google Agenda"
+      "google_calendar_web": "Google Agenda",
+      "files": "Fichiers",
+      "screen": "Écran"
     },
     "unavailable": {
       "needs_screen_control": "Disponible avec le contrôle de l’écran",

@@ -31,7 +31,7 @@ function useCommand(onFail: () => void) {
   );
 }
 
-function DndControl({ dnd, onSet }: { dnd: DndState | null; onSet: (until: number | null) => void }) {
+export function DndControl({ dnd, onSet }: { dnd: DndState | null; onSet: (until: number | null) => void }) {
   const now = Date.now();
   const manual = dnd?.until != null && dnd.until > now;
   const status = dnd?.auto

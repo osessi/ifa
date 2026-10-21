@@ -39,6 +39,16 @@ pub async fn calendar_request_access(
     Ok(core.calendar_status())
 }
 
+/// Calendar permission status for the settings: a plain read that never shows a prompt.
+#[tauri::command]
+pub fn calendar_status(
+    window: tauri::Window,
+    core: State<'_, Arc<CoreApi>>,
+) -> Result<CalendarAuth, String> {
+    check_window(window.label(), &[SETTINGS_LABEL])?;
+    Ok(core.calendar_status())
+}
+
 async fn call(supervisor: &Supervisor, method: &str, params: Value) -> Result<Value, String> {
     supervisor
         .call(method, params)
@@ -245,6 +255,11 @@ pub async fn recap_feedback(
     Ok(ok_flag(&call(&supervisor, "recap.feedback", params).await?))
 }
 
+/// The panel and the settings both set do-not-disturb.
+pub fn check_dnd_window(label: &str) -> Result<(), String> {
+    check_window(label, &[PANEL_LABEL, SETTINGS_LABEL])
+}
+
 /// Manual do-not-disturb until `until` (Unix ms), or off (`null`).
 #[tauri::command]
 pub async fn dnd_set(
@@ -252,7 +267,7 @@ pub async fn dnd_set(
     supervisor: State<'_, Supervisor>,
     until: Option<u64>,
 ) -> Result<(), String> {
-    panel_only(&window)?;
+    check_dnd_window(window.label())?;
     call(&supervisor, "notify.dnd", json!({ "until": until }))
         .await
         .map(|_| ())
@@ -394,6 +409,16 @@ mod tests {
             assert!(check_reminder_act(PANEL_LABEL, action).is_ok(), "{action}");
         }
         assert!(check_reminder_act(ORB_LABEL, "done").is_err());
+    }
+
+    #[test]
+    fn dnd_only_from_panel_or_settings() {
+        for label in [PANEL_LABEL, SETTINGS_LABEL] {
+            assert!(check_dnd_window(label).is_ok(), "{label}");
+        }
+        for label in [ORB_LABEL, ALERTS_LABEL, "bubble", "ask", ""] {
+            assert!(check_dnd_window(label).is_err(), "{label}");
+        }
     }
 
     #[test]

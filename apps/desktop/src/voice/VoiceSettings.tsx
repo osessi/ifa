@@ -38,7 +38,6 @@ export function VoiceSettings() {
   const [status, setStatus] = useState<VoiceStatus | null>(null);
   const [voices, setVoices] = useState<VoiceInfo[]>([]);
   const [voice, setVoice] = useState('');
-  const [greeting, setGreeting] = useState(true);
   const [shortcut, setShortcut] = useState(DEFAULT_SHORTCUT);
   const [shortcutError, setShortcutError] = useState(false);
 
@@ -50,7 +49,6 @@ export function VoiceSettings() {
     refresh();
     void invoke<VoiceInfo[]>('voice_list_voices').then(setVoices);
     void setting<string>('voice.tts_voice_id', '').then((v) => setVoice(typeof v === 'string' ? v : ''));
-    void setting<boolean>('voice.greeting', true).then((v) => setGreeting(v !== false));
     void setting<string>('voice.ptt_shortcut', DEFAULT_SHORTCUT).then((v) =>
       setShortcut(typeof v === 'string' ? v : DEFAULT_SHORTCUT),
     );
@@ -65,10 +63,6 @@ export function VoiceSettings() {
   const chooseVoice = (id: string) => {
     setVoice(id);
     void invoke('voice_set_voice', { id });
-  };
-  const toggleGreeting = (on: boolean) => {
-    setGreeting(on);
-    void invoke('settings_set', { key: 'voice.greeting', value: on });
   };
   const saveShortcut = async () => {
     try {
@@ -124,11 +118,6 @@ export function VoiceSettings() {
         </select>
       </label>
       <button onClick={() => void invoke('voice_say', { text: t.testPhrase })}>{t.test}</button>
-
-      <label className="row">
-        <input type="checkbox" checked={greeting} onChange={(e) => toggleGreeting(e.target.checked)} />
-        {t.greeting}
-      </label>
 
       <label>
         {t.shortcut}

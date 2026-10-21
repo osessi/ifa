@@ -120,6 +120,7 @@ async fn settings_set(
     value: Value,
 ) -> Result<(), String> {
     check_settings_write(window.label(), &key)?;
+    check_settings_value(&key, &value)?;
     supervisor
         .call("settings.set", json!({ "key": key, "value": &value }))
         .await
@@ -144,6 +145,17 @@ fn check_settings_key(key: &str) -> Result<(), String> {
     }
     if key == voice::PTT_SHORTCUT_KEY {
         return Err("réglage réservé : utiliser voice_set_ptt_shortcut".into());
+    }
+    Ok(())
+}
+
+/// Values the core also reads are checked here, so the brain never stores one the core would ignore.
+fn check_settings_value(key: &str, value: &Value) -> Result<(), String> {
+    if key == system_events::QUIET_APPS_KEY
+        && !value.is_null()
+        && core_api::parse_quiet_apps(value).is_none()
+    {
+        return Err("invalid quiet apps list".into());
     }
     Ok(())
 }
@@ -661,6 +673,7 @@ pub fn run() {
             dashscope_endpoint_set,
             dashscope_endpoint_get,
             daily::calendar_request_access,
+            daily::calendar_status,
             daily::panel_toggle,
             daily::panel_snapshot,
             daily::daily_badge,
@@ -736,6 +749,19 @@ mod tests {
         assert!(check_settings_key(agent::TEXT_SHORTCUT_KEY).is_err());
         assert!(check_settings_key(voice::PTT_SHORTCUT_KEY).is_err());
         assert!(check_settings_key("app.autostart").is_ok());
+    }
+
+    /// The brain stores only a quiet-apps list the core accepts (or null for the defaults): both always agree.
+    #[test]
+    fn quiet_apps_value_checked_before_storing() {
+        let ok = |v: Value| check_settings_value(system_events::QUIET_APPS_KEY, &v).is_ok();
+        assert!(ok(json!(null)));
+        assert!(ok(json!([])));
+        assert!(ok(json!(["com.example.rec"])));
+        assert!(!ok(json!(["bad id!"])));
+        assert!(!ok(json!("com.example.rec")));
+        assert!(!ok(json!(vec!["com.a"; 65])));
+        assert!(check_settings_value("app.autostart", &json!("anything")).is_ok());
     }
 
     #[test]
@@ -958,6 +984,8 @@ mod tests {
                         "dashscope_endpoint_set",
                         "dashscope_endpoint_get",
                         "calendar_request_access",
+                        "calendar_status",
+                        "dnd_set",
                         "voice_status",
                         "voice_list_voices",
                         "voice_set_voice",
