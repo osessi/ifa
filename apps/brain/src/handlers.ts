@@ -206,6 +206,7 @@ export function registerHandlers(server: RpcServer, version: string, deps: Handl
   server.register('memory.merges', async () => memory().merges());
   server.register('memory.merge', async (p) => memory().merge(p));
   server.register('memory.export', async (p) => memory().export(p));
+  server.register('memory.screen_time', async ({ ranges }) => memory().screenTimeDays(ranges));
   server.register('memory.graph', async (p) => memory().graph(p));
   server.register('memory.stats', async () => memory().stats());
 

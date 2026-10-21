@@ -19,6 +19,7 @@ import type { Db } from '../db/open.js';
 import { RpcError, type RpcServer } from '../rpc/server.js';
 import { getSetting } from '../settings/store.js';
 import type { SettingsReader, ToolMemory } from '../tools/types.js';
+import { screenTime } from './activity.js';
 import { autoRecall, type AutoRecallBlock, type AutoRecallTarget } from './autoRecall.js';
 import type { Embedder } from './embedding/embedder.js';
 import { mergeEntities, pendingMerges, rejectMerge } from './entities.js';
@@ -199,8 +200,15 @@ export class MemoryService implements ToolMemory {
     return { ok: true };
   }
 
-  export(p: { path: string; includeActivity: boolean }): { counts: ExportCounts } {
-    return { counts: exportMemory(this.db, p.path, { includeActivity: p.includeActivity }, this.now()) };
+  export(p: { path: string; includeActivity: boolean; authorization?: 'biometric' }): { counts: ExportCounts } {
+    return {
+      counts: exportMemory(this.db, p.path, { includeActivity: p.includeActivity, authorization: p.authorization }, this.now()),
+    };
+  }
+
+  /** Screen time of each range (the memory window's days). */
+  screenTimeDays(ranges: { from: number; to: number }[]) {
+    return { days: ranges.map((r) => ({ ...r, ...screenTime(this.db, r) })) };
   }
 
   graph(p: MemoryGraphParams) {

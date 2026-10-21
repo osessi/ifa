@@ -74,4 +74,20 @@ describe('memory contracts', () => {
     expect(p.safeParse({ ...ok, text: 'libère de la place' }).success).toBe(false);
     expect(p.safeParse({ ...ok, freeDiskBytes: -1 }).success).toBe(false);
   });
+  it('screen_time_days_bounded', () => {
+    const p = methods['memory.screen_time'].params;
+    expect(p.safeParse({ ranges: [] }).success).toBe(false);
+    expect(p.safeParse({ ranges: [{ from: 10, to: 5 }] }).success).toBe(false);
+    expect(p.safeParse({ ranges: Array.from({ length: 63 }, (_, i) => ({ from: i, to: i + 1 })) }).success).toBe(false);
+    expect(p.safeParse({ ranges: [{ from: 0, to: 86_400_000 }] }).success).toBe(true);
+    const r = methods['memory.screen_time'].result;
+    expect(r.safeParse({ days: [{ from: 0, to: 1, totalMinutes: 3, apps: [{ app: 'Safari', bundleId: 'com.apple.Safari', minutes: 3 }] }] }).success).toBe(true);
+  });
+
+  it('export_authorization_is_optional_and_closed', () => {
+    const p = methods['memory.export'].params;
+    expect(p.safeParse({ path: '/a.json', includeActivity: false }).success).toBe(true);
+    expect(p.safeParse({ path: '/a.json', includeActivity: false, authorization: 'biometric' }).success).toBe(true);
+    expect(p.safeParse({ path: '/a.json', includeActivity: false, authorization: 'click' }).success).toBe(false);
+  });
 });

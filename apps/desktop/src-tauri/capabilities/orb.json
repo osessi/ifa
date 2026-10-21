@@ -1,7 +1,7 @@
 {
   "$schema": "../gen/schemas/desktop-schema.json",
   "identifier": "orb",
-  "description": "Orbe : écoute des événements du cœur, glisser de la fenêtre, état du cerveau, sa position et l'ouverture des réglages.",
+  "description": "Orbe : écoute des événements du cœur, glisser de la fenêtre, état du cerveau, sa position, son menu contextuel (réglages, mémoire).",
   "windows": [
     "orb"
   ],
@@ -9,11 +9,14 @@
     "core:event:allow-listen",
     "core:event:allow-unlisten",
     "core:window:allow-start-dragging",
+    "core:menu:allow-new",
+    "core:menu:allow-popup",
     "allow-brain-status",
     "allow-settings-get",
     "allow-settings-set",
     "allow-orb-place",
     "allow-orb-position",
-    "allow-settings-open"
+    "allow-settings-open",
+    "allow-memory-open"
   ]
 }

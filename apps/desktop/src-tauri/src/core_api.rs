@@ -137,6 +137,8 @@ pub enum UiEvent {
     LocalModelProgress,
     /// `memory.pressure`: storage is short (numbers only; the text comes from i18n).
     MemoryPressure,
+    /// `memory.changed`: ids of changed memory items, for the memory window only.
+    MemoryChanged,
     /// Preview of a screen action confirmation (`confirm_preview`): for the bubble only.
     AgentPreview,
     /// Code asked to the owner (`fill_request`): for the bubble only.
@@ -155,6 +157,7 @@ impl UiEvent {
             | UiEvent::ScreenInput => "agent-event",
             UiEvent::LocalModelProgress => "models-local-progress",
             UiEvent::MemoryPressure => "memory-pressure",
+            UiEvent::MemoryChanged => "memory-changed",
         }
     }
 
@@ -164,6 +167,7 @@ impl UiEvent {
             UiEvent::AgentPreview | UiEvent::FillRequest | UiEvent::ScreenInput => {
                 Some(crate::agent::BUBBLE_LABEL)
             }
+            UiEvent::MemoryChanged => Some(crate::memory_cmd::MEMORY_LABEL),
             _ => None,
         }
     }
@@ -1157,6 +1161,8 @@ impl InboundHandler for CoreApi {
             "memory.pressure" if params.is_object() => {
                 self.forward(UiEvent::MemoryPressure, params)
             }
+            // Ids only (checked by the brain's protocol).
+            "memory.changed" if params.is_object() => self.forward(UiEvent::MemoryChanged, params),
             // Jamais le texte dans le journal.
             "voice.reply" => match crate::voice::reply_text(&params) {
                 Some(text) => match self.voice.get() {
@@ -2831,6 +2837,33 @@ mod tests {
         assert_eq!(
             *seen.lock().unwrap(),
             vec![("models-local-progress", progress)]
+        );
+    }
+
+    #[tokio::test]
+    async fn memory_changed_routed_to_memory_window_only() {
+        let api = approval_api(
+            Arc::new(FakeSystem::default()),
+            RecordingBiometric::new(true),
+        );
+        let seen = Arc::new(std::sync::Mutex::new(Vec::new()));
+        let sink = seen.clone();
+        api.set_ui_sink(Box::new(move |kind, ev| {
+            sink.lock()
+                .unwrap()
+                .push((kind.event_name(), kind.only_window(), ev))
+        }));
+        let changed =
+            json!({ "kinds": ["fact"], "upserted": ["fact:1"], "deleted": [], "full": false });
+        api.notify("memory.changed", changed.clone());
+        api.notify("memory.changed", json!(["x"]));
+        assert_eq!(
+            *seen.lock().unwrap(),
+            vec![(
+                "memory-changed",
+                Some(crate::memory_cmd::MEMORY_LABEL),
+                changed
+            )]
         );
     }
 

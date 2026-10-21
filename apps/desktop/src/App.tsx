@@ -1,6 +1,7 @@
 import { useCallback, useEffect, useRef, useState } from 'react';
 import { invoke } from '@tauri-apps/api/core';
 import { listen } from '@tauri-apps/api/event';
+import { Menu } from '@tauri-apps/api/menu';
 import { getCurrentWindow } from '@tauri-apps/api/window';
 import { getCurrentWebviewWindow } from '@tauri-apps/api/webviewWindow';
 import type { BrainStatus, VoiceEvent } from '@ifa/protocol';
@@ -29,7 +30,7 @@ function isSavedPosition(v: unknown): v is SavedPosition {
 
 /**
  * Orb window: follows the brain status and the agent's turn, restores its saved position,
- * saves it after a drag; right click opens the settings.
+ * saves it after a drag; right click opens its menu (settings, memory).
  */
 export function App() {
   const [ui, dispatch] = useAgentUi();
@@ -118,8 +119,19 @@ export function App() {
     void getCurrentWindow().startDragging();
   }, []);
 
-  const onOpenSettings = useCallback(() => {
-    void invoke('settings_open').catch(() => undefined);
+  // Right click: native menu « Réglages… » / « Ma mémoire… » (built once).
+  const menu = useRef<Promise<Menu> | null>(null);
+  const onOpenMenu = useCallback(() => {
+    menu.current ??= Menu.new({
+      items: [
+        { id: 'settings', text: fr.orb.menu.settings, action: () => void invoke('settings_open').catch(() => undefined) },
+        { id: 'memory', text: fr.orb.menu.memory, action: () => void invoke('memory_open').catch(() => undefined) },
+      ],
+    });
+    void menu.current.then((m) => m.popup()).catch(() => {
+      menu.current = null;
+      void invoke('settings_open').catch(() => undefined);
+    });
   }, []);
 
   const shown = orbStateWithVoice(state, voice.orb);
@@ -129,7 +141,7 @@ export function App() {
       label={voice.tooltip ?? fr.orb.label[shown]}
       hint={fr.orb.hint}
       onDragStart={onDragStart}
-      onContextMenu={onOpenSettings}
+      onContextMenu={onOpenMenu}
     />
   );
 }

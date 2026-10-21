@@ -60,6 +60,20 @@ const COMMANDS: &[&str] = &[
     "activity_set_enabled",
     "activity_filter_get",
     "activity_filter_set",
+    "memory_open",
+    "memory_search",
+    "memory_list",
+    "memory_get",
+    "memory_update",
+    "memory_forget",
+    "memory_pin",
+    "memory_merges",
+    "memory_merge",
+    "memory_graph",
+    "memory_stats",
+    "memory_screen_time",
+    "memory_export",
+    "memory_lock_set",
 ];
 
 fn main() {

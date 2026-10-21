@@ -31,7 +31,12 @@ const parseStats = (json: unknown): unknown => {
  * never through a planted link), then renamed; removed on any failure. Pending forgets are left out. Audited with
  * counts only, never the path.
  */
-export function exportMemory(db: Db, path: string, opts: { includeActivity: boolean }, now: number): ExportCounts {
+export function exportMemory(
+  db: Db,
+  path: string,
+  opts: { includeActivity: boolean; authorization?: 'biometric' },
+  now: number,
+): ExportCounts {
   if (!isAbsolute(path) || !path.endsWith('.json') || path.includes('\0')) {
     throw new RpcError(ErrorCode.InvalidParams, 'export path must be absolute and end with .json');
   }
@@ -122,6 +127,14 @@ export function exportMemory(db: Db, path: string, opts: { includeActivity: bool
     rmSync(part, { force: true });
     throw failed(e);
   }
-  appendAudit(db, { actor: 'user', action: 'memory.export', payload: { counts, includeActivity: opts.includeActivity } });
+  appendAudit(db, {
+    actor: 'user',
+    action: 'memory.export',
+    payload: {
+      counts,
+      includeActivity: opts.includeActivity,
+      ...(opts.authorization ? { authorization: opts.authorization } : {}),
+    },
+  });
   return counts;
 }

@@ -274,6 +274,27 @@ describe('memory RPC', () => {
     expect(audit[0]!.p).not.toContain('export.json');
   });
 
+  it('export_records_the_core_authorization', async () => {
+    const { b, db } = await started();
+    const path = join(tmp(), 'export.json');
+    await b.call('memory.export', { path, includeActivity: false, authorization: 'biometric' });
+    const audit = db.raw.prepare("SELECT payload_json AS p FROM audit_log WHERE action = 'memory.export'").all() as { p: string }[];
+    expect(JSON.parse(audit.at(-1)!.p)).toMatchObject({ includeActivity: false, authorization: 'biometric' });
+  });
+
+  it('screen_time_per_range', async () => {
+    const { b, db } = await started();
+    const ins = db.raw.prepare('INSERT INTO activity (app, bundle_id, title, started_at, ended_at) VALUES (?, ?, NULL, ?, ?)');
+    ins.run('Safari', 'com.apple.Safari', T0, T0 + 30 * 60_000);
+    ins.run('Mail', 'com.apple.mail', T0 + DAY, T0 + DAY + 10 * 60_000);
+    const res = await b.call('memory.screen_time', { ranges: [{ from: T0 - 1000, to: T0 + DAY - 1000 }, { from: T0 + DAY - 1000, to: T0 + 2 * DAY }] });
+    expect(res.result.days).toEqual([
+      { from: T0 - 1000, to: T0 + DAY - 1000, totalMinutes: 30, apps: [{ app: 'Safari', bundleId: 'com.apple.Safari', minutes: 30 }] },
+      { from: T0 + DAY - 1000, to: T0 + 2 * DAY, totalMinutes: 10, apps: [{ app: 'Mail', bundleId: 'com.apple.mail', minutes: 10 }] },
+    ]);
+    expect((await b.call('memory.screen_time', { ranges: [] })).error?.code).toBe(-32602);
+  });
+
   it('export_never_follows_a_planted_part_and_cleans_up', async () => {
     const { b, store } = await started();
     fact(store, 'Awa travaille chez Sonatel');

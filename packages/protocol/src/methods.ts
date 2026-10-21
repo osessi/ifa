@@ -206,7 +206,14 @@ export const methods = {
     result: z.object({ ok: z.boolean() }),
   },
   'memory.export': {
-    params: z.object({ path: z.string().min(1).max(4096), includeActivity: z.boolean() }).strict(),
+    params: z
+      .object({
+        path: z.string().min(1).max(4096),
+        includeActivity: z.boolean(),
+        /** How the core authorised it (fresh biometric), recorded in the audit log. */
+        authorization: z.literal('biometric').optional(),
+      })
+      .strict(),
     result: z.object({
       counts: z.object({
         episodes: z.number().int().nonnegative(),
@@ -215,6 +222,32 @@ export const methods = {
         summaries: z.number().int().nonnegative(),
         activity: z.number().int().nonnegative(),
       }),
+    }),
+  },
+  /** Screen time per range (the memory window's days, local midnights computed by the window); activity is local-only. */
+  'memory.screen_time': {
+    params: z
+      .object({
+        ranges: z
+          .array(
+            z
+              .object({ from: z.number().int().nonnegative(), to: z.number().int().nonnegative() })
+              .strict()
+              .refine((r) => r.from < r.to, { message: 'expected from < to' }),
+          )
+          .min(1)
+          .max(62),
+      })
+      .strict(),
+    result: z.object({
+      days: z.array(
+        z.object({
+          from: z.number().int(),
+          to: z.number().int(),
+          totalMinutes: z.number().nonnegative(),
+          apps: z.array(z.object({ app: z.string(), bundleId: z.string(), minutes: z.number().nonnegative() })),
+        }),
+      ),
     }),
   },
   'memory.graph': {
