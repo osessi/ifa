@@ -1,4 +1,5 @@
 import { mkdirSync } from 'node:fs';
+import { totalmem } from 'node:os';
 import { dirname, resolve } from 'node:path';
 import { fileURLToPath } from 'node:url';
 // `better-sqlite3` is a pnpm alias for `better-sqlite3-multiple-ciphers` (SQLCipher fork), see package.json.
@@ -63,9 +64,32 @@ export function openDatabase(path: string, keyHex: string, migrationsFolder = MI
     migrate(orm, { migrationsFolder });
     if ((raw.pragma('foreign_key_check') as unknown[]).length > 0) throw new Error('Migration left foreign key violations');
     raw.pragma('foreign_keys = ON');
+    sizePageCache(raw);
     return { raw, orm, path: resolve(path), close: () => void raw.close() };
   } catch (e) {
     raw.close();
     throw e;
   }
+}
+
+/**
+ * Page cache in KiB: the vector search reads every vector from the encrypted file at each query, and SQLite's
+ * default 2 MB holds none of them (20 000 × 768: 906 ms per search, 108 ms with 128 MB; docs/spikes/2026-10-memory.md).
+ * About 4 KB per vector plus 16 MB, at most 256 MB and 10 % of the RAM.
+ */
+export function pageCacheKib(vectors: number, ramBytes: number): number {
+  return Math.floor(Math.min(256 * 1024, 4 * vectors + 16 * 1024, ramBytes / 1024 / 10));
+}
+
+/** Sizes the page cache from the embedded memory documents; at open and after each indexing pass. Returns KiB. */
+export function sizePageCache(raw: Database.Database, ramBytes = totalmem()): number {
+  let vectors = 0;
+  try {
+    vectors = (raw.prepare("SELECT count(*) AS n FROM memory_docs WHERE embed_state = 'done'").get() as { n: number }).n;
+  } catch {
+    // no memory tables (test migrations): default-sized cache
+  }
+  const kib = pageCacheKib(vectors, ramBytes);
+  raw.pragma(`cache_size = -${kib}`);
+  return kib;
 }

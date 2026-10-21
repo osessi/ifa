@@ -2,7 +2,7 @@ import { statSync } from 'node:fs';
 import { statfs } from 'node:fs/promises';
 import { dirname } from 'node:path';
 import type { MemoryChanged, MemoryItemKind, MemoryPressure } from '@ifa/protocol';
-import type { Db } from '../db/open.js';
+import { sizePageCache, type Db } from '../db/open.js';
 import { loadLocalOnlySources } from '../legba/untrusted.js';
 import { log } from '../log.js';
 import { getSetting, setSetting } from '../settings/store.js';
@@ -314,6 +314,8 @@ export class MemoryWorker implements MemoryHooks {
           const r = await indexPending({ db, store, index, embedder }, { batch: INDEX_BATCH, signal, limit: INDEX_PER_PASS });
           // Only while it moves: a model change mid-pass leaves everything pending.
           if (r.remaining > 0 && r.embedded > 0 && !signal.aborted) more = true;
+          // More vectors: a bigger page cache keeps recall fast.
+          if (r.embedded > 0) sizePageCache(db.raw);
         } catch (e) {
           log.warn('memory indexing failed:', errName(e));
         }

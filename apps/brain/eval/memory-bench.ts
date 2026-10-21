@@ -16,7 +16,7 @@ import { mkdtempSync, readFileSync, rmSync, writeFileSync } from 'node:fs';
 import { cpus, tmpdir, totalmem } from 'node:os';
 import { join } from 'node:path';
 import type { HardwareInfo } from '@ifa/protocol';
-import { openDatabase, type Db } from '../src/db/open.js';
+import { openDatabase, sizePageCache, type Db } from '../src/db/open.js';
 import { LocalEmbedder } from '../src/memory/embedding/embedder.js';
 import { selectEmbeddingModel, type EmbeddingModelEntry } from '../src/memory/embedding/models.js';
 import { EXTRACTION_SCHEMA, extractEpisode, withoutBlankOptionals } from '../src/memory/extract.js';
@@ -257,6 +257,8 @@ try {
     if (r.remaining === 0) break;
   }
   const indexS = (performance.now() - t) / 1000;
+  // What the memory worker does after an indexing pass.
+  out.pageCacheMb = Math.round(sizePageCache(db.raw) / 1024);
   const deps = { db, index, embedder, now: NOW, timeZone: TZ };
   const queries = [...PAIRS.map((p) => p[0]), ...OFF_TOPIC, ...PEOPLE.map((p) => `qu’a dit ${p} sur le budget`)];
   for (const q of queries.slice(0, 3)) await recall({ query: q, minSimilarity: AUTO_RECALL_MIN_SIMILARITY }, deps);
