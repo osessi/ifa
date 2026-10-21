@@ -1,6 +1,7 @@
 import { join } from 'node:path';
 import { describe, expect, it } from 'vitest';
 import { openDatabase, type Db } from '../src/db/open.js';
+import { forgetLater, forgetNow, purgeDue, restoreForgotten, GRACE_MS, type ForgetCtx } from '../src/memory/forget.js';
 import type { MemoryModelEnv } from '../src/memory/models.js';
 import { readMemorySettings } from '../src/memory/settings.js';
 import { MemoryStore } from '../src/memory/store.js';
@@ -59,17 +60,48 @@ function episode(env: Env, content: string, o: { ts?: number; localOnly?: boolea
   return id;
 }
 
-function summaryRow(env: Env, period: 'day' | 'week', start: string, content: string, o: { stale?: boolean; suppressed?: boolean } = {}): string {
+function summaryRow(
+  env: Env,
+  period: 'day' | 'week',
+  start: string,
+  content: string,
+  o: { stale?: boolean; suppressed?: boolean; createdAt?: number; model?: string | null } = {},
+): string {
   const id = `${period}-${start}`;
   const t = Date.parse(`${start}T00:00:00Z`);
   env.db.raw
     .prepare(
-      `INSERT INTO summaries (id, period, period_start, period_end, content, stats_json, stale, suppressed, created_at)
-       VALUES (?, ?, ?, ?, ?, '{}', ?, ?, ?)`,
+      `INSERT INTO summaries (id, period, period_start, period_end, content, stats_json, model, stale, suppressed, created_at)
+       VALUES (?, ?, ?, ?, ?, '{}', ?, ?, ?, ?)`,
     )
-    .run(id, period, start, t + (period === 'day' ? DAY : 7 * DAY), content, +!!o.stale, +!!o.suppressed, t);
+    .run(id, period, start, t + (period === 'day' ? DAY : 7 * DAY), content, o.model === undefined ? 'online:cloud-x' : o.model, +!!o.stale, +!!o.suppressed, o.createdAt ?? t);
   return id;
 }
+
+function fact(env: Env, episodeId: string, statement: string, subjectId?: string): string {
+  const subject = subjectId ?? env.store.insertEntity({ name: 'Sujet', kind: 'person', aliases: [], seenAt: NOW, localOnly: false, tainted: false });
+  return env.store.addFact({
+    subjectId: subject,
+    predicate: 'likes',
+    objectEntityId: null,
+    objectValue: statement,
+    statement,
+    level: 'semantic',
+    exclusive: false,
+    validFrom: null,
+    validTo: null,
+    confidence: 0.9,
+    importance: 0.5,
+    localOnly: false,
+    tainted: false,
+    extractor: 'test',
+    episodeId,
+  }).id;
+}
+
+const ctxOf = (env: Env, now = () => NOW): ForgetCtx => ({ db: env.db, index: null, now });
+const summaryCount = (env: Env) =>
+  env.db.raw.prepare("SELECT (SELECT count(*) FROM summaries WHERE content != '') AS rows, (SELECT count(*) FROM memory_docs WHERE kind = 'summary') AS docs").get();
 
 const activity = (env: Env, app: string, from: number, to: number) =>
   env.db.raw
@@ -178,7 +210,7 @@ describe('summaries', () => {
     episode(env, 'Jour 15', { ts: Date.UTC(2026, 9, 15, 10) });
     summaryRow(env, 'day', '2026-10-15', '', { stale: true });
     episode(env, 'Jour 14', { ts: Date.UTC(2026, 9, 14, 10) });
-    summaryRow(env, 'day', '2026-10-14', 'Déjà résumé');
+    summaryRow(env, 'day', '2026-10-14', 'Déjà résumé', { createdAt: NOW + 1 });
     // Today (the 20th) is not over and 21:30 has not passed.
     episode(env, 'Aujourd’hui', { ts: NOW - 1000 });
     const m = missingPeriods(env.db, NOW, 'UTC');
@@ -203,6 +235,97 @@ describe('summaries', () => {
     });
   });
 
+  // Forgotten during the model call: the summary is never written.
+  const TODAY = '2026-10-20';
+  for (const what of ['episode', 'fact', 'entity'] as const) {
+    it(`daily_forget_${what}_mid_call_retries`, async () => {
+      const env = setup();
+      const ep = episode(env, 'Dîner avec Awa', { ts: NOW - 1000 });
+      const awa = env.store.insertEntity({ name: 'Awa', kind: 'person', aliases: [], seenAt: NOW, localOnly: false, tainted: false });
+      const f = fact(env, ep, 'Awa aime le thé', awa);
+      const target = what === 'episode' ? ep : what === 'fact' ? f : awa;
+      const model = new FakeModel([
+        () => {
+          forgetNow(ctxOf(env), [{ kind: what, id: target }], 'user');
+          return say('Dîner avec Awa, qui aime le thé.');
+        },
+      ]);
+      expect(await generateDaily(TODAY, env.deps({ online: model }))).toBe('retry');
+      expect(summaryCount(env)).toEqual({ rows: 0, docs: 0 });
+    });
+
+    it(`weekly_forget_${what}_mid_call_retries`, async () => {
+      const env = setup();
+      const ep = episode(env, 'Dîner avec Awa', { ts: NOW - 1000 });
+      const awa = env.store.insertEntity({ name: 'Awa', kind: 'person', aliases: [], seenAt: NOW, localOnly: false, tainted: false });
+      const f = fact(env, ep, 'Awa aime le thé', awa);
+      expect(await generateDaily(TODAY, env.deps({ online: cloud('Dîner avec Awa, qui aime le thé.') }))).toBe('created');
+      const target = what === 'episode' ? ep : what === 'fact' ? f : awa;
+      const model = new FakeModel([
+        () => {
+          forgetNow(ctxOf(env), [{ kind: what, id: target }], 'user');
+          return say('Semaine : Awa aime le thé.');
+        },
+      ]);
+      expect(await generateWeekly('2026-10-19', env.deps({ online: model }))).toBe('retry');
+      expect(env.db.raw.prepare("SELECT count(*) AS n FROM summaries WHERE period = 'week'").get()).toEqual({ n: 0 });
+      expect(env.db.raw.prepare("SELECT count(*) AS n FROM memory_fts WHERE memory_fts MATCH 'the'").get()).toEqual({ n: 0 });
+    });
+  }
+
+  it('late_content_makes_period_due_again', () => {
+    const env = setup();
+    // Summarised before an episode (created at NOW) arrived the same day.
+    episode(env, 'Tard le soir', { ts: Date.UTC(2026, 9, 13, 22) });
+    summaryRow(env, 'day', '2026-10-13', 'Journée', { createdAt: NOW - 1 });
+    // A week summarised before one of its dailies was written again.
+    summaryRow(env, 'week', '2026-10-05', 'Semaine', { createdAt: NOW - 10 });
+    summaryRow(env, 'day', '2026-10-06', 'Jour réécrit', { createdAt: NOW - 5 });
+    const m = missingPeriods(env.db, NOW, 'UTC');
+    expect(m.days).toContain('2026-10-13');
+    expect(m.weeks).toContain('2026-10-05');
+    // Written after everything: nothing to do.
+    env.db.raw.prepare("UPDATE summaries SET created_at = ? WHERE id IN ('day-2026-10-13', 'week-2026-10-05')").run(NOW + 1);
+    const again = missingPeriods(env.db, NOW, 'UTC');
+    expect(again.days).not.toContain('2026-10-13');
+    expect(again.weeks).not.toContain('2026-10-05');
+  });
+
+  it('weekly_skips_activity_only_dailies', async () => {
+    const env = setup();
+    summaryRow(env, 'day', '2026-10-12', 'Réunion de projet.');
+    const act = summaryRow(env, 'day', '2026-10-13', "Temps d'écran : 60 min.", { model: null });
+    env.db.raw.prepare('UPDATE summaries SET local_only = 1 WHERE id = ?').run(act);
+    const model = cloud('Semaine de projet.');
+    expect(await generateWeekly('2026-10-12', env.deps({ online: model }))).toBe('created');
+    expect(model.calls).toBe(1);
+    expect(userText(model)).not.toContain("Temps d'écran");
+    expect(env.db.raw.prepare("SELECT local_only AS l FROM summaries WHERE period = 'week'").get()).toEqual({ l: 0 });
+  });
+
+  it('forgotten_fact_never_survives_in_a_summary', async () => {
+    const env = setup();
+    const ep = episode(env, 'Dîner', { ts: NOW - 1000 });
+    const f = fact(env, ep, 'Awa aime le thé');
+    // An older summary that quotes the statement, outside the fact's period.
+    const old = summaryRow(env, 'day', '2026-10-14', 'Awa aime le thé, a-t-on appris.', { createdAt: NOW + 1 });
+    env.store.indexDoc('summary', old, 'Awa aime le thé, a-t-on appris.', Date.UTC(2026, 9, 14), { localOnly: false, tainted: false });
+    expect(await generateDaily(TODAY, env.deps({ online: cloud('Dîner ; le thé pour Awa.') }))).toBe('created');
+    const docs = () => env.db.raw.prepare("SELECT count(*) AS n FROM memory_docs WHERE kind = 'summary'").get();
+
+    // The agent's forget hides them at once; undo brings them back.
+    const { token } = forgetLater(ctxOf(env), [{ kind: 'fact', id: f }], 'agent');
+    expect(docs()).toEqual({ n: 0 });
+    expect(restoreForgotten(ctxOf(env), token)).toBe(true);
+    expect(docs()).toEqual({ n: 2 });
+
+    // The purge empties them and marks them stale.
+    forgetLater(ctxOf(env), [{ kind: 'fact', id: f }], 'agent');
+    purgeDue(ctxOf(env, () => NOW + GRACE_MS + 1));
+    expect(docs()).toEqual({ n: 0 });
+    expect(env.db.raw.prepare("SELECT count(*) AS n FROM summaries WHERE content != '' OR stale = 0").get()).toEqual({ n: 0 });
+  });
+
   it('next_summary_time_dst', () => {
     const s = readMemorySettings({ get: () => undefined });
     // 01:00 in Paris on 25 October 2026, before the clocks go back at 03:00.
@@ -215,6 +338,7 @@ describe('summaries', () => {
 
 describe('condense', () => {
   const long = (core: string) => `${core} ${'bavardage sans importance. '.repeat(40)}`;
+  const CONDENSED = `Le 12 mars 2026, Awa a décidé de signer le contrat.${' Le reste a été gardé tel quel.'.repeat(13)}`;
 
   it('keeps_substance_and_audits_counts', async () => {
     const env = setup();
@@ -222,14 +346,15 @@ describe('condense', () => {
     const awa = env.store.insertEntity({ name: 'Awa', kind: 'person', aliases: [], seenAt: NOW, localOnly: false, tainted: false });
     env.store.addMentions(ep, [awa], NOW);
     const before = Buffer.byteLength(env.store.getEpisode(ep)!.content);
-    const model = cloud('Le 12 mars 2026, Awa a décidé de signer le contrat.');
+    expect(CONDENSED.length).toBeGreaterThanOrEqual(400);
+    const model = cloud(CONDENSED);
     expect(await condense(ep, 0.5, env.deps({ online: model }))).toBe('condensed');
-    expect(env.store.getEpisode(ep)!.content).toBe('Le 12 mars 2026, Awa a décidé de signer le contrat.');
+    expect(env.store.getEpisode(ep)!.content).toBe(CONDENSED);
     expect(env.db.raw.prepare("SELECT text FROM memory_docs WHERE kind = 'episode' AND ref_id = ?").get(ep)).toMatchObject({
       text: expect.stringContaining('Awa a décidé'),
     });
     const audit = env.db.raw.prepare("SELECT payload_json AS p FROM audit_log WHERE action = 'memory.condense'").get() as { p: string };
-    expect(JSON.parse(audit.p)).toEqual({ episodeId: ep, before, after: Buffer.byteLength('Le 12 mars 2026, Awa a décidé de signer le contrat.'), ratio: 0.5 });
+    expect(JSON.parse(audit.p)).toEqual({ episodeId: ep, before, after: Buffer.byteLength(CONDENSED), ratio: 0.5 });
     expect(audit.p).not.toContain('contrat');
   });
 
@@ -241,6 +366,15 @@ describe('condense', () => {
     const content = env.store.getEpisode(ep)!.content;
     // Drops the person and the date.
     expect(await condense(ep, 0.5, env.deps({ online: cloud('Un contrat a été signé.') }))).toBe('retry');
+    expect(env.store.getEpisode(ep)!.content).toBe(content);
+  });
+
+  it('refuses_output_below_the_floor', async () => {
+    const env = setup();
+    const ep = episode(env, long('Le 12 mars 2026 Awa a décidé de signer le contrat.'));
+    const content = env.store.getEpisode(ep)!.content;
+    // Keeps the numbers and names but is far below 400 characters.
+    expect(await condense(ep, 0.1, env.deps({ online: cloud('Le 12 mars 2026, Awa a décidé de signer le contrat.') }))).toBe('retry');
     expect(env.store.getEpisode(ep)!.content).toBe(content);
   });
 

@@ -96,8 +96,16 @@ export function missingPeriods(db: Db, now: number, timeZone: string): { days: s
   const s = readMemorySettings(settingsFromDb(db));
   const today = dayKey(now, timeZone);
   const due = (key: string) => now >= at(key, minutesOf(s.dailyAt), timeZone);
-  const needs = db.raw.prepare(
-    `SELECT 1 WHERE NOT EXISTS (SELECT 1 FROM summaries WHERE period = :period AND period_start = :key AND (stale = 0 OR suppressed = 1))`,
+  // A summary is current unless stale, or content arrived after it was written; a suppressed one always is.
+  const dayNeeds = db.raw.prepare(
+    `SELECT 1 WHERE NOT EXISTS (SELECT 1 FROM summaries s WHERE period = 'day' AND period_start = :key AND (suppressed = 1 OR (stale = 0
+       AND NOT EXISTS (SELECT 1 FROM episodes WHERE ts >= :from AND ts < :to AND forget_at IS NULL AND created_at > s.created_at)
+       AND NOT EXISTS (SELECT 1 FROM facts WHERE recorded_at >= :from AND recorded_at < :to AND forget_at IS NULL AND recorded_at > s.created_at))))`,
+  );
+  const weekNeeds = db.raw.prepare(
+    `SELECT 1 WHERE NOT EXISTS (SELECT 1 FROM summaries s WHERE period = 'week' AND period_start = :key AND (suppressed = 1 OR (stale = 0
+       AND NOT EXISTS (SELECT 1 FROM summaries d WHERE d.period = 'day' AND d.period_start >= :key AND d.period_start < :end
+         AND d.model IS NOT NULL AND d.suppressed = 0 AND d.created_at > s.created_at))))`,
   );
 
   const dayCandidates = [...Array.from({ length: 7 }, (_, i) => addDays(today, -7 + i)), ...(due(today) ? [today] : [])];
@@ -107,7 +115,7 @@ export function missingPeriods(db: Db, now: number, timeZone: string): { days: s
   );
   const days = dayCandidates.filter((key) => {
     const range = { from: startOf(key, timeZone), to: startOf(addDays(key, 1), timeZone) };
-    return lived.get(range) !== undefined && needs.get({ period: 'day', key }) !== undefined;
+    return lived.get(range) !== undefined && dayNeeds.get({ key, ...range }) !== undefined;
   });
 
   // `weeklyDay` counts from Sunday (0); weeks start on Monday.
@@ -115,10 +123,10 @@ export function missingPeriods(db: Db, now: number, timeZone: string): { days: s
   const weekDue = due(addDays(thisWeek, (s.weeklyDay + 6) % 7));
   const weekCandidates = [...[4, 3, 2, 1].map((n) => addDays(thisWeek, -7 * n)), ...(weekDue ? [thisWeek] : [])];
   const hasDailies = db.raw.prepare(
-    `SELECT 1 FROM summaries WHERE period = 'day' AND period_start >= ? AND period_start < ? AND content != '' AND suppressed = 0 LIMIT 1`,
+    `SELECT 1 FROM summaries WHERE period = 'day' AND period_start >= ? AND period_start < ? AND content != '' AND model IS NOT NULL AND suppressed = 0 LIMIT 1`,
   );
   const weeks = weekCandidates.filter(
-    (key) => hasDailies.get(key, addDays(key, 7)) !== undefined && needs.get({ period: 'week', key }) !== undefined,
+    (key) => hasDailies.get(key, addDays(key, 7)) !== undefined && weekNeeds.get({ key, end: addDays(key, 7) }) !== undefined,
   );
   return { days, weeks };
 }
@@ -187,15 +195,31 @@ const pendingForget = (db: Db, from: number, to: number) =>
 const suppressed = (db: Db, period: string, key: string) =>
   db.raw.prepare('SELECT 1 FROM summaries WHERE period = ? AND period_start = ? AND suppressed = 1').get(period, key) !== undefined;
 
+/** The input of a summary, read before the model call. */
+type Inputs = { episodeIds: string[]; factIds: string[]; dailies?: { id: string; content: string; createdAt: number }[] };
+
+/** Every input still there, not being forgotten, and (dailies) unchanged. */
+function inputsIntact(db: Db, i: Inputs): boolean {
+  const live = (table: string) => db.raw.prepare(`SELECT 1 FROM ${table} WHERE id = ? AND forget_at IS NULL`);
+  const ep = live('episodes');
+  const fact = live('facts');
+  const daily = db.raw.prepare('SELECT 1 FROM summaries WHERE id = ? AND content = ? AND created_at = ? AND suppressed = 0');
+  return (
+    i.episodeIds.every((id) => ep.get(id) !== undefined) &&
+    i.factIds.every((id) => fact.get(id) !== undefined) &&
+    (i.dailies ?? []).every((d) => daily.get(d.id, d.content, d.createdAt) !== undefined)
+  );
+}
+
 /** Writes (or rewrites) the summary of a period, its episode links and its document. */
 function saveSummary(
   deps: SummaryDeps,
-  s: { period: 'day' | 'week'; key: string; from: number; to: number; content: string; stats: unknown; flags: { localOnly: boolean; tainted: boolean }; model: string | null; episodeIds: string[] },
+  s: { period: 'day' | 'week'; key: string; from: number; to: number; content: string; stats: unknown; flags: { localOnly: boolean; tainted: boolean }; model: string | null; inputs: Inputs },
 ): boolean {
   const { db } = deps;
   return db.raw.transaction(() => {
-    // Forgotten or suppressed while the model was writing: keep nothing.
-    if (pendingForget(db, s.from, s.to) || suppressed(db, s.period, s.key)) return false;
+    // Forgotten, changed or suppressed while the model was writing: keep nothing.
+    if (pendingForget(db, s.from, s.to) || suppressed(db, s.period, s.key) || !inputsIntact(db, s.inputs)) return false;
     const row = db.raw
       .prepare(
         `INSERT INTO summaries (id, period, period_start, period_end, content, stats_json, local_only, tainted, model, stale, created_at)
@@ -208,7 +232,7 @@ function saveSummary(
       .get(randomUUID(), s.period, s.key, s.to, s.content, JSON.stringify(s.stats), +s.flags.localOnly, +s.flags.tainted, s.model, deps.now()) as { id: string };
     db.raw.prepare('DELETE FROM summary_episodes WHERE summary_id = ?').run(row.id);
     const link = db.raw.prepare('INSERT OR IGNORE INTO summary_episodes (summary_id, episode_id) VALUES (?, ?)');
-    for (const e of s.episodeIds) link.run(row.id, e);
+    for (const e of s.inputs.episodeIds) link.run(row.id, e);
     deps.store.indexDoc('summary', row.id, s.content, s.from, s.flags);
     return true;
   })();
@@ -230,8 +254,8 @@ export async function generateDaily(day: string, deps: SummaryDeps): Promise<Sum
     )
     .all(from, to) as { id: string; title: string; content: string; localOnly: number; tainted: number; conv: string | null; source: string }[];
   const facts = db.raw
-    .prepare('SELECT statement, local_only AS localOnly, tainted FROM facts WHERE recorded_at >= ? AND recorded_at < ? AND forget_at IS NULL ORDER BY importance DESC')
-    .all(from, to) as { statement: string; localOnly: number; tainted: number }[];
+    .prepare('SELECT id, statement, local_only AS localOnly, tainted FROM facts WHERE recorded_at >= ? AND recorded_at < ? AND forget_at IS NULL ORDER BY importance DESC')
+    .all(from, to) as { id: string; statement: string; localOnly: number; tainted: number }[];
   const sections = (deps.sections ?? []).flatMap((f) => {
     const s = f(day);
     return s ? [s] : [];
@@ -257,7 +281,7 @@ export async function generateDaily(day: string, deps: SummaryDeps): Promise<Sum
       stats,
       flags: { localOnly: true, tainted: false },
       model: null,
-      episodeIds: [],
+      inputs: { episodeIds: [], factIds: [] },
     });
     return ok ? 'created' : 'retry';
   }
@@ -266,7 +290,7 @@ export async function generateDaily(day: string, deps: SummaryDeps): Promise<Sum
   const out = await summarise(deps, `summary:${day}`, SUMMARY_DAILY_SYSTEM_PROMPT, flags, (online) => {
     const blocks = wrapBlocks(
       [
-        ...episodes.map((e) => ({ source: 'memory_episode', content: `${e.title}\n${Array.from(e.content).slice(0, EXCERPT).join('')}` })),
+        ...episodes.map((e) => ({ source: 'memory_episode', content: `${e.title}\n${Array.from(redact(e.content)).slice(0, EXCERPT).join('')}` })),
         ...(facts.length > 0 ? [{ source: 'memory_facts', content: facts.map((f) => `- ${f.statement}`).join('\n') }] : []),
         ...sections.map((content) => ({ source: 'memory_section', content })),
       ],
@@ -275,7 +299,8 @@ export async function generateDaily(day: string, deps: SummaryDeps): Promise<Sum
     return [`Day: ${day} (${timeZone})`, `Language: ${settings.language}`, `Conversations: ${conversations}`, '', ...blocks].join('\n');
   });
   if (typeof out === 'string') return out;
-  return saveSummary(deps, { period: 'day', key: day, from, to, content: out.text, stats, flags, model: out.model, episodeIds: episodes.map((e) => e.id) })
+  const read = { episodeIds: episodes.map((e) => e.id), factIds: facts.map((f) => f.id) };
+  return saveSummary(deps, { period: 'day', key: day, from, to, content: out.text, stats, flags, model: out.model, inputs: read })
     ? 'created'
     : 'retry';
 }
@@ -292,19 +317,26 @@ export async function generateWeekly(weekStart: string, deps: SummaryDeps): Prom
 
   const dailies = db.raw
     .prepare(
-      `SELECT id, period_start AS day, content, local_only AS localOnly, tainted FROM summaries
-       WHERE period = 'day' AND period_start >= ? AND period_start < ? AND content != '' AND suppressed = 0 ORDER BY period_start`,
+      // Activity-only days (no model) hold screen time: never model input.
+      `SELECT id, period_start AS day, content, local_only AS localOnly, tainted, created_at AS createdAt FROM summaries
+       WHERE period = 'day' AND period_start >= ? AND period_start < ? AND content != '' AND model IS NOT NULL AND suppressed = 0
+       ORDER BY period_start`,
     )
-    .all(weekStart, end) as { id: string; day: string; content: string; localOnly: number; tainted: number }[];
+    .all(weekStart, end) as { id: string; day: string; content: string; localOnly: number; tainted: number; createdAt: number }[];
   const facts = db.raw
     .prepare(
-      `SELECT statement, local_only AS localOnly, tainted FROM facts WHERE recorded_at >= ? AND recorded_at < ? AND forget_at IS NULL
+      `SELECT id, statement, local_only AS localOnly, tainted FROM facts WHERE recorded_at >= ? AND recorded_at < ? AND forget_at IS NULL
        ORDER BY importance DESC LIMIT ${WEEK_FACTS}`,
     )
-    .all(from, to) as { statement: string; localOnly: number; tainted: number }[];
+    .all(from, to) as { id: string; statement: string; localOnly: number; tainted: number }[];
   if (dailies.length === 0 && facts.length === 0) return 'empty';
   const inputs = [...dailies, ...facts];
   const flags = { localOnly: inputs.some((i) => i.localOnly === 1), tainted: inputs.some((i) => i.tainted === 1) };
+  const episodeIds = (
+    db.raw
+      .prepare(`SELECT DISTINCT episode_id AS id FROM summary_episodes WHERE summary_id IN (${dailies.map(() => '?').join(', ') || "''"})`)
+      .all(...dailies.map((d) => d.id)) as { id: string }[]
+  ).map((r) => r.id);
   const out = await summarise(deps, `summary:week:${weekStart}`, SUMMARY_WEEKLY_SYSTEM_PROMPT, flags, (online) => {
     const blocks = wrapBlocks(
       [
@@ -316,13 +348,9 @@ export async function generateWeekly(weekStart: string, deps: SummaryDeps): Prom
     return [`Week: ${weekStart} to ${addDays(weekStart, 6)} (${timeZone})`, `Language: ${settings.language}`, '', ...blocks].join('\n');
   });
   if (typeof out === 'string') return out;
-  const episodeIds = (
-    db.raw
-      .prepare(`SELECT DISTINCT episode_id AS id FROM summary_episodes WHERE summary_id IN (${dailies.map(() => '?').join(', ') || "''"})`)
-      .all(...dailies.map((d) => d.id)) as { id: string }[]
-  ).map((r) => r.id);
   const stats = { days: dailies.length, newFacts: facts.length };
-  return saveSummary(deps, { period: 'week', key: weekStart, from, to, content: out.text, stats, flags, model: out.model, episodeIds })
+  const weekInputs = { episodeIds, factIds: facts.map((f) => f.id), dailies };
+  return saveSummary(deps, { period: 'week', key: weekStart, from, to, content: out.text, stats, flags, model: out.model, inputs: weekInputs })
     ? 'created'
     : 'retry';
 }
@@ -361,6 +389,7 @@ export async function condense(id: string, ratio: number, deps: SummaryDeps): Pr
   const kept = normName(out.text);
   const lost =
     out.text.length >= ep.content.length ||
+    out.text.length < Math.min(CONDENSE_FLOOR_CHARS, ep.content.length) ||
     names.some((n) => normName(n) && !kept.includes(normName(n))) ||
     [...numbers(ep.content)].some((n) => !numbers(out.text).has(n));
   if (lost) return 'retry';

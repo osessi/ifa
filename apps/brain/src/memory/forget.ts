@@ -36,6 +36,10 @@ const TABLE: Record<GraceKind, string> = { episode: 'episodes', fact: 'facts', e
 const COVERS = `(s.id IN (SELECT summary_id FROM summary_episodes WHERE episode_id = e.id)
   OR (e.ts < s.period_end AND e.ts >= s.period_end - CASE s.period WHEN 'week' THEN ${7 * DAY_MS + HOUR_MS} ELSE ${DAY_MS + HOUR_MS} END))`;
 
+/** Summaries `s` that may hold fact `f`: their period took it as input, or their text quotes its statement. */
+const FACT_COVERS = `((f.recorded_at < s.period_end AND f.recorded_at >= s.period_end - CASE s.period WHEN 'week' THEN ${7 * DAY_MS + HOUR_MS} ELSE ${DAY_MS + HOUR_MS} END)
+  OR (f.statement != '' AND instr(s.content, f.statement) > 0))`;
+
 /**
  * Grace batches, in memory only: after a restart the purge simply happens. Hidden summary documents are kept
  * here to be put back as they were.
@@ -112,7 +116,7 @@ function deleteMessages(db: Db, e: { conversationId: string | null; first: numbe
 
 /**
  * Forgets for good, in one transaction: rows deleted (secure_delete zeroes their pages), documents and vectors
- * removed, summaries holding a forgotten episode emptied and marked stale. Audited with ids and counts only.
+ * removed, summaries holding a forgotten episode or fact emptied and marked stale. Audited with ids and counts only.
  */
 export function forgetNow(ctx: ForgetCtx, targets: ForgetTarget[], by: Exclude<By, 'purge'>): ForgetReport {
   const report = forgetBatch(ctx, targets, by);
@@ -164,6 +168,8 @@ function forgetBatch(ctx: ForgetCtx, targets: ForgetTarget[], by: By): ForgetRep
     // closed is reopened, then its relation settled again.
     const relations = new Map<string, { subject: string; predicate: string }>();
     const factRow = db.raw.prepare('SELECT subject_id AS subject, object_entity_id AS object, predicate FROM facts WHERE id = ?');
+    const factSummaries = db.raw.prepare(`SELECT s.id FROM summaries s, facts f WHERE f.id = ? AND s.suppressed = 0 AND ${FACT_COVERS}`);
+    const stale = new Set<string>();
     // Provenance trust (sources being forgotten included, as they still exist here); the taint bit is sticky.
     const trusted = db.raw.prepare(
       `SELECT (user_edited OR EXISTS (SELECT 1 FROM fact_sources s JOIN episodes e ON e.id = s.episode_id
@@ -184,6 +190,7 @@ function forgetBatch(ctx: ForgetCtx, targets: ForgetTarget[], by: By): ForgetRep
     for (const f of factIds) {
       const row = factRow.get(f) as { subject: string; object: string | null; predicate: string } | undefined;
       if (!row) continue;
+      for (const s of ids(factSummaries.all(f))) stale.add(s);
       touched.add(row.subject);
       if (row.object) touched.add(row.object);
       if (!viaEntity.has(f) && !goingEntity(row.subject) && !(row.object && goingEntity(row.object))) reopen(f, row);
@@ -193,7 +200,6 @@ function forgetBatch(ctx: ForgetCtx, targets: ForgetTarget[], by: By): ForgetRep
     }
 
     // Episodes.
-    const stale = new Set<string>();
     for (const ep of episodeIds) {
       const e = db.raw
         .prepare('SELECT ts, conversation_id AS conversationId, first_message_id AS first, last_message_id AS last FROM episodes WHERE id = ?')
@@ -310,6 +316,13 @@ export function forgetLater(ctx: ForgetCtx, targets: ForgetTarget[], by: 'agent'
         for (const f of ids(db.raw.prepare('SELECT id FROM facts WHERE subject_id = ? OR object_entity_id = ?').all(t.id, t.id))) hide('fact', f);
       }
     }
+    const summaryDocs = (covers: string, table: string, alias: string, id: string) =>
+      db.raw
+        .prepare(
+          `SELECT d.ref_id AS refId, d.text, d.ts, d.local_only AS localOnly, d.tainted, s.created_at AS createdAt FROM memory_docs d
+           JOIN summaries s ON d.kind = 'summary' AND d.ref_id = s.id, ${table} ${alias} WHERE ${alias}.id = ? AND ${covers}`,
+        )
+        .all(id) as SummaryDoc[];
     const hiddenEpisodes = refs.filter((r) => r.kind === 'episode').map((r) => r.id);
     for (const ep of hiddenEpisodes) {
       // Facts with no source left that is not being forgotten.
@@ -322,15 +335,9 @@ export function forgetLater(ctx: ForgetCtx, targets: ForgetTarget[], by: 'agent'
           .all(ep),
       );
       for (const f of facts) hide('fact', f);
-      summaries.push(
-        ...(db.raw
-          .prepare(
-            `SELECT d.ref_id AS refId, d.text, d.ts, d.local_only AS localOnly, d.tainted, s.created_at AS createdAt FROM memory_docs d
-             JOIN summaries s ON d.kind = 'summary' AND d.ref_id = s.id, episodes e WHERE e.id = ? AND ${COVERS}`,
-          )
-          .all(ep) as SummaryDoc[]),
-      );
+      summaries.push(...summaryDocs(COVERS, 'episodes', 'e', ep));
     }
+    for (const r of refs) if (r.kind === 'fact') summaries.push(...summaryDocs(FACT_COVERS, 'facts', 'f', r.id));
     dropDocs(ctx, [...refs.map((r) => ({ kind: r.kind, refId: r.id })), ...summaries.map((d) => ({ kind: 'summary' as const, refId: d.refId }))], report);
     auditForget(db, by, targets, report, 'grace');
   })();
@@ -353,11 +360,12 @@ export function restoreForgotten(ctx: ForgetCtx, token: string): boolean {
       store.reindex(r.kind, r.id);
       n++;
     }
-    // A summary comes back only while it still has content and holds no other episode being forgotten. One
+    // A summary comes back only while it still has content and holds no other episode or fact being forgotten. One
     // rewritten meanwhile (without the hidden episode) keeps its new text and is written again later.
     const showable = ctx.db.raw.prepare(
       `SELECT 1 FROM summaries s WHERE s.id = ? AND s.content != '' AND s.suppressed = 0
-         AND NOT EXISTS (SELECT 1 FROM episodes e WHERE e.forget_at IS NOT NULL AND ${COVERS})`,
+         AND NOT EXISTS (SELECT 1 FROM episodes e WHERE e.forget_at IS NOT NULL AND ${COVERS})
+         AND NOT EXISTS (SELECT 1 FROM facts f WHERE f.forget_at IS NOT NULL AND ${FACT_COVERS})`,
     );
     const rewritten = ctx.db.raw.prepare('SELECT 1 FROM summaries WHERE id = ? AND created_at != ?');
     if (n > 0) {
