@@ -19,6 +19,7 @@ import { readMemorySettings, type MemorySettings } from './settings.js';
 import type { MemoryStore } from './store.js';
 import {
   CONDENSE_FLOOR_CHARS,
+  CONDENSE_KEEP_IMPORTANCE,
   condense,
   dayKey,
   generateDaily,
@@ -62,13 +63,30 @@ const HISTORY_DAYS = 90;
 /** A summary period or an episode to condense that keeps failing is left alone after this many tries (a day, for periods). */
 const MAX_RETRIES = 3;
 const CONDENSE_PER_PASS = 5;
-/** The owner gets this long to free space before old episodes are condensed... */
-const CONDENSE_AFTER_MS = 24 * 3_600_000;
-/** ...or this long when the disk is under EXTREME_FREE_BYTES. */
-const EXTREME_AFTER_MS = 3_600_000;
+/** The extreme case, the only one where episodes are condensed: under this much free disk... */
 const EXTREME_FREE_BYTES = 1024 ** 3;
+/** ...this long after the owner was first told. */
+const EXTREME_AFTER_MS = 3_600_000;
 /** A condensing round halves each candidate at most once; the next round waits this long. */
 const ROUND_EVERY_MS = 24 * 3_600_000;
+/** A round starts only if halving every candidate could cover this share of the shortfall. */
+const MIN_COVER = 0.25;
+/** Room a conversion VACUUM needs: its temporary copy plus the rollback journal, about twice the file. */
+const VACUUM_ROOM = 2;
+/** A conversion VACUUM that failed is not tried again for this long. */
+const VACUUM_RETRY_MS = 24 * 3_600_000;
+const PRESSURE_KEY = 'memory.pressure_state';
+const VACUUM_FAILED_KEY = 'memory.vacuum_failed_at';
+
+/** What survives a restart: when the owner was first and last told, the last round, and whether condensing stalled. */
+interface PressureState {
+  since: number;
+  notifiedDay: string;
+  condensing: boolean;
+  /** Condensing cannot relieve this pressure: over until pressure ends. */
+  stalled: boolean;
+  lastRound: number | null;
+}
 
 const yieldTick = () => new Promise<void>((r) => setImmediate(r));
 const errName = (e: unknown) => (e instanceof Error ? e.name : 'error');
@@ -93,16 +111,8 @@ export class MemoryWorker implements MemoryHooks {
   /** Periods (`day:…`, `week:…`) that keep failing or have nothing to say, and episodes that keep refusing to condense. */
   private readonly retries = new Map<string, number>();
   private readonly condenseTries = new Map<string, number>();
-  // shortcut: kept in memory, so a restart tells the owner again and waits again before condensing; persist if that bothers.
-  private pressure: {
-    since: number;
-    notifiedDay: string;
-    condensing: boolean;
-    /** A round freed nothing: condensing is over until pressure ends. */
-    stalled: boolean;
-    lastRound: number | null;
-    round: { startedAt: number; startBytes: number; done: Set<string>; condensed: number } | null;
-  } | null = null;
+  /** Loaded from PRESSURE_KEY on the first pass; the round in progress is not persisted (a restart ends it). */
+  private pressure: (PressureState & { round: { startBytes: number; done: Set<string>; condensed: number } | null }) | null | undefined;
 
   constructor(private readonly deps: WorkerDeps) {}
 
@@ -394,24 +404,69 @@ export class MemoryWorker implements MemoryHooks {
 
   /**
    * Gives freed pages back to the disk and returns the real file size. A file not yet in incremental auto-vacuum
-   * is converted once by a full VACUUM, only when the disk can hold the temporary copy.
+   * is converted once by a full VACUUM, only when the disk can hold its copy and journal; a failed conversion
+   * waits a day. (Rollback journal, not WAL: the file shrinks at once.)
    */
   private reclaim(freeDisk: number): number {
-    const { raw, path } = this.deps.db;
+    const { db, now } = this.deps;
+    const { raw, path } = db;
     if (Number(raw.pragma('auto_vacuum', { simple: true })) === 2) raw.pragma('incremental_vacuum');
-    else if (freeDisk > statSync(path).size) {
-      raw.pragma('auto_vacuum = INCREMENTAL');
-      raw.exec('VACUUM');
+    else {
+      const failedAt = getSetting(db, VACUUM_FAILED_KEY);
+      if (freeDisk > VACUUM_ROOM * statSync(path).size && !(typeof failedAt === 'number' && now() - failedAt < VACUUM_RETRY_MS)) {
+        try {
+          raw.pragma('auto_vacuum = INCREMENTAL');
+          raw.exec('VACUUM');
+        } catch (e) {
+          log.warn('memory vacuum failed:', errName(e));
+          setSetting(db, VACUUM_FAILED_KEY, now());
+        }
+      }
     }
     return statSync(path).size;
   }
 
+  private loadPressure(): PressureState | null {
+    const v = getSetting(this.deps.db, PRESSURE_KEY) as Partial<PressureState> | null;
+    if (!v || typeof v.since !== 'number' || typeof v.notifiedDay !== 'string') return null;
+    return {
+      since: v.since,
+      notifiedDay: v.notifiedDay,
+      condensing: v.condensing === true,
+      stalled: v.stalled === true,
+      lastRound: typeof v.lastRound === 'number' ? v.lastRound : null,
+    };
+  }
+
+  private savePressure(): void {
+    const p = this.pressure;
+    setSetting(
+      this.deps.db,
+      PRESSURE_KEY,
+      p ? { since: p.since, notifiedDay: p.notifiedDay, condensing: p.condensing, stalled: p.stalled, lastRound: p.lastRound } : null,
+    );
+  }
+
+  /** Bytes halving every candidate could free, each kept at the floor at least. */
+  private condensable(skip: string[]): number {
+    const row = this.deps.db.raw
+      .prepare(
+        `SELECT coalesce(sum(max(0, b - max(?, b / 2))), 0) AS n FROM (
+           SELECT length(CAST(content AS BLOB)) AS b FROM episodes
+           WHERE pinned = 0 AND forget_at IS NULL AND extraction IN ('done', 'skipped') AND importance < ?
+             AND length(content) > ? AND id NOT IN (SELECT value FROM json_each(?)))`,
+      )
+      .get(CONDENSE_FLOOR_CHARS, CONDENSE_KEEP_IMPORTANCE, CONDENSE_FLOOR_CHARS, JSON.stringify(skip)) as { n: number };
+    return row.n;
+  }
+
   /**
    * Storage pressure (owner decision): the owner is told first, again each day it lasts, and when it ends. Only
-   * in the extreme case (still short a day later, or under 1 GB free an hour later) are old, unimportant episodes
-   * condensed: one round a day at most, halving each candidate once toward the floor that keeps its substance.
-   * After a round the freed space is reclaimed and the file measured; a round that frees nothing ends condensing
-   * and the owner is told. `true` when the current round has more episodes to go.
+   * in the extreme case (under 1 GB free, an hour after the first notice) are old, unimportant episodes condensed:
+   * one round a day at most, halving each candidate once toward the floor that keeps its substance, and only if
+   * that could cover a quarter of the shortfall. After a round the freed space is reclaimed and the file measured.
+   * When condensing cannot help (too little to gain, or a round freed nothing) it stalls until pressure ends, and
+   * the owner is told. The state survives restarts. `true` when the current round has more episodes to go.
    */
   private async relievePressure(s: MemorySettings, sdeps: SummaryDeps): Promise<boolean> {
     const { db, now, timeZone } = this.deps;
@@ -436,9 +491,14 @@ export class MemoryWorker implements MemoryHooks {
       });
     const today = dayKey(now(), timeZone);
 
+    if (this.pressure === undefined) {
+      const saved = this.loadPressure();
+      this.pressure = saved && { ...saved, round: null };
+    }
     if (!disk && !database) {
       if (this.pressure) {
         this.pressure = null;
+        this.savePressure();
         this.condenseTries.clear();
         report('relieved');
       }
@@ -446,28 +506,44 @@ export class MemoryWorker implements MemoryHooks {
     }
     if (!this.pressure) {
       this.pressure = { since: now(), notifiedDay: today, condensing: false, stalled: false, lastRound: null, round: null };
+      this.savePressure();
       report('critical');
       return false;
     }
-    if (this.pressure.notifiedDay !== today) {
-      this.pressure.notifiedDay = today;
-      report(this.pressure.stalled ? 'stalled' : this.pressure.condensing ? 'condensing' : 'critical');
-    }
     const p = this.pressure;
-    const waited = now() - p.since;
-    const extreme = waited >= CONDENSE_AFTER_MS || (freeDisk < EXTREME_FREE_BYTES && waited >= EXTREME_AFTER_MS);
+    const stall = () => {
+      p.stalled = true;
+      this.savePressure();
+      report('stalled');
+    };
+    if (p.notifiedDay !== today) {
+      p.notifiedDay = today;
+      this.savePressure();
+      report(p.stalled ? 'stalled' : p.condensing ? 'condensing' : 'critical');
+    }
+    const extreme = freeDisk < EXTREME_FREE_BYTES && now() - p.since >= EXTREME_AFTER_MS;
     if (!s.pressureCondense || !extreme || p.stalled) return false;
+    const maxed = [...this.condenseTries].filter(([, n]) => n >= MAX_RETRIES).map(([id]) => id);
     if (!p.round) {
       if (p.lastRound !== null && now() - p.lastRound < ROUND_EVERY_MS) return false;
-      p.round = { startedAt: now(), startBytes: this.reclaim(freeDisk), done: new Set(), condensed: 0 };
-      if (!p.condensing) {
-        p.condensing = true;
-        report('condensing');
+      const shortfall = Math.max(disk ? minFree - freeDisk : 0, database ? use.usedBytes - maxDb! : 0);
+      if (this.condensable(maxed) < MIN_COVER * shortfall) {
+        stall();
+        return false;
       }
+      // A turn may have started during the free-disk read: the vacuum below is synchronous.
+      if (sdeps.signal.aborted) return false;
+      // Counted from its start, so a restart mid-round does not run another one within the day.
+      p.lastRound = now();
+      p.round = { startBytes: this.reclaim(freeDisk), done: new Set(), condensed: 0 };
+      const first = !p.condensing;
+      p.condensing = true;
+      this.savePressure();
+      if (first) report('condensing');
     }
     const round = p.round;
 
-    const skip = [...[...this.condenseTries].filter(([, n]) => n >= MAX_RETRIES).map(([id]) => id), ...round.done];
+    const skip = [...maxed, ...round.done];
     const candidates = (
       db.raw
         .prepare(
@@ -495,11 +571,7 @@ export class MemoryWorker implements MemoryHooks {
 
     // Round over: give the space back and measure it.
     p.round = null;
-    p.lastRound = round.startedAt;
-    if (round.condensed > 0 && this.reclaim(freeDisk) >= round.startBytes) {
-      p.stalled = true;
-      report('stalled');
-    }
+    if (round.condensed > 0 && this.reclaim(freeDisk) >= round.startBytes) stall();
     return false;
   }
 

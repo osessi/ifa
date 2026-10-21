@@ -15,6 +15,17 @@ import { callTools, FakeModel, say, type FakeStep } from './fakes/fakeModel.js';
 import { HashEmbedder } from './fakes/hashEmbedder.js';
 import { KEY_A, useTempDir } from './helpers.js';
 
+/** Makes the database file look this big to the worker (`path` empty: the real size). */
+const fakeSize = vi.hoisted(() => ({ path: '', bytes: 0 }));
+vi.mock('node:fs', async (importOriginal) => {
+  const fs = await importOriginal<typeof import('node:fs')>();
+  const statSync = ((p: string, o?: never) => {
+    const st = fs.statSync(p, o);
+    return p === fakeSize.path && st ? Object.assign(st, { size: fakeSize.bytes }) : st;
+  }) as typeof fs.statSync;
+  return { ...fs, statSync };
+});
+
 const tmp = useTempDir();
 /** Wednesday 21 October 2026, noon UTC. */
 const NOW = Date.UTC(2026, 9, 21, 12);
@@ -83,7 +94,7 @@ function setup(o: Partial<Pick<WorkerDeps, 'power' | 'freeDisk'>> & { online?: F
   const emitted: MemoryChanged[] = [];
   const pressure: MemoryPressure[] = [];
   const embedder = o.embedder === undefined ? new CountingEmbedder() : o.embedder;
-  const worker = new MemoryWorker({
+  const deps: WorkerDeps = {
     db,
     store,
     index,
@@ -96,7 +107,7 @@ function setup(o: Partial<Pick<WorkerDeps, 'power' | 'freeDisk'>> & { online?: F
     emitChanged: (c) => emitted.push(c),
     notifyPressure: (p) => pressure.push(p),
     freeDisk: o.freeDisk ?? (async () => 100 * GB),
-  });
+  };
   const tick = async (ms: number) => {
     t += ms;
     await vi.advanceTimersByTimeAsync(ms);
@@ -114,7 +125,26 @@ function setup(o: Partial<Pick<WorkerDeps, 'power' | 'freeDisk'>> & { online?: F
       tainted: false,
       extraction: over.extraction ?? 'pending',
     });
-  return { db, store, index, worker, emitted, pressure, embedder, tick, episode, now, setNow: (v: number) => (t = v), path: db.path };
+  const env = {
+    db,
+    store,
+    index,
+    worker: new MemoryWorker(deps),
+    emitted,
+    pressure,
+    embedder,
+    tick,
+    episode,
+    now,
+    setNow: (v: number) => (t = v),
+    path: db.path,
+    /** A brain restart: a fresh worker on the same database, nothing kept in memory. */
+    restart: async () => {
+      await env.worker.stop();
+      env.worker = new MemoryWorker(deps);
+    },
+  };
+  return env;
 }
 
 beforeEach(() => {
@@ -122,6 +152,7 @@ beforeEach(() => {
 });
 afterEach(() => {
   vi.useRealTimers();
+  fakeSize.path = '';
 });
 
 describe('memory worker', () => {
@@ -291,7 +322,7 @@ describe('memory worker', () => {
     }
     expect(history()).toHaveLength(90);
     expect(env.db.raw.prepare("SELECT count(*) AS n FROM audit_log WHERE action = 'memory.compact'").get()).toEqual({ n: 0 });
-  });
+  }, 30_000); // 96 simulated days: slow when the whole suite runs in parallel.
 
   it('old_activity_pruned_without_compaction', async () => {
     const env = setup();
@@ -318,59 +349,141 @@ describe('memory worker', () => {
     const long = 'Réunion de projet avec Awa sur le budget. '.repeat(25).trim();
     const shorter = 'Réunion avec Awa sur le budget du projet. '.repeat(11).trim();
 
-    it('tells_the_owner_first_then_condenses_then_stops_on_relief', async () => {
+    /**
+     * Just under 1 GB free with the threshold at 1 GB: the extreme case, with a shortfall (1000 bytes) that
+     * condensing a few episodes can cover.
+     */
+    const NEARLY_FULL = GB - 1000;
+    const tight = (o: Parameters<typeof setup>[0] = {}) => {
+      const env = setup({ freeDisk: async () => NEARLY_FULL, ...o });
+      setSetting(env.db, 'memory.pressure.min_free_gb', 1);
+      return env;
+    };
+    const kicks = async (env: ReturnType<typeof setup>, n: number) => {
+      for (let i = 0; i < n; i++) {
+        env.worker.kick('start');
+        await env.tick(20_000);
+      }
+    };
+
+    it('under_the_threshold_only_tells_the_owner_and_condenses_only_in_the_extreme_case', async () => {
       let free = 2 * GB;
       const online = new FakeModel([], { otherwise: say(shorter) });
       const env = setup({ online, freeDisk: async () => free });
+      setSetting(env.db, 'memory.pressure.min_free_gb', 3);
       const id = env.episode(long, { ts: NOW - 30 * DAY, extraction: 'skipped' });
-      env.worker.kick('start');
-      await env.tick(20_000);
+      await kicks(env, 1);
       expect(env.pressure).toEqual([
-        { state: 'critical', reason: 'disk', freeDiskBytes: 2 * GB, dbBytes: expect.any(Number), minFreeBytes: 5 * GB, maxDbBytes: null },
+        { state: 'critical', reason: 'disk', freeDiskBytes: 2 * GB, dbBytes: expect.any(Number), minFreeBytes: 3 * GB, maxDbBytes: null },
       ]);
-      // Told first: nothing condensed yet.
+      // Short for days, but not extreme: reminded each day, never condensed.
+      for (let d = 0; d < 3; d++) {
+        env.setNow(env.now() + DAY);
+        await kicks(env, 2);
+      }
+      expect(env.pressure.map((p) => p.state)).toEqual(['critical', 'critical', 'critical', 'critical']);
       expect(online.calls).toBe(0);
       expect(env.store.getEpisode(id)!.content).toBe(long);
 
-      env.setNow(env.now() + DAY);
-      env.worker.kick('start');
-      await env.tick(20_000);
-      // Reminded each day it lasts, then condensing.
-      expect(env.pressure.map((p) => p.state)).toEqual(['critical', 'critical', 'condensing']);
+      // Under 1 GB free, more than an hour after the first notice: condensing.
+      free = NEARLY_FULL;
+      setSetting(env.db, 'memory.pressure.min_free_gb', 1);
+      await kicks(env, 1);
+      expect(env.pressure.at(-1)!.state).toBe('condensing');
       expect(env.store.getEpisode(id)!.content).toBe(shorter);
 
       free = 50 * GB;
-      env.worker.kick('start');
-      await env.tick(20_000);
-      expect(env.pressure.map((p) => p.state)).toEqual(['critical', 'critical', 'condensing', 'relieved']);
+      await kicks(env, 1);
+      expect(env.pressure.at(-1)!.state).toBe('relieved');
+    });
+
+    it('a_shortfall_condensing_cannot_cover_stalls_without_condensing', async () => {
+      // 0.5 GB free against the default 5 GB: a 4.5 GB shortfall, a few KB of text.
+      const online = new FakeModel([], { otherwise: say(shorter) });
+      const env = setup({ online, freeDisk: async () => GB / 2 });
+      const ids = Array.from({ length: 3 }, (_, i) => env.episode(long, { ts: NOW - (30 - i) * DAY, extraction: 'skipped' }));
+      await kicks(env, 2);
+      env.setNow(env.now() + 3_600_000);
+      await kicks(env, 2);
+      expect(env.pressure.map((p) => p.state)).toEqual(['critical', 'stalled']);
+      for (let d = 0; d < 3; d++) {
+        env.setNow(env.now() + DAY);
+        await kicks(env, 2);
+      }
+      expect(online.requests.filter((r) => r.messages[0]!.content.startsWith('Shorten'))).toHaveLength(0);
+      for (const id of ids) expect(env.store.getEpisode(id)!.content).toBe(long);
+      expect(env.pressure.map((p) => p.state)).toEqual(['critical', 'stalled', 'stalled', 'stalled', 'stalled']);
+    });
+
+    it('a_restart_keeps_the_notice_the_last_round_and_the_stall', async () => {
+      const online = new FakeModel([], { otherwise: obey });
+      const env = tight({ online });
+      for (let i = 0; i < 3; i++) env.episode(long, { ts: NOW - (30 - i) * DAY, extraction: 'skipped' });
+      await kicks(env, 1);
+      expect(env.pressure.map((p) => p.state)).toEqual(['critical']);
+      // Same day: not told again; the hour still counts from the first notice.
+      await env.restart();
+      await kicks(env, 1);
+      expect(env.pressure.map((p) => p.state)).toEqual(['critical']);
+      env.setNow(env.now() + 3_600_000);
+      await kicks(env, 1);
+      expect(env.pressure.map((p) => p.state)).toEqual(['critical', 'condensing']);
+      const shorten = () => online.requests.filter((r) => r.messages[0]!.content.startsWith('Shorten')).length;
+      expect(shorten()).toBe(3);
+
+      // A restart does not start another round within the day.
+      await env.restart();
+      env.setNow(env.now() + 2 * 3_600_000);
+      await kicks(env, 3);
+      expect(shorten()).toBe(3);
+      expect(env.pressure.map((p) => p.state)).toEqual(['critical', 'condensing']);
+
+      // Stalled stays stalled across a restart.
+      setSetting(env.db, 'memory.pressure.min_free_gb', 2);
+      env.setNow(env.now() + DAY);
+      await kicks(env, 2);
+      expect(env.pressure.at(-1)!.state).toBe('stalled');
+      setSetting(env.db, 'memory.pressure.min_free_gb', 1);
+      await env.restart();
+      env.setNow(env.now() + DAY);
+      await kicks(env, 3);
+      expect(shorten()).toBe(3);
+      expect(env.pressure.at(-1)!.state).toBe('stalled');
     });
 
     it('never_condenses_when_turned_off_or_pinned', async () => {
+      let free = NEARLY_FULL;
       const online = new FakeModel([], { otherwise: say(shorter) });
-      const env = setup({ online, freeDisk: async () => GB / 2 });
+      const env = tight({ online, freeDisk: async () => free });
       const pinned = env.episode(long, { extraction: 'skipped' });
       env.db.raw.prepare('UPDATE episodes SET pinned = 1 WHERE id = ?').run(pinned);
       const important = env.episode(long, { extraction: 'skipped', importance: 0.9 });
       const waiting = env.episode(long, { extraction: 'pending' });
       env.db.raw.prepare("UPDATE episodes SET extraction = 'failed' WHERE id = ?").run(waiting);
-      for (let i = 0; i < 2; i++) {
-        env.worker.kick('start');
-        await env.tick(20_000);
-      }
+      const eligible = env.episode(long, { extraction: 'skipped' });
+      await kicks(env, 1);
+      env.setNow(env.now() + 3_600_000);
+      await kicks(env, 2);
+      expect(env.store.getEpisode(eligible)!.content).toBe(shorter);
       for (const id of [pinned, important, waiting]) expect(env.store.getEpisode(id)!.content).toBe(long);
 
+      // Relieved, condensing turned off, short again past the hour: nothing condensed.
+      free = 50 * GB;
+      await kicks(env, 1);
       setSetting(env.db, 'memory.pressure.condense', false);
       const plain = env.episode(long, { extraction: 'skipped' });
-      env.worker.kick('settings');
-      await env.tick(20_000);
+      free = NEARLY_FULL;
+      await kicks(env, 1);
+      env.setNow(env.now() + DAY);
+      await kicks(env, 2);
       expect(env.store.getEpisode(plain)!.content).toBe(long);
-      expect(online.calls).toBe(0);
+      expect(online.requests.filter((r) => r.messages[0]!.content.startsWith('Shorten'))).toHaveLength(1);
     });
 
     it('stops_retrying_an_episode_after_three_refusals', async () => {
       // Far below the floor: refused every time.
       const online = new FakeModel([], { otherwise: say('Court.') });
-      const env = setup({ online, freeDisk: async () => GB / 2 });
+      const env = tight({ online });
       env.episode(long, { extraction: 'skipped' });
       for (let i = 0; i < 6; i++) {
         env.setNow(env.now() + DAY);
@@ -392,25 +505,19 @@ describe('memory worker', () => {
     it('condensing_halves_once_a_round_one_round_a_day_and_stops_when_it_frees_nothing', async () => {
       // The review's probe: 12 episodes, 0.5 GB free, repeated kicks.
       const online = new FakeModel([], { otherwise: obey });
-      const env = setup({ online, freeDisk: async () => GB / 2 });
+      const env = tight({ online });
       for (let i = 0; i < 12; i++) env.episode(long, { ts: NOW - (30 - i) * DAY, extraction: 'skipped' });
-      const kicks = async (n: number) => {
-        for (let i = 0; i < n; i++) {
-          env.worker.kick('start');
-          await env.tick(20_000);
-        }
-      };
-      await kicks(5);
+      await kicks(env, 5);
       // Told first, and given an hour even with under 1 GB free.
       expect(env.pressure.map((p) => p.state)).toEqual(['critical']);
       expect(online.calls).toBe(0);
 
       env.setNow(env.now() + 3_600_000);
-      await kicks(5);
+      await kicks(env, 5);
       expect(online.calls).toBe(12);
       for (const n of lengths(env.db)) expect(n).toBeGreaterThanOrEqual(Math.floor(long.length / 2) - 1);
       env.setNow(env.now() + 12 * 3_600_000);
-      await kicks(5);
+      await kicks(env, 5);
       // One round a day.
       expect(online.calls).toBe(12);
 
@@ -418,7 +525,7 @@ describe('memory worker', () => {
       while (!env.pressure.some((p) => p.state === 'stalled') && days++ < 10) {
         const before = online.calls;
         env.setNow(env.now() + DAY);
-        await kicks(3);
+        await kicks(env, 3);
         expect(online.calls - before).toBeLessThanOrEqual(12);
       }
       // A round that freed nothing ends condensing, and the owner is told.
@@ -426,43 +533,70 @@ describe('memory worker', () => {
       const calls = online.calls;
       for (let i = 0; i < 3; i++) {
         env.setNow(env.now() + DAY);
-        await kicks(2);
+        await kicks(env, 2);
       }
       expect(online.calls).toBe(calls);
       for (const n of lengths(env.db)) expect(n).toBeGreaterThanOrEqual(400);
     });
 
-    it('a_round_reclaims_space_and_converts_the_file_when_the_disk_has_room', async () => {
-      let free = 1000;
+    it('conversion_needs_twice_the_file_and_a_failed_one_waits_a_day', async () => {
+      let free = NEARLY_FULL;
       const online = new FakeModel([], { otherwise: obey });
-      const env = setup({ online, freeDisk: async () => free });
+      const env = tight({ online, freeDisk: async () => free });
       // A fresh database is already incremental.
       expect(env.db.raw.pragma('auto_vacuum', { simple: true })).toBe(2);
       env.db.raw.pragma('auto_vacuum = NONE');
       env.db.raw.exec('VACUUM');
       expect(env.db.raw.pragma('auto_vacuum', { simple: true })).toBe(0);
+      const exec = env.db.raw.exec.bind(env.db.raw);
+      let vacuums = 0;
+      let failing = false;
+      vi.spyOn(env.db.raw, 'exec').mockImplementation((sql: string) => {
+        if (sql === 'VACUUM') {
+          vacuums++;
+          if (failing) throw new Error('SQLITE_FULL');
+        }
+        return exec(sql);
+      });
       const id = env.episode(long, { ts: NOW - 30 * DAY, extraction: 'skipped' });
-      env.worker.kick('start');
-      await env.tick(20_000);
+      const shortAgain = async () => {
+        free = 50 * GB;
+        await kicks(env, 1);
+        free = NEARLY_FULL;
+        await kicks(env, 1);
+        env.setNow(env.now() + 3_600_000);
+        await kicks(env, 1);
+      };
+
+      // The file at half the free disk: no room for the copy and its journal, so no conversion.
+      fakeSize.path = env.path;
+      fakeSize.bytes = NEARLY_FULL / 2;
+      await kicks(env, 1);
       env.setNow(env.now() + 3_600_000);
-      env.worker.kick('start');
-      await env.tick(20_000);
+      await kicks(env, 1);
       expect(online.calls).toBe(1);
-      // Less free disk than the file: no conversion VACUUM, so the round frees nothing and condensing stops.
+      expect(vacuums).toBe(0);
       expect(env.db.raw.pragma('auto_vacuum', { simple: true })).toBe(0);
       expect(env.pressure.map((p) => p.state)).toEqual(['critical', 'condensing', 'stalled']);
+      fakeSize.path = '';
 
-      // Relieved, then short again with room for the copy: the next round converts the file.
-      free = 50 * GB;
-      env.worker.kick('start');
-      await env.tick(20_000);
-      free = GB / 2;
-      env.worker.kick('start');
-      await env.tick(20_000);
-      env.setNow(env.now() + 3_600_000);
-      env.worker.kick('start');
-      await env.tick(20_000);
-      expect(online.calls).toBe(2);
+      // Room for it, but it fails: tried once, not again within the day, even after a restart.
+      failing = true;
+      env.episode(long, { ts: NOW - 29 * DAY, extraction: 'skipped' });
+      await shortAgain();
+      expect(vacuums).toBe(1);
+      failing = false;
+      await env.restart();
+      env.episode(long, { ts: NOW - 28 * DAY, extraction: 'skipped' });
+      await shortAgain();
+      expect(vacuums).toBe(1);
+      expect(env.db.raw.pragma('auto_vacuum', { simple: true })).toBe(0);
+
+      // A day later it is tried again and converts the file.
+      env.setNow(env.now() + DAY);
+      env.episode(long, { ts: NOW - 27 * DAY, extraction: 'skipped' });
+      await shortAgain();
+      expect(vacuums).toBe(2);
       expect(env.db.raw.pragma('auto_vacuum', { simple: true })).toBe(2);
       // Still opens with its key and keeps its content.
       const content = env.store.getEpisode(id)!.content;
@@ -478,7 +612,7 @@ describe('memory worker', () => {
         env!.db.raw.prepare('UPDATE episodes SET importance = 0.9').run();
         return (obey as (r: typeof req) => ReturnType<typeof say>)(req);
       };
-      env = setup({ online: new FakeModel([raise]), freeDisk: async () => GB / 2 });
+      env = tight({ online: new FakeModel([raise]) });
       const id = env.episode(long, { ts: NOW - 30 * DAY, extraction: 'skipped' });
       env.worker.kick('start');
       await env.tick(20_000);
@@ -490,7 +624,7 @@ describe('memory worker', () => {
 
     it('abort_during_a_condense_is_not_a_refusal', async () => {
       const online = new FakeModel([blocking(), blocking(), blocking(), blocking()], { otherwise: obey });
-      const env = setup({ online, freeDisk: async () => GB / 2 });
+      const env = tight({ online });
       const id = env.episode(long, { ts: NOW - 30 * DAY, extraction: 'skipped' });
       env.worker.kick('start');
       await env.tick(20_000);

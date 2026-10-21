@@ -382,7 +382,7 @@ export async function generateWeekly(weekStart: string, deps: SummaryDeps): Prom
 /** Below this an episode is not condensed: there is nothing left to drop. */
 export const CONDENSE_FLOOR_CHARS = 400;
 /** Episodes this important (or pinned) are never condensed. */
-const CONDENSE_KEEP_IMPORTANCE = 0.7;
+export const CONDENSE_KEEP_IMPORTANCE = 0.7;
 
 /** Numbers and dates of a text (« 12 », « 2026 », « 12/03 »). */
 const numbers = (t: string) => new Set(t.match(/\d+(?:[/.:-]\d+)*/g) ?? []);
