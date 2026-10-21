@@ -359,6 +359,44 @@ pub fn logical_size(window: &WebviewWindow) -> Result<(f64, f64), String> {
 /// Étiquette de la fenêtre de l'orbe.
 pub const ORB_LABEL: &str = "orb";
 
+/// Unit-clamped direction from the orb's centre to the target's centre, y up; `(0, 0)` when the
+/// centres coincide. Far targets give a unit vector; closer than 320 pt, a shorter one.
+pub fn gaze_toward(orb: Rect, target: Rect) -> (f64, f64) {
+    let centre = |r: Rect| {
+        (
+            f64::from(r.x) + f64::from(r.width) / 2.0,
+            f64::from(r.y) + f64::from(r.height) / 2.0,
+        )
+    };
+    let (ox, oy) = centre(orb);
+    let (tx, ty) = centre(target);
+    let (dx, dy) = (tx - ox, oy - ty);
+    let d = dx.hypot(dy);
+    if d < 1.0 {
+        return (0.0, 0.0);
+    }
+    let k = (d / 320.0).min(1.0) / d;
+    (dx * k, dy * k)
+}
+
+/// Payload of `orb-gaze` (`null` when the card is gone).
+#[derive(Debug, Clone, Copy, PartialEq, serde::Serialize)]
+pub struct Gaze {
+    pub x: f64,
+    pub y: f64,
+}
+
+/// Tells the orb where Legba's bubble is (`None`: hidden), so its eyes look at the card.
+pub fn emit_gaze(app: &AppHandle, bubble: Option<&WebviewWindow>) {
+    use tauri::Emitter;
+    let gaze = bubble.and_then(|b| {
+        let orb = app.get_webview_window(ORB_LABEL)?;
+        let (x, y) = gaze_toward(logical_rect(&orb).ok()?, logical_rect(b).ok()?);
+        Some(Gaze { x, y })
+    });
+    let _ = app.emit_to(ORB_LABEL, "orb-gaze", gaze);
+}
+
 /// Indique si l'orbe a déjà été placée (et donc affichée) ; sert au filet de sécurité du démarrage.
 #[derive(Default)]
 pub struct OrbPlaced(AtomicBool);
@@ -440,6 +478,29 @@ mod tests {
         width: 1920,
         height: 1080,
     };
+
+    #[test]
+    fn gaze_points_at_bubble() {
+        let orb = orb_at(1700, 900);
+        // Bubble below-left of the orb.
+        let bubble = Rect {
+            x: 1300,
+            y: 1000,
+            width: 320,
+            height: 240,
+        };
+        let (x, y) = gaze_toward(orb, bubble);
+        assert!(x < 0.0 && y < 0.0, "{x} {y}");
+        assert!((x.hypot(y) - 1.0).abs() < 1e-9);
+        assert_eq!(gaze_toward(orb, orb), (0.0, 0.0));
+        // A close card gives a shorter look.
+        let near = Rect {
+            x: orb.x + 100,
+            ..orb
+        };
+        let (nx, ny) = gaze_toward(orb, near);
+        assert!(nx > 0.0 && nx < 1.0 && ny.abs() < 1e-9);
+    }
 
     #[test]
     fn keeps_position_inside_a_screen() {

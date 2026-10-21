@@ -172,6 +172,8 @@ const MAX_WORDS_PER_SECOND: f32 = 4.0;
 const PAUSE_FRAMES: usize = 8;
 /// Décroissance par trame du maximum tenu de l'écho prédit.
 const ECHO_HOLD: f32 = 0.7;
+/// Frames per [`VoiceEvent::Level`] (64 ms: about 16 per second).
+const LEVEL_FRAMES: u32 = 2;
 
 /// Pourquoi la voix est désactivée.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
@@ -219,6 +221,9 @@ pub enum VoiceEvent {
     /// « Fa, stop » entendu pendant qu'Ifa parlait : la lecture est coupée.
     StopRequested,
     Error(String),
+    /// Voice level 0..1 ([`EngineCfg::meter`]): the owner's microphone while listening, Ifa's
+    /// speech while speaking; one `0.0` when that ends.
+    Level(f32),
 }
 
 /// Réglages du moteur.
@@ -244,6 +249,8 @@ pub struct EngineCfg {
     pub follow_up_floor: f32,
     /// Inactivité après laquelle les modèles de transcription sont libérés.
     pub idle_unload: Duration,
+    /// Emits [`VoiceEvent::Level`] (the orb's living contour).
+    pub meter: bool,
 }
 
 impl Default for EngineCfg {
@@ -258,6 +265,7 @@ impl Default for EngineCfg {
             short_follow_up: Duration::from_secs(3),
             follow_up_floor: FOLLOW_UP_FLOOR,
             idle_unload: stt::DEFAULT_IDLE,
+            meter: false,
         }
     }
 }
@@ -496,6 +504,11 @@ fn send_dropping_oldest(
 }
 
 /// Énergie moyenne d'une trame.
+/// 0 at −55 dBFS, 1 at −15 dBFS (a voice near the microphone, or Ifa's speech).
+fn level(rms: f32) -> f32 {
+    ((20.0 * rms.max(1e-9).log10() + 55.0) / 40.0).clamp(0.0, 1.0)
+}
+
 fn energy(x: &[f32]) -> f32 {
     x.iter().map(|s| s * s).sum::<f32>() / x.len().max(1) as f32
 }
@@ -725,6 +738,11 @@ struct Core {
     wake_streaming: bool,
     housekeeping: Duration,
     next_housekeeping: Instant,
+    /// Level meter: frames and energy since the last [`VoiceEvent::Level`], and whether the
+    /// last one sent was above zero.
+    meter_frames: u32,
+    meter_energy: f32,
+    meter_on: bool,
 }
 
 impl Core {
@@ -774,6 +792,9 @@ impl Core {
             wake_streaming: false,
             housekeeping,
             next_housekeeping: Instant::now() + housekeeping,
+            meter_frames: 0,
+            meter_energy: 0.0,
+            meter_on: false,
         }
     }
 
@@ -1091,6 +1112,7 @@ impl Core {
         let mut reference = [0.0; FRAME];
         self.reference.pull(&mut reference, reference_start(at));
         let clean = self.aec.process(mic, &reference);
+        self.meter(&clean, &reference);
         if self.deaf() || self.print.is_none() {
             self.wake_streaming = false;
             return;
@@ -1173,6 +1195,35 @@ impl Core {
             self.set_state(VoiceState::Listening);
         } else if !open {
             self.settle();
+        }
+    }
+
+    /// Level of what the orb should follow: the cleaned microphone while listening, the played
+    /// speech while speaking; one zero when neither.
+    fn meter(&mut self, clean: &[f32], reference: &[f32]) {
+        if !self.cfg.meter {
+            return;
+        }
+        let source = match self.state {
+            Some(VoiceState::Listening | VoiceState::Verifying) => clean,
+            Some(VoiceState::Speaking) => reference,
+            _ => {
+                self.meter_frames = 0;
+                self.meter_energy = 0.0;
+                if std::mem::take(&mut self.meter_on) {
+                    self.emit(VoiceEvent::Level(0.0));
+                }
+                return;
+            }
+        };
+        self.meter_energy += energy(source);
+        self.meter_frames += 1;
+        if self.meter_frames >= LEVEL_FRAMES {
+            let rms = (self.meter_energy / self.meter_frames as f32).sqrt();
+            self.meter_frames = 0;
+            self.meter_energy = 0.0;
+            self.meter_on = true;
+            self.emit(VoiceEvent::Level(level(rms)));
         }
     }
 

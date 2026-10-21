@@ -7,6 +7,7 @@ pub mod approvals;
 pub mod brain;
 pub mod core_api;
 pub mod credentials;
+pub mod cursor;
 pub mod custom_providers;
 pub mod denied_apps;
 pub mod denied_sites;
@@ -156,6 +157,10 @@ fn check_settings_key(key: &str) -> Result<(), String> {
     }
     if key == voice::PTT_SHORTCUT_KEY {
         return Err("réglage réservé : utiliser voice_set_ptt_shortcut".into());
+    }
+    // The voice applies it at once.
+    if key == voice::EARCONS_KEY {
+        return Err("reserved setting: use voice_set_earcons".into());
     }
     // The tracker starts and stops with this setting.
     if key == activity::ENABLED_KEY {
@@ -770,6 +775,7 @@ pub fn run() {
             voice_cmd::register_default_shortcut(app.handle());
 
             app.manage(window::OrbPlaced::default());
+            app.manage(cursor::CursorFollow::default());
             window::show_orb_after(app.handle(), Duration::from_secs(3));
             Ok(())
         })
@@ -826,6 +832,7 @@ pub fn run() {
             screen_fill_answer,
             window::orb_place,
             window::orb_position,
+            cursor::orb_watch,
             voice_cmd::voice_status,
             voice_cmd::voice_enroll_start,
             voice_cmd::voice_enroll_finish,
@@ -833,6 +840,7 @@ pub fn run() {
             voice_cmd::voice_say,
             voice_cmd::voice_list_voices,
             voice_cmd::voice_set_voice,
+            voice_cmd::voice_set_earcons,
             voice_cmd::voice_retry_mic,
             voice_cmd::voice_set_ptt_shortcut,
             voice_cmd::voice_open_enroll,
@@ -915,6 +923,7 @@ mod tests {
         assert!(check_settings_key(DENIED_APPS_KEY).is_err());
         assert!(check_settings_key(agent::TEXT_SHORTCUT_KEY).is_err());
         assert!(check_settings_key(voice::PTT_SHORTCUT_KEY).is_err());
+        assert!(check_settings_key(voice::EARCONS_KEY).is_err());
         assert!(check_settings_key(activity::ENABLED_KEY).is_err());
         assert!(check_settings_key(memory_cmd::VIEW_UNLOCK_KEY).is_err());
         // Only `setup_complete` and the first-launch migration write it.
@@ -1083,6 +1092,7 @@ mod tests {
                         "settings_set",
                         "orb_place",
                         "orb_position",
+                        "orb_watch",
                         "settings_open",
                         "memory_open",
                     ],
@@ -1149,6 +1159,7 @@ mod tests {
                         "voice_status",
                         "voice_list_voices",
                         "voice_set_voice",
+                        "voice_set_earcons",
                         "voice_say",
                         "voice_retry_mic",
                         "voice_set_ptt_shortcut",

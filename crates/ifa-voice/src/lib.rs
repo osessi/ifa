@@ -3,6 +3,7 @@
 
 mod aec;
 pub mod calibration;
+mod earcon;
 pub mod engine;
 mod error;
 mod gate;
@@ -21,6 +22,7 @@ pub mod wake_verifier;
 
 pub use aec::{reference_start, EchoCanceller, AEC_REF_LEAD, AEC_TAIL_MS};
 pub use calibration::{calibrate, CalibrationError, CalibrationInput, Thresholds, VoiceProfile};
+pub use earcon::{earcon, Earcon, EARCON_MS, EARCON_PEAK};
 pub use engine::{
     DisabledReason, EngineCfg, EngineDeps, Playback, Playing, Reference, VoiceEngine, VoiceEvent,
     VoiceState,

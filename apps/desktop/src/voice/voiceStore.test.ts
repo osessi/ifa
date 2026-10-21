@@ -83,3 +83,10 @@ describe('createVoiceStore', () => {
     expect(seen).toHaveLength(1);
   });
 });
+
+describe('reduceVoice: level', () => {
+  it('a level event changes nothing in the view', () => {
+    const view = run([state('listening')]);
+    expect(reduceVoice(view, { kind: 'level', level: 0.6 })).toBe(view);
+  });
+});

@@ -9,8 +9,8 @@ use tauri_plugin_global_shortcut::{GlobalShortcutExt, Shortcut, ShortcutEvent, S
 
 use super::{
     enroll_window_title, greeting_text, parse_shortcut, voice_event_windows, Backend, Hooks,
-    VoiceHub, VoiceInfoDto, VoiceStatus, DEFAULT_PTT_SHORTCUT, ENROLL_WINDOW, GREETING_KEY,
-    PTT_SHORTCUT_KEY, SETTINGS_WINDOW, SETUP_WINDOW, TTS_VOICE_KEY,
+    VoiceHub, VoiceInfoDto, VoiceStatus, DEFAULT_PTT_SHORTCUT, EARCONS_KEY, ENROLL_WINDOW,
+    GREETING_KEY, PTT_SHORTCUT_KEY, SETTINGS_WINDOW, SETUP_WINDOW, TTS_VOICE_KEY,
 };
 use crate::agent::{cancel_running_turn, check_window};
 use crate::brain::{BrainStatus, Supervisor};
@@ -164,6 +164,12 @@ pub async fn apply_voice_settings(app: AppHandle) {
             log::warn!("voix enregistrée indisponible : {e}");
         }
     }
+    let earcons = supervisor
+        .call("settings.get", json!({ "key": EARCONS_KEY }))
+        .await
+        .ok()
+        .and_then(|r| r.get("value").and_then(Value::as_bool));
+    app.state::<VoiceHub>().set_earcons(earcons.unwrap_or(true));
     if let Some(text) = setting_str(&supervisor, PTT_SHORTCUT_KEY).await {
         if let Err(e) = register_off_main(&app, &text, false).await {
             log::warn!("raccourci enregistré invalide : {e}");
@@ -241,6 +247,23 @@ pub async fn voice_set_voice(
     hub.set_voice(&id)?;
     supervisor
         .call("settings.set", json!({ "key": TTS_VOICE_KEY, "value": id }))
+        .await
+        .map(|_| ())
+        .map_err(|e| e.to_string())
+}
+
+/// The two earcons on or off (Voice settings): applied at once and saved.
+#[tauri::command]
+pub async fn voice_set_earcons(
+    window: tauri::Window,
+    hub: State<'_, VoiceHub>,
+    supervisor: State<'_, Supervisor>,
+    on: bool,
+) -> Result<(), String> {
+    check_window(window.label(), &[SETTINGS_WINDOW])?;
+    hub.set_earcons(on);
+    supervisor
+        .call("settings.set", json!({ "key": EARCONS_KEY, "value": on }))
         .await
         .map(|_| ())
         .map_err(|e| e.to_string())

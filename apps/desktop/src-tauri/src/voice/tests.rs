@@ -727,6 +727,37 @@ fn stop_requested_reaches_the_stop_hook() {
     hub.shutdown();
 }
 
+/// The two earcons go through the speech output (the echo canceller's reference holds them):
+/// « Ifa » alone heard → Listen, « Fa, stop » → Stop; none once turned off.
+#[test]
+fn earcon_goes_through_speech_output() {
+    let backend = Fake::new(MicAuth::Authorized, true, true, Some(profile()));
+    let (hub, _seen) = hub(Arc::clone(&backend));
+    let plays = || backend.plays.load(Ordering::SeqCst);
+    hub.inner.on_event(VoiceEvent::AwaitingCommand);
+    assert_eq!(plays(), 1);
+    hub.inner.on_event(VoiceEvent::StopRequested);
+    assert_eq!(plays(), 2);
+    hub.inner.on_event(VoiceEvent::Rejected { score: 0.1 });
+    assert_eq!(plays(), 2);
+    hub.set_earcons(false);
+    hub.inner.on_event(VoiceEvent::AwaitingCommand);
+    hub.inner.on_event(VoiceEvent::StopRequested);
+    assert_eq!(plays(), 2);
+    hub.shutdown();
+}
+
+#[test]
+fn level_reaches_the_orb_only() {
+    let level = VoiceEventDto::from(&VoiceEvent::Level(0.5));
+    assert_eq!(level, VoiceEventDto::Level { level: 0.5 });
+    assert_eq!(voice_event_windows(&level), [ORB_WINDOW]);
+    assert_eq!(
+        serde_json::to_value(&level).unwrap(),
+        serde_json::json!({ "kind": "level", "level": 0.5 })
+    );
+}
+
 #[test]
 fn calibrated_thresholds_reach_the_engine() {
     let mut cfg = EngineCfg::default();

@@ -3175,3 +3175,66 @@ fn long_owner_push_to_talk_is_accepted() {
     );
     assert!(events.iter().any(is_utterance), "{events:?}");
 }
+
+fn is_level(e: &VoiceEvent) -> bool {
+    matches!(e, VoiceEvent::Level(_))
+}
+
+/// The orb's living contour follows the real voice: with `meter`, a level every two frames
+/// (≈ 16 per second) while listening, one zero when the listening ends, nothing at rest.
+#[test]
+fn level_events_follow_the_voice_at_a_capped_rate() {
+    let calls = Arc::new(Calls::default());
+    let events = Events::default();
+    let frames = wav_pcm("owner_ifa_cmd_1.wav").len() / FRAME;
+    let cfg = EngineCfg {
+        meter: true,
+        ..EngineCfg::default()
+    };
+    let engine = VoiceEngine::start(
+        cfg,
+        wav("owner_ifa_cmd_1.wav"),
+        fake_deps(Fakes::default(), &calls),
+        events.sink(),
+    );
+    assert!(events.wait_for(WAIT, is_utterance));
+    assert!(events.wait_for(WAIT, is_state(VoiceState::Idle)));
+    engine.shutdown();
+    let all = events.all();
+    let levels: Vec<f32> = all
+        .iter()
+        .filter_map(|e| match e {
+            VoiceEvent::Level(l) => Some(*l),
+            _ => None,
+        })
+        .collect();
+    assert!(levels.iter().all(|l| (0.0..=1.0).contains(l)), "{levels:?}");
+    assert!(levels.iter().any(|l| *l > 0.2), "{levels:?}");
+    assert!(
+        levels.len() <= frames / 2 + 1,
+        "{} levels for {frames} frames",
+        levels.len()
+    );
+    // Listening over: the last level is zero, and nothing follows the return to rest.
+    let first_listen = all
+        .iter()
+        .position(|e| *e == VoiceEvent::State(VoiceState::Listening))
+        .unwrap();
+    assert!(all[..first_listen].iter().all(|e| !is_level(e)));
+    assert_eq!(levels.last(), Some(&0.0));
+}
+
+#[test]
+fn no_level_events_without_meter() {
+    let calls = Arc::new(Calls::default());
+    let events = Events::default();
+    let engine = VoiceEngine::start(
+        EngineCfg::default(),
+        wav("owner_ifa_cmd_1.wav"),
+        fake_deps(Fakes::default(), &calls),
+        events.sink(),
+    );
+    assert!(events.wait_for(WAIT, is_utterance));
+    engine.shutdown();
+    assert_eq!(events.count(is_level), 0);
+}

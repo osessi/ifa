@@ -287,21 +287,27 @@ pub fn bubble_show(window: WebviewWindow, height: f64) -> Result<(), String> {
     check_window(window.label(), &[BUBBLE_LABEL])?;
     let size = (BUBBLE_WIDTH, bubble_height(height));
     if window.is_visible().unwrap_or(false) {
-        return window
+        window
             .set_size(tauri::LogicalSize::new(
                 f64::from(size.0),
                 f64::from(size.1),
             ))
-            .map_err(|e| e.to_string());
+            .map_err(|e| e.to_string())?;
+    } else {
+        anchor_next_to_orb(&window, size, BUBBLE_MAX_HEIGHT)?;
+        window.show().map_err(|e| e.to_string())?;
     }
-    anchor_next_to_orb(&window, size, BUBBLE_MAX_HEIGHT)?;
-    window.show().map_err(|e| e.to_string())
+    // The orb's eyes look at the card.
+    crate::window::emit_gaze(window.app_handle(), Some(&window));
+    Ok(())
 }
 
 #[tauri::command]
 pub fn bubble_hide(window: WebviewWindow) -> Result<(), String> {
     check_window(window.label(), &[BUBBLE_LABEL])?;
-    window.hide().map_err(|e| e.to_string())
+    window.hide().map_err(|e| e.to_string())?;
+    crate::window::emit_gaze(window.app_handle(), None);
+    Ok(())
 }
 
 /// Fenêtre des réglages, créée à la première ouverture (décrite dans `tauri.conf.json`).

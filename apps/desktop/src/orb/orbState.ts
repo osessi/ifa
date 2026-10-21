@@ -6,20 +6,19 @@ export type OrbState =
   | 'sleeping'
   | 'listening'
   | 'thinking'
+  /** Ifa looks something up in its memory (spec §12, the agumaga chain). */
+  | 'consulting'
   | 'acting'
   | 'confirming'
   | 'speaking'
   | 'error'
   | 'offline';
 
-/** States where the orb animates continuously; the others render on demand. */
-export const ANIMATED_STATES: ReadonlySet<OrbState> = new Set([
-  'listening',
-  'thinking',
-  'acting',
-  'confirming',
-  'speaking',
-]);
+/** Tools whose run shows the orb consulting (step 7's memory lookup). */
+export const CONSULT_TOOLS = ['memory_search'] as const;
+
+const consulting = (ui: AgentUiState) =>
+  ui.runningTool !== null && (CONSULT_TOOLS as readonly string[]).includes(ui.runningTool.tool);
 
 /** Derives the orb state from a brain status change. */
 export function orbStateFromBrain(status: BrainStatus, current: OrbState): OrbState {
@@ -48,10 +47,11 @@ export function orbStateFromAgent(ui: AgentUiState, current: OrbState): OrbState
   if (ui.screen.session !== 'off') return 'acting';
   switch (ui.phase) {
     case 'routing':
-    case 'thinking':
       return 'thinking';
+    case 'thinking':
+      return consulting(ui) ? 'consulting' : 'thinking';
     case 'acting':
-      return 'acting';
+      return consulting(ui) ? 'consulting' : 'acting';
     case 'confirming':
       return 'confirming';
     case 'error':

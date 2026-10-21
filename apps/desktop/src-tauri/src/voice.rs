@@ -39,8 +39,9 @@ use ifa_voice::calibration::{Thresholds, VoiceProfile};
 use ifa_voice::tts::{Synth, VoiceInfo, VoiceQuality};
 use ifa_voice::wake::EnrollWakeModels;
 use ifa_voice::{
-    AudioSource, DisabledReason, Embedder, EngineCfg, EngineDeps, Lang, ProbSource, Segment,
-    Transcriber, VoiceEngine, VoiceError, VoiceEvent, VoiceState, WakeDetector, WakeMatch, FRAME,
+    earcon, AudioSource, DisabledReason, Earcon, Embedder, EngineCfg, EngineDeps, Lang, Playback,
+    ProbSource, Segment, Transcriber, VoiceEngine, VoiceError, VoiceEvent, VoiceState,
+    WakeDetector, WakeMatch, FRAME,
 };
 use serde::Serialize;
 use serde_json::Value;
@@ -55,6 +56,8 @@ pub use texts::{enroll_window_title, greeting_text, reenroll_reason};
 pub const GREETING_KEY: &str = "voice.greeting";
 pub const PTT_SHORTCUT_KEY: &str = "voice.ptt_shortcut";
 pub const TTS_VOICE_KEY: &str = "voice.tts_voice_id";
+/// The two soft earcons (on by default).
+pub const EARCONS_KEY: &str = "voice.earcons";
 /// Raccourci pousser-pour-parler par défaut.
 /// Option+Maj+Espace : Option+Espace seul tape une espace insécable sur les claviers français.
 pub const DEFAULT_PTT_SHORTCUT: &str = "Alt+Shift+Space";
@@ -164,6 +167,10 @@ pub enum VoiceEventDto {
     Error {
         message: String,
     },
+    /// Voice level 0..1 for the orb's living contour.
+    Level {
+        level: f32,
+    },
 }
 
 impl From<&VoiceEvent> for VoiceEventDto {
@@ -184,6 +191,7 @@ impl From<&VoiceEvent> for VoiceEventDto {
             VoiceEvent::Error(message) => Self::Error {
                 message: message.clone(),
             },
+            VoiceEvent::Level(level) => Self::Level { level: *level },
         }
     }
 }
@@ -416,6 +424,8 @@ struct Inner {
     output: Arc<ResilientOutput>,
     prewarmed: AtomicBool,
     greeted: AtomicBool,
+    /// Setting `voice.earcons`.
+    earcons: AtomicBool,
     enroll_cfg: EnrollCfg,
     mic_retry: MicRetryCfg,
 }
@@ -471,6 +481,7 @@ impl VoiceHub {
             output,
             prewarmed: AtomicBool::new(false),
             greeted: AtomicBool::new(false),
+            earcons: AtomicBool::new(true),
             enroll_cfg,
             mic_retry,
         });
@@ -630,6 +641,11 @@ impl VoiceHub {
     }
 
     /// Change la voix de la synthèse (vide : voix par défaut). Effet immédiat.
+    /// Turns the two earcons on or off (setting `voice.earcons`).
+    pub fn set_earcons(&self, on: bool) {
+        self.inner.earcons.store(on, Ordering::Release);
+    }
+
     pub fn set_voice(&self, id: &str) -> Result<(), String> {
         if !id.is_empty() && !self.inner.backend.voices().iter().any(|v| v.id == id) {
             return Err("voix inconnue".into());
@@ -751,7 +767,10 @@ impl Inner {
             s.mic_retry_token += 1;
             (s.profile.clone(), s.profile_unreadable)
         };
-        let mut cfg = EngineCfg::default();
+        let mut cfg = EngineCfg {
+            meter: true,
+            ..EngineCfg::default()
+        };
         let (mut models, mut deaf) = match self.backend.models() {
             Ok(models) => (models, None),
             Err(e) => {
@@ -924,12 +943,24 @@ impl Inner {
                 lang: lang.clone(),
                 at: now_ms(),
             }),
-            VoiceEvent::StopRequested => (self.hooks.stop_requested)(),
+            VoiceEvent::StopRequested => {
+                (self.hooks.stop_requested)();
+                self.earcon(Earcon::Stop);
+            }
+            VoiceEvent::AwaitingCommand => self.earcon(Earcon::Listen),
             VoiceEvent::Error(message) => log::warn!("voix : {message}"),
             VoiceEvent::Rejected { score } => log::debug!("voix refusée (score {score:.2})"),
             _ => {}
         }
         (self.hooks.emit_voice)(dto);
+    }
+
+    /// Plays an earcon through the speech output, after what is queued (the speech is already
+    /// cut on a stop): the echo canceller's reference holds it, so it never wakes Ifa.
+    fn earcon(&self, kind: Earcon) {
+        if self.earcons.load(Ordering::Acquire) {
+            let _ = self.output.play(earcon(kind, ifa_voice::SAMPLE_RATE));
+        }
     }
 
     /// Ferme la session d'enrôlement (`id` : seulement celle-là) et relance la voix.

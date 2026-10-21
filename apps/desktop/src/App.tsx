@@ -6,7 +6,9 @@ import { getCurrentWindow } from '@tauri-apps/api/window';
 import { getCurrentWebviewWindow } from '@tauri-apps/api/webviewWindow';
 import type { BrainStatus, VoiceEvent } from '@ifa/protocol';
 import fr from './i18n/fr.json';
-import { Orb } from './orb/Orb';
+import { Orb, createOrbInput } from './orb/Orb';
+import { ORB_EYES_KEY, ORB_REST_KEY, eyesPref, lookToward, orbTier, restPref, type EyeStyle, type OrbTier, type RestPref } from './orb/look';
+import { useA11y } from './theme/theme';
 import { orbStateFromAgent, type OrbState } from './orb/orbState';
 import { scheduleErrorExpiry } from './agent/agentStore';
 import { useAgentUi } from './agent/useAgentUi';
@@ -15,6 +17,15 @@ import { INITIAL_VOICE_VIEW, createVoiceStore, orbStateWithVoice, type VoiceView
 const POSITION_KEY = 'orb.position';
 const SAVE_DEBOUNCE_MS = 300;
 const NOTICE_MS = 4000;
+/** A press with no window move within this delay was a click: happy eyes. */
+const CLICK_MS = 350;
+
+/** Answer of `orb_watch`: what the orb needs to pace itself. */
+interface OrbEnv {
+  following: boolean;
+  lowPower: boolean;
+  appleSilicon: boolean;
+}
 
 interface SavedPosition {
   x: number;
@@ -38,6 +49,12 @@ export function App() {
   const [state, setState] = useState<OrbState>('offline');
   const [voice, setVoice] = useState<VoiceView>(INITIAL_VOICE_VIEW);
   const dragged = useRef(false);
+  const moved = useRef(false);
+  const input = useRef(createOrbInput()).current;
+  const { reduceMotion } = useA11y();
+  const [eyes, setEyes] = useState<EyeStyle>('almond');
+  const [rest, setRest] = useState<RestPref>('breathe');
+  const [env, setEnv] = useState<OrbEnv | null>(null);
   // A short notice on the orb (a refused memory unlock): error look and tooltip for a few seconds.
   const [notice, setNotice] = useState<string | null>(null);
   useEffect(() => {
@@ -56,11 +73,63 @@ export function App() {
   useEffect(() => {
     const store = createVoiceStore();
     const unsubscribe = store.subscribe(setVoice);
-    const unlisten = getCurrentWebviewWindow().listen<VoiceEvent>('voice-event', (e) => store.dispatch(e.payload));
+    const unlisten = getCurrentWebviewWindow().listen<VoiceEvent>('voice-event', (e) => {
+      if (e.payload.kind === 'level') {
+        input.level = e.payload.level;
+        input.levelAt = performance.now();
+        input.wake();
+      } else store.dispatch(e.payload);
+    });
     return () => {
       unsubscribe();
       void unlisten.then((f) => f());
     };
+  }, [input]);
+
+  // The eyes follow the cursor anywhere on screen (core events, ≤ 30 per second while it moves)
+  // and look toward Legba's card while it is shown.
+  useEffect(() => {
+    const win = getCurrentWebviewWindow();
+    const cursor = win.listen<{ dx: number; dy: number }>('orb-cursor', (e) => {
+      input.cursor = lookToward(e.payload.dx, e.payload.dy);
+      input.wake();
+    });
+    const gaze = win.listen<{ x: number; y: number } | null>('orb-gaze', (e) => {
+      input.gaze = e.payload ? [e.payload.x, e.payload.y] : null;
+      input.wake();
+    });
+    return () => {
+      for (const u of [cursor, gaze]) void u.then((f) => f());
+    };
+  }, [input]);
+
+  // Cursor following only while the orb is visible and motion is welcome; the answer also tells
+  // the quality tier and the low-power mode (then the orb stays still at rest).
+  useEffect(() => {
+    const watch = () =>
+      void invoke<OrbEnv>('orb_watch', { follow: !document.hidden && !reduceMotion })
+        .then(setEnv)
+        .catch(() => undefined);
+    watch();
+    document.addEventListener('visibilitychange', watch);
+    return () => document.removeEventListener('visibilitychange', watch);
+  }, [reduceMotion]);
+
+  // Eye style and rest motion (Apparence settings), once the brain answers.
+  useEffect(() => {
+    const read = () => {
+      void invoke<unknown>('settings_get', { key: ORB_EYES_KEY })
+        .then((v) => setEyes(eyesPref(v)))
+        .catch(() => undefined);
+      void invoke<unknown>('settings_get', { key: ORB_REST_KEY })
+        .then((v) => setRest(restPref(v)))
+        .catch(() => undefined);
+    };
+    read();
+    const unlisten = listen<BrainStatus>('brain-status', (e) => {
+      if (e.payload.kind === 'ready') read();
+    });
+    return () => void unlisten.then((f) => f());
   }, []);
 
   // Restore the saved position. Until the brain answers, the orb shows at the default spot.
@@ -104,6 +173,7 @@ export function App() {
     let timer: number | undefined;
     const win = getCurrentWindow();
     const unlisten = win.onMoved(() => {
+      moved.current = true;
       if (!dragged.current) return;
       window.clearTimeout(timer);
       timer = window.setTimeout(async () => {
@@ -124,8 +194,15 @@ export function App() {
 
   const onDragStart = useCallback(() => {
     dragged.current = true;
+    moved.current = false;
     void getCurrentWindow().startDragging();
-  }, []);
+    // The press did not move the window: it was a click, the orb is happy.
+    window.setTimeout(() => {
+      if (moved.current) return;
+      input.happyAt = performance.now();
+      input.wake();
+    }, CLICK_MS);
+  }, [input]);
 
   // Right click: native menu « Réglages… » / « Ma mémoire… » (built once).
   const menu = useRef<Promise<Menu> | null>(null);
@@ -150,6 +227,7 @@ export function App() {
   }, []);
 
   const shown = notice ? 'error' : orbStateWithVoice(state, voice.orb);
+  const tier: OrbTier = orbTier(env?.appleSilicon ?? false);
   return (
     <Orb
       state={shown}
@@ -157,6 +235,10 @@ export function App() {
       hint={fr.orb.hint}
       onDragStart={onDragStart}
       onContextMenu={onOpenMenu}
+      input={input}
+      eyes={eyes}
+      rest={env?.lowPower ? 'still' : rest}
+      tier={tier}
     />
   );
 }

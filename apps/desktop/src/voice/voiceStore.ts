@@ -44,6 +44,8 @@ export function reduceVoice(view: VoiceView, event: VoiceEvent): VoiceView {
     case 'awaitingCommand':
     case 'stopRequested':
     case 'error':
+    // The level goes straight to the orb's render loop, never through React state.
+    case 'level':
       return view;
   }
 }

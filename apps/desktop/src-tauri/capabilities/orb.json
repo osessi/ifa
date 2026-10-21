@@ -17,6 +17,7 @@
     "allow-settings-set",
     "allow-orb-place",
     "allow-orb-position",
+    "allow-orb-watch",
     "allow-settings-open",
     "allow-memory-open"
   ]

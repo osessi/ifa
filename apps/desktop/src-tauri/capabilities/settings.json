@@ -39,6 +39,7 @@
     "allow-voice-status",
     "allow-voice-list-voices",
     "allow-voice-set-voice",
+    "allow-voice-set-earcons",
     "allow-voice-say",
     "allow-voice-retry-mic",
     "allow-voice-set-ptt-shortcut",
