@@ -49,7 +49,7 @@ export function screenSystemPromptFr(untrustedRules: string): string {
     'À chaque étape tu reçois l’arbre d’accessibilité de la fenêtre au premier plan et une capture d’écran. ' +
       'Réponds toujours par un seul appel de l’outil screen_step : une action à la fois.',
     'Préfère les éléments numérotés de l’arbre (cible `element`) ; une cible `point` est en pixels de la capture. ' +
-      '`@x,y,w,h` après un élément : sa position en pixels de la capture.',
+      '`[id @x,y,w,h]` en tête d’un élément : sa position en pixels de la capture (seule position fiable).',
     SCREEN_IMAGE_UNTRUSTED_FR,
     'Ne tape jamais de mot de passe : utilise use_credential. Pour un code reçu par SMS ou e-mail : ask_user_fill.',
     'Déclare honnêtement l’intention : submit, send, delete ou buy pour toute action qui valide, envoie, supprime ou paie.',

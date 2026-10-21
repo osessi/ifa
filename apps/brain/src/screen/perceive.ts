@@ -29,9 +29,14 @@ function pixelFrame(f: AxNode['frame'], image: ObservedImage | null): string {
   return cx >= 0 && cy >= 0 && cx < image.width && cy < image.height ? ` @${x},${y},${w},${h}` : '';
 }
 
+/** Screen text as a JSON string: a quote in a label can't close it and fake a position. */
+const quoted = (s: string) => JSON.stringify(oneLine(s));
+
+/** `[id @x,y,w,h] role "label" = "value"`: the trusted id and frame come first, before any screen text. */
 function nodeLine(n: AxNode, image: ObservedImage | null): string {
-  const value = n.secure ? ' = «secret»' : n.masked ? ' = «masqué»' : n.value ? ` = "${oneLine(n.value)}"` : '';
-  return `[${n.id}] ${n.role} "${oneLine(n.label)}"${pixelFrame(n.frame, image)}${value}`;
+  const value = n.secure ? ' = «secret»' : n.masked ? ' = «masqué»' : n.value ? ` = ${quoted(n.value)}` : '';
+  const role = /^[A-Za-z]+$/.test(n.role) ? n.role : quoted(n.role);
+  return `[${n.id}${pixelFrame(n.frame, image)}] ${role} ${quoted(n.label)}${value}`;
 }
 
 /**
