@@ -33,6 +33,21 @@ export interface ToolRegistry {
 
 export const TOOL_NAME_RE = /^[a-z][a-z0-9_]{0,63}$/;
 
+/** Names of every registered tool, known without building the registry (memory extraction looks for them). */
+export const TOOL_NAMES: readonly string[] = [
+  'apps_open',
+  'files_move',
+  'files_open',
+  'files_reveal',
+  'files_search',
+  'files_trash',
+  'media_control',
+  'music_play',
+  'system_volume',
+  'time_now',
+  'weather_get',
+];
+
 /** Outils de l'étape 3. Aucun n'atteint l'OS ni le réseau autrement que par `deps`. */
 export function createRegistry(deps: ToolDeps): ToolRegistry {
   const tools: AnyToolSpec[] = [
@@ -52,6 +67,7 @@ export function createRegistry(deps: ToolDeps): ToolRegistry {
   for (const tool of tools) {
     if (!TOOL_NAME_RE.test(tool.name)) throw new Error(`nom d'outil invalide : ${tool.name}`);
     if (byName.has(tool.name)) throw new Error(`outil en double : ${tool.name}`);
+    if (!TOOL_NAMES.includes(tool.name)) throw new Error(`tool missing from TOOL_NAMES: ${tool.name}`);
     byName.set(tool.name, tool);
   }
   const schemas = tools.map((tool) => {

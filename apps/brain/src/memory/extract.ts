@@ -2,13 +2,16 @@ import type { EntityKind } from '@ifa/protocol';
 import { appendAudit } from '../audit/log.js';
 import type { Db } from '../db/open.js';
 import { detectSuspicious } from '../legba/suspicious.js';
+import type { TaintFlags } from '../legba/untrusted.js';
 import { log } from '../log.js';
+import { redact } from '../log/redact.js';
 import type { CompleteResult, ModelProvider } from '../models/types.js';
 import { recordUsage } from '../models/usage.js';
+import { TOOL_NAMES } from '../tools/registry.js';
 import { localDayStart } from './dates.js';
 import { resolveEntity } from './entities.js';
-import { chooseMemoryModel, type MemoryModelEnv } from './models.js';
-import { cleanText, normName } from './normalize.js';
+import { chooseMemoryModel, type MemoryModel, type MemoryModelEnv } from './models.js';
+import { cleanText, normName, normPredicate } from './normalize.js';
 import { EXTRACTION_SCHEMA, EXTRACTION_SYSTEM_PROMPT, SAVE_MEMORY_TOOL, extractionMessage, type ExtractionOutput } from './prompts.js';
 import type { MemoryStore } from './store.js';
 
@@ -37,26 +40,112 @@ const BACKOFF_MIN = [2, 8] as const;
 const CONFIDENCE_CAP = { tainted: 0.6, local: 0.8 } as const;
 const MIN_DATE = [1900, 1, 1] as const;
 
+/**
+ * The only facts about the user that untrusted content may state: who the user knows and is related to.
+ * Anything else about `self` (preferences, habits, « always … », where to send things, even where they
+ * live or work) is a rule or a claim about the owner that untrusted text must never write. When in doubt, drop.
+ */
+const TAINTED_SELF_PREDICATES: ReadonlySet<string> = new Set([
+  'knows',
+  'friend_of',
+  'colleague_of',
+  'works_with',
+  'met',
+  'parent_of',
+  'child_of',
+  'sibling_of',
+  'married_to',
+  'partner_of',
+]);
+
 const none = (state: ExtractResult['state']): ExtractResult => ({ state, entities: 0, facts: 0, dropped: 0 });
 
-type Fact = ExtractionOutput['facts'][number];
+type Fact = ExtractionOutput['facts'][number] & { from: number | null; to: number | null };
 interface Entity {
   name: string;
   kind: EntityKind;
   aliases: string[];
 }
 
+/** Text that looks like an injection, or that holds a secret `redact` recognises. */
+const unsafe = (...texts: (string | undefined)[]) =>
+  texts.some((t) => t !== undefined && (detectSuspicious(t, TOOL_NAMES).length > 0 || redact(t) !== t));
+
+/** Items of a valid output that may be written for an episode with these flags. Pure. */
+function screen(
+  out: ExtractionOutput,
+  flags: TaintFlags,
+  ctx: { online: boolean; now: number; timeZone: string },
+): { entities: Map<string, Entity>; facts: Fact[]; title: string; dropped: number; suspicious: number } {
+  let dropped = 0;
+  let suspicious = 0;
+
+  const entities = new Map<string, Entity>();
+  for (const e of out.entities) {
+    const name = cleanText(e.name, 120);
+    if (unsafe(e.name, ...(e.aliases ?? []))) suspicious++;
+    else if (normName(name) && e.ref !== 'self' && !entities.has(e.ref)) {
+      entities.set(e.ref, { name, kind: e.kind, aliases: (e.aliases ?? []).map((a) => cleanText(a, 120)).filter(Boolean) });
+      continue;
+    }
+    dropped++;
+  }
+
+  const minT = localDayStart(...MIN_DATE, ctx.timeZone)!;
+  const maxT = new Date(ctx.now).setUTCFullYear(new Date(ctx.now).getUTCFullYear() + 10);
+  /** `null`: no date; `undefined`: invalid. */
+  const day = (s: string | undefined): number | null | undefined => {
+    if (s === undefined) return null;
+    const m = /^(\d{4})-(\d{2})-(\d{2})$/.exec(s);
+    const t = m ? localDayStart(+m[1]!, +m[2]!, +m[3]!, ctx.timeZone) : null;
+    return t !== null && t >= minT && t <= maxT ? t : undefined;
+  };
+  const known = (r: string | undefined) => r === 'self' || (r !== undefined && entities.has(r));
+  const cap = Math.min(flags.tainted ? CONFIDENCE_CAP.tainted : 1, ctx.online ? 1 : CONFIDENCE_CAP.local);
+
+  const facts: Fact[] = [];
+  for (const f of out.facts) {
+    if (unsafe(f.predicate, f.value, f.statement)) {
+      suspicious++;
+      dropped++;
+      continue;
+    }
+    const from = day(f.validFrom);
+    const to = day(f.validTo);
+    const ok =
+      // Untrusted content never teaches Ifa how to behave, nor what the owner is or wants.
+      !(flags.tainted && (f.level === 'procedural' || (f.subject === 'self' && !TAINTED_SELF_PREDICATES.has(normPredicate(f.predicate))))) &&
+      known(f.subject) &&
+      (f.object === undefined) !== (f.value === undefined) &&
+      (f.object === undefined || known(f.object)) &&
+      from !== undefined &&
+      to !== undefined &&
+      (from === null || to === null || from <= to) &&
+      cleanText(f.statement, 300) !== '' &&
+      (f.value === undefined || cleanText(f.value, 300) !== '');
+    if (ok) facts.push({ ...f, from, to, confidence: Math.min(f.confidence, cap) });
+    else dropped++;
+  }
+
+  let title = cleanText(out.title, 120);
+  if (unsafe(out.title)) {
+    title = '';
+    suspicious++;
+    dropped++;
+  }
+  return { entities, facts, title, dropped, suspicious };
+}
+
 /**
  * Episode → entities, mentions and dated facts, through one forced `save_memory` call. Local-only episodes
  * (or `mode = 'local'`) only reach an offline model, else they wait (`waiting_local`). The output must fit
- * `EXTRACTION_SCHEMA` whole; then each item is checked and dropped alone if it is invalid or suspicious.
- * Everything is written in one transaction with the episode's flags.
+ * `EXTRACTION_SCHEMA` whole; then each item is checked and dropped alone if it is invalid, suspicious or
+ * holds a secret. Everything is written in one transaction with the episode's current flags.
  */
 export async function extractEpisode(id: string, deps: ExtractDeps): Promise<ExtractResult> {
   const { db, store, env, signal, now, timeZone } = deps;
   const ep = store.getEpisode(id);
   if (!ep || ep.forgetAt !== null) throw new Error('extractEpisode: unknown or forgotten episode');
-  const flags = { localOnly: ep.localOnly, tainted: ep.tainted };
 
   const retryLater = (): ExtractResult => {
     const attempt = ep.extractionAttempts + 1;
@@ -68,7 +157,15 @@ export async function extractEpisode(id: string, deps: ExtractDeps): Promise<Ext
     return none('retry');
   };
 
-  const model = await chooseMemoryModel(flags, env);
+  let model: MemoryModel | null;
+  try {
+    model = await chooseMemoryModel({ localOnly: ep.localOnly }, env);
+  } catch (e) {
+    // Routing refused (an online client offered for local-only content) or the router failed: wait, send nothing.
+    log.warn('memory extraction routing refused:', e instanceof Error ? e.name : 'error');
+    appendAudit(db, { actor: 'legba', action: 'memory.extract.routing_refused', payload: { episodeId: id } });
+    model = null;
+  }
   if (!model) {
     store.setExtraction(id, 'waiting_local');
     return none('waiting_local');
@@ -112,76 +209,24 @@ export async function extractEpisode(id: string, deps: ExtractDeps): Promise<Ext
   if (!parsed?.success) return retryLater();
   const out = parsed.data;
 
-  let dropped = 0;
-  let suspicious = 0;
-  const isSuspicious = (...texts: (string | undefined)[]) => texts.some((t) => t !== undefined && detectSuspicious(t).length > 0);
-
-  const entities = new Map<string, Entity>();
-  for (const e of out.entities) {
-    const name = cleanText(e.name, 120);
-    if (isSuspicious(e.name, ...(e.aliases ?? []))) suspicious++;
-    else if (normName(name) && e.ref !== 'self' && !entities.has(e.ref)) {
-      entities.set(e.ref, { name, kind: e.kind, aliases: (e.aliases ?? []).map((a) => cleanText(a, 120)).filter(Boolean) });
-      continue;
-    }
-    dropped++;
-  }
-
-  const minT = localDayStart(...MIN_DATE, timeZone)!;
-  const maxT = new Date(now()).setUTCFullYear(new Date(now()).getUTCFullYear() + 10);
-  /** `null`: no date; `undefined`: invalid. */
-  const day = (s: string | undefined): number | null | undefined => {
-    if (s === undefined) return null;
-    const m = /^(\d{4})-(\d{2})-(\d{2})$/.exec(s);
-    const t = m ? localDayStart(+m[1]!, +m[2]!, +m[3]!, timeZone) : null;
-    return t !== null && t >= minT && t <= maxT ? t : undefined;
-  };
-  const known = (r: string | undefined) => r === 'self' || (r !== undefined && entities.has(r));
-  const cap = Math.min(flags.tainted ? CONFIDENCE_CAP.tainted : 1, client.online ? 1 : CONFIDENCE_CAP.local);
-
-  const facts: (Fact & { from: number | null; to: number | null })[] = [];
-  for (const f of out.facts) {
-    if (isSuspicious(f.predicate, f.value, f.statement)) {
-      suspicious++;
-      dropped++;
-      continue;
-    }
-    const from = day(f.validFrom);
-    const to = day(f.validTo);
-    const ok =
-      // Untrusted content never teaches Ifa how to behave.
-      !(f.level === 'procedural' && flags.tainted) &&
-      known(f.subject) &&
-      (f.object === undefined) !== (f.value === undefined) &&
-      (f.object === undefined || known(f.object)) &&
-      from !== undefined &&
-      to !== undefined &&
-      (from === null || to === null || from <= to) &&
-      cleanText(f.statement, 300) !== '' &&
-      (f.value === undefined || cleanText(f.value, 300) !== '');
-    if (ok) facts.push({ ...f, from, to, confidence: Math.min(f.confidence, cap) });
-    else dropped++;
-  }
-  const titleOk = !isSuspicious(out.title);
-  const title = titleOk ? cleanText(out.title, 120) : '';
-  if (!titleOk) {
-    suspicious++;
-    dropped++;
-  }
-
   const extractor = `${client.online ? 'online' : 'local'}:${client.modelId}`;
-  const written = db.raw.transaction(() => {
+  const write = db.raw.transaction(() => {
+    const live = db.raw
+      .prepare('SELECT forget_at AS forgetAt, local_only AS localOnly, tainted, importance, pinned FROM episodes WHERE id = ?')
+      .get(id) as { forgetAt: number | null; localOnly: number; tainted: number; importance: number; pinned: number } | undefined;
     // Forgotten while the model was working: write nothing (an undo puts it back in the queue).
-    const live = db.raw.prepare('SELECT forget_at AS forgetAt FROM episodes WHERE id = ?').get(id) as
-      | { forgetAt: number | null }
-      | undefined;
     if (!live || live.forgetAt !== null) return null;
+    // Flags may have hardened during the call: screen with the current ones.
+    const flags: TaintFlags = { localOnly: ep.localOnly || live.localOnly === 1, tainted: ep.tainted || live.tainted === 1 };
+    const s = screen(out, flags, { online: client.online, now: now(), timeZone });
+
     const ids = new Map<string, string>();
-    for (const [ref, e] of entities) ids.set(ref, resolveEntity(store, { ...e, ...flags, at: ep.ts }).id);
+    for (const [ref, e] of s.entities) ids.set(ref, resolveEntity(store, { ...e, ...flags, at: ep.ts }).id);
     store.addMentions(id, [...ids.values()], ep.ts);
     const idOf = (r: string) => (r === 'self' ? store.ensureSelf() : ids.get(r)!);
-    let count = 0;
-    for (const f of facts) {
+    let facts = 0;
+    let dropped = s.dropped;
+    for (const f of s.facts) {
       const subjectId = idOf(f.subject);
       const objectEntityId = f.object === undefined ? null : idOf(f.object);
       if (objectEntityId === subjectId) {
@@ -204,23 +249,29 @@ export async function extractEpisode(id: string, deps: ExtractDeps): Promise<Ext
         extractor,
         episodeId: id,
       });
-      count++;
+      facts++;
     }
     // Conversation titles are provisional (the start of the user's words, Task 11); others were chosen.
-    if (ep.source === 'conversation' && title) {
-      db.raw.prepare('UPDATE episodes SET title = ? WHERE id = ?').run(title, id);
-      store.indexDoc('episode', id, `${title}\n${ep.content}`, ep.ts, flags);
+    if (ep.source === 'conversation' && s.title) {
+      db.raw.prepare('UPDATE episodes SET title = ? WHERE id = ?').run(s.title, id);
+      store.indexDoc('episode', id, `${s.title}\n${ep.content}`, ep.ts, flags);
+    }
+    // The model may only raise a clean episode's importance, and never over a value the user set (pinned,
+    // or changed since the episode was read). shortcut: a hand edit made before extraction started looks
+    // like the captured value; Task 17 must lock it (carried).
+    if (!flags.tainted && live.pinned === 0 && live.importance === ep.importance && out.importance > live.importance) {
+      db.raw.prepare('UPDATE episodes SET importance = ? WHERE id = ?').run(out.importance, id);
     }
     store.setExtraction(id, 'done');
-    if (suspicious > 0) {
-      appendAudit(db, { actor: 'legba', action: 'memory.extract.suspicious', payload: { episodeId: id, dropped: suspicious } });
+    if (s.suspicious > 0) {
+      appendAudit(db, { actor: 'legba', action: 'memory.extract.suspicious', payload: { episodeId: id, dropped: s.suspicious } });
     }
-    return { entities: new Set(ids.values()).size, facts: count };
+    return { entities: new Set(ids.values()).size, facts, dropped };
   });
 
   try {
-    const r = written();
-    return r ? { state: 'done', ...r, dropped } : none('retry');
+    const r = write();
+    return r ? { state: 'done', ...r } : none('retry');
   } catch (e) {
     log.warn('memory extraction not written:', e instanceof Error ? e.name : 'error');
     return retryLater();
