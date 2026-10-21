@@ -114,18 +114,143 @@ fn relative(path: &Path, base: &Path) -> String {
         .replace('\\', "/")
 }
 
-/// Source sans commentaires `//` (remplacés par des blancs : positions
-/// conservées). Les API à invite, elles, sont cherchées sans ce filtre.
+/// Lexical class of one byte of Rust source.
+#[derive(Clone, Copy, PartialEq, Eq, Debug)]
+enum Lex {
+    Code,
+    Literal,
+    Comment,
+}
+
+/// Minimal Rust lexer, byte by byte: `//` and (nested) `/* */` comments,
+/// `"…"`, `b"…"`, `c"…"` strings with escapes, raw strings `r#"…"#` (and
+/// `br`, `cr`), char literals `'x'`, `'\n'`, `b'x'`, told apart from
+/// lifetimes `'a`. A literal's delimiters belong to the literal.
+fn lex(text: &str) -> Vec<Lex> {
+    let b = text.as_bytes();
+    let n = b.len();
+    let mut kinds = vec![Lex::Code; n];
+    let mut i = 0;
+    let ident_before = |i: usize| i > 0 && is_ident_byte(b[i - 1]);
+    while i < n {
+        let start = i;
+        let kind;
+        if b[i..].starts_with(b"//") {
+            i += text[i..].find('\n').unwrap_or(n - i);
+            kind = Lex::Comment;
+        } else if b[i..].starts_with(b"/*") {
+            let mut depth = 0usize;
+            while i < n {
+                if b[i..].starts_with(b"/*") {
+                    depth += 1;
+                    i += 2;
+                } else if b[i..].starts_with(b"*/") {
+                    depth -= 1;
+                    i += 2;
+                    if depth == 0 {
+                        break;
+                    }
+                } else {
+                    i += 1;
+                }
+            }
+            kind = Lex::Comment;
+        } else if let Some(len) = (!ident_before(i))
+            .then(|| raw_string_len(&b[i..]))
+            .flatten()
+        {
+            i += len;
+            kind = Lex::Literal;
+        } else if b[i] == b'"'
+            || (!ident_before(i) && matches!(b[i], b'b' | b'c') && b.get(i + 1) == Some(&b'"'))
+        {
+            i += if b[i] == b'"' { 1 } else { 2 };
+            while i < n && b[i] != b'"' {
+                i += if b[i] == b'\\' { 2 } else { 1 };
+            }
+            i = (i + 1).min(n);
+            kind = Lex::Literal;
+        } else if b[i] == b'\''
+            || (!ident_before(i) && b[i] == b'b' && b.get(i + 1) == Some(&b'\''))
+        {
+            let quote = if b[i] == b'\'' { i } else { i + 1 };
+            match char_literal_len(&text[quote..]) {
+                Some(len) => {
+                    i = quote + len;
+                    kind = Lex::Literal;
+                }
+                None => {
+                    // Lifetime or label: plain code.
+                    i = quote + 1;
+                    kind = Lex::Code;
+                }
+            }
+        } else {
+            i += 1;
+            kind = Lex::Code;
+        }
+        let end = i.min(n);
+        kinds[start..end].fill(kind);
+        i = end;
+    }
+    kinds
+}
+
+/// Length of the raw string (`r"…"`, `r#"…"#`, `br…`, `cr…`) at the start of
+/// `rest`, or `None` (a raw identifier `r#name` is not one).
+fn raw_string_len(rest: &[u8]) -> Option<usize> {
+    let mut i = match rest {
+        [b'b' | b'c', b'r', ..] => 2,
+        [b'r', ..] => 1,
+        _ => return None,
+    };
+    let hashes = rest[i..].iter().take_while(|&&c| c == b'#').count();
+    i += hashes;
+    if rest.get(i) != Some(&b'"') {
+        return None;
+    }
+    i += 1;
+    let mut close = vec![b'"'];
+    close.extend(std::iter::repeat_n(b'#', hashes));
+    while i < rest.len() {
+        if rest[i..].starts_with(&close) {
+            return Some(i + close.len());
+        }
+        i += 1;
+    }
+    Some(rest.len())
+}
+
+/// Length of the char literal starting with `'` at the start of `rest`
+/// (`'x'`, `'\''`, `'\u{7FFF}'`…), or `None` for a lifetime.
+fn char_literal_len(rest: &str) -> Option<usize> {
+    let mut chars = rest.char_indices().skip(1);
+    let (_, first) = chars.next()?;
+    if first == '\\' {
+        let close = rest.get(3..)?.find('\'')? + 3;
+        // Short escape or `\u{…}`: never spans a newline.
+        return (!rest[..close].contains('\n')).then_some(close + 1);
+    }
+    let (j, second) = chars.next()?;
+    (second == '\'' && first != '\'').then_some(j + 1)
+}
+
+/// `text` with every byte of class `blank` turned into a space (newlines
+/// kept): offsets and lines unchanged, still valid UTF-8.
+fn blank_out(text: &str, blank: Lex) -> String {
+    let kinds = lex(text);
+    let bytes: Vec<u8> = text
+        .bytes()
+        .zip(&kinds)
+        .map(|(c, k)| if *k == blank && c != b'\n' { b' ' } else { c })
+        .collect();
+    String::from_utf8(bytes).unwrap()
+}
+
+/// Source with comments (`//`, `/* */`) blanked out (offsets kept) and
+/// literals intact. Prompting APIs are searched without this filter.
 fn code_only(path: &Path) -> String {
-    fs::read_to_string(path)
-        .unwrap()
-        .lines()
-        .map(|line| match line.find("//") {
-            Some(i) => format!("{}{}", &line[..i], " ".repeat(line.len() - i)),
-            None => line.to_string(),
-        })
-        .collect::<Vec<_>>()
-        .join("\n")
+    blank_out(&fs::read_to_string(path).unwrap(), Lex::Comment)
 }
 
 fn is_ident_byte(b: u8) -> bool {
@@ -167,23 +292,35 @@ fn factory_names() -> Vec<String> {
     names
 }
 
-/// Corps de la fonction qui commence à `start`, accolades comprises.
+/// Body of the item starting at `start`, braces included. Braces inside
+/// literals and comments do not count.
 fn body_at(text: &str, start: usize) -> std::ops::Range<usize> {
-    let open = start + text[start..].find('{').unwrap();
+    body_at_lexed(text, &lex(text), start)
+}
+
+/// [`body_at`] with the lexical classes of `text` already computed.
+fn body_at_lexed(text: &str, kinds: &[Lex], start: usize) -> std::ops::Range<usize> {
+    let code = |i: usize| kinds[i] == Lex::Code;
+    let open = (start..text.len())
+        .find(|&i| code(i) && text.as_bytes()[i] == b'{')
+        .expect("no body");
     let mut depth = 0usize;
-    for (i, c) in text[open..].char_indices() {
+    for (i, c) in text.bytes().enumerate().skip(open) {
+        if !code(i) {
+            continue;
+        }
         match c {
-            '{' => depth += 1,
-            '}' => {
+            b'{' => depth += 1,
+            b'}' => {
                 depth -= 1;
                 if depth == 0 {
-                    return start..open + i + 1;
+                    return start..i + 1;
                 }
             }
             _ => {}
         }
     }
-    panic!("accolades déséquilibrées");
+    panic!("unbalanced braces");
 }
 
 /// Plages des corps des fonctions `default_*` de `src/lib.rs`.
@@ -200,6 +337,7 @@ fn factory_bodies(lib: &str) -> Vec<std::ops::Range<usize>> {
 /// jusqu'à sa fin ; après un attribut interne (`#![cfg(test)]`), tout le reste
 /// du fichier.
 fn test_regions(text: &str) -> Vec<&str> {
+    let kinds = lex(text);
     attribute_blocks(text)
         .into_iter()
         .filter(|b| b.attrs.iter().any(|a| is_test_any(a)))
@@ -211,9 +349,11 @@ fn test_regions(text: &str) -> Vec<&str> {
                 return &text[b.start..];
             }
             let after = b.end;
-            match text[after..].find(['{', ';']) {
-                Some(j) if text.as_bytes()[after + j] == b'{' => &text[body_at(text, after)],
-                Some(j) => &text[after..after + j],
+            let next = (after..text.len())
+                .find(|&i| kinds[i] == Lex::Code && matches!(text.as_bytes()[i], b'{' | b';'));
+            match next {
+                Some(j) if text.as_bytes()[j] == b'{' => &text[body_at_lexed(text, &kinds, after)],
+                Some(j) => &text[after..j],
                 None => &text[after..],
             }
         })
@@ -427,15 +567,20 @@ fn attribute_len(rest: &str) -> Option<usize> {
 /// Blocs d'attributs consécutifs (commentaires et blancs ignorés).
 fn attribute_blocks(text: &str) -> Vec<AttrBlock> {
     let bytes = text.as_bytes();
+    let kinds = lex(text);
     let mut blocks = Vec::new();
     let mut current: Option<AttrBlock> = None;
     let mut i = 0;
     while i < bytes.len() {
         let rest = &text[i..];
-        if bytes[i].is_ascii_whitespace() {
+        if bytes[i].is_ascii_whitespace() || kinds[i] == Lex::Comment {
             i += 1;
-        } else if rest.starts_with("//") {
-            i += rest.find('\n').unwrap_or(rest.len());
+        } else if kinds[i] == Lex::Literal {
+            // A literal ends a block; its text is never an attribute.
+            blocks.extend(current.take());
+            while i < bytes.len() && kinds[i] == Lex::Literal {
+                i += 1;
+            }
         } else if let Some(len) = attribute_len(rest) {
             let block = current.get_or_insert(AttrBlock {
                 attrs: Vec::new(),
@@ -685,6 +830,45 @@ fn guard_helpers_detect_violations() {
     assert!(aliases_macos(&format!("use crate::{{{m}  as\n sys}};")));
     assert!(!aliases_macos(&format!("let {m}_assets = 1;")));
     assert!(!aliases_macos(&format!("use crate::{m}::x as y;")));
+}
+
+/// The lexer ignores braces, quotes and attribute-like text inside literals
+/// and comments, so test regions still end where the code says they do.
+#[test]
+fn guard_lexer_skips_literals_and_comments() {
+    let cfg_test = concat!("#[c", "fg(test)]");
+    let call = format!("{DEFAULT_PREFIX}x();");
+    let noisy = [
+        r#"let s = "{ \" }";"#,
+        "let c = '{'; let d = '\\''; let e = b'}';",
+        r##"let r = r#"}" { "#;"##,
+        "let b = br\"}\";",
+        "// } stray brace in a line comment",
+        "/* } /* nested { */ } */",
+        "fn f<'a>(x: &'a str) -> &'a str { x }",
+        "let u = '\\u{7D}';",
+        "let url = \"http://example.com/}\";",
+    ];
+    for noise in noisy {
+        // The call after the noise is still inside the test module.
+        let src =
+            format!("{cfg_test}\nmod tests {{\n{noise}\nfn b() {{ {call} }}\n}}\nfn after() {{}}");
+        let regions = test_regions(&src);
+        assert_eq!(regions.len(), 1, "{noise}");
+        assert!(regions[0].contains(&call), "{noise}");
+        assert!(!regions[0].contains("fn after"), "{noise}");
+    }
+    // An attribute spelled inside a string is not an attribute.
+    let quoted = format!("let s = \"{cfg_test}\";\nfn b() {{ {call} }}");
+    assert!(test_regions(&quoted).is_empty());
+    // A string opening `#[` cannot swallow a real test attribute after it.
+    let src = format!("let s = \"#[\";\n{cfg_test}\nmod t {{ fn b() {{ {call} }} }}");
+    assert_eq!(test_regions(&src).len(), 1);
+    // Comments are blanked, literals kept, offsets unchanged.
+    let text = "a /* x */ \"// y\" // z\nb";
+    let blanked = blank_out(text, Lex::Comment);
+    assert_eq!(blanked.len(), text.len());
+    assert_eq!(blanked, "a         \"// y\"     \nb");
 }
 
 /// Les captures macOS vérifient l'Enregistrement de l'écran (lecture d'état,
