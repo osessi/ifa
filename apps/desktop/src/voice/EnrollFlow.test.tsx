@@ -73,16 +73,31 @@ describe('enrollment flow', () => {
   });
 
   it('start_waits_for_voice_pack', async () => {
-    const { rerender } = render(<EnrollFlow onDone={() => undefined} pack={{ ready: false, pct: 0.4 }} />);
+    const { rerender } = render(<EnrollFlow onDone={() => undefined} pack={{ ready: false, running: true, pct: 0.4 }} />);
     const start = screen.getByRole('button', { name: t.start }) as HTMLButtonElement;
     expect(start.disabled).toBe(true);
     screen.getByText(t.preparing.replace('{pct}', '40'));
     fireEvent.click(start);
     expect(calls).not.toContain('voice_enroll_start');
-    rerender(<EnrollFlow onDone={() => undefined} pack={{ ready: true, pct: null }} />);
+    rerender(<EnrollFlow onDone={() => undefined} pack={{ ready: true, running: false, pct: null }} />);
     expect(start.disabled).toBe(false);
     fireEvent.click(start);
     await waitFor(() => expect(calls).toContain('voice_enroll_start'));
+  });
+
+  it('preparing_only_while_a_download_runs', () => {
+    render(<EnrollFlow onDone={() => undefined} pack={{ ready: false, running: false, pct: null }} />);
+    screen.getByText(t.notDownloaded);
+    expect(screen.queryByRole('progressbar')).toBeNull();
+    expect((screen.getByRole('button', { name: t.start }) as HTMLButtonElement).disabled).toBe(true);
+  });
+
+  it('cancelled_when_left_mid_way', async () => {
+    const { unmount } = render(<EnrollFlow onDone={() => undefined} />);
+    fireEvent.click(screen.getByRole('button', { name: t.start }));
+    await waitFor(() => expect(calls).toContain('voice_enroll_start'));
+    unmount();
+    expect(calls).toContain('voice_enroll_cancel');
   });
 
   it('ring_fill_animates_unless_reduced', async () => {

@@ -4,8 +4,10 @@ import { listen } from '@tauri-apps/api/event';
 import {
   VOICE_PACK_DOWNLOAD_ID,
   localDownloadProgressSchema,
+  type BrainStatus,
   type LocalDownloadProgress,
   type PresetId,
+  type VoicePackDownloadResult,
   type VoicePackStatus,
 } from '@ifa/protocol';
 import { displayText } from '../../graph/text';
@@ -49,6 +51,15 @@ function rowsOf(lib: LibraryInfo | null, pack: VoicePackStatus | null, preset: P
   });
 }
 
+/** Text of a download error code (`hash_mismatch`, `disk_full`, `busy`…). */
+export function downloadErrorText(code: string): string {
+  const errors: Record<string, string> = fr.prefs.library.errors;
+  return Object.hasOwn(errors, code) ? errors[code]! : errors.other!;
+}
+
+/** The voice pack keeps 1 GiB free on top of its files (brain `models.voice_pack.download`). */
+const PACK_MARGIN = 1024 ** 3;
+
 const pctOf = (p: LocalDownloadProgress | undefined): number | null =>
   p?.state === 'downloading' && p.totalBytes ? p.receivedBytes / p.totalBytes : null;
 
@@ -75,6 +86,8 @@ export function Models({
   const [unticked, setUnticked] = useState<ReadonlySet<string>>(new Set());
   const [keysLater, setKeysLater] = useState(false);
   const [failed, setFailed] = useState(false);
+  // Last error per download row: a failed progress event or a refused start.
+  const [errors, setErrors] = useState<Record<string, string>>({});
 
   const reloadKeys = useCallback(() => {
     invoke<Record<string, boolean>>('provider_keys_status')
@@ -90,21 +103,37 @@ export function Models({
       .catch(() => undefined);
   }, []);
 
-  useEffect(() => {
+  const loadCatalog = useCallback(() => {
     invoke<unknown>('models_catalog')
-      .then((c) => setCatalog(parseCatalog(c)))
+      .then((c) => {
+        setCatalog(parseCatalog(c));
+        setFailed(false);
+      })
       .catch(() => setFailed(true));
+  }, []);
+
+  useEffect(() => {
+    loadCatalog();
     reloadKeys();
     reloadFiles();
+    const offBrain = listen<BrainStatus>('brain-status', (e) => {
+      if (e.payload.kind !== 'ready') return;
+      loadCatalog();
+      reloadFiles();
+    });
     const off = listen<unknown>('models-local-progress', (e) => {
       const parsed = localDownloadProgressSchema.safeParse(e.payload);
       if (!parsed.success) return;
       const p = parsed.data;
       setProgress((all) => ({ ...all, [p.id]: p }));
+      if (p.state === 'error') setErrors((all) => ({ ...all, [p.id]: p.error ?? 'other' }));
       if (p.state === 'done') reloadFiles();
     });
-    return () => void off.then((f) => f());
-  }, [reloadKeys, reloadFiles]);
+    return () => {
+      void off.then((f) => f());
+      void offBrain.then((f) => f());
+    };
+  }, [loadCatalog, reloadKeys, reloadFiles]);
 
   const choose = async (id: PresetId) => {
     if (!catalog) return;
@@ -128,19 +157,41 @@ export function Models({
   const toFetch = rows.filter((r) => !r.verified && ticked(r));
   const total = toFetch.reduce((n, r) => n + r.sizeBytes, 0);
 
+  const free = lib?.freeBytes ?? null;
+  const need = total + (toFetch.some((r) => r.id === VOICE_PACK_DOWNLOAD_ID) ? PACK_MARGIN : 0);
+  const fail = (id: string, code: string) => setErrors((all) => ({ ...all, [id]: code }));
+  const startOne = (r: Row) => {
+    setErrors(({ [r.id]: _, ...rest }) => rest);
+    if (r.id === VOICE_PACK_DOWNLOAD_ID) {
+      void invoke<VoicePackDownloadResult>('voice_pack_download')
+        .then((res) => 'error' in res && fail(r.id, res.error))
+        .catch(() => fail(r.id, 'other'));
+    } else {
+      // The brain answers `…: <code>` (`busy`, `disk_full`…).
+      void invoke('models_local_download', { params: { id: r.id } }).catch((e) => fail(r.id, String(e).replace(/^.*?:\s*/, '')));
+    }
+  };
   const next = () => {
     for (const r of toFetch) {
       const p = progress[r.id];
       if (p?.state === 'downloading' || p?.state === 'verifying') continue;
-      const started = r.id === VOICE_PACK_DOWNLOAD_ID ? invoke('voice_pack_download') : invoke('models_local_download', { params: { id: r.id } });
-      void started.catch(() => undefined);
+      startOne(r);
     }
     onNext();
   };
 
   return (
     <StepFrame title={t.title} body={t.body} nav={nav} onNext={next} nextDisabled={!preset || (missingKeys && !keysLater)} top>
-      {failed && <p className="ui-error">{catalog ? fr.prefs.saveFailed : t.unavailable}</p>}
+      {failed && (
+        <p className="ui-error" role="alert">
+          {catalog ? fr.prefs.saveFailed : t.unavailable}{' '}
+          {!catalog && (
+            <Button variant="plain" size="small" onClick={loadCatalog}>
+              {t.retry}
+            </Button>
+          )}
+        </p>
+      )}
       <PresetPicker
         label={t.presetsLabel}
         selected={preset}
@@ -212,6 +263,14 @@ export function Models({
                   {r.required && <Badge tone="neutral">{t.required}</Badge>}
                   {r.verified && <Badge tone="ok">{fr.prefs.library.verified}</Badge>}
                   {busy && <ProgressRing value={pctOf(p)} label={label} />}
+                  {errors[r.id] && !busy && (
+                    <span className="setup-download-error" role="alert">
+                      <span className="ui-error">{fmt(t.failed, { reason: downloadErrorText(errors[r.id]!) })}</span>
+                      <Button variant="secondary" size="small" onClick={() => startOne(r)}>
+                        {t.retry}
+                      </Button>
+                    </span>
+                  )}
                 </li>
               );
             })}
@@ -219,10 +278,15 @@ export function Models({
           <p className="setup-total">
             {toFetch.length === 0
               ? t.nothing
-              : lib?.freeBytes != null
-                ? fmt(t.total, { size: formatBytes(total), free: formatBytes(lib.freeBytes) })
+              : free !== null
+                ? fmt(t.total, { size: formatBytes(total), free: formatBytes(free) })
                 : fmt(t.totalNoFree, { size: formatBytes(total) })}
           </p>
+          {free !== null && need > free && (
+            <p className="ui-error" role="alert">
+              {fmt(t.notEnoughSpace, { size: formatBytes(need - free) })}
+            </p>
+          )}
         </section>
       )}
     </StepFrame>

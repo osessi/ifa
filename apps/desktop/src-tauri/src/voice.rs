@@ -171,6 +171,8 @@ pub enum VoiceEventDto {
     Level {
         level: f32,
     },
+    /// A verified command arrived, without its text: the setup's wake test only needs that.
+    CommandAccepted,
 }
 
 impl From<&VoiceEvent> for VoiceEventDto {
@@ -204,13 +206,14 @@ pub const ENROLL_WINDOW: &str = "enroll";
 pub const SETUP_WINDOW: &str = "setup";
 pub const BUBBLE_WINDOW: &str = "bubble";
 
-/// Windows that receive a `voice-event`: the transcribed command goes to the bubble (where the
-/// agent's answer follows it) and to the setup assistant's wake test, which only notes that a
-/// verified command arrived; the settings follow state changes only.
+/// Windows that receive a `voice-event`: the transcribed command goes to the bubble only (where
+/// the agent's answer follows it), the setup's wake test gets a text-free `CommandAccepted`
+/// instead; the settings follow state changes only.
 pub fn voice_event_windows(event: &VoiceEventDto) -> &'static [&'static str] {
     match event {
         VoiceEventDto::State { .. } => &[ORB_WINDOW, SETTINGS_WINDOW, SETUP_WINDOW],
-        VoiceEventDto::Utterance { .. } => &[BUBBLE_WINDOW, SETUP_WINDOW],
+        VoiceEventDto::Utterance { .. } => &[BUBBLE_WINDOW],
+        VoiceEventDto::CommandAccepted => &[SETUP_WINDOW],
         // A refused voice carries no text: the wake test says « not your voice ».
         VoiceEventDto::Rejected { .. } => &[ORB_WINDOW, SETUP_WINDOW],
         _ => &[ORB_WINDOW],

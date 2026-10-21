@@ -301,7 +301,10 @@ describe('setup assistant — permissions, wake test, done', () => {
     expect(cont.disabled).toBe(true);
     screen.getByText(t.wake.listening);
     await waitFor(() => expect(listeners.has('window:voice-event')).toBe(true));
+    // The setup never gets the text: an utterance alone changes nothing.
     await act(async () => listeners.get('window:voice-event')?.({ payload: { kind: 'utterance', text: 'quelle heure est-il', lang: 'fr', score: 0.9 } }));
+    expect(screen.queryByText(t.wake.heard)).toBeNull();
+    await act(async () => listeners.get('window:voice-event')?.({ payload: { kind: 'commandAccepted' } }));
     screen.getByText(t.wake.heard);
     expect(cont.disabled).toBe(false);
     // The shortcut is offered too.

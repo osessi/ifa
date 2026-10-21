@@ -265,3 +265,10 @@
   margin: 0;
   min-width: 0;
 }
+
+.setup-download-error {
+  display: flex;
+  flex: none;
+  align-items: center;
+  gap: var(--space-2);
+}

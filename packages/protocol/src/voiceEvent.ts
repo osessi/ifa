@@ -23,4 +23,6 @@ export type VoiceEvent =
   | { kind: 'stopRequested' }
   | { kind: 'error'; message: string }
   /** Voice level 0..1 (owner's microphone while listening, Ifa's speech while speaking), ≤ 16 per second, orb only. */
-  | { kind: 'level'; level: number };
+  | { kind: 'level'; level: number }
+  /** A verified command arrived (its text goes to the bubble only); setup window only. */
+  | { kind: 'commandAccepted' };

@@ -1,10 +1,11 @@
-import { useCallback, useEffect, useMemo, useState } from 'react';
+import { useCallback, useEffect, useMemo, useRef, useState } from 'react';
 import { invoke } from '@tauri-apps/api/core';
 import { listen } from '@tauri-apps/api/event';
 import { VOICE_PACK_DOWNLOAD_ID, localDownloadProgressSchema, type BrainStatus, type PresetId, type VoicePackStatus } from '@ifa/protocol';
 import fr from '../i18n/fr.json';
 import { fmt } from '../i18n/format';
 import { readPermissions, type PermissionStatus } from '../screen/screenStore';
+import { Button } from '../ui/Button';
 import { DuMarks } from '../ui/DuMarks';
 import { Wordmark } from '../ui/Wordmark';
 import { canSkip, nextStep, permissionCards, prevStep, readVoiceSkipped, resumeStep, SETUP_STEPS, VOICE_SKIPPED_KEY, type SetupCtx, type SetupStep } from './flow';
@@ -71,6 +72,10 @@ export function SetupView() {
   const [shortcut, setShortcut] = useState(DEFAULT_TEXT_SHORTCUT);
   // Voice pack download progress (0..1) while it runs.
   const [packPct, setPackPct] = useState<number | null>(null);
+  const [packError, setPackError] = useState<string | null>(null);
+  // After a few failed reads, the waiting screen offers « Réessayer ».
+  const [slow, setSlow] = useState(false);
+  const attempts = useRef(0);
 
   const start = useCallback(async () => {
     try {
@@ -84,8 +89,13 @@ export function SetupView() {
         .then((v) => typeof v === 'string' && setShortcut(v))
         .catch(() => undefined);
       setStep((s) => s ?? resumeStep(state.step, ctxOf(f)));
+      attempts.current = 0;
+      setSlow(false);
     } catch {
-      // The brain is not ready yet: `brain-status` brings us back.
+      // The brain is not ready yet: `brain-status`, focus, or a short back-off brings us back.
+      attempts.current += 1;
+      if (attempts.current <= 3) window.setTimeout(() => void start(), 1000 * attempts.current);
+      else setSlow(true);
     }
   }, []);
 
@@ -107,25 +117,41 @@ export function SetupView() {
         return;
       }
       setPackPct(null);
+      setPackError(p.state === 'error' ? (p.error ?? 'other') : null);
       refresh();
     });
     // Permissions granted in System Settings show when the owner comes back (never polled).
-    window.addEventListener('focus', refresh);
+    const onFocus = () => (loaded.current ? refresh() : void start());
+    window.addEventListener('focus', onFocus);
     return () => {
       void offBrain.then((f) => f());
       void offProgress.then((f) => f());
-      window.removeEventListener('focus', refresh);
+      window.removeEventListener('focus', onFocus);
     };
   }, [start, refresh]);
 
   const ctx = useMemo(() => (facts ? ctxOf(facts) : null), [facts]);
+  const loaded = useRef(false);
+  loaded.current = facts !== null;
 
   if (!step || !facts || !ctx) {
     return (
       <main className="setup">
         <header className="setup-header" data-tauri-drag-region />
         <p className="setup-wait" role="status">
-          {t.loading}
+          {slow ? t.loadingSlow : t.loading}{' '}
+          {slow && (
+            <Button
+              variant="secondary"
+              onClick={() => {
+                attempts.current = 0;
+                setSlow(false);
+                void start();
+              }}
+            >
+              {t.retry}
+            </Button>
+          )}
         </p>
       </main>
     );
@@ -175,6 +201,8 @@ export function SetupView() {
             onNext={() => next()}
             pack={facts.pack}
             pct={packPct}
+            packError={packError}
+            onRetry={refresh}
             enrolled={ctx.enrolled}
             onEnrolled={() => {
               if (facts.voiceSkipped) setVoiceSkipped(false);
@@ -183,9 +211,17 @@ export function SetupView() {
           />
         )}
         {step === 'permissions' && (
-          <Permissions nav={nav} onNext={() => next()} cards={permissionCards(ctx)} states={ctx.permissions} onChanged={refresh} />
+          <Permissions
+            nav={nav}
+            onNext={() => next()}
+            cards={permissionCards(ctx)}
+            states={ctx.permissions}
+            micAsked={facts.voice?.mic !== 'notDetermined'}
+            onVoice={() => go('voice')}
+            onChanged={refresh}
+          />
         )}
-        {step === 'wake' && <WakeTest nav={nav} onNext={() => next()} shortcut={shortcut} />}
+        {step === 'wake' && <WakeTest nav={nav} onNext={() => next()} onVoice={() => go('voice')} shortcut={shortcut} />}
         {step === 'done' && <Done nav={nav} ctx={ctx} shortcut={shortcut} />}
       </div>
     </main>

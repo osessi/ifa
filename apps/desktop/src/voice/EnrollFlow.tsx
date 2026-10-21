@@ -92,9 +92,10 @@ function enrollErrorText(code: string): string {
   return Object.hasOwn(errors, code) ? errors[code] : t.failed;
 }
 
-/** The voice pack: `ready`, or downloading at `pct` (0..1, `null` while unknown). */
+/** The voice pack: `ready`, or `running` at `pct` (0..1, `null` while unknown). */
 export interface PackState {
   ready: boolean;
+  running: boolean;
   pct: number | null;
 }
 
@@ -161,7 +162,7 @@ export function EnrollFlow({ onDone, pack }: { onDone: () => void; pack?: PackSt
     }
   };
   const cancel = () => {
-    void invoke('voice_enroll_cancel');
+    void invoke('voice_enroll_cancel').catch(() => undefined);
     setStep({ kind: 'intro' });
   };
   const cancelButton = (
@@ -187,8 +188,14 @@ export function EnrollFlow({ onDone, pack }: { onDone: () => void; pack?: PackSt
               </Button>
               {!packReady && (
                 <span className="enroll-preparing" role="status">
-                  <ProgressRing value={pack?.pct ?? null} label={preparing} />
-                  {preparing}
+                  {pack?.running ? (
+                    <>
+                      <ProgressRing value={pack.pct} label={preparing} />
+                      {preparing}
+                    </>
+                  ) : (
+                    t.notDownloaded
+                  )}
                 </span>
               )}
             </div>
@@ -231,7 +238,7 @@ export function EnrollFlow({ onDone, pack }: { onDone: () => void; pack?: PackSt
           <p className="enroll-warn">{enrollErrorText(step.code)}</p>
           <div className="enroll-actions">
             {step.code === 'micDenied' && (
-              <Button variant="secondary" onClick={() => void invoke('voice_open_mic_settings')}>
+              <Button variant="secondary" onClick={() => void invoke('voice_open_mic_settings').catch(() => undefined)}>
                 {fr.voice.settings.openMicSettings}
               </Button>
             )}

@@ -21,12 +21,18 @@ export function Permissions({
   onNext,
   cards,
   states,
+  micAsked,
+  onVoice,
   onChanged,
 }: {
   nav: Nav;
   onNext: () => void;
   cards: readonly CardName[];
   states: Record<CardName, PermissionState>;
+  /** macOS already asked for the microphone (it is asked only at the enrollment's « Commencer »). */
+  micAsked: boolean;
+  /** Back to the voice step, where « Commencer » asks for the microphone. */
+  onVoice: () => void;
   onChanged: () => void;
 }) {
   const [at, setAt] = useState(() => Math.max(0, cards.findIndex((c) => states[c] !== 'granted')));
@@ -37,7 +43,7 @@ export function Permissions({
 
   const allow =
     card === 'microphone'
-      ? undefined
+      ? onVoice
       : () => {
           setAsked((a) => new Set(a).add(card));
           void requestPermission(invoke, card).then(onChanged, () => undefined);
@@ -62,10 +68,10 @@ export function Permissions({
         title={t.names[card]}
         why={t.why[card]}
         state={states[card]}
-        asked={asked.has(card)}
+        asked={asked.has(card) || (card === 'microphone' && micAsked)}
         onAllow={allow}
         onOpenSettings={openSettings}
-        note={card === 'screenRecording' ? t.relaunch : undefined}
+        note={card === 'screenRecording' ? t.relaunch : card === 'microphone' && !micAsked ? t.micFirst : undefined}
       />
     </StepFrame>
   );

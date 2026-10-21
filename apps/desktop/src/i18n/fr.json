@@ -447,7 +447,8 @@
       "wakeHeardTake": "Entendu : {n} sur {total}.",
       "wakeMissed": "Pas entendu, réessayez.",
       "itsYou": "C’est votre voix.",
-      "preparing": "Préparation de la voix… {pct} %"
+      "preparing": "Préparation de la voix… {pct} %",
+      "notDownloaded": "La voix n’est pas encore téléchargée."
     },
     "settings": {
       "title": "Voix",
@@ -813,12 +814,16 @@
       "voicePackHint": "Écoute, reconnaissance de votre voix, transcription",
       "voicePackLicense": "MIT et Apache 2.0",
       "licenseUnknown": "Licence non indiquée",
-      "unavailable": "Ifa démarre encore. Cette étape s’affichera dans un instant."
+      "unavailable": "Ifa démarre encore. Cette étape s’affichera dans un instant.",
+      "notEnoughSpace": "Pas assez d’espace libre : libérez {size} ou décochez un téléchargement.",
+      "failed": "Échec : {reason}.",
+      "retry": "Réessayer"
     },
     "voice": {
       "title": "Votre voix",
       "body": "Je n’obéis qu’à votre voix. Lisez le texte à voix haute, puis dites « Ifa » cinq fois.",
-      "download": "Télécharger la voix ({size})"
+      "download": "Télécharger la voix ({size})",
+      "statusFailed": "Je ne trouve pas l’état de la voix pour le moment."
     },
     "permissions": {
       "title": "Vos autorisations",
@@ -834,7 +839,9 @@
         "accessibility": "Pour cliquer et taper à votre place quand vous me le demandez.",
         "screenRecording": "Pour voir l’écran au moment d’agir, jamais en continu."
       },
-      "relaunch": "macOS peut demander de relancer Ifa : l’assistant reprendra ici."
+      "relaunch": "macOS peut demander de relancer Ifa : l’assistant reprendra ici.",
+      "micFirst": "Le micro sera demandé quand vous enregistrerez votre voix.",
+      "toVoice": "Enregistrer ma voix"
     },
     "wake": {
       "title": "Essayons",
@@ -844,7 +851,9 @@
       "rejected": "Ce n’était pas reconnu comme votre voix. Réessayez plus près du micro.",
       "timeout": "Je n’ai rien entendu. Réessayez, ou passez à la suite.",
       "retry": "Réessayer",
-      "listening": "Je vous écoute…"
+      "listening": "Je vous écoute…",
+      "disabled": "Je ne peux pas encore vous entendre : {reason}.",
+      "backToVoice": "Revenir à la voix"
     },
     "done": {
       "title": "C’est prêt",
@@ -861,6 +870,8 @@
       "permissionsCount": "{n} sur {total} accordées",
       "settings": "Tout régler",
       "start": "Commencer"
-    }
+    },
+    "loadingSlow": "Ifa met du temps à démarrer.",
+    "retry": "Réessayer"
   }
 }

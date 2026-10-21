@@ -9,8 +9,8 @@ use tauri_plugin_global_shortcut::{GlobalShortcutExt, Shortcut, ShortcutEvent, S
 
 use super::{
     enroll_window_title, greeting_text, parse_shortcut, voice_event_windows, Backend, Hooks,
-    VoiceHub, VoiceInfoDto, VoiceStatus, DEFAULT_PTT_SHORTCUT, EARCONS_KEY, ENROLL_WINDOW,
-    GREETING_KEY, PTT_SHORTCUT_KEY, SETTINGS_WINDOW, SETUP_WINDOW, TTS_VOICE_KEY,
+    VoiceEventDto, VoiceHub, VoiceInfoDto, VoiceStatus, DEFAULT_PTT_SHORTCUT, EARCONS_KEY,
+    ENROLL_WINDOW, GREETING_KEY, PTT_SHORTCUT_KEY, SETTINGS_WINDOW, SETUP_WINDOW, TTS_VOICE_KEY,
 };
 use crate::agent::{cancel_running_turn, check_window};
 use crate::brain::{BrainStatus, Supervisor};
@@ -38,6 +38,12 @@ pub fn create_hub(app: &AppHandle, backend: Arc<dyn Backend>) -> VoiceHub {
             emit_voice: Box::new(move |e| {
                 for window in voice_event_windows(&e) {
                     let _ = voice.emit_to(*window, "voice-event", &e);
+                }
+                if matches!(e, VoiceEventDto::Utterance { .. }) {
+                    let ok = VoiceEventDto::CommandAccepted;
+                    for window in voice_event_windows(&ok) {
+                        let _ = voice.emit_to(*window, "voice-event", &ok);
+                    }
                 }
             }),
             // The setup window enrolls too (before setup is completed).
