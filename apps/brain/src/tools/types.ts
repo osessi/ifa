@@ -1,5 +1,6 @@
 import type { z } from 'zod';
 import type { Recap, Risk } from '@ifa/protocol';
+import type { ScreenTime, ScreenTimeQuery } from '../daily/activity.js';
 import type { MuteRule } from '../daily/recap/triage.js';
 import type { ReminderAction, ReminderRow } from '../daily/reminders.js';
 import type { TaskRow } from '../daily/repo.js';
@@ -130,6 +131,8 @@ export interface DailyApi {
   addMuteRule(rule: MuteRule, by: 'user' | 'agent'): number;
   /** Undo of `addMuteRule`. */
   deleteRule(id: number, by: 'user' | 'agent'): boolean;
+  /** Foreground-app time within `[from, to)` (`daily/activity.ts`). */
+  screenTime(q: ScreenTimeQuery): ScreenTime;
 }
 
 /**

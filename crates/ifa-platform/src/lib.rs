@@ -8,6 +8,7 @@ use std::sync::atomic::{AtomicU32, Ordering};
 
 use serde::{Deserialize, Serialize};
 
+mod activity;
 pub mod calendar;
 mod runner;
 mod signals;
@@ -16,6 +17,10 @@ mod unsupported;
 #[cfg(target_os = "macos")]
 pub mod macos;
 
+pub use activity::{
+    clean_name, ActivateCallback, ActivitySource, ActivitySpan, AppActivated, FakeActivity,
+    SpanBuilder, UnsupportedActivity, DEFAULT_NEVER_TRACKED, IDLE_CUTOFF_S, MIN_SPAN_MS, NAME_MAX,
+};
 pub use calendar::{
     read_events, CalEvent, CalendarAuth, CalendarReader, FakeCalendar, UnsupportedCalendar,
     CALENDAR_MAX_EVENTS, CALENDAR_MAX_RANGE_MS,
@@ -325,6 +330,14 @@ pub fn default_signals() -> Box<dyn SystemSignals> {
     return Box::new(macos::MacSignals);
     #[cfg(not(target_os = "macos"))]
     return Box::new(UnsupportedSignals);
+}
+
+/// Foreground-app activations and input idle time of the current platform (no permission).
+pub fn default_activity() -> Box<dyn ActivitySource> {
+    #[cfg(target_os = "macos")]
+    return Box::new(macos::MacActivity);
+    #[cfg(not(target_os = "macos"))]
+    return Box::new(UnsupportedActivity);
 }
 
 #[cfg(test)]

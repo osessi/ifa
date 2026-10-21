@@ -1,4 +1,5 @@
-import type { Recap } from '@ifa/protocol';
+import type { ActivitySpan, Recap } from '@ifa/protocol';
+import { totals, type ScreenTime, type ScreenTimeQuery } from '../../src/daily/activity.js';
 import { DEFAULT_REMINDER_CFG, act, isActionable, isActive, newReminder, type ReminderRow } from '../../src/daily/reminders.js';
 import { cleanText, type TaskRow } from '../../src/daily/repo.js';
 import type { DailyApi } from '../../src/tools/types.js';
@@ -8,6 +9,8 @@ export class FakeDaily implements DailyApi {
   readonly reminders = new Map<string, ReminderRow>();
   readonly tasks = new Map<string, TaskRow>();
   readonly log: { op: string; id: string; by: 'user' | 'agent'; action?: string }[] = [];
+  /** Stored activity spans, oldest first. */
+  readonly spans: ActivitySpan[] = [];
   private n = 0;
 
   constructor(
@@ -126,6 +129,10 @@ export class FakeDaily implements DailyApi {
   deleteRule(id: number, by: 'user' | 'agent'): boolean {
     this.log.push({ op: 'deleteRule', id: String(id), by });
     return true;
+  }
+
+  screenTime(q: ScreenTimeQuery): ScreenTime {
+    return totals(this.spans, q);
   }
 }
 

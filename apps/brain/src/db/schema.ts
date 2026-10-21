@@ -147,3 +147,16 @@ export const sessions = sqliteTable('sessions', {
   reason: text('reason').notNull(),
   endedAt: integer('ended_at'),
 });
+
+/** Foreground-app spans for screen time (app name and duration only; purged after `activity.retention_days`). */
+export const activity = sqliteTable(
+  'activity',
+  {
+    id: integer('id').primaryKey({ autoIncrement: true }),
+    bundleId: text('bundle_id').notNull(),
+    appName: text('app_name').notNull(),
+    startAt: integer('start_at').notNull(),
+    endAt: integer('end_at').notNull(),
+  },
+  (t) => [index('activity_start_at_idx').on(t.startAt)],
+);
