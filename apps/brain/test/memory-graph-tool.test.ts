@@ -44,7 +44,7 @@ function setup(reply: Reply = { opened: true, reason: null }) {
 describe('memory_open_graph', () => {
   it('opens_graph_without_focus', async () => {
     const { tool, calls, timeouts } = setup();
-    expect(await tool.run(tool.input.parse({}), ctx)).toEqual({ opened: true, focused: false, reason: null, message: 'J’ouvre ta mémoire.' });
+    expect(await tool.run(tool.input.parse({}), ctx)).toEqual({ opened: true, focused: false, reason: null, message: 'J’ouvre votre mémoire.' });
     expect(calls).toEqual([{ method: 'ui.show_memory', params: { view: 'graph' } }]);
     // Touch ID can keep the core 60 s: the request outlives it, the tool outlives the request.
     expect(timeouts[0]).toBeGreaterThan(60_000);
@@ -52,7 +52,7 @@ describe('memory_open_graph', () => {
     expect(tool.risk).toBe('read');
     expect(tool.redactArgs).toBe(true);
     expect(tool.timeoutMs).toBe(75_000);
-    expect(tool.summarize({})).toBe('J’ouvre ta mémoire.');
+    expect(tool.summarize({})).toBe('J’ouvre votre mémoire.');
   });
 
   it('about_resolves_locally_to_focus', async () => {
@@ -112,7 +112,7 @@ describe('memory_open_graph', () => {
 
   it('locked_reason_passed', async () => {
     const { tool } = setup({ opened: false, reason: 'locked' });
-    expect(await tool.run(tool.input.parse({}), ctx)).toEqual({ opened: false, focused: false, reason: 'locked', message: 'Ta mémoire reste fermée.' });
+    expect(await tool.run(tool.input.parse({}), ctx)).toEqual({ opened: false, focused: false, reason: 'locked', message: 'Votre mémoire reste fermée.' });
   });
 
   it('tool_name_valid', () => {

@@ -5,10 +5,10 @@ import { recall } from '../memory/recall.js';
 import { zoneOf } from './screenTime.js';
 import type { ToolDeps, ToolMemory, ToolSpec } from './types.js';
 
-const OPEN_FR = 'J’ouvre ta mémoire.';
+const OPEN_FR = 'J’ouvre votre mémoire.';
 /** The core may wait on Touch ID (up to 60 s): longer than the default request timeout, within the tool's. */
 const SHOW_TIMEOUT_MS = 70_000;
-const CLOSED_FR = 'Ta mémoire reste fermée.';
+const CLOSED_FR = 'Votre mémoire reste fermée.';
 
 const input = z
   .object({
