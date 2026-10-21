@@ -326,6 +326,65 @@ describe('summaries', () => {
     expect(env.db.raw.prepare("SELECT count(*) AS n FROM summaries WHERE content != '' OR stale = 0").get()).toEqual({ n: 0 });
   });
 
+  it('weekly_waits_while_a_quoted_fact_is_being_forgotten', async () => {
+    const env = setup();
+    const ep = episode(env, 'Dîner', { ts: Date.UTC(2026, 9, 13, 10) });
+    const f = fact(env, ep, 'Awa aime le thé');
+    // The fact was recorded outside the week; one of the week's dailies quotes it.
+    env.db.raw.prepare('UPDATE facts SET recorded_at = ? WHERE id = ?').run(Date.UTC(2026, 9, 1), f);
+    summaryRow(env, 'day', '2026-10-19', 'Awa aime le thé, a-t-on appris.');
+    forgetLater(ctxOf(env), [{ kind: 'fact', id: f }], 'agent');
+    const model = cloud('Semaine : Awa aime le thé.');
+    expect(await generateWeekly('2026-10-19', env.deps({ online: model }))).toBe('retry');
+    expect(model.calls).toBe(0);
+    expect(env.db.raw.prepare("SELECT count(*) AS n FROM summaries WHERE period = 'week'").get()).toEqual({ n: 0 });
+  });
+
+  it('weekly_forget_later_mid_call_retries', async () => {
+    const env = setup();
+    const ep = episode(env, 'Dîner', { ts: Date.UTC(2026, 9, 13, 10) });
+    const f = fact(env, ep, 'Awa aime le thé');
+    env.db.raw.prepare('UPDATE facts SET recorded_at = ? WHERE id = ?').run(Date.UTC(2026, 9, 1), f);
+    summaryRow(env, 'day', '2026-10-19', 'Awa aime le thé, a-t-on appris.');
+    const model = new FakeModel([
+      () => {
+        forgetLater(ctxOf(env), [{ kind: 'fact', id: f }], 'agent');
+        return say('Semaine : Awa aime le thé.');
+      },
+    ]);
+    expect(await generateWeekly('2026-10-19', env.deps({ online: model }))).toBe('retry');
+    expect(env.db.raw.prepare("SELECT count(*) AS n FROM summaries WHERE period = 'week'").get()).toEqual({ n: 0 });
+  });
+
+  it('daily_waits_while_a_fact_of_the_day_is_being_forgotten', async () => {
+    const env = setup();
+    const ep = episode(env, 'Dîner avec Awa', { ts: NOW - 1000 });
+    const f = fact(env, ep, 'Awa aime le thé');
+    forgetLater(ctxOf(env), [{ kind: 'fact', id: f }], 'agent');
+    const model = cloud('Dîner.');
+    expect(await generateDaily(TODAY, env.deps({ online: model }))).toBe('retry');
+    expect(model.calls).toBe(0);
+  });
+
+  it('content_arriving_during_the_call_makes_the_day_due_again', async () => {
+    const env = setup();
+    let t = NOW + 60 * 60_000;
+    episode(env, 'Matin', { ts: NOW - 1000 });
+    const model = new FakeModel([
+      () => {
+        // Created while the model writes: not in the input.
+        t += 1000;
+        const id = episode(env, 'Midi', { ts: NOW - 500 });
+        env.db.raw.prepare('UPDATE episodes SET created_at = ? WHERE id = ?').run(t, id);
+        t += 1000;
+        return say('Matin.');
+      },
+    ]);
+    const deps = { ...env.deps({ online: model }), now: () => t };
+    expect(await generateDaily(TODAY, deps)).toBe('created');
+    expect(missingPeriods(env.db, Date.UTC(2026, 9, 20, 23), 'UTC').days).toContain(TODAY);
+  });
+
   it('next_summary_time_dst', () => {
     const s = readMemorySettings({ get: () => undefined });
     // 01:00 in Paris on 25 October 2026, before the clocks go back at 03:00.

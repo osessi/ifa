@@ -188,9 +188,17 @@ async function summarise(
   return text ? { text, model: `${client.online ? 'online' : 'local'}:${client.modelId}` } : 'retry';
 }
 
-/** Any episode of `[from, to)` waiting out a forget's grace period: the summary waits for the purge. */
-const pendingForget = (db: Db, from: number, to: number) =>
-  db.raw.prepare('SELECT 1 FROM episodes WHERE ts >= ? AND ts < ? AND forget_at IS NOT NULL LIMIT 1').get(from, to) !== undefined;
+/**
+ * Any episode or fact of `[from, to)`, or any fact quoted by one of `texts` (a week's dailies), waiting out a
+ * forget's grace period: the summary waits for the purge.
+ */
+const pendingForget = (db: Db, from: number, to: number, texts: string[] = []) =>
+  db.raw.prepare('SELECT 1 FROM episodes WHERE ts >= ? AND ts < ? AND forget_at IS NOT NULL LIMIT 1').get(from, to) !== undefined ||
+  db.raw.prepare('SELECT 1 FROM facts WHERE recorded_at >= ? AND recorded_at < ? AND forget_at IS NOT NULL LIMIT 1').get(from, to) !== undefined ||
+  (texts.length > 0 &&
+    db.raw
+      .prepare("SELECT 1 FROM facts f, json_each(?) t WHERE f.forget_at IS NOT NULL AND f.statement != '' AND instr(t.value, f.statement) > 0 LIMIT 1")
+      .get(JSON.stringify(texts)) !== undefined);
 
 const suppressed = (db: Db, period: string, key: string) =>
   db.raw.prepare('SELECT 1 FROM summaries WHERE period = ? AND period_start = ? AND suppressed = 1').get(period, key) !== undefined;
@@ -214,12 +222,25 @@ function inputsIntact(db: Db, i: Inputs): boolean {
 /** Writes (or rewrites) the summary of a period, its episode links and its document. */
 function saveSummary(
   deps: SummaryDeps,
-  s: { period: 'day' | 'week'; key: string; from: number; to: number; content: string; stats: unknown; flags: { localOnly: boolean; tainted: boolean }; model: string | null; inputs: Inputs },
+  s: {
+    period: 'day' | 'week';
+    key: string;
+    from: number;
+    to: number;
+    content: string;
+    stats: unknown;
+    flags: { localOnly: boolean; tainted: boolean };
+    model: string | null;
+    inputs: Inputs;
+    /** When the inputs were read: content arriving later makes the period due again. */
+    readAt: number;
+  },
 ): boolean {
   const { db } = deps;
   return db.raw.transaction(() => {
     // Forgotten, changed or suppressed while the model was writing: keep nothing.
-    if (pendingForget(db, s.from, s.to) || suppressed(db, s.period, s.key) || !inputsIntact(db, s.inputs)) return false;
+    const quoted = (s.inputs.dailies ?? []).map((d) => d.content);
+    if (pendingForget(db, s.from, s.to, quoted) || suppressed(db, s.period, s.key) || !inputsIntact(db, s.inputs)) return false;
     const row = db.raw
       .prepare(
         `INSERT INTO summaries (id, period, period_start, period_end, content, stats_json, local_only, tainted, model, stale, created_at)
@@ -229,7 +250,7 @@ function saveSummary(
            model = excluded.model, stale = 0, created_at = excluded.created_at
          RETURNING id`,
       )
-      .get(randomUUID(), s.period, s.key, s.to, s.content, JSON.stringify(s.stats), +s.flags.localOnly, +s.flags.tainted, s.model, deps.now()) as { id: string };
+      .get(randomUUID(), s.period, s.key, s.to, s.content, JSON.stringify(s.stats), +s.flags.localOnly, +s.flags.tainted, s.model, s.readAt) as { id: string };
     db.raw.prepare('DELETE FROM summary_episodes WHERE summary_id = ?').run(row.id);
     const link = db.raw.prepare('INSERT OR IGNORE INTO summary_episodes (summary_id, episode_id) VALUES (?, ?)');
     for (const e of s.inputs.episodeIds) link.run(row.id, e);
@@ -245,6 +266,7 @@ export async function generateDaily(day: string, deps: SummaryDeps): Promise<Sum
   const to = startOf(addDays(day, 1), timeZone);
   if (suppressed(db, 'day', day)) return 'empty';
   if (pendingForget(db, from, to)) return 'retry';
+  const readAt = deps.now();
   const settings = readMemorySettings(settingsFromDb(db));
 
   const episodes = db.raw
@@ -282,6 +304,7 @@ export async function generateDaily(day: string, deps: SummaryDeps): Promise<Sum
       flags: { localOnly: true, tainted: false },
       model: null,
       inputs: { episodeIds: [], factIds: [] },
+      readAt,
     });
     return ok ? 'created' : 'retry';
   }
@@ -300,7 +323,7 @@ export async function generateDaily(day: string, deps: SummaryDeps): Promise<Sum
   });
   if (typeof out === 'string') return out;
   const read = { episodeIds: episodes.map((e) => e.id), factIds: facts.map((f) => f.id) };
-  return saveSummary(deps, { period: 'day', key: day, from, to, content: out.text, stats, flags, model: out.model, inputs: read })
+  return saveSummary(deps, { period: 'day', key: day, from, to, content: out.text, stats, flags, model: out.model, inputs: read, readAt })
     ? 'created'
     : 'retry';
 }
@@ -312,7 +335,7 @@ export async function generateWeekly(weekStart: string, deps: SummaryDeps): Prom
   const from = startOf(weekStart, timeZone);
   const to = startOf(end, timeZone);
   if (suppressed(db, 'week', weekStart)) return 'empty';
-  if (pendingForget(db, from, to)) return 'retry';
+  const readAt = deps.now();
   const settings = readMemorySettings(settingsFromDb(db));
 
   const dailies = db.raw
@@ -330,6 +353,7 @@ export async function generateWeekly(weekStart: string, deps: SummaryDeps): Prom
     )
     .all(from, to) as { id: string; statement: string; localOnly: number; tainted: number }[];
   if (dailies.length === 0 && facts.length === 0) return 'empty';
+  if (pendingForget(db, from, to, dailies.map((d) => d.content))) return 'retry';
   const inputs = [...dailies, ...facts];
   const flags = { localOnly: inputs.some((i) => i.localOnly === 1), tainted: inputs.some((i) => i.tainted === 1) };
   const episodeIds = (
@@ -350,7 +374,7 @@ export async function generateWeekly(weekStart: string, deps: SummaryDeps): Prom
   if (typeof out === 'string') return out;
   const stats = { days: dailies.length, newFacts: facts.length };
   const weekInputs = { episodeIds, factIds: facts.map((f) => f.id), dailies };
-  return saveSummary(deps, { period: 'week', key: weekStart, from, to, content: out.text, stats, flags, model: out.model, inputs: weekInputs })
+  return saveSummary(deps, { period: 'week', key: weekStart, from, to, content: out.text, stats, flags, model: out.model, inputs: weekInputs, readAt })
     ? 'created'
     : 'retry';
 }
