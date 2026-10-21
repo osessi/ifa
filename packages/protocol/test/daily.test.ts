@@ -97,6 +97,10 @@ describe('daily protocol', () => {
     expect(p.safeParse({ spans: [{ ...span, start: 2000 }] }).success).toBe(false);
     expect(notifications['system.power'].params.safeParse({ state: 'wake', at: 1 }).success).toBe(true);
     expect(notifications['system.power'].params.safeParse({ state: 'reboot', at: 1 }).success).toBe(false);
+    expect(notifications['system.timezone'].params.safeParse({ tz: 'Europe/Paris', at: 1 }).success).toBe(true);
+    expect(notifications['system.timezone'].params.safeParse({ tz: 'Etc/GMT+1', at: 1 }).success).toBe(true);
+    expect(notifications['system.timezone'].params.safeParse({ tz: '../etc', at: 1 }).success).toBe(false);
+    expect(notifications['system.timezone'].params.safeParse({ tz: '', at: 1 }).success).toBe(false);
   });
 
   it('tool_event_summary_optional', () => {

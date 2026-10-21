@@ -23,7 +23,7 @@ use objc2_app_kit::{
 };
 use objc2_foundation::{
     ns_string, NSNotification, NSNotificationCenter, NSNumber, NSObjectProtocol,
-    NSOperatingSystemVersion, NSProcessInfo,
+    NSOperatingSystemVersion, NSProcessInfo, NSSystemTimeZoneDidChangeNotification,
 };
 
 use crate::{
@@ -92,6 +92,7 @@ extern "C" fn on_screen_lock(
 }
 
 struct Observers {
+    /// In-process centers (NSWorkspace, default).
     workspace: Vec<(Retained<NSNotificationCenter>, Token)>,
     /// Observer pointer of the distributed-center registrations.
     lock_cb: Box<Callback>,
@@ -122,25 +123,31 @@ impl SystemSignals for MacSignals {
     fn subscribe(&self, on_event: PowerCallback) -> Result<SignalsGuard> {
         let cb: Callback = on_event.into();
         let workspace = NSWorkspace::sharedWorkspace().notificationCenter();
+        let local = NSNotificationCenter::defaultCenter();
         // SAFETY: framework-provided notification name constants.
-        let (sleep, wake) = unsafe {
+        let (sleep, wake, zone) = unsafe {
             (
                 NSWorkspaceWillSleepNotification,
                 NSWorkspaceDidWakeNotification,
+                NSSystemTimeZoneDidChangeNotification,
             )
         };
         let mut observers = Observers {
             workspace: Vec::new(),
             lock_cb: Box::new(cb.clone()),
         };
-        for (name, event) in [(sleep, PowerEvent::Sleep), (wake, PowerEvent::Wake)] {
+        for (center, name, event) in [
+            (&workspace, sleep, PowerEvent::Sleep),
+            (&workspace, wake, PowerEvent::Wake),
+            (&local, zone, PowerEvent::TimeZone),
+        ] {
             let cb = cb.clone();
             let block = RcBlock::new(move |_: NonNull<NSNotification>| deliver(&cb, event));
             // SAFETY: no object filter; nil queue runs the block on the posting (main) thread.
             let token = unsafe {
-                workspace.addObserverForName_object_queue_usingBlock(Some(name), None, None, &block)
+                center.addObserverForName_object_queue_usingBlock(Some(name), None, None, &block)
             };
-            observers.workspace.push((workspace.clone(), token));
+            observers.workspace.push((center.clone(), token));
         }
         let observer = &*observers.lock_cb as *const Callback as *const c_void;
         for name in [SCREEN_LOCKED, SCREEN_UNLOCKED] {

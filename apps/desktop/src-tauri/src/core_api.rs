@@ -12,7 +12,8 @@ use std::time::{Instant, SystemTime, UNIX_EPOCH};
 use async_trait::async_trait;
 use ifa_platform::{
     BiometricUnlock, HardwareProbe, MediaAction, OpenOutcome, OpenTarget, PlatformError, Player,
-    SearchKind, SearchQuery, SystemControl, VolumeAction,
+    PowerEvent, QuietSignals, SearchKind, SearchQuery, SystemControl, SystemSignals, VolumeAction,
+    DEFAULT_QUIET_APPS,
 };
 use ifa_vault::{custom_provider_key_entry, provider_key_entry, Vault, PROVIDERS};
 use serde::de::DeserializeOwned;
@@ -26,6 +27,7 @@ use crate::custom_providers::{self, CustomProvider, CustomProviders};
 use crate::denied_apps::{self, DeniedApps};
 use crate::endpoints::{self, Dashscope};
 use crate::protected::{self, Confirms, CONFIRM_WINDOW};
+use crate::system_events::{self, ListenGate};
 
 /// Code JSON-RPC : le cerveau demande un secret hors de la liste blanche.
 pub const SECRET_NOT_ALLOWED: i64 = -32010;
@@ -73,6 +75,11 @@ pub struct CoreApi {
     voice: OnceLock<VoiceSink>,
     /// The agent's running turn, tracked from its events ("Fa, stop" cancels it).
     turns: Mutex<Turns>,
+    /// Quiet-moment probe (`system.quiet`) and the bundle ids that make a moment quiet.
+    signals: Arc<dyn SystemSignals>,
+    quiet_apps: RwLock<Vec<String>>,
+    /// Whether a `voice.reply {listenAfter}` may open the microphone.
+    listen: Mutex<ListenGate>,
 }
 
 /// Turns remembered in start order: enough to recognise a late event from a recent turn.
@@ -132,6 +139,8 @@ pub enum UiEvent {
     Agent,
     /// `models.local.progress` : téléchargement d'un modèle local.
     LocalModelProgress,
+    /// `daily.event`: reminder alerts, panel changes, do-not-disturb, recap readiness.
+    Daily,
 }
 
 impl UiEvent {
@@ -140,6 +149,15 @@ impl UiEvent {
         match self {
             UiEvent::Agent => "agent-event",
             UiEvent::LocalModelProgress => "models-local-progress",
+            UiEvent::Daily => "daily-event",
+        }
+    }
+
+    /// Windows the event goes to (`None`: all windows).
+    pub fn windows(self) -> Option<&'static [&'static str]> {
+        match self {
+            UiEvent::Daily => Some(&[crate::window::PANEL_LABEL, crate::window::ALERTS_LABEL]),
+            _ => None,
         }
     }
 }
@@ -147,9 +165,14 @@ impl UiEvent {
 /// Reçoit chaque événement destiné à l'interface, charge utile telle quelle.
 pub type UiSink = Box<dyn Fn(UiEvent, Value) + Send + Sync>;
 
-/// Reçoit chaque texte que le cerveau demande de lire à voix haute (`voice.reply`). Appelé
+/// Reçoit chaque texte que le cerveau demande de lire à voix haute (`voice.reply`), and
+/// whether the core allows listening after it (the quiet probe is still to run). Appelé
 /// depuis la tâche de lecture du client : ne doit pas bloquer.
-pub type VoiceSink = Box<dyn Fn(&str) + Send + Sync>;
+pub type VoiceSink = Box<dyn Fn(&str, bool) + Send + Sync>;
+
+fn default_quiet_apps() -> Vec<String> {
+    DEFAULT_QUIET_APPS.iter().map(|s| s.to_string()).collect()
+}
 
 pub(crate) fn invalid_params() -> InboundError {
     InboundError {
@@ -261,7 +284,92 @@ impl CoreApi {
             ui: OnceLock::new(),
             voice: OnceLock::new(),
             turns: Mutex::new(Turns::default()),
+            signals: Arc::new(ifa_platform::UnsupportedSignals),
+            quiet_apps: RwLock::new(default_quiet_apps()),
+            listen: Mutex::new(ListenGate::default()),
         }
+    }
+
+    /// Quiet-moment probe of the platform (default: unsupported, all false).
+    pub fn with_signals(mut self, signals: Arc<dyn SystemSignals>) -> Self {
+        self.signals = signals;
+        self
+    }
+
+    /// Cache of the `notify.quiet_apps` setting: an array of bundle ids
+    /// (`^[A-Za-z0-9.-]{1,120}$`, the `recordingApp` bound of `system.quiet`; at most 64);
+    /// anything else → the defaults.
+    pub fn set_quiet_apps(&self, value: &Value) {
+        let ids = value.as_array().and_then(|items| {
+            (items.len() <= 64).then_some(())?;
+            items
+                .iter()
+                .map(|v| {
+                    v.as_str()
+                        .filter(|s| {
+                            (1..=120).contains(&s.len())
+                                && s.chars()
+                                    .all(|c| c.is_ascii_alphanumeric() || ".-".contains(c))
+                        })
+                        .map(String::from)
+                })
+                .collect::<Option<Vec<_>>>()
+        });
+        *self.quiet_apps.write().unwrap_or_else(|e| e.into_inner()) =
+            ids.unwrap_or_else(default_quiet_apps);
+    }
+
+    /// Quiet-moment signals now (the probe blocks briefly: off the runtime).
+    pub async fn quiet(&self) -> Result<QuietSignals, InboundError> {
+        let signals = self.signals.clone();
+        let apps = self
+            .quiet_apps
+            .read()
+            .unwrap_or_else(|e| e.into_inner())
+            .clone();
+        tokio::task::spawn_blocking(move || ifa_platform::quiet_verdict(&signals.quiet(), &apps))
+            .await
+            .map_err(|_| InboundError::internal())
+    }
+
+    /// Camera, recording app or another app's microphone: keep the microphone closed after a
+    /// reply. A failed probe keeps it closed too.
+    pub async fn quiet_blocks_listening(&self) -> bool {
+        self.quiet()
+            .await
+            .map_or(true, |q| system_events::quiet_blocks_listening(&q))
+    }
+
+    /// Launch, wake and unlock start a session: a greeting may follow.
+    pub fn note_power(&self, event: PowerEvent) {
+        if matches!(event, PowerEvent::Wake | PowerEvent::Unlock) {
+            self.note_session();
+        }
+    }
+
+    pub fn note_session(&self) {
+        self.listen_gate().session(Instant::now());
+    }
+
+    fn listen_gate(&self) -> std::sync::MutexGuard<'_, ListenGate> {
+        self.listen.lock().unwrap_or_else(|e| e.into_inner())
+    }
+
+    /// `daily.event`: noted for the listen gate (alerts, do-not-disturb), relayed verbatim.
+    fn on_daily_event(&self, ev: Value) {
+        if !ev.is_object() {
+            return;
+        }
+        match ev.get("kind").and_then(Value::as_str) {
+            Some("alert") => self.listen_gate().alert(Instant::now()),
+            Some("dnd") => {
+                let dnd = &ev["dnd"];
+                self.listen_gate()
+                    .dnd(dnd["until"].as_u64(), !dnd["auto"].is_null());
+            }
+            _ => {}
+        }
+        self.forward(UiEvent::Daily, ev);
     }
 
     /// Dossier personnel utilisé pour l'affichage des chemins.
@@ -555,6 +663,9 @@ impl CoreApi {
             .lock()
             .unwrap_or_else(|e| e.into_inner())
             .observe(&ev);
+        if ev.contains_key("turnId") {
+            self.listen_gate().owner_turn(Instant::now());
+        }
         match ev.get("kind").and_then(Value::as_str) {
             Some("confirm") => {
                 let Some(request_id) = ev
@@ -996,6 +1107,9 @@ impl InboundHandler for CoreApi {
             "secrets.get" => self.secrets_get(params).await,
             "auth.biometric" => self.auth_biometric(params).await,
             "hardware.probe" => self.hardware_probe().await,
+            "system.quiet" => {
+                serde_json::to_value(self.quiet().await?).map_err(|_| InboundError::internal())
+            }
             "apps.resolve" => {
                 #[derive(Deserialize)]
                 struct P {
@@ -1017,10 +1131,17 @@ impl InboundHandler for CoreApi {
             "models.local.progress" if params.is_object() => {
                 self.forward(UiEvent::LocalModelProgress, params)
             }
+            "daily.event" => self.on_daily_event(params),
             // Jamais le texte dans le journal.
             "voice.reply" => match crate::voice::reply_text(&params) {
                 Some(text) => match self.voice.get() {
-                    Some(say) => say(text),
+                    Some(say) => {
+                        let listen = params.get("listenAfter") == Some(&Value::Bool(true))
+                            && self
+                                .listen_gate()
+                                .allow(Instant::now(), system_events::now_ms());
+                        say(text, listen)
+                    }
                     None => log::debug!("voice.reply reçu sans voix branchée"),
                 },
                 None => log::warn!("voice.reply invalide ignoré"),
@@ -2704,13 +2825,139 @@ mod tests {
         }));
         let spoken = Arc::new(Mutex::new(Vec::<String>::new()));
         let said = spoken.clone();
-        api.set_voice_sink(Box::new(move |text| said.lock().unwrap().push(text.into())));
+        api.set_voice_sink(Box::new(move |text, _| {
+            said.lock().unwrap().push(text.into())
+        }));
         api.notify("voice.reply", json!({ "text": "Il fera beau." }));
         // Invalid payload: nothing is spoken.
         api.notify("voice.reply", json!({ "text": 3 }));
         api.notify("voice.reply", json!({}));
         assert_eq!(*spoken.lock().unwrap(), vec!["Il fera beau.".to_string()]);
         assert!(ui.lock().unwrap().is_empty());
+    }
+
+    fn spoken_with_listen(api: &CoreApi) -> Arc<Mutex<Vec<(String, bool)>>> {
+        let spoken = Arc::new(Mutex::new(Vec::new()));
+        let said = spoken.clone();
+        api.set_voice_sink(Box::new(move |text, listen| {
+            said.lock().unwrap().push((text.to_string(), listen))
+        }));
+        spoken
+    }
+
+    #[test]
+    fn voice_reply_listens_after_only_when_the_core_can_tie_it() {
+        let api = api_with(Arc::new(MemoryVault::new()));
+        let spoken = spoken_with_listen(&api);
+        let reply = |text: &str| json!({ "text": text, "listenAfter": true });
+        // Nothing the core saw: spoken, microphone closed.
+        api.notify("voice.reply", reply("a"));
+        // Answer to an owner turn.
+        api.notify(
+            "agent.event",
+            json!({ "turnId": "t1", "kind": "state", "state": "thinking" }),
+        );
+        api.notify("voice.reply", reply("b"));
+        api.notify("voice.reply", json!({ "text": "c", "listenAfter": false }));
+        // Do-not-disturb closes it, its end reopens it.
+        api.notify(
+            "daily.event",
+            json!({ "kind": "dnd", "dnd": { "until": u64::MAX, "auto": null } }),
+        );
+        api.notify("voice.reply", reply("d"));
+        api.notify(
+            "daily.event",
+            json!({ "kind": "dnd", "dnd": { "until": null, "auto": null } }),
+        );
+        api.notify("voice.reply", reply("e"));
+        assert_eq!(
+            *spoken.lock().unwrap(),
+            vec![
+                ("a".to_string(), false),
+                ("b".to_string(), true),
+                ("c".to_string(), false),
+                ("d".to_string(), false),
+                ("e".to_string(), true),
+            ]
+        );
+    }
+
+    #[test]
+    fn reminder_questions_listen_after_within_the_cap() {
+        let api = api_with(Arc::new(MemoryVault::new()));
+        let spoken = spoken_with_listen(&api);
+        let alert = json!({ "kind": "alert", "alert": { "id": "a1" } });
+        for _ in 0..=crate::system_events::UNPROMPTED_CAP {
+            api.notify("daily.event", alert.clone());
+            api.notify(
+                "voice.reply",
+                json!({ "text": "C'est fait ?", "listenAfter": true }),
+            );
+        }
+        let listens: Vec<bool> = spoken.lock().unwrap().iter().map(|s| s.1).collect();
+        let mut want = vec![true; crate::system_events::UNPROMPTED_CAP];
+        want.push(false);
+        assert_eq!(listens, want);
+    }
+
+    #[test]
+    fn daily_event_forwarded_verbatim() {
+        let api = api_with(Arc::new(MemoryVault::new()));
+        let seen = Arc::new(Mutex::new(Vec::new()));
+        let sink = seen.clone();
+        api.set_ui_sink(Box::new(move |kind, ev| {
+            sink.lock().unwrap().push((kind, ev))
+        }));
+        let events = [
+            json!({ "kind": "panel_changed" }),
+            json!({ "kind": "alert", "alert": { "id": "a1", "title": "Appeler" } }),
+            json!({ "kind": "recap_ready", "recapId": "r1" }),
+        ];
+        for ev in &events {
+            api.notify("daily.event", ev.clone());
+        }
+        api.notify("daily.event", json!("not an object"));
+        let seen = seen.lock().unwrap();
+        assert_eq!(seen.len(), events.len());
+        for ((kind, ev), want) in seen.iter().zip(&events) {
+            assert_eq!(*kind, UiEvent::Daily);
+            assert_eq!(ev, want);
+        }
+        assert_eq!(UiEvent::Daily.event_name(), "daily-event");
+        assert_eq!(UiEvent::Daily.windows(), Some(&["panel", "alerts"][..]));
+        assert_eq!(UiEvent::Agent.windows(), None);
+    }
+
+    #[tokio::test]
+    async fn system_quiet_uses_fake_signals() {
+        let signals = Arc::new(ifa_platform::FakeSignals::default());
+        *signals.raw.lock().unwrap() = ifa_platform::QuietRaw {
+            camera_running: true,
+            running_bundles: vec!["com.loom.desktop".into(), "com.example.rec".into()],
+            mic_in_use_by_other: Some(false),
+            ..ifa_platform::QuietRaw::default()
+        };
+        let api = api_with(Arc::new(MemoryVault::new())).with_signals(signals);
+        assert_eq!(
+            api.request("system.quiet", json!({})).await.unwrap(),
+            json!({
+                "cameraInUse": true,
+                "fullscreen": false,
+                "recordingApp": "com.loom.desktop",
+                "micInUseByOther": false
+            })
+        );
+        assert!(api.quiet_blocks_listening().await);
+        // The owner's list replaces the defaults; an invalid one falls back to them.
+        api.set_quiet_apps(&json!(["com.example.rec"]));
+        let q = api.request("system.quiet", json!({})).await.unwrap();
+        assert_eq!(q["recordingApp"], json!("com.example.rec"));
+        api.set_quiet_apps(&json!(["bad id!"]));
+        let q = api.request("system.quiet", json!({})).await.unwrap();
+        assert_eq!(q["recordingApp"], json!("com.loom.desktop"));
+        // Unsupported platform: never quiet.
+        let plain = api_with(Arc::new(MemoryVault::new()));
+        assert!(!plain.quiet_blocks_listening().await);
     }
 
     #[test]

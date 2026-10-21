@@ -595,3 +595,87 @@ async fn stop_requested_cancels_turn() {
     assert_eq!(cancels[0]["params"], json!({ "turnId": "t1" }));
     sup.shutdown().await;
 }
+
+/// Notifications a fake brain has received with `method`.
+async fn received(sup: &Supervisor, method: &str) -> Vec<serde_json::Value> {
+    let seen = sup.call("test.notifications", json!({})).await.unwrap();
+    seen.as_array()
+        .unwrap()
+        .iter()
+        .filter(|n| n["method"] == method)
+        .map(|n| n["params"].clone())
+        .collect()
+}
+
+/// Crashes the fake brain and waits until the supervisor has it ready again.
+async fn crash_and_wait_ready(sup: &Supervisor, rx: &mut mpsc::UnboundedReceiver<BrainStatus>) {
+    let _ = sup.call("test.exit", json!({})).await;
+    statuses_until_real(rx, |s| *s == BrainStatus::Ready).await;
+}
+
+#[tokio::test]
+async fn launch_sent_once_across_brain_restart() {
+    use ifa_desktop_lib::system_events::PowerRelay;
+    let relay = PowerRelay::new(42);
+    let config = SupervisorConfig {
+        policy: fast_policy(),
+        ..SupervisorConfig::default()
+    };
+    let (sup, mut rx) = supervise(fake_brain(&["healthy"]), config);
+    statuses_until_real(&mut rx, |s| *s == BrainStatus::Ready).await;
+    relay.flush(&sup).await;
+    relay.flush(&sup).await;
+    assert_eq!(
+        received(&sup, "system.power").await,
+        vec![json!({ "state": "launch", "at": 42 })]
+    );
+
+    crash_and_wait_ready(&sup, &mut rx).await;
+    relay.push(ifa_platform::PowerEvent::Unlock, 50);
+    relay.flush(&sup).await;
+    assert_eq!(
+        received(&sup, "system.power").await,
+        vec![json!({ "state": "unlock", "at": 50 })],
+        "the restarted brain is not told about a launch"
+    );
+    sup.shutdown().await;
+}
+
+#[tokio::test]
+async fn power_events_buffered_while_restarting() {
+    use ifa_desktop_lib::system_events::{PowerRelay, KEPT_EVENTS};
+    use ifa_platform::PowerEvent;
+    let relay = PowerRelay::new(1);
+    // A slow restart: the events below arrive while no brain is ready.
+    let policy = RestartPolicy {
+        base_delay: Duration::from_millis(500),
+        ..fast_policy()
+    };
+    let config = SupervisorConfig {
+        policy,
+        ..SupervisorConfig::default()
+    };
+    let (sup, mut rx) = supervise(fake_brain(&["healthy"]), config);
+    statuses_until_real(&mut rx, |s| *s == BrainStatus::Ready).await;
+    relay.flush(&sup).await;
+
+    let _ = sup.call("test.exit", json!({})).await;
+    statuses_until_real(&mut rx, |s| matches!(s, BrainStatus::Restarting { .. })).await;
+    relay.push(PowerEvent::Sleep, 10);
+    for at in 0..KEPT_EVENTS as u64 {
+        relay.push(PowerEvent::Wake, 20 + at);
+    }
+    relay.flush(&sup).await; // brain not ready: everything is kept
+    statuses_until_real(&mut rx, |s| *s == BrainStatus::Ready).await;
+    relay.flush(&sup).await;
+
+    let got = received(&sup, "system.power").await;
+    let want: Vec<_> = (0..KEPT_EVENTS as u64)
+        .map(|at| json!({ "state": "wake", "at": 20 + at }))
+        .collect();
+    assert_eq!(
+        got, want,
+        "the last {KEPT_EVENTS}, in order, oldest dropped"
+    );
+    sup.shutdown().await;
+}

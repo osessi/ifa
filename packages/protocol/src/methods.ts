@@ -236,6 +236,10 @@ export const notifications = {
   'system.power': {
     params: z.object({ state: z.enum(['launch', 'sleep', 'wake', 'lock', 'unlock']), at: epochMs }),
   },
+  /** The system time zone changed (IANA name): the brain adopts it and reconciles reminders. */
+  'system.timezone': {
+    params: z.object({ tz: z.string().regex(/^[A-Za-z0-9_+\-]+(\/[A-Za-z0-9_+\-]+)*$/).max(64), at: epochMs }),
+  },
   /** Closed foreground-app spans, for screen time. */
   'activity.spans': {
     params: z.object({ spans: z.array(activitySpanSchema).max(500) }),

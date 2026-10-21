@@ -89,6 +89,11 @@
 //! tout est ensuite transcrit. Un `say` ou un appui annule la fenêtre ; à son expiration,
 //! retour au repos.
 //!
+//! [`VoiceEngine::say_then_listen`] opens the same window once its last sentence has played.
+//! With no "Ifa" segment to join, the answer is judged alone like a push-to-talk command
+//! (voiceprint, then transcription); "Fa, stop" in it gives nothing and the stop button
+//! closes it.
+//!
 //! # Désactivations
 //!
 //! - pas d'empreinte → `Disabled(NotEnrolled)` : la source n'est même pas lue (aucune
@@ -322,8 +327,8 @@ pub struct EngineDeps {
 }
 
 enum Command {
-    /// Texte et génération d'arrêt au moment de la demande.
-    Say(String, u64),
+    /// Texte, génération d'arrêt au moment de la demande, et écoute après la dernière phrase.
+    Say(String, u64, bool),
     StopSpeaking,
     PushToTalk(bool),
     Shutdown,
@@ -393,10 +398,22 @@ impl VoiceEngine {
     /// Fait dire `text` à Ifa, phrase par phrase (rendu et lecture sur le fil du moteur ; ne
     /// bloque pas).
     pub fn say(&self, text: &str) {
+        self.send_say(text, false);
+    }
+
+    /// Like [`say`](Self::say), then opens the follow-up window ([`EngineCfg::follow_up`]) once
+    /// the last sentence has played, as after "Ifa" alone: the answer needs no wake word but is
+    /// still checked against the voiceprint. A later `say` replaces the request (one window at
+    /// most); an interruption cancels it; a deaf engine ignores it.
+    pub fn say_then_listen(&self, text: &str) {
+        self.send_say(text, true);
+    }
+
+    fn send_say(&self, text: &str, listen_after: bool) {
         let generation = self.stop_generation.load(Ordering::Acquire);
         let _ = self
             .commands
-            .send(Command::Say(text.to_string(), generation));
+            .send(Command::Say(text.to_string(), generation, listen_after));
     }
 
     /// Coupe la parole d'Ifa tout de suite, y compris les phrases pas encore jouées.
@@ -627,11 +644,12 @@ struct PushToTalk {
     speech_samples: usize,
 }
 
-/// « Ifa » seul : la commande est attendue jusqu'à `deadline`.
+/// « Ifa » seul, or a reply that listens after: the command is awaited until `deadline`.
 struct FollowUp {
     deadline: Instant,
-    /// Segment de « Ifa », vérifié avec la suite.
-    wake: Segment,
+    /// Segment de « Ifa », vérifié avec la suite (`None` after a reply: the answer is judged
+    /// alone, like a push-to-talk command).
+    wake: Option<Segment>,
 }
 
 /// Contexte d'un segment, fixé à son ouverture.
@@ -698,6 +716,8 @@ struct Core {
     ends_at: Option<Instant>,
     ptt: Option<PushToTalk>,
     follow_up: Option<FollowUp>,
+    /// Generation of the `say` that opens the follow-up window once its speech has played.
+    listen_after: Option<u64>,
     /// Contexte du segment ouvert.
     opened: Option<Opened>,
     duck: Duck,
@@ -749,6 +769,7 @@ impl Core {
             ends_at: None,
             ptt: None,
             follow_up: None,
+            listen_after: None,
             opened: None,
             duck: Duck::default(),
             echo_level: 0.0,
@@ -908,20 +929,27 @@ impl Core {
 
     fn command(&mut self, command: Command) {
         match command {
-            Command::Say(text, generation) => {
+            Command::Say(text, generation, listen_after) => {
                 if self.stop_generation.load(Ordering::Acquire) != generation {
                     return;
                 }
                 if self.follow_up.take().is_some() {
                     self.settle();
                 }
+                self.listen_after = listen_after.then_some(generation);
                 self.pending.extend(
                     sentences(&text)
                         .into_iter()
                         .map(|text| Pending { text, generation }),
                 );
             }
-            Command::StopSpeaking => self.interrupt(),
+            Command::StopSpeaking => {
+                self.interrupt();
+                // The stop button also closes an open follow-up window.
+                if self.follow_up.take().is_some() {
+                    self.settle();
+                }
+            }
             Command::PushToTalk(true) => self.press(),
             Command::PushToTalk(false) => {
                 if let Some(ptt) = self.ptt.take() {
@@ -1006,7 +1034,21 @@ impl Core {
         let more = self.pending.iter().any(|p| !self.cancelled(p.generation));
         if self.speaking && self.in_flight.is_empty() && !more {
             self.leave_speaking();
+            if let Some(generation) = self.listen_after.take() {
+                if !self.cancelled(generation) && !self.deaf() && self.ptt.is_none() {
+                    self.open_follow_up(None);
+                }
+            }
         }
+    }
+
+    fn open_follow_up(&mut self, wake: Option<Segment>) {
+        self.follow_up = Some(FollowUp {
+            deadline: Instant::now() + self.cfg.follow_up,
+            wake,
+        });
+        self.settle();
+        self.emit(VoiceEvent::AwaitingCommand);
     }
 
     fn leave_speaking(&mut self) {
@@ -1034,9 +1076,11 @@ impl Core {
         self.pending.clear();
     }
 
-    /// Interruption de la parole d'Ifa (voix, bouton, pousser-pour-parler).
+    /// Interruption de la parole d'Ifa (voix, bouton, pousser-pour-parler) : no window opens
+    /// after it.
     fn interrupt(&mut self) {
         self.halt_playback();
+        self.listen_after = None;
         self.leave_speaking();
     }
 
@@ -1305,7 +1349,10 @@ impl Core {
         }
         if context.follow_up {
             if let Some(follow_up) = self.follow_up.take() {
-                self.finish_follow_up(follow_up.wake, segment);
+                match follow_up.wake {
+                    Some(wake) => self.finish_follow_up(wake, segment),
+                    None => self.finish_command(segment),
+                }
                 return;
             }
         }
@@ -1320,12 +1367,7 @@ impl Core {
                         return;
                     }
                     if command.trim().is_empty() {
-                        self.follow_up = Some(FollowUp {
-                            deadline: Instant::now() + self.cfg.follow_up,
-                            wake: segment,
-                        });
-                        self.settle();
-                        self.emit(VoiceEvent::AwaitingCommand);
+                        self.open_follow_up(Some(segment));
                         return;
                     }
                     self.emit(VoiceEvent::Utterance {

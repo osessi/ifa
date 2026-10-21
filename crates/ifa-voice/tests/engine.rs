@@ -2755,3 +2755,219 @@ fn long_owner_push_to_talk_is_accepted() {
     );
     assert!(events.iter().any(is_utterance), "{events:?}");
 }
+
+// --- listening after a reply (`voice.reply { listenAfter }`) ---------------------------------
+
+/// Player whose sentences finish `PLAY_FOR` after they start, one after another; no echo.
+struct TimedPlayer {
+    busy_until: Mutex<Instant>,
+}
+
+const PLAY_FOR: Duration = Duration::from_millis(300);
+
+struct TimedPlaying(Instant);
+
+impl Playing for TimedPlaying {
+    fn is_finished(&self) -> bool {
+        Instant::now() >= self.0
+    }
+    fn error(&self) -> Option<VoiceError> {
+        None
+    }
+}
+
+struct Silent;
+
+impl Reference for Silent {
+    fn pull(&mut self, out: &mut [f32], _at: Instant) -> usize {
+        out.fill(0.0);
+        0
+    }
+}
+
+impl Playback for TimedPlayer {
+    fn play(&self, _pcm: Vec<f32>) -> Box<dyn Playing> {
+        let mut busy = self.busy_until.lock().unwrap();
+        *busy = (*busy).max(Instant::now()) + PLAY_FOR;
+        Box::new(TimedPlaying(*busy))
+    }
+    fn stop(&self) {
+        *self.busy_until.lock().unwrap() = Instant::now();
+    }
+    fn set_gain(&self, _gain: f32) {}
+    fn reference(&self) -> Box<dyn Reference> {
+        Box::new(Silent)
+    }
+}
+
+fn reply_engine(
+    cfg: EngineCfg,
+    fakes: Fakes,
+) -> (VoiceEngine, Events, Arc<Calls>, Sender<[f32; FRAME]>) {
+    let (tx, source) = channel();
+    let calls = Arc::new(Calls::default());
+    let events = Events::default();
+    let mut deps = fake_deps(fakes, &calls);
+    deps.player = Arc::new(TimedPlayer {
+        busy_until: Mutex::new(Instant::now()),
+    });
+    let engine = VoiceEngine::start(cfg, source, deps, events.sink());
+    (engine, events, calls, tx)
+}
+
+fn is_awaiting(e: &VoiceEvent) -> bool {
+    *e == VoiceEvent::AwaitingCommand
+}
+
+/// The window opens once the last sentence has played, then takes the owner's answer without
+/// the wake word, still checked against the voiceprint.
+#[test]
+fn voice_reply_listen_after_opens_follow_up() {
+    let (engine, events, calls, tx) = reply_engine(EngineCfg::default(), Fakes::default());
+    assert!(events.wait_for(WAIT, is_state(VoiceState::Idle)));
+    let asked = Instant::now();
+    engine.say_then_listen("Tu as appelé ta mère. C'est fait ?");
+    assert!(events.wait_for(WAIT, is_awaiting));
+    let awaiting = events.at(is_awaiting).unwrap();
+    assert!(
+        awaiting >= asked + 2 * PLAY_FOR,
+        "not before the last sentence has played"
+    );
+    assert_in_order(
+        &events.all(),
+        &[
+            VoiceEvent::State(VoiceState::Speaking),
+            VoiceEvent::State(VoiceState::Listening),
+            VoiceEvent::AwaitingCommand,
+        ],
+    );
+    send_command(&tx, "owner_ifa_cmd_2.wav");
+    assert!(events.wait_for(WAIT, is_utterance));
+    assert!(eventually(WAIT, || idle_after(
+        &events,
+        &VoiceEvent::AwaitingCommand
+    )));
+    engine.shutdown();
+    assert!(events.all().contains(&VoiceEvent::Utterance {
+        text: "ouvre mes documents".into(),
+        lang: "fr".into(),
+        score: 1.0,
+    }));
+    assert_eq!(calls.checks(), 0, "no wake word needed in the window");
+    assert_eq!(calls.transcriptions(), 1);
+    assert!(
+        calls.embed.load(Ordering::SeqCst) >= 2,
+        "voiceprint checked"
+    );
+
+    // Another voice cannot answer in the window.
+    let (engine, events, calls, tx) = reply_engine(
+        EngineCfg::default(),
+        Fakes {
+            emb: Ok(unit(1)),
+            ..Fakes::default()
+        },
+    );
+    engine.say_then_listen("C'est fait ?");
+    assert!(events.wait_for(WAIT, is_awaiting));
+    send_command(&tx, "owner_ifa_cmd_2.wav");
+    assert!(events.wait_for(WAIT, is_rejected));
+    engine.shutdown();
+    assert_eq!(calls.transcriptions(), 0);
+    assert!(!events.all().iter().any(is_utterance));
+}
+
+#[test]
+fn plain_say_does_not_listen_after() {
+    let (engine, events, _calls, _tx) = reply_engine(EngineCfg::default(), Fakes::default());
+    engine.say("Il est midi.");
+    assert!(events.wait_for(WAIT, is_state(VoiceState::Speaking)));
+    assert!(eventually(WAIT, || idle_after(
+        &events,
+        &VoiceEvent::State(VoiceState::Speaking)
+    )));
+    std::thread::sleep(Duration::from_millis(100));
+    engine.shutdown();
+    assert_eq!(events.count(is_awaiting), 0);
+}
+
+/// "Fa, stop" in the window gives no command; the stop button closes the window.
+#[test]
+fn stop_cancels_follow_up_after_reply() {
+    let (engine, events, calls, tx) = reply_engine(
+        EngineCfg::default(),
+        Fakes {
+            stt: "Fa, stop".into(),
+            ..Fakes::default()
+        },
+    );
+    engine.say_then_listen("C'est fait ?");
+    assert!(events.wait_for(WAIT, is_awaiting));
+    send_command(&tx, "owner_ifa_cmd_2.wav");
+    assert!(eventually(WAIT, || calls.transcriptions() == 1));
+    assert!(eventually(WAIT, || idle_after(
+        &events,
+        &VoiceEvent::AwaitingCommand
+    )));
+    engine.shutdown();
+    assert!(!events.all().iter().any(is_utterance));
+
+    let (engine, events, calls, tx) = reply_engine(EngineCfg::default(), Fakes::default());
+    engine.say_then_listen("C'est fait ?");
+    assert!(events.wait_for(WAIT, is_awaiting));
+    engine.stop_speaking();
+    assert!(eventually(WAIT, || idle_after(
+        &events,
+        &VoiceEvent::AwaitingCommand
+    )));
+    // Out of the window, the wake word is required again.
+    send_command(&tx, "owner_ifa_cmd_2.wav");
+    assert!(eventually(WAIT, || calls.checks() == 1));
+    engine.shutdown();
+    assert_eq!(calls.transcriptions(), 0);
+}
+
+/// Two replies asking to listen open one window, after the second has played.
+#[test]
+fn listen_after_not_stacked() {
+    let cfg = EngineCfg {
+        follow_up: Duration::from_millis(300),
+        ..EngineCfg::default()
+    };
+    let (engine, events, _calls, _tx) = reply_engine(cfg, Fakes::default());
+    let asked = Instant::now();
+    engine.say_then_listen("C'est fait ?");
+    engine.say_then_listen("Et l'autre ?");
+    assert!(events.wait_for(WAIT, is_awaiting));
+    assert!(events.at(is_awaiting).unwrap() >= asked + 2 * PLAY_FOR);
+    assert!(eventually(WAIT, || idle_after(
+        &events,
+        &VoiceEvent::AwaitingCommand
+    )));
+    std::thread::sleep(Duration::from_millis(400));
+    engine.shutdown();
+    assert_eq!(events.count(is_awaiting), 1);
+}
+
+/// Without a voiceprint the engine is deaf: it speaks but never opens a window.
+#[test]
+fn listen_after_ignored_when_voice_off() {
+    let (engine, events, _calls, _tx) = reply_engine(
+        EngineCfg::default(),
+        Fakes {
+            print: None,
+            ..Fakes::default()
+        },
+    );
+    engine.say_then_listen("C'est fait ?");
+    assert!(events.wait_for(WAIT, is_state(VoiceState::Speaking)));
+    assert!(eventually(WAIT, || idle_after(
+        &events,
+        &VoiceEvent::State(VoiceState::Speaking)
+    ) || events.all().last().is_some_and(
+        |e| matches!(e, VoiceEvent::State(VoiceState::Disabled(_)))
+    )));
+    std::thread::sleep(Duration::from_millis(100));
+    engine.shutdown();
+    assert_eq!(events.count(is_awaiting), 0);
+}

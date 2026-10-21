@@ -8,6 +8,7 @@ pub mod custom_providers;
 pub mod denied_apps;
 pub mod endpoints;
 pub mod protected;
+pub mod system_events;
 pub mod voice;
 pub mod window;
 
@@ -113,15 +114,19 @@ async fn settings_get(supervisor: State<'_, Supervisor>, key: String) -> Result<
 async fn settings_set(
     window: tauri::Window,
     supervisor: State<'_, Supervisor>,
+    core: State<'_, Arc<core_api::CoreApi>>,
     key: String,
     value: Value,
 ) -> Result<(), String> {
     check_settings_write(window.label(), &key)?;
     supervisor
-        .call("settings.set", json!({ "key": key, "value": value }))
+        .call("settings.set", json!({ "key": key, "value": &value }))
         .await
-        .map(|_| ())
-        .map_err(|e| e.to_string())
+        .map_err(|e| e.to_string())?;
+    if key == system_events::QUIET_APPS_KEY {
+        core.set_quiet_apps(&value);
+    }
+    Ok(())
 }
 
 /// Réglage des applications interdites : tenu par le cœur, modifiable seulement par
@@ -469,6 +474,9 @@ pub fn run() {
             let models_dir = data_dir.join(MODELS_DIR);
             let hardware: Arc<dyn ifa_platform::HardwareProbe> =
                 Arc::from(ifa_platform::default_hardware());
+            let signals: Arc<dyn ifa_platform::SystemSignals> =
+                Arc::from(ifa_platform::default_signals());
+            let relay = Arc::new(system_events::PowerRelay::new(system_events::now_ms()));
             let cmd = brain_command(&handle)?;
             let vault: Arc<dyn Vault> = Arc::new(KeyringVault::with_service(KEYCHAIN_SERVICE));
             // Liste des applications interdites chargée avant tout appel du cerveau.
@@ -481,13 +489,27 @@ pub fn run() {
                 )
                 .with_denied_apps_file(data_dir.join(denied_apps::FILE_NAME))
                 .with_custom_providers_file(data_dir.join(custom_providers::FILE_NAME))
-                .with_dashscope_file(data_dir.join(endpoints::DASHSCOPE_FILE_NAME)),
+                .with_dashscope_file(data_dir.join(endpoints::DASHSCOPE_FILE_NAME))
+                .with_signals(signals.clone()),
             );
             {
                 let handle = handle.clone();
                 // Charge utile relayée telle quelle (l'interface la valide).
                 core.set_ui_sink(Box::new(move |kind, ev| {
-                    let _ = handle.emit(kind.event_name(), ev);
+                    let alert = kind == core_api::UiEvent::Daily && ev["kind"] == "alert";
+                    match kind.windows() {
+                        Some(windows) => {
+                            for window in windows {
+                                let _ = handle.emit_to(*window, kind.event_name(), &ev);
+                            }
+                        }
+                        None => {
+                            let _ = handle.emit(kind.event_name(), ev);
+                        }
+                    }
+                    if alert {
+                        window::show_alerts(&handle);
+                    }
                 }));
             }
             let config = SupervisorConfig {
@@ -498,6 +520,7 @@ pub fn run() {
             app.manage(SharedVault(vault));
             let turns = core.clone();
             app.manage(core);
+            let on_ready_relay = relay.clone();
             // Supervisor::spawn a besoin du runtime tokio de Tauri.
             let autostart_synced = Arc::new(AtomicBool::new(false));
             app.manage(agent::TextShortcut::default());
@@ -511,11 +534,22 @@ pub fn run() {
                     // A brain that is not ready runs no turn: "Fa, stop" has nothing to cancel.
                     if !matches!(status, BrainStatus::Ready) {
                         turns.reset_turns();
+                    } else {
+                        // Power events kept while the brain was away, then the quiet apps.
+                        let (app, relay) = (handle.clone(), on_ready_relay.clone());
+                        tauri::async_runtime::spawn(async move {
+                            if let Some(supervisor) = app.try_state::<Supervisor>() {
+                                relay.flush(&supervisor).await;
+                            }
+                        });
+                        tauri::async_runtime::spawn(system_events::sync_quiet_apps(handle.clone()));
                     }
                     // Une seule fois, au premier état prêt (pas à chaque redémarrage du cerveau).
                     if matches!(status, BrainStatus::Ready)
                         && !autostart_synced.swap(true, Ordering::SeqCst)
                     {
+                        // The brain greets after `launch`: its reply may listen after.
+                        turns.note_session();
                         tauri::async_runtime::spawn(sync_autostart(handle.clone()));
                         tauri::async_runtime::spawn(agent::sync_on_ready(handle.clone()));
                         tauri::async_runtime::spawn(voice_cmd::apply_voice_settings(
@@ -525,6 +559,20 @@ pub fn run() {
                 })
             });
             app.manage(supervisor);
+            // In case the brain was ready before the supervisor was managed.
+            {
+                let (app, relay) = (app.handle().clone(), relay.clone());
+                tauri::async_runtime::spawn(async move {
+                    relay.flush(&app.state::<Supervisor>()).await;
+                });
+            }
+            // Setup runs on the main thread, whose run loop delivers the OS events.
+            match system_events::start(app.handle(), signals, relay) {
+                Ok(guard) => {
+                    app.manage(std::sync::Mutex::new(guard));
+                }
+                Err(e) => log::warn!("system signals unavailable: {e}"),
+            }
 
             // Voix : modèles dans <données de l'app>/models ; ONNX Runtime dans Frameworks/
             // du bundle, sinon à côté des modèles (développement).
@@ -535,16 +583,31 @@ pub fn run() {
                 SystemBackend::new(voice::models_dir(&data_dir), frameworks, KEYCHAIN_SERVICE);
             let hub = voice_cmd::create_hub(app.handle(), Arc::new(backend));
             app.manage(hub.clone());
-            // Réponses du cerveau (`voice.reply`) lues par la voix.
+            // Réponses du cerveau (`voice.reply`) lues par la voix, dans l'ordre ; listening
+            // after one also needs a quiet moment (probe off the reader task).
             {
                 let handle = app.handle().clone();
-                app.state::<Arc<core_api::CoreApi>>()
-                    .set_voice_sink(Box::new(move |text| {
-                        if let Some(hub) = handle.try_state::<VoiceHub>() {
-                            if let Err(e) = hub.say(text) {
-                                log::warn!("réponse vocale non prononcée : {e}");
-                            }
+                let (tx, mut rx) = tokio::sync::mpsc::unbounded_channel::<(String, bool)>();
+                tauri::async_runtime::spawn(async move {
+                    while let Some((text, listen)) = rx.recv().await {
+                        let core = handle.state::<Arc<core_api::CoreApi>>().inner().clone();
+                        let listen = listen && !core.quiet_blocks_listening().await;
+                        let Some(hub) = handle.try_state::<VoiceHub>() else {
+                            continue;
+                        };
+                        let said = if listen {
+                            hub.say_then_listen(&text)
+                        } else {
+                            hub.say(&text)
+                        };
+                        if let Err(e) = said {
+                            log::warn!("réponse vocale non prononcée : {e}");
                         }
+                    }
+                });
+                app.state::<Arc<core_api::CoreApi>>()
+                    .set_voice_sink(Box::new(move |text, listen| {
+                        let _ = tx.send((text.to_string(), listen));
                     }));
             }
             app.manage(voice_cmd::PttShortcut::default());

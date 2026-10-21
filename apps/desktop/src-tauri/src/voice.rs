@@ -48,10 +48,9 @@ pub use enroll::{EnrollCfg, EnrollEvent, Phrase, PhraseKind};
 use mic::{ensure_mic, MicAuth, MicPermission};
 use output::{OutputFactory, ResilientOutput, SharedVoiceSynth};
 use texts::fr;
-pub use texts::{enroll_window_title, greeting_text, reenroll_reason};
+pub use texts::{enroll_window_title, reenroll_reason};
 
 /// Réglages de la voix (base du cerveau).
-pub const GREETING_KEY: &str = "voice.greeting";
 pub const PTT_SHORTCUT_KEY: &str = "voice.ptt_shortcut";
 pub const TTS_VOICE_KEY: &str = "voice.tts_voice_id";
 /// Raccourci pousser-pour-parler par défaut.
@@ -294,8 +293,6 @@ pub struct Hooks {
     pub emit_enroll: Box<dyn Fn(EnrollEvent) + Send + Sync>,
     /// Commande du propriétaire, à transmettre au cerveau (`voice.utterance`).
     pub utterance: Box<dyn Fn(Utterance) + Send + Sync>,
-    /// Première écoute prête avec une voix enregistrée : le salut est à décider (réglage).
-    pub ready_to_greet: Box<dyn Fn() + Send + Sync>,
     /// "Fa, stop" heard (speech is already cut): the agent's turn is to be cancelled.
     pub stop_requested: Box<dyn Fn() + Send + Sync>,
 }
@@ -400,7 +397,6 @@ struct Inner {
     voice: Arc<Mutex<String>>,
     output: Arc<ResilientOutput>,
     prewarmed: AtomicBool,
-    greeted: AtomicBool,
     enroll_cfg: EnrollCfg,
     mic_retry: MicRetryCfg,
 }
@@ -454,7 +450,6 @@ impl VoiceHub {
             voice: Arc::new(Mutex::new(String::new())),
             output,
             prewarmed: AtomicBool::new(false),
-            greeted: AtomicBool::new(false),
             enroll_cfg,
             mic_retry,
         });
@@ -536,6 +531,17 @@ impl VoiceHub {
     }
 
     pub fn say(&self, text: &str) -> Result<(), String> {
+        self.say_with(text, false)
+    }
+
+    /// Says `text`, then listens for the owner's answer without the wake word
+    /// ([`VoiceEngine::say_then_listen`]); a deaf engine (no voiceprint, no mic, no models)
+    /// only speaks.
+    pub fn say_then_listen(&self, text: &str) -> Result<(), String> {
+        self.say_with(text, true)
+    }
+
+    fn say_with(&self, text: &str, listen_after: bool) -> Result<(), String> {
         let text = text.trim();
         if text.is_empty() {
             return Ok(());
@@ -546,7 +552,11 @@ impl VoiceHub {
         let state = self.inner.state.lock().unwrap_or_else(|e| e.into_inner());
         match &state.engine {
             Some(engine) => {
-                engine.say(text);
+                if listen_after {
+                    engine.say_then_listen(text);
+                } else {
+                    engine.say(text);
+                }
                 Ok(())
             }
             None => Err("voix indisponible".into()),
@@ -844,7 +854,7 @@ impl Inner {
         let mut dto = VoiceEventDto::from(&event);
         match &event {
             VoiceEvent::State(state) => {
-                let enrolled = {
+                {
                     let mut s = self.state.lock().unwrap_or_else(|e| e.into_inner());
                     // Le moteur sourd se dit « non enrôlé » : la vraie cause est autre.
                     if let (VoiceState::Disabled(DisabledReason::NotEnrolled), Some(reason)) =
@@ -858,8 +868,7 @@ impl Inner {
                     if let VoiceEventDto::State { state, reason } = &dto {
                         s.state = (*state, *reason);
                     }
-                    s.profile.is_some()
-                };
+                }
                 if dto
                     == (VoiceEventDto::State {
                         state: StateName::Disabled,
@@ -867,12 +876,6 @@ impl Inner {
                     })
                 {
                     self.schedule_mic_retry();
-                }
-                if *state == VoiceState::Idle
-                    && enrolled
-                    && !self.greeted.swap(true, Ordering::AcqRel)
-                {
-                    (self.hooks.ready_to_greet)();
                 }
             }
             VoiceEvent::Utterance { text, lang, .. } => (self.hooks.utterance)(Utterance {
@@ -1063,7 +1066,6 @@ impl Inner {
             }
         }
         // Nouvelle empreinte ou ancienne, la voix repart ; le micro vient d'être autorisé.
-        self.greeted.store(true, Ordering::Release);
         self.restart(false);
         result
     }

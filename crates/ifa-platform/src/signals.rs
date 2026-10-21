@@ -16,6 +16,8 @@ pub enum PowerEvent {
     Wake,
     Lock,
     Unlock,
+    /// The system time zone changed (travel, manual change): reminders are reconciled.
+    TimeZone,
 }
 
 /// Rectangle in global display points, origin at the top-left of the main display (the

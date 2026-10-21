@@ -216,6 +216,28 @@ fn place_with(
 
 /// Étiquette de la fenêtre de l'orbe.
 pub const ORB_LABEL: &str = "orb";
+/// Daily panel and reminder alerts windows (created by the daily UI).
+pub const PANEL_LABEL: &str = "panel";
+pub const ALERTS_LABEL: &str = "alerts";
+/// Alerts window: one card, growing down to three.
+pub const ALERTS_SIZE: (u32, u32) = (320, 120);
+pub const ALERTS_MAX_HEIGHT: u32 = 420;
+
+/// Shows the alerts window next to the orb, without focus (its window config); nothing if the
+/// window does not exist or is already shown.
+pub fn show_alerts(app: &AppHandle) {
+    let Some(window) = app.get_webview_window(ALERTS_LABEL) else {
+        return;
+    };
+    if window.is_visible().unwrap_or(false) {
+        return;
+    }
+    let shown = anchor_next_to_orb(&window, ALERTS_SIZE, ALERTS_MAX_HEIGHT)
+        .and_then(|()| window.show().map_err(|e| e.to_string()));
+    if let Err(e) = shown {
+        log::warn!("alerts window not shown: {e}");
+    }
+}
 
 /// Indique si l'orbe a déjà été placée (et donc affichée) ; sert au filet de sécurité du démarrage.
 #[derive(Default)]
