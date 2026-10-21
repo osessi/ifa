@@ -32,6 +32,7 @@
     "allow-custom-provider-keys-status",
     "allow-dashscope-endpoint-set",
     "allow-dashscope-endpoint-get",
+    "allow-calendar-request-access",
     "allow-voice-status",
     "allow-voice-list-voices",
     "allow-voice-set-voice",

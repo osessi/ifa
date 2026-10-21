@@ -1,4 +1,5 @@
 import type { ImportanceCategory } from '@ifa/protocol';
+import type { SettingsReader } from '../../tools/types.js';
 import type { Weather } from '../../tools/weather.js';
 
 // Recap sources: each one collects the items of a time window, or says why it cannot.
@@ -33,6 +34,8 @@ export interface RecapSource {
   id: string;
   kind: 'internal' | 'network' | 'system' | 'screen';
   labelFr: string;
+  /** Absent: always offered. False: not enabled (e.g. a calendar the owner has not picked). */
+  available?(settings: SettingsReader): boolean;
   collect(w: { since: number; until: number }, ctx: { signal: AbortSignal; now: number }): Promise<CollectResult>;
 }
 

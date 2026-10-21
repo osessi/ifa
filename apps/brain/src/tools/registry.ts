@@ -4,6 +4,7 @@ import { wrapUntrusted } from '../legba/untrusted.js';
 import { RemoteError } from '../rpc/server.js';
 import { getSetting } from '../settings/store.js';
 import { appsOpenTool } from './apps.js';
+import { calendarEventsTool } from './calendar.js';
 import { filesMoveTool, filesOpenTool, filesRevealTool, filesSearchTool, filesTrashTool } from './files.js';
 import { mediaControlTool, musicPlayTool } from './media.js';
 import { reminderChangeTool, reminderCreateTool, reminderDoneTool, reminderListTool } from './reminders.js';
@@ -40,6 +41,7 @@ export function createRegistry(deps: ToolDeps): ToolRegistry {
   const tools: AnyToolSpec[] = [
     timeNowTool(deps),
     weatherTool(deps),
+    calendarEventsTool(deps),
     filesSearchTool(deps),
     filesOpenTool(deps),
     filesRevealTool(deps),

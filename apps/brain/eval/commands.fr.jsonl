@@ -20,6 +20,8 @@
 {"text":"On est quel jour aujourd'hui ?","route":"simple","tool":"time_now","args":{}}
 {"text":"Quel temps fait-il à Cotonou ?","route":"simple","tool":"weather_get","args":{"place":"Cotonou"}}
 {"text":"Va-t-il pleuvoir demain à Lyon ?","route":"simple","tool":"weather_get","args":{"place":"Lyon","day":"tomorrow"}}
+{"text":"Qu'est-ce que j'ai dans mon agenda demain ?","route":"simple","tool":"calendar_events","args":{"day":"tomorrow"}}
+{"text":"J'ai des rendez-vous aujourd'hui ?","route":"simple","tool":"calendar_events"}
 {"text":"Bonjour, comment vas-tu ?","route":"general"}
 {"text":"Merci beaucoup pour ton aide !","route":"general"}
 {"text":"Tu peux me raconter une blague ?","route":"general"}

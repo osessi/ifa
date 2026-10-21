@@ -8,6 +8,7 @@ use std::sync::atomic::{AtomicU32, Ordering};
 
 use serde::{Deserialize, Serialize};
 
+pub mod calendar;
 mod runner;
 mod signals;
 mod unsupported;
@@ -15,6 +16,10 @@ mod unsupported;
 #[cfg(target_os = "macos")]
 pub mod macos;
 
+pub use calendar::{
+    read_events, CalEvent, CalendarAuth, CalendarReader, FakeCalendar, UnsupportedCalendar,
+    CALENDAR_MAX_EVENTS, CALENDAR_MAX_RANGE_MS,
+};
 pub use runner::{CmdOutput, CommandRunner, RecordingRunner, SystemRunner};
 pub use signals::{
     quiet_verdict, Display, FakeSignals, PowerCallback, PowerEvent, QuietRaw, QuietSignals, Rect,
@@ -304,6 +309,14 @@ pub fn default_hardware() -> Box<dyn HardwareProbe> {
     return Box::new(macos::MacHardware);
     #[cfg(not(target_os = "macos"))]
     return Box::new(BasicHardware);
+}
+
+/// Calendar of the current platform (status read and event read only, never a prompt).
+pub fn default_calendar() -> Box<dyn CalendarReader> {
+    #[cfg(target_os = "macos")]
+    return Box::new(macos::MacCalendar);
+    #[cfg(not(target_os = "macos"))]
+    return Box::new(UnsupportedCalendar);
 }
 
 /// Power events and quiet-moment probe of the current platform.

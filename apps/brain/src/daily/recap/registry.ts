@@ -14,12 +14,15 @@ export class RecapRegistry {
     this.sources.push(s);
   }
 
-  /** In registration order: `recap.sources[id] === false` turns a source off; a refused source is never returned. */
+  /** In registration order: unavailable sources are skipped, `recap.sources[id] === false` turns a source off; a refused source is never returned. */
   enabled(settings: SettingsReader): RecapSource[] {
     const raw = settings.get('recap.sources');
     const switches = typeof raw === 'object' && raw !== null && !Array.isArray(raw) ? (raw as Record<string, unknown>) : {};
     return this.sources.filter(
-      (s) => !(Object.hasOwn(switches, s.id) && switches[s.id] === false) && sourcePolicy(settings, s.id) !== 'refuse',
+      (s) =>
+        (s.available?.(settings) ?? true) &&
+        !(Object.hasOwn(switches, s.id) && switches[s.id] === false) &&
+        sourcePolicy(settings, s.id) !== 'refuse',
     );
   }
 }

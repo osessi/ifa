@@ -33,6 +33,8 @@ function fakeCore(responses: Record<string, (params: Record<string, unknown>) =>
     'system.trash': (p) => ({ trashedPath: `/corbeille/${String(p.path).split('/').pop()}`, undoToken: 'jeton-annulation' }),
     'system.move': () => ({ ok: true }),
     'apps.resolve': (p) => ({ bundleId: `com.exemple.${String(p.name).toLowerCase()}`, path: '/Applications/X.app' }),
+    'calendar.status': () => ({ status: 'granted' }),
+    'calendar.events': () => ({ events: [] }),
   };
   const core: CoreClient = {
     request: (async (method: string, params: Record<string, unknown>) => {
@@ -75,7 +77,8 @@ function registry(
   return createRegistry({
     core: opts.core ?? fakeCore().core,
     fetch: opts.fetch ?? fakeFetch({}).fetch,
-    settings: settingsOf(opts.settings),
+    // The calendar picked, so every tool runs its sample to the end.
+    settings: settingsOf({ 'calendar.sources': ['macos'], ...opts.settings }),
     now: () => NOW,
     timeZone: 'Africa/Porto-Novo',
     home: opts.home ?? tmp(),
@@ -100,6 +103,7 @@ async function run(reg: ToolRegistry, name: string, args: unknown, c: ToolCtx = 
 /** Une entrée plausible par outil : tout outil ajouté doit en avoir une. */
 const SAMPLES: Record<string, unknown> = {
   apps_open: { name: 'Notes' },
+  calendar_events: { day: 'tomorrow' },
   files_move: { from: '/tmp/ifa-a/rapport.pdf', to: '/tmp/ifa-b/rapport.pdf' },
   files_open: { path: '/tmp/ifa-a/rapport.pdf' },
   files_reveal: { path: '/tmp/ifa-a/rapport.pdf' },

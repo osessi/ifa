@@ -5,6 +5,7 @@ pub mod approvals;
 pub mod brain;
 pub mod core_api;
 pub mod custom_providers;
+pub mod daily;
 pub mod denied_apps;
 pub mod endpoints;
 pub mod protected;
@@ -490,7 +491,8 @@ pub fn run() {
                 .with_denied_apps_file(data_dir.join(denied_apps::FILE_NAME))
                 .with_custom_providers_file(data_dir.join(custom_providers::FILE_NAME))
                 .with_dashscope_file(data_dir.join(endpoints::DASHSCOPE_FILE_NAME))
-                .with_signals(signals.clone()),
+                .with_signals(signals.clone())
+                .with_calendar(Arc::from(ifa_platform::default_calendar())),
             );
             {
                 let handle = handle.clone();
@@ -645,6 +647,7 @@ pub fn run() {
             custom_provider_keys_status,
             dashscope_endpoint_set,
             dashscope_endpoint_get,
+            daily::calendar_request_access,
             window::orb_place,
             window::orb_position,
             voice_cmd::voice_status,
@@ -746,6 +749,27 @@ mod tests {
                 check_settings_write(label, ORB_POSITION_KEY).is_err(),
                 "{label}"
             );
+        }
+    }
+
+    /// The calendar prompt text is the `prefs.calendar.usageDescription` of `fr.json`, verbatim.
+    #[test]
+    fn calendar_usage_description_matches_i18n() {
+        let dir = Path::new(env!("CARGO_MANIFEST_DIR"));
+        let fr: Value = serde_json::from_str(
+            &std::fs::read_to_string(dir.join("../src/i18n/fr.json")).unwrap(),
+        )
+        .unwrap();
+        let text = fr["prefs"]["calendar"]["usageDescription"]
+            .as_str()
+            .unwrap();
+        let plist = std::fs::read_to_string(dir.join("Info.plist")).unwrap();
+        for key in [
+            "NSCalendarsFullAccessUsageDescription",
+            "NSCalendarsUsageDescription",
+        ] {
+            let entry = format!("<key>{key}</key>\n  <string>{text}</string>");
+            assert!(plist.contains(&entry), "{key}");
         }
     }
 
@@ -882,6 +906,7 @@ mod tests {
                         "custom_provider_keys_status",
                         "dashscope_endpoint_set",
                         "dashscope_endpoint_get",
+                        "calendar_request_access",
                         "voice_status",
                         "voice_list_voices",
                         "voice_set_voice",

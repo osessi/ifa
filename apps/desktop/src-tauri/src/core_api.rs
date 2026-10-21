@@ -11,9 +11,9 @@ use std::time::{Instant, SystemTime, UNIX_EPOCH};
 
 use async_trait::async_trait;
 use ifa_platform::{
-    BiometricUnlock, HardwareProbe, MediaAction, OpenOutcome, OpenTarget, PlatformError, Player,
-    PowerEvent, QuietSignals, SearchKind, SearchQuery, SystemControl, SystemSignals, VolumeAction,
-    DEFAULT_QUIET_APPS,
+    BiometricUnlock, CalendarReader, HardwareProbe, MediaAction, OpenOutcome, OpenTarget,
+    PlatformError, Player, PowerEvent, QuietSignals, SearchKind, SearchQuery, SystemControl,
+    SystemSignals, VolumeAction, DEFAULT_QUIET_APPS,
 };
 use ifa_vault::{custom_provider_key_entry, provider_key_entry, Vault, PROVIDERS};
 use serde::de::DeserializeOwned;
@@ -51,6 +51,8 @@ pub struct CoreApi {
     system: Arc<dyn SystemControl>,
     biometric: Arc<dyn BiometricUnlock>,
     hardware: Arc<dyn HardwareProbe>,
+    /// Status and event reads only: no request here can show the permission prompt.
+    calendar: Arc<dyn CalendarReader>,
     approvals: Approvals,
     confirms: Confirms,
     /// Applications interdites, tenues par le cœur dans son propre fichier.
@@ -282,6 +284,7 @@ impl CoreApi {
             system,
             biometric,
             hardware,
+            calendar: Arc::new(ifa_platform::UnsupportedCalendar),
             approvals: Approvals::new(),
             confirms: Confirms::default(),
             denied_apps: RwLock::new(DeniedApps::NotLoaded),
@@ -306,6 +309,31 @@ impl CoreApi {
     pub fn with_signals(mut self, signals: Arc<dyn SystemSignals>) -> Self {
         self.signals = signals;
         self
+    }
+
+    /// Calendar reader of the platform (default: unsupported).
+    pub fn with_calendar(mut self, calendar: Arc<dyn CalendarReader>) -> Self {
+        self.calendar = calendar;
+        self
+    }
+
+    /// Authorization status only; never prompts.
+    pub fn calendar_status(&self) -> ifa_platform::CalendarAuth {
+        self.calendar.status()
+    }
+
+    async fn calendar_events(&self, params: Value) -> Result<Value, InboundError> {
+        #[derive(Deserialize)]
+        struct P {
+            from: i64,
+            to: i64,
+            limit: usize,
+        }
+        let P { from, to, limit } = parse(params)?;
+        let cal = self.calendar.clone();
+        let events =
+            blocking(move || ifa_platform::read_events(cal.as_ref(), from, to, limit)).await?;
+        Ok(json!({ "events": events }))
     }
 
     /// Cache of the `notify.quiet_apps` setting: an array of bundle ids
@@ -1143,6 +1171,8 @@ impl InboundHandler for CoreApi {
             "system.quiet" => {
                 serde_json::to_value(self.quiet().await?).map_err(|_| InboundError::internal())
             }
+            "calendar.status" => Ok(json!({ "status": self.calendar_status() })),
+            "calendar.events" => self.calendar_events(params).await,
             "apps.resolve" => {
                 #[derive(Deserialize)]
                 struct P {
@@ -2987,6 +3017,75 @@ mod tests {
         assert_eq!(UiEvent::Daily.event_name(), "daily-event");
         assert_eq!(UiEvent::Daily.windows(), Some(&["panel", "alerts"][..]));
         assert_eq!(UiEvent::Agent.windows(), None);
+    }
+
+    #[tokio::test]
+    async fn calendar_status_and_events_through_the_reader() {
+        use ifa_platform::{CalEvent, CalendarAuth, FakeCalendar};
+        const H: i64 = 3_600_000;
+        let event = CalEvent {
+            id: "e1".into(),
+            title: "x".repeat(300),
+            start: H,
+            end: 2 * H,
+            all_day: false,
+            location: Some("Cotonou".into()),
+            calendar: "Travail".into(),
+        };
+        // Not granted: status served, events refused without reaching the calendar.
+        let pending = Arc::new(FakeCalendar::new(
+            CalendarAuth::NotDetermined,
+            vec![event.clone()],
+        ));
+        let api = api_with(Arc::new(MemoryVault::new())).with_calendar(pending.clone());
+        assert_eq!(
+            api.request("calendar.status", json!({})).await.unwrap(),
+            json!({ "status": "not_determined" })
+        );
+        let err = api
+            .request(
+                "calendar.events",
+                json!({ "from": 0, "to": 3 * H, "limit": 10 }),
+            )
+            .await
+            .unwrap_err();
+        assert_eq!(err.code, PLATFORM_INVALID);
+        assert_eq!(pending.api_calls(), 0);
+
+        let granted = Arc::new(FakeCalendar::new(CalendarAuth::Granted, vec![event]));
+        let api = api_with(Arc::new(MemoryVault::new())).with_calendar(granted.clone());
+        // Over 8 days, unordered, or an unknown field: refused before any read.
+        for params in [
+            json!({ "from": 0, "to": 8 * 24 * H + 1, "limit": 10 }),
+            json!({ "from": 5, "to": 1, "limit": 10 }),
+            json!({ "from": 0, "to": H, "limit": 0 }),
+            json!({ "from": 0, "to": H }),
+        ] {
+            assert!(
+                api.request("calendar.events", params.clone())
+                    .await
+                    .is_err(),
+                "{params}"
+            );
+        }
+        assert_eq!(granted.api_calls(), 0);
+        let got = api
+            .request(
+                "calendar.events",
+                json!({ "from": 0, "to": 3 * H, "limit": 10 }),
+            )
+            .await
+            .unwrap();
+        let events = got["events"].as_array().unwrap();
+        assert_eq!(events.len(), 1);
+        assert_eq!(events[0]["title"].as_str().unwrap().chars().count(), 200);
+        assert_eq!(events[0]["allDay"], json!(false));
+        // Default core (tests and other platforms): unsupported, never a read.
+        let plain = api_with(Arc::new(MemoryVault::new()));
+        assert_eq!(
+            plain.request("calendar.status", json!({})).await.unwrap(),
+            json!({ "status": "unsupported" })
+        );
     }
 
     #[tokio::test]

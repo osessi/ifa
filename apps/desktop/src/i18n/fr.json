@@ -249,6 +249,9 @@
       "applied": "Appliqué : {ids}",
       "none": "aucune",
       "unavailable": "Liste indisponible : par sécurité, Ifa n’ouvre aucune application."
+    },
+    "calendar": {
+      "usageDescription": "Ifa lit les événements de votre calendrier pour vous les rappeler et préparer le résumé de votre journée. Il n’y change rien."
     }
   },
   "voice": {

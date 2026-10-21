@@ -34,6 +34,7 @@ const COMMANDS: &[&str] = &[
     "custom_provider_keys_status",
     "dashscope_endpoint_set",
     "dashscope_endpoint_get",
+    "calendar_request_access",
     "orb_place",
     "orb_position",
     "voice_status",
