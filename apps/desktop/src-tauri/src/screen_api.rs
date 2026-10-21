@@ -2678,6 +2678,8 @@ mod tests {
             let ev = h.ui_event(|e| e["kind"] == "fill_request").await;
             let id = ev["requestId"].as_str().unwrap();
             let screen = h.api.screen();
+            // A code request in the bubble holds the alert cards hidden.
+            assert!(screen.holds_alerts());
             // While the core posts events, a value is refused and the request stays open.
             let guard = InputGuard::begin(&screen.shared);
             let later = Instant::now() + Duration::from_secs(10);
@@ -2696,6 +2698,7 @@ mod tests {
         };
         let (result, ()) = tokio::join!(fill, answers);
         assert_eq!(result.unwrap(), json!({ "filled": true }));
+        assert!(!h.api.screen().holds_alerts());
 
         // A refusal always goes through, even during synthetic input.
         let obs = h.observe(&session).await;
@@ -2726,12 +2729,15 @@ mod tests {
         h.api
             .notify("agent.event", confirm_event("r1", snapshot, &send));
         let guard = InputGuard::begin(&h.api.screen().shared);
+        // Synthetic input holds the alert cards hidden: no posted click can land on one.
+        assert!(h.api.screen().holds_alerts());
         let later = Instant::now() + Duration::from_secs(10);
         assert_eq!(
             h.api.answer_confirm_at("r1", true, later).unwrap_err(),
             SYNTHETIC_INPUT_ERROR
         );
         drop(guard);
+        assert!(!h.api.screen().holds_alerts());
         // Just after: still refused; a refusal always goes through.
         let soon = Instant::now() + Duration::from_millis(800);
         assert_eq!(
