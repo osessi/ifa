@@ -204,16 +204,123 @@ describe('memory store', () => {
     db.close();
   });
 
-  it('supersede_never_inverts_interval', () => {
+  it('out_of_order_fact_is_historical', () => {
     const { db, store } = setup();
     const ep = episode(store);
     const awa = entity(store, 'Awa');
     const base = { subjectId: awa, episodeId: ep, predicate: 'works_at', exclusive: true };
     const later = Date.UTC(2026, 2, 1);
-    const old = store.addFact(fact({ ...base, objectValue: 'Sonatel', validFrom: later }));
-    const b = store.addFact(fact({ ...base, objectValue: 'Orange', validFrom: Date.UTC(2025, 0, 1) }));
-    expect(store.getFact(old.id)!).toMatchObject({ status: 'superseded', validTo: later });
-    expect(store.getFact(b.id)!.validFrom).toBe(later);
+    const current = store.addFact(fact({ ...base, objectValue: 'Sonatel', validFrom: later }));
+    const old = store.addFact(fact({ ...base, objectValue: 'Orange', validFrom: Date.UTC(2025, 0, 1) }));
+    expect(old.superseded).toEqual([]);
+    expect(store.getFact(current.id)!).toMatchObject({ status: 'active', validTo: null });
+    expect(store.getFact(old.id)!).toMatchObject({
+      status: 'superseded',
+      validFrom: Date.UTC(2025, 0, 1),
+      validTo: later,
+      supersededBy: current.id,
+    });
+    // A given end before the successor's start is kept.
+    const older = store.addFact(
+      fact({ ...base, objectValue: 'Moov', validFrom: Date.UTC(2023, 0, 1), validTo: Date.UTC(2024, 0, 1) }),
+    );
+    expect(store.getFact(older.id)!).toMatchObject({ status: 'superseded', validTo: Date.UTC(2024, 0, 1) });
+    db.close();
+  });
+
+  it('null_date_uses_source_episode_ts', () => {
+    const { db, store } = setup();
+    const recent = episode(store);
+    const past = episode(store, { ts: Date.UTC(2025, 5, 1) });
+    const awa = entity(store, 'Awa');
+    const base = { subjectId: awa, predicate: 'lives_in', exclusive: true };
+    const current = store.addFact(fact({ ...base, episodeId: recent, objectValue: 'Cotonou', validFrom: Date.UTC(2026, 2, 1) }));
+    const old = store.addFact(fact({ ...base, episodeId: past, objectValue: 'Lomé' }));
+    expect(store.getFact(current.id)!.status).toBe('active');
+    expect(store.getFact(old.id)!).toMatchObject({
+      status: 'superseded',
+      validFrom: null,
+      validTo: Date.UTC(2026, 2, 1),
+      supersededBy: current.id,
+    });
+    db.close();
+  });
+
+  it('ended_fact_never_supersedes', () => {
+    const { db, store } = setup();
+    const ep = episode(store);
+    const awa = entity(store, 'Awa');
+    const base = { subjectId: awa, episodeId: ep, predicate: 'lives_in', exclusive: true };
+    const current = store.addFact(fact({ ...base, objectValue: 'Cotonou', validFrom: Date.UTC(2020, 0, 1) }));
+    const ended = store.addFact(
+      fact({ ...base, objectValue: 'Lomé', validFrom: Date.UTC(2024, 0, 1), validTo: Date.UTC(2025, 0, 1) }),
+    );
+    expect(ended.superseded).toEqual([]);
+    expect(store.getFact(current.id)!.status).toBe('active');
+    expect(store.getFact(ended.id)!).toMatchObject({ status: 'superseded', supersededBy: null, validTo: Date.UTC(2025, 0, 1) });
+    db.close();
+  });
+
+  it('fact_taint_comes_from_source_episode', () => {
+    const { db, store } = setup();
+    const dirty = episode(store, { tainted: true, localOnly: true });
+    const awa = entity(store, 'Awa');
+    const a = store.addFact(fact({ subjectId: awa, episodeId: dirty }));
+    expect(store.getFact(a.id)!).toMatchObject({ tainted: true, localOnly: true });
+    expect(docFlags(db, 'fact', a.id)).toEqual({ local_only: 1, tainted: 1 });
+    expect(() => store.addFact(fact({ subjectId: awa, episodeId: dirty, objectValue: 'x', level: 'procedural' }))).toThrow();
+    db.close();
+  });
+
+  it('forgotten_source_gives_no_trust', () => {
+    const { db, store } = setup();
+    const clean = episode(store);
+    const dirty = episode(store, { tainted: true });
+    const awa = entity(store, 'Awa');
+    const base = { subjectId: awa, predicate: 'lives_in', exclusive: true };
+    const trusted = store.addFact(fact({ ...base, episodeId: clean, objectValue: 'Cotonou' }));
+    db.raw.prepare('UPDATE episodes SET forget_at = ? WHERE id = ?').run(NOW, clean);
+    const next = store.addFact(fact({ ...base, episodeId: dirty, objectValue: 'Lomé', tainted: true }));
+    expect(next.superseded).toEqual([trusted.id]);
+    db.close();
+  });
+
+  it('clean_corroboration_settles_conflict', () => {
+    const { db, store } = setup();
+    const clean = episode(store);
+    const clean2 = episode(store);
+    const dirty = episode(store, { tainted: true });
+    const awa = entity(store, 'Awa');
+    const base = { subjectId: awa, predicate: 'lives_in', exclusive: true };
+    const a = store.addFact(fact({ ...base, episodeId: clean, objectValue: 'Cotonou', validFrom: Date.UTC(2025, 0, 1) }));
+    const b = store.addFact(fact({ ...base, episodeId: dirty, objectValue: 'Lomé', validFrom: Date.UTC(2026, 0, 1) }));
+    expect(store.getFact(a.id)!.status).toBe('active');
+    // A clean episode confirms Lomé: both are trusted now, the later start wins.
+    const c = store.addFact(fact({ ...base, episodeId: clean2, objectValue: 'Lomé' }));
+    expect(c).toEqual({ id: b.id, outcome: 'corroborated', superseded: [a.id] });
+    expect(store.getFact(a.id)!).toMatchObject({ status: 'superseded', validTo: Date.UTC(2026, 0, 1), supersededBy: b.id });
+    expect(store.getFact(b.id)!.status).toBe('active');
+    db.close();
+  });
+
+  it('fact_input_cleaned_and_date_filled', () => {
+    const { db, store } = setup();
+    const ep1 = episode(store);
+    const ep2 = episode(store);
+    const awa = entity(store, 'Awa');
+    const a = store.addFact(
+      fact({ subjectId: awa, episodeId: ep1, predicate: 'Travaille chez', objectValue: `So\u202Enatel${'x'.repeat(400)}`, statement: `s\u0000${'y'.repeat(400)}` }),
+    );
+    const row = store.getFact(a.id)!;
+    expect(row.predicate).toBe('travaille_chez');
+    expect(Array.from(row.statement)).toHaveLength(300);
+    expect(row.statement.startsWith('sy')).toBe(true);
+    expect(row.objectValue!.startsWith('Sonatel')).toBe(true);
+    expect(row.validFrom).toBeNull();
+    store.addFact(
+      fact({ subjectId: awa, episodeId: ep2, predicate: 'travaille_chez', objectValue: row.objectValue, validFrom: Date.UTC(2026, 2, 1) }),
+    );
+    expect(store.getFact(a.id)!.validFrom).toBe(Date.UTC(2026, 2, 1));
     db.close();
   });
 
@@ -286,6 +393,10 @@ describe('memory store', () => {
     expect(store.ensureSelf()).toBe(SELF_ENTITY_ID);
     expect(store.getEntity(SELF_ENTITY_ID)!.name).toBe('Moi');
     expect(store.ensureSelf()).toBe(SELF_ENTITY_ID);
+    store.noteSeen(SELF_ENTITY_ID, NOW + 1, { localOnly: true, tainted: true });
+    store.addAliases(SELF_ENTITY_ID, ['me'], { localOnly: true, tainted: true });
+    expect(store.getEntity(SELF_ENTITY_ID)!).toMatchObject({ localOnly: false, tainted: false });
+    expect(docFlags(db, 'entity', SELF_ENTITY_ID)).toEqual({ local_only: 0, tainted: 0 });
     db.close();
   });
 });

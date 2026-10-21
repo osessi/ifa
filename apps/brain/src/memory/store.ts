@@ -5,7 +5,7 @@ import type { Db } from '../db/open.js';
 import { entities, episodes, facts } from '../db/schema.js';
 import type { TaintFlags } from '../legba/untrusted.js';
 import { getSetting } from '../settings/store.js';
-import { cleanText, normName } from './normalize.js';
+import { cleanText, normName, normPredicate } from './normalize.js';
 
 export type EpisodeRow = typeof episodes.$inferSelect;
 export type FactRow = typeof facts.$inferSelect;
@@ -58,6 +58,29 @@ export interface NewFact {
 
 /** Tables with access counters; summaries have none. */
 const ACCESS_TABLE: Partial<Record<MemoryItemKind, string>> = { episode: 'episodes', fact: 'facts', entity: 'entities' };
+
+/** An active fact of the same subject and predicate. `start` = valid_from, else its earliest source episode. */
+interface Rival {
+  id: string;
+  objectEntityId: string | null;
+  objectValue: string | null;
+  start: number;
+  /** Provenance: user-edited, or one live (not forgotten) untainted source episode. Not the sticky taint bit. */
+  trusted: boolean;
+}
+
+/**
+ * Where an exclusive fact starting at `x.start` fits among the active rivals of its relation.
+ * The latest start wins (a tie goes to `x`, the fact being written): a later rival makes `x` historical,
+ * otherwise `x` closes the earlier rivals. An untrusted fact never closes a trusted one, and a trusted fact
+ * never defers to an untrusted one; such pairs stay active side by side.
+ */
+function settle(x: { start: number; trusted: boolean }, rivals: Rival[]): { successor: Rival | null; closes: Rival[] } {
+  const successor =
+    rivals.filter((r) => r.start > x.start && (r.trusted || !x.trusted)).sort((a, b) => a.start - b.start)[0] ?? null;
+  if (successor) return { successor, closes: [] };
+  return { successor: null, closes: rivals.filter((r) => r.start <= x.start && (x.trusted || !r.trusted)) };
+}
 
 /** Write path of the memory: episodes, entities, dated facts, mentions, links and searchable documents. */
 export class MemoryStore {
@@ -122,17 +145,23 @@ export class MemoryStore {
       .run(state, retryAt, attempt, id);
   }
 
-  /** Entity of this kind whose normalized name or alias is `nameNorm` (forgotten ones excluded); name matches first. */
+  /** Entity of this kind whose normalized name, else alias, is `nameNorm` (forgotten ones excluded). */
   findEntity(nameNorm: string, kind: EntityKind): string | null {
-    const row = this.db.raw
+    const byName = this.db.raw
       .prepare(
-        `SELECT id FROM entities
-         WHERE kind = ? AND forget_at IS NULL
-           AND (name_norm = ? OR id IN (SELECT entity_id FROM entity_aliases WHERE alias_norm = ?))
-         ORDER BY name_norm = ? DESC, mention_count DESC LIMIT 1`,
+        `SELECT id FROM entities WHERE kind = ? AND name_norm = ? AND forget_at IS NULL
+         ORDER BY mention_count DESC LIMIT 1`,
       )
-      .get(kind, nameNorm, nameNorm, nameNorm) as { id: string } | undefined;
-    return row?.id ?? null;
+      .get(kind, nameNorm) as { id: string } | undefined;
+    if (byName) return byName.id;
+    const byAlias = this.db.raw
+      .prepare(
+        `SELECT e.id FROM entity_aliases a JOIN entities e ON e.id = a.entity_id
+         WHERE a.alias_norm = ? AND e.kind = ? AND e.forget_at IS NULL
+         ORDER BY e.mention_count DESC LIMIT 1`,
+      )
+      .get(nameNorm, kind) as { id: string } | undefined;
+    return byAlias?.id ?? null;
   }
 
   insertEntity(c: NewEntity): string {
@@ -157,16 +186,9 @@ export class MemoryStore {
   /** New aliases come from a source with these flags; they are OR-ed into the entity. */
   addAliases(id: string, aliases: string[], flags: TaintFlags): void {
     this.db.raw.transaction(() => {
-      const insert = this.db.raw.prepare(
-        'INSERT OR IGNORE INTO entity_aliases (entity_id, alias, alias_norm) VALUES (?, ?, ?)',
-      );
-      for (const a of aliases) {
-        const alias = cleanText(a, 120);
-        const norm = normName(alias);
-        if (norm) insert.run(id, alias, norm);
-      }
       this.orFlags(id, flags);
-      this.reindexEntity(id);
+      if (this.insertAliases(id, aliases) > 0) this.reindexEntity(id);
+      else this.syncEntityDocFlags(id);
     })();
   }
 
@@ -175,101 +197,117 @@ export class MemoryStore {
     this.db.raw.transaction(() => {
       this.db.raw.prepare('UPDATE entities SET last_seen_at = max(last_seen_at, ?) WHERE id = ?').run(at, id);
       this.orFlags(id, flags);
-      this.db.raw
-        .prepare(
-          `UPDATE memory_docs SET (local_only, tainted) = (SELECT local_only, tainted FROM entities WHERE id = ?)
-           WHERE kind = 'entity' AND ref_id = ?`,
-        )
-        .run(id, id);
+      this.syncEntityDocFlags(id);
     })();
   }
 
+  /**
+   * Adds a fact from one source episode, or corroborates the same active fact. Flags are those of the call
+   * OR-ed with the episode's; a start that is not given defaults to the episode time. Exclusive relations
+   * are settled by `settle`; a fact already ended (`validTo <= now`) is stored inactive and settles nothing.
+   */
   addFact(f: NewFact): { id: string; outcome: 'created' | 'corroborated'; superseded: string[] } {
     return this.db.raw.transaction(() => {
-      const active = this.db.raw
-        .prepare(
-          `SELECT id, object_entity_id AS objectEntityId, object_value AS objectValue, valid_from AS validFrom,
-             (user_edited OR EXISTS (SELECT 1 FROM fact_sources s JOIN episodes e ON e.id = s.episode_id
-                                     WHERE s.fact_id = facts.id AND e.tainted = 0)) AS trusted
-           FROM facts
-           WHERE subject_id = ? AND predicate = ? AND status = 'active' AND forget_at IS NULL`,
-        )
-        .all(f.subjectId, f.predicate) as {
-        id: string;
-        objectEntityId: string | null;
-        objectValue: string | null;
-        validFrom: number | null;
-        trusted: number;
-      }[];
-      const valueNorm = f.objectValue === null ? null : normName(f.objectValue);
-      const sameObject = (r: (typeof active)[number]) =>
-        f.objectEntityId !== null
-          ? r.objectEntityId === f.objectEntityId
-          : r.objectEntityId === null && r.objectValue !== null && normName(r.objectValue) === valueNorm;
+      const ep = this.db.raw
+        .prepare('SELECT ts, tainted, local_only AS localOnly FROM episodes WHERE id = ?')
+        .get(f.episodeId) as { ts: number; tainted: number; localOnly: number } | undefined;
+      if (!ep) throw new Error('addFact: unknown source episode');
+      const flags = { tainted: f.tainted || ep.tainted === 1, localOnly: f.localOnly || ep.localOnly === 1 };
+      if (f.level === 'procedural' && flags.tainted) throw new Error('addFact: procedural fact from an untrusted source');
+      const predicate = normPredicate(f.predicate);
+      const statement = cleanText(f.statement, 300);
+      const objectValue = f.objectValue === null ? null : cleanText(f.objectValue, 300);
+      const now = this.now();
+      const ended = f.validTo !== null && f.validTo <= now;
 
-      const same = active.find(sameObject);
+      const rivals = this.activeFacts(f.subjectId, predicate);
+      const valueNorm = objectValue === null ? null : normName(objectValue);
+      const same = ended
+        ? undefined
+        : rivals.find((r) =>
+            f.objectEntityId !== null
+              ? r.objectEntityId === f.objectEntityId
+              : r.objectEntityId === null && r.objectValue !== null && normName(r.objectValue) === valueNorm,
+          );
+
       if (same) {
         const added = this.db.raw
           .prepare('INSERT OR IGNORE INTO fact_sources (fact_id, episode_id) VALUES (?, ?)')
           .run(same.id, f.episodeId).changes;
         // Only a new source episode corroborates; re-extracting the same episode changes nothing.
-        if (added > 0) {
-          this.db.raw
-            .prepare(
-              `UPDATE facts SET confidence = 1 - (1 - confidence) * (1 - 0.5 * ?),
-                 local_only = local_only OR ?, tainted = tainted OR ? WHERE id = ?`,
-            )
-            .run(f.confidence, +f.localOnly, +f.tainted, same.id);
-          this.db.raw
-            .prepare(
-              `UPDATE memory_docs SET local_only = local_only OR ?, tainted = tainted OR ?
-               WHERE kind = 'fact' AND ref_id = ?`,
-            )
-            .run(+f.localOnly, +f.tainted, same.id);
+        if (added === 0) return { id: same.id, outcome: 'corroborated' as const, superseded: [] };
+        this.db.raw
+          .prepare(
+            `UPDATE facts SET confidence = 1 - (1 - confidence) * (1 - 0.5 * ?),
+               local_only = local_only OR ?, tainted = tainted OR ?,
+               valid_from = coalesce(valid_from, CASE WHEN valid_to IS NULL OR ? <= valid_to THEN ? END)
+             WHERE id = ?`,
+          )
+          .run(f.confidence, +flags.localOnly, +flags.tainted, f.validFrom, f.validFrom, same.id);
+        this.db.raw
+          .prepare(
+            `UPDATE memory_docs SET local_only = local_only OR ?, tainted = tainted OR ?
+             WHERE kind = 'fact' AND ref_id = ?`,
+          )
+          .run(+flags.localOnly, +flags.tainted, same.id);
+        if (!f.exclusive || same.trusted || flags.tainted) {
+          return { id: same.id, outcome: 'corroborated' as const, superseded: [] };
         }
-        return { id: same.id, outcome: 'corroborated' as const, superseded: [] };
+        // A clean source just made this fact trusted: settle it against its rivals again.
+        const now2 = this.activeFacts(f.subjectId, predicate);
+        const me = now2.find((r) => r.id === same.id)!;
+        const { successor, closes } = settle(me, now2.filter((r) => r.id !== same.id));
+        if (successor) this.closeFact(me.id, successor.start, successor.id);
+        for (const c of closes) this.closeFact(c.id, me.start, me.id);
+        return { id: same.id, outcome: 'corroborated' as const, superseded: closes.map((c) => c.id) };
       }
 
       const id = randomUUID();
-      const now = this.now();
-      // Trust comes from provenance (a clean source episode or a user edit), not from the sticky taint bit:
-      // an untrusted fact never closes a trusted one; both stay active, the new one flagged tainted.
-      const superseded = f.exclusive ? active.filter((r) => !f.tainted || !r.trusted) : [];
-      // Closing never goes before the old fact's start, so no interval is inverted.
-      const floor = Math.max(-Infinity, ...superseded.map((r) => r.validFrom ?? -Infinity));
-      const validFrom = f.validFrom === null ? null : Math.max(f.validFrom, floor);
-      const cut = Math.max(f.validFrom ?? now, floor);
+      const start = f.validFrom ?? ep.ts;
+      let validTo = f.validTo;
+      let supersededBy: string | null = null;
+      let closes: Rival[] = [];
+      if (f.exclusive && !ended) {
+        const placed = settle({ start, trusted: !flags.tainted }, rivals);
+        if (placed.successor) {
+          // Historical: it ended when the later fact began, unless it was said to end earlier.
+          validTo = Math.min(validTo ?? placed.successor.start, placed.successor.start);
+          supersededBy = placed.successor.id;
+        }
+        closes = placed.closes;
+      }
+      const status = ended || supersededBy !== null ? 'superseded' : 'active';
       this.db.raw
         .prepare(
           `INSERT INTO facts (id, subject_id, predicate, object_entity_id, object_value, statement, level, exclusive,
-             valid_from, valid_to, recorded_at, status, confidence, importance, local_only, tainted, extractor)
-           VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, 'active', ?, ?, ?, ?, ?)`,
+             valid_from, valid_to, recorded_at, status, superseded_by, confidence, importance, local_only, tainted,
+             extractor)
+           VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)`,
         )
         .run(
           id,
           f.subjectId,
-          f.predicate,
+          predicate,
           f.objectEntityId,
-          f.objectValue,
-          f.statement,
+          objectValue,
+          statement,
           f.level,
           +f.exclusive,
-          validFrom,
-          f.validTo,
+          f.validFrom,
+          validTo,
           now,
+          status,
+          supersededBy,
           f.confidence,
           f.importance,
-          +f.localOnly,
-          +f.tainted,
+          +flags.localOnly,
+          +flags.tainted,
           f.extractor,
         );
       this.db.raw.prepare('INSERT INTO fact_sources (fact_id, episode_id) VALUES (?, ?)').run(id, f.episodeId);
-      const close = this.db.raw.prepare(
-        "UPDATE facts SET valid_to = ?, status = 'superseded', superseded_by = ? WHERE id = ?",
-      );
-      for (const old of superseded) close.run(cut, id, old.id);
-      this.indexDoc('fact', id, f.statement, now, f);
-      return { id, outcome: 'created' as const, superseded: superseded.map((r) => r.id) };
+      for (const c of closes) this.closeFact(c.id, start, id);
+      this.indexDoc('fact', id, statement, now, flags);
+      return { id, outcome: 'created' as const, superseded: closes.map((c) => c.id) };
     })();
   }
 
@@ -295,7 +333,10 @@ export class MemoryStore {
     })();
   }
 
-  /** Upserts the searchable document of an item; a changed text must be embedded again. Returns its id. */
+  /**
+   * Upserts the searchable document of an item; a changed text must be embedded again. Returns its id.
+   * `flags` must be the item row's own flags: the document mirrors them for recall filtering.
+   */
   indexDoc(kind: MemoryItemKind, refId: string, text: string, ts: number, flags: TaintFlags): number {
     const row = this.db.raw
       .prepare(
@@ -340,17 +381,67 @@ export class MemoryStore {
            VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?)`,
         )
         .run(id, c.kind, name, normName(name), DEFAULT_ENTITY_IMPORTANCE, c.seenAt, c.seenAt, now, now);
-      this.addAliases(id, c.aliases, c); // also indexes the entity document
+      this.orFlags(id, c);
+      this.insertAliases(id, c.aliases);
+      this.reindexEntity(id);
     })();
     return id;
   }
 
+  private insertAliases(id: string, aliases: string[]): number {
+    const insert = this.db.raw.prepare(
+      'INSERT OR IGNORE INTO entity_aliases (entity_id, alias, alias_norm) VALUES (?, ?, ?)',
+    );
+    let added = 0;
+    for (const a of aliases) {
+      const alias = cleanText(a, 120);
+      const norm = normName(alias);
+      if (norm) added += insert.run(id, alias, norm).changes;
+    }
+    return added;
+  }
+
+  /** The user's own entity never becomes local-only or tainted: it is in every conversation. */
   private orFlags(id: string, flags: TaintFlags): void {
+    if (id === SELF_ENTITY_ID) return;
     this.db.raw
       .prepare(
         'UPDATE entities SET local_only = local_only OR ?, tainted = tainted OR ?, updated_at = ? WHERE id = ?',
       )
       .run(+flags.localOnly, +flags.tainted, this.now(), id);
+  }
+
+  private syncEntityDocFlags(id: string): void {
+    this.db.raw
+      .prepare(
+        `UPDATE memory_docs SET (local_only, tainted) = (SELECT local_only, tainted FROM entities WHERE id = ?)
+         WHERE kind = 'entity' AND ref_id = ?`,
+      )
+      .run(id, id);
+  }
+
+  private activeFacts(subjectId: string, predicate: string): Rival[] {
+    const rows = this.db.raw
+      .prepare(
+        `SELECT id, object_entity_id AS objectEntityId, object_value AS objectValue,
+           coalesce(valid_from,
+             (SELECT min(e.ts) FROM fact_sources s JOIN episodes e ON e.id = s.episode_id WHERE s.fact_id = facts.id),
+             recorded_at) AS start,
+           (user_edited OR EXISTS (SELECT 1 FROM fact_sources s JOIN episodes e ON e.id = s.episode_id
+              WHERE s.fact_id = facts.id AND e.tainted = 0 AND e.forget_at IS NULL)) AS trusted
+         FROM facts WHERE subject_id = ? AND predicate = ? AND status = 'active' AND forget_at IS NULL`,
+      )
+      .all(subjectId, predicate) as (Omit<Rival, 'trusted'> & { trusted: number })[];
+    return rows.map((r) => ({ ...r, trusted: r.trusted === 1 }));
+  }
+
+  /** Ends a fact at `at` (never later than an end it already had) in favour of `by`. */
+  private closeFact(id: string, at: number, by: string): void {
+    this.db.raw
+      .prepare(
+        "UPDATE facts SET status = 'superseded', valid_to = min(coalesce(valid_to, ?), ?), superseded_by = ? WHERE id = ?",
+      )
+      .run(at, at, by, id);
   }
 
   /** Entity document = name and aliases, flags from the entity row. */
