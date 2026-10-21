@@ -143,12 +143,15 @@ const DENIED_APPS_KEY: &str = "legba.denied_apps";
 /// State the brain keeps in the settings table for itself (storage-pressure state, vector index
 /// model, storage history): never written by a window. A deny-list, as the settings window
 /// writes many keys.
-const BRAIN_INTERNAL_KEYS: [&str; 5] = [
+const BRAIN_INTERNAL_KEYS: [&str; 7] = [
     "memory.pressure_state",
     "memory.pressure_last",
     "memory.vacuum_failed_at",
     "memory.vec_model",
     "memory.storage_history",
+    // Do-not-disturb goes through `dnd_set` (the brain persists it); the recap re-run day is the brain's own.
+    "notify.dnd_until",
+    "recap.rerun_day",
 ];
 
 fn check_settings_key(key: &str) -> Result<(), String> {

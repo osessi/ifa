@@ -19,6 +19,12 @@ describe('source policy', () => {
     expect(readSourcePolicies(s)).toMatchObject({ whatsapp: 'local', activity: 'local', gmail: 'online', weather: 'online' });
   });
 
+  it('activity_forced_local_whatever_the_setting', () => {
+    // Owner decision (step 7): activity never reaches an online model; `refuse` stays stricter.
+    expect(sourcePolicy(settingsOf({ 'privacy.sources': { activity: 'online' } }), 'activity')).toBe('local');
+    expect(sourcePolicy(settingsOf({ 'privacy.sources': { activity: 'refuse' } }), 'activity')).toBe('refuse');
+  });
+
   it('legacy_local_only_list_migrates', () => {
     const legacy = settingsOf({ 'privacy.local_only_sources': ['files'] });
     expect(sourcePolicy(legacy, 'files')).toBe('local');
