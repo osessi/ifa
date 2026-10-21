@@ -31,6 +31,33 @@ describe('openDatabase', () => {
     openDatabase(path, KEY_A).close();
   });
 
+  it('messages_carry_taint_flags', () => {
+    const db = openDatabase(join(tmp(), 'ifa.db'), KEY_A);
+    const cols = (t: string) =>
+      (db.raw.prepare(`PRAGMA table_info(${t})`).all() as { name: string; notnull: number; dflt_value: string | null }[]).map(
+        (c) => [c.name, c.notnull, c.dflt_value],
+      );
+    expect(cols('conversations')).toEqual([
+      ['id', 1, null],
+      ['started_at', 1, null],
+      ['last_at', 1, null],
+      ['trigger', 1, null],
+    ]);
+    expect(cols('messages')).toEqual([
+      ['id', 1, null],
+      ['conversation_id', 1, null],
+      ['ts', 1, null],
+      ['role', 1, null],
+      ['content_json', 1, null],
+      ['tainted', 1, 'false'],
+      ['local_only', 1, 'false'],
+    ]);
+    db.raw.prepare('INSERT INTO conversations VALUES (?, ?, ?, ?)').run('c1', 1, 1, 'text');
+    db.raw.prepare('INSERT INTO messages (conversation_id, ts, role, content_json) VALUES (?, ?, ?, ?)').run('c1', 1, 'user', '"a"');
+    expect(db.raw.prepare('SELECT tainted, local_only FROM messages').get()).toEqual({ tainted: 0, local_only: 0 });
+    db.close();
+  });
+
   it('vec_extension_loaded', () => {
     const db = openDatabase(join(tmp(), 'ifa.db'), KEY_A);
     const row = db.raw.prepare('SELECT vec_version() AS v').get() as { v: unknown };

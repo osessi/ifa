@@ -1,0 +1,552 @@
+import { randomUUID } from 'node:crypto';
+import { MAX_REPLY_CHARS, type AgentEventMessage, type HardwareInfo, type ModelsStatus } from '@ifa/protocol';
+import { appendAudit } from '../audit/log.js';
+import type { Db } from '../db/open.js';
+import { ConfirmBroker } from '../legba/confirm.js';
+import { log } from '../log.js';
+import type { CloudModelConfig } from '../models/cloud.js';
+import { modelInfo, readCustomModels, resolveApiKey, type KeySource } from '../models/custom.js';
+import { classify as classifyLocal, type Route } from '../models/local/classifier.js';
+import type { LocalModelStore } from '../models/local/download.js';
+import { LocalLlama, type LocalLlamaOptions } from '../models/local/llama.js';
+import { readLocalPrefs, selectTier, suggestedTierFor, type LocalPrefs, type TierSelection } from '../models/local/tiers.js';
+import { readPreset, readRolesConfig, resolveRole } from '../models/roles.js';
+import { ModelError, type ModelClient, type Role } from '../models/types.js';
+import { capReached } from '../models/usage.js';
+import type { RpcServer } from '../rpc/server.js';
+import { createRegistry, settingsFromDb, type ToolRegistry } from '../tools/registry.js';
+import type { SettingsReader } from '../tools/types.js';
+import type { Trigger } from './conversation.js';
+import { UndoStore, runTurn, type LoopDeps, type TurnResult } from './loop.js';
+import { AGENT_ERRORS_FR, AGENT_VOICE_ERRORS_FR, SPOKEN_REPLY_CONTINUED_FR, SPOKEN_UNTRUSTED_REPLY_FR } from './prompts.fr.js';
+import { ModelClients, keyRefOf, localReady, modelOnline, usableRoles, type KeyRef, type LocalModel } from './router.js';
+
+/** Demande refusée : le service est arrêté (`close`). */
+export class AgentClosedError extends Error {
+  constructor() {
+    super('service de l’agent arrêté');
+    this.name = 'AgentClosedError';
+  }
+}
+
+/** Longest answer read aloud; the rest stays in the bubble. */
+export const SPOKEN_REPLY_MAX_CHARS = 600;
+
+/** Délai d'une annulation (`agent.undo`) : un déplacement du cœur. */
+export const UNDO_TIMEOUT_MS = 15_000;
+
+/**
+ * Modèle local tel que le service le gère (`LocalLlama`, ou un faux en test). `retire` : retrait
+ * définitif d'une instance remplacée (plus jamais chargée).
+ */
+export type ServiceLocalModel = LocalModel & { load?(): Promise<void>; unload?(): Promise<void>; retire?(): Promise<void> };
+
+/** Retire une instance remplacée : jamais rechargée, déchargée dès qu'aucun appel ne la tient. */
+const retire = (m: ServiceLocalModel): Promise<void> => (m.retire ? m.retire() : (m.unload?.() ?? Promise.resolve()));
+
+/** Réglages dont un changement reconstruit les clients en ligne. */
+const CLIENT_KEYS = new Set(['models.roles', 'models.custom', 'models.ollama.base_url']);
+/** Réglages dont un changement reconstruit le modèle local. */
+const isLocalKey = (key: string) => key === 'resources.profile' || key.startsWith('models.local.');
+
+export interface AgentServiceOptions {
+  db: Db;
+  /** Événements (`agent.event`) et appels du cœur. */
+  server: Pick<RpcServer, 'notify' | 'request'>;
+  /** Clés (`SecretStore`). */
+  keys: KeySource;
+  /** Dossier des modèles (`brain.init`) ; `null` : aucun modèle local. */
+  modelsDir: string | null;
+  /** Bibliothèque locale (`null` sans dossier des modèles). */
+  store: () => LocalModelStore | null;
+  hardware: () => Promise<HardwareInfo>;
+  /** Tests : faux modèles en ligne ; défaut `createCloudModel`. */
+  createCloud?: (cfg: CloudModelConfig) => ModelClient;
+  /** Tests : faux modèle local ; défaut `new LocalLlama` (processus séparé). */
+  createLocal?: (opts: LocalLlamaOptions) => ServiceLocalModel;
+  classify?: (text: string, signal: AbortSignal) => Promise<Route>;
+  /** `fetch` des outils (météo) et des fournisseurs ; défaut global. */
+  fetch?: typeof fetch;
+  now?: () => Date;
+  timeZone?: string;
+  /** Dossier personnel des chemins interdits de Legba ; défaut `os.homedir()`. */
+  home?: string;
+}
+
+export interface AskParams {
+  text: string;
+  trigger: Trigger;
+  conversationId?: string;
+}
+
+type DoneListener = (turnId: string, text: string, trigger: Trigger) => void;
+
+interface RunningTurn {
+  turnId: string;
+  controller: AbortController;
+  /** Résolue quand le tour est entièrement terminé (messages enregistrés). */
+  settled: Promise<void>;
+  /** Suspicious external content entered the turn: its reply is never read aloud verbatim. */
+  suspicious: boolean;
+}
+
+/**
+ * Service de l'agent : `ask` rend la main tout de suite, le tour tourne détaché (hors de la
+ * file RPC) et émet ses événements par `agent.event`. Un seul tour à la fois : une nouvelle
+ * demande annule le tour en cours (« le dernier mot gagne ») et ne commence qu'une fois celui-ci
+ * terminé et ses messages enregistrés (l'historique repris suppose des tours successifs).
+ * Rien n'est rejoué au démarrage : une confirmation restée en attente est perdue, donc refusée.
+ */
+export class AgentService {
+  private readonly db: Db;
+  private readonly settings: SettingsReader;
+  private readonly broker: ConfirmBroker;
+  private readonly undoStore: UndoStore;
+  private readonly clients: ModelClients;
+  private readonly registry: ToolRegistry;
+  private readonly listeners: DoneListener[] = [];
+  private readonly now: () => Date;
+  private current: RunningTurn | null = null;
+  /** Dernier tour lancé : le suivant attend sa fin. */
+  private tail: Promise<void> = Promise.resolve();
+  private local: ServiceLocalModel | null = null;
+  /** Modèles de la bibliothèque tenant un rôle (`provider: 'local'`), autres que `local_simple`. */
+  private readonly roleLocals = new Map<string, ServiceLocalModel>();
+  private selection: { sel: TierSelection; prefs: LocalPrefs; hardware: HardwareInfo } | null = null;
+  private localChain: Promise<void> = Promise.resolve();
+  /** Paramètres du modèle local construit : identiques, il est gardé (pas de rechargement). */
+  private localKey: string | null = null;
+  private closed = false;
+  /**
+   * Modèle local vu par les tours : délègue à l'instance du moment, pour qu'un tour en cours
+   * passe au modèle reconstruit (l'ancien, retiré, n'est jamais rechargé).
+   */
+  private readonly localView: LocalModel;
+
+  constructor(private readonly opts: AgentServiceOptions) {
+    this.db = opts.db;
+    this.settings = settingsFromDb(opts.db);
+    this.now = opts.now ?? (() => new Date());
+    const emit = (ev: AgentEventMessage) => this.emit(ev);
+    this.broker = new ConfirmBroker(emit, () => this.now().getTime());
+    this.undoStore = new UndoStore(() => this.now().getTime());
+    this.clients = new ModelClients({
+      keys: opts.keys,
+      settings: this.settings,
+      ...(opts.createCloud ? { create: opts.createCloud } : {}),
+      ...(opts.fetch ? { fetch: opts.fetch } : {}),
+      localFor: (id) => this.localFor(id),
+    });
+    const service = this;
+    this.localView = {
+      kind: 'local',
+      provider: 'local',
+      online: false,
+      get modelId() {
+        return service.local?.modelId ?? 'local';
+      },
+      state: () => this.local?.state() ?? 'absent',
+      complete: (req) => this.local?.complete(req) ?? Promise.reject(new ModelError('provider', 'aucun modèle local')),
+    };
+    this.registry = createRegistry({
+      core: opts.server,
+      fetch: opts.fetch ?? ((...args) => globalThis.fetch(...args)),
+      settings: this.settings,
+      now: this.now,
+      ...(opts.timeZone ? { timeZone: opts.timeZone } : {}),
+      ...(opts.home ? { home: opts.home } : {}),
+    });
+  }
+
+  /** Après `brain.init` : modèle local du palier, chargé en arrière-plan s'il est résident. */
+  start(): Promise<void> {
+    return this.rebuildLocal();
+  }
+
+  onDone(listener: DoneListener): void {
+    this.listeners.push(listener);
+  }
+
+  /**
+   * Lance un tour et rend son identifiant tout de suite. `state routing` part aussitôt (après la
+   * réponse), même si le tour attend la fin du précédent.
+   */
+  ask(p: AskParams): { turnId: string } {
+    if (this.closed) throw new AgentClosedError();
+    const turnId = randomUUID();
+    // Jamais le texte : seulement sa longueur.
+    appendAudit(this.db, { actor: 'user', action: 'agent.ask', payload: { turnId, trigger: p.trigger, length: p.text.length } });
+    this.current?.controller.abort();
+    const controller = new AbortController();
+    const previous = this.tail;
+    const turn: RunningTurn = { turnId, controller, settled: Promise.resolve(), suspicious: false };
+    const announced = new Promise<void>((r) =>
+      setImmediate(() => {
+        if (!controller.signal.aborted) this.emit({ kind: 'state', turnId, state: 'routing', trigger: p.trigger });
+        r();
+      }),
+    );
+    // Après la réponse RPC (`setImmediate`) et après la fin du tour précédent.
+    turn.settled = Promise.all([previous, announced])
+      .then(() => this.run(turn, p))
+      .catch((e: unknown) => log.error('tour de l’agent', e instanceof Error ? e.name : 'erreur'))
+      .finally(() => {
+        if (this.current === turn) this.current = null;
+      });
+    this.current = turn;
+    this.tail = turn.settled;
+    return { turnId };
+  }
+
+  /** Réponse à une demande de confirmation ; `approval` : jeton émis par le cœur au clic. */
+  confirm(requestId: string, approved: boolean, approval?: string): boolean {
+    return this.broker.answer(requestId, approved, approval);
+  }
+
+  cancel(turnId: string): void {
+    if (this.current?.turnId === turnId) this.current.controller.abort();
+  }
+
+  /** Annule l'action d'un appel (une seule fois, 10 min au plus) ; faux si inconnu, expiré ou en échec. */
+  async undo(callId: string): Promise<boolean> {
+    const run = this.undoStore.take(callId);
+    let ok = false;
+    if (run) {
+      try {
+        await run(AbortSignal.timeout(UNDO_TIMEOUT_MS));
+        ok = true;
+      } catch (e) {
+        log.warn('annulation impossible :', e instanceof Error ? e.name : 'erreur');
+      }
+    }
+    if (run) appendAudit(this.db, { actor: 'user', action: 'agent.undo', payload: { callId, ok } });
+    return ok;
+  }
+
+  /** Un réglage vient de changer (`settings.set`). */
+  settingChanged(key: string): void {
+    if (CLIENT_KEYS.has(key)) this.clients.invalidate();
+    if (isLocalKey(key)) void this.rebuildLocal();
+  }
+
+  /** Une clé a changé (`secrets.changed`) : les clients sont reconstruits au prochain appel. */
+  secretChanged(): void {
+    this.clients.invalidate();
+  }
+
+  /** Bibliothèque locale changée (installation, suppression) : modèle local reconstruit si besoin. */
+  localModelsChanged(): void {
+    void this.rebuildLocal();
+  }
+
+  /** Avant la suppression d'un modèle local : ses instances sont retirées (processus arrêtés). */
+  async releaseLocal(id: string): Promise<void> {
+    const role = this.roleLocals.get(id);
+    this.roleLocals.delete(id);
+    if (role) await retire(role).catch(() => {});
+    if (this.local?.modelId === id) {
+      const local = this.local;
+      this.local = null;
+      this.localKey = null;
+      await retire(local).catch(() => {});
+    }
+  }
+
+  /** État des modèles (`models.status`). */
+  async status(): Promise<ModelsStatus> {
+    const { sel, prefs } = await this.ensureSelection();
+    const settings = this.settings;
+    const roles = readRolesConfig(settings);
+    const custom = readCustomModels(settings);
+    const present = new Map<KeyRef, boolean>();
+    for (const slot of ['general', 'complex', 'vision'] as const) {
+      const choice = roles[slot];
+      const info = choice ? modelInfo(choice, custom) : null;
+      const ref = info ? keyRefOf(info) : null;
+      if (!info || ref === null || present.has(ref)) continue;
+      try {
+        await resolveApiKey(info, this.opts.keys);
+        present.set(ref, true);
+      } catch {
+        present.set(ref, false);
+      }
+    }
+    const localModelPresent = (id: string) => this.opts.store()?.find(id) !== undefined;
+    const { roles: usable } = usableRoles(
+      {
+        local: this.local,
+        roles,
+        custom,
+        keyPresent: (ref) => present.get(ref) ?? false,
+        online: (info) => modelOnline(info, settings),
+        localModelPresent,
+        capReached: capReached(this.db, this.now()),
+        classify: () => Promise.reject(new Error('non utilisé')),
+      },
+      { offlineOnly: false },
+    );
+    const slot = (role: 'general' | 'complex' | 'vision') => {
+      const choice = roles[role];
+      const info = choice ? modelInfo(choice, custom) : null;
+      const ref = info ? keyRefOf(info) : null;
+      const resolved = resolveRole(role, usable, custom);
+      let effectiveRole: Role | null = resolved.choice ? resolved.role : null;
+      if (!effectiveRole && resolved.role === 'local_simple' && localReady(this.local)) effectiveRole = 'local_simple';
+      return {
+        configured: info !== null,
+        provider: choice?.provider ?? null,
+        model: choice?.model ?? null,
+        keyPresent: info === null ? false : ref === null ? true : (present.get(ref) ?? false),
+        online: info ? modelOnline(info, settings) : false,
+        effectiveRole,
+      };
+    };
+    return {
+      local: {
+        tier: sel.tier,
+        detectedTier: sel.detectedTier,
+        residency: sel.residency,
+        modelId: this.local?.modelId ?? null,
+        state: this.local?.state() ?? (prefs.enabled ? 'absent' : 'disabled'),
+        reason: sel.reason,
+        suggestedTier: suggestedTierFor(sel.tier, prefs.suggestedTier),
+      },
+      roles: { general: slot('general'), complex: slot('complex'), vision: slot('vision') },
+      preset: readPreset(settings),
+    };
+  }
+
+  /** Arrêt : tour en cours annulé, modèles locaux déchargés. */
+  async close(): Promise<void> {
+    this.closed = true;
+    this.current?.controller.abort();
+    await this.tail;
+    await this.localChain;
+    const locals = [this.local, ...this.roleLocals.values()];
+    this.local = null;
+    this.roleLocals.clear();
+    for (const l of locals) if (l) await retire(l).catch(() => {});
+  }
+
+  // --- interne --------------------------------------------------------------------------
+
+  private emit(ev: AgentEventMessage): void {
+    this.opts.server.notify('agent.event', ev);
+    // An error is spoken whenever the answer would be; a cancellation never is.
+    if (ev.kind === 'error' && ev.code !== 'cancelled' && this.replyChannels().speak) {
+      this.speak(AGENT_VOICE_ERRORS_FR[ev.code]);
+    }
+  }
+
+  /** Asks the core to speak `text` (`voice.reply`), bounded to the protocol's size limit. */
+  private speak(text: string): void {
+    const spoken = spokenText(text);
+    if (spoken) this.opts.server.notify('voice.reply', { text: spoken });
+  }
+
+  private async run(turn: RunningTurn, p: AskParams): Promise<void> {
+    const { turnId, controller } = turn;
+    const signal = controller.signal;
+    if (signal.aborted) {
+      this.emit({ kind: 'error', turnId, code: 'cancelled', message: AGENT_ERRORS_FR.cancelled });
+      return;
+    }
+    let result: TurnResult;
+    try {
+      // Premier tour après le démarrage : le modèle local du palier est d'abord construit.
+      await this.localChain;
+      result = await runTurn(
+        {
+          turnId,
+          text: p.text,
+          trigger: p.trigger,
+          ...(p.conversationId !== undefined ? { conversationId: p.conversationId } : {}),
+          signal,
+        },
+        this.loopDeps(turn),
+      );
+    } catch (e) {
+      // Base en échec avant la boucle (ouverture de la conversation…) : jamais le message.
+      // Le contrôleur du tour n'est plus référencé : son écouteur d'annulation part avec lui.
+      log.warn('tour de l’agent en échec :', e instanceof Error ? e.name : 'erreur');
+      this.emit({ kind: 'error', turnId, code: 'internal', message: AGENT_ERRORS_FR.internal });
+      return;
+    }
+    if (result.status !== 'done') return;
+    const { show, speak } = this.replyChannels();
+    this.emit({ kind: 'done', turnId, text: result.text, conversationId: result.conversationId, show, speak });
+    // Whatever the trigger: a typed request is spoken too when voice replies are on. A reply
+    // drawn from suspicious external content is shown, never read aloud verbatim.
+    if (speak) this.speak(turn.suspicious ? SPOKEN_UNTRUSTED_REPLY_FR : spokenReply(result.text));
+    for (const listener of this.listeners) {
+      try {
+        listener(turnId, result.text, p.trigger);
+      } catch (e) {
+        log.warn('écouteur de fin de tour :', e instanceof Error ? e.name : 'erreur');
+      }
+    }
+  }
+
+  /** Réglages `agent.reply_text` et `agent.reply_voice` (défaut vrai) ; jamais les deux coupés. */
+  private replyChannels(): { show: boolean; speak: boolean } {
+    const speak = this.settings.get('agent.reply_voice') !== false;
+    const show = this.settings.get('agent.reply_text') !== false || !speak;
+    return { show, speak };
+  }
+
+  private loopDeps(turn: RunningTurn): LoopDeps {
+    const { turnId } = turn;
+    // `state routing` est déjà parti à la demande : celui de la boucle n'est pas répété.
+    let routingAnnounced = true;
+    const emit = (ev: AgentEventMessage) => {
+      if (ev.turnId === turnId && ev.kind === 'warning' && ev.code === 'suspicious_content') turn.suspicious = true;
+      if (routingAnnounced && ev.turnId === turnId && ev.kind === 'state' && ev.state === 'routing') {
+        routingAnnounced = false;
+        return;
+      }
+      this.emit(ev);
+    };
+    const classify =
+      this.opts.classify ??
+      ((text: string, s: AbortSignal) =>
+        this.local instanceof LocalLlama
+          ? classifyLocal(text, this.local, { signal: s })
+          : Promise.reject(new ModelError('provider', 'aucun classifieur')));
+    return {
+      db: this.db,
+      registry: this.registry,
+      // Legba reçoit l'annulation du tour par la boucle (refus immédiat) ; les outils passent par
+      // le registre et sont attendus jusqu'au bout.
+      core: this.opts.server,
+      broker: this.broker,
+      emit,
+      keys: this.opts.keys,
+      clients: this.clients,
+      local: this.localView,
+      undo: this.undoStore,
+      classify,
+      localModelPresent: (id) => this.opts.store()?.find(id) !== undefined,
+      settings: this.settings,
+      now: this.now,
+      ...(this.opts.timeZone ? { timeZone: this.opts.timeZone } : {}),
+      ...(this.opts.home ? { home: this.opts.home } : {}),
+    };
+  }
+
+  private async ensureSelection(): Promise<NonNullable<AgentService['selection']>> {
+    if (!this.selection) await this.rebuildLocal();
+    if (!this.selection) throw new Error('matériel inconnu');
+    return this.selection;
+  }
+
+  /**
+   * Modèle de la bibliothèque qui tient un rôle, vu par les tours : délègue à l'instance du
+   * moment (`local_simple` s'il s'agit du même, sinon une instance chargée à la demande).
+   */
+  private localFor(id: string): ModelClient | null {
+    if (!this.roleInstance(id)) return null;
+    return {
+      kind: 'local',
+      provider: 'local',
+      modelId: id,
+      online: false,
+      complete: (req) => this.roleInstance(id)?.complete(req) ?? Promise.reject(new ModelError('provider', 'modèle local absent')),
+    };
+  }
+
+  private roleInstance(id: string): ServiceLocalModel | null {
+    if (this.local?.modelId === id) return this.local;
+    const cached = this.roleLocals.get(id);
+    if (cached) return cached;
+    const installed = this.opts.store()?.find(id);
+    const selection = this.selection;
+    if (!installed || !selection || !this.opts.modelsDir || this.closed) return null;
+    const client = this.createLocal({
+      modelsDir: this.opts.modelsDir,
+      model: { id: installed.id, file: installed.file },
+      tier: selection.sel.tier,
+      hardware: selection.hardware,
+      residency: 'on_demand',
+      enabled: true,
+    });
+    this.roleLocals.set(id, client);
+    return client;
+  }
+
+  private createLocal(o: LocalLlamaOptions): ServiceLocalModel {
+    return this.opts.createLocal ? this.opts.createLocal(o) : new LocalLlama(o);
+  }
+
+  /** Palier et modèle local d'après le matériel et les réglages, une reconstruction à la fois. */
+  private rebuildLocal(): Promise<void> {
+    const next = this.localChain.then(async () => {
+      if (this.closed) return;
+      let hardware: HardwareInfo;
+      try {
+        hardware = await this.opts.hardware();
+      } catch (e) {
+        log.warn('matériel inconnu, modèle local non chargé :', e instanceof Error ? e.name : 'erreur');
+        return;
+      }
+      const prefs = readLocalPrefs(this.settings);
+      const sel = selectTier(hardware, prefs);
+      this.selection = { sel, prefs, hardware };
+      const store = this.opts.store();
+      const ref = store && this.opts.modelsDir ? store.localSimple(sel.tier, prefs.modelId) : null;
+      const key = JSON.stringify([ref, sel.tier, sel.residency, prefs.enabled]);
+      if (key === this.localKey && this.local) {
+        this.loadIfResident(sel);
+        return;
+      }
+      this.localKey = key;
+      const previous = [this.local, ...this.roleLocals.values()];
+      this.roleLocals.clear();
+      this.local =
+        ref && this.opts.modelsDir
+          ? this.createLocal({
+              modelsDir: this.opts.modelsDir,
+              model: ref,
+              tier: sel.tier,
+              hardware,
+              residency: sel.residency,
+              enabled: prefs.enabled,
+            })
+          : null;
+      for (const old of previous) if (old && old !== this.local) void retire(old).catch(() => {});
+      this.loadIfResident(sel);
+    });
+    this.localChain = next.catch(() => {});
+    return next;
+  }
+
+  /** Résident : chargé tout de suite, en arrière-plan (fichier présent seulement, jamais de téléchargement). */
+  private loadIfResident(sel: TierSelection): void {
+    const local = this.local;
+    if (!local || sel.residency !== 'resident' || local.state() !== 'ready') return;
+    void local.load?.().catch((e: unknown) => log.warn('chargement du modèle local :', e instanceof Error ? e.name : 'erreur'));
+  }
+}
+
+/**
+ * Text to speak: trimmed and bounded to `MAX_REPLY_CHARS` (cut at the last space, never splitting
+ * a surrogate pair). Empty: nothing to say.
+ */
+export function spokenText(text: string, max = MAX_REPLY_CHARS): string {
+  const t = text.trim();
+  if (t.length <= max) return t;
+  let cut = t.slice(0, max);
+  const space = cut.lastIndexOf(' ');
+  if (space > max / 2) cut = cut.slice(0, space);
+  else if (/[\uD800-\uDBFF]$/.test(cut)) cut = cut.slice(0, -1);
+  return cut.trimEnd();
+}
+
+/**
+ * Answer read aloud: at most `SPOKEN_REPLY_MAX_CHARS` (cut safely by `spokenText`), followed by a
+ * pointer to the bubble when cut.
+ */
+export function spokenReply(text: string): string {
+  const full = text.trim();
+  const cut = spokenText(full, SPOKEN_REPLY_MAX_CHARS);
+  return cut.length < full.length ? `${cut} ${SPOKEN_REPLY_CONTINUED_FR}` : cut;
+}

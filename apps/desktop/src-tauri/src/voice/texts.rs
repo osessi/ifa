@@ -1,4 +1,4 @@
-//! Textes français dont le cœur a besoin (salut, phrases d'enrôlement, titres de fenêtres,
+//! Textes français dont le cœur a besoin (salut, phrases d'enrôlement, titre de la fenêtre d'enrôlement,
 //! raison de l'authentification). Tous viennent de `apps/desktop/src/i18n/fr.json`, la seule
 //! source des textes de l'interface.
 
@@ -27,7 +27,6 @@ pub(crate) struct FrEnroll {
 
 #[derive(Deserialize)]
 pub(crate) struct FrWindows {
-    pub settings: String,
     pub enroll: String,
 }
 
@@ -48,11 +47,6 @@ pub(crate) fn fr() -> &'static FrVoice {
 /// Salut du démarrage (spec §11).
 pub fn greeting_text() -> &'static str {
     &fr().greeting
-}
-
-/// Titre de la fenêtre des réglages de la voix.
-pub fn settings_window_title() -> &'static str {
-    &fr().windows.settings
 }
 
 /// Titre de la fenêtre d'enrôlement.

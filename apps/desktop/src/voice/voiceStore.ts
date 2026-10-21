@@ -2,20 +2,18 @@ import type { VoiceDisabledReason, VoiceEvent, VoiceStateName } from '@ifa/proto
 import fr from '../i18n/fr.json';
 import type { OrbState } from '../orb/orbState';
 
-/** How long the transcription bubble stays next to the orb. */
-export const BUBBLE_MS = 5000;
-
-/** What the voice adds to the orb window. */
+/**
+ * What the voice adds to the orb window. The transcribed command is not shown here: it goes to
+ * the agent bubble, where the answer follows it.
+ */
 export interface VoiceView {
   /** Orb state driven by the voice, or `null` to show the brain-derived state. */
   orb: OrbState | null;
-  /** Last owner command, shown until `expiresAt` (ms, same clock as `now`). */
-  bubble: { text: string; expiresAt: number } | null;
   /** Why the voice is off, shown as the orb tooltip. */
   tooltip: string | null;
 }
 
-export const INITIAL_VOICE_VIEW: VoiceView = { orb: null, bubble: null, tooltip: null };
+export const INITIAL_VOICE_VIEW: VoiceView = { orb: null, tooltip: null };
 
 const ORB_BY_STATE: Record<VoiceStateName, OrbState | null> = {
   disabled: null,
@@ -32,7 +30,7 @@ const TOOLTIP_BY_REASON: Record<VoiceDisabledReason, string> = fr.voice.disabled
  * Applies a `voice-event` to the view. Returns the same object when nothing visible changes:
  * a rejected voice in particular shows nothing at all (it never carries text anyway).
  */
-export function reduceVoice(view: VoiceView, event: VoiceEvent, now: number): VoiceView {
+export function reduceVoice(view: VoiceView, event: VoiceEvent): VoiceView {
   switch (event.kind) {
     case 'state': {
       const orb = ORB_BY_STATE[event.state];
@@ -41,7 +39,6 @@ export function reduceVoice(view: VoiceView, event: VoiceEvent, now: number): Vo
       return { ...view, orb, tooltip };
     }
     case 'utterance':
-      return { ...view, bubble: { text: event.text, expiresAt: now + BUBBLE_MS } };
     case 'rejected':
     case 'awaitingCommand':
     case 'stopRequested':
@@ -56,8 +53,8 @@ export function orbStateWithVoice(brain: OrbState, voice: OrbState | null): OrbS
   return voice ?? brain;
 }
 
-/** Tiny observable store around `reduceVoice`; `now` is injectable for tests. */
-export function createVoiceStore(now: () => number = Date.now) {
+/** Tiny observable store around `reduceVoice`. */
+export function createVoiceStore() {
   let view = INITIAL_VOICE_VIEW;
   const listeners = new Set<(v: VoiceView) => void>();
   const set = (next: VoiceView) => {
@@ -68,11 +65,7 @@ export function createVoiceStore(now: () => number = Date.now) {
   return {
     get: () => view,
     dispatch(event: VoiceEvent) {
-      set(reduceVoice(view, event, now()));
-    },
-    /** Hides the bubble once its time is up. */
-    expire() {
-      if (view.bubble && now() >= view.bubble.expiresAt) set({ ...view, bubble: null });
+      set(reduceVoice(view, event));
     },
     subscribe(listener: (v: VoiceView) => void): () => void {
       listeners.add(listener);

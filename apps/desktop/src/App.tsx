@@ -6,10 +6,10 @@ import { getCurrentWebviewWindow } from '@tauri-apps/api/webviewWindow';
 import type { BrainStatus, VoiceEvent } from '@ifa/protocol';
 import fr from './i18n/fr.json';
 import { Orb } from './orb/Orb';
-import { createStatusSync } from './orb/statusSync';
-import { orbStateFromBrain, type OrbState } from './orb/orbState';
-import { Bubble } from './voice/Bubble';
-import { createVoiceStore, orbStateWithVoice, type VoiceView } from './voice/voiceStore';
+import { orbStateFromAgent, type OrbState } from './orb/orbState';
+import { scheduleErrorExpiry } from './agent/agentStore';
+import { useAgentUi } from './agent/useAgentUi';
+import { INITIAL_VOICE_VIEW, createVoiceStore, orbStateWithVoice, type VoiceView } from './voice/voiceStore';
 
 const POSITION_KEY = 'orb.position';
 const SAVE_DEBOUNCE_MS = 300;
@@ -27,36 +27,29 @@ function isSavedPosition(v: unknown): v is SavedPosition {
   return !!p && isI32(p.x) && isI32(p.y);
 }
 
-/** Orb window: tracks the brain status, restores its saved position, saves it after a drag. */
+/**
+ * Orb window: follows the brain status and the agent's turn, restores its saved position,
+ * saves it after a drag; right click opens the settings.
+ */
 export function App() {
+  const [ui, dispatch] = useAgentUi();
   const [state, setState] = useState<OrbState>('offline');
-  const [voice, setVoice] = useState<VoiceView>({ orb: null, bubble: null, tooltip: null });
+  const [voice, setVoice] = useState<VoiceView>(INITIAL_VOICE_VIEW);
   const dragged = useRef(false);
 
-  // Voice events -> orb state, transcription bubble and tooltip.
+  // Brain status + agent turn -> orb state.
+  useEffect(() => setState((cur) => orbStateFromAgent(ui, cur)), [ui]);
+
+  // A turn error shows on the orb for 4 s, then the orb goes back to sleep.
+  useEffect(() => scheduleErrorExpiry(ui.phase, dispatch), [ui.phase, ui.turnId, dispatch]);
+
+  // Voice events -> orb state and tooltip (the transcribed command goes to the agent bubble).
   useEffect(() => {
     const store = createVoiceStore();
     const unsubscribe = store.subscribe(setVoice);
-    // Scoped to the orb window: the core sends the transcribed command to it alone.
     const unlisten = getCurrentWebviewWindow().listen<VoiceEvent>('voice-event', (e) => store.dispatch(e.payload));
-    const timer = window.setInterval(() => store.expire(), 250);
     return () => {
       unsubscribe();
-      window.clearInterval(timer);
-      void unlisten.then((f) => f());
-    };
-  }, []);
-
-  // Brain status -> orb state.
-  useEffect(() => {
-    let active = true;
-    const sync = createStatusSync((s) => setState((cur) => orbStateFromBrain(s, cur)));
-    const unlisten = listen<BrainStatus>('brain-status', (e) => sync.onEvent(e.payload));
-    // The core may have emitted statuses before this window started listening; a poll reply
-    // arriving after a live event is stale and ignored.
-    void invoke<BrainStatus>('brain_status').then((s) => active && sync.onPoll(s));
-    return () => {
-      active = false;
       void unlisten.then((f) => f());
     };
   }, []);
@@ -106,12 +99,9 @@ export function App() {
       window.clearTimeout(timer);
       timer = window.setTimeout(async () => {
         try {
-          const scale = await win.scaleFactor();
-          const pos = (await win.outerPosition()).toLogical(scale);
-          await invoke('settings_set', {
-            key: POSITION_KEY,
-            value: { x: Math.round(pos.x), y: Math.round(pos.y) },
-          });
+          // Lue par le cœur : la fenêtre n'a pas le droit de lire sa géométrie elle-même.
+          const [x, y] = await invoke<[number, number]>('orb_position');
+          await invoke('settings_set', { key: POSITION_KEY, value: { x, y } });
         } catch {
           // Brain unavailable: the position is simply not saved this time.
         }
@@ -128,17 +118,18 @@ export function App() {
     void getCurrentWindow().startDragging();
   }, []);
 
+  const onOpenSettings = useCallback(() => {
+    void invoke('settings_open').catch(() => undefined);
+  }, []);
+
   const shown = orbStateWithVoice(state, voice.orb);
   return (
-    <div
-      className="orb-window"
-      onContextMenu={(e) => {
-        e.preventDefault();
-        void invoke('voice_open_settings');
-      }}
-    >
-      <Orb state={shown} label={voice.tooltip ?? fr.orb.label[shown]} onDragStart={onDragStart} />
-      {voice.bubble && <Bubble text={voice.bubble.text} />}
-    </div>
+    <Orb
+      state={shown}
+      label={voice.tooltip ?? fr.orb.label[shown]}
+      hint={fr.orb.hint}
+      onDragStart={onDragStart}
+      onContextMenu={onOpenSettings}
+    />
   );
 }

@@ -4,15 +4,17 @@ use std::sync::{Arc, Mutex};
 use std::time::Duration;
 
 use serde_json::{json, Value};
-use tauri::{AppHandle, Emitter, Manager, Runtime, State, WebviewUrl, WebviewWindowBuilder};
-use tauri_plugin_global_shortcut::{GlobalShortcutExt, Shortcut, ShortcutState};
+use tauri::{AppHandle, Emitter, Manager, State, WebviewUrl, WebviewWindowBuilder};
+use tauri_plugin_global_shortcut::{GlobalShortcutExt, Shortcut, ShortcutEvent, ShortcutState};
 
 use super::{
-    enroll_window_title, greeting_text, parse_shortcut, reply_text, settings_window_title,
-    voice_event_windows, Backend, Hooks, VoiceHub, VoiceInfoDto, VoiceStatus, DEFAULT_PTT_SHORTCUT,
-    ENROLL_WINDOW, GREETING_KEY, PTT_SHORTCUT_KEY, SETTINGS_WINDOW, TTS_VOICE_KEY,
+    enroll_window_title, greeting_text, parse_shortcut, voice_event_windows, Backend, Hooks,
+    VoiceHub, VoiceInfoDto, VoiceStatus, DEFAULT_PTT_SHORTCUT, ENROLL_WINDOW, GREETING_KEY,
+    PTT_SHORTCUT_KEY, SETTINGS_WINDOW, TTS_VOICE_KEY,
 };
-use crate::brain::{BrainStatus, InboundHandler, Supervisor};
+use crate::agent::{cancel_running_turn, check_window};
+use crate::brain::{BrainStatus, Supervisor};
+use crate::core_api::CoreApi;
 
 /// Raccourci pousser-pour-parler actuellement enregistré.
 #[derive(Default)]
@@ -20,7 +22,13 @@ pub struct PttShortcut(Mutex<Option<Shortcut>>);
 
 /// Crée la voix ; ses événements partent vers l'interface, les commandes vers le cerveau.
 pub fn create_hub(app: &AppHandle, backend: Arc<dyn Backend>) -> VoiceHub {
-    let (voice, enroll, utterance, greet) = (app.clone(), app.clone(), app.clone(), app.clone());
+    let (voice, enroll, utterance, greet, stop) = (
+        app.clone(),
+        app.clone(),
+        app.clone(),
+        app.clone(),
+        app.clone(),
+    );
     VoiceHub::new(
         backend,
         Hooks {
@@ -47,6 +55,17 @@ pub fn create_hub(app: &AppHandle, backend: Arc<dyn Backend>) -> VoiceHub {
             ready_to_greet: Box::new(move || {
                 tauri::async_runtime::spawn(greet_when_allowed(greet.clone()));
             }),
+            // The engine has already cut the speech; the running turn is cancelled.
+            stop_requested: Box::new(move || {
+                let app = stop.clone();
+                tauri::async_runtime::spawn(async move {
+                    let core = app.state::<Arc<CoreApi>>();
+                    let supervisor = app.state::<Supervisor>();
+                    if let Err(e) = cancel_running_turn(&core, &supervisor).await {
+                        log::warn!("tour de l'agent non annulé : {e}");
+                    }
+                });
+            }),
         },
     )
 }
@@ -72,36 +91,13 @@ async fn greet_when_allowed(app: AppHandle) {
     }
 }
 
-/// Notifications du cerveau pour la voix.
-pub struct VoiceInbound(pub AppHandle);
-
-impl InboundHandler for VoiceInbound {
-    fn notify(&self, method: &str, params: Value) {
-        match method {
-            "voice.reply" => match reply_text(&params) {
-                Some(text) => {
-                    if let Some(hub) = self.0.try_state::<VoiceHub>() {
-                        if let Err(e) = hub.say(text) {
-                            log::warn!("réponse vocale non prononcée : {e}");
-                        }
-                    }
-                }
-                None => log::warn!("voice.reply invalide ignoré"),
-            },
-            other => log::debug!("notification du cerveau ignorée : {other}"),
-        }
+/// Appui et relâchement du raccourci pousser-pour-parler. Chaque raccourci global a son propre
+/// traitement (le greffon est enregistré une seule fois, sans traitement commun) : la saisie
+/// au raccourci de l'agent n'ouvre jamais le micro.
+fn on_ptt(app: &AppHandle, _shortcut: &Shortcut, event: ShortcutEvent) {
+    if let Some(hub) = app.try_state::<VoiceHub>() {
+        hub.push_to_talk(event.state == ShortcutState::Pressed);
     }
-}
-
-/// Raccourci global : appui et relâchement pilotent le pousser-pour-parler.
-pub fn shortcut_plugin<R: Runtime>() -> tauri::plugin::TauriPlugin<R> {
-    tauri_plugin_global_shortcut::Builder::new()
-        .with_handler(|app, _shortcut, event| {
-            if let Some(hub) = app.try_state::<VoiceHub>() {
-                hub.push_to_talk(event.state() == ShortcutState::Pressed);
-            }
-        })
-        .build()
 }
 
 /// Enregistre `shortcut` à la place du précédent. `default` : seulement si aucun raccourci
@@ -113,7 +109,9 @@ fn register_shortcut(app: &AppHandle, shortcut: Shortcut, default: bool) -> Resu
         return Ok(());
     }
     let manager = app.global_shortcut();
-    manager.register(shortcut).map_err(|e| e.to_string())?;
+    manager
+        .on_shortcut(shortcut, on_ptt)
+        .map_err(|e| e.to_string())?;
     if let Some(old) = current.replace(shortcut) {
         let _ = manager.unregister(old);
     }
@@ -164,41 +162,66 @@ pub async fn apply_voice_settings(app: AppHandle) {
 }
 
 #[tauri::command]
-pub fn voice_status(hub: State<'_, VoiceHub>) -> VoiceStatus {
-    hub.status()
+pub fn voice_status(
+    window: tauri::Window,
+    hub: State<'_, VoiceHub>,
+) -> Result<VoiceStatus, String> {
+    check_window(window.label(), &[SETTINGS_WINDOW])?;
+    Ok(hub.status())
 }
 
 #[tauri::command]
-pub async fn voice_enroll_start(hub: State<'_, VoiceHub>) -> Result<(), String> {
+pub async fn voice_enroll_start(
+    window: tauri::Window,
+    hub: State<'_, VoiceHub>,
+) -> Result<(), String> {
+    check_window(window.label(), &[ENROLL_WINDOW])?;
     hub.enroll_start().await
 }
 
 #[tauri::command]
-pub async fn voice_enroll_finish(hub: State<'_, VoiceHub>) -> Result<(), String> {
+pub async fn voice_enroll_finish(
+    window: tauri::Window,
+    hub: State<'_, VoiceHub>,
+) -> Result<(), String> {
+    check_window(window.label(), &[ENROLL_WINDOW])?;
     hub.enroll_finish().await
 }
 
 #[tauri::command]
-pub fn voice_enroll_cancel(hub: State<'_, VoiceHub>) {
+pub fn voice_enroll_cancel(window: tauri::Window, hub: State<'_, VoiceHub>) -> Result<(), String> {
+    check_window(window.label(), &[ENROLL_WINDOW])?;
     hub.enroll_cancel();
+    Ok(())
 }
 
 #[tauri::command]
-pub fn voice_say(hub: State<'_, VoiceHub>, text: String) -> Result<(), String> {
+pub fn voice_say(
+    window: tauri::Window,
+    hub: State<'_, VoiceHub>,
+    text: String,
+) -> Result<(), String> {
+    check_window(window.label(), &[SETTINGS_WINDOW])?;
     hub.say(&text)
 }
 
 #[tauri::command]
-pub async fn voice_list_voices(hub: State<'_, VoiceHub>) -> Result<Vec<VoiceInfoDto>, String> {
+pub async fn voice_list_voices(
+    window: tauri::Window,
+    hub: State<'_, VoiceHub>,
+) -> Result<Vec<VoiceInfoDto>, String> {
+    check_window(window.label(), &[SETTINGS_WINDOW])?;
     Ok(hub.voices())
 }
 
 #[tauri::command]
 pub async fn voice_set_voice(
+    window: tauri::Window,
     hub: State<'_, VoiceHub>,
     supervisor: State<'_, Supervisor>,
     id: String,
 ) -> Result<(), String> {
+    check_window(window.label(), &[SETTINGS_WINDOW])?;
     hub.set_voice(&id)?;
     supervisor
         .call("settings.set", json!({ "key": TTS_VOICE_KEY, "value": id }))
@@ -209,16 +232,19 @@ pub async fn voice_set_voice(
 
 /// Nouvel essai du micro (bouton des réglages) : seule relance possible après un refus.
 #[tauri::command]
-pub fn voice_retry_mic(hub: State<'_, VoiceHub>) -> Result<(), String> {
+pub fn voice_retry_mic(window: tauri::Window, hub: State<'_, VoiceHub>) -> Result<(), String> {
+    check_window(window.label(), &[SETTINGS_WINDOW])?;
     hub.retry_mic()
 }
 
 #[tauri::command]
 pub async fn voice_set_ptt_shortcut(
     app: AppHandle,
+    window: tauri::Window,
     supervisor: State<'_, Supervisor>,
     shortcut: String,
 ) -> Result<(), String> {
+    check_window(window.label(), &[SETTINGS_WINDOW])?;
     register_off_main(&app, &shortcut, false).await?;
     supervisor
         .call(
@@ -230,7 +256,7 @@ pub async fn voice_set_ptt_shortcut(
         .map_err(|e| e.to_string())
 }
 
-/// Ouvre (ou ramène devant) une fenêtre de la voix.
+/// Ouvre (ou ramène devant) la fenêtre d'enrôlement.
 fn open_window(app: &AppHandle, label: &str, title: &str, size: (f64, f64)) -> Result<(), String> {
     if let Some(window) = app.get_webview_window(label) {
         let _ = window.unminimize();
@@ -247,23 +273,15 @@ fn open_window(app: &AppHandle, label: &str, title: &str, size: (f64, f64)) -> R
 }
 
 #[tauri::command]
-pub async fn voice_open_settings(app: AppHandle) -> Result<(), String> {
-    open_window(
-        &app,
-        SETTINGS_WINDOW,
-        settings_window_title(),
-        (440.0, 600.0),
-    )
-}
-
-#[tauri::command]
-pub async fn voice_open_enroll(app: AppHandle) -> Result<(), String> {
+pub async fn voice_open_enroll(app: AppHandle, window: tauri::Window) -> Result<(), String> {
+    check_window(window.label(), &[SETTINGS_WINDOW])?;
     open_window(&app, ENROLL_WINDOW, enroll_window_title(), (520.0, 560.0))
 }
 
 /// Ouvre le volet « Micro » des réglages du système (macOS).
 #[tauri::command]
-pub fn voice_open_mic_settings() -> Result<(), String> {
+pub fn voice_open_mic_settings(window: tauri::Window) -> Result<(), String> {
+    check_window(window.label(), &[SETTINGS_WINDOW, ENROLL_WINDOW])?;
     #[cfg(target_os = "macos")]
     {
         std::process::Command::new("open")

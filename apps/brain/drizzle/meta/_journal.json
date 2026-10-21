@@ -8,6 +8,27 @@
       "when": 1792447600829,
       "tag": "0000_init",
       "breakpoints": true
+    },
+    {
+      "idx": 1,
+      "version": "6",
+      "when": 1792506327555,
+      "tag": "0001_agent_messages",
+      "breakpoints": true
+    },
+    {
+      "idx": 2,
+      "version": "6",
+      "when": 1792508802746,
+      "tag": "0002_usage",
+      "breakpoints": true
+    },
+    {
+      "idx": 3,
+      "version": "6",
+      "when": 1792522353414,
+      "tag": "0003_agent",
+      "breakpoints": true
     }
   ]
 }

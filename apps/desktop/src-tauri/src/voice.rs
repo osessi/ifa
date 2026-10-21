@@ -48,7 +48,7 @@ pub use enroll::{EnrollCfg, EnrollEvent, Phrase, PhraseKind};
 use mic::{ensure_mic, MicAuth, MicPermission};
 use output::{OutputFactory, ResilientOutput, SharedVoiceSynth};
 use texts::fr;
-pub use texts::{enroll_window_title, greeting_text, reenroll_reason, settings_window_title};
+pub use texts::{enroll_window_title, greeting_text, reenroll_reason};
 
 /// Réglages de la voix (base du cerveau).
 pub const GREETING_KEY: &str = "voice.greeting";
@@ -191,12 +191,14 @@ impl From<&VoiceEvent> for VoiceEventDto {
 pub const ORB_WINDOW: &str = "orb";
 pub const SETTINGS_WINDOW: &str = "settings";
 pub const ENROLL_WINDOW: &str = "enroll";
+pub const BUBBLE_WINDOW: &str = "bubble";
 
-/// Fenêtres qui reçoivent un `voice-event` : la commande transcrite ne va qu'à l'orbe (sa
-/// bulle) ; les réglages ne suivent que les changements d'état.
+/// Windows that receive a `voice-event`: the transcribed command goes to the bubble only (where
+/// the agent's answer follows it); the settings follow state changes only.
 pub fn voice_event_windows(event: &VoiceEventDto) -> &'static [&'static str] {
     match event {
         VoiceEventDto::State { .. } => &[ORB_WINDOW, SETTINGS_WINDOW],
+        VoiceEventDto::Utterance { .. } => &[BUBBLE_WINDOW],
         _ => &[ORB_WINDOW],
     }
 }
@@ -294,6 +296,8 @@ pub struct Hooks {
     pub utterance: Box<dyn Fn(Utterance) + Send + Sync>,
     /// Première écoute prête avec une voix enregistrée : le salut est à décider (réglage).
     pub ready_to_greet: Box<dyn Fn() + Send + Sync>,
+    /// "Fa, stop" heard (speech is already cut): the agent's turn is to be cancelled.
+    pub stop_requested: Box<dyn Fn() + Send + Sync>,
 }
 
 /// Paramètres de la notification `voice.utterance`.
@@ -876,6 +880,7 @@ impl Inner {
                 lang: lang.clone(),
                 at: now_ms(),
             }),
+            VoiceEvent::StopRequested => (self.hooks.stop_requested)(),
             VoiceEvent::Error(message) => log::warn!("voix : {message}"),
             VoiceEvent::Rejected { score } => log::debug!("voix refusée (score {score:.2})"),
             _ => {}

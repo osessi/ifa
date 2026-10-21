@@ -52,4 +52,11 @@ impl Vault for KeyringVault {
     fn set(&self, name: &str, value: &[u8]) -> Result<(), VaultError> {
         self.entry(name)?.set_secret(value).map_err(map_error)
     }
+
+    fn delete(&self, name: &str) -> Result<(), VaultError> {
+        match self.entry(name)?.delete_credential() {
+            Ok(()) | Err(keyring::Error::NoEntry) => Ok(()),
+            Err(err) => Err(map_error(err)),
+        }
+    }
 }

@@ -5,16 +5,16 @@ pub mod inbound;
 pub mod supervisor;
 
 pub use client::{BrainClient, RpcError, DEFAULT_CALL_TIMEOUT};
-pub use inbound::InboundHandler;
+pub use inbound::{InboundError, InboundHandler};
 pub use supervisor::{BrainInit, InitError, InitFn, RestartPolicy, Supervisor, SupervisorConfig};
 
 use std::ffi::OsString;
 use std::io;
 use std::path::PathBuf;
-use std::sync::Arc;
 use std::time::Duration;
 
 use std::process::Stdio;
+use std::sync::Arc;
 
 use serde::Serialize;
 use tokio::io::BufReader;
@@ -64,7 +64,7 @@ pub struct BrainProcess {
 
 /// Lance le cerveau : stdin/stdout pour le protocole, stderr relayé vers le journal de l'app.
 /// Le processus est tué si `child` est détruit. Doit être appelé dans un runtime tokio.
-/// `inbound` reçoit les notifications du cerveau.
+/// `inbound` traite les requêtes et notifications du cerveau.
 pub fn spawn_brain(
     spec: &CommandSpec,
     call_timeout: Duration,

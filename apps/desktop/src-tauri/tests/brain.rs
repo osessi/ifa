@@ -6,9 +6,10 @@ use std::path::PathBuf;
 use std::sync::{Arc, Mutex};
 use std::time::Duration;
 
+use async_trait::async_trait;
 use ifa_desktop_lib::brain::{
-    spawn_brain, BrainInit, BrainStatus, CommandSpec, InboundHandler, InitError, RestartPolicy,
-    RpcError, Supervisor, SupervisorConfig, DEFAULT_CALL_TIMEOUT,
+    spawn_brain, BrainInit, BrainStatus, CommandSpec, InboundError, InboundHandler, InitError,
+    RestartPolicy, RpcError, Supervisor, SupervisorConfig, DEFAULT_CALL_TIMEOUT,
 };
 use serde_json::json;
 use tokio::sync::mpsc;
@@ -105,7 +106,16 @@ async fn ignores_non_json_lines() {
 /// Notifications reçues du cerveau.
 struct Inbox(mpsc::UnboundedSender<(String, serde_json::Value)>);
 
+#[async_trait]
 impl InboundHandler for Inbox {
+    async fn request(
+        &self,
+        _method: &str,
+        _params: serde_json::Value,
+    ) -> Result<serde_json::Value, InboundError> {
+        Err(InboundError::method_not_found())
+    }
+
     fn notify(&self, method: &str, params: serde_json::Value) {
         let _ = self.0.send((method.to_string(), params));
     }
@@ -205,6 +215,8 @@ async fn sends_init_after_start() {
         Ok(BrainInit {
             db_path: PathBuf::from("/data/ifa.db"),
             db_key_hex: Zeroizing::new("ab".repeat(32)),
+            models_dir: None,
+            hardware: None,
         })
     });
     let config = SupervisorConfig {
@@ -220,6 +232,41 @@ async fn sends_init_after_start() {
         received,
         json!({ "dbPath": "/data/ifa.db", "dbKeyHex": "ab".repeat(32) })
     );
+    sup.shutdown().await;
+}
+
+#[tokio::test]
+async fn init_sends_models_dir_and_hardware() {
+    let init: ifa_desktop_lib::brain::InitFn = Arc::new(|| {
+        Ok(BrainInit {
+            db_path: PathBuf::from("/data/ifa.db"),
+            db_key_hex: Zeroizing::new("ab".repeat(32)),
+            models_dir: Some(PathBuf::from("/data/models")),
+            hardware: Some(ifa_platform::HardwareInfo {
+                os: "macos".into(),
+                arch: "x86_64".into(),
+                apple_silicon: false,
+                ram_gb: 16.0,
+                physical_cores: 4,
+                gpu: "none".into(),
+                vram_gb: None,
+                on_battery: false,
+                cpu_brand: "Test CPU".into(),
+            }),
+        })
+    });
+    let config = SupervisorConfig {
+        init: Some(init),
+        ..SupervisorConfig::default()
+    };
+    let (sup, mut rx) = supervise(fake_brain(&["healthy"]), config);
+    statuses_until_real(&mut rx, |s| *s == BrainStatus::Ready).await;
+    let received = sup.call("test.lastInit", json!({})).await.unwrap();
+    assert_eq!(received["modelsDir"], json!("/data/models"));
+    assert_eq!(received["hardware"]["appleSilicon"], json!(false));
+    // Le JSON relu par Node rend 16.0 sous la forme 16.
+    assert_eq!(received["hardware"]["ramGb"].as_f64(), Some(16.0));
+    assert_eq!(received["hardware"]["cpuBrand"], json!("Test CPU"));
     sup.shutdown().await;
 }
 
@@ -312,6 +359,8 @@ fn with_init(policy: RestartPolicy) -> SupervisorConfig {
         Ok(BrainInit {
             db_path: PathBuf::from("/data/ifa.db"),
             db_key_hex: Zeroizing::new("ab".repeat(32)),
+            models_dir: None,
+            hardware: None,
         })
     });
     SupervisorConfig {
@@ -343,4 +392,206 @@ async fn handshake_remote_errors_fail_with_step_specific_message() {
         tokio::time::sleep(Duration::from_millis(100)).await;
         assert!(rx.try_recv().is_err(), "{mode} : pas de relance");
     }
+}
+
+/// Gestionnaire de test : `hardware.probe` répond tout de suite, `slow.op` dort 2 s.
+struct TestInbound;
+
+#[async_trait]
+impl InboundHandler for TestInbound {
+    async fn request(
+        &self,
+        method: &str,
+        _params: serde_json::Value,
+    ) -> Result<serde_json::Value, InboundError> {
+        match method {
+            "hardware.probe" => Ok(json!({ "cpuBrand": "test" })),
+            "slow.op" => {
+                tokio::time::sleep(Duration::from_secs(2)).await;
+                Ok(json!({ "slow": true }))
+            }
+            _ => Err(InboundError {
+                code: -32601,
+                message: "Method not found".into(),
+            }),
+        }
+    }
+
+    fn notify(&self, _method: &str, _params: serde_json::Value) {}
+}
+
+fn inbound() -> Option<Arc<dyn InboundHandler>> {
+    Some(Arc::new(TestInbound))
+}
+
+#[tokio::test]
+async fn inbound_request_gets_response() {
+    let brain = spawn_brain(
+        &fake_brain(&["calls-core"]),
+        DEFAULT_CALL_TIMEOUT,
+        inbound(),
+    )
+    .unwrap();
+    brain
+        .client
+        .call("core.trigger", json!({ "method": "hardware.probe" }))
+        .await
+        .unwrap();
+    let echoed = brain.client.call("echo.last", json!({})).await.unwrap();
+    assert_eq!(echoed, json!({ "result": { "cpuBrand": "test" } }));
+}
+
+/// Temps réel : avec un temps simulé, l'attente de 2 s du gestionnaire serait avancée dès que le
+/// runtime attend le processus, ce qui fausserait la mesure.
+#[tokio::test]
+async fn slow_inbound_does_not_block_calls() {
+    let brain = spawn_brain(
+        &fake_brain(&["calls-core"]),
+        DEFAULT_CALL_TIMEOUT,
+        inbound(),
+    )
+    .unwrap();
+    brain
+        .client
+        .call("core.trigger", json!({ "method": "slow.op" }))
+        .await
+        .unwrap();
+    let start = std::time::Instant::now();
+    let pong = timeout(
+        Duration::from_millis(200),
+        brain.client.call("system.ping", json!({})),
+    )
+    .await
+    .expect("ping bloqué par la requête entrante lente")
+    .unwrap();
+    assert_eq!(pong["pong"], json!(true));
+    assert!(start.elapsed() < Duration::from_millis(200));
+    // La réponse lente finit par partir.
+    let echoed = brain.client.call("echo.last", json!({})).await.unwrap();
+    assert_eq!(echoed, json!({ "result": { "slow": true } }));
+}
+
+#[tokio::test]
+async fn inbound_without_handler_is_method_not_found() {
+    let brain = spawn_brain(&fake_brain(&["calls-core"]), DEFAULT_CALL_TIMEOUT, None).unwrap();
+    brain
+        .client
+        .call("core.trigger", json!({ "method": "hardware.probe" }))
+        .await
+        .unwrap();
+    let echoed = brain.client.call("echo.last", json!({})).await.unwrap();
+    assert_eq!(echoed["error"]["code"], json!(-32601));
+}
+
+#[tokio::test]
+async fn notify_sends_notification_without_id() {
+    let brain = spawn_brain(&fake_brain(&["healthy"]), DEFAULT_CALL_TIMEOUT, None).unwrap();
+    brain
+        .client
+        .notify(
+            "secrets.changed",
+            json!({ "name": "provider.openai.api_key" }),
+        )
+        .await
+        .unwrap();
+    let seen = brain
+        .client
+        .call("test.notifications", json!({}))
+        .await
+        .unwrap();
+    assert_eq!(
+        seen,
+        json!([{
+            "jsonrpc": "2.0",
+            "method": "secrets.changed",
+            "params": { "name": "provider.openai.api_key" }
+        }])
+    );
+}
+
+#[tokio::test]
+async fn supervisor_notify_is_noop_when_brain_down() {
+    let policy = RestartPolicy {
+        max_failures: 1,
+        ..fast_policy()
+    };
+    let (sup, mut rx) = supervise(
+        fake_brain(&["exit"]),
+        SupervisorConfig {
+            policy,
+            ..SupervisorConfig::default()
+        },
+    );
+    statuses_until_real(&mut rx, |s| matches!(s, BrainStatus::Failed { .. })).await;
+    let sent = timeout(
+        Duration::from_secs(1),
+        sup.notify(
+            "secrets.changed",
+            json!({ "name": "provider.openai.api_key" }),
+        ),
+    )
+    .await
+    .expect("notify ne doit pas attendre un cerveau absent");
+    assert_eq!(sent, Err(RpcError::NotReady));
+    sup.shutdown().await;
+}
+
+#[tokio::test]
+async fn supervisor_notify_reaches_ready_brain() {
+    let (sup, mut rx) = supervise(fake_brain(&["healthy"]), SupervisorConfig::default());
+    statuses_until_real(&mut rx, |s| matches!(s, BrainStatus::Ready)).await;
+    sup.notify(
+        "secrets.changed",
+        json!({ "name": "provider.openai.api_key" }),
+    )
+    .await
+    .unwrap();
+    let seen = sup.call("test.notifications", json!({})).await.unwrap();
+    assert_eq!(seen[0]["method"], json!("secrets.changed"));
+    assert!(seen[0].get("id").is_none());
+    sup.shutdown().await;
+}
+
+/// Test core: never the real system (no `open`, no Touch ID).
+fn test_core() -> Arc<ifa_desktop_lib::core_api::CoreApi> {
+    Arc::new(ifa_desktop_lib::core_api::CoreApi::with_platform(
+        Arc::new(ifa_vault::MemoryVault::new()),
+        Arc::new(ifa_platform::UnsupportedSystem),
+        Arc::new(ifa_platform::UnsupportedBiometric),
+        Arc::new(ifa_platform::BasicHardware),
+    ))
+}
+
+/// "Fa, stop" during a turn: the core sends `agent.cancel` for that turn; with no running turn,
+/// nothing is sent.
+#[tokio::test]
+async fn stop_requested_cancels_turn() {
+    let core = test_core();
+    let config = SupervisorConfig {
+        inbound: Some(core.clone()),
+        ..SupervisorConfig::default()
+    };
+    let (sup, mut statuses) = supervise(fake_brain(&["healthy"]), config);
+    statuses_until_real(&mut statuses, |s| *s == BrainStatus::Ready).await;
+
+    assert!(!ifa_desktop_lib::agent::cancel_running_turn(&core, &sup)
+        .await
+        .unwrap());
+    core.notify(
+        "agent.event",
+        json!({ "turnId": "t1", "kind": "state", "state": "thinking" }),
+    );
+    assert!(ifa_desktop_lib::agent::cancel_running_turn(&core, &sup)
+        .await
+        .unwrap());
+    let seen = sup.call("test.requests", json!({})).await.unwrap();
+    let cancels: Vec<_> = seen
+        .as_array()
+        .unwrap()
+        .iter()
+        .filter(|r| r["method"] == "agent.cancel")
+        .collect();
+    assert_eq!(cancels.len(), 1);
+    assert_eq!(cancels[0]["params"], json!({ "turnId": "t1" }));
+    sup.shutdown().await;
 }

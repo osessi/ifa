@@ -1,5 +1,5 @@
 import { describe, expect, it } from 'vitest';
-import { MAX_UTTERANCE_CHARS, methods, notifications } from '../src/index';
+import { MAX_UTTERANCE_CHARS, brainNotifications, methods } from '../src/index';
 
 describe('methods', () => {
   it('brain_init_requires_64_hex_key', () => {
@@ -36,7 +36,7 @@ describe('methods', () => {
   });
 
   it('voice.reply carries only the text to speak', () => {
-    const p = notifications['voice.reply'].params;
+    const p = brainNotifications['voice.reply'].params;
     expect(p.safeParse({ text: 'Tu as dit : bonjour' }).success).toBe(true);
     expect(p.safeParse({}).success).toBe(false);
     expect(p.safeParse({ text: 1 }).success).toBe(false);

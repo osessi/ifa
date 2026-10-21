@@ -1,0 +1,18 @@
+//! Implémentations macOS. Aucun Apple Event n'est envoyé hors des commandes de médias (que
+//! l'agent ne lance qu'à la demande de l'utilisateur) ; le volume passe par les Standard
+//! Additions d'`osascript` lui-même.
+
+mod apps;
+mod biometric;
+mod hardware;
+mod open_policy;
+mod system;
+
+pub use apps::{AppCatalog, InstalledApps};
+pub use biometric::MacBiometric;
+pub use hardware::{hardware_from_raw, MacHardware, RawSysctl};
+pub use open_policy::{
+    signature_requirement, CodeSignatures, DefaultHandler, FileHeaders, HandlerResolver,
+    HeaderReader, LaunchServicesHandlers, SignatureVerifier, SAFE_HANDLERS,
+};
+pub use system::{check_trash_target, check_user_item, MacSystem};

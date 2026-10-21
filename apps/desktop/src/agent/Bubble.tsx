@@ -1,0 +1,300 @@
+import { useEffect, useLayoutEffect, useRef, useState } from 'react';
+import { invoke } from '@tauri-apps/api/core';
+import { getCurrentWebviewWindow } from '@tauri-apps/api/webviewWindow';
+import type { VoiceEvent } from '@ifa/protocol';
+import fr from '../i18n/fr.json';
+import { fmt } from '../i18n/format';
+import {
+  CONFIRM_ARM_MS,
+  HIDE_AFTER_MS,
+  UNDO_WINDOW_MS,
+  armingLeave,
+  armingPointer,
+  armingReset,
+  bubbleVisible,
+  confirmArmed,
+  confirmReply,
+  turnRunning,
+  type AgentUiState,
+  type ConfirmCard,
+} from './agentStore';
+import { useAgentUi } from './useAgentUi';
+
+const providerLabel = (id: string): string => (fr.providers as Record<string, string>)[id] ?? id;
+
+/** Texte du flux affiché seulement si la réponse écrite est active (`agent.reply_text`). */
+function useStreamText(turnId: string | null): boolean {
+  const [stream, setStream] = useState(true);
+  useEffect(() => {
+    if (turnId === null) return;
+    let active = true;
+    invoke<unknown>('settings_get', { key: 'agent.reply_text' })
+      .then((v) => active && setStream(v !== false))
+      .catch(() => undefined);
+    return () => {
+      active = false;
+    };
+  }, [turnId]);
+  return stream;
+}
+
+function Countdown({ expiresAt }: { expiresAt: number }) {
+  const [now, setNow] = useState(() => Date.now());
+  const left = Math.max(0, Math.ceil((expiresAt - now) / 1000));
+  useEffect(() => {
+    if (left === 0) return;
+    const timer = window.setInterval(() => setNow(Date.now()), 1000);
+    return () => window.clearInterval(timer);
+  }, [left === 0]);
+  return (
+    <span className="countdown" aria-live="off">
+      {left > 0 ? fmt(fr.bubble.confirm.countdown, { seconds: left }) : fr.bubble.confirm.expired}
+    </span>
+  );
+}
+
+/**
+ * Armement de la carte : boutons inactifs tant que `CONFIRM_ARM_MS` ne sont pas passées depuis
+ * l'affichage (ou le dernier changement de taille de la carte, de la bulle ou de la fenêtre) et
+ * que le pointeur n'est pas passé sur la carte depuis. Le cœur refuse de toute façon une
+ * approbation trop rapide.
+ */
+function useArming(card: HTMLElement | null) {
+  const [arming, setArming] = useState(() => armingReset(Date.now()));
+  const [, tick] = useState(0);
+  useEffect(() => {
+    if (!card) return;
+    const reset = () => setArming(armingReset(Date.now()));
+    const observer = new ResizeObserver(reset);
+    observer.observe(card);
+    if (card.parentElement) observer.observe(card.parentElement);
+    window.addEventListener('resize', reset);
+    return () => {
+      observer.disconnect();
+      window.removeEventListener('resize', reset);
+    };
+  }, [card]);
+  // Nouveau rendu à l'échéance du délai.
+  useEffect(() => {
+    const ms = arming.resetAt + CONFIRM_ARM_MS - Date.now();
+    if (ms <= 0) return;
+    const timer = window.setTimeout(() => tick((n) => n + 1), ms);
+    return () => window.clearTimeout(timer);
+  }, [arming.resetAt]);
+  return {
+    armed: confirmArmed(arming, Date.now()),
+    handlers: {
+      onPointerEnter: () => setArming((a) => armingPointer(a, Date.now())),
+      onPointerMove: () => setArming((a) => armingPointer(a, Date.now())),
+      onPointerLeave: () => setArming(armingLeave),
+    },
+  };
+}
+
+function ConfirmBox({ card, onLost }: { card: ConfirmCard; onLost: (requestId: string) => void }) {
+  const [el, setEl] = useState<HTMLElement | null>(null);
+  const { armed, handlers } = useArming(el);
+  const [busy, setBusy] = useState(false);
+  const [tooFast, setTooFast] = useState(false);
+  const [expired, setExpired] = useState(() => Date.now() >= card.expiresAt);
+  useEffect(() => {
+    const ms = card.expiresAt - Date.now();
+    if (ms <= 0) return;
+    const timer = window.setTimeout(() => setExpired(true), ms);
+    return () => window.clearTimeout(timer);
+  }, [card.expiresAt]);
+
+  const answer = async (approved: boolean) => {
+    setBusy(true);
+    setTooFast(false);
+    const reply = confirmReply(
+      await invoke<boolean>('agent_confirm', { requestId: card.requestId, approved }).then(
+        (ok) => ({ ok: ok === true }),
+        (error: unknown) => ({ error }),
+      ),
+    );
+    // Transmise : la carte se ferme à l'événement `confirm_closed`.
+    if (reply === 'sent') return;
+    if (reply === 'lost') return onLost(card.requestId);
+    setTooFast(true);
+    setBusy(false);
+  };
+  const titleId = `confirm-${card.requestId}`;
+  return (
+    <section ref={setEl} className="confirm" role="alertdialog" aria-labelledby={titleId} data-risk={card.risk} {...handlers}>
+      <header className="confirm-head">
+        <strong id={titleId}>{fr.bubble.confirm.title}</strong>
+        <Countdown expiresAt={card.expiresAt} />
+      </header>
+      <p className="confirm-summary">{card.summary}</p>
+      <p className="confirm-meta">
+        {fmt(fr.bubble.confirm.risk, { risk: fr.risk[card.risk] })}
+        {card.untrusted && <span className="tag tag-warn">{fr.bubble.confirm.untrusted}</span>}
+      </p>
+      {tooFast && <p className="note note-error">{fr.bubble.confirm.tooFast}</p>}
+      <div className="actions">
+        <button type="button" className="btn" disabled={busy || expired || !armed} onClick={() => void answer(false)}>
+          {fr.bubble.confirm.refuse}
+        </button>
+        <button type="button" className="btn btn-primary" disabled={busy || expired || !armed} onClick={() => void answer(true)}>
+          {fr.bubble.confirm.approve}
+        </button>
+      </div>
+    </section>
+  );
+}
+
+function UndoButton({ ui, onResult }: { ui: AgentUiState; onResult: (callId: string, ok: boolean) => void }) {
+  const [busy, setBusy] = useState(false);
+  if (!ui.undo) return null;
+  const { callId } = ui.undo;
+  return (
+    <button
+      type="button"
+      className="btn"
+      disabled={busy}
+      onClick={async () => {
+        setBusy(true);
+        const ok = await invoke<boolean>('agent_undo', { callId }).catch(() => false);
+        setBusy(false);
+        onResult(callId, ok);
+      }}
+    >
+      {fr.bubble.undo.button}
+    </button>
+  );
+}
+
+/**
+ * Bulle près de l'orbe : réponse en flux (texte brut, jamais interprété), carte de
+ * confirmation, avertissements, « Annuler » pendant 30 s après une action réversible.
+ * Masquée 8 s après la fin du tour, jamais pendant une confirmation ni au survol.
+ */
+export function Bubble() {
+  const [ui, dispatch] = useAgentUi();
+  const [hover, setHover] = useState(false);
+
+  // Transcribed voice command: sent by the core to this window only; the agent's answer follows
+  // it in the same bubble.
+  useEffect(() => {
+    const unlisten = getCurrentWebviewWindow().listen<VoiceEvent>('voice-event', (e) => {
+      if (e.payload.kind === 'utterance' && typeof e.payload.text === 'string') {
+        dispatch({ kind: 'ui:heard', text: e.payload.text });
+      }
+    });
+    return () => void unlisten.then((f) => f());
+  }, [dispatch]);
+  const stream = useStreamText(ui.turnId);
+  const content = useRef<HTMLDivElement>(null);
+
+  const text = ui.phase === 'done' || stream ? ui.text : '';
+  const shown = { ...ui, text };
+  const visible = bubbleVisible(shown);
+  const running = turnRunning(ui);
+
+  // Masquage automatique.
+  const armed = visible && ui.hideArmed && !hover && ui.confirm === null && ui.undo === null;
+  useEffect(() => {
+    if (!armed) return;
+    const timer = window.setTimeout(() => dispatch({ kind: 'ui:dismiss' }), HIDE_AFTER_MS);
+    return () => window.clearTimeout(timer);
+  }, [armed, ui.turnId, ui.heard, dispatch]);
+
+  // « Annuler » proposé 30 s.
+  const undoId = ui.undo?.callId;
+  useEffect(() => {
+    if (!undoId) return;
+    const timer = window.setTimeout(() => dispatch({ kind: 'ui:undo_expired', callId: undoId }), UNDO_WINDOW_MS);
+    return () => window.clearTimeout(timer);
+  }, [undoId, dispatch]);
+
+  // La fenêtre suit la hauteur du contenu (bornée par le cœur) ; masquée sans contenu.
+  useLayoutEffect(() => {
+    if (!visible) {
+      void invoke('bubble_hide').catch(() => undefined);
+      setHover(false);
+      return;
+    }
+    const el = content.current;
+    if (!el) return;
+    const report = () => void invoke('bubble_show', { height: el.scrollHeight }).catch(() => undefined);
+    report();
+    const observer = new ResizeObserver(report);
+    observer.observe(el);
+    return () => observer.disconnect();
+  }, [visible]);
+
+  // Fermer la bulle pendant une confirmation vaut refus (jamais une demande laissée ouverte).
+  const close = () => {
+    const card = ui.confirm;
+    if (card) void invoke('agent_confirm', { requestId: card.requestId, approved: false }).catch(() => undefined);
+    dispatch({ kind: 'ui:dismiss' });
+  };
+
+  if (!visible) return <div className="bubble" hidden />;
+
+  return (
+    <div
+      className="bubble"
+      role="region"
+      aria-label={fr.bubble.label}
+      onMouseEnter={() => setHover(true)}
+      onMouseLeave={() => setHover(false)}
+    >
+      <div className="bubble-content" ref={content}>
+        <header className="bubble-head">
+          {ui.route?.online ? (
+            <span className="tag tag-online">{fmt(fr.bubble.online, { provider: providerLabel(ui.route.provider) })}</span>
+          ) : (
+            <span />
+          )}
+          <span className="bubble-tools">
+            {running && (
+              <button type="button" className="link" onClick={() => void invoke('agent_cancel', { turnId: ui.turnId }).catch(() => undefined)}>
+                {fr.bubble.stop}
+              </button>
+            )}
+            <button type="button" className="icon-btn" aria-label={fr.bubble.close} title={fr.bubble.close} onClick={close}>
+              {fr.bubble.closeGlyph}
+            </button>
+          </span>
+        </header>
+
+        {ui.heard !== null && <p className="bubble-heard muted">{fmt(fr.bubble.heard, { text: ui.heard })}</p>}
+
+        {ui.suspicious && <p className="note note-warn">{fr.bubble.suspicious}</p>}
+        {ui.notices.map((n) => (
+          <p key={n} className="note">
+            {fr.bubble.notice[n]}
+          </p>
+        ))}
+
+        {text ? (
+          <p className="bubble-text">{text}</p>
+        ) : (
+          (running || (ui.heard !== null && ui.turnId === null)) &&
+          !ui.confirm && <p className="bubble-text muted">{fr.bubble.working}</p>
+        )}
+
+        {ui.error && <p className="note note-error">{ui.error.message}</p>}
+
+        {ui.confirmLost && <p className="note note-error">{fr.bubble.confirm.lost}</p>}
+
+        {ui.confirm && (
+          <ConfirmBox
+            key={ui.confirm.requestId}
+            card={ui.confirm}
+            onLost={(requestId) => dispatch({ kind: 'ui:confirm_lost', requestId })}
+          />
+        )}
+
+        {(ui.undo || ui.undoResult) && (
+          <div className="actions actions-start">
+            <UndoButton ui={ui} onResult={(callId, ok) => dispatch({ kind: 'ui:undo_result', callId, ok })} />
+            {ui.undoResult && <span className="muted">{fr.bubble.undo[ui.undoResult]}</span>}
+          </div>
+        )}
+      </div>
+    </div>
+  );
+}

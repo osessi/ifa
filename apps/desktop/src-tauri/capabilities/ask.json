@@ -1,0 +1,14 @@
+{
+  "$schema": "../gen/schemas/desktop-schema.json",
+  "identifier": "ask",
+  "description": "Saisie : écoute des événements du cœur (focus de la fenêtre), envoi d'une demande et fermeture.",
+  "windows": [
+    "ask"
+  ],
+  "permissions": [
+    "core:event:allow-listen",
+    "core:event:allow-unlisten",
+    "allow-agent-ask",
+    "allow-ask-hide"
+  ]
+}

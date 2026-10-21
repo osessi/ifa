@@ -52,7 +52,8 @@ describe('voice.utterance', () => {
     const t = setup();
     await t.init();
     t.notify('voice.utterance', { text: TEXT, lang: 'fr', at: 1_700_000_000_000 });
-    await t.wait(() => t.received.some((r) => r.method === 'voice.reply'));
+    // Notifications are handled in order: once `system.ping` is answered, the audit row is written.
+    expect((await t.call('system.ping')).result.pong).toBe(true);
     const rows = t.ctx.db!.raw
       .prepare("SELECT actor, action, payload_json FROM audit_log WHERE action = 'voice.utterance'")
       .all() as { actor: string; action: string; payload_json: string }[];
@@ -61,17 +62,6 @@ describe('voice.utterance', () => {
     expect(JSON.parse(rows[0].payload_json)).toEqual({ length: TEXT.length, lang: 'fr', at: 1_700_000_000_000 });
     expect(rows[0].payload_json).not.toContain('heure');
     expect((await t.call('audit.verify')).result).toEqual({ ok: true, brokenAt: null });
-  });
-
-  it('voice_utterance_replies_echo', async () => {
-    const t = setup();
-    await t.init();
-    t.notify('voice.utterance', { text: TEXT, lang: 'fr', at: 1 });
-    await t.wait(() => t.received.some((r) => r.method === 'voice.reply'));
-    const replies = t.received.filter((r) => r.method === 'voice.reply');
-    expect(replies).toEqual([{ jsonrpc: '2.0', method: 'voice.reply', params: { text: `Tu as dit : ${TEXT}` } }]);
-    // A notification gets no response of its own.
-    expect(t.received.filter((r) => 'id' in r && r.id === null)).toEqual([]);
   });
 
   it('voice_utterance_before_init_is_dropped', async () => {
