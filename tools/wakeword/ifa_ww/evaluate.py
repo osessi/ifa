@@ -77,6 +77,7 @@ from .features import (
     _audio_files,
     _bounded,
     models_dir,
+    pinned_models,
     window_samples,
 )
 from .fetch import ChecksumError, sha256_file
@@ -115,6 +116,7 @@ LEAD_MIN = window_samples()  # 31 712 : fenêtre complète de 16 embeddings
 LEAD_JITTER = SAMPLE_RATE  # amorce de 31 712 à 47 712 échantillons, grille quelconque
 TAIL_MIN = round(0.6 * SAMPLE_RATE)  # ≥ un morceau + 240 ms, et clôture du segment du VAD
 REFRACTORY_S = 2.0
+STREAM_VERSION = 1  # semantics of `Embedder.stream` and of the stream plan; bump when they change
 PREDICT_BATCH = 4096
 
 FA_SOURCES = ("voxpopuli_fr", "mls_fr_test", "librispeech_test_clean", "fsd50k_eval")
@@ -704,20 +706,25 @@ def _plan_streams(files: list[Path], max_s: float) -> list[list[Path]]:
     return plans
 
 
-def _stream_embeddings(embedder: Embedder, paths: list[Path], root: Path, cache_dir: Path | None) -> tuple[np.ndarray, int]:
+def _stream_embeddings(embedder: Embedder, paths: list[Path], root: Path, cache_dir: Path | None,
+                       manifest: Path = DEFAULT_MANIFEST) -> tuple[np.ndarray, int]:
     """Embeddings en flux `[N, 96]` et nombre d'échantillons d'un flux de FA/h.
     Avec `cache_dir`, gardés sur disque : ils ne dépendent que de l'audio et des
     modèles de caractéristiques, pas du classifieur (communs aux trois modèles)."""
     if cache_dir is not None:
-        ident = [FEATURES_ID, type(embedder).__name__] + [
+        ident = [STREAM_VERSION, FEATURES_ID, pinned_models(manifest), type(embedder).__name__] + [
             [Path(p).relative_to(root).as_posix(), Path(p).stat().st_size] for p in paths
         ]
-        key = hashlib.sha256(json.dumps(ident).encode()).hexdigest()[:32]
+        key = hashlib.sha256(json.dumps(ident, sort_keys=True).encode()).hexdigest()[:32]
         emb_path, meta_path = Path(cache_dir) / f"{key}.npy", Path(cache_dir) / f"{key}.json"
         if emb_path.is_file() and meta_path.is_file():
-            meta = json.loads(meta_path.read_text(encoding="utf-8"))
-            if meta.get("ident") == ident:
-                return np.load(emb_path), int(meta["samples"])
+            try:  # unreadable or inconsistent entry: recomputed
+                meta = json.loads(meta_path.read_text(encoding="utf-8"))
+                emb = np.load(emb_path)
+                if meta.get("ident") == json.loads(json.dumps(ident)) and emb.ndim == 2 and emb.shape[1] == 96:
+                    return emb, int(meta["samples"])
+            except (OSError, ValueError, EOFError, KeyError, TypeError):
+                log.warning("cache entry %s unreadable: recomputed", emb_path.name)
     audio = np.concatenate([augment._read_audio(p) for p in paths])
     emb = embedder.stream(audio)
     if cache_dir is not None:
@@ -725,7 +732,9 @@ def _stream_embeddings(embedder: Embedder, paths: list[Path], root: Path, cache_
         tmp = emb_path.with_name(emb_path.stem + ".tmp.npy")
         np.save(tmp, emb.astype(np.float32))
         tmp.replace(emb_path)
-        meta_path.write_text(json.dumps({"ident": ident, "samples": len(audio)}) + "\n", encoding="utf-8")
+        tmp_meta = meta_path.with_name(meta_path.name + ".tmp")
+        tmp_meta.write_text(json.dumps({"ident": ident, "samples": len(audio)}) + "\n", encoding="utf-8")
+        tmp_meta.replace(meta_path)
     return emb, len(audio)
 
 
@@ -800,7 +809,7 @@ def _fa_streams(model, embedder: Embedder, cfg: EvalCfg, root: Path, manifest: P
         for source in sources:
             total = 0
             for paths in _plan_streams(files[source], cfg.max_stream_s):
-                emb, samples = _stream_embeddings(embedder, paths, root, cache_dir)
+                emb, samples = _stream_embeddings(embedder, paths, root, cache_dir, manifest)
                 scores[set_name].append(scores_from_embeddings(model, embedder, emb))
                 total += samples
             hours[source] = total / SAMPLE_RATE / 3600

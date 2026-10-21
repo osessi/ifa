@@ -13,8 +13,10 @@ cd tools/wakeword
 uv sync                             # outils de base + pytest
 uv sync --extra tts --extra train   # synthèse (piper-tts, kokoro-onnx) et entraînement (torch)
 uv run pytest                       # aucun téléchargement de données ni de modèle
-uv run --extra train pytest         # + tests d'entraînement (torch)
+uv run --extra tts --extra train pytest   # + tests d'entraînement (torch)
 ```
+
+Use the same extras for every command once the full pipeline is installed (`uv run --extra tts --extra train …`): `uv run` syncs the environment to the extras it is given, so switching extras between commands reinstalls packages.
 
 torch 2.14 n'existe que pour macOS Apple Silicon, Linux et Windows : sur un Mac Intel, l'extra `train` ne s'installe pas et `tests/test_train.py` est ignoré (entraînement sur le Mac mini ou Colab).
 
@@ -34,9 +36,9 @@ Les données ne sont **jamais** dans le dépôt. Leur dossier est donné par la 
 - Aucune voix système (voix Apple comprises) ne sert à produire des données.
 
 ```sh
-uv run python -m ifa_ww licenses                         # table des sources + contrôle
-uv run python -m ifa_ww fetch openslr26_sim_rir          # téléchargement vérifié
-uv run python -m ifa_ww fetch common_voice_fr --manual <archive téléchargée>
+uv run --extra tts --extra train python -m ifa_ww licenses                         # table des sources + contrôle
+uv run --extra tts --extra train python -m ifa_ww fetch openslr26_sim_rir          # téléchargement vérifié
+uv run --extra tts --extra train python -m ifa_ww fetch common_voice_fr --manual <archive téléchargée>
 ```
 
 Le téléchargement se fait dans `<nom>.part`, renommé seulement si le SHA-256 correspond ; un fichier déjà vérifié n'est pas retéléchargé. Les URL sont en https, redirections comprises (tout passage à http est refusé). Un fichier `--manual` est copié, jamais lié, et la copie est rehachée avant d'être mise en place.
@@ -64,10 +66,10 @@ Les gros jeux font plusieurs dizaines de Go (MLS français opus ≈ 17 Go, Libri
 Train et test sont disjoints par **locuteur réel** (`source_speaker`), pas seulement par voix. Une voix d'entraînement dont le jeu est réservé à l'évaluation ou porte une licence restrictive est refusée (`LicenseError`).
 
 ```sh
-uv run python -m ifa_ww fetch kokoro_v1 piper_fr_fr_mls_medium            # + voix de test pour l'évaluation
-uv run --extra tts python -m ifa_ww synth --model ifa --kind positive --split train --n 20000 --extract
-uv run --extra tts python -m ifa_ww synth --model ifa --kind speech --split train --n 20000   # Common Voice FR extrait
-uv run --extra tts python -m ifa_ww listen --n 3          # feuille d'écoute : $IFA_WW_DATA/listen/index.html
+uv run --extra tts --extra train python -m ifa_ww fetch kokoro_v1 piper_fr_fr_mls_medium            # + voix de test pour l'évaluation
+uv run --extra tts --extra train python -m ifa_ww synth --model ifa --kind positive --split train --n 20000 --extract
+uv run --extra tts --extra train python -m ifa_ww synth --model ifa --kind speech --split train --n 20000   # Common Voice FR extrait
+uv run --extra tts --extra train python -m ifa_ww listen --n 3          # feuille d'écoute : $IFA_WW_DATA/listen/index.html
 ```
 
 Clips : `$IFA_WW_DATA/clips/<modèle>/<kind>/<split>/<source>/NNNNNN.wav` (16 kHz mono) et `index.jsonl` (`file, text, voice, speed, pitch`). Chaque source (`tts` par défaut, `chatterbox`…) a son dossier : en regénérer une n'efface pas les autres ; `load_clip_index(…, weights={"tts": 1.0, "chatterbox": 0.5})` les réunit, avec un poids **explicite** par source présente. Vitesse 0,75–1,35, hauteur ±3 demi-tons (rééchantillonnage + étirement WSOLA), ponctuation variée, voix tirée uniformément dans le split. Une voix en échec est écartée sans arrêter la génération.
@@ -76,14 +78,14 @@ Clips : `$IFA_WW_DATA/clips/<modèle>/<kind>/<split>/<source>/NNNNNN.wav` (16 kH
 
 Négatifs : les homophones d'un positif (phonèmes espeak-ng, accent tonique ignoré : « Iffa », « if a » pour `ifa`, « et fat » pour `he_fa`) en sont retirés ; `pytest -m tts` le vérifie.
 
-Vérification manuelle : `IFA_WW_DATA=… uv run --extra tts pytest tests/test_synth.py -m tts`, puis écouter la feuille de `listen`.
+Vérification manuelle : `IFA_WW_DATA=… uv run --extra tts --extra train pytest tests/test_synth.py -m tts`, puis écouter la feuille de `listen`.
 
 Chatterbox (facultatif, désactivé : `voices.json` → `chatterbox.enabled`) : `python -m ifa_ww voices-chatterbox` choisit des locuteurs de Common Voice FR et écrit `$IFA_WW_DATA/voices.chatterbox.json` et un audit (comptes par genre et accent, sans identifiant). Référence : 2–3 clips les mieux votés, ≥ 6 s au total. Split fixé par le hachage de l'identifiant (≈ 20 % en test, indépendant de la graine), choix stratifié par genre et accent. Par clip : `torch.manual_seed` et `exaggeration` / `cfg_weight` / `temperature` tirés au sort. Générer dans l'environnement `--no-dev --extra chatterbox` avec `synth --voices $IFA_WW_DATA/voices.chatterbox.json --source chatterbox --extract`.
 
 ## Extraction des archives
 
 ```sh
-uv run python -m ifa_ww extract fsd50k musan mls_fr librispeech_360 common_voice_fr
+uv run --extra tts --extra train python -m ifa_ww extract fsd50k musan mls_fr librispeech_360 common_voice_fr
 ```
 
 Les archives sont des données non fiables. `extract` revérifie le SHA-256 épinglé de chaque archive, puis l'extrait dans `$IFA_WW_DATA/raw/<id>/` en passant par un dossier temporaire (rien n'est laissé en cas d'erreur ; un marqueur `.extracted/` évite de réextraire). Refusés : noms absolus, `..`, `\`, lecteurs `C:`, liens symboliques ou physiques, fichiers spéciaux, noms en double, entrée qui écraserait une archive téléchargée. tar : `filter="data"` en plus. zip : taille annoncée contrôlée avant d'écrire, copie bornée, CRC vérifié. Plafond de 400 Gio décompressés et de 5 millions de membres par archive (`--max-gb`). Les zip en plusieurs parties de FSD50K (`.z01 … .zip`) sont lus bout à bout sans copie ni outil externe. Les RIR d'OpenSLR 26 se lisent directement dans leur zip (pas d'extraction).
@@ -93,9 +95,9 @@ Les archives sont des données non fiables. `extract` revérifie le SHA-256 épi
 Les modèles mel et embedding d'openWakeWord v0.5.1 sont une entrée du manifeste (`fetch openwakeword_features`), avec les mêmes SHA-256 que `scripts/models.json` côté app ; `Embedder` refuse tout autre fichier. Licence : le dépôt openWakeWord est sous Apache-2.0 et l'embedding est la réimplémentation du `speech_embedding` Apache-2.0 de Google, mais l'auteur n'a pas encore confirmé par écrit la licence de ces deux fichiers (le README place les modèles pré-entraînés sous CC BY-NC-SA) : à suivre avant la diffusion des modèles.
 
 ```sh
-uv run python -m ifa_ww fetch openwakeword_features
-uv run python -m ifa_ww features --config configs/ifa.yaml   # modèles : --models, sinon $IFA_MODELS_DIR, sinon $IFA_WW_DATA/raw/openwakeword_features
-uv run python -m ifa_ww golden <fichier.wav> <sortie.json> --models <dossier des modèles>
+uv run --extra tts --extra train python -m ifa_ww fetch openwakeword_features
+uv run --extra tts --extra train python -m ifa_ww features --config configs/ifa.yaml   # modèles : --models, sinon $IFA_MODELS_DIR, sinon $IFA_WW_DATA/raw/openwakeword_features
+uv run --extra tts --extra train python -m ifa_ww golden <fichier.wav> <sortie.json> --models <dossier des modèles>
 ```
 
 - **Lot** (entraînement) : fenêtre de `total` échantillons (2 s), mel sur tout le clip à l'échelle int16, `x / 10 + 2`, fenêtres de 76 trames au pas de 8, 16 derniers embeddings → `[16, 96]`.
@@ -107,9 +109,9 @@ uv run python -m ifa_ww golden <fichier.wav> <sortie.json> --models <dossier des
 ## Entraînement
 
 ```sh
-uv run --extra train python -m ifa_ww train --config configs/ifa.yaml              # device: auto (CUDA, sinon MPS, sinon CPU)
-uv run --extra train python -m ifa_ww train --config configs/ifa.yaml --device mps
-uv run --extra train python -m ifa_ww train --config configs/ifa.yaml --no-resume  # repart de zéro
+uv run --extra tts --extra train python -m ifa_ww train --config configs/ifa.yaml              # device: auto (CUDA, sinon MPS, sinon CPU)
+uv run --extra tts --extra train python -m ifa_ww train --config configs/ifa.yaml --device mps
+uv run --extra tts --extra train python -m ifa_ww train --config configs/ifa.yaml --no-resume  # repart de zéro
 ```
 
 - Classifieur `WakeNet` : architecture « dnn » d'openWakeWord (`Flatten` → `Linear(1536, 32)` → `LayerNorm` → `ReLU` → 1 bloc `Linear`/`LayerNorm`/`ReLU` → `Linear(32, 1)` → `Sigmoid`), entrée `[B, 16, 96]`, sortie `[B, 1]`.
@@ -121,7 +123,7 @@ uv run --extra train python -m ifa_ww train --config configs/ifa.yaml --no-resum
 ## Évaluation
 
 ```sh
-uv run --extra train --extra tts python -m ifa_ww eval --config configs/ifa.yaml [--run v1]   # cache des embeddings : $IFA_WW_DATA/cache/eval_streams/
+uv run --extra tts --extra train python -m ifa_ww eval --config configs/ifa.yaml [--run v1]   # cache des embeddings : $IFA_WW_DATA/cache/eval_streams/
 ```
 
 Évalue le meilleur point du run (`best.json`) et écrit `$IFA_WW_DATA/runs/<modèle>/<run>/report.json`. Prérequis : `fetch` + `extract` de `voxpopuli_fr`, `mls_fr`, `librispeech_test_clean`, `fsd50k` ; positifs des voix de test (`synth --kind positive --split test --extract`) ; pour `fa_stop`, la parole de la voix d'Ifa (`synth --kind speech --split train`) ; voix de test Piper / Kokoro téléchargées (phrases vodun synthétisées à la volée).
@@ -138,7 +140,7 @@ uv run --extra train --extra tts python -m ifa_ww eval --config configs/ifa.yaml
 ## Export et fiche de modèle
 
 ```sh
-uv run --extra train python -m ifa_ww export --config configs/ifa.yaml [--run v1] [--out out]
+uv run --extra tts --extra train python -m ifa_ww export --config configs/ifa.yaml [--run v1] [--out out]
 ```
 
 Écrit `out/<modèle>-v1/` (dossier `out/` ignoré par git) :
@@ -155,6 +157,8 @@ uv run --extra tts --extra train python -m ifa_ww all --config configs/ifa.yaml 
 
 synth (section `synth` : clips par genre et split) → features → train → eval → export. Chaque étape a une empreinte (sa section de config, les fichiers qu'elle lit, l'empreinte de l'étape précédente), notée dans `$IFA_WW_DATA/stamps/<modèle>.json` quand elle réussit ; une étape à jour dont la sortie existe est sautée. Une section modifiée relance son étape et toutes les suivantes (`--device` ne compte pas). Interrompue, la commande se relance telle quelle : les générations de clips déjà faites sont gardées, l'entraînement reprend depuis `last.pt` (il repart de zéro seulement si sa config a changé). Les embeddings des flux de FA/h sont gardés dans `$IFA_WW_DATA/cache/eval_streams/` : les deux modèles suivants ne recalculent que leurs scores.
 
+Resume rules: before training starts, `all` records the training hash as `train:started`; an interrupted run resumes from `last.pt` only if that hash is unchanged, otherwise (config or features changed upstream) training starts from scratch. The hashes cover config sections and input files (manifest, voices, `phrases.py`, `$IFA_WW_DATA/voices.chatterbox.json`), not module code: after a code change that alters a result, rerun with `--force <step>` (that step and every later one; `--force` alone starts at `synth`). The evaluation cache key includes `STREAM_VERSION` and the pinned SHA-256 of the feature models; an unreadable cache entry is recomputed. `export` refuses to replace a bundle from another run unless `--overwrite` is given.
+
 ## Faire tourner sur le Mac mini
 
 Sur un Mac Apple Silicon (le Mac Intel de développement ne sert qu'à piloter et à recevoir les modèles).
@@ -164,14 +168,14 @@ Sur un Mac Apple Silicon (le Mac Intel de développement ne sert qu'à piloter e
    ```sh
    git clone <URL du dépôt> && cd <dépôt>/tools/wakeword
    uv sync --frozen --extra tts --extra train
-   uv run --extra train pytest      # une fois, avec le torch épinglé, avant le premier run (tests MPS compris)
+   uv run --extra tts --extra train pytest      # une fois, avec le torch épinglé, avant le premier run (tests MPS compris)
    ```
 3. **Données** :
    ```sh
    export IFA_WW_DATA=<dossier sur le disque de données>
-   uv run python -m ifa_ww fetch --all --pin       # premier téléchargement : épingle les SHA-256 (committer datasets.json)
-   uv run python -m ifa_ww fetch common_voice_fr --manual <archive téléchargée à la main>
-   uv run python -m ifa_ww extract --all
+   uv run --extra tts --extra train python -m ifa_ww fetch --all --pin       # premier téléchargement : épingle les SHA-256 (committer datasets.json)
+   uv run --extra tts --extra train python -m ifa_ww fetch common_voice_fr --manual <archive téléchargée à la main>
+   uv run --extra tts --extra train python -m ifa_ww extract --all
    ```
    Common Voice FR se télécharge à la main (compte Mozilla Data Collective, conditions acceptées). Les modèles mel / embedding d'openWakeWord viennent avec `fetch --all` (`openwakeword_features`).
 4. **Lancer**, dans `tmux` et sous `caffeinate -i` (sinon la veille interrompt le calcul) :

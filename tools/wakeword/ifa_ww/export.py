@@ -15,6 +15,7 @@ et `SHA256SUMS`.
 from __future__ import annotations
 
 import json
+import re
 import shutil
 from collections.abc import Sequence
 from pathlib import Path
@@ -165,27 +166,48 @@ def export_onnx(ckpt: Path, out: Path, meta: dict[str, str]) -> None:
     tmp.replace(out)
 
 
+def _with_logit_output(onnx_path: Path):
+    """The exported model with one extra output, the input of the final sigmoid
+    (logit), so the comparison still bites when the score saturates."""
+    import onnx
+    from onnx import TensorProto, helper
+
+    m = onnx.load(str(onnx_path))
+    sig = [n for n in m.graph.node if n.op_type == "Sigmoid"]
+    if len(sig) != 1:
+        raise ExportError(f"{onnx_path}: expected one Sigmoid, found {len(sig)}")
+    m.graph.output.append(helper.make_tensor_value_info(sig[0].input[0], TensorProto.FLOAT, [1, 1]))
+    return m.SerializeToString(), sig[0].input[0]
+
+
 def check_onnx(onnx_path: Path, ckpt: Path) -> None:
-    """onnxruntime et PyTorch : même score, à 1e-5 près, sur 64 fenêtres aléatoires."""
+    """onnxruntime and PyTorch give the same score and the same logit (before the
+    sigmoid) within 1e-5 on 64 random windows of varied scales."""
     import onnxruntime as ort
     import torch
 
     from .train import load_model
 
     net = load_model(Path(ckpt))
-    sess = ort.InferenceSession(str(onnx_path), providers=["CPUExecutionProvider"])
+    model_bytes, logit_name = _with_logit_output(Path(onnx_path))
+    sess = ort.InferenceSession(model_bytes, providers=["CPUExecutionProvider"])
     rng = np.random.default_rng(0)
-    worst = 0.0
-    for _ in range(CHECK_WINDOWS):
-        x = rng.standard_normal((1, WINDOW, EMB_DIM)).astype(np.float32)
-        got = sess.run(["score"], {"x": x})[0]
+    worst = worst_logit = 0.0
+    for i in range(CHECK_WINDOWS):
+        scale = (0.1, 1.0, 5.0, 20.0)[i % 4]  # mid-range and saturated scores
+        x = (scale * rng.standard_normal((1, WINDOW, EMB_DIM))).astype(np.float32)
+        got, got_logit = sess.run(["score", logit_name], {"x": x})
         if got.shape != (1, 1) or got.dtype != np.float32:
             raise ExportError(f"{onnx_path} : sortie {got.shape} {got.dtype} au lieu de [1, 1] float32")
         with torch.no_grad():
-            want = net(torch.from_numpy(x)).numpy()
+            t = torch.from_numpy(x)
+            want, want_logit = net(t).numpy(), net.net[:-1](t).numpy()
         worst = max(worst, float(np.abs(got - want).max()))
-    if worst > CHECK_ATOL:
-        raise ExportError(f"{onnx_path} : écart ONNX / PyTorch {worst:.3g} > {CHECK_ATOL}")
+        worst_logit = max(worst_logit, float((np.abs(got_logit - want_logit) / np.maximum(1.0, np.abs(want_logit))).max()))
+    if worst > CHECK_ATOL or worst_logit > CHECK_ATOL:
+        raise ExportError(
+            f"{onnx_path}: ONNX / PyTorch difference {worst:.3g} (score), {worst_logit:.3g} (logit, relative) > {CHECK_ATOL}"
+        )
 
 
 # --- Licence et empreintes ------------------------------------------------------------------------------
@@ -214,7 +236,9 @@ def verify_sha256sums(directory: Path) -> bool:
         return False
     listed = {}
     for line in sums.read_text(encoding="utf-8").splitlines():
-        sha, name = line.split("  ", 1)
+        sha, sep, name = line.partition("  ")
+        if not sep or not re.fullmatch(r"[0-9a-f]{64}", sha) or not name or "/" in name or name in listed:
+            return False  # malformed line
         listed[name] = sha
     present = {p.name for p in directory.iterdir() if p.is_file() and p.name != SUMS}
     return present == set(listed) and all(sha256_file(directory / n) == s for n, s in listed.items())
@@ -369,9 +393,11 @@ def export_model(
     datasets: Sequence[Dataset] | None = None,
     license: str = "Apache-2.0",
     version: int = 1,
+    overwrite: bool = False,
 ) -> Path:
     """Écrit `<out>/<model>-v<version>/` (ONNX vérifié, fiche, licence, rapport,
-    empreintes) et rend ce dossier ; remplacé d'un bloc (dossier temporaire)."""
+    empreintes) et rend ce dossier ; remplacé d'un bloc (dossier temporaire).
+    An existing bundle from **another run** is only replaced with `overwrite`."""
     from .manifest import load_manifest
 
     report_path = Path(report_path)
@@ -383,6 +409,13 @@ def export_model(
     datasets = list(datasets) if datasets is not None else load_manifest(manifest)
     name = f"{model}-v{version}"
     final, work = Path(out) / name, Path(out) / f".{name}.tmp"
+    if (old := final / "report.json").is_file() and not overwrite:
+        try:
+            old_run = json.loads(old.read_text(encoding="utf-8")).get("run")
+        except (ValueError, OSError):
+            old_run = None
+        if old_run != report.get("run"):
+            raise ExportError(f"{final}: bundle from run {old_run!r}, not {report.get('run')!r}; use --overwrite to replace it")
     shutil.rmtree(work, ignore_errors=True)
     work.mkdir(parents=True)
     onnx_path = work / f"ifa_wake_{model}_v{version}.onnx"

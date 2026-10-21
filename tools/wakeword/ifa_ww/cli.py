@@ -242,7 +242,7 @@ def _cmd_export(args: argparse.Namespace) -> int:
     ckpt = ev.checkpoint_of_run(root, model, args.run or ev.default_run(Path(args.config)))
     license, version = _export_cfg(doc)
     out = export_model(model, ckpt, ckpt.parent / "report.json", Path(args.out), manifest=args.manifest,
-                       voices=_all_voices(root, args.voices), license=license, version=version)
+                       voices=_all_voices(root, args.voices), license=license, version=version, overwrite=args.overwrite)
     print(f"modèle exporté dans {out}")
     return 0
 
@@ -297,12 +297,16 @@ def _step_hashes(ctx: dict) -> dict[str, str]:
     doc = ctx["doc"]
     files = {k: sha256_file(Path(p)) for k, p in (("manifest", ctx["manifest"]), ("voices", ctx["voices"]),
                                                    ("phrases", _PHRASES))}
-    out = {"synth": _h("synth", doc["model"], doc.get("synth"), files)}
-    out["features"] = _h("features", doc.get("features"), out["synth"], files["manifest"])
+    # Chatterbox voices picked on the data machine: their test speakers are excluded
+    # from the negatives (features) and the voices are listed in the model card (export).
+    chatterbox = ctx["root"] / "voices.chatterbox.json"
+    files["chatterbox"] = sha256_file(chatterbox) if chatterbox.is_file() else None
+    out = {"synth": _h("synth", doc["model"], doc.get("synth"), {k: v for k, v in files.items() if k != "chatterbox"})}
+    out["features"] = _h("features", doc.get("features"), out["synth"], files["manifest"], files["chatterbox"])
     train = {k: v for k, v in (doc.get("train") or {}).items() if k != "device"}  # le device ne change pas le résultat
     out["train"] = _h("train", train, out["features"])
     out["eval"] = _h("eval", doc.get("eval"), out["train"], files["voices"])
-    out["export"] = _h("export", doc.get("export"), out["eval"])
+    out["export"] = _h("export", doc.get("export"), out["eval"], files["chatterbox"])
     return out
 
 
@@ -357,11 +361,23 @@ def _step_features(ctx: dict) -> None:
     build_features(model, cfg, ctx["root"], embedder=embedder, manifest=ctx["manifest"], voices_path=ctx["voices"])
 
 
-def _step_train(ctx: dict) -> None:
+def _train(config: Path, root: Path, device: str | None, resume: bool) -> None:
     from .train import train_from_config
 
-    # Pas d'empreinte : run interrompu, on le reprend ; empreinte différente : config changée, on repart de zéro.
-    train_from_config(ctx["config"], ctx["root"], device=ctx["device"], resume=ctx["previous"] is None)
+    train_from_config(config, root, device=device, resume=resume)
+
+
+def _step_train(ctx: dict) -> None:
+    # `train:started` = hash of the training in progress, saved before it starts:
+    # resume from `last.pt` only if it is the same hash (an interruption); otherwise
+    # (config or features changed, or first launch) start from scratch.
+    h = ctx["hashes"]["train"]
+    resume = ctx["stamps"].get("train:started") == h
+    ctx["stamps"]["train:started"] = h
+    ctx["save"]()
+    _train(ctx["config"], ctx["root"], ctx["device"], resume)
+    ctx["stamps"].pop("train:started", None)
+    ctx["save"]()
 
 
 def _step_eval(ctx: dict) -> None:
@@ -380,7 +396,8 @@ def _step_export(ctx: dict) -> None:
     ckpt = ev.checkpoint_of_run(ctx["root"], ctx["model"], _run_dir(ctx).name)
     license, version = _export_cfg(ctx["doc"])
     export_model(ctx["model"], ckpt, ckpt.parent / "report.json", ctx["out"], manifest=ctx["manifest"],
-                 voices=_all_voices(ctx["root"], ctx["voices"]), license=license, version=version)
+                 voices=_all_voices(ctx["root"], ctx["voices"]), license=license, version=version,
+                 overwrite=ctx.get("overwrite", False))
 
 
 PIPELINE_STEPS = {
@@ -403,7 +420,11 @@ def _cmd_all(args: argparse.Namespace) -> int:
     ctx = {
         "config": config, "doc": doc, "model": doc["model"], "root": root, "device": args.device,
         "models": args.models, "manifest": Path(args.manifest), "voices": Path(args.voices), "out": Path(args.out),
+        "overwrite": args.overwrite,
     }
+    # Module code is not part of the hashes: after a code change that alters a result,
+    # `--force <step>` reruns that step and every later one.
+    force_from = PIPELINE_ORDER.index(args.force) if args.force else len(PIPELINE_ORDER)
     stamp_path = root / "stamps" / f"{doc['model']}.json"
     stamps = json.loads(stamp_path.read_text(encoding="utf-8")) if stamp_path.is_file() else {}
 
@@ -415,10 +436,9 @@ def _cmd_all(args: argparse.Namespace) -> int:
 
     ctx.update(stamps=stamps, save=save, hashes=_step_hashes(ctx))
     for i, step in enumerate(PIPELINE_ORDER):
-        if stamps.get(step) == ctx["hashes"][step] and _step_output_ok(step, ctx):
+        if i < force_from and stamps.get(step) == ctx["hashes"][step] and _step_output_ok(step, ctx):
             print(f"{step} : à jour, sauté", flush=True)
             continue
-        ctx["previous"] = stamps.get(step)
         for later in PIPELINE_ORDER[i:]:  # cette étape et la suite sont à refaire
             stamps.pop(later, None)
         save()
@@ -520,6 +540,7 @@ def main(argv: list[str] | None = None) -> int:
     p.add_argument("--config", required=True, help="configs/<modèle>.yaml")
     p.add_argument("--run", help="nom du run (défaut : train.run, « v1 »)")
     p.add_argument("--out", default=str(DEFAULT_OUT), help="dossier de sortie (défaut : tools/wakeword/out)")
+    p.add_argument("--overwrite", action="store_true", help="replace an exported bundle from another run")
     p.add_argument("--voices", type=Path, default=DEFAULT_VOICES, help="fichier des voix")
     p.add_argument("--data", help="dossier de données (défaut : $IFA_WW_DATA)")
     p.set_defaults(func=_cmd_export)
@@ -530,6 +551,9 @@ def main(argv: list[str] | None = None) -> int:
     p.add_argument("--models", help="dossier des modèles mel / embedding")
     p.add_argument("--out", default=str(DEFAULT_OUT), help="dossier de sortie (défaut : tools/wakeword/out)")
     p.add_argument("--voices", type=Path, default=DEFAULT_VOICES, help="fichier des voix")
+    p.add_argument("--force", nargs="?", const="synth", choices=PIPELINE_ORDER,
+                   help="rerun this step (default: synth) and every later one, even if up to date (after a code change)")
+    p.add_argument("--overwrite", action="store_true", help="replace an exported bundle from another run")
     p.add_argument("--data", help="dossier de données (défaut : $IFA_WW_DATA)")
     p.set_defaults(func=_cmd_all)
 

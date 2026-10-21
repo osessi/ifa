@@ -595,3 +595,23 @@ def test_fa_stream_embeddings_cached_across_models(tmp_path, monkeypatch):
     assert no_cache["fa_per_hour"] == first["fa_per_hour"]
     other = ev.evaluate(ckpt, _cfg(), tmp_path, model=FakeModel(seed=9), cache_dir=cache, **kw)
     assert other["curve"] != first["curve"]  # autre classifieur, mêmes embeddings
+
+
+def test_stream_cache_versioned_and_robust(tmp_path, monkeypatch):
+    files = [_wav(tmp_path / "raw" / "s" / f"{i}.wav", _speech(1.0, seed=i) * 0.3) for i in range(2)]
+    cache, emb = tmp_path / "cache", FakeEmbedder()
+    first, n = ev._stream_embeddings(emb, files, tmp_path, cache, REPO_MANIFEST)
+    [npy] = list(cache.glob("*.npy"))
+    reads: list[str] = []
+    real_read = ev.augment._read_audio
+    monkeypatch.setattr(ev.augment, "_read_audio", lambda p: reads.append(Path(p).name) or real_read(p))
+    again, _ = ev._stream_embeddings(emb, files, tmp_path, cache, REPO_MANIFEST)
+    assert not reads and np.array_equal(again, first)
+    npy.write_bytes(b"not a npy")  # damaged entry: recomputed, no error
+    fixed, n2 = ev._stream_embeddings(emb, files, tmp_path, cache, REPO_MANIFEST)
+    assert reads and np.array_equal(fixed, first) and n2 == n
+    reads.clear()
+    monkeypatch.setattr(ev, "STREAM_VERSION", ev.STREAM_VERSION + 1)  # other semantics: other entry
+    ev._stream_embeddings(emb, files, tmp_path, cache, REPO_MANIFEST)
+    assert reads and len(list(cache.glob("*.npy"))) == 2
+    assert not list(cache.glob("*.tmp*"))

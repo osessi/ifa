@@ -293,3 +293,78 @@ def test_repo_configs_have_synth_and_export_sections():
         assert ("positive", "train") in kinds and ("positive", "test") in kinds and ("speech", "train") in kinds
         assert all(j["extract"] == (j["kind"] == "positive") for j in synth)
         assert doc["export"]["license"] == "Apache-2.0"
+
+
+def test_all_train_resumes_only_with_same_hash(fake_steps, tmp_path, monkeypatch):
+    calls, cfg = fake_steps
+    data = tmp_path / "data"
+    monkeypatch.setitem(cli.PIPELINE_STEPS, "train", cli._step_train)
+    seen: list[bool] = []
+    fail = {"on": True}
+
+    def fake_train(config, root, device, resume):
+        seen.append(resume)
+        if fail["on"]:
+            raise RuntimeError("power cut")
+
+    monkeypatch.setattr(cli, "_train", fake_train)
+    # 1. First launch interrupted: no resume (nothing to resume).
+    assert cli.main(["all", "--config", str(cfg), "--data", str(data)]) == 1
+    assert seen == [False]
+    stamps = json.loads((data / "stamps" / "ifa.json").read_text(encoding="utf-8"))
+    assert "train:started" in stamps and "train" not in stamps
+    # 2. Relaunched unchanged: resume from last.pt.
+    fail["on"] = False
+    assert cli.main(["all", "--config", str(cfg), "--data", str(data)]) == 0
+    assert seen == [False, True]
+    assert "train:started" not in json.loads((data / "stamps" / "ifa.json").read_text(encoding="utf-8"))
+    # 3. Interrupted, then the features changed: start from scratch.
+    cfg.write_text(cfg.read_text(encoding="utf-8").replace("max_negative_weight: 1500", "max_negative_weight: 1400"),
+                   encoding="utf-8")
+    fail["on"] = True
+    assert cli.main(["all", "--config", str(cfg), "--data", str(data)]) == 1
+    cfg.write_text(cfg.read_text(encoding="utf-8").replace("val_fraction: 0.05", "val_fraction: 0.06"), encoding="utf-8")
+    fail["on"] = False
+    calls.clear()
+    assert cli.main(["all", "--config", str(cfg), "--data", str(data)]) == 0
+    assert seen[-2:] == [False, False]  # 3rd launch (new config), then after the upstream change
+    assert calls == ["features", "eval", "export"]
+
+
+def test_all_hashes_chatterbox_voices_and_force(fake_steps, tmp_path):
+    calls, cfg = fake_steps
+    data = tmp_path / "data"
+    assert cli.main(["all", "--config", str(cfg), "--data", str(data)]) == 0
+    calls.clear()
+    (data / "voices.chatterbox.json").write_text('{"version": 1, "voices": []}', encoding="utf-8")
+    assert cli.main(["all", "--config", str(cfg), "--data", str(data)]) == 0
+    assert calls == ["features", "train", "eval", "export"]
+    calls.clear()
+    assert cli.main(["all", "--config", str(cfg), "--data", str(data), "--force", "eval"]) == 0
+    assert calls == ["eval", "export"]
+    calls.clear()
+    assert cli.main(["all", "--config", str(cfg), "--data", str(data), "--force"]) == 0
+    assert calls == list(cli.PIPELINE_ORDER)
+
+
+def test_sha256sums_malformed_is_invalid(tmp_path):
+    (tmp_path / "a").write_bytes(b"x")
+    export.write_sha256sums(tmp_path)
+    good = (tmp_path / "SHA256SUMS").read_text(encoding="utf-8")
+    for bad in (good.replace("  ", " "), "zz" + good[2:], good + good, good + "\n"):
+        (tmp_path / "SHA256SUMS").write_text(bad, encoding="utf-8")
+        assert not export.verify_sha256sums(tmp_path), bad
+
+
+def test_export_refuses_bundle_of_another_run(ckpt, tmp_path):
+    report = _report()
+    (ckpt.parent / "report.json").write_text(json.dumps(report), encoding="utf-8")
+    kw = dict(manifest=REPO_MANIFEST, voices=load_voices(REPO_VOICES))
+    out = export.export_model("ifa", ckpt, ckpt.parent / "report.json", tmp_path / "out", **kw)
+    export.export_model("ifa", ckpt, ckpt.parent / "report.json", tmp_path / "out", **kw)  # same run: replaced
+    (ckpt.parent / "report.json").write_text(json.dumps(report | {"run": "v2"}), encoding="utf-8")
+    with pytest.raises(export.ExportError, match="overwrite"):
+        export.export_model("ifa", ckpt, ckpt.parent / "report.json", tmp_path / "out", **kw)
+    assert json.loads((out / "report.json").read_text(encoding="utf-8"))["run"] == "v1"
+    export.export_model("ifa", ckpt, ckpt.parent / "report.json", tmp_path / "out", overwrite=True, **kw)
+    assert json.loads((out / "report.json").read_text(encoding="utf-8"))["run"] == "v2"
