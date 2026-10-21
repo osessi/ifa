@@ -183,6 +183,8 @@ struct Fake {
     command: String,
     /// ONNX Runtime ne se charge pas (fichiers présents).
     engine_broken: bool,
+    /// A shipped wake-word model was refused: the transcript detector stands in.
+    wake_refused: bool,
     /// Le coffre ne se lit pas.
     profile_error: AtomicBool,
     /// Réponse de l'authentification du propriétaire, et nombre de demandes.
@@ -209,6 +211,7 @@ impl Fake {
             plays: Arc::default(),
             command: "quelle heure est-il ?".into(),
             engine_broken: false,
+            wake_refused: false,
             profile_error: AtomicBool::new(false),
             auth_grant: AtomicBool::new(true),
             auths: AtomicUsize::new(0),
@@ -268,6 +271,9 @@ impl Backend for Fake {
             wake: Box::new(Wake(self.command.clone())),
             speaker: Box::new(Owner),
             stt: Box::new(NoStt),
+            wake_error: self
+                .wake_refused
+                .then(|| VoiceError::InvalidModel("ifa_wake_ifa_v1.onnx : SHA-256".into())),
         })
     }
     fn enroll_vad(&self) -> Result<Box<dyn ProbSource + Send>, VoiceError> {
@@ -469,6 +475,7 @@ fn status_serializes_for_the_settings() {
         mic: MicAuth::NotDetermined,
         models_command: Some("node scripts/fetch-models.mjs".into()),
         enrolling: false,
+        wake_model_refused: false,
     };
     assert_eq!(
         serde_json::to_value(&status).unwrap(),
@@ -952,6 +959,36 @@ fn engine_load_failure_is_not_reported_as_missing_models() {
     assert!(!seen.voice().contains(&disabled(Reason::ModelsMissing)));
     assert_eq!(fake.opens(), 0);
     hub.shutdown();
+}
+
+/// A refused wake-word model keeps the voice working (transcript detector) and says so in the
+/// settings; models simply not shipped yet say nothing.
+#[test]
+fn refused_wake_model_is_shown_but_the_voice_still_listens() {
+    let mut fake = Fake::new(MicAuth::Authorized, true, true, Some(profile()));
+    Arc::get_mut(&mut fake).unwrap().wake_refused = true;
+    let (voice, _seen) = hub(Arc::clone(&fake));
+    voice.start();
+    assert!(eventually(|| voice.status().state == StateName::Idle));
+    let status = voice.status();
+    assert!(status.wake_model_refused);
+    assert_eq!(status.reason, None);
+    assert_eq!(
+        serde_json::to_value(&status).unwrap()["wakeModelRefused"],
+        json!(true)
+    );
+    voice.shutdown();
+
+    let fake = Fake::new(MicAuth::Authorized, true, true, Some(profile()));
+    let (voice, _seen) = hub(Arc::clone(&fake));
+    voice.start();
+    assert!(eventually(|| voice.status().state == StateName::Idle));
+    assert!(!voice.status().wake_model_refused);
+    assert!(serde_json::to_value(voice.status())
+        .unwrap()
+        .get("wakeModelRefused")
+        .is_none());
+    voice.shutdown();
 }
 
 #[test]

@@ -8,8 +8,8 @@ use ifa_vault::{KeyringVault, Vault, VOICEPRINT_ENTRY};
 use ifa_voice::calibration::VoiceProfile;
 use ifa_voice::tts::{system_synth, Player, Synth, VoiceInfo};
 use ifa_voice::{
-    init_onnx, AudioSource, Embedder, MicSource, ModelPaths, ProbSource, SpeakerModel, Stt,
-    Transcriber, TranscriptWake, Vad, VoiceError, WakeWords, WhisperSize,
+    init_onnx, wake_detector, AudioSource, Embedder, MicSource, ModelPaths, ProbSource,
+    SpeakerModel, Stt, Transcriber, TranscriptWake, Vad, VoiceError, WakeWords, WhisperSize,
 };
 use zeroize::Zeroizing;
 
@@ -117,16 +117,20 @@ impl Backend for SystemBackend {
         let small: Box<dyn Transcriber> =
             Box::new(Stt::new(&self.paths, WhisperSize::SmallQ5_1, threads));
         let small = SharedTranscriber(Arc::new(Mutex::new(small)));
-        let wake = TranscriptWake::new(
+        let fallback = TranscriptWake::new(
             Box::new(Stt::new(&self.paths, WhisperSize::Base, threads)),
             Box::new(small.clone()),
             WakeWords::default(),
         );
+        // Step 2b models when shipped; otherwise (or if refused) the transcript detector.
+        let (wake, wake_error) =
+            wake_detector(&self.paths, &WakeWords::default(), Box::new(fallback));
         Ok(Models {
             vad: Box::new(Vad::new(&self.paths)?),
-            wake: Box::new(wake),
+            wake,
             speaker: Box::new(SpeakerModel::new(&self.paths)?),
             stt: Box::new(small),
+            wake_error,
         })
     }
 

@@ -216,6 +216,10 @@ pub struct VoiceStatus {
     #[serde(skip_serializing_if = "Option::is_none")]
     pub models_command: Option<String>,
     pub enrolling: bool,
+    /// A shipped wake-word model was refused (integrity or contract check): the voice still
+    /// listens with the transcript detector.
+    #[serde(skip_serializing_if = "std::ops::Not::not")]
+    pub wake_model_refused: bool,
 }
 
 /// Raison pour laquelle le moteur tourne sourd, à la place du « non enrôlé » qu'il annonce.
@@ -259,6 +263,8 @@ pub struct Models {
     pub wake: Box<dyn WakeDetector>,
     pub speaker: Box<dyn Embedder>,
     pub stt: Box<dyn Transcriber>,
+    /// Why the step 2b wake detector was refused (`wake` is then the transcript detector).
+    pub wake_error: Option<VoiceError>,
 }
 
 /// Ce que la voix demande à la machine : réel en production, factice dans les tests (qui
@@ -350,6 +356,7 @@ fn no_models() -> Models {
         wake: Box::new(NoModel),
         speaker: Box::new(NoModel),
         stt: Box::new(NoModel),
+        wake_error: None,
     }
 }
 
@@ -390,6 +397,8 @@ struct HubState {
     mic_retry_token: u64,
     /// Dernière ouverture réussie du micro.
     mic_opened_at: Option<Instant>,
+    /// See [`VoiceStatus::wake_model_refused`].
+    wake_refused: bool,
 }
 
 struct Inner {
@@ -449,6 +458,7 @@ impl VoiceHub {
                 mic_attempts: 0,
                 mic_retry_token: 0,
                 mic_opened_at: None,
+                wake_refused: false,
             }),
             control: Mutex::new(None),
             voice: Arc::new(Mutex::new(String::new())),
@@ -566,9 +576,14 @@ impl VoiceHub {
     }
 
     pub fn status(&self) -> VoiceStatus {
-        let ((name, reason), enrolled, enrolling) = {
+        let ((name, reason), enrolled, enrolling, wake_model_refused) = {
             let s = self.inner.state.lock().unwrap_or_else(|e| e.into_inner());
-            (s.state, s.profile.is_some(), s.session.is_some())
+            (
+                s.state,
+                s.profile.is_some(),
+                s.session.is_some(),
+                s.wake_refused,
+            )
         };
         VoiceStatus {
             state: name,
@@ -578,6 +593,7 @@ impl VoiceHub {
             models_command: (reason == Some(Reason::ModelsMissing))
                 .then(|| self.inner.backend.models_command()),
             enrolling,
+            wake_model_refused,
         }
     }
 
@@ -720,6 +736,9 @@ impl Inner {
                 (no_models(), Some(deaf_reason(&e)))
             }
         };
+        if let Some(e) = &models.wake_error {
+            log::warn!("wake-word model refused, transcript detector used: {e}");
+        }
         if deaf.is_none() && unreadable {
             deaf = Some(Reason::ProfileUnreadable);
         }
@@ -753,6 +772,7 @@ impl Inner {
         {
             let mut s = self.state.lock().unwrap_or_else(|e| e.into_inner());
             s.deaf = deaf;
+            s.wake_refused = models.wake_error.is_some();
             if let Some(reason) = deaf {
                 s.state = (StateName::Disabled, Some(reason));
             } else if voiceprint.is_none() {

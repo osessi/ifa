@@ -189,3 +189,27 @@ Sur un Mac Apple Silicon (le Mac Intel de développement ne sert qu'à piloter e
 5. **Pilotage depuis un autre poste** : connexion SSH (Réglages Système → Général → Partage → Session à distance), puis `tmux attach -t ifa-ww`. Seuls les dossiers `out/<modèle>-v1/` reviennent sur la machine de développement (`scp -r`), jamais les données.
 6. **Ordres de grandeur** (estimés ; à remplacer ici par les mesures du premier run) : synthèse ≈ 2–4 h par modèle (Piper sur CPU) ; caractéristiques de ≈ 300 h de négatifs ≈ 1–2 h (CPU multicœur) ; entraînement de 50 000 étapes < 1 h sur MPS ; évaluation ≈ 30–40 min pour le premier modèle (≈ 27 h de FA/h scorées en flux), bien moins pour les suivants (cache des embeddings). Mémoire : quelques Go au plus (voir « Évaluation »).
 7. **Secours Colab** : mêmes commandes dans une cellule (`--device cuda`), `IFA_WW_DATA` sur un disque monté ; aucune donnée personnelle sur Colab (pas d'enregistrements réels).
+
+## Shipping the models to the app (owner session, after Task 8)
+
+The app switches to the trained models by itself once they are pinned; until then it keeps the
+transcript detector, with no error. Each model must have a file and a SHA-256 pin, otherwise
+it is ignored (`ifa_voice::wake_detector`).
+
+1. Host the three exported files (`out/<model>-v1/ifa_wake_<model>_v1.onnx`) at their final URL.
+2. Add one entry per model to `scripts/models.json`, with the SHA-256 from `SHA256SUMS`:
+
+   ```json
+   { "id": "ifa_wake_ifa_v1", "url": "<url>", "sha256": "<sha256>", "license": "<licence>", "file": "ifa_wake_ifa_v1.onnx" }
+   ```
+
+   Same for `ifa_wake_he_fa_v1` and `ifa_wake_fa_stop_v1`.
+3. `node scripts/fetch-models.mjs` downloads and verifies them; rebuild the app, because the
+   pins are built into it.
+4. With `IFA_MODELS_DIR` set, run the trained-model tests:
+   `cargo test -p ifa-voice --test engine -- --ignored owner_pause vodun no_pause` and
+   `cargo test -p ifa-voice --test wake -- --ignored real_models_wake_on_fixture`.
+
+A pinned model that fails its checks (other SHA-256, wrong `ifa.model`, missing or invalid
+`ifa.threshold`, input other than `[1, 16, 96]`) is refused. The app then falls back to the
+transcript detector and says so in the voice settings.

@@ -10,8 +10,8 @@ use ifa_voice::wake::{
 };
 use ifa_voice::{
     after_wake_word, contains_stop, init_onnx, match_prefix, pinned_sha256, sha256_file,
-    AudioSource, Lang, ModelPaths, OwwWake, Segment, Transcriber, TranscriptWake, VoiceError,
-    WakeDetector, WakeMatch, WakeModel, WakeWords, WavSource, FRAME, WAKE_PROMPT,
+    wake_detector, AudioSource, Lang, ModelPaths, OwwWake, Segment, Transcriber, TranscriptWake,
+    VoiceError, WakeDetector, WakeMatch, WakeModel, WakeWords, WavSource, FRAME, WAKE_PROMPT,
 };
 use std::path::PathBuf;
 use std::sync::{Arc, Mutex};
@@ -1511,6 +1511,34 @@ fn classifier_contract_violations_are_refused() {
         eprintln!("{name} as {slot:?}: {err}");
         assert!(matches!(err, VoiceError::InvalidModel(_)), "{why}: {err:?}");
     }
+}
+
+/// The app's detector is `OwwWake` once the trained models are shipped (fetched and pinned).
+/// Fails while they are not (step 2b Task 8), as soon as `IFA_MODELS_DIR` is set.
+#[test]
+#[ignore = "requires the step 2b wake models and ONNX Runtime (IFA_MODELS_DIR)"]
+fn real_models_wake_on_fixture() {
+    let Some(paths) = oww_models() else { return };
+    let (detect, command) = (FakeStt::new(""), FakeStt::new(""));
+    let fallback = Box::new(transcript_wake(&detect, &command));
+    let (mut detector, error) = wake_detector(&paths, &WakeWords::default(), fallback);
+    assert!(error.is_none(), "{error:?}");
+    assert!(
+        detector.before_speaker(),
+        "trained models not shipped: transcript detector"
+    );
+    // « Ifa », 500 ms of silence: the wake word alone, heard on the stream.
+    let pcm = wav_exact("owner_ifa_pause_cmd.wav");
+    for frame in pcm.chunks(FRAME) {
+        detector.feed(frame).unwrap();
+    }
+    let ifa_end = 16_000;
+    let seg = Segment {
+        speech_end: 9_600,
+        speech_start: 1_600,
+        ..Segment::whole(pcm[..ifa_end].to_vec(), false)
+    };
+    assert_eq!(detector.check(&seg).unwrap(), wake(""));
 }
 
 /// CPU cost of the continuous feed: mel + embedding + 3 classifiers on every chunk. Run alone

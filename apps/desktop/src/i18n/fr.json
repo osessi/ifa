@@ -352,6 +352,7 @@
         "disabled": "Voix désactivée"
       },
       "engineUnavailable": "Le moteur vocal n’a pas pu démarrer (bibliothèque ONNX Runtime ou modèle illisible). Réinstallez l’application si le problème persiste.",
+      "wakeModelRefused": "Le modèle du mot d’éveil a été refusé (fichier modifié ou incomplet) : Ifa reconnaît son nom par transcription, plus lentement. Retéléchargez les modèles vocaux pour le rétablir.",
       "profileUnreadable": "Votre empreinte vocale n’a pas pu être lue dans le trousseau. Autorisez l’accès puis réessayez.",
       "retryProfile": "Réessayer"
     },

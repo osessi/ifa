@@ -969,3 +969,175 @@ impl WakeDetector for OwwWake {
         true
     }
 }
+
+/// Wake detector of the engine: [`OwwWake`] when the step 2b models of the wake words in use
+/// (« Ifa », « Hé Fa » unless the alias is off, « Fa, stop ») and the feature models are
+/// shipped (file present and pinned in `scripts/models.json`) and load; otherwise `fallback`
+/// (`TranscriptWake`). Models not shipped yet (missing or unpinned) are the normal case
+/// before step 2b's models exist: no error. A shipped model that fails its checks or does not
+/// load is refused (fail closed): `fallback` and the error, for the app to show. Custom wake
+/// words keep `fallback` (the models only know « Ifa » and « Hé Fa »). `init_onnx` must have
+/// succeeded first.
+pub fn wake_detector(
+    paths: &ModelPaths,
+    words: &WakeWords,
+    fallback: Box<dyn WakeDetector>,
+) -> (Box<dyn WakeDetector>, Option<VoiceError>) {
+    wake_detector_with(paths, words, fallback, &|file| {
+        crate::pinned_sha256(file).map(str::to_string)
+    })
+}
+
+fn wake_detector_with(
+    paths: &ModelPaths,
+    words_cfg: &WakeWords,
+    fallback: Box<dyn WakeDetector>,
+    pin: &dyn Fn(&str) -> Option<String>,
+) -> (Box<dyn WakeDetector>, Option<VoiceError>) {
+    let alias = words("hé fa");
+    if words(&words_cfg.primary) != words("ifa")
+        || words_cfg.aliases.iter().any(|a| words(a) != alias)
+    {
+        return (fallback, None);
+    }
+    let mut slots = vec![WakeModel::Ifa];
+    if !words_cfg.aliases.is_empty() {
+        slots.push(WakeModel::HeFa);
+    }
+    let pins: Option<Vec<String>> = slots
+        .iter()
+        .chain([&WakeModel::FaStop])
+        .map(|m| pin(m.file()).filter(|_| paths.wake_model(*m).is_file()))
+        .collect();
+    let Some(mut pins) = pins else {
+        return (fallback, None);
+    };
+    let stop_pin = pins.pop().expect("stop pin");
+    let load = || -> Result<OwwWake, VoiceError> {
+        let wake = slots
+            .iter()
+            .zip(&pins)
+            .map(|(m, sha)| {
+                OnnxClassifier::new(&paths.wake_model(*m), *m, sha)
+                    .map(|c| Box::new(c) as Box<dyn WakeClassifier>)
+            })
+            .collect::<Result<Vec<_>, _>>()?;
+        let stop = OnnxClassifier::new(
+            &paths.wake_model(WakeModel::FaStop),
+            WakeModel::FaStop,
+            &stop_pin,
+        )?;
+        Ok(OwwWake::new(
+            Box::new(OwwEmbedder::new(paths)?),
+            wake,
+            Box::new(stop),
+        ))
+    };
+    match load() {
+        Ok(oww) => (Box::new(oww), None),
+        // Feature models not fetched: not shipped either.
+        Err(VoiceError::ModelMissing(_)) => (fallback, None),
+        Err(e) => (fallback, Some(e)),
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::{wake_detector_with, WakeDetector, WakeMatch, WakeWords};
+    use crate::{sha256_file, ModelPaths, Segment, VoiceError, WakeModel};
+    use std::path::{Path, PathBuf};
+
+    /// Stands for the `TranscriptWake` fallback.
+    struct Fallback;
+
+    impl WakeDetector for Fallback {
+        fn check(&mut self, _seg: &Segment) -> Result<WakeMatch, VoiceError> {
+            Ok(WakeMatch::None)
+        }
+        fn set_speaking(&mut self, _speaking: bool) {}
+    }
+
+    fn dir(name: &str, files: &[WakeModel]) -> PathBuf {
+        let dir = std::env::temp_dir().join(format!("ifa-wake-unit-{}-{name}", std::process::id()));
+        let _ = std::fs::remove_dir_all(&dir);
+        std::fs::create_dir_all(&dir).unwrap();
+        for (i, m) in files.iter().enumerate() {
+            // 10 bytes that are no ONNX model.
+            std::fs::write(dir.join(m.file()), [i as u8, 7, 1, 9, 3, 3, 2, 8, 4, 6]).unwrap();
+        }
+        dir
+    }
+
+    /// Pins every file of `dir` to its own SHA-256 (a model "shipped" but unreadable).
+    fn own_pins(dir: &Path) -> impl Fn(&str) -> Option<String> + '_ {
+        move |file| sha256_file(&dir.join(file)).ok()
+    }
+
+    fn detect(
+        dir: &Path,
+        words: &WakeWords,
+        pin: &dyn Fn(&str) -> Option<String>,
+    ) -> (Box<dyn WakeDetector>, Option<VoiceError>) {
+        let paths = ModelPaths {
+            dir: dir.to_path_buf(),
+        };
+        wake_detector_with(&paths, words, Box::new(Fallback), pin)
+    }
+
+    #[test]
+    fn missing_or_unpinned_wake_models_fall_back_silently() {
+        use WakeModel::*;
+        let empty = dir("empty", &[]);
+        let (detector, error) = detect(&empty, &WakeWords::default(), &own_pins(&empty));
+        assert!(!detector.before_speaker() && error.is_none(), "{error:?}");
+        // Files present but not pinned in scripts/models.json (not shipped yet).
+        let unpinned = dir("unpinned", &[Ifa, HeFa, FaStop]);
+        let (detector, error) = detect(&unpinned, &WakeWords::default(), &|_| None);
+        assert!(!detector.before_speaker() && error.is_none(), "{error:?}");
+    }
+
+    #[test]
+    fn bad_wake_model_falls_back() {
+        use WakeModel::*;
+        let bad = dir("bad", &[Ifa, HeFa, FaStop]);
+        // Pinned to its own bytes: integrity passes, loading fails.
+        let (detector, error) = detect(&bad, &WakeWords::default(), &own_pins(&bad));
+        assert!(!detector.before_speaker());
+        assert!(matches!(error, Some(VoiceError::Onnx(_))), "{error:?}");
+        // Another file than the pinned one: refused.
+        let (detector, error) = detect(&bad, &WakeWords::default(), &|_| Some("0".repeat(64)));
+        assert!(!detector.before_speaker());
+        assert!(
+            matches!(error, Some(VoiceError::InvalidModel(_))),
+            "{error:?}"
+        );
+    }
+
+    #[test]
+    fn alias_disabled_skips_he_fa() {
+        use WakeModel::*;
+        let no_alias = dir("no-alias", &[Ifa, FaStop]);
+        // With the alias, « Hé Fa » is required: missing → silent fallback.
+        let (_, error) = detect(&no_alias, &WakeWords::default(), &own_pins(&no_alias));
+        assert!(error.is_none(), "{error:?}");
+        // Without it, the two other models are loaded (and fail here: not ONNX).
+        let words = WakeWords {
+            aliases: Vec::new(),
+            ..WakeWords::default()
+        };
+        let (_, error) = detect(&no_alias, &words, &own_pins(&no_alias));
+        assert!(error.is_some(), "he_fa not required");
+    }
+
+    #[test]
+    fn custom_wake_word_keeps_the_transcript_detector() {
+        use WakeModel::*;
+        let models = dir("custom", &[Ifa, HeFa, FaStop]);
+        let words = WakeWords {
+            primary: "jarvis".into(),
+            aliases: Vec::new(),
+        };
+        let (detector, error) = detect(&models, &words, &own_pins(&models));
+        assert!(!detector.before_speaker() && error.is_none(), "{error:?}");
+    }
+}
