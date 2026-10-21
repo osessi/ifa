@@ -121,6 +121,7 @@ async fn settings_set(
     value: Value,
 ) -> Result<(), String> {
     check_settings_write(window.label(), &key)?;
+    check_settings_value(&key, &value)?;
     supervisor
         .call("settings.set", json!({ "key": key, "value": value }))
         .await
@@ -200,6 +201,26 @@ fn is_provider_binding_key(key: &str) -> bool {
 
 /// Seul réglage que la fenêtre de l'orbe écrit (sa position après un glisser).
 const ORB_POSITION_KEY: &str = "orb.position";
+
+/// Values of the real-app task settings (`tasks.*`): anything else is refused, never stored.
+fn check_settings_value(key: &str, value: &Value) -> Result<(), String> {
+    let valid = match key {
+        "tasks.whatsapp_client" => matches!(value.as_str(), Some("auto" | "desktop" | "web")),
+        "tasks.recap_screen" => matches!(value.as_str(), Some("announce" | "off")),
+        "tasks.voice_confirm" => value.is_boolean(),
+        "tasks.banners" => value.as_object().is_some_and(|m| {
+            m.iter()
+                .all(|(k, v)| matches!(k.as_str(), "gmail" | "whatsapp") && v.is_boolean())
+        }),
+        k if k.starts_with("tasks.") => false,
+        _ => true,
+    };
+    if valid {
+        Ok(())
+    } else {
+        Err(format!("valeur refusée pour {key}"))
+    }
+}
 
 /// Réglages écrits par la fenêtre des réglages ; l'orbe n'écrit que sa position ; la saisie et
 /// la bulle (qui affiche du texte venu d'un modèle) n'écrivent rien.
@@ -822,6 +843,30 @@ mod tests {
         assert!(check_settings_key(agent::TEXT_SHORTCUT_KEY).is_err());
         assert!(check_settings_key(voice::PTT_SHORTCUT_KEY).is_err());
         assert!(check_settings_key("app.autostart").is_ok());
+    }
+
+    #[test]
+    fn task_setting_values_are_checked() {
+        let ok = |k: &str, v: Value| check_settings_value(k, &v).is_ok();
+        for v in ["auto", "desktop", "web"] {
+            assert!(ok("tasks.whatsapp_client", json!(v)));
+        }
+        assert!(!ok("tasks.whatsapp_client", json!("telegram")));
+        assert!(ok("tasks.recap_screen", json!("announce")));
+        assert!(ok("tasks.recap_screen", json!("off")));
+        assert!(!ok("tasks.recap_screen", json!(true)));
+        assert!(ok("tasks.voice_confirm", json!(false)));
+        assert!(!ok("tasks.voice_confirm", json!("off")));
+        assert!(ok(
+            "tasks.banners",
+            json!({ "gmail": false, "whatsapp": true })
+        ));
+        assert!(ok("tasks.banners", json!({ "gmail": false })));
+        assert!(!ok("tasks.banners", json!({ "gmail": "off" })));
+        assert!(!ok("tasks.banners", json!({ "telegram": true })));
+        assert!(!ok("tasks.banners", json!("off")));
+        assert!(!ok("tasks.unknown", json!(true)));
+        assert!(ok("app.autostart", json!(true)));
     }
 
     #[test]

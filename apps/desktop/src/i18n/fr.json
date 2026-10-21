@@ -324,6 +324,33 @@
         "unavailable": "Liste des identifiants indisponible.",
         "entry": "{account} · {host}"
       }
+    },
+    "tasks": {
+      "title": "Applications",
+      "hint": "Comment Ifa utilise Gmail et WhatsApp à votre place.",
+      "unavailable": "Réglages des applications indisponibles.",
+      "whatsapp": {
+        "title": "WhatsApp",
+        "auto": "Automatique",
+        "desktop": "Application WhatsApp",
+        "web": "WhatsApp Web"
+      },
+      "recap": {
+        "title": "Récapitulatif du matin",
+        "announce": "Lire en m’avertissant",
+        "off": "Jamais à l’écran"
+      },
+      "voice": {
+        "title": "Confirmer à la voix",
+        "hint": "Un « oui » dit de votre voix confirme un envoi ; les paiements demandent toujours Touch ID."
+      },
+      "banners": {
+        "title": "Notifications en direct",
+        "gmail": "Gmail",
+        "whatsapp": "WhatsApp",
+        "note": "Lues dans les bannières de macOS : activez les notifications et leurs aperçus pour ces apps."
+      },
+      "privacy": "Le choix en ligne, en local ou jamais pour chaque app se fera dans les réglages de confidentialité."
     }
   },
   "voice": {
