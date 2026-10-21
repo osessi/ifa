@@ -86,7 +86,8 @@ export interface DelivererDeps {
 
 type Item =
   | { kind: 'alert'; a: AlertInput; queuedAt: number }
-  | { kind: 'recap'; id: string; spoken: string; queuedAt: number }
+  | { kind: 'recap'; id: string; spoken: string; speak: boolean; queuedAt: number }
+  | { kind: 'greeting'; title: string; spoken: string; queuedAt: number }
   | { kind: 'notice'; n: Notice; wantsVoice: boolean; queuedAt: number; settle?: (r: NoticeRoute) => void };
 
 interface Probe {
@@ -169,12 +170,18 @@ export class Deliverer {
 
   /**
    * A recap: its card, and its spoken templates when voice replies are on and the moment allows; held like any alert.
-   * A newer recap replaces one still waiting.
+   * A newer recap replaces one still waiting. `speak: false`: the card only (the greeting says it).
    */
-  recap(r: { id: string; spoken: string }): Promise<void> {
+  recap(r: { id: string; spoken: string }, opts: { speak?: boolean } = {}): Promise<void> {
     const at = this.pending.findIndex((it) => it.kind === 'recap');
     if (at >= 0) this.pending.splice(at, 1);
-    this.pending.push({ kind: 'recap', id: r.id, spoken: r.spoken, queuedAt: this.deps.now() });
+    this.pending.push({ kind: 'recap', id: r.id, spoken: r.spoken, speak: opts.speak !== false, queuedAt: this.deps.now() });
+    return this.flush();
+  }
+
+  /** The session greeting: spoken with `listenAfter` when voice replies are on, else its card. Held like any alert. */
+  greeting(g: { title: string; spoken: string }): Promise<void> {
+    this.pending.push({ kind: 'greeting', ...g, queuedAt: this.deps.now() });
     return this.flush();
   }
 
@@ -328,10 +335,32 @@ export class Deliverer {
   private deliver(all: Item[], voiceOk: boolean): void {
     const now = this.deps.now();
     const voice = voiceOk && this.deps.voiceEnabled() && !(this.dndUntil !== null && now < this.dndUntil);
-    const items = all.filter((it): it is Exclude<Item, { kind: 'recap' }> => it.kind !== 'recap');
+    const items = all.filter((it): it is Exclude<Item, { kind: 'recap' | 'greeting' }> => it.kind !== 'recap' && it.kind !== 'greeting');
     this.deliverAlertsAndNotices(items, voice, now);
-    // After the alerts: the recap is the last thing said.
+    // After the alerts: the recap, then the greeting (which may listen after) are the last things said.
     for (const it of all) if (it.kind === 'recap') this.deliverRecap(it, voice);
+    for (const it of all) if (it.kind === 'greeting') this.deliverGreeting(it, voice);
+  }
+
+  private deliverGreeting(it: Extract<Item, { kind: 'greeting' }>, voice: boolean): void {
+    if (voice) {
+      this.say(it.spoken, false, true);
+      return;
+    }
+    this.deps.emit({
+      kind: 'alert',
+      alert: {
+        id: cardId('greeting:', String(it.queuedAt)),
+        type: 'greeting',
+        title: it.title,
+        body: null,
+        at: it.queuedAt,
+        late: false,
+        reminderId: null,
+        recapId: null,
+        actions: ['dismiss'],
+      },
+    });
   }
 
   private deliverRecap(it: Extract<Item, { kind: 'recap' }>, voice: boolean): void {
@@ -349,10 +378,10 @@ export class Deliverer {
         actions: ['open_panel', 'dismiss'],
       },
     });
-    if (voice) this.say(it.spoken);
+    if (voice && it.speak) this.say(it.spoken);
   }
 
-  private deliverAlertsAndNotices(items: Exclude<Item, { kind: 'recap' }>[], voice: boolean, now: number): void {
+  private deliverAlertsAndNotices(items: Exclude<Item, { kind: 'recap' | 'greeting' }>[], voice: boolean, now: number): void {
     // One card per reminder: a held reminder whose follow-up is also held rings once, as its latest alert.
     const latest = new Map<string, number>();
     items.forEach((it, i) => it.kind === 'alert' && latest.set(it.a.reminderId, i));
@@ -370,7 +399,7 @@ export class Deliverer {
       const r = getReminder(this.deps.db, it.a.reminderId);
       return r !== null && isActive(r.state);
     });
-    const late = (it: Exclude<Item, { kind: 'recap' }>) => now - it.queuedAt > LATE_GRACE_MS || (it.kind === 'alert' && it.a.late);
+    const late = (it: Exclude<Item, { kind: 'recap' | 'greeting' }>) => now - it.queuedAt > LATE_GRACE_MS || (it.kind === 'alert' && it.a.late);
 
     if (live.length > BURST_MAX) {
       this.deps.emit({

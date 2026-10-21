@@ -24,6 +24,7 @@ import {
 } from './reminders.js';
 import * as repo from './repo.js';
 import { Scheduler } from './scheduler.js';
+import { SessionTracker, greeting, sessionPlan, type PowerState, type SessionStart } from './session.js';
 
 const PANEL_MAX = 50;
 const PANEL_NEXT = 20;
@@ -86,6 +87,9 @@ export class DailyService implements DailyApi {
   /** Until `configureRecap`: Ifa's own sources, no model (everything external stays unclassified). */
   private recapEnv: Pick<RecapRunDeps, 'registry' | 'pick'>;
   private recapRun: { id: string; done: Promise<Recap> } | null = null;
+  private readonly sessions: SessionTracker;
+  /** The greeting of the last session start, once said (tests await it through `power`). */
+  private greeted: Promise<void> = Promise.resolve();
 
   constructor(private readonly o: DailyServiceOptions) {
     this.now = o.now ?? Date.now;
@@ -117,6 +121,15 @@ export class DailyService implements DailyApi {
       ...timers,
     });
     this.recapEnv = { registry: this.recapRegistry(), pick: async () => null };
+    this.sessions = new SessionTracker({
+      db: o.db,
+      settings: o.settings,
+      now: this.now,
+      timeZone: this.timeZone,
+      onSessionStart: (s) => {
+        this.greeted = this.sessionStarted(s);
+      },
+    });
   }
 
   /** Every recap source (weather and calendar through `tools`) and the triage model, once the agent exists. */
@@ -124,8 +137,8 @@ export class DailyService implements DailyApi {
     this.recapEnv = { registry: this.recapRegistry(env.tools, env.screenReader), pick: env.pick };
   }
 
-  /** Starts a recap, or joins the one already running. */
-  startRecap(reason: 'session' | 'manual'): { id: string; done: Promise<Recap> } {
+  /** Starts a recap, or joins the one already running. `speak: false`: its card only. */
+  startRecap(reason: 'session' | 'manual', opts: { speak?: boolean } = {}): { id: string; done: Promise<Recap> } {
     if (this.recapRun) return this.recapRun;
     const id = randomUUID();
     const done = runRecap(
@@ -136,7 +149,7 @@ export class DailyService implements DailyApi {
         ...this.recapEnv,
         jobs: this.jobs,
         emit: (ev) => this.emit(ev),
-        deliver: (r) => this.deliverer.recap(r),
+        deliver: (r) => this.deliverer.recap(r, opts),
       },
     ).finally(() => {
       this.recapRun = null;
@@ -171,11 +184,18 @@ export class DailyService implements DailyApi {
     this.deliverer.syncDnd();
   }
 
-  power(state: 'launch' | 'sleep' | 'wake' | 'lock' | 'unlock', _at: number): void {
+  /** Pauses or resumes reminders and deliveries, and tracks sessions; resolves once a session start was greeted. */
+  power(state: PowerState, at: number): Promise<void> {
     if (state === 'sleep' || state === 'lock') this.scheduler.pause(state);
     if (state === 'wake') this.scheduler.resume('sleep');
     if (state === 'unlock') this.scheduler.resume('lock');
     this.deliverer.power(state);
+    try {
+      this.sessions.power(state, at);
+    } catch (e) {
+      log.error('session not tracked', { error: e instanceof Error ? e.name : 'unknown' });
+    }
+    return this.greeted;
   }
 
   /** The system zone changed (already adopted): recurring reminders follow it, what became due rings. */
@@ -340,6 +360,26 @@ export class DailyService implements DailyApi {
   }
 
   // --- internal ---------------------------------------------------------------------------
+
+  /** The morning recap first (shown, said by the greeting), then the greeting; never throws. */
+  private async sessionStarted(s: SessionStart): Promise<void> {
+    const plan = sessionPlan(s, this.o.settings);
+    let spoken: string | null = null;
+    // A recap already running (manual) speaks for itself: the greeting stays plain.
+    if (plan.recap && !this.recapRun) {
+      try {
+        spoken = (await this.startRecap('session', { speak: false }).done).spoken;
+      } catch (e) {
+        log.error('session recap failed', { error: e instanceof Error ? e.name : 'unknown' });
+      }
+    }
+    if (!plan.greet || this.closed) return;
+    try {
+      await this.deliverer.greeting(greeting(this.o.settings, this.now(), this.timeZone(), spoken));
+    } catch (e) {
+      log.error('greeting failed', { error: e instanceof Error ? e.name : 'unknown' });
+    }
+  }
 
   private recapRegistry(tools?: ToolDeps, screenReader?: () => ScreenReader | null) {
     return createRecapRegistry({

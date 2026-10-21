@@ -6,6 +6,7 @@ import type { ToolDeps, SettingsReader } from '../../tools/types.js';
 import type { JobRegistry } from '../feed.js';
 import { RECAP_CARD_TITLE_FR } from '../phrases.fr.js';
 import { consumeNotices, insertRecap, lastRecap, lastSessionEnd, listRules, purgeRecaps } from '../repo.js';
+import { firstNameSetting } from '../session.js';
 import { calendarRecapSources } from './calendar.js';
 import { composeRecap } from './compose.js';
 import { ifaSource } from './ifa.js';
@@ -133,8 +134,7 @@ export async function runRecap(o: { reason: 'session' | 'manual'; now: number; i
       },
     });
     const kept = applyRules(triaged, rules).kept;
-    const firstName = settings.get('user.first_name');
-    const { entries, spoken } = composeRecap(kept, { maxSpoken: cfg.spokenMaxItems, firstName: typeof firstName === 'string' ? firstName : null });
+    const { entries, spoken } = composeRecap(kept, { maxSpoken: cfg.spokenMaxItems, firstName: firstNameSetting(settings) });
     const recap: Recap = {
       id,
       createdAt: o.now,

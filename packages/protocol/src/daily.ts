@@ -68,7 +68,7 @@ export type DailyTask = z.infer<typeof dailyTaskSchema>;
 
 export const alertSchema = z.object({
   id,
-  type: z.enum(['prealert', 'reminder', 'followup', 'notice', 'recap']),
+  type: z.enum(['prealert', 'reminder', 'followup', 'notice', 'recap', 'greeting']),
   title: z.string().max(200),
   body: z.string().max(500).nullable(),
   at: ms,

@@ -476,6 +476,16 @@ export function lastSession(db: Db): SessionRow | null {
   return s ? { id: s.id, startedAt: s.started_at, reason: s.reason, endedAt: s.ended_at } : null;
 }
 
+/** A short absence: the session goes on. */
+export function reopenSession(db: Db, id: number): void {
+  db.raw.prepare('UPDATE sessions SET ended_at = NULL WHERE id = ?').run(id);
+}
+
+/** Some session started in `[from, to)`. */
+export function sessionStartedBetween(db: Db, from: number, to: number): boolean {
+  return db.raw.prepare('SELECT 1 FROM sessions WHERE started_at >= ? AND started_at < ? LIMIT 1').get(from, to) !== undefined;
+}
+
 /** The latest end of a session at or before `before`; null if none. */
 export function lastSessionEnd(db: Db, before: number): number | null {
   const r = db.raw.prepare('SELECT MAX(ended_at) AS at FROM sessions WHERE ended_at <= ?').get(before) as { at: number | null };

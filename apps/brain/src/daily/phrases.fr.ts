@@ -31,6 +31,15 @@ export const SOURCE_LABELS_FR: Readonly<Record<string, string>> = {
   whatsapp: 'WhatsApp',
 };
 
+// --- Greeting ------------------------------------------------------------------------------
+
+const SALUTATION_FR = (firstName: string | null, hour: number) => `${hour >= 18 ? 'Bonsoir' : 'Bonjour'}${firstName ? ` ${firstName}` : ''}`;
+/** At a session start; « Bonsoir » from 18:00. */
+export const GREETING_FR = (firstName: string | null, hour: number) => `${SALUTATION_FR(firstName, hour)}, qu’est-ce qu’on fait de beau aujourd’hui ?`;
+/** The first session of the day: the greeting around the spoken recap (already templates only). */
+export const GREETING_RECAP_FR = (firstName: string | null, hour: number, recap: string) =>
+  `${SALUTATION_FR(firstName, hour)}. ${recap} Qu’est-ce qu’on fait de beau aujourd’hui ?`;
+
 // --- Recap ---------------------------------------------------------------------------------
 // The spoken recap is built only from these templates: counts, Ifa's category words, a cleaned sender name and the
 // weather's numbers, sky label and the owner's place. Subjects and message text are shown in the panel, never spoken.
