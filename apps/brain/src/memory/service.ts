@@ -26,7 +26,7 @@ import type { Embedder } from './embedding/embedder.js';
 import { mergeEntities, pendingMerges, rejectMerge } from './entities.js';
 import { exportMemory, type ExportCounts } from './export.js';
 import { forgetNow } from './forget.js';
-import { projectGraph } from './graph.js';
+import { GraphSnapshots } from './graph.js';
 import type { MemoryModelEnv } from './models.js';
 import { applyLocalOnlyPolicy, recall } from './recall.js';
 import { LIVE_SUMMARY, getRecord, listRecords, pinRecord, readRecord, updateRecord } from './records.js';
@@ -62,6 +62,8 @@ export class MemoryService implements ToolMemory {
   readonly db: Db;
   readonly index: VectorIndex;
   readonly worker: MemoryWorker;
+  /** Frozen graph projections paged by the graph window; dropped on every forget, merge or full change. */
+  readonly graphSnapshots: GraphSnapshots;
   private readonly now: () => number;
   private readonly timeZone: string;
 
@@ -70,6 +72,7 @@ export class MemoryService implements ToolMemory {
     this.index = new VectorIndex(o.db);
     this.now = o.now ?? Date.now;
     this.timeZone = o.timeZone ?? Intl.DateTimeFormat().resolvedOptions().timeZone;
+    this.graphSnapshots = new GraphSnapshots({ now: this.now });
     const store = new MemoryStore(o.db, this.now);
     this.worker = new MemoryWorker({
       db: o.db,
@@ -85,6 +88,7 @@ export class MemoryService implements ToolMemory {
       now: this.now,
       timeZone: this.timeZone,
       emitChanged: (c) => this.changed(c),
+      forgotten: () => this.graphSnapshots.invalidate(),
       notifyPressure: (p) => this.notifyPressure(p),
     });
   }
@@ -102,6 +106,8 @@ export class MemoryService implements ToolMemory {
   }
 
   kick(reason: Parameters<MemoryWorker['kick']>[0]): void {
+    // Every forget (the owner's or the agent's) kicks the worker.
+    if (reason === 'forget') this.graphSnapshots.invalidate();
     this.worker.kick(reason);
   }
 
@@ -216,7 +222,7 @@ export class MemoryService implements ToolMemory {
   }
 
   graph(p: MemoryGraphParams) {
-    return projectGraph(this.db, p, this.now());
+    return p.ids ? this.graphSnapshots.lookup(this.db, p.ids) : this.graphSnapshots.page(this.db, p);
   }
 
   stats(): MemoryStats {
@@ -253,6 +259,8 @@ export class MemoryService implements ToolMemory {
   }
 
   private changed(c: MemoryChanged): void {
+    // Upserts leave snapshots alone (the window applies them as deltas); anything removed or reshaped drops them.
+    if (c.full || c.deleted.length > 0) this.graphSnapshots.invalidate();
     // The protocol caps the id lists: past them, a full refresh.
     const full = c.full || c.upserted.length > 500 || c.deleted.length > 500;
     this.o.server.notify('memory.changed', full ? { ...c, upserted: c.upserted.slice(0, 500), deleted: c.deleted.slice(0, 500), full } : c);

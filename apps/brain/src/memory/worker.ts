@@ -41,6 +41,8 @@ export interface WorkerDeps {
   now: () => number;
   timeZone: string;
   emitChanged: (c: MemoryChanged) => void;
+  /** Items were deleted (purge, compaction): called at once, before the debounced `emitChanged`. */
+  forgotten?: () => void;
   /** Tells the owner storage is short (voice + panel, wired by the memory service). */
   notifyPressure: (p: MemoryPressure) => void;
   /** Free bytes on the database's volume (tests); default `statfs`. */
@@ -256,7 +258,7 @@ export class MemoryWorker implements MemoryHooks {
 
     this.step('purge', () => {
       const r = purgeDue(ctx);
-      if (r.episodes + r.facts + r.entities + r.summaries > 0) this.changes.full = true;
+      if (r.episodes + r.facts + r.entities + r.summaries > 0) this.forgotten();
     });
 
     let p: Awaited<ReturnType<WorkerDeps['power']>> = { onBattery: false, profile: 'auto' };
@@ -367,7 +369,7 @@ export class MemoryWorker implements MemoryHooks {
       this.step('storage history', () => this.snapshot(today));
       this.step('activity pruning', () => pruneActivity(db, now(), settings.activityRetentionDays));
       this.step('compaction', () => {
-        if (compactDecayed(ctx, settings) > 0) this.changes.full = true;
+        if (compactDecayed(ctx, settings) > 0) this.forgotten();
       });
     }
 
@@ -622,6 +624,11 @@ export class MemoryWorker implements MemoryHooks {
       return;
     }
     this.emitNow();
+  }
+
+  private forgotten(): void {
+    this.changes.full = true;
+    this.deps.forgotten?.();
   }
 
   private emitNow(): void {
