@@ -1,4 +1,5 @@
 import { afterEach, describe, expect, it } from 'vitest';
+import { z } from 'zod';
 import type { AgentEventMessage } from '@ifa/protocol';
 import { appendMessage, createConversation, recentHistory, sanitizeHistory } from '../src/agent/conversation.js';
 import { ESCALATE_TOOL, MAX_STEPS_CLOUD, MAX_TOOL_CALLS_PER_STEP, UNDO_WINDOW_MS } from '../src/agent/loop.js';
@@ -6,6 +7,7 @@ import { AGENT_ERRORS_FR, AGENT_SYSTEM_PROMPT_FR } from '../src/agent/prompts.fr
 import { UNTRUSTED_RULES_FR } from '../src/legba/untrusted.js';
 import { applyPreset } from '../src/models/roles.js';
 import { ModelError, type ChatMessage } from '../src/models/types.js';
+import type { AnyToolSpec } from '../src/tools/registry.js';
 import { FakeModel, callTools, say, type RecordedRequest } from './fakes/fakeModel.js';
 import { agentHarness, type Harness, type HarnessOptions } from './fakes/agentHarness.js';
 import { useTempDir } from './helpers.js';
@@ -354,6 +356,33 @@ describe('runTurn', () => {
     expect(toolMessages(local.requests[1]!).at(-1)!.content).toContain('"error":"local_only"');
     expect(ofKind(h, 'tool').at(-1)).toMatchObject({ tool: 'weather_get', status: 'denied' });
     expect(auditRows(h, 'tool.result').at(-1)).toMatchObject({ status: 'denied', error: 'local_only' });
+  });
+
+  it('refused_source_tool_not_run', async () => {
+    const cloud = new FakeModel([callTools({ name: 'calendar_read', args: {} }), say('Je n’ai pas accès à l’agenda.')]);
+    const h = setup(cloud, { settings: { 'privacy.sources': { calendar: 'refuse' } } });
+    let ran = 0;
+    const fake: AnyToolSpec = {
+      name: 'calendar_read',
+      description: 'calendar',
+      risk: 'read',
+      sideEffects: false,
+      output: 'untrusted',
+      source: 'calendar',
+      input: z.object({}),
+      summarize: () => 'Lire l’agenda',
+      run: async () => {
+        ran++;
+        return { events: [] };
+      },
+    };
+    const base = h.deps.registry;
+    h.deps.registry = { ...base, get: (name) => (name === fake.name ? fake : base.get(name)) };
+    expect(await h.run('mon agenda')).toMatchObject({ status: 'done' });
+    expect(ran).toBe(0);
+    expect(toolMessages(cloud.requests[1]!).at(-1)!.content).toContain('"error":"source_refused"');
+    expect(ofKind(h, 'tool').at(-1)).toMatchObject({ tool: 'calendar_read', status: 'denied' });
+    expect(auditRows(h, 'tool.result').at(-1)).toMatchObject({ status: 'denied', error: 'source_refused' });
   });
 
   it('network_tools_run_when_not_local_only', async () => {

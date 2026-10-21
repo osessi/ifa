@@ -1,0 +1,64 @@
+import { join } from 'node:path';
+import { describe, expect, it } from 'vitest';
+import { openDatabase } from '../src/db/open.js';
+import { readSourcePolicies, sourceForApp, sourcePolicy } from '../src/legba/sources.js';
+import { loadLocalOnlySources } from '../src/legba/untrusted.js';
+import { setSetting } from '../src/settings/store.js';
+import type { SettingsReader } from '../src/tools/types.js';
+import { KEY_A, useTempDir } from './helpers.js';
+
+const tmp = useTempDir();
+const settingsOf = (values: Record<string, unknown> = {}): SettingsReader => ({ get: (key) => values[key] ?? null });
+
+describe('source policy', () => {
+  it('defaults_whatsapp_and_activity_local', () => {
+    const s = settingsOf();
+    expect(sourcePolicy(s, 'whatsapp')).toBe('local');
+    expect(sourcePolicy(s, 'activity')).toBe('local');
+    expect(sourcePolicy(s, 'calendar')).toBe('online');
+    expect(readSourcePolicies(s)).toMatchObject({ whatsapp: 'local', activity: 'local', gmail: 'online', weather: 'online' });
+  });
+
+  it('legacy_local_only_list_migrates', () => {
+    const legacy = settingsOf({ 'privacy.local_only_sources': ['files'] });
+    expect(sourcePolicy(legacy, 'files')).toBe('local');
+    // The legacy list replaced the defaults entirely.
+    expect(sourcePolicy(legacy, 'whatsapp')).toBe('online');
+    // The new setting wins over the legacy one.
+    const both = settingsOf({ 'privacy.local_only_sources': ['files'], 'privacy.sources': { gmail: 'refuse' } });
+    expect(sourcePolicy(both, 'files')).toBe('online');
+    expect(sourcePolicy(both, 'gmail')).toBe('refuse');
+    expect(sourcePolicy(both, 'whatsapp')).toBe('local');
+  });
+
+  it('refuse_counts_as_local_only', () => {
+    const db = openDatabase(join(tmp(), 'ifa.db'), KEY_A);
+    setSetting(db, 'privacy.sources', { calendar: 'refuse', whatsapp: 'online' });
+    expect(loadLocalOnlySources(db).sort()).toEqual(['activity', 'calendar']);
+    db.close();
+  });
+
+  it('unknown_source_is_online', () => {
+    expect(sourcePolicy(settingsOf(), 'some_new_source')).toBe('online');
+    expect(sourcePolicy(settingsOf(), 'constructor')).toBe('online');
+    expect(sourcePolicy(settingsOf({ 'privacy.sources': { some_new_source: 'local' } }), 'some_new_source')).toBe('local');
+  });
+
+  it('invalid_policy_value_falls_back_to_default', () => {
+    const s = settingsOf({ 'privacy.sources': { whatsapp: 'cloud', 'Bad-Key': 'refuse', gmail: 'refuse' } });
+    expect(sourcePolicy(s, 'whatsapp')).toBe('local');
+    expect(sourcePolicy(s, 'gmail')).toBe('refuse');
+    expect(readSourcePolicies(s)).not.toHaveProperty('Bad-Key');
+    // Not a record at all: defaults.
+    expect(sourcePolicy(settingsOf({ 'privacy.sources': 'refuse' }), 'activity')).toBe('local');
+  });
+
+  it('source_for_app_known_bundles', () => {
+    const s = settingsOf();
+    expect(sourceForApp('net.whatsapp.WhatsApp', s)).toBe('whatsapp');
+    expect(sourceForApp('com.apple.MobileSMS', s)).toBe('messages');
+    expect(sourceForApp('com.apple.mail', s)).toBe('mail');
+    expect(sourceForApp('com.example.notes', s)).toBeNull();
+    expect(sourceForApp('constructor', s)).toBeNull();
+  });
+});

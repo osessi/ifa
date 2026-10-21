@@ -6,6 +6,7 @@ import type { ConfirmBroker } from '../legba/confirm.js';
 import { gate } from '../legba/gate.js';
 import { loadPolicy } from '../legba/policy.js';
 import { detectSuspicious, reportSuspicious } from '../legba/suspicious.js';
+import { sourcePolicy } from '../legba/sources.js';
 import { TurnTaint, loadLocalOnlySources } from '../legba/untrusted.js';
 import { log } from '../log.js';
 import { modelInfo, readCustomModels, resolveApiKey, type KeySource } from '../models/custom.js';
@@ -556,6 +557,13 @@ export async function runTurn(turn: Turn, deps: LoopDeps): Promise<TurnResult> {
       return renderToolOutput(spec, { error: 'invalid_args', message: TOOL_REFUSALS_FR.invalid_args, issues });
     }
     const input: unknown = parsed.data;
+
+    // A source the user refused is never read: hard stop, no confirmation possible.
+    if (spec.source !== undefined && sourcePolicy(settings, spec.source) === 'refuse') {
+      toolEvent('denied');
+      audit('denied', 'source_refused');
+      return renderToolOutput(spec, { error: 'source_refused', message: TOOL_REFUSALS_FR.source_refused });
+    }
 
     // Donnée réservée au local dans le tour : elle pourrait sortir par les arguments d'un outil
     // réseau. Refus sans confirmation possible, l'outil n'est pas lancé.

@@ -85,6 +85,7 @@ export const TOOL_REFUSALS_FR = {
   unknown_tool: 'Outil inconnu.',
   invalid_args: 'Arguments invalides.',
   denied: 'Action interdite par les réglages de l’utilisateur.',
+  source_refused: 'Impossible : l’utilisateur a interdit à Ifa de lire cette source.',
   local_only: 'Impossible : cette conversation contient des données qui ne quittent pas le Mac, et cet outil passe par Internet.',
   refused: 'L’utilisateur n’a pas donné son accord ; l’action n’a pas été faite.',
   too_many_calls: 'Trop d’actions demandées d’un coup : celle-ci n’a pas été faite. Demandez-la à nouveau si elle est utile.',

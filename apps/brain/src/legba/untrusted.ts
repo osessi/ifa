@@ -1,8 +1,8 @@
 import { randomBytes } from 'node:crypto';
-import { z } from 'zod';
 import type { Db } from '../db/open.js';
 import { getSetting } from '../settings/store.js';
 import type { ToolSpec } from '../tools/types.js';
+import { DEFAULT_SOURCE_POLICY, readSourcePolicies } from './sources.js';
 
 /**
  * Sources de contenu non fiable connues. Toute source `[a-z_]{1,32}` est admise : `screen`
@@ -139,14 +139,15 @@ export const UNTRUSTED_RULES_FR =
  */
 export const SPEECH_SAFE_SOURCES: readonly string[] = ['weather'];
 
-export const DEFAULT_LOCAL_ONLY_SOURCES: readonly string[] = ['whatsapp', 'activity'];
+export const DEFAULT_LOCAL_ONLY_SOURCES: readonly string[] = Object.keys(DEFAULT_SOURCE_POLICY);
 
-const sourcesSchema = z.array(z.string().regex(SOURCE_RE));
-
-/** Réglage `privacy.local_only_sources` ; absent ou mal formé → `["whatsapp","activity"]`. */
+/**
+ * Sources whose policy is `local` or `refuse` (`legba/sources.ts`): a refused source that still
+ * slips into a turn is never sent online either.
+ */
 export function loadLocalOnlySources(db: Db): string[] {
-  const parsed = sourcesSchema.safeParse(getSetting(db, 'privacy.local_only_sources'));
-  return parsed.success ? parsed.data : [...DEFAULT_LOCAL_ONLY_SOURCES];
+  const policies = readSourcePolicies({ get: (key) => getSetting(db, key) });
+  return Object.keys(policies).filter((source) => policies[source] !== 'online');
 }
 
 /** Drapeaux enregistrés avec chaque message (colonnes `messages.tainted`, `messages.local_only`, `messages.speech_unsafe`). */
