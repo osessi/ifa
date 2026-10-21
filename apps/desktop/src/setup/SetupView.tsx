@@ -1,4 +1,149 @@
-// shortcut: empty shell so the `setup` view loads; Task 9 replaces it with the assistant's screens.
+import { useCallback, useEffect, useMemo, useState } from 'react';
+import { invoke } from '@tauri-apps/api/core';
+import { listen } from '@tauri-apps/api/event';
+import type { BrainStatus, PresetId, VoicePackStatus } from '@ifa/protocol';
+import fr from '../i18n/fr.json';
+import { fmt } from '../i18n/format';
+import { readPermissions, type PermissionStatus } from '../screen/screenStore';
+import { DuMarks } from '../ui/DuMarks';
+import { Wordmark } from '../ui/Wordmark';
+import { canSkip, nextStep, prevStep, resumeStep, SETUP_STEPS, type SetupCtx, type SetupStep } from './flow';
+import { StepFrame, type Nav } from './StepFrame';
+import { Models } from './steps/Models';
+import { Privacy } from './steps/Privacy';
+import { Welcome } from './steps/Welcome';
+import './setup.css';
+
+const t = fr.setup;
+const VOICE_SKIPPED_KEY = 'setup.voice_skipped';
+
+/** Reply of `voice_status` (the fields the assistant reads). */
+interface VoiceStatus {
+  enrolled: boolean;
+  mic: 'notDetermined' | 'restricted' | 'denied' | 'authorized';
+}
+
+interface Facts {
+  preset: PresetId | 'custom' | null;
+  voiceSkipped: boolean;
+  voice: VoiceStatus | null;
+  pack: VoicePackStatus | null;
+  perms: PermissionStatus | null;
+}
+
+const isPreset = (v: unknown): v is PresetId | 'custom' => typeof v === 'string' && v.length > 0;
+const settled = <T,>(r: PromiseSettledResult<T>): T | null => (r.status === 'fulfilled' ? r.value : null);
+
+/** Status reads only: nothing here can show a macOS prompt. */
+async function readFacts(): Promise<Omit<Facts, 'preset' | 'voiceSkipped'>> {
+  const [voice, pack, perms] = await Promise.allSettled([
+    invoke<VoiceStatus>('voice_status'),
+    invoke<VoicePackStatus>('voice_pack_status'),
+    readPermissions(invoke),
+  ]);
+  return { voice: settled(voice), pack: settled(pack), perms: settled(perms) };
+}
+
+function ctxOf(f: Facts): SetupCtx {
+  return {
+    voiceSkipped: f.voiceSkipped,
+    enrolled: f.voice?.enrolled === true,
+    voicePackReady: f.pack?.missingBytes === 0,
+    preset: f.preset,
+    permissions: {
+      microphone: f.voice?.mic === 'authorized' ? 'granted' : 'denied',
+      accessibility: f.perms?.accessibility ?? 'denied',
+      screenRecording: f.perms?.screenRecording ?? 'denied',
+    },
+  };
+}
+
+/** The setup assistant window: one decision per screen, saved at every step change. */
 export function SetupView() {
-  return <main className="setup" />;
+  const [step, setStep] = useState<SetupStep | null>(null);
+  const [facts, setFacts] = useState<Facts | null>(null);
+
+  const start = useCallback(async () => {
+    try {
+      const [state, preset, skipped] = await Promise.all([
+        invoke<{ step: unknown; completed: boolean }>('setup_state'),
+        invoke<unknown>('settings_get', { key: 'models.preset' }),
+        invoke<unknown>('settings_get', { key: VOICE_SKIPPED_KEY }),
+      ]);
+      const f: Facts = { preset: isPreset(preset) ? preset : null, voiceSkipped: skipped === true, ...(await readFacts()) };
+      setFacts(f);
+      setStep((s) => s ?? resumeStep(state.step, ctxOf(f)));
+    } catch {
+      // The brain is not ready yet: `brain-status` brings us back.
+    }
+  }, []);
+
+  const refresh = useCallback(() => {
+    void readFacts().then((r) => setFacts((f) => (f ? { ...f, ...r } : f)));
+  }, []);
+
+  useEffect(() => {
+    void start();
+    const offBrain = listen<BrainStatus>('brain-status', (e) => {
+      if (e.payload.kind === 'ready') void start();
+    });
+    const offProgress = listen<unknown>('models-local-progress', refresh);
+    // Permissions granted in System Settings show when the owner comes back (never polled).
+    window.addEventListener('focus', refresh);
+    return () => {
+      void offBrain.then((f) => f());
+      void offProgress.then((f) => f());
+      window.removeEventListener('focus', refresh);
+    };
+  }, [start, refresh]);
+
+  const ctx = useMemo(() => (facts ? ctxOf(facts) : null), [facts]);
+
+  if (!step || !facts || !ctx) {
+    return (
+      <main className="setup">
+        <header className="setup-header" data-tauri-drag-region />
+        <p className="setup-wait" role="status">
+          {t.loading}
+        </p>
+      </main>
+    );
+  }
+
+  const go = (to: SetupStep) => {
+    setStep(to);
+    void invoke('setup_set', { key: 'setup.step', value: to }).catch(() => undefined);
+  };
+  const next = (c: SetupCtx = ctx) => go(nextStep(step, c));
+  const nav: Nav = {
+    back: step === 'welcome' ? null : () => go(prevStep(step, ctx)),
+    skip: canSkip(step) ? () => next() : null,
+  };
+  const index = SETUP_STEPS.indexOf(step);
+
+  return (
+    <main className="setup">
+      <header className="setup-header" data-tauri-drag-region>
+        <Wordmark size={15} />
+        <DuMarks filled={index} label={fmt(t.progress, { n: index + 1, total: SETUP_STEPS.length })} />
+      </header>
+      <div className="setup-screen" key={step}>
+        {step === 'welcome' && <Welcome nav={nav} onNext={() => next()} />}
+        {step === 'privacy' && <Privacy nav={nav} onNext={() => next()} />}
+        {step === 'models' && (
+          <Models
+            nav={nav}
+            onNext={() => next()}
+            preset={facts.preset}
+            voiceSkipped={facts.voiceSkipped}
+            onPreset={(preset) => setFacts((f) => (f ? { ...f, preset } : f))}
+          />
+        )}
+        {/* shortcut: placeholder screens until Tasks 10 and 11 build them. */}
+        {(step === 'voice' || step === 'permissions' || step === 'wake' || step === 'done') && (
+          <StepFrame title={step} nav={nav} onNext={() => next()} />
+        )}
+      </div>
+    </main>
+  );
 }

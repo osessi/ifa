@@ -6,6 +6,7 @@ import fr from '../i18n/fr.json';
 import { fmt, formatUsd } from '../i18n/format';
 import { Button } from '../ui/Button';
 import { LocalLibrary, type LibraryInfo } from './LocalLibrary';
+import { PresetPicker } from './PresetPicker';
 import {
   CLOUD_ROLES,
   OTHER_MODEL_PROVIDERS,
@@ -119,8 +120,19 @@ async function load(): Promise<State> {
   };
 }
 
-/** Champ de clé : la valeur reste dans le champ (jamais dans l'état React) et part au cœur. */
-function KeyInput({ field, present, onSaved }: { field: KeyField; present: boolean; onSaved: () => void }) {
+/** Key field: the value stays in the input (never in React state) and goes to the core.
+ * `removable: false` hides « Retirer » (the setup window cannot delete keys). */
+export function KeyInput({
+  field,
+  present,
+  onSaved,
+  removable = true,
+}: {
+  field: KeyField;
+  present: boolean;
+  onSaved: () => void;
+  removable?: boolean;
+}) {
   const input = useRef<HTMLInputElement>(null);
   const [error, setError] = useState(false);
   const name = field.kind === 'builtin' ? providerLabel(field.provider) : field.slug;
@@ -169,7 +181,7 @@ function KeyInput({ field, present, onSaved }: { field: KeyField; present: boole
       <button type="submit" className="btn">
         {fr.prefs.save}
       </button>
-      {present && (
+      {present && removable && (
         <Button variant="destructive" onClick={() => void remove()} title={fr.prefs.keys.delete}>
           {fr.prefs.remove}
         </Button>
@@ -448,25 +460,16 @@ export function ModelSettings() {
 
       <section className="group" id="models.preset">
         <h3>{fr.prefs.preset.title}</h3>
-        <div className="presets" role="radiogroup" aria-label={fr.prefs.preset.title}>
-          {(['economique', 'premium', 'local', 'custom'] as const).map((id) => (
-            <div
-              key={id}
-              role="radio"
-              tabIndex={0}
-              aria-checked={presetCard === id}
-              className="preset"
-              onClick={() => choosePreset(id === 'premium' ? premiumVariant : id)}
-              onKeyDown={(e) => {
-                if (e.key === ' ' || e.key === 'Enter') {
-                  e.preventDefault();
-                  choosePreset(id === 'premium' ? premiumVariant : id);
-                }
-              }}
-            >
-              <strong>{fr.prefs.preset[id]}</strong>
-              <span className="hint">{fr.prefs.preset[`${id}Hint`]}</span>
-              {id === 'premium' && (
+        <PresetPicker
+          label={fr.prefs.preset.title}
+          selected={presetCard}
+          onSelect={(id) => choosePreset(id === 'premium' ? premiumVariant : (id as PresetId | 'custom'))}
+          cards={(['economique', 'premium', 'local', 'custom'] as const).map((id) => ({
+            id,
+            title: fr.prefs.preset[id],
+            hint: fr.prefs.preset[`${id}Hint`],
+            extra:
+              id === 'premium' ? (
                 <span className="segmented" onClick={(e) => e.stopPropagation()}>
                   {(['premium', 'premium_openai'] as const).map((v) => (
                     <button
@@ -482,10 +485,9 @@ export function ModelSettings() {
                     </button>
                   ))}
                 </span>
-              )}
-            </div>
-          ))}
-        </div>
+              ) : undefined,
+          }))}
+        />
       </section>
 
       <section className="group" id="models.roles">

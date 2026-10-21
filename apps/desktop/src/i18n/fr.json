@@ -676,5 +676,70 @@
   },
   "ui": {
     "cancel": "Annuler"
+  },
+  "setup": {
+    "progress": "Étape {n} sur {total}",
+    "back": "Retour",
+    "later": "Plus tard",
+    "continue": "Continuer",
+    "loading": "Ifa se prépare…",
+    "welcome": {
+      "title": "Bonjour, je suis Ifa.",
+      "body": "Je vis sur votre Mac. Je vous écoute quand vous m’appelez, et j’agis quand vous me le demandez.",
+      "nameLabel": "Comment voulez-vous que je vous appelle ?",
+      "namePlaceholder": "Votre prénom (facultatif)",
+      "nameInvalid": "Écrivez un prénom en lettres, de 40 caractères au plus.",
+      "orbLabel": "Ifa"
+    },
+    "privacy": {
+      "title": "Ce qui reste chez vous",
+      "lines": [
+        "Vos souvenirs, votre voix et vos réglages restent sur ce Mac, chiffrés.",
+        "Seules les demandes envoyées au modèle en ligne que vous choisissez quittent l’ordinateur. Un témoin « en ligne » vous le signale.",
+        "Je n’envoie, ne publie, ne supprime et ne paie rien sans votre accord.",
+        "Aucune télémétrie."
+      ],
+      "understood": "J’ai compris"
+    },
+    "models": {
+      "title": "Où je réfléchis",
+      "body": "Choisissez un préréglage. Vous pourrez tout changer dans les réglages.",
+      "presetsLabel": "Préréglage",
+      "recommended": "Recommandé",
+      "presets": {
+        "economique": {
+          "title": "Économique",
+          "hint": "DeepSeek V4 Flash et Pro, Qwen VL pour voir l’écran."
+        },
+        "premium": {
+          "title": "Premium Claude",
+          "hint": "Les modèles Claude, les plus capables pour les tâches longues."
+        },
+        "premium_openai": {
+          "title": "Premium OpenAI",
+          "hint": "Les modèles d’OpenAI, pour l’usage courant comme pour les tâches complexes."
+        },
+        "local": {
+          "title": "100 % local",
+          "hint": "Rien ne quitte ce Mac. Les demandes complexes sont moins bien traitées."
+        }
+      },
+      "keysTitle": "Clés d’accès",
+      "keysHint": "Collez la clé de chaque fournisseur. Elle est rangée dans le trousseau du Mac, jamais affichée.",
+      "keysLater": "Plus tard",
+      "keysLaterNote": "Ifa fonctionnera en local en attendant.",
+      "downloadsTitle": "Téléchargements",
+      "downloadsHint": "Ils commencent quand vous continuez, et se poursuivent pendant la suite.",
+      "total": "{size} à télécharger · {free} libres",
+      "totalNoFree": "{size} à télécharger",
+      "nothing": "Rien à télécharger.",
+      "include": "Télécharger {name}",
+      "required": "Nécessaire",
+      "voicePack": "Voix d’Ifa",
+      "voicePackHint": "Écoute, reconnaissance de votre voix, transcription",
+      "voicePackLicense": "MIT et Apache 2.0",
+      "licenseUnknown": "Licence non indiquée",
+      "unavailable": "Ifa démarre encore. Cette étape s’affichera dans un instant."
+    }
   }
 }
