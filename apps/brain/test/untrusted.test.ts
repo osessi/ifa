@@ -314,14 +314,15 @@ describe('TurnTaint', () => {
     const db = openDb();
     expect(loadLocalOnlySources(db)).toEqual(['whatsapp', 'activity']);
     setSetting(db, 'privacy.local_only_sources', ['files', 'screen']);
-    expect(loadLocalOnlySources(db)).toEqual(['files', 'screen']);
+    expect(loadLocalOnlySources(db)).toEqual(['files', 'screen', 'activity']);
     const taint = new TurnTaint(loadLocalOnlySources(db));
     taint.absorb(filesSearch);
     expect(taint.localOnly).toBe(true);
     setSetting(db, 'privacy.local_only_sources', 'whatsapp');
     expect(loadLocalOnlySources(db)).toEqual(['whatsapp', 'activity']);
+    // Activity stays local-only whatever the setting says.
     setSetting(db, 'privacy.local_only_sources', []);
-    expect(loadLocalOnlySources(db)).toEqual([]);
+    expect(loadLocalOnlySources(db)).toEqual(['activity']);
     db.close();
   });
 });

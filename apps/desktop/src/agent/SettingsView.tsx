@@ -6,11 +6,12 @@ import { VoiceSettings } from '../voice/VoiceSettings';
 import { Credentials } from '../screen/Credentials';
 import { DeniedSites, MaxSteps } from '../screen/DeniedSites';
 import { PermissionsPanel } from '../screen/PermissionsPanel';
+import { MemorySettings } from '../memory/MemorySettings';
 import { ModelSettings } from './ModelSettings';
 import { shortcutFromKey, shortcutLabel } from './modelSettingsLogic';
 
-type Tab = 'models' | 'voice' | 'general' | 'screen' | 'security';
-const TABS: readonly Tab[] = ['models', 'voice', 'general', 'screen', 'security'];
+type Tab = 'models' | 'voice' | 'memory' | 'general' | 'screen' | 'security';
+const TABS: readonly Tab[] = ['models', 'voice', 'memory', 'general', 'screen', 'security'];
 const DEFAULT_SHORTCUT = 'CommandOrControl+Shift+Space';
 
 function ShortcutField() {
@@ -151,6 +152,7 @@ export function SettingsView() {
       <main className="prefs-body" role="tabpanel" id={`panel-${tab}`} aria-labelledby={`tab-${tab}`}>
         {tab === 'models' && <ModelSettings />}
         {tab === 'voice' && <VoiceSettings />}
+        {tab === 'memory' && <MemorySettings />}
         {tab === 'general' && (
           <>
             <ShortcutField />

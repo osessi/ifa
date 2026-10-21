@@ -93,6 +93,8 @@ export interface ScreenTask {
   signal: AbortSignal;
   /** The calling turn already holds local-only data: nothing goes to an online model. */
   localOnly?: boolean;
+  /** Conversation of the calling turn (given to the tools the task runs). */
+  conversationId?: string;
 }
 
 export type ScreenStatus = 'done' | 'failed' | 'interrupted' | 'step_limit' | 'unchanged' | 'timeout' | 'refused';
@@ -370,7 +372,14 @@ export async function runScreenTask(task: ScreenTask, deps: ScreenDeps): Promise
           // A brain-side stop (turn cancel, deadline) may land while the card is open.
           if (stopped()) return { kind: 'end', ...stoppedResult() };
           session.markActed();
-          await deps.appsOpen.run(input, { turnId: task.turnId, callId, signal: stop.signal });
+          await deps.appsOpen.run(input, {
+            turnId: task.turnId,
+            callId,
+            signal: stop.signal,
+            // The task acts on what the screen showed: untrusted content.
+            taint: { tainted: true, localOnly: task.localOnly ?? false },
+            conversationId: task.conversationId ?? '',
+          });
           return { kind: 'acted', changed: true, summary };
         }
         case 'use_credential': {

@@ -285,7 +285,7 @@ describe('screenLook', () => {
 describe('screen tools in a turn', () => {
   it('missing_trigger_fails_closed', async () => {
     const h = setup([step(click(1)), step({ kind: 'done', summary: 'ok' })], { ...SEARCH, start: 'safari' }, { approve: true });
-    const ctx = { turnId: 't1', callId: 'c1', signal: new AbortController().signal };
+    const ctx = { turnId: 't1', callId: 'c1', signal: new AbortController().signal, taint: { tainted: false, localOnly: false }, conversationId: 'conv' };
     expect(await computerUseTool(h.deps).run({ goal: 'cliquer' }, ctx)).toMatchObject({ status: 'done' });
     // No trigger known: treated as not started by the user, so the first action confirms.
     expect(h.events.filter((e) => e.kind === 'confirm')).toHaveLength(1);

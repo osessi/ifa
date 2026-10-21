@@ -1,5 +1,6 @@
 //! Cœur de bureau d'Ifa : lance et supervise le cerveau, relaie les réglages vers l'interface.
 
+pub mod activity;
 pub mod agent;
 pub mod approvals;
 pub mod brain;
@@ -9,6 +10,7 @@ pub mod custom_providers;
 pub mod denied_apps;
 pub mod denied_sites;
 pub mod endpoints;
+pub mod memory_cmd;
 pub mod modules_registry;
 pub mod oauth;
 pub mod protected;
@@ -133,6 +135,17 @@ async fn settings_set(
 /// `denied_apps_set`.
 const DENIED_APPS_KEY: &str = "legba.denied_apps";
 
+/// State the brain keeps in the settings table for itself (storage-pressure state, vector index
+/// model, storage history): never written by a window. A deny-list, as the settings window
+/// writes many keys.
+const BRAIN_INTERNAL_KEYS: [&str; 5] = [
+    "memory.pressure_state",
+    "memory.pressure_last",
+    "memory.vacuum_failed_at",
+    "memory.vec_model",
+    "memory.storage_history",
+];
+
 fn check_settings_key(key: &str) -> Result<(), String> {
     if key == DENIED_APPS_KEY {
         return Err("réglage réservé : utiliser denied_apps_set".into());
@@ -143,6 +156,17 @@ fn check_settings_key(key: &str) -> Result<(), String> {
     }
     if key == voice::PTT_SHORTCUT_KEY {
         return Err("réglage réservé : utiliser voice_set_ptt_shortcut".into());
+    }
+    // The tracker starts and stops with this setting.
+    if key == activity::ENABLED_KEY {
+        return Err("reserved setting: use activity_set_enabled".into());
+    }
+    // Turning the memory lock off asks the owner first.
+    if key == memory_cmd::VIEW_UNLOCK_KEY {
+        return Err("reserved setting: use memory_lock_set".into());
+    }
+    if BRAIN_INTERNAL_KEYS.contains(&key) {
+        return Err("reserved setting".into());
     }
     Ok(())
 }
@@ -735,6 +759,8 @@ pub fn run() {
         // enregistrement du greffon ; chaque raccourci (saisie, pousser-pour-parler) porte son
         // propre traitement. Les commandes JavaScript du greffon ne sont pas autorisées.
         .plugin(tauri_plugin_global_shortcut::Builder::new().build())
+        // Native save panel, used only by the core (no dialog permission is granted to a window).
+        .plugin(tauri_plugin_dialog::init())
         .setup(|app| {
             let handle = app.handle().clone();
             let data_dir = app.path().app_data_dir()?;
@@ -744,12 +770,15 @@ pub fn run() {
                 Arc::from(ifa_platform::default_hardware());
             let cmd = brain_command(&handle)?;
             let vault: Arc<dyn Vault> = Arc::new(KeyringVault::with_service(KEYCHAIN_SERVICE));
+            let biometric: Arc<dyn ifa_platform::BiometricUnlock> =
+                Arc::from(ifa_platform::default_biometric());
+            app.manage(Arc::new(memory_cmd::MemoryLock::new(biometric.clone())));
             // Liste des applications interdites chargée avant tout appel du cerveau.
             let core = Arc::new(
                 core_api::CoreApi::with_platform(
                     vault.clone(),
                     Arc::from(ifa_platform::default_system()),
-                    Arc::from(ifa_platform::default_biometric()),
+                    biometric,
                     hardware.clone(),
                 )
                 .with_denied_apps_file(data_dir.join(denied_apps::FILE_NAME))
@@ -767,6 +796,11 @@ pub fn run() {
                     .with_credentials_file(data_dir.join(credentials::FILE_NAME)),
                 ),
             );
+            app.manage(Arc::new(activity::Activity::new(
+                Arc::from(ifa_platform::default_activity()),
+                data_dir.join(activity::FILE_NAME),
+                activity::denied_from(core.clone()),
+            )));
             {
                 let handle = handle.clone();
                 // Charge utile relayée telle quelle (l'interface la valide).
@@ -798,6 +832,10 @@ pub fn run() {
                     // A brain that is not ready runs no turn: "Fa, stop" has nothing to cancel.
                     if !matches!(status, BrainStatus::Ready) {
                         turns.reset_turns();
+                    }
+                    // At every ready state: sessions queued while the brain was away are sent.
+                    if matches!(status, BrainStatus::Ready) {
+                        tauri::async_runtime::spawn(activity::sync_on_ready(handle.clone()));
                     }
                     // Une seule fois, au premier état prêt (pas à chaque redémarrage du cerveau).
                     if matches!(status, BrainStatus::Ready)
@@ -920,10 +958,37 @@ pub fn run() {
             voice_cmd::voice_retry_mic,
             voice_cmd::voice_set_ptt_shortcut,
             voice_cmd::voice_open_enroll,
-            voice_cmd::voice_open_mic_settings
+            voice_cmd::voice_open_mic_settings,
+            activity::activity_set_enabled,
+            activity::activity_filter_get,
+            activity::activity_filter_set,
+            memory_cmd::memory_open,
+            memory_cmd::memory_search,
+            memory_cmd::memory_list,
+            memory_cmd::memory_get,
+            memory_cmd::memory_update,
+            memory_cmd::memory_forget,
+            memory_cmd::memory_pin,
+            memory_cmd::memory_merges,
+            memory_cmd::memory_merge,
+            memory_cmd::memory_graph,
+            memory_cmd::memory_stats,
+            memory_cmd::memory_screen_time,
+            memory_cmd::memory_export,
+            memory_cmd::memory_lock_set
         ])
         // Fermer la fenêtre d'enrôlement l'annule (la voix repart avec l'ancienne empreinte).
         .on_window_event(|window, event| {
+            // Closing the memory window relocks the memory.
+            if window.label() == memory_cmd::MEMORY_LABEL && matches!(event, WindowEvent::Destroyed)
+            {
+                if let Some(lock) = window
+                    .app_handle()
+                    .try_state::<Arc<memory_cmd::MemoryLock>>()
+                {
+                    lock.clear();
+                }
+            }
             if window.label() == voice::ENROLL_WINDOW && matches!(event, WindowEvent::Destroyed) {
                 if let Some(hub) = window.app_handle().try_state::<VoiceHub>() {
                     hub.enroll_cancel();
@@ -969,7 +1034,15 @@ mod tests {
         assert!(check_settings_key(DENIED_APPS_KEY).is_err());
         assert!(check_settings_key(agent::TEXT_SHORTCUT_KEY).is_err());
         assert!(check_settings_key(voice::PTT_SHORTCUT_KEY).is_err());
+        assert!(check_settings_key(activity::ENABLED_KEY).is_err());
+        assert!(check_settings_key(memory_cmd::VIEW_UNLOCK_KEY).is_err());
+        assert!(check_settings_write("settings", memory_cmd::VIEW_UNLOCK_KEY).is_err());
+        for key in BRAIN_INTERNAL_KEYS {
+            assert!(check_settings_key(key).is_err(), "{key}");
+            assert!(check_settings_write("settings", key).is_err(), "{key}");
+        }
         assert!(check_settings_key("app.autostart").is_ok());
+        assert!(check_settings_key("memory.pressure.min_free_gb").is_ok());
     }
 
     #[test]
@@ -1098,7 +1171,13 @@ mod tests {
             (
                 "orb",
                 with(
-                    &[listen[0], listen[1], drag],
+                    &[
+                        listen[0],
+                        listen[1],
+                        drag,
+                        "core:menu:allow-new",
+                        "core:menu:allow-popup",
+                    ],
                     &[
                         "brain_status",
                         "settings_get",
@@ -1106,6 +1185,7 @@ mod tests {
                         "orb_place",
                         "orb_position",
                         "settings_open",
+                        "memory_open",
                     ],
                 ),
             ),
@@ -1178,6 +1258,33 @@ mod tests {
                         "voice_set_ptt_shortcut",
                         "voice_open_enroll",
                         "voice_open_mic_settings",
+                        "activity_set_enabled",
+                        "activity_filter_get",
+                        "activity_filter_set",
+                        "memory_open",
+                        "memory_stats",
+                        "memory_lock_set",
+                    ],
+                ),
+            ),
+            (
+                "memory",
+                with(
+                    &listen,
+                    &[
+                        "memory_open",
+                        "memory_search",
+                        "memory_list",
+                        "memory_get",
+                        "memory_update",
+                        "memory_forget",
+                        "memory_pin",
+                        "memory_merges",
+                        "memory_merge",
+                        "memory_graph",
+                        "memory_stats",
+                        "memory_screen_time",
+                        "memory_export",
                     ],
                 ),
             ),

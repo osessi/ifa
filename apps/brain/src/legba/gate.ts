@@ -20,6 +20,8 @@ export interface GateCall<I = unknown> {
   /** `schedule` / `event`: screen sessions not started by the user (step 4). */
   trigger: 'text' | 'voice' | 'shortcut' | 'schedule' | 'event';
   tainted: boolean;
+  /** The call's summary as the loop built it (with the conversation); default `spec.summarize(input)`. */
+  summary?: string;
 }
 
 export interface GateDeps {
@@ -83,6 +85,7 @@ export async function gate<I>(call: GateCall<I>, deps: GateDeps): Promise<GateRe
       trigger: call.trigger,
       tainted: call.tainted,
       input,
+      redactArgs: spec.redactArgs === true,
     });
 
   // Tour annulé (pendant la résolution des applications ou avant) : refus, sans rien demander.
@@ -101,6 +104,7 @@ export async function gate<I>(call: GateCall<I>, deps: GateDeps): Promise<GateRe
       trigger: call.trigger,
       tainted: call.tainted,
       input,
+      redactArgs: spec.redactArgs === true,
     });
   }
 
@@ -117,7 +121,7 @@ export async function gate<I>(call: GateCall<I>, deps: GateDeps): Promise<GateRe
         {
           turnId: call.turnId,
           tool: spec.name,
-          summary: spec.summarize(input),
+          summary: call.summary ?? spec.summarize(input),
           risk,
           untrusted: call.tainted,
           ...(action ? { action } : {}),

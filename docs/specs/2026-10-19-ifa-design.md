@@ -203,7 +203,7 @@ Ifa uses the computer like a human, in **any application or browser**, with no e
 - **Policy engine**: every tool call goes through Legba before it runs.
   - **Read**: free, within the limits of the allowed access.
   - **Local write, external action** (sending an email or a message, publishing, modifying a file): confirmation by voice ("oui" — "yes", verified by the voiceprint) or by a click on the bubble **[Decided]**.
-  - **Irreversible or financial** (payment, permanent deletion, transfer): Touch ID, Windows Hello or password required **[Decided]**.
+  - **Irreversible or financial** (payment, permanent deletion, transfer): Touch ID, Windows Hello or password required **[Decided]**. Exception for Ifa's own memory: "Fa, oublie ça" is confirmed by voice ("oui") or by a click, then can be undone for 10 minutes before the real deletion; biometrics are required to open the memory view and to export it **[Decided]**.
   - Thresholds and lists can be changed by the user, but the "financial" level can never pass without biometrics.
 - **Access**: allow list and deny list per app and per site. A forbidden app or site is invisible to the agent: no reading, no capture, nothing in memory.
 - **Prompt injection**:
@@ -212,7 +212,7 @@ Ifa uses the computer like a human, in **any application or browser**, with no e
   - heuristic and model-based detection flags suspicious instructions to the user;
   - secrets are never exposed to the model.
 - **Log**: every action is recorded (who, what, why, trigger, result), hash-chained, viewable in the interface. An "annuler" ("undo") button is offered when the action is reversible (moved file, draft…).
-- **Encryption**: the database is encrypted (SQLCipher), so is the voiceprint, and secrets stay in the system vault. The memory view and the log require a biometric unlock (adjustable).
+- **Encryption**: the database is encrypted (SQLCipher), so is the voiceprint, and secrets stay in the system vault. The memory view, the memory export and the log require a biometric unlock (adjustable, except the export).
 - **Data routing**: before any call to the online model, the brain checks the source of every piece of content included. Content from a "local only" source never goes online: the task is done locally, or the content is removed.
 - **Privacy**: no telemetry by default. The only data that leaves are the requests sent to the AI provider the user chose. An indicator shows when a request goes online.
 
@@ -223,16 +223,18 @@ Ifa uses the computer like a human, in **any application or browser**, with no e
   - content processed for the user (recaps, summaries);
   - "mémorise ça" ("remember this") requests and requested captures;
   - activity tracking.
-- **Activity tracking**: app name and window or page title, with duration **[Decided]**. The URL is not captured (window title only). Forbidden apps and sites are excluded. A "never tracked" list is prefilled (password managers, banks, private browsing).
+- **Activity tracking**: app name and window or page title, with duration, on by default and local only **[Decided]**. The URL is not captured (window title only). For browsers, only the app name is stored: a browser window title is never stored (private windows included) **[Decided]**. Forbidden apps and sites are excluded. A "never tracked" list is prefilled (password managers, banks, private browsing).
 - **Pipeline**:
   1. Raw dated episode.
   2. Background extraction (online model if available, otherwise local): entities, dated facts, links.
   3. Merging duplicates ("JC" = "Jean-Christophe Dupont"), asking for confirmation when in doubt.
   4. Embeddings, with a local multilingual embedding model **[For the builder: choice of model]**.
 - **Summaries**: every evening, a summary of the day (activity, conversations, tasks, new facts). Every week, a summary of the week. These summaries become nodes in the graph.
+- **Automatic recall**: the 3 to 5 most relevant memories are added to every request, as data, within a token budget, and only when the routing allows them (a local-only memory never goes to an online model) **[Decided]**.
 - **Recall**: hybrid search (meaning + exact words + graph traversal + date filter), then ranking. "Il y a deux jours" ("two days ago"), "la semaine dernière" ("last week") or "quand j'ai parlé de X" ("when I talked about X") are resolved into date ranges.
 - **Memory levels**: episodic (moments), semantic (facts), procedural (preferences, rules, ways of doing things).
-- **Forgetting**: the importance of memories decays over time. "Fa, oublie ça" ("Fa, forget that") performs a real deletion (episode, derived facts, vectors). The user can also edit or delete from the graph.
+- **Forgetting**: the importance of memories decays over time (it lowers their ranking; the raw text is kept by default, and lightening old unimportant memories is an opt-in setting, with the storage growth shown) **[Decided]**. "Fa, oublie ça" ("Fa, forget that") performs a real deletion (episode, derived facts, vectors), confirmed by voice or click and undoable for 10 minutes **[Decided]**. The user can also edit or delete from the graph.
+- **Storage pressure** (owner decision): nothing is condensed by default. Under 5 GB of free disk, Ifa only notifies the owner (voice and panel, at most once a day). Old unpinned episodes are condensed only under 1 GB free, and only at least 1 hour after the first notice; it stops once space is back, or Ifa says it is stuck and stops writing new raw episodes **[Decided]**.
 
 ## 11. Everyday behaviours
 

@@ -6,6 +6,8 @@ import { getSetting } from '../settings/store.js';
 import { appsOpenTool } from './apps.js';
 import { filesMoveTool, filesOpenTool, filesRevealTool, filesSearchTool, filesTrashTool } from './files.js';
 import { mediaControlTool, musicPlayTool } from './media.js';
+import { memoryTools } from './memory.js';
+import { screenTimeTool } from './screenTime.js';
 import { timeNowTool } from './time.js';
 import { ToolError, type SettingsReader, type ToolDeps, type ToolSpec } from './types.js';
 import { volumeTool } from './volume.js';
@@ -35,8 +37,33 @@ export interface ToolRegistry {
 export const TOOL_NAME_RE = /^[a-z][a-z0-9_]{0,63}$/;
 
 /**
- * Outils de l'étape 3, plus `computer_use` et `screen_look` avec `screen`. Aucun n'atteint l'OS
- * ni le réseau autrement que par `deps`.
+ * Names of every tool, known without building the registry (memory extraction looks for them).
+ * Includes the screen loop's internal `screen_credential`.
+ */
+export const TOOL_NAMES: readonly string[] = [
+  'apps_open',
+  'computer_use',
+  'files_move',
+  'files_open',
+  'files_reveal',
+  'files_search',
+  'files_trash',
+  'media_control',
+  'memory_forget',
+  'memory_remember',
+  'memory_search',
+  'music_play',
+  'screen_credential',
+  'screen_look',
+  'screen_time',
+  'system_volume',
+  'time_now',
+  'weather_get',
+];
+
+/**
+ * Outils de l'étape 3, plus `computer_use` et `screen_look` avec `screen`, et ceux de la mémoire si
+ * `deps.memory`. Aucun n'atteint l'OS ni le réseau autrement que par `deps`.
  */
 export function createRegistry(deps: ToolDeps, screen?: ScreenToolDeps): ToolRegistry {
   let names: string[] = [];
@@ -53,11 +80,13 @@ export function createRegistry(deps: ToolDeps, screen?: ScreenToolDeps): ToolReg
     volumeTool(deps),
     mediaControlTool(deps),
     musicPlayTool(deps),
+    ...(deps.memory ? [...memoryTools(deps, deps.memory), screenTimeTool(deps, deps.memory)] : []),
   ].sort((a, b) => (a.name < b.name ? -1 : a.name > b.name ? 1 : 0));
   const byName = new Map<string, AnyToolSpec>();
   for (const tool of tools) {
     if (!TOOL_NAME_RE.test(tool.name)) throw new Error(`nom d'outil invalide : ${tool.name}`);
     if (byName.has(tool.name)) throw new Error(`outil en double : ${tool.name}`);
+    if (!TOOL_NAMES.includes(tool.name)) throw new Error(`tool missing from TOOL_NAMES: ${tool.name}`);
     byName.set(tool.name, tool);
   }
   names = tools.map((t) => t.name);
