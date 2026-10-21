@@ -155,7 +155,7 @@ export class FakeAutomations implements AutomationApi {
   }
 
   createAutomation(a: Parameters<AutomationApi['createAutomation']>[0]): AutomationRow {
-    const row: AutomationRow = { id: `a${++this.n}`, ...a, tz: 'UTC', state: 'active', nextRunAt: null, createdAt: this.now(), updatedAt: this.now(), sends: null, deletedAt: null };
+    const row: AutomationRow = { id: `a${++this.n}`, ...a, on: null, tz: 'UTC', state: 'active', nextRunAt: null, createdAt: this.now(), updatedAt: this.now(), sends: null, deletedAt: null };
     this.rows.set(row.id, row);
     return row;
   }

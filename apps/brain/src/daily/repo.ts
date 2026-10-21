@@ -1,5 +1,5 @@
 import { randomUUID } from 'node:crypto';
-import { automationScheduleSchema, recurrenceSchema, type AutomationRunStatus, type AutomationSchedule, type Recap, type ReminderChannel, type ReminderState } from '@ifa/protocol';
+import { automationScheduleSchema, eventConditionSchema, recurrenceSchema, type AutomationRunStatus, type AutomationSchedule, type EventCondition, type Recap, type ReminderChannel, type ReminderState } from '@ifa/protocol';
 import { appendAudit } from '../audit/log.js';
 import type { Db } from '../db/open.js';
 import { log } from '../log.js';
@@ -528,7 +528,9 @@ export interface AutomationRow {
   title: string;
   /** The owner's own words, verbatim (cleaned to one line). */
   instruction: string;
-  schedule: AutomationSchedule;
+  /** Exactly one of `schedule` and `on` (an event automation). */
+  schedule: AutomationSchedule | null;
+  on: EventCondition | null;
   tz: string;
   state: 'active' | 'paused';
   nextRunAt: number | null;
@@ -554,6 +556,7 @@ interface AutomationDbRow {
   turn_id: string | null;
   sends_json: string | null;
   deleted_at: number | null;
+  on_json: string | null;
 }
 
 /** Throws on a corrupt row (`automationRows` skips it). */
@@ -561,11 +564,15 @@ const toAutomation = (r: AutomationDbRow): AutomationRow => ({
   id: r.id,
   title: r.title,
   instruction: r.instruction,
-  schedule: automationScheduleSchema.parse({
-    times: JSON.parse(r.times_json),
-    date: r.date,
-    repeat: r.recurrence_json === null ? null : JSON.parse(r.recurrence_json),
-  }),
+  schedule:
+    r.on_json !== null
+      ? null
+      : automationScheduleSchema.parse({
+          times: JSON.parse(r.times_json),
+          date: r.date,
+          repeat: r.recurrence_json === null ? null : JSON.parse(r.recurrence_json),
+        }),
+  on: r.on_json === null ? null : eventConditionSchema.parse(JSON.parse(r.on_json)),
   tz: r.tz,
   state: r.state === 'paused' ? 'paused' : 'active',
   nextRunAt: r.next_run_at,
@@ -591,13 +598,13 @@ function automationRows(rows: AutomationDbRow[]): AutomationRow[] {
 export function insertAutomation(db: Db, a: AutomationRow): void {
   db.raw
     .prepare(
-      `INSERT INTO automations (id, title, instruction, times_json, date, recurrence_json, tz, state, next_run_at, created_at, updated_at, turn_id, sends_json, deleted_at)
-       VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)`,
+      `INSERT INTO automations (id, title, instruction, times_json, date, recurrence_json, tz, state, next_run_at, created_at, updated_at, turn_id, sends_json, deleted_at, on_json)
+       VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)`,
     )
     .run(
-      a.id, cleanText(a.title), cleanText(a.instruction), JSON.stringify(a.schedule.times), a.schedule.date,
-      a.schedule.repeat ? JSON.stringify(a.schedule.repeat) : null, a.tz, a.state, a.nextRunAt, a.createdAt, a.updatedAt,
-      a.turnId, a.sends ? JSON.stringify(a.sends) : null, a.deletedAt,
+      a.id, cleanText(a.title), cleanText(a.instruction), JSON.stringify(a.schedule?.times ?? []), a.schedule?.date ?? null,
+      a.schedule?.repeat ? JSON.stringify(a.schedule.repeat) : null, a.tz, a.state, a.nextRunAt, a.createdAt, a.updatedAt,
+      a.turnId, a.sends ? JSON.stringify(a.sends) : null, a.deletedAt, a.on ? JSON.stringify(a.on) : null,
     );
 }
 

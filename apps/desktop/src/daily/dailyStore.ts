@@ -131,7 +131,8 @@ export type AutomationAction = 'pause' | 'resume' | 'delete' | 'run_now';
 /** What a panel row shows (plain text only) and the buttons it offers. */
 export function automationRow(a: Automation): { when: string; state: string; last: string | null; sends: string | null; actions: AutomationAction[] } {
   return {
-    when: automationWhen(a.schedule),
+    // shortcut: an event automation shows no wording until the event-trigger task adds its condition text.
+    when: a.schedule ? automationWhen(a.schedule) : '',
     state: A.state[a.state],
     last: a.lastRun ? fmt(A.last, { status: A.status[a.lastRun.status], time: time.format(a.lastRun.at) }) : null,
     sends: a.sends ? fmt(A.sends, { recipient: a.sends.recipient, app: a.sends.app }) : null,

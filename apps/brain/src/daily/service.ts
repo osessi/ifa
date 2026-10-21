@@ -84,6 +84,7 @@ export const toAutomation = (a: repo.AutomationRow, lastRun: Automation['lastRun
   title: a.title,
   instruction: a.instruction,
   schedule: a.schedule,
+  on: a.on,
   state: a.state,
   nextRunAt: a.state === 'active' ? a.nextRunAt : null,
   lastRun,
@@ -463,6 +464,7 @@ export class DailyService implements DailyApi, AutomationApi {
       title,
       instruction,
       schedule: a.schedule,
+      on: null,
       tz,
       state: 'active',
       nextRunAt: null,
@@ -479,7 +481,7 @@ export class DailyService implements DailyApi, AutomationApi {
       appendAudit(db, {
         actor: 'user',
         action: 'automation.created',
-        payload: { id: row.id, times: row.schedule.times.length, repeat: row.schedule.repeat?.freq ?? null, sends: false },
+        payload: { id: row.id, times: a.schedule.times.length, repeat: a.schedule.repeat?.freq ?? null, sends: false },
       });
     })();
     this.scheduler.reconcile();

@@ -25,6 +25,8 @@ const cut = (s: string, max: number) => Array.from(s).slice(0, max).join('');
 
 /** « tous les jours à 18:00 » of a stored automation. */
 export function scheduleFr(a: Pick<AutomationRow, 'schedule' | 'createdAt'>, tz: string): string {
+  // shortcut: an event automation has no wording yet, until the event-trigger task adds conditionFr(on).
+  if (a.schedule === null) return '';
   return AUTOMATION_WHEN_FR(a.schedule, a.schedule.date ?? epochToLocal(a.createdAt, tz).slice(0, 10));
 }
 

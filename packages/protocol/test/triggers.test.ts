@@ -3,6 +3,7 @@ import {
   agentEventSchema,
   coreMethods,
   eventConditionSchema,
+  automationSchema,
   exactlyOneAutomationTrigger,
   methods,
   notifications,
@@ -175,6 +176,16 @@ describe('triggers', () => {
     expect(exactlyOneAutomationTrigger({ schedule: null, on })).toBe(true);
     expect(exactlyOneAutomationTrigger({ schedule, on })).toBe(false);
     expect(exactlyOneAutomationTrigger({ schedule: null, on: null })).toBe(false);
+  });
+
+  it('automation_view_has_exactly_one_of_schedule_and_on', () => {
+    const base = { id: 'a1', title: 't', instruction: 'i', state: 'active', nextRunAt: null, lastRun: null, sends: null };
+    const schedule = { times: ['08:00'], date: null, repeat: { freq: 'daily', interval: 1 } };
+    const on = { kind: 'power', state: 'wake' };
+    expect(automationSchema.safeParse({ ...base, schedule, on: null }).success).toBe(true);
+    expect(automationSchema.safeParse({ ...base, schedule: null, on }).success).toBe(true);
+    expect(automationSchema.safeParse({ ...base, schedule, on }).success).toBe(false);
+    expect(automationSchema.safeParse({ ...base, schedule: null, on: null }).success).toBe(false);
   });
 
   it('core_requests_and_notifications', () => {
