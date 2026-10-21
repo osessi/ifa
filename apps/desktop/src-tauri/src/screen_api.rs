@@ -176,6 +176,22 @@ struct Interruption {
     turns: VecDeque<String>,
     /// Last interrupted session (its calls answer `-32035`).
     session: Option<String>,
+    /// Interruptions so far: a session being built when one happens is not installed.
+    count: u64,
+}
+
+impl Interruption {
+    /// Records an interruption at owner epoch `epoch`, of `turn` when known.
+    fn record(&mut self, epoch: u64, turn: Option<&str>) {
+        self.epoch = Some(epoch);
+        self.count += 1;
+        if let Some(turn) = turn {
+            if self.turns.len() == INTERRUPTED_TURNS_KEPT {
+                self.turns.pop_front();
+            }
+            self.turns.push_back(turn.to_string());
+        }
+    }
 }
 
 /// Interrupted turns remembered.
@@ -246,11 +262,7 @@ impl Shared {
         c.cancel.cancel();
         {
             let mut i = lock(&self.interruption);
-            i.epoch = Some(self.owner_epoch.load(Ordering::SeqCst));
-            if i.turns.len() == INTERRUPTED_TURNS_KEPT {
-                i.turns.pop_front();
-            }
-            i.turns.push_back(c.turn_id.clone());
+            i.record(self.owner_epoch.load(Ordering::SeqCst), Some(&c.turn_id));
             i.session = Some(c.id.clone());
         }
         match self.notifier.get() {
@@ -447,8 +459,12 @@ impl ScreenApi {
         Ok(rules)
     }
 
-    /// The bubble's Stop, « Fa, stop », agent cancel: interrupts the running session.
-    pub fn stop(&self) {
+    /// The bubble's Stop, « Fa, stop », agent cancel (`turn`: the cancelled turn, when
+    /// known): always recorded, even with no session yet (one being started is refused),
+    /// then the running session is interrupted.
+    pub fn stop(&self, turn: Option<&str>) {
+        lock(&self.shared.interruption)
+            .record(self.shared.owner_epoch.load(Ordering::SeqCst), turn);
         let id = lock(&self.shared.current).as_ref().map(|c| c.id.clone());
         if let Some(id) = id {
             self.shared.interrupt(&id, "user_stop", false);
@@ -516,17 +532,25 @@ impl ScreenApi {
         .map_err(|_| InboundError::internal())?
     }
 
-    /// `screen.*` requests of the brain. `denied_apps`: the core's list right now.
+    /// `screen.*` requests of the brain. `denied_apps`: the core's list; `running_turn`: the
+    /// agent's running turn, the only one that may start a session.
     pub async fn request(
         &self,
         method: &str,
         params: Value,
-        denied_apps: &DeniedApps,
+        denied_apps: &RwLock<DeniedApps>,
+        running_turn: Option<String>,
         approvals: &Approvals,
     ) -> Result<Value, InboundError> {
+        let apps = || {
+            denied_apps
+                .read()
+                .unwrap_or_else(|e| e.into_inner())
+                .clone()
+        };
         match method {
             "screen.permissions" => Ok(json!(self.permissions.status())),
-            "screen.session.start" => self.start(params, denied_apps).await,
+            "screen.session.start" => self.start(params, apps, running_turn).await,
             "screen.session.end" => {
                 #[derive(Deserialize)]
                 #[serde(rename_all = "camelCase", deny_unknown_fields)]
@@ -537,31 +561,40 @@ impl ScreenApi {
                 self.shared.end(Some(&session_id));
                 Ok(json!({ "ok": true }))
             }
-            "screen.observe" => self.observe(params, denied_apps).await,
+            "screen.observe" => self.observe(params, &apps()).await,
             "screen.classify" => self.classify(params).await,
             "screen.act" => self.act(params, approvals).await,
             _ => Err(InboundError::method_not_found()),
         }
     }
 
-    async fn start(&self, params: Value, denied_apps: &DeniedApps) -> Result<Value, InboundError> {
+    async fn start(
+        &self,
+        params: Value,
+        denied_apps: impl FnOnce() -> DeniedApps,
+        running_turn: Option<String>,
+    ) -> Result<Value, InboundError> {
         #[derive(Deserialize)]
         #[serde(rename_all = "camelCase", deny_unknown_fields)]
         struct P {
             turn_id: String,
         }
         let P { turn_id } = parse(params)?;
-        // Read first: rules changed after this point refuse the session below.
+        // Read first: rules changed or a Stop after this point refuse the session below.
         let gen = self.shared.rules_gen.load(Ordering::SeqCst);
-        {
+        let interrupts = {
             let i = lock(&self.shared.interruption);
             let epoch = self.shared.owner_epoch.load(Ordering::SeqCst);
             if i.turns.contains(&turn_id) || i.epoch == Some(epoch) {
                 return Err(screen_error(ScreenError::Interrupted));
             }
-        }
+            i.count
+        };
         let backends = (self.factory)().map_err(screen_error)?;
-        let rules = self.rules(denied_apps)?;
+        if running_turn.as_deref() != Some(turn_id.as_str()) {
+            return Err(stale("tour de l'agent inconnu ou terminé"));
+        }
+        let rules = self.rules(&denied_apps())?;
         // One session at a time: a new one ends the previous one.
         self.end_current();
         let id = random_id();
@@ -579,6 +612,9 @@ impl ScreenApi {
             let mut slot = lock(&shared.slot);
             if shared.rules_gen.load(Ordering::SeqCst) != gen {
                 return Err(stale("règles de confidentialité modifiées"));
+            }
+            if lock(&shared.interruption).count != interrupts {
+                return Err(screen_error(ScreenError::Interrupted));
             }
             // A session started concurrently is ended too.
             *slot = None;
@@ -1130,6 +1166,11 @@ mod tests {
         }
 
         async fn start_turn(&self, turn: &str) -> Result<String, InboundError> {
+            // The agent runs this turn.
+            self.api.notify(
+                "agent.event",
+                json!({ "kind": "state", "state": "acting", "turnId": turn }),
+            );
             let r = self
                 .call("screen.session.start", json!({ "turnId": turn }))
                 .await?;
@@ -1558,10 +1599,7 @@ mod tests {
             (dir.join("apps.json"), sites)
         });
         assert_eq!(h.api.screen().denied_sites(), None);
-        let err = h
-            .call("screen.session.start", json!({ "turnId": "t1" }))
-            .await
-            .unwrap_err();
+        let err = h.start_turn("t1").await.unwrap_err();
         assert_eq!(err.code, SCREEN_PRIVACY);
         assert_eq!(err.data, Some(json!({ "reason": "rulesUnavailable" })));
         assert!(!h.screen.watch.is_watching());
@@ -1573,10 +1611,7 @@ mod tests {
             std::fs::write(&apps, "{").unwrap();
             (apps, dir.join("sites.json"))
         });
-        let err = h
-            .call("screen.session.start", json!({ "turnId": "t1" }))
-            .await
-            .unwrap_err();
+        let err = h.start_turn("t1").await.unwrap_err();
         assert_eq!(err.code, SCREEN_PRIVACY);
         assert!(!h.screen.watch.is_watching());
 
@@ -1650,8 +1685,8 @@ mod tests {
         // The bubble's Stop: same notification, reason `user_stop`, once.
         h.api.screen().owner_request();
         let session = h.start_turn("t2").await.unwrap();
-        h.api.screen().stop();
-        h.api.screen().stop();
+        h.api.screen().stop(None);
+        h.api.screen().stop(None);
         let sent = h.brain.lock().unwrap().clone();
         assert_eq!(sent.len(), 2);
         assert_eq!(
@@ -1665,7 +1700,7 @@ mod tests {
     async fn no_restart_after_interrupt_until_the_owner_asks() {
         let h = harness();
         h.start().await;
-        h.api.screen().stop();
+        h.api.screen().stop(None);
         // The same turn, or a turn id the brain makes up: refused.
         for turn in ["t1", "t-fabricated"] {
             assert_eq!(
@@ -1693,6 +1728,45 @@ mod tests {
         assert!(!h.screen.watch.is_watching());
         *h.hook.lock().unwrap() = None;
         h.start().await;
+    }
+
+    #[tokio::test]
+    async fn stop_during_start_always_wins() {
+        let h = harness();
+        let screen = h.api.screen().clone();
+        *h.hook.lock().unwrap() = Some(Box::new(move || screen.stop(None)));
+        assert_eq!(
+            h.start_turn("t1").await.unwrap_err().code,
+            SCREEN_INTERRUPTED
+        );
+        assert!(!h.screen.watch.is_watching());
+        assert!(lock(&h.api.screen().shared.slot).is_none());
+        assert!(lock(&h.api.screen().shared.current).is_none());
+    }
+
+    #[tokio::test]
+    async fn start_needs_the_running_turn() {
+        let h = harness();
+        let session = h.start().await;
+        // Another turn id than the running one (`t1`): refused.
+        let err = h
+            .call("screen.session.start", json!({ "turnId": "t-other" }))
+            .await
+            .unwrap_err();
+        assert_eq!(err.code, SCREEN_STALE);
+        h.observe(&session).await;
+    }
+
+    #[tokio::test]
+    async fn stop_with_a_turn_refuses_it_later() {
+        let h = harness();
+        h.api.screen().stop(Some("t9"));
+        h.api.screen().owner_request();
+        assert_eq!(
+            h.start_turn("t9").await.unwrap_err().code,
+            SCREEN_INTERRUPTED
+        );
+        h.start_turn("t10").await.unwrap();
     }
 
     #[tokio::test]
@@ -1810,7 +1884,7 @@ mod tests {
             .unwrap_err();
         assert_eq!(err.code, SCREEN_STALE);
         // Explicit end is idempotent.
-        let s = h.start().await;
+        let s = h.start_turn("t3").await.unwrap();
         let ok = json!({ "ok": true });
         assert_eq!(
             h.call("screen.session.end", json!({ "sessionId": s }))
@@ -1852,10 +1926,7 @@ mod tests {
         h.screen
             .permissions
             .set(Permission::Accessibility, PermissionState::Denied);
-        let err = h
-            .call("screen.session.start", json!({ "turnId": "t2" }))
-            .await
-            .unwrap_err();
+        let err = h.start_turn("t2").await.unwrap_err();
         assert_eq!(err.code, SCREEN_PERMISSION_MISSING);
         assert_eq!(err.data, Some(json!({ "permission": "accessibility" })));
         // No machine control on an unsupported system.

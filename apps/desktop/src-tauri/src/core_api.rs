@@ -1097,12 +1097,15 @@ impl InboundHandler for CoreApi {
             }
             m if m.starts_with("system.") => self.system_call(m, params).await,
             m if m.starts_with("screen.") => {
-                let apps = self
-                    .denied_apps
-                    .read()
-                    .unwrap_or_else(|e| e.into_inner())
-                    .clone();
-                self.screen.request(m, params, &apps, &self.approvals).await
+                self.screen
+                    .request(
+                        m,
+                        params,
+                        &self.denied_apps,
+                        self.running_turn(),
+                        &self.approvals,
+                    )
+                    .await
             }
             _ => Err(InboundError::method_not_found()),
         }

@@ -502,7 +502,7 @@ fn screen_stop(
     core: State<'_, Arc<core_api::CoreApi>>,
 ) -> Result<(), String> {
     check_screen_stop_window(window.label())?;
-    core.screen().stop();
+    core.screen().stop(None);
     Ok(())
 }
 

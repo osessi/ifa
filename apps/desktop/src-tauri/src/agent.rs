@@ -128,7 +128,7 @@ pub async fn cancel_turn(
     supervisor: &Supervisor,
     turn_id: &str,
 ) -> Result<(), String> {
-    core.screen().stop();
+    core.screen().stop(Some(turn_id));
     call(supervisor, "agent.cancel", json!({ "turnId": turn_id }))
         .await
         .map(|_| ())
@@ -137,8 +137,9 @@ pub async fn cancel_turn(
 /// "Fa, stop": cancels the running turn, if any. Returns true when a cancellation was sent to
 /// the brain. The screen session stops first, whatever the brain does.
 pub async fn cancel_running_turn(core: &CoreApi, supervisor: &Supervisor) -> Result<bool, String> {
-    core.screen().stop();
-    let Some(turn_id) = core.running_turn() else {
+    let running = core.running_turn();
+    core.screen().stop(running.as_deref());
+    let Some(turn_id) = running else {
         return Ok(false);
     };
     call(supervisor, "agent.cancel", json!({ "turnId": turn_id })).await?;
