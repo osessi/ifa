@@ -88,6 +88,7 @@ export function brainHarness(tmp: () => string) {
   afterEach(async () => {
     vi.useRealTimers();
     for (const b of opened.splice(0)) {
+      b.ctx.daily?.close();
       await b.ctx.agent?.close();
       b.ctx.db?.close();
     }
@@ -128,6 +129,7 @@ export function brainHarness(tmp: () => string) {
       'system.trash': (p) => ({ trashedPath: `/corbeille/${String(p.path).split('/').pop()}`, undoToken: 'jeton-annulation' }),
       'system.move': () => ({ ok: true }),
       'hardware.probe': () => HARDWARE,
+      'system.quiet': () => ({ cameraInUse: false, fullscreen: false, recordingApp: null, micInUseByOther: false }),
       ...opts.core,
     };
     const pending = new Map<number, (msg: any) => void>();

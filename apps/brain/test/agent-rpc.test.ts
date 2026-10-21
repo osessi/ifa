@@ -459,6 +459,7 @@ describe('agent RPC', () => {
       expect(ctx.agent).not.toBeNull();
     } finally {
       stderr.mockRestore();
+      ctx.daily?.close();
       await ctx.agent?.close();
       ctx.db?.close();
     }

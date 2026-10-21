@@ -2,6 +2,8 @@ import { randomUUID } from 'node:crypto';
 import { type AgentEventMessage, type HardwareInfo, type ModelsStatus } from '@ifa/protocol';
 import { appendAudit } from '../audit/log.js';
 import type { Db } from '../db/open.js';
+import type { JobHandle } from '../daily/feed.js';
+import type { DailyService } from '../daily/service.js';
 import { ConfirmBroker } from '../legba/confirm.js';
 import { speak as speakAloud, speakTemplate, speakable } from '../legba/speech.js';
 import { log } from '../log.js';
@@ -16,7 +18,7 @@ import { ModelError, type ModelClient, type Role } from '../models/types.js';
 import { capReached } from '../models/usage.js';
 import type { RpcServer } from '../rpc/server.js';
 import { createRegistry, settingsFromDb, type ToolRegistry } from '../tools/registry.js';
-import type { SettingsReader } from '../tools/types.js';
+import type { SettingsReader, ToolDeps } from '../tools/types.js';
 import type { Trigger } from './conversation.js';
 import { UndoStore, runTurn, type LoopDeps, type TurnResult } from './loop.js';
 import { AGENT_ERRORS_FR, AGENT_VOICE_ERRORS_FR } from './prompts.fr.js';
@@ -71,7 +73,12 @@ export interface AgentServiceOptions {
   timeZone?: string;
   /** Dossier personnel des chemins interdits de Legba ; défaut `os.homedir()`. */
   home?: string;
+  /** Reminders and tasks for the tools; each turn shows as a job and its tool calls in the action feed. */
+  daily?: Pick<DailyService, 'jobs' | 'feed'> & NonNullable<ToolDeps['daily']>;
 }
+
+/** Characters of the request shown as the job label (memory only). */
+const JOB_LABEL_CHARS = 60;
 
 export interface AskParams {
   text: string;
@@ -89,6 +96,7 @@ interface RunningTurn {
   settled: Promise<void>;
   /** Suspicious external content entered the turn: its reply is never read aloud verbatim. */
   suspicious: boolean;
+  job: JobHandle | null;
 }
 
 /**
@@ -156,6 +164,7 @@ export class AgentService {
       now: this.now,
       ...(opts.timeZone ? { timeZone: opts.timeZone } : {}),
       ...(opts.home ? { home: opts.home } : {}),
+      ...(opts.daily ? { daily: opts.daily } : {}),
     });
   }
 
@@ -180,7 +189,8 @@ export class AgentService {
     this.current?.controller.abort();
     const controller = new AbortController();
     const previous = this.tail;
-    const turn: RunningTurn = { turnId, controller, settled: Promise.resolve(), suspicious: false };
+    const job = this.opts.daily?.jobs.start('agent_turn', Array.from(p.text.trim()).slice(0, JOB_LABEL_CHARS).join('')) ?? null;
+    const turn: RunningTurn = { turnId, controller, settled: Promise.resolve(), suspicious: false, job };
     const announced = new Promise<void>((r) =>
       setImmediate(() => {
         if (!controller.signal.aborted) this.emit({ kind: 'state', turnId, state: 'routing', trigger: p.trigger });
@@ -192,6 +202,7 @@ export class AgentService {
       .then(() => this.run(turn, p))
       .catch((e: unknown) => log.error('tour de l’agent', e instanceof Error ? e.name : 'erreur'))
       .finally(() => {
+        job?.end();
         if (this.current === turn) this.current = null;
       });
     this.current = turn;
@@ -333,10 +344,23 @@ export class AgentService {
 
   private emit(ev: AgentEventMessage): void {
     this.opts.server.notify('agent.event', ev);
+    this.track(ev);
     // An error is spoken whenever the answer would be; a cancellation never is.
     if (ev.kind === 'error' && ev.code !== 'cancelled' && this.replyChannels().speak) {
       speakAloud(this.opts.server, speakTemplate(AGENT_VOICE_ERRORS_FR[ev.code]).text);
     }
+  }
+
+  /** The panel: a turn waiting for a click shows as waiting; every finished tool call joins the action feed. */
+  private track(ev: AgentEventMessage): void {
+    const daily = this.opts.daily;
+    if (!daily) return;
+    if (ev.kind === 'tool' && ev.status !== 'running') {
+      daily.feed.record({ at: this.now().getTime(), tool: ev.tool, summary: ev.summary ?? '', status: ev.status });
+    }
+    const job = this.current?.turnId === ev.turnId ? this.current.job : null;
+    if (ev.kind === 'confirm') job?.update('waiting');
+    if (ev.kind === 'confirm_closed') job?.update('running');
   }
 
   private async run(turn: RunningTurn, p: AskParams): Promise<void> {

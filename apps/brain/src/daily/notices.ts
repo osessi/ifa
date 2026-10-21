@@ -127,7 +127,7 @@ const titleSpeakable = (t: string, unsafe: boolean) =>
   !unsafe && t.length <= SPOKEN_TITLE_MAX && detectSuspicious(t).length === 0;
 const cut = (s: string, max: number) => Array.from(s).slice(0, max).join('');
 /** `prefix:id`, or `prefix:` and a hash of the id when that would not fit the protocol's 64 characters. */
-const cardId = (prefix: string, id: string) =>
+export const cardId = (prefix: string, id: string) =>
   prefix.length + id.length <= CARD_ID_MAX ? prefix + id : prefix + createHash('sha256').update(id).digest('hex').slice(0, 40);
 
 /**
@@ -214,6 +214,12 @@ export class Deliverer {
   dnd(until: number | null): void {
     this.dndUntil = until !== null && until > this.deps.now() ? until : null;
     this.emitDnd();
+  }
+
+  /** Manual do-not-disturb (null once expired) and the quiet moment, as the panel shows them. */
+  dndState(): DndState {
+    const until = this.dndUntil !== null && this.dndUntil > this.deps.now() ? this.dndUntil : null;
+    return { until, auto: this.auto };
   }
 
   /** Re-sends the do-not-disturb state (`{until, auto}`), e.g. to a core that just (re)started. */

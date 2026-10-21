@@ -1,0 +1,304 @@
+import { randomUUID } from 'node:crypto';
+import type { DailyEvent, DailyTask, PanelSnapshot, Reminder } from '@ifa/protocol';
+import { appendAudit } from '../audit/log.js';
+import type { Db } from '../db/open.js';
+import { speak } from '../legba/speech.js';
+import { log } from '../log.js';
+import type { RpcServer } from '../rpc/server.js';
+import { setSetting } from '../settings/store.js';
+import type { DailyApi, SettingsReader } from '../tools/types.js';
+import { ActionFeed, JobRegistry } from './feed.js';
+import { Deliverer, cardId, type Notice } from './notices.js';
+import { DEFAULT_REMINDER_CFG, newReminder, type AlertSpec, type ReminderAction, type ReminderCfg, type ReminderRow } from './reminders.js';
+import * as repo from './repo.js';
+import { Scheduler } from './scheduler.js';
+
+const PANEL_MAX = 50;
+const PANEL_NEXT = 20;
+
+export interface DailyServiceOptions {
+  db: Db;
+  server: Pick<RpcServer, 'notify' | 'request'>;
+  settings: SettingsReader;
+  now?: () => number;
+  timeZone?: () => string;
+  setTimer?: typeof setTimeout;
+  clearTimer?: typeof clearTimeout;
+}
+
+const CLOSED_REASON = { done: 'done', snooze: 'snoozed', cancel: 'cancelled', reschedule: 'superseded' } as const;
+
+/** Integer setting within bounds, else `fallback`. */
+function intSetting(settings: SettingsReader, key: string, min: number, max: number, fallback: number): number {
+  const v = settings.get(key);
+  return typeof v === 'number' && Number.isInteger(v) && v >= min && v <= max ? v : fallback;
+}
+
+export const toReminder = (r: ReminderRow): Reminder => ({
+  id: r.id,
+  title: r.title,
+  dueAt: r.dueAt,
+  localTime: r.localTime,
+  recurrence: r.recurrence,
+  prealertMin: r.prealertMin,
+  channel: r.channel,
+  state: r.state,
+  late: r.late,
+  repeats: r.repeats,
+  createdBy: r.createdBy,
+  taskId: r.taskId,
+});
+
+export const toTask = (t: repo.TaskRow): DailyTask => ({
+  id: t.id,
+  title: t.title,
+  notes: t.notes,
+  dueAt: t.dueAt,
+  status: t.status === 'done' ? 'done' : 'open',
+  createdAt: t.createdAt,
+  doneAt: t.doneAt,
+});
+
+/**
+ * Reminders, tasks and notices for the RPC handlers and the agent tools: the scheduler rings, the deliverer decides
+ * where each alert goes, and every change tells the panel (`daily.event {kind:'panel_changed'}`) once committed.
+ */
+export class DailyService implements DailyApi {
+  readonly jobs: JobRegistry;
+  readonly feed: ActionFeed;
+  private readonly scheduler: Scheduler;
+  private readonly deliverer: Deliverer;
+  private readonly now: () => number;
+  private readonly timeZone: () => string;
+  private closed = false;
+
+  constructor(private readonly o: DailyServiceOptions) {
+    this.now = o.now ?? Date.now;
+    this.timeZone = o.timeZone ?? (() => Intl.DateTimeFormat().resolvedOptions().timeZone);
+    const changed = () => this.changed();
+    this.jobs = new JobRegistry(this.now, changed);
+    this.feed = new ActionFeed(changed);
+    const timers = {
+      ...(o.setTimer ? { setTimer: o.setTimer } : {}),
+      ...(o.clearTimer ? { clearTimer: o.clearTimer } : {}),
+    };
+    this.deliverer = new Deliverer({
+      db: o.db,
+      settings: o.settings,
+      core: o.server,
+      emit: (ev) => this.emit(ev),
+      speak: (t, opts) => speak(o.server, t, opts),
+      // shortcut: the brain does not know whether the owner is enrolled; the core drops speech when voice is off.
+      voiceEnabled: () => o.settings.get('agent.reply_voice') !== false,
+      now: this.now,
+      ...timers,
+    });
+    this.scheduler = new Scheduler({
+      db: o.db,
+      now: this.now,
+      timeZone: this.timeZone,
+      cfg: () => this.cfg(),
+      deliver: (a, r) => this.ring(a, r),
+      ...timers,
+    });
+  }
+
+  /** After `brain.init`: rings what is due and tells the core the do-not-disturb state. */
+  start(): void {
+    if (this.closed) return;
+    try {
+      this.scheduler.start();
+    } catch (e) {
+      log.error('reminders not started', { error: e instanceof Error ? e.name : 'unknown' });
+    }
+    this.syncDnd();
+  }
+
+  close(): void {
+    this.closed = true;
+    this.scheduler.stop();
+  }
+
+  /** Re-sends the do-not-disturb state to a core that just became ready. */
+  syncDnd(): void {
+    this.deliverer.syncDnd();
+  }
+
+  power(state: 'launch' | 'sleep' | 'wake' | 'lock' | 'unlock', _at: number): void {
+    if (state === 'sleep' || state === 'lock') this.scheduler.pause(state);
+    if (state === 'wake') this.scheduler.resume('sleep');
+    if (state === 'unlock') this.scheduler.resume('lock');
+    this.deliverer.power(state);
+  }
+
+  /** The system zone changed (already adopted): recurring reminders follow it, what became due rings. */
+  timeZoneChanged(): void {
+    this.scheduler.reconcile();
+    this.changed();
+  }
+
+  /**
+   * A short answer the voiceprint could not check: it may only act on the reminder whose question was just spoken
+   * (done, snooze, dismiss). Never a turn, a tool or an approval.
+   */
+  answer(text: string): void {
+    const a = this.deliverer.takeAnswer(text);
+    if (!a) return;
+    if (a.action === 'dismiss') {
+      this.emit({ kind: 'alert_closed', id: cardId('reminder:', a.reminderId), reason: 'dismissed' });
+      return;
+    }
+    this.actOnReminder(a.reminderId, a.action === 'done' ? { action: 'done' } : { action: 'snooze' }, 'user');
+  }
+
+  async submitNotice(n: Notice): Promise<void> {
+    await this.deliverer.notice(n);
+  }
+
+  /** Manual do-not-disturb, kept across restarts (`notify.dnd_until`). */
+  setDnd(until: number | null): void {
+    setSetting(this.o.db, 'notify.dnd_until', until);
+    this.deliverer.dnd(until);
+    this.changed();
+  }
+
+  snapshot(): PanelSnapshot {
+    const active = repo.listReminders(this.o.db, 'active', 500);
+    const ringing = active.filter((r) => r.state === 'ringing').slice(0, PANEL_MAX);
+    const next = active.filter((r) => r.state !== 'ringing').slice(0, Math.min(PANEL_NEXT, PANEL_MAX - ringing.length));
+    return {
+      reminders: [...ringing, ...next].map(toReminder),
+      tasks: repo.listTasks(this.o.db, 'open', PANEL_MAX).map(toTask),
+      jobs: this.jobs.list(),
+      actions: this.feed.latest(),
+      dnd: this.deliverer.dndState(),
+      lastRecapId: repo.lastRecap(this.o.db)?.id ?? null,
+    };
+  }
+
+  // --- DailyApi --------------------------------------------------------------------------
+
+  createReminder(r: Parameters<DailyApi['createReminder']>[0]): ReminderRow {
+    const title = repo.cleanText(r.title);
+    if (!title) throw new RangeError('empty title');
+    const row = newReminder(
+      {
+        ...r,
+        id: randomUUID(),
+        title,
+        prealertMin: r.prealertMin ?? intSetting(this.o.settings, 'reminders.prealert_min', 0, 1440, 5),
+        channel: r.channel ?? this.defaultChannel(),
+      },
+      this.now(),
+      this.timeZone(),
+    );
+    const stored = repo.insertReminder(this.o.db, row);
+    this.scheduler.reconcile();
+    this.changed();
+    return stored;
+  }
+
+  actOnReminder(id: string, action: ReminderAction, by: 'user' | 'agent'): ReminderRow | null {
+    const next = this.scheduler.act(id, action, by);
+    if (!next) return null;
+    this.emit({ kind: 'alert_closed', id: cardId('reminder:', id), reason: CLOSED_REASON[action.action] });
+    this.changed();
+    return next;
+  }
+
+  restoreReminder(before: ReminderRow, expectedUpdatedAt: number, by: 'user' | 'agent'): boolean {
+    const { db } = this.o;
+    const ok = db.raw.transaction(() => {
+      if (!repo.restoreReminder(db, before, expectedUpdatedAt, this.now())) return false;
+      appendAudit(db, { actor: by, action: 'reminder.restored', payload: { id: before.id } });
+      return true;
+    })();
+    if (!ok) return false;
+    this.scheduler.reconcile();
+    // An undone « done » brings the card back, silently.
+    const row = repo.getReminder(db, before.id);
+    if (row?.state === 'ringing') this.ring({ type: 'reminder', reminderId: row.id, at: row.dueAt, late: row.late, superseded: true }, row);
+    this.changed();
+    return true;
+  }
+
+  reminderForTask(taskId: string): ReminderRow | null {
+    return repo.activeReminderForTask(this.o.db, taskId);
+  }
+
+  listReminders(status: 'active' | 'done' | 'all', limit: number): ReminderRow[] {
+    return repo.listReminders(this.o.db, status, limit);
+  }
+
+  ringing(): ReminderRow[] {
+    return repo.listReminders(this.o.db, 'active', PANEL_MAX).filter((r) => r.state === 'ringing');
+  }
+
+  addTask(t: Parameters<DailyApi['addTask']>[0]): repo.TaskRow {
+    if (!repo.cleanText(t.title)) throw new RangeError('empty title');
+    const { db } = this.o;
+    const row = db.raw.transaction(() => {
+      const row = repo.insertTask(db, t, this.now());
+      appendAudit(db, { actor: t.createdBy, action: 'task.added', payload: { id: row.id, createdBy: t.createdBy } });
+      return row;
+    })();
+    this.changed();
+    return row;
+  }
+
+  updateTask(id: string, patch: Parameters<DailyApi['updateTask']>[1], by: 'user' | 'agent'): boolean {
+    if (patch.title !== undefined && !repo.cleanText(patch.title)) return false;
+    return this.mutateTask(by, 'task.updated', { id, ...(patch.status ? { status: patch.status } : {}) }, () =>
+      repo.updateTask(this.o.db, id, patch, this.now()),
+    );
+  }
+
+  listTasks(status: 'open' | 'done' | 'all', limit: number): repo.TaskRow[] {
+    return repo.listTasks(this.o.db, status, limit);
+  }
+
+  removeTask(id: string, by: 'user' | 'agent'): boolean {
+    return this.mutateTask(by, 'task.removed', { id }, () => repo.deleteTask(this.o.db, id, this.now()));
+  }
+
+  restoreTask(id: string, status: 'open' | 'done', by: 'user' | 'agent'): boolean {
+    return this.mutateTask(by, 'task.restored', { id }, () => repo.restoreTask(this.o.db, id, status, this.now()));
+  }
+
+  // --- internal ---------------------------------------------------------------------------
+
+  /** One transaction: the change and its audit row (ids only, never the title). */
+  private mutateTask(by: 'user' | 'agent', action: string, payload: Record<string, unknown>, write: () => boolean): boolean {
+    const { db } = this.o;
+    const ok = db.raw.transaction(() => {
+      if (!write()) return false;
+      appendAudit(db, { actor: by, action, payload });
+      return true;
+    })();
+    if (ok) this.changed();
+    return ok;
+  }
+
+  private ring(a: AlertSpec, r: ReminderRow): void {
+    // A re-announced card (restart, undo) is shown again, never spoken again.
+    void this.deliverer.alert({ ...a, speech: a.superseded ? 'none' : 'title', channel: r.channel, speechUnsafe: r.speechUnsafe });
+    this.changed();
+  }
+
+  private cfg(): ReminderCfg {
+    return { ...DEFAULT_REMINDER_CFG, repeatMin: intSetting(this.o.settings, 'reminders.repeat_min', 1, 1440, DEFAULT_REMINDER_CFG.repeatMin) };
+  }
+
+  private defaultChannel(): ReminderRow['channel'] {
+    const v = this.o.settings.get('reminders.channel');
+    return v === 'bubble' || v === 'voice' || v === 'both' ? v : 'both';
+  }
+
+  private changed(): void {
+    this.emit({ kind: 'panel_changed' });
+  }
+
+  private emit(ev: DailyEvent): void {
+    this.o.server.notify('daily.event', ev);
+  }
+}

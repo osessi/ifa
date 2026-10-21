@@ -14,6 +14,7 @@ import { applyPreset } from './models/roles.js';
 import { usageSummary } from './models/usage.js';
 import { SecretStore } from './secrets/store.js';
 import { adoptTimeZone } from './daily/time.js';
+import { DailyService, toReminder, toTask, type DailyServiceOptions } from './daily/service.js';
 import { log } from './log.js';
 
 export interface BrainContext {
@@ -26,13 +27,20 @@ export interface BrainContext {
   localModels: LocalModelStore | null;
   /** Service de l'agent, créé par `brain.init`. */
   agent: AgentService | null;
+  /** Reminders, tasks, notices and the panel, created by `brain.init`. */
+  daily: DailyService | null;
 }
 
 /** Dépendances injectables (tests : `fetch` simulé, disque simulé ; aucun réseau). */
 export type HandlerDeps = Pick<LocalStoreDeps, 'fetch' | 'statfs'> & {
   /** Dépendances du service de l'agent (tests : faux modèles, faux `fetch`, dossier personnel). */
   agent?: Pick<AgentServiceOptions, 'createCloud' | 'createLocal' | 'classify' | 'fetch' | 'now' | 'timeZone' | 'home'>;
+  daily?: Pick<DailyServiceOptions, 'now' | 'timeZone' | 'setTimer' | 'clearTimer'>;
 };
+
+const MAX_AHEAD_MS = 5 * 365 * 86_400_000;
+/** `tasks.list` answers at most this many (protocol cap). */
+const TASKS_LIST_MAX = 100;
 
 const sameKey = (a: string, b: string): boolean =>
   timingSafeEqual(Buffer.from(a, 'hex'), Buffer.from(b, 'hex'));
@@ -44,19 +52,24 @@ const sameKey = (a: string, b: string): boolean =>
  * both match the first call; otherwise it fails with -32603 (the brain owns exactly one database per run).
  */
 export function registerHandlers(server: RpcServer, version: string, deps: HandlerDeps = {}): BrainContext {
-  const ctx: BrainContext = { db: null, modelsDir: null, hardware: null, localModels: null, agent: null };
+  const ctx: BrainContext = { db: null, modelsDir: null, hardware: null, localModels: null, agent: null, daily: null };
   const keys = new SecretStore(server);
   // Après l'invalidation du `SecretStore` (abonné le premier) : clients reconstruits.
   server.onNotification('secrets.changed', () => ctx.agent?.secretChanged());
-  // Reminders follow the new zone once the daily service reconciles (Task 10 hooks in here).
   server.onNotification('system.timezone', ({ tz }) => {
-    if (!adoptTimeZone(tz)) log.warn('unknown time zone ignored');
+    if (!adoptTimeZone(tz)) return log.warn('unknown time zone ignored');
+    ctx.daily?.timeZoneChanged();
   });
+  server.onNotification('system.power', ({ state, at }) => ctx.daily?.power(state, at));
   const agent = (): AgentService => {
     if (!ctx.agent) throw new RpcError(ErrorCode.NotInitialized, 'Brain not initialized');
     return ctx.agent;
   };
   let initKeyHex = '';
+  const daily = (): DailyService => {
+    if (!ctx.daily) throw new RpcError(ErrorCode.NotInitialized, 'Brain not initialized');
+    return ctx.daily;
+  };
   const db = (): Db => {
     if (!ctx.db) throw new RpcError(ErrorCode.NotInitialized, 'Brain not initialized');
     return ctx.db;
@@ -66,7 +79,11 @@ export function registerHandlers(server: RpcServer, version: string, deps: Handl
 
   server.register('brain.init', async ({ dbPath, dbKeyHex, modelsDir, hardware }) => {
     if (ctx.db) {
-      if (ctx.db.path === resolve(dbPath) && sameKey(initKeyHex, dbKeyHex)) return { ok: true as const };
+      if (ctx.db.path === resolve(dbPath) && sameKey(initKeyHex, dbKeyHex)) {
+        // A core that (re)connects learns the do-not-disturb state again.
+        setImmediate(() => ctx.daily?.syncDnd());
+        return { ok: true as const };
+      }
       throw new RpcError(ErrorCode.Internal, 'Brain already initialized with a different database or key');
     }
     let opened: Db;
@@ -79,8 +96,12 @@ export function registerHandlers(server: RpcServer, version: string, deps: Handl
     // Tout est construit avant d'engager le contexte : un échec laisse le cerveau non initialisé.
     const dir = modelsDir ? resolve(modelsDir) : null;
     let service: AgentService;
+    let dailyService: DailyService;
     try {
+      // Holds nothing until `start`: no timer, no event.
+      dailyService = new DailyService({ ...(deps.daily ?? {}), db: opened, server, settings: settingsFromDb(opened) });
       service = new AgentService({
+        daily: dailyService,
         ...(deps.agent ?? {}),
         db: opened,
         server,
@@ -98,9 +119,13 @@ export function registerHandlers(server: RpcServer, version: string, deps: Handl
     ctx.modelsDir = dir;
     ctx.hardware = hardware ?? null;
     ctx.agent = service;
+    ctx.daily = dailyService;
     server.markInitialized();
     // En arrière-plan, après la réponse : palier, modèle local (chargé s'il est résident).
-    setImmediate(() => void service.start().catch(() => {}));
+    setImmediate(() => {
+      void service.start().catch(() => {});
+      dailyService.start();
+    });
     return { ok: true as const };
   });
 
@@ -190,9 +215,11 @@ export function registerHandlers(server: RpcServer, version: string, deps: Handl
       action: 'voice.utterance',
       payload: { length: text.length, lang, at, ...(unverified ? { unverified: true } : {}) },
     });
-    // Not checked against the voiceprint: never a command (the pending reminder's actions take
-    // it, step 6 Task 8).
-    if (unverified) return null;
+    // Not checked against the voiceprint: never a command, only the pending reminder's own actions.
+    if (unverified) {
+      ctx.daily?.answer(text);
+      return null;
+    }
     const request = text.trim();
     if (!request) return null;
     try {
@@ -201,6 +228,59 @@ export function registerHandlers(server: RpcServer, version: string, deps: Handl
       if (!(e instanceof AgentClosedError)) throw e;
     }
     return null;
+  });
+
+  // Daily: the owner's own actions from the interface (`by: 'user'`, always speakable).
+  const futureAt = (at: number) => {
+    const now = deps.daily?.now?.() ?? Date.now();
+    if (at <= now || at > now + MAX_AHEAD_MS) throw new RpcError(ErrorCode.InvalidParams, 'Invalid params');
+    return at;
+  };
+  const invalid = (e: unknown): never => {
+    if (e instanceof RangeError) throw new RpcError(ErrorCode.InvalidParams, 'Invalid params');
+    throw e;
+  };
+  server.register('reminders.list', async ({ status, limit }) => ({ items: daily().listReminders(status, limit).map(toReminder) }));
+  server.register('reminders.create', async ({ title, at, prealertMin, channel, recurrence }) => {
+    try {
+      const row = daily().createReminder({
+        title,
+        at: futureAt(at),
+        ...(prealertMin !== undefined ? { prealertMin } : {}),
+        ...(channel ? { channel } : {}),
+        ...(recurrence ? { recurrence } : {}),
+        createdBy: 'user',
+        speechUnsafe: false,
+        turnId: null,
+      });
+      return { id: row.id };
+    } catch (e) {
+      return invalid(e);
+    }
+  });
+  server.register('reminders.act', async ({ id, action, minutes, at }) => {
+    const act =
+      action === 'snooze'
+        ? { action, minutes: minutes! }
+        : action === 'reschedule'
+          ? { action, at: futureAt(at!) }
+          : { action };
+    return { ok: daily().actOnReminder(id, act, 'user') !== null };
+  });
+  server.register('tasks.list', async ({ status }) => ({ items: daily().listTasks(status, TASKS_LIST_MAX).map(toTask) }));
+  server.register('tasks.add', async ({ title, dueAt, notes }) => {
+    try {
+      return { id: daily().addTask({ title, dueAt: dueAt ?? null, notes: notes ?? null, createdBy: 'user', speechUnsafe: false }).id };
+    } catch (e) {
+      return invalid(e);
+    }
+  });
+  server.register('tasks.update', async ({ id, ...patch }) => ({ ok: daily().updateTask(id, patch, 'user') }));
+  server.register('tasks.remove', async ({ id }) => ({ ok: daily().removeTask(id, 'user') }));
+  server.register('panel.snapshot', async () => daily().snapshot());
+  server.register('notify.dnd', async ({ until }) => {
+    daily().setDnd(until);
+    return { ok: true as const };
   });
 
   return ctx;
