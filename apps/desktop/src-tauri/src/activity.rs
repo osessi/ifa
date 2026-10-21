@@ -13,7 +13,7 @@ use ifa_platform::{
     TrackerGuard,
 };
 use ifa_screen::{
-    browser_title_allowed, PrivacyRules, ALWAYS_DENIED_BUNDLES, ALWAYS_PRIVATE_BROWSER_BUNDLES,
+    is_known_browser, ALWAYS_DENIED_BUNDLES, ALWAYS_PRIVATE_BROWSER_BUNDLES,
     DEFAULT_PRIVATE_TITLE_MARKERS,
 };
 use serde::{Deserialize, Serialize};
@@ -142,8 +142,6 @@ pub fn save(path: &Path, filter: &ActivityFilter) -> std::io::Result<()> {
 pub struct Denied {
     /// Legba's denied apps (bundle ids): without them nothing is kept.
     pub apps: Option<Vec<String>>,
-    /// Denied sites: without them no browser title is kept.
-    pub hosts: Option<Vec<String>>,
 }
 pub type DeniedLists = Arc<dyn Fn() -> Denied + Send + Sync>;
 /// Called after a session is queued (sends the queue to the brain).
@@ -152,8 +150,6 @@ pub type OnSession = Arc<dyn Fn() + Send + Sync>;
 struct Tracking {
     filter: Option<ActivityFilter>,
     aggregator: SessionAggregator,
-    /// Denied sites the queued sessions were last checked against.
-    hosts: Option<Vec<String>>,
     outbox: VecDeque<ActivitySessionOut>,
     guard: Option<Box<dyn TrackerGuard>>,
     /// Bumped at each start: a tick of an earlier run stops.
@@ -166,7 +162,6 @@ struct Tracking {
 /// Owner-side rules that apply now; `None` when nothing may be kept.
 struct Rules {
     filter: TrackFilter,
-    hosts: Option<Vec<String>>,
 }
 
 impl Rules {
@@ -183,27 +178,12 @@ impl Rules {
             .never_title_patterns
             .extend(owner.never_title_patterns.iter().cloned());
         filter.denied_bundle_ids = apps;
-        Some(Self {
-            filter,
-            hosts: denied.hosts,
-        })
-    }
-
-    /// A browser's title is kept only when it proves the window is not private.
-    fn title_kept(&self, bundle_id: &str, title: Option<&str>) -> bool {
-        let mut rules = PrivacyRules::new(0);
-        match &self.hosts {
-            Some(hosts) => {
-                rules.denied_hosts = hosts.clone();
-                browser_title_allowed(bundle_id, title, &rules)
-            }
-            // Denied sites unknown: no browser title at all.
-            None => browser_title_allowed(bundle_id, None, &rules),
-        }
+        Some(Self { filter })
     }
 
     fn sanitize(&self, mut s: ActivitySessionOut) -> ActivitySessionOut {
-        if !self.title_kept(&s.bundle_id, s.title.as_deref()) {
+        // Browser titles are never kept: some browsers mark nothing in a private window's title.
+        if is_known_browser(&s.bundle_id) {
             s.title = None;
         }
         s
@@ -226,7 +206,6 @@ impl Activity {
             state: Mutex::new(Tracking {
                 filter: load(&file),
                 aggregator: SessionAggregator::new(TrackFilter::defaults()),
-                hosts: None,
                 outbox: VecDeque::new(),
                 guard: None,
                 run: 0,
@@ -290,26 +269,25 @@ impl Activity {
         drop(guard);
     }
 
-    /// Window titles are never read for apps that are not tracked (or while nothing is).
+    /// Window titles are never read for apps that are not tracked (or while nothing is). A
+    /// browser's title is read only to drop private windows, never kept (see `sanitize`).
     fn may_read_title(&self, bundle_id: &str) -> bool {
         let denied = (self.denied)();
         let state = self.state();
         Rules::of(state.filter.as_ref(), denied).is_some_and(|r| !r.filter.blocks_app(bundle_id))
     }
 
-    /// Applies the current rules; queued sessions they now block are dropped (and browser
-    /// titles they no longer allow cleared). `None`: nothing may be kept.
+    /// Applies the current rules; queued sessions they now block are dropped. `None`: nothing
+    /// may be kept.
     fn apply_rules(&self, state: &mut Tracking, denied: Denied) -> Option<Rules> {
         let rules = Rules::of(state.filter.as_ref(), denied)?;
-        if state.aggregator.filter != rules.filter || state.hosts != rules.hosts {
+        if state.aggregator.filter != rules.filter {
             let queued = std::mem::take(&mut state.outbox);
             state.outbox = queued
                 .into_iter()
                 .filter(|s| !rules.filter.blocks_session(s))
-                .map(|s| rules.sanitize(s))
                 .collect();
             state.aggregator.filter = rules.filter.clone();
-            state.hosts = rules.hosts.clone();
         }
         Some(rules)
     }
@@ -356,7 +334,8 @@ impl Activity {
             let cut = state.ticks.is_multiple_of(CUT_EVERY);
             let change = idle.and_then(|idle| {
                 let at_ms = now_ms.saturating_sub((idle * 1000.0) as u64);
-                if idle >= IDLE_CUTOFF_S && !state.input_idle {
+                // Repeated while idle: an app coming to the front meanwhile ends at the last input.
+                if idle >= IDLE_CUTOFF_S && (!state.input_idle || state.aggregator.is_open()) {
                     state.input_idle = true;
                     Some(FocusChange::InputIdle { at_ms })
                 } else if idle < IDLE_CUTOFF_S && state.input_idle {
@@ -562,11 +541,10 @@ pub async fn activity_filter_set(
     activity.set_filter(filter).await
 }
 
-/// Legba's denied apps and the denied sites, read from the core at each change.
+/// Legba's denied apps, read from the core at each change.
 pub fn denied_from(core: Arc<CoreApi>) -> DeniedLists {
     Arc::new(move || Denied {
         apps: core.denied_apps(),
-        hosts: core.screen().denied_sites(),
     })
 }
 
@@ -656,10 +634,7 @@ mod tests {
     }
 
     fn lists(apps: Option<Vec<String>>) -> Denied {
-        Denied {
-            apps,
-            hosts: Some(vec![]),
-        }
+        Denied { apps }
     }
 
     fn setup(
@@ -906,44 +881,26 @@ mod tests {
     }
 
     #[test]
-    fn browser_titles_dropped_unless_provably_not_private() {
+    fn browser_titles_are_never_kept() {
         let dir = tempfile::tempdir().unwrap();
-        let denied = Arc::new(Mutex::new(Denied {
-            apps: Some(vec![]),
-            hosts: Some(vec!["example-shop.com".into()]),
-        }));
-        let (activity, tracker, _) = setup_with(dir.path().join(FILE_NAME), denied.clone());
-        let titled = |at: u64, bundle: &str, title: &str| {
-            tracker.focus(at, bundle, Some(title));
+        let (activity, tracker, _) = setup(dir.path().join(FILE_NAME), Some(vec![]));
+        let browsers = [
+            "com.apple.Safari",
+            "com.brave.Browser",
+            "com.duckduckgo.macos.browser",
+            "com.kagi.kagimacOS",
+            "com.operasoftware.OperaGX",
+            "io.gitlab.librewolf-community",
+        ];
+        for (i, bundle) in browsers.iter().chain(&["com.apple.Notes"]).enumerate() {
+            let at = i as u64 * 20_000;
+            tracker.focus(at, bundle, Some("Wikipédia"));
             tracker.play(FocusChange::Idle { at_ms: at + 10_000 });
-        };
-        titled(0, "com.apple.Safari", "Wikipédia");
-        titled(20_000, "com.apple.Safari", "Panier — example-shop.com");
-        titled(40_000, "com.brave.Browser", "Brave Private");
-        titled(60_000, "com.apple.Notes", "Courses");
-        let titles: Vec<_> = activity
-            .take_chunk()
-            .into_iter()
-            .map(|s| (s.bundle_id, s.title))
-            .collect();
-        assert_eq!(
-            titles,
-            [
-                (
-                    "com.apple.Safari".to_string(),
-                    Some("Wikipédia".to_string())
-                ),
-                ("com.apple.Safari".to_string(), None),
-                ("com.brave.Browser".to_string(), None),
-                ("com.apple.Notes".to_string(), Some("Courses".to_string())),
-            ]
-        );
-        // Denied sites unknown: no browser title is kept (app time still is).
-        denied.lock().unwrap().hosts = None;
-        titled(80_000, "com.apple.Safari", "Wikipédia");
-        titled(100_000, "com.apple.Notes", "Courses");
+        }
         let titles: Vec<_> = activity.take_chunk().into_iter().map(|s| s.title).collect();
-        assert_eq!(titles, [None, Some("Courses".to_string())]);
+        let mut expected = vec![None; browsers.len()];
+        expected.push(Some("Wikipédia".to_string()));
+        assert_eq!(titles, expected);
     }
 
     #[test]
@@ -966,6 +923,23 @@ mod tests {
             (s[0].bundle_id.as_str(), s[0].start, s[0].end),
             ("com.apple.Notes", 610_000, 700_000)
         );
+    }
+
+    #[test]
+    fn app_activating_during_input_idle_is_not_counted() {
+        let dir = tempfile::tempdir().unwrap();
+        let (activity, tracker, _) = setup(dir.path().join(FILE_NAME), Some(vec![]));
+        tracker.focus(0, "com.apple.Notes", None);
+        *tracker.idle.lock().unwrap() = Some(400.0);
+        assert!(activity.tick(500_000));
+        assert_eq!(activity.take_chunk().len(), 1);
+        // The owner is still away when an app comes to the front by itself.
+        tracker.focus(520_000, "com.apple.ScreenSaver.Engine", None);
+        *tracker.idle.lock().unwrap() = Some(700.0);
+        for i in 0..10 {
+            activity.tick(800_000 + i * 60_000);
+        }
+        assert!(activity.take_chunk().is_empty());
     }
 
     #[test]

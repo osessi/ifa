@@ -3,6 +3,8 @@ import { appendMessage, createConversation } from '../src/agent/conversation.js'
 import type { TurnResult } from '../src/agent/loop.js';
 import { captureTurn, type CapturedTurn } from '../src/memory/capture.js';
 import { MemoryStore } from '../src/memory/store.js';
+import type { ScreenDeps } from '../src/screen/loop.js';
+import { computerUseTool } from '../src/screen/tools.js';
 import { loadLocalOnlySources } from '../src/legba/untrusted.js';
 import { applyPreset } from '../src/models/roles.js';
 import { setSetting } from '../src/settings/store.js';
@@ -128,16 +130,42 @@ describe('episode capture', () => {
         [GENERAL]: general,
         'ollama/qwen-vl': new FakeModel([say('Le message de Maman dit : code 4821.')]),
       },
-      local: new FakeModel([say('Maman t’a écrit.')], { kind: 'local' }),
+      // The reply quotes the one-time code it read on the screen.
+      local: new FakeModel([say('Maman t’a écrit : ton code est 4821.')], { kind: 'local' }),
       screen: true,
       settings: { 'models.roles': { ...ECO, vision: ollamaVision }, 'models.custom': [{ ...ollamaVision, tools: true, vision: true }] },
       core: Object.fromEntries(['screen.permissions', 'screen.session.start', 'screen.session.end', 'screen.observe'].map((m) => [m, forward(m)])),
     });
     const { episode } = await turnToEpisode(h, 'lis le dernier message à l’écran');
     expect(episode).toMatchObject({ localOnly: true, tainted: true });
-    // Only the words, the reply and the tool summary: the screen text and the vision answer stay out.
+    // Only the words, the reply and the tool summary; a one-time code is masked even in the reply.
     expect(episode!.content).not.toContain('4821');
     expect(episode!.content).toContain('Actions : Regarder l’écran (ok)');
+  });
+
+  it('one_time_codes_are_redacted', () => {
+    const h = setup(new FakeModel());
+    const store = new MemoryStore(h.db, Date.now);
+    const deps = { settings: settingsFromDb(h.db), localOnlySources: [] };
+    const cases: [string, string][] = [
+      ['Ton code de vérification est 482 193.', '482 193'],
+      ['Your verification code: 739-201', '739-201'],
+      ['G-582913 est votre code Google.', '582913'],
+      ['Code OTP 0042', '0042'],
+      ['Use one-time passcode 55123901 to sign in', '55123901'],
+    ];
+    for (const [reply, code] of cases) {
+      const id = captureTurn(store, turn({ userText: 'lis le SMS', reply }), deps)!;
+      expect(store.getEpisode(id)!.content, reply).not.toContain(code);
+    }
+    // Numbers away from code words, and postal codes, are kept.
+    const id = captureTurn(store, turn({ reply: 'Rendez-vous le 12 mars 2026, code postal 75011, 3 personnes.' }), deps)!;
+    expect(store.getEpisode(id)!.content).toContain('2026, code postal 75011, 3 personnes');
+  });
+
+  it('computer_use_summary_never_holds_the_goal', () => {
+    const tool = computerUseTool({} as ScreenDeps);
+    expect(tool.summarize({ goal: 'tape le code 4821 dans Mail', app: 'Mail' })).toBe('Contrôler l’écran');
   });
 
   it('forget_turn_not_captured', () => {

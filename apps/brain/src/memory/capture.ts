@@ -42,12 +42,24 @@ const LOOKUP_TOOLS: readonly string[] = ['memory_search', 'screen_time'];
 const SUMMARY_MAX = 200;
 
 const head = (text: string, max: number) => Array.from(text).slice(0, max).join('');
+/** Words that announce a one-time code (FR + EN, accents optional); a postal code is not one. */
+const CODE_WORD =
+  '(?<![\\p{L}\\d])(?:codes?(?!\\s+posta)|otp|2fa|pin|passcode|one[- ]time|v[ée]rification|verify|confirmation|s[ée]curit[ée]|security|authenti(?:fication|cation)|usage unique)(?![\\p{L}])';
+/** 4 to 8 digits, optionally grouped by a space or a dash. */
+const CODE_DIGITS = '(?<!\\d)\\d(?:[ -]?\\d){3,7}(?!\\d)';
+const NEAR = '[^\\n]{0,40}?';
+const CODE_AFTER_WORD = new RegExp(`(${CODE_WORD}${NEAR})${CODE_DIGITS}`, 'giu');
+const CODE_BEFORE_WORD = new RegExp(`${CODE_DIGITS}(?=${NEAR}${CODE_WORD})`, 'giu');
+/** One-time codes read on a screen or in a message are never remembered, even when quoted. */
+const maskCodes = (text: string) => text.replace(CODE_AFTER_WORD, '$1[code]').replace(CODE_BEFORE_WORD, '[code]');
+
 /** The store flattens line breaks, so a label written inside a field would pass for a real speaker. */
-const field = (text: string) => redact(text).replace(/\b(Utilisateur|Ifa|Actions)\s*:/gi, '« $1 » :');
+const field = (text: string) => maskCodes(redact(text)).replace(/\b(Utilisateur|Ifa|Actions)\s*:/gi, '« $1 » :');
 
 /**
  * Stores a finished turn as a `conversation` episode; `null` when nothing is stored. Only the
- * user's words, the reply and the tool summaries go in (never raw tool outputs), secrets redacted.
+ * user's words, the reply and the tool summaries go in (never raw tool outputs), secrets and
+ * one-time codes redacted.
  */
 export function captureTurn(
   store: MemoryStore,

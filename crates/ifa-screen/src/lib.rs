@@ -52,7 +52,7 @@ pub use interrupt::{
 };
 pub use permissions::{PermissionProbe, PermissionRequester};
 pub use privacy::{
-    browser_title_allowed, find_web_areas, host_matches, privacy_verdict, AppAccess, AxElement,
+    find_web_areas, host_matches, is_known_browser, privacy_verdict, AppAccess, AxElement,
     AxUnreadable, NoWebAreaKey, PrivacyRules, PrivacyVerdict, WalkBudget, WebTreeRequests, WebUrl,
     WindowFingerprint, WindowSource, ALWAYS_DENIED_BUNDLES, ALWAYS_PRIVATE_BROWSER_BUNDLES,
     DEFAULT_PRIVATE_TITLE_MARKERS, KNOWN_BROWSER_BUNDLES, TABLE_FILTER_WALK_MAX,

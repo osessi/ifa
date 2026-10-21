@@ -318,6 +318,10 @@ impl SessionAggregator {
         closed
     }
 
+    pub fn is_open(&self) -> bool {
+        self.open.is_some()
+    }
+
     /// Forgets the open session without emitting it (tracking stopped).
     pub fn discard(&mut self) {
         self.open = None;

@@ -718,7 +718,6 @@ export async function runTurn(turn: Turn, deps: LoopDeps): Promise<TurnResult> {
           taint: { tainted: taint.tainted, localOnly: taint.localOnly },
           conversationId: conv.id,
           trigger: turn.trigger,
-          localOnly: taint.localOnly,
           ...(approval ? { approval } : {}),
         }),
         timeout,

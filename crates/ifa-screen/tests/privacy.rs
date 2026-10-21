@@ -5,9 +5,9 @@ use std::time::{Duration, Instant};
 use std::cell::Cell;
 
 use ifa_screen::{
-    browser_title_allowed, find_web_areas, host_matches, privacy_verdict, AppAccess, AppInfo,
-    AxElement, AxUnreadable, NoWebAreaKey, PrivacyReason, PrivacyRules, PrivacyVerdict, Rect,
-    WalkBudget, WebTreeRequests, WebUrl, WindowFingerprint, WindowInfo, ALWAYS_DENIED_BUNDLES,
+    find_web_areas, host_matches, is_known_browser, privacy_verdict, AppAccess, AppInfo, AxElement,
+    AxUnreadable, NoWebAreaKey, PrivacyReason, PrivacyRules, PrivacyVerdict, Rect, WalkBudget,
+    WebTreeRequests, WebUrl, WindowFingerprint, WindowInfo, ALWAYS_DENIED_BUNDLES,
     DEFAULT_PRIVATE_TITLE_MARKERS, TABLE_FILTER_WALK_MAX,
 };
 
@@ -1586,44 +1586,35 @@ fn credential_and_history_pages_always_refused() {
 }
 
 #[test]
-fn browser_titles_kept_only_when_provably_not_private() {
-    let mut r = rules();
-    r.denied_hosts.push("example-bank.com".into());
-    // Not a browser: kept, whatever it says.
-    assert!(browser_title_allowed(
-        "org.exemple.editeur",
-        Some("Navigation privée"),
-        &r
-    ));
-    assert!(browser_title_allowed("org.exemple.editeur", None, &r));
-    // A browser with an ordinary title: kept.
-    assert!(browser_title_allowed(
+fn known_browsers_and_their_variants() {
+    for bundle in [
         "com.apple.Safari",
-        Some("Accueil — Wikipédia"),
-        &r
-    ));
-    // Unknown title, private marker (rules or the browser's own), denied site: dropped.
-    assert!(!browser_title_allowed("com.apple.Safari", None, &r));
-    assert!(!browser_title_allowed("com.apple.Safari", Some("  "), &r));
-    assert!(!browser_title_allowed(
-        "com.google.Chrome",
-        Some("Nouvel onglet - Incognito"),
-        &r
-    ));
-    assert!(!browser_title_allowed(
+        "com.google.Chrome.canary",
         "com.brave.Browser",
-        Some("Brave Private"),
-        &r
-    ));
-    assert!(!browser_title_allowed(
-        "com.apple.Safari",
-        Some("Compte — example-bank.com"),
-        &r
-    ));
-    // Always-private browsers: never.
-    assert!(!browser_title_allowed(
+        "com.microsoft.edgemac.Beta",
+        "org.chromium.Chromium",
+        "com.vivaldi.Vivaldi",
+        "company.thebrowser.Browser",
+        "company.thebrowser.dia",
+        "app.zen-browser.zen",
+        "com.duckduckgo.macos.browser",
+        "com.kagi.kagimacOS",
+        "com.kagi.kagimacOS.RC",
+        "com.operasoftware.Opera",
+        "com.operasoftware.OperaGX",
+        "io.gitlab.librewolf-community",
+        "net.waterfox.waterfox",
+        "one.ablaze.floorp",
+        "ru.yandex.desktop.yandex-browser",
         "org.torproject.torbrowser",
-        Some("Accueil"),
-        &r
-    ));
+    ] {
+        assert!(is_known_browser(bundle), "{bundle}");
+    }
+    for bundle in [
+        "com.apple.Notes",
+        "com.operasoftwarefake",
+        "com.kagi.search",
+    ] {
+        assert!(!is_known_browser(bundle), "{bundle}");
+    }
 }

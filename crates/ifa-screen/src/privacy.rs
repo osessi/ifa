@@ -45,7 +45,7 @@ pub const DEFAULT_PRIVATE_TITLE_MARKERS: [&str; 4] = [
 
 /// Navigateurs reconnus (préfixes d'identifiant, en minuscules). Leur fenêtre
 /// active est privée par défaut tant que son titre ne prouve pas le contraire.
-pub const KNOWN_BROWSER_BUNDLES: [&str; 15] = [
+pub const KNOWN_BROWSER_BUNDLES: [&str; 22] = [
     "com.apple.safari",
     "com.apple.safaritechnologypreview",
     "com.google.chrome",
@@ -55,10 +55,20 @@ pub const KNOWN_BROWSER_BUNDLES: [&str; 15] = [
     "org.mozilla.firefoxdeveloperedition",
     "org.mozilla.nightly",
     "com.microsoft.edgemac",
-    "com.operasoftware.opera",
+    // Opera, Opera GX, Opera Air and their beta/developer builds.
+    "com.operasoftware",
     "com.vivaldi.vivaldi",
-    "company.thebrowser.browser",
+    // Arc and Dia.
+    "company.thebrowser",
     "app.zen-browser.zen",
+    "com.duckduckgo.macos.browser",
+    // Orion (and its RC and profile apps).
+    "com.kagi.kagimacos",
+    "io.gitlab.librewolf-community",
+    "net.waterfox.waterfox",
+    "one.ablaze.floorp",
+    "ru.yandex.desktop.yandex-browser",
+    "com.sigmaos.sigmaos.macos",
     "org.torproject.torbrowser",
     "net.mullvad.mullvadbrowser",
 ];
@@ -314,7 +324,7 @@ impl NoWebAreaKey {
         fingerprint: Option<WindowFingerprint>,
     ) -> Option<Self> {
         let bundle = bundle_id.filter(|b| !b.trim().is_empty())?;
-        if is_browser_bundle(bundle) {
+        if is_known_browser(bundle) {
             return None;
         }
         Some(Self {
@@ -854,15 +864,6 @@ fn title_is_private(bundle: Option<&str>, title: Option<&str>, rules: &PrivacyRu
     by_rules || by_browser
 }
 
-/// Activity tracking, same rule as screen reads: the window title of `bundle_id` may be kept,
-/// unless the app is a browser and its title does not prove the window is not private (title
-/// unknown, private marker, always-private browser) or names a denied site.
-pub fn browser_title_allowed(bundle_id: &str, title: Option<&str>, rules: &PrivacyRules) -> bool {
-    !is_browser_bundle(bundle_id)
-        || (!title_is_private(Some(bundle_id), title, rules)
-            && !title.is_some_and(|t| mentions_denied_host(t, rules)))
-}
-
 fn mentions_denied_host(title: &str, rules: &PrivacyRules) -> bool {
     rules
         .denied_hosts
@@ -1103,11 +1104,11 @@ fn is_always_private(app: &AppInfo) -> bool {
 }
 
 fn is_browser(app: &AppInfo) -> bool {
-    app.bundle_id.as_deref().is_some_and(is_browser_bundle)
+    app.bundle_id.as_deref().is_some_and(is_known_browser)
 }
 
-/// Vrai si `bundle` est un navigateur reconnu (ou l'une de ses variantes).
-fn is_browser_bundle(bundle: &str) -> bool {
+/// True when `bundle` is a known browser or one of its variants (`known.…`), case-insensitive.
+pub fn is_known_browser(bundle: &str) -> bool {
     KNOWN_BROWSER_BUNDLES
         .iter()
         .any(|k| bundle_matches(bundle, k))
