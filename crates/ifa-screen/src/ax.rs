@@ -572,7 +572,7 @@ fn signature(nodes: &[AxNode]) -> u64 {
 
 /// Écart toléré entre le cadre d'une fenêtre lu par l'accessibilité et ses
 /// bornes Core Graphics, en points.
-const FRAME_TOLERANCE: f64 = 1.0;
+pub(crate) const FRAME_TOLERANCE: f64 = 1.0;
 
 /// Complète les titres inconnus des fenêtres de `pid` par ceux lus par
 /// l'accessibilité (`ax` : cadre et titre de chaque fenêtre de

@@ -34,6 +34,7 @@ use zeroize::{Zeroize, Zeroizing};
 use crate::ax::{
     build_snapshot, is_secure, AxAttrs, AxBudget, AxIndex, AxNode, AxRef, AxSnapshot, AxSource,
     AX_ALT_LABELS_MAX, AX_ANCESTOR_LABELS_MAX, AX_LABEL_MAX_CHARS, AX_VALUE_MAX_CHARS,
+    FRAME_TOLERANCE,
 };
 use crate::capture::{front_window, CaptureTarget, ModelCapture, Scene, EVERYWHERE};
 use crate::diff::{
@@ -648,6 +649,12 @@ impl ScreenSession {
         }
         let p = self.global_point(snap, t)?;
         let c = c.ok_or(ScreenError::StaleSnapshot)?;
+        self.node_at(snap, c, p)
+    }
+
+    /// Element under the global point `p`, resolved as for a coordinate
+    /// target ([`ScreenSession::node_for`]).
+    fn node_at(&self, snap: &Snapshot, c: &Checked, p: Point) -> Result<Option<AxNode>> {
         self.check_point(c, p)?;
         let Ok(Some(r)) = self.b.ax.element_at(p) else {
             return Ok(None);
@@ -1078,6 +1085,30 @@ impl ScreenSession {
         if risk > approved {
             return Err(ScreenError::StaleSnapshot);
         }
+        // Element targets executed as pointer events: the element under the
+        // planned point must still be the target (or inside it), and the
+        // action on it must not be riskier than approved.
+        for (id, classified) in pointer_element_targets(snap, a) {
+            let target = &snap.nodes[id as usize];
+            let p = target.frame.center();
+            let under = self
+                .node_at(snap, c, p)?
+                .ok_or(ScreenError::StaleSnapshot)?;
+            let same = under.role == target.role && under.label == target.label;
+            let inside = under
+                .frame
+                .intersection(&target.frame)
+                .is_some_and(|i| frames_match(&i, &under.frame));
+            if !same && !inside {
+                return Err(ScreenError::StaleSnapshot);
+            }
+            if classified {
+                let (risk, _) = classify_action(a, Some(&under), focused.as_ref(), Some(&snap.app));
+                if risk > approved {
+                    return Err(ScreenError::StaleSnapshot);
+                }
+            }
+        }
         Ok(())
     }
 
@@ -1095,7 +1126,13 @@ impl ScreenSession {
             .copied()
             .ok_or(ScreenError::UnknownElement(id))?;
         let fresh = self.node_of(r).ok_or(ScreenError::StaleSnapshot)?;
-        if fresh.role != before.role || fresh.label != before.label {
+        // Visible part, as in the snapshot (clipped to the window).
+        let visible = match &snap.window {
+            Some(w) => fresh.frame.intersection(&w.bounds),
+            None => Some(fresh.frame),
+        };
+        let moved = !visible.is_some_and(|f| frames_match(&f, &before.frame));
+        if fresh.role != before.role || fresh.label != before.label || moved {
             return Err(ScreenError::StaleSnapshot);
         }
         let mut node = before.clone();
@@ -1501,6 +1538,52 @@ impl ScreenControl for ScreenSession {
 
     fn end(self) {
         ScreenSession::end(self)
+    }
+}
+
+/// Same frame within [`FRAME_TOLERANCE`] on each edge.
+fn frames_match(a: &Rect, b: &Rect) -> bool {
+    let t = FRAME_TOLERANCE;
+    (a.x - b.x).abs() <= t
+        && (a.y - b.y).abs() <= t
+        && (a.w - b.w).abs() <= t
+        && (a.h - b.h).abs() <= t
+}
+
+/// Element targets of `a` that are executed as pointer events at their
+/// centre (not by an accessibility press), with whether the action is
+/// classified on that element (click, typing target, drop target).
+fn pointer_element_targets(snap: &Snapshot, a: &ScreenAction) -> Vec<(u32, bool)> {
+    let element = |t: &Target| match t {
+        Target::Element { id } if (*id as usize) < snap.nodes.len() => Some(*id),
+        _ => None,
+    };
+    match a {
+        ScreenAction::Click {
+            target,
+            button,
+            count,
+        } => element(target)
+            .filter(|id| {
+                let pressed = *button == MouseButton::Left
+                    && *count == 1
+                    && snap.nodes[*id as usize].pressable;
+                !pressed
+            })
+            .map(|id| vec![(id, true)])
+            .unwrap_or_default(),
+        ScreenAction::Type {
+            target: Some(t), ..
+        } => element(t).map(|id| vec![(id, true)]).unwrap_or_default(),
+        ScreenAction::Drag { from, to } => element(from)
+            .map(|id| (id, false))
+            .into_iter()
+            .chain(element(to).map(|id| (id, true)))
+            .collect(),
+        ScreenAction::Scroll {
+            target: Some(t), ..
+        } => element(t).map(|id| vec![(id, false)]).unwrap_or_default(),
+        _ => Vec::new(),
     }
 }
 

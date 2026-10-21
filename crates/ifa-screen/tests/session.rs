@@ -1587,3 +1587,104 @@ fn act_refuses_risk_above_approval() {
         .act(obs.snapshot_id, &typing, ActionRisk::Input)
         .unwrap();
 }
+
+fn double_click(id: u32) -> ScreenAction {
+    ScreenAction::Click {
+        target: Target::Element { id },
+        button: MouseButton::Left,
+        count: 2,
+    }
+}
+
+fn button_attrs(title: &str, frame: Rect) -> AxAttrs {
+    AxAttrs {
+        role: "AXButton".into(),
+        title: Some(title.into()),
+        frame: Some(frame),
+        enabled: true,
+        actions: vec!["AXPress".into()],
+        ..AxAttrs::default()
+    }
+}
+
+#[test]
+fn target_moved_and_other_button_under_point_refused() {
+    let screen = FakeScreen::new();
+    relabel_send(&screen, "Continuer");
+    let mut session = start(&screen);
+    let obs = observe(&mut session);
+    let button = node_id(&obs, "Continuer");
+    let (risk, _, _) = session
+        .classify(obs.snapshot_id, &double_click(button))
+        .unwrap();
+    // A double click on a button is already consequential.
+    assert_eq!(risk, ActionRisk::Consequential);
+    // The target slides away and « Supprimer » takes its place.
+    screen.ax.set_attrs(
+        screen.refs.send,
+        button_attrs("Continuer", Rect::new(500.0, 560.0, 100.0, 30.0)),
+    );
+    screen.ax.add(
+        Some(screen.refs.window),
+        button_attrs("Supprimer", Rect::new(120.0, 560.0, 100.0, 30.0)),
+    );
+    assert_eq!(
+        session
+            .act(obs.snapshot_id, &double_click(button), risk)
+            .err(),
+        Some(ScreenError::StaleSnapshot)
+    );
+    assert!(input_events(&screen).is_empty());
+}
+
+#[test]
+fn other_element_over_planned_point_refused() {
+    let screen = FakeScreen::new();
+    relabel_send(&screen, "Continuer");
+    let mut session = start(&screen);
+    let obs = observe(&mut session);
+    let button = node_id(&obs, "Continuer");
+    let approved = ActionRisk::Consequential;
+    // The target stays, but « Supprimer » now covers the planned point.
+    screen.ax.add(
+        Some(screen.refs.window),
+        button_attrs("Supprimer", Rect::new(110.0, 540.0, 200.0, 70.0)),
+    );
+    assert_eq!(
+        session
+            .act(obs.snapshot_id, &double_click(button), approved)
+            .err(),
+        Some(ScreenError::StaleSnapshot)
+    );
+    assert!(input_events(&screen).is_empty());
+
+    // A « Payer » badge inside the target, under the point: riskier than
+    // approved.
+    let screen = FakeScreen::new();
+    relabel_send(&screen, "Continuer");
+    let mut session = start(&screen);
+    let obs = observe(&mut session);
+    let button = node_id(&obs, "Continuer");
+    screen.ax.add(
+        Some(screen.refs.send),
+        button_attrs("Payer", Rect::new(150.0, 565.0, 40.0, 20.0)),
+    );
+    assert_eq!(
+        session
+            .act(obs.snapshot_id, &double_click(button), approved)
+            .err(),
+        Some(ScreenError::StaleSnapshot)
+    );
+    assert!(input_events(&screen).is_empty());
+
+    // Unchanged screen: the same double click goes through.
+    let screen = FakeScreen::new();
+    relabel_send(&screen, "Continuer");
+    let mut session = start(&screen);
+    let obs = observe(&mut session);
+    let button = node_id(&obs, "Continuer");
+    session
+        .act(obs.snapshot_id, &double_click(button), approved)
+        .unwrap();
+    assert!(!input_events(&screen).is_empty());
+}
