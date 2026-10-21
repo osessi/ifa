@@ -9,7 +9,6 @@ import { filesMoveTool, filesOpenTool, filesRevealTool, filesSearchTool, filesTr
 import { mediaControlTool, musicPlayTool } from './media.js';
 import { recapMuteTool, recapNowTool } from './recap.js';
 import { reminderChangeTool, reminderCreateTool, reminderDoneTool, reminderListTool } from './reminders.js';
-import { screenTimeTool } from './screen_time.js';
 import { taskAddTool, taskDoneTool, taskListTool, taskRemoveTool } from './tasks.js';
 import { timeNowTool } from './time.js';
 import { ToolError, type SettingsReader, type ToolDeps, type ToolSpec } from './types.js';
@@ -59,7 +58,6 @@ export function createRegistry(deps: ToolDeps): ToolRegistry {
     reminderListTool(deps),
     reminderChangeTool(deps),
     reminderDoneTool(deps),
-    screenTimeTool(deps),
     taskAddTool(deps),
     taskListTool(deps),
     taskDoneTool(deps),

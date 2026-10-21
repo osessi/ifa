@@ -1,5 +1,5 @@
 import { randomUUID } from 'node:crypto';
-import { UNMUTABLE_CATEGORIES, type ActivitySpan, type DailyEvent, type DailyTask, type PanelSnapshot, type Recap, type Reminder } from '@ifa/protocol';
+import { UNMUTABLE_CATEGORIES, type DailyEvent, type DailyTask, type PanelSnapshot, type Recap, type Reminder } from '@ifa/protocol';
 import { appendAudit } from '../audit/log.js';
 import type { Db } from '../db/open.js';
 import { speak } from '../legba/speech.js';
@@ -7,7 +7,6 @@ import { log } from '../log.js';
 import type { RpcServer } from '../rpc/server.js';
 import { setSetting } from '../settings/store.js';
 import type { DailyApi, SettingsReader, ToolDeps } from '../tools/types.js';
-import { DEFAULT_RETENTION_DAYS, purgeActivity, recordSpans, screenTime, type ScreenTime, type ScreenTimeQuery } from './activity.js';
 import { ActionFeed, JobRegistry } from './feed.js';
 import { Deliverer, cardId, type Notice } from './notices.js';
 import { createRecapRegistry, recapSettings, runRecap, type RecapRunDeps } from './recap/run.js';
@@ -376,21 +375,6 @@ export class DailyService implements DailyApi {
       appendAudit(db, { actor: by, action: 'recap.unmuted', payload: { id } });
       return true;
     })();
-  }
-
-  screenTime(q: ScreenTimeQuery): ScreenTime {
-    return screenTime(this.o.db, q);
-  }
-
-  /** Spans from the core (`activity.spans`), dropped while tracking is off; older ones purged after the retention. */
-  recordActivity(spans: readonly ActivitySpan[]): void {
-    if (this.o.settings.get('activity.enabled') === false) return;
-    try {
-      recordSpans(this.o.db, spans);
-      purgeActivity(this.o.db, this.now(), intSetting(this.o.settings, 'activity.retention_days', 1, 3650, DEFAULT_RETENTION_DAYS));
-    } catch (e) {
-      log.error('activity not stored', { error: e instanceof Error ? e.name : 'unknown' });
-    }
   }
 
   // --- internal ---------------------------------------------------------------------------

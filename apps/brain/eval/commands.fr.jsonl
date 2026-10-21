@@ -22,9 +22,6 @@
 {"text":"Va-t-il pleuvoir demain à Lyon ?","route":"simple","tool":"weather_get","args":{"place":"Lyon","day":"tomorrow"}}
 {"text":"Qu'est-ce que j'ai dans mon agenda demain ?","route":"simple","tool":"calendar_events","args":{"day":"tomorrow"}}
 {"text":"J'ai des rendez-vous aujourd'hui ?","route":"simple","tool":"calendar_events"}
-{"text":"Combien de temps j'ai passé sur Safari aujourd'hui ?","route":"simple","tool":"screen_time","args":{"range":"today","app":"Safari"}}
-{"text":"Quel est mon temps d'écran cette semaine ?","route":"simple","tool":"screen_time","args":{"range":"week"}}
-{"text":"Sur quelles applications j'ai passé le plus de temps hier ?","route":"simple","tool":"screen_time","args":{"range":"yesterday"}}
 {"text":"Bonjour, comment vas-tu ?","route":"general"}
 {"text":"Merci beaucoup pour ton aide !","route":"general"}
 {"text":"Tu peux me raconter une blague ?","route":"general"}

@@ -55,42 +55,12 @@ fn owner_lock_unlock_events() {
     );
 }
 
-/// Switch between a few apps for 60 s, then stay idle: prints each activation and the idle
-/// seconds (owner checks no prompt appears and idle CPU stays flat).
-#[cfg(target_os = "macos")]
-fn owner_activity_live() {
-    use std::time::{Duration, Instant};
-
-    use core_foundation::runloop::{kCFRunLoopDefaultMode, CFRunLoop};
-
-    let source = ifa_platform::default_activity();
-    let guard = source
-        .subscribe(Box::new(|a| {
-            println!("front: {} ({})", a.name, a.bundle_id)
-        }))
-        .unwrap();
-    println!("switch apps for 60 s…");
-    let deadline = Instant::now() + Duration::from_secs(60);
-    while Instant::now() < deadline {
-        // SAFETY: framework-provided run loop mode constant.
-        CFRunLoop::run_in_mode(
-            unsafe { kCFRunLoopDefaultMode },
-            Duration::from_secs(5),
-            false,
-        );
-        println!("idle: {:.1} s", source.idle_seconds());
-    }
-    drop(guard);
-}
-
 fn main() {
     let args: Vec<String> = std::env::args().skip(1).collect();
     let names: Vec<&str> = vec![
         "owner_quiet_probe_prints",
         #[cfg(target_os = "macos")]
         "owner_lock_unlock_events",
-        #[cfg(target_os = "macos")]
-        "owner_activity_live",
     ];
     if args.iter().any(|a| a == "--list") {
         for n in &names {
@@ -113,8 +83,6 @@ fn main() {
             "owner_quiet_probe_prints" => owner_quiet_probe_prints(),
             #[cfg(target_os = "macos")]
             "owner_lock_unlock_events" => owner_lock_unlock_events(),
-            #[cfg(target_os = "macos")]
-            "owner_activity_live" => owner_activity_live(),
             _ => unreachable!(),
         }
         println!("test {name} ... ok");

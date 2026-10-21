@@ -4,17 +4,13 @@
 //!   wake, lock and unlock, and `system.timezone` when the system time zone changes. Events
 //!   arriving while the brain is not ready are kept (the last [`KEPT_EVENTS`]) and sent once it
 //!   is.
-//! - [`ActivityTracker`]: foreground-app spans for screen time, sent as `activity.spans`.
 //! - [`ListenGate`]: whether a `voice.reply {listenAfter}` may open the microphone.
 
 use std::collections::VecDeque;
 use std::sync::{Arc, Mutex};
 use std::time::{Duration, Instant, SystemTime, UNIX_EPOCH};
 
-use ifa_platform::{
-    ActivitySource, ActivitySpan, AppActivated, PowerEvent, QuietSignals, SignalsGuard,
-    SpanBuilder, SystemSignals, DEFAULT_NEVER_TRACKED,
-};
+use ifa_platform::{PowerEvent, QuietSignals, SignalsGuard, SystemSignals};
 use serde_json::{json, Value};
 use tauri::{AppHandle, Manager};
 
@@ -177,250 +173,23 @@ impl PowerRelay {
     }
 }
 
-/// Brain settings read by the activity tracker.
-pub const ACTIVITY_ENABLED_KEY: &str = "activity.enabled";
-pub const NEVER_TRACKED_KEY: &str = "activity.never_tracked";
-/// Idle check period, while tracking is on.
-const IDLE_CHECK: Duration = Duration::from_secs(60);
-/// Closed spans are sent every this many idle checks (5 min), and on sleep and lock.
-const BATCH_CHECKS: u32 = 5;
-/// Spans kept while the brain is away (the protocol's batch cap); the oldest go first.
-pub const PENDING_SPANS: usize = 500;
-
-#[derive(Default)]
-struct Tracking {
-    builder: SpanBuilder,
-    pending: VecDeque<ActivitySpan>,
-    /// The user's `activity.never_tracked` (lower-case bundle ids).
-    never_tracked: Vec<String>,
-}
-
-/// Screen time in the core: foreground spans built in memory and sent to the brain as
-/// `activity.spans`; nothing written to disk. Off (`activity.enabled: false`): no idle check, no
-/// span, pending ones dropped. Apps on the denied-apps list or never tracked make no span, and
-/// none at all while the denied-apps list is not loaded.
-pub struct ActivityTracker {
-    state: Mutex<Tracking>,
-    enabled: tokio::sync::watch::Sender<bool>,
-    /// One flush at a time: spans reach the brain in order.
-    sending: tokio::sync::Mutex<()>,
-}
-
-impl Default for ActivityTracker {
-    fn default() -> Self {
-        Self {
-            state: Mutex::default(),
-            enabled: tokio::sync::watch::Sender::new(true),
-            sending: tokio::sync::Mutex::new(()),
-        }
-    }
-}
-
-/// An array of bundle ids (`^[A-Za-z0-9.-]{1,255}$`, at most 64); anything else → none.
-fn bundle_list(value: &Value) -> Vec<String> {
-    let ids = value.as_array().and_then(|items| {
-        (items.len() <= 64).then_some(())?;
-        items
-            .iter()
-            .map(|v| {
-                v.as_str()
-                    .filter(|s| {
-                        (1..=255).contains(&s.len())
-                            && s.chars()
-                                .all(|c| c.is_ascii_alphanumeric() || ".-".contains(c))
-                    })
-                    .map(str::to_lowercase)
-            })
-            .collect::<Option<Vec<_>>>()
-    });
-    ids.unwrap_or_default()
-}
-
-impl ActivityTracker {
-    pub fn enabled(&self) -> bool {
-        *self.enabled.borrow()
-    }
-
-    /// `activity.enabled`: anything but `false` keeps tracking on (the default).
-    pub fn set_enabled(&self, value: &Value) {
-        let on = value != &Value::Bool(false);
-        if !on {
-            let mut t = self.lock();
-            t.builder.reset();
-            t.pending.clear();
-        }
-        self.enabled.send_replace(on);
-    }
-
-    pub fn set_never_tracked(&self, value: &Value) {
-        self.lock().never_tracked = bundle_list(value);
-    }
-
-    fn lock(&self) -> std::sync::MutexGuard<'_, Tracking> {
-        self.state.lock().unwrap_or_else(|e| e.into_inner())
-    }
-
-    /// Runs one builder step with the exclusions of now (`denied`: the core's denied-apps
-    /// list, `None` while it is not loaded) and keeps the span it closes.
-    fn step(
-        &self,
-        denied: Option<Vec<String>>,
-        f: impl FnOnce(&mut SpanBuilder) -> Option<ActivitySpan>,
-    ) {
-        if !self.enabled() {
-            return;
-        }
-        let mut t = self.lock();
-        let mut excluded: Vec<String> = DEFAULT_NEVER_TRACKED
-            .iter()
-            .map(|s| s.to_string())
-            .collect();
-        excluded.extend(t.never_tracked.iter().cloned());
-        excluded.extend(denied.iter().flatten().cloned());
-        t.builder.set_excluded(&excluded);
-        let span = f(&mut t.builder);
-        // Fail closed: without the denied-apps list, no app is known to be allowed.
-        if let (Some(span), Some(_)) = (span, denied) {
-            if t.pending.len() == PENDING_SPANS {
-                t.pending.pop_front();
-            }
-            t.pending.push_back(span);
-        }
-    }
-
-    pub fn on_activate(&self, denied: Option<Vec<String>>, app: AppActivated, at: u64) {
-        self.step(denied, |b| b.on_activate(app, at));
-    }
-
-    pub fn on_power(&self, denied: Option<Vec<String>>, event: PowerEvent, at: u64) {
-        self.step(denied, |b| b.on_power(event, at));
-    }
-
-    pub fn on_idle_check(&self, denied: Option<Vec<String>>, idle_s: f64, at: u64) {
-        self.step(denied, |b| b.on_idle_check(idle_s, at));
-    }
-
-    /// The open span so far joins the next batch.
-    pub fn cut(&self, denied: Option<Vec<String>>, at: u64) {
-        self.step(denied, |b| b.cut(at));
-    }
-
-    #[cfg(test)]
-    fn pending(&self) -> Vec<ActivitySpan> {
-        self.lock().pending.iter().cloned().collect()
-    }
-
-    /// Sends the closed spans; kept for the next flush if the brain is not ready.
-    pub async fn flush(&self, supervisor: &Supervisor) {
-        let _one = self.sending.lock().await;
-        let spans: Vec<ActivitySpan> = self.lock().pending.drain(..).collect();
-        if spans.is_empty() {
-            return;
-        }
-        let params = json!({ "spans": &spans });
-        if supervisor.notify("activity.spans", params).await.is_err() {
-            let mut t = self.lock();
-            // Older spans go back in front of any closed meanwhile, within the cap.
-            for span in spans.into_iter().rev() {
-                if t.pending.len() == PENDING_SPANS {
-                    break;
-                }
-                t.pending.push_front(span);
-            }
-        }
-    }
-}
-
-fn denied_now(app: &AppHandle) -> Option<Vec<String>> {
-    app.try_state::<Arc<CoreApi>>()?.denied_apps()
-}
-
-/// Subscribes to app activations (call once, from setup on the main thread) and runs the idle
-/// check every 60 s while tracking is on, with a batch to the brain every 5 min.
-pub fn start_activity(
-    app: &AppHandle,
-    source: Arc<dyn ActivitySource>,
-    tracker: Arc<ActivityTracker>,
-) -> ifa_platform::Result<SignalsGuard> {
-    let guard = {
-        let (app, tracker) = (app.clone(), tracker.clone());
-        source.subscribe(Box::new(move |a| {
-            tracker.on_activate(denied_now(&app), a, now_ms())
-        }))?
-    };
-    let app = app.clone();
-    tauri::async_runtime::spawn(async move {
-        let mut enabled = tracker.enabled.subscribe();
-        let mut checks = 0u32;
-        loop {
-            // Off: no timer at all until it is switched on again.
-            if enabled.wait_for(|on| *on).await.is_err() {
-                return;
-            }
-            tokio::select! {
-                _ = tokio::time::sleep(IDLE_CHECK) => {}
-                _ = enabled.changed() => continue,
-            }
-            let at = now_ms();
-            tracker.on_idle_check(denied_now(&app), source.idle_seconds(), at);
-            checks += 1;
-            if checks.is_multiple_of(BATCH_CHECKS) {
-                tracker.cut(denied_now(&app), at);
-                if let Some(supervisor) = app.try_state::<Supervisor>() {
-                    tracker.flush(&supervisor).await;
-                }
-            }
-        }
-    });
-    Ok(guard)
-}
-
-/// Reads `activity.enabled` and `activity.never_tracked` (on each ready brain).
-pub async fn sync_activity_settings(app: AppHandle) {
-    let supervisor = app.state::<Supervisor>();
-    let tracker = app.state::<Arc<ActivityTracker>>();
-    for key in [ACTIVITY_ENABLED_KEY, NEVER_TRACKED_KEY] {
-        match supervisor.call("settings.get", json!({ "key": key })).await {
-            Ok(r) => {
-                let value = r.get("value").unwrap_or(&Value::Null);
-                if key == ACTIVITY_ENABLED_KEY {
-                    tracker.set_enabled(value);
-                } else {
-                    tracker.set_never_tracked(value);
-                }
-            }
-            Err(e) => log::warn!("activity settings not read: {e}"),
-        }
-    }
-    tracker.flush(&supervisor).await;
-}
-
 /// Subscribes to the OS signals (call once, from setup on the main thread: the events arrive
-/// on its run loop). Each event is noted for the listen gate and the activity tracker, and
-/// relayed to the brain (with the closed spans on sleep and lock).
+/// on its run loop). Each event is noted for the listen gate and relayed to the brain.
 pub fn start(
     app: &AppHandle,
     signals: Arc<dyn SystemSignals>,
     relay: Arc<PowerRelay>,
-    tracker: Arc<ActivityTracker>,
 ) -> ifa_platform::Result<SignalsGuard> {
     let app = app.clone();
     signals.subscribe(Box::new(move |event| {
         if let Some(core) = app.try_state::<Arc<CoreApi>>() {
             core.note_power(event);
         }
-        let at = now_ms();
-        tracker.on_power(denied_now(&app), event, at);
-        relay.push(event, at);
-        let send_spans = matches!(event, PowerEvent::Sleep | PowerEvent::Lock);
-        let tracker = tracker.clone();
+        relay.push(event, now_ms());
         let (app, relay) = (app.clone(), relay.clone());
         tauri::async_runtime::spawn(async move {
             if let Some(supervisor) = app.try_state::<Supervisor>() {
                 relay.flush(&supervisor).await;
-                if send_spans {
-                    tracker.flush(&supervisor).await;
-                }
             }
         });
     }))
@@ -727,67 +496,6 @@ mod tests {
         ] {
             assert!(quiet_blocks_listening(&q), "{q:?}");
         }
-    }
-
-    fn app(id: &str) -> AppActivated {
-        AppActivated {
-            bundle_id: id.into(),
-            name: id.into(),
-        }
-    }
-
-    #[test]
-    fn activity_tracker_fails_closed_and_follows_settings() {
-        let t = ActivityTracker::default();
-        let allowed = || Some(vec!["com.example.denied".to_string()]);
-        let min = 60_000;
-        t.on_activate(allowed(), app("com.apple.Safari"), 0);
-        t.on_activate(allowed(), app("com.example.denied"), min);
-        t.on_activate(allowed(), app("com.apple.keychainaccess"), 2 * min);
-        t.on_activate(allowed(), app("com.apple.Notes"), 3 * min);
-        // The denied-apps list is not loaded: nothing comes out.
-        t.on_activate(None, app("com.apple.Safari"), 4 * min);
-        t.set_never_tracked(&json!(["COM.apple.safari"]));
-        t.on_activate(allowed(), app("com.apple.Notes"), 5 * min);
-        let ids: Vec<String> = t.pending().into_iter().map(|s| s.bundle_id).collect();
-        assert_eq!(
-            ids,
-            ["com.apple.Safari"],
-            "denied, never-tracked and unknown-list spans dropped"
-        );
-
-        // Off: pending spans dropped, events ignored; back on with the next activation.
-        t.set_enabled(&json!(false));
-        assert!(!t.enabled());
-        assert!(t.pending().is_empty());
-        t.on_activate(allowed(), app("com.apple.Mail"), 6 * min);
-        t.on_power(allowed(), PowerEvent::Lock, 7 * min);
-        assert!(t.pending().is_empty());
-        t.set_enabled(&Value::Null);
-        assert!(t.enabled(), "absent setting: on");
-        t.on_activate(allowed(), app("com.apple.Mail"), 8 * min);
-        t.on_power(allowed(), PowerEvent::Lock, 9 * min);
-        assert_eq!(t.pending().len(), 1);
-
-        // Invalid user list: no user additions (defaults still apply).
-        t.set_never_tracked(&json!(["bad id"]));
-        assert!(t.lock().never_tracked.is_empty());
-    }
-
-    #[test]
-    fn activity_pending_is_capped() {
-        let t = ActivityTracker::default();
-        let denied = || Some(Vec::new());
-        for i in 0..(PENDING_SPANS as u64 + 10) {
-            t.on_activate(denied(), app("com.apple.Safari"), i * 20_000);
-            t.on_activate(denied(), app("com.apple.Notes"), i * 20_000 + 10_000);
-        }
-        let pending = t.pending();
-        assert_eq!(pending.len(), PENDING_SPANS);
-        assert_eq!(
-            pending.last().unwrap().start,
-            (PENDING_SPANS as u64 + 9) * 20_000
-        );
     }
 
     fn open_dnd() -> Value {

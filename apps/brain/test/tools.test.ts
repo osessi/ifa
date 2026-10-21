@@ -117,7 +117,6 @@ const SAMPLES: Record<string, unknown> = {
   reminder_create: { text: 'Appeler le comptable', at: '2026-10-21T15:00' },
   reminder_done: {},
   reminder_list: {},
-  screen_time: { range: 'today', app: 'Safari' },
   task_add: { title: 'Acheter du pain' },
   task_done: { match: 'lait' },
   task_list: {},

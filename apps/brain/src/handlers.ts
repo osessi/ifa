@@ -63,7 +63,6 @@ export function registerHandlers(server: RpcServer, version: string, deps: Handl
     ctx.daily?.timeZoneChanged();
   });
   server.onNotification('system.power', ({ state, at }) => ctx.daily?.power(state, at));
-  server.onNotification('activity.spans', ({ spans }) => ctx.daily?.recordActivity(spans));
   const agent = (): AgentService => {
     if (!ctx.agent) throw new RpcError(ErrorCode.NotInitialized, 'Brain not initialized');
     return ctx.agent;

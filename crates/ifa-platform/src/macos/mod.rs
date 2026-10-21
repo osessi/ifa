@@ -2,7 +2,6 @@
 //! l'agent ne lance qu'à la demande de l'utilisateur) ; le volume passe par les Standard
 //! Additions d'`osascript` lui-même.
 
-mod activity;
 mod apps;
 mod biometric;
 mod calendar;
@@ -12,7 +11,6 @@ pub mod request;
 mod signals;
 mod system;
 
-pub use activity::MacActivity;
 pub use apps::{AppCatalog, InstalledApps};
 pub use biometric::MacBiometric;
 pub use calendar::MacCalendar;

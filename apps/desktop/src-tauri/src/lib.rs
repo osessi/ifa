@@ -116,7 +116,6 @@ async fn settings_set(
     window: tauri::Window,
     supervisor: State<'_, Supervisor>,
     core: State<'_, Arc<core_api::CoreApi>>,
-    activity: State<'_, Arc<system_events::ActivityTracker>>,
     key: String,
     value: Value,
 ) -> Result<(), String> {
@@ -127,12 +126,6 @@ async fn settings_set(
         .map_err(|e| e.to_string())?;
     if key == system_events::QUIET_APPS_KEY {
         core.set_quiet_apps(&value);
-    }
-    if key == system_events::ACTIVITY_ENABLED_KEY {
-        activity.set_enabled(&value);
-    }
-    if key == system_events::NEVER_TRACKED_KEY {
-        activity.set_never_tracked(&value);
     }
     Ok(())
 }
@@ -296,9 +289,6 @@ async fn set_autostart(
         .map(|_| ())
         .map_err(|e| e.to_string())
 }
-
-/// Keeps the app-activation observer alive for the app's lifetime.
-struct ActivityGuard(#[allow(dead_code)] std::sync::Mutex<ifa_platform::SignalsGuard>);
 
 /// Coffre partagé entre les commandes Tauri et les requêtes du cerveau.
 struct SharedVault(Arc<dyn Vault>);
@@ -488,8 +478,6 @@ pub fn run() {
             let signals: Arc<dyn ifa_platform::SystemSignals> =
                 Arc::from(ifa_platform::default_signals());
             let relay = Arc::new(system_events::PowerRelay::new(system_events::now_ms()));
-            let activity = Arc::new(system_events::ActivityTracker::default());
-            app.manage(activity.clone());
             let cmd = brain_command(&handle)?;
             let vault: Arc<dyn Vault> = Arc::new(KeyringVault::with_service(KEYCHAIN_SERVICE));
             // Liste des applications interdites chargée avant tout appel du cerveau.
@@ -569,9 +557,6 @@ pub fn run() {
                             }
                         });
                         tauri::async_runtime::spawn(system_events::sync_quiet_apps(handle.clone()));
-                        tauri::async_runtime::spawn(system_events::sync_activity_settings(
-                            handle.clone(),
-                        ));
                     }
                     // Une seule fois, au premier état prêt (pas à chaque redémarrage du cerveau).
                     if matches!(status, BrainStatus::Ready)
@@ -596,21 +581,11 @@ pub fn run() {
                 });
             }
             // Setup runs on the main thread, whose run loop delivers the OS events.
-            match system_events::start(app.handle(), signals, relay, activity.clone()) {
+            match system_events::start(app.handle(), signals, relay) {
                 Ok(guard) => {
                     app.manage(std::sync::Mutex::new(guard));
                 }
                 Err(e) => log::warn!("system signals unavailable: {e}"),
-            }
-            match system_events::start_activity(
-                app.handle(),
-                Arc::from(ifa_platform::default_activity()),
-                activity,
-            ) {
-                Ok(guard) => {
-                    app.manage(ActivityGuard(std::sync::Mutex::new(guard)));
-                }
-                Err(e) => log::warn!("app activity unavailable: {e}"),
             }
 
             // Voix : modèles dans <données de l'app>/models ; ONNX Runtime dans Frameworks/
