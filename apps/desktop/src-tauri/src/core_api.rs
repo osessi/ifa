@@ -26,6 +26,7 @@ use crate::custom_providers::{self, CustomProvider, CustomProviders};
 use crate::denied_apps::{self, DeniedApps};
 use crate::endpoints::{self, Dashscope};
 use crate::protected::{self, Confirms, CONFIRM_WINDOW};
+use crate::screen_api::ScreenApi;
 
 /// Code JSON-RPC : le cerveau demande un secret hors de la liste blanche.
 pub const SECRET_NOT_ALLOWED: i64 = -32010;
@@ -73,6 +74,8 @@ pub struct CoreApi {
     voice: OnceLock<VoiceSink>,
     /// The agent's running turn, tracked from its events ("Fa, stop" cancels it).
     turns: Mutex<Turns>,
+    /// Screen sessions (`screen.*`).
+    screen: Arc<ScreenApi>,
 }
 
 /// Turns remembered in start order: enough to recognise a late event from a recent turn.
@@ -155,6 +158,7 @@ pub(crate) fn invalid_params() -> InboundError {
     InboundError {
         code: -32602,
         message: "Invalid params".into(),
+        data: None,
     }
 }
 
@@ -172,6 +176,7 @@ pub(crate) fn platform_error(e: PlatformError) -> InboundError {
     InboundError {
         code,
         message: e.to_string(),
+        data: None,
     }
 }
 
@@ -261,7 +266,18 @@ impl CoreApi {
             ui: OnceLock::new(),
             voice: OnceLock::new(),
             turns: Mutex::new(Turns::default()),
+            screen: Arc::new(ScreenApi::unsupported()),
         }
+    }
+
+    /// Screen sessions of this core (by default: no machine control).
+    pub fn with_screen(mut self, screen: ScreenApi) -> Self {
+        self.screen = Arc::new(screen);
+        self
+    }
+
+    pub fn screen(&self) -> &Arc<ScreenApi> {
+        &self.screen
     }
 
     /// Dossier personnel utilisé pour l'affichage des chemins.
@@ -288,6 +304,8 @@ impl CoreApi {
     /// The brain is not ready (starting, restarting, failed): its running turn is forgotten.
     pub fn reset_turns(&self) {
         self.turns.lock().unwrap_or_else(|e| e.into_inner()).reset();
+        // No turn survives, so neither does its screen session.
+        self.screen.end_current();
     }
 
     /// Branche la voix (une seule fois).
@@ -514,6 +532,8 @@ impl CoreApi {
             .map_err(|e| format!("enregistrement impossible : {e}"))?;
         *self.denied_apps.write().unwrap_or_else(|e| e.into_inner()) =
             DeniedApps::Loaded(ids.clone());
+        // The running screen session was built with the previous list.
+        self.screen.end_current();
         Ok(ids)
     }
 
@@ -522,6 +542,7 @@ impl CoreApi {
         let denied = |message: &str| InboundError {
             code: APP_DENIED,
             message: message.into(),
+            data: None,
         };
         match &*self.denied_apps.read().unwrap_or_else(|e| e.into_inner()) {
             DeniedApps::Loaded(ids) if ids.contains(&bundle_id.to_lowercase()) => {
@@ -555,6 +576,17 @@ impl CoreApi {
             .lock()
             .unwrap_or_else(|e| e.into_inner())
             .observe(&ev);
+        // A turn that ends ends its screen session.
+        let kind = ev.get("kind").and_then(Value::as_str);
+        if matches!(kind, Some("done" | "error"))
+            || ev.get("state").and_then(Value::as_str) == Some("done")
+        {
+            if let Some(turn) = ev.get("turnId").and_then(Value::as_str) {
+                self.screen.end_turn(turn);
+            }
+        }
+        // The preview of a screen action is the core's alone.
+        ev.remove("preview");
         match ev.get("kind").and_then(Value::as_str) {
             Some("confirm") => {
                 let Some(request_id) = ev
@@ -574,18 +606,29 @@ impl CoreApi {
                             params: Value,
                         }
                         // Lecture des métadonnées d'un élément local : brève, faite sur place
-                        // pour garder l'ordre des événements.
+                        // pour garder l'ordre des événements. A screen action is described
+                        // from the current snapshot, unless an action holds the session.
+                        let mut preview = None;
                         let described = parse::<Action>(action).and_then(|a| {
-                            protected::describe(
-                                self.system.as_ref(),
-                                self.home.as_deref(),
-                                &a.tool,
-                                a.params,
-                            )
+                            if a.tool == "screen.act" {
+                                let d = self.screen.describe_act(a.params, false)?;
+                                preview = d.preview;
+                                Ok(d.described)
+                            } else {
+                                protected::describe(
+                                    self.system.as_ref(),
+                                    self.home.as_deref(),
+                                    &a.tool,
+                                    a.params,
+                                )
+                            }
                         });
                         match described {
                             Ok(d) => {
                                 ev.insert("summary".into(), Value::String(d.text));
+                                if let Some(preview) = preview {
+                                    ev.insert("preview".into(), preview);
+                                }
                                 Some(d.digest)
                             }
                             Err(e) => {
@@ -622,6 +665,13 @@ impl CoreApi {
             Some("confirm_closed") => {
                 if let Some(id) = ev.get("requestId").and_then(Value::as_str) {
                     self.confirms.close(id);
+                }
+            }
+            // Brain text shown in the bubble: no invisible or bidi control, bounded.
+            Some("screen") => {
+                if let Some(summary) = ev.get("summary").and_then(Value::as_str) {
+                    let clean = protected::display_text(summary, protected::TEXT_MAX_CHARS);
+                    ev.insert("summary".into(), Value::String(clean));
                 }
             }
             _ => {}
@@ -669,6 +719,7 @@ impl CoreApi {
             None => Err(InboundError {
                 code: APPROVAL_REQUIRED,
                 message: "approbation requise".into(),
+                data: None,
             }),
         }
     }
@@ -904,8 +955,13 @@ impl CoreApi {
         } = parse(params)?;
         let sys = self.system.clone();
         let home = self.home.clone();
+        let screen = self.screen.clone();
         let described = tokio::task::spawn_blocking(move || {
-            protected::describe(sys.as_ref(), home.as_deref(), &tool, params)
+            if tool == "screen.act" {
+                screen.describe_act(params, true).map(|d| d.described)
+            } else {
+                protected::describe(sys.as_ref(), home.as_deref(), &tool, params)
+            }
         })
         .await
         .map_err(|_| InboundError::internal())??;
@@ -953,6 +1009,7 @@ impl CoreApi {
             return Err(InboundError {
                 code: SECRET_NOT_ALLOWED,
                 message: "secret non autorisé".into(),
+                data: None,
             });
         }
         // Le trousseau système bloque le fil : hors du runtime asynchrone.
@@ -1006,6 +1063,14 @@ impl InboundHandler for CoreApi {
                 serde_json::to_value(app).map_err(|_| InboundError::internal())
             }
             m if m.starts_with("system.") => self.system_call(m, params).await,
+            m if m.starts_with("screen.") => {
+                let apps = self
+                    .denied_apps
+                    .read()
+                    .unwrap_or_else(|e| e.into_inner())
+                    .clone();
+                self.screen.request(m, params, &apps, &self.approvals).await
+            }
             _ => Err(InboundError::method_not_found()),
         }
     }

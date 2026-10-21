@@ -140,6 +140,10 @@ export const notifications = {
   'secrets.changed': {
     params: z.object({ name: z.string().min(1) }),
   },
+  /** The screen session was interrupted (the owner moved the mouse, or pressed Stop). */
+  'screen.interrupted': {
+    params: z.object({ sessionId: z.string().min(1), reason: z.enum(['user_mouse', 'user_stop']) }),
+  },
 } as const;
 
 export type NotificationName = keyof typeof notifications;

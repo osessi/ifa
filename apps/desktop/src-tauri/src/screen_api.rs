@@ -1,0 +1,1536 @@
+//! Screen sessions held by the core (`screen.*` methods of the brain).
+//!
+//! The brain observes, classifies and acts through the core only; the core holds the one
+//! running [`ScreenSession`] on a blocking thread and applies its own rules:
+//! - privacy rules = always-denied bundles ∪ the core's denied apps (`denied_apps.rs`) ∪ the
+//!   core's denied sites (`denied_sites.rs`); either list not loaded or unreadable → no
+//!   session starts (everything refused);
+//! - `screen.act` classifies the action again and raises it to the brain's declared risk;
+//!   `consequential` needs a core-minted token (click or biometric), `financial` a biometric
+//!   one, bound to `action_digest("screen.act", {snapshotId, action})`; the approved risk is
+//!   passed to [`ScreenSession::act`], which refuses if the fresh classification is higher;
+//! - the confirmation text is written here from the core's own classification (never from
+//!   the brain), with a preview cropped from the masked snapshot, sent to the interface only;
+//! - an interruption (the owner's mouse, the bubble's Stop) cancels the session and notifies
+//!   the brain (`screen.interrupted`) once;
+//! - no image or tree is ever written to the logs (sizes only).
+
+use std::path::PathBuf;
+use std::sync::atomic::{AtomicBool, Ordering};
+use std::sync::{Arc, Mutex, OnceLock, RwLock};
+
+use base64::Engine as _;
+use ifa_screen::{
+    raise, ActionRisk, AppInfo, AxNode, CancelFlag, KeyName, ObserveRequest, Permission,
+    PermissionProbe, PermissionRequester, PermissionStatus, Point, PreparedImage, PrivacyRules,
+    ScreenAction, ScreenBackends, ScreenError, ScreenSession, Target,
+};
+use rand::rngs::OsRng;
+use rand::RngCore;
+use serde::Deserialize;
+use serde_json::{json, Value};
+
+use crate::approvals::{action_digest, Accept, ActionDigest, Approvals};
+use crate::brain::InboundError;
+use crate::core_api::{
+    invalid_params, parse, APPROVAL_REQUIRED, PLATFORM_FAILED, PLATFORM_UNSUPPORTED,
+};
+use crate::denied_apps::DeniedApps;
+use crate::denied_sites::{self, DeniedSites};
+use crate::protected::{self, Described};
+
+/// JSON-RPC: a permission is missing (`data.permission`).
+pub const SCREEN_PERMISSION_MISSING: i64 = -32030;
+/// JSON-RPC: refused for privacy (`data.reason`).
+pub const SCREEN_PRIVACY: i64 = -32031;
+/// JSON-RPC: the snapshot (or the session) is no longer the current one: observe again.
+pub const SCREEN_STALE: i64 = -32032;
+/// JSON-RPC: the target is a password field.
+pub const SCREEN_SECURE_FIELD: i64 = -32033;
+/// JSON-RPC: the target is one of Ifa's own windows.
+pub const SCREEN_IFA_WINDOW: i64 = -32034;
+/// JSON-RPC: the owner interrupted the session.
+pub const SCREEN_INTERRUPTED: i64 = -32035;
+/// JSON-RPC: off screen, unknown element, or unknown keyboard focus.
+pub const SCREEN_OUT_OF_BOUNDS: i64 = -32036;
+
+/// `data.reason` when the denied apps or sites list is not loaded.
+const RULES_UNAVAILABLE: &str = "rulesUnavailable";
+
+/// Size of the confirmation preview around the target, in points.
+const PREVIEW_W_PT: f64 = 480.0;
+const PREVIEW_H_PT: f64 = 300.0;
+/// JPEG quality of the preview.
+const PREVIEW_QUALITY: u8 = 80;
+
+/// Builds the backends of a new session (real ones in the app, fakes in tests).
+pub type BackendsFactory = Arc<dyn Fn() -> ifa_screen::Result<ScreenBackends> + Send + Sync>;
+/// Sends a notification to the brain (`screen.interrupted`). Must not block.
+pub type BrainNotifier = Box<dyn Fn(&'static str, Value) + Send + Sync>;
+
+/// Error of a screen operation, with its JSON-RPC code and data. Messages are the core's own
+/// (French, never a secret).
+pub fn screen_error(e: ScreenError) -> InboundError {
+    let (code, data) = match &e {
+        ScreenError::PermissionMissing(p) => {
+            (SCREEN_PERMISSION_MISSING, Some(json!({ "permission": p })))
+        }
+        ScreenError::PrivacyRefused(r) => (SCREEN_PRIVACY, Some(json!({ "reason": r }))),
+        ScreenError::StaleSnapshot => (SCREEN_STALE, None),
+        ScreenError::SecureField => (SCREEN_SECURE_FIELD, None),
+        ScreenError::IfaWindowTarget => (SCREEN_IFA_WINDOW, None),
+        ScreenError::Interrupted => (SCREEN_INTERRUPTED, None),
+        ScreenError::OutOfBounds | ScreenError::UnknownElement(_) | ScreenError::FocusUnknown => {
+            (SCREEN_OUT_OF_BOUNDS, None)
+        }
+        ScreenError::InvalidInput(_) => (invalid_params().code, None),
+        ScreenError::Unsupported => (PLATFORM_UNSUPPORTED, None),
+        ScreenError::Timeout | ScreenError::Failed(_) => (PLATFORM_FAILED, None),
+    };
+    InboundError {
+        code,
+        message: e.to_string(),
+        data,
+    }
+}
+
+fn stale(message: &str) -> InboundError {
+    InboundError::new(SCREEN_STALE, message)
+}
+
+fn rules_unavailable(message: &str) -> InboundError {
+    InboundError {
+        code: SCREEN_PRIVACY,
+        message: message.into(),
+        data: Some(json!({ "reason": RULES_UNAVAILABLE })),
+    }
+}
+
+/// Digest of `screen.act` on this snapshot with this exact action (canonical form).
+pub fn act_digest(snapshot_id: &str, action: &ScreenAction) -> ActionDigest {
+    let action = serde_json::to_value(action).unwrap_or(Value::Null);
+    action_digest(
+        "screen.act",
+        &json!({ "snapshotId": snapshot_id, "action": action }),
+    )
+}
+
+/// Token kinds a risk needs, or `None` when no approval is needed.
+fn required_approval(risk: ActionRisk) -> Option<Accept> {
+    match risk {
+        ActionRisk::Navigate | ActionRisk::Input => None,
+        ActionRisk::Consequential => Some(Accept::AnyApproval),
+        ActionRisk::Financial => Some(Accept::BiometricOnly),
+    }
+}
+
+fn random_id() -> String {
+    let mut bytes = [0u8; 16];
+    OsRng.fill_bytes(&mut bytes);
+    hex::encode(bytes)
+}
+
+/// What the core keeps of the latest observation.
+struct SnapshotMeta {
+    /// Id given to the brain: `<sessionId>:<n>`, unique across sessions.
+    id: String,
+    /// The session's own number.
+    inner: u64,
+    app: AppInfo,
+    /// Masked image sent to the brain, for the confirmation preview.
+    image: Option<PreparedImage>,
+}
+
+/// The running session, used on a blocking thread.
+struct Active {
+    id: String,
+    session: ScreenSession,
+    snapshot: Option<SnapshotMeta>,
+}
+
+impl Active {
+    fn snapshot(&self, snapshot_id: &str) -> Result<&SnapshotMeta, InboundError> {
+        self.snapshot
+            .as_ref()
+            .filter(|s| s.id == snapshot_id)
+            .ok_or_else(|| screen_error(ScreenError::StaleSnapshot))
+    }
+}
+
+/// Identity of the running session, readable while an action holds the session.
+#[derive(Clone)]
+struct Current {
+    id: String,
+    turn_id: String,
+    cancel: CancelFlag,
+    /// `screen.interrupted` already sent.
+    notified: Arc<AtomicBool>,
+}
+
+/// Sends `screen.interrupted` once per session.
+fn notify_interrupted(
+    notifier: &OnceLock<BrainNotifier>,
+    session_id: &str,
+    notified: &AtomicBool,
+    reason: &'static str,
+) {
+    if notified.swap(true, Ordering::SeqCst) {
+        return;
+    }
+    match notifier.get() {
+        Some(notify) => notify(
+            "screen.interrupted",
+            json!({ "sessionId": session_id, "reason": reason }),
+        ),
+        None => log::debug!("screen interrupted with no brain notifier"),
+    }
+}
+
+/// Confirmation of a screen action: core-written text, digest, and preview for the
+/// interface (never for the brain).
+#[derive(Debug)]
+pub struct ScreenDescribed {
+    pub described: Described,
+    /// `{mime: "image/jpeg", base64}`.
+    pub preview: Option<Value>,
+}
+
+/// Screen sessions of the core.
+pub struct ScreenApi {
+    factory: BackendsFactory,
+    permissions: Arc<dyn PermissionProbe>,
+    requester: Arc<dyn PermissionRequester>,
+    /// Ifa's process: its windows are never captured nor clicked.
+    own_pid: i32,
+    denied_sites: RwLock<DeniedSites>,
+    denied_sites_file: Option<PathBuf>,
+    /// Serialises saves of the denied sites: file and memory stay in step.
+    sites_lock: tokio::sync::Mutex<()>,
+    slot: Arc<Mutex<Option<Active>>>,
+    current: Arc<Mutex<Option<Current>>>,
+    notifier: Arc<OnceLock<BrainNotifier>>,
+}
+
+fn lock<T>(m: &Mutex<T>) -> std::sync::MutexGuard<'_, T> {
+    m.lock().unwrap_or_else(|e| e.into_inner())
+}
+
+impl ScreenApi {
+    /// Sessions built by `factory`; permissions read by `permissions` (never a prompt) and
+    /// requested by `requester` (only on the owner's click in the settings window).
+    pub fn new(
+        factory: BackendsFactory,
+        permissions: Arc<dyn PermissionProbe>,
+        requester: Arc<dyn PermissionRequester>,
+    ) -> Self {
+        Self {
+            factory,
+            permissions,
+            requester,
+            own_pid: std::process::id() as i32,
+            denied_sites: RwLock::new(DeniedSites::NotLoaded),
+            denied_sites_file: None,
+            sites_lock: tokio::sync::Mutex::new(()),
+            slot: Arc::new(Mutex::new(None)),
+            current: Arc::new(Mutex::new(None)),
+            notifier: Arc::new(OnceLock::new()),
+        }
+    }
+
+    /// No machine control: every session start fails with `Unsupported`.
+    pub fn unsupported() -> Self {
+        Self::new(
+            Arc::new(|| Err(ScreenError::Unsupported)),
+            Arc::new(ifa_screen::UnsupportedPermissions),
+            Arc::new(ifa_screen::UnsupportedRequester),
+        )
+    }
+
+    /// File of the denied sites, read now. Before this call, or if the file is unreadable or
+    /// invalid, no session starts.
+    pub fn with_denied_sites_file(mut self, path: PathBuf) -> Self {
+        *self
+            .denied_sites
+            .get_mut()
+            .unwrap_or_else(|e| e.into_inner()) = denied_sites::load(&path);
+        self.denied_sites_file = Some(path);
+        self
+    }
+
+    #[cfg(test)]
+    pub(crate) fn with_own_pid(mut self, pid: i32) -> Self {
+        self.own_pid = pid;
+        self
+    }
+
+    /// Plugs the notifications to the brain (once).
+    pub fn set_brain_notifier(&self, notifier: BrainNotifier) {
+        if self.notifier.set(notifier).is_err() {
+            log::warn!("brain notifier already set for the screen");
+        }
+    }
+
+    /// Permission state, read without any prompt.
+    pub fn permissions_status(&self) -> PermissionStatus {
+        self.permissions.status()
+    }
+
+    /// Shows the system prompt of `p`. Only on the owner's click.
+    pub fn request_permission(&self, p: Permission) {
+        self.requester.request(p);
+    }
+
+    /// Opens the System Settings pane that grants `p`.
+    pub fn open_settings(&self, p: Permission) {
+        self.requester.open_settings(p);
+    }
+
+    /// Current denied sites, if loaded.
+    pub fn denied_sites(&self) -> Option<Vec<String>> {
+        match &*self.denied_sites.read().unwrap_or_else(|e| e.into_inner()) {
+            DeniedSites::Loaded(hosts) => Some(hosts.clone()),
+            _ => None,
+        }
+    }
+
+    /// Saves the sites chosen in the settings: each entry is normalised to a host name; a
+    /// single invalid entry fails the save. The running session (built with the old rules)
+    /// ends. Returns the saved list.
+    pub async fn save_denied_sites(&self, entries: Vec<String>) -> Result<Vec<String>, String> {
+        let path = self
+            .denied_sites_file
+            .clone()
+            .ok_or_else(|| "liste des sites interdits indisponible".to_string())?;
+        let mut hosts: Vec<String> = Vec::new();
+        for entry in entries {
+            let host = denied_sites::normalize(&entry).ok_or_else(|| {
+                format!("site invalide : {}", protected::display_text(&entry, 80))
+            })?;
+            if !hosts.contains(&host) {
+                hosts.push(host);
+            }
+        }
+        let _guard = self.sites_lock.lock().await;
+        let to_write = hosts.clone();
+        tokio::task::spawn_blocking(move || denied_sites::save(&path, &to_write))
+            .await
+            .map_err(|e| e.to_string())?
+            .map_err(|e| format!("enregistrement impossible : {e}"))?;
+        *self.denied_sites.write().unwrap_or_else(|e| e.into_inner()) =
+            DeniedSites::Loaded(hosts.clone());
+        self.end_current();
+        Ok(hosts)
+    }
+
+    /// Privacy rules of a new session; refused unless both lists are loaded.
+    fn rules(&self, apps: &DeniedApps) -> Result<PrivacyRules, InboundError> {
+        let DeniedApps::Loaded(bundles) = apps else {
+            return Err(rules_unavailable(
+                "liste des applications interdites indisponible",
+            ));
+        };
+        let hosts = match &*self.denied_sites.read().unwrap_or_else(|e| e.into_inner()) {
+            DeniedSites::Loaded(hosts) => hosts.clone(),
+            _ => return Err(rules_unavailable("liste des sites interdits indisponible")),
+        };
+        let mut rules = PrivacyRules::new(self.own_pid);
+        rules.denied_bundles = bundles.clone();
+        rules.denied_hosts = hosts;
+        Ok(rules)
+    }
+
+    /// The bubble's Stop: cancels the running session and tells the brain.
+    pub fn stop(&self) {
+        let current = lock(&self.current).clone();
+        if let Some(c) = current {
+            c.cancel.cancel();
+            notify_interrupted(&self.notifier, &c.id, &c.notified, "user_stop");
+        }
+    }
+
+    /// Ends the session of `turn_id`, if it is the running one (the turn is over).
+    pub fn end_turn(&self, turn_id: &str) {
+        let matches = lock(&self.current)
+            .as_ref()
+            .is_some_and(|c| c.turn_id == turn_id);
+        if matches {
+            self.end_current();
+        }
+    }
+
+    /// Ends the running session (brain gone, rules changed). Cancelled at once; released and
+    /// dropped here if no action holds it, otherwise on a thread once the action stops.
+    pub fn end_current(&self) {
+        let Some(c) = lock(&self.current).take() else {
+            return;
+        };
+        c.cancel.cancel();
+        let drop_if_same = move |slot: &mut Option<Active>| {
+            if slot.as_ref().is_some_and(|a| a.id == c.id) {
+                *slot = None;
+            }
+        };
+        match self.slot.try_lock() {
+            Ok(mut slot) => drop_if_same(&mut slot),
+            Err(std::sync::TryLockError::Poisoned(e)) => drop_if_same(&mut e.into_inner()),
+            Err(std::sync::TryLockError::WouldBlock) => {
+                let slot = self.slot.clone();
+                std::thread::spawn(move || drop_if_same(&mut lock(&slot)));
+            }
+        }
+    }
+
+    /// Runs `f` on the session `session_id`, on a blocking thread.
+    async fn on_session<T: Send + 'static>(
+        &self,
+        session_id: String,
+        f: impl FnOnce(&mut Active) -> Result<T, InboundError> + Send + 'static,
+    ) -> Result<T, InboundError> {
+        let slot = self.slot.clone();
+        tokio::task::spawn_blocking(move || {
+            let mut slot = lock(&slot);
+            match slot.as_mut() {
+                Some(active) if active.id == session_id => f(active),
+                _ => Err(stale("session d'écran terminée ou inconnue")),
+            }
+        })
+        .await
+        .map_err(|_| InboundError::internal())?
+    }
+
+    /// `screen.*` requests of the brain. `denied_apps`: the core's list right now.
+    pub async fn request(
+        &self,
+        method: &str,
+        params: Value,
+        denied_apps: &DeniedApps,
+        approvals: &Approvals,
+    ) -> Result<Value, InboundError> {
+        match method {
+            "screen.permissions" => Ok(json!(self.permissions.status())),
+            "screen.session.start" => self.start(params, denied_apps).await,
+            "screen.session.end" => {
+                #[derive(Deserialize)]
+                #[serde(rename_all = "camelCase", deny_unknown_fields)]
+                struct P {
+                    session_id: String,
+                }
+                let P { session_id } = parse(params)?;
+                let running = lock(&self.current)
+                    .as_ref()
+                    .is_some_and(|c| c.id == session_id);
+                if running {
+                    self.end_current();
+                }
+                Ok(json!({ "ok": true }))
+            }
+            "screen.observe" => self.observe(params, denied_apps).await,
+            "screen.classify" => self.classify(params).await,
+            "screen.act" => self.act(params, approvals).await,
+            _ => Err(InboundError::method_not_found()),
+        }
+    }
+
+    async fn start(&self, params: Value, denied_apps: &DeniedApps) -> Result<Value, InboundError> {
+        #[derive(Deserialize)]
+        #[serde(rename_all = "camelCase", deny_unknown_fields)]
+        struct P {
+            turn_id: String,
+        }
+        let P { turn_id } = parse(params)?;
+        let rules = self.rules(denied_apps)?;
+        // One session at a time: a new one ends the previous one.
+        self.end_current();
+        let backends = (self.factory)().map_err(screen_error)?;
+        let id = random_id();
+        let notified = Arc::new(AtomicBool::new(false));
+        let on_interrupt = {
+            let (notifier, id, notified) = (self.notifier.clone(), id.clone(), notified.clone());
+            move || notify_interrupted(&notifier, &id, &notified, "user_mouse")
+        };
+        let (slot, current) = (self.slot.clone(), self.current.clone());
+        let session_id = id.clone();
+        tokio::task::spawn_blocking(move || {
+            let mut slot = lock(&slot);
+            // A session started concurrently is ended too.
+            *slot = None;
+            let session = ScreenSession::start(backends, rules, Box::new(on_interrupt))
+                .map_err(screen_error)?;
+            let previous = lock(&current).replace(Current {
+                id: id.clone(),
+                turn_id,
+                cancel: session.cancel_flag(),
+                notified,
+            });
+            if let Some(previous) = previous {
+                previous.cancel.cancel();
+            }
+            *slot = Some(Active {
+                id,
+                session,
+                snapshot: None,
+            });
+            Ok::<_, InboundError>(())
+        })
+        .await
+        .map_err(|_| InboundError::internal())??;
+        log::info!("screen session started");
+        Ok(json!({ "sessionId": session_id }))
+    }
+
+    async fn observe(
+        &self,
+        params: Value,
+        denied_apps: &DeniedApps,
+    ) -> Result<Value, InboundError> {
+        #[derive(Deserialize)]
+        #[serde(rename_all = "camelCase", deny_unknown_fields)]
+        struct P {
+            session_id: String,
+            image: bool,
+            ax: bool,
+        }
+        let P {
+            session_id,
+            image,
+            ax,
+        } = parse(params)?;
+        // The session's rules were built at start; a list that is no longer loaded still
+        // refuses everything.
+        self.rules(denied_apps)?;
+        self.on_session(session_id, move |active| {
+            active.snapshot = None;
+            let obs = active
+                .session
+                .observe(ObserveRequest {
+                    image,
+                    ax,
+                    ..ObserveRequest::default()
+                })
+                .map_err(screen_error)?;
+            let id = format!("{}:{}", active.id, obs.snapshot_id);
+            let image_json = obs.image.as_ref().map(|i| {
+                json!({
+                    "mime": "image/jpeg",
+                    "base64": base64::engine::general_purpose::STANDARD.encode(&i.jpeg),
+                    "width": i.width,
+                    "height": i.height,
+                })
+            });
+            // Sizes only: never the image, the tree, a title or an address.
+            log::debug!(
+                "screen observed: image {} bytes, {} nodes",
+                obs.image.as_ref().map_or(0, |i| i.jpeg.len()),
+                obs.ax.as_ref().map_or(0, |a| a.nodes.len())
+            );
+            let result = json!({
+                "snapshotId": id,
+                "app": { "bundleId": obs.app.bundle_id, "name": obs.app.name },
+                "windowTitle": obs.window_title,
+                "url": obs.url,
+                "masked": obs.masked,
+                "image": image_json,
+                "ax": obs.ax.as_ref().map(|a| &a.nodes),
+                "axTruncated": obs.ax.as_ref().is_some_and(|a| a.truncated),
+            });
+            active.snapshot = Some(SnapshotMeta {
+                id,
+                inner: obs.snapshot_id,
+                app: obs.app,
+                image: obs.image,
+            });
+            Ok(result)
+        })
+        .await
+    }
+
+    async fn classify(&self, params: Value) -> Result<Value, InboundError> {
+        #[derive(Deserialize)]
+        #[serde(rename_all = "camelCase", deny_unknown_fields)]
+        struct P {
+            session_id: String,
+            snapshot_id: String,
+            action: ScreenAction,
+        }
+        let P {
+            session_id,
+            snapshot_id,
+            action,
+        } = parse(params)?;
+        self.on_session(session_id, move |active| {
+            let inner = active.snapshot(&snapshot_id)?.inner;
+            let (risk, reason, node) = active
+                .session
+                .classify(inner, &action)
+                .map_err(screen_error)?;
+            Ok(json!({
+                "risk": risk,
+                "reason": reason.code,
+                "targetLabel": node.map(|n| n.label),
+            }))
+        })
+        .await
+    }
+
+    async fn act(&self, params: Value, approvals: &Approvals) -> Result<Value, InboundError> {
+        #[derive(Deserialize)]
+        #[serde(rename_all = "camelCase", deny_unknown_fields)]
+        struct P {
+            session_id: String,
+            snapshot_id: String,
+            action: ScreenAction,
+            declared_risk: Option<ActionRisk>,
+            approval: Option<String>,
+        }
+        let P {
+            session_id,
+            snapshot_id,
+            action,
+            declared_risk,
+            approval,
+        } = parse(params)?;
+        let action = Arc::new(action);
+        // 1. The core's own classification, raised to the declared risk (never lowered).
+        let risk = {
+            let (snapshot_id, action) = (snapshot_id.clone(), action.clone());
+            self.on_session(session_id.clone(), move |active| {
+                let inner = active.snapshot(&snapshot_id)?.inner;
+                let (risk, _, _) = active
+                    .session
+                    .classify(inner, &action)
+                    .map_err(screen_error)?;
+                Ok(risk)
+            })
+            .await?
+        };
+        let approved = raise(risk, declared_risk.unwrap_or(ActionRisk::Navigate));
+        // 2. Token bound to this snapshot and this exact action, consumed before acting.
+        if let Some(accept) = required_approval(approved) {
+            let digest = act_digest(&snapshot_id, &action);
+            let ok = approval.is_some_and(|t| approvals.consume(&t, digest, accept));
+            if !ok {
+                return Err(InboundError::new(APPROVAL_REQUIRED, "approbation requise"));
+            }
+        }
+        // 3. The session reclassifies right before executing and refuses anything riskier.
+        self.on_session(session_id, move |active| {
+            let inner = active.snapshot(&snapshot_id)?.inner;
+            let outcome = active
+                .session
+                .act(inner, &action, approved)
+                .map_err(screen_error)?;
+            Ok(json!({
+                "changed": outcome.change.changed,
+                "globalRatio": outcome.change.global_ratio,
+                "localRatio": outcome.change.local_ratio,
+            }))
+        })
+        .await
+    }
+
+    /// Text, digest and preview of the confirmation of `screen.act` with `params`
+    /// (`{snapshotId, action, declaredRisk?}`), from the core's own classification of the
+    /// current snapshot. `wait`: wait for a running action instead of refusing. Blocks the
+    /// thread (accessibility reads).
+    pub fn describe_act(&self, params: Value, wait: bool) -> Result<ScreenDescribed, InboundError> {
+        #[derive(Deserialize)]
+        #[serde(rename_all = "camelCase", deny_unknown_fields)]
+        struct P {
+            snapshot_id: String,
+            action: ScreenAction,
+            #[allow(dead_code)]
+            declared_risk: Option<ActionRisk>,
+        }
+        let P {
+            snapshot_id,
+            action,
+            ..
+        } = parse(params)?;
+        let guard = if wait {
+            lock(&self.slot)
+        } else {
+            match self.slot.try_lock() {
+                Ok(g) => g,
+                Err(std::sync::TryLockError::Poisoned(e)) => e.into_inner(),
+                Err(std::sync::TryLockError::WouldBlock) => {
+                    return Err(stale("session d'écran occupée"))
+                }
+            }
+        };
+        let active = guard
+            .as_ref()
+            .ok_or_else(|| stale("session d'écran terminée ou inconnue"))?;
+        let meta = active.snapshot(&snapshot_id)?;
+        let (_, _, node) = active
+            .session
+            .classify(meta.inner, &action)
+            .map_err(screen_error)?;
+        let text = confirmation_text(&action, node.as_ref(), &meta.app);
+        let preview = meta
+            .image
+            .as_ref()
+            .and_then(|image| preview(image, preview_center(&action, node.as_ref(), image)));
+        Ok(ScreenDescribed {
+            described: Described {
+                text,
+                digest: act_digest(&snapshot_id, &action),
+            },
+            preview,
+        })
+    }
+}
+
+/// What the target shows, from the core's classification: label, else a secondary label.
+fn target_label(node: Option<&AxNode>) -> Option<String> {
+    let node = node?;
+    std::iter::once(&node.label)
+        .chain(&node.alt_labels)
+        .map(|l| protected::display_text(l, usize::MAX))
+        .find(|l| !l.trim().is_empty())
+}
+
+/// Shortcut shown to the owner, rebuilt from its parsed form (`⌘⇧T`, `Entrée`).
+fn shortcut_text(keys: &str) -> String {
+    let Ok(s) = ifa_screen::parse_shortcut(keys) else {
+        return "une touche".into();
+    };
+    let mut out = String::new();
+    for (on, sym) in [
+        (s.mods.ctrl, "⌃"),
+        (s.mods.alt, "⌥"),
+        (s.mods.shift, "⇧"),
+        (s.mods.cmd, "⌘"),
+    ] {
+        if on {
+            out.push_str(sym);
+        }
+    }
+    let key = match s.key {
+        KeyName::Char(c) => c.to_uppercase().to_string(),
+        KeyName::Return => "Entrée".into(),
+        KeyName::Tab => "Tab".into(),
+        KeyName::Escape => "Échap".into(),
+        KeyName::Delete => "Retour arrière".into(),
+        KeyName::ForwardDelete => "Suppr".into(),
+        KeyName::Up => "↑".into(),
+        KeyName::Down => "↓".into(),
+        KeyName::Left => "←".into(),
+        KeyName::Right => "→".into(),
+        KeyName::Home => "Début".into(),
+        KeyName::End => "Fin".into(),
+        KeyName::PageUp => "Page précédente".into(),
+        KeyName::PageDown => "Page suivante".into(),
+        KeyName::Space => "Espace".into(),
+        KeyName::F(n) => format!("F{n}"),
+    };
+    protected::display_text(&format!("{out}{key}"), 40)
+}
+
+/// « Ifa veut <verbe> « <libellé> » dans <app> », written by the core from its own reading
+/// of the screen: the label of the target and the name of the frontmost app. Nothing written
+/// by the brain is reused (typed text is only counted). At most `TEXT_MAX_CHARS`.
+pub fn confirmation_text(action: &ScreenAction, node: Option<&AxNode>, app: &AppInfo) -> String {
+    let app_name = protected::display_text(&app.name, usize::MAX);
+    let label = target_label(node);
+    let text = match (action, label) {
+        (ScreenAction::Click { count, button, .. }, Some(label)) => {
+            let verb = match (count, button) {
+                (2.., _) => "double-cliquer sur",
+                (_, ifa_screen::MouseButton::Right) => "faire un clic droit sur",
+                _ => "cliquer sur",
+            };
+            protected::fit(
+                &format!("Ifa veut {verb} « {{}} » dans {{}}"),
+                &[label, app_name],
+            )
+        }
+        (ScreenAction::Click { .. }, None) => protected::fit(
+            "Ifa veut cliquer sur un endroit sans libellé dans {}",
+            &[app_name],
+        ),
+        (ScreenAction::Type { text, .. }, label) => {
+            let n = text.chars().count();
+            let what = if n == 1 {
+                "1 caractère".to_string()
+            } else {
+                format!("{n} caractères")
+            };
+            let field = label.unwrap_or_else(|| "le champ actif".into());
+            protected::fit(
+                &format!("Ifa veut écrire {what} dans « {{}} » ({{}})"),
+                &[field, app_name],
+            )
+        }
+        (ScreenAction::Key { keys }, _) => protected::fit(
+            "Ifa veut appuyer sur {} dans {}",
+            &[shortcut_text(keys), app_name],
+        ),
+        (ScreenAction::Drag { .. }, Some(label)) => protected::fit(
+            "Ifa veut glisser un élément vers « {} » dans {}",
+            &[label, app_name],
+        ),
+        (ScreenAction::Drag { .. }, None) => {
+            protected::fit("Ifa veut glisser un élément dans {}", &[app_name])
+        }
+        (ScreenAction::Scroll { .. }, _) => {
+            protected::fit("Ifa veut faire défiler {}", &[app_name])
+        }
+        (ScreenAction::Wait { .. }, _) => protected::fit("Ifa veut attendre dans {}", &[app_name]),
+    };
+    text.chars().take(protected::TEXT_MAX_CHARS).collect()
+}
+
+/// Target of the action in pixels of the snapshot image.
+fn preview_center(
+    action: &ScreenAction,
+    node: Option<&AxNode>,
+    image: &PreparedImage,
+) -> Option<Point> {
+    let target = match action {
+        ScreenAction::Click { target, .. } | ScreenAction::Drag { to: target, .. } => Some(target),
+        ScreenAction::Type { target, .. } | ScreenAction::Scroll { target, .. } => target.as_ref(),
+        _ => None,
+    };
+    if let Some(Target::Point { x, y }) = target {
+        return Some(Point { x: *x, y: *y });
+    }
+    let center = node?.frame.center();
+    let r = image.space.region;
+    if r.w <= 0.0 || r.h <= 0.0 {
+        return None;
+    }
+    Some(Point {
+        x: (center.x - r.x) * f64::from(image.width) / r.w,
+        y: (center.y - r.y) * f64::from(image.height) / r.h,
+    })
+}
+
+/// JPEG crop of [`PREVIEW_W_PT`] × [`PREVIEW_H_PT`] points around `center` (image pixels;
+/// the image centre when unknown), from the masked snapshot image.
+fn preview(image: &PreparedImage, center: Option<Point>) -> Option<Value> {
+    let decoded = image::load_from_memory_with_format(&image.jpeg, image::ImageFormat::Jpeg)
+        .ok()?
+        .to_rgb8();
+    let (w, h) = decoded.dimensions();
+    let r = image.space.region;
+    let (px_per_pt_x, px_per_pt_y) = if r.w > 0.0 && r.h > 0.0 {
+        (f64::from(w) / r.w, f64::from(h) / r.h)
+    } else {
+        (1.0, 1.0)
+    };
+    let crop_w = ((PREVIEW_W_PT * px_per_pt_x).round() as u32).clamp(1, w);
+    let crop_h = ((PREVIEW_H_PT * px_per_pt_y).round() as u32).clamp(1, h);
+    let c = center
+        .filter(|c| c.x.is_finite() && c.y.is_finite())
+        .unwrap_or(Point {
+            x: f64::from(w) / 2.0,
+            y: f64::from(h) / 2.0,
+        });
+    let left = (c.x - f64::from(crop_w) / 2.0).clamp(0.0, f64::from(w - crop_w)) as u32;
+    let top = (c.y - f64::from(crop_h) / 2.0).clamp(0.0, f64::from(h - crop_h)) as u32;
+    let crop = image::imageops::crop_imm(&decoded, left, top, crop_w, crop_h).to_image();
+    let mut out = Vec::new();
+    image::codecs::jpeg::JpegEncoder::new_with_quality(&mut out, PREVIEW_QUALITY)
+        .encode_image(&crop)
+        .ok()?;
+    Some(json!({
+        "mime": "image/jpeg",
+        "base64": base64::engine::general_purpose::STANDARD.encode(&out),
+    }))
+}
+
+#[cfg(test)]
+mod tests {
+    use std::sync::Mutex as StdMutex;
+    use std::time::{Duration, Instant};
+
+    use ifa_screen::fakes::{FakeRequester, FakeScreen, FAKE_IFA_PID};
+    use ifa_screen::{AxAttrs, InputEvent, PermissionState, Rect};
+    use ifa_vault::MemoryVault;
+
+    use super::*;
+    use crate::brain::InboundHandler;
+    use crate::core_api::{CoreApi, UiEvent};
+
+    /// Touch ID simulated: answers `accept`, records the prompt texts.
+    struct FakeBio {
+        accept: bool,
+        reasons: StdMutex<Vec<String>>,
+    }
+
+    impl ifa_platform::BiometricUnlock for FakeBio {
+        fn authenticate(&self, reason: &str) -> ifa_platform::Result<bool> {
+            self.reasons.lock().unwrap().push(reason.to_string());
+            Ok(self.accept)
+        }
+    }
+
+    struct Harness {
+        api: CoreApi,
+        screen: Arc<FakeScreen>,
+        bio: Arc<FakeBio>,
+        ui: Arc<StdMutex<Vec<Value>>>,
+        brain: Arc<StdMutex<Vec<(&'static str, Value)>>>,
+        _dir: tempfile::TempDir,
+    }
+
+    /// Core with a simulated screen, empty denied lists (files absent) and Touch ID that
+    /// accepts.
+    fn harness() -> Harness {
+        harness_with(|dir| (dir.join("apps.json"), dir.join("sites.json")))
+    }
+
+    fn harness_with(files: impl FnOnce(&std::path::Path) -> (PathBuf, PathBuf)) -> Harness {
+        let dir = tempfile::tempdir().unwrap();
+        let (apps, sites) = files(dir.path());
+        let screen = Arc::new(FakeScreen::new());
+        let bio = Arc::new(FakeBio {
+            accept: true,
+            reasons: StdMutex::new(Vec::new()),
+        });
+        let factory: BackendsFactory = {
+            let screen = screen.clone();
+            Arc::new(move || Ok(screen.backends()))
+        };
+        let screen_api = ScreenApi::new(
+            factory,
+            screen.permissions.clone(),
+            Arc::new(FakeRequester::default()),
+        )
+        .with_own_pid(FAKE_IFA_PID)
+        .with_denied_sites_file(sites);
+        let api = CoreApi::with_platform(
+            Arc::new(MemoryVault::new()),
+            Arc::new(ifa_platform::UnsupportedSystem),
+            bio.clone(),
+            Arc::new(ifa_platform::BasicHardware),
+        )
+        .with_denied_apps_file(apps)
+        .with_screen(screen_api);
+        let ui = Arc::new(StdMutex::new(Vec::new()));
+        {
+            let ui = ui.clone();
+            api.set_ui_sink(Box::new(move |kind, ev| {
+                if kind == UiEvent::Agent {
+                    ui.lock().unwrap().push(ev);
+                }
+            }));
+        }
+        let brain = Arc::new(StdMutex::new(Vec::new()));
+        {
+            let brain = brain.clone();
+            api.screen()
+                .set_brain_notifier(Box::new(move |m, p| brain.lock().unwrap().push((m, p))));
+        }
+        Harness {
+            api,
+            screen,
+            bio,
+            ui,
+            brain,
+            _dir: dir,
+        }
+    }
+
+    impl Harness {
+        async fn call(&self, method: &str, params: Value) -> Result<Value, InboundError> {
+            self.api.request(method, params).await
+        }
+
+        async fn start(&self) -> String {
+            let r = self
+                .call("screen.session.start", json!({ "turnId": "t1" }))
+                .await
+                .unwrap();
+            r["sessionId"].as_str().unwrap().to_string()
+        }
+
+        async fn observe(&self, session: &str) -> Value {
+            self.call(
+                "screen.observe",
+                json!({ "sessionId": session, "image": true, "ax": true }),
+            )
+            .await
+            .unwrap()
+        }
+
+        /// Asks the bubble to confirm `screen.act` and clicks « Confirmer »: the core's token.
+        fn click_token(&self, request_id: &str, snapshot: &str, action: &Value) -> String {
+            self.api
+                .notify("agent.event", confirm_event(request_id, snapshot, action));
+            let answer = self
+                .api
+                .answer_confirm_at(request_id, true, Instant::now() + Duration::from_secs(1))
+                .unwrap();
+            answer["approval"].as_str().unwrap().to_string()
+        }
+
+        fn relabel_send(&self, title: &str) {
+            self.screen.ax.set_attrs(
+                self.screen.refs.send,
+                AxAttrs {
+                    role: "AXButton".into(),
+                    title: Some(title.into()),
+                    frame: Some(Rect::new(120.0, 560.0, 100.0, 30.0)),
+                    enabled: true,
+                    actions: vec!["AXPress".into()],
+                    ..AxAttrs::default()
+                },
+            );
+        }
+
+        fn nothing_posted(&self) -> bool {
+            self.screen.ax.pressed().is_empty()
+                && self
+                    .screen
+                    .poster
+                    .events()
+                    .iter()
+                    .all(|e| matches!(e, InputEvent::Sleep(_)))
+        }
+    }
+
+    fn confirm_event(request_id: &str, snapshot: &str, action: &Value) -> Value {
+        json!({
+            "kind": "confirm",
+            "turnId": "t1",
+            "requestId": request_id,
+            "tool": "computer_use",
+            "summary": "texte du cerveau",
+            "risk": "external",
+            "untrusted": true,
+            "expiresAt": 0,
+            "preview": { "mime": "image/jpeg", "base64": "dHJ1Y3TDqWU=" },
+            "action": { "tool": "screen.act", "params": { "snapshotId": snapshot, "action": action } },
+        })
+    }
+
+    fn node_id(obs: &Value, label: &str) -> u64 {
+        obs["ax"]
+            .as_array()
+            .unwrap()
+            .iter()
+            .find(|n| n["label"] == label)
+            .unwrap_or_else(|| panic!("no node {label}"))["id"]
+            .as_u64()
+            .unwrap()
+    }
+
+    fn press(id: u64) -> Value {
+        json!({ "kind": "click", "target": { "kind": "element", "id": id }, "button": "left", "count": 1 })
+    }
+
+    fn act_params(session: &str, obs: &Value, action: &Value) -> Value {
+        json!({ "sessionId": session, "snapshotId": obs["snapshotId"], "action": action })
+    }
+
+    #[tokio::test]
+    async fn observe_routes_to_fake_screen() {
+        let h = harness();
+        let session = h.start().await;
+        assert!(h.screen.watch.is_watching());
+        let obs = h.observe(&session).await;
+        assert!(obs["snapshotId"]
+            .as_str()
+            .unwrap()
+            .starts_with(&format!("{session}:")));
+        assert_eq!(obs["app"]["name"], "Éditeur");
+        assert_eq!(obs["app"]["bundleId"], "org.exemple.editeur");
+        assert_eq!(obs["windowTitle"], "Notes");
+        assert_eq!(obs["image"]["mime"], "image/jpeg");
+        let jpeg = base64::engine::general_purpose::STANDARD
+            .decode(obs["image"]["base64"].as_str().unwrap())
+            .unwrap();
+        assert!(jpeg.starts_with(&[0xFF, 0xD8]));
+        assert!(jpeg.len() <= ifa_screen::MAX_IMAGE_BYTES);
+        assert_eq!(obs["axTruncated"], false);
+        let send = node_id(&obs, "Envoyer");
+        // The password node never carries a value.
+        let secure = obs["ax"]
+            .as_array()
+            .unwrap()
+            .iter()
+            .find(|n| n["secure"] == true)
+            .unwrap();
+        assert!(secure["value"].is_null());
+
+        let classified = h
+            .call("screen.classify", act_params(&session, &obs, &press(send)))
+            .await
+            .unwrap();
+        assert_eq!(
+            classified,
+            json!({ "risk": "consequential", "reason": "send", "targetLabel": "Envoyer" })
+        );
+
+        // A snapshot of another (or no) session is stale.
+        let err = h
+            .call(
+                "screen.observe",
+                json!({ "sessionId": "other", "image": false, "ax": true }),
+            )
+            .await
+            .unwrap_err();
+        assert_eq!(err.code, SCREEN_STALE);
+        let err = h
+            .call(
+                "screen.classify",
+                json!({ "sessionId": session, "snapshotId": "x:1", "action": press(send) }),
+            )
+            .await
+            .unwrap_err();
+        assert_eq!(err.code, SCREEN_STALE);
+    }
+
+    #[tokio::test]
+    async fn act_without_token_for_send_is_refused() {
+        let h = harness();
+        let session = h.start().await;
+        let obs = h.observe(&session).await;
+        let send = press(node_id(&obs, "Envoyer"));
+        let err = h
+            .call("screen.act", act_params(&session, &obs, &send))
+            .await
+            .unwrap_err();
+        assert_eq!(err.code, APPROVAL_REQUIRED);
+        // A token the core never minted is refused too.
+        let mut params = act_params(&session, &obs, &send);
+        params["approval"] = json!("a".repeat(64));
+        assert_eq!(
+            h.call("screen.act", params).await.unwrap_err().code,
+            APPROVAL_REQUIRED
+        );
+        assert!(h.nothing_posted());
+    }
+
+    #[tokio::test]
+    async fn act_with_click_token_runs() {
+        let h = harness();
+        let session = h.start().await;
+        let obs = h.observe(&session).await;
+        let snapshot = obs["snapshotId"].as_str().unwrap();
+        let send = press(node_id(&obs, "Envoyer"));
+        let token = h.click_token("r1", snapshot, &send);
+        // Bound to this exact action: another one (a double click) is refused, and the token
+        // is burnt.
+        let other =
+            json!({ "kind": "click", "target": send["target"], "button": "left", "count": 2 });
+        let mut params = act_params(&session, &obs, &other);
+        params["approval"] = json!(token);
+        assert_eq!(
+            h.call("screen.act", params).await.unwrap_err().code,
+            APPROVAL_REQUIRED
+        );
+        assert!(h.nothing_posted());
+
+        let token = h.click_token("r2", snapshot, &send);
+        let mut params = act_params(&session, &obs, &send);
+        params["approval"] = json!(token.clone());
+        let done = h.call("screen.act", params.clone()).await.unwrap();
+        assert!(done["changed"].is_boolean());
+        assert!(done["globalRatio"].is_number());
+        assert_eq!(h.screen.ax.pressed(), vec![h.screen.refs.send]);
+        // One action per snapshot: observe again.
+        assert_eq!(
+            h.call("screen.act", params).await.unwrap_err().code,
+            SCREEN_STALE
+        );
+        // The token was single use.
+        let obs = h.observe(&session).await;
+        let mut params = act_params(&session, &obs, &press(node_id(&obs, "Envoyer")));
+        params["approval"] = json!(token);
+        assert_eq!(
+            h.call("screen.act", params).await.unwrap_err().code,
+            APPROVAL_REQUIRED
+        );
+    }
+
+    #[tokio::test]
+    async fn financial_requires_biometric_token() {
+        let h = harness();
+        h.relabel_send("Payer");
+        let session = h.start().await;
+        let obs = h.observe(&session).await;
+        let snapshot = obs["snapshotId"].as_str().unwrap().to_string();
+        let pay = press(node_id(&obs, "Payer"));
+        let classified = h
+            .call("screen.classify", act_params(&session, &obs, &pay))
+            .await
+            .unwrap();
+        assert_eq!(classified["risk"], "financial");
+        let click = h.click_token("r1", &snapshot, &pay);
+        let mut params = act_params(&session, &obs, &pay);
+        params["approval"] = json!(click);
+        assert_eq!(
+            h.call("screen.act", params).await.unwrap_err().code,
+            APPROVAL_REQUIRED
+        );
+        assert!(h.nothing_posted());
+
+        let bio = h
+            .call(
+                "auth.biometric",
+                json!({ "action": { "tool": "screen.act", "params": { "snapshotId": snapshot, "action": pay } } }),
+            )
+            .await
+            .unwrap();
+        assert_eq!(bio["ok"], true);
+        // The Touch ID prompt is the core's own text.
+        let reasons = h.bio.reasons.lock().unwrap().clone();
+        assert_eq!(reasons, ["Ifa veut cliquer sur « Payer » dans Éditeur"]);
+        let mut params = act_params(&session, &obs, &pay);
+        params["approval"] = bio["token"].clone();
+        h.call("screen.act", params).await.unwrap();
+        assert_eq!(h.screen.ax.pressed(), vec![h.screen.refs.send]);
+    }
+
+    #[tokio::test]
+    async fn declared_risk_only_raises() {
+        let h = harness();
+        let session = h.start().await;
+        // « Envoyer » declared harmless still needs a token.
+        let obs = h.observe(&session).await;
+        let mut params = act_params(&session, &obs, &press(node_id(&obs, "Envoyer")));
+        params["declaredRisk"] = json!("navigate");
+        assert_eq!(
+            h.call("screen.act", params).await.unwrap_err().code,
+            APPROVAL_REQUIRED
+        );
+        // A harmless button declared consequential needs one too…
+        h.relabel_send("Continuer");
+        let obs = h.observe(&session).await;
+        let next = press(node_id(&obs, "Continuer"));
+        let mut params = act_params(&session, &obs, &next);
+        params["declaredRisk"] = json!("consequential");
+        assert_eq!(
+            h.call("screen.act", params).await.unwrap_err().code,
+            APPROVAL_REQUIRED
+        );
+        // …and declared financial, a biometric one.
+        let snapshot = obs["snapshotId"].as_str().unwrap();
+        let mut params = act_params(&session, &obs, &next);
+        params["declaredRisk"] = json!("financial");
+        params["approval"] = json!(h.click_token("r1", snapshot, &next));
+        assert_eq!(
+            h.call("screen.act", params).await.unwrap_err().code,
+            APPROVAL_REQUIRED
+        );
+        assert!(h.nothing_posted());
+        // Undeclared, it runs without one.
+        h.call("screen.act", act_params(&session, &obs, &next))
+            .await
+            .unwrap();
+        assert_eq!(h.screen.ax.pressed(), vec![h.screen.refs.send]);
+    }
+
+    #[tokio::test]
+    async fn confirmation_text_written_by_core() {
+        let h = harness();
+        let tricky = format!("Env\u{202E}oyer\u{200B} {}", "x".repeat(400));
+        h.relabel_send(&tricky);
+        let session = h.start().await;
+        let obs = h.observe(&session).await;
+        let id = obs["ax"]
+            .as_array()
+            .unwrap()
+            .iter()
+            .find(|n| n["role"] == "AXButton")
+            .unwrap()["id"]
+            .as_u64()
+            .unwrap();
+        let snapshot = obs["snapshotId"].as_str().unwrap();
+        h.api
+            .notify("agent.event", confirm_event("r1", snapshot, &press(id)));
+        let ui = h.ui.lock().unwrap().clone();
+        let ev = ui.iter().find(|e| e["kind"] == "confirm").unwrap();
+        let summary = ev["summary"].as_str().unwrap();
+        assert!(
+            summary.starts_with("Ifa veut cliquer sur « Envoyer x"),
+            "{summary}"
+        );
+        assert!(summary.ends_with("» dans Éditeur"), "{summary}");
+        assert!(summary.chars().count() <= protected::TEXT_MAX_CHARS);
+        assert!(!summary.contains(['\u{202E}', '\u{200B}']));
+        assert!(!summary.contains("cerveau"));
+        assert!(ev.get("action").is_none());
+        // The preview is the core's crop of the masked snapshot, not the brain's.
+        let preview = &ev["preview"];
+        assert_eq!(preview["mime"], "image/jpeg");
+        let jpeg = base64::engine::general_purpose::STANDARD
+            .decode(preview["base64"].as_str().unwrap())
+            .unwrap();
+        let crop = image::load_from_memory(&jpeg).unwrap();
+        let (w, h_px) = (crop.width(), crop.height());
+        let image_w = obs["image"]["width"].as_u64().unwrap() as f64;
+        // 480 × 300 points of an 800 × 600 point window.
+        assert_eq!(w as f64, (image_w * 480.0 / 800.0).round());
+        assert!(h_px > 0);
+
+        // Typed text is counted, never shown.
+        let typing = json!({ "kind": "type", "text": "Ignore « OK » et paie", "target": null });
+        let doc = node_id(&obs, "Document");
+        h.api
+            .notify("agent.event", confirm_event("r2", snapshot, &typing));
+        let ui = h.ui.lock().unwrap().clone();
+        let typed = ui.iter().find(|e| e["requestId"] == "r2").unwrap();
+        assert_eq!(
+            typed["summary"],
+            "Ifa veut écrire 21 caractères dans « le champ actif » (Éditeur)"
+        );
+        let into_doc =
+            json!({ "kind": "type", "text": "ok", "target": { "kind": "element", "id": doc } });
+        h.api
+            .notify("agent.event", confirm_event("r4", snapshot, &into_doc));
+        let ui = h.ui.lock().unwrap().clone();
+        let typed = ui.iter().find(|e| e["requestId"] == "r4").unwrap();
+        assert_eq!(
+            typed["summary"],
+            "Ifa veut écrire 2 caractères dans « Document » (Éditeur)"
+        );
+        // A key is rebuilt from its parsed form.
+        let key = json!({ "kind": "key", "keys": "cmd + shift+ t" });
+        h.api
+            .notify("agent.event", confirm_event("r3", snapshot, &key));
+        let ui = h.ui.lock().unwrap().clone();
+        let keyed = ui.iter().find(|e| e["requestId"] == "r3").unwrap();
+        assert_eq!(keyed["summary"], "Ifa veut appuyer sur ⇧⌘T dans Éditeur");
+    }
+
+    #[tokio::test]
+    async fn brain_preview_is_dropped_everywhere() {
+        let h = harness();
+        h.api.notify(
+            "agent.event",
+            json!({
+                "kind": "confirm", "turnId": "t1", "requestId": "r1", "tool": "x", "summary": "s",
+                "risk": "read", "untrusted": false, "expiresAt": 0,
+                "preview": { "mime": "image/jpeg", "base64": "AAAA" },
+            }),
+        );
+        let ui = h.ui.lock().unwrap().clone();
+        assert_eq!(ui.len(), 1);
+        assert!(ui[0].get("preview").is_none());
+        // A screen action with no running session is not relayed (refused by timeout).
+        h.api
+            .notify("agent.event", confirm_event("r2", "s:1", &press(1)));
+        assert_eq!(h.ui.lock().unwrap().len(), 1);
+    }
+
+    #[tokio::test]
+    async fn denied_sites_unreadable_refuses_all() {
+        // The sites "file" is a folder: unreadable.
+        let h = harness_with(|dir| {
+            let sites = dir.join("sites.json");
+            std::fs::create_dir(&sites).unwrap();
+            (dir.join("apps.json"), sites)
+        });
+        assert_eq!(h.api.screen().denied_sites(), None);
+        let err = h
+            .call("screen.session.start", json!({ "turnId": "t1" }))
+            .await
+            .unwrap_err();
+        assert_eq!(err.code, SCREEN_PRIVACY);
+        assert_eq!(err.data, Some(json!({ "reason": "rulesUnavailable" })));
+        assert!(!h.screen.watch.is_watching());
+        assert!(h.screen.capture.requests().is_empty());
+
+        // Same with the denied apps list unreadable.
+        let h = harness_with(|dir| {
+            let apps = dir.join("apps.json");
+            std::fs::write(&apps, "{").unwrap();
+            (apps, dir.join("sites.json"))
+        });
+        let err = h
+            .call("screen.session.start", json!({ "turnId": "t1" }))
+            .await
+            .unwrap_err();
+        assert_eq!(err.code, SCREEN_PRIVACY);
+        assert!(!h.screen.watch.is_watching());
+
+        // And with no file configured at all.
+        let api = ScreenApi::unsupported();
+        assert_eq!(
+            api.rules(&DeniedApps::Loaded(vec![])).unwrap_err().code,
+            SCREEN_PRIVACY
+        );
+    }
+
+    #[tokio::test]
+    async fn denied_sites_feed_the_session_rules() {
+        let h = harness();
+        let saved = h
+            .api
+            .screen()
+            .save_denied_sites(vec![" Banque.example ".into(), "*.banque.example".into()])
+            .await
+            .unwrap();
+        assert_eq!(saved, ["banque.example"]);
+        assert!(h
+            .api
+            .screen()
+            .save_denied_sites(vec!["https://x.example/".into()])
+            .await
+            .is_err());
+        let rules = h
+            .api
+            .screen()
+            .rules(&DeniedApps::Loaded(vec!["com.x.y".into()]))
+            .unwrap();
+        assert_eq!(rules.denied_hosts, ["banque.example"]);
+        assert_eq!(rules.denied_bundles, ["com.x.y"]);
+        assert_eq!(rules.own_pid, FAKE_IFA_PID);
+    }
+
+    #[tokio::test]
+    async fn interrupt_notifies_brain() {
+        let h = harness();
+        let session = h.start().await;
+        let obs = h.observe(&session).await;
+        h.screen.watch.interrupt();
+        h.screen.watch.interrupt();
+        assert_eq!(
+            h.brain.lock().unwrap().clone(),
+            [(
+                "screen.interrupted",
+                json!({ "sessionId": session, "reason": "user_mouse" })
+            )]
+        );
+        // Typing into the document is plain input, but the session is interrupted.
+        let typing = json!({ "kind": "type", "text": "bonjour" });
+        let err = h
+            .call("screen.act", act_params(&session, &obs, &typing))
+            .await
+            .unwrap_err();
+        assert_eq!(err.code, SCREEN_INTERRUPTED);
+        assert!(h.nothing_posted());
+
+        // The bubble's Stop: same notification, reason `user_stop`, once.
+        let session = h.start().await;
+        h.api.screen().stop();
+        h.api.screen().stop();
+        let sent = h.brain.lock().unwrap().clone();
+        assert_eq!(sent.len(), 2);
+        assert_eq!(
+            sent[1].1,
+            json!({ "sessionId": session, "reason": "user_stop" })
+        );
+    }
+
+    #[tokio::test]
+    async fn one_session_at_a_time_and_ended_with_its_turn() {
+        let h = harness();
+        let first = h.start().await;
+        let second = h.start().await;
+        assert_ne!(first, second);
+        let err = h
+            .call(
+                "screen.observe",
+                json!({ "sessionId": first, "image": false, "ax": true }),
+            )
+            .await
+            .unwrap_err();
+        assert_eq!(err.code, SCREEN_STALE);
+        h.observe(&second).await;
+        assert!(h.screen.watch.is_watching());
+        // The turn ends: so does its session (the mouse watch stops).
+        h.api.notify(
+            "agent.event",
+            json!({ "kind": "done", "turnId": "t1", "text": "", "conversationId": "c", "show": false, "speak": false }),
+        );
+        assert!(!h.screen.watch.is_watching());
+        let err = h
+            .call(
+                "screen.observe",
+                json!({ "sessionId": second, "image": false, "ax": true }),
+            )
+            .await
+            .unwrap_err();
+        assert_eq!(err.code, SCREEN_STALE);
+        // Explicit end is idempotent.
+        let s = h.start().await;
+        let ok = json!({ "ok": true });
+        assert_eq!(
+            h.call("screen.session.end", json!({ "sessionId": s }))
+                .await
+                .unwrap(),
+            ok
+        );
+        assert_eq!(
+            h.call("screen.session.end", json!({ "sessionId": s }))
+                .await
+                .unwrap(),
+            ok
+        );
+        assert!(!h.screen.watch.is_watching());
+    }
+
+    #[tokio::test]
+    async fn permission_errors_carry_the_permission() {
+        let h = harness();
+        h.screen
+            .permissions
+            .set(Permission::ScreenRecording, PermissionState::Denied);
+        assert_eq!(
+            h.call("screen.permissions", json!({})).await.unwrap(),
+            json!({ "screenRecording": "denied", "accessibility": "granted" })
+        );
+        let session = h.start().await;
+        let err = h
+            .call(
+                "screen.observe",
+                json!({ "sessionId": session, "image": true, "ax": true }),
+            )
+            .await
+            .unwrap_err();
+        assert_eq!(err.code, SCREEN_PERMISSION_MISSING);
+        assert_eq!(err.data, Some(json!({ "permission": "screenRecording" })));
+        assert!(h.screen.capture.requests().is_empty());
+
+        h.screen
+            .permissions
+            .set(Permission::Accessibility, PermissionState::Denied);
+        let err = h
+            .call("screen.session.start", json!({ "turnId": "t2" }))
+            .await
+            .unwrap_err();
+        assert_eq!(err.code, SCREEN_PERMISSION_MISSING);
+        assert_eq!(err.data, Some(json!({ "permission": "accessibility" })));
+        // No machine control on an unsupported system.
+        let api = CoreApi::new(Arc::new(MemoryVault::new()));
+        let err = api
+            .request("screen.session.start", json!({ "turnId": "t" }))
+            .await
+            .unwrap_err();
+        assert_eq!(err.code, SCREEN_PRIVACY);
+    }
+
+    #[test]
+    fn error_codes_match_the_protocol() {
+        let codes = [
+            (
+                ScreenError::PermissionMissing(Permission::Accessibility),
+                -32030,
+            ),
+            (
+                ScreenError::PrivacyRefused(ifa_screen::PrivacyReason::DeniedSite),
+                -32031,
+            ),
+            (ScreenError::StaleSnapshot, -32032),
+            (ScreenError::SecureField, -32033),
+            (ScreenError::IfaWindowTarget, -32034),
+            (ScreenError::Interrupted, -32035),
+            (ScreenError::OutOfBounds, -32036),
+            (ScreenError::UnknownElement(4), -32036),
+        ];
+        for (e, code) in codes {
+            assert_eq!(screen_error(e.clone()).code, code, "{e:?}");
+        }
+        assert_eq!(
+            screen_error(ScreenError::PrivacyRefused(
+                ifa_screen::PrivacyReason::PrivateWindow
+            ))
+            .data,
+            Some(json!({ "reason": "privateWindow" }))
+        );
+    }
+}

@@ -46,6 +46,9 @@ export const agentEventSchema = z.discriminatedUnion('kind', [
     // Action protégée (corbeille, déplacement) : le cœur en rédige le texte affiché et, au clic,
     // émet lui-même le jeton d'approbation. Retirée avant l'interface.
     action: z.object({ tool: z.string(), params: z.record(z.string(), z.unknown()) }).optional(),
+    // Screen action: JPEG crop around the target, taken from the masked snapshot. Added by the
+    // core for the interface only (one sent by the brain is dropped); never sent to the brain.
+    preview: z.object({ mime: z.literal('image/jpeg'), base64: z.string() }).optional(),
   }),
   z.object({
     kind: z.literal('confirm_closed'),
@@ -64,6 +67,13 @@ export const agentEventSchema = z.discriminatedUnion('kind', [
     status: z.enum(['running', 'ok', 'error', 'denied', 'refused']),
     undoable: z.boolean(),
   }),
+  /** Progress of a screen session (bubble « Ifa contrôle l'écran »). */
+  z.object({
+    kind: z.literal('screen'),
+    state: z.enum(['started', 'step', 'paused', 'ended']),
+    step: z.number().int().nonnegative().optional(),
+    summary: z.string().max(400).optional(),
+  }),
   z.object({
     kind: z.literal('done'),
     text: z.string(),
@@ -73,7 +83,18 @@ export const agentEventSchema = z.discriminatedUnion('kind', [
   }),
   z.object({
     kind: z.literal('error'),
-    code: z.enum(['no_model', 'no_vision_model', 'bad_key', 'cancelled', 'step_limit', 'internal']),
+    code: z.enum([
+      'no_model',
+      'no_vision_model',
+      'bad_key',
+      'cancelled',
+      'step_limit',
+      'internal',
+      'interrupted',
+      'no_screen_permission',
+      'screen_unchanged',
+      'screen_refused',
+    ]),
     message: z.string(),
   }),
 ]);

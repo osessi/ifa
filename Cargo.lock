@@ -2040,12 +2040,15 @@ name = "ifa-desktop"
 version = "0.1.0"
 dependencies = [
  "async-trait",
+ "base64 0.22.1",
  "block2",
  "crossbeam-channel",
  "hex",
  "ifa-platform",
+ "ifa-screen",
  "ifa-vault",
  "ifa-voice",
+ "image",
  "log",
  "objc2",
  "objc2-av-foundation",

@@ -54,6 +54,8 @@ export class RemoteError extends Error {
   constructor(
     readonly code: number,
     message: string,
+    /** JSON-RPC `error.data` (e.g. the missing permission of a `screen.*` call). */
+    readonly data?: unknown,
   ) {
     super(message);
     this.name = 'RemoteError';
@@ -212,6 +214,7 @@ export class RpcServer {
         new RemoteError(
           typeof e.code === 'number' ? e.code : ErrorCode.Internal,
           typeof e.message === 'string' ? e.message : 'Remote error',
+          e.data,
         ),
       );
       return true;
