@@ -7,7 +7,7 @@ import { captureTurn } from '../src/memory/capture.js';
 import { MemoryStore } from '../src/memory/store.js';
 import { VectorIndex } from '../src/memory/vectors.js';
 import { applyPreset } from '../src/models/roles.js';
-import type { ChatMessage } from '../src/models/types.js';
+import { ModelError, type ChatMessage } from '../src/models/types.js';
 import { agentHarness, type Harness, type HarnessOptions } from './fakes/agentHarness.js';
 import { FakeModel, callTools, say, type RecordedRequest } from './fakes/fakeModel.js';
 import { HashEmbedder } from './fakes/hashEmbedder.js';
@@ -181,25 +181,56 @@ describe('auto recall', () => {
     expect(await autoRecall('où travaille Awa ?', { online: false }, recallDeps(h))).toBeNull();
   });
 
-  it('escalation_rebuilds_block', async () => {
-    const local = new FakeModel([callTools({ name: ESCALATE_TOOL, args: { reason: 'connaissance' } })], { kind: 'local' });
-    const cloud = new FakeModel([say('Chez Sonatel, et Orange avant.')]);
-    const h = setup(cloud, { local, classify: 'simple' });
+  it('fallback_rebuilds_block', async () => {
+    // Online first (no local-only line), then the local model after a fallback (local-only line added).
+    const cloud = new FakeModel([new ModelError('offline', 'injoignable')]);
+    const local = new FakeModel([say('Chez Sonatel.')], { kind: 'local' });
+    const h = setup(cloud, { local });
     seedFact(h, 'Awa travaille chez Sonatel', { tainted: false, localOnly: true });
     seedFact(h, 'Awa travaillait chez Orange');
     const res = await h.run('où travaille Awa ?');
     expect(res.status).toBe('done');
-    expect(userText(local.requests[0]!)).toContain('Sonatel');
     const online = userText(cloud.requests[0]!);
     expect(online).toContain('Orange');
     expect(online).not.toContain('Sonatel');
-    expect(res.flags).toEqual(CLEAN);
-    // The stored user message is the one the online model saw.
-    const stored = h.db.raw.prepare("SELECT content_json AS c, local_only AS l FROM messages WHERE role = 'user'").all() as { c: string; l: number }[];
-    expect(stored).toHaveLength(1);
-    expect(stored[0]!.l).toBe(0);
-    expect(stored[0]!.c).not.toContain('Sonatel');
-    expect(stored[0]!.c).toContain('Orange');
+    expect(userText(local.requests[0]!)).toContain('Sonatel');
+    // What the local model saw stays local: the stored user message and the turn are local-only.
+    expect(res.flags.localOnly).toBe(true);
+    const stored = h.db.raw.prepare("SELECT content_json AS c, local_only AS l FROM messages WHERE role = 'user'").get() as { c: string; l: number };
+    expect(stored).toMatchObject({ l: 1 });
+    expect(stored.c).toContain('Sonatel');
+  });
+
+  it('local_only_recall_locks_the_turn_local', async () => {
+    // No escalation online.
+    const local = new FakeModel([say('Chez Sonatel.')], { kind: 'local' });
+    const cloud = new FakeModel();
+    const h = setup(cloud, { local, classify: 'simple' });
+    seedFact(h, 'Awa travaille chez Sonatel', { tainted: false, localOnly: true });
+    await h.run('où travaille Awa ?');
+    expect(userText(local.requests[0]!)).toContain('Sonatel');
+    expect(local.requests[0]!.tools.map((t) => t.name)).not.toContain(ESCALATE_TOOL);
+    expect(cloud.calls).toBe(0);
+
+    // An egress tool is refused, and memory_remember stores what it keeps as local-only.
+    const local2 = new FakeModel(
+      [
+        callTools({ name: 'weather_get', args: { place: 'Sonatel' } }),
+        callTools({ name: 'memory_remember', args: { content: 'Awa est chez Sonatel' } }),
+        say('Noté.'),
+      ],
+      { kind: 'local' },
+    );
+    const h2 = setup(new FakeModel(), { local: local2, classify: 'simple' });
+    seedFact(h2, 'Awa travaille chez Sonatel', { tainted: false, localOnly: true });
+    const res = await h2.run('où travaille Awa ?');
+    expect(res.tools.map((t) => [t.name, t.status])).toEqual([
+      ['weather_get', 'denied'],
+      ['memory_remember', 'ok'],
+    ]);
+    expect(h2.fetchCalls).toEqual([]);
+    expect(h2.db.raw.prepare("SELECT local_only AS l FROM episodes WHERE source = 'remember'").get()).toEqual({ l: 1 });
+    expect(res.flags.localOnly).toBe(true);
   });
 
   it('never_waits_for_embedder', async () => {

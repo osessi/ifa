@@ -219,11 +219,7 @@ export async function runTurn(turn: Turn, deps: LoopDeps): Promise<TurnResult> {
   const userMessage: Extract<ChatMessage, { role: 'user' }> = { role: 'user', content: baseUserContent };
   /** Auto-recall blocks, computed at most once per target kind (key: online). */
   const recalled = new Map<boolean, AutoRecallBlock | null>();
-  /**
-   * A local-only memory was shown to the model since the last restart: what it produced may quote it, so the
-   * turn's messages and flags become local-only (the turn itself is not re-routed: it already runs locally).
-   */
-  let recallLocalOnly = false;
+
   const custom = readCustomModels(settings);
 
   /** Messages du tour, enregistrés à la fin avec les drapeaux du moment où chacun est apparu. */
@@ -234,7 +230,6 @@ export async function runTurn(turn: Turn, deps: LoopDeps): Promise<TurnResult> {
     produced.push({ message, ts: now().getTime(), tainted: taint.tainted, localOnly: taint.localOnly });
   };
   const restartFromUser = () => {
-    recallLocalOnly = false;
     messages = [...history];
     produced = [];
     push(userMessage);
@@ -262,8 +257,7 @@ export async function runTurn(turn: Turn, deps: LoopDeps): Promise<TurnResult> {
         throw new TurnError('step_limit', AGENT_ERRORS_FR.step_limit);
       }
       await withRecall(active.client.online);
-      // Escalating without a restart would hand the online model what the local one drew from a local-only memory.
-      const escalateTo = isLocal && !escalated && !(recallLocalOnly && sideEffectsRan) ? escalationTarget() : null;
+      const escalateTo = isLocal && !escalated ? escalationTarget() : null;
       const tools = deps.registry.toJsonSchemas();
       if (escalateTo) tools.push(ESCALATE_DEF);
 
@@ -327,7 +321,7 @@ export async function runTurn(turn: Turn, deps: LoopDeps): Promise<TurnResult> {
       text,
       conversationId: conv.id,
       tools: toolLog,
-      flags: { tainted: taint.tainted, localOnly: taint.localOnly || recallLocalOnly },
+      flags: { tainted: taint.tainted, localOnly: taint.localOnly },
       messageRange: null,
       startedAt,
     };
@@ -373,8 +367,9 @@ export async function runTurn(turn: Turn, deps: LoopDeps): Promise<TurnResult> {
   // --- fonctions du tour (accès à l'état ci-dessus) ---------------------------------------
 
   /**
-   * The user message carries the memories for the model about to be called. Not absorbed by `TurnTaint`:
-   * tainted items are never in a block, local-only ones never in a block for an online model.
+   * The user message carries the memories for the model about to be called. Tainted items are never in a block,
+   * local-only ones never in a block for an online model; a local-only one makes the whole turn local-only, like
+   * any local-only tool output (no egress tool, no escalation, local-only messages and captures).
    */
   async function withRecall(online: boolean): Promise<void> {
     if (!deps.autoRecall) return;
@@ -389,7 +384,12 @@ export async function runTurn(turn: Turn, deps: LoopDeps): Promise<TurnResult> {
       recalled.set(online, block && online && block.localOnly ? null : block);
     }
     const block = recalled.get(online) ?? null;
-    if (block?.localOnly) recallLocalOnly = true;
+    if (block?.localOnly && !taint.localOnly) {
+      taint.absorbFlags({ localOnly: true });
+      // The user message was stored before the block joined it: it now holds local-only data.
+      const at = produced.findIndex((p) => p.message === userMessage);
+      if (at >= 0) produced[at] = { ...produced[at]!, localOnly: true };
+    }
     userMessage.content = block ? `${block.text}\n\n${baseUserContent}` : baseUserContent;
   }
 
@@ -699,7 +699,7 @@ export async function runTurn(turn: Turn, deps: LoopDeps): Promise<TurnResult> {
   function persist(): TurnResult['messageRange'] {
     const ids: number[] = [];
     try {
-      for (const stored of produced) ids.push(appendMessage(db, conv.id, recallLocalOnly ? { ...stored, localOnly: true } : stored));
+      for (const stored of produced) ids.push(appendMessage(db, conv.id, stored));
     } catch (e) {
       log.warn('messages du tour non enregistrés :', e instanceof Error ? e.name : 'erreur');
     }
