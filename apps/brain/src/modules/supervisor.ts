@@ -1,13 +1,32 @@
+import { randomBytes } from 'node:crypto';
+import fs from 'node:fs';
+import os from 'node:os';
+import path from 'node:path';
+import { registerSecret } from '../log/redact.js';
 import type { SecretStore } from '../secrets/store.js';
+import { ToolError } from '../tools/types.js';
+import { checkPins } from './install.js';
+import type { ModuleManifest } from './manifest.js';
+import { McpAuthError, McpConnection, type CloseReason, type HttpAuth, type HttpDeps, type StdioDeps } from './mcp.js';
+import type { EgressProxy, HostRule } from './proxy.js';
+import { moduleEnv, seatbeltProfile } from './sandbox.js';
 
 /** Port through which the supervisor reads a module's secrets (Task 13 consumes it). */
 export interface ModuleSecrets {
   get(slug: string, name: string): Promise<string | null>;
 }
 
-/** `ModuleSecrets` on the vault, through the core (values registered for log redaction). */
+/**
+ * `ModuleSecrets` on the vault, through the core (values registered for log redaction). Only
+ * unbound (local-module) secrets: an origin-bound secret goes nowhere but `moduleHttpAuth`'s header.
+ */
 export function moduleSecrets(store: SecretStore): ModuleSecrets {
-  return { get: async (slug, name) => (await store.getModule(slug, name)).value };
+  return {
+    get: async (slug, name) => {
+      const entry = await store.getModule(slug, name);
+      return entry.origin === null ? entry.value : null;
+    },
+  };
 }
 
 /**
@@ -22,7 +41,9 @@ export async function moduleSecretEnv(
   const env: Record<string, string> = {};
   for (const name of names) {
     const value = await secrets.get(slug, name);
-    if (value !== null) env[name] = value;
+    if (value === null) continue;
+    registerSecret(value); // already done by the vault port; kept for any other port
+    env[name] = value;
   }
   return env;
 }
@@ -44,4 +65,286 @@ export function moduleHttpAuth(
     if (entry.value === null || entry.origin !== origin) return null;
     return { name: auth.header, value: auth.scheme ? `${auth.scheme} ${entry.value}` : entry.value };
   };
+}
+
+export const MODULE_IDLE_STOP_MS = 300_000;
+const MAX_LIVE = 4;
+const BACKOFF_MS = [1_000, 5_000, 30_000];
+const CRASH_WINDOW_MS = 10 * 60_000;
+const MAX_CRASHES = 3;
+
+export type ModuleStatus = 'ok' | 'needs_approval' | 'needs_sign_in' | 'failed';
+
+/** How to start a local server (an MCP command, or Ifa's TS module host). No secret values. */
+export interface StdioLaunch {
+  command: string;
+  args: string[];
+  /** Declared, non-secret variables. */
+  env: Record<string, string>;
+  /** Names of the vault secrets put in the environment. */
+  secrets: string[];
+  network: 'none' | HostRule;
+  /** Owner grants, canonical real paths. */
+  readPaths: string[];
+  writePaths: string[];
+}
+
+export interface HttpLaunch {
+  url: string;
+  local: boolean;
+  auth: 'key' | 'oauth' | null;
+}
+
+/** What the supervisor needs of an installed module (Task 11's `InstalledModule` adapts to it). */
+export type SupervisedModule = {
+  id: string;
+  name: string;
+  manifest: Pick<ModuleManifest, 'tools'>;
+  enabled: boolean;
+  status: ModuleStatus;
+} & ({ kind: 'mcp_stdio' | 'ts'; launch: StdioLaunch } | { kind: 'mcp_http'; launch: HttpLaunch });
+
+export interface SupervisorDeps {
+  modules: {
+    get(id: string): SupervisedModule | null;
+    update(id: string, patch: Partial<Pick<SupervisedModule, 'status' | 'enabled'>>): void;
+  };
+  secrets: ModuleSecrets;
+  /** The running egress proxy and its port; `null`: no module gets network. */
+  proxy: { egress: Pick<EgressProxy, 'allow' | 'revoke'>; port: number } | null;
+  /** `modules`: parent of every module folder; `ifaData`: Ifa's own folders (database, models…), never overlapping it. */
+  dirs: { modules: string; ifaData: string[] };
+  now: () => number;
+  reloadTools(): void;
+  /** Owner notice (step 6 `submitNotice`, source `ifa`). */
+  notice(text: string): void;
+  /** Header of an HTTP module (`moduleHttpAuth` for keys, Task 16 for OAuth). */
+  httpAuth?: (m: SupervisedModule & { kind: 'mcp_http' }) => HttpAuth;
+  spawn?: StdioDeps['spawn'];
+  http?: HttpDeps;
+}
+
+export type PinCheck = ReturnType<typeof checkPins>;
+
+interface Live {
+  conn: McpConnection;
+  token: string | null;
+  idle: NodeJS.Timeout;
+}
+
+/** Re-denied inside the home folder whatever the grants (the TCC folders unless granted exactly). */
+const HOME_DENIED = [
+  'Library/Keychains',
+  '.ssh',
+  '.gnupg',
+  'Library/Safari',
+  'Library/Cookies',
+  'Library/Mail',
+  'Library/Messages',
+  'Library/Application Support/Google/Chrome',
+  'Library/Application Support/BraveSoftware',
+  'Library/Application Support/Firefox',
+  'Library/Application Support/Microsoft Edge',
+  'Library/Application Support/Arc',
+  'Library/Application Support/Chromium',
+];
+const HOME_TCC = ['Desktop', 'Documents', 'Downloads', 'Pictures'];
+
+const realOr = (p: string) => {
+  try {
+    return fs.realpathSync.native(p);
+  } catch {
+    return path.resolve(p);
+  }
+};
+
+/** Starts module processes on first use, stops them when idle or crowded, disables crash loops, enforces pins. */
+export class ModuleSupervisor {
+  private readonly live = new Map<string, Live>(); // insertion order = least recently used first
+  private readonly starting = new Map<string, Promise<McpConnection>>();
+  private readonly crashes = new Map<string, number[]>();
+  private readonly lastPins = new Map<string, PinCheck>();
+
+  constructor(private readonly deps: SupervisorDeps) {}
+
+  /** Pins seen at the last (re)connect or `tools/list_changed`; Task 14 exposes only `unchanged`. */
+  pins(slug: string): PinCheck | undefined {
+    return this.lastPins.get(slug);
+  }
+
+  async connection(slug: string): Promise<McpConnection> {
+    const hit = this.live.get(slug);
+    if (hit) {
+      this.live.delete(slug);
+      this.live.set(slug, hit);
+      hit.idle.refresh();
+      return hit.conn;
+    }
+    const pending = this.starting.get(slug);
+    if (pending) return pending;
+    const m = this.deps.modules.get(slug);
+    if (!m) throw new ToolError('module_unavailable', 'Ce module n’est pas installé.');
+    if (!m.enabled || m.status === 'failed') throw new ToolError('module_disabled', 'Ce module est désactivé.');
+    const recent = this.recentCrashes(slug);
+    if (recent.length > 0) {
+      const wait = BACKOFF_MS[Math.min(recent.length, BACKOFF_MS.length) - 1];
+      if (this.deps.now() - recent[recent.length - 1] < wait) {
+        throw new ToolError('module_restarting', 'Le module redémarre, réessaie dans un instant.');
+      }
+    }
+    const p = this.start(m).finally(() => this.starting.delete(slug));
+    this.starting.set(slug, p);
+    return p;
+  }
+
+  async stop(slug: string): Promise<void> {
+    const l = this.live.get(slug);
+    if (!l) return;
+    this.forget(slug, l);
+    await l.conn.close();
+  }
+
+  async stopAll(): Promise<void> {
+    await Promise.allSettled([...this.starting.values()]);
+    await Promise.all([...this.live.keys()].map((s) => this.stop(s)));
+  }
+
+  private recentCrashes(slug: string): number[] {
+    const since = this.deps.now() - CRASH_WINDOW_MS;
+    return (this.crashes.get(slug) ?? []).filter((t) => t > since);
+  }
+
+  private forget(slug: string, l: Live): void {
+    if (this.live.get(slug) !== l) return;
+    this.live.delete(slug);
+    clearTimeout(l.idle);
+    if (l.token) this.deps.proxy?.egress.revoke(l.token);
+  }
+
+  private async start(m: SupervisedModule): Promise<McpConnection> {
+    while (this.live.size >= MAX_LIVE) await this.stop(this.live.keys().next().value!);
+    let token: string | null = null;
+    let conn: McpConnection;
+    try {
+      if (m.kind === 'mcp_http') {
+        const auth = this.deps.httpAuth?.(m);
+        if (!auth) throw new ToolError('module_unavailable', 'Ce module ne peut pas être joint.');
+        conn = await McpConnection.http({ slug: m.id, url: m.launch.url, local: m.launch.local, auth, authKind: m.launch.auth ?? undefined }, this.deps.http);
+      } else {
+        const launch = await this.stdioLaunch(m.id, m.launch);
+        token = launch.token;
+        conn = await McpConnection.stdio(launch.spec, { spawn: this.deps.spawn });
+      }
+    } catch (e) {
+      if (token) this.deps.proxy?.egress.revoke(token);
+      if (e instanceof McpAuthError) {
+        this.deps.modules.update(m.id, { status: e.status });
+        this.deps.reloadTools();
+        throw new ToolError('module_unauthorized', 'Ce module refuse la connexion : reconnecte-le dans les réglages.');
+      }
+      throw e;
+    }
+    const idle = setTimeout(() => void this.stop(m.id), MODULE_IDLE_STOP_MS);
+    idle.unref();
+    const l: Live = { conn, token, idle };
+    this.live.set(m.id, l);
+    void conn.closed.then((reason) => this.closed(m, l, reason));
+    try {
+      await this.applyPins(m.id, conn);
+    } catch (e) {
+      await this.stop(m.id);
+      throw e instanceof ToolError ? e : new ToolError('module_unavailable', 'Le module n’a pas pu démarrer.');
+    }
+    conn.onToolsChanged(() => void this.applyPins(m.id, conn).catch(() => void this.stop(m.id)));
+    return conn;
+  }
+
+  /** Hides every tool that is not exactly as pinned; changed or new ones put the module in `needs_approval`. */
+  private async applyPins(slug: string, conn: McpConnection): Promise<void> {
+    const m = this.deps.modules.get(slug);
+    if (!m) throw new ToolError('module_unavailable', 'Ce module n’est pas installé.');
+    const r = checkPins(m.manifest, await conn.listTools());
+    conn.allowed = new Set(r.unchanged);
+    const before = this.lastPins.get(slug);
+    this.lastPins.set(slug, r);
+    if ((r.changed.length > 0 || r.added.length > 0) && m.status !== 'needs_approval') {
+      this.deps.modules.update(slug, { status: 'needs_approval' });
+    }
+    if (JSON.stringify(before ?? { unchanged: r.unchanged, changed: [], added: [], removed: [] }) !== JSON.stringify(r)) {
+      this.deps.reloadTools();
+    }
+  }
+
+  private closed(m: SupervisedModule, l: Live, reason: CloseReason): void {
+    this.forget(m.id, l);
+    if (reason === 'closed') return;
+    const recent = [...this.recentCrashes(m.id), this.deps.now()];
+    this.crashes.set(m.id, recent);
+    if (recent.length < MAX_CRASHES) return;
+    this.deps.modules.update(m.id, { status: 'failed', enabled: false });
+    this.deps.reloadTools();
+    this.deps.notice(`Le module ${m.name} a été désactivé`);
+  }
+
+  /** Folders, profile, environment and proxy token of a local module process. */
+  private async stdioLaunch(slug: string, launch: StdioLaunch) {
+    const root = realOr(this.deps.dirs.modules);
+    const moduleDir = path.join(root, slug);
+    const tmpDir = path.join(moduleDir, 'tmp');
+    fs.mkdirSync(path.join(moduleDir, 'home'), { recursive: true });
+    fs.mkdirSync(tmpDir, { recursive: true });
+    const env0 = moduleEnv({ moduleDir, tmpDir, proxy: null, declared: {}, secrets: {} });
+    const command = resolveCommand(launch.command, env0.PATH);
+    const runtime = path.dirname(path.dirname(command));
+    const home = realOr(os.homedir());
+    if (runtime === '/' || runtime === home || home.startsWith(runtime + '/')) {
+      throw new ToolError('module_unavailable', 'Le programme de ce module est mal placé pour être isolé.');
+    }
+    const grants = new Set([...launch.readPaths, ...launch.writePaths]);
+    const siblings = fs
+      .readdirSync(root, { withFileTypes: true })
+      .filter((d) => d.isDirectory() && d.name !== slug)
+      .map((d) => path.join(root, d.name));
+    const deniedReads = [
+      ...this.deps.dirs.ifaData.map(realOr),
+      ...siblings,
+      ...HOME_DENIED.map((p) => path.join(home, p)),
+      ...HOME_TCC.map((p) => path.join(home, p)).filter((p) => !grants.has(p)),
+    ];
+    let token: string | null = null;
+    let proxy: { port: number; token: string } | null = null;
+    if (launch.network !== 'none') {
+      if (!this.deps.proxy) throw new ToolError('module_unavailable', 'Le réseau des modules n’est pas disponible.');
+      token = randomBytes(24).toString('hex');
+      proxy = { port: this.deps.proxy.port, token };
+    }
+    const profile = seatbeltProfile({
+      moduleDir,
+      tmpDir,
+      runtimeReads: [runtime],
+      readPaths: launch.readPaths,
+      writePaths: launch.writePaths,
+      deniedReads,
+      proxyPort: proxy?.port ?? null,
+    });
+    const secrets = await moduleSecretEnv(this.deps.secrets, slug, launch.secrets);
+    const env = moduleEnv({ moduleDir, tmpDir, proxy, declared: launch.env, secrets });
+    if (token && launch.network !== 'none') this.deps.proxy!.egress.allow(token, launch.network);
+    return { token, spec: { slug, command, args: launch.args, env, profile, cwd: moduleDir } };
+  }
+}
+
+/** Absolute real path of `cmd`, looked up in the module's `PATH` when bare. */
+function resolveCommand(cmd: string, searchPath: string): string {
+  const candidates = cmd.includes('/') ? [cmd] : searchPath.split(':').map((d) => path.join(d, cmd));
+  for (const c of candidates) {
+    if (!path.isAbsolute(c)) continue;
+    try {
+      fs.accessSync(c, fs.constants.X_OK);
+      return fs.realpathSync.native(c);
+    } catch {
+      // next candidate
+    }
+  }
+  throw new ToolError('module_unavailable', 'Le programme de ce module est introuvable.');
 }

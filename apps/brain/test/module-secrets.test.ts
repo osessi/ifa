@@ -94,6 +94,17 @@ describe('module secrets', () => {
     expect(printed).not.toContain(secret);
   });
 
+  it('origin_bound_secret_never_in_stdio_env', async () => {
+    const t = setup({
+      'module-secret:notes:API_KEY': { value: 'zq9-bound-http-secret', origin: 'https://mcp.notes.example' },
+      'module-secret:notes:LOCAL_KEY': { value: 'zq9-local-stdio-secret' },
+    });
+    expect(await moduleSecrets(t.store).get('notes', 'API_KEY')).toBeNull();
+    expect(await moduleSecretEnv(moduleSecrets(t.store), 'notes', ['API_KEY', 'LOCAL_KEY'])).toEqual({
+      LOCAL_KEY: 'zq9-local-stdio-secret',
+    });
+  });
+
   it('http_secret_not_sent_to_other_origin', async () => {
     const t = setup({
       'module-secret:notes:API_KEY': { value: 'zq9-http-module-secret', origin: 'https://mcp.notes.example' },

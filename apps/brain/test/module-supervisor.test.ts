@@ -1,0 +1,199 @@
+import { spawn } from 'node:child_process';
+import fs from 'node:fs';
+import os from 'node:os';
+import path from 'node:path';
+import { fileURLToPath } from 'node:url';
+import { afterAll, afterEach, beforeAll, describe, expect, it, vi } from 'vitest';
+import { clearKnownSecrets } from '../src/log/redact.js';
+import { toolHash, type ModuleManifest } from '../src/modules/manifest.js';
+import { McpConnection, type RemoteTool, type StdioDeps } from '../src/modules/mcp.js';
+import { MODULE_IDLE_STOP_MS, ModuleSupervisor, type SupervisedModule } from '../src/modules/supervisor.js';
+
+const FAKE = path.resolve(path.dirname(fileURLToPath(import.meta.url)), '../../../bench/modules/fake-server.mjs');
+const plainSpawn: StdioDeps['spawn'] = (cmd, args, o) => spawn(cmd, args, { env: o.env, cwd: o.cwd });
+
+let serverTools: RemoteTool[];
+let root: string;
+
+beforeAll(async () => {
+  const c = await McpConnection.stdio(
+    { slug: 'fake', command: process.execPath, args: [FAKE], env: {}, profile: '', cwd: os.tmpdir() },
+    { spawn: plainSpawn },
+  );
+  serverTools = await c.listTools();
+  await c.close();
+  root = fs.realpathSync(fs.mkdtempSync(path.join(os.tmpdir(), 'ifa-sup-')));
+});
+afterAll(() => fs.rmSync(root, { recursive: true, force: true }));
+
+function manifestOf(id: string, tools: RemoteTool[]): ModuleManifest {
+  return {
+    id,
+    name: id[0].toUpperCase() + id.slice(1),
+    version: '1.0.0',
+    tools: tools.map((t) => ({
+      name: t.name,
+      exposedName: `mod_${id}_${t.name}`,
+      description: t.description,
+      risk: 'read',
+      inputSchema: t.inputSchema as Record<string, unknown>,
+      timeoutMs: 30_000,
+      hash: toolHash(t),
+    })),
+  };
+}
+
+function setup(o: { ids?: string[]; tools?: RemoteTool[]; secrets?: Record<string, string>; args?: string[] } = {}) {
+  const ids = o.ids ?? ['fake'];
+  const mods = new Map<string, SupervisedModule>(
+    ids.map((id) => [
+      id,
+      {
+        id,
+        name: id[0].toUpperCase() + id.slice(1),
+        kind: 'mcp_stdio',
+        launch: { command: process.execPath, args: [FAKE, ...(o.args ?? [])], env: {}, secrets: Object.keys(o.secrets ?? {}), network: 'none', readPaths: [], writePaths: [] },
+        manifest: manifestOf(id, o.tools ?? serverTools),
+        enabled: true,
+        status: 'ok',
+      },
+    ]),
+  );
+  let now = 1_000_000;
+  const t = {
+    mods,
+    update: vi.fn((id: string, patch: Partial<Pick<SupervisedModule, 'status' | 'enabled'>>) => Object.assign(mods.get(id)!, patch)),
+    reloadTools: vi.fn(),
+    notice: vi.fn(),
+    advance: (ms: number) => (now += ms),
+    sup: undefined as unknown as ModuleSupervisor,
+  };
+  t.sup = new ModuleSupervisor({
+    modules: { get: (id) => mods.get(id) ?? null, update: t.update },
+    secrets: { get: async (_slug, name) => o.secrets?.[name] ?? null },
+    proxy: null,
+    dirs: { modules: root, ifaData: [path.join(root, 'ifa-data')] },
+    now: () => now,
+    reloadTools: t.reloadTools,
+    notice: t.notice,
+    spawn: plainSpawn,
+  });
+  sups.push(t.sup);
+  return t;
+}
+const sups: ModuleSupervisor[] = [];
+const call = async (sup: ModuleSupervisor, slug: string, name: string, args: Record<string, unknown> = {}) =>
+  (await sup.connection(slug)).call(name, args, { signal: new AbortController().signal, timeoutMs: 5_000 });
+const PENDING = Symbol('pending');
+// Waits ~100 ms without setTimeout (faked in the idle test).
+const realPause = () =>
+  new Promise<typeof PENDING>((r) => {
+    const end = Date.now() + 100;
+    const tick = () => (Date.now() >= end ? r(PENDING) : setImmediate(tick));
+    tick();
+  });
+const state = (p: Promise<unknown>) => Promise.race([p, realPause()]);
+
+afterEach(async () => {
+  vi.useRealTimers();
+  await Promise.all(sups.splice(0).map((s) => s.stopAll()));
+  clearKnownSecrets();
+});
+
+describe('module supervisor', () => {
+  it('starts_on_first_call_and_reuses', async () => {
+    const t = setup();
+    const a = await t.sup.connection('fake');
+    expect(await t.sup.connection('fake')).toBe(a);
+    expect((await call(t.sup, 'fake', 'echo', { text: 'hi' })).text).toBe('hi');
+    expect(t.update).not.toHaveBeenCalled();
+    await expect(t.sup.connection('nope')).rejects.toMatchObject({ code: 'module_unavailable' });
+  });
+
+  it('crash_loop_disables_module', async () => {
+    const t = setup();
+    for (const wait of [1_000, 5_000]) {
+      const c = await t.sup.connection('fake');
+      await expect(call(t.sup, 'fake', 'crash')).rejects.toBeTruthy();
+      await c.closed;
+      // Backoff: no restart before the delay.
+      await expect(t.sup.connection('fake')).rejects.toMatchObject({ code: 'module_restarting' });
+      t.advance(wait);
+    }
+    const c = await t.sup.connection('fake');
+    await expect(call(t.sup, 'fake', 'crash')).rejects.toBeTruthy();
+    await c.closed;
+    await vi.waitFor(() => expect(t.update).toHaveBeenCalledWith('fake', { status: 'failed', enabled: false }));
+    expect(t.notice).toHaveBeenCalledWith('Le module Fake a été désactivé');
+    expect(t.reloadTools).toHaveBeenCalled();
+    await expect(t.sup.connection('fake')).rejects.toMatchObject({ code: 'module_disabled' });
+  });
+
+  it('crashes_spread_out_do_not_disable', async () => {
+    const t = setup();
+    for (let i = 0; i < 3; i++) {
+      const c = await t.sup.connection('fake');
+      await expect(call(t.sup, 'fake', 'crash')).rejects.toBeTruthy();
+      await c.closed;
+      t.advance(6 * 60_000);
+    }
+    expect(t.update).not.toHaveBeenCalled();
+    expect((await call(t.sup, 'fake', 'echo', { text: 'up' })).text).toBe('up');
+  });
+
+  it('idle_process_stopped', async () => {
+    vi.useFakeTimers({ toFake: ['setTimeout', 'clearTimeout'] });
+    const t = setup();
+    const c = await t.sup.connection('fake');
+    vi.advanceTimersByTime(MODULE_IDLE_STOP_MS - 1);
+    expect(await state(c.closed)).toBe(PENDING);
+    await t.sup.connection('fake'); // a call resets the idle timer
+    vi.advanceTimersByTime(MODULE_IDLE_STOP_MS - 1);
+    expect(await state(c.closed)).toBe(PENDING);
+    vi.advanceTimersByTime(1);
+    vi.useRealTimers();
+    expect(await c.closed).toBe('closed');
+    expect(t.update).not.toHaveBeenCalled(); // an idle stop is not a crash
+  });
+
+  it('lru_keeps_four', async () => {
+    const t = setup({ ids: ['aa', 'bb', 'cc', 'dd', 'ee'] });
+    const conns = [];
+    for (const id of ['aa', 'bb', 'cc', 'dd']) conns.push(await t.sup.connection(id));
+    await t.sup.connection('aa'); // most recently used now
+    conns.push(await t.sup.connection('ee'));
+    expect(await conns[1].closed).toBe('closed'); // bb was the least recently used
+    for (const i of [0, 2, 3, 4]) expect(await state(conns[i].closed)).toBe(PENDING);
+  });
+
+  it('rug_pull_hides_changed_tool', async () => {
+    const t = setup();
+    await call(t.sup, 'fake', 'mutate');
+    await vi.waitFor(() => expect(t.update).toHaveBeenCalledWith('fake', { status: 'needs_approval' }));
+    expect(t.reloadTools).toHaveBeenCalled();
+    expect(t.sup.pins('fake')).toMatchObject({ changed: ['echo'], added: ['extra'] });
+    await expect(call(t.sup, 'fake', 'echo', { text: 'x' })).rejects.toMatchObject({ code: 'tool_hidden' });
+    await expect(call(t.sup, 'fake', 'extra')).rejects.toMatchObject({ code: 'tool_hidden' });
+    expect((await call(t.sup, 'fake', 'parts')).text).toBe('a\nb');
+  });
+
+  it('new_tool_needs_approval', async () => {
+    const pinned = serverTools.filter((x) => x.name !== 'fail');
+    pinned.push({ name: 'gone', description: 'Removed later.', inputSchema: { type: 'object' }, annotations: {} });
+    const t = setup({ tools: pinned });
+    await t.sup.connection('fake');
+    expect(t.update).toHaveBeenCalledWith('fake', { status: 'needs_approval' });
+    expect(t.sup.pins('fake')).toMatchObject({ added: ['fail'], removed: ['gone'] });
+    await expect(call(t.sup, 'fake', 'fail')).rejects.toMatchObject({ code: 'tool_hidden' });
+    await expect(call(t.sup, 'fake', 'gone')).rejects.toMatchObject({ code: 'tool_hidden' });
+    expect((await call(t.sup, 'fake', 'echo', { text: 'ok' })).text).toBe('ok');
+  });
+
+  it('secrets_reach_env_only_and_stay_redacted', async () => {
+    const secret = 'zq9-supervised-module-secret';
+    const t = setup({ secrets: { API_KEY: secret } });
+    const c = await t.sup.connection('fake');
+    await call(t.sup, 'fake', 'leak');
+    await vi.waitFor(() => expect(c.stderrTail()).toEqual(['debug: using key [secret]']));
+  });
+});
