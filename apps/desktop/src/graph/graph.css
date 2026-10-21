@@ -1,0 +1,6 @@
+/* Memory text in the graph: shown in logical order, isolated from its neighbours, never overflowing. */
+.plain {
+  unicode-bidi: isolate;
+  white-space: pre-wrap;
+  overflow-wrap: anywhere;
+}
