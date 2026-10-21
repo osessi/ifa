@@ -423,6 +423,18 @@ export class MemoryStore {
     })();
   }
 
+  /** Rebuilds the document of an episode, fact or entity from its row (after a restore); no-op if it is gone. */
+  reindex(kind: 'episode' | 'fact' | 'entity', id: string): void {
+    if (kind === 'entity') return this.reindexEntity(id);
+    if (kind === 'episode') {
+      const e = this.getEpisode(id);
+      if (e) this.indexDoc('episode', id, e.content ? `${e.title}\n${e.content}` : e.title, e.ts, e);
+      return;
+    }
+    const f = this.getFact(id);
+    if (f) this.indexDoc('fact', id, f.statement, f.recordedAt, f);
+  }
+
   touch(refs: { kind: MemoryItemKind; id: string }[], at: number): void {
     this.db.raw.transaction(() => {
       for (const r of refs) {
