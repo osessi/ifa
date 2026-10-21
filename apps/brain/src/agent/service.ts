@@ -1,6 +1,7 @@
 import { randomUUID } from 'node:crypto';
 import { MAX_REPLY_CHARS, type AgentEventMessage, type HardwareInfo, type ModelsStatus } from '@ifa/protocol';
 import { appendAudit } from '../audit/log.js';
+import type { CapturedTurn, MemoryHooks } from '../memory/capture.js';
 import type { Db } from '../db/open.js';
 import { ConfirmBroker } from '../legba/confirm.js';
 import { log } from '../log.js';
@@ -71,6 +72,8 @@ export interface AgentServiceOptions {
   timeZone?: string;
   /** Dossier personnel des chemins interdits de Legba ; défaut `os.homedir()`. */
   home?: string;
+  /** Memory: told when each turn starts and ends. Absent: no memory. */
+  memory?: MemoryHooks;
 }
 
 export interface AskParams {
@@ -345,11 +348,32 @@ export class AgentService {
   }
 
   private async run(turn: RunningTurn, p: AskParams): Promise<void> {
+    this.memoryHook((m) => m.turnStarted(turn.turnId));
+    let captured: CapturedTurn | null = null;
+    try {
+      captured = await this.runTurn(turn, p);
+    } finally {
+      this.memoryHook((m) => m.turnEnded(captured));
+    }
+  }
+
+  /** Memory must never break a turn. */
+  private memoryHook(call: (m: MemoryHooks) => void): void {
+    if (!this.opts.memory) return;
+    try {
+      call(this.opts.memory);
+    } catch (e) {
+      log.warn('memory hook:', e instanceof Error ? e.name : 'error');
+    }
+  }
+
+  /** Runs the turn; the finished turn for memory, `null` if it was cancelled or failed. */
+  private async runTurn(turn: RunningTurn, p: AskParams): Promise<CapturedTurn | null> {
     const { turnId, controller } = turn;
     const signal = controller.signal;
     if (signal.aborted) {
       this.emit({ kind: 'error', turnId, code: 'cancelled', message: AGENT_ERRORS_FR.cancelled });
-      return;
+      return null;
     }
     let result: TurnResult;
     try {
@@ -370,9 +394,9 @@ export class AgentService {
       // Le contrôleur du tour n'est plus référencé : son écouteur d'annulation part avec lui.
       log.warn('tour de l’agent en échec :', e instanceof Error ? e.name : 'erreur');
       this.emit({ kind: 'error', turnId, code: 'internal', message: AGENT_ERRORS_FR.internal });
-      return;
+      return null;
     }
-    if (result.status !== 'done') return;
+    if (result.status !== 'done') return null;
     const { show, speak } = this.replyChannels();
     this.emit({ kind: 'done', turnId, text: result.text, conversationId: result.conversationId, show, speak });
     // Whatever the trigger: a typed request is spoken too when voice replies are on. A reply
@@ -385,6 +409,18 @@ export class AgentService {
         log.warn('écouteur de fin de tour :', e instanceof Error ? e.name : 'erreur');
       }
     }
+    return {
+      turnId,
+      conversationId: result.conversationId,
+      trigger: p.trigger,
+      userText: p.text,
+      reply: result.text,
+      tools: result.tools,
+      flags: result.flags,
+      startedAt: result.startedAt,
+      endedAt: this.now().getTime(),
+      messageRange: result.messageRange,
+    };
   }
 
   /** Réglages `agent.reply_text` et `agent.reply_voice` (défaut vrai) ; jamais les deux coupés. */

@@ -6,7 +6,7 @@ import type { ConfirmBroker } from '../legba/confirm.js';
 import { gate } from '../legba/gate.js';
 import { loadPolicy } from '../legba/policy.js';
 import { detectSuspicious, reportSuspicious } from '../legba/suspicious.js';
-import { TurnTaint, loadLocalOnlySources } from '../legba/untrusted.js';
+import { TurnTaint, loadLocalOnlySources, type TaintFlags } from '../legba/untrusted.js';
 import { log } from '../log.js';
 import { modelInfo, readCustomModels, resolveApiKey, type KeySource } from '../models/custom.js';
 import { classify as classifyLocal, type Route } from '../models/local/classifier.js';
@@ -121,6 +121,13 @@ export interface TurnResult {
   text: string;
   status: TurnStatus;
   conversationId: string;
+  /** Tool calls that got past input validation, with their bubble summary (never their output). */
+  tools: { name: string; summary: string; status: 'ok' | 'error' | 'denied' | 'refused' }[];
+  /** The turn's flags when it ended. */
+  flags: TaintFlags;
+  /** Ids of the messages `persist` wrote; `null` if none. */
+  messageRange: { first: number; last: number } | null;
+  startedAt: number;
 }
 
 export interface LoopDeps {
@@ -187,6 +194,9 @@ export async function runTurn(turn: Turn, deps: LoopDeps): Promise<TurnResult> {
   const emit = (ev: AgentEvent) => deps.emit({ ...ev, turnId: turn.turnId } as AgentEventMessage);
   const timeouts = deps.modelTimeoutMs ?? { cloud: MODEL_TIMEOUT_CLOUD_MS, local: MODEL_TIMEOUT_LOCAL_MS };
   const needsVision = turn.needsVision ?? false;
+  const startedAt = now().getTime();
+  const toolLog: TurnResult['tools'] = [];
+  let result: TurnResult | undefined;
 
   // Annulé : les confirmations du tour sont fermées tout de suite (refus).
   const onAbort = () => deps.broker.cancelTurn(turn.turnId);
@@ -293,11 +303,21 @@ export async function runTurn(turn: Turn, deps: LoopDeps): Promise<TurnResult> {
     return fail(e);
   } finally {
     signal.removeEventListener('abort', onAbort);
-    persist();
+    const range = persist();
+    if (result) result.messageRange = range;
   }
 
   function finishWith(status: TurnStatus, text: string): TurnResult {
-    return { status, text, conversationId: conv.id };
+    result = {
+      status,
+      text,
+      conversationId: conv.id,
+      tools: toolLog,
+      flags: { tainted: taint.tainted, localOnly: taint.localOnly },
+      messageRange: null,
+      startedAt,
+    };
+    return result;
   }
 
   function cancelled(): TurnResult {
@@ -548,12 +568,15 @@ export async function runTurn(turn: Turn, deps: LoopDeps): Promise<TurnResult> {
       return renderToolOutput(spec, { error: 'invalid_args', message: TOOL_REFUSALS_FR.invalid_args, issues });
     }
     const input: unknown = parsed.data;
+    const logTool = (status: TurnResult['tools'][number]['status']) =>
+      toolLog.push({ name: spec.name, summary: spec.summarize(input), status });
 
     // Donnée réservée au local dans le tour : elle pourrait sortir par les arguments d'un outil
     // réseau. Refus sans confirmation possible, l'outil n'est pas lancé.
     if (taint.localOnly && spec.egress) {
       toolEvent('denied');
       audit('denied', 'local_only');
+      logTool('denied');
       return renderToolOutput(spec, { error: 'local_only', message: TOOL_REFUSALS_FR.local_only });
     }
 
@@ -565,6 +588,7 @@ export async function runTurn(turn: Turn, deps: LoopDeps): Promise<TurnResult> {
       const status = decision.verdict === 'denied' ? 'denied' : 'refused';
       toolEvent(status);
       audit(status);
+      logTool(status);
       return renderToolOutput(spec, { error: status, message: TOOL_REFUSALS_FR[status] });
     }
 
@@ -584,11 +608,13 @@ export async function runTurn(turn: Turn, deps: LoopDeps): Promise<TurnResult> {
       }
       toolEvent('ok', undoable);
       audit('ok');
+      logTool('ok');
       return renderToolOutput(spec, output);
     } catch (e) {
       const err = toolErrorOf(e);
       toolEvent('error');
       audit(err.error === 'timeout' ? 'timeout' : 'error', err.error);
+      logTool('error');
       return renderToolOutput(spec, err);
     }
   }
@@ -617,11 +643,14 @@ export async function runTurn(turn: Turn, deps: LoopDeps): Promise<TurnResult> {
     }
   }
 
-  function persist(): void {
+  /** Writes the turn's messages; returns the ids written (a failure keeps those already written). */
+  function persist(): TurnResult['messageRange'] {
+    const ids: number[] = [];
     try {
-      for (const stored of produced) appendMessage(db, conv.id, stored);
+      for (const stored of produced) ids.push(appendMessage(db, conv.id, stored));
     } catch (e) {
       log.warn('messages du tour non enregistrés :', e instanceof Error ? e.name : 'erreur');
     }
+    return ids.length > 0 ? { first: ids[0]!, last: ids.at(-1)! } : null;
   }
 }

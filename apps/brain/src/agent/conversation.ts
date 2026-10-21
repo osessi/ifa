@@ -23,10 +23,10 @@ interface MessageRow {
   local_only: number;
 }
 
-/** Enregistre un message et avance `last_at` de la conversation, en une transaction. */
-export function appendMessage(db: Db, conversationId: string, stored: StoredMessage): void {
-  db.raw.transaction(() => {
-    db.raw
+/** Enregistre un message et avance `last_at` de la conversation, en une transaction ; rend l'id du message. */
+export function appendMessage(db: Db, conversationId: string, stored: StoredMessage): number {
+  return db.raw.transaction(() => {
+    const { lastInsertRowid } = db.raw
       .prepare('INSERT INTO messages (conversation_id, ts, role, content_json, tainted, local_only) VALUES (?, ?, ?, ?, ?, ?)')
       .run(
         conversationId,
@@ -37,6 +37,7 @@ export function appendMessage(db: Db, conversationId: string, stored: StoredMess
         stored.localOnly ? 1 : 0,
       );
     db.raw.prepare('UPDATE conversations SET last_at = MAX(last_at, ?) WHERE id = ?').run(stored.ts, conversationId);
+    return Number(lastInsertRowid);
   })();
 }
 
