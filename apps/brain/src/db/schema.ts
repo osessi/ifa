@@ -317,5 +317,7 @@ export const memoryDocs = sqliteTable(
     unique('memory_docs_ref_unique').on(t.kind, t.refId),
     index('memory_docs_embed_state_idx').on(t.embedState),
     index('memory_docs_ts_idx').on(t.ts),
+    // The indexer's queue, oldest first.
+    index('memory_docs_pending_idx').on(t.ts, t.id).where(sql`embed_state = 'pending'`),
   ],
 );

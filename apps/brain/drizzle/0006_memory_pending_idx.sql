@@ -1,0 +1,1 @@
+CREATE INDEX `memory_docs_pending_idx` ON `memory_docs` (`ts`,`id`) WHERE embed_state = 'pending';

@@ -43,6 +43,13 @@
       "when": 1792573542659,
       "tag": "0005_memory_fts",
       "breakpoints": true
+    },
+    {
+      "idx": 6,
+      "version": "6",
+      "when": 1792575452079,
+      "tag": "0006_memory_pending_idx",
+      "breakpoints": true
     }
   ]
 }
