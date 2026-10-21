@@ -14,6 +14,7 @@ pub mod denied_sites;
 pub mod endpoints;
 pub mod grants;
 pub mod memory_cmd;
+pub mod owner_sources;
 pub mod protected;
 pub mod screen_api;
 pub mod system_events;
@@ -139,8 +140,15 @@ async fn settings_set(
     if key == system_events::QUIET_APPS_KEY {
         core.set_quiet_apps(&value);
     }
+    // The owner's per-app choice: the core keeps its own copy for the apps it protects.
+    if key == OWNER_SOURCES_KEY {
+        core.screen().set_owner_sources(&value).await?;
+    }
     Ok(())
 }
+
+/// The owner's per-app privacy choice (step 6), saved from the settings window only.
+const OWNER_SOURCES_KEY: &str = "privacy.sources";
 
 /// Spoken « oui » on send cards (step 5 Task 9); the core holds a copy, off until read.
 const VOICE_CONFIRM_KEY: &str = "tasks.voice_confirm";
@@ -772,7 +780,8 @@ pub fn run() {
                     )
                     .with_denied_sites_file(data_dir.join(denied_sites::FILE_NAME))
                     .with_credentials_file(data_dir.join(credentials::FILE_NAME))
-                    .with_grants_file(data_dir.join(grants::FILE_NAME)),
+                    .with_grants_file(data_dir.join(grants::FILE_NAME))
+                    .with_owner_sources_file(data_dir.join(owner_sources::FILE_NAME)),
                 )
                 // Event-driven, only while the brain watches a source; never a prompt.
                 .with_banners(

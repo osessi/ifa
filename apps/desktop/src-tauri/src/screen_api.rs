@@ -533,6 +533,9 @@ pub struct ScreenApi {
     pub(crate) grants: RwLock<crate::grants::Grants>,
     pub(crate) grants_file: Option<PathBuf>,
     pub(crate) grants_lock: tokio::sync::Mutex<()>,
+    /// The owner's own choice for the apps the core protects by default, and its file.
+    owner_sources: RwLock<crate::owner_sources::Choices>,
+    owner_sources_file: Option<PathBuf>,
     pub(crate) grant_requests:
         Mutex<std::collections::HashMap<String, crate::grants::PendingGrant>>,
 }
@@ -568,16 +571,25 @@ enum SensitiveAccessParam {
 
 /// Sensitive apps the core enforces in every session, whatever the brain sends: WhatsApp
 /// (Desktop and Web) is local-only by default (owner ruling).
-/// shortcut: always applied, since the owner's per-source choice is not held by the core yet;
-/// when step 6's `privacy.sources` merges, the core must keep that choice in its own file
-/// (like `denied_sites`) and drop this default only on an owner-made change.
 pub(crate) fn core_sensitive_defaults() -> Vec<SensitiveRule> {
+    core_sensitive_rules(&crate::owner_sources::Choices::new())
+}
+
+/// The core's defaults under the owner's own choice (`owner_sources`, set only from the
+/// settings window): `online` drops a default, `refuse` makes it stricter.
+fn core_sensitive_rules(owner: &crate::owner_sources::Choices) -> Vec<SensitiveRule> {
+    use crate::owner_sources::Access;
+    let access = match owner.get("whatsapp") {
+        Some(Access::Online) => return Vec::new(),
+        Some(Access::Refuse) => SensitiveAccess::Refuse,
+        Some(Access::Local) | None => SensitiveAccess::Local,
+    };
     vec![SensitiveRule {
         source: "whatsapp".into(),
         bundles: vec!["net.whatsapp.WhatsApp".into(), "desktop.WhatsApp".into()],
         hosts: vec!["web.whatsapp.com".into()],
         names: vec!["WhatsApp".into()],
-        access: SensitiveAccess::Local,
+        access,
     }]
 }
 
@@ -662,6 +674,8 @@ impl ScreenApi {
             grants_file: None,
             grants_lock: tokio::sync::Mutex::new(()),
             grant_requests: Mutex::default(),
+            owner_sources: RwLock::default(),
+            owner_sources_file: None,
         }
     }
 
@@ -732,6 +746,34 @@ impl ScreenApi {
             DeniedSites::Loaded(hosts) => Some(hosts.clone()),
             _ => None,
         }
+    }
+
+    /// File of the owner's choices for the apps the core protects by default, read now.
+    pub fn with_owner_sources_file(mut self, path: PathBuf) -> Self {
+        *self
+            .owner_sources
+            .get_mut()
+            .unwrap_or_else(|e| e.into_inner()) = crate::owner_sources::load(&path);
+        self.owner_sources_file = Some(path);
+        self
+    }
+
+    /// The settings window saved `privacy.sources` (only `settings_set` calls this, after the
+    /// brain stored it): the core keeps the owner's choice for the apps it protects by default.
+    pub async fn set_owner_sources(&self, value: &Value) -> Result<(), String> {
+        let choices = crate::owner_sources::from_setting(value);
+        if let Some(path) = self.owner_sources_file.clone() {
+            let to_write = choices.clone();
+            tokio::task::spawn_blocking(move || crate::owner_sources::save(&path, &to_write))
+                .await
+                .map_err(|e| e.to_string())?
+                .map_err(|e| format!("enregistrement impossible : {e}"))?;
+        }
+        *self
+            .owner_sources
+            .write()
+            .unwrap_or_else(|e| e.into_inner()) = choices;
+        Ok(())
     }
 
     /// Saves the sites chosen in the settings: each entry is normalised to a host name; a
@@ -1058,7 +1100,8 @@ impl ScreenApi {
         }
         let mut rules = self.rules(&denied_apps())?;
         // The core's own defaults first; the brain's entries only add (stricter wins).
-        rules.sensitive = core_sensitive_defaults();
+        rules.sensitive =
+            core_sensitive_rules(&self.owner_sources.read().unwrap_or_else(|e| e.into_inner()));
         rules.sensitive.extend(sensitive);
         // One session at a time: a new one ends the previous one.
         self.end_current();
@@ -1876,7 +1919,8 @@ pub(crate) mod tests {
         .with_own_pid(FAKE_IFA_PID)
         .with_denied_sites_file(sites)
         .with_credentials_file(dir.path().join("credentials.json"))
-        .with_grants_file(dir.path().join(crate::grants::FILE_NAME));
+        .with_grants_file(dir.path().join(crate::grants::FILE_NAME))
+        .with_owner_sources_file(dir.path().join(crate::owner_sources::FILE_NAME));
         let api = CoreApi::with_platform(
             Arc::new(MemoryVault::new()),
             Arc::new(crate::core_api::tests::FakeSystem::default()),
@@ -2360,6 +2404,57 @@ pub(crate) mod tests {
             .unwrap_err();
         assert_eq!(err.code, SCREEN_PRIVACY);
         assert!(h.screen.capture.requests().is_empty());
+    }
+
+    #[tokio::test]
+    async fn owner_choice_for_whatsapp_held_by_the_core() {
+        let file = |h: &Harness| h._dir.path().join(crate::owner_sources::FILE_NAME);
+        let whatsapp_front = |h: &Harness| {
+            h.screen.windows.set_frontmost(Some(ifa_screen::AppInfo {
+                pid: FakeScreen::EDITOR_PID,
+                bundle_id: Some("net.whatsapp.WhatsApp".into()),
+                name: "WhatsApp".into(),
+            }));
+        };
+        let h = harness();
+        whatsapp_front(&h);
+        // The owner opened WhatsApp up in the settings: the core's default no longer applies.
+        h.api
+            .screen()
+            .set_owner_sources(&json!({ "whatsapp": "online" }))
+            .await
+            .unwrap();
+        let session = start_with(&h, json!({})).await.unwrap();
+        let obs = h.observe(&session).await;
+        assert_eq!(obs["localOnly"], false);
+        // Kept in the core's own file: a restarted core reads it back.
+        assert_eq!(
+            crate::owner_sources::load(&file(&h)).get("whatsapp"),
+            Some(&crate::owner_sources::Access::Online)
+        );
+        // Refused by the owner: refused before any capture, even if the brain sends nothing.
+        h.api
+            .screen()
+            .set_owner_sources(&json!({ "whatsapp": "refuse" }))
+            .await
+            .unwrap();
+        let session = start_with(&h, json!({})).await.unwrap();
+        let err = h
+            .call(
+                "screen.observe",
+                json!({ "sessionId": session, "image": true, "ax": true }),
+            )
+            .await
+            .unwrap_err();
+        assert_eq!(err.code, SCREEN_PRIVACY);
+        // Back to the default (setting cleared, or no valid choice): local again.
+        h.api
+            .screen()
+            .set_owner_sources(&json!(null))
+            .await
+            .unwrap();
+        let session = start_with(&h, json!({})).await.unwrap();
+        assert_eq!(h.observe(&session).await["localOnly"], true);
     }
 
     #[tokio::test]
