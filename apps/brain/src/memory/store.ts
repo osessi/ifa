@@ -31,11 +31,10 @@ export interface NewEpisode {
   extraction: 'pending' | 'skipped';
 }
 
-export interface NewEntity {
+export interface NewEntity extends TaintFlags {
   name: string;
   kind: EntityKind;
   aliases: string[];
-  localOnly: boolean;
   seenAt: number;
 }
 
@@ -145,33 +144,40 @@ export class MemoryStore {
     if (this.getEntity(SELF_ENTITY_ID)) return SELF_ENTITY_ID;
     const first = getSetting(this.db, 'user.first_name');
     const name = (typeof first === 'string' && cleanText(first, 120)) || 'Moi';
-    return this.insertEntityWithId(SELF_ENTITY_ID, { name, kind: 'person', aliases: [], localOnly: false, seenAt: this.now() });
+    return this.insertEntityWithId(SELF_ENTITY_ID, {
+      name,
+      kind: 'person',
+      aliases: [],
+      localOnly: false,
+      tainted: false,
+      seenAt: this.now(),
+    });
   }
 
-  addAliases(id: string, aliases: string[]): void {
+  /** New aliases come from a source with these flags; they are OR-ed into the entity. */
+  addAliases(id: string, aliases: string[], flags: TaintFlags): void {
     this.db.raw.transaction(() => {
-      const insert = this.db.raw.prepare('INSERT OR IGNORE INTO entity_aliases (entity_id, alias, alias_norm) VALUES (?, ?, ?)');
+      const insert = this.db.raw.prepare(
+        'INSERT OR IGNORE INTO entity_aliases (entity_id, alias, alias_norm) VALUES (?, ?, ?)',
+      );
       for (const a of aliases) {
         const alias = cleanText(a, 120);
         const norm = normName(alias);
         if (norm) insert.run(id, alias, norm);
       }
+      this.orFlags(id, flags);
       this.reindexEntity(id);
     })();
   }
 
-  /** An entity stays local-only only while every mention of it is. */
-  noteSeen(id: string, at: number, localOnly: boolean): void {
+  /** Flags are sticky: once seen in a local-only or untrusted source, the entity and its document stay so. */
+  noteSeen(id: string, at: number, flags: TaintFlags): void {
     this.db.raw.transaction(() => {
+      this.db.raw.prepare('UPDATE entities SET last_seen_at = max(last_seen_at, ?) WHERE id = ?').run(at, id);
+      this.orFlags(id, flags);
       this.db.raw
         .prepare(
-          `UPDATE entities SET last_seen_at = max(last_seen_at, ?), local_only = local_only AND ?, updated_at = ?
-           WHERE id = ?`,
-        )
-        .run(at, +localOnly, this.now(), id);
-      this.db.raw
-        .prepare(
-          `UPDATE memory_docs SET local_only = (SELECT local_only FROM entities WHERE id = ?)
+          `UPDATE memory_docs SET (local_only, tainted) = (SELECT local_only, tainted FROM entities WHERE id = ?)
            WHERE kind = 'entity' AND ref_id = ?`,
         )
         .run(id, id);
@@ -182,10 +188,17 @@ export class MemoryStore {
     return this.db.raw.transaction(() => {
       const active = this.db.raw
         .prepare(
-          `SELECT id, object_entity_id AS objectEntityId, object_value AS objectValue FROM facts
+          `SELECT id, object_entity_id AS objectEntityId, object_value AS objectValue, valid_from AS validFrom,
+             tainted FROM facts
            WHERE subject_id = ? AND predicate = ? AND status = 'active' AND forget_at IS NULL`,
         )
-        .all(f.subjectId, f.predicate) as { id: string; objectEntityId: string | null; objectValue: string | null }[];
+        .all(f.subjectId, f.predicate) as {
+        id: string;
+        objectEntityId: string | null;
+        objectValue: string | null;
+        validFrom: number | null;
+        tainted: number;
+      }[];
       const valueNorm = f.objectValue === null ? null : normName(f.objectValue);
       const sameObject = (r: (typeof active)[number]) =>
         f.objectEntityId !== null
@@ -217,6 +230,12 @@ export class MemoryStore {
 
       const id = randomUUID();
       const now = this.now();
+      // An untrusted fact never closes a trusted one: both stay active, the new one flagged tainted.
+      const superseded = f.exclusive ? active.filter((r) => !f.tainted || r.tainted) : [];
+      // Closing never goes before the old fact's start, so no interval is inverted.
+      const floor = Math.max(-Infinity, ...superseded.map((r) => r.validFrom ?? -Infinity));
+      const validFrom = f.validFrom === null ? null : Math.max(f.validFrom, floor);
+      const cut = Math.max(f.validFrom ?? now, floor);
       this.db.raw
         .prepare(
           `INSERT INTO facts (id, subject_id, predicate, object_entity_id, object_value, statement, level, exclusive,
@@ -232,7 +251,7 @@ export class MemoryStore {
           f.statement,
           f.level,
           +f.exclusive,
-          f.validFrom,
+          validFrom,
           f.validTo,
           now,
           f.confidence,
@@ -242,13 +261,12 @@ export class MemoryStore {
           f.extractor,
         );
       this.db.raw.prepare('INSERT INTO fact_sources (fact_id, episode_id) VALUES (?, ?)').run(id, f.episodeId);
-      const superseded = f.exclusive ? active.map((r) => r.id) : [];
       const close = this.db.raw.prepare(
         "UPDATE facts SET valid_to = ?, status = 'superseded', superseded_by = ? WHERE id = ?",
       );
-      for (const old of superseded) close.run(f.validFrom ?? now, id, old);
+      for (const old of superseded) close.run(cut, id, old.id);
       this.indexDoc('fact', id, f.statement, now, f);
-      return { id, outcome: 'created' as const, superseded };
+      return { id, outcome: 'created' as const, superseded: superseded.map((r) => r.id) };
     })();
   }
 
@@ -314,14 +332,22 @@ export class MemoryStore {
     this.db.raw.transaction(() => {
       this.db.raw
         .prepare(
-          `INSERT INTO entities (id, kind, name, name_norm, importance, first_seen_at, last_seen_at, local_only,
-             created_at, updated_at)
-           VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?)`,
+          `INSERT INTO entities (id, kind, name, name_norm, importance, first_seen_at, last_seen_at, created_at,
+             updated_at)
+           VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?)`,
         )
-        .run(id, c.kind, name, normName(name), DEFAULT_ENTITY_IMPORTANCE, c.seenAt, c.seenAt, +c.localOnly, now, now);
-      this.addAliases(id, c.aliases); // also indexes the entity document
+        .run(id, c.kind, name, normName(name), DEFAULT_ENTITY_IMPORTANCE, c.seenAt, c.seenAt, now, now);
+      this.addAliases(id, c.aliases, c); // also indexes the entity document
     })();
     return id;
+  }
+
+  private orFlags(id: string, flags: TaintFlags): void {
+    this.db.raw
+      .prepare(
+        'UPDATE entities SET local_only = local_only OR ?, tainted = tainted OR ?, updated_at = ? WHERE id = ?',
+      )
+      .run(+flags.localOnly, +flags.tainted, this.now(), id);
   }
 
   /** Entity document = name and aliases, flags from the entity row. */
@@ -333,6 +359,6 @@ export class MemoryStore {
         alias: string;
       }[]
     ).map((a) => a.alias);
-    this.indexDoc('entity', id, [e.name, ...aliases].join('\n'), e.firstSeenAt, { localOnly: e.localOnly, tainted: false });
+    this.indexDoc('entity', id, [e.name, ...aliases].join('\n'), e.firstSeenAt, e);
   }
 }

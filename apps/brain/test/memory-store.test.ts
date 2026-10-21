@@ -31,8 +31,15 @@ function episode(store: MemoryStore, over: Partial<NewEpisode> = {}): string {
   });
 }
 
-function entity(store: MemoryStore, name: string, localOnly = false): string {
-  return store.insertEntity({ name, kind: 'person', aliases: [], localOnly, seenAt: NOW });
+function entity(store: MemoryStore, name: string, localOnly = false, tainted = false): string {
+  return store.insertEntity({ name, kind: 'person', aliases: [], localOnly, tainted, seenAt: NOW });
+}
+
+function docFlags(db: Db, kind: string, refId: string): { local_only: number; tainted: number } {
+  return db.raw.prepare('SELECT local_only, tainted FROM memory_docs WHERE kind = ? AND ref_id = ?').get(kind, refId) as {
+    local_only: number;
+    tainted: number;
+  };
 }
 
 function fact(over: Partial<NewFact> & Pick<NewFact, 'subjectId' | 'episodeId'>): NewFact {
@@ -136,15 +143,58 @@ describe('memory store', () => {
     db.close();
   });
 
-  it('entity_local_only_is_and', () => {
+  it('entity_flags_are_sticky', () => {
     const { db, store } = setup();
     const a = entity(store, 'Awa', true);
-    store.noteSeen(a, NOW + 1, false);
-    expect(store.getEntity(a)!.localOnly).toBe(false);
-    expect(store.getEntity(a)!.lastSeenAt).toBe(NOW + 1);
-    const b = entity(store, 'Kofi', false);
-    store.noteSeen(b, NOW + 1, true);
-    expect(store.getEntity(b)!.localOnly).toBe(false);
+    store.noteSeen(a, NOW + 1, { localOnly: false, tainted: false });
+    expect(store.getEntity(a)!).toMatchObject({ localOnly: true, tainted: false, lastSeenAt: NOW + 1 });
+    expect(docFlags(db, 'entity', a)).toEqual({ local_only: 1, tainted: 0 });
+    const b = entity(store, 'Kofi');
+    store.noteSeen(b, NOW + 1, { localOnly: false, tainted: true });
+    expect(store.getEntity(b)!).toMatchObject({ localOnly: false, tainted: true });
+    expect(docFlags(db, 'entity', b)).toEqual({ local_only: 0, tainted: 1 });
+    db.close();
+  });
+
+  it('alias_flags_or_into_entity', () => {
+    const { db, store } = setup();
+    const a = entity(store, 'Awa');
+    expect(docFlags(db, 'entity', a)).toEqual({ local_only: 0, tainted: 0 });
+    store.addAliases(a, ['Awa D.'], { localOnly: true, tainted: true });
+    expect(store.getEntity(a)!).toMatchObject({ localOnly: true, tainted: true });
+    expect(docFlags(db, 'entity', a)).toEqual({ local_only: 1, tainted: 1 });
+    expect(docFlags(db, 'entity', entity(store, 'Kofi', false, true))).toEqual({ local_only: 0, tainted: 1 });
+    db.close();
+  });
+
+  it('tainted_fact_never_supersedes_trusted', () => {
+    const { db, store } = setup();
+    const ep = episode(store);
+    const awa = entity(store, 'Awa');
+    const base = { subjectId: awa, episodeId: ep, predicate: 'lives_in', exclusive: true };
+    const trusted = store.addFact(fact({ ...base, objectValue: 'Cotonou', validFrom: Date.UTC(2025, 0, 1) }));
+    const untrusted = store.addFact(
+      fact({ ...base, objectValue: 'Lomé', validFrom: Date.UTC(2026, 0, 1), tainted: true }),
+    );
+    expect(untrusted.superseded).toEqual([]);
+    expect(store.getFact(trusted.id)!).toMatchObject({ status: 'active', validTo: null });
+    expect(store.getFact(untrusted.id)!).toMatchObject({ status: 'active', tainted: true });
+    // A trusted fact still closes both.
+    const next = store.addFact(fact({ ...base, objectValue: 'Porto-Novo', validFrom: Date.UTC(2026, 5, 1) }));
+    expect(next.superseded.sort()).toEqual([trusted.id, untrusted.id].sort());
+    db.close();
+  });
+
+  it('supersede_never_inverts_interval', () => {
+    const { db, store } = setup();
+    const ep = episode(store);
+    const awa = entity(store, 'Awa');
+    const base = { subjectId: awa, episodeId: ep, predicate: 'works_at', exclusive: true };
+    const later = Date.UTC(2026, 2, 1);
+    const old = store.addFact(fact({ ...base, objectValue: 'Sonatel', validFrom: later }));
+    const b = store.addFact(fact({ ...base, objectValue: 'Orange', validFrom: Date.UTC(2025, 0, 1) }));
+    expect(store.getFact(old.id)!).toMatchObject({ status: 'superseded', validTo: later });
+    expect(store.getFact(b.id)!.validFrom).toBe(later);
     db.close();
   });
 
@@ -172,11 +222,18 @@ describe('memory store', () => {
 
   it('find_entity_by_name_or_alias', () => {
     const { db, store } = setup();
-    const id = store.insertEntity({ name: 'Jean-Christophe Dupont', kind: 'person', aliases: ['JC'], localOnly: false, seenAt: NOW });
+    const id = store.insertEntity({
+      name: 'Jean-Christophe Dupont',
+      kind: 'person',
+      aliases: ['JC'],
+      localOnly: false,
+      tainted: false,
+      seenAt: NOW,
+    });
     expect(store.findEntity('jean christophe dupont', 'person')).toBe(id);
     expect(store.findEntity('jc', 'person')).toBe(id);
     expect(store.findEntity('jc', 'organization')).toBeNull();
-    store.addAliases(id, ['Jean-Christophe']);
+    store.addAliases(id, ['Jean-Christophe'], { localOnly: false, tainted: false });
     expect(store.findEntity('jean christophe', 'person')).toBe(id);
     db.close();
   });
