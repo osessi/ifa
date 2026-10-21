@@ -197,11 +197,11 @@ describe('agent RPC', () => {
   it('done_listener_receives_turn', async () => {
     const b = brain({ cloud: { [DEEPSEEK]: new FakeModel([say('Voilà.')]) } });
     await ready(b);
-    const seen: [string, string, string][] = [];
-    b.ctx.agent!.onDone((turnId, text, trigger) => seen.push([turnId, text, trigger]));
+    const seen: [string, string, string, boolean][] = [];
+    b.ctx.agent!.onDone((turnId, text, trigger, speechUnsafe) => seen.push([turnId, text, trigger, speechUnsafe]));
     const { turnId } = (await b.call('agent.ask', { text: 'vas-y', trigger: 'voice' })).result;
     await until(finished(b, turnId), 'fin du tour');
-    expect(seen).toEqual([[turnId, 'Voilà.', 'voice']]);
+    expect(seen).toEqual([[turnId, 'Voilà.', 'voice', false]]);
   });
 
   it('roles_change_rebuilds_clients', async () => {

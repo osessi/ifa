@@ -79,7 +79,8 @@ export interface AskParams {
   conversationId?: string;
 }
 
-type DoneListener = (turnId: string, text: string, trigger: Trigger) => void;
+/** `speechUnsafe`: the answer drew on external content not cleared for speech (never read it aloud). */
+type DoneListener = (turnId: string, text: string, trigger: Trigger, speechUnsafe: boolean) => void;
 
 interface RunningTurn {
   turnId: string;
@@ -371,17 +372,14 @@ export class AgentService {
     this.emit({ kind: 'done', turnId, text: result.text, conversationId: result.conversationId, show, speak });
     // Whatever the trigger: a typed request is spoken too when voice replies are on. A reply
     // drawn from external content (this turn or earlier in the conversation) is shown, never read aloud.
+    const speechUnsafe = result.speechUnsafe || turn.suspicious;
     if (speak) {
-      const spoken = speakable({
-        text: result.text,
-        speechUnsafe: result.speechUnsafe || turn.suspicious,
-        toolNames: this.registry.names(),
-      });
+      const spoken = speakable({ text: result.text, speechUnsafe, toolNames: this.registry.names() });
       speakAloud(this.opts.server, spoken.text);
     }
     for (const listener of this.listeners) {
       try {
-        listener(turnId, result.text, p.trigger);
+        listener(turnId, result.text, p.trigger, speechUnsafe);
       } catch (e) {
         log.warn('écouteur de fin de tour :', e instanceof Error ? e.name : 'erreur');
       }

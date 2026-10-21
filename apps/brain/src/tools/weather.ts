@@ -44,6 +44,10 @@ const geocodeSchema = z.object({
     .optional(),
 });
 
+/** Place names that may be read aloud (weather is speech-safe): letters, spaces, ' ’ . - only. */
+const PLACE_NAME = /^[\p{L}\p{M} '’.-]{1,40}$/u;
+const validName = (name: string | undefined) => (name !== undefined && PLACE_NAME.test(name) ? name : undefined);
+
 const series = z.array(z.number().nullable());
 const forecastSchema = z.object({
   current: z.object({ temperature_2m: z.number().nullable(), weather_code: z.number().nullable() }).optional(),
@@ -132,9 +136,11 @@ export function weatherTool(deps: ToolDeps): ToolSpec<Input, Weather> {
         throw new ToolError('day_out_of_range', 'Prévision disponible pour les 7 prochains jours seulement.');
       }
       const at = (s: (number | null)[]) => s[index] ?? null;
+      const country = validName(hit.country);
       const out: Weather = {
-        place: hit.name,
-        ...(hit.country ? { country: hit.country } : {}),
+        // The geocoder's text is external: anything but a plain name gives way to the requested place.
+        place: validName(hit.name) ?? place,
+        ...(country ? { country } : {}),
         day: date,
         min: at(daily.temperature_2m_min),
         max: at(daily.temperature_2m_max),

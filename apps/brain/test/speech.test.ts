@@ -113,7 +113,8 @@ describe('single speech path', () => {
       .filter((f) => /\.ts$/.test(f))
       .map((f) => join(src, f))
       .filter((f) => relative(src, f) !== join('legba', 'speech.ts'))
-      .filter((f) => /voice\.reply/.test(readFileSync(f, 'utf8')))
+      // Neither the method name nor a cast that forges cleared text.
+      .filter((f) => /voice\.reply|as\s+SpokenText\b/.test(readFileSync(f, 'utf8')))
       .map((f) => relative(src, f));
     expect(offenders).toEqual([]);
   });

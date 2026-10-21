@@ -223,6 +223,42 @@ describe('speech guard', () => {
     expect(replies(b)).toEqual([{ text: spokenReply(reply) }]);
   });
 
+  it('weather_earlier_then_clean_turn_is_spoken', async () => {
+    const cloud = new FakeModel([
+      callTools({ name: 'weather_get', args: { place: 'Cotonou', day: 'tomorrow' } }),
+      say('Demain, 30 degrés.'),
+      callTools({ name: 'time_now', args: {} }),
+      say('Il est 10 h.'),
+    ]);
+    const b = brain({ cloud: { [DEEPSEEK]: cloud }, fetch: weatherFetch });
+    await ready(b);
+    utter(b, 'quel temps demain ?');
+    await until(() => replies(b).length > 0, 'first voice reply');
+    utter(b, 'quelle heure est-il ?');
+    await until(() => replies(b).length > 1, 'second voice reply');
+    // Same conversation: the weather turn's taint is in the history, the speech flag is not.
+    const [first, second] = turnIds(b).map((id) => ofTurn(b, id).at(-1) as { conversationId: string });
+    expect(second!.conversationId).toBe(first!.conversationId);
+    expect(replies(b)).toEqual([{ text: 'Demain, 30 degrés.' }, { text: 'Il est 10 h.' }]);
+  });
+
+  it('weather_and_files_search_same_turn_is_guarded', async () => {
+    const home = join(tmp(), 'home');
+    const cloud = new FakeModel([
+      callTools({ name: 'weather_get', args: { place: 'Cotonou' } }, { name: 'files_search', args: { query: 'budget' } }),
+      say('Il fait beau, et voici budget.pdf.'),
+    ]);
+    const b = brain({ home, cloud: { [DEEPSEEK]: cloud }, core: searchCore(home), fetch: weatherFetch });
+    await ready(b);
+    utter(b, 'météo et budget');
+    await until(() => replies(b).length > 0, 'voice reply');
+    expect(ofTurn(b, turnIds(b)[0]!).filter((e) => e.kind === 'tool' && e.status === 'ok').map((e) => (e as { tool: string }).tool)).toEqual([
+      'weather_get',
+      'files_search',
+    ]);
+    expect(replies(b)).toEqual([{ text: SPOKEN_UNTRUSTED_REPLY_FR }]);
+  });
+
   it('files_search_reply_is_guarded', async () => {
     const home = join(tmp(), 'home');
     const cloud = new FakeModel([callTools({ name: 'files_search', args: { query: 'budget' } }), say('J’ai trouvé budget.pdf.')]);
