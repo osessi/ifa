@@ -95,7 +95,7 @@ export function LocalLibrary({ onChanged }: { onChanged: () => void }) {
   };
 
   return (
-    <section className="group">
+    <section className="group" id="models.library">
       <h3>{fr.prefs.library.title}</h3>
       <p className="hint">
         {fr.prefs.library.hint}

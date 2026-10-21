@@ -20,6 +20,42 @@
   "settings": {
     "autostart": {
       "label": "Lancer Ifa à l’ouverture de session"
+    },
+    "nav": {
+      "label": "Sections des réglages",
+      "groups": {
+        "ifa": "Ifa",
+        "everyday": "Au quotidien",
+        "access": "Accès et sécurité",
+        "app": "App"
+      },
+      "sections": {
+        "general": "Général",
+        "models": "Modèles",
+        "voice": "Voix",
+        "triggers": "Déclencheurs",
+        "daily": "Quotidien",
+        "notifications": "Notifications",
+        "memory": "Mémoire",
+        "screen": "Contrôle de l’écran",
+        "privacy": "Confidentialité et sécurité",
+        "modules": "Bô",
+        "about": "À propos"
+      }
+    },
+    "search": {
+      "label": "Rechercher un réglage",
+      "placeholder": "Rechercher",
+      "results": "Réglages trouvés",
+      "none": "Aucun réglage ne correspond.",
+      "noneHint": "Essayez un autre mot, par exemple « clé » ou « micro »."
+    },
+    "awaiting": "Ces réglages arrivent avec une prochaine version d’Ifa.",
+    "about": {
+      "privacy": "Ifa ne collecte aucune donnée.",
+      "privacyHint": "Aucune télémétrie.",
+      "licences": "Composants libres",
+      "licencesHint": "Ifa utilise des composants libres sous licences permissives."
     }
   },
   "ask": {

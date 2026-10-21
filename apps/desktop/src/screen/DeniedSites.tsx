@@ -35,7 +35,7 @@ export function DeniedSites() {
     }
   };
   return (
-    <section className="group">
+    <section className="group" id="screen.sites">
       <h3>{fr.prefs.screen.sites.title}</h3>
       <p className="hint">{fr.prefs.screen.sites.hint}</p>
       {applied === null && <p className="note note-warn">{fr.prefs.screen.sites.unavailable}</p>}
@@ -74,7 +74,7 @@ export function MaxSteps() {
       .catch(() => setFailed(true));
   };
   return (
-    <section className="group">
+    <section className="group" id="screen.max_steps">
       <h3>{fr.prefs.screen.steps.title}</h3>
       <p className="hint">{fr.prefs.screen.steps.hint}</p>
       <div className="inline-form">

@@ -43,7 +43,7 @@ export function Credentials() {
       .then(reload);
 
   return (
-    <section className="group">
+    <section className="group" id="screen.credentials">
       <h3>{fr.prefs.screen.credentials.title}</h3>
       <p className="hint">{fr.prefs.screen.credentials.hint}</p>
       {list === null && <p className="note note-warn">{fr.prefs.screen.credentials.unavailable}</p>}

@@ -105,12 +105,12 @@ export function VoiceSettings() {
       )}
       {/* An unreadable profile may still hold a voiceprint: no silent invitation to enrol. */}
       {status?.reason !== 'profileUnreadable' && (
-        <p>
+        <p id="voice.enroll">
           <button onClick={() => void invoke('voice_open_enroll')}>{status?.enrolled ? t.reenroll : t.enroll}</button>
         </p>
       )}
 
-      <label>
+      <label id="voice.voice">
         {t.voice}
         <select value={voice} onChange={(e) => chooseVoice(e.target.value)}>
           <option value="">{t.defaultVoice}</option>
@@ -123,12 +123,12 @@ export function VoiceSettings() {
       </label>
       <button onClick={() => void invoke('voice_say', { text: t.testPhrase })}>{t.test}</button>
 
-      <label className="row">
+      <label className="row" id="voice.greeting">
         <input type="checkbox" checked={greeting} onChange={(e) => toggleGreeting(e.target.checked)} />
         {t.greeting}
       </label>
 
-      <label>
+      <label id="voice.push_to_talk">
         {t.shortcut}
         <input value={shortcut} onChange={(e) => setShortcut(e.target.value)} spellCheck={false} />
       </label>

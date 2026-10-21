@@ -72,7 +72,7 @@ function Storage({ stats }: { stats: MemoryStats | null }) {
     return g === null ? t.growthUnknown : formatBytes(Math.max(0, g));
   };
   return (
-    <section className="group">
+    <section className="group" id="memory.storage">
       <label className="check">
         <input type="checkbox" checked={keepDays === null} onChange={(e) => saveKeep(e.target.checked ? null : 365)} />
         <span>{t.keepFull}</span>
@@ -123,7 +123,7 @@ function ActivitySettings() {
     }
   };
   return (
-    <section className="group">
+    <section className="group" id="memory.activity">
       <h3>{t.activity}</h3>
       <Check
         label={t.activity}
@@ -132,7 +132,7 @@ function ActivitySettings() {
         onChange={(next) => void invoke('activity_set_enabled', { enabled: next }).then(() => setEnabled(next)).catch(() => undefined)}
       />
       {retention !== undefined && <IntField label={t.retention} value={retention} min={7} max={3650} onSave={saveRetention} />}
-      <h3>{t.neverTitle}</h3>
+      <h3 id="memory.never">{t.neverTitle}</h3>
       {view?.filter === null && <p className="note note-warn">{t.filterUnavailable}</p>}
       {view && (
         <p className="hint">
@@ -174,7 +174,7 @@ function Embedding({ stats }: { stats: MemoryStats | null }) {
   }, [stats]);
   if (!stats) return null;
   return (
-    <section className="group">
+    <section className="group" id="memory.embedding">
       <h3>{t.embedding}</h3>
       <p className="hint">
         {stats.embeddingModel ?? '—'} · {t.embeddingStates[stats.embeddingState]} · {t.embeddingModes[stats.mode]}
@@ -217,7 +217,7 @@ export function MemorySettings() {
   return (
     <div className="prefs-page">
       <PressureBanner />
-      <section className="group">
+      <section className="group" id="memory.enabled">
         <Check label={t.enabled} checked={enabled} onChange={saveEnabled} />
         {stats && (
           <p className="hint">
@@ -231,7 +231,7 @@ export function MemorySettings() {
           </button>
         </div>
       </section>
-      <section className="group">
+      <section className="group" id="memory.extraction">
         <h3>{t.extraction}</h3>
         <div className="segmented" role="group" aria-label={t.extraction}>
           {(['auto', 'local'] as const).map((m) => (
@@ -241,7 +241,7 @@ export function MemorySettings() {
           ))}
         </div>
       </section>
-      <section className="group inline-form">
+      <section className="group inline-form" id="memory.summaries">
         <label className="field">
           {t.dailyAt}
           {dailyAt !== undefined && <input type="time" value={dailyAt} onChange={(e) => /^([01]\d|2[0-3]):[0-5]\d$/.test(e.target.value) && saveDailyAt(e.target.value)} />}
@@ -260,11 +260,11 @@ export function MemorySettings() {
         </label>
       </section>
       <Storage stats={stats} />
-      <section className="group">
+      <section className="group" id="memory.recall">
         <Check label={t.autoRecall} hint={t.autoRecallHint} checked={recall} onChange={saveRecall} />
         {recall && recallItems !== undefined && <IntField label={t.autoRecallItems} value={recallItems} min={3} max={5} onSave={saveRecallItems} />}
       </section>
-      <section className="group">
+      <section className="group" id="memory.lock">
         <Check
           label={t.lock}
           hint={t.lockHint}
@@ -274,7 +274,7 @@ export function MemorySettings() {
         />
       </section>
       <ActivitySettings />
-      <section className="group">
+      <section className="group" id="memory.disk">
         <h3>{t.pressureTitle}</h3>
         {minFree !== undefined && <IntField label={t.minFree} value={minFree} min={1} max={1000} onSave={saveMinFree} />}
         <Check label={t.condense} checked={condense} onChange={saveCondense} />

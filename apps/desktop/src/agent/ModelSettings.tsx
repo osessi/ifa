@@ -446,7 +446,7 @@ export function ModelSettings() {
         </p>
       )}
 
-      <section className="group">
+      <section className="group" id="models.preset">
         <h3>{fr.prefs.preset.title}</h3>
         <div className="presets" role="radiogroup" aria-label={fr.prefs.preset.title}>
           {(['economique', 'premium', 'local', 'custom'] as const).map((id) => (
@@ -488,7 +488,7 @@ export function ModelSettings() {
         </div>
       </section>
 
-      <section className="group">
+      <section className="group" id="models.roles">
         <h3>{fr.prefs.roles.title}</h3>
         <div className="role-row">
           <label className="role-label" htmlFor="role-local">
@@ -526,7 +526,7 @@ export function ModelSettings() {
         ))}
       </section>
 
-      <section className="group">
+      <section className="group" id="models.keys">
         <h3>{fr.prefs.keys.title}</h3>
         <p className="hint">{fields.length ? fr.prefs.keys.hint : fr.prefs.keys.none}</p>
         {fields.map((f) => (
@@ -539,7 +539,7 @@ export function ModelSettings() {
         ))}
       </section>
 
-      <section className="group">
+      <section className="group" id="models.replies">
         <h3>{fr.prefs.replies.title}</h3>
         <label className="check">
           <input
@@ -566,7 +566,7 @@ export function ModelSettings() {
         <p className="hint">{fr.prefs.replies.atLeastOne}</p>
       </section>
 
-      <section className="group">
+      <section className="group" id="models.cost">
         <h3>{fr.prefs.cost.title}</h3>
         <p>{fmt(fr.prefs.cost.today, { amount: formatUsd(totals.today) })}</p>
         <p>{fmt(fr.prefs.cost.month, { amount: formatUsd(totals.month) })}</p>
@@ -577,7 +577,7 @@ export function ModelSettings() {
       <details className="group advanced">
         <summary>{fr.prefs.advanced}</summary>
         <Endpoints s={s} onSaved={() => void reload()} save={save} setFlash={setFlash} />
-        <section className="group">
+        <section className="group" id="models.local">
           <h3>{fr.prefs.local.title}</h3>
           {local && (
             <>
@@ -684,7 +684,7 @@ function Endpoints({
   const providers = s.customProviders ?? [];
   return (
     <>
-      <section className="group">
+      <section className="group" id="models.endpoints">
         <form
           className="inline-form"
           onSubmit={(e) => {
@@ -719,7 +719,7 @@ function Endpoints({
         {s.dashscopeOrigin && <p className="hint">{fmt(fr.prefs.endpoints.dashscopeCurrent, { origin: s.dashscopeOrigin })}</p>}
       </section>
 
-      <section className="group">
+      <section className="group" id="models.custom_providers">
         <h3>{fr.prefs.customProviders.title}</h3>
         <p className="hint">{fr.prefs.customProviders.hint}</p>
         {providers.length === 0 && <p className="hint">{fr.prefs.customProviders.empty}</p>}

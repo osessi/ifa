@@ -34,7 +34,7 @@ export function PermissionsPanel() {
       .catch(() => undefined);
   };
   return (
-    <section className="group">
+    <section className="group" id="screen.permissions">
       <h3>{fr.prefs.screen.permissions.title}</h3>
       <p className="hint">{fr.prefs.screen.permissions.hint}</p>
       {status &&

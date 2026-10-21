@@ -19,7 +19,7 @@ const views: Record<View, () => Promise<ComponentType>> = {
   orb: () => import('./App').then((m) => m.App),
   ask: () => import('./agent/AskInput').then((m) => m.AskInput),
   bubble: () => import('./agent/Bubble').then((m) => m.Bubble),
-  settings: () => import('./agent/SettingsView').then((m) => m.SettingsView),
+  settings: () => import('./settings/SettingsShell').then((m) => m.SettingsShell),
   // Enregistrement de l'empreinte vocale, ouvert depuis l'onglet « Voix » des réglages.
   enroll: () => import('./voice/Enroll').then((m) => m.Enroll),
   // Memory window, opened by the core once the owner has unlocked it.

@@ -82,7 +82,7 @@ export function VoicePack() {
 
   const view = packView(status, progress, refused);
   return (
-    <section className="group" aria-live="polite">
+    <section className="group" id="voice.pack" aria-live="polite">
       <h3>{t.title}</h3>
       {unavailable && <p className="note note-error">{t.unavailable}</p>}
       {view.kind === 'ready' && (

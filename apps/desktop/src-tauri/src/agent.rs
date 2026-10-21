@@ -7,7 +7,7 @@
 use std::sync::{Arc, Mutex};
 
 use serde_json::{json, Value};
-use tauri::{AppHandle, Manager, State, WebviewWindow, WebviewWindowBuilder};
+use tauri::{AppHandle, Emitter, Manager, State, WebviewWindow, WebviewWindowBuilder};
 use tauri_plugin_global_shortcut::{GlobalShortcutExt, Shortcut, ShortcutState};
 
 use crate::brain::Supervisor;
@@ -309,8 +309,83 @@ pub fn open_settings(app: &AppHandle) -> Result<(), String> {
     open_configured(app, SETTINGS_LABEL)
 }
 
+/// Settings sections, mirroring `SectionId` (`apps/desktop/src/settings/sections.ts`).
+pub const SETTINGS_SECTIONS: [&str; 11] = [
+    "general",
+    "models",
+    "voice",
+    "triggers",
+    "daily",
+    "notifications",
+    "memory",
+    "screen",
+    "privacy",
+    "modules",
+    "about",
+];
+
+/// Where the settings window opens (`settings-goto` event payload).
+#[derive(Debug, Default, Clone, PartialEq, Eq, serde::Serialize)]
+pub struct SettingsGoto {
+    pub section: Option<String>,
+    pub anchor: Option<String>,
+}
+
+/// `^[a-z]+\.[a-z0-9_]{1,40}$` with a known section before the dot.
+fn valid_anchor(anchor: &str) -> Option<&str> {
+    let (section, slug) = anchor.split_once('.')?;
+    let slug_ok = (1..=40).contains(&slug.len())
+        && slug
+            .bytes()
+            .all(|b| b.is_ascii_lowercase() || b.is_ascii_digit() || b == b'_');
+    (slug_ok && SETTINGS_SECTIONS.contains(&section)).then_some(section)
+}
+
+/// Keeps only a known section and a well-formed anchor; the anchor's section wins.
+pub fn settings_goto(section: Option<&str>, anchor: Option<&str>) -> SettingsGoto {
+    match anchor.and_then(|a| valid_anchor(a).map(|s| (s, a))) {
+        Some((s, a)) => SettingsGoto {
+            section: Some(s.into()),
+            anchor: Some(a.into()),
+        },
+        None => SettingsGoto {
+            section: section
+                .filter(|s| SETTINGS_SECTIONS.contains(s))
+                .map(Into::into),
+            anchor: None,
+        },
+    }
+}
+
+/// Opens the settings at `goto`: an open window gets `settings-goto`, a new one reads it
+/// from its address (its page is not listening yet).
+pub fn open_settings_at(app: &AppHandle, goto: &SettingsGoto) -> Result<(), String> {
+    if app.get_webview_window(SETTINGS_LABEL).is_some() {
+        open_settings(app)?;
+        if goto != &SettingsGoto::default() {
+            app.emit_to(SETTINGS_LABEL, "settings-goto", goto)
+                .map_err(|e| e.to_string())?;
+        }
+        return Ok(());
+    }
+    // Both values passed `settings_goto`: lowercase ASCII, digits, `_` and `.` only.
+    let mut url = String::from("index.html?view=settings");
+    if let Some(s) = &goto.section {
+        url.push_str(&format!("&section={s}"));
+    }
+    if let Some(a) = &goto.anchor {
+        url.push_str(&format!("&anchor={a}"));
+    }
+    open_configured_at(app, SETTINGS_LABEL, Some(url))
+}
+
 /// Shows and focuses a window described in `tauri.conf.json`, created on first opening.
 pub fn open_configured(app: &AppHandle, label: &str) -> Result<(), String> {
+    open_configured_at(app, label, None)
+}
+
+/// As `open_configured`; a window created now loads `url` instead of its configured address.
+fn open_configured_at(app: &AppHandle, label: &str, url: Option<String>) -> Result<(), String> {
     let window = match app.get_webview_window(label) {
         Some(w) => w,
         None => {
@@ -325,6 +400,9 @@ pub fn open_configured(app: &AppHandle, label: &str) -> Result<(), String> {
             if crate::a11y::reduce_transparency(app) {
                 config.window_effects = None;
             }
+            if let Some(url) = url {
+                config.url = tauri::WebviewUrl::App(url.into());
+            }
             WebviewWindowBuilder::from_config(app, &config)
                 .and_then(|b| b.build())
                 .map_err(|e| e.to_string())?
@@ -334,10 +412,26 @@ pub fn open_configured(app: &AppHandle, label: &str) -> Result<(), String> {
     window.set_focus().map_err(|e| e.to_string())
 }
 
+/// Windows with a link into the settings. `panel` is step 6's daily panel.
+const SETTINGS_OPENERS: [&str; 5] = [
+    ORB_LABEL,
+    "panel",
+    crate::memory_cmd::MEMORY_LABEL,
+    SETUP_LABEL,
+    BUBBLE_LABEL,
+];
+
+/// Opens the settings, optionally at a section and a setting (`models.keys`); an unknown
+/// section or a malformed anchor is ignored.
 #[tauri::command]
-pub async fn settings_open(app: AppHandle, window: tauri::Window) -> Result<(), String> {
-    check_window(window.label(), &[ORB_LABEL])?;
-    open_settings(&app)
+pub async fn settings_open(
+    app: AppHandle,
+    window: tauri::Window,
+    section: Option<String>,
+    anchor: Option<String>,
+) -> Result<(), String> {
+    check_window(window.label(), &SETTINGS_OPENERS)?;
+    open_settings_at(&app, &settings_goto(section.as_deref(), anchor.as_deref()))
 }
 
 // --- Raccourci de saisie -----------------------------------------------------------------
@@ -499,6 +593,61 @@ mod tests {
         assert_eq!(bubble_height(900.0), BUBBLE_MAX_HEIGHT);
         assert_eq!(bubble_height(f64::NAN), BUBBLE_MIN_HEIGHT);
         assert_eq!(bubble_height(f64::INFINITY), BUBBLE_MIN_HEIGHT);
+    }
+
+    #[test]
+    fn settings_open_validates_section_and_anchor() {
+        let goto = |s: Option<&str>, a: Option<&str>| settings_goto(s, a);
+        assert_eq!(goto(None, None), SettingsGoto::default());
+        assert_eq!(
+            goto(Some("memory"), None),
+            SettingsGoto {
+                section: Some("memory".into()),
+                anchor: None
+            }
+        );
+        // The anchor carries its section; it wins over a different one.
+        let keys = SettingsGoto {
+            section: Some("models".into()),
+            anchor: Some("models.keys".into()),
+        };
+        assert_eq!(goto(None, Some("models.keys")), keys);
+        assert_eq!(goto(Some("voice"), Some("models.keys")), keys);
+        assert_eq!(
+            goto(Some("about"), Some("about.a_1")),
+            SettingsGoto {
+                section: Some("about".into()),
+                anchor: Some("about.a_1".into())
+            }
+        );
+        // Anything else is ignored, never passed on.
+        for bad in ["", "Models", "nope", "models ", "../models"] {
+            assert_eq!(goto(Some(bad), None), SettingsGoto::default(), "{bad}");
+        }
+        for bad in [
+            "models",
+            "models.",
+            "nope.keys",
+            "Models.keys",
+            "models.Keys",
+            "models.keys.x",
+            "models.ke-ys",
+            ".keys",
+            "models.<img>",
+            &format!("models.{}", "a".repeat(41)),
+        ] {
+            assert_eq!(goto(Some("memory"), Some(bad)).anchor, None, "{bad}");
+        }
+        assert!(goto(None, Some(&format!("models.{}", "a".repeat(40))))
+            .anchor
+            .is_some());
+        assert_eq!(SETTINGS_SECTIONS.len(), 11);
+        for label in ["orb", "panel", "memory", "setup", "bubble"] {
+            assert!(check_window(label, &SETTINGS_OPENERS).is_ok(), "{label}");
+        }
+        for label in ["settings", "ask", "enroll", "alerts", ""] {
+            assert!(check_window(label, &SETTINGS_OPENERS).is_err(), "{label}");
+        }
     }
 
     #[test]

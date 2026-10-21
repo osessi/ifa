@@ -1,20 +1,13 @@
+// Settings fields kept here until they move into their own `settings/sections` file.
 import { useEffect, useState, type KeyboardEvent } from 'react';
 import { invoke } from '@tauri-apps/api/core';
 import fr from '../i18n/fr.json';
 import { fmt } from '../i18n/format';
-import { VoiceSettings } from '../voice/VoiceSettings';
-import { Credentials } from '../screen/Credentials';
-import { DeniedSites, MaxSteps } from '../screen/DeniedSites';
-import { PermissionsPanel } from '../screen/PermissionsPanel';
-import { MemorySettings } from '../memory/MemorySettings';
-import { ModelSettings } from './ModelSettings';
 import { shortcutFromKey, shortcutLabel } from './modelSettingsLogic';
 
-type Tab = 'models' | 'voice' | 'memory' | 'general' | 'screen' | 'security';
-const TABS: readonly Tab[] = ['models', 'voice', 'memory', 'general', 'screen', 'security'];
 const DEFAULT_SHORTCUT = 'CommandOrControl+Shift+Space';
 
-function ShortcutField() {
+export function ShortcutField() {
   const [current, setCurrent] = useState(DEFAULT_SHORTCUT);
   const [recording, setRecording] = useState(false);
   const [error, setError] = useState(false);
@@ -40,7 +33,7 @@ function ShortcutField() {
     }
   };
   return (
-    <section className="group">
+    <section className="group" id="triggers.text_shortcut">
       <h3>{fr.prefs.shortcut.title}</h3>
       <p className="hint">{fr.prefs.shortcut.hint}</p>
       <div className="inline-form">
@@ -64,7 +57,7 @@ function ShortcutField() {
   );
 }
 
-function AutostartField() {
+export function AutostartField() {
   const [enabled, setEnabled] = useState<boolean | null>(null);
   useEffect(() => {
     invoke<unknown>('settings_get', { key: 'app.autostart' })
@@ -73,7 +66,7 @@ function AutostartField() {
   }, []);
   if (enabled === null) return null;
   return (
-    <section className="group">
+    <section className="group" id="general.autostart">
       <label className="check">
         <input
           type="checkbox"
@@ -91,7 +84,7 @@ function AutostartField() {
   );
 }
 
-function DeniedApps() {
+export function DeniedApps() {
   const [applied, setApplied] = useState<string[] | null | undefined>(undefined);
   const [text, setText] = useState('');
   const [failed, setFailed] = useState(false);
@@ -118,7 +111,7 @@ function DeniedApps() {
     }
   };
   return (
-    <section className="group">
+    <section className="group" id="privacy.denied_apps">
       <h3>{fr.prefs.denied.title}</h3>
       <p className="hint">{fr.prefs.denied.hint}</p>
       {applied === null && <p className="note note-warn">{fr.prefs.denied.unavailable}</p>}
@@ -131,44 +124,5 @@ function DeniedApps() {
       </div>
       {applied && <p className="hint">{fmt(fr.prefs.denied.applied, { ids: applied.length ? applied.join(', ') : fr.prefs.denied.none })}</p>}
     </section>
-  );
-}
-
-/** Fenêtre des réglages (ouverte par clic droit sur l'orbe, ou à l'accueil). */
-export function SettingsView() {
-  const [tab, setTab] = useState<Tab>('models');
-  return (
-    <div className="prefs">
-      <header className="prefs-titlebar" data-tauri-drag-region>
-        <span data-tauri-drag-region>{fr.prefs.title}</span>
-      </header>
-      <nav className="tabs" role="tablist" aria-label={fr.prefs.title}>
-        {TABS.map((t) => (
-          <button key={t} type="button" role="tab" id={`tab-${t}`} aria-selected={tab === t} aria-controls={`panel-${t}`} onClick={() => setTab(t)}>
-            {fr.prefs.tabs[t]}
-          </button>
-        ))}
-      </nav>
-      <main className="prefs-body" role="tabpanel" id={`panel-${tab}`} aria-labelledby={`tab-${tab}`}>
-        {tab === 'models' && <ModelSettings />}
-        {tab === 'voice' && <VoiceSettings />}
-        {tab === 'memory' && <MemorySettings />}
-        {tab === 'general' && (
-          <>
-            <ShortcutField />
-            <AutostartField />
-          </>
-        )}
-        {tab === 'screen' && (
-          <>
-            <PermissionsPanel />
-            <DeniedSites />
-            <MaxSteps />
-            <Credentials />
-          </>
-        )}
-        {tab === 'security' && <DeniedApps />}
-      </main>
-    </div>
   );
 }
