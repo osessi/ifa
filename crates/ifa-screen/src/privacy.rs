@@ -87,6 +87,11 @@ pub trait WindowSource: Send + Sync {
     /// [`WindowSource::frontmost`] ; s'il n'est plus au premier plan après
     /// la lecture : [`WebUrl::Unreadable`].
     fn focused_window_url(&self, pid: i32) -> WebUrl;
+    /// Window `id` of `pid` still exists, on screen or not (minimised, hidden, other Space).
+    /// By default: assumed to exist (callers never release a protection on a guess).
+    fn window_exists(&self, _pid: i32, _id: u32) -> Result<bool> {
+        Ok(true)
+    }
 }
 
 /// Adresse de la zone web de la fenêtre active, dans n'importe quelle

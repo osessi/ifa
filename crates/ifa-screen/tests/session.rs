@@ -1991,23 +1991,116 @@ fn hidden_in_a_new_session_and_after_the_field_moves() {
 }
 
 #[test]
-fn hidden_until_origin_or_path_changes() {
+fn hidden_again_when_the_page_comes_back() {
     let screen = FakeScreen::new();
     let mut session = fill_secret(&screen);
-    reveal(&screen, "s3cret", Rect::new(120.0, 500.0, 300.0, 24.0));
     // A fragment or query change keeps it hidden.
+    reveal(&screen, "s3cret", Rect::new(120.0, 500.0, 300.0, 24.0));
     for u in [format!("{PAGE}#step2"), format!("{PAGE}?next=1")] {
         screen.windows.set_url(WebUrl::Url(u));
-        let obs = observe(&mut session);
-        assert_hidden(&obs, Point { x: 270.0, y: 512.0 });
+        assert_hidden(&observe(&mut session), Point { x: 270.0, y: 512.0 });
     }
-    // Another path: released.
+    // Another tab or a followed link, observed, then Back: still hidden.
     screen
         .windows
         .set_url(WebUrl::Url("https://login.example.com/home".into()));
+    let other = observe(&mut session);
+    assert!(!secret_node(&other, "Saisie").masked);
+    screen.windows.set_url(WebUrl::Url(PAGE.into()));
+    assert_hidden(&observe(&mut session), Point { x: 270.0, y: 512.0 });
+    // The page adds an iframe: still hidden.
+    screen.windows.set_url(WebUrl::Urls(vec![
+        PAGE.into(),
+        "https://captcha.example.net/frame".into(),
+    ]));
+    assert_hidden(&observe(&mut session), Point { x: 270.0, y: 512.0 });
+    // Unreadable address: still hidden.
+    screen.windows.set_url(WebUrl::Unreadable);
     let obs = observe(&mut session);
-    assert_eq!(secret_node(&obs, "Saisie").value.as_deref(), Some("s3cret"));
+    assert!(secret_node(&obs, "Saisie").value.is_none());
+}
+
+#[test]
+fn hidden_while_minimised_released_once_closed() {
+    let screen = FakeScreen::new();
+    let mut session = fill_secret(&screen);
+    reveal(&screen, "s3cret", Rect::new(120.0, 500.0, 300.0, 24.0));
+    screen.windows.hide(1);
+    let _ = session.observe(ObserveRequest::default());
+    screen.windows.show(1);
+    assert_hidden(&observe(&mut session), Point { x: 270.0, y: 512.0 });
+    // Closed for good (the editor opens another window): released.
+    let mut second = screen.windows.windows.lock().unwrap()[1].clone();
+    assert_eq!(second.id, 1);
+    second.id = 2;
+    screen.windows.close(1);
+    let mut list = screen.windows.windows.lock().unwrap().clone();
+    list.push(second);
+    screen.windows.set_windows(list);
+    observe(&mut session);
     assert!(session.protected().is_empty());
+}
+
+#[test]
+fn protected_window_behind_another_app_is_blacked_out() {
+    let screen = FakeScreen::new();
+    let mut session = fill_secret(&screen);
+    reveal(&screen, "s3cret", Rect::new(120.0, 500.0, 300.0, 24.0));
+    // Another app comes to the front, elsewhere on screen.
+    let other = AppInfo {
+        pid: 200,
+        bundle_id: Some("org.exemple.autre".into()),
+        name: "Autre".into(),
+    };
+    let mut list = screen.windows.windows.lock().unwrap().clone();
+    list.insert(
+        1,
+        WindowInfo {
+            id: 7,
+            owner: other.clone(),
+            bounds: Rect::new(950.0, 50.0, 400.0, 300.0),
+            layer: 0,
+            title: Some("Autre".into()),
+            on_screen: true,
+        },
+    );
+    screen.windows.set_windows(list);
+    screen.windows.set_frontmost(Some(other));
+    // The whole protected window is blacked out (its tree cannot be read from behind):
+    // an image of it alone is entirely masked, so none is given.
+    let err = session
+        .observe(ObserveRequest {
+            target: CaptureTarget::Window(1),
+            ax: false,
+            ..ObserveRequest::default()
+        })
+        .err();
+    assert!(
+        matches!(err, Some(ScreenError::PrivacyRefused(_))),
+        "{err:?}"
+    );
+}
+
+#[test]
+fn truncated_tree_blacks_out_the_protected_window() {
+    let screen = FakeScreen::new();
+    let mut session = fill_secret(&screen);
+    reveal(&screen, "s3cret", Rect::new(120.0, 500.0, 300.0, 24.0));
+    // An element cannot be read: the tree is incomplete.
+    screen.ax.break_element(screen.refs.send);
+    let err = session.observe(ObserveRequest::default()).err();
+    assert!(
+        matches!(err, Some(ScreenError::PrivacyRefused(_))),
+        "{err:?}"
+    );
+    // The tree alone still answers, without any field value.
+    let obs = session
+        .observe(ObserveRequest {
+            image: false,
+            ..ObserveRequest::default()
+        })
+        .unwrap();
+    assert!(secret_node(&obs, "Saisie").value.is_none());
 }
 
 #[test]

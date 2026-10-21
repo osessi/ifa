@@ -356,16 +356,31 @@ pub struct ScreenSession {
     protected: Vec<Protected>,
 }
 
-/// A window where a secret or code was typed: while it is in front, every text field in it
-/// has no value in the tree and is blacked out in the image. Released when the window
-/// closes, or when its page's origin or path changes (not a fragment or query).
-#[derive(Debug, Clone, PartialEq, Eq)]
+/// A window where a secret or code was typed. Whenever that window is on screen and shows
+/// that page (an unreadable address counts as that page), every text field in it is hidden:
+/// no value in the tree, blacked out in images. Released only when the window no longer
+/// exists (closed, or its app quit) — never on a page change, minimising or hiding.
+#[derive(Debug, Clone, PartialEq)]
 pub struct Protected {
     pub pid: i32,
     /// `None`: every window of `pid`.
     pub window: Option<u32>,
-    /// Origin and path of the page (`None`: not a readable web page).
-    pub page: Option<String>,
+    /// Origin and path of each web area of the page (empty: not a readable web page).
+    pub pages: Vec<String>,
+    /// Frame of the filled field when it was typed into, always masked.
+    pub frame: Option<Rect>,
+}
+
+/// Padding around masked fields, for movement between the capture and the tree read.
+const MASK_PAD: f64 = 8.0;
+
+fn padded(r: Rect) -> Rect {
+    Rect::new(
+        r.x - MASK_PAD,
+        r.y - MASK_PAD,
+        r.w + 2.0 * MASK_PAD,
+        r.h + 2.0 * MASK_PAD,
+    )
 }
 
 /// `scheme://host[:port]/path` of `url`, lower-case origin, without query or fragment.
@@ -382,39 +397,48 @@ fn page_of(url: &str) -> Option<String> {
     ))
 }
 
-/// Page key of the window's address (several web areas: all of them).
-fn page_key(url: &WebUrl) -> Option<String> {
+/// Pages of the window's address (empty when unknown or not a web page).
+fn page_keys(url: &WebUrl) -> Vec<String> {
     match url {
-        WebUrl::Url(u) => page_of(u),
-        WebUrl::Urls(us) => {
-            let keys: Option<Vec<String>> = us.iter().map(|u| page_of(u)).collect();
-            keys.map(|k| k.join(" "))
-        }
-        WebUrl::NoWebArea | WebUrl::Unreadable => None,
+        WebUrl::Url(u) => page_of(u).into_iter().collect(),
+        WebUrl::Urls(us) => us.iter().filter_map(|u| page_of(u)).collect(),
+        WebUrl::NoWebArea | WebUrl::Unreadable => Vec::new(),
     }
 }
 
+/// The front window of the front app in `scene`.
+fn front_window_of(scene: &Scene) -> Option<&WindowInfo> {
+    scene
+        .front
+        .as_ref()
+        .and_then(|f| front_window(&scene.windows, f))
+}
+
 impl Protected {
-    fn covers(&self, scene: &Scene) -> bool {
-        let Some(front) = &scene.front else {
+    /// Applies to window `w` of `scene`: same window, and the same page when `w` is the
+    /// front window (any page of the window matching, or an unknown address).
+    fn shows(&self, w: &WindowInfo, scene: &Scene) -> bool {
+        if w.owner.pid != self.pid || self.window.is_some_and(|id| id != w.id) {
             return false;
-        };
-        front.pid == self.pid
-            && match self.window {
-                None => true,
-                Some(w) => front_window(&scene.windows, front).is_some_and(|f| f.id == w),
-            }
+        }
+        if front_window_of(scene).is_none_or(|f| f.id != w.id) {
+            return true;
+        }
+        let now = page_keys(&scene.url);
+        self.pages.is_empty() || now.is_empty() || now.iter().any(|k| self.pages.contains(k))
     }
 
-    /// Still in force in `scene`: its window is open and, when in front, its page is the same.
-    fn holds(&self, scene: &Scene) -> bool {
-        let open = scene
+    /// Its window still exists, on screen or not.
+    fn alive(&self, scene: &Scene, src: &dyn WindowSource) -> bool {
+        let on_screen = scene
             .windows
             .iter()
             .any(|w| w.owner.pid == self.pid && self.window.is_none_or(|id| w.id == id));
-        let moved = self.covers(scene)
-            && matches!((&self.page, page_key(&scene.url)), (Some(a), Some(b)) if *a != b);
-        open && !moved
+        match self.window {
+            _ if on_screen => true,
+            Some(id) => src.window_exists(self.pid, id).unwrap_or(true),
+            None => true,
+        }
     }
 }
 
@@ -552,22 +576,40 @@ impl ScreenSession {
             let ax_src = self.b.ax.as_ref();
             let permissions = self.b.permissions.as_ref();
             let protected = &self.protected;
-            let mut mask_fields = |scene: &Scene| -> Result<Vec<Rect>> {
-                let active = protected.iter().any(|p| p.holds(scene) && p.covers(scene));
-                let Some(front) = scene.front.as_ref().filter(|_| active) else {
-                    return Ok(Vec::new());
-                };
-                require(permissions, Permission::Accessibility)?;
-                let bounds = front_window(&scene.windows, front).map_or(EVERYWHERE, |w| w.bounds);
-                let (tree, idx) = build_snapshot(ax_src, front.pid, bounds, AxBudget::DEFAULT)?;
-                let frames = tree
-                    .nodes
+            // Every protected window on screen over the capture: its text fields (front
+            // window, tree fully read) or the whole window (behind, or tree incomplete).
+            let mut mask_fields = |scene: &Scene, region: Rect| -> Result<Vec<Rect>> {
+                let mut rects = Vec::new();
+                for w in scene
+                    .windows
                     .iter()
-                    .filter(|n| is_text_input(n))
-                    .map(|n| n.frame)
-                    .collect();
-                early_tree = Some((tree, idx));
-                Ok(frames)
+                    .filter(|w| w.on_screen && w.bounds.intersects(&region))
+                {
+                    let entries: Vec<&Protected> =
+                        protected.iter().filter(|p| p.shows(w, scene)).collect();
+                    if entries.is_empty() {
+                        continue;
+                    }
+                    rects.extend(entries.iter().filter_map(|p| p.frame).map(padded));
+                    let front = front_window_of(scene).is_some_and(|f| f.id == w.id);
+                    let tree = (front && require(permissions, Permission::Accessibility).is_ok())
+                        .then(|| build_snapshot(ax_src, w.owner.pid, w.bounds, AxBudget::DEFAULT))
+                        .and_then(|t| t.ok())
+                        .filter(|(t, _)| !t.truncated);
+                    match tree {
+                        Some((tree, idx)) => {
+                            rects.extend(
+                                tree.nodes
+                                    .iter()
+                                    .filter(|n| is_text_input(n))
+                                    .map(|n| padded(n.frame)),
+                            );
+                            early_tree = Some((tree, idx));
+                        }
+                        None => rects.push(w.bounds),
+                    }
+                }
+                Ok(rects)
             };
             let (mc, target, scene) = self.b.capture.capture_with_scene(
                 windows,
@@ -589,8 +631,10 @@ impl ScreenSession {
             }
             scene
         };
-        self.protected.retain(|p| p.holds(&scene));
-        let protect = self.protected.iter().any(|p| p.covers(&scene));
+        let src = self.b.windows.as_ref();
+        self.protected.retain(|p| p.alive(&scene, src));
+        let protect = front_window_of(&scene)
+            .is_some_and(|w| self.protected.iter().any(|p| p.shows(w, &scene)));
         let app = scene
             .front
             .clone()
@@ -1561,7 +1605,7 @@ impl ScreenSession {
         let baseline = self.baseline(&snap);
         self.b.ax.set_focus(r)?;
         self.run(&chunks.0, &snap, SECRET_PACE_MS, Some((frame, host)))?;
-        self.protect(&snap);
+        self.protect(&snap, frame);
         Ok(self.verify(&snap, baseline, Some(p)))
     }
 
@@ -1574,9 +1618,13 @@ impl ScreenSession {
         element: u32,
         text: Zeroizing<String>,
     ) -> Result<ActOutcome> {
-        let snap_key = self
-            .snapshot(snapshot_id)
-            .map(|s| (s.app.pid, s.window_id(), page_key(&s.url)))?;
+        let snap = self.snapshot(snapshot_id)?;
+        let key = Protected {
+            pid: snap.app.pid,
+            window: snap.window_id(),
+            pages: page_keys(&snap.url),
+            frame: snap.nodes.get(element as usize).map(|n| n.frame),
+        };
         let mut a = ScreenAction::Type {
             text: text.as_str().to_string(),
             target: Some(Target::Element { id: element }),
@@ -1587,8 +1635,7 @@ impl ScreenSession {
             text.zeroize();
         }
         if done.is_ok() {
-            let (pid, window, page) = snap_key;
-            self.add_protected(Protected { pid, window, page });
+            self.add_protected(key);
         }
         done
     }
@@ -1603,11 +1650,12 @@ impl ScreenSession {
         self.protected = protected;
     }
 
-    fn protect(&mut self, snap: &Snapshot) {
+    fn protect(&mut self, snap: &Snapshot, frame: Rect) {
         self.add_protected(Protected {
             pid: snap.app.pid,
             window: snap.window_id(),
-            page: page_key(&snap.url),
+            pages: page_keys(&snap.url),
+            frame: Some(frame),
         });
     }
 

@@ -133,6 +133,18 @@ impl WindowSource for MacWindows {
         Ok(out)
     }
 
+    fn window_exists(&self, pid: i32, id: u32) -> Result<bool> {
+        // Every window, on screen or not (minimised, hidden, other Space).
+        let list = CGWindowListCopyWindowInfo(CGWindowListOption::OptionAll, kCGNullWindowID)
+            .ok_or_else(|| ScreenError::Failed("liste des fenêtres indisponible".into()))?;
+        // SAFETY : la liste contient des dictionnaires à clés CFString.
+        let list: CFRetained<CFArray<WindowDict>> = unsafe { CFRetained::cast_unchecked(list) };
+        Ok(list.iter().any(|dict| {
+            number(&dict, unsafe { kCGWindowNumber }) == Some(i64::from(id))
+                && number(&dict, unsafe { kCGWindowOwnerPID }) == Some(i64::from(pid))
+        }))
+    }
+
     fn frontmost(&self) -> Result<Option<AppInfo>> {
         let Some(app) = NSWorkspace::sharedWorkspace().frontmostApplication() else {
             return Ok(None);

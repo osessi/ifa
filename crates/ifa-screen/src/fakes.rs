@@ -123,6 +123,8 @@ pub struct FakeWindows {
     pub windows: Mutex<Vec<WindowInfo>>,
     pub frontmost: Mutex<Option<AppInfo>>,
     pub url: Mutex<WebUrl>,
+    /// Windows that exist but are not on screen (minimised, hidden, other Space).
+    pub hidden: Mutex<Vec<WindowInfo>>,
 }
 
 impl FakeWindows {
@@ -131,7 +133,30 @@ impl FakeWindows {
             windows: Mutex::new(windows),
             frontmost: Mutex::new(frontmost),
             url: Mutex::new(url),
+            hidden: Mutex::default(),
         }
+    }
+
+    /// Takes window `id` off screen; it still exists.
+    pub fn hide(&self, id: u32) {
+        let mut on = self.windows.lock().unwrap();
+        if let Some(i) = on.iter().position(|w| w.id == id) {
+            self.hidden.lock().unwrap().push(on.remove(i));
+        }
+    }
+
+    /// Puts a hidden window back on screen (at the back).
+    pub fn show(&self, id: u32) {
+        let mut hidden = self.hidden.lock().unwrap();
+        if let Some(i) = hidden.iter().position(|w| w.id == id) {
+            self.windows.lock().unwrap().push(hidden.remove(i));
+        }
+    }
+
+    /// Window `id` no longer exists.
+    pub fn close(&self, id: u32) {
+        self.windows.lock().unwrap().retain(|w| w.id != id);
+        self.hidden.lock().unwrap().retain(|w| w.id != id);
     }
 
     pub fn set_windows(&self, windows: Vec<WindowInfo>) {
@@ -164,6 +189,12 @@ impl WindowSource for FakeWindows {
             return WebUrl::Unreadable;
         }
         self.url.lock().unwrap().clone()
+    }
+
+    fn window_exists(&self, pid: i32, id: u32) -> Result<bool> {
+        let is = |w: &WindowInfo| w.owner.pid == pid && w.id == id;
+        Ok(self.windows.lock().unwrap().iter().any(is)
+            || self.hidden.lock().unwrap().iter().any(is))
     }
 }
 
