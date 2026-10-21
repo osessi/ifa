@@ -13,6 +13,8 @@ import { CATALOG } from './models/catalog.js';
 import { applyPreset } from './models/roles.js';
 import { usageSummary } from './models/usage.js';
 import { SecretStore } from './secrets/store.js';
+import { recordSessions } from './memory/activity.js';
+import { log } from './log.js';
 
 export interface BrainContext {
   db: Db | null;
@@ -36,8 +38,8 @@ const sameKey = (a: string, b: string): boolean =>
   timingSafeEqual(Buffer.from(a, 'hex'), Buffer.from(b, 'hex'));
 
 /**
- * Registers system.ping, brain.init, settings.*, audit.verify, agent.*, models.*, usage.summary
- * and the voice.utterance notification (handed to the agent).
+ * Registers system.ping, brain.init, settings.*, audit.verify, agent.*, models.*, usage.summary,
+ * the voice.utterance notification (handed to the agent) and the activity.sessions notification.
  * brain.init called again is a no-op returning {ok:true} only if the resolved path and the key
  * both match the first call; otherwise it fails with -32603 (the brain owns exactly one database per run).
  */
@@ -55,6 +57,16 @@ export function registerHandlers(server: RpcServer, version: string, deps: Handl
     if (!ctx.db) throw new RpcError(ErrorCode.NotInitialized, 'Brain not initialized');
     return ctx.db;
   };
+
+  // Activity sessions (local-only data): stored, never logged with their content.
+  server.onNotification('activity.sessions', ({ sessions }) => {
+    if (!ctx.db) return;
+    try {
+      recordSessions(ctx.db, sessions, Date.now());
+    } catch (e) {
+      log.error(`activity.sessions not stored (${e instanceof Error ? e.name : 'error'})`);
+    }
+  });
 
   server.register('system.ping', async () => ({ pong: true as const, version }));
 

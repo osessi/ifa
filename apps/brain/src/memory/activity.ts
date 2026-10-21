@@ -1,0 +1,84 @@
+import type { ActivitySession } from '@ifa/protocol';
+import type { Db } from '../db/open.js';
+import { settingsFromDb } from '../tools/registry.js';
+import { cleanText } from './normalize.js';
+import { readMemorySettings } from './settings.js';
+
+const MAX_FUTURE_MS = 60_000;
+const MIN_SESSION_MS = 5_000;
+const MAX_SESSION_MS = 12 * 3_600_000;
+const MERGE_GAP_MS = 10_000;
+const DAY_MS = 86_400_000;
+
+export interface ScreenTime {
+  totalMinutes: number;
+  apps: { app: string; bundleId: string; minutes: number }[];
+}
+
+/**
+ * Stores closed foreground sessions from the core (activity is local-only data, source `activity`).
+ * A session continuing the previous row (same app and title, gap ≤ 10 s) extends it.
+ * Returns the number of rows written (inserted or extended).
+ */
+export function recordSessions(db: Db, sessions: ActivitySession[], now: number): number {
+  if (!readMemorySettings(settingsFromDb(db)).activityEnabled) return 0;
+  const kept = sessions
+    .filter((s) => s.end <= now + MAX_FUTURE_MS && s.end - s.start >= MIN_SESSION_MS && s.end - s.start <= MAX_SESSION_MS)
+    .map((s) => ({
+      app: cleanText(s.app, 128),
+      bundleId: cleanText(s.bundleId, 255),
+      title: (s.title && cleanText(s.title, 300)) || null,
+      start: s.start,
+      end: s.end,
+    }))
+    .filter((s) => s.app)
+    .sort((a, b) => a.start - b.start);
+  if (kept.length === 0) return 0;
+
+  const last = db.raw.prepare(
+    'SELECT id, app, bundle_id AS bundleId, title, started_at AS start, ended_at AS end FROM activity ORDER BY started_at DESC, id DESC LIMIT 1',
+  );
+  const extend = db.raw.prepare('UPDATE activity SET ended_at = max(ended_at, ?) WHERE id = ?');
+  const insert = db.raw.prepare('INSERT INTO activity (app, bundle_id, title, started_at, ended_at) VALUES (?, ?, ?, ?, ?)');
+  return db.raw.transaction(() => {
+    const written = new Set<number | bigint>();
+    for (const s of kept) {
+      const prev = last.get() as { id: number; app: string; bundleId: string; title: string | null; start: number; end: number } | undefined;
+      const continues =
+        prev &&
+        prev.app === s.app &&
+        prev.bundleId === s.bundleId &&
+        prev.title === s.title &&
+        s.start >= prev.start &&
+        s.start - prev.end <= MERGE_GAP_MS;
+      if (continues) {
+        extend.run(s.end, prev.id);
+        written.add(prev.id);
+      } else {
+        written.add(insert.run(s.app, s.bundleId, s.title, s.start, s.end).lastInsertRowid);
+      }
+    }
+    return written.size;
+  })();
+}
+
+/** Time per app inside `[from, to)` (sessions clipped to the range), longest first, top `limit`; the total covers every app. */
+export function screenTime(db: Db, range: { from: number; to: number }, limit = 10): ScreenTime {
+  const rows = db.raw
+    .prepare(
+      `SELECT app, bundle_id AS bundleId, sum(min(ended_at, :to) - max(started_at, :from)) AS ms
+       FROM activity WHERE started_at < :to AND ended_at > :from
+       GROUP BY app, bundle_id ORDER BY ms DESC, app`,
+    )
+    .all(range) as { app: string; bundleId: string; ms: number }[];
+  const minutes = (ms: number) => Math.round(ms / 60_000);
+  return {
+    totalMinutes: minutes(rows.reduce((t, r) => t + r.ms, 0)),
+    apps: rows.slice(0, limit).map((r) => ({ app: r.app, bundleId: r.bundleId, minutes: minutes(r.ms) })),
+  };
+}
+
+/** Deletes sessions that ended more than `retentionDays` ago; returns rows removed. */
+export function pruneActivity(db: Db, now: number, retentionDays: number): number {
+  return db.raw.prepare('DELETE FROM activity WHERE ended_at < ?').run(now - retentionDays * DAY_MS).changes;
+}
