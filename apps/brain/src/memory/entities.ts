@@ -20,6 +20,7 @@ const INITIALS_SCORE = 0.6;
 /** Cosine similarity of two entity documents (name and aliases) above which they are suggested. */
 const SIMILAR_MIN = 0.92;
 const SIMILAR_K = 20;
+const MAX_SUGGESTIONS = 10;
 
 const tokens = (s: string): string[] => normName(s).split(' ').filter(Boolean);
 
@@ -52,89 +53,146 @@ export function tokenSubset(a: string, b: string): boolean {
 }
 
 /**
- * Finds the entity this mention names (exact normalized name or alias, same kind; `other` matches any kind)
- * or creates it and looks for merge suggestions. The source's flags are OR-ed into the entity. An untrusted
- * source matches by its name only and adds no aliases: aliases link names together, and untrusted text must
- * never be able to tie one person to another.
+ * Finds the entity this mention names or creates it and looks for merge suggestions. The mention's name
+ * matches an entity's name or alias (same kind; `other` matches any kind). One of the mention's aliases
+ * matches only when the two names agree (equal, token subset or initials): « Awa Diallo » (alias « Awa »)
+ * never resolves to « Awa Traoré » (alias « Awa »); it becomes its own entity and a merge suggestion.
+ * The source's flags are OR-ed into the entity. An untrusted source matches by its name only and adds no
+ * aliases: aliases link names together, and untrusted text must never be able to tie one person to another.
  */
 export function resolveEntity(store: MemoryStore, c: EntityCandidate): { id: string; created: boolean } {
-  if (!normName(c.name)) throw new Error('resolveEntity: empty name');
+  const nameNorm = normName(c.name);
+  if (!nameNorm) throw new Error('resolveEntity: empty name');
   const aliases = c.tainted ? [] : c.aliases;
   const kinds: readonly EntityKind[] = c.kind === 'other' ? ['other', ...ENTITY_KINDS.filter((k) => k !== 'other')] : [c.kind, 'other'];
   const flags = { localOnly: c.localOnly, tainted: c.tainted };
-  for (const n of [c.name, ...aliases]) {
-    const norm = normName(n);
-    const id = norm ? store.findEntity(norm, kinds) : null;
-    if (!id) continue;
-    store.addAliases(id, aliases, flags);
+  const agrees = (id: string) => {
+    const e = store.getEntity(id)!;
+    return e.nameNorm === nameNorm || tokenSubset(c.name, e.name) || initialsMatch(c.name, e.name);
+  };
+  let id = store.findEntity(nameNorm, kinds);
+  let added = aliases;
+  for (const a of id ? [] : aliases) {
+    const norm = normName(a);
+    const hit = norm ? store.findEntity(norm, kinds) : null;
+    if (hit && agrees(hit)) {
+      id = hit;
+      // The name it was called by becomes an alias too.
+      added = [c.name, ...aliases];
+      break;
+    }
+  }
+  if (id) {
+    store.addAliases(id, added, flags);
     store.noteSeen(id, c.at, flags);
     return { id, created: false };
   }
-  const id = store.insertEntity({ name: c.name, kind: c.kind, aliases, ...flags, seenAt: c.at });
+  id = store.insertEntity({ name: c.name, kind: c.kind, aliases, ...flags, seenAt: c.at });
   detectMergeCandidates(store.db, id);
   return { id, created: true };
 }
 
 /**
- * Suggests merges of `entityId` with entities of the same kind: initials, token subset, and, when its
- * document has a vector, similar documents. Inserts each pair once (ordered ids); never merges.
- * Returns how many suggestions were added.
+ * Suggests merges of `entityId` with entities of the same kind: initials or token subset between their names
+ * (between an alias and a name or alias: half the score), and, when its document has a vector, similar
+ * documents. Pairs already known (pending, rejected) are skipped; at most MAX_SUGGESTIONS pending per
+ * entity, best first. Never merges. Returns how many suggestions were added.
  */
 export function detectMergeCandidates(db: Db, entityId: string): number {
   const e = db.raw.prepare('SELECT kind, name FROM entities WHERE id = ? AND forget_at IS NULL').get(entityId) as
     | { kind: EntityKind; name: string }
     | undefined;
   if (!e) return 0;
-  const insert = db.raw.prepare(
-    `INSERT OR IGNORE INTO merge_candidates (entity_a, entity_b, score, reason, status, created_at)
-     VALUES (?, ?, ?, ?, 'pending', ?)`,
-  );
-  const now = Date.now();
-  const suggest = (other: string, score: number, reason: MergeReason) => {
-    const [a, b] = entityId < other ? [entityId, other] : [other, entityId];
-    return insert.run(a, b, Math.min(1, Math.max(0, score)), reason, now).changes;
-  };
   return db.raw.transaction(() => {
-    let added = 0;
+    const known = new Set(
+      (
+        db.raw
+          .prepare(
+            `SELECT CASE WHEN entity_a = @id THEN entity_b ELSE entity_a END AS other FROM merge_candidates
+             WHERE entity_a = @id OR entity_b = @id`,
+          )
+          .all({ id: entityId }) as { other: string }[]
+      ).map((r) => r.other),
+    );
+    const pending = (
+      db.raw
+        .prepare("SELECT count(*) AS n FROM merge_candidates WHERE (entity_a = @id OR entity_b = @id) AND status = 'pending'")
+        .get({ id: entityId }) as { n: number }
+    ).n;
+    const best = new Map<string, { score: number; reason: MergeReason }>();
+    const offer = (other: string, score: number, reason: MergeReason) => {
+      if (known.has(other) || (best.get(other)?.score ?? -1) >= score) return;
+      best.set(other, { score: Math.min(1, Math.max(0, score)), reason });
+    };
+
     // shortcut: compares with every entity of the kind in JS; index name tokens if this gets slow past ~10k.
+    const aliasRows = db.raw
+      .prepare(
+        `SELECT a.entity_id AS id, a.alias FROM entity_aliases a JOIN entities x ON x.id = a.entity_id
+         WHERE x.kind = ? AND x.forget_at IS NULL`,
+      )
+      .all(e.kind) as { id: string; alias: string }[];
+    const aliasesOf = new Map<string, string[]>();
+    for (const r of aliasRows) aliasesOf.set(r.id, [...(aliasesOf.get(r.id) ?? []), r.alias]);
+    const mine = [e.name, ...(aliasesOf.get(entityId) ?? [])];
     const others = db.raw
       .prepare('SELECT id, name FROM entities WHERE kind = ? AND id <> ? AND forget_at IS NULL')
       .all(e.kind, entityId) as { id: string; name: string }[];
     for (const o of others) {
-      if (initialsMatch(e.name, o.name)) added += suggest(o.id, INITIALS_SCORE, 'initials');
-      else if (tokenSubset(e.name, o.name)) {
-        const [na, nb] = [new Set(tokens(e.name)).size, new Set(tokens(o.name)).size];
-        added += suggest(o.id, Math.min(na, nb) / Math.max(na, nb), 'subset');
-      }
+      const theirs = [o.name, ...(aliasesOf.get(o.id) ?? [])];
+      mine.forEach((x, i) =>
+        theirs.forEach((y, j) => {
+          const factor = i === 0 && j === 0 ? 1 : 0.5;
+          if (initialsMatch(x, y)) offer(o.id, INITIALS_SCORE * factor, 'initials');
+          else if (tokenSubset(x, y)) {
+            const [nx, ny] = [new Set(tokens(x)).size, new Set(tokens(y)).size];
+            offer(o.id, (Math.min(nx, ny) / Math.max(nx, ny)) * factor, 'subset');
+          }
+        }),
+      );
     }
+
     const index = new VectorIndex(db);
-    if (index.model()) {
-      const own = db.raw
-        .prepare(
-          `SELECT v.embedding FROM memory_docs d JOIN memory_vec v ON v.doc_id = d.id
-           WHERE d.kind = 'entity' AND d.ref_id = ?`,
-        )
-        .get(entityId) as { embedding: Buffer } | undefined;
-      if (own) {
-        const v = new Float32Array(own.embedding.buffer, own.embedding.byteOffset, own.embedding.byteLength / 4);
-        const ref = db.raw.prepare(
-          `SELECT e.id FROM memory_docs d JOIN entities e ON e.id = d.ref_id
-           WHERE d.id = ? AND d.kind = 'entity' AND e.kind = ? AND e.id <> ? AND e.forget_at IS NULL`,
-        );
-        for (const hit of index.knn(v, SIMILAR_K, { kinds: ['entity'] })) {
-          const similarity = 1 - hit.distance;
-          if (similarity < SIMILAR_MIN) break;
-          const o = ref.get(hit.docId, e.kind, entityId) as { id: string } | undefined;
-          if (o) added += suggest(o.id, similarity, 'similar');
-        }
+    const own = index.model()
+      ? (db.raw
+          .prepare(
+            `SELECT v.embedding FROM memory_docs d JOIN memory_vec v ON v.doc_id = d.id
+             WHERE d.kind = 'entity' AND d.ref_id = ?`,
+          )
+          .get(entityId) as { embedding: Buffer } | undefined)
+      : undefined;
+    if (own) {
+      const v = new Float32Array(own.embedding.buffer, own.embedding.byteOffset, own.embedding.byteLength / 4);
+      const ref = db.raw.prepare(
+        `SELECT e.id FROM memory_docs d JOIN entities e ON e.id = d.ref_id
+         WHERE d.id = ? AND d.kind = 'entity' AND e.kind = ? AND e.id <> ? AND e.forget_at IS NULL`,
+      );
+      for (const hit of index.knn(v, SIMILAR_K, { kinds: ['entity'] })) {
+        const similarity = 1 - hit.distance;
+        if (similarity < SIMILAR_MIN) break;
+        const o = ref.get(hit.docId, e.kind, entityId) as { id: string } | undefined;
+        if (o) offer(o.id, similarity, 'similar');
       }
     }
-    return added;
+
+    const insert = db.raw.prepare(
+      `INSERT OR IGNORE INTO merge_candidates (entity_a, entity_b, score, reason, status, created_at)
+       VALUES (?, ?, ?, ?, 'pending', ?)`,
+    );
+    const now = Date.now();
+    return [...best]
+      .sort((x, y) => y[1].score - x[1].score)
+      .slice(0, Math.max(0, MAX_SUGGESTIONS - pending))
+      .reduce((n, [other, { score, reason }]) => {
+        const [a, b] = entityId < other ? [entityId, other] : [other, entityId];
+        return n + insert.run(a, b, score, reason, now).changes;
+      }, 0);
   })();
 }
 
 interface EntityStats {
   id: string;
+  kind: EntityKind;
   name: string;
   nameNorm: string;
   mentionCount: number;
@@ -167,7 +225,7 @@ export function mergeEntities(db: Db, keepId: string, dropId: string, by: 'user'
   if (dropId === SELF_ENTITY_ID) [keepId, dropId] = [dropId, keepId];
   db.raw.transaction(() => {
     const get = db.raw.prepare(
-      `SELECT id, name, name_norm AS nameNorm, mention_count AS mentionCount, first_seen_at AS firstSeenAt,
+      `SELECT id, kind, name, name_norm AS nameNorm, mention_count AS mentionCount, first_seen_at AS firstSeenAt,
          last_seen_at AS lastSeenAt, importance, pinned, user_edited AS userEdited, access_count AS accessCount,
          last_access_at AS lastAccessAt, local_only AS localOnly, tainted
        FROM entities WHERE id = ? AND forget_at IS NULL`,
@@ -183,7 +241,20 @@ export function mergeEntities(db: Db, keepId: string, dropId: string, by: 'user'
       .all(dropId, dropId) as { id: string }[];
     db.raw.prepare('UPDATE facts SET subject_id = ? WHERE subject_id = ?').run(keepId, dropId);
     db.raw.prepare('UPDATE facts SET object_entity_id = ? WHERE object_entity_id = ?').run(keepId, dropId);
-    for (const { id } of moved) foldDuplicate(db, store, id);
+    // A fact between the two entities would now be about the entity itself.
+    for (const { id } of moved) {
+      const loop = db.raw.prepare('SELECT 1 FROM facts WHERE id = ? AND subject_id = object_entity_id').get(id);
+      if (loop) deleteFact(db, store, id);
+      else foldDuplicate(db, store, id);
+    }
+    // Rivals of one relation now share a subject: settle them as if they had been written together.
+    const touched = db.raw
+      .prepare(
+        `SELECT DISTINCT subject_id AS subjectId, predicate FROM facts
+         WHERE id IN (SELECT value FROM json_each(?)) AND status = 'active'`,
+      )
+      .all(JSON.stringify(moved.map((m) => m.id))) as { subjectId: string; predicate: string }[];
+    for (const t of touched) store.resettle(t.subjectId, t.predicate);
 
     db.raw
       .prepare(
@@ -233,10 +304,25 @@ export function mergeEntities(db: Db, keepId: string, dropId: string, by: 'user'
       [drop.name, ...aliases].filter((a) => normName(a) !== keep.nameNorm),
       { localOnly: drop.localOnly === 1, tainted: drop.tainted === 1 },
     );
+    if (keep.kind === 'other' && drop.kind !== 'other') {
+      db.raw.prepare('UPDATE entities SET kind = ? WHERE id = ?').run(drop.kind, keepId);
+    }
+    // The owner's « not the same » answers about the dropped entity still hold for the kept one.
+    db.raw
+      .prepare(
+        `INSERT INTO merge_candidates (entity_a, entity_b, score, reason, status, created_at, resolved_at)
+         SELECT min(@keep, other), max(@keep, other), score, reason, 'rejected', created_at, resolved_at FROM
+           (SELECT CASE WHEN entity_a = @drop THEN entity_b ELSE entity_a END AS other, score, reason, created_at,
+              resolved_at FROM merge_candidates WHERE status = 'rejected' AND (entity_a = @drop OR entity_b = @drop))
+         WHERE other <> @keep
+         ON CONFLICT (entity_a, entity_b) DO UPDATE SET status = 'rejected', resolved_at = excluded.resolved_at`,
+      )
+      .run({ keep: keepId, drop: dropId });
     // Deleting the document drops its vector (trigger); aliases, mentions, edges and suggestions cascade.
     store.removeDocs([{ kind: 'entity', refId: dropId }]);
     db.raw.prepare('DELETE FROM entities WHERE id = ?').run(dropId);
     appendAudit(db, { actor: by, action: 'memory.merge', payload: { keepId, dropId } });
+    detectMergeCandidates(db, keepId);
   })();
 }
 
@@ -261,6 +347,13 @@ function foldDuplicate(db: Db, store: MemoryStore, id: string): void {
       : r.objectEntityId === null && r.objectValue !== null && f.objectValue !== null && normName(r.objectValue) === normName(f.objectValue),
   );
   if (!twin) return;
+  const [t, d] = [store.factTrust(twin.id)!, store.factTrust(id)!];
+  if (!t.trusted && d.trusted) {
+    // Trust now rests on the duplicate's clean sources: its dates replace the ones untrusted sources gave.
+    db.raw
+      .prepare('UPDATE facts SET valid_from = ?, valid_to = (SELECT valid_to FROM facts WHERE id = ?) WHERE id = ?')
+      .run(d.start, id, twin.id);
+  }
   db.raw
     .prepare('INSERT OR IGNORE INTO fact_sources (fact_id, episode_id) SELECT ?, episode_id FROM fact_sources WHERE fact_id = ?')
     .run(twin.id, id);
@@ -280,7 +373,12 @@ function foldDuplicate(db: Db, store: MemoryStore, id: string): void {
        WHERE kind = 'fact' AND ref_id = ?`,
     )
     .run(twin.id, twin.id);
-  db.raw.prepare('UPDATE facts SET superseded_by = ? WHERE superseded_by = ?').run(twin.id, id);
+  deleteFact(db, store, id, twin.id);
+}
+
+/** Deletes a fact and its document; facts it had superseded point to `replacement`. */
+function deleteFact(db: Db, store: MemoryStore, id: string, replacement: string | null = null): void {
+  db.raw.prepare('UPDATE facts SET superseded_by = ? WHERE superseded_by = ?').run(replacement, id);
   store.removeDocs([{ kind: 'fact', refId: id }]);
   db.raw.prepare('DELETE FROM facts WHERE id = ?').run(id);
 }
@@ -294,13 +392,26 @@ export function rejectMerge(db: Db, candidateId: number): boolean {
   );
 }
 
-export function pendingMerges(db: Db): { id: number; a: string; b: string; score: number; reason: MergeReason }[] {
-  return db.raw
+export interface PendingMerge {
+  id: number;
+  a: string;
+  b: string;
+  score: number;
+  reason: MergeReason;
+  /** The side was seen in untrusted content: the owner should know before merging. */
+  aTainted: boolean;
+  bTainted: boolean;
+}
+
+export function pendingMerges(db: Db): PendingMerge[] {
+  const rows = db.raw
     .prepare(
-      `SELECT m.id, m.entity_a AS a, m.entity_b AS b, m.score, m.reason FROM merge_candidates m
-       JOIN entities ea ON ea.id = m.entity_a JOIN entities eb ON eb.id = m.entity_b
+      `SELECT m.id, m.entity_a AS a, m.entity_b AS b, m.score, m.reason, ea.tainted AS aTainted,
+         eb.tainted AS bTainted
+       FROM merge_candidates m JOIN entities ea ON ea.id = m.entity_a JOIN entities eb ON eb.id = m.entity_b
        WHERE m.status = 'pending' AND ea.forget_at IS NULL AND eb.forget_at IS NULL
        ORDER BY m.score DESC, m.id`,
     )
-    .all() as { id: number; a: string; b: string; score: number; reason: MergeReason }[];
+    .all() as (Omit<PendingMerge, 'aTainted' | 'bTainted'> & { aTainted: number; bTainted: number })[];
+  return rows.map((r) => ({ ...r, aTainted: r.aTainted === 1, bTainted: r.bTainted === 1 }));
 }

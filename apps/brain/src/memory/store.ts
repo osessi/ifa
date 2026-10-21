@@ -83,6 +83,16 @@ function settle(x: { start: number; trusted: boolean }, rivals: Rival[]): { succ
   return { successor: null, closes: rivals.filter((r) => (x.trusted && !r.trusted) || (r.trusted === x.trusted && r.start <= x.start)) };
 }
 
+const RIVAL_COLUMNS = `id, object_entity_id AS objectEntityId, object_value AS objectValue, exclusive,
+  coalesce(valid_from,
+    (SELECT min(e.ts) FROM fact_sources s JOIN episodes e ON e.id = s.episode_id
+     WHERE s.fact_id = facts.id AND e.forget_at IS NULL),
+    recorded_at) AS start,
+  (user_edited OR EXISTS (SELECT 1 FROM fact_sources s JOIN episodes e ON e.id = s.episode_id
+     WHERE s.fact_id = facts.id AND e.tainted = 0 AND e.forget_at IS NULL)) AS trusted`;
+type RivalRow = Omit<Rival, 'trusted' | 'exclusive'> & { trusted: number; exclusive: number };
+const toRival = (r: RivalRow): Rival => ({ ...r, trusted: r.trusted === 1, exclusive: r.exclusive === 1 });
+
 /** Write path of the memory: episodes, entities, dated facts, mentions, links and searchable documents. */
 export class MemoryStore {
   constructor(
@@ -380,6 +390,39 @@ export class MemoryStore {
     )();
   }
 
+  /** Start (valid_from, else earliest live source) and provenance trust of a fact; `null` if it is gone. */
+  factTrust(id: string): { start: number; trusted: boolean } | null {
+    const r = this.db.raw.prepare(`SELECT ${RIVAL_COLUMNS} FROM facts WHERE id = ?`).get(id) as RivalRow | undefined;
+    return r ? { start: r.start, trusted: r.trusted === 1 } : null;
+  }
+
+  /**
+   * Settles the active facts of one relation again (after a merge brought rivals together), with the same
+   * rules as `addFact`: each exclusive fact either yields to a later peer or closes what it outranks.
+   * Returns the ids it closed.
+   */
+  resettle(subjectId: string, predicate: string): string[] {
+    return this.db.raw.transaction(() => {
+      const closed: string[] = [];
+      // Each round closes at least one active fact, so this ends.
+      for (;;) {
+        const rivals = this.activeFacts(subjectId, predicate);
+        const round = rivals
+          .filter((x) => x.exclusive)
+          .map((x) => ({ x, ...settle(x, rivals.filter((r) => r.id !== x.id)) }))
+          .find((s) => s.successor || s.closes.length > 0);
+        if (!round) return closed;
+        if (round.successor) {
+          this.closeFact(round.x.id, round.successor.start, round.successor.id);
+          closed.push(round.x.id);
+        } else {
+          for (const c of round.closes) this.closeFact(c.id, round.x.start, round.x.id);
+          closed.push(...round.closes.map((c) => c.id));
+        }
+      }
+    })();
+  }
+
   touch(refs: { kind: MemoryItemKind; id: string }[], at: number): void {
     this.db.raw.transaction(() => {
       for (const r of refs) {
@@ -445,17 +488,11 @@ export class MemoryStore {
   private activeFacts(subjectId: string, predicate: string): Rival[] {
     const rows = this.db.raw
       .prepare(
-        `SELECT id, object_entity_id AS objectEntityId, object_value AS objectValue, exclusive,
-           coalesce(valid_from,
-             (SELECT min(e.ts) FROM fact_sources s JOIN episodes e ON e.id = s.episode_id
-              WHERE s.fact_id = facts.id AND e.forget_at IS NULL),
-             recorded_at) AS start,
-           (user_edited OR EXISTS (SELECT 1 FROM fact_sources s JOIN episodes e ON e.id = s.episode_id
-              WHERE s.fact_id = facts.id AND e.tainted = 0 AND e.forget_at IS NULL)) AS trusted
-         FROM facts WHERE subject_id = ? AND predicate = ? AND status = 'active' AND forget_at IS NULL`,
+        `SELECT ${RIVAL_COLUMNS} FROM facts
+         WHERE subject_id = ? AND predicate = ? AND status = 'active' AND forget_at IS NULL`,
       )
-      .all(subjectId, predicate) as (Omit<Rival, 'trusted' | 'exclusive'> & { trusted: number; exclusive: number })[];
-    return rows.map((r) => ({ ...r, trusted: r.trusted === 1, exclusive: r.exclusive === 1 }));
+      .all(subjectId, predicate) as RivalRow[];
+    return rows.map(toRival);
   }
 
   /** Ends a fact at `at` in favour of `by`: never later than an end it already had, never before its start. */

@@ -18,6 +18,7 @@ import { KEY_A, useTempDir } from './helpers.js';
 
 const tmp = useTempDir();
 const NOW = Date.UTC(2026, 9, 21);
+const DAY = 86_400_000;
 
 function setup(): { db: Db; store: MemoryStore } {
   const db = openDatabase(join(tmp(), 'ifa.db'), KEY_A);
@@ -39,7 +40,7 @@ function resolve(
   });
 }
 
-function episode(store: MemoryStore): string {
+function episode(store: MemoryStore, tainted = false): string {
   return store.createEpisode({
     ts: NOW,
     endedAt: NOW + 1000,
@@ -48,7 +49,7 @@ function episode(store: MemoryStore): string {
     content: 'Content',
     importance: 0.5,
     localOnly: false,
-    tainted: false,
+    tainted,
     extraction: 'pending',
   });
 }
@@ -104,8 +105,9 @@ describe('resolveEntity', () => {
     expect(a.created).toBe(true);
     const b = resolve(store, 'jc dupont');
     expect(b).toEqual({ id: a.id, created: false });
-    // A known alias given as an alias also resolves.
-    expect(resolve(store, 'Monsieur Dupont', { aliases: ['JC Dupont'] }).id).toBe(a.id);
+    // A known alias given as an alias resolves when the names agree, else it is another entity.
+    expect(resolve(store, 'Jean-Christophe', { aliases: ['JC Dupont'] }).id).toBe(a.id);
+    expect(resolve(store, 'Monsieur Dupont', { aliases: ['JC Dupont'] }).created).toBe(true);
   });
 
   it('new aliases and flags are OR-ed into the existing entity', () => {
@@ -329,4 +331,118 @@ describe('mergeEntities', () => {
     expect(store.getEntity(a)).not.toBeNull();
     expect(db.raw.prepare('SELECT count(*) AS n FROM audit_log').get()).toEqual({ n: 0 });
   });
+
+  it('rival exclusive facts are settled after the merge', () => {
+    const { store, db } = setup();
+    const keep = resolve(store, 'Awa Diallo').id;
+    const drop = resolve(store, 'Kossi').id;
+    const ep = episode(store);
+    const works = (subjectId: string, value: string, validFrom: number) =>
+      store.addFact(
+        fact({ subjectId, episodeId: ep, predicate: 'works_at', objectValue: value, statement: `Works at ${value}`, exclusive: true, validFrom }),
+      ).id;
+    const older = works(keep, 'Orange', NOW - 2 * DAY);
+    const newer = works(drop, 'Sonatel', NOW - DAY);
+    mergeEntities(db, keep, drop, 'user');
+    expect(store.getFact(older)).toMatchObject({ status: 'superseded', supersededBy: newer, validTo: NOW - DAY });
+    expect(store.getFact(newer)).toMatchObject({ status: 'active', subjectId: keep });
+  });
+
+  it('a trusted duplicate gives its dates to an untrusted twin', () => {
+    const { store, db } = setup();
+    const keep = resolve(store, 'Awa Diallo').id;
+    const drop = resolve(store, 'Kossi').id;
+    const twin = store.addFact(fact({ subjectId: keep, episodeId: episode(store, true), validFrom: NOW - DAY })).id;
+    const dup = store.addFact(fact({ subjectId: drop, episodeId: episode(store), validFrom: NOW - 3 * DAY })).id;
+    mergeEntities(db, keep, drop, 'user');
+    expect(store.getFact(dup)).toBeNull();
+    expect(store.getFact(twin)!.validFrom).toBe(NOW - 3 * DAY);
+  });
+
+  it('a fact between the two entities is removed', () => {
+    const { store, db } = setup();
+    const keep = resolve(store, 'Awa Diallo').id;
+    const drop = resolve(store, 'Kossi').id;
+    const loop = store.addFact(
+      fact({ subjectId: keep, episodeId: episode(store), predicate: 'knows', objectValue: null, objectEntityId: drop, statement: 'Knows Kossi' }),
+    ).id;
+    mergeEntities(db, keep, drop, 'user');
+    expect(store.getFact(loop)).toBeNull();
+    expect(db.raw.prepare("SELECT 1 FROM memory_docs WHERE kind = 'fact' AND ref_id = ?").get(loop)).toBeUndefined();
+  });
+
+  it('rejections of the dropped entity carry over to the kept one', () => {
+    const { store, db } = setup();
+    const keep = resolve(store, 'Mon collègue').id;
+    const drop = resolve(store, 'JC').id;
+    const x = resolve(store, 'Jean-Christophe Adjovi').id;
+    const [p] = pendingMerges(db);
+    expect([p!.a, p!.b].sort()).toEqual([drop, x].sort());
+    rejectMerge(db, p!.id);
+    mergeEntities(db, keep, drop, 'user');
+    const row = db.raw
+      .prepare('SELECT status FROM merge_candidates WHERE entity_a = ? AND entity_b = ?')
+      .get(...[keep, x].sort()) as { status: string };
+    expect(row.status).toBe('rejected');
+    expect(pendingMerges(db)).toEqual([]);
+  });
+
+  it('suggestions are looked for again on the kept entity', () => {
+    const { store, db } = setup();
+    const keep = resolve(store, 'Mon collègue').id;
+    const drop = resolve(store, 'JC').id;
+    const x = resolve(store, 'Jean-Christophe Adjovi').id;
+    mergeEntities(db, keep, drop, 'user');
+    const pending = pendingMerges(db);
+    expect(pending).toHaveLength(1);
+    expect([pending[0]!.a, pending[0]!.b].sort()).toEqual([keep, x].sort());
+  });
+
+  it('the more specific kind wins over other', () => {
+    const { store, db } = setup();
+    const keep = resolve(store, 'Le Plateau', { kind: 'other' }).id;
+    const drop = resolve(store, 'Plateau de Dakar', { kind: 'place' }).id;
+    mergeEntities(db, keep, drop, 'user');
+    expect(store.getEntity(keep)!.kind).toBe('place');
+  });
 });
+
+describe('owner rule: two people are never joined without confirmation', () => {
+  it('a shared alias does not join two people whose names disagree', () => {
+    const { store, db } = setup();
+    const traore = resolve(store, 'Awa Traoré', { aliases: ['Awa'] }).id;
+    const diallo = resolve(store, 'Awa Diallo', { aliases: ['Awa'] });
+    expect(diallo.created).toBe(true);
+    expect(diallo.id).not.toBe(traore);
+    const pending = pendingMerges(db);
+    expect(pending).toHaveLength(1);
+    expect([pending[0]!.a, pending[0]!.b].sort()).toEqual([traore, diallo.id].sort());
+  });
+
+  it('an alias match whose names agree resolves and adds the name as an alias', () => {
+    const { store, db } = setup();
+    const id = resolve(store, 'Jean-Christophe Dupont', { aliases: ['JCD'] }).id;
+    expect(resolve(store, 'JC', { aliases: ['JCD'] }).id).toBe(id);
+    expect(aliasesOf(db, id)).toEqual(['jc', 'jcd']);
+  });
+
+  it('pending suggestions say which side is untrusted', () => {
+    const { store, db } = setup();
+    resolve(store, 'Jean-Christophe Dupont');
+    resolve(store, 'JC', { tainted: true });
+    const [p] = pendingMerges(db);
+    const tainted = (id: string) => store.getEntity(id)!.tainted;
+    expect(p!.aTainted).toBe(tainted(p!.a));
+    expect(p!.bTainted).toBe(tainted(p!.b));
+    expect([p!.aTainted, p!.bTainted].sort()).toEqual([false, true]);
+  });
+
+  it('at most 10 suggestions per entity, best first', () => {
+    const { store, db } = setup();
+    for (let i = 0; i < 12; i++) resolve(store, `Jean Nom${i}`);
+    resolve(store, 'Jean');
+    // Each « Jean Nom<i> » ⊇ « Jean »: only 10 of the 12 are kept for « Jean ».
+    expect(pendingMerges(db).length).toBe(10);
+  });
+});
+
