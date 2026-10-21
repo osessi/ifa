@@ -137,10 +137,14 @@ export const DEFAULT_LOCAL_ONLY_SOURCES: readonly string[] = ['whatsapp', 'activ
 
 const sourcesSchema = z.array(z.string().regex(SOURCE_RE));
 
-/** Réglage `privacy.local_only_sources` ; absent ou mal formé → `["whatsapp","activity"]`. */
+/** Sources that stay local-only whatever `privacy.local_only_sources` says. */
+export const ALWAYS_LOCAL_ONLY: readonly string[] = ['activity'];
+
+/** Setting `privacy.local_only_sources` (missing or malformed → `["whatsapp","activity"]`), plus `ALWAYS_LOCAL_ONLY`. */
 export function loadLocalOnlySources(db: Db): string[] {
   const parsed = sourcesSchema.safeParse(getSetting(db, 'privacy.local_only_sources'));
-  return parsed.success ? parsed.data : [...DEFAULT_LOCAL_ONLY_SOURCES];
+  const sources = parsed.success ? parsed.data : [...DEFAULT_LOCAL_ONLY_SOURCES];
+  return [...sources, ...ALWAYS_LOCAL_ONLY.filter((s) => !sources.includes(s))];
 }
 
 /** Drapeaux enregistrés avec chaque message (colonnes `messages.tainted` et `messages.local_only`). */

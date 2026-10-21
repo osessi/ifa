@@ -50,6 +50,35 @@ describe('memory activity', () => {
     expect(written).toBe(3);
   });
 
+  it('merge_never_exceeds_max_session', () => {
+    const db = setup();
+    const a = NOW - 13 * HOUR;
+    recordSessions(db, [session({ start: a, end: a + 12 * HOUR - MIN })], NOW);
+    recordSessions(db, [session({ start: a + 12 * HOUR - MIN + S, end: a + 12 * HOUR + MIN })], NOW);
+    expect(rows(db)).toHaveLength(2);
+  });
+
+  it('earlier_session_inserted_not_merged', () => {
+    const db = setup();
+    const a = NOW - HOUR;
+    recordSessions(db, [session({ start: a, end: a + MIN })], NOW);
+    recordSessions(db, [session({ start: a - 2 * MIN, end: a - MIN })], NOW);
+    expect(rows(db)).toHaveLength(2);
+  });
+
+  it('denied_app_and_expired_sessions_dropped', () => {
+    const db = setup();
+    setSetting(db, 'legba.denied_apps', ['COM.example.Bank ']);
+    setSetting(db, 'activity.retention_days', 30);
+    const written = recordSessions(
+      db,
+      [session({ app: 'Bank', bundleId: 'com.example.bank' }), session({ start: NOW - 31 * DAY, end: NOW - 31 * DAY + MIN })],
+      NOW,
+    );
+    expect(written).toBe(0);
+    expect(rows(db)).toHaveLength(0);
+  });
+
   it('text_cleaned', () => {
     const db = setup();
     recordSessions(db, [session({ app: 'Safa\u0000ri‮', title: '​\u0007 ' })], NOW);
@@ -94,7 +123,10 @@ describe('memory activity', () => {
 
   it('prune_by_retention', () => {
     const db = setup();
-    recordSessions(db, [session({ start: NOW - 100 * DAY, end: NOW - 100 * DAY + MIN }), session()], NOW);
+    db.raw
+      .prepare('INSERT INTO activity (app, bundle_id, title, started_at, ended_at) VALUES (?, ?, ?, ?, ?)')
+      .run('Old', 'com.example.old', null, NOW - 100 * DAY, NOW - 100 * DAY + MIN);
+    recordSessions(db, [session()], NOW);
     expect(pruneActivity(db, NOW, 90)).toBe(1);
     expect(rows(db)).toHaveLength(1);
     expect(rows(db)[0].started_at).toBe(NOW - HOUR);

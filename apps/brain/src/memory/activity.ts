@@ -1,5 +1,6 @@
 import type { ActivitySession } from '@ifa/protocol';
 import type { Db } from '../db/open.js';
+import { loadPolicy } from '../legba/policy.js';
 import { settingsFromDb } from '../tools/registry.js';
 import { cleanText } from './normalize.js';
 import { readMemorySettings } from './settings.js';
@@ -17,13 +18,25 @@ export interface ScreenTime {
 
 /**
  * Stores closed foreground sessions from the core (activity is local-only data, source `activity`).
- * A session continuing the previous row (same app and title, gap ≤ 10 s) extends it.
+ * A session continuing the previous row (same app and title, gap ≤ 10 s) extends it, as long as
+ * the row stays within 12 h (so screen time can bound its scan).
  * Returns the number of rows written (inserted or extended).
  */
 export function recordSessions(db: Db, sessions: ActivitySession[], now: number): number {
-  if (!readMemorySettings(settingsFromDb(db)).activityEnabled) return 0;
+  const settings = readMemorySettings(settingsFromDb(db));
+  if (!settings.activityEnabled) return 0;
+  // Backstop: the core already drops Legba's denied apps.
+  const denied = new Set(loadPolicy(db).deniedApps.map((id) => id.trim().toLowerCase()));
+  const oldest = now - settings.activityRetentionDays * DAY_MS;
   const kept = sessions
-    .filter((s) => s.end <= now + MAX_FUTURE_MS && s.end - s.start >= MIN_SESSION_MS && s.end - s.start <= MAX_SESSION_MS)
+    .filter(
+      (s) =>
+        s.end <= now + MAX_FUTURE_MS &&
+        s.end >= oldest &&
+        s.end - s.start >= MIN_SESSION_MS &&
+        s.end - s.start <= MAX_SESSION_MS &&
+        !denied.has(s.bundleId.trim().toLowerCase()),
+    )
     .map((s) => ({
       app: cleanText(s.app, 128),
       bundleId: cleanText(s.bundleId, 255),
@@ -50,7 +63,8 @@ export function recordSessions(db: Db, sessions: ActivitySession[], now: number)
         prev.bundleId === s.bundleId &&
         prev.title === s.title &&
         s.start >= prev.start &&
-        s.start - prev.end <= MERGE_GAP_MS;
+        s.start - prev.end <= MERGE_GAP_MS &&
+        s.end - prev.start <= MAX_SESSION_MS;
       if (continues) {
         extend.run(s.end, prev.id);
         written.add(prev.id);
@@ -67,7 +81,7 @@ export function screenTime(db: Db, range: { from: number; to: number }, limit = 
   const rows = db.raw
     .prepare(
       `SELECT app, bundle_id AS bundleId, sum(min(ended_at, :to) - max(started_at, :from)) AS ms
-       FROM activity WHERE started_at < :to AND ended_at > :from
+       FROM activity WHERE started_at < :to AND started_at >= :from - ${MAX_SESSION_MS} AND ended_at > :from
        GROUP BY app, bundle_id ORDER BY ms DESC, app`,
     )
     .all(range) as { app: string; bundleId: string; ms: number }[];
