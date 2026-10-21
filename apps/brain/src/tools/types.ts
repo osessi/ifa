@@ -57,6 +57,11 @@ export interface ToolSpec<I = unknown, O = unknown> {
   redactArgs?: true;
   /** Défaut 15 000 ms. */
   timeoutMs?: number;
+  /**
+   * Fixes what the call acts on once, before the summary and the gate: `run` gets the same input, so the owner
+   * approves exactly what runs (« oublie ça » while a new capture lands).
+   */
+  resolve?(input: I, ctx: { conversationId: string }): I;
   /** Français, pour la bulle. */
   summarize(input: I, ctx?: { conversationId: string }): string;
   /** A refusal decided before Legba's gate, so the owner is never asked to approve a call that would be refused. */

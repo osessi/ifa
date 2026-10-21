@@ -424,6 +424,87 @@ describe('memory tools hardening (Task 15 review)', () => {
     expect(status(found)).not.toBeNull();
   });
 
+  it('forget_last_forgets_exactly_the_shown_exchange', async () => {
+    const cloud = new FakeModel([say('Salut.')]);
+    let conversationId = '';
+    let later = '';
+    const h = setup(cloud, {
+      // A capture lands in the same conversation while the owner reads the confirmation.
+      onConfirm: (_ev, hh) => {
+        later = new MemoryStore(hh.db, () => NOW).createEpisode({
+          ts: NOW + 60_000,
+          endedAt: NOW + 60_000,
+          source: 'conversation',
+          conversationId,
+          turnId: 'later-turn',
+          title: 'Plus tard',
+          content: 'x',
+          importance: 0.4,
+          tainted: false,
+          localOnly: false,
+          extraction: 'skipped',
+        });
+        return { approved: true };
+      },
+    });
+    conversationId = (await h.run('bonjour')).conversationId;
+    const shown = new MemoryStore(h.db, () => NOW).createEpisode({
+      ts: NOW + 30_000,
+      endedAt: NOW + 30_000,
+      source: 'conversation',
+      conversationId,
+      turnId: 'shown-turn',
+      title: 'Montré',
+      content: 'x',
+      importance: 0.4,
+      tainted: false,
+      localOnly: false,
+      extraction: 'skipped',
+    });
+    cloud.enqueue(callTools({ name: 'memory_forget', args: { target: 'last' } }), say('Oublié.'));
+    const res = await h.run('oublie ça', { conversationId });
+    expect(res.tools).toEqual([expect.objectContaining({ name: 'memory_forget', status: 'ok' })]);
+    expect(ofKind(h, 'confirm')[0]!.summary).toBe('Oublier le dernier échange : « Montré »');
+    const forgetAt = (id: string) => (h.db.raw.prepare('SELECT forget_at AS f FROM episodes WHERE id = ?').get(id) as { f: number | null }).f;
+    expect(later).not.toBe('');
+    expect(forgetAt(shown)).not.toBeNull();
+    expect(forgetAt(later)).toBeNull();
+  });
+
+  it('forget_last_aborts_if_the_shown_exchange_is_gone', async () => {
+    const cloud = new FakeModel([say('Salut.')]);
+    let conversationId = '';
+    let shown = '';
+    const h = setup(cloud, {
+      onConfirm: (_ev, hh) => {
+        hh.db.raw.prepare('DELETE FROM episodes WHERE id = ?').run(shown);
+        return { approved: true };
+      },
+    });
+    conversationId = (await h.run('bonjour')).conversationId;
+    const store = new MemoryStore(h.db, () => NOW);
+    const make = (title: string) =>
+      store.createEpisode({
+        ts: NOW + 30_000,
+        endedAt: NOW + 30_000,
+        source: title === 'a' ? 'conversation' : 'remember',
+        conversationId,
+        turnId: 'one-turn',
+        title,
+        content: 'x',
+        importance: 0.4,
+        tainted: false,
+        localOnly: false,
+        extraction: 'skipped',
+      });
+    shown = make('a');
+    const sibling = make('b');
+    cloud.enqueue(callTools({ name: 'memory_forget', args: { target: 'last' } }), say('Rien.'));
+    const res = await h.run('oublie ça', { conversationId });
+    expect(res.tools).toEqual([expect.objectContaining({ name: 'memory_forget', status: 'error' })]);
+    expect((h.db.raw.prepare('SELECT forget_at AS f FROM episodes WHERE id = ?').get(sibling) as { f: number | null }).f).toBeNull();
+  });
+
   it('forget_last_fallback_skips_other_sources', async () => {
     const cloud = new FakeModel([callTools({ name: 'memory_forget', args: { target: 'last' } }), say('Rien.')]);
     const h = setup(cloud, { onConfirm: () => ({ approved: true }) });

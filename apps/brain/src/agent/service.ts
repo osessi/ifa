@@ -184,6 +184,8 @@ export class AgentService {
 
   /** Après `brain.init` : modèle local du palier, chargé en arrière-plan s'il est résident. */
   start(): Promise<void> {
+    // Closed before the deferred start ran (the database may be closed too): nothing starts.
+    if (this.closed) return Promise.resolve();
     this.memory.start();
     return this.rebuildLocal();
   }
@@ -253,6 +255,7 @@ export class AgentService {
     if (CLIENT_KEYS.has(key)) this.clients.invalidate();
     if (isLocalKey(key)) void this.rebuildLocal();
     if (key.startsWith('memory.') || key.startsWith('activity.')) this.memory.kick('settings');
+    if (key === 'privacy.local_only_sources') this.memory.policyChanged();
   }
 
   /** Une clé a changé (`secrets.changed`) : les clients sont reconstruits au prochain appel. */

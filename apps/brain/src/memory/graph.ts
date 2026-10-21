@@ -2,7 +2,7 @@ import { ErrorCode, type GraphEdge, type GraphNode, type MemoryGraphParams } fro
 import type { Db } from '../db/open.js';
 import { RpcError } from '../rpc/server.js';
 import { effectiveImportance } from './decay.js';
-import { PAGE_BYTES } from './records.js';
+import { LIVE_SUMMARY, PAGE_BYTES } from './records.js';
 
 /** Default page; the 1 MB frame holds about this many nodes with their edges. */
 export const GRAPH_DEFAULT_LIMIT = 2_000;
@@ -82,7 +82,7 @@ export function projectGraph(db: Db, q: MemoryGraphParams, now: number): { nodes
   }
   for (const r of all(
     `SELECT id, period, period_start AS periodStart, period_end AS periodEnd, local_only AS localOnly, created_at AS createdAt
-     FROM summaries WHERE suppressed = 0 AND content != '' AND period_end - CASE period WHEN 'week' THEN ${7 * DAY_MS} ELSE ${DAY_MS} END < ?
+     FROM summaries WHERE ${LIVE_SUMMARY} AND period_end - CASE period WHEN 'week' THEN ${7 * DAY_MS} ELSE ${DAY_MS} END < ?
        AND period_end > ?`,
     to,
     from,

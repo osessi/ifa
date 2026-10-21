@@ -1,7 +1,8 @@
-import { readFileSync, statSync } from 'node:fs';
+import { existsSync, mkdirSync, readFileSync, statSync, symlinkSync, writeFileSync } from 'node:fs';
 import { join } from 'node:path';
 import { describe, expect, it } from 'vitest';
 import type { Db } from '../src/db/open.js';
+import { extractEpisode } from '../src/memory/extract.js';
 import { forgetLater } from '../src/memory/forget.js';
 import { MemoryStore, SELF_ENTITY_ID } from '../src/memory/store.js';
 import { setSetting } from '../src/settings/store.js';
@@ -183,6 +184,7 @@ describe('memory RPC', () => {
       )
       .run(T0 + DAY, T0 + DAY);
     db.raw.prepare("INSERT INTO summary_episodes (summary_id, episode_id) VALUES ('s1', ?)").run(ep1);
+    store.indexDoc('summary', 's1', 'Awa a parlé d’Orange.', T0 + DAY, CLEAN);
 
     const res = (await b.call('memory.graph', {})).result;
     const kinds = new Set(res.nodes.map((n: { kind: string }) => n.kind));
@@ -270,6 +272,93 @@ describe('memory RPC', () => {
     expect(audit).toHaveLength(2);
     expect(JSON.parse(audit[0]!.p)).toEqual({ counts: res.result.counts, includeActivity: true });
     expect(audit[0]!.p).not.toContain('export.json');
+  });
+
+  it('export_never_follows_a_planted_part_and_cleans_up', async () => {
+    const { b, store } = await started();
+    fact(store, 'Awa travaille chez Sonatel');
+    const dir = tmp();
+    const victim = join(dir, 'victim.txt');
+    writeFileSync(victim, 'intact');
+    const path = join(dir, 'export.json');
+    symlinkSync(victim, `${path}.part`);
+    expect((await b.call('memory.export', { path, includeActivity: false })).result.counts.facts).toBe(1);
+    expect(readFileSync(victim, 'utf8')).toBe('intact');
+    expect(statSync(path).mode & 0o777).toBe(0o600);
+    // The rename fails (a non-empty directory holds the name): no plain-text `.part` stays behind.
+    const blocked = join(dir, 'blocked.json');
+    mkdirSync(join(blocked, 'inside'), { recursive: true });
+    expect((await b.call('memory.export', { path: blocked, includeActivity: false })).error).toBeDefined();
+    expect(existsSync(`${blocked}.part`)).toBe(false);
+  });
+
+  it('pending_forget_summaries_are_hidden', async () => {
+    const { b, db, store } = await started();
+    const SECRET = 'Awa a confié le code zorblax';
+    const ep = episode(store, SECRET);
+    db.raw
+      .prepare(
+        `INSERT INTO summaries (id, period, period_start, period_end, content, stats_json, local_only, tainted, model, stale, created_at)
+         VALUES ('sum-1', 'day', '2026-10-01', ?, ?, '{}', 0, 0, 'm', 0, ?)`,
+      )
+      .run(T0 + DAY, SECRET, T0);
+    db.raw.prepare("INSERT INTO summary_episodes (summary_id, episode_id) VALUES ('sum-1', ?)").run(ep);
+    store.indexDoc('summary', 'sum-1', SECRET, T0, CLEAN);
+    expect((await b.call('memory.list', { kind: 'summary' })).result.items).toHaveLength(1);
+    // « oublie ça »: the undo window is open, the summary's text is still stored.
+    forgetLater({ db, index: null, now: () => T0 }, [{ kind: 'episode', id: ep }], 'agent');
+    const path = join(tmp(), 'export.json');
+    const res = await b.call('memory.export', { path, includeActivity: false });
+    expect(res.result.counts.summaries).toBe(0);
+    expect(readFileSync(path, 'utf8')).not.toContain('zorblax');
+    expect((await b.call('memory.list', { kind: 'summary' })).result.items).toEqual([]);
+    expect((await b.call('memory.get', { kind: 'summary', id: 'sum-1' })).error).toBeDefined();
+    expect(JSON.stringify((await b.call('memory.graph', { from: 0, to: T0 + 10 * DAY })).result)).not.toContain('sum-1');
+    expect((await b.call('memory.stats', {})).result.summaries).toBe(0);
+  });
+
+  it('local_only_policy_reflags_stored_items', async () => {
+    const { b, db, store } = await started();
+    const ep = store.createEpisode({
+      ts: T0,
+      endedAt: T0 + 1000,
+      source: 'conversation',
+      title: 'Awa chez Sonatel',
+      content: 'Awa travaille chez Sonatel',
+      importance: 0.5,
+      ...CLEAN,
+      extraction: 'pending',
+    });
+    const f = fact(store, 'Awa travaille chez Sonatel', { episodeId: ep });
+    db.raw
+      .prepare(
+        `INSERT INTO summaries (id, period, period_start, period_end, content, stats_json, local_only, tainted, model, stale, created_at)
+         VALUES ('sum-1', 'day', '2026-10-01', ?, 'Awa', '{}', 0, 0, 'm', 0, ?)`,
+      )
+      .run(T0 + DAY, T0);
+    db.raw.prepare("INSERT INTO summary_episodes (summary_id, episode_id) VALUES ('sum-1', ?)").run(ep);
+    store.indexDoc('summary', 'sum-1', 'Awa', T0, CLEAN);
+    const other = episode(store, 'Note à part', T0, 'remember');
+    expect((await b.call('settings.set', { key: 'privacy.local_only_sources', value: ['conversations'] })).result).toEqual({ ok: true });
+    const flag = (table: string, id: string) => (db.raw.prepare(`SELECT local_only AS l FROM ${table} WHERE id = ?`).get(id) as { l: number }).l;
+    expect([flag('episodes', ep), flag('facts', f), flag('summaries', 'sum-1'), flag('episodes', other)]).toEqual([1, 1, 1, 1]);
+    const docs = db.raw.prepare('SELECT count(*) AS n FROM memory_docs WHERE local_only = 0 AND kind != \'entity\'').get() as { n: number };
+    expect(docs.n).toBe(0);
+    // Extraction never goes online for it now.
+    const online = new FakeModel([say('{}')], { modelId: 'cloud-x' });
+    const out = await extractEpisode(ep, {
+      db,
+      store,
+      env: { mode: 'auto', offline: () => null, online: async () => online },
+      signal: new AbortController().signal,
+      now: () => T0,
+      timeZone: 'Europe/Paris',
+    });
+    expect(out.state).toBe('waiting_local');
+    expect(online.requests).toHaveLength(0);
+    // Taking the source off the list does not un-flag anything.
+    await b.call('settings.set', { key: 'privacy.local_only_sources', value: [] });
+    expect(flag('episodes', ep)).toBe(1);
   });
 
   it('forget_rpc_is_immediate', async () => {

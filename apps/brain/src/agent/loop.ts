@@ -605,7 +605,16 @@ export async function runTurn(turn: Turn, deps: LoopDeps): Promise<TurnResult> {
       audit('error', 'invalid_args');
       return renderToolOutput(spec, { error: 'invalid_args', message: TOOL_REFUSALS_FR.invalid_args, issues });
     }
-    const input: unknown = parsed.data;
+    let input: unknown = parsed.data;
+    if (spec.resolve) {
+      try {
+        input = spec.resolve(input, { conversationId: conv.id });
+      } catch (e) {
+        toolEvent('error');
+        audit('error', 'resolve');
+        return renderToolOutput(spec, toolErrorOf(e));
+      }
+    }
     // Memory bookkeeping must never change the tool path: a failing summary falls back to the tool name.
     let summary: string;
     try {

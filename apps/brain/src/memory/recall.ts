@@ -90,6 +90,35 @@ const JOINS = `
 const EPISODE_SOURCES: Record<string, string[]> = { conversations: ['conversation', 'remember'] };
 
 /**
+ * The owner made more sources local-only: what is stored from them is flagged `local_only` for good, so extraction
+ * and summaries never send it online. One way only: a source taken off the list keeps its flags.
+ */
+export function applyLocalOnlyPolicy(db: Db): void {
+  const src = JSON.stringify(loadLocalOnlySources(db).flatMap((s) => EPISODE_SOURCES[s] ?? []));
+  const covered = 'SELECT id FROM episodes WHERE source IN (SELECT value FROM json_each(?))';
+  const { raw } = db;
+  raw.transaction(() => {
+    raw.prepare(`UPDATE episodes SET local_only = 1 WHERE local_only = 0 AND id IN (${covered})`).run(src);
+    raw.prepare(`UPDATE facts SET local_only = 1 WHERE local_only = 0 AND id IN (SELECT fact_id FROM fact_sources WHERE episode_id IN (${covered}))`).run(src);
+    raw.prepare(`UPDATE summaries SET local_only = 1 WHERE local_only = 0 AND id IN (SELECT summary_id FROM summary_episodes WHERE episode_id IN (${covered}))`).run(src);
+    raw
+      .prepare(`UPDATE entities SET local_only = 1 WHERE local_only = 0 AND id != 'self' AND id IN (SELECT entity_id FROM episode_entities WHERE episode_id IN (${covered}))`)
+      .run(src);
+    // Documents mirror their rows (a trigger carries the flag to the vectors).
+    raw
+      .prepare(
+        `UPDATE memory_docs SET local_only = 1 WHERE local_only = 0 AND CASE kind
+           WHEN 'episode' THEN ref_id IN (SELECT id FROM episodes WHERE local_only = 1)
+           WHEN 'fact' THEN ref_id IN (SELECT id FROM facts WHERE local_only = 1)
+           WHEN 'summary' THEN ref_id IN (SELECT id FROM summaries WHERE local_only = 1)
+           WHEN 'entity' THEN ref_id IN (SELECT id FROM entities WHERE local_only = 1)
+           ELSE 0 END`,
+      )
+      .run();
+  })();
+}
+
+/**
  * The document comes from an episode whose source the CURRENT policy keeps local (`:localSrc`): flags stored at
  * capture time do not follow a policy changed since. The user's own entity is never local-only.
  */

@@ -1,9 +1,10 @@
-import { closeSync, fchmodSync, fsyncSync, openSync, renameSync, rmSync, writeSync } from 'node:fs';
+import { closeSync, fsyncSync, openSync, renameSync, rmSync, writeSync } from 'node:fs';
 import { isAbsolute } from 'node:path';
 import { ErrorCode } from '@ifa/protocol';
 import { appendAudit } from '../audit/log.js';
 import type { Db } from '../db/open.js';
 import { RpcError } from '../rpc/server.js';
+import { LIVE_SUMMARY } from './records.js';
 
 export interface ExportCounts {
   episodes: number;
@@ -26,8 +27,9 @@ const parseStats = (json: unknown): unknown => {
 
 /**
  * The whole memory as one JSON file the owner asked for (plain text: the core asks a fresh biometric first and
- * picks the path with the save panel). Streamed row by row into `<path>.part`, created `0o600`, then renamed;
- * pending forgets are left out. Audited with counts only, never the path.
+ * picks the path with the save panel). Streamed row by row into a fresh `<path>.part` (exclusive create, `0o600`,
+ * never through a planted link), then renamed; removed on any failure. Pending forgets are left out. Audited with
+ * counts only, never the path.
  */
 export function exportMemory(db: Db, path: string, opts: { includeActivity: boolean }, now: number): ExportCounts {
   if (!isAbsolute(path) || !path.endsWith('.json') || path.includes('\0')) {
@@ -35,10 +37,21 @@ export function exportMemory(db: Db, path: string, opts: { includeActivity: bool
   }
   const part = `${path}.part`;
   const counts: ExportCounts = { episodes: 0, facts: 0, entities: 0, summaries: 0, activity: 0 };
-  const fd = openSync(part, 'w', 0o600);
+  // A file-system error message holds the path: only its code goes out (and to the log).
+  const failed = (e: unknown) => {
+    const code = (e as NodeJS.ErrnoException).code;
+    return new RpcError(ErrorCode.Internal, `export failed${typeof code === 'string' ? `: ${code}` : ''}`);
+  };
+  let fd: number;
   try {
-    // An older `.part` keeps its mode on open: made private either way.
-    fchmodSync(fd, 0o600);
+    // A stale `.part` (or a link planted there) goes; `wx` (O_EXCL) then never follows one put back meanwhile.
+    rmSync(part, { force: true });
+    fd = openSync(part, 'wx', 0o600);
+  } catch (e) {
+    throw failed(e);
+  }
+  let open = true;
+  try {
     const out = (s: string) => writeSync(fd, s);
     out(`{"format":"ifa-memory","version":1,"exportedAt":${now}`);
     /** `select`: `<columns> FROM <table> WHERE <condition>`; rows go out in rowid order. */
@@ -93,7 +106,7 @@ export function exportMemory(db: Db, path: string, opts: { includeActivity: bool
     section(
       'summaries',
       `id, period, period_start AS periodStart, period_end AS periodEnd, content, stats_json AS stats, local_only AS localOnly,
-         model, created_at AS createdAt FROM summaries WHERE suppressed = 0 AND content != ''`,
+         model, created_at AS createdAt FROM summaries WHERE ${LIVE_SUMMARY}`,
       (r) => ({ ...flags(r, 'localOnly'), stats: parseStats(r.stats) }),
     );
     if (opts.includeActivity) {
@@ -101,13 +114,14 @@ export function exportMemory(db: Db, path: string, opts: { includeActivity: bool
     }
     out('}\n');
     fsyncSync(fd);
-  } catch (e) {
     closeSync(fd);
+    open = false;
+    renameSync(part, path);
+  } catch (e) {
+    if (open) closeSync(fd);
     rmSync(part, { force: true });
-    throw e;
+    throw failed(e);
   }
-  closeSync(fd);
-  renameSync(part, path);
   appendAudit(db, { actor: 'user', action: 'memory.export', payload: { counts, includeActivity: opts.includeActivity } });
   return counts;
 }

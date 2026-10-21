@@ -147,12 +147,18 @@ function complete(db: Db, kind: MemoryItemKind, rows: Row[]): Row[] {
   return rows;
 }
 
+/**
+ * A summary the owner can see: not suppressed, not emptied, and with its search document (forget drops it while a
+ * covered item waits for its purge). For an unaliased `summaries`.
+ */
+export const LIVE_SUMMARY = "suppressed = 0 AND content != '' AND EXISTS (SELECT 1 FROM memory_docs WHERE kind = 'summary' AND ref_id = summaries.id)";
+
 /** Sort key of each kind (newest first), and the live-rows condition. */
 const LIST: Record<MemoryItemKind, { from: string; cols: string; key: string; id: string; live: string }> = {
   episode: { from: 'episodes', cols: EPISODE_COLS, key: 'ts', id: 'id', live: 'forget_at IS NULL' },
   fact: { from: FACT_FROM, cols: FACT_COLS, key: 'f.recorded_at', id: 'f.id', live: 'f.forget_at IS NULL' },
   entity: { from: 'entities', cols: ENTITY_COLS, key: 'last_seen_at', id: 'id', live: 'forget_at IS NULL' },
-  summary: { from: 'summaries', cols: SUMMARY_COLS, key: 'period_end', id: 'id', live: "suppressed = 0 AND content != ''" },
+  summary: { from: 'summaries', cols: SUMMARY_COLS, key: 'period_end', id: 'id', live: LIVE_SUMMARY },
 };
 
 function decodeCursor(cursor: string): { k: number; id: string } {

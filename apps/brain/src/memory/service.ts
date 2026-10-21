@@ -26,8 +26,8 @@ import { exportMemory, type ExportCounts } from './export.js';
 import { forgetNow } from './forget.js';
 import { projectGraph } from './graph.js';
 import type { MemoryModelEnv } from './models.js';
-import { recall } from './recall.js';
-import { getRecord, listRecords, pinRecord, readRecord, updateRecord } from './records.js';
+import { applyLocalOnlyPolicy, recall } from './recall.js';
+import { LIVE_SUMMARY, getRecord, listRecords, pinRecord, readRecord, updateRecord } from './records.js';
 import { MemoryStore } from './store.js';
 import { VectorIndex } from './vectors.js';
 import { MemoryWorker, type WorkerDeps } from './worker.js';
@@ -98,6 +98,13 @@ export class MemoryService implements ToolMemory {
 
   kick(reason: Parameters<MemoryWorker['kick']>[0]): void {
     this.worker.kick(reason);
+  }
+
+  /** `privacy.local_only_sources` changed: stored items from newly local-only sources are flagged so. */
+  policyChanged(): void {
+    applyLocalOnlyPolicy(this.db);
+    this.kick('settings');
+    this.changed({ kinds: ['episode', 'fact', 'entity', 'summary'], upserted: [], deleted: [], full: true });
   }
 
   autoRecall(text: string, target: AutoRecallTarget): Promise<AutoRecallBlock | null> {
@@ -210,7 +217,7 @@ export class MemoryService implements ToolMemory {
       episodes: n('SELECT count(*) AS n FROM episodes WHERE forget_at IS NULL'),
       facts: n('SELECT count(*) AS n FROM facts WHERE forget_at IS NULL'),
       entities: n('SELECT count(*) AS n FROM entities WHERE forget_at IS NULL'),
-      summaries: n("SELECT count(*) AS n FROM summaries WHERE suppressed = 0 AND content != ''"),
+      summaries: n(`SELECT count(*) AS n FROM summaries WHERE ${LIVE_SUMMARY}`),
       pendingExtraction: n("SELECT count(*) AS n FROM episodes WHERE extraction = 'pending' AND forget_at IS NULL"),
       waitingLocal: n("SELECT count(*) AS n FROM episodes WHERE extraction = 'waiting_local' AND forget_at IS NULL"),
       documents: n('SELECT count(*) AS n FROM memory_docs'),

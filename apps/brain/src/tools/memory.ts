@@ -166,7 +166,9 @@ const forgetInput = z
     id: z.string().min(1).max(200).optional().describe('Identifiant du souvenir (avec item).'),
   })
   .refine((i) => i.target === 'last' || (i.kind !== undefined && i.id !== undefined), { message: 'item demande kind et id' });
-type ForgetInput = z.infer<typeof forgetInput>;
+/** The episodes « oublie ça » resolved before the confirmation (a symbol: never from the model's arguments). */
+const TARGETS: unique symbol = Symbol('forgetTargets');
+type ForgetInput = z.infer<typeof forgetInput> & { [TARGETS]?: string[] };
 
 const UNDO: unique symbol = Symbol('forgetToken');
 interface ForgetOutput {
@@ -226,12 +228,17 @@ function memoryForgetTool(deps: ToolDeps, memory: ToolMemory, found: Found): Too
     output: 'trusted',
     redactArgs: true,
     input: forgetInput,
-    summarize: (i, ctx) => {
+    resolve: (i, ctx) =>
+      i.target === 'last'
+        ? { ...i, [TARGETS]: lastTargets(ctx.conversationId, deps.now().getTime()).flatMap((t) => (t.kind === 'episode' ? [t.id] : [])) }
+        : i,
+    summarize: (i) => {
       if (i.target === 'last') {
-        // The exchange that would go, named; without the conversation (or nothing found), the bare action.
-        const [first] = ctx ? lastTargets(ctx.conversationId, deps.now().getTime()) : [];
-        const what = first && first.kind !== 'activity' ? describe('episode', first.id) : null;
-        return what ? `Oublier le dernier échange : « ${what} »` : 'Oublier le dernier échange';
+        // The exchange that would go, named; nothing found, the bare action.
+        const [first, ...rest] = i[TARGETS] ?? [];
+        const what = first ? describe('episode', first) : null;
+        const more = rest.length === 0 ? '' : ` (et ${rest.length} autre${rest.length > 1 ? 's' : ''})`;
+        return what ? `Oublier le dernier échange : « ${what} »${more}` : 'Oublier le dernier échange';
       }
       const what = describe(i.kind!, i.id!);
       return what ? `Oublier : ${what}` : 'Oublier ce souvenir';
@@ -241,10 +248,15 @@ function memoryForgetTool(deps: ToolDeps, memory: ToolMemory, found: Found): Too
       i.target === 'item' && ctx.taint.tainted && !found.get(ctx.turnId)?.has(`${i.kind}:${i.id}`)
         ? new ToolError('not_found', 'Ce souvenir n’a pas été retrouvé dans cette demande.')
         : null,
-    async run(i: ForgetInput, ctx) {
+    async run(i: ForgetInput) {
       const now = deps.now().getTime();
-      const targets: ForgetTarget[] = i.target === 'last' ? lastTargets(ctx.conversationId, now) : [{ kind: i.kind!, id: i.id! }];
-      if (targets.length === 0) throw new ToolError('not_found', 'Aucun souvenir à oublier.');
+      // Exactly what the confirmation showed, never resolved again; one of them gone meanwhile: nothing is forgotten.
+      const shown = i[TARGETS] ?? [];
+      const live = memory.db.raw.prepare('SELECT 1 FROM episodes WHERE id = ? AND forget_at IS NULL');
+      if (i.target === 'last' && (shown.length === 0 || shown.some((id) => live.get(id) === undefined))) {
+        throw new ToolError('not_found', 'Aucun souvenir à oublier.');
+      }
+      const targets: ForgetTarget[] = i.target === 'last' ? shown.map((id) => ({ kind: 'episode', id })) : [{ kind: i.kind!, id: i.id! }];
       const { report, token } = forgetLater(ctxOf(), targets, 'agent');
       if (report.episodes + report.facts + report.entities === 0) throw new ToolError('not_found', 'Aucun souvenir à oublier.');
       memory.kick('forget');

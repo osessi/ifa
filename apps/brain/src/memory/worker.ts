@@ -142,6 +142,8 @@ export class MemoryWorker implements MemoryHooks {
     // Off the response path: the reply is never held up by memory.
     if (t)
       setImmediate(() => {
+        // Stopped meanwhile: the database may already be closed.
+        if (this.stopped) return;
         try {
           const { db } = this.deps;
           // No space can be freed: new raw episodes wait until the owner frees some (facts and summaries go on).
