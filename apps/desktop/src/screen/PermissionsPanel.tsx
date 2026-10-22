@@ -1,9 +1,56 @@
 import { useEffect, useState } from 'react';
 import { invoke } from '@tauri-apps/api/core';
 import fr from '../i18n/fr.json';
-import { readPermissions, requestPermission, type PermissionName, type PermissionStatus } from './screenStore';
+import { SettingsGroup } from '../ui/Group';
+import { Badge } from '../ui/Badge';
+import { Button } from '../ui/Button';
+import { Icon, type IconName } from '../ui/Icon';
+import { readPermissions, requestPermission, type PermissionName, type PermissionState, type PermissionStatus } from './screenStore';
+import './permissions.css';
 
 const NAMES: readonly PermissionName[] = ['screenRecording', 'accessibility'];
+
+interface CardProps {
+  icon: IconName;
+  title: string;
+  why?: string;
+  state: PermissionState;
+  /** « Autoriser » was clicked: macOS asks only once, then only System Settings can grant it. */
+  asked: boolean;
+  /** The click-only request; absent when this permission is never asked from here. */
+  onAllow?: () => void;
+  onOpenSettings: () => void;
+  note?: string;
+}
+
+/** One permission: what it is for, its state, and the one button that applies (settings, setup). */
+export function PermissionCard({ icon, title, why, state, asked, onAllow, onOpenSettings, note }: CardProps) {
+  const t = fr.prefs.screen.permissions;
+  return (
+    <div className="perm-card">
+      <span className="perm-icon">
+        <Icon name={icon} size={20} />
+      </span>
+      <div className="perm-text">
+        <span className="perm-title">
+          {title} <Badge tone={state === 'granted' ? 'ok' : 'warn'}>{t[state]}</Badge>
+        </span>
+        {why && <span className="ui-hint">{why}</span>}
+        {note && <span className="ui-hint">{note}</span>}
+      </div>
+      {state === 'denied' &&
+        (onAllow && !asked ? (
+          <Button variant="primary" onClick={onAllow}>
+            {t.allow}
+          </Button>
+        ) : (
+          <Button variant="secondary" onClick={onOpenSettings}>
+            {t.openSettings}
+          </Button>
+        ))}
+    </div>
+  );
+}
 
 /**
  * The two machine-control permissions. Read on open and when the window regains focus (never
@@ -11,7 +58,6 @@ const NAMES: readonly PermissionName[] = ['screenRecording', 'accessibility'];
  */
 export function PermissionsPanel() {
   const [status, setStatus] = useState<PermissionStatus | null>(null);
-  // « Autoriser » clicked: macOS shows its prompt once, then only System Settings can grant it.
   const [asked, setAsked] = useState<ReadonlySet<PermissionName>>(new Set());
   useEffect(() => {
     let active = true;
@@ -34,27 +80,21 @@ export function PermissionsPanel() {
       .catch(() => undefined);
   };
   return (
-    <section className="group">
-      <h3>{fr.prefs.screen.permissions.title}</h3>
+    <SettingsGroup id="screen.permissions" title={fr.prefs.screen.permissions.title}>
       <p className="hint">{fr.prefs.screen.permissions.hint}</p>
       {status &&
         NAMES.map((p) => (
-          <div key={p} className="key-row">
-            <span className="key-name">{fr.prefs.screen.permissions[p]}</span>
-            <span className={status[p] === 'granted' ? 'tag' : 'tag tag-warn'}>{fr.prefs.screen.permissions[status[p]]}</span>
-            {status[p] === 'denied' &&
-              (asked.has(p) ? (
-                <button type="button" className="btn" onClick={() => void invoke('screen_open_settings', { p }).catch(() => undefined)}>
-                  {fr.prefs.screen.permissions.openSettings}
-                </button>
-              ) : (
-                <button type="button" className="btn btn-primary" onClick={() => allow(p)}>
-                  {fr.prefs.screen.permissions.allow}
-                </button>
-              ))}
-          </div>
+          <PermissionCard
+            key={p}
+            icon={p === 'screenRecording' ? 'monitor' : 'pointer'}
+            title={fr.prefs.screen.permissions[p]}
+            state={status[p]}
+            asked={asked.has(p)}
+            onAllow={() => allow(p)}
+            onOpenSettings={() => void invoke('screen_open_settings', { p }).catch(() => undefined)}
+          />
         ))}
       <p className="hint">{fr.prefs.screen.permissions.restart}</p>
-    </section>
+    </SettingsGroup>
   );
 }

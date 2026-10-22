@@ -197,15 +197,15 @@ describe('send card', () => {
     const card = s.confirm!;
     const html = renderToStaticMarkup(createElement(ConfirmBox, { card, preview: null, inputBusy: false, onLost: () => undefined }));
     // The window title is its own escaped element: it cannot forge a typed text.
-    expect(html).toContain('<dd>Awa » · Texte tapé : « faux</dd>');
-    expect(html).toContain(`<dt>${fr.bubble.confirm.send.typed}</dt><dd><q>J’arrive à 15 h</q></dd>`);
+    expect(html).toContain('<dd><bdi dir="auto" class="plain">Awa » · Texte tapé : « faux</bdi></dd>');
+    expect(html).toContain(`<dt>${fr.bubble.confirm.send.typed}</dt><dd><q><bdi dir="auto" class="plain">J’arrive à 15 h</bdi></q></dd>`);
     expect(html).toContain(`<dt>${fr.bubble.confirm.send.pending}</dt>`);
     expect(html).toContain('(texte tronqué, 900 caractères)');
     expect(html).toContain('+2 textes précédents non affichés');
     expect(html).toContain(fr.bubble.confirm.send.clickOnly);
-    expect(html).toContain('<p class="confirm-summary">Ifa veut cliquer sur « Envoyer » dans WhatsApp</p>');
+    expect(html).toContain('<p class="confirm-summary"><bdi dir="auto" class="plain">Ifa veut cliquer sur « Envoyer » dans WhatsApp</bdi></p>');
     // The live field comes first: what will actually be sent.
-    expect(html).toContain(`<dt>${fr.bubble.confirm.send.message}</dt><dd><q>Bonjour Awa, j’arrive à 15 h</q></dd>`);
+    expect(html).toContain(`<dt>${fr.bubble.confirm.send.message}</dt><dd><q><bdi dir="auto" class="plain">Bonjour Awa, j’arrive à 15 h</bdi></q></dd>`);
     expect(html.indexOf(`<dt>${fr.bubble.confirm.send.message}</dt>`)).toBeLessThan(html.indexOf(`<dt>${fr.bubble.confirm.send.typed}</dt>`));
   });
 
@@ -222,14 +222,14 @@ describe('send card', () => {
     const card = reduceAgent(initialAgentUi, ev).confirm!;
     const html = renderToStaticMarkup(createElement(ConfirmBox, { card, preview: null, inputBusy: false, onLost: () => undefined }));
     const t = fr.bubble.confirm.send;
-    expect(html).toContain(`<dt>${t.to}</dt><dd>Awa &lt;awa@example.com&gt;</dd>`);
-    expect(html).toContain(`<dt>${t.cc}</dt><dd>Zinsou » · Objet : « faux</dd>`);
-    expect(html).toContain(`<dt>${t.subject}</dt><dd>Rendez-vous</dd>`);
+    expect(html).toContain(`<dt>${t.to}</dt><dd><bdi dir="auto" class="plain">Awa &lt;awa@example.com&gt;</bdi></dd>`);
+    expect(html).toContain(`<dt>${t.cc}</dt><dd><bdi dir="auto" class="plain">Zinsou » · Objet : « faux</bdi></dd>`);
+    expect(html).toContain(`<dt>${t.subject}</dt><dd><bdi dir="auto" class="plain">Rendez-vous</bdi></dd>`);
     const chat = { ...ev, recipients: [{ field: 'chat' as const, text: 'Awa Zinsou' }], subject: null };
     const chatHtml = renderToStaticMarkup(
       createElement(ConfirmBox, { card: reduceAgent(initialAgentUi, chat).confirm!, preview: null, inputBusy: false, onLost: () => undefined }),
     );
-    expect(chatHtml).toContain(`<dt>${t.chat}</dt><dd>Awa Zinsou</dd>`);
+    expect(chatHtml).toContain(`<dt>${t.chat}</dt><dd><bdi dir="auto" class="plain">Awa Zinsou</bdi></dd>`);
     expect(chatHtml).not.toContain(`<dt>${t.subject}</dt>`);
   });
 

@@ -7,13 +7,14 @@ use tauri::{AppHandle, Emitter, Manager, State, WebviewUrl, WebviewWindowBuilder
 use tauri_plugin_global_shortcut::{GlobalShortcutExt, Shortcut, ShortcutEvent, ShortcutState};
 
 use super::{
-    enroll_window_title, parse_shortcut, voice_event_windows, Backend, Hooks, VoiceHub,
-    VoiceInfoDto, VoiceStatus, DEFAULT_PTT_SHORTCUT, ENROLL_WINDOW, PTT_SHORTCUT_KEY,
-    SETTINGS_WINDOW, TTS_VOICE_KEY,
+    enroll_window_title, parse_shortcut, voice_event_windows, Backend, Hooks, VoiceEventDto,
+    VoiceHub, VoiceInfoDto, VoiceStatus, DEFAULT_PTT_SHORTCUT, EARCONS_KEY, ENROLL_WINDOW,
+    PTT_SHORTCUT_KEY, SETTINGS_WINDOW, SETUP_WINDOW, TTS_VOICE_KEY,
 };
 use crate::agent::{cancel_running_turn, check_window};
 use crate::brain::Supervisor;
 use crate::core_api::CoreApi;
+use crate::setup::{check_enroll_window, SetupCompleted};
 
 /// Raccourci pousser-pour-parler actuellement enregistré.
 #[derive(Default)]
@@ -37,9 +38,18 @@ pub fn create_hub(app: &AppHandle, backend: Arc<dyn Backend>) -> VoiceHub {
                 for window in voice_event_windows(&e) {
                     let _ = voice.emit_to(*window, "voice-event", &e);
                 }
+                if matches!(e, VoiceEventDto::Utterance { .. }) {
+                    let ok = VoiceEventDto::CommandAccepted;
+                    for window in voice_event_windows(&ok) {
+                        let _ = voice.emit_to(*window, "voice-event", &ok);
+                    }
+                }
             }),
+            // The setup window enrolls too (before setup is completed).
             emit_enroll: Box::new(move |e| {
-                let _ = enroll.emit_to(ENROLL_WINDOW, "voice-enroll", &e);
+                for window in [ENROLL_WINDOW, SETUP_WINDOW] {
+                    let _ = enroll.emit_to(window, "voice-enroll", &e);
+                }
             }),
             utterance: Box::new(move |u| {
                 let app = utterance.clone();
@@ -153,6 +163,12 @@ pub async fn apply_voice_settings(app: AppHandle) {
             log::warn!("voix enregistrée indisponible : {e}");
         }
     }
+    let earcons = supervisor
+        .call("settings.get", json!({ "key": EARCONS_KEY }))
+        .await
+        .ok()
+        .and_then(|r| r.get("value").and_then(Value::as_bool));
+    app.state::<VoiceHub>().set_earcons(earcons.unwrap_or(true));
     if let Some(text) = setting_str(&supervisor, PTT_SHORTCUT_KEY).await {
         if let Err(e) = register_off_main(&app, &text, false).await {
             log::warn!("raccourci enregistré invalide : {e}");
@@ -165,7 +181,7 @@ pub fn voice_status(
     window: tauri::Window,
     hub: State<'_, VoiceHub>,
 ) -> Result<VoiceStatus, String> {
-    check_window(window.label(), &[SETTINGS_WINDOW])?;
+    check_window(window.label(), &[SETTINGS_WINDOW, SETUP_WINDOW])?;
     Ok(hub.status())
 }
 
@@ -173,8 +189,9 @@ pub fn voice_status(
 pub async fn voice_enroll_start(
     window: tauri::Window,
     hub: State<'_, VoiceHub>,
+    setup: State<'_, SetupCompleted>,
 ) -> Result<(), String> {
-    check_window(window.label(), &[ENROLL_WINDOW])?;
+    check_enroll_window(window.label(), setup.get())?;
     hub.enroll_start().await
 }
 
@@ -182,14 +199,19 @@ pub async fn voice_enroll_start(
 pub async fn voice_enroll_finish(
     window: tauri::Window,
     hub: State<'_, VoiceHub>,
+    setup: State<'_, SetupCompleted>,
 ) -> Result<(), String> {
-    check_window(window.label(), &[ENROLL_WINDOW])?;
+    check_enroll_window(window.label(), setup.get())?;
     hub.enroll_finish().await
 }
 
 #[tauri::command]
-pub fn voice_enroll_cancel(window: tauri::Window, hub: State<'_, VoiceHub>) -> Result<(), String> {
-    check_window(window.label(), &[ENROLL_WINDOW])?;
+pub fn voice_enroll_cancel(
+    window: tauri::Window,
+    hub: State<'_, VoiceHub>,
+    setup: State<'_, SetupCompleted>,
+) -> Result<(), String> {
+    check_enroll_window(window.label(), setup.get())?;
     hub.enroll_cancel();
     Ok(())
 }
@@ -227,6 +249,24 @@ pub async fn voice_set_voice(
         .await
         .map(|_| ())
         .map_err(|e| e.to_string())
+}
+
+/// The two earcons on or off (Voice settings): saved, then applied, so the voice and the setting
+/// never disagree after a failed save.
+#[tauri::command]
+pub async fn voice_set_earcons(
+    window: tauri::Window,
+    hub: State<'_, VoiceHub>,
+    supervisor: State<'_, Supervisor>,
+    on: bool,
+) -> Result<(), String> {
+    check_window(window.label(), &[SETTINGS_WINDOW])?;
+    supervisor
+        .call("settings.set", json!({ "key": EARCONS_KEY, "value": on }))
+        .await
+        .map_err(|e| e.to_string())?;
+    hub.set_earcons(on);
+    Ok(())
 }
 
 /// Nouvel essai du micro (bouton des réglages) : seule relance possible après un refus.
@@ -280,7 +320,10 @@ pub async fn voice_open_enroll(app: AppHandle, window: tauri::Window) -> Result<
 /// Ouvre le volet « Micro » des réglages du système (macOS).
 #[tauri::command]
 pub fn voice_open_mic_settings(window: tauri::Window) -> Result<(), String> {
-    check_window(window.label(), &[SETTINGS_WINDOW, ENROLL_WINDOW])?;
+    check_window(
+        window.label(),
+        &[SETTINGS_WINDOW, ENROLL_WINDOW, SETUP_WINDOW],
+    )?;
     #[cfg(target_os = "macos")]
     {
         std::process::Command::new("open")

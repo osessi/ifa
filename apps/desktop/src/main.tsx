@@ -1,14 +1,20 @@
 import { StrictMode, type ComponentType } from 'react';
 import { createRoot } from 'react-dom/client';
+import './theme/tokens.css';
+import './theme/base.css';
+import './ui/ui.css';
+import { galleryEnabled } from './dev/galleryEnabled';
 import { benchParams } from './graph/bench/bench';
 import './index.css';
+import { startAppearance } from './theme/theme';
 
 /** Toutes les fenêtres chargent le même bundle ; `?view=` choisit la vue (l'orbe par défaut). */
-type View = 'orb' | 'ask' | 'bubble' | 'settings' | 'enroll' | 'panel' | 'alerts' | 'memory' | 'graph';
+type View = 'orb' | 'ask' | 'bubble' | 'settings' | 'enroll' | 'panel' | 'alerts' | 'memory' | 'graph' | 'setup' | 'gallery';
 
 function currentView(): View {
+  if (galleryEnabled(import.meta.env.DEV, window.location.search)) return 'gallery';
   const v = new URLSearchParams(window.location.search).get('view');
-  const known: readonly string[] = ['ask', 'bubble', 'settings', 'enroll', 'panel', 'alerts', 'memory', 'graph'];
+  const known: readonly string[] = ['ask', 'bubble', 'settings', 'enroll', 'panel', 'alerts', 'memory', 'graph', 'setup'];
   return v !== null && known.includes(v) ? (v as View) : 'orb';
 }
 
@@ -20,7 +26,7 @@ const views: Record<View, () => Promise<ComponentType>> = {
   orb: () => import('./App').then((m) => m.App),
   ask: () => import('./agent/AskInput').then((m) => m.AskInput),
   bubble: () => import('./agent/Bubble').then((m) => m.Bubble),
-  settings: () => import('./agent/SettingsView').then((m) => m.SettingsView),
+  settings: () => import('./settings/SettingsShell').then((m) => m.SettingsShell),
   // Enregistrement de l'empreinte vocale, ouvert depuis l'onglet « Voix » des réglages.
   enroll: () => import('./voice/Enroll').then((m) => m.Enroll),
   // Daily panel (orb button) and reminder alert cards.
@@ -33,6 +39,10 @@ const views: Record<View, () => Promise<ComponentType>> = {
     import.meta.env.DEV && bench
       ? import('./graph/bench/BenchView').then((m) => () => <m.BenchView params={bench} />)
       : import('./graph/hud/GraphView').then((m) => m.GraphView),
+  // Setup assistant, opened by the core at first launch and from the settings.
+  setup: () => import('./setup/SetupView').then((m) => m.SetupView),
+  // Dev builds only: every window and state on a fake core, for the owner's visual review.
+  gallery: () => (import.meta.env.DEV ? import('./dev/Gallery').then((m) => m.Gallery) : Promise.reject(new Error('dev only'))),
 };
 
 const view = currentView();
@@ -44,7 +54,8 @@ window.addEventListener('contextmenu', (e) => {
   if (!(t instanceof HTMLInputElement || t instanceof HTMLTextAreaElement)) e.preventDefault();
 });
 
-void views[view]().then((Root) => {
+// Theme, accent and accessibility preferences are on the root before the first paint.
+void Promise.all([views[view](), startAppearance()]).then(([Root]) => {
   createRoot(document.getElementById('root')!).render(
     <StrictMode>
       <Root />

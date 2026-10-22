@@ -95,7 +95,7 @@ describe('modulesStore', () => {
     const v = validateDraft({ ...emptyForm('mcp_http'), slug: 'cloud', name: 'Cloud', url: 'https://mcp.example.com/mcp', authKind: 'oauth', scopes: 'notes.read  notes.write' });
     if (!('draft' in v)) throw new Error('draft expected');
     expect(scopesToAsk(v.draft)).toEqual(['notes.read', 'notes.write']);
-    expect(fmt(fr.modules.oauth.scopesBefore, { scopes: scopesToAsk(v.draft)!.join(', ') })).toBe('Ifa demandera : notes.read, notes.write');
+    expect(fmt(fr.modules.oauth.scopesBefore, { scopes: scopesToAsk(v.draft)!.join(', ') })).toBe('Ifa demandera : notes.read, notes.write');
     expect(originOf(v.draft)).toBe('https://mcp.example.com');
     expect(secretNamesOf(v.draft)).toEqual([]);
   });
@@ -163,8 +163,8 @@ describe('modulesStore', () => {
   });
 
   it('fr_json_names_modules_bo', () => {
-    expect(fr.prefs.tabs.modules).toBe('Bô');
-    expect(fr.prefs.tabs.triggers).toBe('Déclencheurs');
+    expect(fr.settings.nav.sections.modules).toBe('Bô');
+    expect(fr.settings.nav.sections.triggers).toBe('Déclencheurs');
     expect(JSON.stringify(fr)).not.toMatch(/gb[oô]/i);
     expect(fr.modules.intro).toBe('Les modules sont des extensions que vous ajoutez vous-même. Ifa n’en installe jamais seul.');
     // Every user-facing module string says « module » or « Bô », never « plugin ».

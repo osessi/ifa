@@ -131,6 +131,70 @@ pub fn sha256_file(path: &Path) -> Result<String, VoiceError> {
     Ok(hex_sha256(&read(path)?))
 }
 
+/// [`verify_pinned`] without keeping the bytes: the file is hashed in chunks (whisper models
+/// weigh hundreds of MB and whisper.cpp reads them itself).
+pub fn verify_pinned_file(path: &Path) -> Result<(), VoiceError> {
+    use std::io::Read;
+    let name = path
+        .file_name()
+        .and_then(|n| n.to_str())
+        .unwrap_or_default();
+    if !path.is_file() {
+        return Err(VoiceError::ModelMissing(path.to_path_buf()));
+    }
+    let expected = pinned_sha256(name).ok_or_else(|| {
+        VoiceError::InvalidModel(format!(
+            "{} : aucune empreinte SHA-256 dans scripts/models.json",
+            path.display()
+        ))
+    })?;
+    let invalid = |e: std::io::Error| VoiceError::InvalidModel(format!("{} : {e}", path.display()));
+    let mut file = std::fs::File::open(path).map_err(invalid)?;
+    let mut hasher = Sha256::new();
+    let mut buf = vec![0u8; 1 << 20];
+    loop {
+        let n = file.read(&mut buf).map_err(invalid)?;
+        if n == 0 {
+            break;
+        }
+        hasher.update(&buf[..n]);
+    }
+    let actual: String = hasher
+        .finalize()
+        .iter()
+        .map(|b| format!("{b:02x}"))
+        .collect();
+    if actual != expected {
+        return Err(VoiceError::InvalidModel(format!(
+            "{} : SHA-256 {actual}, {expected} attendu",
+            path.display()
+        )));
+    }
+    Ok(())
+}
+
+/// Whisper models present and matching their pin, small first (the setup downloads only one,
+/// following the resource profile). None usable: the first error met (missing when neither
+/// file exists).
+pub fn verified_whispers(paths: &ModelPaths) -> Result<Vec<WhisperSize>, VoiceError> {
+    let mut ok = Vec::new();
+    let mut first_error = None;
+    for size in [WhisperSize::SmallQ5_1, WhisperSize::Base] {
+        match verify_pinned_file(&paths.whisper(size)) {
+            Ok(()) => ok.push(size),
+            Err(VoiceError::ModelMissing(_)) => {}
+            Err(e) => {
+                first_error.get_or_insert(e);
+            }
+        }
+    }
+    if !ok.is_empty() {
+        return Ok(ok);
+    }
+    Err(first_error
+        .unwrap_or_else(|| VoiceError::ModelMissing(paths.whisper(WhisperSize::SmallQ5_1))))
+}
+
 /// Integrity check before loading a model; returns the verified bytes, to load from them
 /// (no second read). Missing file → [`VoiceError::ModelMissing`]; other content than
 /// `expected` → [`VoiceError::InvalidModel`].

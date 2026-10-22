@@ -2,7 +2,6 @@ import type { EpisodeRecord, FactRecord, MemoryPressure } from '@ifa/protocol';
 import { afterEach, describe, expect, it, vi } from 'vitest';
 import {
   confidenceLabel,
-  confirmDialogKey,
   createRelockTimer,
   dateInputValue,
   factPatch,
@@ -124,14 +123,14 @@ describe('memoryLogic', () => {
   });
 
   it('forget_confirm_text', () => {
-    expect(forgetConfirmText({ episodes: 1 })).toBe('Supprimer définitivement 1 souvenir ? Cette action est irréversible.');
+    expect(forgetConfirmText({ episodes: 1 })).toBe('Supprimer définitivement 1 souvenir\u202f? Cette action est irréversible.');
     expect(forgetConfirmText({ facts: 2, entities: 1 })).toBe(
-      'Supprimer définitivement 2 faits et 1 personne ou sujet ? Cette action est irréversible.',
+      'Supprimer définitivement 2 faits et 1 personne ou sujet\u202f? Cette action est irréversible.',
     );
     expect(forgetConfirmText({ episodes: 3, summaries: 1, activityDays: 1 })).toBe(
-      'Supprimer définitivement 3 souvenirs, 1 résumé et l’activité d’1 jour ? Cette action est irréversible.',
+      'Supprimer définitivement 3 souvenirs, 1 résumé et l’activité d’1 jour\u202f? Cette action est irréversible.',
     );
-    expect(forgetConfirmText({})).toBe('Supprimer définitivement ? Cette action est irréversible.');
+    expect(forgetConfirmText({})).toBe('Supprimer définitivement\u202f? Cette action est irréversible.');
   });
 
   it('plain_text_strips_bidi_and_invisible_controls', () => {
@@ -151,16 +150,6 @@ describe('memoryLogic', () => {
   it('period_day_never_throws_on_a_malformed_date', () => {
     expect(periodDay('2026-10-21')).toBe('21 octobre');
     for (const bad of ['', 'demain', '2026-13-45', '2026-10-21T99']) expect(periodDay(bad)).toBe('date inconnue');
-  });
-
-  it('confirm_dialog_keys_never_confirm_with_enter', () => {
-    expect(confirmDialogKey('Escape', false)).toBe('cancel');
-    expect(confirmDialogKey('Escape', true)).toBe('cancel');
-    expect(confirmDialogKey('Enter', true)).toBe('block');
-    // On « Annuler », Enter and Space keep the button's own action: cancel.
-    expect(confirmDialogKey('Enter', false)).toBeNull();
-    expect(confirmDialogKey(' ', false)).toBeNull();
-    expect(confirmDialogKey('Tab', true)).toBeNull();
   });
 
   it('storage_growth_over_30_and_90_days', () => {
@@ -206,11 +195,11 @@ describe('memoryLogic', () => {
 
   it('pressure_lines_cover_every_state', () => {
     const base: MemoryPressure = { state: 'critical', reason: 'disk', freeDiskBytes: 3e9, dbBytes: 2e8, minFreeBytes: 5e9, maxDbBytes: null };
-    expect(pressureLines(base)).toEqual(['Le disque est presque plein : il reste 3 Go de libre.', 'Libère de la place pour qu’Ifa continue à apprendre.']);
+    expect(pressureLines(base)).toEqual(['Le disque est presque plein\u202f: il reste 3 Go de libre.', 'Libérez de la place pour qu’Ifa continue à apprendre.']);
     expect(pressureLines({ ...base, state: 'stalled' })[1]).toMatch(/ne peut plus libérer de place/);
     expect(pressureLines({ ...base, state: 'condensing' })[1]).toMatch(/raccourcit/);
-    expect(pressureLines({ ...base, state: 'relieved', reason: null })).toEqual(['Il y a de nouveau assez de place : la mémoire reprend normalement.']);
-    expect(pressureLines({ ...base, reason: 'database', dbBytes: 2e9, maxDbBytes: 1e9 })[0]).toBe('La mémoire d’Ifa dépasse la taille prévue : 2 Go sur 1 Go.');
+    expect(pressureLines({ ...base, state: 'relieved', reason: null })).toEqual(['Il y a de nouveau assez de place\u202f: la mémoire reprend normalement.']);
+    expect(pressureLines({ ...base, reason: 'database', dbBytes: 2e9, maxDbBytes: 1e9 })[0]).toBe('La mémoire d’Ifa dépasse la taille prévue\u202f: 2 Go sur 1 Go.');
   });
 });
 

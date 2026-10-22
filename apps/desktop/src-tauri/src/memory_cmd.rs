@@ -12,7 +12,7 @@ use serde_json::{json, Value};
 use tauri::{AppHandle, Emitter, Manager, State};
 use tokio::time::Instant;
 
-use crate::agent::{check_window, open_configured, SETTINGS_LABEL};
+use crate::agent::{check_window, open_configured, open_configured_at, SETTINGS_LABEL};
 use crate::brain::Supervisor;
 pub use crate::graph_cmd::GRAPH_LABEL;
 use crate::window::ORB_LABEL;
@@ -28,9 +28,9 @@ pub const VIEW_UNLOCK_KEY: &str = "memory.view_requires_unlock";
 const LOCKED: &str = "locked";
 const REFUSED: &str = "refused";
 // Reasons shown by the system prompt: fixed by the core, never built from brain text.
-const OPEN_REASON: &str = "Ifa veut afficher ta mémoire";
-const EXPORT_REASON: &str = "Ifa veut exporter ta mémoire en clair";
-const LOCK_OFF_REASON: &str = "Ifa veut désactiver le verrou de ta mémoire";
+const OPEN_REASON: &str = "Ifa veut afficher votre mémoire";
+const EXPORT_REASON: &str = "Ifa veut exporter votre mémoire en clair";
+const LOCK_OFF_REASON: &str = "Ifa veut désactiver le verrou de votre mémoire";
 
 /// The brain as the memory commands see it (a fake in tests).
 #[async_trait]
@@ -329,19 +329,47 @@ pub fn notify_locked(app: &AppHandle) {
 
 // --- Tauri commands ----------------------------------------------------------------------
 
+/// The memory window's tabs (`memory.tabs` in fr.json).
+const MEMORY_TABS: [&str; 6] = [
+    "journal",
+    "facts",
+    "entities",
+    "activity",
+    "summaries",
+    "legba",
+];
+
+/// The address a new memory window opens at for a known `tab`; `None` keeps the configured one.
+fn memory_url(tab: Option<&str>) -> Option<String> {
+    let tab = tab.filter(|t| MEMORY_TABS.contains(t))?;
+    Some(format!("index.html?view=memory&tab={tab}"))
+}
+
+/// Opens the memory window after the unlock, on `tab` when given (« Journal de Legba » from
+/// the settings): an open window gets `memory-tab`, a new one reads it from its address.
 #[tauri::command]
 pub async fn memory_open(
     app: AppHandle,
     window: tauri::Window,
     lock: State<'_, Arc<MemoryLock>>,
     supervisor: State<'_, Supervisor>,
+    tab: Option<String>,
 ) -> Result<(), String> {
     check_window(window.label(), &[ORB_LABEL, SETTINGS_LABEL, MEMORY_LABEL])?;
     if let Err(e) = lock.open(supervisor.inner()).await {
         notify_locked(&app);
         return Err(e);
     }
-    open_configured(&app, MEMORY_LABEL)
+    let url = memory_url(tab.as_deref());
+    if app.get_webview_window(MEMORY_LABEL).is_none() {
+        return open_configured_at(&app, MEMORY_LABEL, url);
+    }
+    open_configured(&app, MEMORY_LABEL)?;
+    if let Some(tab) = tab.filter(|_| url.is_some()) {
+        app.emit_to(MEMORY_LABEL, "memory-tab", tab)
+            .map_err(|e| e.to_string())?;
+    }
+    Ok(())
 }
 
 macro_rules! relay_commands {
@@ -368,6 +396,9 @@ relay_commands! {
     memory_pin => "memory.pin",
     memory_merge => "memory.merge",
     memory_graph => "memory.graph",
+    // Legba's journal (spec §9): codes only, no payload; behind the same unlock.
+    memory_audit_list => "audit.list",
+    memory_audit_verify => "audit.verify",
 }
 
 /// Screen time stays in the memory window: the graph does not show it.
@@ -448,6 +479,15 @@ pub async fn memory_lock_set(
 mod tests {
     use super::*;
     use std::sync::atomic::{AtomicBool, AtomicU32, Ordering};
+
+    /// The Touch ID prompts say « vous » like the rest of Ifa (owner rule).
+    #[test]
+    fn touch_id_reasons_say_vous() {
+        for reason in [OPEN_REASON, EXPORT_REASON, LOCK_OFF_REASON] {
+            assert!(reason.contains("votre mémoire"), "{reason}");
+            assert!(!reason.contains(" ta "), "{reason}");
+        }
+    }
 
     /// Answers `answer` (changeable) and counts the prompts.
     struct Bio {
@@ -536,6 +576,32 @@ mod tests {
         lock.open(&brain).await.unwrap();
         lock.clear();
         assert_eq!(lock.touch(), Err("locked".into()));
+    }
+
+    #[tokio::test(start_paused = true)]
+    async fn audit_commands_locked_by_default() {
+        let brain = Brain::default();
+        let lock = MemoryLock::new(Bio::new(false));
+        assert_eq!(lock.open(&brain).await, Err("refused".into()));
+        for method in ["audit.list", "audit.verify"] {
+            assert_eq!(
+                relay(&lock, &brain, method, json!({})).await,
+                Err("locked".into())
+            );
+        }
+        assert!(!brain.methods().iter().any(|m| m.starts_with("audit.")));
+    }
+
+    #[test]
+    fn memory_tab_only_known() {
+        assert_eq!(
+            memory_url(Some("legba")),
+            Some("index.html?view=memory&tab=legba".into())
+        );
+        for bad in ["", "Legba", "legba&x=1", "../x", "settings"] {
+            assert_eq!(memory_url(Some(bad)), None, "{bad}");
+        }
+        assert_eq!(memory_url(None), None);
     }
 
     #[tokio::test]

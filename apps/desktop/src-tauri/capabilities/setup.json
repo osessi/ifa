@@ -1,0 +1,37 @@
+{
+  "$schema": "../gen/schemas/desktop-schema.json",
+  "identifier": "setup",
+  "description": "Setup assistant: first name, models and keys, downloads, voice enrollment (until setup is completed), permissions on the owner's click. Writes only the setup keys.",
+  "windows": [
+    "setup"
+  ],
+  "permissions": [
+    "allow-a11y-prefs",
+    "core:event:allow-listen",
+    "core:event:allow-unlisten",
+    "core:window:allow-start-dragging",
+    "allow-settings-get",
+    "allow-setup-state",
+    "allow-setup-set",
+    "allow-setup-complete",
+    "allow-settings-open",
+    "allow-provider-key-set",
+    "allow-provider-keys-status",
+    "allow-models-status",
+    "allow-models-catalog",
+    "allow-models-local-library",
+    "allow-models-local-download",
+    "allow-models-local-cancel",
+    "allow-voice-pack-status",
+    "allow-voice-pack-download",
+    "allow-voice-pack-cancel",
+    "allow-voice-status",
+    "allow-voice-enroll-start",
+    "allow-voice-enroll-finish",
+    "allow-voice-enroll-cancel",
+    "allow-voice-open-mic-settings",
+    "allow-screen-permissions",
+    "allow-screen-request-permission",
+    "allow-screen-open-settings"
+  ]
+}

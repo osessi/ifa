@@ -1,5 +1,5 @@
 import { describe, expect, it } from 'vitest';
-import { ANIMATED_STATES, orbStateFromAgent, orbStateFromBrain } from './orbState';
+import { CONSULT_TOOLS, orbStateFromAgent, orbStateFromBrain } from './orbState';
 import { initialAgentUi, type AgentUiState } from '../agent/agentStore';
 
 describe('orbStateFromBrain', () => {
@@ -28,11 +28,6 @@ describe('orbStateFromBrain', () => {
   });
 });
 
-describe('ANIMATED_STATES', () => {
-  it('excludes sleeping, offline and error so they render on demand', () => {
-    for (const s of ['sleeping', 'offline', 'error'] as const) expect(ANIMATED_STATES.has(s)).toBe(false);
-  });
-});
 
 describe('orbStateFromAgent', () => {
   const ui = (patch: Partial<AgentUiState>): AgentUiState => ({ ...initialAgentUi, brain: 'ready', ...patch });
@@ -57,6 +52,14 @@ describe('orbStateFromAgent', () => {
     expect(orbStateFromAgent(ui({ brain: 'starting', phase: 'acting' }), 'acting')).toBe('offline');
     expect(orbStateFromAgent(ui({ brain: 'failed', phase: 'thinking' }), 'thinking')).toBe('error');
     expect(orbStateFromAgent(ui({ brain: null, phase: 'idle' }), 'sleeping')).toBe('offline');
+  });
+
+  it('consulting while a memory tool runs, in thinking or acting', () => {
+    expect(CONSULT_TOOLS).toContain('memory_search');
+    const runningTool = { callId: 'c', tool: 'memory_search' };
+    expect(orbStateFromAgent(ui({ phase: 'thinking', runningTool }), 'thinking')).toBe('consulting');
+    expect(orbStateFromAgent(ui({ phase: 'acting', runningTool }), 'thinking')).toBe('consulting');
+    expect(orbStateFromAgent(ui({ phase: 'acting', runningTool: { callId: 'c', tool: 'files_search' } }), 'thinking')).toBe('acting');
   });
 
   it('keeps voice states while the agent is idle', () => {

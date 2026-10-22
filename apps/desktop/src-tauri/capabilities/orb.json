@@ -6,6 +6,7 @@
     "orb"
   ],
   "permissions": [
+    "allow-a11y-prefs",
     "core:event:allow-listen",
     "core:event:allow-unlisten",
     "core:window:allow-start-dragging",
@@ -16,6 +17,7 @@
     "allow-settings-set",
     "allow-orb-place",
     "allow-orb-position",
+    "allow-orb-watch",
     "allow-settings-open",
     "allow-panel-toggle",
     "allow-daily-badge",

@@ -23,6 +23,8 @@ export type WakeStep = {
   level: number;
   /** The last take of the round was judged. */
   done: boolean;
+  /** Outcome of the latest judged take of this round (`null` before the first). */
+  last: 'heard' | 'missed' | null;
 };
 
 export type Step =
@@ -51,7 +53,7 @@ export function reduceEnroll(step: Step, e: EnrollEvent): Step {
     case 'wakeTake': {
       // Same round: keep the ring; a new round starts it over.
       const same = step.kind === 'wake' && step.retry === e.retry && !step.done;
-      const kept = same ? step : { heard: 0, misses: 0, level: 0 };
+      const kept = same ? step : { heard: 0, misses: 0, level: 0, last: null };
       return { ...kept, kind: 'wake', index: e.index, total: e.total, retry: e.retry, done: false };
     }
     case 'wakeHeard':
@@ -61,6 +63,7 @@ export function reduceEnroll(step: Step, e: EnrollEvent): Step {
         heard: step.heard + (e.heard ? 1 : 0),
         misses: step.misses + (e.heard ? 0 : 1),
         done: e.index === step.total - 1,
+        last: e.heard ? 'heard' : 'missed',
       };
     case 'level':
       return step.kind === 'wake' ? { ...step, level: e.level } : step;
@@ -82,6 +85,13 @@ export function wakeTakeText(step: WakeStep) {
     warn: step.retry && !step.done ? t.wakeRetry : null,
     // After a missed first round the core starts the second at once: no outcome to show.
     outcome: !step.done ? null : enough ? t.wakeSuccess : step.retry ? t.wakeGiveUp : null,
+    // Read by the polite live region after each judged take.
+    announce:
+      step.last === 'heard'
+        ? t.wakeHeardTake.replace('{n}', String(step.heard)).replace('{total}', String(step.total))
+        : step.last === 'missed'
+          ? t.wakeMissed
+          : '',
   };
 }
 
@@ -91,9 +101,4 @@ export function ringSegments(step: WakeStep, reducedMotion: boolean) {
     const filled = i < step.heard;
     return { filled, animate: filled && !reducedMotion };
   });
-}
-
-/** The system's « Reduce motion » setting. */
-export function prefersReducedMotion(): boolean {
-  return typeof matchMedia === 'function' && matchMedia('(prefers-reduced-motion: reduce)').matches;
 }

@@ -29,14 +29,14 @@ export function dayHeading(ms: number, timeZone: string, now: number = Date.now(
   return dayLabel(dayKey(ms, timeZone), dayKey(now, timeZone));
 }
 
-/** Episodes by local day, newest day and newest episode first. */
-export function groupByDay(
-  episodes: EpisodeRecord[],
+/** Rows (episodes, journal entries) by local day, newest day and newest row first. */
+export function groupByDay<T extends { ts: number }>(
+  episodes: T[],
   timeZone: string,
   now: number = Date.now(),
-): { day: string; label: string; items: EpisodeRecord[] }[] {
+): { day: string; label: string; items: T[] }[] {
   const today = dayKey(now, timeZone);
-  const byDay = new Map<string, EpisodeRecord[]>();
+  const byDay = new Map<string, T[]>();
   for (const e of [...episodes].sort((a, b) => b.ts - a.ts)) {
     const day = dayKey(e.ts, timeZone);
     byDay.set(day, [...(byDay.get(day) ?? []), e]);
@@ -57,10 +57,8 @@ export function validityLabel(f: Pick<FactRecord, 'validFrom' | 'validTo'>, time
   return '';
 }
 
-export function confidenceLabel(c: number): 'sûr' | 'probable' | 'incertain' {
-  if (c >= 0.8) return 'sûr';
-  if (c >= 0.5) return 'probable';
-  return 'incertain';
+export function confidenceLabel(c: number): string {
+  return c >= 0.8 ? t.confidence.sure : c >= 0.5 ? t.confidence.probable : t.confidence.uncertain;
 }
 
 export interface FactForm {
@@ -97,7 +95,7 @@ export function forgetConfirmText(counts: ForgetCounts): string {
       return fmt(c[k][n > 1 ? 1 : 0]!, { n });
     });
   const list = parts.length > 1 ? `${parts.slice(0, -1).join(', ')} ${c.and} ${parts.at(-1)}` : (parts[0] ?? '');
-  return `${c.prefix}${list ? ` ${list}` : ''} ? ${c.suffix}`;
+  return `${c.prefix}${list ? ` ${list}` : ''}\u202f? ${c.suffix}`;
 }
 
 // Bidi overrides/isolates and marks, zero-width and other invisible characters (soft hyphen, Hangul fillers,
@@ -175,16 +173,6 @@ export function periodDay(day: string): string {
   const ms = /^\d{4}-\d{2}-\d{2}$/.test(day) ? Date.parse(`${day}T12:00:00Z`) : NaN;
   if (Number.isNaN(ms)) return t.unknownDate;
   return new Intl.DateTimeFormat('fr-FR', { timeZone: 'UTC', day: 'numeric', month: 'long' }).format(ms);
-}
-
-/**
- * A key in the delete confirmation: Escape cancels; Enter never confirms (`block` on « Supprimer »). Space on a
- * focused « Supprimer » does confirm, so keyboard-only owners can still delete; focus starts on « Annuler ».
- */
-export function confirmDialogKey(key: string, onDelete: boolean): 'cancel' | 'block' | null {
-  if (key === 'Escape') return 'cancel';
-  if (key === 'Enter' && onDelete) return 'block';
-  return null;
 }
 
 /** Window-side mirror of the core's idle relock: `touch` after each successful memory command. */

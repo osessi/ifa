@@ -6,6 +6,7 @@
     "memory"
   ],
   "permissions": [
+    "allow-a11y-prefs",
     "core:event:allow-listen",
     "core:event:allow-unlisten",
     "allow-memory-open",
@@ -20,7 +21,10 @@
     "allow-memory-graph",
     "allow-memory-stats",
     "allow-memory-screen-time",
+    "allow-memory-audit-list",
+    "allow-memory-audit-verify",
     "allow-memory-export",
+    "allow-settings-open",
     "allow-graph-open",
     "allow-memory-keepalive"
   ]

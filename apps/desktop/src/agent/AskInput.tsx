@@ -2,6 +2,7 @@ import { useEffect, useRef, useState, type KeyboardEvent } from 'react';
 import { invoke } from '@tauri-apps/api/core';
 import { getCurrentWindow } from '@tauri-apps/api/window';
 import fr from '../i18n/fr.json';
+import './ask.css';
 
 /** Dernières saisies, en mémoire seulement (jamais enregistrées). */
 const HISTORY_MAX = 10;

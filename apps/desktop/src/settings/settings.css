@@ -1,0 +1,474 @@
+/* Settings window: a sidebar on the native `sidebar` material, an opaque content pane. */
+
+.settings {
+  display: grid;
+  grid-template-columns: 200px minmax(0, 1fr);
+  height: 100%;
+}
+
+/* Sidebar ------------------------------------------------------------------------------- */
+
+.settings-sidebar {
+  display: flex;
+  flex-direction: column;
+  min-height: 0;
+  padding: 0 var(--space-2) var(--space-3);
+  border-right: var(--hairline) solid var(--line);
+  /* The native material shows through; with « Réduire la transparence » it is opaque. */
+  background: transparent;
+  user-select: none;
+  -webkit-user-select: none;
+}
+
+:root[data-reduce-transparency] .settings-sidebar {
+  background: var(--surface-2);
+}
+
+/* Room for the window buttons, which overlay the sidebar. */
+.settings-drag {
+  flex: none;
+  height: 44px;
+}
+
+.settings-search {
+  display: flex;
+  flex: none;
+  align-items: center;
+  gap: var(--space-1);
+  height: var(--control-h);
+  margin: 0 var(--space-1) var(--space-3);
+  padding: 0 var(--space-2);
+  border-radius: var(--radius-s);
+  background: var(--fill);
+  color: var(--text-2);
+}
+
+.settings-search:focus-within {
+  box-shadow: var(--focus-ring);
+}
+
+.settings-search input {
+  flex: 1;
+  min-width: 0;
+  height: 100%;
+  padding: 0;
+  border: 0;
+  background: none;
+  color: var(--text);
+  font: var(--text-body);
+  -webkit-appearance: none;
+  appearance: none;
+}
+
+.settings-search input:focus-visible {
+  outline: none;
+}
+
+.settings-search input::placeholder {
+  color: var(--text-3);
+}
+
+.settings-nav,
+.settings-results {
+  flex: 1;
+  min-height: 0;
+  overflow-y: auto;
+}
+
+.settings-nav-group + .settings-nav-group {
+  margin-top: var(--space-3);
+}
+
+.settings-nav-heading {
+  padding: 0 var(--space-2) var(--space-1);
+  color: var(--text-3);
+  font: var(--text-caption);
+  font-weight: 600;
+}
+
+.settings-tab {
+  display: flex;
+  align-items: center;
+  gap: var(--space-2);
+  width: 100%;
+  min-height: 28px;
+  padding: 4px var(--space-2) 4px 6px;
+  border: 0;
+  border-radius: var(--radius-s);
+  background: none;
+  color: var(--text);
+  font: var(--text-body);
+  text-align: left;
+  cursor: default;
+}
+
+.settings-tab:hover {
+  background: var(--fill);
+}
+
+.settings-tab[aria-selected='true'] {
+  background: var(--accent);
+  color: var(--on-accent);
+}
+
+.settings-tab-label {
+  min-width: 0;
+  overflow-wrap: anywhere;
+}
+
+/* A quiet square behind each glyph, the System Settings shape without its colours. */
+.settings-tab-icon,
+.settings-header-icon {
+  display: inline-flex;
+  flex: none;
+  align-items: center;
+  justify-content: center;
+  width: 20px;
+  height: 20px;
+  border-radius: 5px;
+  background: var(--fill-strong);
+  color: var(--text-2);
+}
+
+.settings-tab[aria-selected='true'] .settings-tab-icon {
+  background: transparent;
+  color: inherit;
+}
+
+/* Search results */
+.settings-results {
+  margin: 0;
+  padding: 0;
+  list-style: none;
+}
+
+.settings-result {
+  display: flex;
+  flex-direction: column;
+  padding: var(--space-1) var(--space-2);
+  border-radius: var(--radius-s);
+  cursor: default;
+}
+
+.settings-result[aria-selected='true'] {
+  background: var(--accent);
+  color: var(--on-accent);
+}
+
+.settings-result-label {
+  overflow-wrap: anywhere;
+}
+
+.settings-result-section {
+  color: var(--text-2);
+  font: var(--text-caption);
+}
+
+.settings-result[aria-selected='true'] .settings-result-section {
+  color: inherit;
+  opacity: 0.8;
+}
+
+.settings-search-empty {
+  padding: var(--space-2);
+}
+
+.settings-search-empty p {
+  margin: 0 0 var(--space-1);
+}
+
+/* Content -------------------------------------------------------------------------------- */
+
+.settings-main {
+  display: flex;
+  flex-direction: column;
+  min-width: 0;
+  min-height: 0;
+  background: var(--bg);
+}
+
+.settings-header {
+  display: flex;
+  flex: none;
+  align-items: center;
+  gap: var(--space-2);
+  height: 52px;
+  padding: 0 var(--space-5);
+  border-bottom: var(--hairline) solid var(--line);
+  user-select: none;
+  -webkit-user-select: none;
+}
+
+.settings-title {
+  margin: 0;
+  font: var(--text-headline);
+}
+
+.settings-pane:focus-visible {
+  outline: none;
+}
+
+.settings-content {
+  max-width: 560px;
+  margin: 0 auto;
+}
+
+/* A setting reached by search or a link: a brass ring that fades out. */
+.settings-pane [data-found] {
+  border-radius: var(--radius-m);
+  box-shadow: 0 0 0 2px var(--brass);
+  animation: settings-found 1.2s var(--ease-standard) forwards;
+}
+
+/* The brass ring stands for the focus while it shows; the focus ring takes over when it fades. */
+.settings-pane [data-found]:focus-visible {
+  outline: none;
+}
+
+@keyframes settings-found {
+  0%,
+  60% {
+    box-shadow: 0 0 0 2px var(--brass);
+  }
+  100% {
+    box-shadow: 0 0 0 2px transparent;
+  }
+}
+
+:root[data-reduce-motion] .settings-pane [data-found] {
+  animation: none;
+}
+
+/* Section content ------------------------------------------------------------------------ */
+
+/* Panels written before the house rows (forms, lists, hints) sit inside a group with the row inset. */
+.settings-pane .ui-group-rows > :not(.ui-row, [aria-live], textarea) {
+  margin: 0;
+  padding: var(--space-1) var(--space-3);
+}
+
+.settings-pane .ui-group-rows > :not(.ui-row, [aria-live], textarea):first-child {
+  padding-top: var(--space-3);
+}
+
+.settings-pane .ui-group-rows > :not(.ui-row, [aria-live], textarea):last-child {
+  padding-bottom: var(--space-3);
+}
+
+.settings-pane .ui-group-rows > .ui-row + :not(.ui-row) {
+  border-top: var(--hairline) solid var(--line);
+  padding-top: var(--space-3);
+}
+
+.settings-pane .ui-group-rows > textarea {
+  display: block;
+  width: calc(100% - 2 * var(--space-3));
+  margin: var(--space-1) var(--space-3);
+}
+
+/* Permission cards become rows of their group here (the setup shows them as cards). */
+.settings-pane .ui-group-rows > .perm-card {
+  margin: 0;
+  padding: var(--space-2) var(--space-3);
+  border: 0;
+  border-top: var(--hairline) solid var(--line);
+  border-radius: 0;
+  background: none;
+}
+
+.settings-pane .ui-row .ui-hint {
+  overflow-wrap: anywhere;
+}
+
+/* The advanced models settings: a disclosure under the groups. */
+.settings-pane details.advanced > summary {
+  margin: 0 0 var(--space-3);
+  padding: 0 var(--space-1);
+  color: var(--text-2);
+  font: var(--text-headline);
+}
+
+.settings-status {
+  margin: 0 0 var(--space-3);
+  padding: 0 var(--space-1);
+  color: var(--text-2);
+  font: var(--text-footnote);
+}
+
+.row-controls {
+  display: inline-flex;
+  align-items: center;
+  gap: var(--space-2);
+}
+
+.row-value {
+  color: var(--text-2);
+}
+
+.row-input {
+  width: 180px;
+}
+
+.row-input[aria-invalid='true'] {
+  border-color: var(--danger);
+}
+
+/* Visual pickers (accent, orb eyes) --------------------------------------------------------- */
+
+.tile-picker {
+  display: flex;
+  gap: var(--space-2);
+}
+
+.tile {
+  display: flex;
+  flex-direction: column;
+  align-items: center;
+  gap: var(--space-1);
+  padding: 0;
+  border: 0;
+  background: none;
+  color: var(--text-2);
+  font: var(--text-caption);
+  cursor: default;
+}
+
+.tile[aria-checked='true'] {
+  color: var(--text);
+}
+
+.tile:focus-visible {
+  outline: none;
+}
+
+.tile-preview {
+  position: relative;
+  display: block;
+  border-radius: 50%;
+  transition: box-shadow var(--dur-fast) var(--ease-standard);
+}
+
+/* Accent swatches: a small disc, the chosen one ringed and dotted, as in macOS. */
+.tile-picker[data-shape='swatch'] .tile-preview {
+  width: 18px;
+  height: 18px;
+}
+
+.swatch {
+  display: block;
+  width: 100%;
+  height: 100%;
+  border-radius: 50%;
+  box-shadow: inset 0 0 0 var(--hairline) var(--line);
+}
+
+.tile[aria-checked='true'] .swatch::after {
+  content: '';
+  position: absolute;
+  inset: 6px;
+  border-radius: 50%;
+  background: var(--knob);
+}
+
+/* Orb previews: the static orb with each eye style, on its own night well. */
+.tile-picker[data-shape='tile'] {
+  gap: var(--space-4);
+  padding: var(--space-2) 0 var(--space-1);
+}
+
+.tile-picker[data-shape='tile'] .tile-preview {
+  width: 52px;
+  height: 52px;
+}
+
+.tile[aria-checked='true'] .tile-preview,
+.tile:focus-visible .tile-preview {
+  box-shadow:
+    0 0 0 2px var(--bg),
+    0 0 0 4px var(--accent);
+}
+
+.tile:focus-visible:not([aria-checked='true']) .tile-preview {
+  box-shadow: var(--focus-ring);
+}
+
+:root[data-reduce-motion] .tile-preview {
+  transition: none;
+}
+
+/* About */
+.about-head {
+  display: flex;
+  justify-content: center;
+  margin: var(--space-4) 0 var(--space-6);
+}
+
+/* Triggers and modules (« Bô ») -------------------------------------------------------------- */
+
+.settings-pane fieldset.plain {
+  min-width: 0;
+  margin: var(--space-2) 0 0;
+  padding: 0;
+  border: 0;
+}
+
+.settings-pane fieldset.plain legend {
+  padding: 0;
+  color: var(--text-2);
+  font: var(--text-footnote);
+}
+
+/* « tout Internet », write access outside the module: said in red. */
+.net-any {
+  color: var(--danger);
+}
+
+.module-permissions {
+  margin: var(--space-1) 0;
+  font: var(--text-footnote);
+}
+
+.module-permissions > div {
+  display: flex;
+  gap: var(--space-2);
+}
+
+.module-permissions dt {
+  flex: none;
+  color: var(--text-2);
+}
+
+.module-permissions dd {
+  min-width: 0;
+  margin: 0;
+  overflow-wrap: anywhere;
+}
+
+.module-tools {
+  margin: var(--space-2) 0;
+}
+
+.module-tool {
+  padding: var(--space-2) 0;
+  border-bottom: var(--hairline) solid var(--line);
+}
+
+.module-pins,
+.module-oauth {
+  margin: var(--space-2) 0;
+}
+
+.module-log {
+  max-height: 160px;
+  overflow: auto;
+  margin: var(--space-2) 0 0;
+  padding: var(--space-2);
+  border-radius: var(--radius-s);
+  background: var(--fill);
+  font: var(--text-caption);
+  font-family: var(--font-mono);
+  white-space: pre-wrap;
+  overflow-wrap: anywhere;
+  user-select: text;
+  -webkit-user-select: text;
+}

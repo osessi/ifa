@@ -2,6 +2,9 @@ import { useEffect, useState, type FormEvent } from 'react';
 import { invoke } from '@tauri-apps/api/core';
 import fr from '../i18n/fr.json';
 import { fmt } from '../i18n/format';
+import { Button } from '../ui/Button';
+import { Icon } from '../ui/Icon';
+import { PlainText } from '../ui/PlainText';
 import { SYNTHETIC_TAIL_MS, fillReply, type FillRequest, type GrantRequest, type ScreenUiState } from './screenStore';
 
 /** True while the core posts synthetic input, and `SYNTHETIC_TAIL_MS` after. */
@@ -41,9 +44,13 @@ function FillBox({ fill, inputBusy }: { fill: FillRequest; inputBusy: boolean })
     <form className="confirm" onSubmit={submit} aria-labelledby={`fill-${fill.requestId}`}>
       <header className="confirm-head">
         <strong id={`fill-${fill.requestId}`}>{fr.bubble.screen.fill.title}</strong>
-        <span className="muted">{where}</span>
+        <span className="muted">
+          <PlainText value={where} />
+        </span>
       </header>
-      <p className="confirm-summary">{fill.prompt}</p>
+      <p className="confirm-summary">
+        <PlainText value={fill.prompt} max={Infinity} />
+      </p>
       <input
         type="password"
         className="fill-input"
@@ -57,10 +64,10 @@ function FillBox({ fill, inputBusy }: { fill: FillRequest; inputBusy: boolean })
       <p className="hint">{fr.bubble.screen.fill.hint}</p>
       {refused && <p className="note-error">{fr.bubble.screen.fill.inputBusy}</p>}
       <div className="actions">
-        <button type="button" className="btn" disabled={busy} onClick={() => void answer(null)}>
+        <Button variant="secondary" size="small" disabled={busy} onClick={() => void answer(null)}>
           {fr.bubble.screen.fill.refuse}
-        </button>
-        <button type="submit" className="btn btn-primary" disabled={busy || inputBusy || value.length === 0}>
+        </Button>
+        <button type="submit" className="ui-btn" data-variant="primary" data-size="small" disabled={busy || inputBusy || value.length === 0}>
           {fr.bubble.screen.fill.send}
         </button>
       </div>
@@ -91,16 +98,18 @@ export function GrantBox({ grant, inputBusy }: { grant: GrantRequest; inputBusy:
       <header className="confirm-head">
         <strong id={`grant-${grant.requestId}`}>{t.title}</strong>
       </header>
-      <p className="confirm-summary">{grant.text}</p>
+      <p className="confirm-summary">
+        <PlainText value={grant.text} max={Infinity} />
+      </p>
       <p className="hint">{t.hint}</p>
       {refused && <p className="note-error">{t.inputBusy}</p>}
       <div className="actions">
-        <button type="button" className="btn" disabled={busy} onClick={() => void answer(false)}>
+        <Button variant="secondary" size="small" disabled={busy} onClick={() => void answer(false)}>
           {t.refuse}
-        </button>
-        <button type="button" className="btn btn-primary" disabled={busy || inputBusy} onClick={() => void answer(true)}>
+        </Button>
+        <Button variant="primary" size="small" disabled={busy || inputBusy} onClick={() => void answer(true)}>
           {t.allow}
-        </button>
+        </Button>
       </div>
     </div>
   );
@@ -112,15 +121,18 @@ export function ScreenBubble({ screen, inputBusy }: { screen: ScreenUiState; inp
     <>
       {screen.session !== 'off' && (
         <div className="screen-session" role="status">
-          <span>{fr.bubble.screen.running}</span>
-          <button type="button" className="btn" onClick={() => void invoke('screen_stop').catch(() => undefined)}>
+          <span className="screen-session-text">
+            <Icon name="pointer" size={14} />
+            {fr.bubble.screen.running}
+          </span>
+          <Button variant="secondary" size="small" onClick={() => void invoke('screen_stop').catch(() => undefined)}>
             {fr.bubble.screen.stop}
-          </button>
+          </Button>
         </div>
       )}
       {screen.session === 'running' && screen.summary && (
         <p className="bubble-text muted">
-          {screen.step !== null ? fmt(fr.bubble.screen.step, { step: screen.step, summary: screen.summary }) : screen.summary}
+          <PlainText value={screen.step !== null ? fmt(fr.bubble.screen.step, { step: screen.step, summary: screen.summary }) : screen.summary} max={Infinity} />
         </p>
       )}
       {screen.session === 'paused' && <p className="note note-warn">{fr.bubble.screen.paused}</p>}

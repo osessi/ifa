@@ -214,16 +214,17 @@ export async function loadTriggers(invoke: Invoke): Promise<TriggersEvent[]> {
     invoke<{ items: Automation[] }>('automations_list').catch(() => ({ items: [] })),
   ]);
   return [
-    { kind: 'loaded', enabled, sensitivity, taps, hotkeys, sideAvailable: hw.sideAvailable === true },
-    { kind: 'statuses', statuses },
-    { kind: 'automations', items: automations.items },
+    // A missing answer reads as nothing (no side, no status, no automation).
+    { kind: 'loaded', enabled, sensitivity, taps, hotkeys, sideAvailable: hw?.sideAvailable === true },
+    { kind: 'statuses', statuses: Array.isArray(statuses) ? statuses : [] },
+    { kind: 'automations', items: Array.isArray(automations?.items) ? automations.items : [] },
   ];
 }
 
 /** The owner's click on « Choisir un dossier »: the system picker, then macOS may ask once. */
 export async function pickFolder(invoke: Invoke): Promise<TriggersEvent> {
   try {
-    return { kind: 'folder', result: await invoke<FolderPick>('folder_pick') };
+    return { kind: 'folder', result: (await invoke<FolderPick | null>('folder_pick')) ?? { ok: false, reason: 'other' } };
   } catch {
     return { kind: 'folder', result: { ok: false, reason: 'other' } };
   }

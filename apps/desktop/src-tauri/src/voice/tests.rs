@@ -200,7 +200,8 @@ impl Output for FakeOutput {
 
 struct Fake {
     mic: FakeMic,
-    models: bool,
+    /// The voice pack is downloaded (flipped by `models_ready` tests).
+    models: AtomicBool,
     profile: Mutex<Option<VoiceProfile>>,
     /// Micros à rendre, dans l'ordre ; ensuite un micro silencieux.
     mics: Mutex<VecDeque<ChannelMic>>,
@@ -234,7 +235,7 @@ impl Fake {
                 grant,
                 requests: AtomicUsize::new(0),
             },
-            models,
+            models: AtomicBool::new(models),
             profile: Mutex::new(profile),
             mics: Mutex::default(),
             opens: AtomicUsize::new(0),
@@ -297,7 +298,7 @@ impl Backend for Fake {
         if self.engine_broken {
             return Err(VoiceError::Onnx("dylib illisible".into()));
         }
-        if !self.models {
+        if !self.models.load(Ordering::SeqCst) {
             return Err(VoiceError::ModelMissing("silero_vad.onnx".into()));
         }
         Ok(Models {
@@ -311,7 +312,7 @@ impl Backend for Fake {
         })
     }
     fn enroll_vad(&self) -> Result<Box<dyn ProbSource + Send>, VoiceError> {
-        if !self.models {
+        if !self.models.load(Ordering::SeqCst) {
             return Err(VoiceError::ModelMissing("silero_vad.onnx".into()));
         }
         Ok(Box::new(LoudIsSpeech))
@@ -559,6 +560,40 @@ fn missing_models_disable_the_voice_without_opening_the_mic_but_it_still_speaks(
     assert_eq!(backend.opens(), 0);
     assert_eq!(backend.requests(), 0);
     hub.shutdown();
+}
+
+/// The brain finished the voice pack: the voice restarts with the models, never asking for the
+/// microphone (the setup asks for it from a click only).
+#[test]
+fn models_ready_restarts_without_prompt() {
+    let backend = Fake::new(MicAuth::NotDetermined, true, false, Some(profile()));
+    let (hub, seen) = hub(Arc::clone(&backend));
+    hub.start();
+    assert!(eventually(|| seen
+        .voice()
+        .contains(&disabled(Reason::ModelsMissing))));
+    backend.models.store(true, Ordering::SeqCst);
+    hub.models_ready();
+    assert!(eventually(|| seen
+        .voice()
+        .contains(&disabled(Reason::MicUnavailable))));
+    assert_eq!(backend.requests(), 0, "no microphone prompt");
+    assert_eq!(backend.opens(), 0);
+
+    // Microphone already allowed: the voice listens at once.
+    let backend = Fake::new(MicAuth::Authorized, true, false, Some(profile()));
+    let (hub2, seen) = hub_with(Arc::clone(&backend), EnrollCfg::default());
+    hub2.start();
+    assert!(eventually(|| seen
+        .voice()
+        .contains(&disabled(Reason::ModelsMissing))));
+    backend.models.store(true, Ordering::SeqCst);
+    hub2.models_ready();
+    assert!(eventually(|| hub2.status().state == StateName::Idle));
+    assert_eq!(backend.requests(), 0);
+    assert_eq!(backend.opens(), 1);
+    hub.shutdown();
+    hub2.shutdown();
 }
 
 #[test]
@@ -833,6 +868,39 @@ fn stop_requested_reaches_the_stop_hook() {
     hub.shutdown();
 }
 
+/// The two earcons go through the speech output (the echo canceller's reference holds them):
+/// « Ifa » alone heard → Listen, « Fa, stop » → Stop; none once turned off.
+/// Counting plays on the hub's output is the check: the engine's echo reference is that same
+/// output's tap (`Playback::reference`), so whatever it plays is in the reference.
+#[test]
+fn earcon_goes_through_speech_output() {
+    let backend = Fake::new(MicAuth::Authorized, true, true, Some(profile()));
+    let (hub, _seen) = hub(Arc::clone(&backend));
+    let plays = || backend.plays.load(Ordering::SeqCst);
+    hub.inner.on_event(VoiceEvent::AwaitingCommand);
+    assert_eq!(plays(), 1);
+    hub.inner.on_event(VoiceEvent::StopRequested);
+    assert_eq!(plays(), 2);
+    hub.inner.on_event(VoiceEvent::Rejected { score: 0.1 });
+    assert_eq!(plays(), 2);
+    hub.set_earcons(false);
+    hub.inner.on_event(VoiceEvent::AwaitingCommand);
+    hub.inner.on_event(VoiceEvent::StopRequested);
+    assert_eq!(plays(), 2);
+    hub.shutdown();
+}
+
+#[test]
+fn level_reaches_the_orb_only() {
+    let level = VoiceEventDto::from(&VoiceEvent::Level(0.5));
+    assert_eq!(level, VoiceEventDto::Level { level: 0.5 });
+    assert_eq!(voice_event_windows(&level), [ORB_WINDOW]);
+    assert_eq!(
+        serde_json::to_value(&level).unwrap(),
+        serde_json::json!({ "kind": "level", "level": 0.5 })
+    );
+}
+
 /// Each engine start on an opened mic gets a new frame hook (the taps' device-change point);
 /// without a voiceprint the mic is not opened and no hook is asked for.
 #[test]
@@ -975,14 +1043,26 @@ fn utterances_go_to_the_bubble_window_only() {
         lang: "fr".into(),
         score: 0.9,
     };
-    // The transcription is shown in the agent bubble, the only window that receives it.
+    // The transcription is shown in the agent bubble, the only window that receives it; the
+    // setup's wake test gets a text-free acceptance.
     assert_eq!(voice_event_windows(&utterance), [BUBBLE_WINDOW]);
     assert_eq!(
+        voice_event_windows(&VoiceEventDto::CommandAccepted),
+        [SETUP_WINDOW]
+    );
+    assert_eq!(
+        serde_json::to_value(VoiceEventDto::CommandAccepted).unwrap(),
+        json!({ "kind": "commandAccepted" })
+    );
+    assert_eq!(
+        voice_event_windows(&VoiceEventDto::Rejected { score: 0.1 }),
+        [ORB_WINDOW, SETUP_WINDOW]
+    );
+    assert_eq!(
         voice_event_windows(&state(StateName::Idle, None)),
-        [ORB_WINDOW, SETTINGS_WINDOW]
+        [ORB_WINDOW, SETTINGS_WINDOW, SETUP_WINDOW]
     );
     for other in [
-        VoiceEventDto::Rejected { score: 0.1 },
         VoiceEventDto::AwaitingCommand,
         VoiceEventDto::StopRequested,
         VoiceEventDto::Error {

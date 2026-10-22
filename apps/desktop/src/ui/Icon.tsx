@@ -1,0 +1,64 @@
+import {
+  Bell,
+  Brain,
+  Check,
+  ChevronRight,
+  Cloud,
+  Cpu,
+  Download,
+  EyeOff,
+  Fingerprint,
+  Hand,
+  Info,
+  Lock,
+  Mic,
+  Monitor,
+  MousePointerClick,
+  Moon,
+  Puzzle,
+  Search,
+  Settings,
+  Shield,
+  Sun,
+  X,
+  Zap,
+  type LucideIcon,
+} from 'lucide-react';
+
+const ICONS = {
+  settings: Settings,
+  mic: Mic,
+  cpu: Cpu,
+  bell: Bell,
+  brain: Brain,
+  zap: Zap,
+  monitor: Monitor,
+  shield: Shield,
+  puzzle: Puzzle,
+  info: Info,
+  search: Search,
+  check: Check,
+  x: X,
+  'chevron-right': ChevronRight,
+  download: Download,
+  fingerprint: Fingerprint,
+  sun: Sun,
+  moon: Moon,
+  lock: Lock,
+  cloud: Cloud,
+  hand: Hand,
+  'eye-off': EyeOff,
+  pointer: MousePointerClick,
+} satisfies Record<string, LucideIcon>;
+
+export type IconName = keyof typeof ICONS;
+
+/** A Lucide icon; decorative (hidden from assistive tech) unless it has a `label`. */
+export function Icon({ name, label, size = 16 }: { name: IconName; label?: string; size?: number }) {
+  const Glyph = ICONS[name];
+  return label ? (
+    <Glyph className="ui-icon" size={size} strokeWidth={1.75} role="img" aria-label={label} />
+  ) : (
+    <Glyph className="ui-icon" size={size} strokeWidth={1.75} aria-hidden="true" />
+  );
+}

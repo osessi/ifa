@@ -1,0 +1,48 @@
+/* Resets and element defaults; every value comes from tokens.css. */
+
+:root {
+  font: var(--text-body);
+  color: var(--text);
+  -webkit-font-smoothing: antialiased;
+  /* A long name or address breaks rather than widening its window; containers of long untrusted text set
+     `anywhere` themselves (it also lowers min-content sizes, which would break short labels mid-word). */
+  overflow-wrap: break-word;
+}
+
+/* Transparent: the orb draws on nothing, the other windows paint their own surface. */
+html,
+body,
+#root {
+  margin: 0;
+  width: 100%;
+  height: 100%;
+  background: transparent;
+  overflow: hidden;
+}
+
+* {
+  box-sizing: border-box;
+}
+
+button,
+input,
+select,
+textarea {
+  font: inherit;
+  color: inherit;
+}
+
+/* An outline, not a shadow: a component's own box-shadow (house buttons) would otherwise hide it. */
+:focus-visible {
+  outline: 3px solid var(--focus-ring-color);
+  outline-offset: 0;
+}
+
+.visually-hidden {
+  position: absolute;
+  width: 1px;
+  height: 1px;
+  overflow: hidden;
+  clip: rect(0 0 0 0);
+  white-space: nowrap;
+}

@@ -214,7 +214,7 @@ describe('LocalModelStore', () => {
     const received = events.map((e) => e.receivedBytes);
     expect([...received].sort((a, b) => a - b)).toEqual(received);
     expect(s.installed().map((m) => m.id)).toEqual(['tiny-q4km']);
-    expect(s.library(hw, { profile: 'auto', override: null })[0]).toMatchObject({ installed: true, download: null });
+    expect(s.library(hw, { profile: 'auto', override: null })[0]).toMatchObject({ installed: true, verified: true, download: null });
     // Fichier valide déjà là : pas de nouveau téléchargement.
     await s.download({ id: 'tiny-q4km' });
     expect(hf.seen).toHaveLength(2);
@@ -378,6 +378,8 @@ describe('LocalModelStore', () => {
     const { s } = store(fakeHf({ body, api }).fetch);
     const model = await s.download({ repo: 'a/b', file: 'm.gguf' });
     expect(model).toMatchObject({ sha256: createHash('sha256').update(body).digest('hex'), shaSource: 'computed' });
+    // Hash computed here, not from a trusted source: never shown as « Vérifié ».
+    expect(s.library(hw, { profile: 'auto', override: null }).find((m) => m.source === 'custom')).toMatchObject({ installed: true, verified: false });
   });
 
   it('unhashed_custom_file_keeps_computed_label_and_never_resumes', async () => {

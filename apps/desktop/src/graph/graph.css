@@ -5,13 +5,14 @@
   overflow-wrap: anywhere;
 }
 
-/* Aido-Hwedo is always dark (owner decision 3). */
+/* Aido-Hwedo is always dark (owner decision 3). Its colours are `HUD_VARS` (graph/theme.ts),
+   set on `.graph-view`; fonts, radii and spacing are the house tokens. */
 .graph-stage {
   position: relative;
   width: 100%;
   height: 100%;
   overflow: hidden;
-  background: #07080c;
+  background: var(--bg);
 }
 
 /* Without a post-processing composer (low quality), the vignette is drawn here instead. */
@@ -20,7 +21,7 @@
   position: absolute;
   inset: 0;
   pointer-events: none;
-  background: radial-gradient(ellipse at center, transparent 55%, rgba(0, 0, 0, 0.55) 100%);
+  background: radial-gradient(ellipse at center, transparent 55%, var(--graph-vignette) 100%);
 }
 
 .graph-labels {
@@ -35,61 +36,25 @@
   top: 0;
   left: 0;
   white-space: nowrap;
-  font: 500 12px/18px -apple-system, BlinkMacSystemFont, 'SF Pro Text', system-ui, sans-serif;
+  font: 500 var(--size-footnote) / 18px var(--font-ui);
   letter-spacing: 0.01em;
-  color: rgba(236, 233, 244, 0.86);
-  text-shadow: 0 0 6px rgba(7, 8, 12, 0.9);
+  color: var(--graph-label);
+  text-shadow: 0 0 6px var(--graph-label-shadow);
   will-change: transform;
 }
 
-/* The graph window is always dark, its dialogs and form controls included. */
-:root[data-view='graph'] {
-  color-scheme: dark;
-  --text: rgba(236, 233, 244, 0.92);
-  --text-2: rgba(236, 233, 244, 0.58);
-  --line: rgba(255, 255, 255, 0.1);
-  --fill: rgba(255, 255, 255, 0.06);
-  --fill-strong: rgba(255, 255, 255, 0.12);
-  --field: rgba(255, 255, 255, 0.06);
-  --accent: #f3c36b;
-  --accent-text: #1a1408;
-  --danger: #ff8f8f;
-  --focus: 0 0 0 2px rgba(243, 195, 107, 0.7);
-  --g-glass: rgba(18, 20, 28, 0.62);
-  --g-gold: #f3c36b;
-  --g-hair: rgba(255, 255, 255, 0.08);
-  background: #07080c;
-}
-
-:root[data-view='graph'] body {
-  margin: 0;
-  background: #07080c;
-  overflow: hidden;
-}
-
-:root[data-view='graph'] .mem-overlay {
-  background: rgba(3, 4, 8, 0.55);
-}
-
-:root[data-view='graph'] .mem-dialog {
-  background: #12141c;
-  border: 0.5px solid var(--g-hair);
-}
-
-/* Inspector: the only glass of the HUD. */
+/* Inspector: a near-opaque panel over the scene (no CSS blur: glass is only native). */
 .graph-inspector {
   position: absolute;
   display: flex;
   flex-direction: column;
   box-sizing: border-box;
-  border-radius: 14px;
-  border: 0.5px solid var(--g-hair);
-  background: var(--g-glass);
-  backdrop-filter: blur(24px) saturate(1.4);
-  -webkit-backdrop-filter: blur(24px) saturate(1.4);
-  box-shadow: 0 18px 50px rgba(0, 0, 0, 0.45);
+  border-radius: var(--radius-l);
+  border: var(--hairline) solid var(--graph-hair);
+  background: var(--graph-panel);
+  box-shadow: var(--shadow-2);
   color: var(--text);
-  animation: gi-in 220ms ease-out;
+  animation: gi-in var(--dur-base) var(--ease-standard);
 }
 
 @keyframes gi-in {
@@ -101,7 +66,7 @@
 
 .gi-scroll {
   overflow-y: auto;
-  padding: 20px 20px 18px;
+  padding: var(--space-5) var(--space-5) var(--space-4);
   overscroll-behavior: contain;
 }
 
@@ -112,7 +77,7 @@
   width: 26px;
   height: 26px;
   border: 0;
-  border-radius: 13px;
+  border-radius: 50%;
   background: transparent;
   color: var(--text-2);
   font-size: 18px;
@@ -126,15 +91,14 @@
 
 .gi-head h2 {
   margin: 2px 28px 6px 0;
-  font: 600 20px/1.25 -apple-system, BlinkMacSystemFont, 'SF Pro Display', system-ui, sans-serif;
+  font: var(--text-title2);
   letter-spacing: -0.01em;
 }
 
 .gi-kicker {
   margin: 0;
-  color: var(--g-gold);
-  font-size: 11px;
-  font-weight: 600;
+  color: var(--accent-fg);
+  font: 600 var(--size-caption) / 14px var(--font-ui);
   letter-spacing: 0.06em;
   text-transform: uppercase;
 }
@@ -150,26 +114,24 @@
 .gi-muted {
   margin: 0;
   color: var(--text-2);
-  font-size: 12px;
+  font: var(--text-footnote);
 }
 
 .gi-prose {
-  margin: 14px 0 0;
-  font-size: 13.5px;
-  line-height: 1.55;
+  margin: var(--space-3) 0 0;
+  font: 400 var(--size-body) / 1.55 var(--font-ui);
 }
 
 .gi-section {
   margin-top: 18px;
   padding-top: 12px;
-  border-top: 0.5px solid var(--g-hair);
+  border-top: var(--hairline) solid var(--graph-hair);
 }
 
 .gi-section h3 {
   margin: 0 0 6px;
   color: var(--text-2);
-  font-size: 11px;
-  font-weight: 600;
+  font: 600 var(--size-caption) / 14px var(--font-ui);
   letter-spacing: 0.06em;
   text-transform: uppercase;
 }
@@ -195,7 +157,7 @@
   padding: 5px 8px;
   margin: 0 -8px;
   border: 0;
-  border-radius: 7px;
+  border-radius: var(--radius-s);
   background: transparent;
   color: inherit;
   text-align: start;
@@ -206,7 +168,7 @@
   width: auto;
   margin: 0;
   padding: 3px 10px;
-  border: 0.5px solid var(--g-hair);
+  border: var(--hairline) solid var(--graph-hair);
   border-radius: 999px;
 }
 
@@ -222,9 +184,9 @@
 .gi-time {
   flex: none;
   min-width: 38px;
-  color: var(--g-gold);
+  color: var(--accent);
   font-variant-numeric: tabular-nums;
-  font-size: 12px;
+  font-size: var(--size-footnote);
 }
 
 .gi-badges {
@@ -236,15 +198,15 @@
 
 .gi-badge {
   padding: 0 6px;
-  border-radius: 4px;
+  border-radius: var(--radius-s);
   background: var(--fill);
   color: var(--text-2);
-  font-size: 11px;
+  font: var(--text-caption);
 }
 
 .gi-badge-external {
-  background: rgba(255, 143, 143, 0.14);
-  color: #ffb3b3;
+  background: var(--graph-danger-soft);
+  color: var(--graph-danger-text);
 }
 
 .gi-fact {
@@ -255,14 +217,14 @@
 }
 
 .gi-fact + .gi-fact {
-  border-top: 0.5px solid var(--g-hair);
+  border-top: var(--hairline) solid var(--graph-hair);
 }
 
 .gi-merge {
   margin-top: 14px;
   padding: 10px 12px;
-  border-radius: 10px;
-  background: rgba(243, 195, 107, 0.08);
+  border-radius: var(--radius-m);
+  background: var(--graph-gold-soft);
 }
 
 .gi-merge p {
@@ -285,8 +247,8 @@
 
 .gi-btn {
   padding: 4px 12px;
-  border: 0.5px solid var(--g-hair);
-  border-radius: 7px;
+  border: var(--hairline) solid var(--graph-hair);
+  border-radius: var(--radius-s);
   background: var(--fill);
   color: var(--text);
   font: inherit;
@@ -298,8 +260,8 @@
 
 .gi-btn-primary {
   border-color: transparent;
-  background: var(--g-gold);
-  color: #1a1408;
+  background: var(--accent);
+  color: var(--on-accent);
 }
 
 .gi-link {
@@ -307,17 +269,11 @@
   border: 0;
   background: none;
   color: var(--text-2);
-  font: inherit;
-  font-size: 12px;
+  font: var(--text-footnote);
 }
 
 .gi-link:hover {
   color: var(--text);
-}
-
-.gi-danger,
-.gi-link.gi-danger {
-  color: var(--danger);
 }
 
 .gi-edit {
@@ -337,15 +293,15 @@
   flex-direction: column;
   gap: 4px;
   color: var(--text-2);
-  font-size: 12px;
+  font: var(--text-footnote);
 }
 
 .gi-field input:not([type='range']),
 .gi-field select {
-  padding: 5px 8px;
-  border: 0.5px solid var(--g-hair);
-  border-radius: 7px;
-  background: rgba(0, 0, 0, 0.3);
+  padding: 5px var(--space-2);
+  border: var(--hairline) solid var(--graph-hair);
+  border-radius: var(--radius-s);
+  background: var(--graph-field);
   color: var(--text);
 }
 
@@ -379,9 +335,9 @@
   flex: none;
   width: 28px;
   height: 28px;
-  border: 0.5px solid var(--g-hair);
-  border-radius: 14px;
-  background: rgba(7, 8, 12, 0.5);
+  border: var(--hairline) solid var(--graph-hair);
+  border-radius: 50%;
+  background: var(--graph-chrome);
   color: var(--text);
   font-size: 18px;
   line-height: 1;
@@ -401,13 +357,13 @@
   overflow: hidden;
   padding: 3px 6px;
   border: 0;
-  border-radius: 6px;
+  border-radius: var(--radius-s);
   background: transparent;
   color: var(--text-2);
   font: inherit;
   white-space: nowrap;
   text-overflow: ellipsis;
-  text-shadow: 0 0 8px rgba(7, 8, 12, 0.9);
+  text-shadow: 0 0 8px var(--graph-label-shadow);
 }
 
 .gb-crumb:not(:disabled):hover {
@@ -425,8 +381,10 @@
   position: fixed;
   inset: 0;
   overflow: hidden;
+  color-scheme: dark;
   color: var(--text);
-  background: #07080c;
+  font: var(--text-body);
+  background: var(--bg);
 }
 
 .graph-stage-wrap {
@@ -445,7 +403,7 @@
 }
 
 .graph-stage-wrap:focus-visible {
-  box-shadow: inset 0 0 0 2px rgba(243, 195, 107, 0.45);
+  box-shadow: inset 0 0 0 2px var(--graph-gold-line);
 }
 
 .graph-hud {
@@ -476,13 +434,12 @@
   box-sizing: border-box;
   width: 100%;
   height: 36px;
-  padding: 0 12px;
-  border: 0.5px solid var(--g-hair);
-  border-radius: 10px;
-  background: rgba(12, 14, 20, 0.72);
+  padding: 0 var(--space-3);
+  border: var(--hairline) solid var(--graph-hair);
+  border-radius: var(--radius-m);
+  background: var(--graph-chrome);
   color: var(--text);
-  font: inherit;
-  font-size: 13px;
+  font: var(--text-body);
 }
 
 .graph-search input::placeholder {
@@ -500,10 +457,10 @@
   padding: 6px;
   overflow-y: auto;
   list-style: none;
-  border: 0.5px solid var(--g-hair);
-  border-radius: 10px;
-  background: rgba(12, 14, 20, 0.94);
-  box-shadow: 0 14px 40px rgba(0, 0, 0, 0.5);
+  border: var(--hairline) solid var(--graph-hair);
+  border-radius: var(--radius-m);
+  background: var(--graph-chrome-strong);
+  box-shadow: var(--shadow-2);
 }
 
 .gs-hit {
@@ -511,7 +468,7 @@
   width: 100%;
   padding: 6px 8px;
   border: 0;
-  border-radius: 6px;
+  border-radius: var(--radius-s);
   background: transparent;
   color: var(--text);
   font: inherit;
@@ -519,7 +476,7 @@
 }
 
 [aria-selected='true'] > .gs-hit {
-  background: rgba(243, 195, 107, 0.14);
+  background: var(--graph-gold-soft);
 }
 
 .gs-empty {
@@ -542,12 +499,11 @@
   gap: 6px;
   height: 26px;
   padding: 0 10px;
-  border: 0.5px solid var(--g-hair);
+  border: var(--hairline) solid var(--graph-hair);
   border-radius: 13px;
-  background: rgba(12, 14, 20, 0.6);
+  background: var(--graph-chrome);
   color: var(--text-2);
-  font: inherit;
-  font-size: 12px;
+  font: var(--text-footnote);
 }
 
 .gt-chip::before {
@@ -561,7 +517,7 @@
 
 .gt-chip[aria-pressed='true'] {
   color: var(--text);
-  background: rgba(255, 255, 255, 0.08);
+  background: var(--fill-strong);
 }
 
 .gt-chip[aria-pressed='true']::before {
@@ -577,9 +533,9 @@
   gap: 10px;
   box-sizing: border-box;
   padding: 10px 12px;
-  border: 0.5px solid var(--g-hair);
-  border-radius: 14px;
-  background: rgba(12, 14, 20, 0.6);
+  border: var(--hairline) solid var(--graph-hair);
+  border-radius: var(--radius-l);
+  background: var(--graph-chrome);
 }
 
 .gl-body {
@@ -602,7 +558,7 @@
 }
 
 .gl-hist rect {
-  fill: rgba(236, 233, 244, 0.28);
+  fill: var(--graph-hist);
 }
 
 .gl-spine {
@@ -612,7 +568,7 @@
   bottom: 2px;
   height: 2px;
   border-radius: 1px;
-  background: linear-gradient(90deg, hsl(7 75% 58%), hsl(79 75% 58%), hsl(151 75% 58%), hsl(223 75% 58%), hsl(295 75% 58%));
+  background: var(--graph-spine);
   opacity: 0.85;
 }
 
@@ -620,9 +576,9 @@
   position: absolute;
   top: 0;
   bottom: 0;
-  border-radius: 4px;
-  background: rgba(243, 195, 107, 0.14);
-  box-shadow: inset 0 0 0 1px rgba(243, 195, 107, 0.5);
+  border-radius: var(--radius-s);
+  background: var(--graph-gold-soft);
+  box-shadow: inset 0 0 0 1px var(--graph-gold-line);
 }
 
 .gl-cursor {
@@ -632,8 +588,8 @@
   width: 2px;
   margin-left: -1px;
   border-radius: 1px;
-  background: var(--g-gold);
-  box-shadow: 0 0 10px rgba(243, 195, 107, 0.8);
+  background: var(--accent);
+  box-shadow: 0 0 10px var(--graph-gold-glow);
 }
 
 .gl-ends {
@@ -641,24 +597,23 @@
   justify-content: space-between;
   margin-top: 3px;
   color: var(--text-2);
-  font-size: 11px;
+  font: var(--text-caption);
 }
 
 .gl-btn {
   flex: none;
   height: 28px;
   padding: 0 12px;
-  border: 0.5px solid var(--g-hair);
-  border-radius: 8px;
+  border: var(--hairline) solid var(--graph-hair);
+  border-radius: var(--radius-s);
   background: var(--fill);
   color: var(--text);
-  font: inherit;
-  font-size: 12px;
+  font: var(--text-footnote);
 }
 
 .gl-btn[aria-pressed='true'] {
-  background: rgba(243, 195, 107, 0.18);
-  color: var(--g-gold);
+  background: var(--graph-gold-soft);
+  color: var(--accent);
 }
 
 /* Lock screen and empty memory: one centred message over the dark disc. */
@@ -672,12 +627,12 @@
   gap: 10px;
   padding: 24px;
   text-align: center;
-  background: radial-gradient(circle at center, rgba(13, 16, 32, 0.85), #07080c 70%);
+  background: radial-gradient(circle at center, var(--graph-cover), var(--bg) 70%);
 }
 
 .graph-cover h2 {
   margin: 0;
-  font: 600 22px/1.25 -apple-system, BlinkMacSystemFont, 'SF Pro Display', system-ui, sans-serif;
+  font: var(--text-title1);
 }
 
 .graph-cover p {
@@ -701,10 +656,10 @@
   left: 16px;
   bottom: 104px;
   padding: 8px 10px;
-  border-radius: 8px;
-  background: rgba(12, 14, 20, 0.85);
+  border-radius: var(--radius-s);
+  background: var(--graph-chrome-strong);
   color: var(--text-2);
-  font: 11px/1.5 ui-monospace, monospace;
+  font: var(--size-caption) / 1.5 var(--font-mono);
 }
 
 .graph-bench-tiers button {
@@ -716,9 +671,9 @@
   position: absolute;
   margin: 0;
   padding: 6px 12px;
-  border-radius: 8px;
-  background: rgba(255, 143, 143, 0.14);
-  color: #ffc4c4;
+  border-radius: var(--radius-s);
+  background: var(--graph-danger-soft);
+  color: var(--graph-danger-text);
 }
 
 @media (prefers-reduced-motion: reduce) {

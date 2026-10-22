@@ -192,7 +192,7 @@ describe('automations', () => {
     const paused = automationRow(
       auto({ state: 'paused', lastRun: { at: new Date(2026, 9, 21, 18, 2).getTime(), status: 'waiting_owner' }, sends: { app: 'WhatsApp', recipient: 'Maman' } }),
     );
-    expect(paused).toMatchObject({ state: 'En pause', last: 'Dernier passage : attend votre accord à 18:02', sends: 'Envoie à Maman sur WhatsApp', actions: ['resume', 'run_now', 'delete'] });
+    expect(paused).toMatchObject({ state: 'En pause', last: 'Dernier passage\u202f: attend votre accord à 18:02', sends: 'Envoie à Maman sur WhatsApp', actions: ['resume', 'run_now', 'delete'] });
     const sent = (v?: boolean) => automationRow(auto({ lastRun: { at: 0, status: 'done', ...(v === undefined ? {} : { sent: v }) }, sends: { app: 'WhatsApp', recipient: 'Maman' } })).sends;
     expect(sent(true)).toBe('Envoie à Maman sur WhatsApp · Envoyé');
     expect(sent(false)).toBe('Envoie à Maman sur WhatsApp · En attente de votre accord');
@@ -210,13 +210,13 @@ describe('automations', () => {
   });
 
   it('event_condition_in_words', () => {
-    expect(automationCondition({ kind: 'notice', source: 'gmail', from: 'comptable', importantOnly: false })).toBe('quand un mail de « comptable » arrive');
+    expect(automationCondition({ kind: 'notice', source: 'gmail', from: 'comptable', importantOnly: false })).toBe('quand un mail de « comptable » arrive');
     expect(automationCondition({ kind: 'notice', source: 'whatsapp', from: null, importantOnly: true })).toBe('quand un message WhatsApp important arrive');
     expect(automationCondition({ kind: 'notice', source: 'slack', from: null, importantOnly: true })).toBe('quand une notification slack importante arrive');
     expect(automationCondition({ kind: 'app_opened', bundleId: 'com.figma.Desktop', name: 'Figma' })).toBe('quand vous ouvrez Figma');
     expect(automationCondition({ kind: 'power', state: 'wake' })).toBe('au réveil du Mac');
     expect(automationCondition({ kind: 'file_added', folder: '/Users/me/Factures/', pattern: null })).toBe('quand un fichier arrive dans Factures');
-    expect(automationCondition({ kind: 'file_added', folder: '/Users/me/Factures', pattern: '*.pdf' })).toBe('quand un fichier « *.pdf » arrive dans Factures');
+    expect(automationCondition({ kind: 'file_added', folder: '/Users/me/Factures', pattern: '*.pdf' })).toBe('quand un fichier « *.pdf » arrive dans Factures');
     expect(automationCondition({ kind: 'calendar_soon', minutesBefore: 10, titleMatch: null })).toBe('10 min avant chaque rendez-vous');
     expect(automationRow(auto({ schedule: null, on: { kind: 'power', state: 'unlock' } })).when).toBe('au déverrouillage du Mac');
   });

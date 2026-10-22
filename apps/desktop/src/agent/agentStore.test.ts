@@ -380,3 +380,46 @@ describe('voice transcription in the bubble', () => {
     expect(s.heard).toBeNull();
   });
 });
+
+describe('consultation (agumaga)', () => {
+  const running = (tool: string, callId = 'm1'): AgentInput => ({
+    kind: 'tool',
+    turnId: T,
+    callId,
+    tool,
+    status: 'running',
+    undoable: false,
+  });
+  const finished = (tool: string, callId = 'm1'): AgentInput => ({
+    kind: 'tool',
+    turnId: T,
+    callId,
+    tool,
+    status: 'ok',
+    undoable: false,
+  });
+  const thinking: AgentInput = { kind: 'state', turnId: T, state: 'thinking' };
+
+  it('consulting_while_memory_search_runs', () => {
+    let s = run([ready, thinking, running('memory_search')]);
+    expect(s.runningTool).toEqual({ callId: 'm1', tool: 'memory_search' });
+    expect(orbStateFromAgent(s, 'thinking')).toBe('consulting');
+    s = reduceAgent(s, finished('memory_search'));
+    expect(s.runningTool).toBeNull();
+    expect(orbStateFromAgent(s, 'consulting')).toBe('thinking');
+    s = reduceAgent(s, running('memory_search', 'm2'));
+    expect(orbStateFromAgent(s, 'thinking')).toBe('consulting');
+    s = reduceAgent(s, { kind: 'done', turnId: T, text: 'ok', conversationId: 'c', show: true, speak: false });
+    expect(s.runningTool).toBeNull();
+    expect(orbStateFromAgent(s, 'consulting')).toBe('sleeping');
+  });
+
+  it('another tool is not a consultation, and only its own call clears it', () => {
+    let s = run([ready, thinking, running('files_search', 'f1')]);
+    expect(orbStateFromAgent(s, 'thinking')).toBe('thinking');
+    s = run([ready, thinking, running('memory_search', 'm1'), finished('files_search', 'f1')]);
+    expect(orbStateFromAgent(s, 'thinking')).toBe('consulting');
+    s = reduceAgent(s, { kind: 'error', turnId: T, code: 'no_model', message: 'boom' });
+    expect(s.runningTool).toBeNull();
+  });
+});

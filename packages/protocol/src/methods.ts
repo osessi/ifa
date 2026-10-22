@@ -9,6 +9,8 @@ import {
   localDownloadProgressSchema,
   localLibraryEntrySchema,
   tierIdSchema,
+  voicePackDownloadResultSchema,
+  voicePackStatusSchema,
 } from './models.js';
 import {
   AUTOMATIONS_MAX,
@@ -53,6 +55,23 @@ const noParams = z.object({}).strict().optional();
 const okBool = z.object({ ok: z.boolean() });
 
 /**
+ * One audit log row as the journal shows it: the stored columns without payload or hashes, plus
+ * the short codes read from the payload (`outcome` falls back to a result `status`, or `denied` /
+ * `allowed` from a Legba decision). Never arguments or content.
+ */
+export const auditRowSchema = z.object({
+  id: z.number().int(),
+  ts: z.number().int(),
+  actor: z.string(),
+  action: z.string(),
+  tool: z.string().nullable(),
+  trigger: z.string().nullable(),
+  outcome: z.string().nullable(),
+  risk: z.string().nullable(),
+});
+export type AuditRow = z.infer<typeof auditRowSchema>;
+
+/**
  * Longest `voice.utterance` text the brain accepts. The core already caps every transcript
  * (after the wake word, push-to-talk and follow-up alike) at 400 characters
  * (`MAX_COMMAND_CHARS` in `crates/ifa-voice/src/wake.rs`); this bound only rejects malformed input.
@@ -86,6 +105,11 @@ export const methods = {
   'audit.verify': {
     params: noParams,
     result: z.object({ ok: z.boolean(), brokenAt: z.number().int().nullable() }),
+  },
+  'audit.list': {
+    // Newest first; `before` is a row id (the previous page's `next`).
+    params: z.object({ before: z.number().int().positive().optional(), limit: z.number().int().min(1).max(200).optional() }),
+    result: z.object({ rows: z.array(auditRowSchema), next: z.number().int().nullable() }),
   },
   'agent.ask': {
     params: z.object({
@@ -150,6 +174,20 @@ export const methods = {
   },
   'models.local.delete': {
     params: z.object({ id: z.string().min(1).max(200) }),
+    result: z.object({ ok: z.boolean() }),
+  },
+  // Voice pack (VAD, wake features, voiceprint, whisper): pinned files, downloaded only on
+  // request; progress on `models.local.progress` with id `voice_pack`.
+  'models.voice_pack.status': {
+    params: noParams,
+    result: voicePackStatusSchema,
+  },
+  'models.voice_pack.download': {
+    params: noParams,
+    result: voicePackDownloadResultSchema,
+  },
+  'models.voice_pack.cancel': {
+    params: noParams,
     result: z.object({ ok: z.boolean() }),
   },
   'usage.summary': {
@@ -532,6 +570,10 @@ export const brainNotifications = {
   /** Avancement d'un téléchargement de modèle local (relayé à l'interface). */
   'models.local.progress': {
     params: localDownloadProgressSchema,
+  },
+  /** Every voice pack file is downloaded and verified: the core restarts the voice. */
+  'voice.models_ready': {
+    params: z.object({}).strict(),
   },
   /** Reminder alerts, panel changes, do-not-disturb and recap readiness. */
   'daily.event': {

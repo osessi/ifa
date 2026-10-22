@@ -1,0 +1,351 @@
+/* House components. Every value is a token (theme/tokens.css). */
+
+/* Pressed state: a translucent overlay that works on any background. */
+.ui-btn:active:not(:disabled),
+.ui-segmented button:active {
+  background-image: linear-gradient(var(--fill-strong), var(--fill-strong));
+}
+
+.ui-btn {
+  display: inline-flex;
+  align-items: center;
+  justify-content: center;
+  gap: var(--space-1);
+  height: var(--control-h);
+  padding: 0 var(--space-3);
+  border: var(--hairline) solid var(--line);
+  border-radius: var(--radius-s);
+  background-color: var(--glass-field);
+  box-shadow: var(--shadow-1);
+  font: var(--text-body);
+  white-space: nowrap;
+  cursor: default;
+  transition: background-color var(--dur-instant) var(--ease-standard);
+}
+
+.ui-btn[data-size='small'] {
+  height: var(--control-h-small);
+  padding: 0 var(--space-2);
+  font: var(--text-footnote);
+}
+
+.ui-btn[data-variant='primary'] {
+  border-color: transparent;
+  background-color: var(--accent);
+  color: var(--on-accent);
+}
+
+.ui-btn[data-variant='plain'] {
+  border-color: transparent;
+  background-color: transparent;
+  box-shadow: none;
+  color: var(--accent-fg);
+}
+
+.ui-btn[data-variant='destructive'] {
+  color: var(--danger);
+}
+
+.ui-btn:disabled {
+  opacity: 0.45;
+}
+
+.ui-hint {
+  color: var(--text-2);
+  font: var(--text-footnote);
+}
+
+.ui-error {
+  color: var(--danger);
+  font: var(--text-footnote);
+}
+
+/* Switch */
+.ui-switch-row {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: var(--space-3);
+}
+
+.ui-switch-text {
+  display: flex;
+  flex-direction: column;
+  min-width: 0;
+}
+
+.ui-switch {
+  position: relative;
+  flex: none;
+  width: 32px;
+  height: 18px;
+  padding: 0;
+  border: 0;
+  border-radius: 9px;
+  background: var(--fill-strong);
+  transition: background-color var(--dur-fast) var(--ease-standard);
+}
+
+.ui-switch::after {
+  content: '';
+  position: absolute;
+  top: 2px;
+  left: 2px;
+  width: 14px;
+  height: 14px;
+  border-radius: 50%;
+  background: var(--knob);
+  box-shadow: var(--shadow-1);
+  transition: transform var(--dur-fast) var(--ease-standard);
+}
+
+.ui-switch[aria-checked='true'] {
+  background: var(--accent);
+}
+
+.ui-switch[aria-checked='true']::after {
+  transform: translateX(14px);
+}
+
+.ui-switch:disabled {
+  opacity: 0.45;
+}
+
+/* Segmented control */
+.ui-segmented {
+  display: inline-flex;
+  padding: 2px;
+  border-radius: var(--radius-s);
+  background: var(--fill-strong);
+}
+
+.ui-segmented button {
+  height: calc(var(--control-h-small) - 2px);
+  padding: 0 var(--space-3);
+  border: 0;
+  border-radius: calc(var(--radius-s) - 2px);
+  background-color: transparent;
+  font: var(--text-body);
+  cursor: default;
+}
+
+.ui-segmented button[aria-checked='true'] {
+  background-color: var(--glass-field);
+  box-shadow: var(--shadow-1);
+}
+
+/* Field */
+.ui-field {
+  display: flex;
+  flex-direction: column;
+  gap: var(--space-1);
+}
+
+.ui-field > label {
+  color: var(--text-2);
+  font: var(--text-footnote);
+}
+
+.ui-field > [aria-invalid='true'] {
+  border-color: var(--danger);
+}
+
+/* Grouped rows */
+.ui-group {
+  margin: 0 0 var(--space-5);
+}
+
+.ui-group-title {
+  margin: 0 0 var(--space-2);
+  padding: 0 var(--space-1);
+  font: var(--text-headline);
+}
+
+.ui-group-rows {
+  border: var(--hairline) solid var(--line);
+  border-radius: var(--radius-m);
+  background: var(--surface);
+}
+
+.ui-row {
+  padding: var(--space-2) var(--space-3);
+}
+
+.ui-row + .ui-row {
+  border-top: var(--hairline) solid var(--line);
+}
+
+.ui-row-main {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: var(--space-3);
+  min-height: var(--control-h);
+}
+
+.ui-row-text {
+  display: flex;
+  flex-direction: column;
+  min-width: 0;
+}
+
+.ui-row-control {
+  flex: none;
+}
+
+.ui-group-footer {
+  margin: var(--space-2) var(--space-1) 0;
+  color: var(--text-2);
+  font: var(--text-footnote);
+}
+
+/* Confirm dialog */
+.ui-dialog {
+  max-width: 380px;
+  padding: var(--space-5);
+  border: 0;
+  border-radius: var(--radius-l);
+  background: var(--surface);
+  color: var(--text);
+  box-shadow: var(--shadow-2);
+}
+
+.ui-dialog::backdrop {
+  background: var(--scrim);
+}
+
+.ui-dialog-title {
+  margin: 0 0 var(--space-2);
+  font: var(--text-headline);
+}
+
+.ui-dialog-body {
+  margin: 0;
+  overflow-wrap: anywhere;
+}
+
+.ui-dialog-actions {
+  display: flex;
+  justify-content: flex-end;
+  gap: var(--space-2);
+  margin-top: var(--space-5);
+}
+
+/* Progress ring */
+.ui-ring {
+  flex: none;
+  transform: rotate(-90deg);
+}
+
+.ui-ring circle {
+  fill: none;
+  stroke-width: 2.5;
+}
+
+.ui-ring-track {
+  stroke: var(--fill-strong);
+}
+
+.ui-ring-fill {
+  stroke: var(--accent);
+  stroke-linecap: round;
+  transition: stroke-dashoffset var(--dur-base) var(--ease-standard);
+}
+
+.ui-ring[data-indeterminate] {
+  animation: ui-spin calc(var(--dur-slow) * 2.5) linear infinite;
+}
+
+@keyframes ui-spin {
+  from {
+    transform: rotate(-90deg);
+  }
+  to {
+    transform: rotate(270deg);
+  }
+}
+
+/* Badge, keyboard shortcut, icon */
+.ui-badge {
+  display: inline-block;
+  padding: 0 6px;
+  border-radius: var(--radius-s);
+  background: var(--fill);
+  color: var(--text-2);
+  font: var(--text-caption);
+  white-space: nowrap;
+}
+
+.ui-badge[data-tone='ok'] {
+  color: var(--ok);
+}
+
+.ui-badge[data-tone='warn'] {
+  background: var(--warn-fill);
+  color: var(--warn);
+}
+
+.ui-badge[data-tone='danger'] {
+  color: var(--danger);
+}
+
+.ui-badge[data-tone='accent'] {
+  color: var(--accent-fg);
+}
+
+.ui-kbd {
+  padding: 1px 6px;
+  border: var(--hairline) solid var(--line);
+  border-radius: var(--radius-s);
+  background: var(--glass-field);
+  font: var(--text-footnote);
+}
+
+.ui-icon {
+  flex: none;
+  vertical-align: -3px;
+}
+
+/* Untrusted text (PlainText): its direction never leaks into the interface. */
+.plain {
+  unicode-bidi: isolate;
+  white-space: pre-wrap;
+  overflow-wrap: anywhere;
+}
+
+/* Identity: Du marks and wordmark */
+.ui-du {
+  flex: none;
+}
+
+.ui-du-mark {
+  fill: var(--line);
+  transition: fill var(--dur-base) var(--ease-standard);
+}
+
+.ui-du-mark[data-filled] {
+  fill: var(--brass);
+}
+
+.ui-wordmark {
+  display: inline-flex;
+  align-items: center;
+  gap: 0.35em;
+  font-family: var(--font-rounded);
+  font-weight: 700;
+  line-height: 1;
+  color: var(--text);
+}
+
+.ui-wordmark-light {
+  stop-color: color-mix(in srgb, var(--accent) 60%, var(--knob));
+}
+
+.ui-wordmark-deep {
+  stop-color: var(--accent);
+}
+
+/* The knob token is white in both themes, like the orb's eyes. */
+.ui-wordmark-eye {
+  fill: var(--knob);
+}

@@ -39,9 +39,9 @@ use ifa_voice::calibration::{Thresholds, VoiceProfile};
 use ifa_voice::tts::{Synth, VoiceInfo, VoiceQuality};
 use ifa_voice::wake::EnrollWakeModels;
 use ifa_voice::{
-    AudioSource, DisabledReason, Embedder, EngineCfg, EngineDeps, FrameHook, Lang, ListenCheck,
-    ProbSource, Segment, Transcriber, VoiceEngine, VoiceError, VoiceEvent, VoiceState,
-    WakeDetector, WakeMatch, FRAME,
+    earcon, AudioSource, DisabledReason, Earcon, Embedder, EngineCfg, EngineDeps, FrameHook, Lang,
+    ListenCheck, Playback, ProbSource, Segment, Transcriber, VoiceEngine, VoiceError, VoiceEvent,
+    VoiceState, WakeDetector, WakeMatch, FRAME,
 };
 use serde::Serialize;
 use serde_json::Value;
@@ -55,6 +55,8 @@ pub use texts::{enroll_window_title, reenroll_reason};
 /// Réglages de la voix (base du cerveau).
 pub const PTT_SHORTCUT_KEY: &str = "voice.ptt_shortcut";
 pub const TTS_VOICE_KEY: &str = "voice.tts_voice_id";
+/// The two soft earcons (on by default).
+pub const EARCONS_KEY: &str = "voice.earcons";
 /// Raccourci pousser-pour-parler par défaut.
 /// Option+Maj+Espace : Option+Espace seul tape une espace insécable sur les claviers français.
 pub const DEFAULT_PTT_SHORTCUT: &str = "Alt+Shift+Space";
@@ -169,6 +171,12 @@ pub enum VoiceEventDto {
     Error {
         message: String,
     },
+    /// Voice level 0..1 for the orb's living contour.
+    Level {
+        level: f32,
+    },
+    /// A verified command arrived, without its text: the setup's wake test only needs that.
+    CommandAccepted,
 }
 
 impl From<&VoiceEvent> for VoiceEventDto {
@@ -195,6 +203,7 @@ impl From<&VoiceEvent> for VoiceEventDto {
             VoiceEvent::Error(message) => Self::Error {
                 message: message.clone(),
             },
+            VoiceEvent::Level(level) => Self::Level { level: *level },
         }
     }
 }
@@ -203,16 +212,22 @@ impl From<&VoiceEvent> for VoiceEventDto {
 pub const ORB_WINDOW: &str = "orb";
 pub const SETTINGS_WINDOW: &str = "settings";
 pub const ENROLL_WINDOW: &str = "enroll";
+/// The setup assistant (enrollment and the wake test).
+pub const SETUP_WINDOW: &str = "setup";
 pub const BUBBLE_WINDOW: &str = "bubble";
 
 /// Windows that receive a `voice-event`: the transcribed command goes to the bubble only (where
-/// the agent's answer follows it); the settings follow state changes only.
+/// the agent's answer follows it), the setup's wake test gets a text-free `CommandAccepted`
+/// instead; the settings follow state changes only.
 pub fn voice_event_windows(event: &VoiceEventDto) -> &'static [&'static str] {
     match event {
-        VoiceEventDto::State { .. } => &[ORB_WINDOW, SETTINGS_WINDOW],
+        VoiceEventDto::State { .. } => &[ORB_WINDOW, SETTINGS_WINDOW, SETUP_WINDOW],
         VoiceEventDto::Utterance { .. } | VoiceEventDto::UnverifiedAnswer { .. } => {
             &[BUBBLE_WINDOW]
         }
+        VoiceEventDto::CommandAccepted => &[SETUP_WINDOW],
+        // A refused voice carries no text: the wake test says « not your voice ».
+        VoiceEventDto::Rejected { .. } => &[ORB_WINDOW, SETUP_WINDOW],
         _ => &[ORB_WINDOW],
     }
 }
@@ -437,6 +452,8 @@ struct Inner {
     voice: Arc<Mutex<String>>,
     output: Arc<ResilientOutput>,
     prewarmed: AtomicBool,
+    /// Setting `voice.earcons`.
+    earcons: AtomicBool,
     enroll_cfg: EnrollCfg,
     mic_retry: MicRetryCfg,
 }
@@ -491,6 +508,7 @@ impl VoiceHub {
             voice: Arc::new(Mutex::new(String::new())),
             output,
             prewarmed: AtomicBool::new(false),
+            earcons: AtomicBool::new(true),
             enroll_cfg,
             mic_retry,
         });
@@ -560,6 +578,23 @@ impl VoiceHub {
             inner.restart(true);
         });
         Ok(())
+    }
+
+    /// The brain finished the voice pack (`voice.models_ready`): the voice restarts with the
+    /// new models (each re-verified against its pin by the backend) and never asks for the
+    /// microphone. Ignored during an enrollment, which holds the microphone.
+    pub fn models_ready(&self) {
+        self.post(|inner| {
+            let enrolling = inner
+                .state
+                .lock()
+                .unwrap_or_else(|e| e.into_inner())
+                .session
+                .is_some();
+            if !enrolling {
+                inner.restart(false);
+            }
+        });
     }
 
     fn enrolling(&self) -> bool {
@@ -674,6 +709,11 @@ impl VoiceHub {
             .iter()
             .map(VoiceInfoDto::from)
             .collect()
+    }
+
+    /// Turns the two earcons on or off (setting `voice.earcons`).
+    pub fn set_earcons(&self, on: bool) {
+        self.inner.earcons.store(on, Ordering::Release);
     }
 
     /// Change la voix de la synthèse (vide : voix par défaut). Effet immédiat.
@@ -798,7 +838,10 @@ impl Inner {
             s.mic_retry_token += 1;
             (s.profile.clone(), s.profile_unreadable)
         };
-        let mut cfg = EngineCfg::default();
+        let mut cfg = EngineCfg {
+            meter: true,
+            ..EngineCfg::default()
+        };
         let (mut models, mut deaf) = match self.backend.models() {
             Ok(models) => (models, None),
             Err(e) => {
@@ -938,6 +981,14 @@ impl Inner {
         let mut dto = VoiceEventDto::from(&event);
         match &event {
             VoiceEvent::State(state) => {
+                // « Ifa » heard, the voice being checked: the Listen earcon follows, so the audio
+                // device opens now, off this thread (opening CoreAudio can take a moment).
+                if matches!(state, VoiceState::Verifying) && self.earcons.load(Ordering::Acquire) {
+                    let output = Arc::clone(&self.output);
+                    let _ = std::thread::Builder::new()
+                        .name("ifa-output-warm".into())
+                        .spawn(move || output.warm());
+                }
                 {
                     let mut s = self.state.lock().unwrap_or_else(|e| e.into_inner());
                     // Le moteur sourd se dit « non enrôlé » : la vraie cause est autre.
@@ -988,12 +1039,24 @@ impl Inner {
                     unverified: true,
                 });
             }
-            VoiceEvent::StopRequested => (self.hooks.stop_requested)(),
+            VoiceEvent::StopRequested => {
+                (self.hooks.stop_requested)();
+                self.earcon(Earcon::Stop);
+            }
+            VoiceEvent::AwaitingCommand => self.earcon(Earcon::Listen),
             VoiceEvent::Error(message) => log::warn!("voix : {message}"),
             VoiceEvent::Rejected { score } => log::debug!("voix refusée (score {score:.2})"),
             _ => {}
         }
         (self.hooks.emit_voice)(dto);
+    }
+
+    /// Plays an earcon through the speech output, after what is queued (the speech is already
+    /// cut on a stop): the echo canceller's reference holds it, so it never wakes Ifa.
+    fn earcon(&self, kind: Earcon) {
+        if self.earcons.load(Ordering::Acquire) {
+            let _ = self.output.play(earcon(kind, ifa_voice::SAMPLE_RATE));
+        }
     }
 
     /// Ferme la session d'enrôlement (`id` : seulement celle-là) et relance la voix.

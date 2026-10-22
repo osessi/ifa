@@ -6,6 +6,7 @@
     "settings"
   ],
   "permissions": [
+    "allow-a11y-prefs",
     "core:event:allow-listen",
     "core:event:allow-unlisten",
     "core:window:allow-start-dragging",
@@ -29,6 +30,9 @@
     "allow-models-local-download",
     "allow-models-local-cancel",
     "allow-models-local-delete",
+    "allow-voice-pack-status",
+    "allow-voice-pack-download",
+    "allow-voice-pack-cancel",
     "allow-usage-summary",
     "allow-denied-apps-set",
     "allow-denied-apps-get",
@@ -46,6 +50,7 @@
     "allow-voice-status",
     "allow-voice-list-voices",
     "allow-voice-set-voice",
+    "allow-voice-set-earcons",
     "allow-voice-say",
     "allow-voice-retry-mic",
     "allow-voice-set-ptt-shortcut",
@@ -67,6 +72,7 @@
     "allow-memory-open",
     "allow-memory-stats",
     "allow-memory-lock-set",
+    "allow-setup-open",
     "allow-module-register",
     "allow-module-secret-set",
     "allow-module-secret-status",

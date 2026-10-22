@@ -9,9 +9,9 @@ use ifa_voice::calibration::VoiceProfile;
 use ifa_voice::tts::{system_synth, Player, Synth, VoiceInfo};
 use ifa_voice::wake::EnrollWakeModels;
 use ifa_voice::{
-    enroll_wake_models, init_onnx, wake_detector, AudioSource, Embedder, MicSource, ModelPaths,
-    ProbSource, SpeakerModel, Stt, Transcriber, TranscriptWake, Vad, VoiceError, WakeWords,
-    WhisperSize,
+    enroll_wake_models, init_onnx, verified_whispers, wake_detector, AudioSource, Embedder,
+    MicSource, ModelPaths, ProbSource, SpeakerModel, Stt, Transcriber, TranscriptWake, Vad,
+    VoiceError, WakeWords,
 };
 use zeroize::Zeroizing;
 
@@ -107,24 +107,21 @@ impl Backend for SystemBackend {
     }
 
     fn models(&self) -> Result<Models, VoiceError> {
-        for path in [
-            self.paths.silero(),
-            self.paths.wespeaker(),
-            self.paths.whisper(WhisperSize::Base),
-            self.paths.whisper(WhisperSize::SmallQ5_1),
-        ] {
-            Self::require(&path)?;
-        }
+        Self::require(&self.paths.silero())?;
+        Self::require(&self.paths.wespeaker())?;
+        // Each whisper file is checked against its pin here; Silero and WeSpeaker when loaded.
+        let whispers = verified_whispers(&self.paths)?;
         self.onnx()?;
         let threads = whisper_threads();
-        let small: Box<dyn Transcriber> =
-            Box::new(Stt::new(&self.paths, WhisperSize::SmallQ5_1, threads));
-        let small = SharedTranscriber(Arc::new(Mutex::new(small)));
-        let fallback = TranscriptWake::new(
-            Box::new(Stt::new(&self.paths, WhisperSize::Base, threads)),
-            Box::new(small.clone()),
-            WakeWords::default(),
-        );
+        // The setup downloads one whisper (small, or base on « Ultra léger »): it then serves
+        // both the wake-word check and the commands.
+        let main: Box<dyn Transcriber> = Box::new(Stt::new(&self.paths, whispers[0], threads));
+        let main = SharedTranscriber(Arc::new(Mutex::new(main)));
+        let detect: Box<dyn Transcriber> = match whispers.get(1) {
+            Some(&base) => Box::new(Stt::new(&self.paths, base, threads)),
+            None => Box::new(main.clone()),
+        };
+        let fallback = TranscriptWake::new(detect, Box::new(main.clone()), WakeWords::default());
         // Step 2b models when shipped; otherwise (or if refused) the transcript detector.
         let (wake, wake_error) =
             wake_detector(&self.paths, &WakeWords::default(), Box::new(fallback));
@@ -132,7 +129,7 @@ impl Backend for SystemBackend {
             vad: Box::new(Vad::new(&self.paths)?),
             wake,
             speaker: Box::new(SpeakerModel::new(&self.paths)?),
-            stt: Box::new(small),
+            stt: Box::new(main),
             wake_error,
         })
     }

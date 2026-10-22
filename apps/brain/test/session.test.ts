@@ -5,7 +5,7 @@ import { afterEach, describe, expect, it, vi } from 'vitest';
 import { openDatabase, type Db } from '../src/db/open.js';
 import { lastSession, startSession } from '../src/daily/repo.js';
 import { DailyService } from '../src/daily/service.js';
-import { SESSION_GAP_MS, SessionTracker } from '../src/daily/session.js';
+import { SESSION_GAP_MS, SessionTracker, setupPending } from '../src/daily/session.js';
 import { firstNameSetting } from '../src/daily/user.js';
 import { setSetting } from '../src/settings/store.js';
 import { settingsFromDb } from '../src/tools/registry.js';
@@ -29,7 +29,7 @@ const fresh = () => (db = openDatabase(join(tmp(), 'ifa.db'), KEY_A));
 
 function setup(o: { db?: Db; settings?: Record<string, unknown>; locked?: boolean } = {}) {
   const d = o.db ?? fresh();
-  for (const [k, v] of Object.entries({ 'user.first_name': 'Awa', ...o.settings })) setSetting(d, k, v);
+  for (const [k, v] of Object.entries({ 'user.first_name': 'Awa', 'setup.completed': true, ...o.settings })) setSetting(d, k, v);
   let now = T0;
   let quiet: QuietSignals = CALM;
   const events: DailyEvent[] = [];
@@ -82,6 +82,25 @@ describe('greeting', () => {
     }
     const settings = { get: (k: string) => (k === 'user.first_name' ? 'Jean-Luc O’Neil' : undefined) };
     expect(firstNameSetting(settings)).toBe('Jean-Luc O’Neil');
+  });
+
+  it('setup_pending_stays_silent_until_setup_completes', async () => {
+    const { d, power, spoken, cards } = setup({ settings: { 'setup.completed': false, 'setup.step': 'voice' } });
+    await power('launch', T0);
+    expect(spoken()).toEqual([]);
+    expect(cards('recap')).toEqual([]);
+    // Setup done: the core tells a new launch, which greets (with the recap still due).
+    setSetting(d, 'setup.completed', true);
+    await power('launch', T0 + MIN);
+    expect(spoken()).toHaveLength(1);
+  });
+
+  it('install_from_before_the_assistant_greets', () => {
+    const get = (o: Record<string, unknown>) => ({ get: (k: string) => o[k] });
+    expect(setupPending(get({}))).toBe(true);
+    expect(setupPending(get({ 'models.preset': 'economique' }))).toBe(false);
+    expect(setupPending(get({ 'models.preset': 'economique', 'setup.step': 'models' }))).toBe(true);
+    expect(setupPending(get({ 'setup.completed': true }))).toBe(false);
   });
 
   it('greeting_disabled_silent', async () => {

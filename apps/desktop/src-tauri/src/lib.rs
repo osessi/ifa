@@ -1,5 +1,6 @@
 //! Cœur de bureau d'Ifa : lance et supervise le cerveau, relaie les réglages vers l'interface.
 
+pub mod a11y;
 pub mod activity;
 pub mod agent;
 pub mod approvals;
@@ -7,6 +8,7 @@ pub mod banners;
 pub mod brain;
 pub mod core_api;
 pub mod credentials;
+pub mod cursor;
 pub mod custom_providers;
 pub mod daily;
 pub mod denied_apps;
@@ -22,6 +24,7 @@ pub mod oauth;
 pub mod owner_sources;
 pub mod protected;
 pub mod screen_api;
+pub mod setup;
 pub mod system_events;
 pub mod taps;
 pub mod voice;
@@ -193,7 +196,27 @@ async fn settings_set(
     if key == OWNER_SOURCES_KEY {
         core.screen().set_owner_sources(&value).await?;
     }
+    emit_appearance(&window, &key, &value);
     Ok(())
+}
+
+/// Appearance settings every window applies live (`appearance` event): theme, accent, orb look.
+const APPEARANCE_KEYS: [&str; 4] = ["ui.theme", "ui.accent", "orb.eyes", "orb.rest"];
+
+/// Payload of the `appearance` event for a saved setting; `None` when the key is not an
+/// appearance key.
+pub(crate) fn appearance_event(key: &str, value: &Value) -> Option<Value> {
+    APPEARANCE_KEYS
+        .contains(&key)
+        .then(|| json!({ "key": key, "value": value }))
+}
+
+/// After a saved write (settings or setup window): every window, orb included, follows at once;
+/// a missed event only waits for a restart.
+pub(crate) fn emit_appearance(window: &tauri::Window, key: &str, value: &Value) {
+    if let Some(payload) = appearance_event(key, value) {
+        let _ = window.emit("appearance", payload);
+    }
 }
 
 /// The owner's per-app privacy choice (step 6), saved from the settings window only.
@@ -251,6 +274,10 @@ fn check_settings_key(key: &str) -> Result<(), String> {
     if key == voice::PTT_SHORTCUT_KEY {
         return Err("réglage réservé : utiliser voice_set_ptt_shortcut".into());
     }
+    // The voice applies it at once.
+    if key == voice::EARCONS_KEY {
+        return Err("reserved setting: use voice_set_earcons".into());
+    }
     // The tracker starts and stops with this setting.
     if key == activity::ENABLED_KEY {
         return Err("reserved setting: use activity_set_enabled".into());
@@ -258,6 +285,9 @@ fn check_settings_key(key: &str) -> Result<(), String> {
     // Turning the memory lock off asks the owner first.
     if key == memory_cmd::VIEW_UNLOCK_KEY {
         return Err("reserved setting: use memory_lock_set".into());
+    }
+    if key == setup::COMPLETED_KEY {
+        return Err("reserved setting: use setup_complete".into());
     }
     if BRAIN_INTERNAL_KEYS.contains(&key) {
         return Err("reserved setting".into());
@@ -302,6 +332,12 @@ fn denied_apps_get(core: State<'_, Arc<core_api::CoreApi>>) -> Option<Vec<String
 /// DashScope.
 fn check_settings_window(label: &str) -> Result<(), String> {
     agent::check_window(label, &[agent::SETTINGS_LABEL])
+}
+
+/// Keys, permission status and the permission prompt on the owner's click: also from the setup
+/// assistant (which shows no model output either).
+fn check_settings_or_setup_window(label: &str) -> Result<(), String> {
+    agent::check_window(label, &[agent::SETTINGS_LABEL, agent::SETUP_LABEL])
 }
 
 fn check_denied_apps_window(label: &str) -> Result<(), String> {
@@ -473,7 +509,7 @@ async fn provider_key_set(
     // désactivée ; même activée, la trace ne porte que le nom de la commande).
     key: Zeroizing<String>,
 ) -> Result<(), String> {
-    check_settings_window(window.label())?;
+    check_settings_or_setup_window(window.label())?;
     let vault = vault.0.clone();
     let entry = tauri::async_runtime::spawn_blocking(move || {
         core_api::set_provider_key(vault.as_ref(), &provider, &key)
@@ -807,19 +843,19 @@ fn screen_permissions(
     window: tauri::Window,
     core: State<'_, Arc<core_api::CoreApi>>,
 ) -> Result<ifa_screen::PermissionStatus, String> {
-    check_settings_window(window.label())?;
+    check_settings_or_setup_window(window.label())?;
     Ok(core.screen().permissions_status())
 }
 
 /// The only path to a macOS permission prompt: the owner's click on « Autoriser » in the
-/// settings window. Runs on the main thread (synchronous command).
+/// settings or setup window. Runs on the main thread (synchronous command).
 #[tauri::command]
 fn screen_request_permission(
     window: tauri::Window,
     core: State<'_, Arc<core_api::CoreApi>>,
     p: ifa_screen::Permission,
 ) -> Result<(), String> {
-    check_settings_window(window.label())?;
+    check_settings_or_setup_window(window.label())?;
     core.screen().request_permission(p);
     Ok(())
 }
@@ -831,7 +867,7 @@ fn screen_open_settings(
     core: State<'_, Arc<core_api::CoreApi>>,
     p: ifa_screen::Permission,
 ) -> Result<(), String> {
-    check_settings_window(window.label())?;
+    check_settings_or_setup_window(window.label())?;
     core.screen().open_settings(p);
     Ok(())
 }
@@ -1000,6 +1036,7 @@ pub fn run() {
         .plugin(tauri_plugin_dialog::init())
         .setup(|app| {
             let handle = app.handle().clone();
+            a11y::install(&handle, ifa_platform::default_a11y());
             let data_dir = app.path().app_data_dir()?;
             let db_path = data_dir.join(DB_FILE);
             let models_dir = data_dir.join(MODELS_DIR);
@@ -1121,6 +1158,8 @@ pub fn run() {
             // Supervisor::spawn a besoin du runtime tokio de Tauri.
             let autostart_synced = Arc::new(AtomicBool::new(false));
             app.manage(agent::TextShortcut::default());
+            app.manage(setup::SetupCompleted::default());
+            app.manage(setup::FirstLaunchSync::default());
             app.manage(hotkeys::Hotkeys::default());
             if let Err(e) = agent::register_text_shortcut(&handle, agent::DEFAULT_TEXT_SHORTCUT) {
                 log::warn!("raccourci de saisie non enregistré : {e}");
@@ -1149,6 +1188,8 @@ pub fn run() {
                     let first_ready = ready && !autostart_synced.swap(true, Ordering::SeqCst);
                     if ready {
                         tauri::async_runtime::spawn(activity::sync_on_ready(handle.clone()));
+                        // Until the first-launch decision is applied once (reads may fail).
+                        tauri::async_runtime::spawn(setup::sync_on_ready(handle.clone()));
                     }
                     // The first time, agent::sync_on_ready applies the hotkeys once the saved
                     // text shortcut is registered.
@@ -1250,16 +1291,28 @@ pub fn run() {
                         }
                     }));
             }
+            // Voice pack complete (`voice.models_ready`): restart without a microphone prompt.
+            {
+                let handle = app.handle().clone();
+                app.state::<Arc<core_api::CoreApi>>()
+                    .set_models_ready_sink(Box::new(move || {
+                        if let Some(hub) = handle.try_state::<VoiceHub>() {
+                            hub.models_ready();
+                        }
+                    }));
+            }
             app.manage(voice_cmd::PttShortcut::default());
             hub.start();
             voice_cmd::register_default_shortcut(app.handle());
 
             app.manage(window::OrbPlaced::default());
+            app.manage(cursor::CursorFollow::default());
             app.manage(window::AlertsHeld::default());
             window::show_orb_after(app.handle(), Duration::from_secs(3));
             Ok(())
         })
         .invoke_handler(tauri::generate_handler![
+            a11y::a11y_prefs,
             brain_status,
             settings_get,
             settings_set,
@@ -1282,11 +1335,18 @@ pub fn run() {
             agent::models_local_download,
             agent::models_local_cancel,
             agent::models_local_delete,
+            agent::voice_pack_status,
+            agent::voice_pack_download,
+            agent::voice_pack_cancel,
             agent::usage_summary,
             agent::ask_hide,
             agent::bubble_show,
             agent::bubble_hide,
             agent::settings_open,
+            setup::setup_open,
+            setup::setup_state,
+            setup::setup_set,
+            setup::setup_complete,
             denied_apps_set,
             denied_apps_get,
             custom_providers_set,
@@ -1344,6 +1404,7 @@ pub fn run() {
             send_grant_revoke,
             window::orb_place,
             window::orb_position,
+            cursor::orb_watch,
             voice_cmd::voice_status,
             voice_cmd::voice_enroll_start,
             voice_cmd::voice_enroll_finish,
@@ -1351,6 +1412,7 @@ pub fn run() {
             voice_cmd::voice_say,
             voice_cmd::voice_list_voices,
             voice_cmd::voice_set_voice,
+            voice_cmd::voice_set_earcons,
             voice_cmd::voice_retry_mic,
             voice_cmd::voice_set_ptt_shortcut,
             voice_cmd::voice_open_enroll,
@@ -1370,6 +1432,8 @@ pub fn run() {
             memory_cmd::memory_graph,
             memory_cmd::memory_stats,
             memory_cmd::memory_screen_time,
+            memory_cmd::memory_audit_list,
+            memory_cmd::memory_audit_verify,
             memory_cmd::memory_export,
             memory_cmd::memory_lock_set,
             graph_cmd::graph_open,
@@ -1378,7 +1442,8 @@ pub fn run() {
             graph_cmd::graph_cpu_arch,
             graph_cmd::memory_keepalive
         ])
-        // Fermer la fenêtre d'enrôlement l'annule (la voix repart avec l'ancienne empreinte).
+        // Fermer la fenêtre d'enrôlement (ou l'assistant) l'annule (la voix repart avec
+        // l'ancienne empreinte).
         .on_window_event(|window, event| {
             // Closing the last memory window (list or graph) relocks the memory.
             if matches!(event, WindowEvent::Destroyed) {
@@ -1395,7 +1460,9 @@ pub fn run() {
             {
                 graph_cmd::emit_keepout(window.app_handle());
             }
-            if window.label() == voice::ENROLL_WINDOW && matches!(event, WindowEvent::Destroyed) {
+            let enrolling_window =
+                window.label() == voice::ENROLL_WINDOW || window.label() == agent::SETUP_LABEL;
+            if enrolling_window && matches!(event, WindowEvent::Destroyed) {
                 if let Some(hub) = window.app_handle().try_state::<VoiceHub>() {
                     hub.enroll_cancel();
                 }
@@ -1449,8 +1516,12 @@ mod tests {
         assert!(check_settings_key(DENIED_APPS_KEY).is_err());
         assert!(check_settings_key(agent::TEXT_SHORTCUT_KEY).is_err());
         assert!(check_settings_key(voice::PTT_SHORTCUT_KEY).is_err());
+        assert!(check_settings_key(voice::EARCONS_KEY).is_err());
         assert!(check_settings_key(activity::ENABLED_KEY).is_err());
         assert!(check_settings_key(memory_cmd::VIEW_UNLOCK_KEY).is_err());
+        // Only `setup_complete` and the first-launch migration write it.
+        assert!(check_settings_key(setup::COMPLETED_KEY).is_err());
+        assert!(check_settings_write("settings", setup::COMPLETED_KEY).is_err());
         assert!(check_settings_write("settings", memory_cmd::VIEW_UNLOCK_KEY).is_err());
         for key in BRAIN_INTERNAL_KEYS {
             assert!(check_settings_key(key).is_err(), "{key}");
@@ -1600,6 +1671,19 @@ mod tests {
     }
 
     #[test]
+    fn keys_and_permissions_from_settings_or_setup_only() {
+        for label in ["settings", "setup"] {
+            assert!(check_settings_or_setup_window(label).is_ok(), "{label}");
+        }
+        for label in ["orb", "bubble", "ask", "enroll", "memory", ""] {
+            assert!(check_settings_or_setup_window(label).is_err(), "{label}");
+        }
+        // The rest of the settings window's commands stay there.
+        assert!(check_settings_window("setup").is_err());
+        assert!(check_settings_write("setup", "models.roles").is_err());
+    }
+
+    #[test]
     fn denied_apps_set_only_from_settings_window() {
         assert!(check_denied_apps_window("settings").is_ok());
         for label in ["orb", "bubble", "ask", "main", ""] {
@@ -1699,6 +1783,8 @@ mod tests {
         let with = |base: &[&str], names: &[&str]| -> Vec<String> {
             let mut v: Vec<String> = base.iter().map(|s| s.to_string()).collect();
             v.extend(cmds(names));
+            // Every window reads the accessibility display preferences before its first paint.
+            v.extend(cmds(&["a11y_prefs"]));
             v
         };
         let expected: std::collections::HashMap<&str, Vec<String>> = [
@@ -1718,6 +1804,7 @@ mod tests {
                         "settings_set",
                         "orb_place",
                         "orb_position",
+                        "orb_watch",
                         "settings_open",
                         "panel_toggle",
                         "daily_badge",
@@ -1775,6 +1862,7 @@ mod tests {
                         "bubble_hide",
                         "screen_stop",
                         "screen_fill_answer",
+                        "settings_open",
                         "send_grant_answer",
                     ],
                 ),
@@ -1804,6 +1892,9 @@ mod tests {
                         "models_local_download",
                         "models_local_cancel",
                         "models_local_delete",
+                        "voice_pack_status",
+                        "voice_pack_download",
+                        "voice_pack_cancel",
                         "usage_summary",
                         "denied_apps_set",
                         "denied_apps_get",
@@ -1845,6 +1936,7 @@ mod tests {
                         "voice_status",
                         "voice_list_voices",
                         "voice_set_voice",
+                        "voice_set_earcons",
                         "voice_say",
                         "voice_retry_mic",
                         "voice_set_ptt_shortcut",
@@ -1856,6 +1948,7 @@ mod tests {
                         "memory_open",
                         "memory_stats",
                         "memory_lock_set",
+                        "setup_open",
                     ],
                 ),
             ),
@@ -1876,7 +1969,10 @@ mod tests {
                         "memory_graph",
                         "memory_stats",
                         "memory_screen_time",
+                        "memory_audit_list",
+                        "memory_audit_verify",
                         "memory_export",
+                        "settings_open",
                         "graph_open",
                         "memory_keepalive",
                     ],
@@ -1905,6 +2001,7 @@ mod tests {
                     ],
                 ),
             ),
+            ("setup", setup::capability_permissions()),
             (
                 "enroll",
                 with(
@@ -1932,9 +2029,9 @@ mod tests {
                 assert!(!p.contains("allow-emit"), "{}: {p}", path.display());
             }
             if perms.iter().any(|p| p.starts_with("allow-voice-enroll-")) {
-                assert_eq!(
-                    windows,
-                    [voice::ENROLL_WINDOW],
+                // The setup window enrolls only before setup is completed (`setup::check_enroll_window`).
+                assert!(
+                    windows == [voice::ENROLL_WINDOW] || windows == [agent::SETUP_LABEL],
                     "commandes d'enrôlement hors de sa fenêtre"
                 );
             }

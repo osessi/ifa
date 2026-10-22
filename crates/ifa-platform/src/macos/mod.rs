@@ -2,6 +2,7 @@
 //! l'agent ne lance qu'à la demande de l'utilisateur) ; le volume passe par les Standard
 //! Additions d'`osascript` lui-même.
 
+mod a11y;
 mod activity;
 mod apps;
 mod biometric;
@@ -13,6 +14,7 @@ pub mod request;
 mod signals;
 mod system;
 
+pub use a11y::MacA11y;
 pub use activity::MacActivity;
 pub use apps::{AppCatalog, InstalledApps};
 pub use biometric::MacBiometric;

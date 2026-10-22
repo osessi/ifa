@@ -8,6 +8,7 @@ use std::sync::atomic::{AtomicU32, Ordering};
 
 use serde::{Deserialize, Serialize};
 
+mod a11y;
 mod activity;
 pub mod calendar;
 pub mod folders;
@@ -18,6 +19,7 @@ mod unsupported;
 #[cfg(target_os = "macos")]
 pub mod macos;
 
+pub use a11y::{A11yPrefs, A11yPrefsSource, FakeA11y, WatchGuard};
 pub use activity::{
     ActivitySessionOut, ActivityTracker, FocusChange, SessionAggregator, TitleGate, TrackFilter,
     TrackerGuard, DEFAULT_NEVER_TITLE_PATTERNS,
@@ -36,7 +38,8 @@ pub use signals::{
     QuietSignals, Rect, SignalsGuard, SystemSignals, WindowBounds, DEFAULT_QUIET_APPS,
 };
 pub use unsupported::{
-    BasicHardware, UnsupportedActivity, UnsupportedBiometric, UnsupportedSignals, UnsupportedSystem,
+    BasicHardware, UnsupportedA11y, UnsupportedActivity, UnsupportedBiometric, UnsupportedSignals,
+    UnsupportedSystem,
 };
 
 /// Échec d'une opération du système. Les messages ne contiennent jamais de secret.
@@ -326,6 +329,14 @@ pub fn default_activity() -> Box<dyn ActivityTracker> {
     return Box::new(macos::MacActivity);
     #[cfg(not(target_os = "macos"))]
     return Box::new(UnsupportedActivity);
+}
+
+/// Accessibility display preferences of the current platform.
+pub fn default_a11y() -> Box<dyn A11yPrefsSource> {
+    #[cfg(target_os = "macos")]
+    return Box::new(macos::MacA11y);
+    #[cfg(not(target_os = "macos"))]
+    return Box::new(UnsupportedA11y);
 }
 
 /// Sonde matérielle de la plateforme courante.

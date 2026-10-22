@@ -55,7 +55,7 @@ describe('enrollment steps', () => {
   it('asks again closer to the mic, then ends gracefully, with the texts of fr.json', () => {
     expect(wakeTakeText(wake(run([take(0)]))).warn).toBeNull();
     expect(wakeTakeText(wake(run([take(0, true)]))).warn).toBe(t.wakeRetry);
-    expect(t.wakeRetry).toBe('Je vous entends mal dire mon nom : recommençons, un peu plus près du micro.');
+    expect(t.wakeRetry).toBe('Je vous entends mal dire mon nom\u202f: recommençons, un peu plus près du micro.');
     const misses = [0, 1, 2, 3, 4].flatMap((i) => [take(i, true), heard(i, false)]);
     expect(wakeTakeText(wake(run(misses))).outcome).toBe(t.wakeGiveUp);
   });
@@ -73,6 +73,17 @@ describe('enrollment steps', () => {
     expect(wake(run([take(0), { kind: 'level', level: 0.7 }])).level).toBe(0.7);
     const phrase = run([{ kind: 'phrase', index: 0, total: 1, text: 'x' }]);
     expect(run([{ kind: 'level', level: 0.7 }], phrase)).toBe(phrase);
+  });
+
+  it('remembers the outcome of the latest take for the live region', () => {
+    expect(wake(run([take(0)])).last).toBeNull();
+    const missed = wake(run([take(0), heard(0, false)]));
+    expect(missed.last).toBe('missed');
+    expect(wakeTakeText(missed).announce).toBe(t.wakeMissed);
+    const ok = wake(run([take(0), heard(0, false), take(1), heard(1, true)]));
+    expect(wakeTakeText(ok).announce).toBe(t.wakeHeardTake.replace('{n}', '1').replace('{total}', '5'));
+    // A new round starts without an outcome.
+    expect(wake(run([take(0, true)], ok)).last).toBeNull();
   });
 
   it('respects reduced motion: no segment animates', () => {

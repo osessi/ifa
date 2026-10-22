@@ -1,7 +1,7 @@
-import { useEffect, useLayoutEffect, useRef, useState } from 'react';
+import { useEffect, useLayoutEffect, useRef, useState, type CSSProperties } from 'react';
 import { invoke } from '@tauri-apps/api/core';
 import { getCurrentWebviewWindow } from '@tauri-apps/api/webviewWindow';
-import type { VoiceEvent } from '@ifa/protocol';
+import type { Risk, VoiceEvent } from '@ifa/protocol';
 import fr from '../i18n/fr.json';
 import { fmt } from '../i18n/format';
 import {
@@ -21,6 +21,20 @@ import {
 import { useAgentUi } from './useAgentUi';
 import { ScreenBubble, useInputBusy } from '../screen/ScreenBubble';
 import { previewFor } from '../screen/screenStore';
+import { Badge } from '../ui/Badge';
+import { Button } from '../ui/Button';
+import { Icon } from '../ui/Icon';
+import { PlainText } from '../ui/PlainText';
+import { ProgressRing } from '../ui/ProgressRing';
+import './bubble.css';
+
+/** The colour token of a confirm card's left rule, by risk. */
+export const RISK_RULE: Record<Risk, string> = {
+  read: '--line',
+  local_write: '--text-2',
+  external: '--accent',
+  irreversible: '--danger',
+};
 
 const providerLabel = (id: string): string => (fr.providers as Record<string, string>)[id] ?? id;
 
@@ -42,14 +56,18 @@ function useStreamText(turnId: string | null): boolean {
 
 function Countdown({ expiresAt }: { expiresAt: number }) {
   const [now, setNow] = useState(() => Date.now());
+  // The ring empties from the moment the card was shown.
+  const [total] = useState(() => Math.max(1, expiresAt - Date.now()));
   const left = Math.max(0, Math.ceil((expiresAt - now) / 1000));
   useEffect(() => {
     if (left === 0) return;
-    const timer = window.setInterval(() => setNow(Date.now()), 1000);
-    return () => window.clearInterval(timer);
-  }, [left === 0]);
+    // One tick per second, rescheduled after each render (no interval timer).
+    const timer = window.setTimeout(() => setNow(Date.now()), 1000);
+    return () => window.clearTimeout(timer);
+  }, [now, left === 0]);
   return (
     <span className="countdown" aria-live="off">
+      {left > 0 && <ProgressRing value={Math.max(0, expiresAt - now) / total} label={fr.bubble.confirm.timeLeft} size={14} />}
       {left > 0 ? fmt(fr.bubble.confirm.countdown, { seconds: left }) : fr.bubble.confirm.expired}
     </span>
   );
@@ -146,38 +164,55 @@ export function ConfirmBox({
   };
   const titleId = `confirm-${card.requestId}`;
   return (
-    <section ref={setEl} className="confirm" role="alertdialog" aria-labelledby={titleId} data-risk={card.risk} {...handlers}>
+    <section
+      ref={setEl}
+      className="confirm"
+      role="alertdialog"
+      aria-labelledby={titleId}
+      data-risk={card.risk}
+      style={{ '--risk': `var(${RISK_RULE[card.risk]})` } as CSSProperties}
+      {...handlers}
+    >
       <header className="confirm-head">
         <strong id={titleId}>{fr.bubble.confirm.title}</strong>
         <Countdown expiresAt={card.expiresAt} />
       </header>
-      <p className="confirm-summary">{card.summary}</p>
+      <p className="confirm-summary">
+        {/* What the owner approves: cleaned of bidi and invisible characters, never cut. */}
+        <PlainText value={card.summary} max={Infinity} />
+      </p>
       <SendDetails card={card} />
       {preview && <img className="confirm-preview" src={preview} alt={fr.bubble.confirm.previewAlt} />}
       <p className="confirm-meta">
-        {fmt(fr.bubble.confirm.risk, { risk: fr.risk[card.risk] })}
-        {card.untrusted && <span className="tag tag-warn">{fr.bubble.confirm.untrusted}</span>}
+        <span>{fmt(fr.bubble.confirm.risk, { risk: fr.risk[card.risk] })}</span>
+        {card.risk === 'irreversible' && (
+          <span className="confirm-touchid">
+            <Icon name="fingerprint" size={13} />
+            {fr.bubble.confirm.touchId}
+          </span>
+        )}
+        {card.untrusted && <Badge tone="warn">{fr.bubble.confirm.untrusted}</Badge>}
       </p>
       {tooFast && <p className="note note-error">{tooFast === 'input_busy' ? fr.bubble.confirm.inputBusy : fr.bubble.confirm.tooFast}</p>}
       <div className="actions">
-        <button type="button" className="btn" disabled={busy || expired || !armed} onClick={() => void answer(false)}>
+        <Button variant="secondary" size="small" disabled={busy || expired || !armed} onClick={() => void answer(false)}>
           {fr.bubble.confirm.refuse}
-        </button>
-        <button
-          type="button"
-          className="btn btn-primary"
+        </Button>
+        <Button
+          variant="primary"
+          size="small"
           disabled={!approveEnabled({ busy, expired, armed, inputBusy })}
           onKeyDown={blockEnter}
           onClick={() => void answer(true)}
         >
           {fr.bubble.confirm.approve}
-        </button>
+        </Button>
       </div>
     </section>
   );
 }
 
-/** Where a send happens, to whom, and what Ifa typed: each part in its own labelled element, as plain text. */
+/** Where a send happens, to whom, and what Ifa typed: each part in its own labelled element, through `PlainText` (never cut). */
 export function SendDetails({ card }: { card: ConfirmCard }) {
   const t = fr.bubble.confirm.send;
   if (!card.place && !card.typed) return null;
@@ -196,19 +231,19 @@ export function SendDetails({ card }: { card: ConfirmCard }) {
         {card.place && (
           <div>
             <dt>{t.app}</dt>
-            <dd>{card.place.app}</dd>
+            <dd><PlainText value={card.place.app} max={Infinity} /></dd>
           </div>
         )}
         {card.place?.title != null && (
           <div>
             <dt>{t.window}</dt>
-            <dd>{card.place.title}</dd>
+            <dd><PlainText value={card.place.title} max={Infinity} /></dd>
           </div>
         )}
         {card.recipients?.map((r, i) => (
           <div key={`r${i}`}>
             <dt>{t[r.field]}</dt>
-            <dd>{r.text}</dd>
+            <dd><PlainText value={r.text} max={Infinity} /></dd>
           </div>
         ))}
         {card.typed && !card.recipients && (
@@ -220,7 +255,7 @@ export function SendDetails({ card }: { card: ConfirmCard }) {
         {card.subject != null && (
           <div>
             <dt>{t.subject}</dt>
-            <dd>{card.subject}</dd>
+            <dd><PlainText value={card.subject} max={Infinity} /></dd>
           </div>
         )}
         {card.typed && (
@@ -228,7 +263,7 @@ export function SendDetails({ card }: { card: ConfirmCard }) {
             <dt>{t.message}</dt>
             {message ? (
               <dd>
-                <q>{message.text}</q>
+                <q><PlainText value={message.text} max={Infinity} multiline /></q>
                 {!message.complete && <span className="note"> {fmt(t.cut, { chars: String(message.chars) })}</span>}
               </dd>
             ) : (
@@ -240,7 +275,7 @@ export function SendDetails({ card }: { card: ConfirmCard }) {
           <div key={i}>
             <dt>{item.kind === 'pending' ? t.pending : t.typed}</dt>
             <dd>
-              <q>{item.text}</q>
+              <q><PlainText value={item.text} max={Infinity} multiline /></q>
               {!item.complete && <span className="note"> {fmt(t.cut, { chars: String(item.chars) })}</span>}
             </dd>
           </div>
@@ -259,9 +294,9 @@ function UndoButton({ ui, onResult }: { ui: AgentUiState; onResult: (callId: str
   if (!ui.undo) return null;
   const { callId } = ui.undo;
   return (
-    <button
-      type="button"
-      className="btn"
+    <Button
+      variant="secondary"
+      size="small"
       disabled={busy}
       onClick={async () => {
         setBusy(true);
@@ -271,7 +306,7 @@ function UndoButton({ ui, onResult }: { ui: AgentUiState; onResult: (callId: str
       }}
     >
       {fr.bubble.undo.button}
-    </button>
+    </Button>
   );
 }
 
@@ -359,24 +394,32 @@ export function Bubble() {
       <div className="bubble-content" ref={content}>
         <header className="bubble-head">
           {ui.route?.online ? (
-            <span className="tag tag-online">{fmt(fr.bubble.online, { provider: providerLabel(ui.route.provider) })}</span>
+            <Badge tone="accent">{fmt(fr.bubble.online, { provider: providerLabel(ui.route.provider) })}</Badge>
           ) : (
             <span />
           )}
           <span className="bubble-tools">
             {running && (
-              <button type="button" className="link" onClick={() => void invoke('agent_cancel', { turnId: ui.turnId }).catch(() => undefined)}>
+              <Button variant="plain" size="small" onClick={() => void invoke('agent_cancel', { turnId: ui.turnId }).catch(() => undefined)}>
                 {fr.bubble.stop}
-              </button>
+              </Button>
             )}
-            <button type="button" className="icon-btn" aria-label={fr.bubble.close} title={fr.bubble.close} onClick={close}>
-              {fr.bubble.closeGlyph}
-            </button>
+            <Button variant="plain" size="small" aria-label={fr.bubble.close} title={fr.bubble.close} onClick={close}>
+              <Icon name="x" size={14} />
+            </Button>
           </span>
         </header>
 
-        {ui.heard !== null && <p className="bubble-heard muted">{fmt(fr.bubble.heard, { text: ui.heard })}</p>}
-        {ui.unverified !== null && <p className="bubble-heard muted">{fmt(fr.bubble.unverified, { text: ui.unverified })}</p>}
+        {ui.heard !== null && (
+          <p className="bubble-heard muted">
+            <PlainText value={fmt(fr.bubble.heard, { text: ui.heard })} max={Infinity} />
+          </p>
+        )}
+        {ui.unverified !== null && (
+          <p className="bubble-heard muted">
+            <PlainText value={fmt(fr.bubble.unverified, { text: ui.unverified })} max={Infinity} />
+          </p>
+        )}
 
         <ScreenBubble screen={ui.screen} inputBusy={inputBusy} />
 
@@ -388,13 +431,19 @@ export function Bubble() {
         ))}
 
         {text ? (
-          <p className="bubble-text">{text}</p>
+          <p className="bubble-text">
+            <PlainText value={text} max={Infinity} multiline />
+          </p>
         ) : (
           (running || (ui.heard !== null && ui.turnId === null)) &&
           !ui.confirm && <p className="bubble-text muted">{fr.bubble.working}</p>
         )}
 
-        {ui.error && <p className="note note-error">{ui.error.message}</p>}
+        {ui.error && (
+          <p className="note note-error">
+            <PlainText value={ui.error.message} max={Infinity} />
+          </p>
+        )}
 
         {ui.confirmLost && <p className="note note-error">{fr.bubble.confirm.lost}</p>}
 

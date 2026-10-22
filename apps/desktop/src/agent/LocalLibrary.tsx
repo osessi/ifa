@@ -3,7 +3,9 @@ import { invoke } from '@tauri-apps/api/core';
 import { listen } from '@tauri-apps/api/event';
 import { localDownloadProgressSchema, type LocalDownloadProgress, type LocalLibraryEntry, type TierId } from '@ifa/protocol';
 import fr from '../i18n/fr.json';
+import { SettingsGroup } from '../ui/Group';
 import { fmt, formatBytes } from '../i18n/format';
+import { Button } from '../ui/Button';
 
 export interface LibraryInfo {
   tier: TierId;
@@ -94,8 +96,7 @@ export function LocalLibrary({ onChanged }: { onChanged: () => void }) {
   };
 
   return (
-    <section className="group">
-      <h3>{fr.prefs.library.title}</h3>
+    <SettingsGroup id="models.library" title={fr.prefs.library.title}>
       <p className="hint">
         {fr.prefs.library.hint}
         {lib?.freeBytes != null && <> {fmt(fr.prefs.library.free, { size: formatBytes(lib.freeBytes) })}</>}
@@ -113,6 +114,9 @@ export function LocalLibrary({ onChanged }: { onChanged: () => void }) {
                   {m.recommended && <span className="tag">{fr.prefs.library.recommended}</span>}
                   {!m.fits && <span className="tag tag-warn">{fr.prefs.library.tooBig}</span>}
                   {m.installed && <span className="tag tag-ok">{fr.prefs.library.installed}</span>}
+                  {m.installed && (
+                    <span className={m.verified ? 'tag tag-ok' : 'tag'}>{m.verified ? fr.prefs.library.verified : fr.prefs.library.computed}</span>
+                  )}
                 </span>
                 {m.download && <Progress p={m.download} />}
               </div>
@@ -122,9 +126,9 @@ export function LocalLibrary({ onChanged }: { onChanged: () => void }) {
                     {fr.prefs.library.cancel}
                   </button>
                 ) : m.installed ? (
-                  <button type="button" className="btn btn-danger" onClick={() => void act('models_local_delete', { id: m.id })}>
+                  <Button variant="destructive" onClick={() => void act('models_local_delete', { id: m.id })}>
                     {fr.prefs.library.delete}
-                  </button>
+                  </Button>
                 ) : (
                   <button type="button" className="btn" onClick={() => void act('models_local_download', { params: { id: m.id } })}>
                     {fr.prefs.library.download}
@@ -150,6 +154,6 @@ export function LocalLibrary({ onChanged }: { onChanged: () => void }) {
           {fr.prefs.library.addButton}
         </button>
       </form>
-    </section>
+    </SettingsGroup>
   );
 }

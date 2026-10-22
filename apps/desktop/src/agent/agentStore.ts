@@ -72,6 +72,8 @@ export interface AgentUiState {
   unverified: string | null;
   /** Screen session of the turn (machine control). */
   screen: ScreenUiState;
+  /** Tool call running now (the orb shows a memory lookup as a consultation). */
+  runningTool: { callId: string; tool: string } | null;
   /** La bulle peut se masquer (minuteur de 8 s, suspendu au survol). */
   hideArmed: boolean;
   dismissed: boolean;
@@ -110,6 +112,7 @@ const emptyTurn = {
   pendingHeard: null,
   unverified: null,
   screen: initialScreen,
+  runningTool: null,
   hideArmed: false,
   dismissed: false,
 } as const satisfies Omit<AgentUiState, 'brain'>;
@@ -251,12 +254,20 @@ export function reduceAgent(state: AgentUiState, input: AgentInput): AgentUiStat
     case 'warning':
       if (ev.code === 'suspicious_content') return { ...s, suspicious: true };
       return s.notices.includes(ev.code) ? s : { ...s, notices: [...s.notices, ev.code] };
-    case 'tool':
-      if (ev.status === 'ok' && ev.undoable) return { ...s, undo: { callId: ev.callId, tool: ev.tool }, undoResult: null };
-      return s;
+    case 'tool': {
+      const t =
+        ev.status === 'running'
+          ? { ...s, runningTool: { callId: ev.callId, tool: ev.tool } }
+          : s.runningTool?.callId === ev.callId
+            ? { ...s, runningTool: null }
+            : s;
+      if (ev.status === 'ok' && ev.undoable) return { ...t, undo: { callId: ev.callId, tool: ev.tool }, undoResult: null };
+      return t;
+    }
     case 'done':
       return {
         ...s,
+        runningTool: null,
         screen: endScreen(s.screen, ev.turnId),
         phase: 'done',
         text: ev.show ? ev.text : '',
@@ -265,9 +276,11 @@ export function reduceAgent(state: AgentUiState, input: AgentInput): AgentUiStat
       };
     case 'error':
       // Annulé (nouvelle demande, « Arrêter ») : rien à signaler.
-      if (ev.code === 'cancelled') return { ...s, screen: endScreen(s.screen, ev.turnId), phase: 'idle', confirm: null, hideArmed: true };
+      if (ev.code === 'cancelled')
+        return { ...s, runningTool: null, screen: endScreen(s.screen, ev.turnId), phase: 'idle', confirm: null, hideArmed: true };
       return {
         ...s,
+        runningTool: null,
         screen: endScreen(s.screen, ev.turnId),
         phase: 'error',
         confirm: null,

@@ -2,8 +2,9 @@ import { ENTITY_KINDS, type EntityKind, type EntityRecord, type EpisodeRecord, t
 import { useEffect, useState, type CSSProperties, type ReactNode } from 'react';
 import fr from '../../i18n/fr.json';
 import { fmt } from '../../i18n/format';
-import { ConfirmDelete } from '../../memory/ConfirmDelete';
 import { dateInputValue, factPatch, forgetConfirmText, formatMinutes, parseDateInput } from '../../memory/memoryLogic';
+import { Button } from '../../ui/Button';
+import { ConfirmDialog } from '../../ui/ConfirmDialog';
 import type { NavAction, NavContext, NavState } from '../nav';
 import type { GraphStore } from '../store';
 import { TEXT_MAX, displayText } from '../text';
@@ -354,9 +355,9 @@ function FactRow({ f, call, ask, onChanged, onFail }: { f: FactItem; call: Call;
           {r.pinned ? m.unpin : m.pin}
         </button>
         {target && (
-          <button type="button" className="gi-link gi-danger" onClick={() => ask(target, r.id)}>
+          <Button variant="destructive" size="small" onClick={() => ask(target, r.id)}>
             {m.delete}
-          </button>
+          </Button>
         )}
       </span>
     </li>
@@ -551,16 +552,19 @@ export function Inspector(p: InspectorProps) {
           {content}
           {deleteOf && !editing && (
             <div className="gi-actions gi-foot">
-              <button type="button" className="gi-btn gi-danger" onClick={() => setConfirm(deleteOf)}>
+              <Button variant="destructive" onClick={() => setConfirm(deleteOf)}>
                 {m.delete}
-              </button>
+              </Button>
             </div>
           )}
         </div>
       </aside>
       {confirm && (
-        <ConfirmDelete
-          text={forgetConfirmText(forgetCounts(confirm.target))}
+        <ConfirmDialog
+          title={m.confirm.title}
+          body={forgetConfirmText(forgetCounts(confirm.target))}
+          confirmLabel={m.confirm.delete}
+          destructive
           onCancel={() => setConfirm(null)}
           onConfirm={async () => {
             try {

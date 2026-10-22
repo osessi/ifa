@@ -3,6 +3,7 @@
 
 mod aec;
 pub mod calibration;
+mod earcon;
 pub mod engine;
 mod error;
 mod gate;
@@ -21,6 +22,7 @@ pub mod wake_verifier;
 
 pub use aec::{reference_start, EchoCanceller, AEC_REF_LEAD, AEC_TAIL_MS};
 pub use calibration::{calibrate, CalibrationError, CalibrationInput, Thresholds, VoiceProfile};
+pub use earcon::{earcon, Earcon, EARCON_MS, EARCON_PEAK};
 pub use engine::{
     DisabledReason, EngineCfg, EngineDeps, FrameHook, ListenCheck, Playback, Playing, Reference,
     Spoken, VoiceEngine, VoiceEvent, VoiceState,
@@ -29,7 +31,8 @@ pub use error::VoiceError;
 pub use gate::EnergyGate;
 pub use ifa_taps::RawRing;
 pub use models::{
-    pinned_sha256, sha256_file, verify_pinned, verify_sha256, ModelPaths, WakeModel, WhisperSize,
+    pinned_sha256, sha256_file, verified_whispers, verify_pinned, verify_pinned_file,
+    verify_sha256, ModelPaths, WakeModel, WhisperSize,
 };
 pub use onnx::{init_onnx, session};
 pub use resample::Resampler;

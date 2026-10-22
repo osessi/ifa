@@ -1,0 +1,244 @@
+/* Design tokens: the only place where colours, type, spacing, radii, shadows and durations are
+   defined (a guard test refuses raw colours elsewhere; the always-dark graph keeps its own
+   palette). Light is the base; dark follows the system unless `data-theme` forces a theme.
+   Every dark block exists twice (system dark, forced dark) and a test checks they match. */
+
+:root {
+  color-scheme: light dark;
+
+  /* Colours */
+  --bg: #F5F5F7;
+  --surface: #FFFFFF;
+  --surface-2: #EDEDF0;
+  --line: rgba(0, 0, 0, 0.10);
+  --text: #1D1D1F;
+  --text-2: #6E6E73;
+  --text-3: #8E8E93;
+  --accent: #3D44C9;
+  --accent-fg: #3D44C9;
+  --on-accent: #FFFFFF;
+  --accent-soft: color-mix(in srgb, var(--accent) 45%, #FFFFFF);
+  --brass: #B8893A;
+  --danger: #C4261D;
+  --warn: #9A5B00;
+  --ok: #1F7A35;
+  /* Overlays drawn on top of a surface (hover, pressed, chips). */
+  --fill: rgba(0, 0, 0, 0.05);
+  --fill-strong: rgba(0, 0, 0, 0.09);
+  --warn-fill: rgba(255, 170, 0, 0.16);
+  --scrim: rgba(0, 0, 0, 0.25);
+  /* Switch knob: white in both themes, as on macOS. */
+  --knob: #FFFFFF;
+  /* Translucent surfaces over the native window effects (ask, bubble, settings). */
+  --glass: rgba(255, 255, 255, 0.72);
+  --glass-field: rgba(255, 255, 255, 0.9);
+  /* The keyboard focus ring: an outline, so no component shadow can hide it (base.css). */
+  --focus-ring-color: color-mix(in srgb, var(--accent) 50%, transparent);
+  --focus-ring: 0 0 0 3px var(--focus-ring-color);
+
+  /* Type */
+  --font-ui: -apple-system, BlinkMacSystemFont, "Segoe UI Variable Text", "Segoe UI", system-ui, sans-serif;
+  --font-rounded: ui-rounded, "SF Pro Rounded", var(--font-ui);
+  --font-mono: ui-monospace, "SF Mono", Menlo, monospace;
+  --text-caption: 400 11px/14px var(--font-ui);
+  --text-footnote: 400 12px/16px var(--font-ui);
+  --text-body: 400 13px/18px var(--font-ui);
+  --text-headline: 600 13px/18px var(--font-ui);
+  --text-title3: 600 15px/20px var(--font-ui);
+  --text-title2: 600 17px/22px var(--font-ui);
+  --text-title1: 700 22px/28px var(--font-ui);
+  --text-display: 700 28px/34px var(--font-rounded);
+  --size-caption: 11px;
+  --size-footnote: 12px;
+  --size-body: 13px;
+  --size-title3: 15px;
+  --size-title2: 17px;
+  --size-title1: 22px;
+  --size-display: 28px;
+
+  /* Spacing (4-pt grid) */
+  --space-1: 4px;
+  --space-2: 8px;
+  --space-3: 12px;
+  --space-4: 16px;
+  --space-5: 20px;
+  --space-6: 24px;
+  --space-8: 32px;
+  --space-10: 40px;
+
+  /* Shapes */
+  --radius-s: 6px;
+  --radius-m: 10px;
+  --radius-l: 14px;
+  --radius-xl: 20px;
+  --control-h: 28px;
+  --control-h-small: 22px;
+  --hairline: 0.5px;
+  --shadow-1: 0 0.5px 1px rgba(0, 0, 0, 0.12);
+  --shadow-2: 0 8px 24px rgba(0, 0, 0, 0.18);
+
+  /* Motion */
+  --dur-instant: 100ms;
+  --dur-fast: 160ms;
+  --dur-base: 240ms;
+  --dur-slow: 400ms;
+  --dur-orb: 600ms;
+  --ease-standard: cubic-bezier(.2, 0, 0, 1);
+  --ease-emphasized: cubic-bezier(.3, 0, 0, 1.15);
+}
+
+@media (prefers-color-scheme: dark) {
+  :root:not([data-theme="light"]) {
+    --bg: #1C1C1E;
+    --surface: #2C2C2E;
+    --surface-2: #3A3A3C;
+    --line: rgba(255, 255, 255, 0.12);
+    --text: #F5F5F7;
+    --text-2: #A1A1A6;
+    --text-3: #8E8E93;
+    --accent: #5057E0;
+    --accent-fg: #9CA1FF;
+    --on-accent: #FFFFFF;
+    --brass: #D4A757;
+    --danger: #FF6B61;
+    --warn: #F0B44C;
+    --ok: #5FD27A;
+    --fill: rgba(255, 255, 255, 0.07);
+    --fill-strong: rgba(255, 255, 255, 0.13);
+    --warn-fill: rgba(240, 180, 76, 0.16);
+    --glass: rgba(30, 30, 32, 0.62);
+    --glass-field: rgba(0, 0, 0, 0.25);
+  }
+}
+
+:root[data-theme="light"] {
+  color-scheme: light;
+}
+
+:root[data-theme="dark"] {
+  color-scheme: dark;
+  --bg: #1C1C1E;
+  --surface: #2C2C2E;
+  --surface-2: #3A3A3C;
+  --line: rgba(255, 255, 255, 0.12);
+  --text: #F5F5F7;
+  --text-2: #A1A1A6;
+  --text-3: #8E8E93;
+  --accent: #5057E0;
+  --accent-fg: #9CA1FF;
+  --on-accent: #FFFFFF;
+  --brass: #D4A757;
+  --danger: #FF6B61;
+  --warn: #F0B44C;
+  --ok: #5FD27A;
+  --fill: rgba(255, 255, 255, 0.07);
+  --fill-strong: rgba(255, 255, 255, 0.13);
+  --warn-fill: rgba(240, 180, 76, 0.16);
+  --glass: rgba(30, 30, 32, 0.62);
+  --glass-field: rgba(0, 0, 0, 0.25);
+}
+
+/* « Augmenter le contraste » */
+:root[data-contrast="more"] {
+  --text-2: #48484A;
+  --line: rgba(0, 0, 0, 0.20);
+  --focus-ring-color: var(--accent-fg);
+}
+
+@media (prefers-color-scheme: dark) {
+  :root[data-contrast="more"]:not([data-theme="light"]) {
+    --text-2: #C7C7CC;
+    --line: rgba(255, 255, 255, 0.24);
+    --focus-ring-color: var(--accent-fg);
+  }
+}
+
+:root[data-theme="dark"][data-contrast="more"] {
+  --text-2: #C7C7CC;
+  --line: rgba(255, 255, 255, 0.24);
+  --focus-ring-color: var(--accent-fg);
+}
+
+/* Accent options (setting `ui.accent`); indigo ink is the default above. Brass needs dark text
+   on filled controls. */
+:root[data-accent="brass"] {
+  --accent: #B8893A;
+  --accent-fg: #7A5A1E;
+  --on-accent: #1D1D1F;
+}
+
+:root[data-accent="laterite"] {
+  --accent: #A3402A;
+  --accent-fg: #A3402A;
+  --on-accent: #FFFFFF;
+}
+
+/* Follows the macOS accent colour (WebKit system colour; no contrast check possible). */
+:root[data-accent="system"] {
+  --accent: -apple-system-control-accent;
+  --accent-fg: -apple-system-control-accent;
+  --on-accent: #FFFFFF;
+}
+
+@media (prefers-color-scheme: dark) {
+  :root[data-accent="brass"]:not([data-theme="light"]) {
+    --accent: #D4A757;
+    --accent-fg: #D4A757;
+    --on-accent: #1D1D1F;
+  }
+
+  :root[data-accent="laterite"]:not([data-theme="light"]) {
+    --accent: #B5472C;
+    --accent-fg: #E8866A;
+    --on-accent: #FFFFFF;
+  }
+
+  :root[data-accent="system"]:not([data-theme="light"]) {
+    --accent: -apple-system-control-accent;
+    --accent-fg: -apple-system-control-accent;
+    --on-accent: #FFFFFF;
+  }
+}
+
+:root[data-theme="dark"][data-accent="brass"] {
+  --accent: #D4A757;
+  --accent-fg: #D4A757;
+  --on-accent: #1D1D1F;
+}
+
+:root[data-theme="dark"][data-accent="laterite"] {
+  --accent: #B5472C;
+  --accent-fg: #E8866A;
+  --on-accent: #FFFFFF;
+}
+
+:root[data-theme="dark"][data-accent="system"] {
+  --accent: -apple-system-control-accent;
+  --accent-fg: -apple-system-control-accent;
+  --on-accent: #FFFFFF;
+}
+
+/* « Réduire la transparence »: the core also removes the native window effects. */
+:root[data-reduce-transparency] {
+  --glass: var(--bg);
+  --glass-field: var(--surface);
+}
+
+/* « Réduire les animations » */
+@media (prefers-reduced-motion: reduce) {
+  :root {
+    --dur-instant: 0ms;
+    --dur-fast: 0ms;
+    --dur-base: 0ms;
+    --dur-slow: 0ms;
+    --dur-orb: 0ms;
+  }
+}
+
+:root[data-reduce-motion] {
+  --dur-instant: 0ms;
+  --dur-fast: 0ms;
+  --dur-base: 0ms;
+  --dur-slow: 0ms;
+  --dur-orb: 0ms;
+}

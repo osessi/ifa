@@ -4,6 +4,11 @@ import { getCurrentWindow } from '@tauri-apps/api/window';
 import type { Automation, DailyEvent, DndState, PanelSnapshot, Recap, RecapEntry, Reminder } from '@ifa/protocol';
 import fr from '../i18n/fr.json';
 import { fmt } from '../i18n/format';
+import { Badge } from '../ui/Badge';
+import { Button } from '../ui/Button';
+import { Icon } from '../ui/Icon';
+import { PlainText } from '../ui/PlainText';
+import { displayText } from '../graph/text';
 import {
   INITIAL_DAILY,
   automationActArgs,
@@ -17,6 +22,7 @@ import {
 } from './dailyStore';
 import { SnoozeChoices, formatTime } from './Alerts';
 import { useDailyEvents } from './useDailyEvents';
+import './daily.css';
 
 const day = new Intl.DateTimeFormat('fr-FR', { day: 'numeric', month: 'short' });
 const dayTime = new Intl.DateTimeFormat('fr-FR', { weekday: 'short', day: 'numeric', month: 'short', hour: '2-digit', minute: '2-digit' });
@@ -87,11 +93,13 @@ function ReminderRow({ r, run }: { r: Reminder; run: (id: string, action: string
   return (
     <li className="daily-row" data-ringing={ringing}>
       <div className="daily-row-main">
-        <span className="daily-title">{r.title}</span>
+        <span className="daily-title">
+          <PlainText value={r.title} />
+        </span>
         <span className="muted">
           {dayTime.format(r.dueAt)}
-          {(r.late || r.state === 'missed') && <span className="tag tag-warn">{fr.daily.panel.late}</span>}
-          {ringing && <span className="tag tag-ring">{fr.daily.panel.ringing}</span>}
+          {(r.late || r.state === 'missed') && <Badge tone="warn">{fr.daily.panel.late}</Badge>}
+          {ringing && <Badge tone="accent">{fr.daily.panel.ringing}</Badge>}
         </span>
       </div>
       {snoozing ? (
@@ -104,15 +112,15 @@ function ReminderRow({ r, run }: { r: Reminder; run: (id: string, action: string
         />
       ) : (
         <div className="daily-actions">
-          <button type="button" className="btn" onClick={() => run(r.id, 'done')}>
+          <Button variant="secondary" size="small" onClick={() => run(r.id, 'done')}>
             {fr.daily.panel.done}
-          </button>
-          <button type="button" className="btn" onClick={() => setSnoozing(true)}>
+          </Button>
+          <Button variant="secondary" size="small" onClick={() => setSnoozing(true)}>
             {fr.daily.panel.later}
-          </button>
-          <button type="button" className="btn btn-danger" onClick={() => run(r.id, 'cancel')}>
+          </Button>
+          <Button variant="destructive" onClick={() => run(r.id, 'cancel')}>
             {fr.daily.panel.remove}
-          </button>
+          </Button>
         </div>
       )}
     </li>
@@ -133,10 +141,12 @@ function AutomationRowView({ a, run }: { a: Automation; run: (action: Automation
   return (
     <li className="daily-row">
       <div className="daily-row-main">
-        <span className="daily-title">{a.title}</span>
+        <span className="daily-title">
+          <PlainText value={a.title} />
+        </span>
         <span className="muted">
           {row.when}
-          {a.state === 'paused' && <span className="tag tag-warn">{row.state}</span>}
+          {a.state === 'paused' && <Badge tone="warn">{row.state}</Badge>}
         </span>
       </div>
       {row.last && <p className="hint">{row.last}</p>}
@@ -144,27 +154,30 @@ function AutomationRowView({ a, run }: { a: Automation; run: (action: Automation
       {confirming ? (
         <div className="daily-actions" role="group" aria-label={fr.daily.panel.automations.confirmDelete}>
           <span className="hint">{fr.daily.panel.automations.confirmDelete}</span>
-          <button type="button" className="btn btn-danger" onClick={() => {
+          <Button
+            variant="destructive"
+            onClick={() => {
               setConfirming(false);
               run('delete');
-            }}>
+            }}
+          >
             {fr.daily.panel.automations.confirmDeleteYes}
-          </button>
-          <button type="button" className="link" onClick={() => setConfirming(false)}>
+          </Button>
+          <Button variant="plain" size="small" onClick={() => setConfirming(false)}>
             {fr.daily.panel.cancel}
-          </button>
+          </Button>
         </div>
       ) : (
         <div className="daily-actions">
           {row.actions.map((action) =>
             action === 'delete' ? (
-              <button key={action} type="button" className="btn btn-danger" onClick={() => setConfirming(true)}>
+              <Button key={action} variant="destructive" onClick={() => setConfirming(true)}>
                 {fr.daily.panel.automations.delete}
-              </button>
+              </Button>
             ) : (
-              <button key={action} type="button" className="btn" onClick={() => run(action)}>
+              <Button variant="secondary" size="small" key={action} onClick={() => run(action)}>
                 {AUTOMATION_LABELS[action]}
-              </button>
+              </Button>
             ),
           )}
         </div>
@@ -189,7 +202,7 @@ function NewReminder({ onAdd }: { onAdd: (title: string, at: number) => Promise<
     <form className="daily-add" onSubmit={(e) => void submit(e)}>
       <input value={title} maxLength={200} placeholder={fr.daily.panel.newReminder} aria-label={fr.daily.panel.newReminder} onChange={(e) => setTitle(e.target.value)} />
       <input type="datetime-local" value={when} aria-label={fr.daily.panel.newReminderAt} onChange={(e) => setWhen(e.target.value)} />
-      <button type="submit" className="btn">
+      <button type="submit" className="ui-btn" data-variant="secondary" data-size="small">
         {fr.daily.panel.add}
       </button>
     </form>
@@ -213,7 +226,7 @@ function NewTask({ onAdd }: { onAdd: (title: string, dueAt: number | undefined) 
     <form className="daily-add" onSubmit={(e) => void submit(e)}>
       <input value={title} maxLength={200} placeholder={fr.daily.panel.newTask} aria-label={fr.daily.panel.newTask} onChange={(e) => setTitle(e.target.value)} />
       <input type="date" value={due} aria-label={fr.daily.panel.taskDue} onChange={(e) => setDue(e.target.value)} />
-      <button type="submit" className="btn">
+      <button type="submit" className="ui-btn" data-variant="secondary" data-size="small">
         {fr.daily.panel.add}
       </button>
     </form>
@@ -231,40 +244,51 @@ function RecapEntryRow({ entry, onMute }: { entry: RecapEntry; onMute: (mute: Mu
   return (
     <li className="daily-row">
       <div className="daily-row-main">
-        <span className="daily-title">{entry.title}</span>
+        <span className="daily-title">
+          <PlainText value={entry.title} />
+        </span>
         <span className="muted">
-          {entry.from && `${entry.from} · `}
+          {entry.from && (
+            <>
+              <PlainText value={entry.from} max={80} />
+              {' · '}
+            </>
+          )}
           {formatTime(entry.at)}
         </span>
       </div>
-      {entry.detail && <p className="daily-detail">{entry.detail}</p>}
+      {entry.detail && (
+        <p className="daily-detail">
+          <PlainText value={entry.detail} max={600} />
+        </p>
+      )}
       {muted ? (
         <p className="hint">{fr.daily.panel.muteDone}</p>
       ) : choosing ? (
         // The owner picks how broad the rule is: this second click is the confirmation.
         <div className="daily-actions" role="group" aria-label={fr.daily.panel.mute}>
           {choices.includes('sender') && entry.from && (
-            <button type="button" className="btn" onClick={() => void pick('sender')}>
+            <Button variant="secondary" size="small" onClick={() => void pick('sender')}>
               {fmt(fr.daily.panel.muteSender, { sender: entry.from })}
-            </button>
+            </Button>
           )}
           {choices.includes('category') && (
-            <button type="button" className="btn" onClick={() => void pick('category')}>
+            <Button variant="secondary" size="small" onClick={() => void pick('category')}>
               {fmt(fr.daily.panel.muteCategory, { category: label(fr.daily.categories, entry.category) })}
-            </button>
+            </Button>
           )}
-          <button type="button" className="btn" onClick={() => void pick('source')}>
+          <Button variant="secondary" size="small" onClick={() => void pick('source')}>
             {fmt(fr.daily.panel.muteSource, { source: sourceLabel(entry.sourceId) })}
-          </button>
-          <button type="button" className="link" onClick={() => setChoosing(false)}>
+          </Button>
+          <Button variant="plain" size="small" onClick={() => setChoosing(false)}>
             {fr.daily.panel.cancel}
-          </button>
+          </Button>
         </div>
       ) : (
         choices.length > 0 && (
-          <button type="button" className="link" onClick={() => setChoosing(true)}>
+          <Button variant="plain" size="small" onClick={() => setChoosing(true)}>
             {fr.daily.panel.mute}
-          </button>
+          </Button>
         )
       )}
     </li>
@@ -376,15 +400,15 @@ export function Panel() {
   const close = () => void invoke('panel_toggle', { show: false }).catch(() => undefined);
 
   return (
-    <div className="panel">
-      <header className="panel-head">
+    <div className="daily-panel">
+      <header className="daily-panel-head">
         <h2>{fr.daily.panel.title}</h2>
         <DndControl dnd={daily.dnd} onSet={(until) => void cmd('dnd_set', { until })} />
-        <button type="button" className="icon-btn" aria-label={fr.daily.panel.close} onClick={close}>
-          ×
-        </button>
+        <Button variant="plain" size="small" aria-label={fr.daily.panel.close} onClick={close}>
+          <Icon name="x" size={14} />
+        </Button>
       </header>
-      <main className="panel-body">
+      <main className="daily-panel-body">
         {failed && <p className="note note-error">{fr.daily.panel.failed}</p>}
 
         <Section title={fr.daily.panel.reminders}>
@@ -398,9 +422,9 @@ export function Panel() {
             </ul>
           )}
           {!expanded && snap && snap.reminders.length > 0 && (
-            <button type="button" className="link" onClick={() => setExpanded(true)}>
+            <Button variant="plain" size="small" onClick={() => setExpanded(true)}>
               {fr.daily.panel.showAll}
-            </button>
+            </Button>
           )}
           <NewReminder onAdd={async (title, at) => (await cmd('reminder_create', { title, at })) !== undefined} />
         </Section>
@@ -411,12 +435,14 @@ export function Panel() {
               <li key={t.id} className="daily-row daily-task">
                 <label className="check">
                   <input type="checkbox" checked={t.status === 'done'} onChange={(e) => void cmd('task_update', { id: t.id, patch: { status: e.target.checked ? 'done' : 'open' } })} />
-                  <span className="daily-title">{t.title}</span>
+                  <span className="daily-title">
+                    <PlainText value={t.title} />
+                  </span>
                 </label>
                 {t.dueAt !== null && <span className="muted">{fmt(fr.daily.panel.dueOn, { date: day.format(t.dueAt) })}</span>}
-                <button type="button" className="icon-btn" aria-label={`${fr.daily.panel.remove} : ${t.title}`} onClick={() => void cmd('task_remove', { id: t.id })}>
-                  ×
-                </button>
+                <Button variant="destructive" size="small" aria-label={fmt(fr.daily.panel.removeTask, { title: displayText(t.title, 200) })} onClick={() => void cmd('task_remove', { id: t.id })}>
+                  <Icon name="x" size={14} />
+                </Button>
               </li>
             ))}
           </ul>
@@ -442,7 +468,9 @@ export function Panel() {
             <ul className="daily-list">
               {snap!.jobs.map((j) => (
                 <li key={j.id} className="daily-row daily-row-main">
-                  <span className="daily-title">{j.label}</span>
+                  <span className="daily-title">
+                    <PlainText value={j.label} max={120} />
+                  </span>
                   <span className="muted">{fmt(fr.daily.panel.since, { time: formatTime(j.startedAt) })}</span>
                 </li>
               ))}
@@ -457,10 +485,12 @@ export function Panel() {
             <ul className="daily-list">
               {snap!.actions.map((a, i) => (
                 <li key={`${a.at}-${i}`} className="daily-row daily-row-main">
-                  <span className="daily-title">{a.summary}</span>
+                  <span className="daily-title">
+                    <PlainText value={a.summary} />
+                  </span>
                   <span className="muted">
                     {formatTime(a.at)}
-                    {a.status !== 'ok' && <span className="tag tag-warn">{fr.daily.panel.status[a.status]}</span>}
+                    {a.status !== 'ok' && <Badge tone="warn">{fr.daily.panel.status[a.status]}</Badge>}
                   </span>
                 </li>
               ))}

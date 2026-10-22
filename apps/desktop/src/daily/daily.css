@@ -1,0 +1,214 @@
+/* Daily panel and alert cards (step 6), both on the popover look: opaque `--surface` cards and
+   grouped lists. Every value is a token. */
+
+.daily-panel {
+  display: flex;
+  flex-direction: column;
+  height: 100%;
+  border-radius: var(--radius-l);
+  background: var(--glass);
+}
+
+.daily-panel-head {
+  flex: none;
+  display: flex;
+  align-items: flex-start;
+  gap: var(--space-2);
+  padding: var(--space-3) var(--space-2) var(--space-2) var(--space-4);
+}
+
+.daily-panel-head h2 {
+  flex: 1;
+  margin: 0;
+  font: var(--text-title3);
+}
+
+.dnd select {
+  max-width: 150px;
+}
+
+.dnd .hint {
+  max-width: 150px;
+}
+
+.daily-panel-body {
+  flex: 1;
+  overflow-y: auto;
+  padding: 0 var(--space-3) var(--space-4);
+}
+
+.daily-panel-body > .note {
+  margin: 0 0 var(--space-2);
+}
+
+.daily-section h3 {
+  margin: var(--space-4) var(--space-1) var(--space-2);
+  color: var(--text-2);
+  font: var(--text-headline);
+}
+
+.daily-section > .hint,
+.daily-section > .ui-btn {
+  margin: var(--space-1) var(--space-1) 0;
+}
+
+.daily-group h4 {
+  margin: var(--space-3) var(--space-1) var(--space-1);
+  font: var(--text-footnote);
+  font-weight: 600;
+}
+
+/* Grouped rows, as SettingsGroup. */
+.daily-list {
+  margin: 0;
+  padding: 0;
+  list-style: none;
+  border: var(--hairline) solid var(--line);
+  border-radius: var(--radius-m);
+  background: var(--surface);
+  overflow: hidden;
+}
+
+.daily-list:empty {
+  display: none;
+}
+
+.daily-row {
+  padding: var(--space-2) var(--space-3);
+}
+
+.daily-row + .daily-row {
+  border-top: var(--hairline) solid var(--line);
+}
+
+.daily-row-main {
+  display: flex;
+  justify-content: space-between;
+  gap: var(--space-2);
+}
+
+.daily-row-main .muted {
+  display: inline-flex;
+  flex: none;
+  align-items: center;
+  gap: var(--space-1);
+  font: var(--text-footnote);
+}
+
+/* A ringing reminder: the accent rule, as the alert card. */
+.daily-row[data-ringing='true'] {
+  box-shadow: inset 3px 0 0 var(--accent);
+}
+
+.daily-row[data-ringing='true'] .daily-title {
+  font-weight: 600;
+}
+
+.daily-title {
+  min-width: 0;
+  overflow-wrap: anywhere;
+}
+
+.daily-task {
+  display: flex;
+  align-items: center;
+  gap: var(--space-2);
+}
+
+.daily-task .check {
+  flex: 1;
+  margin: 0;
+}
+
+.daily-detail {
+  margin: 2px 0 0;
+  color: var(--text-2);
+  font: var(--text-footnote);
+  overflow-wrap: anywhere;
+}
+
+.daily-row .hint {
+  margin: 2px 0 0;
+}
+
+.daily-actions {
+  display: flex;
+  flex-wrap: wrap;
+  align-items: center;
+  gap: var(--space-1);
+  margin-top: var(--space-2);
+}
+
+.daily-add {
+  display: flex;
+  gap: var(--space-1);
+  margin: var(--space-2) var(--space-1) 0;
+}
+
+.daily-add input {
+  min-width: 0;
+  height: var(--control-h-small);
+  padding: 0 var(--space-2);
+  border: var(--hairline) solid var(--line);
+  border-radius: var(--radius-s);
+  background: var(--glass-field);
+  font: var(--text-footnote);
+}
+
+.daily-add input:first-child {
+  flex: 1;
+}
+
+/* Alert cards: opaque, never blurred (the alerts window has no native effect). */
+.alerts {
+  display: flex;
+  flex-direction: column;
+  gap: var(--space-2);
+}
+
+.alert-card {
+  --rule: transparent;
+  padding: var(--space-2) var(--space-3) var(--space-2) calc(var(--space-3) + 3px);
+  border: var(--hairline) solid var(--line);
+  border-radius: var(--radius-l);
+  background: var(--surface);
+  box-shadow: inset 3px 0 0 var(--rule), var(--shadow-1);
+}
+
+.alert-card[data-type='reminder'],
+.alert-card[data-type='prealert'],
+.alert-card[data-type='followup'] {
+  --rule: var(--accent);
+}
+
+.alert-card[data-late='true'] {
+  --rule: var(--warn);
+}
+
+.alert-head {
+  display: flex;
+  align-items: center;
+  gap: var(--space-1);
+  color: var(--text-2);
+  font: var(--text-caption);
+}
+
+.alert-time {
+  margin-left: auto;
+  font-variant-numeric: tabular-nums;
+}
+
+.alert-title {
+  margin: 2px 0 0;
+  font: var(--text-headline);
+  overflow-wrap: anywhere;
+}
+
+.alert-body {
+  margin: 2px 0 0;
+  overflow-wrap: anywhere;
+}
+
+.alert-card .daily-actions {
+  justify-content: flex-end;
+}

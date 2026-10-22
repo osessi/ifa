@@ -3,8 +3,11 @@ import { invoke } from '@tauri-apps/api/core';
 import { listen } from '@tauri-apps/api/event';
 import { TIER_IDS, modelsStatusSchema, type BrainStatus, type ModelsStatus, type PresetId } from '@ifa/protocol';
 import fr from '../i18n/fr.json';
+import { SettingsGroup } from '../ui/Group';
 import { fmt, formatUsd } from '../i18n/format';
+import { Button } from '../ui/Button';
 import { LocalLibrary, type LibraryInfo } from './LocalLibrary';
+import { PresetPicker } from './PresetPicker';
 import {
   CLOUD_ROLES,
   OTHER_MODEL_PROVIDERS,
@@ -34,7 +37,6 @@ import {
 
 /** Paliers proposés (CUDA et Vulkan réservés à l'étape 11). */
 const CHOOSABLE_TIERS = TIER_IDS.filter((t) => !t.startsWith('cuda') && !t.startsWith('vulkan'));
-const PROFILES = ['auto', 'reactive', 'ultralight'] as const;
 const OTHER = '__other__';
 
 interface CustomProvider {
@@ -59,7 +61,6 @@ interface State {
   localModel: string | null;
   localEnabled: boolean;
   tierOverride: string | null;
-  profile: string;
   installed: { id: string; label: string }[];
 }
 
@@ -68,7 +69,7 @@ const getSetting = (key: string) => invoke<unknown>('settings_get', { key });
 const setSetting = (key: string, value: unknown) => invoke('settings_set', { key, value });
 
 async function load(): Promise<State> {
-  const [catalog, status, roles, preset, custom, keys, cps, cpKeys, ollama, dashscope, text, voice, cap, usage, localModel, localEnabled, tier, profile, library] =
+  const [catalog, status, roles, preset, custom, keys, cps, cpKeys, ollama, dashscope, text, voice, cap, usage, localModel, localEnabled, tier, library] =
     await Promise.allSettled([
       invoke<unknown>('models_catalog'),
       invoke<unknown>('models_status'),
@@ -87,7 +88,6 @@ async function load(): Promise<State> {
       getSetting('models.local.model'),
       getSetting('models.local.enabled'),
       getSetting('models.local.tier_override'),
-      getSetting('resources.profile'),
       invoke<LibraryInfo>('models_local_library'),
     ]);
   // Sans catalogue ni rôles, le cerveau n'est pas prêt : rien à montrer.
@@ -113,13 +113,23 @@ async function load(): Promise<State> {
     localModel: typeof value(localModel, null) === 'string' ? (value(localModel, null) as string) : null,
     localEnabled: value(localEnabled, null) !== false,
     tierOverride: typeof value(tier, null) === 'string' ? (value(tier, null) as string) : null,
-    profile: typeof value(profile, null) === 'string' ? (value(profile, null) as string) : 'auto',
     installed: lib ? lib.models.filter((m) => m.installed).map((m) => ({ id: m.id, label: m.label })) : [],
   };
 }
 
-/** Champ de clé : la valeur reste dans le champ (jamais dans l'état React) et part au cœur. */
-function KeyInput({ field, present, onSaved }: { field: KeyField; present: boolean; onSaved: () => void }) {
+/** Key field: the value stays in the input (never in React state) and goes to the core.
+ * `removable: false` hides « Retirer » (the setup window cannot delete keys). */
+export function KeyInput({
+  field,
+  present,
+  onSaved,
+  removable = true,
+}: {
+  field: KeyField;
+  present: boolean;
+  onSaved: () => void;
+  removable?: boolean;
+}) {
   const input = useRef<HTMLInputElement>(null);
   const [error, setError] = useState(false);
   const name = field.kind === 'builtin' ? providerLabel(field.provider) : field.slug;
@@ -168,10 +178,10 @@ function KeyInput({ field, present, onSaved }: { field: KeyField; present: boole
       <button type="submit" className="btn">
         {fr.prefs.save}
       </button>
-      {present && (
-        <button type="button" className="btn btn-danger" onClick={() => void remove()} title={fr.prefs.keys.delete}>
+      {present && removable && (
+        <Button variant="destructive" onClick={() => void remove()} title={fr.prefs.keys.delete}>
           {fr.prefs.remove}
-        </button>
+        </Button>
       )}
       {error && <span className="note-error">{fr.prefs.saveFailed}</span>}
     </form>
@@ -445,27 +455,17 @@ export function ModelSettings() {
         </p>
       )}
 
-      <section className="group">
-        <h3>{fr.prefs.preset.title}</h3>
-        <div className="presets" role="radiogroup" aria-label={fr.prefs.preset.title}>
-          {(['economique', 'premium', 'local', 'custom'] as const).map((id) => (
-            <div
-              key={id}
-              role="radio"
-              tabIndex={0}
-              aria-checked={presetCard === id}
-              className="preset"
-              onClick={() => choosePreset(id === 'premium' ? premiumVariant : id)}
-              onKeyDown={(e) => {
-                if (e.key === ' ' || e.key === 'Enter') {
-                  e.preventDefault();
-                  choosePreset(id === 'premium' ? premiumVariant : id);
-                }
-              }}
-            >
-              <strong>{fr.prefs.preset[id]}</strong>
-              <span className="hint">{fr.prefs.preset[`${id}Hint`]}</span>
-              {id === 'premium' && (
+      <SettingsGroup id="models.preset" title={fr.prefs.preset.title}>
+        <PresetPicker
+          label={fr.prefs.preset.title}
+          selected={presetCard}
+          onSelect={(id) => choosePreset(id === 'premium' ? premiumVariant : (id as PresetId | 'custom'))}
+          cards={(['economique', 'premium', 'local', 'custom'] as const).map((id) => ({
+            id,
+            title: fr.prefs.preset[id],
+            hint: fr.prefs.preset[`${id}Hint`],
+            extra:
+              id === 'premium' ? (
                 <span className="segmented" onClick={(e) => e.stopPropagation()}>
                   {(['premium', 'premium_openai'] as const).map((v) => (
                     <button
@@ -481,14 +481,12 @@ export function ModelSettings() {
                     </button>
                   ))}
                 </span>
-              )}
-            </div>
-          ))}
-        </div>
-      </section>
+              ) : undefined,
+          }))}
+        />
+      </SettingsGroup>
 
-      <section className="group">
-        <h3>{fr.prefs.roles.title}</h3>
+      <SettingsGroup id="models.roles" title={fr.prefs.roles.title}>
         <div className="role-row">
           <label className="role-label" htmlFor="role-local">
             {fr.prefs.roles.local_simple}
@@ -523,10 +521,9 @@ export function ModelSettings() {
         {CLOUD_ROLES.map((role) => (
           <RoleRow key={role} role={role} s={s} onChoose={chooseRole} onOther={useOther} />
         ))}
-      </section>
+      </SettingsGroup>
 
-      <section className="group">
-        <h3>{fr.prefs.keys.title}</h3>
+      <SettingsGroup id="models.keys" title={fr.prefs.keys.title}>
         <p className="hint">{fields.length ? fr.prefs.keys.hint : fr.prefs.keys.none}</p>
         {fields.map((f) => (
           <KeyInput
@@ -536,10 +533,9 @@ export function ModelSettings() {
             onSaved={() => void reload()}
           />
         ))}
-      </section>
+      </SettingsGroup>
 
-      <section className="group">
-        <h3>{fr.prefs.replies.title}</h3>
+      <SettingsGroup id="models.replies" title={fr.prefs.replies.title}>
         <label className="check">
           <input
             type="checkbox"
@@ -563,21 +559,19 @@ export function ModelSettings() {
           <span>{fr.prefs.replies.voice}</span>
         </label>
         <p className="hint">{fr.prefs.replies.atLeastOne}</p>
-      </section>
+      </SettingsGroup>
 
-      <section className="group">
-        <h3>{fr.prefs.cost.title}</h3>
+      <SettingsGroup id="models.cost" title={fr.prefs.cost.title}>
         <p>{fmt(fr.prefs.cost.today, { amount: formatUsd(totals.today) })}</p>
         <p>{fmt(fr.prefs.cost.month, { amount: formatUsd(totals.month) })}</p>
         {totals.unknown && <p className="hint">{fr.prefs.cost.unknown}</p>}
         <CapField cap={s.cap} onSave={(v) => void save([['models.daily_cap_usd', v]])} />
-      </section>
+      </SettingsGroup>
 
       <details className="group advanced">
         <summary>{fr.prefs.advanced}</summary>
         <Endpoints s={s} onSaved={() => void reload()} save={save} setFlash={setFlash} />
-        <section className="group">
-          <h3>{fr.prefs.local.title}</h3>
+        <SettingsGroup id="models.local" title={fr.prefs.local.title}>
           {local && (
             <>
               <p>{fmt(fr.prefs.local.detected, { tier: local.detectedTier })}</p>
@@ -605,18 +599,8 @@ export function ModelSettings() {
                 ))}
               </select>
             </label>
-            <label className="field">
-              <span>{fr.prefs.local.profile}</span>
-              <select value={s.profile} onChange={(e) => void save([['resources.profile', e.target.value]])}>
-                {PROFILES.map((p) => (
-                  <option key={p} value={p}>
-                    {fr.prefs.local.profiles[p]}
-                  </option>
-                ))}
-              </select>
-            </label>
           </div>
-        </section>
+        </SettingsGroup>
         <LocalLibrary onChanged={() => void reload()} />
       </details>
     </div>
@@ -683,7 +667,7 @@ function Endpoints({
   const providers = s.customProviders ?? [];
   return (
     <>
-      <section className="group">
+      <SettingsGroup id="models.endpoints">
         <form
           className="inline-form"
           onSubmit={(e) => {
@@ -716,10 +700,9 @@ function Endpoints({
           </button>
         </form>
         {s.dashscopeOrigin && <p className="hint">{fmt(fr.prefs.endpoints.dashscopeCurrent, { origin: s.dashscopeOrigin })}</p>}
-      </section>
+      </SettingsGroup>
 
-      <section className="group">
-        <h3>{fr.prefs.customProviders.title}</h3>
+      <SettingsGroup id="models.custom_providers" title={fr.prefs.customProviders.title}>
         <p className="hint">{fr.prefs.customProviders.hint}</p>
         {providers.length === 0 && <p className="hint">{fr.prefs.customProviders.empty}</p>}
         {providers.map((p) => (
@@ -729,13 +712,12 @@ function Endpoints({
                 <span>{p.slug}</span>
                 <span className="muted">{p.origin}</span>
               </div>
-              <button
-                type="button"
-                className="btn btn-danger"
+              <Button
+                variant="destructive"
                 onClick={() => void run('custom_providers_set', { entries: providers.filter((q) => q.slug !== p.slug) })}
               >
                 {fr.prefs.remove}
-              </button>
+              </Button>
             </div>
             <KeyInput field={{ kind: 'custom', slug: p.slug }} present={s.customKeys[p.slug] === true} onSaved={onSaved} />
           </div>
@@ -763,7 +745,7 @@ function Endpoints({
           </button>
         </form>
         {urlBad && <p className="note note-error">{fr.prefs.other.invalidUrl}</p>}
-      </section>
+      </SettingsGroup>
     </>
   );
 }

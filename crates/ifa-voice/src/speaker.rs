@@ -7,7 +7,8 @@
 //! doivent jamais être journalisées : son `Debug` n'affiche que la dimension.
 
 use crate::gate::{rms, FLOOR_RMS};
-use crate::{session, ModelPaths, VoiceError, FRAME, SAMPLE_RATE};
+use crate::onnx::session_from_bytes;
+use crate::{verify_pinned, ModelPaths, VoiceError, FRAME, SAMPLE_RATE};
 use ndarray::Array2;
 use ort::session::Session;
 use ort::value::Tensor;
@@ -196,7 +197,7 @@ pub struct SpeakerModel {
 impl SpeakerModel {
     /// `init_onnx` doit avoir réussi avant.
     pub fn new(paths: &ModelPaths) -> Result<Self, VoiceError> {
-        let session = session(&paths.wespeaker())?;
+        let session = session_from_bytes(&verify_pinned(&paths.wespeaker())?)?;
         let input = session
             .inputs()
             .first()

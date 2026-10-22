@@ -359,6 +359,136 @@ pub fn fill_orb_screen(window: &WebviewWindow) -> Result<(), String> {
         .map_err(|e| e.to_string())
 }
 
+/// `graph_keepout` in screen logical coordinates, on the orb's `monitor`: the orb, Legba's bubble
+/// and the alerts at their tallest, plus `NEAR_ORB_MARGIN`. Settings and setup stay clear of it.
+pub fn orb_keepout(orb: Rect, monitor: Rect) -> Rect {
+    graph_keepout(orb, monitor, monitor).map_or(orb, |k| Rect {
+        x: k.x + monitor.x,
+        y: k.y + monitor.y,
+        ..k
+    })
+}
+
+fn clear_of(pos: (f64, f64), size: (f64, f64), k: Rect) -> bool {
+    let (kx, ky) = (f64::from(k.x), f64::from(k.y));
+    pos.0 >= kx + f64::from(k.width)
+        || pos.0 + size.0 <= kx
+        || pos.1 >= ky + f64::from(k.height)
+        || pos.1 + size.1 <= ky
+}
+
+/// Position of a window of `size` in `work`: centred if that is clear of `keepout`; else centred
+/// on the side of `work` opposite the keep-out (left/right first, then top/bottom), `margin` from
+/// the edges; if nothing fits, the corner farthest from the keep-out. Always inside `work`, its
+/// top-left corner first when the window is larger (never under the menu bar).
+pub fn place_clear_of(keepout: Rect, size: (f64, f64), work: Rect, margin: f64) -> (f64, f64) {
+    let (x, y) = place_anywhere(keepout, size, work, margin);
+    let (wx, wy) = (f64::from(work.x), f64::from(work.y));
+    let (right, bottom) = (wx + f64::from(work.width), wy + f64::from(work.height));
+    (
+        x.min(right - size.0).max(wx),
+        y.min(bottom - size.1).max(wy),
+    )
+}
+
+fn place_anywhere(keepout: Rect, size: (f64, f64), work: Rect, margin: f64) -> (f64, f64) {
+    let (w, h) = size;
+    let (wx, wy) = (f64::from(work.x), f64::from(work.y));
+    let (ww, wh) = (f64::from(work.width), f64::from(work.height));
+    let centre = (wx + (ww - w) / 2.0, wy + (wh - h) / 2.0);
+    if clear_of(centre, size, keepout) {
+        return centre;
+    }
+    let (kx, ky) = (f64::from(keepout.x), f64::from(keepout.y));
+    let (kw, kh) = (f64::from(keepout.width), f64::from(keepout.height));
+    let (left, top) = (wx + margin, wy + margin);
+    let (right, bottom) = (wx + ww - margin, wy + wh - margin);
+    let (kcx, kcy) = (kx + kw / 2.0, ky + kh / 2.0);
+    // Free band opposite the keep-out on each axis.
+    let (h_lo, h_hi) = if kcx >= wx + ww / 2.0 {
+        (left, kx - margin)
+    } else {
+        (kx + kw + margin, right)
+    };
+    if h_hi - h_lo >= w && bottom - top >= h {
+        return (
+            h_lo + (h_hi - h_lo - w) / 2.0,
+            centre.1.clamp(top, bottom - h),
+        );
+    }
+    let (v_lo, v_hi) = if kcy >= wy + wh / 2.0 {
+        (top, ky - margin)
+    } else {
+        (ky + kh + margin, bottom)
+    };
+    if v_hi - v_lo >= h && right - left >= w {
+        return (
+            centre.0.clamp(left, right - w),
+            v_lo + (v_hi - v_lo - h) / 2.0,
+        );
+    }
+    let corners = [
+        (left, top),
+        (right - w, top),
+        (left, bottom - h),
+        (right - w, bottom - h),
+    ];
+    let distance = |p: &(f64, f64)| (p.0 + w / 2.0 - kcx).hypot(p.1 + h / 2.0 - kcy);
+    corners
+        .into_iter()
+        .max_by(|a, b| distance(a).total_cmp(&distance(b)))
+        .unwrap_or(centre)
+}
+
+/// `place_clear_of` with the first of `sizes` (largest first) that stays clear of `keepout`;
+/// otherwise the last size, wherever `place_clear_of` puts it.
+pub fn fit_clear_of(
+    keepout: Rect,
+    sizes: &[(f64, f64)],
+    work: Rect,
+    margin: f64,
+) -> ((f64, f64), (f64, f64)) {
+    let mut last = ((f64::from(work.x), f64::from(work.y)), (0.0, 0.0));
+    for &size in sizes {
+        let pos = place_clear_of(keepout, size, work, margin);
+        last = (pos, size);
+        if clear_of(pos, size, keepout) {
+            break;
+        }
+    }
+    last
+}
+
+/// Places `window` on the orb's screen, clear of the orb and its bubble (`fit_clear_of`). Without
+/// an orb or a known screen, the window keeps its place.
+pub fn place_clear_of_orb(
+    window: &WebviewWindow,
+    sizes: &[(f64, f64)],
+    margin: f64,
+) -> Result<(), String> {
+    let app = window.app_handle();
+    let Some(orb) = app.get_webview_window(ORB_LABEL) else {
+        return Ok(());
+    };
+    let orb_rect = logical_rect(&orb)?;
+    let monitors = logical_monitors(&orb).map_err(|e| e.to_string())?;
+    let Some(monitor) = monitor_for(orb_rect, &monitors) else {
+        return Ok(());
+    };
+    let ((x, y), (w, h)) = fit_clear_of(orb_keepout(orb_rect, monitor), sizes, monitor, margin);
+    window
+        .set_size(LogicalSize::new(w, h))
+        .map_err(|e| e.to_string())?;
+    window
+        .set_position(LogicalPosition::new(x, y))
+        .map_err(|e| e.to_string())
+}
+
+/// Logical outer size of `window`.
+pub fn logical_size(window: &WebviewWindow) -> Result<(f64, f64), String> {
+    logical_rect(window).map(|r| (f64::from(r.width), f64::from(r.height)))
+}
+
 /// `graph_keepout` for the current orb and graph windows; `None` if either is missing.
 pub fn graph_keepout_now(app: &AppHandle) -> Option<Rect> {
     let orb = app.get_webview_window(ORB_LABEL)?;
@@ -465,6 +595,44 @@ pub fn drop_held_alerts(app: &AppHandle) {
     set_held(app, false);
 }
 
+/// Unit-clamped direction from the orb's centre to the target's centre, y up; `(0, 0)` when the
+/// centres coincide. Far targets give a unit vector; closer than 320 pt, a shorter one.
+pub fn gaze_toward(orb: Rect, target: Rect) -> (f64, f64) {
+    let centre = |r: Rect| {
+        (
+            f64::from(r.x) + f64::from(r.width) / 2.0,
+            f64::from(r.y) + f64::from(r.height) / 2.0,
+        )
+    };
+    let (ox, oy) = centre(orb);
+    let (tx, ty) = centre(target);
+    let (dx, dy) = (tx - ox, oy - ty);
+    let d = dx.hypot(dy);
+    if d < 1.0 {
+        return (0.0, 0.0);
+    }
+    let k = (d / 320.0).min(1.0) / d;
+    (dx * k, dy * k)
+}
+
+/// Payload of `orb-gaze` (`null` when the card is gone).
+#[derive(Debug, Clone, Copy, PartialEq, serde::Serialize)]
+pub struct Gaze {
+    pub x: f64,
+    pub y: f64,
+}
+
+/// Tells the orb where Legba's bubble is (`None`: hidden), so its eyes look at the card.
+pub fn emit_gaze(app: &AppHandle, bubble: Option<&WebviewWindow>) {
+    use tauri::Emitter;
+    let gaze = bubble.and_then(|b| {
+        let orb = app.get_webview_window(ORB_LABEL)?;
+        let (x, y) = gaze_toward(logical_rect(&orb).ok()?, logical_rect(b).ok()?);
+        Some(Gaze { x, y })
+    });
+    let _ = app.emit_to(ORB_LABEL, "orb-gaze", gaze);
+}
+
 /// Indique si l'orbe a déjà été placée (et donc affichée) ; sert au filet de sécurité du démarrage.
 #[derive(Default)]
 pub struct OrbPlaced(AtomicBool);
@@ -506,7 +674,18 @@ pub fn orb_place(
         return Err("fenêtre non autorisée".into());
     }
     let result = place(&window, position)?;
-    placed.0.store(true, Ordering::SeqCst);
+    if !placed.0.swap(true, Ordering::SeqCst) {
+        // The first launch can open the assistant before the orb is placed: it moves clear of the
+        // orb's real place now.
+        if let Some(setup) = window
+            .app_handle()
+            .get_webview_window(crate::agent::SETUP_LABEL)
+        {
+            if setup.is_visible().unwrap_or(false) {
+                crate::setup::place(&setup);
+            }
+        }
+    }
     Ok(result)
 }
 
@@ -547,6 +726,29 @@ mod tests {
         width: 1920,
         height: 1080,
     };
+
+    #[test]
+    fn gaze_points_at_bubble() {
+        let orb = orb_at(1700, 900);
+        // Bubble below-left of the orb.
+        let bubble = Rect {
+            x: 1300,
+            y: 1000,
+            width: 320,
+            height: 240,
+        };
+        let (x, y) = gaze_toward(orb, bubble);
+        assert!(x < 0.0 && y < 0.0, "{x} {y}");
+        assert!((x.hypot(y) - 1.0).abs() < 1e-9);
+        assert_eq!(gaze_toward(orb, orb), (0.0, 0.0));
+        // A close card gives a shorter look.
+        let near = Rect {
+            x: orb.x + 100,
+            ..orb
+        };
+        let (nx, ny) = gaze_toward(orb, near);
+        assert!(nx > 0.0 && nx < 1.0 && ny.abs() < 1e-9);
+    }
 
     #[test]
     fn keeps_position_inside_a_screen() {
@@ -827,6 +1029,32 @@ mod tests {
         };
         let local = graph_keepout(orb, screen, window).unwrap();
         assert_eq!((local.x, local.y), (whole.x - 100, whole.y - 50));
+    }
+
+    #[test]
+    fn orb_keepout_is_the_graph_keepout_in_screen_coordinates() {
+        let screen = Rect {
+            x: 1440,
+            y: -100,
+            width: 1440,
+            height: 900,
+        };
+        let orb = orb_at(1440 + 1256, 380);
+        let local = graph_keepout(orb, screen, screen).unwrap();
+        let k = orb_keepout(orb, screen);
+        assert_eq!((k.x, k.y), (local.x + 1440, local.y - 100));
+        assert_eq!((k.width, k.height), (local.width, local.height));
+        // The alerts at their tallest next to the orb are inside (step 6's window).
+        let (ax, ay) = anchor_near_orb(
+            orb,
+            (ALERTS_SIZE.0, ALERTS_MAX_HEIGHT),
+            screen,
+            NEAR_ORB_MARGIN,
+            ALERTS_MAX_HEIGHT,
+        );
+        assert!(ax >= k.x && ay >= k.y);
+        assert!(ax + ALERTS_SIZE.0 as i32 <= k.x + k.width as i32);
+        assert!(ay + ALERTS_MAX_HEIGHT as i32 <= k.y + k.height as i32);
     }
 
     #[test]
