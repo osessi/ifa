@@ -11,6 +11,7 @@ import { cpSync, existsSync, mkdirSync, readFileSync, realpathSync, rmSync } fro
 import { basename, dirname, join } from 'node:path';
 import { fileURLToPath } from 'node:url';
 import { hostTriple, nodeTarget } from '../../scripts/host-triple.mjs';
+import { LLAMA_BINARIES } from './llama-binaries.mjs';
 
 const root = dirname(fileURLToPath(import.meta.url));
 const dist = join(root, 'dist');
@@ -88,16 +89,8 @@ cpSync(pkgDir(vecPlatform, vec), join(modules, vecPlatform), { recursive: true }
 // Copied with its production dependencies, laid out like npm (nested when two versions clash),
 // plus the prebuilt binary package of this platform only. Its llama.cpp sources (git bundle) are
 // left out: the app never builds llama.cpp.
-const LLAMA_BINARIES = {
-  'darwin-arm64': '@node-llama-cpp/mac-arm64-metal',
-  'darwin-x64': '@node-llama-cpp/mac-x64',
-  'linux-x64': '@node-llama-cpp/linux-x64',
-  'linux-arm64': '@node-llama-cpp/linux-arm64',
-  'win32-x64': '@node-llama-cpp/win-x64',
-  'win32-arm64': '@node-llama-cpp/win-arm64',
-};
-const llamaBinary = LLAMA_BINARIES[`${platform}-${arch}`];
-if (!llamaBinary) throw new Error(`no node-llama-cpp binary for ${platform}-${arch}`);
+const llamaBinaries = LLAMA_BINARIES[`${platform}-${arch}`];
+if (!llamaBinaries) throw new Error(`no node-llama-cpp binary for ${platform}-${arch}`);
 
 const readPkg = (dir) => JSON.parse(readFileSync(join(dir, 'package.json'), 'utf8'));
 const skip = (src) => !/[\\/]llama[\\/]gitRelease\.bundle$/.test(src);
@@ -123,7 +116,7 @@ function copyTree(name, fromReal, destParent, extra = []) {
     for (const dep of [...Object.keys(dependencies), ...extra]) copyTree(dep, real, dest);
   }
 }
-copyTree('node-llama-cpp', root, dist, [llamaBinary]);
+copyTree('node-llama-cpp', root, dist, llamaBinaries);
 
 const { version } = JSON.parse(readFileSync(join(root, 'package.json'), 'utf8'));
 console.error(`brain ${version} bundled in ${dist}`);

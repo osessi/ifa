@@ -1,6 +1,7 @@
 import type { ActivitySession } from '@ifa/protocol';
 import type { Db } from '../db/open.js';
 import { loadPolicy } from '../legba/policy.js';
+import { currentOs, type Os } from '../platform.js';
 import { settingsFromDb } from '../tools/registry.js';
 import { cleanText } from './normalize.js';
 import { readMemorySettings } from './settings.js';
@@ -31,6 +32,35 @@ export const ACTIVITY_FLOOR_BUNDLES: readonly string[] = [
   'net.mullvad.mullvadbrowser',
 ];
 
+/**
+ * The floor on each OS, as the core normalizes app ids (`normalize_app_id`: `.exe` names and package families on
+ * Windows, desktop ids on Linux). macOS is `ACTIVITY_FLOOR_BUNDLES`.
+ */
+const ACTIVITY_FLOOR: Record<Os, readonly string[]> = {
+  macos: ACTIVITY_FLOOR_BUNDLES,
+  windows: [
+    '1password.exe',
+    'bitwarden.exe',
+    'keepassxc.exe',
+    'keepass.exe',
+    'credentialuibroker.exe',
+    'consent.exe',
+    'logonui.exe',
+    'mullvadbrowser.exe',
+  ],
+  linux: [
+    'com.bitwarden.desktop',
+    'org.keepassxc.keepassxc',
+    '1password',
+    'org.gnome.seahorse.application',
+    'org.kde.kwalletmanager5',
+    'torbrowser',
+    'org.torproject.torbrowser-launcher',
+  ],
+};
+
+export const activityFloorFor = (os: Os): readonly string[] => ACTIVITY_FLOOR[os];
+
 /** `bundleId` is `entry` or one of its helpers and variants (`entry.…`), case-insensitively. */
 const covers = (entry: string, bundleId: string) => {
   const e = entry.trim().toLowerCase();
@@ -53,7 +83,7 @@ export function recordSessions(db: Db, sessions: ActivitySession[], now: number)
   const settings = readMemorySettings(settingsFromDb(db));
   if (!settings.activityEnabled) return 0;
   // Backstop: the core already drops the floor and Legba's denied apps.
-  const never = [...ACTIVITY_FLOOR_BUNDLES, ...loadPolicy(db).deniedApps];
+  const never = [...activityFloorFor(currentOs()), ...loadPolicy(db).deniedApps];
   const oldest = now - settings.activityRetentionDays * DAY_MS;
   const kept = sessions
     .filter(

@@ -3,6 +3,7 @@ import fs from 'node:fs';
 import os from 'node:os';
 import path from 'node:path';
 import { registerSecret } from '../log/redact.js';
+import { currentOs, type Os } from '../platform.js';
 import type { SecretStore } from '../secrets/store.js';
 import { ToolError } from '../tools/types.js';
 import { checkPins } from './install.js';
@@ -159,54 +160,123 @@ interface Live {
 }
 
 /** Re-denied inside the home folder whatever the grants (the TCC folders unless granted exactly). */
-const HOME_DENIED = [
-  'Library/Keychains',
-  '.aws',
-  '.config/gh',
-  '.netrc',
-  '.docker',
-  '.kube',
-  '.npmrc',
-  '.config/gcloud',
-  '.azure',
-  '.git-credentials',
-  '.zsh_history',
-  '.bash_history',
-  '.ssh',
-  '.gnupg',
-  'Library/Safari',
-  'Library/Cookies',
-  'Library/Mail',
-  'Library/Messages',
-  'Library/Application Support/Google/Chrome',
-  'Library/Application Support/BraveSoftware',
-  'Library/Application Support/Firefox',
-  'Library/Application Support/Microsoft Edge',
-  'Library/Application Support/Arc',
-  'Library/Application Support/Chromium',
-  'Library/Application Support/Google/Chrome Beta',
-  'Library/Application Support/Google/Chrome Canary',
-  'Library/Application Support/Vivaldi',
-  'Library/Application Support/com.operasoftware.Opera',
-];
-/** TCC-guarded data (and other apps' data): denied unless granted exactly. */
-const HOME_TCC = [
-  'Desktop',
-  'Documents',
-  'Downloads',
-  'Pictures',
-  'Library/Mobile Documents',
-  'Library/CloudStorage',
-  'Library/Containers',
-  'Library/Group Containers',
-  'Library/Calendars',
-  'Library/Reminders',
-  'Library/Application Support/AddressBook',
-];
+export const HOME_DENIED_BY_OS: Record<Os, readonly string[]> = {
+  macos: [
+    'Library/Keychains',
+    '.aws',
+    '.config/gh',
+    '.netrc',
+    '.docker',
+    '.kube',
+    '.npmrc',
+    '.config/gcloud',
+    '.azure',
+    '.git-credentials',
+    '.zsh_history',
+    '.bash_history',
+    '.ssh',
+    '.gnupg',
+    'Library/Safari',
+    'Library/Cookies',
+    'Library/Mail',
+    'Library/Messages',
+    'Library/Application Support/Google/Chrome',
+    'Library/Application Support/BraveSoftware',
+    'Library/Application Support/Firefox',
+    'Library/Application Support/Microsoft Edge',
+    'Library/Application Support/Arc',
+    'Library/Application Support/Chromium',
+    'Library/Application Support/Google/Chrome Beta',
+    'Library/Application Support/Google/Chrome Canary',
+    'Library/Application Support/Vivaldi',
+    'Library/Application Support/com.operasoftware.Opera',
+  ],
+  windows: [
+    '.aws',
+    '.azure',
+    '.docker',
+    '.kube',
+    '.npmrc',
+    '.netrc',
+    '_netrc',
+    '.git-credentials',
+    '.ssh',
+    '.gnupg',
+    'AppData/Roaming/GitHub CLI',
+    'AppData/Roaming/gcloud',
+    'AppData/Roaming/Microsoft/Credentials',
+    'AppData/Local/Microsoft/Credentials',
+    'AppData/Roaming/Microsoft/Protect',
+    'AppData/Roaming/Microsoft/Crypto',
+    'AppData/Local/Microsoft/Vault',
+    'AppData/Roaming/Microsoft/Windows/PowerShell/PSReadLine',
+    'AppData/Local/Google/Chrome',
+    'AppData/Local/Microsoft/Edge',
+    'AppData/Local/BraveSoftware',
+    'AppData/Roaming/Mozilla/Firefox',
+    'AppData/Roaming/Opera Software',
+    'AppData/Local/Vivaldi',
+    'AppData/Local/Chromium',
+    'AppData/Roaming/Thunderbird',
+  ],
+  linux: [
+    '.aws',
+    '.azure',
+    '.docker',
+    '.kube',
+    '.npmrc',
+    '.netrc',
+    '.git-credentials',
+    '.config/gh',
+    '.config/gcloud',
+    '.zsh_history',
+    '.bash_history',
+    '.ssh',
+    '.gnupg',
+    '.local/share/keyrings',
+    '.pki',
+    '.mozilla',
+    '.thunderbird',
+    '.config/google-chrome',
+    '.config/chromium',
+    '.config/BraveSoftware',
+    '.config/microsoft-edge',
+    '.config/vivaldi',
+    '.config/opera',
+    '.var/app',
+  ],
+};
+/** Privacy-guarded data (TCC on macOS; the user folders and other apps' data elsewhere): denied unless granted exactly. */
+export const HOME_TCC_BY_OS: Record<Os, readonly string[]> = {
+  macos: [
+    'Desktop',
+    'Documents',
+    'Downloads',
+    'Pictures',
+    'Library/Mobile Documents',
+    'Library/CloudStorage',
+    'Library/Containers',
+    'Library/Group Containers',
+    'Library/Calendars',
+    'Library/Reminders',
+    'Library/Application Support/AddressBook',
+  ],
+  windows: ['Desktop', 'Documents', 'Downloads', 'Pictures', 'Music', 'Videos', 'OneDrive', 'AppData/Local/Packages'],
+  // shortcut: English XDG names only; localized ones (`Bureau`…) come from the core's `protected_folders` (Task 3).
+  linux: ['Desktop', 'Documents', 'Downloads', 'Pictures', 'Music', 'Videos'],
+};
+const OS = currentOs();
+const HOME_DENIED = HOME_DENIED_BY_OS[OS];
+const HOME_TCC = HOME_TCC_BY_OS[OS];
 /** Per-user temp folders (`$TMPDIR` lives under them). */
 const TEMP_ROOTS = ['/private/var/folders', '/var/folders', '/private/tmp', '/tmp'];
 /** Never a runtime's read grant: too wide, they hold other apps' data. */
-const RUNTIME_REFUSED = ['Library', 'Library/Application Support', '.config', '.local', '.local/share'];
+const RUNTIME_REFUSED_BY_OS: Record<Os, readonly string[]> = {
+  macos: ['Library', 'Library/Application Support', '.config', '.local', '.local/share'],
+  windows: ['AppData', 'AppData/Local', 'AppData/Roaming', 'AppData/LocalLow', 'AppData/Local/Programs'],
+  linux: ['.config', '.local', '.local/share', '.var', '.var/app'],
+};
+const RUNTIME_REFUSED = RUNTIME_REFUSED_BY_OS[OS];
 
 /**
  * The read grant a local server's runtime needs: two levels above its real executable (`…/node/v22/bin/node` →
@@ -217,16 +287,17 @@ export function runtimeRead(command: string, home: string): string {
   const runtime = path.dirname(path.dirname(command));
   const protectedDirs = [...HOME_DENIED, ...HOME_TCC].map((p) => path.join(home, p));
   const rel = path.relative(home, runtime);
+  const parts = rel.split(path.sep);
   const underHome = rel !== '' && !rel.startsWith('..') && !path.isAbsolute(rel);
   if (
-    runtime === '/' ||
+    runtime === path.parse(runtime).root ||
     runtime === home ||
-    home.startsWith(runtime + '/') ||
-    (underHome && (rel.split('/').length <= 1 || RUNTIME_REFUSED.includes(rel))) ||
+    home.startsWith(runtime + path.sep) ||
+    (underHome && (parts.length <= 1 || RUNTIME_REFUSED.includes(parts.join('/')))) ||
     // Any ~/Library/<X> (caches, preferences, cookies…) and the temp folders (other apps' files).
-    (underHome && rel.split('/')[0]!.toLowerCase() === 'library' && rel.split('/').length <= 2) ||
+    (underHome && parts[0]!.toLowerCase() === 'library' && parts.length <= 2) ||
     TEMP_ROOTS.some((t) => runtime === t || runtime.startsWith(t + '/')) ||
-    protectedDirs.some((d) => d === runtime || d.startsWith(runtime + '/'))
+    protectedDirs.some((d) => d === runtime || d.startsWith(runtime + path.sep))
   ) {
     throw new ToolError('runtime_refused', 'Le programme de ce module est mal placé pour être isolé.');
   }
@@ -539,9 +610,17 @@ export function grantsUnchanged(launch: StdioLaunch): boolean {
   });
 }
 
-/** Absolute real path of `cmd`, looked up in the module's `PATH` when bare. */
-function resolveCommand(cmd: string, searchPath: string): string {
-  const candidates = cmd.includes('/') ? [cmd] : searchPath.split(':').map((d) => path.join(d, cmd));
+/**
+ * Absolute real path of `cmd`, looked up in the module's `PATH` when bare. Windows: `;`-separated `PATH`, and a name
+ * is tried as given when it has an extension, then with each `PATHEXT` extension (`npx` → `npx.CMD`).
+ */
+export function resolveCommand(cmd: string, searchPath: string, os: Os = OS, pathext: string = process.env.PATHEXT ?? '.COM;.EXE;.BAT;.CMD'): string {
+  const win = os === 'windows';
+  const exts = win ? pathext.split(';').filter(Boolean) : [];
+  const names = win ? [...(path.extname(cmd) ? [cmd] : []), ...exts.map((e) => cmd + e)] : [cmd];
+  const candidates = cmd.includes('/') || (win && cmd.includes('\\'))
+    ? names
+    : searchPath.split(win ? ';' : ':').flatMap((d) => names.map((n) => path.join(d, n)));
   for (const c of candidates) {
     if (!path.isAbsolute(c)) continue;
     try {

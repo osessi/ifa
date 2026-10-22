@@ -4,6 +4,9 @@ import { localDayStart, resolveWhen } from '../memory/dates.js';
 import { readMemorySettings } from '../memory/settings.js';
 import { dayKey } from '../memory/summaries.js';
 import { ToolError, type ToolDeps, type ToolMemory, type ToolSpec } from './types.js';
+import { currentOs, VOCAB_FR } from '../platform.js';
+/** Words for this machine (tool descriptions stay fixed for the process). */
+const V = VOCAB_FR[currentOs()];
 
 export const DATE_RE = /^\d{4}-\d{2}-\d{2}$/;
 
@@ -45,7 +48,7 @@ export interface ScreenTimeOutput {
 export function screenTimeTool(deps: ToolDeps, memory: ToolMemory): ToolSpec<Input, ScreenTimeOutput> {
   return {
     name: 'screen_time',
-    description: "Temps d'écran par application sur un jour ou une période (données qui ne quittent pas le Mac).",
+    description: `Temps d'écran par application sur un jour ou une période (données qui ne quittent pas ${V.theComputer}).`,
     risk: 'read',
     sideEffects: false,
     // App names and window titles come from the screen; activity is local-only data.

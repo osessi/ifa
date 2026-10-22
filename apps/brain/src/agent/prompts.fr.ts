@@ -1,5 +1,9 @@
 import type { MemoryPressure } from '@ifa/protocol';
 import { UNTRUSTED_RULES_FR } from '../legba/untrusted.js';
+import { currentOs, VOCAB_FR } from '../platform.js';
+
+/** Words for this machine, fixed for the process (the prompts stay byte-identical from one call to the next). */
+const V = VOCAB_FR[currentOs()];
 
 /**
  * Textes de l'agent (français). Fixes : aucune donnée variable, pour garder le même préfixe
@@ -8,8 +12,8 @@ import { UNTRUSTED_RULES_FR } from '../legba/untrusted.js';
 
 /** Consigne du classifieur local (`classify`) : une route par demande. */
 export const CLASSIFIER_PROMPT_FR = [
-  'Tu classes la demande de l’utilisateur d’un assistant sur Mac. Réponds seulement en JSON {"route": …}.',
-  '- "simple" : un ordre à exécuter sur le Mac avec un seul outil : ouvrir une application, un fichier ou un dossier, chercher un fichier, régler le volume, piloter la musique, donner l’heure, la date, la météo ou le temps d’écran (temps passé sur les applications), créer ou gérer un rappel ou une tâche.',
+  `Tu classes la demande de l’utilisateur d’un assistant sur ${V.computer}. Réponds seulement en JSON {"route": …}.`,
+  `- "simple" : un ordre à exécuter sur ${V.theComputer} avec un seul outil : ouvrir une application, un fichier ou un dossier, chercher un fichier, régler le volume, piloter la musique, donner l’heure, la date, la météo ou le temps d’écran (temps passé sur les applications), créer ou gérer un rappel ou une tâche.`,
   '- "general" : tout le reste de court : salutation, remerciement, conversation, blague, question de culture générale, traduction, explication brève.',
   '- "complex" : un travail long ou en plusieurs étapes : rédiger un texte long, un plan, un programme, comparer, analyser, raisonner en détail.',
   'Une question sur le passé de l’utilisateur, ses souvenirs ou une personne qu’il connaît, ou une demande de retenir ou d’oublier quelque chose, est "general".',
@@ -31,7 +35,7 @@ export const CLASSIFIER_PROMPT_FR = [
 
 /** Consigne du modèle local pour les commandes simples (banc d'essai ; complétée par l'agent, Task 9). */
 export const LOCAL_AGENT_PROMPT_FR = [
-  'Tu es Ifa, un assistant sur Mac. Réponds en français, en une ou deux phrases.',
+  `Tu es Ifa, un assistant sur ${V.computer}. Réponds en français, en une ou deux phrases.`,
   'Pour agir, appelle l’outil adapté avec des arguments exacts ; n’invente pas de résultat.',
   'Garde les noms tels que l’utilisateur les dit (applications, fichiers, villes).',
 ].join('\n');
@@ -41,9 +45,9 @@ export const LOCAL_AGENT_PROMPT_FR = [
  * fournisseurs et du modèle local) : aucune donnée variable, la date va dans le message utilisateur.
  */
 export const AGENT_SYSTEM_PROMPT_FR = [
-  'Tu es Ifa, un assistant qui vit sur le Mac de l’utilisateur. Réponds en français.',
+  `Tu es Ifa, un assistant qui vit sur ${V.theComputer} de l’utilisateur. Réponds en français.`,
   'Réponds court : une ou deux phrases, sauf si l’utilisateur demande davantage.',
-  'Pour agir sur le Mac, appelle l’outil adapté avec des arguments exacts ; n’invente jamais un résultat d’outil.',
+  `Pour agir sur ${V.theComputer}, appelle l’outil adapté avec des arguments exacts ; n’invente jamais un résultat d’outil.`,
   'Garde les noms tels que l’utilisateur les dit (applications, fichiers, villes).',
   'Si plusieurs résultats correspondent, présente les candidats avec ce qui les distingue et demande lequel.',
   'Si un outil rend une erreur, corrige l’appel ou explique simplement le problème.',
@@ -55,14 +59,14 @@ export const AGENT_SYSTEM_PROMPT_FR = [
 
 /** Pseudo-outil proposé au modèle local : passer la demande au modèle du rôle `general`. */
 export const ESCALATE_TOOL_DESCRIPTION_FR =
-  'Passe la demande à un modèle plus capable quand elle dépasse une commande simple sur le Mac : ' +
+  `Passe la demande à un modèle plus capable quand elle dépasse une commande simple sur ${V.theComputer} : ` +
   'question de connaissance, rédaction, conversation, plusieurs étapes.';
 export const ESCALATE_REASON_DESCRIPTION_FR = 'Pourquoi la demande dépasse tes moyens, en quelques mots.';
 
 /** Messages d'erreur du tour, affichés dans la bulle. */
 export const AGENT_ERRORS_FR = {
   no_model: 'Aucun modèle disponible : choisissez un modèle en ligne ou téléchargez le modèle local dans les réglages.',
-  no_model_local_only: 'Aucun modèle local disponible pour ces données, qui ne quittent pas le Mac.',
+  no_model_local_only: `Aucun modèle local disponible pour ces données, qui ne quittent pas ${V.theComputer}.`,
   cap_reached: 'Plafond quotidien de dépenses atteint, et aucun modèle local n’est disponible. Relevez le plafond ou téléchargez le modèle local dans les réglages.',
   no_model_offline: 'Le service en ligne est injoignable et aucun modèle local n’est disponible.',
   no_vision_model: 'Aucun modèle de vision n’est configuré.',
@@ -100,7 +104,7 @@ export const TOOL_REFUSALS_FR = {
   invalid_args: 'Arguments invalides.',
   denied: 'Action interdite par les réglages de l’utilisateur.',
   source_refused: 'Impossible : l’utilisateur a interdit à Ifa de lire cette source.',
-  local_only: 'Impossible : cette conversation contient des données qui ne quittent pas le Mac, et cet outil passe par Internet.',
+  local_only: `Impossible : cette conversation contient des données qui ne quittent pas ${V.theComputer}, et cet outil passe par Internet.`,
   refused: 'L’utilisateur n’a pas donné son accord ; l’action n’a pas été faite.',
   owner_only: 'Seul le propriétaire peut faire cela, en le demandant lui-même ; l’action n’a pas été faite.',
   too_many_calls: 'Trop d’actions demandées d’un coup : celle-ci n’a pas été faite. Demandez-la à nouveau si elle est utile.',

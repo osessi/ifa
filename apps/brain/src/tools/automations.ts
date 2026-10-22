@@ -11,6 +11,9 @@ import { cleanText, type AutomationRow } from '../daily/repo.js';
 import { epochToLocal, localToEpoch } from '../daily/time.js';
 import { fold, timeZoneOf, whenFr } from './reminders.js';
 import { ToolError, type AutomationApi, type ToolCtx, type ToolDeps, type ToolSpec } from './types.js';
+import { currentOs, VOCAB_FR } from '../platform.js';
+/** Words for this machine (tool descriptions stay fixed for the process). */
+const V = VOCAB_FR[currentOs()];
 
 // Automation tools. Creating one is the owner's alone (`OWNER_ONLY_TOOLS`): click-confirmed, never from a tainted or
 // scheduled turn, and the stored instruction is the owner's own message, never the model's words.
@@ -73,7 +76,7 @@ const createInput = z.object({
       app: z.string().trim().min(1).max(80).optional().describe('notice : Gmail ou WhatsApp ; app_opened : Figma, Mail…'),
       from: z.string().trim().min(1).max(80).optional().describe('notice : mot du nom de l’expéditeur.'),
       importantOnly: z.boolean().optional().describe('notice : seulement les importants.'),
-      state: z.enum(['wake', 'unlock', 'launch']).optional().describe('power : wake réveil du Mac, unlock déverrouillage, launch démarrage d’Ifa.'),
+      state: z.enum(['wake', 'unlock', 'launch']).optional().describe(`power : wake réveil ${V.ofTheComputer}, unlock déverrouillage, launch démarrage d’Ifa.`),
       folder: z.string().trim().min(1).max(1024).optional().describe('file_added : chemin du dossier, ~ accepté.'),
       pattern: z.string().trim().min(1).max(64).optional().describe('file_added : motif du nom, ex. *.pdf.'),
       minutesBefore: z.number().int().min(1).max(240).optional().describe('calendar_soon : minutes avant.'),
@@ -176,7 +179,7 @@ async function resolveCondition(on: OnInput, deps: ToolDeps, auto: AutomationApi
       return { kind: 'power', state: on.state };
     case 'file_added': {
       const answer = await auto.checkFolder(on.folder);
-      if (!answer) throw new ToolError('unavailable', 'Le Mac ne répond pas ; rien n’a été programmé.');
+      if (!answer) throw new ToolError('unavailable', `${V.theComputer.charAt(0).toUpperCase()}${V.theComputer.slice(1)} ne répond pas ; rien n’a été programmé.`);
       if (!answer.ok) throw eventError(FOLDER_ERRORS[answer.reason ?? ''] ?? 'folder_refused');
       return { kind: 'file_added', folder: answer.path, pattern: on.pattern ?? null };
     }
@@ -260,7 +263,7 @@ export function automationCreateTool(deps: ToolDeps): ToolSpec<CreateInput, Crea
   return {
     name: 'automation_create',
     description:
-      'Programme une automatisation : une consigne que Ifa exécutera seul aux heures dites (« tous les jours à 18 h, lis mes mails et fais-moi un résumé ») ou quand un événement arrive (on : notification Gmail ou WhatsApp, app ouverte, réveil du Mac, nouveau fichier dans un dossier, N minutes avant un rendez-vous). Seulement quand l’utilisateur le demande lui-même ; ses propres mots sont gardés tels quels. Pour un simple rappel, utilise reminder_create.',
+      `Programme une automatisation : une consigne que Ifa exécutera seul aux heures dites (« tous les jours à 18 h, lis mes mails et fais-moi un résumé ») ou quand un événement arrive (on : notification Gmail ou WhatsApp, app ouverte, réveil ${V.ofTheComputer}, nouveau fichier dans un dossier, N minutes avant un rendez-vous). Seulement quand l’utilisateur le demande lui-même ; ses propres mots sont gardés tels quels. Pour un simple rappel, utilise reminder_create.`,
     risk: 'local_write',
     sideEffects: true,
     output: 'trusted',

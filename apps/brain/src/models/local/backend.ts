@@ -7,8 +7,8 @@ import type { ChatHistoryItem, ChatModelFunctions } from 'node-llama-cpp';
 
 export interface LoadOptions {
   modelPath: string;
-  /** Binaire de llama.cpp, d'après la machine : Metal dès qu'il est utilisable (seul binaire arm64). */
-  gpu: 'metal' | false;
+  /** llama.cpp binary for this machine (`gpuBackend`): Metal when usable, Vulkan with enough video memory. */
+  gpu: 'metal' | 'vulkan' | false;
   /** Couches sur le GPU, d'après le palier : 0 pour un palier processeur. */
   gpuLayers: 'auto' | 0;
   contextSize: number;
@@ -57,7 +57,7 @@ export interface LoadedModel {
 
 export interface LoadEmbeddingOptions {
   modelPath: string;
-  gpu: 'metal' | false;
+  gpu: 'metal' | 'vulkan' | false;
   gpuLayers: 'auto' | 0;
   contextSize: number;
   threads: number;

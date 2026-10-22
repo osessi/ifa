@@ -19,7 +19,7 @@ console.debug = toStderr;
 const send = (message: WorkerMessage) => process.stdout.write(`${JSON.stringify(message)}\n`);
 
 /** llama.cpp par node-llama-cpp : binaire précompilé de la plate-forme, jamais compilé ni téléchargé. */
-async function llamaFor(gpu: 'metal' | false) {
+async function llamaFor(gpu: 'metal' | 'vulkan' | false) {
   const { getLlama, LlamaLogLevel } = await import('node-llama-cpp');
   return getLlama({
     gpu,

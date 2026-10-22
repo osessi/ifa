@@ -9,6 +9,9 @@ import { TRIAGE_BUDGET_MS } from '../daily/recap/triage.js';
 import { sourcePolicy } from '../legba/sources.js';
 import { dailyOf } from './reminders.js';
 import { ToolError, type ToolDeps, type ToolSpec } from './types.js';
+import { currentOs, VOCAB_FR } from '../platform.js';
+/** Words for this machine (tool descriptions stay fixed for the process). */
+const V = VOCAB_FR[currentOs()];
 
 /** `recap.spoken_max_items`: entries the recap speaks one by one (default 3). */
 export function spokenMaxItems(settings: ToolDeps['settings']): number {
@@ -30,7 +33,7 @@ export function recapNowTool(deps: ToolDeps): ToolSpec<Record<string, never>, No
   return {
     name: 'recap_now',
     description:
-      'Fait le récapitulatif maintenant (« fais-moi le point », « quoi de neuf ? ») : il s’affiche et se dit tout seul. Rend les éléments des sources en ligne ; les sources gardées sur ce Mac ne donnent que des nombres (détails dans le panneau).',
+      `Fait le récapitulatif maintenant (« fais-moi le point », « quoi de neuf ? ») : il s’affiche et se dit tout seul. Rend les éléments des sources en ligne ; les sources gardées sur ${V.thisComputer} ne donnent que des nombres (détails dans le panneau).`,
     risk: 'read',
     sideEffects: false,
     output: 'untrusted',

@@ -1,4 +1,5 @@
 import type { ScreenObservation } from '../legba/screen.js';
+import { currentOs, type Os } from '../platform.js';
 
 export type CatalogId = 'gmail' | 'whatsapp' | 'google_calendar_web' | 'youtube';
 /** A trusted start: a URL opened by the core (`screen.open_url`) or an app opened by name. */
@@ -11,7 +12,9 @@ export interface CatalogApp {
   /** Privacy source (owner's per-source choice). */
   source: string;
   itemKind: 'email' | 'message' | 'event' | null;
+  /** App ids on this OS (`bundlesByOs[currentOs()]`): bundle ids, `.exe` names or package families, desktop ids. */
   bundles: readonly string[];
+  bundlesByOs: Readonly<Record<Os, readonly string[]>>;
   /** Page hosts; subdomains match too. */
   hosts: readonly string[];
   /** Whole-word names in an app name or window title; substrings of a bundle id. */
@@ -23,13 +26,20 @@ export interface CatalogApp {
   aliases: readonly string[];
 }
 
+const OS = currentOs();
+const NONE: Readonly<Record<Os, readonly string[]>> = { macos: [], windows: [], linux: [] };
+const perOs = (b: Readonly<Record<Os, readonly string[]>>) => ({ bundles: b[OS], bundlesByOs: b });
+
+/** The app ids of `app` on `os`. */
+export const bundlesFor = (app: CatalogApp, os: Os): readonly string[] => app.bundlesByOs[os];
+
 export const CATALOG: readonly CatalogApp[] = [
   {
     id: 'gmail',
     labelFr: 'Gmail',
     source: 'gmail',
     itemKind: 'email',
-    bundles: [],
+    ...perOs(NONE),
     hosts: ['mail.google.com'],
     names: ['Gmail'],
     start: () => ({ kind: 'url', url: 'https://mail.google.com/mail/u/0/#inbox' }),
@@ -41,7 +51,13 @@ export const CATALOG: readonly CatalogApp[] = [
     labelFr: 'WhatsApp',
     source: 'whatsapp',
     itemKind: 'message',
-    bundles: ['net.whatsapp.WhatsApp', 'desktop.WhatsApp'],
+    ...perOs({
+      macos: ['net.whatsapp.WhatsApp', 'desktop.WhatsApp'],
+      // Desktop installer, Microsoft Store package family and the Store app's executable (lower case, as the core gives them).
+      windows: ['whatsapp.exe', '5319275a.whatsappdesktop_cv1g1gvanyjgm', 'whatsapp.root.exe'],
+      // No official Linux app: the common wrappers of WhatsApp Web.
+      linux: ['whatsapp', 'whatsapp-for-linux', 'com.github.eneshecan.whatsappforlinux', 'com.rtosta.zapzap'],
+    }),
     hosts: ['web.whatsapp.com'],
     names: ['WhatsApp'],
     // The desktop app; reads pick Desktop or Web from `tasks.whatsapp_client` (`TaskReader`).
@@ -54,7 +70,7 @@ export const CATALOG: readonly CatalogApp[] = [
     labelFr: 'Google Agenda',
     source: 'google_calendar_web',
     itemKind: 'event',
-    bundles: [],
+    ...perOs(NONE),
     hosts: ['calendar.google.com'],
     names: ['Google Agenda', 'Google Calendar'],
     start: () => ({ kind: 'url', url: 'https://calendar.google.com/calendar/r/agenda' }),
@@ -66,7 +82,7 @@ export const CATALOG: readonly CatalogApp[] = [
     labelFr: 'YouTube',
     source: 'youtube',
     itemKind: null,
-    bundles: [],
+    ...perOs(NONE),
     hosts: ['youtube.com'],
     names: ['YouTube'],
     start: () => ({ kind: 'url', url: 'https://www.youtube.com/' }),

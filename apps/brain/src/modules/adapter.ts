@@ -4,6 +4,7 @@ import path from 'node:path';
 import { fileURLToPath } from 'node:url';
 import { z } from 'zod';
 import type { AnyToolSpec } from '../tools/registry.js';
+import { currentOs, type Os } from '../platform.js';
 import { ToolError } from '../tools/types.js';
 import { canonical } from './manifest.js';
 import type { InstalledModule } from './store.js';
@@ -85,12 +86,32 @@ const EDGE_PUNCT = /^["'`(\[<,;]+|["'`)\]>,;]+$/g;
  * `~` form Legba expands; `~user/…` is expanded; relative ones are resolved against `cwd` (the
  * module's folder) or skipped when there is none (a remote server's paths are its own). A value that
  * cannot be resolved (another variable, an unreadable `file:` URL) is returned as is: not
- * absolute, so Legba refuses it. Other URLs (`https://…`) are not paths.
+ * absolute, so Legba refuses it. Other URLs (`https://…`) are not paths. On Windows, `C:\…`, `d:/…` and
+ * `\\server\share` are paths, `\` counts like `/`, `%USERPROFILE%` is `~` and other `%VAR%` stay as is (refused).
  */
-export function pathArgs(args: Record<string, unknown>, cwd: string | null = null, home: string = os.homedir()): string[] {
+export function pathArgs(args: Record<string, unknown>, cwd: string | null = null, home: string = os.homedir(), osName: Os = currentOs()): string[] {
   const paths: string[] = [];
+  const winToken = (t: string) => {
+    if (/^file:/i.test(t)) {
+      try {
+        return void paths.push(path.win32.normalize(fileURLToPath(t, { windows: true })));
+      } catch {
+        return void paths.push(t);
+      }
+    }
+    if (SCHEME.test(t)) return;
+    const profile = /^%USERPROFILE%(?=[\\/]|$)/i.exec(t);
+    if (profile) return void paths.push('~' + t.slice(profile[0].length).replace(/\\/g, '/'));
+    if (/^%[^%]+%/.test(t) || /^[a-z]:[\\/]/i.test(t) || t.startsWith('\\\\')) return void paths.push(t);
+    const homeVar = /^\$(HOME|\{HOME\})(?=[\\/]|$)/.exec(t);
+    if (homeVar) return void paths.push('~' + t.slice(homeVar[0].length).replace(/\\/g, '/'));
+    if (t.startsWith('$') && (t.includes('/') || t.includes('\\'))) return void paths.push(t);
+    if (t === '~' || t.startsWith('~/') || t.startsWith('~\\')) return void paths.push(t.replace(/\\/g, '/'));
+    if (cwd && (t.includes('/') || t.includes('\\'))) paths.push(path.win32.resolve(cwd, t));
+  };
   const token = (raw: string) => {
     const t = raw.replace(EDGE_PUNCT, '');
+    if (osName === 'windows') return winToken(t);
     // Lists first (`a:b`, PATH-like), so each piece gets its own `$HOME`, `~` and `file:` handling below.
     if (/^file:/i.test(t)) {
       let p: string;

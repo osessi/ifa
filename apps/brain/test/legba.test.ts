@@ -204,26 +204,28 @@ describe('Legba policy', () => {
 
   it('load_policy_defaults_and_settings', () => {
     const db = openDb();
-    expect(loadPolicy(db, '/Users/test')).toEqual({
+    expect(loadPolicy(db, '/Users/test', 'macos')).toEqual({
       overrides: {},
       deniedTools: [],
       deniedApps: [],
       deniedPaths: ['/Users/test/.ssh', '/Users/test/.gnupg', '/Users/test/Library/Keychains'],
       home: '/Users/test',
+      os: 'macos',
     });
     setSetting(db, 'legba.overrides', { files_trash: 'allow', bad: 'yes' });
     setSetting(db, 'legba.denied_tools', ['media_control']);
     setSetting(db, 'legba.denied_apps', ['Terminal']);
     setSetting(db, 'legba.denied_paths', ['~/Secrets', '/opt/x']);
-    expect(loadPolicy(db, '/Users/test')).toEqual({
+    expect(loadPolicy(db, '/Users/test', 'macos')).toEqual({
       overrides: { files_trash: 'allow' },
       deniedTools: ['media_control'],
       deniedApps: ['Terminal'],
       deniedPaths: ['/Users/test/Secrets', '/opt/x'],
       home: '/Users/test',
+      os: 'macos',
     });
     setSetting(db, 'legba.denied_paths', 'pas une liste');
-    expect(loadPolicy(db, '/Users/test').deniedPaths).toEqual([
+    expect(loadPolicy(db, '/Users/test', 'macos').deniedPaths).toEqual([
       '/Users/test/.ssh',
       '/Users/test/.gnupg',
       '/Users/test/Library/Keychains',

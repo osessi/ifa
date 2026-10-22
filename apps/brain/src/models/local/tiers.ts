@@ -1,5 +1,6 @@
 import { z } from 'zod';
 import { tierIdSchema, type HardwareInfo, type Residency, type TierId } from '@ifa/protocol';
+import { gpuBackend } from '../../platform.js';
 import type { SettingsReader } from '../../tools/types.js';
 // Pinned revisions, SHA-256 and sizes: the `group: "llm"` entries of `scripts/models.json`,
 // shared with `scripts/fetch-models.mjs --llm` (bundled into the package).
@@ -79,7 +80,7 @@ export const LOCAL_MODELS: readonly LocalModelEntry[] = pinned.models.map((m) =>
 export interface TierSpec {
   /** Modèle recommandé (`LOCAL_MODELS`). */
   model: string;
-  /** Metal (Apple Silicon natif seulement). */
+  /** On the GPU: Metal (native Apple Silicon only) or Vulkan (`gpuBackend`). */
   gpu: boolean;
   contextSize: number;
   /** Palier plus bas en profil `ultralight`. */
@@ -100,6 +101,9 @@ export interface TierSpec {
  * | `metal-m` | Metal, 16 ≤ RAM < 32 Go           | Qwen3-4B-Instruct-2507 Q4_K_M  | Metal | 8 192    |
  * | `metal-l` | Metal, RAM ≥ 32 Go                | Qwen3-8B Q4_K_M (≈ 5,0 Go)     | Metal | 8 192    |
  * | `cuda-*`, `vulkan-*` | réservés (étape 11)    | —                              | —     | —        |
+ *
+ * Vulkan (Windows, Linux, `gpuBackend`) uses the GPU tiers too, by video memory: < 6 GB `metal-s`, < 8 GB `metal-m`,
+ * else `metal-l`, never above what the RAM rule allows.
  */
 export const TIERS: Readonly<Record<ActiveTierId, TierSpec>> = {
   'cpu-s': { model: 'qwen3-1.7b-q4km', gpu: false, contextSize: 4096, lighter: null },
@@ -142,8 +146,13 @@ export interface TierSelection {
 }
 
 function detect(hw: HardwareInfo): { tier: ActiveTierId; reason: string } {
-  if (hw.gpu === 'cuda' || hw.gpu === 'vulkan') {
+  if (hw.gpu === 'cuda') {
     return { tier: 'cpu-s', reason: `GPU ${hw.gpu} réservé (étape 11) : processeur seul` };
+  }
+  if (hw.gpu === 'vulkan') {
+    if (gpuBackend(hw) !== 'vulkan') return { tier: 'cpu-s', reason: 'GPU Vulkan avec moins de 4 Go de mémoire vidéo : processeur seul' };
+    const size = Math.min(hw.ramGb < 16 ? 0 : hw.ramGb < 32 ? 1 : 2, hw.vramGb! < 6 ? 0 : hw.vramGb! < 8 ? 1 : 2);
+    return { tier: (['metal-s', 'metal-m', 'metal-l'] as const)[size]!, reason: `GPU Vulkan, ${hw.vramGb} Go de mémoire vidéo, ${hw.ramGb} Go` };
   }
   if (hw.gpu === 'metal' && !metalUsable(hw)) {
     return { tier: 'cpu-s', reason: 'Metal exige un processus Apple Silicon natif (pas Rosetta) : processeur seul' };
@@ -161,14 +170,14 @@ function detect(hw: HardwareInfo): { tier: ActiveTierId; reason: string } {
  * sinon `reactive`. `reactive` : palier détecté, modèle résident. `ultralight` : un palier plus
  * bas, chargé à la demande et déchargé après 120 s d'inactivité. Le choix de l'utilisateur
  * (`override`) gagne sur la détection mais suit la résidence du profil ; un palier réservé, ou
- * Metal sans Metal utilisable, est ignoré.
+ * un palier GPU sans GPU utilisable (`gpuBackend`), est ignoré.
  */
 export function selectTier(hw: HardwareInfo, prefs: TierPrefs): TierSelection {
   const detected = detect(hw);
   const profile = prefs.profile === 'auto' ? (hw.ramGb < 16 || hw.onBattery ? 'ultralight' : 'reactive') : prefs.profile;
   const residency: Residency = profile === 'ultralight' ? 'on_demand' : 'resident';
   const override = prefs.override;
-  if (isActiveTier(override) && (!TIERS[override].gpu || metalUsable(hw))) {
+  if (isActiveTier(override) && (!TIERS[override].gpu || gpuBackend(hw) !== false)) {
     return { tier: override, detectedTier: detected.tier, residency, reason: `palier choisi (${override})` };
   }
   const ignored = override !== null ? ` ; choix ${override} indisponible sur cette machine` : '';
@@ -177,7 +186,7 @@ export function selectTier(hw: HardwareInfo, prefs: TierPrefs): TierSelection {
   return { tier, detectedTier: detected.tier, residency, reason: `${detected.reason} ; profil ${mode}${ignored}` };
 }
 
-/** Fils d'exécution : `min(6, max(2, cœurs physiques - 1))` sur processeur ; 2 avec Metal. */
+/** Fils d'exécution : `min(6, max(2, cœurs physiques - 1))` sur processeur ; 2 sur le GPU. */
 export function threadsFor(tier: ActiveTierId, hw: HardwareInfo): number {
   if (TIERS[tier].gpu) return 2;
   return Math.min(6, Math.max(2, hw.physicalCores - 1));

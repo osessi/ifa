@@ -1,8 +1,9 @@
 import { realpathSync } from 'node:fs';
 import { homedir } from 'node:os';
-import { basename, dirname, isAbsolute, join, resolve, sep } from 'node:path';
+import path from 'node:path';
 import { z } from 'zod';
 import type { Db } from '../db/open.js';
+import { currentOs, deniedPathsFor, pathKey, type Os } from '../platform.js';
 import { getSetting } from '../settings/store.js';
 import type { Risk, ToolSpec } from '../tools/types.js';
 
@@ -14,9 +15,12 @@ export interface LegbaPolicy {
   deniedPaths: string[];
   /** Dossier personnel pour développer `~` dans les cibles ; défaut `os.homedir()`. */
   home?: string;
+  /** Path rules (separators, case) of this OS; default `currentOs()`. */
+  os?: Os;
 }
 
-export const DEFAULT_DENIED_PATHS: readonly string[] = ['~/.ssh', '~/.gnupg', '~/Library/Keychains'];
+/** The macOS list (`deniedPathsFor('macos')`); other OSes get theirs from `deniedPathsFor`. */
+export const DEFAULT_DENIED_PATHS: readonly string[] = deniedPathsFor('macos');
 
 export type Decision =
   | { kind: 'allow' }
@@ -48,60 +52,69 @@ function expandHome(p: string, home: string): string {
   return p;
 }
 
-const fold = (p: string) => p.normalize('NFC').toLowerCase();
+
+/** Path functions and comparison key of `os` (Windows paths are win32 whatever the host, for tests). */
+const rulesOf = (os: Os) => ({
+  p: os === 'windows' ? path.win32 : path.posix,
+  fold: (s: string) => pathKey(os, s.normalize('NFC')),
+});
+type Rules = ReturnType<typeof rulesOf>;
 
 /**
  * Chemin réel (liens symboliques suivis). Cible inexistante : chemin réel de son plus proche
- * ancêtre existant, suivi du reste. `null` si la résolution échoue autrement (accès, boucle…).
+ * ancêtre existant, suivi du reste ; rien n'existe, pas même la racine (lecteur absent) : le chemin
+ * tel quel. `null` si la résolution échoue autrement (accès, boucle…).
  */
-function realPath(abs: string): string | null {
+function realPath(abs: string, { p }: Rules): string | null {
   const rest: string[] = [];
   let current = abs;
   for (;;) {
     try {
-      return join(realpathSync.native(current), ...rest.reverse());
+      return p.join(realpathSync.native(current), ...rest.reverse());
     } catch (e) {
       const code = (e as NodeJS.ErrnoException).code;
       if (code !== 'ENOENT' && code !== 'ENOTDIR') return null;
-      const parent = dirname(current);
-      if (parent === current) return null;
-      rest.push(basename(current));
+      const parent = p.dirname(current);
+      if (parent === current) return code === 'ENOENT' ? abs : null;
+      rest.push(p.basename(current));
       current = parent;
     }
   }
 }
 
+
 /**
- * Formes comparables d'un chemin : lexicale (`..` résolus) et réelle (liens suivis), en NFC et
- * minuscules (APFS ignore la casse par défaut). `null` : chemin relatif ou non résoluble.
+ * Formes comparables d'un chemin : lexicale (`..` résolus) et réelle (liens suivis), sous la clé
+ * `pathKey` de l'OS (NFC ; minuscules sur macOS et Windows). `null` : chemin relatif ou non résoluble.
  */
-function forms(p: string, home: string): string[] | null {
-  const expanded = expandHome(p, home);
-  if (!isAbsolute(expanded)) return null;
-  const lexical = resolve(expanded);
-  const real = realPath(lexical);
+function forms(target: string, home: string, rules: Rules): string[] | null {
+  const expanded = expandHome(target, home);
+  if (!rules.p.isAbsolute(expanded)) return null;
+  const lexical = rules.p.resolve(expanded);
+  const real = realPath(lexical, rules);
   if (real === null) return null;
-  return [...new Set([fold(lexical), fold(real)])];
+  return [...new Set([rules.fold(lexical), rules.fold(real)])];
 }
 
-const under = (target: string, dir: string) => target === dir || target.startsWith(dir.endsWith(sep) ? dir : dir + sep);
+const under = (target: string, dir: string, sep: string) => target === dir || target.startsWith(dir.endsWith(sep) ? dir : dir + sep);
 
 /**
  * Vrai si `path` est un chemin interdit ou se trouve dessous, y compris à travers un lien
  * symbolique ; un chemin relatif ou non résoluble est refusé. Le cœur revérifie à l'usage.
  */
-export function isDeniedPath(path: string, policy: LegbaPolicy): boolean {
+export function isDeniedPath(target: string, policy: LegbaPolicy): boolean {
   const home = policy.home ?? homedir();
-  const targets = forms(path, home);
+  const rules = rulesOf(policy.os ?? currentOs());
+  const targets = forms(target, home, rules);
   if (targets === null) return true;
   return policy.deniedPaths.some((denied) => {
     const expanded = expandHome(denied, home);
-    if (!isAbsolute(expanded)) return false;
-    const lexical = resolve(expanded);
-    const dirs = new Set([fold(lexical)]);
-    const real = realPath(lexical);
-    if (real !== null) dirs.add(fold(real));
-    return targets.some((t) => [...dirs].some((d) => under(t, d)));
+    if (!rules.p.isAbsolute(expanded)) return false;
+    const lexical = rules.p.resolve(expanded);
+    const dirs = new Set([rules.fold(lexical)]);
+    const real = realPath(lexical, rules);
+    if (real !== null) dirs.add(rules.fold(real));
+    return targets.some((t) => [...dirs].some((d) => under(t, d, rules.p.sep)));
   });
 }
 
@@ -154,12 +167,12 @@ const overridesSchema = z.record(z.string(), z.unknown());
 const listSchema = z.array(z.string().min(1));
 
 /** Réglage absent ou mal formé → valeur par défaut. */
-export function loadPolicy(db: Db, home: string = homedir()): LegbaPolicy {
-  return policyFromSettings((key) => getSetting(db, key), home);
+export function loadPolicy(db: Db, home: string = homedir(), os: Os = currentOs()): LegbaPolicy {
+  return policyFromSettings((key) => getSetting(db, key), home, os);
 }
 
 /** Comme `loadPolicy`, à partir d'un lecteur de réglages (`null` : réglage absent). */
-export function policyFromSettings(get: (key: string) => unknown, home: string = homedir()): LegbaPolicy {
+export function policyFromSettings(get: (key: string) => unknown, home: string = homedir(), os: Os = currentOs()): LegbaPolicy {
   const rawOverrides = overridesSchema.safeParse(get('legba.overrides'));
   const overrides: LegbaPolicy['overrides'] = {};
   if (rawOverrides.success) {
@@ -175,7 +188,8 @@ export function policyFromSettings(get: (key: string) => unknown, home: string =
     overrides,
     deniedTools: list('legba.denied_tools', []),
     deniedApps: list('legba.denied_apps', []),
-    deniedPaths: list('legba.denied_paths', DEFAULT_DENIED_PATHS).map((p) => expandHome(p, home)),
+    deniedPaths: list('legba.denied_paths', deniedPathsFor(os)).map((p) => expandHome(p, home)),
     home,
+    os,
   };
 }

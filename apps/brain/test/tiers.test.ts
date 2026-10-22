@@ -83,11 +83,14 @@ describe('paliers', () => {
   });
 
   it('reserved_gpus_fall_back_to_cpu', () => {
-    for (const gpu of ['cuda', 'vulkan'] as const) {
-      const hw: HardwareInfo = { ...intel(32), os: 'linux', gpu, vramGb: 12 };
-      expect(pick(hw)).toEqual({ tier: 'cpu-s', residency: 'resident' });
-      expect(selectTier(hw, auto).reason).toMatch(/étape 11/);
-    }
+    const hw: HardwareInfo = { ...intel(32), os: 'linux', gpu: 'cuda', vramGb: 12 };
+    expect(pick(hw)).toEqual({ tier: 'cpu-s', residency: 'resident' });
+    expect(selectTier(hw, auto).reason).toMatch(/étape 11/);
+    // Vulkan without enough video memory: CPU only.
+    const small: HardwareInfo = { ...intel(32), os: 'linux', gpu: 'vulkan', vramGb: 2 };
+    expect(pick(small)).toEqual({ tier: 'cpu-s', residency: 'resident' });
+    expect(pick({ ...small, vramGb: 12 })).toEqual({ tier: 'metal-l', residency: 'resident' });
+    expect(pick({ ...small, vramGb: 6 })).toEqual({ tier: 'metal-m', residency: 'resident' });
   });
 
   it('override_wins', () => {

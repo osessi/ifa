@@ -3,7 +3,8 @@ import { join } from 'node:path';
 import type { HardwareInfo } from '@ifa/protocol';
 import { log } from '../../log.js';
 import { BackendCrashError, type LlamaBackend, type LoadedEmbedding, type LoadEmbeddingOptions } from '../../models/local/backend.js';
-import { metalUsable, ON_DEMAND_IDLE_MS } from '../../models/local/tiers.js';
+import { ON_DEMAND_IDLE_MS } from '../../models/local/tiers.js';
+import { gpuBackend } from '../../platform.js';
 import { workerBackend } from '../../models/local/worker-client.js';
 import { EMBED_MAX_CHARS, EMBED_MAX_TEXTS } from '../../models/local/worker-protocol.js';
 import { ModelError } from '../../models/types.js';
@@ -188,11 +189,11 @@ export class LocalEmbedder implements Embedder {
   }
 
   private loadOptions(): LoadEmbeddingOptions {
-    const metal = metalUsable(this.hardware);
+    const gpu = gpuBackend(this.hardware);
     return {
       modelPath: this.modelPath,
-      gpu: metal ? 'metal' : false,
-      gpuLayers: metal ? 'auto' : 0,
+      gpu,
+      gpuLayers: gpu ? 'auto' : 0,
       contextSize: this.entry.contextSize,
       threads: this.onBattery() ? 2 : Math.min(4, Math.max(1, Math.floor(this.hardware.physicalCores / 2))),
     };

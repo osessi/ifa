@@ -1,0 +1,205 @@
+import { chmodSync, mkdirSync, mkdtempSync, realpathSync, writeFileSync } from 'node:fs';
+import { tmpdir } from 'node:os';
+import { join } from 'node:path';
+import { afterEach, describe, expect, it, vi } from 'vitest';
+import type { HardwareInfo } from '@ifa/protocol';
+import { deniedPathsFor, gpuBackend, pathKey, primaryModifier, shortcutSyntaxFr, VOCAB_FR, type Os } from '../src/platform.js';
+
+/** Every French text the model or the owner sees that names the machine, loaded as `os`. */
+async function textsFor(os: Os) {
+  vi.resetModules();
+  vi.stubEnv('IFA_TEST_OS', os);
+  const agent = await import('../src/agent/prompts.fr.js');
+  const screen = await import('../src/screen/prompts.fr.js');
+  const { createRegistry } = await import('../src/tools/registry.js');
+  const base = { core: { request: async () => ({}) } as never, fetch, settings: { get: () => null }, now: () => new Date(0) };
+  const registry = createRegistry({ ...base, memory: { db: {} as never, index: null, embedder: () => null, kick: () => {} } });
+  return {
+    agent: [agent.CLASSIFIER_PROMPT_FR, agent.LOCAL_AGENT_PROMPT_FR, agent.AGENT_SYSTEM_PROMPT_FR, agent.ESCALATE_TOOL_DESCRIPTION_FR],
+    agentErrors: agent.AGENT_ERRORS_FR,
+    refusals: agent.TOOL_REFUSALS_FR,
+    screen: [screen.screenSystemPromptFr('<untrusted rules>'), screen.SCREEN_LOOK_PROMPT_FR, screen.COMPUTER_USE_DESCRIPTION_FR],
+    screenFr: screen.SCREEN_FR,
+    screenResult: screen.SCREEN_RESULT_FR,
+    tools: registry.toJsonSchemas(),
+    summaries: registry.list().filter((t) => t.name === 'files_open' || t.name === 'files_reveal').map((t) => t.summarize({ path: '/a/b.txt' } as never)),
+  };
+}
+
+afterEach(() => {
+  vi.unstubAllEnvs();
+  vi.resetModules();
+});
+
+describe('platform texts', () => {
+  it('macos_prompts_unchanged', async () => {
+    expect(await textsFor('macos')).toMatchSnapshot();
+  }, 30_000);
+
+  it('windows_prompts_say_pc_and_ctrl', async () => {
+    const t = JSON.stringify(await textsFor('windows'));
+    expect(t).not.toMatch(/\bMac\b|Finder|Touch ID|Réglages Système/);
+    expect(t).toContain('PC');
+    expect(t).toContain('l’Explorateur de fichiers');
+    const screen = (await import('../src/screen/prompts.fr.js')).screenSystemPromptFr('');
+    expect(screen).toContain(shortcutSyntaxFr('windows'));
+    expect(shortcutSyntaxFr('windows')).toMatch(/ctrl\+.*win\+/);
+    expect(primaryModifier('windows')).toBe('ctrl');
+  }, 30_000);
+
+  it('linux_prompts_say_ordinateur', async () => {
+    const t = JSON.stringify(await textsFor('linux'));
+    expect(t).not.toMatch(/\bMac\b|Finder|Touch ID|Réglages Système|\bPC\b/);
+    expect(t).toContain('ordinateur');
+    const screen = (await import('../src/screen/prompts.fr.js')).screenSystemPromptFr('');
+    expect(screen).toContain(shortcutSyntaxFr('linux'));
+    expect(shortcutSyntaxFr('linux')).toMatch(/super\+/);
+    expect(primaryModifier('macos')).toBe('cmd');
+  }, 30_000);
+
+  it('vocabulary_per_os', () => {
+    expect(VOCAB_FR.macos).toMatchObject({ computer: 'Mac', fileManager: 'Finder', strongAuth: 'Touch ID', settingsApp: 'Réglages Système' });
+    expect(VOCAB_FR.windows).toMatchObject({ computer: 'PC', strongAuth: 'Windows Hello', settingsApp: 'Paramètres Windows' });
+    expect(VOCAB_FR.linux).toMatchObject({ computer: 'ordinateur', strongAuth: 'votre mot de passe' });
+  });
+
+  it('current_os_override_only_under_test', async () => {
+    const { currentOs } = await import('../src/platform.js');
+    vi.stubEnv('IFA_TEST_OS', 'windows');
+    expect(currentOs()).toBe('windows');
+    vi.stubEnv('NODE_ENV', 'production');
+    expect(currentOs()).toBe(process.platform === 'win32' ? 'windows' : process.platform === 'linux' ? 'linux' : 'macos');
+  });
+});
+
+describe('platform paths', () => {
+  it('denied_paths_macos_list_unchanged', async () => {
+    const { DEFAULT_DENIED_PATHS } = await import('../src/legba/policy.js');
+    expect(deniedPathsFor('macos')).toEqual(DEFAULT_DENIED_PATHS);
+    expect(deniedPathsFor('windows')).toContain('~/AppData/Roaming/Microsoft/Credentials');
+    expect(deniedPathsFor('linux')).toContain('~/.local/share/keyrings');
+  });
+
+  it('path_key_rules', () => {
+    for (const p of ['\\\\?\\C:\\Users\\X\\.ssh', 'c:\\users\\x\\.SSH', 'C:/Users/X/.ssh']) expect(pathKey('windows', p)).toBe('c:\\users\\x\\.ssh');
+    expect(pathKey('windows', '\\\\?\\UNC\\server\\Share\\a')).toBe('\\\\server\\share\\a');
+    expect(pathKey('windows', 'C:\\Users\\x\\.ssh. \\\\id\\')).toBe('c:\\users\\x\\.ssh\\id');
+    expect(pathKey('windows', 'C:/')).toBe('c:\\');
+    expect(pathKey('macos', '/Users/X/A')).toBe('/users/x/a');
+    expect(pathKey('linux', '/home/X/A')).toBe('/home/X/A');
+  });
+
+  it('denied_path_windows_spellings', async () => {
+    const { isDeniedPath, policyFromSettings } = await import('../src/legba/policy.js');
+    const policy = policyFromSettings(() => null, 'C:\\Users\\x', 'windows');
+    for (const p of ['C:\\Users\\x\\.ssh\\id', 'c:/users/x/.SSH', '\\\\?\\C:\\Users\\x\\.ssh', 'C:\\Users\\x\\AppData\\Roaming\\Microsoft\\Credentials\\a', 'C:\\Users\\x\\.ssh.\\id', 'C:\\Users\\x\\Documents\\..\\.ssh']) {
+      expect(isDeniedPath(p, policy), p).toBe(true);
+    }
+    expect(isDeniedPath('C:\\Users\\x\\Documents\\notes.txt', policy)).toBe(false);
+    expect(isDeniedPath('C:\\Users\\x\\.sshkeys', policy)).toBe(false);
+  });
+
+  it('linux_paths_case_sensitive', async () => {
+    const { isDeniedPath, policyFromSettings } = await import('../src/legba/policy.js');
+    const home = realpathSync(mkdtempSync(join(tmpdir(), 'ifa-home-')));
+    const policy = policyFromSettings(() => null, home, 'linux');
+    expect(isDeniedPath(join(home, '.ssh', 'id'), policy)).toBe(true);
+    expect(isDeniedPath(join(home, '.local/share/keyrings/login.keyring'), policy)).toBe(true);
+    expect(isDeniedPath(join(home, '.SSH', 'id'), policy)).toBe(false);
+  });
+
+  it('folder_comparison_follows_os', async () => {
+    vi.stubEnv('IFA_TEST_OS', 'windows');
+    const { sameFolder } = await import('../src/triggers/events.js');
+    expect(sameFolder('C:\\Users\\x\\Downloads\\', 'c:/users/x/downloads')).toBe(true);
+    vi.stubEnv('IFA_TEST_OS', 'linux');
+    expect(sameFolder('/home/x/Downloads/', '/home/x/Downloads')).toBe(true);
+    expect(sameFolder('/home/x/Downloads', '/home/x/downloads')).toBe(false);
+  });
+});
+
+describe('platform modules', () => {
+  it('resolve_command_uses_pathext_on_windows', async () => {
+    const { resolveCommand } = await import('../src/modules/supervisor.js');
+    const root = realpathSync(mkdtempSync(join(tmpdir(), 'ifa-path-')));
+    const [a, b] = [join(root, 'a'), join(root, 'b')];
+    mkdirSync(a);
+    mkdirSync(b);
+    const tool = join(b, 'tool.CMD');
+    writeFileSync(tool, '');
+    chmodSync(tool, 0o755);
+    expect(resolveCommand('tool', `${a};${b}`, 'windows', '.COM;.EXE;.CMD')).toBe(tool);
+    expect(resolveCommand('tool.CMD', `${a};${b}`, 'windows', '.EXE')).toBe(tool);
+    expect(() => resolveCommand('tool', `${a};${b}`, 'macos')).toThrow();
+  });
+
+  it('path_args_detects_drive_and_unc', async () => {
+    const { pathArgs } = await import('../src/modules/adapter.js');
+    const got = pathArgs(
+      { a: 'C:\\Users\\x\\.ssh\\id', b: '\\\\server\\share\\f', c: '%USERPROFILE%\\.ssh', d: '--out=d:/x', e: 'file:///C:/Users/x/a.txt', f: 'sub\\f', g: '%APPDATA%\\x' },
+      'C:\\m',
+      'C:\\Users\\x',
+      'windows',
+    );
+    expect(got).toEqual(['C:\\Users\\x\\.ssh\\id', '\\\\server\\share\\f', '~/.ssh', 'd:/x', 'C:\\Users\\x\\a.txt', 'C:\\m\\sub\\f', '%APPDATA%\\x']);
+  });
+
+  it('module_home_lists_per_os', async () => {
+    const { HOME_DENIED_BY_OS, HOME_TCC_BY_OS } = await import('../src/modules/supervisor.js');
+    expect(HOME_DENIED_BY_OS.windows).toContain('AppData/Roaming/Microsoft/Credentials');
+    expect(HOME_DENIED_BY_OS.linux).toContain('.local/share/keyrings');
+    expect(HOME_TCC_BY_OS.windows).toContain('Documents');
+  });
+});
+
+describe('platform apps', () => {
+  it('catalog_whatsapp_ids_per_os', async () => {
+    const { bundlesFor, CATALOG } = await import('../src/tasks/catalog.js');
+    const wa = CATALOG.find((a) => a.id === 'whatsapp')!;
+    expect(bundlesFor(wa, 'macos')).toEqual(['net.whatsapp.WhatsApp', 'desktop.WhatsApp']);
+    expect(bundlesFor(wa, 'windows')).toContain('whatsapp.exe');
+    expect(bundlesFor(wa, 'windows')).toContain('5319275a.whatsappdesktop_cv1g1gvanyjgm');
+    expect(bundlesFor(wa, 'linux')).toContain('whatsapp');
+    vi.stubEnv('IFA_TEST_OS', 'windows');
+    vi.resetModules();
+    const { sourceForBundle } = await import('../src/tasks/catalog.js');
+    expect(sourceForBundle('WhatsApp.exe')).toBe('whatsapp');
+  });
+
+  it('activity_floor_per_os', async () => {
+    const { activityFloorFor, ACTIVITY_FLOOR_BUNDLES } = await import('../src/memory/activity.js');
+    expect(activityFloorFor('macos')).toEqual(ACTIVITY_FLOOR_BUNDLES);
+    expect(activityFloorFor('windows')).toContain('keepassxc.exe');
+    expect(activityFloorFor('linux')).toContain('org.keepassxc.keepassxc');
+  });
+});
+
+describe('platform gpu', () => {
+  const hw = (h: Partial<HardwareInfo>): HardwareInfo => ({
+    os: 'windows', arch: 'x86_64', appleSilicon: false, ramGb: 16, physicalCores: 8, gpu: 'none', vramGb: null, onBattery: false, cpuBrand: 'x', ...h,
+  });
+
+  it('gpu_backend_vulkan_needs_vram', async () => {
+    expect(gpuBackend(hw({ gpu: 'vulkan', vramGb: 8 }))).toBe('vulkan');
+    expect(gpuBackend(hw({ gpu: 'vulkan', vramGb: 4 }))).toBe('vulkan');
+    expect(gpuBackend(hw({ gpu: 'vulkan', vramGb: 2 }))).toBe(false);
+    expect(gpuBackend(hw({ gpu: 'vulkan', vramGb: null }))).toBe(false);
+    expect(gpuBackend(hw({ gpu: 'cuda', vramGb: 12 }))).toBe(false);
+    expect(gpuBackend(hw({ os: 'macos', gpu: 'metal', arch: 'aarch64', appleSilicon: true }))).toBe('metal');
+    expect(gpuBackend(hw({ os: 'macos', gpu: 'metal', arch: 'x86_64', appleSilicon: true }))).toBe(false);
+    const { selectTier } = await import('../src/models/local/tiers.js');
+    const vk = hw({ gpu: 'vulkan', vramGb: 8, ramGb: 32 });
+    expect(selectTier(vk, { profile: 'reactive', override: null }).tier).toBe('metal-l');
+    expect(selectTier(hw({ gpu: 'vulkan', vramGb: 2, ramGb: 32 }), { profile: 'reactive', override: null }).tier).toBe('cpu-s');
+    expect(selectTier(vk, { profile: 'reactive', override: 'metal-m' }).tier).toBe('metal-m');
+  });
+
+  it('build_mjs_lists_vulkan_binaries', async () => {
+    // @ts-expect-error plain .mjs table shared with build.mjs
+    const { LLAMA_BINARIES } = (await import('../llama-binaries.mjs')) as { LLAMA_BINARIES: Record<string, string[]> };
+    expect(LLAMA_BINARIES['darwin-arm64']).toEqual(['@node-llama-cpp/mac-arm64-metal']);
+    expect(LLAMA_BINARIES['win32-x64']).toEqual(['@node-llama-cpp/win-x64', '@node-llama-cpp/win-x64-vulkan']);
+    expect(LLAMA_BINARIES['linux-x64']).toEqual(['@node-llama-cpp/linux-x64', '@node-llama-cpp/linux-x64-vulkan']);
+    expect(LLAMA_BINARIES['linux-arm64']).toEqual(['@node-llama-cpp/linux-arm64']);
+  });
+});

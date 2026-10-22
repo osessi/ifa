@@ -1,5 +1,8 @@
 import { z } from 'zod';
 import { ToolError, type ToolDeps, type ToolSpec } from './types.js';
+import { currentOs, VOCAB_FR } from '../platform.js';
+/** Words for this machine (tool descriptions stay fixed for the process). */
+const V = VOCAB_FR[currentOs()];
 
 const input = z.object({
   action: z.enum(['get', 'set', 'up', 'down', 'mute', 'unmute']),
@@ -19,7 +22,7 @@ const LABELS: Record<Input['action'], string> = {
 export function volumeTool(deps: ToolDeps): ToolSpec<Input, { level: number; muted: boolean }> {
   return {
     name: 'system_volume',
-    description: 'Lit ou règle le volume de sortie du Mac : get, set (avec level), up, down, mute, unmute.',
+    description: `Lit ou règle le volume de sortie ${V.ofTheComputer} : get, set (avec level), up, down, mute, unmute.`,
     risk: 'read',
     sideEffects: true,
     output: 'trusted',

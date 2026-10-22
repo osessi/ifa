@@ -7,6 +7,7 @@ import type { Notice } from '../daily/notices.js';
 import { cleanText, type AutomationRow } from '../daily/repo.js';
 import { wrapUntrusted } from '../legba/untrusted.js';
 import { log } from '../log.js';
+import { currentOs, pathKey } from '../platform.js';
 import { fold } from '../tools/reminders.js';
 import type { CoreClient, SettingsReader } from '../tools/types.js';
 
@@ -50,8 +51,12 @@ export function nameMatches(glob: string | null, name: string): boolean {
   return gi === g.length;
 }
 
-/** Folder paths compare case-insensitively (macOS volumes), without a trailing slash. */
-export const sameFolder = (a: string, b: string) => a.replace(/\/+$/, '').toLowerCase() === b.replace(/\/+$/, '').toLowerCase();
+/** Folder paths compare under the OS's `pathKey` (case-insensitive on macOS and Windows), without a trailing separator. */
+export const sameFolder = (a: string, b: string) => {
+  const os = currentOs();
+  const key = (p: string) => pathKey(os, p).replace(os === 'windows' ? /\\+$/ : /\/+$/, '');
+  return key(a) === key(b);
+};
 
 /** Whether `ev` is what `cond` waits for (a calendar event's timing is `CalendarSoon`'s). Ifa's own doings never match. */
 export function matchEvent(cond: EventCondition, ev: SystemEvent): boolean {

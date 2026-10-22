@@ -6,7 +6,8 @@ import { log } from '../../log.js';
 import { BackendCrashError, type ChatLike, type ChatResponse, type GenerateOptions, type LlamaBackend, type LoadedModel, type LoadOptions } from './backend.js';
 import { workerBackend } from './worker-client.js';
 import { ModelError, type ChatMessage, type ContentPart, type CompleteRequest, type CompleteResult, type ModelClient, type ToolCall, type ToolDef } from '../types.js';
-import { ON_DEMAND_IDLE_MS, TIERS, metalUsable, threadsFor, type ActiveTierId } from './tiers.js';
+import { gpuBackend } from '../../platform.js';
+import { ON_DEMAND_IDLE_MS, TIERS, threadsFor, type ActiveTierId } from './tiers.js';
 
 /** Dossier des fichiers GGUF dans `modelsDir`. */
 export const LLM_SUBDIR = 'llm';
@@ -85,8 +86,8 @@ export class LocalLlama implements ModelClient {
     const tier = TIERS[opts.tier];
     this.loadOptions = {
       modelPath: this.modelPath,
-      gpu: metalUsable(opts.hardware) ? 'metal' : false,
-      gpuLayers: tier.gpu && metalUsable(opts.hardware) ? 'auto' : 0,
+      gpu: gpuBackend(opts.hardware),
+      gpuLayers: tier.gpu && gpuBackend(opts.hardware) !== false ? 'auto' : 0,
       contextSize: tier.contextSize,
       threads: threadsFor(opts.tier, opts.hardware),
       sequences: 2,

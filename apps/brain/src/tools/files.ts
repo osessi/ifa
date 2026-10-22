@@ -2,6 +2,9 @@ import { isAbsolute } from 'node:path';
 import { z } from 'zod';
 import { filterDenied, policyFromSettings } from '../legba/policy.js';
 import { ToolError, type ToolCtx, type ToolDeps, type ToolSpec } from './types.js';
+import { currentOs, VOCAB_FR } from '../platform.js';
+/** Words for this machine (tool descriptions stay fixed for the process). */
+const V = VOCAB_FR[currentOs()];
 
 const absolutePath = z
   .string()
@@ -92,7 +95,7 @@ export function filesOpenTool(deps: ToolDeps): ToolSpec<PathInput, OpenResult> {
     name: 'files_open',
     description:
       "Ouvre un fichier ou un dossier avec son application par défaut. Si cette application n'est pas sûre, " +
-      "l'élément est seulement montré dans le Finder (revealed).",
+      `l'élément est seulement montré dans ${V.theFileManager} (revealed).`,
     risk: 'read',
     sideEffects: true,
     // Ouvrir avec une application peut lancer du code : au moins une action externe.
@@ -112,13 +115,13 @@ export function filesOpenTool(deps: ToolDeps): ToolSpec<PathInput, OpenResult> {
 export function filesRevealTool(deps: ToolDeps): ToolSpec<PathInput, OpenResult> {
   return {
     name: 'files_reveal',
-    description: "Montre un fichier ou un dossier dans le Finder, sans l'ouvrir.",
+    description: `Montre un fichier ou un dossier dans ${V.theFileManager}, sans l'ouvrir.`,
     risk: 'read',
     sideEffects: true,
     output: 'trusted',
     input: pathInput,
     targets: (i) => ({ paths: [i.path] }),
-    summarize: (i) => `Montrer « ${baseName(i.path)} » dans le Finder`,
+    summarize: (i) => `Montrer « ${baseName(i.path)} » dans ${V.theFileManager}`,
     async run(i: PathInput) {
       await deps.core.request('system.open', { target: { kind: 'reveal', path: i.path } });
       return { opened: false, revealed: true };
