@@ -470,6 +470,7 @@ export function registerHandlers(server: RpcServer, version: string, deps: Handl
     await modules().remove(id);
     return { ok: true };
   });
+  server.register('modules.review_pins', async ({ id }) => modules().reviewPins(id));
   server.register('modules.log', async ({ id }) => ({ lines: modules().log(id) }));
 
   server.register('notify.dnd', async ({ until }) => {

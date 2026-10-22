@@ -39,7 +39,9 @@ const MAX_STREAM_MS = 5 * 60_000;
 const START_TIMEOUT_MS = 20_000;
 const STDERR_LINES = 50;
 const STDERR_LINE_CHARS = 1_000;
-const MAX_TOOLS = 256;
+// One past the 64 a module may have, so the review can tell « too many » apart.
+const MAX_TOOLS = 65;
+const MAX_PAGES = 16;
 
 const CLIENT_INFO = { name: 'ifa', version: '0.1.0' };
 // Server-written schemas are never compiled (ajv patterns can be made slow): structured output is ignored anyway.
@@ -324,6 +326,7 @@ export class McpConnection {
   async listTools(): Promise<RemoteTool[]> {
     const out: RemoteTool[] = [];
     let cursor: string | undefined;
+    let pages = 0;
     do {
       const page = await this.client.listTools(cursor ? { cursor } : undefined);
       for (const t of page.tools) {
@@ -338,7 +341,7 @@ export class McpConnection {
         });
       }
       cursor = page.nextCursor;
-    } while (cursor && out.length < MAX_TOOLS);
+    } while (cursor && out.length < MAX_TOOLS && ++pages < MAX_PAGES);
     return out.slice(0, MAX_TOOLS);
   }
 

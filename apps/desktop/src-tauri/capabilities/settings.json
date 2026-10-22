@@ -76,6 +76,7 @@
     "allow-modules-update",
     "allow-modules-remove",
     "allow-modules-log",
+    "allow-modules-review-pins",
     "allow-oauth-sign-out",
     "allow-oauth-status"
   ]

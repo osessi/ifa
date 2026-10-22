@@ -37,7 +37,60 @@ const NEVER_GRANTED = [
   '/Library/Application Support/Microsoft Edge',
   '/Library/Application Support/Arc',
   '/Library/Application Support/Chromium',
+  // Credentials of command-line tools.
+  '/.aws',
+  '/.config/gh',
+  '/.netrc',
+  '/.docker',
+  '/.kube',
+  '/.npmrc',
 ];
+
+/** Home-relative places where a written file runs later (login, a new shell, a scheduler): never a write grant. */
+const PERSISTENCE_HOME = [
+  'Library/LaunchAgents',
+  'Library/LaunchDaemons',
+  'Library/StartupItems',
+  'Library/LoginItems',
+  '.zshrc',
+  '.zshenv',
+  '.zprofile',
+  '.zlogin',
+  '.zlogout',
+  '.bashrc',
+  '.bash_profile',
+  '.bash_login',
+  '.profile',
+  '.config/fish',
+  '.local/bin',
+  'bin',
+];
+/** Absolute ones: system autostart, PATH folders, cron and periodic jobs. */
+const PERSISTENCE_ABS = [
+  '/Library/LaunchAgents',
+  '/Library/LaunchDaemons',
+  '/Library/StartupItems',
+  '/usr/local/bin',
+  '/usr/local/sbin',
+  '/opt/homebrew/bin',
+  '/opt/homebrew/sbin',
+  '/private/etc',
+  '/etc',
+  '/private/var/at',
+  '/usr/lib/cron',
+];
+
+/**
+ * A write grant that equals, sits inside or contains a place where a written file runs later (LaunchAgents, shell
+ * startup files, PATH folders, cron, background task records): a sandbox escape at the next login or shell.
+ */
+export function isPersistenceWrite(grant: string, home: string): boolean {
+  const places = [...PERSISTENCE_HOME.map((p) => path.posix.join(home, p)), ...PERSISTENCE_ABS];
+  if (places.some((p) => inside(grant, p) || inside(p, grant))) return true;
+  const btm = path.posix.join(home, 'Library/Application Support');
+  // com.apple.backgroundtaskmanagementagent and its siblings hold the login and background items.
+  return inside(grant, btm) && path.posix.relative(btm, grant).split('/')[0]!.startsWith('com.apple.backgroundtaskmanagement');
+}
 /** Symlinks the runtimes resolve at startup (`/etc/localtime`, temp paths). */
 const SYMLINK_STATS = ['/etc', '/var', '/tmp'];
 // No mach-lookup service: Node runs without any (sandbox-darwin tests). Add a
@@ -51,6 +104,8 @@ export interface ProfileInput {
   writePaths: string[];
   /** Denied for reads and writes; owner grants strictly inside one are re-allowed (both ways for write grants). */
   deniedReads: string[];
+  /** Inside `moduleDir` but never written by the module (a TypeScript module's own code). */
+  readOnly?: string[];
   proxyPort: number | null;
 }
 // Caller contract (Tasks 13/17): every path is `fs.realpathSync.native` output (canonical case, /private/var);
@@ -126,6 +181,8 @@ export function seatbeltProfile(p: ProfileInput): string {
   for (const g of reGrantedWrites) lines.push(`(allow file-write* ${subpath(g)})`);
   // Keys, browser profiles, mail and messages stay denied even under a broader owner grant (e.g. ~/Library/Application Support).
   for (const n of NEVER_GRANTED) lines.push(`(deny file-read* file-write* ${neverRegex(n)})`);
+  // Last: the module cannot rewrite, move or replace its own code.
+  for (const r of (p.readOnly ?? []).map(checkPath)) lines.push(`(deny file-write* ${subpath(r)})`);
   return lines.join('\n') + '\n';
 }
 

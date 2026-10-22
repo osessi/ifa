@@ -1,9 +1,10 @@
 import { useState } from 'react';
 import { invoke } from '@tauri-apps/api/core';
-import type { ModuleView, Risk } from '@ifa/protocol';
+import type { DiscoveredTool, ModuleView, Risk } from '@ifa/protocol';
 import fr from '../i18n/fr.json';
+import { fmt } from '../i18n/format';
 import { OAuthSignIn } from './OAuthSignIn';
-import { moduleError, riskOptions, type ModulesEvent, type ModulesState } from './modulesStore';
+import { approvalOf, canInstall, moduleError, reviewRows, riskOptions, rowBlocks, schemaParams, warningText, type ModulesEvent, type ModulesState, type ReviewRow } from './modulesStore';
 
 const t = fr.modules;
 
@@ -23,6 +24,27 @@ export function ModuleDetails({
 }) {
   const [error, setError] = useState<string | null>(null);
   const [confirming, setConfirming] = useState(false);
+  // The pin review: exactly what the owner approves (bound to its digest).
+  const [pins, setPins] = useState<{ digest: string; rows: ReviewRow[] } | null>(null);
+  const reviewPins = () =>
+    void invoke<{ tools: DiscoveredTool[]; digest: string }>('modules_review_pins', { params: { id: view.id } })
+      .then((r) => setPins({ digest: r.digest, rows: reviewRows({ tools: r.tools, manifest: null, warnings: [] }) }))
+      .catch((e: unknown) => setError(moduleError(e)));
+  const approvePins = () => {
+    if (!pins) return;
+    const approval = approvalOf(pins.rows, view.permissions, 'online');
+    void invoke('modules_update', { params: { id: view.id, approvedPins: { digest: pins.digest, tools: approval.tools } } })
+      .then(() => {
+        setPins(null);
+        setError(null);
+        reload();
+      })
+      .catch((e: unknown) => {
+        setPins(null);
+        setError(moduleError(e));
+      });
+  };
+  const setPinRow = (i: number, patch: Partial<ReviewRow>) => setPins((p) => (p ? { ...p, rows: p.rows.map((r, j) => (j === i ? { ...r, ...patch } : r)) } : p));
   const update = (params: Record<string, unknown>) =>
     void invoke('modules_update', { params: { id: view.id, ...params } })
       .then(() => {
@@ -59,10 +81,54 @@ export function ModuleDetails({
         {p.read.length > 0 && ` · ${t.read.replace(' (un par ligne)', '')} : ${p.read.join(', ')}`}
         {p.write.length > 0 && ` · ${t.write.replace(' (un par ligne)', '')} : ${p.write.join(', ')}`}
       </p>
-      {view.status === 'needs_approval' && (
-        <button type="button" className="btn btn-primary" onClick={() => update({ approvePins: true })}>
+      {view.status === 'needs_approval' && !pins && (
+        <button type="button" className="btn btn-primary" onClick={reviewPins}>
           {t.approve}
         </button>
+      )}
+      {pins && (
+        <div className="pins-review">
+          <h4>{t.pins.title}</h4>
+          {pins.rows.length === 0 && <p className="hint">{t.pins.empty}</p>}
+          <ul className="list">
+            {pins.rows.map((row, i) => (
+              <li key={row.name} className="module-tool">
+                <label className="check">
+                  <input type="checkbox" checked={row.keep} onChange={(e) => setPinRow(i, { keep: e.target.checked })} />
+                  <strong>{row.name}</strong>
+                </label>
+                <label className="field">
+                  {t.review.description}
+                  <textarea rows={2} maxLength={300} value={row.description} onChange={(e) => setPinRow(i, { description: e.target.value })} />
+                </label>
+                <p className="hint">{schemaParams(row.schema) ? fmt(t.review.params, { params: schemaParams(row.schema) }) : t.review.noParams}</p>
+                <select value={row.locked ? 'irreversible' : row.risk} disabled={row.locked} aria-label={`${t.review.risk} ${row.name}`} onChange={(e) => setPinRow(i, { risk: e.target.value as Risk })}>
+                  {riskOptions(row.locked).map((r) => (
+                    <option key={r} value={r}>
+                      {t.risk[r]}
+                    </option>
+                  ))}
+                </select>
+                {row.warnings.map((w) => {
+                  const text = warningText(w);
+                  return text ? (
+                    <p key={w} className={w === 'suspicious' && rowBlocks(row) ? 'note note-error' : 'hint'}>
+                      {text}
+                    </p>
+                  ) : null;
+                })}
+              </li>
+            ))}
+          </ul>
+          <div className="actions actions-start">
+            <button type="button" className="btn btn-primary" disabled={!canInstall({ tools: [], manifest: null, warnings: [] }, pins.rows)} onClick={approvePins}>
+              {t.pins.approve}
+            </button>
+            <button type="button" className="btn" onClick={() => setPins(null)}>
+              {fr.prefs.cancel}
+            </button>
+          </div>
+        </div>
       )}
       {view.draft && <OAuthSignIn draft={view.draft} state={state.oauth[view.id]} dispatch={dispatch} />}
       <ul className="list" aria-label={t.tools}>

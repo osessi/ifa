@@ -15,10 +15,12 @@ import {
 import { appendAudit } from '../audit/log.js';
 import type { Db } from '../db/open.js';
 import { RpcError } from '../rpc/server.js';
+import { ToolError } from '../tools/types.js';
 import type { SettingsReader } from '../tools/types.js';
 import { BUILTIN_MODULES } from './builtin.js';
-import { reviewTool } from './install.js';
-import { canonical, exposedName, hostManifestSchema, type HostManifest, type ManifestTool, type ModuleManifest } from './manifest.js';
+import { TOOL_NAME_RE, checkPins, reviewTool } from './install.js';
+import { MAX_MODULE_TOOLS, canonical, exposedName, hostManifestSchema, type HostManifest, type ManifestTool, type ModuleManifest } from './manifest.js';
+import { setSetting } from '../settings/store.js';
 import { McpAuthError, type RemoteTool } from './mcp.js';
 import { deleteModule, getModule, listModules, putModule, supervisedOf, type InstalledModule, type SourcePolicy } from './store.js';
 import type { ModuleSupervisor } from './supervisor.js';
@@ -39,7 +41,7 @@ const fail = (reason: ModuleError): never => {
 
 export interface ModuleServiceDeps {
   db: Db;
-  supervisor: Pick<ModuleSupervisor, 'probe' | 'reset' | 'log' | 'pins' | 'isLive'>;
+  supervisor: Pick<ModuleSupervisor, 'probe' | 'reset' | 'log' | 'pins' | 'isLive' | 'runtimeOf'>;
   settings: SettingsReader;
   /** Parent of every module folder (`<appData>/modules`). */
   modulesDir: string;
@@ -54,6 +56,8 @@ interface Probed {
   tools: RemoteTool[];
   /** A TypeScript module's `module.json`. */
   host: HostManifest | null;
+  /** The runtime folder a local server reads (shown on the review card). */
+  runtime: string | null;
 }
 
 /**
@@ -66,6 +70,8 @@ export class ModuleService {
   private readonly reviewed = new Map<string, string>();
   /** Drafts being started for review (their HTTP auth is looked up here). */
   private readonly probing = new Map<string, InstalledModule>();
+  /** Digest of the tools each installed module's last pin review showed the owner. */
+  private readonly pinReviews = new Map<string, string>();
 
   constructor(private readonly deps: ModuleServiceDeps) {}
 
@@ -105,19 +111,7 @@ export class ModuleService {
     }
     this.reviewed.set(draft.slug, toolsDigest(probed.tools));
     const names = probed.tools.map((t) => t.name);
-    const tools: DiscoveredTool[] = probed.tools.map((t) => {
-      const r = reviewTool(t, undefined, names);
-      const risk = proposedRisk(t, probed.host);
-      return {
-        name: t.name,
-        description: r.description,
-        inputSchema: r.inputSchema ?? {},
-        annotations: t.annotations,
-        warnings: r.blocked && !r.warnings.includes('suspicious') ? [...r.warnings, 'blocked'] : r.warnings,
-        risk,
-        locked: risk === 'irreversible' && isDestructive(t, probed.host),
-      };
-    });
+    const tools = probed.tools.map((t) => discovered(t, names, proposedRisk(t, probed.host), isDestructive(t, probed.host)));
     const permissions = probed.host?.permissions ?? (draft.kind === 'mcp_stdio' ? draft.permissions : NO_PERMISSIONS);
     const warnings = [
       ...(permissions.network === 'any' ? ['network_any'] : []),
@@ -125,7 +119,31 @@ export class ModuleService {
       ...(tools.length > MANY_TOOLS ? ['many_tools'] : []),
     ];
     const manifest = probed.host ? { name: probed.host.name, version: probed.host.version, permissions: probed.host.permissions } : null;
-    return { tools, manifest, warnings };
+    return { tools, manifest, warnings, runtime: probed.runtime };
+  }
+
+  /**
+   * What changed on an installed module's server since it was pinned, for the owner to review: the changed and new
+   * tools as the install review shows them (a changed tool proposed at no less than its approved risk; a new one at
+   * no less than a click), and the digest the approval must carry.
+   */
+  async reviewPins(id: string): Promise<{ tools: DiscoveredTool[]; digest: string }> {
+    const m = getModule(this.deps.db, id) ?? fail('not_found');
+    const listed = await this.probeInstalled(m);
+    const pins = checkPins(m.manifest, listed);
+    const digest = toolsDigest(listed);
+    this.pinReviews.set(id, digest);
+    const names = listed.map((t) => t.name);
+    const before = new Map(m.manifest.tools.map((t) => [t.name, t]));
+    const tools = listed
+      .filter((t) => pins.changed.includes(t.name) || pins.added.includes(t.name))
+      .map((t) => {
+        const old = before.get(t.name);
+        const destructive = isDestructive(t, null) || old?.destructive === true;
+        const proposed = destructive ? 'irreversible' : maxRisk(proposedRisk(t, null), old ? old.risk : 'external');
+        return discovered(t, names, proposed, destructive);
+      });
+    return { tools, digest };
   }
 
   async install(draft: ModuleDraft, approval: InstallApproval): Promise<{ id: string }> {
@@ -149,24 +167,9 @@ export class ModuleService {
       }
       const taken = new Set<string>();
       const tools: ManifestTool[] = probed.tools.map((t) => {
-        const a = approved.get(t.name)!;
-        const r = reviewTool(t, a.description, listed);
-        if (a.exposed && (r.blocked || r.inputSchema === null)) fail('tool_blocked');
-        const destructive = isDestructive(t, probed.host);
-        if (destructive && a.risk !== 'irreversible') fail('risk_too_low');
         const name = exposedName(slug, t.name, taken);
         taken.add(name);
-        return {
-          name: t.name,
-          exposedName: name,
-          description: r.description || t.name.slice(0, 300),
-          risk: a.risk,
-          inputSchema: r.inputSchema ?? { type: 'object' },
-          timeoutMs: probed.host?.tools.find((h) => h.name === t.name)?.timeoutMs ?? 30_000,
-          hash: r.hash,
-          ...(a.exposed ? {} : { exposed: false }),
-          ...(destructive ? { destructive: true } : {}),
-        };
+        return approvedTool(t, approved.get(t.name)!, listed, name, isDestructive(t, probed.host), probed.host?.tools.find((h) => h.name === t.name)?.timeoutMs);
       });
       const manifest: ModuleManifest = {
         id: slug,
@@ -209,7 +212,14 @@ export class ModuleService {
     return { id: slug };
   }
 
-  async update(p: { id: string; enabled?: boolean; toolRisks?: Record<string, Risk>; approvePins?: boolean }): Promise<void> {
+  async update(p: {
+    id: string;
+    enabled?: boolean;
+    toolRisks?: Record<string, Risk>;
+    approvePins?: boolean;
+    approvedPins?: { digest: string; tools: InstallApproval['tools'] };
+    reconnected?: boolean;
+  }): Promise<void> {
     let m = getModule(this.deps.db, p.id) ?? fail('not_found');
     if (p.toolRisks) {
       const risks = p.toolRisks;
@@ -224,14 +234,26 @@ export class ModuleService {
       putModule(this.deps.db, m);
       this.audit('module.updated', { id: m.id, change: 'risks' });
     }
-    if (p.approvePins) {
-      m = { ...m, manifest: { ...m.manifest, tools: await this.repin(m) }, status: 'ok' };
+    if (p.approvePins || p.approvedPins) {
+      // Only what the owner saw on the pin review: no blind approval.
+      const approvedPins = p.approvedPins ?? fail('tools_changed');
+      m = { ...m, manifest: { ...m.manifest, tools: await this.repin(m, approvedPins) }, status: 'ok' };
       putModule(this.deps.db, m);
       this.audit('module.updated', { id: m.id, change: 'pins' });
     }
-    if (p.enabled !== undefined && p.enabled !== m.enabled) {
-      // Switched back on after a crash loop: a fresh start.
-      m = { ...m, enabled: p.enabled, status: p.enabled && m.status === 'failed' ? 'ok' : m.status };
+    if (p.reconnected) {
+      // A new sign-in: the server must accept it before the module comes back.
+      await this.probeInstalled(m);
+      if (m.status === 'needs_sign_in' || m.status === 'failed') {
+        m = { ...m, status: 'ok' };
+        putModule(this.deps.db, m);
+        this.audit('module.updated', { id: m.id, change: 'reconnected' });
+      }
+    }
+    if (p.enabled !== undefined && (p.enabled !== m.enabled || (p.enabled && m.status !== 'ok' && m.status !== 'needs_approval'))) {
+      // Switched (back) on after a crash loop or a refused sign-in: a fresh start.
+      const status = p.enabled && (m.status === 'failed' || m.status === 'needs_sign_in') ? 'ok' : m.status;
+      m = { ...m, enabled: p.enabled, status };
       putModule(this.deps.db, m);
       this.audit('module.updated', { id: m.id, change: 'enabled' });
     }
@@ -245,6 +267,7 @@ export class ModuleService {
     await this.deps.supervisor.reset(id);
     fs.rmSync(this.moduleDir(id), { recursive: true, force: true });
     deleteModule(this.deps.db, id);
+    this.forgetSettings(id);
     this.deps.reloadTools();
     this.audit('module.removed', { id });
   }
@@ -294,39 +317,61 @@ export class ModuleService {
     };
   }
 
-  /** The server's tools now, pinned again: kept choices for known tools, proposed ones for new tools. */
-  private async repin(m: InstalledModule): Promise<ManifestTool[]> {
+  /**
+   * The server's tools now, pinned again: unchanged ones as they were, changed and new ones exactly as the owner
+   * approved them on the pin review, refused if the server changed since that review.
+   */
+  private async repin(m: InstalledModule, approval: { digest: string; tools: InstallApproval['tools'] }): Promise<ManifestTool[]> {
     const listed = await this.probeInstalled(m);
+    const digest = toolsDigest(listed);
+    if (this.pinReviews.get(m.id) !== approval.digest || digest !== approval.digest) fail('tools_changed');
+    const pins = checkPins(m.manifest, listed);
+    const toReview = [...pins.changed, ...pins.added];
+    const approved = new Map(approval.tools.map((t) => [t.name, t]));
+    if (approved.size !== toReview.length || !toReview.every((n) => approved.has(n))) fail('tools_changed');
     const names = listed.map((t) => t.name);
     const before = new Map(m.manifest.tools.map((t) => [t.name, t]));
     const taken = new Set<string>();
-    return listed.map((t) => {
+    const tools = listed.map((t) => {
       const old = before.get(t.name);
-      const r = reviewTool(t, undefined, names);
-      const destructive = isDestructive(t, null) || old?.destructive === true;
+      if (old && !toReview.includes(t.name)) {
+        taken.add(old.exposedName);
+        return old;
+      }
+      return t;
+    });
+    const out = tools.map((t) => {
+      if ('exposedName' in t) return t;
+      const old = before.get(t.name);
       const exposed = old?.exposedName && !taken.has(old.exposedName) ? old.exposedName : exposedName(m.id, t.name, taken);
       taken.add(exposed);
-      const risk = old ? (destructive ? 'irreversible' : old.risk) : proposedRisk(t, null);
-      return {
-        name: t.name,
-        exposedName: exposed,
-        description: old && old.hash === r.hash ? old.description : r.description || t.name.slice(0, 300),
-        risk,
-        inputSchema: r.inputSchema ?? { type: 'object' },
-        timeoutMs: old?.timeoutMs ?? 30_000,
-        hash: r.hash,
-        // A tool the review blocks (suspicious text, refused schema) stays away from the model.
-        ...(r.blocked || old?.exposed === false ? { exposed: false } : {}),
-        ...(destructive ? { destructive: true } : {}),
-      };
+      return approvedTool(t, approved.get(t.name)!, names, exposed, isDestructive(t, null) || old?.destructive === true, old?.timeoutMs);
     });
+    this.pinReviews.delete(m.id);
+    return out;
   }
 
   private async probeInstalled(m: InstalledModule): Promise<RemoteTool[]> {
     try {
-      return await this.deps.supervisor.probe(supervisedOf(m, this.deps.home, this.deps.hostPath));
+      return checkListed(await this.deps.supervisor.probe(supervisedOf(m, this.deps.home, this.deps.hostPath)));
     } catch (e) {
       return probeError(e, m.config);
+    }
+  }
+
+  /** A removed module leaves no Legba override, denied tool or source policy a later module of the same slug inherits. */
+  private forgetSettings(id: string): void {
+    const ours = (name: string) => name === `mod_${id}` || name.startsWith(`mod_${id}_`);
+    const record = (key: string) => {
+      const v = this.deps.settings.get(key);
+      if (typeof v !== 'object' || v === null || Array.isArray(v) || !Object.keys(v).some(ours)) return;
+      setSetting(this.deps.db, key, Object.fromEntries(Object.entries(v).filter(([k]) => !ours(k))));
+    };
+    record('legba.overrides');
+    record('privacy.sources');
+    const denied = this.deps.settings.get('legba.denied_tools');
+    if (Array.isArray(denied) && denied.some((n) => typeof n === 'string' && ours(n))) {
+      setSetting(this.deps.db, 'legba.denied_tools', denied.filter((n) => !(typeof n === 'string' && ours(n))));
     }
   }
 
@@ -360,7 +405,9 @@ export class ModuleService {
     };
     this.probing.set(draft.slug, m);
     try {
-      return { tools: await this.deps.supervisor.probe(supervisedOf(m, this.deps.home, this.deps.hostPath)), host };
+      const supervised = supervisedOf(m, this.deps.home, this.deps.hostPath);
+      const tools = checkListed(await this.deps.supervisor.probe(supervised));
+      return { tools, host, runtime: supervised.kind === 'mcp_http' ? null : this.deps.supervisor.runtimeOf(supervised.launch) };
     } catch (e) {
       return probeError(e, draft);
     } finally {
@@ -377,7 +424,7 @@ export class ModuleService {
       host = parsed.data;
       const dest = this.codeDir(slug);
       fs.rmSync(dest, { recursive: true, force: true });
-      // shortcut: the code sits in the module's own (writable) folder; the pins still catch a changed tool list.
+      // The code sits in the module's folder, write-denied to the module by its profile (`readOnly`).
       fs.cpSync(src, dest, { recursive: true, dereference: false, verbatimSymlinks: true });
     } catch (e) {
       if (e instanceof ModuleServiceError) throw e;
@@ -399,8 +446,9 @@ export class ModuleService {
     return path.join(this.deps.modulesDir, slug);
   }
 
+  /** Where the code is copied; a real path, as the supervisor checks it (`<real modules folder>/<slug>/code`). */
   private codeDir(slug: string): string {
-    return path.join(this.moduleDir(slug), 'code');
+    return path.join(fs.realpathSync.native(this.deps.modulesDir), slug, 'code');
   }
 
   /** Ids and counts only: never a command, an argument, an environment value or a URL. */
@@ -415,8 +463,56 @@ function probeError(e: unknown, draft: ModuleDraft): never {
   if (e instanceof McpAuthError) return fail(draft.kind === 'mcp_http' && draft.auth.kind === 'header' ? 'auth_failed' : 'needs_sign_in');
   // The sandbox refuses a grant that contains or overlaps a protected folder.
   if (e instanceof Error && e.message.startsWith('sandbox:')) return fail('grant_refused');
+  if (e instanceof ToolError && e.code === 'runtime_refused') return fail('runtime_refused');
   return fail('start_failed');
 }
+
+/** At most 64 tools, each with a plain name (no invisible or bidirectional character reaches a card). */
+function checkListed(tools: RemoteTool[]): RemoteTool[] {
+  if (tools.length > MAX_MODULE_TOOLS || !tools.every((t) => TOOL_NAME_RE.test(t.name))) fail('invalid_tools');
+  return tools;
+}
+
+/** One listed tool as a review shows it. */
+function discovered(t: RemoteTool, names: string[], risk: Risk, destructive: boolean): DiscoveredTool {
+  const r = reviewTool(t, undefined, names);
+  return {
+    name: t.name,
+    description: r.description,
+    inputSchema: r.inputSchema ?? {},
+    annotations: t.annotations,
+    warnings: r.blocked && !r.warnings.includes('suspicious') ? [...r.warnings, 'blocked'] : r.warnings,
+    risk: destructive ? 'irreversible' : risk,
+    locked: destructive,
+  };
+}
+
+/** A tool pinned as the owner approved it (refused when kept but blocked, or a destructive one set below Touch ID). */
+function approvedTool(
+  t: RemoteTool,
+  a: InstallApproval['tools'][number],
+  names: string[],
+  exposed: string,
+  destructive: boolean,
+  timeoutMs: number | undefined,
+): ManifestTool {
+  const r = reviewTool(t, a.description, names);
+  if (a.exposed && (r.blocked || r.inputSchema === null)) fail('tool_blocked');
+  if (destructive && a.risk !== 'irreversible') fail('risk_too_low');
+  return {
+    name: t.name,
+    exposedName: exposed,
+    description: r.description || t.name.slice(0, 300),
+    risk: a.risk,
+    inputSchema: r.inputSchema ?? { type: 'object' },
+    timeoutMs: timeoutMs ?? 30_000,
+    hash: r.hash,
+    ...(a.exposed ? {} : { exposed: false }),
+    ...(destructive ? { destructive: true } : {}),
+  };
+}
+
+const maxRisk = (a: Risk, b: Risk): Risk => (RISK_ORDER.indexOf(a) >= RISK_ORDER.indexOf(b) ? a : b);
 
 /** Digest of what the server declared (names, descriptions, schemas, annotations). */
 const toolsDigest = (tools: RemoteTool[]) => createHash('sha256').update(canonical(tools)).digest('hex');

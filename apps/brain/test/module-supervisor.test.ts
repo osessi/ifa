@@ -7,7 +7,8 @@ import { afterAll, afterEach, beforeAll, describe, expect, it, onTestFinished, v
 import { clearKnownSecrets } from '../src/log/redact.js';
 import { toolHash, type ModuleManifest } from '../src/modules/manifest.js';
 import { McpConnection, type RemoteTool, type StdioDeps } from '../src/modules/mcp.js';
-import { MODULE_IDLE_STOP_MS, ModuleSupervisor, type SupervisedModule } from '../src/modules/supervisor.js';
+import { MODULE_IDLE_STOP_MS, ModuleSupervisor, runtimeRead, type SupervisedModule } from '../src/modules/supervisor.js';
+import { isPersistenceWrite } from '../src/modules/sandbox.js';
 
 const FAKE = path.resolve(path.dirname(fileURLToPath(import.meta.url)), '../../../bench/modules/fake-server.mjs');
 const plainSpawn: StdioDeps['spawn'] = (cmd, args, o) => spawn(cmd, args, { env: o.env, cwd: o.cwd });
@@ -170,6 +171,52 @@ describe('module supervisor', () => {
     vi.useRealTimers();
     expect(await c.closed).toBe('closed');
     expect(t.update).not.toHaveBeenCalled(); // an idle stop is not a crash
+  });
+
+  it('runtime_under_library_refused', () => {
+    const home = '/Users/ada';
+    // A pnpm global bin (~/Library/pnpm/<bin>) would grant all of ~/Library.
+    for (const cmd of ['/Users/ada/Library/pnpm/server', '/Users/ada/.config/x/server', '/Users/ada/bin/server', '/usr/server', '/Users/ada/Library/Application Support/x/server']) {
+      expect(() => runtimeRead(cmd, home), cmd).toThrow(expect.objectContaining({ code: 'runtime_refused' }));
+    }
+    // A runtime holding a protected folder: refused.
+    expect(() => runtimeRead('/Users/ada/Library/Containers/bin/server', home)).toThrow();
+    expect(runtimeRead('/Users/ada/.nvm/versions/node/v22.1.0/bin/node', home)).toBe('/Users/ada/.nvm/versions/node/v22.1.0');
+    expect(runtimeRead('/usr/local/Cellar/node/22.1.0/bin/node', home)).toBe('/usr/local/Cellar/node/22.1.0');
+  });
+
+  it('new_protected_locations_denied_in_every_profile', async () => {
+    const t = setup();
+    await call(t.sup, 'fake', 'echo', { text: 'x' });
+    const profile = t.profiles.at(-1)!;
+    const home = fs.realpathSync(os.homedir());
+    for (const p of ['Library/Mobile Documents', 'Library/Containers', 'Library/Group Containers', 'Library/Calendars', 'Library/Application Support/AddressBook', '.aws', '.config/gh', '.netrc', '.docker', '.kube', '.npmrc']) {
+      expect(profile, p).toContain(`(deny file-read* (subpath "${path.join(home, p)}"))`);
+    }
+    // At any depth, under any grant.
+    for (const n of ['/.aws', '/.netrc', '/.npmrc']) expect(profile).toContain(`(regex #"${n.replace(/\./g, '\\.')}(/|$)")`);
+  });
+
+  it('write_grant_to_launch_agents_refused', async () => {
+    const home = '/Users/ada';
+    for (const g of ['/Users/ada/Library/LaunchAgents', '/Users/ada/Library/LaunchAgents/x', '/Users/ada/.zshrc', '/Users/ada/.config/fish/conf.d', '/usr/local/bin', '/opt/homebrew/bin', '/Users/ada/.local/bin', '/Users/ada/bin', '/Users/ada/Library/Application Support/com.apple.backgroundtaskmanagementagent', '/Library/LaunchDaemons', '/Users/ada/Library', '/usr/local']) {
+      expect(isPersistenceWrite(g, home), g).toBe(true);
+    }
+    for (const g of ['/Users/ada/Projets/notes', '/Users/ada/Library/Application Support/Notes', '/usr/local/share/x']) expect(isPersistenceWrite(g, home), g).toBe(false);
+    // The supervisor refuses to start a module with such a grant.
+    const t = setup();
+    t.mods.get('fake')!.launch = { ...(t.mods.get('fake')!.launch as object), writePaths: ['/usr/local/bin'] } as never;
+    await expect(t.sup.connection('fake')).rejects.toThrow(/sandbox: write grant/);
+  });
+
+  it('connection_reachable_only_after_its_pins', async () => {
+    const t = setup();
+    const pending = t.sup.connection('fake');
+    // Starting: not live yet, so no second caller can reach it before the pins are applied.
+    expect(t.sup.isLive('fake')).toBe(false);
+    const conn = await pending;
+    expect(t.sup.isLive('fake')).toBe(true);
+    expect(conn.allowed).toEqual(new Set(serverTools.map((x) => x.name)));
   });
 
   it('lru_keeps_four', async () => {

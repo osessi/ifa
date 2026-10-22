@@ -76,6 +76,7 @@ const COMMANDS: &[&str] = &[
     "modules_update",
     "modules_remove",
     "modules_log",
+    "modules_review_pins",
     "oauth_sign_out",
     "oauth_status",
     "screen_fill_answer",

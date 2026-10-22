@@ -100,6 +100,8 @@ export const discoverySchema = z.object({
   tools: z.array(discoveredToolSchema).max(64),
   manifest: manifestSummarySchema.nullable(),
   warnings: z.array(z.string()),
+  /** The runtime folder a local server is allowed to read, shown on the review card. */
+  runtime: z.string().max(1024).nullable().optional(),
 });
 export type Discovery = z.infer<typeof discoverySchema>;
 
@@ -156,5 +158,7 @@ export const moduleErrorSchema = z.enum([
   'tools_changed',
   'tool_blocked',
   'risk_too_low',
+  'runtime_refused',
+  'invalid_tools',
 ]);
 export type ModuleError = z.infer<typeof moduleErrorSchema>;

@@ -133,20 +133,21 @@ export function supervisedOf(m: InstalledModule, home: string = os.homedir(), ho
       launch: { url: c.url, local: c.local, auth: c.auth.kind === 'header' ? 'key' : c.auth.kind === 'oauth' ? 'oauth' : null },
     };
   }
-  // A TS module runs in Ifa's host under the same sandbox: its permissions are the approved manifest's.
+  // A TS module runs in Ifa's host under the same sandbox: its permissions are the approved manifest's. Its code is
+  // `<module folder>/code` as stored (never resolved: the supervisor checks it is that real folder, read-only).
   const p = m.manifest.permissions;
-  const folder = realOr(c.folder);
   return {
     ...base,
     kind: 'ts',
     launch: {
       command: process.execPath,
-      args: [hostPath, folder],
+      args: [hostPath, c.folder],
       env: {},
       secrets: [],
       network: p.network,
-      readPaths: [folder, realOr(hostPath), ...grant(p.read)],
+      readPaths: [realOr(hostPath), ...grant(p.read)],
       writePaths: grant(p.write),
+      code: true,
     },
   };
 }

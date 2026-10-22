@@ -245,7 +245,16 @@ describe('module tools', () => {
       '$SECRET_DIR/x',
       '/.ssh/id',
     ]);
-    // URLs are not paths; without a working directory relative tokens are skipped.
+    // Lists of paths are split; `~5 min` is text.
+    expect(pathArgs({ a: '/tmp/a,/Users/x/secret', b: 'x;/etc/hosts|/var', c: '/a:/b', d: '~5 min, a~b' }, '/m', home)).toEqual([
+      '/tmp/a',
+      '/Users/x/secret',
+      '/etc/hosts',
+      '/var',
+      '/a',
+      '/b',
+    ]);
+        // URLs are not paths; without a working directory relative tokens are skipped.
     expect(pathArgs({ u: 'https://example.com/a/b', d: '10/22', e: 'file:///tmp/f' }, null, home)).toEqual(['/tmp/f']);
     // An unresolvable value is refused by Legba.
     const [s] = moduleToolSpecs(mod(), fakeSup(() => text('')));

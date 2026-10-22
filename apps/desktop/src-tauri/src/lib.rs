@@ -651,6 +651,7 @@ modules_commands! {
     modules_install => "modules.install",
     modules_update => "modules.update",
     modules_log => "modules.log",
+    modules_review_pins => "modules.review_pins",
 }
 
 /// Removes a module: the brain stops it and deletes its folder and row, then the core signs it out
@@ -1212,6 +1213,7 @@ pub fn run() {
             modules_update,
             modules_remove,
             modules_log,
+            modules_review_pins,
             oauth_sign_out,
             oauth_status,
             screen_fill_answer,
@@ -1652,6 +1654,7 @@ mod tests {
                         "modules_update",
                         "modules_remove",
                         "modules_log",
+                        "modules_review_pins",
                         "oauth_sign_out",
                         "oauth_status",
                         "voice_status",

@@ -28,37 +28,95 @@ export function sanitizeDescription(s: string, toolNames: readonly string[] = []
 }
 
 const isObject = (v: unknown): v is Record<string, unknown> => typeof v === 'object' && v !== null && !Array.isArray(v);
-const SCHEMA_MAPS = new Set(['properties', 'patternProperties', '$defs', 'definitions', 'dependentSchemas']);
+/** Keywords kept, by what their value holds; every other keyword is dropped (never shown to the model). */
+const SCHEMA_MAPS = new Set(['properties', 'patternProperties', 'dependentSchemas']);
 const SCHEMA_LISTS = new Set(['anyOf', 'oneOf', 'allOf', 'prefixItems']);
 const SCHEMA_ONE = new Set(['items', 'additionalProperties', 'not', 'contains', 'propertyNames', 'if', 'then', 'else', 'unevaluatedItems', 'unevaluatedProperties']);
+const SCHEMA_TEXT = new Set(['description', 'title']);
+const SCHEMA_VALUES = new Set([
+  'type',
+  'enum',
+  'const',
+  'default',
+  'examples',
+  'format',
+  'pattern',
+  'required',
+  'minimum',
+  'maximum',
+  'exclusiveMinimum',
+  'exclusiveMaximum',
+  'multipleOf',
+  'minLength',
+  'maxLength',
+  'minItems',
+  'maxItems',
+  'uniqueItems',
+  'minProperties',
+  'maxProperties',
+  'dependentRequired',
+  'nullable',
+  'deprecated',
+  'readOnly',
+  'writeOnly',
+]);
 const REFS = new Set(['$ref', '$dynamicRef', '$recursiveRef']);
+/** Parameter names the model and the owner see. */
+export const PARAM_NAME_RE = /^[A-Za-z0-9_.-]{1,64}$/;
+const MAX_SCHEMA_STRING = 300;
 
 class Refused extends Error {}
 
 /**
- * An input schema the model may see: an object schema, no references, ≤ 4 nested levels,
- * ≤ 8 KB, `description` and `title` texts sanitised. `schema: null` when refused.
+ * An input schema the model may see: an object schema, no references, ≤ 4 nested levels, ≤ 8 KB; only known
+ * keywords kept; parameter names `[A-Za-z0-9_.-]{1,64}`; every string anywhere in it (descriptions, enums,
+ * defaults, examples, patterns…) cleaned of invisible characters, ≤ 300 chars, and scanned together for an
+ * injection (`suspicious`). `schema: null` when refused.
  */
-export function sanitizeSchema(s: unknown): { schema: Record<string, unknown> | null; warnings: string[] } {
+export function sanitizeSchema(s: unknown, toolNames: readonly string[] = []): { schema: Record<string, unknown> | null; warnings: string[] } {
   const warnings = new Set<string>();
+  const texts: string[] = [];
+  const clean = (v: string): string => {
+    texts.push(v);
+    const c = v.replace(STRIPPED, '');
+    if (c !== v) warnings.add('control_chars');
+    if (c.length > MAX_SCHEMA_STRING) warnings.add('truncated');
+    return c.slice(0, MAX_SCHEMA_STRING);
+  };
+  // Plain values (enum members, defaults, examples): strings cleaned at any depth.
+  const value = (v: unknown, depth: number): unknown => {
+    if (depth > MAX_SCHEMA_DEPTH * 2) throw new Refused('schema_too_deep');
+    if (typeof v === 'string') return clean(v);
+    if (Array.isArray(v)) return v.map((x) => value(x, depth + 1));
+    if (isObject(v)) return Object.fromEntries(Object.entries(v).map(([k, x]) => [clean(k), value(x, depth + 1)]));
+    return v;
+  };
   const walk = (node: unknown, depth: number): unknown => {
-    if (!isObject(node)) return node; // `true`/`false` schemas and plain values
+    if (!isObject(node)) return typeof node === 'boolean' ? node : undefined;
     if (depth > MAX_SCHEMA_DEPTH) throw new Refused('schema_too_deep');
     const out: Record<string, unknown> = {};
     for (const [k, v] of Object.entries(node)) {
       if (REFS.has(k)) throw new Refused('schema_ref');
-      if ((k === 'description' || k === 'title') && typeof v === 'string') {
+      if (SCHEMA_TEXT.has(k) && typeof v === 'string') {
+        texts.push(v);
         const d = sanitizeDescription(v);
         d.warnings.forEach((w) => warnings.add(w));
         out[k] = d.text;
       } else if (SCHEMA_MAPS.has(k) && isObject(v)) {
-        out[k] = Object.fromEntries(Object.entries(v).map(([name, sub]) => [name, walk(sub, depth + 1)]));
+        out[k] = Object.fromEntries(
+          Object.entries(v).map(([name, sub]) => {
+            if (k === 'properties' && !PARAM_NAME_RE.test(name)) throw new Refused('schema_property_name');
+            return [k === 'properties' ? name : clean(name), walk(sub, depth + 1)];
+          }),
+        );
       } else if (SCHEMA_LISTS.has(k) && Array.isArray(v)) {
         out[k] = v.map((sub) => walk(sub, depth + 1));
       } else if (SCHEMA_ONE.has(k)) {
         out[k] = Array.isArray(v) ? v.map((sub) => walk(sub, depth + 1)) : walk(v, depth + 1);
+      } else if (SCHEMA_VALUES.has(k)) {
+        out[k] = value(v, depth);
       } else {
-        out[k] = v;
+        warnings.add('schema_keys_dropped');
       }
     }
     return out;
@@ -66,12 +124,19 @@ export function sanitizeSchema(s: unknown): { schema: Record<string, unknown> | 
   try {
     if (!isObject(s) || s.type !== 'object') throw new Refused('schema_not_object');
     if (Buffer.byteLength(JSON.stringify(s)) > MAX_SCHEMA_BYTES) throw new Refused('schema_too_large');
-    return { schema: walk(s, 1) as Record<string, unknown>, warnings: [...warnings] };
+    const schema = walk(s, 1) as Record<string, unknown>;
+    // Scanned together: an injection may be split across enum members or property texts.
+    const all = texts.join('\n');
+    if (detectSuspicious(all, toolNames).length > 0 || detectSuspicious(all.replace(STRIPPED, ''), toolNames).length > 0) warnings.add('suspicious');
+    return { schema, warnings: [...warnings] };
   } catch (e) {
     if (e instanceof Refused) return { schema: null, warnings: [e.message] };
     throw e;
   }
 }
+
+/** A server tool name Ifa accepts: `[A-Za-z0-9_.-]`, at most 64 (no invisible or bidirectional character). */
+export const TOOL_NAME_RE = /^[A-Za-z0-9_.-]{1,64}$/;
 
 /**
  * One listed tool as the install screen proposes it. A suspicious server description blocks the
@@ -84,7 +149,7 @@ export function reviewTool(
   toolNames: readonly string[] = [],
 ): { description: string; inputSchema: Record<string, unknown> | null; hash: string; warnings: string[]; blocked: boolean } {
   const server = sanitizeDescription(t.description, toolNames);
-  const schema = sanitizeSchema(t.inputSchema);
+  const schema = sanitizeSchema(t.inputSchema, toolNames);
   let description = server.text;
   let blocked = schema.schema === null || schema.warnings.includes('suspicious') || !server.text;
   if (server.warnings.includes('suspicious')) {

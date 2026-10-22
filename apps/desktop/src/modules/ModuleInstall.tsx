@@ -4,9 +4,15 @@ import type { Discovery, ModuleDraft, ModulePermissions } from '@ifa/protocol';
 import fr from '../i18n/fr.json';
 import { fmt } from '../i18n/format';
 import { OAuthSignIn } from './OAuthSignIn';
+import type { ModuleView } from '@ifa/protocol';
 import {
   approvalOf,
   canInstall,
+  claimsOf,
+  hasClaim,
+  schemaParams,
+  slugTaken,
+  withClaim,
   emptyForm,
   moduleError,
   originOf,
@@ -100,6 +106,16 @@ export function ModuleInstall({ state, dispatch, done }: { state: ModulesState; 
     setBusy(true);
     try {
       const d = v.draft;
+      // Never touch an installed module's (or a built-in's) entry: checked on a fresh list before registering.
+      if (registered !== d.slug) {
+        const fresh = await invoke<{ items: ModuleView[] }>('modules_list', { params: {} });
+        if (slugTaken(fresh.items, d.slug)) {
+          setError(t.error.slug_taken);
+          return;
+        }
+        if (registered) await invoke('module_unregister', { slug: registered });
+        setRegistered(null);
+      }
       await invoke('module_register', { slug: d.slug, secretNames: secretNamesOf(d), origin: originOf(d) });
       setRegistered(d.slug);
       for (const name of secretNamesOf(d)) {
@@ -138,6 +154,7 @@ export function ModuleInstall({ state, dispatch, done }: { state: ModulesState; 
       <section className="group">
         <h3>{t.review.title}</h3>
         {discovery.manifest && <p className="hint">{fmt(t.review.manifest, { name: discovery.manifest.name, version: discovery.manifest.version })}</p>}
+        {discovery.runtime && <p className="note note-warn">{fmt(t.review.runtime, { path: discovery.runtime })}</p>}
         {discovery.warnings.map((w) => (
           <p key={w} className={w === 'network_any' ? 'note note-error' : 'note note-warn'}>
             {warningText(w) ?? w}
@@ -166,6 +183,7 @@ export function ModuleInstall({ state, dispatch, done }: { state: ModulesState; 
                 </select>
               </label>
               {row.locked && <p className="hint">{t.lockedRisk}</p>}
+              <p className="hint">{schemaParams(row.schema) ? fmt(t.review.params, { params: schemaParams(row.schema) }) : t.review.noParams}</p>
               {row.warnings.map((w) => {
                 const text = warningText(w);
                 return text ? (
@@ -177,7 +195,27 @@ export function ModuleInstall({ state, dispatch, done }: { state: ModulesState; 
             </li>
           ))}
         </ul>
-        <PermissionsEditor value={review.permissions} onChange={(permissions) => setReview((r) => (r ? { ...r, permissions } : r))} />
+        {claimsOf(discovery).length > 0 && (
+          <fieldset className="plain">
+            <legend>{t.review.claims}</legend>
+            {claimsOf(discovery).map((c) => (
+              <label key={`${c.kind}:${JSON.stringify(c.value)}`} className="check">
+                <input
+                  type="checkbox"
+                  checked={hasClaim(review.permissions, c)}
+                  onChange={(e) => setReview((r) => (r ? { ...r, permissions: withClaim(r.permissions, c, e.target.checked) } : r))}
+                />
+                <span className={c.kind === 'write' || (c.kind === 'network' && c.value === 'any') ? 'net-any' : undefined}>
+                  {c.kind === 'network'
+                    ? fmt(t.review.claimNetwork, { value: c.value === 'any' ? t.network.any : typeof c.value === 'object' ? c.value.hosts.join(', ') : t.network.none })
+                    : fmt(c.kind === 'read' ? t.review.claimRead : t.review.claimWrite, { value: c.value })}
+                </span>
+              </label>
+            ))}
+          </fieldset>
+        )}
+        {draft.kind === 'mcp_stdio' && <PermissionsEditor value={review.permissions} onChange={(permissions) => setReview((r) => (r ? { ...r, permissions } : r))} />}
+        {review.permissions.write.length > 0 && <p className="note note-error">{fmt(t.review.writeWarn, { paths: review.permissions.write.join(', ') })}</p>}
         <label className="field">
           {t.review.sourcePolicy}
           <select value={policy} onChange={(e) => setPolicy(e.target.value as SourcePolicy)}>

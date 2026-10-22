@@ -9,7 +9,7 @@ import { checkPins } from './install.js';
 import type { ModuleManifest } from './manifest.js';
 import { McpAuthError, McpConnection, type CloseReason, type HttpAuth, type HttpDeps, type RemoteTool, type StdioDeps } from './mcp.js';
 import type { EgressProxy, HostRule } from './proxy.js';
-import { moduleEnv, seatbeltProfile } from './sandbox.js';
+import { isPersistenceWrite, moduleEnv, seatbeltProfile } from './sandbox.js';
 
 /** Port through which the supervisor reads a module's secrets (Task 13 consumes it). */
 export interface ModuleSecrets {
@@ -102,6 +102,8 @@ export interface StdioLaunch {
   /** Owner grants, canonical real paths. */
   readPaths: string[];
   writePaths: string[];
+  /** A TypeScript module: its code is `<module folder>/code`, readable and never writable by the module. */
+  code?: true;
 }
 
 export interface HttpLaunch {
@@ -156,6 +158,12 @@ interface Live {
 /** Re-denied inside the home folder whatever the grants (the TCC folders unless granted exactly). */
 const HOME_DENIED = [
   'Library/Keychains',
+  '.aws',
+  '.config/gh',
+  '.netrc',
+  '.docker',
+  '.kube',
+  '.npmrc',
   '.ssh',
   '.gnupg',
   'Library/Safari',
@@ -169,7 +177,43 @@ const HOME_DENIED = [
   'Library/Application Support/Arc',
   'Library/Application Support/Chromium',
 ];
-const HOME_TCC = ['Desktop', 'Documents', 'Downloads', 'Pictures'];
+/** TCC-guarded data (and other apps' data): denied unless granted exactly. */
+const HOME_TCC = [
+  'Desktop',
+  'Documents',
+  'Downloads',
+  'Pictures',
+  'Library/Mobile Documents',
+  'Library/Containers',
+  'Library/Group Containers',
+  'Library/Calendars',
+  'Library/Reminders',
+  'Library/Application Support/AddressBook',
+];
+/** Never a runtime's read grant: too wide, they hold other apps' data. */
+const RUNTIME_REFUSED = ['Library', 'Library/Application Support', '.config', '.local', '.local/share'];
+
+/**
+ * The read grant a local server's runtime needs: two levels above its real executable (`…/node/v22/bin/node` →
+ * `…/node/v22`). Refused when that is `/`, the home folder or above it, a folder right under home or a shared one
+ * (`~/Library`, `~/.config`…), or one holding a protected folder: those would expose the owner's data.
+ */
+export function runtimeRead(command: string, home: string): string {
+  const runtime = path.dirname(path.dirname(command));
+  const protectedDirs = [...HOME_DENIED, ...HOME_TCC].map((p) => path.join(home, p));
+  const rel = path.relative(home, runtime);
+  const underHome = rel !== '' && !rel.startsWith('..') && !path.isAbsolute(rel);
+  if (
+    runtime === '/' ||
+    runtime === home ||
+    home.startsWith(runtime + '/') ||
+    (underHome && (rel.split('/').length <= 1 || RUNTIME_REFUSED.includes(rel))) ||
+    protectedDirs.some((d) => d === runtime || d.startsWith(runtime + '/'))
+  ) {
+    throw new ToolError('runtime_refused', 'Le programme de ce module est mal placé pour être isolé.');
+  }
+  return runtime;
+}
 
 const realOr = (p: string) => {
   try {
@@ -302,8 +346,16 @@ export class ModuleSupervisor {
     }
   }
 
+  /** The runtime folder a local module gets to read (shown on the review card). */
+  runtimeOf(launch: StdioLaunch): string {
+    const env0 = moduleEnv({ moduleDir: '/', tmpDir: '/', proxy: null, declared: {}, secrets: {} });
+    return runtimeRead(resolveCommand(launch.command, env0.PATH), realOr(os.homedir()));
+  }
+
   private async start(m: SupervisedModule): Promise<McpConnection> {
-    while (this.live.size >= MAX_LIVE) await this.stop(this.live.keys().next().value!);
+    // Modules still starting count too.
+    const others = () => this.live.size + this.starting.size - (this.starting.has(m.id) ? 1 : 0);
+    while (this.live.size > 0 && others() >= MAX_LIVE) await this.stop(this.live.keys().next().value!);
     let opened: { conn: McpConnection; token: string | null };
     try {
       opened = await this.open(m);
@@ -316,17 +368,20 @@ export class ModuleSupervisor {
       throw e;
     }
     const { conn, token } = opened;
+    // Nothing can be called before the pins say which tools may run.
+    conn.allowed = new Set();
+    try {
+      await this.applyPins(m.id, conn);
+    } catch (e) {
+      if (token) this.proxy?.egress.revoke(token);
+      await conn.close().catch(() => {});
+      throw e instanceof ToolError ? e : new ToolError('module_unavailable', 'Le module n’a pas pu démarrer.');
+    }
     const idle = setTimeout(() => void this.stop(m.id), MODULE_IDLE_STOP_MS);
     idle.unref();
     const l: Live = { conn, token, idle };
     this.live.set(m.id, l);
     void conn.closed.then((reason) => this.closed(m, l, reason));
-    try {
-      await this.applyPins(m.id, conn);
-    } catch (e) {
-      await this.stop(m.id);
-      throw e instanceof ToolError ? e : new ToolError('module_unavailable', 'Le module n’a pas pu démarrer.');
-    }
     conn.onToolsChanged(() => void this.applyPins(m.id, conn).catch(() => void this.stop(m.id)));
     return conn;
   }
@@ -367,11 +422,18 @@ export class ModuleSupervisor {
     fs.mkdirSync(tmpDir, { recursive: true });
     const env0 = moduleEnv({ moduleDir, tmpDir, proxy: null, declared: {}, secrets: {} });
     const command = resolveCommand(launch.command, env0.PATH);
-    const runtime = path.dirname(path.dirname(command));
     const home = realOr(os.homedir());
-    if (runtime === '/' || runtime === home || home.startsWith(runtime + '/')) {
-      throw new ToolError('module_unavailable', 'Le programme de ce module est mal placé pour être isolé.');
+    const runtime = runtimeRead(command, home);
+    const code = path.join(moduleDir, 'code');
+    if (launch.code) {
+      // The module's code must be the real folder Ifa copied, not a link the module planted.
+      const st = fs.lstatSync(code, { throwIfNoEntry: false });
+      if (!st?.isDirectory() || st.isSymbolicLink() || realOr(code) !== code || !launch.args.includes(code)) {
+        throw new ToolError('module_unavailable', 'Le code de ce module a été déplacé ou remplacé.');
+      }
     }
+    const persistent = launch.writePaths.find((w) => isPersistenceWrite(w, home));
+    if (persistent) throw new Error('sandbox: write grant to a place that runs code later');
     const grants = new Set([...launch.readPaths, ...launch.writePaths]);
     const siblings = fs
       .readdirSync(root, { withFileTypes: true })
@@ -405,6 +467,7 @@ export class ModuleSupervisor {
       writePaths: launch.writePaths,
       deniedReads,
       proxyPort: proxy?.port ?? null,
+      ...(launch.code ? { readOnly: [code] } : {}),
     });
     const secrets = await moduleSecretEnv(this.deps.secrets, slug, launch.secrets);
     const env = moduleEnv({ moduleDir, tmpDir, proxy, declared: launch.env, secrets });

@@ -209,11 +209,8 @@ impl CoreApi {
             .transpose()?;
         let asked = tokens::validate_scopes(&req.scopes)?;
         let meta = discovery::discover(&*self.oauth_http, &url).await?;
-        let scopes = if asked.is_empty() {
-            tokens::usable_scopes(&meta.scopes_supported)
-        } else {
-            asked
-        };
+        // Only what the owner asked; none: no `scope` at all (the server's default), never every advertised one.
+        let scopes = asked;
         let client = self
             .oauth_client(slug, module.origin.as_deref(), &meta, owner_client)
             .await?;

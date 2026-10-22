@@ -102,15 +102,18 @@ export function pathArgs(args: Record<string, unknown>, cwd: string | null = nul
     const homeVar = /^\$(HOME|\{HOME\})(?=\/|$)/.exec(t);
     if (homeVar) return void paths.push('~' + t.slice(homeVar[0].length));
     if ((!t.includes('/') && !t.includes('~')) || SCHEME.test(t)) return;
+    // A list of paths (`a:b`, PATH-like): each one.
+    if (t.includes(':')) return void t.split(':').filter(Boolean).forEach(token);
     if (t.startsWith('$')) paths.push(t);
     else if (t === '~' || t.startsWith('~/') || t.startsWith('/')) paths.push(t);
-    else if (t.startsWith('~')) {
+    else if (/^~[a-z_]/i.test(t)) {
       const user = /^~([a-z_][a-z0-9_.-]*)(\/.*)?$/i.exec(t);
       paths.push(user ? path.join(path.dirname(home), user[1], user[2] ?? '') : t);
-    } else if (cwd) paths.push(path.resolve(cwd, t));
+    } else if (cwd && t.includes('/')) paths.push(path.resolve(cwd, t));
+    // `~5 min`, `a~b`: text, not a path.
   };
   JSON.stringify(args, (_k, v: unknown) => {
-    if (typeof v === 'string') v.split(/[\s=]+/).filter(Boolean).forEach(token);
+    if (typeof v === 'string') v.split(/[\s=,;|]+/).filter(Boolean).forEach(token);
     return v;
   });
   return paths;

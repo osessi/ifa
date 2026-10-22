@@ -2,7 +2,7 @@ import { z } from 'zod';
 import { hardwareInfoSchema } from './hardware.js';
 import { agentEventSchema, riskSchema } from './agentEvents.js';
 import { triggersConfigCoreSchema } from './triggers.js';
-import { discoverySchema, installApprovalSchema, moduleDraftSchema, moduleViewSchema } from './modules.js';
+import { discoveredToolSchema, discoverySchema, installApprovalSchema, moduleDraftSchema, moduleViewSchema } from './modules.js';
 import {
   localDownloadParamsSchema,
   localDownloadProgressSchema,
@@ -403,9 +403,18 @@ export const methods = {
         enabled: z.boolean().optional(),
         toolRisks: z.record(z.string().min(1).max(64), riskSchema).optional(),
         approvePins: z.boolean().optional(),
+        /** What the owner approved on the pin review (`modules.review_pins`), bound to its digest. */
+        approvedPins: z.object({ digest: z.string().regex(/^[0-9a-f]{64}$/), tools: installApprovalSchema.shape.tools }).strict().optional(),
+        /** A new sign-in: the module is tried again and restored. */
+        reconnected: z.boolean().optional(),
       })
       .strict(),
     result: z.object({ ok: z.boolean() }),
+  },
+  /** The changed and new tools of an installed module, for the owner to review before approving them. */
+  'modules.review_pins': {
+    params: z.object({ id: z.string().min(1).max(64) }).strict(),
+    result: z.object({ tools: z.array(discoveredToolSchema).max(64), digest: z.string() }),
   },
   'modules.remove': {
     params: z.object({ id: z.string().min(1).max(64) }).strict(),

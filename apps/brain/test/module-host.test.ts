@@ -103,12 +103,15 @@ describe('TypeScript module host', () => {
     process.env.IFA_BRAIN_SENTINEL = 'brain-only';
     try {
       const manifest = JSON.parse(fs.readFileSync(path.join(HELLO, 'module.json'), 'utf8')) as ReturnType<typeof tsManifest>;
+      // Installed: the code is copied into `<modules>/hello/code`.
+      const code = path.join(dir, 'modules', 'hello', 'code');
+      fs.cpSync(HELLO, code, { recursive: true });
       const m: InstalledModule = {
         id: 'hello',
         kind: 'ts',
         name: 'Hello',
         version: '1.0.0',
-        config: { kind: 'ts', slug: 'hello', name: 'Hello', folder: HELLO },
+        config: { kind: 'ts', slug: 'hello', name: 'Hello', folder: code },
         manifest: {
           id: 'hello',
           name: 'Hello',
@@ -130,7 +133,8 @@ describe('TypeScript module host', () => {
         status: 'ok',
       };
       const launch = supervisedOf(m, os.homedir(), host);
-      expect(launch).toMatchObject({ kind: 'ts', launch: { command: process.execPath, args: [host, HELLO] } });
+      expect(launch).toMatchObject({ kind: 'ts', launch: { command: process.execPath, args: [host, code], code: true } });
+      expect((launch as { launch: { readPaths: string[] } }).launch.readPaths).not.toContain(code);
       const sup = new ModuleSupervisor({
         modules: { get: () => launch, update: () => {} },
         secrets: { get: async () => null },
@@ -149,6 +153,14 @@ describe('TypeScript module host', () => {
       expect(names).not.toContain('IFA_BRAIN_SENTINEL');
       // Only what `moduleEnv` builds (plus what Node itself may add).
       for (const n of names) expect(['PATH', 'HOME', 'TMPDIR', 'LANG', '__CF_USER_TEXT_ENCODING']).toContain(n);
+      // The module replaced its code folder with a link elsewhere: not started again.
+      await sup.stopAll();
+      const elsewhere = path.join(dir, 'elsewhere');
+      fs.renameSync(code, elsewhere);
+      fs.symlinkSync(elsewhere, code);
+      await expect(sup.connection('hello')).rejects.toMatchObject({ code: 'module_unavailable' });
+      fs.unlinkSync(code);
+      await expect(sup.connection('hello')).rejects.toMatchObject({ code: 'module_unavailable' });
     } finally {
       delete process.env.IFA_BRAIN_SENTINEL;
     }

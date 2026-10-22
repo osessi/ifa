@@ -88,7 +88,8 @@ export function canonical(v: unknown): string {
   return JSON.stringify(v) ?? 'null';
 }
 
-/** SHA-256 hex over the canonical JSON of what the server declared for the tool. */
-export function toolHash(t: { name: string; description: string; inputSchema: unknown }): string {
-  return createHash('sha256').update(canonical({ name: t.name, description: t.description, inputSchema: t.inputSchema })).digest('hex');
+/** SHA-256 hex over the canonical JSON of what the server declared for the tool (its annotations too, when any). */
+export function toolHash(t: { name: string; description: string; inputSchema: unknown; annotations?: Record<string, unknown> }): string {
+  const annotations = t.annotations && Object.keys(t.annotations).length > 0 ? t.annotations : undefined;
+  return createHash('sha256').update(canonical({ name: t.name, description: t.description, inputSchema: t.inputSchema, annotations })).digest('hex');
 }

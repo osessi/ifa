@@ -174,6 +174,8 @@ export interface ReviewRow {
   locked: boolean;
   keep: boolean;
   warnings: string[];
+  /** The sanitised schema, as the model will see it. */
+  schema: Record<string, unknown>;
 }
 
 export const reviewRows = (d: Discovery): ReviewRow[] =>
@@ -185,6 +187,7 @@ export const reviewRows = (d: Discovery): ReviewRow[] =>
     locked: t.locked,
     keep: !t.warnings.includes('blocked'),
     warnings: t.warnings,
+    schema: t.inputSchema,
   }));
 
 /** A kept tool whose suspicious text the owner has not rewritten, or a kept unusable one. */
@@ -211,9 +214,53 @@ export function approvalOf(rows: readonly ReviewRow[], permissions: ModulePermis
   };
 }
 
-/** Permissions the review shows and the owner approves: the draft's, or a TS module's own manifest. */
-export const permissionsOf = (d: ModuleDraft, disc: Discovery): ModulePermissions =>
-  d.kind === 'mcp_stdio' ? d.permissions : d.kind === 'ts' && disc.manifest ? disc.manifest.permissions : { network: 'none', read: [], write: [] };
+const NONE: ModulePermissions = { network: 'none', read: [], write: [] };
+
+/**
+ * Permissions the review starts from: the owner's own draft for a local server. A TypeScript module's claims are
+ * never pre-approved: they start empty and the owner ticks each one (`claimsOf`).
+ */
+export const permissionsOf = (d: ModuleDraft, _disc: Discovery): ModulePermissions => (d.kind === 'mcp_stdio' ? d.permissions : NONE);
+
+/** One permission a TypeScript module asks for in its `module.json`, for the owner to tick. */
+export type Claim = { kind: 'network'; value: ModulePermissions['network'] } | { kind: 'read' | 'write'; value: string };
+
+export function claimsOf(disc: Discovery): Claim[] {
+  const p = disc.manifest?.permissions;
+  if (!p) return [];
+  return [
+    ...(p.network !== 'none' ? [{ kind: 'network' as const, value: p.network }] : []),
+    ...p.read.map((value) => ({ kind: 'read' as const, value })),
+    ...p.write.map((value) => ({ kind: 'write' as const, value })),
+  ];
+}
+
+/** The permissions with one claim ticked or unticked. */
+export function withClaim(p: ModulePermissions, c: Claim, on: boolean): ModulePermissions {
+  if (c.kind === 'network') return { ...p, network: on ? c.value : 'none' };
+  const list = on ? [...new Set([...p[c.kind], c.value])] : p[c.kind].filter((x) => x !== c.value);
+  return { ...p, [c.kind]: list };
+}
+
+export const hasClaim = (p: ModulePermissions, c: Claim): boolean =>
+  c.kind === 'network' ? JSON.stringify(p.network) === JSON.stringify(c.value) : p[c.kind].includes(c.value);
+
+/** The slug is an installed module's or a built-in's: nothing is registered in the core for it. */
+export const slugTaken = (items: readonly ModuleView[], slug: string): boolean => items.some((m) => m.id === slug);
+
+/** Parameters of a tool's (sanitised) schema as the review shows them: `q: string, limit?: integer`. */
+export function schemaParams(schema: Record<string, unknown>): string {
+  const props = schema.properties;
+  if (typeof props !== 'object' || props === null || Array.isArray(props)) return '';
+  const required = new Set(Array.isArray(schema.required) ? schema.required : []);
+  return Object.entries(props as Record<string, unknown>)
+    .map(([name, sub]) => {
+      const t = typeof sub === 'object' && sub !== null ? (sub as Record<string, unknown>).type : undefined;
+      const type = Array.isArray(t) ? t.join('|') : typeof t === 'string' ? t : '?';
+      return `${name}${required.has(name) ? '' : '?'}: ${type}`;
+    })
+    .join(', ');
+}
 
 /** French text of a `modules_*` failure (`erreur du cerveau -32050 : <reason>`). */
 export function moduleError(e: unknown): string {
@@ -230,8 +277,9 @@ export const warningText = (w: string): string | null => {
 export interface OAuthState {
   signedIn: boolean;
   scopes: string[];
-  /** Host of the page opened in the browser. */
+  /** Host of the page opened in the browser, and the scopes it asks (the core's own list). */
   openedAt: string | null;
+  asked: string[];
   failed: boolean;
 }
 
@@ -247,11 +295,11 @@ export type ModulesEvent =
   | { kind: 'listed'; items: ModuleView[] }
   | { kind: 'log'; id: string; lines: string[] }
   | { kind: 'oauth_status'; slug: string; signedIn: boolean; scopes: string[] }
-  | { kind: 'oauth_opened'; slug: string; host: string }
+  | { kind: 'oauth_opened'; slug: string; host: string; scopes: string[] }
   | { kind: 'oauth_done'; slug: string; ok: boolean }
   | { kind: 'removed'; id: string };
 
-const NO_OAUTH: OAuthState = { signedIn: false, scopes: [], openedAt: null, failed: false };
+const NO_OAUTH: OAuthState = { signedIn: false, scopes: [], openedAt: null, asked: [], failed: false };
 
 export function reduceModules(s: ModulesState, ev: ModulesEvent): ModulesState {
   const oauth = (slug: string, patch: Partial<OAuthState>) => ({ ...s.oauth, [slug]: { ...(s.oauth[slug] ?? NO_OAUTH), ...patch } });
@@ -263,7 +311,7 @@ export function reduceModules(s: ModulesState, ev: ModulesEvent): ModulesState {
     case 'oauth_status':
       return { ...s, oauth: oauth(ev.slug, { signedIn: ev.signedIn, scopes: ev.scopes }) };
     case 'oauth_opened':
-      return { ...s, oauth: oauth(ev.slug, { openedAt: ev.host, failed: false }) };
+      return { ...s, oauth: oauth(ev.slug, { openedAt: ev.host, asked: ev.scopes, failed: false }) };
     case 'oauth_done':
       return { ...s, oauth: oauth(ev.slug, { signedIn: ev.ok || (s.oauth[ev.slug]?.signedIn ?? false), failed: !ev.ok, openedAt: null }) };
     case 'removed': {

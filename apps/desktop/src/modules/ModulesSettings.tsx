@@ -1,4 +1,4 @@
-import { useCallback, useEffect, useReducer, useState } from 'react';
+import { useCallback, useEffect, useReducer, useRef, useState } from 'react';
 import { invoke } from '@tauri-apps/api/core';
 import { getCurrentWebviewWindow } from '@tauri-apps/api/webviewWindow';
 import type { ModuleView } from '@ifa/protocol';
@@ -16,6 +16,8 @@ export function ModulesSettings() {
   const [disabled, setDisabled] = useState<string[]>([]);
   const [adding, setAdding] = useState(false);
   const [failed, setFailed] = useState(false);
+  const stateRef = useRef(state);
+  stateRef.current = state;
   const reload = useCallback(
     () =>
       void invoke<{ items: ModuleView[] }>('modules_list', { params: {} })
@@ -29,8 +31,14 @@ export function ModulesSettings() {
       .then((v) => setDisabled(Array.isArray(v) ? v.filter((x): x is string => typeof x === 'string') : []))
       .catch(() => undefined);
     const off = getCurrentWebviewWindow().listen<{ slug?: unknown; ok?: unknown }>('oauth-done', (e) => {
-      if (typeof e.payload?.slug === 'string') dispatch({ kind: 'oauth_done', slug: e.payload.slug, ok: e.payload.ok === true });
-      reload();
+      const slug = e.payload?.slug;
+      if (typeof slug !== 'string') return;
+      const ok = e.payload?.ok === true;
+      dispatch({ kind: 'oauth_done', slug, ok });
+      // An installed module signed in again: tried again and restored (`needs_sign_in` → ok).
+      const installed = ok && stateRef.current.items.some((m) => m.id === slug && !m.builtin);
+      if (installed) void invoke('modules_update', { params: { id: slug, reconnected: true } }).finally(reload);
+      else reload();
     });
     return () => void off.then((f) => f());
   }, [reload]);

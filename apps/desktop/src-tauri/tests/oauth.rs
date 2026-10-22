@@ -331,13 +331,13 @@ async fn begin_builds_authorize_url_and_shows_scopes() {
     let t = setup().await;
     let (info, pending, url) = begin(&t, None).await;
     assert_eq!(info.authorize_host, "auth.notes.example");
-    // The server's scopes, never a wildcard.
-    assert_eq!(info.scopes, ["notes.read", "notes.write"]);
+    // Nothing asked by the owner: no scope requested (the server's default), not every advertised one.
+    assert!(info.scopes.is_empty());
+    assert!(url.query_pairs().all(|(k, _)| k != "scope"));
     assert_eq!(url.origin().ascii_serialization(), ISSUER);
     assert_eq!(param(&url, "response_type"), "code");
     assert_eq!(param(&url, "code_challenge_method"), "S256");
     assert_eq!(param(&url, "resource"), SERVER);
-    assert_eq!(param(&url, "scope"), "notes.read notes.write");
     assert_eq!(param(&url, "client_id"), "dyn-client");
     let redirect = Url::parse(&param(&url, "redirect_uri")).unwrap();
     assert_eq!(redirect.host_str(), Some("127.0.0.1"));

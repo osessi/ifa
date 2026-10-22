@@ -5,6 +5,12 @@ import { fmt } from '../i18n/format';
 import {
   approvalOf,
   canInstall,
+  claimsOf,
+  hasClaim,
+  permissionsOf,
+  schemaParams,
+  slugTaken,
+  withClaim,
   emptyForm,
   formOf,
   initialModules,
@@ -115,8 +121,8 @@ describe('modulesStore', () => {
   });
 
   it('modules_view_reducer', () => {
-    const s = reduceModules(initialModules, { kind: 'oauth_opened', slug: 'cloud', host: 'auth.example.com' });
-    expect(s.oauth.cloud).toMatchObject({ openedAt: 'auth.example.com', signedIn: false });
+    const s = reduceModules(initialModules, { kind: 'oauth_opened', slug: 'cloud', host: 'auth.example.com', scopes: ['notes.read'] });
+    expect(s.oauth.cloud).toMatchObject({ openedAt: 'auth.example.com', asked: ['notes.read'], signedIn: false });
     const done = reduceModules(s, { kind: 'oauth_done', slug: 'cloud', ok: true });
     expect(done.oauth.cloud).toMatchObject({ openedAt: null, signedIn: true, failed: false });
     expect(reduceModules(done, { kind: 'oauth_done', slug: 'cloud', ok: false }).oauth.cloud).toMatchObject({ failed: true, signedIn: true });
@@ -124,6 +130,36 @@ describe('modulesStore', () => {
     expect(reduceModules(logged, { kind: 'removed', id: 'cloud' })).toEqual({ items: [], logs: {}, oauth: {} });
     expect(withBuiltin(['weather'], 'weather', true)).toEqual([]);
     expect(withBuiltin([], 'files', false)).toEqual(['files']);
+  });
+
+  it('ts_write_claims_not_prefilled', () => {
+    const disc: Discovery = {
+      tools: [],
+      manifest: { name: 'Hello', version: '1', permissions: { network: 'any', read: ['/Users/x/Notes'], write: ['/Users/x/Library/LaunchAgents'] } },
+      warnings: [],
+    };
+    const draft = { kind: 'ts', slug: 'hello', name: 'Hello', folder: '/Users/x/hello' } as const;
+    // Nothing the module claims is approved until the owner ticks it.
+    const start = permissionsOf(draft, disc);
+    expect(start).toEqual({ network: 'none', read: [], write: [] });
+    const claims = claimsOf(disc);
+    expect(claims.map((c) => c.kind)).toEqual(['network', 'read', 'write']);
+    expect(claims.some((c) => hasClaim(start, c))).toBe(false);
+    const ticked = withClaim(start, claims[1]!, true);
+    expect(ticked).toEqual({ network: 'none', read: ['/Users/x/Notes'], write: [] });
+    expect(withClaim(ticked, claims[1]!, false)).toEqual(start);
+  });
+
+  it('slug_checked_before_any_core_registration', () => {
+    const items = [{ id: 'notes', builtin: false }, { id: 'system', builtin: true }] as ModuleView[];
+    expect(slugTaken(items, 'notes')).toBe(true);
+    expect(slugTaken(items, 'system')).toBe(true);
+    expect(slugTaken(items, 'cloud')).toBe(false);
+  });
+
+  it('schema_params_shown_on_review', () => {
+    expect(schemaParams({ type: 'object', properties: { q: { type: 'string' }, limit: { type: 'integer' } }, required: ['q'] })).toBe('q: string, limit?: integer');
+    expect(schemaParams({ type: 'object' })).toBe('');
   });
 
   it('fr_json_names_modules_bo', () => {

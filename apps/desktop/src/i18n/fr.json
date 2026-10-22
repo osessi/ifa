@@ -1103,7 +1103,9 @@
       "connected": "connecté",
       "reconnect": "à reconnecter",
       "granted": "Autorisations accordées : {scopes}",
-      "failed": "La connexion a échoué."
+      "failed": "La connexion a échoué.",
+      "asked": "Page ouverte sur {host}. Autorisations demandées : {scopes}",
+      "askedDefault": "Page ouverte sur {host}. Aucune autorisation particulière demandée."
     },
     "discover": "Examiner",
     "review": {
@@ -1112,7 +1114,15 @@
       "risk": "Niveau",
       "keep": "Garder cet outil",
       "sourcePolicy": "Ce que renvoie le module",
-      "manifest": "{name}, version {version}"
+      "manifest": "{name}, version {version}",
+      "params": "Paramètres : {params}",
+      "noParams": "Aucun paramètre.",
+      "runtime": "Ce module pourra lire le dossier de son programme : {path}",
+      "claims": "Ce que le module demande (cochez ce que vous acceptez)",
+      "claimNetwork": "Réseau : {value}",
+      "claimRead": "Lire : {value}",
+      "claimWrite": "Modifier : {value}",
+      "writeWarn": "Ce module pourra modifier : {paths}"
     },
     "sourcePolicy": {
       "online": "Modèle en ligne autorisé",
@@ -1123,7 +1133,7 @@
       "suspicious": "Description suspecte : réécrivez-la ou retirez l’outil.",
       "control_chars": "Caractères invisibles retirés.",
       "truncated": "Description raccourcie.",
-      "blocked": "Outil inutilisable (schéma refusé).",
+      "blocked": "Outil inutilisable tel quel (description ou schéma refusé).",
       "schema_ref": "Schéma refusé.",
       "schema_too_deep": "Schéma refusé.",
       "schema_too_large": "Schéma refusé.",
@@ -1131,7 +1141,9 @@
       "network_any": "Ce module aura accès à tout Internet.",
       "write_outside_module": "Ce module pourra modifier des dossiers hors du sien.",
       "many_tools": "Plus de 32 outils.",
-      "needs_sign_in": "Ce serveur demande une connexion : connectez-vous puis examinez à nouveau."
+      "needs_sign_in": "Ce serveur demande une connexion : connectez-vous puis examinez à nouveau.",
+      "schema_property_name": "Nom de paramètre refusé.",
+      "schema_keys_dropped": "Parties inconnues du schéma retirées."
     },
     "install": "Installer",
     "installed_ok": "Module installé.",
@@ -1140,14 +1152,16 @@
       "slug_taken": "Cet identifiant est déjà pris.",
       "not_found": "Module introuvable.",
       "invalid_manifest": "Le fichier module.json est absent ou non valable.",
-      "grant_refused": "Un dossier autorisé contient un dossier protégé : retirez-le.",
+      "grant_refused": "Un dossier autorisé contient un dossier protégé ou un emplacement qui lance des programmes : retirez-le.",
       "start_failed": "Le module n’a pas pu démarrer.",
       "auth_failed": "Le serveur refuse la clé.",
       "needs_sign_in": "Connectez-vous d’abord.",
       "tools_changed": "Les outils ont changé depuis l’examen : examinez à nouveau.",
       "tool_blocked": "Un outil gardé a une description suspecte.",
       "risk_too_low": "Un outil destructif doit rester en Touch ID.",
-      "other": "L’opération a échoué."
+      "other": "L’opération a échoué.",
+      "runtime_refused": "Le programme de ce module est installé dans un dossier trop large pour être isolé.",
+      "invalid_tools": "Le serveur annonce des outils aux noms non valables, ou plus de 64 outils."
     },
     "invalid": {
       "slug": "Identifiant : 2 à 16 lettres minuscules.",
@@ -1161,6 +1175,11 @@
       "paths": "Chemins complets, 8 au plus.",
       "hosts": "Hôtes : 16 au plus.",
       "scopes": "16 autorisations au plus."
+    },
+    "pins": {
+      "title": "Changements à approuver",
+      "approve": "Approuver ces changements",
+      "empty": "Aucun changement."
     }
   }
 }

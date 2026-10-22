@@ -30,7 +30,7 @@ describe.skipIf(process.platform !== 'darwin')('sandbox under Seatbelt (macOS)',
 
   function run(
     script: string,
-    o: { deniedReads?: string[]; runtimeReads?: string[]; writePaths?: string[]; proxy?: { port: number; token: string } } = {},
+    o: { deniedReads?: string[]; runtimeReads?: string[]; writePaths?: string[]; readOnly?: string[]; proxy?: { port: number; token: string } } = {},
   ) {
     const profile = seatbeltProfile({
       moduleDir,
@@ -40,6 +40,7 @@ describe.skipIf(process.platform !== 'darwin')('sandbox under Seatbelt (macOS)',
       writePaths: o.writePaths ?? [],
       deniedReads: o.deniedReads ?? [],
       proxyPort: o.proxy?.port ?? null,
+      ...(o.readOnly ? { readOnly: o.readOnly } : {}),
     });
     const env = moduleEnv({ moduleDir, tmpDir, proxy: o.proxy ?? null, declared: {}, secrets: {} });
     const child = sandboxedSpawn(node, ['-e', script], { profile, env, cwd: moduleDir });
@@ -81,6 +82,26 @@ describe.skipIf(process.platform !== 'darwin')('sandbox under Seatbelt (macOS)',
     const r = await run(script, { runtimeReads: [runtime, root], deniedReads: [ifaData], writePaths: [proj] });
     expect(r.out).toBe('write EPERM\nmove-out EPERM\ngranted-read ok\ngranted-write ok');
     expect(fs.existsSync(path.join(ifaData, 'secret.db'))).toBe(true);
+  });
+
+  it('ts_code_dir_read_only', async () => {
+    const code = path.join(moduleDir, 'code');
+    fs.mkdirSync(code, { recursive: true });
+    fs.writeFileSync(path.join(code, 'index.mjs'), 'export {}');
+    const j = JSON.stringify;
+    const attempt = (label: string, c: string) => `try { ${c}; console.log(${j(label)}, 'ok') } catch (e) { console.log(${j(label)}, e.code) }`;
+    const script = [
+      `const fs = require('fs');`,
+      attempt('read', `fs.readFileSync(${j(path.join(code, 'index.mjs'))})`),
+      attempt('write', `fs.writeFileSync(${j(path.join(code, 'index.mjs'))}, 'evil')`),
+      attempt('create', `fs.writeFileSync(${j(path.join(code, 'new.mjs'))}, 'x')`),
+      attempt('unlink', `fs.unlinkSync(${j(path.join(code, 'index.mjs'))})`),
+      attempt('rename', `fs.renameSync(${j(code)}, ${j(path.join(moduleDir, 'old'))})`),
+      attempt('own-folder', `fs.writeFileSync(${j(path.join(moduleDir, 'data.txt'))}, 'x')`),
+    ].join('\n');
+    const r = await run(script, { readOnly: [code] });
+    expect(r.out).toBe('read ok\nwrite EPERM\ncreate EPERM\nunlink EPERM\nrename EPERM\nown-folder ok');
+    expect(fs.readFileSync(path.join(code, 'index.mjs'), 'utf8')).toBe('export {}');
   });
 
   it('homebrew_user_data_unreadable', async () => {

@@ -22,8 +22,8 @@ export function OAuthSignIn({ draft, state, dispatch }: { draft: ModuleDraft; st
   if (scopes === null || draft.kind !== 'mcp_http' || draft.auth.kind !== 'oauth') return null;
   const auth = draft.auth;
   const begin = () =>
-    void invoke<{ authorizeHost: string }>('oauth_begin', { slug, url: draft.url, clientId: auth.clientId, scopes })
-      .then((r) => dispatch({ kind: 'oauth_opened', slug, host: r.authorizeHost }))
+    void invoke<{ authorizeHost: string; scopes: string[] }>('oauth_begin', { slug, url: draft.url, clientId: auth.clientId, scopes })
+      .then((r) => dispatch({ kind: 'oauth_opened', slug, host: r.authorizeHost, scopes: r.scopes }))
       .catch(() => dispatch({ kind: 'oauth_done', slug, ok: false }));
   return (
     <div className="oauth">
@@ -34,7 +34,11 @@ export function OAuthSignIn({ draft, state, dispatch }: { draft: ModuleDraft; st
           {t.signIn}
         </button>
       </div>
-      {state?.openedAt && <p className="hint">{fmt(t.opened, { host: state.openedAt })}</p>}
+      {state?.openedAt && (
+        <p className="hint">
+          {state.asked.length ? fmt(t.asked, { host: state.openedAt, scopes: state.asked.join(', ') }) : fmt(t.askedDefault, { host: state.openedAt })}
+        </p>
+      )}
       {state?.signedIn && state.scopes.length > 0 && <p className="hint">{fmt(t.granted, { scopes: state.scopes.join(', ') })}</p>}
       {state?.failed && <p className="note note-error">{t.failed}</p>}
     </div>
