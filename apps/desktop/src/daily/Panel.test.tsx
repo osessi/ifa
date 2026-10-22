@@ -76,4 +76,34 @@ describe('daily panel', () => {
     expect(screen.getByRole('radio', { name: '1 heure' }).getAttribute('aria-checked')).toBe('true');
     expect(screen.getByText(/Ne pas déranger jusqu’à/)).toBeTruthy();
   });
+
+  it('unavailable_recap_sources_say_why_and_link_the_setting', async () => {
+    const recap = {
+      id: 'rc1',
+      createdAt: now,
+      since: now - 3_600_000,
+      until: now,
+      entries: [],
+      spoken: '',
+      sources: [
+        { id: 'weather', status: 'unavailable', reason: 'no_home_city', count: 0 },
+        { id: 'gmail', status: 'error', reason: 'error', count: 0 },
+      ],
+    };
+    answers.panel_snapshot = { ...snapshot, lastRecapId: 'rc1' };
+    answers.recap_get = { recap };
+    try {
+      render(<Panel />);
+      await screen.findByText(/^Votre ville n’est pas renseignée.*la météo\.$/);
+      screen.getByText(/^La lecture n’a pas abouti.*prochain récapitulatif\.$/);
+      // Only the city has a setting to change.
+      expect(screen.queryByRole('button', { name: 'Ouvrir le réglage pour Gmail' })).toBeNull();
+      sent.length = 0;
+      fireEvent.click(screen.getByRole('button', { name: 'Ouvrir le réglage pour Météo' }));
+      expect(sent).toContainEqual(['settings_open', { anchor: 'daily.you' }]);
+    } finally {
+      answers.panel_snapshot = snapshot;
+      delete answers.recap_get;
+    }
+  });
 });

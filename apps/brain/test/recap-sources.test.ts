@@ -11,6 +11,7 @@ import { weatherSource } from '../src/daily/recap/weather.js';
 import { newReminder } from '../src/daily/reminders.js';
 import { insertNotice, insertReminder, insertTask, storeReminder, updateReminder, updateTask, type NoticeRow } from '../src/daily/repo.js';
 import { sourcePolicy } from '../src/legba/sources.js';
+import { ReadUnavailable } from '../src/tasks/reader.js';
 import type { CoreClient, SettingsReader } from '../src/tools/types.js';
 import { KEY_A, useTempDir } from './helpers.js';
 
@@ -244,6 +245,14 @@ describe('screen sources', () => {
 
     const failing: ScreenReader = { read: async () => Promise.reject(new Error('boom')) };
     expect(await screenSource('whatsapp', () => failing, settingsOf()).collect(win, ctx)).toEqual({ status: 'unavailable', reason: 'error' });
+    // A read that could not happen says why (the panel explains it and links the setting).
+    const why = async (reason: ConstructorParameters<typeof ReadUnavailable>[0]) =>
+      screenSource('gmail', () => ({ read: async () => Promise.reject(new ReadUnavailable(reason)) }), settingsOf()).collect(win, ctx);
+    expect(await why('off')).toEqual({ status: 'unavailable', reason: 'screen_off' });
+    expect(await why('no_permission')).toEqual({ status: 'unavailable', reason: 'permission' });
+    expect(await why('not_signed_in')).toEqual({ status: 'unavailable', reason: 'not_signed_in' });
+    expect(await why('refused')).toEqual({ status: 'unavailable', reason: 'refused' });
+    expect(await why('busy')).toEqual({ status: 'unavailable', reason: 'busy' });
   });
   it('screen_source_clamps_hostile_reader_fields', async () => {
     const long = 'A\n'.repeat(500);

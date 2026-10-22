@@ -110,6 +110,27 @@ export function dndChoiceOf(until: number | null | undefined, now: Date): DndKey
 export const dndActive = (dnd: DndState | null, now: number): boolean =>
   !!dnd && (dnd.auto != null || (dnd.until != null && dnd.until > now));
 
+/**
+ * The setting that makes an unavailable recap source work again (a settings anchor), or `null`
+ * when nothing needs changing (busy, offline, a failed read: Ifa tries again by itself).
+ */
+export function unavailableFix(sourceId: string, reason: string | null): string | null {
+  switch (reason) {
+    case 'no_home_city':
+      return 'daily.you';
+    case 'permission':
+      return sourceId === 'calendar' ? 'daily.calendar' : 'screen.permissions';
+    case 'needs_screen_control':
+      return 'screen.permissions';
+    case 'screen_off':
+      return 'screen.task_apps';
+    case 'refused':
+      return 'privacy.sensitive_apps';
+    default:
+      return null;
+  }
+}
+
 /** Panel order: ringing reminders first, then by due time. */
 export const panelReminders = (items: readonly Reminder[]): Reminder[] =>
   [...items].sort((a, b) => Number(b.state === 'ringing') - Number(a.state === 'ringing') || a.dueAt - b.dueAt);

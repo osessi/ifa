@@ -1,6 +1,7 @@
 import { describe, expect, it } from 'vitest';
 import type { Alert, Automation, DailyEvent, RecapEntry, Reminder } from '@ifa/protocol';
 import {
+  unavailableFix,
   dndActive,
   dndChoiceOf,
   dndChoices,
@@ -263,5 +264,17 @@ describe('do-not-disturb choices', () => {
     expect(dndActive({ until: now + 1, auto: null }, now)).toBe(true);
     expect(dndActive({ until: now, auto: null }, now)).toBe(false);
     expect(dndActive({ until: null, auto: 'camera' }, now)).toBe(true);
+  });
+});
+
+describe('unavailable recap sources', () => {
+  it('point to the setting that fixes them, or to nothing when Ifa retries by itself', () => {
+    expect(unavailableFix('weather', 'no_home_city')).toBe('daily.you');
+    expect(unavailableFix('calendar', 'permission')).toBe('daily.calendar');
+    expect(unavailableFix('gmail', 'permission')).toBe('screen.permissions');
+    expect(unavailableFix('gmail', 'needs_screen_control')).toBe('screen.permissions');
+    expect(unavailableFix('whatsapp', 'screen_off')).toBe('screen.task_apps');
+    expect(unavailableFix('whatsapp', 'refused')).toBe('privacy.sensitive_apps');
+    for (const r of ['busy', 'offline', 'error', 'timeout', 'interrupted', 'not_signed_in', null]) expect(unavailableFix('gmail', r)).toBeNull();
   });
 });

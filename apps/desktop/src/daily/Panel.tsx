@@ -16,6 +16,7 @@ import {
   dndChoiceOf,
   dndChoices,
   muteChoices,
+  unavailableFix,
   panelReminders,
   reduceDaily,
   type AutomationAction,
@@ -324,12 +325,25 @@ function RecapSection({ recap, onMute }: { recap: Recap | null; onMute: (entryId
       ))}
       {missing.length > 0 && (
         <ul className="daily-list">
-          {missing.map((s) => (
-            <li key={s.id} className="daily-row daily-row-main">
-              <span>{sourceLabel(s.id)}</span>
-              <span className="muted">{label(fr.daily.unavailable, s.reason ?? s.status)}</span>
-            </li>
-          ))}
+          {missing.map((s) => {
+            const fix = unavailableFix(s.id, s.reason);
+            return (
+              <li key={s.id} className="daily-row daily-row-main">
+                <span>{sourceLabel(s.id)}</span>
+                <span className="muted">{label(fr.daily.unavailable, s.reason ?? s.status)}</span>
+                {fix && (
+                  <Button
+                    variant="plain"
+                    size="small"
+                    aria-label={fmt(fr.daily.unavailable.fixFor, { source: sourceLabel(s.id) })}
+                    onClick={() => void invoke('settings_open', { anchor: fix }).catch(() => undefined)}
+                  >
+                    {fr.daily.unavailable.fix}
+                  </Button>
+                )}
+              </li>
+            );
+          })}
         </ul>
       )}
     </>

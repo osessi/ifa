@@ -17,6 +17,7 @@ import {
   NOTICE_SPOKEN_FR,
   PREALERT_SPOKEN_FR,
   REMINDER_GENERIC_FR,
+  RECAP_CARD_BODY_FR,
   RECAP_CARD_TITLE_FR,
   REMINDER_SPOKEN_FR,
   SOURCE_LABELS_FR,
@@ -86,7 +87,7 @@ export interface DelivererDeps {
 
 type Item =
   | { kind: 'alert'; a: AlertInput; queuedAt: number }
-  | { kind: 'recap'; id: string; spoken: string; speak: boolean; queuedAt: number }
+  | { kind: 'recap'; id: string; spoken: string; count: number; speak: boolean; queuedAt: number }
   | { kind: 'greeting'; title: string; spoken: string; validUntil: number; queuedAt: number }
   | { kind: 'notice'; n: Notice; wantsVoice: boolean; queuedAt: number; settle?: (r: NoticeRoute) => void }
   | { kind: 'automation'; card: Alert; spoken: string | null; queuedAt: number };
@@ -176,10 +177,11 @@ export class Deliverer {
    * A recap: its card, and its spoken templates when voice replies are on and the moment allows; held like any alert.
    * A newer recap replaces one still waiting. `speak: false`: the card only (the greeting says it).
    */
-  recap(r: { id: string; spoken: string }, opts: { speak?: boolean } = {}): Promise<void> {
+  recap(r: { id: string; spoken: string; entries?: readonly unknown[] }, opts: { speak?: boolean } = {}): Promise<void> {
     const at = this.pending.findIndex((it) => it.kind === 'recap');
     if (at >= 0) this.pending.splice(at, 1);
-    this.pending.push({ kind: 'recap', id: r.id, spoken: r.spoken, speak: opts.speak !== false, queuedAt: this.deps.now() });
+    const count = r.entries?.length ?? 1;
+    this.pending.push({ kind: 'recap', id: r.id, spoken: r.spoken, count, speak: opts.speak !== false, queuedAt: this.deps.now() });
     return this.flush();
   }
 
@@ -391,13 +393,16 @@ export class Deliverer {
   }
 
   private deliverRecap(it: Extract<Item, { kind: 'recap' }>, voice: boolean): void {
+    if (voice && it.speak) this.say(it.spoken);
+    // Nothing in it: no card (an empty « Récapitulatif » at launch); the panel still shows it.
+    if (it.count === 0) return;
     this.deps.emit({
       kind: 'alert',
       alert: {
         id: cardId('recap:', it.id),
         type: 'recap',
         title: RECAP_CARD_TITLE_FR,
-        body: null,
+        body: RECAP_CARD_BODY_FR(it.count),
         at: it.queuedAt,
         late: false,
         reminderId: null,
@@ -405,7 +410,6 @@ export class Deliverer {
         actions: ['open_panel', 'dismiss'],
       },
     });
-    if (voice && it.speak) this.say(it.spoken);
   }
 
   private deliverAlertsAndNotices(items: LiveItem[], voice: boolean, now: number): void {

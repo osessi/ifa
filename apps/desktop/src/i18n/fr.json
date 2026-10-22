@@ -916,13 +916,19 @@
       "automation_local": "Automatisations (sur ce Mac)"
     },
     "unavailable": {
-      "needs_screen_control": "Disponible avec le contrôle de l’écran",
-      "permission": "Autorisation requise",
-      "busy": "Écran occupé : nouvel essai plus tard",
-      "no_home_city": "Ville non renseignée",
-      "offline": "Hors ligne",
-      "error": "Indisponible pour le moment",
-      "timeout": "Indisponible pour le moment"
+      "needs_screen_control": "Ifa lit cette source à l’écran : autorisez d’abord le contrôle de la machine.",
+      "permission": "Ifa n’a pas encore l’autorisation de lire cette source.",
+      "busy": "L’écran était occupé : Ifa réessaiera un peu plus tard.",
+      "no_home_city": "Votre ville n’est pas renseignée : Ifa ne peut pas donner la météo.",
+      "offline": "Pas de connexion Internet au moment du récapitulatif.",
+      "not_signed_in": "Vous n’êtes pas connecté à ce service dans votre navigateur.",
+      "screen_off": "La lecture à l’écran est désactivée pour le récapitulatif.",
+      "refused": "Vous avez refusé cette source dans Applications sensibles.",
+      "interrupted": "La lecture a été interrompue : Ifa réessaiera au prochain récapitulatif.",
+      "error": "La lecture n’a pas abouti : Ifa réessaiera au prochain récapitulatif.",
+      "timeout": "La source a mis trop de temps à répondre : Ifa réessaiera au prochain récapitulatif.",
+      "fix": "Ouvrir le réglage",
+      "fixFor": "Ouvrir le réglage pour {source}"
     }
   },
   "memory": {
