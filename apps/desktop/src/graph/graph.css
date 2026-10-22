@@ -695,6 +695,23 @@
   color: var(--danger);
 }
 
+/* Dev bench overlay (never in a production build's graph). */
+.graph-bench {
+  position: absolute;
+  left: 16px;
+  bottom: 104px;
+  padding: 8px 10px;
+  border-radius: 8px;
+  background: rgba(12, 14, 20, 0.85);
+  color: var(--text-2);
+  font: 11px/1.5 ui-monospace, monospace;
+}
+
+.graph-bench-tiers button {
+  margin: 4px 4px 0 0;
+  font: inherit;
+}
+
 .graph-notice {
   position: absolute;
   margin: 0;

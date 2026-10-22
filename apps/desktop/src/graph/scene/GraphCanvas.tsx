@@ -6,7 +6,7 @@ import { toDay } from '../filters';
 import { LABEL_BUDGET, labelText, pickLabels, projectSlots } from '../labels';
 import { bloomOffsets, flightStart } from '../layout';
 import type { Focus, NavAction, NavContext, NavState } from '../nav';
-import { FrameWindow, adapt, chooseTier, initialQuality, type Quality } from '../quality';
+import { FrameWindow, adapt, chooseTier, initialQuality, type Quality, type Tier } from '../quality';
 import { ageOf, arcOf, dayKeyOf, msUntilNextMidnight, spiralPoint } from '../spiral';
 import { EMPTY_TYPE, EMPTY_EDGE, type GraphStore, type StoreNode } from '../store';
 import { THEME, isSummaryType } from '../theme';
@@ -93,7 +93,11 @@ export interface GraphCanvasProps {
   dispatch: (a: NavAction) => void;
   /** Local midnight passed: the new day key (the caller re-runs the layout and `rebase`s). */
   onMidnight: (today: string) => void;
-  onQuality?: (q: Quality) => void;
+  onQuality?: (q: Quality, tier: Tier) => void;
+  /** Dev bench only: forces the tier (its quality becomes the ceiling). */
+  forceTier?: Tier | null;
+  /** Dev bench only: called with `performance.now()` on every rendered frame. */
+  onFrame?: (now: number) => void;
   /** The core's CPU architecture (`graph_cpu_arch`): picks the tier when WebKit masks the GPU name. */
   cpuArch?: string | null;
 }
@@ -140,23 +144,25 @@ export function GraphCanvas(props: GraphCanvasProps) {
   const shared = useMemo(() => createShared(props.store), [props.store]);
   const [quality, setQuality] = useState<Quality>(() => initialQuality('low'));
   const ceiling = useRef<Quality>(initialQuality('low'));
+  const tier = useRef<Tier>('low');
   const onQuality = useRef(props.onQuality);
   onQuality.current = props.onQuality;
   const noComposer = quality.bloom === 'off';
 
   const setQ = (q: Quality) => {
     setQuality(q);
-    onQuality.current?.(q);
+    onQuality.current?.(q, tier.current);
   };
 
   // The tier, once the GPU is known (and again if the core's CPU architecture arrives later).
   const [gpu, setGpu] = useState<{ renderer: string; maxTextureSize: number } | null>(null);
   useEffect(() => {
     if (!gpu) return;
-    ceiling.current = initialQuality(chooseTier({ ...gpu, cpuArch: props.cpuArch }));
+    tier.current = props.forceTier ?? chooseTier({ ...gpu, cpuArch: props.cpuArch });
+    ceiling.current = initialQuality(tier.current);
     setQ(ceiling.current);
     // eslint-disable-next-line react-hooks/exhaustive-deps -- setQ is stable in effect
-  }, [gpu, props.cpuArch]);
+  }, [gpu, props.cpuArch, props.forceTier]);
 
   return (
     <div className={`graph-stage${noComposer ? ' graph-vignette' : ''}`}>
@@ -201,6 +207,8 @@ function SceneRoot(p: GraphCanvasProps & { shared: SceneShared; quality: Quality
   const frames = useMemo(() => new FrameWindow(), []);
   const onAdapt = useRef(p.onAdapt);
   onAdapt.current = p.onAdapt;
+  const onFrame = useRef(p.onFrame);
+  onFrame.current = p.onFrame;
 
   // Filters and the day.
   useEffect(() => {
@@ -334,8 +342,10 @@ function SceneRoot(p: GraphCanvasProps & { shared: SceneShared; quality: Quality
   }, -2);
 
   useFrame(() => {
-    const verdict = frames.push(performance.now());
+    const now = performance.now();
+    const verdict = frames.push(now);
     if (verdict) onAdapt.current(verdict.p90);
+    onFrame.current?.(now);
     camera.updateMatrixWorld();
     viewProj.multiplyMatrices(camera.projectionMatrix, camera.matrixWorldInverse);
     // Focus softening: the focused node's view depth (0 = off); farther and nearer nodes soften in the shader.

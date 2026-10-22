@@ -4,7 +4,10 @@ import { invoke as tauriInvoke } from '@tauri-apps/api/core';
 import { getCurrentWebviewWindow } from '@tauri-apps/api/webviewWindow';
 import { Suspense, lazy, useCallback, useEffect, useMemo, useRef, useState, type ComponentType } from 'react';
 import fr from '../../i18n/fr.json';
+import { BenchOverlay } from '../bench/BenchOverlay';
+import type { BenchStats } from '../bench/bench';
 import { keyToAction } from '../input';
+import type { Tier } from '../quality';
 import { placeAll, runLayout } from '../layout';
 import { initialNav, navContext, navReduce, type NavAction, type NavContext } from '../nav';
 import type { GraphCanvasProps } from '../scene/GraphCanvas';
@@ -41,9 +44,23 @@ const isLocked = (e: unknown) => e instanceof Locked || e === 'locked' || e === 
  * Aido-Hwedo, the graph window: owns the store, its source, the navigation and the HUD around the scene. The
  * memory lock clears everything at once; the HUD never enters the orb's keep-out.
  */
-export function GraphView({ invoke = defaultInvoke, listen = defaultListen, Scene = DefaultScene }: { invoke?: Invoke; listen?: Listen; Scene?: ComponentType<GraphCanvasProps> }) {
+export function GraphView({
+  invoke = defaultInvoke,
+  listen = defaultListen,
+  Scene = DefaultScene,
+  budget = TIER_BUDGET.low,
+  bench,
+}: {
+  invoke?: Invoke;
+  listen?: Listen;
+  Scene?: ComponentType<GraphCanvasProps>;
+  budget?: { nodes: number; edges: number };
+  /** Dev bench only: shows its overlay and feeds it. */
+  bench?: BenchStats;
+}) {
   // shortcut: the low tier's budget on every machine; the owner bench (Task 12) decides whether `high` loads more.
-  const store = useMemo(() => new GraphStore(TIER_BUDGET.low), []);
+  const store = useMemo(() => new GraphStore(budget), [budget]);
+  const [forcedTier, setForcedTier] = useState<Tier | null>(null);
   const [version, setVersion] = useState(0);
   const [today, setToday] = useState(() => dayKeyOf(Date.now(), TZ));
   const [nav, setNav] = useState(initialNav);
@@ -186,10 +203,12 @@ export function GraphView({ invoke = defaultInvoke, listen = defaultListen, Scen
   // Positions: the spiral (pure), then the light entity force in the worker, re-run when the store or the day changes.
   // A hidden or minimised window ends the worker; showing it again re-runs the layout.
   useEffect(() => {
+    const t0 = performance.now();
     const pos = new Float32Array(3 * store.capacity);
     placeAll(store, today, TZ, pos);
     setPositions(pos);
-    if (hidden || typeof Worker === 'undefined') return;
+    const timed = () => bench?.layout(performance.now() - t0);
+    if (hidden || typeof Worker === 'undefined') return timed();
     const movable = new Uint8Array(store.capacity);
     const sizes = new Float32Array(store.capacity);
     let entities = 0;
@@ -200,9 +219,12 @@ export function GraphView({ invoke = defaultInvoke, listen = defaultListen, Scen
       }
       sizes[s] = typeSize(store.buffers.typeIndex[s]!, store.buffers.importance[s]!) / 2;
     }
-    if (entities === 0) return;
-    return runLayout({ positions: pos.slice(), anchors: pos.slice(), movable, sizes }, (p) => setPositions(p));
-  }, [store, version, today, hidden]);
+    if (entities === 0) return timed();
+    return runLayout({ positions: pos.slice(), anchors: pos.slice(), movable, sizes }, (p, done) => {
+      setPositions(p);
+      if (done) timed();
+    });
+  }, [store, version, today, hidden, bench]);
 
   // Keyboard, and every input keeps the unlock alive.
   useEffect(() => {
@@ -301,6 +323,9 @@ export function GraphView({ invoke = defaultInvoke, listen = defaultListen, Scen
             dispatch={dispatch}
             onMidnight={onMidnight}
             cpuArch={cpuArch}
+            forceTier={forcedTier}
+            onQuality={bench && ((q, tier) => bench.setQuality(q, tier))}
+            onFrame={bench && ((now) => bench.frame(now))}
           />
         </Suspense>
       </div>
@@ -321,6 +346,7 @@ export function GraphView({ invoke = defaultInvoke, listen = defaultListen, Scen
             </p>
           )}
           {loaded && store.nodeCount === 0 && <EmptyState />}
+          {bench && <BenchOverlay stats={bench} store={store} forced={forcedTier} onForce={setForcedTier} />}
         </div>
       )}
     </div>
