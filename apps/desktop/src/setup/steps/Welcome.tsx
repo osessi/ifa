@@ -1,22 +1,13 @@
 import { useEffect, useState } from 'react';
 import { invoke } from '@tauri-apps/api/core';
 import fr from '../../i18n/fr.json';
+import { validateFirstName } from '../../daily/settingsLogic';
 import { Orb } from '../../orb/Orb';
 import { Field } from '../../ui/Field';
 import { StepFrame, type Nav } from '../StepFrame';
 
 const t = fr.setup.welcome;
 const FIRST_NAME_KEY = 'user.first_name';
-
-// shortcut: same rule as step 6's `validateFirstName` (daily/settingsLogic.ts, not merged in this
-// branch yet); import it instead once step 6 is merged.
-const FIRST_NAME_RE = /^[\p{L}][\p{L} '’-]{0,39}$/u;
-/** Trimmed first name; '' when blank; null when not shaped like a name. */
-export function validateFirstName(raw: string): string | null {
-  const v = raw.trim();
-  if (v === '') return '';
-  return v.length <= 40 && FIRST_NAME_RE.test(v) ? v : null;
-}
 
 /** First screen: the orb says hello and asks how to call the owner. */
 export function Welcome({ nav, onNext }: { nav: Nav; onNext: () => void }) {
