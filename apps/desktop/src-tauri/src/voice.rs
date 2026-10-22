@@ -179,7 +179,9 @@ impl From<&VoiceEvent> for VoiceEventDto {
                 Self::State { state, reason }
             }
             VoiceEvent::Rejected { score } => Self::Rejected { score: *score },
-            VoiceEvent::Utterance { text, lang, score } => Self::Utterance {
+            VoiceEvent::Utterance {
+                text, lang, score, ..
+            } => Self::Utterance {
                 text: text.clone(),
                 lang: lang.clone(),
                 score: *score,
@@ -421,9 +423,6 @@ struct HubState {
     mic_opened_at: Option<Instant>,
     /// See [`VoiceStatus::wake_model_refused`].
     wake_refused: bool,
-    /// When the engine last started listening (a segment opened): the earliest the next
-    /// command may have started.
-    listening_since: Option<Instant>,
 }
 
 struct Inner {
@@ -483,7 +482,6 @@ impl VoiceHub {
                 mic_retry_token: 0,
                 mic_opened_at: None,
                 wake_refused: false,
-                listening_since: None,
             }),
             control: Mutex::new(None),
             voice: Arc::new(Mutex::new(String::new())),
@@ -921,9 +919,6 @@ impl Inner {
                     if let VoiceEventDto::State { state, reason } = &dto {
                         s.state = (*state, *reason);
                     }
-                    if *state == VoiceState::Listening {
-                        s.listening_since = Some(Instant::now());
-                    }
                 }
                 if dto
                     == (VoiceEventDto::State {
@@ -934,10 +929,11 @@ impl Inner {
                     self.schedule_mic_retry();
                 }
             }
-            VoiceEvent::Utterance { text, lang, .. } => {
+            VoiceEvent::Utterance {
+                text, lang, spoken, ..
+            } => {
                 // Emitted only after the wake word and the voiceprint check (step 2).
-                let since = (self.state.lock().unwrap_or_else(|e| e.into_inner())).listening_since;
-                let verified = crate::voice_confirm::VerifiedUtterance::from_engine(text, since);
+                let verified = crate::voice_confirm::VerifiedUtterance::from_engine(text, *spoken);
                 let u = Utterance {
                     text: text.clone(),
                     lang: lang.clone(),

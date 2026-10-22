@@ -358,7 +358,7 @@ pub(crate) struct Shared {
     /// later sessions too.
     protected: Mutex<Vec<ifa_screen::Protected>>,
     /// Calls posting synthetic input right now, and when the last one ended.
-    input: Mutex<(usize, Option<std::time::Instant>)>,
+    pub(crate) input: Mutex<(usize, Option<std::time::Instant>)>,
     /// Tells the bubble when synthetic input starts and stops (`screen_input`).
     pub(crate) input_events: OnceLock<Box<dyn Fn(Value) + Send + Sync>>,
 }

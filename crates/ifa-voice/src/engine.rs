@@ -215,6 +215,24 @@ pub enum VoiceState {
     Speaking,
 }
 
+/// The capture span of a command's audio, on the capture clock: `start` no later than the
+/// owner started speaking (the segment's first sample), `end` when its last frame was captured.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub struct Spoken {
+    pub start: Instant,
+    pub end: Instant,
+}
+
+impl Spoken {
+    /// `samples` of audio whose last frame was captured at `end`.
+    fn ending(samples: usize, end: Instant) -> Option<Self> {
+        let start = end.checked_sub(Duration::from_secs_f64(
+            samples as f64 / f64::from(SAMPLE_RATE),
+        ))?;
+        Some(Self { start, end })
+    }
+}
+
 /// Événement émis par le moteur, depuis son fil.
 #[derive(Debug, Clone, PartialEq)]
 pub enum VoiceEvent {
@@ -228,6 +246,8 @@ pub enum VoiceEvent {
         text: String,
         lang: String,
         score: f32,
+        /// When the audio that carried it was captured (`None`: unknown).
+        spoken: Option<Spoken>,
     },
     /// « Ifa » seul : la commande est attendue pendant [`EngineCfg::follow_up`].
     AwaitingCommand,
@@ -789,6 +809,10 @@ struct Core {
     wake_streaming: bool,
     housekeeping: Duration,
     next_housekeeping: Instant,
+    /// Capture time of the last frame received.
+    last_frame_at: Option<Instant>,
+    /// Capture span of the command being handled, given to its `Utterance`.
+    spoken: Option<Spoken>,
 }
 
 impl Core {
@@ -840,6 +864,8 @@ impl Core {
             wake_streaming: false,
             housekeeping,
             next_housekeeping: Instant::now() + housekeeping,
+            last_frame_at: None,
+            spoken: None,
         }
     }
 
@@ -1017,6 +1043,9 @@ impl Core {
             Command::PushToTalk(true) => self.press(),
             Command::PushToTalk(false) => {
                 if let Some(ptt) = self.ptt.take() {
+                    self.spoken = self
+                        .last_frame_at
+                        .and_then(|at| Spoken::ending(ptt.pcm.len(), at));
                     self.finish_push_to_talk(ptt, false);
                 }
             }
@@ -1198,6 +1227,7 @@ impl Core {
     // --- trames ------------------------------------------------------------------------------
 
     fn frame(&mut self, mic: &[f32; FRAME], at: Instant) {
+        self.last_frame_at = Some(at);
         let mut reference = [0.0; FRAME];
         self.reference.pull(&mut reference, reference_start(at));
         let clean = self.aec.process(mic, &reference);
@@ -1248,6 +1278,7 @@ impl Core {
             let max = self.cfg.segmenter.max_segment_ms as usize * SAMPLE_RATE as usize / 1000;
             if ptt.pcm.len() >= max {
                 let ptt = self.ptt.take().expect("pousser-pour-parler en cours");
+                self.spoken = Spoken::ending(ptt.pcm.len(), at);
                 self.finish_push_to_talk(ptt, true);
             }
             self.wake_streaming = false;
@@ -1278,6 +1309,7 @@ impl Core {
         }
         if let Some(segment) = segment {
             if let Some(context) = context {
+                self.spoken = Spoken::ending(segment.pcm.len(), at);
                 self.segment(segment, context);
             }
         }
@@ -1491,6 +1523,7 @@ impl Core {
                         text: command,
                         lang: lang_code(self.cfg.lang).into(),
                         score,
+                        spoken: self.spoken,
                     });
                 }
                 Ok(_) => self.last_error = None,
@@ -1528,6 +1561,7 @@ impl Core {
                             text: command,
                             lang: lang_code(self.cfg.lang).into(),
                             score,
+                            spoken: self.spoken,
                         });
                     }
                 }
@@ -1729,6 +1763,7 @@ impl Core {
                         text,
                         lang: lang_code(self.cfg.lang).into(),
                         score,
+                        spoken: self.spoken,
                     });
                 }
             }

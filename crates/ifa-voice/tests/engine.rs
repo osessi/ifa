@@ -68,13 +68,38 @@ impl Events {
         }
     }
 
+    /// Every event, utterances without their capture span (see [`Events::spoken`]).
     fn all(&self) -> Vec<VoiceEvent> {
         self.0
              .0
             .lock()
             .unwrap()
             .iter()
-            .map(|(_, e)| e.clone())
+            .map(|(_, e)| match e {
+                VoiceEvent::Utterance {
+                    text, lang, score, ..
+                } => VoiceEvent::Utterance {
+                    text: text.clone(),
+                    lang: lang.clone(),
+                    score: *score,
+                    spoken: None,
+                },
+                e => e.clone(),
+            })
+            .collect()
+    }
+
+    /// Capture span of each utterance, with when it was emitted.
+    fn spoken(&self) -> Vec<(Instant, Option<ifa_voice::Spoken>)> {
+        self.0
+             .0
+            .lock()
+            .unwrap()
+            .iter()
+            .filter_map(|(at, e)| match e {
+                VoiceEvent::Utterance { spoken, .. } => Some((*at, *spoken)),
+                _ => None,
+            })
             .collect()
     }
 
@@ -832,6 +857,7 @@ fn owner_command_reuses_the_wake_command() {
                 text: "ouvre mes documents".into(),
                 lang: "fr".into(),
                 score: 1.0,
+                spoken: None,
             },
             VoiceEvent::State(VoiceState::Idle),
         ],
@@ -840,6 +866,15 @@ fn owner_command_reuses_the_wake_command() {
     assert_eq!(calls.checks(), 1);
     // La commande vient du détecteur : aucune seconde transcription.
     assert_eq!(calls.transcriptions(), 0);
+    // Its capture span comes from the frames' capture clock (the file's own here): the whole
+    // segment.
+    let [(_, Some(spoken))] = events.spoken()[..] else {
+        panic!("no capture span");
+    };
+    assert!(
+        spoken.end - spoken.start >= Duration::from_millis(500),
+        "{spoken:?}"
+    );
 }
 
 #[test]
@@ -936,6 +971,7 @@ fn push_to_talk_skips_the_wake_word() {
                 text: "ouvre mes documents".into(),
                 lang: "fr".into(),
                 score: 1.0,
+                spoken: None,
             },
         ],
     );
@@ -1503,6 +1539,7 @@ fn bare_wake_word_waits_for_the_command() {
         text: "ouvre mes documents".into(),
         lang: "fr".into(),
         score: 1.0,
+        spoken: None,
     }));
     assert_eq!(
         calls.checks(),
@@ -1556,6 +1593,7 @@ fn engine_wake_before_speaker() {
         text: "ouvre mes documents".into(),
         lang: "fr".into(),
         score: 1.0,
+        spoken: None,
     }));
     assert_eq!(
         calls.checks(),
@@ -1759,6 +1797,7 @@ fn engine_transcript_wake_order_unchanged() {
                 text: "ouvre mes documents".into(),
                 lang: "fr".into(),
                 score: 1.0,
+                spoken: None,
             },
         ],
     );
@@ -2461,7 +2500,9 @@ fn owner_command_emits_utterance() {
     let text = all
         .iter()
         .find_map(|e| match e {
-            VoiceEvent::Utterance { text, lang, score } => {
+            VoiceEvent::Utterance {
+                text, lang, score, ..
+            } => {
                 assert_eq!(lang, "fr");
                 assert!(*score >= ifa_voice::ACCEPT_THRESHOLD, "{score}");
                 Some(text.clone())
@@ -3300,6 +3341,7 @@ fn voice_reply_listen_after_opens_follow_up() {
         text: "ouvre mes documents".into(),
         lang: "fr".into(),
         score: 1.0,
+        spoken: None,
     }));
     assert_eq!(calls.checks(), 0, "no wake word needed in the window");
     assert_eq!(calls.transcriptions(), 1);

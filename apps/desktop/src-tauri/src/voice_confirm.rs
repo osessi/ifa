@@ -35,24 +35,32 @@ pub struct VerifiedUtterance {
     /// Earliest instant the owner may have started saying it (`None`: unknown, never an
     /// approval).
     started: Option<Instant>,
+    /// When the engine captured its last frame (`None`: unknown, never an approval).
+    heard: Option<Instant>,
 }
 
-/// Taken off the engine's listening start: the hub sees it slightly after the speech onset
-/// (audio buffering, event channel).
-const SPEECH_START_MARGIN: Duration = Duration::from_millis(300);
+/// The engine handed the answer over this long after capturing its audio: it lags behind the
+/// microphone (queued frames), and the answer is not taken. Owner session: calibrate on the
+/// slowest machine (voiceprint and transcription run in between).
+const MAX_ENGINE_LAG: Duration = Duration::from_secs(3);
 
 impl VerifiedUtterance {
-    /// Only for `voice.rs`'s `VoiceEvent::Utterance` arm: `listening_since`, when the engine
-    /// last started listening (the segment that carried this command opened then or later).
-    pub(crate) fn from_engine(text: &str, listening_since: Option<Instant>) -> Self {
-        let started = listening_since.and_then(|t| t.checked_sub(SPEECH_START_MARGIN));
-        Self::started(text, started)
+    /// Only for `voice.rs`'s `VoiceEvent::Utterance` arm: `spoken`, the capture span of the
+    /// audio that carried the command, from the engine's sample clock.
+    pub(crate) fn from_engine(text: &str, spoken: Option<ifa_voice::Spoken>) -> Self {
+        Self {
+            text: text.to_string(),
+            started: spoken.map(|s| s.start),
+            heard: spoken.map(|s| s.end),
+        }
     }
 
+    #[cfg(test)]
     pub(crate) fn started(text: &str, started: Option<Instant>) -> Self {
         Self {
             text: text.to_string(),
             started,
+            heard: started,
         }
     }
 
@@ -125,15 +133,18 @@ pub fn route(u: &VerifiedUtterance, core: &CoreApi, now: Instant) -> Option<Rout
     } else {
         Duration::ZERO
     };
-    let Some(started) = u.started else {
+    let (Some(started), Some(heard)) = (u.started, u.heard) else {
         return Some(Routed::Dropped);
     };
     // The card was on screen before the owner started speaking, as long as for a click, and
-    // no card opened, closed or was replaced while they spoke.
+    // no card opened, closed or was replaced while they spoke; the engine keeps up with the
+    // microphone; an approval was not spoken during Ifa's synthetic input or 1 s after it.
     if !voice_ok
         || !core.voice_confirm_enabled()
         || started <= *shown + min
         || core.confirms().changed_since(started)
+        || now.saturating_duration_since(heard) > MAX_ENGINE_LAG
+        || (approved && !core.screen().input_quiet(started))
     {
         return Some(Routed::Dropped);
     }
@@ -142,6 +153,16 @@ pub fn route(u: &VerifiedUtterance, core: &CoreApi, now: Instant) -> Option<Rout
         Ok(params) => Routed::Answered(params),
         Err(_) => Routed::Dropped,
     })
+}
+
+/// The hub's utterance: only a verified one can answer a card (an unverified short answer
+/// goes to the brain, for the pending reminder only).
+pub fn route_utterance(
+    u: &crate::voice::Utterance,
+    core: &CoreApi,
+    now: Instant,
+) -> Option<Routed> {
+    u.verified.as_ref().and_then(|v| route(v, core, now))
 }
 
 #[cfg(test)]
@@ -509,12 +530,85 @@ mod tests {
     }
 
     #[test]
-    fn unknown_speech_start_never_approves() {
+    fn speech_start_comes_from_the_audio_clock() {
         let u = VerifiedUtterance::from_engine("oui", None);
         assert_eq!(u.started_at(), None);
         let t = Instant::now() + Duration::from_secs(5);
-        let u = VerifiedUtterance::from_engine("oui", Some(t));
-        assert_eq!(u.started_at(), Some(t - SPEECH_START_MARGIN));
+        let spoken = ifa_voice::Spoken {
+            start: t,
+            end: t + Duration::from_millis(600),
+        };
+        let u = VerifiedUtterance::from_engine("oui", Some(spoken));
+        assert_eq!(u.started_at(), Some(t));
+    }
+
+    #[tokio::test]
+    async fn voice_answer_dropped_while_the_engine_lags() {
+        let h = harness();
+        let (_, obs) = chat(&h).await;
+        let (_, shown) = card(&h, "r1", &obs, &press(node_id(&obs, "Envoyer")), None);
+        let start = shown + LATER;
+        let u = |end: Instant| {
+            VerifiedUtterance::from_engine("oui", Some(ifa_voice::Spoken { start, end }))
+        };
+        let heard = start + Duration::from_millis(500);
+        // Handed over long after its audio was captured: not taken, the card stays.
+        let late = heard + MAX_ENGINE_LAG + Duration::from_millis(1);
+        assert_eq!(route(&u(heard), &h.api, late), Some(Routed::Dropped));
+        assert!(matches!(
+            route(&u(heard), &h.api, heard + Duration::from_millis(100)),
+            Some(Routed::Answered(_))
+        ));
+    }
+
+    #[tokio::test]
+    async fn approval_spoken_during_synthetic_input_dropped_even_when_handled_later() {
+        let h = harness();
+        let (_, obs) = chat(&h).await;
+        let (_, shown) = card(&h, "r1", &obs, &press(node_id(&obs, "Envoyer")), None);
+        let started = shown + LATER;
+        // Ifa's input ended while the owner spoke; the answer reaches the core after the tail.
+        let input_end = started + Duration::from_millis(200);
+        *crate::screen_api::lock(&h.api.screen().shared.input) = (0, Some(input_end));
+        let now = input_end + Duration::from_secs(2);
+        assert_eq!(
+            route(&said("oui", started), &h.api, now),
+            Some(Routed::Dropped)
+        );
+        // « non » still goes through.
+        assert!(matches!(
+            route(&said("non", started), &h.api, now),
+            Some(Routed::Answered(_))
+        ));
+    }
+
+    #[tokio::test]
+    async fn unverified_answer_never_approves_card() {
+        let h = harness();
+        let (_, obs) = chat(&h).await;
+        let (_, shown) = card(&h, "r1", &obs, &press(node_id(&obs, "Envoyer")), None);
+        let at = shown + LATER;
+        // What the hub makes of the engine's `UnverifiedAnswer`: no verified utterance.
+        let u = crate::voice::Utterance {
+            text: "oui".into(),
+            lang: "fr".into(),
+            at: 0,
+            verified: None,
+            unverified: true,
+        };
+        // Not taken by the core: it goes to the brain (the reminder), the card stays.
+        assert_eq!(route_utterance(&u, &h.api, at), None);
+        assert_eq!(h.api.confirms().open(at).len(), 1);
+        // The same words verified would have answered it.
+        let verified = crate::voice::Utterance {
+            verified: Some(said("oui", at)),
+            unverified: false,
+            ..u
+        };
+        assert!(matches!(
+            route_utterance(&verified, &h.api, at),
+            Some(Routed::Answered(_))
+        ));
     }
 
     #[tokio::test]

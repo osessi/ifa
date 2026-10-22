@@ -41,10 +41,7 @@ pub fn create_hub(app: &AppHandle, backend: Arc<dyn Backend>) -> VoiceHub {
                 // « Ifa, oui » / « Ifa, non » on the open card: the core answers it, as a click.
                 // An unverified short answer carries no verified utterance: it never answers a card.
                 let now = std::time::Instant::now();
-                let routed = u
-                    .verified
-                    .as_ref()
-                    .and_then(|v| crate::voice_confirm::route(v, &core, now));
+                let routed = crate::voice_confirm::route_utterance(&u, &core, now);
                 if let Some(routed) = routed {
                     if let crate::voice_confirm::Routed::Answered(params) = routed {
                         tauri::async_runtime::spawn(async move {
