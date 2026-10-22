@@ -260,7 +260,12 @@ impl Folders {
         let mut answers = Vec::new();
         let mut accepted: Vec<PathBuf> = Vec::new();
         for folder in folders.iter().take(MAX_WATCHED_FOLDERS) {
-            let answer = match self.classify(Path::new(folder)) {
+            // The brain may pass the owner's `~/…` form as the model wrote it.
+            let path = match self.home.as_deref() {
+                Some(home) => expand(folder, home),
+                None => PathBuf::from(folder),
+            };
+            let answer = match self.classify(&path) {
                 Err(r) => Err(r.as_str()),
                 Ok((path, FolderClass::Free)) => Ok(path),
                 Ok((path, FolderClass::NeedsGrant(_))) => match self.grant_of(&path) {
@@ -523,6 +528,20 @@ mod tests {
         assert_eq!(r.reason, Some("other_apps_data"));
         assert_eq!(e.folders.grants().len(), 1);
         assert_eq!(e.folders.grants()[0].class, "free");
+    }
+
+    #[test]
+    fn tilde_folders_are_expanded() {
+        let e = env();
+        let r = e
+            .folders
+            .watch(&["~/Projets".to_string(), "~/Downloads".to_string()]);
+        assert_eq!(
+            r["folders"][0],
+            json!({ "path": e.home.join("Projets"), "ok": true })
+        );
+        assert_eq!(r["folders"][1]["reason"], "needs_pick");
+        assert_eq!(e.fake.watched(), Some(vec![e.home.join("Projets")]));
     }
 
     #[test]

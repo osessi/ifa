@@ -236,14 +236,17 @@ export function folderMessage(f: FolderPick): { text: string; error: boolean } {
 }
 
 /**
- * « Avant un rendez-vous » needs a calendar source the owner chose, whose policy is not « Refusé » (the brain's
- * `calendarAvailable` refuses it too).
+ * « Avant un rendez-vous » needs a calendar source the owner chose, usable under its policy — the same rule as the
+ * brain's `CalendarSoon.allowed()`: « Refusé » on `calendar` refuses all; the web calendar alone also needs its own
+ * `google_calendar_web` policy not to be « Refusé ».
  */
 export function calendarCondition(calendarSources: unknown, privacy: unknown): { ok: true } | { ok: false; reason: 'noSource' | 'refused' } {
   const sources = Array.isArray(calendarSources) ? calendarSources.filter((c) => c === 'macos' || c === 'google_web') : [];
   if (sources.length === 0) return { ok: false, reason: 'noSource' };
   const p = typeof privacy === 'object' && privacy !== null && !Array.isArray(privacy) ? (privacy as Record<string, unknown>) : {};
-  return Object.hasOwn(p, 'calendar') && p.calendar === 'refuse' ? { ok: false, reason: 'refused' } : { ok: true };
+  const refused = (source: string) => Object.hasOwn(p, source) && p[source] === 'refuse';
+  if (refused('calendar')) return { ok: false, reason: 'refused' };
+  return sources.includes('macos') || !refused('google_calendar_web') ? { ok: true } : { ok: false, reason: 'refused' };
 }
 
 export const CALENDAR_MIN = 1;

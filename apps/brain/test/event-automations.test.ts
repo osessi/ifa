@@ -278,7 +278,8 @@ describe('event automations', () => {
 
   it('file_added_runs_with_filename_untrusted', async () => {
     const { service, agent, reg } = setup('2026-10-21T10:00', {
-      core: { 'events.watch': (p) => ({ ok: true, folders: p.folders.map((path: string) => ({ path: path.replace('~', '/Users/me'), ok: true })) }) },
+      // As the core does (`Folders::watch` expands `~`, tested there): the accepted path comes back resolved.
+      core: { 'events.watch': (p) => ({ ok: true, folders: p.folders.map((path: string) => ({ path: path.replace(/^~(?=\/)/, '/Users/me'), ok: true })) }) },
     });
     const out = await create(reg, { title: 'Factures', on: { kind: 'file_added', folder: '~/Factures', pattern: '*.pdf' } });
     expect(out).toMatchObject({ when_fr: 'quand un fichier « *.pdf » arrive dans Factures' });

@@ -139,6 +139,9 @@ describe('triggersStore', () => {
     expect(calendarCondition(['nope'], {})).toEqual({ ok: false, reason: 'noSource' });
     expect(calendarCondition(['macos'], { calendar: 'refuse' })).toEqual({ ok: false, reason: 'refused' });
     expect(calendarCondition(['google_web'], { calendar: 'local' })).toEqual({ ok: true });
+    // As the brain: the web calendar alone also needs its own policy.
+    expect(calendarCondition(['google_web'], { google_calendar_web: 'refuse' })).toEqual({ ok: false, reason: 'refused' });
+    expect(calendarCondition(['google_web', 'macos'], { google_calendar_web: 'refuse' })).toEqual({ ok: true });
   });
 
   it('event_requests_are_the_owners_words_within_bounds', () => {
