@@ -922,8 +922,8 @@
       "deleteDay": "Supprimer cette journée…"
     },
     "locked": {
-      "title": "Ta mémoire est verrouillée",
-      "hint": "Déverrouille-la avec Touch ID ou ton mot de passe.",
+      "title": "Votre mémoire est verrouillée",
+      "hint": "Déverrouillez-la avec Touch ID ou votre mot de passe.",
       "unlock": "Déverrouiller",
       "refused": "Déverrouillage refusé."
     },
@@ -951,7 +951,7 @@
       "growth": "Croissance : {d30} sur 30 jours, {d90} sur 90 jours",
       "growthUnknown": "inconnue",
       "autoRecall": "Rappel automatique",
-      "autoRecallHint": "Ifa se souvient tout seul de ce qui compte pour ta demande",
+      "autoRecallHint": "Ifa se souvient tout seul de ce qui compte pour votre demande",
       "autoRecallItems": "Nombre de souvenirs rappelés",
       "activity": "Suivi d’activité",
       "activityHint": "Ifa note le temps passé dans chaque application. Ces données restent toujours sur cet ordinateur.",
@@ -962,7 +962,7 @@
       "floor": "Toujours exclues (gestionnaires de mots de passe, navigation privée) :",
       "filterUnavailable": "Liste illisible : par sécurité, rien n’est suivi.",
       "lock": "Verrouiller la vue mémoire",
-      "lockHint": "Touch ID ou ton mot de passe avant d’afficher ta mémoire.",
+      "lockHint": "Touch ID ou votre mot de passe avant d’afficher votre mémoire.",
       "pressureTitle": "Espace disque",
       "minFree": "Me prévenir sous (Go libres)",
       "condense": "En dernier recours, raccourcir les plus vieux souvenirs",

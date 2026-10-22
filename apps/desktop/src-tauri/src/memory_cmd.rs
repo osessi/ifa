@@ -28,9 +28,9 @@ pub const VIEW_UNLOCK_KEY: &str = "memory.view_requires_unlock";
 const LOCKED: &str = "locked";
 const REFUSED: &str = "refused";
 // Reasons shown by the system prompt: fixed by the core, never built from brain text.
-const OPEN_REASON: &str = "Ifa veut afficher ta mémoire";
-const EXPORT_REASON: &str = "Ifa veut exporter ta mémoire en clair";
-const LOCK_OFF_REASON: &str = "Ifa veut désactiver le verrou de ta mémoire";
+const OPEN_REASON: &str = "Ifa veut afficher votre mémoire";
+const EXPORT_REASON: &str = "Ifa veut exporter votre mémoire en clair";
+const LOCK_OFF_REASON: &str = "Ifa veut désactiver le verrou de votre mémoire";
 
 /// The brain as the memory commands see it (a fake in tests).
 #[async_trait]
@@ -479,6 +479,15 @@ pub async fn memory_lock_set(
 mod tests {
     use super::*;
     use std::sync::atomic::{AtomicBool, AtomicU32, Ordering};
+
+    /// The Touch ID prompts say « vous » like the rest of Ifa (owner rule).
+    #[test]
+    fn touch_id_reasons_say_vous() {
+        for reason in [OPEN_REASON, EXPORT_REASON, LOCK_OFF_REASON] {
+            assert!(reason.contains("votre mémoire"), "{reason}");
+            assert!(!reason.contains(" ta "), "{reason}");
+        }
+    }
 
     /// Answers `answer` (changeable) and counts the prompts.
     struct Bio {
