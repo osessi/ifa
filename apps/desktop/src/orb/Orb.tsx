@@ -27,6 +27,7 @@ import {
   type Rgb,
   type Vec2,
 } from './look';
+import { Icon } from '../ui/Icon';
 import { OrbFallback } from './OrbFallback';
 import type { OrbState } from './orbState';
 import { OrbRenderer } from './renderer';
@@ -100,11 +101,12 @@ interface OrbProps {
   eyes?: EyeStyle;
   rest?: RestPref;
   tier?: OrbTier;
-  /** Round button at the orb's edge (shown on hover) opening the daily panel. */
-  panelLabel?: string;
-  onOpenPanel?: () => void;
-  /** Ringing reminders, shown as a badge on that button (always visible when > 0). */
+  /** Ringing reminders, a small count at the orb's edge (always visible when > 0). */
   badge?: number;
+  /** Do-not-disturb is on: a small moon at the orb's edge. */
+  dnd?: boolean;
+  /** A preview (settings tiles, gallery): hidden from assistive tech, no tooltip, no grab cursor. */
+  decorative?: boolean;
 }
 
 /**
@@ -122,9 +124,9 @@ export function Orb({
   eyes = 'almond',
   rest = 'breathe',
   tier = 'low',
-  panelLabel,
-  onOpenPanel,
   badge = 0,
+  dnd = false,
+  decorative = false,
 }: OrbProps) {
   const canvasRef = useRef<HTMLCanvasElement>(null);
   const benchRef = useRef<HTMLPreElement>(null);
@@ -358,9 +360,7 @@ export function Orb({
     <div className="orb-wrap">
       <div
         className="orb"
-        role="img"
-        aria-label={label}
-        title={hint ? `${label}\n${hint}` : label}
+        {...(decorative ? { 'aria-hidden': true, 'data-decorative': '' } : { role: 'img', 'aria-label': label, title: hint ? `${label}\n${hint}` : label })}
         data-orb-state={state}
         onMouseDown={(e) => {
           if (e.button !== 0) return;
@@ -378,20 +378,16 @@ export function Orb({
         {failed ? <OrbFallback state={state} eyes={eyes} /> : <canvas ref={canvasRef} className="orb-canvas" />}
         {import.meta.env.DEV && benchEnabled(window.location.search, true) ? <pre ref={benchRef} className="orb-bench" /> : null}
       </div>
-      {panelLabel && onOpenPanel ? (
-        <button
-          type="button"
-          className="orb-panel-btn"
-          data-badge={badge > 0}
-          aria-label={badge > 0 ? `${panelLabel} (${badge})` : panelLabel}
-          title={panelLabel}
-          // Not a drag of the orb.
-          onMouseDown={(e) => e.stopPropagation()}
-          onClick={onOpenPanel}
-        >
-          {badge > 0 ? (badge > 9 ? '9+' : badge) : '≡'}
-        </button>
-      ) : null}
+      {dnd && (
+        <span className="orb-moon" aria-hidden="true">
+          <Icon name="moon" size={11} />
+        </span>
+      )}
+      {badge > 0 && (
+        <span className="orb-badge" aria-hidden="true">
+          {badge > 9 ? '9+' : badge}
+        </span>
+      )}
     </div>
   );
 }

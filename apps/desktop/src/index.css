@@ -392,40 +392,156 @@ textarea {
   font-family: inherit;
 }
 
-/* Daily panel button on the orb (step 6); the panel and alerts are in daily/daily.css. */
+/* The orb window: the orb stays 160 px at the centre while the window grows for its crown. */
 .orb-wrap {
   position: relative;
   width: 100%;
   height: 100%;
 }
 
-.orb-panel-btn {
+.orb[data-decorative] {
+  cursor: inherit;
+}
+
+.orb-host {
+  position: relative;
+  width: 100%;
+  height: 100%;
+}
+
+.orb-host-orb {
   position: absolute;
-  right: 22px;
-  bottom: 22px;
-  min-width: 22px;
-  height: 22px;
-  padding: 0 5px;
-  border: 0.5px solid var(--line);
-  border-radius: 11px;
-  background: var(--surface);
-  color: var(--text-2);
-  font-size: 11px;
-  font-weight: 600;
-  line-height: 1;
-  cursor: default;
-  opacity: 0;
-  transition: opacity var(--dur-fast) var(--ease-standard);
+  top: calc(50% - 80px);
+  left: calc(50% - 80px);
+  width: 160px;
+  height: 160px;
+  border-radius: 50%;
 }
 
-.orb-wrap:hover .orb-panel-btn,
-.orb-panel-btn:focus-visible,
-.orb-panel-btn[data-badge='true'] {
-  opacity: 1;
+.orb-host-orb:focus-visible {
+  outline-offset: -8px;
 }
 
-.orb-panel-btn[data-badge='true'] {
-  border-color: transparent;
+/* Small marks on the sphere's edge (radius 67 px): the moon (do not disturb) and the ringing count. */
+.orb-moon,
+.orb-badge {
+  position: absolute;
+  top: 118px;
+  display: grid;
+  place-items: center;
+  min-width: 18px;
+  height: 18px;
+  padding: 0 4px;
+  border-radius: 9px;
+  pointer-events: none;
+}
+
+.orb-moon {
+  left: 24px;
+  background: var(--crown-mark);
+  color: var(--crown-ink);
+}
+
+.orb-badge {
+  right: 24px;
   background: var(--accent);
   color: var(--on-accent);
+  font: var(--text-caption);
+  font-weight: 700;
+}
+
+/* The crown: four round glass buttons around the orb, springing out from its centre. */
+.crown {
+  position: absolute;
+  inset: 0;
+  pointer-events: none;
+}
+
+.crown-item {
+  position: absolute;
+  top: calc(50% - 22px);
+  left: calc(50% - 22px);
+  display: flex;
+  flex-direction: column;
+  align-items: center;
+  gap: 3px;
+  width: 44px;
+  transform: translate(calc(var(--dx) * var(--ring)), calc(var(--dy) * var(--ring)));
+  animation: crown-out var(--dur-slow) var(--ease-emphasized) both;
+  animation-delay: calc(var(--i) * 30ms);
+}
+
+.crown-item[data-side='top'] {
+  flex-direction: column-reverse;
+  justify-content: flex-end;
+  top: calc(50% - 22px - 17px);
+}
+
+@keyframes crown-out {
+  from {
+    opacity: 0;
+    transform: translate(calc(var(--dx) * var(--ring) * 0.35), calc(var(--dy) * var(--ring) * 0.35)) scale(0.4);
+  }
+}
+
+.crown-btn {
+  position: relative;
+  display: grid;
+  place-items: center;
+  width: 44px;
+  height: 44px;
+  padding: 0;
+  border: 1px solid var(--crown-rim);
+  border-radius: 50%;
+  background:
+    radial-gradient(120% 90% at 30% 15%, var(--crown-highlight), transparent 55%),
+    linear-gradient(160deg, var(--crown-glass-1), var(--crown-glass-2));
+  box-shadow: inset 0 1px 0 var(--crown-highlight), var(--crown-shadow);
+  color: var(--crown-ink);
+  cursor: default;
+  pointer-events: auto;
+  transition: transform var(--dur-fast) var(--ease-standard);
+}
+
+.crown-btn:hover {
+  transform: scale(1.08);
+}
+
+.crown-btn:active {
+  transform: scale(0.96);
+}
+
+.crown-btn:focus-visible {
+  outline-offset: 2px;
+}
+
+/* « Réduire la transparence »: solid accent buttons. */
+:root[data-reduce-transparency] .crown-btn {
+  background: var(--crown-tint);
+}
+
+.crown-badge {
+  position: absolute;
+  top: -4px;
+  right: -4px;
+  min-width: 16px;
+  height: 16px;
+  padding: 0 3px;
+  border-radius: 8px;
+  background: var(--danger);
+  color: var(--knob);
+  font: var(--text-caption);
+  font-size: 10px;
+  font-weight: 700;
+  line-height: 16px;
+}
+
+.crown-label {
+  padding: 0 6px;
+  border-radius: 7px;
+  background: var(--crown-label-bg);
+  color: var(--crown-ink);
+  font: var(--text-caption);
+  font-weight: 600;
+  white-space: nowrap;
 }

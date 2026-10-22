@@ -231,6 +231,32 @@
   --on-accent: #FFFFFF;
 }
 
+/* The orb's crown: glass buttons tinted per accent (indigo turns violet, brass gold, laterite orange,
+   the macOS accent stays itself), drawn over any desktop, so the same in light and dark. */
+:root {
+  --crown-tint: #7A5CFA;
+  --crown-glass-1: color-mix(in srgb, var(--crown-tint) 78%, transparent);
+  --crown-glass-2: color-mix(in srgb, var(--crown-tint) 48%, transparent);
+  --crown-highlight: rgba(255, 255, 255, 0.5);
+  --crown-rim: rgba(255, 255, 255, 0.42);
+  --crown-shadow: 0 6px 18px rgba(0, 0, 0, 0.32);
+  --crown-ink: #FFFFFF;
+  --crown-label-bg: rgba(16, 14, 28, 0.62);
+  --crown-mark: rgba(16, 14, 28, 0.78);
+}
+
+:root[data-accent="brass"] {
+  --crown-tint: #D9A93A;
+}
+
+:root[data-accent="laterite"] {
+  --crown-tint: #E8742F;
+}
+
+:root[data-accent="system"] {
+  --crown-tint: -apple-system-control-accent;
+}
+
 /* « Réduire la transparence »: the core also removes the native window effects. */
 :root[data-reduce-transparency] {
   --glass: var(--bg);

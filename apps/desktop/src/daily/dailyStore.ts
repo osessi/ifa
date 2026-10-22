@@ -81,6 +81,35 @@ export function snoozeChoices(now: Date): SnoozeChoice[] {
   ];
 }
 
+export type DndKey = 'off' | 'hour' | 'evening' | 'tomorrow';
+
+/**
+ * « Ne pas déranger » choices: off, one hour, this evening (18:00, or midnight once past), tomorrow 9:00.
+ * shortcut: « jusqu’à demain » ends at 9:00; follow the day start time once it is a setting the panel can read.
+ */
+export function dndChoices(now: Date): { key: DndKey; until: number | null }[] {
+  const atHour = (dayOffset: number, hour: number) =>
+    new Date(now.getFullYear(), now.getMonth(), now.getDate() + dayOffset, hour, 0, 0, 0).getTime();
+  const t = now.getTime();
+  return [
+    { key: 'off', until: null },
+    { key: 'hour', until: t + 3_600_000 },
+    { key: 'evening', until: atHour(0, 18) > t ? atHour(0, 18) : atHour(1, 0) },
+    { key: 'tomorrow', until: atHour(1, 9) },
+  ];
+}
+
+/** The choice a manual do-not-disturb `until` came from (any other end counts as « 1 heure »); `off` once past. */
+export function dndChoiceOf(until: number | null | undefined, now: Date): DndKey {
+  if (until == null || until <= now.getTime()) return 'off';
+  const named = dndChoices(now).find((c) => (c.key === 'evening' || c.key === 'tomorrow') && c.until === until);
+  return named?.key ?? 'hour';
+}
+
+/** Do-not-disturb is on right now (manual or a quiet moment): the orb shows its moon. */
+export const dndActive = (dnd: DndState | null, now: number): boolean =>
+  !!dnd && (dnd.auto != null || (dnd.until != null && dnd.until > now));
+
 /** Panel order: ringing reminders first, then by due time. */
 export const panelReminders = (items: readonly Reminder[]): Reminder[] =>
   [...items].sort((a, b) => Number(b.state === 'ringing') - Number(a.state === 'ringing') || a.dueAt - b.dueAt);

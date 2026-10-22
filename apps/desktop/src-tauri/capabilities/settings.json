@@ -86,6 +86,7 @@
     "allow-modules-log",
     "allow-modules-review-pins",
     "allow-oauth-sign-out",
-    "allow-oauth-status"
+    "allow-oauth-status",
+    "allow-app-relaunch"
   ]
 }

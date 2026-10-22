@@ -4,9 +4,13 @@ import { listen } from '@tauri-apps/api/event';
 import { Menu } from '@tauri-apps/api/menu';
 import { getCurrentWindow } from '@tauri-apps/api/window';
 import { getCurrentWebviewWindow } from '@tauri-apps/api/webviewWindow';
-import type { BrainStatus, VoiceEvent } from '@ifa/protocol';
+import type { BrainStatus, DndState, VoiceEvent } from '@ifa/protocol';
 import fr from './i18n/fr.json';
 import { Orb, createOrbInput } from './orb/Orb';
+import { Crown, type CrownAction } from './orb/Crown';
+import { createCrown } from './orb/crownLogic';
+import { dndActive } from './daily/dailyStore';
+import { fmt } from './i18n/format';
 import { ORB_EYES_KEY, ORB_REST_KEY, eyesPref, isClick, lookToward, orbTier, restPref, type EyeStyle, type OrbTier, type RestPref } from './orb/look';
 import { onAppearance, useA11y } from './theme/theme';
 import { orbStateFromAgent, type OrbState } from './orb/orbState';
@@ -46,6 +50,18 @@ export function App() {
   const [state, setState] = useState<OrbState>('offline');
   const [voice, setVoice] = useState<VoiceView>(INITIAL_VOICE_VIEW);
   const [badge, setBadge] = useState(0);
+  const [dnd, setDnd] = useState<DndState | null>(null);
+  const [dndOn, setDndOn] = useState(false);
+  const [crownOpen, setCrownOpen] = useState(false);
+  // The crown was opened from the keyboard: its first button takes the focus.
+  const [crownByKey, setCrownByKey] = useState(false);
+  const crown = useRef<ReturnType<typeof createCrown> | null>(null);
+  crown.current ??= createCrown((open) => {
+    setCrownOpen(open);
+    if (!open) setCrownByKey(false);
+    // The window grows around the orb's centre (the orb never moves), and shrinks back.
+    void invoke('orb_crown', { open }).catch(() => undefined);
+  });
   const dragged = useRef(false);
   const moved = useRef(false);
   const input = useRef(createOrbInput()).current;
@@ -155,6 +171,46 @@ export function App() {
     };
   }, []);
 
+  // Do-not-disturb state from the core (also sent again when the orb starts watching): the moon.
+  useEffect(() => {
+    const off = getCurrentWebviewWindow().listen<DndState | null>('orb-dnd', (e) => setDnd(e.payload ?? null));
+    return () => void off.then((f) => f());
+  }, []);
+  useEffect(() => {
+    const now = Date.now();
+    setDndOn(dndActive(dnd, now));
+    // A manual pause ends on its own: the moon goes at that time (no polling).
+    if (!dnd?.until || dnd.auto || dnd.until <= now) return;
+    const id = window.setTimeout(() => setDndOn(dndActive(dnd, Date.now())), Math.min(dnd.until - now + 50, 2 ** 31 - 1));
+    return () => window.clearTimeout(id);
+  }, [dnd]);
+
+  // The menu bar icon shows the orb's state too (the core paces its changes).
+  const shownState = notice ? 'error' : orbStateWithVoice(state, voice.orb);
+  useEffect(() => {
+    void invoke('orb_state_report', { state: shownState }).catch(() => undefined);
+  }, [shownState]);
+
+  // The crown follows the pointer over the orb window; Escape and a lost focus fold it.
+  useEffect(() => {
+    const c = crown.current!;
+    const onMove = (e: PointerEvent) => c.move(e.clientX - window.innerWidth / 2, e.clientY - window.innerHeight / 2);
+    const onLeave = () => c.leave();
+    const onKey = (e: KeyboardEvent) => e.key === 'Escape' && c.fold();
+    const onBlur = () => c.fold();
+    window.addEventListener('pointermove', onMove);
+    document.documentElement.addEventListener('pointerleave', onLeave);
+    window.addEventListener('keydown', onKey);
+    window.addEventListener('blur', onBlur);
+    return () => {
+      window.removeEventListener('pointermove', onMove);
+      document.documentElement.removeEventListener('pointerleave', onLeave);
+      window.removeEventListener('keydown', onKey);
+      window.removeEventListener('blur', onBlur);
+      c.dispose();
+    };
+  }, []);
+
   // Restore the saved position. Until the brain answers, the orb shows at the default spot.
   useEffect(() => {
     let active = true;
@@ -219,12 +275,16 @@ export function App() {
     dragged.current = true;
     moved.current = false;
     const down = performance.now();
+    crown.current!.press();
     void getCurrentWindow().startDragging();
-    // Released quickly without moving the window: a click, the orb is happy (never a press-and-hold).
+    // Released quickly without moving the window: a click, the orb is happy and its crown opens
+    // (or folds); a drag folds it.
     window.addEventListener(
       'mouseup',
       () => {
-        if (!isClick(down, performance.now(), moved.current)) return;
+        const click = isClick(down, performance.now(), moved.current);
+        crown.current!.release(!click);
+        if (!click) return;
         input.happyAt = performance.now();
         input.wake();
       },
@@ -235,6 +295,25 @@ export function App() {
   const onOpenPanel = useCallback(() => {
     void invoke('panel_toggle').catch(() => undefined);
   }, []);
+  const openGraph = useCallback(
+    () =>
+      void invoke<{ opened: boolean; reason: string | null }>('graph_open')
+        .then((r) => {
+          if (!r.opened && r.reason !== 'unavailable') setNotice(fr.orb.memoryRefused);
+        })
+        .catch(() => undefined),
+    [],
+  );
+  const onCrown = useCallback(
+    (a: CrownAction) => {
+      crown.current!.fold();
+      if (a === 'talk') void invoke('orb_listen').catch(() => undefined);
+      else if (a === 'today') void invoke('panel_toggle', { show: true }).catch(() => undefined);
+      else if (a === 'memory') openGraph();
+      else void invoke('settings_open').catch(() => undefined);
+    },
+    [openGraph],
+  );
 
   // Right click: native menu « panneau du quotidien » / « Réglages… » / « Ma mémoire… » / « Ma mémoire en 3D » (built once).
   const menu = useRef<Promise<Menu> | null>(null);
@@ -251,40 +330,53 @@ export function App() {
               if (e === 'refused') setNotice(fr.orb.memoryRefused);
             }),
         },
-        {
-          id: 'graph',
-          text: fr.orb.menu.graph,
-          action: () =>
-            void invoke<{ opened: boolean; reason: string | null }>('graph_open')
-              .then((r) => {
-                if (!r.opened && r.reason !== 'unavailable') setNotice(fr.orb.memoryRefused);
-              })
-              .catch(() => undefined),
-        },
+        { id: 'graph', text: fr.orb.menu.graph, action: openGraph },
       ],
     });
     void menu.current.then((m) => m.popup()).catch(() => {
       menu.current = null;
       void invoke('settings_open').catch(() => undefined);
     });
-  }, [onOpenPanel]);
+  }, [onOpenPanel, openGraph]);
 
-  const shown = notice ? 'error' : orbStateWithVoice(state, voice.orb);
   const tier: OrbTier = orbTier(env?.appleSilicon ?? false);
+  const label = [notice ?? voice.tooltip ?? fr.orb.label[shownState], dndOn ? fr.orb.dnd : null, badge > 0 ? fmt(fr.orb.ringing, { n: badge }) : null]
+    .filter(Boolean)
+    .join(' · ');
   return (
-    <Orb
-      state={shown}
-      label={notice ?? voice.tooltip ?? fr.orb.label[shown]}
-      hint={fr.orb.hint}
-      onDragStart={onDragStart}
-      onContextMenu={onOpenMenu}
-      input={input}
-      eyes={eyes}
-      rest={env?.lowPower ? 'still' : rest}
-      tier={tier}
-      panelLabel={fr.daily.panel.open}
-      onOpenPanel={onOpenPanel}
-      badge={badge}
-    />
+    <div className="orb-host">
+      <div
+        className="orb-host-orb"
+        role="button"
+        tabIndex={0}
+        aria-label={`${fr.orb.button}. ${label}`}
+        aria-expanded={crownOpen}
+        aria-controls={crownOpen ? 'orb-crown' : undefined}
+        onKeyDown={(e) => {
+          if (e.key !== 'Enter' && e.key !== ' ') return;
+          e.preventDefault();
+          setCrownByKey(!crown.current!.open);
+          crown.current!.activate();
+        }}
+      >
+        <Orb
+          state={shownState}
+          label={label}
+          hint={fr.orb.hint}
+          onDragStart={onDragStart}
+          onContextMenu={() => {
+            crown.current!.fold();
+            onOpenMenu();
+          }}
+          input={input}
+          eyes={eyes}
+          rest={env?.lowPower ? 'still' : rest}
+          tier={tier}
+          badge={badge}
+          dnd={dndOn}
+        />
+      </div>
+      {crownOpen && <Crown id="orb-crown" onAction={onCrown} badge={badge} autoFocus={crownByKey} />}
+    </div>
   );
 }

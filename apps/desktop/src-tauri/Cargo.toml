@@ -17,7 +17,7 @@ ifa-platform = { path = "../../../crates/ifa-platform" }
 ifa-voice = { path = "../../../crates/ifa-voice" }
 ifa-taps = { path = "../../../crates/ifa-taps" }
 ifa-screen = { path = "../../../crates/ifa-screen" }
-tauri = { version = "2", features = ["macos-private-api"] }
+tauri = { version = "2", features = ["macos-private-api", "tray-icon"] }
 tauri-plugin-single-instance = "2"
 tauri-plugin-log = "2"
 tauri-plugin-autostart = "2"
@@ -47,14 +47,20 @@ reqwest = { version = "=0.13.5", default-features = false, features = ["rustls"]
 [target.'cfg(target_os = "macos")'.dependencies]
 objc2 = "0.6.5"
 block2 = "0.6.2"
-objc2-foundation = { version = "0.3.2", default-features = false, features = ["std", "NSString", "NSThread", "NSError", "NSProcessInfo", "NSURL"] }
+objc2-foundation = { version = "0.3.2", default-features = false, features = ["std", "NSString", "NSThread", "NSError", "NSProcessInfo", "NSURL", "NSGeometry", "objc2-core-foundation"] }
 objc2-av-foundation = { version = "0.3.2", default-features = false, features = ["std", "block2", "AVCaptureDevice", "AVMediaFormat"] }
 # Authentification du propriétaire (Touch ID ou mot de passe) avant de remplacer son empreinte.
 objc2-local-authentication = { version = "0.3.2", default-features = false, features = ["std", "block2", "LAContext", "LAError"] }
 # The orb's eyes follow the cursor: a global mouse-move monitor (no permission needed). The graph
 # window opts out of separate full-screen Spaces (`NSWindowCollectionBehavior`); NSWorkspace opens
 # the OAuth sign-in page in the default browser, from an owner click.
-objc2-app-kit = { version = "0.3.2", default-features = false, features = ["std", "block2", "NSEvent", "NSResponder", "NSWindow", "NSWorkspace"] }
+# The orb's crown grows its window around the same centre in one frame change (`setFrame:display:`).
+objc2-app-kit = { version = "0.3.2", default-features = false, features = ["std", "block2", "NSEvent", "NSResponder", "NSWindow", "NSWorkspace", "objc2-core-foundation"] }
+objc2-core-foundation = { version = "0.3.2", default-features = false, features = ["std", "CFCGTypes"] }
+
+# Local clock for the menu bar's « Ne pas déranger » ends (this evening, tomorrow morning).
+[target.'cfg(unix)'.dependencies]
+libc = "0.2"
 
 [dev-dependencies]
 tempfile = "3"

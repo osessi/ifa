@@ -26,10 +26,10 @@ function leaves(o: Tree, prefix = ''): [string, string][] {
 }
 const ALL = leaves(FR);
 
-// Keys read by the core (Rust), not by `src/`: enrollment texts and the calendar prompt (Info.plist).
+// Keys read by the core (Rust), not by `src/`: enrollment texts, the calendar prompt (Info.plist), the menu bar.
 // Window titles set in tauri.conf.json, by window label.
 const WINDOW_TITLES: Record<string, string> = { settings: 'prefs.title', memory: 'memory.window', graph: 'graph.window' };
-const CORE_KEYS = [...Object.values(WINDOW_TITLES), 'voice.enroll.phrases', 'voice.impostorPhrases', 'voice.windows.enroll', 'voice.reenrollReason', 'prefs.calendar.usageDescription', 'prefs.folders.usageDescription'];
+const CORE_KEYS = [...Object.values(WINDOW_TITLES), 'voice.enroll.phrases', 'voice.impostorPhrases', 'voice.windows.enroll', 'voice.reenrollReason', 'prefs.calendar.usageDescription', 'prefs.folders.usageDescription', 'tray'];
 
 const unwrap = (e: ts.Expression): ts.Expression =>
   ts.isAsExpression(e) || ts.isParenthesizedExpression(e) || ts.isNonNullExpression(e) || ts.isSatisfiesExpression(e) ? unwrap(e.expression) : e;
@@ -190,6 +190,8 @@ const DYNAMIC: Record<string, '*' | string[]> = {
   'daily.alert.type': '*',
   'daily.sources': '*',
   'daily.dnd.auto': '*',
+  'daily.dnd.choices': ['off', 'hour', 'evening', 'tomorrow'],
+  'orb.crown': ['talk', 'today', 'memory', 'settings'],
   'daily.categories': '*',
   'daily.unavailable': '*',
   'daily.panel.status': '*',

@@ -377,6 +377,7 @@ pub(crate) fn capability_permissions() -> Vec<String> {
         "screen_permissions",
         "screen_request_permission",
         "screen_open_settings",
+        "app_relaunch",
     ] {
         perms.push(format!("allow-{}", cmd.replace('_', "-")));
     }

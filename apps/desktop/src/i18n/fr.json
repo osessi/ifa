@@ -11,13 +11,32 @@
       "error": "Ifa a rencontré une erreur",
       "offline": "Ifa démarre ou redémarre"
     },
-    "hint": "Clic droit : menu",
+    "hint": "Survolez ou cliquez : actions. Clic droit : menu",
+    "button": "Ifa, ouvrir les actions",
+    "dnd": "Ne pas déranger est activé",
+    "ringing": "Rappels en cours : {n}",
+    "crown": {
+      "label": "Actions d’Ifa",
+      "talk": "Parler",
+      "today": "Aujourd’hui",
+      "memory": "Mémoire",
+      "settings": "Réglages"
+    },
     "menu": {
       "settings": "Réglages…",
       "memory": "Ma mémoire…",
       "graph": "Ma mémoire en 3D"
     },
     "memoryRefused": "Mémoire non déverrouillée"
+  },
+  "tray": {
+    "talk": "Parler à Ifa",
+    "today": "Aujourd’hui",
+    "graph": "Ma mémoire en 3D",
+    "hideOrb": "Cacher l’orbe",
+    "showOrb": "Afficher l’orbe",
+    "settings": "Réglages…",
+    "quit": "Quitter Ifa"
   },
   "settings": {
     "autostart": {
@@ -844,9 +863,12 @@
     },
     "dnd": {
       "label": "Ne pas déranger",
-      "hour": "1 heure",
-      "tomorrow": "Jusqu’à demain",
-      "disable": "Désactiver",
+      "choices": {
+        "off": "Désactivé",
+        "hour": "1 heure",
+        "evening": "Jusqu’à ce soir",
+        "tomorrow": "Jusqu’à demain"
+      },
       "until": "Ne pas déranger jusqu’à {time}",
       "auto": {
         "camera": "Silence : caméra active",

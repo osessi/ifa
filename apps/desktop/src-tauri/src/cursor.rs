@@ -162,6 +162,8 @@ pub fn orb_watch(
     let low_power = native::low_power();
     // The monitor stays on in Low Power Mode (nothing is sent) to notice when it ends.
     state.set(&app, follow);
+    // The orb (re)started: it learns the do-not-disturb state it may have missed.
+    crate::daily::emit_orb_dnd(&app);
     Ok(env(follow, low_power))
 }
 

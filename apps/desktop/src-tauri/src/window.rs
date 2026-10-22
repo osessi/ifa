@@ -14,6 +14,37 @@ pub struct Rect {
     pub height: u32,
 }
 
+/// The orb window's own size (`tauri.conf.json`), crown folded.
+pub const ORB_SIZE: u32 = 160;
+/// How far the crown of buttons reaches past the orb window on each side: the window grows by this
+/// while the crown is open, and every window placed by the orb keeps clear of it.
+pub const CROWN_INSET: u32 = 60;
+
+/// The orb's footprint for placing other windows: the orb with its crown room, centred on the orb
+/// window (whatever its current size, crown open or folded).
+pub fn orb_footprint(window: Rect) -> Rect {
+    let half = (ORB_SIZE / 2 + CROWN_INSET) as i32;
+    let (cx, cy) = (
+        window.x + (window.width / 2) as i32,
+        window.y + (window.height / 2) as i32,
+    );
+    Rect {
+        x: cx - half,
+        y: cy - half,
+        width: 2 * half as u32,
+        height: 2 * half as u32,
+    }
+}
+
+/// Top-left corner of the orb itself (crown folded) in a window of any size around the same centre.
+pub fn orb_corner(window: Rect) -> (i32, i32) {
+    let half = (ORB_SIZE / 2) as i32;
+    (
+        window.x + (window.width / 2) as i32 - half,
+        window.y + (window.height / 2) as i32 - half,
+    )
+}
+
 /// Marge à laisser entre l'orbe et les bords de l'écran principal lors d'un repli.
 pub const EDGE_MARGIN: i32 = 24;
 
@@ -324,7 +355,7 @@ fn place_with(
     let Some(orb) = app.get_webview_window(ORB_LABEL) else {
         return Ok(false);
     };
-    let orb_rect = logical_rect(&orb)?;
+    let orb_rect = orb_footprint(logical_rect(&orb)?);
     let monitors = logical_monitors(&orb).map_err(|e| e.to_string())?;
     let Some((x, y)) = monitor_for(orb_rect, &monitors).and_then(|m| position(orb_rect, m)) else {
         return Ok(false);
@@ -345,7 +376,7 @@ pub fn fill_orb_screen(window: &WebviewWindow) -> Result<(), String> {
         return Ok(());
     };
     let monitors = logical_monitors(&orb).map_err(|e| e.to_string())?;
-    let Some(frame) = graph_frame(logical_rect(&orb)?, &monitors) else {
+    let Some(frame) = graph_frame(orb_footprint(logical_rect(&orb)?), &monitors) else {
         return Ok(());
     };
     window
@@ -470,7 +501,7 @@ pub fn place_clear_of_orb(
     let Some(orb) = app.get_webview_window(ORB_LABEL) else {
         return Ok(());
     };
-    let orb_rect = logical_rect(&orb)?;
+    let orb_rect = orb_footprint(logical_rect(&orb)?);
     let monitors = logical_monitors(&orb).map_err(|e| e.to_string())?;
     let Some(monitor) = monitor_for(orb_rect, &monitors) else {
         return Ok(());
@@ -493,7 +524,7 @@ pub fn logical_size(window: &WebviewWindow) -> Result<(f64, f64), String> {
 pub fn graph_keepout_now(app: &AppHandle) -> Option<Rect> {
     let orb = app.get_webview_window(ORB_LABEL)?;
     let graph = app.get_webview_window(crate::graph_cmd::GRAPH_LABEL)?;
-    let orb_rect = logical_rect(&orb).ok()?;
+    let orb_rect = orb_footprint(logical_rect(&orb).ok()?);
     let monitor = monitor_for(orb_rect, &logical_monitors(&orb).ok()?)?;
     // The title bar is an overlay: the webview starts at the window's top-left corner.
     graph_keepout(orb_rect, monitor, logical_rect(&graph).ok()?)
@@ -638,12 +669,9 @@ pub fn emit_gaze(app: &AppHandle, bubble: Option<&WebviewWindow>) {
 pub struct OrbPlaced(AtomicBool);
 
 fn place(window: &WebviewWindow, position: Option<(i32, i32)>) -> Result<(i32, i32), String> {
-    let scale = window.scale_factor().map_err(|e| e.to_string())?;
-    let size = window.outer_size().map_err(|e| e.to_string())?;
-    let size = (
-        (f64::from(size.width) / scale).round() as u32,
-        (f64::from(size.height) / scale).round() as u32,
-    );
+    // Placed as the folded orb; an open crown's window sits `CROWN_INSET` further up and left.
+    let size = (ORB_SIZE, ORB_SIZE);
+    let crown = crown_open(window.app_handle());
     let monitors = logical_monitors(window).map_err(|e| e.to_string())?;
     // Sans position enregistrée, on part d'un point hors écran pour obtenir le repli par défaut.
     let wanted = position.unwrap_or((i32::MAX / 2, i32::MAX / 2));
@@ -653,11 +681,18 @@ fn place(window: &WebviewWindow, position: Option<(i32, i32)>) -> Result<(i32, i
         _ => Some(clamp_to_visible(wanted, size, &monitors)),
     };
     if let Some((x, y)) = target {
+        let inset = if crown { CROWN_INSET as i32 } else { 0 };
         window
-            .set_position(LogicalPosition::new(f64::from(x), f64::from(y)))
+            .set_position(LogicalPosition::new(
+                f64::from(x - inset),
+                f64::from(y - inset),
+            ))
             .map_err(|e| e.to_string())?;
     }
-    window.show().map_err(|e| e.to_string())?;
+    // Hidden from the menu bar: placed, but stays hidden until « Afficher l'orbe ».
+    if !orb_hidden(window.app_handle()) {
+        window.show().map_err(|e| e.to_string())?;
+    }
     Ok(target.unwrap_or_default())
 }
 
@@ -695,9 +730,9 @@ pub fn orb_position(window: WebviewWindow) -> Result<(i32, i32), String> {
     if window.label() != ORB_LABEL {
         return Err("fenêtre non autorisée".into());
     }
-    let r = logical_rect(&window)?;
+    let corner = orb_corner(logical_rect(&window)?);
     crate::graph_cmd::emit_keepout(window.app_handle());
-    Ok((r.x, r.y))
+    Ok(corner)
 }
 
 /// Filet de sécurité : si l'interface n'a pas placé l'orbe après `delay`, l'affiche au défaut.
@@ -716,9 +751,113 @@ pub fn show_orb_after(app: &AppHandle, delay: Duration) {
     });
 }
 
+/// The crown of buttons around the orb is open: the orb window is `CROWN_INSET` larger on each side.
+#[derive(Default)]
+pub struct OrbCrown(AtomicBool);
+
+fn crown_open(app: &AppHandle) -> bool {
+    app.try_state::<OrbCrown>()
+        .is_some_and(|c| c.0.load(Ordering::SeqCst))
+}
+
+/// The owner hid the orb from the menu bar: placing it never shows it again.
+#[derive(Default)]
+pub struct OrbHidden(pub AtomicBool);
+
+pub fn orb_hidden(app: &AppHandle) -> bool {
+    app.try_state::<OrbHidden>()
+        .is_some_and(|h| h.0.load(Ordering::SeqCst))
+}
+
+/// The orb opens or folds its crown: the window grows (or shrinks) around the same centre, in one
+/// native frame change, so the orb itself never moves. Outside the open crown, nothing of the orb
+/// window covers the apps behind it.
+#[tauri::command]
+pub fn orb_crown(
+    window: WebviewWindow,
+    crown: State<'_, OrbCrown>,
+    open: bool,
+) -> Result<(), String> {
+    if window.label() != ORB_LABEL {
+        return Err("fenêtre non autorisée".into());
+    }
+    if crown.0.swap(open, Ordering::SeqCst) == open {
+        return Ok(());
+    }
+    let side = f64::from(if open {
+        ORB_SIZE + 2 * CROWN_INSET
+    } else {
+        ORB_SIZE
+    });
+    set_centred_size(&window, side)
+}
+
+/// Resizes `window` to a `side` × `side` square around its current centre, in one step.
+#[cfg(target_os = "macos")]
+fn set_centred_size(window: &WebviewWindow, side: f64) -> Result<(), String> {
+    use objc2_app_kit::NSWindow;
+    use objc2_foundation::{NSPoint, NSRect, NSSize};
+    let target = window.clone();
+    window
+        .run_on_main_thread(move || {
+            let Ok(ptr) = target.ns_window() else {
+                return;
+            };
+            // SAFETY: Tauri's live NSWindow, used on the main thread.
+            let ns: &NSWindow = unsafe { &*ptr.cast::<NSWindow>() };
+            let f = ns.frame();
+            let (cx, cy) = (
+                f.origin.x + f.size.width / 2.0,
+                f.origin.y + f.size.height / 2.0,
+            );
+            let half = side / 2.0;
+            ns.setFrame_display(
+                NSRect::new(NSPoint::new(cx - half, cy - half), NSSize::new(side, side)),
+                true,
+            );
+        })
+        .map_err(|e| e.to_string())
+}
+
+#[cfg(not(target_os = "macos"))]
+fn set_centred_size(window: &WebviewWindow, side: f64) -> Result<(), String> {
+    let r = logical_rect(window)?;
+    let (cx, cy) = (
+        f64::from(r.x) + f64::from(r.width) / 2.0,
+        f64::from(r.y) + f64::from(r.height) / 2.0,
+    );
+    window
+        .set_size(LogicalSize::new(side, side))
+        .map_err(|e| e.to_string())?;
+    window
+        .set_position(LogicalPosition::new(cx - side / 2.0, cy - side / 2.0))
+        .map_err(|e| e.to_string())
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn footprint_is_the_orb_with_its_crown_room_open_or_folded() {
+        let folded = Rect {
+            x: 1000,
+            y: 600,
+            width: ORB_SIZE,
+            height: ORB_SIZE,
+        };
+        let room = Rect {
+            x: 1000 - CROWN_INSET as i32,
+            y: 600 - CROWN_INSET as i32,
+            width: ORB_SIZE + 2 * CROWN_INSET,
+            height: ORB_SIZE + 2 * CROWN_INSET,
+        };
+        assert_eq!(orb_footprint(folded), room);
+        // The open crown's window is the footprint itself; the orb's corner stays where it was.
+        assert_eq!(orb_footprint(room), room);
+        assert_eq!(orb_corner(folded), (1000, 600));
+        assert_eq!(orb_corner(room), (1000, 600));
+    }
 
     const SCREEN: Rect = Rect {
         x: 0,

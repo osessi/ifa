@@ -27,6 +27,7 @@ pub mod screen_api;
 pub mod setup;
 pub mod system_events;
 pub mod taps;
+pub mod tray;
 pub mod voice;
 pub mod voice_confirm;
 pub mod window;
@@ -148,6 +149,23 @@ fn run_brain_action(app: &tauri::AppHandle, action: core_api::BrainAction) {
             });
         }
     }
+}
+
+/// The crown's « Parler »: listens as after « Ifa » alone (an owner click on the orb).
+#[tauri::command]
+fn orb_listen(app: tauri::AppHandle, window: tauri::Window) -> Result<(), String> {
+    agent::check_window(window.label(), &[window::ORB_LABEL])?;
+    run_brain_action(&app, core_api::BrainAction::Listen);
+    Ok(())
+}
+
+/// « Redémarrer Ifa »: macOS applies a Screen Recording grant only to a new process. The exit
+/// path still stops the voice and the brain; the setup resumes at its saved step.
+#[tauri::command]
+fn app_relaunch(app: tauri::AppHandle, window: tauri::Window) -> Result<(), String> {
+    check_settings_or_setup_window(window.label())?;
+    app.request_restart();
+    Ok(())
 }
 
 #[tauri::command]
@@ -1134,6 +1152,9 @@ pub fn run() {
                     }
                     if kind == core_api::UiEvent::Daily {
                         let _ = handle.emit_to(window::ORB_LABEL, core_api::DAILY_BADGE_EVENT, ());
+                        if ev["kind"] == "dnd" {
+                            daily::note_dnd(&handle, &ev["dnd"]);
+                        }
                     }
                     if alert {
                         window::show_alerts(&handle);
@@ -1158,6 +1179,7 @@ pub fn run() {
             // Supervisor::spawn a besoin du runtime tokio de Tauri.
             let autostart_synced = Arc::new(AtomicBool::new(false));
             app.manage(agent::TextShortcut::default());
+            app.manage(daily::DndNow::default());
             app.manage(setup::SetupCompleted::default());
             app.manage(setup::FirstLaunchSync::default());
             app.manage(hotkeys::Hotkeys::default());
@@ -1306,6 +1328,12 @@ pub fn run() {
             voice_cmd::register_default_shortcut(app.handle());
 
             app.manage(window::OrbPlaced::default());
+            app.manage(window::OrbCrown::default());
+            app.manage(window::OrbHidden::default());
+            // The menu bar item; without it, everything stays reachable from the orb.
+            if let Err(e) = tray::install(app.handle()) {
+                log::warn!("menu bar item not installed: {e}");
+            }
             app.manage(cursor::CursorFollow::default());
             app.manage(window::AlertsHeld::default());
             window::show_orb_after(app.handle(), Duration::from_secs(3));
@@ -1404,7 +1432,11 @@ pub fn run() {
             send_grant_revoke,
             window::orb_place,
             window::orb_position,
+            window::orb_crown,
             cursor::orb_watch,
+            orb_listen,
+            tray::orb_state_report,
+            app_relaunch,
             voice_cmd::voice_status,
             voice_cmd::voice_enroll_start,
             voice_cmd::voice_enroll_finish,
@@ -1810,6 +1842,9 @@ mod tests {
                         "daily_badge",
                         "memory_open",
                         "graph_open",
+                        "orb_crown",
+                        "orb_listen",
+                        "orb_state_report",
                     ],
                 ),
             ),
@@ -1832,6 +1867,7 @@ mod tests {
                         "automations_list",
                         "automation_act",
                         "dnd_set",
+                        "settings_open",
                     ],
                 ),
             ),
@@ -1931,6 +1967,7 @@ mod tests {
                         "modules_review_pins",
                         "oauth_sign_out",
                         "oauth_status",
+                        "app_relaunch",
                         "send_grants_list",
                         "send_grant_revoke",
                         "voice_status",

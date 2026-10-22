@@ -1,6 +1,9 @@
 import { describe, expect, it } from 'vitest';
 import type { Alert, Automation, DailyEvent, RecapEntry, Reminder } from '@ifa/protocol';
 import {
+  dndActive,
+  dndChoiceOf,
+  dndChoices,
   INITIAL_DAILY,
   automationActArgs,
   automationCondition,
@@ -233,5 +236,32 @@ describe('noticeIdOf', () => {
     expect(noticeIdOf(alert('notice:abc123', { type: 'notice' }))).toBe('abc123');
     expect(noticeIdOf(alert('reminder:r1'))).toBeNull();
     expect(noticeIdOf(alert('notice:bad id', { type: 'notice' }))).toBeNull();
+  });
+});
+
+describe('do-not-disturb choices', () => {
+  const at = (h: number, m = 0) => new Date(2026, 9, 22, h, m);
+  it('ends one hour later, this evening at 18:00 (midnight once past), tomorrow at 9:00', () => {
+    const c = Object.fromEntries(dndChoices(at(10)).map((x) => [x.key, x.until]));
+    expect(c).toEqual({ off: null, hour: at(11).getTime(), evening: at(18).getTime(), tomorrow: new Date(2026, 9, 23, 9).getTime() });
+    expect(dndChoices(at(19)).find((x) => x.key === 'evening')!.until).toBe(new Date(2026, 9, 23, 0).getTime());
+  });
+
+  it('names the active choice from its end', () => {
+    const now = at(10);
+    for (const { key, until } of dndChoices(now)) expect(dndChoiceOf(until, now)).toBe(key);
+    // Set elsewhere (a quarter past two): a manual pause, shown as the hour pill.
+    expect(dndChoiceOf(at(14, 15).getTime(), now)).toBe('hour');
+    expect(dndChoiceOf(at(9).getTime(), now)).toBe('off');
+    expect(dndChoiceOf(undefined, now)).toBe('off');
+  });
+
+  it('is active while manual and unexpired, or during a quiet moment', () => {
+    const now = at(10).getTime();
+    expect(dndActive(null, now)).toBe(false);
+    expect(dndActive({ until: null, auto: null }, now)).toBe(false);
+    expect(dndActive({ until: now + 1, auto: null }, now)).toBe(true);
+    expect(dndActive({ until: now, auto: null }, now)).toBe(false);
+    expect(dndActive({ until: null, auto: 'camera' }, now)).toBe(true);
   });
 });
