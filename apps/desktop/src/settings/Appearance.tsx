@@ -40,7 +40,7 @@ export function Appearance({ variant = 'settings' }: { variant?: 'settings' | 's
     <SettingsGroup title={variant === 'settings' ? t.appearance : undefined} footer={failed ? fr.prefs.saveFailed : undefined}>
       {variant === 'setup' && eyes.value && rest.value && (
         <div className="appearance-hero">
-          <Orb state="sleeping" label={fr.setup.look.orbLabel} eyes={eyes.value} rest={rest.value} decorative />
+          <Orb state="sleeping" label={fr.setup.look.orbLabel} eyes={eyes.value} rest={rest.value} decorative pauseUnseen />
         </div>
       )}
       <SettingRow
@@ -86,7 +86,7 @@ export function Appearance({ variant = 'settings' }: { variant?: 'settings' | 's
             label={t.eyes}
             value={eyes.value}
             onChange={(v) => void eyes.save(v)}
-            options={EYES.map((e) => ({ value: e, label: t.eyeStyles[e], preview: <Orb state="sleeping" label={t.eyeStyles[e]} eyes={e} rest="still" decorative /> }))}
+            options={EYES.map((e) => ({ value: e, label: t.eyeStyles[e], preview: <Orb state="sleeping" label={t.eyeStyles[e]} eyes={e} rest="still" decorative pauseUnseen /> }))}
           />
         )}
       </SettingRow>

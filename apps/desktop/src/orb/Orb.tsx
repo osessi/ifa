@@ -107,6 +107,8 @@ interface OrbProps {
   dnd?: boolean;
   /** A preview (settings tiles, gallery): hidden from assistive tech, no tooltip, no grab cursor. */
   decorative?: boolean;
+  /** A preview: no frame while scrolled out of view or while its window is in the background. */
+  pauseUnseen?: boolean;
 }
 
 /**
@@ -127,6 +129,7 @@ export function Orb({
   badge = 0,
   dnd = false,
   decorative = false,
+  pauseUnseen = false,
 }: OrbProps) {
   const canvasRef = useRef<HTMLCanvasElement>(null);
   const benchRef = useRef<HTMLPreElement>(null);
@@ -195,6 +198,10 @@ export function Orb({
     // Late flags of the recent chained frames (sliding window, reset when the chain breaks).
     let late: boolean[] = [];
     let chained = false;
+    // Set by `pauseUnseen` previews: scrolled out of view, or their window in the background.
+    let offscreen = false;
+    let background = false;
+    const hidden = () => document.hidden || offscreen || background;
 
     const resize = () => {
       const r = canvas.getBoundingClientRect();
@@ -301,7 +308,7 @@ export function Orb({
 
       const more =
         running || !isSettled(u, target, look) || blink > 0 || blinkT < 0 || happyOn || shakeT < 1 || Math.abs(voice - vt) > 0.004;
-      chained = more && !document.hidden;
+      chained = more && !hidden();
       if (chained) raf = requestAnimationFrame(tick);
       else {
         last = -1;
@@ -310,7 +317,7 @@ export function Orb({
     };
 
     const wake = () => {
-      if (!raf && !pace && !document.hidden) raf = requestAnimationFrame(tick);
+      if (!raf && !pace && !hidden()) raf = requestAnimationFrame(tick);
     };
     inp.wake = wake;
 
@@ -318,7 +325,7 @@ export function Orb({
     const scheduleBlink = () => {
       blinkTimer = window.setTimeout(() => {
         const { state: s, reduced } = live.current;
-        if (!document.hidden && !reduced && s !== 'offline' && s !== 'error') {
+        if (!hidden() && !reduced && s !== 'offline' && s !== 'error') {
           blinkAt = performance.now();
           wake();
         }
@@ -334,8 +341,28 @@ export function Orb({
       wake();
     };
     const onVisibility = () => {
-      if (!document.hidden) wake();
+      if (!hidden()) wake();
     };
+    // Previews stop when out of view or when their window is in the background (no frame, no blink).
+    const io =
+      pauseUnseen && typeof IntersectionObserver === 'function'
+        ? new IntersectionObserver((entries) => {
+            offscreen = entries.some((e) => !e.isIntersecting);
+            onVisibility();
+          })
+        : null;
+    io?.observe(canvas);
+    const onBlur = () => {
+      background = true;
+    };
+    const onFocus = () => {
+      background = false;
+      onVisibility();
+    };
+    if (pauseUnseen) {
+      window.addEventListener('blur', onBlur);
+      window.addEventListener('focus', onFocus);
+    }
     const onLost = (e: Event) => {
       e.preventDefault();
       setFailed(true);
@@ -353,12 +380,15 @@ export function Orb({
       dprQuery?.removeEventListener('change', onDpr);
       window.removeEventListener('pointermove', onPointer);
       document.removeEventListener('visibilitychange', onVisibility);
+      io?.disconnect();
+      window.removeEventListener('blur', onBlur);
+      window.removeEventListener('focus', onFocus);
       canvas.removeEventListener('webglcontextlost', onLost);
       inp.wake = () => undefined;
       renderer.dispose();
     };
     // A lost context (or failure) tears all of this down: the static fallback takes over.
-  }, [activeTier, inp, failed]);
+  }, [activeTier, inp, failed, pauseUnseen]);
 
   return (
     <div className="orb-wrap">

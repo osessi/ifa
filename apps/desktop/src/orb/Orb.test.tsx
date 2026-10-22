@@ -7,7 +7,8 @@ vi.mock('@tauri-apps/api/event', () => ({ listen: vi.fn(() => Promise.resolve(()
 
 import { Orb } from './Orb';
 import { Crown } from './Crown';
-import { StatePreview } from './StatePreview';
+import { CROSS_LAYOUT } from './crownLogic';
+import { SETTLE_MS, StatePreview } from './StatePreview';
 import { invoke } from '@tauri-apps/api/core';
 
 afterEach(() => {
@@ -55,7 +56,7 @@ describe('Orb', () => {
 describe('Crown', () => {
   it('four_named_buttons_arrow_keys_and_actions', () => {
     const onAction = vi.fn();
-    render(<Crown id="c" onAction={onAction} badge={2} autoFocus />);
+    render(<Crown id="c" layout={CROSS_LAYOUT} onAction={onAction} badge={2} autoFocus />);
     const bar = screen.getByRole('toolbar', { name: 'Actions d’Ifa' });
     const buttons = within(bar).getAllByRole('button');
     expect(buttons.map((b) => b.getAttribute('aria-label'))).toEqual(['Parler', 'Aujourd’hui (2)', 'Réglages', 'Mémoire']);
@@ -79,7 +80,8 @@ describe('StatePreview', () => {
     const chips = within(group).getAllByRole('radio');
     expect(chips.map((c) => c.textContent)).toEqual(['Au repos', 'Écoute', 'Parle', 'Réfléchit', 'Agit', 'Consulte la mémoire', 'Content', 'Hors ligne', 'Erreur']);
     const orb = () => container.querySelector('.orb')!.getAttribute('data-orb-state');
-    expect(orb()).toBe('listening');
+    // It starts at rest: nothing animates until the owner picks a state.
+    expect(orb()).toBe('sleeping');
     fireEvent.click(chips[4]!);
     expect(orb()).toBe('acting');
     expect(container.querySelector('.state-caption')!.textContent).toMatch(/^Rouge/);
@@ -92,4 +94,20 @@ describe('StatePreview', () => {
     // A preview only: nothing reaches the core (no orb state, no voice, no action).
     expect(vi.mocked(invoke).mock.calls.slice(calls).filter(([cmd]) => cmd !== 'a11y_prefs')).toEqual([]);
   });
+
+  it('a_chosen_state_settles_back_at_rest', () => {
+    vi.useFakeTimers();
+    try {
+      vi.spyOn(HTMLCanvasElement.prototype, 'getContext').mockReturnValue(null);
+      const { container } = render(<StatePreview eyes="soft" rest="still" />);
+      fireEvent.click(screen.getByRole('radio', { name: 'Parle' }));
+      expect(container.querySelector('.orb')!.getAttribute('data-orb-state')).toBe('speaking');
+      act(() => void vi.advanceTimersByTime(SETTLE_MS));
+      expect(container.querySelector('.orb')!.getAttribute('data-orb-state')).toBe('sleeping');
+      expect(screen.getByRole('radio', { name: 'Au repos' }).getAttribute('aria-checked')).toBe('true');
+    } finally {
+      vi.useRealTimers();
+    }
+  });
 });
+
