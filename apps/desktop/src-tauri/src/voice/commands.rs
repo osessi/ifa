@@ -20,6 +20,13 @@ use crate::setup::{check_enroll_window, SetupCompleted};
 #[derive(Default)]
 pub struct PttShortcut(Mutex<Option<Shortcut>>);
 
+impl PttShortcut {
+    /// The push-to-talk shortcut registered right now, if any (shown in the menu bar).
+    pub fn current(&self) -> Option<Shortcut> {
+        *self.0.lock().unwrap_or_else(|e| e.into_inner())
+    }
+}
+
 /// Crée la voix ; ses événements partent vers l'interface, les commandes vers le cerveau.
 pub fn create_hub(app: &AppHandle, backend: Arc<dyn Backend>) -> VoiceHub {
     let (voice, enroll, utterance, stop, frames) = (
@@ -131,10 +138,13 @@ fn register_shortcut(app: &AppHandle, shortcut: Shortcut, default: bool) -> Resu
 /// fil principal et attendu.
 async fn register_off_main(app: &AppHandle, text: &str, default: bool) -> Result<(), String> {
     let shortcut = parse_shortcut(text)?;
-    let app = app.clone();
-    tauri::async_runtime::spawn_blocking(move || register_shortcut(&app, shortcut, default))
+    let handle = app.clone();
+    tauri::async_runtime::spawn_blocking(move || register_shortcut(&handle, shortcut, default))
         .await
-        .map_err(|e| e.to_string())?
+        .map_err(|e| e.to_string())??;
+    // The menu bar shows the shortcut beside « Parler à Ifa ».
+    crate::tray::refresh(app);
+    Ok(())
 }
 
 /// Raccourci par défaut, au démarrage (avant que le cerveau ne réponde).

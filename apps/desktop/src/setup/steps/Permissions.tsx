@@ -2,7 +2,7 @@ import { useState } from 'react';
 import { invoke } from '@tauri-apps/api/core';
 import fr from '../../i18n/fr.json';
 import { fmt } from '../../i18n/format';
-import { PermissionCard } from '../../screen/PermissionsPanel';
+import { PermissionCard, relaunch } from '../../screen/PermissionsPanel';
 import { requestPermission } from '../../screen/screenStore';
 import type { IconName } from '../../ui/Icon';
 import type { PermissionCard as CardName, PermissionState } from '../flow';
@@ -76,6 +76,7 @@ export function Permissions({
         asked={asked.has(card) || (card === 'microphone' && micAsked)}
         onAllow={allow}
         onOpenSettings={openSettings}
+        onRelaunch={card === 'screenRecording' ? () => relaunch() : undefined}
         note={card === 'screenRecording' ? t.relaunch : card === 'microphone' && !micAsked ? t.micFirst : undefined}
       />
     </StepFrame>

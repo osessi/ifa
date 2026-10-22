@@ -70,6 +70,9 @@ pub fn follow_loop(moves: &Receiver<()>, interval: Duration, mut step: impl FnMu
 #[derive(Default)]
 pub struct CursorFollow {
     active: Arc<AtomicBool>,
+    /// The orb window lets clicks through (the pointer is off its live shape): the monitor watches
+    /// for the pointer coming back onto it.
+    through: Arc<AtomicBool>,
     /// Wakes the emitter; created with it at the first `orb_watch(true)`.
     moves: Mutex<Option<Sender<()>>>,
 }
@@ -77,7 +80,12 @@ pub struct CursorFollow {
 impl CursorFollow {
     fn set(&self, app: &AppHandle, on: bool) {
         self.active.store(on, Ordering::Release);
-        if !on {
+        self.sync(app);
+    }
+
+    /// The monitor runs while the eyes follow the cursor or while clicks go through the orb window.
+    fn sync(&self, app: &AppHandle) {
+        if !self.active.load(Ordering::Acquire) && !self.through.load(Ordering::Acquire) {
             let _ = app.run_on_main_thread(native::stop);
             return;
         }
@@ -87,7 +95,12 @@ impl CursorFollow {
                 .get_or_insert_with(|| {
                     // One pending wake-up is enough: moves during a send are coalesced.
                     let (tx, rx) = bounded(1);
-                    spawn_emitter(app.clone(), rx, Arc::clone(&self.active));
+                    spawn_emitter(
+                        app.clone(),
+                        rx,
+                        Arc::clone(&self.active),
+                        Arc::clone(&self.through),
+                    );
                     tx
                 })
                 .clone()
@@ -104,12 +117,20 @@ fn env(following: bool, low_power: bool) -> OrbEnv {
     }
 }
 
-fn spawn_emitter(app: AppHandle, moves: Receiver<()>, active: Arc<AtomicBool>) {
+fn spawn_emitter(
+    app: AppHandle,
+    moves: Receiver<()>,
+    active: Arc<AtomicBool>,
+    through: Arc<AtomicBool>,
+) {
     let spawned = std::thread::Builder::new()
         .name("ifa-orb-cursor".into())
         .spawn(move || {
             let mut was_low = native::low_power();
             follow_loop(&moves, MIN_INTERVAL, || {
+                if through.load(Ordering::Acquire) {
+                    watch_return(&app, &through);
+                }
                 if !active.load(Ordering::Acquire) {
                     return;
                 }
@@ -130,6 +151,69 @@ fn spawn_emitter(app: AppHandle, moves: Receiver<()>, active: Arc<AtomicBool>) {
     if let Err(e) = spawned {
         log::warn!("orb cursor follower not started: {e}");
     }
+}
+
+/// Payload of `orb-pointer`: the pointer seen off the orb's shape while clicks go through (the
+/// crown folds when it goes far or presses elsewhere).
+#[derive(Debug, Clone, Copy, PartialEq, Serialize)]
+pub struct OffShapePointer {
+    pub dx: f64,
+    pub dy: f64,
+    pub down: bool,
+}
+
+/// While clicks go through the orb window: back on the orb or a crown button, the window takes the
+/// clicks again; elsewhere the orb hears where the pointer is (its crown may fold).
+fn watch_return(app: &AppHandle, through: &AtomicBool) {
+    let Some(offset) = read_offset(app) else {
+        return;
+    };
+    let layout = app
+        .try_state::<crate::window::OrbCrown>()
+        .and_then(|c| c.layout());
+    if crate::window::on_orb_shape(offset.dx, offset.dy, layout.as_ref()) {
+        if through.swap(false, Ordering::AcqRel) {
+            if let Some(orb) = app.get_webview_window(ORB_LABEL) {
+                let _ = orb.set_ignore_cursor_events(false);
+            }
+            if let Some(follow) = app.try_state::<CursorFollow>() {
+                follow.sync(app);
+            }
+        }
+        return;
+    }
+    let _ = app.emit_to(
+        ORB_LABEL,
+        "orb-pointer",
+        OffShapePointer {
+            dx: offset.dx,
+            dy: offset.dy,
+            down: native::left_down(),
+        },
+    );
+}
+
+/// The pointer left the orb's live shape (the page tells, once): clicks there go to the apps behind
+/// until the pointer comes back (`watch_return`).
+#[tauri::command]
+pub fn orb_hit(
+    app: AppHandle,
+    window: WebviewWindow,
+    state: State<'_, CursorFollow>,
+    inside: bool,
+) -> Result<(), String> {
+    if window.label() != ORB_LABEL {
+        return Err("fenêtre non autorisée".into());
+    }
+    if inside || state.through.swap(true, Ordering::AcqRel) {
+        return Ok(());
+    }
+    if let Err(e) = window.set_ignore_cursor_events(true) {
+        state.through.store(false, Ordering::Release);
+        return Err(e.to_string());
+    }
+    state.sync(&app);
+    Ok(())
 }
 
 fn read_offset(app: &AppHandle) -> Option<CursorOffset> {
@@ -162,6 +246,8 @@ pub fn orb_watch(
     let low_power = native::low_power();
     // The monitor stays on in Low Power Mode (nothing is sent) to notice when it ends.
     state.set(&app, follow);
+    // The orb (re)started: it learns the do-not-disturb state it may have missed.
+    crate::daily::emit_orb_dnd(&app);
     Ok(env(follow, low_power))
 }
 
@@ -188,9 +274,11 @@ mod native {
             if !m.borrow().is_empty() {
                 return;
             }
+            // Presses too: a click elsewhere folds a pinned crown.
             let mask = NSEventMask::MouseMoved
                 | NSEventMask::LeftMouseDragged
-                | NSEventMask::RightMouseDragged;
+                | NSEventMask::RightMouseDragged
+                | NSEventMask::LeftMouseDown;
             let global_moves = moves.clone();
             let global = RcBlock::new(move |_: NonNull<NSEvent>| {
                 let _ = global_moves.try_send(());
@@ -223,6 +311,11 @@ mod native {
     pub fn low_power() -> bool {
         NSProcessInfo::processInfo().isLowPowerModeEnabled()
     }
+
+    /// The left button is down right now.
+    pub fn left_down() -> bool {
+        NSEvent::pressedMouseButtons() & 1 == 1
+    }
 }
 
 #[cfg(not(target_os = "macos"))]
@@ -232,6 +325,9 @@ mod native {
     pub fn start(_moves: Sender<()>) {}
     pub fn stop() {}
     pub fn low_power() -> bool {
+        false
+    }
+    pub fn left_down() -> bool {
         false
     }
 }

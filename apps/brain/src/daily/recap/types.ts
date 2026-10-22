@@ -27,7 +27,17 @@ export interface RecapItem {
   automation?: AutomationRunStatus;
 }
 
-export type UnavailableReason = 'needs_screen_control' | 'permission' | 'offline' | 'no_home_city' | 'busy' | 'error';
+export type UnavailableReason =
+  | 'needs_screen_control'
+  | 'permission'
+  | 'offline'
+  | 'no_home_city'
+  | 'busy'
+  | 'not_signed_in'
+  | 'screen_off'
+  | 'refused'
+  | 'interrupted'
+  | 'error';
 
 export type CollectResult = { status: 'ok'; items: RecapItem[] } | { status: 'unavailable'; reason: UnavailableReason };
 

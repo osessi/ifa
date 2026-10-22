@@ -10,6 +10,12 @@ import './permissions.css';
 
 const NAMES: readonly PermissionName[] = ['screenRecording', 'accessibility'];
 
+/**
+ * « Redémarrer Ifa » (an owner click): the core quits cleanly and starts again; from the settings,
+ * they open again at `reopen` (the setup resumes at its own step).
+ */
+export const relaunch = (reopen?: string) => void invoke('app_relaunch', reopen ? { reopen } : {}).catch(() => undefined);
+
 interface CardProps {
   icon: IconName;
   title: string;
@@ -20,11 +26,13 @@ interface CardProps {
   /** The click-only request; absent when this permission is never asked from here. */
   onAllow?: () => void;
   onOpenSettings: () => void;
+  /** Screen Recording: macOS applies the grant to a new process only; Ifa offers its own restart. */
+  onRelaunch?: () => void;
   note?: string;
 }
 
 /** One permission: what it is for, its state, and the one button that applies (settings, setup). */
-export function PermissionCard({ icon, title, why, state, asked, onAllow, onOpenSettings, note }: CardProps) {
+export function PermissionCard({ icon, title, why, state, asked, onAllow, onOpenSettings, onRelaunch, note }: CardProps) {
   const t = fr.prefs.screen.permissions;
   return (
     <div className="perm-card">
@@ -44,9 +52,16 @@ export function PermissionCard({ icon, title, why, state, asked, onAllow, onOpen
             {t.allow}
           </Button>
         ) : (
-          <Button variant="secondary" onClick={onOpenSettings}>
-            {t.openSettings}
-          </Button>
+          <span className="perm-actions">
+            <Button variant="secondary" onClick={onOpenSettings}>
+              {t.openSettings}
+            </Button>
+            {onRelaunch && (
+              <Button variant="primary" onClick={onRelaunch}>
+                {t.relaunch}
+              </Button>
+            )}
+          </span>
         ))}
     </div>
   );
@@ -92,6 +107,7 @@ export function PermissionsPanel() {
             asked={asked.has(p)}
             onAllow={() => allow(p)}
             onOpenSettings={() => void invoke('screen_open_settings', { p }).catch(() => undefined)}
+            onRelaunch={p === 'screenRecording' ? () => relaunch('screen.permissions') : undefined}
           />
         ))}
       <p className="hint">{fr.prefs.screen.permissions.restart}</p>

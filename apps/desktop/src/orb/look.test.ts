@@ -83,6 +83,8 @@ describe('look', () => {
     for (const s of STATES) expect(LOOKS[s].marks > 0).toBe(s === 'thinking' || s === 'consulting' || s === 'acting');
     expect(LOOKS.consulting.beads).toBe(1);
     for (const s of STATES) if (s !== 'consulting') expect(LOOKS[s].beads).toBe(0);
+    // Acting has its own cue: arcs of its colour round the sphere, nowhere else.
+    for (const s of STATES) expect(LOOKS[s].sparks).toBe(s === 'acting' ? 1 : 0);
   });
 
   it('calm contour at rest, living contour in the active states', () => {
@@ -242,8 +244,10 @@ describe('settings and colours', () => {
   it('eye and rest preferences fall back to their defaults', () => {
     expect(eyesPref('soft')).toBe('soft');
     expect(eyesPref('pills')).toBe('pills');
-    expect(eyesPref('round')).toBe('almond');
-    expect(eyesPref(null)).toBe('almond');
+    // Never chosen (or unreadable): soft almonds; a saved choice, even « almond », is kept.
+    expect(eyesPref('round')).toBe('soft');
+    expect(eyesPref(null)).toBe('soft');
+    expect(eyesPref('almond')).toBe('almond');
     expect(restPref('still')).toBe('still');
     expect(restPref(undefined)).toBe('breathe');
   });

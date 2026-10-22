@@ -27,6 +27,7 @@ import {
   type Rgb,
   type Vec2,
 } from './look';
+import { Icon } from '../ui/Icon';
 import { OrbFallback } from './OrbFallback';
 import type { OrbState } from './orbState';
 import { OrbRenderer } from './renderer';
@@ -100,11 +101,14 @@ interface OrbProps {
   eyes?: EyeStyle;
   rest?: RestPref;
   tier?: OrbTier;
-  /** Round button at the orb's edge (shown on hover) opening the daily panel. */
-  panelLabel?: string;
-  onOpenPanel?: () => void;
-  /** Ringing reminders, shown as a badge on that button (always visible when > 0). */
+  /** Ringing reminders, a small count at the orb's edge (always visible when > 0). */
   badge?: number;
+  /** Do-not-disturb is on: a small moon at the orb's edge. */
+  dnd?: boolean;
+  /** A preview (settings tiles, gallery): hidden from assistive tech, no tooltip, no grab cursor. */
+  decorative?: boolean;
+  /** A preview: no frame while scrolled out of view or while its window is in the background. */
+  pauseUnseen?: boolean;
 }
 
 /**
@@ -119,12 +123,13 @@ export function Orb({
   onDragStart,
   onContextMenu,
   input,
-  eyes = 'almond',
+  eyes = 'soft',
   rest = 'breathe',
   tier = 'low',
-  panelLabel,
-  onOpenPanel,
   badge = 0,
+  dnd = false,
+  decorative = false,
+  pauseUnseen = false,
 }: OrbProps) {
   const canvasRef = useRef<HTMLCanvasElement>(null);
   const benchRef = useRef<HTMLPreElement>(null);
@@ -142,7 +147,8 @@ export function Orb({
 
   useEffect(() => inp.wake(), [state, eyes, rest, reduceMotion, inp]);
 
-  // The accent follows the settings live: the root's `data-accent` changes, the sphere's inks follow.
+  // The accent follows the settings live: the root's `data-accent` (or the macOS accent it carries in
+  // its style) changes, the sphere's inks follow.
   const accent = useRef<readonly [Rgb, Rgb]>(ACCENT_ORB.indigo);
   const [, setAccentRev] = useState(0);
   useEffect(() => {
@@ -151,7 +157,7 @@ export function Orb({
       setAccentRev((n) => n + 1);
       inp.wake();
     });
-    watch.observe(document.documentElement, { attributes: true, attributeFilter: ['data-accent', 'data-theme'] });
+    watch.observe(document.documentElement, { attributes: true, attributeFilter: ['data-accent', 'data-theme', 'style'] });
     return () => watch.disconnect();
   }, [inp]);
 
@@ -180,6 +186,7 @@ export function Orb({
     let spin = 0;
     let markAngle = 0;
     let beadAngle = 0;
+    let sparkAngle = 0;
     let last = -1;
     let raf = 0;
     // Waits for the next allowed frame (never polls rAF at the display rate).
@@ -191,6 +198,10 @@ export function Orb({
     // Late flags of the recent chained frames (sliding window, reset when the chain breaks).
     let late: boolean[] = [];
     let chained = false;
+    // Set by `pauseUnseen` previews: scrolled out of view, or their window in the background.
+    let offscreen = false;
+    let background = false;
+    const hidden = () => document.hidden || offscreen || background;
 
     const resize = () => {
       const r = canvas.getBoundingClientRect();
@@ -250,6 +261,7 @@ export function Orb({
         spin += sec * (0.1 + u.energy * 0.3);
         markAngle += sec * u.markSpeed;
         beadAngle += sec * 0.8;
+        sparkAngle += sec * 3.2;
       }
       u = reduced ? snapTo(target, look) : stepToward(u, target, look, dt);
       const fresh = now - inp.levelAt < LEVEL_FRESH_MS;
@@ -273,6 +285,7 @@ export function Orb({
         spin,
         markAngle,
         beadAngle,
+        sparkAngle,
         voice,
         scale,
         open: u.open * (1 - blink),
@@ -295,7 +308,7 @@ export function Orb({
 
       const more =
         running || !isSettled(u, target, look) || blink > 0 || blinkT < 0 || happyOn || shakeT < 1 || Math.abs(voice - vt) > 0.004;
-      chained = more && !document.hidden;
+      chained = more && !hidden();
       if (chained) raf = requestAnimationFrame(tick);
       else {
         last = -1;
@@ -304,7 +317,7 @@ export function Orb({
     };
 
     const wake = () => {
-      if (!raf && !pace && !document.hidden) raf = requestAnimationFrame(tick);
+      if (!raf && !pace && !hidden()) raf = requestAnimationFrame(tick);
     };
     inp.wake = wake;
 
@@ -312,7 +325,7 @@ export function Orb({
     const scheduleBlink = () => {
       blinkTimer = window.setTimeout(() => {
         const { state: s, reduced } = live.current;
-        if (!document.hidden && !reduced && s !== 'offline' && s !== 'error') {
+        if (!hidden() && !reduced && s !== 'offline' && s !== 'error') {
           blinkAt = performance.now();
           wake();
         }
@@ -328,8 +341,28 @@ export function Orb({
       wake();
     };
     const onVisibility = () => {
-      if (!document.hidden) wake();
+      if (!hidden()) wake();
     };
+    // Previews stop when out of view or when their window is in the background (no frame, no blink).
+    const io =
+      pauseUnseen && typeof IntersectionObserver === 'function'
+        ? new IntersectionObserver((entries) => {
+            offscreen = entries.some((e) => !e.isIntersecting);
+            onVisibility();
+          })
+        : null;
+    io?.observe(canvas);
+    const onBlur = () => {
+      background = true;
+    };
+    const onFocus = () => {
+      background = false;
+      onVisibility();
+    };
+    if (pauseUnseen) {
+      window.addEventListener('blur', onBlur);
+      window.addEventListener('focus', onFocus);
+    }
     const onLost = (e: Event) => {
       e.preventDefault();
       setFailed(true);
@@ -347,20 +380,21 @@ export function Orb({
       dprQuery?.removeEventListener('change', onDpr);
       window.removeEventListener('pointermove', onPointer);
       document.removeEventListener('visibilitychange', onVisibility);
+      io?.disconnect();
+      window.removeEventListener('blur', onBlur);
+      window.removeEventListener('focus', onFocus);
       canvas.removeEventListener('webglcontextlost', onLost);
       inp.wake = () => undefined;
       renderer.dispose();
     };
     // A lost context (or failure) tears all of this down: the static fallback takes over.
-  }, [activeTier, inp, failed]);
+  }, [activeTier, inp, failed, pauseUnseen]);
 
   return (
     <div className="orb-wrap">
       <div
         className="orb"
-        role="img"
-        aria-label={label}
-        title={hint ? `${label}\n${hint}` : label}
+        {...(decorative ? { 'aria-hidden': true, 'data-decorative': '' } : { role: 'img', 'aria-label': label, title: hint ? `${label}\n${hint}` : label })}
         data-orb-state={state}
         onMouseDown={(e) => {
           if (e.button !== 0) return;
@@ -378,20 +412,16 @@ export function Orb({
         {failed ? <OrbFallback state={state} eyes={eyes} /> : <canvas ref={canvasRef} className="orb-canvas" />}
         {import.meta.env.DEV && benchEnabled(window.location.search, true) ? <pre ref={benchRef} className="orb-bench" /> : null}
       </div>
-      {panelLabel && onOpenPanel ? (
-        <button
-          type="button"
-          className="orb-panel-btn"
-          data-badge={badge > 0}
-          aria-label={badge > 0 ? `${panelLabel} (${badge})` : panelLabel}
-          title={panelLabel}
-          // Not a drag of the orb.
-          onMouseDown={(e) => e.stopPropagation()}
-          onClick={onOpenPanel}
-        >
-          {badge > 0 ? (badge > 9 ? '9+' : badge) : '≡'}
-        </button>
-      ) : null}
+      {dnd && (
+        <span className="orb-moon" aria-hidden="true">
+          <Icon name="moon" size={11} />
+        </span>
+      )}
+      {badge > 0 && (
+        <span className="orb-badge" aria-hidden="true">
+          {badge > 9 ? '9+' : badge}
+        </span>
+      )}
     </div>
   );
 }

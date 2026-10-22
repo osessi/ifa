@@ -2,7 +2,7 @@ import { sourcePolicy } from '../../legba/sources.js';
 import { ReadUnavailable } from '../../tasks/reader.js';
 import type { SettingsReader } from '../../tools/types.js';
 import { cleanText } from '../repo.js';
-import { capText, unavailable, type RecapItem, type RecapSource } from './types.js';
+import { capText, unavailable, type RecapItem, type RecapSource, type UnavailableReason } from './types.js';
 
 /** A screen read opens the app and reads up to 3 screens, one app at a time (the reader serialises them). */
 export const SCREEN_COLLECT_TIMEOUT_MS = 90_000;
@@ -21,6 +21,17 @@ export interface ScreenReader {
 const READ_KINDS: ReadonlySet<RecapItem['kind']> = new Set(['message', 'email', 'event']);
 
 const LABELS: Record<ScreenApp, string> = { gmail: 'Gmail', whatsapp: 'WhatsApp', google_calendar_web: 'Google Agenda (navigateur)' };
+
+/** Why a screen read did not happen, as the panel explains it (one sentence and the setting to change). */
+const READ_REASONS: Readonly<Record<ReadUnavailable['reason'], UnavailableReason>> = {
+  busy: 'busy',
+  not_signed_in: 'not_signed_in',
+  interrupted: 'interrupted',
+  no_permission: 'permission',
+  refused: 'refused',
+  off: 'screen_off',
+  error: 'error',
+};
 
 /**
  * Unavailable until a reader exists. What the reader returns is external text: never trusted, never pre-classified.
@@ -42,8 +53,8 @@ export function screenSource(id: ScreenApp, reader: () => ScreenReader | null, s
       try {
         read = await r.read(id, w.since, ctx.signal);
       } catch (e) {
-        // The screen was held by the owner too long: the service tries this source again later.
-        return unavailable(e instanceof ReadUnavailable && e.reason === 'busy' ? 'busy' : 'error');
+        // `busy`: the screen was held by the owner too long, the service tries this source again later.
+        return unavailable(e instanceof ReadUnavailable ? READ_REASONS[e.reason] : 'error');
       }
       const event = id === 'google_calendar_web';
       const cut = (v: string | null | undefined, max: number) =>

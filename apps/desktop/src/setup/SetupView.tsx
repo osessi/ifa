@@ -12,6 +12,7 @@ import { canSkip, nextStep, permissionCards, prevStep, readVoiceSkipped, resumeS
 import type { Nav } from './StepFrame';
 import { Models } from './steps/Models';
 import { Done } from './steps/Done';
+import { Look } from './steps/Look';
 import { Permissions } from './steps/Permissions';
 import { Privacy } from './steps/Privacy';
 import { Voice } from './steps/Voice';
@@ -200,6 +201,7 @@ export function SetupView() {
       </header>
       <div className="setup-screen" key={step}>
         {step === 'welcome' && <Welcome nav={nav} onNext={() => next()} />}
+        {step === 'look' && <Look nav={nav} onNext={() => next()} />}
         {step === 'privacy' && <Privacy nav={nav} onNext={() => next()} />}
         {step === 'models' && (
           <Models

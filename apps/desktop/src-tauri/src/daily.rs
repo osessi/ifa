@@ -4,11 +4,11 @@
 //! Each panel or alert command relays one brain method as the owner's own action, and is
 //! accepted only from the window that shows its button (`capabilities/` grants the same).
 
-use std::sync::Arc;
+use std::sync::{Arc, Mutex};
 
 use ifa_platform::CalendarAuth;
 use serde_json::{json, Value};
-use tauri::{AppHandle, Manager, State, WebviewWindow};
+use tauri::{AppHandle, Emitter, Manager, State, WebviewWindow};
 
 use crate::agent::{check_window, window_from_config, SETTINGS_LABEL};
 use crate::brain::Supervisor;
@@ -17,6 +17,45 @@ use crate::window::{
     place_next_to_orb, ALERTS_LABEL, ALERTS_MAX_HEIGHT, ALERTS_MIN_HEIGHT, ORB_LABEL, PANEL_LABEL,
     PANEL_SIZE,
 };
+
+/// The orb's do-not-disturb moon: `{until, auto}` as the brain last sent it (`null`: unknown).
+pub const ORB_DND_EVENT: &str = "orb-dnd";
+
+/// Last do-not-disturb state of `daily.event {kind:'dnd'}`: the orb's moon and the menu bar's ticks.
+#[derive(Default)]
+pub struct DndNow(Mutex<Value>);
+
+impl DndNow {
+    pub fn get(&self) -> Value {
+        self.0.lock().unwrap_or_else(|e| e.into_inner()).clone()
+    }
+}
+
+/// Keeps the brain's do-not-disturb state (only its two fields) and tells the orb and the menu bar.
+pub fn note_dnd(app: &AppHandle, dnd: &Value) {
+    let kept = json!({ "until": dnd.get("until").cloned().unwrap_or(Value::Null), "auto": dnd.get("auto").cloned().unwrap_or(Value::Null) });
+    if let Some(now) = app.try_state::<DndNow>() {
+        *now.0.lock().unwrap_or_else(|e| e.into_inner()) = kept.clone();
+    }
+    emit_orb_dnd(app);
+    crate::tray::refresh(app);
+    // A manual pause ends without a word from the brain: the moon and the menu tick go at its end.
+    let now = crate::system_events::now_ms();
+    if let Some(until) = kept["until"].as_u64().filter(|&u| u > now) {
+        let app = app.clone();
+        tauri::async_runtime::spawn(async move {
+            tokio::time::sleep(std::time::Duration::from_millis(until - now + 50)).await;
+            crate::tray::refresh(&app);
+        });
+    }
+}
+
+/// Sends the orb the last known do-not-disturb state (also when the orb starts watching).
+pub fn emit_orb_dnd(app: &AppHandle) {
+    if let Some(now) = app.try_state::<DndNow>() {
+        let _ = app.emit_to(ORB_LABEL, ORB_DND_EVENT, now.get());
+    }
+}
 
 /// Settings button « Autoriser le calendrier »: the only path to the macOS calendar prompt.
 /// Shown only while the status is undetermined (macOS shows it at most once anyway); returns the
@@ -406,6 +445,7 @@ mod tests {
                     "allow-automations-list",
                     "allow-automation-act",
                     "allow-dnd-set",
+                    "allow-settings-open",
                 ],
             ),
             (

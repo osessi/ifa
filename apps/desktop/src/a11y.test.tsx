@@ -26,7 +26,10 @@ vi.mock('@tauri-apps/api/webviewWindow', () => ({
   }),
 }));
 // The orb draws with WebGL, which jsdom lacks; its labels are checked from fr.json below.
-vi.mock('./orb/Orb', () => ({ Orb: ({ label }: { label: string }) => <div role="img" aria-label={label} /> }));
+vi.mock('./orb/Orb', () => ({
+  Orb: ({ label, decorative }: { label: string; decorative?: boolean }) => (decorative ? <div aria-hidden /> : <div role="img" aria-label={label} />),
+  createOrbInput: () => ({ cursor: null, gaze: null, level: 0, levelAt: -Infinity, happyAt: -Infinity, wake: () => undefined }),
+}));
 vi.stubGlobal(
   'ResizeObserver',
   class {

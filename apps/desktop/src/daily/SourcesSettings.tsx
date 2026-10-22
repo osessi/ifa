@@ -2,12 +2,16 @@ import { useEffect, useRef, useState } from 'react';
 import { invoke } from '@tauri-apps/api/core';
 import type { SourcePolicy } from '@ifa/protocol';
 import fr from '../i18n/fr.json';
+import { notifySave } from '../ui/SaveToast';
 import { SettingsGroup } from '../ui/Group';
 import { KEYS, serialUpdater, sourceRows, withSourcePolicy } from './settingsLogic';
 import { Button } from '../ui/Button';
+import type { IconName } from '../ui/Icon';
+import { Segmented } from '../ui/Segmented';
 
 const t = fr.prefs.sensitive;
 const POLICIES: readonly SourcePolicy[] = ['online', 'local', 'refuse'];
+const ICONS: Record<SourcePolicy, IconName> = { online: 'cloud', local: 'laptop', refuse: 'ban' };
 const label = (id: string) => (Object.hasOwn(fr.daily.sources, id) ? fr.daily.sources[id as keyof typeof fr.daily.sources] : id);
 
 /** « Applications sensibles » (onglet Sécurité) : en ligne, local ou refusé, source par source. */
@@ -32,6 +36,7 @@ export function SourcesSettings() {
       (policies) => {
         setRaw((r) => (r ? { ...r, policies } : r));
         setFailed(false);
+        notifySave('saved');
       },
       () => setFailed(true),
     );
@@ -41,18 +46,18 @@ export function SourcesSettings() {
     <SettingsGroup id="privacy.sensitive_apps" title={t.title}>
       <p className="hint">{t.hint}</p>
       {sourceRows(raw.policies, raw.legacy).map((r) => (
-        <div key={r.source} className="role-row">
-          <span className="role-label" id={`policy-${r.source}`}>
+        <div key={r.source} className="source-row">
+          <span className="source-label" id={`policy-${r.source}`}>
             {label(r.source)}
             {r.isDefault && <span className="hint"> · {t.default}</span>}
           </span>
-          <span className="segmented" role="group" aria-labelledby={`policy-${r.source}`}>
-            {POLICIES.map((p) => (
-              <button key={p} type="button" aria-pressed={r.policy === p} onClick={() => r.policy !== p && choose(r.source, p)}>
-                {t.policies[p]}
-              </button>
-            ))}
-          </span>
+          <Segmented
+            size="large"
+            label={label(r.source)}
+            value={r.policy}
+            onChange={(p) => r.policy !== p && choose(r.source, p)}
+            options={POLICIES.map((p) => ({ value: p, label: t.policies[p], icon: ICONS[p], tone: p }))}
+          />
         </div>
       ))}
       {POLICIES.map((p) => (

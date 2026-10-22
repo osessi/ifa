@@ -1,7 +1,7 @@
 // @vitest-environment jsdom
 import { useState } from 'react';
 import { afterEach, describe, expect, it, vi } from 'vitest';
-import { cleanup, fireEvent, render, screen } from '@testing-library/react';
+import { act, cleanup, fireEvent, render, screen } from '@testing-library/react';
 import { Button } from './Button';
 import { ConfirmDialog } from './ConfirmDialog';
 import { DuMarks } from './DuMarks';
@@ -10,6 +10,7 @@ import { Icon } from './Icon';
 import { PlainText } from './PlainText';
 import { ProgressRing } from './ProgressRing';
 import { Segmented } from './Segmented';
+import { SaveToast, TOAST_MS, notifySave } from './SaveToast';
 import { Switch } from './Switch';
 import { Wordmark } from './Wordmark';
 
@@ -248,5 +249,43 @@ describe('identity', () => {
     );
     expect(conf.bundle.icon.length).toBeGreaterThan(0);
     expect(conf.bundle.icon.filter((f) => !present.includes(f))).toEqual([]);
+  });
+});
+
+describe('SaveToast', () => {
+  it('floats_the_saved_rosette_then_leaves', () => {
+    vi.useFakeTimers();
+    try {
+      render(<SaveToast />);
+      const region = screen.getByRole('status');
+      // Fixed over the content: the region never takes room in the layout.
+      expect(region.className).toBe('save-toast-region');
+      expect(region.getAttribute('aria-live')).toBe('polite');
+      expect(region.textContent).toBe('');
+      act(() => notifySave());
+      expect(region.textContent).toBe('Enregistré');
+      expect(region.querySelector('.verified-rosette')).not.toBeNull();
+      act(() => void vi.advanceTimersByTime(TOAST_MS.saved - 1));
+      expect(region.textContent).toBe('Enregistré');
+      act(() => void vi.advanceTimersByTime(1));
+      expect(region.textContent).toBe('');
+    } finally {
+      vi.useRealTimers();
+    }
+  });
+
+  it('a_failure_shows_longer_without_the_rosette', () => {
+    vi.useFakeTimers();
+    try {
+      render(<SaveToast />);
+      act(() => notifySave('failed'));
+      const region = screen.getByRole('status');
+      expect(region.textContent).toBe('Échec de l’enregistrement');
+      expect(region.querySelector('.verified-rosette')).toBeNull();
+      act(() => void vi.advanceTimersByTime(TOAST_MS.saved));
+      expect(region.textContent).not.toBe('');
+    } finally {
+      vi.useRealTimers();
+    }
   });
 });

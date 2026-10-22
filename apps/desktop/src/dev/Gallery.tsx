@@ -29,6 +29,7 @@ import { Switch } from '../ui/Switch';
 import { Wordmark } from '../ui/Wordmark';
 import { Enroll } from '../voice/Enroll';
 import { LONG, answers, fakeAnswer, now } from './fixtures';
+import { OwnerReview } from './OwnerReview';
 import './gallery.css';
 
 // The gallery never talks to the core: every command answers from the fixtures, events stay in this page.
@@ -55,13 +56,16 @@ mockIPC((cmd, args) => {
 const STATES: readonly OrbState[] = ['sleeping', 'listening', 'thinking', 'consulting', 'acting', 'confirming', 'speaking', 'error', 'offline'];
 const ICON_NAMES: readonly IconName[] = [
   'settings', 'mic', 'cpu', 'bell', 'brain', 'zap', 'monitor', 'shield', 'puzzle', 'info', 'search', 'check', 'x',
-  'chevron-right', 'download', 'fingerprint', 'sun', 'moon', 'lock', 'cloud', 'hand', 'eye-off', 'pointer',
+  'chevron-right', 'download', 'fingerprint', 'sun', 'moon', 'lock', 'cloud', 'hand', 'eye-off', 'pointer', 'laptop', 'ban', 'waypoints',
 ];
 type Page = { label: string; size: readonly [number, number] | null };
+/** What the core would report as the macOS accent (« Couleur de macOS »), to review it here. */
+const MAC_SAMPLES = { blue: [0, 122, 255], graphite: [140, 140, 140], pink: [247, 79, 158], yellow: [255, 198, 0] } as const;
 // Window sizes of tauri.conf.json; every frame can be resized from its corner (to check the minimum widths).
 const PAGES: Record<string, Page> = {
   components: { label: 'Composants', size: null },
   orb: { label: 'Orbe', size: null },
+  owner: { label: 'Retours visuels (couronne, menu, toast…)', size: null },
   ...Object.fromEntries(SETUP_STEPS.map((s): [string, Page] => [`setup:${s}`, { label: `Assistant · ${s}`, size: [640, 560] }])),
   settings: { label: fr.prefs.title, size: [760, 580] },
   bubble: { label: 'Bulle · confirmation', size: [320, 240] },
@@ -77,9 +81,10 @@ export function Gallery() {
   const [page, setPage] = useState('components');
   const [theme, setTheme] = useState<ThemePref>('system');
   const [accent, setAccent] = useState<AccentPref>('indigo');
-  const [eyes, setEyes] = useState<EyeStyle>('almond');
+  const [eyes, setEyes] = useState<EyeStyle>('soft');
   const [rest, setRest] = useState<RestPref>('breathe');
-  const [a11y, setA11y] = useState<A11yPrefs>({ reduceMotion: false, increaseContrast: false, reduceTransparency: false });
+  const [a11y, setA11y] = useState<A11yPrefs>({ reduceMotion: false, increaseContrast: false, reduceTransparency: false, accent: MAC_SAMPLES.blue });
+  const [macAccent, setMacAccent] = useState<keyof typeof MAC_SAMPLES>('blue');
 
   useEffect(() => void applyTheme(theme), [theme]);
   useEffect(() => void applyAccent(accent), [accent]);
@@ -89,7 +94,7 @@ export function Gallery() {
     answers.a11y_prefs = a11y;
     void emit('a11y-prefs', a11y);
   }, [a11y]);
-  const flag = (key: keyof A11yPrefs, label: string) => (
+  const flag = (key: 'reduceMotion' | 'increaseContrast' | 'reduceTransparency', label: string) => (
     <Switch label={label} checked={a11y[key]} onChange={(on) => setA11y((p) => ({ ...p, [key]: on }))} />
   );
   const g = fr.settings.general;
@@ -112,6 +117,15 @@ export function Gallery() {
         {flag('reduceMotion', 'Réduire les animations')}
         {flag('increaseContrast', 'Augmenter le contraste')}
         {flag('reduceTransparency', 'Réduire la transparence')}
+        <Segmented
+          label={g.accents.system}
+          value={macAccent}
+          onChange={(v) => {
+            setMacAccent(v);
+            setA11y((p) => ({ ...p, accent: MAC_SAMPLES[v] }));
+          }}
+          options={(Object.keys(MAC_SAMPLES) as (keyof typeof MAC_SAMPLES)[]).map((v) => ({ value: v, label: g.macAccents[v] }))}
+        />
       </header>
       <main className="gallery-page">
         {current.size ? (
@@ -121,6 +135,8 @@ export function Gallery() {
           </div>
         ) : page === 'orb' ? (
           <OrbStates eyes={eyes} rest={rest} />
+        ) : page === 'owner' ? (
+          <OwnerReview eyes={eyes} rest={rest} />
         ) : (
           <Components />
         )}

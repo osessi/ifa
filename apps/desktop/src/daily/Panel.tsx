@@ -1,4 +1,4 @@
-import { useCallback, useEffect, useReducer, useState, type FormEvent } from 'react';
+import { useCallback, useEffect, useId, useReducer, useRef, useState, type FormEvent, type KeyboardEvent as ReactKeyboardEvent } from 'react';
 import { invoke } from '@tauri-apps/api/core';
 import { getCurrentWindow } from '@tauri-apps/api/window';
 import type { Automation, DailyEvent, DndState, PanelSnapshot, Recap, RecapEntry, Reminder } from '@ifa/protocol';
@@ -13,7 +13,10 @@ import {
   INITIAL_DAILY,
   automationActArgs,
   automationRow,
+  dndChoiceOf,
+  dndChoices,
   muteChoices,
+  unavailableFix,
   panelReminders,
   reduceDaily,
   type AutomationAction,
@@ -47,41 +50,48 @@ function useCommand(onFail: () => void) {
   );
 }
 
+/** « Ne pas déranger » as a row of big pills; the active one is filled with the accent. */
 export function DndControl({ dnd, onSet }: { dnd: DndState | null; onSet: (until: number | null) => void }) {
-  const now = Date.now();
-  const manual = dnd?.until != null && dnd.until > now;
+  const now = new Date();
+  const active = dndChoiceOf(dnd?.until, now);
   const status = dnd?.auto
     ? fr.daily.dnd.auto[dnd.auto]
-    : manual
+    : active !== 'off'
       ? fmt(fr.daily.dnd.until, { time: formatTime(dnd!.until!) })
       : null;
-  // shortcut: « jusqu’à demain » ends at 9:00; follow the day start time once Task 18 sets it.
-  const tomorrow = () => {
-    const d = new Date();
-    return new Date(d.getFullYear(), d.getMonth(), d.getDate() + 1, 9, 0, 0, 0).getTime();
+  const choices = dndChoices(now);
+  const pills = useRef<HTMLDivElement>(null);
+  const labelId = useId();
+  const onKeyDown = (e: ReactKeyboardEvent) => {
+    const step = ({ ArrowRight: 1, ArrowDown: 1, ArrowLeft: -1, ArrowUp: -1 } as Record<string, number>)[e.key];
+    if (!step) return;
+    e.preventDefault();
+    const at = choices.findIndex((c) => c.key === active);
+    const next = (at + step + choices.length) % choices.length;
+    onSet(choices[next]!.until);
+    pills.current?.querySelectorAll<HTMLButtonElement>('[role="radio"]')[next]?.focus();
   };
   return (
     <div className="dnd">
-      <label>
-        <span className="visually-hidden">{fr.daily.dnd.label}</span>
-        <select
-          value=""
-          aria-label={fr.daily.dnd.label}
-          onChange={(e) => {
-            const v = e.target.value;
-            if (v === 'hour') onSet(Date.now() + 3_600_000);
-            else if (v === 'tomorrow') onSet(tomorrow());
-            else if (v === 'off') onSet(null);
-          }}
-        >
-          <option value="" disabled>
-            {fr.daily.dnd.label}
-          </option>
-          <option value="hour">{fr.daily.dnd.hour}</option>
-          <option value="tomorrow">{fr.daily.dnd.tomorrow}</option>
-          {manual && <option value="off">{fr.daily.dnd.disable}</option>}
-        </select>
-      </label>
+      <span className="dnd-label" id={labelId}>
+        <Icon name="moon" size={14} />
+        {fr.daily.dnd.label}
+      </span>
+      <div ref={pills} className="dnd-pills" role="radiogroup" aria-labelledby={labelId} onKeyDown={onKeyDown}>
+        {choices.map((c) => (
+          <button
+            key={c.key}
+            type="button"
+            role="radio"
+            className="dnd-pill"
+            aria-checked={c.key === active}
+            tabIndex={c.key === active ? 0 : -1}
+            onClick={() => c.key !== active && onSet(c.until)}
+          >
+            {fr.daily.dnd.choices[c.key]}
+          </button>
+        ))}
+      </div>
       {status && <p className="hint">{status}</p>}
     </div>
   );
@@ -315,12 +325,25 @@ function RecapSection({ recap, onMute }: { recap: Recap | null; onMute: (entryId
       ))}
       {missing.length > 0 && (
         <ul className="daily-list">
-          {missing.map((s) => (
-            <li key={s.id} className="daily-row daily-row-main">
-              <span>{sourceLabel(s.id)}</span>
-              <span className="muted">{label(fr.daily.unavailable, s.reason ?? s.status)}</span>
-            </li>
-          ))}
+          {missing.map((s) => {
+            const fix = unavailableFix(s.id, s.reason);
+            return (
+              <li key={s.id} className="daily-row daily-row-main">
+                <span>{sourceLabel(s.id)}</span>
+                <span className="muted">{label(fr.daily.unavailable, s.reason ?? s.status)}</span>
+                {fix && (
+                  <Button
+                    variant="plain"
+                    size="small"
+                    aria-label={fmt(fr.daily.unavailable.fixFor, { source: sourceLabel(s.id) })}
+                    onClick={() => void invoke('settings_open', { anchor: fix }).catch(() => undefined)}
+                  >
+                    {fr.daily.unavailable.fix}
+                  </Button>
+                )}
+              </li>
+            );
+          })}
         </ul>
       )}
     </>
@@ -403,11 +426,11 @@ export function Panel() {
     <div className="daily-panel">
       <header className="daily-panel-head">
         <h2>{fr.daily.panel.title}</h2>
-        <DndControl dnd={daily.dnd} onSet={(until) => void cmd('dnd_set', { until })} />
         <Button variant="plain" size="small" aria-label={fr.daily.panel.close} onClick={close}>
           <Icon name="x" size={14} />
         </Button>
       </header>
+      <DndControl dnd={daily.dnd} onSet={(until) => void cmd('dnd_set', { until })} />
       <main className="daily-panel-body">
         {failed && <p className="note note-error">{fr.daily.panel.failed}</p>}
 

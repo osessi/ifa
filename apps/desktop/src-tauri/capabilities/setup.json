@@ -32,6 +32,7 @@
     "allow-voice-open-mic-settings",
     "allow-screen-permissions",
     "allow-screen-request-permission",
-    "allow-screen-open-settings"
+    "allow-screen-open-settings",
+    "allow-app-relaunch"
   ]
 }

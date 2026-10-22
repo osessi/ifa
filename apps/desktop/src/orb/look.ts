@@ -41,16 +41,18 @@ export const ACCENT_ORB: Record<AccentPref, readonly [Rgb, Rgb]> = {
   system: [hex('#0a84ff'), hex('#64d2ff')],
   brass: [hex('#c39a2e'), hex('#e6c766')],
   laterite: [hex('#e0662f'), hex('#ffb27a')],
+  blue: [hex('#3b82f6'), hex('#93c5fd')],
 };
 
 /** The lighter second ink that goes with a read macOS accent colour. */
 export const lighten = (c: Rgb): Rgb => [c[0] + (1 - c[0]) * 0.45, c[1] + (1 - c[1]) * 0.45, c[2] + (1 - c[2]) * 0.45];
 
-/** Setting `orb.eyes`: original almonds with pupils (default), soft almonds, vertical pills. */
+/** Setting `orb.eyes`: original almonds with pupils, soft almonds (the default when never chosen), vertical pills. */
 export const EYES = ['almond', 'soft', 'pills'] as const;
 export type EyeStyle = (typeof EYES)[number];
 export const ORB_EYES_KEY = 'orb.eyes';
-export const eyesPref = (v: unknown): EyeStyle => (EYES.includes(v as EyeStyle) ? (v as EyeStyle) : 'almond');
+export const DEFAULT_EYES: EyeStyle = 'soft';
+export const eyesPref = (v: unknown): EyeStyle => (EYES.includes(v as EyeStyle) ? (v as EyeStyle) : DEFAULT_EYES);
 
 /** Setting `orb.rest`: slow breathing at rest (default) or still with an occasional blink. */
 export type RestPref = 'breathe' | 'still';
@@ -93,6 +95,8 @@ export interface OrbTarget {
   sat: number;
   /** The agumaga beads orbiting (consultation). */
   beads: number;
+  /** Short arcs of the state's colour racing round the sphere (acting). */
+  sparks: number;
 }
 
 const REST: OrbTarget = {
@@ -109,6 +113,7 @@ const REST: OrbTarget = {
   dim: 0,
   sat: 1,
   beads: 0,
+  sparks: 0,
 };
 
 const THINKING: OrbTarget = {
@@ -140,6 +145,7 @@ export const LOOKS: Record<OrbState, OrbTarget> = {
     markSpeed: 1.4,
     squint: 0.15,
     look: [1, -0.2],
+    sparks: 1,
   },
   // The eyes look toward the confirmation card (`lookAt`).
   confirming: { ...REST, energy: 0.35, wob: 0.5, tone: BRASS, toneAmt: 0.8, iris: 1 },
@@ -198,7 +204,7 @@ export function initialUniforms(): OrbUniforms {
 /** Time constant of every glide: a state change settles (< 0.3 %) within `MOTION.orb`. */
 const TAU_MS = MOTION.orb / 6;
 const EPS = 0.004;
-const SCALARS = ['energy', 'wob', 'toneAmt', 'iris', 'marks', 'markSpeed', 'open', 'squint', 'dim', 'sat', 'beads'] as const;
+const SCALARS = ['energy', 'wob', 'toneAmt', 'iris', 'marks', 'markSpeed', 'open', 'squint', 'dim', 'sat', 'beads', 'sparks'] as const;
 
 /** Glides `cur` toward `target` (and the eyes toward `look`) over `dtMs`; frame-rate independent. */
 export function stepToward(cur: OrbUniforms, target: OrbTarget, look: Vec2, dtMs: number): OrbUniforms {

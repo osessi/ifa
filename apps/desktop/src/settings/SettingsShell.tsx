@@ -2,6 +2,7 @@ import { useCallback, useEffect, useRef, useState, type ComponentType } from 're
 import { listen } from '@tauri-apps/api/event';
 import fr from '../i18n/fr.json';
 import { Icon } from '../ui/Icon';
+import { SaveToast } from '../ui/SaveToast';
 import { SearchField } from './SearchField';
 import { About } from './sections/About';
 import { Daily } from './sections/Daily';
@@ -158,6 +159,7 @@ export function SettingsShell() {
           </div>
         </div>
       </div>
+      <SaveToast />
     </div>
   );
 }

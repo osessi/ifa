@@ -11,13 +11,32 @@
       "error": "Ifa a rencontré une erreur",
       "offline": "Ifa démarre ou redémarre"
     },
-    "hint": "Clic droit : menu",
+    "hint": "Survolez ou cliquez : actions. Clic droit : menu",
+    "button": "Ifa, ouvrir les actions",
+    "dnd": "Ne pas déranger est activé",
+    "ringing": "Rappels en cours : {n}",
+    "crown": {
+      "label": "Actions d’Ifa",
+      "talk": "Parler",
+      "today": "Aujourd’hui",
+      "memory": "Mémoire",
+      "settings": "Réglages"
+    },
     "menu": {
       "settings": "Réglages…",
       "memory": "Ma mémoire…",
       "graph": "Ma mémoire en 3D"
     },
     "memoryRefused": "Mémoire non déverrouillée"
+  },
+  "tray": {
+    "talk": "Parler à Ifa",
+    "today": "Aujourd’hui",
+    "graph": "Ma mémoire en 3D",
+    "hideOrb": "Cacher l’orbe",
+    "showOrb": "Afficher l’orbe",
+    "settings": "Réglages…",
+    "quit": "Quitter Ifa"
   },
   "settings": {
     "autostart": {
@@ -78,7 +97,18 @@
         "indigo": "Indigo",
         "system": "Couleur de macOS",
         "brass": "Laiton",
+        "blue": "Bleu",
         "laterite": "Latérite"
+      },
+      "macAccents": {
+        "blue": "Bleu",
+        "purple": "Violet",
+        "pink": "Rose",
+        "red": "Rouge",
+        "orange": "Orange",
+        "yellow": "Jaune",
+        "green": "Vert",
+        "graphite": "Graphite"
       },
       "eyes": "Yeux de l’orbe",
       "eyeStyles": {
@@ -92,6 +122,30 @@
         "still": "Immobile"
       },
       "restHint": "Immobile, l’orbe cligne seulement des yeux de temps en temps.",
+      "states": "Aperçu des états",
+      "statesHint": "Choisissez un état pour le voir ici. L’orbe du bureau n’en change pas.",
+      "statePick": {
+        "sleeping": "Au repos",
+        "listening": "Écoute",
+        "speaking": "Parle",
+        "thinking": "Réfléchit",
+        "acting": "Agit",
+        "consulting": "Consulte la mémoire",
+        "happy": "Content",
+        "offline": "Hors ligne",
+        "error": "Erreur"
+      },
+      "stateCaption": {
+        "sleeping": "Au repos : l’orbe respire doucement, aux couleurs de votre accent.",
+        "listening": "Bleu : Ifa vous écoute, après « Ifa » ou votre raccourci.",
+        "speaking": "Violet : Ifa vous répond à voix haute.",
+        "thinking": "Ambre : Ifa réfléchit à votre demande.",
+        "acting": "Rouge : Ifa agit à l’écran, comme vous le feriez.",
+        "consulting": "Ambre et anneau de perles : Ifa consulte sa mémoire.",
+        "happy": "Yeux en ^ ^ : Ifa est content, par exemple quand vous cliquez sur l’orbe.",
+        "offline": "Yeux fermés, couleurs éteintes : Ifa démarre ou redémarre.",
+        "error": "Rouge pâle, yeux mi-clos : quelque chose n’a pas marché."
+      },
       "startup": "Démarrage",
       "profile": "Profil de ressources",
       "profileHint": "La part de ce Mac qu’Ifa s’accorde pour ses modèles locaux.",
@@ -492,13 +546,13 @@
       "title": "Applications sensibles",
       "hint": "Pour chaque source, ce que les modèles peuvent en recevoir.",
       "policies": {
-        "online": "Modèle en ligne",
-        "local": "Modèle local",
+        "online": "En ligne",
+        "local": "Sur ce Mac",
         "refuse": "Refuser"
       },
       "explain": {
-        "online": "Modèle en ligne : le contenu peut partir vers le modèle choisi dans Modèles.",
-        "local": "Modèle local : le contenu ne quitte pas ce Mac, seul le modèle local le lit.",
+        "online": "En ligne : le contenu peut partir vers le modèle choisi dans Modèles.",
+        "local": "Sur ce Mac : le contenu ne quitte pas ce Mac, seul le modèle local le lit.",
         "refuse": "Refuser : Ifa ne lit jamais cette source."
       },
       "default": "par défaut",
@@ -515,7 +569,8 @@
         "unsupported": "Indisponible sur ce système",
         "allow": "Autoriser",
         "openSettings": "Ouvrir les Réglages",
-        "restart": "Après l’autorisation de l’enregistrement de l’écran, macOS peut demander de relancer Ifa."
+        "restart": "macOS n’applique l’enregistrement de l’écran qu’après un redémarrage d’Ifa : une fois l’autorisation donnée, cliquez sur « Redémarrer Ifa ».",
+        "relaunch": "Redémarrer Ifa"
       },
       "sites": {
         "title": "Sites interdits",
@@ -844,9 +899,12 @@
     },
     "dnd": {
       "label": "Ne pas déranger",
-      "hour": "1 heure",
-      "tomorrow": "Jusqu’à demain",
-      "disable": "Désactiver",
+      "choices": {
+        "off": "Désactivé",
+        "hour": "1 heure",
+        "evening": "Jusqu’à ce soir",
+        "tomorrow": "Jusqu’à demain"
+      },
       "until": "Ne pas déranger jusqu’à {time}",
       "auto": {
         "camera": "Silence : caméra active",
@@ -893,13 +951,19 @@
       "automation_local": "Automatisations (sur ce Mac)"
     },
     "unavailable": {
-      "needs_screen_control": "Disponible avec le contrôle de l’écran",
-      "permission": "Autorisation requise",
-      "busy": "Écran occupé : nouvel essai plus tard",
-      "no_home_city": "Ville non renseignée",
-      "offline": "Hors ligne",
-      "error": "Indisponible pour le moment",
-      "timeout": "Indisponible pour le moment"
+      "needs_screen_control": "Ifa lit cette source à l’écran : autorisez d’abord le contrôle de la machine.",
+      "permission": "Ifa n’a pas encore l’autorisation de lire cette source.",
+      "busy": "L’écran était occupé : Ifa réessaiera un peu plus tard.",
+      "no_home_city": "Votre ville n’est pas renseignée : Ifa ne peut pas donner la météo.",
+      "offline": "Pas de connexion Internet au moment du récapitulatif.",
+      "not_signed_in": "Vous n’êtes pas connecté à ce service dans votre navigateur.",
+      "screen_off": "La lecture à l’écran est désactivée pour le récapitulatif.",
+      "refused": "Vous avez refusé cette source dans Applications sensibles.",
+      "interrupted": "La lecture a été interrompue : Ifa réessaiera au prochain récapitulatif.",
+      "error": "La lecture n’a pas abouti : Ifa réessaiera au prochain récapitulatif.",
+      "timeout": "La source a mis trop de temps à répondre : Ifa réessaiera au prochain récapitulatif.",
+      "fix": "Ouvrir le réglage",
+      "fixFor": "Ouvrir le réglage pour {source}"
     }
   },
   "memory": {
@@ -1457,6 +1521,11 @@
       "nameInvalid": "Écrivez un prénom en lettres, de 40 caractères au plus.",
       "orbLabel": "Ifa"
     },
+    "look": {
+      "title": "Mon regard",
+      "body": "Choisissez mes couleurs et mes yeux. Vous pourrez tout changer dans Réglages › Général.",
+      "orbLabel": "Ifa"
+    },
     "privacy": {
       "title": "Ce qui reste chez vous",
       "lines": [
@@ -1532,7 +1601,7 @@
         "accessibility": "Pour cliquer et taper à votre place quand vous me le demandez.",
         "screenRecording": "Pour voir l’écran au moment d’agir, jamais en continu."
       },
-      "relaunch": "macOS peut demander de relancer Ifa : l’assistant reprendra ici.",
+      "relaunch": "Une fois l’autorisation donnée dans Réglages Système, redémarrez Ifa : l’assistant reprendra ici.",
       "micFirst": "Le micro sera demandé quand vous enregistrerez votre voix."
     },
     "wake": {

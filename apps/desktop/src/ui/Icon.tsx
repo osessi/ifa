@@ -1,4 +1,5 @@
 import {
+  Ban,
   Bell,
   Brain,
   Check,
@@ -10,6 +11,7 @@ import {
   Fingerprint,
   Hand,
   Info,
+  Laptop,
   Lock,
   Mic,
   Monitor,
@@ -20,6 +22,7 @@ import {
   Settings,
   Shield,
   Sun,
+  Waypoints,
   X,
   Zap,
   type LucideIcon,
@@ -49,6 +52,9 @@ const ICONS = {
   hand: Hand,
   'eye-off': EyeOff,
   pointer: MousePointerClick,
+  laptop: Laptop,
+  ban: Ban,
+  waypoints: Waypoints,
 } satisfies Record<string, LucideIcon>;
 
 export type IconName = keyof typeof ICONS;

@@ -1,0 +1,16 @@
+<svg xmlns="http://www.w3.org/2000/svg" width="36" height="36" viewBox="0 0 36 36">
+  <!-- Menu bar icon master (18 pt at 2x): the mini-orb with its two eyes. scripts/gen-tray-icons.mjs
+       renders it once per orb state, adding the state's dot (listen, speak, think, act). -->
+  <defs>
+    <radialGradient id="core" cx="0.42" cy="0.36" r="0.7">
+      <stop offset="0" stop-color="#4a48c8"/>
+      <stop offset="0.65" stop-color="#1d1a5c"/>
+      <stop offset="1" stop-color="#0e0c2e"/>
+    </radialGradient>
+  </defs>
+  <circle cx="17" cy="18" r="14.5" fill="url(#core)"/>
+  <circle cx="17" cy="18" r="14" fill="none" stroke="#e8e6ff" stroke-opacity="0.85" stroke-width="1.5"/>
+  <circle cx="12.2" cy="17" r="2.7" fill="#ffffff"/>
+  <circle cx="21.8" cy="17" r="2.7" fill="#ffffff"/>
+  <!--dot-->
+</svg>

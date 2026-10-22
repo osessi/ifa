@@ -22,11 +22,20 @@
   --danger: #C4261D;
   --warn: #9A5B00;
   --ok: #1F7A35;
+  /* Sensitive-source choices (online, on this Mac, refused): fills under white text, and their ink on a track. */
+  --tone-online: #0A64C8;
+  --tone-local: #1F7A35;
+  --tone-refuse: #C4261D;
+  --tone-online-fg: #0A64C8;
+  --tone-local-fg: #1F7A35;
+  --tone-refuse-fg: #C4261D;
   /* Overlays drawn on top of a surface (hover, pressed, chips). */
   --fill: rgba(0, 0, 0, 0.05);
   --fill-strong: rgba(0, 0, 0, 0.09);
   --warn-fill: rgba(255, 170, 0, 0.16);
   --scrim: rgba(0, 0, 0, 0.25);
+  /* Dark text on light fills (a light macOS accent), the same in both themes. */
+  --text-on-light: #1D1D1F;
   /* Switch knob: white in both themes, as on macOS. */
   --knob: #FFFFFF;
   /* Translucent surfaces over the native window effects (ask, bubble, settings). */
@@ -103,6 +112,9 @@
     --danger: #FF6B61;
     --warn: #F0B44C;
     --ok: #5FD27A;
+    --tone-online-fg: #6CB4FF;
+    --tone-local-fg: #5FD27A;
+    --tone-refuse-fg: #FF6B61;
     --fill: rgba(255, 255, 255, 0.07);
     --fill-strong: rgba(255, 255, 255, 0.13);
     --warn-fill: rgba(240, 180, 76, 0.16);
@@ -131,6 +143,9 @@
   --danger: #FF6B61;
   --warn: #F0B44C;
   --ok: #5FD27A;
+  --tone-online-fg: #6CB4FF;
+  --tone-local-fg: #5FD27A;
+  --tone-refuse-fg: #FF6B61;
   --fill: rgba(255, 255, 255, 0.07);
   --fill-strong: rgba(255, 255, 255, 0.13);
   --warn-fill: rgba(240, 180, 76, 0.16);
@@ -173,11 +188,19 @@
   --on-accent: #FFFFFF;
 }
 
-/* Follows the macOS accent colour (WebKit system colour; no contrast check possible). */
-:root[data-accent="system"] {
-  --accent: -apple-system-control-accent;
-  --accent-fg: -apple-system-control-accent;
+/* A fixed blue, for owners who want blue whatever macOS says. */
+:root[data-accent="blue"] {
+  --accent: #2563EB;
+  --accent-fg: #2563EB;
   --on-accent: #FFFFFF;
+}
+
+/* Follows the macOS accent colour: the core reads it (Graphite included) and the root carries it as
+   --system-accent; WebKit's own system colour only stands in until then (no contrast check possible). */
+:root[data-accent="system"] {
+  --accent: var(--system-accent, -apple-system-control-accent);
+  --accent-fg: var(--system-accent, -apple-system-control-accent);
+  --on-accent: var(--system-on-accent, #FFFFFF);
 }
 
 @media (prefers-color-scheme: dark) {
@@ -193,10 +216,16 @@
     --on-accent: #FFFFFF;
   }
 
-  :root[data-accent="system"]:not([data-theme="light"]) {
-    --accent: -apple-system-control-accent;
-    --accent-fg: -apple-system-control-accent;
+  :root[data-accent="blue"]:not([data-theme="light"]) {
+    --accent: #2563EB;
+    --accent-fg: #7AA7FF;
     --on-accent: #FFFFFF;
+  }
+
+  :root[data-accent="system"]:not([data-theme="light"]) {
+    --accent: var(--system-accent, -apple-system-control-accent);
+    --accent-fg: var(--system-accent, -apple-system-control-accent);
+    --on-accent: var(--system-on-accent, #FFFFFF);
   }
 }
 
@@ -212,10 +241,46 @@
   --on-accent: #FFFFFF;
 }
 
-:root[data-theme="dark"][data-accent="system"] {
-  --accent: -apple-system-control-accent;
-  --accent-fg: -apple-system-control-accent;
+:root[data-theme="dark"][data-accent="blue"] {
+  --accent: #2563EB;
+  --accent-fg: #7AA7FF;
   --on-accent: #FFFFFF;
+}
+
+:root[data-theme="dark"][data-accent="system"] {
+  --accent: var(--system-accent, -apple-system-control-accent);
+  --accent-fg: var(--system-accent, -apple-system-control-accent);
+  --on-accent: var(--system-on-accent, #FFFFFF);
+}
+
+/* The orb's crown: glass buttons tinted per accent (indigo turns violet, brass gold, laterite orange,
+   the macOS accent stays itself), drawn over any desktop, so the same in light and dark. */
+:root {
+  --crown-tint: #7A5CFA;
+  --crown-glass-1: color-mix(in srgb, var(--crown-tint) 78%, transparent);
+  --crown-glass-2: color-mix(in srgb, var(--crown-tint) 48%, transparent);
+  --crown-highlight: rgba(255, 255, 255, 0.5);
+  --crown-rim: rgba(255, 255, 255, 0.42);
+  --crown-shadow: 0 6px 18px rgba(0, 0, 0, 0.32);
+  --crown-ink: #FFFFFF;
+  --crown-label-bg: rgba(16, 14, 28, 0.62);
+  --crown-mark: rgba(16, 14, 28, 0.78);
+}
+
+:root[data-accent="brass"] {
+  --crown-tint: #D9A93A;
+}
+
+:root[data-accent="laterite"] {
+  --crown-tint: #E8742F;
+}
+
+:root[data-accent="blue"] {
+  --crown-tint: #3B82F6;
+}
+
+:root[data-accent="system"] {
+  --crown-tint: var(--system-accent, -apple-system-control-accent);
 }
 
 /* « Réduire la transparence »: the core also removes the native window effects. */

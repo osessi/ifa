@@ -1,6 +1,7 @@
 import { useEffect, useState } from 'react';
 import { invoke } from '@tauri-apps/api/core';
 import fr from '../../i18n/fr.json';
+import { notifySave } from '../../ui/SaveToast';
 import { fmt } from '../../i18n/format';
 import { SourcesSettings } from '../../daily/SourcesSettings';
 import { Button } from '../../ui/Button';
@@ -28,6 +29,7 @@ function DeniedApps() {
     try {
       setApplied(await invoke<string[]>('denied_apps_set', { entries }));
       setFailed(false);
+      notifySave('saved');
     } catch {
       setFailed(true);
     }

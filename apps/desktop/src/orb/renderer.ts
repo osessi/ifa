@@ -18,6 +18,7 @@ export interface FrameInput {
   spin: number;
   markAngle: number;
   beadAngle: number;
+  sparkAngle: number;
   voice: number;
   /** Breathing scale, lids after a blink, happy blend and bounce, error shake. */
   scale: number;
@@ -156,6 +157,8 @@ export class OrbRenderer {
         uBounce: { value: 0 },
         uBeads: { value: 0 },
         uBeadAngle: { value: 0 },
+        uSparks: { value: 0 },
+        uSparkAngle: { value: 0 },
         uEyes: { value: 0 },
       },
       TIER_DEFINES[tier],
@@ -226,6 +229,8 @@ export class OrbRenderer {
     o.uBounce!.value = f.bounce;
     o.uBeads!.value = u.beads;
     o.uBeadAngle!.value = f.beadAngle;
+    o.uSparks!.value = u.sparks;
+    o.uSparkAngle!.value = f.sparkAngle;
     o.uEyes!.value = EYE_INDEX[f.eyes];
     this.pass(this.orb, scene);
 

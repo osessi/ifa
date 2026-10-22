@@ -4,7 +4,7 @@ import { afterEach, describe, expect, it, vi } from 'vitest';
 import { openDatabase, type Db } from '../src/db/open.js';
 import { JobRegistry } from '../src/daily/feed.js';
 import type { TriageModel } from '../src/daily/models.js';
-import { RECAP_CARD_TITLE_FR } from '../src/daily/phrases.fr.js';
+import { RECAP_CARD_BODY_FR, RECAP_CARD_TITLE_FR } from '../src/daily/phrases.fr.js';
 import { RecapRegistry } from '../src/daily/recap/registry.js';
 import { runRecap, type RecapRunDeps } from '../src/daily/recap/run.js';
 import type { ScreenApp, ScreenReader } from '../src/daily/recap/screen.js';
@@ -374,22 +374,44 @@ describe('DailyService recap', () => {
 
   it('recap_spoken_when_voice_on_and_not_quiet', async () => {
     const { daily, spoken, cards, d } = setup();
+    insertNotice(d, notice('n1', T0 - H));
     const recap = await daily.runRecap('session');
     expect(cards()).toEqual([
-      { id: `recap:${recap.id}`, type: 'recap', title: RECAP_CARD_TITLE_FR, body: null, at: T0, late: false, reminderId: null, recapId: recap.id, actions: ['open_panel', 'dismiss'] },
+      {
+        id: `recap:${recap.id}`,
+        type: 'recap',
+        title: RECAP_CARD_TITLE_FR,
+        body: RECAP_CARD_BODY_FR(1),
+        at: T0,
+        late: false,
+        reminderId: null,
+        recapId: recap.id,
+        actions: ['open_panel', 'dismiss'],
+      },
     ]);
     expect(spoken).toEqual([recap.spoken]);
 
     // Voice replies off: the card only.
-    setSetting(d, 'agent.reply_voice', false);
-    await daily.runRecap('manual');
-    expect(cards()).toHaveLength(2);
-    expect(spoken).toHaveLength(1);
+    const off = setup();
+    setSetting(off.d, 'agent.reply_voice', false);
+    insertNotice(off.d, notice('n2', T0 - H));
+    await off.daily.runRecap('manual');
+    expect(off.cards()).toHaveLength(1);
+    expect(off.spoken).toEqual([]);
+  });
+
+  it('empty_recap_has_no_card_but_is_still_said', async () => {
+    const { daily, spoken, cards } = setup();
+    const recap = await daily.runRecap('session');
+    expect(recap.entries).toEqual([]);
+    expect(cards()).toEqual([]);
+    expect(spoken).toEqual([recap.spoken]);
   });
 
   it('recap_card_waits_when_quiet', async () => {
     let quiet: QuietSignals = { ...CALM, cameraInUse: true };
-    const { daily, spoken, cards, events } = setup({ quiet: () => quiet });
+    const { daily, spoken, cards, events, d } = setup({ quiet: () => quiet });
+    insertNotice(d, notice('n1', T0 - H));
     const recap = await daily.runRecap('session');
     // Stored and announced to the panel, but no card and no voice during the call.
     expect(events).toContainEqual({ kind: 'recap_ready', recapId: recap.id });

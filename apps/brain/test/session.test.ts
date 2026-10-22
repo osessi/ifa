@@ -104,12 +104,13 @@ describe('greeting', () => {
   });
 
   it('greeting_disabled_silent', async () => {
-    const { power, spoken, cards } = setup({ settings: { 'voice.greeting': false } });
+    const { power, spoken, cards, daily } = setup({ settings: { 'voice.greeting': false } });
     await power('launch', T0);
     expect(spoken()).toEqual([]);
     expect(cards('greeting')).toEqual([]);
-    // The morning recap still runs, shown only.
-    expect(cards('recap')).toHaveLength(1);
+    // The morning recap still runs, shown only (nothing in it here: no empty card).
+    expect(daily.recap()).not.toBeNull();
+    expect(cards('recap')).toEqual([]);
   });
 
   it('first_session_of_day_greets_with_recap', async () => {
@@ -121,7 +122,8 @@ describe('greeting', () => {
     expect(spoken()).toEqual([`Bonjour Awa. ${recap!.spoken} Qu’est-ce qu’on fait de beau aujourd’hui ?`]);
     // The name once, in the greeting: the session recap is composed without it.
     expect(spoken()[0]!.match(/Awa/g)).toHaveLength(1);
-    expect(cards('recap')).toHaveLength(1);
+    // Nothing to show: the greeting says it, no empty « Récapitulatif » card.
+    expect(cards('recap')).toEqual([]);
   });
 
   it('manual_recap_keeps_the_name', async () => {
@@ -309,7 +311,8 @@ describe('recap after a crash', () => {
     const b = setup({ db: d });
     b.daily.start();
     await vi.waitFor(() => expect(b.daily.recap()).not.toBeNull());
-    expect(b.cards('recap')).toHaveLength(1);
+    // Empty here: no card.
+    expect(b.cards('recap')).toEqual([]);
     // Shown only: a restarted brain does not start talking.
     expect(b.spoken()).toEqual([]);
   });

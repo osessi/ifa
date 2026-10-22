@@ -67,6 +67,7 @@ Réponds uniquement par ce JSON, sans autre texte : {"items":[{"id":"<numéro>",
 
 /** Title of the recap card and of its panel job. */
 export const RECAP_CARD_TITLE_FR = 'Récapitulatif';
+export const RECAP_CARD_BODY_FR = (n: number) => `${plural(n, 'élément')} à voir dans le panneau.`;
 /** What `recap_now` tells the agent of a local-only source: counts only, the text stays in the panel. */
 export const RECAP_LOCAL_COUNT_FR = (n: number, label: string, important: boolean) =>
   `${n} ${n === 1 ? 'message' : 'messages'} ${label}${important ? (n === 1 ? ' important' : ' importants') : ''}, détails dans le panneau`;
