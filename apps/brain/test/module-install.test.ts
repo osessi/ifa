@@ -203,6 +203,9 @@ describe('module install and management', () => {
     expect(installed.launch).toMatchObject({ network: 'none', writePaths: [] });
     expect(installed.launch.readPaths).toContain(granted);
     expect(getModule(t.db, 'claims')!.manifest.permissions).toEqual({ network: 'none', read: [granted], write: [] });
+    // The grant was checked on the install click and kept with its folder's identity.
+    const st = fs.statSync(granted, { bigint: true });
+    expect(getModule(t.db, 'claims')!.manifest.grants).toEqual([{ from: granted, path: granted, dev: String(st.dev), ino: String(st.ino) }]);
   });
 
   it('install_refused_if_tools_changed_since_discovery', async () => {

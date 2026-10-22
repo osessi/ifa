@@ -6,7 +6,7 @@ import { moduleDraftSchema, type ModuleDraft } from '@ifa/protocol';
 import { appendAudit } from '../audit/log.js';
 import type { Db } from '../db/open.js';
 import type { SecretStore } from '../secrets/store.js';
-import { moduleManifestSchema, type ModuleManifest } from './manifest.js';
+import { moduleManifestSchema, type GrantMark, type ModuleManifest } from './manifest.js';
 import { moduleHttpAuth, moduleOAuthAuth, type ModuleStatus, type SupervisedModule, type SupervisorDeps } from './supervisor.js';
 
 declare const __IFA_BUNDLED__: boolean | undefined;
@@ -106,11 +106,27 @@ const realOr = (p: string) => {
   }
 };
 
+/**
+ * The owner grants of `m` resolved and fingerprinted now (on an owner click only: this reads the folders). A start
+ * then trusts these real paths and only compares the folder's identity.
+ */
+export function markGrants(m: InstalledModule, home: string = os.homedir()): InstalledModule {
+  const p = m.kind === 'mcp_stdio' && m.config.kind === 'mcp_stdio' ? m.config.permissions : m.manifest.permissions;
+  const grants: GrantMark[] = [...new Set([...p.read, ...p.write])].map((from) => {
+    const real = realOr(expandHome(from, home));
+    const st = fs.statSync(real, { bigint: true, throwIfNoEntry: false });
+    return { from, path: real, dev: st ? String(st.dev) : null, ino: st ? String(st.ino) : null };
+  });
+  return { ...m, manifest: { ...m.manifest, grants } };
+}
+
 /** How the supervisor starts an installed module. */
 export function supervisedOf(m: InstalledModule, home: string = os.homedir(), hostPath: string = moduleHostPath()): SupervisedModule {
   const base = { id: m.id, name: m.name, manifest: m.manifest, enabled: m.enabled, status: m.status };
   const c = m.config;
-  const grant = (ps: string[]) => ps.map((p) => realOr(expandHome(p, home)));
+  // The real paths checked on the owner's click; never resolved here (a start reads nothing inside a grant).
+  const marks = m.manifest.grants ?? [];
+  const grant = (ps: string[]) => ps.map((p) => marks.find((g) => g.from === p)?.path ?? expandHome(p, home));
   if (c.kind === 'mcp_stdio') {
     return {
       ...base,
@@ -123,6 +139,7 @@ export function supervisedOf(m: InstalledModule, home: string = os.homedir(), ho
         network: c.permissions.network,
         readPaths: grant(c.permissions.read),
         writePaths: grant(c.permissions.write),
+        grantMarks: marks,
       },
     };
   }
@@ -147,6 +164,7 @@ export function supervisedOf(m: InstalledModule, home: string = os.homedir(), ho
       network: p.network,
       readPaths: [realOr(hostPath), ...grant(p.read)],
       writePaths: grant(p.write),
+      grantMarks: marks,
       code: true,
     },
   };

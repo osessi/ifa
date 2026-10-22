@@ -7,7 +7,7 @@ import { afterAll, afterEach, beforeAll, describe, expect, it, onTestFinished, v
 import { clearKnownSecrets } from '../src/log/redact.js';
 import { toolHash, type ModuleManifest } from '../src/modules/manifest.js';
 import { McpConnection, type RemoteTool, type StdioDeps } from '../src/modules/mcp.js';
-import { MODULE_IDLE_STOP_MS, ModuleSupervisor, runtimeRead, type SupervisedModule } from '../src/modules/supervisor.js';
+import { MODULE_IDLE_STOP_MS, ModuleSupervisor, grantsUnchanged, runtimeRead, type SupervisedModule } from '../src/modules/supervisor.js';
 import { writeGrantRefused } from '../src/modules/sandbox.js';
 
 const FAKE = path.resolve(path.dirname(fileURLToPath(import.meta.url)), '../../../bench/modules/fake-server.mjs');
@@ -235,7 +235,7 @@ describe('module supervisor', () => {
     // The supervisor refuses to start a module with such a grant, with its own reason.
     const t = setup();
     t.mods.get('fake')!.launch = { ...(t.mods.get('fake')!.launch as object), writePaths: ['/opt/homebrew/Cellar'] } as never;
-    await expect(t.sup.connection('fake')).rejects.toMatchObject({ code: 'write_refused' });
+    await expect(t.sup.probe(t.mods.get('fake')!)).rejects.toMatchObject({ code: 'write_refused' });
   });
 
   it('write_grant_in_or_holding_a_git_repo_refused', () => {
@@ -270,7 +270,59 @@ describe('module supervisor', () => {
     for (const g of [path.join(home, '.aws', 'sso'), path.join(home, '.SSH', 'keys'), path.join(home, '.config', 'gcloud', 'x')]) {
       const t = setup();
       t.mods.get('fake')!.launch = { ...(t.mods.get('fake')!.launch as object), readPaths: [g] } as never;
+      await expect(t.sup.probe(t.mods.get('fake')!), g).rejects.toThrow(/sandbox: grant inside a folder that can never be granted/);
+      // At a start too, from the stored path alone (the mark says it is unchanged).
+      t.mods.get('fake')!.launch = { ...(t.mods.get('fake')!.launch as object), readPaths: [g], grantMarks: [{ from: g, path: g, dev: null, ino: null }] } as never;
       await expect(t.sup.connection('fake'), g).rejects.toThrow(/sandbox: grant inside a folder that can never be granted/);
+    }
+  });
+
+  it('start_reads_nothing_inside_a_grant_and_a_changed_grant_needs_approval', async () => {
+    const base = fs.realpathSync(fs.mkdtempSync(path.join(os.tmpdir(), 'ifa-gm-')));
+    try {
+      const grant = path.join(base, 'Projets', 'notes');
+      fs.mkdirSync(grant, { recursive: true });
+      fs.writeFileSync(path.join(grant, 'a.txt'), 'x');
+      const st = fs.statSync(grant, { bigint: true });
+      const mark = { from: grant, path: grant, dev: String(st.dev), ino: String(st.ino) };
+      const t = setup();
+      t.mods.get('fake')!.launch = { ...(t.mods.get('fake')!.launch as object), writePaths: [grant], grantMarks: [mark] } as never;
+      const touched: string[] = [];
+      const keys = ['readdirSync', 'readFileSync', 'existsSync', 'lstatSync', 'statSync', 'realpathSync', 'opendirSync'] as const;
+      const origs = keys.map((k) => (fs[k] as (...a: unknown[]) => unknown).bind(fs));
+      const spies = keys.map((k, i) =>
+        vi.spyOn(fs, k).mockImplementation(((p: unknown, ...rest: unknown[]) => {
+          touched.push(`${k} ${String(p)}`);
+          return origs[i]!(p, ...rest);
+        }) as never),
+      );
+      const nativeOrig = fs.realpathSync.native.bind(fs);
+      const native = vi.spyOn(fs.realpathSync, 'native').mockImplementation(((p: fs.PathLike) => {
+        touched.push(`realpath ${String(p)}`);
+        return nativeOrig(p);
+      }) as never);
+      try {
+        await call(t.sup, 'fake', 'echo', { text: 'x' });
+      } finally {
+        spies.forEach((sp) => sp.mockRestore());
+        native.mockRestore();
+      }
+      // One stat of the grant folder itself; nothing listed, resolved or read inside it.
+      const atGrant = touched.filter((x) => x.endsWith(` ${grant}`) || x.includes(`${grant}/`));
+      expect(atGrant).toEqual([`statSync ${grant}`]);
+      // Replaced by another folder of the same name: not started, back to the owner.
+      await t.sup.reset('fake');
+      fs.rmSync(grant, { recursive: true });
+      fs.mkdirSync(grant);
+      await expect(t.sup.connection('fake')).rejects.toMatchObject({ code: 'module_unavailable' });
+      expect(t.update).toHaveBeenCalledWith('fake', { status: 'needs_approval' });
+      // A grant with no mark at all: the same.
+      const u = setup();
+      u.mods.get('fake')!.launch = { ...(u.mods.get('fake')!.launch as object), writePaths: [grant] } as never;
+      await expect(u.sup.connection('fake')).rejects.toMatchObject({ code: 'module_unavailable' });
+      expect(u.update).toHaveBeenCalledWith('fake', { status: 'needs_approval' });
+    } finally {
+      fs.rmSync(base, { recursive: true, force: true });
     }
   });
 

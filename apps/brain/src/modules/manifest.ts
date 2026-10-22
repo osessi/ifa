@@ -44,6 +44,15 @@ export const manifestToolSchema = z.object({
 });
 export type ManifestTool = z.output<typeof manifestToolSchema>;
 
+export const grantMarkSchema = z.object({
+  /** The path as the owner wrote it (`~` allowed). */
+  from: z.string().min(1).max(1024),
+  path: z.string().min(1).max(1024),
+  dev: z.string().max(40).nullable(),
+  ino: z.string().max(40).nullable(),
+});
+export type GrantMark = z.output<typeof grantMarkSchema>;
+
 export const moduleManifestSchema = z
   .object({
     id: z.string().regex(MODULE_SLUG_RE),
@@ -52,6 +61,11 @@ export const moduleManifestSchema = z
     kind: z.enum(['mcp_stdio', 'mcp_http', 'ts']),
     permissions: modulePermissionsSchema,
     tools: z.array(manifestToolSchema).max(MAX_MODULE_TOOLS),
+    /**
+     * Each owner grant as checked on the owner's click (install, pin approval): its real path and the folder's
+     * identity (`dev`/`ino`; null: it did not exist). A start only compares these, with one `stat` per grant.
+     */
+    grants: z.array(grantMarkSchema).max(16).optional(),
   })
   .refine((m) => m.tools.every((t) => t.exposedName.startsWith(`mod_${m.id}_`)), 'tool outside the module prefix')
   .refine((m) => new Set(m.tools.map((t) => t.exposedName)).size === m.tools.length, 'duplicate tool');

@@ -10,6 +10,7 @@ import type { ModuleManifest } from './manifest.js';
 import { McpAuthError, McpConnection, type CloseReason, type HttpAuth, type HttpDeps, type RemoteTool, type StdioDeps } from './mcp.js';
 import type { EgressProxy, HostRule } from './proxy.js';
 import { insideResolved, moduleEnv, seatbeltProfile, writeGrantRefused } from './sandbox.js';
+import type { GrantMark } from './manifest.js';
 
 /** Port through which the supervisor reads a module's secrets (Task 13 consumes it). */
 export interface ModuleSecrets {
@@ -104,6 +105,8 @@ export interface StdioLaunch {
   writePaths: string[];
   /** A TypeScript module: its code is `<module folder>/code`, readable and never writable by the module. */
   code?: true;
+  /** The grants as checked on the owner's click (`markGrants`); a start compares them (absent: a probe). */
+  grantMarks?: GrantMark[];
 }
 
 export interface HttpLaunch {
@@ -280,7 +283,7 @@ export class ModuleSupervisor {
    * (the install review). Nothing of it is kept; an auth refusal throws `McpAuthError`.
    */
   async probe(m: SupervisedModule): Promise<RemoteTool[]> {
-    const { conn, token } = await this.open(m);
+    const { conn, token } = await this.open(m, true);
     try {
       return await conn.listTools();
     } finally {
@@ -345,14 +348,21 @@ export class ModuleSupervisor {
   }
 
   /** One process (or HTTP session) of `m`, with its proxy token. */
-  private async open(m: SupervisedModule): Promise<{ conn: McpConnection; token: string | null }> {
+  /** `ownerClick`: an install review or approval, where the grants' folders may be read for the deep checks. */
+  private async open(m: SupervisedModule, ownerClick = false): Promise<{ conn: McpConnection; token: string | null }> {
     if (m.kind === 'mcp_http') {
       const auth = this.deps.httpAuth?.(m);
       if (!auth) throw new ToolError('module_unavailable', 'Ce module ne peut pas être joint.');
       const conn = await McpConnection.http({ slug: m.id, url: m.launch.url, local: m.launch.local, auth, authKind: m.launch.auth ?? undefined }, this.deps.http);
       return { conn, token: null };
     }
-    const launch = await this.stdioLaunch(m.id, m.launch);
+    if (!ownerClick && !grantsUnchanged(m.launch)) {
+      // Moved, replaced or unreadable since the owner approved it: the owner looks again (no scan from here).
+      this.deps.modules.update(m.id, { status: 'needs_approval' });
+      this.deps.reloadTools();
+      throw new ToolError('module_unavailable', 'Les dossiers autorisés de ce module ont changé : approuvez-les à nouveau dans les réglages.');
+    }
+    const launch = await this.stdioLaunch(m.id, m.launch, ownerClick);
     try {
       return { conn: await McpConnection.stdio(launch.spec, { spawn: this.deps.spawn }), token: launch.token };
     } catch (e) {
@@ -429,7 +439,7 @@ export class ModuleSupervisor {
   }
 
   /** Folders, profile, environment and proxy token of a local module process. */
-  private async stdioLaunch(slug: string, launch: StdioLaunch) {
+  private async stdioLaunch(slug: string, launch: StdioLaunch, ownerClick: boolean) {
     const root = realOr(this.deps.dirs.modules);
     const moduleDir = path.join(root, slug);
     const tmpDir = path.join(moduleDir, 'tmp');
@@ -447,11 +457,14 @@ export class ModuleSupervisor {
         throw new ToolError('module_unavailable', 'Le code de ce module a été déplacé ou remplacé.');
       }
     }
-    // Keys, credentials, browser profiles, mail: never granted, not even a folder inside them.
-    if ([...launch.readPaths, ...launch.writePaths].some((g) => HOME_DENIED.some((p) => insideResolved(g, path.join(home, p))))) {
+    // Keys, credentials, browser profiles, mail: never granted, not even a folder inside them. On the owner's click
+    // the paths are resolved on disk; at a start only the stored real paths are compared (nothing read inside a grant).
+    const inside = ownerClick ? insideResolved : insideLower;
+    if ([...launch.readPaths, ...launch.writePaths].some((g) => HOME_DENIED.some((p) => inside(g, path.join(home, p))))) {
       throw new Error('sandbox: grant inside a folder that can never be granted');
     }
-    if (launch.writePaths.some((w) => writeGrantRefused(w, home))) {
+    // The deep write checks (git repositories above and below) read the folders: owner's click only, then kept.
+    if (ownerClick && launch.writePaths.some((w) => writeGrantRefused(w, home))) {
       throw new ToolError('write_refused', 'Un dossier modifié par ce module est hors de votre dossier personnel, caché, dans Bibliothèque ou Applications, ou dans un dépôt git.');
     }
     const grants = new Set([...launch.readPaths, ...launch.writePaths]);
@@ -465,7 +478,10 @@ export class ModuleSupervisor {
       ...HOME_DENIED.map((p) => path.join(home, p)),
       ...HOME_TCC.map((p) => path.join(home, p)).filter((p) => !grants.has(p)),
       // Relative entries match nothing in Legba either.
-      ...this.deps.deniedPaths().filter((p) => path.isAbsolute(p)).map(realOr),
+      // Never resolved inside a privacy-guarded folder (that would read it at a start).
+      ...this.deps.deniedPaths()
+        .filter((p) => path.isAbsolute(p))
+        .map((p) => (HOME_TCC.some((t) => insideLower(p, path.join(home, t))) ? path.resolve(p) : realOr(p))),
     ];
     let token: string | null = null;
     let proxy: { port: number; token: string } | null = null;
@@ -494,6 +510,33 @@ export class ModuleSupervisor {
     if (token && launch.network !== 'none') this.proxy!.egress.allow(token, launch.network);
     return { token, spec: { slug, command, args: launch.args, env, profile, cwd: moduleDir } };
   }
+}
+
+/** Lower-cased path containment, strings only (no disk access). */
+function insideLower(child: string, parent: string): boolean {
+  const c = child.toLowerCase();
+  const p = parent.toLowerCase();
+  return c === p || c.startsWith(p + '/');
+}
+
+/**
+ * Each grant is the folder the owner approved: one `stat` per grant (never a listing or a read inside it), same
+ * `dev`/`ino`, or still absent when it was absent. A grant without a mark is a change.
+ */
+export function grantsUnchanged(launch: StdioLaunch): boolean {
+  const marks = launch.grantMarks ?? [];
+  const host = launch.code ? launch.readPaths[0] : undefined;
+  const grants = [...launch.readPaths, ...launch.writePaths].filter((p) => p !== host);
+  if (!grants.every((p) => marks.some((g) => g.path === p))) return false;
+  return marks.every((g) => {
+    let st: fs.BigIntStats | undefined;
+    try {
+      st = fs.statSync(g.path, { bigint: true, throwIfNoEntry: false });
+    } catch {
+      return false;
+    }
+    return st ? String(st.dev) === g.dev && String(st.ino) === g.ino : g.dev === null;
+  });
 }
 
 /** Absolute real path of `cmd`, looked up in the module's `PATH` when bare. */

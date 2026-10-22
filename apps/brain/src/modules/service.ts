@@ -19,10 +19,10 @@ import { ToolError } from '../tools/types.js';
 import type { SettingsReader } from '../tools/types.js';
 import { BUILTIN_MODULES } from './builtin.js';
 import { TOOL_NAME_RE, checkPins, reviewTool } from './install.js';
-import { MAX_MODULE_TOOLS, canonical, exposedName, hostManifestSchema, type HostManifest, type ManifestTool, type ModuleManifest } from './manifest.js';
+import { MAX_MODULE_TOOLS, type GrantMark, canonical, exposedName, hostManifestSchema, type HostManifest, type ManifestTool, type ModuleManifest } from './manifest.js';
 import { setSetting } from '../settings/store.js';
 import { McpAuthError, type RemoteTool } from './mcp.js';
-import { deleteModule, getModule, listModules, putModule, supervisedOf, type InstalledModule, type SourcePolicy } from './store.js';
+import { deleteModule, getModule, listModules, markGrants, putModule, supervisedOf, type InstalledModule, type SourcePolicy } from './store.js';
 import type { ModuleSupervisor } from './supervisor.js';
 
 /** More tools than this get a warning on the review screen. */
@@ -58,6 +58,8 @@ interface Probed {
   host: HostManifest | null;
   /** The runtime folder a local server reads (shown on the review card). */
   runtime: string | null;
+  /** The grants as checked on this owner's click. */
+  grants: GrantMark[];
 }
 
 /**
@@ -178,6 +180,7 @@ export class ModuleService {
         kind: draft.kind,
         permissions,
         tools,
+        grants: probed.grants,
       };
       const config: ModuleDraft =
         draft.kind === 'ts' ? { ...draft, folder: this.codeDir(slug) } : draft.kind === 'mcp_stdio' ? { ...draft, permissions } : draft;
@@ -237,7 +240,9 @@ export class ModuleService {
     if (p.approvePins || p.approvedPins) {
       // Only what the owner saw on the pin review: no blind approval.
       const approvedPins = p.approvedPins ?? fail('tools_changed');
-      m = { ...m, manifest: { ...m.manifest, tools: await this.repin(m, approvedPins) }, status: 'ok' };
+      // The owner's click: the grants are checked and fingerprinted again (a moved folder is approved here).
+      const fresh = markGrants(m, this.deps.home);
+      m = { ...fresh, manifest: { ...fresh.manifest, tools: await this.repin(fresh, approvedPins) }, status: 'ok' };
       putModule(this.deps.db, m);
       this.audit('module.updated', { id: m.id, change: 'pins' });
     }
@@ -353,7 +358,7 @@ export class ModuleService {
 
   private async probeInstalled(m: InstalledModule): Promise<RemoteTool[]> {
     try {
-      return checkListed(await this.deps.supervisor.probe(supervisedOf(m, this.deps.home, this.deps.hostPath)));
+      return checkListed(await this.deps.supervisor.probe(supervisedOf(markGrants(m, this.deps.home), this.deps.home, this.deps.hostPath)));
     } catch (e) {
       return probeError(e, m.config);
     }
@@ -403,11 +408,13 @@ export class ModuleService {
       enabled: true,
       status: 'ok',
     };
-    this.probing.set(draft.slug, m);
+    // The owner's click: grants resolved and fingerprinted now, kept with the install.
+    const marked = markGrants(m, this.deps.home);
+    this.probing.set(draft.slug, marked);
     try {
-      const supervised = supervisedOf(m, this.deps.home, this.deps.hostPath);
+      const supervised = supervisedOf(marked, this.deps.home, this.deps.hostPath);
       const tools = checkListed(await this.deps.supervisor.probe(supervised));
-      return { tools, host, runtime: supervised.kind === 'mcp_http' ? null : this.deps.supervisor.runtimeOf(supervised.launch) };
+      return { tools, host, runtime: supervised.kind === 'mcp_http' ? null : this.deps.supervisor.runtimeOf(supervised.launch), grants: marked.manifest.grants ?? [] };
     } catch (e) {
       return probeError(e, draft);
     } finally {
