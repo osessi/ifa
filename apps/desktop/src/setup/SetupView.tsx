@@ -6,15 +6,18 @@ import fr from '../i18n/fr.json';
 import { fmt } from '../i18n/format';
 import { readPermissions, type PermissionStatus } from '../screen/screenStore';
 import { Button } from '../ui/Button';
+import { BrandMark } from '../ui/BrandMark';
 import { DuMarks } from '../ui/DuMarks';
-import { Wordmark } from '../ui/Wordmark';
-import { canSkip, nextStep, permissionCards, prevStep, readVoiceSkipped, resumeStep, SETUP_STEPS, VOICE_SKIPPED_KEY, type SetupCtx, type SetupStep } from './flow';
+import { canSkip, duFilled, nextStep, permissionCards, prevStep, readVoiceSkipped, resumeStep, SETUP_STEPS, skipStep, VOICE_SKIPPED_KEY, type SetupCtx, type SetupStep } from './flow';
 import type { Nav } from './StepFrame';
 import { Models } from './steps/Models';
 import { Done } from './steps/Done';
 import { Look } from './steps/Look';
+import { Name } from './steps/Name';
 import { Permissions } from './steps/Permissions';
-import { Privacy } from './steps/Privacy';
+import { Speech } from './steps/Speech';
+import { States } from './steps/States';
+import { Triggers } from './steps/Triggers';
 import { Voice } from './steps/Voice';
 import { WakeTest } from './steps/WakeTest';
 import { Welcome } from './steps/Welcome';
@@ -25,12 +28,13 @@ const t = fr.setup;
 /** Reply of `voice_status` (the fields the assistant reads). */
 interface VoiceStatus {
   enrolled: boolean;
+  reason?: string;
   mic: 'notDetermined' | 'restricted' | 'denied' | 'authorized';
 }
 
 interface Facts {
   preset: PresetId | 'custom' | null;
-  /** A re-opened assistant (from the settings): the voiceprint is replaced only from the settings. */
+  /** A re-opened assistant (from the settings): an existing voiceprint is replaced only from the settings. */
   completed: boolean;
   voiceSkipped: boolean;
   voice: VoiceStatus | null;
@@ -183,9 +187,9 @@ export function SetupView() {
     void invoke('setup_set', { key: VOICE_SKIPPED_KEY, value: voiceSkipped }).catch(() => undefined);
   };
   const skip = () => {
-    if (step !== 'voice') return next();
+    if (step !== 'voice') return go(skipStep(step, ctx));
     setVoiceSkipped(true);
-    next({ ...ctx, voiceSkipped: true });
+    go(skipStep(step, { ...ctx, voiceSkipped: true }));
   };
   const nav: Nav = {
     back: step === 'welcome' ? null : () => go(prevStep(step, ctx)),
@@ -196,13 +200,14 @@ export function SetupView() {
   return (
     <main className="setup">
       <header className="setup-header" data-tauri-drag-region>
-        <Wordmark size={15} />
-        <DuMarks filled={index} label={fmt(t.progress, { n: index + 1, total: SETUP_STEPS.length })} />
+        <BrandMark size="header" />
+        <DuMarks filled={duFilled(index, SETUP_STEPS.length)} label={fmt(t.progress, { n: index + 1, total: SETUP_STEPS.length })} />
       </header>
-      <div className="setup-screen" key={step}>
+      <div className="setup-screen" key={step} data-step={step}>
         {step === 'welcome' && <Welcome nav={nav} onNext={() => next()} />}
+        {step === 'name' && <Name nav={nav} onNext={() => next()} />}
         {step === 'look' && <Look nav={nav} onNext={() => next()} />}
-        {step === 'privacy' && <Privacy nav={nav} onNext={() => next()} />}
+        {step === 'states' && <States nav={nav} onNext={() => next()} />}
         {step === 'models' && (
           <Models
             nav={nav}
@@ -212,6 +217,7 @@ export function SetupView() {
             onPreset={(preset) => setFacts((f) => (f ? { ...f, preset } : f))}
           />
         )}
+        {step === 'speech' && <Speech nav={nav} onNext={() => next()} />}
         {step === 'voice' && (
           <Voice
             nav={nav}
@@ -221,13 +227,15 @@ export function SetupView() {
             packError={packError}
             onRetry={refresh}
             enrolled={ctx.enrolled}
-            completed={facts.completed}
+            // Re-opened assistant over an existing (or unreadable) voiceprint: replaced from the settings only.
+            enrollHere={!facts.completed || (!ctx.enrolled && facts.voice?.reason !== 'profileUnreadable')}
             onEnrolled={() => {
               if (facts.voiceSkipped) setVoiceSkipped(false);
               refresh();
             }}
           />
         )}
+        {step === 'triggers' && <Triggers nav={nav} onNext={() => next()} shortcut={shortcut} enrolled={ctx.enrolled} />}
         {step === 'permissions' && (
           <Permissions
             nav={nav}

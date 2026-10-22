@@ -1,4 +1,4 @@
-/* Setup assistant window (640 x 560, title bar overlaid). Every value is a token. */
+/* Setup assistant window (720 x 640, title bar overlaid). Every value is a token. */
 
 .setup {
   display: flex;
@@ -62,7 +62,7 @@
   flex-direction: column;
   gap: var(--space-4);
   width: 100%;
-  max-width: 480px;
+  max-width: 520px;
   margin: 0 auto;
   animation: setup-in var(--dur-base) var(--ease-standard) both;
 }
@@ -122,8 +122,8 @@
 /* Welcome */
 .setup-orb {
   align-self: flex-start;
-  width: 120px;
-  height: 120px;
+  width: 136px;
+  height: 136px;
   margin-left: calc(var(--space-3) * -1);
 }
 
@@ -139,7 +139,7 @@
   -webkit-user-select: text;
 }
 
-/* Privacy promise */
+/* Welcome lines */
 .setup-promise {
   display: flex;
   flex-direction: column;
@@ -271,4 +271,69 @@
   flex: none;
   align-items: center;
   gap: var(--space-2);
+}
+
+/* Ifa's speaking voice: a grouped list, each voice with its play button. */
+.setup-voices {
+  max-height: 300px;
+  overflow-y: auto;
+  border: var(--hairline) solid var(--line);
+  border-radius: var(--radius-m);
+  background: var(--surface);
+}
+
+.setup-voice {
+  display: flex;
+  align-items: center;
+  gap: var(--space-2);
+  min-height: 40px;
+  padding: 0 var(--space-2) 0 var(--space-3);
+}
+
+.setup-voice + .setup-voice {
+  border-top: var(--hairline) solid var(--line);
+}
+
+.setup-voice-name {
+  display: flex;
+  flex: 1;
+  align-items: center;
+  gap: var(--space-2);
+  min-width: 0;
+}
+
+.setup-voice-name > span:first-of-type {
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+}
+
+/* « Personnalisé »: service, model name, then « Utiliser ce modèle ». */
+.setup-custom {
+  display: flex;
+  flex-wrap: wrap;
+  align-items: flex-end;
+  gap: var(--space-2);
+}
+
+.setup-custom .grow {
+  flex: 1;
+  min-width: 180px;
+}
+
+.setup-custom input {
+  width: 100%;
+}
+
+.setup-section > p {
+  margin: 0;
+}
+
+.setup-section > .ui-btn {
+  align-self: flex-start;
+}
+
+/* Screen-control permissions: marked essential with the accent. */
+.setup .perm-card[data-essential] {
+  border-color: var(--accent);
 }

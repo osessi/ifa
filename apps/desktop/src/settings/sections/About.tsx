@@ -1,21 +1,67 @@
 import fr from '../../i18n/fr.json';
+import { BrandMark } from '../../ui/BrandMark';
+import { Button } from '../../ui/Button';
 import { SettingRow, SettingsGroup } from '../../ui/Group';
-import { Wordmark } from '../../ui/Wordmark';
-// The app's version (tauri.conf.json carries the same number).
-import { version } from '../../../package.json';
+// The app's version (tauri.conf.json carries the same number) and its production dependencies.
+import { dependencies, version } from '../../../package.json';
+// The pinned models and runtimes Ifa downloads or bundles, with their licences.
+import models from '../../../../../scripts/models.json';
 
-/** « À propos »: version, no data collected, open-source licences. */
+const t = fr.settings.about;
+
+/** Credited models: one line per name (both ONNX Runtime builds are one), licence as pinned. */
+export function modelCredits(list: readonly { id: string; label?: string; license?: string }[]): { name: string; licence: string }[] {
+  const seen = new Map<string, string>();
+  for (const m of list) {
+    const name = m.label ?? m.id;
+    const licence = !m.license || m.license.startsWith('unresolved') ? t.licenceUnconfirmed : m.license;
+    if (!seen.has(name)) seen.set(name, licence);
+  }
+  return [...seen].map(([name, licence]) => ({ name, licence }));
+}
+
+/** Third-party packages of the interface (ours, `@ifa/*`, left out). */
+const COMPONENTS = Object.keys(dependencies).filter((d) => !d.startsWith('@ifa/'));
+
+// shortcut: no public address yet, so the links are disabled placeholders; once they exist, open them through a core command that checks the URL.
+const LINKS = [
+  { id: 'about.website', label: t.website },
+  { id: 'about.source', label: t.source },
+  { id: 'about.support', label: t.support, hint: t.supportHint },
+] as const;
+
+/** « À propos »: version, licence, links, privacy, and the credits of what Ifa is built on. */
 export function About() {
-  const t = fr.settings.about;
   return (
     <>
       <div className="about-head">
-        <Wordmark size={28} />
+        <BrandMark size="about" />
       </div>
       <SettingsGroup>
         <SettingRow id="about.version" label={t.versionLabel} control={<span className="row-value">{version}</span>} />
+        <SettingRow id="about.licence" label={t.licence} control={<span className="row-value">{t.licenceValue}</span>} />
         <SettingRow id="about.privacy" label={t.privacy} hint={t.privacyHint} control={null} />
-        <SettingRow id="about.licences" label={t.licences} hint={t.licencesHint} control={null} />
+      </SettingsGroup>
+      <SettingsGroup id="about.links" title={t.links}>
+        {LINKS.map((l) => (
+          <SettingRow
+            key={l.id}
+            id={l.id}
+            label={l.label}
+            hint={'hint' in l ? l.hint : undefined}
+            control={
+              <Button variant="secondary" disabled aria-describedby={`${l.id}-label`}>
+                {t.soon}
+              </Button>
+            }
+          />
+        ))}
+      </SettingsGroup>
+      <SettingsGroup id="about.credits" title={t.credits} footer={t.creditsHint}>
+        {modelCredits(models).map((m, i) => (
+          <SettingRow key={m.name} id={`about.model_${i}`} label={m.name} control={<span className="row-value">{m.licence}</span>} />
+        ))}
+        <SettingRow id="about.components" label={t.components} hint={`${COMPONENTS.join(', ')}. ${t.componentsLicences}`} control={null} />
       </SettingsGroup>
     </>
   );

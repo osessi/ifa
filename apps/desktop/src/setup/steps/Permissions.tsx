@@ -5,7 +5,7 @@ import { fmt } from '../../i18n/format';
 import { PermissionCard, relaunch } from '../../screen/PermissionsPanel';
 import { requestPermission } from '../../screen/screenStore';
 import type { IconName } from '../../ui/Icon';
-import type { PermissionCard as CardName, PermissionState } from '../flow';
+import { ESSENTIAL, type PermissionCard as CardName, type PermissionState } from '../flow';
 import { StepFrame, type Nav } from '../StepFrame';
 
 const t = fr.setup.permissions;
@@ -71,7 +71,8 @@ export function Permissions({
         key={card}
         icon={ICON[card]}
         title={t.names[card]}
-        why={t.why[card]}
+        why={ESSENTIAL.includes(card) ? `${t.why[card]} ${t.essentialHint}` : t.why[card]}
+        essential={ESSENTIAL.includes(card) ? t.essential : undefined}
         state={states[card]}
         asked={asked.has(card) || (card === 'microphone' && micAsked)}
         onAllow={allow}

@@ -2,8 +2,8 @@ import { describe, expect, it } from 'vitest';
 import type { LocalLibraryEntry } from '@ifa/protocol';
 import { parseCatalog } from '../agent/modelSettingsLogic';
 import type { LibraryInfo } from '../agent/LocalLibrary';
-import { canSkip, nextStep, permissionCards, prevStep, readVoiceSkipped, resumeStep, SETUP_STEPS, VOICE_SKIPPED_KEY, type SetupCtx, type SetupStep } from './flow';
-import { recommendedDownloads, requiredProviders } from './requirements';
+import { canSkip, duFilled, ESSENTIAL, nextStep, permissionCards, prevStep, readVoiceSkipped, resumeStep, SETUP_STEPS, skipStep, VOICE_SKIPPED_KEY, type SetupCtx, type SetupStep } from './flow';
+import { customRoles, MODEL_NAME_MAX, recommendedDownloads, requiredProviders } from './requirements';
 
 const ready: SetupCtx = {
   voiceSkipped: false,
@@ -21,17 +21,17 @@ function walk(ctx: SetupCtx): SetupStep[] {
 
 describe('setup flow', () => {
   it('linear_path_complete', () => {
-    expect(walk(ready)).toEqual(['welcome', 'look', 'privacy', 'models', 'voice', 'permissions', 'wake', 'done']);
+    expect(walk(ready)).toEqual(['welcome', 'name', 'look', 'states', 'models', 'speech', 'voice', 'triggers', 'permissions', 'wake', 'done']);
     expect(nextStep('done', ready)).toBe('done');
     expect(prevStep('wake', ready)).toBe('permissions');
-    expect(prevStep('privacy', ready)).toBe('look');
-    expect(prevStep('look', ready)).toBe('welcome');
+    expect(prevStep('states', ready)).toBe('look');
+    expect(prevStep('name', ready)).toBe('welcome');
     expect(prevStep('welcome', ready)).toBe('welcome');
   });
 
   it('voice_skipped_skips_wake_and_mic_card', () => {
     const skipped = { ...ready, voiceSkipped: true, enrolled: false, voicePackReady: false };
-    expect(walk(skipped)).toEqual(['welcome', 'look', 'privacy', 'models', 'voice', 'permissions', 'done']);
+    expect(walk(skipped)).toEqual(['welcome', 'name', 'look', 'states', 'models', 'speech', 'voice', 'triggers', 'permissions', 'done']);
     expect(prevStep('done', skipped)).toBe('permissions');
     expect(permissionCards(skipped)).toEqual(['accessibility', 'screenRecording']);
     expect(permissionCards(ready)).toEqual(['microphone', 'accessibility', 'screenRecording']);
@@ -45,31 +45,46 @@ describe('setup flow', () => {
     expect(permissionCards(ctx)).toEqual(['microphone']);
   });
 
+  it('screen_control_permissions_are_essential', () => {
+    expect(ESSENTIAL).toEqual(['accessibility', 'screenRecording']);
+  });
+
   it('voice waits on the voice pack unless skipped', () => {
     expect(nextStep('voice', { ...ready, voicePackReady: false })).toBe('voice');
-    expect(nextStep('voice', { ...ready, voicePackReady: false, voiceSkipped: true })).toBe('permissions');
+    expect(nextStep('voice', { ...ready, voicePackReady: false, voiceSkipped: true })).toBe('triggers');
   });
 
-  it('models_requires_preset', () => {
+  it('models_requires_preset_or_later', () => {
     expect(nextStep('models', { ...ready, preset: null })).toBe('models');
-    expect(nextStep('models', { ...ready, preset: 'custom' })).toBe('voice');
-    expect(nextStep('models', { ...ready, preset: 'local' })).toBe('voice');
+    expect(skipStep('models', { ...ready, preset: null })).toBe('speech');
+    expect(nextStep('models', { ...ready, preset: 'custom' })).toBe('speech');
+    expect(nextStep('models', { ...ready, preset: 'local' })).toBe('speech');
   });
 
-  it('only voice, permissions and wake can be skipped', () => {
-    expect(SETUP_STEPS.filter(canSkip)).toEqual(['voice', 'permissions', 'wake']);
+  it('later_on_every_screen_but_the_first_and_last', () => {
+    expect(SETUP_STEPS.filter((s) => !canSkip(s))).toEqual(['welcome', 'done']);
+    // « Plus tard » passes what « Continuer » waits for.
+    expect(skipStep('voice', { ...ready, voicePackReady: false })).toBe('triggers');
+    expect(skipStep('done', ready)).toBe('done');
   });
 
   it('resume_after_relaunch', () => {
     expect(resumeStep('permissions', ready)).toBe('permissions');
     expect(resumeStep('done', ready)).toBe('done');
     expect(resumeStep('done', { ...ready, preset: null, voicePackReady: false })).toBe('done');
-    for (const garbage of [null, undefined, 42, '', 'Permissions', 'toString', { step: 'voice' }, ['voice']]) {
+    for (const garbage of [null, undefined, 42, '', 'Permissions', 'toString', 'hasOwnProperty', { step: 'voice' }, ['voice']]) {
       expect(resumeStep(garbage, ready)).toBe('welcome');
     }
-    // A saved step past an unmet gate lands back on that gate.
-    expect(resumeStep('permissions', { ...ready, preset: null })).toBe('models');
+    // A models step left with « Plus tard » is not shown again.
+    expect(resumeStep('permissions', { ...ready, preset: null })).toBe('permissions');
+    // The voice still waiting on its pack (no « Plus tard ») is where the assistant resumes.
+    expect(resumeStep('permissions', { ...ready, voicePackReady: false })).toBe('voice');
     expect(resumeStep('wake', { ...ready, voiceSkipped: true })).toBe('done');
+  });
+
+  it('resume_from_an_older_assistant', () => {
+    // The privacy screen became the welcome's lines: its saved step resumes at the next screen.
+    expect(resumeStep('privacy', ready)).toBe('states');
   });
 
   it('resume_after_voice_skipped', () => {
@@ -79,6 +94,13 @@ describe('setup flow', () => {
     expect(resumeStep('permissions', relaunched)).toBe('permissions');
     expect(permissionCards(relaunched)).toEqual(['accessibility', 'screenRecording']);
     for (const v of [null, undefined, 'true', 1, {}]) expect(readVoiceSkipped(v)).toBe(false);
+  });
+
+  it('du_marks_fill_with_the_progress', () => {
+    expect(duFilled(0, 11)).toBe(0);
+    expect(duFilled(5, 11)).toBe(4);
+    expect(duFilled(10, 11)).toBe(8);
+    expect(duFilled(0, 1)).toBe(8);
   });
 });
 
@@ -102,6 +124,17 @@ describe('setup requirements', () => {
     expect(requiredProviders(catalog, 'local')).toEqual([]);
     // Preset missing from the brain's catalog: nothing invented.
     expect(requiredProviders(catalog, 'premium_openai')).toEqual([]);
+  });
+
+  it('custom_model_typed_freely', () => {
+    const choice = { provider: 'openrouter', model: 'vendor/model-2031' };
+    expect(customRoles('openrouter', '  vendor/model-2031 ', null)).toEqual({ general: choice, complex: choice, vision: null });
+    // The image role already chosen stays: screen control keeps its eyes.
+    const vision = { provider: 'dashscope', model: 'qw-a' };
+    expect(customRoles('openrouter', 'vendor/model-2031', vision)?.vision).toEqual(vision);
+    expect(customRoles('openrouter', '   ', vision)).toBeNull();
+    expect(customRoles('openai', 'm'.repeat(MODEL_NAME_MAX), null)?.general?.model).toHaveLength(MODEL_NAME_MAX);
+    expect(customRoles('openai', 'm'.repeat(MODEL_NAME_MAX + 1), null)).toBeNull();
   });
 
   const entry = (id: string, over: Partial<LocalLibraryEntry> = {}): LocalLibraryEntry => ({

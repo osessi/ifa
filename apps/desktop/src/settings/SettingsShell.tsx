@@ -1,6 +1,7 @@
 import { useCallback, useEffect, useRef, useState, type ComponentType } from 'react';
 import { listen } from '@tauri-apps/api/event';
 import fr from '../i18n/fr.json';
+import { BrandMark } from '../ui/BrandMark';
 import { Icon } from '../ui/Icon';
 import { SaveToast } from '../ui/SaveToast';
 import { SearchField } from './SearchField';
@@ -140,6 +141,9 @@ export function SettingsShell() {
     <div className="settings">
       <aside className="settings-sidebar">
         <div className="settings-drag" data-tauri-drag-region />
+        <div className="settings-brand" data-tauri-drag-region>
+          <BrandMark size="sidebar" />
+        </div>
         <SearchField inputRef={search} onChoose={(e) => go(e.section, e.id)}>
           <Sidebar section={section} onSelect={(s) => go(s)} />
         </SearchField>

@@ -1,6 +1,7 @@
 [
   {
     "id": "onnxruntime-osx-x86_64-1.23.2",
+    "label": "ONNX Runtime",
     "url": "https://github.com/microsoft/onnxruntime/releases/download/v1.23.2/onnxruntime-osx-x86_64-1.23.2.tgz",
     "sha256": "d10359e16347b57d9959f7e80a225a5b4a66ed7d7e007274a15cae86836485a6",
     "license": "MIT",
@@ -12,6 +13,7 @@
   },
   {
     "id": "onnxruntime-osx-arm64-1.23.2",
+    "label": "ONNX Runtime",
     "url": "https://github.com/microsoft/onnxruntime/releases/download/v1.23.2/onnxruntime-osx-arm64-1.23.2.tgz",
     "sha256": "b4d513ab2b26f088c66891dbbc1408166708773d7cc4163de7bdca0e9bbb7856",
     "license": "MIT",
@@ -23,6 +25,7 @@
   },
   {
     "id": "silero_vad",
+    "label": "Silero VAD",
     "url": "https://github.com/snakers4/silero-vad/raw/v6.2/src/silero_vad/data/silero_vad.onnx",
     "sha256": "1a153a22f4509e292a94e67d6f9b85e8deb25b4988682b7e174c65279d8788e3",
     "license": "MIT",
@@ -31,6 +34,7 @@
   },
   {
     "id": "openwakeword_melspectrogram",
+    "label": "openWakeWord melspectrogram",
     "url": "https://github.com/dscripka/openWakeWord/releases/download/v0.5.1/melspectrogram.onnx",
     "sha256": "ba2b0e0f8b7b875369a2c89cb13360ff53bac436f2895cced9f479fa65eb176f",
     "license": "unresolved (see note)",
@@ -40,6 +44,7 @@
   },
   {
     "id": "openwakeword_embedding",
+    "label": "openWakeWord embedding",
     "url": "https://github.com/dscripka/openWakeWord/releases/download/v0.5.1/embedding_model.onnx",
     "sha256": "70d164290c1d095d1d4ee149bc5e00543250a7316b59f31d056cff7bd3075c1f",
     "license": "unresolved (see note)",
@@ -49,6 +54,7 @@
   },
   {
     "id": "wespeaker_resnet34",
+    "label": "WeSpeaker ResNet34",
     "url": "https://github.com/k2-fsa/sherpa-onnx/releases/download/speaker-recongition-models/wespeaker_en_voxceleb_resnet34.onnx",
     "sha256": "5ef208a9da1453335308a6b6f4e6dfbd7e183a38b604de0a57664f45d257fe94",
     "license": "CC-BY-4.0",
@@ -57,6 +63,7 @@
   },
   {
     "id": "whisper_small_q5_1",
+    "label": "Whisper small (whisper.cpp)",
     "url": "https://huggingface.co/ggerganov/whisper.cpp/resolve/5359861c739e955e79d9a303bcbc70fb988958b1/ggml-small-q5_1.bin",
     "sha256": "ae85e4a935d7a567bd102fe55afc16bb595bdb618e11b2fc7591bc08120411bb",
     "license": "MIT",
@@ -65,6 +72,7 @@
   },
   {
     "id": "whisper_base",
+    "label": "Whisper base (whisper.cpp)",
     "url": "https://huggingface.co/ggerganov/whisper.cpp/resolve/5359861c739e955e79d9a303bcbc70fb988958b1/ggml-base.bin",
     "sha256": "60ed5bc3dd14eea856493d334349b405782ddcaf0028d4b5df4088345fba2efe",
     "license": "MIT",

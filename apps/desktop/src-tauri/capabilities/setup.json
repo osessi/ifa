@@ -1,7 +1,7 @@
 {
   "$schema": "../gen/schemas/desktop-schema.json",
   "identifier": "setup",
-  "description": "Setup assistant: first name, models and keys, downloads, voice enrollment (until setup is completed), permissions on the owner's click. Writes only the setup keys.",
+  "description": "Setup assistant: first name, look, models and keys, downloads, Ifa's speaking voice, voice enrollment (until setup is completed or while no voiceprint exists), taps on or off, permissions on the owner's click. Writes only the setup keys.",
   "windows": [
     "setup"
   ],
@@ -26,6 +26,9 @@
     "allow-voice-pack-download",
     "allow-voice-pack-cancel",
     "allow-voice-status",
+    "allow-voice-list-voices",
+    "allow-voice-set-voice",
+    "allow-voice-say",
     "allow-voice-enroll-start",
     "allow-voice-enroll-finish",
     "allow-voice-enroll-cancel",

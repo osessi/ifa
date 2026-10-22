@@ -16,16 +16,21 @@ import { fmt, formatBytes } from '../../i18n/format';
 import type { LibraryInfo } from '../../agent/LocalLibrary';
 import { KeyInput } from '../../agent/ModelSettings';
 import { PresetPicker } from '../../agent/PresetPicker';
-import { parseCatalog, rolesForPreset, type Catalog } from '../../agent/modelSettingsLogic';
+import { KEYED_PROVIDERS, parseCatalog, readRoles, rolesForPreset, type Catalog, type KeyedProvider, type RolesConfig } from '../../agent/modelSettingsLogic';
 import { Badge } from '../../ui/Badge';
 import { Button } from '../../ui/Button';
 import { PlainText } from '../../ui/PlainText';
 import { ProgressRing } from '../../ui/ProgressRing';
-import { recommendedDownloads, requiredProviders } from '../requirements';
+import { customRoles, MODEL_NAME_MAX, providersOf, recommendedDownloads, requiredProviders } from '../requirements';
 import { StepFrame, type Nav } from '../StepFrame';
 
 const t = fr.setup.models;
-const SETUP_PRESETS = ['economique', 'premium', 'premium_openai', 'local'] as const;
+/** Categories shown, without model names: « Pro » holds both premium presets (Anthropic or OpenAI). */
+const CARDS = ['economique', 'premium', 'local', 'custom'] as const;
+type Card = (typeof CARDS)[number];
+type Pro = 'premium' | 'premium_openai';
+/** « Personnalisé » offers OpenRouter first: one key, every model. */
+const CUSTOM_PROVIDERS: readonly KeyedProvider[] = ['openrouter', ...KEYED_PROVIDERS.filter((p) => p !== 'openrouter')];
 
 interface Row {
   id: string;
@@ -75,7 +80,7 @@ export function Models({
   nav: Nav;
   onNext: () => void;
   preset: PresetId | 'custom' | null;
-  onPreset: (p: PresetId) => void;
+  onPreset: (p: PresetId | 'custom') => void;
   voiceSkipped: boolean;
 }) {
   const [catalog, setCatalog] = useState<Catalog | null>(null);
@@ -88,6 +93,13 @@ export function Models({
   const [failed, setFailed] = useState(false);
   // Last error per download row: a failed progress event or a refused start.
   const [errors, setErrors] = useState<Record<string, string>>({});
+  const [pro, setPro] = useState<Pro>(preset === 'premium_openai' ? 'premium_openai' : 'premium');
+  // « Personnalisé » opened (its model is saved by « Utiliser ce modèle »), and the saved roles.
+  const [customOpen, setCustomOpen] = useState(preset === 'custom');
+  const [roles, setRoles] = useState<RolesConfig | null>(null);
+  const [provider, setProvider] = useState<KeyedProvider>('openrouter');
+  const [model, setModel] = useState('');
+  const [modelInvalid, setModelInvalid] = useState(false);
 
   const reloadKeys = useCallback(() => {
     invoke<Record<string, boolean>>('provider_keys_status')
@@ -124,6 +136,17 @@ export function Models({
     loadCatalog();
     reloadKeys();
     reloadFiles();
+    invoke<unknown>('settings_get', { key: 'models.roles' })
+      .then((v) => {
+        const r = readRoles(v);
+        setRoles(r);
+        const general = r.general;
+        if (general && (CUSTOM_PROVIDERS as readonly string[]).includes(general.provider)) {
+          setProvider(general.provider as KeyedProvider);
+          setModel(general.model);
+        }
+      })
+      .catch(() => undefined);
     const offBrain = listen<BrainStatus>('brain-status', (e) => {
       if (e.payload.kind !== 'ready') return;
       // A new brain runs no download.
@@ -145,13 +168,11 @@ export function Models({
     };
   }, [loadCatalog, reloadKeys, reloadFiles]);
 
-  const choose = async (id: PresetId) => {
-    if (!catalog) return;
-    const roles = rolesForPreset(catalog, id);
-    if (!roles) return setFailed(true);
+  const save = async (id: PresetId | 'custom', next: RolesConfig) => {
     try {
-      await invoke('setup_set', { key: 'models.roles', value: roles });
+      await invoke('setup_set', { key: 'models.roles', value: next });
       await invoke('setup_set', { key: 'models.preset', value: id });
+      setRoles(next);
       setFailed(false);
       setKeysLater(false);
       onPreset(id);
@@ -159,8 +180,23 @@ export function Models({
       setFailed(true);
     }
   };
+  const choose = (card: Card, variant: Pro = pro) => {
+    setCustomOpen(card === 'custom');
+    if (card === 'custom' || !catalog) return;
+    const id = card === 'premium' ? variant : card;
+    const next = rolesForPreset(catalog, id);
+    if (!next) return setFailed(true);
+    void save(id, next);
+  };
+  const useCustom = () => {
+    const next = customRoles(provider, model, roles?.vision ?? null);
+    setModelInvalid(next === null);
+    if (next) void save('custom', next);
+  };
 
-  const needed = catalog && preset && preset !== 'custom' ? requiredProviders(catalog, preset) : [];
+  const needed =
+    preset === 'custom' ? (roles ? providersOf(roles) : []) : catalog && preset ? requiredProviders(catalog, preset) : [];
+  const selected: Card | null = customOpen ? 'custom' : preset === 'premium_openai' ? 'premium' : preset;
   const missingKeys = needed.some((p) => keys[p] !== true);
   const rows = preset ? rowsOf(lib, pack, preset, voiceSkipped) : [];
   const ticked = (r: Row) => r.required || !unticked.has(r.id);
@@ -207,15 +243,94 @@ export function Models({
       )}
       <PresetPicker
         label={t.presetsLabel}
-        selected={preset}
-        onSelect={(id) => void choose(id as PresetId)}
-        cards={SETUP_PRESETS.map((id) => ({
+        selected={selected}
+        onSelect={(id) => choose(id as Card)}
+        cards={CARDS.map((id) => ({
           id,
           title: t.presets[id].title,
           hint: t.presets[id].hint,
           badge: id === 'economique' ? t.recommended : undefined,
+          extra:
+            id === 'premium' && selected === 'premium' ? (
+              <span className="segmented" role="group" aria-label={t.vendor} onClick={(e) => e.stopPropagation()}>
+                {(['premium', 'premium_openai'] as const).map((v) => (
+                  <button
+                    key={v}
+                    type="button"
+                    aria-pressed={pro === v}
+                    onClick={() => {
+                      setPro(v);
+                      choose('premium', v);
+                    }}
+                  >
+                    {v === 'premium' ? fr.prefs.preset.premiumClaude : fr.prefs.preset.premiumOpenai}
+                  </button>
+                ))}
+              </span>
+            ) : undefined,
         }))}
       />
+
+      {customOpen && (
+        <section className="setup-section" aria-labelledby="setup-custom">
+          <h2 id="setup-custom" className="setup-subtitle">
+            {t.presets.custom.title}
+          </h2>
+          <div className="setup-custom">
+            <label className="field">
+              {t.custom.provider}
+              <select value={provider} onChange={(e) => setProvider(e.target.value as KeyedProvider)}>
+                {CUSTOM_PROVIDERS.map((p) => (
+                  <option key={p} value={p}>
+                    {fr.providers[p]}
+                  </option>
+                ))}
+              </select>
+            </label>
+            <label className="field grow">
+              {t.custom.model}
+              <input
+                type="text"
+                value={model}
+                maxLength={MODEL_NAME_MAX}
+                spellCheck={false}
+                autoComplete="off"
+                placeholder={t.custom.modelPlaceholder}
+                aria-invalid={modelInvalid || undefined}
+                onChange={(e) => {
+                  setModel(e.target.value);
+                  setModelInvalid(false);
+                }}
+                onKeyDown={(e) => {
+                  if (e.key === 'Enter') {
+                    e.preventDefault();
+                    useCustom();
+                  }
+                }}
+              />
+            </label>
+            <Button variant="secondary" onClick={useCustom}>
+              {t.custom.use}
+            </Button>
+          </div>
+          {modelInvalid && (
+            <p className="ui-error" role="alert">
+              {t.custom.modelInvalid}
+            </p>
+          )}
+          {preset === 'custom' && !modelInvalid && (
+            <p className="ui-hint" role="status">
+              {t.custom.saved}
+            </p>
+          )}
+          {preset === 'custom' && !roles?.vision && <p className="ui-hint">{t.custom.noVision}</p>}
+          {provider === 'openrouter' && <p className="ui-hint">{t.custom.openrouter}</p>}
+          <p className="ui-hint">{t.custom.other}</p>
+          <Button variant="plain" size="small" onClick={() => void invoke('settings_open', { anchor: 'models.roles' }).catch(() => undefined)}>
+            {t.custom.openSettings}
+          </Button>
+        </section>
+      )}
 
       {needed.length > 0 && (
         <section className="setup-section" aria-labelledby="setup-keys">

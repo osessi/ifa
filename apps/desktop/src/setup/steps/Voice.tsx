@@ -19,7 +19,7 @@ export function Voice({
   pct,
   packError,
   enrolled,
-  completed,
+  enrollHere,
   onEnrolled,
   onRetry,
 }: {
@@ -32,8 +32,9 @@ export function Voice({
   /** Error code of the last voice pack download, if it failed. */
   packError: string | null;
   enrolled: boolean;
-  /** Setup already completed (re-opened assistant): the core refuses enrollment here, the settings do it. */
-  completed: boolean;
+  /** The core enrolls from this window: before setup is completed, or while no voiceprint is stored.
+   *  Otherwise the voiceprint is replaced from the settings (after Touch ID). */
+  enrollHere: boolean;
   onEnrolled: () => void;
   /** Re-reads the voice pack status. */
   onRetry: () => void;
@@ -49,8 +50,8 @@ export function Voice({
       .catch(() => setRefused('other'));
   };
   return (
-    <StepFrame title={t.title} body={t.body} nav={nav} onNext={onNext} nextDisabled={!enrolled && !completed} top>
-      {completed ? (
+    <StepFrame title={t.title} body={t.body} nav={nav} onNext={onNext} nextDisabled={!enrolled && enrollHere} top>
+      {!enrollHere ? (
         <div className="enroll-actions">
           <p className="ui-hint">{t.reenrollInSettings}</p>
           <Button variant="secondary" onClick={() => void invoke('settings_open', { anchor: 'voice.enroll' }).catch(() => undefined)}>
@@ -79,7 +80,7 @@ export function Voice({
           </div>
         )
       )}
-      {!completed && <EnrollFlow onDone={onEnrolled} pack={{ ready, running, pct }} />}
+      {enrollHere && <EnrollFlow onDone={onEnrolled} pack={{ ready, running, pct }} />}
     </StepFrame>
   );
 }

@@ -354,7 +354,7 @@ fn check_settings_key(key: &str) -> Result<(), String> {
     if key == memory_cmd::VIEW_UNLOCK_KEY {
         return Err("reserved setting: use memory_lock_set".into());
     }
-    if key == setup::COMPLETED_KEY {
+    if key == setup::COMPLETED_KEY || key == setup::REVISION_KEY {
         return Err("reserved setting: use setup_complete".into());
     }
     if BRAIN_INTERNAL_KEYS.contains(&key) {
@@ -1622,6 +1622,7 @@ mod tests {
         assert!(check_settings_key(memory_cmd::VIEW_UNLOCK_KEY).is_err());
         // Only `setup_complete` and the first-launch migration write it.
         assert!(check_settings_key(setup::COMPLETED_KEY).is_err());
+        assert!(check_settings_key(setup::REVISION_KEY).is_err());
         assert!(check_settings_write("settings", setup::COMPLETED_KEY).is_err());
         assert!(check_settings_write("settings", memory_cmd::VIEW_UNLOCK_KEY).is_err());
         for key in BRAIN_INTERNAL_KEYS {

@@ -210,7 +210,7 @@ pub async fn voice_enroll_start(
     hub: State<'_, VoiceHub>,
     setup: State<'_, SetupCompleted>,
 ) -> Result<(), String> {
-    check_enroll_window(window.label(), setup.get())?;
+    check_enroll_window(window.label(), setup.get(), hub.may_hold_voiceprint())?;
     hub.enroll_start().await
 }
 
@@ -220,7 +220,7 @@ pub async fn voice_enroll_finish(
     hub: State<'_, VoiceHub>,
     setup: State<'_, SetupCompleted>,
 ) -> Result<(), String> {
-    check_enroll_window(window.label(), setup.get())?;
+    check_enroll_window(window.label(), setup.get(), hub.may_hold_voiceprint())?;
     hub.enroll_finish().await
 }
 
@@ -230,7 +230,7 @@ pub fn voice_enroll_cancel(
     hub: State<'_, VoiceHub>,
     setup: State<'_, SetupCompleted>,
 ) -> Result<(), String> {
-    check_enroll_window(window.label(), setup.get())?;
+    check_enroll_window(window.label(), setup.get(), hub.may_hold_voiceprint())?;
     hub.enroll_cancel();
     Ok(())
 }
@@ -241,7 +241,7 @@ pub fn voice_say(
     hub: State<'_, VoiceHub>,
     text: String,
 ) -> Result<(), String> {
-    check_window(window.label(), &[SETTINGS_WINDOW])?;
+    check_window(window.label(), &[SETTINGS_WINDOW, SETUP_WINDOW])?;
     hub.say(&text)
 }
 
@@ -250,7 +250,7 @@ pub async fn voice_list_voices(
     window: tauri::Window,
     hub: State<'_, VoiceHub>,
 ) -> Result<Vec<VoiceInfoDto>, String> {
-    check_window(window.label(), &[SETTINGS_WINDOW])?;
+    check_window(window.label(), &[SETTINGS_WINDOW, SETUP_WINDOW])?;
     Ok(hub.voices())
 }
 
@@ -261,7 +261,7 @@ pub async fn voice_set_voice(
     supervisor: State<'_, Supervisor>,
     id: String,
 ) -> Result<(), String> {
-    check_window(window.label(), &[SETTINGS_WINDOW])?;
+    check_window(window.label(), &[SETTINGS_WINDOW, SETUP_WINDOW])?;
     hub.set_voice(&id)?;
     supervisor
         .call("settings.set", json!({ "key": TTS_VOICE_KEY, "value": id }))

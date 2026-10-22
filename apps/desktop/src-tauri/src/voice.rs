@@ -432,6 +432,8 @@ struct HubState {
     deaf: Option<Reason>,
     /// Le coffre n'a pas pu être lu : il contient peut-être une empreinte.
     profile_unreadable: bool,
+    /// The vault was read at least once (`load_profile`): `profile` is known.
+    profile_loaded: bool,
     session: Option<Session>,
     next_session: u64,
     /// Réouvertures automatiques du micro faites depuis le dernier micro stable.
@@ -497,6 +499,7 @@ impl VoiceHub {
                 profile: None,
                 deaf: None,
                 profile_unreadable: false,
+                profile_loaded: false,
                 session: None,
                 next_session: 0,
                 mic_attempts: 0,
@@ -595,6 +598,30 @@ impl VoiceHub {
                 inner.restart(false);
             }
         });
+    }
+
+    /// A voiceprint is stored, or may be (an unreadable vault may hold one).
+    pub fn may_hold_voiceprint(&self) -> bool {
+        let s = self.inner.state.lock().unwrap_or_else(|e| e.into_inner());
+        s.profile.is_some() || s.profile_unreadable
+    }
+
+    /// `may_hold_voiceprint`, answered on the control thread once the vault has been read: a
+    /// question asked before `start` reads it first, so « no voiceprint » is never a guess.
+    pub async fn voiceprint_after_load(&self) -> Result<bool, String> {
+        self.run(|inner| {
+            let loaded = inner
+                .state
+                .lock()
+                .unwrap_or_else(|e| e.into_inner())
+                .profile_loaded;
+            if !loaded {
+                inner.load_profile();
+            }
+            let s = inner.state.lock().unwrap_or_else(|e| e.into_inner());
+            s.profile.is_some() || s.profile_unreadable
+        })
+        .await
     }
 
     fn enrolling(&self) -> bool {
@@ -808,12 +835,14 @@ impl Inner {
                 let mut s = self.state.lock().unwrap_or_else(|e| e.into_inner());
                 s.profile = profile;
                 s.profile_unreadable = false;
+                s.profile_loaded = true;
             }
             Err(e) => {
                 log::error!("profil vocal illisible : {e}");
                 let mut s = self.state.lock().unwrap_or_else(|e| e.into_inner());
                 s.profile = None;
                 s.profile_unreadable = true;
+                s.profile_loaded = true;
             }
         }
     }

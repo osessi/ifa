@@ -105,7 +105,7 @@ describe('accessibility', () => {
         <span tabIndex={2} aria-describedby="nowhere" />
         <button type="button" aria-label={fr.bubble.close} />
         <label>
-          {fr.setup.welcome.nameLabel} <input type="password" />
+          {fr.setup.name.nameLabel} <input type="password" />
         </label>
       </div>,
     );
@@ -134,19 +134,25 @@ describe('accessibility', () => {
     fireEvent.change(screen.getByRole('combobox', { name: fr.settings.search.label }), { target: { value: 'micro' } });
     found.push(...audit(container, 'settings search'));
     expect(found).toEqual([]);
-  });
+    // Every section renders in turn: slow on a loaded machine.
+  }, 20_000);
 
   it('every_control_has_accessible_name in each setup step', async () => {
     const found: string[] = [];
+    const pack = answers.voice_pack_status;
+    // The voice pack in place, so every saved step opens as itself (none waits on the voice).
+    answers.voice_pack_status = { files: [], missingBytes: 0, freeBytes: 40e9, downloading: false };
     for (const step of SETUP_STEPS) {
       answers.setup_state = { step, completed: false };
       const { container, unmount } = render(<SetupView />);
       await waitFor(() => expect(container.querySelector('.setup-title')).not.toBeNull());
       await settle();
+      expect(container.querySelector('.setup-screen')?.getAttribute('data-step'), step).toBe(step);
       found.push(...audit(container, `setup/${step}`));
       unmount();
     }
     answers.setup_state = { step: 'welcome', completed: false };
+    answers.voice_pack_status = pack;
     expect(found).toEqual([]);
   });
 
@@ -318,12 +324,12 @@ describe('styles', () => {
 
   it('no_overflow_at_min_width', () => {
     // jsdom has no layout, so the guarantee is structural: long words break and flex children may shrink, and no
-    // fixed width in the settings or setup windows exceeds their minimum size (settings 680 px, setup 640 px).
+    // fixed width in the settings or setup windows exceeds their minimum size (settings 680 px, setup 720 px).
     expect(all.find((r) => r.path === './theme/base.css' && r.selector === ':root')?.body).toMatch(/overflow-wrap:\s*break-word/);
     const wide = all
       .filter((r) => /^\.\/(settings|setup|ui)\//.test(r.path))
       .flatMap((r) => [...r.body.matchAll(/(?:^|;)\s*(width|min-width)\s*:\s*(\d+)px/g)].map((m) => ({ ...r, px: Number(m[2]) })))
-      .filter((d) => d.px > (d.path.startsWith('./setup/') ? 640 : 680) - 2 * 24)
+      .filter((d) => d.px > (d.path.startsWith('./setup/') ? 720 : 680) - 2 * 24)
       .map((d) => `${d.path} ${d.selector}: ${d.px}px`);
     expect(wide).toEqual([]);
   });

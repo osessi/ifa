@@ -230,6 +230,7 @@ const DYNAMIC: Record<string, '*' | string[]> = {
   'settings.general.rests': '*',
   'settings.voice.micStates': '*',
   'setup.privacy.lines': '*',
+  'setup.welcome.lines': '*',
   'setup.models.presets': '*',
   'setup.permissions.names': '*',
   'setup.permissions.why': '*',

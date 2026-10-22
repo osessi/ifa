@@ -8,13 +8,13 @@ use tauri::{AppHandle, Manager, State, WebviewWindow};
 
 use crate::agent::{check_window, open_configured, SETTINGS_LABEL, SETUP_LABEL};
 use crate::brain::Supervisor;
-use crate::voice::ENROLL_WINDOW;
+use crate::voice::{VoiceHub, ENROLL_WINDOW};
 use crate::window::{logical_size, place_clear_of_orb, NEAR_ORB_MARGIN};
 
 /// Logical size of the setup window (also in `tauri.conf.json`).
-pub const SETUP_SIZE: (f64, f64) = (640.0, 560.0);
+pub const SETUP_SIZE: (f64, f64) = (720.0, 640.0);
 /// Settings window: preferred size, then its minimum when the preferred one would touch the orb.
-pub const SETTINGS_SIZES: [(f64, f64); 2] = [(760.0, 580.0), (680.0, 480.0)];
+pub const SETTINGS_SIZES: [(f64, f64); 2] = [(800.0, 620.0), (680.0, 480.0)];
 /// Gap kept between a placed window and the screen edges or the keep-out.
 pub const PLACE_MARGIN: f64 = NEAR_ORB_MARGIN as f64;
 
@@ -22,12 +22,17 @@ pub const COMPLETED_KEY: &str = "setup.completed";
 pub const STEP_KEY: &str = "setup.step";
 /// « Plus tard » on the voice step, kept across a relaunch.
 pub const VOICE_SKIPPED_KEY: &str = "setup.voice_skipped";
+/// Version of the first-launch rule last applied; below `ONBOARDING_REVISION`, an install
+/// marked set up without any voice is shown the onboarding once.
+pub const REVISION_KEY: &str = "setup.revision";
+pub const ONBOARDING_REVISION: u64 = 2;
 const PRESET_KEY: &str = "models.preset";
+const TAPS_ENABLED_KEY: &str = "triggers.taps_enabled";
 /// Reads of the first-launch state per brain ready state, one second apart.
 const READ_ATTEMPTS: u32 = 3;
 
 /// The only settings the setup window writes (`setup_set`); `setup_set_params` checks each value.
-pub const SETUP_KEYS: [&str; 9] = [
+pub const SETUP_KEYS: [&str; 10] = [
     "user.first_name",
     "orb.eyes",
     "orb.rest",
@@ -37,6 +42,7 @@ pub const SETUP_KEYS: [&str; 9] = [
     "ui.theme",
     STEP_KEY,
     VOICE_SKIPPED_KEY,
+    TAPS_ENABLED_KEY,
 ];
 
 /// `setup.completed` as the core last read or wrote it. Unknown until the brain answers:
@@ -70,40 +76,94 @@ pub struct FirstLaunchSync(tokio::sync::Mutex<bool>);
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub enum FirstLaunch {
-    /// `setup.completed` is not `true`: the assistant opens.
+    /// Not set up: the assistant opens (and opens again at each launch until completed).
     OpenSetup,
     /// Install from before the assistant (a preset chosen, neither `setup.completed` nor
-    /// `setup.step`): marked set up.
+    /// `setup.step`) that has a voice: marked set up.
     MarkCompleted,
     Done,
 }
 
 /// The core writes `setup.completed = false` when it opens the assistant, and the assistant saves
 /// `setup.step` from its first screen: an interrupted setup is never taken for an old install.
-pub fn first_launch(completed: &Value, preset: &Value, step: &Value) -> FirstLaunch {
+/// Before `ONBOARDING_REVISION`, an install with neither a voiceprint nor the voice pack
+/// (`voice_ready` false) is not set up, even marked completed: the onboarding opens once for it.
+pub fn first_launch(
+    completed: &Value,
+    preset: &Value,
+    step: &Value,
+    revision: &Value,
+    voice_ready: bool,
+) -> FirstLaunch {
+    let migrated = revision.as_u64() >= Some(ONBOARDING_REVISION);
     match (completed, preset, step) {
-        (Value::Bool(true), _, _) => FirstLaunch::Done,
-        (Value::Null, p, Value::Null) if !p.is_null() => FirstLaunch::MarkCompleted,
+        (Value::Bool(true), _, _) if migrated || voice_ready => FirstLaunch::Done,
+        (Value::Null, p, Value::Null) if !p.is_null() && voice_ready => FirstLaunch::MarkCompleted,
         _ => FirstLaunch::OpenSetup,
     }
 }
 
-/// `first_launch` once all three settings are read; an error leaves the decision for later.
-pub fn first_launch_reads(
-    completed: Result<Value, String>,
-    preset: Result<Value, String>,
-    step: Result<Value, String>,
-) -> Result<FirstLaunch, String> {
-    Ok(first_launch(&completed?, &preset?, &step?))
+/// The settings `first_launch` reads, in its argument order.
+pub struct LaunchSettings {
+    pub completed: Value,
+    pub preset: Value,
+    pub step: Value,
+    pub revision: Value,
+}
+
+impl LaunchSettings {
+    pub fn from_reads(
+        completed: Result<Value, String>,
+        preset: Result<Value, String>,
+        step: Result<Value, String>,
+        revision: Result<Value, String>,
+    ) -> Result<Self, String> {
+        Ok(Self {
+            completed: completed?,
+            preset: preset?,
+            step: step?,
+            revision: revision?,
+        })
+    }
+
+    pub fn decide(&self, voice_ready: bool) -> FirstLaunch {
+        first_launch(
+            &self.completed,
+            &self.preset,
+            &self.step,
+            &self.revision,
+            voice_ready,
+        )
+    }
+
+    /// The decision depends on the voice: only then are the voiceprint and the pack read.
+    pub fn needs_voice(&self) -> bool {
+        self.decide(true) != self.decide(false)
+    }
+
+    pub fn migrated(&self) -> bool {
+        self.revision.as_u64() >= Some(ONBOARDING_REVISION)
+    }
+
+    /// An install marked completed is shown the onboarding again: from its first screen, not
+    /// from the « done » the old assistant saved.
+    pub fn restarts_onboarding(&self, decision: FirstLaunch) -> bool {
+        decision == FirstLaunch::OpenSetup && self.completed == Value::Bool(true)
+    }
 }
 
 pub fn check_setup_window(label: &str) -> Result<(), String> {
     check_window(label, &[SETUP_LABEL])
 }
 
-/// Enrollment runs in its own window; the setup window may run it only until setup is completed.
-pub fn check_enroll_window(label: &str, setup_completed: bool) -> Result<(), String> {
-    if setup_completed {
+/// Enrollment runs in its own window; the setup window may run it until setup is completed, or
+/// while no voiceprint is (or may be) stored: replacing one goes through the voice settings.
+pub fn check_enroll_window(
+    label: &str,
+    setup_completed: bool,
+    voiceprint: bool,
+) -> Result<(), String> {
+    if setup_completed && voiceprint {
         check_window(label, &[ENROLL_WINDOW])
     } else {
         check_window(label, &[ENROLL_WINDOW, SETUP_LABEL])
@@ -111,12 +171,17 @@ pub fn check_enroll_window(label: &str, setup_completed: bool) -> Result<(), Str
 }
 
 /// Steps of the assistant (`SETUP_STEPS` in `setup/flow.ts`).
-const SETUP_STEPS: [&str; 8] = [
+/// Where an onboarding shown again to a completed install starts.
+const FIRST_STEP: &str = "welcome";
+const SETUP_STEPS: [&str; 11] = [
     "welcome",
+    "name",
     "look",
-    "privacy",
+    "states",
     "models",
+    "speech",
     "voice",
+    "triggers",
     "permissions",
     "wake",
     "done",
@@ -152,7 +217,7 @@ fn value_ok(key: &str, v: &Value) -> bool {
         "orb.rest" => one_of(&["breathe", "still"]),
         "ui.accent" => one_of(&["indigo", "brass", "blue", "laterite", "system"]),
         STEP_KEY => one_of(&SETUP_STEPS),
-        VOICE_SKIPPED_KEY => v.is_boolean(),
+        VOICE_SKIPPED_KEY | TAPS_ENABLED_KEY => v.is_boolean(),
         _ => false,
     }
 }
@@ -206,12 +271,43 @@ async fn set(supervisor: &Supervisor, key: &str, value: Value) -> Result<(), Str
         .map_err(|e| e.to_string())
 }
 
-async fn read_first_launch(supervisor: &Supervisor) -> Result<FirstLaunch, String> {
-    first_launch_reads(
+async fn read_launch_settings(supervisor: &Supervisor) -> Result<LaunchSettings, String> {
+    LaunchSettings::from_reads(
         get(supervisor, COMPLETED_KEY).await,
         get(supervisor, PRESET_KEY).await,
         get(supervisor, STEP_KEY).await,
+        get(supervisor, REVISION_KEY).await,
     )
+}
+
+/// A voiceprint is (or may be) stored, or the voice pack is complete. An error (no voice hub
+/// yet, brain call failed) leaves the decision for a later read: nothing is written.
+async fn read_voice_ready(app: &AppHandle, supervisor: &Supervisor) -> Result<bool, String> {
+    // Not started yet: unknown, never taken as ready (the read is retried).
+    let Some(hub) = app.try_state::<VoiceHub>() else {
+        return Err("voice not started".into());
+    };
+    if hub.voiceprint_after_load().await? {
+        return Ok(true);
+    }
+    let pack = supervisor
+        .call("models.voice_pack.status", json!({}))
+        .await
+        .map_err(|e| e.to_string())?;
+    Ok(pack.get("missingBytes").and_then(Value::as_u64) == Some(0))
+}
+
+async fn read_first_launch(
+    app: &AppHandle,
+    supervisor: &Supervisor,
+) -> Result<(FirstLaunch, LaunchSettings), String> {
+    let settings = read_launch_settings(supervisor).await?;
+    let voice_ready = if settings.needs_voice() {
+        read_voice_ready(app, supervisor).await?
+    } else {
+        false
+    };
+    Ok((settings.decide(voice_ready), settings))
 }
 
 /// At every ready state of the brain until it has been applied once: opens the assistant until
@@ -230,15 +326,15 @@ pub async fn sync_on_ready(app: AppHandle) {
     if *applied {
         return;
     }
-    let mut read = read_first_launch(&supervisor).await;
+    let mut read = read_first_launch(&app, &supervisor).await;
     for _ in 1..READ_ATTEMPTS {
         if read.is_ok() {
             break;
         }
         tokio::time::sleep(std::time::Duration::from_secs(1)).await;
-        read = read_first_launch(&supervisor).await;
+        read = read_first_launch(&app, &supervisor).await;
     }
-    let action = match read {
+    let (action, settings) = match read {
         Ok(action) => action,
         Err(e) => {
             log::warn!("setup state unreadable, retried at the next brain ready state: {e}");
@@ -248,23 +344,37 @@ pub async fn sync_on_ready(app: AppHandle) {
     *applied = true;
     app.state::<SetupCompleted>()
         .set(action != FirstLaunch::OpenSetup);
-    match action {
+    // The action's own write succeeded: only then is the once-only voice check recorded.
+    let recorded = match action {
         FirstLaunch::OpenSetup => {
             // From now on « absent » means an install from before the assistant.
-            if let Err(e) = set(&supervisor, COMPLETED_KEY, json!(false)).await {
+            let mut ok = set(&supervisor, COMPLETED_KEY, json!(false)).await;
+            if ok.is_ok() && settings.restarts_onboarding(action) {
+                ok = set(&supervisor, STEP_KEY, json!(FIRST_STEP)).await;
+            }
+            if let Err(e) = &ok {
                 log::warn!("setup start not recorded: {e}");
             }
             match open_setup(&app) {
                 Ok(()) => log::info!("setup assistant opened"),
                 Err(e) => log::warn!("setup window not opened: {e}"),
             }
+            ok.is_ok()
         }
-        FirstLaunch::MarkCompleted => {
-            if let Err(e) = set(&supervisor, COMPLETED_KEY, json!(true)).await {
+        FirstLaunch::MarkCompleted => match set(&supervisor, COMPLETED_KEY, json!(true)).await {
+            Ok(()) => true,
+            Err(e) => {
                 log::warn!("existing install not marked set up: {e}");
+                false
             }
+        },
+        FirstLaunch::Done => true,
+    };
+    // The voice check runs once: an onboarding left with « Plus tard » on the voice never reopens.
+    if recorded && !settings.migrated() {
+        if let Err(e) = set(&supervisor, REVISION_KEY, json!(ONBOARDING_REVISION)).await {
+            log::warn!("first-launch revision not recorded: {e}");
         }
-        FirstLaunch::Done => {}
     }
 }
 
@@ -314,6 +424,9 @@ pub async fn setup_set(
         .call("settings.set", params)
         .await
         .map_err(|e| e.to_string())?;
+    if key == TAPS_ENABLED_KEY {
+        tauri::async_runtime::spawn(crate::taps::sync_app(window.app_handle().clone()));
+    }
     // The theme chosen in setup reaches the orb, bubble, panel and alerts without a restart.
     crate::emit_appearance(&window, &key, &value);
     Ok(())
@@ -377,6 +490,9 @@ pub(crate) fn capability_permissions() -> Vec<String> {
         "voice_pack_download",
         "voice_pack_cancel",
         "voice_status",
+        "voice_list_voices",
+        "voice_set_voice",
+        "voice_say",
         "voice_enroll_start",
         "voice_enroll_finish",
         "voice_enroll_cancel",
@@ -479,7 +595,7 @@ mod tests {
         };
         assert_eq!(
             place_clear_of(far, SETUP_SIZE, screen, PLACE_MARGIN),
-            (400.0, 170.0)
+            (360.0, 130.0)
         );
     }
 
@@ -580,43 +696,127 @@ mod tests {
         assert_eq!(settings["windowEffects"]["effects"], json!(["sidebar"]));
     }
 
-    #[test]
-    fn first_launch_opens_setup_until_completed() {
-        let null = serde_json::Value::Null;
-        let open = FirstLaunch::OpenSetup;
-        assert_eq!(first_launch(&null, &null, &null), open);
-        assert_eq!(
-            first_launch(&json!(false), &json!("economique"), &null),
-            open
-        );
-        assert_eq!(first_launch(&json!("yes"), &null, &null), open);
-        assert_eq!(first_launch(&json!(true), &null, &null), FirstLaunch::Done);
-        assert_eq!(
-            first_launch(&json!(true), &json!("local"), &json!("done")),
-            FirstLaunch::Done
-        );
+    const NONE: Value = Value::Null;
+
+    /// `first_launch` of an install already on the current rule.
+    fn launch(completed: &Value, preset: &Value, step: &Value) -> FirstLaunch {
+        first_launch(completed, preset, step, &json!(ONBOARDING_REVISION), true)
     }
 
     #[test]
-    fn existing_install_marked_completed() {
-        let null = serde_json::Value::Null;
+    fn first_launch_opens_setup_until_completed() {
+        let open = FirstLaunch::OpenSetup;
+        assert_eq!(launch(&NONE, &NONE, &NONE), open);
+        assert_eq!(launch(&json!(false), &json!("economique"), &NONE), open);
+        assert_eq!(launch(&json!("yes"), &NONE, &NONE), open);
+        assert_eq!(launch(&json!(true), &NONE, &NONE), FirstLaunch::Done);
+        assert_eq!(
+            launch(&json!(true), &json!("local"), &json!("done")),
+            FirstLaunch::Done
+        );
+        // A fresh install opens the assistant whatever its voice.
+        for voice in [false, true] {
+            assert_eq!(first_launch(&NONE, &NONE, &NONE, &NONE, voice), open);
+        }
+    }
+
+    #[test]
+    fn existing_install_with_a_voice_marked_completed() {
         let legacy = FirstLaunch::MarkCompleted;
-        assert_eq!(first_launch(&null, &json!("economique"), &null), legacy);
-        assert_eq!(first_launch(&null, &json!("custom"), &null), legacy);
+        for preset in ["economique", "custom"] {
+            assert_eq!(
+                first_launch(&NONE, &json!(preset), &NONE, &NONE, true),
+                legacy
+            );
+            // Without a voiceprint or the voice pack, it is not set up: the onboarding opens.
+            assert_eq!(
+                first_launch(&NONE, &json!(preset), &NONE, &NONE, false),
+                FirstLaunch::OpenSetup
+            );
+        }
+    }
+
+    #[test]
+    fn completed_install_without_voice_gets_the_onboarding_once() {
+        // Marked completed by the old legacy rule, no voiceprint, no voice pack.
+        let old = LaunchSettings {
+            completed: json!(true),
+            preset: json!("economique"),
+            step: NONE,
+            revision: NONE,
+        };
+        assert!(old.needs_voice());
+        assert!(!old.migrated());
+        assert_eq!(old.decide(false), FirstLaunch::OpenSetup);
+        assert_eq!(old.decide(true), FirstLaunch::Done);
+        // Once the rule has run (revision written), « Plus tard » on the voice is respected.
+        let after = LaunchSettings {
+            revision: json!(ONBOARDING_REVISION),
+            ..old
+        };
+        assert!(after.migrated());
+        assert!(!after.needs_voice());
+        assert_eq!(after.decide(false), FirstLaunch::Done);
+        // A fresh install never needs the voice read.
+        let fresh = LaunchSettings {
+            completed: NONE,
+            preset: NONE,
+            step: NONE,
+            revision: NONE,
+        };
+        assert!(!fresh.needs_voice());
+        // An unknown revision is not taken as migrated.
+        for r in [json!("2"), json!(1), json!(-2), json!(null)] {
+            assert_eq!(
+                first_launch(&json!(true), &NONE, &NONE, &r, false),
+                FirstLaunch::OpenSetup,
+                "{r}"
+            );
+        }
+    }
+
+    #[test]
+    fn completed_old_assistant_restarts_from_the_first_screen() {
+        // Finished the old assistant (step « done ») with « Plus tard » on the voice, no pack.
+        let old = LaunchSettings {
+            completed: json!(true),
+            preset: json!("economique"),
+            step: json!("done"),
+            revision: NONE,
+        };
+        let decision = old.decide(false);
+        assert_eq!(decision, FirstLaunch::OpenSetup);
+        assert!(old.restarts_onboarding(decision));
+        assert!(SETUP_STEPS.contains(&FIRST_STEP));
+        assert_eq!(SETUP_STEPS[0], FIRST_STEP);
+        // An interrupted first setup keeps its saved step; a set-up install is not touched.
+        let interrupted = LaunchSettings {
+            completed: json!(false),
+            ..old
+        };
+        assert!(!interrupted.restarts_onboarding(interrupted.decide(false)));
+        let ready = LaunchSettings {
+            completed: json!(true),
+            preset: NONE,
+            step: json!("done"),
+            revision: NONE,
+        };
+        assert!(!ready.restarts_onboarding(ready.decide(true)));
     }
 
     #[test]
     fn interrupted_setup_resumes_after_relaunch() {
         // Preset saved at the models step, relaunch before « Terminer » (Screen Recording).
-        let null = serde_json::Value::Null;
         for step in ["models", "permissions", "done"] {
+            for voice in [false, true] {
+                assert_eq!(
+                    first_launch(&NONE, &json!("economique"), &json!(step), &NONE, voice),
+                    FirstLaunch::OpenSetup,
+                    "{step}"
+                );
+            }
             assert_eq!(
-                first_launch(&null, &json!("economique"), &json!(step)),
-                FirstLaunch::OpenSetup,
-                "{step}"
-            );
-            assert_eq!(
-                first_launch(&json!(false), &json!("economique"), &json!(step)),
+                launch(&json!(false), &json!("economique"), &json!(step)),
                 FirstLaunch::OpenSetup,
                 "{step}"
             );
@@ -625,14 +825,17 @@ mod tests {
 
     #[test]
     fn first_launch_retried_until_the_reads_succeed() {
-        let ok = || Ok(serde_json::Value::Null);
+        let ok = || Ok(Value::Null);
         let err = || Err("brain restarting".to_string());
-        assert!(first_launch_reads(err(), ok(), ok()).is_err());
-        assert!(first_launch_reads(ok(), err(), ok()).is_err());
-        assert!(first_launch_reads(ok(), ok(), err()).is_err());
+        assert!(LaunchSettings::from_reads(err(), ok(), ok(), ok()).is_err());
+        assert!(LaunchSettings::from_reads(ok(), err(), ok(), ok()).is_err());
+        assert!(LaunchSettings::from_reads(ok(), ok(), err(), ok()).is_err());
+        assert!(LaunchSettings::from_reads(ok(), ok(), ok(), err()).is_err());
         assert_eq!(
-            first_launch_reads(ok(), ok(), ok()),
-            Ok(FirstLaunch::OpenSetup)
+            LaunchSettings::from_reads(ok(), ok(), ok(), ok())
+                .unwrap()
+                .decide(false),
+            FirstLaunch::OpenSetup
         );
     }
 
@@ -657,6 +860,10 @@ mod tests {
             "agent.text_shortcut",
             "user.first_name ",
             "setup.voice_skipped ",
+            "setup.revision",
+            "triggers.taps",
+            "triggers.taps_sensitivity",
+            "voice.tts_voice_id",
             "",
         ] {
             assert!(setup_set_params(key, json!(1)).is_err(), "{key}");
@@ -678,13 +885,19 @@ mod tests {
             ("setup.step", json!("look")),
             ("setup.step", json!("permissions")),
             ("setup.voice_skipped", json!(true)),
+            ("setup.step", json!("name")),
+            ("setup.step", json!("states")),
+            ("setup.step", json!("speech")),
+            ("setup.step", json!("triggers")),
+            ("triggers.taps_enabled", json!(true)),
+            ("triggers.taps_enabled", json!(false)),
         ] {
             assert_eq!(
                 setup_set_params(key, good.clone()).unwrap(),
                 json!({ "key": key, "value": good })
             );
         }
-        assert_eq!(SETUP_KEYS.len(), 9);
+        assert_eq!(SETUP_KEYS.len(), 10);
     }
 
     #[test]
@@ -707,6 +920,10 @@ mod tests {
             ("setup.step", json!("done ")),
             ("setup.step", json!(3)),
             ("setup.voice_skipped", json!("true")),
+            ("setup.step", json!("privacy")),
+            ("triggers.taps_enabled", json!("on")),
+            ("triggers.taps_enabled", json!(1)),
+            ("triggers.taps_enabled", Value::Null),
         ] {
             assert!(setup_set_params(key, bad.clone()).is_err(), "{key} {bad}");
         }
@@ -739,13 +956,22 @@ mod tests {
     }
 
     #[test]
-    fn enroll_from_setup_only_before_completion() {
-        assert!(check_enroll_window("setup", false).is_ok());
-        assert!(check_enroll_window("setup", true).is_err());
+    fn enroll_from_setup_before_completion_or_without_a_voiceprint() {
+        for voiceprint in [false, true] {
+            assert!(check_enroll_window("setup", false, voiceprint).is_ok());
+        }
+        // « Revoir l'assistant » enrolls a first voice; replacing one goes through the settings.
+        assert!(check_enroll_window("setup", true, false).is_ok());
+        assert!(check_enroll_window("setup", true, true).is_err());
         for done in [false, true] {
-            assert!(check_enroll_window("enroll", done).is_ok());
-            for label in ["settings", "orb", "bubble", ""] {
-                assert!(check_enroll_window(label, done).is_err(), "{label}");
+            for voiceprint in [false, true] {
+                assert!(check_enroll_window("enroll", done, voiceprint).is_ok());
+                for label in ["settings", "orb", "bubble", ""] {
+                    assert!(
+                        check_enroll_window(label, done, voiceprint).is_err(),
+                        "{label}"
+                    );
+                }
             }
         }
         // Unknown until the brain answers: treated as completed.
