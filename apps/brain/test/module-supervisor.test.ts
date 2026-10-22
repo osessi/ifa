@@ -248,6 +248,18 @@ describe('module supervisor', () => {
       expect(writeGrantRefused(path.join(home, 'Projets', 'app'), home)).toBe(true);
       expect(writeGrantRefused(path.join(home, 'Projets', 'app', 'src'), home)).toBe(true);
       expect(writeGrantRefused(path.join(home, 'Projets', 'notes'), home)).toBe(false);
+      // A repository below the grant, whatever the case of its `.git`.
+      fs.mkdirSync(path.join(home, 'Projets', 'work', 'a', 'b', 'c', '.GIT'), { recursive: true });
+      expect(writeGrantRefused(path.join(home, 'Projets', 'work'), home)).toBe(true);
+      // Under a link and not created yet: judged from where the link points.
+      fs.symlinkSync(path.join(home, 'Projets', 'app'), path.join(home, 'Projets', 'link'));
+      expect(writeGrantRefused(path.join(home, 'Projets', 'link', 'new', 'dir'), home)).toBe(true);
+      // Too deep or too big to scan: refused.
+      fs.mkdirSync(path.join(home, 'Projets', 'deep', '1', '2', '3', '4', '5', '6', '7'), { recursive: true });
+      expect(writeGrantRefused(path.join(home, 'Projets', 'deep'), home)).toBe(true);
+      // node_modules is skipped.
+      fs.mkdirSync(path.join(home, 'Projets', 'web', 'node_modules', 'x', '.git'), { recursive: true });
+      expect(writeGrantRefused(path.join(home, 'Projets', 'web'), home)).toBe(false);
     } finally {
       fs.rmSync(root, { recursive: true, force: true });
     }

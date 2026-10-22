@@ -77,12 +77,51 @@ export function writeGrantRefused(grant: string, home: string): boolean {
   return inGitRepo(grant);
 }
 
-/** A `.git` entry in the grant itself or in any folder above it: its hooks and config run on the owner's git commands. */
-function inGitRepo(grant: string): boolean {
-  for (let d = path.resolve(grant); ; d = path.dirname(d)) {
-    if (fs.existsSync(path.join(d, '.git'))) return true;
-    if (d === '/') return false;
+/** Folders and entries `gitInside` looks at before it gives up (and refuses). */
+const GIT_SCAN_DEPTH = 6;
+const GIT_SCAN_ENTRIES = 5000;
+const hasGitEntry = (dir: string): boolean => {
+  try {
+    return fs.readdirSync(dir).some((n) => n.toLowerCase() === '.git');
+  } catch {
+    return false;
   }
+};
+
+/**
+ * A `.git` entry in the grant, in a folder above it (from the realpath of its nearest existing ancestor), or below it
+ * (bounded scan, `node_modules` skipped; past the bound: treated as found). Its hooks and config run on the owner's
+ * git commands.
+ */
+function inGitRepo(grant: string): boolean {
+  let head = path.resolve(grant);
+  while (!fs.existsSync(head) && head !== '/') head = path.dirname(head);
+  const real = fs.realpathSync.native(head);
+  for (let d = real; ; d = path.dirname(d)) {
+    if (hasGitEntry(d)) return true;
+    if (d === '/') break;
+  }
+  if (head !== path.resolve(grant)) return false; // the grant does not exist yet: nothing below it
+  let seen = 0;
+  const queue: [string, number][] = [[real, 0]];
+  while (queue.length > 0) {
+    const [dir, depth] = queue.shift()!;
+    let entries: fs.Dirent[];
+    try {
+      entries = fs.readdirSync(dir, { withFileTypes: true });
+    } catch {
+      continue;
+    }
+    for (const e of entries) {
+      if (++seen > GIT_SCAN_ENTRIES) return true;
+      if (e.name.toLowerCase() === '.git') return true;
+      if (e.isDirectory() && e.name !== 'node_modules') {
+        if (depth + 1 > GIT_SCAN_DEPTH) return true;
+        queue.push([path.join(dir, e.name), depth + 1]);
+      }
+    }
+  }
+  return false;
 }
 
 /** Whether `child` is `parent` or inside it, compared lower-cased on resolved paths (APFS is case-insensitive). */
@@ -184,6 +223,10 @@ export function seatbeltProfile(p: ProfileInput): string {
   // Files that run code on the owner's next git command or shell `cd`, in any repository under a write grant.
   // Case-insensitive by hand (APFS): no `.git` (hooks, config, info/attributes, or the folder replaced), `.envrc` or `.husky`.
   lines.push('(deny file-write* (regex #"/\\.[gG][iI][tT](/|$)") (regex #"/\\.([eE][nN][vV][rR][cC]|[hH][uU][sS][kK][yY])(/|$)"))');
+  // A bare repository needs HEAD (or packed-refs), objects/ and refs/: none of them under an owner write grant, so
+  // git never discovers one the module made there.
+  const bareGit = '(regex #"/([hH][eE][aA][dD]|[pP][aA][cC][kK][eE][dD]-[rR][eE][fF][sS])$") (regex #"/([oO][bB][jJ][eE][cC][tT][sS]|[rR][eE][fF][sS])(/|$)")';
+  for (const g of writePaths) lines.push(`(deny file-write* (require-all ${subpath(g)} (require-any ${bareGit})))`);
   // Last: the module cannot rewrite, move or replace its own code.
   for (const r of (p.readOnly ?? []).map(checkPath)) lines.push(`(deny file-write* ${subpath(r)})`);
   return lines.join('\n') + '\n';

@@ -149,6 +149,26 @@ describe.skipIf(process.platform !== 'darwin')('sandbox under Seatbelt (macOS)',
     expect(r.out.split('\n')).toEqual(['file ok', 'hook EPERM', 'hook-case EPERM', 'config EPERM', 'attributes EPERM', 'envrc EPERM', 'husky-case EPERM', 'rename EPERM', 'mkdir EPERM']);
   });
 
+  it('bare_git_repo_cannot_be_made_under_a_write_grant', async () => {
+    const dir = path.join(outside, 'bare');
+    fs.mkdirSync(dir, { recursive: true });
+    const j = JSON.stringify;
+    const attempt = (label: string, code: string) => `try { ${code}; console.log(${j(label)}, 'ok') } catch (e) { console.log(${j(label)}, e.code) }`;
+    const script = [
+      `const fs = require('fs');`,
+      attempt('head', `fs.writeFileSync(${j(path.join(dir, 'HEAD'))}, 'ref: refs/heads/main')`),
+      attempt('head-case', `fs.writeFileSync(${j(path.join(dir, 'head'))}, 'x')`),
+      attempt('packed', `fs.writeFileSync(${j(path.join(dir, 'packed-refs'))}, 'x')`),
+      attempt('objects', `fs.mkdirSync(${j(path.join(dir, 'objects'))})`),
+      attempt('refs', `fs.mkdirSync(${j(path.join(dir, 'Refs'))})`),
+      attempt('config', `fs.writeFileSync(${j(path.join(dir, 'config'))}, 'x')`),
+      // The module's own folder is not an owner grant.
+      attempt('own-head', `fs.writeFileSync(${j(path.join(moduleDir, 'HEAD'))}, 'x')`),
+    ].join('\n');
+    const r = await run(script, { writePaths: [outside] });
+    expect(r.out.split('\n')).toEqual(['head EPERM', 'head-case EPERM', 'packed EPERM', 'objects EPERM', 'refs EPERM', 'config ok', 'own-head ok']);
+  });
+
   it('module_own_home_keeps_its_npm_config', async () => {
     const npmrc = path.join(moduleDir, 'home', '.npmrc');
     fs.writeFileSync(npmrc, 'fund=false\n');

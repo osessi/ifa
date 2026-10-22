@@ -1191,7 +1191,7 @@
       "claimNetwork": "Réseau : {value}",
       "claimRead": "Lire : {value}",
       "claimWrite": "Modifier : {value}",
-      "writeWarn": "Ce module pourra modifier : {paths}"
+      "writeWarn": "Ce module pourra modifier : {paths}. Ifa lui interdit d’écrire des fichiers Git (.git, HEAD, objects, refs)."
     },
     "sourcePolicy": {
       "online": "Modèle en ligne autorisé",
