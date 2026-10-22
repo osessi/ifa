@@ -107,6 +107,11 @@ describe('platform paths', () => {
     expect(pathKey('windows', '\\\\?\\UNC\\server\\Share\\a')).toBe('\\\\server\\share\\a');
     expect(pathKey('windows', 'C:\\Users\\x\\.ssh. \\\\id\\')).toBe('c:\\users\\x\\.ssh\\id');
     expect(pathKey('windows', 'C:/')).toBe('c:\\');
+    // Stream suffixes name the file or folder itself (same fixtures as the core's `path_key`).
+    expect(pathKey('windows', 'C:\\Users\\x\\.ssh\\id::$DATA')).toBe('c:\\users\\x\\.ssh\\id');
+    expect(pathKey('windows', 'C:\\Users\\x\\.ssh::$INDEX_ALLOCATION\\id')).toBe('c:\\users\\x\\.ssh\\id');
+    expect(pathKey('windows', 'C:\\Users\\x\\a.txt:name')).toBe('c:\\users\\x\\a.txt');
+    expect(pathKey('windows', '\\\\srv\\share:x\\a')).toBe('\\\\srv\\share\\a');
     expect(pathKey('macos', '/Users/X/A')).toBe('/users/x/a');
     expect(pathKey('linux', '/home/X/A')).toBe('/home/X/A');
   });
@@ -265,6 +270,10 @@ describe('platform apps', () => {
     expect(appIdKey('linux', 'org.gnome.Nautilus.desktop')).toBe('org.gnome.nautilus');
     expect(appIdKey('linux', 'foo_bar')).toBe('foo_bar');
     expect(appIdKey('macos', ' Com.Apple.Mail ')).toBe('com.apple.mail');
+    // Windows mirrors the core's `normalize_app_id`: the exe's file name, an AUMID's package family.
+    expect(appIdKey('windows', 'C:\\Program Files\\KeePass\\KeePass.exe')).toBe('keepass.exe');
+    expect(appIdKey('windows', 'c:/tools/Bitwarden.exe')).toBe('bitwarden.exe');
+    expect(appIdKey('windows', '5319275A.WhatsAppDesktop_cv1g1gvanyjgm!App')).toBe('5319275a.whatsappdesktop_cv1g1gvanyjgm');
     vi.stubEnv('IFA_TEST_OS', 'linux');
     const { decide } = await import('../src/legba/policy.js');
     const spec = { name: 'apps_open', description: '', risk: 'read', input: {}, targets: () => ({ apps: ['Bitwarden'] }) } as never;

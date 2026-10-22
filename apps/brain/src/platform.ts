@@ -58,8 +58,10 @@ export const deniedPathsFor = (os: Os): readonly string[] => DENIED_PATHS[os];
 /**
  * Comparison key of a path (never for opening it), mirror of the core's `path_key` (same fixtures). macOS: lower
  * case. Linux: unchanged. Windows: `\\?\` and `\\?\UNC\` prefixes dropped, `/` read as `\`, repeated separators
- * collapsed, the trailing dots and spaces Windows ignores dropped from each component, lower case; a drive root
- * keeps its separator. 8.3 short names are not expanded here: compare real paths.
+ * collapsed, the trailing dots and spaces Windows ignores dropped from each component, a stream suffix dropped
+ * (`x::$DATA`, `dir::$INDEX_ALLOCATION` and `x:name` all name `x`), lower case; a drive root keeps its separator.
+ * Legba refuses stream spellings before comparing; the key only makes them equal. 8.3 short names are not expanded
+ * here: compare real paths.
  */
 export function pathKey(os: Os, p: string): string {
   if (os === 'linux') return p;
@@ -72,6 +74,8 @@ export function pathKey(os: Os, p: string): string {
   else if (s.startsWith('\\\\')) [unc, rest] = [true, s.slice(2)];
   const parts = rest
     .split('\\')
+    // `:` is only legal as the drive's, in the first component of a drive path: the rest is a stream suffix.
+    .map((c, i) => (i > 0 || unc ? c.split(':')[0]! : c))
     .map((c) => (c === '.' || c === '..' ? c : c.replace(/[. ]+$/, '')))
     .filter((c) => c !== '');
   let key = (unc ? '\\\\' : '') + parts.join('\\');
@@ -128,12 +132,14 @@ export const VOCAB_FR: Record<Os, VocabFr> = {
 };
 
 /**
- * Comparison form of an app id: trimmed, lower case. Linux also drops a directory and `.desktop`, and reads a snap's
- * `<app>_<app>` as `<app>` (`firefox_firefox` → `firefox`), so the lists cover snap installs.
+ * Comparison form of an app id, mirror of the core's `normalize_app_id`: trimmed, lower case. Windows keeps the file
+ * name of an executable path and an AUMID's package family (`…!App` dropped). Linux also drops a directory and
+ * `.desktop`, and reads a snap's `<app>_<app>` as `<app>` (`firefox_firefox` → `firefox`), so the lists cover snaps.
  */
 export function appIdKey(os: Os, id: string): string {
   let k = id.trim().toLowerCase();
-  if (os !== 'linux') return k;
+  if (os === 'macos') return k;
+  if (os === 'windows') return k.split(/[\\/]/).pop()!.split('!')[0]!;
   k = k.slice(k.lastIndexOf('/') + 1).replace(/\.desktop$/, '');
   const snap = /^([^_]+)_\1$/.exec(k);
   return snap ? snap[1]! : k;
