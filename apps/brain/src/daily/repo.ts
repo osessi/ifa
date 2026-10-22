@@ -370,6 +370,11 @@ export function insertNotice(db: Db, n: NoticeRow): void {
     .run(n.id, n.source, n.at, n.importance, cleanText(n.title), cleanOrNull(n.body), cleanOrNull(n.sender), b(n.speechUnsafe), n.routed, n.recapId);
 }
 
+export function getNotice(db: Db, id: string): NoticeRow | null {
+  const r = db.raw.prepare('SELECT * FROM notices WHERE id = ?').get(id) as NoticeDbRow | undefined;
+  return r ? toNotice(r) : null;
+}
+
 export function setNoticeRouted(db: Db, id: string, routed: NoticeRow['routed']): void {
   db.raw.prepare('UPDATE notices SET routed = ? WHERE id = ?').run(routed, id);
 }
@@ -445,8 +450,9 @@ export function getRecap(db: Db, id: string): Recap | null {
   return r ? (JSON.parse(r.json) as Recap) : null;
 }
 
+/** The last full recap: a retry (`until` before its creation, see `runRecap`) only adds to an earlier one. */
 export function lastRecap(db: Db): Recap | null {
-  const r = db.raw.prepare('SELECT json FROM recaps ORDER BY created_at DESC, id DESC LIMIT 1').get() as
+  const r = db.raw.prepare('SELECT json FROM recaps WHERE until >= created_at ORDER BY created_at DESC, id DESC LIMIT 1').get() as
     | { json: string }
     | undefined;
   return r ? (JSON.parse(r.json) as Recap) : null;
@@ -537,7 +543,8 @@ export interface AutomationRow {
   createdAt: number;
   updatedAt: number;
   turnId: string | null;
-  sends: { app: string; recipient: string } | null;
+  /** Display only; `revoked`: its grant was revoked (deleted, then restored): its sends wait for the owner. */
+  sends: { app: string; recipient: string; revoked?: true } | null;
   deletedAt: number | null;
 }
 
@@ -623,12 +630,18 @@ export function countAutomations(db: Db): number {
   return (db.raw.prepare('SELECT COUNT(*) AS n FROM automations WHERE deleted_at IS NULL').get() as { n: number }).n;
 }
 
-export function updateAutomation(db: Db, id: string, patch: { state?: AutomationRow['state']; nextRunAt?: number | null; deletedAt?: number | null }, nowMs: number): boolean {
+export function updateAutomation(
+  db: Db,
+  id: string,
+  patch: { state?: AutomationRow['state']; nextRunAt?: number | null; deletedAt?: number | null; sends?: AutomationRow['sends'] },
+  nowMs: number,
+): boolean {
   const sets: string[] = ['updated_at = ?'];
   const values: unknown[] = [nowMs];
   if (patch.state !== undefined) (sets.push('state = ?'), values.push(patch.state));
   if (patch.nextRunAt !== undefined) (sets.push('next_run_at = ?'), values.push(patch.nextRunAt));
   if (patch.deletedAt !== undefined) (sets.push('deleted_at = ?'), values.push(patch.deletedAt));
+  if (patch.sends !== undefined) (sets.push('sends_json = ?'), values.push(patch.sends === null ? null : JSON.stringify(patch.sends)));
   return db.raw.prepare(`UPDATE automations SET ${sets.join(', ')} WHERE id = ?`).run(...values, id).changes > 0;
 }
 

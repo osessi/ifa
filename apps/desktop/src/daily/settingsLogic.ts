@@ -29,6 +29,7 @@ export const KEYS = {
   dndUntil: 'notify.dnd_until',
   privacy: 'privacy.sources',
   privacyLegacy: 'privacy.local_only_sources',
+  recapScreen: 'tasks.recap_screen',
 } as const;
 export type DailyField = keyof typeof KEYS;
 
@@ -146,19 +147,34 @@ export function noticeRows(raw: unknown): { source: string; channel: NoticeChann
 }
 
 export type CalendarChoice = 'macos' | 'google_web';
-export type RecapNote = 'needs_screen_control' | 'refused' | 'no_home_city' | 'no_calendar';
+export type RecapNote = 'screen_read' | 'screen_off' | 'needs_screen_permission' | 'refused' | 'no_home_city' | 'no_calendar';
+export type ScreenPermissions = Record<'screenRecording' | 'accessibility', 'granted' | 'denied' | 'unsupported'>;
 const RECAP_SOURCES = ['ifa', 'calendar', 'notices', 'weather', 'gmail', 'whatsapp'] as const;
 const SCREEN_SOURCES: readonly string[] = ['gmail', 'whatsapp'];
 
 /** Per-source recap switches (`recap.sources[id] === false` turns one off) and why a source would bring nothing. */
-export function recapRows(s: { recapSources: unknown; calendarSources: CalendarChoice[]; homeCity: string | null; policies: unknown }) {
+export function recapRows(s: {
+  recapSources: unknown;
+  calendarSources: CalendarChoice[];
+  homeCity: string | null;
+  policies: unknown;
+  /** `tasks.recap_screen` and the screen permissions (null: unknown): the screen sources' live state. */
+  recapScreen: 'announce' | 'off';
+  screen: ScreenPermissions | null;
+}) {
   const policies = sourceRows(s.policies);
+  const screenNote: RecapNote =
+    s.recapScreen === 'off'
+      ? 'screen_off'
+      : s.screen?.screenRecording === 'granted' && s.screen.accessibility === 'granted'
+        ? 'screen_read'
+        : 'needs_screen_permission';
   return RECAP_SOURCES.map((id) => {
     const note: RecapNote | null =
       policies.find((p) => p.source === id)?.policy === 'refuse'
         ? 'refused'
         : SCREEN_SOURCES.includes(id)
-          ? 'needs_screen_control'
+          ? screenNote
           : id === 'weather' && !s.homeCity
             ? 'no_home_city'
             : id === 'calendar' && !s.calendarSources.includes('macos')
@@ -179,6 +195,7 @@ export async function loadDaily(invoke: Invoke) {
   const got = await Promise.all(fields.map((f) => invoke<unknown>('settings_get', { key: KEYS[f] }).catch(() => null)));
   const v = Object.fromEntries(fields.map((f, i) => [f, got[i]])) as Record<DailyField, unknown>;
   const calendarStatus = await invoke<CalendarStatus>('calendar_status').catch((): CalendarStatus => 'unsupported');
+  const screen = await readScreenPermissions(invoke);
   const day = str(v.dayStart);
   const channel = str(v.channel);
   return {
@@ -202,8 +219,16 @@ export async function loadDaily(invoke: Invoke) {
     dndUntil: int(v.dndUntil, 0, Number.MAX_SAFE_INTEGER),
     privacy: v.privacy,
     privacyLegacy: v.privacyLegacy,
+    recapScreen: v.recapScreen === 'off' ? ('off' as const) : ('announce' as const),
     calendarStatus,
+    screen,
   };
+}
+
+/** Both screen permissions, never prompting; null when unknown. */
+export async function readScreenPermissions(invoke: Invoke): Promise<ScreenPermissions | null> {
+  const p = await invoke<unknown>('screen_permissions').catch(() => null);
+  return isRecord(p) && typeof p.screenRecording === 'string' && typeof p.accessibility === 'string' ? (p as ScreenPermissions) : null;
 }
 export type DailyValues = Awaited<ReturnType<typeof loadDaily>>;
 

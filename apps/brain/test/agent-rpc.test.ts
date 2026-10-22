@@ -21,6 +21,8 @@ import {
   until,
 } from './fakes/brainRpc.js';
 import { FakeModel, callTools, say, type FakeStep } from './fakes/fakeModel.js';
+import { fakeScreenCore } from './fakes/fakeScreenCore.js';
+import { step } from './fakes/screenHarness.js';
 import { KEY_A, useTempDir } from './helpers.js';
 
 const tmp = useTempDir();
@@ -579,5 +581,65 @@ describe('agent RPC, modèle local remplacé', () => {
     expect(roles[0]!.calls).toBe(1);
     expect(roles[1]!.calls).toBe(1);
     expect(roles[0]!.loads).toBe(0);
+  });
+});
+
+describe('agent RPC, screen reads', () => {
+  it('owner_computer_use_not_stale_after_a_pending_recap_read', async () => {
+    const DESKTOP = { app: { bundleId: 'com.apple.finder', name: 'Finder' }, nodes: [{ label: 'Bureau', role: 'AXGroup' }] };
+    const INBOX = {
+      url: 'https://mail.google.com/mail/u/0/#inbox',
+      title: 'Boîte de réception - Gmail',
+      nodes: [
+        { id: 1, role: 'AXRow', label: '', frame: { x: 0, y: 100, w: 1200, h: 40 } },
+        { id: 2, role: 'AXStaticText', label: 'Koffi', pressable: false, frame: { x: 100, y: 112, w: 150, h: 16 } },
+        { id: 3, role: 'AXStaticText', label: 'Facture', pressable: false, frame: { x: 350, y: 112, w: 150, h: 16 } },
+        { id: 4, role: 'AXStaticText', label: '10:42', pressable: false, frame: { x: 600, y: 112, w: 150, h: 16 } },
+      ],
+    };
+    const screen = fakeScreenCore({
+      screens: { desktop: DESKTOP, opened: INBOX } as never,
+      start: 'desktop',
+      next: (_s, a) => (a.kind === 'open_url' ? 'opened' : undefined),
+    });
+    // Like the core's turn tracker: the newest turn seen in the events is current, older ones are stale.
+    const stale: string[] = [];
+    const current = () => {
+      const seen: string[] = [];
+      for (const e of b.events) if (e.turnId && !seen.includes(e.turnId)) seen.push(e.turnId);
+      return seen.at(-1);
+    };
+    const forward = (method: string) => (p: Record<string, unknown>) => {
+      if (method === 'screen.session.start' && p.turnId !== current()) stale.push(String(p.turnId));
+      return screen.request(method as never, p as never);
+    };
+    let recap: Promise<unknown> | null = null;
+    const general = new FakeModel([
+      () => {
+        // The recap fires while the owner's turn runs.
+        recap = b.ctx.agent!.screenReader.read('gmail', Date.parse('2026-10-20T00:00:00Z'), new AbortController().signal);
+        return callTools({ name: 'computer_use', args: { goal: 'regarder le bureau' } });
+      },
+      say('C’est fait.'),
+    ]);
+    const vision = new FakeModel([step({ kind: 'done', summary: 'fait' })]);
+    const b = brain({
+      cloud: { [DEEPSEEK]: general, 'ollama/qwen-vl': vision },
+      core: Object.fromEntries(
+        ['screen.permissions', 'screen.session.start', 'screen.session.end', 'screen.observe', 'screen.open_url', 'screen.classify', 'screen.act'].map((m) => [m, forward(m)]),
+      ),
+    });
+    const ollamaVision = { provider: 'ollama', model: 'qwen-vl' };
+    await ready(b, { ...ECO, vision: ollamaVision } as typeof ECO);
+    expect((await b.call('settings.set', { key: 'models.custom', value: [{ ...ollamaVision, tools: true, vision: true }] })).result).toEqual({ ok: true });
+    const { turnId } = (await b.call('agent.ask', { text: 'regarde mon bureau', trigger: 'text' })).result;
+    await until(finished(b, turnId), 'fin du tour');
+    expect(ofTurn(b, turnId).map(label)).toContain('tool computer_use ok');
+    // The recap read waited for the owner's turn, then ran in its own turn.
+    await expect(recap!).resolves.toHaveLength(1);
+    const starts = screen.calls.filter((c) => c.method === 'screen.session.start').map((c) => String(c.params.turnId));
+    expect(starts[0]).toBe(turnId);
+    expect(starts[1]).toMatch(/^read-/);
+    expect(stale).toEqual([]);
   });
 });

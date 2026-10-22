@@ -14,6 +14,8 @@ import { CATALOG } from './models/catalog.js';
 import { applyPreset } from './models/roles.js';
 import { usageSummary } from './models/usage.js';
 import { SecretStore } from './secrets/store.js';
+import { isBannerSettingKey, triagedNoticeSink, watchBanners } from './tasks/banners.js';
+import { auditOwnerRevoke } from './tasks/grants.js';
 import { TooManyRemindersError } from './daily/reminders.js';
 import { adoptTimeZone } from './daily/time.js';
 import { entryRule } from './daily/recap/compose.js';
@@ -104,6 +106,11 @@ export function registerHandlers(server: RpcServer, version: string, deps: Handl
     if (!ctx.bus) throw new RpcError(ErrorCode.NotInitialized, 'Brain not initialized');
     return ctx.bus;
   };
+  let banners: ReturnType<typeof watchBanners> | null = null;
+  server.onNotification('notice.banner', (b) => banners?.notice(b));
+  server.onNotification('grants.revoked', ({ automationId }) => {
+    if (ctx.db) auditOwnerRevoke(ctx.db, automationId);
+  });
   const agent = (): AgentService => {
     if (!ctx.agent) throw new RpcError(ErrorCode.NotInitialized, 'Brain not initialized');
     return ctx.agent;
@@ -134,7 +141,10 @@ export function registerHandlers(server: RpcServer, version: string, deps: Handl
     if (ctx.db) {
       if (ctx.db.path === resolve(dbPath) && sameKey(initKeyHex, dbKeyHex)) {
         // A core that (re)connects learns the do-not-disturb state again.
-        setImmediate(() => ctx.daily?.syncDnd());
+        setImmediate(() => {
+          ctx.daily?.syncDnd();
+          ctx.daily?.syncSendGrants();
+        });
         return { ok: true as const };
       }
       throw new RpcError(ErrorCode.Internal, 'Brain already initialized with a different database or key');
@@ -221,7 +231,7 @@ export function registerHandlers(server: RpcServer, version: string, deps: Handl
     ctx.hardware = hardware ?? null;
     ctx.agent = service;
     ctx.daily = dailyService;
-    dailyService.configureRecap({ tools: service.toolDeps, pick: (o) => service.triageModel(o) });
+    dailyService.configureRecap({ tools: service.toolDeps, pick: (o) => service.triageModel(o), screenReader: () => service.screenReader });
     dailyService.configureAutomations(service);
     ctx.memory = service.memory;
     ctx.modules = moduleService;
@@ -244,6 +254,8 @@ export function registerHandlers(server: RpcServer, version: string, deps: Handl
       void service.start().catch(() => {});
       dailyService.start();
     });
+    const noticeSink = triagedNoticeSink({ db: opened, settings: settingsFromDb(opened), pick: (o) => service.triageModel(o), submit: (n) => dailyService.submitNotice(n) });
+    (banners = watchBanners(server, opened, noticeSink)).sync();
     return { ok: true as const };
   });
 
@@ -252,6 +264,7 @@ export function registerHandlers(server: RpcServer, version: string, deps: Handl
     setSetting(db(), key, value);
     ctx.agent?.settingChanged(key);
     ctx.bus?.settingChanged(key);
+    if (isBannerSettingKey(key)) banners?.sync();
     return { ok: true as const };
   });
   server.register('audit.verify', async () => verifyAudit(db()));
@@ -312,8 +325,8 @@ export function registerHandlers(server: RpcServer, version: string, deps: Handl
   });
   server.register('triggers.config', async () => bus().config());
   server.register('triggers.fire', async (params) => bus().fire(params));
-  server.register('agent.confirm', async ({ requestId, approved, approval }) => ({
-    ok: agent().confirm(requestId, approved, approval),
+  server.register('agent.confirm', async ({ requestId, approved, approval, via }) => ({
+    ok: agent().confirm(requestId, approved, approval, via),
   }));
   server.register('agent.cancel', async ({ turnId }) => {
     agent().cancel(turnId);
@@ -413,6 +426,8 @@ export function registerHandlers(server: RpcServer, version: string, deps: Handl
     done.catch((e) => log.warn('recap failed', { error: e instanceof Error ? e.name : 'unknown' }));
     return { id };
   });
+  // Notice card « mute »: that sender of that source only.
+  server.register('notice.mute', async ({ noticeId }) => ({ ok: daily().muteNotice(noticeId) }));
   // Panel button « Ne plus m’en parler »: the same rule as `recap_mute`.
   server.register('recap.feedback', async ({ recapId, entryId, mute }) => {
     const entry = daily().recap(recapId)?.entries.find((e) => e.id === entryId);

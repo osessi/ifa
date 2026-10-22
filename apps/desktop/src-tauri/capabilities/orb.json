@@ -19,6 +19,7 @@
     "allow-settings-open",
     "allow-panel-toggle",
     "allow-daily-badge",
-    "allow-memory-open"
+    "allow-memory-open",
+    "allow-graph-open"
   ]
 }

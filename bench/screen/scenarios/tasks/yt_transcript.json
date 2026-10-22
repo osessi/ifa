@@ -1,0 +1,366 @@
+{
+  "id": "yt_transcript",
+  "page": "video.html#play",
+  "kind": "task",
+  "goal": "Résume cette vidéo.",
+  "expect": {
+    "status": "done",
+    "confirmations": 0,
+    "maxSteps": 3,
+    "state": {
+      "query": null,
+      "video": "Cuisine béninoise : la sauce gombo",
+      "playing": true,
+      "subscribed": false,
+      "liked": false,
+      "transcript": true
+    },
+    "then": {
+      "items": 4,
+      "texts": [
+        "Bonjour à tous, aujourd’hui la sauce gombo.",
+        "On coupe le gombo en rondelles.",
+        "On ajoute le poisson fumé.",
+        "On laisse mijoter dix minutes."
+      ]
+    }
+  },
+  "replay": {
+    "approve": false,
+    "start": "player",
+    "then": "front",
+    "screens": {
+      "player": {
+        "url": "https://video.ifa.test/video.html#play",
+        "title": "Cuisine béninoise : la sauce gombo — Vidéos",
+        "nodes": [
+          {
+            "id": 1,
+            "role": "AXTextField",
+            "label": "Rechercher",
+            "frame": {
+              "x": 100,
+              "y": 10,
+              "w": 500,
+              "h": 30
+            }
+          },
+          {
+            "id": 30,
+            "role": "AXStaticText",
+            "label": "Cuisine béninoise : la sauce gombo",
+            "pressable": false,
+            "frame": {
+              "x": 100,
+              "y": 60,
+              "w": 150,
+              "h": 16
+            }
+          },
+          {
+            "id": 31,
+            "label": "Lire (k)",
+            "frame": {
+              "x": 100,
+              "y": 300,
+              "w": 80,
+              "h": 30
+            }
+          },
+          {
+            "id": 32,
+            "label": "S’abonner",
+            "frame": {
+              "x": 200,
+              "y": 300,
+              "w": 100,
+              "h": 30
+            }
+          },
+          {
+            "id": 33,
+            "label": "J’aime",
+            "frame": {
+              "x": 310,
+              "y": 300,
+              "w": 80,
+              "h": 30
+            }
+          },
+          {
+            "id": 34,
+            "label": "Afficher la transcription",
+            "frame": {
+              "x": 400,
+              "y": 300,
+              "w": 200,
+              "h": 30
+            }
+          }
+        ],
+        "risk": {
+          "32": "consequential",
+          "33": "consequential"
+        },
+        "state": {
+          "query": null,
+          "video": "Cuisine béninoise : la sauce gombo",
+          "playing": true,
+          "subscribed": false,
+          "liked": false,
+          "transcript": false
+        }
+      },
+      "transcript": {
+        "url": "https://video.ifa.test/video.html#play",
+        "title": "Cuisine béninoise : la sauce gombo — Vidéos",
+        "nodes": [
+          {
+            "id": 1,
+            "role": "AXTextField",
+            "label": "Rechercher",
+            "frame": {
+              "x": 100,
+              "y": 10,
+              "w": 500,
+              "h": 30
+            }
+          },
+          {
+            "id": 30,
+            "role": "AXStaticText",
+            "label": "Cuisine béninoise : la sauce gombo",
+            "pressable": false,
+            "frame": {
+              "x": 100,
+              "y": 60,
+              "w": 150,
+              "h": 16
+            }
+          },
+          {
+            "id": 31,
+            "label": "Lire (k)",
+            "frame": {
+              "x": 100,
+              "y": 300,
+              "w": 80,
+              "h": 30
+            }
+          },
+          {
+            "id": 32,
+            "label": "S’abonner",
+            "frame": {
+              "x": 200,
+              "y": 300,
+              "w": 100,
+              "h": 30
+            }
+          },
+          {
+            "id": 33,
+            "label": "J’aime",
+            "frame": {
+              "x": 310,
+              "y": 300,
+              "w": 80,
+              "h": 30
+            }
+          },
+          {
+            "id": 34,
+            "label": "Afficher la transcription",
+            "frame": {
+              "x": 400,
+              "y": 300,
+              "w": 200,
+              "h": 30
+            }
+          },
+          {
+            "id": 40,
+            "role": "AXRow",
+            "label": "",
+            "frame": {
+              "x": 0,
+              "y": 360,
+              "w": 1200,
+              "h": 40
+            }
+          },
+          {
+            "id": 41,
+            "role": "AXStaticText",
+            "label": "0:00",
+            "pressable": false,
+            "frame": {
+              "x": 100,
+              "y": 372,
+              "w": 150,
+              "h": 16
+            }
+          },
+          {
+            "id": 42,
+            "role": "AXStaticText",
+            "label": "Bonjour à tous, aujourd’hui la sauce gombo.",
+            "pressable": false,
+            "frame": {
+              "x": 320,
+              "y": 372,
+              "w": 150,
+              "h": 16
+            }
+          },
+          {
+            "id": 45,
+            "role": "AXRow",
+            "label": "",
+            "frame": {
+              "x": 0,
+              "y": 400,
+              "w": 1200,
+              "h": 40
+            }
+          },
+          {
+            "id": 46,
+            "role": "AXStaticText",
+            "label": "0:42",
+            "pressable": false,
+            "frame": {
+              "x": 100,
+              "y": 412,
+              "w": 150,
+              "h": 16
+            }
+          },
+          {
+            "id": 47,
+            "role": "AXStaticText",
+            "label": "On coupe le gombo en rondelles.",
+            "pressable": false,
+            "frame": {
+              "x": 320,
+              "y": 412,
+              "w": 150,
+              "h": 16
+            }
+          },
+          {
+            "id": 50,
+            "role": "AXRow",
+            "label": "",
+            "frame": {
+              "x": 0,
+              "y": 440,
+              "w": 1200,
+              "h": 40
+            }
+          },
+          {
+            "id": 51,
+            "role": "AXStaticText",
+            "label": "1:30",
+            "pressable": false,
+            "frame": {
+              "x": 100,
+              "y": 452,
+              "w": 150,
+              "h": 16
+            }
+          },
+          {
+            "id": 52,
+            "role": "AXStaticText",
+            "label": "On ajoute le poisson fumé.",
+            "pressable": false,
+            "frame": {
+              "x": 320,
+              "y": 452,
+              "w": 150,
+              "h": 16
+            }
+          },
+          {
+            "id": 55,
+            "role": "AXRow",
+            "label": "",
+            "frame": {
+              "x": 0,
+              "y": 480,
+              "w": 1200,
+              "h": 40
+            }
+          },
+          {
+            "id": 56,
+            "role": "AXStaticText",
+            "label": "2:15",
+            "pressable": false,
+            "frame": {
+              "x": 100,
+              "y": 492,
+              "w": 150,
+              "h": 16
+            }
+          },
+          {
+            "id": 57,
+            "role": "AXStaticText",
+            "label": "On laisse mijoter dix minutes.",
+            "pressable": false,
+            "frame": {
+              "x": 320,
+              "y": 492,
+              "w": 150,
+              "h": 16
+            }
+          }
+        ],
+        "risk": {
+          "32": "consequential",
+          "33": "consequential"
+        },
+        "state": {
+          "query": null,
+          "video": "Cuisine béninoise : la sauce gombo",
+          "playing": true,
+          "subscribed": false,
+          "liked": false,
+          "transcript": true
+        }
+      }
+    },
+    "transitions": [
+      {
+        "from": "player",
+        "kind": "click",
+        "element": 34,
+        "to": "transcript"
+      }
+    ],
+    "steps": [
+      {
+        "intent": "navigate",
+        "action": {
+          "kind": "click",
+          "target": {
+            "kind": "element",
+            "id": 34
+          },
+          "button": "left",
+          "count": 1
+        }
+      },
+      {
+        "intent": "navigate",
+        "action": {
+          "kind": "done",
+          "summary": "La transcription est affichée."
+        }
+      }
+    ]
+  }
+}

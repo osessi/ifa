@@ -8,6 +8,7 @@ import { VoiceSettings } from '../voice/VoiceSettings';
 import { Credentials } from '../screen/Credentials';
 import { DeniedSites, MaxSteps } from '../screen/DeniedSites';
 import { PermissionsPanel } from '../screen/PermissionsPanel';
+import { TaskApps } from '../screen/TaskApps';
 import { MemorySettings } from '../memory/MemorySettings';
 import { ModelSettings } from './ModelSettings';
 import { TriggerSettings } from '../triggers/TriggerSettings';
@@ -171,6 +172,7 @@ export function SettingsView() {
             <PermissionsPanel />
             <DeniedSites />
             <MaxSteps />
+            <TaskApps />
             <Credentials />
           </>
         )}

@@ -158,8 +158,9 @@ export const forgetReportSchema = z.object({
 export type ForgetReport = z.infer<typeof forgetReportSchema>;
 
 // Graph projection rendered by step 8 (Aido-Hwedo).
+export const graphNodeIdSchema = z.string().regex(/^(entity|episode|summary):[A-Za-z0-9-]{1,64}$/);
 export const graphNodeSchema = z.object({
-  id: z.string().regex(/^(entity|episode|summary):[A-Za-z0-9-]{1,64}$/),
+  id: graphNodeIdSchema,
   kind: z.enum(['entity', 'episode', 'summary']),
   subkind: z.union([entityKindSchema, episodeSourceSchema, z.enum(['day', 'week'])]),
   label: z.string().max(120),
@@ -274,9 +275,24 @@ export const memoryGraphParamsSchema = z
     ...range,
     minImportance: unit.optional(),
     limit: z.number().int().min(1).max(50000).optional(),
+    /** Opaque snapshot cursor; its content is the brain's business. */
     cursor: z.string().min(1).max(200).optional(),
+    kinds: z
+      .array(z.enum(['entity', 'episode', 'summary']))
+      .min(1)
+      .max(3)
+      .refine((k) => new Set(k).size === k.length, { message: 'duplicate kind' })
+      .optional(),
+    /** Lookup of these nodes and their incident edges (current state, not a snapshot). */
+    ids: z.array(graphNodeIdSchema).min(1).max(500).optional(),
   })
-  .strict();
+  .strict()
+  .refine(
+    (p) =>
+      p.ids === undefined ||
+      (p.cursor === undefined && p.from === undefined && p.to === undefined && p.minImportance === undefined && p.kinds === undefined),
+    { message: 'ids excludes cursor, from, to, minImportance and kinds' },
+  );
 export type MemoryGraphParams = z.infer<typeof memoryGraphParamsSchema>;
 
 export const mergeCandidateSchema = z.object({

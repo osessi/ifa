@@ -4,15 +4,19 @@
 //! `default_*()`. Aucune fonction de lecture n'affiche d'invite.
 
 mod ax;
+mod banners;
 mod capture;
 mod diff;
 mod geometry;
 mod image;
 mod input;
 mod interrupt;
+mod open;
 mod permissions;
 mod privacy;
+mod recipient;
 mod risk;
+mod send_to;
 mod session;
 mod types;
 mod unsupported;
@@ -28,6 +32,11 @@ pub use ax::{
     build_snapshot, build_snapshot_with_clock, fill_titles_from_ax, is_secure, AxAttrs, AxBudget,
     AxIndex, AxNode, AxRef, AxSnapshot, AxSource, AX_ALT_LABELS_MAX, AX_ANCESTOR_LABELS_MAX,
     AX_LABEL_MAX_CHARS, AX_MAX_JSON_BYTES, AX_TEXT_MAX_CHARS, AX_VALUE_MAX_CHARS,
+};
+pub use banners::{
+    banner_from_texts, banner_has_code, banners_from_window, fold_text, looks_like_code,
+    match_banner, Banner, BannerWatch, BannerWatchRule, BANNER_MAX_GROUP_TEXTS, BANNER_MAX_TEXTS,
+    BANNER_READ_BUDGET_MS, IFA_APP_NAME,
 };
 pub use capture::{
     capture_for_model, front_window, CaptureRequest, CaptureTarget, MaskedCapture, ModelCapture,
@@ -50,29 +59,37 @@ pub use interrupt::{
     ActivityWatch, CancelFlag, InterruptConfig, InterruptDetector, ObservedEvent, ObservedKind,
     WatchGuard,
 };
+pub use open::{is_catalog_start, UrlOpener, CATALOG_START_URLS, MAX_QUERY_BYTES, MAX_URL_BYTES};
 pub use permissions::{PermissionProbe, PermissionRequester};
 pub use privacy::{
-    find_web_areas, host_matches, is_known_browser, privacy_verdict, AppAccess, AxElement,
-    AxUnreadable, NoWebAreaKey, PrivacyRules, PrivacyVerdict, WalkBudget, WebTreeRequests, WebUrl,
-    WindowFingerprint, WindowSource, ALWAYS_DENIED_BUNDLES, ALWAYS_PRIVATE_BROWSER_BUNDLES,
-    DEFAULT_PRIVATE_TITLE_MARKERS, KNOWN_BROWSER_BUNDLES, TABLE_FILTER_WALK_MAX,
+    find_web_areas, host_matches, is_account_host, is_known_browser, privacy_verdict, AppAccess,
+    AxElement, AxUnreadable, NoWebAreaKey, PrivacyRules, PrivacyVerdict, SensitiveAccess,
+    SensitiveRule, WalkBudget, WebTreeRequests, WebUrl, WindowFingerprint, WindowSource,
+    ALWAYS_DENIED_BUNDLES, ALWAYS_PRIVATE_BROWSER_BUNDLES, DEFAULT_PRIVATE_TITLE_MARKERS,
+    KNOWN_BROWSER_BUNDLES, TABLE_FILTER_WALK_MAX,
+};
+pub use recipient::{
+    email_address, fold_identity, grant_text, name_groups, recipient_identity, recipient_key,
+    IDENTITY_MAX_CHARS,
 };
 pub use risk::{
     classify_action, classify_drag, raise, ActionRisk, RiskReason, ScreenAction, Target,
     ADDRESS_BAR_LABELS, CONSEQUENTIAL_WORDS, DROP_WORDS, FINANCIAL_WORDS, HARMLESS_CMD_SHORTCUTS,
     MAX_WAIT_MS,
 };
+pub use send_to::{Recipient, RecipientField, SendRecipients};
 pub use session::{
     ActOutcome, Classification, Observation, ObserveRequest, Protected, ScreenBackends,
-    ScreenControl, ScreenSession, SessionClock, SystemClock,
+    ScreenControl, ScreenSession, SendContext, SessionClock, SystemClock,
 };
 pub use types::{
     AppInfo, DisplayInfo, Permission, PermissionState, PermissionStatus, Point, PrivacyReason,
     Rect, WindowInfo,
 };
 pub use unsupported::{
-    UnsupportedActivityWatch, UnsupportedAx, UnsupportedCapture, UnsupportedDisplays,
-    UnsupportedPermissions, UnsupportedPoster, UnsupportedRequester, UnsupportedWindows,
+    UnsupportedActivityWatch, UnsupportedAx, UnsupportedBannerWatch, UnsupportedCapture,
+    UnsupportedDisplays, UnsupportedOpener, UnsupportedPermissions, UnsupportedPoster,
+    UnsupportedRequester, UnsupportedWindows,
 };
 
 /// Erreurs du contrôle de la machine. Messages rédigés par le cœur, en
@@ -248,6 +265,33 @@ pub fn default_keyboard_layout() -> Result<Box<dyn KeyboardLayout>> {
     }
 }
 
+/// Opens an https address in the owner's default browser (through `NSWorkspace`). No
+/// permission needed, so no prompt.
+pub fn default_url_opener() -> Box<dyn UrlOpener> {
+    #[cfg(target_os = "macos")]
+    {
+        Box::new(macos::open::MacOpener)
+    }
+    #[cfg(not(target_os = "macos"))]
+    {
+        Box::new(UnsupportedOpener)
+    }
+}
+
+/// Observer of the notification banners (Notification Center, through Accessibility). Nothing
+/// runs before `start`; without Accessibility already granted, `start` fails with
+/// `PermissionMissing` and creates nothing (no prompt).
+pub fn default_banner_watch() -> Box<dyn BannerWatch> {
+    #[cfg(target_os = "macos")]
+    {
+        Box::new(macos::banners::MacBannerWatch)
+    }
+    #[cfg(not(target_os = "macos"))]
+    {
+        Box::new(UnsupportedBannerWatch)
+    }
+}
+
 /// Tout le contrôle de la machine du système courant, pour une session
 /// ([`ScreenSession::start`]) : à rappeler pour chaque session. La
 /// disposition du clavier n'est lue qu'au premier raccourci (lecture sur le
@@ -268,6 +312,7 @@ pub fn default_screen() -> ScreenBackends {
                 Ok(Box::new(macos::layout::MacLayout::current()?) as Box<dyn KeyboardLayout>)
             })),
             watch: Arc::new(macos::tap::MacTapWatch),
+            opener: Arc::new(macos::open::MacOpener),
             clock: Arc::new(SystemClock::new()),
         }
     }
@@ -282,6 +327,7 @@ pub fn default_screen() -> ScreenBackends {
             poster: Arc::new(UnsupportedPoster),
             layout: Arc::new(session::LazyLayout::new(|| Err(ScreenError::Unsupported))),
             watch: Arc::new(UnsupportedActivityWatch),
+            opener: Arc::new(UnsupportedOpener),
             clock: Arc::new(SystemClock::new()),
         }
     }

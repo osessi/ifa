@@ -76,3 +76,7 @@
 {"text": "30 minutes avant la réunion d'équipe, ouvre mes notes", "route": "simple", "tool": "automation_create"}
 {"text": "Supprime l'automatisation de Figma", "route": "simple", "tool": "automation_delete", "args": {"match": "Figma"}}
 {"text": "Quelles automatisations se lancent quand quelque chose arrive ?", "route": "simple", "tool": "automation_list", "args": {}}
+{"text":"Montre-moi ma mémoire","route":"simple","tool":"memory_open_graph","args":{}}
+{"text":"Ouvre le graphe de ma mémoire","route":"simple","tool":"memory_open_graph","args":{}}
+{"text":"Montre-moi ce que tu sais sur Awa","route":"simple","tool":"memory_open_graph","args":{"about":"Awa"}}
+{"text":"Montre-moi ce que j'ai fait il y a deux jours","route":"simple","tool":"memory_open_graph","args":{"when":"il y a deux jours"}}

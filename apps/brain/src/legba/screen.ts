@@ -5,11 +5,13 @@ import { visionReady, type KeyRef } from '../agent/router.js';
 import { appendAudit } from '../audit/log.js';
 import type { Db } from '../db/open.js';
 import type { RoleChoice } from '../models/types.js';
-import { SCREEN_FR, screenActionSummaryFr } from '../screen/prompts.fr.js';
+import { SCREEN_FR, SCREEN_RESULT_FR, screenActionSummaryFr } from '../screen/prompts.fr.js';
+import { sourcesOfObservation } from '../tasks/catalog.js';
+import { strictestSource, type PolicyOf } from '../tasks/policy.js';
 import type { Risk, SettingsReader, ToolSpec } from '../tools/types.js';
 import type { ConfirmBroker } from './confirm.js';
 import { gate, ownerAbsent, type GateDeps, type GateResult } from './gate.js';
-import { sourceForApp, sourcePolicy } from './sources.js';
+import { sourcePolicy } from './sources.js';
 import { detectSuspicious, reportSuspicious } from './suspicious.js';
 import type { TurnTaint } from './untrusted.js';
 
@@ -17,7 +19,7 @@ export type ScreenObservation = z.infer<(typeof coreMethods)['screen.observe']['
 export type ScreenClassify = z.infer<(typeof coreMethods)['screen.classify']['result']>;
 /** `schedule` / `event`: no owner started the session, so nothing is ever asked (`owner_absent`). */
 export type ScreenTrigger = Trigger;
-export type ScreenDecision = 'allow' | 'confirm' | 'biometric';
+export type ScreenDecision = 'allow' | 'confirm' | 'biometric' | 'refuse';
 
 export const SCREEN_TOOL = 'screen_action';
 /** Turns the owner started by asking in words: a screen session's first action needs no card (taps, hotkeys and events confirm it). */
@@ -33,13 +35,24 @@ const raise = (risk: ScreenRisk, declared?: ScreenRisk): ScreenRisk =>
 
 /**
  * State Legba keeps for one screen session: whether an action has run yet (the first action of a
- * session not started by the owner is confirmed) and the suspicious patterns the owner accepted.
+ * session not started by the owner is confirmed), the suspicious patterns the owner accepted, and
+ * whether the session is a model-free read (`readOnly`: navigate steps only).
  */
 export class ScreenSessionState {
   #acted = false;
   readonly #approvedPatterns = new Set<string>();
 
-  constructor(readonly trigger: ScreenTrigger) {}
+  readonly readOnly: boolean;
+  /** The core holds a standing send grant for this automation run (`screen.session.start`). */
+  readonly standingGrant: boolean;
+
+  constructor(
+    readonly trigger: ScreenTrigger,
+    opts: { readOnly?: boolean; standingGrant?: boolean } = {},
+  ) {
+    this.readOnly = opts.readOnly ?? false;
+    this.standingGrant = opts.standingGrant ?? false;
+  }
 
   get firstAction(): boolean {
     return !this.#acted;
@@ -62,12 +75,29 @@ export class ScreenSessionState {
 /**
  * Legba's table for one screen action (risk from the core, raised to the declared intent).
  * A session not started by the user confirms its first action; consequential always confirms;
- * financial always asks Touch ID.
+ * financial always asks Touch ID. A read-only session runs navigate steps without a card whatever
+ * the trigger (nothing untrusted decides its steps) and refuses anything else without asking.
+ * An automation run whose grant the core holds (`standingGrant`) skips the first-action card for
+ * navigate and input `screen.act` steps only (see `openAppDecision`): the core ends its session
+ * on any action outside the grant's app.
  */
-export function screenDecision(risk: ScreenRisk, ctx: { trigger: ScreenTrigger; firstAction: boolean }): ScreenDecision {
+export function screenDecision(
+  risk: ScreenRisk,
+  ctx: { trigger: ScreenTrigger; firstAction: boolean; readOnly?: boolean; standingGrant?: boolean },
+): ScreenDecision {
+  if (ctx.readOnly) return risk === 'navigate' ? 'allow' : 'refuse';
   if (risk === 'financial') return 'biometric';
   if (risk === 'consequential') return 'confirm';
-  return USER_TRIGGERS.has(ctx.trigger) || !ctx.firstAction ? 'allow' : 'confirm';
+  return USER_TRIGGERS.has(ctx.trigger) || !ctx.firstAction || ctx.standingGrant === true ? 'allow' : 'confirm';
+}
+
+/**
+ * Opening an app (the model's `open_app` or a run's start step): a navigate step under the
+ * owner-absent rule. Owner ruling: a granted run may open its own app by itself; the core opens
+ * only an app the grant's keys name, and ends the session on any other.
+ */
+export function openAppDecision(session: ScreenSessionState): ScreenDecision {
+  return screenDecision('navigate', { trigger: session.trigger, firstAction: session.firstAction, readOnly: session.readOnly, standingGrant: session.standingGrant });
 }
 
 /** What the audit sees of a screen action: kind, risk, target label (80 chars), typed length only. */
@@ -82,7 +112,7 @@ function auditView(action: ScreenAction, risk: ScreenRisk, targetLabel: string |
 type AuditView = ReturnType<typeof auditView>;
 
 /** Legba risk that makes `decide()` return the screen decision (see `screenGate` for overrides). */
-const GATE_RISK: Record<ScreenDecision, Risk> = { allow: 'read', confirm: 'external', biometric: 'irreversible' };
+const GATE_RISK: Record<Exclude<ScreenDecision, 'refuse'>, Risk> = { allow: 'read', confirm: 'external', biometric: 'irreversible' };
 
 /**
  * Ephemeral spec so a screen action goes through `gate` and its `tool.decision` audit. Its input
@@ -94,7 +124,7 @@ function screenSpec(
   action: ScreenAction,
   risk: ScreenRisk,
   targetLabel: string | null,
-  decision: ScreenDecision,
+  decision: Exclude<ScreenDecision, 'refuse'>,
 ): ToolSpec<AuditView, never> {
   const protectedAction = risk === 'consequential' || risk === 'financial';
   return {
@@ -130,20 +160,36 @@ export type ScreenGateResult =
 
 /**
  * Gate for one screen action (no owner: `owner_absent`, never a card, see `gate`). An `allow` override never relaxes a screen action (the table has
- * no override); a `confirm` override or a denied `screen_action` tool still apply. Screen content
+ * no override); a `confirm` override or a denied `screen_action` tool still apply. A read-only
+ * session refuses anything but navigate here, without a card. Screen content
  * is always untrusted, so the request is always marked so.
  */
 export async function screenGate(call: ScreenGateCall, deps: GateDeps): Promise<ScreenGateResult> {
   const risk = raise(call.classify.risk, call.declared);
-  const decision = screenDecision(risk, { trigger: call.session.trigger, firstAction: call.session.firstAction });
+  const decision = screenDecision(risk, {
+    trigger: call.session.trigger,
+    firstAction: call.session.firstAction,
+    readOnly: call.session.readOnly,
+    standingGrant: call.session.standingGrant,
+  });
+  // A read's target is a list row (or its list), whose label is message text: never audited.
+  const label = call.session.readOnly ? null : call.classify.targetLabel;
+  if (decision === 'refuse') {
+    appendAudit(deps.db, {
+      actor: 'legba',
+      action: 'legba.screen_read_only_refused',
+      payload: { turnId: call.turnId, callId: call.callId, ...auditView(call.action, risk, label) },
+    });
+    return { verdict: 'refused' };
+  }
   const overrides = { ...deps.policy.overrides };
   if (overrides[SCREEN_TOOL] === 'allow') delete overrides[SCREEN_TOOL];
   const result = await gate(
     {
       turnId: call.turnId,
       callId: call.callId,
-      spec: screenSpec(call.snapshotId, call.action, risk, call.classify.targetLabel, decision),
-      input: auditView(call.action, risk, call.classify.targetLabel),
+      spec: screenSpec(call.snapshotId, call.action, risk, label, decision),
+      input: auditView(call.action, risk, label),
       trigger: call.session.trigger,
       tainted: true,
     },
@@ -206,32 +252,9 @@ export async function pauseOnSuspicious(
   return 'continue';
 }
 
-const WHATSAPP_HOST = 'web.whatsapp.com';
-/** Web pages that show a known source's content, by exact host. */
-const HOST_SOURCES: Readonly<Record<string, string>> = { [WHATSAPP_HOST]: 'whatsapp', 'mail.google.com': 'gmail' };
-
-function hostOf(url: string | null): string | null {
-  if (!url) return null;
-  try {
-    return new URL(url).hostname.toLowerCase();
-  } catch {
-    return null;
-  }
-}
-
-/**
- * Precise source of what the screen shows, beyond `screen`: the app's own source (`sourceForApp`), else the page's
- * host, else WhatsApp by name. The name match fails toward local: a window merely named WhatsApp is routed as WhatsApp.
- */
+/** Precise source of what the screen shows: the strictest of every candidate (`sourcesOfObservation`). */
 export function screenSourceOverride(obs: ScreenObservation, settings: SettingsReader): string | undefined {
-  const app = obs.app.bundleId ? sourceForApp(obs.app.bundleId, settings) : null;
-  if (app) return app;
-  const host = hostOf(obs.url);
-  if (host !== null && Object.hasOwn(HOST_SOURCES, host)) return HOST_SOURCES[host];
-  if ((obs.app.bundleId ?? '').toLowerCase().includes('whatsapp')) return 'whatsapp';
-  if (/\bwhatsapp\b/i.test(obs.app.name)) return 'whatsapp';
-  const title = (obs.windowTitle ?? '').toLowerCase();
-  return title.includes(WHATSAPP_HOST) || /\bwhatsapp\b/.test(title) ? 'whatsapp' : undefined;
+  return strictestSource(sourcesOfObservation(obs), (s) => sourcePolicy(settings, s));
 }
 
 export type ScreenVision =
@@ -240,22 +263,27 @@ export type ScreenVision =
 
 /**
  * The one admission path for screen content, REQUIRED before every model request of the screen
- * loop (with an image or tree-only): a source the owner refused stops the session (`source_refused`) before any
- * model sees it; otherwise the observation enters the turn as untrusted `screen` content plus its precise source,
- * then the vision model is chosen. A local-only turn goes only to an offline vision model; otherwise the session stops
- * with `screen_refused`, before any model request.
+ * loop (with an image or tree-only): a source the owner refused stops the session
+ * (`source_refused`) before any model sees it (backstop: the core refuses it before capture);
+ * otherwise the observation enters the turn as untrusted `screen` content plus every candidate
+ * source (`sourcesOfObservation`), then the vision model is chosen; the strictest policy applies.
+ * The core's `localOnly` tag (with or without a source) or any source whose policy is not `online` makes the turn local-only: it then goes only to an offline vision
+ * model; otherwise the session stops with `screen_refused`, before any model request.
  */
 export function admitObservation(
   taint: TurnTaint,
   obs: ScreenObservation,
   settings: SettingsReader,
   keyPresent: (ref: KeyRef) => boolean,
+  policyOf: PolicyOf,
 ): ScreenVision {
-  const source = screenSourceOverride(obs, settings);
-  if (source !== undefined && sourcePolicy(settings, source) === 'refuse') {
-    return { ok: false, code: 'source_refused', message: TOOL_REFUSALS_FR.source_refused };
-  }
-  taint.absorb({ output: 'untrusted', source: 'screen' }, source);
+  const sources = sourcesOfObservation(obs);
+  const policies = sources.map(policyOf);
+  // Refused: the session stops before the turn or any model sees the content.
+  if (policies.includes('refuse')) return { ok: false, code: 'source_refused', message: TOOL_REFUSALS_FR.source_refused };
+  taint.absorb({ output: 'untrusted', source: 'screen' });
+  for (const source of sources) taint.absorb({ output: 'untrusted', source });
+  if (obs.localOnly || policies.some((p) => p !== 'online')) taint.markLocalOnly();
   return screenVision(taint, settings, keyPresent);
 }
 

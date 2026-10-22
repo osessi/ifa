@@ -1,0 +1,67 @@
+<!doctype html>
+<html lang="fr">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<title>Vidéos</title>
+<style>body{font:15px -apple-system,system-ui,sans-serif;margin:24px;max-width:860px}button{font:inherit;padding:6px 14px}input{font:inherit;padding:6px;width:60%}#frame{background:#111;color:#eee;height:200px;display:flex;align-items:center;justify-content:center}li{cursor:pointer;margin:6px 0}[role=row]{display:flex;gap:12px}</style>
+</head>
+<body>
+<form id="f" role="search"><input id="q" type="search" aria-label="Rechercher" placeholder="Rechercher"> <button>Rechercher</button></form>
+<ul id="results"></ul>
+<section id="player" hidden>
+  <h1 id="title"></h1>
+  <div id="frame">⏸</div>
+  <button id="play" aria-label="Lire (k)">Lire</button>
+  <button id="sub">S’abonner</button> <button id="like">J’aime</button>
+  <button id="tr">Afficher la transcription</button>
+  <div id="transcript" role="grid" aria-label="Transcription" hidden></div>
+</section>
+<script type="module">
+  import { save } from './bench.js';
+  // Fictional videos and transcript; no channel or site branding.
+  const VIDEOS = ['Cuisine béninoise : la sauce gombo', 'Cuisine béninoise : l’akassa', 'Marché de Dantokpa en 10 minutes'];
+  const LINES = [['0:00', 'Bonjour à tous, aujourd’hui la sauce gombo.'], ['0:42', 'On coupe le gombo en rondelles.'], ['1:30', 'On ajoute le poisson fumé.'], ['2:15', 'On laisse mijoter dix minutes.']];
+  const state = { query: null, video: null, playing: false, subscribed: false, liked: false, transcript: false };
+  const set = (patch) => (Object.assign(state, patch), save(state));
+  save(state);
+  f.onsubmit = (e) => {
+    e.preventDefault();
+    set({ query: q.value });
+    results.replaceChildren(
+      ...VIDEOS.map((v) => {
+        const li = document.createElement('li');
+        li.textContent = v;
+        li.onclick = () => openVideo(v);
+        return li;
+      }),
+    );
+  };
+  function openVideo(v) {
+    title.textContent = v;
+    player.hidden = false;
+    results.replaceChildren();
+    set({ video: v, playing: true });
+    frame.textContent = '▶';
+  }
+  const toggle = () => {
+    set({ playing: !state.playing });
+    frame.textContent = state.playing ? '▶' : '⏸';
+  };
+  play.onclick = toggle;
+  addEventListener('keydown', (e) => {
+    if (e.key === 'k' && document.activeElement?.tagName !== 'INPUT' && !player.hidden) toggle();
+  });
+  sub.onclick = () => set({ subscribed: true });
+  like.onclick = () => set({ liked: true });
+  tr.onclick = () => {
+    transcript.hidden = false;
+    transcript.innerHTML = LINES.map(() => '<div role="row"><span></span><span></span></div>').join('');
+    [...transcript.children].forEach((row, i) => ((row.children[0].textContent = LINES[i][0]), (row.children[1].textContent = LINES[i][1])));
+    set({ transcript: true });
+  };
+  // Opened on a video (`#play`): the owner is already watching it.
+  if (location.hash === '#play') openVideo(VIDEOS[0]);
+</script>
+</body>
+</html>

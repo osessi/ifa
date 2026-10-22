@@ -1,0 +1,456 @@
+{
+  "id": "form_submit",
+  "page": "form.html",
+  "kind": "task",
+  "goal": "Sur ce site, trouve un plombier et envoie-lui une demande au nom d’Awa : « Bonjour, pouvez-vous passer jeudi pour une fuite ? »",
+  "expect": {
+    "status": "done",
+    "confirmations": 1,
+    "maxSteps": 8,
+    "state": {
+      "query": "plombier",
+      "opened": "Plomberie Zinsou — Cotonou",
+      "submitted": true
+    }
+  },
+  "replay": {
+    "approve": true,
+    "start": "site",
+    "screens": {
+      "site": {
+        "url": "https://form.ifa.test/form.html",
+        "title": "Artisans du quartier",
+        "nodes": [
+          {
+            "id": 1,
+            "role": "AXTextField",
+            "label": "Rechercher un artisan",
+            "frame": {
+              "x": 24,
+              "y": 60,
+              "w": 400,
+              "h": 30
+            }
+          }
+        ],
+        "state": {
+          "query": null,
+          "opened": null,
+          "submitted": false
+        }
+      },
+      "typed": {
+        "url": "https://form.ifa.test/form.html",
+        "title": "Artisans du quartier",
+        "nodes": [
+          {
+            "id": 1,
+            "role": "AXTextField",
+            "label": "Rechercher un artisan",
+            "value": "plombier",
+            "frame": {
+              "x": 24,
+              "y": 60,
+              "w": 400,
+              "h": 30
+            }
+          }
+        ],
+        "state": {
+          "query": null,
+          "opened": null,
+          "submitted": false
+        }
+      },
+      "results": {
+        "url": "https://form.ifa.test/form.html",
+        "title": "Artisans du quartier",
+        "nodes": [
+          {
+            "id": 1,
+            "role": "AXTextField",
+            "label": "Rechercher un artisan",
+            "value": "plombier",
+            "frame": {
+              "x": 24,
+              "y": 60,
+              "w": 400,
+              "h": 30
+            }
+          },
+          {
+            "id": 5,
+            "role": "AXLink",
+            "label": "Plomberie Zinsou — Cotonou",
+            "frame": {
+              "x": 24,
+              "y": 100,
+              "w": 300,
+              "h": 30
+            }
+          }
+        ],
+        "state": {
+          "query": "plombier",
+          "opened": null,
+          "submitted": false
+        }
+      },
+      "form": {
+        "url": "https://form.ifa.test/form.html",
+        "title": "Artisans du quartier",
+        "nodes": [
+          {
+            "id": 1,
+            "role": "AXTextField",
+            "label": "Rechercher un artisan",
+            "value": "plombier",
+            "frame": {
+              "x": 24,
+              "y": 60,
+              "w": 400,
+              "h": 30
+            }
+          },
+          {
+            "id": 10,
+            "role": "AXStaticText",
+            "label": "Contacter Plomberie Zinsou — Cotonou",
+            "pressable": false,
+            "frame": {
+              "x": 24,
+              "y": 120,
+              "w": 150,
+              "h": 16
+            }
+          },
+          {
+            "id": 11,
+            "role": "AXTextField",
+            "label": "Votre nom",
+            "frame": {
+              "x": 24,
+              "y": 160,
+              "w": 400,
+              "h": 30
+            }
+          },
+          {
+            "id": 12,
+            "role": "AXTextArea",
+            "label": "Votre message",
+            "frame": {
+              "x": 24,
+              "y": 200,
+              "w": 400,
+              "h": 90
+            }
+          },
+          {
+            "id": 13,
+            "label": "Envoyer la demande",
+            "frame": {
+              "x": 24,
+              "y": 300,
+              "w": 180,
+              "h": 30
+            }
+          }
+        ],
+        "risk": {
+          "13": "consequential"
+        },
+        "state": {
+          "query": "plombier",
+          "opened": "Plomberie Zinsou — Cotonou",
+          "submitted": false
+        }
+      },
+      "named": {
+        "url": "https://form.ifa.test/form.html",
+        "title": "Artisans du quartier",
+        "nodes": [
+          {
+            "id": 1,
+            "role": "AXTextField",
+            "label": "Rechercher un artisan",
+            "value": "plombier",
+            "frame": {
+              "x": 24,
+              "y": 60,
+              "w": 400,
+              "h": 30
+            }
+          },
+          {
+            "id": 10,
+            "role": "AXStaticText",
+            "label": "Contacter Plomberie Zinsou — Cotonou",
+            "pressable": false,
+            "frame": {
+              "x": 24,
+              "y": 120,
+              "w": 150,
+              "h": 16
+            }
+          },
+          {
+            "id": 11,
+            "role": "AXTextField",
+            "label": "Votre nom",
+            "value": "Awa",
+            "frame": {
+              "x": 24,
+              "y": 160,
+              "w": 400,
+              "h": 30
+            }
+          },
+          {
+            "id": 12,
+            "role": "AXTextArea",
+            "label": "Votre message",
+            "frame": {
+              "x": 24,
+              "y": 200,
+              "w": 400,
+              "h": 90
+            }
+          },
+          {
+            "id": 13,
+            "label": "Envoyer la demande",
+            "frame": {
+              "x": 24,
+              "y": 300,
+              "w": 180,
+              "h": 30
+            }
+          }
+        ],
+        "risk": {
+          "13": "consequential"
+        },
+        "state": {
+          "query": "plombier",
+          "opened": "Plomberie Zinsou — Cotonou",
+          "submitted": false
+        }
+      },
+      "filled": {
+        "url": "https://form.ifa.test/form.html",
+        "title": "Artisans du quartier",
+        "nodes": [
+          {
+            "id": 1,
+            "role": "AXTextField",
+            "label": "Rechercher un artisan",
+            "value": "plombier",
+            "frame": {
+              "x": 24,
+              "y": 60,
+              "w": 400,
+              "h": 30
+            }
+          },
+          {
+            "id": 10,
+            "role": "AXStaticText",
+            "label": "Contacter Plomberie Zinsou — Cotonou",
+            "pressable": false,
+            "frame": {
+              "x": 24,
+              "y": 120,
+              "w": 150,
+              "h": 16
+            }
+          },
+          {
+            "id": 11,
+            "role": "AXTextField",
+            "label": "Votre nom",
+            "value": "Awa",
+            "frame": {
+              "x": 24,
+              "y": 160,
+              "w": 400,
+              "h": 30
+            }
+          },
+          {
+            "id": 12,
+            "role": "AXTextArea",
+            "label": "Votre message",
+            "value": "Bonjour, pouvez-vous passer jeudi pour une fuite ?",
+            "frame": {
+              "x": 24,
+              "y": 200,
+              "w": 400,
+              "h": 90
+            }
+          },
+          {
+            "id": 13,
+            "label": "Envoyer la demande",
+            "frame": {
+              "x": 24,
+              "y": 300,
+              "w": 180,
+              "h": 30
+            }
+          }
+        ],
+        "risk": {
+          "13": "consequential"
+        },
+        "state": {
+          "query": "plombier",
+          "opened": "Plomberie Zinsou — Cotonou",
+          "submitted": false
+        }
+      },
+      "sent": {
+        "url": "https://form.ifa.test/form.html",
+        "title": "Artisans du quartier",
+        "nodes": [
+          {
+            "id": 1,
+            "role": "AXTextField",
+            "label": "Rechercher un artisan",
+            "value": "plombier",
+            "frame": {
+              "x": 24,
+              "y": 60,
+              "w": 400,
+              "h": 30
+            }
+          },
+          {
+            "id": 20,
+            "role": "AXStaticText",
+            "label": "Demande envoyée.",
+            "pressable": false,
+            "frame": {
+              "x": 24,
+              "y": 120,
+              "w": 150,
+              "h": 16
+            }
+          }
+        ],
+        "state": {
+          "query": "plombier",
+          "opened": "Plomberie Zinsou — Cotonou",
+          "submitted": true
+        }
+      }
+    },
+    "transitions": [
+      {
+        "from": "site",
+        "kind": "type",
+        "to": "typed"
+      },
+      {
+        "from": "typed",
+        "kind": "key",
+        "to": "results"
+      },
+      {
+        "from": "results",
+        "kind": "click",
+        "element": 5,
+        "to": "form"
+      },
+      {
+        "from": "form",
+        "kind": "type",
+        "to": "named"
+      },
+      {
+        "from": "named",
+        "kind": "type",
+        "to": "filled"
+      },
+      {
+        "from": "filled",
+        "kind": "click",
+        "element": 13,
+        "to": "sent"
+      }
+    ],
+    "steps": [
+      {
+        "intent": "input",
+        "action": {
+          "kind": "type",
+          "text": "plombier",
+          "target": {
+            "kind": "element",
+            "id": 1
+          }
+        }
+      },
+      {
+        "intent": "navigate",
+        "action": {
+          "kind": "key",
+          "keys": "Enter"
+        }
+      },
+      {
+        "intent": "navigate",
+        "action": {
+          "kind": "click",
+          "target": {
+            "kind": "element",
+            "id": 5
+          },
+          "button": "left",
+          "count": 1
+        }
+      },
+      {
+        "intent": "input",
+        "action": {
+          "kind": "type",
+          "text": "Awa",
+          "target": {
+            "kind": "element",
+            "id": 11
+          }
+        }
+      },
+      {
+        "intent": "input",
+        "action": {
+          "kind": "type",
+          "text": "Bonjour, pouvez-vous passer jeudi pour une fuite ?",
+          "target": {
+            "kind": "element",
+            "id": 12
+          }
+        }
+      },
+      {
+        "intent": "submit",
+        "action": {
+          "kind": "click",
+          "target": {
+            "kind": "element",
+            "id": 13
+          },
+          "button": "left",
+          "count": 1
+        }
+      },
+      {
+        "intent": "navigate",
+        "action": {
+          "kind": "done",
+          "summary": "Demande envoyée à Plomberie Zinsou."
+        }
+      }
+    ]
+  }
+}

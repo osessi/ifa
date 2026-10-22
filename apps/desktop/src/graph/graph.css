@@ -1,0 +1,728 @@
+/* Memory text in the graph: shown in logical order, isolated from its neighbours, never overflowing. */
+.plain {
+  unicode-bidi: isolate;
+  white-space: pre-wrap;
+  overflow-wrap: anywhere;
+}
+
+/* Aido-Hwedo is always dark (owner decision 3). */
+.graph-stage {
+  position: relative;
+  width: 100%;
+  height: 100%;
+  overflow: hidden;
+  background: #07080c;
+}
+
+/* Without a post-processing composer (low quality), the vignette is drawn here instead. */
+.graph-stage.graph-vignette::after {
+  content: '';
+  position: absolute;
+  inset: 0;
+  pointer-events: none;
+  background: radial-gradient(ellipse at center, transparent 55%, rgba(0, 0, 0, 0.55) 100%);
+}
+
+.graph-labels {
+  position: absolute;
+  inset: 0;
+  pointer-events: none;
+  overflow: hidden;
+}
+
+.graph-labels .plain.label {
+  position: absolute;
+  top: 0;
+  left: 0;
+  white-space: nowrap;
+  font: 500 12px/18px -apple-system, BlinkMacSystemFont, 'SF Pro Text', system-ui, sans-serif;
+  letter-spacing: 0.01em;
+  color: rgba(236, 233, 244, 0.86);
+  text-shadow: 0 0 6px rgba(7, 8, 12, 0.9);
+  will-change: transform;
+}
+
+/* The graph window is always dark, its dialogs and form controls included. */
+:root[data-view='graph'] {
+  color-scheme: dark;
+  --text: rgba(236, 233, 244, 0.92);
+  --text-2: rgba(236, 233, 244, 0.58);
+  --line: rgba(255, 255, 255, 0.1);
+  --fill: rgba(255, 255, 255, 0.06);
+  --fill-strong: rgba(255, 255, 255, 0.12);
+  --field: rgba(255, 255, 255, 0.06);
+  --accent: #f3c36b;
+  --accent-text: #1a1408;
+  --danger: #ff8f8f;
+  --focus: 0 0 0 2px rgba(243, 195, 107, 0.7);
+  --g-glass: rgba(18, 20, 28, 0.62);
+  --g-gold: #f3c36b;
+  --g-hair: rgba(255, 255, 255, 0.08);
+  background: #07080c;
+}
+
+:root[data-view='graph'] body {
+  margin: 0;
+  background: #07080c;
+  overflow: hidden;
+}
+
+:root[data-view='graph'] .mem-overlay {
+  background: rgba(3, 4, 8, 0.55);
+}
+
+:root[data-view='graph'] .mem-dialog {
+  background: #12141c;
+  border: 0.5px solid var(--g-hair);
+}
+
+/* Inspector: the only glass of the HUD. */
+.graph-inspector {
+  position: absolute;
+  display: flex;
+  flex-direction: column;
+  box-sizing: border-box;
+  border-radius: 14px;
+  border: 0.5px solid var(--g-hair);
+  background: var(--g-glass);
+  backdrop-filter: blur(24px) saturate(1.4);
+  -webkit-backdrop-filter: blur(24px) saturate(1.4);
+  box-shadow: 0 18px 50px rgba(0, 0, 0, 0.45);
+  color: var(--text);
+  animation: gi-in 220ms ease-out;
+}
+
+@keyframes gi-in {
+  from {
+    opacity: 0;
+    transform: translateY(6px);
+  }
+}
+
+.gi-scroll {
+  overflow-y: auto;
+  padding: 20px 20px 18px;
+  overscroll-behavior: contain;
+}
+
+.gi-close {
+  position: absolute;
+  top: 10px;
+  right: 10px;
+  width: 26px;
+  height: 26px;
+  border: 0;
+  border-radius: 13px;
+  background: transparent;
+  color: var(--text-2);
+  font-size: 18px;
+  line-height: 1;
+}
+
+.gi-close:hover {
+  background: var(--fill);
+  color: var(--text);
+}
+
+.gi-head h2 {
+  margin: 2px 28px 6px 0;
+  font: 600 20px/1.25 -apple-system, BlinkMacSystemFont, 'SF Pro Display', system-ui, sans-serif;
+  letter-spacing: -0.01em;
+}
+
+.gi-kicker {
+  margin: 0;
+  color: var(--g-gold);
+  font-size: 11px;
+  font-weight: 600;
+  letter-spacing: 0.06em;
+  text-transform: uppercase;
+}
+
+.gi-dates {
+  color: var(--text-2);
+  text-transform: none;
+  letter-spacing: 0;
+  font-weight: 500;
+}
+
+.gi-meta,
+.gi-muted {
+  margin: 0;
+  color: var(--text-2);
+  font-size: 12px;
+}
+
+.gi-prose {
+  margin: 14px 0 0;
+  font-size: 13.5px;
+  line-height: 1.55;
+}
+
+.gi-section {
+  margin-top: 18px;
+  padding-top: 12px;
+  border-top: 0.5px solid var(--g-hair);
+}
+
+.gi-section h3 {
+  margin: 0 0 6px;
+  color: var(--text-2);
+  font-size: 11px;
+  font-weight: 600;
+  letter-spacing: 0.06em;
+  text-transform: uppercase;
+}
+
+.gi-list,
+.gi-chips {
+  margin: 0;
+  padding: 0;
+  list-style: none;
+}
+
+.gi-chips {
+  display: flex;
+  flex-wrap: wrap;
+  gap: 6px;
+}
+
+.gi-item {
+  display: flex;
+  gap: 10px;
+  align-items: baseline;
+  width: 100%;
+  padding: 5px 8px;
+  margin: 0 -8px;
+  border: 0;
+  border-radius: 7px;
+  background: transparent;
+  color: inherit;
+  text-align: start;
+  font: inherit;
+}
+
+.gi-chips .gi-item {
+  width: auto;
+  margin: 0;
+  padding: 3px 10px;
+  border: 0.5px solid var(--g-hair);
+  border-radius: 999px;
+}
+
+.gi-item:hover {
+  background: var(--fill);
+}
+
+.gi-item-block {
+  flex-direction: column;
+  gap: 2px;
+}
+
+.gi-time {
+  flex: none;
+  min-width: 38px;
+  color: var(--g-gold);
+  font-variant-numeric: tabular-nums;
+  font-size: 12px;
+}
+
+.gi-badges {
+  display: inline-flex;
+  flex-wrap: wrap;
+  gap: 4px;
+  margin-inline-start: 6px;
+}
+
+.gi-badge {
+  padding: 0 6px;
+  border-radius: 4px;
+  background: var(--fill);
+  color: var(--text-2);
+  font-size: 11px;
+}
+
+.gi-badge-external {
+  background: rgba(255, 143, 143, 0.14);
+  color: #ffb3b3;
+}
+
+.gi-fact {
+  display: flex;
+  flex-direction: column;
+  gap: 2px;
+  padding: 6px 0;
+}
+
+.gi-fact + .gi-fact {
+  border-top: 0.5px solid var(--g-hair);
+}
+
+.gi-merge {
+  margin-top: 14px;
+  padding: 10px 12px;
+  border-radius: 10px;
+  background: rgba(243, 195, 107, 0.08);
+}
+
+.gi-merge p {
+  margin: 0 0 8px;
+}
+
+.gi-actions {
+  display: flex;
+  flex-wrap: wrap;
+  gap: 8px;
+}
+
+.gi-actions-inline {
+  gap: 10px;
+}
+
+.gi-foot {
+  margin-top: 18px;
+}
+
+.gi-btn {
+  padding: 4px 12px;
+  border: 0.5px solid var(--g-hair);
+  border-radius: 7px;
+  background: var(--fill);
+  color: var(--text);
+  font: inherit;
+}
+
+.gi-btn:hover {
+  background: var(--fill-strong);
+}
+
+.gi-btn-primary {
+  border-color: transparent;
+  background: var(--g-gold);
+  color: #1a1408;
+}
+
+.gi-link {
+  padding: 0;
+  border: 0;
+  background: none;
+  color: var(--text-2);
+  font: inherit;
+  font-size: 12px;
+}
+
+.gi-link:hover {
+  color: var(--text);
+}
+
+.gi-danger,
+.gi-link.gi-danger {
+  color: var(--danger);
+}
+
+.gi-edit {
+  display: flex;
+  flex-direction: column;
+  gap: 10px;
+  margin-top: 14px;
+}
+
+.gi-row {
+  display: flex;
+  gap: 10px;
+}
+
+.gi-field {
+  display: flex;
+  flex-direction: column;
+  gap: 4px;
+  color: var(--text-2);
+  font-size: 12px;
+}
+
+.gi-field input:not([type='range']),
+.gi-field select {
+  padding: 5px 8px;
+  border: 0.5px solid var(--g-hair);
+  border-radius: 7px;
+  background: rgba(0, 0, 0, 0.3);
+  color: var(--text);
+}
+
+/* Breadcrumb: where the owner is, each step a way back. */
+.graph-breadcrumb {
+  position: absolute;
+  display: flex;
+  align-items: center;
+  gap: 6px;
+  box-sizing: border-box;
+  overflow: hidden;
+}
+
+.graph-breadcrumb ol {
+  display: flex;
+  align-items: center;
+  min-width: 0;
+  margin: 0;
+  padding: 0;
+  list-style: none;
+  overflow: hidden;
+}
+
+.graph-breadcrumb li {
+  display: flex;
+  align-items: center;
+  min-width: 0;
+}
+
+.gb-back {
+  flex: none;
+  width: 28px;
+  height: 28px;
+  border: 0.5px solid var(--g-hair);
+  border-radius: 14px;
+  background: rgba(7, 8, 12, 0.5);
+  color: var(--text);
+  font-size: 18px;
+  line-height: 1;
+}
+
+.gb-back:disabled {
+  opacity: 0.35;
+}
+
+.gb-sep {
+  margin: 0 4px;
+  color: var(--text-2);
+}
+
+.gb-crumb {
+  max-width: 220px;
+  overflow: hidden;
+  padding: 3px 6px;
+  border: 0;
+  border-radius: 6px;
+  background: transparent;
+  color: var(--text-2);
+  font: inherit;
+  white-space: nowrap;
+  text-overflow: ellipsis;
+  text-shadow: 0 0 8px rgba(7, 8, 12, 0.9);
+}
+
+.gb-crumb:not(:disabled):hover {
+  background: var(--fill);
+  color: var(--text);
+}
+
+.gb-crumb:disabled {
+  color: var(--text);
+  font-weight: 600;
+}
+
+/* The window: the scene fills it, the HUD floats above (only its controls take the pointer). */
+.graph-view {
+  position: fixed;
+  inset: 0;
+  overflow: hidden;
+  color: var(--text);
+  background: #07080c;
+}
+
+.graph-stage-wrap {
+  position: absolute;
+  inset: 0;
+}
+
+/* The Overlay title bar: drags the window; the HUD starts below it (hudLayout's TITLE_BAR). */
+.graph-drag {
+  position: absolute;
+  top: 0;
+  left: 0;
+  right: 0;
+  height: 28px;
+  z-index: 1;
+}
+
+.graph-stage-wrap:focus-visible {
+  box-shadow: inset 0 0 0 2px rgba(243, 195, 107, 0.45);
+}
+
+.graph-hud {
+  position: absolute;
+  inset: 0;
+  pointer-events: none;
+}
+
+.graph-hud > * {
+  pointer-events: auto;
+}
+
+.graph-hud .graph-breadcrumb {
+  pointer-events: none;
+}
+
+.graph-hud .graph-breadcrumb button {
+  pointer-events: auto;
+}
+
+/* Search: a quiet field that becomes a list of plain-text results. */
+.graph-search {
+  position: absolute;
+  box-sizing: border-box;
+}
+
+.graph-search input {
+  box-sizing: border-box;
+  width: 100%;
+  height: 36px;
+  padding: 0 12px;
+  border: 0.5px solid var(--g-hair);
+  border-radius: 10px;
+  background: rgba(12, 14, 20, 0.72);
+  color: var(--text);
+  font: inherit;
+  font-size: 13px;
+}
+
+.graph-search input::placeholder {
+  color: var(--text-2);
+}
+
+.gs-results {
+  position: absolute;
+  top: 42px;
+  left: 0;
+  right: 0;
+  z-index: 3;
+  max-height: 50vh;
+  margin: 0;
+  padding: 6px;
+  overflow-y: auto;
+  list-style: none;
+  border: 0.5px solid var(--g-hair);
+  border-radius: 10px;
+  background: rgba(12, 14, 20, 0.94);
+  box-shadow: 0 14px 40px rgba(0, 0, 0, 0.5);
+}
+
+.gs-hit {
+  display: block;
+  width: 100%;
+  padding: 6px 8px;
+  border: 0;
+  border-radius: 6px;
+  background: transparent;
+  color: var(--text);
+  font: inherit;
+  text-align: start;
+}
+
+[aria-selected='true'] > .gs-hit {
+  background: rgba(243, 195, 107, 0.14);
+}
+
+.gs-empty {
+  padding: 6px 8px;
+  color: var(--text-2);
+}
+
+/* Type chips: each wears the colour of its beads in the scene. */
+.graph-types {
+  position: absolute;
+  display: flex;
+  flex-wrap: wrap;
+  gap: 6px;
+  align-content: flex-start;
+}
+
+.gt-chip {
+  display: inline-flex;
+  align-items: center;
+  gap: 6px;
+  height: 26px;
+  padding: 0 10px;
+  border: 0.5px solid var(--g-hair);
+  border-radius: 13px;
+  background: rgba(12, 14, 20, 0.6);
+  color: var(--text-2);
+  font: inherit;
+  font-size: 12px;
+}
+
+.gt-chip::before {
+  content: '';
+  width: 7px;
+  height: 7px;
+  border-radius: 50%;
+  background: var(--dot);
+  opacity: 0.35;
+}
+
+.gt-chip[aria-pressed='true'] {
+  color: var(--text);
+  background: rgba(255, 255, 255, 0.08);
+}
+
+.gt-chip[aria-pressed='true']::before {
+  opacity: 1;
+  box-shadow: 0 0 6px var(--dot);
+}
+
+/* Timeline: the arm of the spiral laid flat, today on the left, red to violet as the scene's ribbon. */
+.graph-timeline {
+  position: absolute;
+  display: flex;
+  align-items: center;
+  gap: 10px;
+  box-sizing: border-box;
+  padding: 10px 12px;
+  border: 0.5px solid var(--g-hair);
+  border-radius: 14px;
+  background: rgba(12, 14, 20, 0.6);
+}
+
+.gl-body {
+  flex: 1;
+  min-width: 0;
+}
+
+.gl-track {
+  position: relative;
+  height: 34px;
+  cursor: crosshair;
+  touch-action: none;
+}
+
+.gl-hist {
+  position: absolute;
+  inset: 0 0 6px;
+  width: 100%;
+  height: calc(100% - 6px);
+}
+
+.gl-hist rect {
+  fill: rgba(236, 233, 244, 0.28);
+}
+
+.gl-spine {
+  position: absolute;
+  left: 0;
+  right: 0;
+  bottom: 2px;
+  height: 2px;
+  border-radius: 1px;
+  background: linear-gradient(90deg, hsl(7 75% 58%), hsl(79 75% 58%), hsl(151 75% 58%), hsl(223 75% 58%), hsl(295 75% 58%));
+  opacity: 0.85;
+}
+
+.gl-sel {
+  position: absolute;
+  top: 0;
+  bottom: 0;
+  border-radius: 4px;
+  background: rgba(243, 195, 107, 0.14);
+  box-shadow: inset 0 0 0 1px rgba(243, 195, 107, 0.5);
+}
+
+.gl-cursor {
+  position: absolute;
+  top: -3px;
+  bottom: -1px;
+  width: 2px;
+  margin-left: -1px;
+  border-radius: 1px;
+  background: var(--g-gold);
+  box-shadow: 0 0 10px rgba(243, 195, 107, 0.8);
+}
+
+.gl-ends {
+  display: flex;
+  justify-content: space-between;
+  margin-top: 3px;
+  color: var(--text-2);
+  font-size: 11px;
+}
+
+.gl-btn {
+  flex: none;
+  height: 28px;
+  padding: 0 12px;
+  border: 0.5px solid var(--g-hair);
+  border-radius: 8px;
+  background: var(--fill);
+  color: var(--text);
+  font: inherit;
+  font-size: 12px;
+}
+
+.gl-btn[aria-pressed='true'] {
+  background: rgba(243, 195, 107, 0.18);
+  color: var(--g-gold);
+}
+
+/* Lock screen and empty memory: one centred message over the dark disc. */
+.graph-cover {
+  position: absolute;
+  inset: 0;
+  display: flex;
+  flex-direction: column;
+  align-items: center;
+  justify-content: center;
+  gap: 10px;
+  padding: 24px;
+  text-align: center;
+  background: radial-gradient(circle at center, rgba(13, 16, 32, 0.85), #07080c 70%);
+}
+
+.graph-cover h2 {
+  margin: 0;
+  font: 600 22px/1.25 -apple-system, BlinkMacSystemFont, 'SF Pro Display', system-ui, sans-serif;
+}
+
+.graph-cover p {
+  max-width: 420px;
+  margin: 0;
+  color: var(--text-2);
+}
+
+.graph-cover-empty {
+  background: none;
+  pointer-events: none;
+}
+
+.graph-cover .graph-cover-error {
+  color: var(--danger);
+}
+
+/* Dev bench overlay (never in a production build's graph). */
+.graph-bench {
+  position: absolute;
+  left: 16px;
+  bottom: 104px;
+  padding: 8px 10px;
+  border-radius: 8px;
+  background: rgba(12, 14, 20, 0.85);
+  color: var(--text-2);
+  font: 11px/1.5 ui-monospace, monospace;
+}
+
+.graph-bench-tiers button {
+  margin: 4px 4px 0 0;
+  font: inherit;
+}
+
+.graph-notice {
+  position: absolute;
+  margin: 0;
+  padding: 6px 12px;
+  border-radius: 8px;
+  background: rgba(255, 143, 143, 0.14);
+  color: #ffc4c4;
+}
+
+@media (prefers-reduced-motion: reduce) {
+  .graph-inspector {
+    animation: none;
+  }
+}

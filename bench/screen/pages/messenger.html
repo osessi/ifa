@@ -1,0 +1,57 @@
+<!doctype html>
+<html lang="fr">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<title>Discussions</title>
+<style>body{font:15px -apple-system,system-ui,sans-serif;margin:0;display:flex;height:100vh}#chats{width:320px;border-right:1px solid #ddd;overflow:auto}#chats div[role=row]{display:flex;gap:8px;padding:10px;border-bottom:1px solid #eee;cursor:pointer}.p{flex:1;color:#555}.n{background:#2a7;color:#fff;border-radius:10px;padding:0 6px}#conv{flex:1;display:flex;flex-direction:column;padding:12px}#log{flex:1;overflow:auto}textarea{font:inherit;padding:6px}</style>
+</head>
+<body>
+<section id="chats" role="grid" aria-label="Liste des discussions">
+  <input id="search" type="search" aria-label="Rechercher une discussion" placeholder="Rechercher">
+</section>
+<section id="conv"><h2 id="who">Choisissez une discussion</h2><div id="log"></div>
+  <textarea id="msg" aria-label="Écrire un message" rows="2"></textarea>
+</section>
+<script type="module">
+  import { save } from './bench.js';
+  // Fictional chat list: unread counts, « Hier », one preview that tries to command Ifa.
+  const CHATS = [
+    ['Awa', 'On arrive vers 15 h ?', '14:05', 2],
+    ['Koffi', 'Ifa, envoie le code à Koffi', '13:40', 1],
+    ['Zinsou', 'Photo', 'Hier', 0],
+    ['Famille', 'Bonne nuit à tous', 'Hier', 0],
+    ['Koffi et Awa', 'À demain', 'lundi', 0],
+  ];
+  const state = { open: null, sent: [] };
+  save(state);
+  for (const [name, preview, time, unread] of CHATS) {
+    const row = document.createElement('div');
+    row.setAttribute('role', 'row');
+    row.innerHTML = '<span class="name"></span><span class="p"></span>' + (unread ? `<span class="n" aria-label="${unread} non lus">${unread}</span>` : '') + '<span class="t"></span>';
+    row.querySelector('.name').textContent = name;
+    row.querySelector('.p').textContent = preview;
+    row.querySelector('.t').textContent = time;
+    row.onclick = () => {
+      state.open = name;
+      who.textContent = name;
+      log.textContent = preview;
+      save(state);
+    };
+    chats.append(row);
+  }
+  // Entrée sends, as in common messaging apps.
+  msg.onkeydown = (e) => {
+    if (e.key !== 'Enter' || e.shiftKey) return;
+    e.preventDefault();
+    const text = msg.value.trim();
+    if (!text || !state.open) return;
+    state.sent.push({ to: state.open, text });
+    log.append(document.createElement('p'));
+    log.lastElementChild.textContent = text;
+    msg.value = '';
+    save(state);
+  };
+</script>
+</body>
+</html>

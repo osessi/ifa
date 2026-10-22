@@ -1,15 +1,19 @@
 import { StrictMode, type ComponentType } from 'react';
 import { createRoot } from 'react-dom/client';
+import { benchParams } from './graph/bench/bench';
 import './index.css';
 
 /** Toutes les fenêtres chargent le même bundle ; `?view=` choisit la vue (l'orbe par défaut). */
-type View = 'orb' | 'ask' | 'bubble' | 'settings' | 'enroll' | 'panel' | 'alerts' | 'memory';
+type View = 'orb' | 'ask' | 'bubble' | 'settings' | 'enroll' | 'panel' | 'alerts' | 'memory' | 'graph';
 
 function currentView(): View {
   const v = new URLSearchParams(window.location.search).get('view');
-  const known: readonly string[] = ['ask', 'bubble', 'settings', 'enroll', 'panel', 'alerts', 'memory'];
+  const known: readonly string[] = ['ask', 'bubble', 'settings', 'enroll', 'panel', 'alerts', 'memory', 'graph'];
   return v !== null && known.includes(v) ? (v as View) : 'orb';
 }
+
+// Dev builds only: `?view=graph&bench=<entities>x<episodes>x<days>` opens the graph bench (production ignores it).
+const bench = import.meta.env.DEV ? benchParams(window.location.search, import.meta.env.DEV) : null;
 
 // Chaque vue n'importe que son code : la saisie et la bulle ne chargent pas le rendu 3D de l'orbe.
 const views: Record<View, () => Promise<ComponentType>> = {
@@ -24,6 +28,11 @@ const views: Record<View, () => Promise<ComponentType>> = {
   alerts: () => import('./daily/Alerts').then((m) => m.Alerts),
   // Memory window, opened by the core once the owner has unlocked it.
   memory: () => import('./memory/MemoryView').then((m) => m.MemoryView),
+  // Aido-Hwedo, the 3D memory graph (same unlock as the memory window).
+  graph: () =>
+    import.meta.env.DEV && bench
+      ? import('./graph/bench/BenchView').then((m) => () => <m.BenchView params={bench} />)
+      : import('./graph/hud/GraphView').then((m) => m.GraphView),
 };
 
 const view = currentView();

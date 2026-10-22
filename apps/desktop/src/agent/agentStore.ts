@@ -20,6 +20,20 @@ export interface ConfirmCard {
   untrusted: boolean;
   /** Échéance, en millisecondes depuis l'époque Unix. */
   expiresAt: number;
+  /** Send card, written by the core: each part shown in its own element, as plain text. */
+  place?: { app: string; title: string | null };
+  typed?: {
+    /** Live value of the field that will be sent; `null`: not verifiable. */
+    message?: { text: string; chars: number; complete: boolean } | null;
+    items: { kind: 'typed' | 'pending'; text: string; chars: number; complete: boolean }[];
+    omitted: number;
+    unlogged?: boolean;
+  };
+  /** Who receives the send (`null`: not verifiable), and the mail's subject. */
+  recipients?: { field: 'to' | 'cc' | 'bcc' | 'chat'; text: string }[] | null;
+  subject?: string | null;
+  /** Written by the core: the owner may answer « Ifa, oui » / « Ifa, non » out loud. */
+  voice?: boolean;
 }
 
 export interface UndoOffer {
@@ -219,6 +233,11 @@ export function reduceAgent(state: AgentUiState, input: AgentInput): AgentUiStat
           risk: ev.risk,
           untrusted: ev.untrusted,
           expiresAt: ev.expiresAt,
+          ...(ev.place ? { place: ev.place } : {}),
+          ...(ev.typed ? { typed: ev.typed } : {}),
+          ...(ev.recipients !== undefined ? { recipients: ev.recipients } : {}),
+          ...(ev.subject != null ? { subject: ev.subject } : {}),
+          ...(ev.voice === true ? { voice: true } : {}),
         },
         screen: reduceScreen(s.screen, ev),
       };
@@ -259,6 +278,8 @@ export function reduceAgent(state: AgentUiState, input: AgentInput): AgentUiStat
     case 'confirm_preview':
     case 'fill_request':
     case 'fill_closed':
+    case 'grant_request':
+    case 'grant_closed':
     case 'screen_input':
       return { ...s, screen: reduceScreen(s.screen, ev) };
   }
@@ -284,6 +305,7 @@ export function bubbleVisible(s: AgentUiState): boolean {
     s.confirmLost ||
     s.screen.session !== 'off' ||
     s.screen.fill !== null ||
+    s.screen.grant !== null ||
     // Les données quittent la machine : l'utilisateur le voit dès le routage.
     (s.route?.online === true && !s.answerHidden)
   );

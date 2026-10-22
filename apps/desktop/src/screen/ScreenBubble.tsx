@@ -2,7 +2,7 @@ import { useEffect, useState, type FormEvent } from 'react';
 import { invoke } from '@tauri-apps/api/core';
 import fr from '../i18n/fr.json';
 import { fmt } from '../i18n/format';
-import { SYNTHETIC_TAIL_MS, fillReply, type FillRequest, type ScreenUiState } from './screenStore';
+import { SYNTHETIC_TAIL_MS, fillReply, type FillRequest, type GrantRequest, type ScreenUiState } from './screenStore';
 
 /** True while the core posts synthetic input, and `SYNTHETIC_TAIL_MS` after. */
 export function useInputBusy(input: boolean): boolean {
@@ -68,6 +68,44 @@ function FillBox({ fill, inputBusy }: { fill: FillRequest; inputBusy: boolean })
   );
 }
 
+/**
+ * Standing send grant card: the core's own text and one button; the click goes to the core,
+ * which then asks Touch ID. Never answered by voice. A click the core refuses (too soon, during
+ * synthetic input) keeps the card.
+ */
+export function GrantBox({ grant, inputBusy }: { grant: GrantRequest; inputBusy: boolean }) {
+  const [busy, setBusy] = useState(false);
+  const [refused, setRefused] = useState(false);
+  const answer = async (approved: boolean) => {
+    setBusy(true);
+    const reply = await invoke<boolean>('send_grant_answer', { requestId: grant.requestId, approved }).then(
+      (ok) => fillReply({ ok }),
+      (error: unknown) => fillReply({ error }),
+    );
+    setRefused(reply === 'input_busy');
+    setBusy(false);
+  };
+  const t = fr.bubble.screen.grant;
+  return (
+    <div className="confirm" role="group" aria-labelledby={`grant-${grant.requestId}`}>
+      <header className="confirm-head">
+        <strong id={`grant-${grant.requestId}`}>{t.title}</strong>
+      </header>
+      <p className="confirm-summary">{grant.text}</p>
+      <p className="hint">{t.hint}</p>
+      {refused && <p className="note-error">{t.inputBusy}</p>}
+      <div className="actions">
+        <button type="button" className="btn" disabled={busy} onClick={() => void answer(false)}>
+          {t.refuse}
+        </button>
+        <button type="button" className="btn btn-primary" disabled={busy || inputBusy} onClick={() => void answer(true)}>
+          {t.allow}
+        </button>
+      </div>
+    </div>
+  );
+}
+
 /** Screen session in the bubble: « Ifa contrôle l'écran », Stop, current step, code request. */
 export function ScreenBubble({ screen, inputBusy }: { screen: ScreenUiState; inputBusy: boolean }) {
   return (
@@ -87,6 +125,7 @@ export function ScreenBubble({ screen, inputBusy }: { screen: ScreenUiState; inp
       )}
       {screen.session === 'paused' && <p className="note note-warn">{fr.bubble.screen.paused}</p>}
       {screen.fill && <FillBox key={screen.fill.requestId} fill={screen.fill} inputBusy={inputBusy} />}
+      {screen.grant && <GrantBox key={screen.grant.requestId} grant={screen.grant} inputBusy={inputBusy} />}
     </>
   );
 }

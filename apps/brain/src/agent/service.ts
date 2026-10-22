@@ -15,6 +15,8 @@ import { ConfirmBroker } from '../legba/confirm.js';
 import { speak as speakAloud, speakTemplate, speakable } from '../legba/speech.js';
 import { loadPolicy } from '../legba/policy.js';
 import { loadLocalOnlySources } from '../legba/untrusted.js';
+import { settingsPolicyOf } from '../tasks/policy.js';
+import { isOwnerTrigger, TaskReader } from '../tasks/reader.js';
 import { ScreenInterrupts } from '../screen/loop.js';
 import { log } from '../log.js';
 import type { CloudModelConfig } from '../models/cloud.js';
@@ -165,6 +167,8 @@ export class AgentService {
   readonly toolDeps: ToolDeps;
   /** `screen.interrupted`, routed to the screen task that owns the session. */
   private readonly interrupts = new ScreenInterrupts();
+  /** Screen reads for the recap (step 6 `ScreenReader`, wired at the merge) and `screen_read`. */
+  readonly screenReader = new TaskReader();
   private readonly listeners: DoneListener[] = [];
   private readonly now: () => Date;
   private current: RunningTurn | null = null;
@@ -252,6 +256,10 @@ export class AgentService {
         interrupts: this.interrupts,
         policy: () => loadPolicy(this.db, opts.home),
         localOnlySources: () => loadLocalOnlySources(this.db),
+        policyOf: settingsPolicyOf(this.settings),
+        reader: this.screenReader,
+        ...(opts.daily ? { jobs: opts.daily.jobs } : {}),
+        presence: () => opts.server.request('system.presence', {}).catch(() => null),
         // Explicit: a screen action on an automation's turn is never pre-approved by the brain.
         standing: opts.standing ?? (async () => 'none'),
       },
@@ -301,6 +309,9 @@ export class AgentService {
     // Jamais le texte : seulement sa longueur.
     appendAudit(this.db, { actor: 'user', action: 'agent.ask', payload: { turnId, trigger: p.trigger, length: p.text.length } });
     this.current?.controller.abort();
+    // From the first event of the turn (`routing`) to its end, scheduled screen reads wait.
+    const owner = isOwnerTrigger(p.trigger);
+    if (owner) this.screenReader.ownerTurn(true);
     const controller = new AbortController();
     const previous = this.tail;
     const job = this.opts.daily?.jobs.start('agent_turn', Array.from(p.text.trim()).slice(0, JOB_LABEL_CHARS).join('')) ?? null;
@@ -316,6 +327,7 @@ export class AgentService {
       .then(() => this.run(turn, p))
       .catch((e: unknown) => log.error('tour de l’agent', e instanceof Error ? e.name : 'erreur'))
       .finally(() => {
+        if (owner) this.screenReader.ownerTurn(false);
         job?.end();
         if (this.current === turn) this.current = null;
       });
@@ -341,6 +353,8 @@ export class AgentService {
     let done!: () => void;
     turn.settled = new Promise<void>((r) => (done = r));
     this.current = turn;
+    // The core learns the turn for its screen sessions only (nothing reaches a window).
+    this.opts.server.notify('agent.background', { turnId, active: true });
     this.tail = turn.settled;
     try {
       await this.localChain;
@@ -348,7 +362,7 @@ export class AgentService {
       const result = await runTurn(
         ev
           ? { turnId, text: ev.text, trigger: 'event', signal: controller.signal, ...(ev.source ? { untrustedSource: ev.source } : {}) }
-          : { turnId, text: SCHEDULED_TURN_FR(o.title, o.instruction), trigger: 'schedule', signal: controller.signal },
+          : { turnId, text: SCHEDULED_TURN_FR(o.title, o.instruction), trigger: 'schedule', signal: controller.signal, automation: { automationId: o.automationId, runId: o.runId } },
         this.loopDeps(turn),
       );
       // Stopped by an owner turn or `close`, not by the runner's own deadline.
@@ -365,6 +379,7 @@ export class AgentService {
       log.warn('automation turn failed:', e instanceof Error ? e.name : 'error');
       return { ...stopped, status: 'failed' };
     } finally {
+      this.opts.server.notify('agent.background', { turnId, active: false });
       o.signal.removeEventListener('abort', onAbort);
       job?.end();
       if (this.current === turn) this.current = null;
@@ -373,8 +388,8 @@ export class AgentService {
   }
 
   /** Réponse à une demande de confirmation ; `approval` : jeton émis par le cœur au clic. */
-  confirm(requestId: string, approved: boolean, approval?: string): boolean {
-    return this.broker.answer(requestId, approved, approval);
+  confirm(requestId: string, approved: boolean, approval?: string, via?: 'click' | 'voice'): boolean {
+    return this.broker.answer(requestId, approved, approval, via);
   }
 
   /** The core interrupted a screen session (owner's mouse, Stop): its task stops at once. */

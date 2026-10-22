@@ -50,7 +50,8 @@ use crate::input::{
 use crate::interrupt::{ActivityWatch, CancelFlag, WatchGuard};
 use crate::permissions::PermissionProbe;
 use crate::privacy::{
-    privacy_verdict, window_mask, PrivacyRules, PrivacyVerdict, WebUrl, WindowSource,
+    page_host, privacy_verdict, window_mask, AppAccess, PrivacyRules, PrivacyVerdict, WebUrl,
+    WindowSource,
 };
 use crate::risk::{classify_action, classify_drag, ActionRisk, RiskReason, ScreenAction, Target};
 use crate::types::{AppInfo, Permission, PermissionState, Point, PrivacyReason, Rect, WindowInfo};
@@ -144,6 +145,8 @@ pub struct ScreenBackends {
     pub poster: Arc<dyn EventPoster>,
     pub layout: Arc<dyn KeyboardLayout>,
     pub watch: Arc<dyn ActivityWatch>,
+    /// Opens trusted starts in the default browser ([`ScreenSession::open_url`]).
+    pub opener: Arc<dyn crate::open::UrlOpener>,
     pub clock: Arc<dyn SessionClock>,
 }
 
@@ -182,6 +185,8 @@ pub struct Observation {
     /// À rappeler à [`ScreenSession::act`] ; seul le dernier est valable.
     pub snapshot_id: u64,
     pub app: AppInfo,
+    /// Front window observed (`None`: none found).
+    pub window_id: Option<u32>,
     pub window_title: Option<String>,
     /// Adresse de la page de la fenêtre active, si elle en a une.
     pub url: Option<String>,
@@ -192,6 +197,10 @@ pub struct Observation {
     /// Page address of the active window as the window source read it (`Url` only when
     /// there is exactly one readable web area): what credentials are bound to.
     pub web_url: WebUrl,
+    /// Source of the local-only rule the front app or page matched.
+    pub source: Option<String>,
+    /// Only an on-device model may see this observation.
+    pub local_only: bool,
 }
 
 /// Effet d'une action.
@@ -212,6 +221,15 @@ pub struct Classification {
     pub target: Option<AxNode>,
     pub source: Option<AxNode>,
     pub focused: Option<AxNode>,
+}
+
+/// What a send would send ([`ScreenSession::send_context`]): `None` fields are not verifiable.
+#[derive(Debug)]
+pub struct SendContext {
+    pub message: Option<Zeroizing<String>>,
+    pub recipients: Option<crate::send_to::SendRecipients>,
+    /// Role and visible frame of the focused field the message was read from.
+    pub field: Option<(String, Rect)>,
 }
 
 /// Façade du contrôle de la machine (spec §8), implémentée par
@@ -354,6 +372,8 @@ pub struct ScreenSession {
     held_origin: std::sync::Mutex<Option<Point>>,
     /// Windows where a secret or code was typed (kept by the core across sessions).
     protected: Vec<Protected>,
+    /// Front app to bring back when the session ends ([`ScreenSession::restore_front_on_end`]).
+    restore: Option<AppInfo>,
 }
 
 /// A window where a secret or code was typed. Whenever that window is on screen and shows
@@ -511,7 +531,44 @@ impl ScreenSession {
             rng: fastrand::Rng::new(),
             held_origin: std::sync::Mutex::new(None),
             protected: Vec::new(),
+            restore: None,
         })
+    }
+
+    /// Records the front app now; [`Self::end_and_restore`] brings it back to the front if it
+    /// is still running, not denied, and no longer in front.
+    pub fn restore_front_on_end(&mut self) {
+        self.restore = self.b.windows.frontmost().ok().flatten();
+    }
+
+    fn restore_front(&mut self) {
+        let Some(app) = self.restore.take() else {
+            return;
+        };
+        let windows = self.b.windows.as_ref();
+        let Ok(scene) = Scene::read(windows) else {
+            return;
+        };
+        // Never over a front app Ifa may not see (denied, private, unverifiable page), Ifa
+        // itself or a protected window: the owner went there on purpose.
+        let Some(front) = scene.front.as_ref() else {
+            return;
+        };
+        if self.rules.app_access(&app) == AppAccess::Denied
+            || front.pid == app.pid
+            || front.pid == self.rules.own_pid
+            || self.protected.iter().any(|p| p.pid == front.pid)
+            || matches!(
+                scene.verdict(&self.rules, EVERYWHERE),
+                PrivacyVerdict::Refuse(_)
+            )
+        {
+            return;
+        }
+        // An app that quit cannot be activated: nothing to bring back.
+        if windows.activate(app.pid).is_err() {
+            log::debug!("front app not restored");
+        }
     }
 
     /// Drapeau d'annulation de la session (« Fa, stop », bouton de la bulle).
@@ -526,6 +583,34 @@ impl ScreenSession {
     /// Termine la session : relâche ce qui reste enfoncé, arrête l'écoute.
     pub fn end(self) {
         drop(self);
+    }
+
+    /// Ends the session after a normal finish: the front app recorded by
+    /// [`Self::restore_front_on_end`] is brought back unless the session was cancelled or
+    /// interrupted. Plain [`Self::end`] or a drop never restores.
+    pub fn end_and_restore(mut self) {
+        if !self.cancel.is_cancelled() {
+            self.restore_front();
+        }
+    }
+
+    /// The checks of [`ScreenSession::open_url`], without opening (for the owner's card):
+    /// gives the address that would open (ASCII host, printable ASCII only).
+    pub fn check_open_url(&self, url: &str) -> Result<String> {
+        self.ensure_not_cancelled()?;
+        crate::open::check_open_url(url, &self.rules)
+    }
+
+    /// Opens `url` in the owner's default browser (a trusted start, never a model action):
+    /// `Interrupted` once the session is cancelled; `InvalidInput` unless https, at most
+    /// [`crate::MAX_URL_BYTES`], no userinfo and a valid host; `PrivacyRefused` for a denied,
+    /// refused or sensitive page. Nothing is opened on a refusal. The current snapshot is
+    /// stale afterwards, even on failure (the front window is about to change).
+    pub fn open_url(&mut self, url: &str) -> Result<()> {
+        self.current = None;
+        self.ensure_not_cancelled()?;
+        let opened = crate::open::check_open_url(url, &self.rules)?;
+        self.b.opener.open(&opened)
     }
 
     /// Observe l'écran, dans cet ordre :
@@ -631,6 +716,12 @@ impl ScreenSession {
             }
             scene
         };
+        let (source, local_only) = match scene.verdict(&self.rules, EVERYWHERE) {
+            PrivacyVerdict::Allow {
+                source, local_only, ..
+            } => (source, local_only),
+            PrivacyVerdict::Refuse(reason) => return Err(ScreenError::PrivacyRefused(reason)),
+        };
         let src = self.b.windows.as_ref();
         self.protected.retain(|p| p.alive(&scene, src));
         // Fail closed: a protected app whose front window cannot be resolved stays masked.
@@ -662,7 +753,13 @@ impl ScreenSession {
                 Some(tree) => tree,
                 None => build_snapshot(self.b.ax.as_ref(), app.pid, bounds, AxBudget::DEFAULT)?,
             };
-            self.recheck_after_ax(&app, window.as_ref(), &scene.url, &snapshot)?;
+            self.recheck_after_ax(
+                &app,
+                window.as_ref(),
+                &scene.url,
+                (&source, local_only),
+                &snapshot,
+            )?;
             let mut snapshot = snapshot;
             if protect {
                 for n in snapshot.nodes.iter_mut().filter(|n| is_text_input(n)) {
@@ -688,6 +785,7 @@ impl ScreenSession {
 
         let id = self.next_id;
         self.next_id += 1;
+        let window_id = window.as_ref().map(|w| w.id);
         self.current = Some(Snapshot {
             id,
             layout_fingerprint,
@@ -704,28 +802,36 @@ impl ScreenSession {
         Ok(Observation {
             snapshot_id: id,
             app,
+            window_id,
             window_title,
             url,
             image,
             ax,
             masked,
             web_url: scene.url,
+            source,
+            local_only,
         })
     }
 
     /// Après la lecture de l'arbre : même application, même fenêtre et même
     /// adresse au premier plan, verdict toujours permis, et l'adresse lue
-    /// dans l'arbre elle-même permise.
+    /// dans l'arbre elle-même permise. The local-only tag must not have changed.
     fn recheck_after_ax(
         &self,
         app: &AppInfo,
         window: Option<&WindowInfo>,
         url: &WebUrl,
+        tag: (&Option<String>, bool),
         snapshot: &AxSnapshot,
     ) -> Result<()> {
         let after = Scene::read(self.b.windows.as_ref())?;
-        if let PrivacyVerdict::Refuse(reason) = after.verdict(&self.rules, EVERYWHERE) {
-            return Err(ScreenError::PrivacyRefused(reason));
+        match after.verdict(&self.rules, EVERYWHERE) {
+            PrivacyVerdict::Refuse(reason) => return Err(ScreenError::PrivacyRefused(reason)),
+            PrivacyVerdict::Allow {
+                source, local_only, ..
+            } if (&source, local_only) != tag => return Err(ScreenError::StaleSnapshot),
+            PrivacyVerdict::Allow { .. } => {}
         }
         let front = after.front.as_ref();
         let same_window = front
@@ -743,8 +849,13 @@ impl ScreenSession {
                 &self.rules,
                 EVERYWHERE,
             );
-            if let PrivacyVerdict::Refuse(reason) = verdict {
-                return Err(ScreenError::PrivacyRefused(reason));
+            match verdict {
+                PrivacyVerdict::Refuse(reason) => return Err(ScreenError::PrivacyRefused(reason)),
+                // The tree's page is local-only but the observation was not tagged so.
+                PrivacyVerdict::Allow {
+                    local_only: true, ..
+                } if !tag.1 => return Err(ScreenError::StaleSnapshot),
+                PrivacyVerdict::Allow { .. } => {}
             }
         }
         Ok(())
@@ -815,7 +926,13 @@ impl ScreenSession {
         };
         let (risk, reason) = match a {
             ScreenAction::Drag { .. } => classify_drag(source.as_ref(), target.as_ref()),
-            _ => classify_action(a, target.as_ref(), focused.as_ref(), Some(&snap.app)),
+            _ => classify_action(
+                a,
+                target.as_ref(),
+                focused.as_ref(),
+                Some(&snap.app),
+                page_host(&snap.url).as_deref(),
+            ),
         };
         Ok(Classification {
             risk,
@@ -905,6 +1022,135 @@ impl ScreenSession {
             return None;
         }
         self.node_of(r)
+    }
+
+    /// Live text of the focused text field (what a send would send), for the owner's card.
+    /// `None` when it cannot be read reliably: focus unknown or in another app, an app where a
+    /// secret or code was typed, not a text input (a web area without a value), a secret or
+    /// uncertain field, or no value (an empty field reads as none too).
+    pub fn focused_field_text(&self, snapshot_id: u64) -> Option<Zeroizing<String>> {
+        self.focused_field(snapshot_id).map(|(_, _, v)| v)
+    }
+
+    /// What a send from the focused text field would send, and to whom, read live: the field's
+    /// value counts only when the field and the send `target` (role and visible frame of the
+    /// button; `None` when the field itself sends by Enter) sit in one compose or chat region
+    /// of the snapshot's window — the nearest ancestor holding recipient fields or a header,
+    /// below the web area and the window. Otherwise nothing is verifiable. A recipient or
+    /// subject field is never the message.
+    pub fn send_context(&self, snapshot_id: u64, target: Option<&AxNode>) -> SendContext {
+        let none = SendContext {
+            message: None,
+            recipients: None,
+            field: None,
+        };
+        let Some((focused, field, value)) = self.focused_field(snapshot_id) else {
+            return none;
+        };
+        if crate::send_to::recipient_field(&field).is_some()
+            || crate::send_to::is_subject_field(&field)
+        {
+            return none;
+        }
+        let Some(window) = self
+            .snapshot(snapshot_id)
+            .ok()
+            .and_then(|s| s.window.as_ref().map(|w| w.bounds))
+        else {
+            return none;
+        };
+        // Ancestors of the field up to its window, which must be the snapshot's.
+        let mut ancestors = Vec::new();
+        let mut r = focused;
+        let in_window = loop {
+            if ancestors.len() == crate::send_to::SEND_REGION_MAX_DEPTH {
+                break false;
+            }
+            let Ok(Some(p)) = self.b.ax.parent(r) else {
+                break false;
+            };
+            let Ok(a) = self.b.ax.attrs(p, false) else {
+                break false;
+            };
+            if a.role == "AXWindow" {
+                break a.frame.is_some_and(|f| frames_match(&f, &window));
+            }
+            ancestors.push((p, a.role));
+            r = p;
+        };
+        if !in_window {
+            return none;
+        }
+        let target = target.map(|t| (t.role.as_str(), &t.frame));
+        let visible = |f: &Rect| f.intersection(&window);
+        let mut budget = crate::send_to::SEND_REGION_MAX_NODES;
+        for (region, role) in ancestors {
+            // The whole page is not a compose region.
+            if role == "AXWebArea" {
+                break;
+            }
+            match crate::send_to::read_region(
+                self.b.ax.as_ref(),
+                region,
+                target,
+                &visible,
+                &frames_match,
+                &mut budget,
+            ) {
+                Some(crate::send_to::Region::Nothing) => continue,
+                Some(crate::send_to::Region::Found {
+                    target_inside: true,
+                    recipients,
+                }) => {
+                    return SendContext {
+                        message: Some(value),
+                        recipients,
+                        field: field
+                            .frame
+                            .and_then(|f| visible(&f))
+                            .map(|f| (field.role.clone(), f)),
+                    }
+                }
+                _ => return none,
+            }
+        }
+        none
+    }
+
+    /// The focused text field of the snapshot's app, its attributes and live value.
+    /// Host of the `https` page that holds the keyboard focus in the snapshot's app (see
+    /// `web_area_host`); `None` when the focus is outside any page (the browser's own address
+    /// bar or toolbar) or unknown.
+    pub fn focused_page_host(&self, snapshot_id: u64) -> Option<String> {
+        let snap = self.snapshot(snapshot_id).ok()?;
+        let r = self.b.ax.focused_element().ok()??;
+        if !matches!(self.b.ax.pid_of(r), Ok(Some(pid)) if pid == snap.app.pid) {
+            return None;
+        }
+        self.web_area_host(r)
+    }
+
+    fn focused_field(&self, snapshot_id: u64) -> Option<(AxRef, AxAttrs, Zeroizing<String>)> {
+        let snap = self.snapshot(snapshot_id).ok()?;
+        if self.protected.iter().any(|p| p.pid == snap.app.pid) {
+            return None;
+        }
+        let r = self.b.ax.focused_element().ok()??;
+        if !matches!(self.b.ax.pid_of(r), Ok(Some(pid)) if pid == snap.app.pid) {
+            return None;
+        }
+        let text_input =
+            |a: &AxAttrs| !is_secure(a) && crate::ax::TEXT_INPUT_ROLES.contains(&a.role.as_str());
+        if !text_input(&self.b.ax.attrs(r, false).ok()?) {
+            return None;
+        }
+        // Read again with the value: the element may have changed in between.
+        let mut full = self.b.ax.attrs(r, true).ok()?;
+        if !text_input(&full) {
+            return None;
+        }
+        let value = Zeroizing::new(full.value.take()?);
+        Some((r, full, value))
     }
 
     /// Nœud d'un élément hors instantané (`id` = `u32::MAX`, compté dans une
@@ -1107,7 +1353,13 @@ impl ScreenSession {
 
     /// Plan de `a`, après les garde-fous 4 et 5. Aucune action n'a encore
     /// d'effet.
-    fn plan(&mut self, snap: &Snapshot, c: &Checked, a: &ScreenAction) -> Result<Plan> {
+    fn plan(
+        &mut self,
+        snap: &Snapshot,
+        c: &Checked,
+        a: &ScreenAction,
+        pace: TypingPace,
+    ) -> Result<Plan> {
         let mut steps = Vec::new();
         let app_pid = snap.app.pid;
         let focus = match a {
@@ -1141,7 +1393,7 @@ impl ScreenSession {
                 Some(p)
             }
             ScreenAction::Type { text, target } => {
-                let typing = typing_plan(text, TypingPace::default(), &mut self.rng)?;
+                let typing = typing_plan(text, pace, &mut self.rng)?;
                 let p = match target {
                     Some(t) => {
                         let p = self.global_point(snap, t)?;
@@ -1236,10 +1488,21 @@ impl ScreenSession {
         a: &ScreenAction,
         approved: ActionRisk,
     ) -> Result<ActOutcome> {
+        self.act_paced(snapshot_id, a, approved, TypingPace::default())
+    }
+
+    /// [`ScreenSession::act`], typing at `pace` (a `Type` action only).
+    pub fn act_paced(
+        &mut self,
+        snapshot_id: u64,
+        a: &ScreenAction,
+        approved: ActionRisk,
+        pace: TypingPace,
+    ) -> Result<ActOutcome> {
         a.validate()?;
         let checked = self.check_state(snapshot_id)?;
         let snap = self.current.take().ok_or(ScreenError::StaleSnapshot)?;
-        let plan = match self.plan(&snap, &checked, a) {
+        let plan = match self.plan(&snap, &checked, a, pace) {
             Ok(plan) => plan,
             Err(e) => {
                 // Refus sans effet : l'instantané reste valable.
@@ -1291,7 +1554,14 @@ impl ScreenSession {
                 };
                 classify_drag(source.as_ref(), node.as_ref())
             }
-            _ => classify_action(a, node.as_ref(), focused.as_ref(), Some(&snap.app)),
+            // The page as read now, not at observe time (a site's own keys).
+            _ => classify_action(
+                a,
+                node.as_ref(),
+                focused.as_ref(),
+                Some(&snap.app),
+                page_host(&c.scene.url).as_deref(),
+            ),
         };
         if risk > approved {
             return Err(ScreenError::StaleSnapshot);
@@ -1303,7 +1573,14 @@ impl ScreenSession {
             let target = &snap.nodes[id as usize];
             let live = self.live_node_at(snap, c, target)?;
             if classified {
-                let (risk, _) = classify_action(a, Some(&live), focused.as_ref(), Some(&snap.app));
+                let host = page_host(&c.scene.url);
+                let (risk, _) = classify_action(
+                    a,
+                    Some(&live),
+                    focused.as_ref(),
+                    Some(&snap.app),
+                    host.as_deref(),
+                );
                 if risk > approved {
                     return Err(ScreenError::StaleSnapshot);
                 }

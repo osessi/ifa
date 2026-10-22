@@ -270,8 +270,8 @@ function memoryForgetTool(deps: ToolDeps, memory: ToolMemory, found: Found): Too
     },
     async undo(out: ForgetOutput) {
       if (!restoreForgotten(ctxOf(), out[UNDO])) throw new ToolError('undo_unavailable', 'Annulation impossible.');
-      // Restored documents are embedded again.
-      memory.kick('episode');
+      // Restored documents are embedded again, and the memory windows show them back.
+      memory.kick('restore');
     },
   };
 }

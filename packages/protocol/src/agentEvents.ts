@@ -47,6 +47,46 @@ export const agentEventSchema = z.discriminatedUnion('kind', [
     // Action protégée (corbeille, déplacement) : le cœur en rédige le texte affiché et, au clic,
     // émet lui-même le jeton d'approbation. Retirée avant l'interface.
     action: z.object({ tool: z.string(), params: z.record(z.string(), z.unknown()) }).optional(),
+    /** Approved by a click only, never by voice: the core may raise it, never lower it. Removed before the interface. */
+    clickOnly: z.literal(true).optional(),
+    /** Core-written only: the owner's verified « Ifa, oui » / « Ifa, non » may answer this card. */
+    voice: z.boolean().optional(),
+    /** Send card (core-written only, brain values dropped): where the send happens. */
+    place: z.object({ app: z.string(), title: z.string().nullable() }).optional(),
+    /**
+     * `message`: the live value of the field that will be sent (`null`: not verifiable). Then
+     * texts Ifa typed there (`typed`) and the one this action types (`pending`); `complete`
+     * false when shown elided or cleaned (`chars`: full length); `omitted`: older texts not kept;
+     * `unlogged`: other input (keys, paste, drop) reached the field and is not shown.
+     */
+    typed: z
+      .object({
+        message: z
+          .object({ text: z.string(), chars: z.number().int().nonnegative(), complete: z.boolean() })
+          .nullable()
+          .optional(),
+        items: z.array(
+          z.object({
+            kind: z.enum(['typed', 'pending']),
+            text: z.string(),
+            chars: z.number().int().nonnegative(),
+            complete: z.boolean(),
+          }),
+        ),
+        omitted: z.number().int().nonnegative(),
+        unlogged: z.boolean().optional(),
+      })
+      .optional(),
+    /**
+     * Who receives the send, read live from the same compose or chat region (core-written
+     * only): mail To/Cc/Bcc chips and typed addresses, or the chat's name; `null`: not
+     * verifiable (the card is click-only). `subject`: the mail's subject, when there is one.
+     */
+    recipients: z
+      .array(z.object({ field: z.enum(['to', 'cc', 'bcc', 'chat']), text: z.string() }))
+      .nullable()
+      .optional(),
+    subject: z.string().nullable().optional(),
   }),
   /** Code asked to the owner in the bubble (core → bubble only; the answer goes to the core). */
   z.object({
@@ -61,6 +101,12 @@ export const agentEventSchema = z.discriminatedUnion('kind', [
   }),
   /** The code request is over (answered, refused, timed out, or the session stopped). */
   z.object({ kind: z.literal('fill_closed'), requestId: z.string() }),
+  /**
+   * Standing send grant card (core → bubble only): the core's text, one button « Autoriser avec
+   * Touch ID » (click only, never a spoken answer); the click goes to the core.
+   */
+  z.object({ kind: z.literal('grant_request'), requestId: z.string(), text: z.string() }),
+  z.object({ kind: z.literal('grant_closed'), requestId: z.string() }),
   /**
    * Preview of a screen action's confirmation: JPEG crop of the masked snapshot around the
    * target. Sent by the core to the bubble only, after the card; never by or to the brain.

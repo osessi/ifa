@@ -161,13 +161,16 @@ export function automationCondition(on: EventCondition): string {
 
 export type AutomationAction = 'pause' | 'resume' | 'delete' | 'run_now';
 
+/** After the last run of an automation that sends: whether its send went out or waits for the owner. */
+const sendStatus = (a: Automation): string => (a.lastRun?.sent === undefined ? '' : ` · ${a.lastRun.sent ? A.sendSent : A.sendWaiting}`);
+
 /** What a panel row shows (plain text only) and the buttons it offers. */
 export function automationRow(a: Automation): { when: string; state: string; last: string | null; sends: string | null; actions: AutomationAction[] } {
   return {
     when: a.schedule ? automationWhen(a.schedule) : a.on ? automationCondition(a.on) : '',
     state: A.state[a.state],
     last: a.lastRun ? fmt(A.last, { status: A.status[a.lastRun.status], time: time.format(a.lastRun.at) }) : null,
-    sends: a.sends ? fmt(A.sends, { recipient: a.sends.recipient, app: a.sends.app }) : null,
+    sends: a.sends ? (a.sends.revoked ? A.sendWaiting : fmt(A.sends, { recipient: a.sends.recipient, app: a.sends.app }) + sendStatus(a)) : null,
     actions: [a.state === 'active' ? 'pause' : 'resume', 'run_now', 'delete'],
   };
 }
@@ -177,3 +180,7 @@ export const automationActArgs = (id: string, action: AutomationAction): ['autom
   'automation_act',
   { id, action },
 ];
+
+/** The stored notice behind a notice card (`notice:<id>`), else null. */
+export const noticeIdOf = (alert: Alert): string | null =>
+  alert.type === 'notice' && /^notice:[A-Za-z0-9_-]{1,48}$/.test(alert.id) ? alert.id.slice('notice:'.length) : null;

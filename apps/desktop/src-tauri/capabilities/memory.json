@@ -20,6 +20,8 @@
     "allow-memory-graph",
     "allow-memory-stats",
     "allow-memory-screen-time",
-    "allow-memory-export"
+    "allow-memory-export",
+    "allow-graph-open",
+    "allow-memory-keepalive"
   ]
 }

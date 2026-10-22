@@ -23,7 +23,7 @@ pub use aec::{reference_start, EchoCanceller, AEC_REF_LEAD, AEC_TAIL_MS};
 pub use calibration::{calibrate, CalibrationError, CalibrationInput, Thresholds, VoiceProfile};
 pub use engine::{
     DisabledReason, EngineCfg, EngineDeps, FrameHook, ListenCheck, Playback, Playing, Reference,
-    VoiceEngine, VoiceEvent, VoiceState,
+    Spoken, VoiceEngine, VoiceEvent, VoiceState,
 };
 pub use error::VoiceError;
 pub use gate::EnergyGate;

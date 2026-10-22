@@ -1,6 +1,7 @@
 import { z } from 'zod';
 import { hardwareInfoSchema } from './hardware.js';
 import { agentEventSchema, riskSchema } from './agentEvents.js';
+import { grantAutomationIdSchema } from './coreMethods.js';
 import { triggersConfigCoreSchema } from './triggers.js';
 import { discoveredToolSchema, discoverySchema, installApprovalSchema, moduleDraftSchema, moduleViewSchema } from './modules.js';
 import {
@@ -96,7 +97,13 @@ export const methods = {
   },
   'agent.confirm': {
     // `approval` : jeton émis par le cœur au clic, pour une action protégée.
-    params: z.object({ requestId: z.string(), approved: z.boolean(), approval: z.string().min(1).max(128).optional() }),
+    // `via`: how the owner answered (default `click`); `voice`: the core heard a verified « oui » / « non ».
+    params: z.object({
+      requestId: z.string(),
+      approved: z.boolean(),
+      approval: z.string().min(1).max(128).optional(),
+      via: z.enum(['click', 'voice']).optional(),
+    }),
     result: z.object({ ok: z.boolean() }),
   },
   'agent.cancel': {
@@ -247,6 +254,11 @@ export const methods = {
     params: noParams,
     result: z.object({ id: dailyId }),
   },
+  /** The notice card's « mute » button (alerts window): that sender of that source is not told about again. */
+  'notice.mute': {
+    params: z.object({ noticeId: z.string().regex(/^[A-Za-z0-9_-]{1,48}$/) }),
+    result: okBool,
+  },
   'recap.feedback': {
     params: z.object({ recapId: dailyId, entryId: dailyId, mute: z.enum(['sender', 'category', 'source']) }),
     result: okBool,
@@ -367,6 +379,8 @@ export const methods = {
       nodes: z.array(graphNodeSchema),
       edges: z.array(graphEdgeSchema),
       next: z.string().nullable(),
+      /** An `ids` lookup whose edges hit the byte budget. */
+      truncated: z.boolean().optional(),
     }),
   },
   'memory.stats': {
@@ -473,6 +487,26 @@ export const notifications = {
   'triggers.hardware': {
     params: z.object({ sideAvailable: z.boolean(), accelerometer: z.boolean() }).strict(),
   },
+  /** The owner removed an automation's standing send grant in the settings (ids only). */
+  'grants.revoked': {
+    params: z.object({ automationId: grantAutomationIdSchema }).strict(),
+  },
+  /**
+   * A notification banner of a watched source (`banners.watch`), already filtered by the core:
+   * denied apps, one-time codes and over 20 a minute dropped, text cleaned. Untrusted text:
+   * shown, never spoken verbatim, never in the audit.
+   */
+  'notice.banner': {
+    params: z
+      .object({
+        source: z.string().regex(/^[a-z_]{1,32}$/),
+        at: z.number().int().nonnegative(),
+        title: z.string().max(200).nullable(),
+        subtitle: z.string().max(200).nullable(),
+        body: z.string().max(500).nullable(),
+      })
+      .strict(),
+  },
 } as const;
 
 export type NotificationName = keyof typeof notifications;
@@ -490,6 +524,10 @@ export const brainNotifications = {
   /** Événement d'un tour de l'agent, toujours avec l'identifiant du tour. */
   'agent.event': {
     params: z.intersection(agentEventSchema, z.object({ turnId: z.string() })),
+  },
+  /** An automation's turn starts or ends: the core lets it run screen sessions; nothing of it reaches any window. */
+  'agent.background': {
+    params: z.object({ turnId: z.string().min(1).max(128), active: z.boolean() }).strict(),
   },
   /** Avancement d'un téléchargement de modèle local (relayé à l'interface). */
   'models.local.progress': {

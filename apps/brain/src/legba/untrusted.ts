@@ -236,6 +236,11 @@ export class TurnTaint {
     }
   }
 
+  /** Local-only data entered the turn without a listed source (the core's `localOnly` tag). */
+  markLocalOnly(): void {
+    this.#localOnly = true;
+  }
+
   /** Flags computed by a tool from its output (`ToolSpec.flags`); one-way latches, like `absorb`. */
   absorbFlags(f: Partial<TaintFlags>): void {
     if (f.tainted) this.#tainted = true;

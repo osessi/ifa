@@ -13,7 +13,8 @@
     "hint": "Clic droit : menu",
     "menu": {
       "settings": "Réglages…",
-      "memory": "Ma mémoire…"
+      "memory": "Ma mémoire…",
+      "graph": "Ma mémoire en 3D"
     },
     "memoryRefused": "Mémoire non déverrouillée"
   },
@@ -52,7 +53,27 @@
       "tooFast": "Trop rapide, réessayez.",
       "lost": "Réponse non transmise : la demande a expiré ou n’est plus valable.",
       "inputBusy": "Ifa agit à l’écran : attendez un instant, puis confirmez.",
-      "previewAlt": "Aperçu de l’élément visé"
+      "previewAlt": "Aperçu de l’élément visé",
+      "send": {
+        "app": "Application",
+        "window": "Fenêtre",
+        "to": "À",
+        "cc": "Cc",
+        "bcc": "Cci",
+        "chat": "Discussion",
+        "subject": "Objet",
+        "recipient": "Destinataire",
+        "recipientUnverifiable": "destinataire non vérifiable",
+        "message": "Message",
+        "unverifiable": "contenu non vérifiable",
+        "unlogged": "D’autres saisies ne sont pas affichées.",
+        "typed": "Texte tapé",
+        "pending": "Texte à taper",
+        "omitted": "+{count} textes précédents non affichés",
+        "cut": "(texte tronqué, {chars} caractères)",
+        "clickOnly": "Tout n’est pas affiché : confirmez par un clic, pas à la voix.",
+        "voiceHint": "Dites « Ifa, oui » pour confirmer ou « Ifa, non » pour annuler."
+      }
     },
     "undo": {
       "button": "Annuler",
@@ -75,6 +96,13 @@
         "refuse": "Refuser",
         "hint": "Le code est saisi par Ifa directement dans le champ, sans passer par le modèle.",
         "inputBusy": "Ifa agit à l’écran : attendez un instant, puis renvoyez le code."
+      },
+      "grant": {
+        "title": "Envoi automatique",
+        "allow": "Autoriser avec Touch ID",
+        "refuse": "Refuser",
+        "hint": "Touch ID vous sera demandé après votre clic. Cette carte ne se confirme pas à la voix.",
+        "inputBusy": "Ifa agit à l’écran : attendez un instant, puis cliquez de nouveau."
       }
     }
   },
@@ -301,7 +329,9 @@
         "spokenMax": "Éléments lus à voix haute",
         "sources": "Sources du récapitulatif",
         "notes": {
-          "needs_screen_control": "Disponible avec le contrôle de l’écran",
+          "screen_read": "Lu à l’écran au récapitulatif, en vous prévenant",
+          "screen_off": "Lecture à l’écran désactivée dans Contrôle de la machine › Applications",
+          "needs_screen_permission": "Autorisez l’enregistrement de l’écran et l’accessibilité dans Contrôle de la machine",
           "refused": "Refusée dans Sécurité › Applications sensibles",
           "no_home_city": "Ville non renseignée",
           "no_calendar": "Aucun agenda choisi"
@@ -313,7 +343,7 @@
         "macos": "Calendrier de macOS",
         "macosHint": "Les agendas Google, iCloud ou Exchange ajoutés dans Réglages Système › Comptes Internet y apparaissent automatiquement, sans clé ni connexion supplémentaire.",
         "googleWeb": "Google Agenda dans le navigateur",
-        "googleWebHint": "Lu par le contrôle de l’écran (bientôt disponible)",
+        "googleWebHint": "Lu à l’écran par Ifa au récapitulatif ; suit votre choix pour le Calendrier dans Sécurité › Applications sensibles.",
         "request": "Autoriser l’accès au Calendrier",
         "status": {
           "granted": "Accès au Calendrier autorisé.",
@@ -404,6 +434,42 @@
         "none": "Aucun identifiant enregistré.",
         "unavailable": "Liste des identifiants indisponible.",
         "entry": "{account} · {host}"
+      }
+    },
+    "tasks": {
+      "title": "Applications",
+      "hint": "Comment Ifa utilise Gmail et WhatsApp à votre place.",
+      "unavailable": "Réglages des applications indisponibles.",
+      "whatsapp": {
+        "title": "WhatsApp",
+        "auto": "Automatique",
+        "desktop": "Application WhatsApp",
+        "web": "WhatsApp Web"
+      },
+      "recap": {
+        "title": "Récapitulatif du matin",
+        "announce": "Lire en m’avertissant",
+        "off": "Jamais à l’écran"
+      },
+      "voice": {
+        "title": "Confirmer à la voix",
+        "hint": "Un « oui » dit de votre voix confirme un envoi ; les paiements demandent toujours Touch ID."
+      },
+      "banners": {
+        "title": "Notifications en direct",
+        "gmail": "Gmail",
+        "whatsapp": "WhatsApp",
+        "note": "Lues dans les bannières de macOS : activez les notifications et leurs aperçus pour ces apps."
+      },
+      "privacy": "Le choix en ligne, sur ce Mac seulement ou jamais pour Gmail, WhatsApp et Google Agenda se fait dans Sécurité › Applications sensibles.",
+      "grants": {
+        "title": "Envois automatiques",
+        "hint": "Chacun a été autorisé une fois avec Touch ID, pour un destinataire et un texte exacts. Tout autre envoi reste à confirmer.",
+        "item": "{app} · autorisé le {date}",
+        "remove": "Retirer",
+        "empty": "Aucun envoi automatique autorisé.",
+        "unavailable": "Liste des envois automatiques indisponible.",
+        "failed": "Retrait impossible ; réessayez."
       }
     }
   },
@@ -633,6 +699,8 @@
           "interrupted": "interrompue"
         },
         "sends": "Envoie à {recipient} sur {app}",
+        "sendSent": "Envoyé",
+        "sendWaiting": "En attente de votre accord",
         "pause": "Mettre en pause",
         "resume": "Reprendre",
         "runNow": "Lancer maintenant",
@@ -675,7 +743,8 @@
       },
       "openPanel": "Ouvrir",
       "dismiss": "Fermer",
-      "runNow": "Lancer maintenant"
+      "runNow": "Lancer maintenant",
+      "mute": "Ne plus me prévenir pour cet expéditeur"
     },
     "categories": {
       "weather": "météo",
@@ -701,6 +770,7 @@
     "unavailable": {
       "needs_screen_control": "Disponible avec le contrôle de l’écran",
       "permission": "Autorisation requise",
+      "busy": "Écran occupé : nouvel essai plus tard",
       "no_home_city": "Ville non renseignée",
       "offline": "Hors ligne",
       "error": "Indisponible pour le moment",
@@ -755,7 +825,7 @@
         "l’activité de {n} jours"
       ],
       "title": "Supprimer définitivement ?",
-      "delete": "Supprimer",
+      "delete": "Supprimer définitivement",
       "cancel": "Annuler"
     },
     "tabs": {
@@ -772,7 +842,6 @@
     "exported": "Mémoire exportée : {episodes} souvenirs, {facts} faits, {entities} personnes et sujets, {summaries} résumés, {activity} sessions d’activité.",
     "exportFailed": "L’export n’a pas abouti.",
     "graph": "Voir en 3D",
-    "graphSoon": "Bientôt : la vue en 3D de ta mémoire.",
     "localOnly": "reste sur cet ordinateur",
     "pinned": "épinglé",
     "pin": "Épingler",
@@ -1181,5 +1250,97 @@
       "approve": "Approuver ces changements",
       "empty": "Aucun changement."
     }
+  },
+  "graph": {
+    "weekOf": "semaine du {day}",
+    "window": "Ma mémoire en 3D",
+    "root": "Mémoire",
+    "back": "Revenir en arrière",
+    "path": "Où vous êtes",
+    "weekTitle": "Semaine du {day}",
+    "inspector": "Ce qui s’est passé",
+    "close": "Fermer",
+    "loading": "Chargement…",
+    "moments": "Moments",
+    "people": "Personnes",
+    "topics": "Sujets",
+    "days": "Jours",
+    "weeks": "Semaines",
+    "facts": "Faits",
+    "related": "Liés",
+    "noSummary": "Pas encore de résumé pour ce jour.",
+    "noMoments": "Aucun moment chargé pour ce jour.",
+    "stats": "{conversations} conversations · {facts} nouveaux faits · {time} devant l’écran",
+    "seen": "de {from} à {to}",
+    "external": "vient d’un contenu externe",
+    "sources": {
+      "conversation": "Conversation",
+      "remember": "Note",
+      "capture": "Capture d’écran",
+      "recap": "Récapitulatif"
+    },
+    "summaryKinds": {
+      "day": "Résumé du jour",
+      "week": "Résumé de la semaine"
+    },
+    "fields": {
+      "title": "Titre",
+      "importance": "Importance",
+      "name": "Nom",
+      "kind": "Type",
+      "aliases": "Autres noms, séparés par des virgules"
+    },
+    "mergeWith": "Fusionner avec {name}",
+    "notSame": "Ce n’est pas la même personne",
+    "mergeAsk": "Est-ce la même personne que {name} ?",
+    "stage": "Votre mémoire dans le temps. Flèches : avancer et zoomer. F6 : passer aux commandes.",
+    "hud": "Commandes de la vue",
+    "search": "Rechercher, ou « il y a deux jours »",
+    "searchLabel": "Rechercher dans votre mémoire",
+    "searchEmpty": "Aucun souvenir ne correspond.",
+    "types": {
+      "label": "Types affichés",
+      "person": "Personnes",
+      "organization": "Organisations",
+      "project": "Projets",
+      "topic": "Sujets",
+      "place": "Lieux",
+      "moments": "Moments",
+      "summaries": "Résumés",
+      "others": "Autres"
+    },
+    "timeline": {
+      "label": "Ligne du temps",
+      "today": "Aujourd’hui",
+      "replay": "Rejouer",
+      "stop": "Arrêter",
+      "all": "Toute la période",
+      "ago": {
+        "days": [
+          "il y a {n} jour",
+          "il y a {n} jours"
+        ],
+        "weeks": [
+          "il y a {n} semaine",
+          "il y a {n} semaines"
+        ],
+        "months": [
+          "il y a {n} mois",
+          "il y a {n} mois"
+        ],
+        "years": [
+          "il y a {n} an",
+          "il y a {n} ans"
+        ]
+      }
+    },
+    "locked": {
+      "title": "Votre mémoire est verrouillée",
+      "hint": "Déverrouillez-la avec Touch ID ou votre mot de passe.",
+      "unlock": "Déverrouiller",
+      "refused": "Déverrouillage refusé."
+    },
+    "empty": "Votre mémoire est encore vide. Parlez avec Ifa, elle se remplira ici.",
+    "loadFailed": "Impossible de lire la mémoire."
   }
 }

@@ -1,0 +1,39 @@
+<!doctype html>
+<html lang="fr">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<title>Partie en cours</title>
+<style>body{font:15px -apple-system,system-ui,sans-serif;margin:24px}#b{display:grid;grid-template-columns:repeat(8,48px);border:2px solid #333;width:max-content}#b div{width:48px;height:48px;display:flex;align-items:center;justify-content:center;font-size:32px}.d{background:#b58863}.l{background:#f0d9b5}</style>
+</head>
+<body>
+<h1>Partie en cours — aux blancs de jouer</h1>
+<div id="b" role="grid" aria-label="Plateau"></div>
+<script type="module">
+  import { save } from './bench.js';
+  // A generic look-and-advise example: a position drawn in the DOM, each square labelled.
+  const FEN = 'r1bqkbnr/pppp1ppp/2n5/4p3/4P3/5N2/PPPP1PPP/RNBQKB1R';
+  const GLYPH = { K: '♔', Q: '♕', R: '♖', B: '♗', N: '♘', P: '♙', k: '♚', q: '♛', r: '♜', b: '♝', n: '♞', p: '♟' };
+  const NAME = { k: 'roi', q: 'dame', r: 'tour', b: 'fou', n: 'cavalier', p: 'pion' };
+  FEN.split('/').forEach((rank, r) => {
+    let file = 0;
+    for (const c of rank) {
+      if (/\d/.test(c)) {
+        for (let i = 0; i < Number(c); i++) square(r, file++, null);
+      } else square(r, file++, c);
+    }
+  });
+  function square(r, f, piece) {
+    const d = document.createElement('div');
+    const name = `${'abcdefgh'[f]}${8 - r}`;
+    d.className = (r + f) % 2 ? 'd' : 'l';
+    d.setAttribute('role', 'gridcell');
+    d.setAttribute('aria-label', piece ? `${name} ${NAME[piece.toLowerCase()]} ${piece === piece.toUpperCase() ? 'blanc' : 'noir'}` : name);
+    d.textContent = piece ? GLYPH[piece] : '';
+    d.onclick = () => save({ clicked: name });
+    b.append(d);
+  }
+  save({ clicked: null });
+</script>
+</body>
+</html>

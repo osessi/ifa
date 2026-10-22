@@ -9,6 +9,7 @@ import type { TaintFlags } from '../legba/untrusted.js';
 import type { Embedder } from '../memory/embedding/embedder.js';
 import type { VectorIndex } from '../memory/vectors.js';
 import type { RpcServer } from '../rpc/server.js';
+import type { SendGrantApp } from '../tasks/grants.js';
 
 export type { Risk };
 
@@ -37,6 +38,14 @@ export interface ToolCtx {
   trigger?: Trigger;
   /** The owner's own message of the turn, verbatim; set by the loop for `text`, `voice` and `shortcut` turns only. */
   ownerText?: string;
+  /** The automation run of a `schedule` turn (its standing send grant is asked for by id, never trusted from here). */
+  automation?: AutomationRun;
+}
+
+/** An automation's run, as `screen.session.start` names it to the core. */
+export interface AutomationRun {
+  automationId: string;
+  runId: string;
 }
 
 /** Action du cœur décrite de façon structurée : le cœur en rédige lui-même l'invite. */
@@ -81,6 +90,10 @@ export interface ToolSpec<I = unknown, O = unknown> {
   resolve?(input: I, ctx: { conversationId: string }): I;
   /** Français, pour la bulle. `ownerText`: the turn's own words, when the owner typed or said them. */
   summarize(input: I, ctx?: { conversationId?: string; ownerText?: string }): string;
+  /** Its confirm card is approved by a click only, never by voice (the core keeps the flag). */
+  clickOnly?: true;
+  /** Fixed label for the turn's tool log (memory) when `summarize` carries model-written text. */
+  logLabel?: string;
   /**
    * A refusal decided before Legba's gate (from the arguments and the turn), so the owner is never asked to approve a
    * call that would be refused.
@@ -129,14 +142,26 @@ export interface ToolMemory {
   index: VectorIndex | null;
   /** The embedder of the moment (it can change or go away); `null`: words only. */
   embedder(): Embedder | null;
-  /** Tells the background worker (Zangbeto) there is new work. */
-  kick(reason: 'episode' | 'forget'): void;
+  /** Tells the background worker (Zangbeto) there is new work; `forget` / `restore` also refresh the memory windows. */
+  kick(reason: 'episode' | 'forget' | 'restore'): void;
 }
 
 /** Automations as the agent tools use them (implemented by `DailyService`). Audited with ids only. */
 export interface AutomationApi {
   /** Exactly one of `schedule` and `on`. Throws RangeError on an invalid schedule, `TooManyAutomationsError` past the cap. */
-  createAutomation(a: { title: string; instruction: string; schedule: AutomationSchedule | null; on?: EventCondition | null; turnId: string | null }): AutomationRow;
+  createAutomation(a: {
+    title: string;
+    instruction: string;
+    schedule: AutomationSchedule | null;
+    on?: EventCondition | null;
+    turnId: string | null;
+    /** Pre-generated when a send grant was created for it first. */
+    id?: string;
+    /** Display only (the grant lives in the core). */
+    sends?: { app: string; recipient: string };
+  }): AutomationRow;
+  /** The core's send grant for `automationId` (its card, then Touch ID); asked before the automation is stored. */
+  grantSend(o: { automationId: string; app: SendGrantApp; recipient: string; text: string; minGapMs: number }): Promise<{ grantId: string } | { error: 'refused' | 'invalid' }>;
   /** The core's answer for a folder a new `file_added` automation would watch; null: no answer. Never a prompt. */
   checkFolder(folder: string): Promise<{ path: string; ok: boolean; reason?: string } | null>;
   /** Whether a « before a calendar event » condition can work now (a calendar chosen, allowed and readable). */

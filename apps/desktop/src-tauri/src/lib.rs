@@ -3,6 +3,7 @@
 pub mod activity;
 pub mod agent;
 pub mod approvals;
+pub mod banners;
 pub mod brain;
 pub mod core_api;
 pub mod credentials;
@@ -12,15 +13,19 @@ pub mod denied_apps;
 pub mod denied_sites;
 pub mod endpoints;
 pub mod folders;
+pub mod grants;
+pub mod graph_cmd;
 pub mod hotkeys;
 pub mod memory_cmd;
 pub mod modules_registry;
 pub mod oauth;
+pub mod owner_sources;
 pub mod protected;
 pub mod screen_api;
 pub mod system_events;
 pub mod taps;
 pub mod voice;
+pub mod voice_confirm;
 pub mod window;
 
 use std::path::{Path, PathBuf};
@@ -171,6 +176,9 @@ async fn settings_set(
         .call("settings.set", json!({ "key": key, "value": &value }))
         .await
         .map_err(|e| e.to_string())?;
+    if key == VOICE_CONFIRM_KEY {
+        core.set_voice_confirm(voice_confirm_stored(&value));
+    }
     if key.starts_with("triggers.") {
         tauri::async_runtime::spawn(taps::sync_app(app.clone()));
     }
@@ -181,7 +189,37 @@ async fn settings_set(
     } else if key == folders::DENIED_PATHS_KEY {
         core.folders().set_denied_paths(&value);
     }
+    // The owner's per-app choice: the core keeps its own copy for the apps it protects.
+    if key == OWNER_SOURCES_KEY {
+        core.screen().set_owner_sources(&value).await?;
+    }
     Ok(())
+}
+
+/// The owner's per-app privacy choice (step 6), saved from the settings window only.
+const OWNER_SOURCES_KEY: &str = "privacy.sources";
+
+/// Spoken « oui » on send cards (step 5 Task 9); the core holds a copy, off until read.
+const VOICE_CONFIRM_KEY: &str = "tasks.voice_confirm";
+
+/// Stored `tasks.voice_confirm`: on when never set (the default), otherwise only `true`.
+fn voice_confirm_stored(value: &Value) -> bool {
+    matches!(value, Value::Null | Value::Bool(true))
+}
+
+/// Once the brain is ready: the core loads the stored voice-approval setting (until then, and
+/// if the read fails, every card is click-only).
+async fn sync_voice_confirm(app: tauri::AppHandle) {
+    let supervisor = app.state::<Supervisor>();
+    match supervisor
+        .call("settings.get", json!({ "key": VOICE_CONFIRM_KEY }))
+        .await
+    {
+        Ok(r) => app
+            .state::<Arc<core_api::CoreApi>>()
+            .set_voice_confirm(voice_confirm_stored(r.get("value").unwrap_or(&Value::Null))),
+        Err(e) => log::warn!("voice approval setting not read: {e}"),
+    }
 }
 
 /// Réglage des applications interdites : tenu par le cœur, modifiable seulement par
@@ -227,17 +265,6 @@ fn check_settings_key(key: &str) -> Result<(), String> {
     // Written only by the left-knock calibration.
     if key == taps::SIDE_SIGN_KEY {
         return Err("reserved setting: use taps_calibrate_side".into());
-    }
-    Ok(())
-}
-
-/// Values the core also reads are checked here, so the brain never stores one the core would ignore.
-fn check_settings_value(key: &str, value: &Value) -> Result<(), String> {
-    if key == system_events::QUIET_APPS_KEY
-        && !value.is_null()
-        && core_api::parse_quiet_apps(value).is_none()
-    {
-        return Err("invalid quiet apps list".into());
     }
     Ok(())
 }
@@ -296,6 +323,41 @@ fn is_provider_binding_key(key: &str) -> bool {
 
 /// Seul réglage que la fenêtre de l'orbe écrit (sa position après un glisser).
 const ORB_POSITION_KEY: &str = "orb.position";
+
+/// Values the core also reads are checked here, so the brain never stores one the core would
+/// ignore. The real-app task settings (`tasks.*`; `null`: back to the default): anything else is
+/// refused, never stored.
+fn check_settings_value(key: &str, value: &Value) -> Result<(), String> {
+    if key == system_events::QUIET_APPS_KEY
+        && !value.is_null()
+        && core_api::parse_quiet_apps(value).is_none()
+    {
+        return Err("invalid quiet apps list".into());
+    }
+    const TASK_KEYS: [&str; 4] = [
+        "tasks.whatsapp_client",
+        "tasks.recap_screen",
+        "tasks.voice_confirm",
+        "tasks.banners",
+    ];
+    let valid = match key {
+        k if value.is_null() && TASK_KEYS.contains(&k) => true,
+        "tasks.whatsapp_client" => matches!(value.as_str(), Some("auto" | "desktop" | "web")),
+        "tasks.recap_screen" => matches!(value.as_str(), Some("announce" | "off")),
+        "tasks.voice_confirm" => value.is_boolean(),
+        "tasks.banners" => value.as_object().is_some_and(|m| {
+            m.iter()
+                .all(|(k, v)| matches!(k.as_str(), "gmail" | "whatsapp") && v.is_boolean())
+        }),
+        k if k.starts_with("tasks.") => false,
+        _ => true,
+    };
+    if valid {
+        Ok(())
+    } else {
+        Err(format!("valeur refusée pour {key}"))
+    }
+}
 
 /// Réglages écrits par la fenêtre des réglages ; l'orbe n'écrit que sa position ; la saisie et
 /// la bulle (qui affiche du texte venu d'un modèle) n'écrivent rien.
@@ -856,9 +918,57 @@ fn screen_fill_answer(
     core.screen().answer_fill(&request_id, value)
 }
 
+/// The owner's click on a standing send grant card (`false`: refused); Touch ID follows in the
+/// core. An approval too soon after the card or during synthetic input is refused (card kept).
+#[tauri::command]
+fn send_grant_answer(
+    window: tauri::Window,
+    core: State<'_, Arc<core_api::CoreApi>>,
+    request_id: String,
+    approved: bool,
+) -> Result<bool, String> {
+    check_screen_stop_window(window.label())?;
+    core.screen().answer_grant(&request_id, approved)
+}
+
+/// Standing send grants (no recipient, no text; absent: index unavailable). Settings only.
+#[tauri::command]
+fn send_grants_list(
+    window: tauri::Window,
+    core: State<'_, Arc<core_api::CoreApi>>,
+) -> Result<Option<Vec<grants::GrantIndexEntry>>, String> {
+    check_settings_window(window.label())?;
+    Ok(core.screen().send_grants())
+}
+
+/// « Retirer » in the settings: the grant is deleted from the vault and the index.
+#[tauri::command]
+async fn send_grant_revoke(
+    window: tauri::Window,
+    core: State<'_, Arc<core_api::CoreApi>>,
+    automation_id: String,
+) -> Result<(), String> {
+    check_settings_window(window.label())?;
+    core.screen().revoke_send_grant(&automation_id).await
+}
+
 /// Only the bubble shows the Stop button of a screen session.
 fn check_screen_stop_window(label: &str) -> Result<(), String> {
     agent::check_window(label, &[agent::BUBBLE_LABEL])
+}
+
+/// Notifications to the brain from a core thread (sent once the brain is supervised).
+fn brain_notifier(handle: tauri::AppHandle) -> screen_api::BrainNotifier {
+    Box::new(move |method, params| {
+        let handle = handle.clone();
+        tauri::async_runtime::spawn(async move {
+            if let Some(supervisor) = handle.try_state::<Supervisor>() {
+                if let Err(e) = supervisor.notify(method, params).await {
+                    log::debug!("{method} not sent to the brain: {e}");
+                }
+            }
+        });
+    })
 }
 
 #[cfg_attr(mobile, tauri::mobile_entry_point)]
@@ -902,7 +1012,13 @@ pub fn run() {
             let vault: Arc<dyn Vault> = Arc::new(KeyringVault::with_service(KEYCHAIN_SERVICE));
             let biometric: Arc<dyn ifa_platform::BiometricUnlock> =
                 Arc::from(ifa_platform::default_biometric());
-            app.manage(Arc::new(memory_cmd::MemoryLock::new(biometric.clone())));
+            let memory_lock = Arc::new(memory_cmd::MemoryLock::new(biometric.clone()));
+            {
+                let handle = handle.clone();
+                memory_lock.on_locked(Box::new(move || memory_cmd::notify_locked(&handle)));
+            }
+            app.manage(memory_lock);
+            app.manage(graph_cmd::PendingFocus::default());
             // Liste des applications interdites chargée avant tout appel du cerveau.
             let core = Arc::new(
                 core_api::CoreApi::with_platform(
@@ -930,18 +1046,29 @@ pub fn run() {
                         Arc::from(ifa_screen::default_requester()),
                     )
                     .with_denied_sites_file(data_dir.join(denied_sites::FILE_NAME))
-                    .with_credentials_file(data_dir.join(credentials::FILE_NAME)),
+                    .with_credentials_file(data_dir.join(credentials::FILE_NAME))
+                    .with_grants_file(data_dir.join(grants::FILE_NAME))
+                    .with_owner_sources_file(data_dir.join(owner_sources::FILE_NAME)),
+                )
+                // Event-driven, only while the brain watches a source; never a prompt.
+                .with_banners(
+                    Arc::from(ifa_screen::default_banner_watch()),
+                    brain_notifier(handle.clone()),
                 ),
             );
+            let tracker: Arc<dyn ifa_platform::ActivityTracker> =
+                Arc::from(ifa_platform::default_activity());
+            // Idle time for unattended screen reads (no permission needed).
+            core.set_idle_source(tracker.clone());
             app.manage(Arc::new(activity::Activity::new(
-                Arc::from(ifa_platform::default_activity()),
+                tracker,
                 data_dir.join(activity::FILE_NAME),
                 activity::denied_from(core.clone()),
             )));
             {
                 let handle = handle.clone();
                 // Charge utile relayée telle quelle (l'interface la valide).
-                core.set_ui_sink(Box::new(move |kind, ev| {
+                core.set_ui_sink(Box::new(move |kind, mut ev| {
                     let alert = kind == core_api::UiEvent::Daily && ev["kind"] == "alert";
                     let agent = kind == core_api::UiEvent::Agent;
                     let closed = agent && ev["kind"] == "confirm_closed";
@@ -949,9 +1076,11 @@ pub fn run() {
                     // input (a click could land on « C'est fait »): hidden before it shows.
                     let holds = (agent && ev["kind"] == "confirm")
                         || kind == core_api::UiEvent::FillRequest && ev["kind"] == "fill_request"
+                        || kind == core_api::UiEvent::GrantRequest && ev["kind"] == "grant_request"
                         || kind == core_api::UiEvent::ScreenInput && ev["active"] == true;
                     let releases = closed
                         || kind == core_api::UiEvent::FillRequest && ev["kind"] == "fill_closed"
+                        || kind == core_api::UiEvent::GrantRequest && ev["kind"] == "grant_closed"
                         || kind == core_api::UiEvent::ScreenInput && ev["active"] == false;
                     if holds {
                         window::hold_alerts(&handle);
@@ -963,7 +1092,7 @@ pub fn run() {
                             }
                         }
                         None => {
-                            let _ = handle.emit(kind.event_name(), ev);
+                            let _ = handle.emit(kind.event_name(), &ev);
                         }
                     }
                     if kind == core_api::UiEvent::Daily {
@@ -975,8 +1104,11 @@ pub fn run() {
                     if releases {
                         window::release_alerts(&handle);
                     }
+                    // Card texts (typed, message, codes asked) do not outlive the event.
+                    protected::zeroize_json(&mut ev);
                 }));
             }
+            core.set_memory_ui(Arc::new(graph_cmd::AppMemoryUi(handle.clone())));
             let config = SupervisorConfig {
                 init: Some(db_init(db_path, models_dir, hardware)),
                 inbound: Some(core.clone()),
@@ -1025,6 +1157,7 @@ pub fn run() {
                     }
                     // Une seule fois, au premier état prêt (pas à chaque redémarrage du cerveau).
                     if first_ready {
+                        tauri::async_runtime::spawn(sync_voice_confirm(handle.clone()));
                         // The brain greets after `launch`: its reply may listen after.
                         turns.note_session();
                         tauri::async_runtime::spawn(sync_autostart(handle.clone()));
@@ -1058,23 +1191,11 @@ pub fn run() {
             }
             // `screen.interrupted` (from the mouse watch thread) and the folder events to the brain.
             {
-                let notifier = |handle: tauri::AppHandle| -> screen_api::BrainNotifier {
-                    Box::new(move |method, params| {
-                        let handle = handle.clone();
-                        tauri::async_runtime::spawn(async move {
-                            if let Some(supervisor) = handle.try_state::<Supervisor>() {
-                                if let Err(e) = supervisor.notify(method, params).await {
-                                    log::debug!("{method} not sent to the brain: {e}");
-                                }
-                            }
-                        });
-                    })
-                };
                 let core = app.state::<Arc<core_api::CoreApi>>();
                 core.screen()
-                    .set_brain_notifier(notifier(app.handle().clone()));
+                    .set_brain_notifier(brain_notifier(app.handle().clone()));
                 core.folders()
-                    .set_brain_notifier(notifier(app.handle().clone()));
+                    .set_brain_notifier(brain_notifier(app.handle().clone()));
             }
 
             // Voix : modèles dans <données de l'app>/models ; ONNX Runtime dans Frameworks/
@@ -1189,6 +1310,7 @@ pub fn run() {
             daily::task_remove,
             daily::recap_get,
             daily::recap_feedback,
+            daily::notice_mute,
             daily::automations_list,
             daily::automation_act,
             daily::dnd_set,
@@ -1217,6 +1339,9 @@ pub fn run() {
             oauth_sign_out,
             oauth_status,
             screen_fill_answer,
+            send_grant_answer,
+            send_grants_list,
+            send_grant_revoke,
             window::orb_place,
             window::orb_position,
             voice_cmd::voice_status,
@@ -1246,19 +1371,29 @@ pub fn run() {
             memory_cmd::memory_stats,
             memory_cmd::memory_screen_time,
             memory_cmd::memory_export,
-            memory_cmd::memory_lock_set
+            memory_cmd::memory_lock_set,
+            graph_cmd::graph_open,
+            graph_cmd::graph_keepout,
+            graph_cmd::graph_focus_take,
+            graph_cmd::graph_cpu_arch,
+            graph_cmd::memory_keepalive
         ])
         // Fermer la fenêtre d'enrôlement l'annule (la voix repart avec l'ancienne empreinte).
         .on_window_event(|window, event| {
-            // Closing the memory window relocks the memory.
-            if window.label() == memory_cmd::MEMORY_LABEL && matches!(event, WindowEvent::Destroyed)
-            {
-                if let Some(lock) = window
-                    .app_handle()
-                    .try_state::<Arc<memory_cmd::MemoryLock>>()
-                {
-                    lock.clear();
+            // Closing the last memory window (list or graph) relocks the memory.
+            if matches!(event, WindowEvent::Destroyed) {
+                let app = window.app_handle();
+                if let Some(lock) = app.try_state::<Arc<memory_cmd::MemoryLock>>() {
+                    memory_cmd::window_closed(&lock, window.label(), |l| {
+                        app.get_webview_window(l).is_some()
+                    });
                 }
+            }
+            // The graph's HUD follows the keep-out area when its window moves or resizes.
+            if window.label() == graph_cmd::GRAPH_LABEL
+                && matches!(event, WindowEvent::Moved(_) | WindowEvent::Resized(_))
+            {
+                graph_cmd::emit_keepout(window.app_handle());
             }
             if window.label() == voice::ENROLL_WINDOW && matches!(event, WindowEvent::Destroyed) {
                 if let Some(hub) = window.app_handle().try_state::<VoiceHub>() {
@@ -1295,6 +1430,15 @@ mod tests {
     }
 
     #[test]
+    fn voice_confirm_on_by_default_and_only_when_true() {
+        assert!(voice_confirm_stored(&Value::Null));
+        assert!(voice_confirm_stored(&json!(true)));
+        for v in [json!(false), json!("true"), json!(1)] {
+            assert!(!voice_confirm_stored(&v), "{v}");
+        }
+    }
+
+    #[test]
     fn autostart_respects_stored_choice() {
         assert!(!resolve_autostart(Some(false)));
         assert!(resolve_autostart(Some(true)));
@@ -1327,6 +1471,42 @@ mod tests {
         assert!(!ok(json!("com.example.rec")));
         assert!(!ok(json!(vec!["com.a"; 65])));
         assert!(check_settings_value("app.autostart", &json!("anything")).is_ok());
+    }
+
+    #[test]
+    fn task_setting_values_are_checked() {
+        let ok = |k: &str, v: Value| check_settings_value(k, &v).is_ok();
+        for v in ["auto", "desktop", "web"] {
+            assert!(ok("tasks.whatsapp_client", json!(v)));
+        }
+        assert!(!ok("tasks.whatsapp_client", json!("telegram")));
+        assert!(ok("tasks.recap_screen", json!("announce")));
+        assert!(ok("tasks.recap_screen", json!("off")));
+        assert!(!ok("tasks.recap_screen", json!(true)));
+        assert!(ok("tasks.voice_confirm", json!(false)));
+        assert!(!ok("tasks.voice_confirm", json!("off")));
+        assert!(ok(
+            "tasks.banners",
+            json!({ "gmail": false, "whatsapp": true })
+        ));
+        assert!(ok("tasks.banners", json!({ "gmail": false })));
+        assert!(!ok("tasks.banners", json!({ "gmail": "off" })));
+        assert!(!ok("tasks.banners", json!({ "telegram": true })));
+        assert!(!ok("tasks.banners", json!("off")));
+        assert!(!ok("tasks.unknown", json!(true)));
+        // Each known key may go back to its default; an unknown one never.
+        for k in [
+            "tasks.whatsapp_client",
+            "tasks.recap_screen",
+            "tasks.voice_confirm",
+            "tasks.banners",
+        ] {
+            assert!(ok(k, Value::Null), "{k}");
+        }
+        assert!(!ok("tasks.unknown", Value::Null));
+        // Back to its default, the spoken « oui » is on again in the core.
+        assert!(voice_confirm_stored(&Value::Null));
+        assert!(ok("app.autostart", json!(true)));
     }
 
     #[test]
@@ -1542,6 +1722,7 @@ mod tests {
                         "panel_toggle",
                         "daily_badge",
                         "memory_open",
+                        "graph_open",
                     ],
                 ),
             ),
@@ -1574,6 +1755,7 @@ mod tests {
                     &[
                         "reminder_act",
                         "automation_act",
+                        "notice_mute",
                         "panel_toggle",
                         "alerts_fit",
                     ],
@@ -1593,6 +1775,7 @@ mod tests {
                         "bubble_hide",
                         "screen_stop",
                         "screen_fill_answer",
+                        "send_grant_answer",
                     ],
                 ),
             ),
@@ -1657,6 +1840,8 @@ mod tests {
                         "modules_review_pins",
                         "oauth_sign_out",
                         "oauth_status",
+                        "send_grants_list",
+                        "send_grant_revoke",
                         "voice_status",
                         "voice_list_voices",
                         "voice_set_voice",
@@ -1692,6 +1877,31 @@ mod tests {
                         "memory_stats",
                         "memory_screen_time",
                         "memory_export",
+                        "graph_open",
+                        "memory_keepalive",
+                    ],
+                ),
+            ),
+            (
+                "graph",
+                with(
+                    &[listen[0], listen[1], "core:window:allow-close", drag],
+                    &[
+                        "memory_search",
+                        "memory_list",
+                        "memory_get",
+                        "memory_update",
+                        "memory_forget",
+                        "memory_pin",
+                        "memory_merges",
+                        "memory_merge",
+                        "memory_graph",
+                        "memory_stats",
+                        "memory_keepalive",
+                        "graph_keepout",
+                        "graph_focus_take",
+                        "graph_cpu_arch",
+                        "graph_open",
                     ],
                 ),
             ),

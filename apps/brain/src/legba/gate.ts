@@ -28,10 +28,10 @@ export interface GateCall<I = unknown> {
 }
 
 /**
- * A send the owner pre-approved once for an automation (step 5): the core decides, never the brain. `none` (the
- * default) for anything else.
+ * A send the owner pre-approved once for an automation (step 5): the core decides, never the brain, and its
+ * single-use token goes with the action. `none` (the default) for anything else.
  */
-export type StandingGrant = (call: GateCall) => Promise<'approved' | 'none'>;
+export type StandingGrant = (call: GateCall) => Promise<{ approval: string } | 'none'>;
 
 export interface GateDeps {
   db: Db;
@@ -96,7 +96,7 @@ export async function gate<I>(call: GateCall<I>, deps: GateDeps): Promise<GateRe
   const cancelled = resolved === 'cancelled';
   const apps = cancelled ? undefined : resolved;
   const decision = decide(spec, input, { tainted: call.tainted, apps }, deps.policy);
-  const audit = (extra: { outcome?: DecisionOutcome; reason?: 'denied_tool' | 'denied_target' | 'no_approval_action' | 'owner_absent' }) =>
+  const audit = (extra: { outcome?: DecisionOutcome; reason?: 'denied_tool' | 'denied_target' | 'no_approval_action' | 'owner_absent'; via?: 'voice' }) =>
     auditDecision(deps.db, {
       turnId: call.turnId,
       callId: call.callId,
@@ -119,15 +119,15 @@ export async function gate<I>(call: GateCall<I>, deps: GateDeps): Promise<GateRe
   // No owner started the turn (an automation, an event): nothing is asked, nothing is approved here; only the core
   // may hold a standing grant.
   if (ownerAbsent(call.trigger) && (decision.kind === 'confirm' || decision.kind === 'biometric')) {
-    let standing: 'approved' | 'none' = 'none';
+    let standing: { approval: string } | 'none' = 'none';
     try {
       standing = await untilAborted((deps.standing ?? noStandingGrant)(call as GateCall), deps.signal);
     } catch {
       standing = 'none';
     }
-    if (standing === 'approved' && !deps.signal?.aborted) {
+    if (standing !== 'none' && !deps.signal?.aborted) {
       audit({ outcome: 'approved' });
-      return { verdict: 'run' };
+      return { verdict: 'run', approval: standing.approval };
     }
     audit({ outcome: 'refused', reason: 'owner_absent' });
     return { verdict: 'refused', reason: 'owner_absent' };
@@ -164,24 +164,27 @@ export async function gate<I>(call: GateCall<I>, deps: GateDeps): Promise<GateRe
           risk,
           untrusted: call.tainted,
           ...(action ? { action } : {}),
+          ...(spec.clickOnly ? { clickOnly: true } : {}),
         },
         undefined,
         deps.signal,
       );
+      // A spoken answer is audited as such (the core decided it, as for a click).
+      const via = answer.via ? { via: answer.via } : {};
       if (answer.outcome !== 'approved') {
-        audit({ outcome: answer.outcome });
+        audit({ outcome: answer.outcome, ...via });
         return { verdict: 'refused' };
       }
       if (!action) {
-        audit({ outcome: 'approved' });
+        audit({ outcome: 'approved', ...via });
         return { verdict: 'run' };
       }
       // Action protégée : sans jeton du cœur, l'appel serait refusé par lui de toute façon.
       if (!answer.approval) {
-        audit({ outcome: 'error' });
+        audit({ outcome: 'error', ...via });
         return { verdict: 'refused' };
       }
-      audit({ outcome: 'approved' });
+      audit({ outcome: 'approved', ...via });
       return { verdict: 'run', approval: answer.approval };
     }
     case 'biometric': {

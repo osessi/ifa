@@ -167,9 +167,11 @@ export const automationSchema = z
     on: eventConditionSchema.nullable(),
     state: z.enum(['active', 'paused']),
     nextRunAt: ms.nullable(),
-    lastRun: z.object({ at: ms, status: automationRunStatusSchema }).nullable(),
+    /** `sent`: for an automation that sends, whether its standing send went out on that run. */
+    lastRun: z.object({ at: ms, status: automationRunStatusSchema, sent: z.boolean().optional() }).nullable(),
     /** Display only; the send grant itself lives in the core. */
-    sends: z.object({ app: z.string().max(80), recipient: z.string().max(80) }).nullable(),
+    /** `revoked`: its grant is gone (deleted then restored): every send waits for the owner. */
+    sends: z.object({ app: z.string().max(80), recipient: z.string().max(80), revoked: z.literal(true).optional() }).nullable(),
   })
   .refine(exactlyOneAutomationTrigger, { message: 'exactly one of schedule and on', path: ['on'] });
 export type Automation = z.infer<typeof automationSchema>;

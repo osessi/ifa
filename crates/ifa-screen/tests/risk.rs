@@ -54,7 +54,7 @@ fn app(bundle: &str) -> AppInfo {
 }
 
 fn click_on(n: &AxNode) -> (ActionRisk, &'static str, Option<String>) {
-    let (risk, reason) = classify_action(&click(), Some(n), None, None);
+    let (risk, reason) = classify_action(&click(), Some(n), None, None, None);
     (risk, reason.code, reason.matched)
 }
 
@@ -63,7 +63,7 @@ fn key_with(
     focus: Option<&AxNode>,
     app: Option<&AppInfo>,
 ) -> (ActionRisk, &'static str) {
-    let (risk, reason) = classify_action(&key(keys), None, focus, app);
+    let (risk, reason) = classify_action(&key(keys), None, focus, app, None);
     (risk, reason.code)
 }
 
@@ -213,11 +213,11 @@ fn plain_click_scroll_wait_are_navigate() {
         dy: 5,
     };
     assert_eq!(
-        classify_action(&scroll, None, None, None).0,
+        classify_action(&scroll, None, None, None, None).0,
         ActionRisk::Navigate
     );
     let wait = ScreenAction::Wait { ms: 500 };
-    let (risk, reason) = classify_action(&wait, None, None, None);
+    let (risk, reason) = classify_action(&wait, None, None, None, None);
     assert_eq!(risk, ActionRisk::Navigate);
     assert_eq!(reason.code, "none");
 }
@@ -229,20 +229,20 @@ fn unknown_target_fails_closed() {
         button: MouseButton::Left,
         count: 1,
     };
-    let (risk, reason) = classify_action(&a, None, None, None);
+    let (risk, reason) = classify_action(&a, None, None, None, None);
     assert_eq!(risk, ActionRisk::Consequential);
     assert_eq!(reason.code, "unknown_target");
     assert_eq!(reason.matched, None);
     // Avec le nœud sous le point fourni par le cœur.
-    let (risk, _) = classify_action(&a, Some(&button("Envoyer")), None, None);
+    let (risk, _) = classify_action(&a, Some(&button("Envoyer")), None, None, None);
     assert_eq!(risk, ActionRisk::Consequential);
-    let (risk, _) = classify_action(&a, Some(&button("Fichier")), None, None);
+    let (risk, _) = classify_action(&a, Some(&button("Fichier")), None, None, None);
     assert_eq!(risk, ActionRisk::Navigate);
     let drag = ScreenAction::Drag {
         from: Target::Point { x: 1.0, y: 1.0 },
         to: Target::Point { x: 50.0, y: 50.0 },
     };
-    let (risk, reason) = classify_action(&drag, None, None, None);
+    let (risk, reason) = classify_action(&drag, None, None, None, None);
     assert_eq!(
         (risk, reason.code),
         (ActionRisk::Consequential, "unknown_target")
@@ -540,7 +540,7 @@ fn typing_is_input_unless_it_ends_a_line() {
             text: text.to_string(),
             target: target.map(|_| Target::Element { id: 1 }),
         };
-        let (risk, reason) = classify_action(&a, target, focus, None);
+        let (risk, reason) = classify_action(&a, target, focus, None, None);
         (risk, reason.code)
     };
     assert_eq!(typed("Bonjour", None, Some(&area)).0, ActionRisk::Input);
@@ -575,7 +575,7 @@ fn typing_outside_a_field_fails_closed() {
             text: text.to_string(),
             target: target.map(|_| Target::Element { id: 1 }),
         };
-        let (risk, reason) = classify_action(&a, target, focus, None);
+        let (risk, reason) = classify_action(&a, target, focus, None, None);
         (risk, reason.code)
     };
     // Une cible qui n'est pas un champ est d'abord cliquée.
@@ -844,7 +844,7 @@ fn tab_and_line_separators_in_typed_text() {
             text: text.to_string(),
             target: Some(Target::Element { id: 1 }),
         };
-        let (risk, reason) = classify_action(&a, Some(&area), None, None);
+        let (risk, reason) = classify_action(&a, Some(&area), None, None, None);
         (risk, reason.code)
     };
     assert_eq!(typed("x\t "), (ActionRisk::Consequential, "shortcut"));
@@ -878,7 +878,7 @@ fn double_click_outside_a_field_opens() {
             button: MouseButton::Left,
             count: 2,
         };
-        let (risk, reason) = classify_action(&a, Some(n), None, None);
+        let (risk, reason) = classify_action(&a, Some(n), None, None, None);
         (risk, reason.code)
     };
     assert_eq!(
@@ -907,7 +907,7 @@ fn drop_targets_that_delete_or_send() {
         ("Supprimés", "delete"),
         ("Trash", "delete"),
     ] {
-        let (risk, reason) = classify_action(&a, Some(&node("AXGroup", label)), None, None);
+        let (risk, reason) = classify_action(&a, Some(&node("AXGroup", label)), None, None, None);
         assert_eq!(
             (risk, reason.code),
             (ActionRisk::Consequential, code),
@@ -918,7 +918,7 @@ fn drop_targets_that_delete_or_send() {
 
 #[test]
 fn unparseable_key_is_a_shortcut() {
-    let (risk, reason) = classify_action(&key("cmd+nope"), None, None, None);
+    let (risk, reason) = classify_action(&key("cmd+nope"), None, None, None, None);
     assert_eq!((risk, reason.code), (ActionRisk::Consequential, "shortcut"));
     assert_eq!(reason.matched.as_deref(), Some("cmd+nope"));
 }
@@ -1022,7 +1022,7 @@ fn control_characters_refused_and_classified() {
             text: text.into(),
             target: Some(Target::Element { id: 1 }),
         };
-        let (risk, reason) = classify_action(&a, Some(&area), None, None);
+        let (risk, reason) = classify_action(&a, Some(&area), None, None, None);
         assert_eq!(
             (risk, reason.code),
             (ActionRisk::Consequential, "shortcut"),
@@ -1076,7 +1076,138 @@ fn drag_takes_the_worse_of_source_and_drop() {
             },
             Some(&folder),
             None,
+            None,
             None
         )
+    );
+}
+
+fn key_on_site(
+    keys: &str,
+    focus: Option<&AxNode>,
+    host: Option<&str>,
+) -> (ActionRisk, &'static str) {
+    let (risk, reason) = classify_action(
+        &key(keys),
+        None,
+        focus,
+        Some(&app("com.google.Chrome")),
+        host,
+    );
+    (risk, reason.code)
+}
+
+#[test]
+fn new_consequential_words() {
+    for label in [
+        "Enregistrer",
+        "Autoriser",
+        "Allow",
+        "Signaler le spam",
+        "J'aime",
+        "J\u{2019}aime",
+        "Bloquer",
+        "Appliquer",
+        "Accorder l'accès",
+        "Quitter le groupe",
+        "Save",
+        "Apply",
+        "Grant access",
+        "Report",
+        "Block",
+        "Leave group",
+        "Like",
+        "Enregistrez",
+        "Appliquez",
+        "Autorisez l'accès",
+        "Accordez",
+        "Signalez",
+        "Bloquez",
+        "Soumettez",
+        "Réservez",
+        "Signez",
+        "Effacez",
+        "Retirez",
+        "Postez",
+        "Accepter l'invitation",
+        "Acceptez",
+        "Accept",
+    ] {
+        let (risk, _, _) = click_on(&button(label));
+        assert_eq!(risk, ActionRisk::Consequential, "{label}");
+    }
+}
+
+#[test]
+fn whole_word_kept() {
+    for label in [
+        "Enregistrés",
+        "Likes",
+        "Blocked list",
+        "Reports",
+        "Acceptable use",
+    ] {
+        let (risk, _, _) = click_on(&node("AXLink", label));
+        assert_eq!(risk, ActionRisk::Navigate, "{label}");
+    }
+}
+
+#[test]
+fn youtube_keys_navigate_only_on_youtube() {
+    let player = node("AXGroup", "Lecteur vidéo");
+    for k in ["k", "space", "j", "l", "m", "f", "c", "shift+n", "shift+p"] {
+        assert_eq!(
+            key_on_site(k, Some(&player), Some("www.youtube.com")),
+            (ActionRisk::Navigate, "none"),
+            "{k}"
+        );
+        assert_eq!(
+            key_on_site(k, Some(&player), Some("m.youtube.com")).0,
+            ActionRisk::Navigate
+        );
+        // YouTube Studio and other subdomains have shortcuts of their own.
+        for host in ["studio.youtube.com", "youtube.com", "x.www.youtube.com"] {
+            assert_eq!(
+                key_on_site(k, Some(&player), Some(host)).0,
+                ActionRisk::Consequential,
+                "{k} {host}"
+            );
+        }
+        assert_eq!(
+            key_on_site(k, Some(&player), Some("example.com")).0,
+            ActionRisk::Consequential,
+            "{k}"
+        );
+        assert_eq!(
+            key_on_site(k, Some(&player), None).0,
+            ActionRisk::Consequential
+        );
+    }
+    // Look-alike hosts and other keys stay shortcuts.
+    assert_eq!(
+        key_on_site("k", Some(&player), Some("youtube.com.example.org")).0,
+        ActionRisk::Consequential
+    );
+    assert_eq!(
+        key_on_site("k", Some(&player), Some("notyoutube.com")).0,
+        ActionRisk::Consequential
+    );
+    for k in ["e", "shift+k", "cmd+k", "r"] {
+        assert_eq!(
+            key_on_site(k, Some(&player), Some("www.youtube.com")),
+            (ActionRisk::Consequential, "shortcut"),
+            "{k}"
+        );
+    }
+    // Space still presses the focused element.
+    assert_eq!(
+        key_on_site("space", Some(&button("S'abonner")), Some("www.youtube.com")),
+        (ActionRisk::Consequential, "submit")
+    );
+    // In a text field: typing, unchanged.
+    let search = node("AXTextField", "Rechercher");
+    assert_eq!(
+        key_on_site("k", Some(&search), Some("www.youtube.com")),
+        (ActionRisk::Input, "none")
     );
 }

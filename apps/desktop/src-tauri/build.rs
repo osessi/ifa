@@ -52,6 +52,7 @@ const COMMANDS: &[&str] = &[
     "task_remove",
     "recap_get",
     "recap_feedback",
+    "notice_mute",
     "automations_list",
     "automation_act",
     "dnd_set",
@@ -80,6 +81,9 @@ const COMMANDS: &[&str] = &[
     "oauth_sign_out",
     "oauth_status",
     "screen_fill_answer",
+    "send_grant_answer",
+    "send_grants_list",
+    "send_grant_revoke",
     "orb_place",
     "orb_position",
     "voice_status",
@@ -110,6 +114,11 @@ const COMMANDS: &[&str] = &[
     "memory_screen_time",
     "memory_export",
     "memory_lock_set",
+    "graph_open",
+    "graph_keepout",
+    "graph_focus_take",
+    "graph_cpu_arch",
+    "memory_keepalive",
 ];
 
 fn main() {

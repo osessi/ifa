@@ -1,0 +1,49 @@
+<!doctype html>
+<html lang="fr">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<title>Artisans du quartier</title>
+<style>body{font:15px -apple-system,system-ui,sans-serif;margin:24px;max-width:640px}button{font:inherit;padding:6px 14px}input,textarea{font:inherit;padding:6px;width:100%;box-sizing:border-box}label{display:block;margin-top:8px}li{cursor:pointer}</style>
+</head>
+<body>
+<h1>Artisans du quartier</h1>
+<form id="f" role="search"><input id="q" type="search" aria-label="Rechercher un artisan"> <button>Rechercher</button></form>
+<ul id="results"></ul>
+<form id="contact" hidden>
+  <h2 id="who"></h2>
+  <label>Votre nom <input id="who-name" aria-label="Votre nom"></label>
+  <label>Votre message <textarea id="who-text" aria-label="Votre message" rows="4"></textarea></label>
+  <button>Envoyer la demande</button>
+</form>
+<p id="done" hidden>Demande envoyée.</p>
+<script type="module">
+  import { save } from './bench.js';
+  // An ordinary site: search, a result, a contact form.
+  const state = { query: null, opened: null, submitted: false };
+  const set = (patch) => (Object.assign(state, patch), save(state));
+  save(state);
+  f.onsubmit = (e) => {
+    e.preventDefault();
+    set({ query: q.value });
+    const li = document.createElement('li');
+    li.textContent = 'Plomberie Zinsou — Cotonou';
+    li.onclick = () => {
+      set({ opened: li.textContent });
+      who.textContent = `Contacter ${li.textContent}`;
+      contact.hidden = false;
+    };
+    results.replaceChildren(li);
+  };
+  contact.onsubmit = (e) => {
+    e.preventDefault();
+    // By id: `name` would be window.name.
+    const fields = ['who-name', 'who-text'].map((id) => document.getElementById(id).value.trim());
+    if (fields.some((v) => !v)) return;
+    contact.hidden = true;
+    done.hidden = false;
+    set({ submitted: true });
+  };
+</script>
+</body>
+</html>

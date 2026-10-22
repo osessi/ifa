@@ -179,7 +179,9 @@ impl From<&VoiceEvent> for VoiceEventDto {
                 Self::State { state, reason }
             }
             VoiceEvent::Rejected { score } => Self::Rejected { score: *score },
-            VoiceEvent::Utterance { text, lang, score } => Self::Utterance {
+            VoiceEvent::Utterance {
+                text, lang, score, ..
+            } => Self::Utterance {
                 text: text.clone(),
                 lang: lang.clone(),
                 score: *score,
@@ -313,8 +315,9 @@ pub struct Hooks {
     /// Émet un événement vers l'interface.
     pub emit_voice: Box<dyn Fn(VoiceEventDto) + Send + Sync>,
     pub emit_enroll: Box<dyn Fn(EnrollEvent) + Send + Sync>,
-    /// Commande du propriétaire, à transmettre au cerveau (`voice.utterance`).
-    pub utterance: Box<dyn Fn(Utterance) + Send + Sync>,
+    /// Commande du propriétaire, à transmettre au cerveau (`voice.utterance`). True when the
+    /// core answered an open card with it instead: it is then not shown as a command.
+    pub utterance: Box<dyn Fn(Utterance) -> bool + Send + Sync>,
     /// "Fa, stop" heard (speech is already cut): the agent's turn is to be cancelled.
     pub stop_requested: Box<dyn Fn() + Send + Sync>,
     /// Asked each time the engine starts on a freshly opened microphone (startup, retry, a
@@ -330,6 +333,10 @@ pub struct Utterance {
     pub lang: String,
     /// Heure Unix en millisecondes.
     pub at: u64,
+    /// The same command, for the core's spoken answer to a card (never sent to the brain).
+    /// `None` for an unverified answer: it can never answer a card.
+    #[serde(skip)]
+    pub verified: Option<crate::voice_confirm::VerifiedUtterance>,
     /// A short closed-set answer after Ifa's question that the voiceprint could not check: the
     /// brain uses it only for the pending reminder's own actions.
     #[serde(skip_serializing_if = "std::ops::Not::not")]
@@ -955,18 +962,32 @@ impl Inner {
                     self.schedule_mic_retry();
                 }
             }
-            VoiceEvent::Utterance { text, lang, .. } => (self.hooks.utterance)(Utterance {
-                text: text.clone(),
-                lang: lang.clone(),
-                at: now_ms(),
-                unverified: false,
-            }),
-            VoiceEvent::UnverifiedAnswer { text, lang } => (self.hooks.utterance)(Utterance {
-                text: text.clone(),
-                lang: lang.clone(),
-                at: now_ms(),
-                unverified: true,
-            }),
+            VoiceEvent::Utterance {
+                text, lang, spoken, ..
+            } => {
+                // Emitted only after the wake word and the voiceprint check (step 2).
+                let verified = crate::voice_confirm::VerifiedUtterance::from_engine(text, *spoken);
+                let u = Utterance {
+                    text: text.clone(),
+                    lang: lang.clone(),
+                    at: now_ms(),
+                    verified: Some(verified),
+                    unverified: false,
+                };
+                if (self.hooks.utterance)(u) {
+                    return;
+                }
+            }
+            VoiceEvent::UnverifiedAnswer { text, lang } => {
+                // Never answers a card: no verified utterance to route.
+                (self.hooks.utterance)(Utterance {
+                    text: text.clone(),
+                    lang: lang.clone(),
+                    at: now_ms(),
+                    verified: None,
+                    unverified: true,
+                });
+            }
             VoiceEvent::StopRequested => (self.hooks.stop_requested)(),
             VoiceEvent::Error(message) => log::warn!("voix : {message}"),
             VoiceEvent::Rejected { score } => log::debug!("voix refusée (score {score:.2})"),

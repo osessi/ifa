@@ -74,7 +74,7 @@ export function calendarRecapSources(deps: {
   /** Each Google Agenda read: shared with the « N minutes before » automations (never a read of their own). */
   onRead?: (items: RecapItem[]) => void;
 }): RecapSource[] {
-  const web = screenSource('google_calendar_web', deps.screenReader);
+  const web = screenSource('google_calendar_web', deps.screenReader, deps.settings);
   const collect: RecapSource['collect'] = async (w, ctx) => {
     const r = await web.collect(w, ctx);
     if (r.status === 'ok') deps.onRead?.(r.items);
