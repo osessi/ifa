@@ -402,6 +402,8 @@ mod tests {
             let mut want: BTreeSet<String> = commands.iter().map(|s| s.to_string()).collect();
             want.insert("core:event:allow-listen".into());
             want.insert("core:event:allow-unlisten".into());
+            // Every window reads the accessibility display preferences (step 10's theme).
+            want.insert("allow-a11y-prefs".into());
             assert_eq!(strings(&cap["permissions"]), want, "{label}");
         }
         // That no other window holds them: `capabilities_grant_each_window_only_what_it_uses`.
