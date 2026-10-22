@@ -30,7 +30,7 @@ import {
 } from '../models/types.js';
 import { recordUsage, capReached } from '../models/usage.js';
 import { renderToolOutput, settingsFromDb, toolErrorOf, type AnyToolSpec, type ToolRegistry } from '../tools/registry.js';
-import { DEFAULT_TOOL_TIMEOUT_MS, UNTRUSTED_OUTPUT, type SettingsReader } from '../tools/types.js';
+import { DEFAULT_TOOL_TIMEOUT_MS, UNTRUSTED_OUTPUT, type AutomationRun, type SettingsReader } from '../tools/types.js';
 import { appendMessage, openConversation, recordRecalls, type StoredMessage, type Trigger } from './conversation.js';
 import {
   AGENT_ERRORS_FR,
@@ -124,6 +124,8 @@ export interface Turn {
   signal: AbortSignal;
   /** Image jointe (à partir de l'étape 4) : rôle `vision`. */
   needsVision?: boolean;
+  /** An automation's run (`schedule` turns): its screen sessions ask the core for its standing grant. */
+  automation?: AutomationRun;
 }
 
 export type TurnStatus = 'done' | 'cancelled' | 'step_limit' | 'error';
@@ -829,6 +831,7 @@ export async function runTurn(turn: Turn, deps: LoopDeps): Promise<TurnResult> {
           trigger: turn.trigger,
           ...(ownerText !== undefined ? { ownerText } : {}),
           ...(approval ? { approval } : {}),
+          ...(turn.automation && turn.trigger === 'schedule' ? { automation: turn.automation } : {}),
         }),
         timeout,
       ]);

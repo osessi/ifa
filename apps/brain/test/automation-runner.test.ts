@@ -1,3 +1,4 @@
+import { appendAudit } from '../src/audit/log.js';
 import { join } from 'node:path';
 import { afterEach, describe, expect, it, vi } from 'vitest';
 import type { AgentEventMessage, Alert, AutomationSchedule, QuietSignals } from '@ifa/protocol';
@@ -68,6 +69,7 @@ function setup(nowLocal: string, o: { agent?: FakeAgent; settings?: Record<strin
     notify: (method: string, params: unknown) => notes.push({ method, params }),
     request: async (method: string) => {
       if (method === 'system.quiet') return quiet;
+      if (method === 'grants.sync') return { revoked: 0 };
       throw new Error(`unexpected ${method}`);
     },
   };
@@ -345,6 +347,25 @@ const nullCore = { request: async () => ({}) } as unknown as CoreClient;
 describe('automation turn', () => {
   const { brain, ready } = brainHarness(tmp);
 
+  it('send_automation_card_and_row_say_whether_it_sent', async () => {
+    const model = new FakeModel([callTools({ name: 'recap_mute', args: { sender: 'Ana' } }), say('Pas pu.')]);
+    const b = brain({ cloud: { [DEEPSEEK]: model } });
+    await ready(b);
+    const daily = b.ctx.daily!;
+    const a = daily.createAutomation({ title: 'Bonjour à Maman', instruction: OWNER, schedule: DAILY_18, turnId: null, sends: { app: 'WhatsApp', recipient: 'Maman' } });
+    b.ctx.db!.raw.prepare('UPDATE automations SET next_run_at = ? WHERE id = ?').run(Date.now() - 1_000, a.id);
+    daily.timeZoneChanged();
+    const card = () =>
+      b.written.find((m) => m.method === 'daily.event' && m.params.kind === 'alert' && m.params.alert.type === 'automation')?.params.alert as Alert | undefined;
+    await until(() => card() !== undefined, 'automation card');
+    // No standing send went out: the card and the row say it waits for the owner.
+    expect(card()!.body).toBe('En attente de votre accord. Pas pu.');
+    expect(daily.lastRun(a.id)).toMatchObject({ status: 'waiting_owner', sent: false });
+    const { id } = b.ctx.db!.raw.prepare('SELECT id FROM automation_runs').get() as { id: string };
+    appendAudit(b.ctx.db!, { actor: 'legba', action: 'send_grant.used', payload: { automationId: a.id, runId: id, grantId: 'grant-1' } });
+    expect(daily.lastRun(a.id)).toMatchObject({ sent: true });
+  });
+
   it('fires_scheduled_turn_with_owner_words', async () => {
     const model = new FakeModel([
       callTools({ name: 'recap_mute', args: { sender: 'Ana' } }),
@@ -452,8 +473,9 @@ describe('automation turn', () => {
 
   it('standing_port_approves_only_when_core_says', async () => {
     const asked: string[] = [];
-    const yes: StandingGrant = async (c) => (asked.push(c.spec.name), 'approved');
-    expect(await gate({ turnId: 't', callId: 'c', spec: write, input: { sender: 'Ana' }, trigger: 'schedule', tainted: false }, gateDeps({ standing: yes }).deps)).toEqual({ verdict: 'run' });
+    const yes: StandingGrant = async (c) => (asked.push(c.spec.name), { approval: 'grant-token' });
+    // The core's single-use token goes with the action.
+    expect(await gate({ turnId: 't', callId: 'c', spec: write, input: { sender: 'Ana' }, trigger: 'schedule', tainted: false }, gateDeps({ standing: yes }).deps)).toEqual({ verdict: 'run', approval: 'grant-token' });
     const no: StandingGrant = async () => 'none';
     expect(await gate({ turnId: 't', callId: 'c', spec: write, input: { sender: 'Ana' }, trigger: 'schedule', tainted: false }, gateDeps({ standing: no }).deps)).toEqual({
       verdict: 'refused',

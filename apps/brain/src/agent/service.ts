@@ -332,7 +332,7 @@ export class AgentService {
     try {
       await this.localChain;
       const result = await runTurn(
-        { turnId, text: SCHEDULED_TURN_FR(o.title, o.instruction), trigger: 'schedule', signal: controller.signal },
+        { turnId, text: SCHEDULED_TURN_FR(o.title, o.instruction), trigger: 'schedule', signal: controller.signal, automation: { automationId: o.automationId, runId: o.runId } },
         this.loopDeps(turn),
       );
       // Stopped by an owner turn or `close`, not by the runner's own deadline.

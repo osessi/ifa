@@ -80,7 +80,9 @@ export function computerUseTool(deps: ScreenDeps): ToolSpec<z.infer<typeof useIn
           signal: ctx.signal,
           localOnly: ctx.taint.localOnly,
           conversationId: ctx.conversationId,
+          tainted: ctx.taint.tainted,
           ...(start ? { start } : {}),
+          ...(ctx.automation ? { automation: ctx.automation } : {}),
         },
         deps,
       );

@@ -455,6 +455,86 @@ describe('screen tools in a turn', () => {
     expect(screen.calls.at(-1)!.method).toBe('screen.session.end');
   });
 
+  /** An automation turn that sends « Bonjour » in a chat; the fake core answers `grants.standing` with `standing`. */
+  async function scheduledSend(standing: (p: Record<string, unknown>) => unknown) {
+    const screen = fakeScreenCore({
+      screens: {
+        chat: {
+          app: { bundleId: 'com.example.chat', name: 'Chat' },
+          nodes: [
+            { id: 1, label: 'Message', role: 'AXTextArea', value: 'Bonjour' },
+            { id: 2, label: 'Envoyer' },
+          ],
+          risk: { 2: 'consequential' },
+        },
+        sent: { app: { bundleId: 'com.example.chat', name: 'Chat' }, nodes: [{ id: 1, label: 'Envoyé', role: 'AXStaticText' }] },
+      },
+      start: 'chat',
+      next: (s, a) => (a.kind === 'click' ? 'sent' : s),
+      standing,
+    });
+    const forward = (method: string) => (p: Record<string, unknown>) => screen.request(method as never, p as never);
+    const general = new FakeModel([callTools({ name: 'computer_use', args: { goal: 'envoyer Bonjour à Awa' } }), say('Fait.')]);
+    const vision = new FakeModel([step(click(2), 'send'), step({ kind: 'done', summary: 'envoyé' })]);
+    const h = agentHarness({
+      dir: tmp(),
+      keys: { deepseek: 'k', dashscope: 'k' },
+      cloud: { [`deepseek/${ECO.general!.model}`]: general, [`${ECO.vision!.provider}/${ECO.vision!.model}`]: vision },
+      local: null,
+      classify: 'general',
+      screen: true,
+      settings: { 'models.roles': ECO },
+      onConfirm: () => ({ approved: true }),
+      core: Object.fromEntries(
+        [
+          ['system.presence', () => ({ idleMs: 600_000, locked: false })],
+          ...['screen.permissions', 'screen.session.start', 'screen.session.end', 'screen.observe', 'screen.classify', 'screen.act', 'grants.standing'].map((m) => [m, forward(m)]),
+        ],
+      ),
+    });
+    dbs.push(h.db);
+    const result = await h.run('Automatisation programmée : envoyer Bonjour à Awa', { trigger: 'schedule', automation: { automationId: 'auto-1', runId: 'run-1' } });
+    return { h, screen, result };
+  }
+
+  it('granted_run_opens_its_own_app_without_the_owner', async () => {
+    const run = (standing?: () => unknown) => {
+      const h = screenHarness(tmp(), [step({ kind: 'done', summary: 'ok' })], { ...SEARCH, ...(standing ? { standing } : {}) });
+      dbs.push(h.db);
+      return { h, out: h.run({ trigger: 'schedule', start: { kind: 'app', name: 'Chat' }, automation: { automationId: 'auto-1', runId: 'run-1' } }) };
+    };
+    // The core holds a grant for the run: the app opens with no card (the core opens only the grant's apps).
+    const granted = run(() => ({ approved: false, reason: 'no_grant' }));
+    expect(await granted.out).toMatchObject({ status: 'done' });
+    expect(granted.h.core.calls.some((c) => c.method === 'system.open')).toBe(true);
+    // No grant: opening an app waits for the owner.
+    const plain = run();
+    expect(await plain.out).toMatchObject({ status: 'refused' });
+    expect(plain.h.core.calls.some((c) => c.method === 'system.open')).toBe(false);
+    for (const { h } of [granted, plain]) expect(h.events.some((e) => e.kind === 'confirm')).toBe(false);
+  });
+
+  it('scheduled_send_with_grant_sends_without_click', async () => {
+    const { h, screen, result } = await scheduledSend(() => ({ approved: true, token: 'grant-token', grantId: 'grant-1' }));
+    // The session names the run; the core's single-use token goes with the send; no card.
+    expect(screen.calls.find((c) => c.method === 'screen.session.start')!.params).toMatchObject({ automation: { automationId: 'auto-1', runId: 'run-1' } });
+    expect(screen.calls.find((c) => c.method === 'grants.standing')!.params).toMatchObject({ automationId: 'auto-1', runId: 'run-1', sessionId: 'sess-1', tainted: false });
+    expect(screen.calls.find((c) => c.method === 'screen.act')!.params).toMatchObject({ approval: 'grant-token' });
+    expect(h.events.some((e) => e.kind === 'confirm')).toBe(false);
+    expect(result.waiting).toEqual([]);
+    const used = h.db.raw.prepare("SELECT payload_json FROM audit_log WHERE action = 'send_grant.used'").all() as { payload_json: string }[];
+    expect(used.map((r) => JSON.parse(r.payload_json))).toEqual([{ automationId: 'auto-1', runId: 'run-1', grantId: 'grant-1' }]);
+  });
+
+  it('scheduled_send_other_text_waits_owner', async () => {
+    const { h, screen, result } = await scheduledSend(() => ({ approved: false, reason: 'text' }));
+    // Not what the grant covers: nothing sent, no card, the run waits for the owner.
+    expect(screen.calls.some((c) => c.method === 'screen.act')).toBe(false);
+    expect(h.events.some((e) => e.kind === 'confirm')).toBe(false);
+    expect(result.waiting.map((w) => w.tool)).toEqual(['computer_use']);
+    expect(screen.calls.at(-1)!.method).toBe('screen.session.end');
+  });
+
   it.each([
     ['whatsapp_seen_on_screen_makes_the_turn_local', { app: { bundleId: 'net.whatsapp.WhatsApp', name: 'WhatsApp' } }],
     ['core_local_tag_makes_the_turn_local', { localOnly: true }],

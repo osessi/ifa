@@ -37,6 +37,7 @@ import {
   type ReminderRow,
 } from './reminders.js';
 import * as repo from './repo.js';
+import { createSendGrant, revokeSendGrant, runSent, syncSendGrants, type SendGrantApp } from '../tasks/grants.js';
 import { Scheduler } from './scheduler.js';
 import { SessionTracker, greeting, sessionPlan, type PowerState, type SessionStart } from './session.js';
 
@@ -257,6 +258,7 @@ export class DailyService implements DailyApi, AutomationApi {
       log.error('reminders not started', { error: e instanceof Error ? e.name : 'unknown' });
     }
     this.syncDnd();
+    this.syncSendGrants();
     // The brain stopped mid-recap: the day's recap runs again, shown only (a restarted brain does not start talking),
     // once a day at most (the attempt is stored first), so a crash loop does not spend a model call per start.
     try {
@@ -482,7 +484,14 @@ export class DailyService implements DailyApi, AutomationApi {
 
   // --- AutomationApi ----------------------------------------------------------------------
 
-  createAutomation(a: { title: string; instruction: string; schedule: AutomationSchedule; turnId: string | null }): repo.AutomationRow {
+  createAutomation(a: {
+    title: string;
+    instruction: string;
+    schedule: AutomationSchedule;
+    turnId: string | null;
+    id?: string;
+    sends?: { app: string; recipient: string };
+  }): repo.AutomationRow {
     const { db } = this.o;
     const cut = (s: string, max: number) => Array.from(repo.cleanText(s)).slice(0, max).join('');
     const now = this.now();
@@ -493,7 +502,7 @@ export class DailyService implements DailyApi, AutomationApi {
     const instruction = cut(a.instruction, 500);
     if (!title || !instruction) throw new RangeError('empty');
     const row: repo.AutomationRow = {
-      id: randomUUID(),
+      id: a.id ?? randomUUID(),
       title,
       instruction,
       schedule: a.schedule,
@@ -503,7 +512,7 @@ export class DailyService implements DailyApi, AutomationApi {
       createdAt: now,
       updatedAt: now,
       turnId: a.turnId,
-      sends: null,
+      sends: a.sends ?? null,
       deletedAt: null,
     };
     row.nextRunAt = nextRunAt(row, now, tz);
@@ -513,7 +522,7 @@ export class DailyService implements DailyApi, AutomationApi {
       appendAudit(db, {
         actor: 'user',
         action: 'automation.created',
-        payload: { id: row.id, times: row.schedule.times.length, repeat: row.schedule.repeat?.freq ?? null, sends: false },
+        payload: { id: row.id, times: row.schedule.times.length, repeat: row.schedule.repeat?.freq ?? null, sends: row.sends !== null },
       });
     })();
     this.scheduler.reconcile();
@@ -525,8 +534,15 @@ export class DailyService implements DailyApi, AutomationApi {
     return repo.listAutomations(this.o.db, MAX_AUTOMATIONS);
   }
 
-  lastRun(id: string): { at: number; status: AutomationRunStatus } | null {
-    return repo.lastRun(this.o.db, id);
+  /** `sent` for an automation that sends: whether the run's standing send went out (else it waits for the owner). */
+  lastRun(id: string): { at: number; status: AutomationRunStatus; sent?: boolean } | null {
+    const { db } = this.o;
+    const last = repo.lastRun(db, id);
+    if (!last || !repo.getAutomation(db, id)?.sends) return last;
+    const run = db.raw
+      .prepare("SELECT id FROM automation_runs WHERE automation_id = ? AND status NOT IN ('queued', 'running') ORDER BY COALESCE(ended_at, scheduled_at) DESC, rowid DESC LIMIT 1")
+      .get(id) as { id: string } | undefined;
+    return { ...last, sent: run !== undefined && runSent(db, run.id) };
   }
 
   /** Resuming skips what fell due during the pause: the next run is computed from now. */
@@ -538,10 +554,37 @@ export class DailyService implements DailyApi, AutomationApi {
     return this.mutateAutomation(id, by, state === 'paused' ? 'pause' : 'resume', () => repo.updateAutomation(this.o.db, id, { state, nextRunAt: next }, now), state === 'paused');
   }
 
+  /** Asks the core for the send grant of an automation about to be stored (its card, then Touch ID). */
+  grantSend(o: { automationId: string; app: SendGrantApp; recipient: string; text: string; minGapMs: number }): Promise<{ grantId: string } | { error: 'refused' | 'invalid' }> {
+    return createSendGrant({ core: this.o.server, db: this.o.db }, o);
+  }
+
+  /** Deleting (or editing: delete then create) revokes its send grant; undoing a delete never restores one. */
   removeAutomation(id: string, by: 'user' | 'agent'): boolean {
-    if (!repo.getAutomation(this.o.db, id)) return false;
-    // shortcut: the core's send grant bound to this id is revoked here once step 5 brings grants (merge item).
-    return this.mutateAutomation(id, by, 'delete', () => repo.updateAutomation(this.o.db, id, { deletedAt: this.now() }, this.now()), true);
+    const row = repo.getAutomation(this.o.db, id);
+    if (!row) return false;
+    const ok = this.mutateAutomation(id, by, 'delete', () => repo.updateAutomation(this.o.db, id, { deletedAt: this.now() }, this.now()), true);
+    if (ok && row.sends !== null) {
+      // Not revoked now (core away): the next sync drops it.
+      revokeSendGrant({ core: this.o.server, db: this.o.db }, id, 'deleted').catch((e) =>
+        log.warn('send grant not revoked', { error: e instanceof Error ? e.name : 'unknown' }),
+      );
+    }
+    return ok;
+  }
+
+  /** The core keeps only the grants of automations that still exist (active or paused): at start and on each core (re)connection. */
+  syncSendGrants(): void {
+    let ids: string[];
+    try {
+      ids = this.listAutomations().map((a) => a.id);
+    } catch (e) {
+      log.error('send grants not synced', { error: e instanceof Error ? e.name : 'unknown' });
+      return;
+    }
+    syncSendGrants({ core: this.o.server, db: this.o.db }, ids).catch((e) =>
+      log.warn('send grants not synced', { error: e instanceof Error ? e.name : 'unknown' }),
+    );
   }
 
   restoreAutomation(id: string, by: 'user' | 'agent'): boolean {

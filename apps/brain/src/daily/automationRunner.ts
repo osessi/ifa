@@ -16,11 +16,13 @@ import {
   onDue,
 } from './automations.js';
 import { QUIET_REPROBE_MS, cardId, type Deliverer } from './notices.js';
+import { runSent } from '../tasks/grants.js';
 import {
   AUTOMATION_DONE_FR,
   AUTOMATION_FAILED_FR,
   AUTOMATION_GENERIC_FR,
   AUTOMATION_MISSED_FR,
+  AUTOMATION_SEND_FR,
   AUTOMATION_WAITING_FR,
 } from './phrases.fr.js';
 import {
@@ -319,7 +321,7 @@ export class AutomationRunner {
       id: cardId('automation:', runId),
       type: 'automation',
       title: Array.from(`« ${cleanText(a.title)} »`).slice(0, 200).join(''),
-      body: result ? Array.from(cleanText(result)).slice(0, 500).join('') : null,
+      body: this.cardBody(a, runId, result),
       at: this.deps.now(),
       late: false,
       reminderId: null,
@@ -329,6 +331,14 @@ export class AutomationRunner {
     };
     const spoken = important || notify === 'voice' ? spokenFor(status, a.title) : null;
     void this.deps.deliver.automation({ card, spoken });
+  }
+
+  /** The result as plain text; an automation that sends says first whether its send went out. */
+  private cardBody(a: AutomationRow, runId: string, result: string | null): string | null {
+    const text = result ? Array.from(cleanText(result)).slice(0, 500).join('') : null;
+    if (!a.sends) return text;
+    const line = runSent(this.deps.db, runId) ? AUTOMATION_SEND_FR.sent : AUTOMATION_SEND_FR.waiting;
+    return text ? `${line} ${text}` : line;
   }
 
   /** `system.quiet`: camera, recording or full screen; a failed probe does not hold the run. */

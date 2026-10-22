@@ -28,10 +28,10 @@ export interface GateCall<I = unknown> {
 }
 
 /**
- * A send the owner pre-approved once for an automation (step 5): the core decides, never the brain. `none` (the
- * default) for anything else.
+ * A send the owner pre-approved once for an automation (step 5): the core decides, never the brain, and its
+ * single-use token goes with the action. `none` (the default) for anything else.
  */
-export type StandingGrant = (call: GateCall) => Promise<'approved' | 'none'>;
+export type StandingGrant = (call: GateCall) => Promise<{ approval: string } | 'none'>;
 
 export interface GateDeps {
   db: Db;
@@ -118,15 +118,15 @@ export async function gate<I>(call: GateCall<I>, deps: GateDeps): Promise<GateRe
   // No owner started the turn (an automation, an event): nothing is asked, nothing is approved here; only the core
   // may hold a standing grant.
   if (ownerAbsent(call.trigger) && (decision.kind === 'confirm' || decision.kind === 'biometric')) {
-    let standing: 'approved' | 'none' = 'none';
+    let standing: { approval: string } | 'none' = 'none';
     try {
       standing = await untilAborted((deps.standing ?? noStandingGrant)(call as GateCall), deps.signal);
     } catch {
       standing = 'none';
     }
-    if (standing === 'approved' && !deps.signal?.aborted) {
+    if (standing !== 'none' && !deps.signal?.aborted) {
       audit({ outcome: 'approved' });
-      return { verdict: 'run' };
+      return { verdict: 'run', approval: standing.approval };
     }
     audit({ outcome: 'refused', reason: 'owner_absent' });
     return { verdict: 'refused', reason: 'owner_absent' };

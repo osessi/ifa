@@ -149,7 +149,8 @@ export function fakeScreenCore(opts: FakeScreenOptions): FakeScreenCore {
       case 'screen.permissions':
         return { screenRecording: opts.permissions ?? 'granted', accessibility: opts.permissions ?? 'granted' };
       case 'screen.session.start':
-        return { sessionId: 'sess-1' };
+        // Like the core: a grant only for an automation's run (here: whenever `standing` is set).
+        return { sessionId: 'sess-1', standingGrant: params.automation !== undefined && opts.standing !== undefined };
       case 'screen.session.end':
         return { ok: true };
       case 'screen.observe': {

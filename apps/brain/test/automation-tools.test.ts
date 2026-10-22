@@ -1,6 +1,6 @@
 import { join } from 'node:path';
 import { afterEach, describe, expect, it } from 'vitest';
-import type { AgentEventMessage, AutomationSchedule } from '@ifa/protocol';
+import { GRANT_REFUSED, type AgentEventMessage, type AutomationSchedule } from '@ifa/protocol';
 import { appendMessage, createConversation } from '../src/agent/conversation.js';
 import { MAX_AUTOMATIONS, TooManyAutomationsError } from '../src/daily/automations.js';
 import { getRun, insertRun } from '../src/daily/repo.js';
@@ -13,6 +13,8 @@ import { applyPreset } from '../src/models/roles.js';
 import { setSetting } from '../src/settings/store.js';
 import { TOOL_NAME_RE, createRegistry, settingsFromDb, toolErrorOf, type AnyToolSpec, type ToolRegistry } from '../src/tools/registry.js';
 import type { CoreClient, ToolCtx } from '../src/tools/types.js';
+import { minRunGapMs } from '../src/tools/automations.js';
+import { RemoteError } from '../src/rpc/server.js';
 import { agentHarness } from './fakes/agentHarness.js';
 import { FakeModel, callTools, say } from './fakes/fakeModel.js';
 import { KEY_A, useTempDir } from './helpers.js';
@@ -146,34 +148,90 @@ describe('automation tools', () => {
     expect(await run(reg, 'automation_create', { title: 'x', times: ['09:00'] })).toMatchObject({ error: 'missing_date' });
   });
 
-  it('sends_without_grant_port_not_stored', async () => {
-    const { service, reg } = setup();
-    const out = await run(reg, 'automation_create', {
-      title: 'Bonjour à Maman',
-      times: ['08:00'],
-      repeat: { freq: 'daily', interval: 1 },
-      sends: { app: 'WhatsApp', recipient: 'Maman', text: 'Bonjour' },
+  /** A service whose core records its calls; `grants.create` answers `grant` (a card then Touch ID). */
+  function grantSetup(grant: 'ok' | 'refused', revoked = 0) {
+    const db = openDatabase(join(tmp(), 'ifa.db'), KEY_A);
+    const settings = settingsFromDb(db);
+    const calls: { method: string; params: Record<string, unknown> }[] = [];
+    const request = async (method: string, params: Record<string, unknown>) => {
+      calls.push({ method, params });
+      if (method === 'grants.create') {
+        if (grant === 'refused') throw new RemoteError(GRANT_REFUSED, 'Touch ID refusé');
+        return { grantId: 'grant-1' };
+      }
+      if (method === 'grants.sync') return { revoked };
+      return { ok: true };
+    };
+    const rec = { request } as unknown as CoreClient;
+    const service = new DailyService({ db, server: { notify: () => {}, request } as never, settings, now: () => NOW, timeZone: () => TZ });
+    closers.push(() => {
+      service.close();
+      db.close();
     });
-    expect(out).toMatchObject({ error: 'send_grant_unavailable' });
-    expect(service.listAutomations()).toEqual([]);
+    const reg = createRegistry({ core: rec, fetch, settings, now: () => new Date(NOW), timeZone: TZ, automations: service });
+    return { db, service, reg, calls };
+  }
+  const SENDS = { title: 'Bonjour à Maman', times: ['08:00'], repeat: { freq: 'daily', interval: 1 }, sends: { app: 'WhatsApp', recipient: 'Maman', text: 'Bonjour' } };
+  const grantAudit = (db: Db) =>
+    (db.raw.prepare("SELECT action, payload_json FROM audit_log WHERE action LIKE 'send_grant.%' ORDER BY id").all() as { action: string; payload_json: string }[]).map((r) => ({
+      action: r.action,
+      payload: JSON.parse(r.payload_json),
+    }));
+
+  it('automation_create_with_sends_needs_touch_id', async () => {
+    // Touch ID refused (or the card): nothing stored.
+    const refused = grantSetup('refused');
+    expect(await run(refused.reg, 'automation_create', SENDS)).toMatchObject({ error: 'send_grant_refused' });
+    expect(refused.service.listAutomations()).toEqual([]);
+    // Granted: the core got the catalog app's keys and the run gap, the automation keeps its id and display fields.
+    const ok = grantSetup('ok');
+    const out = (await run(ok.reg, 'automation_create', SENDS)) as { id: string };
+    const asked = ok.calls.find((c) => c.method === 'grants.create')!.params;
+    expect(asked).toMatchObject({ automationId: out.id, app: { name: 'WhatsApp' }, recipient: 'Maman', text: 'Bonjour', minGapMs: 86_400_000 - 3_600_000 });
+    expect((asked.app as { keys: string[] }).keys).toContain('web.whatsapp.com');
+    expect(ok.service.listAutomations()).toMatchObject([{ id: out.id, sends: { app: 'WhatsApp', recipient: 'Maman' } }]);
+    // The stored instruction is still the owner's own words; the text and recipient are never audited.
+    expect(JSON.stringify(grantAudit(ok.db))).not.toContain('Maman');
   });
 
-  it('sends_refused_before_any_card', async () => {
-    const { db, service } = setup();
-    const model = new FakeModel([
-      callTools({
-        name: 'automation_create',
-        args: { title: 'Bonjour à Maman', times: ['08:00'], repeat: { freq: 'daily', interval: 1 }, sends: { app: 'WhatsApp', recipient: 'Maman', text: 'Bonjour' } },
-      }),
-      say('Pas encore possible.'),
-    ]);
-    let asked = 0;
-    const h = turn(db, service, model, () => (asked++, { approved: true }));
-    await h.run('tous les jours à 8 h, envoie Bonjour à Maman sur WhatsApp');
-    expect(asked).toBe(0);
-    expect(h.events.some((e) => e.kind === 'confirm')).toBe(false);
-    expect(JSON.stringify(model.requests[1]!.messages)).toContain('send_grant_unavailable');
-    expect(service.listAutomations()).toEqual([]);
+  it('min_run_gap_follows_the_schedule', () => {
+    const H = 3_600_000;
+    expect(minRunGapMs({ times: ['08:00', '12:30'], date: null, repeat: { freq: 'daily', interval: 1 } })).toBe(4.5 * H);
+    expect(minRunGapMs({ times: ['23:00'], date: null, repeat: { freq: 'weekly', interval: 1, byWeekday: ['mo', 'tu'] } })).toBe(23 * H);
+    expect(minRunGapMs({ times: ['08:00'], date: null, repeat: { freq: 'weekly', interval: 2, byWeekday: ['fr'] } })).toBe(14 * 24 * H - H);
+    expect(minRunGapMs({ times: ['08:00'], date: '2026-11-01', repeat: null })).toBe(24 * H);
+    // Never under the core's floor.
+    expect(minRunGapMs({ times: ['08:00', '08:15'], date: null, repeat: { freq: 'daily', interval: 1 } })).toBe(900_000);
+  });
+
+  it('deleted_or_edited_automation_revokes_grant', async () => {
+    const { db, service, reg, calls } = grantSetup('ok');
+    const { id } = (await run(reg, 'automation_create', SENDS)) as { id: string };
+    const plain = service.createAutomation({ title: 'Résumé', instruction: OWNER, schedule: DAILY, turnId: null });
+    // Deleting it (an edit deletes then creates) revokes its grant; one without sends asks nothing.
+    expect(await run(reg, 'automation_delete', { id: plain.id })).toMatchObject({ id: plain.id });
+    expect(calls.some((c) => c.method === 'grants.revoke')).toBe(false);
+    const del = (await run(reg, 'automation_delete', { id })) as { id: string };
+    expect(del).toMatchObject({ id });
+    await new Promise((r) => setImmediate(r));
+    expect(calls.filter((c) => c.method === 'grants.revoke').map((c) => c.params)).toEqual([{ automationId: id }]);
+    expect(grantAudit(db).at(-1)).toEqual({ action: 'send_grant.revoked', payload: { automationId: id, why: 'deleted' } });
+    // Undoing the delete brings the automation back, never the grant.
+    service.restoreAutomation(id, 'user');
+    expect(calls.filter((c) => c.method === 'grants.create')).toHaveLength(1);
+  });
+
+  it('sync_revokes_orphan_grant', async () => {
+    const { db, service, calls } = grantSetup('ok', 1);
+    const a = service.createAutomation({ title: 'Résumé', instruction: OWNER, schedule: DAILY, turnId: null });
+    service.setAutomationState(service.createAutomation({ title: 'En pause', instruction: OWNER, schedule: DAILY, turnId: null }).id, 'paused', 'user');
+    service.start();
+    await new Promise((r) => setImmediate(r));
+    // Active and paused ones are kept; the core drops the rest.
+    const sync = calls.find((c) => c.method === 'grants.sync')!.params as { automationIds: string[] };
+    expect(sync.automationIds).toHaveLength(2);
+    expect(sync.automationIds).toContain(a.id);
+    expect(grantAudit(db)).toEqual([{ action: 'send_grant.revoked', payload: { why: 'sync', count: 1 } }]);
   });
 
   it('restore_respects_cap_50', async () => {

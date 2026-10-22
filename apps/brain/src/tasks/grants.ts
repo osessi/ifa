@@ -57,6 +57,13 @@ export async function revokeSendGrant(deps: GrantDeps, automationId: string, why
   audit(deps.db, 'send_grant.revoked', { automationId, why });
 }
 
+/** A standing send went out during the run `runId` (`send_grant.used` audited). */
+export function runSent(db: Db, runId: string): boolean {
+  return (
+    db.raw.prepare("SELECT 1 FROM audit_log WHERE action = 'send_grant.used' AND json_extract(payload_json, '$.runId') = ? LIMIT 1").get(runId) !== undefined
+  );
+}
+
 /** The core revoked a grant on the owner's « Retirer » in the settings (`grants.revoked`). */
 export function auditOwnerRevoke(db: Db, automationId: string): void {
   audit(db, 'send_grant.revoked', { automationId, why: 'owner' satisfies RevokeWhy });

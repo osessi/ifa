@@ -93,11 +93,11 @@ export function screenDecision(
 
 /**
  * Opening an app (the model's `open_app` or a run's start step): a navigate step under the
- * owner-absent rule. A standing grant never waives it: the core checks the grant's keys only on
- * `screen.act`, and ends a granted session on any app outside them.
+ * owner-absent rule. Owner ruling: a granted run may open its own app by itself; the core opens
+ * only an app the grant's keys name, and ends the session on any other.
  */
 export function openAppDecision(session: ScreenSessionState): ScreenDecision {
-  return screenDecision('navigate', { trigger: session.trigger, firstAction: session.firstAction, readOnly: session.readOnly });
+  return screenDecision('navigate', { trigger: session.trigger, firstAction: session.firstAction, readOnly: session.readOnly, standingGrant: session.standingGrant });
 }
 
 /** What the audit sees of a screen action: kind, risk, target label (80 chars), typed length only. */

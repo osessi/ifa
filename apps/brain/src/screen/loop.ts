@@ -28,9 +28,10 @@ import { recordUsage } from '../models/usage.js';
 import { readRolesConfig } from '../models/roles.js';
 import { RemoteError } from '../rpc/server.js';
 import { CATALOG, sourcesOfObservation, type CatalogApp, type Start } from '../tasks/catalog.js';
+import { standingApproval } from '../tasks/grants.js';
 import { PLAYBOOKS_FR } from '../tasks/playbooks.fr.js';
 import { screenLocalOnlySources, sensitiveApps, strictestSource, type PolicyOf } from '../tasks/policy.js';
-import type { CoreClient, SettingsReader, ToolSpec } from '../tools/types.js';
+import type { AutomationRun, CoreClient, SettingsReader, ToolSpec } from '../tools/types.js';
 import { SCREEN_STEP_DEF, SCREEN_STEP_TOOL, intentRisk, screenStepSchema, type ScreenStep } from './actions.js';
 import { perceive, type StepHeader } from './perceive.js';
 import {
@@ -113,6 +114,10 @@ export interface ScreenTask {
   restoreFront?: boolean;
   /** Conversation of the calling turn (given to the tools the task runs). */
   conversationId?: string;
+  /** The automation run of a `schedule` turn: the core looks up its standing send grant at session start. */
+  automation?: AutomationRun;
+  /** The calling turn holds untrusted content: a standing grant never applies (sent to the core, which only restricts). */
+  tainted?: boolean;
 }
 
 export type ScreenStatus = 'done' | 'failed' | 'interrupted' | 'step_limit' | 'unchanged' | 'timeout' | 'refused';
@@ -287,6 +292,8 @@ export async function runScreenTask(task: ScreenTask, deps: ScreenDeps): Promise
   let cost: number | null = 0;
   let override: string | undefined;
   let finished = false;
+  // Standing grants of the core, asked on a turn no owner started (the session's own once it starts).
+  let standing: StandingGrant | undefined = deps.standing;
   const result = (status: ScreenStatus, summary: string, extra: { error?: string } = {}): ScreenTaskResult => {
     finished = status === 'done';
     return {
@@ -304,13 +311,26 @@ export async function runScreenTask(task: ScreenTask, deps: ScreenDeps): Promise
 
   try {
     if (stopped()) return stoppedResult();
-    const start = { turnId: task.turnId, apps: sensitiveApps(deps.policyOf), ...(task.restoreFront ? { restoreFront: true } : {}) };
-    sessionId = (await deps.core.request('screen.session.start', start)).sessionId;
+    const automation = ownerAbsent(task.trigger) ? task.automation : undefined;
+    const start = {
+      turnId: task.turnId,
+      apps: sensitiveApps(deps.policyOf),
+      ...(task.restoreFront ? { restoreFront: true } : {}),
+      ...(automation ? { automation } : {}),
+    };
+    const started = await deps.core.request('screen.session.start', start);
+    sessionId = started.sessionId;
     const sid = sessionId;
     unwatch = deps.interrupts.watch(sid, () => halt('interrupted'));
     emit({ kind: 'screen', state: 'started' });
 
-    const session = new ScreenSessionState(task.trigger);
+    // The core holds a send grant for this run: its sends are asked of the core, never of the owner.
+    // `tainted`: the calling turn's (screen content always taints the task; the core tracks its own pauses).
+    const standingGrant = automation !== undefined && started.standingGrant === true;
+    if (automation && standingGrant) {
+      standing = (call) => standingApproval({ core: deps.core, db: deps.db }, call, { ...automation, sessionId: sid, tainted: task.tainted ?? true });
+    }
+    const session = new ScreenSessionState(task.trigger, { standingGrant });
     if (task.start) {
       const ended = await openStart(task.start, sid, session);
       if (ended) return ended;
@@ -465,7 +485,7 @@ export async function runScreenTask(task: ScreenTask, deps: ScreenDeps): Promise
   /** Runs the step the model chose, under Legba; a core refusal is given back to the model. */
   async function perform(step: ScreenStep, obs: ScreenObservation, sid: string, session: ScreenSessionState, callId: string): Promise<StepOutcome> {
     const { action } = step;
-    const gateDeps = { db: deps.db, policy: deps.policy(), broker: deps.broker, core: deps.core, signal: stop.signal, ...(deps.standing ? { standing: deps.standing } : {}) };
+    const gateDeps = { db: deps.db, policy: deps.policy(), broker: deps.broker, core: deps.core, signal: stop.signal, ...(standing ? { standing } : {}) };
     const refusedBy = (verdict: 'denied' | 'refused', summary: string): StepOutcome => ({ kind: 'error', error: verdict, summary });
     // No owner to ask (`owner_absent`): the session ends, the action waits for the owner.
     const absent = (v: GateResult): boolean => v.verdict === 'refused' && 'reason' in v;

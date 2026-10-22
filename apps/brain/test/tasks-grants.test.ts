@@ -140,9 +140,11 @@ describe('standing send grants', () => {
     expect(auditRows(b.ctx.db!)).toEqual([{ action: 'send_grant.revoked', payload: { automationId: 'auto-1', why: 'owner' } }]);
   });
 
-  it('granted_run_open_app_still_confirms', () => {
-    // Opening an app (the model's open_app, or the run's start) keeps the owner-absent rule.
-    expect(openAppDecision(new ScreenSessionState('schedule', { standingGrant: true }))).toBe('confirm');
+  it('granted_run_opens_its_own_app', () => {
+    // Owner ruling: a granted run opens its app by itself (the core opens only the grant's apps);
+    // without a grant, opening an app keeps the owner-absent rule.
+    expect(openAppDecision(new ScreenSessionState('schedule', { standingGrant: true }))).toBe('allow');
+    expect(openAppDecision(new ScreenSessionState('schedule'))).toBe('confirm');
     expect(openAppDecision(new ScreenSessionState('text', { standingGrant: true }))).toBe('allow');
     const acted = new ScreenSessionState('schedule', { standingGrant: true });
     acted.markActed();

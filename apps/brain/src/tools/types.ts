@@ -10,6 +10,7 @@ import type { TaintFlags } from '../legba/untrusted.js';
 import type { Embedder } from '../memory/embedding/embedder.js';
 import type { VectorIndex } from '../memory/vectors.js';
 import type { RpcServer } from '../rpc/server.js';
+import type { SendGrantApp } from '../tasks/grants.js';
 
 export type { Risk };
 
@@ -38,6 +39,14 @@ export interface ToolCtx {
   trigger?: Trigger;
   /** The owner's own message of the turn, verbatim; set by the loop for `text`, `voice` and `shortcut` turns only. */
   ownerText?: string;
+  /** The automation run of a `schedule` turn (its standing send grant is asked for by id, never trusted from here). */
+  automation?: AutomationRun;
+}
+
+/** An automation's run, as `screen.session.start` names it to the core. */
+export interface AutomationRun {
+  automationId: string;
+  runId: string;
 }
 
 /** Action du cœur décrite de façon structurée : le cœur en rédige lui-même l'invite. */
@@ -136,7 +145,18 @@ export interface ToolMemory {
 /** Automations as the agent tools use them (implemented by `DailyService`). Audited with ids only. */
 export interface AutomationApi {
   /** Throws RangeError on an invalid schedule, `TooManyAutomationsError` past the cap. */
-  createAutomation(a: { title: string; instruction: string; schedule: AutomationSchedule; turnId: string | null }): AutomationRow;
+  createAutomation(a: {
+    title: string;
+    instruction: string;
+    schedule: AutomationSchedule;
+    turnId: string | null;
+    /** Pre-generated when a send grant was created for it first. */
+    id?: string;
+    /** Display only (the grant lives in the core). */
+    sends?: { app: string; recipient: string };
+  }): AutomationRow;
+  /** The core's send grant for `automationId` (its card, then Touch ID); asked before the automation is stored. */
+  grantSend(o: { automationId: string; app: SendGrantApp; recipient: string; text: string; minGapMs: number }): Promise<{ grantId: string } | { error: 'refused' | 'invalid' }>;
   /** Not deleted, oldest first. */
   listAutomations(): AutomationRow[];
   lastRun(id: string): { at: number; status: AutomationRunStatus } | null;

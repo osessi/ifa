@@ -134,6 +134,7 @@ export function brainHarness(tmp: () => string) {
       'system.move': () => ({ ok: true }),
       'hardware.probe': () => HARDWARE,
       'banners.watch': () => ({ ok: true, active: false }),
+      'grants.sync': () => ({ revoked: 0 }),
       'system.quiet': () => ({ cameraInUse: false, fullscreen: false, recordingApp: null, micInUseByOther: false }),
       ...opts.core,
     };

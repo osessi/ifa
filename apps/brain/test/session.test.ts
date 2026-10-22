@@ -42,6 +42,7 @@ function setup(o: { db?: Db; settings?: Record<string, unknown> } = {}) {
     },
     request: vi.fn(async (method: string) => {
       if (method === 'system.quiet') return quiet;
+      if (method === 'grants.sync') return { revoked: 0 };
       throw new Error(`unexpected ${method}`);
     }),
   };

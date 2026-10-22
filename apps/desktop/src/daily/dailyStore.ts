@@ -128,13 +128,16 @@ export function automationWhen(s: AutomationSchedule): string {
 
 export type AutomationAction = 'pause' | 'resume' | 'delete' | 'run_now';
 
+/** After the last run of an automation that sends: whether its send went out or waits for the owner. */
+const sendStatus = (a: Automation): string => (a.lastRun?.sent === undefined ? '' : ` · ${a.lastRun.sent ? A.sendSent : A.sendWaiting}`);
+
 /** What a panel row shows (plain text only) and the buttons it offers. */
 export function automationRow(a: Automation): { when: string; state: string; last: string | null; sends: string | null; actions: AutomationAction[] } {
   return {
     when: automationWhen(a.schedule),
     state: A.state[a.state],
     last: a.lastRun ? fmt(A.last, { status: A.status[a.lastRun.status], time: time.format(a.lastRun.at) }) : null,
-    sends: a.sends ? fmt(A.sends, { recipient: a.sends.recipient, app: a.sends.app }) : null,
+    sends: a.sends ? fmt(A.sends, { recipient: a.sends.recipient, app: a.sends.app }) + sendStatus(a) : null,
     actions: [a.state === 'active' ? 'pause' : 'resume', 'run_now', 'delete'],
   };
 }

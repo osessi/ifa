@@ -162,7 +162,8 @@ export const automationSchema = z.object({
   schedule: automationScheduleSchema,
   state: z.enum(['active', 'paused']),
   nextRunAt: ms.nullable(),
-  lastRun: z.object({ at: ms, status: automationRunStatusSchema }).nullable(),
+  /** `sent`: for an automation that sends, whether its standing send went out on that run. */
+  lastRun: z.object({ at: ms, status: automationRunStatusSchema, sent: z.boolean().optional() }).nullable(),
   /** Display only; the send grant itself lives in the core. */
   sends: z.object({ app: z.string().max(80), recipient: z.string().max(80) }).nullable(),
 });

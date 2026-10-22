@@ -668,6 +668,8 @@
           "interrupted": "interrompue"
         },
         "sends": "Envoie à {recipient} sur {app}",
+        "sendSent": "Envoyé",
+        "sendWaiting": "En attente de votre accord",
         "pause": "Mettre en pause",
         "resume": "Reprendre",
         "runNow": "Lancer maintenant",

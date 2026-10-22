@@ -106,7 +106,10 @@ export function registerHandlers(server: RpcServer, version: string, deps: Handl
     if (ctx.db) {
       if (ctx.db.path === resolve(dbPath) && sameKey(initKeyHex, dbKeyHex)) {
         // A core that (re)connects learns the do-not-disturb state again.
-        setImmediate(() => ctx.daily?.syncDnd());
+        setImmediate(() => {
+          ctx.daily?.syncDnd();
+          ctx.daily?.syncSendGrants();
+        });
         return { ok: true as const };
       }
       throw new RpcError(ErrorCode.Internal, 'Brain already initialized with a different database or key');

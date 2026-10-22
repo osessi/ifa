@@ -118,6 +118,8 @@ export const CATEGORY_LABELS_FR: Readonly<Record<string, string>> = {
 
 export const AUTOMATION_DONE_FR = (title: string) => `« ${title} » est fait ; le résultat est dans le panneau.`;
 export const AUTOMATION_WAITING_FR = (title: string) => `« ${title} » attend votre accord.`;
+/** First line of the run card of an automation that sends: its standing send went out, or waits for the owner. */
+export const AUTOMATION_SEND_FR = { sent: 'Envoyé.', waiting: 'En attente de votre accord.' };
 export const AUTOMATION_MISSED_FR = (title: string) => `« ${title} » n’a pas pu se faire à l’heure.`;
 export const AUTOMATION_FAILED_FR = (title: string) => `« ${title} » n’a pas abouti ; les détails sont dans le panneau.`;
 /** When the title cannot be spoken. */
