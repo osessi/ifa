@@ -5,6 +5,7 @@ import {
   VOICE_PACK_DOWNLOAD_ID,
   localDownloadProgressSchema,
   type LocalDownloadProgress,
+  type BrainStatus,
   type VoicePackDownloadResult,
   type VoicePackStatus,
 } from '@ifa/protocol';
@@ -41,7 +42,7 @@ export function packView(status: VoicePackStatus | null, progress: LocalDownload
 }
 
 const errorText = (code: string): string =>
-  (fr.prefs.library.errors as Record<string, string>)[code] ?? fr.prefs.library.errors.other;
+  Object.hasOwn(fr.prefs.library.errors, code) ? (fr.prefs.library.errors as Record<string, string>)[code]! : fr.prefs.library.errors.other;
 
 /**
  * Voice pack row (settings, setup): status, download on click, progress, cancel, retry. Status
@@ -58,6 +59,8 @@ export function VoicePack() {
       .then((s) => {
         setStatus(s);
         setUnavailable(false);
+        // A brain that restarted mid-download never ends its progress: nothing runs, the download is offered again.
+        if (!s.downloading) setProgress((p) => (p?.state === 'downloading' || p?.state === 'verifying' ? null : p));
       })
       .catch(() => setUnavailable(true));
   }, []);
@@ -70,7 +73,11 @@ export function VoicePack() {
       setProgress(parsed.data);
       if (parsed.data.state !== 'downloading' && parsed.data.state !== 'verifying') refresh();
     });
-    return () => void off.then((f) => f());
+    const offBrain = listen<BrainStatus>('brain-status', (e) => e.payload.kind === 'ready' && refresh());
+    return () => {
+      void off.then((f) => f());
+      void offBrain.then((f) => f());
+    };
   }, [refresh]);
 
   const download = async () => {

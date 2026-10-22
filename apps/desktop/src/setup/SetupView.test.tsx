@@ -301,6 +301,23 @@ describe('setup assistant — voice', () => {
   });
 });
 
+describe('setup assistant — brain restart during a download', () => {
+  it('stale_pack_progress_cleared_when_the_brain_restarts', async () => {
+    settings['models.preset'] = 'local';
+    answers.voice_pack_status = { files: [], missingBytes: 1_100_000_000, freeBytes: 40e9, downloading: true };
+    await openAt('voice');
+    await act(async () =>
+      listeners.get('models-local-progress')?.({ payload: { id: 'voice_pack', state: 'downloading', receivedBytes: 4e8, totalBytes: 1e9 } }),
+    );
+    expect(screen.queryByRole('button', { name: /Télécharger la voix/ })).toBeNull();
+    // The brain died mid-download: no terminal event, then a new brain that runs nothing.
+    answers.voice_pack_status = defaults().voice_pack_status;
+    await act(async () => listeners.get('brain-status')?.({ payload: { kind: 'ready' } }));
+    fireEvent.click(await screen.findByRole('button', { name: /Télécharger la voix/ }));
+    await waitFor(() => expect(cmds()).toContain('voice_pack_download'));
+  });
+});
+
 describe('setup assistant — permissions, wake test, done', () => {
   const enrolled = () => {
     settings['models.preset'] = 'local';

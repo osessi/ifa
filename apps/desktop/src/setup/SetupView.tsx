@@ -85,6 +85,7 @@ export function SetupView() {
       ]);
       const f: Facts = { preset: isPreset(preset) ? preset : null, voiceSkipped: readVoiceSkipped(state.voiceSkipped), ...(await readFacts()) };
       setFacts(f);
+      dropStaleProgress(f.pack);
       void invoke<unknown>('settings_get', { key: 'agent.text_shortcut' })
         .then((v) => typeof v === 'string' && setShortcut(v))
         .catch(() => undefined);
@@ -99,14 +100,26 @@ export function SetupView() {
     }
   }, []);
 
+  // A brain that restarted mid-download never ends its progress: a status saying nothing runs clears it, so
+  // « Télécharger » / « Réessayer » come back (the kept partial resumes).
+  const dropStaleProgress = (pack: VoicePackStatus | null) => {
+    if (pack && !pack.downloading) setPackPct(null);
+  };
+
   const refresh = useCallback(() => {
-    void readFacts().then((r) => setFacts((f) => (f ? { ...f, ...r } : f)));
+    void readFacts().then((r) => {
+      setFacts((f) => (f ? { ...f, ...r } : f));
+      dropStaleProgress(r.pack);
+    });
   }, []);
 
   useEffect(() => {
     void start();
     const offBrain = listen<BrainStatus>('brain-status', (e) => {
-      if (e.payload.kind === 'ready') void start();
+      if (e.payload.kind !== 'ready') return;
+      // A new brain runs no download.
+      setPackPct(null);
+      void start();
     });
     const offProgress = listen<unknown>('models-local-progress', (e) => {
       const parsed = localDownloadProgressSchema.safeParse(e.payload);

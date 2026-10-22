@@ -99,7 +99,15 @@ export function Models({
       .then(setLib)
       .catch(() => undefined);
     invoke<VoicePackStatus>('voice_pack_status')
-      .then(setPack)
+      .then((s) => {
+        setPack(s);
+        // Nothing runs any more (the brain restarted mid-download): the row offers its download again.
+        if (!s.downloading)
+          setProgress((all) => {
+            const { [VOICE_PACK_DOWNLOAD_ID]: p, ...rest } = all;
+            return p?.state === 'downloading' || p?.state === 'verifying' ? rest : all;
+          });
+      })
       .catch(() => undefined);
   }, []);
 
@@ -118,6 +126,8 @@ export function Models({
     reloadFiles();
     const offBrain = listen<BrainStatus>('brain-status', (e) => {
       if (e.payload.kind !== 'ready') return;
+      // A new brain runs no download.
+      setProgress({});
       loadCatalog();
       reloadFiles();
     });
