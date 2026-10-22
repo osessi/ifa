@@ -97,7 +97,18 @@
         "indigo": "Indigo",
         "system": "Couleur de macOS",
         "brass": "Laiton",
+        "blue": "Bleu",
         "laterite": "Latérite"
+      },
+      "macAccents": {
+        "blue": "Bleu",
+        "purple": "Violet",
+        "pink": "Rose",
+        "red": "Rouge",
+        "orange": "Orange",
+        "yellow": "Jaune",
+        "green": "Vert",
+        "graphite": "Graphite"
       },
       "eyes": "Yeux de l’orbe",
       "eyeStyles": {
@@ -1512,8 +1523,7 @@
     },
     "look": {
       "title": "Mon regard",
-      "body": "Choisissez la forme de mes yeux. Vous pourrez la changer dans Réglages › Général.",
-      "label": "Yeux de l’orbe",
+      "body": "Choisissez mes couleurs et mes yeux. Vous pourrez tout changer dans Réglages › Général.",
       "orbLabel": "Ifa"
     },
     "privacy": {

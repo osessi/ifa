@@ -12,6 +12,8 @@ pub struct A11yPrefs {
     pub reduce_motion: bool,
     pub increase_contrast: bool,
     pub reduce_transparency: bool,
+    /// The macOS accent colour in sRGB (Graphite is grey); `None` when it cannot be read.
+    pub accent: Option<[u8; 3]>,
 }
 
 /// Keeps a `watch` alive; dropping it stops the notifications.

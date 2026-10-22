@@ -147,14 +147,22 @@ describe('setup assistant — welcome, privacy, models', () => {
     screen.getByRole('img', { name: fmtProgress(3, 8) });
   });
 
-  it('eye_style_chosen_in_setup_soft_by_default', async () => {
+  it('look_chosen_in_setup_soft_eyes_by_default', async () => {
     await openAt('look');
-    const group = screen.getByRole('radiogroup', { name: t.look.label });
-    const soft = screen.getByRole('radio', { name: 'Amandes douces' });
+    const soft = await screen.findByRole('radio', { name: 'Amandes douces' });
     expect(soft.getAttribute('aria-checked')).toBe('true');
     fireEvent.click(screen.getByRole('radio', { name: 'Pilules' }));
-    expect(setCalls('orb.eyes').map((c) => c.args?.value)).toEqual(['pills']);
-    expect(group).toBeTruthy();
+    await waitFor(() => expect(setCalls('orb.eyes').map((c) => c.args?.value)).toEqual(['pills']));
+    // Accent, rest and theme too, written through the setup's own command and applied here at once.
+    fireEvent.click(screen.getByRole('radio', { name: 'Bleu' }));
+    await waitFor(() => expect(setCalls('ui.accent').map((c) => c.args?.value)).toEqual(['blue']));
+    expect(document.documentElement.dataset.accent).toBe('blue');
+    fireEvent.click(screen.getByRole('radio', { name: 'Immobile' }));
+    await waitFor(() => expect(setCalls('orb.rest').map((c) => c.args?.value)).toEqual(['still']));
+    fireEvent.click(screen.getByRole('radio', { name: 'Sombre' }));
+    await waitFor(() => expect(setCalls('ui.theme').map((c) => c.args?.value)).toEqual(['dark']));
+    delete document.documentElement.dataset.accent;
+    delete document.documentElement.dataset.theme;
   });
 
   it('continue_disabled_without_preset', async () => {

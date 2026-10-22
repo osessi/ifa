@@ -2,7 +2,7 @@ import { describe, expect, it } from 'vitest';
 import tokensCss from './tokens.css?raw';
 import { contrastRatio, parseRules, parseTokens, type TokenSet } from './contrast';
 import { EASING, MOTION, duration } from './motion';
-import { accentPref, applyA11y, applyAccent, applyTheme, themePref, ACCENTS } from './theme';
+import { accentPref, applyA11y, applyAccent, applySystemAccent, applyTheme, macAccentName, themePref, ACCENTS } from './theme';
 
 const tokens = parseTokens(tokensCss);
 const SETS = ['light', 'dark', 'light-more', 'dark-more'] as const;
@@ -129,4 +129,24 @@ describe('theme', () => {
     applyA11y({ reduceMotion: false, increaseContrast: false, reduceTransparency: false }, r);
     expect(r.dataset).toEqual({});
   });
+
+  it('macos_accent_is_carried_named_and_readable', () => {
+    const props = new Map<string, string>();
+    const root = { dataset: {} as DOMStringMap, style: { setProperty: (k: string, v: string) => void props.set(k, v), removeProperty: (k: string) => (props.delete(k), '') } };
+    applySystemAccent([0, 122, 255], root);
+    expect(props.get('--system-accent')).toBe('#007aff');
+    expect(props.get('--system-on-accent')).toBe('var(--knob)');
+    // Light accents (yellow, light greys) take dark text.
+    applySystemAccent([255, 198, 0], root);
+    expect(props.get('--system-on-accent')).toBe('var(--text-on-light)');
+    applyA11y({ reduceMotion: false, increaseContrast: false, reduceTransparency: false, accent: null }, root);
+    expect(props.has('--system-accent')).toBe(false);
+    applySystemAccent([140, 140, 140], root);
+    expect(props.get('--system-on-accent')).toBe('var(--text-on-light)');
+    expect(macAccentName([140, 140, 140])).toBe('graphite');
+    expect(macAccentName([10, 132, 255])).toBe('blue');
+    expect(macAccentName([255, 79, 158])).toBe('pink');
+    expect(ACCENTS).toEqual(['indigo', 'brass', 'blue', 'laterite', 'system']);
+  });
 });
+

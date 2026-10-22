@@ -144,7 +144,8 @@ export function Orb({
 
   useEffect(() => inp.wake(), [state, eyes, rest, reduceMotion, inp]);
 
-  // The accent follows the settings live: the root's `data-accent` changes, the sphere's inks follow.
+  // The accent follows the settings live: the root's `data-accent` (or the macOS accent it carries in
+  // its style) changes, the sphere's inks follow.
   const accent = useRef<readonly [Rgb, Rgb]>(ACCENT_ORB.indigo);
   const [, setAccentRev] = useState(0);
   useEffect(() => {
@@ -153,7 +154,7 @@ export function Orb({
       setAccentRev((n) => n + 1);
       inp.wake();
     });
-    watch.observe(document.documentElement, { attributes: true, attributeFilter: ['data-accent', 'data-theme'] });
+    watch.observe(document.documentElement, { attributes: true, attributeFilter: ['data-accent', 'data-theme', 'style'] });
     return () => watch.disconnect();
   }, [inp]);
 

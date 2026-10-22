@@ -594,3 +594,10 @@ textarea {
   min-height: 32px;
   margin: 0;
 }
+
+/* The setup's « Mon regard »: the live orb above the look controls. */
+.appearance-hero {
+  width: 112px;
+  height: 112px;
+  margin: 0 auto var(--space-2);
+}

@@ -94,7 +94,7 @@ describe('settings content I', () => {
     // Arrow keys move the choice, as in any radio group.
     const accents = screen.getByRole('radiogroup', { name: 'Couleur d’accentuation' });
     fireEvent.keyDown(within(accents).getByRole('radio', { name: 'Latérite' }), { key: 'ArrowRight' });
-    await waitFor(() => expect(wrote('ui.accent')).toEqual(['laterite', 'indigo']));
+    await waitFor(() => expect(wrote('ui.accent')).toEqual(['laterite', 'system']));
   });
 
   it('first name is validated and saved under user.first_name', async () => {

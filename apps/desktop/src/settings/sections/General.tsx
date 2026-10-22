@@ -3,14 +3,10 @@ import { invoke } from '@tauri-apps/api/core';
 import fr from '../../i18n/fr.json';
 import { notifySave } from '../../ui/SaveToast';
 import { validateFirstName } from '../../daily/settingsLogic';
-import { ACCENT_ORB, EYES, ORB_EYES_KEY, ORB_REST_KEY, eyesPref, restPref, toCss, type EyeStyle, type RestPref } from '../../orb/look';
-import { Orb } from '../../orb/Orb';
-import { StatePreview } from '../../orb/StatePreview';
-import { ACCENTS, ACCENT_KEY, THEME_KEY, accentPref, applyAccent, applyTheme, themePref, type AccentPref, type ThemePref } from '../../theme/theme';
 import { Button } from '../../ui/Button';
 import { SettingRow, SettingsGroup } from '../../ui/Group';
 import { Segmented } from '../../ui/Segmented';
-import { TilePicker } from '../../ui/TilePicker';
+import { Appearance } from '../Appearance';
 import { useSetting } from '../useSetting';
 
 const t = fr.settings.general;
@@ -65,75 +61,6 @@ function FirstName() {
         />
       }
     />
-  );
-}
-
-function Appearance() {
-  const theme = useSetting<ThemePref>(THEME_KEY, themePref);
-  const accent = useSetting<AccentPref>(ACCENT_KEY, accentPref);
-  const eyes = useSetting<EyeStyle>(ORB_EYES_KEY, eyesPref);
-  const rest = useSetting<RestPref>(ORB_REST_KEY, restPref);
-  // This window applies at once; the core's `appearance` event tells every other window.
-  const chooseTheme = (v: ThemePref) => void theme.save(v).then(() => applyTheme(v));
-  const chooseAccent = (v: AccentPref) => void accent.save(v).then(() => applyAccent(v));
-  const failed = theme.failed || accent.failed || eyes.failed || rest.failed;
-  return (
-    <SettingsGroup title={t.appearance} footer={failed ? fr.prefs.saveFailed : undefined}>
-      <SettingRow
-        id="general.theme"
-        label={t.theme}
-        hint={t.themeHint}
-        control={
-          theme.value && (
-            <Segmented label={t.theme} value={theme.value} onChange={chooseTheme} options={(['system', 'light', 'dark'] as const).map((v) => ({ value: v, label: t.themes[v] }))} />
-          )
-        }
-      />
-      <SettingRow
-        id="general.accent"
-        label={t.accent}
-        hint={accent.value ? t.accents[accent.value] : undefined}
-        control={
-          accent.value && (
-            <TilePicker
-              shape="swatch"
-              label={t.accent}
-              value={accent.value}
-              onChange={chooseAccent}
-              options={ACCENTS.map((a) => ({
-                value: a,
-                label: t.accents[a],
-                preview: <span className="swatch" data-accent-swatch={a} style={{ background: toCss(ACCENT_ORB[a][0]) }} />,
-              }))}
-            />
-          )
-        }
-      />
-      <SettingRow id="general.orb_eyes" label={t.eyes} control={null}>
-        {eyes.value && (
-          <TilePicker
-            shape="tile"
-            label={t.eyes}
-            value={eyes.value}
-            onChange={(v) => void eyes.save(v)}
-            options={EYES.map((e) => ({ value: e, label: t.eyeStyles[e], preview: <Orb state="sleeping" label={t.eyeStyles[e]} eyes={e} rest="still" decorative /> }))}
-          />
-        )}
-      </SettingRow>
-      <SettingRow
-        id="general.orb_rest"
-        label={t.rest}
-        hint={t.restHint}
-        control={
-          rest.value && (
-            <Segmented label={t.rest} value={rest.value} onChange={(v) => void rest.save(v)} options={(['breathe', 'still'] as const).map((v) => ({ value: v, label: t.rests[v] }))} />
-          )
-        }
-      />
-      <SettingRow id="general.orb_states" label={t.states} hint={t.statesHint} control={null}>
-        {eyes.value && rest.value && <StatePreview eyes={eyes.value} rest={rest.value} />}
-      </SettingRow>
-    </SettingsGroup>
   );
 }
 

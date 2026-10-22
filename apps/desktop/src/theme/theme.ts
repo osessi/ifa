@@ -6,8 +6,8 @@ import { listen } from '@tauri-apps/api/event';
 export type ThemePref = 'system' | 'light' | 'dark';
 export const THEME_KEY = 'ui.theme';
 
-/** Setting `ui.accent`: indigo ink (default), brass, the macOS accent colour, laterite. */
-export const ACCENTS = ['indigo', 'brass', 'system', 'laterite'] as const;
+/** Setting `ui.accent`: indigo ink (default), brass, a fixed blue, laterite, the macOS accent colour. */
+export const ACCENTS = ['indigo', 'brass', 'blue', 'laterite', 'system'] as const;
 export type AccentPref = (typeof ACCENTS)[number];
 export const ACCENT_KEY = 'ui.accent';
 
@@ -16,14 +16,17 @@ export interface A11yPrefs {
   reduceMotion: boolean;
   increaseContrast: boolean;
   reduceTransparency: boolean;
+  /** The macOS accent colour (sRGB 0–255, Graphite included), as the core read it; absent when unknown. */
+  accent?: readonly [number, number, number] | null;
 }
 
 const SETTINGS_DEADLINE_MS = 300;
 
-const NO_PREFS: A11yPrefs = { reduceMotion: false, increaseContrast: false, reduceTransparency: false };
+const NO_PREFS: A11yPrefs = { reduceMotion: false, increaseContrast: false, reduceTransparency: false, accent: null };
 
 interface Root {
   dataset: DOMStringMap;
+  style?: Pick<CSSStyleDeclaration, 'setProperty' | 'removeProperty'>;
 }
 
 const docRoot = (): Root => document.documentElement;
@@ -55,7 +58,64 @@ export function applyA11y(p: A11yPrefs, root: Root = docRoot()) {
   setFlag(root, 'reduceMotion', p.reduceMotion ? '' : null);
   setFlag(root, 'contrast', p.increaseContrast ? 'more' : null);
   setFlag(root, 'reduceTransparency', p.reduceTransparency ? '' : null);
+  applySystemAccent(p.accent ?? null, root);
 }
+
+const hex2 = (n: number) => Math.round(Math.min(255, Math.max(0, n))).toString(16).padStart(2, '0');
+export const rgbHex = ([r, g, b]: readonly [number, number, number]) => `#${hex2(r)}${hex2(g)}${hex2(b)}`;
+
+/** Luminance of `--text-on-light` (#1D1D1F). */
+const TEXT_ON_LIGHT_LUMINANCE = 0.0123;
+
+/** Relative luminance (WCAG) of an sRGB 0–255 colour. */
+function luminance(c: readonly [number, number, number]): number {
+  const [r, g, b] = c.map((v) => {
+    const s = v / 255;
+    return s <= 0.04045 ? s / 12.92 : ((s + 0.055) / 1.055) ** 2.4;
+  }) as [number, number, number];
+  return 0.2126 * r + 0.7152 * g + 0.0722 * b;
+}
+
+/**
+ * The macOS accent as `--system-accent` (used by the « Couleur de macOS » accent), with a readable
+ * text colour on it: dark text on light accents (yellow, Graphite's light greys), white otherwise.
+ */
+export function applySystemAccent(c: readonly [number, number, number] | null, root: Root = docRoot()) {
+  if (!root.style) return;
+  if (!c) {
+    root.style.removeProperty('--system-accent');
+    root.style.removeProperty('--system-on-accent');
+    return;
+  }
+  root.style.setProperty('--system-accent', rgbHex(c));
+  // White, as macOS draws it, unless the dark text reads clearly better (yellow, Graphite).
+  const l = luminance(c);
+  const onWhite = 1.05 / (l + 0.05);
+  const onDark = (l + 0.05) / (TEXT_ON_LIGHT_LUMINANCE + 0.05);
+  root.style.setProperty('--system-on-accent', onDark < onWhite * 1.25 ? 'var(--knob)' : 'var(--text-on-light)');
+}
+
+/** The macOS accents by name, as System Settings shows them (Graphite is grey). */
+const MAC_ACCENTS: readonly (readonly [MacAccent, readonly [number, number, number]])[] = [
+  ['blue', [0, 122, 255]],
+  ['purple', [149, 61, 150]],
+  ['pink', [247, 79, 158]],
+  ['red', [224, 56, 62]],
+  ['orange', [247, 130, 27]],
+  ['yellow', [255, 198, 0]],
+  ['green', [98, 186, 70]],
+  ['graphite', [140, 140, 140]],
+];
+export type MacAccent = 'blue' | 'purple' | 'pink' | 'red' | 'orange' | 'yellow' | 'green' | 'graphite';
+
+/** The name of the macOS accent nearest to `c` (the system reports a colour, not its name). */
+export function macAccentName(c: readonly [number, number, number]): MacAccent {
+  const d = (k: readonly [number, number, number]) => (k[0] - c[0]) ** 2 + (k[1] - c[1]) ** 2 + (k[2] - c[2]) ** 2;
+  return MAC_ACCENTS.reduce((best, cur) => (d(cur[1]) < d(best[1]) ? cur : best))[0];
+}
+
+const isRgb = (v: unknown): v is [number, number, number] =>
+  Array.isArray(v) && v.length === 3 && v.every((n) => Number.isInteger(n) && n >= 0 && n <= 255);
 
 const media = (q: string) => (typeof matchMedia === 'function' ? matchMedia(q) : null);
 
@@ -75,6 +135,7 @@ export function subscribeA11y(onChange: (p: A11yPrefs) => void): () => void {
       reduceMotion: core.reduceMotion || !!motion?.matches,
       increaseContrast: core.increaseContrast || !!contrast?.matches,
       reduceTransparency: core.reduceTransparency,
+      accent: isRgb(core.accent) ? core.accent : null,
     });
   };
   void invoke<A11yPrefs>('a11y_prefs')

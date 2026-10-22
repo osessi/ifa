@@ -41,6 +41,7 @@ export const ACCENT_ORB: Record<AccentPref, readonly [Rgb, Rgb]> = {
   system: [hex('#0a84ff'), hex('#64d2ff')],
   brass: [hex('#c39a2e'), hex('#e6c766')],
   laterite: [hex('#e0662f'), hex('#ffb27a')],
+  blue: [hex('#3b82f6'), hex('#93c5fd')],
 };
 
 /** The lighter second ink that goes with a read macOS accent colour. */

@@ -17,6 +17,7 @@ fn a11y_prefs_fake_roundtrip() {
         reduce_motion: true,
         increase_contrast: false,
         reduce_transparency: true,
+        accent: Some([0, 122, 255]),
     };
     fake.set(on);
     assert_eq!(fake.read(), on);
@@ -34,10 +35,11 @@ fn a11y_prefs_serialize_as_protocol_shape() {
         reduce_motion: true,
         increase_contrast: true,
         reduce_transparency: false,
+        accent: Some([140, 140, 140]),
     };
     assert_eq!(
         serde_json::to_value(p).unwrap(),
-        serde_json::json!({ "reduceMotion": true, "increaseContrast": true, "reduceTransparency": false })
+        serde_json::json!({ "reduceMotion": true, "increaseContrast": true, "reduceTransparency": false, "accent": [140, 140, 140] })
     );
 }
 
