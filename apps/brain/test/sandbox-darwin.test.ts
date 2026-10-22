@@ -201,6 +201,25 @@ describe.skipIf(process.platform !== 'darwin')('sandbox under Seatbelt (macOS)',
     expect(r).toMatchObject({ code: 0, out: expect.stringMatching(/^\d+\.\d+\.\d+$/) });
   });
 
+  it.skipIf(!fs.existsSync(path.join(path.dirname(path.dirname(fs.realpathSync(process.execPath))), 'lib/node_modules/npm/bin/npx-cli.js')))('npx_package_with_a_bin_starts_under_profile', async () => {
+    // Offline, from a local tarball: npm links node_modules/.bin in the module's own folder (why links stay allowed there).
+    const pkg = path.join(root, 'pkg');
+    fs.mkdirSync(pkg, { recursive: true });
+    fs.writeFileSync(path.join(pkg, 'package.json'), JSON.stringify({ name: 'ifa-fake-mcp', version: '1.0.0', bin: { 'ifa-fake-mcp': 'bin.js' } }));
+    fs.writeFileSync(path.join(pkg, 'bin.js'), '#!/usr/bin/env node\nconsole.log("fake mcp started");\n', { mode: 0o755 });
+    const npmCli = path.join(runtime, 'lib/node_modules/npm/bin/npm-cli.js');
+    const { execFileSync } = await import('node:child_process');
+    execFileSync(process.execPath, [npmCli, 'pack', '--pack-destination', moduleDir], { cwd: pkg, stdio: 'ignore' });
+    const tgz = path.join(moduleDir, 'ifa-fake-mcp-1.0.0.tgz');
+    const cli = path.join(runtime, 'lib/node_modules/npm/bin/npx-cli.js');
+    const j = JSON.stringify;
+    const r = await run(
+      `const env = { ...process.env, PATH: ${j(path.join(runtime, 'bin'))} + ':/usr/bin:/bin' };` +
+        `console.log(require('child_process').execFileSync(process.execPath, [${j(cli)}, '--yes', '--offline', '--package=' + ${j(tgz)}, 'ifa-fake-mcp'], { encoding: 'utf8', env, stdio: ['ignore', 'pipe', 'ignore'] }).trim())`,
+    );
+    expect(r).toMatchObject({ code: 0, out: 'fake mcp started' });
+  });
+
   it('direct_network_fails_proxy_works', async () => {
     const upstream = net.createServer((s) => s.on('data', (d) => s.end(`echo:${d}`)));
     await new Promise<void>((r) => upstream.listen(0, '127.0.0.1', r));
