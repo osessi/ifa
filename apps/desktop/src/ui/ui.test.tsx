@@ -184,7 +184,8 @@ describe('PlainText', () => {
 
   it('cuts long text with an ellipsis', () => {
     const { container } = render(<PlainText value={'é'.repeat(300)} max={10} />);
-    expect(container.textContent).toBe(`${'é'.repeat(9)}…`);
+    // Step 8's rule (graph/text.ts): `max` graphemes kept, then « … ».
+    expect(container.textContent).toBe(`${'é'.repeat(10)}…`);
   });
 });
 
