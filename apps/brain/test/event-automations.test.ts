@@ -299,8 +299,8 @@ describe('event automations', () => {
     const out = await create(reg, { title: 'Téléchargements', on: { kind: 'file_added', folder: '~/Downloads' } });
     expect(out).toMatchObject({ error: 'folder_needs_pick' });
     expect(out.message).toContain('Réglages › Déclencheurs');
-    // Only the watch question reached the core: no pick, no probe.
-    expect(new Set(requests.map((r) => r.method).filter((m) => m !== 'system.quiet'))).toEqual(new Set(['events.watch']));
+    // Only the watch question reached the core: no pick, no probe (the start's send-grant sync aside).
+    expect(new Set(requests.map((r) => r.method).filter((m) => m !== 'system.quiet' && m !== 'grants.sync'))).toEqual(new Set(['events.watch']));
     expect(service.listAutomations()).toEqual([]);
   });
 

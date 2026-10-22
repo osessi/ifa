@@ -48,11 +48,12 @@ reqwest = { version = "=0.13.5", default-features = false, features = ["rustls"]
 objc2 = "0.6.5"
 block2 = "0.6.2"
 objc2-foundation = { version = "0.3.2", default-features = false, features = ["std", "NSString", "NSThread", "NSError", "NSURL"] }
-# Opens the OAuth sign-in page in the default browser (NSWorkspace.openURL), from an owner click.
-objc2-app-kit = { version = "0.3.2", default-features = false, features = ["std", "NSWorkspace"] }
 objc2-av-foundation = { version = "0.3.2", default-features = false, features = ["std", "block2", "AVCaptureDevice", "AVMediaFormat"] }
 # Authentification du propriétaire (Touch ID ou mot de passe) avant de remplacer son empreinte.
 objc2-local-authentication = { version = "0.3.2", default-features = false, features = ["std", "block2", "LAContext", "LAError"] }
+# The graph window opts out of separate full-screen Spaces (`NSWindowCollectionBehavior`);
+# NSWorkspace opens the OAuth sign-in page in the default browser, from an owner click.
+objc2-app-kit = { version = "0.3.2", default-features = false, features = ["std", "NSWindow", "NSResponder", "NSWorkspace"] }
 
 [dev-dependencies]
 tempfile = "3"
