@@ -13,7 +13,7 @@ use async_trait::async_trait;
 use ifa_platform::{
     BiometricUnlock, CalendarReader, HardwareProbe, MediaAction, OpenOutcome, OpenTarget,
     PlatformError, Player, PowerEvent, QuietSignals, SearchKind, SearchQuery, SystemControl,
-    SystemSignals, VolumeAction, DEFAULT_QUIET_APPS,
+    SystemSignals, TargetOs, VolumeAction,
 };
 use ifa_vault::{custom_provider_key_entry, provider_key_entry, Vault, PROVIDERS};
 use serde::de::DeserializeOwned;
@@ -283,7 +283,10 @@ pub fn parse_quiet_apps(value: &Value) -> Option<Vec<String>> {
 }
 
 fn default_quiet_apps() -> Vec<String> {
-    DEFAULT_QUIET_APPS.iter().map(|s| s.to_string()).collect()
+    ifa_platform::default_quiet_apps(TargetOs::current())
+        .iter()
+        .map(|s| s.to_string())
+        .collect()
 }
 
 pub(crate) fn invalid_params() -> InboundError {

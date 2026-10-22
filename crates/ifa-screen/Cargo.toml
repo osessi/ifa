@@ -10,7 +10,10 @@ description = "Contrôle de la machine : écran, accessibilité, entrées et aut
 fakes = []
 
 [dependencies]
+# The target OS and its app-id and path rules (per-OS lists).
+ifa-platform = { path = "../ifa-platform" }
 thiserror = "2"
+log = "0.4"
 serde = { version = "1", features = ["derive"] }
 # Comparaison des noms de domaine internationalisés (UTS-46).
 idna = "1"
@@ -28,7 +31,6 @@ zeroize = "1"
 icu_normalizer = "2"
 
 [target.'cfg(target_os = "macos")'.dependencies]
-log = "0.4"
 objc2-core-foundation = { version = "0.3", default-features = false, features = ["std", "CFBase", "CFArray", "CFCGTypes", "CFDictionary", "CFNumber", "CFRunLoop", "CFString", "CFURL"] }
 objc2-core-graphics = { version = "0.3", default-features = false, features = ["std", "CGWindow", "CGDirectDisplay", "CGError", "CGGeometry", "CGImage", "CGContext", "CGColorSpace", "CGBitmapContext", "CGEvent", "CGEventTypes", "CGEventSource", "CGRemoteOperation"] }
 objc2-application-services = { version = "0.3", default-features = false, features = ["std", "libc", "HIServices", "AXError", "AXUIElement", "AXValue"] }

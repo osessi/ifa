@@ -11,12 +11,16 @@ use serde::{Deserialize, Serialize};
 mod activity;
 pub mod calendar;
 pub mod folders;
+pub mod lists;
+pub mod os;
 mod runner;
 mod signals;
 mod unsupported;
 
 #[cfg(target_os = "macos")]
 pub mod macos;
+#[cfg(windows)]
+mod win;
 
 pub use activity::{
     ActivitySessionOut, ActivityTracker, FocusChange, SessionAggregator, TitleGate, TrackFilter,
@@ -27,9 +31,12 @@ pub use calendar::{
     CALENDAR_MAX_EVENTS, CALENDAR_MAX_RANGE_MS,
 };
 pub use folders::{
-    classify_folder, FakeFolderWatcher, FileAdded, FolderCallback, FolderClass, FolderEvent,
-    FolderRefusal, FolderWatcher, GuardedFolder, UnsupportedFolderWatcher, MAX_WATCHED_FOLDERS,
+    classify_folder, classify_folder_on, protected_folders, DefaultFolders, FakeFolderWatcher,
+    FileAdded, FolderCallback, FolderClass, FolderEvent, FolderRefusal, FolderWatcher,
+    GuardedFolder, KnownFolders, UnsupportedFolderWatcher, XdgUserDirs, MAX_WATCHED_FOLDERS,
 };
+pub use lists::default_quiet_apps;
+pub use os::{normalize_app_id, path_key, PathRules, TargetOs};
 pub use runner::{CmdOutput, CommandRunner, RecordingRunner, SystemRunner};
 pub use signals::{
     quiet_verdict, AppCallback, Display, FakeSignals, PowerCallback, PowerEvent, QuietRaw,

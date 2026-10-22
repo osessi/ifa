@@ -15,7 +15,10 @@ use std::sync::Arc;
 use std::time::{Instant, SystemTime, UNIX_EPOCH};
 
 use ifa_platform::{BiometricUnlock, SystemControl};
-use ifa_screen::{ActionRisk, AppInfo, ScreenAction, WebUrl};
+use ifa_screen::oslists::{
+    always_denied_apps, ifa_app_ids, is_browser_chrome_shortcut, known_browsers,
+};
+use ifa_screen::{ActionRisk, AppInfo, ScreenAction, TargetOs, WebUrl};
 use ifa_vault::{send_grant_entry, Vault};
 use serde::{Deserialize, Serialize};
 use serde_json::{json, Value};
@@ -43,7 +46,6 @@ const KEYS_MAX: usize = 4;
 /// JSON-RPC: the core refused to create the grant (`data.reason: 'refused'`).
 pub const GRANT_REFUSED: i64 = -32040;
 /// Ifa's own bundle id.
-const IFA_BUNDLE: &str = "app.ifa.desktop";
 /// Reasons whose action sends what was typed and that a grant may cover.
 const GRANT_REASONS: [&str; 2] = ["send", "enter_in_field"];
 
@@ -141,8 +143,8 @@ pub(crate) fn key_matches(keys: &[String], app: &AppInfo, web_url: &WebUrl) -> b
     crate::credentials::page_host(web_url).is_some_and(|h| keys.contains(&h))
 }
 
-/// In a granted session, an act on the browser itself rather than its page: ⌘L, ⌘T, ⌘N (or an
-/// unreadable shortcut), a click or drag on an element outside the page (address bar, toolbar),
+/// In a granted session, an act on the browser itself rather than its page: ⌘L, ⌘T, ⌘N (Ctrl elsewhere; or
+/// an unreadable shortcut), a click or drag on an element outside the page (address bar, toolbar),
 /// and keys or typing whose focus is not on a page of the grant's hosts (`focus_host`, read live;
 /// `None`: outside any page or unknown). The session then ends: the model never navigates off
 /// the grant's host. It applies in a known browser, and in any app the grant matched by its page
@@ -156,7 +158,7 @@ pub(crate) fn browser_chrome_act(
 ) -> bool {
     let bundle = app.bundle_id.as_deref().map(str::to_lowercase);
     let browser = bundle.as_deref().is_some_and(|b| {
-        ifa_screen::KNOWN_BROWSER_BUNDLES
+        known_browsers(TargetOs::current())
             .iter()
             .any(|k| in_family(b, k))
     });
@@ -168,12 +170,7 @@ pub(crate) fn browser_chrome_act(
     let focus_off = !focus_host.is_some_and(|h| keys.iter().any(|k| k == h));
     match action {
         ScreenAction::Key { keys } => {
-            let navigates = ifa_screen::parse_shortcut(keys).map_or(true, |s| {
-                s.mods.cmd
-                    && matches!(s.key, ifa_screen::KeyName::Char(c)
-                        if matches!(c.to_ascii_lowercase(), 'l' | 't' | 'n'))
-            });
-            navigates || focus_off
+            is_browser_chrome_shortcut(TargetOs::current(), keys) || focus_off
         }
         // Typing into an element clicks it first.
         ScreenAction::Type {
@@ -425,17 +422,14 @@ impl ScreenApi {
         let Some(sites) = self.denied_sites() else {
             return Err(refused("liste des sites interdits indisponible"));
         };
+        let os = TargetOs::current();
         let covered_elsewhere = |k: &String| {
             denied.contains(k)
                 || sites.iter().any(|s| ifa_screen::host_matches(k, s))
-                || in_family(k, IFA_BUNDLE)
-                || ifa_screen::ALWAYS_DENIED_BUNDLES
-                    .iter()
-                    .any(|b| in_family(k, b))
+                || ifa_app_ids(os).iter().any(|b| in_family(k, b))
+                || always_denied_apps(os).iter().any(|b| in_family(k, b))
                 // A browser key would cover every site.
-                || ifa_screen::KNOWN_BROWSER_BUNDLES
-                    .iter()
-                    .any(|b| in_family(k, b))
+                || known_browsers(os).iter().any(|b| in_family(k, b))
                 || ifa_screen::is_account_host(k)
         };
         if keys.iter().any(covered_elsewhere) {

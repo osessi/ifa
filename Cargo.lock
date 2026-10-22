@@ -2163,6 +2163,7 @@ dependencies = [
  "serde_json",
  "tempfile",
  "thiserror 2.0.21",
+ "windows-sys 0.61.2",
 ]
 
 [[package]]
@@ -2173,6 +2174,7 @@ dependencies = [
  "fastrand",
  "icu_normalizer",
  "idna",
+ "ifa-platform",
  "ifa-screen",
  "image",
  "libc",

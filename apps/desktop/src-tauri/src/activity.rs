@@ -12,10 +12,8 @@ use ifa_platform::{
     ActivitySessionOut, ActivityTracker, FocusChange, SessionAggregator, TitleGate, TrackFilter,
     TrackerGuard,
 };
-use ifa_screen::{
-    is_known_browser, ALWAYS_DENIED_BUNDLES, ALWAYS_PRIVATE_BROWSER_BUNDLES,
-    DEFAULT_PRIVATE_TITLE_MARKERS,
-};
+use ifa_screen::oslists::{always_denied_apps, always_private_browsers};
+use ifa_screen::{is_known_browser, TargetOs, DEFAULT_PRIVATE_TITLE_MARKERS};
 use serde::{Deserialize, Serialize};
 use serde_json::{json, Value};
 use tauri::{AppHandle, Manager, State};
@@ -68,9 +66,9 @@ impl ActivityFilter {
             }
         }
         Self {
-            never_bundle_ids: ALWAYS_DENIED_BUNDLES
+            never_bundle_ids: always_denied_apps(TargetOs::current())
                 .iter()
-                .chain(&ALWAYS_PRIVATE_BROWSER_BUNDLES)
+                .chain(always_private_browsers(TargetOs::current()))
                 .map(|s| s.to_string())
                 .collect(),
             never_title_patterns: titles,
@@ -797,9 +795,9 @@ mod tests {
     #[test]
     fn floor_is_step_4_list_plus_private_browsers() {
         let floor = ActivityFilter::floor();
-        for id in ALWAYS_DENIED_BUNDLES
+        for id in ifa_screen::ALWAYS_DENIED_BUNDLES
             .iter()
-            .chain(&ALWAYS_PRIVATE_BROWSER_BUNDLES)
+            .chain(&ifa_screen::ALWAYS_PRIVATE_BROWSER_BUNDLES)
         {
             assert!(floor.never_bundle_ids.iter().any(|f| f == id), "{id}");
         }

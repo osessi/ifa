@@ -47,6 +47,7 @@ pub enum MouseButton {
 /// Touches de modification enfoncées.
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Hash, Default)]
 pub struct Modifiers {
+    /// ⌘ on macOS, the Windows/Super key elsewhere.
     pub cmd: bool,
     pub shift: bool,
     pub alt: bool,
@@ -355,7 +356,7 @@ pub fn parse_shortcut(s: &str) -> Result<Shortcut> {
             return Err(invalid(format!("raccourci incomplet : « {s} »")));
         }
         match part {
-            "cmd" | "command" | "⌘" => mods.cmd = true,
+            "cmd" | "command" | "⌘" | "win" | "super" => mods.cmd = true,
             "shift" | "⇧" => mods.shift = true,
             "alt" | "option" | "opt" | "⌥" => mods.alt = true,
             "ctrl" | "control" | "⌃" => mods.ctrl = true,

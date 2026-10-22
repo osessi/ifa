@@ -13,9 +13,13 @@ use std::time::{Duration, Instant, SystemTime};
 
 use serde::Serialize;
 
+#[cfg(not(unix))]
+use crate::os::path_key;
+use crate::os::TargetOs;
 use crate::{Result, SignalsGuard};
 
-/// Folders macOS guards with the Files & Folders permission (relative to the home folder).
+/// Folders macOS guards with the Files & Folders permission (relative to the home folder), and
+/// the user folders Windows and Linux keep (watched only after the owner's pick there too).
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize)]
 #[serde(rename_all = "snake_case")]
 pub enum GuardedFolder {
@@ -24,6 +28,9 @@ pub enum GuardedFolder {
     Downloads,
     ICloudDrive,
     CloudStorage,
+    Pictures,
+    Music,
+    Videos,
 }
 
 pub const GUARDED_FOLDERS: [(&str, GuardedFolder); 5] = [
@@ -41,6 +48,153 @@ pub const REFUSED_FOLDERS: [&str; 2] = ["Library", "Pictures/Photos Library.phot
 
 /// External and network drives.
 pub const VOLUMES: &str = "/Volumes";
+
+/// The user folders of Windows and Linux, with their default names under the home folder.
+const USER_FOLDERS: [(&str, GuardedFolder); 6] = [
+    ("Desktop", GuardedFolder::Desktop),
+    ("Documents", GuardedFolder::Documents),
+    ("Downloads", GuardedFolder::Downloads),
+    ("Pictures", GuardedFolder::Pictures),
+    ("Music", GuardedFolder::Music),
+    ("Videos", GuardedFolder::Videos),
+];
+
+/// Where the OS keeps a user folder: Windows Known Folders as redirected (OneDrive), Linux XDG
+/// user dirs (localized names). `None`: the default name under the home folder.
+pub trait KnownFolders {
+    fn folder(&self, f: GuardedFolder) -> Option<PathBuf>;
+    /// Synced cloud folders (Windows: the home folder's `OneDrive*` folders).
+    fn cloud_folders(&self) -> Vec<PathBuf> {
+        Vec::new()
+    }
+}
+
+/// Only the default names (macOS, or when the OS cannot say).
+pub struct DefaultFolders;
+
+impl KnownFolders for DefaultFolders {
+    fn folder(&self, _f: GuardedFolder) -> Option<PathBuf> {
+        None
+    }
+}
+
+/// Linux user dirs, from `user-dirs.dirs` (`XDG_DESKTOP_DIR="$HOME/Bureau"`).
+#[derive(Debug, Clone, Default, PartialEq, Eq)]
+pub struct XdgUserDirs(Vec<(GuardedFolder, PathBuf)>);
+
+impl XdgUserDirs {
+    /// Parses the file's text; `$HOME` is `home`. Relative or malformed lines are skipped.
+    pub fn parse(text: &str, home: &Path) -> Self {
+        let dirs = text
+            .lines()
+            .filter_map(|line| {
+                let (key, value) = line.trim().split_once('=')?;
+                let f = match key.trim() {
+                    "XDG_DESKTOP_DIR" => GuardedFolder::Desktop,
+                    "XDG_DOCUMENTS_DIR" => GuardedFolder::Documents,
+                    "XDG_DOWNLOAD_DIR" => GuardedFolder::Downloads,
+                    "XDG_PICTURES_DIR" => GuardedFolder::Pictures,
+                    "XDG_MUSIC_DIR" => GuardedFolder::Music,
+                    "XDG_VIDEOS_DIR" => GuardedFolder::Videos,
+                    _ => return None,
+                };
+                let value = value.trim().strip_prefix('"')?.strip_suffix('"')?;
+                let path = match value.strip_prefix("$HOME") {
+                    Some(rest) => home.join(rest.trim_start_matches('/')),
+                    None if value.starts_with('/') => PathBuf::from(value),
+                    None => return None,
+                };
+                Some((f, path))
+            })
+            .collect();
+        Self(dirs)
+    }
+
+    /// Reads `$XDG_CONFIG_HOME/user-dirs.dirs` (default `~/.config`); missing: no entry.
+    pub fn read(home: &Path) -> Self {
+        let config = std::env::var_os("XDG_CONFIG_HOME")
+            .map(PathBuf::from)
+            .filter(|p| p.is_absolute())
+            .unwrap_or_else(|| home.join(".config"));
+        std::fs::read_to_string(config.join("user-dirs.dirs"))
+            .map(|t| Self::parse(&t, home))
+            .unwrap_or_default()
+    }
+}
+
+impl KnownFolders for XdgUserDirs {
+    fn folder(&self, f: GuardedFolder) -> Option<PathBuf> {
+        self.0
+            .iter()
+            .rev()
+            .find(|(g, _)| *g == f)
+            .map(|(_, p)| p.clone())
+    }
+}
+
+/// The user-folder source of the current platform.
+pub fn default_known_folders(home: &Path) -> Box<dyn KnownFolders> {
+    #[cfg(windows)]
+    return Box::new(crate::win::WinKnownFolders {
+        home: home.to_path_buf(),
+    });
+    #[cfg(not(windows))]
+    return match TargetOs::current() {
+        TargetOs::Linux => Box::new(XdgUserDirs::read(home)),
+        _ => Box::new(DefaultFolders),
+    };
+}
+
+/// The folders watched only after the owner's pick, with where they are. macOS: the
+/// [`GUARDED_FOLDERS`]. Windows and Linux: each user folder under its default name and where
+/// `known` says it is (both: a redirected folder may leave the old one behind), and `known`'s
+/// cloud folders. A Linux user dir set to the home folder itself means « disabled » and is
+/// skipped.
+pub fn protected_folders(
+    os: TargetOs,
+    home: &Path,
+    known: &dyn KnownFolders,
+) -> Vec<(GuardedFolder, PathBuf)> {
+    if os == TargetOs::Macos {
+        return GUARDED_FOLDERS
+            .iter()
+            .map(|(rel, g)| (*g, home.join(rel)))
+            .collect();
+    }
+    let mut out = Vec::new();
+    for (name, g) in USER_FOLDERS {
+        out.push((g, home.join(name)));
+        if let Some(p) = known.folder(g).filter(|p| p != home && p.is_absolute()) {
+            out.push((g, p));
+        }
+    }
+    out.extend(
+        known
+            .cloud_folders()
+            .into_iter()
+            .map(|p| (GuardedFolder::CloudStorage, p)),
+    );
+    out
+}
+
+/// Other apps' data (relative to the home folder). macOS: [`REFUSED_FOLDERS`].
+pub fn refused_folders(os: TargetOs) -> &'static [&'static str] {
+    match os {
+        TargetOs::Macos => &REFUSED_FOLDERS,
+        TargetOs::Windows => &["AppData"],
+        TargetOs::Linux => &[".config", ".local", ".mozilla", ".var", "snap", ".gnupg"],
+    }
+}
+
+/// Where external and network drives appear. macOS: [`VOLUMES`]. Windows: none (another
+/// volume than the home folder's is refused by the device rule).
+pub fn volume_roots(os: TargetOs) -> &'static [&'static str] {
+    match os {
+        TargetOs::Macos => &[VOLUMES],
+        TargetOs::Windows => &[],
+        TargetOs::Linux => &["/media", "/run/media", "/mnt"],
+    }
+}
 
 pub const MAX_WATCHED_FOLDERS: usize = 8;
 /// New files reported per folder and per minute at most; the rest are dropped and counted.
@@ -101,6 +255,7 @@ pub fn at_or_under(path: &Path, base: &Path) -> bool {
 
 /// A folder's identity: the same folder under another spelling (case, `/System/Volumes/Data`
 /// firmlinks) has the same one.
+#[cfg(unix)]
 type Ident = (u64, u64);
 
 #[cfg(unix)]
@@ -109,28 +264,35 @@ fn ident(path: &Path) -> Option<Ident> {
     std::fs::metadata(path).ok().map(|m| (m.dev(), m.ino()))
 }
 
+/// Windows: the canonical path's key (links, junctions and 8.3 names resolved by the OS).
 #[cfg(not(unix))]
-fn ident(_path: &Path) -> Option<Ident> {
-    None
+type Ident = String;
+
+#[cfg(not(unix))]
+fn ident(path: &Path) -> Option<Ident> {
+    std::fs::canonicalize(path)
+        .ok()
+        .map(|c| path_key(TargetOs::Windows, &c))
 }
 
 /// The guarded and refused folders of a home, known by identity. Building it looks at each
 /// folder itself (like a listing of its parent would), never inside one.
 struct Places {
-    home: PathBuf,
+    protected: Vec<PathBuf>,
     guarded: Vec<(Ident, GuardedFolder)>,
     refused: Vec<Ident>,
 }
 
 impl Places {
-    fn of(home: &Path) -> Self {
+    fn of(os: TargetOs, home: &Path, known: &dyn KnownFolders) -> Self {
+        let protected = protected_folders(os, home, known);
         Self {
-            home: home.to_path_buf(),
-            guarded: GUARDED_FOLDERS
+            guarded: protected
                 .iter()
-                .filter_map(|(rel, g)| Some((ident(&home.join(rel))?, *g)))
+                .filter_map(|(g, p)| Some((ident(p)?, *g)))
                 .collect(),
-            refused: REFUSED_FOLDERS
+            protected: protected.into_iter().map(|(_, p)| p).collect(),
+            refused: refused_folders(os)
                 .iter()
                 .filter_map(|rel| ident(&home.join(rel)))
                 .collect(),
@@ -163,12 +325,10 @@ impl Places {
         let Some(id) = ident(resolved) else {
             return false;
         };
-        GUARDED_FOLDERS.iter().any(|(rel, _)| {
-            self.home
-                .join(rel)
-                .ancestors()
+        self.protected.iter().any(|p| {
+            p.ancestors()
                 .skip(1)
-                .any(|a| ident(a) == Some(id))
+                .any(|a| ident(a).as_ref() == Some(&id))
         })
     }
 }
@@ -188,7 +348,13 @@ fn resolve(path: &Path, places: &Places) -> Option<(PathBuf, bool)> {
             _ => None,
         })
         .collect();
-    let mut cur = PathBuf::from("/");
+    // `/` on Unix, the drive or share root on Windows.
+    let root = |p: &Path| -> PathBuf {
+        p.components()
+            .take_while(|c| matches!(c, Component::Prefix(_) | Component::RootDir))
+            .collect()
+    };
+    let mut cur = root(path);
     let mut unchecked = false;
     let mut links = 0;
     while let Some(c) = todo.pop_front() {
@@ -215,7 +381,7 @@ fn resolve(path: &Path, places: &Places) -> Option<(PathBuf, bool)> {
             }
             let target = std::fs::read_link(&next).ok()?;
             if target.is_absolute() {
-                cur = PathBuf::from("/");
+                cur = root(&target);
             }
             for part in target.components().rev() {
                 match part {
@@ -238,9 +404,16 @@ fn device(path: &Path) -> Option<u64> {
     std::fs::metadata(path).ok().map(|m| m.dev())
 }
 
+/// Windows: the volume (drive letter or share) of the canonical path.
+/// shortcut: a volume mounted into a folder of the same drive is not seen, upgrade with
+/// `GetVolumePathNameW` when the Windows watcher lands.
 #[cfg(not(unix))]
-fn device(_path: &Path) -> Option<u64> {
-    None
+fn device(path: &Path) -> Option<String> {
+    let c = std::fs::canonicalize(path).ok()?;
+    match c.components().next()? {
+        Component::Prefix(p) => Some(path_key(TargetOs::Windows, Path::new(p.as_os_str()))),
+        _ => None,
+    }
 }
 
 /// Classifies a folder the owner wants watched: its resolved path and whether it needs the
@@ -251,8 +424,20 @@ pub fn classify_folder(
     home: &Path,
     denied: &[PathBuf],
 ) -> std::result::Result<(PathBuf, FolderClass), FolderRefusal> {
+    let os = TargetOs::current();
+    classify_folder_on(os, &*default_known_folders(home), path, home, denied)
+}
+
+/// [`classify_folder`] with the rules of `os` and its user folders from `known`.
+pub fn classify_folder_on(
+    os: TargetOs,
+    known: &dyn KnownFolders,
+    path: &Path,
+    home: &Path,
+    denied: &[PathBuf],
+) -> std::result::Result<(PathBuf, FolderClass), FolderRefusal> {
     let home = std::fs::canonicalize(home).map_err(|_| FolderRefusal::Missing)?;
-    let places = Places::of(&home);
+    let places = Places::of(os, &home, known);
     let (resolved, unchecked) = resolve(path, &places).ok_or(FolderRefusal::Missing)?;
     if !unchecked {
         let meta = std::fs::metadata(&resolved).map_err(|_| FolderRefusal::Missing)?;
@@ -260,7 +445,9 @@ pub fn classify_folder(
             return Err(FolderRefusal::NotFolder);
         }
     }
-    if at_or_under(&resolved, Path::new(VOLUMES))
+    if volume_roots(os)
+        .iter()
+        .any(|v| at_or_under(&resolved, Path::new(v)))
         || (!unchecked && device(&resolved) != device(&home))
     {
         return Err(FolderRefusal::ExternalVolume);

@@ -12,6 +12,7 @@ mod image;
 mod input;
 mod interrupt;
 mod open;
+pub mod oslists;
 mod permissions;
 mod privacy;
 mod recipient;
@@ -49,6 +50,7 @@ pub use diff::{
     SETTLE_MAX_MS, SETTLE_POLL_MS, THUMBNAIL_H, THUMBNAIL_W,
 };
 pub use geometry::{fit, DisplayLayout, DisplaySource, ImageSpace, MAX_IMAGE_LONG_EDGE};
+pub use ifa_platform::TargetOs;
 pub use input::{
     click_plan, drag_plan, parse_shortcut, scroll_plan, shortcut_plan, typing_plan, validate_event,
     EventPoster, HeldInputs, InputEvent, KeyName, KeyboardLayout, Modifiers, MouseButton, Shortcut,
@@ -62,20 +64,20 @@ pub use interrupt::{
 pub use open::{is_catalog_start, UrlOpener, CATALOG_START_URLS, MAX_QUERY_BYTES, MAX_URL_BYTES};
 pub use permissions::{PermissionProbe, PermissionRequester};
 pub use privacy::{
-    find_web_areas, host_matches, is_account_host, is_known_browser, privacy_verdict, AppAccess,
-    AxElement, AxUnreadable, NoWebAreaKey, PrivacyRules, PrivacyVerdict, SensitiveAccess,
-    SensitiveRule, WalkBudget, WebTreeRequests, WebUrl, WindowFingerprint, WindowSource,
-    ALWAYS_DENIED_BUNDLES, ALWAYS_PRIVATE_BROWSER_BUNDLES, DEFAULT_PRIVATE_TITLE_MARKERS,
-    KNOWN_BROWSER_BUNDLES, TABLE_FILTER_WALK_MAX,
+    find_web_areas, host_matches, is_account_host, is_known_browser, is_known_browser_on,
+    privacy_verdict, title_is_private_on, AppAccess, AxElement, AxUnreadable, NoWebAreaKey,
+    PrivacyRules, PrivacyVerdict, SensitiveAccess, SensitiveRule, WalkBudget, WebTreeRequests,
+    WebUrl, WindowFingerprint, WindowSource, ALWAYS_DENIED_BUNDLES, ALWAYS_PRIVATE_BROWSER_BUNDLES,
+    DEFAULT_PRIVATE_TITLE_MARKERS, KNOWN_BROWSER_BUNDLES, TABLE_FILTER_WALK_MAX,
 };
 pub use recipient::{
     email_address, fold_identity, grant_text, name_groups, recipient_identity, recipient_key,
     IDENTITY_MAX_CHARS,
 };
 pub use risk::{
-    classify_action, classify_drag, raise, ActionRisk, RiskReason, ScreenAction, Target,
-    ADDRESS_BAR_LABELS, CONSEQUENTIAL_WORDS, DROP_WORDS, FINANCIAL_WORDS, HARMLESS_CMD_SHORTCUTS,
-    MAX_WAIT_MS,
+    classify_action, classify_action_on, classify_drag, raise, ActionRisk, RiskReason,
+    ScreenAction, Target, ADDRESS_BAR_LABELS, CONSEQUENTIAL_WORDS, DROP_WORDS, FINANCIAL_WORDS,
+    HARMLESS_CMD_SHORTCUTS, MAX_WAIT_MS,
 };
 pub use send_to::{Recipient, RecipientField, SendRecipients};
 pub use session::{

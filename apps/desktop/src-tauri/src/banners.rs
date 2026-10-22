@@ -17,10 +17,10 @@ use std::sync::atomic::{AtomicBool, AtomicU64, Ordering};
 use std::sync::{mpsc, Arc, Mutex, OnceLock, RwLock};
 use std::time::{Duration, Instant, SystemTime, UNIX_EPOCH};
 
+use ifa_screen::oslists::{always_private_browsers, ifa_app_ids, known_browsers};
 use ifa_screen::{
     banner_has_code, fold_text, match_banner, AppAccess, AppInfo, Banner, BannerWatchRule,
-    PrivacyRules, UnsupportedBannerWatch, WatchGuard, ALWAYS_PRIVATE_BROWSER_BUNDLES,
-    KNOWN_BROWSER_BUNDLES,
+    PrivacyRules, TargetOs, UnsupportedBannerWatch, WatchGuard,
 };
 use serde::Deserialize;
 use serde_json::{json, Value};
@@ -133,6 +133,7 @@ impl Inner {
             .or_insert_with(|| (self.resolve)(name))
             .clone()?
             .to_lowercase();
+        let os = TargetOs::current();
         let mut rules = PrivacyRules::new(std::process::id() as i32);
         rules.denied_bundles = denied;
         let app = AppInfo {
@@ -141,12 +142,12 @@ impl Inner {
             name: name.to_string(),
         };
         if rules.app_access(&app) == AppAccess::Denied
-            || bundle == IFA_BUNDLE
-            || ALWAYS_PRIVATE_BROWSER_BUNDLES.contains(&bundle.as_str())
+            || ifa_app_ids(os).contains(&bundle.as_str())
+            || always_private_browsers(os).contains(&bundle.as_str())
         {
             return None;
         }
-        Some(if KNOWN_BROWSER_BUNDLES.contains(&bundle.as_str()) {
+        Some(if known_browsers(os).contains(&bundle.as_str()) {
             AppKind::Browser
         } else {
             AppKind::App
@@ -241,7 +242,8 @@ enum AppKind {
     Browser,
 }
 
-/// Ifa's own bundle id: its banners never reach the brain.
+/// Ifa's own bundle id on macOS (the tests' resolver).
+#[cfg(test)]
 const IFA_BUNDLE: &str = "app.ifa.desktop";
 
 /// The running watch and what re-arms it.

@@ -9,9 +9,13 @@
 use std::collections::VecDeque;
 use std::time::{Duration, Instant};
 
+use crate::oslists::{
+    always_denied_apps, always_private_browsers, browser_private_markers, known_browsers,
+};
 use crate::types::PrivacyReason;
 use crate::types::{AppInfo, Rect, WindowInfo};
 use crate::Result;
+use ifa_platform::TargetOs;
 
 /// Gestionnaires de mots de passe : toujours interdits, en plus des règles
 /// de l'utilisateur.
@@ -80,7 +84,7 @@ pub const ALWAYS_PRIVATE_BROWSER_BUNDLES: [&str; 2] =
 
 /// Marqueurs propres à un navigateur (en plus des règles), cherchés comme
 /// mots entiers : « Private » seul serait trop large pour tous.
-const BROWSER_PRIVATE_MARKERS: [(&str, &[&str]); 5] = [
+pub(crate) const BROWSER_PRIVATE_MARKERS: [(&str, &[&str]); 5] = [
     (
         "com.brave.browser",
         &["private", "privé", "navigation privée"],
@@ -676,7 +680,7 @@ impl PrivacyRules {
         let Some(bundle) = app.bundle_id.as_deref() else {
             return AppAccess::Allowed;
         };
-        let denied = ALWAYS_DENIED_BUNDLES
+        let denied = always_denied_apps(TargetOs::current())
             .iter()
             .copied()
             .chain(self.denied_bundles.iter().map(String::as_str))
@@ -935,20 +939,32 @@ fn known_title(w: &WindowInfo) -> Option<&str> {
 /// marqueur (règles, ou marqueurs propres au navigateur), ou fenêtre d'un
 /// navigateur au titre inconnu.
 fn window_is_private(w: &WindowInfo, rules: &PrivacyRules) -> bool {
-    title_is_private(w.owner.bundle_id.as_deref(), known_title(w), rules)
+    title_is_private_on(
+        TargetOs::current(),
+        w.owner.bundle_id.as_deref(),
+        known_title(w),
+        rules,
+    )
 }
 
-fn title_is_private(bundle: Option<&str>, title: Option<&str>, rules: &PrivacyRules) -> bool {
-    let w = AppInfo {
-        pid: 0,
-        bundle_id: bundle.map(str::to_string),
-        name: String::new(),
-    };
-    if is_always_private(&w) {
+/// A window of app `bundle` titled `title` (`None`: unknown) is private under the lists of
+/// `os`: an always-private browser, a marker of the rules or of the browser, or a browser
+/// window whose title is unknown.
+pub fn title_is_private_on(
+    os: TargetOs,
+    bundle: Option<&str>,
+    title: Option<&str>,
+    rules: &PrivacyRules,
+) -> bool {
+    if bundle.is_some_and(|b| {
+        always_private_browsers(os)
+            .iter()
+            .any(|k| bundle_matches(b, k))
+    }) {
         return true;
     }
     let Some(title) = title.filter(|t| !t.trim().is_empty()) else {
-        return is_browser(&w);
+        return bundle.is_some_and(|b| is_known_browser_on(os, b));
     };
     let title = fold(title);
     let by_rules = rules
@@ -957,7 +973,7 @@ fn title_is_private(bundle: Option<&str>, title: Option<&str>, rules: &PrivacyRu
         .map(|m| fold(m))
         .any(|m| !m.trim().is_empty() && title.contains(&m));
     let by_browser = bundle.is_some_and(|b| {
-        BROWSER_PRIVATE_MARKERS
+        browser_private_markers(os)
             .iter()
             .filter(|(k, _)| bundle_matches(b, k))
             .flat_map(|(_, markers)| markers.iter())
@@ -1293,7 +1309,7 @@ fn bundle_matches(bundle: &str, denied: &str) -> bool {
 
 fn is_always_private(app: &AppInfo) -> bool {
     app.bundle_id.as_deref().is_some_and(|b| {
-        ALWAYS_PRIVATE_BROWSER_BUNDLES
+        always_private_browsers(TargetOs::current())
             .iter()
             .any(|k| bundle_matches(b, k))
     })
@@ -1305,9 +1321,12 @@ fn is_browser(app: &AppInfo) -> bool {
 
 /// True when `bundle` is a known browser or one of its variants (`known.…`), case-insensitive.
 pub fn is_known_browser(bundle: &str) -> bool {
-    KNOWN_BROWSER_BUNDLES
-        .iter()
-        .any(|k| bundle_matches(bundle, k))
+    is_known_browser_on(TargetOs::current(), bundle)
+}
+
+/// [`is_known_browser`] under the lists of `os`.
+pub fn is_known_browser_on(os: TargetOs, bundle: &str) -> bool {
+    known_browsers(os).iter().any(|k| bundle_matches(bundle, k))
 }
 
 /// Texte en minuscules, sans accents (latins, formes composées ou

@@ -18,9 +18,11 @@ use serde::{Deserialize, Serialize};
 
 use crate::ax::AxNode;
 use crate::input::{parse_shortcut, KeyName, MouseButton, Shortcut};
-use crate::privacy::{contains_word, fold, KNOWN_BROWSER_BUNDLES};
+use crate::oslists::{file_managers, harmless_shortcuts};
+use crate::privacy::{contains_word, fold, is_known_browser};
 use crate::types::AppInfo;
 use crate::{Result, ScreenError};
+use ifa_platform::TargetOs;
 
 /// Attente maximale d'une action [`ScreenAction::Wait`], en millisecondes.
 pub const MAX_WAIT_MS: u32 = 3000;
@@ -179,7 +181,7 @@ pub const DROP_WORDS: &[(&str, &str)] = &[
 ];
 
 /// Libellés exacts (casse et accents ignorés, chaîne entière) de la barre
-/// d'adresse des navigateurs connus ([`KNOWN_BROWSER_BUNDLES`]) : Entrée y
+/// d'adresse des navigateurs connus ([`crate::KNOWN_BROWSER_BUNDLES`]) : Entrée y
 /// ouvre une page, rien de plus. Reconnus seulement sur un champ de texte
 /// hors de la page (`in_web_area` faux) : un champ « Adresse » ou
 /// « Recherche d'adresse » de formulaire n'y est pas pris.
@@ -235,9 +237,6 @@ const UNLABELED_PRESS_ROLES: &[&str] = &[
     "AXMenuButton",
     "AXPopUpButton",
 ];
-
-/// Application dont la touche Suppr met la sélection à la corbeille.
-const FINDER_BUNDLE: &str = "com.apple.finder";
 
 /// Risque d'une action, du moindre au plus grave.
 #[derive(Debug, Clone, Copy, PartialEq, Eq, PartialOrd, Ord, Hash, Serialize, Deserialize)]
@@ -401,6 +400,20 @@ pub fn classify_action(
     app: Option<&AppInfo>,
     host: Option<&str>,
 ) -> (ActionRisk, RiskReason) {
+    classify_action_on(TargetOs::current(), a, target, focused, app, host)
+}
+
+/// [`classify_action`] under the shortcut rules of `os`. On Windows and Linux, `Modifiers.cmd`
+/// is the Windows/Super key: any shortcut holding it is consequential (it opens system UI), and
+/// Ctrl takes ⌘'s place in the harmless shortcuts.
+pub fn classify_action_on(
+    os: TargetOs,
+    a: &ScreenAction,
+    target: Option<&AxNode>,
+    focused: Option<&AxNode>,
+    app: Option<&AppInfo>,
+    host: Option<&str>,
+) -> (ActionRisk, RiskReason) {
     match a {
         ScreenAction::Click { count, .. } => match target {
             // Double clic hors champ : ouvre ou lance.
@@ -415,7 +428,7 @@ pub fn classify_action(
             None => unknown_target(),
         },
         ScreenAction::Type { text, .. } => classify_typing(text, target, focused, app),
-        ScreenAction::Key { keys } => classify_key(keys, focused, app, host),
+        ScreenAction::Key { keys } => classify_key(os, keys, focused, app, host),
         ScreenAction::Drag { .. } => match target {
             Some(n) => classify_drop(n),
             None => unknown_target(),
@@ -626,6 +639,7 @@ fn classify_return(
 }
 
 fn classify_key(
+    os: TargetOs,
     keys: &str,
     focus: Option<&AxNode>,
     app: Option<&AppInfo>,
@@ -640,6 +654,10 @@ fn classify_key(
     };
     let in_text = focus.is_some_and(is_text_input);
     let matched = Some(keys.trim().to_lowercase());
+    let mac = os == TargetOs::Macos;
+    if !mac && mods.cmd {
+        return shortcut(matched);
+    }
     match key {
         KeyName::Return => return classify_return(focus, false, app),
         KeyName::Delete | KeyName::ForwardDelete if in_text => {
@@ -647,16 +665,22 @@ fn classify_key(
         }
         // ⌘⌥⌫ (Finder : supprimer immédiatement) et ⌘⌥⇧⌫ (vider la
         // corbeille sans confirmation).
-        KeyName::Delete | KeyName::ForwardDelete if mods.cmd && mods.alt => {
+        KeyName::Delete | KeyName::ForwardDelete if mac && mods.cmd && mods.alt => {
+            return (ActionRisk::Financial, RiskReason::new("delete", matched))
+        }
+        // Windows and Linux file managers: ⇧Suppr deletes without the trash.
+        KeyName::Delete | KeyName::ForwardDelete if !mac && mods.shift => {
             return (ActionRisk::Financial, RiskReason::new("delete", matched))
         }
         // Hors champ : dans le Finder, Suppr et ⌘⌫ mettent à la corbeille,
         // ⌘⇧⌫ la vide après confirmation ; ailleurs, ⌘⌫ ou Suppr suppriment
         // l'élément choisi (Photos, Mail…).
         KeyName::Delete | KeyName::ForwardDelete => {
-            let finder = app
-                .and_then(|a| a.bundle_id.as_deref())
-                .is_some_and(|b| b.eq_ignore_ascii_case(FINDER_BUNDLE));
+            let finder = app.and_then(|a| a.bundle_id.as_deref()).is_some_and(|b| {
+                file_managers(os)
+                    .iter()
+                    .any(|f| b.trim().eq_ignore_ascii_case(f))
+            });
             let code = if finder { "trash_shortcut" } else { "delete" };
             return (ActionRisk::Consequential, RiskReason::new(code, matched));
         }
@@ -702,26 +726,29 @@ fn classify_key(
             _ => shortcut(matched),
         };
     }
-    if !mods.ctrl && arrow && in_text {
-        // ⌘ ou ⌥ avec une flèche dans un champ : déplacement, sélection.
+    // ⌘ ou ⌥ (Ctrl elsewhere) avec une flèche dans un champ : déplacement, sélection.
+    if arrow && in_text && if mac { !mods.ctrl } else { !mods.alt } {
         return (ActionRisk::Navigate, RiskReason::none());
     }
-    if mods.cmd && !mods.ctrl && !mods.alt {
-        if key == KeyName::Char('v') {
-            // Coller insère du contenu dans un champ ; ailleurs, effet
-            // inconnu (coller des fichiers…).
-            return if in_text {
-                (ActionRisk::Input, RiskReason::none())
-            } else {
-                shortcut(matched)
-            };
-        }
-        let harmless = HARMLESS_CMD_SHORTCUTS
-            .iter()
-            .any(|h| parse_shortcut(h).is_ok_and(|h| h.mods == mods && h.key == key));
-        if harmless {
-            return (ActionRisk::Navigate, RiskReason::none());
-        }
+    let primary_only = if mac {
+        mods.cmd && !mods.ctrl && !mods.alt
+    } else {
+        mods.ctrl && !mods.alt
+    };
+    if primary_only && key == KeyName::Char('v') {
+        // Coller insère du contenu dans un champ ; ailleurs, effet
+        // inconnu (coller des fichiers…).
+        return if in_text {
+            (ActionRisk::Input, RiskReason::none())
+        } else {
+            shortcut(matched)
+        };
+    }
+    let harmless = harmless_shortcuts(os)
+        .iter()
+        .any(|h| parse_shortcut(h).is_ok_and(|h| h.mods == mods && h.key == key));
+    if harmless {
+        return (ActionRisk::Navigate, RiskReason::none());
     }
     shortcut(matched)
 }
@@ -867,24 +894,12 @@ fn is_search_field(n: &AxNode, app: Option<&AppInfo>) -> bool {
     }
     let browser = app
         .and_then(|a| a.bundle_id.as_deref())
-        .is_some_and(is_browser_bundle);
+        .is_some_and(is_known_browser);
     let label = normalize(&n.label);
     let label = label.trim();
     browser
         && matches!(n.role.as_str(), "AXTextField" | "AXComboBox")
         && ADDRESS_BAR_LABELS.iter().any(|w| normalize(w) == label)
-}
-
-/// `bundle` est un navigateur connu, ou l'une de ses variantes
-/// (`connu.…`), sans casse.
-fn is_browser_bundle(bundle: &str) -> bool {
-    let bundle = bundle.trim().to_lowercase();
-    KNOWN_BROWSER_BUNDLES.iter().any(|k| {
-        bundle == *k
-            || bundle
-                .strip_prefix(k)
-                .is_some_and(|rest| rest.starts_with('.'))
-    })
 }
 
 /// `word` (repli fait ici) apparaît comme mot entier dans `text` (déjà
