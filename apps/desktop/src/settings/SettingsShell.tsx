@@ -15,7 +15,7 @@ import { Screen } from './sections/Screen';
 import { Triggers } from './sections/Triggers';
 import { Voice } from './sections/Voice';
 import { gotoTarget, SECTIONS, type SectionId } from './sections';
-import { PANEL_ID, Sidebar, tabId } from './Sidebar';
+import { PANEL_ID, Sidebar } from './Sidebar';
 import './settings.css';
 
 /** How long a setting reached by search or a link stays outlined. */
@@ -42,6 +42,8 @@ export function SectionContent({ section }: { section: SectionId }) {
   return <Content />;
 }
 
+const FOCUSABLE = 'input:not([disabled]), select:not([disabled]), textarea:not([disabled]), button:not([disabled]), [tabindex="0"]';
+
 /**
  * Scrolls the element `id` of `root` into view, focuses it and outlines it for `FOUND_MS`,
  * waiting for it while its section loads. Returns the cancel function.
@@ -54,8 +56,10 @@ function reveal(root: HTMLElement, id: string): () => void {
     el.closest('details')?.setAttribute('open', '');
     const reduced = document.documentElement.dataset.reduceMotion !== undefined;
     el.scrollIntoView?.({ block: 'center', behavior: reduced ? 'auto' : 'smooth' });
-    if (!el.hasAttribute('tabindex')) el.tabIndex = -1;
-    el.focus({ preventScroll: true });
+    // The setting's own control takes the focus (VoiceOver reads it, the ring stays after the brass fades).
+    const control = el.querySelector<HTMLElement>(FOCUSABLE);
+    if (!control && !el.hasAttribute('tabindex')) el.tabIndex = -1;
+    (control ?? el).focus({ preventScroll: true });
     el.setAttribute('data-found', '');
     fade = window.setTimeout(() => el.removeAttribute('data-found'), FOUND_MS);
   };
@@ -144,11 +148,11 @@ export function SettingsShell() {
           <span className="settings-header-icon" aria-hidden="true">
             <Icon name={icon} size={14} />
           </span>
-          <h1 className="settings-title" data-tauri-drag-region>
+          <h1 className="settings-title" id="settings-title" data-tauri-drag-region>
             {fr.settings.nav.sections[section]}
           </h1>
         </header>
-        <div ref={pane} className="settings-pane prefs-body" role="tabpanel" id={PANEL_ID} aria-labelledby={tabId(section)} tabIndex={-1}>
+        <div ref={pane} className="settings-pane prefs-body" role="tabpanel" id={PANEL_ID} aria-labelledby="settings-title" tabIndex={-1}>
           <div className="settings-content" key={section}>
             <SectionContent section={section} />
           </div>

@@ -55,7 +55,7 @@ describe('enrollment steps', () => {
   it('asks again closer to the mic, then ends gracefully, with the texts of fr.json', () => {
     expect(wakeTakeText(wake(run([take(0)]))).warn).toBeNull();
     expect(wakeTakeText(wake(run([take(0, true)]))).warn).toBe(t.wakeRetry);
-    expect(t.wakeRetry).toBe('Je vous entends mal dire mon nom : recommençons, un peu plus près du micro.');
+    expect(t.wakeRetry).toBe('Je vous entends mal dire mon nom\u202f: recommençons, un peu plus près du micro.');
     const misses = [0, 1, 2, 3, 4].flatMap((i) => [take(i, true), heard(i, false)]);
     expect(wakeTakeText(wake(run(misses))).outcome).toBe(t.wakeGiveUp);
   });

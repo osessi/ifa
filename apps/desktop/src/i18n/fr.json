@@ -11,7 +11,7 @@
       "error": "Ifa a rencontré une erreur",
       "offline": "Ifa démarre ou redémarre"
     },
-    "hint": "Clic droit : menu",
+    "hint": "Clic droit : menu",
     "menu": {
       "settings": "Réglages…",
       "memory": "Ma mémoire…",
@@ -52,7 +52,7 @@
       "count": "{n} réglages trouvés",
       "countOne": "1 réglage trouvé",
       "none": "Aucun réglage ne correspond.",
-      "noneHint": "Essayez un autre mot, par exemple « clé » ou « micro »."
+      "noneHint": "Essayez un autre mot, par exemple « clé » ou « micro »."
     },
     "awaiting": "Ces réglages arrivent avec une prochaine version d’Ifa.",
     "about": {
@@ -154,15 +154,15 @@
     "working": "Ifa réfléchit…",
     "stop": "Arrêter",
     "close": "Fermer",
-    "interrupted": "Ifa a redémarré : la demande en cours est interrompue. Réessayez.",
-    "suspicious": "Contenu suspect : un résultat contient des instructions inhabituelles. Ifa vous demandera de confirmer toute action.",
+    "interrupted": "Ifa a redémarré : la demande en cours est interrompue. Réessayez.",
+    "suspicious": "Contenu suspect : un résultat contient des instructions inhabituelles. Ifa vous demandera de confirmer toute action.",
     "notice": {
-      "cap_reached": "Plafond quotidien atteint : seuls les modèles locaux répondent.",
-      "fallback_local": "Modèle en ligne indisponible : réponse du modèle local."
+      "cap_reached": "Plafond quotidien atteint : seuls les modèles locaux répondent.",
+      "fallback_local": "Modèle en ligne indisponible : réponse du modèle local."
     },
     "confirm": {
-      "title": "Confirmer l’action ?",
-      "risk": "Niveau : {risk}",
+      "title": "Confirmer l’action ?",
+      "risk": "Niveau : {risk}",
       "untrusted": "Contenu externe impliqué",
       "approve": "Confirmer",
       "refuse": "Refuser",
@@ -171,8 +171,8 @@
       "timeLeft": "Temps restant pour répondre",
       "touchId": "Touch ID demandé",
       "tooFast": "Trop rapide, réessayez.",
-      "lost": "Réponse non transmise : la demande a expiré ou n’est plus valable.",
-      "inputBusy": "Ifa agit à l’écran : attendez un instant, puis confirmez.",
+      "lost": "Réponse non transmise : la demande a expiré ou n’est plus valable.",
+      "inputBusy": "Ifa agit à l’écran : attendez un instant, puis confirmez.",
       "previewAlt": "Aperçu de l’élément visé"
     },
     "undo": {
@@ -180,13 +180,13 @@
       "restored": "Action annulée.",
       "failed": "Impossible d’annuler cette action."
     },
-    "heard": "« {text} »",
-    "unverified": "Réponse entendue (voix non vérifiée) : « {text} »",
+    "heard": "« {text} »",
+    "unverified": "Réponse entendue (voix non vérifiée) : « {text} »",
     "screen": {
       "running": "Ifa contrôle l’écran — bougez la souris pour l’arrêter",
       "stop": "Stop",
-      "step": "Étape {step} : {summary}",
-      "paused": "Contenu suspect à l’écran : Ifa attend votre décision avant de continuer.",
+      "step": "Étape {step} : {summary}",
+      "paused": "Contenu suspect à l’écran : Ifa attend votre décision avant de continuer.",
       "fill": {
         "title": "Ifa a besoin d’un code",
         "where": "{app} · {host}",
@@ -194,7 +194,7 @@
         "send": "Envoyer",
         "refuse": "Refuser",
         "hint": "Le code est saisi par Ifa directement dans le champ, sans passer par le modèle.",
-        "inputBusy": "Ifa agit à l’écran : attendez un instant, puis renvoyez le code."
+        "inputBusy": "Ifa agit à l’écran : attendez un instant, puis renvoyez le code."
       }
     }
   },
@@ -218,17 +218,8 @@
   },
   "prefs": {
     "title": "Réglages d’Ifa",
-    "tabs": {
-      "models": "Modèles",
-      "voice": "Voix",
-      "daily": "Quotidien",
-      "general": "Général",
-      "screen": "Contrôle de la machine",
-      "security": "Sécurité",
-      "memory": "Mémoire"
-    },
     "loading": "Chargement…",
-    "brainUnavailable": "Ifa démarre : les réglages seront disponibles dans un instant.",
+    "brainUnavailable": "Ifa démarre : les réglages seront disponibles dans un instant.",
     "saved": "Enregistré",
     "saveFailed": "Échec de l’enregistrement",
     "save": "Enregistrer",
@@ -236,7 +227,7 @@
     "add": "Ajouter",
     "cancel": "Annuler",
     "advanced": "Avancé",
-    "welcome": "Bienvenue ! Choisissez d’abord comment Ifa répond : vous pourrez tout changer plus tard.",
+    "welcome": "Bienvenue ! Choisissez d’abord comment Ifa répond : vous pourrez tout changer plus tard.",
     "preset": {
       "title": "Préréglage",
       "economique": "Économique",
@@ -259,9 +250,9 @@
       "none": "Aucun",
       "other": "Autre modèle…",
       "fallback": {
-        "general": "utilise : Usage courant",
-        "local_simple": "utilise : Commandes simples (local)",
-        "no_vision": "aucune vision : Ifa ne pourra pas lire l’écran ni les images"
+        "general": "utilise : Usage courant",
+        "local_simple": "utilise : Commandes simples (local)",
+        "no_vision": "aucune vision : Ifa ne pourra pas lire l’écran ni les images"
       },
       "price": "{price} par million de jetons (entrée / sortie)",
       "priceUnknown": "prix inconnu",
@@ -280,19 +271,15 @@
       "localNone": "—"
     },
     "other": {
-      "title": "Autre modèle",
       "provider": "Fournisseur",
       "model": "Identifiant du modèle",
       "baseUrl": "Adresse du point d’accès (https://…/v1)",
-      "customProvider": "Fournisseur personnalisé (clé)",
-      "noKey": "Sans clé",
       "vision": "Accepte les images",
-      "tools": "Sait appeler des outils",
       "priceIn": "Prix entrée ($ / M)",
       "priceOut": "Prix sortie ($ / M)",
       "use": "Utiliser ce modèle",
       "customProviderOption": "{slug} ({origin})",
-      "invalidUrl": "Adresse refusée : https, ou http seulement sur ce Mac (localhost, 127.0.0.1), sans identifiant dans l’adresse."
+      "invalidUrl": "Adresse refusée : https, ou http seulement sur ce Mac (localhost, 127.0.0.1), sans identifiant dans l’adresse."
     },
     "keys": {
       "title": "Clés d’API",
@@ -306,10 +293,10 @@
     },
     "endpoints": {
       "ollama": "Adresse d’Ollama",
-      "ollamaHint": "Par défaut : http://localhost:11434",
+      "ollamaHint": "Par défaut : http://localhost:11434",
       "dashscope": "Point d’accès DashScope (Model Studio)",
-      "dashscopeCurrent": "Actuel : {origin}",
-      "ollamaInvalid": "Adresse refusée : http ou https, sans identifiant dans l’adresse."
+      "dashscopeCurrent": "Actuel : {origin}",
+      "ollamaInvalid": "Adresse refusée : http ou https, sans identifiant dans l’adresse."
     },
     "customProviders": {
       "title": "Fournisseurs personnalisés",
@@ -320,13 +307,12 @@
     },
     "local": {
       "title": "Modèle local",
-      "detected": "Palier détecté : {tier}",
-      "current": "Palier utilisé : {tier}",
-      "suggested": "Suggestion : {tier}",
+      "detected": "Palier détecté : {tier}",
+      "current": "Palier utilisé : {tier}",
+      "suggested": "Suggestion : {tier}",
       "useSuggested": "Utiliser",
       "tier": "Palier",
       "tierAuto": "Automatique",
-      "profile": "Profil",
       "profiles": {
         "auto": "Automatique",
         "reactive": "Réactif",
@@ -340,7 +326,7 @@
     "library": {
       "title": "Bibliothèque de modèles locaux",
       "hint": "Rien n’est téléchargé sans votre demande.",
-      "free": "Espace libre : {size}",
+      "free": "Espace libre : {size}",
       "recommended": "recommandé",
       "tooBig": "mémoire insuffisante",
       "installed": "installé",
@@ -362,10 +348,10 @@
         "network": "erreur réseau",
         "busy": "déjà en cours",
         "io": "erreur d’écriture",
-        "exists": "déjà installé depuis une autre version : supprimez-le d’abord",
-        "unknown_size": "taille inconnue : téléchargement refusé",
+        "exists": "déjà installé depuis une autre version : supprimez-le d’abord",
+        "unknown_size": "taille inconnue : téléchargement refusé",
         "other": "échec",
-        "hash_mismatch": "empreinte incorrecte : fichier supprimé"
+        "hash_mismatch": "empreinte incorrecte : fichier supprimé"
       },
       "percent": "{pct} %",
       "verified": "Vérifié",
@@ -379,9 +365,9 @@
     },
     "cost": {
       "title": "Coût",
-      "today": "Aujourd’hui : {amount}",
-      "month": "30 derniers jours : {amount}",
-      "unknown": "Certains modèles n’ont pas de prix connu : leur coût n’est pas compté.",
+      "today": "Aujourd’hui : {amount}",
+      "month": "30 derniers jours : {amount}",
+      "unknown": "Certains modèles n’ont pas de prix connu : leur coût n’est pas compté.",
       "cap": "Plafond quotidien",
       "capHint": "Au-delà, seuls les modèles locaux répondent.",
       "capUnit": "$ · {hint}"
@@ -391,16 +377,16 @@
       "hint": "Ouvre et ferme la zone de saisie, depuis n’importe quelle app.",
       "record": "Modifier",
       "recording": "Appuyez sur la combinaison…",
-      "invalid": "Combinaison refusée : au moins ⌘, ⌃ ou ⌥ avec une lettre, un chiffre, Espace ou F1–F12."
+      "invalid": "Combinaison refusée : au moins ⌘, ⌃ ou ⌥ avec une lettre, un chiffre, Espace ou F1–F12."
     },
     "denied": {
       "title": "Applications interdites",
-      "hint": "Ifa ne les ouvrira jamais, même si on le lui demande : nom de l’app ou identifiant (com.exemple.app).",
-      "unavailable": "Liste indisponible : par sécurité, Ifa n’ouvre aucune application.",
+      "hint": "Ifa ne les ouvrira jamais, même si on le lui demande : nom de l’app ou identifiant (com.exemple.app).",
+      "unavailable": "Liste indisponible : par sécurité, Ifa n’ouvre aucune application.",
       "empty": "Aucune application interdite.",
       "placeholder": "Nom de l’app ou com.exemple.app",
       "add": "Ajouter une application interdite",
-      "removeTitle": "Retirer {app} ?",
+      "removeTitle": "Retirer {app} ?",
       "removeBody": "Ifa pourra de nouveau ouvrir et utiliser cette application quand vous le lui demanderez."
     },
     "calendar": {
@@ -408,12 +394,16 @@
     },
     "daily": {
       "you": "Vous",
-      "firstName": "Prénom",
-      "firstNameInvalid": "Prénom refusé : des lettres, espaces, apostrophes ou tirets, 40 au plus.",
+      "firstNameInvalid": "Prénom refusé : des lettres, espaces, apostrophes ou tirets, 40 au plus.",
       "homeCity": "Ville",
       "homeCityHint": "Pour la météo du récapitulatif et des questions sans ville.",
-      "homeCityInvalid": "Ville refusée : des lettres, espaces, apostrophes, tirets ou points, 80 au plus.",
-      "duration": { "none": "Aucune", "min": "{n} min", "h": "{h} h", "hm": "{h} h {m}" },
+      "homeCityInvalid": "Ville refusée : des lettres, espaces, apostrophes, tirets ou points, 80 au plus.",
+      "duration": {
+        "none": "Aucune",
+        "min": "{n} min",
+        "h": "{h} h",
+        "hm": "{h} h {m}"
+      },
       "greeting": "Saluer au démarrage",
       "recap": {
         "title": "Récapitulatif",
@@ -438,7 +428,7 @@
         "request": "Autoriser l’accès au Calendrier",
         "status": {
           "granted": "Accès au Calendrier autorisé.",
-          "denied": "Accès refusé : autorisez Ifa dans Réglages Système › Confidentialité et sécurité › Calendriers.",
+          "denied": "Accès refusé : autorisez Ifa dans Réglages Système › Confidentialité et sécurité › Calendriers.",
           "not_determined": "Ifa n’a pas encore accès au Calendrier.",
           "restricted": "Accès bloqué par une restriction de ce Mac.",
           "unsupported": "Calendrier indisponible sur ce système."
@@ -469,10 +459,10 @@
       },
       "intrusive": "Peut être intrusif",
       "autoQuiet": "Silence automatique",
-      "autoQuietHint": "Rien n’est annoncé pendant que la caméra tourne, qu’une app est en plein écran ou qu’un écran est enregistré : tout attend la fin.",
+      "autoQuietHint": "Rien n’est annoncé pendant que la caméra tourne, qu’une app est en plein écran ou qu’un écran est enregistré : tout attend la fin.",
       "quietApps": "Applications d’enregistrement",
-      "quietAppsHint": "Un identifiant par ligne (com.exemple.app). Vide : OBS, Cap, Loom, ScreenFlow et Camtasia. Remplie, la liste les remplace.",
-      "quietAppsInvalid": "Identifiants refusés : {ids}"
+      "quietAppsHint": "Un identifiant par ligne (com.exemple.app). Vide : OBS, Cap, Loom, ScreenFlow et Camtasia. Remplie, la liste les remplace.",
+      "quietAppsInvalid": "Identifiants refusés : {ids}"
     },
     "sensitive": {
       "title": "Applications sensibles",
@@ -483,12 +473,12 @@
         "refuse": "Refuser"
       },
       "explain": {
-        "online": "Modèle en ligne : le contenu peut partir vers le modèle choisi dans Modèles.",
-        "local": "Modèle local : le contenu ne quitte pas ce Mac, seul le modèle local le lit.",
-        "refuse": "Refuser : Ifa ne lit jamais cette source."
+        "online": "Modèle en ligne : le contenu peut partir vers le modèle choisi dans Modèles.",
+        "local": "Modèle local : le contenu ne quitte pas ce Mac, seul le modèle local le lit.",
+        "refuse": "Refuser : Ifa ne lit jamais cette source."
       },
       "default": "par défaut",
-      "otherApps": "Pour toute autre application : Applications interdites"
+      "otherApps": "Pour toute autre application : Applications interdites"
     },
     "screen": {
       "permissions": {
@@ -505,11 +495,9 @@
       },
       "sites": {
         "title": "Sites interdits",
-        "hint": "Un hôte par ligne (exemple : banque.fr). Ifa ne regarde ni ne touche ces sites.",
-        "unavailable": "Liste indisponible : Ifa ne contrôlera pas l’écran tant qu’elle n’est pas lisible.",
-        "invalid": "Hôte invalide : {hosts}",
-        "applied": "Appliqués : {hosts}",
-        "none": "aucun",
+        "hint": "Un hôte par ligne (exemple : banque.fr). Ifa ne regarde ni ne touche ces sites.",
+        "unavailable": "Liste indisponible : Ifa ne contrôlera pas l’écran tant qu’elle n’est pas lisible.",
+        "invalid": "Hôte invalide : {hosts}",
         "placeholder": "banque.fr",
         "add": "Ajouter un site interdit",
         "addHint": "Un hôte exact, par exemple banque.fr. Ifa ne regarde ni ne touche ces sites.",
@@ -517,14 +505,14 @@
         "removeTitle": "Retirer {host} ?",
         "removeBody": "Ifa pourra de nouveau regarder et utiliser ce site quand vous le lui demanderez."
       },
-      "always": "Toujours exclus : 1Password, Bitwarden, LastPass, Trousseau d’accès, Mots de passe, la navigation privée, Tor Browser, Mullvad Browser et les fenêtres d’Ifa.",
+      "always": "Toujours exclus : 1Password, Bitwarden, LastPass, Trousseau d’accès, Mots de passe, la navigation privée, Tor Browser, Mullvad Browser et les fenêtres d’Ifa.",
       "steps": {
         "title": "Nombre maximal d’étapes",
         "hint": "Ifa s’arrête après ce nombre d’actions par tâche (de 5 à 60)."
       },
       "credentials": {
         "title": "Identifiants",
-        "hint": "Gardés dans le trousseau d’Ifa, chacun lié à un seul site. Ifa les saisit lui-même après Touch ID ; le modèle ne voit jamais le mot de passe.",
+        "hint": "Gardés dans le trousseau d’Ifa, chacun lié à un seul site. Ifa les saisit lui-même après Touch ID ; le modèle ne voit jamais le mot de passe.",
         "host": "Site (hôte exact)",
         "account": "Compte",
         "password": "Mot de passe",
@@ -547,27 +535,27 @@
     "enroll": {
       "title": "Enregistrer ma voix",
       "intro": "Lisez le texte ci-dessous à voix haute, d’un ton naturel. La barre avance quand Ifa vous entend.",
-      "text": "Le marché s’éveille avant le soleil. Les marchandes installent leurs étals, comptent la monnaie et saluent les premiers passants. Plus loin, un enfant court vers l’école en serrant son cahier, pendant que son grand-père raconte encore l’histoire du vieux baobab. On parle des récoltes, du prix du maïs, de la pluie qui tarde. Puis la journée prend son rythme : les taxis-motos klaxonnent, la radio annonce les nouvelles et l’odeur du pain chaud remplit la rue.",
+      "text": "Le marché s’éveille avant le soleil. Les marchandes installent leurs étals, comptent la monnaie et saluent les premiers passants. Plus loin, un enfant court vers l’école en serrant son cahier, pendant que son grand-père raconte encore l’histoire du vieux baobab. On parle des récoltes, du prix du maïs, de la pluie qui tarde. Puis la journée prend son rythme : les taxis-motos klaxonnent, la radio annonce les nouvelles et l’odeur du pain chaud remplit la rue.",
       "start": "Commencer",
       "cancel": "Annuler",
       "retry": "Recommencer",
       "close": "Fermer",
       "phrasesIntro": "Dites maintenant chaque phrase, une par une, quand elle s’affiche.",
       "phraseOf": "Phrase {n} sur {total}",
-      "phraseTooShort": "Phrase trop courte : redites-la.",
+      "phraseTooShort": "Phrase trop courte : redites-la.",
       "wakeGuides": [
-        "Dites « Ifa » normalement, puis marquez une pause.",
+        "Dites « Ifa » normalement, puis marquez une pause.",
         "Un peu plus doucement…",
         "Comme si vous m’appeliez de l’autre bout de la pièce…",
         "Plus vite, naturellement…",
         "Une dernière fois, comme d’habitude."
       ],
-      "wakeHint": "Après « Ifa », marquez une courte pause.",
+      "wakeHint": "Après « Ifa », marquez une courte pause.",
       "wakeCount": "{n} / {total}",
-      "wakeRingLabel": "Prises « Ifa » entendues : {n} sur {total}",
-      "wakeSuccess": "C’est noté : je reconnais votre façon de dire mon nom.",
-      "wakeGiveUp": "Ce n’est pas grave : je vous écouterai quand même.",
-      "wakeRetry": "Je vous entends mal dire mon nom : recommençons, un peu plus près du micro.",
+      "wakeRingLabel": "Prises « Ifa » entendues : {n} sur {total}",
+      "wakeSuccess": "C’est noté : je reconnais votre façon de dire mon nom.",
+      "wakeGiveUp": "Ce n’est pas grave : je vous écouterai quand même.",
+      "wakeRetry": "Je vous entends mal dire mon nom : recommençons, un peu plus près du micro.",
       "finishing": "Calibrage de votre voix…",
       "done": "Votre voix est enregistrée.",
       "failed": "L’enregistrement a échoué. Recommencez.",
@@ -575,7 +563,7 @@
       "phrases": [
         {
           "kind": "command",
-          "text": "Ifa, quelle heure est-il ?"
+          "text": "Ifa, quelle heure est-il ?"
         },
         {
           "kind": "command",
@@ -587,11 +575,11 @@
         },
         {
           "kind": "command",
-          "text": "Ifa, quel temps fera-t-il demain matin ?"
+          "text": "Ifa, quel temps fera-t-il demain matin ?"
         },
         {
           "kind": "command",
-          "text": "Ifa, rappelle-moi d'appeler le plombier à dix-huit heures."
+          "text": "Ifa, rappelle-moi d’appeler le plombier à dix-huit heures."
         },
         {
           "kind": "stop",
@@ -609,7 +597,7 @@
       "errors": {
         "cancelled": "L’enregistrement a été annulé.",
         "micDenied": "Ifa n’a pas accès au micro. Autorisez-le dans Réglages Système › Confidentialité et sécurité › Micro, puis réessayez.",
-        "authFailed": "Authentification refusée : votre empreinte vocale actuelle est conservée.",
+        "authFailed": "Authentification refusée : votre empreinte vocale actuelle est conservée.",
         "busy": "Un enregistrement est déjà en cours.",
         "noSession": "Aucun enregistrement en cours.",
         "interrupted": "L’enregistrement s’est interrompu. Recommencez.",
@@ -625,26 +613,22 @@
         "thinMargin": "Votre voix se distingue trop peu d’autres voix. Recommencez dans un endroit calme, d’un ton naturel.",
         "audio": "Le son du micro n’a pas pu être lu. Recommencez."
       },
-      "wakeHeardTake": "Entendu : {n} sur {total}.",
+      "wakeHeardTake": "Entendu : {n} sur {total}.",
       "wakeMissed": "Pas entendu, réessayez.",
       "itsYou": "C’est votre voix.",
       "preparing": "Préparation de la voix… {pct} %",
       "notDownloaded": "La voix n’est pas encore téléchargée."
     },
     "settings": {
-      "title": "Voix",
       "voice": "Voix d’Ifa",
       "defaultVoice": "Voix par défaut",
       "test": "Tester",
       "testPhrase": "Bonjour, je suis Ifa.",
       "shortcut": "Raccourci pousser-pour-parler",
-      "shortcutSave": "Enregistrer",
-      "shortcutInvalid": "Raccourci invalide",
       "enroll": "Enregistrer ma voix",
       "reenroll": "Réenregistrer ma voix",
       "retryMic": "Réessayer le micro",
       "openMicSettings": "Ouvrir les réglages du micro",
-      "modelsMissing": "Les modèles vocaux manquent. Depuis le dossier du projet, lancez :",
       "status": {
         "idle": "Ifa écoute son nom",
         "listening": "Ifa écoute",
@@ -654,7 +638,7 @@
         "disabled": "Voix désactivée"
       },
       "engineUnavailable": "Le moteur vocal n’a pas pu démarrer (bibliothèque ONNX Runtime ou modèle illisible). Réinstallez l’application si le problème persiste.",
-      "wakeModelRefused": "Le modèle du mot d’éveil a été refusé (fichier modifié ou incomplet) : Ifa reconnaît son nom par transcription, plus lentement. Retéléchargez les modèles vocaux pour le rétablir.",
+      "wakeModelRefused": "Le modèle du mot d’éveil a été refusé (fichier modifié ou incomplet) : Ifa reconnaît son nom par transcription, plus lentement. Retéléchargez les modèles vocaux pour le rétablir.",
       "profileUnreadable": "Votre empreinte vocale n’a pas pu être lue dans le trousseau. Autorisez l’accès puis réessayez.",
       "retryProfile": "Réessayer",
       "pack": {
@@ -665,14 +649,13 @@
         "retry": "Réessayer",
         "cancel": "Interrompre",
         "progress": "Préparation de la voix… {pct} %",
-        "diskFull": "Espace disque insuffisant : libérez {size} puis réessayez.",
-        "failed": "Le téléchargement a échoué : {reason}.",
+        "diskFull": "Espace disque insuffisant : libérez {size} puis réessayez.",
+        "failed": "Le téléchargement a échoué : {reason}.",
         "unavailable": "État des composants vocaux indisponible pour le moment."
       }
     },
-    "greeting": "Bonjour, qu'est-ce qu'on fait de beau aujourd'hui ?",
     "impostorPhrases": [
-      "Ifa, quelle heure est-il ?",
+      "Ifa, quelle heure est-il ?",
       "Ifa, ouvre mes documents et lis-moi le dernier message."
     ],
     "windows": {
@@ -697,7 +680,7 @@
       "done": "C’est fait",
       "later": "Plus tard",
       "remove": "Supprimer",
-      "removeTask": "Supprimer : {title}",
+      "removeTask": "Supprimer : {title}",
       "newReminder": "Nouveau rappel",
       "newReminderAt": "Heure du rappel",
       "add": "Ajouter",
@@ -710,7 +693,7 @@
       "recapAt": "Préparé à {time}",
       "mute": "Ne plus m’en parler",
       "muteSender": "De {sender}",
-      "muteCategory": "De toute la catégorie « {category} »",
+      "muteCategory": "De toute la catégorie « {category} »",
       "muteSource": "De toute la source {source}",
       "muteDone": "Compris, je n’en parlerai plus.",
       "cancel": "Annuler",
@@ -722,7 +705,7 @@
       },
       "automations": {
         "title": "Automatisations",
-        "empty": "Aucune automatisation. Dites par exemple « tous les jours à 18 h, lis mes mails et fais-moi un résumé ».",
+        "empty": "Aucune automatisation. Dites par exemple « tous les jours à 18 h, lis mes mails et fais-moi un résumé ».",
         "and": " et ",
         "daily": "tous les jours à {times}",
         "everyNDays": "tous les {n} jours à {times}",
@@ -747,7 +730,7 @@
           "active": "Active",
           "paused": "En pause"
         },
-        "last": "Dernier passage : {status} à {time}",
+        "last": "Dernier passage : {status} à {time}",
         "status": {
           "done": "faite",
           "waiting_owner": "attend votre accord",
@@ -760,7 +743,7 @@
         "resume": "Reprendre",
         "runNow": "Lancer maintenant",
         "delete": "Supprimer",
-        "confirmDelete": "Supprimer cette automatisation ?",
+        "confirmDelete": "Supprimer cette automatisation ?",
         "confirmDeleteYes": "Oui, supprimer"
       }
     },
@@ -773,16 +756,15 @@
     },
     "dnd": {
       "label": "Ne pas déranger",
-      "off": "Désactivé",
       "hour": "1 heure",
       "tomorrow": "Jusqu’à demain",
       "disable": "Désactiver",
       "until": "Ne pas déranger jusqu’à {time}",
       "auto": {
-        "camera": "Silence : caméra active",
-        "fullscreen": "Silence : plein écran",
-        "recording": "Silence : enregistrement en cours",
-        "mic": "Silence : micro utilisé"
+        "camera": "Silence : caméra active",
+        "fullscreen": "Silence : plein écran",
+        "recording": "Silence : enregistrement en cours",
+        "mic": "Silence : micro utilisé"
       }
     },
     "alert": {
@@ -790,7 +772,7 @@
       "type": {
         "prealert": "Bientôt",
         "reminder": "Rappel",
-        "followup": "C’est fait ?",
+        "followup": "C’est fait ?",
         "notice": "Notification",
         "recap": "Récapitulatif",
         "greeting": "Ifa",
@@ -832,15 +814,15 @@
   },
   "memory": {
     "pressure": {
-      "disk": "Le disque est presque plein : il reste {free} de libre.",
-      "database": "La mémoire d’Ifa dépasse la taille prévue : {db} sur {max}.",
-      "critical": "Libère de la place pour qu’Ifa continue à apprendre.",
+      "disk": "Le disque est presque plein : il reste {free} de libre.",
+      "database": "La mémoire d’Ifa dépasse la taille prévue : {db} sur {max}.",
+      "critical": "Libérez de la place pour qu’Ifa continue à apprendre.",
       "condensing": "Ifa raccourcit ses plus vieux souvenirs, sans toucher à l’essentiel.",
-      "stalled": "Ifa ne peut plus libérer de place : il ne garde plus le détail des conversations, seulement l’essentiel. Libère de la place.",
-      "relieved": "Il y a de nouveau assez de place : la mémoire reprend normalement."
+      "stalled": "Ifa ne peut plus libérer de place : il ne garde plus le détail des conversations, seulement l’essentiel. Libérez de la place.",
+      "relieved": "Il y a de nouveau assez de place : la mémoire reprend normalement."
     },
     "legba": {
-      "intro": "Tout ce que Legba a autorisé, demandé ou bloqué, dans l’ordre. Seulement les faits : jamais le contenu de vos demandes.",
+      "intro": "Tout ce que Legba a autorisé, demandé ou bloqué, dans l’ordre. Seulement les faits : jamais le contenu de vos demandes.",
       "filters": {
         "all": "Tout",
         "approved": "Confirmé",
@@ -945,9 +927,8 @@
         "l’activité d’{n} jour",
         "l’activité de {n} jours"
       ],
-      "title": "Supprimer définitivement ?",
-      "delete": "Supprimer définitivement",
-      "cancel": "Annuler"
+      "title": "Supprimer définitivement ?",
+      "delete": "Supprimer définitivement"
     },
     "tabs": {
       "journal": "Journal",
@@ -961,7 +942,7 @@
     "searchEmpty": "Aucun souvenir ne correspond.",
     "export": "Exporter…",
     "exportActivity": "Inclure l’activité",
-    "exported": "Mémoire exportée : {episodes} souvenirs, {facts} faits, {entities} personnes et sujets, {summaries} résumés, {activity} sessions d’activité.",
+    "exported": "Mémoire exportée : {episodes} souvenirs, {facts} faits, {entities} personnes et sujets, {summaries} résumés, {activity} sessions d’activité.",
     "exportFailed": "L’export n’a pas abouti.",
     "graph": "Voir en 3D",
     "localOnly": "reste sur cet ordinateur",
@@ -986,9 +967,9 @@
     "statement": "Énoncé",
     "validFrom": "Depuis le",
     "validTo": "Jusqu’au",
-    "aliases": "Aussi appelé : {aliases}",
+    "aliases": "Aussi appelé : {aliases}",
     "merge": {
-      "title": "Est-ce la même personne ?",
+      "title": "Est-ce la même personne ?",
       "merge": "Fusionner",
       "reject": "Ce n’est pas la même personne"
     },
@@ -1040,8 +1021,8 @@
       ],
       "keepFull": "Garder le texte complet des anciens souvenirs",
       "compactAfter": "Alléger les souvenirs de plus de … jours",
-      "size": "Taille de la mémoire : {size}",
-      "growth": "Croissance : {d30} sur 30 jours, {d90} sur 90 jours",
+      "size": "Taille de la mémoire : {size}",
+      "growth": "Croissance : {d30} sur 30 jours, {d90} sur 90 jours",
       "growthUnknown": "inconnue",
       "autoRecall": "Rappel automatique",
       "autoRecallHint": "Ifa se souvient tout seul de ce qui compte pour votre demande",
@@ -1052,8 +1033,8 @@
       "neverTitle": "Jamais suivies",
       "neverHint": "Une application par ligne (identifiant, par exemple com.exemple.app).",
       "neverTitles": "Fenêtres jamais suivies (un mot du titre par ligne)",
-      "floor": "Toujours exclues (gestionnaires de mots de passe, navigation privée) :",
-      "filterUnavailable": "Liste illisible : par sécurité, rien n’est suivi.",
+      "floor": "Toujours exclues (gestionnaires de mots de passe, navigation privée) :",
+      "filterUnavailable": "Liste illisible : par sécurité, rien n’est suivi.",
       "lock": "Verrouiller la vue mémoire",
       "lockHint": "Touch ID ou votre mot de passe avant d’afficher votre mémoire.",
       "pressureTitle": "Espace disque",
@@ -1090,7 +1071,7 @@
     "welcome": {
       "title": "Bonjour, je suis Ifa.",
       "body": "Je vis sur votre Mac. Je vous écoute quand vous m’appelez, et j’agis quand vous me le demandez.",
-      "nameLabel": "Comment voulez-vous que je vous appelle ?",
+      "nameLabel": "Comment voulez-vous que je vous appelle ?",
       "namePlaceholder": "Votre prénom (facultatif)",
       "nameInvalid": "Écrivez un prénom en lettres, de 40 caractères au plus.",
       "orbLabel": "Ifa"
@@ -1099,7 +1080,7 @@
       "title": "Ce qui reste chez vous",
       "lines": [
         "Vos souvenirs, votre voix et vos réglages restent sur ce Mac, chiffrés.",
-        "Seules les demandes envoyées au modèle en ligne que vous choisissez quittent l’ordinateur. Un témoin « en ligne » vous le signale.",
+        "Seules les demandes envoyées au modèle en ligne que vous choisissez quittent l’ordinateur. Un témoin « en ligne » vous le signale.",
         "Je n’envoie, ne publie, ne supprime et ne paie rien sans votre accord.",
         "Aucune télémétrie."
       ],
@@ -1140,17 +1121,16 @@
       "include": "Télécharger {name}",
       "required": "Nécessaire",
       "voicePack": "Voix d’Ifa",
-      "voicePackHint": "Écoute, reconnaissance de votre voix, transcription",
       "voicePackLicense": "MIT et Apache 2.0",
       "licenseUnknown": "Licence non indiquée",
       "unavailable": "Ifa démarre encore. Cette étape s’affichera dans un instant.",
-      "notEnoughSpace": "Pas assez d’espace libre : libérez {size} ou décochez un téléchargement.",
-      "failed": "Échec : {reason}.",
+      "notEnoughSpace": "Pas assez d’espace libre : libérez {size} ou décochez un téléchargement.",
+      "failed": "Échec : {reason}.",
       "retry": "Réessayer"
     },
     "voice": {
       "title": "Votre voix",
-      "body": "Je n’obéis qu’à votre voix. Lisez le texte à voix haute, puis dites « Ifa » cinq fois.",
+      "body": "Je n’obéis qu’à votre voix. Lisez le texte à voix haute, puis dites « Ifa » cinq fois.",
       "download": "Télécharger la voix ({size})",
       "statusFailed": "Je ne trouve pas l’état de la voix pour le moment."
     },
@@ -1168,25 +1148,24 @@
         "accessibility": "Pour cliquer et taper à votre place quand vous me le demandez.",
         "screenRecording": "Pour voir l’écran au moment d’agir, jamais en continu."
       },
-      "relaunch": "macOS peut demander de relancer Ifa : l’assistant reprendra ici.",
-      "micFirst": "Le micro sera demandé quand vous enregistrerez votre voix.",
-      "toVoice": "Enregistrer ma voix"
+      "relaunch": "macOS peut demander de relancer Ifa : l’assistant reprendra ici.",
+      "micFirst": "Le micro sera demandé quand vous enregistrerez votre voix."
     },
     "wake": {
       "title": "Essayons",
-      "body": "Dites « Ifa », marquez une courte pause, puis demandez : « Quelle heure est-il ? »",
+      "body": "Dites « Ifa », marquez une courte pause, puis demandez : « Quelle heure est-il ? »",
       "orType": "Ou appuyez sur {shortcut} pour m’écrire.",
       "heard": "Je vous ai entendu.",
       "rejected": "Ce n’était pas reconnu comme votre voix. Réessayez plus près du micro.",
       "timeout": "Je n’ai rien entendu. Réessayez, ou passez à la suite.",
       "retry": "Réessayer",
       "listening": "Je vous écoute…",
-      "disabled": "Je ne peux pas encore vous entendre : {reason}.",
+      "disabled": "Je ne peux pas encore vous entendre : {reason}.",
       "backToVoice": "Revenir à la voix"
     },
     "done": {
       "title": "C’est prêt",
-      "body": "Je suis là, dans le coin de votre écran. Appelez-moi « Ifa », ou appuyez sur {shortcut} pour m’écrire.",
+      "body": "Je suis là, dans le coin de votre écran. Appelez-moi « Ifa », ou appuyez sur {shortcut} pour m’écrire.",
       "summary": "Récapitulatif",
       "firstName": "Prénom",
       "noFirstName": "Non indiqué",
@@ -1244,10 +1223,10 @@
     },
     "mergeWith": "Fusionner avec {name}",
     "notSame": "Ce n’est pas la même personne",
-    "mergeAsk": "Est-ce la même personne que {name} ?",
-    "stage": "Votre mémoire dans le temps. Flèches : avancer et zoomer. F6 : passer aux commandes.",
+    "mergeAsk": "Est-ce la même personne que {name} ?",
+    "stage": "Votre mémoire dans le temps. Flèches : avancer et zoomer. F6 : passer aux commandes.",
     "hud": "Commandes de la vue",
-    "search": "Rechercher, ou « il y a deux jours »",
+    "search": "Rechercher, ou « il y a deux jours »",
     "searchLabel": "Rechercher dans votre mémoire",
     "searchEmpty": "Aucun souvenir ne correspond.",
     "types": {

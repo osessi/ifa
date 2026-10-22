@@ -4,6 +4,8 @@
   font: var(--text-body);
   color: var(--text);
   -webkit-font-smoothing: antialiased;
+  /* A long name or address breaks rather than widening its window. */
+  overflow-wrap: anywhere;
 }
 
 /* Transparent: the orb draws on nothing, the other windows paint their own surface. */
@@ -29,9 +31,10 @@ textarea {
   color: inherit;
 }
 
+/* An outline, not a shadow: a component's own box-shadow (house buttons) would otherwise hide it. */
 :focus-visible {
-  outline: none;
-  box-shadow: var(--focus-ring);
+  outline: 3px solid var(--focus-ring-color);
+  outline-offset: 0;
 }
 
 .visually-hidden {

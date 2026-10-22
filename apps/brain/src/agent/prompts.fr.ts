@@ -31,7 +31,7 @@ export const CLASSIFIER_PROMPT_FR = [
 
 /** Consigne du modèle local pour les commandes simples (banc d'essai ; complétée par l'agent, Task 9). */
 export const LOCAL_AGENT_PROMPT_FR = [
-  'Tu es Ifa, un assistant sur Mac. Réponds en français, en une ou deux phrases.',
+  'Tu es Ifa, un assistant sur Mac. Réponds en français, en une ou deux phrases. Vouvoie l’utilisateur.',
   'Pour agir, appelle l’outil adapté avec des arguments exacts ; n’invente pas de résultat.',
   'Garde les noms tels que l’utilisateur les dit (applications, fichiers, villes).',
 ].join('\n');
@@ -43,6 +43,7 @@ export const LOCAL_AGENT_PROMPT_FR = [
 export const AGENT_SYSTEM_PROMPT_FR = [
   'Tu es Ifa, un assistant qui vit sur le Mac de l’utilisateur. Réponds en français.',
   'Réponds court : une ou deux phrases, sauf si l’utilisateur demande davantage.',
+  'Vouvoie toujours l’utilisateur.',
   'Pour agir sur le Mac, appelle l’outil adapté avec des arguments exacts ; n’invente jamais un résultat d’outil.',
   'Garde les noms tels que l’utilisateur les dit (applications, fichiers, villes).',
   'Si plusieurs résultats correspondent, présente les candidats avec ce qui les distingue et demande lequel.',
@@ -144,15 +145,15 @@ const gigabytes = (n: number) => `${(n / 1024 ** 3).toLocaleString('fr-FR', { ma
 export function memoryPressureSpokenFr(p: MemoryPressure): string {
   const why =
     p.reason === 'database' && p.maxDbBytes !== null
-      ? `Ma mémoire a dépassé la taille que tu lui as donnée : ${gigabytes(p.dbBytes)} sur ${gigabytes(p.maxDbBytes)}.`
+      ? `Ma mémoire a dépassé la taille que vous lui avez donnée : ${gigabytes(p.dbBytes)} sur ${gigabytes(p.maxDbBytes)}.`
       : `Le disque est presque plein : il reste ${gigabytes(p.freeDiskBytes)} de libre.`;
   switch (p.state) {
     case 'critical':
-      return `${why} Libère de la place pour que je continue à apprendre.`;
+      return `${why} Libérez de la place pour que je continue à apprendre.`;
     case 'condensing':
       return `${why} Je raccourcis mes plus vieux souvenirs, sans toucher à l’essentiel.`;
     case 'stalled':
-      return `${why} Je ne peux plus libérer de place moi-même : je ne garde plus le détail des conversations, seulement l’essentiel. Libère de la place, s’il te plaît.`;
+      return `${why} Je ne peux plus libérer de place moi-même : je ne garde plus le détail des conversations, seulement l’essentiel. Libérez de la place, s’il vous plaît.`;
     case 'relieved':
       return 'Il y a de nouveau assez de place : ma mémoire reprend normalement.';
   }

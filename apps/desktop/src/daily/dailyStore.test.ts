@@ -189,7 +189,7 @@ describe('automations', () => {
     const paused = automationRow(
       auto({ state: 'paused', lastRun: { at: new Date(2026, 9, 21, 18, 2).getTime(), status: 'waiting_owner' }, sends: { app: 'WhatsApp', recipient: 'Maman' } }),
     );
-    expect(paused).toMatchObject({ state: 'En pause', last: 'Dernier passage : attend votre accord à 18:02', sends: 'Envoie à Maman sur WhatsApp', actions: ['resume', 'run_now', 'delete'] });
+    expect(paused).toMatchObject({ state: 'En pause', last: 'Dernier passage\u202f: attend votre accord à 18:02', sends: 'Envoie à Maman sur WhatsApp', actions: ['resume', 'run_now', 'delete'] });
   });
 
   it('schedule_in_words', () => {

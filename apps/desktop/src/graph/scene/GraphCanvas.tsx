@@ -9,6 +9,7 @@ import type { Focus, NavAction, NavContext, NavState } from '../nav';
 import { FrameWindow, adapt, chooseTier, initialQuality, type Quality, type Tier } from '../quality';
 import { ageOf, arcOf, dayKeyOf, msUntilNextMidnight, spiralPoint } from '../spiral';
 import { EMPTY_TYPE, EMPTY_EDGE, type GraphStore, type StoreNode } from '../store';
+import { useA11y } from '../../theme/theme';
 import { THEME, isSummaryType } from '../theme';
 import { Arm } from './Arm';
 import { CameraRig } from './CameraRig';
@@ -102,20 +103,6 @@ export interface GraphCanvasProps {
   cpuArch?: string | null;
 }
 
-const REDUCED = '(prefers-reduced-motion: reduce)';
-
-/** The system's « Réduire les animations », followed live. */
-function useReducedMotion(): boolean {
-  const [reduced, setReduced] = useState(() => globalThis.matchMedia?.(REDUCED).matches ?? false);
-  useEffect(() => {
-    const mq = globalThis.matchMedia?.(REDUCED);
-    if (!mq) return;
-    const on = () => setReduced(mq.matches);
-    mq.addEventListener('change', on);
-    return () => mq.removeEventListener('change', on);
-  }, []);
-  return reduced;
-}
 const top = (nav: NavState): Focus => nav.stack[nav.stack.length - 1]!;
 const DATE = /^\d{4}-\d{2}-\d{2}$/;
 const ease = (x: number) => 1 - (1 - x) ** 3;
@@ -200,7 +187,8 @@ function SceneRoot(p: GraphCanvasProps & { shared: SceneShared; quality: Quality
   const invalidate = useThree((t) => t.invalidate);
   const camera = useThree((t) => t.camera);
   const size = useThree((t) => t.size);
-  const reduced = useReducedMotion();
+  // macOS « Réduire les animations » (the core's read) or the web media query, followed live.
+  const reduced = useA11y().reduceMotion;
   const focus = top(nav);
   const focusId = focus.level === 'overview' ? null : focus.id;
   const focusSlot = focusId === null ? undefined : store.slotOf(focusId);

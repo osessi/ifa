@@ -20,13 +20,21 @@ interface RowProps {
   children?: ReactNode;
 }
 
+/**
+ * One setting: a group named by its label and described by its hint, so VoiceOver reads both on entering it; a
+ * hint that changes (an error replacing it) is announced.
+ */
 export function SettingRow({ id, label, hint, control, children }: RowProps) {
   return (
-    <div className="ui-row" id={id}>
+    <div className="ui-row" id={id} role="group" aria-labelledby={`${id}-label`} aria-describedby={hint ? `${id}-hint` : undefined}>
       <div className="ui-row-main">
         <div className="ui-row-text">
           <span id={`${id}-label`}>{label}</span>
-          {hint && <span className="ui-hint">{hint}</span>}
+          {hint && (
+            <span id={`${id}-hint`} className="ui-hint" aria-live="polite">
+              {hint}
+            </span>
+          )}
         </div>
         <div className="ui-row-control">{control}</div>
       </div>

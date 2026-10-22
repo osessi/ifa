@@ -44,6 +44,6 @@ describe('daily panel', () => {
     expect(container.querySelector('img')).toBeNull();
     expect(container.textContent).not.toMatch(/[‮​]/);
     // The task's remove button names the cleaned title (fr.json template).
-    expect(screen.getByRole('button', { name: `Supprimer : ${SHOWN}` })).toBeTruthy();
+    expect(screen.getByRole('button', { name: `Supprimer\u202f: ${SHOWN}` })).toBeTruthy();
   });
 });

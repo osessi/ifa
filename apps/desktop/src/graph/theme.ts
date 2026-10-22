@@ -59,7 +59,8 @@ export const HUD_VARS = {
   '--scrim': 'rgba(3, 4, 8, 0.55)',
   '--shadow-1': '0 0.5px 1px rgba(0, 0, 0, 0.4)',
   '--shadow-2': '0 18px 50px rgba(0, 0, 0, 0.45)',
-  '--focus-ring': '0 0 0 2px rgba(243, 195, 107, 0.7)',
+  '--focus-ring-color': 'rgba(243, 195, 107, 0.7)',
+  '--focus-ring': '0 0 0 2px var(--focus-ring-color)',
   /** HUD-only: the inspector's panel (opaque enough without any backdrop blur), the floating chrome. */
   '--graph-panel': 'rgba(18, 20, 28, 0.94)',
   '--graph-chrome': 'rgba(12, 14, 20, 0.72)',

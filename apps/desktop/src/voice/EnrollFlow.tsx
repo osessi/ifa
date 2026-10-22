@@ -38,7 +38,7 @@ export function WakeRing({ step, joined = false, reduced }: { step: WakeStep; jo
 
   const part = C / step.total;
   const len = part - GAP;
-  const label = t.wakeRingLabel.replace('{n}', String(step.heard)).replace('{total}', String(step.total));
+  const label = fmt(t.wakeRingLabel, { n: step.heard, total: step.total });
   return (
     <div ref={ring} className="wake-ring" role="img" aria-label={joined ? t.itsYou : label}>
       <svg viewBox="0 0 132 132" width="132" height="132" aria-hidden="true">

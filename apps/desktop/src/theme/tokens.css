@@ -32,7 +32,9 @@
   /* Translucent surfaces over the native window effects (ask, bubble, settings). */
   --glass: rgba(255, 255, 255, 0.72);
   --glass-field: rgba(255, 255, 255, 0.9);
-  --focus-ring: 0 0 0 3px color-mix(in srgb, var(--accent) 35%, transparent);
+  /* The keyboard focus ring: an outline, so no component shadow can hide it (base.css). */
+  --focus-ring-color: color-mix(in srgb, var(--accent) 50%, transparent);
+  --focus-ring: 0 0 0 3px var(--focus-ring-color);
 
   /* Type */
   --font-ui: -apple-system, BlinkMacSystemFont, "Segoe UI Variable Text", "Segoe UI", system-ui, sans-serif;
@@ -140,18 +142,21 @@
 :root[data-contrast="more"] {
   --text-2: #48484A;
   --line: rgba(0, 0, 0, 0.20);
+  --focus-ring-color: var(--accent-fg);
 }
 
 @media (prefers-color-scheme: dark) {
   :root[data-contrast="more"]:not([data-theme="light"]) {
     --text-2: #C7C7CC;
     --line: rgba(255, 255, 255, 0.24);
+    --focus-ring-color: var(--accent-fg);
   }
 }
 
 :root[data-theme="dark"][data-contrast="more"] {
   --text-2: #C7C7CC;
   --line: rgba(255, 255, 255, 0.24);
+  --focus-ring-color: var(--accent-fg);
 }
 
 /* Accent options (setting `ui.accent`); indigo ink is the default above. Brass needs dark text

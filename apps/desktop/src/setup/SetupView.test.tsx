@@ -5,6 +5,8 @@ import fr from '../i18n/fr.json';
 import { fmt, formatBytes } from '../i18n/format';
 
 const t = fr.setup;
+// Text as Testing Library matches it: whitespace collapsed (U+202F before « : » included).
+const shown = (s: string) => s.replace(/\s+/g, ' ');
 
 // Generous timeouts: the suite runs beside others on a busy machine.
 configure({ asyncUtilTimeout: 4000 });
@@ -218,13 +220,13 @@ describe('setup assistant — welcome, privacy, models', () => {
         payload: { id: 'qwen-small', state: 'error', receivedBytes: 0, totalBytes: 1, error: 'hash_mismatch' },
       }),
     );
-    screen.getByText(fmt(t.models.failed, { reason: errorText.hash_mismatch }));
+    screen.getByText(shown(fmt(t.models.failed, { reason: errorText.hash_mismatch })));
     // The retry is refused for lack of space: the new reason replaces the old one.
     answers.models_local_download = () => {
       throw 'download: disk_full';
     };
     fireEvent.click(screen.getByRole('button', { name: t.models.retry }));
-    await screen.findByText(fmt(t.models.failed, { reason: errorText.disk_full }));
+    await screen.findByText(shown(fmt(t.models.failed, { reason: errorText.disk_full })));
     expect(calls.filter((c) => c.cmd === 'models_local_download')).toHaveLength(1);
     screen.getByRole('button', { name: t.models.retry });
   });
@@ -236,7 +238,7 @@ describe('setup assistant — welcome, privacy, models', () => {
     await screen.findByText(/Qwen small/);
     // 2 GB model + 1.1 GB voice pack + the pack's 1 GiB margin, against 2 GB free.
     const short = 2e9 + 1.1e9 + 1024 ** 3 - 2e9;
-    screen.getByText(fmt(t.models.notEnoughSpace, { size: formatBytes(short) }));
+    screen.getByText(shown(fmt(t.models.notEnoughSpace, { size: formatBytes(short) })));
     // Unticking the voice pack makes it fit.
     fireEvent.click(screen.getByRole('checkbox', { name: new RegExp(t.models.voicePack) }));
     await waitFor(() => expect(screen.queryByText(/Pas assez/)).toBeNull());
@@ -293,7 +295,7 @@ describe('setup assistant — voice', () => {
     fireEvent.click(screen.getByRole('button', { name: fr.setup.retry }));
     fireEvent.click(await screen.findByRole('button', { name: /Télécharger la voix/ }));
     // A refused download says why and offers « Réessayer ».
-    await screen.findByText(fmt(fr.voice.settings.pack.failed, { reason: errorText.disk_full }));
+    await screen.findByText(shown(fmt(fr.voice.settings.pack.failed, { reason: errorText.disk_full })));
     screen.getByRole('button', { name: fr.voice.settings.pack.retry });
     expect(cmds().filter((c) => c === 'voice_pack_download')).toHaveLength(1);
   });
@@ -351,7 +353,7 @@ describe('setup assistant — permissions, wake test, done', () => {
     answers.screen_permissions = { screenRecording: 'denied', accessibility: 'granted' };
     await openAt('permissions');
     screen.getByText(t.permissions.names.screenRecording);
-    screen.getByText(t.permissions.relaunch);
+    screen.getByText(shown(t.permissions.relaunch));
   });
 
   it('wake_success_on_verified_utterance', async () => {
@@ -398,7 +400,7 @@ describe('setup assistant — permissions, wake test, done', () => {
     enrolled();
     answers.voice_status = { enrolled: true, mic: 'authorized', state: 'disabled', reason: 'micUnavailable', enrolling: false };
     await openAt('wake');
-    await screen.findByText(fmt(t.wake.disabled, { reason: fr.voice.disabled.micUnavailable }));
+    await screen.findByText(shown(fmt(t.wake.disabled, { reason: fr.voice.disabled.micUnavailable })));
     expect(screen.queryByText(t.wake.listening)).toBeNull();
     fireEvent.click(screen.getByRole('button', { name: fr.voice.settings.openMicSettings }));
     await waitFor(() => expect(cmds()).toContain('voice_open_mic_settings'));

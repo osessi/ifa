@@ -262,7 +262,7 @@ describe('GraphView', () => {
     await screen.findByText('Awa rappelle demain pour le devis.');
     const ages = scene().dataset.age;
     fireEvent.click(screen.getByRole('button', { name: 'Supprimer…' }));
-    const dialog = await screen.findByRole('alertdialog', { name: 'Supprimer définitivement ?' });
+    const dialog = await screen.findByRole('alertdialog', { name: 'Supprimer définitivement\u202f?' });
     expect(document.activeElement).toBe(screen.getByRole('button', { name: 'Annuler' }));
     // The graph's shortcuts sleep while the dialog is open; Enter never confirms.
     fireEvent.keyDown(window, { key: 'ArrowRight' });

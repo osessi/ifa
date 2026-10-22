@@ -167,10 +167,10 @@ function PinButton({ kind, id, pinned, ctx }: { kind: MemoryItemKind; id: string
   );
 }
 
-function DeleteButton({ onClick }: { onClick: () => void }) {
+function DeleteButton({ onClick, label = t.delete }: { onClick: () => void; label?: string }) {
   return (
     <Button variant="destructive" size="small" onClick={onClick}>
-      {t.delete}
+      {label}
     </Button>
   );
 }
@@ -421,6 +421,7 @@ function Activity({ ctx }: { ctx: Ctx }) {
             <span className="hint">{fmt(t.activity.total, { time: formatMinutes(d.totalMinutes) })}</span>
             <span className="grow" />
             <DeleteButton
+              label={t.activity.deleteDay}
               onClick={() => ctx.ask({ activityDays: 1 }, () => forget([{ kind: 'activity', from: d.from, to: d.to }]).then(() => undefined))}
             />
           </div>
@@ -643,7 +644,7 @@ export function MemoryView() {
           <>
             <nav className="mem-tabs" role="tablist" aria-label={t.window}>
               {TABS.map((x) => (
-                <button key={x} type="button" role="tab" id={`mtab-${x}`} aria-selected={tab === x} aria-controls={`mpanel-${x}`} onClick={() => setTab(x)}>
+                <button key={x} type="button" role="tab" id={`mtab-${x}`} aria-selected={tab === x} aria-controls={tab === x ? `mpanel-${x}` : undefined} onClick={() => setTab(x)}>
                   {t.tabs[x]}
                 </button>
               ))}

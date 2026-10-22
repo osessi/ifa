@@ -57,10 +57,8 @@ export function validityLabel(f: Pick<FactRecord, 'validFrom' | 'validTo'>, time
   return '';
 }
 
-export function confidenceLabel(c: number): 'sûr' | 'probable' | 'incertain' {
-  if (c >= 0.8) return 'sûr';
-  if (c >= 0.5) return 'probable';
-  return 'incertain';
+export function confidenceLabel(c: number): string {
+  return c >= 0.8 ? t.confidence.sure : c >= 0.5 ? t.confidence.probable : t.confidence.uncertain;
 }
 
 export interface FactForm {
@@ -97,7 +95,7 @@ export function forgetConfirmText(counts: ForgetCounts): string {
       return fmt(c[k][n > 1 ? 1 : 0]!, { n });
     });
   const list = parts.length > 1 ? `${parts.slice(0, -1).join(', ')} ${c.and} ${parts.at(-1)}` : (parts[0] ?? '');
-  return `${c.prefix}${list ? ` ${list}` : ''} ? ${c.suffix}`;
+  return `${c.prefix}${list ? ` ${list}` : ''}\u202f? ${c.suffix}`;
 }
 
 // Bidi overrides/isolates and marks, zero-width and other invisible characters (soft hyphen, Hangul fillers,

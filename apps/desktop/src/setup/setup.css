@@ -82,7 +82,7 @@
 }
 
 .setup-title:focus {
-  box-shadow: none;
+  outline: none;
 }
 
 .setup-lead {

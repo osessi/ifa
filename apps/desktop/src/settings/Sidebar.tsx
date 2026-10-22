@@ -28,8 +28,8 @@ export function Sidebar({ section, onSelect }: { section: SectionId; onSelect: (
   return (
     <div role="tablist" aria-orientation="vertical" aria-label={fr.settings.nav.label} className="settings-nav" onKeyDown={onKeyDown}>
       {GROUPS.map((g) => (
-        <div key={g} className="settings-nav-group">
-          <div className="settings-nav-heading" aria-hidden="true">
+        <div key={g} className="settings-nav-group" role="group" aria-labelledby={`settings-group-${g}`}>
+          <div className="settings-nav-heading" id={`settings-group-${g}`}>
             {fr.settings.nav.groups[g]}
           </div>
           {SECTIONS.filter((s) => s.group === g).map((s) => (

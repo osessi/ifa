@@ -106,6 +106,7 @@ function FirstName() {
           autoComplete="off"
           spellCheck={false}
           aria-labelledby="general.first_name-label"
+          aria-describedby="general.first_name-hint"
           aria-invalid={bad}
           onChange={(e) => setText(e.target.value)}
           onBlur={commit}

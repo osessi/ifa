@@ -103,7 +103,8 @@ describe('settings shell', () => {
     expect(screen.getByRole('tab', { name: 'Général' }).getAttribute('aria-selected')).toBe('true');
     fireEvent.keyDown(screen.getByRole('tab', { name: 'Général' }), { key: 'End' });
     expect(screen.getByRole('tab', { name: 'À propos' }).getAttribute('aria-selected')).toBe('true');
-    expect(screen.getByRole('tabpanel').getAttribute('aria-labelledby')).toBe(screen.getByRole('tab', { name: 'À propos' }).id);
+    // The panel is named by the section title, which stays while the search replaces the tabs.
+    expect(screen.getByRole('tabpanel', { name: 'À propos' })).toBeTruthy();
   });
 
   it('search shows results as a listbox and choosing one opens its section', async () => {

@@ -25,6 +25,8 @@ function ShortcutRow({ id, label, hint, settingKey, fallback, command }: { id: s
   }, [settingKey]);
   const onKeyDown = async (e: KeyboardEvent<HTMLButtonElement>) => {
     if (!recording) return;
+    // Tab still moves the focus (and ends the recording on blur): it is never taken as a shortcut.
+    if (e.key === 'Tab') return;
     e.preventDefault();
     if (e.key === 'Escape') return setRecording(false);
     if (MODIFIERS.includes(e.key)) return;
@@ -50,7 +52,7 @@ function ShortcutRow({ id, label, hint, settingKey, fallback, command }: { id: s
           <Button
             variant="secondary"
             aria-pressed={recording}
-            aria-describedby={`${id}-label`}
+            aria-describedby={hint || error ? `${id}-label ${id}-hint` : `${id}-label`}
             onClick={() => {
               setError(false);
               setRecording((r) => !r);

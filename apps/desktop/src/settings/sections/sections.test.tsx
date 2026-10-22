@@ -184,7 +184,7 @@ describe('settings content II', () => {
     expect(await within(apps).findByText('Notes')).toBeTruthy();
     expect(document.getElementById('privacy.denied_app_1')).toBeTruthy();
     fireEvent.click(within(apps).getAllByRole('button', { name: 'Retirer' })[0]!);
-    const dialog = screen.getByRole('alertdialog', { name: 'Retirer com.exemple.banque ?' });
+    const dialog = screen.getByRole('alertdialog', { name: 'Retirer com.exemple.banque\u202f?' });
     expect(document.activeElement).toBe(within(dialog).getByRole('button', { name: 'Annuler' }));
     expect(fireEvent.keyDown(within(dialog).getByRole('button', { name: 'Retirer' }), { key: 'Enter' })).toBe(false);
     expect(sent('denied_apps_set')).toEqual([]);

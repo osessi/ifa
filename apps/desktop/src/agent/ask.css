@@ -51,10 +51,6 @@
   outline: none;
 }
 
-.ask-input:focus-visible {
-  box-shadow: none;
-}
-
 .ask-input::placeholder {
   color: var(--text-3);
 }
