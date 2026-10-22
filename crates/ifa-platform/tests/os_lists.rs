@@ -257,3 +257,120 @@ fn macos_folder_rules_unchanged() {
         Ok(FolderClass::Free)
     );
 }
+
+#[cfg(unix)]
+#[test]
+fn user_dir_at_or_above_home_never_guards_it() {
+    use ifa_platform::FolderRefusal;
+    let dir = tempfile::tempdir().unwrap();
+    let real = dir.path().canonicalize().unwrap().join("var/home/me");
+    for s in [".ssh", ".config", "Documents", "Projets"] {
+        std::fs::create_dir_all(real.join(s)).unwrap();
+    }
+    // A symlinked home (`/home -> /var/home`), as on Fedora Silverblue.
+    let home = dir.path().canonicalize().unwrap().join("home");
+    std::os::unix::fs::symlink(real.parent().unwrap(), &home).unwrap();
+    let home = home.join("me");
+    let fixture = format!(
+        "XDG_DESKTOP_DIR=\"$HOME\"\nXDG_MUSIC_DIR=\"$HOME/\"\nXDG_VIDEOS_DIR=\"/\"\nXDG_PICTURES_DIR=\"{}\"\n",
+        home.parent().unwrap().display()
+    );
+    let dirs = XdgUserDirs::parse(&fixture, &home);
+    let class = |rel: &str| {
+        classify_folder_on(TargetOs::Linux, &dirs, &home.join(rel), &home, &[]).map(|(_, c)| c)
+    };
+    assert_eq!(class(".ssh"), Err(FolderRefusal::OtherAppsData));
+    assert_eq!(class(".config"), Err(FolderRefusal::OtherAppsData));
+    assert_eq!(class(""), Err(FolderRefusal::TooBroad));
+    assert_eq!(
+        class("Documents"),
+        Ok(FolderClass::NeedsGrant(GuardedFolder::Documents))
+    );
+    assert_eq!(class("Projets"), Ok(FolderClass::Free));
+    // Refusals come first: a user dir set to a refused folder does not open it.
+    let dirs = XdgUserDirs::parse("XDG_DESKTOP_DIR=\"$HOME/.config\"\n", &home);
+    assert_eq!(
+        classify_folder_on(TargetOs::Linux, &dirs, &home.join(".config"), &home, &[]),
+        Err(FolderRefusal::OtherAppsData)
+    );
+}
+
+#[test]
+fn windows_known_folder_spelled_as_home_is_dropped() {
+    use ifa_platform::protected_folders;
+    let home = Path::new(r"C:\Users\X");
+    let known = FakeKnown(
+        vec![
+            (GuardedFolder::Desktop, PathBuf::from(r"\\?\C:\Users\x")),
+            (GuardedFolder::Documents, PathBuf::from(r"c:\users")),
+            (GuardedFolder::Downloads, PathBuf::from(r"C:\")),
+            (GuardedFolder::Music, PathBuf::from(r"D:\Musique")),
+        ],
+        Vec::new(),
+    );
+    let got = protected_folders(TargetOs::Windows, home, &known);
+    let key = |p: &Path| path_key(TargetOs::Windows, p);
+    let home_key = key(home);
+    for (g, p) in &got {
+        let k = key(p);
+        assert!(
+            k != home_key && !home_key.starts_with(&format!("{k}\\")) && k != r"c:\",
+            "{g:?} {p:?}"
+        );
+    }
+    assert!(got.contains(&(GuardedFolder::Music, PathBuf::from(r"D:\Musique"))));
+}
+
+#[test]
+fn windows_stream_spellings_name_the_file() {
+    let k = |s: &str| path_key(TargetOs::Windows, Path::new(s));
+    assert_eq!(
+        k(r"C:\Users\X\.ssh::$INDEX_ALLOCATION\authorized_keys"),
+        r"c:\users\x\.ssh\authorized_keys"
+    );
+    assert_eq!(
+        k(r"C:\Users\X\.ssh\id_ed25519::$DATA"),
+        r"c:\users\x\.ssh\id_ed25519"
+    );
+    assert_eq!(k(r"C:\Users\X\.ssh:hidden"), r"c:\users\x\.ssh");
+    assert_eq!(k(r"\\?\C:\Users\X\.ssh::$DATA"), r"c:\users\x\.ssh");
+}
+
+#[test]
+fn windows_folder_rules_refuse_streams_dot_folders_and_remote_links() {
+    use ifa_platform::{DefaultFolders, FolderRefusal};
+    let (_d, home) = temp_home(&[".azure", "Projets:flux", "Projets"]);
+    let class = |rel: &str| {
+        classify_folder_on(
+            TargetOs::Windows,
+            &DefaultFolders,
+            &home.join(rel),
+            &home,
+            &[],
+        )
+        .map(|(_, c)| c)
+    };
+    assert_eq!(class(".azure"), Err(FolderRefusal::OtherAppsData));
+    assert_eq!(class("Projets:flux"), Err(FolderRefusal::DeniedPath));
+    #[cfg(unix)]
+    {
+        // A link whose target is a share is refused without being followed.
+        std::os::unix::fs::symlink(r"\\evil\share\x", home.join("partage")).unwrap();
+        assert_eq!(class("partage"), Err(FolderRefusal::ExternalVolume));
+        std::os::unix::fs::symlink(r"\\?\UNC\evil\share", home.join("partage2")).unwrap();
+        assert_eq!(class("partage2"), Err(FolderRefusal::ExternalVolume));
+    }
+    assert_eq!(class("Projets"), Ok(FolderClass::Free));
+}
+
+#[test]
+fn linux_snap_app_ids_normalized() {
+    let l = |s| normalize_app_id(TargetOs::Linux, s);
+    assert_eq!(l("firefox_firefox"), "firefox");
+    assert_eq!(l("Bitwarden_Bitwarden"), "bitwarden");
+    assert_eq!(l("foo_bar"), "foo_bar");
+    assert_eq!(
+        l("com.github.ismaelmartinez.teams_for_linux"),
+        "com.github.ismaelmartinez.teams_for_linux"
+    );
+}

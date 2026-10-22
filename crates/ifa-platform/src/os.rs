@@ -42,7 +42,8 @@ impl PathRules {
 /// executable's file name (`C:\…\Chrome.exe` → `chrome.exe`) or the package family name
 /// (an AUMID's `!App` part dropped). Linux: the desktop-file id; `.desktop` is dropped only from
 /// a desktop file's path, since some ids end with it (`com.bitwarden.desktop`). A leftover
-/// suffix stays safe: lists match an entry's variants (`firefox.desktop` is `firefox`'s).
+/// suffix stays safe: lists match an entry's variants (`firefox.desktop` is `firefox`'s). A
+/// snap's `<name>_<name>` id is its name (`firefox_firefox` → `firefox`).
 pub fn normalize_app_id(os: TargetOs, raw: &str) -> String {
     let id = raw.trim().to_lowercase();
     match os {
@@ -51,17 +52,24 @@ pub fn normalize_app_id(os: TargetOs, raw: &str) -> String {
             let name = id.rsplit(['\\', '/']).next().unwrap_or_default();
             name.split('!').next().unwrap_or_default().to_string()
         }
-        TargetOs::Linux => match id.rsplit_once('/') {
-            Some((_, file)) => file.strip_suffix(".desktop").unwrap_or(file).to_string(),
-            None => id,
-        },
+        TargetOs::Linux => {
+            let id = match id.rsplit_once('/') {
+                Some((_, file)) => file.strip_suffix(".desktop").unwrap_or(file).to_string(),
+                None => id,
+            };
+            match id.split_once('_') {
+                Some((snap, app)) if snap == app => snap.to_string(),
+                _ => id,
+            }
+        }
     }
 }
 
 /// One key for every spelling of a path, for comparisons (never for opening the file).
 /// macOS: lower case (as `at_or_under` compares). Linux: unchanged. Windows: `\\?\` and
 /// `\\?\UNC\` prefixes dropped, `/` read as `\`, repeated separators collapsed, the trailing dots
-/// and spaces Windows ignores dropped from each component, lower case. 8.3 short names are not
+/// and spaces Windows ignores dropped from each component, a stream suffix dropped
+/// (`x::$DATA`, `dir::$INDEX_ALLOCATION` and `x:name` all name `x`), lower case. 8.3 names are not
 /// expanded here: compare canonical paths (`std::fs::canonicalize` returns long names).
 pub fn path_key(os: TargetOs, p: &Path) -> String {
     let s = p.to_string_lossy();
@@ -81,6 +89,12 @@ pub fn path_key(os: TargetOs, p: &Path) -> String {
     };
     let parts: Vec<&str> = rest
         .split('\\')
+        .enumerate()
+        // `:` is only legal as the drive's, in the first component of a drive path.
+        .map(|(i, c)| match c.find(':') {
+            Some(at) if i > 0 || unc => &c[..at],
+            _ => c,
+        })
         .map(|c| match c {
             "." | ".." => c,
             c => c.trim_end_matches(['.', ' ']),

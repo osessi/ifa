@@ -13,9 +13,7 @@ use std::time::{Duration, Instant, SystemTime};
 
 use serde::Serialize;
 
-#[cfg(not(unix))]
-use crate::os::path_key;
-use crate::os::TargetOs;
+use crate::os::{path_key, TargetOs};
 use crate::{Result, SignalsGuard};
 
 /// Folders macOS guards with the Files & Folders permission (relative to the home folder), and
@@ -164,7 +162,7 @@ pub fn protected_folders(
     let mut out = Vec::new();
     for (name, g) in USER_FOLDERS {
         out.push((g, home.join(name)));
-        if let Some(p) = known.folder(g).filter(|p| p != home && p.is_absolute()) {
+        if let Some(p) = known.folder(g).filter(|p| !at_or_above_home(os, p, home)) {
             out.push((g, p));
         }
     }
@@ -177,12 +175,23 @@ pub fn protected_folders(
     out
 }
 
+/// `p` is the home folder or one of its ancestors in any spelling of `os` (a user dir set to
+/// `$HOME` means « disabled »; one set above it would guard everything). Identity is checked
+/// again when the folders are looked at.
+fn at_or_above_home(os: TargetOs, p: &Path, home: &Path) -> bool {
+    let sep = if os == TargetOs::Windows { '\\' } else { '/' };
+    let (p, home) = (path_key(os, p), path_key(os, home));
+    let p = p.trim_end_matches(sep);
+    home.trim_end_matches(sep) == p || home.starts_with(&format!("{p}{sep}"))
+}
+
 /// Other apps' data (relative to the home folder). macOS: [`REFUSED_FOLDERS`].
 pub fn refused_folders(os: TargetOs) -> &'static [&'static str] {
     match os {
         TargetOs::Macos => &REFUSED_FOLDERS,
-        TargetOs::Windows => &["AppData", ".ssh", ".aws", ".kube", ".docker", ".gnupg"],
-        // Plus every dot-folder of the home folder ([`dot_folder_of_home`]).
+        // Plus, on Windows and Linux, every dot-folder of the home folder
+        // ([`dot_folder_of_home`]).
+        TargetOs::Windows => &["AppData"],
         TargetOs::Linux => &["snap"],
     }
 }
@@ -296,7 +305,12 @@ struct Places {
 
 impl Places {
     fn of(os: TargetOs, home: &Path, known: &dyn KnownFolders) -> Self {
-        let protected = protected_folders(os, home, known);
+        // Never the home folder or an ancestor of it, under any spelling (links, `\\?\`).
+        let above: Vec<Ident> = home.ancestors().filter_map(ident).collect();
+        let protected: Vec<_> = protected_folders(os, home, known)
+            .into_iter()
+            .filter(|(_, p)| ident(p).is_none_or(|id| !above.contains(&id)))
+            .collect();
         Self {
             guarded: protected
                 .iter()
@@ -346,10 +360,20 @@ impl Places {
 
 /// Resolves `path` component by component, following links, but appends what lies inside a
 /// guarded folder without touching it. Returns the path and whether some of it was appended
-/// unchecked; `None` if it is relative, missing or a link loop.
-fn resolve(path: &Path, places: &Places) -> Option<(PathBuf, bool)> {
+/// unchecked; `Missing` if it is relative, missing or a link loop. Off macOS a share or device
+/// spelling, of `path` or of a link's target, is refused (`ExternalVolume`) before it is touched.
+fn resolve(
+    os: TargetOs,
+    path: &Path,
+    places: &Places,
+) -> std::result::Result<(PathBuf, bool), FolderRefusal> {
+    use FolderRefusal::Missing;
+    let remote = |p: &Path| os != TargetOs::Macos && remote_or_device(p);
+    if remote(path) {
+        return Err(FolderRefusal::ExternalVolume);
+    }
     if !path.is_absolute() {
-        return None;
+        return Err(Missing);
     }
     let mut todo: VecDeque<OsString> = path
         .components()
@@ -372,7 +396,7 @@ fn resolve(path: &Path, places: &Places) -> Option<(PathBuf, bool)> {
         if c == ".." {
             // An unchecked component may be a link: its parent is unknown.
             if unchecked {
-                return None;
+                return Err(Missing);
             }
             cur.pop();
             continue;
@@ -384,13 +408,16 @@ fn resolve(path: &Path, places: &Places) -> Option<(PathBuf, bool)> {
             continue;
         }
         let next = cur.join(&c);
-        let meta = std::fs::symlink_metadata(&next).ok()?;
+        let meta = std::fs::symlink_metadata(&next).map_err(|_| Missing)?;
         if meta.file_type().is_symlink() {
             links += 1;
             if links > MAX_LINKS {
-                return None;
+                return Err(Missing);
             }
-            let target = std::fs::read_link(&next).ok()?;
+            let target = std::fs::read_link(&next).map_err(|_| Missing)?;
+            if remote(&target) {
+                return Err(FolderRefusal::ExternalVolume);
+            }
             if target.is_absolute() {
                 cur = root(&target);
             }
@@ -403,10 +430,24 @@ fn resolve(path: &Path, places: &Places) -> Option<(PathBuf, bool)> {
             }
         } else {
             // Not a link: `canonicalize` gives the name's real case without following anything.
-            cur = std::fs::canonicalize(&next).ok()?;
+            cur = std::fs::canonicalize(&next).map_err(|_| Missing)?;
         }
     }
-    Some((cur, unchecked))
+    Ok((cur, unchecked))
+}
+
+/// A Windows share or device spelling (`\\server\share`, `\\?\UNC\…`, `\\.\…`, `\??\…`
+/// other than a drive): reaching it would talk to another machine or a device.
+fn remote_or_device(p: &Path) -> bool {
+    let s = p.to_string_lossy().replace('/', "\\");
+    let verbatim = s.strip_prefix(r"\\?\").or_else(|| s.strip_prefix(r"\??\"));
+    match verbatim {
+        Some(rest) => {
+            let b = rest.as_bytes();
+            !(b.len() >= 2 && b[0].is_ascii_alphabetic() && b[1] == b':')
+        }
+        None => s.starts_with(r"\\"),
+    }
 }
 
 #[cfg(unix)]
@@ -448,8 +489,14 @@ pub fn classify_folder_on(
     denied: &[PathBuf],
 ) -> std::result::Result<(PathBuf, FolderClass), FolderRefusal> {
     let home = std::fs::canonicalize(home).map_err(|_| FolderRefusal::Missing)?;
+    // `:` in a Windows name is a stream (`x::$DATA`), never a folder of its own.
+    let stream =
+        |c: Component| matches!(c, Component::Normal(n) if n.to_string_lossy().contains(':'));
+    if os == TargetOs::Windows && path.components().any(stream) {
+        return Err(FolderRefusal::DeniedPath);
+    }
     let places = Places::of(os, &home, known);
-    let (resolved, unchecked) = resolve(path, &places).ok_or(FolderRefusal::Missing)?;
+    let (resolved, unchecked) = resolve(os, path, &places)?;
     if !unchecked {
         let meta = std::fs::metadata(&resolved).map_err(|_| FolderRefusal::Missing)?;
         if !meta.is_dir() {
@@ -465,16 +512,22 @@ pub fn classify_folder_on(
     }
     // Compared by identity, so another spelling of a guarded or refused folder is caught too.
     let (guarded, refused) = places.place_of(&resolved);
-    if guarded.is_none()
-        && (refused || (os == TargetOs::Linux && dot_folder_of_home(&resolved, &home)))
-    {
+    // Off macOS the refusals come first: no user folder (redirected, or set to a refused one)
+    // opens other apps' data. On macOS the cloud folders are guarded inside `~/Library`.
+    let refused_first = os != TargetOs::Macos
+        && (refused
+            || dot_folder_of_home(&resolved, &home)
+            || refused_folders(os)
+                .iter()
+                .any(|rel| at_or_under(&resolved, &home.join(rel))));
+    if refused_first || (guarded.is_none() && refused) {
         return Err(FolderRefusal::OtherAppsData);
     }
     if guarded.is_none() && places.contains_guarded(&resolved) {
         return Err(FolderRefusal::TooBroad);
     }
     let is_denied = denied.iter().any(|d| {
-        let d = resolve(d, &places).map_or_else(|| d.clone(), |(r, _)| r);
+        let d = resolve(os, d, &places).map_or_else(|_| d.clone(), |(r, _)| r);
         at_or_under(&resolved, &d)
     });
     if is_denied {
