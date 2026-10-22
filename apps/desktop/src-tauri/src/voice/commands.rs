@@ -16,9 +16,11 @@ use crate::brain::Supervisor;
 use crate::core_api::CoreApi;
 use crate::setup::{check_enroll_window, SetupCompleted};
 
-/// Raccourci pousser-pour-parler actuellement enregistré.
+/// Raccourci pousser-pour-parler actuellement enregistré. The value lock is only ever held for a
+/// read or a write; registrations are serialised by their own lock, because they wait on the main
+/// thread, which itself reads the value (menu bar refresh).
 #[derive(Default)]
-pub struct PttShortcut(Mutex<Option<Shortcut>>);
+pub struct PttShortcut(Mutex<Option<Shortcut>>, Mutex<()>);
 
 impl PttShortcut {
     /// The push-to-talk shortcut registered right now, if any (shown in the menu bar).
@@ -120,15 +122,22 @@ fn on_ptt(app: &AppHandle, _shortcut: &Shortcut, event: ShortcutEvent) {
 /// n'est encore enregistré (le raccourci des réglages, s'il est arrivé avant, l'emporte).
 fn register_shortcut(app: &AppHandle, shortcut: Shortcut, default: bool) -> Result<(), String> {
     let state = app.state::<PttShortcut>();
-    let mut current = state.0.lock().unwrap_or_else(|e| e.into_inner());
-    if *current == Some(shortcut) || (default && current.is_some()) {
+    let _registering = state.1.lock().unwrap_or_else(|e| e.into_inner());
+    let current = state.current();
+    if current == Some(shortcut) || (default && current.is_some()) {
         return Ok(());
     }
+    // `on_shortcut` and `unregister` wait on the main thread: never hold the value lock across them.
     let manager = app.global_shortcut();
     manager
         .on_shortcut(shortcut, on_ptt)
         .map_err(|e| e.to_string())?;
-    if let Some(old) = current.replace(shortcut) {
+    let old = state
+        .0
+        .lock()
+        .unwrap_or_else(|e| e.into_inner())
+        .replace(shortcut);
+    if let Some(old) = old {
         let _ = manager.unregister(old);
     }
     Ok(())
