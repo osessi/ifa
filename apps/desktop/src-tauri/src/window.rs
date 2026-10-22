@@ -359,37 +359,14 @@ pub fn fill_orb_screen(window: &WebviewWindow) -> Result<(), String> {
         .map_err(|e| e.to_string())
 }
 
-/// Area the orb and Legba's bubble at its tallest can cover (wherever `anchor_near_orb` puts it,
-/// whatever its height when shown), plus `NEAR_ORB_MARGIN`, in screen logical coordinates.
-// shortcut: same geometry as step 8's `graph_keepout` (unclipped); use it once step 8 is merged.
+/// `graph_keepout` in screen logical coordinates, on the orb's `monitor`: the orb, Legba's bubble
+/// and the alerts at their tallest, plus `NEAR_ORB_MARGIN`. Settings and setup stay clear of it.
 pub fn orb_keepout(orb: Rect, monitor: Rect) -> Rect {
-    use crate::agent::{BUBBLE_MAX_HEIGHT, BUBBLE_MIN_HEIGHT, BUBBLE_WIDTH};
-    let at = |h| {
-        anchor_near_orb(
-            orb,
-            (BUBBLE_WIDTH, h),
-            monitor,
-            NEAR_ORB_MARGIN,
-            BUBBLE_MAX_HEIGHT,
-        )
-    };
-    // The bubble's top is fixed when shown and moves up as its first height grows.
-    let (bx, top) = at(BUBBLE_MAX_HEIGHT);
-    let (_, low) = at(BUBBLE_MIN_HEIGHT);
-    let m = i64::from(NEAR_ORB_MARGIN);
-    let left = i64::from(orb.x).min(i64::from(bx)) - m;
-    let right =
-        (i64::from(orb.x) + i64::from(orb.width)).max(i64::from(bx) + i64::from(BUBBLE_WIDTH)) + m;
-    let upper = i64::from(orb.y).min(i64::from(top)) - m;
-    let lower = (i64::from(orb.y) + i64::from(orb.height))
-        .max(i64::from(low) + i64::from(BUBBLE_MAX_HEIGHT))
-        + m;
-    Rect {
-        x: left as i32,
-        y: upper as i32,
-        width: (right - left) as u32,
-        height: (lower - upper) as u32,
-    }
+    graph_keepout(orb, monitor, monitor).map_or(orb, |k| Rect {
+        x: k.x + monitor.x,
+        y: k.y + monitor.y,
+        ..k
+    })
 }
 
 fn clear_of(pos: (f64, f64), size: (f64, f64), k: Rect) -> bool {
@@ -1030,6 +1007,32 @@ mod tests {
         };
         let local = graph_keepout(orb, screen, window).unwrap();
         assert_eq!((local.x, local.y), (whole.x - 100, whole.y - 50));
+    }
+
+    #[test]
+    fn orb_keepout_is_the_graph_keepout_in_screen_coordinates() {
+        let screen = Rect {
+            x: 1440,
+            y: -100,
+            width: 1440,
+            height: 900,
+        };
+        let orb = orb_at(1440 + 1256, 380);
+        let local = graph_keepout(orb, screen, screen).unwrap();
+        let k = orb_keepout(orb, screen);
+        assert_eq!((k.x, k.y), (local.x + 1440, local.y - 100));
+        assert_eq!((k.width, k.height), (local.width, local.height));
+        // The alerts at their tallest next to the orb are inside (step 6's window).
+        let (ax, ay) = anchor_near_orb(
+            orb,
+            (ALERTS_SIZE.0, ALERTS_MAX_HEIGHT),
+            screen,
+            NEAR_ORB_MARGIN,
+            ALERTS_MAX_HEIGHT,
+        );
+        assert!(ax >= k.x && ay >= k.y);
+        assert!(ax + ALERTS_SIZE.0 as i32 <= k.x + k.width as i32);
+        assert!(ay + ALERTS_MAX_HEIGHT as i32 <= k.y + k.height as i32);
     }
 
     #[test]
