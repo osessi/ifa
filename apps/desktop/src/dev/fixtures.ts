@@ -1,0 +1,86 @@
+/**
+ * A fake core with every window's fixture state (long names, one row of each kind), for the accessibility test and
+ * the dev gallery: valid answers, no window, no network, no macOS prompt. Invented names only.
+ */
+
+// Long fixture strings: names that would push a row wider than its window if nothing wraps.
+export const LONG = 'Jean-Christophe Dupont-Hounkpatin de la Concertation Régionale des Coopératives Agricoles';
+export const now = Date.now();
+const day = 86_400_000;
+
+const episode = (id: string) => ({
+  kind: 'episode', id, ts: now - day, endedAt: now - day + 60_000, source: 'voice', title: LONG, content: `${LONG}, ${LONG}`,
+  importance: 0.5, effectiveImportance: 0.5, pinned: false, localOnly: false, tainted: false, extraction: 'done', conversationId: null, compacted: false,
+});
+const fact = {
+  kind: 'fact', id: 'f1', subjectId: 'e1', subjectName: 'Awa', predicate: 'travaille_chez', objectId: null, objectName: null, value: LONG,
+  statement: `Awa travaille chez ${LONG}`, level: 'fact', exclusive: false, validFrom: null, validTo: null, recordedAt: now, status: 'active',
+  confidence: 0.9, importance: 0.5, effectiveImportance: 0.5, pinned: false, userEdited: false, localOnly: false, tainted: false, sourceEpisodeIds: [],
+};
+const entity = {
+  kind: 'entity', id: 'e1', entityKind: 'person', name: LONG, aliases: ['Koffi'], firstSeenAt: now - 9 * day, lastSeenAt: now, mentionCount: 3,
+  importance: 0.5, effectiveImportance: 0.5, pinned: false, localOnly: false,
+};
+const summary = {
+  kind: 'summary', id: 's1', period: 'day', periodStart: '2026-10-21', periodEnd: '2026-10-21', content: LONG,
+  stats: { conversations: 2, newFacts: 1, activity: [{ app: 'Notes', minutes: 30 }] }, localOnly: true, model: null, createdAt: now,
+};
+const memoryList: Record<string, unknown[]> = { episode: [episode('ep1')], fact: [fact], entity: [entity], summary: [summary] };
+
+const libEntry = {
+  id: 'qwen-small', label: LONG, repo: 'org/repo', revision: 'main', file: 'model.gguf', sizeBytes: 2e9, sha256: null, license: 'apache-2.0',
+  source: 'recommended', tiers: [], recommended: true, fits: true, installed: false, verified: false, download: null,
+};
+
+// Fake core: valid fixture states; no window, no network, no macOS prompt.
+export const answers: Record<string, unknown> = {
+  setup_state: { step: 'welcome', completed: false },
+  voice_status: { state: 'idle', enrolled: true, mic: 'authorized', enrolling: false },
+  voice_pack_status: { files: [], missingBytes: 1.1e9, freeBytes: 40e9, downloading: false },
+  voice_list_voices: [],
+  screen_permissions: { screenRecording: 'denied', accessibility: 'granted' },
+  a11y_prefs: { reduceMotion: false, increaseContrast: false, reduceTransparency: false },
+  models_catalog: {
+    entries: [],
+    presets: {
+      economique: { general: { provider: 'deepseek', model: 'ds-a' }, complex: { provider: 'deepseek', model: 'ds-b' }, vision: null },
+      premium: { general: { provider: 'anthropic', model: 'an-a' }, complex: { provider: 'anthropic', model: 'an-a' }, vision: null },
+      local: { general: null, complex: null, vision: null },
+    },
+  },
+  provider_keys_status: {},
+  custom_provider_keys_status: {},
+  custom_providers_get: [],
+  usage_summary: { rows: [] },
+  models_local_library: { tier: 'cpu', detectedTier: 'cpu', freeBytes: 41e9, dir: '', models: [libEntry] },
+  memory_stats: {
+    episodes: 1, facts: 1, entities: 1, summaries: 1, pendingExtraction: 0, waitingLocal: 0, dbBytes: 1e6, storageHistory: [],
+    embeddingState: 'ready', embeddingMode: 'hybrid', pressure: null,
+  },
+  activity_filter_get: { filter: { neverBundleIds: [], neverTitlePatterns: [] }, floor: { neverBundleIds: [], neverTitlePatterns: [] } },
+  denied_apps_get: ['com.exemple.banque'],
+  denied_sites_get: ['banque.exemple'],
+  credentials_list: [{ id: 'c1', site: 'banque.exemple', username: LONG }],
+  calendar_status: 'not_determined',
+  panel_snapshot: {
+    reminders: [{ id: 'r1', title: LONG, dueAt: now, state: 'ringing', late: false }],
+    tasks: [{ id: 't1', title: LONG, status: 'open', dueAt: null }],
+    jobs: [{ id: 'j1', kind: 'other', label: LONG, startedAt: now, state: 'running' }],
+    actions: [{ at: now, summary: LONG, status: 'ok' }],
+    dnd: null,
+    lastRecapId: null,
+  },
+  automations_list: {
+    items: [{ id: 'a1', title: LONG, instruction: 'x', state: 'active', schedule: { times: ['18:00'], date: '2026-10-22', repeat: null }, nextRunAt: null, lastRun: null, sends: null }],
+  },
+  memory_merges: { candidates: [] },
+  memory_screen_time: { days: [{ day: '2026-10-21', from: now - day, to: now, totalMinutes: 90, apps: [{ bundleId: 'com.apple.Notes', app: LONG, minutes: 90 }] }] },
+  memory_audit_list: { rows: [{ id: 1, ts: now, actor: 'legba', action: 'tool.decision', tool: 'open', trigger: 'voice', outcome: 'approved', risk: 'external' }], next: null },
+};
+
+/** The fake core's answer to `cmd` (settings read as unset: every default shows). */
+export function fakeAnswer(cmd: string, args?: { params?: { kind?: string } }): unknown {
+  if (cmd === 'settings_get') return null;
+  if (cmd === 'memory_list') return { items: memoryList[args?.params?.kind ?? ''] ?? [], next: null };
+  return answers[cmd] ?? null;
+}

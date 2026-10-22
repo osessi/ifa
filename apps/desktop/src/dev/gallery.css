@@ -1,0 +1,78 @@
+/* Dev gallery (`?view=gallery`). Every value is a token. */
+
+.gallery {
+  position: fixed;
+  inset: 0;
+  overflow: auto;
+  background: var(--bg);
+  color: var(--text);
+}
+
+.gallery-bar {
+  position: sticky;
+  top: 0;
+  z-index: 1;
+  display: flex;
+  flex-wrap: wrap;
+  align-items: center;
+  gap: var(--space-3);
+  padding: var(--space-3) var(--space-4);
+  border-bottom: var(--hairline) solid var(--line);
+  background: var(--surface);
+}
+
+.gallery-bar .ui-switch-row {
+  gap: var(--space-2);
+}
+
+.gallery-page {
+  padding: var(--space-4);
+}
+
+/* A window: its configured size, resizable from the corner. */
+.gallery-frame {
+  position: relative;
+  overflow: hidden;
+  resize: both;
+  border: var(--hairline) solid var(--line);
+  border-radius: var(--radius-m);
+  background: var(--surface);
+  box-shadow: var(--shadow-2);
+}
+
+.gallery-grid {
+  display: grid;
+  grid-template-columns: repeat(auto-fill, minmax(180px, 1fr));
+  gap: var(--space-4);
+}
+
+.gallery-orb {
+  margin: 0;
+  text-align: center;
+  color: var(--text-2);
+}
+
+.gallery-orb-frame {
+  width: 160px;
+  height: 160px;
+  margin: 0 auto var(--space-2);
+}
+
+.gallery-section h2 {
+  margin: var(--space-4) 0 var(--space-2);
+  font: var(--text-headline);
+}
+
+.gallery-row {
+  display: flex;
+  flex-wrap: wrap;
+  align-items: center;
+  gap: var(--space-3);
+}
+
+.gallery-icon {
+  display: inline-flex;
+  padding: var(--space-1);
+  border-radius: var(--radius-s);
+  background: var(--fill);
+}

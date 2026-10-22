@@ -1,0 +1,280 @@
+import { useEffect, useState, type ReactNode } from 'react';
+import { emit } from '@tauri-apps/api/event';
+import { clearMocks, mockIPC, mockWindows } from '@tauri-apps/api/mocks';
+import fr from '../i18n/fr.json';
+import { ConfirmBox } from '../agent/Bubble';
+import { AskInput } from '../agent/AskInput';
+import { Alerts } from '../daily/Alerts';
+import { Panel } from '../daily/Panel';
+import { MemoryView } from '../memory/MemoryView';
+import { Orb } from '../orb/Orb';
+import { EYES, type EyeStyle, type RestPref } from '../orb/look';
+import type { OrbState } from '../orb/orbState';
+import { SettingsShell } from '../settings/SettingsShell';
+import { SETUP_STEPS, type SetupStep } from '../setup/flow';
+import { SetupView } from '../setup/SetupView';
+import { ACCENTS, applyA11y, applyAccent, applyTheme, type A11yPrefs, type AccentPref, type ThemePref } from '../theme/theme';
+import { Badge } from '../ui/Badge';
+import { Button } from '../ui/Button';
+import { ConfirmDialog } from '../ui/ConfirmDialog';
+import { DuMarks } from '../ui/DuMarks';
+import { Field } from '../ui/Field';
+import { SettingRow, SettingsGroup } from '../ui/Group';
+import { Icon, type IconName } from '../ui/Icon';
+import { Kbd } from '../ui/Kbd';
+import { PlainText } from '../ui/PlainText';
+import { ProgressRing } from '../ui/ProgressRing';
+import { Segmented } from '../ui/Segmented';
+import { Switch } from '../ui/Switch';
+import { Wordmark } from '../ui/Wordmark';
+import { Enroll } from '../voice/Enroll';
+import { LONG, answers, fakeAnswer, now } from './fixtures';
+import './gallery.css';
+
+// The gallery never talks to the core: every command answers from the fixtures, events stay in this page.
+// shortcut: own event relay, the mocks' `unlisten` misses its listener (`eventId`) in @tauri-apps/api 2.12.
+type EventArgs = { event: string; handler: number; eventId: number; payload: unknown };
+const listeners = new Map<string, Set<number>>();
+clearMocks();
+mockWindows('gallery');
+mockIPC((cmd, args) => {
+  const a = args as EventArgs;
+  if (cmd === 'plugin:event|listen') {
+    (listeners.get(a.event) ?? listeners.set(a.event, new Set()).get(a.event)!).add(a.handler);
+    return a.handler;
+  }
+  if (cmd === 'plugin:event|unlisten') return void listeners.get(a.event)?.delete(a.eventId);
+  if (cmd === 'plugin:event|emit') {
+    const run = (window as unknown as { __TAURI_INTERNALS__: { runCallback: (id: number, data: unknown) => void } }).__TAURI_INTERNALS__.runCallback;
+    for (const id of listeners.get(a.event) ?? []) run(id, { event: a.event, id, payload: a.payload });
+    return null;
+  }
+  return fakeAnswer(cmd, args as { params?: { kind?: string } });
+});
+
+const STATES: readonly OrbState[] = ['sleeping', 'listening', 'thinking', 'consulting', 'acting', 'confirming', 'speaking', 'error', 'offline'];
+const ICON_NAMES: readonly IconName[] = [
+  'settings', 'mic', 'cpu', 'bell', 'brain', 'zap', 'monitor', 'shield', 'puzzle', 'info', 'search', 'check', 'x',
+  'chevron-right', 'download', 'fingerprint', 'sun', 'moon', 'lock', 'cloud', 'hand', 'eye-off', 'pointer',
+];
+type Page = { label: string; size: readonly [number, number] | null };
+// Window sizes of tauri.conf.json; every frame can be resized from its corner (to check the minimum widths).
+const PAGES: Record<string, Page> = {
+  components: { label: 'Composants', size: null },
+  orb: { label: 'Orbe', size: null },
+  ...Object.fromEntries(SETUP_STEPS.map((s): [string, Page] => [`setup:${s}`, { label: `Assistant · ${s}`, size: [640, 560] }])),
+  settings: { label: fr.prefs.title, size: [760, 580] },
+  bubble: { label: 'Bulle · confirmation', size: [320, 240] },
+  ask: { label: 'Demander', size: [360, 52] },
+  panel: { label: 'Panneau', size: [360, 560] },
+  alerts: { label: 'Alertes', size: [320, 200] },
+  memory: { label: fr.memory.window, size: [960, 640] },
+  enroll: { label: fr.voice.windows.enroll, size: [560, 560] },
+};
+
+/** Dev gallery (`?view=gallery`): every house component, orb state, setup step and window, with the appearance controls. */
+export function Gallery() {
+  const [page, setPage] = useState('components');
+  const [theme, setTheme] = useState<ThemePref>('system');
+  const [accent, setAccent] = useState<AccentPref>('indigo');
+  const [eyes, setEyes] = useState<EyeStyle>('almond');
+  const [rest, setRest] = useState<RestPref>('breathe');
+  const [a11y, setA11y] = useState<A11yPrefs>({ reduceMotion: false, increaseContrast: false, reduceTransparency: false });
+
+  useEffect(() => void applyTheme(theme), [theme]);
+  useEffect(() => void applyAccent(accent), [accent]);
+  useEffect(() => {
+    applyA11y(a11y);
+    // Components that animate in code (the orb, the graph) follow the core's event.
+    answers.a11y_prefs = a11y;
+    void emit('a11y-prefs', a11y);
+  }, [a11y]);
+  const flag = (key: keyof A11yPrefs, label: string) => (
+    <Switch label={label} checked={a11y[key]} onChange={(on) => setA11y((p) => ({ ...p, [key]: on }))} />
+  );
+  const g = fr.settings.general;
+  const current = PAGES[page]!;
+
+  return (
+    <div className="gallery">
+      <header className="gallery-bar">
+        <select aria-label="Page" value={page} onChange={(e) => setPage(e.target.value)}>
+          {Object.entries(PAGES).map(([id, p]) => (
+            <option key={id} value={id}>
+              {p.label}
+            </option>
+          ))}
+        </select>
+        <Segmented label={g.theme} value={theme} onChange={setTheme} options={(['system', 'light', 'dark'] as const).map((v) => ({ value: v, label: g.themes[v] }))} />
+        <Segmented label={g.accent} value={accent} onChange={setAccent} options={ACCENTS.map((v) => ({ value: v, label: g.accents[v] }))} />
+        <Segmented label={g.eyes} value={eyes} onChange={setEyes} options={EYES.map((v) => ({ value: v, label: g.eyeStyles[v] }))} />
+        <Segmented label={g.rest} value={rest} onChange={setRest} options={(['breathe', 'still'] as const).map((v) => ({ value: v, label: g.rests[v] }))} />
+        {flag('reduceMotion', 'Réduire les animations')}
+        {flag('increaseContrast', 'Augmenter le contraste')}
+        {flag('reduceTransparency', 'Réduire la transparence')}
+      </header>
+      <main className="gallery-page">
+        {current.size ? (
+          // Keyed: a page opens fresh, as its window would.
+          <div key={page} className="gallery-frame" style={{ width: current.size[0], height: current.size[1] }}>
+            <Window page={page} />
+          </div>
+        ) : page === 'orb' ? (
+          <OrbStates eyes={eyes} rest={rest} />
+        ) : (
+          <Components />
+        )}
+      </main>
+    </div>
+  );
+}
+
+function Window({ page }: { page: string }) {
+  if (page.startsWith('setup:')) {
+    answers.setup_state = { step: page.slice(6) as SetupStep, completed: false };
+    return <SetupView />;
+  }
+  switch (page) {
+    case 'settings':
+      return <SettingsShell />;
+    case 'bubble':
+      return (
+        <div className="bubble">
+          <div className="bubble-content">
+            <ConfirmBox
+              card={{ requestId: 'r1', tool: 'send_message', summary: `Envoyer « ${LONG} » à Awa sur WhatsApp`, risk: 'external', untrusted: true, expiresAt: now + 10 * 60_000 }}
+              preview={null}
+              inputBusy={false}
+              onLost={() => undefined}
+            />
+          </div>
+        </div>
+      );
+    case 'ask':
+      return <AskInput />;
+    case 'panel':
+      return <Panel />;
+    case 'alerts':
+      return <AlertsWithCards />;
+    case 'memory':
+      return <MemoryView />;
+    default:
+      return <Enroll />;
+  }
+}
+
+/** The alerts window with two cards, sent as the core would. */
+function AlertsWithCards() {
+  useEffect(() => {
+    const base = { body: LONG, at: now, late: false, recapId: null, actions: ['done', 'snooze', 'dismiss'] };
+    const t = setTimeout(() => {
+      void emit('daily-event', { kind: 'alert', alert: { ...base, id: 'reminder:a', type: 'reminder', title: 'Appeler Koffi pour le devis', reminderId: 'a' } });
+      void emit('daily-event', { kind: 'alert', alert: { ...base, id: 'reminder:b', type: 'followup', title: LONG, reminderId: 'b', late: true } });
+    }, 100);
+    return () => clearTimeout(t);
+  }, []);
+  return <Alerts />;
+}
+
+/** Every orb state side by side, each in the orb window's size. */
+function OrbStates({ eyes, rest }: { eyes: EyeStyle; rest: RestPref }) {
+  return (
+    <div className="gallery-grid">
+      {STATES.map((s) => (
+        <figure key={s} className="gallery-orb">
+          <div className="gallery-orb-frame">
+            <Orb state={s} label={fr.orb.label[s]} eyes={eyes} rest={rest} />
+          </div>
+          <figcaption>
+            {s} · {fr.orb.label[s]}
+          </figcaption>
+        </figure>
+      ))}
+    </div>
+  );
+}
+
+function Section({ title, children }: { title: string; children: ReactNode }) {
+  return (
+    <section className="gallery-section">
+      <h2>{title}</h2>
+      <div className="gallery-row">{children}</div>
+    </section>
+  );
+}
+
+function Components() {
+  const [on, setOn] = useState(true);
+  const [seg, setSeg] = useState('a');
+  const [dialog, setDialog] = useState(false);
+  return (
+    <>
+      <Section title="Button">
+        <Button variant="primary">{fr.setup.continue}</Button>
+        <Button variant="secondary">{fr.setup.back}</Button>
+        <Button variant="plain">{fr.bubble.close}</Button>
+        <Button variant="destructive" onClick={() => setDialog(true)}>
+          {fr.memory.delete}
+        </Button>
+        <Button variant="primary" disabled>
+          {fr.setup.continue}
+        </Button>
+        <Button variant="secondary" size="small">
+          {fr.setup.back}
+        </Button>
+      </Section>
+      <Section title="Switch · Segmented · Field">
+        <Switch label={fr.settings.general.theme} hint={fr.settings.general.themeHint} checked={on} onChange={setOn} />
+        <Segmented label="Segmented" value={seg} onChange={setSeg} options={[{ value: 'a', label: 'Auto' }, { value: 'b', label: 'Clair' }, { value: 'c', label: 'Sombre' }]} />
+        <Field label={fr.setup.welcome.nameLabel} hint={fr.settings.general.firstNameHint} error={fr.prefs.daily.firstNameInvalid}>
+          <input defaultValue="Awa" />
+        </Field>
+      </Section>
+      <Section title="SettingsGroup · SettingRow">
+        <div style={{ width: 520 }}>
+          <SettingsGroup title={fr.settings.general.theme} footer={fr.settings.general.themeHint}>
+            <SettingRow id="g.one" label={fr.settings.general.firstName} hint={fr.settings.general.firstNameHint} control={<Kbd shortcut="CommandOrControl+Shift+Space" />} />
+            <SettingRow id="g.two" label={LONG} hint={LONG} control={<Badge tone="ok">{fr.prefs.screen.permissions.granted}</Badge>} />
+          </SettingsGroup>
+        </div>
+      </Section>
+      <Section title="Badge">
+        {(['neutral', 'ok', 'warn', 'danger', 'accent'] as const).map((tone) => (
+          <Badge key={tone} tone={tone}>
+            {tone}
+          </Badge>
+        ))}
+      </Section>
+      <Section title="ProgressRing · DuMarks · Wordmark">
+        <ProgressRing value={0.35} label="35 %" />
+        <ProgressRing value={null} label="…" size={28} />
+        {[0, 3, 8].map((n) => (
+          <DuMarks key={n} filled={n} />
+        ))}
+        <DuMarks filled={5} marks={[1, 2, 1, 2, 2, 1, 2, 1]} />
+        <Wordmark />
+        <Wordmark size={28} />
+      </Section>
+      <Section title="Icon">
+        {ICON_NAMES.map((n) => (
+          <span key={n} className="gallery-icon" title={n}>
+            <Icon name={n} size={18} />
+          </span>
+        ))}
+      </Section>
+      <Section title="PlainText (hostile)">
+        <PlainText value={`\u202e<img src=x onerror=1>\u200bexe.pdf ${LONG}`} max={80} />
+      </Section>
+      {dialog && (
+        <ConfirmDialog
+          title={fr.memory.confirm.title}
+          body={fr.memory.confirm.suffix}
+          confirmLabel={fr.memory.confirm.delete}
+          destructive
+          onConfirm={() => setDialog(false)}
+          onCancel={() => setDialog(false)}
+        />
+      )}
+    </>
+  );
+}
