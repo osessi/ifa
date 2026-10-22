@@ -207,7 +207,7 @@ export const EVENT_CONDITION_ERRORS_FR = {
   folder_needs_pick: 'Choisissez ce dossier dans Réglages › Déclencheurs : macOS vous demandera l’autorisation une seule fois. Rien n’a été programmé.',
   folder_access_denied:
     'macOS a refusé l’accès à ce dossier ; vous pouvez l’autoriser dans Réglages Système › Confidentialité › Fichiers et dossiers. Rien n’a été programmé.',
-  folder_refused: 'Ifa ne surveille pas ce dossier (données d’autres apps, disque externe, dossier interdit ou introuvable). Rien n’a été programmé.',
+  folder_refused: 'Ifa ne surveille pas ce dossier (trop large, données d’autres apps, disque externe, dossier interdit ou introuvable). Rien n’a été programmé.',
   too_many_folders: 'Ifa surveille déjà 8 dossiers ; supprimez une automatisation de dossier d’abord.',
   unknown_app: 'Application inconnue ; rien n’a été programmé.',
   calendar_unavailable:

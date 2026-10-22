@@ -93,6 +93,9 @@ extern "C" fn on_events(
                 continue;
             }
             let path = Path::new(std::ffi::OsStr::from_bytes(path.to_bytes()));
+            if !state.arrivals.accepts(path) {
+                continue;
+            }
             let created = flag & (ITEM_CREATED | ITEM_RENAMED) != 0;
             denied.extend(
                 state

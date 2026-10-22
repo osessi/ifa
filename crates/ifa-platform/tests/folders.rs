@@ -211,6 +211,57 @@ fn temp_and_hidden_names_ignored() {
     assert_eq!(a.next_check(), None);
 }
 
+#[test]
+fn only_watched_top_level_names_are_probed() {
+    let folder = PathBuf::from("/f");
+    let a = Arrivals::new(std::slice::from_ref(&folder));
+    assert!(a.accepts(&folder.join("facture.pdf")));
+    for p in ["/f/.hidden", "/f/a.part", "/f/sub/b.pdf", "/g/c.pdf", "/f"] {
+        assert!(!a.accepts(Path::new(p)), "{p}");
+    }
+}
+
+#[test]
+fn folders_containing_guarded_ones_refused() {
+    let h = home();
+    for p in [
+        h.home.clone(),
+        h.home.parent().unwrap().to_path_buf(),
+        PathBuf::from("/"),
+    ] {
+        assert_eq!(
+            classify_folder(&p, &h.home, &[]),
+            Err(FolderRefusal::TooBroad),
+            "{}",
+            p.display()
+        );
+    }
+}
+
+/// The same folder under the Data volume's own spelling is still known (compared by identity).
+#[cfg(target_os = "macos")]
+#[test]
+fn another_spelling_of_a_guarded_folder_still_needs_grant() {
+    let h = home();
+    let data = Path::new("/System/Volumes/Data").join(h.home.strip_prefix("/").unwrap());
+    if !data.is_dir() {
+        return;
+    }
+    let got = classify_folder(&data.join("Downloads/Factures"), &h.home, &[]);
+    assert_eq!(
+        got.map(|r| r.1),
+        Ok(FolderClass::NeedsGrant(GuardedFolder::Downloads))
+    );
+    assert_eq!(
+        classify_folder(&data.join("Library/Mail"), &h.home, &[]),
+        Err(FolderRefusal::OtherAppsData)
+    );
+    assert_eq!(
+        classify_folder(&data, &h.home, &[]),
+        Err(FolderRefusal::TooBroad)
+    );
+}
+
 fn added(ev: &FolderEvent) -> &FileAdded {
     match ev {
         FolderEvent::Added(f) => f,

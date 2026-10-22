@@ -69,6 +69,8 @@ pub enum FolderRefusal {
     DeniedPath,
     Missing,
     NotFolder,
+    /// Contains a guarded folder (`/`, `/Users`, the home folder): watching it would reach inside.
+    TooBroad,
 }
 
 impl FolderRefusal {
@@ -79,6 +81,7 @@ impl FolderRefusal {
             Self::DeniedPath => "denied_path",
             Self::Missing => "missing",
             Self::NotFolder => "not_folder",
+            Self::TooBroad => "too_broad",
         }
     }
 }
@@ -96,17 +99,84 @@ pub fn at_or_under(path: &Path, base: &Path) -> bool {
     })
 }
 
-fn guarded_at(path: &Path, home: &Path) -> Option<GuardedFolder> {
-    GUARDED_FOLDERS
-        .iter()
-        .find(|(rel, _)| at_or_under(path, &home.join(rel)))
-        .map(|(_, g)| *g)
+/// A folder's identity: the same folder under another spelling (case, `/System/Volumes/Data`
+/// firmlinks) has the same one.
+type Ident = (u64, u64);
+
+#[cfg(unix)]
+fn ident(path: &Path) -> Option<Ident> {
+    use std::os::unix::fs::MetadataExt;
+    std::fs::metadata(path).ok().map(|m| (m.dev(), m.ino()))
+}
+
+#[cfg(not(unix))]
+fn ident(_path: &Path) -> Option<Ident> {
+    None
+}
+
+/// The guarded and refused folders of a home, known by identity. Building it looks at each
+/// folder itself (like a listing of its parent would), never inside one.
+struct Places {
+    home: PathBuf,
+    guarded: Vec<(Ident, GuardedFolder)>,
+    refused: Vec<Ident>,
+}
+
+impl Places {
+    fn of(home: &Path) -> Self {
+        Self {
+            home: home.to_path_buf(),
+            guarded: GUARDED_FOLDERS
+                .iter()
+                .filter_map(|(rel, g)| Some((ident(&home.join(rel))?, *g)))
+                .collect(),
+            refused: REFUSED_FOLDERS
+                .iter()
+                .filter_map(|rel| ident(&home.join(rel)))
+                .collect(),
+        }
+    }
+
+    /// `path` is itself a guarded folder (one look at `path`, which must not lie inside one).
+    fn guarded(&self, path: &Path) -> Option<GuardedFolder> {
+        let id = ident(path)?;
+        self.guarded.iter().find(|(g, _)| *g == id).map(|(_, g)| *g)
+    }
+
+    /// The guarded folder `resolved` lies in, or whether it lies in a refused place: its
+    /// ancestors are looked at from the root down, stopping at the first guarded one.
+    fn place_of(&self, resolved: &Path) -> (Option<GuardedFolder>, bool) {
+        let mut refused = false;
+        let mut cur = PathBuf::new();
+        for c in resolved.components() {
+            cur.push(c);
+            if let Some(g) = self.guarded(&cur) {
+                return (Some(g), false);
+            }
+            refused |= ident(&cur).is_some_and(|id| self.refused.contains(&id));
+        }
+        (None, refused)
+    }
+
+    /// `resolved` is an ancestor of a guarded folder (the home folder, `/Users`, `/`).
+    fn contains_guarded(&self, resolved: &Path) -> bool {
+        let Some(id) = ident(resolved) else {
+            return false;
+        };
+        GUARDED_FOLDERS.iter().any(|(rel, _)| {
+            self.home
+                .join(rel)
+                .ancestors()
+                .skip(1)
+                .any(|a| ident(a) == Some(id))
+        })
+    }
 }
 
 /// Resolves `path` component by component, following links, but appends what lies inside a
 /// guarded folder without touching it. Returns the path and whether some of it was appended
 /// unchecked; `None` if it is relative, missing or a link loop.
-fn resolve(path: &Path, home: &Path) -> Option<(PathBuf, bool)> {
+fn resolve(path: &Path, places: &Places) -> Option<(PathBuf, bool)> {
     if !path.is_absolute() {
         return None;
     }
@@ -130,7 +200,8 @@ fn resolve(path: &Path, home: &Path) -> Option<(PathBuf, bool)> {
             cur.pop();
             continue;
         }
-        if guarded_at(&cur, home).is_some() {
+        // Once inside a guarded folder nothing more is looked at.
+        if unchecked || places.guarded(&cur).is_some() {
             cur.push(&c);
             unchecked = true;
             continue;
@@ -181,7 +252,8 @@ pub fn classify_folder(
     denied: &[PathBuf],
 ) -> std::result::Result<(PathBuf, FolderClass), FolderRefusal> {
     let home = std::fs::canonicalize(home).map_err(|_| FolderRefusal::Missing)?;
-    let (resolved, unchecked) = resolve(path, &home).ok_or(FolderRefusal::Missing)?;
+    let places = Places::of(&home);
+    let (resolved, unchecked) = resolve(path, &places).ok_or(FolderRefusal::Missing)?;
     if !unchecked {
         let meta = std::fs::metadata(&resolved).map_err(|_| FolderRefusal::Missing)?;
         if !meta.is_dir() {
@@ -193,16 +265,16 @@ pub fn classify_folder(
     {
         return Err(FolderRefusal::ExternalVolume);
     }
-    let guarded = guarded_at(&resolved, &home);
-    if guarded.is_none()
-        && REFUSED_FOLDERS
-            .iter()
-            .any(|rel| at_or_under(&resolved, &home.join(rel)))
-    {
+    // Compared by identity, so another spelling of a guarded or refused folder is caught too.
+    let (guarded, refused) = places.place_of(&resolved);
+    if guarded.is_none() && refused {
         return Err(FolderRefusal::OtherAppsData);
     }
+    if guarded.is_none() && places.contains_guarded(&resolved) {
+        return Err(FolderRefusal::TooBroad);
+    }
     let is_denied = denied.iter().any(|d| {
-        let d = resolve(d, &home).map_or_else(|| d.clone(), |(r, _)| r);
+        let d = resolve(d, &places).map_or_else(|| d.clone(), |(r, _)| r);
         at_or_under(&resolved, &d)
     });
     if is_denied {
@@ -312,6 +384,24 @@ impl Arrivals {
         FolderEvent::Denied(self.folders[folder].path.clone())
     }
 
+    /// The live watched folder `path` sits in directly, when its name is not ignored.
+    fn folder_of(&self, path: &Path) -> Option<usize> {
+        let parent = path.parent()?;
+        let name = path.file_name()?.to_str()?;
+        if ignored_name(name) {
+            return None;
+        }
+        self.folders
+            .iter()
+            .position(|f| !f.dead && f.path == parent)
+    }
+
+    /// Whether a change at `path` concerns a watched folder at all: checked before the file is
+    /// looked at, so nothing outside the watched folders' top level is ever probed.
+    pub fn accepts(&self, path: &Path) -> bool {
+        self.folder_of(path).is_some()
+    }
+
     /// A path changed (`created`: created or renamed there). Only a revoked access is reported
     /// at once; arrivals come from [`Arrivals::due`].
     pub fn changed(
@@ -321,15 +411,8 @@ impl Arrivals {
         probe: Probe,
         now: Instant,
     ) -> Option<FolderEvent> {
-        let parent = path.parent()?;
-        let folder = self
-            .folders
-            .iter()
-            .position(|f| !f.dead && f.path == parent)?;
+        let folder = self.folder_of(path)?;
         let name = path.file_name()?.to_str()?;
-        if ignored_name(name) {
-            return None;
-        }
         let at = self
             .pending
             .iter()

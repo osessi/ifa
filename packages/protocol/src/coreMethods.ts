@@ -140,7 +140,7 @@ export const coreMethods = {
           path: z.string(),
           ok: z.boolean(),
           reason: z
-            .enum(['needs_pick', 'access_denied', 'other_apps_data', 'external_volume', 'denied_path', 'missing', 'not_folder'])
+            .enum(['needs_pick', 'access_denied', 'other_apps_data', 'external_volume', 'denied_path', 'missing', 'not_folder', 'too_broad'])
             .optional(),
         }),
       ),
