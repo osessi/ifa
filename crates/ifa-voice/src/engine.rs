@@ -223,15 +223,12 @@ pub struct Spoken {
     pub end: Instant,
 }
 
-impl Spoken {
-    /// `samples` of audio whose last frame was captured at `end`.
-    fn ending(samples: usize, end: Instant) -> Option<Self> {
-        let start = end.checked_sub(Duration::from_secs_f64(
-            samples as f64 / f64::from(SAMPLE_RATE),
-        ))?;
-        Some(Self { start, end })
-    }
-}
+/// Taken off a command's reconstructed start: it errs earlier (two frames).
+const SPOKEN_MARGIN: Duration = Duration::from_millis(64);
+/// Capture times further apart than a frame plus this: frames were lost in between.
+const CAPTURE_GAP: Duration = Duration::from_millis(48);
+/// One frame of audio.
+const FRAME_TIME: Duration = Duration::from_micros(FRAME as u64 * 1_000_000 / SAMPLE_RATE as u64);
 
 /// Événement émis par le moteur, depuis son fil.
 #[derive(Debug, Clone, PartialEq)]
@@ -725,6 +722,8 @@ struct FollowUp {
     verified: bool,
     /// Voicing floor frozen when `wake` opened ([`Core::judge_floor`]).
     floor: f32,
+    /// Capture span of `wake`: the joined command started then.
+    spoken: Option<Spoken>,
 }
 
 /// Contexte d'un segment, fixé à son ouverture.
@@ -811,8 +810,11 @@ struct Core {
     next_housekeeping: Instant,
     /// Capture time of the last frame received.
     last_frame_at: Option<Instant>,
-    /// Capture span of the command being handled, given to its `Utterance`.
+    /// Capture span of the command being handled, given to its `Utterance` (then cleared).
     spoken: Option<Spoken>,
+    /// Capture time of the first frame after frames were lost (the capture queue dropped its
+    /// oldest, or the device skipped).
+    last_gap: Option<Instant>,
 }
 
 impl Core {
@@ -866,6 +868,7 @@ impl Core {
             next_housekeeping: Instant::now() + housekeeping,
             last_frame_at: None,
             spoken: None,
+            last_gap: None,
         }
     }
 
@@ -1043,9 +1046,6 @@ impl Core {
             Command::PushToTalk(true) => self.press(),
             Command::PushToTalk(false) => {
                 if let Some(ptt) = self.ptt.take() {
-                    self.spoken = self
-                        .last_frame_at
-                        .and_then(|at| Spoken::ending(ptt.pcm.len(), at));
                     self.finish_push_to_talk(ptt, false);
                 }
             }
@@ -1157,6 +1157,7 @@ impl Core {
         self.follow_up = Some(FollowUp {
             deadline: now + window,
             echo_until,
+            spoken: wake.as_ref().and(self.spoken),
             wake,
             verified,
             floor: self.judge_floor,
@@ -1227,6 +1228,12 @@ impl Core {
     // --- trames ------------------------------------------------------------------------------
 
     fn frame(&mut self, mic: &[f32; FRAME], at: Instant) {
+        if self
+            .last_frame_at
+            .is_some_and(|prev| at > prev + FRAME_TIME + CAPTURE_GAP)
+        {
+            self.last_gap = Some(at);
+        }
         self.last_frame_at = Some(at);
         let mut reference = [0.0; FRAME];
         self.reference.pull(&mut reference, reference_start(at));
@@ -1278,7 +1285,6 @@ impl Core {
             let max = self.cfg.segmenter.max_segment_ms as usize * SAMPLE_RATE as usize / 1000;
             if ptt.pcm.len() >= max {
                 let ptt = self.ptt.take().expect("pousser-pour-parler en cours");
-                self.spoken = Spoken::ending(ptt.pcm.len(), at);
                 self.finish_push_to_talk(ptt, true);
             }
             self.wake_streaming = false;
@@ -1309,8 +1315,10 @@ impl Core {
         }
         if let Some(segment) = segment {
             if let Some(context) = context {
-                self.spoken = Spoken::ending(segment.pcm.len(), at);
+                self.spoken = self.span(segment.pcm.len(), at);
                 self.segment(segment, context);
+                // Never reused by a later command.
+                self.spoken = None;
             }
         }
         if !self.speaking && self.state != Some(VoiceState::Listening) && open {
@@ -1369,6 +1377,7 @@ impl Core {
     }
 
     fn end_of_stream(&mut self) {
+        self.spoken = None;
         if let Some(ptt) = self.ptt.take() {
             self.finish_push_to_talk(ptt, false);
             return;
@@ -1519,11 +1528,12 @@ impl Core {
                         self.open_follow_up(Some(segment), true, window);
                         return;
                     }
+                    let spoken = self.spoken.take();
                     self.emit(VoiceEvent::Utterance {
                         text: command,
                         lang: lang_code(self.cfg.lang).into(),
                         score,
-                        spoken: self.spoken,
+                        spoken,
                     });
                 }
                 Ok(_) => self.last_error = None,
@@ -1557,11 +1567,12 @@ impl Core {
                 self.last_error = None;
                 if let Some(score) = self.accept(&segment, true) {
                     if !self.too_many_words(&segment.pcm, words(&command).len() + 1, score) {
+                        let spoken = self.spoken.take();
                         self.emit(VoiceEvent::Utterance {
                             text: command,
                             lang: lang_code(self.cfg.lang).into(),
                             score,
-                            spoken: self.spoken,
+                            spoken,
                         });
                     }
                 }
@@ -1613,6 +1624,16 @@ impl Core {
     /// Sans ce second contrôle, le « Ifa » du propriétaire dominerait l'embedding et une autre
     /// voix pourrait dicter la commande. Le tout est transcrit ensemble.
     fn finish_follow_up(&mut self, first: FollowUp, follow_up: Segment) {
+        // The command is « Ifa » and what follows: from the wake word's start to the end.
+        if first.wake.is_some() {
+            self.spoken = match (first.spoken, self.spoken) {
+                (Some(wake), Some(rest)) => Some(Spoken {
+                    start: wake.start.min(rest.start),
+                    end: rest.end,
+                }),
+                _ => None,
+            };
+        }
         let Some(wake) = first.wake else {
             // After a reply: no wake word, the answer is judged alone.
             return self.finish_answer(follow_up);
@@ -1723,9 +1744,25 @@ impl Core {
     }
 
     fn finish_push_to_talk(&mut self, ptt: PushToTalk, truncated: bool) {
+        self.spoken = self
+            .last_frame_at
+            .and_then(|at| self.span(ptt.pcm.len(), at));
         let mut segment = Segment::whole(ptt.pcm, truncated);
         segment.speech_ms = ptt.speech_samples as u64 * 1000 / u64::from(SAMPLE_RATE);
         self.finish_command(segment);
+        self.spoken = None;
+    }
+
+    /// Capture span of `samples` of audio whose last frame was captured at `end`, rebuilt from
+    /// the sample count and taken [`SPOKEN_MARGIN`] earlier; `None` when frames were lost
+    /// within it (the count would understate how long ago it started).
+    fn span(&self, samples: usize, end: Instant) -> Option<Spoken> {
+        let length = Duration::from_secs_f64(samples as f64 / f64::from(SAMPLE_RATE));
+        let start = end.checked_sub(length + SPOKEN_MARGIN)?;
+        if self.last_gap.is_some_and(|gap| gap > start) {
+            return None;
+        }
+        Some(Spoken { start, end })
     }
 
     /// Commande sans mot d'éveil (pousser-pour-parler, fenêtre de suite) : empreinte, puis
@@ -1759,11 +1796,12 @@ impl Core {
                     WakeMatch::None => crate::wake::capped(text.trim()),
                 };
                 if !text.is_empty() && !self.too_many_words(&segment.pcm, spoken, score) {
+                    let spoken = self.spoken.take();
                     self.emit(VoiceEvent::Utterance {
                         text,
                         lang: lang_code(self.cfg.lang).into(),
                         score,
-                        spoken: self.spoken,
+                        spoken,
                     });
                 }
             }

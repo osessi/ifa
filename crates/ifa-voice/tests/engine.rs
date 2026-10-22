@@ -3675,3 +3675,121 @@ fn wireless_output_gets_a_long_echo_guard() {
     let events = echo_after(latency, true, Duration::from_millis(1500));
     assert!(!events.all().iter().any(is_unverified));
 }
+
+// --- capture span of a command (spoken answers to cards) ---------------------------------------
+
+/// Frames on a clock of their own: 32 ms apart from `base`, one second later from frame
+/// `gap_at` on (frames lost in between).
+struct TimedSource {
+    rx: Receiver<[f32; FRAME]>,
+    base: Instant,
+    n: u32,
+    gap_at: Option<u32>,
+}
+
+impl AudioSource for TimedSource {
+    fn next_frame(&mut self) -> Result<Option<[f32; FRAME]>, VoiceError> {
+        Ok(self.next_frame_timed()?.map(|(f, _)| f))
+    }
+
+    fn next_frame_timed(&mut self) -> Result<Option<([f32; FRAME], Instant)>, VoiceError> {
+        let Ok(frame) = self.rx.recv() else {
+            return Ok(None);
+        };
+        let lost = self.gap_at.is_some_and(|g| self.n >= g);
+        let at = self.base
+            + Duration::from_millis(32) * self.n
+            + if lost {
+                Duration::from_secs(1)
+            } else {
+                Duration::ZERO
+            };
+        self.n += 1;
+        Ok(Some((frame, at)))
+    }
+}
+
+fn timed_channel(gap_at: Option<u32>) -> (Sender<[f32; FRAME]>, Box<dyn AudioSource>, Instant) {
+    let (tx, rx) = unbounded();
+    let base = Instant::now();
+    (
+        tx,
+        Box::new(TimedSource {
+            rx,
+            base,
+            n: 0,
+            gap_at,
+        }),
+        base,
+    )
+}
+
+const LEAD: u32 = 30;
+
+/// One command after `LEAD` silent frames; its utterance's capture span.
+fn command_span(gap_at: Option<u32>) -> (Option<ifa_voice::Spoken>, Instant) {
+    let (tx, source, base) = timed_channel(gap_at);
+    let (engine, events, _) = launch(EngineCfg::default(), source, Fakes::default());
+    send_frames(&tx, &silence(LEAD as usize));
+    send_command(&tx, "owner_ifa_cmd_1.wav");
+    assert!(events.wait_for(WAIT, is_utterance));
+    engine.shutdown();
+    let spoken = events.spoken();
+    assert_eq!(spoken.len(), 1);
+    (spoken[0].1, base)
+}
+
+#[test]
+fn spoken_span_starts_no_later_than_the_command() {
+    let (spoken, base) = command_span(Some(5));
+    let spoken = spoken.expect("a gap before the command: span known");
+    // The command's audio begins after the lead (plus the lost second): the span starts
+    // no later, and covers the whole command.
+    let command_start = base + Duration::from_secs(1) + Duration::from_millis(32) * LEAD;
+    assert!(
+        spoken.start <= command_start + Duration::from_millis(32 * 4),
+        "{spoken:?}"
+    );
+    assert!(spoken.end - spoken.start >= Duration::from_millis(500));
+}
+
+#[test]
+fn frames_lost_within_a_command_leave_its_span_unknown() {
+    // Lost in the middle of the command: the sample count would understate its start.
+    let (spoken, _) = command_span(Some(LEAD + 10));
+    assert_eq!(spoken, None);
+}
+
+#[test]
+fn follow_up_span_starts_with_the_wake_word() {
+    let (tx, source, base) = timed_channel(None);
+    let (engine, events, _) = launch(
+        EngineCfg::default(),
+        source,
+        Fakes {
+            wake: Ok(WakeMatch::Wake {
+                command: String::new(),
+            }),
+            emb_quiet: Some(unit(0)),
+            ..Fakes::default()
+        },
+    );
+    let wake = frames_of(&wav_pcm("owner_ifa_cmd_1.wav"));
+    send_frames(&tx, &wake);
+    send_frames(&tx, &silence(20));
+    assert!(events.wait_for(WAIT, |e| *e == VoiceEvent::AwaitingCommand));
+    send_frames(&tx, &quieter(&frames_of(&wav_pcm("owner_ifa_cmd_2.wav"))));
+    send_frames(&tx, &silence(20));
+    assert!(events.wait_for(WAIT, is_utterance), "{:?}", events.all());
+    engine.shutdown();
+    let [(_, Some(spoken))] = events.spoken()[..] else {
+        panic!("no capture span: {:?}", events.spoken());
+    };
+    // « Ifa » and the command are one answer: it started with the wake word, before the
+    // follow-up audio was captured.
+    let follow_up_start = base + Duration::from_millis(32) * (wake.len() as u32 + 20);
+    assert!(
+        spoken.start < follow_up_start - Duration::from_millis(500),
+        "{spoken:?}"
+    );
+}
