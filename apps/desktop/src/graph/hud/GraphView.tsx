@@ -346,7 +346,8 @@ export function GraphView({
             </p>
           )}
           {loaded && store.nodeCount === 0 && <EmptyState />}
-          {bench && <BenchOverlay stats={bench} store={store} forced={forcedTier} onForce={setForcedTier} />}
+          {/* DEV first: a production build drops the overlay's code. */}
+          {import.meta.env.DEV && bench && <BenchOverlay stats={bench} store={store} forced={forcedTier} onForce={setForcedTier} />}
         </div>
       )}
     </div>
