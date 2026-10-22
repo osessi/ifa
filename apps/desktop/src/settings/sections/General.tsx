@@ -1,6 +1,7 @@
 import { useEffect, useRef, useState, type KeyboardEvent, type ReactNode } from 'react';
 import { invoke } from '@tauri-apps/api/core';
 import fr from '../../i18n/fr.json';
+import { notifySave } from '../../ui/SaveToast';
 import { validateFirstName } from '../../daily/settingsLogic';
 import { ACCENT_ORB, EYES, ORB_EYES_KEY, ORB_REST_KEY, eyesPref, restPref, toCss, type EyeStyle, type RestPref } from '../../orb/look';
 import { OrbFallback } from '../../orb/OrbFallback';
@@ -88,6 +89,7 @@ function FirstName() {
         saved.current = name;
         setText(name);
         setFailed(false);
+        notifySave('saved');
       },
       () => setFailed(true),
     );

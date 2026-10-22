@@ -1,6 +1,7 @@
 import { useEffect, useState } from 'react';
 import { invoke } from '@tauri-apps/api/core';
 import fr from '../i18n/fr.json';
+import { notifySave } from '../ui/SaveToast';
 import { Button } from '../ui/Button';
 import { ConfirmDialog } from '../ui/ConfirmDialog';
 import { SettingRow, SettingsGroup } from '../ui/Group';
@@ -29,6 +30,7 @@ export function DeniedSites() {
     try {
       setApplied(await invoke<string[]>('denied_sites_set', { hosts }));
       setFailed(false);
+      notifySave('saved');
     } catch {
       setFailed(true);
     }
@@ -115,7 +117,10 @@ export function MaxSteps() {
     if (v === null) return;
     setSteps(String(v));
     void invoke('settings_set', { key: MAX_STEPS_KEY, value: v })
-      .then(() => setFailed(false))
+      .then(() => {
+        setFailed(false);
+        notifySave('saved');
+      })
       .catch(() => setFailed(true));
   };
   return (

@@ -3,6 +3,7 @@ import { invoke as tauriInvoke } from '@tauri-apps/api/core';
 import { getCurrentWindow } from '@tauri-apps/api/window';
 import fr from '../i18n/fr.json';
 import { SettingsGroup } from '../ui/Group';
+import { notifySave } from '../ui/SaveToast';
 import { fmt } from '../i18n/format';
 import { DndControl } from './Panel';
 import {
@@ -36,7 +37,6 @@ const REPEATS = [5, 10, 15, 30, 60];
 /** « Au quotidien » settings: you, recap, calendar and reminders (`daily`), or the notifications group. */
 export function DailySettings({ part = 'daily' }: { part?: 'daily' | 'notifications' }) {
   const [v, setV] = useState<DailyValues | null>(null);
-  const [flash, setFlash] = useState<'saved' | 'failed' | null>(null);
   const [cityBad, setCityBad] = useState(false);
   const [asking, setAsking] = useState(false);
   const savers = useRef(new Map<DailyField, ReturnType<typeof serialUpdater<unknown>>>());
@@ -64,7 +64,7 @@ export function DailySettings({ part = 'daily' }: { part?: 'daily' | 'notificati
 
   if (!v) return <p className="muted">{fr.prefs.loading}</p>;
 
-  const done = (ok: boolean) => setFlash(ok ? 'saved' : 'failed');
+  const done = (ok: boolean) => notifySave(ok ? 'saved' : 'failed');
   type Saved = Exclude<DailyField, 'dndUntil'> & keyof DailyValues;
   // One queue per setting: each save starts from the last saved value, so quick clicks never lose a change.
   const update = <K extends Saved>(field: K, change: (cur: DailyValues[K]) => DailyValues[K]) => {
@@ -113,12 +113,6 @@ export function DailySettings({ part = 'daily' }: { part?: 'daily' | 'notificati
 
   return (
     <div className="prefs-page">
-      {flash && (
-        <p className={flash === 'saved' ? 'flash' : 'flash flash-error'} role="status">
-          {flash === 'saved' ? fr.prefs.saved : fr.prefs.saveFailed}
-        </p>
-      )}
-
       {part === 'daily' && (
         <>
           <SettingsGroup id="daily.you" title={t.you}>

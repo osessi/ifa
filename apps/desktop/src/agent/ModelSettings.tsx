@@ -6,6 +6,7 @@ import fr from '../i18n/fr.json';
 import { SettingsGroup } from '../ui/Group';
 import { fmt, formatUsd } from '../i18n/format';
 import { Button } from '../ui/Button';
+import { notifySave } from '../ui/SaveToast';
 import { LocalLibrary, type LibraryInfo } from './LocalLibrary';
 import { PresetPicker } from './PresetPicker';
 import {
@@ -378,7 +379,6 @@ function RoleRow({
 export function ModelSettings() {
   const [s, setS] = useState<State | null>(null);
   const [unavailable, setUnavailable] = useState(false);
-  const [flash, setFlash] = useState<'saved' | 'failed' | null>(null);
   const [premiumVariant, setPremiumVariant] = useState<'premium' | 'premium_openai'>('premium');
 
   const reload = useCallback(async () => {
@@ -400,18 +400,12 @@ export function ModelSettings() {
     return () => void off.then((f) => f());
   }, [reload]);
 
-  useEffect(() => {
-    if (!flash) return;
-    const t = window.setTimeout(() => setFlash(null), 1800);
-    return () => window.clearTimeout(t);
-  }, [flash]);
-
   const save = async (pairs: [string, unknown][]) => {
     try {
       for (const [k, v] of pairs) await setSetting(k, v);
-      setFlash('saved');
+      notifySave('saved');
     } catch {
-      setFlash('failed');
+      notifySave('failed');
     }
     await reload();
   };
@@ -421,7 +415,7 @@ export function ModelSettings() {
   const choosePreset = (id: PresetId | 'custom') => {
     if (id === 'custom') return void save([['models.preset', 'custom']]);
     const roles = rolesForPreset(s.catalog, id);
-    if (!roles) return setFlash('failed');
+    if (!roles) return notifySave('failed');
     void save([
       ['models.roles', roles],
       ['models.preset', id],
@@ -449,11 +443,6 @@ export function ModelSettings() {
   return (
     <div className="prefs-page">
       {s.preset === null && <p className="banner">{fr.prefs.welcome}</p>}
-      {flash && (
-        <p className={flash === 'saved' ? 'flash' : 'flash flash-error'} role="status">
-          {flash === 'saved' ? fr.prefs.saved : fr.prefs.saveFailed}
-        </p>
-      )}
 
       <SettingsGroup id="models.preset" title={fr.prefs.preset.title}>
         <PresetPicker
@@ -570,7 +559,7 @@ export function ModelSettings() {
 
       <details className="group advanced">
         <summary>{fr.prefs.advanced}</summary>
-        <Endpoints s={s} onSaved={() => void reload()} save={save} setFlash={setFlash} />
+        <Endpoints s={s} onSaved={() => void reload()} save={save} />
         <SettingsGroup id="models.local" title={fr.prefs.local.title}>
           {local && (
             <>
@@ -642,12 +631,10 @@ function Endpoints({
   s,
   onSaved,
   save,
-  setFlash,
 }: {
   s: State;
   onSaved: () => void;
   save: (pairs: [string, unknown][]) => Promise<void>;
-  setFlash: (f: 'saved' | 'failed') => void;
 }) {
   const [ollama, setOllama] = useState(s.ollamaUrl);
   const ollamaBad = ollama.trim() !== '' && !isAllowedOllamaUrl(ollama);
@@ -658,9 +645,9 @@ function Endpoints({
   const run = async (cmd: string, args: Record<string, unknown>) => {
     try {
       await invoke(cmd, args);
-      setFlash('saved');
+      notifySave('saved');
     } catch {
-      setFlash('failed');
+      notifySave('failed');
     }
     onSaved();
   };

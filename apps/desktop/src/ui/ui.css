@@ -349,3 +349,51 @@
 .ui-wordmark-eye {
   fill: var(--knob);
 }
+
+/* Floating save toast (top centre, over the content: never moves the layout). */
+.save-toast-region {
+  position: fixed;
+  top: var(--space-3);
+  left: 50%;
+  z-index: 50;
+  transform: translateX(-50%);
+  pointer-events: none;
+}
+
+.save-toast {
+  display: inline-flex;
+  align-items: center;
+  gap: var(--space-2);
+  padding: 6px var(--space-4) 6px 7px;
+  border: var(--hairline) solid var(--line);
+  border-radius: 999px;
+  background: var(--surface);
+  box-shadow: var(--shadow-2);
+  font: var(--text-headline);
+  white-space: nowrap;
+  animation: save-toast-in var(--dur-base) var(--ease-emphasized);
+}
+
+.save-toast[data-outcome='failed'] {
+  color: var(--danger);
+}
+
+@keyframes save-toast-in {
+  from {
+    opacity: 0;
+    transform: translateY(-8px) scale(0.96);
+  }
+}
+
+/* The knob token is white in both themes: the check stays white on every accent. */
+.verified-rosette-body {
+  fill: var(--accent);
+}
+
+.verified-rosette-check {
+  fill: none;
+  stroke: var(--knob);
+  stroke-width: 2.2;
+  stroke-linecap: round;
+  stroke-linejoin: round;
+}

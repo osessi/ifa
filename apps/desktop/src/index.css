@@ -214,22 +214,6 @@
   background: var(--fill);
 }
 
-.flash {
-  position: sticky;
-  top: 0;
-  z-index: 1;
-  align-self: center;
-  margin: 0;
-  padding: 2px 10px;
-  border-radius: var(--radius-m);
-  background: var(--fill-strong);
-  font-size: var(--size-footnote);
-}
-
-.flash-error {
-  color: var(--danger);
-}
-
 .presets {
   display: grid;
   grid-template-columns: 1fr 1fr;

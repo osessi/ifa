@@ -2,6 +2,7 @@ import { useEffect, useState } from 'react';
 import { invoke } from '@tauri-apps/api/core';
 import type { LocalLibraryEntry, MemoryStats } from '@ifa/protocol';
 import fr from '../i18n/fr.json';
+import { notifySave } from '../ui/SaveToast';
 import { SettingsGroup } from '../ui/Group';
 import { fmt, formatBytes } from '../i18n/format';
 import { dateInputValue, parseIntIn, storageGrowth } from './memoryLogic';
@@ -17,7 +18,10 @@ function useSetting<T>(key: string, fallback: T, valid: (v: unknown) => v is T) 
       .then((v) => setValue(valid(v) ? v : fallback))
       .catch(() => setValue(fallback));
   }, [key]); // `fallback` and `valid` are constants of each call site
-  const save = (next: T) => void invoke('settings_set', { key, value: next }).then(() => setValue(next)).catch(() => undefined);
+  const save = (next: T) => void invoke('settings_set', { key, value: next }).then(() => {
+      setValue(next);
+      notifySave('saved');
+    }).catch(() => notifySave('failed'));
   return [value, save, setValue] as const;
 }
 

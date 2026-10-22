@@ -1,9 +1,11 @@
 import { useEffect, useState } from 'react';
 import { invoke } from '@tauri-apps/api/core';
+import { notifySave } from '../ui/SaveToast';
 
 /**
  * A brain setting read once (`undefined` until read, `fallback` when unreadable) and written
- * through `settings_set`; the shown value changes only once the write succeeded.
+ * through `settings_set`; the shown value changes only once the write succeeded, and the window's
+ * save toast tells the outcome.
  */
 export function useSetting<T>(key: string, parse: (v: unknown) => T) {
   const [value, setValue] = useState<T | undefined>(undefined);
@@ -18,8 +20,12 @@ export function useSetting<T>(key: string, parse: (v: unknown) => T) {
       () => {
         setValue(next);
         setFailed(false);
+        notifySave('saved');
       },
-      () => setFailed(true),
+      () => {
+        setFailed(true);
+        notifySave('failed');
+      },
     );
   return { value, save, failed };
 }

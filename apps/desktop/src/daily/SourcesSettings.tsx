@@ -2,6 +2,7 @@ import { useEffect, useRef, useState } from 'react';
 import { invoke } from '@tauri-apps/api/core';
 import type { SourcePolicy } from '@ifa/protocol';
 import fr from '../i18n/fr.json';
+import { notifySave } from '../ui/SaveToast';
 import { SettingsGroup } from '../ui/Group';
 import { KEYS, serialUpdater, sourceRows, withSourcePolicy } from './settingsLogic';
 import { Button } from '../ui/Button';
@@ -32,6 +33,7 @@ export function SourcesSettings() {
       (policies) => {
         setRaw((r) => (r ? { ...r, policies } : r));
         setFailed(false);
+        notifySave('saved');
       },
       () => setFailed(true),
     );

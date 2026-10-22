@@ -3,6 +3,7 @@ import { invoke as tauriInvoke } from '@tauri-apps/api/core';
 import { getCurrentWebviewWindow } from '@tauri-apps/api/webviewWindow';
 import type { Automation, BuiltinAction, HotkeyBinding, TapBinding, TapPattern, TriggerAction } from '@ifa/protocol';
 import fr from '../i18n/fr.json';
+import { notifySave } from '../ui/SaveToast';
 import { automationRow } from '../daily/dailyStore';
 import { displayText } from '../graph/text';
 import { Button } from '../ui/Button';
@@ -105,6 +106,7 @@ export function TriggerSettings({ shortcuts }: { shortcuts: ReactNode }) {
     try {
       await invoke('settings_set', { key, value });
       setFailed(false);
+      notifySave('saved');
       return true;
     } catch {
       setFailed(true);

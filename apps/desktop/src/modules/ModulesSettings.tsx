@@ -3,6 +3,7 @@ import { invoke } from '@tauri-apps/api/core';
 import { getCurrentWebviewWindow } from '@tauri-apps/api/webviewWindow';
 import type { ModuleView } from '@ifa/protocol';
 import fr from '../i18n/fr.json';
+import { notifySave } from '../ui/SaveToast';
 import { displayText } from '../graph/text';
 import { Button } from '../ui/Button';
 import { RowSwitch, SettingRow, SettingsGroup } from '../ui/Group';
@@ -51,6 +52,7 @@ export function ModulesSettings() {
     void invoke('settings_set', { key: DISABLED_KEY, value: next })
       .then(() => {
         setDisabled(next);
+        notifySave('saved');
         reload();
       })
       .catch(() => setFailed(true));
