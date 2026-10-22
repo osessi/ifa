@@ -64,7 +64,7 @@ export function applyA11y(p: A11yPrefs, root: Root = docRoot()) {
 const hex2 = (n: number) => Math.round(Math.min(255, Math.max(0, n))).toString(16).padStart(2, '0');
 export const rgbHex = ([r, g, b]: readonly [number, number, number]) => `#${hex2(r)}${hex2(g)}${hex2(b)}`;
 
-/** Luminance of `--text-on-light` (#1D1D1F). */
+/** Luminance of the `--text-on-light` token (keep in step with tokens.css). */
 const TEXT_ON_LIGHT_LUMINANCE = 0.0123;
 
 /** Relative luminance (WCAG) of an sRGB 0–255 colour. */
