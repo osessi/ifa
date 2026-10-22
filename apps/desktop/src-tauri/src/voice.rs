@@ -39,9 +39,9 @@ use ifa_voice::calibration::{Thresholds, VoiceProfile};
 use ifa_voice::tts::{Synth, VoiceInfo, VoiceQuality};
 use ifa_voice::wake::EnrollWakeModels;
 use ifa_voice::{
-    earcon, AudioSource, DisabledReason, Earcon, Embedder, EngineCfg, EngineDeps, Lang, ListenCheck,
-    Playback, ProbSource, Segment, Transcriber, VoiceEngine, VoiceError, VoiceEvent, VoiceState,
-    WakeDetector, WakeMatch, FRAME,
+    earcon, AudioSource, DisabledReason, Earcon, Embedder, EngineCfg, EngineDeps, Lang,
+    ListenCheck, Playback, ProbSource, Segment, Transcriber, VoiceEngine, VoiceError, VoiceEvent,
+    VoiceState, WakeDetector, WakeMatch, FRAME,
 };
 use serde::Serialize;
 use serde_json::Value;
