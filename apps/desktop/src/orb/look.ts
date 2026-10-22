@@ -94,6 +94,8 @@ export interface OrbTarget {
   sat: number;
   /** The agumaga beads orbiting (consultation). */
   beads: number;
+  /** Short arcs of the state's colour racing round the sphere (acting). */
+  sparks: number;
 }
 
 const REST: OrbTarget = {
@@ -110,6 +112,7 @@ const REST: OrbTarget = {
   dim: 0,
   sat: 1,
   beads: 0,
+  sparks: 0,
 };
 
 const THINKING: OrbTarget = {
@@ -141,6 +144,7 @@ export const LOOKS: Record<OrbState, OrbTarget> = {
     markSpeed: 1.4,
     squint: 0.15,
     look: [1, -0.2],
+    sparks: 1,
   },
   // The eyes look toward the confirmation card (`lookAt`).
   confirming: { ...REST, energy: 0.35, wob: 0.5, tone: BRASS, toneAmt: 0.8, iris: 1 },
@@ -199,7 +203,7 @@ export function initialUniforms(): OrbUniforms {
 /** Time constant of every glide: a state change settles (< 0.3 %) within `MOTION.orb`. */
 const TAU_MS = MOTION.orb / 6;
 const EPS = 0.004;
-const SCALARS = ['energy', 'wob', 'toneAmt', 'iris', 'marks', 'markSpeed', 'open', 'squint', 'dim', 'sat', 'beads'] as const;
+const SCALARS = ['energy', 'wob', 'toneAmt', 'iris', 'marks', 'markSpeed', 'open', 'squint', 'dim', 'sat', 'beads', 'sparks'] as const;
 
 /** Glides `cur` toward `target` (and the eyes toward `look`) over `dtMs`; frame-rate independent. */
 export function stepToward(cur: OrbUniforms, target: OrbTarget, look: Vec2, dtMs: number): OrbUniforms {

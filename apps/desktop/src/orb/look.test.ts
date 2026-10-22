@@ -83,6 +83,8 @@ describe('look', () => {
     for (const s of STATES) expect(LOOKS[s].marks > 0).toBe(s === 'thinking' || s === 'consulting' || s === 'acting');
     expect(LOOKS.consulting.beads).toBe(1);
     for (const s of STATES) if (s !== 'consulting') expect(LOOKS[s].beads).toBe(0);
+    // Acting has its own cue: arcs of its colour round the sphere, nowhere else.
+    for (const s of STATES) expect(LOOKS[s].sparks).toBe(s === 'acting' ? 1 : 0);
   });
 
   it('calm contour at rest, living contour in the active states', () => {

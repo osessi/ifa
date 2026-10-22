@@ -182,6 +182,7 @@ export function Orb({
     let spin = 0;
     let markAngle = 0;
     let beadAngle = 0;
+    let sparkAngle = 0;
     let last = -1;
     let raf = 0;
     // Waits for the next allowed frame (never polls rAF at the display rate).
@@ -252,6 +253,7 @@ export function Orb({
         spin += sec * (0.1 + u.energy * 0.3);
         markAngle += sec * u.markSpeed;
         beadAngle += sec * 0.8;
+        sparkAngle += sec * 3.2;
       }
       u = reduced ? snapTo(target, look) : stepToward(u, target, look, dt);
       const fresh = now - inp.levelAt < LEVEL_FRESH_MS;
@@ -275,6 +277,7 @@ export function Orb({
         spin,
         markAngle,
         beadAngle,
+        sparkAngle,
         voice,
         scale,
         open: u.open * (1 - blink),

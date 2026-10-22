@@ -34,7 +34,7 @@ uniform float uTime, uSpin, uEnergy, uWob, uVoice, uScale, uShake;
 uniform vec2 uLook;
 uniform vec3 uA1, uA2, uTone, uWhite, uPupil, uBead;
 uniform float uToneAmt, uIris, uMarks, uMarkAngle, uOpen, uSquint, uDim, uSat;
-uniform float uHappy, uBounce, uBeads, uBeadAngle;
+uniform float uHappy, uBounce, uBeads, uBeadAngle, uSparks, uSparkAngle;
 uniform int uEyes;
 
 const float VIEW = ${VIEW.toFixed(2)};
@@ -263,6 +263,17 @@ void main() {
   o.rgb += hcol;
   o.a = max(o.a, min(1.0, dot(hcol, vec3(0.33)) * 2.0));
   o = beadsFront + o * (1.0 - beadsFront.a);
+
+  // Acting: three short arcs of the state's colour racing round the sphere, brightest at their head.
+  if (uSparks > 0.001) {
+    float rs = length(q0);
+    float band = 1.0 - smoothstep(0.016, 0.016 + fwidth(rs) * 1.5, abs(rs - 1.12));
+    float seg = fract((atan(q0.y, q0.x) - uSparkAngle) / 6.2831853 * 3.0);
+    float arc = smoothstep(0.0, 0.03, seg) * (1.0 - smoothstep(0.26, 0.30, seg));
+    float s = band * arc * (0.25 + 0.75 * seg / 0.30) * uSparks * (1.0 - uDim);
+    o.rgb += uTone * 1.6 * s;
+    o.a = max(o.a, s);
+  }
   outColor = o;
 }
 `;

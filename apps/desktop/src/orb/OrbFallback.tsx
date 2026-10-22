@@ -25,6 +25,7 @@ export function OrbFallback({ state, eyes }: { state: OrbState; eyes: EyeStyle }
         </radialGradient>
       </defs>
       <circle r="1" fill={`url(#${id}g)`} />
+      {look.sparks > 0 ? <circle r="1.12" fill="none" stroke={toCss(look.tone)} strokeWidth="0.035" strokeDasharray="0.62 1.73" strokeLinecap="round" /> : null}
       {[-0.26, 0.26].map((x) => (
         <g key={x} transform={`translate(${x} -0.05)`}>
           <rect
