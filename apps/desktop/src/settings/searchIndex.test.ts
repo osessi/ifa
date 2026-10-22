@@ -77,7 +77,7 @@ describe('settings index', () => {
 
   it('every_section_has_entries', () => {
     // Daily and Notifications arrive with step 6, Bô with step 9: their entries join at merge.
-    const awaitingMerge = ['daily', 'notifications', 'modules'];
+    const awaitingMerge = ['modules'];
     for (const s of SECTIONS) {
       const count = SETTINGS_INDEX.filter((e) => e.section === s.id).length;
       if (awaitingMerge.includes(s.id)) expect(count, s.id).toBe(0);

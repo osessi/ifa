@@ -3,6 +3,7 @@ import { invoke } from '@tauri-apps/api/core';
 import type { SourcePolicy } from '@ifa/protocol';
 import fr from '../i18n/fr.json';
 import { KEYS, serialUpdater, sourceRows, withSourcePolicy } from './settingsLogic';
+import { Button } from '../ui/Button';
 
 const t = fr.prefs.sensitive;
 const POLICIES: readonly SourcePolicy[] = ['online', 'local', 'refuse'];
@@ -36,7 +37,7 @@ export function SourcesSettings() {
   };
 
   return (
-    <section className="group">
+    <section className="group" id="privacy.sensitive_apps">
       <h3>{t.title}</h3>
       <p className="hint">{t.hint}</p>
       {sourceRows(raw.policies, raw.legacy).map((r) => (
@@ -61,7 +62,9 @@ export function SourcesSettings() {
       ))}
       {failed && <p className="note note-error">{fr.prefs.saveFailed}</p>}
       <p className="hint">
-        <a href="#denied-apps">{t.otherApps}</a>
+        <Button variant="plain" onClick={() => document.getElementById('privacy.denied_apps')?.scrollIntoView()}>
+          {t.otherApps}
+        </Button>
       </p>
     </section>
   );

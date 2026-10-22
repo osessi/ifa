@@ -3,6 +3,8 @@ import { listen } from '@tauri-apps/api/event';
 import fr from '../i18n/fr.json';
 import { AutostartField, DeniedApps, ShortcutField } from '../agent/SettingsView';
 import { ModelSettings } from '../agent/ModelSettings';
+import { DailySettings } from '../daily/DailySettings';
+import { SourcesSettings } from '../daily/SourcesSettings';
 import { MemorySettings } from '../memory/MemorySettings';
 import { Credentials } from '../screen/Credentials';
 import { DeniedSites, MaxSteps } from '../screen/DeniedSites';
@@ -41,17 +43,30 @@ function Screen() {
   );
 }
 
-// `null`: the section's settings arrive with a later step (daily life, modules).
+function Notifications() {
+  return <DailySettings part="notifications" />;
+}
+
+function Privacy() {
+  return (
+    <>
+      <SourcesSettings />
+      <DeniedApps />
+    </>
+  );
+}
+
+// `null`: the section's settings arrive with a later step (modules).
 const CONTENT: Record<SectionId, ComponentType | null> = {
   general: AutostartField,
   models: ModelSettings,
   voice: VoiceSettings,
   triggers: ShortcutField,
-  daily: null,
-  notifications: null,
+  daily: DailySettings,
+  notifications: Notifications,
   memory: MemorySettings,
   screen: Screen,
-  privacy: DeniedApps,
+  privacy: Privacy,
   modules: null,
   about: About,
 };

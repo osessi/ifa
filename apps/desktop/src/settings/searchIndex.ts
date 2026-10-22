@@ -13,10 +13,12 @@ export interface SettingEntry {
 const p = fr.prefs;
 const v = fr.voice.settings;
 const m = fr.memory.settings;
+const d = p.daily;
+const n = p.notify;
 
 /**
- * Every setting the window shows, in sidebar order. Step 6 adds `daily.*`, `notifications.*` and
- * `privacy.sensitive_apps`, step 9 `triggers.*` and `modules.*`, each with its rendered anchor.
+ * Every setting the window shows, in sidebar order. Step 9 adds `triggers.*` and `modules.*`, each
+ * with its rendered anchor.
  */
 export const SETTINGS_INDEX: readonly SettingEntry[] = [
   { id: 'general.autostart', section: 'general', label: fr.settings.autostart.label, keywords: ['démarrage', 'démarrer', 'session', 'connexion', 'lancement'] },
@@ -38,6 +40,16 @@ export const SETTINGS_INDEX: readonly SettingEntry[] = [
 
   { id: 'triggers.text_shortcut', section: 'triggers', label: p.shortcut.title, hint: p.shortcut.hint, keywords: ['clavier', 'touche', 'saisie', 'écrire'] },
 
+  { id: 'daily.you', section: 'daily', label: d.firstName, hint: d.homeCityHint, keywords: ['prénom', 'nom', 'ville', 'météo', 'vous'] },
+  { id: 'daily.greeting', section: 'daily', label: d.greeting, keywords: ['bonjour', 'accueil', 'saluer'] },
+  { id: 'daily.recap', section: 'daily', label: d.recap.title, keywords: ['résumé', 'matin', 'journée', 'récap'] },
+  { id: 'daily.calendar', section: 'daily', label: d.calendar.title, hint: d.calendar.hint, keywords: ['agenda', 'calendrier', 'Google', 'événements', 'rendez-vous'] },
+  { id: 'daily.reminders', section: 'daily', label: d.reminders.title, keywords: ['rappel', 'alerte', 'répéter', 'tâche'] },
+
+  { id: 'notifications.channels', section: 'notifications', label: n.title, hint: n.hint, keywords: ['notification', 'message', 'WhatsApp', 'mail', 'canal'] },
+  { id: 'notifications.quiet', section: 'notifications', label: n.autoQuiet, hint: n.autoQuietHint, keywords: ['silence', 'réunion', 'plein écran', 'applications'] },
+  { id: 'notifications.dnd', section: 'notifications', label: fr.daily.dnd.label, keywords: ['silence', 'pause'] },
+
   { id: 'memory.enabled', section: 'memory', label: m.enabled, keywords: ['souvenir', 'se souvenir', 'ouvrir'] },
   { id: 'memory.extraction', section: 'memory', label: m.extraction, keywords: ['souvenir', 'local', 'automatique'] },
   { id: 'memory.summaries', section: 'memory', label: m.dailyAt, keywords: ['résumé', 'soir', 'semaine'] },
@@ -54,6 +66,7 @@ export const SETTINGS_INDEX: readonly SettingEntry[] = [
   { id: 'screen.max_steps', section: 'screen', label: p.screen.steps.title, hint: p.screen.steps.hint, keywords: ['étapes', 'limite', 'actions'] },
   { id: 'screen.credentials', section: 'screen', label: p.screen.credentials.title, hint: p.screen.credentials.hint, keywords: ['mot de passe', 'mdp', 'password', 'connexion', 'trousseau', 'login'] },
 
+  { id: 'privacy.sensitive_apps', section: 'privacy', label: p.sensitive.title, hint: p.sensitive.hint, keywords: ['sensible', 'local', 'source', 'confidentiel', 'en ligne'] },
   { id: 'privacy.denied_apps', section: 'privacy', label: p.denied.title, hint: p.denied.hint, keywords: ['bloquer', 'interdire', 'application'] },
 
   { id: 'about.privacy', section: 'about', label: fr.settings.about.privacy, hint: fr.settings.about.privacyHint, keywords: ['télémétrie', 'données', 'confidentialité'] },

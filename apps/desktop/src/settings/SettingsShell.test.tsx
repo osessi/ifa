@@ -30,6 +30,7 @@ const answers: Record<string, unknown> = {
   denied_sites_get: [],
   credentials_list: [],
   screen_permissions: { screenRecording: 'granted', accessibility: 'granted' },
+  calendar_status: 'not_determined',
 };
 vi.mock('@tauri-apps/api/core', () => ({
   invoke: vi.fn(async (cmd: string) => {
@@ -42,6 +43,9 @@ vi.mock('@tauri-apps/api/event', () => ({
     listeners.set(name, cb);
     return () => listeners.delete(name);
   }),
+}));
+vi.mock('@tauri-apps/api/window', () => ({
+  getCurrentWindow: () => ({ onFocusChanged: vi.fn(async () => () => undefined) }),
 }));
 vi.mock('@tauri-apps/api/webviewWindow', () => ({
   getCurrentWebviewWindow: () => ({ listen: vi.fn(async () => () => undefined) }),
