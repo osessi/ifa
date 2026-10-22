@@ -155,10 +155,18 @@ export class FakeAutomations implements AutomationApi {
   }
 
   createAutomation(a: Parameters<AutomationApi['createAutomation']>[0]): AutomationRow {
-    const { id, sends, ...rest } = a;
-    const row: AutomationRow = { id: id ?? `a${++this.n}`, ...rest, tz: 'UTC', state: 'active', nextRunAt: null, createdAt: this.now(), updatedAt: this.now(), sends: sends ?? null, deletedAt: null };
+    const { id, sends, on, ...rest } = a;
+    const row: AutomationRow = { id: id ?? `a${++this.n}`, ...rest, on: on ?? null, tz: 'UTC', state: 'active', nextRunAt: null, createdAt: this.now(), updatedAt: this.now(), sends: sends ?? null, deletedAt: null };
     this.rows.set(row.id, row);
     return row;
+  }
+
+  async checkFolder(folder: string): Promise<{ path: string; ok: boolean }> {
+    return { path: folder, ok: true };
+  }
+
+  async calendarAvailable(): Promise<boolean> {
+    return true;
   }
 
   async grantSend(): Promise<{ grantId: string }> {

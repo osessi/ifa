@@ -55,7 +55,7 @@ const MS_MAX: i64 = (1 << 53) - 1;
 
 /// Invisible format characters (bidi overrides and isolates, zero-width marks, BOM, tag characters) and line
 /// separators, as the brain's `cleanText` (`\p{Cf}` + U+2028/U+2029); the zero-width joiner stays (emoji).
-fn invisible(c: char) -> bool {
+pub(crate) fn invisible(c: char) -> bool {
     matches!(c,
         '\u{00AD}' | '\u{0600}'..='\u{0605}' | '\u{061C}' | '\u{06DD}' | '\u{070F}' | '\u{0890}'..='\u{0891}'
         | '\u{08E2}' | '\u{180E}' | '\u{200B}'..='\u{200C}' | '\u{200E}'..='\u{200F}' | '\u{2028}'..='\u{202E}'

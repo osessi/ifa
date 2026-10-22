@@ -5,7 +5,7 @@
 //! sur la même horloge ([`Instant`]) que la référence du lecteur : l'annulation d'écho aligne
 //! ainsi micro et référence.
 
-use crate::{Resampler, VoiceError, FRAME, SAMPLE_RATE};
+use crate::{RawRing, Resampler, VoiceError, FRAME, SAMPLE_RATE};
 use cpal::traits::{DeviceTrait, HostTrait, StreamTrait};
 use cpal::StreamInstant;
 use cpal::{FromSample, Sample, SampleFormat};
@@ -31,6 +31,11 @@ pub trait AudioSource: Send {
         let frame = self.next_frame()?;
         let now = Instant::now();
         Ok(frame.map(|f| (f, now.checked_sub(FRAME_DURATION).unwrap_or(now))))
+    }
+
+    /// Channels 0 and 1 at the device rate, for the side of a knock; `None` by default.
+    fn raw_ring(&self) -> Option<RawRing> {
+        None
     }
 }
 
@@ -263,6 +268,10 @@ pub struct MicSource {
     stamps: VecDeque<(u64, Instant)>,
     shared: Arc<MicShared>,
     stall_timeout: Duration,
+    /// Channels 0 and 1 at the device rate, for the side of a knock (`open(true)`, ≥ 2 channels).
+    ring: Option<RawRing>,
+    /// Channels of the input device.
+    channels: u16,
     /// Fermé à la destruction : le fil du flux s'arrête.
     _stop: Sender<()>,
 }
@@ -271,6 +280,13 @@ impl MicSource {
     /// Ouvre le micro par défaut. Déclenche l'autorisation macOS : ne jamais appeler dans les
     /// tests automatiques.
     pub fn open_default() -> Result<Self, VoiceError> {
+        Self::open(false)
+    }
+
+    /// Like [`open_default`](Self::open_default); with `raw_ring`, also keeps the last 250 ms
+    /// of channels 0 and 1 at the device rate when the device has ≥ 2 channels
+    /// ([`raw_ring`](Self::raw_ring)). Triggers the macOS prompt: never call it from a test.
+    pub fn open(raw_ring: bool) -> Result<Self, VoiceError> {
         let (stop_tx, stop_rx) = bounded::<()>(0);
         let (ready_tx, ready_rx) = bounded::<Result<u32, VoiceError>>(1);
         let shared = Arc::new(MicShared::default());
@@ -291,6 +307,13 @@ impl MicSource {
             )));
         }
         let stream_config: cpal::StreamConfig = config.into();
+        let device_channels = channels as u16;
+        let ring = if raw_ring {
+            RawRing::new(device_channels, rate)
+        } else {
+            None
+        };
+        let ring_cb = ring.clone();
 
         let capacity = MIC_BUFFER_SECONDS * rate as usize / MIC_BLOCK;
         let (tx, rx) = bounded::<MicBlock>(capacity.max(2));
@@ -301,7 +324,7 @@ impl MicSource {
             .name("ifa-mic".into())
             .spawn(move || {
                 let shared_err = Arc::clone(&shared_cb);
-                let sink = BlockSink::new(channels, rate, tx, drop_oldest, shared_cb);
+                let sink = BlockSink::new(channels, rate, tx, drop_oldest, shared_cb, ring_cb);
                 let err_fn = move |e: cpal::Error| on_stream_error(&shared_err, &e);
                 let d = &device;
                 let c = &stream_config;
@@ -339,7 +362,10 @@ impl MicSource {
         let rate = ready_rx
             .recv()
             .map_err(|_| VoiceError::Audio("le fil du micro s'est arrêté".into()))??;
-        Self::from_channel(rx, rate, shared, stop_tx)
+        let mut source = Self::from_channel(rx, rate, shared, stop_tx)?;
+        source.ring = ring;
+        source.channels = device_channels;
+        Ok(source)
     }
 
     fn from_channel(
@@ -359,6 +385,8 @@ impl MicSource {
             stamps: VecDeque::with_capacity(MAX_STAMPS + 1),
             shared,
             stall_timeout: STALL_TIMEOUT,
+            ring: None,
+            channels: 1,
             _stop: stop,
         })
     }
@@ -373,6 +401,17 @@ impl MicSource {
     /// n'a pas suivi.
     pub fn dropped_samples(&self) -> u64 {
         self.shared.dropped.load(Ordering::Relaxed)
+    }
+
+    /// The raw two-channel ring: `None` unless opened with `open(true)` on a device with ≥ 2
+    /// channels. Clones share the ring.
+    pub fn raw_ring(&self) -> Option<RawRing> {
+        self.ring.clone()
+    }
+
+    /// Channels of the input device (the side of a knock needs ≥ 2).
+    pub fn raw_channels(&self) -> u16 {
+        self.channels
     }
 
     /// Erreurs non fatales du flux depuis l'ouverture (sous/sur-régimes, changement de route
@@ -426,6 +465,9 @@ struct BlockSink {
     channel: usize,
     /// Somme des canaux de la trame en cours (stéréo).
     sum: f32,
+    ring: Option<RawRing>,
+    /// Channels 0 and 1 of the current frame, for the ring.
+    raw: [f32; 2],
 }
 
 impl BlockSink {
@@ -435,6 +477,7 @@ impl BlockSink {
         tx: Sender<MicBlock>,
         drop_oldest: Receiver<MicBlock>,
         shared: Arc<MicShared>,
+        ring: Option<RawRing>,
     ) -> Self {
         Self {
             channels: channels.max(1),
@@ -449,15 +492,22 @@ impl BlockSink {
             len: 0,
             channel: 0,
             sum: 0.0,
+            ring,
+            raw: [0.0; 2],
         }
     }
 
     /// `first` : instant de capture de la première trame de `samples`.
     fn push(&mut self, samples: impl Iterator<Item = f32>, first: Instant) {
+        let ring = self.ring.take();
+        let mut raw = ring.as_ref().and_then(|r| r.writer(first));
         let mut frame = 0u64;
         for s in samples {
             if self.channel == 0 || self.channels == 2 {
                 self.sum += s;
+            }
+            if self.channel < 2 {
+                self.raw[self.channel] = s;
             }
             self.channel += 1;
             if self.channel < self.channels {
@@ -470,6 +520,9 @@ impl BlockSink {
                 self.sum
             };
             self.sum = 0.0;
+            if let Some(w) = &mut raw {
+                w.push(self.raw[0], self.raw[1]);
+            }
             if self.len == 0 {
                 self.block.captured_at = first + sample_offset(frame, self.rate);
             }
@@ -481,6 +534,8 @@ impl BlockSink {
                 self.send_block();
             }
         }
+        drop(raw);
+        self.ring = ring;
     }
 
     fn send_block(&mut self) {
@@ -529,6 +584,10 @@ impl MicSource {
 impl AudioSource for MicSource {
     fn next_frame(&mut self) -> Result<Option<[f32; FRAME]>, VoiceError> {
         Ok(self.next_frame_timed()?.map(|(frame, _)| frame))
+    }
+
+    fn raw_ring(&self) -> Option<RawRing> {
+        self.ring.clone()
     }
 
     fn next_frame_timed(&mut self) -> Result<Option<([f32; FRAME], Instant)>, VoiceError> {
@@ -581,12 +640,54 @@ mod tests {
     use crate::test_alloc::{allocs, frees};
 
     fn sink(channels: usize, capacity: usize) -> (BlockSink, Receiver<MicBlock>) {
+        sink_with_ring(channels, capacity, None)
+    }
+
+    fn sink_with_ring(
+        channels: usize,
+        capacity: usize,
+        ring: Option<RawRing>,
+    ) -> (BlockSink, Receiver<MicBlock>) {
         let (tx, rx) = bounded(capacity);
         let shared = Arc::new(MicShared::default());
         (
-            BlockSink::new(channels, SAMPLE_RATE, tx, rx.clone(), shared),
+            BlockSink::new(channels, SAMPLE_RATE, tx, rx.clone(), shared, ring),
             rx,
         )
+    }
+
+    #[test]
+    fn ring_callback_does_not_allocate() {
+        let ring = RawRing::new(2, SAMPLE_RATE).unwrap();
+        let (mut sink, _rx) = sink_with_ring(2, 64, Some(ring.clone()));
+        let data = vec![0.25f32; MIC_BLOCK * 2 * 10];
+        let t0 = Instant::now();
+        sink.push(data.iter().copied(), t0); // the first lock may set up the mutex
+        let (a, f) = (allocs(), frees());
+        for k in 1..4u64 {
+            let at = t0 + sample_offset(k * MIC_BLOCK as u64 * 10, SAMPLE_RATE);
+            sink.push(data.iter().copied(), at);
+        }
+        assert_eq!(allocs(), a, "the callback must not allocate");
+        assert_eq!(frees(), f, "the callback must not free");
+        assert!(ring.window(t0 + Duration::from_millis(1_200), 20).is_some());
+    }
+
+    #[test]
+    fn ring_keeps_channels_0_and_1_at_the_device_rate() {
+        let ring = RawRing::new(4, 48_000).unwrap();
+        let (tx, rx) = bounded(64);
+        let shared = Arc::new(MicShared::default());
+        let mut sink = BlockSink::new(4, 48_000, tx, rx, shared, Some(ring.clone()));
+        let t0 = Instant::now();
+        sink.push(
+            [0.5, -0.25, 0.0, -0.9].into_iter().cycle().take(4 * 4_800),
+            t0,
+        );
+        let ([a, b], rate) = ring.window(t0 + Duration::from_millis(50), 20).unwrap();
+        assert_eq!(rate, 48_000);
+        assert_eq!(a.len(), 960);
+        assert!(a.iter().all(|s| *s == 0.5) && b.iter().all(|s| *s == -0.25));
     }
 
     #[test]
@@ -804,7 +905,7 @@ mod tests {
     fn sink_stamps_each_block_with_its_capture_instant() {
         let (tx, rx) = bounded(8);
         let shared = Arc::new(MicShared::default());
-        let mut sink = BlockSink::new(1, 48_000, tx, rx.clone(), shared);
+        let mut sink = BlockSink::new(1, 48_000, tx, rx.clone(), shared, None);
         let t0 = Instant::now();
         // 1,5 bloc dans un callback, puis 1,5 bloc dans le suivant.
         sink.push(std::iter::repeat_n(0.1, 768), t0);

@@ -384,7 +384,13 @@ pub struct EngineDeps {
     pub player: Arc<dyn Playback>,
     /// `None` : voix désactivée (`Disabled(NotEnrolled)`), jamais d'acceptation par défaut.
     pub voiceprint: Option<Voiceprint>,
+    /// Called on the engine thread with every captured frame after echo cancellation, also
+    /// while Ifa speaks (the tap detector); never while listening is off. Must not block.
+    pub on_frame: Option<FrameHook>,
 }
+
+/// See [`EngineDeps::on_frame`].
+pub type FrameHook = Box<dyn FnMut(&[f32; FRAME], Instant) + Send>;
 
 /// Last check before a reply's follow-up window opens (the core's quiet-moment probe); runs on
 /// the engine thread, may block briefly.
@@ -396,6 +402,7 @@ enum Command {
     Say(String, u64, Option<ListenCheck>),
     StopSpeaking,
     PushToTalk(bool),
+    Listen,
     Shutdown,
 }
 
@@ -492,6 +499,14 @@ impl VoiceEngine {
     /// Pousser-pour-parler : `true` à l'appui, `false` au relâchement.
     pub fn push_to_talk(&self, pressed: bool) {
         let _ = self.commands.send(Command::PushToTalk(pressed));
+    }
+
+    /// Opens the follow-up window as after « Ifa » alone (a tap bound to listening): the
+    /// command needs no wake word but its voice is still checked against the voiceprint, and
+    /// [`VoiceEvent::AwaitingCommand`] is emitted. Ifa's speech is cut first; a deaf engine
+    /// or a held push-to-talk ignores it.
+    pub fn listen_now(&self) {
+        let _ = self.commands.send(Command::Listen);
     }
 
     /// Arrête le moteur et la lecture. Attend la fin du traitement en cours (jusqu'à quelques
@@ -720,6 +735,9 @@ struct FollowUp {
     wake: Option<Segment>,
     /// Was the voice of `wake` verified on arrival? (No for a wake-first detector.)
     verified: bool,
+    /// After a reply: a short closed-set answer may pass unverified ([`Core::finish_answer`]).
+    /// Not after [`VoiceEngine::listen_now`]: the command is judged like a push-to-talk one.
+    answer: bool,
     /// Voicing floor frozen when `wake` opened ([`Core::judge_floor`]).
     floor: f32,
     /// Capture span of `wake`: the joined command started then.
@@ -768,6 +786,7 @@ struct Core {
     synth: Box<dyn Synth>,
     player: Arc<dyn Playback>,
     print: Option<Voiceprint>,
+    on_frame: Option<FrameHook>,
     reference: Box<dyn Reference>,
     aec: EchoCanceller,
     gate: EnergyGate,
@@ -842,6 +861,7 @@ impl Core {
             reference: deps.player.reference(),
             player: deps.player,
             print: deps.voiceprint,
+            on_frame: deps.on_frame,
             aec: EchoCanceller::new(FRAME, AEC_TAIL_MS).expect("trame et queue non nulles"),
             gate: EnergyGate::new(),
             gate_was_open: false,
@@ -1044,6 +1064,7 @@ impl Core {
                 }
             }
             Command::PushToTalk(true) => self.press(),
+            Command::Listen => self.listen_now(),
             Command::PushToTalk(false) => {
                 if let Some(ptt) = self.ptt.take() {
                     self.finish_push_to_talk(ptt, false);
@@ -1157,9 +1178,40 @@ impl Core {
         self.follow_up = Some(FollowUp {
             deadline: now + window,
             echo_until,
+            answer: wake.is_none(),
             spoken: wake.as_ref().and(self.spoken),
             wake,
             verified,
+            floor: self.judge_floor,
+        });
+        self.settle();
+        self.emit(VoiceEvent::AwaitingCommand);
+    }
+
+    /// [`VoiceEngine::listen_now`]: the window of « Ifa » alone, without a wake segment.
+    fn listen_now(&mut self) {
+        if self.deaf() || self.ptt.is_some() {
+            return;
+        }
+        let now = Instant::now();
+        // Speech just cut: its echo tail must not become the command.
+        let echo_until = if self.speaking {
+            self.interrupt();
+            now + UNKNOWN_LATENCY + ECHO_GUARD
+        } else {
+            // Nothing to skip (frames are stamped at capture, before now).
+            now.checked_sub(ECHO_GUARD).unwrap_or(now)
+        };
+        // A segment already open is the room before the tap, not the command.
+        self.drop_segment();
+        self.judge_floor = self.gate.voiced_threshold();
+        self.follow_up = Some(FollowUp {
+            deadline: now + self.cfg.follow_up,
+            echo_until,
+            wake: None,
+            verified: false,
+            answer: false,
+            spoken: None,
             floor: self.judge_floor,
         });
         self.settle();
@@ -1241,6 +1293,10 @@ impl Core {
         if self.deaf() || self.print.is_none() {
             self.wake_streaming = false;
             return;
+        }
+        if let Some(hook) = &mut self.on_frame {
+            let frame: &[f32; FRAME] = clean.as_slice().try_into().expect("one frame in, one out");
+            hook(frame, at);
         }
 
         let predicted: f32 = mic
@@ -1635,8 +1691,11 @@ impl Core {
             };
         }
         let Some(wake) = first.wake else {
-            // After a reply: no wake word, the answer is judged alone.
-            return self.finish_answer(follow_up);
+            // No wake word: the answer after a reply, or the command after a tap, judged alone.
+            return match first.answer {
+                true => self.finish_answer(follow_up),
+                false => self.finish_command(follow_up),
+            };
         };
         let verified = first.verified;
         // Nothing from before the wake word's speech is judged or transcribed.

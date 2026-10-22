@@ -27,9 +27,11 @@ use crate::brain::{InboundError, InboundHandler};
 use crate::custom_providers::{self, CustomProvider, CustomProviders};
 use crate::denied_apps::{self, DeniedApps};
 use crate::endpoints::{self, Dashscope};
+use crate::folders::Folders;
+use crate::modules_registry::{self, ModuleEntry, Modules};
 use crate::protected::{self, Confirms, CONFIRM_WINDOW};
 use crate::screen_api::ScreenApi;
-use crate::system_events::{self, ListenGate};
+use crate::system_events::{self, AppWatch, ListenGate};
 
 /// Code JSON-RPC : le cerveau demande un secret hors de la liste blanche.
 pub const SECRET_NOT_ALLOWED: i64 = -32010;
@@ -49,7 +51,7 @@ pub const APP_DENIED: i64 = -32025;
 
 /// Requêtes du cerveau vers le cœur.
 pub struct CoreApi {
-    vault: Arc<dyn Vault>,
+    pub(crate) vault: Arc<dyn Vault>,
     system: Arc<dyn SystemControl>,
     biometric: Arc<dyn BiometricUnlock>,
     hardware: Arc<dyn HardwareProbe>,
@@ -74,12 +76,23 @@ pub struct CoreApi {
     dashscope_file: Option<PathBuf>,
     /// Sérialise les choix du point d'accès DashScope : fichier et mémoire restent d'accord.
     dashscope_lock: tokio::sync::Mutex<()>,
+    /// Modules registered from the settings window, kept by the core.
+    modules: RwLock<Modules>,
+    modules_file: Option<PathBuf>,
+    /// Serialises registry and module-secret changes: no secret is written for a module being
+    /// removed at the same moment (orphan secret).
+    pub(crate) modules_lock: tokio::sync::Mutex<()>,
+    /// HTTPS client of the OAuth sign-ins (Task 16), and the pending sign-in of each module.
+    pub(crate) oauth_http: Arc<dyn crate::oauth::OAuthHttp>,
+    pub(crate) oauth_flows: Mutex<HashMap<String, tokio::task::AbortHandle>>,
     /// Dossier personnel, pour afficher les chemins en `~/…`.
     home: Option<PathBuf>,
     /// Relais des événements de l'agent vers l'interface.
     ui: Arc<OnceLock<UiSink>>,
     /// Voix d'Ifa : lit à voix haute les réponses `voice.reply` du cerveau.
     voice: OnceLock<VoiceSink>,
+    /// Builtin trigger actions the brain asks of the core (`voice.listen`, `ui.panel_open`…).
+    actions: OnceLock<ActionSink>,
     /// The agent's running turn, tracked from its events ("Fa, stop" cancels it).
     turns: Mutex<Turns>,
     /// An automation's turn (`agent.background`): it may run screen sessions, nothing else of
@@ -94,6 +107,10 @@ pub struct CoreApi {
     listen: Mutex<ListenGate>,
     /// Screen sessions (`screen.*`).
     screen: Arc<ScreenApi>,
+    /// Watched folders and the owner's folder grants (`events.watch`).
+    folders: Arc<Folders>,
+    /// Watched apps (`events.watch`) and Ifa's own last `system.open`.
+    app_watch: Mutex<AppWatch>,
     /// Notification banner watch (`banners.watch`).
     banners: Arc<Banners>,
     /// Memory windows for `ui.show_memory` (absent: `unavailable`).
@@ -219,6 +236,22 @@ pub type UiSink = Box<dyn Fn(UiEvent, Value) + Send + Sync>;
 /// whether the core allows listening after it (the quiet probe is still to run). Appelé
 /// depuis la tâche de lecture du client : ne doit pas bloquer.
 pub type VoiceSink = Box<dyn Fn(&str, bool) + Send + Sync>;
+
+/// A builtin trigger action run by the core (a tap or hotkey bound to it, through the brain).
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum BrainAction {
+    /// `voice.listen`: listen as after « Ifa » alone.
+    Listen,
+    /// `voice.stop`: the « Fa, stop » path (speech cut, running turn cancelled, screen stopped).
+    Stop,
+    /// `ui.ask_open`: the text-input shortcut's handler.
+    AskOpen,
+    /// `ui.panel_open`: the daily panel.
+    PanelOpen,
+}
+
+/// Runs a [`BrainAction`]; called from the brain client's task: must not block.
+pub type ActionSink = Box<dyn Fn(BrainAction) + Send + Sync>;
 
 const RECORDING_APP_MAX: usize = 120;
 
@@ -364,9 +397,15 @@ impl CoreApi {
             dashscope: RwLock::new(Dashscope::NotLoaded),
             dashscope_file: None,
             dashscope_lock: tokio::sync::Mutex::new(()),
+            modules: RwLock::new(Modules::NotLoaded),
+            modules_file: None,
+            modules_lock: tokio::sync::Mutex::new(()),
+            oauth_http: Arc::new(crate::oauth::ReqwestHttp::default()),
+            oauth_flows: Mutex::default(),
             home: std::env::var_os("HOME").map(PathBuf::from),
             ui: Arc::default(),
             voice: OnceLock::new(),
+            actions: OnceLock::new(),
             turns: Mutex::new(Turns::default()),
             signals: Arc::new(ifa_platform::UnsupportedSignals),
             background: Mutex::new(None),
@@ -374,6 +413,8 @@ impl CoreApi {
             quiet_apps: RwLock::new(default_quiet_apps()),
             listen: Mutex::new(ListenGate::default()),
             screen: Arc::new(ScreenApi::unsupported()),
+            folders: Arc::new(Folders::unsupported()),
+            app_watch: Mutex::new(AppWatch::default()),
             memory_ui: OnceLock::new(),
         }
     }
@@ -402,6 +443,16 @@ impl CoreApi {
 
     pub fn screen(&self) -> &Arc<ScreenApi> {
         &self.screen
+    }
+
+    /// Folder grants and watch of this core (by default: none).
+    pub fn with_folders(mut self, folders: Folders) -> Self {
+        self.folders = Arc::new(folders);
+        self
+    }
+
+    pub fn folders(&self) -> &Arc<Folders> {
+        &self.folders
     }
 
     /// Quiet-moment probe of the platform (default: unsupported, all false).
@@ -495,6 +546,21 @@ impl CoreApi {
     /// microphone closed (blocking probe, run on the voice engine thread).
     pub fn may_open_listen_window(&self) -> bool {
         !self.listen_gate().dnd_on(system_events::now_ms()) && !self.quiet_blocks_listening_now()
+    }
+
+    /// `system.app_activated` params when `bundle_id` is watched (Ifa's own when a screen
+    /// session runs or Ifa just opened something).
+    pub fn app_activated(&self, bundle_id: &str) -> Option<Value> {
+        let in_session = self.screen.in_session();
+        self.app_watch
+            .lock()
+            .unwrap_or_else(|e| e.into_inner())
+            .activation(
+                bundle_id,
+                Instant::now(),
+                system_events::now_ms(),
+                in_session,
+            )
     }
 
     pub fn note_session(&self) {
@@ -634,6 +700,12 @@ impl CoreApi {
     }
 
     /// Branche la voix (une seule fois).
+    pub fn set_action_sink(&self, sink: ActionSink) {
+        if self.actions.set(sink).is_err() {
+            log::warn!("trigger actions already wired");
+        }
+    }
+
     pub fn set_voice_sink(&self, sink: VoiceSink) {
         if self.voice.set(sink).is_err() {
             log::warn!("voix déjà branchée");
@@ -777,6 +849,210 @@ impl CoreApi {
                 (e.slug, present)
             })
             .collect()
+    }
+
+    /// Module registry file, loaded at once. Before this call, or if the file is unreadable or
+    /// invalid, no module secret is served.
+    pub fn with_modules_file(mut self, path: PathBuf) -> Self {
+        *self.modules.get_mut().unwrap_or_else(|e| e.into_inner()) = modules_registry::load(&path);
+        self.modules_file = Some(path);
+        self
+    }
+
+    /// HTTPS client of the OAuth sign-ins (a fake authorization server in tests).
+    pub fn with_oauth_http(mut self, http: Arc<dyn crate::oauth::OAuthHttp>) -> Self {
+        self.oauth_http = http;
+        self
+    }
+
+    pub(crate) fn module_entry(&self, slug: &str) -> Option<ModuleEntry> {
+        match &*self.modules.read().unwrap_or_else(|e| e.into_inner()) {
+            Modules::Loaded(reg) => reg.get(slug).cloned(),
+            _ => None,
+        }
+    }
+
+    /// `secrets.get` binding of `<slug>:<NAME>`: `Some(origin)` when the slug is registered
+    /// and lists the name (`origin` is `None` for a local module), else `None`.
+    fn module_secret_binding(&self, rest: &str) -> Option<Option<String>> {
+        let (slug, name) = rest.split_once(':')?;
+        // Both parts well-formed (neither may contain ':').
+        ifa_vault::module_secret_entry(slug, name)?;
+        let entry = self.module_entry(slug)?;
+        entry
+            .secrets
+            .iter()
+            .any(|n| n == name)
+            .then_some(entry.origin)
+    }
+
+    /// Writes the registry (with `slug` set to `entry`, or removed when `None`), after
+    /// deleting the vault entries in `delete`. A failed deletion keeps the previous registry.
+    pub(crate) async fn modules_commit(
+        &self,
+        slug: &str,
+        entry: Option<ModuleEntry>,
+        delete: Vec<String>,
+    ) -> Result<(), String> {
+        let path = self
+            .modules_file
+            .clone()
+            .ok_or_else(|| "module registry unavailable".to_string())?;
+        let Modules::Loaded(mut reg) = self
+            .modules
+            .read()
+            .unwrap_or_else(|e| e.into_inner())
+            .clone()
+        else {
+            return Err("module registry unavailable".into());
+        };
+        let vault = self.vault.clone();
+        tokio::task::spawn_blocking(move || delete.iter().try_for_each(|e| vault.delete(e)))
+            .await
+            .map_err(|e| e.to_string())?
+            .map_err(|e| {
+                log::error!("module secret deletion failed: {e}");
+                format!("could not delete the module's secrets: {e}")
+            })?;
+        match entry {
+            Some(entry) => reg.insert(slug.to_string(), entry),
+            None => reg.remove(slug),
+        };
+        let to_write = reg.clone();
+        tokio::task::spawn_blocking(move || modules_registry::save(&path, &to_write))
+            .await
+            .map_err(|e| e.to_string())?
+            .map_err(|e| format!("could not save the module registry: {e}"))?;
+        *self.modules.write().unwrap_or_else(|e| e.into_inner()) = Modules::Loaded(reg);
+        Ok(())
+    }
+
+    /// Registers (or updates) a module from the settings window, never from the brain. Secrets
+    /// of names no longer listed are deleted; a new origin deletes every secret and OAuth
+    /// token of the module (they were bound to the old one). Returns the vault entries to
+    /// signal to the brain (`secrets.changed`).
+    pub async fn module_register(
+        &self,
+        slug: &str,
+        secrets: Vec<String>,
+        origin: Option<String>,
+    ) -> Result<Vec<String>, String> {
+        let _guard = self.modules_lock.lock().await;
+        let mut entry = modules_registry::validate(slug, secrets, origin)?;
+        let old = self.module_entry(slug);
+        // The OAuth client stays while the origin does (its tokens are deleted with it).
+        entry.oauth = old
+            .as_ref()
+            .filter(|o| o.origin == entry.origin)
+            .and_then(|o| o.oauth.clone());
+        let mut changed = modules_registry::vault_entries(slug, &entry);
+        let delete: Vec<String> = match &old {
+            Some(old) if old.origin != entry.origin => modules_registry::vault_entries(slug, old),
+            Some(old) => old
+                .secrets
+                .iter()
+                .filter(|n| !entry.secrets.contains(n))
+                .filter_map(|n| ifa_vault::module_secret_entry(slug, n))
+                .collect(),
+            None => Vec::new(),
+        };
+        changed.extend(
+            delete
+                .iter()
+                .filter(|e| !changed.contains(e))
+                .cloned()
+                .collect::<Vec<_>>(),
+        );
+        self.modules_commit(slug, Some(entry), delete).await?;
+        Ok(changed)
+    }
+
+    /// Stores a secret typed in the settings window for a registered module and listed name;
+    /// returns the vault entry name. The value is never echoed back.
+    pub async fn module_secret_set(
+        &self,
+        slug: &str,
+        name: &str,
+        value: &str,
+    ) -> Result<String, String> {
+        let _guard = self.modules_lock.lock().await;
+        let listed = self
+            .module_entry(slug)
+            .is_some_and(|e| e.secrets.iter().any(|n| n == name));
+        let entry = ifa_vault::module_secret_entry(slug, name)
+            .filter(|_| listed)
+            .ok_or_else(|| "unknown module secret".to_string())?;
+        let value = zeroize::Zeroizing::new(validate_module_secret(value)?);
+        let vault = self.vault.clone();
+        let target = entry.clone();
+        tokio::task::spawn_blocking(move || vault.set(&target, value.as_bytes()))
+            .await
+            .map_err(|e| e.to_string())?
+            .map_err(|e| e.to_string())?;
+        Ok(entry)
+    }
+
+    /// Presence of each listed secret of a registered module, never its value.
+    /// Blocking (keychain): call it off the async runtime.
+    pub fn module_secret_status(&self, slug: &str) -> Result<HashMap<String, bool>, String> {
+        let entry = self
+            .module_entry(slug)
+            .ok_or_else(|| "unknown module".to_string())?;
+        Ok(entry
+            .secrets
+            .into_iter()
+            .map(|name| {
+                let present =
+                    ifa_vault::module_secret_entry(slug, &name).is_some_and(|e| {
+                        match self.vault.get(&e) {
+                            Ok(Some(mut bytes)) => {
+                                bytes.zeroize();
+                                true
+                            }
+                            _ => false,
+                        }
+                    });
+                (name, present)
+            })
+            .collect())
+    }
+
+    /// Removes a module: deletes every secret and OAuth token of the slug, then its entry.
+    /// Returns the deleted vault entries (an unknown slug: nothing to delete).
+    pub async fn module_unregister(&self, slug: &str) -> Result<Vec<String>, String> {
+        // A pending sign-in of the module ends now (it would store nothing anyway).
+        if let Some(flow) = self
+            .oauth_flows
+            .lock()
+            .unwrap_or_else(|e| e.into_inner())
+            .remove(slug)
+        {
+            flow.abort();
+        }
+        let _guard = self.modules_lock.lock().await;
+        let Some(old) = self.module_entry(slug) else {
+            return Ok(Vec::new());
+        };
+        let delete = modules_registry::vault_entries(slug, &old);
+        self.modules_commit(slug, None, delete.clone()).await?;
+        Ok(delete)
+    }
+
+    /// A removed module (the brain already stopped it and deleted its folder and row): signed out
+    /// at its server when it has an OAuth client (revocation is best effort), then unregistered,
+    /// which deletes every secret and token of it. Returns the vault entries to announce.
+    pub async fn module_remove(&self, slug: &str) -> Result<Vec<String>, String> {
+        let mut entries = Vec::new();
+        if self.module_entry(slug).is_some_and(|m| m.oauth.is_some()) {
+            match self.oauth_sign_out(slug).await {
+                Ok(e) => entries.extend(e),
+                Err(e) => log::warn!("module {slug}: sign-out before removal failed: {e}"),
+            }
+        }
+        entries.extend(self.module_unregister(slug).await?);
+        entries.sort();
+        entries.dedup();
+        Ok(entries)
     }
 
     /// Fichier du point d'accès DashScope, chargé tout de suite. Illisible ou non officiel :
@@ -1219,6 +1495,11 @@ impl CoreApi {
                     target: OpenTarget,
                 }
                 let P { target } = parse(params)?;
+                // Before the launch: the app may come to the front before the call returns.
+                self.app_watch
+                    .lock()
+                    .unwrap_or_else(|e| e.into_inner())
+                    .note_open(Instant::now());
                 let was_revealed = |o: OpenOutcome| o == OpenOutcome::Revealed;
                 // An automation's granted session opens only the apps its grant names.
                 let outside_grant = || InboundError {
@@ -1381,12 +1662,16 @@ impl CoreApi {
                     // Seul le jeton d'annulation d'une mise à la corbeille permet de sortir un
                     // élément de la corbeille.
                     Kind::Undo => {
+                        let dest = to.clone();
                         blocking(move || sys.restore_from_trash(&from, &to)).await?;
+                        self.folders.note_own(&dest);
                         Ok(ok())
                     }
                     // Annulation d'un déplacement : déplacement ordinaire, sans nouveau jeton.
                     Kind::UndoMove => {
+                        let dest = to.clone();
                         blocking(move || sys.move_item(&from, &to)).await?;
+                        self.folders.note_own(&dest);
                         Ok(ok())
                     }
                     // Voice and grant tokens only cover send cards: never a move.
@@ -1409,6 +1694,7 @@ impl CoreApi {
                         .map_err(|_| InboundError::internal())?
                         .map_err(platform_error)?;
                         let (moved, original, landed) = landed;
+                        self.folders.note_own(&landed);
                         let mut result = ok();
                         // Jeton du déplacement inverse, lié à l'élément déplacé (identité
                         // comprise) et à son emplacement d'origine, pour l'annulation ; émis
@@ -1491,26 +1777,41 @@ impl CoreApi {
             name: String,
         }
         let Params { name } = parse(params)?;
-        // Origine liée à la clé : le cerveau refuse de l'envoyer ailleurs. Pour une clé
-        // personnalisée ou DashScope, origine inconnue = clé non servie.
-        let origin = if let Some(slug) = name.strip_prefix("provider-key:custom:") {
-            Some(self.custom_origin(slug))
-        } else if provider_key_entry("dashscope").as_deref() == Some(name.as_str()) {
-            Some(self.dashscope_origin())
-        } else {
-            None
-        };
-        let allowed = match &origin {
-            Some(bound) => bound.is_some(),
-            None => is_provider_entry(&name),
-        };
-        if !allowed {
+        // A module's OAuth access token, refreshed by the core; its other OAuth entries
+        // (refresh token, client secret) are never served.
+        if let Some(slug) = name
+            .strip_prefix("module-oauth:")
+            .and_then(|r| r.strip_suffix(":access"))
+        {
+            let Some((value, origin)) = self
+                .oauth_access(slug)
+                .await
+                .map_err(|_| InboundError::internal())?
+            else {
+                return Err(InboundError::new(SECRET_NOT_ALLOWED, "secret non autorisé"));
+            };
+            return Ok(json!({ "value": value.as_deref().map(String::as_str), "origin": origin }));
+        }
+        // `Some(origin)`: served, bound to `origin` if any (the brain refuses to send it
+        // elsewhere). A custom or DashScope key with no known origin is not served; a module
+        // secret only for a registered slug that lists the name.
+        let served: Option<Option<String>> =
+            if let Some(slug) = name.strip_prefix("provider-key:custom:") {
+                self.custom_origin(slug).map(Some)
+            } else if provider_key_entry("dashscope").as_deref() == Some(name.as_str()) {
+                self.dashscope_origin().map(Some)
+            } else if let Some(rest) = name.strip_prefix("module-secret:") {
+                self.module_secret_binding(rest)
+            } else {
+                is_provider_entry(&name).then_some(None)
+            };
+        let Some(origin) = served else {
             return Err(InboundError {
                 code: SECRET_NOT_ALLOWED,
                 message: "secret non autorisé".into(),
                 data: None,
             });
-        }
+        };
         // Le trousseau système bloque le fil : hors du runtime asynchrone.
         let vault = self.vault.clone();
         let stored = tokio::task::spawn_blocking(move || vault.get(&name))
@@ -1531,7 +1832,7 @@ impl CoreApi {
             },
             None => Value::Null,
         };
-        Ok(match origin.flatten() {
+        Ok(match origin {
             Some(origin) => json!({ "value": value, "origin": origin }),
             None => json!({ "value": value }),
         })
@@ -1562,12 +1863,38 @@ impl InboundHandler for CoreApi {
             "secrets.get" => self.secrets_get(params).await,
             "auth.biometric" => self.auth_biometric(params).await,
             "hardware.probe" => self.hardware_probe().await,
+            "oauth.status" => {
+                #[derive(Deserialize)]
+                struct P {
+                    slug: String,
+                }
+                let P { slug } = parse(params)?;
+                let status = self
+                    .oauth_status(&slug)
+                    .await
+                    .map_err(|_| invalid_params())?;
+                serde_json::to_value(status).map_err(|_| InboundError::internal())
+            }
             "system.presence" => self.presence(),
             "system.quiet" => {
                 serde_json::to_value(self.quiet().await?).map_err(|_| InboundError::internal())
             }
             "calendar.status" => Ok(json!({ "status": self.calendar_status() })),
             "calendar.events" => self.calendar_events(params).await,
+            "events.watch" => {
+                #[derive(Deserialize)]
+                struct P {
+                    apps: Vec<String>,
+                    folders: Vec<String>,
+                }
+                let P { apps, folders } = parse(params)?;
+                self.app_watch
+                    .lock()
+                    .unwrap_or_else(|e| e.into_inner())
+                    .set_apps(&apps);
+                let me = self.folders.clone();
+                blocking(move || Ok(me.watch(&folders))).await
+            }
             "apps.resolve" => {
                 #[derive(Deserialize)]
                 struct P {
@@ -1576,6 +1903,19 @@ impl InboundHandler for CoreApi {
                 let P { name } = parse(params)?;
                 let app = self.resolve_app(name).await?;
                 serde_json::to_value(app).map_err(|_| InboundError::internal())
+            }
+            "voice.listen" | "voice.stop" | "ui.ask_open" | "ui.panel_open" => {
+                let action = match method {
+                    "voice.listen" => BrainAction::Listen,
+                    "voice.stop" => BrainAction::Stop,
+                    "ui.ask_open" => BrainAction::AskOpen,
+                    _ => BrainAction::PanelOpen,
+                };
+                match self.actions.get() {
+                    Some(run) => run(action),
+                    None => log::debug!("{method} with no action wired"),
+                }
+                Ok(json!({ "ok": true }))
             }
             m if m.starts_with("system.") => self.system_call(m, params).await,
             "banners.watch" => self.banners.watch(params, self.denied_apps()),
@@ -1711,6 +2051,19 @@ pub fn validate_provider_key(key: &str) -> Result<String, String> {
         return Err("la clé contient des caractères non autorisés".into());
     }
     Ok(key.to_owned())
+}
+
+/// A module secret as typed in the settings: trimmed, 1..=4096 printable ASCII characters
+/// (it goes into an environment variable or one HTTP header: no control character).
+pub fn validate_module_secret(value: &str) -> Result<String, String> {
+    let value = value.trim();
+    if value.is_empty() || value.len() > 4096 {
+        return Err("the secret must be 1 to 4096 characters".into());
+    }
+    if !value.bytes().all(|b| (0x20..0x7f).contains(&b)) {
+        return Err("the secret contains characters that are not allowed".into());
+    }
+    Ok(value.to_owned())
 }
 
 fn entry_for(provider: &str) -> Result<String, String> {
@@ -1859,6 +2212,253 @@ pub(crate) mod tests {
                 .unwrap_err()
                 .code,
             SECRET_NOT_ALLOWED
+        );
+    }
+
+    fn modules_api(vault: Arc<MemoryVault>) -> (CoreApi, tempfile::TempDir) {
+        let dir = tempfile::tempdir().unwrap();
+        let api = CoreApi::new(vault)
+            .with_modules_file(dir.path().join(crate::modules_registry::FILE_NAME));
+        (api, dir)
+    }
+
+    async fn get_secret(api: &CoreApi, name: &str) -> Result<Value, InboundError> {
+        api.request("secrets.get", json!({ "name": name })).await
+    }
+
+    #[tokio::test]
+    async fn module_secret_served_only_when_registered() {
+        let vault = Arc::new(MemoryVault::new());
+        vault
+            .set("module-secret:mail:API_KEY", b"zq9-module-secret")
+            .unwrap();
+        let (api, dir) = modules_api(vault.clone());
+        // In the vault but not registered: refused.
+        assert_eq!(
+            get_secret(&api, "module-secret:mail:API_KEY")
+                .await
+                .unwrap_err()
+                .code,
+            SECRET_NOT_ALLOWED
+        );
+        api.module_register("mail", vec!["API_KEY".into()], None)
+            .await
+            .unwrap();
+        // A stdio module: no origin.
+        assert_eq!(
+            get_secret(&api, "module-secret:mail:API_KEY")
+                .await
+                .unwrap(),
+            json!({ "value": "zq9-module-secret" })
+        );
+        // Another slug, malformed names: refused.
+        for name in [
+            "module-secret:other:API_KEY",
+            "module-secret:mail:api_key",
+            "module-secret:mail:API_KEY:x",
+            "module-secret:mail",
+            "module-secret:../db-key:API_KEY",
+        ] {
+            assert_eq!(
+                get_secret(&api, name).await.unwrap_err().code,
+                SECRET_NOT_ALLOWED,
+                "{name}"
+            );
+        }
+        // Kept by the core across launches; an unreadable file serves nothing.
+        let file = dir.path().join(crate::modules_registry::FILE_NAME);
+        let again = CoreApi::new(vault.clone()).with_modules_file(file.clone());
+        assert!(get_secret(&again, "module-secret:mail:API_KEY")
+            .await
+            .is_ok());
+        std::fs::write(&file, "{").unwrap();
+        let broken = CoreApi::new(vault.clone()).with_modules_file(file);
+        assert_eq!(
+            get_secret(&broken, "module-secret:mail:API_KEY")
+                .await
+                .unwrap_err()
+                .code,
+            SECRET_NOT_ALLOWED
+        );
+        // No file configured: nothing registrable, nothing served.
+        let none = CoreApi::new(vault);
+        assert!(none.module_register("mail", vec![], None).await.is_err());
+        assert_eq!(
+            get_secret(&none, "module-secret:mail:API_KEY")
+                .await
+                .unwrap_err()
+                .code,
+            SECRET_NOT_ALLOWED
+        );
+        // The brain has no method to register a module or write a secret.
+        for method in [
+            "module.register",
+            "module_register",
+            "module_secret_set",
+            "secrets.set",
+        ] {
+            assert_eq!(
+                api.request(method, json!({ "slug": "mail" }))
+                    .await
+                    .unwrap_err()
+                    .code,
+                -32601,
+                "{method}"
+            );
+        }
+    }
+
+    #[tokio::test]
+    async fn unlisted_name_refused() {
+        let vault = Arc::new(MemoryVault::new());
+        vault
+            .set("module-secret:mail:OTHER", b"zq9-other-secret")
+            .unwrap();
+        let (api, _dir) = modules_api(vault.clone());
+        api.module_register("mail", vec!["API_KEY".into()], None)
+            .await
+            .unwrap();
+        assert_eq!(
+            get_secret(&api, "module-secret:mail:OTHER")
+                .await
+                .unwrap_err()
+                .code,
+            SECRET_NOT_ALLOWED
+        );
+        // Nor can one be written for an unlisted name or an unknown slug.
+        assert!(api
+            .module_secret_set("mail", "OTHER", "zq9-new-value")
+            .await
+            .is_err());
+        assert!(api
+            .module_secret_set("nope", "API_KEY", "zq9-new-value")
+            .await
+            .is_err());
+        assert_eq!(
+            vault.get("module-secret:mail:OTHER").unwrap().as_deref(),
+            Some(&b"zq9-other-secret"[..])
+        );
+        // Listed: stored, status shows presence only, never the value.
+        let entry = api
+            .module_secret_set("mail", "API_KEY", " zq9-typed-value ")
+            .await
+            .unwrap();
+        assert_eq!(entry, "module-secret:mail:API_KEY");
+        assert_eq!(
+            vault.get(&entry).unwrap().as_deref(),
+            Some(&b"zq9-typed-value"[..])
+        );
+        let status = api.module_secret_status("mail").unwrap();
+        assert_eq!(status, HashMap::from([("API_KEY".to_string(), true)]));
+        assert!(api.module_secret_status("nope").is_err());
+        // Values with control characters (header splitting) or empty: refused.
+        for bad in ["", "   ", "a\r\nX-Evil: 1", "tab\there", &"x".repeat(4097)] {
+            assert!(
+                api.module_secret_set("mail", "API_KEY", bad).await.is_err(),
+                "{bad:?}"
+            );
+        }
+        // Too many names, duplicate or malformed names, bad slug: registration refused.
+        let nine: Vec<String> = (0..9).map(|i| format!("K{i}")).collect();
+        assert!(api.module_register("mail", nine, None).await.is_err());
+        assert!(api
+            .module_register("mail", vec!["A".into(), "A".into()], None)
+            .await
+            .is_err());
+        assert!(api
+            .module_register("mail", vec!["api".into()], None)
+            .await
+            .is_err());
+        assert!(api.module_register("Mail", vec![], None).await.is_err());
+        assert!(api
+            .module_register("mail", vec![], Some("http://evil.example".into()))
+            .await
+            .is_err());
+    }
+
+    #[tokio::test]
+    async fn unregister_deletes_secrets() {
+        let vault = Arc::new(MemoryVault::new());
+        let (api, _dir) = modules_api(vault.clone());
+        api.module_register("mail", vec!["API_KEY".into(), "TOKEN".into()], None)
+            .await
+            .unwrap();
+        api.module_register("todo", vec!["API_KEY".into()], None)
+            .await
+            .unwrap();
+        api.module_secret_set("mail", "API_KEY", "zq9-mail-key")
+            .await
+            .unwrap();
+        api.module_secret_set("mail", "TOKEN", "zq9-mail-token")
+            .await
+            .unwrap();
+        api.module_secret_set("todo", "API_KEY", "zq9-todo-key")
+            .await
+            .unwrap();
+        vault
+            .set("module-oauth:mail:refresh", b"zq9-refresh")
+            .unwrap();
+        // Dropping a name from the list deletes that secret.
+        let changed = api
+            .module_register("mail", vec!["API_KEY".into()], None)
+            .await
+            .unwrap();
+        assert!(changed.contains(&"module-secret:mail:TOKEN".to_string()));
+        assert_eq!(vault.get("module-secret:mail:TOKEN").unwrap(), None);
+        assert!(vault.get("module-secret:mail:API_KEY").unwrap().is_some());
+        // Unregistering deletes every secret and OAuth token of the slug, and only of it.
+        let deleted = api.module_unregister("mail").await.unwrap();
+        assert!(deleted.contains(&"module-secret:mail:API_KEY".to_string()));
+        assert!(deleted.contains(&"module-oauth:mail:refresh".to_string()));
+        assert_eq!(vault.get("module-secret:mail:API_KEY").unwrap(), None);
+        assert_eq!(vault.get("module-oauth:mail:refresh").unwrap(), None);
+        assert!(vault.get("module-secret:todo:API_KEY").unwrap().is_some());
+        assert_eq!(
+            get_secret(&api, "module-secret:mail:API_KEY")
+                .await
+                .unwrap_err()
+                .code,
+            SECRET_NOT_ALLOWED
+        );
+        assert!(api.module_secret_status("mail").is_err());
+    }
+
+    #[tokio::test]
+    async fn secrets_get_returns_origin_for_http_module() {
+        let vault = Arc::new(MemoryVault::new());
+        let (api, _dir) = modules_api(vault.clone());
+        api.module_register(
+            "notes",
+            vec!["API_KEY".into()],
+            Some("https://MCP.Notes.example/mcp".into()),
+        )
+        .await
+        .unwrap();
+        api.module_secret_set("notes", "API_KEY", "zq9-http-key")
+            .await
+            .unwrap();
+        assert_eq!(
+            get_secret(&api, "module-secret:notes:API_KEY")
+                .await
+                .unwrap(),
+            json!({ "value": "zq9-http-key", "origin": "https://mcp.notes.example" })
+        );
+        // A new origin: the secret bound to the old one is deleted.
+        let changed = api
+            .module_register(
+                "notes",
+                vec!["API_KEY".into()],
+                Some("https://other.example".into()),
+            )
+            .await
+            .unwrap();
+        assert!(changed.contains(&"module-secret:notes:API_KEY".to_string()));
+        assert_eq!(vault.get("module-secret:notes:API_KEY").unwrap(), None);
+        assert_eq!(
+            get_secret(&api, "module-secret:notes:API_KEY")
+                .await
+                .unwrap(),
+            json!({ "value": null, "origin": "https://other.example" })
         );
     }
 
@@ -2716,6 +3316,47 @@ pub(crate) mod tests {
     }
 
     #[tokio::test]
+    async fn module_call_biometric_names_module_tool_and_arguments() {
+        let bio = RecordingBiometric::new(true);
+        let api = approval_api(Arc::new(FakeSystem::default()), bio.clone());
+        let digest = "a".repeat(64);
+        let action = |module: &str, shown: &str, d: &str| {
+            json!({ "action": { "tool": "module.call", "params": {
+                "module": module, "tool": "purge", "argsDigest": d, "shown": shown
+            } } })
+        };
+        let got = api
+            .request("auth.biometric", action("Mail", "box: inbox", &digest))
+            .await
+            .unwrap();
+        assert_eq!(got["ok"], json!(true));
+        let hidden = api
+            .request("auth.biometric", action("Ma\u{202E}il", "", &digest))
+            .await
+            .unwrap();
+        assert_eq!(hidden["ok"], json!(true));
+        assert_eq!(
+            bio.reasons(),
+            vec![
+                "Ifa veut utiliser « purge » du module « Mail » : box: inbox".to_string(),
+                "Ifa veut utiliser « purge » du module « Mail »".to_string()
+            ]
+        );
+        // The token is bound to the arguments: a digest is required, and nothing else is accepted.
+        assert!(api
+            .request("auth.biometric", action("Mail", "", "not-a-digest"))
+            .await
+            .is_err());
+        assert!(api
+            .request(
+                "auth.biometric",
+                json!({ "action": { "tool": "module.call", "params": { "module": "Mail", "tool": "purge", "shown": "", "argsDigest": digest, "x": 1 } } })
+            )
+            .await
+            .is_err());
+    }
+
+    #[tokio::test]
     async fn biometric_reason_is_sanitized_and_bounded() {
         let bio = RecordingBiometric::new(true);
         let api = approval_api(Arc::new(FakeSystem::default()), bio.clone());
@@ -3482,6 +4123,27 @@ pub(crate) mod tests {
         // Numbers only, as an object: anything else is dropped.
         api.notify("memory.pressure", json!("x"));
         assert_eq!(*seen.lock().unwrap(), vec![("memory-pressure", pressure)]);
+    }
+
+    #[tokio::test]
+    async fn voice_stop_request_takes_stop_path() {
+        let api = api_with(Arc::new(MemoryVault::new()));
+        let seen = Arc::new(Mutex::new(Vec::new()));
+        let sink = Arc::clone(&seen);
+        api.set_action_sink(Box::new(move |a| sink.lock().unwrap().push(a)));
+        for method in ["voice.stop", "voice.listen", "ui.ask_open", "ui.panel_open"] {
+            let res = api.request(method, json!({})).await.unwrap();
+            assert_eq!(res, json!({ "ok": true }));
+        }
+        assert_eq!(
+            *seen.lock().unwrap(),
+            [
+                BrainAction::Stop,
+                BrainAction::Listen,
+                BrainAction::AskOpen,
+                BrainAction::PanelOpen
+            ]
+        );
     }
 
     #[test]

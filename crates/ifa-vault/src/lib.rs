@@ -77,6 +77,27 @@ pub fn custom_provider_key_entry(slug: &str) -> Option<String> {
     is_custom_provider_slug(slug).then(|| format!("provider-key:custom:{slug}"))
 }
 
+/// Module slug (`MODULE_SLUG_RE` in the brain): `^[a-z]{2,16}$`.
+pub fn is_module_slug(slug: &str) -> bool {
+    (2..=16).contains(&slug.len()) && slug.bytes().all(|b| b.is_ascii_lowercase())
+}
+
+/// Module secret name, an environment-variable name: `^[A-Z][A-Z0-9_]{0,63}$`.
+pub fn is_module_secret_name(name: &str) -> bool {
+    let b = name.as_bytes();
+    (1..=64).contains(&b.len())
+        && b[0].is_ascii_uppercase()
+        && b.iter()
+            .all(|c| c.is_ascii_uppercase() || c.is_ascii_digit() || *c == b'_')
+}
+
+/// Vault entry of a module secret: `module-secret:<slug>:<NAME>`; `None` if either part is
+/// malformed. The core serves it only for a registered slug that lists the name.
+pub fn module_secret_entry(slug: &str, name: &str) -> Option<String> {
+    (is_module_slug(slug) && is_module_secret_name(name))
+        .then(|| format!("module-secret:{slug}:{name}"))
+}
+
 /// Vault entry of the password of `account` on `host` (lower-case ASCII host name):
 /// `credential:<host>:<first 16 hex chars of sha256(account)>`, so the entry name does not
 /// show the account. `None` if the host or account is malformed. Never served by `secrets.get`.
@@ -198,6 +219,30 @@ mod tests {
         assert!(custom_provider_key_entry(&"a".repeat(32)).is_some());
         for bad in ["", "Groq", "a_b", "a.b", "../x", "a b", &"a".repeat(33)] {
             assert_eq!(custom_provider_key_entry(bad), None, "{bad}");
+        }
+    }
+
+    #[test]
+    fn module_secret_entry_shape() {
+        assert_eq!(
+            module_secret_entry("mail", "API_KEY").as_deref(),
+            Some("module-secret:mail:API_KEY")
+        );
+        assert!(module_secret_entry(&"a".repeat(16), &format!("A{}", "_".repeat(63))).is_some());
+        for (slug, name) in [
+            ("m", "KEY"),
+            ("mail1", "KEY"),
+            ("Mail", "KEY"),
+            (&"a".repeat(17) as &str, "KEY"),
+            ("mail", ""),
+            ("mail", "key"),
+            ("mail", "1KEY"),
+            ("mail", "_KEY"),
+            ("mail", "A:B"),
+            ("mail", "A-B"),
+            ("mail", &format!("A{}", "B".repeat(64))),
+        ] {
+            assert_eq!(module_secret_entry(slug, name), None, "{slug} {name}");
         }
     }
 

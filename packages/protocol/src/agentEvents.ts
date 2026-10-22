@@ -1,4 +1,5 @@
 import { z } from 'zod';
+import { triggerSchema } from './triggers.js';
 
 export const roleSchema = z.enum(['local_simple', 'general', 'complex', 'vision']);
 export type Role = z.infer<typeof roleSchema>;
@@ -24,7 +25,7 @@ export const agentEventSchema = z.discriminatedUnion('kind', [
     kind: z.literal('state'),
     state: z.enum(['routing', 'thinking', 'acting', 'confirming', 'done']),
     /** What started the turn; sent with the first `routing` state. */
-    trigger: z.enum(['text', 'voice', 'shortcut']).optional(),
+    trigger: triggerSchema.optional(),
   }),
   z.object({
     kind: z.literal('route'),
@@ -124,7 +125,7 @@ export const agentEventSchema = z.discriminatedUnion('kind', [
   }),
   z.object({
     kind: z.literal('warning'),
-    code: z.enum(['suspicious_content', 'cap_reached', 'fallback_local']),
+    code: z.enum(['suspicious_content', 'cap_reached', 'fallback_local', 'trigger_rate_limited']),
     detail: z.string(),
   }),
   z.object({

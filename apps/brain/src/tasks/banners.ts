@@ -91,6 +91,12 @@ export function bannerWatchRules(policyOf: PolicyOf, settings: SettingsReader): 
     .sort((x, y) => RANK[policyOf(y.source)] - RANK[policyOf(x.source)]);
 }
 
+/** Whether `source` is a banner source at all, and whether its banners are watched now (notice automations). */
+export function bannerSourceState(source: string, settings: SettingsReader): 'watched' | 'not_watched' | 'unsupported' {
+  if (!CATALOG.some((a) => BANNER_APPS.includes(a.id) && a.source === source)) return 'unsupported';
+  return bannerWatchRules(settingsPolicyOf(settings), settings).some((r) => r.source === source) ? 'watched' : 'not_watched';
+}
+
 /** Settings whose change re-sends the watch list. */
 export function isBannerSettingKey(key: string): boolean {
   return key === 'tasks.banners' || key === 'privacy.sources' || key === 'privacy.local_only_sources';

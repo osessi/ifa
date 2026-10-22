@@ -52,11 +52,13 @@ export function createRecapRegistry(deps: {
   tools?: ToolDeps;
   /** Step 5's screen reader; null until then. */
   screenReader?: () => ScreenReader | null;
+  /** Each Google Agenda read on screen (the calendar automations' read-ahead). */
+  onCalendarRead?: (items: RecapItem[]) => void;
 }): RecapRegistry {
   const registry = new RecapRegistry();
   const reader = deps.screenReader ?? (() => null);
   registry.register(ifaSource(deps));
-  if (deps.tools) for (const s of calendarRecapSources({ core: deps.tools.core, settings: deps.settings, timeZone: deps.timeZone, screenReader: reader })) registry.register(s);
+  if (deps.tools) for (const s of calendarRecapSources({ core: deps.tools.core, settings: deps.settings, timeZone: deps.timeZone, screenReader: reader, ...(deps.onCalendarRead ? { onRead: deps.onCalendarRead } : {}) })) registry.register(s);
   registry.register(noticesSource(deps));
   registry.register(automationsSource(deps));
   if (deps.tools) registry.register(weatherSource(deps.tools));

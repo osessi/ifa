@@ -245,6 +245,8 @@ export async function readList(req: ReadRequest, deps: ReadDeps): Promise<ReadRe
     } else if (target.kind === 'url') {
       await deps.core.request('screen.open_url', { sessionId: sid, url: target.url });
     } else {
+      // A switched-off « system » module opens no app.
+      if (!deps.appsOpen) return unavailable('refused');
       const input = { name: target.name };
       const verdict = await gate({ turnId, callId: 'read_start', spec: deps.appsOpen, input, trigger: req.trigger, tainted: false }, gateDeps);
       if (stopped()) return cutShort();

@@ -280,7 +280,7 @@ Ifa uses the computer like a human, in **any application or browser**, with no e
 | Reasoning engine | **Bokɔnɔ** | the one who interprets the oracle |
 | 3D graph | **Aido-Hwedo** | the rainbow serpent that holds up the world |
 | Night tasks and watchers (evening summaries, monitoring) | **Zangbeto** | the guardians of the night |
-| Modules | **Gbo** | the powers one adds |
+| Modules | **Bô** | the powers one adds |
 
 ## 14. Modules and extensibility
 

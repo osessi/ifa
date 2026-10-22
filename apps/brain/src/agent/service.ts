@@ -29,6 +29,10 @@ import { readPreset, readRolesConfig, resolveRole } from '../models/roles.js';
 import { ModelError, type ModelClient, type Role } from '../models/types.js';
 import { capReached } from '../models/usage.js';
 import type { RpcServer } from '../rpc/server.js';
+import { moduleToolSpecs, type ModuleConnections } from '../modules/adapter.js';
+import { disabledBuiltinTools } from '../modules/builtin.js';
+import { listModules } from '../modules/store.js';
+import { eventTurn, type SystemEvent } from '../triggers/events.js';
 import { createRegistry, settingsFromDb, type ToolRegistry } from '../tools/registry.js';
 import type { AutomationApi, SettingsReader, ToolDeps } from '../tools/types.js';
 import type { StandingGrant } from '../legba/gate.js';
@@ -94,6 +98,8 @@ export interface AgentServiceOptions {
   standing?: StandingGrant;
   /** Tests: told when each turn starts and ends, in place of the memory worker. */
   memory?: MemoryHooks;
+  /** Module processes (the supervisor); absent: installed modules give no tools. */
+  modules?: ModuleConnections;
 }
 
 /** Characters of the request shown as the job label (memory only). */
@@ -113,6 +119,8 @@ export interface ScheduledParams {
   /** The owner's stored words, verbatim. */
   instruction: string;
   signal: AbortSignal;
+  /** An event automation's run: what happened, given to the turn as untrusted data. */
+  event?: SystemEvent;
 }
 
 export interface ScheduledResult {
@@ -153,7 +161,8 @@ export class AgentService {
   private readonly broker: ConfirmBroker;
   private readonly undoStore: UndoStore;
   private readonly clients: ModelClients;
-  private readonly registry: ToolRegistry;
+  /** Rebuilt by `reloadTools`; a running turn keeps the one it started with (`loopDeps`). */
+  private registry: ToolRegistry;
   /** What the tools reach the core, the network and the settings through (also the recap's weather and calendar). */
   readonly toolDeps: ToolDeps;
   /** `screen.interrupted`, routed to the screen task that owns the session. */
@@ -230,22 +239,35 @@ export class AgentService {
       ...(opts.daily ? { daily: opts.daily } : {}),
       ...(opts.automations ? { automations: opts.automations } : {}),
     };
-    this.registry = createRegistry(this.toolDeps, {
-      db: this.db,
-      broker: this.broker,
-      emit,
-      keys: opts.keys,
-      clients: this.clients,
-      interrupts: this.interrupts,
-      policy: () => loadPolicy(this.db, opts.home),
-      localOnlySources: () => loadLocalOnlySources(this.db),
-      policyOf: settingsPolicyOf(this.settings),
-      reader: this.screenReader,
-      ...(opts.daily ? { jobs: opts.daily.jobs } : {}),
-      presence: () => opts.server.request('system.presence', {}).catch(() => null),
-      // Explicit: a screen action on an automation's turn is never pre-approved by the brain.
-      standing: opts.standing ?? (async () => 'none'),
-    });
+    this.registry = this.buildRegistry();
+  }
+
+  private buildRegistry(): ToolRegistry {
+    const opts = this.opts;
+    const emit = (ev: AgentEventMessage) => this.emit(ev);
+    return createRegistry(
+      this.toolDeps,
+      {
+        db: this.db,
+        broker: this.broker,
+        emit,
+        keys: opts.keys,
+        clients: this.clients,
+        interrupts: this.interrupts,
+        policy: () => loadPolicy(this.db, opts.home),
+        localOnlySources: () => loadLocalOnlySources(this.db),
+        policyOf: settingsPolicyOf(this.settings),
+        reader: this.screenReader,
+        ...(opts.daily ? { jobs: opts.daily.jobs } : {}),
+        presence: () => opts.server.request('system.presence', {}).catch(() => null),
+        // Explicit: a screen action on an automation's turn is never pre-approved by the brain.
+        standing: opts.standing ?? (async () => 'none'),
+      },
+      {
+        disabledTools: disabledBuiltinTools(this.settings),
+        extraTools: opts.modules ? listModules(this.db).flatMap((m) => moduleToolSpecs(m, opts.modules!)) : [],
+      },
+    );
   }
 
   /** Model for one policy group of the recap triage (`pickTriageModel` over this service's clients and local model). */
@@ -258,6 +280,11 @@ export class AgentService {
       localModelPresent: (id) => this.opts.store()?.find(id) !== undefined,
       now: this.now,
     });
+  }
+
+  /** Rebuilds the tools (a module or `modules.disabled` changed); a running turn keeps its snapshot. */
+  reloadTools(): void {
+    this.registry = this.buildRegistry();
   }
 
   /** Après `brain.init` : modèle local du palier, chargé en arrière-plan s'il est résident. */
@@ -331,8 +358,11 @@ export class AgentService {
     this.tail = turn.settled;
     try {
       await this.localChain;
+      const ev = o.event ? eventTurn(o.title, o.instruction, o.event) : null;
       const result = await runTurn(
-        { turnId, text: SCHEDULED_TURN_FR(o.title, o.instruction), trigger: 'schedule', signal: controller.signal, automation: { automationId: o.automationId, runId: o.runId } },
+        ev
+          ? { turnId, text: ev.text, trigger: 'event', signal: controller.signal, ...(ev.source ? { untrustedSource: ev.source } : {}) }
+          : { turnId, text: SCHEDULED_TURN_FR(o.title, o.instruction), trigger: 'schedule', signal: controller.signal, automation: { automationId: o.automationId, runId: o.runId } },
         this.loopDeps(turn),
       );
       // Stopped by an owner turn or `close`, not by the runner's own deadline.
@@ -393,6 +423,7 @@ export class AgentService {
     if (isLocalKey(key)) void this.rebuildLocal();
     if (key.startsWith('memory.') || key.startsWith('activity.')) this.memory.kick('settings');
     if (key === 'privacy.local_only_sources') this.memory.policyChanged();
+    if (key === 'modules.disabled') this.reloadTools();
   }
 
   /** Une clé a changé (`secrets.changed`) : les clients sont reconstruits au prochain appel. */

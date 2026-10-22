@@ -28,3 +28,9 @@ pub fn request_calendar_access(done: Box<dyn FnOnce(bool) + Send>) {
         }
     }
 }
+
+/// First look inside a folder the owner just picked: macOS may show its Files & Folders prompt
+/// now, as the result of that pick. `true` if the folder can be read.
+pub fn probe_folder_access(path: &std::path::Path) -> bool {
+    std::fs::read_dir(path).is_ok()
+}

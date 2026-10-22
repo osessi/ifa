@@ -22,11 +22,12 @@ pub mod wake_verifier;
 pub use aec::{reference_start, EchoCanceller, AEC_REF_LEAD, AEC_TAIL_MS};
 pub use calibration::{calibrate, CalibrationError, CalibrationInput, Thresholds, VoiceProfile};
 pub use engine::{
-    DisabledReason, EngineCfg, EngineDeps, ListenCheck, Playback, Playing, Reference, Spoken,
-    VoiceEngine, VoiceEvent, VoiceState,
+    DisabledReason, EngineCfg, EngineDeps, FrameHook, ListenCheck, Playback, Playing, Reference,
+    Spoken, VoiceEngine, VoiceEvent, VoiceState,
 };
 pub use error::VoiceError;
 pub use gate::EnergyGate;
+pub use ifa_taps::RawRing;
 pub use models::{
     pinned_sha256, sha256_file, verify_pinned, verify_sha256, ModelPaths, WakeModel, WhisperSize,
 };

@@ -1,10 +1,9 @@
 import type { z } from 'zod';
-import type { Recap, Risk } from '@ifa/protocol';
+import type { Recap, Risk, Trigger } from '@ifa/protocol';
 import type { MuteRule } from '../daily/recap/triage.js';
 import type { ReminderAction, ReminderRow } from '../daily/reminders.js';
-import type { AutomationSchedule, AutomationRunStatus } from '@ifa/protocol';
+import type { AutomationSchedule, AutomationRunStatus, EventCondition } from '@ifa/protocol';
 import type { AutomationRow, TaskRow } from '../daily/repo.js';
-import type { Trigger } from '../agent/conversation.js';
 import type { Db } from '../db/open.js';
 import type { TaintFlags } from '../legba/untrusted.js';
 import type { Embedder } from '../memory/embedding/embedder.js';
@@ -71,6 +70,10 @@ export interface ToolSpec<I = unknown, O = unknown> {
    */
   egress?: boolean;
   input: z.ZodType<I>;
+  /** Module the tool belongs to (a built-in module id, or an installed module's slug). */
+  module?: string;
+  /** Input schema sent to providers instead of `input`'s (a module tool's pinned schema); an object schema. */
+  jsonSchema?: Record<string, unknown>;
   /**
    * The turn's taint from this output, replacing `output === 'untrusted'` (wrapping still follows `output`):
    * for a tool whose output is only sometimes untrusted or local-only (recalled memories).
@@ -102,9 +105,10 @@ export interface ToolSpec<I = unknown, O = unknown> {
   /**
    * Action protégée du cœur (corbeille, déplacement…) : obligatoire pour tout outil qui en
    * appelle une, et pour tout outil `irreversible`. Le cœur la décrit lui-même et émet le jeton
-   * (clic ou biométrie) ; un tel outil n'est jamais exécuté sans demander.
+   * (clic ou biométrie) ; un tel outil n'est jamais exécuté sans demander. `null`: no protected
+   * action for this input (a module tool whose arguments fit the card).
    */
-  approval?(input: I): ApprovalAction;
+  approval?(input: I): ApprovalAction | null;
 }
 
 export const DEFAULT_TOOL_TIMEOUT_MS = 15_000;
@@ -144,11 +148,12 @@ export interface ToolMemory {
 
 /** Automations as the agent tools use them (implemented by `DailyService`). Audited with ids only. */
 export interface AutomationApi {
-  /** Throws RangeError on an invalid schedule, `TooManyAutomationsError` past the cap. */
+  /** Exactly one of `schedule` and `on`. Throws RangeError on an invalid schedule, `TooManyAutomationsError` past the cap. */
   createAutomation(a: {
     title: string;
     instruction: string;
-    schedule: AutomationSchedule;
+    schedule: AutomationSchedule | null;
+    on?: EventCondition | null;
     turnId: string | null;
     /** Pre-generated when a send grant was created for it first. */
     id?: string;
@@ -157,6 +162,10 @@ export interface AutomationApi {
   }): AutomationRow;
   /** The core's send grant for `automationId` (its card, then Touch ID); asked before the automation is stored. */
   grantSend(o: { automationId: string; app: SendGrantApp; recipient: string; text: string; minGapMs: number }): Promise<{ grantId: string } | { error: 'refused' | 'invalid' }>;
+  /** The core's answer for a folder a new `file_added` automation would watch; null: no answer. Never a prompt. */
+  checkFolder(folder: string): Promise<{ path: string; ok: boolean; reason?: string } | null>;
+  /** Whether a « before a calendar event » condition can work now (a calendar chosen, allowed and readable). */
+  calendarAvailable(): Promise<boolean>;
   /** Not deleted, oldest first. */
   listAutomations(): AutomationRow[];
   lastRun(id: string): { at: number; status: AutomationRunStatus } | null;
@@ -226,11 +235,15 @@ export const UNTRUSTED_OUTPUT: unique symbol = Symbol('untrustedOutput');
 
 /** Erreur d'outil rendue au modèle telle quelle : `{error: code, message}` (français court). */
 export class ToolError extends Error {
+  /** The message comes from outside Ifa (a module's error text): wrapped, scanned and tainting like an untrusted output. */
+  readonly untrusted: boolean;
   constructor(
     readonly code: string,
     message: string,
+    o: { untrusted?: boolean } = {},
   ) {
     super(message);
     this.name = 'ToolError';
+    this.untrusted = o.untrusted === true;
   }
 }

@@ -12,13 +12,18 @@ pub mod daily;
 pub mod denied_apps;
 pub mod denied_sites;
 pub mod endpoints;
+pub mod folders;
 pub mod grants;
 pub mod graph_cmd;
+pub mod hotkeys;
 pub mod memory_cmd;
+pub mod modules_registry;
+pub mod oauth;
 pub mod owner_sources;
 pub mod protected;
 pub mod screen_api;
 pub mod system_events;
+pub mod taps;
 pub mod voice;
 pub mod voice_confirm;
 pub mod window;
@@ -107,6 +112,41 @@ fn db_init(
     })
 }
 
+/// A builtin trigger action: listening as after « Ifa », the « Fa, stop » path, the text input,
+/// the daily panel.
+fn run_brain_action(app: &tauri::AppHandle, action: core_api::BrainAction) {
+    use core_api::BrainAction;
+    match action {
+        BrainAction::Listen => {
+            if let Some(hub) = app.try_state::<VoiceHub>() {
+                hub.listen_now();
+            }
+        }
+        BrainAction::Stop => {
+            if let Some(hub) = app.try_state::<VoiceHub>() {
+                hub.stop_speaking();
+            }
+            let app = app.clone();
+            tauri::async_runtime::spawn(async move {
+                let core = app.state::<Arc<core_api::CoreApi>>();
+                let supervisor = app.state::<Supervisor>();
+                if let Err(e) = agent::cancel_running_turn(&core, &supervisor).await {
+                    log::warn!("agent turn not cancelled: {e}");
+                }
+            });
+        }
+        BrainAction::AskOpen => agent::toggle_ask(app),
+        BrainAction::PanelOpen => {
+            let app = app.clone();
+            tauri::async_runtime::spawn(async move {
+                if let Err(e) = daily::show_panel(&app) {
+                    log::warn!("panel not shown: {e}");
+                }
+            });
+        }
+    }
+}
+
 #[tauri::command]
 fn brain_status(supervisor: State<'_, Supervisor>) -> BrainStatus {
     supervisor.status()
@@ -123,6 +163,7 @@ async fn settings_get(supervisor: State<'_, Supervisor>, key: String) -> Result<
 
 #[tauri::command]
 async fn settings_set(
+    app: tauri::AppHandle,
     window: tauri::Window,
     supervisor: State<'_, Supervisor>,
     core: State<'_, Arc<core_api::CoreApi>>,
@@ -138,8 +179,15 @@ async fn settings_set(
     if key == VOICE_CONFIRM_KEY {
         core.set_voice_confirm(voice_confirm_stored(&value));
     }
-    if key == system_events::QUIET_APPS_KEY {
+    if key.starts_with("triggers.") {
+        tauri::async_runtime::spawn(taps::sync_app(app.clone()));
+    }
+    if key == hotkeys::HOTKEYS_KEY {
+        tauri::async_runtime::spawn(hotkeys::sync(app));
+    } else if key == system_events::QUIET_APPS_KEY {
         core.set_quiet_apps(&value);
+    } else if key == folders::DENIED_PATHS_KEY {
+        core.folders().set_denied_paths(&value);
     }
     // The owner's per-app choice: the core keeps its own copy for the apps it protects.
     if key == OWNER_SOURCES_KEY {
@@ -213,6 +261,10 @@ fn check_settings_key(key: &str) -> Result<(), String> {
     }
     if BRAIN_INTERNAL_KEYS.contains(&key) {
         return Err("reserved setting".into());
+    }
+    // Written only by the left-knock calibration.
+    if key == taps::SIDE_SIGN_KEY {
+        return Err("reserved setting: use taps_calibrate_side".into());
     }
     Ok(())
 }
@@ -397,6 +449,9 @@ async fn set_autostart(
 /// Coffre partagé entre les commandes Tauri et les requêtes du cerveau.
 struct SharedVault(Arc<dyn Vault>);
 
+/// Keeps the app-activation observer alive (a type of its own: Tauri state is keyed by type).
+struct AppWatchGuard(#[allow(dead_code)] std::sync::Mutex<ifa_platform::SignalsGuard>);
+
 /// Après `set`/`delete` : le cerveau invalide son cache (le message ne porte que le nom). Un
 /// cerveau absent n'a rien en cache : il relira la clé à son prochain démarrage.
 async fn notify_secret_changed(supervisor: &Supervisor, entry: String) {
@@ -509,6 +564,205 @@ async fn custom_provider_key_delete(
     let entry = core.delete_custom_provider_key(&slug).await?;
     notify_secret_changed(&supervisor, entry).await;
     Ok(())
+}
+
+/// Registers (or updates) a module's secret names and, for a remote module, the origin its
+/// secrets are bound to. Secrets no longer listed, or bound to a former origin, are deleted.
+#[tauri::command]
+async fn module_register(
+    window: tauri::Window,
+    core: State<'_, Arc<core_api::CoreApi>>,
+    supervisor: State<'_, Supervisor>,
+    slug: String,
+    secret_names: Vec<String>,
+    origin: Option<String>,
+) -> Result<(), String> {
+    check_settings_window(window.label())?;
+    for entry in core.module_register(&slug, secret_names, origin).await? {
+        notify_secret_changed(&supervisor, entry).await;
+    }
+    Ok(())
+}
+
+#[tauri::command]
+async fn module_secret_set(
+    window: tauri::Window,
+    core: State<'_, Arc<core_api::CoreApi>>,
+    supervisor: State<'_, Supervisor>,
+    slug: String,
+    name: String,
+    // Wiped on drop; never returned nor logged.
+    value: Zeroizing<String>,
+) -> Result<(), String> {
+    check_settings_window(window.label())?;
+    let entry = core.module_secret_set(&slug, &name, &value).await?;
+    notify_secret_changed(&supervisor, entry).await;
+    Ok(())
+}
+
+/// Presence of each secret of a module (« présent / absent »), never a value.
+#[tauri::command]
+async fn module_secret_status(
+    window: tauri::Window,
+    core: State<'_, Arc<core_api::CoreApi>>,
+    slug: String,
+) -> Result<std::collections::HashMap<String, bool>, String> {
+    check_settings_window(window.label())?;
+    let core = core.inner().clone();
+    tauri::async_runtime::spawn_blocking(move || core.module_secret_status(&slug))
+        .await
+        .map_err(|e| e.to_string())?
+}
+
+/// Removes a module's registration and deletes every secret and OAuth token of it.
+#[tauri::command]
+async fn module_unregister(
+    window: tauri::Window,
+    core: State<'_, Arc<core_api::CoreApi>>,
+    supervisor: State<'_, Supervisor>,
+    slug: String,
+) -> Result<(), String> {
+    check_settings_window(window.label())?;
+    for entry in core.module_unregister(&slug).await? {
+        notify_secret_changed(&supervisor, entry).await;
+    }
+    Ok(())
+}
+
+/// Starts the OAuth sign-in of a registered remote module, only from the owner's click in
+/// the settings window: opens the authorization page in the default browser and returns its
+/// host and the scopes asked. `oauth-done {slug, ok}` follows on the settings window.
+#[tauri::command]
+async fn oauth_begin(
+    window: tauri::Window,
+    app: tauri::AppHandle,
+    core: State<'_, Arc<core_api::CoreApi>>,
+    slug: String,
+    url: String,
+    client_id: Option<String>,
+    scopes: Vec<String>,
+) -> Result<oauth::OAuthBegin, String> {
+    check_settings_window(window.label())?;
+    let req = oauth::BeginRequest {
+        url,
+        client_id,
+        scopes,
+    };
+    let (info, pending) = core.oauth_begin(&slug, req, open_in_browser).await?;
+    tauri::async_runtime::spawn(async move {
+        // Cancelled by a newer sign-in or a sign-out: that one reports.
+        let Ok(result) = pending.await else { return };
+        if result.is_ok() {
+            let supervisor = app.state::<Supervisor>();
+            notify_secret_changed(&supervisor, oauth::entry(&slug, "access")).await;
+        }
+        let _ = app.emit_to(
+            agent::SETTINGS_LABEL,
+            "oauth-done",
+            json!({ "slug": slug, "ok": result.is_ok() }),
+        );
+    });
+    Ok(info)
+}
+
+/// Signs a module out: revokes its token at the server when possible and deletes its tokens.
+#[tauri::command]
+async fn oauth_sign_out(
+    window: tauri::Window,
+    core: State<'_, Arc<core_api::CoreApi>>,
+    supervisor: State<'_, Supervisor>,
+    slug: String,
+) -> Result<(), String> {
+    check_settings_window(window.label())?;
+    core.oauth_sign_out(&slug).await?;
+    notify_secret_changed(&supervisor, oauth::entry(&slug, "access")).await;
+    Ok(())
+}
+
+/// One `modules.*` brain method, relayed only from the settings window: the owner's clicks are the
+/// only way to install, change or remove a module (the bubble and the orb have no such command).
+async fn modules_relay(
+    window: &tauri::Window,
+    supervisor: &Supervisor,
+    method: &str,
+    params: Value,
+) -> Result<Value, String> {
+    check_settings_window(window.label())?;
+    supervisor
+        .call(method, params)
+        .await
+        .map_err(|e| e.to_string())
+}
+
+macro_rules! modules_commands {
+    ($($name:ident => $method:literal),* $(,)?) => {$(
+        #[tauri::command]
+        async fn $name(
+            window: tauri::Window,
+            supervisor: State<'_, Supervisor>,
+            params: Value,
+        ) -> Result<Value, String> {
+            modules_relay(&window, &supervisor, $method, params).await
+        }
+    )*};
+}
+
+modules_commands! {
+    modules_list => "modules.list",
+    modules_discover => "modules.discover",
+    modules_install => "modules.install",
+    modules_update => "modules.update",
+    modules_log => "modules.log",
+    modules_review_pins => "modules.review_pins",
+}
+
+/// Removes a module: the brain stops it and deletes its folder and row, then the core signs it out
+/// and deletes its secrets and tokens.
+#[tauri::command]
+async fn modules_remove(
+    window: tauri::Window,
+    core: State<'_, Arc<core_api::CoreApi>>,
+    supervisor: State<'_, Supervisor>,
+    id: String,
+) -> Result<Value, String> {
+    let result = modules_relay(&window, &supervisor, "modules.remove", json!({ "id": id })).await?;
+    for entry in core.module_remove(&id).await? {
+        notify_secret_changed(&supervisor, entry).await;
+    }
+    Ok(result)
+}
+
+/// Signed in or not, the granted scopes and the token's expiry; never a token.
+#[tauri::command]
+async fn oauth_status(
+    window: tauri::Window,
+    core: State<'_, Arc<core_api::CoreApi>>,
+    slug: String,
+) -> Result<oauth::OAuthStatus, String> {
+    check_settings_window(window.label())?;
+    core.oauth_status(&slug).await
+}
+
+/// Opens an https page in the default browser (`NSWorkspace.openURL`); the URL never goes
+/// through a command line.
+#[cfg(target_os = "macos")]
+fn open_in_browser(url: &str) -> Result<(), String> {
+    use objc2_app_kit::NSWorkspace;
+    use objc2_foundation::{NSString, NSURL};
+    if !url.starts_with("https://") {
+        return Err("https only".into());
+    }
+    let ns = NSURL::URLWithString(&NSString::from_str(url)).ok_or("invalid URL")?;
+    if NSWorkspace::sharedWorkspace().openURL(&ns) {
+        Ok(())
+    } else {
+        Err("could not open the browser".into())
+    }
+}
+
+#[cfg(not(target_os = "macos"))]
+fn open_in_browser(_url: &str) -> Result<(), String> {
+    Err("sign-in is not supported on this system yet".into())
 }
 
 /// Choisit le point d'accès DashScope parmi les points d'accès officiels ; le cerveau relit la
@@ -776,8 +1030,14 @@ pub fn run() {
                 .with_denied_apps_file(data_dir.join(denied_apps::FILE_NAME))
                 .with_custom_providers_file(data_dir.join(custom_providers::FILE_NAME))
                 .with_dashscope_file(data_dir.join(endpoints::DASHSCOPE_FILE_NAME))
+                .with_modules_file(data_dir.join(modules_registry::FILE_NAME))
                 .with_signals(signals.clone())
                 .with_calendar(Arc::from(ifa_platform::default_calendar()))
+                .with_folders(folders::Folders::new(
+                    Some(data_dir.join(folders::FILE_NAME)),
+                    Arc::from(ifa_platform::default_folder_watcher()),
+                    std::env::var_os("HOME").map(PathBuf::from),
+                ))
                 // Nothing runs before a session starts; none of these shows a prompt.
                 .with_screen(
                     screen_api::ScreenApi::new(
@@ -861,6 +1121,7 @@ pub fn run() {
             // Supervisor::spawn a besoin du runtime tokio de Tauri.
             let autostart_synced = Arc::new(AtomicBool::new(false));
             app.manage(agent::TextShortcut::default());
+            app.manage(hotkeys::Hotkeys::default());
             if let Err(e) = agent::register_text_shortcut(&handle, agent::DEFAULT_TEXT_SHORTCUT) {
                 log::warn!("raccourci de saisie non enregistré : {e}");
             }
@@ -880,15 +1141,22 @@ pub fn run() {
                             }
                         });
                         tauri::async_runtime::spawn(system_events::sync_quiet_apps(handle.clone()));
+                        tauri::async_runtime::spawn(taps::refresh_app(handle.clone()));
+                        tauri::async_runtime::spawn(folders::sync_denied_paths(handle.clone()));
                     }
                     // At every ready state: sessions queued while the brain was away are sent.
-                    if matches!(status, BrainStatus::Ready) {
+                    let ready = matches!(status, BrainStatus::Ready);
+                    let first_ready = ready && !autostart_synced.swap(true, Ordering::SeqCst);
+                    if ready {
                         tauri::async_runtime::spawn(activity::sync_on_ready(handle.clone()));
                     }
+                    // The first time, agent::sync_on_ready applies the hotkeys once the saved
+                    // text shortcut is registered.
+                    if ready && !first_ready {
+                        tauri::async_runtime::spawn(hotkeys::sync(handle.clone()));
+                    }
                     // Une seule fois, au premier état prêt (pas à chaque redémarrage du cerveau).
-                    if matches!(status, BrainStatus::Ready)
-                        && !autostart_synced.swap(true, Ordering::SeqCst)
-                    {
+                    if first_ready {
                         tauri::async_runtime::spawn(sync_voice_confirm(handle.clone()));
                         // The brain greets after `launch`: its reply may listen after.
                         turns.note_session();
@@ -909,16 +1177,26 @@ pub fn run() {
                 });
             }
             // Setup runs on the main thread, whose run loop delivers the OS events.
+            match system_events::start_app_watch(app.handle(), &*signals) {
+                Ok(guard) => {
+                    app.manage(AppWatchGuard(std::sync::Mutex::new(guard)));
+                }
+                Err(e) => log::warn!("app activations unavailable: {e}"),
+            }
             match system_events::start(app.handle(), signals, relay) {
                 Ok(guard) => {
                     app.manage(std::sync::Mutex::new(guard));
                 }
                 Err(e) => log::warn!("system signals unavailable: {e}"),
             }
-            // `screen.interrupted` to the brain (called from the mouse watch thread).
-            app.state::<Arc<core_api::CoreApi>>()
-                .screen()
-                .set_brain_notifier(brain_notifier(app.handle().clone()));
+            // `screen.interrupted` (from the mouse watch thread) and the folder events to the brain.
+            {
+                let core = app.state::<Arc<core_api::CoreApi>>();
+                core.screen()
+                    .set_brain_notifier(brain_notifier(app.handle().clone()));
+                core.folders()
+                    .set_brain_notifier(brain_notifier(app.handle().clone()));
+            }
 
             // Voix : modèles dans <données de l'app>/models ; ONNX Runtime dans Frameworks/
             // du bundle, sinon à côté des modèles (développement).
@@ -927,8 +1205,30 @@ pub fn run() {
                 .and_then(|exe| Some(exe.parent()?.parent()?.join("Frameworks")));
             let backend =
                 SystemBackend::new(voice::models_dir(&data_dir), frameworks, KEYCHAIN_SERVICE);
+            // Taps: fires leave the engine thread through a small queue, to the brain.
+            {
+                let (fires, rx) = taps::FireQueue::new();
+                app.manage(taps::Taps::new(fires));
+                let handle = app.handle().clone();
+                tauri::async_runtime::spawn(taps::forward_fires(rx, move |params| {
+                    let handle = handle.clone();
+                    async move {
+                        if let Some(supervisor) = handle.try_state::<Supervisor>() {
+                            if let Err(e) = supervisor.call("triggers.fire", params).await {
+                                log::warn!("tap not fired: {e}");
+                            }
+                        }
+                    }
+                }));
+            }
             let hub = voice_cmd::create_hub(app.handle(), Arc::new(backend));
             app.manage(hub.clone());
+            // Builtin trigger actions the brain asks for (a tap or hotkey bound to them).
+            {
+                let handle = app.handle().clone();
+                app.state::<Arc<core_api::CoreApi>>()
+                    .set_action_sink(Box::new(move |action| run_brain_action(&handle, action)));
+            }
             // Réponses du cerveau (`voice.reply`) lues par la voix. Listening after one also
             // needs a quiet moment and no do-not-disturb, checked when the window would open.
             {
@@ -972,6 +1272,10 @@ pub fn run() {
             agent::agent_cancel,
             agent::agent_undo,
             agent::agent_shortcut_set,
+            hotkeys::hotkeys_status,
+            taps::taps_calibrate,
+            taps::taps_calibrate_side,
+            taps::taps_hardware,
             agent::models_status,
             agent::models_catalog,
             agent::models_local_library,
@@ -993,6 +1297,7 @@ pub fn run() {
             dashscope_endpoint_set,
             dashscope_endpoint_get,
             daily::calendar_request_access,
+            folders::folder_pick,
             daily::calendar_status,
             daily::panel_toggle,
             daily::panel_snapshot,
@@ -1019,6 +1324,20 @@ pub fn run() {
             credential_set,
             credential_delete,
             credentials_list,
+            module_register,
+            module_secret_set,
+            module_secret_status,
+            module_unregister,
+            oauth_begin,
+            modules_list,
+            modules_discover,
+            modules_install,
+            modules_update,
+            modules_remove,
+            modules_log,
+            modules_review_pins,
+            oauth_sign_out,
+            oauth_status,
             screen_fill_answer,
             send_grant_answer,
             send_grants_list,
@@ -1251,6 +1570,27 @@ mod tests {
         }
     }
 
+    /// The folder prompt texts are the `prefs.folders.usageDescription` of `fr.json`, verbatim.
+    #[test]
+    fn folder_usage_descriptions_match_i18n() {
+        let dir = Path::new(env!("CARGO_MANIFEST_DIR"));
+        let fr: Value = serde_json::from_str(
+            &std::fs::read_to_string(dir.join("../src/i18n/fr.json")).unwrap(),
+        )
+        .unwrap();
+        let text = fr["prefs"]["folders"]["usageDescription"].as_str().unwrap();
+        let plist = std::fs::read_to_string(dir.join("Info.plist")).unwrap();
+        for key in [
+            "NSDesktopFolderUsageDescription",
+            "NSDocumentsFolderUsageDescription",
+            "NSDownloadsFolderUsageDescription",
+            "NSFileProviderDomainUsageDescription",
+        ] {
+            let entry = format!("<key>{key}</key>\n  <string>{text}</string>");
+            assert!(plist.contains(&entry), "{key}");
+        }
+    }
+
     #[test]
     fn screen_stop_only_from_the_bubble() {
         assert!(check_screen_stop_window("bubble").is_ok());
@@ -1299,6 +1639,34 @@ mod tests {
             out.push((path, windows, perms));
         }
         out
+    }
+
+    #[test]
+    fn side_sign_written_only_by_the_calibration() {
+        assert!(check_settings_write(agent::SETTINGS_LABEL, taps::SIDE_SIGN_KEY).is_err());
+        assert!(check_settings_write(agent::SETTINGS_LABEL, "triggers.taps").is_ok());
+    }
+
+    #[test]
+    fn module_methods_refused_from_non_settings_window() {
+        // Only the settings window holds the module commands; every other window is refused.
+        for (path, windows, perms) in capabilities() {
+            let has = perms
+                .iter()
+                .any(|p| p.starts_with("allow-modules-") || p.starts_with("allow-module-"));
+            assert_eq!(
+                has,
+                windows == [agent::SETTINGS_LABEL],
+                "{}: {windows:?}",
+                path.display()
+            );
+        }
+        for label in [
+            "bubble", "orb", "panel", "ask", "alerts", "memory", "enroll",
+        ] {
+            assert!(check_settings_window(label).is_err(), "{label}");
+        }
+        assert!(check_settings_window(agent::SETTINGS_LABEL).is_ok());
     }
 
     /// Commandes déclarées dans `build.rs` (liste `COMMANDS`).
@@ -1423,6 +1791,13 @@ mod tests {
                         "provider_key_delete",
                         "provider_keys_status",
                         "agent_shortcut_set",
+                        "hotkeys_status",
+                        "taps_calibrate",
+                        "taps_calibrate_side",
+                        "taps_hardware",
+                        "agent_ask",
+                        "automations_list",
+                        "automation_act",
                         "models_status",
                         "models_catalog",
                         "models_local_library",
@@ -1441,6 +1816,7 @@ mod tests {
                         "dashscope_endpoint_get",
                         "calendar_request_access",
                         "calendar_status",
+                        "folder_pick",
                         "dnd_set",
                         "screen_permissions",
                         "screen_request_permission",
@@ -1450,6 +1826,20 @@ mod tests {
                         "credential_set",
                         "credential_delete",
                         "credentials_list",
+                        "module_register",
+                        "module_secret_set",
+                        "module_secret_status",
+                        "module_unregister",
+                        "oauth_begin",
+                        "modules_list",
+                        "modules_discover",
+                        "modules_install",
+                        "modules_update",
+                        "modules_remove",
+                        "modules_log",
+                        "modules_review_pins",
+                        "oauth_sign_out",
+                        "oauth_status",
                         "send_grants_list",
                         "send_grant_revoke",
                         "voice_status",

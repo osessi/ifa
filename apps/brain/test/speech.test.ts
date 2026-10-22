@@ -85,7 +85,7 @@ describe('step 6 migrations after step 7', () => {
 
   it('journal_orders_step_6_after_step_7', () => {
     const tags = journal.entries.map((e) => e.tag);
-    expect(tags.slice(-3)).toEqual(['0008_episode_user_edited', '0009_daily', '0010_automations']);
+    expect(tags.slice(-4)).toEqual(['0008_episode_user_edited', '0009_daily', '0010_automations', '0011_triggers_modules']);
     // drizzle skips a migration older than the last applied one: step 6's must be later than step 7's.
     const whens = journal.entries.map((e) => e.when);
     expect([...whens].sort((x, y) => x - y)).toEqual(whens);
@@ -123,6 +123,44 @@ describe('step 6 migrations after step 7', () => {
       { tainted: 1, speech_unsafe: 1 },
       { tainted: 0, speech_unsafe: 0 },
     ]);
+    raw.close();
+  });
+});
+
+describe('step 9 migration after step 6', () => {
+  const journalPath = join(BRAIN, 'drizzle', 'meta', '_journal.json');
+  const journal = JSON.parse(readFileSync(journalPath, 'utf8')) as { entries: { tag: string; when: number }[] };
+  const columns = (raw: Database.Database, table: string) =>
+    (raw.prepare(`PRAGMA table_info(${table})`).all() as { name: string }[]).map((r) => r.name);
+
+  it('fresh_database_has_modules_and_automation_on', () => {
+    const raw = new Database(':memory:');
+    migrate(drizzle(raw), { migrationsFolder: join(BRAIN, 'drizzle') });
+    expect(columns(raw, 'modules')).toContain('source_policy');
+    expect(columns(raw, 'automations')).toContain('on_json');
+    raw.close();
+  });
+
+  it('database_at_step_6_migrates_and_keeps_automations', () => {
+    const at = journal.entries.findIndex((e) => e.tag === '0011_triggers_modules');
+    expect(at).toBeGreaterThan(0);
+    const before = join(tmp(), 'drizzle');
+    cpSync(join(BRAIN, 'drizzle'), before, { recursive: true });
+    writeFileSync(join(before, 'meta', '_journal.json'), JSON.stringify({ ...journal, entries: journal.entries.slice(0, at) }));
+
+    const raw = new Database(':memory:');
+    const orm = drizzle(raw);
+    migrate(orm, { migrationsFolder: before });
+    expect(columns(raw, 'modules')).toEqual([]);
+    raw
+      .prepare(
+        "INSERT INTO automations (id, title, instruction, times_json, tz, state, created_at, updated_at) VALUES ('a', 't', 'i', '[\"08:00\"]', 'UTC', 'active', 1, 1)",
+      )
+      .run();
+
+    migrate(orm, { migrationsFolder: join(BRAIN, 'drizzle') });
+    expect(columns(raw, 'modules')).toContain('manifest_json');
+    expect(raw.prepare('SELECT id, times_json, on_json FROM automations').all()).toEqual([{ id: 'a', times_json: '["08:00"]', on_json: null }]);
     raw.close();
   });
 });

@@ -1,0 +1,21 @@
+[package]
+name = "ifa-taps"
+version = "0.0.0"
+edition = "2021"
+publish = false
+description = "Knock pattern detector for Ifa: onsets on the microphone signal grouped into rhythms of 2-4 knocks."
+# synth.rs is a module shared by the test targets, not a test target of its own.
+autotests = false
+
+[dependencies]
+# GCC-PHAT for the side of a knock (already in the workspace through ifa-voice).
+rustfft = "6.4.1"
+
+[[test]]
+name = "detector"
+
+[[test]]
+name = "budget"
+
+[[test]]
+name = "side"

@@ -86,8 +86,8 @@ export interface ScreenDeps {
   /** Registry tool names, searched in screen content. */
   toolNames: () => string[];
   policy: () => LegbaPolicy;
-  /** `apps_open` of step 3 (denied apps included). */
-  appsOpen: ToolSpec<{ name: string }, unknown>;
+  /** `apps_open` of step 3 (denied apps included); `null` when the owner switched its module off. */
+  appsOpen: ToolSpec<{ name: string }, unknown> | null;
   localOnlySources: () => string[];
   /** Owner's per-source choice: sensitive apps sent to the core, refused and local sources. */
   policyOf: PolicyOf;
@@ -457,6 +457,8 @@ export async function runScreenTask(task: ScreenTask, deps: ScreenDeps): Promise
         await deps.core.request('screen.open_url', { sessionId: sid, url: start.url, ...(approval ? { approval } : {}) });
       } else {
         // Like the model's open_app: a navigate step, with step 3's denied apps.
+        // A switched-off « system » module opens no app.
+        if (!deps.appsOpen) return result('refused', SCREEN_RESULT_FR.refused);
         const input = { name: start.name };
         const confirm = openAppDecision(session) === 'confirm';
         const verdict = await gate({ turnId: task.turnId, callId, spec: deps.appsOpen, input, trigger: task.trigger, tainted: confirm }, gateDeps);
@@ -504,6 +506,7 @@ export async function runScreenTask(task: ScreenTask, deps: ScreenDeps): Promise
           return { kind: 'end', status: 'failed', summary: action.reason };
         case 'open_app': {
           const summary = SCREEN_STEP_SUMMARY_FR.open_app(action.name);
+          if (!deps.appsOpen) return refusedBy('denied', summary);
           // An app is opened like a navigate step (screen table), with step 3's denied apps.
           const confirm = openAppDecision(session) === 'confirm';
           const input = { name: action.name };

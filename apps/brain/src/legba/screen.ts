@@ -1,6 +1,5 @@
 import { z } from 'zod';
-import type { AgentEventMessage, ScreenAction, ScreenRisk, coreMethods } from '@ifa/protocol';
-import type { Trigger } from '../agent/conversation.js';
+import type { AgentEventMessage, ScreenAction, ScreenRisk, Trigger, coreMethods } from '@ifa/protocol';
 import { AGENT_ERRORS_FR, AGENT_VOICE_ERRORS_FR, TOOL_REFUSALS_FR } from '../agent/prompts.fr.js';
 import { visionReady, type KeyRef } from '../agent/router.js';
 import { appendAudit } from '../audit/log.js';
@@ -23,7 +22,8 @@ export type ScreenTrigger = Trigger;
 export type ScreenDecision = 'allow' | 'confirm' | 'biometric' | 'refuse';
 
 export const SCREEN_TOOL = 'screen_action';
-const USER_TRIGGERS: ReadonlySet<ScreenTrigger> = new Set(['text', 'voice', 'shortcut']);
+/** Turns the owner started by asking in words: a screen session's first action needs no card (taps, hotkeys and events confirm it). */
+export const USER_TRIGGERS: ReadonlySet<ScreenTrigger> = new Set(['text', 'voice', 'shortcut']);
 const MAX_AUDIT_LABEL_CHARS = 80;
 const MAX_SUMMARY_LABEL_CHARS = 200;
 const RISK_ORDER: readonly ScreenRisk[] = ['navigate', 'input', 'consequential', 'financial'];

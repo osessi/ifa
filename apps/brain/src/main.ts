@@ -21,6 +21,6 @@ process.stdin.on('end', () => {
   const exit = () => process.exit(0);
   setTimeout(exit, 2_000).unref();
   ctx.daily?.close();
-  void (ctx.agent?.close() ?? Promise.resolve()).catch(() => {}).finally(exit);
+  void Promise.allSettled([ctx.agent?.close(), ctx.closeModules()]).finally(exit);
 });
 log.info(`brain ${version} ready`);

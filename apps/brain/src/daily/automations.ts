@@ -26,16 +26,16 @@ export class TooManyAutomationsError extends Error {
 
 export type ScheduleError = 'too_frequent' | 'past' | 'invalid' | 'too_far';
 
-/** What the schedule math needs of an automation. */
+/** What the schedule math needs of an automation (`schedule` null: an event automation, never scheduled). */
 export interface Scheduled {
-  schedule: AutomationSchedule;
+  schedule: AutomationSchedule | null;
   createdAt: number;
 }
 
 const minuteOfDay = (t: string) => Number(t.slice(0, 2)) * 60 + Number(t.slice(3));
 
 /** The first day of a repeat: its date, else the day it was created (in the current zone). */
-const anchorDay = (a: Scheduled, tz: string) => a.schedule.date ?? epochToLocal(a.createdAt, tz).slice(0, 10);
+const anchorDay = (a: Scheduled, tz: string) => a.schedule?.date ?? epochToLocal(a.createdAt, tz).slice(0, 10);
 
 /**
  * A schedule the owner may store: well-formed, times at least 15 min apart (across midnight too for a repeat), every
@@ -76,6 +76,7 @@ export function validateSchedule(s: AutomationSchedule, now: Date, tz: string): 
 
 /** The earliest run strictly after `afterMs` over all the times, on the wall clock of `tz`; null when none is left. */
 export function nextRunAt(a: Scheduled, afterMs: number, tz: string): number | null {
+  if (a.schedule === null) return null;
   const { times, date, repeat } = a.schedule;
   let best: number | null = null;
   for (const t of times) {
@@ -87,6 +88,7 @@ export function nextRunAt(a: Scheduled, afterMs: number, tz: string): number | n
 
 /** The latest run at or before `atMs` (several missed runs collapse to this one); null before the first. */
 export function latestRunAtOrBefore(a: Scheduled, atMs: number, tz: string): number | null {
+  if (a.schedule === null) return null;
   const { times, date, repeat } = a.schedule;
   let best: number | null = null;
   for (const t of times) {

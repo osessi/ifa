@@ -1,4 +1,4 @@
-import { agentEventSchema, type AgentEventMessage, type BrainStatus, type Risk, type Role } from '@ifa/protocol';
+import { agentEventSchema, type AgentEventMessage, type BrainStatus, type Risk, type Role, type Trigger } from '@ifa/protocol';
 import fr from '../i18n/fr.json';
 import { CONFIRM_INPUT_BUSY_ERROR, initialScreen, reduceScreen, type ScreenUiState } from '../screen/screenStore';
 
@@ -41,7 +41,7 @@ export interface UndoOffer {
   tool: string;
 }
 
-export type Notice = 'cap_reached' | 'fallback_local';
+export type Notice = 'cap_reached' | 'fallback_local' | 'trigger_rate_limited';
 
 /** Ce que la bulle et l'orbe montrent du tour en cours. */
 export interface AgentUiState {
@@ -63,7 +63,7 @@ export interface AgentUiState {
   confirmLost: boolean;
   error: { code: string; message: string } | null;
   /** What started the current turn (`null`: not known yet). */
-  trigger: 'text' | 'voice' | 'shortcut' | null;
+  trigger: Trigger | null;
   /** Transcribed voice command, shown above the answer (plain text). */
   heard: string | null;
   /** Transcription heard while another kind of turn ran: it belongs to the next turn. */

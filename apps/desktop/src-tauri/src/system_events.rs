@@ -5,6 +5,7 @@
 //!   arriving while the brain is not ready are kept (the last [`KEPT_EVENTS`]) and sent once it
 //!   is.
 //! - [`ListenGate`]: whether a `voice.reply {listenAfter}` may open the microphone.
+//! - [`AppWatch`]: which app activations reach the brain (`system.app_activated`).
 
 use std::collections::VecDeque;
 use std::sync::{Arc, Mutex};
@@ -190,6 +191,68 @@ pub fn start(
         tauri::async_runtime::spawn(async move {
             if let Some(supervisor) = app.try_state::<Supervisor>() {
                 relay.flush(&supervisor).await;
+            }
+        });
+    }))
+}
+
+/// An app Ifa opened itself comes to the front within this long: its activation is Ifa's own.
+const OWN_OPEN_RECENT: Duration = Duration::from_secs(5);
+
+/// The bundle ids the event automations wait on (`events.watch`), and when Ifa last opened
+/// something itself (`system.open`).
+#[derive(Default)]
+pub struct AppWatch {
+    apps: Vec<String>,
+    opened_at: Option<Instant>,
+}
+
+impl AppWatch {
+    pub fn set_apps(&mut self, apps: &[String]) {
+        self.apps = apps.iter().map(|a| a.to_lowercase()).collect();
+    }
+
+    pub fn note_open(&mut self, at: Instant) {
+        self.opened_at = Some(at);
+    }
+
+    /// `system.app_activated` params for a watched app (`None` otherwise). `in_session`: a
+    /// screen session is running, so the activation is Ifa's own.
+    pub fn activation(
+        &self,
+        bundle_id: &str,
+        now: Instant,
+        now_ms: u64,
+        in_session: bool,
+    ) -> Option<Value> {
+        if !self.apps.contains(&bundle_id.to_lowercase()) {
+            return None;
+        }
+        let own = in_session || within(self.opened_at, now, OWN_OPEN_RECENT);
+        Some(json!({ "bundleId": bundle_id, "at": now_ms, "ownAction": own }))
+    }
+}
+
+/// Forwards the activations of watched apps to the brain (call once, from setup on the main
+/// thread, like [`start`]).
+pub fn start_app_watch(
+    app: &AppHandle,
+    signals: &dyn SystemSignals,
+) -> ifa_platform::Result<SignalsGuard> {
+    let app = app.clone();
+    signals.subscribe_apps(Box::new(move |bundle_id| {
+        let Some(core) = app.try_state::<Arc<CoreApi>>() else {
+            return;
+        };
+        let Some(params) = core.app_activated(&bundle_id) else {
+            return;
+        };
+        let app = app.clone();
+        tauri::async_runtime::spawn(async move {
+            if let Some(supervisor) = app.try_state::<Supervisor>() {
+                if let Err(e) = supervisor.notify("system.app_activated", params).await {
+                    log::debug!("app activation not sent to the brain: {e}");
+                }
             }
         });
     }))
@@ -432,6 +495,33 @@ impl ListenGate {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn only_watched_apps_are_forwarded_and_own_opens_are_marked() {
+        let mut w = AppWatch::default();
+        let t0 = Instant::now();
+        assert_eq!(w.activation("com.figma.Desktop", t0, 1, false), None);
+        w.set_apps(&["com.figma.Desktop".into()]);
+        assert_eq!(w.activation("com.apple.Safari", t0, 1, false), None);
+        let ev = w.activation("com.figma.desktop", t0, 1, false).unwrap();
+        assert_eq!(ev["ownAction"], false);
+        assert_eq!(ev["bundleId"], "com.figma.desktop");
+        assert_eq!(
+            w.activation("com.figma.Desktop", t0, 1, true).unwrap()["ownAction"],
+            true
+        );
+        w.note_open(t0);
+        let soon = t0 + Duration::from_secs(4);
+        assert_eq!(
+            w.activation("com.figma.Desktop", soon, 1, false).unwrap()["ownAction"],
+            true
+        );
+        let later = t0 + Duration::from_secs(6);
+        assert_eq!(
+            w.activation("com.figma.Desktop", later, 1, false).unwrap()["ownAction"],
+            false
+        );
+    }
 
     #[test]
     fn zone_is_read_from_the_localtime_link() {

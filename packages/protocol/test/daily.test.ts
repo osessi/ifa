@@ -209,6 +209,7 @@ describe('daily protocol', () => {
       title: 'Résumé des mails',
       instruction: 'tous les jours à 18 h, lis mes mails et fais-moi un résumé',
       schedule: { times: ['18:00'], date: null, repeat: { freq: 'daily', interval: 1 } },
+      on: null,
       state: 'active',
       nextRunAt: 1,
       lastRun: { at: 1, status: 'waiting_owner' },

@@ -20,7 +20,8 @@ use objc2::rc::Retained;
 use objc2::runtime::{AnyObject, ProtocolObject};
 use objc2::{sel, MainThreadMarker};
 use objc2_app_kit::{
-    NSScreen, NSWorkspace, NSWorkspaceDidWakeNotification, NSWorkspaceWillSleepNotification,
+    NSScreen, NSWorkspace, NSWorkspaceDidActivateApplicationNotification,
+    NSWorkspaceDidWakeNotification, NSWorkspaceWillSleepNotification,
 };
 use objc2_foundation::{
     ns_string, NSNotification, NSNotificationCenter, NSNumber, NSObjectProtocol,
@@ -28,7 +29,8 @@ use objc2_foundation::{
 };
 
 use crate::{
-    Display, PowerCallback, PowerEvent, QuietRaw, Rect, Result, SignalsGuard, SystemSignals,
+    AppCallback, Display, PowerCallback, PowerEvent, QuietRaw, Rect, Result, SignalsGuard,
+    SystemSignals,
 };
 
 pub struct MacSignals;
@@ -166,6 +168,39 @@ impl SystemSignals for MacSignals {
                 )
             };
         }
+        Ok(SignalsGuard::new(move || drop(observers)))
+    }
+
+    fn subscribe_apps(&self, on_app: AppCallback) -> Result<SignalsGuard> {
+        let cb: Arc<dyn Fn(String) + Send + Sync> = on_app.into();
+        let center = NSWorkspace::sharedWorkspace().notificationCenter();
+        let block = RcBlock::new(move |_: NonNull<NSNotification>| {
+            // The front app's bundle id only: no window, no title.
+            let Some(bundle_id) = NSWorkspace::sharedWorkspace()
+                .frontmostApplication()
+                .and_then(|a| a.bundleIdentifier())
+                .map(|b| b.to_string())
+            else {
+                return;
+            };
+            if catch_unwind(AssertUnwindSafe(|| cb(bundle_id))).is_err() {
+                log::error!("app activation callback panicked");
+            }
+        });
+        // SAFETY: framework-provided name constant; nil queue runs the block on the posting
+        // (main) thread.
+        let token = unsafe {
+            center.addObserverForName_object_queue_usingBlock(
+                Some(NSWorkspaceDidActivateApplicationNotification),
+                None,
+                None,
+                &block,
+            )
+        };
+        let observers = Observers {
+            workspace: vec![(center, token)],
+            lock_cb: Box::new(Arc::new(|_| {})),
+        };
         Ok(SignalsGuard::new(move || drop(observers)))
     }
 

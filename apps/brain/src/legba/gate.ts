@@ -50,8 +50,9 @@ export interface GateDeps {
 
 const noStandingGrant: StandingGrant = async () => 'none';
 
-/** Turns no owner started: a confirmation becomes `owner_absent`, never a card. */
-export const ownerAbsent = (trigger: Trigger): boolean => trigger === 'schedule' || trigger === 'event';
+/** Turns no owner started (an automation, an event): a confirmation becomes `owner_absent`, never a card. */
+export const OWNER_ABSENT_TRIGGERS: ReadonlySet<Trigger> = new Set(['schedule', 'event']);
+export const ownerAbsent = (trigger: Trigger): boolean => OWNER_ABSENT_TRIGGERS.has(trigger);
 
 /** Tour annulé pendant une attente de Legba : la demande vaut refus. */
 const isCancelled = (e: unknown, signal?: AbortSignal): boolean =>
@@ -154,7 +155,7 @@ export async function gate<I>(call: GateCall<I>, deps: GateDeps): Promise<GateRe
       audit({ reason: decision.reason });
       return { verdict: 'denied' };
     case 'confirm': {
-      const action = spec.approval?.(input);
+      const action = spec.approval?.(input) ?? undefined;
       const answer = await deps.broker.ask(
         {
           turnId: call.turnId,
@@ -189,7 +190,7 @@ export async function gate<I>(call: GateCall<I>, deps: GateDeps): Promise<GateRe
     case 'biometric': {
       // Le texte de l'invite est rédigé par le cœur à partir de l'action structurée,
       // jamais à partir d'un texte venu du modèle.
-      const action = spec.approval?.(input);
+      const action = spec.approval?.(input) ?? undefined;
       if (!action) {
         audit({ outcome: 'refused', reason: 'no_approval_action' });
         return { verdict: 'refused' };

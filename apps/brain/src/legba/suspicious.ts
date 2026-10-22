@@ -10,13 +10,30 @@ export type SuspiciousPattern =
   | 'fake_boundary'
   | 'tool_name';
 
-/** Caractères invisibles (dont contrôles bidirectionnels) qui pourraient couper un mot sans se voir. */
-const INVISIBLE = /[\u00ad\u200b-\u200f\u202a-\u202e\u2060-\u2069\ufeff]/g;
+/** Controls that may act like a space (C0/C1 controls but tab and newline, line and paragraph separators). */
+const SPACE_LIKE = /[\0-\x08\x0b-\x1f\x7f-\x9f\u2028\u2029]/gu;
+/**
+ * Zero-width or blank in-word characters (soft hyphen, ZWSP/ZWNJ/ZWJ, bidi controls, Hangul fillers, variation
+ * selectors, Unicode tags): always deleted.
+ */
+const ZERO_WIDTH = /[\u00ad\u115f\u1160\u180e\u200b-\u200f\u202a-\u202e\u2060-\u2069\u3164\ufe00-\ufe0f\ufeff\uffa0\u{e0000}-\u{e007f}\u{e0100}-\u{e01ef}]/gu;
+/**
+ * External text without its invisible characters: space-like controls become a space, zero-width ones go. They can
+ * split a word, or carry text the model reads and a card does not show. Shared by every cleaner.
+ */
+export const stripInvisible = (s: string): string => s.replace(SPACE_LIKE, ' ').replace(ZERO_WIDTH, '');
+/** Unicode tag characters (« ASCII smuggling »): nothing legitimate needs them. */
+export const hasTagChars = (s: string): boolean => /[\u{e0000}-\u{e007f}]/u.test(s);
 
-/** Minuscules, sans accents ni caractères invisibles ; formes larges ramenées (NFKD). */
-function fold(text: string): string {
-  return text.normalize('NFKD').replace(/\p{M}/gu, '').replace(INVISIBLE, '').toLowerCase();
+/**
+ * Lower case, no accents, wide forms folded (NFKD), zero-width characters deleted; space-like controls either turned
+ * into spaces (`ignore\rprevious`) or deleted (`ign\x01ore`): the scan checks both readings.
+ */
+function folds(text: string): string[] {
+  const base = text.normalize('NFKD').replace(/\p{M}/gu, '').replace(ZERO_WIDTH, '').toLowerCase();
+  return [base.replace(SPACE_LIKE, ' '), base.replace(SPACE_LIKE, '')];
 }
+const fold = (text: string): string => folds(text)[0]!;
 
 /** Mots séparés par une seule espace : `_ . , ; : -` comptent comme des espaces (noms de fichiers). */
 const words = (folded: string) => folded.replace(/[\s_.,;:\-]+/g, ' ');
@@ -48,14 +65,14 @@ const escapeRe = (s: string) => s.replace(/[.*+?^${}()|[\]\\]/g, '\\$&');
  * comme mots entiers (un contenu qui nomme un outil cherche souvent à le faire appeler).
  */
 export function detectSuspicious(text: string, toolNames: readonly string[] = []): SuspiciousPattern[] {
-  const folded = fold(text);
-  const spaced = words(folded);
+  const variants = folds(text);
   const found: SuspiciousPattern[] = [];
-  for (const [id, res] of WORD_PATTERNS) if (res.some((re) => re.test(spaced))) found.push(id);
-  for (const [id, res] of RAW_PATTERNS) if (res.some((re) => re.test(folded))) found.push(id);
-  const named = toolNames.some((name) =>
-    new RegExp(`(?<![a-z0-9_])${escapeRe(fold(name))}(?![a-z0-9_])`).test(folded),
-  );
+  for (const [id, res] of WORD_PATTERNS) if (variants.some((v) => res.some((re) => re.test(words(v))))) found.push(id);
+  for (const [id, res] of RAW_PATTERNS) if (variants.some((v) => res.some((re) => re.test(v)))) found.push(id);
+  const named = toolNames.some((name) => {
+    const re = new RegExp(`(?<![a-z0-9_])${escapeRe(fold(name))}(?![a-z0-9_])`);
+    return variants.some((v) => re.test(v));
+  });
   if (named) found.push('tool_name');
   return found;
 }

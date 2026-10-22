@@ -1,7 +1,9 @@
 import { z } from 'zod';
 import { hardwareInfoSchema } from './hardware.js';
-import { agentEventSchema } from './agentEvents.js';
+import { agentEventSchema, riskSchema } from './agentEvents.js';
 import { grantAutomationIdSchema } from './coreMethods.js';
+import { triggersConfigCoreSchema } from './triggers.js';
+import { discoveredToolSchema, discoverySchema, installApprovalSchema, moduleDraftSchema, moduleViewSchema } from './modules.js';
 import {
   localDownloadParamsSchema,
   localDownloadProgressSchema,
@@ -385,6 +387,57 @@ export const methods = {
     params: noParams,
     result: memoryStatsSchema,
   },
+  /** Trigger bindings as the core needs them (taps, hotkeys); an instruction's text never leaves the brain. */
+  'triggers.config': {
+    params: noParams,
+    result: triggersConfigCoreSchema,
+  },
+  /** A tap pattern or a hotkey bound by the owner fired; the brain runs its action. */
+  'triggers.fire': {
+    params: z.object({ source: z.enum(['tap', 'hotkey']), ruleId: z.string().min(1).max(32) }).strict(),
+    result: z.object({ ok: z.boolean(), reason: z.enum(['unknown_rule', 'rate_limited', 'disabled']).optional() }),
+  },
+  // Modules (« Bô »): only what the owner adds in the settings window.
+  'modules.list': {
+    params: noParams,
+    result: z.object({ items: z.array(moduleViewSchema) }),
+  },
+  'modules.discover': {
+    params: z.object({ draft: moduleDraftSchema }).strict(),
+    result: discoverySchema,
+  },
+  'modules.install': {
+    params: z.object({ draft: moduleDraftSchema, approval: installApprovalSchema }).strict(),
+    result: z.object({ ok: z.literal(true), id: z.string() }),
+  },
+  'modules.update': {
+    params: z
+      .object({
+        id: z.string().min(1).max(64),
+        enabled: z.boolean().optional(),
+        toolRisks: z.record(z.string().min(1).max(64), riskSchema).optional(),
+        approvePins: z.boolean().optional(),
+        /** What the owner approved on the pin review (`modules.review_pins`), bound to its digest. */
+        approvedPins: z.object({ digest: z.string().regex(/^[0-9a-f]{64}$/), tools: installApprovalSchema.shape.tools }).strict().optional(),
+        /** A new sign-in: the module is tried again and restored. */
+        reconnected: z.boolean().optional(),
+      })
+      .strict(),
+    result: z.object({ ok: z.boolean() }),
+  },
+  /** The changed and new tools of an installed module, for the owner to review before approving them. */
+  'modules.review_pins': {
+    params: z.object({ id: z.string().min(1).max(64) }).strict(),
+    result: z.object({ tools: z.array(discoveredToolSchema).max(64), digest: z.string() }),
+  },
+  'modules.remove': {
+    params: z.object({ id: z.string().min(1).max(64) }).strict(),
+    result: z.object({ ok: z.boolean() }),
+  },
+  'modules.log': {
+    params: z.object({ id: z.string().min(1).max(64) }).strict(),
+    result: z.object({ lines: z.array(z.string()).max(50) }),
+  },
 } as const;
 
 /** Notifications du cœur vers le cerveau (sans réponse). */
@@ -407,6 +460,32 @@ export const notifications = {
   /** The screen session was interrupted (the owner moved the mouse, or pressed Stop). */
   'screen.interrupted': {
     params: z.object({ sessionId: z.string().min(1), reason: z.enum(['user_mouse', 'user_stop']) }),
+  },
+  /**
+   * An app came to the front (only the bundle ids `events.watch` asked for). `ownAction`: Ifa itself opened it.
+   * `at` in Unix milliseconds.
+   */
+  'system.app_activated': {
+    params: z.object({ bundleId: z.string().min(1).max(255), at: z.number().int().nonnegative(), ownAction: z.boolean() }).strict(),
+  },
+  /** A file appeared in a watched folder the owner picked (`ownAction`: Ifa wrote it). */
+  'system.file_added': {
+    params: z
+      .object({
+        folder: z.string().min(1).max(1024),
+        name: z.string().min(1).max(255),
+        at: z.number().int().nonnegative(),
+        ownAction: z.boolean(),
+      })
+      .strict(),
+  },
+  /** A watched folder can no longer be read (access revoked in System Settings): it is no longer watched. */
+  'system.folder_denied': {
+    params: z.object({ folder: z.string().min(1).max(1024), reason: z.literal('access_denied') }).strict(),
+  },
+  /** What this Mac can tell about taps: left/right (two microphones) and an accelerometer. */
+  'triggers.hardware': {
+    params: z.object({ sideAvailable: z.boolean(), accelerometer: z.boolean() }).strict(),
   },
   /** The owner removed an automation's standing send grant in the settings (ids only). */
   'grants.revoked': {

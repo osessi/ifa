@@ -6,6 +6,7 @@ import {
   type AutomationSchedule,
   type DailyEvent,
   type DailyTask,
+  type EventCondition,
   type PanelSnapshot,
   type Recap,
   type Reminder,
@@ -13,10 +14,12 @@ import {
 import type { ScheduledParams, ScheduledResult } from '../agent/service.js';
 import { appendAudit } from '../audit/log.js';
 import type { Db } from '../db/open.js';
+import { sourcePolicy } from '../legba/sources.js';
 import { speak } from '../legba/speech.js';
 import { log } from '../log.js';
 import type { RpcServer } from '../rpc/server.js';
 import { setSetting } from '../settings/store.js';
+import { CalendarSoon, EventHub, MAX_WATCHED_FOLDERS, sameFolder, type SystemEvent, type WatchAnswer } from '../triggers/events.js';
 import type { AutomationApi, DailyApi, SettingsReader, ToolDeps } from '../tools/types.js';
 import { AutomationRunner } from './automationRunner.js';
 import { MAX_AUTOMATIONS, TooManyAutomationsError, nextRunAt, validateSchedule } from './automations.js';
@@ -44,6 +47,7 @@ import { SessionTracker, greeting, sessionPlan, type PowerState, type SessionSta
 const PANEL_MAX = 50;
 const PANEL_NEXT = 20;
 const DAY_MS = 86_400_000;
+const DND_TOGGLE_MS = 3_600_000;
 /** Local day (its start) of the last recap re-run after a restart. */
 const RECAP_RERUN_KEY = 'recap.rerun_day';
 /** A recap screen read that waited too long for the screen (`busy`) is tried again once, this much later. */
@@ -87,6 +91,7 @@ export const toAutomation = (a: repo.AutomationRow, lastRun: Automation['lastRun
   title: a.title,
   instruction: a.instruction,
   schedule: a.schedule,
+  on: a.on,
   state: a.state,
   nextRunAt: a.state === 'active' ? a.nextRunAt : null,
   lastRun,
@@ -113,6 +118,8 @@ export class DailyService implements DailyApi, AutomationApi {
   private readonly scheduler: Scheduler;
   private readonly deliverer: Deliverer;
   private readonly runner: AutomationRunner;
+  private readonly hub: EventHub;
+  private readonly calendarSoon: CalendarSoon;
   private readonly now: () => number;
   private readonly timeZone: () => string;
   private closed = false;
@@ -158,7 +165,16 @@ export class DailyService implements DailyApi, AutomationApi {
       changed,
       ...timers,
     });
-    // One timer for reminders and automations.
+    const listActive = () => this.listAutomations().filter((a) => a.state === 'active' && a.on !== null);
+    this.hub = new EventHub({ runner: this.runner, core: o.server, listActive });
+    this.calendarSoon = new CalendarSoon({
+      core: o.server,
+      settings: o.settings,
+      policy: (source) => sourcePolicy(o.settings, source),
+      now: this.now,
+      listActive,
+    });
+    // One timer for reminders, automations and the calendar's « N minutes before ».
     this.scheduler = new Scheduler({
       db: o.db,
       now: this.now,
@@ -167,12 +183,13 @@ export class DailyService implements DailyApi, AutomationApi {
       deliver: (a, r) => this.ring(a, r),
       extra: {
         nextAt: () => {
-          const t = Math.min(this.runner.nextAt() ?? Infinity, this.nextPurgeAt);
+          const t = Math.min(this.runner.nextAt() ?? Infinity, this.calendarSoon.nextAt() ?? Infinity, this.nextPurgeAt);
           return Number.isFinite(t) ? t : null;
         },
         due: (now) => {
           if (now >= this.nextPurgeAt) this.purge(now);
           this.runner.due(now);
+          for (const { automationId, event } of this.calendarSoon.due(now)) this.runner.onEvent(event, automationId);
         },
       },
       ...timers,
@@ -270,6 +287,7 @@ export class DailyService implements DailyApi, AutomationApi {
     }
     this.syncDnd();
     this.syncSendGrants();
+    void this.eventsChanged(true);
     // The brain stopped mid-recap: the day's recap runs again, shown only (a restarted brain does not start talking),
     // once a day at most (the attempt is stored first), so a crash loop does not spend a model call per start.
     try {
@@ -308,6 +326,10 @@ export class DailyService implements DailyApi, AutomationApi {
     if (state === 'unlock') this.scheduler.resume('lock');
     this.deliverer.power(state);
     this.runner.power(state);
+    if (state === 'wake' || state === 'unlock' || state === 'launch') {
+      this.hub.emit({ kind: 'power', state, at });
+      if (state !== 'launch') void this.refreshCalendar(true);
+    }
     try {
       this.sessions.power(state, at);
     } catch (e) {
@@ -339,7 +361,39 @@ export class DailyService implements DailyApi, AutomationApi {
   }
 
   async submitNotice(n: Notice): Promise<void> {
-    await this.deliverer.notice(n);
+    // A dropped notice (invalid, refused source, source off) starts nothing either.
+    if ((await this.deliverer.notice(n)) !== 'dropped') this.hub.emit({ kind: 'notice', notice: n });
+  }
+
+  /** `system.app_activated` / `system.file_added` from the core (only what `events.watch` asked for). */
+  systemEvent(ev: SystemEvent): void {
+    this.hub.emit(ev);
+  }
+
+  /** A watched folder can no longer be read: its automations are paused (macOS will not ask again by itself). */
+  folderDenied(folder: string): void {
+    for (const a of this.listAutomations()) {
+      if (a.state === 'active' && a.on?.kind === 'file_added' && sameFolder(a.on.folder, folder)) this.setAutomationState(a.id, 'paused', 'system');
+    }
+  }
+
+  /** The core's answer for a folder a new automation would watch (with the active ones); never a prompt. */
+  async checkFolder(folder: string): Promise<WatchAnswer | null> {
+    const watched: string[] = [];
+    for (const { state, on } of this.listAutomations()) {
+      if (state === 'active' && on?.kind === 'file_added' && !watched.some((f) => sameFolder(f, on.folder))) watched.push(on.folder);
+    }
+    if (watched.length >= MAX_WATCHED_FOLDERS) return { path: folder, ok: false, reason: 'too_many' };
+    const answers = await this.hub.refreshWatch(folder);
+    const answer = answers?.[watched.length] ?? null;
+    // Refused: the live watch goes back to the active automations alone.
+    if (!answer?.ok) void this.hub.refreshWatch();
+    return answer;
+  }
+
+  /** Whether a « before a calendar event » condition can work now. */
+  calendarAvailable(): Promise<boolean> {
+    return this.calendarSoon.available();
   }
 
   /** Manual do-not-disturb, kept across restarts (`notify.dnd_until`). */
@@ -347,6 +401,11 @@ export class DailyService implements DailyApi, AutomationApi {
     setSetting(this.o.db, 'notify.dnd_until', until);
     this.deliverer.dnd(until);
     this.changed();
+  }
+
+  /** A tap or hotkey's `dnd_toggle`: off when a manual one is on, else on for an hour (the panel's « pendant 1 h »). */
+  toggleDnd(): void {
+    this.setDnd(this.deliverer.dndState().until !== null ? null : this.now() + DND_TOGGLE_MS);
   }
 
   snapshot(): PanelSnapshot {
@@ -502,7 +561,8 @@ export class DailyService implements DailyApi, AutomationApi {
   createAutomation(a: {
     title: string;
     instruction: string;
-    schedule: AutomationSchedule;
+    schedule: AutomationSchedule | null;
+    on?: EventCondition | null;
     turnId: string | null;
     id?: string;
     sends?: { app: string; recipient: string };
@@ -511,8 +571,14 @@ export class DailyService implements DailyApi, AutomationApi {
     const cut = (s: string, max: number) => Array.from(repo.cleanText(s)).slice(0, max).join('');
     const now = this.now();
     const tz = this.timeZone();
-    const v = validateSchedule(a.schedule, new Date(now), tz);
-    if (!v.ok) throw new RangeError(v.code);
+    const on = a.on ?? null;
+    if ((a.schedule === null) === (on === null)) throw new RangeError('trigger');
+    // A standing send's rate floor comes from its schedule.
+    if (on && a.sends) throw new RangeError('sends');
+    if (a.schedule) {
+      const v = validateSchedule(a.schedule, new Date(now), tz);
+      if (!v.ok) throw new RangeError(v.code);
+    }
     const title = cut(a.title, 80);
     const instruction = cut(a.instruction, 500);
     if (!title || !instruction) throw new RangeError('empty');
@@ -521,6 +587,7 @@ export class DailyService implements DailyApi, AutomationApi {
       title,
       instruction,
       schedule: a.schedule,
+      on,
       tz,
       state: 'active',
       nextRunAt: null,
@@ -537,11 +604,12 @@ export class DailyService implements DailyApi, AutomationApi {
       appendAudit(db, {
         actor: 'user',
         action: 'automation.created',
-        payload: { id: row.id, times: row.schedule.times.length, repeat: row.schedule.repeat?.freq ?? null, sends: row.sends !== null },
+        payload: { id: row.id, times: a.schedule?.times.length ?? 0, repeat: a.schedule?.repeat?.freq ?? null, on: on?.kind ?? null, sends: row.sends !== null },
       });
     })();
     this.scheduler.reconcile();
     this.changed();
+    if (on) void this.eventsChanged(on.kind === 'calendar_soon');
     return repo.getAutomation(db, row.id)!;
   }
 
@@ -561,7 +629,7 @@ export class DailyService implements DailyApi, AutomationApi {
   }
 
   /** Resuming skips what fell due during the pause: the next run is computed from now. */
-  setAutomationState(id: string, state: repo.AutomationRow['state'], by: 'user' | 'agent'): boolean {
+  setAutomationState(id: string, state: repo.AutomationRow['state'], by: 'user' | 'agent' | 'system'): boolean {
     const row = repo.getAutomation(this.o.db, id);
     if (!row) return false;
     const now = this.now();
@@ -637,7 +705,7 @@ export class DailyService implements DailyApi, AutomationApi {
   }
 
   /** One transaction: the change and its audit line (ids only); then the timer and the panel follow. */
-  private mutateAutomation(id: string, by: 'user' | 'agent', action: string, write: () => boolean, drop: boolean): boolean {
+  private mutateAutomation(id: string, by: 'user' | 'agent' | 'system', action: string, write: () => boolean, drop: boolean): boolean {
     const { db } = this.o;
     const ok = db.raw.transaction(() => {
       if (!write()) return false;
@@ -648,7 +716,25 @@ export class DailyService implements DailyApi, AutomationApi {
     if (drop) this.runner.drop(id);
     this.scheduler.reconcile();
     this.changed();
+    void this.eventsChanged(false);
     return true;
+  }
+
+  /**
+   * The event automations changed (or the brain started): the core's watch list follows the active ones, and the
+   * calendar is read ahead again (`calendar`: at once) — the condition is paused when the settings no longer allow it.
+   */
+  private async eventsChanged(calendar: boolean): Promise<void> {
+    await this.hub.refreshWatch();
+    await this.refreshCalendar(calendar);
+  }
+
+  private async refreshCalendar(force: boolean): Promise<void> {
+    if (!this.calendarSoon.allowed()) {
+      for (const a of this.listAutomations()) if (a.state === 'active' && a.on?.kind === 'calendar_soon') this.setAutomationState(a.id, 'paused', 'system');
+    }
+    await this.calendarSoon.refresh(force);
+    this.scheduler.reconcile();
   }
 
   /** The morning recap first (shown, said by the greeting), then the greeting; never throws. */
@@ -678,6 +764,10 @@ export class DailyService implements DailyApi, AutomationApi {
       settings: this.o.settings,
       jobs: this.jobs,
       timeZone: this.timeZone,
+      onCalendarRead: (items) => {
+        this.calendarSoon.ingestWeb(items);
+        this.scheduler.reconcile();
+      },
       ...(tools ? { tools } : {}),
       ...(screenReader ? { screenReader } : {}),
     });

@@ -71,7 +71,14 @@ export function calendarRecapSources(deps: {
   settings: SettingsReader;
   timeZone: () => string;
   screenReader: () => ScreenReader | null;
+  /** Each Google Agenda read: shared with the « N minutes before » automations (never a read of their own). */
+  onRead?: (items: RecapItem[]) => void;
 }): RecapSource[] {
   const web = screenSource('google_calendar_web', deps.screenReader, deps.settings);
-  return [calendarSource(deps), { ...web, available: (settings) => calendarChoices(settings).has('google_web') }];
+  const collect: RecapSource['collect'] = async (w, ctx) => {
+    const r = await web.collect(w, ctx);
+    if (r.status === 'ok') deps.onRead?.(r.items);
+    return r;
+  };
+  return [calendarSource(deps), { ...web, collect, available: (settings) => calendarChoices(settings).has('google_web') }];
 }

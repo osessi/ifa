@@ -752,6 +752,7 @@ fn fake_deps(fakes: Fakes, calls: &Arc<Calls>) -> EngineDeps {
         }),
         player: Arc::new(ScenePlayer(fakes.scene)),
         voiceprint: fakes.print,
+        on_frame: None,
     }
 }
 
@@ -1242,6 +1243,135 @@ fn user_voice_over_the_echo_ducks_then_restores() {
     assert_eq!(gains.last(), Some(&1.0), "volume rétabli : {gains:?}");
 }
 
+// --- frame hook and listen-now (taps) -------------------------------------------------------
+
+type Seen = Arc<Mutex<Vec<[f32; FRAME]>>>;
+
+fn hooked(deps: &mut EngineDeps) -> Seen {
+    let seen: Seen = Arc::default();
+    let sink = Arc::clone(&seen);
+    deps.on_frame = Some(Box::new(move |frame, _at| {
+        sink.lock().unwrap().push(*frame)
+    }));
+    seen
+}
+
+fn energy(frame: &[f32]) -> f32 {
+    frame.iter().map(|s| s * s).sum::<f32>() / frame.len() as f32
+}
+
+#[test]
+fn on_frame_sees_post_aec_frames() {
+    let calls = Arc::new(Calls::default());
+    let events = Events::default();
+    let scene = Scene::new(None, 0.0, 0.0, false);
+    let mut deps = fake_deps(
+        Fakes {
+            scene: Arc::clone(&scene),
+            wake: Ok(WakeMatch::None),
+            ..Fakes::default()
+        },
+        &calls,
+    );
+    let seen = hooked(&mut deps);
+    let engine = VoiceEngine::start(
+        EngineCfg::default(),
+        Box::new(SceneSource(Arc::clone(&scene))),
+        deps,
+        events.sink(),
+    );
+    engine.say("Il est quinze heures trente.");
+    assert!(events.wait_for(WAIT, is_state(VoiceState::Speaking)));
+    assert!(eventually(Duration::from_secs(20), || {
+        idle_after(&events, &VoiceEvent::State(VoiceState::Speaking))
+    }));
+    engine.shutdown();
+    let seen = seen.lock().unwrap();
+    // Frames keep coming while Ifa speaks; the echo (0.1 RMS) is cancelled in them once the
+    // filter has converged (the second half of the reply).
+    let echo_frames = scene.reference.len() / FRAME;
+    assert!(seen.len() >= echo_frames, "{} frames", seen.len());
+    let started = seen
+        .iter()
+        .position(|f| energy(f) > 1e-6)
+        .expect("echo heard");
+    let late = &seen[started + echo_frames / 2..started + echo_frames - 32];
+    let mean = late.iter().map(|f| energy(f)).sum::<f32>() / late.len() as f32;
+    assert!(
+        mean < 0.1 * 0.1 * 0.1,
+        "echo left in the hooked frames: {mean}"
+    );
+}
+
+#[test]
+fn on_frame_not_called_when_listening_off() {
+    let calls = Arc::new(Calls::default());
+    let events = Events::default();
+    let mut deps = fake_deps(
+        Fakes {
+            print: None,
+            ..Fakes::default()
+        },
+        &calls,
+    );
+    let seen = hooked(&mut deps);
+    let (tx, source) = channel();
+    let engine = VoiceEngine::start(EngineCfg::default(), source, deps, events.sink());
+    assert!(events.wait_for(
+        WAIT,
+        is_state(VoiceState::Disabled(DisabledReason::NotEnrolled))
+    ));
+    let _ = tx.send([0.5; FRAME]);
+    std::thread::sleep(Duration::from_millis(200));
+    engine.shutdown();
+    assert!(seen.lock().unwrap().is_empty());
+}
+
+#[test]
+fn listen_now_opens_follow_up() {
+    let (tx, source) = channel();
+    // The wake detector never hears « Ifa »: only `listen_now` can open the window.
+    let (engine, events, calls) = launch(
+        EngineCfg::default(),
+        source,
+        Fakes {
+            wake: Ok(WakeMatch::None),
+            stt: "ouvre mes documents".into(),
+            ..Fakes::default()
+        },
+    );
+    send_frames(&tx, &silence(5));
+    engine.listen_now();
+    assert!(events.wait_for(WAIT, |e| *e == VoiceEvent::AwaitingCommand));
+    send_command(&tx, "owner_ifa_cmd_2.wav");
+    assert!(events.wait_for(WAIT, is_utterance), "{:?}", events.all());
+    engine.shutdown();
+    assert!(events.all().iter().any(|e| matches!(e,
+        VoiceEvent::Utterance { text, lang, score, .. }
+            if text == "ouvre mes documents" && lang == "fr" && *score == 1.0)));
+    assert_eq!(calls.checks(), 0, "no wake word needed");
+
+    // Another voice in the window is refused: the voiceprint still decides.
+    let (tx, source) = channel();
+    let (engine, events, calls) = launch(
+        EngineCfg::default(),
+        source,
+        Fakes {
+            wake: Ok(WakeMatch::None),
+            emb: Ok(unit(1)),
+            ..Fakes::default()
+        },
+    );
+    send_frames(&tx, &silence(5));
+    engine.listen_now();
+    assert!(events.wait_for(WAIT, |e| *e == VoiceEvent::AwaitingCommand));
+    send_command(&tx, "other_ifa_cmd_2.wav");
+    assert!(events.wait_for(WAIT, is_rejected));
+    engine.shutdown();
+    assert_eq!(events.count(is_utterance), 0);
+    assert_eq!(calls.transcriptions(), 0);
+}
+
 // --- reprise de revue : interruptions, mémoire, désactivation, écho, fenêtre de suite --------
 
 fn launch(
@@ -1587,7 +1717,7 @@ fn engine_wake_before_speaker() {
         .all()
         .contains(&VoiceEvent::State(VoiceState::Verifying)));
     send_command(&tx, "owner_ifa_cmd_2.wav");
-    assert!(events.wait_for(WAIT, is_utterance));
+    assert!(events.wait_for(WAIT, is_utterance), "{:?}", events.all());
     engine.shutdown();
     assert!(events.all().contains(&VoiceEvent::Utterance {
         text: "ouvre mes documents".into(),
@@ -2478,6 +2608,7 @@ fn real_deps(paths: &ModelPaths, calls: &Arc<Calls>, scene: Arc<Scene>) -> Engin
         }),
         player: Arc::new(ScenePlayer(scene)),
         voiceprint: Some(print),
+        on_frame: None,
     }
 }
 
@@ -2808,6 +2939,7 @@ fn real_check_deps(paths: &ModelPaths, calls: &Arc<Calls>, wake: WakeMatch) -> E
         }),
         player: Arc::new(ScenePlayer(Scene::new(None, 0.0, 0.0, false))),
         voiceprint: Some(print),
+        on_frame: None,
     }
 }
 

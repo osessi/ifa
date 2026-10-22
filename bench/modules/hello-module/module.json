@@ -1,0 +1,36 @@
+{
+  "name": "Hello",
+  "version": "1.0.0",
+  "entry": "index.mjs",
+  "permissions": { "network": "none", "read": [], "write": [] },
+  "tools": [
+    {
+      "name": "hello",
+      "description": "Greets someone by name.",
+      "risk": "read",
+      "input": { "type": "object", "properties": { "name": { "type": "string" } }, "required": ["name"] },
+      "export": "hello"
+    },
+    {
+      "name": "sum",
+      "description": "Adds two numbers and returns a JSON object.",
+      "risk": "read",
+      "input": { "type": "object", "properties": { "a": { "type": "number" }, "b": { "type": "number" } } },
+      "export": "sum"
+    },
+    {
+      "name": "boom",
+      "description": "Always throws.",
+      "risk": "read",
+      "input": { "type": "object" },
+      "export": "boom"
+    },
+    {
+      "name": "env_names",
+      "description": "Lists the names of its environment variables.",
+      "risk": "read",
+      "input": { "type": "object" },
+      "export": "envNames"
+    }
+  ]
+}
