@@ -461,7 +461,12 @@ export class LocalModelStore {
         emit({ state: 'cancelled' });
         throw signal.reason instanceof LocalStoreError ? signal.reason : new LocalStoreError('network', 'annulé');
       }
-      const error = e instanceof LocalStoreError ? e : new LocalStoreError('io', String((e as Error)?.message ?? e));
+      const error =
+        e instanceof LocalStoreError
+          ? e
+          : isDiskFull(e)
+            ? new LocalStoreError('disk_full', 'disque plein pendant l’écriture')
+            : new LocalStoreError('io', String((e as Error)?.message ?? e));
       if (!(e instanceof LocalStoreError)) log.warn('téléchargement du modèle local :', e);
       emit({ state: 'error', error: error.code });
       throw error;
@@ -749,7 +754,15 @@ export interface VerifiedDownloadOptions {
   signal: AbortSignal;
   onProgress(p: { received: number; total: number | null }): void;
   fetch?: typeof fetch;
+  /** No byte for this long ends the download as `network` (the partial stays for a resume). */
+  stallMs?: number;
 }
+
+/** A stalled connection gives up after this long without a byte (undici's own limit is 300 s). */
+export const STALL_MS = 30_000;
+
+/** A write the disk refused for lack of space. */
+const isDiskFull = (e: unknown): boolean => (e as NodeJS.ErrnoException | null)?.code === 'ENOSPC';
 
 /**
  * Downloads a file whose SHA-256 is known in advance. Every hop (redirects followed by hand)
@@ -759,7 +772,26 @@ export interface VerifiedDownloadOptions {
  * On a match the partial is renamed to `dest`, so `dest` only ever holds verified bytes.
  */
 export async function downloadVerified(opts: VerifiedDownloadOptions): Promise<void> {
-  const { dest, sizeBytes, signal } = opts;
+  // The owner's cancel, or no byte for `stallMs`: either aborts the request and the body.
+  const live = new AbortController();
+  const cancel = () => live.abort(opts.signal.reason);
+  if (opts.signal.aborted) cancel();
+  opts.signal.addEventListener('abort', cancel, { once: true });
+  let stall: ReturnType<typeof setTimeout> | undefined;
+  const kick = () => {
+    clearTimeout(stall);
+    stall = setTimeout(() => live.abort(new LocalStoreError('network', 'aucun octet reçu')), opts.stallMs ?? STALL_MS);
+  };
+  try {
+    await fetchVerified(opts, live.signal, kick);
+  } finally {
+    clearTimeout(stall);
+    opts.signal.removeEventListener('abort', cancel);
+  }
+}
+
+async function fetchVerified(opts: VerifiedDownloadOptions, signal: AbortSignal, kick: () => void): Promise<void> {
+  const { dest, sizeBytes } = opts;
   const fetchImpl = opts.fetch ?? ((...args) => globalThis.fetch(...args));
   const partial = `${dest}.partial`;
   const discard = () => rm(partial, { force: true });
@@ -786,6 +818,7 @@ export async function downloadVerified(opts: VerifiedDownloadOptions): Promise<v
       throw new LocalStoreError('forbidden_host', 'URL illisible');
     }
     let response: Response;
+    kick();
     for (let hop = 0; ; hop++) {
       if (!isAllowedModelHost(current)) throw new LocalStoreError('forbidden_host', `hôte refusé : ${current.host}`);
       try {
@@ -797,7 +830,7 @@ export async function downloadVerified(opts: VerifiedDownloadOptions): Promise<v
           signal,
         });
       } catch (e) {
-        if (signal.aborted) throw e;
+        if (signal.aborted) throw signal.reason ?? e;
         throw new LocalStoreError('network', 'hôte injoignable');
       }
       if (response.status < 300 || response.status >= 400) break;
@@ -830,6 +863,7 @@ export async function downloadVerified(opts: VerifiedDownloadOptions): Promise<v
     try {
       for await (const chunk of response.body as unknown as AsyncIterable<Uint8Array>) {
         signal.throwIfAborted();
+        kick();
         received += chunk.byteLength;
         if (sizeBytes !== null && received > sizeBytes) throw new LocalStoreError('size_mismatch', 'fichier plus grand qu’annoncé');
         hash.update(chunk);
@@ -838,10 +872,15 @@ export async function downloadVerified(opts: VerifiedDownloadOptions): Promise<v
       }
       signal.throwIfAborted();
     } catch (e) {
-      if (e instanceof LocalStoreError && e.code === 'size_mismatch') {
+      // A full disk: the large partial goes, so the space comes back.
+      const full = isDiskFull(e);
+      if (full || (e instanceof LocalStoreError && e.code === 'size_mismatch')) {
         await handle.close().catch(() => {});
         await discard();
       }
+      if (full) throw new LocalStoreError('disk_full', 'disque plein pendant l’écriture');
+      // The body stream ends with an abort error: the stall or the cancel says why.
+      if (signal.aborted) throw signal.reason ?? e;
       throw e;
     } finally {
       await handle.close().catch(() => {});
