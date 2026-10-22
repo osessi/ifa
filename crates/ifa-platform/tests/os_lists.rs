@@ -374,3 +374,45 @@ fn linux_snap_app_ids_normalized() {
         "com.github.ismaelmartinez.teams_for_linux"
     );
 }
+
+#[test]
+fn linux_snap_desktop_ids_normalized() {
+    let l = |s| normalize_app_id(TargetOs::Linux, s);
+    assert_eq!(l("firefox_firefox.desktop"), "firefox");
+    assert_eq!(l("bitwarden_bitwarden.desktop"), "bitwarden");
+    assert_eq!(
+        l("/var/lib/snapd/desktop/applications/brave_brave.desktop"),
+        "brave"
+    );
+    // Not a snap: the id stays whole (with its suffix).
+    assert_eq!(l("foo_bar.desktop"), "foo_bar.desktop");
+}
+
+#[test]
+fn windows_other_drives_and_link_streams_refused_before_lookup() {
+    use ifa_platform::{DefaultFolders, FolderRefusal};
+    let (_d, home) = temp_home(&["Projets"]);
+    let class = |p: &Path| {
+        classify_folder_on(TargetOs::Windows, &DefaultFolders, p, &home, &[]).map(|(_, c)| c)
+    };
+    // A drive other than the home's (a mapped share) is never looked at.
+    assert_eq!(
+        class(Path::new(r"Z:\partage")),
+        Err(FolderRefusal::ExternalVolume)
+    );
+    assert_eq!(
+        class(Path::new(r"\\?\Z:\partage")),
+        Err(FolderRefusal::ExternalVolume)
+    );
+    #[cfg(unix)]
+    {
+        std::os::unix::fs::symlink(r"Z:\partage", home.join("lecteur")).unwrap();
+        assert_eq!(
+            class(&home.join("lecteur")),
+            Err(FolderRefusal::ExternalVolume)
+        );
+        std::os::unix::fs::symlink("AppData::$INDEX_ALLOCATION", home.join("flux")).unwrap();
+        assert_eq!(class(&home.join("flux")), Err(FolderRefusal::DeniedPath));
+    }
+    assert_eq!(class(&home.join("Projets")), Ok(FolderClass::Free));
+}

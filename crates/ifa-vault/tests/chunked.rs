@@ -257,3 +257,41 @@ fn rewrites_alternate_and_legacy_header_still_reads() {
         assert_eq!(raw.get(&format!("old{s}")).unwrap(), None, "{s}");
     }
 }
+
+#[test]
+fn malformed_header_is_corrupt_not_a_secret() {
+    let (v, raw) = vault();
+    for stored in [&b"IFACHUNK2a"[..], b"IFACHUNK3 future format", b"IFACHUNK"] {
+        raw.set("token", stored).unwrap();
+        assert_eq!(v.get("token"), corrupt(), "{stored:?}");
+    }
+}
+
+/// Fails every `delete`: the sweep after a switch cannot run.
+struct NoDelete(Shared);
+
+impl Vault for NoDelete {
+    fn get(&self, name: &str) -> Result<Option<Vec<u8>>, VaultError> {
+        self.0.get(name)
+    }
+    fn set(&self, name: &str, value: &[u8]) -> Result<(), VaultError> {
+        self.0.set(name, value)
+    }
+    fn delete(&self, _name: &str) -> Result<(), VaultError> {
+        Err(VaultError::Backend("injected failure".into()))
+    }
+}
+
+#[test]
+fn committed_write_is_ok_even_if_cleanup_fails() {
+    let (v, raw) = vault();
+    v.set("token", &bytes(7_000)).unwrap();
+    let w = ChunkedVault::new(NoDelete(raw.clone()), WINDOWS_MAX_SECRET);
+    // The new value is live once its header is written: the stale parts wait for the next write.
+    assert_eq!(w.set("token", &bytes(6_000)), Ok(()));
+    assert_eq!(v.get("token").unwrap(), Some(bytes(6_000)));
+    assert_eq!(w.set("token", b"plain"), Ok(()));
+    assert_eq!(v.get("token").unwrap(), Some(b"plain".to_vec()));
+    v.set("token", b"x").unwrap();
+    assert!(parts(&raw, "token").is_empty());
+}

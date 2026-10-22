@@ -95,6 +95,14 @@ impl<V: Vault> ChunkedVault<V> {
         Ok(())
     }
 
+    /// Once the new value is live, `set` reports success whatever the cleanup does: stale parts
+    /// are never read, and the next write or delete removes them.
+    fn sweep_after_switch(&self, name: &str, live: Option<(&str, usize)>) {
+        if let Err(e) = self.sweep_all_but(name, live) {
+            log::warn!("vault: stale parts of a secret left for the next write: {e}");
+        }
+    }
+
     /// Removes every part except the `keep` first of generation `live`.
     fn sweep_all_but(&self, name: &str, live: Option<(&str, usize)>) -> Result<(), VaultError> {
         for prefix in PREFIXES {
@@ -115,6 +123,10 @@ impl<V: Vault> Vault for ChunkedVault<V> {
             return Ok(None);
         };
         let Some(h) = parse_header(&stored) else {
+            // `set` never stores a plain value with the prefix: a truncated or unknown header.
+            if stored.starts_with(MAGIC_PREFIX) {
+                return Err(corrupt());
+            }
             return Ok(Some(stored));
         };
         let mut value = Vec::new();
@@ -133,7 +145,8 @@ impl<V: Vault> Vault for ChunkedVault<V> {
         if value.len() <= self.max && !value.starts_with(MAGIC_PREFIX) {
             // The plain value replaces the header in one write; the parts go after.
             self.inner.set(name, value)?;
-            return self.sweep_all_but(name, None);
+            self.sweep_after_switch(name, None);
+            return Ok(());
         }
         let parts: Vec<&[u8]> = value.chunks(self.max).collect();
         let count = u16::try_from(parts.len())
@@ -151,7 +164,8 @@ impl<V: Vault> Vault for ChunkedVault<V> {
         header.extend(count.to_be_bytes());
         header.extend(Sha256::digest(value));
         self.inner.set(name, &header)?;
-        self.sweep_all_but(name, Some((prefix, parts.len())))
+        self.sweep_after_switch(name, Some((prefix, parts.len())));
+        Ok(())
     }
 
     /// Parts first, so an interrupted delete is finished by the next one.

@@ -298,6 +298,8 @@ fn ident(path: &Path) -> Option<Ident> {
 /// The guarded and refused folders of a home, known by identity. Building it looks at each
 /// folder itself (like a listing of its parent would), never inside one.
 struct Places {
+    /// Windows: the home folder's drive; another drive (a mapped share) is never looked at.
+    home_drive: Option<char>,
     protected: Vec<PathBuf>,
     guarded: Vec<(Ident, GuardedFolder)>,
     refused: Vec<Ident>,
@@ -312,6 +314,7 @@ impl Places {
             .filter(|(_, p)| ident(p).is_none_or(|id| !above.contains(&id)))
             .collect();
         Self {
+            home_drive: drive_of(home),
             guarded: protected
                 .iter()
                 .filter_map(|(g, p)| Some((ident(p)?, *g)))
@@ -368,9 +371,22 @@ fn resolve(
     places: &Places,
 ) -> std::result::Result<(PathBuf, bool), FolderRefusal> {
     use FolderRefusal::Missing;
-    let remote = |p: &Path| os != TargetOs::Macos && remote_or_device(p);
-    if remote(path) {
-        return Err(FolderRefusal::ExternalVolume);
+    // Checked on `path` and on every link target before it is looked at.
+    let refused = |p: &Path| -> Option<FolderRefusal> {
+        let other_drive = drive_of(p).is_some_and(|d| Some(d) != places.home_drive);
+        // `:` in a Windows name is a stream (`x::$DATA`), never a folder of its own.
+        let stream =
+            |c: Component| matches!(c, Component::Normal(n) if n.to_string_lossy().contains(':'));
+        if os != TargetOs::Macos && remote_or_device(p) || os == TargetOs::Windows && other_drive {
+            Some(FolderRefusal::ExternalVolume)
+        } else if os == TargetOs::Windows && p.components().any(stream) {
+            Some(FolderRefusal::DeniedPath)
+        } else {
+            None
+        }
+    };
+    if let Some(r) = refused(path) {
+        return Err(r);
     }
     if !path.is_absolute() {
         return Err(Missing);
@@ -415,8 +431,8 @@ fn resolve(
                 return Err(Missing);
             }
             let target = std::fs::read_link(&next).map_err(|_| Missing)?;
-            if remote(&target) {
-                return Err(FolderRefusal::ExternalVolume);
+            if let Some(r) = refused(&target) {
+                return Err(r);
             }
             if target.is_absolute() {
                 cur = root(&target);
@@ -431,9 +447,25 @@ fn resolve(
         } else {
             // Not a link: `canonicalize` gives the name's real case without following anything.
             cur = std::fs::canonicalize(&next).map_err(|_| Missing)?;
+            if os != TargetOs::Macos && remote_or_device(&cur) {
+                return Err(FolderRefusal::ExternalVolume);
+            }
         }
     }
     Ok((cur, unchecked))
+}
+
+/// The drive letter of a Windows drive path (`C:\…`, `\\?\C:\…`), lower case.
+fn drive_of(p: &Path) -> Option<char> {
+    let s = p.to_string_lossy().replace('/', "\\");
+    let rest = s
+        .strip_prefix(r"\\?\")
+        .or_else(|| s.strip_prefix(r"\??\"))
+        .unwrap_or(&s);
+    match rest.as_bytes() {
+        [d, b':', ..] if d.is_ascii_alphabetic() => Some(d.to_ascii_lowercase() as char),
+        _ => None,
+    }
 }
 
 /// A Windows share or device spelling (`\\server\share`, `\\?\UNC\…`, `\\.\…`, `\??\…`
@@ -489,12 +521,6 @@ pub fn classify_folder_on(
     denied: &[PathBuf],
 ) -> std::result::Result<(PathBuf, FolderClass), FolderRefusal> {
     let home = std::fs::canonicalize(home).map_err(|_| FolderRefusal::Missing)?;
-    // `:` in a Windows name is a stream (`x::$DATA`), never a folder of its own.
-    let stream =
-        |c: Component| matches!(c, Component::Normal(n) if n.to_string_lossy().contains(':'));
-    if os == TargetOs::Windows && path.components().any(stream) {
-        return Err(FolderRefusal::DeniedPath);
-    }
     let places = Places::of(os, &home, known);
     let (resolved, unchecked) = resolve(os, path, &places)?;
     if !unchecked {

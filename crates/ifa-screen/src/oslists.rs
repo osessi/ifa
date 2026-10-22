@@ -251,7 +251,8 @@ pub fn file_managers(os: TargetOs) -> &'static [&'static str] {
     }
 }
 
-/// Terminals: there every Ctrl key reaches the running program (Ctrl+C interrupts it).
+/// Terminals, and editors with a built-in terminal: there every Ctrl key may reach a running
+/// program (Ctrl+C interrupts it).
 pub fn terminals(os: TargetOs) -> &'static [&'static str] {
     match os {
         TargetOs::Macos => &["com.apple.terminal", "com.googlecode.iterm2"],
@@ -266,6 +267,25 @@ pub fn terminals(os: TargetOs) -> &'static [&'static str] {
             "mintty.exe",
             "alacritty.exe",
             "wezterm-gui.exe",
+            "tabby.exe",
+            "hyper.exe",
+            "putty.exe",
+            "mobaxterm.exe",
+            // Editors with a built-in terminal.
+            "code.exe",
+            "code - insiders.exe",
+            "cursor.exe",
+            "zed.exe",
+            "idea64.exe",
+            "pycharm64.exe",
+            "webstorm64.exe",
+            "clion64.exe",
+            "goland64.exe",
+            "rider64.exe",
+            "phpstorm64.exe",
+            "rubymine64.exe",
+            "datagrip64.exe",
+            "studio64.exe",
         ],
         TargetOs::Linux => &[
             "org.gnome.terminal",
@@ -284,6 +304,39 @@ pub fn terminals(os: TargetOs) -> &'static [&'static str] {
             "org.xfce.terminal",
             "terminator",
             "foot",
+            "com.mitchellh.ghostty",
+            "ghostty",
+            "org.tabby",
+            "tabby",
+            "hyper",
+            "guake",
+            "yakuake",
+            "org.kde.yakuake",
+            "mate-terminal",
+            "lxterminal",
+            "qterminal",
+            "urxvt",
+            "rxvt-unicode",
+            "terminology",
+            // Editors with a built-in terminal.
+            "code",
+            "code-oss",
+            "com.visualstudio.code",
+            "cursor",
+            "zed",
+            "dev.zed.zed",
+            "jetbrains-idea",
+            "jetbrains-idea-ce",
+            "jetbrains-pycharm",
+            "jetbrains-pycharm-ce",
+            "jetbrains-webstorm",
+            "jetbrains-clion",
+            "jetbrains-goland",
+            "jetbrains-rider",
+            "jetbrains-studio",
+            "com.jetbrains.intellij-idea-community",
+            "com.jetbrains.intellij-idea-ultimate",
+            "com.jetbrains.pycharm-community",
         ],
     }
 }

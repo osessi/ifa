@@ -744,12 +744,15 @@ fn classify_key(
             shortcut(matched)
         };
     }
-    // Off macOS a Ctrl key in a terminal goes to the running program (Ctrl+C interrupts it).
+    // Off macOS a Ctrl key in a terminal goes to the running program (Ctrl+C interrupts it);
+    // with no known app, Ctrl+C might too.
+    let bundle = app.and_then(|a| a.bundle_id.as_deref());
     let in_terminal = !mac
         && mods.ctrl
-        && app
-            .and_then(|a| a.bundle_id.as_deref())
-            .is_some_and(|b| terminals(os).iter().any(|t| bundle_matches(b, t)));
+        && match bundle {
+            Some(b) => terminals(os).iter().any(|t| bundle_matches(b, t)),
+            None => key == KeyName::Char('c'),
+        };
     let harmless = harmless_shortcuts(os)
         .iter()
         .any(|h| parse_shortcut(h).is_ok_and(|h| h.mods == mods && h.key == key));

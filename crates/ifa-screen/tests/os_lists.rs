@@ -186,7 +186,12 @@ fn super_key_shortcut_is_consequential() {
                 "{os:?} {keys}"
             );
         }
-        // Ctrl takes ⌘'s place.
+        // Ctrl takes ⌘'s place (in a known app that is not a terminal).
+        let editor = AppInfo {
+            pid: 5,
+            bundle_id: Some("notepad.exe".to_string()),
+            name: "Bloc-notes".to_string(),
+        };
         for keys in [
             "ctrl+c",
             "ctrl+f",
@@ -196,7 +201,7 @@ fn super_key_shortcut_is_consequential() {
             "ctrl+shift+right",
         ] {
             assert_eq!(
-                risk(os, keys, Some(&f), None),
+                risk(os, keys, Some(&f), Some(&editor)),
                 ActionRisk::Navigate,
                 "{os:?} {keys}"
             );
@@ -377,6 +382,82 @@ fn ctrl_keys_in_a_terminal_are_consequential() {
     let mac_term = app("com.apple.Terminal");
     assert_eq!(
         risk(TargetOs::Macos, "cmd+c", None, Some(&mac_term)),
+        ActionRisk::Navigate
+    );
+}
+
+#[test]
+fn ctrl_c_in_ide_terminals_and_unknown_apps_is_consequential() {
+    use ifa_screen::oslists::terminals;
+    for (os, ids) in [
+        (
+            TargetOs::Windows,
+            &[
+                "code.exe",
+                "cursor.exe",
+                "idea64.exe",
+                "pycharm64.exe",
+                "zed.exe",
+                "tabby.exe",
+            ][..],
+        ),
+        (
+            TargetOs::Linux,
+            &[
+                "code",
+                "cursor",
+                "jetbrains-idea",
+                "dev.zed.zed",
+                "com.mitchellh.ghostty",
+                "guake",
+                "org.kde.yakuake",
+                "com.gexperts.tilix",
+                "terminator",
+                "org.wezfurlong.wezterm",
+                "alacritty",
+                "kitty",
+            ][..],
+        ),
+    ] {
+        for id in ids {
+            assert!(terminals(os).contains(id), "{os:?} {id}");
+            let app = AppInfo {
+                pid: 3,
+                bundle_id: Some(id.to_string()),
+                name: "x".to_string(),
+            };
+            assert_eq!(
+                risk(os, "ctrl+c", None, Some(&app)),
+                ActionRisk::Consequential,
+                "{id}"
+            );
+        }
+        // No app, or an app without an id: Ctrl+C may interrupt a program.
+        let anon = AppInfo {
+            pid: 4,
+            bundle_id: None,
+            name: "x".to_string(),
+        };
+        assert_eq!(
+            risk(os, "ctrl+c", None, None),
+            ActionRisk::Consequential,
+            "{os:?}"
+        );
+        assert_eq!(
+            risk(os, "ctrl+c", None, Some(&anon)),
+            ActionRisk::Consequential,
+            "{os:?}"
+        );
+        // Other Ctrl shortcuts of an unknown app keep their rule.
+        assert_eq!(
+            risk(os, "ctrl+f", None, None),
+            ActionRisk::Navigate,
+            "{os:?}"
+        );
+    }
+    // macOS unchanged: ⌘C with no app is harmless.
+    assert_eq!(
+        risk(TargetOs::Macos, "cmd+c", None, None),
         ActionRisk::Navigate
     );
 }

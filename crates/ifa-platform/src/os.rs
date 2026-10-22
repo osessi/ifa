@@ -57,7 +57,9 @@ pub fn normalize_app_id(os: TargetOs, raw: &str) -> String {
                 Some((_, file)) => file.strip_suffix(".desktop").unwrap_or(file).to_string(),
                 None => id,
             };
-            match id.split_once('_') {
+            // A snap's desktop id usually keeps `.desktop` (`firefox_firefox.desktop`).
+            let stem = id.strip_suffix(".desktop").unwrap_or(&id);
+            match stem.split_once('_') {
                 Some((snap, app)) if snap == app => snap.to_string(),
                 _ => id,
             }

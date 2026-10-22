@@ -7,6 +7,7 @@ description = "Coffre de secrets (trousseau système) et amorçage de la clé de
 
 [dependencies]
 thiserror = "2"
+log = "0.4"
 rand = "0.8"
 sha2 = "0.10"
 
