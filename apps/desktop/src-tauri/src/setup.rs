@@ -144,6 +144,12 @@ impl LaunchSettings {
     pub fn migrated(&self) -> bool {
         self.revision.as_u64() >= Some(ONBOARDING_REVISION)
     }
+
+    /// An install marked completed is shown the onboarding again: from its first screen, not
+    /// from the « done » the old assistant saved.
+    pub fn restarts_onboarding(&self, decision: FirstLaunch) -> bool {
+        decision == FirstLaunch::OpenSetup && self.completed == Value::Bool(true)
+    }
 }
 
 pub fn check_setup_window(label: &str) -> Result<(), String> {
@@ -165,6 +171,8 @@ pub fn check_enroll_window(
 }
 
 /// Steps of the assistant (`SETUP_STEPS` in `setup/flow.ts`).
+/// Where an onboarding shown again to a completed install starts.
+const FIRST_STEP: &str = "welcome";
 const SETUP_STEPS: [&str; 11] = [
     "welcome",
     "name",
@@ -272,11 +280,12 @@ async fn read_launch_settings(supervisor: &Supervisor) -> Result<LaunchSettings,
     )
 }
 
-/// A voiceprint is (or may be) stored, or the voice pack is complete. No voice hub: taken as
-/// ready, so a missing hub never reopens the onboarding.
+/// A voiceprint is (or may be) stored, or the voice pack is complete. An error (no voice hub
+/// yet, brain call failed) leaves the decision for a later read: nothing is written.
 async fn read_voice_ready(app: &AppHandle, supervisor: &Supervisor) -> Result<bool, String> {
+    // Not started yet: unknown, never taken as ready (the read is retried).
     let Some(hub) = app.try_state::<VoiceHub>() else {
-        return Ok(true);
+        return Err("voice not started".into());
     };
     if hub.voiceprint_after_load().await? {
         return Ok(true);
@@ -291,14 +300,14 @@ async fn read_voice_ready(app: &AppHandle, supervisor: &Supervisor) -> Result<bo
 async fn read_first_launch(
     app: &AppHandle,
     supervisor: &Supervisor,
-) -> Result<(FirstLaunch, bool), String> {
+) -> Result<(FirstLaunch, LaunchSettings), String> {
     let settings = read_launch_settings(supervisor).await?;
     let voice_ready = if settings.needs_voice() {
         read_voice_ready(app, supervisor).await?
     } else {
         false
     };
-    Ok((settings.decide(voice_ready), settings.migrated()))
+    Ok((settings.decide(voice_ready), settings))
 }
 
 /// At every ready state of the brain until it has been applied once: opens the assistant until
@@ -325,7 +334,7 @@ pub async fn sync_on_ready(app: AppHandle) {
         tokio::time::sleep(std::time::Duration::from_secs(1)).await;
         read = read_first_launch(&app, &supervisor).await;
     }
-    let (action, migrated) = match read {
+    let (action, settings) = match read {
         Ok(action) => action,
         Err(e) => {
             log::warn!("setup state unreadable, retried at the next brain ready state: {e}");
@@ -335,26 +344,34 @@ pub async fn sync_on_ready(app: AppHandle) {
     *applied = true;
     app.state::<SetupCompleted>()
         .set(action != FirstLaunch::OpenSetup);
-    match action {
+    // The action's own write succeeded: only then is the once-only voice check recorded.
+    let recorded = match action {
         FirstLaunch::OpenSetup => {
             // From now on « absent » means an install from before the assistant.
-            if let Err(e) = set(&supervisor, COMPLETED_KEY, json!(false)).await {
+            let mut ok = set(&supervisor, COMPLETED_KEY, json!(false)).await;
+            if ok.is_ok() && settings.restarts_onboarding(action) {
+                ok = set(&supervisor, STEP_KEY, json!(FIRST_STEP)).await;
+            }
+            if let Err(e) = &ok {
                 log::warn!("setup start not recorded: {e}");
             }
             match open_setup(&app) {
                 Ok(()) => log::info!("setup assistant opened"),
                 Err(e) => log::warn!("setup window not opened: {e}"),
             }
+            ok.is_ok()
         }
-        FirstLaunch::MarkCompleted => {
-            if let Err(e) = set(&supervisor, COMPLETED_KEY, json!(true)).await {
+        FirstLaunch::MarkCompleted => match set(&supervisor, COMPLETED_KEY, json!(true)).await {
+            Ok(()) => true,
+            Err(e) => {
                 log::warn!("existing install not marked set up: {e}");
+                false
             }
-        }
-        FirstLaunch::Done => {}
-    }
+        },
+        FirstLaunch::Done => true,
+    };
     // The voice check runs once: an onboarding left with « Plus tard » on the voice never reopens.
-    if !migrated {
+    if recorded && !settings.migrated() {
         if let Err(e) = set(&supervisor, REVISION_KEY, json!(ONBOARDING_REVISION)).await {
             log::warn!("first-launch revision not recorded: {e}");
         }
@@ -756,6 +773,35 @@ mod tests {
                 "{r}"
             );
         }
+    }
+
+    #[test]
+    fn completed_old_assistant_restarts_from_the_first_screen() {
+        // Finished the old assistant (step « done ») with « Plus tard » on the voice, no pack.
+        let old = LaunchSettings {
+            completed: json!(true),
+            preset: json!("economique"),
+            step: json!("done"),
+            revision: NONE,
+        };
+        let decision = old.decide(false);
+        assert_eq!(decision, FirstLaunch::OpenSetup);
+        assert!(old.restarts_onboarding(decision));
+        assert!(SETUP_STEPS.contains(&FIRST_STEP));
+        assert_eq!(SETUP_STEPS[0], FIRST_STEP);
+        // An interrupted first setup keeps its saved step; a set-up install is not touched.
+        let interrupted = LaunchSettings {
+            completed: json!(false),
+            ..old
+        };
+        assert!(!interrupted.restarts_onboarding(interrupted.decide(false)));
+        let ready = LaunchSettings {
+            completed: json!(true),
+            preset: NONE,
+            step: json!("done"),
+            revision: NONE,
+        };
+        assert!(!ready.restarts_onboarding(ready.decide(true)));
     }
 
     #[test]

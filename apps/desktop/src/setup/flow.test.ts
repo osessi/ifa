@@ -128,10 +128,13 @@ describe('setup requirements', () => {
 
   it('custom_model_typed_freely', () => {
     const choice = { provider: 'openrouter', model: 'vendor/model-2031' };
-    expect(customRoles('openrouter', '  vendor/model-2031 ')).toEqual({ general: choice, complex: choice, vision: null });
-    expect(customRoles('openrouter', '   ')).toBeNull();
-    expect(customRoles('openai', 'm'.repeat(MODEL_NAME_MAX))?.general?.model).toHaveLength(MODEL_NAME_MAX);
-    expect(customRoles('openai', 'm'.repeat(MODEL_NAME_MAX + 1))).toBeNull();
+    expect(customRoles('openrouter', '  vendor/model-2031 ', null)).toEqual({ general: choice, complex: choice, vision: null });
+    // The image role already chosen stays: screen control keeps its eyes.
+    const vision = { provider: 'dashscope', model: 'qw-a' };
+    expect(customRoles('openrouter', 'vendor/model-2031', vision)?.vision).toEqual(vision);
+    expect(customRoles('openrouter', '   ', vision)).toBeNull();
+    expect(customRoles('openai', 'm'.repeat(MODEL_NAME_MAX), null)?.general?.model).toHaveLength(MODEL_NAME_MAX);
+    expect(customRoles('openai', 'm'.repeat(MODEL_NAME_MAX + 1), null)).toBeNull();
   });
 
   const entry = (id: string, over: Partial<LocalLibraryEntry> = {}): LocalLibraryEntry => ({

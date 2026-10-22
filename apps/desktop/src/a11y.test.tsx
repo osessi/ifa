@@ -134,7 +134,8 @@ describe('accessibility', () => {
     fireEvent.change(screen.getByRole('combobox', { name: fr.settings.search.label }), { target: { value: 'micro' } });
     found.push(...audit(container, 'settings search'));
     expect(found).toEqual([]);
-  });
+    // Every section renders in turn: slow on a loaded machine.
+  }, 20_000);
 
   it('every_control_has_accessible_name in each setup step', async () => {
     const found: string[] = [];

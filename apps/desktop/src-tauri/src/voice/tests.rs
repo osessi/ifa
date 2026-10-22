@@ -1619,3 +1619,25 @@ fn a_cancel_during_the_owner_check_keeps_the_previous_voiceprint() {
     assert!(!hub.status().enrolling);
     hub.shutdown();
 }
+
+#[test]
+fn voiceprint_known_before_start_reads_the_vault_first() {
+    // The first-launch check can ask before `start`: the vault is read, never guessed empty.
+    let known = |backend: Arc<Fake>| {
+        let (h, _) = hub(backend);
+        assert!(!h.may_hold_voiceprint(), "nothing read yet");
+        tauri::async_runtime::block_on(h.voiceprint_after_load())
+    };
+    assert_eq!(
+        known(Fake::new(MicAuth::Authorized, true, true, Some(profile()))),
+        Ok(true)
+    );
+    assert_eq!(
+        known(Fake::new(MicAuth::Authorized, true, true, None)),
+        Ok(false)
+    );
+    // An unreadable vault may hold one.
+    let locked = Fake::new(MicAuth::Authorized, true, true, None);
+    locked.profile_error.store(true, Ordering::SeqCst);
+    assert_eq!(known(locked), Ok(true));
+}

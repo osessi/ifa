@@ -189,7 +189,7 @@ export function Models({
     void save(id, next);
   };
   const useCustom = () => {
-    const next = customRoles(provider, model);
+    const next = customRoles(provider, model, roles?.vision ?? null);
     setModelInvalid(next === null);
     if (next) void save('custom', next);
   };
@@ -323,6 +323,7 @@ export function Models({
               {t.custom.saved}
             </p>
           )}
+          {preset === 'custom' && !roles?.vision && <p className="ui-hint">{t.custom.noVision}</p>}
           {provider === 'openrouter' && <p className="ui-hint">{t.custom.openrouter}</p>}
           <p className="ui-hint">{t.custom.other}</p>
           <Button variant="plain" size="small" onClick={() => void invoke('settings_open', { anchor: 'models.roles' }).catch(() => undefined)}>

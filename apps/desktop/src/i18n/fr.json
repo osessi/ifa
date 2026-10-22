@@ -1610,7 +1610,8 @@
         "saved": "Je réfléchirai avec ce modèle.",
         "openrouter": "OpenRouter : une seule clé pour tous les modèles.",
         "other": "Un service compatible OpenAI, ou Ollama : réglez-le dans Réglages › Modèles.",
-        "openSettings": "Ouvrir Réglages › Modèles"
+        "openSettings": "Ouvrir Réglages › Modèles",
+        "noVision": "Pour voir l’écran, choisissez aussi un modèle d’images dans Réglages › Modèles."
       }
     },
     "speech": {

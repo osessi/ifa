@@ -217,6 +217,19 @@ describe('setup assistant — welcome, name, look, states, models', () => {
     await waitFor(() => expect(setCalls('models.preset').map((c) => c.args?.value)).toEqual(['premium', 'premium_openai']));
   });
 
+  it('custom_model_keeps_the_image_model', async () => {
+    const vision = { provider: 'dashscope', model: 'qw-a' };
+    settings['models.roles'] = { general: { provider: 'deepseek', model: 'ds-a' }, complex: null, vision };
+    await openAt('models');
+    fireEvent.click(await screen.findByRole('radio', { name: new RegExp(t.models.presets.custom.title) }));
+    fireEvent.change(screen.getByRole('textbox', { name: t.models.custom.model }), { target: { value: 'vendor/model-2031' } });
+    fireEvent.click(screen.getByRole('button', { name: t.models.custom.use }));
+    await waitFor(() => expect(setCalls('models.roles')).toHaveLength(1));
+    expect((setCalls('models.roles')[0]!.args?.value as { vision: unknown }).vision).toEqual(vision);
+    await waitFor(() => expect(setCalls('models.preset')).toHaveLength(1));
+    expect(screen.queryByText(shown(t.models.custom.noVision))).toBeNull();
+  });
+
   it('custom_model_typed_freely_with_its_key', async () => {
     await openAt('models');
     fireEvent.click(await screen.findByRole('radio', { name: new RegExp(t.models.presets.custom.title) }));
@@ -233,6 +246,8 @@ describe('setup assistant — welcome, name, look, states, models', () => {
     const choice = { provider: 'openrouter', model: 'vendor/model-2031' };
     await waitFor(() => expect(setCalls('models.preset').map((c) => c.args?.value)).toEqual(['custom']));
     expect(setCalls('models.roles').map((c) => c.args?.value)).toEqual([{ general: choice, complex: choice, vision: null }]);
+    // No image model yet: the owner is told where to choose one.
+    await screen.findByText(shown(t.models.custom.noVision));
     // Its key goes to the vault through the usual field; « Continuer » waits for it or « Plus tard ».
     await waitFor(() => expect(document.querySelectorAll('input[type="password"]')).toHaveLength(1));
     expect([...document.querySelectorAll('.key-name')].map((n) => n.textContent)).toEqual([fr.providers.openrouter]);
