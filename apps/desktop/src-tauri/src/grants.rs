@@ -423,10 +423,11 @@ impl ScreenApi {
             return Err(refused("liste des sites interdits indisponible"));
         };
         let os = TargetOs::current();
+        let own_ids = ifa_app_ids(os);
         let covered_elsewhere = |k: &String| {
             denied.contains(k)
                 || sites.iter().any(|s| ifa_screen::host_matches(k, s))
-                || ifa_app_ids(os).iter().any(|b| in_family(k, b))
+                || own_ids.iter().any(|b| in_family(k, b))
                 || always_denied_apps(os).iter().any(|b| in_family(k, b))
                 // A browser key would cover every site.
                 || known_browsers(os).iter().any(|b| in_family(k, b))

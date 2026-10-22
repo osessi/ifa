@@ -2,7 +2,9 @@
 //! are lower case, as `ifa_platform::normalize_app_id` gives them; an entry also covers its
 //! variants (`<entry>.…`). The macOS lists are the crate's existing constants.
 
-use ifa_platform::TargetOs;
+use std::path::Path;
+
+use ifa_platform::{normalize_app_id, TargetOs};
 
 use crate::input::{parse_shortcut, Shortcut};
 use crate::privacy::{
@@ -211,10 +213,32 @@ pub fn file_managers(os: TargetOs) -> &'static [&'static str] {
     }
 }
 
-/// Ifa's own app id: its windows are always masked and never targeted.
-pub fn ifa_app_ids(os: TargetOs) -> &'static [&'static str] {
-    match os {
-        TargetOs::Macos | TargetOs::Linux => &["app.ifa.desktop"],
-        TargetOs::Windows => &["ifa.exe"],
+/// Ifa's own app ids: its banners and grants never cover it. Its windows are masked by pid
+/// (`PrivacyRules::own_pid`) wherever the window list gives one. On the running OS, the
+/// running executable's id is added (a renamed or development binary).
+pub fn ifa_app_ids(os: TargetOs) -> Vec<String> {
+    let exe = (os == TargetOs::current())
+        .then(std::env::current_exe)
+        .and_then(Result::ok);
+    ifa_app_ids_with(os, exe.as_deref())
+}
+
+/// [`ifa_app_ids`] with `exe` as the running executable. macOS: the bundle id only (an
+/// executable name is not an app id there).
+pub fn ifa_app_ids_with(os: TargetOs, exe: Option<&Path>) -> Vec<String> {
+    let known: &[&str] = match os {
+        TargetOs::Macos => &["app.ifa.desktop"],
+        // The bundled binary is named after the product, a development build after the crate.
+        TargetOs::Windows => &["ifa.exe", "ifa-desktop.exe"],
+        // Desktop-file id (the bundle identifier), binary and window class names.
+        TargetOs::Linux => &["app.ifa.desktop", "ifa", "ifa-desktop"],
+    };
+    let mut ids: Vec<String> = known.iter().map(|s| s.to_string()).collect();
+    if os != TargetOs::Macos {
+        let own = exe.map(|p| normalize_app_id(os, &p.to_string_lossy()));
+        if let Some(own) = own.filter(|o| !o.is_empty() && !ids.contains(o)) {
+            ids.push(own);
+        }
     }
+    ids
 }

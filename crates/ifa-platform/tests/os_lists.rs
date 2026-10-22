@@ -183,3 +183,77 @@ fn quiet_lists_per_os_nonempty() {
     assert!(default_quiet_apps(TargetOs::Windows).contains(&"zoom.exe"));
     assert!(default_quiet_apps(TargetOs::Linux).contains(&"com.obsproject.studio"));
 }
+
+#[test]
+fn linux_dot_folders_and_windows_credentials_refused() {
+    use ifa_platform::{DefaultFolders, FolderRefusal};
+    let (_d, home) = temp_home(&[
+        ".ssh",
+        ".cache/thumbnails",
+        ".mozilla",
+        "Projets/.git",
+        ".aws",
+        "AppData/Local",
+    ]);
+    let linux = |rel: &str| {
+        classify_folder_on(
+            TargetOs::Linux,
+            &XdgUserDirs::default(),
+            &home.join(rel),
+            &home,
+            &[],
+        )
+        .map(|(_, c)| c)
+    };
+    for rel in [".ssh", ".cache/thumbnails", ".mozilla", ".aws"] {
+        assert_eq!(linux(rel), Err(FolderRefusal::OtherAppsData), "{rel}");
+    }
+    // Only folders directly under the home folder: a project's `.git` is the owner's.
+    assert_eq!(linux("Projets/.git"), Ok(FolderClass::Free));
+    let windows = |rel: &str| {
+        classify_folder_on(
+            TargetOs::Windows,
+            &DefaultFolders,
+            &home.join(rel),
+            &home,
+            &[],
+        )
+        .map(|(_, c)| c)
+    };
+    for rel in [".ssh", ".aws", "AppData/Local"] {
+        assert_eq!(windows(rel), Err(FolderRefusal::OtherAppsData), "{rel}");
+    }
+    assert_eq!(windows("Projets"), Ok(FolderClass::Free));
+}
+
+#[test]
+fn macos_folder_rules_unchanged() {
+    use ifa_platform::folders::{
+        refused_folders, volume_roots, GUARDED_FOLDERS, REFUSED_FOLDERS, VOLUMES,
+    };
+    use ifa_platform::{protected_folders, DefaultFolders};
+    let home = Path::new("/Users/x");
+    let want: Vec<_> = GUARDED_FOLDERS
+        .iter()
+        .map(|(rel, g)| (*g, home.join(rel)))
+        .collect();
+    assert_eq!(
+        protected_folders(TargetOs::Macos, home, &DefaultFolders),
+        want
+    );
+    assert_eq!(refused_folders(TargetOs::Macos), &REFUSED_FOLDERS[..]);
+    assert_eq!(volume_roots(TargetOs::Macos), &[VOLUMES]);
+    // A dot-folder of the home folder is not refused on macOS (the owner's denied paths are).
+    let (_d, home) = temp_home(&[".ssh"]);
+    assert_eq!(
+        classify_folder_on(
+            TargetOs::Macos,
+            &DefaultFolders,
+            &home.join(".ssh"),
+            &home,
+            &[]
+        )
+        .map(|(_, c)| c),
+        Ok(FolderClass::Free)
+    );
+}

@@ -181,9 +181,20 @@ pub fn protected_folders(
 pub fn refused_folders(os: TargetOs) -> &'static [&'static str] {
     match os {
         TargetOs::Macos => &REFUSED_FOLDERS,
-        TargetOs::Windows => &["AppData"],
-        TargetOs::Linux => &[".config", ".local", ".mozilla", ".var", "snap", ".gnupg"],
+        TargetOs::Windows => &["AppData", ".ssh", ".aws", ".kube", ".docker", ".gnupg"],
+        // Plus every dot-folder of the home folder ([`dot_folder_of_home`]).
+        TargetOs::Linux => &["snap"],
     }
+}
+
+/// `resolved` is or lies in a folder of `home` whose name starts with `.` (Linux apps keep their
+/// data and credentials there: `.config`, `.local`, `.ssh`, `.mozilla`…).
+fn dot_folder_of_home(resolved: &Path, home: &Path) -> bool {
+    resolved
+        .strip_prefix(home)
+        .ok()
+        .and_then(|rest| rest.components().next())
+        .is_some_and(|c| c.as_os_str().to_string_lossy().starts_with('.'))
 }
 
 /// Where external and network drives appear. macOS: [`VOLUMES`]. Windows: none (another
@@ -454,7 +465,9 @@ pub fn classify_folder_on(
     }
     // Compared by identity, so another spelling of a guarded or refused folder is caught too.
     let (guarded, refused) = places.place_of(&resolved);
-    if guarded.is_none() && refused {
+    if guarded.is_none()
+        && (refused || (os == TargetOs::Linux && dot_folder_of_home(&resolved, &home)))
+    {
         return Err(FolderRefusal::OtherAppsData);
     }
     if guarded.is_none() && places.contains_guarded(&resolved) {

@@ -2,7 +2,8 @@
 
 use ifa_screen::oslists::{
     always_denied_apps, always_private_browsers, browser_chrome_shortcuts, browser_private_markers,
-    file_managers, harmless_shortcuts, ifa_app_ids, is_browser_chrome_shortcut, known_browsers,
+    file_managers, harmless_shortcuts, ifa_app_ids, ifa_app_ids_with, is_browser_chrome_shortcut,
+    known_browsers,
 };
 use ifa_screen::{
     classify_action_on, is_known_browser_on, parse_shortcut, title_is_private_on, ActionRisk,
@@ -24,7 +25,7 @@ fn macos_lists_equal_existing_consts() {
     assert_eq!(harmless_shortcuts(m), HARMLESS_CMD_SHORTCUTS);
     assert_eq!(browser_chrome_shortcuts(m), &["cmd+l", "cmd+t", "cmd+n"]);
     assert_eq!(file_managers(m), &["com.apple.finder"]);
-    assert_eq!(ifa_app_ids(m), &["app.ifa.desktop"]);
+    assert_eq!(ifa_app_ids(m), ["app.ifa.desktop"]);
     let markers: Vec<_> = browser_private_markers(m).iter().map(|(b, _)| *b).collect();
     assert_eq!(
         markers,
@@ -46,7 +47,6 @@ fn lists_are_lower_case_and_shortcuts_parse() {
             known_browsers(os),
             always_private_browsers(os),
             file_managers(os),
-            ifa_app_ids(os),
         ];
         for id in ids.iter().flat_map(|l| l.iter()) {
             assert_eq!(id.to_lowercase(), *id, "{os:?}");
@@ -256,4 +256,46 @@ fn ctrl_l_is_browser_chrome_on_windows_and_linux() {
     }
     assert!(is_browser_chrome_shortcut(TargetOs::Macos, "cmd+shift+n"));
     assert!(!is_browser_chrome_shortcut(TargetOs::Macos, "ctrl+l"));
+}
+
+#[test]
+fn ifa_own_ids_cover_every_form() {
+    use std::path::Path;
+    let w = ifa_app_ids_with(TargetOs::Windows, None);
+    for id in ["ifa.exe", "ifa-desktop.exe"] {
+        assert!(w.iter().any(|i| i == id), "{id}");
+    }
+    let l = ifa_app_ids_with(TargetOs::Linux, None);
+    for id in ["app.ifa.desktop", "ifa", "ifa-desktop"] {
+        assert!(l.iter().any(|i| i == id), "{id}");
+    }
+    // The running executable's id is added, normalized; a known one is not repeated.
+    let w = ifa_app_ids_with(
+        TargetOs::Windows,
+        Some(Path::new(r"C:\Users\X\AppData\Local\Ifa Beta\Ifa-Beta.EXE")),
+    );
+    assert!(w.iter().any(|i| i == "ifa-beta.exe"), "{w:?}");
+    let w = ifa_app_ids_with(
+        TargetOs::Windows,
+        Some(Path::new(r"C:\Program Files\Ifa\Ifa.exe")),
+    );
+    assert_eq!(w.iter().filter(|i| *i == "ifa.exe").count(), 1);
+    let l = ifa_app_ids_with(
+        TargetOs::Linux,
+        Some(Path::new("/tmp/.mount_x/usr/bin/ifa-nightly")),
+    );
+    assert!(l.iter().any(|i| i == "ifa-nightly"), "{l:?}");
+    // macOS: the bundle id only, whatever the executable.
+    assert_eq!(
+        ifa_app_ids_with(
+            TargetOs::Macos,
+            Some(Path::new("/Applications/Ifa.app/Contents/Resources/ifa"))
+        ),
+        ["app.ifa.desktop"]
+    );
+    for os in ALL {
+        for id in ifa_app_ids(os) {
+            assert_eq!(id.to_lowercase(), id, "{os:?}");
+        }
+    }
 }

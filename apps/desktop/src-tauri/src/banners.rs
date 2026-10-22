@@ -142,7 +142,7 @@ impl Inner {
             name: name.to_string(),
         };
         if rules.app_access(&app) == AppAccess::Denied
-            || ifa_app_ids(os).contains(&bundle.as_str())
+            || ifa_app_ids(os).contains(&bundle)
             || always_private_browsers(os).contains(&bundle.as_str())
         {
             return None;
