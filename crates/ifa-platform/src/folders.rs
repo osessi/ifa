@@ -13,7 +13,7 @@ use std::time::{Duration, Instant, SystemTime};
 
 use serde::Serialize;
 
-use crate::os::{path_key, TargetOs};
+use crate::os::{file_id, path_key, FileId, TargetOs};
 use crate::{Result, SignalsGuard};
 
 /// Folders macOS guards with the Files & Folders permission (relative to the home folder), and
@@ -274,25 +274,11 @@ pub fn at_or_under(path: &Path, base: &Path) -> bool {
 }
 
 /// A folder's identity: the same folder under another spelling (case, `/System/Volumes/Data`
-/// firmlinks) has the same one.
-#[cfg(unix)]
-type Ident = (u64, u64);
+/// firmlinks, links, junctions, 8.3 names) has the same one.
+type Ident = FileId;
 
-#[cfg(unix)]
 fn ident(path: &Path) -> Option<Ident> {
-    use std::os::unix::fs::MetadataExt;
-    std::fs::metadata(path).ok().map(|m| (m.dev(), m.ino()))
-}
-
-/// Windows: the canonical path's key (links, junctions and 8.3 names resolved by the OS).
-#[cfg(not(unix))]
-type Ident = String;
-
-#[cfg(not(unix))]
-fn ident(path: &Path) -> Option<Ident> {
-    std::fs::canonicalize(path)
-        .ok()
-        .map(|c| path_key(TargetOs::Windows, &c))
+    file_id(path).ok()
 }
 
 /// The guarded and refused folders of a home, known by identity. Building it looks at each
@@ -482,22 +468,10 @@ fn remote_or_device(p: &Path) -> bool {
     }
 }
 
-#[cfg(unix)]
+/// The volume a path is on (Unix device; Windows volume serial, so a volume mounted into a
+/// folder of the same drive is seen too).
 fn device(path: &Path) -> Option<u64> {
-    use std::os::unix::fs::MetadataExt;
-    std::fs::metadata(path).ok().map(|m| m.dev())
-}
-
-/// Windows: the volume (drive letter or share) of the canonical path.
-/// shortcut: a volume mounted into a folder of the same drive is not seen, upgrade with
-/// `GetVolumePathNameW` when the Windows watcher lands.
-#[cfg(not(unix))]
-fn device(path: &Path) -> Option<String> {
-    let c = std::fs::canonicalize(path).ok()?;
-    match c.components().next()? {
-        Component::Prefix(p) => Some(path_key(TargetOs::Windows, Path::new(p.as_os_str()))),
-        _ => None,
-    }
+    file_id(path).ok().map(|id| id.volume)
 }
 
 /// Classifies a folder the owner wants watched: its resolved path and whether it needs the

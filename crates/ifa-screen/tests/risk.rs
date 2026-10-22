@@ -2,9 +2,21 @@
 //! appel au système).
 
 use ifa_screen::{
-    classify_action, classify_drag, raise, ActionRisk, AppInfo, AxNode, MouseButton, Rect,
-    ScreenAction, ScreenError, Target, MAX_WAIT_MS,
+    classify_action_on, classify_drag, raise, ActionRisk, AppInfo, AxNode, MouseButton, Rect,
+    RiskReason, ScreenAction, ScreenError, Target, TargetOs, MAX_WAIT_MS,
 };
+
+/// These cases use macOS bundle ids and ⌘ shortcuts: the macOS rules, on every OS (the
+/// Windows and Linux rules are in `os_lists.rs`).
+fn classify_action(
+    a: &ScreenAction,
+    target: Option<&AxNode>,
+    focused: Option<&AxNode>,
+    app: Option<&AppInfo>,
+    host: Option<&str>,
+) -> (ActionRisk, RiskReason) {
+    classify_action_on(TargetOs::Macos, a, target, focused, app, host)
+}
 
 fn node(role: &str, label: &str) -> AxNode {
     AxNode {

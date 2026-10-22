@@ -986,6 +986,8 @@ async fn granted_session_opens_only_its_grant_hosts() {
     assert_eq!(err.data.unwrap()["reason"], "outside_grant_app");
 }
 
+// macOS bundle ids; the Windows and Linux lists are tested in the core's os_lists.rs.
+#[cfg(target_os = "macos")]
 #[test]
 fn browser_chrome_acts_are_told_apart_from_page_acts() {
     let safari = AppInfo {

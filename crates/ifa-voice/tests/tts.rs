@@ -185,8 +185,10 @@ enum Mode {
     /// Fil de travail, fil principal qui fait tourner sa boucle (cas de l'app).
     Worker,
     /// Directement sur le fil principal.
+    #[cfg_attr(not(target_os = "macos"), allow(dead_code))] // only the macOS tests need it
     Main,
     /// Fil de travail, fil principal qui ne sert pas sa boucle.
+    #[cfg_attr(not(target_os = "macos"), allow(dead_code))] // only the macOS tests need it
     StalledMain,
 }
 

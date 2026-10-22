@@ -754,6 +754,8 @@ mod tests {
         assert!(activity.take_chunk().is_empty());
     }
 
+    // macOS bundle ids; the Windows and Linux lists are tested in the core's os_lists.rs.
+    #[cfg(target_os = "macos")]
     #[tokio::test]
     async fn built_in_never_list_is_a_floor() {
         let dir = tempfile::tempdir().unwrap();
@@ -792,6 +794,8 @@ mod tests {
         assert_eq!(activity.take_chunk().len(), 1);
     }
 
+    // macOS bundle ids; the Windows and Linux lists are tested in the core's os_lists.rs.
+    #[cfg(target_os = "macos")]
     #[test]
     fn floor_is_step_4_list_plus_private_browsers() {
         let floor = ActivityFilter::floor();
@@ -845,6 +849,8 @@ mod tests {
         assert_eq!(activity.take_chunk().len(), 1);
     }
 
+    // macOS bundle ids; the Windows and Linux lists are tested in the core's os_lists.rs.
+    #[cfg(target_os = "macos")]
     #[tokio::test]
     async fn no_title_read_for_denied_app() {
         let dir = tempfile::tempdir().unwrap();
@@ -878,6 +884,8 @@ mod tests {
         assert_eq!(allowed, ["com.apple.Notes"]);
     }
 
+    // macOS bundle ids; the Windows and Linux lists are tested in the core's os_lists.rs.
+    #[cfg(target_os = "macos")]
     #[test]
     fn browser_titles_are_never_kept() {
         let dir = tempfile::tempdir().unwrap();

@@ -41,9 +41,13 @@ objc2-core-audio-types = { version = "0.3.2", default-features = false, features
 objc2-foundation = { version = "0.3.2", default-features = false, features = ["std", "NSString", "NSArray", "NSEnumerator", "NSThread"] }
 objc2-avf-audio = { version = "0.3.2", default-features = false, features = ["std", "block2", "objc2-core-audio-types", "AVSpeechSynthesis", "AVAudioBuffer", "AVAudioFormat", "AVAudioTypes"] }
 
-[dev-dependencies]
-# getrusage : mesure du processeur au repos (tests/engine.rs).
+# CPU time of the idle benches (tests/common/cpu.rs): getrusage on Unix, GetProcessTimes on
+# Windows.
+[target.'cfg(unix)'.dev-dependencies]
 libc = "0.2"
+
+[target.'cfg(windows)'.dev-dependencies]
+windows-sys = { version = "0.61", features = ["Win32_Foundation", "Win32_System_Threading"] }
 
 # Le lanceur de tests/tts.rs fait tourner la boucle principale (où les tampons sont livrés).
 [target.'cfg(target_os = "macos")'.dev-dependencies]

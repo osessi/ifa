@@ -6,9 +6,19 @@ use std::time::{Duration, Instant, SystemTime};
 
 use ifa_platform::folders::{ignored_name, Arrivals, Probe, FOLDER_EVENTS_PER_MINUTE, SETTLE};
 use ifa_platform::{
-    classify_folder, FakeFolderWatcher, FileAdded, FolderClass, FolderEvent, FolderRefusal,
-    FolderWatcher, GuardedFolder,
+    classify_folder_on, DefaultFolders, FakeFolderWatcher, FileAdded, FolderClass, FolderEvent,
+    FolderRefusal, FolderWatcher, GuardedFolder, TargetOs,
 };
+
+/// These homes have the macOS layout (`Library`, iCloud Drive): the macOS rules, on every OS
+/// (the Windows and Linux layouts are in `os_lists.rs`).
+fn classify_folder(
+    path: &Path,
+    home: &Path,
+    denied: &[PathBuf],
+) -> Result<(PathBuf, FolderClass), FolderRefusal> {
+    classify_folder_on(TargetOs::Macos, &DefaultFolders, path, home, denied)
+}
 
 struct Home {
     _dir: tempfile::TempDir,

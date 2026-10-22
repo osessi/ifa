@@ -21,18 +21,16 @@ jobs:
     name: ${{ matrix.name }}
     runs-on: ${{ matrix.os }}
     timeout-minutes: 90
-    # Windows and Linux are expected red until the workspace is ported (step 11, Task 2).
-    continue-on-error: ${{ matrix.experimental }}
     strategy:
       fail-fast: false
       matrix:
         include:
-          - { name: mac-arm64, os: macos-15, experimental: false, build_only: false }
-          - { name: mac-intel, os: macos-15-intel, experimental: false, build_only: false }
-          - { name: windows, os: windows-latest, experimental: true, build_only: false }
-          - { name: linux, os: ubuntu-24.04, experimental: true, build_only: false }
+          - { name: mac-arm64, os: macos-15, build_only: false }
+          - { name: mac-intel, os: macos-15-intel, build_only: false }
+          - { name: windows, os: windows-latest, build_only: false }
+          - { name: linux, os: ubuntu-24.04, build_only: false }
           # Oldest supported glibc for the Linux packages: build only.
-          - { name: linux-floor, os: ubuntu-22.04, experimental: true, build_only: true }
+          - { name: linux-floor, os: ubuntu-22.04, build_only: true }
     steps:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
         with:

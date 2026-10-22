@@ -405,7 +405,7 @@ impl CoreApi {
             modules_lock: tokio::sync::Mutex::new(()),
             oauth_http: Arc::new(crate::oauth::ReqwestHttp::default()),
             oauth_flows: Mutex::default(),
-            home: std::env::var_os("HOME").map(PathBuf::from),
+            home: ifa_platform::os::home_dir(),
             ui: Arc::default(),
             voice: OnceLock::new(),
             actions: OnceLock::new(),
@@ -4359,6 +4359,8 @@ pub(crate) mod tests {
         );
     }
 
+    // macOS bundle ids; the Windows and Linux lists are tested in the core's os_lists.rs.
+    #[cfg(target_os = "macos")]
     #[tokio::test]
     async fn system_quiet_uses_fake_signals() {
         let signals = Arc::new(ifa_platform::FakeSignals::default());

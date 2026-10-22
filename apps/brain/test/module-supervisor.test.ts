@@ -10,6 +10,11 @@ import { McpConnection, type RemoteTool, type StdioDeps } from '../src/modules/m
 import { MODULE_IDLE_STOP_MS, ModuleSupervisor, grantsUnchanged, runtimeRead, type SupervisedModule } from '../src/modules/supervisor.js';
 import { writeGrantRefused } from '../src/modules/sandbox.js';
 
+// The profiles checked here are macOS sandbox profiles, with macOS protected folders.
+vi.hoisted(() => {
+  process.env.IFA_TEST_OS ??= 'macos';
+});
+
 const FAKE = path.resolve(path.dirname(fileURLToPath(import.meta.url)), '../../../bench/modules/fake-server.mjs');
 const plainSpawn: StdioDeps['spawn'] = (cmd, args, o) => spawn(cmd, args, { env: o.env, cwd: o.cwd });
 

@@ -88,14 +88,9 @@ pub fn save(path: &Path, list: &[Credential]) -> std::io::Result<()> {
     }
     // Owner only from creation: the file lists the owner's accounts.
     let _ = std::fs::remove_file(&tmp);
-    let mut options = std::fs::OpenOptions::new();
-    options.write(true).create_new(true);
-    #[cfg(unix)]
-    {
-        use std::os::unix::fs::OpenOptionsExt;
-        options.mode(0o600);
-    }
-    std::io::Write::write_all(&mut options.open(&tmp)?, text.as_bytes())?;
+    let mut file = ifa_platform::os::create_owner_only(&tmp)?;
+    std::io::Write::write_all(&mut file, text.as_bytes())?;
+    drop(file);
     std::fs::rename(&tmp, path)
 }
 

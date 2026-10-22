@@ -473,6 +473,8 @@ mod tests {
         e.folders.watch(&list)
     }
 
+    // macOS home layout (Library); the Windows and Linux layouts are tested in the core's os_lists.rs.
+    #[cfg(target_os = "macos")]
     #[test]
     fn watch_skips_guarded_without_grant() {
         let e = env();
@@ -513,6 +515,8 @@ mod tests {
         assert_eq!(load(&e.file).len(), 1);
     }
 
+    // macOS home layout (Library); the Windows and Linux layouts are tested in the core's os_lists.rs.
+    #[cfg(target_os = "macos")]
     #[test]
     fn pick_free_never_probes_and_refused_is_not_recorded() {
         let e = env();
@@ -544,6 +548,8 @@ mod tests {
         assert_eq!(e.fake.watched(), Some(vec![e.home.join("Projets")]));
     }
 
+    // macOS home layout (Library); the Windows and Linux layouts are tested in the core's os_lists.rs.
+    #[cfg(target_os = "macos")]
     #[test]
     fn denied_paths_follow_the_brain_setting() {
         let e = env();

@@ -5,11 +5,14 @@ use std::time::{Duration, Instant};
 use std::cell::Cell;
 
 use ifa_screen::{
-    find_web_areas, host_matches, is_known_browser, privacy_verdict, AppAccess, AppInfo, AxElement,
-    AxUnreadable, NoWebAreaKey, PrivacyReason, PrivacyRules, PrivacyVerdict, Rect, SensitiveAccess,
-    SensitiveRule, WalkBudget, WebTreeRequests, WebUrl, WindowFingerprint, WindowInfo,
-    ALWAYS_DENIED_BUNDLES, DEFAULT_PRIVATE_TITLE_MARKERS, TABLE_FILTER_WALK_MAX,
+    find_web_areas, host_matches, is_known_browser_on, privacy_verdict, AppAccess, AppInfo,
+    AxElement, AxUnreadable, NoWebAreaKey, PrivacyReason, PrivacyRules, PrivacyVerdict, Rect,
+    SensitiveAccess, SensitiveRule, TargetOs, WalkBudget, WebTreeRequests, WebUrl,
+    WindowFingerprint, WindowInfo, DEFAULT_PRIVATE_TITLE_MARKERS, TABLE_FILTER_WALK_MAX,
 };
+
+#[cfg(target_os = "macos")] // for the macOS-id tests only
+use ifa_screen::ALWAYS_DENIED_BUNDLES;
 
 /// Verdict avec une URL lue (`Some`) ou aucune zone web (`None`).
 fn verdict(
@@ -114,6 +117,8 @@ fn frontmost_denied_app_refused() {
     assert_eq!(r.app_access(&editor()), AppAccess::Allowed);
 }
 
+// macOS bundle ids; the Windows and Linux lists are tested in os_lists.rs.
+#[cfg(target_os = "macos")]
 #[test]
 fn always_denied_password_manager_refused_even_if_not_listed() {
     let r = rules();
@@ -138,6 +143,8 @@ fn always_denied_password_manager_refused_even_if_not_listed() {
     assert_eq!(r.app_access(&other), AppAccess::Allowed);
 }
 
+// macOS bundle ids; the Windows and Linux lists are tested in os_lists.rs.
+#[cfg(target_os = "macos")]
 #[test]
 fn third_party_password_managers_always_denied() {
     let r = rules();
@@ -173,6 +180,8 @@ fn background_denied_window_masked() {
     );
 }
 
+// macOS bundle ids; the Windows and Linux lists are tested in os_lists.rs.
+#[cfg(target_os = "macos")]
 #[test]
 fn denied_app_unidentified_windows_masked() {
     // Une fenêtre du gestionnaire est identifiée ; une autre du même pid ne
@@ -553,6 +562,8 @@ fn about_pages_exact_allowlist() {
     );
 }
 
+// macOS bundle ids; the Windows and Linux lists are tested in os_lists.rs.
+#[cfg(target_os = "macos")]
 #[test]
 fn web_areas_checked_in_any_app() {
     let mut r = rules();
@@ -594,6 +605,8 @@ fn web_areas_checked_in_any_app() {
     );
 }
 
+// macOS bundle ids; the Windows and Linux lists are tested in os_lists.rs.
+#[cfg(target_os = "macos")]
 #[test]
 fn unreadable_url_refused_when_sites_denied() {
     let mut r = rules();
@@ -657,6 +670,8 @@ fn idn_rules_and_hosts_compared_in_ascii() {
     );
 }
 
+// macOS bundle ids; the Windows and Linux lists are tested in os_lists.rs.
+#[cfg(target_os = "macos")]
 #[test]
 fn always_private_browsers_refused_regardless_of_title() {
     for bundle in ["org.torproject.torbrowser", "net.mullvad.mullvadbrowser"] {
@@ -694,6 +709,8 @@ fn always_private_browsers_refused_regardless_of_title() {
     }
 }
 
+// macOS bundle ids; the Windows and Linux lists are tested in os_lists.rs.
+#[cfg(target_os = "macos")]
 #[test]
 fn browser_specific_private_markers() {
     for (bundle, title) in [
@@ -748,6 +765,8 @@ fn browser_specific_private_markers() {
     );
 }
 
+// macOS bundle ids; the Windows and Linux lists are tested in os_lists.rs.
+#[cfg(target_os = "macos")]
 #[test]
 fn browser_window_of_unknown_privacy_treated_as_private() {
     // Titre inconnu (sans Enregistrement de l'écran) : privée par défaut.
@@ -944,6 +963,8 @@ fn no_web_area_cache_invalidated_when_window_changes() {
     assert!(!req.cached_no_web_area(&key(10, 77, "Doc", 3), t0));
 }
 
+// macOS bundle ids; the Windows and Linux lists are tested in os_lists.rs.
+#[cfg(target_os = "macos")]
 #[test]
 fn no_web_area_never_cached_when_in_doubt() {
     let fp = || Some(WindowFingerprint::new("Doc", 3));
@@ -1697,6 +1718,8 @@ fn refuse_rule_refuses_front_app() {
     );
 }
 
+// macOS bundle ids; the Windows and Linux lists are tested in os_lists.rs.
+#[cfg(target_os = "macos")]
 #[test]
 fn refuse_rule_by_host_and_subdomain() {
     let r = with_rule(SensitiveAccess::Refuse);
@@ -1731,6 +1754,8 @@ fn refuse_rule_by_host_and_subdomain() {
     );
 }
 
+// macOS bundle ids; the Windows and Linux lists are tested in os_lists.rs.
+#[cfg(target_os = "macos")]
 #[test]
 fn local_rule_tags_observation() {
     let r = with_rule(SensitiveAccess::Local);
@@ -1866,6 +1891,8 @@ fn title_mention_of_local_host_masked() {
     );
 }
 
+// macOS bundle ids; the Windows and Linux lists are tested in os_lists.rs.
+#[cfg(target_os = "macos")]
 #[test]
 fn session_rules_only_add() {
     // A local or refuse entry for a denied app or site never makes it reachable.
@@ -1971,13 +1998,13 @@ fn known_browsers_and_their_variants() {
         "ru.yandex.desktop.yandex-browser",
         "org.torproject.torbrowser",
     ] {
-        assert!(is_known_browser(bundle), "{bundle}");
+        assert!(is_known_browser_on(TargetOs::Macos, bundle), "{bundle}");
     }
     for bundle in [
         "com.apple.Notes",
         "com.operasoftwarefake",
         "com.kagi.search",
     ] {
-        assert!(!is_known_browser(bundle), "{bundle}");
+        assert!(!is_known_browser_on(TargetOs::Macos, bundle), "{bundle}");
     }
 }

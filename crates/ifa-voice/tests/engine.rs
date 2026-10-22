@@ -5,6 +5,9 @@
 //! modèles (Silero, WeSpeaker, whisper base et small, ONNX Runtime) :
 //! `IFA_MODELS_DIR=... cargo test -p ifa-voice --test engine -- --ignored --test-threads=1`.
 
+#[path = "common/cpu.rs"]
+mod cpu;
+
 use crossbeam_channel::{unbounded, Receiver, Sender};
 use ifa_voice::tts::{Synth, VoiceInfo};
 use ifa_voice::wake::{OnnxClassifier, OwwEmbedder, OwwWake};
@@ -2868,23 +2871,6 @@ impl AudioSource for LoopedSilence {
     }
 }
 
-/// Temps processeur (utilisateur + système) de tout le processus, via `getrusage` : englobe
-/// le fil du moteur et celui de la capture (mesure plus stricte que le seul fil du moteur).
-#[cfg(unix)]
-fn process_cpu() -> Duration {
-    let mut usage = std::mem::MaybeUninit::<libc::rusage>::zeroed();
-    // SAFETY: `usage` est un tampon valide de la bonne taille, rempli par getrusage.
-    let usage = unsafe {
-        assert_eq!(libc::getrusage(libc::RUSAGE_SELF, usage.as_mut_ptr()), 0);
-        usage.assume_init()
-    };
-    let tv = |t: libc::timeval| {
-        Duration::from_secs(t.tv_sec as u64) + Duration::from_micros(t.tv_usec as u64)
-    };
-    tv(usage.ru_utime) + tv(usage.ru_stime)
-}
-
-#[cfg(unix)]
 #[test]
 #[ignore = "exige Silero, WeSpeaker, whisper (IFA_MODELS_DIR) ; dure 60 s"]
 fn idle_cpu_under_budget() {
@@ -2901,9 +2887,9 @@ fn idle_cpu_under_budget() {
     };
     let engine = VoiceEngine::start(EngineCfg::default(), Box::new(source), deps, events.sink());
     assert!(events.wait_for(WAIT, is_state(VoiceState::Idle)));
-    let (cpu0, t0) = (process_cpu(), Instant::now());
+    let (cpu0, t0) = (cpu::cpu_time(), Instant::now());
     std::thread::sleep(duration);
-    let (cpu, wall) = (process_cpu() - cpu0, t0.elapsed());
+    let (cpu, wall) = (cpu::cpu_time() - cpu0, t0.elapsed());
     engine.shutdown();
     let share = cpu.as_secs_f64() / wall.as_secs_f64();
     eprintln!("processeur au repos : {:.2} % d'un cœur", share * 100.0);

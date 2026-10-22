@@ -88,6 +88,8 @@ fn allowed_capture_is_prepared_with_exclusions() {
     );
 }
 
+// macOS bundle ids; the Windows and Linux lists are tested in os_lists.rs.
+#[cfg(target_os = "macos")]
 #[test]
 fn denied_background_window_is_masked_and_excluded() {
     let windows = editor_scene();
@@ -118,6 +120,8 @@ fn denied_background_window_is_masked_and_excluded() {
     assert!(img.get_pixel(200, 200).0.iter().all(|&c| c > 231));
 }
 
+// macOS bundle ids; the Windows and Linux lists are tested in os_lists.rs.
+#[cfg(target_os = "macos")]
 #[test]
 fn denied_frontmost_app_is_refused_without_capture() {
     let windows = FakeWindows::new(
@@ -146,6 +150,8 @@ fn denied_frontmost_app_is_refused_without_capture() {
     assert!(capture.requests().is_empty(), "aucune capture");
 }
 
+// macOS bundle ids; the Windows and Linux lists are tested in os_lists.rs.
+#[cfg(target_os = "macos")]
 #[test]
 fn denied_window_target_is_refused_not_masked() {
     // L'application active est permise, mais la fenêtre visée (en arrière-plan)
@@ -269,6 +275,8 @@ fn denied_app_to_front_during_capture_is_refused() {
     );
 }
 
+// macOS bundle ids; the Windows and Linux lists are tested in os_lists.rs.
+#[cfg(target_os = "macos")]
 #[test]
 fn verdict_change_during_capture_discards_frame() {
     // Même application active, mais une fenêtre interdite apparaît : le masque

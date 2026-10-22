@@ -1,0 +1,2 @@
+# LF everywhere, Windows checkouts included: fixtures, snapshots and rustfmt compare exact bytes.
+* text=auto eol=lf

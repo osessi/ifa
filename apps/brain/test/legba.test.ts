@@ -156,7 +156,8 @@ describe('Legba policy', () => {
   });
 
   it('denied_paths_resist_dot_dot_case_and_prefix_tricks', () => {
-    const p = basePolicy();
+    // macOS rules (case-insensitive, ~/Library); the Windows and Linux spellings: platform.test.ts.
+    const p = basePolicy({ os: 'macos' });
     const h = p.home ?? '';
     expect(isDeniedPath(`${h}/Documents/../.ssh/config`, p)).toBe(true);
     expect(isDeniedPath(`${h}/.SSH/config`, p)).toBe(true);

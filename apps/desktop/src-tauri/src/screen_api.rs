@@ -3046,6 +3046,8 @@ pub(crate) mod tests {
         assert!(!h.api.confirms().is_click_only("r2"));
     }
 
+    // macOS bundle ids; the Windows and Linux lists are tested in the core's os_lists.rs.
+    #[cfg(target_os = "macos")]
     /// Input the typed log does not see (keys, paste, delete, drop, a failed type) makes the
     /// next send card in that window click-only.
     #[tokio::test]

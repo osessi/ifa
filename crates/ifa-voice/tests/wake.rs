@@ -3,6 +3,9 @@
 //! Les tests `#[ignore]` exigent les modèles (whisper base et small, ou openWakeWord et ONNX
 //! Runtime) : `IFA_MODELS_DIR=... cargo test -p ifa-voice --test wake -- --ignored`.
 
+#[path = "common/cpu.rs"]
+mod cpu;
+
 use ifa_voice::wake::{
     pause_rule, priming_noise, OnnxClassifier, OwwEmbedder, OwwEmbedding, OwwFeatures,
     WakeClassifier, MAX_COMMAND_CHARS, OWW_CHUNK, OWW_EMBEDDING_DIM, OWW_THRESHOLD,
@@ -1562,23 +1565,9 @@ fn real_models_wake_on_fixture() {
 
 /// CPU cost of the continuous feed: mel + embedding + 3 classifiers on every chunk. Run alone
 /// (`--test-threads=1`): the whole process is measured.
-#[cfg(unix)]
 #[test]
 #[ignore = "requires melspectrogram.onnx, embedding_model.onnx and ONNX Runtime (IFA_MODELS_DIR)"]
 fn oww_stream_cpu_cost() {
-    fn process_cpu() -> Duration {
-        let mut usage = std::mem::MaybeUninit::<libc::rusage>::zeroed();
-        // SAFETY: `usage` is a valid buffer of the right size, filled by getrusage.
-        let usage = unsafe {
-            assert_eq!(libc::getrusage(libc::RUSAGE_SELF, usage.as_mut_ptr()), 0);
-            usage.assume_init()
-        };
-        let tv = |t: libc::timeval| {
-            Duration::from_secs(t.tv_sec as u64) + Duration::from_micros(t.tv_usec as u64)
-        };
-        tv(usage.ru_utime) + tv(usage.ru_stime)
-    }
-
     let Some(paths) = oww_models() else { return };
     let classifiers: Vec<Box<dyn WakeClassifier>> =
         vec![Box::new(tiny_classifier()), Box::new(tiny_classifier())];
@@ -1591,9 +1580,9 @@ fn oww_stream_cpu_cost() {
     pcm.extend(wav_pcm("owner_enroll_30s.wav"));
     pcm.extend(wav_pcm("silence_5s.wav"));
     let audio = Duration::from_secs_f64(pcm.len() as f64 / 16_000.0);
-    let (cpu, wall) = (process_cpu(), std::time::Instant::now());
+    let (cpu, wall) = (cpu::cpu_time(), std::time::Instant::now());
     feed(&mut detector, &pcm);
-    let (cpu, wall) = (process_cpu() - cpu, wall.elapsed());
+    let (cpu, wall) = (cpu::cpu_time() - cpu, wall.elapsed());
     let chunks = pcm.len() / OWW_CHUNK;
     eprintln!(
         "{:.1} s of audio, {chunks} chunks: {:.2} ms CPU per chunk ({:.2} ms wall), {:.2} % of one core",

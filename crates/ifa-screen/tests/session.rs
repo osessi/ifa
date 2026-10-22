@@ -59,6 +59,7 @@ fn click_at(x: f64, y: f64) -> ScreenAction {
     }
 }
 
+#[cfg(target_os = "macos")] // for the macOS-id tests only
 fn vault() -> AppInfo {
     AppInfo {
         pid: 300,
@@ -189,6 +190,8 @@ fn refuses_keys_when_ifa_focused() {
     assert!(screen.poster.events().is_empty());
 }
 
+// macOS bundle ids; the Windows and Linux lists are tested in os_lists.rs.
+#[cfg(target_os = "macos")]
 #[test]
 fn refuses_act_when_denied_app_became_frontmost() {
     let screen = FakeScreen::new();
@@ -793,6 +796,8 @@ fn end_and_drop_release_and_stop_watching() {
     assert!(!screen.watch.is_watching());
 }
 
+// macOS bundle ids; the Windows and Linux lists are tested in os_lists.rs.
+#[cfg(target_os = "macos")]
 #[test]
 fn denied_window_behind_target_does_not_block_click() {
     let screen = FakeScreen::new();
@@ -2219,6 +2224,8 @@ fn put_in_front(screen: &FakeScreen, app: AppInfo) {
     screen.windows.set_frontmost(Some(app));
 }
 
+// macOS bundle ids; the Windows and Linux lists are tested in os_lists.rs.
+#[cfg(target_os = "macos")]
 #[test]
 fn restore_front_on_end() {
     // The front app changed during the session: the original one is brought back once.
@@ -2276,6 +2283,7 @@ fn restore_front_only_on_normal_end() {
 }
 
 /// `app` in front in a window titled `title`.
+#[cfg(target_os = "macos")] // for the macOS-id tests only
 fn put_titled_in_front(screen: &FakeScreen, app: AppInfo, title: &str) {
     put_in_front(screen, app);
     let mut windows = screen.windows.windows.lock().unwrap().clone();
@@ -2283,6 +2291,8 @@ fn put_titled_in_front(screen: &FakeScreen, app: AppInfo, title: &str) {
     screen.windows.set_windows(windows);
 }
 
+// macOS bundle ids; the Windows and Linux lists are tested in os_lists.rs.
+#[cfg(target_os = "macos")]
 #[test]
 fn restore_front_skipped_when_front_is_denied_or_protected() {
     let ifa = AppInfo {

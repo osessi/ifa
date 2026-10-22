@@ -1040,7 +1040,7 @@ pub fn run() {
                 .with_folders(folders::Folders::new(
                     Some(data_dir.join(folders::FILE_NAME)),
                     Arc::from(ifa_platform::default_folder_watcher()),
-                    std::env::var_os("HOME").map(PathBuf::from),
+                    ifa_platform::os::home_dir(),
                 ))
                 // Nothing runs before a session starts; none of these shows a prompt.
                 .with_screen(
