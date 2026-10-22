@@ -1,5 +1,6 @@
 import { useEffect, useRef, useState } from 'react';
 import fr from '../i18n/fr.json';
+import { Button } from '../ui/Button';
 import { confirmDialogKey } from './memoryLogic';
 
 const t = fr.memory.confirm;
@@ -56,10 +57,9 @@ export function ConfirmDelete({ text, onConfirm, onCancel }: { text: string; onC
           <button type="button" className="btn" autoFocus onClick={onCancel}>
             {t.cancel}
           </button>
-          <button
+          <Button
             ref={del}
-            type="button"
-            className="btn btn-danger"
+            variant="destructive"
             disabled={busy}
             onClick={() => {
               setBusy(true);
@@ -67,7 +67,7 @@ export function ConfirmDelete({ text, onConfirm, onCancel }: { text: string; onC
             }}
           >
             {t.delete}
-          </button>
+          </Button>
         </div>
       </div>
     </div>

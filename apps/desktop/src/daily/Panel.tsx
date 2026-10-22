@@ -4,6 +4,7 @@ import { getCurrentWindow } from '@tauri-apps/api/window';
 import type { Automation, DailyEvent, DndState, PanelSnapshot, Recap, RecapEntry, Reminder } from '@ifa/protocol';
 import fr from '../i18n/fr.json';
 import { fmt } from '../i18n/format';
+import { Button } from '../ui/Button';
 import {
   INITIAL_DAILY,
   automationActArgs,
@@ -110,9 +111,9 @@ function ReminderRow({ r, run }: { r: Reminder; run: (id: string, action: string
           <button type="button" className="btn" onClick={() => setSnoozing(true)}>
             {fr.daily.panel.later}
           </button>
-          <button type="button" className="btn btn-danger" onClick={() => run(r.id, 'cancel')}>
+          <Button variant="destructive" onClick={() => run(r.id, 'cancel')}>
             {fr.daily.panel.remove}
-          </button>
+          </Button>
         </div>
       )}
     </li>
@@ -144,12 +145,15 @@ function AutomationRowView({ a, run }: { a: Automation; run: (action: Automation
       {confirming ? (
         <div className="daily-actions" role="group" aria-label={fr.daily.panel.automations.confirmDelete}>
           <span className="hint">{fr.daily.panel.automations.confirmDelete}</span>
-          <button type="button" className="btn btn-danger" onClick={() => {
+          <Button
+            variant="destructive"
+            onClick={() => {
               setConfirming(false);
               run('delete');
-            }}>
+            }}
+          >
             {fr.daily.panel.automations.confirmDeleteYes}
-          </button>
+          </Button>
           <button type="button" className="link" onClick={() => setConfirming(false)}>
             {fr.daily.panel.cancel}
           </button>
@@ -158,9 +162,9 @@ function AutomationRowView({ a, run }: { a: Automation; run: (action: Automation
         <div className="daily-actions">
           {row.actions.map((action) =>
             action === 'delete' ? (
-              <button key={action} type="button" className="btn btn-danger" onClick={() => setConfirming(true)}>
+              <Button key={action} variant="destructive" onClick={() => setConfirming(true)}>
                 {fr.daily.panel.automations.delete}
-              </button>
+              </Button>
             ) : (
               <button key={action} type="button" className="btn" onClick={() => run(action)}>
                 {AUTOMATION_LABELS[action]}
