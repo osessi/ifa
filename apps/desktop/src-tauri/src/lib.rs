@@ -34,7 +34,7 @@ use std::sync::Arc;
 use std::time::Duration;
 
 use brain::{BrainInit, BrainStatus, CommandSpec, InitError, InitFn, Supervisor, SupervisorConfig};
-use ifa_vault::{get_or_create_db_key, key_to_hex, KeyringVault, Vault};
+use ifa_vault::{get_or_create_db_key, key_to_hex, os_vault, Vault};
 use serde_json::{json, Value};
 use tauri::{Emitter, Manager, RunEvent, State, WindowEvent};
 use tauri_plugin_autostart::{MacosLauncher, ManagerExt};
@@ -100,8 +100,7 @@ fn db_init(
         };
         let db_exists = db_path.try_exists().map_err(|e| fail(&e))?;
         let key = Zeroizing::new(
-            get_or_create_db_key(&KeyringVault::with_service(KEYCHAIN_SERVICE), db_exists)
-                .map_err(|e| fail(&e))?,
+            get_or_create_db_key(&os_vault(KEYCHAIN_SERVICE), db_exists).map_err(|e| fail(&e))?,
         );
         Ok(BrainInit {
             db_path: db_path.clone(),
@@ -1009,7 +1008,12 @@ pub fn run() {
                 Arc::from(ifa_platform::default_signals());
             let relay = Arc::new(system_events::PowerRelay::new(system_events::now_ms()));
             let cmd = brain_command(&handle)?;
-            let vault: Arc<dyn Vault> = Arc::new(KeyringVault::with_service(KEYCHAIN_SERVICE));
+            // Linux: without an unlocked Secret Service no secret is kept (never a file).
+            #[cfg(target_os = "linux")]
+            if let Err(e) = ifa_vault::vault_available() {
+                log::warn!("vault unavailable: {e}");
+            }
+            let vault: Arc<dyn Vault> = Arc::new(os_vault(KEYCHAIN_SERVICE));
             let biometric: Arc<dyn ifa_platform::BiometricUnlock> =
                 Arc::from(ifa_platform::default_biometric());
             let memory_lock = Arc::new(memory_cmd::MemoryLock::new(biometric.clone()));

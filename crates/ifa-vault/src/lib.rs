@@ -1,10 +1,29 @@
 //! Coffre de secrets d'Ifa et amorçage de la clé de chiffrement de la base.
 
+mod availability;
+mod chunked;
 mod keyring_vault;
 mod memory_vault;
 
+pub use availability::{service_verdict, vault_available, ServiceState};
+pub use chunked::{ChunkedVault, WINDOWS_MAX_SECRET};
 pub use keyring_vault::KeyringVault;
 pub use memory_vault::MemoryVault;
+
+/// The OS vault of this platform: on Windows, the Credential Manager behind a [`ChunkedVault`]
+/// (an entry holds 2 560 bytes at most); elsewhere the keyring as is (no data migration).
+#[cfg(windows)]
+pub type OsVault = ChunkedVault<KeyringVault>;
+#[cfg(not(windows))]
+pub type OsVault = KeyringVault;
+
+/// [`OsVault`] under service name `service`.
+pub fn os_vault(service: &'static str) -> OsVault {
+    #[cfg(windows)]
+    return ChunkedVault::new(KeyringVault::with_service(service), WINDOWS_MAX_SECRET);
+    #[cfg(not(windows))]
+    return KeyringVault::with_service(service);
+}
 
 use rand::{rngs::OsRng, RngCore};
 
@@ -23,6 +42,12 @@ pub enum VaultError {
     AccessDenied,
     #[error("erreur du coffre : {0}")]
     Backend(String),
+    /// Linux: no Secret Service on the session bus. Secrets are never kept elsewhere.
+    #[error("Ifa a besoin du trousseau de votre bureau pour garder vos secrets. Activez « Trousseau GNOME » ou « KWallet », puis redémarrez Ifa.")]
+    Unavailable,
+    /// Linux: the keyring is locked; it is unlocked at the owner's first action that needs it.
+    #[error("le trousseau de votre bureau est verrouillé")]
+    Locked,
 }
 
 /// Erreurs d'amorçage de la clé de base.

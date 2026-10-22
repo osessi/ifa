@@ -4,7 +4,7 @@
 use std::path::{Path, PathBuf};
 use std::sync::{Arc, Mutex, OnceLock};
 
-use ifa_vault::{KeyringVault, Vault, VOICEPRINT_ENTRY};
+use ifa_vault::{os_vault, OsVault, Vault, VOICEPRINT_ENTRY};
 use ifa_voice::calibration::VoiceProfile;
 use ifa_voice::tts::{system_synth, Player, Synth, VoiceInfo};
 use ifa_voice::wake::EnrollWakeModels;
@@ -91,8 +91,8 @@ impl SystemBackend {
         self.onnx.get_or_init(|| init_onnx(&dylib)).clone()
     }
 
-    fn vault(&self) -> KeyringVault {
-        KeyringVault::with_service(self.vault_service)
+    fn vault(&self) -> OsVault {
+        os_vault(self.vault_service)
     }
 }
 
