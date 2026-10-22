@@ -2,6 +2,8 @@ import { useEffect, useState, type FormEvent } from 'react';
 import { invoke } from '@tauri-apps/api/core';
 import fr from '../i18n/fr.json';
 import { fmt } from '../i18n/format';
+import { Button } from '../ui/Button';
+import { Icon } from '../ui/Icon';
 import { SYNTHETIC_TAIL_MS, fillReply, type FillRequest, type ScreenUiState } from './screenStore';
 
 /** True while the core posts synthetic input, and `SYNTHETIC_TAIL_MS` after. */
@@ -57,10 +59,10 @@ function FillBox({ fill, inputBusy }: { fill: FillRequest; inputBusy: boolean })
       <p className="hint">{fr.bubble.screen.fill.hint}</p>
       {refused && <p className="note-error">{fr.bubble.screen.fill.inputBusy}</p>}
       <div className="actions">
-        <button type="button" className="btn" disabled={busy} onClick={() => void answer(null)}>
+        <Button variant="secondary" size="small" disabled={busy} onClick={() => void answer(null)}>
           {fr.bubble.screen.fill.refuse}
-        </button>
-        <button type="submit" className="btn btn-primary" disabled={busy || inputBusy || value.length === 0}>
+        </Button>
+        <button type="submit" className="ui-btn" data-variant="primary" data-size="small" disabled={busy || inputBusy || value.length === 0}>
           {fr.bubble.screen.fill.send}
         </button>
       </div>
@@ -74,10 +76,13 @@ export function ScreenBubble({ screen, inputBusy }: { screen: ScreenUiState; inp
     <>
       {screen.session !== 'off' && (
         <div className="screen-session" role="status">
-          <span>{fr.bubble.screen.running}</span>
-          <button type="button" className="btn" onClick={() => void invoke('screen_stop').catch(() => undefined)}>
+          <span className="screen-session-text">
+            <Icon name="pointer" size={14} />
+            {fr.bubble.screen.running}
+          </span>
+          <Button variant="secondary" size="small" onClick={() => void invoke('screen_stop').catch(() => undefined)}>
             {fr.bubble.screen.stop}
-          </button>
+          </Button>
         </div>
       )}
       {screen.session === 'running' && screen.summary && (

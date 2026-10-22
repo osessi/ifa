@@ -1,7 +1,7 @@
-import { useEffect, useLayoutEffect, useRef, useState } from 'react';
+import { useEffect, useLayoutEffect, useRef, useState, type CSSProperties } from 'react';
 import { invoke } from '@tauri-apps/api/core';
 import { getCurrentWebviewWindow } from '@tauri-apps/api/webviewWindow';
-import type { VoiceEvent } from '@ifa/protocol';
+import type { Risk, VoiceEvent } from '@ifa/protocol';
 import fr from '../i18n/fr.json';
 import { fmt } from '../i18n/format';
 import {
@@ -21,6 +21,19 @@ import {
 import { useAgentUi } from './useAgentUi';
 import { ScreenBubble, useInputBusy } from '../screen/ScreenBubble';
 import { previewFor } from '../screen/screenStore';
+import { Badge } from '../ui/Badge';
+import { Button } from '../ui/Button';
+import { Icon } from '../ui/Icon';
+import { ProgressRing } from '../ui/ProgressRing';
+import './bubble.css';
+
+/** The colour token of a confirm card's left rule, by risk. */
+export const RISK_RULE: Record<Risk, string> = {
+  read: '--line',
+  local_write: '--text-2',
+  external: '--accent',
+  irreversible: '--danger',
+};
 
 const providerLabel = (id: string): string => (fr.providers as Record<string, string>)[id] ?? id;
 
@@ -42,6 +55,8 @@ function useStreamText(turnId: string | null): boolean {
 
 function Countdown({ expiresAt }: { expiresAt: number }) {
   const [now, setNow] = useState(() => Date.now());
+  // The ring empties from the moment the card was shown.
+  const [total] = useState(() => Math.max(1, expiresAt - Date.now()));
   const left = Math.max(0, Math.ceil((expiresAt - now) / 1000));
   useEffect(() => {
     if (left === 0) return;
@@ -51,6 +66,7 @@ function Countdown({ expiresAt }: { expiresAt: number }) {
   }, [now, left === 0]);
   return (
     <span className="countdown" aria-live="off">
+      {left > 0 && <ProgressRing value={Math.max(0, expiresAt - now) / total} label={fr.bubble.confirm.timeLeft} size={14} />}
       {left > 0 ? fmt(fr.bubble.confirm.countdown, { seconds: left }) : fr.bubble.confirm.expired}
     </span>
   );
@@ -147,7 +163,15 @@ export function ConfirmBox({
   };
   const titleId = `confirm-${card.requestId}`;
   return (
-    <section ref={setEl} className="confirm" role="alertdialog" aria-labelledby={titleId} data-risk={card.risk} {...handlers}>
+    <section
+      ref={setEl}
+      className="confirm"
+      role="alertdialog"
+      aria-labelledby={titleId}
+      data-risk={card.risk}
+      style={{ '--risk': `var(${RISK_RULE[card.risk]})` } as CSSProperties}
+      {...handlers}
+    >
       <header className="confirm-head">
         <strong id={titleId}>{fr.bubble.confirm.title}</strong>
         <Countdown expiresAt={card.expiresAt} />
@@ -155,23 +179,29 @@ export function ConfirmBox({
       <p className="confirm-summary">{card.summary}</p>
       {preview && <img className="confirm-preview" src={preview} alt={fr.bubble.confirm.previewAlt} />}
       <p className="confirm-meta">
-        {fmt(fr.bubble.confirm.risk, { risk: fr.risk[card.risk] })}
-        {card.untrusted && <span className="tag tag-warn">{fr.bubble.confirm.untrusted}</span>}
+        <span>{fmt(fr.bubble.confirm.risk, { risk: fr.risk[card.risk] })}</span>
+        {card.risk === 'irreversible' && (
+          <span className="confirm-touchid">
+            <Icon name="fingerprint" size={13} />
+            {fr.bubble.confirm.touchId}
+          </span>
+        )}
+        {card.untrusted && <Badge tone="warn">{fr.bubble.confirm.untrusted}</Badge>}
       </p>
       {tooFast && <p className="note note-error">{tooFast === 'input_busy' ? fr.bubble.confirm.inputBusy : fr.bubble.confirm.tooFast}</p>}
       <div className="actions">
-        <button type="button" className="btn" disabled={busy || expired || !armed} onClick={() => void answer(false)}>
+        <Button variant="secondary" size="small" disabled={busy || expired || !armed} onClick={() => void answer(false)}>
           {fr.bubble.confirm.refuse}
-        </button>
-        <button
-          type="button"
-          className="btn btn-primary"
+        </Button>
+        <Button
+          variant="primary"
+          size="small"
           disabled={!approveEnabled({ busy, expired, armed, inputBusy })}
           onKeyDown={blockEnter}
           onClick={() => void answer(true)}
         >
           {fr.bubble.confirm.approve}
-        </button>
+        </Button>
       </div>
     </section>
   );
@@ -182,9 +212,9 @@ function UndoButton({ ui, onResult }: { ui: AgentUiState; onResult: (callId: str
   if (!ui.undo) return null;
   const { callId } = ui.undo;
   return (
-    <button
-      type="button"
-      className="btn"
+    <Button
+      variant="secondary"
+      size="small"
       disabled={busy}
       onClick={async () => {
         setBusy(true);
@@ -194,7 +224,7 @@ function UndoButton({ ui, onResult }: { ui: AgentUiState; onResult: (callId: str
       }}
     >
       {fr.bubble.undo.button}
-    </button>
+    </Button>
   );
 }
 
@@ -282,19 +312,19 @@ export function Bubble() {
       <div className="bubble-content" ref={content}>
         <header className="bubble-head">
           {ui.route?.online ? (
-            <span className="tag tag-online">{fmt(fr.bubble.online, { provider: providerLabel(ui.route.provider) })}</span>
+            <Badge tone="accent">{fmt(fr.bubble.online, { provider: providerLabel(ui.route.provider) })}</Badge>
           ) : (
             <span />
           )}
           <span className="bubble-tools">
             {running && (
-              <button type="button" className="link" onClick={() => void invoke('agent_cancel', { turnId: ui.turnId }).catch(() => undefined)}>
+              <Button variant="plain" size="small" onClick={() => void invoke('agent_cancel', { turnId: ui.turnId }).catch(() => undefined)}>
                 {fr.bubble.stop}
-              </button>
+              </Button>
             )}
-            <button type="button" className="icon-btn" aria-label={fr.bubble.close} title={fr.bubble.close} onClick={close}>
-              {fr.bubble.closeGlyph}
-            </button>
+            <Button variant="plain" size="small" aria-label={fr.bubble.close} title={fr.bubble.close} onClick={close}>
+              <Icon name="x" size={14} />
+            </Button>
           </span>
         </header>
 

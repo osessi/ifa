@@ -1,0 +1,151 @@
+/* The bubble beside the orb (popover effect; the core caps the window at 240 px). Every value is
+   a token. */
+
+.bubble {
+  height: 100%;
+  max-height: 240px;
+  overflow-y: auto;
+  border-radius: var(--radius-l);
+  background: var(--glass);
+  user-select: text;
+  -webkit-user-select: text;
+}
+
+.bubble-content {
+  display: flex;
+  flex-direction: column;
+  gap: var(--space-2);
+  padding: var(--space-2) var(--space-3) var(--space-3);
+}
+
+.bubble-content > * {
+  margin: 0;
+}
+
+.bubble-head {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  min-height: var(--control-h-small);
+  font: var(--text-caption);
+}
+
+.bubble-tools {
+  display: flex;
+  align-items: center;
+  gap: 2px;
+  margin-inline-end: calc(-1 * var(--space-2));
+}
+
+.bubble-tools .ui-btn[data-variant='plain'] {
+  color: var(--text-2);
+}
+
+.bubble-tools .ui-btn[data-variant='plain']:hover {
+  color: var(--text);
+}
+
+.bubble-heard {
+  color: var(--text-2);
+  font-style: italic;
+  overflow-wrap: anywhere;
+}
+
+.bubble-text {
+  font: var(--text-body);
+  white-space: pre-wrap;
+  overflow-wrap: anywhere;
+}
+
+.bubble .note {
+  margin: 0;
+}
+
+/* Confirm card (and the screen code request): an opaque card, its left rule by risk. */
+.confirm,
+.screen-session {
+  --risk: var(--accent);
+  display: flex;
+  flex-direction: column;
+  gap: var(--space-1);
+  padding: var(--space-2) var(--space-3) var(--space-2) calc(var(--space-3) + 3px);
+  border: var(--hairline) solid var(--line);
+  border-radius: var(--radius-m);
+  background: var(--surface);
+  box-shadow: inset 3px 0 0 var(--risk), var(--shadow-1);
+}
+
+.confirm > * {
+  margin: 0;
+}
+
+.confirm-head {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: var(--space-2);
+  font: var(--text-headline);
+}
+
+.countdown {
+  display: inline-flex;
+  align-items: center;
+  gap: var(--space-1);
+  color: var(--text-2);
+  font: var(--text-caption);
+  font-variant-numeric: tabular-nums;
+}
+
+.countdown .ui-ring circle {
+  stroke-width: 2;
+}
+
+.confirm-summary {
+  overflow-wrap: anywhere;
+}
+
+.confirm-meta {
+  display: flex;
+  flex-wrap: wrap;
+  align-items: center;
+  gap: var(--space-1) var(--space-2);
+  color: var(--text-2);
+  font: var(--text-footnote);
+}
+
+.confirm-touchid {
+  display: inline-flex;
+  align-items: center;
+  gap: 3px;
+  color: var(--danger);
+}
+
+.confirm .actions {
+  margin-top: var(--space-1);
+}
+
+.confirm-preview {
+  display: block;
+  max-width: 100%;
+  border: var(--hairline) solid var(--line);
+  border-radius: var(--radius-s);
+}
+
+.fill-input {
+  width: 100%;
+}
+
+/* « Ifa contrôle l'écran »: the same card, Stop at its end. */
+.screen-session {
+  flex-direction: row;
+  align-items: center;
+  justify-content: space-between;
+  gap: var(--space-2);
+  font: var(--text-footnote);
+}
+
+.screen-session-text {
+  display: inline-flex;
+  align-items: center;
+  gap: var(--space-2);
+}

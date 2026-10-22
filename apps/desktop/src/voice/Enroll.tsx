@@ -10,7 +10,7 @@ export function Enroll() {
   const [done, setDone] = useState(false);
   const close = () => void import('@tauri-apps/api/window').then((w) => w.getCurrentWindow().close());
   return (
-    <main className="panel">
+    <main className="enroll-window">
       <h1>{t.title}</h1>
       <EnrollFlow onDone={() => setDone(true)} />
       {done && (

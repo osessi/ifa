@@ -157,6 +157,8 @@
       "refuse": "Refuser",
       "countdown": "{seconds} s",
       "expired": "Délai écoulé",
+      "timeLeft": "Temps restant pour répondre",
+      "touchId": "Touch ID demandé",
       "tooFast": "Trop rapide, réessayez.",
       "lost": "Réponse non transmise : la demande a expiré ou n’est plus valable.",
       "inputBusy": "Ifa agit à l’écran : attendez un instant, puis confirmez.",
@@ -167,7 +169,6 @@
       "restored": "Action annulée.",
       "failed": "Impossible d’annuler cette action."
     },
-    "closeGlyph": "×",
     "heard": "« {text} »",
     "unverified": "Réponse entendue (voix non vérifiée) : « {text} »",
     "screen": {

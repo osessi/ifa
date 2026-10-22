@@ -167,3 +167,22 @@
   align-items: center;
   color: var(--text-2);
 }
+
+/* The enroll window itself (opened from the voice settings). */
+.enroll-window {
+  display: flex;
+  flex-direction: column;
+  align-items: flex-start;
+  gap: var(--space-3);
+  height: 100%;
+  padding: var(--space-5);
+  overflow: auto;
+  background: var(--bg);
+  color: var(--text);
+  font: var(--text-body);
+}
+
+.enroll-window h1 {
+  margin: 0;
+  font: var(--text-title2);
+}

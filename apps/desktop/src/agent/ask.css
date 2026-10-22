@@ -1,0 +1,70 @@
+/* Ask window: a 52 px pill on the popover effect. Every value is a token. */
+
+.ask {
+  display: flex;
+  align-items: center;
+  gap: var(--space-3);
+  height: 100%;
+  padding: 0 var(--space-4) 0 var(--space-3);
+  /* Half the window height: the pill, as the native effect radius (tauri.conf.json). */
+  border-radius: 26px;
+  background: var(--glass);
+}
+
+/* A small static orb: the accent sphere and its two eyes. */
+.ask-glyph {
+  position: relative;
+  flex: none;
+  width: 22px;
+  height: 22px;
+  border-radius: 50%;
+  background: radial-gradient(circle at 35% 30%, var(--accent-soft), var(--accent) 70%);
+  box-shadow: var(--shadow-1);
+}
+
+.ask-glyph::before,
+.ask-glyph::after {
+  content: '';
+  position: absolute;
+  top: 8px;
+  width: 3px;
+  height: 5px;
+  border-radius: 2px;
+  background: var(--knob);
+}
+
+.ask-glyph::before {
+  left: 7px;
+}
+
+.ask-glyph::after {
+  right: 7px;
+}
+
+.ask .ask-input {
+  flex: 1;
+  min-width: 0;
+  padding: 0;
+  border: 0;
+  background: none;
+  font: 400 var(--size-title3) / 20px var(--font-ui);
+  outline: none;
+}
+
+.ask-input:focus-visible {
+  box-shadow: none;
+}
+
+.ask-input::placeholder {
+  color: var(--text-3);
+}
+
+.ask-status {
+  flex: none;
+  color: var(--text-2);
+  font: var(--text-headline);
+}
+
+.ask[data-failed] .ask-status {
+  color: var(--danger);
+}

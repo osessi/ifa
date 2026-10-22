@@ -2,6 +2,10 @@ import { useCallback, useLayoutEffect, useReducer, useRef, useState } from 'reac
 import { invoke } from '@tauri-apps/api/core';
 import type { Alert } from '@ifa/protocol';
 import fr from '../i18n/fr.json';
+import { Badge } from '../ui/Badge';
+import { Button } from '../ui/Button';
+import { PlainText } from '../ui/PlainText';
+import './daily.css';
 import { INITIAL_DAILY, automationActArgs, reduceDaily, snoozeChoices, visibleAlerts, type SnoozeChoice } from './dailyStore';
 import { useDailyEvents } from './useDailyEvents';
 
@@ -19,13 +23,13 @@ export function SnoozeChoices({ onPick, onCancel }: { onPick: (minutes: number) 
   return (
     <div className="daily-actions" role="group" aria-label={fr.daily.panel.later}>
       {snoozeChoices(now).map((c) => (
-        <button key={c.key} type="button" className="btn" onClick={() => onPick(c.minutes)}>
+        <Button variant="secondary" size="small" key={c.key} onClick={() => onPick(c.minutes)}>
           {snoozeLabel(c, now)}
-        </button>
+        </Button>
       ))}
-      <button type="button" className="link" onClick={onCancel}>
+      <Button variant="plain" size="small" onClick={onCancel}>
         {fr.daily.panel.cancel}
-      </button>
+      </Button>
     </div>
   );
 }
@@ -40,12 +44,18 @@ function Card({ alert, onClose }: { alert: Alert; onClose: () => void }) {
   return (
     <article className="alert-card" data-type={alert.type} data-late={alert.late}>
       <header className="alert-head">
-        <span className="muted">{fr.daily.alert.type[alert.type]}</span>
-        {alert.late && <span className="tag tag-warn">{fr.daily.alert.late}</span>}
-        <span className="muted alert-time">{formatTime(alert.at)}</span>
+        <span>{fr.daily.alert.type[alert.type]}</span>
+        {alert.late && <Badge tone="warn">{fr.daily.alert.late}</Badge>}
+        <span className="alert-time">{formatTime(alert.at)}</span>
       </header>
-      <p className="alert-title">{alert.title}</p>
-      {alert.body && <p className="alert-body">{alert.body}</p>}
+      <p className="alert-title">
+        <PlainText value={alert.title} />
+      </p>
+      {alert.body && (
+        <p className="alert-body">
+          <PlainText value={alert.body} max={500} />
+        </p>
+      )}
       {snoozing ? (
         <SnoozeChoices
           onPick={(m) => {
@@ -58,43 +68,39 @@ function Card({ alert, onClose }: { alert: Alert; onClose: () => void }) {
         // No default button and no Enter shortcut: « C’est fait » needs a deliberate click.
         <div className="daily-actions">
           {has('dismiss') && (
-            <button type="button" className="btn" onClick={onClose}>
+            <Button variant="secondary" size="small" onClick={onClose}>
               {fr.daily.alert.dismiss}
-            </button>
+            </Button>
           )}
           {has('open_panel') && (
-            <button
-              type="button"
-              className="btn"
+            <Button variant="secondary" size="small"
               onClick={() => {
                 void invoke('panel_toggle', { show: true }).catch(() => undefined);
                 onClose();
               }}
             >
               {fr.daily.alert.openPanel}
-            </button>
+            </Button>
           )}
           {has('run_now') && alert.automationId && (
-            <button
-              type="button"
-              className="btn"
+            <Button variant="secondary" size="small"
               onClick={() => {
                 void invoke(...automationActArgs(alert.automationId!, 'run_now')).catch(() => undefined);
                 onClose();
               }}
             >
               {fr.daily.alert.runNow}
-            </button>
+            </Button>
           )}
           {has('snooze') && alert.reminderId && (
-            <button type="button" className="btn" onClick={() => setSnoozing(true)}>
+            <Button variant="secondary" size="small" onClick={() => setSnoozing(true)}>
               {fr.daily.panel.later}
-            </button>
+            </Button>
           )}
           {has('done') && alert.reminderId && (
-            <button type="button" className="btn btn-primary" onClick={() => act('done')}>
+            <Button variant="primary" size="small" onClick={() => act('done')}>
               {fr.daily.panel.done}
-            </button>
+            </Button>
           )}
         </div>
       )}

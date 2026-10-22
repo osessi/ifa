@@ -1,0 +1,151 @@
+/* Memory window (step 7): opaque (no native effect), segmented tabs, grouped rows. Every value is
+   a token. */
+
+.memory {
+  display: flex;
+  flex-direction: column;
+  height: 100%;
+  background: var(--bg);
+}
+
+.mem-toolbar {
+  flex: none;
+  display: flex;
+  align-items: center;
+  gap: var(--space-2);
+  padding: var(--space-3) var(--space-5);
+  border-bottom: var(--hairline) solid var(--line);
+}
+
+.mem-toolbar .check {
+  margin: 0;
+}
+
+.mem-toolbar input[type='search'] {
+  height: var(--control-h);
+  padding: 0 var(--space-3);
+  border: var(--hairline) solid var(--line);
+  border-radius: var(--radius-s);
+  background: var(--surface);
+}
+
+.memory > .note {
+  margin: var(--space-2) var(--space-5) 0;
+}
+
+/* Tabs drawn as a segmented control (tab semantics kept). */
+.mem-tabs {
+  flex: none;
+  display: flex;
+  align-self: center;
+  margin: var(--space-3) 0 0;
+  padding: 2px;
+  border-radius: var(--radius-s);
+  background: var(--fill-strong);
+}
+
+.mem-tabs button {
+  height: calc(var(--control-h-small) - 2px);
+  padding: 0 var(--space-3);
+  border: 0;
+  border-radius: calc(var(--radius-s) - 2px);
+  background: transparent;
+  font: var(--text-body);
+  cursor: default;
+}
+
+.mem-tabs button[aria-selected='true'] {
+  background: var(--surface);
+  box-shadow: var(--shadow-1);
+}
+
+.memory .group {
+  margin: 0 0 var(--space-5);
+}
+
+.memory .group > h3 {
+  margin: 0 var(--space-1) var(--space-2);
+  font: var(--text-headline);
+}
+
+/* Lists are grouped rows, as SettingsGroup. */
+.memory .list {
+  border: var(--hairline) solid var(--line);
+  border-radius: var(--radius-m);
+  background: var(--surface);
+  overflow: hidden;
+}
+
+.memory .list:empty {
+  display: none;
+}
+
+.memory .list > li {
+  padding: var(--space-2) var(--space-3);
+}
+
+.memory .list > li + li {
+  border-top: var(--hairline) solid var(--line);
+}
+
+.mem-row {
+  border: 0;
+}
+
+/* Memory text is the owner's (or a model's): one direction per paragraph, never mixed into the UI. */
+.mem-text {
+  unicode-bidi: plaintext;
+  white-space: pre-wrap;
+  overflow-wrap: anywhere;
+}
+
+.mem-row-head {
+  display: flex;
+  align-items: center;
+  gap: var(--space-2);
+}
+
+.mem-title {
+  min-width: 0;
+}
+
+.mem-time {
+  flex: none;
+  color: var(--text-2);
+  font-variant-numeric: tabular-nums;
+}
+
+.mem-detail {
+  margin: var(--space-2) 0 2px 46px;
+}
+
+.mem-summary {
+  margin: 0 0 var(--space-2);
+  padding: var(--space-2) var(--space-3);
+  border-radius: var(--radius-m);
+  background: var(--surface);
+}
+
+.mem-edit {
+  display: flex;
+  flex-direction: column;
+  gap: var(--space-2);
+}
+
+.mem-apps .mem-row-head {
+  padding: 2px 0;
+}
+
+.mem-locked {
+  display: flex;
+  flex-direction: column;
+  align-items: center;
+  justify-content: center;
+  gap: var(--space-3);
+  height: 100%;
+}
+
+.mem-locked h2 {
+  margin: 0;
+  font: var(--text-title2);
+}

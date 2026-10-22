@@ -15,9 +15,12 @@ import type {
 } from '@ifa/protocol';
 import fr from '../i18n/fr.json';
 import { fmt } from '../i18n/format';
+import { Badge } from '../ui/Badge';
 import { Button } from '../ui/Button';
 import { ConfirmDialog } from '../ui/ConfirmDialog';
+import { Icon } from '../ui/Icon';
 import { LegbaJournal } from './Journal';
+import './memory.css';
 import {
   confidenceLabel,
   createRelockTimer,
@@ -77,7 +80,11 @@ function Plain({ text, className }: { text: string; className?: string }) {
 }
 
 function LocalTag({ on }: { on: boolean }) {
-  return on ? <span className="tag">{t.localOnly}</span> : null;
+  return on ? (
+    <Badge tone="neutral">
+      <Icon name="lock" size={11} /> {t.localOnly}
+    </Badge>
+  ) : null;
 }
 
 /** Storage pressure as the brain reports it (numbers only; text from i18n). */
@@ -145,18 +152,18 @@ function usePaged<T extends MemoryRecord>(kind: MemoryItemKind, extra: Record<st
 function More({ more }: { more: (() => void) | null }) {
   return more ? (
     <div className="actions actions-start">
-      <button type="button" className="btn" onClick={more}>
+      <Button variant="secondary" onClick={more}>
         {t.more}
-      </button>
+      </Button>
     </div>
   ) : null;
 }
 
 function PinButton({ kind, id, pinned, ctx }: { kind: MemoryItemKind; id: string; pinned: boolean; ctx: Ctx }) {
   return (
-    <button type="button" className="link" onClick={() => void call('memory_pin', { params: { kind, id, pinned: !pinned } }).catch(ctx.fail)}>
+    <Button variant="plain" size="small" onClick={() => void call('memory_pin', { params: { kind, id, pinned: !pinned } }).catch(ctx.fail)}>
       {pinned ? t.unpin : t.pin}
-    </button>
+    </Button>
   );
 }
 
@@ -183,12 +190,12 @@ function EpisodeRow({ e, ctx }: { e: EpisodeRecord; ctx: Ctx }) {
       <div className="mem-row-head">
         <span className="mem-time">{time(e.ts)}</span>
         <Plain text={e.title} className="mem-title" />
-        {e.pinned && <span className="tag">{t.pinned}</span>}
+        {e.pinned && <Badge tone="neutral">{t.pinned}</Badge>}
         <LocalTag on={e.localOnly} />
         <span className="grow" />
-        <button type="button" className="link" aria-expanded={!!detail} onClick={() => void toggle()}>
+        <Button variant="plain" size="small" aria-expanded={!!detail} onClick={() => void toggle()}>
           {detail ? t.hide : t.details}
-        </button>
+        </Button>
         <PinButton kind="episode" id={e.id} pinned={e.pinned} ctx={ctx} />
         <DeleteButton onClick={() => ctx.ask({ episodes: 1 }, () => forget([{ kind: 'episode', id: e.id }]).then(() => undefined))} />
       </div>
@@ -274,25 +281,25 @@ function FactRow({ f, ctx }: { f: FactRecord; ctx: Ctx }) {
               <input type="date" value={form.to} onChange={(e) => setForm({ ...form, to: e.target.value })} />
             </label>
             <span className="grow" />
-            <button type="button" className="btn" onClick={() => setForm(null)}>
+            <Button variant="secondary" onClick={() => setForm(null)}>
               {t.cancel}
-            </button>
-            <button type="button" className="btn btn-primary" onClick={() => void save()}>
+            </Button>
+            <Button variant="primary" onClick={() => void save()}>
               {t.save}
-            </button>
+            </Button>
           </div>
         </div>
       ) : (
         <div className="mem-row-head">
           <Plain text={f.statement} className="mem-title" />
-          <span className="tag">{confidenceLabel(f.confidence)}</span>
-          {f.status === 'superseded' && <span className="tag">{t.superseded}</span>}
-          {f.pinned && <span className="tag">{t.pinned}</span>}
+          <Badge tone="neutral">{confidenceLabel(f.confidence)}</Badge>
+          {f.status === 'superseded' && <Badge tone="neutral">{t.superseded}</Badge>}
+          {f.pinned && <Badge tone="neutral">{t.pinned}</Badge>}
           <LocalTag on={f.localOnly} />
           <span className="grow" />
-          <button type="button" className="link" onClick={() => setForm({ statement: f.statement, from: dateInputValue(f.validFrom), to: dateInputValue(f.validTo) })}>
+          <Button variant="plain" size="small" onClick={() => setForm({ statement: f.statement, from: dateInputValue(f.validFrom), to: dateInputValue(f.validTo) })}>
             {t.edit}
-          </button>
+          </Button>
           <PinButton kind="fact" id={f.id} pinned={f.pinned} ctx={ctx} />
           <DeleteButton onClick={() => ctx.ask({ facts: 1 }, () => forget([{ kind: 'fact', id: f.id }]).then(() => undefined))} />
         </div>
@@ -340,12 +347,12 @@ function Merges({ ctx }: { ctx: Ctx }) {
           <li key={c.id} className="mem-row mem-row-head">
             <Plain text={`${c.a.name} · ${c.b.name}`} className="mem-title" />
             <span className="grow" />
-            <button type="button" className="btn" onClick={() => decide(c.id, 'merge')}>
+            <Button variant="secondary" onClick={() => decide(c.id, 'merge')}>
               {t.merge.merge}
-            </button>
-            <button type="button" className="btn" onClick={() => decide(c.id, 'reject')}>
+            </Button>
+            <Button variant="secondary" onClick={() => decide(c.id, 'reject')}>
               {t.merge.reject}
-            </button>
+            </Button>
           </li>
         ))}
       </ul>
@@ -364,8 +371,8 @@ function Entities({ ctx }: { ctx: Ctx }) {
           <li key={x.id} className="mem-row">
             <div className="mem-row-head">
               <Plain text={x.name} className="mem-title" />
-              <span className="tag">{t.kinds[x.entityKind]}</span>
-              {x.pinned && <span className="tag">{t.pinned}</span>}
+              <Badge tone="neutral">{t.kinds[x.entityKind]}</Badge>
+              {x.pinned && <Badge tone="neutral">{t.pinned}</Badge>}
               <LocalTag on={x.localOnly} />
               <span className="grow" />
               <PinButton kind="entity" id={x.id} pinned={x.pinned} ctx={ctx} />
@@ -405,7 +412,7 @@ function Activity({ ctx }: { ctx: Ctx }) {
   return (
     <>
       <p className="hint">
-        <span className="tag tag-online">{t.localOnly}</span>
+        <Badge tone="neutral">{t.localOnly}</Badge>
       </p>
       {shown.map((d) => (
         <section key={d.day} className="group">
@@ -494,9 +501,8 @@ function LockedScreen({ onUnlock }: { onUnlock: () => void }) {
     <div className="mem-locked">
       <h2>{t.locked.title}</h2>
       <p className="hint">{t.locked.hint}</p>
-      <button
-        type="button"
-        className="btn btn-primary"
+      <Button
+        variant="primary"
         onClick={() =>
           void invoke('memory_open')
             .then(onUnlock)
@@ -504,7 +510,7 @@ function LockedScreen({ onUnlock }: { onUnlock: () => void }) {
         }
       >
         {t.locked.unlock}
-      </button>
+      </Button>
       {refused && <p className="note-error">{t.locked.refused}</p>}
     </div>
   );
@@ -616,12 +622,12 @@ export function MemoryView() {
             <input type="checkbox" checked={withActivity} onChange={(e) => setWithActivity(e.target.checked)} />
             <span>{t.exportActivity}</span>
           </label>
-          <button type="button" className="btn" onClick={() => void exportMemory()}>
+          <Button variant="secondary" onClick={() => void exportMemory()}>
             {t.export}
-          </button>
-          <button type="button" className="btn" onClick={() => void invoke('graph_open').catch(() => undefined)}>
+          </Button>
+          <Button variant="secondary" onClick={() => void invoke('graph_open').catch(() => undefined)}>
             {t.graph}
-          </button>
+          </Button>
         </header>
         <PressureBanner />
         {notice && (
@@ -635,7 +641,7 @@ export function MemoryView() {
           </main>
         ) : (
           <>
-            <nav className="tabs" role="tablist" aria-label={t.window}>
+            <nav className="mem-tabs" role="tablist" aria-label={t.window}>
               {TABS.map((x) => (
                 <button key={x} type="button" role="tab" id={`mtab-${x}`} aria-selected={tab === x} aria-controls={`mpanel-${x}`} onClick={() => setTab(x)}>
                   {t.tabs[x]}
