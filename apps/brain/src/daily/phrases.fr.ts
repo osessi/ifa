@@ -212,6 +212,9 @@ export const EVENT_CONDITION_ERRORS_FR = {
   folder_refused: 'Ifa ne surveille pas ce dossier (trop large, données d’autres apps, disque externe, dossier interdit ou introuvable). Rien n’a été programmé.',
   too_many_folders: 'Ifa surveille déjà 8 dossiers ; supprimez une automatisation de dossier d’abord.',
   unknown_app: 'Application inconnue ; rien n’a été programmé.',
+  notice_unavailable: 'Seules les notifications de Gmail et de WhatsApp peuvent lancer une automatisation ; rien n’a été programmé.',
+  notice_not_watched:
+    'Ifa ne suit pas les notifications de cette app : activez-les dans Réglages › Tâches et vérifiez qu’elle n’est pas « Refusé » dans l’onglet Sécurité. Rien n’a été programmé.',
   calendar_unavailable:
     'Le calendrier n’est pas disponible : choisissez-en un dans Réglages › Quotidien et autorisez sa lecture. Rien n’a été programmé.',
   on_and_times: 'Une automatisation part soit à des heures, soit sur un événement, pas les deux.',

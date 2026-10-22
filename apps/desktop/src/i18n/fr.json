@@ -1030,7 +1030,7 @@
     },
     "events": {
       "title": "Événements",
-      "hint": "Dites par exemple : « quand je reçois un mail de… »",
+      "hint": "Dites par exemple : « quand je reçois un mail Gmail de… » ou « quand j’ouvre Figma… »",
       "empty": "Aucune automatisation sur un événement.",
       "pause": "Mettre en pause",
       "resume": "Reprendre",

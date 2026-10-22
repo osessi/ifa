@@ -267,6 +267,26 @@ describe('event automations', () => {
     expect(service.listAutomations().map((a) => a.on)).toContainEqual({ kind: 'app_opened', bundleId: 'com.figma.Desktop', name: 'Figma' });
   });
 
+  it('notice_only_from_watched_banner_sources', async () => {
+    const { reg, db, service } = setup('2026-10-21T10:00');
+    // No banner reader for Mail or Messages: such an automation would never fire.
+    expect(await create(reg, { title: 'Mail', on: { kind: 'notice', app: 'Mail' } })).toMatchObject({ error: 'notice_unavailable' });
+    expect(await create(reg, { title: 'SMS', on: { kind: 'notice', app: 'Messages' } })).toMatchObject({ error: 'notice_unavailable' });
+    // Banners switched off, or a refused source: not watched.
+    setSetting(db, 'tasks.banners', { gmail: false });
+    expect(await create(reg, { title: 'G', on: { kind: 'notice', app: 'Gmail' } })).toMatchObject({ error: 'notice_not_watched' });
+    setSetting(db, 'privacy.sources', { whatsapp: 'refuse' });
+    expect(await create(reg, { title: 'W', on: { kind: 'notice', app: 'WhatsApp' } })).toMatchObject({ error: 'notice_not_watched' });
+    expect(service.listAutomations()).toEqual([]);
+  });
+
+  it('event_automation_refuses_a_standing_send', async () => {
+    const { reg, service } = setup('2026-10-21T10:00');
+    const out = await create(reg, { title: 'G', on: { kind: 'notice', app: 'Gmail' }, sends: { app: 'WhatsApp', recipient: 'Awa', text: 'Reçu' } });
+    expect(out).toMatchObject({ error: 'send_needs_schedule' });
+    expect(service.listAutomations()).toEqual([]);
+  });
+
   it('reply_never_spoken_verbatim', async () => {
     const { service, notes, on } = setup('2026-10-21T10:00');
     on(GMAIL_COMPTABLE);

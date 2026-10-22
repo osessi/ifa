@@ -6,6 +6,7 @@ import { z } from 'zod';
 import { TooManyAutomationsError, validateSchedule, type ScheduleError } from '../daily/automations.js';
 import { AUTOMATION_STATUS_FR, AUTOMATION_WHEN_FR, CONDITION_FR, EVENT_CONDITION_ERRORS_FR } from '../daily/phrases.fr.js';
 import { sourceForApp } from '../legba/sources.js';
+import { bannerSourceState } from '../tasks/banners.js';
 import { cleanText, type AutomationRow } from '../daily/repo.js';
 import { epochToLocal, localToEpoch } from '../daily/time.js';
 import { fold, timeZoneOf, whenFr } from './reminders.js';
@@ -68,8 +69,8 @@ const createInput = z.object({
     .object({
       kind: z
         .enum(['notice', 'app_opened', 'power', 'file_added', 'calendar_soon'])
-        .describe('notice : mail ou message reçu ; app_opened : app ouverte ; power : réveil, déverrouillage ; file_added : nouveau fichier ; calendar_soon : avant un rendez-vous.'),
-      app: z.string().trim().min(1).max(80).optional().describe('notice, app_opened : Gmail, Mail, WhatsApp, Messages, Figma…'),
+        .describe('notice : notification Gmail ou WhatsApp reçue ; app_opened : app ouverte ; power : réveil, déverrouillage ; file_added : nouveau fichier ; calendar_soon : avant un rendez-vous.'),
+      app: z.string().trim().min(1).max(80).optional().describe('notice : Gmail ou WhatsApp ; app_opened : Figma, Mail…'),
       from: z.string().trim().min(1).max(80).optional().describe('notice : mot du nom de l’expéditeur.'),
       importantOnly: z.boolean().optional().describe('notice : seulement les importants.'),
       state: z.enum(['wake', 'unlock', 'launch']).optional().describe('power : wake réveil du Mac, unlock déverrouillage, launch démarrage d’Ifa.'),
@@ -164,6 +165,9 @@ async function resolveCondition(on: OnInput, deps: ToolDeps, auto: AutomationApi
     case 'notice': {
       const source = NOTICE_APPS[fold(on.app)] ?? sourceForApp(await bundleOf(on.app), deps.settings);
       if (source === null) throw eventError('unknown_app');
+      // Only banners the core watches become notices (step 5): another source would never fire.
+      const state = bannerSourceState(source, deps.settings);
+      if (state !== 'watched') throw eventError(state === 'unsupported' ? 'notice_unavailable' : 'notice_not_watched');
       return { kind: 'notice', source, from: on.from ? cleanText(on.from) : null, importantOnly: on.importantOnly ?? false };
     }
     case 'app_opened':
@@ -256,7 +260,7 @@ export function automationCreateTool(deps: ToolDeps): ToolSpec<CreateInput, Crea
   return {
     name: 'automation_create',
     description:
-      'Programme une automatisation : une consigne que Ifa exécutera seul aux heures dites (« tous les jours à 18 h, lis mes mails et fais-moi un résumé ») ou quand un événement arrive (on : mail ou message reçu, app ouverte, réveil du Mac, nouveau fichier dans un dossier, N minutes avant un rendez-vous). Seulement quand l’utilisateur le demande lui-même ; ses propres mots sont gardés tels quels. Pour un simple rappel, utilise reminder_create.',
+      'Programme une automatisation : une consigne que Ifa exécutera seul aux heures dites (« tous les jours à 18 h, lis mes mails et fais-moi un résumé ») ou quand un événement arrive (on : notification Gmail ou WhatsApp, app ouverte, réveil du Mac, nouveau fichier dans un dossier, N minutes avant un rendez-vous). Seulement quand l’utilisateur le demande lui-même ; ses propres mots sont gardés tels quels. Pour un simple rappel, utilise reminder_create.',
     risk: 'local_write',
     sideEffects: true,
     output: 'trusted',
