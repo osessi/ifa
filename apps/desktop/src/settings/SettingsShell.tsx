@@ -1,18 +1,17 @@
 import { useCallback, useEffect, useRef, useState, type ComponentType } from 'react';
 import { listen } from '@tauri-apps/api/event';
 import fr from '../i18n/fr.json';
-import { DeniedApps } from '../agent/SettingsView';
-import { DailySettings } from '../daily/DailySettings';
-import { SourcesSettings } from '../daily/SourcesSettings';
-import { MemorySettings } from '../memory/MemorySettings';
-import { Credentials } from '../screen/Credentials';
-import { DeniedSites, MaxSteps } from '../screen/DeniedSites';
-import { PermissionsPanel } from '../screen/PermissionsPanel';
 import { Icon } from '../ui/Icon';
-import { SettingRow, SettingsGroup } from '../ui/Group';
 import { SearchField } from './SearchField';
+import { About } from './sections/About';
+import { Daily } from './sections/Daily';
 import { General } from './sections/General';
+import { Memory } from './sections/Memory';
 import { Models } from './sections/Models';
+import { Modules } from './sections/Modules';
+import { Notifications } from './sections/Notifications';
+import { Privacy } from './sections/Privacy';
+import { Screen } from './sections/Screen';
 import { Triggers } from './sections/Triggers';
 import { Voice } from './sections/Voice';
 import { gotoTarget, SECTIONS, type SectionId } from './sections';
@@ -24,58 +23,23 @@ const FOUND_MS = 1200;
 /** A setting still absent after this (brain unavailable) is not waited for. */
 const WAIT_MS = 5000;
 
-function About() {
-  const t = fr.settings.about;
-  return (
-    <SettingsGroup>
-      <SettingRow id="about.privacy" label={t.privacy} hint={t.privacyHint} control={null} />
-      <SettingRow id="about.licences" label={t.licences} hint={t.licencesHint} control={null} />
-    </SettingsGroup>
-  );
-}
-
-function Screen() {
-  return (
-    <>
-      <PermissionsPanel />
-      <DeniedSites />
-      <MaxSteps />
-      <Credentials />
-    </>
-  );
-}
-
-function Notifications() {
-  return <DailySettings part="notifications" />;
-}
-
-function Privacy() {
-  return (
-    <>
-      <SourcesSettings />
-      <DeniedApps />
-    </>
-  );
-}
-
-// `null`: the section's settings arrive with a later step (modules).
-const CONTENT: Record<SectionId, ComponentType | null> = {
+const CONTENT: Record<SectionId, ComponentType> = {
   general: General,
   models: Models,
   voice: Voice,
   triggers: Triggers,
-  daily: DailySettings,
+  daily: Daily,
   notifications: Notifications,
-  memory: MemorySettings,
+  memory: Memory,
   screen: Screen,
   privacy: Privacy,
-  modules: null,
+  modules: Modules,
   about: About,
 };
 
 export function SectionContent({ section }: { section: SectionId }) {
   const Content = CONTENT[section];
-  return Content ? <Content /> : <p className="settings-awaiting">{fr.settings.awaiting}</p>;
+  return <Content />;
 }
 
 /**

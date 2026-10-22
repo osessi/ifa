@@ -1,6 +1,10 @@
 import { useEffect, useState, type FormEvent } from 'react';
 import { invoke } from '@tauri-apps/api/core';
 import fr from '../i18n/fr.json';
+import { Button } from '../ui/Button';
+import { ConfirmDialog } from '../ui/ConfirmDialog';
+import { SettingsGroup } from '../ui/Group';
+import { PlainText } from '../ui/PlainText';
 import { fmt } from '../i18n/format';
 
 interface Credential {
@@ -37,14 +41,15 @@ export function Credentials() {
     }
     void reload();
   };
+  const [removing, setRemoving] = useState<Credential | null>(null);
   const remove = (c: Credential) =>
-    void invoke('credential_delete', { host: c.host, account: c.account })
+    invoke('credential_delete', { host: c.host, account: c.account })
       .catch(() => setFailed(true))
-      .then(reload);
+      .then(reload)
+      .finally(() => setRemoving(null));
 
   return (
-    <section className="group" id="screen.credentials">
-      <h3>{fr.prefs.screen.credentials.title}</h3>
+    <SettingsGroup id="screen.credentials" title={fr.prefs.screen.credentials.title}>
       <p className="hint">{fr.prefs.screen.credentials.hint}</p>
       {list === null && <p className="note note-warn">{fr.prefs.screen.credentials.unavailable}</p>}
       {list && list.length === 0 && <p className="hint">{fr.prefs.screen.credentials.none}</p>}
@@ -52,10 +57,12 @@ export function Credentials() {
         <ul className="list">
           {list.map((c) => (
             <li key={`${c.host}\n${c.account}`} className="list-row">
-              <span className="list-main">{fmt(fr.prefs.screen.credentials.entry, { account: c.account, host: c.host })}</span>
-              <button type="button" className="btn" onClick={() => remove(c)}>
+              <span className="list-main">
+                <PlainText value={fmt(fr.prefs.screen.credentials.entry, { account: c.account, host: c.host })} />
+              </span>
+              <Button variant="destructive" onClick={() => setRemoving(c)}>
                 {fr.prefs.remove}
-              </button>
+              </Button>
             </li>
           ))}
         </ul>
@@ -78,6 +85,16 @@ export function Credentials() {
         </button>
       </form>
       {failed && <p className="note note-error">{fr.prefs.saveFailed}</p>}
-    </section>
+      {removing && (
+        <ConfirmDialog
+          destructive
+          title={fr.prefs.screen.credentials.removeTitle}
+          body={fmt(fr.prefs.screen.credentials.removeBody, { account: removing.account, host: removing.host })}
+          confirmLabel={fr.prefs.remove}
+          onCancel={() => setRemoving(null)}
+          onConfirm={() => remove(removing)}
+        />
+      )}
+    </SettingsGroup>
   );
 }

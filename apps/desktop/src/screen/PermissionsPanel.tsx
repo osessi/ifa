@@ -1,6 +1,7 @@
 import { useEffect, useState } from 'react';
 import { invoke } from '@tauri-apps/api/core';
 import fr from '../i18n/fr.json';
+import { SettingsGroup } from '../ui/Group';
 import { Badge } from '../ui/Badge';
 import { Button } from '../ui/Button';
 import { Icon, type IconName } from '../ui/Icon';
@@ -79,8 +80,7 @@ export function PermissionsPanel() {
       .catch(() => undefined);
   };
   return (
-    <section className="group" id="screen.permissions">
-      <h3>{fr.prefs.screen.permissions.title}</h3>
+    <SettingsGroup id="screen.permissions" title={fr.prefs.screen.permissions.title}>
       <p className="hint">{fr.prefs.screen.permissions.hint}</p>
       {status &&
         NAMES.map((p) => (
@@ -95,6 +95,6 @@ export function PermissionsPanel() {
           />
         ))}
       <p className="hint">{fr.prefs.screen.permissions.restart}</p>
-    </section>
+    </SettingsGroup>
   );
 }

@@ -72,20 +72,27 @@ export const SETTINGS_INDEX: readonly SettingEntry[] = [
   { id: 'memory.summaries', section: 'memory', label: m.dailyAt, keywords: ['résumé', 'soir', 'semaine'] },
   { id: 'memory.storage', section: 'memory', label: m.keepFull, keywords: ['taille', 'alléger', 'anciens', 'stockage'] },
   { id: 'memory.recall', section: 'memory', label: m.autoRecall, hint: m.autoRecallHint, keywords: ['souvenir', 'rappel'] },
-  { id: 'memory.lock', section: 'memory', label: m.lock, hint: m.lockHint, keywords: ['verrou', 'Touch ID', 'mot de passe', 'biométrie'] },
   { id: 'memory.activity', section: 'memory', label: m.activity, hint: m.activityHint, keywords: ['temps', 'applications', 'suivi'] },
   { id: 'memory.never', section: 'memory', label: m.neverTitle, hint: m.neverHint, keywords: ['exclure', 'ignorer', 'applications', 'fenêtres'] },
   { id: 'memory.disk', section: 'memory', label: m.pressureTitle, keywords: ['disque', 'espace', 'stockage', 'plein'] },
   { id: 'memory.embedding', section: 'memory', label: m.embedding, keywords: ['sens', 'sémantique', 'recherche', 'modèle'] },
 
   { id: 'screen.permissions', section: 'screen', label: p.screen.permissions.title, hint: p.screen.permissions.hint, keywords: ['autorisation', 'accessibilité', 'enregistrement de l’écran', 'permission'] },
+  // Step 5's TaskApps: placeholder row until its merge.
+  { id: 'screen.task_apps', section: 'screen', label: fr.settings.screen.taskApps, keywords: ['applications', 'tâches', 'autorisées'] },
   { id: 'screen.sites', section: 'screen', label: p.screen.sites.title, hint: p.screen.sites.hint, keywords: ['site', 'web', 'navigateur', 'bloquer'] },
   { id: 'screen.max_steps', section: 'screen', label: p.screen.steps.title, hint: p.screen.steps.hint, keywords: ['étapes', 'limite', 'actions'] },
   { id: 'screen.credentials', section: 'screen', label: p.screen.credentials.title, hint: p.screen.credentials.hint, keywords: ['mot de passe', 'mdp', 'password', 'connexion', 'trousseau', 'login'] },
 
   { id: 'privacy.sensitive_apps', section: 'privacy', label: p.sensitive.title, hint: p.sensitive.hint, keywords: ['sensible', 'local', 'source', 'confidentiel', 'en ligne'] },
   { id: 'privacy.denied_apps', section: 'privacy', label: p.denied.title, hint: p.denied.hint, keywords: ['bloquer', 'interdire', 'application'] },
+  { id: 'privacy.memory_lock', section: 'privacy', label: m.lock, hint: m.lockHint, keywords: ['verrou', 'Touch ID', 'mot de passe', 'biométrie', 'mémoire'] },
+  { id: 'privacy.journal', section: 'privacy', label: fr.memory.tabs.legba, hint: fr.settings.privacy.journalHint, keywords: ['Legba', 'journal', 'historique', 'actions', 'audit'] },
 
+  // Step 9's modules: placeholder row until its merge.
+  { id: 'modules.list', section: 'modules', label: fr.settings.modules.title, keywords: ['Bô', 'module', 'extension', 'installer', 'outil'] },
+
+  { id: 'about.version', section: 'about', label: fr.settings.about.versionLabel, keywords: ['version', 'mise à jour'] },
   { id: 'about.privacy', section: 'about', label: fr.settings.about.privacy, hint: fr.settings.about.privacyHint, keywords: ['télémétrie', 'données', 'confidentialité'] },
   { id: 'about.licences', section: 'about', label: fr.settings.about.licences, hint: fr.settings.about.licencesHint, keywords: ['licence', 'libre', 'open source'] },
 ];

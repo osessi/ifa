@@ -76,13 +76,8 @@ describe('settings index', () => {
   });
 
   it('every_section_has_entries', () => {
-    // Daily and Notifications arrive with step 6, Bô with step 9: their entries join at merge.
-    const awaitingMerge = ['modules'];
-    for (const s of SECTIONS) {
-      const count = SETTINGS_INDEX.filter((e) => e.section === s.id).length;
-      if (awaitingMerge.includes(s.id)) expect(count, s.id).toBe(0);
-      else expect(count, s.id).toBeGreaterThan(0);
-    }
+    // Bô (step 9) has its placeholder row until its merge.
+    for (const s of SECTIONS) expect(SETTINGS_INDEX.filter((e) => e.section === s.id).length, s.id).toBeGreaterThan(0);
   });
 
   it('sections follow the sidebar order', () => {

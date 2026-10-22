@@ -213,12 +213,6 @@
   margin: 0 auto;
 }
 
-.settings-awaiting {
-  margin: var(--space-6) 0;
-  color: var(--text-2);
-  text-align: center;
-}
-
 /* A setting reached by search or a link: a brass ring that fades out. */
 .settings-pane [data-found] {
   border-radius: var(--radius-m);
@@ -247,22 +241,38 @@
 /* Section content ------------------------------------------------------------------------ */
 
 /* Panels written before the house rows (forms, lists, hints) sit inside a group with the row inset. */
-.settings-pane .ui-group-rows > :not(.ui-row, [aria-live]) {
+.settings-pane .ui-group-rows > :not(.ui-row, [aria-live], textarea) {
   margin: 0;
   padding: var(--space-1) var(--space-3);
 }
 
-.settings-pane .ui-group-rows > :not(.ui-row, [aria-live]):first-child {
+.settings-pane .ui-group-rows > :not(.ui-row, [aria-live], textarea):first-child {
   padding-top: var(--space-3);
 }
 
-.settings-pane .ui-group-rows > :not(.ui-row, [aria-live]):last-child {
+.settings-pane .ui-group-rows > :not(.ui-row, [aria-live], textarea):last-child {
   padding-bottom: var(--space-3);
 }
 
 .settings-pane .ui-group-rows > .ui-row + :not(.ui-row) {
   border-top: var(--hairline) solid var(--line);
   padding-top: var(--space-3);
+}
+
+.settings-pane .ui-group-rows > textarea {
+  display: block;
+  width: calc(100% - 2 * var(--space-3));
+  margin: var(--space-1) var(--space-3);
+}
+
+/* Permission cards become rows of their group here (the setup shows them as cards). */
+.settings-pane .ui-group-rows > .perm-card {
+  margin: 0;
+  padding: var(--space-2) var(--space-3);
+  border: 0;
+  border-top: var(--hairline) solid var(--line);
+  border-radius: 0;
+  background: none;
 }
 
 .settings-pane .ui-row .ui-hint {
@@ -388,14 +398,6 @@
 /* About */
 .about-head {
   display: flex;
-  flex-direction: column;
-  align-items: center;
-  gap: var(--space-1);
+  justify-content: center;
   margin: var(--space-4) 0 var(--space-6);
-}
-
-.about-version {
-  margin: 0;
-  color: var(--text-2);
-  font: var(--text-footnote);
 }

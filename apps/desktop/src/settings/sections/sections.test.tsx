@@ -18,7 +18,17 @@ vi.mock('@tauri-apps/api/webviewWindow', () => ({
   getCurrentWebviewWindow: () => ({ listen: vi.fn(async () => () => undefined) }),
 }));
 
+// jsdom has no modal dialogs yet: the smallest stand-in for what ConfirmDialog uses.
+HTMLDialogElement.prototype.showModal ??= function (this: HTMLDialogElement) {
+  this.open = true;
+};
+HTMLDialogElement.prototype.close ??= function (this: HTMLDialogElement) {
+  this.open = false;
+};
+
 const { General } = await import('./General');
+const { Privacy } = await import('./Privacy');
+const { Screen } = await import('./Screen');
 const { Triggers } = await import('./Triggers');
 const { Voice } = await import('./Voice');
 
@@ -131,4 +141,67 @@ describe('settings content I', () => {
     fireEvent.click(open);
     await waitFor(() => expect(sent('voice_open_mic_settings')).toHaveLength(1));
   });
+});
+
+describe('settings content II', () => {
+  it('destructive_rows_use_confirm_dialog', async () => {
+    answers.credentials_list = [{ host: 'banque.fr', account: 'awa' }];
+    answers.denied_sites_get = ['banque.fr', 'impots.gouv.fr'];
+    answers.denied_sites_set = ['impots.gouv.fr'];
+    render(<Screen />);
+
+    // A credential: the dialog opens, « Annuler » has the focus, Enter on « Retirer » does nothing.
+    const creds = document.getElementById('screen.credentials')!;
+    fireEvent.click(await within(creds).findByRole('button', { name: 'Retirer' }));
+    let dialog = screen.getByRole('alertdialog');
+    expect(document.activeElement).toBe(within(dialog).getByRole('button', { name: 'Annuler' }));
+    const confirm = within(dialog).getByRole('button', { name: 'Retirer' });
+    expect(fireEvent.keyDown(confirm, { key: 'Enter' })).toBe(false);
+    expect(sent('credential_delete')).toEqual([]);
+    fireEvent.click(within(dialog).getByRole('button', { name: 'Annuler' }));
+    expect(screen.queryByRole('alertdialog')).toBeNull();
+    expect(sent('credential_delete')).toEqual([]);
+    fireEvent.click(within(creds).getByRole('button', { name: 'Retirer' }));
+    fireEvent.click(within(screen.getByRole('alertdialog')).getByRole('button', { name: 'Retirer' }));
+    await waitFor(() => expect(sent('credential_delete')).toEqual([{ host: 'banque.fr', account: 'awa' }]));
+
+    // A denied site: same dialog, then the list is saved without it.
+    const sites = document.getElementById('screen.sites')!;
+    fireEvent.click(within(sites).getAllByRole('button', { name: 'Retirer' })[0]!);
+    dialog = screen.getByRole('alertdialog');
+    expect(document.activeElement).toBe(within(dialog).getByRole('button', { name: 'Annuler' }));
+    expect(sent('denied_sites_set')).toEqual([]);
+    fireEvent.click(within(dialog).getByRole('button', { name: 'Retirer' }));
+    await waitFor(() => expect(sent('denied_sites_set')).toEqual([{ hosts: ['impots.gouv.fr'] }]));
+  });
+
+  it('sensitive_sources_three_way', async () => {
+    render(<Privacy />);
+    const row = await screen.findByRole('group', { name: /WhatsApp/ });
+    const options = within(row).getAllByRole('button');
+    expect(options.map((b) => b.textContent)).toEqual(['Modèle en ligne', 'Modèle local', 'Refuser']);
+    const current = options.find((b) => b.getAttribute('aria-pressed') === 'true')!;
+    const other = options.find((b) => b !== current && b.textContent === 'Refuser') ?? options.find((b) => b !== current)!;
+    const policy = { 'Modèle en ligne': 'online', 'Modèle local': 'local', Refuser: 'refuse' }[other.textContent!];
+    fireEvent.click(other);
+    await waitFor(() => expect(wrote('privacy.sources')).toHaveLength(1));
+    expect(wrote('privacy.sources')[0]).toMatchObject({ whatsapp: policy });
+  });
+
+  it('privacy: Legba journal, memory lock and the promise', async () => {
+    render(<Privacy />);
+    fireEvent.click(screen.getByRole('button', { name: 'Ouvrir le journal' }));
+    await waitFor(() => expect(sent('memory_open')).toEqual([{ tab: 'legba' }]));
+    const lock = await screen.findByRole('switch', { name: 'Verrouiller la vue mémoire' });
+    // Opening the section never asks Touch ID: only a click on the switch does.
+    expect(sent('memory_lock_set')).toEqual([]);
+    fireEvent.click(lock);
+    await waitFor(() => expect(sent('memory_lock_set')).toEqual([{ required: false }]));
+    expect(document.body.textContent).toContain('Aucune télémétrie.');
+  });
+
+  // STEP 9: `module_strings_render_plain` (a module description `"\u202E<img src=x onerror=1>"` renders
+  // as text only, without U+202E) and the module removal dialog join here with step 9's Bô panels.
+  // PlainText itself is covered by `plain_text_strips_bidi_and_markup` (ui.test.tsx).
+  it.todo('module_strings_render_plain (step 9 merge)');
 });

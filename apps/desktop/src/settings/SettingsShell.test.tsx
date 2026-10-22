@@ -149,10 +149,10 @@ describe('settings shell', () => {
   });
 
   it('opens at the section and anchor of its address', async () => {
-    window.history.replaceState(null, '', '/?view=settings&section=memory&anchor=memory.lock');
+    window.history.replaceState(null, '', '/?view=settings&section=privacy&anchor=privacy.memory_lock');
     render(<SettingsShell />);
-    expect(screen.getByRole('tab', { name: 'Mémoire' }).getAttribute('aria-selected')).toBe('true');
-    await waitFor(() => expect(document.getElementById('memory.lock')?.hasAttribute('data-found')).toBe(true));
+    expect(screen.getByRole('tab', { name: 'Confidentialité et sécurité' }).getAttribute('aria-selected')).toBe('true');
+    await waitFor(() => expect(document.getElementById('privacy.memory_lock')?.hasAttribute('data-found')).toBe(true));
     window.history.replaceState(null, '', '/');
   });
 });

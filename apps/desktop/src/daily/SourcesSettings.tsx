@@ -2,6 +2,7 @@ import { useEffect, useRef, useState } from 'react';
 import { invoke } from '@tauri-apps/api/core';
 import type { SourcePolicy } from '@ifa/protocol';
 import fr from '../i18n/fr.json';
+import { SettingsGroup } from '../ui/Group';
 import { KEYS, serialUpdater, sourceRows, withSourcePolicy } from './settingsLogic';
 import { Button } from '../ui/Button';
 
@@ -37,8 +38,7 @@ export function SourcesSettings() {
   };
 
   return (
-    <section className="group" id="privacy.sensitive_apps">
-      <h3>{t.title}</h3>
+    <SettingsGroup id="privacy.sensitive_apps" title={t.title}>
       <p className="hint">{t.hint}</p>
       {sourceRows(raw.policies, raw.legacy).map((r) => (
         <div key={r.source} className="role-row">
@@ -66,6 +66,6 @@ export function SourcesSettings() {
           {t.otherApps}
         </Button>
       </p>
-    </section>
+    </SettingsGroup>
   );
 }

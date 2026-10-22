@@ -59,7 +59,8 @@
       "privacy": "Ifa ne collecte aucune donnée.",
       "privacyHint": "Aucune télémétrie.",
       "licences": "Composants libres",
-      "licencesHint": "Ifa utilise des composants libres sous licences permissives."
+      "licencesHint": "Ifa utilise des composants libres sous licences permissives.",
+      "versionLabel": "Version"
     },
     "general": {
       "you": "Vous",
@@ -129,6 +130,16 @@
       "pushToTalkHint": "Maintenez ces touches pour parler à Ifa sans dire son nom.",
       "taps": "Tapotements",
       "events": "Événements"
+    },
+    "privacy": {
+      "journalHint": "Chaque action d’Ifa sur votre Mac, confirmée, refusée ou bloquée.",
+      "journalOpen": "Ouvrir le journal"
+    },
+    "screen": {
+      "taskApps": "Applications"
+    },
+    "modules": {
+      "title": "Modules"
     }
   },
   "ask": {
@@ -495,7 +506,13 @@
         "unavailable": "Liste indisponible : Ifa ne contrôlera pas l’écran tant qu’elle n’est pas lisible.",
         "invalid": "Hôte invalide : {hosts}",
         "applied": "Appliqués : {hosts}",
-        "none": "aucun"
+        "none": "aucun",
+        "placeholder": "banque.fr",
+        "add": "Ajouter un site interdit",
+        "addHint": "Un hôte exact, par exemple banque.fr. Ifa ne regarde ni ne touche ces sites.",
+        "empty": "Aucun site interdit.",
+        "removeTitle": "Retirer {host} ?",
+        "removeBody": "Ifa pourra de nouveau regarder et utiliser ce site quand vous le lui demanderez."
       },
       "always": "Toujours exclus : 1Password, Bitwarden, LastPass, Trousseau d’accès, Mots de passe, la navigation privée, Tor Browser, Mullvad Browser et les fenêtres d’Ifa.",
       "steps": {
@@ -510,7 +527,9 @@
         "password": "Mot de passe",
         "none": "Aucun identifiant enregistré.",
         "unavailable": "Liste des identifiants indisponible.",
-        "entry": "{account} · {host}"
+        "entry": "{account} · {host}",
+        "removeTitle": "Retirer cet identifiant ?",
+        "removeBody": "Ifa ne pourra plus se connecter à {host} avec le compte {account}. Le mot de passe est effacé du trousseau."
       }
     }
   },

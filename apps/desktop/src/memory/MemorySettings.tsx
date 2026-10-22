@@ -2,6 +2,7 @@ import { useEffect, useState } from 'react';
 import { invoke } from '@tauri-apps/api/core';
 import type { LocalLibraryEntry, MemoryStats } from '@ifa/protocol';
 import fr from '../i18n/fr.json';
+import { SettingsGroup } from '../ui/Group';
 import { fmt, formatBytes } from '../i18n/format';
 import { dateInputValue, parseIntIn, storageGrowth } from './memoryLogic';
 import { PressureBanner } from './MemoryView';
@@ -72,7 +73,7 @@ function Storage({ stats }: { stats: MemoryStats | null }) {
     return g === null ? t.growthUnknown : formatBytes(Math.max(0, g));
   };
   return (
-    <section className="group" id="memory.storage">
+    <SettingsGroup id="memory.storage">
       <label className="check">
         <input type="checkbox" checked={keepDays === null} onChange={(e) => saveKeep(e.target.checked ? null : 365)} />
         <span>{t.keepFull}</span>
@@ -80,7 +81,7 @@ function Storage({ stats }: { stats: MemoryStats | null }) {
       {keepDays !== null && <IntField label={t.compactAfter} value={keepDays} min={30} max={3650} onSave={saveKeep} />}
       <p className="hint">{fmt(t.size, { size: formatBytes(stats.dbBytes) })}</p>
       <p className="hint">{fmt(t.growth, { d30: growth(30), d90: growth(90) })}</p>
-    </section>
+    </SettingsGroup>
   );
 }
 
@@ -123,8 +124,7 @@ function ActivitySettings() {
     }
   };
   return (
-    <section className="group" id="memory.activity">
-      <h3>{t.activity}</h3>
+    <SettingsGroup id="memory.activity" title={t.activity}>
       <Check
         label={t.activity}
         hint={t.activityHint}
@@ -156,7 +156,7 @@ function ActivitySettings() {
         </button>
         {failed && <span className="note-error">{fr.prefs.saveFailed}</span>}
       </div>
-    </section>
+    </SettingsGroup>
   );
 }
 
@@ -174,8 +174,7 @@ function Embedding({ stats }: { stats: MemoryStats | null }) {
   }, [stats]);
   if (!stats) return null;
   return (
-    <section className="group" id="memory.embedding">
-      <h3>{t.embedding}</h3>
+    <SettingsGroup id="memory.embedding" title={t.embedding}>
       <p className="hint">
         {stats.embeddingModel ?? '—'} · {t.embeddingStates[stats.embeddingState]} · {t.embeddingModes[stats.mode]}
       </p>
@@ -192,11 +191,11 @@ function Embedding({ stats }: { stats: MemoryStats | null }) {
           {started ? t.downloading : `${t.download} (${entry.label})`}
         </button>
       )}
-    </section>
+    </SettingsGroup>
   );
 }
 
-/** « Mémoire » tab of the settings. */
+/** « Mémoire » section of the settings (its lock lives in « Confidentialité et sécurité »). */
 export function MemorySettings() {
   const [enabled, saveEnabled] = useSetting('memory.enabled', true, isBool);
   const [mode, saveMode] = useSetting<'auto' | 'local'>('memory.extraction_mode', 'auto', (v): v is 'auto' | 'local' => v === 'auto' || v === 'local');
@@ -204,7 +203,6 @@ export function MemorySettings() {
   const [weeklyDay, saveWeeklyDay] = useSetting('memory.summary.weekly_day', 0, isInt);
   const [recall, saveRecall] = useSetting('memory.auto_recall', true, isBool);
   const [recallItems, saveRecallItems] = useSetting('memory.auto_recall.max_items', 5, isInt);
-  const [lock, , setLock] = useSetting('memory.view_requires_unlock', true, isBool);
   const [minFree, saveMinFree] = useSetting('memory.pressure.min_free_gb', 5, isInt);
   const [condense, saveCondense] = useSetting('memory.pressure.condense', true, isBool);
   const [stats, setStats] = useState<MemoryStats | null>(null);
@@ -217,7 +215,7 @@ export function MemorySettings() {
   return (
     <div className="prefs-page">
       <PressureBanner />
-      <section className="group" id="memory.enabled">
+      <SettingsGroup id="memory.enabled">
         <Check label={t.enabled} checked={enabled} onChange={saveEnabled} />
         {stats && (
           <p className="hint">
@@ -230,9 +228,8 @@ export function MemorySettings() {
             {t.open}
           </button>
         </div>
-      </section>
-      <section className="group" id="memory.extraction">
-        <h3>{t.extraction}</h3>
+      </SettingsGroup>
+      <SettingsGroup id="memory.extraction" title={t.extraction}>
         <div className="segmented" role="group" aria-label={t.extraction}>
           {(['auto', 'local'] as const).map((m) => (
             <button key={m} type="button" aria-pressed={mode === m} onClick={() => saveMode(m)}>
@@ -240,8 +237,9 @@ export function MemorySettings() {
             </button>
           ))}
         </div>
-      </section>
-      <section className="group inline-form" id="memory.summaries">
+      </SettingsGroup>
+      <SettingsGroup id="memory.summaries">
+        <div className="inline-form">
         <label className="field">
           {t.dailyAt}
           {dailyAt !== undefined && <input type="time" value={dailyAt} onChange={(e) => /^([01]\d|2[0-3]):[0-5]\d$/.test(e.target.value) && saveDailyAt(e.target.value)} />}
@@ -258,27 +256,18 @@ export function MemorySettings() {
             </select>
           )}
         </label>
-      </section>
+        </div>
+      </SettingsGroup>
       <Storage stats={stats} />
-      <section className="group" id="memory.recall">
+      <SettingsGroup id="memory.recall">
         <Check label={t.autoRecall} hint={t.autoRecallHint} checked={recall} onChange={saveRecall} />
         {recall && recallItems !== undefined && <IntField label={t.autoRecallItems} value={recallItems} min={3} max={5} onSave={saveRecallItems} />}
-      </section>
-      <section className="group" id="memory.lock">
-        <Check
-          label={t.lock}
-          hint={t.lockHint}
-          checked={lock}
-          // Turning it off asks Touch ID (core side); the box follows only what was saved.
-          onChange={(next) => void invoke('memory_lock_set', { required: next }).then(() => setLock(next)).catch(() => undefined)}
-        />
-      </section>
+      </SettingsGroup>
       <ActivitySettings />
-      <section className="group" id="memory.disk">
-        <h3>{t.pressureTitle}</h3>
+      <SettingsGroup id="memory.disk" title={t.pressureTitle}>
         {minFree !== undefined && <IntField label={t.minFree} value={minFree} min={1} max={1000} onSave={saveMinFree} />}
         <Check label={t.condense} checked={condense} onChange={saveCondense} />
-      </section>
+      </SettingsGroup>
       <Embedding stats={stats} />
     </div>
   );
