@@ -14,6 +14,7 @@ import {
   pauseOnSuspicious,
   scanScreenContent,
   screenGate,
+  unattendedReadVerdict,
   type OwnerPresence,
   type ScreenObservation,
   type ScreenTrigger,
@@ -252,6 +253,10 @@ type StepOutcome =
  * session always ends (`screen.session.end`).
  */
 export async function runScreenTask(task: ScreenTask, deps: ScreenDeps): Promise<ScreenTaskResult> {
+  // No owner started it: only while the owner is away from an unlocked Mac (the core checks it too).
+  if (ownerAbsent(task.trigger) && unattendedReadVerdict((await deps.presence?.()) ?? null) !== 'run') {
+    return { status: 'refused', summary: TOOL_REFUSALS_FR.owner_absent, steps: 0, costUsd: null, error: 'owner_absent' };
+  }
   // A local-only catalog start (WhatsApp) needs a local vision model before the app opens.
   const startApp = task.start && CATALOG.find((a) => JSON.stringify(a.start()) === JSON.stringify(task.start));
   const startLocal = startApp !== undefined && screenLocalOnlySources(deps.policyOf, deps.localOnlySources()).includes(startApp.source);

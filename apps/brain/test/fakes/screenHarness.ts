@@ -76,6 +76,8 @@ export function screenHarness(
     appsOpen: appsOpenTool({ core, fetch: globalThis.fetch, settings, now: () => new Date() }),
     localOnlySources: () => ['whatsapp'],
     policyOf: opts.policyOf ?? settingsPolicyOf(settings),
+    // The owner away from an unlocked Mac: runs no owner started may use the screen.
+    presence: async () => ({ idleMs: 600_000, locked: false }),
   };
   const run = (over: Partial<ScreenTask> = {}) =>
     runScreenTask({ turnId: 't1', goal: 'chercher la météo à Cotonou', trigger: 'text', signal: new AbortController().signal, ...over }, deps);

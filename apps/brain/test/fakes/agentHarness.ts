@@ -167,6 +167,8 @@ export function agentHarness(opts: HarnessOptions): Harness {
           policy: () => loadPolicy(db, home),
           localOnlySources: () => loadLocalOnlySources(db),
           policyOf: settingsPolicyOf(settingsFromDb(db)),
+          // As the service: the core's `system.presence`, unknown when it fails.
+          presence: () => core.request('system.presence', {}).catch(() => null),
           ...(opts.standing ? { standing: opts.standing } : {}),
         }
       : undefined,

@@ -421,7 +421,7 @@ describe('screen_read', () => {
     });
     // The read runs in the owner's turn.
     expect(callsOf(h, 'screen.session.start')[0]!.params).toMatchObject({ turnId: 't1' });
-    await expect(tool.run(tool.input.parse({ app: 'YouTube' }), { turnId: 't1', callId: 'c2', signal: never(), taint: { tainted: false, localOnly: false }, conversationId: 'conv' })).rejects.toMatchObject({ code: 'unknown_app' });
+    await expect(tool.run(tool.input.parse({ app: 'YouTube' }), { turnId: 't1', callId: 'c2', signal: never(), trigger: 'voice', taint: { tainted: false, localOnly: false }, conversationId: 'conv' })).rejects.toMatchObject({ code: 'unknown_app' });
   });
 
   it('unattended_screen_read_follows_presence', async () => {

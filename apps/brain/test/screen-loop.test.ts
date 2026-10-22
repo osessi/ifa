@@ -2,7 +2,7 @@ import { afterEach, describe, expect, it } from 'vitest';
 import { ScreenErrorCode, type ScreenAction } from '@ifa/protocol';
 import type { Db } from '../src/db/open.js';
 import type { CompleteRequest, CompleteResult } from '../src/models/types.js';
-import { screenLook } from '../src/screen/loop.js';
+import { runScreenTask, screenLook } from '../src/screen/loop.js';
 import { computerUseTool, screenLookTool } from '../src/screen/tools.js';
 import { FakeModel, say, type FakeStep } from './fakes/fakeModel.js';
 import { fakeScreenCore, type FakeScreenOptions } from './fakes/fakeScreenCore.js';
@@ -397,11 +397,23 @@ describe('screen tools in a turn', () => {
     expect(h.core.calls.at(-1)!.method).toBe('screen.session.end');
   });
 
+  it('unattended_screen_task_only_when_owner_away', async () => {
+    // Unknown presence, locked, or the owner active in the last 60 s: no session starts.
+    for (const presence of [null, { idleMs: 600_000, locked: true }, { idleMs: 5_000, locked: false }]) {
+      const h = setup([step({ kind: 'done', summary: 'ok' })], SEARCH);
+      const deps = { ...h.deps, presence: async () => presence };
+      const out = await runScreenTask({ turnId: 'auto-1', goal: 'valider', trigger: 'schedule', signal: new AbortController().signal }, deps);
+      expect(out).toMatchObject({ status: 'refused', error: 'owner_absent', steps: 0 });
+      expect(h.core.calls).toEqual([]);
+    }
+  });
+
   it('screen_look_unattended_only_when_owner_away', async () => {
     const ctx = { turnId: 't1', callId: 'c1', signal: new AbortController().signal, taint: { tainted: false, localOnly: false }, conversationId: 'conv', trigger: 'schedule' as const };
     const look = (presence?: { idleMs: number; locked: boolean } | null) => {
       const h = setup([say('31° à Cotonou.')], { ...SEARCH, start: 'results' });
-      const deps = presence === undefined ? h.deps : { ...h.deps, presence: async () => presence };
+      const { presence: _away, ...unwired } = h.deps;
+      const deps = presence === undefined ? unwired : { ...h.deps, presence: async () => presence };
       return { h, out: screenLookTool(deps).run({ question: 'Quelle météo ?' }, ctx) };
     };
     // Unknown presence (not wired yet), locked, or the owner active in the last 60 s: nothing is read.
@@ -429,7 +441,10 @@ describe('screen tools in a turn', () => {
       settings: { 'models.roles': ECO },
       onConfirm: () => ({ approved: true }),
       core: Object.fromEntries(
-        ['screen.permissions', 'screen.session.start', 'screen.session.end', 'screen.observe', 'screen.classify', 'screen.act'].map((m) => [m, forward(m)]),
+        [
+          ['system.presence', () => ({ idleMs: 600_000, locked: false })],
+          ...['screen.permissions', 'screen.session.start', 'screen.session.end', 'screen.observe', 'screen.classify', 'screen.act'].map((m) => [m, forward(m)]),
+        ],
       ),
     });
     dbs.push(h.db);

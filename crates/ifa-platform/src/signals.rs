@@ -134,6 +134,10 @@ pub trait SystemSignals: Send + Sync {
     fn subscribe(&self, on_event: PowerCallback) -> Result<SignalsGuard>;
     /// Reads the quiet-moment signals now. Never shows a permission prompt.
     fn quiet(&self) -> QuietRaw;
+    /// Whether the login session's screen is locked, read now (`None`: unknown). Prompt-free.
+    fn screen_locked(&self) -> Option<bool> {
+        None
+    }
 }
 
 type Subscribers = Arc<Mutex<Vec<(u64, Arc<dyn Fn(PowerEvent) + Send + Sync>)>>>;
@@ -143,6 +147,8 @@ type Subscribers = Arc<Mutex<Vec<(u64, Arc<dyn Fn(PowerEvent) + Send + Sync>)>>>
 pub struct FakeSignals {
     pub events: Subscribers,
     pub raw: Mutex<QuietRaw>,
+    /// What `screen_locked` returns.
+    pub locked: Mutex<Option<bool>>,
     next_id: AtomicU64,
 }
 
@@ -177,5 +183,9 @@ impl SystemSignals for FakeSignals {
 
     fn quiet(&self) -> QuietRaw {
         self.raw.lock().unwrap().clone()
+    }
+
+    fn screen_locked(&self) -> Option<bool> {
+        *self.locked.lock().unwrap()
     }
 }

@@ -100,6 +100,9 @@ pub struct CoreApi {
 
 /// Turns remembered in start order: enough to recognise a late event from a recent turn.
 const TRACKED_TURNS: usize = 32;
+/// The owner has not typed or moved for this long: an automation may use the screen (the
+/// brain's `UNATTENDED_READ_IDLE_MS`).
+const UNATTENDED_IDLE_SECS: f64 = 60.0;
 
 /// Tracks the agent's running turn. Turns are ordered by the first event seen for each (the
 /// brain runs them one after another): an event from a turn older than the last-started one
@@ -572,17 +575,42 @@ impl CoreApi {
         }
     }
 
-    /// `system.presence`: the owner's idle time and whether the Mac is locked or asleep, for
-    /// unattended screen reads. Unknown idle time: refused (the brain then does not read).
-    fn presence(&self) -> Result<Value, InboundError> {
+    /// The owner's idle seconds and whether the Mac is locked or asleep. Lock state unknown
+    /// (no event since launch): read from the session now, and locked if that fails too.
+    fn owner_presence(&self) -> Option<(f64, bool)> {
         let idle = self
             .idle
             .get()
             .and_then(|t| t.idle_seconds())
-            .filter(|s| s.is_finite() && *s >= 0.0)
+            .filter(|s| s.is_finite() && *s >= 0.0)?;
+        let known = self.listen_gate().locked();
+        let locked = match known {
+            Some(locked) => locked,
+            None => match self.signals.screen_locked() {
+                Some(locked) => {
+                    self.listen_gate().seed_locked(locked);
+                    locked
+                }
+                None => true,
+            },
+        };
+        Some((idle, locked))
+    }
+
+    /// `system.presence`: the owner's idle time and whether the Mac is locked or asleep, for
+    /// unattended screen reads. Unknown idle time: refused (the brain then does not read).
+    fn presence(&self) -> Result<Value, InboundError> {
+        let (idle, locked) = self
+            .owner_presence()
             .ok_or_else(|| InboundError::new(PLATFORM_UNSUPPORTED, "idle time unknown"))?;
-        let locked = self.listen_gate().locked();
         Ok(json!({ "idleMs": (idle * 1000.0) as u64, "locked": locked }))
+    }
+
+    /// An automation's screen session may start: the owner is away from an unlocked Mac (the
+    /// brain's `unattendedReadVerdict`, enforced here). Unknown: no.
+    fn owner_away(&self) -> bool {
+        self.owner_presence()
+            .is_some_and(|(idle, locked)| !locked && idle >= UNATTENDED_IDLE_SECS)
     }
 
     /// Branche la voix (une seule fois).
@@ -1549,6 +1577,19 @@ impl InboundHandler for CoreApi {
                     .await
             }
             m if m.starts_with("screen.") || m == "credentials.list" => {
+                // An automation's session never starts while the owner is at the Mac, nor locked.
+                if m == "screen.session.start"
+                    && self.running_turn().is_none()
+                    && self.screen_turn().is_some()
+                    && !self.owner_away()
+                {
+                    log::info!("automation screen session refused: owner present or Mac locked");
+                    return Err(InboundError {
+                        code: crate::screen_api::SCREEN_PRIVACY,
+                        message: "propriétaire présent ou Mac verrouillé".into(),
+                        data: Some(json!({ "reason": "owner_absent" })),
+                    });
+                }
                 self.screen
                     .request(
                         m,
@@ -3649,28 +3690,37 @@ pub(crate) mod tests {
         assert_eq!(api.screen_turn(), None);
     }
 
+    struct Idle(Option<f64>);
+    impl ifa_platform::ActivityTracker for Idle {
+        fn start(
+            &self,
+            _: Arc<dyn Fn(ifa_platform::FocusChange) + Send + Sync>,
+            _: ifa_platform::TitleGate,
+        ) -> ifa_platform::Result<Box<dyn ifa_platform::TrackerGuard>> {
+            Err(ifa_platform::PlatformError::Unsupported)
+        }
+        fn idle_seconds(&self) -> Option<f64> {
+            self.0
+        }
+    }
+
+    /// A core whose idle time is `idle` and whose session reads `locked` (no event yet).
+    fn api_with_presence(idle: Option<f64>, locked: Option<bool>) -> CoreApi {
+        let signals = Arc::new(ifa_platform::FakeSignals::default());
+        *signals.locked.lock().unwrap() = locked;
+        let api = api_with(Arc::new(MemoryVault::new())).with_signals(signals);
+        api.set_idle_source(Arc::new(Idle(idle)));
+        api
+    }
+
     #[tokio::test]
     async fn presence_reports_idle_time_and_lock() {
-        struct Idle(Option<f64>);
-        impl ifa_platform::ActivityTracker for Idle {
-            fn start(
-                &self,
-                _: Arc<dyn Fn(ifa_platform::FocusChange) + Send + Sync>,
-                _: ifa_platform::TitleGate,
-            ) -> ifa_platform::Result<Box<dyn ifa_platform::TrackerGuard>> {
-                Err(ifa_platform::PlatformError::Unsupported)
-            }
-            fn idle_seconds(&self) -> Option<f64> {
-                self.0
-            }
-        }
         // Unknown idle time: refused.
         let api = api_with(Arc::new(MemoryVault::new()));
         assert!(api.request("system.presence", json!({})).await.is_err());
-        api.set_idle_source(Arc::new(Idle(None)));
+        let api = api_with_presence(None, Some(false));
         assert!(api.request("system.presence", json!({})).await.is_err());
-        let api = api_with(Arc::new(MemoryVault::new()));
-        api.set_idle_source(Arc::new(Idle(Some(90.5))));
+        let api = api_with_presence(Some(90.5), Some(false));
         assert_eq!(
             api.request("system.presence", json!({})).await.unwrap(),
             json!({ "idleMs": 90_500, "locked": false })
@@ -3686,6 +3736,67 @@ pub(crate) mod tests {
             api.request("system.presence", json!({})).await.unwrap()["locked"],
             true
         );
+    }
+
+    #[tokio::test]
+    async fn lock_state_unknown_at_launch_reads_the_session_else_locked() {
+        // No event since launch: the session says locked, or cannot say (locked).
+        for read in [Some(true), None] {
+            let api = api_with_presence(Some(600.0), read);
+            assert_eq!(
+                api.request("system.presence", json!({})).await.unwrap()["locked"],
+                true
+            );
+        }
+        let api = api_with_presence(Some(600.0), Some(false));
+        assert_eq!(
+            api.request("system.presence", json!({})).await.unwrap()["locked"],
+            false
+        );
+        // An event says more than the launch read.
+        api.note_power(PowerEvent::Lock);
+        assert_eq!(
+            api.request("system.presence", json!({})).await.unwrap()["locked"],
+            true
+        );
+    }
+
+    #[tokio::test]
+    async fn automation_screen_session_needs_the_owner_away() {
+        let reason = |e: InboundError| e.data.and_then(|d| d["reason"].as_str().map(String::from));
+        let start = json!({ "turnId": "auto-1" });
+        for (idle, locked) in [
+            (None, Some(false)),
+            (Some(10.0), Some(false)),
+            (Some(600.0), Some(true)),
+            (Some(600.0), None),
+        ] {
+            let api = api_with_presence(idle, locked);
+            api.notify(
+                "agent.background",
+                json!({ "turnId": "auto-1", "active": true }),
+            );
+            let e = api.request("screen.session.start", start.clone()).await;
+            assert_eq!(reason(e.unwrap_err()).as_deref(), Some("owner_absent"));
+        }
+        // Away from an unlocked Mac: the session goes on to the screen (unsupported here).
+        let api = api_with_presence(Some(600.0), Some(false));
+        api.notify(
+            "agent.background",
+            json!({ "turnId": "auto-1", "active": true }),
+        );
+        let e = api.request("screen.session.start", start).await;
+        assert_ne!(reason(e.unwrap_err()).as_deref(), Some("owner_absent"));
+        // The owner's own turn is never held back by presence.
+        let api = api_with_presence(Some(1.0), Some(true));
+        api.notify(
+            "agent.event",
+            json!({ "turnId": "t1", "kind": "state", "state": "routing" }),
+        );
+        let e = api
+            .request("screen.session.start", json!({ "turnId": "t1" }))
+            .await;
+        assert_ne!(reason(e.unwrap_err()).as_deref(), Some("owner_absent"));
     }
 
     #[test]
