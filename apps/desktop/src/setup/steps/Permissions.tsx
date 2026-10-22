@@ -76,7 +76,7 @@ export function Permissions({
         asked={asked.has(card) || (card === 'microphone' && micAsked)}
         onAllow={allow}
         onOpenSettings={openSettings}
-        onRelaunch={card === 'screenRecording' ? relaunch : undefined}
+        onRelaunch={card === 'screenRecording' ? () => relaunch() : undefined}
         note={card === 'screenRecording' ? t.relaunch : card === 'microphone' && !micAsked ? t.micFirst : undefined}
       />
     </StepFrame>

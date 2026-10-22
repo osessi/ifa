@@ -99,9 +99,14 @@ export function dndChoices(now: Date): { key: DndKey; until: number | null }[] {
   ];
 }
 
-/** The choice a manual do-not-disturb `until` came from (any other end counts as « 1 heure »); `off` once past. */
+/**
+ * The choice a manual do-not-disturb `until` came from (any other end counts as « 1 heure »); `off`
+ * once past. After midnight, a « demain » chosen yesterday (ending at 9:00 today) still reads as itself.
+ */
 export function dndChoiceOf(until: number | null | undefined, now: Date): DndKey {
   if (until == null || until <= now.getTime()) return 'off';
+  const todayNine = new Date(now.getFullYear(), now.getMonth(), now.getDate(), 9).getTime();
+  if (until === todayNine) return 'tomorrow';
   const named = dndChoices(now).find((c) => (c.key === 'evening' || c.key === 'tomorrow') && c.until === until);
   return named?.key ?? 'hour';
 }

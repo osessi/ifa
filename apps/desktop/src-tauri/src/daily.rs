@@ -35,10 +35,19 @@ impl DndNow {
 pub fn note_dnd(app: &AppHandle, dnd: &Value) {
     let kept = json!({ "until": dnd.get("until").cloned().unwrap_or(Value::Null), "auto": dnd.get("auto").cloned().unwrap_or(Value::Null) });
     if let Some(now) = app.try_state::<DndNow>() {
-        *now.0.lock().unwrap_or_else(|e| e.into_inner()) = kept;
+        *now.0.lock().unwrap_or_else(|e| e.into_inner()) = kept.clone();
     }
     emit_orb_dnd(app);
     crate::tray::refresh(app);
+    // A manual pause ends without a word from the brain: the moon and the menu tick go at its end.
+    let now = crate::system_events::now_ms();
+    if let Some(until) = kept["until"].as_u64().filter(|&u| u > now) {
+        let app = app.clone();
+        tauri::async_runtime::spawn(async move {
+            tokio::time::sleep(std::time::Duration::from_millis(until - now + 50)).await;
+            crate::tray::refresh(&app);
+        });
+    }
 }
 
 /// Sends the orb the last known do-not-disturb state (also when the orb starts watching).

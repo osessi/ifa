@@ -97,6 +97,15 @@ describe('settings content I', () => {
     await waitFor(() => expect(wrote('ui.accent')).toEqual(['laterite', 'system']));
   });
 
+  it('screen_recording_restart_comes_back_to_the_permissions', async () => {
+    answers.screen_permissions = { screenRecording: 'denied', accessibility: 'granted' };
+    render(<Screen />);
+    // No restart offered before macOS was asked (a click on « Autoriser »).
+    fireEvent.click(await screen.findByRole('button', { name: 'Autoriser' }));
+    fireEvent.click(await screen.findByRole('button', { name: 'Redémarrer Ifa' }));
+    await waitFor(() => expect(sent('app_relaunch')).toEqual([{ reopen: 'screen.permissions' }]));
+  });
+
   it('first name is validated and saved under user.first_name', async () => {
     render(<General />);
     const field = within(document.getElementById('general.first_name')!).getByRole('textbox');

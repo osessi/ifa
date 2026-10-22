@@ -157,13 +157,20 @@ impl DndChoice {
         }
     }
 
-    /// The choice a manual `until` came from (any other end counts as « 1 heure »).
+    /// The choice a manual `until` came from (any other end counts as « 1 heure »). After
+    /// midnight, a « ce soir » chosen late (ending at 0:00) or a « demain » (ending at 9:00 today)
+    /// still reads as itself.
     pub fn of(until: Option<u64>, now_ms: u64) -> Self {
         match until {
-            Some(u) if u > now_ms => [Self::Evening, Self::Tomorrow]
-                .into_iter()
-                .find(|c| c.until(now_ms) == Some(u))
-                .unwrap_or(Self::Hour),
+            Some(u) if u > now_ms => {
+                if u == local_at(now_ms, 0, 9) || Self::Tomorrow.until(now_ms) == Some(u) {
+                    Self::Tomorrow
+                } else if u == local_at(now_ms, 0, 0) || Self::Evening.until(now_ms) == Some(u) {
+                    Self::Evening
+                } else {
+                    Self::Hour
+                }
+            }
             _ => Self::Off,
         }
     }
@@ -390,7 +397,7 @@ fn toggle_orb(app: &AppHandle) {
     let Some(orb) = app.get_webview_window(ORB_LABEL) else {
         return;
     };
-    let hide = orb.is_visible().unwrap_or(true);
+    let hide = !crate::window::orb_hidden(app);
     if let Some(hidden) = app.try_state::<OrbHidden>() {
         hidden.0.store(hide, std::sync::atomic::Ordering::SeqCst);
     }
@@ -414,9 +421,8 @@ pub fn refresh(app: &AppHandle) {
     if tray.talk.set_accelerator(shortcut.as_deref()).is_err() {
         let _ = tray.talk.set_accelerator(None::<&str>);
     }
-    let shown = app
-        .get_webview_window(ORB_LABEL)
-        .is_none_or(|w| w.is_visible().unwrap_or(true));
+    // From the owner's choice: before its first placement the orb is not shown yet, but not hidden.
+    let shown = !crate::window::orb_hidden(app);
     let _ = tray.orb.set_text(if shown {
         &t.tray.hide_orb
     } else {
@@ -525,6 +531,16 @@ mod tests {
         }
         assert_eq!(DndChoice::of(Some(now + 90 * 60_000), now), DndChoice::Hour);
         assert_eq!(DndChoice::of(Some(now - 1), now), DndChoice::Off);
+        // Past midnight: « demain » set yesterday ends at 9:00 today, « ce soir » set late at 0:00.
+        let today_nine = local_at(now, 0, 9);
+        if today_nine > now {
+            assert_eq!(DndChoice::of(Some(today_nine), now), DndChoice::Tomorrow);
+        }
+        let midnight = local_at(now, 0, 0);
+        assert_eq!(
+            DndChoice::of(Some(midnight), midnight - 3_600_000),
+            DndChoice::Evening
+        );
         assert!(DndChoice::Evening.until(now).unwrap() > now);
     }
 

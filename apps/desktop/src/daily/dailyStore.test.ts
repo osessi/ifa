@@ -255,6 +255,8 @@ describe('do-not-disturb choices', () => {
     expect(dndChoiceOf(at(14, 15).getTime(), now)).toBe('hour');
     expect(dndChoiceOf(at(9).getTime(), now)).toBe('off');
     expect(dndChoiceOf(undefined, now)).toBe('off');
+    // After midnight: « demain », chosen yesterday, ends at 9:00 today.
+    expect(dndChoiceOf(at(9).getTime(), at(0, 30))).toBe('tomorrow');
   });
 
   it('is active while manual and unexpired, or during a quiet moment', () => {

@@ -10,8 +10,11 @@ import './permissions.css';
 
 const NAMES: readonly PermissionName[] = ['screenRecording', 'accessibility'];
 
-/** « Redémarrer Ifa » (an owner click): the core quits cleanly and starts again. */
-export const relaunch = () => void invoke('app_relaunch').catch(() => undefined);
+/**
+ * « Redémarrer Ifa » (an owner click): the core quits cleanly and starts again; from the settings,
+ * they open again at `reopen` (the setup resumes at its own step).
+ */
+export const relaunch = (reopen?: string) => void invoke('app_relaunch', reopen ? { reopen } : {}).catch(() => undefined);
 
 interface CardProps {
   icon: IconName;
@@ -104,7 +107,7 @@ export function PermissionsPanel() {
             asked={asked.has(p)}
             onAllow={() => allow(p)}
             onOpenSettings={() => void invoke('screen_open_settings', { p }).catch(() => undefined)}
-            onRelaunch={p === 'screenRecording' ? relaunch : undefined}
+            onRelaunch={p === 'screenRecording' ? () => relaunch('screen.permissions') : undefined}
           />
         ))}
       <p className="hint">{fr.prefs.screen.permissions.restart}</p>
