@@ -68,13 +68,22 @@ fn vault_entry(h: &Harness, automation: &str) -> Option<Vec<u8>> {
         .unwrap()
 }
 
-/// A session of automation `a1`'s run `run`.
+/// A session of automation `a1`'s run `run`, in the automation's own turn (the owner away).
 async fn start_run(h: &Harness, automation: &str, run: &str) -> (String, bool) {
-    turn_running(h);
+    h.api.notify(
+        "agent.event",
+        json!({ "kind": "done", "turnId": "t1", "text": "ok" }),
+    );
+    h.api
+        .set_idle_source(Arc::new(crate::core_api::tests::Idle(Some(600.0))));
+    h.api.notify(
+        "agent.background",
+        json!({ "turnId": "auto-1", "active": true }),
+    );
     let r = h
         .call(
             "screen.session.start",
-            json!({ "turnId": "t1", "automation": { "automationId": automation, "runId": run } }),
+            json!({ "turnId": "auto-1", "automation": { "automationId": automation, "runId": run } }),
         )
         .await
         .unwrap();
@@ -659,7 +668,7 @@ async fn standing_refuses_tainted_or_suspicious_pause() {
     );
     h.api.notify(
         "agent.event",
-        json!({ "kind": "screen", "state": "paused", "turnId": "t1" }),
+        json!({ "kind": "screen", "state": "paused", "turnId": "auto-1" }),
     );
     assert_eq!(
         refusal(&standing(&h, &session, &obs, &send, "r1", false).await),

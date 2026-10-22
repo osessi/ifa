@@ -3784,7 +3784,7 @@ pub(crate) mod tests {
         assert_eq!(api.screen_turn(), None);
     }
 
-    struct Idle(Option<f64>);
+    pub(crate) struct Idle(pub(crate) Option<f64>);
     impl ifa_platform::ActivityTracker for Idle {
         fn start(
             &self,
