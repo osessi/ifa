@@ -95,6 +95,12 @@
 //! tout est ensuite transcrit. Un `say` ou un appui annule la fenêtre ; à son expiration,
 //! retour au repos.
 //!
+//! [`VoiceEngine::say_then_listen`] opens the same window once its last sentence has played.
+//! With no "Ifa" segment to join, the answer is judged alone like a push-to-talk command
+//! (voiceprint, then transcription); under 1 s of voice, only a closed-set answer
+//! ([`CLOSED_ANSWERS`](crate::CLOSED_ANSWERS)) passes, as [`VoiceEvent::UnverifiedAnswer`].
+//! "Fa, stop" in it gives nothing and the stop button closes it.
+//!
 //! # Désactivations
 //!
 //! - pas d'empreinte → `Disabled(NotEnrolled)` : la source n'est même pas lue (aucune
@@ -129,6 +135,15 @@ use std::time::{Duration, Instant};
 
 /// Trames en attente entre la capture et le moteur : 15 s (470 × 2 Kio ≈ 1 Mo).
 const CAPTURE_CAPACITY: usize = 470;
+/// After a reply, segments captured sooner than this after its last sample is heard are Ifa's
+/// own echo tail.
+const ECHO_GUARD: Duration = Duration::from_millis(500);
+/// Output latency assumed when the player cannot tell it.
+const UNKNOWN_LATENCY: Duration = Duration::from_millis(300);
+/// Output latency assumed for Bluetooth and AirPlay, whose reported latency is not trusted.
+const WIRELESS_LATENCY: Duration = Duration::from_millis(2500);
+/// Least speech for a short answer in a reply window.
+const MIN_ANSWER_MS: u64 = 200;
 /// Intervalle de vérification de la lecture quand aucune trame n'arrive.
 const SPEAKING_POLL: Duration = Duration::from_millis(20);
 /// Plafond de l'intervalle d'entretien (libération des modèles inutilisés).
@@ -218,6 +233,13 @@ pub enum VoiceEvent {
     },
     /// « Ifa » seul : la commande est attendue pendant [`EngineCfg::follow_up`].
     AwaitingCommand,
+    /// Under 1 s of voice in the window after Ifa's question: one of
+    /// [`CLOSED_ANSWERS`](crate::CLOSED_ANSWERS), not checked against the voiceprint (too
+    /// short). Only for the pending reminder's own actions.
+    UnverifiedAnswer {
+        text: String,
+        lang: String,
+    },
     /// « Fa, stop » entendu pendant qu'Ifa parlait : la lecture est coupée.
     StopRequested,
     Error(String),
@@ -275,6 +297,11 @@ pub trait Playing: Send {
     /// Joué jusqu'au bout, arrêté ou en échec.
     fn is_finished(&self) -> bool;
     fn error(&self) -> Option<VoiceError>;
+    /// When its last sample is heard (written, plus the output latency), once finished;
+    /// `None` if unknown.
+    fn ends_at(&self) -> Option<Instant> {
+        None
+    }
 }
 
 /// Référence de l'annulation d'écho ([`RefTap`] pour le vrai lecteur).
@@ -293,6 +320,10 @@ pub trait Playback: Send + Sync {
     fn set_gain(&self, gain: f32);
     /// Référence d'écho (un seul consommateur : le moteur la demande une fois).
     fn reference(&self) -> Box<dyn Reference>;
+    /// Bluetooth or AirPlay output, whose real latency is not reported reliably.
+    fn wireless(&self) -> bool {
+        false
+    }
 }
 
 impl Playing for PlayHandle {
@@ -301,6 +332,9 @@ impl Playing for PlayHandle {
     }
     fn error(&self) -> Option<VoiceError> {
         PlayHandle::error(self)
+    }
+    fn ends_at(&self) -> Option<Instant> {
+        PlayHandle::ends_at(self)
     }
 }
 
@@ -323,6 +357,9 @@ impl Playback for Player {
     fn reference(&self) -> Box<dyn Reference> {
         Box::new(Player::reference(self))
     }
+    fn wireless(&self) -> bool {
+        crate::tts::output_is_wireless()
+    }
 }
 
 /// Briques injectées dans le moteur (vraies ou factices).
@@ -340,9 +377,14 @@ pub struct EngineDeps {
     pub voiceprint: Option<Voiceprint>,
 }
 
+/// Last check before a reply's follow-up window opens (the core's quiet-moment probe); runs on
+/// the engine thread, may block briefly.
+pub type ListenCheck = Box<dyn FnOnce() -> bool + Send>;
+
 enum Command {
-    /// Texte et génération d'arrêt au moment de la demande.
-    Say(String, u64),
+    /// Texte, génération d'arrêt au moment de la demande, et écoute après la dernière phrase
+    /// (si le contrôle l'accepte alors).
+    Say(String, u64, Option<ListenCheck>),
     StopSpeaking,
     PushToTalk(bool),
     Shutdown,
@@ -412,10 +454,23 @@ impl VoiceEngine {
     /// Fait dire `text` à Ifa, phrase par phrase (rendu et lecture sur le fil du moteur ; ne
     /// bloque pas).
     pub fn say(&self, text: &str) {
+        self.send_say(text, None);
+    }
+
+    /// Like [`say`](Self::say), then opens the follow-up window ([`EngineCfg::follow_up`]) once
+    /// the last sentence has played, as after "Ifa" alone: the answer needs no wake word but is
+    /// still checked against the voiceprint. `check` runs right before the window would open
+    /// and can keep it closed. A later `say` replaces the request (one window at most); an
+    /// interruption cancels it; a deaf engine ignores it.
+    pub fn say_then_listen(&self, text: &str, check: impl FnOnce() -> bool + Send + 'static) {
+        self.send_say(text, Some(Box::new(check)));
+    }
+
+    fn send_say(&self, text: &str, listen_after: Option<ListenCheck>) {
         let generation = self.stop_generation.load(Ordering::Acquire);
         let _ = self
             .commands
-            .send(Command::Say(text.to_string(), generation));
+            .send(Command::Say(text.to_string(), generation, listen_after));
     }
 
     /// Coupe la parole d'Ifa tout de suite, y compris les phrases pas encore jouées.
@@ -651,11 +706,14 @@ struct PushToTalk {
     speech_samples: usize,
 }
 
-/// « Ifa » seul : la commande est attendue jusqu'à `deadline`.
+/// « Ifa » seul, or a reply that listens after: the command is awaited until `deadline`.
 struct FollowUp {
     deadline: Instant,
-    /// Segment de « Ifa », vérifié avec la suite.
-    wake: Segment,
+    /// A segment opening before this is Ifa's own echo tail, ignored (reply windows).
+    echo_until: Instant,
+    /// Segment de « Ifa », vérifié avec la suite (`None` after a reply: the answer is judged
+    /// alone, like a push-to-talk command).
+    wake: Option<Segment>,
     /// Was the voice of `wake` verified on arrival? (No for a wake-first detector.)
     verified: bool,
     /// Voicing floor frozen when `wake` opened ([`Core::judge_floor`]).
@@ -671,6 +729,7 @@ struct Opened {
     cold: bool,
     /// Ouvert pendant une fenêtre de suite.
     follow_up: bool,
+    at: Instant,
 }
 
 /// Phrase en attente de rendu.
@@ -726,6 +785,11 @@ struct Core {
     ends_at: Option<Instant>,
     ptt: Option<PushToTalk>,
     follow_up: Option<FollowUp>,
+    /// When the last finished sentence is heard (see [`Playing::ends_at`]).
+    heard_until: Option<Instant>,
+    /// Generation of the `say` that opens the follow-up window once its speech has played,
+    /// and the check that must still pass then.
+    listen_after: Option<(u64, ListenCheck)>,
     /// Contexte du segment ouvert.
     opened: Option<Opened>,
     duck: Duck,
@@ -785,6 +849,8 @@ impl Core {
             ends_at: None,
             ptt: None,
             follow_up: None,
+            listen_after: None,
+            heard_until: None,
             opened: None,
             duck: Duck::default(),
             echo_level: 0.0,
@@ -948,20 +1014,27 @@ impl Core {
 
     fn command(&mut self, command: Command) {
         match command {
-            Command::Say(text, generation) => {
+            Command::Say(text, generation, listen_after) => {
                 if self.stop_generation.load(Ordering::Acquire) != generation {
                     return;
                 }
                 if self.follow_up.take().is_some() {
                     self.settle();
                 }
+                self.listen_after = listen_after.map(|check| (generation, check));
                 self.pending.extend(
                     sentences(&text)
                         .into_iter()
                         .map(|text| Pending { text, generation }),
                 );
             }
-            Command::StopSpeaking => self.interrupt(),
+            Command::StopSpeaking => {
+                self.interrupt();
+                // The stop button also closes an open follow-up window.
+                if self.follow_up.take().is_some() {
+                    self.settle();
+                }
+            }
             Command::PushToTalk(true) => self.press(),
             Command::PushToTalk(false) => {
                 if let Some(ptt) = self.ptt.take() {
@@ -1025,6 +1098,7 @@ impl Core {
             return;
         }
         self.speaking = true;
+        self.heard_until = None;
         self.duck = Duck::default();
         // Le mode d'un segment est celui de son ouverture.
         self.drop_segment();
@@ -1041,12 +1115,46 @@ impl Core {
             if let Some(e) = front.playing.error() {
                 self.emit(VoiceEvent::Error(e.to_string()));
             }
+            if let Some(end) = front.playing.ends_at() {
+                self.heard_until = Some(self.heard_until.map_or(end, |h| h.max(end)));
+            }
             self.in_flight.pop_front();
         }
         let more = self.pending.iter().any(|p| !self.cancelled(p.generation));
         if self.speaking && self.in_flight.is_empty() && !more {
             self.leave_speaking();
+            if let Some((generation, check)) = self.listen_after.take() {
+                if !self.cancelled(generation) && !self.deaf() && self.ptt.is_none() && check() {
+                    let window = self.cfg.follow_up;
+                    self.open_follow_up(None, false, window);
+                }
+            }
         }
+    }
+
+    /// Opens the window after « Ifa » alone (`wake`, `verified` on arrival or not) or after a
+    /// reply that listens after (`None`: the answer is judged alone).
+    fn open_follow_up(&mut self, wake: Option<Segment>, verified: bool, window: Duration) {
+        let now = Instant::now();
+        let heard = self.heard_until.take();
+        // After Ifa's own speech, its echo tail (until it is really heard) must not answer
+        // its question.
+        let echo_until = if wake.is_some() {
+            now
+        } else if self.player.wireless() {
+            heard.unwrap_or(now).max(now + WIRELESS_LATENCY) + ECHO_GUARD
+        } else {
+            heard.unwrap_or(now + UNKNOWN_LATENCY) + ECHO_GUARD
+        };
+        self.follow_up = Some(FollowUp {
+            deadline: now + window,
+            echo_until,
+            wake,
+            verified,
+            floor: self.judge_floor,
+        });
+        self.settle();
+        self.emit(VoiceEvent::AwaitingCommand);
     }
 
     fn leave_speaking(&mut self) {
@@ -1074,9 +1182,11 @@ impl Core {
         self.pending.clear();
     }
 
-    /// Interruption de la parole d'Ifa (voix, bouton, pousser-pour-parler).
+    /// Interruption de la parole d'Ifa (voix, bouton, pousser-pour-parler) : no window opens
+    /// after it.
     fn interrupt(&mut self) {
         self.halt_playback();
+        self.listen_after = None;
         self.leave_speaking();
     }
 
@@ -1180,6 +1290,8 @@ impl Core {
                     .follow_up
                     .as_ref()
                     .is_some_and(|f| Instant::now() < f.deadline),
+                // Capture time of the frame that opened it, compared with the echo guard.
+                at,
             });
         }
         let context = self.opened;
@@ -1397,6 +1509,12 @@ impl Core {
         }
         if context.follow_up {
             if let Some(follow_up) = self.follow_up.take() {
+                if follow_up.wake.is_none() && context.at < follow_up.echo_until {
+                    // Ifa's echo tail: ignored, the window stays open.
+                    self.follow_up = Some(follow_up);
+                    self.settle();
+                    return;
+                }
                 self.finish_follow_up(follow_up, segment);
                 return;
             }
@@ -1416,14 +1534,8 @@ impl Core {
                         return;
                     }
                     if command.trim().is_empty() {
-                        self.follow_up = Some(FollowUp {
-                            deadline: Instant::now() + self.cfg.follow_up,
-                            wake: segment,
-                            verified: true,
-                            floor: self.judge_floor,
-                        });
-                        self.settle();
-                        self.emit(VoiceEvent::AwaitingCommand);
+                        let window = self.cfg.follow_up;
+                        self.open_follow_up(Some(segment), true, window);
                         return;
                     }
                     self.emit(VoiceEvent::Utterance {
@@ -1456,14 +1568,7 @@ impl Core {
                     true => self.cfg.short_follow_up,
                     false => self.cfg.follow_up,
                 };
-                self.follow_up = Some(FollowUp {
-                    deadline: Instant::now() + window,
-                    wake: segment,
-                    verified: false,
-                    floor: self.judge_floor,
-                });
-                self.settle();
-                self.emit(VoiceEvent::AwaitingCommand);
+                self.open_follow_up(Some(segment), false, window);
                 return;
             }
             Ok(WakeMatch::Wake { command }) => {
@@ -1525,7 +1630,11 @@ impl Core {
     /// Sans ce second contrôle, le « Ifa » du propriétaire dominerait l'embedding et une autre
     /// voix pourrait dicter la commande. Le tout est transcrit ensemble.
     fn finish_follow_up(&mut self, first: FollowUp, follow_up: Segment) {
-        let (wake, verified) = (first.wake, first.verified);
+        let Some(wake) = first.wake else {
+            // After a reply: no wake word, the answer is judged alone.
+            return self.finish_answer(follow_up);
+        };
+        let verified = first.verified;
         // Nothing from before the wake word's speech is judged or transcribed.
         let wake_pcm = &wake.pcm[wake.speech_start.min(wake.pcm.len())..];
         // « Ifa » not verified on arrival (wake-first detector) is judged alone only with at
@@ -1572,6 +1681,56 @@ impl Core {
         };
         self.transcribe_command(&joined, joined_score.min(score).min(wake_score), !verified);
         self.settle();
+    }
+
+    /// Answer in the window after Ifa's question. From 1 s of voice, a command like any other
+    /// (voiceprint, then transcription); shorter, the voiceprint cannot judge it, so only a
+    /// closed-set answer passes, as [`VoiceEvent::UnverifiedAnswer`].
+    fn finish_answer(&mut self, segment: Segment) {
+        if segment.speech_ms >= crate::MIN_ACCEPT_MS {
+            return self.finish_command(segment);
+        }
+        if !self.short_answer_voice(&segment) {
+            self.settle();
+            return;
+        }
+        self.set_state(VoiceState::Transcribing);
+        // No wake prompt: whisper must not be steered towards Ifa's own words.
+        match self.stt.transcribe(&segment.pcm, self.cfg.lang, None) {
+            Ok(text) => {
+                self.last_error = None;
+                match crate::closed_answer(&text) {
+                    Some(answer) => self.emit(VoiceEvent::UnverifiedAnswer {
+                        text: answer.into(),
+                        lang: lang_code(self.cfg.lang).into(),
+                    }),
+                    None => self.emit(VoiceEvent::Rejected { score: 0.0 }),
+                }
+            }
+            Err(e) => self.report(e),
+        }
+        self.settle();
+    }
+
+    /// A short answer has at least [`MIN_ANSWER_MS`] of speech and is not clearly another voice
+    /// (voiceprint below the stop threshold); `Rejected` is emitted otherwise.
+    fn short_answer_voice(&mut self, segment: &Segment) -> bool {
+        self.set_state(VoiceState::Verifying);
+        let Some(print) = self.print.clone() else {
+            return false;
+        };
+        if segment.speech_ms < MIN_ANSWER_MS || segment.pcm.len() < MIN_EMBED_SAMPLES {
+            self.emit(VoiceEvent::Rejected { score: 0.0 });
+            return false;
+        }
+        let Some(emb) = self.embed(&segment.pcm) else {
+            return false;
+        };
+        let (ok, score) = verify(&print, &emb, self.cfg.stop_threshold);
+        if !ok {
+            self.emit(VoiceEvent::Rejected { score });
+        }
+        ok
     }
 
     /// Voix de la suite seule ([`windows_check`](Self::windows_check)).

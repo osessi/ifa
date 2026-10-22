@@ -39,8 +39,8 @@ use ifa_voice::calibration::{Thresholds, VoiceProfile};
 use ifa_voice::tts::{Synth, VoiceInfo, VoiceQuality};
 use ifa_voice::wake::EnrollWakeModels;
 use ifa_voice::{
-    earcon, AudioSource, DisabledReason, Earcon, Embedder, EngineCfg, EngineDeps, Lang, Playback,
-    ProbSource, Segment, Transcriber, VoiceEngine, VoiceError, VoiceEvent, VoiceState,
+    earcon, AudioSource, DisabledReason, Earcon, Embedder, EngineCfg, EngineDeps, Lang, ListenCheck,
+    Playback, ProbSource, Segment, Transcriber, VoiceEngine, VoiceError, VoiceEvent, VoiceState,
     WakeDetector, WakeMatch, FRAME,
 };
 use serde::Serialize;
@@ -50,10 +50,9 @@ pub use enroll::{EnrollCfg, EnrollEvent, Phrase, PhraseKind};
 use mic::{ensure_mic, MicAuth, MicPermission};
 use output::{OutputFactory, ResilientOutput, SharedVoiceSynth};
 use texts::fr;
-pub use texts::{enroll_window_title, greeting_text, reenroll_reason};
+pub use texts::{enroll_window_title, reenroll_reason};
 
 /// Réglages de la voix (base du cerveau).
-pub const GREETING_KEY: &str = "voice.greeting";
 pub const PTT_SHORTCUT_KEY: &str = "voice.ptt_shortcut";
 pub const TTS_VOICE_KEY: &str = "voice.tts_voice_id";
 /// The two soft earcons (on by default).
@@ -162,6 +161,11 @@ pub enum VoiceEventDto {
         lang: String,
         score: f32,
     },
+    /// A short closed-set answer the voiceprint could not check, shown apart from commands.
+    UnverifiedAnswer {
+        text: String,
+        lang: String,
+    },
     AwaitingCommand,
     StopRequested,
     Error {
@@ -188,6 +192,10 @@ impl From<&VoiceEvent> for VoiceEventDto {
                 lang: lang.clone(),
                 score: *score,
             },
+            VoiceEvent::UnverifiedAnswer { text, lang } => Self::UnverifiedAnswer {
+                text: text.clone(),
+                lang: lang.clone(),
+            },
             VoiceEvent::AwaitingCommand => Self::AwaitingCommand,
             VoiceEvent::StopRequested => Self::StopRequested,
             VoiceEvent::Error(message) => Self::Error {
@@ -212,7 +220,9 @@ pub const BUBBLE_WINDOW: &str = "bubble";
 pub fn voice_event_windows(event: &VoiceEventDto) -> &'static [&'static str] {
     match event {
         VoiceEventDto::State { .. } => &[ORB_WINDOW, SETTINGS_WINDOW, SETUP_WINDOW],
-        VoiceEventDto::Utterance { .. } => &[BUBBLE_WINDOW],
+        VoiceEventDto::Utterance { .. } | VoiceEventDto::UnverifiedAnswer { .. } => {
+            &[BUBBLE_WINDOW]
+        }
         VoiceEventDto::CommandAccepted => &[SETUP_WINDOW],
         // A refused voice carries no text: the wake test says « not your voice ».
         VoiceEventDto::Rejected { .. } => &[ORB_WINDOW, SETUP_WINDOW],
@@ -320,8 +330,6 @@ pub struct Hooks {
     pub emit_enroll: Box<dyn Fn(EnrollEvent) + Send + Sync>,
     /// Commande du propriétaire, à transmettre au cerveau (`voice.utterance`).
     pub utterance: Box<dyn Fn(Utterance) + Send + Sync>,
-    /// Première écoute prête avec une voix enregistrée : le salut est à décider (réglage).
-    pub ready_to_greet: Box<dyn Fn() + Send + Sync>,
     /// "Fa, stop" heard (speech is already cut): the agent's turn is to be cancelled.
     pub stop_requested: Box<dyn Fn() + Send + Sync>,
 }
@@ -333,6 +341,10 @@ pub struct Utterance {
     pub lang: String,
     /// Heure Unix en millisecondes.
     pub at: u64,
+    /// A short closed-set answer after Ifa's question that the voiceprint could not check: the
+    /// brain uses it only for the pending reminder's own actions.
+    #[serde(skip_serializing_if = "std::ops::Not::not")]
+    pub unverified: bool,
 }
 
 // --- moteur indisponible ----------------------------------------------------------------------
@@ -429,7 +441,6 @@ struct Inner {
     voice: Arc<Mutex<String>>,
     output: Arc<ResilientOutput>,
     prewarmed: AtomicBool,
-    greeted: AtomicBool,
     /// Setting `voice.earcons`.
     earcons: AtomicBool,
     enroll_cfg: EnrollCfg,
@@ -486,7 +497,6 @@ impl VoiceHub {
             voice: Arc::new(Mutex::new(String::new())),
             output,
             prewarmed: AtomicBool::new(false),
-            greeted: AtomicBool::new(false),
             earcons: AtomicBool::new(true),
             enroll_cfg,
             mic_retry,
@@ -586,6 +596,21 @@ impl VoiceHub {
     }
 
     pub fn say(&self, text: &str) -> Result<(), String> {
+        self.say_with(text, None)
+    }
+
+    /// Says `text`, then listens for the owner's answer without the wake word if `check` still
+    /// passes when the speech ends ([`VoiceEngine::say_then_listen`]); a deaf engine (no
+    /// voiceprint, no mic, no models) only speaks.
+    pub fn say_then_listen(
+        &self,
+        text: &str,
+        check: impl FnOnce() -> bool + Send + 'static,
+    ) -> Result<(), String> {
+        self.say_with(text, Some(Box::new(check)))
+    }
+
+    fn say_with(&self, text: &str, listen_after: Option<ListenCheck>) -> Result<(), String> {
         let text = text.trim();
         if text.is_empty() {
             return Ok(());
@@ -596,7 +621,10 @@ impl VoiceHub {
         let state = self.inner.state.lock().unwrap_or_else(|e| e.into_inner());
         match &state.engine {
             Some(engine) => {
-                engine.say(text);
+                match listen_after {
+                    Some(check) => engine.say_then_listen(text, check),
+                    None => engine.say(text),
+                }
                 Ok(())
             }
             None => Err("voix indisponible".into()),
@@ -913,7 +941,7 @@ impl Inner {
         let mut dto = VoiceEventDto::from(&event);
         match &event {
             VoiceEvent::State(state) => {
-                let enrolled = {
+                {
                     let mut s = self.state.lock().unwrap_or_else(|e| e.into_inner());
                     // Le moteur sourd se dit « non enrôlé » : la vraie cause est autre.
                     if let (VoiceState::Disabled(DisabledReason::NotEnrolled), Some(reason)) =
@@ -927,8 +955,7 @@ impl Inner {
                     if let VoiceEventDto::State { state, reason } = &dto {
                         s.state = (*state, *reason);
                     }
-                    s.profile.is_some()
-                };
+                }
                 if dto
                     == (VoiceEventDto::State {
                         state: StateName::Disabled,
@@ -937,17 +964,18 @@ impl Inner {
                 {
                     self.schedule_mic_retry();
                 }
-                if *state == VoiceState::Idle
-                    && enrolled
-                    && !self.greeted.swap(true, Ordering::AcqRel)
-                {
-                    (self.hooks.ready_to_greet)();
-                }
             }
             VoiceEvent::Utterance { text, lang, .. } => (self.hooks.utterance)(Utterance {
                 text: text.clone(),
                 lang: lang.clone(),
                 at: now_ms(),
+                unverified: false,
+            }),
+            VoiceEvent::UnverifiedAnswer { text, lang } => (self.hooks.utterance)(Utterance {
+                text: text.clone(),
+                lang: lang.clone(),
+                at: now_ms(),
+                unverified: true,
             }),
             VoiceEvent::StopRequested => {
                 (self.hooks.stop_requested)();
@@ -1149,7 +1177,6 @@ impl Inner {
             }
         }
         // Nouvelle empreinte ou ancienne, la voix repart ; le micro vient d'être autorisé.
-        self.greeted.store(true, Ordering::Release);
         self.restart(false);
         result
     }

@@ -42,6 +42,62 @@ use std::sync::atomic::{AtomicBool, AtomicU32, AtomicU64, AtomicU8, Ordering};
 use std::sync::{Arc, Mutex, OnceLock};
 use std::time::{Duration, Instant};
 
+/// Whether the default output device is Bluetooth or AirPlay, whose reported latency is not
+/// trusted. Fails closed: a device that cannot be read counts as wireless.
+#[cfg(target_os = "macos")]
+pub fn output_is_wireless() -> bool {
+    #[repr(C)]
+    struct Addr {
+        selector: u32,
+        scope: u32,
+        element: u32,
+    }
+    #[link(name = "CoreAudio", kind = "framework")]
+    extern "C" {
+        fn AudioObjectGetPropertyData(
+            obj: u32,
+            addr: *const Addr,
+            qualifier_size: u32,
+            qualifier: *const std::ffi::c_void,
+            io_size: *mut u32,
+            data: *mut std::ffi::c_void,
+        ) -> i32;
+    }
+    let read = |obj: u32, selector: &[u8; 4]| -> Option<u32> {
+        let addr = Addr {
+            selector: u32::from_be_bytes(*selector),
+            scope: u32::from_be_bytes(*b"glob"),
+            element: 0,
+        };
+        let (mut value, mut size) = (0u32, 4u32);
+        // SAFETY: 4-byte out-parameter (AudioObjectID and UInt32 alike).
+        let status = unsafe {
+            AudioObjectGetPropertyData(
+                obj,
+                &addr,
+                0,
+                std::ptr::null(),
+                &mut size,
+                (&mut value as *mut u32).cast(),
+            )
+        };
+        (status == 0).then_some(value)
+    };
+    // kAudioHardwarePropertyDefaultOutputDevice, kAudioDevicePropertyTransportType.
+    let Some(transport) = read(1, b"dOut").and_then(|device| read(device, b"tran")) else {
+        return true;
+    };
+    [*b"blue", *b"blea", *b"airp"]
+        .iter()
+        .any(|t| u32::from_be_bytes(*t) == transport)
+}
+
+/// shortcut: other systems trust the latency cpal reports, until their own check (step 11).
+#[cfg(not(target_os = "macos"))]
+pub fn output_is_wireless() -> bool {
+    false
+}
+
 /// Qualité d'une voix, de la plus légère à la plus naturelle.
 #[derive(Debug, Clone, Copy, PartialEq, Eq, PartialOrd, Ord, Hash)]
 pub enum VoiceQuality {
@@ -152,6 +208,8 @@ struct Utterance {
     state: AtomicU8,
     /// Instant de restitution du premier échantillon, en ns depuis `PlayerShared::epoch`.
     started_ns: AtomicU64,
+    /// When the last sample is heard (its restitution instant plus one sample), same unit.
+    ends_ns: AtomicU64,
     /// Raison d'un échec (`FAILED`).
     error: OnceLock<VoiceError>,
 }
@@ -164,6 +222,7 @@ impl Utterance {
             generation,
             state: AtomicU8::new(state),
             started_ns: AtomicU64::new(NOT_STARTED),
+            ends_ns: AtomicU64::new(NOT_STARTED),
             error: OnceLock::new(),
         }
     }
@@ -352,6 +411,11 @@ impl Renderer {
             self.ref_pos += 1;
         }
         if self.pos >= utt.dev.len() {
+            let heard = at + sample_offset(1, self.rate);
+            let ends = heard
+                .saturating_duration_since(self.shared.epoch)
+                .as_nanos() as u64;
+            utt.ends_ns.store(ends, Ordering::Release);
             utt.state.store(DONE, Ordering::Release);
             self.current = None;
             self.tap.flush();
@@ -394,6 +458,15 @@ impl PlayHandle {
     /// C'est l'origine de l'énoncé dans la référence, hors recalage.
     pub fn started_at(&self) -> Option<Instant> {
         match self.utt.started_ns.load(Ordering::Acquire) {
+            NOT_STARTED => None,
+            ns => Some(self.shared.epoch + Duration::from_nanos(ns)),
+        }
+    }
+
+    /// When the last sample is heard: its restitution instant announced by the device (so the
+    /// output latency is included), once played to the end.
+    pub fn ends_at(&self) -> Option<Instant> {
+        match self.utt.ends_ns.load(Ordering::Acquire) {
             NOT_STARTED => None,
             ns => Some(self.shared.epoch + Duration::from_nanos(ns)),
         }
@@ -802,6 +875,24 @@ mod tests {
             played.extend(buf.chunks(channels).map(|f| f[0]));
         }
         played
+    }
+
+    /// The end is the device's restitution instant of the last sample (callbacks are stamped
+    /// with it, latency included), not the moment it was written.
+    #[test]
+    fn ends_at_is_when_the_last_sample_is_heard() {
+        let mut rig = rig(1);
+        let h = rig.player.play(ramp(8_000)); // 0,5 s at 16 kHz = 24 000 device samples
+        assert_eq!(h.ends_at(), None);
+        let heard_from = Instant::now() + Duration::from_millis(300);
+        run(&mut rig, heard_from, 512, 57);
+        assert_eq!(state(&h), DONE);
+        let end = h.ends_at().unwrap();
+        let want = at(heard_from, 24_000);
+        assert!(
+            abs_diff(end, want) < Duration::from_micros(50),
+            "{end:?} vs {want:?}"
+        );
     }
 
     #[test]

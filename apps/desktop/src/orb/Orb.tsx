@@ -100,6 +100,11 @@ interface OrbProps {
   eyes?: EyeStyle;
   rest?: RestPref;
   tier?: OrbTier;
+  /** Round button at the orb's edge (shown on hover) opening the daily panel. */
+  panelLabel?: string;
+  onOpenPanel?: () => void;
+  /** Ringing reminders, shown as a badge on that button (always visible when > 0). */
+  badge?: number;
 }
 
 /**
@@ -107,7 +112,20 @@ interface OrbProps {
  * Renders only when something changes or animates, capped per tier; static fallback without
  * WebGL2 or after a lost context.
  */
-export function Orb({ state, label, hint, onDragStart, onContextMenu, input, eyes = 'almond', rest = 'breathe', tier = 'low' }: OrbProps) {
+export function Orb({
+  state,
+  label,
+  hint,
+  onDragStart,
+  onContextMenu,
+  input,
+  eyes = 'almond',
+  rest = 'breathe',
+  tier = 'low',
+  panelLabel,
+  onOpenPanel,
+  badge = 0,
+}: OrbProps) {
   const canvasRef = useRef<HTMLCanvasElement>(null);
   const benchRef = useRef<HTMLPreElement>(null);
   const [failed, setFailed] = useState(false);
@@ -324,27 +342,43 @@ export function Orb({ state, label, hint, onDragStart, onContextMenu, input, eye
   }, [activeTier, inp, failed]);
 
   return (
-    <div
-      className="orb"
-      role="img"
-      aria-label={label}
-      title={hint ? `${label}\n${hint}` : label}
-      data-orb-state={state}
-      onMouseDown={(e) => {
-        if (e.button !== 0) return;
-        if (onDragStart) onDragStart();
-        else {
-          inp.happyAt = performance.now();
-          inp.wake();
-        }
-      }}
-      onContextMenu={(e) => {
-        e.preventDefault();
-        onContextMenu?.();
-      }}
-    >
-      {failed ? <OrbFallback state={state} eyes={eyes} /> : <canvas ref={canvasRef} className="orb-canvas" />}
-      {import.meta.env.DEV && benchEnabled(window.location.search, true) ? <pre ref={benchRef} className="orb-bench" /> : null}
+    <div className="orb-wrap">
+      <div
+        className="orb"
+        role="img"
+        aria-label={label}
+        title={hint ? `${label}\n${hint}` : label}
+        data-orb-state={state}
+        onMouseDown={(e) => {
+          if (e.button !== 0) return;
+          if (onDragStart) onDragStart();
+          else {
+            inp.happyAt = performance.now();
+            inp.wake();
+          }
+        }}
+        onContextMenu={(e) => {
+          e.preventDefault();
+          onContextMenu?.();
+        }}
+      >
+        {failed ? <OrbFallback state={state} eyes={eyes} /> : <canvas ref={canvasRef} className="orb-canvas" />}
+        {import.meta.env.DEV && benchEnabled(window.location.search, true) ? <pre ref={benchRef} className="orb-bench" /> : null}
+      </div>
+      {panelLabel && onOpenPanel ? (
+        <button
+          type="button"
+          className="orb-panel-btn"
+          data-badge={badge > 0}
+          aria-label={badge > 0 ? `${panelLabel} (${badge})` : panelLabel}
+          title={panelLabel}
+          // Not a drag of the orb.
+          onMouseDown={(e) => e.stopPropagation()}
+          onClick={onOpenPanel}
+        >
+          {badge > 0 ? (badge > 9 ? '9+' : badge) : '≡'}
+        </button>
+      ) : null}
     </div>
   );
 }

@@ -84,19 +84,27 @@ pub async fn agent_ask(
 ) -> Result<String, String> {
     check_window(window.label(), &[ASK_LABEL])?;
     let text = ask_text(&text)?;
-    // A new request of the owner: screen sessions may start again after an interruption.
+    // The owner's typed request: its turn may listen after its replies, and screen sessions
+    // may start again after an interruption.
+    core.note_owner_input();
     core.screen().owner_request();
     let result = call(
         &supervisor,
         "agent.ask",
         json!({ "text": text, "trigger": "text" }),
     )
-    .await?;
-    result
+    .await;
+    let result = result.inspect_err(|_| core.drop_owner_input())?;
+    let turn = result
         .get("turnId")
         .and_then(Value::as_str)
         .map(String::from)
-        .ok_or_else(|| "réponse du cerveau invalide".into())
+        .ok_or_else(|| {
+            core.drop_owner_input();
+            "réponse du cerveau invalide".to_string()
+        })?;
+    core.bind_owner_turn(&turn);
+    Ok(turn)
 }
 
 /// Clic sur la bulle : seul le cœur émet le jeton d'approbation, puis le transmet au cerveau.
@@ -294,8 +302,13 @@ pub fn bubble_show(window: WebviewWindow, height: f64) -> Result<(), String> {
             ))
             .map_err(|e| e.to_string())?;
     } else {
+        // Alerts shown before the bubble are placed again against it, after it, so they never cover it.
+        let app = window.app_handle();
+        crate::window::hold_alerts(app);
         anchor_next_to_orb(&window, size, BUBBLE_MAX_HEIGHT)?;
-        window.show().map_err(|e| e.to_string())?;
+        let shown = window.show().map_err(|e| e.to_string());
+        crate::window::release_alerts(app);
+        shown?;
     }
     // The orb's eyes look at the card.
     crate::window::emit_gaze(window.app_handle(), Some(&window));
@@ -305,9 +318,45 @@ pub fn bubble_show(window: WebviewWindow, height: f64) -> Result<(), String> {
 #[tauri::command]
 pub fn bubble_hide(window: WebviewWindow) -> Result<(), String> {
     check_window(window.label(), &[BUBBLE_LABEL])?;
-    window.hide().map_err(|e| e.to_string())?;
+    let hidden = window.hide().map_err(|e| e.to_string());
+    // Alerts held for want of room beside the bubble come back.
+    crate::window::release_alerts(window.app_handle());
     crate::window::emit_gaze(window.app_handle(), None);
-    Ok(())
+    hidden
+}
+
+/// A window described in `tauri.conf.json` with `create: false`, built on first use (without its
+/// window effects when « Réduire la transparence » is on).
+pub fn window_from_config(app: &AppHandle, label: &str) -> Result<WebviewWindow, String> {
+    window_from_config_at(app, label, None)
+}
+
+/// As `window_from_config`; a window created now loads `url` instead of its configured address.
+pub fn window_from_config_at(
+    app: &AppHandle,
+    label: &str,
+    url: Option<String>,
+) -> Result<WebviewWindow, String> {
+    if let Some(w) = app.get_webview_window(label) {
+        return Ok(w);
+    }
+    let mut config = app
+        .config()
+        .app
+        .windows
+        .iter()
+        .find(|w| w.label == label)
+        .ok_or("window not described in the config")?
+        .clone();
+    if crate::a11y::reduce_transparency(app) {
+        config.window_effects = None;
+    }
+    if let Some(url) = url {
+        config.url = tauri::WebviewUrl::App(url.into());
+    }
+    WebviewWindowBuilder::from_config(app, &config)
+        .and_then(|b| b.build())
+        .map_err(|e| e.to_string())
 }
 
 /// Fenêtre des réglages, créée à la première ouverture (décrite dans `tauri.conf.json`).
@@ -396,28 +445,7 @@ pub(crate) fn open_configured_at(
     label: &str,
     url: Option<String>,
 ) -> Result<(), String> {
-    let window = match app.get_webview_window(label) {
-        Some(w) => w,
-        None => {
-            let mut config = app
-                .config()
-                .app
-                .windows
-                .iter()
-                .find(|w| w.label == label)
-                .ok_or("window not described")?
-                .clone();
-            if crate::a11y::reduce_transparency(app) {
-                config.window_effects = None;
-            }
-            if let Some(url) = url {
-                config.url = tauri::WebviewUrl::App(url.into());
-            }
-            WebviewWindowBuilder::from_config(app, &config)
-                .and_then(|b| b.build())
-                .map_err(|e| e.to_string())?
-        }
-    };
+    let window = window_from_config_at(app, label, url)?;
     crate::setup::place(&window);
     window.show().map_err(|e| e.to_string())?;
     window.set_focus().map_err(|e| e.to_string())

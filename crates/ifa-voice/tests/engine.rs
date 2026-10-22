@@ -3238,3 +3238,461 @@ fn no_level_events_without_meter() {
     engine.shutdown();
     assert_eq!(events.count(is_level), 0);
 }
+
+// --- listening after a reply (`voice.reply { listenAfter }`) ---------------------------------
+
+/// Player whose sentences finish `PLAY_FOR` after they start, one after another; no echo.
+struct TimedPlayer {
+    busy_until: Mutex<Instant>,
+    /// Output latency the player reports (`None`: unknown).
+    latency: Option<Duration>,
+    wireless: bool,
+}
+
+const PLAY_FOR: Duration = Duration::from_millis(300);
+
+/// Written by the player until `.0`; heard `.1` later.
+struct TimedPlaying(Instant, Option<Duration>);
+
+impl Playing for TimedPlaying {
+    fn is_finished(&self) -> bool {
+        Instant::now() >= self.0
+    }
+    fn ends_at(&self) -> Option<Instant> {
+        self.1.map(|latency| self.0 + latency)
+    }
+    fn error(&self) -> Option<VoiceError> {
+        None
+    }
+}
+
+struct Silent;
+
+impl Reference for Silent {
+    fn pull(&mut self, out: &mut [f32], _at: Instant) -> usize {
+        out.fill(0.0);
+        0
+    }
+}
+
+impl Playback for TimedPlayer {
+    fn play(&self, _pcm: Vec<f32>) -> Box<dyn Playing> {
+        let mut busy = self.busy_until.lock().unwrap();
+        *busy = (*busy).max(Instant::now()) + PLAY_FOR;
+        Box::new(TimedPlaying(*busy, self.latency))
+    }
+    fn wireless(&self) -> bool {
+        self.wireless
+    }
+    fn stop(&self) {
+        *self.busy_until.lock().unwrap() = Instant::now();
+    }
+    fn set_gain(&self, _gain: f32) {}
+    fn reference(&self) -> Box<dyn Reference> {
+        Box::new(Silent)
+    }
+}
+
+fn reply_engine(
+    cfg: EngineCfg,
+    fakes: Fakes,
+) -> (VoiceEngine, Events, Arc<Calls>, Sender<[f32; FRAME]>) {
+    reply_engine_with(cfg, fakes, None, false)
+}
+
+fn reply_engine_with(
+    cfg: EngineCfg,
+    fakes: Fakes,
+    latency: Option<Duration>,
+    wireless: bool,
+) -> (VoiceEngine, Events, Arc<Calls>, Sender<[f32; FRAME]>) {
+    let (tx, source) = channel();
+    let calls = Arc::new(Calls::default());
+    let events = Events::default();
+    let mut deps = fake_deps(fakes, &calls);
+    deps.player = Arc::new(TimedPlayer {
+        busy_until: Mutex::new(Instant::now()),
+        latency,
+        wireless,
+    });
+    let engine = VoiceEngine::start(cfg, source, deps, events.sink());
+    (engine, events, calls, tx)
+}
+
+/// Segments captured within 500 ms of the real end of Ifa's last sentence are its own echo
+/// tail: ignored. Unknown output latency counts as 300 ms.
+fn past_echo_guard() {
+    std::thread::sleep(Duration::from_millis(900));
+}
+
+fn is_awaiting(e: &VoiceEvent) -> bool {
+    *e == VoiceEvent::AwaitingCommand
+}
+
+/// The window opens once the last sentence has played, then takes the owner's answer without
+/// the wake word, still checked against the voiceprint.
+#[test]
+fn voice_reply_listen_after_opens_follow_up() {
+    let (engine, events, calls, tx) = reply_engine(EngineCfg::default(), Fakes::default());
+    assert!(events.wait_for(WAIT, is_state(VoiceState::Idle)));
+    let asked = Instant::now();
+    engine.say_then_listen("Tu as appelé ta mère. C'est fait ?", || true);
+    assert!(events.wait_for(WAIT, is_awaiting));
+    let awaiting = events.at(is_awaiting).unwrap();
+    assert!(
+        awaiting >= asked + 2 * PLAY_FOR,
+        "not before the last sentence has played"
+    );
+    assert_in_order(
+        &events.all(),
+        &[
+            VoiceEvent::State(VoiceState::Speaking),
+            VoiceEvent::State(VoiceState::Listening),
+            VoiceEvent::AwaitingCommand,
+        ],
+    );
+    past_echo_guard();
+    send_command(&tx, "owner_ifa_cmd_2.wav");
+    assert!(events.wait_for(WAIT, is_utterance));
+    assert!(eventually(WAIT, || idle_after(
+        &events,
+        &VoiceEvent::AwaitingCommand
+    )));
+    engine.shutdown();
+    assert!(events.all().contains(&VoiceEvent::Utterance {
+        text: "ouvre mes documents".into(),
+        lang: "fr".into(),
+        score: 1.0,
+    }));
+    assert_eq!(calls.checks(), 0, "no wake word needed in the window");
+    assert_eq!(calls.transcriptions(), 1);
+    assert!(
+        calls.embed.load(Ordering::SeqCst) >= 2,
+        "voiceprint checked"
+    );
+
+    // Another voice cannot answer in the window.
+    let (engine, events, calls, tx) = reply_engine(
+        EngineCfg::default(),
+        Fakes {
+            emb: Ok(unit(1)),
+            ..Fakes::default()
+        },
+    );
+    engine.say_then_listen("C'est fait ?", || true);
+    assert!(events.wait_for(WAIT, is_awaiting));
+    past_echo_guard();
+    send_command(&tx, "owner_ifa_cmd_2.wav");
+    assert!(events.wait_for(WAIT, is_rejected));
+    engine.shutdown();
+    assert_eq!(calls.transcriptions(), 0);
+    assert!(!events.all().iter().any(is_utterance));
+}
+
+#[test]
+fn plain_say_does_not_listen_after() {
+    let (engine, events, _calls, _tx) = reply_engine(EngineCfg::default(), Fakes::default());
+    engine.say("Il est midi.");
+    assert!(events.wait_for(WAIT, is_state(VoiceState::Speaking)));
+    assert!(eventually(WAIT, || idle_after(
+        &events,
+        &VoiceEvent::State(VoiceState::Speaking)
+    )));
+    std::thread::sleep(Duration::from_millis(100));
+    engine.shutdown();
+    assert_eq!(events.count(is_awaiting), 0);
+}
+
+/// "Fa, stop" in the window gives no command; the stop button closes the window.
+#[test]
+fn stop_cancels_follow_up_after_reply() {
+    let (engine, events, calls, tx) = reply_engine(
+        EngineCfg::default(),
+        Fakes {
+            stt: "Fa, stop".into(),
+            ..Fakes::default()
+        },
+    );
+    engine.say_then_listen("C'est fait ?", || true);
+    assert!(events.wait_for(WAIT, is_awaiting));
+    past_echo_guard();
+    send_command(&tx, "owner_ifa_cmd_2.wav");
+    assert!(eventually(WAIT, || calls.transcriptions() == 1));
+    assert!(eventually(WAIT, || idle_after(
+        &events,
+        &VoiceEvent::AwaitingCommand
+    )));
+    engine.shutdown();
+    assert!(!events.all().iter().any(is_utterance));
+
+    let (engine, events, calls, tx) = reply_engine(EngineCfg::default(), Fakes::default());
+    engine.say_then_listen("C'est fait ?", || true);
+    assert!(events.wait_for(WAIT, is_awaiting));
+    engine.stop_speaking();
+    assert!(eventually(WAIT, || idle_after(
+        &events,
+        &VoiceEvent::AwaitingCommand
+    )));
+    // Out of the window, the wake word is required again.
+    send_command(&tx, "owner_ifa_cmd_2.wav");
+    assert!(eventually(WAIT, || calls.checks() == 1));
+    engine.shutdown();
+    assert_eq!(calls.transcriptions(), 0);
+}
+
+/// Two replies asking to listen open one window, after the second has played.
+#[test]
+fn listen_after_not_stacked() {
+    let cfg = EngineCfg {
+        follow_up: Duration::from_millis(300),
+        ..EngineCfg::default()
+    };
+    let (engine, events, _calls, _tx) = reply_engine(cfg, Fakes::default());
+    let asked = Instant::now();
+    engine.say_then_listen("C'est fait ?", || true);
+    engine.say_then_listen("Et l'autre ?", || true);
+    assert!(events.wait_for(WAIT, is_awaiting));
+    assert!(events.at(is_awaiting).unwrap() >= asked + 2 * PLAY_FOR);
+    assert!(eventually(WAIT, || idle_after(
+        &events,
+        &VoiceEvent::AwaitingCommand
+    )));
+    std::thread::sleep(Duration::from_millis(400));
+    engine.shutdown();
+    assert_eq!(events.count(is_awaiting), 1);
+}
+
+/// Without a voiceprint the engine is deaf: it speaks but never opens a window.
+#[test]
+fn listen_after_ignored_when_voice_off() {
+    let (engine, events, _calls, _tx) = reply_engine(
+        EngineCfg::default(),
+        Fakes {
+            print: None,
+            ..Fakes::default()
+        },
+    );
+    engine.say_then_listen("C'est fait ?", || true);
+    assert!(events.wait_for(WAIT, is_state(VoiceState::Speaking)));
+    assert!(eventually(WAIT, || idle_after(
+        &events,
+        &VoiceEvent::State(VoiceState::Speaking)
+    ) || events.all().last().is_some_and(
+        |e| matches!(e, VoiceEvent::State(VoiceState::Disabled(_)))
+    )));
+    std::thread::sleep(Duration::from_millis(100));
+    engine.shutdown();
+    assert_eq!(events.count(is_awaiting), 0);
+}
+
+/// Under 1 s of voice the voiceprint cannot vouch for the answer: only a closed-set answer
+/// passes, as `UnverifiedAnswer`; anything else short is rejected.
+fn short_answer(stt: &str, in_window: bool) -> (Events, Arc<Calls>) {
+    let (engine, events, calls, tx) = reply_engine(
+        EngineCfg::default(),
+        Fakes {
+            stt: stt.into(),
+            ..Fakes::default()
+        },
+    );
+    if in_window {
+        engine.say_then_listen("C'est fait ?", || true);
+        assert!(events.wait_for(WAIT, is_awaiting));
+        past_echo_guard();
+    } else {
+        assert!(events.wait_for(WAIT, is_state(VoiceState::Idle)));
+    }
+    // 0.48 s of voice, then the silence that closes the segment.
+    send_frames(&tx, &silence(5));
+    send_frames(&tx, &tone_frames(0.1, 15));
+    send_frames(&tx, &silence(20));
+    assert!(events.wait_for(WAIT, |e| is_rejected(e)
+        || matches!(e, VoiceEvent::UnverifiedAnswer { .. })
+        || is_utterance(e)));
+    std::thread::sleep(Duration::from_millis(100));
+    engine.shutdown();
+    (events, calls)
+}
+
+#[test]
+fn short_closed_set_answer_is_unverified() {
+    let (events, calls) = short_answer("Oui.", true);
+    assert!(events.all().contains(&VoiceEvent::UnverifiedAnswer {
+        text: "oui".into(),
+        lang: "fr".into(),
+    }));
+    assert!(!events.all().iter().any(is_utterance));
+    assert_eq!(calls.transcriptions(), 1);
+
+    let (events, _) = short_answer("C'est fait.", true);
+    assert!(events.all().contains(&VoiceEvent::UnverifiedAnswer {
+        text: "c'est fait".into(),
+        lang: "fr".into(),
+    }));
+}
+
+#[test]
+fn short_other_answer_is_rejected() {
+    for stt in ["Ouvre le terminal.", "Fa, stop"] {
+        let (events, _) = short_answer(stt, true);
+        assert!(events.all().iter().any(is_rejected), "{stt}");
+        assert!(
+            !events
+                .all()
+                .iter()
+                .any(|e| is_utterance(e) || matches!(e, VoiceEvent::UnverifiedAnswer { .. })),
+            "{stt}"
+        );
+    }
+}
+
+#[test]
+fn short_answer_outside_a_reply_window_is_not_taken() {
+    let (events, calls) = short_answer("Oui.", false);
+    assert!(!events
+        .all()
+        .iter()
+        .any(|e| is_utterance(e) || matches!(e, VoiceEvent::UnverifiedAnswer { .. })));
+    assert_eq!(calls.transcriptions(), 0);
+}
+
+fn is_unverified(e: &VoiceEvent) -> bool {
+    matches!(e, VoiceEvent::UnverifiedAnswer { .. })
+}
+
+/// Ifa's own "C'est fait ?" coming back into the mic right after it spoke is not an answer.
+#[test]
+fn ifa_never_answers_its_own_question() {
+    let (engine, events, calls, tx) = reply_engine(
+        EngineCfg::default(),
+        Fakes {
+            stt: "C'est fait ?".into(),
+            ..Fakes::default()
+        },
+    );
+    engine.say_then_listen("C'est fait ?", || true);
+    assert!(events.wait_for(WAIT, is_awaiting));
+    // Echo tail: starts as soon as playback ends.
+    send_frames(&tx, &tone_frames(0.1, 15));
+    send_frames(&tx, &silence(20));
+    std::thread::sleep(Duration::from_millis(400));
+    engine.shutdown();
+    assert!(!events
+        .all()
+        .iter()
+        .any(|e| is_unverified(e) || is_utterance(e)));
+    assert_eq!(calls.transcriptions(), 0, "the echo is never transcribed");
+}
+
+#[test]
+fn short_answer_needs_200_ms_of_speech_and_no_clear_mismatch() {
+    // 96 ms of voice: too little to be an answer.
+    let (engine, events, _calls, tx) = reply_engine(
+        EngineCfg::default(),
+        Fakes {
+            stt: "Oui.".into(),
+            ..Fakes::default()
+        },
+    );
+    engine.say_then_listen("C'est fait ?", || true);
+    assert!(events.wait_for(WAIT, is_awaiting));
+    past_echo_guard();
+    send_frames(&tx, &tone_frames(0.1, 3));
+    send_frames(&tx, &silence(20));
+    std::thread::sleep(Duration::from_millis(400));
+    engine.shutdown();
+    assert!(!events.all().iter().any(is_unverified));
+
+    // Another voice, clearly (below the stop threshold): rejected before transcription.
+    let (engine, events, calls, tx) = reply_engine(
+        EngineCfg::default(),
+        Fakes {
+            stt: "Oui.".into(),
+            emb: Ok(unit(1)),
+            ..Fakes::default()
+        },
+    );
+    engine.say_then_listen("C'est fait ?", || true);
+    assert!(events.wait_for(WAIT, is_awaiting));
+    past_echo_guard();
+    send_frames(&tx, &tone_frames(0.1, 15));
+    send_frames(&tx, &silence(20));
+    assert!(events.wait_for(WAIT, is_rejected));
+    engine.shutdown();
+    assert!(!events.all().iter().any(is_unverified));
+    assert_eq!(calls.transcriptions(), 0);
+}
+
+#[test]
+fn short_answer_is_transcribed_without_the_wake_prompt() {
+    let (events, calls) = short_answer("Oui.", true);
+    assert!(events.all().iter().any(is_unverified));
+    assert_eq!(calls.transcribe.lock().unwrap()[0].0, None);
+}
+
+/// The core's last check (quiet moment) runs when the window would open.
+#[test]
+fn failed_listen_check_keeps_the_mic_closed() {
+    let (engine, events, _calls, _tx) = reply_engine(EngineCfg::default(), Fakes::default());
+    let checked = Arc::new(AtomicUsize::new(0));
+    let c = Arc::clone(&checked);
+    engine.say_then_listen("C'est fait ?", move || {
+        c.fetch_add(1, Ordering::SeqCst);
+        false
+    });
+    assert!(events.wait_for(WAIT, is_state(VoiceState::Speaking)));
+    assert!(eventually(WAIT, || idle_after(
+        &events,
+        &VoiceEvent::State(VoiceState::Speaking)
+    )));
+    std::thread::sleep(Duration::from_millis(100));
+    engine.shutdown();
+    assert_eq!(checked.load(Ordering::SeqCst), 1);
+    assert_eq!(events.count(is_awaiting), 0);
+}
+
+/// A short closed-set "C'est fait" sent `after` the player has written the last sample.
+fn echo_after(latency: Option<Duration>, wireless: bool, after: Duration) -> Events {
+    let (engine, events, _calls, tx) = reply_engine_with(
+        EngineCfg::default(),
+        Fakes {
+            stt: "C'est fait.".into(),
+            ..Fakes::default()
+        },
+        latency,
+        wireless,
+    );
+    engine.say_then_listen("C'est fait ?", || true);
+    assert!(events.wait_for(WAIT, is_awaiting));
+    std::thread::sleep(after);
+    send_frames(&tx, &tone_frames(0.1, 15));
+    send_frames(&tx, &silence(20));
+    std::thread::sleep(Duration::from_millis(500));
+    engine.shutdown();
+    events
+}
+
+/// The guard runs from when the last sample is heard (write end + output latency), not from
+/// when it was written.
+#[test]
+fn echo_guard_starts_at_the_real_end_of_playback() {
+    let latency = Some(Duration::from_millis(300));
+    let events = echo_after(latency, false, Duration::from_millis(600));
+    assert!(
+        !events.all().iter().any(is_unverified),
+        "heard 300 ms ago: echo"
+    );
+    let events = echo_after(latency, false, Duration::from_millis(1000));
+    assert!(
+        events.all().iter().any(is_unverified),
+        "past the guard: an answer"
+    );
+}
+
+/// Bluetooth or AirPlay: the reported latency is not trusted, 2.5 s is assumed.
+#[test]
+fn wireless_output_gets_a_long_echo_guard() {
+    let latency = Some(Duration::from_millis(50));
+    let events = echo_after(latency, true, Duration::from_millis(1500));
+    assert!(!events.all().iter().any(is_unverified));
+}

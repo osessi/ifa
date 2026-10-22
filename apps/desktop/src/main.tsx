@@ -3,16 +3,21 @@ import { createRoot } from 'react-dom/client';
 import './theme/tokens.css';
 import './theme/base.css';
 import './ui/ui.css';
+import { benchParams } from './graph/bench/bench';
 import './index.css';
 import { startAppearance } from './theme/theme';
 
 /** Toutes les fenêtres chargent le même bundle ; `?view=` choisit la vue (l'orbe par défaut). */
-type View = 'orb' | 'ask' | 'bubble' | 'settings' | 'enroll' | 'memory' | 'setup';
+type View = 'orb' | 'ask' | 'bubble' | 'settings' | 'enroll' | 'panel' | 'alerts' | 'memory' | 'graph' | 'setup';
 
 function currentView(): View {
   const v = new URLSearchParams(window.location.search).get('view');
-  return v === 'ask' || v === 'bubble' || v === 'settings' || v === 'enroll' || v === 'memory' || v === 'setup' ? v : 'orb';
+  const known: readonly string[] = ['ask', 'bubble', 'settings', 'enroll', 'panel', 'alerts', 'memory', 'graph', 'setup'];
+  return v !== null && known.includes(v) ? (v as View) : 'orb';
 }
+
+// Dev builds only: `?view=graph&bench=<entities>x<episodes>x<days>` opens the graph bench (production ignores it).
+const bench = import.meta.env.DEV ? benchParams(window.location.search, import.meta.env.DEV) : null;
 
 // Chaque vue n'importe que son code : la saisie et la bulle ne chargent pas le rendu 3D de l'orbe.
 const views: Record<View, () => Promise<ComponentType>> = {
@@ -22,8 +27,16 @@ const views: Record<View, () => Promise<ComponentType>> = {
   settings: () => import('./settings/SettingsShell').then((m) => m.SettingsShell),
   // Enregistrement de l'empreinte vocale, ouvert depuis l'onglet « Voix » des réglages.
   enroll: () => import('./voice/Enroll').then((m) => m.Enroll),
+  // Daily panel (orb button) and reminder alert cards.
+  panel: () => import('./daily/Panel').then((m) => m.Panel),
+  alerts: () => import('./daily/Alerts').then((m) => m.Alerts),
   // Memory window, opened by the core once the owner has unlocked it.
   memory: () => import('./memory/MemoryView').then((m) => m.MemoryView),
+  // Aido-Hwedo, the 3D memory graph (same unlock as the memory window).
+  graph: () =>
+    import.meta.env.DEV && bench
+      ? import('./graph/bench/BenchView').then((m) => () => <m.BenchView params={bench} />)
+      : import('./graph/hud/GraphView').then((m) => m.GraphView),
   // Setup assistant, opened by the core at first launch and from the settings.
   setup: () => import('./setup/SetupView').then((m) => m.SetupView),
 };

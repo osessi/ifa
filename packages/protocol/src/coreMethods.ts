@@ -1,5 +1,7 @@
 import { z } from 'zod';
 import { hardwareInfoSchema } from './hardware.js';
+import { CALENDAR_MAX_RANGE_MS, calendarEventSchema, epochMsSchema, quietSignalsSchema } from './daily.js';
+import { graphNodeIdSchema } from './memory.js';
 
 const noParams = z.object({}).strict().optional();
 const ok = z.object({ ok: z.literal(true) });
@@ -182,6 +184,25 @@ export const coreMethods = {
     params: noParams,
     result: hardwareInfoSchema,
   },
+  /** Prompt-free quiet-moment signals, probed only when something is about to be announced. */
+  'system.quiet': {
+    params: noParams,
+    result: quietSignalsSchema,
+  },
+  /** Status read only: never triggers the permission prompt. */
+  'calendar.status': {
+    params: noParams,
+    result: z.object({ status: z.enum(['granted', 'denied', 'not_determined', 'restricted', 'unsupported']) }),
+  },
+  'calendar.events': {
+    params: z
+      .object({ from: epochMsSchema, to: epochMsSchema, limit: z.number().int().min(1).max(200) })
+      .refine((p) => p.to >= p.from && p.to - p.from <= CALENDAR_MAX_RANGE_MS, {
+        message: 'range must be ordered and at most 8 days',
+        path: ['to'],
+      }),
+    result: z.object({ events: z.array(calendarEventSchema).max(200) }),
+  },
   /** Accounts stored for exactly the host of the snapshot page (never a password). */
   'credentials.list': {
     params: z.object({ sessionId, snapshotId }).strict(),
@@ -277,6 +298,25 @@ export const coreMethods = {
       })
       .strict(),
     result: z.object({ changed: z.boolean(), globalRatio: z.number(), localRatio: z.number().nullable() }),
+  },
+  /**
+   * Opens the memory window or the 3D graph (Touch ID on the core side when the lock is on),
+   * optionally focused on a node or a period. Opens only: no edit, no delete.
+   */
+  'ui.show_memory': {
+    params: z
+      .object({
+        view: z.enum(['graph', 'list']),
+        focus: graphNodeIdSchema.optional(),
+        range: z
+          .object({ from: z.number().int(), to: z.number().int() })
+          .strict()
+          .refine((r) => r.from < r.to, { message: 'expected from < to' })
+          .optional(),
+      })
+      .strict()
+      .refine((p) => p.focus === undefined || p.range === undefined, { message: 'focus and range are exclusive' }),
+    result: z.object({ opened: z.boolean(), reason: z.enum(['locked', 'cancelled', 'unavailable']).nullable() }),
   },
 } as const;
 

@@ -92,6 +92,7 @@ function setup(o: Partial<Pick<WorkerDeps, 'power' | 'freeDisk' | 'dbUse'>> & { 
   const store = new MemoryStore(db, now);
   const index = new VectorIndex(db);
   const emitted: MemoryChanged[] = [];
+  const forgotten = { count: 0 };
   const pressure: MemoryPressure[] = [];
   const embedder = o.embedder === undefined ? new CountingEmbedder() : o.embedder;
   const deps: WorkerDeps = {
@@ -105,6 +106,7 @@ function setup(o: Partial<Pick<WorkerDeps, 'power' | 'freeDisk' | 'dbUse'>> & { 
     now,
     timeZone: 'UTC',
     emitChanged: (c) => emitted.push(c),
+    forgotten: () => forgotten.count++,
     notifyPressure: (p) => pressure.push(p),
     freeDisk: o.freeDisk ?? (async () => 100 * GB),
     ...(o.dbUse ? { dbUse: o.dbUse } : {}),
@@ -132,6 +134,7 @@ function setup(o: Partial<Pick<WorkerDeps, 'power' | 'freeDisk' | 'dbUse'>> & { 
     index,
     worker: new MemoryWorker(deps),
     emitted,
+    forgotten,
     pressure,
     embedder,
     tick,
@@ -291,6 +294,8 @@ describe('memory worker', () => {
     await env.tick(10 * 60_000 - 20_000);
     expect(env.store.getEpisode(id)).toBeNull();
     expect(env.emitted.at(-1)).toMatchObject({ full: true });
+    // Graph snapshots are dropped at the purge itself, not after the debounced notification.
+    expect(env.forgotten.count).toBe(1);
   });
 
   it('failure_isolated', async () => {

@@ -3,7 +3,7 @@
 //! through these commands, each refused while locked.
 
 use std::path::PathBuf;
-use std::sync::{Arc, Mutex};
+use std::sync::{Arc, Mutex, OnceLock};
 use std::time::Duration;
 
 use async_trait::async_trait;
@@ -14,9 +14,12 @@ use tokio::time::Instant;
 
 use crate::agent::{check_window, open_configured, open_configured_at, SETTINGS_LABEL};
 use crate::brain::Supervisor;
+pub use crate::graph_cmd::GRAPH_LABEL;
 use crate::window::ORB_LABEL;
 
 pub const MEMORY_LABEL: &str = "memory";
+/// Windows that show the memory: they share the lock and its events.
+pub const MEMORY_WINDOWS: [&str; 2] = [MEMORY_LABEL, GRAPH_LABEL];
 /// Idle time after which the memory relocks; each memory command extends it.
 pub const UNLOCK_WINDOW: Duration = Duration::from_secs(5 * 60);
 /// Written only by `memory_lock_set` (turning it off asks the owner first).
@@ -44,65 +47,146 @@ impl MemoryBrain for Supervisor {
     }
 }
 
-/// Unlock state of the memory view.
+type OnLocked = Box<dyn Fn() + Send + Sync>;
+
+#[derive(Default)]
+struct LockState {
+    unlocked_until: Option<Instant>,
+    /// A task waits for the expiry.
+    watching: bool,
+}
+
+/// Unlock state of the memory view, shared by the memory and graph windows.
 pub struct MemoryLock {
-    unlocked_until: Mutex<Option<Instant>>,
+    state: Arc<Mutex<LockState>>,
+    /// Tells the windows the memory relocked (`memory-locked`), once per relock.
+    on_locked: Arc<OnceLock<OnLocked>>,
     biometric: Arc<dyn BiometricUnlock>,
     /// One system prompt at a time.
     prompt: tokio::sync::Mutex<()>,
 }
 
+/// Was unlocked and is no longer: relocks and says so (the caller notifies, out of the mutex).
+fn expire(s: &mut LockState, now: Instant) -> bool {
+    match s.unlocked_until {
+        Some(t) if now >= t => {
+            s.unlocked_until = None;
+            true
+        }
+        _ => false,
+    }
+}
+
 impl MemoryLock {
     pub fn new(biometric: Arc<dyn BiometricUnlock>) -> Self {
         Self {
-            unlocked_until: Mutex::new(None),
+            state: Arc::default(),
+            on_locked: Arc::default(),
             biometric,
             prompt: tokio::sync::Mutex::new(()),
         }
     }
 
-    /// `Err("locked")` unless unlocked; extends the unlock window.
-    pub fn touch(&self) -> Result<(), String> {
-        let mut until = self.unlocked_until.lock().map_err(|_| LOCKED)?;
-        let now = Instant::now();
-        match *until {
-            Some(t) if now < t => {
-                *until = Some(now + UNLOCK_WINDOW);
-                Ok(())
-            }
-            _ => {
-                *until = None;
-                Err(LOCKED.into())
-            }
+    /// Plugs the `memory-locked` notification (once).
+    pub fn on_locked(&self, notify: OnLocked) {
+        if self.on_locked.set(notify).is_err() {
+            log::warn!("memory lock notification already set");
         }
     }
 
-    /// Relocks (the memory window closed, or the owner turned the lock on).
+    fn notify(on_locked: &OnceLock<OnLocked>) {
+        if let Some(notify) = on_locked.get() {
+            notify();
+        }
+    }
+
+    /// `Err("locked")` unless unlocked; extends the unlock window.
+    pub fn touch(&self) -> Result<(), String> {
+        let mut s = self.state.lock().map_err(|_| LOCKED)?;
+        let now = Instant::now();
+        if expire(&mut s, now) {
+            drop(s);
+            Self::notify(&self.on_locked);
+            return Err(LOCKED.into());
+        }
+        match s.unlocked_until {
+            Some(_) => {
+                s.unlocked_until = Some(now + UNLOCK_WINDOW);
+                Ok(())
+            }
+            None => Err(LOCKED.into()),
+        }
+    }
+
+    /// Relocks (both memory windows closed, a refused export, or the owner turned the lock on).
     pub fn clear(&self) {
-        if let Ok(mut until) = self.unlocked_until.lock() {
-            *until = None;
+        let was = self
+            .state
+            .lock()
+            .map(|mut s| s.unlocked_until.take().is_some())
+            .unwrap_or(false);
+        if was {
+            Self::notify(&self.on_locked);
         }
     }
 
     fn unlock(&self) {
-        if let Ok(mut until) = self.unlocked_until.lock() {
-            *until = Some(Instant::now() + UNLOCK_WINDOW);
+        let Ok(mut s) = self.state.lock() else {
+            return;
+        };
+        s.unlocked_until = Some(Instant::now() + UNLOCK_WINDOW);
+        // Outside a runtime (never in the app) nothing watches: the next command sees the expiry.
+        if s.watching || tokio::runtime::Handle::try_current().is_err() {
+            return;
+        }
+        s.watching = true;
+        let (state, on_locked) = (self.state.clone(), self.on_locked.clone());
+        tokio::spawn(async move {
+            loop {
+                let deadline = {
+                    let Ok(mut s) = state.lock() else { return };
+                    match s.unlocked_until {
+                        Some(t) => t,
+                        None => {
+                            s.watching = false;
+                            return;
+                        }
+                    }
+                };
+                tokio::time::sleep_until(deadline).await;
+                let Ok(mut s) = state.lock() else { return };
+                let expired = expire(&mut s, Instant::now());
+                if expired || s.unlocked_until.is_none() {
+                    s.watching = false;
+                    drop(s);
+                    if expired {
+                        Self::notify(&on_locked);
+                    }
+                    return;
+                }
+            }
+        });
+    }
+
+    /// Asks the owner now (Touch ID blocks its thread). `Err(())`: no biometric on this machine;
+    /// any other failure is a refusal.
+    async fn prompt_owner(&self, reason: &'static str) -> Result<bool, ()> {
+        let _one = self.prompt.lock().await;
+        let biometric = self.biometric.clone();
+        match tokio::task::spawn_blocking(move || biometric.authenticate(reason)).await {
+            Ok(Ok(ok)) => Ok(ok),
+            Ok(Err(ifa_platform::PlatformError::Unsupported)) => Err(()),
+            _ => Ok(false),
         }
     }
 
-    /// Asks the owner now (Touch ID blocks its thread); any failure is a refusal.
     async fn ask(&self, reason: &'static str) -> bool {
-        let _one = self.prompt.lock().await;
-        let biometric = self.biometric.clone();
-        tokio::task::spawn_blocking(move || biometric.authenticate(reason))
-            .await
-            .ok()
-            .and_then(Result::ok)
-            .unwrap_or(false)
+        self.prompt_owner(reason).await.unwrap_or(false)
     }
 
     /// Unlocks the view: asks the owner unless `memory.view_requires_unlock` is `false`. An
-    /// unreadable setting counts as "required".
+    /// unreadable setting counts as "required". `Err("refused")`: the owner said no;
+    /// `Err("locked")`: no biometric to ask with.
     pub async fn open(&self, brain: &dyn MemoryBrain) -> Result<(), String> {
         if self.touch().is_ok() {
             return Ok(());
@@ -112,11 +196,29 @@ impl MemoryLock {
             .await
             .map(|r| r.get("value") != Some(&Value::Bool(false)))
             .unwrap_or(true);
-        if required && !self.ask(OPEN_REASON).await {
-            return Err(REFUSED.into());
+        if required {
+            match self.prompt_owner(OPEN_REASON).await {
+                Ok(true) => {}
+                Ok(false) => return Err(REFUSED.into()),
+                Err(()) => return Err(LOCKED.into()),
+            }
         }
         self.unlock();
         Ok(())
+    }
+}
+
+/// `memory_keepalive`: the owner is using an open memory window; extends the unlock, never unlocks.
+pub fn keepalive(lock: &MemoryLock) -> Result<(), String> {
+    lock.touch()
+}
+
+/// A window closed: the memory relocks once no memory window is left (`still_open` by label).
+pub fn window_closed(lock: &MemoryLock, closed: &str, still_open: impl Fn(&str) -> bool) {
+    if MEMORY_WINDOWS.contains(&closed)
+        && !MEMORY_WINDOWS.iter().any(|w| *w != closed && still_open(w))
+    {
+        lock.clear();
     }
 }
 
@@ -206,13 +308,23 @@ fn export_file_name(day: &str) -> Result<String, String> {
     Ok(format!("memoire-ifa-{day}.json"))
 }
 
-fn check_memory_window(label: &str) -> Result<(), String> {
+pub(crate) fn check_memory_window(label: &str) -> Result<(), String> {
+    check_window(label, &MEMORY_WINDOWS)
+}
+
+fn check_export_window(label: &str) -> Result<(), String> {
     check_window(label, &[MEMORY_LABEL])
 }
 
-/// Tells an open memory window the core relocked, so it drops what it shows (no payload).
-fn notify_locked(app: &AppHandle) {
-    let _ = app.emit_to(MEMORY_LABEL, "memory-locked", ());
+fn check_screen_time_window(label: &str) -> Result<(), String> {
+    check_window(label, &[MEMORY_LABEL])
+}
+
+/// Tells the open memory windows the core relocked, so they drop what they show (no payload).
+pub fn notify_locked(app: &AppHandle) {
+    for w in MEMORY_WINDOWS {
+        let _ = app.emit_to(w, "memory-locked", ());
+    }
 }
 
 // --- Tauri commands ----------------------------------------------------------------------
@@ -284,10 +396,21 @@ relay_commands! {
     memory_pin => "memory.pin",
     memory_merge => "memory.merge",
     memory_graph => "memory.graph",
-    memory_screen_time => "memory.screen_time",
     // Legba's journal (spec §9): codes only, no payload; behind the same unlock.
     memory_audit_list => "audit.list",
     memory_audit_verify => "audit.verify",
+}
+
+/// Screen time stays in the memory window: the graph does not show it.
+#[tauri::command]
+pub async fn memory_screen_time(
+    window: tauri::Window,
+    lock: State<'_, Arc<MemoryLock>>,
+    supervisor: State<'_, Supervisor>,
+    params: Value,
+) -> Result<Value, String> {
+    check_screen_time_window(window.label())?;
+    relay(&lock, supervisor.inner(), "memory.screen_time", params).await
 }
 
 #[tauri::command]
@@ -306,7 +429,7 @@ pub async fn memory_stats(
     window: tauri::Window,
     supervisor: State<'_, Supervisor>,
 ) -> Result<Value, String> {
-    check_window(window.label(), &[MEMORY_LABEL, SETTINGS_LABEL])?;
+    check_window(window.label(), &[MEMORY_LABEL, GRAPH_LABEL, SETTINGS_LABEL])?;
     MemoryBrain::call(supervisor.inner(), "memory.stats", json!({})).await
 }
 
@@ -320,7 +443,7 @@ pub async fn memory_export(
     day: String,
 ) -> Result<Option<Value>, String> {
     use tauri_plugin_dialog::DialogExt;
-    check_memory_window(window.label())?;
+    check_export_window(window.label())?;
     let name = export_file_name(&day)?;
     let pick = || async move {
         let (tx, rx) = tokio::sync::oneshot::channel();
@@ -342,18 +465,14 @@ pub async fn memory_export(
 
 #[tauri::command]
 pub async fn memory_lock_set(
-    app: AppHandle,
     window: tauri::Window,
     lock: State<'_, Arc<MemoryLock>>,
     supervisor: State<'_, Supervisor>,
     required: bool,
 ) -> Result<(), String> {
     check_window(window.label(), &[SETTINGS_LABEL])?;
-    lock_set(&lock, supervisor.inner(), required).await?;
-    if required {
-        notify_locked(&app);
-    }
-    Ok(())
+    // Turning it on relocks, which notifies the windows (`MemoryLock::on_locked`).
+    lock_set(&lock, supervisor.inner(), required).await
 }
 
 #[cfg(test)]
@@ -615,6 +734,109 @@ mod tests {
         for bad in ["2026-1-21", "../../x", "2026-10-21/", "abcd-ef-gh", ""] {
             assert!(export_file_name(bad).is_err(), "{bad}");
         }
+    }
+
+    /// Counts `memory-locked` notifications.
+    fn counted(lock: &MemoryLock) -> Arc<AtomicU32> {
+        let n = Arc::new(AtomicU32::new(0));
+        let seen = n.clone();
+        lock.on_locked(Box::new(move || {
+            seen.fetch_add(1, Ordering::SeqCst);
+        }));
+        n
+    }
+
+    #[tokio::test(start_paused = true)]
+    async fn keepalive_extends_and_expiry_relocks() {
+        let brain = Brain {
+            view_unlock: Some(false),
+            ..Brain::default()
+        };
+        let lock = MemoryLock::new(Bio::new(true));
+        let locked = counted(&lock);
+        lock.open(&brain).await.unwrap();
+        tokio::time::advance(Duration::from_secs(4 * 60)).await;
+        keepalive(&lock).unwrap();
+        tokio::time::advance(Duration::from_secs(4 * 60 + 59)).await;
+        tokio::task::yield_now().await;
+        // 8 min 59 s (checked without a command, which would extend it): still unlocked.
+        assert_eq!(locked.load(Ordering::SeqCst), 0);
+        // 9 min 1 s, no further command: the lock expired on its own and said so.
+        tokio::time::advance(Duration::from_secs(2)).await;
+        tokio::task::yield_now().await;
+        assert_eq!(locked.load(Ordering::SeqCst), 1);
+        assert_eq!(
+            relay(&lock, &brain, "memory.list", json!({})).await,
+            Err("locked".into())
+        );
+        assert_eq!(keepalive(&lock), Err("locked".into()));
+        lock.clear();
+        assert_eq!(
+            locked.load(Ordering::SeqCst),
+            1,
+            "exactly one memory-locked"
+        );
+        assert_eq!(MEMORY_WINDOWS, [MEMORY_LABEL, GRAPH_LABEL]);
+    }
+
+    #[tokio::test(start_paused = true)]
+    async fn expiry_seen_by_a_command_first_notifies_once() {
+        let brain = Brain {
+            view_unlock: Some(false),
+            ..Brain::default()
+        };
+        let lock = MemoryLock::new(Bio::new(true));
+        let locked = counted(&lock);
+        lock.open(&brain).await.unwrap();
+        tokio::time::advance(UNLOCK_WINDOW + Duration::from_secs(1)).await;
+        assert_eq!(lock.touch(), Err("locked".into()));
+        tokio::task::yield_now().await;
+        assert_eq!(locked.load(Ordering::SeqCst), 1);
+    }
+
+    #[tokio::test]
+    async fn lock_kept_while_one_window_open() {
+        let brain = Brain {
+            view_unlock: Some(false),
+            ..Brain::default()
+        };
+        let lock = MemoryLock::new(Bio::new(true));
+        let locked = counted(&lock);
+        lock.open(&brain).await.unwrap();
+        // The memory window closes while the graph stays open.
+        window_closed(&lock, MEMORY_LABEL, |l| l == GRAPH_LABEL);
+        assert!(lock.touch().is_ok());
+        assert_eq!(locked.load(Ordering::SeqCst), 0);
+        // Then the graph closes: none left.
+        window_closed(&lock, GRAPH_LABEL, |_| false);
+        assert_eq!(lock.touch(), Err("locked".into()));
+        assert_eq!(locked.load(Ordering::SeqCst), 1);
+        // Any other window closing changes nothing.
+        lock.open(&brain).await.unwrap();
+        window_closed(&lock, "settings", |_| false);
+        assert!(lock.touch().is_ok());
+    }
+
+    #[tokio::test]
+    async fn no_biometric_available_keeps_it_locked() {
+        let brain = Brain::default();
+        let lock = MemoryLock::new(Arc::new(ifa_platform::UnsupportedBiometric));
+        assert_eq!(lock.open(&brain).await, Err("locked".into()));
+        assert_eq!(lock.touch(), Err("locked".into()));
+    }
+
+    #[test]
+    fn memory_commands_allow_graph_window() {
+        assert!(check_memory_window(GRAPH_LABEL).is_ok());
+        for label in ["orb", "bubble", "ask"] {
+            assert!(check_memory_window(label).is_err(), "{label}");
+        }
+        // Export stays in the memory window (fresh Touch ID there).
+        assert!(check_export_window(MEMORY_LABEL).is_ok());
+        assert!(check_export_window(GRAPH_LABEL).is_err());
+        // Screen time too: the graph never reads it.
+        assert!(check_screen_time_window(MEMORY_LABEL).is_ok());
+        assert!(check_screen_time_window(GRAPH_LABEL).is_err());
     }
 
     #[test]

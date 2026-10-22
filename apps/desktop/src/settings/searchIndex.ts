@@ -34,7 +34,6 @@ export const SETTINGS_INDEX: readonly SettingEntry[] = [
   { id: 'voice.pack', section: 'voice', label: v.pack.title, keywords: ['micro', 'microphone', 'écoute', 'télécharger', 'modèle vocal', 'Whisper'] },
   { id: 'voice.enroll', section: 'voice', label: v.enroll, keywords: ['empreinte vocale', 'reconnaissance', 'micro', 'microphone', 'écoute'] },
   { id: 'voice.voice', section: 'voice', label: v.voice, keywords: ['synthèse', 'parler', 'lecture', 'tester'] },
-  { id: 'voice.greeting', section: 'voice', label: v.greeting, keywords: ['bonjour', 'accueil'] },
   { id: 'voice.push_to_talk', section: 'voice', label: v.shortcut, keywords: ['micro', 'microphone', 'écoute', 'touche', 'clavier', 'parler'] },
 
   { id: 'triggers.text_shortcut', section: 'triggers', label: p.shortcut.title, hint: p.shortcut.hint, keywords: ['clavier', 'touche', 'saisie', 'écrire'] },

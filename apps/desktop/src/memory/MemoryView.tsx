@@ -619,8 +619,7 @@ export function MemoryView() {
           <button type="button" className="btn" onClick={() => void exportMemory()}>
             {t.export}
           </button>
-          {/* Step 8 draws the graph (memory_graph). */}
-          <button type="button" className="btn" disabled title={t.graphSoon}>
+          <button type="button" className="btn" onClick={() => void invoke('graph_open').catch(() => undefined)}>
             {t.graph}
           </button>
         </header>

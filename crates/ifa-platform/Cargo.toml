@@ -9,18 +9,27 @@ description = "Contrôle du système, déverrouillage biométrique et sonde mat�
 serde = { version = "1", features = ["derive"] }
 thiserror = "2"
 regex = "1"
+log = "0.4"
 
 [target.'cfg(target_os = "macos")'.dependencies]
 libc = "0.2"
 block2 = "0.6"
 objc2 = "0.6"
-objc2-foundation = { version = "0.3", features = ["NSBundle", "NSDistributedNotificationCenter", "NSError", "NSFileManager", "NSString", "NSURL", "NSValue"] }
-objc2-app-kit = { version = "0.3", default-features = false, features = ["std", "libc", "NSAccessibility", "NSRunningApplication", "NSWorkspace"] }
+objc2-foundation = { version = "0.3", features = ["NSArray", "NSBundle", "NSDate", "NSDistributedNotificationCenter", "NSError", "NSPredicate", "NSFileManager", "NSString", "NSURL", "NSValue"] }
+objc2-app-kit = { version = "0.3", default-features = false, features = ["std", "libc", "NSAccessibility", "NSGraphics", "NSRunningApplication", "NSScreen", "NSWorkspace"] }
 objc2-local-authentication = { version = "0.3", features = ["LAContext", "block2"] }
 objc2-uniform-type-identifiers = { version = "0.3", features = ["UTType"] }
 core-foundation = "0.10"
 security-framework = "3"
+# Calendar read through EventKit; the permission is asked only from `macos::request`.
+objc2-event-kit = { version = "0.3.2", default-features = false, features = ["std", "block2", "EKCalendar", "EKCalendarItem", "EKEvent", "EKEventStore", "EKObject", "EKTypes"] }
 
 [dev-dependencies]
 tempfile = "3"
 serde_json = "1"
+
+# Lock and sleep events arrive on the main run loop: this owner-only test has its own runner,
+# whose main thread runs the loop as the app's does.
+[[test]]
+name = "owner_signals"
+harness = false

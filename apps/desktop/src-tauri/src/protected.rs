@@ -224,6 +224,12 @@ impl Confirms {
         true
     }
 
+    /// A confirm card is up: some request is still waiting for its click.
+    pub fn any_pending(&self, now: Instant) -> bool {
+        let pending = self.pending.lock().unwrap_or_else(|e| e.into_inner());
+        pending.values().any(|p| p.deadline > now)
+    }
+
     /// Le cerveau a clos la demande (réponse, expiration, annulation).
     pub fn close(&self, request_id: &str) {
         let mut pending = self.pending.lock().unwrap_or_else(|e| e.into_inner());
@@ -308,6 +314,21 @@ mod tests {
         assert!(c.register("r3", None, now));
         c.close("r3");
         assert_eq!(c.take("r3", false, now), Err(AnswerError::Unknown));
+    }
+
+    #[test]
+    fn any_pending_until_closed_taken_or_expired() {
+        let c = Confirms::default();
+        let now = Instant::now();
+        assert!(!c.any_pending(now));
+        assert!(c.register("r1", None, now));
+        assert!(c.any_pending(now));
+        assert!(!c.any_pending(now + CONFIRM_WINDOW));
+        c.close("r1");
+        assert!(!c.any_pending(now));
+        assert!(c.register("r2", None, now));
+        assert_eq!(c.take("r2", false, now), Ok(None));
+        assert!(!c.any_pending(now));
     }
 
     #[test]

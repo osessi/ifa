@@ -6,8 +6,8 @@ use std::sync::Arc;
 use crate::{
     A11yPrefs, A11yPrefsSource, ActivityTracker, BiometricUnlock, FocusChange, FoundItem,
     HardwareInfo, HardwareProbe, MediaAction, OpenOutcome, OpenTarget, PlatformError, Player,
-    Result, SearchQuery, SystemControl, TitleGate, TrackerGuard, VolumeAction, VolumeState,
-    WatchGuard,
+    PowerCallback, QuietRaw, Result, SearchQuery, SignalsGuard, SystemControl, SystemSignals,
+    TitleGate, TrackerGuard, VolumeAction, VolumeState, WatchGuard,
 };
 
 /// Toute action rend `Unsupported`.
@@ -71,6 +71,19 @@ impl ActivityTracker for UnsupportedActivity {
 impl BiometricUnlock for UnsupportedBiometric {
     fn authenticate(&self, _reason: &str) -> Result<bool> {
         Err(PlatformError::Unsupported)
+    }
+}
+
+/// Never emits an event; the probe reads all-false.
+#[derive(Debug, Clone, Copy, Default)]
+pub struct UnsupportedSignals;
+
+impl SystemSignals for UnsupportedSignals {
+    fn subscribe(&self, _on_event: PowerCallback) -> Result<SignalsGuard> {
+        Ok(SignalsGuard::new(|| {}))
+    }
+    fn quiet(&self) -> QuietRaw {
+        QuietRaw::default()
     }
 }
 

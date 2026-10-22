@@ -45,6 +45,7 @@ export function App() {
   const [ui, dispatch] = useAgentUi();
   const [state, setState] = useState<OrbState>('offline');
   const [voice, setVoice] = useState<VoiceView>(INITIAL_VOICE_VIEW);
+  const [badge, setBadge] = useState(0);
   const dragged = useRef(false);
   const moved = useRef(false);
   const input = useRef(createOrbInput()).current;
@@ -131,6 +132,21 @@ export function App() {
     return () => void unlisten.then((f) => f());
   }, []);
 
+  // Badge: ringing reminders, re-read on each payload-free `daily-badge` signal (the orb sees nothing else of them).
+  useEffect(() => {
+    const read = () =>
+      void invoke<number>('daily_badge')
+        .then((n) => setBadge(Number.isInteger(n) && n > 0 ? n : 0))
+        .catch(() => undefined);
+    read();
+    const offDaily = getCurrentWebviewWindow().listen('daily-badge', read);
+    const offStatus = listen<BrainStatus>('brain-status', (e) => e.payload.kind === 'ready' && read());
+    return () => {
+      void offDaily.then((f) => f());
+      void offStatus.then((f) => f());
+    };
+  }, []);
+
   // Restore the saved position. Until the brain answers, the orb shows at the default spot.
   useEffect(() => {
     let active = true;
@@ -208,7 +224,11 @@ export function App() {
     );
   }, [input]);
 
-  // Right click: native menu « Réglages… » / « Ma mémoire… » (built once).
+  const onOpenPanel = useCallback(() => {
+    void invoke('panel_toggle').catch(() => undefined);
+  }, []);
+
+  // Right click: native menu « Réglages… » / « Ma mémoire… » / « Ma mémoire en 3D » (built once).
   const menu = useRef<Promise<Menu> | null>(null);
   const onOpenMenu = useCallback(() => {
     menu.current ??= Menu.new({
@@ -221,6 +241,16 @@ export function App() {
             void invoke('memory_open').catch((e) => {
               if (e === 'refused') setNotice(fr.orb.memoryRefused);
             }),
+        },
+        {
+          id: 'graph',
+          text: fr.orb.menu.graph,
+          action: () =>
+            void invoke<{ opened: boolean; reason: string | null }>('graph_open')
+              .then((r) => {
+                if (!r.opened && r.reason !== 'unavailable') setNotice(fr.orb.memoryRefused);
+              })
+              .catch(() => undefined),
         },
       ],
     });
@@ -243,6 +273,9 @@ export function App() {
       eyes={eyes}
       rest={env?.lowPower ? 'still' : rest}
       tier={tier}
+      panelLabel={fr.daily.panel.open}
+      onOpenPanel={onOpenPanel}
+      badge={badge}
     />
   );
 }

@@ -8,7 +8,6 @@ use tauri::{AppHandle, Manager, State, WebviewWindow};
 
 use crate::agent::{check_window, open_configured, SETTINGS_LABEL, SETUP_LABEL};
 use crate::brain::Supervisor;
-use crate::voice::commands as voice_cmd;
 use crate::voice::ENROLL_WINDOW;
 use crate::window::{logical_size, place_clear_of_orb, NEAR_ORB_MARGIN};
 
@@ -210,13 +209,6 @@ pub async fn sync_on_ready(app: AppHandle) {
     }
 }
 
-/// Greets only once setup is completed (or for an install from before the assistant).
-pub async fn greeting_allowed(supervisor: &Supervisor) -> bool {
-    read_first_launch(supervisor)
-        .await
-        .is_ok_and(|a| a != FirstLaunch::OpenSetup)
-}
-
 /// « Revoir l'assistant » in the settings.
 #[tauri::command]
 pub fn setup_open(app: AppHandle, window: tauri::Window) -> Result<(), String> {
@@ -270,7 +262,6 @@ pub async fn setup_set(
 /// first time only.
 #[tauri::command]
 pub async fn setup_complete(
-    app: AppHandle,
     window: tauri::Window,
     supervisor: State<'_, Supervisor>,
     completed: State<'_, SetupCompleted>,
@@ -283,7 +274,15 @@ pub async fn setup_complete(
         log::warn!("setup window not closed: {e}");
     }
     if first {
-        tauri::async_runtime::spawn(voice_cmd::greet_when_allowed(app));
+        // The brain greets at a session start and stays silent while setup is pending: the end
+        // of setup starts the first greeted session.
+        let at = crate::system_events::now_ms();
+        if let Err(e) = supervisor
+            .notify("system.power", json!({ "state": "launch", "at": at }))
+            .await
+        {
+            log::warn!("post-setup greeting not requested: {e}");
+        }
     }
     Ok(())
 }

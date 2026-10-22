@@ -337,6 +337,32 @@ pub fn contains_stop(text: &str) -> bool {
     WakeWords::default().contains_stop(text)
 }
 
+/// Short answers to Ifa's own question that may be taken without the voiceprint (under 1 s of
+/// voice it cannot vouch for anyone). The brain uses them only for the pending reminder's own
+/// actions.
+pub const CLOSED_ANSWERS: [&str; 8] = [
+    "oui",
+    "non",
+    "c'est fait",
+    "fait",
+    "plus tard",
+    "dans dix minutes",
+    "dans 10 minutes",
+    "stop",
+];
+
+/// The closed-set answer `text` is (a wake word in front is dropped; case, accents and
+/// punctuation ignored), if any. "Fa, stop" is an interruption, not an answer.
+pub fn closed_answer(text: &str) -> Option<&'static str> {
+    let text = match match_prefix(text, false) {
+        WakeMatch::Wake { command } => command,
+        WakeMatch::Stop => return None,
+        WakeMatch::None => text.to_string(),
+    };
+    let said = words(&text);
+    CLOSED_ANSWERS.into_iter().find(|a| words(a) == said)
+}
+
 /// Détecteur provisoire par transcription : whisper `base` sur les 2 premières secondes du
 /// segment, puis, si le mot d'éveil est en tête, whisper `small` sur le segment entier. Le mot
 /// d'éveil n'est retenu que si la transcription `small` commence aussi par lui (sinon `None` :
@@ -1240,5 +1266,30 @@ mod tests {
         let (detector, error) = detect(&models, &words, &own_pins(&models));
         assert!(!detector.before_speaker() && error.is_none(), "{error:?}");
         remove(&[models]);
+    }
+}
+
+#[cfg(test)]
+mod closed_answer_tests {
+    use super::*;
+
+    #[test]
+    fn closed_answers_are_normalized() {
+        assert_eq!(closed_answer("Oui."), Some("oui"));
+        assert_eq!(closed_answer(" C’est fait ! "), Some("c'est fait"));
+        assert_eq!(closed_answer("Ifa, non"), Some("non"));
+        assert_eq!(closed_answer("Dans 10 minutes."), Some("dans 10 minutes"));
+        assert_eq!(closed_answer("dans dix minutes"), Some("dans dix minutes"));
+        assert_eq!(closed_answer("Plus tard"), Some("plus tard"));
+        assert_eq!(closed_answer("stop"), Some("stop"));
+        for other in [
+            "Fa, stop",
+            "oui ouvre le terminal",
+            "ouvre",
+            "",
+            "non merci",
+        ] {
+            assert_eq!(closed_answer(other), None, "{other}");
+        }
     }
 }

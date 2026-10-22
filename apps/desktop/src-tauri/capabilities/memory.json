@@ -24,6 +24,8 @@
     "allow-memory-audit-list",
     "allow-memory-audit-verify",
     "allow-memory-export",
-    "allow-settings-open"
+    "allow-settings-open",
+    "allow-graph-open",
+    "allow-memory-keepalive"
   ]
 }

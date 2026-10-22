@@ -431,6 +431,7 @@
 
 select,
 input[type='text'],
+input[type='time'],
 input[type='url'],
 input[type='password'],
 textarea {
@@ -701,4 +702,215 @@ textarea {
 .mem-locked h2 {
   margin: 0;
   font-size: var(--size-title3);
+}
+
+/* Daily: orb button, panel and alert cards (provisional, finished in step 10) */
+.orb-wrap {
+  position: relative;
+  width: 100%;
+  height: 100%;
+}
+
+.orb-panel-btn {
+  position: absolute;
+  right: 22px;
+  bottom: 22px;
+  min-width: 22px;
+  height: 22px;
+  padding: 0 5px;
+  border: 0.5px solid var(--line);
+  border-radius: 11px;
+  background: var(--surface);
+  color: var(--text-2);
+  font-size: 11px;
+  font-weight: 600;
+  line-height: 1;
+  cursor: default;
+  opacity: 0;
+  transition: opacity 0.15s ease;
+}
+
+.orb-wrap:hover .orb-panel-btn,
+.orb-panel-btn:focus-visible,
+.orb-panel-btn[data-badge='true'] {
+  opacity: 1;
+}
+
+.orb-panel-btn[data-badge='true'] {
+  border-color: transparent;
+  background: var(--accent);
+  color: var(--accent-text);
+}
+
+.panel {
+  display: flex;
+  flex-direction: column;
+  height: 100%;
+  border-radius: 14px;
+  background: var(--surface);
+}
+
+.panel-head {
+  flex: none;
+  display: flex;
+  align-items: flex-start;
+  gap: 8px;
+  padding: 12px 12px 8px 16px;
+  border-bottom: 0.5px solid var(--line);
+}
+
+.panel-head h2 {
+  flex: 1;
+  margin: 0;
+  font-size: 15px;
+  font-weight: 600;
+}
+
+.dnd select {
+  max-width: 150px;
+}
+
+.dnd .hint {
+  max-width: 150px;
+}
+
+.panel-body {
+  flex: 1;
+  overflow-y: auto;
+  padding: 4px 16px 16px;
+}
+
+.daily-section h3 {
+  margin: 14px 0 6px;
+  color: var(--text-2);
+  font-size: 11px;
+  font-weight: 600;
+  letter-spacing: 0.02em;
+  text-transform: uppercase;
+}
+
+.daily-group h4 {
+  margin: 8px 0 2px;
+  font-size: 12px;
+  font-weight: 600;
+}
+
+.daily-list {
+  margin: 0;
+  padding: 0;
+  list-style: none;
+}
+
+.daily-row {
+  padding: 6px 0;
+  border-bottom: 0.5px solid var(--line);
+}
+
+.daily-row-main {
+  display: flex;
+  justify-content: space-between;
+  gap: 8px;
+}
+
+.daily-row[data-ringing='true'] .daily-title {
+  color: var(--accent);
+  font-weight: 600;
+}
+
+.daily-title {
+  min-width: 0;
+  overflow-wrap: anywhere;
+}
+
+.daily-task {
+  display: flex;
+  align-items: center;
+  gap: 8px;
+}
+
+.daily-task .check {
+  flex: 1;
+}
+
+.daily-detail {
+  margin: 2px 0 0;
+  color: var(--text-2);
+  font-size: 12px;
+  overflow-wrap: anywhere;
+}
+
+.daily-actions {
+  display: flex;
+  flex-wrap: wrap;
+  gap: 6px;
+  margin-top: 6px;
+}
+
+.daily-add {
+  display: flex;
+  gap: 6px;
+  margin-top: 8px;
+}
+
+.daily-add input {
+  min-width: 0;
+  padding: 3px 6px;
+  border: 0.5px solid var(--line);
+  border-radius: 6px;
+  background: var(--field);
+}
+
+.daily-add input:first-child {
+  flex: 1;
+}
+
+.tag-ring {
+  background: var(--accent);
+  color: var(--accent-text);
+}
+
+.alerts {
+  display: flex;
+  flex-direction: column;
+  gap: 8px;
+}
+
+.alert-card {
+  padding: 10px 12px;
+  border: 0.5px solid var(--line);
+  border-radius: 14px;
+  background: var(--surface);
+  -webkit-backdrop-filter: blur(20px);
+  backdrop-filter: blur(20px);
+}
+
+.alert-card[data-late='true'] {
+  border-color: var(--warn);
+}
+
+.alert-head {
+  display: flex;
+  align-items: center;
+  gap: 4px;
+  font-size: 11px;
+}
+
+.alert-time {
+  margin-left: auto;
+  font-variant-numeric: tabular-nums;
+}
+
+.alert-title {
+  margin: 2px 0 0;
+  font-weight: 600;
+  overflow-wrap: anywhere;
+}
+
+.alert-body {
+  margin: 2px 0 0;
+  overflow-wrap: anywhere;
+}
+
+.alert-card .daily-actions {
+  justify-content: flex-end;
 }
