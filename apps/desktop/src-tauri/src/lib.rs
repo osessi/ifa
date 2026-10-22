@@ -1381,6 +1381,7 @@ pub fn run() {
             app.manage(window::OrbPlaced::default());
             app.manage(window::OrbCrown::default());
             app.manage(window::OrbHidden::default());
+            window::follow_all_spaces(app.handle());
             // The menu bar item, macOS only for now (step 11: Windows tray with its local clock);
             // without it, everything stays reachable from the orb.
             #[cfg(target_os = "macos")]

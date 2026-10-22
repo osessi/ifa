@@ -931,6 +931,54 @@ pub fn orb_crown(
     Ok(layout)
 }
 
+/// The windows that make up Ifa's presence: they follow the owner to every Space, full-screen
+/// apps included, instead of staying on the desktop where they were created.
+pub const EVERYWHERE_LABELS: [&str; 5] = [
+    ORB_LABEL,
+    crate::agent::BUBBLE_LABEL,
+    crate::agent::ASK_LABEL,
+    ALERTS_LABEL,
+    PANEL_LABEL,
+];
+
+/// Puts each of [`EVERYWHERE_LABELS`] on all Spaces and over full-screen apps.
+pub fn follow_all_spaces(app: &AppHandle) {
+    for label in EVERYWHERE_LABELS {
+        if let Some(window) = app.get_webview_window(label) {
+            join_all_spaces(&window);
+        }
+    }
+}
+
+#[cfg(target_os = "macos")]
+fn join_all_spaces(window: &WebviewWindow) {
+    use objc2_app_kit::{NSWindow, NSWindowCollectionBehavior};
+    let target = window.clone();
+    let _ = window.run_on_main_thread(move || {
+        let Ok(ptr) = target.ns_window() else {
+            return;
+        };
+        // SAFETY: Tauri's live NSWindow, used on the main thread.
+        let ns: &NSWindow = unsafe { &*ptr.cast::<NSWindow>() };
+        let mut behavior = ns.collectionBehavior();
+        behavior.remove(
+            NSWindowCollectionBehavior::MoveToActiveSpace
+                | NSWindowCollectionBehavior::FullScreenPrimary,
+        );
+        behavior.insert(
+            NSWindowCollectionBehavior::CanJoinAllSpaces
+                | NSWindowCollectionBehavior::FullScreenAuxiliary
+                | NSWindowCollectionBehavior::Stationary,
+        );
+        ns.setCollectionBehavior(behavior);
+    });
+}
+
+#[cfg(not(target_os = "macos"))]
+fn join_all_spaces(window: &WebviewWindow) {
+    let _ = window.set_visible_on_all_workspaces(true);
+}
+
 /// Resizes `window` to a `side` × `side` square around its current centre, in one step.
 #[cfg(target_os = "macos")]
 fn set_centred_size(window: &WebviewWindow, side: f64) -> Result<(), String> {
