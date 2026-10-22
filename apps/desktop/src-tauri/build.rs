@@ -96,6 +96,7 @@ const COMMANDS: &[&str] = &[
     "orb_position",
     "orb_watch",
     "orb_crown",
+    "orb_hit",
     "orb_listen",
     "orb_state_report",
     "app_relaunch",

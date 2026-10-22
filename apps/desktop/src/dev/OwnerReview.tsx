@@ -3,7 +3,7 @@ import type { DndState } from '@ifa/protocol';
 import fr from '../i18n/fr.json';
 import { DndControl } from '../daily/Panel';
 import { Crown } from '../orb/Crown';
-import { createCrown } from '../orb/crownLogic';
+import { CROSS_LAYOUT, createCrown } from '../orb/crownLogic';
 import { Orb } from '../orb/Orb';
 import { StatePreview } from '../orb/StatePreview';
 import type { EyeStyle, RestPref } from '../orb/look';
@@ -108,7 +108,7 @@ function CrownDemo({ eyes, rest }: { eyes: EyeStyle; rest: RestPref }) {
           >
             <Orb state="sleeping" label={fr.orb.label.sleeping} eyes={eyes} rest={rest} dnd badge={2} />
           </div>
-          {open && <Crown id="gallery-crown" onAction={() => crown.current!.fold()} badge={2} />}
+          {open && <Crown id="gallery-crown" layout={CROSS_LAYOUT} onAction={() => crown.current!.fold()} badge={2} />}
         </div>
       </div>
     </div>

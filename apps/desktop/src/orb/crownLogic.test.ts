@@ -1,5 +1,5 @@
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
-import { CROWN_KEEP_PX, DWELL_MS, FOLD_MS, ORB_HIT_PX, ORB_RADIUS_PX, createCrown } from './crownLogic';
+import { CROSS_LAYOUT, CROWN_KEEP_PX, DRAG_STUCK_MS, DWELL_MS, FOLD_MS, ORB_HIT_PX, ORB_RADIUS_PX, createCrown, onShape } from './crownLogic';
 
 let changes: boolean[];
 const make = () => createCrown((open) => changes.push(open));
@@ -61,7 +61,7 @@ describe('orb crown', () => {
     c.move(0, 0);
     vi.advanceTimersByTime(DWELL_MS);
     // Across the corridor to a button, slowly: still open.
-    for (const d of [80, 100, 120, CROWN_KEEP_PX]) {
+    for (const d of [80, 100, 120, 150, CROWN_KEEP_PX]) {
       c.move(d, 0);
       vi.advanceTimersByTime(FOLD_MS * 2);
     }
@@ -103,4 +103,31 @@ describe('orb crown', () => {
     c.fold();
     expect(c.open).toBe(false);
   });
+
+  it('a_lost_release_after_a_drag_never_blocks_the_crown', () => {
+    const c = make();
+    c.press();
+    // The pointer moves with no button down: the drag is over.
+    c.move(0, 0, 0);
+    vi.advanceTimersByTime(DWELL_MS);
+    expect(c.open).toBe(true);
+    c.fold();
+    c.press();
+    vi.advanceTimersByTime(DRAG_STUCK_MS);
+    c.move(0, 0);
+    vi.advanceTimersByTime(DWELL_MS);
+    expect(c.open).toBe(true);
+  });
+
+  it('live_shape_is_the_orb_and_the_buttons_only', () => {
+    expect(onShape(0, 0, null)).toBe(true);
+    // The folded window's corners and the open crown's corridor let clicks through.
+    expect(onShape(70, 70, null)).toBe(false);
+    expect(onShape(0, -100, null)).toBe(false);
+    expect(onShape(0, -100, CROSS_LAYOUT)).toBe(true);
+    expect(onShape(0, -130, CROSS_LAYOUT)).toBe(true);
+    expect(onShape(100, 30, CROSS_LAYOUT)).toBe(true);
+    expect(onShape(75, -75, CROSS_LAYOUT)).toBe(false);
+  });
 });
+

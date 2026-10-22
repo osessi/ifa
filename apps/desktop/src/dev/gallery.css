@@ -85,13 +85,13 @@
 .crown-demo-desk {
   display: grid;
   place-items: center;
-  width: 320px;
-  height: 320px;
+  width: 380px;
+  height: 380px;
   border-radius: var(--radius-l);
   background: var(--surface-2);
 }
 
-/* The window's own size: 160 px folded, 280 px with the crown (outlined to see what it covers). */
+/* The window's own size: 160 px folded, 340 px with the crown (outlined to see what it covers). */
 .crown-demo-window {
   width: 160px;
   height: 160px;
@@ -99,8 +99,8 @@
 }
 
 .crown-demo-window[data-open='true'] {
-  width: 280px;
-  height: 280px;
+  width: 340px;
+  height: 340px;
 }
 
 .owner-sources {

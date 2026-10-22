@@ -10,10 +10,49 @@
 export const ORB_RADIUS_PX = 80 / 1.2;
 /** A few millimetres around the sphere still count as on the orb. */
 export const ORB_HIT_PX = ORB_RADIUS_PX + 7;
-/** Buttons centre distance from the orb's centre. */
-export const CROWN_RING_PX = 100;
-/** Inside this distance an open crown stays: orb, buttons (44 px), labels and the corridor between. */
-export const CROWN_KEEP_PX = CROWN_RING_PX + 40;
+/** Inside this distance an open crown stays: orb, buttons, labels and the corridor between (half
+ * the open window, `CROWN_INSET` in `window.rs`). */
+export const CROWN_KEEP_PX = 170;
+/** A button's radius and hit slack, and its label box (`window.rs`, `index.css`). */
+export const CROWN_BUTTON_R = 22;
+const CROWN_HIT_SLACK = 4;
+const LABEL_W = 96;
+const LABEL_H = 16;
+const LABEL_GAP = 3;
+/** A press-and-drag whose release never arrives no longer blocks the crown after this. */
+export const DRAG_STUCK_MS = 10_000;
+
+/** One button, from the orb's centre (y down), as the core lays them out (`orb_crown`). */
+export interface CrownItem {
+  x: number;
+  y: number;
+  labelAbove: boolean;
+}
+/** Talk, today, settings, memory. */
+export type CrownLayout = readonly [CrownItem, CrownItem, CrownItem, CrownItem];
+
+const item = (deg: number, r: number): CrownItem => {
+  const a = (deg * Math.PI) / 180;
+  const y = r * Math.sin(a);
+  return { x: r * Math.cos(a), y, labelAbove: y < -30 };
+};
+/** The cross, with room all round (the core turns it away from screen edges). */
+export const CROSS_LAYOUT: CrownLayout = [item(-90, 100), item(0, 100), item(90, 100), item(180, 100)];
+
+/**
+ * The pointer at (dx, dy) is on the orb or, with the crown open, on a button or its label: there
+ * the orb window takes clicks; elsewhere they go to the apps behind (`on_orb_shape` in `window.rs`).
+ */
+export function onShape(dx: number, dy: number, crown: CrownLayout | null): boolean {
+  if (Math.hypot(dx, dy) <= ORB_HIT_PX) return true;
+  return (crown ?? []).some((it) => {
+    if (Math.hypot(dx - it.x, dy - it.y) <= CROWN_BUTTON_R + CROWN_HIT_SLACK) return true;
+    const half = Math.max(LABEL_W / 2, CROWN_BUTTON_R);
+    const label = LABEL_GAP + LABEL_H;
+    const [top, bottom] = it.labelAbove ? [it.y - CROWN_BUTTON_R - label, it.y + CROWN_BUTTON_R] : [it.y - CROWN_BUTTON_R, it.y + CROWN_BUTTON_R + label];
+    return dx >= it.x - half && dx <= it.x + half && dy >= top && dy <= bottom;
+  });
+}
 /** Pointer rest on the orb before the crown opens. */
 export const DWELL_MS = 200;
 /** Grace after the pointer leaves an open crown. */
@@ -21,8 +60,10 @@ export const FOLD_MS = 300;
 
 export interface Crown {
   readonly open: boolean;
-  /** Pointer at (dx, dy) CSS px from the orb's centre. */
-  move(dx: number, dy: number): void;
+  /** Opened by a click or a key: only a click, Escape, an action or a press elsewhere folds it. */
+  readonly pinned: boolean;
+  /** Pointer at (dx, dy) CSS px from the orb's centre; `buttons`: the pressed mouse buttons. */
+  move(dx: number, dy: number, buttons?: number): void;
   /** The pointer left the orb window. */
   leave(): void;
   /** Left button pressed on the orb: a drag may start. */
@@ -31,7 +72,7 @@ export interface Crown {
   release(moved: boolean): void;
   /** Enter or Space on the focused orb: like a click. */
   activate(): void;
-  /** Escape, an action chosen, the window lost focus. */
+  /** Escape, an action chosen, the window lost focus (also ends a drag that never ended). */
   fold(): void;
   dispose(): void;
 }
@@ -42,11 +83,17 @@ export function createCrown(onChange: (open: boolean) => void): Crown {
   let dragging = false;
   let dwell: ReturnType<typeof setTimeout> | undefined;
   let leaving: ReturnType<typeof setTimeout> | undefined;
+  let stuck: ReturnType<typeof setTimeout> | undefined;
 
   const clear = () => {
     clearTimeout(dwell);
     clearTimeout(leaving);
     dwell = leaving = undefined;
+  };
+  const endDrag = () => {
+    dragging = false;
+    clearTimeout(stuck);
+    stuck = undefined;
   };
   const set = (next: boolean, pin = false) => {
     clear();
@@ -61,7 +108,12 @@ export function createCrown(onChange: (open: boolean) => void): Crown {
     get open() {
       return open;
     },
-    move(dx, dy) {
+    get pinned() {
+      return pinned;
+    },
+    move(dx, dy, buttons) {
+      // No button down any more: the release was lost (macOS may swallow it after a window drag).
+      if (dragging && buttons === 0) endDrag();
       if (dragging) return;
       const d = Math.hypot(dx, dy);
       if (!open) {
@@ -86,14 +138,22 @@ export function createCrown(onChange: (open: boolean) => void): Crown {
       dragging = true;
       clearTimeout(dwell);
       dwell = undefined;
+      clearTimeout(stuck);
+      stuck = setTimeout(endDrag, DRAG_STUCK_MS);
     },
     release(moved) {
-      dragging = false;
+      endDrag();
       if (moved) set(false);
       else toggle();
     },
     activate: toggle,
-    fold: () => set(false),
-    dispose: clear,
+    fold: () => {
+      endDrag();
+      set(false);
+    },
+    dispose: () => {
+      clear();
+      endDrag();
+    },
   };
 }

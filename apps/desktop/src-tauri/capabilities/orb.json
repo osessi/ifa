@@ -25,6 +25,7 @@
     "allow-graph-open",
     "allow-orb-crown",
     "allow-orb-listen",
-    "allow-orb-state-report"
+    "allow-orb-state-report",
+    "allow-orb-hit"
   ]
 }

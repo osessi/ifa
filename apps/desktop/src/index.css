@@ -466,7 +466,7 @@ textarea {
   align-items: center;
   gap: 3px;
   width: 44px;
-  transform: translate(calc(var(--dx) * var(--ring)), calc(var(--dy) * var(--ring)));
+  transform: translate(var(--x), var(--y));
   animation: crown-out var(--dur-slow) var(--ease-emphasized) both;
   animation-delay: calc(var(--i) * 30ms);
 }
@@ -480,7 +480,7 @@ textarea {
 @keyframes crown-out {
   from {
     opacity: 0;
-    transform: translate(calc(var(--dx) * var(--ring) * 0.35), calc(var(--dy) * var(--ring) * 0.35)) scale(0.4);
+    transform: translate(calc(var(--x) * 0.35), calc(var(--y) * 0.35)) scale(0.4);
   }
 }
 

@@ -162,10 +162,58 @@ fn orb_listen(app: tauri::AppHandle, window: tauri::Window) -> Result<(), String
 /// « Redémarrer Ifa »: macOS applies a Screen Recording grant only to a new process. The exit
 /// path still stops the voice and the brain; the setup resumes at its saved step.
 #[tauri::command]
-fn app_relaunch(app: tauri::AppHandle, window: tauri::Window) -> Result<(), String> {
+async fn app_relaunch(
+    app: tauri::AppHandle,
+    window: tauri::Window,
+    supervisor: State<'_, Supervisor>,
+    reopen: Option<String>,
+) -> Result<(), String> {
     check_settings_or_setup_window(window.label())?;
+    // From the settings, they open again at the same setting after the restart (once).
+    if window.label() == agent::SETTINGS_LABEL {
+        if let Some(anchor) = agent::settings_goto(None, reopen.as_deref()).anchor {
+            if let Err(e) = supervisor
+                .call(
+                    "settings.set",
+                    json!({ "key": REOPEN_KEY, "value": anchor }),
+                )
+                .await
+            {
+                log::warn!("settings place not kept for the restart: {e}");
+            }
+        }
+    }
     app.request_restart();
     Ok(())
+}
+
+/// One-shot settings anchor kept across « Redémarrer Ifa » (written by the core only).
+const REOPEN_KEY: &str = "ui.reopen";
+
+/// At the first ready state after a restart from the settings: they open where the owner was.
+async fn reopen_settings(app: tauri::AppHandle) {
+    let supervisor = app.state::<Supervisor>();
+    let Ok(r) = supervisor
+        .call("settings.get", json!({ "key": REOPEN_KEY }))
+        .await
+    else {
+        return;
+    };
+    let Some(anchor) = r.get("value").and_then(Value::as_str).map(str::to_string) else {
+        return;
+    };
+    let _ = supervisor
+        .call(
+            "settings.set",
+            json!({ "key": REOPEN_KEY, "value": Value::Null }),
+        )
+        .await;
+    let goto = agent::settings_goto(None, Some(&anchor));
+    if goto.anchor.is_some() {
+        if let Err(e) = agent::open_settings_at(&app, &goto) {
+            log::warn!("settings not reopened after the restart: {e}");
+        }
+    }
 }
 
 #[tauri::command]
@@ -270,7 +318,7 @@ const DENIED_APPS_KEY: &str = "legba.denied_apps";
 /// State the brain keeps in the settings table for itself (storage-pressure state, vector index
 /// model, storage history): never written by a window. A deny-list, as the settings window
 /// writes many keys.
-const BRAIN_INTERNAL_KEYS: [&str; 7] = [
+const BRAIN_INTERNAL_KEYS: [&str; 8] = [
     "memory.pressure_state",
     "memory.pressure_last",
     "memory.vacuum_failed_at",
@@ -279,6 +327,8 @@ const BRAIN_INTERNAL_KEYS: [&str; 7] = [
     // Do-not-disturb goes through `dnd_set` (the brain persists it); the recap re-run day is the brain's own.
     "notify.dnd_until",
     "recap.rerun_day",
+    // Written by the core before « Redémarrer Ifa » from the settings, read once after.
+    REOPEN_KEY,
 ];
 
 fn check_settings_key(key: &str) -> Result<(), String> {
@@ -1225,6 +1275,7 @@ pub fn run() {
                         turns.note_session();
                         tauri::async_runtime::spawn(sync_autostart(handle.clone()));
                         tauri::async_runtime::spawn(agent::sync_on_ready(handle.clone()));
+                        tauri::async_runtime::spawn(reopen_settings(handle.clone()));
                         tauri::async_runtime::spawn(voice_cmd::apply_voice_settings(
                             handle.clone(),
                         ));
@@ -1330,7 +1381,9 @@ pub fn run() {
             app.manage(window::OrbPlaced::default());
             app.manage(window::OrbCrown::default());
             app.manage(window::OrbHidden::default());
-            // The menu bar item; without it, everything stays reachable from the orb.
+            // The menu bar item, macOS only for now (step 11: Windows tray with its local clock);
+            // without it, everything stays reachable from the orb.
+            #[cfg(target_os = "macos")]
             if let Err(e) = tray::install(app.handle()) {
                 log::warn!("menu bar item not installed: {e}");
             }
@@ -1434,6 +1487,7 @@ pub fn run() {
             window::orb_position,
             window::orb_crown,
             cursor::orb_watch,
+            cursor::orb_hit,
             orb_listen,
             tray::orb_state_report,
             app_relaunch,
@@ -1511,8 +1565,14 @@ pub fn run() {
             }
             if let Some(supervisor) = app.try_state::<Supervisor>() {
                 tauri::async_runtime::block_on(async {
-                    let _ =
-                        tokio::time::timeout(Duration::from_secs(5), supervisor.shutdown()).await;
+                    // The single-instance socket is already gone: a launch now could meet a brain
+                    // still stopping. Rare (only a restart); logged when the stop runs out of time.
+                    if tokio::time::timeout(Duration::from_secs(5), supervisor.shutdown())
+                        .await
+                        .is_err()
+                    {
+                        log::warn!("brain not stopped within 5 s at exit");
+                    }
                 });
             }
         }
@@ -1852,6 +1912,7 @@ mod tests {
                         "memory_open",
                         "graph_open",
                         "orb_crown",
+                        "orb_hit",
                         "orb_listen",
                         "orb_state_report",
                     ],

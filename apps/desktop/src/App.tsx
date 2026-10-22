@@ -8,7 +8,7 @@ import type { BrainStatus, DndState, VoiceEvent } from '@ifa/protocol';
 import fr from './i18n/fr.json';
 import { Orb, createOrbInput } from './orb/Orb';
 import { Crown, type CrownAction } from './orb/Crown';
-import { createCrown } from './orb/crownLogic';
+import { CROSS_LAYOUT, createCrown, onShape, type CrownLayout } from './orb/crownLogic';
 import { dndActive } from './daily/dailyStore';
 import { fmt } from './i18n/format';
 import { DEFAULT_EYES, ORB_EYES_KEY, ORB_REST_KEY, eyesPref, isClick, lookToward, orbTier, restPref, type EyeStyle, type OrbTier, type RestPref } from './orb/look';
@@ -52,16 +52,30 @@ export function App() {
   const [badge, setBadge] = useState(0);
   const [dnd, setDnd] = useState<DndState | null>(null);
   const [dndOn, setDndOn] = useState(false);
-  const [crownOpen, setCrownOpen] = useState(false);
-  // The crown was opened from the keyboard: its first button takes the focus.
+  // The open crown's buttons, as the core laid them out (`null` while folded).
+  const [layout, setLayout] = useState<CrownLayout | null>(null);
+  const layoutRef = useRef<CrownLayout | null>(null);
+  layoutRef.current = layout;
+  // The crown was opened from the keyboard: its first button takes the focus, and the orb gets it back.
   const [crownByKey, setCrownByKey] = useState(false);
+  const orbButton = useRef<HTMLDivElement>(null);
   const crown = useRef<ReturnType<typeof createCrown> | null>(null);
   crown.current ??= createCrown((open) => {
-    setCrownOpen(open);
-    if (!open) setCrownByKey(false);
-    // The window grows around the orb's centre (the orb never moves), and shrinks back.
+    // The window grows around the orb's centre (the orb never moves), and shrinks back; opening
+    // answers where the buttons fit (turned away from a screen edge).
+    if (open) {
+      void invoke<CrownLayout | null>('orb_crown', { open })
+        .then((l) => crown.current!.open && setLayout(l ?? CROSS_LAYOUT))
+        .catch(() => crown.current!.open && setLayout(CROSS_LAYOUT));
+      return;
+    }
+    // Folded with the focus inside it: back to the orb, never lost to the page.
+    if (document.activeElement?.closest('.crown')) orbButton.current?.focus();
+    setLayout(null);
+    setCrownByKey(false);
     void invoke('orb_crown', { open }).catch(() => undefined);
   });
+  const crownOpen = layout !== null;
   const dragged = useRef(false);
   const moved = useRef(false);
   const input = useRef(createOrbInput()).current;
@@ -191,22 +205,51 @@ export function App() {
     void invoke('orb_state_report', { state: shownState }).catch(() => undefined);
   }, [shownState]);
 
-  // The crown follows the pointer over the orb window; Escape and a lost focus fold it.
+  // The crown follows the pointer over the orb window; Escape, a lost focus or a press off the orb
+  // and its buttons fold it. Off that live shape, clicks go through the window to the apps behind:
+  // the page says so once, the core lets them through and watches for the pointer's return.
   useEffect(() => {
     const c = crown.current!;
-    const onMove = (e: PointerEvent) => c.move(e.clientX - window.innerWidth / 2, e.clientY - window.innerHeight / 2);
+    const at = (e: PointerEvent): [number, number] => [e.clientX - window.innerWidth / 2, e.clientY - window.innerHeight / 2];
+    const onMove = (e: PointerEvent) => {
+      const [dx, dy] = at(e);
+      c.move(dx, dy, e.buttons);
+      if (e.buttons === 0 && !onShape(dx, dy, layoutRef.current)) void invoke('orb_hit', { inside: false }).catch(() => undefined);
+    };
+    const onDown = (e: PointerEvent) => {
+      const [dx, dy] = at(e);
+      if (!onShape(dx, dy, layoutRef.current)) c.fold();
+    };
     const onLeave = () => c.leave();
-    const onKey = (e: KeyboardEvent) => e.key === 'Escape' && c.fold();
-    const onBlur = () => c.fold();
+    const onKey = (e: KeyboardEvent) => {
+      if (e.key !== 'Escape' || !c.open) return;
+      c.fold();
+      orbButton.current?.focus();
+    };
+    const onFold = () => c.fold();
     window.addEventListener('pointermove', onMove);
+    window.addEventListener('pointerdown', onDown);
+    window.addEventListener('pointercancel', onFold);
     document.documentElement.addEventListener('pointerleave', onLeave);
     window.addEventListener('keydown', onKey);
-    window.addEventListener('blur', onBlur);
+    window.addEventListener('blur', onFold);
+    const win = getCurrentWebviewWindow();
+    // While clicks go through: where the pointer is (far: the crown folds; a press elsewhere folds it).
+    const offPointer = win.listen<{ dx: number; dy: number; down: boolean }>('orb-pointer', (e) => {
+      c.move(e.payload.dx, e.payload.dy);
+      if (e.payload.down) c.fold();
+    });
+    // A bubble, alerts or the panel are about to show beside the orb.
+    const offFold = win.listen('orb-fold', onFold);
     return () => {
       window.removeEventListener('pointermove', onMove);
+      window.removeEventListener('pointerdown', onDown);
+      window.removeEventListener('pointercancel', onFold);
       document.documentElement.removeEventListener('pointerleave', onLeave);
       window.removeEventListener('keydown', onKey);
-      window.removeEventListener('blur', onBlur);
+      window.removeEventListener('blur', onFold);
+      void offPointer.then((f) => f());
+      void offFold.then((f) => f());
       c.dispose();
     };
   }, []);
@@ -306,6 +349,8 @@ export function App() {
   );
   const onCrown = useCallback(
     (a: CrownAction) => {
+      // The focus goes back to the orb (a keyboard owner keeps their place).
+      orbButton.current?.focus();
       crown.current!.fold();
       if (a === 'talk') void invoke('orb_listen').catch(() => undefined);
       else if (a === 'today') void invoke('panel_toggle', { show: true }).catch(() => undefined);
@@ -346,6 +391,7 @@ export function App() {
   return (
     <div className="orb-host">
       <div
+        ref={orbButton}
         className="orb-host-orb"
         role="button"
         tabIndex={0}
@@ -376,7 +422,7 @@ export function App() {
           dnd={dndOn}
         />
       </div>
-      {crownOpen && <Crown id="orb-crown" onAction={onCrown} badge={badge} autoFocus={crownByKey} />}
+      {layout && <Crown id="orb-crown" layout={layout} onAction={onCrown} badge={badge} autoFocus={crownByKey} />}
     </div>
   );
 }
