@@ -1381,14 +1381,15 @@ impl ScreenApi {
                         .classify_full(meta.inner, &action)
                         .map_err(screen_error)?;
                     // Nor on the browser itself: typed navigation would bypass the host check.
-                    if active.grant.is_some()
-                        && crate::grants::browser_chrome_act(
+                    if active.grant.as_ref().is_some_and(|g| {
+                        crate::grants::browser_chrome_act(
+                            &g.keys,
                             &meta.app,
                             &action,
                             c.target.as_ref(),
-                            c.focused.as_ref(),
+                            active.session.focused_page_host(meta.inner).as_deref(),
                         )
-                    {
+                    }) {
                         return Ok(None);
                     }
                     let field = c.target.or(c.focused).map(|n| (n.role, n.frame));

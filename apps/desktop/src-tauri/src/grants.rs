@@ -141,25 +141,31 @@ pub(crate) fn key_matches(keys: &[String], app: &AppInfo, web_url: &WebUrl) -> b
     crate::credentials::page_host(web_url).is_some_and(|h| keys.contains(&h))
 }
 
-/// In a granted session, an act on a known browser itself rather than its page: the address
-/// bar or toolbar (a target or focus outside the web area, or unknown), and ⌘L, ⌘T, ⌘N (or an
-/// unreadable shortcut). The session then ends: the model never navigates off the grant's host.
+/// In a granted session, an act on the browser itself rather than its page: ⌘L, ⌘T, ⌘N (or an
+/// unreadable shortcut), a click or drag on an element outside the page (address bar, toolbar),
+/// and keys or typing whose focus is not on a page of the grant's hosts (`focus_host`, read live;
+/// `None`: outside any page or unknown). The session then ends: the model never navigates off
+/// the grant's host. It applies in a known browser, and in any app the grant matched by its page
+/// host (an unknown browser), never in an app the grant names by bundle id.
 pub(crate) fn browser_chrome_act(
+    keys: &[String],
     app: &AppInfo,
     action: &ScreenAction,
     target: Option<&ifa_screen::AxNode>,
-    focused: Option<&ifa_screen::AxNode>,
+    focus_host: Option<&str>,
 ) -> bool {
-    let browser = app.bundle_id.as_deref().is_some_and(|b| {
-        let b = b.to_lowercase();
+    let bundle = app.bundle_id.as_deref().map(str::to_lowercase);
+    let browser = bundle.as_deref().is_some_and(|b| {
         ifa_screen::KNOWN_BROWSER_BUNDLES
             .iter()
-            .any(|k| in_family(&b, k))
+            .any(|k| in_family(b, k))
     });
-    if !browser {
+    let by_host = !bundle.is_some_and(|b| keys.contains(&b));
+    if !(browser || by_host) {
         return false;
     }
-    let outside = |n: Option<&ifa_screen::AxNode>| n.is_none_or(|n| !n.in_web_area);
+    let off_page = |n: Option<&ifa_screen::AxNode>| n.is_none_or(|n| !n.in_web_area);
+    let focus_off = !focus_host.is_some_and(|h| keys.iter().any(|k| k == h));
     match action {
         ScreenAction::Key { keys } => {
             let navigates = ifa_screen::parse_shortcut(keys).map_or(true, |s| {
@@ -167,10 +173,14 @@ pub(crate) fn browser_chrome_act(
                     && matches!(s.key, ifa_screen::KeyName::Char(c)
                         if matches!(c.to_ascii_lowercase(), 'l' | 't' | 'n'))
             });
-            navigates || outside(focused)
+            navigates || focus_off
         }
-        ScreenAction::Type { .. } => outside(target.or(focused)),
-        ScreenAction::Click { .. } | ScreenAction::Drag { .. } => outside(target),
+        // Typing into an element clicks it first.
+        ScreenAction::Type {
+            target: Some(_), ..
+        } => off_page(target),
+        ScreenAction::Type { .. } => focus_off,
+        ScreenAction::Click { .. } | ScreenAction::Drag { .. } => off_page(target),
         _ => false,
     }
 }

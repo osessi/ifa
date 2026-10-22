@@ -999,32 +999,63 @@ fn browser_chrome_acts_are_told_apart_from_page_acts() {
             "enabled": true, "focused": true, "pressable": true, "depth": 1, "inWebArea": web }))
         .unwrap()
     };
-    let (page, chrome) = (node(true), node(false));
+    let (page_node, chrome_node) = (node(true), node(false));
+    // Where the keyboard focus is: the grant's page, another page, outside any page.
+    let (page, elsewhere, chrome) = (Some("mail.exemple.test"), Some("autre.exemple.test"), None);
     let key = |k: &str| ScreenAction::Key { keys: k.into() };
     let typing = ScreenAction::Type {
         text: "https://autre.exemple.test/".into(),
         target: None,
     };
-    let chrome_act =
-        |a: &ScreenAction, t: Option<&ifa_screen::AxNode>, f: Option<&ifa_screen::AxNode>| {
-            browser_chrome_act(&safari, a, t, f)
-        };
-    // The address bar, a new tab or window, an unknown focus: the browser itself.
+    let click = ScreenAction::Click {
+        target: ifa_screen::Target::Element { id: 1 },
+        button: ifa_screen::MouseButton::Left,
+        count: 1,
+    };
+    let host = vec!["mail.exemple.test".to_string()];
+    let chrome_act = |a: &ScreenAction, t: Option<&ifa_screen::AxNode>, f: Option<&str>| {
+        browser_chrome_act(&host, &safari, a, t, f)
+    };
+    // The address bar, a new tab or window, a focus off the grant's page: the browser itself.
     for k in ["cmd+l", "cmd+t", "cmd+n", "cmd+shift+n"] {
-        assert!(chrome_act(&key(k), None, Some(&page)), "{k}");
+        assert!(chrome_act(&key(k), None, page), "{k}");
     }
-    assert!(chrome_act(&key("enter"), None, Some(&chrome)));
-    assert!(chrome_act(&typing, None, Some(&chrome)));
-    assert!(chrome_act(&typing, None, None));
-    // In the page: Enter in the message box, typing in it.
-    assert!(!chrome_act(&key("enter"), None, Some(&page)));
-    assert!(!chrome_act(&typing, None, Some(&page)));
-    // Not a browser: no address bar to reach.
+    for focus in [chrome, elsewhere] {
+        assert!(chrome_act(&key("enter"), None, focus), "{focus:?}");
+        assert!(chrome_act(&typing, None, focus), "{focus:?}");
+    }
+    assert!(chrome_act(&click, Some(&chrome_node), page));
+    assert!(chrome_act(&click, None, page));
+    // In the page: Enter in the message box, typing in it, a click on it.
+    assert!(!chrome_act(&key("enter"), None, page));
+    assert!(!chrome_act(&typing, None, page));
+    assert!(!chrome_act(&click, Some(&page_node), page));
+    // An app the grant names by bundle id: no address bar to reach.
     let editor = AppInfo {
         bundle_id: Some(APP_KEY.into()),
         ..safari.clone()
     };
-    assert!(!browser_chrome_act(&editor, &key("cmd+l"), None, None));
+    assert!(!browser_chrome_act(
+        &[APP_KEY.to_string()],
+        &editor,
+        &key("cmd+l"),
+        None,
+        None
+    ));
+    // Matched by its page host, whatever the app (an unknown browser): the browser rule.
+    let other = AppInfo {
+        bundle_id: Some("com.example.newbrowser".into()),
+        ..safari.clone()
+    };
+    assert!(browser_chrome_act(&host, &other, &key("cmd+l"), None, page));
+    assert!(browser_chrome_act(&host, &other, &typing, None, chrome));
+    assert!(!browser_chrome_act(
+        &host,
+        &other,
+        &key("enter"),
+        None,
+        page
+    ));
 }
 
 #[tokio::test]
@@ -1060,4 +1091,53 @@ async fn granted_session_never_types_in_the_address_bar() {
         .unwrap_err();
     assert_eq!(err.data.unwrap()["reason"], "outside_grant_app");
     assert!(!h.api.screen().is_live(&session));
+}
+
+#[tokio::test]
+async fn granted_host_session_in_unknown_browser_never_reaches_its_chrome() {
+    for action in [
+        json!({ "kind": "key", "keys": "cmd+l" }),
+        json!({ "kind": "type", "text": "https://autre.exemple.test/" }),
+    ] {
+        let h = harness();
+        h.screen.add_chat("Maman");
+        create(
+            &h,
+            create_params("a1", &["mail.exemple.test"], "Maman", "Bonjour"),
+            Some(true),
+        )
+        .await
+        .unwrap();
+        // A browser the core does not know, on the granted host; focus outside any page.
+        let editor = ifa_screen::fakes::FakeScreen::editor();
+        h.screen.windows.set_frontmost(Some(AppInfo {
+            bundle_id: Some("com.example.newbrowser".into()),
+            name: "Nouveau".into(),
+            ..editor
+        }));
+        h.screen
+            .windows
+            .set_url(WebUrl::Url("https://mail.exemple.test/".into()));
+        let (session, standing) = start_run(&h, "a1", "r1").await;
+        assert!(standing);
+        // The keyboard focus in the browser's own address field, outside the page.
+        let address = h.screen.ax.add(
+            Some(h.screen.refs.window),
+            ifa_screen::AxAttrs {
+                role: "AXTextField".into(),
+                description: Some("Adresse".into()),
+                frame: Some(ifa_screen::Rect::new(110.0, 20.0, 400.0, 24.0)),
+                enabled: true,
+                ..ifa_screen::AxAttrs::default()
+            },
+        );
+        h.screen.ax.set_focused(Some(address));
+        let obs = h.observe(&session).await;
+        let err = h
+            .call("screen.act", act_params(&session, &obs, &action))
+            .await
+            .unwrap_err();
+        assert_eq!(err.data.unwrap()["reason"], "outside_grant_app", "{action}");
+        assert!(!h.api.screen().is_live(&session));
+    }
 }

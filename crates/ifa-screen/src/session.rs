@@ -1118,6 +1118,18 @@ impl ScreenSession {
     }
 
     /// The focused text field of the snapshot's app, its attributes and live value.
+    /// Host of the `https` page that holds the keyboard focus in the snapshot's app (see
+    /// `web_area_host`); `None` when the focus is outside any page (the browser's own address
+    /// bar or toolbar) or unknown.
+    pub fn focused_page_host(&self, snapshot_id: u64) -> Option<String> {
+        let snap = self.snapshot(snapshot_id).ok()?;
+        let r = self.b.ax.focused_element().ok()??;
+        if !matches!(self.b.ax.pid_of(r), Ok(Some(pid)) if pid == snap.app.pid) {
+            return None;
+        }
+        self.web_area_host(r)
+    }
+
     fn focused_field(&self, snapshot_id: u64) -> Option<(AxRef, AxAttrs, Zeroizing<String>)> {
         let snap = self.snapshot(snapshot_id).ok()?;
         if self.protected.iter().any(|p| p.pid == snap.app.pid) {

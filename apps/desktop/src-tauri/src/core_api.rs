@@ -469,6 +469,10 @@ impl CoreApi {
     /// Lock, sleep, wake and unlock, for the listen gate.
     pub fn note_power(&self, event: PowerEvent) {
         self.listen_gate().power(event, Instant::now());
+        // Synthetic input must never reach the login window: lock and sleep end the session.
+        if matches!(event, PowerEvent::Lock | PowerEvent::Sleep) {
+            self.screen.end_current();
+        }
     }
 
     /// The owner asked something (verified voice command, push-to-talk or a typed request):
@@ -3908,6 +3912,26 @@ pub(crate) mod tests {
             .request("screen.session.start", json!({ "turnId": "t1" }))
             .await;
         assert_eq!(reason(e.unwrap_err()).as_deref(), Some("locked"));
+    }
+
+    #[tokio::test]
+    async fn lock_or_sleep_ends_the_running_screen_session() {
+        for event in [PowerEvent::Lock, PowerEvent::Sleep] {
+            let h = crate::screen_api::tests::harness();
+            h.api.notify(
+                "agent.event",
+                json!({ "turnId": "t1", "kind": "state", "state": "routing" }),
+            );
+            let r = h
+                .api
+                .request("screen.session.start", json!({ "turnId": "t1" }))
+                .await
+                .unwrap();
+            let session = r["sessionId"].as_str().unwrap().to_string();
+            assert!(h.api.screen().is_live(&session));
+            h.api.note_power(event);
+            assert!(!h.api.screen().is_live(&session), "{event:?}");
+        }
     }
 
     #[tokio::test]
