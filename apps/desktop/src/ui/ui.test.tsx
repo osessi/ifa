@@ -92,6 +92,27 @@ describe('ConfirmDialog', () => {
     expect(screen.queryByRole('alertdialog')).toBeNull();
   });
 
+  it('confirm_dialog_ignores_a_key_held_before_it_opened', () => {
+    const onConfirm = vi.fn();
+    render(<Harness onConfirm={onConfirm} onCancel={() => undefined} />);
+    const del = screen.getByRole('button', { name: 'Supprimer définitivement' });
+    del.focus();
+    // Space held since before the dialog: its auto-repeat and its release are swallowed.
+    expect(fireEvent.keyDown(del, { key: ' ', repeat: true })).toBe(false);
+    expect(fireEvent.keyUp(del, { key: ' ' })).toBe(false);
+    // Escape held the same way does not cancel either (its repeat never reaches the dialog).
+    expect(fireEvent.keyDown(del, { key: 'Escape', repeat: true })).toBe(false);
+    // A fresh press goes through: Space on the focused button keeps its default.
+    expect(fireEvent.keyDown(del, { key: ' ' })).toBe(true);
+    expect(fireEvent.keyDown(del, { key: ' ', repeat: true })).toBe(true);
+    expect(fireEvent.keyUp(del, { key: ' ' })).toBe(true);
+    // Enter, even fresh, never confirms.
+    expect(fireEvent.keyDown(del, { key: 'Enter' })).toBe(false);
+    expect(onConfirm).not.toHaveBeenCalled();
+    fireEvent.click(del);
+    expect(onConfirm).toHaveBeenCalledTimes(1);
+  });
+
   it('confirms only on its own button', () => {
     const onConfirm = vi.fn();
     render(<Harness onConfirm={onConfirm} onCancel={() => undefined} />);

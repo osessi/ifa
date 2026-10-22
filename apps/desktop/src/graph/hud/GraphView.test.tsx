@@ -4,9 +4,18 @@ import { act, cleanup, fireEvent, render, screen, waitFor } from '@testing-libra
 import { afterEach, describe, expect, it, vi } from 'vitest';
 import type { GraphCanvasProps } from '../scene/GraphCanvas';
 import type { GraphStore } from '../store';
+import { THEME } from '../theme';
 import { GraphView } from './GraphView';
 
 afterEach(cleanup);
+
+// jsdom has no modal dialogs yet: the smallest stand-in for what ConfirmDialog uses.
+HTMLDialogElement.prototype.showModal ??= function (this: HTMLDialogElement) {
+  this.open = true;
+};
+HTMLDialogElement.prototype.close ??= function (this: HTMLDialogElement) {
+  this.open = false;
+};
 
 const base = { importance: 0.5, pinned: false, localOnly: false };
 const NOW = Date.now();
@@ -223,5 +232,50 @@ describe('GraphView', () => {
       vi.unstubAllGlobals();
       Reflect.deleteProperty(document, 'hidden');
     }
+  });
+
+  it('graph_ignores_theme', async () => {
+    // Light theme, more contrast and another accent on the root: the graph stays dark and gold.
+    const root = document.documentElement;
+    Object.assign(root.dataset, { theme: 'light', contrast: 'more', accent: 'brass' });
+    try {
+      const core = fakeCore([call]);
+      const { container } = render(<GraphView invoke={core.invoke} listen={core.listen} Scene={FakeScene} />);
+      await waitFor(() => expect(scene().dataset.nodes).toBe('1'));
+      const view = container.querySelector<HTMLElement>('.graph-view')!;
+      // Inline custom properties win over every `:root[data-…]` rule of tokens.css.
+      expect(view.style.getPropertyValue('--bg')).toBe(THEME.background);
+      expect(view.style.getPropertyValue('--surface')).not.toBe('');
+      expect(view.style.getPropertyValue('--accent')).toBe(THEME.colors.day);
+      expect(view.style.getPropertyValue('--text')).toMatch(/^rgba\(236, 233, 244/);
+    } finally {
+      for (const k of ['theme', 'contrast', 'accent']) delete root.dataset[k];
+    }
+  });
+
+  it('inspector_delete_asks_in_the_house_dialog', async () => {
+    const forget = vi.fn(() => ({ deleted: 1 }));
+    const core = fakeCore([awa, call], { ...inspectorReads, memory_forget: forget });
+    render(<GraphView invoke={core.invoke} listen={core.listen} Scene={FakeScene} />);
+    await waitFor(() => expect(scene().dataset.nodes).toBe('2'));
+    core.fire('graph-focus', { id: 'episode:call' });
+    await screen.findByText('Awa rappelle demain pour le devis.');
+    const ages = scene().dataset.age;
+    fireEvent.click(screen.getByRole('button', { name: 'Supprimer…' }));
+    const dialog = await screen.findByRole('alertdialog', { name: 'Supprimer définitivement ?' });
+    expect(document.activeElement).toBe(screen.getByRole('button', { name: 'Annuler' }));
+    // The graph's shortcuts sleep while the dialog is open; Enter never confirms.
+    fireEvent.keyDown(window, { key: 'ArrowRight' });
+    expect(scene().dataset.age).toBe(ages);
+    const del = screen.getByRole('button', { name: 'Supprimer définitivement' });
+    expect(fireEvent.keyDown(del, { key: 'Enter' })).toBe(false);
+    // Escape (the dialog's cancel event) closes it without deleting.
+    fireEvent(dialog, new Event('cancel', { cancelable: true }));
+    await waitFor(() => expect(screen.queryByRole('alertdialog')).toBeNull());
+    expect(forget).not.toHaveBeenCalled();
+    // A deliberate click deletes.
+    fireEvent.click(screen.getByRole('button', { name: 'Supprimer…' }));
+    fireEvent.click(await screen.findByRole('button', { name: 'Supprimer définitivement' }));
+    await waitFor(() => expect(forget).toHaveBeenCalledTimes(1));
   });
 });

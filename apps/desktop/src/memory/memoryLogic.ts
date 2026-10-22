@@ -177,16 +177,6 @@ export function periodDay(day: string): string {
   return new Intl.DateTimeFormat('fr-FR', { timeZone: 'UTC', day: 'numeric', month: 'long' }).format(ms);
 }
 
-/**
- * A key in the delete confirmation: Escape cancels; Enter never confirms (`block` on « Supprimer »). Space on a
- * focused « Supprimer » does confirm, so keyboard-only owners can still delete; focus starts on « Annuler ».
- */
-export function confirmDialogKey(key: string, onDelete: boolean): 'cancel' | 'block' | null {
-  if (key === 'Escape') return 'cancel';
-  if (key === 'Enter' && onDelete) return 'block';
-  return null;
-}
-
 /** Window-side mirror of the core's idle relock: `touch` after each successful memory command. */
 export function createRelockTimer(ms: number, onLock: () => void): { touch: () => void; stop: () => void } {
   let id: ReturnType<typeof setTimeout> | undefined;

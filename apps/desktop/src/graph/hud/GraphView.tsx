@@ -2,7 +2,7 @@ import '../graph.css';
 import type { ForgetTarget, MemoryItemKind } from '@ifa/protocol';
 import { invoke as tauriInvoke } from '@tauri-apps/api/core';
 import { getCurrentWebviewWindow } from '@tauri-apps/api/webviewWindow';
-import { Suspense, lazy, useCallback, useEffect, useMemo, useRef, useState, type ComponentType } from 'react';
+import { Suspense, lazy, useCallback, useEffect, useMemo, useRef, useState, type ComponentType, type CSSProperties } from 'react';
 import fr from '../../i18n/fr.json';
 import { BenchOverlay } from '../bench/BenchOverlay';
 import type { BenchStats } from '../bench/bench';
@@ -14,7 +14,7 @@ import type { GraphCanvasProps } from '../scene/GraphCanvas';
 import { GraphSource, type GraphChange, type GraphFocus } from '../source';
 import { dayKeyOf } from '../spiral';
 import { GraphStore, TIER_BUDGET } from '../store';
-import { typeSize } from '../theme';
+import { HUD_VARS, typeSize } from '../theme';
 import { Breadcrumb } from './Breadcrumb';
 import { EmptyState } from './EmptyState';
 import { layoutHud, place, type Rect } from './hudLayout';
@@ -231,7 +231,7 @@ export function GraphView({
     const touch = () => source.current?.keepalive();
     const onKey = (e: KeyboardEvent) => {
       touch();
-      if (lockedRef.current || document.querySelector('.mem-overlay')) return;
+      if (lockedRef.current || document.querySelector('dialog[open]')) return;
       const a = keyToAction(e, navRef.current);
       if (!a) return;
       e.preventDefault();
@@ -308,7 +308,7 @@ export function GraphView({
   const layout = layoutHud(win, keepout);
 
   return (
-    <div className="graph-view">
+    <div className="graph-view" style={HUD_VARS as CSSProperties}>
       <div className="graph-drag" data-tauri-drag-region="" />
       <div className="graph-stage-wrap" ref={stage} tabIndex={0} data-graph-stage="" aria-label={t.stage}>
         <Suspense fallback={null}>

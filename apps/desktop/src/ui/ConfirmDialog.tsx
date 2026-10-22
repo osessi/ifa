@@ -15,7 +15,8 @@ interface Props {
 /**
  * Modal confirmation of a destructive action (native `<dialog>`, the window behind is inert).
  * « Annuler » has the focus, Escape cancels, the destructive button is never the default and
- * ignores Enter.
+ * ignores Enter, and a key already held when the dialog opened (its auto-repeat, then its
+ * release) does nothing: it confirms only on its own click, or Space once focus moved to it.
  */
 export function ConfirmDialog({ title, body, confirmLabel, onConfirm, onCancel }: Props) {
   const dialog = useRef<HTMLDialogElement>(null);
@@ -29,6 +30,29 @@ export function ConfirmDialog({ title, body, confirmLabel, onConfirm, onCancel }
     if (d && !d.open) d.showModal();
     cancel.current?.focus();
     return () => d?.close();
+  }, []);
+
+  useEffect(() => {
+    // Keys pressed since the dialog opened; any other key was held from before.
+    const fresh = new Set<string>();
+    const swallow = (e: KeyboardEvent) => {
+      e.preventDefault();
+      e.stopPropagation();
+    };
+    const onDown = (e: KeyboardEvent) => {
+      if (e.repeat && !fresh.has(e.key)) return swallow(e);
+      fresh.add(e.key);
+    };
+    const onUp = (e: KeyboardEvent) => {
+      if (!fresh.has(e.key)) swallow(e);
+    };
+    // Capturing on the window: the dialog's buttons never see a held key.
+    window.addEventListener('keydown', onDown, true);
+    window.addEventListener('keyup', onUp, true);
+    return () => {
+      window.removeEventListener('keydown', onDown, true);
+      window.removeEventListener('keyup', onUp, true);
+    };
   }, []);
 
   const confirm = () => {
