@@ -915,6 +915,23 @@ impl CoreApi {
         Ok(delete)
     }
 
+    /// A removed module (the brain already stopped it and deleted its folder and row): signed out
+    /// at its server when it has an OAuth client (revocation is best effort), then unregistered,
+    /// which deletes every secret and token of it. Returns the vault entries to announce.
+    pub async fn module_remove(&self, slug: &str) -> Result<Vec<String>, String> {
+        let mut entries = Vec::new();
+        if self.module_entry(slug).is_some_and(|m| m.oauth.is_some()) {
+            match self.oauth_sign_out(slug).await {
+                Ok(e) => entries.extend(e),
+                Err(e) => log::warn!("module {slug}: sign-out before removal failed: {e}"),
+            }
+        }
+        entries.extend(self.module_unregister(slug).await?);
+        entries.sort();
+        entries.dedup();
+        Ok(entries)
+    }
+
     /// Fichier du point d'accès DashScope, chargé tout de suite. Illisible ou non officiel :
     /// la clé DashScope n'est plus servie.
     pub fn with_dashscope_file(mut self, path: PathBuf) -> Self {

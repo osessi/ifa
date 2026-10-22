@@ -400,12 +400,8 @@ async fn metadata_on_foreign_origin_refused() {
     let server = Url::parse(SERVER).unwrap();
     type Change = Box<dyn Fn(&mut State)>;
     let cases: Vec<Change> = vec![
-        Box::new(|s| s.metadata["token_endpoint"] = json!("https://evil.example/token")),
-        Box::new(|s| {
-            s.metadata["authorization_endpoint"] = json!("https://evil.example/authorize")
-        }),
-        Box::new(|s| s.metadata["registration_endpoint"] = json!("https://evil.example/r")),
         Box::new(|s| s.metadata["token_endpoint"] = json!("http://auth.notes.example/token")),
+        Box::new(|s| s.metadata["authorization_endpoint"] = json!("http://evil.example/a")),
         Box::new(|s| s.metadata["issuer"] = json!("https://evil.example")),
         Box::new(|s| s.resource_metadata["resource"] = json!("https://evil.example/mcp")),
         Box::new(|s| s.resource_metadata["authorization_servers"] = json!(["http://auth.x"])),
@@ -435,6 +431,22 @@ async fn metadata_on_foreign_origin_refused() {
     let meta = discovery::discover(&*fake, &server).await.unwrap();
     assert_eq!(meta.issuer, ISSUER);
     assert_eq!(meta.resource, SERVER);
+    // MCP auth spec: endpoints come from the validated authorization server metadata, on any
+    // https host (e.g. tokens on a sibling host of the issuer); nothing is fetched from them here.
+    let fake = FakeAs::new();
+    fake.state().metadata["token_endpoint"] = json!("https://tokens.example/token");
+    fake.state().metadata["authorization_endpoint"] = json!("https://login.example/authorize");
+    let meta = discovery::discover(&*fake, &server).await.unwrap();
+    assert_eq!(meta.token_endpoint.as_str(), "https://tokens.example/token");
+    assert_eq!(
+        meta.authorization_endpoint.host_str(),
+        Some("login.example")
+    );
+    assert!(fake
+        .state()
+        .requests
+        .iter()
+        .all(|(u, _)| !u.contains("tokens.example") && !u.contains("login.example")));
 }
 
 #[tokio::test]
@@ -607,6 +619,24 @@ async fn refresh_failure_reports_needs_sign_in() {
         vault_str(&t.vault, "module-oauth:notes:refresh").as_deref(),
         Some(REFRESH_1)
     );
+}
+
+#[tokio::test]
+async fn remove_signs_out_and_deletes_secrets() {
+    let t = setup().await;
+    sign_in(&t).await;
+    let deleted = t.api.module_remove("notes").await.unwrap();
+    assert!(deleted.contains(&"module-oauth:notes:access".to_string()));
+    assert_eq!(t.fake.hits("/revoke").len(), 1);
+    for suffix in ["access", "refresh", "expires_at", "scopes", "client_secret"] {
+        assert_eq!(
+            vault_str(&t.vault, &format!("module-oauth:notes:{suffix}")),
+            None
+        );
+    }
+    assert!(t.api.oauth_status("notes").await.is_err());
+    // Removing again: nothing left, no error.
+    assert!(t.api.module_remove("notes").await.unwrap().is_empty());
 }
 
 #[tokio::test]

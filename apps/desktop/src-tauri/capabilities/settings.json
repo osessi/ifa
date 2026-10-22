@@ -65,6 +65,12 @@
     "allow-module-secret-status",
     "allow-module-unregister",
     "allow-oauth-begin",
+    "allow-modules-list",
+    "allow-modules-discover",
+    "allow-modules-install",
+    "allow-modules-update",
+    "allow-modules-remove",
+    "allow-modules-log",
     "allow-oauth-sign-out",
     "allow-oauth-status"
   ]

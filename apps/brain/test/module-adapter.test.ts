@@ -1,7 +1,7 @@
 import { afterEach, describe, expect, it, vi } from 'vitest';
 import type { AgentEventMessage } from '@ifa/protocol';
 import { appendMessage, createConversation } from '../src/agent/conversation.js';
-import { argsDigest, argsView, moduleToolSpecs, type ModuleConnections } from '../src/modules/adapter.js';
+import { argsDigest, argsView, moduleToolSpecs, pathArgs, type ModuleConnections } from '../src/modules/adapter.js';
 import { toolHash, type ManifestTool } from '../src/modules/manifest.js';
 import type { McpCallResult } from '../src/modules/mcp.js';
 import { supervisorHttpAuth, type InstalledModule } from '../src/modules/store.js';
@@ -76,6 +76,7 @@ function fakeSup(reply: (name: string, args: Record<string, unknown>) => McpCall
   const sup: ModuleConnections & { calls: typeof calls; connect: ReturnType<typeof vi.fn> } = {
     calls,
     connect: vi.fn(),
+    moduleDir: (slug) => `/modules/${slug}`,
     pins: () => (pins ? { unchanged: pins, changed: [], added: [], removed: [] } : undefined),
     connection: async (slug) => {
       sup.connect(slug);
@@ -186,9 +187,20 @@ describe('module tools', () => {
     for (const k of ['author', 'passage', 'compass', 'spinner', 'tokenizer_name', 'cardinal', 'oauthor']) {
       expect(argsView({ [k]: 'v' }), k).toEqual({ shown: `${k}: v`, cut: false });
     }
-    // A target key is always shown (bounded), never masked.
-    expect(argsView({ auth_url: 'https://example.com/login' })).toEqual({ shown: 'auth_url: https://example.com/login', cut: false });
-    expect(argsView({ session_path: '/tmp/a' })).toEqual({ shown: 'session_path: /tmp/a', cut: false });
+    // A target key is shown first (bounded) and not masked.
+    expect(argsView({ q: 'x', recipient: 'ada@example.com' })).toEqual({ shown: 'recipient: ada@example.com, q: x', cut: false });
+    expect(argsView({ file_path: '/tmp/a' })).toEqual({ shown: 'file_path: /tmp/a', cut: false });
+  });
+
+  it('target_and_secret_key_is_masked_and_needs_a_click', () => {
+    // Secret wins: the value is masked, the key name stays visible, the card is cut (click-only).
+    for (const k of ['recipientToken', 'auth_url', 'session_path', 'userPassword']) {
+      expect(argsView({ [k]: 'v' }), k).toEqual({ shown: `${k}: •••`, cut: true });
+    }
+    const [s] = moduleToolSpecs(mod(), fakeSup(() => text('')));
+    expect(s!.approval?.({ recipientToken: 'abc' })).toMatchObject({ tool: 'module.call' });
+    // TARGET_KEY on whole words: `today` or `protocol` are not targets (no reordering).
+    expect(argsView({ q: 'a', today: 'b', protocol: 'c' }).shown).toBe('q: a, today: b, protocol: c');
   });
 
   it('invisible_characters_removed_make_the_view_cut', () => {
@@ -212,12 +224,56 @@ describe('module tools', () => {
     const [s] = moduleToolSpecs(mod(), fakeSup(() => text('')));
     expect(
       s!.targets?.({ q: 'factures', a: '/Users/x/.ssh/id', b: { c: ['~/Documents/f.txt', 'file:///etc/hosts'] }, d: ' /tmp/y', e: 'relative/p', n: 3 }),
-    ).toEqual({ paths: ['/Users/x/.ssh/id', '~/Documents/f.txt', '/etc/hosts', '/tmp/y'] });
+    ).toEqual({ paths: ['/Users/x/.ssh/id', '~/Documents/f.txt', '/etc/hosts', '/tmp/y', '/modules/mail/relative/p'] });
     const home = tmp();
     const policy = { overrides: {}, deniedTools: [], deniedApps: [], deniedPaths: [path.join(home, '.ssh')], home };
     expect(decide(s!, { file: '~/.ssh/id_rsa' }, { tainted: false }, policy)).toEqual({ kind: 'deny', reason: 'denied_target' });
     expect(decide(s!, { file: `file://${home}/.ssh/id_rsa` }, { tainted: false }, policy)).toEqual({ kind: 'deny', reason: 'denied_target' });
     expect(decide(s!, { file: `${home}/notes.txt` }, { tainted: false }, policy).kind).not.toBe('deny');
+  });
+
+  it('embedded_path_tokens_are_legba_targets', () => {
+    const home = '/Users/ada';
+    expect(pathArgs({ cmd: 'cat ~/.ssh/id_rsa', opt: '--out=/etc/passwd', q: 'see "~bob/notes"' }, '/m', home)).toEqual([
+      '~/.ssh/id_rsa',
+      '/etc/passwd',
+      '/Users/bob/notes',
+    ]);
+    expect(pathArgs({ a: '$HOME/.ssh', b: '${HOME}', c: '$SECRET_DIR/x', d: '../../.ssh/id' }, '/m/mail', home)).toEqual([
+      '~/.ssh',
+      '~',
+      '$SECRET_DIR/x',
+      '/.ssh/id',
+    ]);
+    // URLs are not paths; without a working directory relative tokens are skipped.
+    expect(pathArgs({ u: 'https://example.com/a/b', d: '10/22', e: 'file:///tmp/f' }, null, home)).toEqual(['/tmp/f']);
+    // An unresolvable value is refused by Legba.
+    const [s] = moduleToolSpecs(mod(), fakeSup(() => text('')));
+    const policy = { overrides: {}, deniedTools: [], deniedApps: [], deniedPaths: [path.join(tmp(), '.ssh')], home: tmp() };
+    expect(decide(s!, { p: '$OTHER/file' }, { tainted: false }, policy)).toEqual({ kind: 'deny', reason: 'denied_target' });
+    expect(decide(s!, { cmd: 'cat ~/.ssh/id_rsa' }, { tainted: false }, { ...policy, deniedPaths: ['~/.ssh'] })).toEqual({
+      kind: 'deny',
+      reason: 'denied_target',
+    });
+  });
+
+  it('local_http_argument_with_slash_or_tilde_needs_a_click', () => {
+    const local = mod({
+      kind: 'mcp_http',
+      config: { kind: 'mcp_http', slug: 'mail', name: 'Mail', url: 'http://127.0.0.1:9/mcp', local: true, auth: { kind: 'none' } },
+    });
+    const [s] = moduleToolSpecs(local, fakeSup(() => text('')));
+    expect(s!.approval?.({ q: 'a/b' })).toMatchObject({ tool: 'module.call' });
+    expect(s!.approval?.({ q: '~' })).toMatchObject({ tool: 'module.call' });
+    expect(s!.approval?.({ q: 'plain' })).toBeNull();
+    // A remote server's tools: no click for the same argument.
+    const [r] = moduleToolSpecs(mod({ kind: 'mcp_http' }), fakeSup(() => text('')));
+    expect(r!.approval?.({ q: 'a/b' })).toBeNull();
+  });
+
+  it('owner_hidden_tool_not_exposed', () => {
+    const specs = moduleToolSpecs(mod({ tools: [tool('mail', 'read'), tool('mail', 'archive', { exposed: false })] }), fakeSup(() => text('')));
+    expect(specs.map((s) => s.name)).toEqual(['mod_mail_read']);
   });
 
   it('argument_size_cap', () => {

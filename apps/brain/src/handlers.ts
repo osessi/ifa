@@ -1,5 +1,6 @@
-import { resolve } from 'node:path';
-import { timingSafeEqual } from 'node:crypto';
+import fs from 'node:fs';
+import { dirname, join, resolve } from 'node:path';
+import { randomUUID, timingSafeEqual } from 'node:crypto';
 import { ErrorCode, LOCAL_MODEL_ERROR_CODE, PRESET_IDS, UNMUTABLE_CATEGORIES, type HardwareInfo } from '@ifa/protocol';
 import { RpcError, type RpcServer } from './rpc/server.js';
 import { WrongKeyError, openDatabase, type Db } from './db/open.js';
@@ -21,6 +22,11 @@ import { RUN_NOW_TURN_FR } from './agent/prompts.fr.js';
 import { recordSessions } from './memory/activity.js';
 import type { MemoryService } from './memory/service.js';
 import { IntentBus } from './triggers/bus.js';
+import { loadPolicy } from './legba/policy.js';
+import { EgressProxy } from './modules/proxy.js';
+import { ModuleService } from './modules/service.js';
+import { supervisorHttpAuth, supervisorModules } from './modules/store.js';
+import { ModuleSupervisor, moduleSecrets, type SupervisorDeps } from './modules/supervisor.js';
 import { log } from './log.js';
 
 export interface BrainContext {
@@ -39,6 +45,10 @@ export interface BrainContext {
   memory: MemoryService | null;
   /** Every intent (asks, taps, hotkeys) goes through it; created by `brain.init`. */
   bus: IntentBus | null;
+  /** The owner's modules (« Bô »): install and management, created by `brain.init`. */
+  modules: ModuleService | null;
+  /** Stops module processes and the egress proxy (the core left). */
+  closeModules: () => Promise<void>;
 }
 
 /** Dépendances injectables (tests : `fetch` simulé, disque simulé ; aucun réseau). */
@@ -46,6 +56,8 @@ export type HandlerDeps = Pick<LocalStoreDeps, 'fetch' | 'statfs'> & {
   /** Dépendances du service de l'agent (tests : faux modèles, faux `fetch`, dossier personnel). */
   agent?: Pick<AgentServiceOptions, 'createCloud' | 'createLocal' | 'classify' | 'fetch' | 'now' | 'timeZone' | 'home' | 'memory' | 'modules'>;
   daily?: Pick<DailyServiceOptions, 'now' | 'timeZone' | 'setTimer' | 'clearTimer'>;
+  /** Tests: module processes spawned without the sandbox, the module host's path. */
+  modules?: Pick<SupervisorDeps, 'spawn' | 'http'> & { hostPath?: string };
 };
 
 const MAX_AHEAD_MS = 5 * 365 * 86_400_000;
@@ -62,7 +74,18 @@ const sameKey = (a: string, b: string): boolean =>
  * both match the first call; otherwise it fails with -32603 (the brain owns exactly one database per run).
  */
 export function registerHandlers(server: RpcServer, version: string, deps: HandlerDeps = {}): BrainContext {
-  const ctx: BrainContext = { db: null, modelsDir: null, hardware: null, localModels: null, agent: null, daily: null, memory: null, bus: null };
+  const ctx: BrainContext = {
+    db: null,
+    modelsDir: null,
+    hardware: null,
+    localModels: null,
+    agent: null,
+    daily: null,
+    memory: null,
+    bus: null,
+    modules: null,
+    closeModules: async () => {},
+  };
   const keys = new SecretStore(server);
   // Après l'invalidation du `SecretStore` (abonné le premier) : clients reconstruits.
   server.onNotification('secrets.changed', () => ctx.agent?.secretChanged());
@@ -127,12 +150,59 @@ export function registerHandlers(server: RpcServer, version: string, deps: Handl
     const dir = modelsDir ? resolve(modelsDir) : null;
     let service: AgentService;
     let dailyService: DailyService;
+    let moduleService: ModuleService;
+    let supervisor: ModuleSupervisor;
+    let proxy: EgressProxy | null = null;
     try {
       // Holds nothing until `start`: no timer, no event.
       dailyService = new DailyService({ ...(deps.daily ?? {}), db: opened, server, settings: settingsFromDb(opened) });
+      // Modules live next to the database; Ifa's other data there is denied to them.
+      const appData = dirname(resolve(dbPath));
+      const modulesDir = join(appData, 'modules');
+      fs.mkdirSync(modulesDir, { recursive: true, mode: 0o700 });
+      const home = deps.agent?.home;
+      supervisor = new ModuleSupervisor({
+        modules: supervisorModules(opened, home, deps.modules?.hostPath),
+        secrets: moduleSecrets(keys),
+        proxy: null,
+        // Started on the first module that needs network: no listening socket otherwise.
+        startProxy: async () => {
+          proxy = new EgressProxy();
+          return { egress: proxy, port: await proxy.start() };
+        },
+        dirs: {
+          modules: modulesDir,
+          get ifaData() {
+            return fs
+              .readdirSync(appData)
+              .filter((n) => n !== 'modules')
+              .map((n) => join(appData, n));
+          },
+        },
+        now: Date.now,
+        reloadTools: () => ctx.agent?.reloadTools(),
+        notice: (text) =>
+          void ctx.daily
+            ?.submitNotice({ id: randomUUID(), source: 'ifa', at: Date.now(), importance: 'important', title: text, body: null, sender: null, speechUnsafe: false })
+            .catch(() => {}),
+        deniedPaths: () => loadPolicy(opened, home).deniedPaths,
+        httpAuth: supervisorHttpAuth((id) => ctx.modules?.configOf(id) ?? null, keys),
+        ...(deps.modules?.spawn ? { spawn: deps.modules.spawn } : {}),
+        ...(deps.modules?.http ? { http: deps.modules.http } : {}),
+      });
+      moduleService = new ModuleService({
+        db: opened,
+        supervisor,
+        settings: settingsFromDb(opened),
+        modulesDir,
+        reloadTools: () => ctx.agent?.reloadTools(),
+        ...(home ? { home } : {}),
+        ...(deps.modules?.hostPath ? { hostPath: deps.modules.hostPath } : {}),
+      });
       service = new AgentService({
         daily: dailyService,
         automations: dailyService,
+        modules: supervisor,
         ...(deps.agent ?? {}),
         db: opened,
         server,
@@ -154,6 +224,11 @@ export function registerHandlers(server: RpcServer, version: string, deps: Handl
     dailyService.configureRecap({ tools: service.toolDeps, pick: (o) => service.triageModel(o) });
     dailyService.configureAutomations(service);
     ctx.memory = service.memory;
+    ctx.modules = moduleService;
+    ctx.closeModules = async () => {
+      await supervisor.stopAll();
+      await (proxy as EgressProxy | null)?.close();
+    };
     ctx.bus = new IntentBus({
       dnd: { toggle: async () => dailyService.toggleDnd() },
       db: opened,
@@ -379,6 +454,24 @@ export function registerHandlers(server: RpcServer, version: string, deps: Handl
     }
     return { ok: true };
   });
+  // Modules (« Bô »): the core accepts these only from the settings window (the owner's clicks).
+  const modules = (): ModuleService => {
+    if (!ctx.modules) throw new RpcError(ErrorCode.NotInitialized, 'Brain not initialized');
+    return ctx.modules;
+  };
+  server.register('modules.list', async () => ({ items: modules().list() }));
+  server.register('modules.discover', async ({ draft }) => modules().discover(draft));
+  server.register('modules.install', async ({ draft, approval }) => ({ ok: true as const, ...(await modules().install(draft, approval)) }));
+  server.register('modules.update', async (p) => {
+    await modules().update(p);
+    return { ok: true };
+  });
+  server.register('modules.remove', async ({ id }) => {
+    await modules().remove(id);
+    return { ok: true };
+  });
+  server.register('modules.log', async ({ id }) => ({ lines: modules().log(id) }));
+
   server.register('notify.dnd', async ({ until }) => {
     daily().setDnd(until);
     return { ok: true as const };

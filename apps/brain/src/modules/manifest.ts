@@ -2,6 +2,27 @@ import { createHash } from 'node:crypto';
 import { z } from 'zod';
 import { MODULE_SLUG_RE, modulePermissionsSchema, riskSchema } from '@ifa/protocol';
 
+/** `module.json` of a TypeScript module, as its author wrote it (risks are claims: the owner decides at install). */
+export const hostManifestSchema = z.object({
+  name: z.string().min(1).max(60),
+  version: z.string().min(1).max(32),
+  entry: z.string().regex(/^[\w.-]+(\/[\w.-]+)*\.mjs$/),
+  permissions: modulePermissionsSchema,
+  tools: z
+    .array(
+      z.object({
+        name: z.string().min(1).max(128),
+        description: z.string().min(1).max(300),
+        risk: riskSchema,
+        input: z.record(z.string(), z.unknown()),
+        export: z.string().regex(/^[A-Za-z_$][\w$]*$/),
+        timeoutMs: z.number().int().min(1_000).max(120_000).optional(),
+      }),
+    )
+    .max(64),
+});
+export type HostManifest = z.infer<typeof hostManifestSchema>;
+
 export const MAX_MODULE_TOOLS = 64;
 const EXPOSED_RE = /^mod_[a-z]{2,16}_[a-z0-9_]+$/;
 
@@ -16,6 +37,10 @@ export const manifestToolSchema = z.object({
   inputSchema: z.record(z.string(), z.unknown()),
   timeoutMs: z.number().int().min(1_000).max(120_000).default(30_000),
   hash: z.string().regex(/^[0-9a-f]{64}$/),
+  /** `false`: pinned but kept from the model by the owner (absent: exposed). */
+  exposed: z.boolean().optional(),
+  /** The server or manifest said destructive: the risk never goes below `irreversible`. */
+  destructive: z.boolean().optional(),
 });
 export type ManifestTool = z.output<typeof manifestToolSchema>;
 

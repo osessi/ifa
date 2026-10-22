@@ -8,30 +8,9 @@ import { pathToFileURL } from 'node:url';
 import { Server } from '@modelcontextprotocol/sdk/server/index.js';
 import { StdioServerTransport } from '@modelcontextprotocol/sdk/server/stdio.js';
 import { CallToolRequestSchema, ListToolsRequestSchema } from '@modelcontextprotocol/sdk/types.js';
-import { z } from 'zod';
-import { modulePermissionsSchema, riskSchema } from '@ifa/protocol';
+import { hostManifestSchema } from './manifest.js';
 
 const MAX_ERROR_CHARS = 500;
-
-/** `module.json` of a TypeScript module, as its author wrote it (risks are claims: the owner decides at install). */
-const hostManifestSchema = z.object({
-  name: z.string().min(1).max(60),
-  version: z.string().min(1).max(32),
-  entry: z.string().regex(/^[\w.-]+(\/[\w.-]+)*\.mjs$/),
-  permissions: modulePermissionsSchema,
-  tools: z
-    .array(
-      z.object({
-        name: z.string().min(1).max(128),
-        description: z.string().min(1).max(300),
-        risk: riskSchema,
-        input: z.record(z.string(), z.unknown()),
-        export: z.string().regex(/^[A-Za-z_$][\w$]*$/),
-        timeoutMs: z.number().int().min(1_000).max(120_000).optional(),
-      }),
-    )
-    .max(64),
-});
 
 function fail(message: string): never {
   process.stderr.write(`module-host: ${message}\n`);

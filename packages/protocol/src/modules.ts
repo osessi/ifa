@@ -81,6 +81,10 @@ export const discoveredToolSchema = z.object({
   inputSchema: z.record(z.string(), z.unknown()),
   annotations: z.object({ readOnly: z.boolean().optional(), destructive: z.boolean().optional() }),
   warnings: z.array(z.string()),
+  /** Proposed risk (owner decision 5: readOnly → read, destructive → irreversible, else external). */
+  risk: riskSchema,
+  /** The server or manifest says destructive: the risk cannot go below `irreversible`. */
+  locked: z.boolean(),
 });
 export type DiscoveredTool = z.infer<typeof discoveredToolSchema>;
 
@@ -129,8 +133,28 @@ export const moduleViewSchema = z.object({
       name: z.string().min(1).max(128),
       risk: riskSchema,
       pinned: z.enum(['ok', 'changed', 'new']),
+      locked: z.boolean().optional(),
     }),
   ),
-  status: z.enum(['idle', 'running', 'failed', 'disabled', 'needs_approval']),
+  status: z.enum(['idle', 'running', 'failed', 'disabled', 'needs_approval', 'needs_sign_in']),
+  /** What the owner filled in (no secret value): the settings' sign-in and details. Absent for built-ins. */
+  draft: moduleDraftSchema.optional(),
+  sourcePolicy: z.enum(['online', 'local', 'refuse']).optional(),
 });
 export type ModuleView = z.infer<typeof moduleViewSchema>;
+
+/** RPC error code of the `modules.*` methods; the message is one of `moduleErrorSchema`. */
+export const MODULE_ERROR_CODE = -32050;
+export const moduleErrorSchema = z.enum([
+  'slug_taken',
+  'not_found',
+  'invalid_manifest',
+  'grant_refused',
+  'start_failed',
+  'auth_failed',
+  'needs_sign_in',
+  'tools_changed',
+  'tool_blocked',
+  'risk_too_low',
+]);
+export type ModuleError = z.infer<typeof moduleErrorSchema>;

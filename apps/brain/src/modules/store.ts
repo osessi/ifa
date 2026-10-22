@@ -3,6 +3,7 @@ import os from 'node:os';
 import path from 'node:path';
 import { fileURLToPath } from 'node:url';
 import { moduleDraftSchema, type ModuleDraft } from '@ifa/protocol';
+import { appendAudit } from '../audit/log.js';
 import type { Db } from '../db/open.js';
 import type { SecretStore } from '../secrets/store.js';
 import { moduleManifestSchema, type ModuleManifest } from './manifest.js';
@@ -154,7 +155,7 @@ export function supervisedOf(m: InstalledModule, home: string = os.homedir(), ho
  * The supervisor's `httpAuth`: the pasted key's header (`moduleHttpAuth`) or the OAuth access
  * token (`moduleOAuthAuth`), each sent only to the origin the core bound it to; nothing without auth.
  */
-export function supervisorHttpAuth(get: (id: string) => InstalledModule | null, store: SecretStore): NonNullable<SupervisorDeps['httpAuth']> {
+export function supervisorHttpAuth(get: (id: string) => Pick<InstalledModule, 'config'> | null, store: SecretStore): NonNullable<SupervisorDeps['httpAuth']> {
   return (s) => {
     const c = get(s.id)?.config;
     if (c?.kind !== 'mcp_http' || c.auth.kind === 'none') return async () => null;
@@ -163,11 +164,11 @@ export function supervisorHttpAuth(get: (id: string) => InstalledModule | null, 
 }
 
 /** The supervisor's `modules` port on the table. */
-export function supervisorModules(db: Db, home?: string): SupervisorDeps['modules'] {
+export function supervisorModules(db: Db, home?: string, hostPath?: string): SupervisorDeps['modules'] {
   return {
     get: (id) => {
       const m = getModule(db, id);
-      return m ? supervisedOf(m, home) : null;
+      return m ? supervisedOf(m, home, hostPath) : null;
     },
     update: (id, patch) => {
       const sets: string[] = [];
@@ -182,6 +183,8 @@ export function supervisorModules(db: Db, home?: string): SupervisorDeps['module
       }
       if (sets.length === 0) return;
       db.raw.prepare(`UPDATE modules SET ${sets.join(', ')}, updated_at = ? WHERE id = ?`).run(...args, Date.now(), id);
+      // The supervisor switches a module off only after a crash loop.
+      if (patch.enabled === false) appendAudit(db, { actor: 'system', action: 'module.disabled', payload: { id, reason: 'crash_loop' } });
     },
   };
 }

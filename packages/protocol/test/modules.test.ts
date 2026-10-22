@@ -96,6 +96,8 @@ describe('modules', () => {
       inputSchema: {},
       annotations: { readOnly: true },
       warnings: [],
+      risk: 'read',
+      locked: false,
     };
     expect(
       discoverySchema.safeParse({

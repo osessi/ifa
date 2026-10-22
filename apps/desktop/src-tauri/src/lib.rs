@@ -613,6 +613,58 @@ async fn oauth_sign_out(
     Ok(())
 }
 
+/// One `modules.*` brain method, relayed only from the settings window: the owner's clicks are the
+/// only way to install, change or remove a module (the bubble and the orb have no such command).
+async fn modules_relay(
+    window: &tauri::Window,
+    supervisor: &Supervisor,
+    method: &str,
+    params: Value,
+) -> Result<Value, String> {
+    check_settings_window(window.label())?;
+    supervisor
+        .call(method, params)
+        .await
+        .map_err(|e| e.to_string())
+}
+
+macro_rules! modules_commands {
+    ($($name:ident => $method:literal),* $(,)?) => {$(
+        #[tauri::command]
+        async fn $name(
+            window: tauri::Window,
+            supervisor: State<'_, Supervisor>,
+            params: Value,
+        ) -> Result<Value, String> {
+            modules_relay(&window, &supervisor, $method, params).await
+        }
+    )*};
+}
+
+modules_commands! {
+    modules_list => "modules.list",
+    modules_discover => "modules.discover",
+    modules_install => "modules.install",
+    modules_update => "modules.update",
+    modules_log => "modules.log",
+}
+
+/// Removes a module: the brain stops it and deletes its folder and row, then the core signs it out
+/// and deletes its secrets and tokens.
+#[tauri::command]
+async fn modules_remove(
+    window: tauri::Window,
+    core: State<'_, Arc<core_api::CoreApi>>,
+    supervisor: State<'_, Supervisor>,
+    id: String,
+) -> Result<Value, String> {
+    let result = modules_relay(&window, &supervisor, "modules.remove", json!({ "id": id })).await?;
+    for entry in core.module_remove(&id).await? {
+        notify_secret_changed(&supervisor, entry).await;
+    }
+    Ok(result)
+}
+
 /// Signed in or not, the granted scopes and the token's expiry; never a token.
 #[tauri::command]
 async fn oauth_status(
@@ -1148,6 +1200,12 @@ pub fn run() {
             module_secret_status,
             module_unregister,
             oauth_begin,
+            modules_list,
+            modules_discover,
+            modules_install,
+            modules_update,
+            modules_remove,
+            modules_log,
             oauth_sign_out,
             oauth_status,
             screen_fill_answer,
@@ -1395,6 +1453,28 @@ mod tests {
         out
     }
 
+    #[test]
+    fn module_methods_refused_from_non_settings_window() {
+        // Only the settings window holds the module commands; every other window is refused.
+        for (path, windows, perms) in capabilities() {
+            let has = perms
+                .iter()
+                .any(|p| p.starts_with("allow-modules-") || p.starts_with("allow-module-"));
+            assert_eq!(
+                has,
+                windows == [agent::SETTINGS_LABEL],
+                "{}: {windows:?}",
+                path.display()
+            );
+        }
+        for label in [
+            "bubble", "orb", "panel", "ask", "alerts", "memory", "enroll",
+        ] {
+            assert!(check_settings_window(label).is_err(), "{label}");
+        }
+        assert!(check_settings_window(agent::SETTINGS_LABEL).is_ok());
+    }
+
     /// Commandes déclarées dans `build.rs` (liste `COMMANDS`).
     fn declared_commands() -> Vec<String> {
         let build = std::fs::read_to_string(Path::new(env!("CARGO_MANIFEST_DIR")).join("build.rs"))
@@ -1549,6 +1629,12 @@ mod tests {
                         "module_secret_status",
                         "module_unregister",
                         "oauth_begin",
+                        "modules_list",
+                        "modules_discover",
+                        "modules_install",
+                        "modules_update",
+                        "modules_remove",
+                        "modules_log",
                         "oauth_sign_out",
                         "oauth_status",
                         "voice_status",

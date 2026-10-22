@@ -7,7 +7,7 @@ import type { SecretStore } from '../secrets/store.js';
 import { ToolError } from '../tools/types.js';
 import { checkPins } from './install.js';
 import type { ModuleManifest } from './manifest.js';
-import { McpAuthError, McpConnection, type CloseReason, type HttpAuth, type HttpDeps, type StdioDeps } from './mcp.js';
+import { McpAuthError, McpConnection, type CloseReason, type HttpAuth, type HttpDeps, type RemoteTool, type StdioDeps } from './mcp.js';
 import type { EgressProxy, HostRule } from './proxy.js';
 import { moduleEnv, seatbeltProfile } from './sandbox.js';
 
@@ -125,8 +125,10 @@ export interface SupervisorDeps {
     update(id: string, patch: Partial<Pick<SupervisedModule, 'status' | 'enabled'>>): void;
   };
   secrets: ModuleSecrets;
-  /** The running egress proxy and its port; `null`: no module gets network. */
-  proxy: { egress: Pick<EgressProxy, 'allow' | 'revoke'>; port: number } | null;
+  /** The running egress proxy and its port; `null`: no module gets network (unless `startProxy`). */
+  proxy: ProxyPort | null;
+  /** Starts the proxy on the first module that needs network (`proxy` then unused). */
+  startProxy?: () => Promise<ProxyPort>;
   /** `modules`: parent of every module folder; `ifaData`: Ifa's own folders (database, models…), never overlapping it. */
   dirs: { modules: string; ifaData: string[] };
   now: () => number;
@@ -142,6 +144,8 @@ export interface SupervisorDeps {
 }
 
 export type PinCheck = ReturnType<typeof checkPins>;
+type ProxyPort = { egress: Pick<EgressProxy, 'allow' | 'revoke'>; port: number };
+const LOG_LINES = 50;
 
 interface Live {
   conn: McpConnection;
@@ -181,8 +185,50 @@ export class ModuleSupervisor {
   private readonly starting = new Map<string, Promise<McpConnection>>();
   private readonly crashes = new Map<string, number[]>();
   private readonly lastPins = new Map<string, PinCheck>();
+  /** Stderr of each module's last process (already redacted), kept after it stops for the journal. */
+  private readonly tails = new Map<string, () => string[]>();
+  private proxy: ProxyPort | null;
+  private proxyStart: Promise<ProxyPort> | null = null;
 
-  constructor(private readonly deps: SupervisorDeps) {}
+  constructor(private readonly deps: SupervisorDeps) {
+    this.proxy = deps.proxy;
+  }
+
+  /** The module's own folder (its working directory). */
+  moduleDir(slug: string): string {
+    return path.join(realOr(this.deps.dirs.modules), slug);
+  }
+
+  isLive(slug: string): boolean {
+    return this.live.has(slug);
+  }
+
+  /** The module's journal: the last lines its process wrote on stderr (redacted). */
+  log(slug: string): string[] {
+    return (this.live.get(slug)?.conn.stderrTail ?? this.tails.get(slug) ?? (() => []))().slice(-LOG_LINES);
+  }
+
+  /** Stops the module and forgets its pins, crashes and journal (installed, changed, removed). */
+  async reset(slug: string): Promise<void> {
+    await this.stop(slug);
+    this.lastPins.delete(slug);
+    this.crashes.delete(slug);
+    this.tails.delete(slug);
+  }
+
+  /**
+   * Starts a module that is not (necessarily) installed in its sandbox, lists its tools and stops it
+   * (the install review). Nothing of it is kept; an auth refusal throws `McpAuthError`.
+   */
+  async probe(m: SupervisedModule): Promise<RemoteTool[]> {
+    const { conn, token } = await this.open(m);
+    try {
+      return await conn.listTools();
+    } finally {
+      if (token) this.proxy?.egress.revoke(token);
+      await conn.close().catch(() => {});
+    }
+  }
 
   /** Pins seen at the last (re)connect or `tools/list_changed`; Task 14 exposes only `unchanged`. */
   pins(slug: string): PinCheck | undefined {
@@ -235,25 +281,33 @@ export class ModuleSupervisor {
     if (this.live.get(slug) !== l) return;
     this.live.delete(slug);
     clearTimeout(l.idle);
-    if (l.token) this.deps.proxy?.egress.revoke(l.token);
+    this.tails.set(slug, l.conn.stderrTail);
+    if (l.token) this.proxy?.egress.revoke(l.token);
+  }
+
+  /** One process (or HTTP session) of `m`, with its proxy token. */
+  private async open(m: SupervisedModule): Promise<{ conn: McpConnection; token: string | null }> {
+    if (m.kind === 'mcp_http') {
+      const auth = this.deps.httpAuth?.(m);
+      if (!auth) throw new ToolError('module_unavailable', 'Ce module ne peut pas être joint.');
+      const conn = await McpConnection.http({ slug: m.id, url: m.launch.url, local: m.launch.local, auth, authKind: m.launch.auth ?? undefined }, this.deps.http);
+      return { conn, token: null };
+    }
+    const launch = await this.stdioLaunch(m.id, m.launch);
+    try {
+      return { conn: await McpConnection.stdio(launch.spec, { spawn: this.deps.spawn }), token: launch.token };
+    } catch (e) {
+      if (launch.token) this.proxy?.egress.revoke(launch.token);
+      throw e;
+    }
   }
 
   private async start(m: SupervisedModule): Promise<McpConnection> {
     while (this.live.size >= MAX_LIVE) await this.stop(this.live.keys().next().value!);
-    let token: string | null = null;
-    let conn: McpConnection;
+    let opened: { conn: McpConnection; token: string | null };
     try {
-      if (m.kind === 'mcp_http') {
-        const auth = this.deps.httpAuth?.(m);
-        if (!auth) throw new ToolError('module_unavailable', 'Ce module ne peut pas être joint.');
-        conn = await McpConnection.http({ slug: m.id, url: m.launch.url, local: m.launch.local, auth, authKind: m.launch.auth ?? undefined }, this.deps.http);
-      } else {
-        const launch = await this.stdioLaunch(m.id, m.launch);
-        token = launch.token;
-        conn = await McpConnection.stdio(launch.spec, { spawn: this.deps.spawn });
-      }
+      opened = await this.open(m);
     } catch (e) {
-      if (token) this.deps.proxy?.egress.revoke(token);
       if (e instanceof McpAuthError) {
         this.deps.modules.update(m.id, { status: e.status });
         this.deps.reloadTools();
@@ -261,6 +315,7 @@ export class ModuleSupervisor {
       }
       throw e;
     }
+    const { conn, token } = opened;
     const idle = setTimeout(() => void this.stop(m.id), MODULE_IDLE_STOP_MS);
     idle.unref();
     const l: Live = { conn, token, idle };
@@ -333,9 +388,14 @@ export class ModuleSupervisor {
     let token: string | null = null;
     let proxy: { port: number; token: string } | null = null;
     if (launch.network !== 'none') {
-      if (!this.deps.proxy) throw new ToolError('module_unavailable', 'Le réseau des modules n’est pas disponible.');
+      if (!this.proxy && this.deps.startProxy) {
+        this.proxyStart ??= this.deps.startProxy();
+        this.proxy = await this.proxyStart.catch(() => null);
+        if (!this.proxy) this.proxyStart = null;
+      }
+      if (!this.proxy) throw new ToolError('module_unavailable', 'Le réseau des modules n’est pas disponible.');
       token = randomBytes(24).toString('hex');
-      proxy = { port: this.deps.proxy.port, token };
+      proxy = { port: this.proxy.port, token };
     }
     const profile = seatbeltProfile({
       moduleDir,
@@ -348,7 +408,7 @@ export class ModuleSupervisor {
     });
     const secrets = await moduleSecretEnv(this.deps.secrets, slug, launch.secrets);
     const env = moduleEnv({ moduleDir, tmpDir, proxy, declared: launch.env, secrets });
-    if (token && launch.network !== 'none') this.deps.proxy!.egress.allow(token, launch.network);
+    if (token && launch.network !== 'none') this.proxy!.egress.allow(token, launch.network);
     return { token, spec: { slug, command, args: launch.args, env, profile, cwd: moduleDir } };
   }
 }

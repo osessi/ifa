@@ -169,7 +169,7 @@ describe('installed modules table', () => {
 
   it('installed_module_tools_reach_the_agent_on_reload', async () => {
     const cloud = new FakeModel([say('Rien.'), say('Toujours rien.')]);
-    const modules = { connection: async () => ({}) as never, pins: () => undefined };
+    const modules = { connection: async () => ({}) as never, pins: () => undefined, moduleDir: (s: string) => `/modules/${s}` };
     const b = brain({ cloud: { [DEEPSEEK]: cloud }, modules });
     await ready(b);
     const first = (await b.call('agent.ask', { text: 'mes notes ?', trigger: 'text' })).result.turnId;

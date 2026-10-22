@@ -1,11 +1,13 @@
 //! Metadata discovery of the MCP authorization flow: the server's protected resource metadata
 //! (RFC 9728, from a `401` `WWW-Authenticate` or the well-known URL), then its authorization
 //! server's metadata (RFC 8414, or OpenID configuration); and dynamic client registration
-//! (RFC 7591). Every URL is https; resource metadata only from the server's origin, endpoints
-//! only on the issuer's origin or the server's; `S256` required.
+//! (RFC 7591), as the MCP authorization spec says. Every URL is https; resource metadata only from
+//! the server's origin; the authorization server is the one that metadata names (it may be on
+//! another host), and its endpoints are the ones its own validated metadata gives (`issuer` must
+//! match; they may be on other hosts too); `S256` required.
 
 use serde_json::{json, Value};
-use url::{Origin, Url};
+use url::Url;
 use zeroize::Zeroizing;
 
 use super::tokens::{validate_client_id, validate_token};
@@ -148,16 +150,14 @@ pub async fn discover(http: &dyn OAuthHttp, server: &Url) -> Result<Metadata, St
     {
         return Err(refused("PKCE S256 not supported"));
     }
-    let allowed: [Origin; 2] = [issuer.origin(), server_origin];
     let endpoint = |key: &str| -> Result<Option<Url>, String> {
         match &meta[key] {
             Value::Null => Ok(None),
             v => v
                 .as_str()
                 .and_then(https)
-                .filter(|u| allowed.contains(&u.origin()))
                 .map(Some)
-                .ok_or_else(|| refused(&format!("{key} not https on the server's origins"))),
+                .ok_or_else(|| refused(&format!("{key} not https"))),
         }
     };
     let required = |key: &str| endpoint(key)?.ok_or_else(|| refused(&format!("no {key}")));
