@@ -13,7 +13,8 @@ const outcomes = t.outcomes as Record<string, Record<string, string>>;
 
 /** French wording of a journal row; an action Ifa does not know shows as its code (plain text). */
 export function journalLabel(row: AuditRow): string {
-  return pick(outcomes[row.action], row.outcome) ?? pick(t.actions, row.action) ?? row.action;
+  // `hasOwn` on both tables: an action named `__proto__` must not reach Object.prototype.
+  return pick(Object.hasOwn(outcomes, row.action) ? outcomes[row.action] : undefined, row.outcome) ?? pick(t.actions, row.action) ?? row.action;
 }
 
 /** « voix », « texte », « raccourci »; another trigger (a module's, say) as its code. */

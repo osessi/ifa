@@ -1,6 +1,6 @@
 import type { AuditRow } from '@ifa/protocol';
 import { describe, expect, it } from 'vitest';
-import { journalLabel, journalMatches, journalTone, journalTrigger } from './journalLogic';
+import { journalBadge, journalLabel, journalMatches, journalTone, journalTrigger } from './journalLogic';
 
 const row = (r: Partial<AuditRow>): AuditRow => ({
   id: 1,
@@ -26,6 +26,16 @@ describe('Legba journal', () => {
     expect(journalLabel(row({ outcome: 'later' }))).toBe('Décision de Legba');
     expect(journalTrigger('voice')).toBe('voix');
     expect(journalTrigger('cron')).toBe('cron');
+  });
+
+  it('prototype_keys_never_reach_the_tables', () => {
+    for (const action of ['__proto__', 'constructor', 'toString', 'hasOwnProperty']) {
+      for (const outcome of ['toString', 'name', '__proto__', null]) {
+        expect(journalLabel(row({ action, outcome }))).toBe(action);
+      }
+    }
+    expect(journalTrigger('__proto__')).toBe('__proto__');
+    expect(journalBadge(row({ outcome: 'constructor' }))).toBeNull();
   });
 
   it('unknown_action_plain', () => {

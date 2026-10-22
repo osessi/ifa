@@ -1,4 +1,4 @@
-import { useCallback, useEffect, useState } from 'react';
+import { useCallback, useEffect, useRef, useState } from 'react';
 import type { AuditRow } from '@ifa/protocol';
 import fr from '../i18n/fr.json';
 import { fmt } from '../i18n/format';
@@ -52,17 +52,36 @@ export function LegbaJournal({ call, fail, version }: Props) {
   const [next, setNext] = useState<number | null>(null);
   const [filter, setFilter] = useState<JournalFilter>('all');
   const [check, setCheck] = useState<{ text: string; tone: 'ok' | 'danger' } | 'busy' | null>(null);
+  const [failed, setFailed] = useState(false);
+  // One page at a time; a reload makes any page still on its way stale.
+  const [paging, setPaging] = useState(false);
+  const pagingNow = useRef(false);
+  const generation = useRef(0);
 
   const load = useCallback(
     async (before?: number) => {
+      if (before && pagingNow.current) return;
+      const mine = before ? generation.current : ++generation.current;
+      if (before) {
+        pagingNow.current = true;
+        setPaging(true);
+      }
       try {
         const r = await call<{ rows: AuditRow[]; next: number | null }>('memory_audit_list', {
           params: before ? { before } : {},
         });
+        if (mine !== generation.current) return;
         setRows((cur) => (before ? [...(cur ?? []), ...r.rows] : r.rows));
         setNext(r.next);
+        setFailed(false);
       } catch (e) {
+        if (mine === generation.current && !before) setFailed(true);
         fail(e);
+      } finally {
+        if (before) {
+          pagingNow.current = false;
+          setPaging(false);
+        }
       }
     },
     [call, fail],
@@ -80,7 +99,15 @@ export function LegbaJournal({ call, fail, version }: Props) {
     }
   };
 
-  if (!rows) return null;
+  if (!rows)
+    return failed ? (
+      <p className="hint" role="alert">
+        {fr.memory.loadFailed}{' '}
+        <Button variant="plain" size="small" onClick={() => void load()}>
+          {fr.setup.retry}
+        </Button>
+      </p>
+    ) : null;
   const shown = rows.filter((r) => journalMatches(r, filter));
   return (
     <>
@@ -112,7 +139,7 @@ export function LegbaJournal({ call, fail, version }: Props) {
       ))}
       {next !== null && (
         <div className="actions actions-start">
-          <Button variant="secondary" onClick={() => void load(next)}>
+          <Button variant="secondary" disabled={paging} onClick={() => void load(next)}>
             {fr.memory.more}
           </Button>
         </div>
