@@ -178,29 +178,43 @@ mod native {
     use objc2_foundation::NSProcessInfo;
 
     thread_local! {
-        // Main thread only: the monitor token is not `Send`.
-        static MONITOR: RefCell<Option<Retained<AnyObject>>> = const { RefCell::new(None) };
+        // Main thread only: the monitor tokens are not `Send`. The global monitor sees moves over
+        // other apps, the local one over Ifa's own windows (setup, settings, bubble, panel).
+        static MONITORS: RefCell<Vec<Retained<AnyObject>>> = const { RefCell::new(Vec::new()) };
     }
 
     pub fn start(moves: Sender<()>) {
-        MONITOR.with(|m| {
-            if m.borrow().is_some() {
+        MONITORS.with(|m| {
+            if !m.borrow().is_empty() {
                 return;
             }
-            let block = RcBlock::new(move |_: NonNull<NSEvent>| {
-                let _ = moves.try_send(());
-            });
             let mask = NSEventMask::MouseMoved
                 | NSEventMask::LeftMouseDragged
                 | NSEventMask::RightMouseDragged;
-            *m.borrow_mut() = NSEvent::addGlobalMonitorForEventsMatchingMask_handler(mask, &block);
+            let global_moves = moves.clone();
+            let global = RcBlock::new(move |_: NonNull<NSEvent>| {
+                let _ = global_moves.try_send(());
+            });
+            // Returns the event unchanged: the window still gets it.
+            let local = RcBlock::new(move |event: NonNull<NSEvent>| -> *mut NSEvent {
+                let _ = moves.try_send(());
+                event.as_ptr()
+            });
+            let mut tokens = m.borrow_mut();
+            tokens.extend(NSEvent::addGlobalMonitorForEventsMatchingMask_handler(
+                mask, &global,
+            ));
+            // SAFETY: the block returns the event it was given, a valid pointer.
+            tokens.extend(unsafe {
+                NSEvent::addLocalMonitorForEventsMatchingMask_handler(mask, &local)
+            });
         });
     }
 
     pub fn stop() {
-        MONITOR.with(|m| {
-            if let Some(monitor) = m.borrow_mut().take() {
-                // SAFETY: the token comes from `addGlobalMonitorForEventsMatchingMask_handler`.
+        MONITORS.with(|m| {
+            for monitor in m.borrow_mut().drain(..) {
+                // SAFETY: each token comes from `add{Global,Local}MonitorForEventsMatchingMask_handler`.
                 unsafe { NSEvent::removeMonitor(&monitor) };
             }
         });

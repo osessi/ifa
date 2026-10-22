@@ -379,8 +379,19 @@ fn clear_of(pos: (f64, f64), size: (f64, f64), k: Rect) -> bool {
 
 /// Position of a window of `size` in `work`: centred if that is clear of `keepout`; else centred
 /// on the side of `work` opposite the keep-out (left/right first, then top/bottom), `margin` from
-/// the edges; if nothing fits, the corner farthest from the keep-out.
+/// the edges; if nothing fits, the corner farthest from the keep-out. Always inside `work`, its
+/// top-left corner first when the window is larger (never under the menu bar).
 pub fn place_clear_of(keepout: Rect, size: (f64, f64), work: Rect, margin: f64) -> (f64, f64) {
+    let (x, y) = place_anywhere(keepout, size, work, margin);
+    let (wx, wy) = (f64::from(work.x), f64::from(work.y));
+    let (right, bottom) = (wx + f64::from(work.width), wy + f64::from(work.height));
+    (
+        x.min(right - size.0).max(wx),
+        y.min(bottom - size.1).max(wy),
+    )
+}
+
+fn place_anywhere(keepout: Rect, size: (f64, f64), work: Rect, margin: f64) -> (f64, f64) {
     let (w, h) = size;
     let (wx, wy) = (f64::from(work.x), f64::from(work.y));
     let (ww, wh) = (f64::from(work.width), f64::from(work.height));
@@ -663,7 +674,18 @@ pub fn orb_place(
         return Err("fenêtre non autorisée".into());
     }
     let result = place(&window, position)?;
-    placed.0.store(true, Ordering::SeqCst);
+    if !placed.0.swap(true, Ordering::SeqCst) {
+        // The first launch can open the assistant before the orb is placed: it moves clear of the
+        // orb's real place now.
+        if let Some(setup) = window
+            .app_handle()
+            .get_webview_window(crate::agent::SETUP_LABEL)
+        {
+            if setup.is_visible().unwrap_or(false) {
+                crate::setup::place(&setup);
+            }
+        }
+    }
     Ok(result)
 }
 

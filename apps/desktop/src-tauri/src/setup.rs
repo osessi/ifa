@@ -26,7 +26,7 @@ const PRESET_KEY: &str = "models.preset";
 /// Reads of the first-launch state per brain ready state, one second apart.
 const READ_ATTEMPTS: u32 = 3;
 
-/// The only settings the setup window writes (`setup_set`); the brain validates the values.
+/// The only settings the setup window writes (`setup_set`); `setup_set_params` checks each value.
 pub const SETUP_KEYS: [&str; 6] = [
     "user.first_name",
     "models.preset",
@@ -107,11 +107,57 @@ pub fn check_enroll_window(label: &str, setup_completed: bool) -> Result<(), Str
     }
 }
 
-/// Parameters of the brain's `settings.set` for a setup write; any key outside `SETUP_KEYS` is
-/// refused here, before the brain is called.
+/// Steps of the assistant (`SETUP_STEPS` in `setup/flow.ts`).
+const SETUP_STEPS: [&str; 7] = [
+    "welcome",
+    "privacy",
+    "models",
+    "voice",
+    "permissions",
+    "wake",
+    "done",
+];
+/// `models.preset` values (`presetSettingSchema` in the protocol).
+const PRESETS: [&str; 5] = ["economique", "premium", "premium_openai", "local", "custom"];
+/// Largest `models.roles` object written (four roles of a provider and a model id).
+const MAX_ROLES_BYTES: usize = 4096;
+
+/// Step 6's first-name rule (`validateFirstName`): a letter, then letters, spaces, apostrophes or
+/// hyphens, 40 at most; `null` clears it.
+fn first_name_ok(v: &Value) -> bool {
+    match v {
+        Value::Null => true,
+        Value::String(s) => {
+            let mut chars = s.chars();
+            chars.next().is_some_and(char::is_alphabetic)
+                && s.encode_utf16().count() <= 40
+                && chars.all(|c| c.is_alphabetic() || matches!(c, ' ' | '\'' | '’' | '-'))
+        }
+        _ => false,
+    }
+}
+
+fn value_ok(key: &str, v: &Value) -> bool {
+    let one_of = |allowed: &[&str]| v.as_str().is_some_and(|s| allowed.contains(&s));
+    match key {
+        "user.first_name" => first_name_ok(v),
+        "models.preset" => v.is_null() || one_of(&PRESETS),
+        "models.roles" => v.is_object() && v.to_string().len() <= MAX_ROLES_BYTES,
+        "ui.theme" => one_of(&["system", "light", "dark"]),
+        STEP_KEY => one_of(&SETUP_STEPS),
+        VOICE_SKIPPED_KEY => v.is_boolean(),
+        _ => false,
+    }
+}
+
+/// Parameters of the brain's `settings.set` for a setup write; a key outside `SETUP_KEYS` or a
+/// value of the wrong shape is refused here, before the brain is called.
 pub fn setup_set_params(key: &str, value: Value) -> Result<Value, String> {
     if !SETUP_KEYS.contains(&key) {
         return Err("setting not writable from setup".into());
+    }
+    if !value_ok(key, &value) {
+        return Err("invalid value".into());
     }
     Ok(json!({ "key": key, "value": value }))
 }
@@ -165,12 +211,18 @@ async fn read_first_launch(supervisor: &Supervisor) -> Result<FirstLaunch, Strin
 /// setup is completed; an install from before the assistant is marked set up once. A failed read
 /// is retried, then left to the next ready state (a failed brain shows on the orb).
 pub async fn sync_on_ready(app: AppHandle) {
-    let sync = app.state::<FirstLaunchSync>();
+    // A ready state can come before `app.manage(supervisor)` (the relay guards the same race):
+    // nothing is consumed, the next ready state applies it.
+    let (Some(sync), Some(supervisor)) = (
+        app.try_state::<FirstLaunchSync>(),
+        app.try_state::<Supervisor>(),
+    ) else {
+        return;
+    };
     let mut applied = sync.0.lock().await;
     if *applied {
         return;
     }
-    let supervisor = app.state::<Supervisor>();
     let mut read = read_first_launch(&supervisor).await;
     for _ in 1..READ_ATTEMPTS {
         if read.is_ok() {
@@ -436,6 +488,46 @@ mod tests {
         assert_eq!(pos, (10.0, 10.0));
     }
 
+    #[test]
+    fn placement_stays_inside_a_work_area_below_the_menu_bar() {
+        // A work area that starts below a 25 px menu bar, smaller than the setup window (Larger
+        // Text on a small screen): the window starts at the work area's top-left, never above it.
+        let small = Rect {
+            x: 0,
+            y: 25,
+            width: 600,
+            height: 500,
+        };
+        let far = Rect {
+            x: 5000,
+            y: 5000,
+            width: 10,
+            height: 10,
+        };
+        assert_eq!(
+            place_clear_of(far, SETUP_SIZE, small, PLACE_MARGIN),
+            (0.0, 25.0)
+        );
+        // The orb in the way, keep-out filling the work area: still inside it.
+        let k = Rect {
+            x: 0,
+            y: 25,
+            width: 600,
+            height: 500,
+        };
+        let (x, y) = place_clear_of(k, SETUP_SIZE, small, PLACE_MARGIN);
+        assert!(x >= 0.0 && y >= 25.0, "{x} {y}");
+        // A roomy work area below a menu bar: centred inside it.
+        let roomy = Rect {
+            x: 0,
+            y: 25,
+            width: 1440,
+            height: 875,
+        };
+        let (_, y) = place_clear_of(far, SETUP_SIZE, roomy, PLACE_MARGIN);
+        assert!(y >= 25.0 && y + SETUP_SIZE.1 <= 900.0, "{y}");
+    }
+
     fn conf_window(label: &str) -> serde_json::Value {
         let conf: serde_json::Value = serde_json::from_str(
             &std::fs::read_to_string(Path::new(env!("CARGO_MANIFEST_DIR")).join("tauri.conf.json"))
@@ -563,11 +655,44 @@ mod tests {
         }
         // The voice skip survives a relaunch (resume on permissions, not on voice).
         assert!(SETUP_KEYS.contains(&"setup.voice_skipped"));
-        for key in SETUP_KEYS {
+        let roles = json!({ "general": { "provider": "deepseek", "model": "a" }, "vision": null });
+        for (key, good) in [
+            ("user.first_name", json!("Awa")),
+            ("user.first_name", json!("Jean-Luc d’Almeida")),
+            ("user.first_name", Value::Null),
+            ("models.preset", json!("economique")),
+            ("models.preset", Value::Null),
+            ("models.roles", roles),
+            ("ui.theme", json!("dark")),
+            ("setup.step", json!("permissions")),
+            ("setup.voice_skipped", json!(true)),
+        ] {
             assert_eq!(
-                setup_set_params(key, json!("x")).unwrap(),
-                json!({ "key": key, "value": "x" })
+                setup_set_params(key, good.clone()).unwrap(),
+                json!({ "key": key, "value": good })
             );
+        }
+        assert_eq!(SETUP_KEYS.len(), 6);
+    }
+
+    #[test]
+    fn setup_set_refuses_bad_values() {
+        let long_name = "A".repeat(41);
+        let big_roles = json!({ "general": "x".repeat(MAX_ROLES_BYTES) });
+        for (key, bad) in [
+            ("user.first_name", json!(long_name)),
+            ("user.first_name", json!("<img src=x>")),
+            ("user.first_name", json!(" Awa")),
+            ("user.first_name", json!(1)),
+            ("models.preset", json!("gratuit")),
+            ("models.roles", json!("general")),
+            ("models.roles", big_roles),
+            ("ui.theme", json!("blue")),
+            ("setup.step", json!("done ")),
+            ("setup.step", json!(3)),
+            ("setup.voice_skipped", json!("true")),
+        ] {
+            assert!(setup_set_params(key, bad.clone()).is_err(), "{key} {bad}");
         }
     }
 

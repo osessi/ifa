@@ -228,7 +228,8 @@ pub async fn voice_set_voice(
         .map_err(|e| e.to_string())
 }
 
-/// The two earcons on or off (Voice settings): applied at once and saved.
+/// The two earcons on or off (Voice settings): saved, then applied, so the voice and the setting
+/// never disagree after a failed save.
 #[tauri::command]
 pub async fn voice_set_earcons(
     window: tauri::Window,
@@ -237,12 +238,12 @@ pub async fn voice_set_earcons(
     on: bool,
 ) -> Result<(), String> {
     check_window(window.label(), &[SETTINGS_WINDOW])?;
-    hub.set_earcons(on);
     supervisor
         .call("settings.set", json!({ "key": EARCONS_KEY, "value": on }))
         .await
-        .map(|_| ())
-        .map_err(|e| e.to_string())
+        .map_err(|e| e.to_string())?;
+    hub.set_earcons(on);
+    Ok(())
 }
 
 /// Nouvel essai du micro (bouton des réglages) : seule relance possible après un refus.

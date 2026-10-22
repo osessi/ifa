@@ -446,7 +446,10 @@ pub(crate) fn open_configured_at(
     url: Option<String>,
 ) -> Result<(), String> {
     let window = window_from_config_at(app, label, url)?;
-    crate::setup::place(&window);
+    // A window already on screen keeps the place the owner gave it (a deep link only brings it up).
+    if !window.is_visible().unwrap_or(false) {
+        crate::setup::place(&window);
+    }
     window.show().map_err(|e| e.to_string())?;
     window.set_focus().map_err(|e| e.to_string())
 }

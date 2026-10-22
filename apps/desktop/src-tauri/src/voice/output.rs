@@ -148,6 +148,15 @@ impl ResilientOutput {
         Self::build(factory, Some(OUTPUT_IDLE_CLOSE), true)
     }
 
+    /// Opens the output now if it is closed (nothing is played), so the next sound starts at once:
+    /// the Listen earcon right after « Ifa ». It closes again after [`OUTPUT_IDLE_CLOSE`] unused.
+    pub fn warm(&self) {
+        let mut current = self.shared.lock();
+        if let Err(e) = self.shared.live(&mut current) {
+            log::debug!("sortie audio non préparée : {e}");
+        }
+    }
+
     fn build(factory: OutputFactory, idle_close: Option<Duration>, watch: bool) -> Arc<Self> {
         Arc::new(Self {
             shared: Arc::new(Shared {
@@ -410,6 +419,28 @@ mod tests {
         assert_eq!(*made_now[1].gain.lock().unwrap(), 0.4, "gain conservé");
         reference.pull(&mut buf, Instant::now());
         assert_eq!(buf, [2.0; 2], "référence rebranchée sur la sortie rouverte");
+    }
+
+    #[test]
+    fn warm_opens_a_closed_output_once_and_it_still_closes_when_idle() {
+        let (out, made) = resilient();
+        out.warm();
+        out.warm();
+        assert_eq!(made.lock().unwrap().len(), 1, "opened once");
+        assert_eq!(
+            made.lock().unwrap()[0].plays.load(Ordering::SeqCst),
+            0,
+            "nothing played"
+        );
+        // The earcon that follows uses the open output.
+        out.play(vec![0.0; 10]);
+        assert_eq!(made.lock().unwrap().len(), 1);
+        let t0 = Instant::now();
+        assert!(!out.shared.close_if_idle(t0));
+        assert!(
+            out.shared.close_if_idle(t0 + OUTPUT_IDLE_CLOSE),
+            "closes unused"
+        );
     }
 
     #[test]

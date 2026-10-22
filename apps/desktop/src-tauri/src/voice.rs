@@ -674,12 +674,12 @@ impl VoiceHub {
             .collect()
     }
 
-    /// Change la voix de la synthèse (vide : voix par défaut). Effet immédiat.
     /// Turns the two earcons on or off (setting `voice.earcons`).
     pub fn set_earcons(&self, on: bool) {
         self.inner.earcons.store(on, Ordering::Release);
     }
 
+    /// Change la voix de la synthèse (vide : voix par défaut). Effet immédiat.
     pub fn set_voice(&self, id: &str) -> Result<(), String> {
         if !id.is_empty() && !self.inner.backend.voices().iter().any(|v| v.id == id) {
             return Err("voix inconnue".into());
@@ -941,6 +941,14 @@ impl Inner {
         let mut dto = VoiceEventDto::from(&event);
         match &event {
             VoiceEvent::State(state) => {
+                // « Ifa » heard, the voice being checked: the Listen earcon follows, so the audio
+                // device opens now, off this thread (opening CoreAudio can take a moment).
+                if matches!(state, VoiceState::Verifying) && self.earcons.load(Ordering::Acquire) {
+                    let output = Arc::clone(&self.output);
+                    let _ = std::thread::Builder::new()
+                        .name("ifa-output-warm".into())
+                        .spawn(move || output.warm());
+                }
                 {
                     let mut s = self.state.lock().unwrap_or_else(|e| e.into_inner());
                     // Le moteur sourd se dit « non enrôlé » : la vraie cause est autre.
