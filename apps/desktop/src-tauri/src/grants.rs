@@ -141,6 +141,40 @@ pub(crate) fn key_matches(keys: &[String], app: &AppInfo, web_url: &WebUrl) -> b
     crate::credentials::page_host(web_url).is_some_and(|h| keys.contains(&h))
 }
 
+/// In a granted session, an act on a known browser itself rather than its page: the address
+/// bar or toolbar (a target or focus outside the web area, or unknown), and ⌘L, ⌘T, ⌘N (or an
+/// unreadable shortcut). The session then ends: the model never navigates off the grant's host.
+pub(crate) fn browser_chrome_act(
+    app: &AppInfo,
+    action: &ScreenAction,
+    target: Option<&ifa_screen::AxNode>,
+    focused: Option<&ifa_screen::AxNode>,
+) -> bool {
+    let browser = app.bundle_id.as_deref().is_some_and(|b| {
+        let b = b.to_lowercase();
+        ifa_screen::KNOWN_BROWSER_BUNDLES
+            .iter()
+            .any(|k| in_family(&b, k))
+    });
+    if !browser {
+        return false;
+    }
+    let outside = |n: Option<&ifa_screen::AxNode>| n.is_none_or(|n| !n.in_web_area);
+    match action {
+        ScreenAction::Key { keys } => {
+            let navigates = ifa_screen::parse_shortcut(keys).map_or(true, |s| {
+                s.mods.cmd
+                    && matches!(s.key, ifa_screen::KeyName::Char(c)
+                        if matches!(c.to_ascii_lowercase(), 'l' | 't' | 'n'))
+            });
+            navigates || outside(focused)
+        }
+        ScreenAction::Type { .. } => outside(target.or(focused)),
+        ScreenAction::Click { .. } | ScreenAction::Drag { .. } => outside(target),
+        _ => false,
+    }
+}
+
 /// What the card shows of `keys` (sorted), every one of them: each installed app as « name
 /// (bundle id) », any other key verbatim. Also the grant's stored label.
 fn shown_keys(keys: &[String], names: &[Option<String>]) -> String {

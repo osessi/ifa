@@ -1380,6 +1380,17 @@ impl ScreenApi {
                         .session
                         .classify_full(meta.inner, &action)
                         .map_err(screen_error)?;
+                    // Nor on the browser itself: typed navigation would bypass the host check.
+                    if active.grant.is_some()
+                        && crate::grants::browser_chrome_act(
+                            &meta.app,
+                            &action,
+                            c.target.as_ref(),
+                            c.focused.as_ref(),
+                        )
+                    {
+                        return Ok(None);
+                    }
                     let field = c.target.or(c.focused).map(|n| (n.role, n.frame));
                     Ok(Some((c.risk, c.reason.code, field)))
                 })
@@ -1914,6 +1925,13 @@ pub(crate) mod tests {
         harness_with(|dir| (dir.join("apps.json"), dir.join("sites.json")))
     }
 
+    /// Signals of an unlocked Mac (no screen session starts while it is locked or unknown).
+    pub(crate) fn unlocked() -> Arc<ifa_platform::FakeSignals> {
+        let signals = Arc::new(ifa_platform::FakeSignals::default());
+        *signals.locked.lock().unwrap() = Some(false);
+        signals
+    }
+
     fn harness_with(files: impl FnOnce(&std::path::Path) -> (PathBuf, PathBuf)) -> Harness {
         let dir = tempfile::tempdir().unwrap();
         let (apps, sites) = files(dir.path());
@@ -1949,6 +1967,7 @@ pub(crate) mod tests {
             Arc::new(ifa_platform::BasicHardware),
         )
         .with_denied_apps_file(apps)
+        .with_signals(unlocked())
         .with_screen(screen_api);
         let ui = Arc::new(StdMutex::new(Vec::new()));
         {
@@ -3871,7 +3890,7 @@ pub(crate) mod tests {
         assert_eq!(err.code, SCREEN_PERMISSION_MISSING);
         assert_eq!(err.data, Some(json!({ "permission": "accessibility" })));
         // No machine control on an unsupported system.
-        let api = CoreApi::new(Arc::new(MemoryVault::new()));
+        let api = CoreApi::new(Arc::new(MemoryVault::new())).with_signals(unlocked());
         let err = api
             .request("screen.session.start", json!({ "turnId": "t" }))
             .await

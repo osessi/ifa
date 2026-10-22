@@ -583,8 +583,14 @@ impl CoreApi {
             .get()
             .and_then(|t| t.idle_seconds())
             .filter(|s| s.is_finite() && *s >= 0.0)?;
+        Some((idle, self.mac_locked()))
+    }
+
+    /// Locked or asleep. Unknown (no event since launch): read from the session now, and
+    /// locked if that fails too.
+    fn mac_locked(&self) -> bool {
         let known = self.listen_gate().locked();
-        let locked = match known {
+        match known {
             Some(locked) => locked,
             None => match self.signals.screen_locked() {
                 Some(locked) => {
@@ -593,8 +599,7 @@ impl CoreApi {
                 }
                 None => true,
             },
-        };
-        Some((idle, locked))
+        }
     }
 
     /// `system.presence`: the owner's idle time and whether the Mac is locked or asleep, for
@@ -897,6 +902,17 @@ impl CoreApi {
         if let Some((turn, new, ends)) = seen {
             self.listen_gate()
                 .turn_event(&turn, new, ends, Instant::now());
+            // The owner comes first: an automation's screen session ends when an owner turn starts.
+            if new {
+                let background = self
+                    .background
+                    .lock()
+                    .unwrap_or_else(|e| e.into_inner())
+                    .clone();
+                if let Some(background) = background.filter(|b| *b != turn) {
+                    self.screen.end_turn(&background);
+                }
+            }
         }
         // A turn that ends ends its screen session.
         let kind = ev.get("kind").and_then(Value::as_str);
@@ -1577,7 +1593,24 @@ impl InboundHandler for CoreApi {
                     .await
             }
             m if m.starts_with("screen.") || m == "credentials.list" => {
-                // An automation's session never starts while the owner is at the Mac, nor locked.
+                // No session at all while the Mac is locked or asleep (or that is unknown): a
+                // deferred read would act for no one.
+                if m == "screen.session.start" && self.mac_locked() {
+                    log::info!("screen session refused: Mac locked or asleep");
+                    return Err(InboundError {
+                        code: crate::screen_api::SCREEN_PRIVACY,
+                        message: "Mac verrouillé ou en veille".into(),
+                        data: Some(json!({ "reason": "locked" })),
+                    });
+                }
+                // A standing grant is an automation's only: never in the owner's turn.
+                if m == "screen.session.start"
+                    && self.running_turn().is_some()
+                    && params.get("automation").is_some()
+                {
+                    return Err(invalid_params());
+                }
+                // An automation's session never starts while the owner is at the Mac.
                 if m == "screen.session.start"
                     && self.running_turn().is_none()
                     && self.screen_turn().is_some()
@@ -3765,11 +3798,11 @@ pub(crate) mod tests {
     async fn automation_screen_session_needs_the_owner_away() {
         let reason = |e: InboundError| e.data.and_then(|d| d["reason"].as_str().map(String::from));
         let start = json!({ "turnId": "auto-1" });
-        for (idle, locked) in [
-            (None, Some(false)),
-            (Some(10.0), Some(false)),
-            (Some(600.0), Some(true)),
-            (Some(600.0), None),
+        for (idle, locked, why) in [
+            (None, Some(false), "owner_absent"),
+            (Some(10.0), Some(false), "owner_absent"),
+            (Some(600.0), Some(true), "locked"),
+            (Some(600.0), None, "locked"),
         ] {
             let api = api_with_presence(idle, locked);
             api.notify(
@@ -3777,7 +3810,7 @@ pub(crate) mod tests {
                 json!({ "turnId": "auto-1", "active": true }),
             );
             let e = api.request("screen.session.start", start.clone()).await;
-            assert_eq!(reason(e.unwrap_err()).as_deref(), Some("owner_absent"));
+            assert_eq!(reason(e.unwrap_err()).as_deref(), Some(why));
         }
         // Away from an unlocked Mac: the session goes on to the screen (unsupported here).
         let api = api_with_presence(Some(600.0), Some(false));
@@ -3787,8 +3820,25 @@ pub(crate) mod tests {
         );
         let e = api.request("screen.session.start", start).await;
         assert_ne!(reason(e.unwrap_err()).as_deref(), Some("owner_absent"));
-        // The owner's own turn is never held back by presence.
-        let api = api_with_presence(Some(1.0), Some(true));
+        // The owner's own turn is never held back by presence; a locked Mac holds back any turn.
+        for (locked, refused) in [
+            (Some(false), None),
+            (Some(true), Some("locked")),
+            (None, Some("locked")),
+        ] {
+            let api = api_with_presence(Some(1.0), locked);
+            api.notify(
+                "agent.event",
+                json!({ "turnId": "t1", "kind": "state", "state": "routing" }),
+            );
+            let e = api
+                .request("screen.session.start", json!({ "turnId": "t1" }))
+                .await;
+            assert_eq!(reason(e.unwrap_err()).as_deref(), refused, "{locked:?}");
+        }
+        // Asleep: the same.
+        let api = api_with_presence(Some(1.0), Some(false));
+        api.note_power(PowerEvent::Sleep);
         api.notify(
             "agent.event",
             json!({ "turnId": "t1", "kind": "state", "state": "routing" }),
@@ -3796,7 +3846,43 @@ pub(crate) mod tests {
         let e = api
             .request("screen.session.start", json!({ "turnId": "t1" }))
             .await;
-        assert_ne!(reason(e.unwrap_err()).as_deref(), Some("owner_absent"));
+        assert_eq!(reason(e.unwrap_err()).as_deref(), Some("locked"));
+    }
+
+    #[tokio::test]
+    async fn owner_turn_ends_the_automation_session_and_never_takes_its_grant() {
+        let h = crate::screen_api::tests::harness();
+        h.api.set_idle_source(Arc::new(Idle(Some(600.0))));
+        h.api.notify(
+            "agent.background",
+            json!({ "turnId": "auto-1", "active": true }),
+        );
+        let r = h
+            .api
+            .request(
+                "screen.session.start",
+                json!({ "turnId": "auto-1", "automation": { "automationId": "a1", "runId": "r1" } }),
+            )
+            .await
+            .unwrap();
+        let session = r["sessionId"].as_str().unwrap().to_string();
+        assert!(h.api.screen().is_live(&session));
+        // The owner speaks: their turn starts, the automation's session ends.
+        h.api.notify(
+            "agent.event",
+            json!({ "turnId": "t1", "kind": "state", "state": "routing" }),
+        );
+        assert!(!h.api.screen().is_live(&session));
+        // An automation run named in the owner's turn: refused.
+        let e = h
+            .api
+            .request(
+                "screen.session.start",
+                json!({ "turnId": "t1", "automation": { "automationId": "a1", "runId": "r1" } }),
+            )
+            .await
+            .unwrap_err();
+        assert_eq!(e.code, -32602);
     }
 
     #[test]

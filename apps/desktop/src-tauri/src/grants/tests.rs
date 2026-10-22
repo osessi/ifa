@@ -976,3 +976,79 @@ async fn granted_session_opens_only_its_grant_hosts() {
         .unwrap_err();
     assert_eq!(err.data.unwrap()["reason"], "outside_grant_app");
 }
+
+#[test]
+fn browser_chrome_acts_are_told_apart_from_page_acts() {
+    let safari = AppInfo {
+        pid: 1,
+        bundle_id: Some("com.apple.Safari".into()),
+        name: "Safari".into(),
+    };
+    let node = |web: bool| -> ifa_screen::AxNode {
+        serde_json::from_value(json!({ "id": 1, "role": "AXTextField", "label": "Champ",
+            "value": null, "secure": false, "frame": { "x": 0.0, "y": 0.0, "w": 10.0, "h": 10.0 },
+            "enabled": true, "focused": true, "pressable": true, "depth": 1, "inWebArea": web }))
+        .unwrap()
+    };
+    let (page, chrome) = (node(true), node(false));
+    let key = |k: &str| ScreenAction::Key { keys: k.into() };
+    let typing = ScreenAction::Type {
+        text: "https://autre.exemple.test/".into(),
+        target: None,
+    };
+    let chrome_act =
+        |a: &ScreenAction, t: Option<&ifa_screen::AxNode>, f: Option<&ifa_screen::AxNode>| {
+            browser_chrome_act(&safari, a, t, f)
+        };
+    // The address bar, a new tab or window, an unknown focus: the browser itself.
+    for k in ["cmd+l", "cmd+t", "cmd+n", "cmd+shift+n"] {
+        assert!(chrome_act(&key(k), None, Some(&page)), "{k}");
+    }
+    assert!(chrome_act(&key("enter"), None, Some(&chrome)));
+    assert!(chrome_act(&typing, None, Some(&chrome)));
+    assert!(chrome_act(&typing, None, None));
+    // In the page: Enter in the message box, typing in it.
+    assert!(!chrome_act(&key("enter"), None, Some(&page)));
+    assert!(!chrome_act(&typing, None, Some(&page)));
+    // Not a browser: no address bar to reach.
+    let editor = AppInfo {
+        bundle_id: Some(APP_KEY.into()),
+        ..safari.clone()
+    };
+    assert!(!browser_chrome_act(&editor, &key("cmd+l"), None, None));
+}
+
+#[tokio::test]
+async fn granted_session_never_types_in_the_address_bar() {
+    let h = harness();
+    h.screen.add_chat("Maman");
+    create(
+        &h,
+        create_params("a1", &["mail.exemple.test"], "Maman", "Bonjour"),
+        Some(true),
+    )
+    .await
+    .unwrap();
+    // The grant's page in a browser; the fake's elements are outside any web area (chrome).
+    let editor = ifa_screen::fakes::FakeScreen::editor();
+    h.screen.windows.set_frontmost(Some(AppInfo {
+        bundle_id: Some("com.apple.Safari".into()),
+        name: "Safari".into(),
+        ..editor
+    }));
+    h.screen
+        .windows
+        .set_url(WebUrl::Url("https://mail.exemple.test/".into()));
+    let (session, standing) = start_run(&h, "a1", "r1").await;
+    assert!(standing);
+    let obs = h.observe(&session).await;
+    let err = h
+        .call(
+            "screen.act",
+            act_params(&session, &obs, &json!({ "kind": "key", "keys": "cmd+l" })),
+        )
+        .await
+        .unwrap_err();
+    assert_eq!(err.data.unwrap()["reason"], "outside_grant_app");
+    assert!(!h.api.screen().is_live(&session));
+}
