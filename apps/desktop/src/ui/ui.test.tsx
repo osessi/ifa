@@ -203,6 +203,11 @@ describe('PlainText', () => {
     expect(bdi.textContent).not.toContain('\u202E');
   });
 
+  it('plain_text_multiline_keeps_lines', () => {
+    const { container } = render(<PlainText value={'Bonjour‮ Awa\n​Deux  lignes'} max={Infinity} multiline />);
+    expect(container.firstElementChild!.textContent).toBe('Bonjour Awa\nDeux lignes');
+  });
+
   it('cuts long text with an ellipsis', () => {
     const { container } = render(<PlainText value={'é'.repeat(300)} max={10} />);
     // Step 8's rule (graph/text.ts): `max` graphemes kept, then « … ».

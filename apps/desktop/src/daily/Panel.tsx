@@ -8,6 +8,7 @@ import { Badge } from '../ui/Badge';
 import { Button } from '../ui/Button';
 import { Icon } from '../ui/Icon';
 import { PlainText } from '../ui/PlainText';
+import { displayText } from '../graph/text';
 import {
   INITIAL_DAILY,
   automationActArgs,
@@ -92,7 +93,9 @@ function ReminderRow({ r, run }: { r: Reminder; run: (id: string, action: string
   return (
     <li className="daily-row" data-ringing={ringing}>
       <div className="daily-row-main">
-        <span className="daily-title">{r.title}</span>
+        <span className="daily-title">
+          <PlainText value={r.title} />
+        </span>
         <span className="muted">
           {dayTime.format(r.dueAt)}
           {(r.late || r.state === 'missed') && <Badge tone="warn">{fr.daily.panel.late}</Badge>}
@@ -138,7 +141,9 @@ function AutomationRowView({ a, run }: { a: Automation; run: (action: Automation
   return (
     <li className="daily-row">
       <div className="daily-row-main">
-        <span className="daily-title">{a.title}</span>
+        <span className="daily-title">
+          <PlainText value={a.title} />
+        </span>
         <span className="muted">
           {row.when}
           {a.state === 'paused' && <Badge tone="warn">{row.state}</Badge>}
@@ -430,10 +435,12 @@ export function Panel() {
               <li key={t.id} className="daily-row daily-task">
                 <label className="check">
                   <input type="checkbox" checked={t.status === 'done'} onChange={(e) => void cmd('task_update', { id: t.id, patch: { status: e.target.checked ? 'done' : 'open' } })} />
-                  <span className="daily-title">{t.title}</span>
+                  <span className="daily-title">
+                    <PlainText value={t.title} />
+                  </span>
                 </label>
                 {t.dueAt !== null && <span className="muted">{fmt(fr.daily.panel.dueOn, { date: day.format(t.dueAt) })}</span>}
-                <Button variant="destructive" size="small" aria-label={`${fr.daily.panel.remove} : ${t.title}`} onClick={() => void cmd('task_remove', { id: t.id })}>
+                <Button variant="destructive" size="small" aria-label={fmt(fr.daily.panel.removeTask, { title: displayText(t.title, 200) })} onClick={() => void cmd('task_remove', { id: t.id })}>
                   <Icon name="x" size={14} />
                 </Button>
               </li>
@@ -461,7 +468,9 @@ export function Panel() {
             <ul className="daily-list">
               {snap!.jobs.map((j) => (
                 <li key={j.id} className="daily-row daily-row-main">
-                  <span className="daily-title">{j.label}</span>
+                  <span className="daily-title">
+                    <PlainText value={j.label} max={120} />
+                  </span>
                   <span className="muted">{fmt(fr.daily.panel.since, { time: formatTime(j.startedAt) })}</span>
                 </li>
               ))}
@@ -476,7 +485,9 @@ export function Panel() {
             <ul className="daily-list">
               {snap!.actions.map((a, i) => (
                 <li key={`${a.at}-${i}`} className="daily-row daily-row-main">
-                  <span className="daily-title">{a.summary}</span>
+                  <span className="daily-title">
+                    <PlainText value={a.summary} />
+                  </span>
                   <span className="muted">
                     {formatTime(a.at)}
                     {a.status !== 'ok' && <Badge tone="warn">{fr.daily.panel.status[a.status]}</Badge>}

@@ -694,6 +694,7 @@
       "done": "C’est fait",
       "later": "Plus tard",
       "remove": "Supprimer",
+      "removeTask": "Supprimer : {title}",
       "newReminder": "Nouveau rappel",
       "newReminderAt": "Heure du rappel",
       "add": "Ajouter",

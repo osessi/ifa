@@ -24,6 +24,7 @@ import { previewFor } from '../screen/screenStore';
 import { Badge } from '../ui/Badge';
 import { Button } from '../ui/Button';
 import { Icon } from '../ui/Icon';
+import { PlainText } from '../ui/PlainText';
 import { ProgressRing } from '../ui/ProgressRing';
 import './bubble.css';
 
@@ -176,7 +177,10 @@ export function ConfirmBox({
         <strong id={titleId}>{fr.bubble.confirm.title}</strong>
         <Countdown expiresAt={card.expiresAt} />
       </header>
-      <p className="confirm-summary">{card.summary}</p>
+      <p className="confirm-summary">
+        {/* What the owner approves: cleaned of bidi and invisible characters, never cut. */}
+        <PlainText value={card.summary} max={Infinity} />
+      </p>
       {preview && <img className="confirm-preview" src={preview} alt={fr.bubble.confirm.previewAlt} />}
       <p className="confirm-meta">
         <span>{fmt(fr.bubble.confirm.risk, { risk: fr.risk[card.risk] })}</span>
@@ -341,7 +345,9 @@ export function Bubble() {
         ))}
 
         {text ? (
-          <p className="bubble-text">{text}</p>
+          <p className="bubble-text">
+            <PlainText value={text} max={Infinity} multiline />
+          </p>
         ) : (
           (running || (ui.heard !== null && ui.turnId === null)) &&
           !ui.confirm && <p className="bubble-text muted">{fr.bubble.working}</p>
