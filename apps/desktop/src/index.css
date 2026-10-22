@@ -545,3 +545,52 @@ textarea {
   font-weight: 600;
   white-space: nowrap;
 }
+
+/* « Aperçu des états »: the live orb beside its state chips and caption. */
+.state-preview {
+  display: flex;
+  align-items: center;
+  gap: var(--space-4);
+  padding: var(--space-2) 0;
+}
+
+.state-preview-orb {
+  flex: none;
+  width: 120px;
+  height: 120px;
+}
+
+.state-preview-side {
+  display: flex;
+  flex-direction: column;
+  gap: var(--space-2);
+  min-width: 0;
+}
+
+.state-chips {
+  display: flex;
+  flex-wrap: wrap;
+  gap: 6px;
+}
+
+.state-chip {
+  height: 26px;
+  padding: 0 var(--space-3);
+  border: var(--hairline) solid var(--line);
+  border-radius: 13px;
+  background: var(--fill);
+  font: var(--text-footnote);
+  cursor: default;
+}
+
+.state-chip[aria-checked='true'] {
+  border-color: transparent;
+  background: var(--accent);
+  color: var(--on-accent);
+  font-weight: 600;
+}
+
+.state-caption {
+  min-height: 32px;
+  margin: 0;
+}

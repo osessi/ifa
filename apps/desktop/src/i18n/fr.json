@@ -111,6 +111,30 @@
         "still": "Immobile"
       },
       "restHint": "Immobile, l’orbe cligne seulement des yeux de temps en temps.",
+      "states": "Aperçu des états",
+      "statesHint": "Choisissez un état pour le voir ici. L’orbe du bureau n’en change pas.",
+      "statePick": {
+        "sleeping": "Au repos",
+        "listening": "Écoute",
+        "speaking": "Parle",
+        "thinking": "Réfléchit",
+        "acting": "Agit",
+        "consulting": "Consulte la mémoire",
+        "happy": "Content",
+        "offline": "Hors ligne",
+        "error": "Erreur"
+      },
+      "stateCaption": {
+        "sleeping": "Au repos : l’orbe respire doucement, aux couleurs de votre accent.",
+        "listening": "Bleu : Ifa vous écoute, après « Ifa » ou votre raccourci.",
+        "speaking": "Violet : Ifa vous répond à voix haute.",
+        "thinking": "Ambre : Ifa réfléchit à votre demande.",
+        "acting": "Rouge : Ifa agit à l’écran, comme vous le feriez.",
+        "consulting": "Ambre et anneau de perles : Ifa consulte sa mémoire.",
+        "happy": "Yeux en ^ ^ : Ifa est content, par exemple quand vous cliquez sur l’orbe.",
+        "offline": "Yeux fermés, couleurs éteintes : Ifa démarre ou redémarre.",
+        "error": "Rouge pâle, yeux mi-clos : quelque chose n’a pas marché."
+      },
       "startup": "Démarrage",
       "profile": "Profil de ressources",
       "profileHint": "La part de ce Mac qu’Ifa s’accorde pour ses modèles locaux.",

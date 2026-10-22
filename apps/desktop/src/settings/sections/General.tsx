@@ -5,6 +5,7 @@ import { notifySave } from '../../ui/SaveToast';
 import { validateFirstName } from '../../daily/settingsLogic';
 import { ACCENT_ORB, EYES, ORB_EYES_KEY, ORB_REST_KEY, eyesPref, restPref, toCss, type EyeStyle, type RestPref } from '../../orb/look';
 import { Orb } from '../../orb/Orb';
+import { StatePreview } from '../../orb/StatePreview';
 import { ACCENTS, ACCENT_KEY, THEME_KEY, accentPref, applyAccent, applyTheme, themePref, type AccentPref, type ThemePref } from '../../theme/theme';
 import { Button } from '../../ui/Button';
 import { SettingRow, SettingsGroup } from '../../ui/Group';
@@ -129,6 +130,9 @@ function Appearance() {
           )
         }
       />
+      <SettingRow id="general.orb_states" label={t.states} hint={t.statesHint} control={null}>
+        {eyes.value && rest.value && <StatePreview eyes={eyes.value} rest={rest.value} />}
+      </SettingRow>
     </SettingsGroup>
   );
 }

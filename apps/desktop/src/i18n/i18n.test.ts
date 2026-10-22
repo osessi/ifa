@@ -192,6 +192,8 @@ const DYNAMIC: Record<string, '*' | string[]> = {
   'daily.dnd.auto': '*',
   'daily.dnd.choices': ['off', 'hour', 'evening', 'tomorrow'],
   'orb.crown': ['talk', 'today', 'memory', 'settings'],
+  'settings.general.statePick': '*',
+  'settings.general.stateCaption': '*',
   'daily.categories': '*',
   'daily.unavailable': '*',
   'daily.panel.status': '*',

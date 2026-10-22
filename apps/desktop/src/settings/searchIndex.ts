@@ -31,6 +31,7 @@ export const SETTINGS_INDEX: readonly SettingEntry[] = [
   { id: 'general.accent', section: 'general', label: g.accent, keywords: ['apparence', 'couleur', 'indigo', 'laiton', 'latérite', 'bleu'] },
   { id: 'general.orb_eyes', section: 'general', label: g.eyes, keywords: ['apparence', 'orbe', 'yeux', 'amandes', 'pilules', 'regard'] },
   { id: 'general.orb_rest', section: 'general', label: g.rest, hint: g.restHint, keywords: ['apparence', 'orbe', 'respiration', 'immobile', 'animation'] },
+  { id: 'general.orb_states', section: 'general', label: g.states, hint: g.statesHint, keywords: ['apparence', 'orbe', 'états', 'couleurs', 'écoute', 'parle', 'réfléchit', 'agit', 'aperçu'] },
   { id: 'general.autostart', section: 'general', label: fr.settings.autostart.label, keywords: ['démarrage', 'démarrer', 'session', 'connexion', 'lancement'] },
   { id: 'general.profile', section: 'general', label: g.profile, hint: g.profileHint, keywords: ['ressources', 'performance', 'réactif', 'léger', 'batterie'] },
   { id: 'general.language', section: 'general', label: g.language, hint: g.languageHint, keywords: ['français', 'anglais', 'English', 'langue'] },

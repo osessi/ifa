@@ -7,6 +7,8 @@ vi.mock('@tauri-apps/api/event', () => ({ listen: vi.fn(() => Promise.resolve(()
 
 import { Orb } from './Orb';
 import { Crown } from './Crown';
+import { StatePreview } from './StatePreview';
+import { invoke } from '@tauri-apps/api/core';
 
 afterEach(() => {
   cleanup();
@@ -65,5 +67,29 @@ describe('Crown', () => {
     expect(document.activeElement).toBe(buttons[0]);
     fireEvent.click(buttons[2]!);
     expect(onAction).toHaveBeenCalledWith('settings');
+  });
+});
+
+describe('StatePreview', () => {
+  it('plays_each_state_here_only_with_its_caption', () => {
+    vi.spyOn(HTMLCanvasElement.prototype, 'getContext').mockReturnValue(null);
+    const calls = vi.mocked(invoke).mock.calls.length;
+    const { container } = render(<StatePreview eyes="soft" rest="breathe" />);
+    const group = screen.getByRole('radiogroup', { name: 'Aperçu des états' });
+    const chips = within(group).getAllByRole('radio');
+    expect(chips.map((c) => c.textContent)).toEqual(['Au repos', 'Écoute', 'Parle', 'Réfléchit', 'Agit', 'Consulte la mémoire', 'Content', 'Hors ligne', 'Erreur']);
+    const orb = () => container.querySelector('.orb')!.getAttribute('data-orb-state');
+    expect(orb()).toBe('listening');
+    fireEvent.click(chips[4]!);
+    expect(orb()).toBe('acting');
+    expect(container.querySelector('.state-caption')!.textContent).toMatch(/^Rouge/);
+    // Arrows walk the states; « Content » shows the rest look with happy eyes.
+    fireEvent.keyDown(chips[4]!, { key: 'ArrowRight' });
+    fireEvent.keyDown(chips[5]!, { key: 'ArrowRight' });
+    expect(chips[6]!.getAttribute('aria-checked')).toBe('true');
+    expect(document.activeElement).toBe(chips[6]);
+    expect(orb()).toBe('sleeping');
+    // A preview only: nothing reaches the core (no orb state, no voice, no action).
+    expect(vi.mocked(invoke).mock.calls.slice(calls).filter(([cmd]) => cmd !== 'a11y_prefs')).toEqual([]);
   });
 });
