@@ -34,6 +34,15 @@ fn bytes(n: usize) -> Vec<u8> {
     (0..n).map(|i| (i * 31 % 251) as u8).collect()
 }
 
+/// The part entries of `name` present in `raw`, in either generation or the first format.
+fn parts(raw: &Shared, name: &str) -> Vec<String> {
+    ["", "a", "b"]
+        .iter()
+        .flat_map(|g| (1..=10).map(move |i| format!("{name}#{g}{i}")))
+        .filter(|n| raw.get(n).unwrap().is_some())
+        .collect()
+}
+
 fn corrupt() -> Result<Option<Vec<u8>>, VaultError> {
     Err(VaultError::Backend("corrupt chunked secret".into()))
 }
@@ -44,7 +53,7 @@ fn small_value_stored_plain() {
     let value = bytes(WINDOWS_MAX_SECRET);
     v.set("token", &value).unwrap();
     assert_eq!(raw.get("token").unwrap(), Some(value.clone()));
-    assert_eq!(raw.get("token#1").unwrap(), None);
+    assert!(parts(&raw, "token").is_empty());
     assert_eq!(v.get("token").unwrap(), Some(value));
     assert_eq!(v.get("absent").unwrap(), None);
     // A short value that looks like a header still reads back as itself.
@@ -61,14 +70,11 @@ fn chunked_round_trip_over_limit() {
     let value = bytes(7_000);
     v.set(VOICEPRINT_ENTRY, &value).unwrap();
     assert_eq!(v.get(VOICEPRINT_ENTRY).unwrap(), Some(value));
-    for i in 1..=3 {
-        let part = raw
-            .get(&format!("{VOICEPRINT_ENTRY}#{i}"))
-            .unwrap()
-            .unwrap();
-        assert!(part.len() <= WINDOWS_MAX_SECRET);
+    let names = parts(&raw, VOICEPRINT_ENTRY);
+    assert_eq!(names.len(), 3, "{names:?}");
+    for n in names {
+        assert!(raw.get(&n).unwrap().unwrap().len() <= WINDOWS_MAX_SECRET);
     }
-    assert_eq!(raw.get(&format!("{VOICEPRINT_ENTRY}#4")).unwrap(), None);
     assert!(raw.get(VOICEPRINT_ENTRY).unwrap().unwrap().len() <= WINDOWS_MAX_SECRET);
 }
 
@@ -76,7 +82,7 @@ fn chunked_round_trip_over_limit() {
 fn chunk_missing_is_error_not_partial() {
     let (v, raw) = vault();
     v.set("token", &bytes(6_000)).unwrap();
-    raw.delete("token#2").unwrap();
+    raw.delete(&parts(&raw, "token")[1]).unwrap();
     assert_eq!(v.get("token"), corrupt());
 }
 
@@ -84,12 +90,13 @@ fn chunk_missing_is_error_not_partial() {
 fn hash_mismatch_is_error() {
     let (v, raw) = vault();
     v.set("token", &bytes(6_000)).unwrap();
-    let mut part = raw.get("token#3").unwrap().unwrap();
+    let third = parts(&raw, "token")[2].clone();
+    let mut part = raw.get(&third).unwrap().unwrap();
     part[0] ^= 1;
-    raw.set("token#3", &part).unwrap();
+    raw.set(&third, &part).unwrap();
     assert_eq!(v.get("token"), corrupt());
     // A truncated part too.
-    raw.set("token#3", &part[1..]).unwrap();
+    raw.set(&third, &part[1..]).unwrap();
     assert_eq!(v.get("token"), corrupt());
 }
 
@@ -97,16 +104,13 @@ fn hash_mismatch_is_error() {
 fn rewrite_shorter_deletes_stale_chunks() {
     let (v, raw) = vault();
     v.set("token", &bytes(9_000)).unwrap();
-    assert!(raw.get("token#4").unwrap().is_some());
+    assert_eq!(parts(&raw, "token").len(), 4);
     v.set("token", &bytes(5_000)).unwrap();
     assert_eq!(v.get("token").unwrap(), Some(bytes(5_000)));
-    assert!(raw.get("token#3").unwrap().is_some());
-    assert_eq!(raw.get("token#4").unwrap(), None);
+    assert_eq!(parts(&raw, "token").len(), 3);
     v.set("token", b"short").unwrap();
     assert_eq!(v.get("token").unwrap(), Some(b"short".to_vec()));
-    for i in 1..=4 {
-        assert_eq!(raw.get(&format!("token#{i}")).unwrap(), None, "part {i}");
-    }
+    assert!(parts(&raw, "token").is_empty());
 }
 
 #[test]
@@ -114,9 +118,8 @@ fn delete_removes_all_parts() {
     let (v, raw) = vault();
     v.set("token", &bytes(7_000)).unwrap();
     v.delete("token").unwrap();
-    for name in ["token", "token#1", "token#2", "token#3"] {
-        assert_eq!(raw.get(name).unwrap(), None, "{name}");
-    }
+    assert_eq!(raw.get("token").unwrap(), None);
+    assert!(parts(&raw, "token").is_empty());
     assert_eq!(v.delete("token"), Ok(()), "absent = Ok");
     v.set("plain", b"x").unwrap();
     v.delete("plain").unwrap();
@@ -167,4 +170,90 @@ fn no_secret_service_explains() {
     // Off Linux the OS vault is always there; the Linux CI job checks a real bus.
     #[cfg(not(target_os = "linux"))]
     assert_eq!(ifa_vault::vault_available(), Ok(()));
+}
+
+/// Fails every `set` after the first `ok` ones (a Credential Manager error, or a crash).
+struct FailAfter {
+    raw: Shared,
+    ok: std::sync::atomic::AtomicUsize,
+}
+
+impl Vault for FailAfter {
+    fn get(&self, name: &str) -> Result<Option<Vec<u8>>, VaultError> {
+        self.raw.get(name)
+    }
+    fn set(&self, name: &str, value: &[u8]) -> Result<(), VaultError> {
+        use std::sync::atomic::Ordering;
+        let left = self.ok.load(Ordering::SeqCst);
+        if left == 0 {
+            return Err(VaultError::Backend("injected failure".into()));
+        }
+        self.ok.store(left - 1, Ordering::SeqCst);
+        self.raw.set(name, value)
+    }
+    fn delete(&self, name: &str) -> Result<(), VaultError> {
+        self.raw.delete(name)
+    }
+}
+
+fn failing_after(raw: &Shared, ok: usize) -> ChunkedVault<FailAfter> {
+    ChunkedVault::new(
+        FailAfter {
+            raw: raw.clone(),
+            ok: ok.into(),
+        },
+        WINDOWS_MAX_SECRET,
+    )
+}
+
+#[test]
+fn interrupted_rewrite_keeps_old_value() {
+    for old in [bytes(7_000), b"short old".to_vec()] {
+        for fail_at in 0..4 {
+            let (v, raw) = vault();
+            v.set("token", &old).unwrap();
+            // The new value needs 3 parts and a header: fail before the header is written.
+            let w = failing_after(&raw, fail_at);
+            assert!(w.set("token", &bytes(6_500)).is_err(), "fail at {fail_at}");
+            assert_eq!(
+                v.get("token").unwrap(),
+                Some(old.clone()),
+                "fail at {fail_at}"
+            );
+            // A later full write succeeds and leaves no part of the failed attempt behind.
+            v.set("token", b"new").unwrap();
+            assert_eq!(v.get("token").unwrap(), Some(b"new".to_vec()));
+            let left = parts(&raw, "token");
+            assert!(left.is_empty(), "fail at {fail_at}: {left:?}");
+        }
+    }
+}
+
+#[test]
+fn rewrites_alternate_and_legacy_header_still_reads() {
+    let (v, raw) = vault();
+    for n in [6_000, 9_000, 3_000, 7_000] {
+        v.set("token", &bytes(n)).unwrap();
+        assert_eq!(v.get("token").unwrap(), Some(bytes(n)));
+    }
+    v.delete("token").unwrap();
+    // The first format: `IFACHUNK1`, parts `name#1…`.
+    let value = bytes(5_000);
+    let parts: Vec<&[u8]> = value.chunks(WINDOWS_MAX_SECRET).collect();
+    for (i, p) in parts.iter().enumerate() {
+        raw.set(&format!("old#{}", i + 1), p).unwrap();
+    }
+    use sha2::Digest;
+    let mut header = b"IFACHUNK1".to_vec();
+    header.extend((parts.len() as u16).to_be_bytes());
+    header.extend(sha2::Sha256::digest(&value));
+    raw.set("old", &header).unwrap();
+    assert_eq!(v.get("old").unwrap(), Some(value));
+    v.set("old", &bytes(6_000)).unwrap();
+    assert_eq!(v.get("old").unwrap(), Some(bytes(6_000)));
+    assert_eq!(raw.get("old#1").unwrap(), None, "legacy parts cleaned");
+    v.delete("old").unwrap();
+    for s in ["", "#1", "#a1", "#b1"] {
+        assert_eq!(raw.get(&format!("old{s}")).unwrap(), None, "{s}");
+    }
 }
