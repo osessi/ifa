@@ -175,6 +175,23 @@ describe('settings content II', () => {
     await waitFor(() => expect(sent('denied_sites_set')).toEqual([{ hosts: ['impots.gouv.fr'] }]));
   });
 
+  it('denied_apps_removal_asks_first', async () => {
+    answers.denied_apps_get = ['com.exemple.banque', 'Notes\u202E'];
+    answers.denied_apps_set = ['Notes'];
+    render(<Privacy />);
+    const apps = document.getElementById('privacy.denied_apps')!;
+    // Labels are cleaned plain text; anchors are by position, never colliding.
+    expect(await within(apps).findByText('Notes')).toBeTruthy();
+    expect(document.getElementById('privacy.denied_app_1')).toBeTruthy();
+    fireEvent.click(within(apps).getAllByRole('button', { name: 'Retirer' })[0]!);
+    const dialog = screen.getByRole('alertdialog', { name: 'Retirer com.exemple.banque ?' });
+    expect(document.activeElement).toBe(within(dialog).getByRole('button', { name: 'Annuler' }));
+    expect(fireEvent.keyDown(within(dialog).getByRole('button', { name: 'Retirer' }), { key: 'Enter' })).toBe(false);
+    expect(sent('denied_apps_set')).toEqual([]);
+    fireEvent.click(within(dialog).getByRole('button', { name: 'Retirer' }));
+    await waitFor(() => expect(sent('denied_apps_set')).toEqual([{ entries: ['Notes\u202E'] }]));
+  });
+
   it('sensitive_sources_three_way', async () => {
     render(<Privacy />);
     const row = await screen.findByRole('group', { name: /WhatsApp/ });

@@ -6,6 +6,7 @@ import { ConfirmDialog } from '../ui/ConfirmDialog';
 import { SettingsGroup } from '../ui/Group';
 import { PlainText } from '../ui/PlainText';
 import { fmt } from '../i18n/format';
+import { displayText } from '../graph/text';
 
 interface Credential {
   host: string;
@@ -89,7 +90,7 @@ export function Credentials() {
         <ConfirmDialog
           destructive
           title={fr.prefs.screen.credentials.removeTitle}
-          body={fmt(fr.prefs.screen.credentials.removeBody, { account: removing.account, host: removing.host })}
+          body={fmt(fr.prefs.screen.credentials.removeBody, { account: displayText(removing.account, 200), host: displayText(removing.host, 253) })}
           confirmLabel={fr.prefs.remove}
           onCancel={() => setRemoving(null)}
           onConfirm={() => remove(removing)}

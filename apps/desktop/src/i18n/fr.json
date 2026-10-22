@@ -139,7 +139,7 @@
       "taskApps": "Applications"
     },
     "modules": {
-      "title": "Modules"
+      "title": "Bô"
     }
   },
   "ask": {
@@ -395,10 +395,13 @@
     },
     "denied": {
       "title": "Applications interdites",
-      "hint": "Ifa ne les ouvrira jamais, même si on le lui demande. Une par ligne : nom de l’app ou identifiant (com.exemple.app).",
-      "applied": "Appliqué : {ids}",
-      "none": "aucune",
-      "unavailable": "Liste indisponible : par sécurité, Ifa n’ouvre aucune application."
+      "hint": "Ifa ne les ouvrira jamais, même si on le lui demande : nom de l’app ou identifiant (com.exemple.app).",
+      "unavailable": "Liste indisponible : par sécurité, Ifa n’ouvre aucune application.",
+      "empty": "Aucune application interdite.",
+      "placeholder": "Nom de l’app ou com.exemple.app",
+      "add": "Ajouter une application interdite",
+      "removeTitle": "Retirer {app} ?",
+      "removeBody": "Ifa pourra de nouveau ouvrir et utiliser cette application quand vous le lui demanderez."
     },
     "calendar": {
       "usageDescription": "Ifa lit les événements de votre calendrier pour vous les rappeler et préparer le résumé de votre journée. Il n’y change rien."

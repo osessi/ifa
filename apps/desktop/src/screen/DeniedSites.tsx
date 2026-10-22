@@ -5,9 +5,12 @@ import { Button } from '../ui/Button';
 import { ConfirmDialog } from '../ui/ConfirmDialog';
 import { SettingRow, SettingsGroup } from '../ui/Group';
 import { fmt } from '../i18n/format';
+import { displayText } from '../graph/text';
 import { clampSteps, parseDeniedHosts, STEPS_MAX, STEPS_MIN } from './screenStore';
 
 const MAX_STEPS_KEY = 'screen.max_steps';
+/** Longest DNS name. */
+const HOST_MAX = 253;
 const STEPS_DEFAULT = 25;
 
 /** Sites Ifa never looks at nor touches (kept by the core), and the apps always excluded. */
@@ -42,11 +45,12 @@ export function DeniedSites() {
     <SettingsGroup id="screen.sites" title={t.title} footer={fr.prefs.screen.always}>
       {applied === null && <p className="note note-warn">{t.unavailable}</p>}
       {applied?.length === 0 && <p className="hint">{t.empty}</p>}
-      {applied?.map((host) => (
+      {applied?.map((host, i) => (
         <SettingRow
           key={host}
-          id={`screen.site_${host.replace(/[^a-z0-9]/g, '_').slice(0, 30)}`}
-          label={host}
+          // By position: two hosts never share an anchor (search never targets these rows).
+          id={`screen.site_${i}`}
+          label={displayText(host, HOST_MAX)}
           control={
             <Button variant="destructive" onClick={() => setRemoving(host)}>
               {fr.prefs.remove}
@@ -85,7 +89,7 @@ export function DeniedSites() {
       {removing !== null && applied && (
         <ConfirmDialog
           destructive
-          title={fmt(t.removeTitle, { host: removing })}
+          title={fmt(t.removeTitle, { host: displayText(removing, HOST_MAX) })}
           body={t.removeBody}
           confirmLabel={fr.prefs.remove}
           onCancel={() => setRemoving(null)}

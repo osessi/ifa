@@ -4,49 +4,90 @@ import fr from '../../i18n/fr.json';
 import { fmt } from '../../i18n/format';
 import { SourcesSettings } from '../../daily/SourcesSettings';
 import { Button } from '../../ui/Button';
+import { ConfirmDialog } from '../../ui/ConfirmDialog';
 import { SettingRow, SettingsGroup } from '../../ui/Group';
+import { displayText } from '../../graph/text';
 
 const t = fr.settings.privacy;
+/** An app name or bundle identifier, as shown. */
+const APP_MAX = 120;
 
-/** Apps Ifa never looks at nor touches: the core resolves and keeps the list. */
+/** Apps Ifa never looks at nor touches: the core resolves and keeps the list; removing one asks first. */
 function DeniedApps() {
   const [applied, setApplied] = useState<string[] | null | undefined>(undefined);
   const [text, setText] = useState('');
   const [failed, setFailed] = useState(false);
+  const [removing, setRemoving] = useState<string | null>(null);
+  const d = fr.prefs.denied;
   useEffect(() => {
     invoke<string[] | null>('denied_apps_get')
-      .then((ids) => {
-        setApplied(ids);
-        setText((ids ?? []).join('\n'));
-      })
+      .then(setApplied)
       .catch(() => setApplied(null));
   }, []);
-  const save = async () => {
-    const entries = text
-      .split('\n')
-      .map((l) => l.trim())
-      .filter(Boolean);
+  const write = async (entries: string[]) => {
     try {
-      const ids = await invoke<string[]>('denied_apps_set', { entries });
-      setApplied(ids);
-      setText(ids.join('\n'));
+      setApplied(await invoke<string[]>('denied_apps_set', { entries }));
       setFailed(false);
     } catch {
       setFailed(true);
     }
   };
+  const add = () => {
+    const entry = text.trim();
+    if (!entry || !applied) return;
+    setText('');
+    void write([...applied, entry]);
+  };
   return (
-    <SettingsGroup id="privacy.denied_apps" title={fr.prefs.denied.title}>
-      <p className="hint">{fr.prefs.denied.hint}</p>
-      {applied === null && <p className="note note-warn">{fr.prefs.denied.unavailable}</p>}
-      <textarea rows={5} value={text} spellCheck={false} aria-label={fr.prefs.denied.title} onChange={(e) => setText(e.target.value)} />
-      <div className="actions actions-start">
-        <Button variant="primary" onClick={() => void save()}>
-          {fr.prefs.save}
-        </Button>
-        {failed && <span className="note-error">{fr.prefs.saveFailed}</span>}
-      </div>
-      {applied && <p className="hint">{fmt(fr.prefs.denied.applied, { ids: applied.length ? applied.join(', ') : fr.prefs.denied.none })}</p>}
+    <SettingsGroup id="privacy.denied_apps" title={d.title} footer={d.hint}>
+      {applied === null && <p className="note note-warn">{d.unavailable}</p>}
+      {applied?.length === 0 && <p className="hint">{d.empty}</p>}
+      {applied?.map((app, i) => (
+        <SettingRow
+          key={app}
+          id={`privacy.denied_app_${i}`}
+          label={displayText(app, APP_MAX)}
+          control={
+            <Button variant="destructive" onClick={() => setRemoving(app)}>
+              {fr.prefs.remove}
+            </Button>
+          }
+        />
+      ))}
+      {applied && (
+        <form
+          className="inline-form"
+          onSubmit={(e) => {
+            e.preventDefault();
+            add();
+          }}
+        >
+          <input
+            type="text"
+            className="grow"
+            value={text}
+            spellCheck={false}
+            autoComplete="off"
+            placeholder={d.placeholder}
+            aria-label={d.add}
+            onChange={(e) => setText(e.target.value)}
+          />
+          <button type="submit" className="btn" disabled={!text.trim()}>
+            {fr.prefs.add}
+          </button>
+        </form>
+      )}
+      {failed && <p className="ui-error">{fr.prefs.saveFailed}</p>}
+      {removing !== null && applied && (
+        <ConfirmDialog
+          destructive
+          title={fmt(d.removeTitle, { app: displayText(removing, APP_MAX) })}
+          body={d.removeBody}
+          confirmLabel={fr.prefs.remove}
+          onCancel={() => setRemoving(null)}
+          onConfirm={() => write(applied.filter((x) => x !== removing)).finally(() => setRemoving(null))}
+        />
+      )}
     </SettingsGroup>
   );
 }
