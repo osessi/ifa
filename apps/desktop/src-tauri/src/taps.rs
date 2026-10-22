@@ -10,7 +10,9 @@ use std::sync::atomic::{AtomicU64, Ordering};
 use std::sync::{Arc, Mutex};
 use std::time::{Duration, Instant};
 
-use ifa_taps::{matches, Side, SideRule, TapDetector, TapEvent, TapParams, TapPattern};
+use ifa_taps::{
+    matches, RawRing, Side, SideEstimator, SideRule, TapDetector, TapEvent, TapParams, TapPattern,
+};
 use ifa_voice::FrameHook;
 use serde::Serialize;
 use serde_json::{json, Value};
@@ -32,6 +34,10 @@ pub const CALIBRATION_MAX: Duration = Duration::from_secs(120);
 pub const FIRE_QUEUE: usize = 4;
 /// Tauri event of the test mode, to the settings window.
 pub const TAP_DETECTED_EVENT: &str = "tap-detected";
+/// Tauri event at the end of the left-knock calibration, to the settings window.
+pub const SIDE_CALIBRATED_EVENT: &str = "tap-side-calibrated";
+/// Brain setting holding the calibrated side sign (1: channel 0 is the owner's left; −1).
+pub const SIDE_SIGN_KEY: &str = "triggers.taps_side_sign";
 
 /// The taps part of a `triggers.config` result.
 #[derive(Debug, Clone, PartialEq)]
@@ -97,6 +103,8 @@ pub enum Hit {
     Fire(String),
     /// Test mode: shown to the settings window, nothing fires.
     Heard(TapEvent),
+    /// The three left knocks of the side calibration: the sign, or `None` (no clear side).
+    SideCalibrated(Option<i8>),
 }
 
 /// Payload of [`TAP_DETECTED_EVENT`].
@@ -128,6 +136,14 @@ pub struct TapHub {
     detector: Option<TapDetector>,
     last_fire: Option<Instant>,
     calibrating_until: Option<Instant>,
+    /// Raw two-channel ring of the open microphone (devices with ≥ 2 channels only).
+    ring: Option<RawRing>,
+    /// Side sign from the owner's three left knocks.
+    sign: Option<i8>,
+    /// Waiting for the three left knocks.
+    side_calibrating: bool,
+    /// Side sign the detector was built with.
+    built_sign: Option<i8>,
 }
 
 impl TapHub {
@@ -143,20 +159,62 @@ impl TapHub {
     /// Test mode on (for at most [`CALIBRATION_MAX`] from `now`) or off.
     pub fn calibrate(&mut self, on: bool, now: Instant) {
         self.calibrating_until = on.then(|| now + CALIBRATION_MAX);
+        if !on {
+            self.side_calibrating = false;
+        }
         self.rebuild();
+    }
+
+    /// Test mode waiting for three knocks on the owner's left; `false` (nothing changes)
+    /// without a two-channel input.
+    pub fn calibrate_side(&mut self, on: bool, now: Instant) -> bool {
+        if on && self.ring.is_none() {
+            return false;
+        }
+        self.side_calibrating = on;
+        self.calibrate(on, now);
+        true
+    }
+
+    /// The newly opened microphone's raw ring (`None`: one channel, no side).
+    pub fn set_ring(&mut self, ring: Option<RawRing>) {
+        self.ring = ring;
+        self.rebuild();
+    }
+
+    /// The stored calibration (read from the brain's settings).
+    pub fn set_sign(&mut self, sign: Option<i8>) {
+        self.sign = sign.map(|s| if s < 0 { -1 } else { 1 });
+        self.rebuild();
+    }
+
+    /// Left/right can be told: a two-channel input and a calibration.
+    pub fn side_available(&self) -> bool {
+        self.ring.is_some() && self.sign.is_some()
     }
 
     fn rebuild(&mut self) {
         let sensitivity = self.config.sensitivity;
+        // While calibrating, a provisional +1: a knock reaching channel 0 first reads « left ».
+        let sign = self.ring.as_ref().and(if self.side_calibrating {
+            Some(1)
+        } else {
+            self.sign
+        });
         if !self.config.enabled && self.calibrating_until.is_none() {
             self.detector = None;
-        } else if let Some(detector) = &mut self.detector {
+        } else if let Some(detector) = self.detector.as_mut().filter(|_| self.built_sign == sign) {
             detector.set_sensitivity(sensitivity);
         } else {
-            self.detector = Some(TapDetector::new(TapParams {
+            let mut detector = TapDetector::new(TapParams {
                 sensitivity,
                 ..TapParams::default()
-            }));
+            });
+            if let (Some(ring), Some(sign)) = (&self.ring, sign) {
+                detector = detector.with_side(SideEstimator::new(ring.rate(), sign), ring.clone());
+            }
+            self.detector = Some(detector);
+            self.built_sign = sign;
         }
     }
 
@@ -171,6 +229,17 @@ impl TapHub {
 
     pub fn on_event(&mut self, ev: &TapEvent) -> Option<Hit> {
         if self.calibrating_until.is_some() {
+            if self.side_calibrating && ev.count == 3 {
+                // shortcut: the detector's majority side of the three knocks (each needs a clear
+                // delay); a per-knock unanimity check would need the knocks' lags.
+                let sign = ev.side.map(|s| if s == Side::Left { 1 } else { -1 });
+                self.side_calibrating = false;
+                if sign.is_some() {
+                    self.sign = sign;
+                }
+                self.rebuild();
+                return Some(Hit::SideCalibrated(sign));
+            }
             return Some(Hit::Heard(*ev));
         }
         if !self.config.enabled
@@ -236,12 +305,11 @@ pub struct Hardware {
     pub accelerometer: bool,
 }
 
-/// shortcut: no side calibration is stored yet and the accelerometer is deferred (Task 4), so
-/// both are false and the brain keeps count-only bindings; the left-knock calibration (Task 18)
-/// turns on the raw ring and reports `sideAvailable` from it.
-pub fn hardware() -> Hardware {
+/// The side is available with a two-channel input and a stored calibration; the accelerometer
+/// is deferred (Task 4).
+pub fn hardware(hub: &TapHub) -> Hardware {
     Hardware {
-        side_available: false,
+        side_available: hub.side_available(),
         accelerometer: false,
     }
 }
@@ -264,7 +332,18 @@ pub async fn sync(supervisor: &Supervisor, hub: &Mutex<TapHub>) {
 /// Tells the brain what the hardware can do, then re-reads the bindings (those it keeps
 /// depend on the side). At brain ready and at each newly opened microphone.
 pub async fn refresh(supervisor: &Supervisor, hub: &Mutex<TapHub>) {
-    let report = serde_json::to_value(hardware()).expect("plain struct");
+    let sign = supervisor
+        .call("settings.get", json!({ "key": SIDE_SIGN_KEY }))
+        .await
+        .ok()
+        .and_then(|v| v.get("value").and_then(Value::as_i64))
+        .filter(|s| *s == 1 || *s == -1)
+        .map(|s| s as i8);
+    let report = {
+        let mut hub = hub.lock().unwrap_or_else(|e| e.into_inner());
+        hub.set_sign(sign);
+        serde_json::to_value(hardware(&hub)).expect("plain struct")
+    };
     if let Err(e) = supervisor.notify("triggers.hardware", report).await {
         log::debug!("tap hardware not reported: {e}");
         return;
@@ -288,8 +367,13 @@ impl Taps {
         }
     }
 
-    /// The engine's frame hook: fires go to the queue, test-mode hits to `heard`.
-    pub fn frame_hook(&self, heard: impl Fn(&TapEvent) + Send + 'static) -> FrameHook {
+    /// The engine's frame hook: fires go to the queue, test-mode hits to `heard`, the end of a
+    /// side calibration to `calibrated`.
+    pub fn frame_hook(
+        &self,
+        heard: impl Fn(&TapEvent) + Send + 'static,
+        calibrated: impl Fn(Option<i8>) + Send + 'static,
+    ) -> FrameHook {
         let hub = Arc::clone(&self.hub);
         let fires = self.fires.clone();
         Box::new(move |frame, at| {
@@ -300,21 +384,48 @@ impl Taps {
             match hit {
                 Some(Hit::Fire(id)) => fires.push(id),
                 Some(Hit::Heard(ev)) => heard(&ev),
+                Some(Hit::SideCalibrated(sign)) => calibrated(sign),
                 None => {}
             }
         })
     }
 }
 
-/// The voice opened a microphone (startup, retry, another device): reports the hardware again
-/// and hands the engine its frame hook.
-pub fn on_mic_opened(app: &AppHandle) -> Option<FrameHook> {
+/// The voice opened a microphone (startup, retry, another device): takes its raw ring (if it
+/// has two channels), reports the hardware again and hands the engine its frame hook.
+pub fn on_mic_opened(app: &AppHandle, ring: Option<RawRing>) -> Option<FrameHook> {
     let taps = app.try_state::<Taps>()?;
+    taps.hub
+        .lock()
+        .unwrap_or_else(|e| e.into_inner())
+        .set_ring(ring);
     tauri::async_runtime::spawn(refresh_app(app.clone()));
     let emitter = app.clone();
-    Some(taps.frame_hook(move |ev| {
-        let _ = emitter.emit_to(SETTINGS_LABEL, TAP_DETECTED_EVENT, TapDetected::from(ev));
-    }))
+    let saver = app.clone();
+    Some(taps.frame_hook(
+        move |ev| {
+            let _ = emitter.emit_to(SETTINGS_LABEL, TAP_DETECTED_EVENT, TapDetected::from(ev));
+        },
+        move |sign| {
+            let app = saver.clone();
+            let _ = app.emit_to(
+                SETTINGS_LABEL,
+                SIDE_CALIBRATED_EVENT,
+                json!({ "ok": sign.is_some() }),
+            );
+            if let Some(sign) = sign {
+                tauri::async_runtime::spawn(async move {
+                    if let Some(supervisor) = app.try_state::<Supervisor>() {
+                        let set = json!({ "key": SIDE_SIGN_KEY, "value": sign });
+                        if let Err(e) = supervisor.call("settings.set", set).await {
+                            log::warn!("tap side calibration not stored: {e}");
+                        }
+                    }
+                    refresh_app(app).await;
+                });
+            }
+        },
+    ))
 }
 
 pub async fn refresh_app(app: AppHandle) {
@@ -329,6 +440,31 @@ pub async fn sync_app(app: AppHandle) {
     {
         sync(&supervisor, &taps.hub).await;
     }
+}
+
+/// Left/right calibration of the settings window: the next three knocks are on the owner's
+/// left. `false` when the microphone has a single channel (no side on this Mac).
+#[tauri::command]
+pub fn taps_calibrate_side(
+    window: tauri::Window,
+    taps: State<'_, Taps>,
+    on: bool,
+) -> Result<bool, String> {
+    check_window(window.label(), &[SETTINGS_LABEL])?;
+    Ok(taps
+        .hub
+        .lock()
+        .unwrap_or_else(|e| e.into_inner())
+        .calibrate_side(on, Instant::now()))
+}
+
+/// What this Mac can tell about taps, for the settings window.
+#[tauri::command]
+pub fn taps_hardware(window: tauri::Window, taps: State<'_, Taps>) -> Result<Hardware, String> {
+    check_window(window.label(), &[SETTINGS_LABEL])?;
+    Ok(hardware(
+        &taps.hub.lock().unwrap_or_else(|e| e.into_inner()),
+    ))
 }
 
 /// Test mode of the settings window: every pattern heard is shown, none fires.
@@ -457,6 +593,96 @@ mod tests {
             .map(|h| fired(Some(h)))
             .collect();
         assert_eq!(hits, [Some("listen".to_string())]);
+    }
+
+    /// Feeds `pcm` as frames and, at the same 16 kHz, both raw channels into `ring` (a
+    /// two-channel microphone): channel 1 `delay` samples behind channel 0 (negative: ahead).
+    fn run_sided(
+        hub: &mut TapHub,
+        ring: &RawRing,
+        pcm: &[f32],
+        delay: i32,
+        t0: Instant,
+    ) -> Vec<Hit> {
+        let at_sample = |n: i64| pcm.get(usize::try_from(n).ok()?).copied();
+        let mut seed = 99u32;
+        let mut noise = move || {
+            seed = seed.wrapping_mul(1_664_525).wrapping_add(1_013_904_223);
+            ((seed >> 9) as f32 / (1 << 23) as f32 - 0.5) * 1e-3
+        };
+        frames(pcm)
+            .enumerate()
+            .filter_map(|(i, f)| {
+                let at = t0 + FRAME_TIME * i as u32;
+                let mut w = ring.writer(at).unwrap();
+                for j in 0..FRAME {
+                    let n = (i * FRAME + j) as i64;
+                    let a = at_sample(n).unwrap_or(0.0) + noise();
+                    let b = at_sample(n - i64::from(delay)).unwrap_or(0.0) + noise();
+                    w.push(a, b);
+                }
+                drop(w);
+                hub.push_frame(&f, at)
+            })
+            .collect()
+    }
+
+    #[test]
+    fn left_calibration_sets_the_side_from_two_channels() {
+        let mut hub = TapHub::default();
+        hub.apply(config(
+            true,
+            &[
+                ("left-2", 2, SideRule::Left),
+                ("right-2", 2, SideRule::Right),
+            ],
+        ));
+        // A single-channel microphone (this kind of Mac): no side, no calibration.
+        assert!(!hub.calibrate_side(true, Instant::now()));
+        assert!(!hardware(&hub).side_available);
+        let ring = RawRing::new(2, SAMPLE_RATE).unwrap();
+        hub.set_ring(Some(ring.clone()));
+        assert!(!hub.side_available(), "two channels but not calibrated");
+        let t0 = Instant::now();
+        // Knocks with no delay between the channels: no clear side, nothing stored.
+        assert!(hub.calibrate_side(true, t0));
+        let hits = run_sided(&mut hub, &ring, &knocks(3, 300), 0, t0);
+        assert!(
+            matches!(hits.as_slice(), [Hit::SideCalibrated(None)]),
+            "{hits:?}"
+        );
+        assert!(!hub.side_available());
+        // Three knocks on the owner's left reach channel 1 first on this microphone.
+        let t1 = t0 + Duration::from_secs(10);
+        assert!(hub.calibrate_side(true, t1));
+        let hits = run_sided(&mut hub, &ring, &knocks(3, 300), -4, t1);
+        assert!(
+            matches!(hits.as_slice(), [Hit::SideCalibrated(Some(-1))]),
+            "{hits:?}"
+        );
+        assert_eq!(
+            hardware(&hub),
+            Hardware {
+                side_available: true,
+                accelerometer: false
+            }
+        );
+        hub.calibrate(false, t1);
+        let t2 = t1 + Duration::from_secs(10);
+        let left = run_sided(&mut hub, &ring, &knocks(2, 300), -4, t2);
+        assert_eq!(
+            left.into_iter().find_map(|h| fired(Some(h))).as_deref(),
+            Some("left-2")
+        );
+        let t3 = t2 + Duration::from_secs(10);
+        let right = run_sided(&mut hub, &ring, &knocks(2, 300), 4, t3);
+        assert_eq!(
+            right.into_iter().find_map(|h| fired(Some(h))).as_deref(),
+            Some("right-2")
+        );
+        // The microphone changed to a single channel: the side is gone.
+        hub.set_ring(None);
+        assert!(!hub.side_available());
     }
 
     #[test]

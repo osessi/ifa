@@ -80,7 +80,9 @@ pub async fn agent_ask(
     supervisor: State<'_, Supervisor>,
     text: String,
 ) -> Result<String, String> {
-    check_window(window.label(), &[ASK_LABEL])?;
+    // The settings send the owner's own words for an event automation (« Surveiller un dossier »,
+    // « Avant un rendez-vous »): the agent proposes it on the usual card.
+    check_window(window.label(), &[ASK_LABEL, SETTINGS_LABEL])?;
     let text = ask_text(&text)?;
     // The owner's typed request: its turn may listen after its replies, and screen sessions
     // may start again after an interruption.

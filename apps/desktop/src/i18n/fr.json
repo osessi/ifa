@@ -105,7 +105,9 @@
       "general": "Général",
       "screen": "Contrôle de la machine",
       "security": "Sécurité",
-      "memory": "Mémoire"
+      "memory": "Mémoire",
+      "triggers": "Déclencheurs",
+      "modules": "Bô"
     },
     "loading": "Chargement…",
     "brainUnavailable": "Ifa démarre : les réglages seront disponibles dans un instant.",
@@ -883,6 +885,282 @@
       "pending": "{n} en attente d’analyse",
       "open": "Ouvrir ma mémoire",
       "invalid": "Valeur hors limites."
+    }
+  },
+  "triggers": {
+    "taps": {
+      "title": "Tapotements",
+      "enable": "Activer (expérimental)",
+      "needsMic": "Fonctionne quand l’écoute du micro est active.",
+      "sensitivity": "Sensibilité",
+      "low": "Faible",
+      "high": "Forte",
+      "bindings": "Gestes",
+      "binding": "{count} coups {side}",
+      "side": {
+        "left": "à gauche",
+        "right": "à droite",
+        "any": "n’importe où"
+      },
+      "count": "Nombre de coups",
+      "sideLabel": "Côté",
+      "inactive": "inactif : côté non détecté",
+      "useSideless": "Utiliser les réglages sans côté",
+      "reset": "Rétablir les réglages par défaut",
+      "add": "Ajouter un geste",
+      "full": "Huit gestes au plus.",
+      "duplicate": "Ce geste est déjà utilisé.",
+      "invalid": "Ce geste n’est pas valable.",
+      "test": "Tester",
+      "stopTest": "Arrêter le test",
+      "testHint": "Tapotez près de l’ordinateur : chaque geste entendu s’affiche ici, aucune action n’est lancée.",
+      "heard": "{count} coups",
+      "heardSide": "{count} coups — {side}",
+      "sideShort": {
+        "left": "gauche",
+        "right": "droite"
+      },
+      "nothingHeard": "Rien entendu pour l’instant.",
+      "calibrate": "Apprendre la gauche",
+      "calibrateHint": "Tapotez trois fois à gauche de l’ordinateur.",
+      "calibrated": "Côté appris : la gauche et la droite sont maintenant reconnues.",
+      "calibrateFailed": "Côté non reconnu. Tapotez trois fois, nettement, à gauche, puis recommencez.",
+      "noSide": "Ce Mac n’a qu’un micro : seuls les gestes « n’importe où » fonctionnent."
+    },
+    "actions": {
+      "title": "Action",
+      "builtin": {
+        "listen": "Écouter",
+        "stop": "Arrêter",
+        "text_input": "Saisir un texte",
+        "panel_open": "Ouvrir le panneau",
+        "dnd_toggle": "Ne pas déranger",
+        "media_toggle": "Lecture/pause",
+        "media_next": "Morceau suivant"
+      },
+      "instruction": "Dire à Ifa : …",
+      "instructionLabel": "Ce que vous voulez dire à Ifa",
+      "instructionPlaceholder": "mets ma playlist focus"
+    },
+    "hotkeys": {
+      "title": "Raccourcis",
+      "hint": "Un raccourci clavier lance une action, où que vous soyez.",
+      "empty": "Aucun raccourci.",
+      "add": "Ajouter un raccourci",
+      "record": "Enregistrer",
+      "recording": "Appuyez sur les touches…",
+      "none": "Aucune touche",
+      "full": "Douze raccourcis au plus.",
+      "status": {
+        "ok": "actif",
+        "invalid": "raccourci non valable (il faut ⌘, ⌃ ou ⌥)",
+        "duplicate": "déjà utilisé par un autre raccourci",
+        "conflicts_text_shortcut": "déjà utilisé par le raccourci de saisie",
+        "taken": "déjà utilisé par une autre application"
+      }
+    },
+    "events": {
+      "title": "Événements",
+      "hint": "Dites par exemple : « quand je reçois un mail de… »",
+      "empty": "Aucune automatisation sur un événement.",
+      "pause": "Mettre en pause",
+      "resume": "Reprendre",
+      "delete": "Supprimer",
+      "paused": "en pause",
+      "folder": {
+        "title": "Surveiller un dossier",
+        "pick": "Choisir un dossier",
+        "pickHint": "Pour le Bureau, Documents, Téléchargements ou iCloud Drive, macOS peut vous demander l’autorisation.",
+        "accepted": "Dossier choisi : {path}",
+        "pattern": "Seulement les fichiers (facultatif)",
+        "patternPlaceholder": "*.pdf",
+        "reason": {
+          "access_denied": "Accès refusé : à autoriser dans Réglages Système › Confidentialité › Fichiers et dossiers.",
+          "external_volume": "Emplacement non pris en charge.",
+          "other_apps_data": "Emplacement non pris en charge.",
+          "denied_path": "Ce dossier fait partie des chemins interdits à Ifa.",
+          "too_broad": "Ce dossier est trop large : choisissez un sous-dossier.",
+          "missing": "Ce dossier n’existe plus.",
+          "not_folder": "Ce n’est pas un dossier.",
+          "unsaved": "Le choix n’a pas pu être enregistré.",
+          "cancelled": "",
+          "other": "Ce dossier ne peut pas être surveillé."
+        }
+      },
+      "calendar": {
+        "title": "Avant un rendez-vous",
+        "minutes": "Minutes avant (1 à 240)",
+        "titleFilter": "Seulement les rendez-vous dont le titre contient (facultatif)",
+        "noSource": "Choisissez d’abord une source d’agenda dans l’onglet Quotidien.",
+        "refused": "La source d’agenda est « Refusé » dans l’onglet Sécurité."
+      },
+      "instruction": "Que doit faire Ifa ?",
+      "create": "Créer l’automatisation",
+      "created": "Demande envoyée : confirmez-la dans la bulle d’Ifa.",
+      "failed": "La demande n’a pas pu être envoyée.",
+      "fileText": "Quand un fichier{pattern} arrive dans le dossier « {path} », {instruction}",
+      "patternText": " « {pattern} »",
+      "calendarText": "{n} minutes avant chaque rendez-vous{title}, {instruction}",
+      "titleText": " dont le titre contient « {title} »"
+    },
+    "saveFailed": "Le réglage n’a pas pu être enregistré."
+  },
+  "modules": {
+    "intro": "Les modules sont des extensions que vous ajoutez vous-même. Ifa n’en installe jamais seul.",
+    "builtin": {
+      "title": "Modules intégrés",
+      "names": {
+        "system": "Système",
+        "files": "Fichiers",
+        "machine": "Contrôle de la machine",
+        "memory": "Mémoire",
+        "music": "Musique",
+        "weather": "Météo",
+        "reminders": "Rappels et tâches",
+        "automations": "Automatisations",
+        "calendar": "Agenda",
+        "recap": "Récapitulatif"
+      }
+    },
+    "installed": {
+      "title": "Modules ajoutés",
+      "empty": "Aucun module ajouté."
+    },
+    "status": {
+      "idle": "prêt",
+      "running": "en marche",
+      "failed": "désactivé après des erreurs",
+      "disabled": "désactivé",
+      "needs_approval": "changements à approuver",
+      "needs_sign_in": "à reconnecter"
+    },
+    "kind": {
+      "mcp_stdio": "Serveur MCP local",
+      "mcp_http": "Serveur MCP distant",
+      "ts": "Module (dossier)"
+    },
+    "risk": {
+      "read": "Lecture (sans demander)",
+      "local_write": "Modifie sur ce Mac (un clic)",
+      "external": "Agit au-dehors (un clic)",
+      "irreversible": "Irréversible (Touch ID)"
+    },
+    "lockedRisk": "Le serveur dit cet outil destructif : Touch ID obligatoire.",
+    "pinned": {
+      "ok": "",
+      "changed": "modifié",
+      "new": "nouveau"
+    },
+    "approve": "Approuver les changements",
+    "log": "Journal",
+    "logEmpty": "Rien au journal.",
+    "remove": "Supprimer",
+    "removeConfirm": "Supprimer ce module, ses secrets et son dossier ?",
+    "removeYes": "Supprimer définitivement",
+    "enabled": "Activé",
+    "tools": "Outils",
+    "permissions": "Autorisations",
+    "network": {
+      "label": "Réseau",
+      "none": "aucun",
+      "hosts": "hôtes listés",
+      "any": "tout Internet",
+      "hostsLabel": "Hôtes (un par ligne)"
+    },
+    "read": "Dossiers lus (un par ligne)",
+    "write": "Dossiers modifiés (un par ligne)",
+    "add": "Ajouter un module",
+    "choose": "Type de module",
+    "fields": {
+      "name": "Nom",
+      "slug": "Identifiant (2 à 16 lettres minuscules)",
+      "command": "Commande",
+      "args": "Arguments (un par ligne)",
+      "env": "Variables (NOM=valeur, une par ligne)",
+      "secrets": "Secrets",
+      "secretName": "Nom du secret (MAJUSCULES)",
+      "secretValue": "Valeur",
+      "addSecret": "Ajouter un secret",
+      "url": "Adresse (https)",
+      "local": "Serveur sur ce Mac (adresse 127.0.0.1)",
+      "folder": "Dossier du module (chemin complet)",
+      "clientId": "Identifiant client (facultatif)",
+      "scopes": "Autorisations demandées (séparées par des espaces)"
+    },
+    "auth": {
+      "label": "Authentification",
+      "none": "aucune",
+      "header": "clé ou jeton collé",
+      "oauth": "Se connecter",
+      "headerName": "En-tête",
+      "bearer": "Préfixe « Bearer »"
+    },
+    "oauth": {
+      "scopesBefore": "Ifa demandera : {scopes}",
+      "noScopes": "Ifa ne demandera aucune autorisation particulière.",
+      "signIn": "Se connecter",
+      "opened": "Page de connexion ouverte sur {host}.",
+      "connected": "connecté",
+      "reconnect": "à reconnecter",
+      "granted": "Autorisations accordées : {scopes}",
+      "failed": "La connexion a échoué."
+    },
+    "discover": "Examiner",
+    "review": {
+      "title": "Vérifier avant d’installer",
+      "description": "Description vue par Ifa",
+      "risk": "Niveau",
+      "keep": "Garder cet outil",
+      "sourcePolicy": "Ce que renvoie le module",
+      "manifest": "{name}, version {version}"
+    },
+    "sourcePolicy": {
+      "online": "Modèle en ligne autorisé",
+      "local": "Local uniquement",
+      "refuse": "Refusé"
+    },
+    "warning": {
+      "suspicious": "Description suspecte : réécrivez-la ou retirez l’outil.",
+      "control_chars": "Caractères invisibles retirés.",
+      "truncated": "Description raccourcie.",
+      "blocked": "Outil inutilisable (schéma refusé).",
+      "schema_ref": "Schéma refusé.",
+      "schema_too_deep": "Schéma refusé.",
+      "schema_too_large": "Schéma refusé.",
+      "schema_not_object": "Schéma refusé.",
+      "network_any": "Ce module aura accès à tout Internet.",
+      "write_outside_module": "Ce module pourra modifier des dossiers hors du sien.",
+      "many_tools": "Plus de 32 outils.",
+      "needs_sign_in": "Ce serveur demande une connexion : connectez-vous puis examinez à nouveau."
+    },
+    "install": "Installer",
+    "installed_ok": "Module installé.",
+    "back": "Retour",
+    "error": {
+      "slug_taken": "Cet identifiant est déjà pris.",
+      "not_found": "Module introuvable.",
+      "invalid_manifest": "Le fichier module.json est absent ou non valable.",
+      "grant_refused": "Un dossier autorisé contient un dossier protégé : retirez-le.",
+      "start_failed": "Le module n’a pas pu démarrer.",
+      "auth_failed": "Le serveur refuse la clé.",
+      "needs_sign_in": "Connectez-vous d’abord.",
+      "tools_changed": "Les outils ont changé depuis l’examen : examinez à nouveau.",
+      "tool_blocked": "Un outil gardé a une description suspecte.",
+      "risk_too_low": "Un outil destructif doit rester en Touch ID.",
+      "other": "L’opération a échoué."
+    },
+    "invalid": {
+      "slug": "Identifiant : 2 à 16 lettres minuscules.",
+      "name": "Nom : 1 à 60 caractères.",
+      "command": "Commande requise.",
+      "url": "Adresse https requise (http seulement pour 127.0.0.1).",
+      "folder": "Chemin complet requis.",
+      "env": "Variables : NOM=valeur, 16 au plus.",
+      "secret": "Nom de secret en MAJUSCULES, 8 au plus.",
+      "args": "32 arguments au plus.",
+      "paths": "Chemins complets, 8 au plus.",
+      "hosts": "Hôtes : 16 au plus.",
+      "scopes": "16 autorisations au plus."
     }
   }
 }

@@ -16,6 +16,8 @@ const COMMANDS: &[&str] = &[
     "agent_shortcut_set",
     "hotkeys_status",
     "taps_calibrate",
+    "taps_calibrate_side",
+    "taps_hardware",
     "models_status",
     "models_catalog",
     "models_local_library",

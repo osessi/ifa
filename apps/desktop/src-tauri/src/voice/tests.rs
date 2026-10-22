@@ -412,7 +412,7 @@ fn hub_full(backend: Arc<Fake>, cfg: EnrollCfg, retry: MicRetryCfg) -> (VoiceHub
         stop_requested: Box::new(move || {
             e.stops.fetch_add(1, Ordering::SeqCst);
         }),
-        frame_hook: Box::new(move || {
+        frame_hook: Box::new(move |_ring| {
             f.hooks.fetch_add(1, Ordering::SeqCst);
             let frames = Arc::clone(&f);
             Some(Box::new(move |_frame: &[f32; FRAME], _at: Instant| {

@@ -319,7 +319,8 @@ pub struct Hooks {
     pub stop_requested: Box<dyn Fn() + Send + Sync>,
     /// Asked each time the engine starts on a freshly opened microphone (startup, retry, a
     /// lost or changed device): what sees its post-echo-cancellation frames (the taps).
-    pub frame_hook: Box<dyn Fn() -> Option<FrameHook> + Send + Sync>,
+    /// Gets the source's raw two-channel ring when it has one (the side of a knock).
+    pub frame_hook: Box<dyn Fn(Option<ifa_voice::RawRing>) -> Option<FrameHook> + Send + Sync>,
 }
 
 /// Paramètres de la notification `voice.utterance`.
@@ -821,7 +822,7 @@ impl Inner {
                     Ok(source) => {
                         let mut s = self.state.lock().unwrap_or_else(|e| e.into_inner());
                         s.mic_opened_at = Some(Instant::now());
-                        on_frame = (self.hooks.frame_hook)();
+                        on_frame = (self.hooks.frame_hook)(source.raw_ring());
                         source
                     }
                     Err(e) => Box::new(UnavailableMic(e.to_string())),

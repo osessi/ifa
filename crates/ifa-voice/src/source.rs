@@ -32,6 +32,11 @@ pub trait AudioSource: Send {
         let now = Instant::now();
         Ok(frame.map(|f| (f, now.checked_sub(FRAME_DURATION).unwrap_or(now))))
     }
+
+    /// Channels 0 and 1 at the device rate, for the side of a knock; `None` by default.
+    fn raw_ring(&self) -> Option<RawRing> {
+        None
+    }
 }
 
 /// Durée de `index` échantillons à `rate` Hz.
@@ -579,6 +584,10 @@ impl MicSource {
 impl AudioSource for MicSource {
     fn next_frame(&mut self) -> Result<Option<[f32; FRAME]>, VoiceError> {
         Ok(self.next_frame_timed()?.map(|(frame, _)| frame))
+    }
+
+    fn raw_ring(&self) -> Option<RawRing> {
+        self.ring.clone()
     }
 
     fn next_frame_timed(&mut self) -> Result<Option<([f32; FRAME], Instant)>, VoiceError> {

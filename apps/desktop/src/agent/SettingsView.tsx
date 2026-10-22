@@ -10,10 +10,12 @@ import { DeniedSites, MaxSteps } from '../screen/DeniedSites';
 import { PermissionsPanel } from '../screen/PermissionsPanel';
 import { MemorySettings } from '../memory/MemorySettings';
 import { ModelSettings } from './ModelSettings';
+import { TriggerSettings } from '../triggers/TriggerSettings';
+import { ModulesSettings } from '../modules/ModulesSettings';
 import { shortcutFromKey, shortcutLabel } from './modelSettingsLogic';
 
-type Tab = 'models' | 'voice' | 'daily' | 'memory' | 'general' | 'screen' | 'security';
-const TABS: readonly Tab[] = ['models', 'voice', 'daily', 'memory', 'general', 'screen', 'security'];
+type Tab = 'models' | 'voice' | 'daily' | 'memory' | 'triggers' | 'modules' | 'general' | 'screen' | 'security';
+const TABS: readonly Tab[] = ['models', 'voice', 'daily', 'memory', 'triggers', 'modules', 'general', 'screen', 'security'];
 const DEFAULT_SHORTCUT = 'CommandOrControl+Shift+Space';
 
 function ShortcutField() {
@@ -156,6 +158,8 @@ export function SettingsView() {
         {tab === 'voice' && <VoiceSettings />}
         {tab === 'daily' && <DailySettings />}
         {tab === 'memory' && <MemorySettings />}
+        {tab === 'triggers' && <TriggerSettings />}
+        {tab === 'modules' && <ModulesSettings />}
         {tab === 'general' && (
           <>
             <ShortcutField />

@@ -269,19 +269,23 @@ pub async fn automations_list(
     window: tauri::Window,
     supervisor: State<'_, Supervisor>,
 ) -> Result<Value, String> {
-    panel_only(&window)?;
+    check_window(window.label(), &[PANEL_LABEL, SETTINGS_LABEL])?;
     call(&supervisor, "automations.list", json!({})).await
 }
 
 /// The panel may pause, resume, delete or run an automation; an alert card only runs it now
-/// (an owner turn, whose actions are confirmed as usual).
+/// (an owner turn, whose actions are confirmed as usual); the settings' event list only pauses,
+/// resumes or deletes.
 pub fn check_automation_act(label: &str, action: &str) -> Result<(), String> {
-    check_window(label, &[PANEL_LABEL, ALERTS_LABEL])?;
+    check_window(label, &[PANEL_LABEL, ALERTS_LABEL, SETTINGS_LABEL])?;
     if !matches!(action, "pause" | "resume" | "delete" | "run_now") {
         return Err("unknown action".into());
     }
     if label == ALERTS_LABEL && action != "run_now" {
         return Err("action not allowed from an alert card".into());
+    }
+    if label == SETTINGS_LABEL && action == "run_now" {
+        return Err("action not allowed from the settings".into());
     }
     Ok(())
 }
@@ -475,6 +479,14 @@ mod tests {
             );
         }
         assert!(check_automation_act(PANEL_LABEL, "edit").is_err());
+        for action in ["pause", "resume", "delete"] {
+            assert!(
+                check_automation_act(SETTINGS_LABEL, action).is_ok(),
+                "{action}"
+            );
+        }
+        assert!(check_automation_act(SETTINGS_LABEL, "run_now").is_err());
+        assert!(check_automation_act("bubble", "pause").is_err());
         for label in [ORB_LABEL, SETTINGS_LABEL, "bubble", "ask", ""] {
             assert!(check_automation_act(label, "run_now").is_err(), "{label}");
         }

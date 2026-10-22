@@ -224,6 +224,10 @@ fn check_settings_key(key: &str) -> Result<(), String> {
     if BRAIN_INTERNAL_KEYS.contains(&key) {
         return Err("reserved setting".into());
     }
+    // Written only by the left-knock calibration.
+    if key == taps::SIDE_SIGN_KEY {
+        return Err("reserved setting: use taps_calibrate_side".into());
+    }
     Ok(())
 }
 
@@ -1148,6 +1152,8 @@ pub fn run() {
             agent::agent_shortcut_set,
             hotkeys::hotkeys_status,
             taps::taps_calibrate,
+            taps::taps_calibrate_side,
+            taps::taps_hardware,
             agent::models_status,
             agent::models_catalog,
             agent::models_local_library,
@@ -1454,6 +1460,12 @@ mod tests {
     }
 
     #[test]
+    fn side_sign_written_only_by_the_calibration() {
+        assert!(check_settings_write(agent::SETTINGS_LABEL, taps::SIDE_SIGN_KEY).is_err());
+        assert!(check_settings_write(agent::SETTINGS_LABEL, "triggers.taps").is_ok());
+    }
+
+    #[test]
     fn module_methods_refused_from_non_settings_window() {
         // Only the settings window holds the module commands; every other window is refused.
         for (path, windows, perms) in capabilities() {
@@ -1596,6 +1608,11 @@ mod tests {
                         "agent_shortcut_set",
                         "hotkeys_status",
                         "taps_calibrate",
+                        "taps_calibrate_side",
+                        "taps_hardware",
+                        "agent_ask",
+                        "automations_list",
+                        "automation_act",
                         "models_status",
                         "models_catalog",
                         "models_local_library",

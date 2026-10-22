@@ -69,7 +69,7 @@ pub fn create_hub(app: &AppHandle, backend: Arc<dyn Backend>) -> VoiceHub {
                     }
                 });
             }),
-            frame_hook: Box::new(move || crate::taps::on_mic_opened(&frames)),
+            frame_hook: Box::new(move |ring| crate::taps::on_mic_opened(&frames, ring)),
         },
     )
 }

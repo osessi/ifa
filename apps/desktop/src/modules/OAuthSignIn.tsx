@@ -1,0 +1,42 @@
+import { useEffect } from 'react';
+import { invoke } from '@tauri-apps/api/core';
+import type { ModuleDraft } from '@ifa/protocol';
+import fr from '../i18n/fr.json';
+import { fmt } from '../i18n/format';
+import { scopesToAsk, type ModulesEvent, type OAuthState } from './modulesStore';
+
+const t = fr.modules.oauth;
+
+/**
+ * « Se connecter » of a remote module: the scopes Ifa asks are listed before the browser opens; the core opens the
+ * authorization server's page and keeps the tokens (`oauth-done` follows). The module must be registered first.
+ */
+export function OAuthSignIn({ draft, state, dispatch }: { draft: ModuleDraft; state: OAuthState | undefined; dispatch: (ev: ModulesEvent) => void }) {
+  const scopes = scopesToAsk(draft);
+  const slug = draft.slug;
+  useEffect(() => {
+    void invoke<{ signedIn: boolean; scopes: string[] }>('oauth_status', { slug })
+      .then((s) => dispatch({ kind: 'oauth_status', slug, signedIn: s.signedIn, scopes: s.scopes }))
+      .catch(() => undefined);
+  }, [slug, dispatch]);
+  if (scopes === null || draft.kind !== 'mcp_http' || draft.auth.kind !== 'oauth') return null;
+  const auth = draft.auth;
+  const begin = () =>
+    void invoke<{ authorizeHost: string }>('oauth_begin', { slug, url: draft.url, clientId: auth.clientId, scopes })
+      .then((r) => dispatch({ kind: 'oauth_opened', slug, host: r.authorizeHost }))
+      .catch(() => dispatch({ kind: 'oauth_done', slug, ok: false }));
+  return (
+    <div className="oauth">
+      <p className="hint">{scopes.length ? fmt(t.scopesBefore, { scopes: scopes.join(', ') }) : t.noScopes}</p>
+      <div className="inline-form">
+        <span className={state?.signedIn ? 'tag tag-ok' : 'tag tag-warn'}>{state?.signedIn ? t.connected : t.reconnect}</span>
+        <button type="button" className="btn" onClick={begin}>
+          {t.signIn}
+        </button>
+      </div>
+      {state?.openedAt && <p className="hint">{fmt(t.opened, { host: state.openedAt })}</p>}
+      {state?.signedIn && state.scopes.length > 0 && <p className="hint">{fmt(t.granted, { scopes: state.scopes.join(', ') })}</p>}
+      {state?.failed && <p className="note note-error">{t.failed}</p>}
+    </div>
+  );
+}
