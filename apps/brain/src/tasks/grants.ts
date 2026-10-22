@@ -57,11 +57,16 @@ export async function revokeSendGrant(deps: GrantDeps, automationId: string, why
   audit(deps.db, 'send_grant.revoked', { automationId, why });
 }
 
-/** A standing send went out during the run `runId` (`send_grant.used` audited). */
+/** A standing send went out during the run `runId` (`send_grant.used`, audited once `screen.act` succeeded). */
 export function runSent(db: Db, runId: string): boolean {
   return (
     db.raw.prepare("SELECT 1 FROM audit_log WHERE action = 'send_grant.used' AND json_extract(payload_json, '$.runId') = ? LIMIT 1").get(runId) !== undefined
   );
+}
+
+/** The send the core's grant approved went out (`screen.act` returned). */
+export function auditSent(db: Db, o: { automationId: string; runId: string; grantId: string }): void {
+  audit(db, 'send_grant.used', o);
 }
 
 /** The core revoked a grant on the owner's « Retirer » in the settings (`grants.revoked`). */
@@ -86,7 +91,7 @@ export async function standingApproval(
   deps: GrantDeps,
   call: GateCall,
   run: { automationId: string; runId: string; sessionId: string; tainted: boolean },
-): Promise<{ approval: string } | 'none'> {
+): Promise<{ approval: string; grantId: string } | 'none'> {
   const action = call.spec.approval?.(call.input);
   if (action?.tool !== 'screen.act') return 'none';
   const { snapshotId, action: screenAction } = action.params as { snapshotId: string; action: ScreenAction };
@@ -108,6 +113,7 @@ export async function standingApproval(
     audit(deps.db, 'send_grant.refused', { ...ids, reason: r.reason });
     return 'none';
   }
-  audit(deps.db, 'send_grant.used', { ...ids, grantId: r.grantId });
-  return { approval: r.token };
+  // Approved only: `send_grant.used` waits for the act itself (`auditSent`).
+  audit(deps.db, 'send_grant.approved', { ...ids, grantId: r.grantId });
+  return { approval: r.token, grantId: r.grantId };
 }

@@ -202,12 +202,12 @@ export class DailyService implements DailyApi, AutomationApi {
   /** Starts a recap, or joins the one already running. `speak: false`: its card only. */
   startRecap(
     reason: 'session' | 'manual' | 'retry',
-    opts: { speak?: boolean; retry?: { sources: readonly string[]; since: number } } = {},
+    opts: { speak?: boolean; retry?: { sources: readonly string[]; since: number; until: number }; screenHeld?: boolean } = {},
   ): { id: string; done: Promise<Recap> } {
     if (this.recapRun) return this.recapRun;
     const id = randomUUID();
     const done = runRecap(
-      { reason, now: this.now(), id, ...(opts.retry ? { retry: opts.retry } : {}) },
+      { reason, now: this.now(), id, ...(opts.retry ? { retry: opts.retry } : {}), ...(opts.screenHeld ? { screenHeld: true as const } : {}) },
       {
         db: this.o.db,
         settings: this.o.settings,
@@ -239,12 +239,23 @@ export class DailyService implements DailyApi, AutomationApi {
     if (sources.length === 0 || this.closed || this.recapRetry) return;
     this.recapRetry = setTimeout(() => {
       this.recapRetry = null;
-      if (this.closed) return;
-      this.startRecap('retry', { speak: false, retry: { sources, since: recap.since } }).done.catch((e) =>
-        log.error('recap retry failed', { error: e instanceof Error ? e.name : 'unknown' }),
-      );
+      // Nobody at an unlocked Mac (or unknown): the sources stay `busy`, never read for no one.
+      void this.screenFree().then((free) => {
+        if (this.closed || !free) return;
+        this.startRecap('retry', { speak: false, retry: { sources, since: recap.since, until: recap.until } }).done.catch((e) =>
+          log.error('recap retry failed', { error: e instanceof Error ? e.name : 'unknown' }),
+        );
+      });
     }, RECAP_RETRY_MS);
     this.recapRetry.unref?.();
+  }
+
+  /** The Mac is unlocked and awake, as the core says (`system.presence`); unknown: no. */
+  private screenFree(): Promise<boolean> {
+    return this.o.server.request('system.presence', {}).then(
+      (p) => !p.locked,
+      () => false,
+    );
   }
 
   /** After `brain.init`: rings what is due and tells the core the do-not-disturb state. */
@@ -265,9 +276,13 @@ export class DailyService implements DailyApi, AutomationApi {
       const day = recapSettings(this.o.settings).enabled ? this.sessions.recapPending() : null;
       if (day !== null && this.o.settings.get(RECAP_RERUN_KEY) !== day) {
         setSetting(this.o.db, RECAP_RERUN_KEY, day);
-        this.startRecap('session', { speak: false }).done.catch((e) =>
-          log.error('session recap failed', { error: e instanceof Error ? e.name : 'unknown' }),
-        );
+        // Right at launch the Mac may be locked: its screen sources then wait (`busy`, retried later).
+        void this.screenFree().then((free) => {
+          if (this.closed) return;
+          this.startRecap('session', { speak: false, ...(free ? {} : { screenHeld: true }) }).done.catch((e) =>
+            log.error('session recap failed', { error: e instanceof Error ? e.name : 'unknown' }),
+          );
+        });
       }
     } catch (e) {
       log.error('session recap not checked', { error: e instanceof Error ? e.name : 'unknown' });
@@ -594,7 +609,9 @@ export class DailyService implements DailyApi, AutomationApi {
       if (repo.getAutomation(db, id) === null && repo.countAutomations(db) >= MAX_AUTOMATIONS) throw new TooManyAutomationsError();
       if (!repo.undeleteAutomation(db, id, now)) return false;
       const row = repo.getAutomation(db, id);
-      return row !== null && repo.updateAutomation(db, id, { nextRunAt: this.safeNextRun(row, now) }, now);
+      // Its send grant was revoked on delete and is never restored: the row says its sends wait.
+      const sends = row?.sends ? { ...row.sends, revoked: true as const } : undefined;
+      return row !== null && repo.updateAutomation(db, id, { nextRunAt: this.safeNextRun(row, now), ...(sends ? { sends } : {}) }, now);
     }, false);
   }
 

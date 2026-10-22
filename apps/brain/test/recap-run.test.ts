@@ -227,7 +227,7 @@ describe('runRecap', () => {
 });
 
 describe('DailyService recap', () => {
-  function setup(o: { quiet?: () => QuietSignals; reader?: ScreenReader; online?: FakeModel | null; local?: FakeModel | null } = {}) {
+  function setup(o: { quiet?: () => QuietSignals; reader?: ScreenReader; online?: FakeModel | null; local?: FakeModel | null; locked?: () => boolean | null; now?: () => number } = {}) {
     const d = fresh();
     const events: DailyEvent[] = [];
     const spoken: string[] = [];
@@ -239,11 +239,17 @@ describe('DailyService recap', () => {
       },
       request: vi.fn(async (method: string) => {
         if (method === 'system.quiet') return o.quiet?.() ?? CALM;
+        if (method === 'system.presence') {
+          const locked = o.locked ? o.locked() : false;
+          if (locked === null) throw new Error('idle time unknown');
+          return { idleMs: 0, locked };
+        }
+        if (method === 'grants.sync') return { revoked: 0 };
         throw new Error(`unexpected ${method}`);
       }),
     };
     const settings = settingsFromDb(d);
-    const daily = new DailyService({ db: d, server: server as never, settings, now: () => T0 });
+    const daily = new DailyService({ db: d, server: server as never, settings, now: o.now ?? (() => T0) });
     const tools: ToolDeps = { core: server as never, fetch: (() => Promise.reject(new Error('no network'))) as never, settings, now: () => new Date(T0), daily };
     if (o.reader || o.online !== undefined || o.local !== undefined) {
       daily.configureRecap({
@@ -293,11 +299,13 @@ describe('DailyService recap', () => {
           return [{ sourceId: app, externalId: 'm1', at: T0 - H, kind: 'email', from: 'Koffi', subject: 'Facture', text: 'Facture', trusted: false }];
         },
       };
-      const { daily, d, spoken } = setup({ reader });
+      let now = T0;
+      const { daily, d, spoken } = setup({ reader, now: () => now });
       setSetting(d, 'recap.sources', { whatsapp: false });
       const first = await daily.runRecap('manual');
       expect(first.sources.find((s) => s.id === 'gmail')).toMatchObject({ status: 'unavailable', reason: 'busy' });
       const said = spoken.length;
+      now = T0 + RECAP_RETRY_MS;
       await vi.advanceTimersByTimeAsync(RECAP_RETRY_MS);
       const stored = (d.raw.prepare('SELECT json FROM recaps').all() as { json: string }[]).map((r) => JSON.parse(r.json) as Recap);
       const retry = stored.find((r) => r.id !== first.id)!;
@@ -305,6 +313,9 @@ describe('DailyService recap', () => {
       // Only the busy source, over the same window; shown, never spoken.
       expect(retry.sources.map((s) => [s.id, s.status])).toEqual([['gmail', 'ok']]);
       expect(retry.since).toBe(first.since);
+      // It keeps the first recap's end: the next recap starts there, and the day's recap is still the first.
+      expect(retry.until).toBe(first.until);
+      expect(daily.recap()!.id).toBe(first.id);
       expect(retry.entries.map((e) => e.title)).toEqual(['Facture']);
       expect(spoken).toHaveLength(said);
       // Tried once: a second busy read is not retried again.
@@ -313,6 +324,41 @@ describe('DailyService recap', () => {
     } finally {
       vi.useRealTimers();
     }
+  });
+
+  it('deferred_recap_read_skipped_while_locked', async () => {
+    vi.useFakeTimers({ toFake: ['setTimeout', 'clearTimeout'] });
+    try {
+      let calls = 0;
+      const reader: ScreenReader = {
+        read: async () => {
+          calls++;
+          throw new ReadUnavailable('busy');
+        },
+      };
+      // Locked, then lock state unknown: the retry never reads.
+      for (const state of [true, null]) {
+        calls = 0;
+        const { daily, d } = setup({ reader, locked: () => (calls === 0 ? false : state) });
+        setSetting(d, 'recap.sources', { whatsapp: false });
+        await daily.runRecap('manual');
+        expect(calls).toBe(1);
+        await vi.advanceTimersByTimeAsync(RECAP_RETRY_MS * 2);
+        expect(calls, String(state)).toBe(1);
+        expect(d.raw.prepare('SELECT COUNT(*) AS n FROM recaps').get()).toEqual({ n: 1 });
+      }
+    } finally {
+      vi.useRealTimers();
+    }
+  });
+
+  it('held_screen_sources_are_busy_and_not_read', async () => {
+    let calls = 0;
+    const reader: ScreenReader = { read: async () => (calls++, []) };
+    const { daily } = setup({ reader });
+    const recap = await daily.startRecap('session', { speak: false, screenHeld: true }).done;
+    expect(calls).toBe(0);
+    expect(recap.sources.filter((s) => s.id === 'gmail' || s.id === 'whatsapp').map((s) => s.reason)).toEqual(['busy', 'busy']);
   });
 
   it('concurrent_runs_share_one', async () => {

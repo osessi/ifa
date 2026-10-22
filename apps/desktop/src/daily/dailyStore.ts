@@ -137,7 +137,7 @@ export function automationRow(a: Automation): { when: string; state: string; las
     when: automationWhen(a.schedule),
     state: A.state[a.state],
     last: a.lastRun ? fmt(A.last, { status: A.status[a.lastRun.status], time: time.format(a.lastRun.at) }) : null,
-    sends: a.sends ? fmt(A.sends, { recipient: a.sends.recipient, app: a.sends.app }) + sendStatus(a) : null,
+    sends: a.sends ? (a.sends.revoked ? A.sendWaiting : fmt(A.sends, { recipient: a.sends.recipient, app: a.sends.app }) + sendStatus(a)) : null,
     actions: [a.state === 'active' ? 'pause' : 'resume', 'run_now', 'delete'],
   };
 }

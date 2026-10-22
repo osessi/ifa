@@ -219,6 +219,7 @@ describe('automation tools', () => {
     // Undoing the delete brings the automation back, never the grant.
     service.restoreAutomation(id, 'user');
     expect(calls.filter((c) => c.method === 'grants.create')).toHaveLength(1);
+    expect(service.listAutomations().find((a) => a.id === id)!.sends).toEqual({ app: 'WhatsApp', recipient: 'Maman', revoked: true });
   });
 
   it('sync_revokes_orphan_grant', async () => {

@@ -79,7 +79,14 @@ export interface RecapRunDeps {
 }
 
 /** `retry`: only these sources, over an earlier recap's window (a screen read that was `busy`). */
-export type RecapRequest = { reason: 'session' | 'manual' | 'retry'; now: number; id?: string; retry?: { sources: readonly string[]; since: number } };
+/** `screenHeld`: the Mac is locked (or that is unknown): screen sources are `busy`, not read. */
+export type RecapRequest = {
+  reason: 'session' | 'manual' | 'retry';
+  now: number;
+  id?: string;
+  retry?: { sources: readonly string[]; since: number; until: number };
+  screenHeld?: true;
+};
 
 type Collected = { source: RecapSource; status: Recap['sources'][number]['status']; reason: string | null; items: RecapItem[] };
 
@@ -117,13 +124,16 @@ export async function runRecap(o: RecapRequest, deps: RecapRunDeps): Promise<Rec
   const { db, settings } = deps;
   const cfg = recapSettings(settings);
   const id = o.id ?? randomUUID();
-  const until = o.now;
+  // A retry keeps the earlier recap's window: what happened since is the next recap's.
+  const until = o.retry ? o.retry.until : o.now;
   const from = o.retry ? o.retry.since : Math.max(lastRecap(db)?.until ?? 0, lastSessionEnd(db, until) ?? 0);
   const since = Math.min(until, Math.max(from, until - cfg.maxWindowH * H));
   const job = deps.jobs.start('recap', RECAP_CARD_TITLE_FR);
   try {
     const enabled = deps.registry.enabled(settings).filter((s) => !o.retry || o.retry.sources.includes(s.id));
-    const collected = await collectAll(enabled, { since, until }, o.now, deps.collectTimeoutMs ?? COLLECT_TIMEOUT_MS);
+    const held = (s: RecapSource) => o.screenHeld === true && s.kind === 'screen';
+    const read = await collectAll(enabled.filter((s) => !held(s)), { since, until }, o.now, deps.collectTimeoutMs ?? COLLECT_TIMEOUT_MS);
+    const collected = enabled.map((s): Collected => read.find((c) => c.source === s) ?? { source: s, status: 'unavailable', reason: 'busy', items: [] });
     const items = collected.flatMap((c) => c.items);
     const rules = listRules(db);
     let model: string | null = null;

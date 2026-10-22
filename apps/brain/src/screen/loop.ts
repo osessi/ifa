@@ -28,7 +28,7 @@ import { recordUsage } from '../models/usage.js';
 import { readRolesConfig } from '../models/roles.js';
 import { RemoteError } from '../rpc/server.js';
 import { CATALOG, sourcesOfObservation, type CatalogApp, type Start } from '../tasks/catalog.js';
-import { standingApproval } from '../tasks/grants.js';
+import { auditSent, standingApproval } from '../tasks/grants.js';
 import { PLAYBOOKS_FR } from '../tasks/playbooks.fr.js';
 import { screenLocalOnlySources, sensitiveApps, strictestSource, type PolicyOf } from '../tasks/policy.js';
 import type { AutomationRun, CoreClient, SettingsReader, ToolSpec } from '../tools/types.js';
@@ -294,6 +294,8 @@ export async function runScreenTask(task: ScreenTask, deps: ScreenDeps): Promise
   let finished = false;
   // Standing grants of the core, asked on a turn no owner started (the session's own once it starts).
   let standing: StandingGrant | undefined = deps.standing;
+  // The last send the core's grant approved: audited as sent once its `screen.act` returns.
+  let granted: { token: string; ids: { automationId: string; runId: string; grantId: string } } | null = null;
   const result = (status: ScreenStatus, summary: string, extra: { error?: string } = {}): ScreenTaskResult => {
     finished = status === 'done';
     return {
@@ -328,7 +330,11 @@ export async function runScreenTask(task: ScreenTask, deps: ScreenDeps): Promise
     // `tainted`: the calling turn's (screen content always taints the task; the core tracks its own pauses).
     const standingGrant = automation !== undefined && started.standingGrant === true;
     if (automation && standingGrant) {
-      standing = (call) => standingApproval({ core: deps.core, db: deps.db }, call, { ...automation, sessionId: sid, tainted: task.tainted ?? true });
+      standing = async (call) => {
+        const r = await standingApproval({ core: deps.core, db: deps.db }, call, { ...automation, sessionId: sid, tainted: task.tainted ?? true });
+        if (r !== 'none') granted = { token: r.approval, ids: { ...automation, grantId: r.grantId } };
+        return r;
+      };
     }
     const session = new ScreenSessionState(task.trigger, { standingGrant });
     if (task.start) {
@@ -590,6 +596,10 @@ export async function runScreenTask(task: ScreenTask, deps: ScreenDeps): Promise
       ...(action.kind === 'type' && catalogAppsOn(obs).some((a) => a.humanPace) ? { pace: 'human' as const } : {}),
       ...(verdict.approval ? { approval: verdict.approval } : {}),
     });
+    if (granted && verdict.approval === granted.token) {
+      auditSent(deps.db, granted.ids);
+      granted = null;
+    }
     return { kind: 'acted', changed, summary };
   }
 }

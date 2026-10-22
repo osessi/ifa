@@ -60,7 +60,7 @@ describe('standing send grants', () => {
     expect(await standingApproval({ core: c, db }, gateCall(), run)).toBe('none');
     expect(c.calls).toHaveLength(0);
     // A screen action: the core decides, and hands its token.
-    expect(await standingApproval({ core: c, db }, screenCall(), { ...run, tainted: true })).toEqual({ approval: 'grant-token' });
+    expect(await standingApproval({ core: c, db }, screenCall(), { ...run, tainted: true })).toEqual({ approval: 'grant-token', grantId: 'grant-1' });
     expect(c.calls).toEqual([
       {
         method: 'grants.standing',
@@ -108,7 +108,7 @@ describe('standing send grants', () => {
     await revokeSendGrant({ core: c, db }, 'auto-1', 'deleted');
     await syncSendGrants({ core: c, db }, []);
     const rows = auditRows(db);
-    expect(rows.map((r) => r.action)).toEqual(['send_grant.created', 'send_grant.used', 'send_grant.refused', 'send_grant.revoked']);
+    expect(rows.map((r) => r.action)).toEqual(['send_grant.created', 'send_grant.approved', 'send_grant.refused', 'send_grant.revoked']);
     expect(rows.map((r) => r.payload)).toEqual([
       { automationId: 'auto-1', grantId: 'grant-1' },
       { automationId: 'auto-1', runId: 'run-1', grantId: 'grant-1' },

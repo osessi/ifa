@@ -456,7 +456,7 @@ describe('screen tools in a turn', () => {
   });
 
   /** An automation turn that sends « Bonjour » in a chat; the fake core answers `grants.standing` with `standing`. */
-  async function scheduledSend(standing: (p: Record<string, unknown>) => unknown) {
+  async function scheduledSend(standing: (p: Record<string, unknown>) => unknown, actErrors?: number[], trigger: 'schedule' | 'voice' = 'schedule') {
     const screen = fakeScreenCore({
       screens: {
         chat: {
@@ -472,6 +472,7 @@ describe('screen tools in a turn', () => {
       start: 'chat',
       next: (s, a) => (a.kind === 'click' ? 'sent' : s),
       standing,
+      ...(actErrors ? { actErrors } : {}),
     });
     const forward = (method: string) => (p: Record<string, unknown>) => screen.request(method as never, p as never);
     const general = new FakeModel([callTools({ name: 'computer_use', args: { goal: 'envoyer Bonjour à Awa' } }), say('Fait.')]);
@@ -493,7 +494,7 @@ describe('screen tools in a turn', () => {
       ),
     });
     dbs.push(h.db);
-    const result = await h.run('Automatisation programmée : envoyer Bonjour à Awa', { trigger: 'schedule', automation: { automationId: 'auto-1', runId: 'run-1' } });
+    const result = await h.run('Automatisation programmée : envoyer Bonjour à Awa', { trigger, automation: { automationId: 'auto-1', runId: 'run-1' } });
     return { h, screen, result };
   }
 
@@ -524,6 +525,22 @@ describe('screen tools in a turn', () => {
     expect(result.waiting).toEqual([]);
     const used = h.db.raw.prepare("SELECT payload_json FROM audit_log WHERE action = 'send_grant.used'").all() as { payload_json: string }[];
     expect(used.map((r) => JSON.parse(r.payload_json))).toEqual([{ automationId: 'auto-1', runId: 'run-1', grantId: 'grant-1' }]);
+  });
+
+  it('automation_run_dropped_on_an_owner_turn', async () => {
+    const { h, screen } = await scheduledSend(() => ({ approved: true, token: 'grant-token', grantId: 'grant-1' }), undefined, 'voice');
+    // An owner's turn never carries an automation run: no grant asked, the owner's card instead.
+    expect(screen.calls.find((c) => c.method === 'screen.session.start')!.params).not.toHaveProperty('automation');
+    expect(screen.calls.some((c) => c.method === 'grants.standing')).toBe(false);
+    expect(h.events.some((e) => e.kind === 'confirm')).toBe(true);
+  });
+
+  it('standing_send_that_failed_is_not_told_sent', async () => {
+    const { h, screen } = await scheduledSend(() => ({ approved: true, token: 'grant-token', grantId: 'grant-1' }), [ScreenErrorCode.Interrupted]);
+    expect(screen.calls.some((c) => c.method === 'screen.act')).toBe(true);
+    // Approved by the core, but the act did not go through: never « Envoyé ».
+    const actions = (h.db.raw.prepare("SELECT action FROM audit_log WHERE action LIKE 'send_grant.%'").all() as { action: string }[]).map((r) => r.action);
+    expect(actions).toEqual(['send_grant.approved']);
   });
 
   it('scheduled_send_other_text_waits_owner', async () => {

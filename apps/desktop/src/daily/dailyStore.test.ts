@@ -195,6 +195,8 @@ describe('automations', () => {
     expect(sent(true)).toBe('Envoie à Maman sur WhatsApp · Envoyé');
     expect(sent(false)).toBe('Envoie à Maman sur WhatsApp · En attente de votre accord');
     expect(sent()).toBe('Envoie à Maman sur WhatsApp');
+    // Restored after a delete: its grant is gone.
+    expect(automationRow(auto({ sends: { app: 'WhatsApp', recipient: 'Maman', revoked: true } })).sends).toBe('En attente de votre accord');
   });
 
   it('schedule_in_words', () => {
