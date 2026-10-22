@@ -27,8 +27,9 @@ const PRESET_KEY: &str = "models.preset";
 const READ_ATTEMPTS: u32 = 3;
 
 /// The only settings the setup window writes (`setup_set`); `setup_set_params` checks each value.
-pub const SETUP_KEYS: [&str; 6] = [
+pub const SETUP_KEYS: [&str; 7] = [
     "user.first_name",
+    "orb.eyes",
     "models.preset",
     "models.roles",
     "ui.theme",
@@ -108,8 +109,9 @@ pub fn check_enroll_window(label: &str, setup_completed: bool) -> Result<(), Str
 }
 
 /// Steps of the assistant (`SETUP_STEPS` in `setup/flow.ts`).
-const SETUP_STEPS: [&str; 7] = [
+const SETUP_STEPS: [&str; 8] = [
     "welcome",
+    "look",
     "privacy",
     "models",
     "voice",
@@ -144,6 +146,7 @@ fn value_ok(key: &str, v: &Value) -> bool {
         "models.preset" => v.is_null() || one_of(&PRESETS),
         "models.roles" => v.is_object() && v.to_string().len() <= MAX_ROLES_BYTES,
         "ui.theme" => one_of(&["system", "light", "dark"]),
+        "orb.eyes" => one_of(&["almond", "soft", "pills"]),
         STEP_KEY => one_of(&SETUP_STEPS),
         VOICE_SKIPPED_KEY => v.is_boolean(),
         _ => false,
@@ -665,6 +668,8 @@ mod tests {
             ("models.preset", Value::Null),
             ("models.roles", roles),
             ("ui.theme", json!("dark")),
+            ("orb.eyes", json!("soft")),
+            ("setup.step", json!("look")),
             ("setup.step", json!("permissions")),
             ("setup.voice_skipped", json!(true)),
         ] {
@@ -673,7 +678,7 @@ mod tests {
                 json!({ "key": key, "value": good })
             );
         }
-        assert_eq!(SETUP_KEYS.len(), 6);
+        assert_eq!(SETUP_KEYS.len(), 7);
     }
 
     #[test]
@@ -689,6 +694,8 @@ mod tests {
             ("models.roles", json!("general")),
             ("models.roles", big_roles),
             ("ui.theme", json!("blue")),
+            ("orb.eyes", json!("round")),
+            ("orb.eyes", json!(1)),
             ("setup.step", json!("done ")),
             ("setup.step", json!(3)),
             ("setup.voice_skipped", json!("true")),
@@ -708,7 +715,7 @@ mod tests {
             .into_iter()
             .filter(|k| crate::appearance_event(k, &json!("x")).is_some())
             .collect();
-        assert_eq!(broadcast, ["ui.theme"]);
+        assert_eq!(broadcast, ["orb.eyes", "ui.theme"]);
         assert_eq!(
             crate::appearance_event("user.first_name", &json!("Awa")),
             None

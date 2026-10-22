@@ -21,16 +21,17 @@ function walk(ctx: SetupCtx): SetupStep[] {
 
 describe('setup flow', () => {
   it('linear_path_complete', () => {
-    expect(walk(ready)).toEqual(['welcome', 'privacy', 'models', 'voice', 'permissions', 'wake', 'done']);
+    expect(walk(ready)).toEqual(['welcome', 'look', 'privacy', 'models', 'voice', 'permissions', 'wake', 'done']);
     expect(nextStep('done', ready)).toBe('done');
     expect(prevStep('wake', ready)).toBe('permissions');
-    expect(prevStep('privacy', ready)).toBe('welcome');
+    expect(prevStep('privacy', ready)).toBe('look');
+    expect(prevStep('look', ready)).toBe('welcome');
     expect(prevStep('welcome', ready)).toBe('welcome');
   });
 
   it('voice_skipped_skips_wake_and_mic_card', () => {
     const skipped = { ...ready, voiceSkipped: true, enrolled: false, voicePackReady: false };
-    expect(walk(skipped)).toEqual(['welcome', 'privacy', 'models', 'voice', 'permissions', 'done']);
+    expect(walk(skipped)).toEqual(['welcome', 'look', 'privacy', 'models', 'voice', 'permissions', 'done']);
     expect(prevStep('done', skipped)).toBe('permissions');
     expect(permissionCards(skipped)).toEqual(['accessibility', 'screenRecording']);
     expect(permissionCards(ready)).toEqual(['microphone', 'accessibility', 'screenRecording']);

@@ -11,7 +11,7 @@ import { Crown, type CrownAction } from './orb/Crown';
 import { createCrown } from './orb/crownLogic';
 import { dndActive } from './daily/dailyStore';
 import { fmt } from './i18n/format';
-import { ORB_EYES_KEY, ORB_REST_KEY, eyesPref, isClick, lookToward, orbTier, restPref, type EyeStyle, type OrbTier, type RestPref } from './orb/look';
+import { DEFAULT_EYES, ORB_EYES_KEY, ORB_REST_KEY, eyesPref, isClick, lookToward, orbTier, restPref, type EyeStyle, type OrbTier, type RestPref } from './orb/look';
 import { onAppearance, useA11y } from './theme/theme';
 import { orbStateFromAgent, type OrbState } from './orb/orbState';
 import { scheduleErrorExpiry } from './agent/agentStore';
@@ -66,7 +66,7 @@ export function App() {
   const moved = useRef(false);
   const input = useRef(createOrbInput()).current;
   const { reduceMotion } = useA11y();
-  const [eyes, setEyes] = useState<EyeStyle>('almond');
+  const [eyes, setEyes] = useState<EyeStyle>(DEFAULT_EYES);
   const [rest, setRest] = useState<RestPref>('breathe');
   const [env, setEnv] = useState<OrbEnv | null>(null);
   // A short notice on the orb (a refused memory unlock): error look and tooltip for a few seconds.

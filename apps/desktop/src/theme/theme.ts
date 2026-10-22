@@ -78,14 +78,14 @@ export function subscribeA11y(onChange: (p: A11yPrefs) => void): () => void {
     });
   };
   void invoke<A11yPrefs>('a11y_prefs')
-    .then((p) => (core = p))
+    .then((p) => (core = p ?? NO_PREFS))
     .catch(() => undefined)
     .finally(() => {
       ready = true;
       emit();
     });
   const unlisten = listen<A11yPrefs>('a11y-prefs', (e) => {
-    core = e.payload;
+    core = e.payload ?? NO_PREFS;
     emit();
   });
   motion?.addEventListener('change', emit);

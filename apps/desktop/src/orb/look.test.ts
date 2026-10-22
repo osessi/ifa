@@ -242,8 +242,10 @@ describe('settings and colours', () => {
   it('eye and rest preferences fall back to their defaults', () => {
     expect(eyesPref('soft')).toBe('soft');
     expect(eyesPref('pills')).toBe('pills');
-    expect(eyesPref('round')).toBe('almond');
-    expect(eyesPref(null)).toBe('almond');
+    // Never chosen (or unreadable): soft almonds; a saved choice, even « almond », is kept.
+    expect(eyesPref('round')).toBe('soft');
+    expect(eyesPref(null)).toBe('soft');
+    expect(eyesPref('almond')).toBe('almond');
     expect(restPref('still')).toBe('still');
     expect(restPref(undefined)).toBe('breathe');
   });

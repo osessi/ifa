@@ -1,7 +1,7 @@
 /** Setup assistant flow (pure): step order, gates, skips and resume after a relaunch. */
 import type { PresetId } from '@ifa/protocol';
 
-export const SETUP_STEPS = ['welcome', 'privacy', 'models', 'voice', 'permissions', 'wake', 'done'] as const;
+export const SETUP_STEPS = ['welcome', 'look', 'privacy', 'models', 'voice', 'permissions', 'wake', 'done'] as const;
 export type SetupStep = (typeof SETUP_STEPS)[number];
 
 export type PermissionState = 'granted' | 'denied' | 'unsupported';

@@ -121,7 +121,7 @@ export function Orb({
   onDragStart,
   onContextMenu,
   input,
-  eyes = 'almond',
+  eyes = 'soft',
   rest = 'breathe',
   tier = 'low',
   badge = 0,

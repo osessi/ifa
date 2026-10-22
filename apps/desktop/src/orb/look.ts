@@ -46,11 +46,12 @@ export const ACCENT_ORB: Record<AccentPref, readonly [Rgb, Rgb]> = {
 /** The lighter second ink that goes with a read macOS accent colour. */
 export const lighten = (c: Rgb): Rgb => [c[0] + (1 - c[0]) * 0.45, c[1] + (1 - c[1]) * 0.45, c[2] + (1 - c[2]) * 0.45];
 
-/** Setting `orb.eyes`: original almonds with pupils (default), soft almonds, vertical pills. */
+/** Setting `orb.eyes`: original almonds with pupils, soft almonds (the default when never chosen), vertical pills. */
 export const EYES = ['almond', 'soft', 'pills'] as const;
 export type EyeStyle = (typeof EYES)[number];
 export const ORB_EYES_KEY = 'orb.eyes';
-export const eyesPref = (v: unknown): EyeStyle => (EYES.includes(v as EyeStyle) ? (v as EyeStyle) : 'almond');
+export const DEFAULT_EYES: EyeStyle = 'soft';
+export const eyesPref = (v: unknown): EyeStyle => (EYES.includes(v as EyeStyle) ? (v as EyeStyle) : DEFAULT_EYES);
 
 /** Setting `orb.rest`: slow breathing at rest (default) or still with an occasional blink. */
 export type RestPref = 'breathe' | 'still';

@@ -128,21 +128,33 @@ describe('setup assistant — welcome, privacy, models', () => {
 
     fireEvent.change(field, { target: { value: ' Awa ' } });
     fireEvent.click(screen.getByRole('button', { name: t.continue }));
-    await screen.findByRole('heading', { name: t.privacy.title });
+    await screen.findByRole('heading', { name: t.look.title });
     expect(setCalls('user.first_name').map((c) => c.args?.value)).toEqual(['Awa']);
   });
 
   it('step_saved_on_change', async () => {
     await openAt('welcome');
     fireEvent.click(screen.getByRole('button', { name: t.continue }));
+    await screen.findByRole('heading', { name: t.look.title });
+    fireEvent.click(screen.getByRole('button', { name: t.continue }));
     await screen.findByRole('heading', { name: t.privacy.title });
     fireEvent.click(screen.getByRole('button', { name: t.privacy.understood }));
     await screen.findByRole('heading', { name: t.models.title });
     fireEvent.click(screen.getByRole('button', { name: t.back }));
     await screen.findByRole('heading', { name: t.privacy.title });
-    expect(setCalls('setup.step').map((c) => c.args?.value)).toEqual(['privacy', 'models', 'privacy']);
+    expect(setCalls('setup.step').map((c) => c.args?.value)).toEqual(['look', 'privacy', 'models', 'privacy']);
     // The progress glyph tells where the owner is.
-    screen.getByRole('img', { name: fmtProgress(2, 7) });
+    screen.getByRole('img', { name: fmtProgress(3, 8) });
+  });
+
+  it('eye_style_chosen_in_setup_soft_by_default', async () => {
+    await openAt('look');
+    const group = screen.getByRole('radiogroup', { name: t.look.label });
+    const soft = screen.getByRole('radio', { name: 'Amandes douces' });
+    expect(soft.getAttribute('aria-checked')).toBe('true');
+    fireEvent.click(screen.getByRole('radio', { name: 'Pilules' }));
+    expect(setCalls('orb.eyes').map((c) => c.args?.value)).toEqual(['pills']);
+    expect(group).toBeTruthy();
   });
 
   it('continue_disabled_without_preset', async () => {
@@ -203,7 +215,7 @@ describe('setup assistant — welcome, privacy, models', () => {
   });
 
   it('no_permission_command_on_mount', async () => {
-    for (const step of ['welcome', 'privacy', 'models']) {
+    for (const step of ['welcome', 'look', 'privacy', 'models']) {
       calls.length = 0;
       await openAt(step);
       await act(async () => {
@@ -388,6 +400,11 @@ describe('setup assistant — permissions, wake test, done', () => {
     await openAt('permissions');
     screen.getByText(t.permissions.names.screenRecording);
     screen.getByText(shown(t.permissions.relaunch));
+    // No restart before the owner asked macOS; then Ifa offers its own « Redémarrer Ifa ».
+    expect(screen.queryByRole('button', { name: fr.prefs.screen.permissions.relaunch })).toBeNull();
+    fireEvent.click(screen.getByRole('button', { name: fr.prefs.screen.permissions.allow }));
+    fireEvent.click(await screen.findByRole('button', { name: fr.prefs.screen.permissions.relaunch }));
+    await waitFor(() => expect(cmds()).toContain('app_relaunch'));
   });
 
   it('all_granted_permissions_start_at_the_last_card', async () => {

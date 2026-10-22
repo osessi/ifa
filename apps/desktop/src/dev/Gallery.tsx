@@ -77,7 +77,7 @@ export function Gallery() {
   const [page, setPage] = useState('components');
   const [theme, setTheme] = useState<ThemePref>('system');
   const [accent, setAccent] = useState<AccentPref>('indigo');
-  const [eyes, setEyes] = useState<EyeStyle>('almond');
+  const [eyes, setEyes] = useState<EyeStyle>('soft');
   const [rest, setRest] = useState<RestPref>('breathe');
   const [a11y, setA11y] = useState<A11yPrefs>({ reduceMotion: false, increaseContrast: false, reduceTransparency: false });
 

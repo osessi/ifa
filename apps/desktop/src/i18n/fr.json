@@ -534,7 +534,8 @@
         "unsupported": "Indisponible sur ce système",
         "allow": "Autoriser",
         "openSettings": "Ouvrir les Réglages",
-        "restart": "Après l’autorisation de l’enregistrement de l’écran, macOS peut demander de relancer Ifa."
+        "restart": "macOS n’applique l’enregistrement de l’écran qu’après un redémarrage d’Ifa : une fois l’autorisation donnée, cliquez sur « Redémarrer Ifa ».",
+        "relaunch": "Redémarrer Ifa"
       },
       "sites": {
         "title": "Sites interdits",
@@ -1479,6 +1480,12 @@
       "nameInvalid": "Écrivez un prénom en lettres, de 40 caractères au plus.",
       "orbLabel": "Ifa"
     },
+    "look": {
+      "title": "Mon regard",
+      "body": "Choisissez la forme de mes yeux. Vous pourrez la changer dans Réglages › Général.",
+      "label": "Yeux de l’orbe",
+      "orbLabel": "Ifa"
+    },
     "privacy": {
       "title": "Ce qui reste chez vous",
       "lines": [
@@ -1554,7 +1561,7 @@
         "accessibility": "Pour cliquer et taper à votre place quand vous me le demandez.",
         "screenRecording": "Pour voir l’écran au moment d’agir, jamais en continu."
       },
-      "relaunch": "macOS peut demander de relancer Ifa : l’assistant reprendra ici.",
+      "relaunch": "Une fois l’autorisation donnée dans Réglages Système, redémarrez Ifa : l’assistant reprendra ici.",
       "micFirst": "Le micro sera demandé quand vous enregistrerez votre voix."
     },
     "wake": {

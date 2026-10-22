@@ -1,71 +1,19 @@
-import { useEffect, useRef, useState, type KeyboardEvent, type ReactNode } from 'react';
+import { useEffect, useRef, useState } from 'react';
 import { invoke } from '@tauri-apps/api/core';
 import fr from '../../i18n/fr.json';
 import { notifySave } from '../../ui/SaveToast';
 import { validateFirstName } from '../../daily/settingsLogic';
 import { ACCENT_ORB, EYES, ORB_EYES_KEY, ORB_REST_KEY, eyesPref, restPref, toCss, type EyeStyle, type RestPref } from '../../orb/look';
-import { OrbFallback } from '../../orb/OrbFallback';
+import { Orb } from '../../orb/Orb';
 import { ACCENTS, ACCENT_KEY, THEME_KEY, accentPref, applyAccent, applyTheme, themePref, type AccentPref, type ThemePref } from '../../theme/theme';
 import { Button } from '../../ui/Button';
 import { SettingRow, SettingsGroup } from '../../ui/Group';
 import { Segmented } from '../../ui/Segmented';
+import { TilePicker } from '../../ui/TilePicker';
 import { useSetting } from '../useSetting';
 
 const t = fr.settings.general;
 const PROFILES = ['auto', 'reactive', 'ultralight'] as const;
-const STEP: Record<string, number> = { ArrowRight: 1, ArrowDown: 1, ArrowLeft: -1, ArrowUp: -1 };
-
-/** A radio group of small visual tiles (accent swatches, orb previews); arrow keys move the choice. */
-function TilePicker<T extends string>({
-  label,
-  options,
-  value,
-  onChange,
-  shape,
-}: {
-  label: string;
-  options: readonly { value: T; label: string; preview: ReactNode }[];
-  value: T;
-  onChange: (v: T) => void;
-  shape: 'swatch' | 'tile';
-}) {
-  const group = useRef<HTMLDivElement>(null);
-  const onKeyDown = (e: KeyboardEvent) => {
-    const step = STEP[e.key];
-    if (!step) return;
-    e.preventDefault();
-    const at = options.findIndex((o) => o.value === value);
-    const next = (at + step + options.length) % options.length;
-    onChange(options[next]!.value);
-    group.current?.querySelectorAll<HTMLButtonElement>('[role="radio"]')[next]?.focus();
-  };
-  return (
-    <div ref={group} role="radiogroup" aria-label={label} className="tile-picker" data-shape={shape} onKeyDown={onKeyDown}>
-      {options.map((o) => (
-        <button
-          key={o.value}
-          type="button"
-          role="radio"
-          aria-checked={o.value === value}
-          aria-label={o.label}
-          title={o.label}
-          tabIndex={o.value === value ? 0 : -1}
-          className="tile"
-          onClick={() => onChange(o.value)}
-        >
-          <span className="tile-preview" aria-hidden="true">
-            {o.preview}
-          </span>
-          {shape === 'tile' && (
-            <span className="tile-label" aria-hidden="true">
-              {o.label}
-            </span>
-          )}
-        </button>
-      ))}
-    </div>
-  );
-}
 
 function FirstName() {
   const [text, setText] = useState('');
@@ -167,7 +115,7 @@ function Appearance() {
             label={t.eyes}
             value={eyes.value}
             onChange={(v) => void eyes.save(v)}
-            options={EYES.map((e) => ({ value: e, label: t.eyeStyles[e], preview: <OrbFallback state="sleeping" eyes={e} /> }))}
+            options={EYES.map((e) => ({ value: e, label: t.eyeStyles[e], preview: <Orb state="sleeping" label={t.eyeStyles[e]} eyes={e} rest="still" decorative /> }))}
           />
         )}
       </SettingRow>
