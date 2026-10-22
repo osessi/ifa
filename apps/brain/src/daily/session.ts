@@ -89,8 +89,21 @@ export class SessionTracker {
   }
 }
 
-/** What a session start says: nothing, the greeting, or the greeting around the morning recap. */
+/**
+ * The setup assistant is open or due (the core's `first_launch` rule: `setup.completed` not true, unless an install from
+ * before the assistant: a preset chosen, neither `setup.completed` nor `setup.step`). The core starts a new session
+ * when setup completes.
+ */
+export function setupPending(settings: SettingsReader): boolean {
+  const completed = settings.get('setup.completed');
+  if (completed === true) return false;
+  const oldInstall = completed == null && settings.get('models.preset') != null && settings.get('setup.step') == null;
+  return !oldInstall;
+}
+
+/** What a session start says: nothing (setup pending), the greeting, or the greeting around the morning recap. */
 export function sessionPlan(s: SessionStart, settings: SettingsReader): { greet: boolean; recap: boolean } {
+  if (setupPending(settings)) return { greet: false, recap: false };
   return {
     greet: settings.get('voice.greeting') !== false && (s.reason === 'launch' || s.firstOfDay),
     recap: s.recapDue && recapSettings(settings).enabled,
