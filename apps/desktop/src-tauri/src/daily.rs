@@ -83,10 +83,18 @@ pub async fn panel_toggle(
     if show == Some(false) {
         return Ok(());
     }
-    if let Err(e) = place_next_to_orb(&panel, PANEL_SIZE) {
-        log::warn!("panel not placed: {e}");
+    show_panel(&app)
+}
+
+/// Shows the panel next to the orb, focused (also a tap or hotkey's `panel_open`).
+pub fn show_panel(app: &AppHandle) -> Result<(), String> {
+    let panel = window_from_config(app, PANEL_LABEL)?;
+    if !panel.is_visible().unwrap_or(false) {
+        if let Err(e) = place_next_to_orb(&panel, PANEL_SIZE) {
+            log::warn!("panel not placed: {e}");
+        }
+        panel.show().map_err(|e| e.to_string())?;
     }
-    panel.show().map_err(|e| e.to_string())?;
     panel.set_focus().map_err(|e| e.to_string())
 }
 
@@ -255,25 +263,42 @@ pub async fn recap_feedback(
     Ok(ok_flag(&call(&supervisor, "recap.feedback", params).await?))
 }
 
+/// The notice card's « mute » button (alert cards only): that sender of that source is not told
+/// about again; the brain never makes a broader rule from it.
+#[tauri::command]
+pub async fn notice_mute(
+    window: tauri::Window,
+    supervisor: State<'_, Supervisor>,
+    id: String,
+) -> Result<bool, String> {
+    check_window(window.label(), &[ALERTS_LABEL])?;
+    let params = json!({ "noticeId": id });
+    Ok(ok_flag(&call(&supervisor, "notice.mute", params).await?))
+}
+
 /// Automations for the panel (the brain checks and caps the list).
 #[tauri::command]
 pub async fn automations_list(
     window: tauri::Window,
     supervisor: State<'_, Supervisor>,
 ) -> Result<Value, String> {
-    panel_only(&window)?;
+    check_window(window.label(), &[PANEL_LABEL, SETTINGS_LABEL])?;
     call(&supervisor, "automations.list", json!({})).await
 }
 
 /// The panel may pause, resume, delete or run an automation; an alert card only runs it now
-/// (an owner turn, whose actions are confirmed as usual).
+/// (an owner turn, whose actions are confirmed as usual); the settings' event list only pauses,
+/// resumes or deletes.
 pub fn check_automation_act(label: &str, action: &str) -> Result<(), String> {
-    check_window(label, &[PANEL_LABEL, ALERTS_LABEL])?;
+    check_window(label, &[PANEL_LABEL, ALERTS_LABEL, SETTINGS_LABEL])?;
     if !matches!(action, "pause" | "resume" | "delete" | "run_now") {
         return Err("unknown action".into());
     }
     if label == ALERTS_LABEL && action != "run_now" {
         return Err("action not allowed from an alert card".into());
+    }
+    if label == SETTINGS_LABEL && action == "run_now" {
+        return Err("action not allowed from the settings".into());
     }
     Ok(())
 }
@@ -388,6 +413,7 @@ mod tests {
                 &[
                     "allow-reminder-act",
                     "allow-automation-act",
+                    "allow-notice-mute",
                     "allow-panel-toggle",
                     "allow-alerts-fit",
                 ],
@@ -469,6 +495,14 @@ mod tests {
             );
         }
         assert!(check_automation_act(PANEL_LABEL, "edit").is_err());
+        for action in ["pause", "resume", "delete"] {
+            assert!(
+                check_automation_act(SETTINGS_LABEL, action).is_ok(),
+                "{action}"
+            );
+        }
+        assert!(check_automation_act(SETTINGS_LABEL, "run_now").is_err());
+        assert!(check_automation_act("bubble", "pause").is_err());
         for label in [ORB_LABEL, SETTINGS_LABEL, "bubble", "ask", ""] {
             assert!(check_automation_act(label, "run_now").is_err(), "{label}");
         }

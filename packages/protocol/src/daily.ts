@@ -1,4 +1,5 @@
 import { z } from 'zod';
+import { eventConditionSchema, exactlyOneAutomationTrigger } from './triggers.js';
 
 /** Where a source's content may go: any model, the local model only, or never read. */
 export const sourcePolicySchema = z.enum(['online', 'local', 'refuse']);
@@ -154,18 +155,25 @@ export type AutomationSchedule = z.infer<typeof automationScheduleSchema>;
 export const automationRunStatusSchema = z.enum(['done', 'waiting_owner', 'failed', 'missed', 'interrupted']);
 export type AutomationRunStatus = z.infer<typeof automationRunStatusSchema>;
 
-export const automationSchema = z.object({
-  id,
-  title: z.string().min(1).max(80),
-  /** The owner's own words, verbatim (shown only). */
-  instruction: z.string().min(1).max(500),
-  schedule: automationScheduleSchema,
-  state: z.enum(['active', 'paused']),
-  nextRunAt: ms.nullable(),
-  lastRun: z.object({ at: ms, status: automationRunStatusSchema }).nullable(),
-  /** Display only; the send grant itself lives in the core. */
-  sends: z.object({ app: z.string().max(80), recipient: z.string().max(80) }).nullable(),
-});
+export const automationSchema = z
+  .object({
+    id,
+    title: z.string().min(1).max(80),
+    /** The owner's own words, verbatim (shown only). */
+    instruction: z.string().min(1).max(500),
+    /** null for an event automation (`on`). */
+    schedule: automationScheduleSchema.nullable(),
+    /** The event it waits for instead of a time (step 9); null for a scheduled one. */
+    on: eventConditionSchema.nullable(),
+    state: z.enum(['active', 'paused']),
+    nextRunAt: ms.nullable(),
+    /** `sent`: for an automation that sends, whether its standing send went out on that run. */
+    lastRun: z.object({ at: ms, status: automationRunStatusSchema, sent: z.boolean().optional() }).nullable(),
+    /** Display only; the send grant itself lives in the core. */
+    /** `revoked`: its grant is gone (deleted then restored): every send waits for the owner. */
+    sends: z.object({ app: z.string().max(80), recipient: z.string().max(80), revoked: z.literal(true).optional() }).nullable(),
+  })
+  .refine(exactlyOneAutomationTrigger, { message: 'exactly one of schedule and on', path: ['on'] });
 export type Automation = z.infer<typeof automationSchema>;
 export const AUTOMATIONS_MAX = 50;
 

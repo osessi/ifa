@@ -82,7 +82,9 @@ pub async fn agent_ask(
     supervisor: State<'_, Supervisor>,
     text: String,
 ) -> Result<String, String> {
-    check_window(window.label(), &[ASK_LABEL])?;
+    // The settings send the owner's own words for an event automation (« Surveiller un dossier »,
+    // « Avant un rendez-vous »): the agent proposes it on the usual card.
+    check_window(window.label(), &[ASK_LABEL, SETTINGS_LABEL])?;
     let text = ask_text(&text)?;
     // The owner's typed request: its turn may listen after its replies, and screen sessions
     // may start again after an interruption.
@@ -483,6 +485,13 @@ pub async fn settings_open(
 #[derive(Default)]
 pub struct TextShortcut(Mutex<Option<Shortcut>>);
 
+impl TextShortcut {
+    /// The text-input shortcut registered right now, if any.
+    pub fn current(&self) -> Option<Shortcut> {
+        *self.0.lock().unwrap_or_else(|e| e.into_inner())
+    }
+}
+
 /// Analyse un raccourci (`CommandOrControl+Shift+Space`) ; au moins un modificateur requis.
 pub fn parse_shortcut(text: &str) -> Result<Shortcut, String> {
     let shortcut: Shortcut = text.parse().map_err(|_| "raccourci invalide".to_string())?;
@@ -567,6 +576,8 @@ pub async fn agent_shortcut_set(
         }
         return Err(e);
     }
+    // Hotkeys on the old keys may now register, those on the new keys are refused.
+    tauri::async_runtime::spawn(crate::hotkeys::sync(app));
     Ok(())
 }
 
@@ -596,6 +607,8 @@ pub async fn sync_on_ready(app: AppHandle) {
             Err(e) => log::warn!("lecture du raccourci de saisie impossible : {e}"),
         }
     }
+    // After the text shortcut: a hotkey on the same keys is the one refused.
+    crate::hotkeys::sync(app.clone()).await;
 }
 
 #[cfg(test)]

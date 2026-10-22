@@ -7,6 +7,7 @@ mod activity;
 mod apps;
 mod biometric;
 mod calendar;
+mod folders;
 mod hardware;
 mod open_policy;
 pub mod request;
@@ -18,6 +19,7 @@ pub use activity::MacActivity;
 pub use apps::{AppCatalog, InstalledApps};
 pub use biometric::MacBiometric;
 pub use calendar::MacCalendar;
+pub use folders::MacFolderWatcher;
 pub use hardware::{hardware_from_raw, MacHardware, RawSysctl};
 pub use open_policy::{
     signature_requirement, CodeSignatures, DefaultHandler, FileHeaders, HandlerResolver,

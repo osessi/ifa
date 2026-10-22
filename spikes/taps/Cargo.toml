@@ -1,0 +1,29 @@
+[package]
+name = "taps-spike"
+version = "0.0.0"
+edition = "2021"
+publish = false
+default-run = "taps-spike"
+
+# Standalone: never part of the Ifa workspace.
+[workspace]
+
+[features]
+# Microphone binaries (probe_devices, record) are owner-run only.
+hw = ["dep:cpal"]
+
+[dependencies]
+hound = "3.5.1"
+rustfft = "6.4.1"
+cpal = { version = "0.18.2", optional = true }
+
+[[bin]]
+name = "probe_devices"
+required-features = ["hw"]
+
+[[bin]]
+name = "record"
+required-features = ["hw"]
+
+[profile.release]
+debug = false

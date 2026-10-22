@@ -18,6 +18,7 @@
     "allow-bubble-hide",
     "allow-screen-stop",
     "allow-screen-fill-answer",
-    "allow-settings-open"
+    "allow-settings-open",
+    "allow-send-grant-answer"
   ]
 }

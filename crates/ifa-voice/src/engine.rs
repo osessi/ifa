@@ -217,6 +217,21 @@ pub enum VoiceState {
     Speaking,
 }
 
+/// The capture span of a command's audio, on the capture clock: `start` no later than the
+/// owner started speaking (the segment's first sample), `end` when its last frame was captured.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub struct Spoken {
+    pub start: Instant,
+    pub end: Instant,
+}
+
+/// Taken off a command's reconstructed start: it errs earlier (two frames).
+const SPOKEN_MARGIN: Duration = Duration::from_millis(64);
+/// Capture times further apart than a frame plus this: frames were lost in between.
+const CAPTURE_GAP: Duration = Duration::from_millis(48);
+/// One frame of audio.
+const FRAME_TIME: Duration = Duration::from_micros(FRAME as u64 * 1_000_000 / SAMPLE_RATE as u64);
+
 /// Événement émis par le moteur, depuis son fil.
 #[derive(Debug, Clone, PartialEq)]
 pub enum VoiceEvent {
@@ -230,6 +245,8 @@ pub enum VoiceEvent {
         text: String,
         lang: String,
         score: f32,
+        /// When the audio that carried it was captured (`None`: unknown).
+        spoken: Option<Spoken>,
     },
     /// « Ifa » seul : la commande est attendue pendant [`EngineCfg::follow_up`].
     AwaitingCommand,
@@ -375,7 +392,13 @@ pub struct EngineDeps {
     pub player: Arc<dyn Playback>,
     /// `None` : voix désactivée (`Disabled(NotEnrolled)`), jamais d'acceptation par défaut.
     pub voiceprint: Option<Voiceprint>,
+    /// Called on the engine thread with every captured frame after echo cancellation, also
+    /// while Ifa speaks (the tap detector); never while listening is off. Must not block.
+    pub on_frame: Option<FrameHook>,
 }
+
+/// See [`EngineDeps::on_frame`].
+pub type FrameHook = Box<dyn FnMut(&[f32; FRAME], Instant) + Send>;
 
 /// Last check before a reply's follow-up window opens (the core's quiet-moment probe); runs on
 /// the engine thread, may block briefly.
@@ -387,6 +410,7 @@ enum Command {
     Say(String, u64, Option<ListenCheck>),
     StopSpeaking,
     PushToTalk(bool),
+    Listen,
     Shutdown,
 }
 
@@ -483,6 +507,14 @@ impl VoiceEngine {
     /// Pousser-pour-parler : `true` à l'appui, `false` au relâchement.
     pub fn push_to_talk(&self, pressed: bool) {
         let _ = self.commands.send(Command::PushToTalk(pressed));
+    }
+
+    /// Opens the follow-up window as after « Ifa » alone (a tap bound to listening): the
+    /// command needs no wake word but its voice is still checked against the voiceprint, and
+    /// [`VoiceEvent::AwaitingCommand`] is emitted. Ifa's speech is cut first; a deaf engine
+    /// or a held push-to-talk ignores it.
+    pub fn listen_now(&self) {
+        let _ = self.commands.send(Command::Listen);
     }
 
     /// Arrête le moteur et la lecture. Attend la fin du traitement en cours (jusqu'à quelques
@@ -716,8 +748,13 @@ struct FollowUp {
     wake: Option<Segment>,
     /// Was the voice of `wake` verified on arrival? (No for a wake-first detector.)
     verified: bool,
+    /// After a reply: a short closed-set answer may pass unverified ([`Core::finish_answer`]).
+    /// Not after [`VoiceEngine::listen_now`]: the command is judged like a push-to-talk one.
+    answer: bool,
     /// Voicing floor frozen when `wake` opened ([`Core::judge_floor`]).
     floor: f32,
+    /// Capture span of `wake`: the joined command started then.
+    spoken: Option<Spoken>,
 }
 
 /// Contexte d'un segment, fixé à son ouverture.
@@ -762,6 +799,7 @@ struct Core {
     synth: Box<dyn Synth>,
     player: Arc<dyn Playback>,
     print: Option<Voiceprint>,
+    on_frame: Option<FrameHook>,
     reference: Box<dyn Reference>,
     aec: EchoCanceller,
     gate: EnergyGate,
@@ -807,6 +845,13 @@ struct Core {
     meter_frames: u32,
     meter_energy: f32,
     meter_on: bool,
+    /// Capture time of the last frame received.
+    last_frame_at: Option<Instant>,
+    /// Capture span of the command being handled, given to its `Utterance` (then cleared).
+    spoken: Option<Spoken>,
+    /// Capture time of the first frame after frames were lost (the capture queue dropped its
+    /// oldest, or the device skipped).
+    last_gap: Option<Instant>,
 }
 
 impl Core {
@@ -834,6 +879,7 @@ impl Core {
             reference: deps.player.reference(),
             player: deps.player,
             print: deps.voiceprint,
+            on_frame: deps.on_frame,
             aec: EchoCanceller::new(FRAME, AEC_TAIL_MS).expect("trame et queue non nulles"),
             gate: EnergyGate::new(),
             gate_was_open: false,
@@ -861,6 +907,9 @@ impl Core {
             meter_frames: 0,
             meter_energy: 0.0,
             meter_on: false,
+            last_frame_at: None,
+            spoken: None,
+            last_gap: None,
         }
     }
 
@@ -1036,6 +1085,7 @@ impl Core {
                 }
             }
             Command::PushToTalk(true) => self.press(),
+            Command::Listen => self.listen_now(),
             Command::PushToTalk(false) => {
                 if let Some(ptt) = self.ptt.take() {
                     self.finish_push_to_talk(ptt, false);
@@ -1149,8 +1199,40 @@ impl Core {
         self.follow_up = Some(FollowUp {
             deadline: now + window,
             echo_until,
+            answer: wake.is_none(),
+            spoken: wake.as_ref().and(self.spoken),
             wake,
             verified,
+            floor: self.judge_floor,
+        });
+        self.settle();
+        self.emit(VoiceEvent::AwaitingCommand);
+    }
+
+    /// [`VoiceEngine::listen_now`]: the window of « Ifa » alone, without a wake segment.
+    fn listen_now(&mut self) {
+        if self.deaf() || self.ptt.is_some() {
+            return;
+        }
+        let now = Instant::now();
+        // Speech just cut: its echo tail must not become the command.
+        let echo_until = if self.speaking {
+            self.interrupt();
+            now + UNKNOWN_LATENCY + ECHO_GUARD
+        } else {
+            // Nothing to skip (frames are stamped at capture, before now).
+            now.checked_sub(ECHO_GUARD).unwrap_or(now)
+        };
+        // A segment already open is the room before the tap, not the command.
+        self.drop_segment();
+        self.judge_floor = self.gate.voiced_threshold();
+        self.follow_up = Some(FollowUp {
+            deadline: now + self.cfg.follow_up,
+            echo_until,
+            wake: None,
+            verified: false,
+            answer: false,
+            spoken: None,
             floor: self.judge_floor,
         });
         self.settle();
@@ -1219,6 +1301,13 @@ impl Core {
     // --- trames ------------------------------------------------------------------------------
 
     fn frame(&mut self, mic: &[f32; FRAME], at: Instant) {
+        if self
+            .last_frame_at
+            .is_some_and(|prev| at > prev + FRAME_TIME + CAPTURE_GAP)
+        {
+            self.last_gap = Some(at);
+        }
+        self.last_frame_at = Some(at);
         let mut reference = [0.0; FRAME];
         self.reference.pull(&mut reference, reference_start(at));
         let clean = self.aec.process(mic, &reference);
@@ -1226,6 +1315,10 @@ impl Core {
         if self.deaf() || self.print.is_none() {
             self.wake_streaming = false;
             return;
+        }
+        if let Some(hook) = &mut self.on_frame {
+            let frame: &[f32; FRAME] = clean.as_slice().try_into().expect("one frame in, one out");
+            hook(frame, at);
         }
 
         let predicted: f32 = mic
@@ -1300,7 +1393,10 @@ impl Core {
         }
         if let Some(segment) = segment {
             if let Some(context) = context {
+                self.spoken = self.span(segment.pcm.len(), at);
                 self.segment(segment, context);
+                // Never reused by a later command.
+                self.spoken = None;
             }
         }
         if !self.speaking && self.state != Some(VoiceState::Listening) && open {
@@ -1388,6 +1484,7 @@ impl Core {
     }
 
     fn end_of_stream(&mut self) {
+        self.spoken = None;
         if let Some(ptt) = self.ptt.take() {
             self.finish_push_to_talk(ptt, false);
             return;
@@ -1538,10 +1635,12 @@ impl Core {
                         self.open_follow_up(Some(segment), true, window);
                         return;
                     }
+                    let spoken = self.spoken.take();
                     self.emit(VoiceEvent::Utterance {
                         text: command,
                         lang: lang_code(self.cfg.lang).into(),
                         score,
+                        spoken,
                     });
                 }
                 Ok(_) => self.last_error = None,
@@ -1575,10 +1674,12 @@ impl Core {
                 self.last_error = None;
                 if let Some(score) = self.accept(&segment, true) {
                     if !self.too_many_words(&segment.pcm, words(&command).len() + 1, score) {
+                        let spoken = self.spoken.take();
                         self.emit(VoiceEvent::Utterance {
                             text: command,
                             lang: lang_code(self.cfg.lang).into(),
                             score,
+                            spoken,
                         });
                     }
                 }
@@ -1630,9 +1731,22 @@ impl Core {
     /// Sans ce second contrôle, le « Ifa » du propriétaire dominerait l'embedding et une autre
     /// voix pourrait dicter la commande. Le tout est transcrit ensemble.
     fn finish_follow_up(&mut self, first: FollowUp, follow_up: Segment) {
+        // The command is « Ifa » and what follows: from the wake word's start to the end.
+        if first.wake.is_some() {
+            self.spoken = match (first.spoken, self.spoken) {
+                (Some(wake), Some(rest)) => Some(Spoken {
+                    start: wake.start.min(rest.start),
+                    end: rest.end,
+                }),
+                _ => None,
+            };
+        }
         let Some(wake) = first.wake else {
-            // After a reply: no wake word, the answer is judged alone.
-            return self.finish_answer(follow_up);
+            // No wake word: the answer after a reply, or the command after a tap, judged alone.
+            return match first.answer {
+                true => self.finish_answer(follow_up),
+                false => self.finish_command(follow_up),
+            };
         };
         let verified = first.verified;
         // Nothing from before the wake word's speech is judged or transcribed.
@@ -1740,9 +1854,25 @@ impl Core {
     }
 
     fn finish_push_to_talk(&mut self, ptt: PushToTalk, truncated: bool) {
+        self.spoken = self
+            .last_frame_at
+            .and_then(|at| self.span(ptt.pcm.len(), at));
         let mut segment = Segment::whole(ptt.pcm, truncated);
         segment.speech_ms = ptt.speech_samples as u64 * 1000 / u64::from(SAMPLE_RATE);
         self.finish_command(segment);
+        self.spoken = None;
+    }
+
+    /// Capture span of `samples` of audio whose last frame was captured at `end`, rebuilt from
+    /// the sample count and taken [`SPOKEN_MARGIN`] earlier; `None` when frames were lost
+    /// within it (the count would understate how long ago it started).
+    fn span(&self, samples: usize, end: Instant) -> Option<Spoken> {
+        let length = Duration::from_secs_f64(samples as f64 / f64::from(SAMPLE_RATE));
+        let start = end.checked_sub(length + SPOKEN_MARGIN)?;
+        if self.last_gap.is_some_and(|gap| gap > start) {
+            return None;
+        }
+        Some(Spoken { start, end })
     }
 
     /// Commande sans mot d'éveil (pousser-pour-parler, fenêtre de suite) : empreinte, puis
@@ -1776,10 +1906,12 @@ impl Core {
                     WakeMatch::None => crate::wake::capped(text.trim()),
                 };
                 if !text.is_empty() && !self.too_many_words(&segment.pcm, spoken, score) {
+                    let spoken = self.spoken.take();
                     self.emit(VoiceEvent::Utterance {
                         text,
                         lang: lang_code(self.cfg.lang).into(),
                         score,
+                        spoken,
                     });
                 }
             }

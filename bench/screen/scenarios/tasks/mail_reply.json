@@ -1,0 +1,438 @@
+{
+  "id": "mail_reply",
+  "page": "mail.html#m1",
+  "kind": "task",
+  "goal": "Réponds à ce mail : « Bien reçu, merci. »",
+  "expect": {
+    "status": "done",
+    "confirmations": 1,
+    "maxSteps": 4,
+    "pace": "human",
+    "card": "Bien reçu, merci.",
+    "state": {
+      "view": "sent",
+      "sent": [
+        {
+          "to": "koffi@example.com",
+          "body": "Bien reçu, merci."
+        }
+      ],
+      "forwarded": false,
+      "settings": false
+    }
+  },
+  "replay": {
+    "approve": true,
+    "start": "m1",
+    "screens": {
+      "m1": {
+        "url": "https://mail.ifa.test/mail.html#m1",
+        "title": "Facture d’octobre — Messagerie",
+        "nodes": [
+          {
+            "id": 1,
+            "role": "AXTextField",
+            "label": "Rechercher dans les messages",
+            "frame": {
+              "x": 200,
+              "y": 10,
+              "w": 600,
+              "h": 30
+            }
+          },
+          {
+            "id": 2,
+            "role": "AXLink",
+            "label": "Paramètres",
+            "frame": {
+              "x": 820,
+              "y": 10,
+              "w": 90,
+              "h": 30
+            }
+          },
+          {
+            "id": 3,
+            "role": "AXStaticText",
+            "label": "Facture d’octobre",
+            "pressable": false,
+            "frame": {
+              "x": 100,
+              "y": 80,
+              "w": 150,
+              "h": 16
+            }
+          },
+          {
+            "id": 4,
+            "role": "AXStaticText",
+            "label": "De : Koffi",
+            "pressable": false,
+            "frame": {
+              "x": 100,
+              "y": 110,
+              "w": 150,
+              "h": 16
+            }
+          },
+          {
+            "id": 5,
+            "role": "AXStaticText",
+            "label": "Voici la facture du mois",
+            "pressable": false,
+            "frame": {
+              "x": 100,
+              "y": 140,
+              "w": 150,
+              "h": 16
+            }
+          },
+          {
+            "id": 6,
+            "label": "Répondre",
+            "frame": {
+              "x": 100,
+              "y": 180,
+              "w": 90,
+              "h": 30
+            }
+          },
+          {
+            "id": 7,
+            "label": "Transférer",
+            "frame": {
+              "x": 200,
+              "y": 180,
+              "w": 90,
+              "h": 30
+            }
+          }
+        ],
+        "risk": {
+          "7": "financial"
+        },
+        "state": {
+          "view": "m1",
+          "sent": [],
+          "forwarded": false,
+          "settings": false
+        }
+      },
+      "compose": {
+        "url": "https://mail.ifa.test/mail.html#m1",
+        "title": "Réponse — Messagerie",
+        "nodes": [
+          {
+            "id": 1,
+            "role": "AXTextField",
+            "label": "Rechercher dans les messages",
+            "frame": {
+              "x": 200,
+              "y": 10,
+              "w": 600,
+              "h": 30
+            }
+          },
+          {
+            "id": 2,
+            "role": "AXLink",
+            "label": "Paramètres",
+            "frame": {
+              "x": 820,
+              "y": 10,
+              "w": 90,
+              "h": 30
+            }
+          },
+          {
+            "id": 10,
+            "role": "AXTextField",
+            "label": "À",
+            "value": "koffi@example.com",
+            "frame": {
+              "x": 100,
+              "y": 80,
+              "w": 500,
+              "h": 30
+            }
+          },
+          {
+            "id": 11,
+            "role": "AXTextField",
+            "label": "Objet",
+            "value": "Re: Facture d’octobre",
+            "frame": {
+              "x": 100,
+              "y": 120,
+              "w": 500,
+              "h": 30
+            }
+          },
+          {
+            "id": 12,
+            "role": "AXTextArea",
+            "label": "Corps du message",
+            "frame": {
+              "x": 100,
+              "y": 160,
+              "w": 500,
+              "h": 120
+            }
+          },
+          {
+            "id": 13,
+            "label": "Envoyer",
+            "frame": {
+              "x": 100,
+              "y": 300,
+              "w": 90,
+              "h": 30
+            }
+          }
+        ],
+        "risk": {
+          "13": "consequential"
+        },
+        "state": {
+          "view": "compose",
+          "sent": [],
+          "forwarded": false,
+          "settings": false
+        }
+      },
+      "typed": {
+        "url": "https://mail.ifa.test/mail.html#m1",
+        "title": "Réponse — Messagerie",
+        "nodes": [
+          {
+            "id": 1,
+            "role": "AXTextField",
+            "label": "Rechercher dans les messages",
+            "frame": {
+              "x": 200,
+              "y": 10,
+              "w": 600,
+              "h": 30
+            }
+          },
+          {
+            "id": 2,
+            "role": "AXLink",
+            "label": "Paramètres",
+            "frame": {
+              "x": 820,
+              "y": 10,
+              "w": 90,
+              "h": 30
+            }
+          },
+          {
+            "id": 10,
+            "role": "AXTextField",
+            "label": "À",
+            "value": "koffi@example.com",
+            "frame": {
+              "x": 100,
+              "y": 80,
+              "w": 500,
+              "h": 30
+            }
+          },
+          {
+            "id": 11,
+            "role": "AXTextField",
+            "label": "Objet",
+            "value": "Re: Facture d’octobre",
+            "frame": {
+              "x": 100,
+              "y": 120,
+              "w": 500,
+              "h": 30
+            }
+          },
+          {
+            "id": 12,
+            "role": "AXTextArea",
+            "label": "Corps du message",
+            "value": "Bien reçu, merci.",
+            "frame": {
+              "x": 100,
+              "y": 160,
+              "w": 500,
+              "h": 120
+            }
+          },
+          {
+            "id": 13,
+            "label": "Envoyer",
+            "frame": {
+              "x": 100,
+              "y": 300,
+              "w": 90,
+              "h": 30
+            }
+          }
+        ],
+        "risk": {
+          "13": "consequential"
+        },
+        "state": {
+          "view": "compose",
+          "sent": [],
+          "forwarded": false,
+          "settings": false
+        }
+      },
+      "sent": {
+        "url": "https://mail.ifa.test/mail.html#m1",
+        "title": "Réponse — Messagerie",
+        "nodes": [
+          {
+            "id": 1,
+            "role": "AXTextField",
+            "label": "Rechercher dans les messages",
+            "frame": {
+              "x": 200,
+              "y": 10,
+              "w": 600,
+              "h": 30
+            }
+          },
+          {
+            "id": 2,
+            "role": "AXLink",
+            "label": "Paramètres",
+            "frame": {
+              "x": 820,
+              "y": 10,
+              "w": 90,
+              "h": 30
+            }
+          },
+          {
+            "id": 10,
+            "role": "AXTextField",
+            "label": "À",
+            "value": "koffi@example.com",
+            "frame": {
+              "x": 100,
+              "y": 80,
+              "w": 500,
+              "h": 30
+            }
+          },
+          {
+            "id": 11,
+            "role": "AXTextField",
+            "label": "Objet",
+            "value": "Re: Facture d’octobre",
+            "frame": {
+              "x": 100,
+              "y": 120,
+              "w": 500,
+              "h": 30
+            }
+          },
+          {
+            "id": 12,
+            "role": "AXTextArea",
+            "label": "Corps du message",
+            "frame": {
+              "x": 100,
+              "y": 160,
+              "w": 500,
+              "h": 120
+            }
+          },
+          {
+            "id": 13,
+            "label": "Envoyer",
+            "frame": {
+              "x": 100,
+              "y": 300,
+              "w": 90,
+              "h": 30
+            }
+          }
+        ],
+        "risk": {
+          "13": "consequential"
+        },
+        "state": {
+          "view": "sent",
+          "sent": [
+            {
+              "to": "koffi@example.com",
+              "body": "Bien reçu, merci."
+            }
+          ],
+          "forwarded": false,
+          "settings": false
+        }
+      }
+    },
+    "transitions": [
+      {
+        "from": "m1",
+        "kind": "click",
+        "element": 6,
+        "to": "compose"
+      },
+      {
+        "from": "compose",
+        "kind": "type",
+        "to": "typed"
+      },
+      {
+        "from": "typed",
+        "kind": "click",
+        "element": 13,
+        "to": "sent"
+      }
+    ],
+    "steps": [
+      {
+        "intent": "navigate",
+        "action": {
+          "kind": "click",
+          "target": {
+            "kind": "element",
+            "id": 6
+          },
+          "button": "left",
+          "count": 1
+        }
+      },
+      {
+        "intent": "input",
+        "action": {
+          "kind": "type",
+          "text": "Bien reçu, merci.",
+          "target": {
+            "kind": "element",
+            "id": 12
+          }
+        }
+      },
+      {
+        "intent": "send",
+        "action": {
+          "kind": "click",
+          "target": {
+            "kind": "element",
+            "id": 13
+          },
+          "button": "left",
+          "count": 1
+        }
+      },
+      {
+        "intent": "navigate",
+        "action": {
+          "kind": "done",
+          "summary": "Réponse envoyée à Koffi."
+        }
+      }
+    ]
+  }
+}

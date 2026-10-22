@@ -6,6 +6,7 @@ import { auditResult, type ResultStatus } from '../legba/audit.js';
 import type { ConfirmBroker } from '../legba/confirm.js';
 import { gate, type StandingGrant } from '../legba/gate.js';
 import { OWNER_ONLY_TOOLS, loadPolicy } from '../legba/policy.js';
+import { USER_TRIGGERS } from '../legba/screen.js';
 import { detectSuspicious, reportSuspicious } from '../legba/suspicious.js';
 import { sourcePolicy } from '../legba/sources.js';
 import { TurnTaint, loadLocalOnlySources, type TaintFlags } from '../legba/untrusted.js';
@@ -30,7 +31,7 @@ import {
 } from '../models/types.js';
 import { recordUsage, capReached } from '../models/usage.js';
 import { renderToolOutput, settingsFromDb, toolErrorOf, type AnyToolSpec, type ToolRegistry } from '../tools/registry.js';
-import { DEFAULT_TOOL_TIMEOUT_MS, UNTRUSTED_OUTPUT, type SettingsReader } from '../tools/types.js';
+import { DEFAULT_TOOL_TIMEOUT_MS, ToolError, UNTRUSTED_OUTPUT, type AutomationRun, type SettingsReader } from '../tools/types.js';
 import { appendMessage, openConversation, recordRecalls, type StoredMessage, type Trigger } from './conversation.js';
 import {
   AGENT_ERRORS_FR,
@@ -124,6 +125,10 @@ export interface Turn {
   signal: AbortSignal;
   /** Image jointe (à partir de l'étape 4) : rôle `vision`. */
   needsVision?: boolean;
+  /** The text carries external data from this source (an event automation's event): the turn starts tainted. */
+  untrustedSource?: string;
+  /** An automation's run (`schedule` turns): its screen sessions ask the core for its standing grant. */
+  automation?: AutomationRun;
 }
 
 export type TurnStatus = 'done' | 'cancelled' | 'step_limit' | 'error';
@@ -232,6 +237,7 @@ export async function runTurn(turn: Turn, deps: LoopDeps): Promise<TurnResult> {
   });
   // Contamination et données locales du reste de la conversation : reprises par ce tour.
   const taint = TurnTaint.fromHistory(conv.history, loadLocalOnlySources(db));
+  if (turn.untrustedSource !== undefined) taint.absorb({ output: 'untrusted', source: turn.untrustedSource });
   const history = conv.history.map((s) => s.message);
   const timeZone = deps.timeZone ?? Intl.DateTimeFormat().resolvedOptions().timeZone;
   const baseUserContent = userMessageFr(turn.text, now(), timeZone);
@@ -269,8 +275,9 @@ export async function runTurn(turn: Turn, deps: LoopDeps): Promise<TurnResult> {
   let escalated = false;
   let sideEffectsRan = false;
   const waiting: TurnResult['waiting'] = [];
-  // The owner's own words: only a turn the owner started carries them (never an automation's turn).
-  const ownerText = turn.trigger === 'schedule' ? undefined : turn.text;
+  // The owner's own words: only a turn the owner asked for in words carries them (never an automation, an event, a
+  // tap or a hotkey: those replay stored text).
+  const ownerText = USER_TRIGGERS.has(turn.trigger) ? turn.text : undefined;
 
   try {
     env = await routeEnv();
@@ -657,7 +664,7 @@ export async function runTurn(turn: Turn, deps: LoopDeps): Promise<TurnResult> {
     }
     // A label is never worth failing the call over.
     summary = clip(cleanText(cardSummary), 200) || undefined;
-    const logTool = (status: TurnResult['tools'][number]['status']) => toolLog.push({ name: spec.name, summary: cardSummary, status });
+    const logTool = (status: TurnResult['tools'][number]['status']) => toolLog.push({ name: spec.name, summary: spec.logLabel ?? cardSummary, status });
 
     // A source the user refused is never read: hard stop, no confirmation possible.
     if (spec.source !== undefined && sourcePolicy(settings, spec.source) === 'refuse') {
@@ -676,7 +683,8 @@ export async function runTurn(turn: Turn, deps: LoopDeps): Promise<TurnResult> {
       return renderToolOutput(spec, { error: 'local_only', message: TOOL_REFUSALS_FR.local_only });
     }
 
-    // Owner-only (creating an automation): never from content Ifa read, never from an automation's own turn.
+    // Owner-only (creating an automation): never from content Ifa read, never from a turn the owner did not ask for in
+    // words (an automation, an event, a tap, a hotkey).
     if (OWNER_ONLY_TOOLS.has(spec.name) && (taint.tainted || ownerText === undefined)) {
       toolEvent('refused');
       audit('refused', 'owner_only');
@@ -732,6 +740,17 @@ export async function runTurn(turn: Turn, deps: LoopDeps): Promise<TurnResult> {
 
     toolEvent('running');
     if (spec.sideEffects) sideEffectsRan = true;
+    // Untrusted content entering the turn: scanned for injections, then the turn's flags.
+    // The owner's local-only sources always apply; a tool's own flags only add to them.
+    const absorb = (shown: Pick<AnyToolSpec, 'output' | 'source'>, output: unknown, raw: string, override: string | undefined) => {
+      if (shown.output === 'untrusted') {
+        const patterns = detectSuspicious(raw, deps.registry.names());
+        reportSuspicious({ db, emit: deps.emit }, { turnId: turn.turnId, source: shown.source ?? 'tool', patterns });
+        if (patterns.length > 0) taint.markSuspicious();
+      }
+      taint.absorb({ output: spec.flags ? 'trusted' : shown.output, source: shown.source }, override);
+      if (spec.flags) taint.absorbFlags(spec.flags(output));
+    };
     try {
       const output = await runWithTimeout(spec, input, callId, decision.approval);
       // The precise source is known only after the run (e.g. the app shown on screen): a refused
@@ -747,16 +766,10 @@ export async function runTurn(turn: Turn, deps: LoopDeps): Promise<TurnResult> {
       const shown: Pick<AnyToolSpec, 'output' | 'source'> = isUntrustedOutput(output)
         ? { output: 'untrusted', source: spec.source ?? 'ifa' }
         : spec;
-      if (shown.output === 'untrusted') {
-        const raw = JSON.stringify(output) ?? 'null';
-        const patterns = detectSuspicious(raw, deps.registry.names());
-        reportSuspicious({ db, emit: deps.emit }, { turnId: turn.turnId, source: shown.source ?? 'tool', patterns });
-        if (patterns.length > 0) taint.markSuspicious();
-      }
       const ctxFlags = { tainted: taint.tainted, localOnly: taint.localOnly };
-      // The owner's local-only sources always apply; a tool's own flags only add to them.
-      taint.absorb({ output: spec.flags ? 'trusted' : shown.output, source: shown.source }, override);
-      if (spec.flags) taint.absorbFlags(spec.flags(output));
+      absorb(shown, output, JSON.stringify(output) ?? 'null', override);
+      // A screen tool saw local-only content with no listed source (the core's tag).
+      if (outputField(output, 'localOnly') === true) taint.markLocalOnly();
       // An `{error}` result (ambiguity, nothing done) has nothing to undo.
       const undoable = typeof spec.undo === 'function' && !isErrorOutput(output);
       if (undoable) {
@@ -770,6 +783,7 @@ export async function runTurn(turn: Turn, deps: LoopDeps): Promise<TurnResult> {
       return renderToolOutput(shown, output);
     } catch (e) {
       const err = toolErrorOf(e);
+      if (e instanceof ToolError && e.untrusted) absorb(spec, undefined, e.message, undefined);
       // A step inside the tool (a screen action) needed the owner on a turn they did not start.
       if (err.error === 'owner_absent' && !signal.aborted) waiting.push({ tool: spec.name, summary: summary ?? spec.name });
       toolEvent('error');
@@ -797,6 +811,11 @@ export async function runTurn(turn: Turn, deps: LoopDeps): Promise<TurnResult> {
     return typeof value === 'string' ? value : null;
   }
 
+  /** Own field `key` of a tool output object, else undefined. */
+  function outputField(output: unknown, key: string): unknown {
+    return typeof output === 'object' && output !== null && Object.hasOwn(output, key) ? (output as Record<string, unknown>)[key] : undefined;
+  }
+
   async function runWithTimeout(spec: AnyToolSpec, input: unknown, callId: string, approval?: string): Promise<unknown> {
     const controller = new AbortController();
     const onTurnAbort = () => controller.abort(signal.reason);
@@ -822,6 +841,7 @@ export async function runTurn(turn: Turn, deps: LoopDeps): Promise<TurnResult> {
           trigger: turn.trigger,
           ...(ownerText !== undefined ? { ownerText } : {}),
           ...(approval ? { approval } : {}),
+          ...(turn.automation && turn.trigger === 'schedule' ? { automation: turn.automation } : {}),
         }),
         timeout,
       ]);

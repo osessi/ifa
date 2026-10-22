@@ -12,6 +12,7 @@ use std::time::Duration;
 use block2::RcBlock;
 use core_foundation::array::{CFArray, CFArrayRef};
 use core_foundation::base::{CFType, TCFType};
+use core_foundation::boolean::CFBoolean;
 use core_foundation::dictionary::{CFDictionary, CFDictionaryRef};
 use core_foundation::number::CFNumber;
 use core_foundation::string::{CFString, CFStringRef};
@@ -19,7 +20,8 @@ use objc2::rc::Retained;
 use objc2::runtime::{AnyObject, ProtocolObject};
 use objc2::{sel, MainThreadMarker};
 use objc2_app_kit::{
-    NSScreen, NSWorkspace, NSWorkspaceDidWakeNotification, NSWorkspaceWillSleepNotification,
+    NSScreen, NSWorkspace, NSWorkspaceDidActivateApplicationNotification,
+    NSWorkspaceDidWakeNotification, NSWorkspaceWillSleepNotification,
 };
 use objc2_foundation::{
     ns_string, NSNotification, NSNotificationCenter, NSNumber, NSObjectProtocol,
@@ -27,7 +29,8 @@ use objc2_foundation::{
 };
 
 use crate::{
-    Display, PowerCallback, PowerEvent, QuietRaw, Rect, Result, SignalsGuard, SystemSignals,
+    AppCallback, Display, PowerCallback, PowerEvent, QuietRaw, Rect, Result, SignalsGuard,
+    SystemSignals,
 };
 
 pub struct MacSignals;
@@ -168,6 +171,39 @@ impl SystemSignals for MacSignals {
         Ok(SignalsGuard::new(move || drop(observers)))
     }
 
+    fn subscribe_apps(&self, on_app: AppCallback) -> Result<SignalsGuard> {
+        let cb: Arc<dyn Fn(String) + Send + Sync> = on_app.into();
+        let center = NSWorkspace::sharedWorkspace().notificationCenter();
+        let block = RcBlock::new(move |_: NonNull<NSNotification>| {
+            // The front app's bundle id only: no window, no title.
+            let Some(bundle_id) = NSWorkspace::sharedWorkspace()
+                .frontmostApplication()
+                .and_then(|a| a.bundleIdentifier())
+                .map(|b| b.to_string())
+            else {
+                return;
+            };
+            if catch_unwind(AssertUnwindSafe(|| cb(bundle_id))).is_err() {
+                log::error!("app activation callback panicked");
+            }
+        });
+        // SAFETY: framework-provided name constant; nil queue runs the block on the posting
+        // (main) thread.
+        let token = unsafe {
+            center.addObserverForName_object_queue_usingBlock(
+                Some(NSWorkspaceDidActivateApplicationNotification),
+                None,
+                None,
+                &block,
+            )
+        };
+        let observers = Observers {
+            workspace: vec![(center, token)],
+            lock_cb: Box::new(Arc::new(|_| {})),
+        };
+        Ok(SignalsGuard::new(move || drop(observers)))
+    }
+
     fn quiet(&self) -> QuietRaw {
         let workspace = NSWorkspace::sharedWorkspace();
         let front_pid = workspace
@@ -184,6 +220,22 @@ impl SystemSignals for MacSignals {
                 .collect(),
             mic_in_use_by_other: mic_in_use_by_other(),
         }
+    }
+
+    fn screen_locked(&self) -> Option<bool> {
+        // SAFETY: returns a dictionary we own (create rule), or null outside a GUI session.
+        let dict = unsafe { CGSessionCopyCurrentDictionary() };
+        if dict.is_null() {
+            return None;
+        }
+        let dict: CFDictionary<CFString, CFType> =
+            unsafe { CFDictionary::wrap_under_create_rule(dict) };
+        // The key is present only while the screen is locked.
+        Some(
+            dict.find(CFString::from_static_string("CGSSessionScreenIsLocked"))
+                .and_then(|v| v.downcast::<CFBoolean>())
+                .is_some_and(bool::from),
+        )
     }
 }
 
@@ -256,6 +308,7 @@ extern "C" {
     fn CGRectMakeWithDictionaryRepresentation(dict: CFDictionaryRef, rect: *mut CGRect) -> bool;
     fn CGGetActiveDisplayList(max: u32, displays: *mut u32, count: *mut u32) -> i32;
     fn CGDisplayBounds(display: u32) -> CGRect;
+    fn CGSessionCopyCurrentDictionary() -> CFDictionaryRef;
 }
 
 /// Object ids listed by `selector` on the system object (`get_size`/`get_data` wrap the

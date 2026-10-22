@@ -6,7 +6,7 @@ import { Badge } from '../ui/Badge';
 import { Button } from '../ui/Button';
 import { PlainText } from '../ui/PlainText';
 import './daily.css';
-import { INITIAL_DAILY, automationActArgs, reduceDaily, snoozeChoices, visibleAlerts, type SnoozeChoice } from './dailyStore';
+import { INITIAL_DAILY, automationActArgs, noticeIdOf, reduceDaily, snoozeChoices, visibleAlerts, type SnoozeChoice } from './dailyStore';
 import { useDailyEvents } from './useDailyEvents';
 
 const time = new Intl.DateTimeFormat('fr-FR', { hour: '2-digit', minute: '2-digit' });
@@ -90,6 +90,18 @@ function Card({ alert, onClose }: { alert: Alert; onClose: () => void }) {
               }}
             >
               {fr.daily.alert.runNow}
+            </Button>
+          )}
+          {has('mute') && noticeIdOf(alert) && (
+            <Button
+              variant="secondary"
+              size="small"
+              onClick={() => {
+                void invoke('notice_mute', { id: noticeIdOf(alert) }).catch(() => undefined);
+                onClose();
+              }}
+            >
+              {fr.daily.alert.mute}
             </Button>
           )}
           {has('snooze') && alert.reminderId && (

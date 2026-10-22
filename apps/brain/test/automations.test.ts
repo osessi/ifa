@@ -1,8 +1,13 @@
+import { join } from 'node:path';
 import { describe, expect, it } from 'vitest';
 import type { AutomationSchedule } from '@ifa/protocol';
 import { MIN_INTERVAL_MS, latestRunAtOrBefore, nextRunAt, onDue, validateSchedule } from '../src/daily/automations.js';
+import { getAutomation, insertAutomation } from '../src/daily/repo.js';
 import { localToEpoch } from '../src/daily/time.js';
+import { openDatabase } from '../src/db/open.js';
+import { KEY_A, useTempDir } from './helpers.js';
 
+const tmp = useTempDir();
 const PARIS = 'Europe/Paris';
 const H = 3_600_000;
 const at = (local: string, tz = PARIS) => localToEpoch(local, tz);
@@ -85,5 +90,22 @@ describe('automation schedule', () => {
     expect(nextRunAt(a, after, 'America/New_York')).toBe(at('2026-10-21T18:00', 'America/New_York'));
     // Across the end of summer time in Paris (25 October): still 18:00 on the wall clock.
     expect(nextRunAt(a, at('2026-10-25T10:00'), PARIS)).toBe(at('2026-10-25T18:00'));
+  });
+});
+
+describe('event automations in the store', () => {
+  it('event_automation_round_trips_without_a_schedule', () => {
+    const db = openDatabase(join(tmp(), 'ifa.db'), KEY_A);
+    try {
+      const on = { kind: 'power', state: 'wake' } as const;
+      const row = { id: 'e1', title: 't', instruction: 'i', schedule: null, on, tz: PARIS, state: 'active' as const, nextRunAt: null, createdAt: 1, updatedAt: 1, turnId: null, sends: null, deletedAt: null };
+      insertAutomation(db, row);
+      expect(getAutomation(db, 'e1')).toEqual(row);
+      // No time to run at: the scheduler never picks it.
+      expect(nextRunAt(row, at('2026-10-22T10:00'), PARIS)).toBeNull();
+      expect(latestRunAtOrBefore(row, at('2026-10-22T10:00'), PARIS)).toBeNull();
+    } finally {
+      db.close();
+    }
   });
 });

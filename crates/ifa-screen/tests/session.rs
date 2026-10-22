@@ -2140,3 +2140,623 @@ fn unresolved_front_window_of_a_protected_app_stays_masked() {
     let node = secret_node(&obs, "Saisie");
     assert!(node.masked && node.value.is_none(), "{node:?}");
 }
+
+fn editor_rule(access: ifa_screen::SensitiveAccess) -> ifa_screen::PrivacyRules {
+    let mut rules = FakeScreen::new().rules();
+    rules.sensitive.push(ifa_screen::SensitiveRule {
+        source: "notes".into(),
+        bundles: vec!["org.exemple.editeur".into()],
+        hosts: vec![],
+        names: vec![],
+        access,
+    });
+    rules
+}
+
+#[test]
+fn refuse_rule_refuses_before_capture() {
+    let screen = FakeScreen::new();
+    let rules = editor_rule(ifa_screen::SensitiveAccess::Refuse);
+    let mut session = ScreenSession::start(screen.backends(), rules, Box::new(|| {})).unwrap();
+    for req in [
+        ObserveRequest::default(),
+        ObserveRequest {
+            image: false,
+            ..ObserveRequest::default()
+        },
+    ] {
+        assert_eq!(
+            session.observe(req).err(),
+            Some(ScreenError::PrivacyRefused(PrivacyReason::DeniedApp))
+        );
+    }
+    assert!(screen.capture.requests().is_empty());
+    assert!(screen.ax.attr_calls().is_empty());
+}
+
+#[test]
+fn local_rule_tags_observation() {
+    let screen = FakeScreen::new();
+    let rules = editor_rule(ifa_screen::SensitiveAccess::Local);
+    let mut session = ScreenSession::start(screen.backends(), rules, Box::new(|| {})).unwrap();
+    let obs = observe(&mut session);
+    assert_eq!(obs.source.as_deref(), Some("notes"));
+    assert!(obs.local_only);
+    let obs = session
+        .observe(ObserveRequest {
+            image: false,
+            ..ObserveRequest::default()
+        })
+        .unwrap();
+    assert_eq!(obs.source.as_deref(), Some("notes"));
+    assert!(obs.local_only);
+    // Without the rule: untagged.
+    let mut plain = start(&screen);
+    let obs = observe(&mut plain);
+    assert_eq!(obs.source, None);
+    assert!(!obs.local_only);
+}
+
+fn other_app() -> AppInfo {
+    AppInfo {
+        pid: 210,
+        bundle_id: Some("org.exemple.tableur".into()),
+        name: "Tableur".into(),
+    }
+}
+
+fn put_in_front(screen: &FakeScreen, app: AppInfo) {
+    let mut windows = vec![WindowInfo {
+        id: 31,
+        owner: app.clone(),
+        bounds: Rect::new(0.0, 0.0, 400.0, 300.0),
+        layer: 0,
+        title: Some("Feuille".into()),
+        on_screen: true,
+    }];
+    windows.extend(screen.windows.windows.lock().unwrap().clone());
+    screen.windows.set_windows(windows);
+    screen.windows.set_frontmost(Some(app));
+}
+
+#[test]
+fn restore_front_on_end() {
+    // The front app changed during the session: the original one is brought back once.
+    let screen = FakeScreen::new();
+    let mut session = start(&screen);
+    session.restore_front_on_end();
+    put_in_front(&screen, other_app());
+    session.end_and_restore();
+    assert_eq!(screen.windows.activated(), [FakeScreen::EDITOR_PID]);
+
+    // Not asked, or still in front: nothing.
+    let screen = FakeScreen::new();
+    let session = start(&screen);
+    put_in_front(&screen, other_app());
+    session.end_and_restore();
+    let mut session = start(&screen);
+    session.restore_front_on_end();
+    session.end_and_restore();
+    assert!(screen.windows.activated().is_empty());
+
+    // A denied app in front at the start is never brought back.
+    let screen = FakeScreen::new();
+    put_in_front(&screen, vault());
+    let mut session = start(&screen);
+    session.restore_front_on_end();
+    put_in_front(&screen, other_app());
+    session.end_and_restore();
+    assert!(screen.windows.activated().is_empty());
+}
+
+#[test]
+fn restore_front_only_on_normal_end() {
+    // Dropped, plainly ended, cancelled (« Fa, stop ») or interrupted by the owner's mouse:
+    // the owner's current front app is left alone.
+    let teardowns: [fn(&FakeScreen, ScreenSession); 4] = [
+        |_, s| drop(s),
+        |_, s| s.end(),
+        |_, s| {
+            s.cancel_flag().cancel();
+            s.end_and_restore();
+        },
+        |screen, s| {
+            screen.watch.interrupt();
+            s.end_and_restore();
+        },
+    ];
+    for (i, teardown) in teardowns.into_iter().enumerate() {
+        let screen = FakeScreen::new();
+        let mut session = start(&screen);
+        session.restore_front_on_end();
+        put_in_front(&screen, other_app());
+        teardown(&screen, session);
+        assert!(screen.windows.activated().is_empty(), "teardown {i}");
+    }
+}
+
+/// `app` in front in a window titled `title`.
+fn put_titled_in_front(screen: &FakeScreen, app: AppInfo, title: &str) {
+    put_in_front(screen, app);
+    let mut windows = screen.windows.windows.lock().unwrap().clone();
+    windows[0].title = Some(title.into());
+    screen.windows.set_windows(windows);
+}
+
+#[test]
+fn restore_front_skipped_when_front_is_denied_or_protected() {
+    let ifa = AppInfo {
+        pid: FAKE_IFA_PID,
+        bundle_id: Some("org.ifa.desktop".into()),
+        name: "Ifa".into(),
+    };
+    let firefox = AppInfo {
+        pid: 220,
+        bundle_id: Some("org.mozilla.firefox".into()),
+        name: "Firefox".into(),
+    };
+    let tor = AppInfo {
+        pid: 230,
+        bundle_id: Some("org.torproject.torbrowser".into()),
+        name: "Tor Browser".into(),
+    };
+    let fronts: [(AppInfo, &str); 4] = [
+        (vault(), "Coffre"),
+        (firefox, "Navigation privée — Firefox"),
+        (tor, "Tor Browser"),
+        (ifa, "Ifa"),
+    ];
+    for (app, title) in fronts {
+        let screen = FakeScreen::new();
+        let mut session = start(&screen);
+        session.restore_front_on_end();
+        put_titled_in_front(&screen, app.clone(), title);
+        session.end_and_restore();
+        assert!(screen.windows.activated().is_empty(), "{}", app.name);
+    }
+    // A protected window (a secret was typed there) in front.
+    let screen = FakeScreen::new();
+    let mut session = start(&screen);
+    session.restore_front_on_end();
+    session.set_protected(vec![ifa_screen::Protected {
+        pid: other_app().pid,
+        window: None,
+        pages: vec![],
+        frame: None,
+    }]);
+    put_in_front(&screen, other_app());
+    session.end_and_restore();
+    assert!(screen.windows.activated().is_empty());
+}
+
+fn local_rule(names: &[&str], hosts: &[&str]) -> ifa_screen::PrivacyRules {
+    let mut rules = FakeScreen::new().rules();
+    rules.sensitive.push(ifa_screen::SensitiveRule {
+        source: "notes".into(),
+        bundles: vec![],
+        hosts: hosts.iter().map(|h| h.to_string()).collect(),
+        names: names.iter().map(|n| n.to_string()).collect(),
+        access: ifa_screen::SensitiveAccess::Local,
+    });
+    rules
+}
+
+fn tree_only() -> ObserveRequest {
+    ObserveRequest {
+        image: false,
+        ..ObserveRequest::default()
+    }
+}
+
+#[test]
+fn tag_change_during_tree_read_is_stale() {
+    // The front window's title starts naming a local app while its tree is read.
+    let screen = FakeScreen::new();
+    let rules = local_rule(&["Carnet"], &[]);
+    let mut session = ScreenSession::start(screen.backends(), rules, Box::new(|| {})).unwrap();
+    let obs = session.observe(tree_only()).unwrap();
+    assert!(!obs.local_only);
+    let windows = Arc::clone(&screen.windows);
+    screen.react(move |a| {
+        if matches!(a, FakeAction::WindowRead(_)) {
+            let mut list = windows.windows.lock().unwrap().clone();
+            for w in list.iter_mut().filter(|w| w.id == 1) {
+                w.title = Some("Carnet".into());
+            }
+            windows.set_windows(list);
+        }
+    });
+    assert_eq!(
+        session.observe(tree_only()).err(),
+        Some(ScreenError::StaleSnapshot)
+    );
+}
+
+#[test]
+fn tree_url_local_while_untagged_is_stale() {
+    // The scene shows no web area, but the tree holds a local page.
+    let screen = FakeScreen::new();
+    login_area(
+        &screen,
+        Some("https://notes.example.com/"),
+        Rect::new(450.0, 100.0, 400.0, 150.0),
+    );
+    let rules = local_rule(&[], &["notes.example.com"]);
+    let mut session = ScreenSession::start(screen.backends(), rules, Box::new(|| {})).unwrap();
+    assert_eq!(
+        session.observe(tree_only()).err(),
+        Some(ScreenError::StaleSnapshot)
+    );
+    // Another page in the tree: observed, untagged.
+    let screen = FakeScreen::new();
+    login_area(
+        &screen,
+        Some("https://exemple.org/"),
+        Rect::new(450.0, 100.0, 400.0, 150.0),
+    );
+    let rules = local_rule(&[], &["notes.example.com"]);
+    let mut session = ScreenSession::start(screen.backends(), rules, Box::new(|| {})).unwrap();
+    assert!(!session.observe(tree_only()).unwrap().local_only);
+}
+
+fn refuse_rule(hosts: &[&str]) -> ifa_screen::PrivacyRules {
+    let mut rules = FakeScreen::new().rules();
+    rules.sensitive.push(ifa_screen::SensitiveRule {
+        source: "bank".into(),
+        bundles: vec![],
+        hosts: hosts.iter().map(|h| h.to_string()).collect(),
+        names: vec![],
+        access: ifa_screen::SensitiveAccess::Refuse,
+    });
+    rules
+}
+
+fn invalid(r: ifa_screen::Result<()>) -> bool {
+    matches!(r, Err(ScreenError::InvalidInput(_)))
+}
+
+#[test]
+fn open_url_https_only() {
+    let screen = FakeScreen::new();
+    let mut session = start(&screen);
+    for url in [
+        "http://example.com/",
+        "javascript:alert(1)",
+        "file:///etc/hosts",
+        "data:text/html,<b>x</b>",
+        "https:example.com",
+        "ftp://example.com/",
+        "",
+    ] {
+        assert!(invalid(session.open_url(url)), "{url}");
+    }
+    assert!(screen.opener.opened().is_empty());
+    session
+        .open_url("https://www.youtube.com/results?search_query=awa")
+        .unwrap();
+    session
+        .open_url("HTTPS://mail.google.com/mail/u/0/#inbox")
+        .unwrap();
+    assert_eq!(
+        screen.opener.opened(),
+        vec![
+            "https://www.youtube.com/results?search_query=awa".to_string(),
+            "HTTPS://mail.google.com/mail/u/0/#inbox".to_string(),
+        ]
+    );
+}
+
+#[test]
+fn open_url_refuses_denied_and_sensitive_hosts() {
+    let screen = FakeScreen::new();
+    let mut rules = refuse_rule(&["banque.example.com"]);
+    rules.denied_hosts.push("casino.example.org".into());
+    let mut session = ScreenSession::start(screen.backends(), rules, Box::new(|| {})).unwrap();
+    for url in [
+        "https://casino.example.org/",
+        "https://www.casino.example.org/jeux",
+        "https://CASINO.example.org.:443/",
+        "https://banque.example.com/comptes",
+        "https://app.banque.example.com/",
+        // UTS-46 maps these dots to `.`: still the denied host once trimmed.
+        "https://casino.example.org\u{3002}/",
+        "https://casino.example.org\u{FF0E}/",
+        "https://www.casino.example.org\u{FF61}/jeux",
+    ] {
+        assert_eq!(
+            session.open_url(url),
+            Err(ScreenError::PrivacyRefused(PrivacyReason::DeniedSite)),
+            "{url}"
+        );
+    }
+    // Account pages take the single sensitive-page path.
+    for url in [
+        "https://myaccount.google.com/security",
+        "https://mail.google.com/mail/u/0/#settings/fwdandpop",
+    ] {
+        assert_eq!(
+            session.open_url(url),
+            Err(ScreenError::PrivacyRefused(PrivacyReason::SensitivePage)),
+            "{url}"
+        );
+    }
+    assert!(screen.opener.opened().is_empty());
+    session.open_url("https://example.com/").unwrap();
+    assert_eq!(screen.opener.opened().len(), 1);
+}
+
+#[test]
+fn open_url_rejects_userinfo_and_long() {
+    let screen = FakeScreen::new();
+    let mut session = start(&screen);
+    let long = format!("https://example.com/{}", "a".repeat(2048));
+    for url in [
+        "https://user@example.com/",
+        "https://user:pass@example.com/",
+        "https://example.com@casino.example.org/",
+        "https://example.com\\@evil.example/",
+        "https:///path",
+        "https://exa mple.com/",
+        "https://example.com/a b",
+        "https://example.com/\n",
+        "https://ex%61mple.com/",
+        "https://[::1]/",
+        // Non-canonical IPv4 forms browsers read as 127.0.0.1.
+        "https://2130706433/",
+        "https://0x7f.0.0.1/",
+        "https://0177.0.0.1/",
+        "https://127.1/",
+        "https://127.0.0.01/",
+        "https://example.com:0/",
+        "https://example.com:65536/",
+        "https://example.com:99999/",
+        long.as_str(),
+    ] {
+        assert!(invalid(session.open_url(url)), "{url}");
+    }
+    assert!(screen.opener.opened().is_empty());
+    let max = format!("https://example.com/{}", "a".repeat(2048 - 20));
+    assert_eq!(max.len(), 2048);
+    session.open_url(&max).unwrap();
+    session.open_url("https://example.com:65535/").unwrap();
+    session.open_url("https://203.0.113.7/").unwrap();
+}
+
+#[test]
+fn open_url_refuses_denied_ipv4_host() {
+    let screen = FakeScreen::new();
+    let mut rules = screen.rules();
+    rules.denied_hosts.push("203.0.113.7".into());
+    let mut session = ScreenSession::start(screen.backends(), rules, Box::new(|| {})).unwrap();
+    assert_eq!(
+        session.open_url("https://203.0.113.7/"),
+        Err(ScreenError::PrivacyRefused(PrivacyReason::DeniedSite))
+    );
+    assert!(screen.opener.opened().is_empty());
+}
+
+#[test]
+fn open_url_invalidates_snapshot() {
+    let screen = FakeScreen::new();
+    let mut session = start(&screen);
+    let obs = observe(&mut session);
+    let send = node_id(&obs, "Envoyer");
+    session.open_url("https://example.com/").unwrap();
+    assert_eq!(
+        session
+            .act(
+                obs.snapshot_id,
+                &ScreenAction::Click {
+                    target: Target::Element { id: send },
+                    button: MouseButton::Left,
+                    count: 1,
+                },
+                ActionRisk::Consequential,
+            )
+            .err(),
+        Some(ScreenError::StaleSnapshot)
+    );
+    // A refused address invalidates it too.
+    let obs = observe(&mut session);
+    assert!(invalid(session.open_url("http://example.com/")));
+    assert_eq!(
+        session
+            .act(obs.snapshot_id, &click_at(150.0, 150.0), ActionRisk::Input)
+            .err(),
+        Some(ScreenError::StaleSnapshot)
+    );
+}
+
+#[test]
+fn open_url_after_interrupt_refused() {
+    let screen = FakeScreen::new();
+    let mut session = start(&screen);
+    screen.watch.interrupt();
+    assert_eq!(
+        session.open_url("https://example.com/"),
+        Err(ScreenError::Interrupted)
+    );
+    let mut session = start(&screen);
+    session.cancel_flag().cancel();
+    assert_eq!(
+        session.open_url("https://example.com/"),
+        Err(ScreenError::Interrupted)
+    );
+    assert!(screen.opener.opened().is_empty());
+}
+
+#[test]
+fn site_keys_use_the_snapshot_page() {
+    let screen = FakeScreen::new();
+    // Focus outside any text field.
+    screen.ax.set_focused(None);
+    let mut session = start(&screen);
+    let k = ScreenAction::Key { keys: "k".into() };
+    let obs = observe(&mut session);
+    let (risk, _, _) = session.classify(obs.snapshot_id, &k).unwrap();
+    assert_eq!(risk, ActionRisk::Consequential);
+    screen
+        .windows
+        .set_url(WebUrl::Url("https://www.youtube.com/watch?v=abc".into()));
+    let obs = observe(&mut session);
+    let (risk, _, _) = session.classify(obs.snapshot_id, &k).unwrap();
+    assert_eq!(risk, ActionRisk::Navigate);
+    // The page left YouTube by itself before the key: the key is not sent as navigation.
+    screen
+        .windows
+        .set_url(WebUrl::Url("https://studio.youtube.com/".into()));
+    assert_eq!(
+        session.act(obs.snapshot_id, &k, ActionRisk::Navigate).err(),
+        Some(ScreenError::StaleSnapshot)
+    );
+    assert!(screen.poster.events().is_empty());
+}
+
+#[test]
+fn open_url_refuses_local_hosts_and_long_queries() {
+    let screen = FakeScreen::new();
+    let mut session = start(&screen);
+    let long_query = format!("https://example.com/?q={}", "a".repeat(511));
+    for url in [
+        "https://127.0.0.1/",
+        "https://127.8.9.10/",
+        "https://10.1.2.3/",
+        "https://172.16.0.1/",
+        "https://172.31.255.255/",
+        "https://192.168.1.1/admin",
+        "https://169.254.169.254/latest/meta-data",
+        "https://0.0.0.0/",
+        "https://localhost/",
+        "https://LOCALHOST./",
+        "https://app.localhost/",
+        "https://imprimante.local/",
+        "https://nas.LOCAL./",
+        "https://100.64.0.1/",
+        "https://100.127.255.254/",
+        "https://0.1.2.3/",
+        "https://198.18.0.1/",
+        "https://224.0.0.1/",
+        "https://255.255.255.255/",
+        "https://[::ffff:127.0.0.1]/",
+        "https://metadata.google.internal/",
+        "https://routeur.lan/",
+        "https://box.home/",
+        "https://nas.home.arpa/",
+        "https://serveur.localdomain/",
+        long_query.as_str(),
+    ] {
+        assert!(invalid(session.open_url(url)), "{url}");
+    }
+    assert!(screen.opener.opened().is_empty());
+    // Just under the caps, and look-alikes of local names, are fine.
+    let max_query = format!("https://example.com/?q={}", "a".repeat(510));
+    for url in [
+        max_query.as_str(),
+        "https://172.32.0.1/",
+        "https://100.128.0.1/",
+        "https://local.example.com/",
+        "https://internal.example.com/",
+        "https://home.example.com/",
+        "https://example.com/#q=x",
+    ] {
+        session.open_url(url).unwrap();
+    }
+    // A long fragment is not a query.
+    let long_fragment = format!("https://example.com/#{}", "a".repeat(1000));
+    session.open_url(&long_fragment).unwrap();
+}
+
+#[test]
+fn catalog_starts_are_exact() {
+    for url in ifa_screen::CATALOG_START_URLS {
+        assert!(ifa_screen::is_catalog_start(url));
+    }
+    for url in [
+        "https://www.youtube.com/results?search_query=awa",
+        "https://mail.google.com/mail/u/0/#search/awa",
+        "https://www.youtube.com/?x=1",
+        "https://www.youtube.com",
+        "https://www.youtube.com.example.org/",
+        "https://example.com/",
+    ] {
+        assert!(!ifa_screen::is_catalog_start(url), "{url}");
+    }
+}
+
+#[test]
+fn open_url_is_printable_ascii_with_a_punycode_host() {
+    let screen = FakeScreen::new();
+    let mut session = start(&screen);
+    for url in [
+        "https://example.com/\u{200B}",
+        "https://example.com/a\u{202E}b",
+        "https://example.com/a\u{2066}b",
+        "https://example.com/pay\u{00AD}ment",
+        "https://example.com/x\u{FE0F}",
+        "https://example.com/x\u{E0041}",
+        "https://example.com/café",
+        "https://example.com/?q=thé",
+        "https://example.com/#\u{200D}",
+    ] {
+        assert!(invalid(session.open_url(url)), "{url:?}");
+    }
+    assert!(screen.opener.opened().is_empty());
+    // An internationalised host opens (and is checked) in its punycode form.
+    session.open_url("https://bücher.example/livres").unwrap();
+    session.open_url("https://\u{0430}pple.example/").unwrap();
+    // UTS-46 drops invisible characters of a host: what opens is the plain host.
+    session.open_url("https://exa\u{200B}mple.com/").unwrap();
+    assert_eq!(
+        screen.opener.opened(),
+        [
+            "https://xn--bcher-kva.example/livres",
+            "https://xn--pple-43d.example/",
+            "https://example.com/",
+        ]
+    );
+    for b in screen.opener.opened().concat().bytes() {
+        assert!((0x21..=0x7e).contains(&b));
+    }
+}
+
+#[test]
+fn focused_field_text_reads_only_a_reliable_live_value() {
+    let screen = FakeScreen::new();
+    let mut session = start(&screen);
+    let doc = screen.refs.document;
+    screen.ax.set_value(doc, Some("J'arrive à 15 h"));
+    let obs = observe(&mut session);
+    let text = |s: &ScreenSession| s.focused_field_text(obs.snapshot_id).map(|t| t.to_string());
+    assert_eq!(text(&session).as_deref(), Some("J'arrive à 15 h"));
+    // An empty field (or a web area with no value) cannot be checked.
+    screen.ax.set_value(doc, None);
+    assert_eq!(text(&session), None);
+    screen.ax.set_value(doc, Some("ok"));
+    // Focus on a button, a secret field, nowhere, or in another app: not readable.
+    for focus in [Some(screen.refs.send), Some(screen.refs.password), None] {
+        screen.ax.set_focused(focus);
+        assert_eq!(text(&session), None);
+    }
+    screen.ax.set_focused(Some(doc));
+    screen.ax.set_pid(doc, Some(4242));
+    assert_eq!(text(&session), None);
+    screen.ax.set_pid(doc, Some(FakeScreen::EDITOR_PID));
+    // A field turning secret between the two reads is not read.
+    let mut secret = screen.ax.attrs_of(doc);
+    secret.role = "AXSecureTextField".into();
+    screen.ax.set_attrs_on_value_read(doc, secret);
+    assert_eq!(text(&session), None);
+    // An app where a secret or code was typed: its fields are never read for a card.
+    let screen = FakeScreen::new();
+    screen.ax.set_value(screen.refs.document, Some("482913"));
+    let mut session = start(&screen);
+    let obs = observe(&mut session);
+    assert!(session.focused_field_text(obs.snapshot_id).is_some());
+    session.set_protected(vec![ifa_screen::Protected {
+        pid: FakeScreen::EDITOR_PID,
+        window: None,
+        pages: Vec::new(),
+        frame: None,
+    }]);
+    assert_eq!(session.focused_field_text(obs.snapshot_id), None);
+}

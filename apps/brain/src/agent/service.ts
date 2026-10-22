@@ -15,6 +15,8 @@ import { ConfirmBroker } from '../legba/confirm.js';
 import { speak as speakAloud, speakTemplate, speakable } from '../legba/speech.js';
 import { loadPolicy } from '../legba/policy.js';
 import { loadLocalOnlySources } from '../legba/untrusted.js';
+import { settingsPolicyOf } from '../tasks/policy.js';
+import { isOwnerTrigger, TaskReader } from '../tasks/reader.js';
 import { ScreenInterrupts } from '../screen/loop.js';
 import { log } from '../log.js';
 import type { CloudModelConfig } from '../models/cloud.js';
@@ -27,6 +29,10 @@ import { readPreset, readRolesConfig, resolveRole } from '../models/roles.js';
 import { ModelError, type ModelClient, type Role } from '../models/types.js';
 import { capReached } from '../models/usage.js';
 import type { RpcServer } from '../rpc/server.js';
+import { moduleToolSpecs, type ModuleConnections } from '../modules/adapter.js';
+import { disabledBuiltinTools } from '../modules/builtin.js';
+import { listModules } from '../modules/store.js';
+import { eventTurn, type SystemEvent } from '../triggers/events.js';
 import { createRegistry, settingsFromDb, type ToolRegistry } from '../tools/registry.js';
 import type { AutomationApi, SettingsReader, ToolDeps } from '../tools/types.js';
 import type { StandingGrant } from '../legba/gate.js';
@@ -92,6 +98,8 @@ export interface AgentServiceOptions {
   standing?: StandingGrant;
   /** Tests: told when each turn starts and ends, in place of the memory worker. */
   memory?: MemoryHooks;
+  /** Module processes (the supervisor); absent: installed modules give no tools. */
+  modules?: ModuleConnections;
 }
 
 /** Characters of the request shown as the job label (memory only). */
@@ -111,6 +119,8 @@ export interface ScheduledParams {
   /** The owner's stored words, verbatim. */
   instruction: string;
   signal: AbortSignal;
+  /** An event automation's run: what happened, given to the turn as untrusted data. */
+  event?: SystemEvent;
 }
 
 export interface ScheduledResult {
@@ -151,11 +161,14 @@ export class AgentService {
   private readonly broker: ConfirmBroker;
   private readonly undoStore: UndoStore;
   private readonly clients: ModelClients;
-  private readonly registry: ToolRegistry;
+  /** Rebuilt by `reloadTools`; a running turn keeps the one it started with (`loopDeps`). */
+  private registry: ToolRegistry;
   /** What the tools reach the core, the network and the settings through (also the recap's weather and calendar). */
   readonly toolDeps: ToolDeps;
   /** `screen.interrupted`, routed to the screen task that owns the session. */
   private readonly interrupts = new ScreenInterrupts();
+  /** Screen reads for the recap (step 6 `ScreenReader`, wired at the merge) and `screen_read`. */
+  readonly screenReader = new TaskReader();
   private readonly listeners: DoneListener[] = [];
   private readonly now: () => Date;
   private current: RunningTurn | null = null;
@@ -226,18 +239,35 @@ export class AgentService {
       ...(opts.daily ? { daily: opts.daily } : {}),
       ...(opts.automations ? { automations: opts.automations } : {}),
     };
-    this.registry = createRegistry(this.toolDeps, {
-      db: this.db,
-      broker: this.broker,
-      emit,
-      keys: opts.keys,
-      clients: this.clients,
-      interrupts: this.interrupts,
-      policy: () => loadPolicy(this.db, opts.home),
-      localOnlySources: () => loadLocalOnlySources(this.db),
-      // Explicit: a screen action on an automation's turn is never pre-approved by the brain.
-      standing: opts.standing ?? (async () => 'none'),
-    });
+    this.registry = this.buildRegistry();
+  }
+
+  private buildRegistry(): ToolRegistry {
+    const opts = this.opts;
+    const emit = (ev: AgentEventMessage) => this.emit(ev);
+    return createRegistry(
+      this.toolDeps,
+      {
+        db: this.db,
+        broker: this.broker,
+        emit,
+        keys: opts.keys,
+        clients: this.clients,
+        interrupts: this.interrupts,
+        policy: () => loadPolicy(this.db, opts.home),
+        localOnlySources: () => loadLocalOnlySources(this.db),
+        policyOf: settingsPolicyOf(this.settings),
+        reader: this.screenReader,
+        ...(opts.daily ? { jobs: opts.daily.jobs } : {}),
+        presence: () => opts.server.request('system.presence', {}).catch(() => null),
+        // Explicit: a screen action on an automation's turn is never pre-approved by the brain.
+        standing: opts.standing ?? (async () => 'none'),
+      },
+      {
+        disabledTools: disabledBuiltinTools(this.settings),
+        extraTools: opts.modules ? listModules(this.db).flatMap((m) => moduleToolSpecs(m, opts.modules!)) : [],
+      },
+    );
   }
 
   /** Model for one policy group of the recap triage (`pickTriageModel` over this service's clients and local model). */
@@ -250,6 +280,11 @@ export class AgentService {
       localModelPresent: (id) => this.opts.store()?.find(id) !== undefined,
       now: this.now,
     });
+  }
+
+  /** Rebuilds the tools (a module or `modules.disabled` changed); a running turn keeps its snapshot. */
+  reloadTools(): void {
+    this.registry = this.buildRegistry();
   }
 
   /** Après `brain.init` : modèle local du palier, chargé en arrière-plan s'il est résident. */
@@ -274,6 +309,9 @@ export class AgentService {
     // Jamais le texte : seulement sa longueur.
     appendAudit(this.db, { actor: 'user', action: 'agent.ask', payload: { turnId, trigger: p.trigger, length: p.text.length } });
     this.current?.controller.abort();
+    // From the first event of the turn (`routing`) to its end, scheduled screen reads wait.
+    const owner = isOwnerTrigger(p.trigger);
+    if (owner) this.screenReader.ownerTurn(true);
     const controller = new AbortController();
     const previous = this.tail;
     const job = this.opts.daily?.jobs.start('agent_turn', Array.from(p.text.trim()).slice(0, JOB_LABEL_CHARS).join('')) ?? null;
@@ -289,6 +327,7 @@ export class AgentService {
       .then(() => this.run(turn, p))
       .catch((e: unknown) => log.error('tour de l’agent', e instanceof Error ? e.name : 'erreur'))
       .finally(() => {
+        if (owner) this.screenReader.ownerTurn(false);
         job?.end();
         if (this.current === turn) this.current = null;
       });
@@ -314,11 +353,16 @@ export class AgentService {
     let done!: () => void;
     turn.settled = new Promise<void>((r) => (done = r));
     this.current = turn;
+    // The core learns the turn for its screen sessions only (nothing reaches a window).
+    this.opts.server.notify('agent.background', { turnId, active: true });
     this.tail = turn.settled;
     try {
       await this.localChain;
+      const ev = o.event ? eventTurn(o.title, o.instruction, o.event) : null;
       const result = await runTurn(
-        { turnId, text: SCHEDULED_TURN_FR(o.title, o.instruction), trigger: 'schedule', signal: controller.signal },
+        ev
+          ? { turnId, text: ev.text, trigger: 'event', signal: controller.signal, ...(ev.source ? { untrustedSource: ev.source } : {}) }
+          : { turnId, text: SCHEDULED_TURN_FR(o.title, o.instruction), trigger: 'schedule', signal: controller.signal, automation: { automationId: o.automationId, runId: o.runId } },
         this.loopDeps(turn),
       );
       // Stopped by an owner turn or `close`, not by the runner's own deadline.
@@ -335,6 +379,7 @@ export class AgentService {
       log.warn('automation turn failed:', e instanceof Error ? e.name : 'error');
       return { ...stopped, status: 'failed' };
     } finally {
+      this.opts.server.notify('agent.background', { turnId, active: false });
       o.signal.removeEventListener('abort', onAbort);
       job?.end();
       if (this.current === turn) this.current = null;
@@ -343,8 +388,8 @@ export class AgentService {
   }
 
   /** Réponse à une demande de confirmation ; `approval` : jeton émis par le cœur au clic. */
-  confirm(requestId: string, approved: boolean, approval?: string): boolean {
-    return this.broker.answer(requestId, approved, approval);
+  confirm(requestId: string, approved: boolean, approval?: string, via?: 'click' | 'voice'): boolean {
+    return this.broker.answer(requestId, approved, approval, via);
   }
 
   /** The core interrupted a screen session (owner's mouse, Stop): its task stops at once. */
@@ -378,6 +423,7 @@ export class AgentService {
     if (isLocalKey(key)) void this.rebuildLocal();
     if (key.startsWith('memory.') || key.startsWith('activity.')) this.memory.kick('settings');
     if (key === 'privacy.local_only_sources') this.memory.policyChanged();
+    if (key === 'modules.disabled') this.reloadTools();
   }
 
   /** Une clé a changé (`secrets.changed`) : les clients sont reconstruits au prochain appel. */

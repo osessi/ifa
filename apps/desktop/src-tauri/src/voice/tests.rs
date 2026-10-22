@@ -366,7 +366,12 @@ struct Seen {
     voice: Mutex<Vec<VoiceEventDto>>,
     enroll: Mutex<Vec<EnrollEvent>>,
     utterances: Mutex<Vec<Utterance>>,
+    /// What the utterance hook answers (true: the core answered a card with it).
+    answered: AtomicBool,
     stops: AtomicUsize,
+    /// Frame hooks handed out (one per engine start on an opened mic), frames they saw.
+    hooks: AtomicUsize,
+    frames: AtomicUsize,
 }
 
 impl Seen {
@@ -396,7 +401,8 @@ fn hub_retry(backend: Arc<Fake>, backoff_ms: [u64; 3]) -> (VoiceHub, Arc<Seen>) 
 
 fn hub_full(backend: Arc<Fake>, cfg: EnrollCfg, retry: MicRetryCfg) -> (VoiceHub, Arc<Seen>) {
     let seen = Arc::new(Seen::default());
-    let (a, b, c, e) = (
+    let (a, b, c, e, f) = (
+        Arc::clone(&seen),
         Arc::clone(&seen),
         Arc::clone(&seen),
         Arc::clone(&seen),
@@ -405,9 +411,19 @@ fn hub_full(backend: Arc<Fake>, cfg: EnrollCfg, retry: MicRetryCfg) -> (VoiceHub
     let hooks = Hooks {
         emit_voice: Box::new(move |e| a.voice.lock().unwrap().push(e)),
         emit_enroll: Box::new(move |e| b.enroll.lock().unwrap().push(e)),
-        utterance: Box::new(move |u| c.utterances.lock().unwrap().push(u)),
+        utterance: Box::new(move |u| {
+            c.utterances.lock().unwrap().push(u);
+            c.answered.load(Ordering::SeqCst)
+        }),
         stop_requested: Box::new(move || {
             e.stops.fetch_add(1, Ordering::SeqCst);
+        }),
+        frame_hook: Box::new(move |_ring| {
+            f.hooks.fetch_add(1, Ordering::SeqCst);
+            let frames = Arc::clone(&f);
+            Some(Box::new(move |_frame: &[f32; FRAME], _at: Instant| {
+                frames.frames.fetch_add(1, Ordering::SeqCst);
+            }))
         }),
     };
     (VoiceHub::with_cfg(backend, hooks, cfg, retry), seen)
@@ -466,6 +482,7 @@ fn voice_event_serializes_like_ts_mirror() {
                 text: "ouvre mes documents".into(),
                 lang: "fr".into(),
                 score: 0.75,
+                spoken: None,
             },
             json!({ "kind": "utterance", "text": "ouvre mes documents", "lang": "fr", "score": 0.75 }),
         ),
@@ -754,6 +771,7 @@ fn unverified_answer_is_marked_for_the_brain() {
         text: "quelle heure est-il ?".into(),
         lang: "fr".into(),
         score: 0.9,
+        spoken: None,
     });
     let sent: Vec<Value> = seen
         .utterances
@@ -780,6 +798,59 @@ fn unverified_answer_is_marked_for_the_brain() {
         json!({ "kind": "unverifiedAnswer", "text": "oui", "lang": "fr" })
     );
     assert_eq!(voice_event_windows(&dto), [BUBBLE_WINDOW]);
+    hub.shutdown();
+}
+
+/// A command the core used to answer a card is not shown as a command.
+#[test]
+fn utterance_answered_by_the_core_is_not_shown() {
+    let backend = Fake::new(MicAuth::Authorized, true, true, Some(profile()));
+    let (hub, seen) = hub(Arc::clone(&backend));
+    seen.answered.store(true, Ordering::SeqCst);
+    let utterance = |text: &str| VoiceEvent::Utterance {
+        text: text.into(),
+        lang: "fr".into(),
+        score: 0.9,
+        spoken: None,
+    };
+    hub.inner.on_event(utterance("oui"));
+    assert_eq!(seen.utterances.lock().unwrap()[0].text, "oui");
+    assert!(!seen
+        .voice()
+        .iter()
+        .any(|e| matches!(e, VoiceEventDto::Utterance { .. })));
+    // No capture span from the engine: the speech start is unknown (never an approval).
+    assert_eq!(
+        seen.utterances.lock().unwrap()[0]
+            .verified
+            .as_ref()
+            .unwrap()
+            .started_at(),
+        None
+    );
+    // The speech start is the engine's, from the audio sample clock.
+    let start = Instant::now();
+    hub.inner.on_event(VoiceEvent::Utterance {
+        text: "oui".into(),
+        lang: "fr".into(),
+        score: 0.9,
+        spoken: Some(ifa_voice::Spoken {
+            start,
+            end: start + Duration::from_millis(700),
+        }),
+    });
+    let started = seen.utterances.lock().unwrap()[1]
+        .verified
+        .as_ref()
+        .unwrap()
+        .started_at();
+    assert_eq!(started, Some(start));
+    seen.answered.store(false, Ordering::SeqCst);
+    hub.inner.on_event(utterance("quelle heure est-il ?"));
+    assert!(seen
+        .voice()
+        .iter()
+        .any(|e| matches!(e, VoiceEventDto::Utterance { .. })));
     hub.shutdown();
 }
 
@@ -828,6 +899,46 @@ fn level_reaches_the_orb_only() {
         serde_json::to_value(&level).unwrap(),
         serde_json::json!({ "kind": "level", "level": 0.5 })
     );
+}
+
+/// Each engine start on an opened mic gets a new frame hook (the taps' device-change point);
+/// without a voiceprint the mic is not opened and no hook is asked for.
+#[test]
+fn frame_hook_at_each_mic_open() {
+    let backend = Fake::new(MicAuth::Authorized, true, true, Some(profile()));
+    let (hub, seen) = hub(Arc::clone(&backend));
+    hub.start();
+    assert!(eventually(|| seen.frames.load(Ordering::SeqCst) > 0));
+    assert_eq!(seen.hooks.load(Ordering::SeqCst), 1);
+    hub.retry_mic().unwrap();
+    assert!(eventually(|| seen.hooks.load(Ordering::SeqCst) == 2));
+    hub.shutdown();
+
+    let backend = Fake::new(MicAuth::Authorized, true, true, None);
+    let (hub, seen) = self::hub(Arc::clone(&backend));
+    hub.start();
+    assert!(eventually(|| seen
+        .voice()
+        .contains(&disabled(Reason::NotEnrolled))));
+    std::thread::sleep(Duration::from_millis(100));
+    assert_eq!(seen.hooks.load(Ordering::SeqCst), 0);
+    hub.shutdown();
+}
+
+/// A tap bound to listening opens the window of « Ifa » alone.
+#[test]
+fn listen_now_awaits_a_command() {
+    let backend = Fake::new(MicAuth::Authorized, true, true, Some(profile()));
+    let (hub, seen) = hub(Arc::clone(&backend));
+    hub.start();
+    assert!(eventually(|| hub.status().state == StateName::Idle));
+    hub.listen_now();
+    assert!(eventually(|| seen
+        .voice()
+        .contains(&VoiceEventDto::AwaitingCommand)));
+    hub.stop_speaking();
+    assert!(eventually(|| hub.status().state == StateName::Idle));
+    hub.shutdown();
 }
 
 #[test]

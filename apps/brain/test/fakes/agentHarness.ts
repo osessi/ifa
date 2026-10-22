@@ -4,6 +4,7 @@ import { openDatabase, type Db } from '../../src/db/open.js';
 import { ConfirmBroker } from '../../src/legba/confirm.js';
 import { loadPolicy } from '../../src/legba/policy.js';
 import { loadLocalOnlySources } from '../../src/legba/untrusted.js';
+import { settingsPolicyOf } from '../../src/tasks/policy.js';
 import { ScreenInterrupts } from '../../src/screen/loop.js';
 import { ModelClients, type LocalModel } from '../../src/agent/router.js';
 import { UndoStore, runTurn, type LoopDeps, type Turn, type TurnResult } from '../../src/agent/loop.js';
@@ -14,7 +15,7 @@ import type { ModelClient } from '../../src/models/types.js';
 import { RemoteError } from '../../src/rpc/server.js';
 import type { SecretEntry } from '../../src/secrets/store.js';
 import { setSetting } from '../../src/settings/store.js';
-import { createRegistry, settingsFromDb } from '../../src/tools/registry.js';
+import { createRegistry, settingsFromDb, type AnyToolSpec } from '../../src/tools/registry.js';
 import type { AutomationApi, CoreClient, DailyApi } from '../../src/tools/types.js';
 import type { StandingGrant } from '../../src/legba/gate.js';
 import { KEY_A } from '../helpers.js';
@@ -51,6 +52,8 @@ export interface HarnessOptions {
   memory?: boolean;
   /** Registers the screen tools (`computer_use`, `screen_look`). */
   screen?: boolean;
+  /** Extra tools (installed modules' tools). */
+  extraTools?: AnyToolSpec[];
 }
 
 export interface Harness {
@@ -165,9 +168,13 @@ export function agentHarness(opts: HarnessOptions): Harness {
           interrupts: new ScreenInterrupts(),
           policy: () => loadPolicy(db, home),
           localOnlySources: () => loadLocalOnlySources(db),
+          policyOf: settingsPolicyOf(settingsFromDb(db)),
+          // As the service: the core's `system.presence`, unknown when it fails.
+          presence: () => core.request('system.presence', {}).catch(() => null),
           ...(opts.standing ? { standing: opts.standing } : {}),
         }
       : undefined,
+    { extraTools: opts.extraTools ?? [] },
   );
 
   const local = opts.local === undefined ? null : opts.local;

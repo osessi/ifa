@@ -15,6 +15,7 @@ tauri-build = { version = "2", features = [] }
 ifa-vault = { path = "../../../crates/ifa-vault" }
 ifa-platform = { path = "../../../crates/ifa-platform" }
 ifa-voice = { path = "../../../crates/ifa-voice" }
+ifa-taps = { path = "../../../crates/ifa-taps" }
 ifa-screen = { path = "../../../crates/ifa-screen" }
 tauri = { version = "2", features = ["macos-private-api"] }
 tauri-plugin-single-instance = "2"
@@ -28,7 +29,7 @@ serde = { version = "1", features = ["derive"] }
 serde_json = "1"
 thiserror = "2"
 async-trait = "0.1"
-tokio = { version = "1", features = ["process", "io-util", "sync", "time", "rt", "macros"] }
+tokio = { version = "1", features = ["process", "io-util", "sync", "time", "rt", "macros", "net"] }
 zeroize = { version = "1", features = ["serde"] }
 rand = "0.8"
 sha2 = "0.10"
@@ -38,19 +39,22 @@ crossbeam-channel = "0.5.17"
 # Screen sessions: image sent to the brain, and the confirmation preview cropped from it.
 base64 = "0.22"
 image = { version = "0.25", default-features = false, features = ["jpeg"] }
+# OAuth sign-in of remote modules (token endpoint, metadata): HTTPS only, rustls (Apache-2.0/MIT).
+reqwest = { version = "=0.13.5", default-features = false, features = ["rustls"] }
 
 # Autorisation du micro (AVCaptureDevice) : lue explicitement, car un micro refusé livre des
 # zéros sans erreur.
 [target.'cfg(target_os = "macos")'.dependencies]
 objc2 = "0.6.5"
 block2 = "0.6.2"
-objc2-foundation = { version = "0.3.2", default-features = false, features = ["std", "NSString", "NSThread", "NSError", "NSProcessInfo"] }
-# The orb's eyes follow the cursor: a global mouse-move monitor (no permission needed). The graph
-# window opts out of separate full-screen Spaces (`NSWindowCollectionBehavior`).
-objc2-app-kit = { version = "0.3.2", default-features = false, features = ["std", "block2", "NSEvent", "NSResponder", "NSWindow"] }
+objc2-foundation = { version = "0.3.2", default-features = false, features = ["std", "NSString", "NSThread", "NSError", "NSProcessInfo", "NSURL"] }
 objc2-av-foundation = { version = "0.3.2", default-features = false, features = ["std", "block2", "AVCaptureDevice", "AVMediaFormat"] }
 # Authentification du propriétaire (Touch ID ou mot de passe) avant de remplacer son empreinte.
 objc2-local-authentication = { version = "0.3.2", default-features = false, features = ["std", "block2", "LAContext", "LAError"] }
+# The orb's eyes follow the cursor: a global mouse-move monitor (no permission needed). The graph
+# window opts out of separate full-screen Spaces (`NSWindowCollectionBehavior`); NSWorkspace opens
+# the OAuth sign-in page in the default browser, from an owner click.
+objc2-app-kit = { version = "0.3.2", default-features = false, features = ["std", "block2", "NSEvent", "NSResponder", "NSWindow", "NSWorkspace"] }
 
 [dev-dependencies]
 tempfile = "3"

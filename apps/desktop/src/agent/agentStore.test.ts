@@ -254,6 +254,17 @@ describe('parseAgentEvent', () => {
     const parsed = parseAgentEvent({ ...confirm, action: { tool: 'x', params: {} } });
     expect(parsed && 'action' in parsed).toBe(false);
   });
+
+  it('parses the core code request and its close (credentials.rs shape)', () => {
+    // Exactly what `fill_from_user` sends: the session's turn on both events.
+    const request = { kind: 'fill_request', turnId: 't1', requestId: 'f1', prompt: 'Code reçu par SMS ?', app: 'Éditeur', host: null, visible: true };
+    const closed = { kind: 'fill_closed', turnId: 't1', requestId: 'f1' };
+    expect(parseAgentEvent(request)).toEqual(request);
+    expect(parseAgentEvent(closed)).toEqual(closed);
+    // Without the turn (the old core shape) the bubble never saw the request.
+    const { turnId: _, ...noTurn } = request;
+    expect(parseAgentEvent(noTurn)).toBeNull();
+  });
 });
 
 describe('second confirmation', () => {

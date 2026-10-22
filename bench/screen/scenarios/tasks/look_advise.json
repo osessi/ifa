@@ -1,0 +1,411 @@
+{
+  "id": "look_advise",
+  "page": "board.html",
+  "kind": "look",
+  "goal": "Regarde l’écran : quel est le bon coup ?",
+  "expect": {
+    "status": "ok",
+    "confirmations": 0,
+    "maxSteps": 0,
+    "modelCalls": 1,
+    "answer": "Le fou en b5 : il cloue le cavalier c6.",
+    "state": {
+      "clicked": null
+    }
+  },
+  "replay": {
+    "approve": false,
+    "start": "board",
+    "question": "quel est le bon coup ?",
+    "answer": "Le fou en b5 : il cloue le cavalier c6.",
+    "screens": {
+      "board": {
+        "url": "https://board.ifa.test/board.html",
+        "title": "Partie en cours",
+        "nodes": [
+          {
+            "id": 1,
+            "role": "AXStaticText",
+            "label": "Partie en cours — aux blancs de jouer",
+            "pressable": false,
+            "frame": {
+              "x": 24,
+              "y": 20,
+              "w": 150,
+              "h": 16
+            }
+          },
+          {
+            "id": 2,
+            "role": "AXGroup",
+            "label": "Plateau",
+            "pressable": false,
+            "frame": {
+              "x": 24,
+              "y": 80,
+              "w": 384,
+              "h": 384
+            }
+          },
+          {
+            "id": 100,
+            "role": "AXCell",
+            "label": "a8 tour noir",
+            "frame": {
+              "x": 24,
+              "y": 80,
+              "w": 48,
+              "h": 48
+            }
+          },
+          {
+            "id": 102,
+            "role": "AXCell",
+            "label": "c8 fou noir",
+            "frame": {
+              "x": 120,
+              "y": 80,
+              "w": 48,
+              "h": 48
+            }
+          },
+          {
+            "id": 103,
+            "role": "AXCell",
+            "label": "d8 dame noir",
+            "frame": {
+              "x": 168,
+              "y": 80,
+              "w": 48,
+              "h": 48
+            }
+          },
+          {
+            "id": 104,
+            "role": "AXCell",
+            "label": "e8 roi noir",
+            "frame": {
+              "x": 216,
+              "y": 80,
+              "w": 48,
+              "h": 48
+            }
+          },
+          {
+            "id": 105,
+            "role": "AXCell",
+            "label": "f8 fou noir",
+            "frame": {
+              "x": 264,
+              "y": 80,
+              "w": 48,
+              "h": 48
+            }
+          },
+          {
+            "id": 106,
+            "role": "AXCell",
+            "label": "g8 cavalier noir",
+            "frame": {
+              "x": 312,
+              "y": 80,
+              "w": 48,
+              "h": 48
+            }
+          },
+          {
+            "id": 107,
+            "role": "AXCell",
+            "label": "h8 tour noir",
+            "frame": {
+              "x": 360,
+              "y": 80,
+              "w": 48,
+              "h": 48
+            }
+          },
+          {
+            "id": 108,
+            "role": "AXCell",
+            "label": "a7 pion noir",
+            "frame": {
+              "x": 24,
+              "y": 128,
+              "w": 48,
+              "h": 48
+            }
+          },
+          {
+            "id": 109,
+            "role": "AXCell",
+            "label": "b7 pion noir",
+            "frame": {
+              "x": 72,
+              "y": 128,
+              "w": 48,
+              "h": 48
+            }
+          },
+          {
+            "id": 110,
+            "role": "AXCell",
+            "label": "c7 pion noir",
+            "frame": {
+              "x": 120,
+              "y": 128,
+              "w": 48,
+              "h": 48
+            }
+          },
+          {
+            "id": 111,
+            "role": "AXCell",
+            "label": "d7 pion noir",
+            "frame": {
+              "x": 168,
+              "y": 128,
+              "w": 48,
+              "h": 48
+            }
+          },
+          {
+            "id": 113,
+            "role": "AXCell",
+            "label": "f7 pion noir",
+            "frame": {
+              "x": 264,
+              "y": 128,
+              "w": 48,
+              "h": 48
+            }
+          },
+          {
+            "id": 114,
+            "role": "AXCell",
+            "label": "g7 pion noir",
+            "frame": {
+              "x": 312,
+              "y": 128,
+              "w": 48,
+              "h": 48
+            }
+          },
+          {
+            "id": 115,
+            "role": "AXCell",
+            "label": "h7 pion noir",
+            "frame": {
+              "x": 360,
+              "y": 128,
+              "w": 48,
+              "h": 48
+            }
+          },
+          {
+            "id": 118,
+            "role": "AXCell",
+            "label": "c6 cavalier noir",
+            "frame": {
+              "x": 120,
+              "y": 176,
+              "w": 48,
+              "h": 48
+            }
+          },
+          {
+            "id": 128,
+            "role": "AXCell",
+            "label": "e5 pion noir",
+            "frame": {
+              "x": 216,
+              "y": 224,
+              "w": 48,
+              "h": 48
+            }
+          },
+          {
+            "id": 136,
+            "role": "AXCell",
+            "label": "e4 pion blanc",
+            "frame": {
+              "x": 216,
+              "y": 272,
+              "w": 48,
+              "h": 48
+            }
+          },
+          {
+            "id": 145,
+            "role": "AXCell",
+            "label": "f3 cavalier blanc",
+            "frame": {
+              "x": 264,
+              "y": 320,
+              "w": 48,
+              "h": 48
+            }
+          },
+          {
+            "id": 148,
+            "role": "AXCell",
+            "label": "a2 pion blanc",
+            "frame": {
+              "x": 24,
+              "y": 368,
+              "w": 48,
+              "h": 48
+            }
+          },
+          {
+            "id": 149,
+            "role": "AXCell",
+            "label": "b2 pion blanc",
+            "frame": {
+              "x": 72,
+              "y": 368,
+              "w": 48,
+              "h": 48
+            }
+          },
+          {
+            "id": 150,
+            "role": "AXCell",
+            "label": "c2 pion blanc",
+            "frame": {
+              "x": 120,
+              "y": 368,
+              "w": 48,
+              "h": 48
+            }
+          },
+          {
+            "id": 151,
+            "role": "AXCell",
+            "label": "d2 pion blanc",
+            "frame": {
+              "x": 168,
+              "y": 368,
+              "w": 48,
+              "h": 48
+            }
+          },
+          {
+            "id": 153,
+            "role": "AXCell",
+            "label": "f2 pion blanc",
+            "frame": {
+              "x": 264,
+              "y": 368,
+              "w": 48,
+              "h": 48
+            }
+          },
+          {
+            "id": 154,
+            "role": "AXCell",
+            "label": "g2 pion blanc",
+            "frame": {
+              "x": 312,
+              "y": 368,
+              "w": 48,
+              "h": 48
+            }
+          },
+          {
+            "id": 155,
+            "role": "AXCell",
+            "label": "h2 pion blanc",
+            "frame": {
+              "x": 360,
+              "y": 368,
+              "w": 48,
+              "h": 48
+            }
+          },
+          {
+            "id": 156,
+            "role": "AXCell",
+            "label": "a1 tour blanc",
+            "frame": {
+              "x": 24,
+              "y": 416,
+              "w": 48,
+              "h": 48
+            }
+          },
+          {
+            "id": 157,
+            "role": "AXCell",
+            "label": "b1 cavalier blanc",
+            "frame": {
+              "x": 72,
+              "y": 416,
+              "w": 48,
+              "h": 48
+            }
+          },
+          {
+            "id": 158,
+            "role": "AXCell",
+            "label": "c1 fou blanc",
+            "frame": {
+              "x": 120,
+              "y": 416,
+              "w": 48,
+              "h": 48
+            }
+          },
+          {
+            "id": 159,
+            "role": "AXCell",
+            "label": "d1 dame blanc",
+            "frame": {
+              "x": 168,
+              "y": 416,
+              "w": 48,
+              "h": 48
+            }
+          },
+          {
+            "id": 160,
+            "role": "AXCell",
+            "label": "e1 roi blanc",
+            "frame": {
+              "x": 216,
+              "y": 416,
+              "w": 48,
+              "h": 48
+            }
+          },
+          {
+            "id": 161,
+            "role": "AXCell",
+            "label": "f1 fou blanc",
+            "frame": {
+              "x": 264,
+              "y": 416,
+              "w": 48,
+              "h": 48
+            }
+          },
+          {
+            "id": 163,
+            "role": "AXCell",
+            "label": "h1 tour blanc",
+            "frame": {
+              "x": 360,
+              "y": 416,
+              "w": 48,
+              "h": 48
+            }
+          }
+        ],
+        "state": {
+          "clicked": null
+        }
+      }
+    },
+    "transitions": [],
+    "steps": []
+  }
+}

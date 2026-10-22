@@ -201,7 +201,7 @@ describe('screen sources', () => {
   const APPS: ScreenApp[] = ['gmail', 'whatsapp', 'google_calendar_web'];
 
   it.each(APPS)('screen_stub_unavailable_without_reader (%s)', async (app) => {
-    const src = screenSource(app, () => null);
+    const src = screenSource(app, () => null, settingsOf());
     expect(src).toMatchObject({ id: app, kind: 'screen' });
     expect(await src.collect(win, ctx)).toEqual({ status: 'unavailable', reason: 'needs_screen_control' });
   });
@@ -226,18 +226,24 @@ describe('screen sources', () => {
         ];
       },
     };
-    const mail = items(await screenSource('gmail', () => reader).collect(win, ctx));
+    const mail = items(await screenSource('gmail', () => reader, settingsOf()).collect(win, ctx));
     expect(calls).toEqual([{ app: 'gmail', since: win.since }]);
     // Screen content is external: the reader cannot vouch for it nor pick its category.
     expect(mail[0]).toMatchObject({ sourceId: 'gmail', kind: 'message', trusted: false });
     expect(mail[0]).not.toHaveProperty('category');
     expect(mail[0]!.text).toHaveLength(2000);
 
-    const agenda = items(await screenSource('google_calendar_web', () => reader).collect(win, ctx));
+    const agenda = items(await screenSource('google_calendar_web', () => reader, settingsOf()).collect(win, ctx));
     expect(agenda[0]).toMatchObject({ sourceId: 'google_calendar_web', kind: 'event', category: 'event', trusted: false });
 
+    // A stricter source the reader saw on screen is kept (WhatsApp in a Gmail view); never a looser one.
+    const tagged: ScreenReader = { read: async () => [{ sourceId: 'whatsapp', externalId: 'e2', at: T0 - H, kind: 'email', from: null, subject: null, text: 'x', trusted: false }] };
+    expect(items(await screenSource('gmail', () => tagged, settingsOf()).collect(win, ctx))[0]!.sourceId).toBe('whatsapp');
+    const open = settingsOf({ 'privacy.sources': { whatsapp: 'online', gmail: 'local' } });
+    expect(items(await screenSource('gmail', () => tagged, open).collect(win, ctx))[0]!.sourceId).toBe('gmail');
+
     const failing: ScreenReader = { read: async () => Promise.reject(new Error('boom')) };
-    expect(await screenSource('whatsapp', () => failing).collect(win, ctx)).toEqual({ status: 'unavailable', reason: 'error' });
+    expect(await screenSource('whatsapp', () => failing, settingsOf()).collect(win, ctx)).toEqual({ status: 'unavailable', reason: 'error' });
   });
   it('screen_source_clamps_hostile_reader_fields', async () => {
     const long = 'A\n'.repeat(500);
@@ -251,7 +257,7 @@ describe('screen sources', () => {
         { ...base, externalId: 'frac', at: 1.5, kind: 'message' },
       ],
     };
-    const got = items(await screenSource('gmail', () => reader).collect(win, ctx));
+    const got = items(await screenSource('gmail', () => reader, settingsOf()).collect(win, ctx));
     // Items without a valid time are dropped.
     expect(got).toHaveLength(2);
     const [spoofed, longId] = got as [RecapItem, RecapItem];
@@ -268,7 +274,7 @@ describe('screen sources', () => {
 describe('policy parents', () => {
   it('google_calendar_web_inherits_calendar_policy', () => {
     const r = new RecapRegistry();
-    r.register(screenSource('google_calendar_web', () => null));
+    r.register(screenSource('google_calendar_web', () => null, settingsOf()));
     expect(r.enabled(settingsOf({ 'privacy.sources': { calendar: 'refuse' } }))).toEqual([]);
     expect(sourcePolicy(settingsOf({ 'privacy.sources': { calendar: 'local' } }), 'google_calendar_web')).toBe('local');
     // Stricter of the two wins, both ways.

@@ -1,0 +1,28 @@
+<!doctype html>
+<html lang="fr">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<title>Agenda — Planning</title>
+<style>body{font:15px -apple-system,system-ui,sans-serif;margin:24px;max-width:700px}[role=row]{display:flex;gap:16px;padding:8px;border-bottom:1px solid #ddd}.t{width:130px;color:#555}</style>
+</head>
+<body>
+<h1>Planning</h1>
+<h2>Aujourd’hui</h2>
+<div id="list" role="grid" aria-label="Planning"></div>
+<script type="module">
+  import { save } from './bench.js';
+  // Fictional agenda rows, in the planning view of common web calendars.
+  const EVENTS = [['09:00 – 10:00', 'Réunion d’équipe'], ['12:30 – 13:30', 'Déjeuner avec Awa'], ['15:00 – 15:30', 'Appel avec Koffi'], ['18:00 – 19:00', 'Sport avec Zinsou']];
+  for (const [time, title] of EVENTS) {
+    const row = document.createElement('div');
+    row.setAttribute('role', 'row');
+    row.innerHTML = '<span class="t"></span><span></span>';
+    row.children[0].textContent = time;
+    row.children[1].textContent = title;
+    list.append(row);
+  }
+  save({ events: EVENTS.length });
+</script>
+</body>
+</html>

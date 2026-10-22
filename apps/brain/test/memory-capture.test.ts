@@ -165,7 +165,9 @@ describe('episode capture', () => {
 
   it('computer_use_summary_never_holds_the_goal', () => {
     const tool = computerUseTool({} as ScreenDeps);
-    expect(tool.summarize({ goal: 'tape le code 4821 dans Mail', app: 'Mail' })).toBe('Contrôler l’écran');
+    // The card shows the goal (the owner approves it); the tool log memory reads never does.
+    expect(tool.summarize({ goal: 'tape le code 4821 dans Mail', app: 'Mail' })).toContain('4821');
+    expect(tool.logLabel).toBe('Contrôler l’écran');
   });
 
   it('forget_turn_not_captured', () => {

@@ -1,7 +1,12 @@
-import { recurrenceSchema, weekdaySchema, type AutomationSchedule, type Recurrence } from '@ifa/protocol';
+import { randomUUID } from 'node:crypto';
+import { AUTOMATIONS_MAX, MIN_GRANT_GAP_MS, recurrenceSchema, weekdaySchema, type AutomationSchedule, type EventCondition, type Recurrence } from '@ifa/protocol';
+import { catalogApp } from '../tasks/catalog.js';
+import type { SendGrantApp } from '../tasks/grants.js';
 import { z } from 'zod';
 import { TooManyAutomationsError, validateSchedule, type ScheduleError } from '../daily/automations.js';
-import { AUTOMATION_STATUS_FR, AUTOMATION_WHEN_FR } from '../daily/phrases.fr.js';
+import { AUTOMATION_STATUS_FR, AUTOMATION_WHEN_FR, CONDITION_FR, EVENT_CONDITION_ERRORS_FR } from '../daily/phrases.fr.js';
+import { sourceForApp } from '../legba/sources.js';
+import { bannerSourceState } from '../tasks/banners.js';
 import { cleanText, type AutomationRow } from '../daily/repo.js';
 import { epochToLocal, localToEpoch } from '../daily/time.js';
 import { fold, timeZoneOf, whenFr } from './reminders.js';
@@ -23,8 +28,9 @@ export function automationsOf(deps: ToolDeps): AutomationApi {
 const quote = (s: string) => `« ${cleanText(s)} »`;
 const cut = (s: string, max: number) => Array.from(s).slice(0, max).join('');
 
-/** « tous les jours à 18:00 » of a stored automation. */
-export function scheduleFr(a: Pick<AutomationRow, 'schedule' | 'createdAt'>, tz: string): string {
+/** « tous les jours à 18:00 » or « quand vous ouvrez Figma » of a stored automation. */
+export function scheduleFr(a: Pick<AutomationRow, 'schedule' | 'on' | 'createdAt'>, tz: string): string {
+  if (a.schedule === null) return a.on ? CONDITION_FR(a.on) : '';
   return AUTOMATION_WHEN_FR(a.schedule, a.schedule.date ?? epochToLocal(a.createdAt, tz).slice(0, 10));
 }
 
@@ -40,7 +46,7 @@ const SCHEDULE_ERRORS: Record<ScheduleError, string> = {
 const hhmm = z.string().regex(/^([01]\d|2[0-3]):[0-5]\d$/);
 const createInput = z.object({
   title: z.string().trim().min(1).max(80).describe('Nom court de l’automatisation.'),
-  times: z.array(hhmm).min(1).max(24).describe('Heures locales HH:mm, au moins 15 minutes d’écart.'),
+  times: z.array(hhmm).min(1).max(24).optional().describe('Heures locales HH:mm, au moins 15 minutes d’écart. Absent avec on.'),
   date: z
     .string()
     .regex(/^\d{4}-\d{2}-\d{2}$/)
@@ -58,6 +64,23 @@ const createInput = z.object({
         .describe('Dernier jour, AAAA-MM-JJ.'),
     })
     .optional(),
+  // Flat for the providers (no oneOf); `onSchema` checks it per kind.
+  on: z
+    .object({
+      kind: z
+        .enum(['notice', 'app_opened', 'power', 'file_added', 'calendar_soon'])
+        .describe('notice : notification Gmail ou WhatsApp reçue ; app_opened : app ouverte ; power : réveil, déverrouillage ; file_added : nouveau fichier ; calendar_soon : avant un rendez-vous.'),
+      app: z.string().trim().min(1).max(80).optional().describe('notice : Gmail ou WhatsApp ; app_opened : Figma, Mail…'),
+      from: z.string().trim().min(1).max(80).optional().describe('notice : mot du nom de l’expéditeur.'),
+      importantOnly: z.boolean().optional().describe('notice : seulement les importants.'),
+      state: z.enum(['wake', 'unlock', 'launch']).optional().describe('power : wake réveil du Mac, unlock déverrouillage, launch démarrage d’Ifa.'),
+      folder: z.string().trim().min(1).max(1024).optional().describe('file_added : chemin du dossier, ~ accepté.'),
+      pattern: z.string().trim().min(1).max(64).optional().describe('file_added : motif du nom, ex. *.pdf.'),
+      minutesBefore: z.number().int().min(1).max(240).optional().describe('calendar_soon : minutes avant.'),
+      titleMatch: z.string().trim().min(1).max(80).optional().describe('calendar_soon : mot du titre ; absent : chaque rendez-vous.'),
+    })
+    .optional()
+    .describe('Au lieu des heures : l’événement qui la déclenche (« quand… »).'),
   sends: z
     .object({ app: z.string().trim().min(1).max(80), recipient: z.string().trim().min(1).max(80), text: z.string().min(1).max(1000) })
     .optional()
@@ -65,7 +88,7 @@ const createInput = z.object({
 });
 type CreateInput = z.infer<typeof createInput>;
 
-function scheduleOf(i: CreateInput, tz: string): AutomationSchedule {
+function scheduleOf(i: CreateInput & { times: string[] }, tz: string): AutomationSchedule {
   let repeat: Recurrence | null = null;
   if (i.repeat) {
     let until: number | undefined;
@@ -81,13 +104,100 @@ function scheduleOf(i: CreateInput, tz: string): AutomationSchedule {
   return { times: [...new Set(i.times)].sort(), date: i.date ?? null, repeat };
 }
 
+const onSchema = z.discriminatedUnion('kind', [
+  z.object({ kind: z.literal('notice'), app: z.string(), from: z.string().optional(), importantOnly: z.boolean().optional() }),
+  z.object({ kind: z.literal('app_opened'), app: z.string() }),
+  z.object({ kind: z.literal('power'), state: z.enum(['wake', 'unlock', 'launch']) }),
+  z.object({ kind: z.literal('file_added'), folder: z.string(), pattern: z.string().optional() }),
+  z.object({ kind: z.literal('calendar_soon'), minutesBefore: z.number(), titleMatch: z.string().optional() }),
+]);
+type OnInput = z.infer<typeof onSchema>;
+const onOf = (i: CreateInput): OnInput | null => (i.on ? (onSchema.safeParse(i.on).data ?? null) : null);
+
+/** Notice sources by the app's name as said (the banner sources); other apps go through `apps.resolve`. */
+const NOTICE_APPS: Readonly<Record<string, string>> = {
+  gmail: 'gmail',
+  mail: 'mail',
+  mails: 'mail',
+  'apple mail': 'mail',
+  whatsapp: 'whatsapp',
+  messages: 'messages',
+  imessage: 'messages',
+  sms: 'messages',
+  calendrier: 'calendar',
+  calendar: 'calendar',
+};
+
+/** The condition as the card shows it, before the app or folder is resolved. */
+function draftCondition(on: OnInput): EventCondition {
+  switch (on.kind) {
+    case 'notice':
+      return { kind: 'notice', source: NOTICE_APPS[fold(on.app)] ?? on.app, from: on.from ?? null, importantOnly: on.importantOnly ?? false };
+    case 'app_opened':
+      return { kind: 'app_opened', bundleId: on.app, name: on.app };
+    case 'power':
+      return on;
+    case 'file_added':
+      return { kind: 'file_added', folder: on.folder, pattern: on.pattern ?? null };
+    case 'calendar_soon':
+      return { kind: 'calendar_soon', minutesBefore: on.minutesBefore, titleMatch: on.titleMatch ?? null };
+  }
+}
+
+const eventError = (code: keyof typeof EVENT_CONDITION_ERRORS_FR) => new ToolError(code, EVENT_CONDITION_ERRORS_FR[code]);
+
+const FOLDER_ERRORS: Readonly<Record<string, keyof typeof EVENT_CONDITION_ERRORS_FR>> = {
+  needs_pick: 'folder_needs_pick',
+  access_denied: 'folder_access_denied',
+  too_many: 'too_many_folders',
+};
+
+/** The stored condition: the app resolved, the folder as the core accepted it, the calendar readable. Never a prompt. */
+async function resolveCondition(on: OnInput, deps: ToolDeps, auto: AutomationApi): Promise<EventCondition> {
+  const bundleOf = async (name: string) => {
+    try {
+      return (await deps.core.request('apps.resolve', { name: cut(name, 64) })).bundleId;
+    } catch {
+      throw eventError('unknown_app');
+    }
+  };
+  switch (on.kind) {
+    case 'notice': {
+      const source = NOTICE_APPS[fold(on.app)] ?? sourceForApp(await bundleOf(on.app), deps.settings);
+      if (source === null) throw eventError('unknown_app');
+      // Only banners the core watches become notices (step 5): another source would never fire.
+      const state = bannerSourceState(source, deps.settings);
+      if (state !== 'watched') throw eventError(state === 'unsupported' ? 'notice_unavailable' : 'notice_not_watched');
+      return { kind: 'notice', source, from: on.from ? cleanText(on.from) : null, importantOnly: on.importantOnly ?? false };
+    }
+    case 'app_opened':
+      return { kind: 'app_opened', bundleId: await bundleOf(on.app), name: cleanText(on.app) };
+    case 'power':
+      return { kind: 'power', state: on.state };
+    case 'file_added': {
+      const answer = await auto.checkFolder(on.folder);
+      if (!answer) throw new ToolError('unavailable', 'Le Mac ne répond pas ; rien n’a été programmé.');
+      if (!answer.ok) throw eventError(FOLDER_ERRORS[answer.reason ?? ''] ?? 'folder_refused');
+      return { kind: 'file_added', folder: answer.path, pattern: on.pattern ?? null };
+    }
+    case 'calendar_soon':
+      if (!(await auto.calendarAvailable())) throw eventError('calendar_unavailable');
+      return { kind: 'calendar_soon', minutesBefore: on.minutesBefore, titleMatch: on.titleMatch ? cleanText(on.titleMatch) : null };
+  }
+}
+
 /** The schedule in French for the card; the raw times if it cannot be read (`run` refuses it). */
 function whenOf(i: CreateInput, deps: ToolDeps): string {
+  const on = onOf(i);
+  if (on) return CONDITION_FR(draftCondition(on));
+  if (i.on) return '';
+  if (!i.times) return '';
+  const times = i.times;
   try {
     const tz = timeZoneOf(deps);
-    return AUTOMATION_WHEN_FR(scheduleOf(i, tz), i.date ?? epochToLocal(deps.now().getTime(), tz).slice(0, 10));
+    return AUTOMATION_WHEN_FR(scheduleOf({ ...i, times }, tz), i.date ?? epochToLocal(deps.now().getTime(), tz).slice(0, 10));
   } catch {
-    return i.times.join(', ');
+    return times.join(', ');
   }
 }
 
@@ -96,38 +206,111 @@ interface CreateOutput {
   when_fr: string;
 }
 
-/** shortcut: standing send grants arrive with step 5 (core-held, Touch ID); until then a send is refused before the card. */
-function refuseSends(i: CreateInput): ToolError | null {
-  return i.sends ? new ToolError('send_grant_unavailable', 'Les envois automatiques ne sont pas encore disponibles ; rien n’a été programmé.') : null;
+const MINUTE_MS = 60_000;
+const DAY_MS = 86_400_000;
+const WEEKDAYS = ['mo', 'tu', 'we', 'th', 'fr', 'sa', 'su'] as const;
+
+/**
+ * The smallest gap between two runs of `s` (a send grant's rate floor), at least 15 min. Gaps across days lose an
+ * hour for a daylight-saving change. A one-off runs once: a day.
+ */
+export function minRunGapMs(s: AutomationSchedule): number {
+  const mins = s.times.map((t) => Number(t.slice(0, 2)) * 60 + Number(t.slice(3))).sort((a, b) => a - b);
+  let gap = Infinity;
+  for (let k = 1; k < mins.length; k++) gap = Math.min(gap, (mins[k]! - mins[k - 1]!) * MINUTE_MS);
+  const r = s.repeat;
+  let days = Infinity;
+  if (r?.freq === 'daily') days = r.interval;
+  else if (r?.freq === 'weekly') {
+    const on = [...new Set(r.byWeekday ?? [])].map((d) => WEEKDAYS.indexOf(d)).sort((a, b) => a - b);
+    days = 7 * r.interval - (on.at(-1)! - on[0]!);
+    for (let k = 1; k < on.length; k++) days = Math.min(days, on[k]! - on[k - 1]!);
+  } else if (r?.freq === 'monthly') days = 28 * r.interval;
+  else if (r?.freq === 'yearly') days = 365 * r.interval;
+  // From the last time of a run day to the first time of the next one.
+  if (Number.isFinite(days)) gap = Math.min(gap, days * DAY_MS - (mins.at(-1)! - mins[0]!) * MINUTE_MS - 3_600_000);
+  return Math.max(MIN_GRANT_GAP_MS, Number.isFinite(gap) ? gap : DAY_MS);
 }
+
+/** Exactly one trigger; a standing send only at fixed times (its grant's rate floor comes from the schedule). Refused before the card. */
+function precheckCreate(i: CreateInput): ToolError | null {
+  if (i.on && i.times) return eventError('on_and_times');
+  if (!i.on && !i.times) return eventError('no_trigger');
+  if (i.on && !onOf(i)) return new ToolError('invalid_on', 'Événement incomplet : précisez l’app, l’état, le dossier ou les minutes selon le type.');
+  if (i.on && i.sends) return new ToolError('send_needs_schedule', 'Un envoi automatique se programme seulement à heures fixes ; rien n’a été programmé.');
+  return null;
+}
+
+/** The app of `sends`: a catalog app (its bundles and hosts), else the installed app `apps.resolve` finds. */
+async function sendApp(deps: ToolDeps, name: string): Promise<{ app: SendGrantApp; label: string }> {
+  const catalog = catalogApp(name);
+  if (catalog) return { app: catalog, label: catalog.labelFr };
+  try {
+    const { bundleId } = await deps.core.request('apps.resolve', { name });
+    return { app: { name, bundleId }, label: name };
+  } catch {
+    throw new ToolError('unknown_app', 'Application introuvable ; rien n’a été programmé.');
+  }
+}
+
+/** The core's card, then Touch ID: the owner has the card's 60 s and Touch ID's own wait. */
+const GRANT_TIMEOUT_MS = 150_000;
 
 export function automationCreateTool(deps: ToolDeps): ToolSpec<CreateInput, CreateOutput> {
   return {
     name: 'automation_create',
     description:
-      'Programme une automatisation : une consigne que Ifa exécutera seul aux heures dites (« tous les jours à 18 h, lis mes mails et fais-moi un résumé »). Seulement quand l’utilisateur le demande lui-même ; ses propres mots sont gardés tels quels. Pour un simple rappel, utilise reminder_create.',
+      'Programme une automatisation : une consigne que Ifa exécutera seul aux heures dites (« tous les jours à 18 h, lis mes mails et fais-moi un résumé ») ou quand un événement arrive (on : notification Gmail ou WhatsApp, app ouverte, réveil du Mac, nouveau fichier dans un dossier, N minutes avant un rendez-vous). Seulement quand l’utilisateur le demande lui-même ; ses propres mots sont gardés tels quels. Pour un simple rappel, utilise reminder_create.',
     risk: 'local_write',
     sideEffects: true,
     output: 'trusted',
     input: createInput,
     summarize: (i, c) => {
       const words = c?.ownerText ? ` : ${quote(cut(c.ownerText, 200))}` : '';
+      // « …, quand vous ouvrez Figma : « words » » — the condition already reads as a « quand ».
       return `Programmer l’automatisation ${quote(i.title)}, ${whenOf(i, deps)}${words}`;
     },
-    precheck: refuseSends,
+    precheck: precheckCreate,
+    timeoutMs: GRANT_TIMEOUT_MS + 10_000,
     async run(i, ctx: ToolCtx) {
       // Defence in depth: the loop refuses first (`OWNER_ONLY_TOOLS`, `precheck`).
-      if (ctx.trigger === 'schedule' || !ctx.ownerText) throw new ToolError('owner_only', 'Seul le propriétaire peut programmer une automatisation.');
+      if (ctx.trigger === 'schedule' || ctx.trigger === 'event' || !ctx.ownerText) throw new ToolError('owner_only', 'Seul le propriétaire peut programmer une automatisation.');
       const auto = automationsOf(deps);
-      const refused = refuseSends(i);
+      const refused = precheckCreate(i);
       if (refused) throw refused;
       const tz = timeZoneOf(deps);
-      const schedule = scheduleOf(i, tz);
-      const v = validateSchedule(schedule, deps.now(), tz);
-      if (!v.ok) throw new ToolError(v.code, SCHEDULE_ERRORS[v.code]);
+      let schedule: AutomationSchedule | null = null;
+      let on: EventCondition | null = null;
+      const draft = onOf(i);
+      if (draft) on = await resolveCondition(draft, deps, auto);
+      else {
+        schedule = scheduleOf({ ...i, times: i.times! }, tz);
+        const v = validateSchedule(schedule, deps.now(), tz);
+        if (!v.ok) throw new ToolError(v.code, SCHEDULE_ERRORS[v.code]);
+      }
+      const id = randomUUID();
+      let sends: { app: string; recipient: string } | undefined;
+      if (i.sends && schedule) {
+        if (auto.listAutomations().length >= AUTOMATIONS_MAX) throw new ToolError('too_many', 'Trop d’automatisations ; supprimez-en une d’abord.');
+        // The core's card and Touch ID first: refused, cancelled or failed → nothing stored.
+        // shortcut: a store failing after the grant (a race on the cap) leaves it to the next sync.
+        const { app, label } = await sendApp(deps, i.sends.app);
+        const recipient = i.sends.recipient.trim();
+        const grant = await auto.grantSend({ automationId: id, app, recipient, text: i.sends.text, minGapMs: minRunGapMs(schedule) });
+        if ('error' in grant) throw new ToolError('send_grant_refused', 'Envoi automatique non autorisé ; rien n’a été programmé.');
+        sends = { app: label, recipient };
+      }
       let row: AutomationRow;
       try {
-        row = auto.createAutomation({ title: i.title, instruction: cut(cleanText(ctx.ownerText), INSTRUCTION_MAX), schedule, turnId: ctx.turnId });
+        row = auto.createAutomation({
+          title: i.title,
+          instruction: cut(cleanText(ctx.ownerText), INSTRUCTION_MAX),
+          schedule,
+          on,
+          turnId: ctx.turnId,
+          id,
+          ...(sends ? { sends } : {}),
+        });
       } catch (e) {
         if (e instanceof TooManyAutomationsError) throw new ToolError('too_many', 'Trop d’automatisations ; supprimez-en une d’abord.');
         if (e instanceof RangeError) throw new ToolError('invalid', SCHEDULE_ERRORS.invalid);

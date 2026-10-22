@@ -1,4 +1,4 @@
-import type { Recurrence } from '@ifa/protocol';
+import type { EventCondition, Recurrence } from '@ifa/protocol';
 
 // French phrases Ifa speaks or shows for reminders and notices. Every spoken phrase is a template over
 // fields Ifa checked (a safe title, a cleaned sender, a known source label); external text is never read.
@@ -118,6 +118,8 @@ export const CATEGORY_LABELS_FR: Readonly<Record<string, string>> = {
 
 export const AUTOMATION_DONE_FR = (title: string) => `« ${title} » est fait ; le résultat est dans le panneau.`;
 export const AUTOMATION_WAITING_FR = (title: string) => `« ${title} » attend votre accord.`;
+/** First line of the run card of an automation that sends: its standing send went out, or waits for the owner. */
+export const AUTOMATION_SEND_FR = { sent: 'Envoyé.', waiting: 'En attente de votre accord.' };
 export const AUTOMATION_MISSED_FR = (title: string) => `« ${title} » n’a pas pu se faire à l’heure.`;
 export const AUTOMATION_FAILED_FR = (title: string) => `« ${title} » n’a pas abouti ; les détails sont dans le panneau.`;
 /** When the title cannot be spoken. */
@@ -168,3 +170,53 @@ export function AUTOMATION_WHEN_FR(s: { times: string[]; repeat: Recurrence | nu
       return `${every('chaque année', 'tous les {n} ans')}, le ${d} ${MONTHS_FR[m - 1]} ${at}`;
   }
 }
+
+/** What a notice is, per source (feminine: the agreement of « important »). */
+const NOTICE_KIND_FR: Readonly<Record<string, [string, boolean]>> = {
+  gmail: ['un mail', false],
+  mail: ['un mail', false],
+  whatsapp: ['un message WhatsApp', false],
+  messages: ['un message', false],
+  calendar: ['une alerte du calendrier', true],
+};
+const POWER_FR = { wake: 'au réveil du Mac', unlock: 'au déverrouillage du Mac', launch: 'au démarrage d’Ifa' } as const;
+const lastSegment = (path: string) => path.replace(/\/+$/, '').split('/').at(-1) || path;
+
+/**
+ * « quand un mail de « comptable » arrive », « quand vous ouvrez Figma », « au réveil du Mac », « quand un fichier
+ * arrive dans Factures », « 10 min avant chaque rendez-vous ». Mirrored by the panel (`automationCondition`).
+ */
+export function CONDITION_FR(on: EventCondition): string {
+  switch (on.kind) {
+    case 'notice': {
+      const [what, fem] = NOTICE_KIND_FR[on.source] ?? [`une notification ${SOURCE_LABELS_FR[on.source] ?? on.source}`, true];
+      const important = on.importantOnly ? (fem ? ' importante' : ' important') : '';
+      return `quand ${what}${important}${on.from ? ` de « ${on.from} »` : ''} arrive`;
+    }
+    case 'app_opened':
+      return `quand vous ouvrez ${on.name ?? on.bundleId}`;
+    case 'power':
+      return POWER_FR[on.state];
+    case 'file_added':
+      return `quand un fichier${on.pattern ? ` « ${on.pattern} »` : ''} arrive dans ${lastSegment(on.folder)}`;
+    case 'calendar_soon':
+      return `${on.minutesBefore} min avant chaque rendez-vous${on.titleMatch ? ` « ${on.titleMatch} »` : ''}`;
+  }
+}
+
+/** Why an event automation cannot be created (shown to the owner through the model). */
+export const EVENT_CONDITION_ERRORS_FR = {
+  folder_needs_pick: 'Choisissez ce dossier dans Réglages › Déclencheurs : macOS vous demandera l’autorisation une seule fois. Rien n’a été programmé.',
+  folder_access_denied:
+    'macOS a refusé l’accès à ce dossier ; vous pouvez l’autoriser dans Réglages Système › Confidentialité › Fichiers et dossiers. Rien n’a été programmé.',
+  folder_refused: 'Ifa ne surveille pas ce dossier (trop large, données d’autres apps, disque externe, dossier interdit ou introuvable). Rien n’a été programmé.',
+  too_many_folders: 'Ifa surveille déjà 8 dossiers ; supprimez une automatisation de dossier d’abord.',
+  unknown_app: 'Application inconnue ; rien n’a été programmé.',
+  notice_unavailable: 'Seules les notifications de Gmail et de WhatsApp peuvent lancer une automatisation ; rien n’a été programmé.',
+  notice_not_watched:
+    'Ifa ne suit pas les notifications de cette app : activez-les dans Réglages › Tâches et vérifiez qu’elle n’est pas « Refusé » dans l’onglet Sécurité. Rien n’a été programmé.',
+  calendar_unavailable:
+    'Le calendrier n’est pas disponible : choisissez-en un dans Réglages › Quotidien et autorisez sa lecture. Rien n’a été programmé.',
+  on_and_times: 'Une automatisation part soit à des heures, soit sur un événement, pas les deux.',
+  no_trigger: 'Il faut des heures, ou un événement.',
+} as const;

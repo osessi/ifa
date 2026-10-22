@@ -169,7 +169,8 @@ export const sessions = sqliteTable('sessions', {
 /**
  * Automations (instructions the owner scheduled). `instruction`: the owner's own words, verbatim; `times_json`: sorted
  * 'HH:mm' list; `date`: one-off day or first day of a repeat; `next_run_at`: next scheduled run (null: none left);
- * `sends_json`: display copy of a standing send (the grant itself lives in the core); `deleted_at`: soft delete.
+ * `sends_json`: display copy of a standing send (the grant itself lives in the core); `deleted_at`: soft delete;
+ * `on_json`: the event condition of an event automation (then `times_json` is '[]' and it has no schedule).
  */
 export const automations = sqliteTable(
   'automations',
@@ -188,6 +189,7 @@ export const automations = sqliteTable(
     turnId: text('turn_id'),
     sendsJson: text('sends_json'),
     deletedAt: integer('deleted_at'),
+    onJson: text('on_json'),
   },
   (t) => [index('automations_next_run_at_idx').on(t.nextRunAt)],
 );
@@ -473,5 +475,30 @@ export const memoryDocs = sqliteTable(
     index('memory_docs_ts_idx').on(t.ts),
     // The indexer's queue, oldest first.
     index('memory_docs_pending_idx').on(t.ts, t.id).where(sql`embed_state = 'pending'`),
+  ],
+);
+
+/**
+ * Installed third-party modules (« Bô »). `config_json`: what the owner filled in (secret names,
+ * never values); `manifest_json`: the approved tools, pinned by hash.
+ */
+export const modules = sqliteTable(
+  'modules',
+  {
+    id: text('id').primaryKey(),
+    kind: text('kind').notNull(),
+    name: text('name').notNull(),
+    version: text('version').notNull(),
+    configJson: text('config_json').notNull(),
+    manifestJson: text('manifest_json').notNull(),
+    sourcePolicy: text('source_policy').notNull(),
+    enabled: flag('enabled'),
+    status: text('status').notNull(),
+    installedAt: integer('installed_at').notNull(),
+    updatedAt: integer('updated_at').notNull(),
+  },
+  (t) => [
+    check('modules_kind_check', sql`${t.kind} IN ('mcp_stdio', 'mcp_http', 'ts')`),
+    check('modules_source_policy_check', sql`${t.sourcePolicy} IN ('online', 'local', 'refuse')`),
   ],
 );

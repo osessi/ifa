@@ -1,5 +1,7 @@
 import { randomUUID } from 'node:crypto';
+import type { Trigger } from '@ifa/protocol';
 import type { Db } from '../db/open.js';
+import { OWNER_ABSENT_TRIGGERS } from '../legba/gate.js';
 import type { TaintFlags } from '../legba/untrusted.js';
 import type { ChatMessage } from '../models/types.js';
 
@@ -16,9 +18,11 @@ export const HISTORY_WINDOW_MS = 10 * 60_000;
 /** Messages repris au plus. */
 export const HISTORY_MAX_MESSAGES = 20;
 
-/** `schedule`: an automation the owner scheduled, run while the owner may be away. */
-/** `schedule`: an automation's turn; `event`: a turn or screen session started by an event. Neither has the owner. */
-export type Trigger = 'text' | 'voice' | 'shortcut' | 'schedule' | 'event';
+/**
+ * What started the turn: the owner (`text`, `voice`, `shortcut`, `tap`, `hotkey`) or not (`schedule`: an automation's
+ * turn; `event`: a turn or screen session started by an event). Neither of the last two has the owner.
+ */
+export type { Trigger };
 
 /** Message enregistré : le message et les drapeaux du tour au moment où il a été écrit. */
 export interface StoredMessage extends TaintFlags {
@@ -116,15 +120,18 @@ export function recentHistory(db: Db, conversationId: string, now: number): Stor
  * encore ouverte, avec son historique ; sinon une nouvelle conversation. An automation's turn always starts its own
  * conversation, and the owner's turns never resume one.
  */
+const ABSENT_SQL = [...OWNER_ABSENT_TRIGGERS].map((t) => `'${t}'`).join(', ');
+
 export function openConversation(
   db: Db,
   opts: { conversationId?: string; trigger: Trigger; now: number },
 ): { id: string; history: StoredMessage[] } {
-  if (opts.trigger === 'schedule') return { id: createConversation(db, opts.trigger, opts.now), history: [] };
+  // The owner is away (a schedule or an event): a fresh conversation, never one of his, never one of another run.
+  if (OWNER_ABSENT_TRIGGERS.has(opts.trigger)) return { id: createConversation(db, opts.trigger, opts.now), history: [] };
   const id =
     opts.conversationId ??
     (
-      db.raw.prepare("SELECT id FROM conversations WHERE trigger != 'schedule' ORDER BY last_at DESC, rowid DESC LIMIT 1").get() as
+      db.raw.prepare(`SELECT id FROM conversations WHERE trigger NOT IN (${ABSENT_SQL}) ORDER BY last_at DESC, rowid DESC LIMIT 1`).get() as
         | { id: string }
         | undefined
     )?.id;

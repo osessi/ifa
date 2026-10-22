@@ -1569,6 +1569,30 @@ fn open_app_launches_the_resolved_bundle() {
 }
 
 #[test]
+fn app_display_name_by_exact_bundle_id() {
+    let (_dir, home) = canonical_tmp();
+    let (sys, runner) = system_in(&home);
+    assert_eq!(
+        sys.app_display_name("com.apple.Calculator"),
+        Ok("Calculatrice".into())
+    );
+    // Only a bundle id: never a file or display name, never a prefix.
+    for other in [
+        "Calculatrice",
+        "Calculator.app",
+        "com.apple",
+        "com.apple.calculator.x",
+    ] {
+        assert_eq!(
+            sys.app_display_name(other),
+            Err(PlatformError::NotFound),
+            "{other}"
+        );
+    }
+    assert!(runner.calls().is_empty());
+}
+
+#[test]
 fn installed_apps_only_from_application_folders() {
     // Un bundle hors des dossiers d'applications n'est jamais retenu, même s'il est listé.
     let (_dir, home) = canonical_tmp();

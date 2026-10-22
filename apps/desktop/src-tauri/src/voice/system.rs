@@ -102,7 +102,8 @@ impl Backend for SystemBackend {
     }
 
     fn open_mic(&self) -> Result<Box<dyn AudioSource>, VoiceError> {
-        Ok(Box::new(MicSource::open_default()?))
+        // The raw two-channel ring (≥ 2 channels only) gives taps their side.
+        Ok(Box::new(MicSource::open(true)?))
     }
 
     fn models(&self) -> Result<Models, VoiceError> {

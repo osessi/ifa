@@ -1,5 +1,6 @@
-import { resolve } from 'node:path';
-import { timingSafeEqual } from 'node:crypto';
+import fs from 'node:fs';
+import { dirname, join, resolve } from 'node:path';
+import { randomUUID, timingSafeEqual } from 'node:crypto';
 import { ErrorCode, LOCAL_MODEL_ERROR_CODE, PRESET_IDS, UNMUTABLE_CATEGORIES, type HardwareInfo } from '@ifa/protocol';
 import { RpcError, type RpcServer } from './rpc/server.js';
 import { WrongKeyError, openDatabase, type Db } from './db/open.js';
@@ -15,6 +16,8 @@ import { CATALOG } from './models/catalog.js';
 import { applyPreset } from './models/roles.js';
 import { usageSummary } from './models/usage.js';
 import { SecretStore } from './secrets/store.js';
+import { isBannerSettingKey, triagedNoticeSink, watchBanners } from './tasks/banners.js';
+import { auditOwnerRevoke } from './tasks/grants.js';
 import { TooManyRemindersError } from './daily/reminders.js';
 import { adoptTimeZone } from './daily/time.js';
 import { entryRule } from './daily/recap/compose.js';
@@ -22,6 +25,12 @@ import { DailyService, toAutomation, toReminder, toTask, type DailyServiceOption
 import { RUN_NOW_TURN_FR } from './agent/prompts.fr.js';
 import { recordSessions } from './memory/activity.js';
 import type { MemoryService } from './memory/service.js';
+import { IntentBus } from './triggers/bus.js';
+import { loadPolicy } from './legba/policy.js';
+import { EgressProxy } from './modules/proxy.js';
+import { ModuleService } from './modules/service.js';
+import { supervisorHttpAuth, supervisorModules } from './modules/store.js';
+import { ModuleSupervisor, moduleSecrets, type SupervisorDeps } from './modules/supervisor.js';
 import { log } from './log.js';
 
 export interface BrainContext {
@@ -40,13 +49,21 @@ export interface BrainContext {
   daily: DailyService | null;
   /** The memory (owned by the agent service), created by `brain.init`. */
   memory: MemoryService | null;
+  /** Every intent (asks, taps, hotkeys) goes through it; created by `brain.init`. */
+  bus: IntentBus | null;
+  /** The owner's modules (« Bô »): install and management, created by `brain.init`. */
+  modules: ModuleService | null;
+  /** Stops module processes and the egress proxy (the core left). */
+  closeModules: () => Promise<void>;
 }
 
 /** Dépendances injectables (tests : `fetch` simulé, disque simulé ; aucun réseau). */
 export type HandlerDeps = Pick<LocalStoreDeps, 'fetch' | 'statfs'> & {
   /** Dépendances du service de l'agent (tests : faux modèles, faux `fetch`, dossier personnel). */
-  agent?: Pick<AgentServiceOptions, 'createCloud' | 'createLocal' | 'classify' | 'fetch' | 'now' | 'timeZone' | 'home' | 'memory'>;
+  agent?: Pick<AgentServiceOptions, 'createCloud' | 'createLocal' | 'classify' | 'fetch' | 'now' | 'timeZone' | 'home' | 'memory' | 'modules'>;
   daily?: Pick<DailyServiceOptions, 'now' | 'timeZone' | 'setTimer' | 'clearTimer'>;
+  /** Tests: module processes spawned without the sandbox, the module host's path. */
+  modules?: Pick<SupervisorDeps, 'spawn' | 'http'> & { hostPath?: string };
 };
 
 const MAX_AHEAD_MS = 5 * 365 * 86_400_000;
@@ -63,7 +80,19 @@ const sameKey = (a: string, b: string): boolean =>
  * both match the first call; otherwise it fails with -32603 (the brain owns exactly one database per run).
  */
 export function registerHandlers(server: RpcServer, version: string, deps: HandlerDeps = {}): BrainContext {
-  const ctx: BrainContext = { db: null, modelsDir: null, hardware: null, localModels: null, voicePack: null, agent: null, daily: null, memory: null };
+  const ctx: BrainContext = {
+    db: null,
+    modelsDir: null,
+    hardware: null,
+    localModels: null,
+    voicePack: null,
+    agent: null,
+    daily: null,
+    memory: null,
+    bus: null,
+    modules: null,
+    closeModules: async () => {},
+  };
   const keys = new SecretStore(server);
   // Après l'invalidation du `SecretStore` (abonné le premier) : clients reconstruits.
   server.onNotification('secrets.changed', () => ctx.agent?.secretChanged());
@@ -72,7 +101,21 @@ export function registerHandlers(server: RpcServer, version: string, deps: Handl
     ctx.daily?.timeZoneChanged();
   });
   server.onNotification('system.power', ({ state, at }) => ctx.daily?.power(state, at));
+  server.onNotification('system.app_activated', ({ bundleId, at, ownAction }) => ctx.daily?.systemEvent({ kind: 'app_opened', bundleId, at, ownAction }));
+  server.onNotification('system.file_added', ({ folder, name, at, ownAction }) => ctx.daily?.systemEvent({ kind: 'file_added', folder, name, at, ownAction }));
+  server.onNotification('system.folder_denied', ({ folder }) => ctx.daily?.folderDenied(folder));
   server.onNotification('screen.interrupted', ({ sessionId }) => ctx.agent?.screenInterrupted(sessionId));
+  // Before `brain.init` the report is lost; the core sends it again when the brain is ready.
+  server.onNotification('triggers.hardware', (report) => ctx.bus?.hardware(report));
+  const bus = (): IntentBus => {
+    if (!ctx.bus) throw new RpcError(ErrorCode.NotInitialized, 'Brain not initialized');
+    return ctx.bus;
+  };
+  let banners: ReturnType<typeof watchBanners> | null = null;
+  server.onNotification('notice.banner', (b) => banners?.notice(b));
+  server.onNotification('grants.revoked', ({ automationId }) => {
+    if (ctx.db) auditOwnerRevoke(ctx.db, automationId);
+  });
   const agent = (): AgentService => {
     if (!ctx.agent) throw new RpcError(ErrorCode.NotInitialized, 'Brain not initialized');
     return ctx.agent;
@@ -103,7 +146,10 @@ export function registerHandlers(server: RpcServer, version: string, deps: Handl
     if (ctx.db) {
       if (ctx.db.path === resolve(dbPath) && sameKey(initKeyHex, dbKeyHex)) {
         // A core that (re)connects learns the do-not-disturb state again.
-        setImmediate(() => ctx.daily?.syncDnd());
+        setImmediate(() => {
+          ctx.daily?.syncDnd();
+          ctx.daily?.syncSendGrants();
+        });
         return { ok: true as const };
       }
       throw new RpcError(ErrorCode.Internal, 'Brain already initialized with a different database or key');
@@ -119,12 +165,59 @@ export function registerHandlers(server: RpcServer, version: string, deps: Handl
     const dir = modelsDir ? resolve(modelsDir) : null;
     let service: AgentService;
     let dailyService: DailyService;
+    let moduleService: ModuleService;
+    let supervisor: ModuleSupervisor;
+    let proxy: EgressProxy | null = null;
     try {
       // Holds nothing until `start`: no timer, no event.
       dailyService = new DailyService({ ...(deps.daily ?? {}), db: opened, server, settings: settingsFromDb(opened) });
+      // Modules live next to the database; Ifa's other data there is denied to them.
+      const appData = dirname(resolve(dbPath));
+      const modulesDir = join(appData, 'modules');
+      fs.mkdirSync(modulesDir, { recursive: true, mode: 0o700 });
+      const home = deps.agent?.home;
+      supervisor = new ModuleSupervisor({
+        modules: supervisorModules(opened, home, deps.modules?.hostPath),
+        secrets: moduleSecrets(keys),
+        proxy: null,
+        // Started on the first module that needs network: no listening socket otherwise.
+        startProxy: async () => {
+          proxy = new EgressProxy();
+          return { egress: proxy, port: await proxy.start() };
+        },
+        dirs: {
+          modules: modulesDir,
+          get ifaData() {
+            return fs
+              .readdirSync(appData)
+              .filter((n) => n !== 'modules')
+              .map((n) => join(appData, n));
+          },
+        },
+        now: Date.now,
+        reloadTools: () => ctx.agent?.reloadTools(),
+        notice: (text) =>
+          void ctx.daily
+            ?.submitNotice({ id: randomUUID(), source: 'ifa', at: Date.now(), importance: 'important', title: text, body: null, sender: null, speechUnsafe: false })
+            .catch(() => {}),
+        deniedPaths: () => loadPolicy(opened, home).deniedPaths,
+        httpAuth: supervisorHttpAuth((id) => ctx.modules?.configOf(id) ?? null, keys),
+        ...(deps.modules?.spawn ? { spawn: deps.modules.spawn } : {}),
+        ...(deps.modules?.http ? { http: deps.modules.http } : {}),
+      });
+      moduleService = new ModuleService({
+        db: opened,
+        supervisor,
+        settings: settingsFromDb(opened),
+        modulesDir,
+        reloadTools: () => ctx.agent?.reloadTools(),
+        ...(home ? { home } : {}),
+        ...(deps.modules?.hostPath ? { hostPath: deps.modules.hostPath } : {}),
+      });
       service = new AgentService({
         daily: dailyService,
         automations: dailyService,
+        modules: supervisor,
         ...(deps.agent ?? {}),
         db: opened,
         server,
@@ -143,15 +236,31 @@ export function registerHandlers(server: RpcServer, version: string, deps: Handl
     ctx.hardware = hardware ?? null;
     ctx.agent = service;
     ctx.daily = dailyService;
-    dailyService.configureRecap({ tools: service.toolDeps, pick: (o) => service.triageModel(o) });
+    dailyService.configureRecap({ tools: service.toolDeps, pick: (o) => service.triageModel(o), screenReader: () => service.screenReader });
     dailyService.configureAutomations(service);
     ctx.memory = service.memory;
+    ctx.modules = moduleService;
+    ctx.closeModules = async () => {
+      await supervisor.stopAll();
+      await (proxy as EgressProxy | null)?.close();
+    };
+    ctx.bus = new IntentBus({
+      dnd: { toggle: async () => dailyService.toggleDnd() },
+      db: opened,
+      settings: settingsFromDb(opened),
+      agent: service,
+      core: server,
+      emit: (ev) => server.notify('agent.event', ev),
+      now: Date.now,
+    });
     server.markInitialized();
     // En arrière-plan, après la réponse : palier, modèle local (chargé s'il est résident).
     setImmediate(() => {
       void service.start().catch(() => {});
       dailyService.start();
     });
+    const noticeSink = triagedNoticeSink({ db: opened, settings: settingsFromDb(opened), pick: (o) => service.triageModel(o), submit: (n) => dailyService.submitNotice(n) });
+    (banners = watchBanners(server, opened, noticeSink)).sync();
     return { ok: true as const };
   });
 
@@ -159,6 +268,8 @@ export function registerHandlers(server: RpcServer, version: string, deps: Handl
   server.register('settings.set', async ({ key, value }) => {
     setSetting(db(), key, value);
     ctx.agent?.settingChanged(key);
+    ctx.bus?.settingChanged(key);
+    if (isBannerSettingKey(key)) banners?.sync();
     return { ok: true as const };
   });
   server.register('audit.verify', async () => verifyAudit(db()));
@@ -227,14 +338,16 @@ export function registerHandlers(server: RpcServer, version: string, deps: Handl
   // Agent : `agent.ask` rend la main tout de suite, le tour tourne hors de la file RPC.
   server.register('agent.ask', async (params) => {
     try {
-      return agent().ask(params);
+      return bus().ask(params);
     } catch (e) {
       if (e instanceof AgentClosedError) throw new RpcError(ErrorCode.Internal, 'Agent stopped');
       throw e;
     }
   });
-  server.register('agent.confirm', async ({ requestId, approved, approval }) => ({
-    ok: agent().confirm(requestId, approved, approval),
+  server.register('triggers.config', async () => bus().config());
+  server.register('triggers.fire', async (params) => bus().fire(params));
+  server.register('agent.confirm', async ({ requestId, approved, approval, via }) => ({
+    ok: agent().confirm(requestId, approved, approval, via),
   }));
   server.register('agent.cancel', async ({ turnId }) => {
     agent().cancel(turnId);
@@ -283,7 +396,7 @@ export function registerHandlers(server: RpcServer, version: string, deps: Handl
     const request = text.trim();
     if (!request) return null;
     try {
-      agent().ask({ text: request, trigger: 'voice' });
+      bus().ask({ text: request, trigger: 'voice' });
     } catch (e) {
       if (!(e instanceof AgentClosedError)) throw e;
     }
@@ -334,6 +447,8 @@ export function registerHandlers(server: RpcServer, version: string, deps: Handl
     done.catch((e) => log.warn('recap failed', { error: e instanceof Error ? e.name : 'unknown' }));
     return { id };
   });
+  // Notice card « mute »: that sender of that source only.
+  server.register('notice.mute', async ({ noticeId }) => ({ ok: daily().muteNotice(noticeId) }));
   // Panel button « Ne plus m’en parler »: the same rule as `recap_mute`.
   server.register('recap.feedback', async ({ recapId, entryId, mute }) => {
     const entry = daily().recap(recapId)?.entries.find((e) => e.id === entryId);
@@ -375,6 +490,25 @@ export function registerHandlers(server: RpcServer, version: string, deps: Handl
     }
     return { ok: true };
   });
+  // Modules (« Bô »): the core accepts these only from the settings window (the owner's clicks).
+  const modules = (): ModuleService => {
+    if (!ctx.modules) throw new RpcError(ErrorCode.NotInitialized, 'Brain not initialized');
+    return ctx.modules;
+  };
+  server.register('modules.list', async () => ({ items: modules().list() }));
+  server.register('modules.discover', async ({ draft }) => modules().discover(draft));
+  server.register('modules.install', async ({ draft, approval }) => ({ ok: true as const, ...(await modules().install(draft, approval)) }));
+  server.register('modules.update', async (p) => {
+    await modules().update(p);
+    return { ok: true };
+  });
+  server.register('modules.remove', async ({ id }) => {
+    await modules().remove(id);
+    return { ok: true };
+  });
+  server.register('modules.review_pins', async ({ id }) => modules().reviewPins(id));
+  server.register('modules.log', async ({ id }) => ({ lines: modules().log(id) }));
+
   server.register('notify.dnd', async ({ until }) => {
     daily().setDnd(until);
     return { ok: true as const };

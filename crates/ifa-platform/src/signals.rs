@@ -127,22 +127,37 @@ impl std::fmt::Debug for SignalsGuard {
 }
 
 pub type PowerCallback = Box<dyn Fn(PowerEvent) + Send + Sync>;
+/// Receives the bundle id of each app brought to the front.
+pub type AppCallback = Box<dyn Fn(String) + Send + Sync>;
 
 pub trait SystemSignals: Send + Sync {
     /// Calls `on_event` for each power or lock event until the guard is dropped. Event-driven:
     /// on macOS the events arrive on the main thread, whose run loop must be running.
     fn subscribe(&self, on_event: PowerCallback) -> Result<SignalsGuard>;
+    /// Calls `on_app` with the bundle id of each app brought to the front, until the guard is
+    /// dropped (same thread rules as `subscribe`). Nothing is reported where unsupported.
+    fn subscribe_apps(&self, _on_app: AppCallback) -> Result<SignalsGuard> {
+        Ok(SignalsGuard::new(|| {}))
+    }
     /// Reads the quiet-moment signals now. Never shows a permission prompt.
     fn quiet(&self) -> QuietRaw;
+    /// Whether the login session's screen is locked, read now (`None`: unknown). Prompt-free.
+    fn screen_locked(&self) -> Option<bool> {
+        None
+    }
 }
 
 type Subscribers = Arc<Mutex<Vec<(u64, Arc<dyn Fn(PowerEvent) + Send + Sync>)>>>;
+type AppSubscribers = Arc<Mutex<Vec<(u64, Arc<dyn Fn(String) + Send + Sync>)>>>;
 
 /// Test double: `emit` calls every live subscriber in order; `raw` is what `quiet` returns.
 #[derive(Default)]
 pub struct FakeSignals {
     pub events: Subscribers,
+    pub apps: AppSubscribers,
     pub raw: Mutex<QuietRaw>,
+    /// What `screen_locked` returns.
+    pub locked: Mutex<Option<bool>>,
     next_id: AtomicU64,
 }
 
@@ -157,6 +172,19 @@ impl FakeSignals {
             .collect();
         for f in subs {
             f(e);
+        }
+    }
+
+    pub fn emit_app(&self, bundle_id: &str) {
+        let subs: Vec<_> = self
+            .apps
+            .lock()
+            .unwrap()
+            .iter()
+            .map(|(_, f)| f.clone())
+            .collect();
+        for f in subs {
+            f(bundle_id.to_string());
         }
     }
 
@@ -175,7 +203,20 @@ impl SystemSignals for FakeSignals {
         }))
     }
 
+    fn subscribe_apps(&self, on_app: AppCallback) -> Result<SignalsGuard> {
+        let id = self.next_id.fetch_add(1, Ordering::SeqCst);
+        self.apps.lock().unwrap().push((id, on_app.into()));
+        let apps = self.apps.clone();
+        Ok(SignalsGuard::new(move || {
+            apps.lock().unwrap().retain(|(i, _)| *i != id)
+        }))
+    }
+
     fn quiet(&self) -> QuietRaw {
         self.raw.lock().unwrap().clone()
+    }
+
+    fn screen_locked(&self) -> Option<bool> {
+        *self.locked.lock().unwrap()
     }
 }

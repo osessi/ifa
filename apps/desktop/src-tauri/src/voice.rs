@@ -39,7 +39,7 @@ use ifa_voice::calibration::{Thresholds, VoiceProfile};
 use ifa_voice::tts::{Synth, VoiceInfo, VoiceQuality};
 use ifa_voice::wake::EnrollWakeModels;
 use ifa_voice::{
-    earcon, AudioSource, DisabledReason, Earcon, Embedder, EngineCfg, EngineDeps, Lang,
+    earcon, AudioSource, DisabledReason, Earcon, Embedder, EngineCfg, EngineDeps, FrameHook, Lang,
     ListenCheck, Playback, ProbSource, Segment, Transcriber, VoiceEngine, VoiceError, VoiceEvent,
     VoiceState, WakeDetector, WakeMatch, FRAME,
 };
@@ -187,7 +187,9 @@ impl From<&VoiceEvent> for VoiceEventDto {
                 Self::State { state, reason }
             }
             VoiceEvent::Rejected { score } => Self::Rejected { score: *score },
-            VoiceEvent::Utterance { text, lang, score } => Self::Utterance {
+            VoiceEvent::Utterance {
+                text, lang, score, ..
+            } => Self::Utterance {
                 text: text.clone(),
                 lang: lang.clone(),
                 score: *score,
@@ -328,10 +330,15 @@ pub struct Hooks {
     /// Émet un événement vers l'interface.
     pub emit_voice: Box<dyn Fn(VoiceEventDto) + Send + Sync>,
     pub emit_enroll: Box<dyn Fn(EnrollEvent) + Send + Sync>,
-    /// Commande du propriétaire, à transmettre au cerveau (`voice.utterance`).
-    pub utterance: Box<dyn Fn(Utterance) + Send + Sync>,
+    /// Commande du propriétaire, à transmettre au cerveau (`voice.utterance`). True when the
+    /// core answered an open card with it instead: it is then not shown as a command.
+    pub utterance: Box<dyn Fn(Utterance) -> bool + Send + Sync>,
     /// "Fa, stop" heard (speech is already cut): the agent's turn is to be cancelled.
     pub stop_requested: Box<dyn Fn() + Send + Sync>,
+    /// Asked each time the engine starts on a freshly opened microphone (startup, retry, a
+    /// lost or changed device): what sees its post-echo-cancellation frames (the taps).
+    /// Gets the source's raw two-channel ring when it has one (the side of a knock).
+    pub frame_hook: Box<dyn Fn(Option<ifa_voice::RawRing>) -> Option<FrameHook> + Send + Sync>,
 }
 
 /// Paramètres de la notification `voice.utterance`.
@@ -341,6 +348,10 @@ pub struct Utterance {
     pub lang: String,
     /// Heure Unix en millisecondes.
     pub at: u64,
+    /// The same command, for the core's spoken answer to a card (never sent to the brain).
+    /// `None` for an unverified answer: it can never answer a card.
+    #[serde(skip)]
+    pub verified: Option<crate::voice_confirm::VerifiedUtterance>,
     /// A short closed-set answer after Ifa's question that the voiceprint could not check: the
     /// brain uses it only for the pending reminder's own actions.
     #[serde(skip_serializing_if = "std::ops::Not::not")]
@@ -631,6 +642,32 @@ impl VoiceHub {
         }
     }
 
+    /// Listens as after « Ifa » alone (a tap bound to listening); the voiceprint still decides.
+    pub fn listen_now(&self) {
+        if let Some(engine) = &self
+            .inner
+            .state
+            .lock()
+            .unwrap_or_else(|e| e.into_inner())
+            .engine
+        {
+            engine.listen_now();
+        }
+    }
+
+    /// Cuts Ifa's speech at once (and an open follow-up window), as « Fa, stop » does.
+    pub fn stop_speaking(&self) {
+        if let Some(engine) = &self
+            .inner
+            .state
+            .lock()
+            .unwrap_or_else(|e| e.into_inner())
+            .engine
+        {
+            engine.stop_speaking();
+        }
+    }
+
     pub fn push_to_talk(&self, pressed: bool) {
         if let Some(engine) = &self
             .inner
@@ -828,12 +865,14 @@ impl Inner {
             apply_thresholds(&mut cfg, &p.thresholds);
             models.wake.set_verifier(p.wake_verifier.clone());
         }
+        let mut on_frame = None;
         let source: Box<dyn AudioSource> = if voiceprint.is_some() {
             if ensure_mic(self.backend.mic(), may_ask) {
                 match self.backend.open_mic() {
                     Ok(source) => {
                         let mut s = self.state.lock().unwrap_or_else(|e| e.into_inner());
                         s.mic_opened_at = Some(Instant::now());
+                        on_frame = (self.hooks.frame_hook)(source.raw_ring());
                         source
                     }
                     Err(e) => Box::new(UnavailableMic(e.to_string())),
@@ -873,6 +912,7 @@ impl Inner {
             synth: Box::new(SharedVoiceSynth::new(synth, Arc::clone(&self.voice))),
             player: self.output.clone(),
             voiceprint,
+            on_frame,
         };
         let weak = Arc::downgrade(self);
         let engine = VoiceEngine::start(cfg, source, deps, move |event| {
@@ -973,18 +1013,32 @@ impl Inner {
                     self.schedule_mic_retry();
                 }
             }
-            VoiceEvent::Utterance { text, lang, .. } => (self.hooks.utterance)(Utterance {
-                text: text.clone(),
-                lang: lang.clone(),
-                at: now_ms(),
-                unverified: false,
-            }),
-            VoiceEvent::UnverifiedAnswer { text, lang } => (self.hooks.utterance)(Utterance {
-                text: text.clone(),
-                lang: lang.clone(),
-                at: now_ms(),
-                unverified: true,
-            }),
+            VoiceEvent::Utterance {
+                text, lang, spoken, ..
+            } => {
+                // Emitted only after the wake word and the voiceprint check (step 2).
+                let verified = crate::voice_confirm::VerifiedUtterance::from_engine(text, *spoken);
+                let u = Utterance {
+                    text: text.clone(),
+                    lang: lang.clone(),
+                    at: now_ms(),
+                    verified: Some(verified),
+                    unverified: false,
+                };
+                if (self.hooks.utterance)(u) {
+                    return;
+                }
+            }
+            VoiceEvent::UnverifiedAnswer { text, lang } => {
+                // Never answers a card: no verified utterance to route.
+                (self.hooks.utterance)(Utterance {
+                    text: text.clone(),
+                    lang: lang.clone(),
+                    at: now_ms(),
+                    verified: None,
+                    unverified: true,
+                });
+            }
             VoiceEvent::StopRequested => {
                 (self.hooks.stop_requested)();
                 self.earcon(Earcon::Stop);

@@ -29,6 +29,11 @@ pub type ActionDigest = [u8; 32];
 pub enum Kind {
     Click,
     Biometric,
+    /// The owner's verified spoken « oui » on a send card (step 5 Task 9): never biometric.
+    Voice,
+    /// A standing send grant matched by the core at an automation's run (step 5 Task 13):
+    /// never biometric.
+    Grant,
     /// Annulation d'une mise à la corbeille, émise par le cœur avec son résultat.
     Undo,
     /// Annulation d'un déplacement (déplacement inverse), émise par le cœur avec son résultat.
@@ -215,6 +220,23 @@ mod tests {
         assert!(!approvals.consume(&click, d, Accept::BiometricOnly));
         let bio = approvals.issue(d, Kind::Biometric, APPROVAL_TTL);
         assert!(approvals.consume(&bio, d, Accept::BiometricOnly));
+        let voice = approvals.issue(d, Kind::Voice, APPROVAL_TTL);
+        assert!(!approvals.consume(&voice, d, Accept::BiometricOnly));
+        let voice = approvals.issue(d, Kind::Voice, APPROVAL_TTL);
+        assert!(approvals.consume(&voice, d, Accept::AnyApproval));
+    }
+
+    #[test]
+    fn grant_token_never_accepted_biometric_only() {
+        let approvals = Approvals::new();
+        let d = action_digest("screen.act", &json!({ "snapshotId": "s:1" }));
+        let grant = approvals.issue(d, Kind::Grant, APPROVAL_TTL);
+        assert!(!approvals.consume(&grant, d, Accept::BiometricOnly));
+        let grant = approvals.issue(d, Kind::Grant, APPROVAL_TTL);
+        assert_eq!(
+            approvals.consume_kind(&grant, d, Accept::AnyApproval),
+            Some(Kind::Grant)
+        );
     }
 
     #[test]

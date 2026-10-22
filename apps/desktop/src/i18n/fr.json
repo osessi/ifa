@@ -158,7 +158,8 @@
     "suspicious": "Contenu suspect : un résultat contient des instructions inhabituelles. Ifa vous demandera de confirmer toute action.",
     "notice": {
       "cap_reached": "Plafond quotidien atteint : seuls les modèles locaux répondent.",
-      "fallback_local": "Modèle en ligne indisponible : réponse du modèle local."
+      "fallback_local": "Modèle en ligne indisponible : réponse du modèle local.",
+      "trigger_rate_limited": "Trop de déclenchements d’affilée : les suivants sont ignorés un instant."
     },
     "confirm": {
       "title": "Confirmer l’action ?",
@@ -173,7 +174,27 @@
       "tooFast": "Trop rapide, réessayez.",
       "lost": "Réponse non transmise : la demande a expiré ou n’est plus valable.",
       "inputBusy": "Ifa agit à l’écran : attendez un instant, puis confirmez.",
-      "previewAlt": "Aperçu de l’élément visé"
+      "previewAlt": "Aperçu de l’élément visé",
+      "send": {
+        "app": "Application",
+        "window": "Fenêtre",
+        "to": "À",
+        "cc": "Cc",
+        "bcc": "Cci",
+        "chat": "Discussion",
+        "subject": "Objet",
+        "recipient": "Destinataire",
+        "recipientUnverifiable": "destinataire non vérifiable",
+        "message": "Message",
+        "unverifiable": "contenu non vérifiable",
+        "unlogged": "D’autres saisies ne sont pas affichées.",
+        "typed": "Texte tapé",
+        "pending": "Texte à taper",
+        "omitted": "+{count} textes précédents non affichés",
+        "cut": "(texte tronqué, {chars} caractères)",
+        "clickOnly": "Tout n’est pas affiché : confirmez par un clic, pas à la voix.",
+        "voiceHint": "Dites « Ifa, oui » pour confirmer ou « Ifa, non » pour annuler."
+      }
     },
     "undo": {
       "button": "Annuler",
@@ -195,6 +216,13 @@
         "refuse": "Refuser",
         "hint": "Le code est saisi par Ifa directement dans le champ, sans passer par le modèle.",
         "inputBusy": "Ifa agit à l’écran : attendez un instant, puis renvoyez le code."
+      },
+      "grant": {
+        "title": "Envoi automatique",
+        "allow": "Autoriser avec Touch ID",
+        "refuse": "Refuser",
+        "hint": "Touch ID vous sera demandé après votre clic. Cette carte ne se confirme pas à la voix.",
+        "inputBusy": "Ifa agit à l’écran : attendez un instant, puis cliquez de nouveau."
       }
     }
   },
@@ -392,6 +420,9 @@
     "calendar": {
       "usageDescription": "Ifa lit les événements de votre calendrier pour vous les rappeler et préparer le résumé de votre journée. Il n’y change rien."
     },
+    "folders": {
+      "usageDescription": "Ifa regarde les nouveaux fichiers du dossier que vous avez choisi, pour lancer les automatisations que vous lui avez demandées."
+    },
     "daily": {
       "you": "Vous",
       "firstNameInvalid": "Prénom refusé : des lettres, espaces, apostrophes ou tirets, 40 au plus.",
@@ -412,10 +443,12 @@
         "spokenMax": "Éléments lus à voix haute",
         "sources": "Sources du récapitulatif",
         "notes": {
-          "needs_screen_control": "Disponible avec le contrôle de l’écran",
           "refused": "Refusée dans Sécurité › Applications sensibles",
           "no_home_city": "Ville non renseignée",
-          "no_calendar": "Aucun agenda choisi"
+          "no_calendar": "Aucun agenda choisi",
+          "screen_read": "Lu à l’écran au récapitulatif, en vous prévenant",
+          "screen_off": "Lecture à l’écran désactivée dans Contrôle de la machine › Applications",
+          "needs_screen_permission": "Autorisez l’enregistrement de l’écran et l’accessibilité dans Contrôle de la machine"
         }
       },
       "calendar": {
@@ -424,7 +457,7 @@
         "macos": "Calendrier de macOS",
         "macosHint": "Les agendas Google, iCloud ou Exchange ajoutés dans Réglages Système › Comptes Internet y apparaissent automatiquement, sans clé ni connexion supplémentaire.",
         "googleWeb": "Google Agenda dans le navigateur",
-        "googleWebHint": "Lu par le contrôle de l’écran (bientôt disponible)",
+        "googleWebHint": "Lu à l’écran par Ifa au récapitulatif ; suit votre choix pour le Calendrier dans Sécurité › Applications sensibles.",
         "request": "Autoriser l’accès au Calendrier",
         "status": {
           "granted": "Accès au Calendrier autorisé.",
@@ -521,6 +554,42 @@
         "entry": "{account} · {host}",
         "removeTitle": "Retirer cet identifiant ?",
         "removeBody": "Ifa ne pourra plus se connecter à {host} avec le compte {account}. Le mot de passe est effacé du trousseau."
+      }
+    },
+    "tasks": {
+      "title": "Applications",
+      "hint": "Comment Ifa utilise Gmail et WhatsApp à votre place.",
+      "unavailable": "Réglages des applications indisponibles.",
+      "whatsapp": {
+        "title": "WhatsApp",
+        "auto": "Automatique",
+        "desktop": "Application WhatsApp",
+        "web": "WhatsApp Web"
+      },
+      "recap": {
+        "title": "Récapitulatif du matin",
+        "announce": "Lire en m’avertissant",
+        "off": "Jamais à l’écran"
+      },
+      "voice": {
+        "title": "Confirmer à la voix",
+        "hint": "Un « oui » dit de votre voix confirme un envoi ; les paiements demandent toujours Touch ID."
+      },
+      "banners": {
+        "title": "Notifications en direct",
+        "gmail": "Gmail",
+        "whatsapp": "WhatsApp",
+        "note": "Lues dans les bannières de macOS : activez les notifications et leurs aperçus pour ces apps."
+      },
+      "privacy": "Le choix en ligne, sur ce Mac seulement ou jamais pour Gmail, WhatsApp et Google Agenda se fait dans Sécurité › Applications sensibles.",
+      "grants": {
+        "title": "Envois automatiques",
+        "hint": "Chacun a été autorisé une fois avec Touch ID, pour un destinataire et un texte exacts. Tout autre envoi reste à confirmer.",
+        "item": "{app} · autorisé le {date}",
+        "remove": "Retirer",
+        "empty": "Aucun envoi automatique autorisé.",
+        "unavailable": "Liste des envois automatiques indisponible.",
+        "failed": "Retrait impossible ; réessayez."
       }
     }
   },
@@ -717,6 +786,30 @@
         "yearly": "chaque année à {times}",
         "everyNYears": "tous les {n} ans à {times}",
         "once": "le {date} à {times}",
+        "on": {
+          "notice": "quand {what}{important}{from} arrive",
+          "noticeFrom": " de « {from} »",
+          "noticeKinds": {
+            "gmail": "un mail",
+            "mail": "un mail",
+            "whatsapp": "un message WhatsApp",
+            "messages": "un message",
+            "calendar": "une alerte du calendrier"
+          },
+          "noticeOther": "une notification {source}",
+          "important": " important",
+          "importantFem": " importante",
+          "appOpened": "quand vous ouvrez {app}",
+          "power": {
+            "wake": "au réveil du Mac",
+            "unlock": "au déverrouillage du Mac",
+            "launch": "au démarrage d’Ifa"
+          },
+          "fileAdded": "quand un fichier{pattern} arrive dans {folder}",
+          "pattern": " « {pattern} »",
+          "calendarSoon": "{n} min avant chaque rendez-vous{title}",
+          "titleMatch": " « {title} »"
+        },
         "weekdays": {
           "mo": "lundi",
           "tu": "mardi",
@@ -739,6 +832,8 @@
           "interrupted": "interrompue"
         },
         "sends": "Envoie à {recipient} sur {app}",
+        "sendSent": "Envoyé",
+        "sendWaiting": "En attente de votre accord",
         "pause": "Mettre en pause",
         "resume": "Reprendre",
         "runNow": "Lancer maintenant",
@@ -780,7 +875,8 @@
       },
       "openPanel": "Ouvrir",
       "dismiss": "Fermer",
-      "runNow": "Lancer maintenant"
+      "runNow": "Lancer maintenant",
+      "mute": "Ne plus me prévenir pour cet expéditeur"
     },
     "categories": {
       "weather": "météo",
@@ -806,6 +902,7 @@
     "unavailable": {
       "needs_screen_control": "Disponible avec le contrôle de l’écran",
       "permission": "Autorisation requise",
+      "busy": "Écran occupé : nouvel essai plus tard",
       "no_home_city": "Ville non renseignée",
       "offline": "Hors ligne",
       "error": "Indisponible pour le moment",
@@ -1057,6 +1154,303 @@
       "pending": "{n} en attente d’analyse",
       "open": "Ouvrir ma mémoire",
       "invalid": "Valeur hors limites."
+    }
+  },
+  "triggers": {
+    "taps": {
+      "title": "Tapotements",
+      "enable": "Activer (expérimental)",
+      "needsMic": "Fonctionne quand l’écoute du micro est active.",
+      "sensitivity": "Sensibilité",
+      "low": "Faible",
+      "high": "Forte",
+      "bindings": "Gestes",
+      "binding": "{count} coups {side}",
+      "side": {
+        "left": "à gauche",
+        "right": "à droite",
+        "any": "n’importe où"
+      },
+      "count": "Nombre de coups",
+      "sideLabel": "Côté",
+      "inactive": "inactif : côté non détecté",
+      "useSideless": "Utiliser les réglages sans côté",
+      "reset": "Rétablir les réglages par défaut",
+      "add": "Ajouter un geste",
+      "full": "Huit gestes au plus.",
+      "duplicate": "Ce geste est déjà utilisé.",
+      "invalid": "Ce geste n’est pas valable.",
+      "test": "Tester",
+      "stopTest": "Arrêter le test",
+      "testHint": "Tapotez près de l’ordinateur : chaque geste entendu s’affiche ici, aucune action n’est lancée.",
+      "heard": "{count} coups",
+      "heardSide": "{count} coups — {side}",
+      "sideShort": {
+        "left": "gauche",
+        "right": "droite"
+      },
+      "nothingHeard": "Rien entendu pour l’instant.",
+      "calibrate": "Apprendre la gauche",
+      "calibrateHint": "Tapotez trois fois à gauche de l’ordinateur.",
+      "calibrated": "Côté appris : la gauche et la droite sont maintenant reconnues.",
+      "calibrateFailed": "Côté non reconnu. Tapotez trois fois, nettement, à gauche, puis recommencez.",
+      "noSide": "Ce Mac n’a qu’un micro : seuls les gestes « n’importe où » fonctionnent."
+    },
+    "actions": {
+      "title": "Action",
+      "builtin": {
+        "listen": "Écouter",
+        "stop": "Arrêter",
+        "text_input": "Saisir un texte",
+        "panel_open": "Ouvrir le panneau",
+        "dnd_toggle": "Ne pas déranger",
+        "media_toggle": "Lecture/pause",
+        "media_next": "Morceau suivant"
+      },
+      "instruction": "Dire à Ifa : …",
+      "instructionLabel": "Ce que vous voulez dire à Ifa",
+      "instructionPlaceholder": "mets ma playlist focus"
+    },
+    "hotkeys": {
+      "title": "Raccourcis",
+      "hint": "Un raccourci clavier lance une action, où que vous soyez.",
+      "empty": "Aucun raccourci.",
+      "add": "Ajouter un raccourci",
+      "record": "Enregistrer",
+      "recording": "Appuyez sur les touches…",
+      "none": "Aucune touche",
+      "full": "Douze raccourcis au plus.",
+      "status": {
+        "ok": "actif",
+        "invalid": "raccourci non valable (il faut ⌘, ⌃ ou ⌥)",
+        "duplicate": "déjà utilisé par un autre raccourci",
+        "conflicts_text_shortcut": "déjà utilisé par le raccourci de saisie",
+        "taken": "déjà utilisé par une autre application"
+      }
+    },
+    "events": {
+      "title": "Événements",
+      "hint": "Dites par exemple : « quand je reçois un mail Gmail de… » ou « quand j’ouvre Figma… »",
+      "empty": "Aucune automatisation sur un événement.",
+      "pause": "Mettre en pause",
+      "resume": "Reprendre",
+      "delete": "Supprimer",
+      "paused": "en pause",
+      "folder": {
+        "title": "Surveiller un dossier",
+        "pick": "Choisir un dossier",
+        "pickHint": "Pour le Bureau, Documents, Téléchargements ou iCloud Drive, macOS peut vous demander l’autorisation.",
+        "accepted": "Dossier choisi : {path}",
+        "pattern": "Seulement les fichiers (facultatif)",
+        "patternPlaceholder": "*.pdf",
+        "reason": {
+          "access_denied": "Accès refusé : à autoriser dans Réglages Système › Confidentialité › Fichiers et dossiers.",
+          "external_volume": "Emplacement non pris en charge.",
+          "other_apps_data": "Emplacement non pris en charge.",
+          "denied_path": "Ce dossier fait partie des chemins interdits à Ifa.",
+          "too_broad": "Ce dossier est trop large : choisissez un sous-dossier.",
+          "missing": "Ce dossier n’existe plus.",
+          "not_folder": "Ce n’est pas un dossier.",
+          "unsaved": "Le choix n’a pas pu être enregistré.",
+          "cancelled": "",
+          "other": "Ce dossier ne peut pas être surveillé."
+        }
+      },
+      "calendar": {
+        "title": "Avant un rendez-vous",
+        "minutes": "Minutes avant (1 à 240)",
+        "titleFilter": "Seulement les rendez-vous dont le titre contient (facultatif)",
+        "noSource": "Choisissez d’abord une source d’agenda dans l’onglet Quotidien.",
+        "refused": "La source d’agenda est « Refusé » dans l’onglet Sécurité."
+      },
+      "instruction": "Que doit faire Ifa ?",
+      "create": "Créer l’automatisation",
+      "created": "Demande envoyée : confirmez-la dans la bulle d’Ifa.",
+      "failed": "La demande n’a pas pu être envoyée.",
+      "fileText": "Quand un fichier{pattern} arrive dans le dossier « {path} », {instruction}",
+      "patternText": " « {pattern} »",
+      "calendarText": "{n} minutes avant chaque rendez-vous{title}, {instruction}",
+      "titleText": " dont le titre contient « {title} »"
+    },
+    "saveFailed": "Le réglage n’a pas pu être enregistré."
+  },
+  "modules": {
+    "intro": "Les modules sont des extensions que vous ajoutez vous-même. Ifa n’en installe jamais seul.",
+    "builtin": {
+      "title": "Modules intégrés",
+      "names": {
+        "system": "Système",
+        "files": "Fichiers",
+        "machine": "Contrôle de la machine",
+        "memory": "Mémoire",
+        "music": "Musique",
+        "weather": "Météo",
+        "reminders": "Rappels et tâches",
+        "automations": "Automatisations",
+        "calendar": "Agenda",
+        "recap": "Récapitulatif"
+      }
+    },
+    "installed": {
+      "title": "Modules ajoutés",
+      "empty": "Aucun module ajouté."
+    },
+    "status": {
+      "idle": "prêt",
+      "running": "en marche",
+      "failed": "désactivé après des erreurs",
+      "disabled": "désactivé",
+      "needs_approval": "changements à approuver",
+      "needs_sign_in": "à reconnecter"
+    },
+    "kind": {
+      "mcp_stdio": "Serveur MCP local",
+      "mcp_http": "Serveur MCP distant",
+      "ts": "Module (dossier)"
+    },
+    "risk": {
+      "read": "Lecture (sans demander)",
+      "local_write": "Modifie sur ce Mac (un clic)",
+      "external": "Agit au-dehors (un clic)",
+      "irreversible": "Irréversible (Touch ID)"
+    },
+    "lockedRisk": "Le serveur dit cet outil destructif : Touch ID obligatoire.",
+    "pinned": {
+      "ok": "",
+      "changed": "modifié",
+      "new": "nouveau"
+    },
+    "approve": "Approuver les changements",
+    "log": "Journal",
+    "logEmpty": "Rien au journal.",
+    "remove": "Supprimer",
+    "removeConfirm": "Supprimer ce module, ses secrets et son dossier ?",
+    "removeYes": "Supprimer définitivement",
+    "enabled": "Activé",
+    "tools": "Outils",
+    "permissions": "Autorisations",
+    "network": {
+      "label": "Réseau",
+      "none": "aucun",
+      "hosts": "hôtes listés",
+      "any": "tout Internet",
+      "hostsLabel": "Hôtes (un par ligne)"
+    },
+    "read": "Dossiers lus (un par ligne)",
+    "write": "Dossiers modifiés (un par ligne)",
+    "add": "Ajouter un module",
+    "choose": "Type de module",
+    "fields": {
+      "name": "Nom",
+      "slug": "Identifiant (2 à 16 lettres minuscules)",
+      "command": "Commande",
+      "args": "Arguments (un par ligne)",
+      "env": "Variables (NOM=valeur, une par ligne)",
+      "secrets": "Secrets",
+      "secretName": "Nom du secret (MAJUSCULES)",
+      "secretValue": "Valeur",
+      "addSecret": "Ajouter un secret",
+      "url": "Adresse (https)",
+      "local": "Serveur sur ce Mac (adresse 127.0.0.1)",
+      "folder": "Dossier du module (chemin complet)",
+      "clientId": "Identifiant client (facultatif)",
+      "scopes": "Autorisations demandées (séparées par des espaces)"
+    },
+    "auth": {
+      "label": "Authentification",
+      "none": "aucune",
+      "header": "clé ou jeton collé",
+      "oauth": "Se connecter",
+      "headerName": "En-tête",
+      "bearer": "Préfixe « Bearer »"
+    },
+    "oauth": {
+      "scopesBefore": "Ifa demandera : {scopes}",
+      "noScopes": "Ifa ne demandera aucune autorisation particulière.",
+      "signIn": "Se connecter",
+      "opened": "Page de connexion ouverte sur {host}.",
+      "connected": "connecté",
+      "reconnect": "à reconnecter",
+      "granted": "Autorisations accordées : {scopes}",
+      "failed": "La connexion a échoué.",
+      "asked": "Page ouverte sur {host}. Autorisations demandées : {scopes}",
+      "askedDefault": "Page ouverte sur {host}. Aucune autorisation particulière demandée."
+    },
+    "discover": "Examiner",
+    "review": {
+      "title": "Vérifier avant d’installer",
+      "description": "Description vue par Ifa",
+      "risk": "Niveau",
+      "keep": "Garder cet outil",
+      "sourcePolicy": "Ce que renvoie le module",
+      "manifest": "{name}, version {version}",
+      "params": "Paramètres : {params}",
+      "noParams": "Aucun paramètre.",
+      "runtime": "Ce module pourra lire le dossier de son programme : {path}",
+      "claims": "Ce que le module demande (cochez ce que vous acceptez)",
+      "claimNetwork": "Réseau : {value}",
+      "claimRead": "Lire : {value}",
+      "claimWrite": "Modifier : {value}",
+      "writeWarn": "Ce module pourra modifier : {paths}. Ifa lui interdit d’écrire des fichiers Git (.git, HEAD, objects, refs)."
+    },
+    "sourcePolicy": {
+      "online": "Modèle en ligne autorisé",
+      "local": "Local uniquement",
+      "refuse": "Refusé"
+    },
+    "warning": {
+      "suspicious": "Description suspecte : réécrivez-la ou retirez l’outil.",
+      "control_chars": "Caractères invisibles retirés.",
+      "truncated": "Description raccourcie.",
+      "blocked": "Outil inutilisable tel quel (description ou schéma refusé).",
+      "schema_ref": "Schéma refusé.",
+      "schema_too_deep": "Schéma refusé.",
+      "schema_too_large": "Schéma refusé.",
+      "schema_not_object": "Schéma refusé.",
+      "network_any": "Ce module aura accès à tout Internet.",
+      "write_outside_module": "Ce module pourra modifier des dossiers hors du sien.",
+      "many_tools": "Plus de 32 outils.",
+      "needs_sign_in": "Ce serveur demande une connexion : connectez-vous puis examinez à nouveau.",
+      "schema_property_name": "Nom de paramètre refusé.",
+      "schema_keys_dropped": "Parties inconnues du schéma retirées.",
+      "schema_tag_chars": "Schéma refusé : caractères cachés."
+    },
+    "install": "Installer",
+    "installed_ok": "Module installé.",
+    "back": "Retour",
+    "error": {
+      "slug_taken": "Cet identifiant est déjà pris.",
+      "not_found": "Module introuvable.",
+      "invalid_manifest": "Le fichier module.json est absent ou non valable.",
+      "grant_refused": "Un dossier autorisé contient un dossier protégé ou un emplacement qui lance des programmes : retirez-le.",
+      "start_failed": "Le module n’a pas pu démarrer.",
+      "auth_failed": "Le serveur refuse la clé.",
+      "needs_sign_in": "Connectez-vous d’abord.",
+      "tools_changed": "Les outils ont changé depuis l’examen : examinez à nouveau.",
+      "tool_blocked": "Un outil gardé a une description suspecte.",
+      "risk_too_low": "Un outil destructif doit rester en Touch ID.",
+      "other": "L’opération a échoué.",
+      "runtime_refused": "Le programme de ce module est installé dans un dossier trop large pour être isolé.",
+      "invalid_tools": "Le serveur annonce des outils aux noms non valables ou en double, ou plus de 64 outils.",
+      "write_refused": "Un dossier modifié n’est pas accepté : choisissez un sous-dossier de votre dossier personnel, hors Bibliothèque, Applications, dossiers cachés et dépôts git."
+    },
+    "invalid": {
+      "slug": "Identifiant : 2 à 16 lettres minuscules.",
+      "name": "Nom : 1 à 60 caractères.",
+      "command": "Commande requise.",
+      "url": "Adresse https requise (http seulement pour 127.0.0.1).",
+      "folder": "Chemin complet requis.",
+      "env": "Variables : NOM=valeur, 16 au plus.",
+      "secret": "Nom de secret en MAJUSCULES, 8 au plus.",
+      "args": "32 arguments au plus.",
+      "paths": "Chemins complets, 8 au plus.",
+      "hosts": "Hôtes : 16 au plus.",
+      "scopes": "16 autorisations au plus."
+    },
+    "pins": {
+      "title": "Changements à approuver",
+      "approve": "Approuver ces changements",
+      "empty": "Aucun changement."
     }
   },
   "ui": {

@@ -82,6 +82,7 @@ export interface BrainOptions {
   createLocal?: NonNullable<HandlerDeps['agent']>['createLocal'];
   memory?: NonNullable<HandlerDeps['agent']>['memory'];
   now?: () => Date;
+  modules?: NonNullable<HandlerDeps['agent']>['modules'];
 }
 
 /** Test brain factory; the brains it creates are closed after each test. */
@@ -122,6 +123,7 @@ export function brainHarness(tmp: () => string) {
         ...(opts.createLocal ? { createLocal: opts.createLocal } : {}),
         ...(opts.memory ? { memory: opts.memory } : {}),
         ...(opts.now ? { now: opts.now } : {}),
+        ...(opts.modules ? { modules: opts.modules } : {}),
       },
     };
     const ctx = registerHandlers(server, '0.1.0', deps);
@@ -133,6 +135,8 @@ export function brainHarness(tmp: () => string) {
       'system.trash': (p) => ({ trashedPath: `/corbeille/${String(p.path).split('/').pop()}`, undoToken: 'jeton-annulation' }),
       'system.move': () => ({ ok: true }),
       'hardware.probe': () => HARDWARE,
+      'banners.watch': () => ({ ok: true, active: false }),
+      'grants.sync': () => ({ revoked: 0 }),
       'system.quiet': () => ({ cameraInUse: false, fullscreen: false, recordingApp: null, micInUseByOther: false }),
       ...opts.core,
     };

@@ -10,6 +10,7 @@ import {
   loadDaily,
   noticeRows,
   parseQuietApps,
+  readScreenPermissions,
   recapRows,
   requestCalendarAccess,
   saveDaily,
@@ -54,6 +55,7 @@ export function DailySettings({ part = 'daily' }: { part?: 'daily' | 'notificati
     void invoke<CalendarStatus>('calendar_status')
       .then((calendarStatus) => setV((s) => (s ? { ...s, calendarStatus } : s)))
       .catch(() => undefined);
+    void readScreenPermissions(invoke).then((screen) => setV((s) => (s ? { ...s, screen } : s)));
   }, []);
   useEffect(() => {
     const off = getCurrentWindow().onFocusChanged(({ payload }) => payload && refreshCalendar());
@@ -159,7 +161,14 @@ export function DailySettings({ part = 'daily' }: { part?: 'daily' | 'notificati
               </label>
             </div>
             <p className="hint">{t.recap.sources}</p>
-            {recapRows({ recapSources: v.recapSources, calendarSources: v.calendarSources, homeCity: v.homeCity.trim() || null, policies: v.privacy }).map((r) => (
+            {recapRows({
+              recapSources: v.recapSources,
+              calendarSources: v.calendarSources,
+              homeCity: v.homeCity.trim() || null,
+              policies: v.privacy,
+              recapScreen: v.recapScreen,
+              screen: v.screen,
+            }).map((r) => (
               <label key={r.id} className="check">
                 <input
                   type="checkbox"

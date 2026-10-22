@@ -68,13 +68,38 @@ impl Events {
         }
     }
 
+    /// Every event, utterances without their capture span (see [`Events::spoken`]).
     fn all(&self) -> Vec<VoiceEvent> {
         self.0
              .0
             .lock()
             .unwrap()
             .iter()
-            .map(|(_, e)| e.clone())
+            .map(|(_, e)| match e {
+                VoiceEvent::Utterance {
+                    text, lang, score, ..
+                } => VoiceEvent::Utterance {
+                    text: text.clone(),
+                    lang: lang.clone(),
+                    score: *score,
+                    spoken: None,
+                },
+                e => e.clone(),
+            })
+            .collect()
+    }
+
+    /// Capture span of each utterance, with when it was emitted.
+    fn spoken(&self) -> Vec<(Instant, Option<ifa_voice::Spoken>)> {
+        self.0
+             .0
+            .lock()
+            .unwrap()
+            .iter()
+            .filter_map(|(at, e)| match e {
+                VoiceEvent::Utterance { spoken, .. } => Some((*at, *spoken)),
+                _ => None,
+            })
             .collect()
     }
 
@@ -727,6 +752,7 @@ fn fake_deps(fakes: Fakes, calls: &Arc<Calls>) -> EngineDeps {
         }),
         player: Arc::new(ScenePlayer(fakes.scene)),
         voiceprint: fakes.print,
+        on_frame: None,
     }
 }
 
@@ -832,6 +858,7 @@ fn owner_command_reuses_the_wake_command() {
                 text: "ouvre mes documents".into(),
                 lang: "fr".into(),
                 score: 1.0,
+                spoken: None,
             },
             VoiceEvent::State(VoiceState::Idle),
         ],
@@ -840,6 +867,15 @@ fn owner_command_reuses_the_wake_command() {
     assert_eq!(calls.checks(), 1);
     // La commande vient du détecteur : aucune seconde transcription.
     assert_eq!(calls.transcriptions(), 0);
+    // Its capture span comes from the frames' capture clock (the file's own here): the whole
+    // segment.
+    let [(_, Some(spoken))] = events.spoken()[..] else {
+        panic!("no capture span");
+    };
+    assert!(
+        spoken.end - spoken.start >= Duration::from_millis(500),
+        "{spoken:?}"
+    );
 }
 
 #[test]
@@ -936,6 +972,7 @@ fn push_to_talk_skips_the_wake_word() {
                 text: "ouvre mes documents".into(),
                 lang: "fr".into(),
                 score: 1.0,
+                spoken: None,
             },
         ],
     );
@@ -1204,6 +1241,135 @@ fn user_voice_over_the_echo_ducks_then_restores() {
     let gains = duck_gains(Some("owner_ifa_cmd_4.wav"), 6.0);
     assert!(gains.iter().any(|&g| g < 1.0), "pas de baisse : {gains:?}");
     assert_eq!(gains.last(), Some(&1.0), "volume rétabli : {gains:?}");
+}
+
+// --- frame hook and listen-now (taps) -------------------------------------------------------
+
+type Seen = Arc<Mutex<Vec<[f32; FRAME]>>>;
+
+fn hooked(deps: &mut EngineDeps) -> Seen {
+    let seen: Seen = Arc::default();
+    let sink = Arc::clone(&seen);
+    deps.on_frame = Some(Box::new(move |frame, _at| {
+        sink.lock().unwrap().push(*frame)
+    }));
+    seen
+}
+
+fn energy(frame: &[f32]) -> f32 {
+    frame.iter().map(|s| s * s).sum::<f32>() / frame.len() as f32
+}
+
+#[test]
+fn on_frame_sees_post_aec_frames() {
+    let calls = Arc::new(Calls::default());
+    let events = Events::default();
+    let scene = Scene::new(None, 0.0, 0.0, false);
+    let mut deps = fake_deps(
+        Fakes {
+            scene: Arc::clone(&scene),
+            wake: Ok(WakeMatch::None),
+            ..Fakes::default()
+        },
+        &calls,
+    );
+    let seen = hooked(&mut deps);
+    let engine = VoiceEngine::start(
+        EngineCfg::default(),
+        Box::new(SceneSource(Arc::clone(&scene))),
+        deps,
+        events.sink(),
+    );
+    engine.say("Il est quinze heures trente.");
+    assert!(events.wait_for(WAIT, is_state(VoiceState::Speaking)));
+    assert!(eventually(Duration::from_secs(20), || {
+        idle_after(&events, &VoiceEvent::State(VoiceState::Speaking))
+    }));
+    engine.shutdown();
+    let seen = seen.lock().unwrap();
+    // Frames keep coming while Ifa speaks; the echo (0.1 RMS) is cancelled in them once the
+    // filter has converged (the second half of the reply).
+    let echo_frames = scene.reference.len() / FRAME;
+    assert!(seen.len() >= echo_frames, "{} frames", seen.len());
+    let started = seen
+        .iter()
+        .position(|f| energy(f) > 1e-6)
+        .expect("echo heard");
+    let late = &seen[started + echo_frames / 2..started + echo_frames - 32];
+    let mean = late.iter().map(|f| energy(f)).sum::<f32>() / late.len() as f32;
+    assert!(
+        mean < 0.1 * 0.1 * 0.1,
+        "echo left in the hooked frames: {mean}"
+    );
+}
+
+#[test]
+fn on_frame_not_called_when_listening_off() {
+    let calls = Arc::new(Calls::default());
+    let events = Events::default();
+    let mut deps = fake_deps(
+        Fakes {
+            print: None,
+            ..Fakes::default()
+        },
+        &calls,
+    );
+    let seen = hooked(&mut deps);
+    let (tx, source) = channel();
+    let engine = VoiceEngine::start(EngineCfg::default(), source, deps, events.sink());
+    assert!(events.wait_for(
+        WAIT,
+        is_state(VoiceState::Disabled(DisabledReason::NotEnrolled))
+    ));
+    let _ = tx.send([0.5; FRAME]);
+    std::thread::sleep(Duration::from_millis(200));
+    engine.shutdown();
+    assert!(seen.lock().unwrap().is_empty());
+}
+
+#[test]
+fn listen_now_opens_follow_up() {
+    let (tx, source) = channel();
+    // The wake detector never hears « Ifa »: only `listen_now` can open the window.
+    let (engine, events, calls) = launch(
+        EngineCfg::default(),
+        source,
+        Fakes {
+            wake: Ok(WakeMatch::None),
+            stt: "ouvre mes documents".into(),
+            ..Fakes::default()
+        },
+    );
+    send_frames(&tx, &silence(5));
+    engine.listen_now();
+    assert!(events.wait_for(WAIT, |e| *e == VoiceEvent::AwaitingCommand));
+    send_command(&tx, "owner_ifa_cmd_2.wav");
+    assert!(events.wait_for(WAIT, is_utterance), "{:?}", events.all());
+    engine.shutdown();
+    assert!(events.all().iter().any(|e| matches!(e,
+        VoiceEvent::Utterance { text, lang, score, .. }
+            if text == "ouvre mes documents" && lang == "fr" && *score == 1.0)));
+    assert_eq!(calls.checks(), 0, "no wake word needed");
+
+    // Another voice in the window is refused: the voiceprint still decides.
+    let (tx, source) = channel();
+    let (engine, events, calls) = launch(
+        EngineCfg::default(),
+        source,
+        Fakes {
+            wake: Ok(WakeMatch::None),
+            emb: Ok(unit(1)),
+            ..Fakes::default()
+        },
+    );
+    send_frames(&tx, &silence(5));
+    engine.listen_now();
+    assert!(events.wait_for(WAIT, |e| *e == VoiceEvent::AwaitingCommand));
+    send_command(&tx, "other_ifa_cmd_2.wav");
+    assert!(events.wait_for(WAIT, is_rejected));
+    engine.shutdown();
+    assert_eq!(events.count(is_utterance), 0);
+    assert_eq!(calls.transcriptions(), 0);
 }
 
 // --- reprise de revue : interruptions, mémoire, désactivation, écho, fenêtre de suite --------
@@ -1503,6 +1669,7 @@ fn bare_wake_word_waits_for_the_command() {
         text: "ouvre mes documents".into(),
         lang: "fr".into(),
         score: 1.0,
+        spoken: None,
     }));
     assert_eq!(
         calls.checks(),
@@ -1550,12 +1717,13 @@ fn engine_wake_before_speaker() {
         .all()
         .contains(&VoiceEvent::State(VoiceState::Verifying)));
     send_command(&tx, "owner_ifa_cmd_2.wav");
-    assert!(events.wait_for(WAIT, is_utterance));
+    assert!(events.wait_for(WAIT, is_utterance), "{:?}", events.all());
     engine.shutdown();
     assert!(events.all().contains(&VoiceEvent::Utterance {
         text: "ouvre mes documents".into(),
         lang: "fr".into(),
         score: 1.0,
+        spoken: None,
     }));
     assert_eq!(
         calls.checks(),
@@ -1759,6 +1927,7 @@ fn engine_transcript_wake_order_unchanged() {
                 text: "ouvre mes documents".into(),
                 lang: "fr".into(),
                 score: 1.0,
+                spoken: None,
             },
         ],
     );
@@ -2439,6 +2608,7 @@ fn real_deps(paths: &ModelPaths, calls: &Arc<Calls>, scene: Arc<Scene>) -> Engin
         }),
         player: Arc::new(ScenePlayer(scene)),
         voiceprint: Some(print),
+        on_frame: None,
     }
 }
 
@@ -2461,7 +2631,9 @@ fn owner_command_emits_utterance() {
     let text = all
         .iter()
         .find_map(|e| match e {
-            VoiceEvent::Utterance { text, lang, score } => {
+            VoiceEvent::Utterance {
+                text, lang, score, ..
+            } => {
                 assert_eq!(lang, "fr");
                 assert!(*score >= ifa_voice::ACCEPT_THRESHOLD, "{score}");
                 Some(text.clone())
@@ -2767,6 +2939,7 @@ fn real_check_deps(paths: &ModelPaths, calls: &Arc<Calls>, wake: WakeMatch) -> E
         }),
         player: Arc::new(ScenePlayer(Scene::new(None, 0.0, 0.0, false))),
         voiceprint: Some(print),
+        on_frame: None,
     }
 }
 
@@ -3363,6 +3536,7 @@ fn voice_reply_listen_after_opens_follow_up() {
         text: "ouvre mes documents".into(),
         lang: "fr".into(),
         score: 1.0,
+        spoken: None,
     }));
     assert_eq!(calls.checks(), 0, "no wake word needed in the window");
     assert_eq!(calls.transcriptions(), 1);
@@ -3695,4 +3869,122 @@ fn wireless_output_gets_a_long_echo_guard() {
     let latency = Some(Duration::from_millis(50));
     let events = echo_after(latency, true, Duration::from_millis(1500));
     assert!(!events.all().iter().any(is_unverified));
+}
+
+// --- capture span of a command (spoken answers to cards) ---------------------------------------
+
+/// Frames on a clock of their own: 32 ms apart from `base`, one second later from frame
+/// `gap_at` on (frames lost in between).
+struct TimedSource {
+    rx: Receiver<[f32; FRAME]>,
+    base: Instant,
+    n: u32,
+    gap_at: Option<u32>,
+}
+
+impl AudioSource for TimedSource {
+    fn next_frame(&mut self) -> Result<Option<[f32; FRAME]>, VoiceError> {
+        Ok(self.next_frame_timed()?.map(|(f, _)| f))
+    }
+
+    fn next_frame_timed(&mut self) -> Result<Option<([f32; FRAME], Instant)>, VoiceError> {
+        let Ok(frame) = self.rx.recv() else {
+            return Ok(None);
+        };
+        let lost = self.gap_at.is_some_and(|g| self.n >= g);
+        let at = self.base
+            + Duration::from_millis(32) * self.n
+            + if lost {
+                Duration::from_secs(1)
+            } else {
+                Duration::ZERO
+            };
+        self.n += 1;
+        Ok(Some((frame, at)))
+    }
+}
+
+fn timed_channel(gap_at: Option<u32>) -> (Sender<[f32; FRAME]>, Box<dyn AudioSource>, Instant) {
+    let (tx, rx) = unbounded();
+    let base = Instant::now();
+    (
+        tx,
+        Box::new(TimedSource {
+            rx,
+            base,
+            n: 0,
+            gap_at,
+        }),
+        base,
+    )
+}
+
+const LEAD: u32 = 30;
+
+/// One command after `LEAD` silent frames; its utterance's capture span.
+fn command_span(gap_at: Option<u32>) -> (Option<ifa_voice::Spoken>, Instant) {
+    let (tx, source, base) = timed_channel(gap_at);
+    let (engine, events, _) = launch(EngineCfg::default(), source, Fakes::default());
+    send_frames(&tx, &silence(LEAD as usize));
+    send_command(&tx, "owner_ifa_cmd_1.wav");
+    assert!(events.wait_for(WAIT, is_utterance));
+    engine.shutdown();
+    let spoken = events.spoken();
+    assert_eq!(spoken.len(), 1);
+    (spoken[0].1, base)
+}
+
+#[test]
+fn spoken_span_starts_no_later_than_the_command() {
+    let (spoken, base) = command_span(Some(5));
+    let spoken = spoken.expect("a gap before the command: span known");
+    // The command's audio begins after the lead (plus the lost second): the span starts
+    // no later, and covers the whole command.
+    let command_start = base + Duration::from_secs(1) + Duration::from_millis(32) * LEAD;
+    assert!(
+        spoken.start <= command_start + Duration::from_millis(32 * 4),
+        "{spoken:?}"
+    );
+    assert!(spoken.end - spoken.start >= Duration::from_millis(500));
+}
+
+#[test]
+fn frames_lost_within_a_command_leave_its_span_unknown() {
+    // Lost in the middle of the command: the sample count would understate its start.
+    let (spoken, _) = command_span(Some(LEAD + 10));
+    assert_eq!(spoken, None);
+}
+
+#[test]
+fn follow_up_span_starts_with_the_wake_word() {
+    let (tx, source, base) = timed_channel(None);
+    let (engine, events, _) = launch(
+        EngineCfg::default(),
+        source,
+        Fakes {
+            wake: Ok(WakeMatch::Wake {
+                command: String::new(),
+            }),
+            emb_quiet: Some(unit(0)),
+            ..Fakes::default()
+        },
+    );
+    let wake = frames_of(&wav_pcm("owner_ifa_cmd_1.wav"));
+    send_frames(&tx, &wake);
+    send_frames(&tx, &silence(20));
+    assert!(events.wait_for(WAIT, |e| *e == VoiceEvent::AwaitingCommand));
+    send_frames(&tx, &quieter(&frames_of(&wav_pcm("owner_ifa_cmd_2.wav"))));
+    send_frames(&tx, &silence(20));
+    assert!(events.wait_for(WAIT, is_utterance), "{:?}", events.all());
+    engine.shutdown();
+    let [(_, Some(spoken))] = events.spoken()[..] else {
+        panic!("no capture span: {:?}", events.spoken());
+    };
+    // « Ifa » and the command are one answer: it started with the wake word, before the
+    // follow-up audio was captured.
+    let follow_up_start = base + Duration::from_millis(32) * (wake.len() as u32 + 20);
+    assert!(
+        spoken.start < follow_up_start - Duration::from_millis(500),
+        "{spoken:?}"
+    );
 }

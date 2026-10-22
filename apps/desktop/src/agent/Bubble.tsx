@@ -181,6 +181,7 @@ export function ConfirmBox({
         {/* What the owner approves: cleaned of bidi and invisible characters, never cut. */}
         <PlainText value={card.summary} max={Infinity} />
       </p>
+      <SendDetails card={card} />
       {preview && <img className="confirm-preview" src={preview} alt={fr.bubble.confirm.previewAlt} />}
       <p className="confirm-meta">
         <span>{fmt(fr.bubble.confirm.risk, { risk: fr.risk[card.risk] })}</span>
@@ -208,6 +209,83 @@ export function ConfirmBox({
         </Button>
       </div>
     </section>
+  );
+}
+
+/** Where a send happens, to whom, and what Ifa typed: each part in its own labelled element, through `PlainText` (never cut). */
+export function SendDetails({ card }: { card: ConfirmCard }) {
+  const t = fr.bubble.confirm.send;
+  if (!card.place && !card.typed) return null;
+  const omitted = card.typed?.omitted ?? 0;
+  const message = card.typed?.message;
+  const unlogged = card.typed?.unlogged === true;
+  const partial =
+    omitted > 0 ||
+    unlogged ||
+    (card.typed != null && !card.recipients) ||
+    (card.typed != null && !message?.complete) ||
+    (card.typed?.items.some((i) => !i.complete) ?? false);
+  return (
+    <div className="confirm-send">
+      <dl>
+        {card.place && (
+          <div>
+            <dt>{t.app}</dt>
+            <dd><PlainText value={card.place.app} max={Infinity} /></dd>
+          </div>
+        )}
+        {card.place?.title != null && (
+          <div>
+            <dt>{t.window}</dt>
+            <dd><PlainText value={card.place.title} max={Infinity} /></dd>
+          </div>
+        )}
+        {card.recipients?.map((r, i) => (
+          <div key={`r${i}`}>
+            <dt>{t[r.field]}</dt>
+            <dd><PlainText value={r.text} max={Infinity} /></dd>
+          </div>
+        ))}
+        {card.typed && !card.recipients && (
+          <div>
+            <dt>{t.recipient}</dt>
+            <dd>{t.recipientUnverifiable}</dd>
+          </div>
+        )}
+        {card.subject != null && (
+          <div>
+            <dt>{t.subject}</dt>
+            <dd><PlainText value={card.subject} max={Infinity} /></dd>
+          </div>
+        )}
+        {card.typed && (
+          <div>
+            <dt>{t.message}</dt>
+            {message ? (
+              <dd>
+                <q><PlainText value={message.text} max={Infinity} multiline /></q>
+                {!message.complete && <span className="note"> {fmt(t.cut, { chars: String(message.chars) })}</span>}
+              </dd>
+            ) : (
+              <dd>{t.unverifiable}</dd>
+            )}
+          </div>
+        )}
+        {card.typed?.items.map((item, i) => (
+          <div key={i}>
+            <dt>{item.kind === 'pending' ? t.pending : t.typed}</dt>
+            <dd>
+              <q><PlainText value={item.text} max={Infinity} multiline /></q>
+              {!item.complete && <span className="note"> {fmt(t.cut, { chars: String(item.chars) })}</span>}
+            </dd>
+          </div>
+        ))}
+      </dl>
+      {omitted > 0 && <p className="note">{fmt(t.omitted, { count: String(omitted) })}</p>}
+      {unlogged && <p className="note">{t.unlogged}</p>}
+      {partial && <p className="note">{t.clickOnly}</p>}
+      {card.voice === true && <p className="note">{t.voiceHint}</p>}
+    </div>
   );
 }
 
@@ -265,7 +343,7 @@ export function Bubble() {
   const inputBusy = useInputBusy(ui.screen.input);
 
   // Masquage automatique.
-  const armed = visible && ui.hideArmed && !hover && ui.confirm === null && ui.undo === null && ui.screen.fill === null;
+  const armed = visible && ui.hideArmed && !hover && ui.confirm === null && ui.undo === null && ui.screen.fill === null && ui.screen.grant === null;
   useEffect(() => {
     if (!armed) return;
     const timer = window.setTimeout(() => dispatch({ kind: 'ui:dismiss' }), HIDE_AFTER_MS);

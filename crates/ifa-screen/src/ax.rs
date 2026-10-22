@@ -165,7 +165,7 @@ pub(crate) fn label_uses_value(role: &str, subrole: Option<&str>) -> bool {
 /// Libellé sans casse ni accents, chaque suite de caractères non
 /// alphanumériques (tirets, apostrophes, ponctuation) remplacée par une
 /// espace.
-fn normalize_label(label: &str) -> String {
+pub(crate) fn normalize_label(label: &str) -> String {
     crate::privacy::fold(label)
         .split(|c: char| !c.is_alphanumeric())
         .filter(|w| !w.is_empty())

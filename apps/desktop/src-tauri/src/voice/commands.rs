@@ -22,7 +22,13 @@ pub struct PttShortcut(Mutex<Option<Shortcut>>);
 
 /// Crée la voix ; ses événements partent vers l'interface, les commandes vers le cerveau.
 pub fn create_hub(app: &AppHandle, backend: Arc<dyn Backend>) -> VoiceHub {
-    let (voice, enroll, utterance, stop) = (app.clone(), app.clone(), app.clone(), app.clone());
+    let (voice, enroll, utterance, stop, frames) = (
+        app.clone(),
+        app.clone(),
+        app.clone(),
+        app.clone(),
+        app.clone(),
+    );
     VoiceHub::new(
         backend,
         Hooks {
@@ -47,10 +53,25 @@ pub fn create_hub(app: &AppHandle, backend: Arc<dyn Backend>) -> VoiceHub {
             }),
             utterance: Box::new(move |u| {
                 let app = utterance.clone();
+                let core = app.state::<Arc<CoreApi>>().inner().clone();
+                // « Ifa, oui » / « Ifa, non » on the open card: the core answers it, as a click.
+                // An unverified short answer carries no verified utterance: it never answers a card.
+                let now = std::time::Instant::now();
+                let routed = crate::voice_confirm::route_utterance(&u, &core, now);
+                if let Some(routed) = routed {
+                    if let crate::voice_confirm::Routed::Answered(params) = routed {
+                        tauri::async_runtime::spawn(async move {
+                            let supervisor = app.state::<Supervisor>();
+                            if let Err(e) = supervisor.call("agent.confirm", params).await {
+                                log::warn!("spoken answer not sent to the brain: {e}");
+                            }
+                        });
+                    }
+                    return true;
+                }
                 // A verified command (wake word, push-to-talk, follow-up) is the owner's request;
                 // an unverified short answer never counts as one (listen-after nor screen).
                 if !u.unverified {
-                    let core = app.state::<Arc<CoreApi>>();
                     core.note_owner_input();
                     core.screen().owner_request();
                 }
@@ -61,6 +82,7 @@ pub fn create_hub(app: &AppHandle, backend: Arc<dyn Backend>) -> VoiceHub {
                         log::warn!("commande vocale non transmise au cerveau : {e}");
                     }
                 });
+                false
             }),
             // The engine has already cut the speech; the running turn is cancelled.
             stop_requested: Box::new(move || {
@@ -73,6 +95,7 @@ pub fn create_hub(app: &AppHandle, backend: Arc<dyn Backend>) -> VoiceHub {
                     }
                 });
             }),
+            frame_hook: Box::new(move |ring| crate::taps::on_mic_opened(&frames, ring)),
         },
     )
 }

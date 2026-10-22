@@ -2,7 +2,7 @@ import { afterEach, describe, expect, it } from 'vitest';
 import { ScreenErrorCode, type ScreenAction } from '@ifa/protocol';
 import type { Db } from '../src/db/open.js';
 import type { CompleteRequest, CompleteResult } from '../src/models/types.js';
-import { screenLook } from '../src/screen/loop.js';
+import { runScreenTask, screenLook } from '../src/screen/loop.js';
 import { computerUseTool, screenLookTool } from '../src/screen/tools.js';
 import { FakeModel, say, type FakeStep } from './fakes/fakeModel.js';
 import { fakeScreenCore, type FakeScreenOptions } from './fakes/fakeScreenCore.js';
@@ -10,6 +10,7 @@ import { agentHarness } from './fakes/agentHarness.js';
 import { callTools } from './fakes/fakeModel.js';
 import { ECO, screenHarness, step, type ScreenHarness } from './fakes/screenHarness.js';
 import { useTempDir } from './helpers.js';
+import { sensitiveApps, type PolicyOf } from '../src/tasks/policy.js';
 
 const tmp = useTempDir();
 const dbs: Db[] = [];
@@ -20,6 +21,11 @@ afterEach(() => {
 const click = (id: number): ScreenAction => ({ kind: 'click', target: { kind: 'element', id }, button: 'left', count: 1 });
 
 type Setup = ScreenHarness;
+
+const LOCAL_VISION = {
+  'models.roles': { ...ECO, vision: { provider: 'ollama', model: 'qwen-vl' } },
+  'models.custom': [{ provider: 'ollama', model: 'qwen-vl', tools: true, vision: true }],
+};
 
 function setup(script: FakeStep[], screen: FakeScreenOptions, opts: Parameters<typeof screenHarness>[3] = {}): Setup {
   const h = screenHarness(tmp(), script, screen, opts);
@@ -43,7 +49,34 @@ const SEARCH: FakeScreenOptions = {
   },
 };
 
+/** Jobs registered for the panel: label and whether it ended. */
+const jobsOf = (h: Setup) => {
+  const jobs: { kind: string; label: string; ended: boolean }[] = [];
+  h.deps.jobs = {
+    start: (kind, label) => {
+      const j = { kind, label, ended: false };
+      jobs.push(j);
+      return { id: String(jobs.length), update: () => {}, end: () => void (j.ended = true) };
+    },
+  };
+  return jobs;
+};
+
 describe('runScreenTask', () => {
+  it('job_label_is_catalog_label', async () => {
+    const goal = 'réponds « Code 4821 » à Koffi';
+    const h = setup([step({ kind: 'done', summary: 'ok' })], SEARCH);
+    const jobs = jobsOf(h);
+    await h.run({ trigger: 'schedule', goal });
+    // A fixed label, never the goal nor screen text: the recap tells finished jobs as Ifa's own words.
+    expect(jobs).toEqual([{ kind: 'screen_task', label: 'Contrôle de l’écran', ended: true }]);
+    // The owner's own task is already their turn's job.
+    const owner = setup([step({ kind: 'done', summary: 'ok' })], SEARCH);
+    const none = jobsOf(owner);
+    await owner.run({ trigger: 'voice', goal });
+    expect(none).toEqual([]);
+  });
+
   it('search_flow_completes', async () => {
     const h = setup(
       [
@@ -60,6 +93,16 @@ describe('runScreenTask', () => {
     expect(h.events.filter((e) => e.kind === 'confirm')).toEqual([]);
     expect(h.core.calls.map((c) => c.method)).toContain('screen.session.end');
     expect(h.events.some((e) => e.kind === 'screen' && e.state === 'ended')).toBe(true);
+  });
+
+  it('open_app_refused_when_system_module_off', async () => {
+    const h = setup([step({ kind: 'open_app', name: 'Safari' }), step({ kind: 'done', summary: 'fin' })], SEARCH);
+    // `apps_open` switched off with the « system » module: the screen task cannot open apps either.
+    h.deps.appsOpen = null;
+    expect(await h.run()).toMatchObject({ status: 'done' });
+    expect(h.events.filter((e) => e.kind === 'confirm')).toEqual([]);
+    expect(h.core.calls.some((c) => c.method === 'system.open' || c.method === 'apps.resolve')).toBe(false);
+    expect(JSON.stringify(h.model.requests[1]!.messages)).toContain('denied');
   });
 
   it('send_requires_confirmation_and_token', async () => {
@@ -271,6 +314,56 @@ describe('runScreenTask', () => {
     expect(h.model.requests).toHaveLength(0);
   });
 
+  it('session_start_sends_sensitive_apps', async () => {
+    const policyOf: PolicyOf = (s) => (s === 'whatsapp' ? 'local' : s === 'gmail' ? 'refuse' : 'online');
+    const h = setup([step({ kind: 'done', summary: 'fin' })], { ...SEARCH, start: 'safari' }, { policyOf });
+    await h.run();
+    const start = h.core.calls.find((c) => c.method === 'screen.session.start')!;
+    expect(start.params).toEqual({ turnId: 't1', apps: sensitiveApps(policyOf) });
+    expect((start.params.apps as { source: string }[]).map((a) => a.source)).toEqual(['gmail', 'whatsapp']);
+  });
+
+  it('refused_source_ends_before_model', async () => {
+    const policyOf: PolicyOf = (s) => (s === 'gmail' ? 'refuse' : 'online');
+    // Recognised by the brain (host), or tagged by the core: both end before any model request.
+    for (const gmail of [{ url: 'https://mail.google.com/mail/u/0/#inbox' }, { source: 'gmail' }]) {
+      const h = setup([step(click(1))], { screens: { g: { ...gmail, nodes: [{ id: 1, label: 'Awa' }] } }, start: 'g' }, { policyOf });
+      expect(await h.run()).toMatchObject({ status: 'refused', error: 'source_refused', sourceOverride: 'gmail' });
+      expect(h.model.requests).toHaveLength(0);
+      expect(h.core.calls.at(-1)!.method).toBe('screen.session.end');
+    }
+  });
+
+  it('strictest_source_seen_is_kept', async () => {
+    // WhatsApp (local) seen first, Gmail (online) later: the turn keeps WhatsApp, not the last one.
+    const policyOf: PolicyOf = (s) => (s === 'whatsapp' ? 'local' : 'online');
+    const screens: FakeScreenOptions = {
+      screens: {
+        wa: { app: { bundleId: 'net.whatsapp.WhatsApp', name: 'WhatsApp' }, nodes: [{ id: 1, label: 'Ouvrir Gmail' }] },
+        g: { url: 'https://mail.google.com/mail/u/0/#inbox', nodes: [{ id: 1, label: 'Awa' }] },
+      },
+      start: 'wa',
+      next: () => 'g',
+    };
+    const h = setup([step(click(1)), step({ kind: 'done', summary: 'fin' })], screens, { policyOf, settings: LOCAL_VISION });
+    expect(await h.run()).toMatchObject({ status: 'done', sourceOverride: 'whatsapp', localOnly: true });
+  });
+
+  it('core_local_tag_forces_local_vision', async () => {
+    // Local-only with no source (e.g. an unreadable page under a local rule): accepted from the core.
+    const tagged: FakeScreenOptions = { screens: { p: { localOnly: true, nodes: [{ id: 1, label: 'Koffi' }] } }, start: 'p' };
+    const online = setup([step(click(1))], tagged);
+    expect(await online.run()).toMatchObject({ status: 'refused', error: 'screen_refused', localOnly: true });
+    expect(online.model.requests).toHaveLength(0);
+    const look = await screenLook({ turnId: 't1', question: 'Que vois-tu ?', signal: new AbortController().signal }, online.deps);
+    expect(look).toMatchObject({ error: 'screen_refused' });
+    expect(online.model.requests).toHaveLength(0);
+
+    const local = setup([step({ kind: 'done', summary: 'lu' })], tagged, { settings: LOCAL_VISION });
+    expect(await local.run()).toMatchObject({ status: 'done', localOnly: true });
+    expect(local.model.requests).toHaveLength(1);
+  });
+
   it('local_only_turn_never_goes_online', async () => {
     const h = setup([step(click(1))], { ...SEARCH, start: 'safari' });
     expect(await h.run({ localOnly: true })).toMatchObject({ status: 'refused' });
@@ -314,11 +407,23 @@ describe('screen tools in a turn', () => {
     expect(h.core.calls.at(-1)!.method).toBe('screen.session.end');
   });
 
+  it('unattended_screen_task_only_when_owner_away', async () => {
+    // Unknown presence, locked, or the owner active in the last 60 s: no session starts.
+    for (const presence of [null, { idleMs: 600_000, locked: true }, { idleMs: 5_000, locked: false }]) {
+      const h = setup([step({ kind: 'done', summary: 'ok' })], SEARCH);
+      const deps = { ...h.deps, presence: async () => presence };
+      const out = await runScreenTask({ turnId: 'auto-1', goal: 'valider', trigger: 'schedule', signal: new AbortController().signal }, deps);
+      expect(out).toMatchObject({ status: 'refused', error: 'owner_absent', steps: 0 });
+      expect(h.core.calls).toEqual([]);
+    }
+  });
+
   it('screen_look_unattended_only_when_owner_away', async () => {
     const ctx = { turnId: 't1', callId: 'c1', signal: new AbortController().signal, taint: { tainted: false, localOnly: false }, conversationId: 'conv', trigger: 'schedule' as const };
     const look = (presence?: { idleMs: number; locked: boolean } | null) => {
       const h = setup([say('31° à Cotonou.')], { ...SEARCH, start: 'results' });
-      const deps = presence === undefined ? h.deps : { ...h.deps, presence: async () => presence };
+      const { presence: _away, ...unwired } = h.deps;
+      const deps = presence === undefined ? unwired : { ...h.deps, presence: async () => presence };
       return { h, out: screenLookTool(deps).run({ question: 'Quelle météo ?' }, ctx) };
     };
     // Unknown presence (not wired yet), locked, or the owner active in the last 60 s: nothing is read.
@@ -346,7 +451,10 @@ describe('screen tools in a turn', () => {
       settings: { 'models.roles': ECO },
       onConfirm: () => ({ approved: true }),
       core: Object.fromEntries(
-        ['screen.permissions', 'screen.session.start', 'screen.session.end', 'screen.observe', 'screen.classify', 'screen.act'].map((m) => [m, forward(m)]),
+        [
+          ['system.presence', () => ({ idleMs: 600_000, locked: false })],
+          ...['screen.permissions', 'screen.session.start', 'screen.session.end', 'screen.observe', 'screen.classify', 'screen.act'].map((m) => [m, forward(m)]),
+        ],
       ),
     });
     dbs.push(h.db);
@@ -357,9 +465,109 @@ describe('screen tools in a turn', () => {
     expect(screen.calls.at(-1)!.method).toBe('screen.session.end');
   });
 
-  it('whatsapp_seen_on_screen_makes_the_turn_local', async () => {
+  /** An automation turn that sends « Bonjour » in a chat; the fake core answers `grants.standing` with `standing`. */
+  async function scheduledSend(standing: (p: Record<string, unknown>) => unknown, actErrors?: number[], trigger: 'schedule' | 'voice' = 'schedule') {
     const screen = fakeScreenCore({
-      screens: { wa: { app: { bundleId: 'net.whatsapp.WhatsApp', name: 'WhatsApp' }, nodes: [{ id: 1, label: 'Maman : à ce soir' }] } },
+      screens: {
+        chat: {
+          app: { bundleId: 'com.example.chat', name: 'Chat' },
+          nodes: [
+            { id: 1, label: 'Message', role: 'AXTextArea', value: 'Bonjour' },
+            { id: 2, label: 'Envoyer' },
+          ],
+          risk: { 2: 'consequential' },
+        },
+        sent: { app: { bundleId: 'com.example.chat', name: 'Chat' }, nodes: [{ id: 1, label: 'Envoyé', role: 'AXStaticText' }] },
+      },
+      start: 'chat',
+      next: (s, a) => (a.kind === 'click' ? 'sent' : s),
+      standing,
+      ...(actErrors ? { actErrors } : {}),
+    });
+    const forward = (method: string) => (p: Record<string, unknown>) => screen.request(method as never, p as never);
+    const general = new FakeModel([callTools({ name: 'computer_use', args: { goal: 'envoyer Bonjour à Awa' } }), say('Fait.')]);
+    const vision = new FakeModel([step(click(2), 'send'), step({ kind: 'done', summary: 'envoyé' })]);
+    const h = agentHarness({
+      dir: tmp(),
+      keys: { deepseek: 'k', dashscope: 'k' },
+      cloud: { [`deepseek/${ECO.general!.model}`]: general, [`${ECO.vision!.provider}/${ECO.vision!.model}`]: vision },
+      local: null,
+      classify: 'general',
+      screen: true,
+      settings: { 'models.roles': ECO },
+      onConfirm: () => ({ approved: true }),
+      core: Object.fromEntries(
+        [
+          ['system.presence', () => ({ idleMs: 600_000, locked: false })],
+          ...['screen.permissions', 'screen.session.start', 'screen.session.end', 'screen.observe', 'screen.classify', 'screen.act', 'grants.standing'].map((m) => [m, forward(m)]),
+        ],
+      ),
+    });
+    dbs.push(h.db);
+    const result = await h.run('Automatisation programmée : envoyer Bonjour à Awa', { trigger, automation: { automationId: 'auto-1', runId: 'run-1' } });
+    return { h, screen, result };
+  }
+
+  it('granted_run_opens_its_own_app_without_the_owner', async () => {
+    const run = (standing?: () => unknown) => {
+      const h = screenHarness(tmp(), [step({ kind: 'done', summary: 'ok' })], { ...SEARCH, ...(standing ? { standing } : {}) });
+      dbs.push(h.db);
+      return { h, out: h.run({ trigger: 'schedule', start: { kind: 'app', name: 'Chat' }, automation: { automationId: 'auto-1', runId: 'run-1' } }) };
+    };
+    // The core holds a grant for the run: the app opens with no card (the core opens only the grant's apps).
+    const granted = run(() => ({ approved: false, reason: 'no_grant' }));
+    expect(await granted.out).toMatchObject({ status: 'done' });
+    expect(granted.h.core.calls.some((c) => c.method === 'system.open')).toBe(true);
+    // No grant: opening an app waits for the owner.
+    const plain = run();
+    expect(await plain.out).toMatchObject({ status: 'refused' });
+    expect(plain.h.core.calls.some((c) => c.method === 'system.open')).toBe(false);
+    for (const { h } of [granted, plain]) expect(h.events.some((e) => e.kind === 'confirm')).toBe(false);
+  });
+
+  it('scheduled_send_with_grant_sends_without_click', async () => {
+    const { h, screen, result } = await scheduledSend(() => ({ approved: true, token: 'grant-token', grantId: 'grant-1' }));
+    // The session names the run; the core's single-use token goes with the send; no card.
+    expect(screen.calls.find((c) => c.method === 'screen.session.start')!.params).toMatchObject({ automation: { automationId: 'auto-1', runId: 'run-1' } });
+    expect(screen.calls.find((c) => c.method === 'grants.standing')!.params).toMatchObject({ automationId: 'auto-1', runId: 'run-1', sessionId: 'sess-1', tainted: false });
+    expect(screen.calls.find((c) => c.method === 'screen.act')!.params).toMatchObject({ approval: 'grant-token' });
+    expect(h.events.some((e) => e.kind === 'confirm')).toBe(false);
+    expect(result.waiting).toEqual([]);
+    const used = h.db.raw.prepare("SELECT payload_json FROM audit_log WHERE action = 'send_grant.used'").all() as { payload_json: string }[];
+    expect(used.map((r) => JSON.parse(r.payload_json))).toEqual([{ automationId: 'auto-1', runId: 'run-1', grantId: 'grant-1' }]);
+  });
+
+  it('automation_run_dropped_on_an_owner_turn', async () => {
+    const { h, screen } = await scheduledSend(() => ({ approved: true, token: 'grant-token', grantId: 'grant-1' }), undefined, 'voice');
+    // An owner's turn never carries an automation run: no grant asked, the owner's card instead.
+    expect(screen.calls.find((c) => c.method === 'screen.session.start')!.params).not.toHaveProperty('automation');
+    expect(screen.calls.some((c) => c.method === 'grants.standing')).toBe(false);
+    expect(h.events.some((e) => e.kind === 'confirm')).toBe(true);
+  });
+
+  it('standing_send_that_failed_is_not_told_sent', async () => {
+    const { h, screen } = await scheduledSend(() => ({ approved: true, token: 'grant-token', grantId: 'grant-1' }), [ScreenErrorCode.Interrupted]);
+    expect(screen.calls.some((c) => c.method === 'screen.act')).toBe(true);
+    // Approved by the core, but the act did not go through: never « Envoyé ».
+    const actions = (h.db.raw.prepare("SELECT action FROM audit_log WHERE action LIKE 'send_grant.%'").all() as { action: string }[]).map((r) => r.action);
+    expect(actions).toEqual(['send_grant.approved']);
+  });
+
+  it('scheduled_send_other_text_waits_owner', async () => {
+    const { h, screen, result } = await scheduledSend(() => ({ approved: false, reason: 'text' }));
+    // Not what the grant covers: nothing sent, no card, the run waits for the owner.
+    expect(screen.calls.some((c) => c.method === 'screen.act')).toBe(false);
+    expect(h.events.some((e) => e.kind === 'confirm')).toBe(false);
+    expect(result.waiting.map((w) => w.tool)).toEqual(['computer_use']);
+    expect(screen.calls.at(-1)!.method).toBe('screen.session.end');
+  });
+
+  it.each([
+    ['whatsapp_seen_on_screen_makes_the_turn_local', { app: { bundleId: 'net.whatsapp.WhatsApp', name: 'WhatsApp' } }],
+    ['core_local_tag_makes_the_turn_local', { localOnly: true }],
+  ])('%s', async (_name, wa) => {
+    const screen = fakeScreenCore({
+      screens: { wa: { ...wa, nodes: [{ id: 1, label: 'Maman : à ce soir' }] } },
       start: 'wa',
     });
     const forward = (method: string) => (p: Record<string, unknown>) => screen.request(method as never, p as never);

@@ -3,9 +3,11 @@ import type { Alert, Automation, DailyEvent, RecapEntry, Reminder } from '@ifa/p
 import {
   INITIAL_DAILY,
   automationActArgs,
+  automationCondition,
   automationRow,
   automationWhen,
   muteChoices,
+  noticeIdOf,
   parseDailyEvent,
   panelReminders,
   reduceDaily,
@@ -177,6 +179,7 @@ describe('automations', () => {
     title: 'Résumé des mails',
     instruction: 'tous les jours à 18 h, lis mes mails et fais-moi un résumé',
     schedule: { times: ['18:00'], date: null, repeat: { freq: 'daily', interval: 1 } },
+    on: null,
     state: 'active',
     nextRunAt: null,
     lastRun: null,
@@ -190,6 +193,12 @@ describe('automations', () => {
       auto({ state: 'paused', lastRun: { at: new Date(2026, 9, 21, 18, 2).getTime(), status: 'waiting_owner' }, sends: { app: 'WhatsApp', recipient: 'Maman' } }),
     );
     expect(paused).toMatchObject({ state: 'En pause', last: 'Dernier passage\u202f: attend votre accord à 18:02', sends: 'Envoie à Maman sur WhatsApp', actions: ['resume', 'run_now', 'delete'] });
+    const sent = (v?: boolean) => automationRow(auto({ lastRun: { at: 0, status: 'done', ...(v === undefined ? {} : { sent: v }) }, sends: { app: 'WhatsApp', recipient: 'Maman' } })).sends;
+    expect(sent(true)).toBe('Envoie à Maman sur WhatsApp · Envoyé');
+    expect(sent(false)).toBe('Envoie à Maman sur WhatsApp · En attente de votre accord');
+    expect(sent()).toBe('Envoie à Maman sur WhatsApp');
+    // Restored after a delete: its grant is gone.
+    expect(automationRow(auto({ sends: { app: 'WhatsApp', recipient: 'Maman', revoked: true } })).sends).toBe('En attente de votre accord');
   });
 
   it('schedule_in_words', () => {
@@ -200,9 +209,29 @@ describe('automations', () => {
     expect(automationWhen({ times: ['09:00'], date: '2026-11-05', repeat: { freq: 'monthly', interval: 1 } })).toBe('chaque mois, le 5 à 09:00');
   });
 
+  it('event_condition_in_words', () => {
+    expect(automationCondition({ kind: 'notice', source: 'gmail', from: 'comptable', importantOnly: false })).toBe('quand un mail de « comptable » arrive');
+    expect(automationCondition({ kind: 'notice', source: 'whatsapp', from: null, importantOnly: true })).toBe('quand un message WhatsApp important arrive');
+    expect(automationCondition({ kind: 'notice', source: 'slack', from: null, importantOnly: true })).toBe('quand une notification slack importante arrive');
+    expect(automationCondition({ kind: 'app_opened', bundleId: 'com.figma.Desktop', name: 'Figma' })).toBe('quand vous ouvrez Figma');
+    expect(automationCondition({ kind: 'power', state: 'wake' })).toBe('au réveil du Mac');
+    expect(automationCondition({ kind: 'file_added', folder: '/Users/me/Factures/', pattern: null })).toBe('quand un fichier arrive dans Factures');
+    expect(automationCondition({ kind: 'file_added', folder: '/Users/me/Factures', pattern: '*.pdf' })).toBe('quand un fichier « *.pdf » arrive dans Factures');
+    expect(automationCondition({ kind: 'calendar_soon', minutesBefore: 10, titleMatch: null })).toBe('10 min avant chaque rendez-vous');
+    expect(automationRow(auto({ schedule: null, on: { kind: 'power', state: 'unlock' } })).when).toBe('au déverrouillage du Mac');
+  });
+
   it('automation_act_buttons_call_command', () => {
     for (const action of ['pause', 'resume', 'delete', 'run_now'] as const) {
       expect(automationActArgs('a1', action)).toEqual(['automation_act', { id: 'a1', action }]);
     }
+  });
+});
+
+describe('noticeIdOf', () => {
+  it('notice_card_mute_targets_its_notice', () => {
+    expect(noticeIdOf(alert('notice:abc123', { type: 'notice' }))).toBe('abc123');
+    expect(noticeIdOf(alert('reminder:r1'))).toBeNull();
+    expect(noticeIdOf(alert('notice:bad id', { type: 'notice' }))).toBeNull();
   });
 });

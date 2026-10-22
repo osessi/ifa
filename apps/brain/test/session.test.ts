@@ -27,7 +27,7 @@ afterEach(() => {
 });
 const fresh = () => (db = openDatabase(join(tmp(), 'ifa.db'), KEY_A));
 
-function setup(o: { db?: Db; settings?: Record<string, unknown> } = {}) {
+function setup(o: { db?: Db; settings?: Record<string, unknown>; locked?: boolean } = {}) {
   const d = o.db ?? fresh();
   for (const [k, v] of Object.entries({ 'user.first_name': 'Awa', 'setup.completed': true, ...o.settings })) setSetting(d, k, v);
   let now = T0;
@@ -42,6 +42,8 @@ function setup(o: { db?: Db; settings?: Record<string, unknown> } = {}) {
     },
     request: vi.fn(async (method: string) => {
       if (method === 'system.quiet') return quiet;
+      if (method === 'grants.sync') return { revoked: 0 };
+      if (method === 'system.presence') return { idleMs: 0, locked: o.locked ?? false };
       throw new Error(`unexpected ${method}`);
     }),
   };
@@ -320,9 +322,23 @@ describe('recap after a crash', () => {
       const b = setup({ db: d });
       const run = vi.spyOn(b.daily, 'startRecap').mockReturnValue({ id: `x${i}`, done: new Promise(() => {}) });
       b.daily.start();
+      // After the core says the Mac is unlocked.
+      await new Promise((r) => setImmediate(r));
       expect(run, `start ${i}`).toHaveBeenCalledTimes(i === 0 ? 1 : 0);
       b.daily.close();
     }
+  });
+
+  it('rerun_at_launch_holds_screen_sources_while_locked', async () => {
+    const d = fresh();
+    startSession(d, T0 - MIN, 'launch');
+    const b = setup({ db: d, locked: true });
+    const run = vi.spyOn(b.daily, 'startRecap').mockReturnValue({ id: 'x', done: new Promise(() => {}) });
+    b.daily.start();
+    await new Promise((r) => setImmediate(r));
+    // The Mac is locked right at launch: the screen sources wait (`busy`, retried later).
+    expect(run).toHaveBeenCalledWith('session', { speak: false, screenHeld: true });
+    b.daily.close();
   });
 
   it('no_recap_on_restart_when_disabled_or_session_from_yesterday', async () => {

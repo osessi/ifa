@@ -7,6 +7,7 @@ const PROMPTING: &[&str] = &[
     "requestAccessToEntityType",
     "CGRequestScreenCaptureAccess",
     "kAXTrustedCheckOptionPrompt",
+    "probe_folder_access",
 ];
 
 fn rust_files(dir: &Path, out: &mut Vec<PathBuf>) {
@@ -36,5 +37,38 @@ fn no_prompt_guard() {
                 file.display()
             );
         }
+    }
+}
+
+/// The folder probe (it may show the Files & Folders prompt) runs only from the core's
+/// `folder_pick` command, right after the owner's pick; the watcher never lists a folder.
+#[test]
+fn folder_probe_only_from_folder_pick() {
+    let root = Path::new(env!("CARGO_MANIFEST_DIR"));
+    let desktop = root.join("../../apps/desktop/src-tauri/src");
+    let mut files = Vec::new();
+    rust_files(&desktop, &mut files);
+    let mut uses = 0;
+    for file in &files {
+        let text = std::fs::read_to_string(file).unwrap();
+        for (i, _) in text.match_indices("probe_folder_access") {
+            let fn_start = text[..i].rfind("fn ").expect("inside a function");
+            let name: String = text[fn_start + 3..]
+                .chars()
+                .take_while(|c| c.is_alphanumeric() || *c == '_')
+                .collect();
+            assert_eq!(
+                name,
+                "folder_pick",
+                "probe_folder_access in {}",
+                file.display()
+            );
+            uses += 1;
+        }
+    }
+    assert_eq!(uses, 1, "one call, from folder_pick");
+    for file in ["src/folders.rs", "src/macos/folders.rs"] {
+        let text = std::fs::read_to_string(root.join(file)).unwrap();
+        assert!(!text.contains("read_dir"), "{file} lists a folder");
     }
 }
