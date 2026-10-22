@@ -9,7 +9,7 @@ import { checkPins } from './install.js';
 import type { ModuleManifest } from './manifest.js';
 import { McpAuthError, McpConnection, type CloseReason, type HttpAuth, type HttpDeps, type RemoteTool, type StdioDeps } from './mcp.js';
 import type { EgressProxy, HostRule } from './proxy.js';
-import { isPersistenceWrite, moduleEnv, seatbeltProfile } from './sandbox.js';
+import { moduleEnv, seatbeltProfile, writeGrantRefused } from './sandbox.js';
 
 /** Port through which the supervisor reads a module's secrets (Task 13 consumes it). */
 export interface ModuleSecrets {
@@ -164,6 +164,11 @@ const HOME_DENIED = [
   '.docker',
   '.kube',
   '.npmrc',
+  '.config/gcloud',
+  '.azure',
+  '.git-credentials',
+  '.zsh_history',
+  '.bash_history',
   '.ssh',
   '.gnupg',
   'Library/Safari',
@@ -176,6 +181,10 @@ const HOME_DENIED = [
   'Library/Application Support/Microsoft Edge',
   'Library/Application Support/Arc',
   'Library/Application Support/Chromium',
+  'Library/Application Support/Google/Chrome Beta',
+  'Library/Application Support/Google/Chrome Canary',
+  'Library/Application Support/Vivaldi',
+  'Library/Application Support/com.operasoftware.Opera',
 ];
 /** TCC-guarded data (and other apps' data): denied unless granted exactly. */
 const HOME_TCC = [
@@ -184,12 +193,15 @@ const HOME_TCC = [
   'Downloads',
   'Pictures',
   'Library/Mobile Documents',
+  'Library/CloudStorage',
   'Library/Containers',
   'Library/Group Containers',
   'Library/Calendars',
   'Library/Reminders',
   'Library/Application Support/AddressBook',
 ];
+/** Per-user temp folders (`$TMPDIR` lives under them). */
+const TEMP_ROOTS = ['/private/var/folders', '/var/folders', '/private/tmp', '/tmp'];
 /** Never a runtime's read grant: too wide, they hold other apps' data. */
 const RUNTIME_REFUSED = ['Library', 'Library/Application Support', '.config', '.local', '.local/share'];
 
@@ -208,6 +220,9 @@ export function runtimeRead(command: string, home: string): string {
     runtime === home ||
     home.startsWith(runtime + '/') ||
     (underHome && (rel.split('/').length <= 1 || RUNTIME_REFUSED.includes(rel))) ||
+    // Any ~/Library/<X> (caches, preferences, cookies…) and the temp folders (other apps' files).
+    (underHome && rel.split('/')[0]!.toLowerCase() === 'library' && rel.split('/').length <= 2) ||
+    TEMP_ROOTS.some((t) => runtime === t || runtime.startsWith(t + '/')) ||
     protectedDirs.some((d) => d === runtime || d.startsWith(runtime + '/'))
   ) {
     throw new ToolError('runtime_refused', 'Le programme de ce module est mal placé pour être isolé.');
@@ -432,8 +447,9 @@ export class ModuleSupervisor {
         throw new ToolError('module_unavailable', 'Le code de ce module a été déplacé ou remplacé.');
       }
     }
-    const persistent = launch.writePaths.find((w) => isPersistenceWrite(w, home));
-    if (persistent) throw new Error('sandbox: write grant to a place that runs code later');
+    if (launch.writePaths.some((w) => writeGrantRefused(w, home))) {
+      throw new ToolError('write_refused', 'Un dossier modifié par ce module est hors de votre dossier personnel, caché, ou dans Bibliothèque ou Applications.');
+    }
     const grants = new Set([...launch.readPaths, ...launch.writePaths]);
     const siblings = fs
       .readdirSync(root, { withFileTypes: true })

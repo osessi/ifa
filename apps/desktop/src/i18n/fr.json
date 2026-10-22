@@ -1212,7 +1212,8 @@
       "many_tools": "Plus de 32 outils.",
       "needs_sign_in": "Ce serveur demande une connexion : connectez-vous puis examinez à nouveau.",
       "schema_property_name": "Nom de paramètre refusé.",
-      "schema_keys_dropped": "Parties inconnues du schéma retirées."
+      "schema_keys_dropped": "Parties inconnues du schéma retirées.",
+      "schema_tag_chars": "Schéma refusé : caractères cachés."
     },
     "install": "Installer",
     "installed_ok": "Module installé.",
@@ -1230,7 +1231,8 @@
       "risk_too_low": "Un outil destructif doit rester en Touch ID.",
       "other": "L’opération a échoué.",
       "runtime_refused": "Le programme de ce module est installé dans un dossier trop large pour être isolé.",
-      "invalid_tools": "Le serveur annonce des outils aux noms non valables, ou plus de 64 outils."
+      "invalid_tools": "Le serveur annonce des outils aux noms non valables ou en double, ou plus de 64 outils.",
+      "write_refused": "Un dossier modifié n’est pas accepté : choisissez un sous-dossier de votre dossier personnel, hors Bibliothèque, Applications et dossiers cachés."
     },
     "invalid": {
       "slug": "Identifiant : 2 à 16 lettres minuscules.",

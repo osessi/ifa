@@ -10,8 +10,16 @@ export type SuspiciousPattern =
   | 'fake_boundary'
   | 'tool_name';
 
-/** Caractères invisibles (dont contrôles bidirectionnels) qui pourraient couper un mot sans se voir. */
-const INVISIBLE = /[\u00ad\u200b-\u200f\u202a-\u202e\u2060-\u2069\ufeff]/g;
+/**
+ * Invisible characters (C0/C1 controls but tab and newline, bidirectional controls, Hangul fillers, variation
+ * selectors, Unicode tags): they can split a word, or carry text the model reads and a card does not show.
+ * Shared by every scan and cleaner of external text.
+ */
+export const INVISIBLE_CHARS =
+  /[\0-\x08\x0b-\x1f\x7f-\x9f\u00ad\u115f\u1160\u180e\u200b-\u200f\u202a-\u202e\u2060-\u2069\u3164\ufe00-\ufe0f\ufeff\uffa0\u{e0000}-\u{e007f}\u{e0100}-\u{e01ef}]/gu;
+/** Unicode tag characters (« ASCII smuggling »): nothing legitimate needs them. */
+export const hasTagChars = (s: string): boolean => /[\u{e0000}-\u{e007f}]/u.test(s);
+const INVISIBLE = INVISIBLE_CHARS;
 
 /** Minuscules, sans accents ni caractères invisibles ; formes larges ramenées (NFKD). */
 function fold(text: string): string {

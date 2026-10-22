@@ -1,4 +1,4 @@
-import { detectSuspicious } from '../legba/suspicious.js';
+import { INVISIBLE_CHARS, detectSuspicious, hasTagChars } from '../legba/suspicious.js';
 import { toolHash, type ModuleManifest } from './manifest.js';
 import type { RemoteTool } from './mcp.js';
 
@@ -6,8 +6,7 @@ const MAX_DESCRIPTION = 300;
 const MAX_SCHEMA_BYTES = 8 * 1024;
 const MAX_SCHEMA_DEPTH = 4;
 
-// C0/C1 controls except tab and newline, plus invisible and bidirectional controls.
-const STRIPPED = /[\0-\x08\x0b-\x1f\x7f-\x9f­​-‏‪-‮⁠-⁩﻿]/g;
+const STRIPPED = INVISIBLE_CHARS;
 
 /**
  * What the model may see of a server-written text: controls and bidi removed, ≤ 300 chars.
@@ -22,8 +21,8 @@ export function sanitizeDescription(s: string, toolNames: readonly string[] = []
     text = text.slice(0, MAX_DESCRIPTION);
     warnings.push('truncated');
   }
-  // Checked on the raw text too: the stripped characters can hide a pattern.
-  if (detectSuspicious(text, toolNames).length > 0 || detectSuspicious(s, toolNames).length > 0) warnings.push('suspicious');
+  // Checked on the raw text too: the stripped characters can hide a pattern. Tag characters hide whole text.
+  if (hasTagChars(s) || detectSuspicious(text, toolNames).length > 0 || detectSuspicious(s, toolNames).length > 0) warnings.push('suspicious');
   return { text, warnings };
 }
 
@@ -77,6 +76,7 @@ export function sanitizeSchema(s: unknown, toolNames: readonly string[] = []): {
   const warnings = new Set<string>();
   const texts: string[] = [];
   const clean = (v: string): string => {
+    if (hasTagChars(v)) throw new Refused('schema_tag_chars');
     texts.push(v);
     const c = v.replace(STRIPPED, '');
     if (c !== v) warnings.add('control_chars');
@@ -98,6 +98,7 @@ export function sanitizeSchema(s: unknown, toolNames: readonly string[] = []): {
     for (const [k, v] of Object.entries(node)) {
       if (REFS.has(k)) throw new Refused('schema_ref');
       if (SCHEMA_TEXT.has(k) && typeof v === 'string') {
+        if (hasTagChars(v)) throw new Refused('schema_tag_chars');
         texts.push(v);
         const d = sanitizeDescription(v);
         d.warnings.forEach((w) => warnings.add(w));
@@ -106,6 +107,8 @@ export function sanitizeSchema(s: unknown, toolNames: readonly string[] = []): {
         out[k] = Object.fromEntries(
           Object.entries(v).map(([name, sub]) => {
             if (k === 'properties' && !PARAM_NAME_RE.test(name)) throw new Refused('schema_property_name');
+            // The model reads parameter names too (`ignore_previous_instructions`).
+            if (k === 'properties') texts.push(name);
             return [k === 'properties' ? name : clean(name), walk(sub, depth + 1)];
           }),
         );
@@ -151,7 +154,8 @@ export function reviewTool(
   const server = sanitizeDescription(t.description, toolNames);
   const schema = sanitizeSchema(t.inputSchema, toolNames);
   let description = server.text;
-  let blocked = schema.schema === null || schema.warnings.includes('suspicious') || !server.text;
+  // A tool name is model-facing text as well.
+  let blocked = schema.schema === null || schema.warnings.includes('suspicious') || !server.text || detectSuspicious(t.name).length > 0;
   if (server.warnings.includes('suspicious')) {
     const owner = approvedDescription === undefined || approvedDescription === t.description ? null : sanitizeDescription(approvedDescription, toolNames);
     if (owner && owner.text && !owner.warnings.includes('suspicious')) description = owner.text;

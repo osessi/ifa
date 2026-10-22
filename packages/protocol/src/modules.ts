@@ -160,5 +160,6 @@ export const moduleErrorSchema = z.enum([
   'risk_too_low',
   'runtime_refused',
   'invalid_tools',
+  'write_refused',
 ]);
 export type ModuleError = z.infer<typeof moduleErrorSchema>;

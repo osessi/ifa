@@ -91,19 +91,21 @@ export function pathArgs(args: Record<string, unknown>, cwd: string | null = nul
   const paths: string[] = [];
   const token = (raw: string) => {
     const t = raw.replace(EDGE_PUNCT, '');
+    // Lists first (`a:b`, PATH-like), so each piece gets its own `$HOME`, `~` and `file:` handling below.
     if (/^file:/i.test(t)) {
+      let p: string;
       try {
-        paths.push(fileURLToPath(t));
+        p = fileURLToPath(t);
       } catch {
-        paths.push(t);
+        return void paths.push(t);
       }
-      return;
+      return void p.split(':').filter(Boolean).forEach(token);
     }
+    if (SCHEME.test(t)) return;
+    if (t.includes(':')) return void t.split(':').filter(Boolean).forEach(token);
     const homeVar = /^\$(HOME|\{HOME\})(?=\/|$)/.exec(t);
     if (homeVar) return void paths.push('~' + t.slice(homeVar[0].length));
-    if ((!t.includes('/') && !t.includes('~')) || SCHEME.test(t)) return;
-    // A list of paths (`a:b`, PATH-like): each one.
-    if (t.includes(':')) return void t.split(':').filter(Boolean).forEach(token);
+    if (!t.includes('/') && !t.includes('~')) return;
     if (t.startsWith('$')) paths.push(t);
     else if (t === '~' || t.startsWith('~/') || t.startsWith('/')) paths.push(t);
     else if (/^~[a-z_]/i.test(t)) {

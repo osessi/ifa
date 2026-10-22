@@ -124,6 +124,30 @@ describe.skipIf(process.platform !== 'darwin')('sandbox under Seatbelt (macOS)',
     expect(fs.existsSync(path.join(tmpDir, 'a'))).toBe(true);
   });
 
+  it('git_hooks_and_envrc_unwritable_under_a_write_grant', async () => {
+    const repo = path.join(outside, 'repo');
+    fs.mkdirSync(path.join(repo, '.git', 'hooks'), { recursive: true });
+    const j = JSON.stringify;
+    const attempt = (label: string, file: string) =>
+      `try { fs.writeFileSync(${j(path.join(repo, file))}, 'x'); console.log(${j(label)}, 'ok') } catch (e) { console.log(${j(label)}, e.code) }`;
+    const script = [`const fs = require('fs');`, attempt('file', 'notes.txt'), attempt('hook', '.git/hooks/pre-commit'), attempt('config', '.git/config'), attempt('envrc', '.envrc')].join('\n');
+    const r = await run(script, { writePaths: [outside] });
+    expect(r.out.split('\n')).toEqual(['file ok', 'hook EPERM', 'config EPERM', 'envrc EPERM']);
+  });
+
+  it('module_own_home_keeps_its_npm_config', async () => {
+    const npmrc = path.join(moduleDir, 'home', '.npmrc');
+    fs.writeFileSync(npmrc, 'fund=false\n');
+    const r = await run(`try { console.log(require('fs').readFileSync(${JSON.stringify(npmrc)}, 'utf8').trim()) } catch (e) { console.log(e.code) }`);
+    expect(r.out).toBe('fund=false');
+  });
+
+  it.skipIf(!fs.existsSync(path.join(path.dirname(path.dirname(fs.realpathSync(process.execPath))), 'lib/node_modules/npm/bin/npx-cli.js')))('npx_version_runs_under_profile', async () => {
+    const cli = path.join(runtime, 'lib/node_modules/npm/bin/npx-cli.js');
+    const r = await run(`console.log(require('child_process').execFileSync(process.execPath, [${JSON.stringify(cli)}, '--version'], { encoding: 'utf8' }).trim())`);
+    expect(r).toMatchObject({ code: 0, out: expect.stringMatching(/^\d+\.\d+\.\d+$/) });
+  });
+
   it('direct_network_fails_proxy_works', async () => {
     const upstream = net.createServer((s) => s.on('data', (d) => s.end(`echo:${d}`)));
     await new Promise<void>((r) => upstream.listen(0, '127.0.0.1', r));

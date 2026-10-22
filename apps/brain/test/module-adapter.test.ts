@@ -254,6 +254,13 @@ describe('module tools', () => {
       '/a',
       '/b',
     ]);
+    // Split before expanding: the second path of a `$HOME` or `file:` list is checked too.
+    expect(pathArgs({ a: '$HOME/a:$HOME/.ssh', b: 'file:///tmp/a:/Users/x/.ssh/id', c: 'https://h/x:y' }, '/m', home)).toEqual([
+      '~/a',
+      '~/.ssh',
+      '/tmp/a',
+      '/Users/x/.ssh/id',
+    ]);
         // URLs are not paths; without a working directory relative tokens are skipped.
     expect(pathArgs({ u: 'https://example.com/a/b', d: '10/22', e: 'file:///tmp/f' }, null, home)).toEqual(['/tmp/f']);
     // An unresolvable value is refused by Legba.

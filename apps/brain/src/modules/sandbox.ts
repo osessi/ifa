@@ -1,4 +1,5 @@
 import { spawn, type ChildProcessWithoutNullStreams } from 'node:child_process';
+import fs from 'node:fs';
 import path from 'node:path';
 import { ToolError } from '../tools/types.js';
 
@@ -37,59 +38,42 @@ const NEVER_GRANTED = [
   '/Library/Application Support/Microsoft Edge',
   '/Library/Application Support/Arc',
   '/Library/Application Support/Chromium',
-  // Credentials of command-line tools.
-  '/.aws',
-  '/.config/gh',
-  '/.netrc',
-  '/.docker',
-  '/.kube',
-  '/.npmrc',
-];
-
-/** Home-relative places where a written file runs later (login, a new shell, a scheduler): never a write grant. */
-const PERSISTENCE_HOME = [
-  'Library/LaunchAgents',
-  'Library/LaunchDaemons',
-  'Library/StartupItems',
-  'Library/LoginItems',
-  '.zshrc',
-  '.zshenv',
-  '.zprofile',
-  '.zlogin',
-  '.zlogout',
-  '.bashrc',
-  '.bash_profile',
-  '.bash_login',
-  '.profile',
-  '.config/fish',
-  '.local/bin',
-  'bin',
-];
-/** Absolute ones: system autostart, PATH folders, cron and periodic jobs. */
-const PERSISTENCE_ABS = [
-  '/Library/LaunchAgents',
-  '/Library/LaunchDaemons',
-  '/Library/StartupItems',
-  '/usr/local/bin',
-  '/usr/local/sbin',
-  '/opt/homebrew/bin',
-  '/opt/homebrew/sbin',
-  '/private/etc',
-  '/etc',
-  '/private/var/at',
-  '/usr/lib/cron',
+  '/Library/Application Support/Google/Chrome Beta',
+  '/Library/Application Support/Google/Chrome Canary',
+  '/Library/Application Support/Vivaldi',
+  '/Library/Application Support/com.operasoftware.Opera',
+  // Command-line credentials are denied in the owner's home only (supervisor `HOME_DENIED`): a module's own
+  // HOME keeps its `.npmrc` or `.aws`.
 ];
 
 /**
- * A write grant that equals, sits inside or contains a place where a written file runs later (LaunchAgents, shell
- * startup files, PATH folders, cron, background task records): a sandbox escape at the next login or shell.
+ * The realpath of `p`'s nearest existing ancestor plus the rest, lower-cased (APFS is case-insensitive, and a
+ * missing path keeps the case typed: `~/.ZSHENV` is `~/.zshenv` once created).
  */
-export function isPersistenceWrite(grant: string, home: string): boolean {
-  const places = [...PERSISTENCE_HOME.map((p) => path.posix.join(home, p)), ...PERSISTENCE_ABS];
-  if (places.some((p) => inside(grant, p) || inside(p, grant))) return true;
-  const btm = path.posix.join(home, 'Library/Application Support');
-  // com.apple.backgroundtaskmanagementagent and its siblings hold the login and background items.
-  return inside(grant, btm) && path.posix.relative(btm, grant).split('/')[0]!.startsWith('com.apple.backgroundtaskmanagement');
+function resolvedLower(p: string): string {
+  let head = path.resolve(p);
+  const rest: string[] = [];
+  for (;;) {
+    try {
+      return path.join(fs.realpathSync.native(head), ...rest).toLowerCase();
+    } catch {
+      if (head === '/') return path.resolve(p).toLowerCase();
+      rest.unshift(path.basename(head));
+      head = path.dirname(head);
+    }
+  }
+}
+
+/**
+ * A write grant Ifa refuses: anywhere but strictly inside the home folder two levels deep or more, or under a dot
+ * entry, `Library` or `Applications` of the home folder. Everything else may hold a place where a written file runs
+ * later (shell startup files, PATH and version-manager folders, LaunchAgents, Homebrew's Cellar, app bundles).
+ */
+export function writeGrantRefused(grant: string, home: string): boolean {
+  const rel = path.relative(resolvedLower(home), resolvedLower(grant));
+  if (rel === '' || rel.startsWith('..') || path.isAbsolute(rel)) return true;
+  const parts = rel.split('/');
+  return parts.length < 2 || parts[0]!.startsWith('.') || parts[0] === 'library' || parts[0] === 'applications';
 }
 /** Symlinks the runtimes resolve at startup (`/etc/localtime`, temp paths). */
 const SYMLINK_STATS = ['/etc', '/var', '/tmp'];
@@ -181,6 +165,8 @@ export function seatbeltProfile(p: ProfileInput): string {
   for (const g of reGrantedWrites) lines.push(`(allow file-write* ${subpath(g)})`);
   // Keys, browser profiles, mail and messages stay denied even under a broader owner grant (e.g. ~/Library/Application Support).
   for (const n of NEVER_GRANTED) lines.push(`(deny file-read* file-write* ${neverRegex(n)})`);
+  // Files that run code on the owner's next git command or shell `cd`, in any repository under a write grant.
+  lines.push('(deny file-write* (regex #"/\\.git/(hooks|config)(/|$)") (regex #"/\\.(envrc|husky)(/|$)"))');
   // Last: the module cannot rewrite, move or replace its own code.
   for (const r of (p.readOnly ?? []).map(checkPath)) lines.push(`(deny file-write* ${subpath(r)})`);
   return lines.join('\n') + '\n';

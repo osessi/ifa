@@ -1,4 +1,4 @@
-import { createHash } from 'node:crypto';
+import { createHash, randomBytes } from 'node:crypto';
 import fs from 'node:fs';
 import path from 'node:path';
 import {
@@ -265,7 +265,7 @@ export class ModuleService {
   async remove(id: string): Promise<void> {
     if (!getModule(this.deps.db, id)) fail('not_found');
     await this.deps.supervisor.reset(id);
-    fs.rmSync(this.moduleDir(id), { recursive: true, force: true });
+    this.removeDir(id);
     deleteModule(this.deps.db, id);
     this.forgetSettings(id);
     this.deps.reloadTools();
@@ -439,7 +439,22 @@ export class ModuleService {
 
   /** A draft that was not installed leaves no folder behind. */
   private cleanUp(slug: string): void {
-    if (!getModule(this.deps.db, slug)) fs.rmSync(this.moduleDir(slug), { recursive: true, force: true });
+    if (!getModule(this.deps.db, slug)) this.removeDir(slug);
+  }
+
+  /**
+   * Moved aside inside the modules root first: the module's write rule no longer matches the moved tree, so a
+   * child that outlived the stop cannot swap a folder for a link during the recursive delete.
+   */
+  private removeDir(slug: string): void {
+    const aside = path.join(this.deps.modulesDir, `.removing-${slug}-${randomBytes(6).toString('hex')}`);
+    try {
+      fs.renameSync(this.moduleDir(slug), aside);
+    } catch (e) {
+      if ((e as NodeJS.ErrnoException).code === 'ENOENT') return;
+      throw e;
+    }
+    fs.rmSync(aside, { recursive: true, force: true });
   }
 
   private moduleDir(slug: string): string {
@@ -464,12 +479,15 @@ function probeError(e: unknown, draft: ModuleDraft): never {
   // The sandbox refuses a grant that contains or overlaps a protected folder.
   if (e instanceof Error && e.message.startsWith('sandbox:')) return fail('grant_refused');
   if (e instanceof ToolError && e.code === 'runtime_refused') return fail('runtime_refused');
+  if (e instanceof ToolError && e.code === 'write_refused') return fail('write_refused');
   return fail('start_failed');
 }
 
 /** At most 64 tools, each with a plain name (no invisible or bidirectional character reaches a card). */
 function checkListed(tools: RemoteTool[]): RemoteTool[] {
   if (tools.length > MAX_MODULE_TOOLS || !tools.every((t) => TOOL_NAME_RE.test(t.name))) fail('invalid_tools');
+  // A duplicate name could be pinned twice and never match its pins.
+  if (new Set(tools.map((t) => t.name)).size !== tools.length) fail('invalid_tools');
   return tools;
 }
 

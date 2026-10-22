@@ -8,7 +8,7 @@ import { clearKnownSecrets } from '../src/log/redact.js';
 import { toolHash, type ModuleManifest } from '../src/modules/manifest.js';
 import { McpConnection, type RemoteTool, type StdioDeps } from '../src/modules/mcp.js';
 import { MODULE_IDLE_STOP_MS, ModuleSupervisor, runtimeRead, type SupervisedModule } from '../src/modules/supervisor.js';
-import { isPersistenceWrite } from '../src/modules/sandbox.js';
+import { writeGrantRefused } from '../src/modules/sandbox.js';
 
 const FAKE = path.resolve(path.dirname(fileURLToPath(import.meta.url)), '../../../bench/modules/fake-server.mjs');
 const plainSpawn: StdioDeps['spawn'] = (cmd, args, o) => spawn(cmd, args, { env: o.env, cwd: o.cwd });
@@ -181,6 +181,11 @@ describe('module supervisor', () => {
     }
     // A runtime holding a protected folder: refused.
     expect(() => runtimeRead('/Users/ada/Library/Containers/bin/server', home)).toThrow();
+    // Any ~/Library/<X> (caches, cookies…) and the temp folders: refused.
+    for (const cmd of ['/Users/ada/Library/Caches/bin/server', '/Users/ada/Library/HTTPStorages/bin/x', '/private/var/folders/ab/cd/T/bin/node', '/tmp/x/bin/node']) {
+      expect(() => runtimeRead(cmd, home), cmd).toThrow(expect.objectContaining({ code: 'runtime_refused' }));
+    }
+    expect(runtimeRead('/Users/ada/Library/Python/3.12/bin/python3', home)).toBe('/Users/ada/Library/Python/3.12');
     expect(runtimeRead('/Users/ada/.nvm/versions/node/v22.1.0/bin/node', home)).toBe('/Users/ada/.nvm/versions/node/v22.1.0');
     expect(runtimeRead('/usr/local/Cellar/node/22.1.0/bin/node', home)).toBe('/usr/local/Cellar/node/22.1.0');
   });
@@ -190,23 +195,62 @@ describe('module supervisor', () => {
     await call(t.sup, 'fake', 'echo', { text: 'x' });
     const profile = t.profiles.at(-1)!;
     const home = fs.realpathSync(os.homedir());
-    for (const p of ['Library/Mobile Documents', 'Library/Containers', 'Library/Group Containers', 'Library/Calendars', 'Library/Application Support/AddressBook', '.aws', '.config/gh', '.netrc', '.docker', '.kube', '.npmrc']) {
+    for (const p of ['Library/Mobile Documents', 'Library/CloudStorage', 'Library/Containers', 'Library/Group Containers', 'Library/Calendars', 'Library/Application Support/AddressBook', '.aws', '.config/gh', '.netrc', '.docker', '.kube', '.npmrc', '.config/gcloud', '.azure', '.git-credentials', '.zsh_history', '.bash_history', 'Library/Application Support/Google/Chrome Beta', 'Library/Application Support/Vivaldi']) {
       expect(profile, p).toContain(`(deny file-read* (subpath "${path.join(home, p)}"))`);
     }
-    // At any depth, under any grant.
-    for (const n of ['/.aws', '/.netrc', '/.npmrc']) expect(profile).toContain(`(regex #"${n.replace(/\./g, '\\.')}(/|$)")`);
+    // Browser profiles at any depth, under any grant; command-line credentials only in the owner's home.
+    for (const n of ['/Library/Application Support/Google/Chrome Canary', '/Library/Application Support/com.operasoftware.Opera']) expect(profile).toContain(`(regex #"${n.replace(/\./g, '\\.')}(/|$)")`);
+    expect(profile).not.toContain('(regex #"/\\.npmrc(/|$)")');
   });
 
-  it('write_grant_to_launch_agents_refused', async () => {
+  it('write_grant_allowlist', async () => {
     const home = '/Users/ada';
-    for (const g of ['/Users/ada/Library/LaunchAgents', '/Users/ada/Library/LaunchAgents/x', '/Users/ada/.zshrc', '/Users/ada/.config/fish/conf.d', '/usr/local/bin', '/opt/homebrew/bin', '/Users/ada/.local/bin', '/Users/ada/bin', '/Users/ada/Library/Application Support/com.apple.backgroundtaskmanagementagent', '/Library/LaunchDaemons', '/Users/ada/Library', '/usr/local']) {
-      expect(isPersistenceWrite(g, home), g).toBe(true);
-    }
-    for (const g of ['/Users/ada/Projets/notes', '/Users/ada/Library/Application Support/Notes', '/usr/local/share/x']) expect(isPersistenceWrite(g, home), g).toBe(false);
-    // The supervisor refuses to start a module with such a grant.
+    const refused = [
+      // Outside home: Homebrew's Cellar and libraries, app bundles, system folders.
+      '/opt/homebrew/Cellar/git/2.45/bin',
+      '/usr/local/lib',
+      '/usr/local/opt/x',
+      '/Applications/Ifa.app/Contents',
+      '/Library/LaunchDaemons',
+      '/tmp/x',
+      // Home itself, right under it, dot entries, Library, Applications.
+      '/Users/ada',
+      '/Users/ada/Projets',
+      '/Users/ada/bin',
+      '/Users/ada/.cargo/bin',
+      '/Users/ada/.config/zsh',
+      '/Users/ada/.oh-my-zsh/custom',
+      '/Users/ada/Library/Services',
+      '/Users/ada/Library/LaunchAgents/x',
+      '/Users/ada/Library/Application Support/Notes',
+      '/Users/ada/Applications/Tools',
+      // Case variants of paths that do not exist yet (APFS is case-insensitive).
+      '/Users/ada/.ZSHENV',
+      '/Users/ada/LIBRARY/LaunchAgents',
+      '/Users/ada/APPLICATIONS/x',
+      '/USERS/ADA/.Zlogin',
+    ];
+    for (const g of refused) expect(writeGrantRefused(g, home), g).toBe(true);
+    for (const g of ['/Users/ada/Projets/notes', '/Users/ada/Documents/Factures', '/USERS/ada/Projets/x/y']) expect(writeGrantRefused(g, home), g).toBe(false);
+    // The supervisor refuses to start a module with such a grant, with its own reason.
     const t = setup();
-    t.mods.get('fake')!.launch = { ...(t.mods.get('fake')!.launch as object), writePaths: ['/usr/local/bin'] } as never;
-    await expect(t.sup.connection('fake')).rejects.toThrow(/sandbox: write grant/);
+    t.mods.get('fake')!.launch = { ...(t.mods.get('fake')!.launch as object), writePaths: ['/opt/homebrew/Cellar'] } as never;
+    await expect(t.sup.connection('fake')).rejects.toMatchObject({ code: 'write_refused' });
+  });
+
+  it('write_grant_under_a_symlinked_parent_resolved', () => {
+    // A missing path under a link is judged where the link points (as Seatbelt does).
+    const root = fs.realpathSync(fs.mkdtempSync(path.join(os.tmpdir(), 'ifa-wg-')));
+    try {
+      const home = path.join(root, 'home');
+      fs.mkdirSync(path.join(home, 'Projets'), { recursive: true });
+      fs.mkdirSync(path.join(home, 'Library'));
+      fs.symlinkSync(path.join(home, 'Library'), path.join(home, 'Projets', 'lib'));
+      expect(writeGrantRefused(path.join(home, 'Projets', 'lib', 'LaunchAgents'), home)).toBe(true);
+      expect(writeGrantRefused(path.join(home, 'Projets', 'notes'), home)).toBe(false);
+    } finally {
+      fs.rmSync(root, { recursive: true, force: true });
+    }
   });
 
   it('connection_reachable_only_after_its_pins', async () => {
