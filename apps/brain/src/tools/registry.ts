@@ -12,6 +12,7 @@ import { recapMuteTool, recapNowTool } from './recap.js';
 import { reminderChangeTool, reminderCreateTool, reminderDoneTool, reminderListTool } from './reminders.js';
 import { taskAddTool, taskDoneTool, taskListTool, taskRemoveTool } from './tasks.js';
 import { memoryTools } from './memory.js';
+import { memoryGraphTool } from './memoryGraph.js';
 import { screenTimeTool } from './screenTime.js';
 import { timeNowTool } from './time.js';
 import { ToolError, type SettingsReader, type ToolDeps, type ToolSpec } from './types.js';
@@ -60,6 +61,7 @@ export const TOOL_NAMES: readonly string[] = [
   'files_trash',
   'media_control',
   'memory_forget',
+  'memory_open_graph',
   'memory_remember',
   'memory_search',
   'music_play',
@@ -116,7 +118,7 @@ export function createRegistry(deps: ToolDeps, screen?: ScreenToolDeps): ToolReg
     taskListTool(deps),
     taskDoneTool(deps),
     taskRemoveTool(deps),
-    ...(deps.memory ? [...memoryTools(deps, deps.memory), screenTimeTool(deps, deps.memory)] : []),
+    ...(deps.memory ? [...memoryTools(deps, deps.memory), memoryGraphTool(deps, deps.memory), screenTimeTool(deps, deps.memory)] : []),
   ].sort((a, b) => (a.name < b.name ? -1 : a.name > b.name ? 1 : 0));
   const byName = new Map<string, AnyToolSpec>();
   for (const tool of tools) {

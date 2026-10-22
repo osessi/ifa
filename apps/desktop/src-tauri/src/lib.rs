@@ -13,6 +13,7 @@ pub mod denied_apps;
 pub mod denied_sites;
 pub mod endpoints;
 pub mod grants;
+pub mod graph_cmd;
 pub mod memory_cmd;
 pub mod owner_sources;
 pub mod protected;
@@ -757,7 +758,13 @@ pub fn run() {
             let vault: Arc<dyn Vault> = Arc::new(KeyringVault::with_service(KEYCHAIN_SERVICE));
             let biometric: Arc<dyn ifa_platform::BiometricUnlock> =
                 Arc::from(ifa_platform::default_biometric());
-            app.manage(Arc::new(memory_cmd::MemoryLock::new(biometric.clone())));
+            let memory_lock = Arc::new(memory_cmd::MemoryLock::new(biometric.clone()));
+            {
+                let handle = handle.clone();
+                memory_lock.on_locked(Box::new(move || memory_cmd::notify_locked(&handle)));
+            }
+            app.manage(memory_lock);
+            app.manage(graph_cmd::PendingFocus::default());
             // Liste des applications interdites chargée avant tout appel du cerveau.
             let core = Arc::new(
                 core_api::CoreApi::with_platform(
@@ -841,6 +848,7 @@ pub fn run() {
                     protected::zeroize_json(&mut ev);
                 }));
             }
+            core.set_memory_ui(Arc::new(graph_cmd::AppMemoryUi(handle.clone())));
             let config = SupervisorConfig {
                 init: Some(db_init(db_path, models_dir, hardware)),
                 inbound: Some(core.clone()),
@@ -1044,19 +1052,29 @@ pub fn run() {
             memory_cmd::memory_stats,
             memory_cmd::memory_screen_time,
             memory_cmd::memory_export,
-            memory_cmd::memory_lock_set
+            memory_cmd::memory_lock_set,
+            graph_cmd::graph_open,
+            graph_cmd::graph_keepout,
+            graph_cmd::graph_focus_take,
+            graph_cmd::graph_cpu_arch,
+            graph_cmd::memory_keepalive
         ])
         // Fermer la fenêtre d'enrôlement l'annule (la voix repart avec l'ancienne empreinte).
         .on_window_event(|window, event| {
-            // Closing the memory window relocks the memory.
-            if window.label() == memory_cmd::MEMORY_LABEL && matches!(event, WindowEvent::Destroyed)
-            {
-                if let Some(lock) = window
-                    .app_handle()
-                    .try_state::<Arc<memory_cmd::MemoryLock>>()
-                {
-                    lock.clear();
+            // Closing the last memory window (list or graph) relocks the memory.
+            if matches!(event, WindowEvent::Destroyed) {
+                let app = window.app_handle();
+                if let Some(lock) = app.try_state::<Arc<memory_cmd::MemoryLock>>() {
+                    memory_cmd::window_closed(&lock, window.label(), |l| {
+                        app.get_webview_window(l).is_some()
+                    });
                 }
+            }
+            // The graph's HUD follows the keep-out area when its window moves or resizes.
+            if window.label() == graph_cmd::GRAPH_LABEL
+                && matches!(event, WindowEvent::Moved(_) | WindowEvent::Resized(_))
+            {
+                graph_cmd::emit_keepout(window.app_handle());
             }
             if window.label() == voice::ENROLL_WINDOW && matches!(event, WindowEvent::Destroyed) {
                 if let Some(hub) = window.app_handle().try_state::<VoiceHub>() {
@@ -1336,6 +1354,7 @@ mod tests {
                         "panel_toggle",
                         "daily_badge",
                         "memory_open",
+                        "graph_open",
                     ],
                 ),
             ),
@@ -1468,6 +1487,31 @@ mod tests {
                         "memory_stats",
                         "memory_screen_time",
                         "memory_export",
+                        "graph_open",
+                        "memory_keepalive",
+                    ],
+                ),
+            ),
+            (
+                "graph",
+                with(
+                    &[listen[0], listen[1], "core:window:allow-close", drag],
+                    &[
+                        "memory_search",
+                        "memory_list",
+                        "memory_get",
+                        "memory_update",
+                        "memory_forget",
+                        "memory_pin",
+                        "memory_merges",
+                        "memory_merge",
+                        "memory_graph",
+                        "memory_stats",
+                        "memory_keepalive",
+                        "graph_keepout",
+                        "graph_focus_take",
+                        "graph_cpu_arch",
+                        "graph_open",
                     ],
                 ),
             ),
