@@ -165,6 +165,9 @@ export function Models({
   const rows = preset ? rowsOf(lib, pack, preset, voiceSkipped) : [];
   const ticked = (r: Row) => r.required || !unticked.has(r.id);
   const toFetch = rows.filter((r) => !r.verified && ticked(r));
+  // Ifa answers locally while keys wait only if the recommended local model is installed or ticked.
+  const localLlm = lib?.models.find((m) => m.source === 'recommended' && m.recommended && (m.group ?? 'llm') === 'llm');
+  const localComing = !!localLlm && (localLlm.installed || rows.some((r) => r.id === localLlm.id && ticked(r)));
   const total = toFetch.reduce((n, r) => n + r.sizeBytes, 0);
 
   const free = lib?.freeBytes ?? null;
@@ -226,7 +229,7 @@ export function Models({
           {missingKeys &&
             (keysLater ? (
               <p className="ui-hint" role="status">
-                {t.keysLaterNote}
+                {localComing ? t.keysLaterNote : t.keysLaterNoLocal}
               </p>
             ) : (
               <Button variant="plain" size="small" onClick={() => setKeysLater(true)}>

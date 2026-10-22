@@ -35,7 +35,12 @@ export function Permissions({
   onVoice: () => void;
   onChanged: () => void;
 }) {
-  const [at, setAt] = useState(() => Math.max(0, cards.findIndex((c) => states[c] !== 'granted')));
+  // The first card still to grant; with everything granted (after the Screen Recording relaunch) the last one,
+  // so one « Continuer » goes on and « Retour » still walks back through them.
+  const [at, setAt] = useState(() => {
+    const pending = cards.findIndex((c) => states[c] !== 'granted');
+    return pending === -1 ? Math.max(0, cards.length - 1) : pending;
+  });
   const [asked, setAsked] = useState<ReadonlySet<CardName>>(new Set());
   const card = cards[at];
   const advance = () => (at + 1 < cards.length ? setAt(at + 1) : onNext());

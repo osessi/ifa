@@ -29,6 +29,8 @@ interface VoiceStatus {
 
 interface Facts {
   preset: PresetId | 'custom' | null;
+  /** A re-opened assistant (from the settings): the voiceprint is replaced only from the settings. */
+  completed: boolean;
   voiceSkipped: boolean;
   voice: VoiceStatus | null;
   pack: VoicePackStatus | null;
@@ -42,7 +44,7 @@ const isPreset = (v: unknown): v is PresetId | 'custom' => typeof v === 'string'
 const settled = <T,>(r: PromiseSettledResult<T>): T | null => (r.status === 'fulfilled' ? r.value : null);
 
 /** Status reads only: nothing here can show a macOS prompt. */
-async function readFacts(): Promise<Omit<Facts, 'preset' | 'voiceSkipped'>> {
+async function readFacts(): Promise<Omit<Facts, 'preset' | 'voiceSkipped' | 'completed'>> {
   const [voice, pack, perms] = await Promise.allSettled([
     invoke<VoiceStatus>('voice_status'),
     invoke<VoicePackStatus>('voice_pack_status'),
@@ -83,7 +85,7 @@ export function SetupView() {
         invoke<{ step: unknown; completed: boolean; voiceSkipped?: unknown }>('setup_state'),
         invoke<unknown>('settings_get', { key: 'models.preset' }),
       ]);
-      const f: Facts = { preset: isPreset(preset) ? preset : null, voiceSkipped: readVoiceSkipped(state.voiceSkipped), ...(await readFacts()) };
+      const f: Facts = { preset: isPreset(preset) ? preset : null, completed: state.completed === true, voiceSkipped: readVoiceSkipped(state.voiceSkipped), ...(await readFacts()) };
       setFacts(f);
       dropStaleProgress(f.pack);
       void invoke<unknown>('settings_get', { key: 'agent.text_shortcut' })
@@ -217,6 +219,7 @@ export function SetupView() {
             packError={packError}
             onRetry={refresh}
             enrolled={ctx.enrolled}
+            completed={facts.completed}
             onEnrolled={() => {
               if (facts.voiceSkipped) setVoiceSkipped(false);
               refresh();

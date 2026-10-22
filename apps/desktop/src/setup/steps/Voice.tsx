@@ -19,6 +19,7 @@ export function Voice({
   pct,
   packError,
   enrolled,
+  completed,
   onEnrolled,
   onRetry,
 }: {
@@ -31,6 +32,8 @@ export function Voice({
   /** Error code of the last voice pack download, if it failed. */
   packError: string | null;
   enrolled: boolean;
+  /** Setup already completed (re-opened assistant): the core refuses enrollment here, the settings do it. */
+  completed: boolean;
   onEnrolled: () => void;
   /** Re-reads the voice pack status. */
   onRetry: () => void;
@@ -46,8 +49,15 @@ export function Voice({
       .catch(() => setRefused('other'));
   };
   return (
-    <StepFrame title={t.title} body={t.body} nav={nav} onNext={onNext} nextDisabled={!enrolled} top>
-      {pack === null ? (
+    <StepFrame title={t.title} body={t.body} nav={nav} onNext={onNext} nextDisabled={!enrolled && !completed} top>
+      {completed ? (
+        <div className="enroll-actions">
+          <p className="ui-hint">{t.reenrollInSettings}</p>
+          <Button variant="secondary" onClick={() => void invoke('settings_open', { anchor: 'voice.enroll' }).catch(() => undefined)}>
+            {t.openVoiceSettings}
+          </Button>
+        </div>
+      ) : pack === null ? (
         <p className="ui-error" role="alert">
           {t.statusFailed}{' '}
           <Button variant="plain" size="small" onClick={onRetry}>
@@ -69,7 +79,7 @@ export function Voice({
           </div>
         )
       )}
-      <EnrollFlow onDone={onEnrolled} pack={{ ready, running, pct }} />
+      {!completed && <EnrollFlow onDone={onEnrolled} pack={{ ready, running, pct }} />}
     </StepFrame>
   );
 }

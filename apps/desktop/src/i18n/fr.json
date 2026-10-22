@@ -1113,6 +1113,7 @@
       "keysHint": "Collez la clé de chaque fournisseur. Elle est rangée dans le trousseau du Mac, jamais affichée.",
       "keysLater": "Plus tard",
       "keysLaterNote": "Ifa fonctionnera en local en attendant.",
+      "keysLaterNoLocal": "Sans clé ni modèle local, Ifa ne pourra pas encore répondre.",
       "downloadsTitle": "Téléchargements",
       "downloadsHint": "Ils commencent quand vous continuez, et se poursuivent pendant la suite.",
       "total": "{size} à télécharger · {free} libres",
@@ -1132,7 +1133,9 @@
       "title": "Votre voix",
       "body": "Je n’obéis qu’à votre voix. Lisez le texte à voix haute, puis dites « Ifa » cinq fois.",
       "download": "Télécharger la voix ({size})",
-      "statusFailed": "Je ne trouve pas l’état de la voix pour le moment."
+      "statusFailed": "Je ne trouve pas l’état de la voix pour le moment.",
+      "reenrollInSettings": "L’assistant est déjà terminé : votre voix se réenregistre depuis les réglages, après Touch ID.",
+      "openVoiceSettings": "Ouvrir les réglages de la voix"
     },
     "permissions": {
       "title": "Vos autorisations",

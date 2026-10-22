@@ -93,6 +93,7 @@ vi.mock('@tauri-apps/api/webviewWindow', () => ({
 vi.mock('../orb/Orb', () => ({ Orb: ({ label }: { label: string }) => <div role="img" aria-label={label} /> }));
 
 const { SetupView } = await import('./SetupView');
+const { WAKE_TEST_MS } = await import('./steps/WakeTest');
 
 const errorText = fr.prefs.library.errors;
 const PROMPTS = ['screen_request_permission', 'voice_enroll_start'];
@@ -169,6 +170,9 @@ describe('setup assistant — welcome, privacy, models', () => {
     fireEvent.click(screen.getByRole('button', { name: t.models.keysLater }));
     screen.getByText(t.models.keysLaterNote);
     expect(cont.disabled).toBe(false);
+    // Without the local model, the note does not promise local answers.
+    fireEvent.click(screen.getByRole('checkbox', { name: fmt(t.models.include, { name: 'Qwen small' }) }));
+    screen.getByText(t.models.keysLaterNoLocal);
     // The setup window cannot delete keys: no « Retirer ».
     expect(screen.queryByRole('button', { name: fr.prefs.remove })).toBeNull();
   });
@@ -301,6 +305,19 @@ describe('setup assistant — voice', () => {
   });
 });
 
+describe('setup assistant — re-opened from the settings', () => {
+  it('reopened_assistant_sends_voice_enrollment_to_the_settings', async () => {
+    settings['models.preset'] = 'local';
+    answers.setup_state = { step: 'voice', completed: true };
+    render(<SetupView />);
+    await screen.findByText(shown(t.voice.reenrollInSettings));
+    expect(screen.queryByRole('button', { name: fr.voice.enroll.start })).toBeNull();
+    expect((screen.getByRole('button', { name: t.continue }) as HTMLButtonElement).disabled).toBe(false);
+    fireEvent.click(screen.getByRole('button', { name: t.voice.openVoiceSettings }));
+    await waitFor(() => expect(calls.find((c) => c.cmd === 'settings_open')?.args).toEqual({ anchor: 'voice.enroll' }));
+  });
+});
+
 describe('setup assistant — brain restart during a download', () => {
   it('stale_pack_progress_cleared_when_the_brain_restarts', async () => {
     settings['models.preset'] = 'local';
@@ -371,6 +388,50 @@ describe('setup assistant — permissions, wake test, done', () => {
     await openAt('permissions');
     screen.getByText(t.permissions.names.screenRecording);
     screen.getByText(shown(t.permissions.relaunch));
+  });
+
+  it('all_granted_permissions_start_at_the_last_card', async () => {
+    enrolled();
+    answers.screen_permissions = { screenRecording: 'granted', accessibility: 'granted' };
+    await openAt('permissions');
+    screen.getByText(fmtCard(3, 3));
+    expect((screen.getByRole('button', { name: t.continue }) as HTMLButtonElement).disabled).toBe(false);
+    fireEvent.click(screen.getByRole('button', { name: t.continue }));
+    await screen.findByRole('heading', { name: t.wake.title });
+  });
+
+  it('wake_timeout_offers_retry', async () => {
+    enrolled();
+    const timers = vi.spyOn(window, 'setTimeout');
+    await openAt('wake');
+    // Passive effects may still be pending when the title shows: wait for the round's timer.
+    const rounds = () => timers.mock.calls.filter(([, ms]) => ms === WAKE_TEST_MS);
+    await waitFor(() => expect(rounds().length).toBe(1));
+    await act(async () => (rounds()[0]![0] as () => void)());
+    screen.getByText(t.wake.timeout);
+    fireEvent.click(screen.getByRole('button', { name: t.wake.retry }));
+    screen.getByText(t.wake.listening);
+    // A new round with its own timer: heard this time.
+    await waitFor(() => expect(rounds().length).toBe(2));
+    await act(async () => listeners.get('window:voice-event')?.({ payload: { kind: 'commandAccepted' } }));
+    screen.getByText(t.wake.heard);
+    timers.mockRestore();
+  });
+
+  it('commencer_enabled_again_when_completion_fails', async () => {
+    enrolled();
+    let fail = true;
+    answers.setup_complete = () => {
+      if (fail) throw new Error('brain');
+      return null;
+    };
+    await openAt('done');
+    const start = screen.getByRole('button', { name: t.done.start }) as HTMLButtonElement;
+    fireEvent.click(start);
+    await waitFor(() => expect(start.disabled).toBe(false));
+    fail = false;
+    fireEvent.click(start);
+    await waitFor(() => expect(cmds().filter((c) => c === 'setup_complete')).toHaveLength(2));
   });
 
   it('wake_success_on_verified_utterance', async () => {
@@ -460,6 +521,10 @@ describe('setup assistant — loading', () => {
     await waitFor(() => screen.getByRole('heading', { name: t.welcome.title }), { timeout: 500 });
   });
 });
+
+function fmtCard(n: number, total: number) {
+  return fmt(t.permissions.cardOf, { n, total });
+}
 
 function fmtProgress(n: number, total: number) {
   return t.progress.replace('{n}', String(n)).replace('{total}', String(total));
