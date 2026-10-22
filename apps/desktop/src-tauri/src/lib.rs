@@ -1523,6 +1523,15 @@ pub fn run() {
 mod tests {
     use super::*;
 
+    /// macOS names the login item and « Background Activity » after the bundle's executable.
+    #[test]
+    fn bundle_executable_is_named_ifa() {
+        let conf: Value =
+            serde_json::from_str(include_str!("../tauri.conf.json")).expect("tauri.conf.json");
+        assert_eq!(conf["productName"], "Ifa");
+        assert_eq!(conf["mainBinaryName"], "Ifa");
+    }
+
     #[test]
     fn autostart_defaults_to_true_on_first_launch() {
         assert!(resolve_autostart(None));
