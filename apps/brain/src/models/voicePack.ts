@@ -97,7 +97,8 @@ export class VoicePack {
       if (status.freeBytes !== null && status.missingBytes > status.freeBytes - DISK_MARGIN_BYTES) return { error: 'disk_full' };
       const todo = voicePackEntries(profile, this.catalog).filter((e) => !status.files.find((f) => f.id === e.id)!.verified);
       const controller = new AbortController();
-      this.active = { controller, done: this.run(todo, status.missingBytes, controller.signal) };
+      const keep = new Set(voicePackEntries(profile, this.catalog).map((e) => e.file));
+      this.active = { controller, done: this.run(todo, status.missingBytes, keep, controller.signal) };
       return { started: true };
     } finally {
       this.starting = false;
@@ -116,7 +117,7 @@ export class VoicePack {
     await this.active?.done;
   }
 
-  private async run(todo: VoicePackEntry[], total: number, signal: AbortSignal): Promise<void> {
+  private async run(todo: VoicePackEntry[], total: number, keep: ReadonlySet<string>, signal: AbortSignal): Promise<void> {
     let done = 0;
     let lastEmit = 0;
     const emit = (p: Omit<LocalDownloadProgress, 'id'>) => this.onProgress({ id: VOICE_PACK_DOWNLOAD_ID, ...p });
@@ -145,6 +146,7 @@ export class VoicePack {
         this.remember(e);
         done += e.sizeBytes;
       }
+      await this.dropOtherWhispers(keep);
       emit({ state: 'done', receivedBytes: total, totalBytes: total });
       this.onReady();
     } catch (e) {
@@ -157,6 +159,19 @@ export class VoicePack {
       }
     } finally {
       this.active = null;
+    }
+  }
+
+  /**
+   * Once the pack for a profile is complete, the other profile's whisper (150–190 MB) and its partial go. Only
+   * pinned file names in this folder, which only Ifa writes.
+   */
+  private async dropOtherWhispers(keep: ReadonlySet<string>): Promise<void> {
+    for (const e of this.catalog.filter((c) => c.id.startsWith('whisper_') && !keep.has(c.file))) {
+      const path = join(this.dir, e.file);
+      await rm(path, { force: true });
+      await rm(`${path}.partial`, { force: true });
+      this.verifiedFiles.delete(e.file);
     }
   }
 

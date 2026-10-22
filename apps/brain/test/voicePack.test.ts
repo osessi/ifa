@@ -215,6 +215,27 @@ describe('voice pack', () => {
     expect(s.downloading).toBe(false);
   });
 
+  it('switching_profile_drops_the_other_whisper_once_complete', async () => {
+    const { p, dir } = pack();
+    writeFileSync(join(dir, 'small.bin'), files.small);
+    writeFileSync(join(dir, 'small.bin.partial'), files.small.subarray(0, 10));
+    writeFileSync(join(dir, 'unrelated.bin'), 'not ours to judge');
+    await p.download('ultralight');
+    await p.settled();
+    expect(readFileSync(join(dir, 'base.bin'))).toEqual(files.base);
+    expect(existsSync(join(dir, 'small.bin'))).toBe(false);
+    expect(existsSync(join(dir, 'small.bin.partial'))).toBe(false);
+    expect(existsSync(join(dir, 'unrelated.bin'))).toBe(true);
+  });
+
+  it('a_failed_pack_keeps_the_other_whisper', async () => {
+    const { p, dir } = pack({ fetch: fakeHosts({ 'a.onnx': files.a }).fetch });
+    writeFileSync(join(dir, 'small.bin'), files.small);
+    await p.download('ultralight');
+    await p.settled();
+    expect(existsSync(join(dir, 'small.bin'))).toBe(true);
+  });
+
   it('disk_full_refused_before_start', async () => {
     const { fetch, seen } = fakeHosts(served);
     const { p, events } = pack({ fetch, free: GIB + 100 });
