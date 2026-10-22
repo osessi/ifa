@@ -5,18 +5,19 @@ import {
   BLINK_MS,
   HAPPY_MS,
   LOOKS,
-  REST_FPS,
   SHAKE_MS,
+  STEP_DOWN_WINDOW,
   benchEnabled,
   fpsCap,
+  frameCap,
   initialUniforms,
-  isAnimated,
   isSettled,
   lighten,
   lookAt,
   lookToward,
   nextBlinkMs,
   parseCssRgb,
+  shouldStepDown,
   snapTo,
   stepToward,
   voiceTarget,
@@ -73,7 +74,7 @@ function readAccent(): readonly [Rgb, Rgb] {
 /** A WebGL2 context with the orb's attributes, or `null` (then the static fallback shows). */
 function context(canvas: HTMLCanvasElement): WebGL2RenderingContext | null {
   try {
-    return canvas.getContext('webgl2', {
+    const gl = canvas.getContext('webgl2', {
       alpha: true,
       premultipliedAlpha: true,
       antialias: false,
@@ -81,6 +82,8 @@ function context(canvas: HTMLCanvasElement): WebGL2RenderingContext | null {
       stencil: false,
       powerPreference: 'low-power',
     });
+    // The HDR passes render to half-float targets: without this extension they would stay blank.
+    return gl?.getExtension('EXT_color_buffer_float') ? gl : null;
   } catch {
     return null;
   }
@@ -124,6 +127,7 @@ export function Orb({ state, label, hint, onDragStart, onContextMenu, input, eye
   useEffect(() => {
     const canvas = canvasRef.current;
     if (!canvas) return;
+    if (failed) return;
     const gl = context(canvas);
     if (!gl) {
       setFailed(true);
@@ -147,12 +151,14 @@ export function Orb({ state, label, hint, onDragStart, onContextMenu, input, eye
     let beadAngle = 0;
     let last = -1;
     let raf = 0;
+    // Waits for the next allowed frame (never polls rAF at the display rate).
+    let pace = 0;
     let blinkAt = -Infinity;
     let blinkTimer = 0;
     let errorSince = -Infinity;
     let prevState: OrbState | null = null;
-    // Slow frames counted across bursts (rendering is on demand: no long continuous window).
-    let slow = 0;
+    // Late flags of the recent chained frames (sliding window, reset when the chain breaks).
+    let late: boolean[] = [];
     let chained = false;
 
     const resize = () => {
@@ -162,20 +168,41 @@ export function Orb({ state, label, hint, onDragStart, onContextMenu, input, eye
     };
     const observer = new ResizeObserver(resize);
     observer.observe(canvas);
+    // Moving to a screen of another scale changes the device pixel ratio, not the CSS size.
+    let dprQuery: MediaQueryList | null = null;
+    const watchDpr = () => {
+      dprQuery?.removeEventListener('change', onDpr);
+      dprQuery = typeof matchMedia === 'function' ? matchMedia(`(resolution: ${window.devicePixelRatio || 1}dppx)`) : null;
+      dprQuery?.addEventListener('change', onDpr);
+    };
+    function onDpr() {
+      resize();
+      watchDpr();
+    }
+    watchDpr();
 
     const tick = (now: number) => {
       raf = 0;
       const { state: s, reduced, rest: restPref, eyes: eyeStyle } = live.current;
-      const animated = isAnimated(s, reduced);
-      const breathing = !reduced && restPref === 'breathe' && s !== 'offline';
-      const cap = animated ? fpsCap(activeTier) : breathing && s === 'sleeping' ? REST_FPS : fpsCap(activeTier);
-      if (last >= 0 && now - last < 1000 / cap - 2) {
-        raf = requestAnimationFrame(tick);
+      const continuous = frameCap(s, reduced, restPref, activeTier);
+      const breathing = s === 'sleeping' && continuous > 0;
+      // Glides, blinks, happy eyes and the shake run at the tier's rate even when the state is still.
+      const cap = continuous || fpsCap(activeTier);
+      const wait = last < 0 ? 0 : 1000 / cap - (now - last) - 2;
+      if (wait > 0) {
+        pace = window.setTimeout(() => {
+          pace = 0;
+          raf = requestAnimationFrame(tick);
+        }, wait);
         return;
       }
       // After an idle pause the first frame starts from zero: transitions never jump.
       const dt = last < 0 ? 0 : Math.min(100, now - last);
-      if (chained && activeTier === 'high' && now - last > (1000 / cap) * 1.6 && ++slow >= 90) setStepDown(true);
+      if (chained && activeTier === 'high' && continuous > 0) {
+        late.push(now - last > (1000 / cap) * 1.6);
+        if (late.length > STEP_DOWN_WINDOW) late.shift();
+        if (shouldStepDown(late)) setStepDown(true);
+      }
       last = now;
       if (s !== prevState) {
         if (s === 'error' && !reduced) errorSince = now;
@@ -185,7 +212,7 @@ export function Orb({ state, label, hint, onDragStart, onContextMenu, input, eye
       const target = LOOKS[s];
       const cursor: Vec2 = reduced ? [0, 0] : (inp.cursor ?? [0, 0]);
       const look = lookAt(s, cursor, inp.gaze);
-      const running = animated || breathing;
+      const running = continuous > 0;
       if (running) {
         const sec = dt / 1000;
         time += sec;
@@ -239,11 +266,14 @@ export function Orb({ state, label, hint, onDragStart, onContextMenu, input, eye
         running || !isSettled(u, target, look) || blink > 0 || blinkT < 0 || happyOn || shakeT < 1 || Math.abs(voice - vt) > 0.004;
       chained = more && !document.hidden;
       if (chained) raf = requestAnimationFrame(tick);
-      else last = -1;
+      else {
+        last = -1;
+        late = [];
+      }
     };
 
     const wake = () => {
-      if (!raf && !document.hidden) raf = requestAnimationFrame(tick);
+      if (!raf && !pace && !document.hidden) raf = requestAnimationFrame(tick);
     };
     inp.wake = wake;
 
@@ -280,15 +310,18 @@ export function Orb({ state, label, hint, onDragStart, onContextMenu, input, eye
 
     return () => {
       cancelAnimationFrame(raf);
+      window.clearTimeout(pace);
       window.clearTimeout(blinkTimer);
       observer.disconnect();
+      dprQuery?.removeEventListener('change', onDpr);
       window.removeEventListener('pointermove', onPointer);
       document.removeEventListener('visibilitychange', onVisibility);
       canvas.removeEventListener('webglcontextlost', onLost);
       inp.wake = () => undefined;
       renderer.dispose();
     };
-  }, [activeTier, inp]);
+    // A lost context (or failure) tears all of this down: the static fallback takes over.
+  }, [activeTier, inp, failed]);
 
   return (
     <div

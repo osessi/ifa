@@ -34,17 +34,35 @@ pub struct CursorOffset {
     pub dy: f64,
 }
 
-/// Offset of the cursor from the orb's centre in logical points; all inputs physical pixels.
+/// Offset of the cursor from the orb's centre in logical points. Each position is physical in
+/// its own scale (tao reports the cursor with the primary screen's scale, the window with its
+/// own), so both become points before the subtraction.
 pub fn cursor_offset(
     cursor: (f64, f64),
+    cursor_scale: f64,
     orb_pos: (f64, f64),
     orb_size: (f64, f64),
-    scale: f64,
+    orb_scale: f64,
 ) -> CursorOffset {
-    let scale = if scale > 0.0 { scale } else { 1.0 };
+    let points = |v: f64, scale: f64| if scale > 0.0 { v / scale } else { v };
+    let (cx, cy) = (
+        points(cursor.0, cursor_scale),
+        points(cursor.1, cursor_scale),
+    );
+    let ox = points(orb_pos.0 + orb_size.0 / 2.0, orb_scale);
+    let oy = points(orb_pos.1 + orb_size.1 / 2.0, orb_scale);
     CursorOffset {
-        dx: (cursor.0 - (orb_pos.0 + orb_size.0 / 2.0)) / scale,
-        dy: (cursor.1 - (orb_pos.1 + orb_size.1 / 2.0)) / scale,
+        dx: cx - ox,
+        dy: cy - oy,
+    }
+}
+
+/// Runs `step` once per wake-up, then pauses `interval`: wake-ups during the pause are coalesced
+/// (bounded(1) channel) and the last one is still served. Returns when the sender is gone.
+pub fn follow_loop(moves: &Receiver<()>, interval: Duration, mut step: impl FnMut()) {
+    while moves.recv().is_ok() {
+        step();
+        std::thread::sleep(interval);
     }
 }
 
@@ -78,20 +96,36 @@ impl CursorFollow {
     }
 }
 
+fn env(following: bool, low_power: bool) -> OrbEnv {
+    OrbEnv {
+        following: following && !low_power,
+        low_power,
+        apple_silicon: cfg!(target_arch = "aarch64"),
+    }
+}
+
 fn spawn_emitter(app: AppHandle, moves: Receiver<()>, active: Arc<AtomicBool>) {
     let spawned = std::thread::Builder::new()
         .name("ifa-orb-cursor".into())
         .spawn(move || {
-            // Blocks while the mouse is still; a move during the pause is sent after it.
-            while moves.recv().is_ok() {
-                if !active.load(Ordering::Acquire) || native::low_power() {
-                    continue;
+            let mut was_low = native::low_power();
+            follow_loop(&moves, MIN_INTERVAL, || {
+                if !active.load(Ordering::Acquire) {
+                    return;
+                }
+                // Low Power Mode toggled while the orb is visible: it re-paces itself.
+                let low = native::low_power();
+                if low != was_low {
+                    was_low = low;
+                    let _ = app.emit_to(ORB_LABEL, "orb-env", env(true, low));
+                }
+                if low {
+                    return;
                 }
                 if let Some(offset) = read_offset(&app) {
                     let _ = app.emit_to(ORB_LABEL, "orb-cursor", offset);
                 }
-                std::thread::sleep(MIN_INTERVAL);
-            }
+            });
         });
     if let Err(e) = spawned {
         log::warn!("orb cursor follower not started: {e}");
@@ -101,11 +135,13 @@ fn spawn_emitter(app: AppHandle, moves: Receiver<()>, active: Arc<AtomicBool>) {
 fn read_offset(app: &AppHandle) -> Option<CursorOffset> {
     let orb = app.get_webview_window(ORB_LABEL)?;
     let cursor = app.cursor_position().ok()?;
+    let cursor_scale = app.primary_monitor().ok()??.scale_factor();
     let pos = orb.outer_position().ok()?;
     let size = orb.outer_size().ok()?;
     let scale = orb.scale_factor().ok()?;
     Some(cursor_offset(
         (cursor.x, cursor.y),
+        cursor_scale,
         (f64::from(pos.x), f64::from(pos.y)),
         (f64::from(size.width), f64::from(size.height)),
         scale,
@@ -124,13 +160,9 @@ pub fn orb_watch(
         return Err("fenêtre non autorisée".into());
     }
     let low_power = native::low_power();
-    let following = follow && !low_power;
-    state.set(&app, following);
-    Ok(OrbEnv {
-        following,
-        low_power,
-        apple_silicon: cfg!(target_arch = "aarch64"),
-    })
+    // The monitor stays on in Low Power Mode (nothing is sent) to notice when it ends.
+    state.set(&app, follow);
+    Ok(env(follow, low_power))
 }
 
 #[cfg(target_os = "macos")]
@@ -197,12 +229,7 @@ mod tests {
     #[test]
     fn offset_is_from_the_orb_centre_in_logical_points() {
         // Orb 160 pt at (100, 200) pt on a 2× screen; cursor 40 pt right and 20 pt above its centre.
-        let o = cursor_offset(
-            (2.0 * 220.0, 2.0 * 260.0),
-            (200.0, 400.0),
-            (320.0, 320.0),
-            2.0,
-        );
+        let o = cursor_offset((440.0, 520.0), 2.0, (200.0, 400.0), (320.0, 320.0), 2.0);
         assert_eq!(
             o,
             CursorOffset {
@@ -210,13 +237,54 @@ mod tests {
                 dy: -20.0
             }
         );
-        let centre = cursor_offset((180.0, 280.0), (100.0, 200.0), (160.0, 160.0), 1.0);
+        let centre = cursor_offset((180.0, 280.0), 1.0, (100.0, 200.0), (160.0, 160.0), 1.0);
         assert_eq!(centre, CursorOffset { dx: 0.0, dy: 0.0 });
     }
 
     #[test]
-    fn rate_is_capped_at_30_per_second() {
+    fn mixed_scale_screens_compare_points() {
+        // Primary MacBook screen at 2× (the cursor's scale), orb on an external 1× screen to its
+        // right at x = 1512 pt: the cursor sits 10 pt left of the orb's centre.
+        let o = cursor_offset(
+            (2.0 * 1582.0, 2.0 * 380.0),
+            2.0,
+            (1512.0, 300.0),
+            (160.0, 160.0),
+            1.0,
+        );
+        assert_eq!(o, CursorOffset { dx: -10.0, dy: 0.0 });
+    }
+
+    #[test]
+    fn rate_is_capped_at_30_per_second_and_the_last_move_is_sent() {
+        use std::sync::atomic::AtomicUsize;
         assert!(MIN_INTERVAL >= Duration::from_millis(1000 / 30));
+        let (tx, rx) = bounded::<()>(1);
+        let position = Arc::new(AtomicUsize::new(0));
+        let seen = Arc::new(Mutex::new(Vec::new()));
+        let (p, s) = (Arc::clone(&position), Arc::clone(&seen));
+        let emitter = std::thread::spawn(move || {
+            follow_loop(&rx, MIN_INTERVAL, || {
+                s.lock().unwrap().push(p.load(Ordering::SeqCst));
+            })
+        });
+        // A mouse moving for about 100 ms, one event per millisecond.
+        let start = std::time::Instant::now();
+        for i in 1..=100 {
+            position.store(i, Ordering::SeqCst);
+            let _ = tx.try_send(());
+            std::thread::sleep(Duration::from_millis(1));
+        }
+        let moving = start.elapsed();
+        std::thread::sleep(MIN_INTERVAL * 2);
+        drop(tx);
+        emitter.join().unwrap();
+        let seen = seen.lock().unwrap();
+        // One at the first move, then at most one per interval (plus the trailing one).
+        let cap = (moving.as_millis() / MIN_INTERVAL.as_millis()) as usize + 2;
+        assert!(seen.len() <= cap, "{} emissions in {moving:?}", seen.len());
+        assert!(seen.len() < 100 / 4);
+        assert_eq!(seen.last(), Some(&100), "{seen:?}");
     }
 
     #[test]

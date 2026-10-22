@@ -7,6 +7,10 @@ import {
   benchEnabled,
   eyesPref,
   fpsCap,
+  frameCap,
+  isClick,
+  shouldStepDown,
+  STEP_DOWN_WINDOW,
   initialUniforms,
   isAnimated,
   isSettled,
@@ -136,6 +140,40 @@ describe('look', () => {
     expect(fpsCap('high')).toBe(60);
     expect(fpsCap('low')).toBe(30);
     expect(REST_FPS).toBeLessThanOrEqual(20);
+  });
+
+  it('error_renders_nothing_after_its_shake', () => {
+    expect(frameCap('error', false, 'breathe', 'high')).toBe(0);
+    expect(frameCap('offline', false, 'breathe', 'high')).toBe(0);
+  });
+
+  it('breathing_is_capped_at_rest_fps', () => {
+    expect(frameCap('sleeping', false, 'breathe', 'high')).toBe(REST_FPS);
+    expect(frameCap('sleeping', false, 'breathe', 'low')).toBe(REST_FPS);
+  });
+
+  it('still_rest_renders_nothing', () => {
+    expect(frameCap('sleeping', false, 'still', 'high')).toBe(0);
+    for (const s of STATES) expect(frameCap(s, true, 'breathe', 'high')).toBe(0);
+  });
+
+  it('active states run at the tier cap', () => {
+    expect(frameCap('listening', false, 'still', 'high')).toBe(60);
+    expect(frameCap('thinking', false, 'breathe', 'low')).toBe(30);
+  });
+
+  it('steps down only when half of a full window of frames is late', () => {
+    const window = (late: number) => Array.from({ length: STEP_DOWN_WINDOW }, (_, i) => i < late);
+    expect(shouldStepDown(window(STEP_DOWN_WINDOW / 2))).toBe(true);
+    expect(shouldStepDown(window(STEP_DOWN_WINDOW / 2 - 1))).toBe(false);
+    // Scattered hiccups over a long session never add up: only a full recent window counts.
+    expect(shouldStepDown(Array(60).fill(true))).toBe(false);
+  });
+
+  it('happy eyes only for a quick click, never a press-and-hold or a drag', () => {
+    expect(isClick(0, 200, false)).toBe(true);
+    expect(isClick(0, 800, false)).toBe(false);
+    expect(isClick(0, 100, true)).toBe(false);
   });
 
   it('tier: Apple silicon high, anything else low', () => {

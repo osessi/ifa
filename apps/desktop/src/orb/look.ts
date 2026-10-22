@@ -236,6 +236,10 @@ export const nextBlinkMs = (rng: () => number): number => 3500 + rng() * 5500;
 export const BLINK_MS = 180;
 /** A click on the orb: happy eyes ^ ^ with a small bounce. */
 export const HAPPY_MS = 1300;
+/** A press released within this delay, the window unmoved, is a click. */
+export const CLICK_MS = 350;
+export const isClick = (downAt: number, upAt: number, moved: boolean): boolean =>
+  !moved && upAt - downAt < CLICK_MS;
 /** The error state's single shake. */
 export const SHAKE_MS = 300;
 
@@ -246,6 +250,23 @@ export const orbTier = (appleSilicon: boolean): OrbTier => (appleSilicon ? 'high
 export const fpsCap = (tier: OrbTier): 30 | 60 => (tier === 'high' ? 60 : 30);
 /** Frame-rate cap of the slow breathing at rest. */
 export const REST_FPS = 20;
+
+/**
+ * Continuous frame rate of a state (0: frames only while something glides, blinks, is happy or
+ * shakes). Only the resting orb breathes; every other still state renders nothing.
+ */
+export function frameCap(state: OrbState, reduced: boolean, rest: RestPref, tier: OrbTier): number {
+  if (isAnimated(state, reduced)) return fpsCap(tier);
+  return !reduced && state === 'sleeping' && rest === 'breathe' ? REST_FPS : 0;
+}
+
+/** Tier step-down: half of the last `STEP_DOWN_WINDOW` chained frames late. */
+export const STEP_DOWN_WINDOW = 120;
+
+/** True when the recent frames (true = late) say this machine cannot hold its frame rate. */
+export function shouldStepDown(late: readonly boolean[]): boolean {
+  return late.length >= STEP_DOWN_WINDOW && late.filter(Boolean).length * 2 >= late.length;
+}
 
 /** The dev-only frame-time overlay (`?view=orb&bench=1`), never in production. */
 export const benchEnabled = (search: string, dev: boolean): boolean =>

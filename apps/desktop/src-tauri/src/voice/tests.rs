@@ -729,6 +729,8 @@ fn stop_requested_reaches_the_stop_hook() {
 
 /// The two earcons go through the speech output (the echo canceller's reference holds them):
 /// « Ifa » alone heard → Listen, « Fa, stop » → Stop; none once turned off.
+/// Counting plays on the hub's output is the check: the engine's echo reference is that same
+/// output's tap (`Playback::reference`), so whatever it plays is in the reference.
 #[test]
 fn earcon_goes_through_speech_output() {
     let backend = Fake::new(MicAuth::Authorized, true, true, Some(profile()));

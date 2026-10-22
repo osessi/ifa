@@ -7,7 +7,7 @@ import { getCurrentWebviewWindow } from '@tauri-apps/api/webviewWindow';
 import type { BrainStatus, VoiceEvent } from '@ifa/protocol';
 import fr from './i18n/fr.json';
 import { Orb, createOrbInput } from './orb/Orb';
-import { ORB_EYES_KEY, ORB_REST_KEY, eyesPref, lookToward, orbTier, restPref, type EyeStyle, type OrbTier, type RestPref } from './orb/look';
+import { ORB_EYES_KEY, ORB_REST_KEY, eyesPref, isClick, lookToward, orbTier, restPref, type EyeStyle, type OrbTier, type RestPref } from './orb/look';
 import { useA11y } from './theme/theme';
 import { orbStateFromAgent, type OrbState } from './orb/orbState';
 import { scheduleErrorExpiry } from './agent/agentStore';
@@ -17,9 +17,6 @@ import { INITIAL_VOICE_VIEW, createVoiceStore, orbStateWithVoice, type VoiceView
 const POSITION_KEY = 'orb.position';
 const SAVE_DEBOUNCE_MS = 300;
 const NOTICE_MS = 4000;
-/** A press with no window move within this delay was a click: happy eyes. */
-const CLICK_MS = 350;
-
 /** Answer of `orb_watch`: what the orb needs to pace itself. */
 interface OrbEnv {
   following: boolean;
@@ -98,8 +95,10 @@ export function App() {
       input.gaze = e.payload ? [e.payload.x, e.payload.y] : null;
       input.wake();
     });
+    // Low Power Mode switched while the orb is visible (the core notices it on the next move).
+    const power = win.listen<OrbEnv>('orb-env', (e) => setEnv(e.payload));
     return () => {
-      for (const u of [cursor, gaze]) void u.then((f) => f());
+      for (const u of [cursor, gaze, power]) void u.then((f) => f());
     };
   }, [input]);
 
@@ -195,13 +194,18 @@ export function App() {
   const onDragStart = useCallback(() => {
     dragged.current = true;
     moved.current = false;
+    const down = performance.now();
     void getCurrentWindow().startDragging();
-    // The press did not move the window: it was a click, the orb is happy.
-    window.setTimeout(() => {
-      if (moved.current) return;
-      input.happyAt = performance.now();
-      input.wake();
-    }, CLICK_MS);
+    // Released quickly without moving the window: a click, the orb is happy (never a press-and-hold).
+    window.addEventListener(
+      'mouseup',
+      () => {
+        if (!isClick(down, performance.now(), moved.current)) return;
+        input.happyAt = performance.now();
+        input.wake();
+      },
+      { once: true },
+    );
   }, [input]);
 
   // Right click: native menu « Réglages… » / « Ma mémoire… » (built once).
