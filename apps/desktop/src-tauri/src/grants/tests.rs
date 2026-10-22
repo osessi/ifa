@@ -929,3 +929,50 @@ async fn granted_run_opens_only_apps_of_its_keys() {
         .unwrap();
     assert!(h.api.screen().is_live(&session));
 }
+
+#[tokio::test]
+async fn granted_session_opens_only_its_grant_hosts() {
+    let open = |session: &str, url: &str| json!({ "sessionId": session, "url": url });
+    // A bundle grant: no address is its own, a catalog start neither; the session ends.
+    let h = harness();
+    h.screen.add_chat("Maman");
+    grant_maman(&h).await;
+    let (session, _) = start_run(&h, "a1", "r1").await;
+    let err = h
+        .call(
+            "screen.open_url",
+            open(&session, "https://www.youtube.com/"),
+        )
+        .await
+        .unwrap_err();
+    assert_eq!(err.data.unwrap()["reason"], "outside_grant_app");
+    assert!(!h.api.screen().is_live(&session));
+    // A host grant: its own host goes on to the usual checks (here: the owner's card).
+    let h = harness();
+    create(
+        &h,
+        create_params("a1", &["mail.exemple.test"], "Maman", "Bonjour"),
+        Some(true),
+    )
+    .await
+    .unwrap();
+    let (session, standing) = start_run(&h, "a1", "r1").await;
+    assert!(standing);
+    let err = h
+        .call(
+            "screen.open_url",
+            open(&session, "https://mail.exemple.test/boite"),
+        )
+        .await
+        .unwrap_err();
+    assert_eq!(err.code, crate::core_api::APPROVAL_REQUIRED);
+    assert!(h.api.screen().is_live(&session));
+    let err = h
+        .call(
+            "screen.open_url",
+            open(&session, "https://autre.exemple.test/"),
+        )
+        .await
+        .unwrap_err();
+    assert_eq!(err.data.unwrap()["reason"], "outside_grant_app");
+}

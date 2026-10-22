@@ -100,7 +100,7 @@ pub fn save(path: &Path, list: &[Credential]) -> std::io::Result<()> {
 }
 
 /// Exact host of an `https` address on the default port, lower case (IDN in ASCII form).
-fn https_host(url: &str) -> Option<String> {
+pub(crate) fn https_host(url: &str) -> Option<String> {
     let url = url::Url::parse(url).ok()?;
     (url.scheme() == "https" && url.port().is_none())
         .then(|| url.host_str().map(str::to_string))

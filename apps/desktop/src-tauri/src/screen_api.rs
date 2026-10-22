@@ -1256,6 +1256,27 @@ impl ScreenApi {
             approval,
         } = parse(params)?;
         self.rules(denied_apps)?;
+        // An automation's granted session opens only an address on its grant's hosts, exactly
+        // (catalog starts included); anything else ends the session.
+        let outside = {
+            let url = url.clone();
+            self.on_session(session_id.clone(), move |active| {
+                Ok(active.grant.as_ref().is_some_and(|g| {
+                    !crate::credentials::https_host(&url)
+                        .is_some_and(|h| g.keys.contains(&h.to_lowercase()))
+                }))
+            })
+            .await?
+        };
+        if outside {
+            self.shared.end(Some(&session_id));
+            log::info!("automation session ended: address outside its grant opened");
+            return Err(InboundError {
+                code: SCREEN_PRIVACY,
+                message: "adresse hors de l'envoi automatique".into(),
+                data: Some(json!({ "reason": "outside_grant_app" })),
+            });
+        }
         if !ifa_screen::is_catalog_start(&url) {
             // Refused addresses are refused for what they are, before any token is spent.
             let checked = url.clone();
