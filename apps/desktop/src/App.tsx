@@ -228,11 +228,12 @@ export function App() {
     void invoke('panel_toggle').catch(() => undefined);
   }, []);
 
-  // Right click: native menu « Réglages… » / « Ma mémoire… » / « Ma mémoire en 3D » (built once).
+  // Right click: native menu « panneau du quotidien » / « Réglages… » / « Ma mémoire… » / « Ma mémoire en 3D » (built once).
   const menu = useRef<Promise<Menu> | null>(null);
   const onOpenMenu = useCallback(() => {
     menu.current ??= Menu.new({
       items: [
+        { id: 'panel', text: fr.daily.panel.open, action: onOpenPanel },
         { id: 'settings', text: fr.orb.menu.settings, action: () => void invoke('settings_open').catch(() => undefined) },
         {
           id: 'memory',
@@ -258,7 +259,7 @@ export function App() {
       menu.current = null;
       void invoke('settings_open').catch(() => undefined);
     });
-  }, []);
+  }, [onOpenPanel]);
 
   const shown = notice ? 'error' : orbStateWithVoice(state, voice.orb);
   const tier: OrbTier = orbTier(env?.appleSilicon ?? false);
