@@ -223,10 +223,12 @@ export function seatbeltProfile(p: ProfileInput): string {
   // Files that run code on the owner's next git command or shell `cd`, in any repository under a write grant.
   // Case-insensitive by hand (APFS): no `.git` (hooks, config, info/attributes, or the folder replaced), `.envrc` or `.husky`.
   lines.push('(deny file-write* (regex #"/\\.[gG][iI][tT](/|$)") (regex #"/\\.([eE][nN][vV][rR][cC]|[hH][uU][sS][kK][yY])(/|$)"))');
-  // A bare repository needs HEAD (or packed-refs), objects/ and refs/: none of them under an owner write grant, so
-  // git never discovers one the module made there.
+  // A bare repository needs HEAD (or packed-refs), objects/ and refs/: none of them anywhere the module writes (its
+  // own folders too: a link could point at one), so git never discovers one the module made.
   const bareGit = '(regex #"/([hH][eE][aA][dD]|[pP][aA][cC][kK][eE][dD]-[rR][eE][fF][sS])$") (regex #"/([oO][bB][jJ][eE][cC][tT][sS]|[rR][eE][fF][sS])(/|$)")';
-  for (const g of writePaths) lines.push(`(deny file-write* (require-all ${subpath(g)} (require-any ${bareGit})))`);
+  for (const g of writes) lines.push(`(deny file-write* (require-all ${subpath(g)} (require-any ${bareGit})))`);
+  // No link made or moved into an owner grant: the owner's tools would follow it out of the folder they expect.
+  for (const g of writePaths) lines.push(`(deny file-write-create (require-all ${subpath(g)} (vnode-type SYMLINK)))`);
   // Last: the module cannot rewrite, move or replace its own code.
   for (const r of (p.readOnly ?? []).map(checkPath)) lines.push(`(deny file-write* ${subpath(r)})`);
   return lines.join('\n') + '\n';

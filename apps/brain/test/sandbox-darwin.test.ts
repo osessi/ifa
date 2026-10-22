@@ -162,11 +162,30 @@ describe.skipIf(process.platform !== 'darwin')('sandbox under Seatbelt (macOS)',
       attempt('objects', `fs.mkdirSync(${j(path.join(dir, 'objects'))})`),
       attempt('refs', `fs.mkdirSync(${j(path.join(dir, 'Refs'))})`),
       attempt('config', `fs.writeFileSync(${j(path.join(dir, 'config'))}, 'x')`),
-      // The module's own folder is not an owner grant.
+      // Nor in the module's own folders (a link could point at one there).
       attempt('own-head', `fs.writeFileSync(${j(path.join(moduleDir, 'HEAD'))}, 'x')`),
+      attempt('own-refs', `fs.mkdirSync(${j(path.join(moduleDir, 'home', 'refs'))})`),
+      attempt('tmp-objects', `fs.mkdirSync(${j(path.join(tmpDir, 'objects'))})`),
+      attempt('own-file', `fs.writeFileSync(${j(path.join(moduleDir, 'notes.txt'))}, 'x')`),
     ].join('\n');
     const r = await run(script, { writePaths: [outside] });
-    expect(r.out.split('\n')).toEqual(['head EPERM', 'head-case EPERM', 'packed EPERM', 'objects EPERM', 'refs EPERM', 'config ok', 'own-head ok']);
+    expect(r.out.split('\n')).toEqual(['head EPERM', 'head-case EPERM', 'packed EPERM', 'objects EPERM', 'refs EPERM', 'config ok', 'own-head EPERM', 'own-refs EPERM', 'tmp-objects EPERM', 'own-file ok']);
+  });
+
+  it('no_symlink_made_or_moved_into_a_write_grant', async () => {
+    const dir = path.join(outside, 'links');
+    fs.mkdirSync(dir, { recursive: true });
+    const j = JSON.stringify;
+    const attempt = (label: string, code: string) => `try { ${code}; console.log(${j(label)}, 'ok') } catch (e) { console.log(${j(label)}, e.code) }`;
+    const script = [
+      `const fs = require('fs');`,
+      attempt('symlink', `fs.symlinkSync('/etc/hosts', ${j(path.join(dir, 'l'))})`),
+      attempt('own-symlink', `fs.symlinkSync('/etc/hosts', ${j(path.join(moduleDir, 'l'))})`),
+      attempt('move-in', `fs.renameSync(${j(path.join(moduleDir, 'l'))}, ${j(path.join(dir, 'm'))})`),
+      attempt('file', `fs.writeFileSync(${j(path.join(dir, 'f.txt'))}, 'x')`),
+    ].join('\n');
+    const r = await run(script, { writePaths: [outside] });
+    expect(r.out.split('\n')).toEqual(['symlink EPERM', 'own-symlink ok', 'move-in EPERM', 'file ok']);
   });
 
   it('module_own_home_keeps_its_npm_config', async () => {
