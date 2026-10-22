@@ -71,6 +71,9 @@ export function registerHandlers(server: RpcServer, version: string, deps: Handl
     ctx.daily?.timeZoneChanged();
   });
   server.onNotification('system.power', ({ state, at }) => ctx.daily?.power(state, at));
+  server.onNotification('system.app_activated', ({ bundleId, at, ownAction }) => ctx.daily?.systemEvent({ kind: 'app_opened', bundleId, at, ownAction }));
+  server.onNotification('system.file_added', ({ folder, name, at, ownAction }) => ctx.daily?.systemEvent({ kind: 'file_added', folder, name, at, ownAction }));
+  server.onNotification('system.folder_denied', ({ folder }) => ctx.daily?.folderDenied(folder));
   server.onNotification('screen.interrupted', ({ sessionId }) => ctx.agent?.screenInterrupted(sessionId));
   // Before `brain.init` the report is lost; the core sends it again when the brain is ready.
   server.onNotification('triggers.hardware', (report) => ctx.bus?.hardware(report));

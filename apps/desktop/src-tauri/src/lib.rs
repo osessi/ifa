@@ -383,6 +383,9 @@ async fn set_autostart(
 /// Coffre partagé entre les commandes Tauri et les requêtes du cerveau.
 struct SharedVault(Arc<dyn Vault>);
 
+/// Keeps the app-activation observer alive (a type of its own: Tauri state is keyed by type).
+struct AppWatchGuard(#[allow(dead_code)] std::sync::Mutex<ifa_platform::SignalsGuard>);
+
 /// Après `set`/`delete` : le cerveau invalide son cache (le message ne porte que le nom). Un
 /// cerveau absent n'a rien en cache : il relira la clé à son prochain démarrage.
 async fn notify_secret_changed(supervisor: &Supervisor, entry: String) {
@@ -984,6 +987,12 @@ pub fn run() {
                 });
             }
             // Setup runs on the main thread, whose run loop delivers the OS events.
+            match system_events::start_app_watch(app.handle(), &*signals) {
+                Ok(guard) => {
+                    app.manage(AppWatchGuard(std::sync::Mutex::new(guard)));
+                }
+                Err(e) => log::warn!("app activations unavailable: {e}"),
+            }
             match system_events::start(app.handle(), signals, relay) {
                 Ok(guard) => {
                     app.manage(std::sync::Mutex::new(guard));

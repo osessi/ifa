@@ -30,7 +30,7 @@ use crate::folders::Folders;
 use crate::modules_registry::{self, ModuleEntry, Modules};
 use crate::protected::{self, Confirms, CONFIRM_WINDOW};
 use crate::screen_api::ScreenApi;
-use crate::system_events::{self, ListenGate};
+use crate::system_events::{self, AppWatch, ListenGate};
 
 /// Code JSON-RPC : le cerveau demande un secret hors de la liste blanche.
 pub const SECRET_NOT_ALLOWED: i64 = -32010;
@@ -100,6 +100,8 @@ pub struct CoreApi {
     screen: Arc<ScreenApi>,
     /// Watched folders and the owner's folder grants (`events.watch`).
     folders: Arc<Folders>,
+    /// Watched apps (`events.watch`) and Ifa's own last `system.open`.
+    app_watch: Mutex<AppWatch>,
 }
 
 /// Turns remembered in start order: enough to recognise a late event from a recent turn.
@@ -387,6 +389,7 @@ impl CoreApi {
             listen: Mutex::new(ListenGate::default()),
             screen: Arc::new(ScreenApi::unsupported()),
             folders: Arc::new(Folders::unsupported()),
+            app_watch: Mutex::new(AppWatch::default()),
         }
     }
 
@@ -507,6 +510,21 @@ impl CoreApi {
     /// microphone closed (blocking probe, run on the voice engine thread).
     pub fn may_open_listen_window(&self) -> bool {
         !self.listen_gate().dnd_on(system_events::now_ms()) && !self.quiet_blocks_listening_now()
+    }
+
+    /// `system.app_activated` params when `bundle_id` is watched (Ifa's own when a screen
+    /// session runs or Ifa just opened something).
+    pub fn app_activated(&self, bundle_id: &str) -> Option<Value> {
+        let in_session = self.screen.in_session();
+        self.app_watch
+            .lock()
+            .unwrap_or_else(|e| e.into_inner())
+            .activation(
+                bundle_id,
+                Instant::now(),
+                system_events::now_ms(),
+                in_session,
+            )
     }
 
     pub fn note_session(&self) {
@@ -1213,6 +1231,11 @@ impl CoreApi {
                     target: OpenTarget,
                 }
                 let P { target } = parse(params)?;
+                // Before the launch: the app may come to the front before the call returns.
+                self.app_watch
+                    .lock()
+                    .unwrap_or_else(|e| e.into_inner())
+                    .note_open(Instant::now());
                 let was_revealed = |o: OpenOutcome| o == OpenOutcome::Revealed;
                 let revealed = match target {
                     // Le cœur revérifie l'application résolue contre sa propre liste d'interdits,
@@ -1577,9 +1600,14 @@ impl InboundHandler for CoreApi {
             "events.watch" => {
                 #[derive(Deserialize)]
                 struct P {
+                    apps: Vec<String>,
                     folders: Vec<String>,
                 }
-                let P { folders } = parse(params)?;
+                let P { apps, folders } = parse(params)?;
+                self.app_watch
+                    .lock()
+                    .unwrap_or_else(|e| e.into_inner())
+                    .set_apps(&apps);
                 let me = self.folders.clone();
                 blocking(move || Ok(me.watch(&folders))).await
             }

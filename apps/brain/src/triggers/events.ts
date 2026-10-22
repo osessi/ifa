@@ -19,7 +19,10 @@ export type SystemEvent =
   | { kind: 'app_opened'; bundleId: string; at: number; ownAction: boolean }
   | { kind: 'power'; state: 'wake' | 'unlock' | 'launch'; at: number }
   | { kind: 'file_added'; folder: string; name: string; at: number; ownAction: boolean }
-  | { kind: 'calendar_soon'; eventKey: string; title: string; location: string | null; startAt: number };
+  | { kind: 'calendar_soon'; eventKey: string; title: string; location: string | null; startAt: number; origin: CalendarOrigin };
+
+/** Where a calendar event was read: the macOS calendar, or Google Agenda on screen (each with its own policy). */
+export type CalendarOrigin = 'calendar' | 'google_calendar_web';
 
 /** Glob on a file name: `*` and `?` only, case- and accent-insensitive; no pattern matches everything. */
 export function nameMatches(glob: string | null, name: string): boolean {
@@ -81,7 +84,7 @@ export function eventTurn(title: string, instruction: string, ev: SystemEvent): 
     case 'file_added':
       return wrap('filename', { folder: ev.folder, name: ev.name });
     case 'calendar_soon':
-      return wrap('calendar', { title: ev.title, location: ev.location, startAt: ev.startAt });
+      return wrap(ev.origin, { title: ev.title, location: ev.location, startAt: ev.startAt });
     default:
       return { text: head, source: null };
   }
@@ -152,6 +155,7 @@ export const CALENDAR_REFRESH_MS = 3 * HOUR;
 const CALENDAR_READ_MAX = 100;
 
 interface Upcoming {
+  origin: CalendarOrigin;
   eventKey: string;
   title: string;
   location: string | null;
@@ -226,7 +230,7 @@ export class CalendarSoon {
       const { events } = await this.deps.core.request('calendar.events', { from: now, to: now + CALENDAR_AHEAD_MS, limit: CALENDAR_READ_MAX });
       this.events = events
         .filter((e) => !e.allDay && e.start > now)
-        .map((e) => ({ eventKey: eventKey(e.id, e.start), title: e.title, location: e.location, startAt: e.start }));
+        .map((e) => ({ origin: 'calendar' as const, eventKey: eventKey(e.id, e.start), title: e.title, location: e.location, startAt: e.start }));
       this.prune();
     } catch (e) {
       // A failed read keeps what was known (the next read tries again).
@@ -239,13 +243,14 @@ export class CalendarSoon {
     const now = this.deps.now();
     this.web = items
       .filter((i) => i.kind === 'event' && i.at > now && i.at <= now + CALENDAR_AHEAD_MS)
-      .map((i) => ({ eventKey: eventKey(i.externalId, i.at), title: i.subject ?? i.text, location: null, startAt: i.at }));
+      .map((i) => ({ origin: 'google_calendar_web' as const, eventKey: eventKey(i.externalId, i.at), title: i.subject ?? i.text, location: null, startAt: i.at }));
     this.prune();
   }
 
   private upcoming(): Upcoming[] {
     const choices = calendarChoices(this.deps.settings);
-    return [...(choices.has('macos') ? this.events : []), ...(choices.has('google_web') ? this.web : [])];
+    const ok = (origin: CalendarOrigin) => this.deps.policy(origin) !== 'refuse';
+    return [...(choices.has('macos') && ok('calendar') ? this.events : []), ...(choices.has('google_web') && ok('google_calendar_web') ? this.web : [])];
   }
 
   /** Fired keys of events no longer known are forgotten (moved or cancelled). */
@@ -281,7 +286,7 @@ export class CalendarSoon {
       if (fireAt > now) continue;
       this.fired.add(`${a.id}:${ev.eventKey}`);
       if (now >= ev.startAt) continue;
-      out.push({ automationId: a.id, event: { kind: 'calendar_soon', eventKey: ev.eventKey, title: ev.title, location: ev.location, startAt: ev.startAt } });
+      out.push({ automationId: a.id, event: { kind: 'calendar_soon', eventKey: ev.eventKey, title: ev.title, location: ev.location, startAt: ev.startAt, origin: ev.origin } });
     }
     return out;
   }

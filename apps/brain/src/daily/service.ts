@@ -318,8 +318,8 @@ export class DailyService implements DailyApi, AutomationApi {
   }
 
   async submitNotice(n: Notice): Promise<void> {
-    await this.deliverer.notice(n);
-    this.hub.emit({ kind: 'notice', notice: n });
+    // A dropped notice (invalid, refused source, source off) starts nothing either.
+    if ((await this.deliverer.notice(n)) !== 'dropped') this.hub.emit({ kind: 'notice', notice: n });
   }
 
   /** `system.app_activated` / `system.file_added` from the core (only what `events.watch` asked for). */

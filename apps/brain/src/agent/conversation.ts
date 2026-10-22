@@ -1,6 +1,7 @@
 import { randomUUID } from 'node:crypto';
 import type { Trigger } from '@ifa/protocol';
 import type { Db } from '../db/open.js';
+import { OWNER_ABSENT_TRIGGERS } from '../legba/gate.js';
 import type { TaintFlags } from '../legba/untrusted.js';
 import type { ChatMessage } from '../models/types.js';
 
@@ -119,15 +120,18 @@ export function recentHistory(db: Db, conversationId: string, now: number): Stor
  * encore ouverte, avec son historique ; sinon une nouvelle conversation. An automation's turn always starts its own
  * conversation, and the owner's turns never resume one.
  */
+const ABSENT_SQL = [...OWNER_ABSENT_TRIGGERS].map((t) => `'${t}'`).join(', ');
+
 export function openConversation(
   db: Db,
   opts: { conversationId?: string; trigger: Trigger; now: number },
 ): { id: string; history: StoredMessage[] } {
-  if (opts.trigger === 'schedule') return { id: createConversation(db, opts.trigger, opts.now), history: [] };
+  // The owner is away (a schedule or an event): a fresh conversation, never one of his, never one of another run.
+  if (OWNER_ABSENT_TRIGGERS.has(opts.trigger)) return { id: createConversation(db, opts.trigger, opts.now), history: [] };
   const id =
     opts.conversationId ??
     (
-      db.raw.prepare("SELECT id FROM conversations WHERE trigger != 'schedule' ORDER BY last_at DESC, rowid DESC LIMIT 1").get() as
+      db.raw.prepare(`SELECT id FROM conversations WHERE trigger NOT IN (${ABSENT_SQL}) ORDER BY last_at DESC, rowid DESC LIMIT 1`).get() as
         | { id: string }
         | undefined
     )?.id;

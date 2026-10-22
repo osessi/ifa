@@ -32,8 +32,8 @@ pub use folders::{
 };
 pub use runner::{CmdOutput, CommandRunner, RecordingRunner, SystemRunner};
 pub use signals::{
-    quiet_verdict, Display, FakeSignals, PowerCallback, PowerEvent, QuietRaw, QuietSignals, Rect,
-    SignalsGuard, SystemSignals, WindowBounds, DEFAULT_QUIET_APPS,
+    quiet_verdict, AppCallback, Display, FakeSignals, PowerCallback, PowerEvent, QuietRaw,
+    QuietSignals, Rect, SignalsGuard, SystemSignals, WindowBounds, DEFAULT_QUIET_APPS,
 };
 pub use unsupported::{
     BasicHardware, UnsupportedActivity, UnsupportedBiometric, UnsupportedSignals, UnsupportedSystem,

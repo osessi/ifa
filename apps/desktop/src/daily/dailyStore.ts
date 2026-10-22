@@ -5,6 +5,7 @@ import {
   type Automation,
   type AutomationSchedule,
   type DailyEvent,
+  type EventCondition,
   type DndState,
   type RecapEntry,
   type Reminder,
@@ -126,13 +127,44 @@ export function automationWhen(s: AutomationSchedule): string {
   }
 }
 
+/** Feminine kinds take « importante ». Mirrors the brain's `CONDITION_FR`. */
+const FEMININE_NOTICES = new Set(['calendar']);
+
+/** « quand un mail de « comptable » arrive », « quand vous ouvrez Figma », « au réveil du Mac »… */
+export function automationCondition(on: EventCondition): string {
+  const O = A.on;
+  switch (on.kind) {
+    case 'notice': {
+      const kinds: Record<string, string> = O.noticeKinds;
+      const labels: Record<string, string> = fr.daily.sources;
+      const known = Object.hasOwn(kinds, on.source);
+      const fem = !known || FEMININE_NOTICES.has(on.source);
+      return fmt(O.notice, {
+        what: known ? kinds[on.source]! : fmt(O.noticeOther, { source: Object.hasOwn(labels, on.source) ? labels[on.source]! : on.source }),
+        important: on.importantOnly ? (fem ? O.importantFem : O.important) : '',
+        from: on.from ? fmt(O.noticeFrom, { from: on.from }) : '',
+      });
+    }
+    case 'app_opened':
+      return fmt(O.appOpened, { app: on.name ?? on.bundleId });
+    case 'power':
+      return O.power[on.state];
+    case 'file_added':
+      return fmt(O.fileAdded, {
+        pattern: on.pattern ? fmt(O.pattern, { pattern: on.pattern }) : '',
+        folder: on.folder.replace(/\/+$/, '').split('/').at(-1) || on.folder,
+      });
+    case 'calendar_soon':
+      return fmt(O.calendarSoon, { n: on.minutesBefore, title: on.titleMatch ? fmt(O.titleMatch, { title: on.titleMatch }) : '' });
+  }
+}
+
 export type AutomationAction = 'pause' | 'resume' | 'delete' | 'run_now';
 
 /** What a panel row shows (plain text only) and the buttons it offers. */
 export function automationRow(a: Automation): { when: string; state: string; last: string | null; sends: string | null; actions: AutomationAction[] } {
   return {
-    // shortcut: an event automation shows no wording until the event-trigger task adds its condition text.
-    when: a.schedule ? automationWhen(a.schedule) : '',
+    when: a.schedule ? automationWhen(a.schedule) : a.on ? automationCondition(a.on) : '',
     state: A.state[a.state],
     last: a.lastRun ? fmt(A.last, { status: A.status[a.lastRun.status], time: time.format(a.lastRun.at) }) : null,
     sends: a.sends ? fmt(A.sends, { recipient: a.sends.recipient, app: a.sends.app }) : null,

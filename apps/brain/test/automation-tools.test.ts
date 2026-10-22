@@ -129,7 +129,7 @@ describe('automation tools', () => {
     expect(a).toMatchObject({ title: 'Mails du soir', instruction: OWNER, state: 'active', nextRunAt: Date.parse('2026-10-21T17:00:00Z') });
     expect(a!.schedule).toEqual(DAILY);
     const audit = db.raw.prepare("SELECT payload_json FROM audit_log WHERE action = 'automation.created'").get() as { payload_json: string };
-    expect(JSON.parse(audit.payload_json)).toEqual({ id: a!.id, times: 1, repeat: 'daily', sends: false });
+    expect(JSON.parse(audit.payload_json)).toEqual({ id: a!.id, times: 1, repeat: 'daily', on: null, sends: false });
   });
 
   it('cap_50', async () => {

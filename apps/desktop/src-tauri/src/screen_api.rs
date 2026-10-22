@@ -655,6 +655,11 @@ impl ScreenApi {
         lock(&self.shared.input).0 > 0 || !lock(&self.fills).is_empty()
     }
 
+    /// A screen session is running.
+    pub fn in_session(&self) -> bool {
+        lock(&self.shared.current).is_some()
+    }
+
     /// No synthetic input posted now nor within [`SYNTHETIC_INPUT_TAIL`] before `now`.
     pub fn input_quiet(&self, now: std::time::Instant) -> bool {
         let input = lock(&self.shared.input);

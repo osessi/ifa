@@ -2,7 +2,7 @@ import type { z } from 'zod';
 import type { Recap, Risk, Trigger } from '@ifa/protocol';
 import type { MuteRule } from '../daily/recap/triage.js';
 import type { ReminderAction, ReminderRow } from '../daily/reminders.js';
-import type { AutomationSchedule, AutomationRunStatus } from '@ifa/protocol';
+import type { AutomationSchedule, AutomationRunStatus, EventCondition } from '@ifa/protocol';
 import type { AutomationRow, TaskRow } from '../daily/repo.js';
 import type { Db } from '../db/open.js';
 import type { TaintFlags } from '../legba/untrusted.js';
@@ -135,8 +135,12 @@ export interface ToolMemory {
 
 /** Automations as the agent tools use them (implemented by `DailyService`). Audited with ids only. */
 export interface AutomationApi {
-  /** Throws RangeError on an invalid schedule, `TooManyAutomationsError` past the cap. */
-  createAutomation(a: { title: string; instruction: string; schedule: AutomationSchedule; turnId: string | null }): AutomationRow;
+  /** Exactly one of `schedule` and `on`. Throws RangeError on an invalid schedule, `TooManyAutomationsError` past the cap. */
+  createAutomation(a: { title: string; instruction: string; schedule: AutomationSchedule | null; on?: EventCondition | null; turnId: string | null }): AutomationRow;
+  /** The core's answer for a folder a new `file_added` automation would watch; null: no answer. Never a prompt. */
+  checkFolder(folder: string): Promise<{ path: string; ok: boolean; reason?: string } | null>;
+  /** Whether a « before a calendar event » condition can work now (a calendar chosen, allowed and readable). */
+  calendarAvailable(): Promise<boolean>;
   /** Not deleted, oldest first. */
   listAutomations(): AutomationRow[];
   lastRun(id: string): { at: number; status: AutomationRunStatus } | null;

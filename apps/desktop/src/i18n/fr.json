@@ -585,6 +585,30 @@
         "yearly": "chaque année à {times}",
         "everyNYears": "tous les {n} ans à {times}",
         "once": "le {date} à {times}",
+        "on": {
+          "notice": "quand {what}{important}{from} arrive",
+          "noticeFrom": " de « {from} »",
+          "noticeKinds": {
+            "gmail": "un mail",
+            "mail": "un mail",
+            "whatsapp": "un message WhatsApp",
+            "messages": "un message",
+            "calendar": "une alerte du calendrier"
+          },
+          "noticeOther": "une notification {source}",
+          "important": " important",
+          "importantFem": " importante",
+          "appOpened": "quand vous ouvrez {app}",
+          "power": {
+            "wake": "au réveil du Mac",
+            "unlock": "au déverrouillage du Mac",
+            "launch": "au démarrage d’Ifa"
+          },
+          "fileAdded": "quand un fichier{pattern} arrive dans {folder}",
+          "pattern": " « {pattern} »",
+          "calendarSoon": "{n} min avant chaque rendez-vous{title}",
+          "titleMatch": " « {title} »"
+        },
         "weekdays": {
           "mo": "lundi",
           "tu": "mardi",

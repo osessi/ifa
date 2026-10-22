@@ -1,7 +1,8 @@
-import { recurrenceSchema, weekdaySchema, type AutomationSchedule, type Recurrence } from '@ifa/protocol';
+import { recurrenceSchema, weekdaySchema, type AutomationSchedule, type EventCondition, type Recurrence } from '@ifa/protocol';
 import { z } from 'zod';
 import { TooManyAutomationsError, validateSchedule, type ScheduleError } from '../daily/automations.js';
-import { AUTOMATION_STATUS_FR, AUTOMATION_WHEN_FR } from '../daily/phrases.fr.js';
+import { AUTOMATION_STATUS_FR, AUTOMATION_WHEN_FR, CONDITION_FR, EVENT_CONDITION_ERRORS_FR } from '../daily/phrases.fr.js';
+import { sourceForApp } from '../legba/sources.js';
 import { cleanText, type AutomationRow } from '../daily/repo.js';
 import { epochToLocal, localToEpoch } from '../daily/time.js';
 import { fold, timeZoneOf, whenFr } from './reminders.js';
@@ -23,10 +24,9 @@ export function automationsOf(deps: ToolDeps): AutomationApi {
 const quote = (s: string) => `« ${cleanText(s)} »`;
 const cut = (s: string, max: number) => Array.from(s).slice(0, max).join('');
 
-/** « tous les jours à 18:00 » of a stored automation. */
-export function scheduleFr(a: Pick<AutomationRow, 'schedule' | 'createdAt'>, tz: string): string {
-  // shortcut: an event automation has no wording yet, until the event-trigger task adds conditionFr(on).
-  if (a.schedule === null) return '';
+/** « tous les jours à 18:00 » or « quand vous ouvrez Figma » of a stored automation. */
+export function scheduleFr(a: Pick<AutomationRow, 'schedule' | 'on' | 'createdAt'>, tz: string): string {
+  if (a.schedule === null) return a.on ? CONDITION_FR(a.on) : '';
   return AUTOMATION_WHEN_FR(a.schedule, a.schedule.date ?? epochToLocal(a.createdAt, tz).slice(0, 10));
 }
 
@@ -42,7 +42,7 @@ const SCHEDULE_ERRORS: Record<ScheduleError, string> = {
 const hhmm = z.string().regex(/^([01]\d|2[0-3]):[0-5]\d$/);
 const createInput = z.object({
   title: z.string().trim().min(1).max(80).describe('Nom court de l’automatisation.'),
-  times: z.array(hhmm).min(1).max(24).describe('Heures locales HH:mm, au moins 15 minutes d’écart.'),
+  times: z.array(hhmm).min(1).max(24).optional().describe('Heures locales HH:mm, au moins 15 minutes d’écart. Absent avec on.'),
   date: z
     .string()
     .regex(/^\d{4}-\d{2}-\d{2}$/)
@@ -60,6 +60,23 @@ const createInput = z.object({
         .describe('Dernier jour, AAAA-MM-JJ.'),
     })
     .optional(),
+  // Flat for the providers (no oneOf); `onSchema` checks it per kind.
+  on: z
+    .object({
+      kind: z
+        .enum(['notice', 'app_opened', 'power', 'file_added', 'calendar_soon'])
+        .describe('notice : mail ou message reçu ; app_opened : app ouverte ; power : réveil, déverrouillage ; file_added : nouveau fichier ; calendar_soon : avant un rendez-vous.'),
+      app: z.string().trim().min(1).max(80).optional().describe('notice, app_opened : Gmail, Mail, WhatsApp, Messages, Figma…'),
+      from: z.string().trim().min(1).max(80).optional().describe('notice : mot du nom de l’expéditeur.'),
+      importantOnly: z.boolean().optional().describe('notice : seulement les importants.'),
+      state: z.enum(['wake', 'unlock', 'launch']).optional().describe('power : wake réveil du Mac, unlock déverrouillage, launch démarrage d’Ifa.'),
+      folder: z.string().trim().min(1).max(1024).optional().describe('file_added : chemin du dossier, ~ accepté.'),
+      pattern: z.string().trim().min(1).max(64).optional().describe('file_added : motif du nom, ex. *.pdf.'),
+      minutesBefore: z.number().int().min(1).max(240).optional().describe('calendar_soon : minutes avant.'),
+      titleMatch: z.string().trim().min(1).max(80).optional().describe('calendar_soon : mot du titre ; absent : chaque rendez-vous.'),
+    })
+    .optional()
+    .describe('Au lieu des heures : l’événement qui la déclenche (« quand… »).'),
   sends: z
     .object({ app: z.string().trim().min(1).max(80), recipient: z.string().trim().min(1).max(80), text: z.string().min(1).max(1000) })
     .optional()
@@ -67,7 +84,7 @@ const createInput = z.object({
 });
 type CreateInput = z.infer<typeof createInput>;
 
-function scheduleOf(i: CreateInput, tz: string): AutomationSchedule {
+function scheduleOf(i: CreateInput & { times: string[] }, tz: string): AutomationSchedule {
   let repeat: Recurrence | null = null;
   if (i.repeat) {
     let until: number | undefined;
@@ -83,13 +100,97 @@ function scheduleOf(i: CreateInput, tz: string): AutomationSchedule {
   return { times: [...new Set(i.times)].sort(), date: i.date ?? null, repeat };
 }
 
+const onSchema = z.discriminatedUnion('kind', [
+  z.object({ kind: z.literal('notice'), app: z.string(), from: z.string().optional(), importantOnly: z.boolean().optional() }),
+  z.object({ kind: z.literal('app_opened'), app: z.string() }),
+  z.object({ kind: z.literal('power'), state: z.enum(['wake', 'unlock', 'launch']) }),
+  z.object({ kind: z.literal('file_added'), folder: z.string(), pattern: z.string().optional() }),
+  z.object({ kind: z.literal('calendar_soon'), minutesBefore: z.number(), titleMatch: z.string().optional() }),
+]);
+type OnInput = z.infer<typeof onSchema>;
+const onOf = (i: CreateInput): OnInput | null => (i.on ? (onSchema.safeParse(i.on).data ?? null) : null);
+
+/** Notice sources by the app's name as said (the banner sources); other apps go through `apps.resolve`. */
+const NOTICE_APPS: Readonly<Record<string, string>> = {
+  gmail: 'gmail',
+  mail: 'mail',
+  mails: 'mail',
+  'apple mail': 'mail',
+  whatsapp: 'whatsapp',
+  messages: 'messages',
+  imessage: 'messages',
+  sms: 'messages',
+  calendrier: 'calendar',
+  calendar: 'calendar',
+};
+
+/** The condition as the card shows it, before the app or folder is resolved. */
+function draftCondition(on: OnInput): EventCondition {
+  switch (on.kind) {
+    case 'notice':
+      return { kind: 'notice', source: NOTICE_APPS[fold(on.app)] ?? on.app, from: on.from ?? null, importantOnly: on.importantOnly ?? false };
+    case 'app_opened':
+      return { kind: 'app_opened', bundleId: on.app, name: on.app };
+    case 'power':
+      return on;
+    case 'file_added':
+      return { kind: 'file_added', folder: on.folder, pattern: on.pattern ?? null };
+    case 'calendar_soon':
+      return { kind: 'calendar_soon', minutesBefore: on.minutesBefore, titleMatch: on.titleMatch ?? null };
+  }
+}
+
+const eventError = (code: keyof typeof EVENT_CONDITION_ERRORS_FR) => new ToolError(code, EVENT_CONDITION_ERRORS_FR[code]);
+
+const FOLDER_ERRORS: Readonly<Record<string, keyof typeof EVENT_CONDITION_ERRORS_FR>> = {
+  needs_pick: 'folder_needs_pick',
+  access_denied: 'folder_access_denied',
+  too_many: 'too_many_folders',
+};
+
+/** The stored condition: the app resolved, the folder as the core accepted it, the calendar readable. Never a prompt. */
+async function resolveCondition(on: OnInput, deps: ToolDeps, auto: AutomationApi): Promise<EventCondition> {
+  const bundleOf = async (name: string) => {
+    try {
+      return (await deps.core.request('apps.resolve', { name: cut(name, 64) })).bundleId;
+    } catch {
+      throw eventError('unknown_app');
+    }
+  };
+  switch (on.kind) {
+    case 'notice': {
+      const source = NOTICE_APPS[fold(on.app)] ?? sourceForApp(await bundleOf(on.app), deps.settings);
+      if (source === null) throw eventError('unknown_app');
+      return { kind: 'notice', source, from: on.from ? cleanText(on.from) : null, importantOnly: on.importantOnly ?? false };
+    }
+    case 'app_opened':
+      return { kind: 'app_opened', bundleId: await bundleOf(on.app), name: cleanText(on.app) };
+    case 'power':
+      return { kind: 'power', state: on.state };
+    case 'file_added': {
+      const answer = await auto.checkFolder(on.folder);
+      if (!answer) throw new ToolError('unavailable', 'Le Mac ne répond pas ; rien n’a été programmé.');
+      if (!answer.ok) throw eventError(FOLDER_ERRORS[answer.reason ?? ''] ?? 'folder_refused');
+      return { kind: 'file_added', folder: answer.path, pattern: on.pattern ?? null };
+    }
+    case 'calendar_soon':
+      if (!(await auto.calendarAvailable())) throw eventError('calendar_unavailable');
+      return { kind: 'calendar_soon', minutesBefore: on.minutesBefore, titleMatch: on.titleMatch ? cleanText(on.titleMatch) : null };
+  }
+}
+
 /** The schedule in French for the card; the raw times if it cannot be read (`run` refuses it). */
 function whenOf(i: CreateInput, deps: ToolDeps): string {
+  const on = onOf(i);
+  if (on) return CONDITION_FR(draftCondition(on));
+  if (i.on) return '';
+  if (!i.times) return '';
+  const times = i.times;
   try {
     const tz = timeZoneOf(deps);
-    return AUTOMATION_WHEN_FR(scheduleOf(i, tz), i.date ?? epochToLocal(deps.now().getTime(), tz).slice(0, 10));
+    return AUTOMATION_WHEN_FR(scheduleOf({ ...i, times }, tz), i.date ?? epochToLocal(deps.now().getTime(), tz).slice(0, 10));
   } catch {
-    return i.times.join(', ');
+    return times.join(', ');
   }
 }
 
@@ -103,33 +204,48 @@ function refuseSends(i: CreateInput): ToolError | null {
   return i.sends ? new ToolError('send_grant_unavailable', 'Les envois automatiques ne sont pas encore disponibles ; rien n’a été programmé.') : null;
 }
 
+/** Exactly one trigger, and no fixed send; refused before the card. */
+function precheckCreate(i: CreateInput): ToolError | null {
+  if (i.on && i.times) return eventError('on_and_times');
+  if (!i.on && !i.times) return eventError('no_trigger');
+  if (i.on && !onOf(i)) return new ToolError('invalid_on', 'Événement incomplet : précisez l’app, l’état, le dossier ou les minutes selon le type.');
+  return refuseSends(i);
+}
+
 export function automationCreateTool(deps: ToolDeps): ToolSpec<CreateInput, CreateOutput> {
   return {
     name: 'automation_create',
     description:
-      'Programme une automatisation : une consigne que Ifa exécutera seul aux heures dites (« tous les jours à 18 h, lis mes mails et fais-moi un résumé »). Seulement quand l’utilisateur le demande lui-même ; ses propres mots sont gardés tels quels. Pour un simple rappel, utilise reminder_create.',
+      'Programme une automatisation : une consigne que Ifa exécutera seul aux heures dites (« tous les jours à 18 h, lis mes mails et fais-moi un résumé ») ou quand un événement arrive (on : mail ou message reçu, app ouverte, réveil du Mac, nouveau fichier dans un dossier, N minutes avant un rendez-vous). Seulement quand l’utilisateur le demande lui-même ; ses propres mots sont gardés tels quels. Pour un simple rappel, utilise reminder_create.',
     risk: 'local_write',
     sideEffects: true,
     output: 'trusted',
     input: createInput,
     summarize: (i, c) => {
       const words = c?.ownerText ? ` : ${quote(cut(c.ownerText, 200))}` : '';
+      // « …, quand vous ouvrez Figma : « words » » — the condition already reads as a « quand ».
       return `Programmer l’automatisation ${quote(i.title)}, ${whenOf(i, deps)}${words}`;
     },
-    precheck: refuseSends,
+    precheck: precheckCreate,
     async run(i, ctx: ToolCtx) {
       // Defence in depth: the loop refuses first (`OWNER_ONLY_TOOLS`, `precheck`).
-      if (ctx.trigger === 'schedule' || !ctx.ownerText) throw new ToolError('owner_only', 'Seul le propriétaire peut programmer une automatisation.');
+      if (ctx.trigger === 'schedule' || ctx.trigger === 'event' || !ctx.ownerText) throw new ToolError('owner_only', 'Seul le propriétaire peut programmer une automatisation.');
       const auto = automationsOf(deps);
-      const refused = refuseSends(i);
+      const refused = precheckCreate(i);
       if (refused) throw refused;
       const tz = timeZoneOf(deps);
-      const schedule = scheduleOf(i, tz);
-      const v = validateSchedule(schedule, deps.now(), tz);
-      if (!v.ok) throw new ToolError(v.code, SCHEDULE_ERRORS[v.code]);
+      let schedule: AutomationSchedule | null = null;
+      let on: EventCondition | null = null;
+      const draft = onOf(i);
+      if (draft) on = await resolveCondition(draft, deps, auto);
+      else {
+        schedule = scheduleOf({ ...i, times: i.times! }, tz);
+        const v = validateSchedule(schedule, deps.now(), tz);
+        if (!v.ok) throw new ToolError(v.code, SCHEDULE_ERRORS[v.code]);
+      }
       let row: AutomationRow;
       try {
-        row = auto.createAutomation({ title: i.title, instruction: cut(cleanText(ctx.ownerText), INSTRUCTION_MAX), schedule, turnId: ctx.turnId });
+        row = auto.createAutomation({ title: i.title, instruction: cut(cleanText(ctx.ownerText), INSTRUCTION_MAX), schedule, on, turnId: ctx.turnId });
       } catch (e) {
         if (e instanceof TooManyAutomationsError) throw new ToolError('too_many', 'Trop d’automatisations ; supprimez-en une d’abord.');
         if (e instanceof RangeError) throw new ToolError('invalid', SCHEDULE_ERRORS.invalid);
