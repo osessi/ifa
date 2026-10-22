@@ -316,7 +316,7 @@ describe('styles', () => {
   it('no_overflow_at_min_width', () => {
     // jsdom has no layout, so the guarantee is structural: long words break and flex children may shrink, and no
     // fixed width in the settings or setup windows exceeds their minimum size (settings 680 px, setup 640 px).
-    expect(all.find((r) => r.path === './theme/base.css' && r.selector === ':root')?.body).toMatch(/overflow-wrap:\s*anywhere/);
+    expect(all.find((r) => r.path === './theme/base.css' && r.selector === ':root')?.body).toMatch(/overflow-wrap:\s*break-word/);
     const wide = all
       .filter((r) => /^\.\/(settings|setup|ui)\//.test(r.path))
       .flatMap((r) => [...r.body.matchAll(/(?:^|;)\s*(width|min-width)\s*:\s*(\d+)px/g)].map((m) => ({ ...r, px: Number(m[2]) })))

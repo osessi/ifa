@@ -15,6 +15,8 @@ vi.stubGlobal(
 );
 
 const { ConfirmBox } = await import('./Bubble');
+const { ScreenBubble } = await import('../screen/ScreenBubble');
+const { initialScreen } = await import('../screen/screenStore');
 
 afterEach(cleanup);
 
@@ -29,5 +31,25 @@ describe('confirm card', () => {
     expect(shown.getAttribute('dir')).toBe('auto');
     expect(shown.textContent).toBe(`Ouvrir fdp.exe <img src=x onerror=1> ${long}`);
     expect(container.querySelector('img')).toBeNull();
+  });
+
+  it('screen_texts_are_isolated_plain_text', () => {
+    const hostile = 'Code \u202eexe.pdf <b>x</b>';
+    const screen = {
+      ...initialScreen,
+      session: 'running' as const,
+      step: 2,
+      summary: hostile,
+      fill: { requestId: 'f1', prompt: hostile, app: hostile, host: 'banque.exemple', visible: true },
+    };
+    const { container } = render(<ScreenBubble screen={screen} inputBusy={false} />);
+    const isolated = [...container.querySelectorAll('bdi')];
+    // Step summary, the fill's place and its prompt.
+    expect(isolated).toHaveLength(3);
+    for (const el of isolated) {
+      expect(el.getAttribute('dir')).toBe('auto');
+      expect(el.textContent).not.toContain('\u202e');
+    }
+    expect(container.querySelector('b')).toBeNull();
   });
 });

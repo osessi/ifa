@@ -4,6 +4,7 @@ import fr from '../i18n/fr.json';
 import { fmt } from '../i18n/format';
 import { Button } from '../ui/Button';
 import { Icon } from '../ui/Icon';
+import { PlainText } from '../ui/PlainText';
 import { SYNTHETIC_TAIL_MS, fillReply, type FillRequest, type ScreenUiState } from './screenStore';
 
 /** True while the core posts synthetic input, and `SYNTHETIC_TAIL_MS` after. */
@@ -43,9 +44,13 @@ function FillBox({ fill, inputBusy }: { fill: FillRequest; inputBusy: boolean })
     <form className="confirm" onSubmit={submit} aria-labelledby={`fill-${fill.requestId}`}>
       <header className="confirm-head">
         <strong id={`fill-${fill.requestId}`}>{fr.bubble.screen.fill.title}</strong>
-        <span className="muted">{where}</span>
+        <span className="muted">
+          <PlainText value={where} />
+        </span>
       </header>
-      <p className="confirm-summary">{fill.prompt}</p>
+      <p className="confirm-summary">
+        <PlainText value={fill.prompt} max={Infinity} />
+      </p>
       <input
         type="password"
         className="fill-input"
@@ -87,7 +92,7 @@ export function ScreenBubble({ screen, inputBusy }: { screen: ScreenUiState; inp
       )}
       {screen.session === 'running' && screen.summary && (
         <p className="bubble-text muted">
-          {screen.step !== null ? fmt(fr.bubble.screen.step, { step: screen.step, summary: screen.summary }) : screen.summary}
+          <PlainText value={screen.step !== null ? fmt(fr.bubble.screen.step, { step: screen.step, summary: screen.summary }) : screen.summary} max={Infinity} />
         </p>
       )}
       {screen.session === 'paused' && <p className="note note-warn">{fr.bubble.screen.paused}</p>}

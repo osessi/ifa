@@ -8,7 +8,7 @@ import {
   SHAKE_MS,
   STEP_DOWN_WINDOW,
   benchEnabled,
-  fpsCap,
+  GLIDE_FPS,
   frameCap,
   initialUniforms,
   isSettled,
@@ -217,8 +217,8 @@ export function Orb({
       const { state: s, reduced, rest: restPref, eyes: eyeStyle } = live.current;
       const continuous = frameCap(s, reduced, restPref, activeTier);
       const breathing = s === 'sleeping' && continuous > 0;
-      // Glides, blinks, happy eyes and the shake run at the tier's rate even when the state is still.
-      const cap = continuous || fpsCap(activeTier);
+      // Glides, blinks, happy eyes and the shake still render in a still state, at most at the cursor's own rate.
+      const cap = continuous || GLIDE_FPS;
       const wait = last < 0 ? 0 : 1000 / cap - (now - last) - 2;
       if (wait > 0) {
         pace = window.setTimeout(() => {

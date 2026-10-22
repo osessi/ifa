@@ -332,8 +332,16 @@ export function Bubble() {
           </span>
         </header>
 
-        {ui.heard !== null && <p className="bubble-heard muted">{fmt(fr.bubble.heard, { text: ui.heard })}</p>}
-        {ui.unverified !== null && <p className="bubble-heard muted">{fmt(fr.bubble.unverified, { text: ui.unverified })}</p>}
+        {ui.heard !== null && (
+          <p className="bubble-heard muted">
+            <PlainText value={fmt(fr.bubble.heard, { text: ui.heard })} max={Infinity} />
+          </p>
+        )}
+        {ui.unverified !== null && (
+          <p className="bubble-heard muted">
+            <PlainText value={fmt(fr.bubble.unverified, { text: ui.unverified })} max={Infinity} />
+          </p>
+        )}
 
         <ScreenBubble screen={ui.screen} inputBusy={inputBusy} />
 
@@ -353,7 +361,11 @@ export function Bubble() {
           !ui.confirm && <p className="bubble-text muted">{fr.bubble.working}</p>
         )}
 
-        {ui.error && <p className="note note-error">{ui.error.message}</p>}
+        {ui.error && (
+          <p className="note note-error">
+            <PlainText value={ui.error.message} max={Infinity} />
+          </p>
+        )}
 
         {ui.confirmLost && <p className="note note-error">{fr.bubble.confirm.lost}</p>}
 

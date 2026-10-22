@@ -4,8 +4,9 @@
   font: var(--text-body);
   color: var(--text);
   -webkit-font-smoothing: antialiased;
-  /* A long name or address breaks rather than widening its window. */
-  overflow-wrap: anywhere;
+  /* A long name or address breaks rather than widening its window; containers of long untrusted text set
+     `anywhere` themselves (it also lowers min-content sizes, which would break short labels mid-word). */
+  overflow-wrap: break-word;
 }
 
 /* Transparent: the orb draws on nothing, the other windows paint their own surface. */

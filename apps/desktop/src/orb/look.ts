@@ -248,6 +248,8 @@ export type OrbTier = 'low' | 'high';
 export const orbTier = (appleSilicon: boolean): OrbTier => (appleSilicon ? 'high' : 'low');
 /** Frame-rate cap while animating. */
 export const fpsCap = (tier: OrbTier): 30 | 60 => (tier === 'high' ? 60 : 30);
+/** Frame-rate cap of glides, blinks and happy eyes in a still state: the cursor itself comes at 30 Hz at most. */
+export const GLIDE_FPS = 30;
 /** Frame-rate cap of the slow breathing at rest. */
 export const REST_FPS = 20;
 
