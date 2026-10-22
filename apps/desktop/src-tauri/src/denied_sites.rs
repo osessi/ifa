@@ -43,7 +43,8 @@ pub fn normalize(entry: &str) -> Option<String> {
         return None;
     }
     let host = match url::Host::parse(entry).ok()? {
-        url::Host::Domain(d) => d,
+        // UTS-46 maps `。`, `．` and `｡` to `.`: trim a trailing one after parsing too.
+        url::Host::Domain(d) => d.trim_end_matches('.').to_string(),
         url::Host::Ipv4(ip) => ip.to_string(),
         url::Host::Ipv6(_) => return None,
     };
@@ -94,6 +95,8 @@ mod tests {
         assert_eq!(normalize(".example.org."), Some("example.org".into()));
         assert_eq!(normalize("banque-é.fr"), Some("xn--banque--hya.fr".into()));
         assert_eq!(normalize("10.0.0.1"), Some("10.0.0.1".into()));
+        assert_eq!(normalize("2130706433"), Some("127.0.0.1".into()));
+        assert_eq!(normalize("example.org\u{3002}"), Some("example.org".into()));
         for bad in [
             "",
             "https://example.org",

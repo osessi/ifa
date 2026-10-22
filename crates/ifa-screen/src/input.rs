@@ -474,6 +474,14 @@ pub struct TypingPace {
     pub max_ms: u32,
 }
 
+impl TypingPace {
+    /// A person's typing pace, for messaging apps (step 5).
+    pub const HUMAN: TypingPace = TypingPace {
+        min_ms: 70,
+        max_ms: 220,
+    };
+}
+
 impl Default for TypingPace {
     fn default() -> Self {
         Self {

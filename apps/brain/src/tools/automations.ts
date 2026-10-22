@@ -1,4 +1,7 @@
-import { recurrenceSchema, weekdaySchema, type AutomationSchedule, type Recurrence } from '@ifa/protocol';
+import { randomUUID } from 'node:crypto';
+import { AUTOMATIONS_MAX, MIN_GRANT_GAP_MS, recurrenceSchema, weekdaySchema, type AutomationSchedule, type Recurrence } from '@ifa/protocol';
+import { catalogApp } from '../tasks/catalog.js';
+import type { SendGrantApp } from '../tasks/grants.js';
 import { z } from 'zod';
 import { TooManyAutomationsError, validateSchedule, type ScheduleError } from '../daily/automations.js';
 import { AUTOMATION_STATUS_FR, AUTOMATION_WHEN_FR } from '../daily/phrases.fr.js';
@@ -96,10 +99,46 @@ interface CreateOutput {
   when_fr: string;
 }
 
-/** shortcut: standing send grants arrive with step 5 (core-held, Touch ID); until then a send is refused before the card. */
-function refuseSends(i: CreateInput): ToolError | null {
-  return i.sends ? new ToolError('send_grant_unavailable', 'Les envois automatiques ne sont pas encore disponibles ; rien n’a été programmé.') : null;
+const MINUTE_MS = 60_000;
+const DAY_MS = 86_400_000;
+const WEEKDAYS = ['mo', 'tu', 'we', 'th', 'fr', 'sa', 'su'] as const;
+
+/**
+ * The smallest gap between two runs of `s` (a send grant's rate floor), at least 15 min. Gaps across days lose an
+ * hour for a daylight-saving change. A one-off runs once: a day.
+ */
+export function minRunGapMs(s: AutomationSchedule): number {
+  const mins = s.times.map((t) => Number(t.slice(0, 2)) * 60 + Number(t.slice(3))).sort((a, b) => a - b);
+  let gap = Infinity;
+  for (let k = 1; k < mins.length; k++) gap = Math.min(gap, (mins[k]! - mins[k - 1]!) * MINUTE_MS);
+  const r = s.repeat;
+  let days = Infinity;
+  if (r?.freq === 'daily') days = r.interval;
+  else if (r?.freq === 'weekly') {
+    const on = [...new Set(r.byWeekday ?? [])].map((d) => WEEKDAYS.indexOf(d)).sort((a, b) => a - b);
+    days = 7 * r.interval - (on.at(-1)! - on[0]!);
+    for (let k = 1; k < on.length; k++) days = Math.min(days, on[k]! - on[k - 1]!);
+  } else if (r?.freq === 'monthly') days = 28 * r.interval;
+  else if (r?.freq === 'yearly') days = 365 * r.interval;
+  // From the last time of a run day to the first time of the next one.
+  if (Number.isFinite(days)) gap = Math.min(gap, days * DAY_MS - (mins.at(-1)! - mins[0]!) * MINUTE_MS - 3_600_000);
+  return Math.max(MIN_GRANT_GAP_MS, Number.isFinite(gap) ? gap : DAY_MS);
 }
+
+/** The app of `sends`: a catalog app (its bundles and hosts), else the installed app `apps.resolve` finds. */
+async function sendApp(deps: ToolDeps, name: string): Promise<{ app: SendGrantApp; label: string }> {
+  const catalog = catalogApp(name);
+  if (catalog) return { app: catalog, label: catalog.labelFr };
+  try {
+    const { bundleId } = await deps.core.request('apps.resolve', { name });
+    return { app: { name, bundleId }, label: name };
+  } catch {
+    throw new ToolError('unknown_app', 'Application introuvable ; rien n’a été programmé.');
+  }
+}
+
+/** The core's card, then Touch ID: the owner has the card's 60 s and Touch ID's own wait. */
+const GRANT_TIMEOUT_MS = 150_000;
 
 export function automationCreateTool(deps: ToolDeps): ToolSpec<CreateInput, CreateOutput> {
   return {
@@ -114,20 +153,37 @@ export function automationCreateTool(deps: ToolDeps): ToolSpec<CreateInput, Crea
       const words = c?.ownerText ? ` : ${quote(cut(c.ownerText, 200))}` : '';
       return `Programmer l’automatisation ${quote(i.title)}, ${whenOf(i, deps)}${words}`;
     },
-    precheck: refuseSends,
+    timeoutMs: GRANT_TIMEOUT_MS + 10_000,
     async run(i, ctx: ToolCtx) {
-      // Defence in depth: the loop refuses first (`OWNER_ONLY_TOOLS`, `precheck`).
+      // Defence in depth: the loop refuses first (`OWNER_ONLY_TOOLS`).
       if (ctx.trigger === 'schedule' || !ctx.ownerText) throw new ToolError('owner_only', 'Seul le propriétaire peut programmer une automatisation.');
       const auto = automationsOf(deps);
-      const refused = refuseSends(i);
-      if (refused) throw refused;
       const tz = timeZoneOf(deps);
       const schedule = scheduleOf(i, tz);
       const v = validateSchedule(schedule, deps.now(), tz);
       if (!v.ok) throw new ToolError(v.code, SCHEDULE_ERRORS[v.code]);
+      const id = randomUUID();
+      let sends: { app: string; recipient: string } | undefined;
+      if (i.sends) {
+        if (auto.listAutomations().length >= AUTOMATIONS_MAX) throw new ToolError('too_many', 'Trop d’automatisations ; supprimez-en une d’abord.');
+        // The core's card and Touch ID first: refused, cancelled or failed → nothing stored.
+        // shortcut: a store failing after the grant (a race on the cap) leaves it to the next sync.
+        const { app, label } = await sendApp(deps, i.sends.app);
+        const recipient = i.sends.recipient.trim();
+        const grant = await auto.grantSend({ automationId: id, app, recipient, text: i.sends.text, minGapMs: minRunGapMs(schedule) });
+        if ('error' in grant) throw new ToolError('send_grant_refused', 'Envoi automatique non autorisé ; rien n’a été programmé.');
+        sends = { app: label, recipient };
+      }
       let row: AutomationRow;
       try {
-        row = auto.createAutomation({ title: i.title, instruction: cut(cleanText(ctx.ownerText), INSTRUCTION_MAX), schedule, turnId: ctx.turnId });
+        row = auto.createAutomation({
+          title: i.title,
+          instruction: cut(cleanText(ctx.ownerText), INSTRUCTION_MAX),
+          schedule,
+          turnId: ctx.turnId,
+          id,
+          ...(sends ? { sends } : {}),
+        });
       } catch (e) {
         if (e instanceof TooManyAutomationsError) throw new ToolError('too_many', 'Trop d’automatisations ; supprimez-en une d’abord.');
         if (e instanceof RangeError) throw new ToolError('invalid', SCHEDULE_ERRORS.invalid);

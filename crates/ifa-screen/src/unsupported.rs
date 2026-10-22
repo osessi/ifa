@@ -80,6 +80,30 @@ impl ActivityWatch for UnsupportedActivityWatch {
     }
 }
 
+/// No banner observer on this system: `Unsupported`.
+#[derive(Debug, Default, Clone, Copy)]
+pub struct UnsupportedBannerWatch;
+
+impl crate::banners::BannerWatch for UnsupportedBannerWatch {
+    fn start(
+        &self,
+        _on: Box<dyn Fn(crate::banners::Banner) + Send + Sync>,
+        _ended: Box<dyn Fn() + Send + Sync>,
+    ) -> Result<WatchGuard> {
+        Err(ScreenError::Unsupported)
+    }
+}
+
+/// Opening an address is not supported: `Unsupported`.
+#[derive(Debug, Default, Clone, Copy)]
+pub struct UnsupportedOpener;
+
+impl crate::open::UrlOpener for UnsupportedOpener {
+    fn open(&self, _url: &str) -> Result<()> {
+        Err(ScreenError::Unsupported)
+    }
+}
+
 /// Accessibilité impossible : `Unsupported`.
 #[derive(Debug, Default, Clone, Copy)]
 pub struct UnsupportedAx;

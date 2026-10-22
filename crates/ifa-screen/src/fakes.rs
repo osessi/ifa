@@ -125,6 +125,8 @@ pub struct FakeWindows {
     pub url: Mutex<WebUrl>,
     /// Windows that exist but are not on screen (minimised, hidden, other Space).
     pub hidden: Mutex<Vec<WindowInfo>>,
+    /// Pids passed to [`WindowSource::activate`], in order.
+    pub activated: Mutex<Vec<i32>>,
 }
 
 impl FakeWindows {
@@ -134,7 +136,12 @@ impl FakeWindows {
             frontmost: Mutex::new(frontmost),
             url: Mutex::new(url),
             hidden: Mutex::default(),
+            activated: Mutex::default(),
         }
+    }
+
+    pub fn activated(&self) -> Vec<i32> {
+        self.activated.lock().unwrap().clone()
     }
 
     /// Takes window `id` off screen; it still exists.
@@ -195,6 +202,10 @@ impl WindowSource for FakeWindows {
         let is = |w: &WindowInfo| w.owner.pid == pid && w.id == id;
         Ok(self.windows.lock().unwrap().iter().any(is)
             || self.hidden.lock().unwrap().iter().any(is))
+    }
+    fn activate(&self, pid: i32) -> Result<()> {
+        self.activated.lock().unwrap().push(pid);
+        Ok(())
     }
 }
 
@@ -292,6 +303,26 @@ impl crate::input::EventPoster for RecordingPoster {
         let at = *self.cursor.lock().unwrap();
         let plan = self.held.lock().unwrap().take_release_plan(at);
         self.events.lock().unwrap().extend(plan);
+        Ok(())
+    }
+}
+
+/// Address opener that records each address instead of opening it.
+#[derive(Debug, Default)]
+pub struct RecordingOpener {
+    opened: Mutex<Vec<String>>,
+}
+
+impl RecordingOpener {
+    /// Addresses opened, in order.
+    pub fn opened(&self) -> Vec<String> {
+        self.opened.lock().unwrap().clone()
+    }
+}
+
+impl crate::open::UrlOpener for RecordingOpener {
+    fn open(&self, url: &str) -> Result<()> {
+        self.opened.lock().unwrap().push(url.to_string());
         Ok(())
     }
 }
@@ -455,6 +486,21 @@ impl FakeAx {
 
     pub fn set_attrs(&self, e: AxRef, attrs: AxAttrs) {
         self.elements.lock().unwrap()[e.0 as usize].attrs = attrs;
+    }
+
+    /// Value of `e` (`AXValue`), as read when the value is asked for.
+    pub fn set_value(&self, e: AxRef, value: Option<&str>) {
+        self.elements.lock().unwrap()[e.0 as usize].attrs.value = value.map(String::from);
+    }
+
+    /// Moves `e` (and its subtree) under `parent`, as its last child.
+    pub fn reparent(&self, e: AxRef, parent: AxRef) {
+        let mut els = self.elements.lock().unwrap();
+        if let Some(old) = els[e.0 as usize].parent {
+            els[old.0 as usize].children.retain(|&c| c != e);
+        }
+        els[parent.0 as usize].children.push(e);
+        els[e.0 as usize].parent = Some(parent);
     }
 
     /// Lecture de `e` en erreur.
@@ -810,6 +856,8 @@ pub enum FakeAction {
     Slept(u64),
     /// Capture demandée (avant que l'image ne soit rendue).
     Captured,
+    /// Focused window of `pid` read (the start of a tree read), before it is returned.
+    WindowRead(i32),
 }
 
 type Reaction = std::sync::Arc<dyn Fn(&FakeAction) + Send + Sync>;
@@ -819,6 +867,29 @@ fn react_to(slot: &ReactionSlot, action: FakeAction) {
     let reaction = slot.lock().unwrap().clone();
     if let Some(reaction) = reaction {
         reaction(&action);
+    }
+}
+
+/// Elements added by [`FakeScreen::add_mail_compose`] (in a chat, every field is the region).
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub struct FakeComposeRefs {
+    pub region: AxRef,
+    pub to_row: AxRef,
+    pub to: AxRef,
+    pub cc: AxRef,
+    pub subject: AxRef,
+    pub header: Option<AxRef>,
+}
+
+/// An enabled element with `description` and `value`.
+fn fake_el(role: &str, description: Option<&str>, value: Option<&str>, frame: Rect) -> AxAttrs {
+    AxAttrs {
+        role: role.into(),
+        description: description.map(String::from),
+        value: value.map(String::from),
+        frame: Some(frame),
+        enabled: true,
+        ..AxAttrs::default()
     }
 }
 
@@ -852,6 +923,7 @@ pub struct FakeScreen {
     pub poster: std::sync::Arc<RecordingPoster>,
     pub layout: std::sync::Arc<FakeLayout>,
     pub watch: std::sync::Arc<FakeActivityWatch>,
+    pub opener: std::sync::Arc<RecordingOpener>,
     pub clock: std::sync::Arc<FakeClock>,
     pub refs: FakeScreenRefs,
     reaction: ReactionSlot,
@@ -976,6 +1048,7 @@ impl FakeScreen {
             poster: std::sync::Arc::new(RecordingPoster::new(Point { x: 0.0, y: 0.0 })),
             layout: std::sync::Arc::new(FakeLayout::us()),
             watch: std::sync::Arc::new(FakeActivityWatch::new()),
+            opener: std::sync::Arc::new(RecordingOpener::default()),
             clock: std::sync::Arc::new(FakeClock::new()),
             refs: FakeScreenRefs {
                 window,
@@ -1023,6 +1096,157 @@ impl FakeScreen {
         *self.reaction.lock().unwrap() = Some(std::sync::Arc::new(f));
     }
 
+    /// Mail compose region (fictional Gmail): a group « Nouveau message » in the window that now
+    /// holds the document (the body) and « Envoyer », a To row (label « À », chip
+    /// « Awa <awa@example.com> » holding its remove button, empty field « À » labelled by it), a
+    /// Cc row (label « Cc », static chip « Zinsou <zinsou@example.com> », empty field « Cc »)
+    /// and « Objet » = « Rendez-vous ».
+    pub fn add_mail_compose(&self) -> FakeComposeRefs {
+        let region = self.add_region("Nouveau message");
+        let row = |y: f64| {
+            self.ax.add(
+                Some(region),
+                fake_el("AXGroup", None, None, Rect::new(110.0, y, 780.0, 16.0)),
+            )
+        };
+        let to_row = row(62.0);
+        self.ax.add(
+            Some(to_row),
+            fake_el(
+                "AXStaticText",
+                None,
+                Some("À"),
+                Rect::new(112.0, 62.0, 10.0, 16.0),
+            ),
+        );
+        // A chip with its own name, and its remove button inside it.
+        let chip = self.ax.add(
+            Some(to_row),
+            fake_el(
+                "AXGroup",
+                Some("Awa <awa@example.com>"),
+                None,
+                Rect::new(130.0, 62.0, 175.0, 16.0),
+            ),
+        );
+        self.ax.add(
+            Some(chip),
+            AxAttrs {
+                actions: vec!["AXPress".into()],
+                ..fake_el(
+                    "AXButton",
+                    Some("Supprimer"),
+                    None,
+                    Rect::new(292.0, 62.0, 12.0, 16.0),
+                )
+            },
+        );
+        let to = self.ax.add(
+            Some(to_row),
+            AxAttrs {
+                labelled_by: Some("À".into()),
+                ..fake_el(
+                    "AXTextField",
+                    Some("À"),
+                    None,
+                    Rect::new(310.0, 62.0, 500.0, 16.0),
+                )
+            },
+        );
+        let cc_row = row(80.0);
+        self.ax.add(
+            Some(cc_row),
+            fake_el(
+                "AXStaticText",
+                None,
+                Some("Cc"),
+                Rect::new(112.0, 80.0, 16.0, 16.0),
+            ),
+        );
+        self.ax.add(
+            Some(cc_row),
+            fake_el(
+                "AXStaticText",
+                None,
+                Some("Zinsou <zinsou@example.com>"),
+                Rect::new(130.0, 80.0, 180.0, 16.0),
+            ),
+        );
+        let cc = self.ax.add(
+            Some(cc_row),
+            AxAttrs {
+                labelled_by: Some("Cc".into()),
+                ..fake_el(
+                    "AXTextField",
+                    Some("Cc"),
+                    None,
+                    Rect::new(310.0, 80.0, 500.0, 16.0),
+                )
+            },
+        );
+        let subject = self.ax.add(
+            Some(region),
+            fake_el(
+                "AXTextField",
+                Some("Objet"),
+                Some("Rendez-vous"),
+                Rect::new(450.0, 500.0, 400.0, 24.0),
+            ),
+        );
+        FakeComposeRefs {
+            region,
+            to_row,
+            to,
+            cc,
+            subject,
+            header: None,
+        }
+    }
+
+    /// Chat region (fictional WhatsApp): a group « Conversation » in the window that now holds
+    /// the document (the composer) and « Envoyer », under a heading whose static text is `name`.
+    pub fn add_chat(&self, name: &str) -> FakeComposeRefs {
+        let region = self.add_region("Conversation");
+        let header = self.ax.add(
+            Some(region),
+            fake_el("AXHeading", None, None, Rect::new(110.0, 62.0, 780.0, 30.0)),
+        );
+        self.ax.add(
+            Some(header),
+            fake_el(
+                "AXStaticText",
+                None,
+                Some(name),
+                Rect::new(112.0, 62.0, 200.0, 30.0),
+            ),
+        );
+        FakeComposeRefs {
+            region,
+            to_row: region,
+            to: region,
+            cc: region,
+            subject: region,
+            header: Some(header),
+        }
+    }
+
+    fn add_region(&self, name: &str) -> AxRef {
+        // A thin strip: the fake's hit test returns the last element added under a point, and
+        // the region is added after the elements it now holds.
+        let region = self.ax.add(
+            Some(self.refs.window),
+            fake_el(
+                "AXGroup",
+                Some(name),
+                None,
+                Rect::new(110.0, 58.0, 780.0, 2.0),
+            ),
+        );
+        self.ax.reparent(self.refs.document, region);
+        self.ax.reparent(self.refs.send, region);
+        region
+    }
+
     /// Parties de la session, branchées sur cet écran simulé.
     pub fn backends(&self) -> crate::session::ScreenBackends {
         use std::sync::Arc;
@@ -1044,6 +1268,7 @@ impl FakeScreen {
             }),
             layout: self.layout.clone(),
             watch: self.watch.clone(),
+            opener: self.opener.clone(),
             clock: Arc::new(ReactingClock {
                 inner: self.clock.clone(),
                 reaction: self.reaction.clone(),
@@ -1109,6 +1334,7 @@ struct ReactingAx {
 
 impl AxSource for ReactingAx {
     fn focused_window(&self, pid: i32) -> Result<Option<AxRef>> {
+        react_to(&self.reaction, FakeAction::WindowRead(pid));
         self.inner.focused_window(pid)
     }
 
@@ -1150,5 +1376,94 @@ impl AxSource for ReactingAx {
 
     fn release_except(&self, keep: &[AxRef]) {
         self.inner.release_except(keep)
+    }
+}
+
+type BannerCallback = std::sync::Arc<dyn Fn(crate::banners::Banner) + Send + Sync>;
+type EndedCallback = Box<dyn Fn() + Send + Sync>;
+
+/// Banner observer for tests: [`FakeBannerWatch::untrusted`] acts like Accessibility not granted (nothing
+/// is created) until [`FakeBannerWatch::set_trusted`]; [`FakeBannerWatch::show`] delivers a banner
+/// while it observes; [`FakeBannerWatch::die`] acts like Notification Center ending.
+#[derive(Default)]
+pub struct FakeBannerWatch {
+    untrusted: std::sync::atomic::AtomicBool,
+    callback: std::sync::Arc<Mutex<Option<BannerCallback>>>,
+    ended: Mutex<Option<EndedCallback>>,
+    starts: std::sync::atomic::AtomicUsize,
+}
+
+impl FakeBannerWatch {
+    pub fn new() -> Self {
+        Self::default()
+    }
+
+    /// Accessibility not granted: `start` fails and observes nothing.
+    pub fn untrusted() -> Self {
+        let w = Self::default();
+        w.set_trusted(false);
+        w
+    }
+
+    /// Accessibility granted (`true`) or withdrawn.
+    pub fn set_trusted(&self, trusted: bool) {
+        self.untrusted
+            .store(!trusted, std::sync::atomic::Ordering::SeqCst);
+    }
+
+    /// True between a successful `start` and the guard drop (or [`Self::die`]).
+    pub fn is_watching(&self) -> bool {
+        self.callback.lock().unwrap().is_some()
+    }
+
+    /// Successful starts so far.
+    pub fn starts(&self) -> usize {
+        self.starts.load(std::sync::atomic::Ordering::SeqCst)
+    }
+
+    /// A banner appears (ignored when not observing).
+    pub fn show(&self, b: crate::banners::Banner) {
+        let callback = self.callback.lock().unwrap().clone();
+        if let Some(callback) = callback {
+            callback(b);
+        }
+    }
+
+    /// Notification Center ends: observing stops and `ended` is called once.
+    pub fn die(&self) {
+        *self.callback.lock().unwrap() = None;
+        if let Some(ended) = self.ended.lock().unwrap().take() {
+            ended();
+        }
+    }
+}
+
+impl std::fmt::Debug for FakeBannerWatch {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        f.debug_struct("FakeBannerWatch")
+            .field("watching", &self.is_watching())
+            .finish()
+    }
+}
+
+impl crate::banners::BannerWatch for FakeBannerWatch {
+    fn start(
+        &self,
+        on: Box<dyn Fn(crate::banners::Banner) + Send + Sync>,
+        ended: Box<dyn Fn() + Send + Sync>,
+    ) -> Result<crate::interrupt::WatchGuard> {
+        if self.untrusted.load(std::sync::atomic::Ordering::SeqCst) {
+            return Err(crate::ScreenError::PermissionMissing(
+                crate::types::Permission::Accessibility,
+            ));
+        }
+        self.starts
+            .fetch_add(1, std::sync::atomic::Ordering::SeqCst);
+        *self.callback.lock().unwrap() = Some(std::sync::Arc::from(on));
+        *self.ended.lock().unwrap() = Some(ended);
+        let callback = std::sync::Arc::clone(&self.callback);
+        Ok(crate::interrupt::WatchGuard::new(move || {
+            *callback.lock().unwrap() = None;
+        }))
     }
 }

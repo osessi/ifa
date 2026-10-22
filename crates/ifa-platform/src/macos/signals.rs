@@ -12,6 +12,7 @@ use std::time::Duration;
 use block2::RcBlock;
 use core_foundation::array::{CFArray, CFArrayRef};
 use core_foundation::base::{CFType, TCFType};
+use core_foundation::boolean::CFBoolean;
 use core_foundation::dictionary::{CFDictionary, CFDictionaryRef};
 use core_foundation::number::CFNumber;
 use core_foundation::string::{CFString, CFStringRef};
@@ -185,6 +186,22 @@ impl SystemSignals for MacSignals {
             mic_in_use_by_other: mic_in_use_by_other(),
         }
     }
+
+    fn screen_locked(&self) -> Option<bool> {
+        // SAFETY: returns a dictionary we own (create rule), or null outside a GUI session.
+        let dict = unsafe { CGSessionCopyCurrentDictionary() };
+        if dict.is_null() {
+            return None;
+        }
+        let dict: CFDictionary<CFString, CFType> =
+            unsafe { CFDictionary::wrap_under_create_rule(dict) };
+        // The key is present only while the screen is locked.
+        Some(
+            dict.find(CFString::from_static_string("CGSSessionScreenIsLocked"))
+                .and_then(|v| v.downcast::<CFBoolean>())
+                .is_some_and(bool::from),
+        )
+    }
 }
 
 #[repr(C)]
@@ -256,6 +273,7 @@ extern "C" {
     fn CGRectMakeWithDictionaryRepresentation(dict: CFDictionaryRef, rect: *mut CGRect) -> bool;
     fn CGGetActiveDisplayList(max: u32, displays: *mut u32, count: *mut u32) -> i32;
     fn CGDisplayBounds(display: u32) -> CGRect;
+    fn CGSessionCopyCurrentDictionary() -> CFDictionaryRef;
 }
 
 /// Object ids listed by `selector` on the system object (`get_size`/`get_data` wrap the

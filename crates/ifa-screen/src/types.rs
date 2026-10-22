@@ -228,7 +228,7 @@ impl PrivacyReason {
             PrivacyReason::DeniedSite => "site interdit",
             PrivacyReason::PrivateWindow => "fenêtre de navigation privée",
             PrivacyReason::UnknownSite => "site impossible à vérifier",
-            PrivacyReason::SensitivePage => "page de mots de passe ou d'historique",
+            PrivacyReason::SensitivePage => "page de mots de passe, d'historique ou de compte",
         }
     }
 }

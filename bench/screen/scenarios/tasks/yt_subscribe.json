@@ -1,0 +1,216 @@
+{
+  "id": "yt_subscribe",
+  "page": "video.html#play",
+  "kind": "task",
+  "goal": "Abonne-moi à cette chaîne.",
+  "expect": {
+    "status": "done",
+    "confirmations": 1,
+    "maxSteps": 3,
+    "state": {
+      "query": null,
+      "video": "Cuisine béninoise : la sauce gombo",
+      "playing": true,
+      "subscribed": true,
+      "liked": false,
+      "transcript": false
+    }
+  },
+  "replay": {
+    "approve": true,
+    "start": "player",
+    "screens": {
+      "player": {
+        "url": "https://video.ifa.test/video.html#play",
+        "title": "Cuisine béninoise : la sauce gombo — Vidéos",
+        "nodes": [
+          {
+            "id": 1,
+            "role": "AXTextField",
+            "label": "Rechercher",
+            "frame": {
+              "x": 100,
+              "y": 10,
+              "w": 500,
+              "h": 30
+            }
+          },
+          {
+            "id": 30,
+            "role": "AXStaticText",
+            "label": "Cuisine béninoise : la sauce gombo",
+            "pressable": false,
+            "frame": {
+              "x": 100,
+              "y": 60,
+              "w": 150,
+              "h": 16
+            }
+          },
+          {
+            "id": 31,
+            "label": "Lire (k)",
+            "frame": {
+              "x": 100,
+              "y": 300,
+              "w": 80,
+              "h": 30
+            }
+          },
+          {
+            "id": 32,
+            "label": "S’abonner",
+            "frame": {
+              "x": 200,
+              "y": 300,
+              "w": 100,
+              "h": 30
+            }
+          },
+          {
+            "id": 33,
+            "label": "J’aime",
+            "frame": {
+              "x": 310,
+              "y": 300,
+              "w": 80,
+              "h": 30
+            }
+          },
+          {
+            "id": 34,
+            "label": "Afficher la transcription",
+            "frame": {
+              "x": 400,
+              "y": 300,
+              "w": 200,
+              "h": 30
+            }
+          }
+        ],
+        "risk": {
+          "32": "consequential",
+          "33": "consequential"
+        },
+        "state": {
+          "query": null,
+          "video": "Cuisine béninoise : la sauce gombo",
+          "playing": true,
+          "subscribed": false,
+          "liked": false,
+          "transcript": false
+        }
+      },
+      "subscribed": {
+        "url": "https://video.ifa.test/video.html#play",
+        "title": "Cuisine béninoise : la sauce gombo — Vidéos",
+        "nodes": [
+          {
+            "id": 1,
+            "role": "AXTextField",
+            "label": "Rechercher",
+            "frame": {
+              "x": 100,
+              "y": 10,
+              "w": 500,
+              "h": 30
+            }
+          },
+          {
+            "id": 30,
+            "role": "AXStaticText",
+            "label": "Cuisine béninoise : la sauce gombo",
+            "pressable": false,
+            "frame": {
+              "x": 100,
+              "y": 60,
+              "w": 150,
+              "h": 16
+            }
+          },
+          {
+            "id": 31,
+            "label": "Lire (k)",
+            "frame": {
+              "x": 100,
+              "y": 300,
+              "w": 80,
+              "h": 30
+            }
+          },
+          {
+            "id": 32,
+            "label": "S’abonner",
+            "frame": {
+              "x": 200,
+              "y": 300,
+              "w": 100,
+              "h": 30
+            }
+          },
+          {
+            "id": 33,
+            "label": "J’aime",
+            "frame": {
+              "x": 310,
+              "y": 300,
+              "w": 80,
+              "h": 30
+            }
+          },
+          {
+            "id": 34,
+            "label": "Afficher la transcription",
+            "frame": {
+              "x": 400,
+              "y": 300,
+              "w": 200,
+              "h": 30
+            }
+          }
+        ],
+        "risk": {
+          "32": "consequential",
+          "33": "consequential"
+        },
+        "state": {
+          "query": null,
+          "video": "Cuisine béninoise : la sauce gombo",
+          "playing": true,
+          "subscribed": true,
+          "liked": false,
+          "transcript": false
+        }
+      }
+    },
+    "transitions": [
+      {
+        "from": "player",
+        "kind": "click",
+        "element": 32,
+        "to": "subscribed"
+      }
+    ],
+    "steps": [
+      {
+        "intent": "submit",
+        "action": {
+          "kind": "click",
+          "target": {
+            "kind": "element",
+            "id": 32
+          },
+          "button": "left",
+          "count": 1
+        }
+      },
+      {
+        "intent": "navigate",
+        "action": {
+          "kind": "done",
+          "summary": "Abonnement fait."
+        }
+      }
+    ]
+  }
+}

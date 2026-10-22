@@ -2,7 +2,7 @@ import { useCallback, useLayoutEffect, useReducer, useRef, useState } from 'reac
 import { invoke } from '@tauri-apps/api/core';
 import type { Alert } from '@ifa/protocol';
 import fr from '../i18n/fr.json';
-import { INITIAL_DAILY, automationActArgs, reduceDaily, snoozeChoices, visibleAlerts, type SnoozeChoice } from './dailyStore';
+import { INITIAL_DAILY, automationActArgs, noticeIdOf, reduceDaily, snoozeChoices, visibleAlerts, type SnoozeChoice } from './dailyStore';
 import { useDailyEvents } from './useDailyEvents';
 
 const time = new Intl.DateTimeFormat('fr-FR', { hour: '2-digit', minute: '2-digit' });
@@ -84,6 +84,18 @@ function Card({ alert, onClose }: { alert: Alert; onClose: () => void }) {
               }}
             >
               {fr.daily.alert.runNow}
+            </button>
+          )}
+          {has('mute') && noticeIdOf(alert) && (
+            <button
+              type="button"
+              className="btn"
+              onClick={() => {
+                void invoke('notice_mute', { id: noticeIdOf(alert) }).catch(() => undefined);
+                onClose();
+              }}
+            >
+              {fr.daily.alert.mute}
             </button>
           )}
           {has('snooze') && alert.reminderId && (

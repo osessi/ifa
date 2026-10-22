@@ -52,7 +52,27 @@
       "tooFast": "Trop rapide, réessayez.",
       "lost": "Réponse non transmise : la demande a expiré ou n’est plus valable.",
       "inputBusy": "Ifa agit à l’écran : attendez un instant, puis confirmez.",
-      "previewAlt": "Aperçu de l’élément visé"
+      "previewAlt": "Aperçu de l’élément visé",
+      "send": {
+        "app": "Application",
+        "window": "Fenêtre",
+        "to": "À",
+        "cc": "Cc",
+        "bcc": "Cci",
+        "chat": "Discussion",
+        "subject": "Objet",
+        "recipient": "Destinataire",
+        "recipientUnverifiable": "destinataire non vérifiable",
+        "message": "Message",
+        "unverifiable": "contenu non vérifiable",
+        "unlogged": "D’autres saisies ne sont pas affichées.",
+        "typed": "Texte tapé",
+        "pending": "Texte à taper",
+        "omitted": "+{count} textes précédents non affichés",
+        "cut": "(texte tronqué, {chars} caractères)",
+        "clickOnly": "Tout n’est pas affiché : confirmez par un clic, pas à la voix.",
+        "voiceHint": "Dites « Ifa, oui » pour confirmer ou « Ifa, non » pour annuler."
+      }
     },
     "undo": {
       "button": "Annuler",
@@ -75,6 +95,13 @@
         "refuse": "Refuser",
         "hint": "Le code est saisi par Ifa directement dans le champ, sans passer par le modèle.",
         "inputBusy": "Ifa agit à l’écran : attendez un instant, puis renvoyez le code."
+      },
+      "grant": {
+        "title": "Envoi automatique",
+        "allow": "Autoriser avec Touch ID",
+        "refuse": "Refuser",
+        "hint": "Touch ID vous sera demandé après votre clic. Cette carte ne se confirme pas à la voix.",
+        "inputBusy": "Ifa agit à l’écran : attendez un instant, puis cliquez de nouveau."
       }
     }
   },
@@ -296,7 +323,9 @@
         "spokenMax": "Éléments lus à voix haute",
         "sources": "Sources du récapitulatif",
         "notes": {
-          "needs_screen_control": "Disponible avec le contrôle de l’écran",
+          "screen_read": "Lu à l’écran au récapitulatif, en vous prévenant",
+          "screen_off": "Lecture à l’écran désactivée dans Contrôle de la machine › Applications",
+          "needs_screen_permission": "Autorisez l’enregistrement de l’écran et l’accessibilité dans Contrôle de la machine",
           "refused": "Refusée dans Sécurité › Applications sensibles",
           "no_home_city": "Ville non renseignée",
           "no_calendar": "Aucun agenda choisi"
@@ -308,7 +337,7 @@
         "macos": "Calendrier de macOS",
         "macosHint": "Les agendas Google, iCloud ou Exchange ajoutés dans Réglages Système › Comptes Internet y apparaissent automatiquement, sans clé ni connexion supplémentaire.",
         "googleWeb": "Google Agenda dans le navigateur",
-        "googleWebHint": "Lu par le contrôle de l’écran (bientôt disponible)",
+        "googleWebHint": "Lu à l’écran par Ifa au récapitulatif ; suit votre choix pour le Calendrier dans Sécurité › Applications sensibles.",
         "request": "Autoriser l’accès au Calendrier",
         "status": {
           "granted": "Accès au Calendrier autorisé.",
@@ -399,6 +428,42 @@
         "none": "Aucun identifiant enregistré.",
         "unavailable": "Liste des identifiants indisponible.",
         "entry": "{account} · {host}"
+      }
+    },
+    "tasks": {
+      "title": "Applications",
+      "hint": "Comment Ifa utilise Gmail et WhatsApp à votre place.",
+      "unavailable": "Réglages des applications indisponibles.",
+      "whatsapp": {
+        "title": "WhatsApp",
+        "auto": "Automatique",
+        "desktop": "Application WhatsApp",
+        "web": "WhatsApp Web"
+      },
+      "recap": {
+        "title": "Récapitulatif du matin",
+        "announce": "Lire en m’avertissant",
+        "off": "Jamais à l’écran"
+      },
+      "voice": {
+        "title": "Confirmer à la voix",
+        "hint": "Un « oui » dit de votre voix confirme un envoi ; les paiements demandent toujours Touch ID."
+      },
+      "banners": {
+        "title": "Notifications en direct",
+        "gmail": "Gmail",
+        "whatsapp": "WhatsApp",
+        "note": "Lues dans les bannières de macOS : activez les notifications et leurs aperçus pour ces apps."
+      },
+      "privacy": "Le choix en ligne, sur ce Mac seulement ou jamais pour Gmail, WhatsApp et Google Agenda se fait dans Sécurité › Applications sensibles.",
+      "grants": {
+        "title": "Envois automatiques",
+        "hint": "Chacun a été autorisé une fois avec Touch ID, pour un destinataire et un texte exacts. Tout autre envoi reste à confirmer.",
+        "item": "{app} · autorisé le {date}",
+        "remove": "Retirer",
+        "empty": "Aucun envoi automatique autorisé.",
+        "unavailable": "Liste des envois automatiques indisponible.",
+        "failed": "Retrait impossible ; réessayez."
       }
     }
   },
@@ -604,6 +669,8 @@
           "interrupted": "interrompue"
         },
         "sends": "Envoie à {recipient} sur {app}",
+        "sendSent": "Envoyé",
+        "sendWaiting": "En attente de votre accord",
         "pause": "Mettre en pause",
         "resume": "Reprendre",
         "runNow": "Lancer maintenant",
@@ -646,7 +713,8 @@
       },
       "openPanel": "Ouvrir",
       "dismiss": "Fermer",
-      "runNow": "Lancer maintenant"
+      "runNow": "Lancer maintenant",
+      "mute": "Ne plus me prévenir pour cet expéditeur"
     },
     "categories": {
       "weather": "météo",
@@ -672,6 +740,7 @@
     "unavailable": {
       "needs_screen_control": "Disponible avec le contrôle de l’écran",
       "permission": "Autorisation requise",
+      "busy": "Écran occupé : nouvel essai plus tard",
       "no_home_city": "Ville non renseignée",
       "offline": "Hors ligne",
       "error": "Indisponible pour le moment",

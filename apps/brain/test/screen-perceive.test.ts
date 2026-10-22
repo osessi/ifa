@@ -24,6 +24,8 @@ const obs = (image: boolean): ScreenObservation => ({
   windowTitle: 'Notes',
   url: null,
   masked: false,
+  source: null,
+  localOnly: false,
   image: image
     ? { mime: 'image/jpeg', base64: 'AAAA', width: 1600, height: 1200, region: { x: 1540, y: 100, w: 800, h: 600 } }
     : null,

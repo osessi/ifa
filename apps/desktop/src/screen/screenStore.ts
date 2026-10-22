@@ -29,6 +29,12 @@ export interface FillRequest {
   visible: boolean;
 }
 
+/** Standing send grant card written by the core (`grant_request`): its text, one Touch ID button. */
+export interface GrantRequest {
+  requestId: string;
+  text: string;
+}
+
 /** What the bubble shows of a screen session. */
 export interface ScreenUiState {
   /** `paused`: suspicious content seen, the owner decides on the card that follows. */
@@ -39,6 +45,7 @@ export interface ScreenUiState {
   /** Latest preview from the core, bound to the card it was made for. */
   preview: { requestId: string; base64: string } | null;
   fill: FillRequest | null;
+  grant: GrantRequest | null;
   /** The core is posting synthetic input. */
   input: boolean;
 }
@@ -49,10 +56,20 @@ export const initialScreen: ScreenUiState = {
   summary: null,
   preview: null,
   fill: null,
+  grant: null,
   input: false,
 };
 
-type ScreenKinds = 'screen' | 'confirm' | 'confirm_preview' | 'confirm_closed' | 'fill_request' | 'fill_closed' | 'screen_input';
+type ScreenKinds =
+  | 'screen'
+  | 'confirm'
+  | 'confirm_preview'
+  | 'confirm_closed'
+  | 'fill_request'
+  | 'fill_closed'
+  | 'grant_request'
+  | 'grant_closed'
+  | 'screen_input';
 export type ScreenEvent = Extract<AgentEventMessage, { kind: ScreenKinds }>;
 
 const BASE64 = /^[A-Za-z0-9+/]+={0,2}$/;
@@ -86,6 +103,10 @@ export function reduceScreen(s: ScreenUiState, ev: ScreenEvent): ScreenUiState {
       };
     case 'fill_closed':
       return s.fill?.requestId === ev.requestId ? { ...s, fill: null } : s;
+    case 'grant_request':
+      return { ...s, grant: { requestId: ev.requestId, text: ev.text } };
+    case 'grant_closed':
+      return s.grant?.requestId === ev.requestId ? { ...s, grant: null } : s;
     case 'screen_input':
       return { ...s, input: ev.active };
   }

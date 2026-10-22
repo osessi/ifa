@@ -255,6 +255,19 @@ pub async fn recap_feedback(
     Ok(ok_flag(&call(&supervisor, "recap.feedback", params).await?))
 }
 
+/// The notice card's « mute » button (alert cards only): that sender of that source is not told
+/// about again; the brain never makes a broader rule from it.
+#[tauri::command]
+pub async fn notice_mute(
+    window: tauri::Window,
+    supervisor: State<'_, Supervisor>,
+    id: String,
+) -> Result<bool, String> {
+    check_window(window.label(), &[ALERTS_LABEL])?;
+    let params = json!({ "noticeId": id });
+    Ok(ok_flag(&call(&supervisor, "notice.mute", params).await?))
+}
+
 /// Automations for the panel (the brain checks and caps the list).
 #[tauri::command]
 pub async fn automations_list(
@@ -388,6 +401,7 @@ mod tests {
                 &[
                     "allow-reminder-act",
                     "allow-automation-act",
+                    "allow-notice-mute",
                     "allow-panel-toggle",
                     "allow-alerts-fit",
                 ],

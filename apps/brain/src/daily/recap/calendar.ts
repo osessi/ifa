@@ -72,6 +72,6 @@ export function calendarRecapSources(deps: {
   timeZone: () => string;
   screenReader: () => ScreenReader | null;
 }): RecapSource[] {
-  const web = screenSource('google_calendar_web', deps.screenReader);
+  const web = screenSource('google_calendar_web', deps.screenReader, deps.settings);
   return [calendarSource(deps), { ...web, available: (settings) => calendarChoices(settings).has('google_web') }];
 }

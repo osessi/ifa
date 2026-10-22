@@ -1,5 +1,6 @@
 import { sourcePolicySchema, type SourcePolicy } from '@ifa/protocol';
 import { z } from 'zod';
+import { sourceForBundle } from '../tasks/catalog.js';
 import type { SettingsReader } from '../tools/types.js';
 
 export type { SourcePolicy };
@@ -9,12 +10,6 @@ export const KNOWN_SOURCES = ['activity', 'calendar', 'files', 'gmail', 'message
 
 /** Every source not listed is `online`. */
 export const DEFAULT_SOURCE_POLICY: Readonly<Record<string, SourcePolicy>> = { whatsapp: 'local', activity: 'local' };
-
-const APP_SOURCES: Readonly<Record<string, string>> = {
-  'net.whatsapp.WhatsApp': 'whatsapp',
-  'com.apple.MobileSMS': 'messages',
-  'com.apple.mail': 'mail',
-};
 
 const SOURCE_RE = /^[a-z_]{1,32}$/;
 const recordSchema = z.record(z.string(), z.unknown());
@@ -73,8 +68,8 @@ export function sourcePolicy(settings: SettingsReader, source: string): SourcePo
 
 /**
  * Source of the content shown by an app (the `sourceOverride` of a screen observation): its own
- * source for a known app, else null.
+ * source for a known app (step 5's catalog, one table), else null.
  */
 export function sourceForApp(bundleId: string, _settings: SettingsReader): string | null {
-  return Object.hasOwn(APP_SOURCES, bundleId) ? APP_SOURCES[bundleId]! : null;
+  return sourceForBundle(bundleId);
 }

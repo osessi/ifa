@@ -6,6 +6,7 @@ import {
   automationRow,
   automationWhen,
   muteChoices,
+  noticeIdOf,
   parseDailyEvent,
   panelReminders,
   reduceDaily,
@@ -190,6 +191,12 @@ describe('automations', () => {
       auto({ state: 'paused', lastRun: { at: new Date(2026, 9, 21, 18, 2).getTime(), status: 'waiting_owner' }, sends: { app: 'WhatsApp', recipient: 'Maman' } }),
     );
     expect(paused).toMatchObject({ state: 'En pause', last: 'Dernier passage : attend votre accord à 18:02', sends: 'Envoie à Maman sur WhatsApp', actions: ['resume', 'run_now', 'delete'] });
+    const sent = (v?: boolean) => automationRow(auto({ lastRun: { at: 0, status: 'done', ...(v === undefined ? {} : { sent: v }) }, sends: { app: 'WhatsApp', recipient: 'Maman' } })).sends;
+    expect(sent(true)).toBe('Envoie à Maman sur WhatsApp · Envoyé');
+    expect(sent(false)).toBe('Envoie à Maman sur WhatsApp · En attente de votre accord');
+    expect(sent()).toBe('Envoie à Maman sur WhatsApp');
+    // Restored after a delete: its grant is gone.
+    expect(automationRow(auto({ sends: { app: 'WhatsApp', recipient: 'Maman', revoked: true } })).sends).toBe('En attente de votre accord');
   });
 
   it('schedule_in_words', () => {
@@ -204,5 +211,13 @@ describe('automations', () => {
     for (const action of ['pause', 'resume', 'delete', 'run_now'] as const) {
       expect(automationActArgs('a1', action)).toEqual(['automation_act', { id: 'a1', action }]);
     }
+  });
+});
+
+describe('noticeIdOf', () => {
+  it('notice_card_mute_targets_its_notice', () => {
+    expect(noticeIdOf(alert('notice:abc123', { type: 'notice' }))).toBe('abc123');
+    expect(noticeIdOf(alert('reminder:r1'))).toBeNull();
+    expect(noticeIdOf(alert('notice:bad id', { type: 'notice' }))).toBeNull();
   });
 });

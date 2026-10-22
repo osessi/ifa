@@ -254,7 +254,8 @@ pub struct ListenGate {
     alert: Option<Instant>,
     session: Option<Instant>,
     unprompted: VecDeque<Instant>,
-    locked: bool,
+    /// `None` until a lock or unlock event (or a read of the session) says.
+    locked: Option<bool>,
     asleep: bool,
     /// The brain's last `dnd` state: `None` until one arrives.
     dnd: Option<(Option<u64>, bool)>,
@@ -311,6 +312,20 @@ impl ListenGate {
         }
     }
 
+    /// Locked or asleep, as the system said; `None`: no lock state known yet (launch).
+    pub fn locked(&self) -> Option<bool> {
+        if self.asleep {
+            Some(true)
+        } else {
+            self.locked
+        }
+    }
+
+    /// The session's lock state read from the system, kept only if no event said it first.
+    pub fn seed_locked(&mut self, locked: bool) {
+        self.locked.get_or_insert(locked);
+    }
+
     pub fn alert(&mut self, at: Instant) {
         self.alert = Some(at);
     }
@@ -323,7 +338,7 @@ impl ListenGate {
     pub fn power(&mut self, event: PowerEvent, at: Instant) {
         match event {
             PowerEvent::Lock => {
-                self.locked = true;
+                self.locked = Some(true);
                 self.session = None;
             }
             PowerEvent::Sleep => {
@@ -331,12 +346,12 @@ impl ListenGate {
                 self.session = None;
             }
             PowerEvent::Unlock => {
-                self.locked = false;
+                self.locked = Some(false);
                 self.session = Some(at);
             }
             PowerEvent::Wake => {
                 self.asleep = false;
-                if !self.locked {
+                if self.locked != Some(true) {
                     self.session = Some(at);
                 }
             }
@@ -386,7 +401,7 @@ impl ListenGate {
             }
             return false;
         }
-        if self.locked || self.asleep {
+        if self.locked == Some(true) || self.asleep {
             return false;
         }
         let by_alert = within(self.alert, now, ALERT_RECENT);

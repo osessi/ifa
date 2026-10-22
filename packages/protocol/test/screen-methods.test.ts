@@ -17,6 +17,9 @@ describe('screen methods', () => {
     expect(act.safeParse({ ...base, action: noButton }).success).toBe(false);
     expect(act.safeParse({ ...base, action: { kind: 'type', text: 'a'.repeat(2001) } }).success).toBe(false);
     expect(act.safeParse({ ...base, action: { kind: 'type', text: 'a'.repeat(2000) } }).success).toBe(true);
+    const typing = { kind: 'type', text: 'J’arrive' };
+    expect(act.safeParse({ ...base, action: typing, pace: 'human' }).success).toBe(true);
+    expect(act.safeParse({ ...base, action: typing, pace: 'fast' }).success).toBe(false);
     expect(
       act.safeParse({ ...base, action: { kind: 'click', target: { kind: 'point', x: Infinity, y: 1 }, button: 'left', count: 1 } })
         .success,
@@ -36,6 +39,8 @@ describe('screen methods', () => {
       windowTitle: null,
       url: null,
       masked: false,
+      source: null,
+      localOnly: false,
       image: { mime: 'image/jpeg', base64: 'AAAA', width: 10, height: 10, region: { x: 0, y: 0, w: 5, h: 5 } },
       ax: [
         {
@@ -56,6 +61,9 @@ describe('screen methods', () => {
     expect(r.safeParse(ok).success).toBe(true);
     expect(r.safeParse({ ...ok, image: null, ax: null }).success).toBe(true);
     expect(r.safeParse({ ...ok, image: { ...ok.image, mime: 'image/png' } }).success).toBe(false);
+    expect(r.safeParse({ ...ok, source: 'whatsapp', localOnly: true }).success).toBe(true);
+    const { localOnly: _localOnly, ...untagged } = ok;
+    expect(r.safeParse(untagged).success).toBe(false);
   });
 
   it('classify_and_session_shapes', () => {
@@ -75,6 +83,52 @@ describe('screen methods', () => {
       true,
     );
     expect(notifications['screen.interrupted'].params.safeParse({ sessionId: 's', reason: 'other' }).success).toBe(false);
+    expect(notifications['grants.revoked'].params.safeParse({ automationId: 'auto-1' }).success).toBe(true);
+    expect(notifications['grants.revoked'].params.safeParse({ automationId: 'a 1' }).success).toBe(false);
+    expect(notifications['grants.revoked'].params.safeParse({ automationId: 'a1', why: 'x' }).success).toBe(false);
+  });
+
+  it('session_start_apps_bounds', () => {
+    const start = coreMethods['screen.session.start'].params;
+    const app = {
+      source: 'whatsapp',
+      bundles: ['net.whatsapp.WhatsApp'],
+      hosts: ['web.whatsapp.com'],
+      names: ['WhatsApp'],
+      access: 'local',
+    };
+    expect(start.safeParse({ turnId: 't', apps: [app], restoreFront: true }).success).toBe(true);
+    expect(start.safeParse({ turnId: 't', apps: [] }).success).toBe(true);
+    expect(start.safeParse({ turnId: 't', apps: Array(16).fill(app) }).success).toBe(true);
+    expect(start.safeParse({ turnId: 't', apps: Array(17).fill(app) }).success).toBe(false);
+    const bad = (patch: object) => start.safeParse({ turnId: 't', apps: [{ ...app, ...patch }] }).success;
+    expect(bad({ bundles: ['net whatsapp'] })).toBe(false);
+    expect(bad({ bundles: Array(9).fill('a.b') })).toBe(false);
+    expect(bad({ hosts: ['Web.WhatsApp.com'] })).toBe(false);
+    expect(bad({ hosts: ['https://web.whatsapp.com/'] })).toBe(false);
+    expect(bad({ hosts: Array(9).fill('a.example') })).toBe(false);
+    expect(bad({ names: [''] })).toBe(false);
+    expect(bad({ names: ['x'.repeat(41)] })).toBe(false);
+    expect(bad({ names: Array(5).fill('x') })).toBe(false);
+    expect(bad({ source: 'WhatsApp' })).toBe(false);
+    expect(bad({ access: 'online' })).toBe(false);
+  });
+
+  it('session_end_restore_front_opt_in', () => {
+    const end = coreMethods['screen.session.end'].params;
+    expect(end.safeParse({ sessionId: 's' }).success).toBe(true);
+    expect(end.safeParse({ sessionId: 's', restoreFront: true }).success).toBe(true);
+    expect(end.safeParse({ sessionId: 's', restoreFront: 'yes' }).success).toBe(false);
+  });
+
+  it('open_url_shape', () => {
+    const open = coreMethods['screen.open_url'].params;
+    expect(open.safeParse({ sessionId: 's', url: 'https://www.youtube.com/' }).success).toBe(true);
+    expect(open.safeParse({ sessionId: 's', url: '' }).success).toBe(false);
+    expect(open.safeParse({ sessionId: 's', url: 'h'.repeat(2049) }).success).toBe(false);
+    expect(open.safeParse({ sessionId: 's', url: 'https://x.example/', approval: 'a'.repeat(64) }).success).toBe(true);
+    expect(open.safeParse({ sessionId: 's', url: 'https://x.example/', extra: 1 }).success).toBe(false);
+    expect(coreMethods['screen.open_url'].result.safeParse({ ok: true }).success).toBe(true);
   });
 
   it('screen_agent_events_and_error_codes', () => {

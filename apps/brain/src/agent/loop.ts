@@ -30,7 +30,7 @@ import {
 } from '../models/types.js';
 import { recordUsage, capReached } from '../models/usage.js';
 import { renderToolOutput, settingsFromDb, toolErrorOf, type AnyToolSpec, type ToolRegistry } from '../tools/registry.js';
-import { DEFAULT_TOOL_TIMEOUT_MS, UNTRUSTED_OUTPUT, type SettingsReader } from '../tools/types.js';
+import { DEFAULT_TOOL_TIMEOUT_MS, UNTRUSTED_OUTPUT, type AutomationRun, type SettingsReader } from '../tools/types.js';
 import { appendMessage, openConversation, recordRecalls, type StoredMessage, type Trigger } from './conversation.js';
 import {
   AGENT_ERRORS_FR,
@@ -124,6 +124,8 @@ export interface Turn {
   signal: AbortSignal;
   /** Image jointe (à partir de l'étape 4) : rôle `vision`. */
   needsVision?: boolean;
+  /** An automation's run (`schedule` turns): its screen sessions ask the core for its standing grant. */
+  automation?: AutomationRun;
 }
 
 export type TurnStatus = 'done' | 'cancelled' | 'step_limit' | 'error';
@@ -657,7 +659,7 @@ export async function runTurn(turn: Turn, deps: LoopDeps): Promise<TurnResult> {
     }
     // A label is never worth failing the call over.
     summary = clip(cleanText(cardSummary), 200) || undefined;
-    const logTool = (status: TurnResult['tools'][number]['status']) => toolLog.push({ name: spec.name, summary: cardSummary, status });
+    const logTool = (status: TurnResult['tools'][number]['status']) => toolLog.push({ name: spec.name, summary: spec.logLabel ?? cardSummary, status });
 
     // A source the user refused is never read: hard stop, no confirmation possible.
     if (spec.source !== undefined && sourcePolicy(settings, spec.source) === 'refuse') {
@@ -757,6 +759,8 @@ export async function runTurn(turn: Turn, deps: LoopDeps): Promise<TurnResult> {
       // The owner's local-only sources always apply; a tool's own flags only add to them.
       taint.absorb({ output: spec.flags ? 'trusted' : shown.output, source: shown.source }, override);
       if (spec.flags) taint.absorbFlags(spec.flags(output));
+      // A screen tool saw local-only content with no listed source (the core's tag).
+      if (outputField(output, 'localOnly') === true) taint.markLocalOnly();
       // An `{error}` result (ambiguity, nothing done) has nothing to undo.
       const undoable = typeof spec.undo === 'function' && !isErrorOutput(output);
       if (undoable) {
@@ -797,6 +801,11 @@ export async function runTurn(turn: Turn, deps: LoopDeps): Promise<TurnResult> {
     return typeof value === 'string' ? value : null;
   }
 
+  /** Own field `key` of a tool output object, else undefined. */
+  function outputField(output: unknown, key: string): unknown {
+    return typeof output === 'object' && output !== null && Object.hasOwn(output, key) ? (output as Record<string, unknown>)[key] : undefined;
+  }
+
   async function runWithTimeout(spec: AnyToolSpec, input: unknown, callId: string, approval?: string): Promise<unknown> {
     const controller = new AbortController();
     const onTurnAbort = () => controller.abort(signal.reason);
@@ -822,6 +831,7 @@ export async function runTurn(turn: Turn, deps: LoopDeps): Promise<TurnResult> {
           trigger: turn.trigger,
           ...(ownerText !== undefined ? { ownerText } : {}),
           ...(approval ? { approval } : {}),
+          ...(turn.automation && turn.trigger === 'schedule' ? { automation: turn.automation } : {}),
         }),
         timeout,
       ]);

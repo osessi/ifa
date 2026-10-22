@@ -1,5 +1,6 @@
 import { join } from 'node:path';
 import { afterEach, describe, expect, it } from 'vitest';
+import type { PolicyOf } from '../src/tasks/policy.js';
 import type { AgentEventMessage, AxNode, ScreenAction, ScreenRisk } from '@ifa/protocol';
 import { openDatabase, type Db } from '../src/db/open.js';
 import { ConfirmBroker } from '../src/legba/confirm.js';
@@ -17,6 +18,7 @@ import {
   type ScreenTrigger,
 } from '../src/legba/screen.js';
 import { TurnTaint } from '../src/legba/untrusted.js';
+import { sourcePolicy } from '../src/legba/sources.js';
 import { applyPreset } from '../src/models/roles.js';
 import type { CoreClient } from '../src/tools/types.js';
 import { KEY_A, useTempDir } from './helpers.js';
@@ -63,6 +65,8 @@ const obs = (over: Partial<ScreenObservation> = {}): ScreenObservation => ({
   windowTitle: 'Accueil',
   url: 'https://example.com/',
   masked: false,
+  source: null,
+  localOnly: false,
   image: null,
   ax: [node()],
   axTruncated: false,
@@ -321,6 +325,7 @@ describe('owner absent', () => {
 });
 
 describe('screen routing', () => {
+  const POLICY: PolicyOf = (s) => (s === 'whatsapp' ? 'local' : 'online');
   const settings = (values: Record<string, unknown>) => ({ get: (key: string) => values[key] });
   const eco = settings({ 'models.roles': applyPreset('economique') });
 
@@ -333,7 +338,7 @@ describe('screen routing', () => {
       obs({ windowTitle: '(3) WhatsApp', url: null }),
     ]) {
       const taint = new TurnTaint();
-      const routed = admitObservation(taint, o, eco, () => true);
+      const routed = admitObservation(taint, o, eco, () => true, POLICY);
       expect(taint.tainted).toBe(true);
       expect(taint.localOnly).toBe(true);
       expect(routed).toMatchObject({ ok: false, code: 'screen_refused' });
@@ -341,9 +346,46 @@ describe('screen routing', () => {
     }
     // An ordinary page stays on the online vision model.
     const taint = new TurnTaint();
-    expect(admitObservation(taint, obs(), eco, () => true)).toEqual({ ok: true, choice: applyPreset('economique').vision });
+    expect(admitObservation(taint, obs(), eco, () => true, POLICY)).toEqual({ ok: true, choice: applyPreset('economique').vision });
     expect(taint.tainted).toBe(true);
     expect(taint.localOnly).toBe(false);
+  });
+
+  it('strictest_candidate_source_wins', () => {
+    const local = settings({
+      'models.roles': { ...applyPreset('economique'), vision: { provider: 'ollama', model: 'qwen-vl' } },
+      'models.custom': [{ provider: 'ollama', model: 'qwen-vl', tools: true, vision: true }],
+    });
+    const admit = (o: ScreenObservation, policyOf: PolicyOf) => {
+      const taint = new TurnTaint();
+      return { routed: admitObservation(taint, o, local, () => true, policyOf), localOnly: taint.localOnly };
+    };
+    const waLocal: PolicyOf = (s) => (s === 'whatsapp' ? 'local' : 'online');
+    // Online host, title naming WhatsApp: local.
+    expect(admit(obs({ url: 'https://www.youtube.com/watch?v=x', windowTitle: 'WhatsApp - Awa' }), waLocal)).toMatchObject({
+      routed: { ok: true },
+      localOnly: true,
+    });
+    // WhatsApp wrapper whose title names Gmail (a contact can be called that): still local.
+    expect(admit(obs({ app: { bundleId: 'com.example.wrapper', name: 'WhatsApp Desktop' }, windowTitle: 'Gmail', url: null }), waLocal)).toMatchObject({
+      routed: { ok: true },
+      localOnly: true,
+    });
+    // Gmail refused, title naming Gmail on a YouTube page: refused.
+    const gmailRefused: PolicyOf = (s) => (s === 'gmail' ? 'refuse' : 'online');
+    expect(admit(obs({ url: 'https://www.youtube.com/', windowTitle: 'Gmail - Koffi' }), gmailRefused).routed).toMatchObject({
+      ok: false,
+      code: 'source_refused',
+    });
+    // Core tag online (youtube), WhatsApp bundle: local.
+    expect(admit(obs({ source: 'youtube', app: { bundleId: 'net.whatsapp.WhatsApp', name: 'WhatsApp' } }), waLocal)).toMatchObject({
+      routed: { ok: true },
+      localOnly: true,
+    });
+    // Step 4's substring check on the bundle id.
+    expect(admit(obs({ app: { bundleId: 'com.whatsappdesktop', name: 'Messenger' }, windowTitle: null, url: null }), waLocal).localOnly).toBe(true);
+    // Nothing sensitive: online.
+    expect(admit(obs({ url: 'https://www.youtube.com/' }), waLocal)).toMatchObject({ routed: { ok: true }, localOnly: false });
   });
 
   it('local_vision_model_accepts_whatsapp', () => {
@@ -352,7 +394,7 @@ describe('screen routing', () => {
       'models.custom': [{ provider: 'ollama', model: 'qwen-vl', tools: true, vision: true }],
     });
     const whatsapp = obs({ app: { bundleId: 'net.whatsapp.WhatsApp', name: 'WhatsApp' } });
-    expect(admitObservation(new TurnTaint(), whatsapp, local, () => true)).toMatchObject({ ok: true });
+    expect(admitObservation(new TurnTaint(), whatsapp, local, () => true, POLICY)).toMatchObject({ ok: true });
   });
 
   it('source_of_the_screen_follows_the_source_policy', () => {
@@ -362,12 +404,12 @@ describe('screen routing', () => {
     // A refused source never reaches a model, and never enters the turn.
     const refusing = settings({ 'models.roles': applyPreset('economique'), 'privacy.sources': { gmail: 'refuse' } });
     const taint = new TurnTaint();
-    expect(admitObservation(taint, obs({ url: 'https://mail.google.com/' }), refusing, () => true)).toMatchObject({ ok: false, code: 'source_refused' });
+    expect(admitObservation(taint, obs({ url: 'https://mail.google.com/' }), refusing, () => true, (s) => sourcePolicy(refusing, s))).toMatchObject({ ok: false, code: 'source_refused' });
     expect(taint.tainted).toBe(false);
   });
 
   it('no_vision_model_is_its_own_error', () => {
     const none = settings({ 'models.roles': { ...applyPreset('economique'), vision: null } });
-    expect(admitObservation(new TurnTaint(), obs(), none, () => true)).toMatchObject({ ok: false, code: 'no_vision_model' });
+    expect(admitObservation(new TurnTaint(), obs(), none, () => true, POLICY)).toMatchObject({ ok: false, code: 'no_vision_model' });
   });
 });

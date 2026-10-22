@@ -11,7 +11,7 @@ use std::ptr::NonNull;
 use std::sync::Mutex;
 use std::time::Instant;
 
-use objc2_app_kit::{NSRunningApplication, NSWorkspace};
+use objc2_app_kit::{NSApplicationActivationOptions, NSRunningApplication, NSWorkspace};
 use objc2_application_services::{AXError, AXIsProcessTrusted, AXUIElement};
 use objc2_core_foundation::{
     CFArray, CFBoolean, CFDictionary, CFIndex, CFNumber, CFRetained, CFString, CFType, CGRect,
@@ -143,6 +143,17 @@ impl WindowSource for MacWindows {
             number(&dict, unsafe { kCGWindowNumber }) == Some(i64::from(id))
                 && number(&dict, unsafe { kCGWindowOwnerPID }) == Some(i64::from(pid))
         }))
+    }
+
+    fn activate(&self, pid: i32) -> Result<()> {
+        let app = NSRunningApplication::runningApplicationWithProcessIdentifier(pid)
+            .filter(|a| !a.isTerminated())
+            .ok_or_else(|| ScreenError::Failed("application fermée".into()))?;
+        if app.activateWithOptions(NSApplicationActivationOptions::empty()) {
+            Ok(())
+        } else {
+            Err(ScreenError::Failed("activation refusée".into()))
+        }
     }
 
     fn frontmost(&self) -> Result<Option<AppInfo>> {

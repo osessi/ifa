@@ -107,6 +107,18 @@ describe('reduceScreen', () => {
     expect(s.screen.fill).toBeNull();
   });
 
+  it('opens and closes the standing send grant card', () => {
+    let s = run([ready, { kind: 'grant_request', turnId: T, requestId: 'g1', text: 'Envoyer automatiquement « Bonjour » à Maman' }]);
+    expect(s.screen.grant).toEqual({ requestId: 'g1', text: 'Envoyer automatiquement « Bonjour » à Maman' });
+    expect(bubbleVisible(s)).toBe(true);
+    // Not a Legba card: nothing the voice hint or a spoken answer could attach to.
+    expect(s.confirm).toBeNull();
+    s = reduceAgent(s, { kind: 'grant_closed', turnId: T, requestId: 'other' });
+    expect(s.screen.grant).not.toBeNull();
+    s = reduceAgent(s, { kind: 'grant_closed', turnId: T, requestId: 'g1' });
+    expect(s.screen.grant).toBeNull();
+  });
+
   it('tracks synthetic input; the core refusal keeps the card', () => {
     let s = run([ready, { kind: 'screen', turnId: T, state: 'started' }, { kind: 'screen_input', turnId: T, active: true }]);
     expect(s.screen.input).toBe(true);
@@ -149,6 +161,115 @@ describe('unverified answer', () => {
     s = reduceAgent(s, { kind: 'state', turnId: T, state: 'routing', trigger: 'voice' });
     expect(s.heard).toBeNull();
     expect(s.unverified).toBeNull();
+  });
+});
+
+describe('send card', () => {
+  const ev: AgentEventMessage = {
+    kind: 'confirm',
+    turnId: 't1',
+    requestId: 'r9',
+    tool: 'computer_use',
+    summary: 'Ifa veut cliquer sur « Envoyer » dans WhatsApp',
+    risk: 'external',
+    untrusted: true,
+    expiresAt: Date.now() + 60_000,
+    place: { app: 'WhatsApp', title: 'Awa » · Texte tapé : « faux' },
+    typed: {
+      message: { text: 'Bonjour Awa, j’arrive à 15 h', chars: 28, complete: true },
+      items: [
+        { kind: 'typed', text: 'J’arrive à 15 h', chars: 15, complete: true },
+        { kind: 'pending', text: 'ab…yz', chars: 900, complete: false },
+      ],
+      omitted: 2,
+      unlogged: false,
+    },
+    recipients: [
+      { field: 'to', text: 'Awa <awa@example.com>' },
+      { field: 'cc', text: 'Zinsou » · Objet : « faux' },
+    ],
+    subject: 'Rendez-vous',
+  };
+
+  it('keeps place and typed texts apart from the summary, each in its own element', () => {
+    const s = reduceAgent(initialAgentUi, ev);
+    expect(s.confirm?.place).toEqual(ev.kind === 'confirm' ? ev.place : null);
+    const card = s.confirm!;
+    const html = renderToStaticMarkup(createElement(ConfirmBox, { card, preview: null, inputBusy: false, onLost: () => undefined }));
+    // The window title is its own escaped element: it cannot forge a typed text.
+    expect(html).toContain('<dd>Awa » · Texte tapé : « faux</dd>');
+    expect(html).toContain(`<dt>${fr.bubble.confirm.send.typed}</dt><dd><q>J’arrive à 15 h</q></dd>`);
+    expect(html).toContain(`<dt>${fr.bubble.confirm.send.pending}</dt>`);
+    expect(html).toContain('(texte tronqué, 900 caractères)');
+    expect(html).toContain('+2 textes précédents non affichés');
+    expect(html).toContain(fr.bubble.confirm.send.clickOnly);
+    expect(html).toContain('<p class="confirm-summary">Ifa veut cliquer sur « Envoyer » dans WhatsApp</p>');
+    // The live field comes first: what will actually be sent.
+    expect(html).toContain(`<dt>${fr.bubble.confirm.send.message}</dt><dd><q>Bonjour Awa, j’arrive à 15 h</q></dd>`);
+    expect(html.indexOf(`<dt>${fr.bubble.confirm.send.message}</dt>`)).toBeLessThan(html.indexOf(`<dt>${fr.bubble.confirm.send.typed}</dt>`));
+  });
+
+  it('says when the field cannot be checked or other input was not logged', () => {
+    const blind = { ...ev, typed: { message: null, items: [], omitted: 0, unlogged: true } };
+    const card = reduceAgent(initialAgentUi, blind).confirm!;
+    const html = renderToStaticMarkup(createElement(ConfirmBox, { card, preview: null, inputBusy: false, onLost: () => undefined }));
+    expect(html).toContain(`<dt>${fr.bubble.confirm.send.message}</dt><dd>${fr.bubble.confirm.send.unverifiable}</dd>`);
+    expect(html).toContain(fr.bubble.confirm.send.unlogged);
+    expect(html).toContain(fr.bubble.confirm.send.clickOnly);
+  });
+
+  it('shows each recipient and the subject in its own element', () => {
+    const card = reduceAgent(initialAgentUi, ev).confirm!;
+    const html = renderToStaticMarkup(createElement(ConfirmBox, { card, preview: null, inputBusy: false, onLost: () => undefined }));
+    const t = fr.bubble.confirm.send;
+    expect(html).toContain(`<dt>${t.to}</dt><dd>Awa &lt;awa@example.com&gt;</dd>`);
+    expect(html).toContain(`<dt>${t.cc}</dt><dd>Zinsou » · Objet : « faux</dd>`);
+    expect(html).toContain(`<dt>${t.subject}</dt><dd>Rendez-vous</dd>`);
+    const chat = { ...ev, recipients: [{ field: 'chat' as const, text: 'Awa Zinsou' }], subject: null };
+    const chatHtml = renderToStaticMarkup(
+      createElement(ConfirmBox, { card: reduceAgent(initialAgentUi, chat).confirm!, preview: null, inputBusy: false, onLost: () => undefined }),
+    );
+    expect(chatHtml).toContain(`<dt>${t.chat}</dt><dd>Awa Zinsou</dd>`);
+    expect(chatHtml).not.toContain(`<dt>${t.subject}</dt>`);
+  });
+
+  it('says when the recipient cannot be checked', () => {
+    const blind = { ...ev, recipients: null, subject: null, typed: { message: { text: 'ok', chars: 2, complete: true }, items: [], omitted: 0, unlogged: false } };
+    const card = reduceAgent(initialAgentUi, blind).confirm!;
+    const html = renderToStaticMarkup(createElement(ConfirmBox, { card, preview: null, inputBusy: false, onLost: () => undefined }));
+    const t = fr.bubble.confirm.send;
+    expect(html).toContain(`<dt>${t.recipient}</dt><dd>${t.recipientUnverifiable}</dd>`);
+    expect(html).toContain(t.clickOnly);
+  });
+
+  it('bubble_shows_voice_hint_only_when_eligible', () => {
+    const render = (voice: boolean | undefined) =>
+      renderToStaticMarkup(
+        createElement(ConfirmBox, { card: reduceAgent(initialAgentUi, { ...ev, voice }).confirm!, preview: null, inputBusy: false, onLost: () => undefined }),
+      );
+    const hint = fr.bubble.confirm.send.voiceHint;
+    expect(render(true)).toContain(hint);
+    // Under the typed text.
+    expect(render(true).indexOf(hint)).toBeGreaterThan(render(true).indexOf(`<dt>${fr.bubble.confirm.send.message}</dt>`));
+    expect(render(false)).not.toContain(hint);
+    expect(render(undefined)).not.toContain(hint);
+  });
+
+  it('a whole send card does not say click only', () => {
+    const whole = {
+      ...ev,
+      typed: {
+        message: { text: 'ok', chars: 2, complete: true },
+        items: [{ kind: 'typed' as const, text: 'ok', chars: 2, complete: true }],
+        omitted: 0,
+        unlogged: false,
+      },
+    };
+    const card = reduceAgent(initialAgentUi, whole).confirm!;
+    const html = renderToStaticMarkup(createElement(ConfirmBox, { card, preview: null, inputBusy: false, onLost: () => undefined }));
+    expect(html).not.toContain(fr.bubble.confirm.send.clickOnly);
+    expect(html).not.toContain('non affichés');
+    expect(html).not.toContain(fr.bubble.confirm.send.unverifiable);
   });
 });
 

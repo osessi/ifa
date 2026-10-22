@@ -112,6 +112,11 @@ pub trait WindowSource: Send + Sync {
     fn window_exists(&self, _pid: i32, _id: u32) -> Result<bool> {
         Ok(true)
     }
+    /// Brings the running app `pid` to the front (an error if it quit). By default:
+    /// `Unsupported`.
+    fn activate(&self, _pid: i32) -> Result<()> {
+        Err(crate::ScreenError::Unsupported)
+    }
 }
 
 /// Adresse de la zone web de la fenêtre active, dans n'importe quelle
@@ -583,14 +588,52 @@ fn push_bounded<T>(list: &mut Vec<T>, item: T) {
 const ABOUT_ALLOWED: [&str; 5] = ["blank", "newtab", "home", "preferences", "settings"];
 
 /// Ce qu'Ifa peut faire d'une application. Décision prise en un seul
-/// endroit, [`PrivacyRules::app_access`] : le choix de l'utilisateur par
-/// application (vision en ligne, vision locale seulement, jamais) s'y
-/// ajoutera par de nouvelles variantes.
+/// endroit, [`PrivacyRules::app_access`].
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 #[non_exhaustive]
 pub enum AppAccess {
     Allowed,
     Denied,
+    /// Owner's per-source choice « local »: observed only for an on-device model.
+    LocalOnly,
+}
+
+/// Owner's per-source choice for a sensitive app (`online` sources are not sent).
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum SensitiveAccess {
+    Local,
+    Refuse,
+}
+
+/// A sensitive app of the session, recognised by bundle id (helpers included), page host
+/// (subdomains included), or name in a window title (whole word, case and accents folded).
+/// Only ever adds restrictions to the denied lists.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct SensitiveRule {
+    pub source: String,
+    pub bundles: Vec<String>,
+    pub hosts: Vec<String>,
+    pub names: Vec<String>,
+    pub access: SensitiveAccess,
+}
+
+impl SensitiveRule {
+    fn has_bundle(&self, bundle: &str) -> bool {
+        self.bundles.iter().any(|b| bundle_matches(bundle, b))
+    }
+
+    fn has_host(&self, host: &str) -> bool {
+        self.hosts.iter().any(|h| host_matches(host, h))
+    }
+
+    fn in_title(&self, title: &str) -> bool {
+        let folded = fold(title);
+        self.hosts.iter().any(|h| title_mentions_host(title, h))
+            || self
+                .names
+                .iter()
+                .any(|n| contains_word(&folded, fold(n).trim(), |c| c.is_alphanumeric()))
+    }
 }
 
 /// Règles de confidentialité d'une session.
@@ -605,6 +648,8 @@ pub struct PrivacyRules {
     pub own_pid: i32,
     /// Marqueurs de navigation privée (casse et accents ignorés).
     pub private_title_markers: Vec<String>,
+    /// Sensitive apps of the session (`Refuse`: as denied; `Local`: tagged local-only).
+    pub sensitive: Vec<SensitiveRule>,
 }
 
 impl PrivacyRules {
@@ -619,6 +664,7 @@ impl PrivacyRules {
                 .iter()
                 .map(|m| m.to_string())
                 .collect(),
+            sensitive: Vec::new(),
         }
     }
 
@@ -635,11 +681,26 @@ impl PrivacyRules {
             .copied()
             .chain(self.denied_bundles.iter().map(String::as_str))
             .any(|d| bundle_matches(bundle, d));
-        if denied {
+        let rule = |access| self.rules(access).any(|r| r.has_bundle(bundle));
+        if denied || rule(SensitiveAccess::Refuse) {
             AppAccess::Denied
+        } else if rule(SensitiveAccess::Local) {
+            AppAccess::LocalOnly
         } else {
             AppAccess::Allowed
         }
+    }
+
+    fn rules(&self, access: SensitiveAccess) -> impl Iterator<Item = &SensitiveRule> {
+        self.sensitive.iter().filter(move |r| r.access == access)
+    }
+
+    /// Denied hosts and the hosts of `Refuse` rules.
+    fn refused_hosts(&self) -> impl Iterator<Item = &str> {
+        self.denied_hosts.iter().map(String::as_str).chain(
+            self.rules(SensitiveAccess::Refuse)
+                .flat_map(|r| r.hosts.iter().map(String::as_str)),
+        )
     }
 }
 
@@ -652,6 +713,11 @@ pub enum PrivacyVerdict {
     Allow {
         mask: Vec<Rect>,
         exclude_pids: Vec<i32>,
+        /// Source of the `Local` rule the front app or page matched.
+        source: Option<String>,
+        /// Only an on-device model may see it: a `Local` rule matched, or the page cannot
+        /// be verified while local sites are configured (`source` then unknown).
+        local_only: bool,
     },
     Refuse(PrivacyReason),
 }
@@ -719,7 +785,7 @@ pub fn privacy_verdict(
         return PrivacyVerdict::Refuse(PrivacyReason::SensitivePage);
     }
     let url_denied = sites.iter().any(
-        |site| matches!(site, Site::Host(h) if rules.denied_hosts.iter().any(|d| host_matches(h, d))),
+        |site| matches!(site, Site::Host(h) if rules.refused_hosts().any(|d| host_matches(h, d))),
     );
     if url_denied || title.is_some_and(|t| mentions_denied_host(t, rules)) {
         return PrivacyVerdict::Refuse(PrivacyReason::DeniedSite);
@@ -739,6 +805,29 @@ pub fn privacy_verdict(
         return PrivacyVerdict::Refuse(PrivacyReason::UnknownSite);
     }
 
+    let local_rule = rules.rules(SensitiveAccess::Local).find(|r| {
+        front.bundle_id.as_deref().is_some_and(|b| r.has_bundle(b))
+            || sites
+                .iter()
+                .any(|s| matches!(s, Site::Host(h) if r.has_host(h)))
+            || title.is_some_and(|t| r.in_title(t))
+    });
+    let local_sites = rules
+        .rules(SensitiveAccess::Local)
+        .any(|r| r.hosts.iter().any(|h| !normalize_rule(h).is_empty()));
+    let source = local_rule.map(|r| r.source.clone());
+    // A browser window other than the front one may show a local site under any title
+    // (its address is never read): in doubt, local-only. Menus of the front app do not count.
+    let background_browser = windows.iter().any(|w| {
+        w.on_screen
+            && is_browser(&w.owner)
+            && w.bounds.intersects(&region)
+            && front_window.is_none_or(|f| f.id != w.id || f.owner.pid != w.owner.pid)
+            && !(w.owner.pid == front.pid && w.layer != 0)
+    });
+    let local_only =
+        source.is_some() || (local_sites && (sites.contains(&Site::Unknown) || background_browser));
+
     let mut mask = Vec::new();
     let mut exclude_pids = Vec::new();
     for w in windows {
@@ -755,7 +844,12 @@ pub fn privacy_verdict(
     if !exclude_pids.contains(&rules.own_pid) {
         exclude_pids.push(rules.own_pid);
     }
-    PrivacyVerdict::Allow { mask, exclude_pids }
+    PrivacyVerdict::Allow {
+        mask,
+        exclude_pids,
+        source,
+        local_only,
+    }
 }
 
 /// Masquage d'une fenêtre ([`window_mask`]).
@@ -802,15 +896,23 @@ pub(crate) fn window_mask(
     if sites_denied(rules) && is_browser(&w.owner) && !is_front {
         return mask(false, PrivacyReason::UnknownSite);
     }
+    // Local apps never reach an online model from the background; the front app's own
+    // process is never excluded (that would blank the front window).
+    let front_pid = front_window.map(|f| f.owner.pid);
+    if front_pid != Some(pid) && has_pid(&|a| rules.app_access(a) == AppAccess::LocalOnly) {
+        return mask(true, PrivacyReason::DeniedApp);
+    }
+    let local_title =
+        known_title(w).is_some_and(|t| rules.rules(SensitiveAccess::Local).any(|r| r.in_title(t)));
+    if !is_front && local_title {
+        return mask(false, PrivacyReason::DeniedSite);
+    }
     None
 }
 
 /// Des sites interdits sont configurés (règles non vides).
 pub(crate) fn sites_denied(rules: &PrivacyRules) -> bool {
-    rules
-        .denied_hosts
-        .iter()
-        .any(|d| !normalize_rule(d).is_empty())
+    rules.refused_hosts().any(|d| !normalize_rule(d).is_empty())
 }
 
 /// Pids des fenêtres dont l'application vérifie `pred`, sans doublon.
@@ -864,11 +966,15 @@ fn title_is_private(bundle: Option<&str>, title: Option<&str>, rules: &PrivacyRu
     by_rules || by_browser
 }
 
+/// A denied host, or a `Refuse` rule's host or name, in `title`.
 fn mentions_denied_host(title: &str, rules: &PrivacyRules) -> bool {
     rules
         .denied_hosts
         .iter()
         .any(|d| title_mentions_host(title, d))
+        || rules
+            .rules(SensitiveAccess::Refuse)
+            .any(|r| r.in_title(title))
 }
 
 /// Vrai si `host` est `denied` ou l'un de ses sous-domaines. Les deux sont
@@ -885,6 +991,31 @@ pub fn host_matches(host: &str, denied: &str) -> bool {
         || host
             .strip_suffix(denied.as_str())
             .is_some_and(|prefix| prefix.ends_with('.'))
+}
+
+/// Host of the single page of `url` (`None`: no page, several pages, unreadable, or not an
+/// `http(s)` page).
+pub(crate) fn page_host(url: &WebUrl) -> Option<String> {
+    match url {
+        WebUrl::Url(u) => match classify_url(u) {
+            Site::Host(h) => Some(h),
+            _ => None,
+        },
+        _ => None,
+    }
+}
+
+/// Why the page at `url` may not be opened: sensitive, or a denied or `Refuse` host
+/// (`None`: allowed). An address with no checkable host is `UnknownSite`.
+pub(crate) fn url_refusal(rules: &PrivacyRules, url: &str) -> Option<PrivacyReason> {
+    match classify_url(url) {
+        Site::Sensitive => Some(PrivacyReason::SensitivePage),
+        Site::Host(h) if rules.refused_hosts().any(|d| host_matches(&h, d)) => {
+            Some(PrivacyReason::DeniedSite)
+        }
+        Site::Host(_) => None,
+        Site::Internal | Site::Unknown => Some(PrivacyReason::UnknownSite),
+    }
 }
 
 /// Règle d'hôte normalisée, sans préfixe `*.` ni `.`.
@@ -905,8 +1036,10 @@ fn normalize_host(host: &str) -> String {
     } else {
         host
     };
-    let host = host.trim_end_matches('.').to_lowercase();
-    idna::domain_to_ascii(&host).unwrap_or(host)
+    let host = host.to_lowercase();
+    // Trim after UTS-46: it maps `。`, `．` and `｡` to `.`.
+    let ascii = idna::domain_to_ascii(&host).unwrap_or(host);
+    ascii.trim_end_matches('.').to_string()
 }
 
 /// Site d'une adresse lue.
@@ -997,12 +1130,38 @@ fn url_param(rest: &str) -> Option<String> {
         .filter(|u| !u.is_empty())
 }
 
+/// Google account control pages (forwarding addresses, OAuth grants: classic injection
+/// goals): any page of these hosts (or their subdomains), refused like password pages.
+const SENSITIVE_ACCOUNT_HOSTS: [&str; 2] = ["myaccount.google.com", "passwords.google.com"];
+/// Hosts whose pages are sensitive when the path holds the given route (OAuth consent, whose
+/// button is often « Continuer »).
+const SENSITIVE_ACCOUNT_PATHS: [(&str, &str); 2] = [
+    ("accounts.google.com", "/o/oauth2"),
+    ("accounts.google.com", "/signin/oauth"),
+];
+/// Hosts whose pages are sensitive when the fragment starts with the given route (Gmail
+/// settings: `#settings/fwdandpop`…).
+const SENSITIVE_ACCOUNT_FRAGMENTS: [(&str, &str); 1] = [("mail.google.com", "settings")];
+
+/// `host` (or a parent of it) holds Google account control pages ([`is_account_page`]): no
+/// standing send grant may cover it.
+pub fn is_account_host(host: &str) -> bool {
+    SENSITIVE_ACCOUNT_HOSTS
+        .iter()
+        .chain(SENSITIVE_ACCOUNT_PATHS.iter().map(|(h, _)| h))
+        .any(|h| host_matches(host, h))
+}
+
 /// Pages de mots de passe, d'historique et d'extensions :
 /// `chrome|brave|edge|vivaldi|opera|arc://password-manager|history|wallet`,
 /// `…://settings/…/passwords|autofill|payments|addresses|passkeys|personalinfo`,
-/// `about:logins`, et toute page d'extension ([`EXTENSION_SCHEMES`]).
+/// `about:logins`, toute page d'extension ([`EXTENSION_SCHEMES`]), and the account pages
+/// ([`is_account_page`]).
 fn is_sensitive_page(url: &str) -> bool {
     let lower = url.to_lowercase();
+    if is_account_page(&lower) {
+        return true;
+    }
     let scheme = lower.split_once(':').map_or("", |(s, _)| s);
     if EXTENSION_SCHEMES.contains(&scheme) {
         return true;
@@ -1022,6 +1181,43 @@ fn is_sensitive_page(url: &str) -> bool {
             && path
                 .split(['/', '?', '#'])
                 .any(|seg| SENSITIVE_SETTINGS.iter().any(|p| seg.starts_with(p))))
+}
+
+/// `http(s)` page of [`SENSITIVE_ACCOUNT_HOSTS`], of [`SENSITIVE_ACCOUNT_PATHS`] with that
+/// route in its path, or of [`SENSITIVE_ACCOUNT_FRAGMENTS`] with that fragment (each
+/// percent-decoded first). `lower`: the address in lower case.
+fn is_account_page(lower: &str) -> bool {
+    if !(lower.starts_with("https://") || lower.starts_with("http://")) {
+        return false;
+    }
+    let Some(host) = url_host(lower) else {
+        return false;
+    };
+    if SENSITIVE_ACCOUNT_HOSTS
+        .iter()
+        .any(|h| host_matches(host, h))
+    {
+        return true;
+    }
+    let after_host = lower.split_once("://").map_or("", |(_, r)| r);
+    let path = after_host
+        .find('/')
+        .map_or("", |i| &after_host[i..])
+        .split(['?', '#'])
+        .next()
+        .unwrap_or_default();
+    let path = percent_decode(path).unwrap_or_else(|| path.to_string());
+    if SENSITIVE_ACCOUNT_PATHS
+        .iter()
+        .any(|(h, route)| host_matches(host, h) && path.contains(route))
+    {
+        return true;
+    }
+    let fragment = lower.split_once('#').map_or("", |(_, f)| f);
+    let fragment = percent_decode(fragment).unwrap_or_else(|| fragment.to_string());
+    SENSITIVE_ACCOUNT_FRAGMENTS
+        .iter()
+        .any(|(h, route)| host_matches(host, h) && fragment.starts_with(route))
 }
 
 /// Décodage `%XX` ; `None` si une séquence est invalide ou si le résultat

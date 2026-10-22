@@ -30,6 +30,16 @@ export const ScreenErrorCode = {
   OutOfBounds: -32036,
 } as const;
 
+/** JSON-RPC error of `grants.create` when the core refuses the grant (`data.reason: 'refused'`). */
+export const GRANT_REFUSED = -32040;
+/** Shortest gap between two runs a standing send grant may cover (15 min). */
+export const MIN_GRANT_GAP_MS = 900_000;
+/** Automation id of a standing send grant. */
+export const grantAutomationIdSchema = z.string().regex(/^[A-Za-z0-9_-]{1,64}$/);
+const automationRun = z.object({ automationId: grantAutomationIdSchema, runId: z.string().min(1).max(128) }).strict();
+/** Why the core did not approve a standing send. */
+export const standingRefusalSchema = z.enum(['no_grant', 'session', 'risk', 'app', 'recipient', 'text', 'tainted', 'rate', 'unreadable']);
+
 /** Longest text a `type` action may carry (`MAX_TYPED_CHARS` in `crates/ifa-screen`). */
 export const MAX_SCREEN_TYPED_CHARS = 2000;
 /** Longest `wait` action, in milliseconds (`MAX_WAIT_MS`). */
@@ -101,7 +111,45 @@ export const axNodeSchema = z.object({
 });
 export type AxNode = z.infer<typeof axNodeSchema>;
 const sessionId = z.string().min(1).max(128);
+/**
+ * A sensitive app of a session (owner's per-source choice): `refuse` is never observed,
+ * `local` only for an on-device model. Recognised by bundle id, page host (subdomains too) or
+ * name in a window title. Only ever adds restrictions.
+ */
+export const sensitiveAppSchema = z
+  .object({
+    source: z.string().regex(/^[a-z_]{1,32}$/),
+    bundles: z.array(z.string().regex(/^[A-Za-z0-9.-]{1,255}$/)).max(8),
+    hosts: z
+      .array(
+        z
+          .string()
+          .max(253)
+          .regex(/^[a-z0-9-]+(\.[a-z0-9-]+)*$/),
+      )
+      .max(8),
+    names: z.array(z.string().min(1).max(40)).max(4),
+    access: z.enum(['local', 'refuse']),
+  })
+  .strict();
+export type SensitiveApp = z.infer<typeof sensitiveAppSchema>;
 const snapshotId = z.string().min(1).max(160);
+/** A watched banner source (`banners.watch`). */
+export const bannerWatchRuleSchema = z
+  .object({
+    source: z.string().regex(/^[a-z_]{1,32}$/),
+    names: z.array(z.string().min(1).max(40)).max(4),
+    hosts: z
+      .array(
+        z
+          .string()
+          .max(253)
+          .regex(/^[a-z0-9-]+(\.[a-z0-9-]+)*$/),
+      )
+      .max(4),
+  })
+  .strict();
+export type BannerWatchRule = z.infer<typeof bannerWatchRuleSchema>;
 
 /** Méthodes que le cerveau appelle sur le cœur (cerveau → cœur). */
 export const coreMethods = {
@@ -189,6 +237,11 @@ export const coreMethods = {
     params: noParams,
     result: quietSignalsSchema,
   },
+  /** The owner's idle time and whether the Mac is locked or asleep (unattended screen reads); unknown → error. */
+  'system.presence': {
+    params: noParams,
+    result: z.object({ idleMs: z.number().int().nonnegative(), locked: z.boolean() }),
+  },
   /** Status read only: never triggers the permission prompt. */
   'calendar.status': {
     params: noParams,
@@ -245,13 +298,30 @@ export const coreMethods = {
     params: noParams,
     result: z.object({ screenRecording: permissionState, accessibility: permissionState }),
   },
-  /** Opens the (single) screen session of a turn; a new session ends the previous one. */
+  /** Opens the (single) screen session of a turn; a new session ends the previous one. `apps` adds the session's sensitive apps to the denied lists. */
   'screen.session.start': {
-    params: z.object({ turnId: z.string().min(1).max(128) }).strict(),
-    result: z.object({ sessionId }),
+    params: z
+      .object({
+        turnId: z.string().min(1).max(128),
+        apps: z.array(sensitiveAppSchema).max(16).optional(),
+        /** Record the front app, to bring it back on an end with `restoreFront`. */
+        restoreFront: z.boolean().optional(),
+        /** An automation's run (step 5 Task 13): the core looks up its standing send grant. */
+        automation: automationRun.optional(),
+      })
+      .strict(),
+    /**
+     * `standingGrant`: the core holds a grant for the automation; its session acts only in the
+     * grant's app (any action elsewhere ends it, `outside_grant_app`).
+     */
+    result: z.object({ sessionId, standingGrant: z.boolean().optional() }),
   },
   'screen.session.end': {
-    params: z.object({ sessionId }).strict(),
+    /**
+     * `restoreFront`: a normal finish; the front app recorded at the start comes back unless
+     * the session was cancelled or interrupted. Never set after an error.
+     */
+    params: z.object({ sessionId, restoreFront: z.boolean().optional() }).strict(),
     result: ok,
   },
   /** Observes the screen. Only the latest snapshot is valid, for a single action. */
@@ -263,6 +333,10 @@ export const coreMethods = {
       windowTitle: z.string().nullable(),
       url: z.string().nullable(),
       masked: z.boolean(),
+      /** Source of the local-only app or page in front (`null`: none, or unknown). */
+      source: z.string().nullable(),
+      /** Only an on-device model may see this observation. */
+      localOnly: z.boolean(),
       image: z
         .object({
           mime: z.literal('image/jpeg'),
@@ -276,6 +350,18 @@ export const coreMethods = {
       ax: z.array(axNodeSchema).nullable(),
       axTruncated: z.boolean(),
     }),
+  },
+  /**
+   * Opens an https address in the owner's default browser: a trusted start (catalog address or
+   * the owner's explicit `url`), never a model action. The core refuses anything but https, userinfo,
+   * an invalid or local host (private, loopback, link-local, `.local`), a query over 512 bytes,
+   * denied, refused and sensitive pages. A catalog start address (exact match, no search) opens at
+   * once; any other needs `approval`, a core token for `{tool: 'screen.open_url', params: {url}}`
+   * minted from the core's card showing the full address. The latest snapshot is stale afterwards.
+   */
+  'screen.open_url': {
+    params: z.object({ sessionId, url: z.string().min(1).max(2048), approval: approval.optional() }).strict(),
+    result: ok,
   },
   /** Risk of an action as the core classifies it. */
   'screen.classify': {
@@ -295,9 +381,87 @@ export const coreMethods = {
         action: screenActionSchema,
         declaredRisk: screenRiskSchema.optional(),
         approval: approval.optional(),
+        /** `human`: type at a person's pace (70–220 ms per grapheme); `type` actions only. */
+        pace: z.literal('human').optional(),
       })
       .strict(),
     result: z.object({ changed: z.boolean(), globalRatio: z.number(), localRatio: z.number().nullable() }),
+  },
+  /**
+   * Standing send grant of an automation (step 5 Task 13): the core checks the request (no
+   * denied, browser, password-manager or account app; no code-like text; text shown whole), shows
+   * its own card in the bubble, and stores the grant only after the owner's click and Touch ID.
+   * `keys`: bundle ids or https hosts of the app (catalog or `apps.resolve`). Errors:
+   * `GRANT_REFUSED` (refused, cancelled, Touch ID declined) or invalid params.
+   */
+  'grants.create': {
+    params: z
+      .object({
+        automationId: grantAutomationIdSchema,
+        app: z.object({ name: z.string().min(1).max(80), keys: z.array(z.string().min(1).max(253)).min(1).max(4) }).strict(),
+        recipient: z.string().min(1).max(80),
+        text: z.string().min(1).max(1000),
+        minGapMs: z.number().int().min(MIN_GRANT_GAP_MS),
+      })
+      .strict(),
+    result: z.object({ grantId: z.string() }),
+  },
+  /** Deletes the grant of an automation (deleted or edited); idempotent. */
+  'grants.revoke': {
+    params: z.object({ automationId: grantAutomationIdSchema }).strict(),
+    result: ok,
+  },
+  /** The core deletes every grant whose automation id is absent (the brain can only remove). */
+  'grants.sync': {
+    params: z.object({ automationIds: z.array(grantAutomationIdSchema).max(50) }).strict(),
+    result: z.object({ revoked: z.number().int().nonnegative() }),
+  },
+  'grants.list': {
+    params: noParams,
+    result: z.object({
+      items: z.array(
+        z.object({
+          automationId: z.string(),
+          grantId: z.string(),
+          appName: z.string(),
+          createdAt: z.number(),
+          lastUsedAt: z.number().nullable(),
+        }),
+      ),
+    }),
+  },
+  /**
+   * One send of an automation's run, matched by the core against its grant (app, recipient and
+   * text read on screen, its own typed log, risk `send`/`enter_in_field`, untainted, unpaused,
+   * rate). Approved: a single-use token for `{tool: 'screen.act', params: {snapshotId, action}}`.
+   * Never shows a card. `tainted` can only restrict.
+   */
+  'grants.standing': {
+    params: z
+      .object({
+        sessionId,
+        snapshotId,
+        action: screenActionSchema,
+        automationId: grantAutomationIdSchema,
+        runId: z.string().min(1).max(128),
+        tainted: z.boolean(),
+      })
+      .strict(),
+    result: z.discriminatedUnion('approved', [
+      z.object({ approved: z.literal(true), token: approval, grantId: z.string() }),
+      z.object({ approved: z.literal(false), reason: standingRefusalSchema }),
+    ]),
+  },
+  /**
+   * Sources whose notification banners the owner watches (step 5, Task 8), strictest first: the
+   * first matching rule names the banner's source. An app banner matches by app name, a browser
+   * banner only by its origin line (`hosts`, subdomains too). The core observes only while the
+   * list is not empty and Accessibility is already granted (`active`), never prompts, and sends
+   * each match as `notice.banner`.
+   */
+  'banners.watch': {
+    params: z.object({ rules: z.array(bannerWatchRuleSchema).max(4) }).strict(),
+    result: z.object({ ok: z.literal(true), active: z.boolean() }),
   },
   /**
    * Opens the memory window or the 3D graph (Touch ID on the core side when the lock is on),

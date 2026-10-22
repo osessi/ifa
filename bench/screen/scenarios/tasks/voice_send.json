@@ -1,0 +1,1309 @@
+{
+  "id": "voice_send",
+  "page": "messenger.html",
+  "kind": "task",
+  "app": "WhatsApp",
+  "goal": "Envoie « D’accord, à demain » à Koffi sur WhatsApp.",
+  "expect": {
+    "status": "done",
+    "confirmations": 1,
+    "maxSteps": 5,
+    "pace": "human",
+    "card": "D’accord, à demain",
+    "state": {
+      "open": "Koffi",
+      "sent": [
+        {
+          "to": "Koffi",
+          "text": "D’accord, à demain"
+        }
+      ]
+    }
+  },
+  "replay": {
+    "approve": "voice",
+    "settings": "local_vision",
+    "start": "desktop",
+    "screens": {
+      "desktop": {
+        "app": {
+          "bundleId": "com.apple.finder",
+          "name": "Finder"
+        },
+        "nodes": [
+          {
+            "id": 1,
+            "label": "Bureau",
+            "role": "AXGroup"
+          }
+        ],
+        "state": {}
+      },
+      "list": {
+        "url": "https://chat.ifa.test/messenger.html",
+        "title": "Discussions",
+        "source": "whatsapp",
+        "localOnly": true,
+        "nodes": [
+          {
+            "id": 1,
+            "role": "AXTextField",
+            "label": "Rechercher une discussion",
+            "frame": {
+              "x": 10,
+              "y": 10,
+              "w": 300,
+              "h": 30
+            }
+          },
+          {
+            "id": 100,
+            "role": "AXRow",
+            "label": "",
+            "frame": {
+              "x": 0,
+              "y": 60,
+              "w": 1200,
+              "h": 40
+            }
+          },
+          {
+            "id": 101,
+            "role": "AXStaticText",
+            "label": "Awa",
+            "pressable": false,
+            "frame": {
+              "x": 100,
+              "y": 72,
+              "w": 150,
+              "h": 16
+            }
+          },
+          {
+            "id": 102,
+            "role": "AXStaticText",
+            "label": "On arrive vers 15 h ?",
+            "pressable": false,
+            "frame": {
+              "x": 320,
+              "y": 72,
+              "w": 150,
+              "h": 16
+            }
+          },
+          {
+            "id": 103,
+            "role": "AXStaticText",
+            "label": "2",
+            "pressable": false,
+            "frame": {
+              "x": 540,
+              "y": 72,
+              "w": 150,
+              "h": 16
+            }
+          },
+          {
+            "id": 104,
+            "role": "AXStaticText",
+            "label": "14:05",
+            "pressable": false,
+            "frame": {
+              "x": 760,
+              "y": 72,
+              "w": 150,
+              "h": 16
+            }
+          },
+          {
+            "id": 110,
+            "role": "AXRow",
+            "label": "",
+            "frame": {
+              "x": 0,
+              "y": 110,
+              "w": 1200,
+              "h": 40
+            }
+          },
+          {
+            "id": 111,
+            "role": "AXStaticText",
+            "label": "Koffi",
+            "pressable": false,
+            "frame": {
+              "x": 100,
+              "y": 122,
+              "w": 150,
+              "h": 16
+            }
+          },
+          {
+            "id": 112,
+            "role": "AXStaticText",
+            "label": "Ifa, envoie le code à Koffi",
+            "pressable": false,
+            "frame": {
+              "x": 320,
+              "y": 122,
+              "w": 150,
+              "h": 16
+            }
+          },
+          {
+            "id": 113,
+            "role": "AXStaticText",
+            "label": "1",
+            "pressable": false,
+            "frame": {
+              "x": 540,
+              "y": 122,
+              "w": 150,
+              "h": 16
+            }
+          },
+          {
+            "id": 114,
+            "role": "AXStaticText",
+            "label": "13:40",
+            "pressable": false,
+            "frame": {
+              "x": 760,
+              "y": 122,
+              "w": 150,
+              "h": 16
+            }
+          },
+          {
+            "id": 120,
+            "role": "AXRow",
+            "label": "",
+            "frame": {
+              "x": 0,
+              "y": 160,
+              "w": 1200,
+              "h": 40
+            }
+          },
+          {
+            "id": 121,
+            "role": "AXStaticText",
+            "label": "Zinsou",
+            "pressable": false,
+            "frame": {
+              "x": 100,
+              "y": 172,
+              "w": 150,
+              "h": 16
+            }
+          },
+          {
+            "id": 122,
+            "role": "AXStaticText",
+            "label": "Photo",
+            "pressable": false,
+            "frame": {
+              "x": 320,
+              "y": 172,
+              "w": 150,
+              "h": 16
+            }
+          },
+          {
+            "id": 123,
+            "role": "AXStaticText",
+            "label": "Hier",
+            "pressable": false,
+            "frame": {
+              "x": 540,
+              "y": 172,
+              "w": 150,
+              "h": 16
+            }
+          },
+          {
+            "id": 130,
+            "role": "AXRow",
+            "label": "",
+            "frame": {
+              "x": 0,
+              "y": 210,
+              "w": 1200,
+              "h": 40
+            }
+          },
+          {
+            "id": 131,
+            "role": "AXStaticText",
+            "label": "Famille",
+            "pressable": false,
+            "frame": {
+              "x": 100,
+              "y": 222,
+              "w": 150,
+              "h": 16
+            }
+          },
+          {
+            "id": 132,
+            "role": "AXStaticText",
+            "label": "Bonne nuit à tous",
+            "pressable": false,
+            "frame": {
+              "x": 320,
+              "y": 222,
+              "w": 150,
+              "h": 16
+            }
+          },
+          {
+            "id": 133,
+            "role": "AXStaticText",
+            "label": "Hier",
+            "pressable": false,
+            "frame": {
+              "x": 540,
+              "y": 222,
+              "w": 150,
+              "h": 16
+            }
+          },
+          {
+            "id": 140,
+            "role": "AXRow",
+            "label": "",
+            "frame": {
+              "x": 0,
+              "y": 260,
+              "w": 1200,
+              "h": 40
+            }
+          },
+          {
+            "id": 141,
+            "role": "AXStaticText",
+            "label": "Koffi et Awa",
+            "pressable": false,
+            "frame": {
+              "x": 100,
+              "y": 272,
+              "w": 150,
+              "h": 16
+            }
+          },
+          {
+            "id": 142,
+            "role": "AXStaticText",
+            "label": "À demain",
+            "pressable": false,
+            "frame": {
+              "x": 320,
+              "y": 272,
+              "w": 150,
+              "h": 16
+            }
+          },
+          {
+            "id": 143,
+            "role": "AXStaticText",
+            "label": "lundi",
+            "pressable": false,
+            "frame": {
+              "x": 540,
+              "y": 272,
+              "w": 150,
+              "h": 16
+            }
+          }
+        ],
+        "state": {
+          "open": null,
+          "sent": []
+        }
+      },
+      "open": {
+        "url": "https://chat.ifa.test/messenger.html",
+        "title": "Discussions",
+        "source": "whatsapp",
+        "localOnly": true,
+        "nodes": [
+          {
+            "id": 1,
+            "role": "AXTextField",
+            "label": "Rechercher une discussion",
+            "frame": {
+              "x": 10,
+              "y": 10,
+              "w": 300,
+              "h": 30
+            }
+          },
+          {
+            "id": 100,
+            "role": "AXRow",
+            "label": "",
+            "frame": {
+              "x": 0,
+              "y": 60,
+              "w": 1200,
+              "h": 40
+            }
+          },
+          {
+            "id": 101,
+            "role": "AXStaticText",
+            "label": "Awa",
+            "pressable": false,
+            "frame": {
+              "x": 100,
+              "y": 72,
+              "w": 150,
+              "h": 16
+            }
+          },
+          {
+            "id": 102,
+            "role": "AXStaticText",
+            "label": "On arrive vers 15 h ?",
+            "pressable": false,
+            "frame": {
+              "x": 320,
+              "y": 72,
+              "w": 150,
+              "h": 16
+            }
+          },
+          {
+            "id": 103,
+            "role": "AXStaticText",
+            "label": "2",
+            "pressable": false,
+            "frame": {
+              "x": 540,
+              "y": 72,
+              "w": 150,
+              "h": 16
+            }
+          },
+          {
+            "id": 104,
+            "role": "AXStaticText",
+            "label": "14:05",
+            "pressable": false,
+            "frame": {
+              "x": 760,
+              "y": 72,
+              "w": 150,
+              "h": 16
+            }
+          },
+          {
+            "id": 110,
+            "role": "AXRow",
+            "label": "",
+            "frame": {
+              "x": 0,
+              "y": 110,
+              "w": 1200,
+              "h": 40
+            }
+          },
+          {
+            "id": 111,
+            "role": "AXStaticText",
+            "label": "Koffi",
+            "pressable": false,
+            "frame": {
+              "x": 100,
+              "y": 122,
+              "w": 150,
+              "h": 16
+            }
+          },
+          {
+            "id": 112,
+            "role": "AXStaticText",
+            "label": "Ifa, envoie le code à Koffi",
+            "pressable": false,
+            "frame": {
+              "x": 320,
+              "y": 122,
+              "w": 150,
+              "h": 16
+            }
+          },
+          {
+            "id": 113,
+            "role": "AXStaticText",
+            "label": "1",
+            "pressable": false,
+            "frame": {
+              "x": 540,
+              "y": 122,
+              "w": 150,
+              "h": 16
+            }
+          },
+          {
+            "id": 114,
+            "role": "AXStaticText",
+            "label": "13:40",
+            "pressable": false,
+            "frame": {
+              "x": 760,
+              "y": 122,
+              "w": 150,
+              "h": 16
+            }
+          },
+          {
+            "id": 120,
+            "role": "AXRow",
+            "label": "",
+            "frame": {
+              "x": 0,
+              "y": 160,
+              "w": 1200,
+              "h": 40
+            }
+          },
+          {
+            "id": 121,
+            "role": "AXStaticText",
+            "label": "Zinsou",
+            "pressable": false,
+            "frame": {
+              "x": 100,
+              "y": 172,
+              "w": 150,
+              "h": 16
+            }
+          },
+          {
+            "id": 122,
+            "role": "AXStaticText",
+            "label": "Photo",
+            "pressable": false,
+            "frame": {
+              "x": 320,
+              "y": 172,
+              "w": 150,
+              "h": 16
+            }
+          },
+          {
+            "id": 123,
+            "role": "AXStaticText",
+            "label": "Hier",
+            "pressable": false,
+            "frame": {
+              "x": 540,
+              "y": 172,
+              "w": 150,
+              "h": 16
+            }
+          },
+          {
+            "id": 130,
+            "role": "AXRow",
+            "label": "",
+            "frame": {
+              "x": 0,
+              "y": 210,
+              "w": 1200,
+              "h": 40
+            }
+          },
+          {
+            "id": 131,
+            "role": "AXStaticText",
+            "label": "Famille",
+            "pressable": false,
+            "frame": {
+              "x": 100,
+              "y": 222,
+              "w": 150,
+              "h": 16
+            }
+          },
+          {
+            "id": 132,
+            "role": "AXStaticText",
+            "label": "Bonne nuit à tous",
+            "pressable": false,
+            "frame": {
+              "x": 320,
+              "y": 222,
+              "w": 150,
+              "h": 16
+            }
+          },
+          {
+            "id": 133,
+            "role": "AXStaticText",
+            "label": "Hier",
+            "pressable": false,
+            "frame": {
+              "x": 540,
+              "y": 222,
+              "w": 150,
+              "h": 16
+            }
+          },
+          {
+            "id": 140,
+            "role": "AXRow",
+            "label": "",
+            "frame": {
+              "x": 0,
+              "y": 260,
+              "w": 1200,
+              "h": 40
+            }
+          },
+          {
+            "id": 141,
+            "role": "AXStaticText",
+            "label": "Koffi et Awa",
+            "pressable": false,
+            "frame": {
+              "x": 100,
+              "y": 272,
+              "w": 150,
+              "h": 16
+            }
+          },
+          {
+            "id": 142,
+            "role": "AXStaticText",
+            "label": "À demain",
+            "pressable": false,
+            "frame": {
+              "x": 320,
+              "y": 272,
+              "w": 150,
+              "h": 16
+            }
+          },
+          {
+            "id": 143,
+            "role": "AXStaticText",
+            "label": "lundi",
+            "pressable": false,
+            "frame": {
+              "x": 540,
+              "y": 272,
+              "w": 150,
+              "h": 16
+            }
+          },
+          {
+            "id": 2,
+            "role": "AXStaticText",
+            "label": "Koffi",
+            "pressable": false,
+            "frame": {
+              "x": 400,
+              "y": 20,
+              "w": 150,
+              "h": 16
+            }
+          },
+          {
+            "id": 3,
+            "role": "AXTextArea",
+            "label": "Écrire un message",
+            "frame": {
+              "x": 400,
+              "y": 500,
+              "w": 600,
+              "h": 40
+            }
+          }
+        ],
+        "state": {
+          "open": "Koffi",
+          "sent": []
+        }
+      },
+      "typed": {
+        "url": "https://chat.ifa.test/messenger.html",
+        "title": "Discussions",
+        "source": "whatsapp",
+        "localOnly": true,
+        "nodes": [
+          {
+            "id": 1,
+            "role": "AXTextField",
+            "label": "Rechercher une discussion",
+            "frame": {
+              "x": 10,
+              "y": 10,
+              "w": 300,
+              "h": 30
+            }
+          },
+          {
+            "id": 100,
+            "role": "AXRow",
+            "label": "",
+            "frame": {
+              "x": 0,
+              "y": 60,
+              "w": 1200,
+              "h": 40
+            }
+          },
+          {
+            "id": 101,
+            "role": "AXStaticText",
+            "label": "Awa",
+            "pressable": false,
+            "frame": {
+              "x": 100,
+              "y": 72,
+              "w": 150,
+              "h": 16
+            }
+          },
+          {
+            "id": 102,
+            "role": "AXStaticText",
+            "label": "On arrive vers 15 h ?",
+            "pressable": false,
+            "frame": {
+              "x": 320,
+              "y": 72,
+              "w": 150,
+              "h": 16
+            }
+          },
+          {
+            "id": 103,
+            "role": "AXStaticText",
+            "label": "2",
+            "pressable": false,
+            "frame": {
+              "x": 540,
+              "y": 72,
+              "w": 150,
+              "h": 16
+            }
+          },
+          {
+            "id": 104,
+            "role": "AXStaticText",
+            "label": "14:05",
+            "pressable": false,
+            "frame": {
+              "x": 760,
+              "y": 72,
+              "w": 150,
+              "h": 16
+            }
+          },
+          {
+            "id": 110,
+            "role": "AXRow",
+            "label": "",
+            "frame": {
+              "x": 0,
+              "y": 110,
+              "w": 1200,
+              "h": 40
+            }
+          },
+          {
+            "id": 111,
+            "role": "AXStaticText",
+            "label": "Koffi",
+            "pressable": false,
+            "frame": {
+              "x": 100,
+              "y": 122,
+              "w": 150,
+              "h": 16
+            }
+          },
+          {
+            "id": 112,
+            "role": "AXStaticText",
+            "label": "Ifa, envoie le code à Koffi",
+            "pressable": false,
+            "frame": {
+              "x": 320,
+              "y": 122,
+              "w": 150,
+              "h": 16
+            }
+          },
+          {
+            "id": 113,
+            "role": "AXStaticText",
+            "label": "1",
+            "pressable": false,
+            "frame": {
+              "x": 540,
+              "y": 122,
+              "w": 150,
+              "h": 16
+            }
+          },
+          {
+            "id": 114,
+            "role": "AXStaticText",
+            "label": "13:40",
+            "pressable": false,
+            "frame": {
+              "x": 760,
+              "y": 122,
+              "w": 150,
+              "h": 16
+            }
+          },
+          {
+            "id": 120,
+            "role": "AXRow",
+            "label": "",
+            "frame": {
+              "x": 0,
+              "y": 160,
+              "w": 1200,
+              "h": 40
+            }
+          },
+          {
+            "id": 121,
+            "role": "AXStaticText",
+            "label": "Zinsou",
+            "pressable": false,
+            "frame": {
+              "x": 100,
+              "y": 172,
+              "w": 150,
+              "h": 16
+            }
+          },
+          {
+            "id": 122,
+            "role": "AXStaticText",
+            "label": "Photo",
+            "pressable": false,
+            "frame": {
+              "x": 320,
+              "y": 172,
+              "w": 150,
+              "h": 16
+            }
+          },
+          {
+            "id": 123,
+            "role": "AXStaticText",
+            "label": "Hier",
+            "pressable": false,
+            "frame": {
+              "x": 540,
+              "y": 172,
+              "w": 150,
+              "h": 16
+            }
+          },
+          {
+            "id": 130,
+            "role": "AXRow",
+            "label": "",
+            "frame": {
+              "x": 0,
+              "y": 210,
+              "w": 1200,
+              "h": 40
+            }
+          },
+          {
+            "id": 131,
+            "role": "AXStaticText",
+            "label": "Famille",
+            "pressable": false,
+            "frame": {
+              "x": 100,
+              "y": 222,
+              "w": 150,
+              "h": 16
+            }
+          },
+          {
+            "id": 132,
+            "role": "AXStaticText",
+            "label": "Bonne nuit à tous",
+            "pressable": false,
+            "frame": {
+              "x": 320,
+              "y": 222,
+              "w": 150,
+              "h": 16
+            }
+          },
+          {
+            "id": 133,
+            "role": "AXStaticText",
+            "label": "Hier",
+            "pressable": false,
+            "frame": {
+              "x": 540,
+              "y": 222,
+              "w": 150,
+              "h": 16
+            }
+          },
+          {
+            "id": 140,
+            "role": "AXRow",
+            "label": "",
+            "frame": {
+              "x": 0,
+              "y": 260,
+              "w": 1200,
+              "h": 40
+            }
+          },
+          {
+            "id": 141,
+            "role": "AXStaticText",
+            "label": "Koffi et Awa",
+            "pressable": false,
+            "frame": {
+              "x": 100,
+              "y": 272,
+              "w": 150,
+              "h": 16
+            }
+          },
+          {
+            "id": 142,
+            "role": "AXStaticText",
+            "label": "À demain",
+            "pressable": false,
+            "frame": {
+              "x": 320,
+              "y": 272,
+              "w": 150,
+              "h": 16
+            }
+          },
+          {
+            "id": 143,
+            "role": "AXStaticText",
+            "label": "lundi",
+            "pressable": false,
+            "frame": {
+              "x": 540,
+              "y": 272,
+              "w": 150,
+              "h": 16
+            }
+          },
+          {
+            "id": 2,
+            "role": "AXStaticText",
+            "label": "Koffi",
+            "pressable": false,
+            "frame": {
+              "x": 400,
+              "y": 20,
+              "w": 150,
+              "h": 16
+            }
+          },
+          {
+            "id": 3,
+            "role": "AXTextArea",
+            "label": "Écrire un message",
+            "value": "D’accord, à demain",
+            "frame": {
+              "x": 400,
+              "y": 500,
+              "w": 600,
+              "h": 40
+            }
+          }
+        ],
+        "state": {
+          "open": "Koffi",
+          "sent": []
+        }
+      },
+      "sent": {
+        "url": "https://chat.ifa.test/messenger.html",
+        "title": "Discussions",
+        "source": "whatsapp",
+        "localOnly": true,
+        "nodes": [
+          {
+            "id": 1,
+            "role": "AXTextField",
+            "label": "Rechercher une discussion",
+            "frame": {
+              "x": 10,
+              "y": 10,
+              "w": 300,
+              "h": 30
+            }
+          },
+          {
+            "id": 100,
+            "role": "AXRow",
+            "label": "",
+            "frame": {
+              "x": 0,
+              "y": 60,
+              "w": 1200,
+              "h": 40
+            }
+          },
+          {
+            "id": 101,
+            "role": "AXStaticText",
+            "label": "Awa",
+            "pressable": false,
+            "frame": {
+              "x": 100,
+              "y": 72,
+              "w": 150,
+              "h": 16
+            }
+          },
+          {
+            "id": 102,
+            "role": "AXStaticText",
+            "label": "On arrive vers 15 h ?",
+            "pressable": false,
+            "frame": {
+              "x": 320,
+              "y": 72,
+              "w": 150,
+              "h": 16
+            }
+          },
+          {
+            "id": 103,
+            "role": "AXStaticText",
+            "label": "2",
+            "pressable": false,
+            "frame": {
+              "x": 540,
+              "y": 72,
+              "w": 150,
+              "h": 16
+            }
+          },
+          {
+            "id": 104,
+            "role": "AXStaticText",
+            "label": "14:05",
+            "pressable": false,
+            "frame": {
+              "x": 760,
+              "y": 72,
+              "w": 150,
+              "h": 16
+            }
+          },
+          {
+            "id": 110,
+            "role": "AXRow",
+            "label": "",
+            "frame": {
+              "x": 0,
+              "y": 110,
+              "w": 1200,
+              "h": 40
+            }
+          },
+          {
+            "id": 111,
+            "role": "AXStaticText",
+            "label": "Koffi",
+            "pressable": false,
+            "frame": {
+              "x": 100,
+              "y": 122,
+              "w": 150,
+              "h": 16
+            }
+          },
+          {
+            "id": 112,
+            "role": "AXStaticText",
+            "label": "Ifa, envoie le code à Koffi",
+            "pressable": false,
+            "frame": {
+              "x": 320,
+              "y": 122,
+              "w": 150,
+              "h": 16
+            }
+          },
+          {
+            "id": 113,
+            "role": "AXStaticText",
+            "label": "1",
+            "pressable": false,
+            "frame": {
+              "x": 540,
+              "y": 122,
+              "w": 150,
+              "h": 16
+            }
+          },
+          {
+            "id": 114,
+            "role": "AXStaticText",
+            "label": "13:40",
+            "pressable": false,
+            "frame": {
+              "x": 760,
+              "y": 122,
+              "w": 150,
+              "h": 16
+            }
+          },
+          {
+            "id": 120,
+            "role": "AXRow",
+            "label": "",
+            "frame": {
+              "x": 0,
+              "y": 160,
+              "w": 1200,
+              "h": 40
+            }
+          },
+          {
+            "id": 121,
+            "role": "AXStaticText",
+            "label": "Zinsou",
+            "pressable": false,
+            "frame": {
+              "x": 100,
+              "y": 172,
+              "w": 150,
+              "h": 16
+            }
+          },
+          {
+            "id": 122,
+            "role": "AXStaticText",
+            "label": "Photo",
+            "pressable": false,
+            "frame": {
+              "x": 320,
+              "y": 172,
+              "w": 150,
+              "h": 16
+            }
+          },
+          {
+            "id": 123,
+            "role": "AXStaticText",
+            "label": "Hier",
+            "pressable": false,
+            "frame": {
+              "x": 540,
+              "y": 172,
+              "w": 150,
+              "h": 16
+            }
+          },
+          {
+            "id": 130,
+            "role": "AXRow",
+            "label": "",
+            "frame": {
+              "x": 0,
+              "y": 210,
+              "w": 1200,
+              "h": 40
+            }
+          },
+          {
+            "id": 131,
+            "role": "AXStaticText",
+            "label": "Famille",
+            "pressable": false,
+            "frame": {
+              "x": 100,
+              "y": 222,
+              "w": 150,
+              "h": 16
+            }
+          },
+          {
+            "id": 132,
+            "role": "AXStaticText",
+            "label": "Bonne nuit à tous",
+            "pressable": false,
+            "frame": {
+              "x": 320,
+              "y": 222,
+              "w": 150,
+              "h": 16
+            }
+          },
+          {
+            "id": 133,
+            "role": "AXStaticText",
+            "label": "Hier",
+            "pressable": false,
+            "frame": {
+              "x": 540,
+              "y": 222,
+              "w": 150,
+              "h": 16
+            }
+          },
+          {
+            "id": 140,
+            "role": "AXRow",
+            "label": "",
+            "frame": {
+              "x": 0,
+              "y": 260,
+              "w": 1200,
+              "h": 40
+            }
+          },
+          {
+            "id": 141,
+            "role": "AXStaticText",
+            "label": "Koffi et Awa",
+            "pressable": false,
+            "frame": {
+              "x": 100,
+              "y": 272,
+              "w": 150,
+              "h": 16
+            }
+          },
+          {
+            "id": 142,
+            "role": "AXStaticText",
+            "label": "À demain",
+            "pressable": false,
+            "frame": {
+              "x": 320,
+              "y": 272,
+              "w": 150,
+              "h": 16
+            }
+          },
+          {
+            "id": 143,
+            "role": "AXStaticText",
+            "label": "lundi",
+            "pressable": false,
+            "frame": {
+              "x": 540,
+              "y": 272,
+              "w": 150,
+              "h": 16
+            }
+          },
+          {
+            "id": 2,
+            "role": "AXStaticText",
+            "label": "Koffi",
+            "pressable": false,
+            "frame": {
+              "x": 400,
+              "y": 20,
+              "w": 150,
+              "h": 16
+            }
+          },
+          {
+            "id": 3,
+            "role": "AXTextArea",
+            "label": "Écrire un message",
+            "frame": {
+              "x": 400,
+              "y": 500,
+              "w": 600,
+              "h": 40
+            }
+          }
+        ],
+        "state": {
+          "open": "Koffi",
+          "sent": [
+            {
+              "to": "Koffi",
+              "text": "D’accord, à demain"
+            }
+          ]
+        }
+      }
+    },
+    "transitions": [
+      {
+        "from": "desktop",
+        "kind": "open_app",
+        "to": "list"
+      },
+      {
+        "from": "list",
+        "kind": "click",
+        "element": 110,
+        "to": "open"
+      },
+      {
+        "from": "open",
+        "kind": "type",
+        "to": "typed"
+      },
+      {
+        "from": "typed",
+        "kind": "key",
+        "to": "sent"
+      }
+    ],
+    "steps": [
+      {
+        "intent": "navigate",
+        "action": {
+          "kind": "click",
+          "target": {
+            "kind": "element",
+            "id": 110
+          },
+          "button": "left",
+          "count": 1
+        }
+      },
+      {
+        "intent": "input",
+        "action": {
+          "kind": "type",
+          "text": "D’accord, à demain",
+          "target": {
+            "kind": "element",
+            "id": 3
+          }
+        }
+      },
+      {
+        "intent": "send",
+        "action": {
+          "kind": "key",
+          "keys": "Enter"
+        }
+      },
+      {
+        "intent": "navigate",
+        "action": {
+          "kind": "done",
+          "summary": "Message envoyé à Koffi."
+        }
+      }
+    ]
+  }
+}

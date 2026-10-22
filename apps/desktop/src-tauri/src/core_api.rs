@@ -22,6 +22,7 @@ use serde_json::{json, Value};
 use zeroize::Zeroize;
 
 use crate::approvals::{Accept, Approvals, Kind, APPROVAL_TTL, UNDO_TTL};
+use crate::banners::{resolver, BannerWatch, Banners, BrainNotifier};
 use crate::brain::{InboundError, InboundHandler};
 use crate::custom_providers::{self, CustomProvider, CustomProviders};
 use crate::denied_apps::{self, DeniedApps};
@@ -54,8 +55,11 @@ pub struct CoreApi {
     hardware: Arc<dyn HardwareProbe>,
     /// Status and event reads only: no request here can show the permission prompt.
     calendar: Arc<dyn CalendarReader>,
-    approvals: Approvals,
+    pub(crate) approvals: Approvals,
     confirms: Confirms,
+    /// Setting `tasks.voice_confirm`: off (also until the stored setting is read), every card
+    /// is click-only.
+    voice_confirm: std::sync::atomic::AtomicBool,
     /// Applications interdites, tenues par le cœur dans son propre fichier.
     denied_apps: RwLock<DeniedApps>,
     denied_apps_file: Option<PathBuf>,
@@ -78,6 +82,11 @@ pub struct CoreApi {
     voice: OnceLock<VoiceSink>,
     /// The agent's running turn, tracked from its events ("Fa, stop" cancels it).
     turns: Mutex<Turns>,
+    /// An automation's turn (`agent.background`): it may run screen sessions, nothing else of
+    /// the owner's (cards, codes, grants, listening), and nothing of it reaches any window.
+    background: Mutex<Option<String>>,
+    /// Seconds since the owner's last input (`system.presence`); unset: unknown.
+    idle: OnceLock<Arc<dyn ifa_platform::ActivityTracker>>,
     /// Quiet-moment probe (`system.quiet`) and the bundle ids that make a moment quiet.
     signals: Arc<dyn SystemSignals>,
     quiet_apps: RwLock<Vec<String>>,
@@ -85,12 +94,17 @@ pub struct CoreApi {
     listen: Mutex<ListenGate>,
     /// Screen sessions (`screen.*`).
     screen: Arc<ScreenApi>,
+    /// Notification banner watch (`banners.watch`).
+    banners: Arc<Banners>,
     /// Memory windows for `ui.show_memory` (absent: `unavailable`).
     memory_ui: OnceLock<Arc<dyn crate::graph_cmd::MemoryUi>>,
 }
 
 /// Turns remembered in start order: enough to recognise a late event from a recent turn.
 const TRACKED_TURNS: usize = 32;
+/// The owner has not typed or moved for this long: an automation may use the screen (the
+/// brain's `UNATTENDED_READ_IDLE_MS`).
+const UNATTENDED_IDLE_SECS: f64 = 60.0;
 
 /// Tracks the agent's running turn. Turns are ordered by the first event seen for each (the
 /// brain runs them one after another): an event from a turn older than the last-started one
@@ -157,6 +171,8 @@ pub enum UiEvent {
     AgentPreview,
     /// Code asked to the owner (`fill_request`): for the bubble only.
     FillRequest,
+    /// Standing send grant card (`grant_request`, `grant_closed`): for the bubble only.
+    GrantRequest,
     /// Synthetic input started or stopped (`screen_input`): for the bubble only.
     ScreenInput,
 }
@@ -168,6 +184,7 @@ impl UiEvent {
             UiEvent::Agent
             | UiEvent::AgentPreview
             | UiEvent::FillRequest
+            | UiEvent::GrantRequest
             | UiEvent::ScreenInput => "agent-event",
             UiEvent::LocalModelProgress => "models-local-progress",
             UiEvent::Daily => "daily-event",
@@ -182,9 +199,10 @@ impl UiEvent {
         match self {
             // The orb gets `DAILY_BADGE_EVENT` instead, without the payload.
             UiEvent::Daily => Some(&[crate::window::PANEL_LABEL, crate::window::ALERTS_LABEL]),
-            UiEvent::AgentPreview | UiEvent::FillRequest | UiEvent::ScreenInput => {
-                Some(&[crate::agent::BUBBLE_LABEL])
-            }
+            UiEvent::AgentPreview
+            | UiEvent::FillRequest
+            | UiEvent::GrantRequest
+            | UiEvent::ScreenInput => Some(&[crate::agent::BUBBLE_LABEL]),
             UiEvent::MemoryChanged => Some(&crate::memory_cmd::MEMORY_WINDOWS),
             _ => None,
         }
@@ -329,6 +347,7 @@ impl CoreApi {
         hardware: Arc<dyn HardwareProbe>,
     ) -> Self {
         Self {
+            banners: Arc::new(Banners::unsupported(&system)),
             vault,
             system,
             biometric,
@@ -336,6 +355,7 @@ impl CoreApi {
             calendar: Arc::new(ifa_platform::UnsupportedCalendar),
             approvals: Approvals::new(),
             confirms: Confirms::default(),
+            voice_confirm: std::sync::atomic::AtomicBool::new(false),
             denied_apps: RwLock::new(DeniedApps::NotLoaded),
             denied_apps_file: None,
             custom_providers: RwLock::new(CustomProviders::NotLoaded),
@@ -349,6 +369,8 @@ impl CoreApi {
             voice: OnceLock::new(),
             turns: Mutex::new(Turns::default()),
             signals: Arc::new(ifa_platform::UnsupportedSignals),
+            background: Mutex::new(None),
+            idle: OnceLock::new(),
             quiet_apps: RwLock::new(default_quiet_apps()),
             listen: Mutex::new(ListenGate::default()),
             screen: Arc::new(ScreenApi::unsupported()),
@@ -369,6 +391,12 @@ impl CoreApi {
             log::warn!("screen input relay already set");
         }
         self.screen = Arc::new(screen);
+        self
+    }
+
+    /// Banner watch (by default: none); matched banners go to the brain through `notify`.
+    pub fn with_banners(mut self, watch: Arc<dyn BannerWatch>, notify: BrainNotifier) -> Self {
+        self.banners = Arc::new(Banners::new(watch, resolver(&self.system)).with_notifier(notify));
         self
     }
 
@@ -441,6 +469,10 @@ impl CoreApi {
     /// Lock, sleep, wake and unlock, for the listen gate.
     pub fn note_power(&self, event: PowerEvent) {
         self.listen_gate().power(event, Instant::now());
+        // Synthetic input must never reach the login window: lock and sleep end the session.
+        if matches!(event, PowerEvent::Lock | PowerEvent::Sleep) {
+            self.screen.end_current();
+        }
     }
 
     /// The owner asked something (verified voice command, push-to-talk or a typed request):
@@ -510,8 +542,88 @@ impl CoreApi {
     /// The brain is not ready (starting, restarting, failed): its running turn is forgotten.
     pub fn reset_turns(&self) {
         self.turns.lock().unwrap_or_else(|e| e.into_inner()).reset();
+        *self.background.lock().unwrap_or_else(|e| e.into_inner()) = None;
         // No turn survives, so neither does its screen session.
         self.screen.end_current();
+    }
+
+    /// The turn a screen session may start for: the owner's running turn, else an automation's.
+    fn screen_turn(&self) -> Option<String> {
+        self.running_turn().or_else(|| {
+            self.background
+                .lock()
+                .unwrap_or_else(|e| e.into_inner())
+                .clone()
+        })
+    }
+
+    /// `agent.background {turnId, active}`: an automation's turn starts or ends; its end ends its
+    /// screen session. Never relayed.
+    fn on_background_turn(&self, params: &Value) {
+        let (Some(turn), Some(active)) = (
+            params.get("turnId").and_then(Value::as_str),
+            params.get("active").and_then(Value::as_bool),
+        ) else {
+            return;
+        };
+        let mut background = self.background.lock().unwrap_or_else(|e| e.into_inner());
+        if active {
+            *background = Some(turn.to_string());
+        } else if background.as_deref() == Some(turn) {
+            *background = None;
+            drop(background);
+            self.screen.end_turn(turn);
+        }
+    }
+
+    /// Where the owner's idle time comes from (no permission needed); set once.
+    pub fn set_idle_source(&self, tracker: Arc<dyn ifa_platform::ActivityTracker>) {
+        if self.idle.set(tracker).is_err() {
+            log::warn!("idle source already set");
+        }
+    }
+
+    /// The owner's idle seconds and whether the Mac is locked or asleep. Lock state unknown
+    /// (no event since launch): read from the session now, and locked if that fails too.
+    fn owner_presence(&self) -> Option<(f64, bool)> {
+        let idle = self
+            .idle
+            .get()
+            .and_then(|t| t.idle_seconds())
+            .filter(|s| s.is_finite() && *s >= 0.0)?;
+        Some((idle, self.mac_locked()))
+    }
+
+    /// Locked or asleep. Unknown (no event since launch): read from the session now, and
+    /// locked if that fails too.
+    fn mac_locked(&self) -> bool {
+        let known = self.listen_gate().locked();
+        match known {
+            Some(locked) => locked,
+            None => match self.signals.screen_locked() {
+                Some(locked) => {
+                    self.listen_gate().seed_locked(locked);
+                    locked
+                }
+                None => true,
+            },
+        }
+    }
+
+    /// `system.presence`: the owner's idle time and whether the Mac is locked or asleep, for
+    /// unattended screen reads. Unknown idle time: refused (the brain then does not read).
+    fn presence(&self) -> Result<Value, InboundError> {
+        let (idle, locked) = self
+            .owner_presence()
+            .ok_or_else(|| InboundError::new(PLATFORM_UNSUPPORTED, "idle time unknown"))?;
+        Ok(json!({ "idleMs": (idle * 1000.0) as u64, "locked": locked }))
+    }
+
+    /// An automation's screen session may start: the owner is away from an unlocked Mac (the
+    /// brain's `unattendedReadVerdict`, enforced here). Unknown: no.
+    fn owner_away(&self) -> bool {
+        self.owner_presence()
+            .is_some_and(|(idle, locked)| !locked && idle >= UNATTENDED_IDLE_SECS)
     }
 
     /// Plugs the memory windows opened by `ui.show_memory` (once).
@@ -747,6 +859,7 @@ impl CoreApi {
             DeniedApps::Loaded(ids.clone());
         // The running screen session was built with the previous list.
         self.screen.rules_changed();
+        self.banners.denied_changed(Some(ids.clone()));
         Ok(ids)
     }
 
@@ -764,6 +877,17 @@ impl CoreApi {
             DeniedApps::Loaded(_) => Ok(()),
             _ => Err(denied("liste des applications interdites indisponible")),
         }
+    }
+
+    /// Kind of `token` if it approves exactly `digest` (consumed).
+    #[cfg(test)]
+    pub(crate) fn consume_approval(
+        &self,
+        token: &str,
+        digest: crate::approvals::ActionDigest,
+    ) -> Option<Kind> {
+        self.approvals
+            .consume_kind(token, digest, Accept::AnyApproval)
     }
 
     #[cfg(test)]
@@ -793,6 +917,17 @@ impl CoreApi {
         if let Some((turn, new, ends)) = seen {
             self.listen_gate()
                 .turn_event(&turn, new, ends, Instant::now());
+            // The owner comes first: an automation's screen session ends when an owner turn starts.
+            if new {
+                let background = self
+                    .background
+                    .lock()
+                    .unwrap_or_else(|e| e.into_inner())
+                    .clone();
+                if let Some(background) = background.filter(|b| *b != turn) {
+                    self.screen.end_turn(&background);
+                }
+            }
         }
         // A turn that ends ends its screen session.
         let kind = ev.get("kind").and_then(Value::as_str);
@@ -806,9 +941,25 @@ impl CoreApi {
         // The preview of a screen action is the core's alone.
         ev.remove("preview");
         let mut preview = None;
+        // A brain-written card and the card of an address to open are shown whole.
+        let mut summary_max = protected::TEXT_MAX_CHARS;
+        // Place, recipients and typed texts of a send card: the core's alone, in their own fields.
+        ev.remove("place");
+        ev.remove("typed");
+        ev.remove("recipients");
+        ev.remove("subject");
+        // The brain may only raise click-only (never lower it); stored with the approval.
+        let brain_click_only = ev.remove("clickOnly") == Some(Value::Bool(true));
+        // Whether a spoken answer may close the card: the core's alone.
+        ev.remove("voice");
+        let mut send = None;
+        let mut act_risk = None;
         match ev.get("kind").and_then(Value::as_str) {
             // Core-only events: never relayed from the brain.
-            Some("confirm_preview" | "fill_request" | "fill_closed" | "screen_input") => return,
+            Some(
+                "confirm_preview" | "fill_request" | "fill_closed" | "screen_input"
+                | "grant_request" | "grant_closed",
+            ) => return,
             Some("confirm") => {
                 let Some(request_id) = ev
                     .get("requestId")
@@ -818,7 +969,10 @@ impl CoreApi {
                     return;
                 };
                 let digest = match ev.remove("action") {
-                    None => None,
+                    None => {
+                        summary_max = protected::CARD_TEXT_MAX_CHARS;
+                        None
+                    }
                     Some(action) => {
                         #[derive(Deserialize)]
                         #[serde(deny_unknown_fields)]
@@ -830,13 +984,22 @@ impl CoreApi {
                         // pour garder l'ordre des événements. A screen action is described
                         // from the current snapshot, unless an action holds the session.
                         let described = parse::<Action>(action).and_then(|a| {
-                            if a.tool == "screen.act" {
+                            if a.tool == "screen.open_url" {
+                                summary_max = protected::CARD_TEXT_MAX_CHARS;
+                                // The core's risk, not the brain's: the page may receive data.
+                                ev.insert("risk".into(), json!("external"));
+                                self.screen.describe_open_url(a.params)
+                            } else if a.tool == "screen.act" {
                                 let d = self.screen.describe_act(a.params, false)?;
                                 preview = d.preview;
+                                send = d.send;
+                                act_risk = Some(d.risk);
                                 // The core's risk, not the brain's.
                                 ev.insert("risk".into(), json!(confirm_risk(d.risk)));
                                 Ok(d.described)
                             } else {
+                                // Trash and move (the only protected actions): local, undoable.
+                                ev.insert("risk".into(), json!("local_write"));
                                 protected::describe(
                                     self.system.as_ref(),
                                     self.home.as_deref(),
@@ -862,12 +1025,35 @@ impl CoreApi {
                 };
                 // Tout texte affiché (résumé du cerveau ou du cœur, nom de l'outil) : sans
                 // caractère invisible ni de contrôle bidirectionnel, et de longueur bornée.
-                for key in ["summary", "tool"] {
+                for (key, max) in [
+                    ("summary", summary_max),
+                    ("tool", protected::TEXT_MAX_CHARS),
+                ] {
                     let text = ev.get(key).and_then(Value::as_str).unwrap_or_default();
-                    let clean = protected::display_text(text, protected::TEXT_MAX_CHARS);
+                    let clean = protected::display_text(text, max);
                     ev.insert(key.into(), Value::String(clean));
                 }
-                if !self.confirms.register(&request_id, digest, Instant::now()) {
+                let click_only = brain_click_only
+                    || send
+                        .as_ref()
+                        .is_some_and(|c: &crate::screen_api::SendCard| !c.complete);
+                // A spoken « oui » only for a whole send card (send, post, submit, Enter in a
+                // field) whose risk is not financial: Touch ID stays required there.
+                let voice_ok = !click_only
+                    && send.is_some()
+                    && act_risk == Some(ifa_screen::ActionRisk::Consequential)
+                    && self.voice_confirm_enabled();
+                ev.insert("voice".into(), json!(voice_ok));
+                if let Some(Value::Object(fields)) = send.map(|c| c.fields) {
+                    ev.extend(fields);
+                }
+                if !self.confirms.register(
+                    &request_id,
+                    digest,
+                    click_only,
+                    voice_ok,
+                    Instant::now(),
+                ) {
                     log::warn!("confirmation ignorée : identifiant déjà en attente");
                     return;
                 }
@@ -888,6 +1074,12 @@ impl CoreApi {
             }
             // Brain text shown in the bubble: no invisible or bidi control, bounded.
             Some("screen") => {
+                // A suspicious-content pause: no standing send grant applies to that session.
+                if ev.get("state").and_then(Value::as_str) == Some("paused") {
+                    if let Some(turn) = ev.get("turnId").and_then(Value::as_str) {
+                        self.screen.mark_paused(turn);
+                    }
+                }
                 if let Some(summary) = ev.get("summary").and_then(Value::as_str) {
                     let clean = protected::display_text(summary, protected::TEXT_MAX_CHARS);
                     ev.insert("summary".into(), Value::String(clean));
@@ -922,12 +1114,55 @@ impl CoreApi {
         self.answer_confirm_at(request_id, approved, Instant::now())
     }
 
+    /// Pending confirmations (for the voice approval and tests).
+    pub fn confirms(&self) -> &Confirms {
+        &self.confirms
+    }
+
     pub fn answer_confirm_at(
         &self,
         request_id: &str,
         approved: bool,
         now: Instant,
     ) -> Result<Value, String> {
+        self.answer_confirm_as(request_id, approved, now, Kind::Click)
+    }
+
+    /// Setting `tasks.voice_confirm`, set by the interface.
+    pub fn set_voice_confirm(&self, on: bool) {
+        self.voice_confirm
+            .store(on, std::sync::atomic::Ordering::Relaxed);
+    }
+
+    pub fn voice_confirm_enabled(&self) -> bool {
+        self.voice_confirm
+            .load(std::sync::atomic::Ordering::Relaxed)
+    }
+
+    /// Like a click, for the owner's verified spoken answer (`crate::voice_confirm::route`
+    /// checks the card first): token `Kind::Voice`, `via: 'voice'` for the brain.
+    pub(crate) fn answer_confirm_voice(
+        &self,
+        request_id: &str,
+        approved: bool,
+        now: Instant,
+    ) -> Result<Value, String> {
+        let mut answer = self.answer_confirm_as(request_id, approved, now, Kind::Voice)?;
+        answer["via"] = json!("voice");
+        Ok(answer)
+    }
+
+    fn answer_confirm_as(
+        &self,
+        request_id: &str,
+        approved: bool,
+        now: Instant,
+        kind: Kind,
+    ) -> Result<Value, String> {
+        // Voice approvals off: the card is the click's alone.
+        if kind == Kind::Voice && !self.voice_confirm_enabled() {
+            return Err("confirmation par clic seulement".into());
+        }
         // Synthetic events could reach the bubble: only a refusal goes through meanwhile
         // (the card stays).
         if approved && !self.screen.input_quiet(now) {
@@ -935,16 +1170,17 @@ impl CoreApi {
         }
         let digest = self
             .confirms
-            .take(request_id, approved, now)
+            .take_as(request_id, approved, kind == Kind::Voice, now)
             .map_err(|e| match e {
                 protected::AnswerError::Unknown => "demande inconnue".to_string(),
                 protected::AnswerError::Expired => "demande expirée".to_string(),
                 // Texte reconnu par la bulle (`CONFIRM_TOO_FAST_ERROR`) : la carte reste.
                 protected::AnswerError::TooFast => "réponse trop rapide".to_string(),
+                protected::AnswerError::NotVoice => "confirmation par clic seulement".to_string(),
             })?;
         let mut answer = json!({ "requestId": request_id, "approved": approved });
         if let (true, Some(digest)) = (approved, digest) {
-            answer["approval"] = json!(self.approvals.issue(digest, Kind::Click, APPROVAL_TTL));
+            answer["approval"] = json!(self.approvals.issue(digest, kind, APPROVAL_TTL));
         }
         Ok(answer)
     }
@@ -984,6 +1220,12 @@ impl CoreApi {
                 }
                 let P { target } = parse(params)?;
                 let was_revealed = |o: OpenOutcome| o == OpenOutcome::Revealed;
+                // An automation's granted session opens only the apps its grant names.
+                let outside_grant = || InboundError {
+                    code: crate::screen_api::SCREEN_PRIVACY,
+                    message: "application hors de l'envoi automatique".into(),
+                    data: Some(json!({ "reason": "outside_grant_app" })),
+                };
                 let revealed = match target {
                     // Le cœur revérifie l'application résolue contre sa propre liste d'interdits,
                     // puis lance ce bundle-là : le nom n'est pas résolu une seconde fois.
@@ -992,11 +1234,17 @@ impl CoreApi {
                         self.check_app_allowed("")?;
                         let app = self.resolve_app(name).await?;
                         self.check_app_allowed(&app.bundle_id)?;
+                        if self.screen.open_outside_grant(Some(&app.bundle_id)) {
+                            return Err(outside_grant());
+                        }
                         blocking(move || sys.launch_app(&app).map(was_revealed)).await?
                     }
                     // L'application validée qui ouvrirait le fichier est elle aussi soumise à la
                     // liste ; liste indisponible : montré seulement.
                     OpenTarget::Path { path } => {
+                        if self.screen.open_outside_grant(None) {
+                            return Err(outside_grant());
+                        }
                         let denied = self.denied_apps();
                         blocking(move || {
                             match denied {
@@ -1008,6 +1256,9 @@ impl CoreApi {
                         .await?
                     }
                     target @ OpenTarget::Reveal { .. } => {
+                        if self.screen.open_outside_grant(None) {
+                            return Err(outside_grant());
+                        }
                         blocking(move || sys.open(&target).map(was_revealed)).await?
                     }
                 };
@@ -1137,6 +1388,10 @@ impl CoreApi {
                     Kind::UndoMove => {
                         blocking(move || sys.move_item(&from, &to)).await?;
                         Ok(ok())
+                    }
+                    // Voice and grant tokens only cover send cards: never a move.
+                    Kind::Voice | Kind::Grant => {
+                        Err(InboundError::new(APPROVAL_REQUIRED, "approbation requise"))
                     }
                     Kind::Click | Kind::Biometric => {
                         let identity = (item.dev, item.ino);
@@ -1307,6 +1562,7 @@ impl InboundHandler for CoreApi {
             "secrets.get" => self.secrets_get(params).await,
             "auth.biometric" => self.auth_biometric(params).await,
             "hardware.probe" => self.hardware_probe().await,
+            "system.presence" => self.presence(),
             "system.quiet" => {
                 serde_json::to_value(self.quiet().await?).map_err(|_| InboundError::internal())
             }
@@ -1322,6 +1578,28 @@ impl InboundHandler for CoreApi {
                 serde_json::to_value(app).map_err(|_| InboundError::internal())
             }
             m if m.starts_with("system.") => self.system_call(m, params).await,
+            "banners.watch" => self.banners.watch(params, self.denied_apps()),
+            "grants.create" => {
+                let denied = self
+                    .denied_apps
+                    .read()
+                    .unwrap_or_else(|e| e.into_inner())
+                    .clone();
+                self.screen
+                    .grant_create(
+                        params,
+                        self.system.clone(),
+                        self.biometric.clone(),
+                        denied,
+                        self.running_turn(),
+                        |ev| self.forward(UiEvent::GrantRequest, ev),
+                    )
+                    .await
+            }
+            "grants.standing" => self.screen.grant_standing(params, &self.approvals).await,
+            m @ ("grants.revoke" | "grants.sync" | "grants.list") => {
+                self.screen.grants_request(m, params).await
+            }
             // Opens only (Touch ID in the core when the lock is on): the brain learns nothing more.
             "ui.show_memory" => {
                 let req = crate::graph_cmd::parse_show(params).map_err(|_| invalid_params())?;
@@ -1332,16 +1610,48 @@ impl InboundHandler for CoreApi {
             }
             "screen.fill_from_user" => {
                 self.screen
-                    .fill_from_user(params, |ev| self.forward(UiEvent::FillRequest, ev))
+                    .fill_from_user(params, self.running_turn(), |ev| {
+                        self.forward(UiEvent::FillRequest, ev)
+                    })
                     .await
             }
             m if m.starts_with("screen.") || m == "credentials.list" => {
+                // No session at all while the Mac is locked or asleep (or that is unknown): a
+                // deferred read would act for no one.
+                if m == "screen.session.start" && self.mac_locked() {
+                    log::info!("screen session refused: Mac locked or asleep");
+                    return Err(InboundError {
+                        code: crate::screen_api::SCREEN_PRIVACY,
+                        message: "Mac verrouillé ou en veille".into(),
+                        data: Some(json!({ "reason": "locked" })),
+                    });
+                }
+                // A standing grant is an automation's only: never in the owner's turn.
+                if m == "screen.session.start"
+                    && self.running_turn().is_some()
+                    && params.get("automation").is_some()
+                {
+                    return Err(invalid_params());
+                }
+                // An automation's session never starts while the owner is at the Mac.
+                if m == "screen.session.start"
+                    && self.running_turn().is_none()
+                    && self.screen_turn().is_some()
+                    && !self.owner_away()
+                {
+                    log::info!("automation screen session refused: owner present or Mac locked");
+                    return Err(InboundError {
+                        code: crate::screen_api::SCREEN_PRIVACY,
+                        message: "propriétaire présent ou Mac verrouillé".into(),
+                        data: Some(json!({ "reason": "owner_absent" })),
+                    });
+                }
                 self.screen
                     .request(
                         m,
                         params,
                         &self.denied_apps,
-                        self.running_turn(),
+                        self.screen_turn(),
                         &self.approvals,
                     )
                     .await
@@ -1353,6 +1663,7 @@ impl InboundHandler for CoreApi {
     fn notify(&self, method: &str, params: Value) {
         match method {
             "agent.event" => self.on_agent_event(params),
+            "agent.background" => self.on_background_turn(&params),
             // Progression d'un téléchargement : aucune donnée sensible, relayée telle quelle.
             "models.local.progress" if params.is_object() => {
                 self.forward(UiEvent::LocalModelProgress, params)
@@ -1443,7 +1754,7 @@ pub fn provider_keys_status(vault: &dyn Vault) -> HashMap<String, bool> {
 }
 
 #[cfg(test)]
-mod tests {
+pub(crate) mod tests {
     use super::*;
     use ifa_platform::{
         FakeBiometric, FoundItem, HardwareInfo, MediaAction, OpenTarget, Player, SearchQuery,
@@ -1997,7 +2308,7 @@ mod tests {
 
     /// Faux système : rend l'erreur programmée, ou enregistre l'appel et réussit.
     #[derive(Default)]
-    struct FakeSystem {
+    pub(crate) struct FakeSystem {
         fail: Option<PlatformError>,
         calls: std::sync::Mutex<Vec<String>>,
         /// Numéro d'inode simulé par chemin (1 par défaut).
@@ -2095,12 +2406,24 @@ mod tests {
                     "com.apple.Terminal",
                     "/System/Applications/Utilities/Terminal.app",
                 ),
+                "éditeur" | "org.exemple.editeur" => {
+                    ("org.exemple.editeur", "/Applications/Éditeur.app")
+                }
                 _ => return Err(PlatformError::NotFound),
             };
             Ok(ifa_platform::AppRef {
                 bundle_id: id.into(),
                 path: path.into(),
             })
+        }
+        fn app_display_name(&self, bundle_id: &str) -> Result<String, PlatformError> {
+            match bundle_id.to_lowercase().as_str() {
+                "com.apple.notes" => Ok("Notes".into()),
+                "com.apple.terminal" => Ok("Terminal".into()),
+                "org.exemple.editeur" => Ok("Éditeur".into()),
+                "net.whatsapp.whatsapp" => Ok("WhatsApp".into()),
+                _ => Err(PlatformError::NotFound),
+            }
         }
         fn item_ref(&self, path: &std::path::Path) -> Result<ifa_platform::ItemRef, PlatformError> {
             if !path.is_absolute() {
@@ -2871,11 +3194,9 @@ mod tests {
         );
         let seen = ui_events(&api);
         let mut ev = confirm_event("r1", None);
-        // Contrôle bidirectionnel, largeur nulle, saut de ligne, puis un texte trop long.
-        ev["summary"] = json!(format!(
-            "Ouvrir \u{202E}fdp.exe\u{202C}\u{200B}\n{}",
-            "x".repeat(500)
-        ));
+        // Bidi control, zero width, line break, then a brain card of 2200 characters in all.
+        let tail = "x".repeat(protected::CARD_TEXT_MAX_CHARS - "Ouvrir fdp.exe".chars().count());
+        ev["summary"] = json!(format!("Ouvrir \u{202E}fdp.exe\u{202C}\u{200B}\n{tail}"));
         ev["tool"] = json!("files\u{200B}_open\u{2066}");
         api.notify("agent.event", ev);
         let got = seen.lock().unwrap()[0].clone();
@@ -2885,8 +3206,40 @@ mod tests {
             .chars()
             .any(|c| c.is_control()
                 || matches!(c as u32, 0x200B | 0x202A..=0x202E | 0x2066..=0x2069)));
-        assert_eq!(summary.chars().count(), protected::TEXT_MAX_CHARS);
+        // A brain-written card is shown whole up to the card limit, never cut.
+        assert_eq!(summary, format!("Ouvrir fdp.exe{tail}"));
         assert_eq!(got["tool"], json!("files_open"));
+        // Longer than the card limit: bounded.
+        let mut ev = confirm_event("r2", None);
+        ev["summary"] = json!("y".repeat(protected::CARD_TEXT_MAX_CHARS + 50));
+        api.notify("agent.event", ev);
+        let got = seen.lock().unwrap()[1].clone();
+        assert_eq!(
+            got["summary"].as_str().unwrap().chars().count(),
+            protected::CARD_TEXT_MAX_CHARS
+        );
+    }
+
+    #[tokio::test]
+    async fn brain_click_only_is_stored_and_never_lowered() {
+        let api = approval_api(
+            Arc::new(FakeSystem::default()),
+            RecordingBiometric::new(true),
+        );
+        let seen = ui_events(&api);
+        let mut ev = confirm_event("r1", None);
+        ev["clickOnly"] = json!(true);
+        api.notify("agent.event", ev);
+        assert!(api.confirms().is_click_only("r1"));
+        // The flag is the core's once stored: not relayed to the interface.
+        assert!(seen.lock().unwrap()[0].get("clickOnly").is_none());
+        // Anything but `true` leaves the card as the core decides (not click-only here).
+        for (id, flag) in [("r2", json!(false)), ("r3", json!("true"))] {
+            let mut ev = confirm_event(id, None);
+            ev["clickOnly"] = flag;
+            api.notify("agent.event", ev);
+            assert!(!api.confirms().is_click_only(id));
+        }
     }
 
     #[tokio::test]
@@ -3386,6 +3739,235 @@ mod tests {
         // Unsupported platform: never quiet.
         let plain = api_with(Arc::new(MemoryVault::new()));
         assert!(!plain.quiet_blocks_listening_now());
+    }
+
+    #[test]
+    fn background_turn_runs_screen_sessions_only_and_is_never_relayed() {
+        let api = api_with(Arc::new(MemoryVault::new()));
+        let ui = Arc::new(Mutex::new(Vec::new()));
+        {
+            let ui = ui.clone();
+            api.set_ui_sink(Box::new(move |_, ev| ui.lock().unwrap().push(ev)));
+        }
+        api.notify(
+            "agent.background",
+            json!({ "turnId": "auto-1", "active": true }),
+        );
+        // A screen session may start for it; it is not the owner's running turn (no card,
+        // code request, grant creation or listening).
+        assert_eq!(api.screen_turn().as_deref(), Some("auto-1"));
+        assert_eq!(api.running_turn(), None);
+        assert!(ui.lock().unwrap().is_empty());
+        // An owner turn takes precedence.
+        api.notify(
+            "agent.event",
+            json!({ "turnId": "t1", "kind": "state", "state": "routing" }),
+        );
+        assert_eq!(api.screen_turn().as_deref(), Some("t1"));
+        api.notify(
+            "agent.event",
+            json!({ "turnId": "t1", "kind": "done", "text": "ok" }),
+        );
+        assert_eq!(api.screen_turn().as_deref(), Some("auto-1"));
+        // Another turn's end changes nothing; its own end clears it, as does a brain restart.
+        api.notify(
+            "agent.background",
+            json!({ "turnId": "auto-2", "active": false }),
+        );
+        assert_eq!(api.screen_turn().as_deref(), Some("auto-1"));
+        api.notify(
+            "agent.background",
+            json!({ "turnId": "auto-1", "active": false }),
+        );
+        assert_eq!(api.screen_turn(), None);
+        api.notify(
+            "agent.background",
+            json!({ "turnId": "auto-3", "active": true }),
+        );
+        api.reset_turns();
+        assert_eq!(api.screen_turn(), None);
+    }
+
+    pub(crate) struct Idle(pub(crate) Option<f64>);
+    impl ifa_platform::ActivityTracker for Idle {
+        fn start(
+            &self,
+            _: Arc<dyn Fn(ifa_platform::FocusChange) + Send + Sync>,
+            _: ifa_platform::TitleGate,
+        ) -> ifa_platform::Result<Box<dyn ifa_platform::TrackerGuard>> {
+            Err(ifa_platform::PlatformError::Unsupported)
+        }
+        fn idle_seconds(&self) -> Option<f64> {
+            self.0
+        }
+    }
+
+    /// A core whose idle time is `idle` and whose session reads `locked` (no event yet).
+    fn api_with_presence(idle: Option<f64>, locked: Option<bool>) -> CoreApi {
+        let signals = Arc::new(ifa_platform::FakeSignals::default());
+        *signals.locked.lock().unwrap() = locked;
+        let api = api_with(Arc::new(MemoryVault::new())).with_signals(signals);
+        api.set_idle_source(Arc::new(Idle(idle)));
+        api
+    }
+
+    #[tokio::test]
+    async fn presence_reports_idle_time_and_lock() {
+        // Unknown idle time: refused.
+        let api = api_with(Arc::new(MemoryVault::new()));
+        assert!(api.request("system.presence", json!({})).await.is_err());
+        let api = api_with_presence(None, Some(false));
+        assert!(api.request("system.presence", json!({})).await.is_err());
+        let api = api_with_presence(Some(90.5), Some(false));
+        assert_eq!(
+            api.request("system.presence", json!({})).await.unwrap(),
+            json!({ "idleMs": 90_500, "locked": false })
+        );
+        api.note_power(PowerEvent::Lock);
+        assert_eq!(
+            api.request("system.presence", json!({})).await.unwrap()["locked"],
+            true
+        );
+        api.note_power(PowerEvent::Unlock);
+        api.note_power(PowerEvent::Sleep);
+        assert_eq!(
+            api.request("system.presence", json!({})).await.unwrap()["locked"],
+            true
+        );
+    }
+
+    #[tokio::test]
+    async fn lock_state_unknown_at_launch_reads_the_session_else_locked() {
+        // No event since launch: the session says locked, or cannot say (locked).
+        for read in [Some(true), None] {
+            let api = api_with_presence(Some(600.0), read);
+            assert_eq!(
+                api.request("system.presence", json!({})).await.unwrap()["locked"],
+                true
+            );
+        }
+        let api = api_with_presence(Some(600.0), Some(false));
+        assert_eq!(
+            api.request("system.presence", json!({})).await.unwrap()["locked"],
+            false
+        );
+        // An event says more than the launch read.
+        api.note_power(PowerEvent::Lock);
+        assert_eq!(
+            api.request("system.presence", json!({})).await.unwrap()["locked"],
+            true
+        );
+    }
+
+    #[tokio::test]
+    async fn automation_screen_session_needs_the_owner_away() {
+        let reason = |e: InboundError| e.data.and_then(|d| d["reason"].as_str().map(String::from));
+        let start = json!({ "turnId": "auto-1" });
+        for (idle, locked, why) in [
+            (None, Some(false), "owner_absent"),
+            (Some(10.0), Some(false), "owner_absent"),
+            (Some(600.0), Some(true), "locked"),
+            (Some(600.0), None, "locked"),
+        ] {
+            let api = api_with_presence(idle, locked);
+            api.notify(
+                "agent.background",
+                json!({ "turnId": "auto-1", "active": true }),
+            );
+            let e = api.request("screen.session.start", start.clone()).await;
+            assert_eq!(reason(e.unwrap_err()).as_deref(), Some(why));
+        }
+        // Away from an unlocked Mac: the session goes on to the screen (unsupported here).
+        let api = api_with_presence(Some(600.0), Some(false));
+        api.notify(
+            "agent.background",
+            json!({ "turnId": "auto-1", "active": true }),
+        );
+        let e = api.request("screen.session.start", start).await;
+        assert_ne!(reason(e.unwrap_err()).as_deref(), Some("owner_absent"));
+        // The owner's own turn is never held back by presence; a locked Mac holds back any turn.
+        for (locked, refused) in [
+            (Some(false), None),
+            (Some(true), Some("locked")),
+            (None, Some("locked")),
+        ] {
+            let api = api_with_presence(Some(1.0), locked);
+            api.notify(
+                "agent.event",
+                json!({ "turnId": "t1", "kind": "state", "state": "routing" }),
+            );
+            let e = api
+                .request("screen.session.start", json!({ "turnId": "t1" }))
+                .await;
+            assert_eq!(reason(e.unwrap_err()).as_deref(), refused, "{locked:?}");
+        }
+        // Asleep: the same.
+        let api = api_with_presence(Some(1.0), Some(false));
+        api.note_power(PowerEvent::Sleep);
+        api.notify(
+            "agent.event",
+            json!({ "turnId": "t1", "kind": "state", "state": "routing" }),
+        );
+        let e = api
+            .request("screen.session.start", json!({ "turnId": "t1" }))
+            .await;
+        assert_eq!(reason(e.unwrap_err()).as_deref(), Some("locked"));
+    }
+
+    #[tokio::test]
+    async fn lock_or_sleep_ends_the_running_screen_session() {
+        for event in [PowerEvent::Lock, PowerEvent::Sleep] {
+            let h = crate::screen_api::tests::harness();
+            h.api.notify(
+                "agent.event",
+                json!({ "turnId": "t1", "kind": "state", "state": "routing" }),
+            );
+            let r = h
+                .api
+                .request("screen.session.start", json!({ "turnId": "t1" }))
+                .await
+                .unwrap();
+            let session = r["sessionId"].as_str().unwrap().to_string();
+            assert!(h.api.screen().is_live(&session));
+            h.api.note_power(event);
+            assert!(!h.api.screen().is_live(&session), "{event:?}");
+        }
+    }
+
+    #[tokio::test]
+    async fn owner_turn_ends_the_automation_session_and_never_takes_its_grant() {
+        let h = crate::screen_api::tests::harness();
+        h.api.set_idle_source(Arc::new(Idle(Some(600.0))));
+        h.api.notify(
+            "agent.background",
+            json!({ "turnId": "auto-1", "active": true }),
+        );
+        let r = h
+            .api
+            .request(
+                "screen.session.start",
+                json!({ "turnId": "auto-1", "automation": { "automationId": "a1", "runId": "r1" } }),
+            )
+            .await
+            .unwrap();
+        let session = r["sessionId"].as_str().unwrap().to_string();
+        assert!(h.api.screen().is_live(&session));
+        // The owner speaks: their turn starts, the automation's session ends.
+        h.api.notify(
+            "agent.event",
+            json!({ "turnId": "t1", "kind": "state", "state": "routing" }),
+        );
+        assert!(!h.api.screen().is_live(&session));
+        // An automation run named in the owner's turn: refused.
+        let e = h
+            .api
+            .request(
+                "screen.session.start",
+                json!({ "turnId": "t1", "automation": { "automationId": "a1", "runId": "r1" } }),
+            )
+            .await
+            .unwrap_err();
+        assert_eq!(e.code, -32602);
     }
 
     #[test]

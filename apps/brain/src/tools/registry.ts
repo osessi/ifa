@@ -73,6 +73,7 @@ export const TOOL_NAMES: readonly string[] = [
   'reminder_list',
   'screen_credential',
   'screen_look',
+  'screen_read',
   'screen_time',
   'system_volume',
   'task_add',

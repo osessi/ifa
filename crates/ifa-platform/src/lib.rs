@@ -245,6 +245,11 @@ pub trait SystemControl: Send + Sync {
     fn resolve_app(&self, _name: &str) -> Result<AppRef> {
         Err(PlatformError::Unsupported)
     }
+    /// Display name of the installed app (application folders only) whose bundle id is exactly
+    /// `bundle_id` (case ignored). Read from the bundles, nothing launched, no prompt.
+    fn app_display_name(&self, _bundle_id: &str) -> Result<String> {
+        Err(PlatformError::Unsupported)
+    }
     /// Élément existant tel que `trash`/`move_item` le viseraient (parent canonique, dernier
     /// composant non suivi), avec son identité.
     fn item_ref(&self, _path: &Path) -> Result<ItemRef> {

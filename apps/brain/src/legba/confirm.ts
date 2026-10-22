@@ -8,6 +8,8 @@ export type ConfirmOutcome = 'approved' | 'refused' | 'timeout';
 export interface ConfirmAnswer {
   outcome: ConfirmOutcome;
   approval?: string;
+  /** The owner answered with a verified spoken « oui » / « non » (the core decided). */
+  via?: 'voice';
 }
 
 export interface ConfirmRequest {
@@ -18,6 +20,8 @@ export interface ConfirmRequest {
   untrusted: boolean;
   /** Action protégée : le cœur en rédige le texte affiché et émet le jeton au clic. */
   action?: ApprovalAction;
+  /** Approved by a click only, never by voice. */
+  clickOnly?: true;
 }
 
 export const CONFIRM_TIMEOUT_MS = 60_000;
@@ -69,13 +73,15 @@ export class ConfirmBroker {
         untrusted: req.untrusted,
         expiresAt: this.now() + timeoutMs,
         ...(req.action ? { action: req.action } : {}),
+        ...(req.clickOnly ? { clickOnly: true } : {}),
       });
     });
   }
 
   /** Réponse relayée par le cœur (`agent.confirm`). Faux si la demande est inconnue ou déjà close. */
-  answer(requestId: string, approved: boolean, approval?: string): boolean {
-    return approved ? this.close(requestId, 'approved', approval) : this.close(requestId, 'refused');
+  answer(requestId: string, approved: boolean, approval?: string, via?: 'click' | 'voice'): boolean {
+    const voice = via === 'voice';
+    return approved ? this.close(requestId, 'approved', approval, voice) : this.close(requestId, 'refused', undefined, voice);
   }
 
   /** Le tour est annulé : ses demandes en attente sont refusées. */
@@ -85,13 +91,13 @@ export class ConfirmBroker {
     }
   }
 
-  private close(requestId: string, outcome: ConfirmOutcome, approval?: string): boolean {
+  private close(requestId: string, outcome: ConfirmOutcome, approval?: string, voice = false): boolean {
     const p = this.pending.get(requestId);
     if (!p) return false;
     this.pending.delete(requestId);
     clearTimeout(p.timer);
     this.emit({ kind: 'confirm_closed', turnId: p.turnId, requestId, outcome });
-    p.resolve(approval ? { outcome, approval } : { outcome });
+    p.resolve({ outcome, ...(approval ? { approval } : {}), ...(voice ? { via: 'voice' as const } : {}) });
     return true;
   }
 }
