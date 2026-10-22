@@ -1,4 +1,4 @@
-import { INVISIBLE_CHARS, detectSuspicious, hasTagChars } from '../legba/suspicious.js';
+import { detectSuspicious, hasTagChars, stripInvisible } from '../legba/suspicious.js';
 import { toolHash, type ModuleManifest } from './manifest.js';
 import type { RemoteTool } from './mcp.js';
 
@@ -6,15 +6,13 @@ const MAX_DESCRIPTION = 300;
 const MAX_SCHEMA_BYTES = 8 * 1024;
 const MAX_SCHEMA_DEPTH = 4;
 
-const STRIPPED = INVISIBLE_CHARS;
-
 /**
  * What the model may see of a server-written text: controls and bidi removed, ≤ 300 chars.
  * `suspicious` when it reads like an injection (or names one of `toolNames`).
  */
 export function sanitizeDescription(s: string, toolNames: readonly string[] = []): { text: string; warnings: string[] } {
   const warnings: string[] = [];
-  let text = s.replace(STRIPPED, '');
+  let text = stripInvisible(s);
   if (text !== s) warnings.push('control_chars');
   text = text.trim();
   if (text.length > MAX_DESCRIPTION) {
@@ -78,7 +76,7 @@ export function sanitizeSchema(s: unknown, toolNames: readonly string[] = []): {
   const clean = (v: string): string => {
     if (hasTagChars(v)) throw new Refused('schema_tag_chars');
     texts.push(v);
-    const c = v.replace(STRIPPED, '');
+    const c = stripInvisible(v);
     if (c !== v) warnings.add('control_chars');
     if (c.length > MAX_SCHEMA_STRING) warnings.add('truncated');
     return c.slice(0, MAX_SCHEMA_STRING);
@@ -130,7 +128,7 @@ export function sanitizeSchema(s: unknown, toolNames: readonly string[] = []): {
     const schema = walk(s, 1) as Record<string, unknown>;
     // Scanned together: an injection may be split across enum members or property texts.
     const all = texts.join('\n');
-    if (detectSuspicious(all, toolNames).length > 0 || detectSuspicious(all.replace(STRIPPED, ''), toolNames).length > 0) warnings.add('suspicious');
+    if (detectSuspicious(all, toolNames).length > 0 || detectSuspicious(stripInvisible(all), toolNames).length > 0) warnings.add('suspicious');
     return { schema, warnings: [...warnings] };
   } catch (e) {
     if (e instanceof Refused) return { schema: null, warnings: [e.message] };

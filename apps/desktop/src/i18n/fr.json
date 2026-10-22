@@ -1232,7 +1232,7 @@
       "other": "L’opération a échoué.",
       "runtime_refused": "Le programme de ce module est installé dans un dossier trop large pour être isolé.",
       "invalid_tools": "Le serveur annonce des outils aux noms non valables ou en double, ou plus de 64 outils.",
-      "write_refused": "Un dossier modifié n’est pas accepté : choisissez un sous-dossier de votre dossier personnel, hors Bibliothèque, Applications et dossiers cachés."
+      "write_refused": "Un dossier modifié n’est pas accepté : choisissez un sous-dossier de votre dossier personnel, hors Bibliothèque, Applications, dossiers cachés et dépôts git."
     },
     "invalid": {
       "slug": "Identifiant : 2 à 16 lettres minuscules.",

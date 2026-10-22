@@ -238,6 +238,30 @@ describe('module supervisor', () => {
     await expect(t.sup.connection('fake')).rejects.toMatchObject({ code: 'write_refused' });
   });
 
+  it('write_grant_in_or_holding_a_git_repo_refused', () => {
+    const root = fs.realpathSync(fs.mkdtempSync(path.join(os.tmpdir(), 'ifa-wg-')));
+    try {
+      const home = path.join(root, 'home');
+      fs.mkdirSync(path.join(home, 'Projets', 'app', '.git'), { recursive: true });
+      fs.mkdirSync(path.join(home, 'Projets', 'app', 'src'), { recursive: true });
+      fs.mkdirSync(path.join(home, 'Projets', 'notes'), { recursive: true });
+      expect(writeGrantRefused(path.join(home, 'Projets', 'app'), home)).toBe(true);
+      expect(writeGrantRefused(path.join(home, 'Projets', 'app', 'src'), home)).toBe(true);
+      expect(writeGrantRefused(path.join(home, 'Projets', 'notes'), home)).toBe(false);
+    } finally {
+      fs.rmSync(root, { recursive: true, force: true });
+    }
+  });
+
+  it('grant_inside_owner_credentials_refused', async () => {
+    const home = fs.realpathSync(os.homedir());
+    for (const g of [path.join(home, '.aws', 'sso'), path.join(home, '.SSH', 'keys'), path.join(home, '.config', 'gcloud', 'x')]) {
+      const t = setup();
+      t.mods.get('fake')!.launch = { ...(t.mods.get('fake')!.launch as object), readPaths: [g] } as never;
+      await expect(t.sup.connection('fake'), g).rejects.toThrow(/sandbox: grant inside a folder that can never be granted/);
+    }
+  });
+
   it('write_grant_under_a_symlinked_parent_resolved', () => {
     // A missing path under a link is judged where the link points (as Seatbelt does).
     const root = fs.realpathSync(fs.mkdtempSync(path.join(os.tmpdir(), 'ifa-wg-')));

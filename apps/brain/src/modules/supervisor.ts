@@ -9,7 +9,7 @@ import { checkPins } from './install.js';
 import type { ModuleManifest } from './manifest.js';
 import { McpAuthError, McpConnection, type CloseReason, type HttpAuth, type HttpDeps, type RemoteTool, type StdioDeps } from './mcp.js';
 import type { EgressProxy, HostRule } from './proxy.js';
-import { moduleEnv, seatbeltProfile, writeGrantRefused } from './sandbox.js';
+import { insideResolved, moduleEnv, seatbeltProfile, writeGrantRefused } from './sandbox.js';
 
 /** Port through which the supervisor reads a module's secrets (Task 13 consumes it). */
 export interface ModuleSecrets {
@@ -447,8 +447,12 @@ export class ModuleSupervisor {
         throw new ToolError('module_unavailable', 'Le code de ce module a été déplacé ou remplacé.');
       }
     }
+    // Keys, credentials, browser profiles, mail: never granted, not even a folder inside them.
+    if ([...launch.readPaths, ...launch.writePaths].some((g) => HOME_DENIED.some((p) => insideResolved(g, path.join(home, p))))) {
+      throw new Error('sandbox: grant inside a folder that can never be granted');
+    }
     if (launch.writePaths.some((w) => writeGrantRefused(w, home))) {
-      throw new ToolError('write_refused', 'Un dossier modifié par ce module est hors de votre dossier personnel, caché, ou dans Bibliothèque ou Applications.');
+      throw new ToolError('write_refused', 'Un dossier modifié par ce module est hors de votre dossier personnel, caché, dans Bibliothèque ou Applications, ou dans un dépôt git.');
     }
     const grants = new Set([...launch.readPaths, ...launch.writePaths]);
     const siblings = fs

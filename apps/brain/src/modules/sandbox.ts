@@ -73,7 +73,23 @@ export function writeGrantRefused(grant: string, home: string): boolean {
   const rel = path.relative(resolvedLower(home), resolvedLower(grant));
   if (rel === '' || rel.startsWith('..') || path.isAbsolute(rel)) return true;
   const parts = rel.split('/');
-  return parts.length < 2 || parts[0]!.startsWith('.') || parts[0] === 'library' || parts[0] === 'applications';
+  if (parts.length < 2 || parts[0]!.startsWith('.') || parts[0] === 'library' || parts[0] === 'applications') return true;
+  return inGitRepo(grant);
+}
+
+/** A `.git` entry in the grant itself or in any folder above it: its hooks and config run on the owner's git commands. */
+function inGitRepo(grant: string): boolean {
+  for (let d = path.resolve(grant); ; d = path.dirname(d)) {
+    if (fs.existsSync(path.join(d, '.git'))) return true;
+    if (d === '/') return false;
+  }
+}
+
+/** Whether `child` is `parent` or inside it, compared lower-cased on resolved paths (APFS is case-insensitive). */
+export function insideResolved(child: string, parent: string): boolean {
+  const c = resolvedLower(child);
+  const p = resolvedLower(parent);
+  return c === p || c.startsWith(p + '/');
 }
 /** Symlinks the runtimes resolve at startup (`/etc/localtime`, temp paths). */
 const SYMLINK_STATS = ['/etc', '/var', '/tmp'];
@@ -166,7 +182,8 @@ export function seatbeltProfile(p: ProfileInput): string {
   // Keys, browser profiles, mail and messages stay denied even under a broader owner grant (e.g. ~/Library/Application Support).
   for (const n of NEVER_GRANTED) lines.push(`(deny file-read* file-write* ${neverRegex(n)})`);
   // Files that run code on the owner's next git command or shell `cd`, in any repository under a write grant.
-  lines.push('(deny file-write* (regex #"/\\.git/(hooks|config)(/|$)") (regex #"/\\.(envrc|husky)(/|$)"))');
+  // Case-insensitive by hand (APFS): no `.git` (hooks, config, info/attributes, or the folder replaced), `.envrc` or `.husky`.
+  lines.push('(deny file-write* (regex #"/\\.[gG][iI][tT](/|$)") (regex #"/\\.([eE][nN][vV][rR][cC]|[hH][uU][sS][kK][yY])(/|$)"))');
   // Last: the module cannot rewrite, move or replace its own code.
   for (const r of (p.readOnly ?? []).map(checkPath)) lines.push(`(deny file-write* ${subpath(r)})`);
   return lines.join('\n') + '\n';

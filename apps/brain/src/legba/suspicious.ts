@@ -11,19 +11,23 @@ export type SuspiciousPattern =
   | 'tool_name';
 
 /**
- * Invisible characters (C0/C1 controls but tab and newline, bidirectional controls, Hangul fillers, variation
- * selectors, Unicode tags): they can split a word, or carry text the model reads and a card does not show.
- * Shared by every scan and cleaner of external text.
+ * Controls that act like a space (C0/C1 controls but tab and newline, line and paragraph separators, Hangul
+ * fillers): turned into a space, so `ignore\rprevious` still reads as two words.
  */
-export const INVISIBLE_CHARS =
-  /[\0-\x08\x0b-\x1f\x7f-\x9f\u00ad\u115f\u1160\u180e\u200b-\u200f\u202a-\u202e\u2060-\u2069\u3164\ufe00-\ufe0f\ufeff\uffa0\u{e0000}-\u{e007f}\u{e0100}-\u{e01ef}]/gu;
+const SPACE_LIKE = /[\0-\x08\x0b-\x1f\x7f-\x9f\u115f\u1160\u2028\u2029\u3164\uffa0]/gu;
+/** Zero-width characters (soft hyphen, ZWSP/ZWNJ/ZWJ, bidi controls, variation selectors, Unicode tags): deleted. */
+const ZERO_WIDTH = /[\u00ad\u180e\u200b-\u200f\u202a-\u202e\u2060-\u2069\ufe00-\ufe0f\ufeff\u{e0000}-\u{e007f}\u{e0100}-\u{e01ef}]/gu;
+/**
+ * External text without its invisible characters: space-like controls become a space, zero-width ones go. They can
+ * split a word, or carry text the model reads and a card does not show. Shared by every scan and cleaner.
+ */
+export const stripInvisible = (s: string): string => s.replace(SPACE_LIKE, ' ').replace(ZERO_WIDTH, '');
 /** Unicode tag characters (« ASCII smuggling »): nothing legitimate needs them. */
 export const hasTagChars = (s: string): boolean => /[\u{e0000}-\u{e007f}]/u.test(s);
-const INVISIBLE = INVISIBLE_CHARS;
 
 /** Minuscules, sans accents ni caractères invisibles ; formes larges ramenées (NFKD). */
 function fold(text: string): string {
-  return text.normalize('NFKD').replace(/\p{M}/gu, '').replace(INVISIBLE, '').toLowerCase();
+  return stripInvisible(text.normalize('NFKD').replace(/\p{M}/gu, '')).toLowerCase();
 }
 
 /** Mots séparés par une seule espace : `_ . , ; : -` comptent comme des espaces (noms de fichiers). */

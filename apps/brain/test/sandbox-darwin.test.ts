@@ -130,9 +130,23 @@ describe.skipIf(process.platform !== 'darwin')('sandbox under Seatbelt (macOS)',
     const j = JSON.stringify;
     const attempt = (label: string, file: string) =>
       `try { fs.writeFileSync(${j(path.join(repo, file))}, 'x'); console.log(${j(label)}, 'ok') } catch (e) { console.log(${j(label)}, e.code) }`;
-    const script = [`const fs = require('fs');`, attempt('file', 'notes.txt'), attempt('hook', '.git/hooks/pre-commit'), attempt('config', '.git/config'), attempt('envrc', '.envrc')].join('\n');
+    fs.mkdirSync(path.join(repo, '.git', 'info'), { recursive: true });
+    const script = [
+      `const fs = require('fs');`,
+      attempt('file', 'notes.txt'),
+      attempt('hook', '.git/hooks/pre-commit'),
+      attempt('hook-case', '.GIT/hooks/pre-commit'),
+      attempt('config', '.git/config'),
+      attempt('attributes', '.git/info/attributes'),
+      attempt('envrc', '.envrc'),
+      attempt('husky-case', '.Husky'),
+      // Replacing the whole folder: a new one moved onto `.git`, or a `.git` made in a new repo.
+      `fs.mkdirSync(${j(path.join(repo, 'fake'))}); try { fs.renameSync(${j(path.join(repo, 'fake'))}, ${j(path.join(repo, 'sub', '.git'))}); console.log('rename ok') } catch (e) { console.log('rename', e.code) }`,
+      `try { fs.mkdirSync(${j(path.join(repo, 'other', '.git'))}, { recursive: true }); console.log('mkdir ok') } catch (e) { console.log('mkdir', e.code) }`,
+    ].join('\n');
+    fs.mkdirSync(path.join(repo, 'sub'));
     const r = await run(script, { writePaths: [outside] });
-    expect(r.out.split('\n')).toEqual(['file ok', 'hook EPERM', 'config EPERM', 'envrc EPERM']);
+    expect(r.out.split('\n')).toEqual(['file ok', 'hook EPERM', 'hook-case EPERM', 'config EPERM', 'attributes EPERM', 'envrc EPERM', 'husky-case EPERM', 'rename EPERM', 'mkdir EPERM']);
   });
 
   it('module_own_home_keeps_its_npm_config', async () => {

@@ -38,7 +38,8 @@ function manifest(tools: RemoteTool[]): ModuleManifest {
 describe('tool descriptions and schemas', () => {
   it('description_control_bidi_and_length', () => {
     const r = sanitizeDescription(`Reads\u0000 a‮ note​.\n${'z'.repeat(400)}`);
-    expect(r.text.startsWith('Reads a note.\n')).toBe(true);
+    // A control becomes a space (it may separate words), a bidi or zero-width character goes.
+    expect(r.text.startsWith('Reads  a note.\n')).toBe(true);
     expect(r.text.length).toBeLessThanOrEqual(300);
     expect(r.warnings).toEqual(['control_chars', 'truncated']);
     expect(sanitizeDescription('Plain.').warnings).toEqual([]);
