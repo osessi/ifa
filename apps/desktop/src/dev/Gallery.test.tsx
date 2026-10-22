@@ -3,7 +3,10 @@ import { afterEach, describe, expect, it, vi } from 'vitest';
 import { act, cleanup, fireEvent, render, screen } from '@testing-library/react';
 
 // The orb draws with WebGL, which jsdom lacks.
-vi.mock('../orb/Orb', () => ({ Orb: ({ label }: { label: string }) => <div role="img" aria-label={label} /> }));
+vi.mock('../orb/Orb', () => ({
+  Orb: ({ label }: { label: string }) => <div role="img" aria-label={label} />,
+  createOrbInput: () => ({ cursor: null, gaze: null, level: 0, levelAt: -Infinity, happyAt: -Infinity, wake: () => undefined }),
+}));
 vi.stubGlobal(
   'ResizeObserver',
   class {

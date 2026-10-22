@@ -517,3 +517,8 @@
 :root[data-reduce-motion] .tile-preview {
   transition: none;
 }
+
+/* In a two-column row, the control keeps its own width. */
+.role-row > .ui-segmented {
+  justify-self: start;
+}

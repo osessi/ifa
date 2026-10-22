@@ -76,3 +76,87 @@
   border-radius: var(--radius-s);
   background: var(--fill);
 }
+
+/* Owner review page: the orb window on a desktop, the menu bar icons and menu. */
+.owner-review .gallery-section {
+  max-width: 720px;
+}
+
+.crown-demo-desk {
+  display: grid;
+  place-items: center;
+  width: 320px;
+  height: 320px;
+  border-radius: var(--radius-l);
+  background: var(--surface-2);
+}
+
+/* The window's own size: 160 px folded, 280 px with the crown (outlined to see what it covers). */
+.crown-demo-window {
+  width: 160px;
+  height: 160px;
+  outline: 1px dashed var(--line);
+}
+
+.crown-demo-window[data-open='true'] {
+  width: 280px;
+  height: 280px;
+}
+
+.owner-sources {
+  width: 560px;
+}
+
+.owner-dnd {
+  width: 360px;
+  padding-top: var(--space-3);
+  border-radius: var(--radius-l);
+  background: var(--glass);
+}
+
+.tray-demo-icon {
+  margin: 0;
+  text-align: center;
+  color: var(--text-2);
+  font: var(--text-caption);
+}
+
+.tray-demo-bar {
+  display: grid;
+  place-items: center;
+  width: 44px;
+  height: 24px;
+  margin-bottom: var(--space-1);
+  border-radius: var(--radius-s);
+  background: var(--surface-2);
+}
+
+.tray-demo-menu {
+  min-width: 240px;
+  margin: 0;
+  padding: var(--space-1);
+  border: var(--hairline) solid var(--line);
+  border-radius: var(--radius-m);
+  background: var(--surface);
+  box-shadow: var(--shadow-2);
+  list-style: none;
+}
+
+.tray-demo-menu li {
+  display: flex;
+  justify-content: space-between;
+  gap: var(--space-4);
+  padding: 3px var(--space-2);
+}
+
+.tray-demo-menu li[role='separator'] {
+  height: 0;
+  margin: 3px var(--space-2);
+  padding: 0;
+  border-top: var(--hairline) solid var(--line);
+}
+
+.tray-demo-menu kbd {
+  color: var(--text-2);
+  font: inherit;
+}
