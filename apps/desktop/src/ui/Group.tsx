@@ -42,3 +42,18 @@ export function SettingRow({ id, label, hint, control, children }: RowProps) {
     </div>
   );
 }
+
+/** The switch of a `SettingRow`, named by the row's label. */
+export function RowSwitch({ rowId, checked, onChange, disabled }: { rowId: string; checked: boolean; onChange: (on: boolean) => void; disabled?: boolean }) {
+  return (
+    <button
+      type="button"
+      role="switch"
+      className="ui-switch"
+      aria-checked={checked}
+      aria-labelledby={`${rowId}-label`}
+      disabled={disabled}
+      onClick={() => onChange(!checked)}
+    />
+  );
+}

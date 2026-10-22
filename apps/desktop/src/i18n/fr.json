@@ -54,7 +54,6 @@
       "none": "Aucun réglage ne correspond.",
       "noneHint": "Essayez un autre mot, par exemple « clé » ou « micro »."
     },
-    "awaiting": "Ces réglages arrivent avec une prochaine version d’Ifa.",
     "about": {
       "privacy": "Ifa ne collecte aucune donnée.",
       "privacyHint": "Aucune télémétrie.",
@@ -127,19 +126,11 @@
     "triggers": {
       "shortcuts": "Raccourcis",
       "shortcutsHint": "Les raccourcis marchent dans toutes les applications.",
-      "pushToTalkHint": "Maintenez ces touches pour parler à Ifa sans dire son nom.",
-      "taps": "Tapotements",
-      "events": "Événements"
+      "pushToTalkHint": "Maintenez ces touches pour parler à Ifa sans dire son nom."
     },
     "privacy": {
       "journalHint": "Chaque action d’Ifa sur votre Mac, confirmée, refusée ou bloquée.",
       "journalOpen": "Ouvrir le journal"
-    },
-    "screen": {
-      "taskApps": "Applications"
-    },
-    "modules": {
-      "title": "Bô"
     }
   },
   "ask": {
@@ -581,12 +572,14 @@
         "whatsapp": "WhatsApp",
         "note": "Lues dans les bannières de macOS : activez les notifications et leurs aperçus pour ces apps."
       },
-      "privacy": "Le choix en ligne, sur ce Mac seulement ou jamais pour Gmail, WhatsApp et Google Agenda se fait dans Sécurité › Applications sensibles.",
+      "privacy": "Le choix en ligne, sur ce Mac seulement ou jamais pour Gmail, WhatsApp et Google Agenda se fait dans Confidentialité et sécurité › Applications sensibles.",
       "grants": {
         "title": "Envois automatiques",
         "hint": "Chacun a été autorisé une fois avec Touch ID, pour un destinataire et un texte exacts. Tout autre envoi reste à confirmer.",
         "item": "{app} · autorisé le {date}",
         "remove": "Retirer",
+        "removeTitle": "Retirer cet envoi automatique ?",
+        "removeBody": "{grant}. Chaque envoi de cette automatisation devra de nouveau être confirmé.",
         "empty": "Aucun envoi automatique autorisé.",
         "unavailable": "Liste des envois automatiques indisponible.",
         "failed": "Retrait impossible ; réessayez."
@@ -1164,7 +1157,6 @@
       "sensitivity": "Sensibilité",
       "low": "Faible",
       "high": "Forte",
-      "bindings": "Gestes",
       "binding": "{count} coups {side}",
       "side": {
         "left": "à gauche",
@@ -1182,6 +1174,7 @@
       "invalid": "Ce geste n’est pas valable.",
       "test": "Tester",
       "stopTest": "Arrêter le test",
+      "testTitle": "Essayer les gestes",
       "testHint": "Tapotez près de l’ordinateur : chaque geste entendu s’affiche ici, aucune action n’est lancée.",
       "heard": "{count} coups",
       "heardSide": "{count} coups — {side}",
@@ -1212,9 +1205,7 @@
       "instructionPlaceholder": "mets ma playlist focus"
     },
     "hotkeys": {
-      "title": "Raccourcis",
       "hint": "Un raccourci clavier lance une action, où que vous soyez.",
-      "empty": "Aucun raccourci.",
       "add": "Ajouter un raccourci",
       "record": "Enregistrer",
       "recording": "Appuyez sur les touches…",
@@ -1260,8 +1251,8 @@
         "title": "Avant un rendez-vous",
         "minutes": "Minutes avant (1 à 240)",
         "titleFilter": "Seulement les rendez-vous dont le titre contient (facultatif)",
-        "noSource": "Choisissez d’abord une source d’agenda dans l’onglet Quotidien.",
-        "refused": "La source d’agenda est « Refusé » dans l’onglet Sécurité."
+        "noSource": "Choisissez d’abord une source d’agenda dans Quotidien.",
+        "refused": "La source d’agenda est « Refusé » dans Confidentialité et sécurité."
       },
       "instruction": "Que doit faire Ifa ?",
       "create": "Créer l’automatisation",
@@ -1326,7 +1317,6 @@
     "remove": "Supprimer",
     "removeConfirm": "Supprimer ce module, ses secrets et son dossier ?",
     "removeYes": "Supprimer définitivement",
-    "enabled": "Activé",
     "tools": "Outils",
     "permissions": "Autorisations",
     "network": {
@@ -1338,6 +1328,8 @@
     },
     "read": "Dossiers lus (un par ligne)",
     "write": "Dossiers modifiés (un par ligne)",
+    "readShort": "Dossiers lus",
+    "writeShort": "Dossiers modifiés",
     "add": "Ajouter un module",
     "choose": "Type de module",
     "fields": {
@@ -1348,7 +1340,6 @@
       "env": "Variables (NOM=valeur, une par ligne)",
       "secrets": "Secrets",
       "secretName": "Nom du secret (MAJUSCULES)",
-      "secretValue": "Valeur",
       "addSecret": "Ajouter un secret",
       "url": "Adresse (https)",
       "local": "Serveur sur ce Mac (adresse 127.0.0.1)",
@@ -1368,7 +1359,6 @@
       "scopesBefore": "Ifa demandera : {scopes}",
       "noScopes": "Ifa ne demandera aucune autorisation particulière.",
       "signIn": "Se connecter",
-      "opened": "Page de connexion ouverte sur {host}.",
       "connected": "connecté",
       "reconnect": "à reconnecter",
       "granted": "Autorisations accordées : {scopes}",
@@ -1381,7 +1371,6 @@
       "title": "Vérifier avant d’installer",
       "description": "Description vue par Ifa",
       "risk": "Niveau",
-      "keep": "Garder cet outil",
       "sourcePolicy": "Ce que renvoie le module",
       "manifest": "{name}, version {version}",
       "params": "Paramètres : {params}",
@@ -1416,8 +1405,6 @@
       "schema_tag_chars": "Schéma refusé : caractères cachés."
     },
     "install": "Installer",
-    "installed_ok": "Module installé.",
-    "back": "Retour",
     "error": {
       "slug_taken": "Cet identifiant est déjà pris.",
       "not_found": "Module introuvable.",

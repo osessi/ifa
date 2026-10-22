@@ -18,11 +18,13 @@ const g = fr.settings.general;
 const sv = fr.settings.voice;
 const tr = fr.settings.triggers;
 const n = p.notify;
+const tk = fr.triggers.hotkeys;
+const tt = fr.triggers.taps;
+const te = fr.triggers.events;
+const ta = p.tasks;
+const mo = fr.modules;
 
-/**
- * Every setting the window shows, in sidebar order. Step 9 fills `triggers.*` and adds `modules.*`, each
- * with its rendered anchor.
- */
+/** Every setting the window shows, in sidebar order, each with its rendered anchor. */
 export const SETTINGS_INDEX: readonly SettingEntry[] = [
   { id: 'general.first_name', section: 'general', label: g.firstName, hint: g.firstNameHint, keywords: ['prénom', 'nom', 'vous', 'appeler'] },
   { id: 'general.theme', section: 'general', label: g.theme, hint: g.themeHint, keywords: ['apparence', 'clair', 'sombre', 'mode sombre', 'nuit'] },
@@ -53,9 +55,13 @@ export const SETTINGS_INDEX: readonly SettingEntry[] = [
 
   { id: 'triggers.text_shortcut', section: 'triggers', label: p.shortcut.title, hint: p.shortcut.hint, keywords: ['clavier', 'touche', 'saisie', 'écrire'] },
   { id: 'triggers.push_to_talk', section: 'triggers', label: v.shortcut, hint: tr.pushToTalkHint, keywords: ['micro', 'microphone', 'écoute', 'touche', 'clavier', 'parler'] },
-  // Step 9's panels: placeholder rows until its merge (TapCalibration, event triggers, custom hotkeys).
-  { id: 'triggers.taps', section: 'triggers', label: tr.taps, keywords: ['tapoter', 'taper', 'geste'] },
-  { id: 'triggers.events', section: 'triggers', label: tr.events, keywords: ['automatisation', 'déclencheur', 'quand'] },
+  { id: 'triggers.hotkeys', section: 'triggers', label: tk.add, hint: tk.hint, keywords: ['raccourci', 'clavier', 'touche', 'action', 'combinaison'] },
+  { id: 'triggers.taps', section: 'triggers', label: tt.title, hint: tt.needsMic, keywords: ['tapoter', 'toquer', 'coups', 'geste', 'bureau', 'micro'] },
+  { id: 'triggers.taps_sensitivity', section: 'triggers', label: tt.sensitivity, keywords: ['tapotement', 'coups', 'fort', 'faible'] },
+  { id: 'triggers.taps_test', section: 'triggers', label: tt.testTitle, hint: tt.testHint, keywords: ['tester', 'calibrer', 'gauche', 'droite', 'apprendre', 'côté'] },
+  { id: 'triggers.events', section: 'triggers', label: te.title, hint: te.hint, keywords: ['automatisation', 'déclencheur', 'quand', 'mail', 'ouvrir'] },
+  { id: 'triggers.events_folder', section: 'triggers', label: te.folder.title, hint: te.folder.pickHint, keywords: ['dossier', 'fichier', 'surveiller', 'téléchargements', 'nouveau'] },
+  { id: 'triggers.events_calendar', section: 'triggers', label: te.calendar.title, keywords: ['agenda', 'calendrier', 'rendez-vous', 'réunion', 'avant'] },
 
   { id: 'daily.you', section: 'daily', label: d.homeCity, hint: d.homeCityHint, keywords: ['ville', 'météo', 'domicile', 'vous'] },
   { id: 'daily.greeting', section: 'daily', label: d.greeting, keywords: ['bonjour', 'accueil', 'saluer'] },
@@ -78,8 +84,10 @@ export const SETTINGS_INDEX: readonly SettingEntry[] = [
   { id: 'memory.embedding', section: 'memory', label: m.embedding, keywords: ['sens', 'sémantique', 'recherche', 'modèle'] },
 
   { id: 'screen.permissions', section: 'screen', label: p.screen.permissions.title, hint: p.screen.permissions.hint, keywords: ['autorisation', 'accessibilité', 'enregistrement de l’écran', 'permission'] },
-  // Step 5's TaskApps: placeholder row until its merge.
-  { id: 'screen.task_apps', section: 'screen', label: fr.settings.screen.taskApps, keywords: ['applications', 'tâches', 'autorisées'] },
+  { id: 'screen.task_apps', section: 'screen', label: ta.title, hint: ta.hint, keywords: ['Gmail', 'WhatsApp', 'applications', 'mail', 'message', 'tâches'] },
+  { id: 'screen.task_voice', section: 'screen', label: ta.voice.title, hint: ta.voice.hint, keywords: ['voix', 'oui', 'confirmer', 'envoi', 'parler'] },
+  { id: 'screen.task_banners', section: 'screen', label: ta.banners.title, hint: ta.banners.note, keywords: ['notifications', 'bannières', 'Gmail', 'WhatsApp', 'direct'] },
+  { id: 'screen.send_grants', section: 'screen', label: ta.grants.title, hint: ta.grants.hint, keywords: ['envoi', 'automatique', 'autorisation', 'Touch ID', 'révoquer', 'retirer'] },
   { id: 'screen.sites', section: 'screen', label: p.screen.sites.title, hint: p.screen.sites.hint, keywords: ['site', 'web', 'navigateur', 'bloquer'] },
   { id: 'screen.max_steps', section: 'screen', label: p.screen.steps.title, hint: p.screen.steps.hint, keywords: ['étapes', 'limite', 'actions'] },
   { id: 'screen.credentials', section: 'screen', label: p.screen.credentials.title, hint: p.screen.credentials.hint, keywords: ['mot de passe', 'mdp', 'password', 'connexion', 'trousseau', 'login'] },
@@ -89,8 +97,9 @@ export const SETTINGS_INDEX: readonly SettingEntry[] = [
   { id: 'privacy.memory_lock', section: 'privacy', label: m.lock, hint: m.lockHint, keywords: ['verrou', 'Touch ID', 'mot de passe', 'biométrie', 'mémoire'] },
   { id: 'privacy.journal', section: 'privacy', label: fr.memory.tabs.legba, hint: fr.settings.privacy.journalHint, keywords: ['Legba', 'journal', 'historique', 'actions', 'audit'] },
 
-  // Step 9's modules: placeholder row until its merge.
-  { id: 'modules.list', section: 'modules', label: fr.settings.modules.title, keywords: ['Bô', 'module', 'extension', 'installer', 'outil'] },
+  { id: 'modules.builtin', section: 'modules', label: mo.builtin.title, keywords: ['Bô', 'intégré', 'météo', 'musique', 'agenda', 'désactiver'] },
+  { id: 'modules.list', section: 'modules', label: mo.installed.title, keywords: ['Bô', 'module', 'extension', 'outil', 'MCP', 'serveur', 'journal'] },
+  { id: 'modules.add', section: 'modules', label: mo.add, hint: mo.intro, keywords: ['Bô', 'installer', 'ajouter', 'MCP', 'serveur', 'connecter', 'OAuth', 'extension'] },
 
   { id: 'about.version', section: 'about', label: fr.settings.about.versionLabel, keywords: ['version', 'mise à jour'] },
   { id: 'about.privacy', section: 'about', label: fr.settings.about.privacy, hint: fr.settings.about.privacyHint, keywords: ['télémétrie', 'données', 'confidentialité'] },

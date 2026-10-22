@@ -74,6 +74,18 @@ export const answers: Record<string, unknown> = {
     items: [{ id: 'a1', title: LONG, instruction: 'x', state: 'active', schedule: { times: ['18:00'], date: '2026-10-22', repeat: null }, nextRunAt: null, lastRun: null, sends: null }],
   },
   memory_merges: { candidates: [] },
+  // Step 9: one module of each origin; step 5: one send grant.
+  modules_list: {
+    items: [
+      { id: 'weather', kind: 'builtin', name: 'weather', enabled: true, builtin: true, permissions: { network: 'any', read: [], write: [] }, tools: [], status: 'idle' },
+      {
+        id: 'notes', kind: 'mcp_stdio', name: LONG, enabled: true, builtin: false, permissions: { network: { hosts: ['api.exemple.org'] }, read: ['/Users/awa/Notes'], write: [] },
+        tools: [{ exposedName: 'notes_find', name: LONG, risk: 'read', pinned: 'changed' }], status: 'needs_approval',
+      },
+    ],
+  },
+  taps_hardware: { sideAvailable: true },
+  send_grants_list: [{ automationId: 'a1', grantId: 'g1', appName: LONG, createdAt: now }],
   memory_screen_time: { days: [{ day: '2026-10-21', from: now - day, to: now, totalMinutes: 90, apps: [{ bundleId: 'com.apple.Notes', app: LONG, minutes: 90 }] }] },
   memory_audit_list: { rows: [{ id: 1, ts: now, actor: 'legba', action: 'tool.decision', tool: 'open', trigger: 'voice', outcome: 'approved', risk: 'external' }], next: null },
 };

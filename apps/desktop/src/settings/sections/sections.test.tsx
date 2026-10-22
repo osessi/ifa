@@ -31,7 +31,15 @@ const { Privacy } = await import('./Privacy');
 const { Screen } = await import('./Screen');
 const { Triggers } = await import('./Triggers');
 const { Voice } = await import('./Voice');
+const { Modules } = await import('./Modules');
 
+/** The element with this anchor, once it rendered. */
+const anchor = (id: string) =>
+  waitFor(() => {
+    const e = document.getElementById(id);
+    expect(e, id).not.toBeNull();
+    return e!;
+  });
 const sent = (cmd: string) => calls.filter((c) => c.cmd === cmd).map((c) => c.args);
 const wrote = (key: string) => sent('settings_set').filter((a) => a?.key === key).map((a) => a?.value);
 
@@ -217,8 +225,90 @@ describe('settings content II', () => {
     expect(document.body.textContent).toContain('Aucune télémétrie.');
   });
 
-  // STEP 9: `module_strings_render_plain` (a module description `"\u202E<img src=x onerror=1>"` renders
-  // as text only, without U+202E) and the module removal dialog join here with step 9's Bô panels.
-  // PlainText itself is covered by `plain_text_strips_bidi_and_markup` (ui.test.tsx).
-  it.todo('module_strings_render_plain (step 9 merge)');
+  const hostile = '\u202E<img src=x onerror=1>';
+  const installed = {
+    id: 'notes',
+    kind: 'mcp_stdio',
+    name: hostile,
+    enabled: true,
+    builtin: false,
+    permissions: { network: 'any', read: [], write: [] },
+    tools: [{ exposedName: 'notes_find', name: hostile, risk: 'read', pinned: 'changed' }],
+    status: 'idle',
+  };
+
+  it('module_strings_render_plain', async () => {
+    answers.modules_list = { items: [installed] };
+    answers.modules_log = { lines: [hostile, 'ok'] };
+    render(<Modules />);
+    const row = await anchor('modules.module_0');
+    fireEvent.click(within(row).getByRole('button', { name: 'Journal' }));
+    await within(row).findByText(/ok/);
+    // Name, tool and journal: text only, the override character gone, no element made of them.
+    expect(row.textContent).toContain('<img src=x onerror=1>');
+    expect(row.textContent).not.toContain('\u202E');
+    expect(document.querySelector('img')).toBeNull();
+    // « tout Internet » is said in red.
+    expect(within(row).getByText('tout Internet').className).toBe('net-any');
+  });
+
+  it('module_removal_asks_first', async () => {
+    answers.modules_list = { items: [installed] };
+    render(<Modules />);
+    const row = await anchor('modules.module_0');
+    fireEvent.click(within(row).getByRole('button', { name: 'Supprimer' }));
+    const dialog = screen.getByRole('alertdialog');
+    expect(document.activeElement).toBe(within(dialog).getByRole('button', { name: 'Annuler' }));
+    const confirm = within(dialog).getByRole('button', { name: 'Supprimer définitivement' });
+    expect(fireEvent.keyDown(confirm, { key: 'Enter' })).toBe(false);
+    expect(dialog.textContent).not.toContain('\u202E');
+    expect(sent('modules_remove')).toEqual([]);
+    fireEvent.click(confirm);
+    await waitFor(() => expect(sent('modules_remove')).toEqual([{ id: 'notes' }]));
+  });
+
+  it('event_automation_removal_asks_first', async () => {
+    answers.automations_list = { items: [{ id: 'a1', title: 'Ranger les PDF', instruction: 'x', state: 'active', schedule: { times: ['18:00'], date: '2026-10-22', repeat: null }, nextRunAt: null, lastRun: null, sends: null }] };
+    render(<Triggers />);
+    const events = await anchor('triggers.events');
+    fireEvent.click(within(events).getByRole('button', { name: 'Supprimer' }));
+    const dialog = screen.getByRole('alertdialog');
+    expect(document.activeElement).toBe(within(dialog).getByRole('button', { name: 'Annuler' }));
+    expect(sent('automation_act')).toEqual([]);
+    fireEvent.click(within(dialog).getByRole('button', { name: 'Supprimer' }));
+    await waitFor(() => expect(sent('automation_act')).toEqual([{ id: 'a1', action: 'delete' }]));
+  });
+
+  it('folder picker and side calibration only on a click', async () => {
+    answers.taps_hardware = { sideAvailable: true };
+    answers.taps_calibrate = null;
+    answers.taps_calibrate_side = true;
+    answers.folder_pick = { ok: false, reason: 'cancelled' };
+    render(<Triggers />);
+    const folder = await anchor('triggers.events_folder');
+    await act(async () => undefined);
+    expect(sent('folder_pick')).toEqual([]);
+    expect(sent('taps_calibrate_side')).toEqual([]);
+    fireEvent.click(within(folder).getByRole('button', { name: 'Choisir un dossier' }));
+    await waitFor(() => expect(sent('folder_pick')).toHaveLength(1));
+    const test = document.getElementById('triggers.taps_test')!;
+    fireEvent.click(within(test).getByRole('button', { name: 'Tester' }));
+    fireEvent.click(await within(test).findByRole('button', { name: 'Apprendre la gauche' }));
+    await waitFor(() => expect(sent('taps_calibrate_side')).toEqual([{ on: true }]));
+  });
+
+  it('task apps and send grants: switches and a confirmed revoke', async () => {
+    answers.send_grants_list = [{ automationId: 'auto-1', grantId: 'g1', appName: 'WhatsApp', createdAt: Date.UTC(2026, 9, 21, 12) }];
+    render(<Screen />);
+    const voice = await screen.findByRole('switch', { name: 'Confirmer à la voix' });
+    fireEvent.click(voice);
+    await waitFor(() => expect(wrote('tasks.voice_confirm')).toEqual([false]));
+    const grants = await anchor('screen.send_grant_0');
+    fireEvent.click(within(grants).getByRole('button', { name: 'Retirer' }));
+    const dialog = screen.getByRole('alertdialog');
+    expect(document.activeElement).toBe(within(dialog).getByRole('button', { name: 'Annuler' }));
+    expect(sent('send_grant_revoke')).toEqual([]);
+    fireEvent.click(within(dialog).getByRole('button', { name: 'Retirer' }));
+    await waitFor(() => expect(sent('send_grant_revoke')).toEqual([{ automationId: 'auto-1' }]));
+  });
 });

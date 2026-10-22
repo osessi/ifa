@@ -3,6 +3,9 @@ import { invoke } from '@tauri-apps/api/core';
 import { getCurrentWebviewWindow } from '@tauri-apps/api/webviewWindow';
 import type { ModuleView } from '@ifa/protocol';
 import fr from '../i18n/fr.json';
+import { displayText } from '../graph/text';
+import { Button } from '../ui/Button';
+import { RowSwitch, SettingRow, SettingsGroup } from '../ui/Group';
 import { ModuleDetails } from './ModuleDetails';
 import { ModuleInstall } from './ModuleInstall';
 import { builtinName, initialModules, reduceModules, withBuiltin } from './modulesStore';
@@ -10,7 +13,7 @@ import { builtinName, initialModules, reduceModules, withBuiltin } from './modul
 const t = fr.modules;
 const DISABLED_KEY = 'modules.disabled';
 
-/** Onglet « Bô » : modules intégrés (un interrupteur chacun) et modules ajoutés par vous. */
+/** « Bô »: built-in modules (one switch each), the modules you added, and « Ajouter un module ». */
 export function ModulesSettings() {
   const [state, dispatch] = useReducer(reduceModules, initialModules);
   const [disabled, setDisabled] = useState<string[]>([]);
@@ -56,30 +59,34 @@ export function ModulesSettings() {
   const installed = state.items.filter((m) => !m.builtin);
   return (
     <>
-      <p className="hint">{t.intro}</p>
-      <section className="group">
-        <h3>{t.builtin.title}</h3>
-        {builtins.map((m) => (
-          <label key={m.id} className="check">
-            <input type="checkbox" checked={!disabled.includes(m.id)} onChange={(e) => toggleBuiltin(m.id, e.target.checked)} />
-            <span>{builtinName(m.id)}</span>
-          </label>
+      {failed && <p className="settings-status">{fr.prefs.brainUnavailable}</p>}
+      <SettingsGroup id="modules.builtin" title={t.builtin.title} footer={t.intro}>
+        {builtins.map((m, i) => (
+          <SettingRow
+            key={m.id}
+            id={`modules.builtin_${i}`}
+            label={displayText(builtinName(m.id), 60)}
+            control={<RowSwitch rowId={`modules.builtin_${i}`} checked={!disabled.includes(m.id)} onChange={(on) => toggleBuiltin(m.id, on)} />}
+          />
         ))}
-      </section>
-      <section className="group">
-        <h3>{t.installed.title}</h3>
-        <ul className="list">
-          {installed.length === 0 && <li className="list-row muted">{t.installed.empty}</li>}
-          {installed.map((m) => (
-            <ModuleDetails key={m.id} view={m} state={state} dispatch={dispatch} reload={reload} />
-          ))}
-        </ul>
+      </SettingsGroup>
+      <SettingsGroup id="modules.list" title={t.installed.title}>
+        {installed.length === 0 && <SettingRow id="modules.empty" label={t.installed.empty} control={null} />}
+        {installed.map((m, i) => (
+          <ModuleDetails key={m.id} anchor={`modules.module_${i}`} view={m} state={state} dispatch={dispatch} reload={reload} />
+        ))}
         {!adding && (
-          <button type="button" className="btn" onClick={() => setAdding(true)}>
-            {t.add}
-          </button>
+          <SettingRow
+            id="modules.add"
+            label={t.add}
+            control={
+              <Button variant="secondary" onClick={() => setAdding(true)}>
+                {fr.prefs.add}
+              </Button>
+            }
+          />
         )}
-      </section>
+      </SettingsGroup>
       {adding && (
         <ModuleInstall
           state={state}
@@ -90,7 +97,6 @@ export function ModulesSettings() {
           }}
         />
       )}
-      {failed && <p className="note note-error">{fr.prefs.brainUnavailable}</p>}
     </>
   );
 }

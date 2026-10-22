@@ -3,9 +3,9 @@ import { invoke } from '@tauri-apps/api/core';
 import fr from '../../i18n/fr.json';
 import { shortcutFromKey } from '../../agent/modelSettingsLogic';
 import { Button } from '../../ui/Button';
-import { SettingRow, SettingsGroup } from '../../ui/Group';
+import { SettingRow } from '../../ui/Group';
 import { Kbd } from '../../ui/Kbd';
-import { Awaiting } from './Awaiting';
+import { TriggerSettings } from '../../triggers/TriggerSettings';
 
 const t = fr.settings.triggers;
 const MODIFIERS = ['Shift', 'Control', 'Alt', 'Meta'];
@@ -68,32 +68,30 @@ function ShortcutRow({ id, label, hint, settingKey, fallback, command }: { id: s
   );
 }
 
-/** « Déclencheurs »: shortcuts (text input, push-to-talk, custom hotkeys), taps, events. */
+/** « Déclencheurs »: shortcuts (text input, push-to-talk, then the owner's hotkeys), taps, events. */
 export function Triggers() {
   return (
-    <>
-      <SettingsGroup title={t.shortcuts} footer={t.shortcutsHint}>
-        <ShortcutRow
-          id="triggers.text_shortcut"
-          label={fr.prefs.shortcut.title}
-          hint={fr.prefs.shortcut.hint}
-          settingKey="agent.text_shortcut"
-          fallback="CommandOrControl+Shift+Space"
-          command="agent_shortcut_set"
-        />
-        <ShortcutRow
-          id="triggers.push_to_talk"
-          label={fr.voice.settings.shortcut}
-          hint={t.pushToTalkHint}
-          settingKey="voice.ptt_shortcut"
-          fallback="Alt+Shift+Space"
-          command="voice_set_ptt_shortcut"
-        />
-        {/* STEP 9 PLACEHOLDER: step 9's custom hotkeys (HotkeyList) join this list at its merge. */}
-      </SettingsGroup>
-      {/* STEP 9 PLACEHOLDERS: TapCalibration and the event triggers replace these at step 9's merge. */}
-      <Awaiting id="triggers.taps" title={t.taps} />
-      <Awaiting id="triggers.events" title={t.events} />
-    </>
+    <TriggerSettings
+      shortcuts={
+        <>
+          <ShortcutRow
+            id="triggers.text_shortcut"
+            label={fr.prefs.shortcut.title}
+            hint={fr.prefs.shortcut.hint}
+            settingKey="agent.text_shortcut"
+            fallback="CommandOrControl+Shift+Space"
+            command="agent_shortcut_set"
+          />
+          <ShortcutRow
+            id="triggers.push_to_talk"
+            label={fr.voice.settings.shortcut}
+            hint={t.pushToTalkHint}
+            settingKey="voice.ptt_shortcut"
+            fallback="Alt+Shift+Space"
+            command="voice_set_ptt_shortcut"
+          />
+        </>
+      }
+    />
   );
 }

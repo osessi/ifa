@@ -1,16 +1,14 @@
-import fr from '../../i18n/fr.json';
 import { Credentials } from '../../screen/Credentials';
 import { DeniedSites, MaxSteps } from '../../screen/DeniedSites';
 import { PermissionsPanel } from '../../screen/PermissionsPanel';
-import { Awaiting } from './Awaiting';
+import { TaskApps } from '../../screen/TaskApps';
 
-/** « Contrôle de l'écran »: permissions, task apps, denied sites, maximum steps, credentials. */
+/** « Contrôle de l'écran »: permissions, task apps and send grants, denied sites, maximum steps, credentials. */
 export function Screen() {
   return (
     <>
       <PermissionsPanel />
-      {/* STEP 5 PLACEHOLDER: step 5's TaskApps replaces this group at its merge. */}
-      <Awaiting id="screen.task_apps" title={fr.settings.screen.taskApps} />
+      <TaskApps />
       <DeniedSites />
       <MaxSteps />
       <Credentials />

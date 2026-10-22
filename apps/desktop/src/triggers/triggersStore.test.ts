@@ -125,13 +125,13 @@ describe('triggersStore', () => {
 
   it('access_denied_explanation_shown', () => {
     expect(folderMessage({ ok: false, reason: 'access_denied' })).toEqual({
-      text: 'Accès refusé : à autoriser dans Réglages Système › Confidentialité › Fichiers et dossiers.',
+      text: 'Accès refusé : à autoriser dans Réglages Système › Confidentialité › Fichiers et dossiers.',
       error: true,
     });
     expect(folderMessage({ ok: false, reason: 'external_volume' }).text).toBe('Emplacement non pris en charge.');
     expect(folderMessage({ ok: false, reason: 'other_apps_data' }).text).toBe('Emplacement non pris en charge.');
     expect(folderMessage({ ok: false, reason: 'weird' }).text).toBe('Ce dossier ne peut pas être surveillé.');
-    expect(folderMessage({ ok: true, path: '/Users/x/F' })).toEqual({ text: 'Dossier choisi : /Users/x/F', error: false });
+    expect(folderMessage({ ok: true, path: '/Users/x/F' })).toEqual({ text: 'Dossier choisi : /Users/x/F', error: false });
   });
 
   it('calendar_condition_disabled_without_source', () => {
@@ -146,7 +146,7 @@ describe('triggersStore', () => {
 
   it('event_requests_are_the_owners_words_within_bounds', () => {
     expect(eventRequest({ kind: 'file', path: '/Users/x/Factures', pattern: '*.pdf', instruction: 'range-le' })).toBe(
-      'Quand un fichier « *.pdf » arrive dans le dossier « /Users/x/Factures », range-le',
+      'Quand un fichier « *.pdf » arrive dans le dossier « /Users/x/Factures », range-le',
     );
     expect(eventRequest({ kind: 'file', path: 'relative', pattern: '', instruction: 'range-le' })).toBeNull();
     expect(eventRequest({ kind: 'file', path: '/a', pattern: 'a/b', instruction: 'x' })).toBeNull();

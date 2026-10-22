@@ -29,7 +29,7 @@ const ALL = leaves(FR);
 // Keys read by the core (Rust), not by `src/`: enrollment texts and the calendar prompt (Info.plist).
 // Window titles set in tauri.conf.json, by window label.
 const WINDOW_TITLES: Record<string, string> = { settings: 'prefs.title', memory: 'memory.window', graph: 'graph.window' };
-const CORE_KEYS = [...Object.values(WINDOW_TITLES), 'voice.enroll.phrases', 'voice.impostorPhrases', 'voice.windows.enroll', 'voice.reenrollReason', 'prefs.calendar.usageDescription'];
+const CORE_KEYS = [...Object.values(WINDOW_TITLES), 'voice.enroll.phrases', 'voice.impostorPhrases', 'voice.windows.enroll', 'voice.reenrollReason', 'prefs.calendar.usageDescription', 'prefs.folders.usageDescription'];
 
 const unwrap = (e: ts.Expression): ts.Expression =>
   ts.isAsExpression(e) || ts.isParenthesizedExpression(e) || ts.isNonNullExpression(e) || ts.isSatisfiesExpression(e) ? unwrap(e.expression) : e;
@@ -230,6 +230,29 @@ const DYNAMIC: Record<string, '*' | string[]> = {
   'setup.permissions.why': '*',
   'setup.wake': ['listening', 'heard', 'rejected', 'timeout'],
   'voice.disabled': '*',
+  'bubble.confirm.send': ['to', 'cc', 'bcc', 'chat'],
+  'daily.panel.automations.on.noticeKinds': '*',
+  'daily.panel.automations.on.power': '*',
+  'prefs.tasks.whatsapp': ['auto', 'desktop', 'web'],
+  'prefs.tasks.recap': ['announce', 'off'],
+  'prefs.tasks.banners': ['gmail', 'whatsapp'],
+  'triggers.actions.builtin': '*',
+  'triggers.taps.side': '*',
+  'triggers.taps.sideShort': '*',
+  'triggers.hotkeys.status': '*',
+  'triggers.events.calendar': ['noSource', 'refused'],
+  'triggers.events.folder.reason': '*',
+  'modules.builtin.names': '*',
+  'modules.kind': '*',
+  'modules.status': '*',
+  'modules.risk': '*',
+  'modules.pinned': '*',
+  'modules.network': ['none', 'hosts', 'any'],
+  'modules.auth': ['none', 'header', 'oauth'],
+  'modules.sourcePolicy': '*',
+  'modules.warning': '*',
+  'modules.error': '*',
+  'modules.invalid': '*',
   'voice.settings.status': '*',
   'voice.enroll.errors': '*',
   'voice.enroll.wakeGuides': '*',

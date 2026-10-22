@@ -1,14 +1,18 @@
 import { useState, type KeyboardEvent } from 'react';
 import type { HotkeyBinding, TriggerAction } from '@ifa/protocol';
 import fr from '../i18n/fr.json';
+import { displayText } from '../graph/text';
 import { shortcutFromKey, shortcutLabel } from '../agent/modelSettingsLogic';
-import { ActionPicker } from './TriggerSettings';
+import { Button } from '../ui/Button';
+import { SettingRow } from '../ui/Group';
+import { Kbd } from '../ui/Kbd';
+import { ActionPicker, RULE_LABEL_MAX } from './TriggerSettings';
 import { actionLabel, hotkeyStatusLabel, newRuleId, validateBinding, type HotkeyStatus } from './triggersStore';
 
 const t = fr.triggers.hotkeys;
 
-/** « Raccourcis »: each global shortcut, its action and whether macOS accepted it. */
-export function HotkeyList({
+/** The owner's global shortcuts as rows of « Raccourcis »: each one, its action and whether macOS accepted it; then « Ajouter ». */
+export function HotkeyRows({
   bindings,
   statuses,
   save,
@@ -23,6 +27,8 @@ export function HotkeyList({
   const [problem, setProblem] = useState<string | null>(null);
   const onKeyDown = (e: KeyboardEvent<HTMLButtonElement>) => {
     if (!recording) return;
+    // Tab still moves the focus (and ends the recording on blur): it is never taken as a shortcut.
+    if (e.key === 'Tab') return;
     e.preventDefault();
     if (e.key === 'Escape') return setRecording(false);
     if (['Shift', 'Control', 'Alt', 'Meta'].includes(e.key)) return;
@@ -41,48 +47,47 @@ export function HotkeyList({
     save([...bindings, b]);
   };
   return (
-    <section className="group">
-      <h3>{t.title}</h3>
-      <p className="hint">{t.hint}</p>
-      <ul className="list">
-        {bindings.length === 0 && <li className="list-row muted">{t.empty}</li>}
-        {bindings.map((b) => {
-          const status = statuses[b.id];
-          return (
-            <li key={b.id} className="list-row">
-              <span className="list-main">
-                <span>
-                  <kbd className="shortcut">{shortcutLabel(b.accelerator)}</kbd> → {actionLabel(b.action)}
-                </span>
-                {status && <span className={status.ok ? 'hint' : 'note-error'}>{hotkeyStatusLabel(status)}</span>}
-              </span>
-              <button type="button" className="btn btn-danger" onClick={() => save(bindings.filter((x) => x.id !== b.id))}>
-                {fr.prefs.remove}
-              </button>
-            </li>
-          );
-        })}
-      </ul>
-      <div className="inline-form">
-        <kbd className="shortcut">{accelerator ? shortcutLabel(accelerator) : t.none}</kbd>
-        <button
-          type="button"
-          className="btn"
-          aria-pressed={recording}
-          onClick={() => setRecording((r) => !r)}
-          onKeyDown={onKeyDown}
-          onBlur={() => setRecording(false)}
-        >
-          {recording ? t.recording : t.record}
-        </button>
-      </div>
-      <ActionPicker value={action} onChange={setAction} />
-      <div className="actions actions-start">
-        <button type="button" className="btn" onClick={add}>
-          {t.add}
-        </button>
-        {problem && <span className="note-error">{problem}</span>}
-      </div>
-    </section>
+    <>
+      {bindings.map((b, i) => (
+        <SettingRow
+          key={b.id}
+          // By position: two rules never share an anchor (search never targets these rows).
+          id={`triggers.hotkey_${i}`}
+          label={displayText(`${shortcutLabel(b.accelerator)} → ${actionLabel(b.action)}`, RULE_LABEL_MAX)}
+          hint={hotkeyStatusLabel(statuses[b.id]) ?? undefined}
+          control={
+            <Button variant="destructive" onClick={() => save(bindings.filter((x) => x.id !== b.id))}>
+              {fr.prefs.remove}
+            </Button>
+          }
+        />
+      ))}
+      <SettingRow
+        id="triggers.hotkeys"
+        label={t.add}
+        hint={problem ?? t.hint}
+        control={
+          <span className="row-controls">
+            {accelerator ? <Kbd shortcut={accelerator} /> : <span className="row-value">{t.none}</span>}
+            <Button
+              variant="secondary"
+              aria-pressed={recording}
+              onClick={() => setRecording((r) => !r)}
+              onKeyDown={onKeyDown}
+              onBlur={() => setRecording(false)}
+            >
+              {recording ? t.recording : t.record}
+            </Button>
+          </span>
+        }
+      >
+        <ActionPicker value={action} onChange={setAction} />
+        <div className="actions actions-start">
+          <Button variant="secondary" onClick={add}>
+            {fr.prefs.add}
+          </Button>
+        </div>
+      </SettingRow>
+    </>
   );
 }

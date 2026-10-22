@@ -2,6 +2,10 @@ import { useEffect, useMemo, useRef, useState } from 'react';
 import { invoke } from '@tauri-apps/api/core';
 import fr from '../i18n/fr.json';
 import { fmt } from '../i18n/format';
+import { displayText } from '../graph/text';
+import { Button } from '../ui/Button';
+import { ConfirmDialog } from '../ui/ConfirmDialog';
+import { RowSwitch, SettingRow, SettingsGroup } from '../ui/Group';
 import {
   BANNER_APPS,
   createSaver,
@@ -26,7 +30,7 @@ const readAll = async (): Promise<TaskSettings> => {
   return taskSettingsFromRaw(Object.fromEntries(FIELDS.map((f, i) => [TASK_KEYS[f], values[i]])));
 };
 
-/** « Applications » section: how Ifa uses Gmail and WhatsApp. */
+/** « Applications » groups of « Contrôle de l’écran »: how Ifa uses Gmail and WhatsApp, and the standing send grants. */
 export function TaskApps() {
   const [settings, setSettings] = useState<TaskSettings | null | undefined>(undefined);
   const [failed, setFailed] = useState(false);
@@ -60,10 +64,9 @@ export function TaskApps() {
   if (settings === undefined) return null;
   if (settings === null) {
     return (
-      <section className="group">
-        <h3>{fr.prefs.tasks.title}</h3>
-        <p className="note note-warn">{fr.prefs.tasks.unavailable}</p>
-      </section>
+      <SettingsGroup id="screen.task_apps" title={fr.prefs.tasks.title}>
+        <SettingRow id="screen.task_apps_unavailable" label={fr.prefs.tasks.unavailable} control={null} />
+      </SettingsGroup>
     );
   }
   return <TaskAppsView settings={settings} failed={failed} onChange={onChange} />;
@@ -72,72 +75,75 @@ export function TaskApps() {
 export function TaskAppsView({ settings, failed, onChange }: { settings: TaskSettings; failed: boolean; onChange: (u: Update) => void }) {
   const t = fr.prefs.tasks;
   return (
-    <section className="group">
-      <h3>{t.title}</h3>
-      <p className="hint">{t.hint}</p>
-      <label>
-        {t.whatsapp.title}
-        <select
-          value={settings.whatsappClient}
-          onChange={(e) => {
-            const v = e.target.value as WhatsappClient;
-            onChange((s) => ({ ...s, whatsappClient: v }));
-          }}
-        >
-          {WHATSAPP_CLIENTS.map((c) => (
-            <option key={c} value={c}>
-              {t.whatsapp[c]}
-            </option>
-          ))}
-        </select>
-      </label>
-      <label>
-        {t.recap.title}
-        <select
-          value={settings.recapScreen}
-          onChange={(e) => {
-            const v = e.target.value as RecapScreen;
-            onChange((s) => ({ ...s, recapScreen: v }));
-          }}
-        >
-          {RECAP_SCREENS.map((r) => (
-            <option key={r} value={r}>
-              {t.recap[r]}
-            </option>
-          ))}
-        </select>
-      </label>
-      <label className="check">
-        <input
-          type="checkbox"
-          checked={settings.voiceConfirm}
-          onChange={(e) => {
-            const on = e.target.checked;
-            onChange((s) => ({ ...s, voiceConfirm: on }));
-          }}
+    <>
+      <SettingsGroup id="screen.task_apps" title={t.title} footer={t.privacy}>
+        <SettingRow
+          id="screen.task_whatsapp"
+          label={t.whatsapp.title}
+          hint={t.hint}
+          control={
+            <select
+              aria-labelledby="screen.task_whatsapp-label"
+              value={settings.whatsappClient}
+              onChange={(e) => {
+                const v = e.target.value as WhatsappClient;
+                onChange((s) => ({ ...s, whatsappClient: v }));
+              }}
+            >
+              {WHATSAPP_CLIENTS.map((c) => (
+                <option key={c} value={c}>
+                  {t.whatsapp[c]}
+                </option>
+              ))}
+            </select>
+          }
         />
-        <span>{t.voice.title}</span>
-      </label>
-      <p className="hint">{t.voice.hint}</p>
-      <h4>{t.banners.title}</h4>
-      {BANNER_APPS.map((app) => (
-        <label key={app} className="check">
-          <input
-            type="checkbox"
-            checked={settings.banners[app]}
-            onChange={(e) => {
-              const on = e.target.checked;
-              onChange((s) => ({ ...s, banners: withBanner(s.banners, app, on) }));
-            }}
+        <SettingRow
+          id="screen.task_recap"
+          label={t.recap.title}
+          control={
+            <select
+              aria-labelledby="screen.task_recap-label"
+              value={settings.recapScreen}
+              onChange={(e) => {
+                const v = e.target.value as RecapScreen;
+                onChange((s) => ({ ...s, recapScreen: v }));
+              }}
+            >
+              {RECAP_SCREENS.map((r) => (
+                <option key={r} value={r}>
+                  {t.recap[r]}
+                </option>
+              ))}
+            </select>
+          }
+        />
+        <SettingRow
+          id="screen.task_voice"
+          label={t.voice.title}
+          hint={t.voice.hint}
+          control={<RowSwitch rowId="screen.task_voice" checked={settings.voiceConfirm} onChange={(on) => onChange((s) => ({ ...s, voiceConfirm: on }))} />}
+        />
+        {failed && (
+          <div>
+            <p className="ui-error" role="alert">
+              {fr.prefs.saveFailed}
+            </p>
+          </div>
+        )}
+      </SettingsGroup>
+      <SettingsGroup id="screen.task_banners" title={t.banners.title} footer={t.banners.note}>
+        {BANNER_APPS.map((app) => (
+          <SettingRow
+            key={app}
+            id={`screen.task_banner_${app}`}
+            label={t.banners[app]}
+            control={<RowSwitch rowId={`screen.task_banner_${app}`} checked={settings.banners[app]} onChange={(on) => onChange((s) => ({ ...s, banners: withBanner(s.banners, app, on) }))} />}
           />
-          <span>{t.banners[app]}</span>
-        </label>
-      ))}
-      <p className="hint">{t.banners.note}</p>
-      <p className="hint">{t.privacy}</p>
-      {failed && <p className="note-error">{fr.prefs.saveFailed}</p>}
+        ))}
+      </SettingsGroup>
       <SendGrants />
-    </section>
+    </>
   );
 }
 
@@ -163,25 +169,45 @@ function SendGrants() {
 
 export function SendGrantsView({ items, failed, onRevoke }: { items: SendGrantItem[] | null; failed: boolean; onRevoke: (automationId: string) => void }) {
   const t = fr.prefs.tasks.grants;
+  const [removing, setRemoving] = useState<SendGrantItem | null>(null);
+  const label = (g: SendGrantItem) => displayText(fmt(t.item, { app: g.appName, date: new Date(g.createdAt).toLocaleDateString('fr-FR') }), 120);
   return (
-    <>
-      <h4>{t.title}</h4>
-      <p className="hint">{t.hint}</p>
-      {items === null && <p className="note note-warn">{t.unavailable}</p>}
-      {items?.length === 0 && <p className="hint">{t.empty}</p>}
-      {items && items.length > 0 && (
-        <ul className="list">
-          {items.map((g) => (
-            <li key={g.automationId}>
-              <span>{fmt(t.item, { app: g.appName, date: new Date(g.createdAt).toLocaleDateString('fr-FR') })}</span>
-              <button type="button" className="btn" onClick={() => onRevoke(g.automationId)}>
-                {t.remove}
-              </button>
-            </li>
-          ))}
-        </ul>
+    <SettingsGroup id="screen.send_grants" title={t.title} footer={t.hint}>
+      {items === null && <SettingRow id="screen.send_grants_unavailable" label={t.unavailable} control={null} />}
+      {items?.length === 0 && <SettingRow id="screen.send_grants_empty" label={t.empty} control={null} />}
+      {items?.map((g, i) => (
+        <SettingRow
+          key={g.automationId}
+          // By position: two grants never share an anchor (search never targets these rows).
+          id={`screen.send_grant_${i}`}
+          label={label(g)}
+          control={
+            <Button variant="destructive" onClick={() => setRemoving(g)}>
+              {t.remove}
+            </Button>
+          }
+        />
+      ))}
+      {failed && (
+        <div>
+          <p className="ui-error" role="alert">
+            {t.failed}
+          </p>
+        </div>
       )}
-      {failed && <p className="note-error">{t.failed}</p>}
-    </>
+      {removing && (
+        <ConfirmDialog
+          destructive
+          title={t.removeTitle}
+          body={fmt(t.removeBody, { grant: label(removing) })}
+          confirmLabel={t.remove}
+          onCancel={() => setRemoving(null)}
+          onConfirm={() => {
+            onRevoke(removing.automationId);
+            setRemoving(null);
+          }}
+        />
+      )}
+    </SettingsGroup>
   );
 }

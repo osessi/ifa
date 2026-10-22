@@ -1,10 +1,14 @@
 import { useState } from 'react';
 import { invoke } from '@tauri-apps/api/core';
-import type { Discovery, ModuleDraft, ModulePermissions } from '@ifa/protocol';
+import type { Discovery, ModuleDraft, ModulePermissions, ModuleView } from '@ifa/protocol';
 import fr from '../i18n/fr.json';
 import { fmt } from '../i18n/format';
+import { displayText } from '../graph/text';
+import { Button } from '../ui/Button';
+import { SettingRow, SettingsGroup } from '../ui/Group';
+import { PlainText } from '../ui/PlainText';
+import { Segmented } from '../ui/Segmented';
 import { OAuthSignIn } from './OAuthSignIn';
-import type { ModuleView } from '@ifa/protocol';
 import {
   approvalOf,
   canInstall,
@@ -34,8 +38,56 @@ import {
 
 const t = fr.modules;
 const KINDS: readonly DraftKind[] = ['mcp_stdio', 'mcp_http', 'ts'];
+// HTTP header names: technical identifiers, shown as they are sent.
+const HEADERS: readonly DraftForm['header'][] = ['Authorization', 'X-Api-Key'];
 
-/** Network, read and write folders, as the owner allows them. */
+/** Text from the module, its server or its manifest: plain, isolated, never cut. */
+const plain = (text: string) => <PlainText value={text} max={Infinity} />;
+
+/**
+ * Every tool of a review (install or changed pins), as the owner edits it: keep it, its description as the model
+ * will read it, its parameters and its risk. A destructive tool stays at Touch ID.
+ */
+export function ToolReview({ rows, setRow }: { rows: readonly ReviewRow[]; setRow: (i: number, patch: Partial<ReviewRow>) => void }) {
+  return (
+    <ul className="list module-tools" aria-label={t.tools}>
+      {rows.map((row, i) => (
+        <li key={row.name} className="module-tool">
+          <label className="check">
+            <input type="checkbox" checked={row.keep} onChange={(e) => setRow(i, { keep: e.target.checked })} />
+            <strong>{plain(row.name)}</strong>
+          </label>
+          <label className="field">
+            {t.review.description}
+            <textarea rows={2} maxLength={300} value={row.description} onChange={(e) => setRow(i, { description: e.target.value })} />
+          </label>
+          <p className="ui-hint">{schemaParams(row.schema) ? plain(fmt(t.review.params, { params: schemaParams(row.schema) })) : t.review.noParams}</p>
+          <label className="field">
+            {t.review.risk}
+            <select value={row.locked ? 'irreversible' : row.risk} disabled={row.locked} onChange={(e) => setRow(i, { risk: e.target.value as ReviewRow['risk'] })}>
+              {riskOptions(row.locked).map((r) => (
+                <option key={r} value={r}>
+                  {t.risk[r]}
+                </option>
+              ))}
+            </select>
+          </label>
+          {row.locked && <p className="ui-hint">{t.lockedRisk}</p>}
+          {row.warnings.map((w) => {
+            const text = warningText(w);
+            return text ? (
+              <p key={w} className={w === 'suspicious' && rowBlocks(row) ? 'ui-error' : 'ui-hint'}>
+                {text}
+              </p>
+            ) : null;
+          })}
+        </li>
+      ))}
+    </ul>
+  );
+}
+
+/** Network, read and write folders, as the owner allows them; « tout Internet » is said in red. */
 function PermissionsEditor({ value, onChange }: { value: ModulePermissions; onChange: (p: ModulePermissions) => void }) {
   const kind = value.network === 'none' || value.network === 'any' ? value.network : 'hosts';
   const hosts = typeof value.network === 'object' ? value.network.hosts.join('\n') : '';
@@ -47,19 +99,16 @@ function PermissionsEditor({ value, onChange }: { value: ModulePermissions; onCh
   return (
     <fieldset className="plain">
       <legend>{t.permissions}</legend>
-      <div className="segmented" role="group" aria-label={t.network.label}>
-        {(['none', 'hosts', 'any'] as const).map((k) => (
-          <button
-            key={k}
-            type="button"
-            aria-pressed={kind === k}
-            className={k === 'any' ? 'net-any' : undefined}
-            onClick={() => onChange({ ...value, network: k === 'hosts' ? { hosts: split(hosts) } : k })}
-          >
-            {t.network[k]}
-          </button>
-        ))}
+      <div className="field">
+        {t.network.label}
+        <Segmented
+          label={t.network.label}
+          options={(['none', 'hosts', 'any'] as const).map((k) => ({ value: k, label: t.network[k] }))}
+          value={kind}
+          onChange={(k) => onChange({ ...value, network: k === 'hosts' ? { hosts: split(hosts) } : k })}
+        />
       </div>
+      {kind === 'any' && <p className="net-any">{t.warning.network_any}</p>}
       {kind === 'hosts' && (
         <label className="field">
           {t.network.hostsLabel}
@@ -146,250 +195,230 @@ export function ModuleInstall({ state, dispatch, done }: { state: ModulesState; 
     }
   };
 
+  const errorLine = error && (
+    <p className="ui-error" role="alert">
+      {error}
+    </p>
+  );
+
   if (review) {
     const { discovery, draft } = review;
     const setRow = (i: number, patch: Partial<ReviewRow>) =>
       setReview((r) => (r ? { ...r, rows: r.rows.map((row, j) => (j === i ? { ...row, ...patch } : row)) } : r));
     return (
-      <section className="group">
-        <h3>{t.review.title}</h3>
-        {discovery.manifest && <p className="hint">{fmt(t.review.manifest, { name: discovery.manifest.name, version: discovery.manifest.version })}</p>}
-        {discovery.runtime && <p className="note note-warn">{fmt(t.review.runtime, { path: discovery.runtime })}</p>}
-        {discovery.warnings.map((w) => (
-          <p key={w} className={w === 'network_any' ? 'note note-error' : 'note note-warn'}>
-            {warningText(w) ?? w}
-          </p>
-        ))}
-        {discovery.warnings.includes('needs_sign_in') && <OAuthSignIn draft={draft} state={state.oauth[draft.slug]} dispatch={dispatch} />}
-        <ul className="list">
-          {review.rows.map((row, i) => (
-            <li key={row.name} className="module-tool">
-              <label className="check">
-                <input type="checkbox" checked={row.keep} onChange={(e) => setRow(i, { keep: e.target.checked })} />
-                <strong>{row.name}</strong>
-              </label>
-              <label className="field">
-                {t.review.description}
-                <textarea rows={2} maxLength={300} value={row.description} onChange={(e) => setRow(i, { description: e.target.value })} />
-              </label>
-              <label className="field">
-                {t.review.risk}
-                <select value={row.locked ? 'irreversible' : row.risk} disabled={row.locked} onChange={(e) => setRow(i, { risk: e.target.value as ReviewRow['risk'] })}>
-                  {riskOptions(row.locked).map((r) => (
-                    <option key={r} value={r}>
-                      {t.risk[r]}
-                    </option>
-                  ))}
-                </select>
-              </label>
-              {row.locked && <p className="hint">{t.lockedRisk}</p>}
-              <p className="hint">{schemaParams(row.schema) ? fmt(t.review.params, { params: schemaParams(row.schema) }) : t.review.noParams}</p>
-              {row.warnings.map((w) => {
-                const text = warningText(w);
-                return text ? (
-                  <p key={w} className={w === 'suspicious' && rowBlocks(row) ? 'note note-error' : 'hint'}>
-                    {text}
-                  </p>
-                ) : null;
-              })}
-            </li>
+      <SettingsGroup id="modules.review" title={t.review.title}>
+        <SettingRow
+          id="modules.review_module"
+          label={discovery.manifest ? displayText(fmt(t.review.manifest, { name: discovery.manifest.name, version: discovery.manifest.version }), 120) : t.kind[draft.kind]}
+          control={null}
+        >
+          {discovery.runtime && <p className="ui-hint">{plain(fmt(t.review.runtime, { path: discovery.runtime }))}</p>}
+          {discovery.warnings.map((w) => (
+            <p key={w} className={w === 'network_any' ? 'net-any' : 'ui-hint'}>
+              {warningText(w) ?? plain(w)}
+            </p>
           ))}
-        </ul>
-        {claimsOf(discovery).length > 0 && (
-          <fieldset className="plain">
-            <legend>{t.review.claims}</legend>
-            {claimsOf(discovery).map((c) => (
-              <label key={`${c.kind}:${JSON.stringify(c.value)}`} className="check">
-                <input
-                  type="checkbox"
-                  checked={hasClaim(review.permissions, c)}
-                  onChange={(e) => setReview((r) => (r ? { ...r, permissions: withClaim(r.permissions, c, e.target.checked) } : r))}
-                />
-                <span className={c.kind === 'write' || (c.kind === 'network' && c.value === 'any') ? 'net-any' : undefined}>
-                  {c.kind === 'network'
-                    ? fmt(t.review.claimNetwork, { value: c.value === 'any' ? t.network.any : typeof c.value === 'object' ? c.value.hosts.join(', ') : t.network.none })
-                    : fmt(c.kind === 'read' ? t.review.claimRead : t.review.claimWrite, { value: c.value })}
-                </span>
-              </label>
-            ))}
-          </fieldset>
-        )}
-        {draft.kind === 'mcp_stdio' && <PermissionsEditor value={review.permissions} onChange={(permissions) => setReview((r) => (r ? { ...r, permissions } : r))} />}
-        {review.permissions.write.length > 0 && <p className="note note-error">{fmt(t.review.writeWarn, { paths: review.permissions.write.join(', ') })}</p>}
-        <label className="field">
-          {t.review.sourcePolicy}
-          <select value={policy} onChange={(e) => setPolicy(e.target.value as SourcePolicy)}>
-            {(['online', 'local', 'refuse'] as const).map((p) => (
-              <option key={p} value={p}>
-                {t.sourcePolicy[p]}
-              </option>
-            ))}
-          </select>
-        </label>
-        <div className="actions actions-start">
-          <button type="button" className="btn btn-primary" disabled={busy || !canInstall(discovery, review.rows)} onClick={() => void install()}>
-            {t.install}
-          </button>
-          <button type="button" className="btn" disabled={busy} onClick={() => void examine()}>
-            {t.discover}
-          </button>
-          <button type="button" className="btn" onClick={cancel}>
-            {fr.prefs.cancel}
-          </button>
-        </div>
-        {error && <p className="note note-error">{error}</p>}
-      </section>
+          {discovery.warnings.includes('needs_sign_in') && <OAuthSignIn draft={draft} state={state.oauth[draft.slug]} dispatch={dispatch} />}
+          <ToolReview rows={review.rows} setRow={setRow} />
+          {claimsOf(discovery).length > 0 && (
+            <fieldset className="plain">
+              <legend>{t.review.claims}</legend>
+              {claimsOf(discovery).map((c) => (
+                <label key={`${c.kind}:${JSON.stringify(c.value)}`} className="check">
+                  <input
+                    type="checkbox"
+                    checked={hasClaim(review.permissions, c)}
+                    onChange={(e) => setReview((r) => (r ? { ...r, permissions: withClaim(r.permissions, c, e.target.checked) } : r))}
+                  />
+                  <span className={c.kind === 'write' || (c.kind === 'network' && c.value === 'any') ? 'net-any' : undefined}>
+                    {plain(
+                      c.kind === 'network'
+                        ? fmt(t.review.claimNetwork, { value: c.value === 'any' ? t.network.any : typeof c.value === 'object' ? c.value.hosts.join(', ') : t.network.none })
+                        : fmt(c.kind === 'read' ? t.review.claimRead : t.review.claimWrite, { value: c.value }),
+                    )}
+                  </span>
+                </label>
+              ))}
+            </fieldset>
+          )}
+          {draft.kind === 'mcp_stdio' && <PermissionsEditor value={review.permissions} onChange={(permissions) => setReview((r) => (r ? { ...r, permissions } : r))} />}
+          {review.permissions.write.length > 0 && <p className="net-any">{plain(fmt(t.review.writeWarn, { paths: review.permissions.write.join(', ') }))}</p>}
+          <label className="field">
+            {t.review.sourcePolicy}
+            <select value={policy} onChange={(e) => setPolicy(e.target.value as SourcePolicy)}>
+              {(['online', 'local', 'refuse'] as const).map((p) => (
+                <option key={p} value={p}>
+                  {t.sourcePolicy[p]}
+                </option>
+              ))}
+            </select>
+          </label>
+          <div className="actions actions-start">
+            <Button variant="primary" disabled={busy || !canInstall(discovery, review.rows)} onClick={() => void install()}>
+              {t.install}
+            </Button>
+            <Button variant="secondary" disabled={busy} onClick={() => void examine()}>
+              {t.discover}
+            </Button>
+            <Button variant="plain" onClick={cancel}>
+              {fr.prefs.cancel}
+            </Button>
+          </div>
+          {errorLine}
+        </SettingRow>
+      </SettingsGroup>
     );
   }
 
   const secretField = (name: string) => (
     <label key={name} className="field">
       {name}
-      <input
-        type="password"
-        autoComplete="off"
-        value={secrets[name] ?? ''}
-        onChange={(e) => setSecrets((s) => ({ ...s, [name]: e.target.value }))}
-      />
+      <input type="password" autoComplete="off" value={secrets[name] ?? ''} onChange={(e) => setSecrets((s) => ({ ...s, [name]: e.target.value }))} />
     </label>
   );
   return (
-    <section className="group">
-      <h3>{t.add}</h3>
-      <p className="hint">{t.intro}</p>
-      <div className="segmented" role="group" aria-label={t.choose}>
-        {KINDS.map((k) => (
-          <button key={k} type="button" aria-pressed={form.kind === k} onClick={() => setForm({ ...emptyForm(k), name: form.name, slug: form.slug })}>
-            {t.kind[k]}
-          </button>
-        ))}
-      </div>
-      <label className="field">
-        {t.fields.name}
-        <input type="text" maxLength={60} value={form.name} onChange={(e) => set({ name: e.target.value })} />
-      </label>
-      <label className="field">
-        {t.fields.slug}
-        <input type="text" maxLength={16} value={form.slug} spellCheck={false} onChange={(e) => set({ slug: e.target.value.toLowerCase() })} />
-      </label>
-      {form.kind === 'mcp_stdio' && (
-        <>
-          <label className="field">
-            {t.fields.command}
-            <input type="text" spellCheck={false} value={form.command} onChange={(e) => set({ command: e.target.value })} />
-          </label>
-          <label className="field">
-            {t.fields.args}
-            <textarea rows={3} spellCheck={false} value={form.args} onChange={(e) => set({ args: e.target.value })} />
-          </label>
-          <label className="field">
-            {t.fields.env}
-            <textarea rows={2} spellCheck={false} value={form.env} onChange={(e) => set({ env: e.target.value })} />
-          </label>
-          <fieldset className="plain">
-            <legend>{t.fields.secrets}</legend>
-            {form.secretNames.map(secretField)}
-            <div className="inline-form">
-              <input type="text" aria-label={t.fields.secretName} placeholder={t.fields.secretName} value={newSecret} onChange={(e) => setNewSecret(e.target.value.toUpperCase())} />
-              <button
-                type="button"
-                className="btn"
-                disabled={!validSecretName(newSecret, form.secretNames)}
-                onClick={() => {
-                  set({ secretNames: [...form.secretNames, newSecret] });
-                  setNewSecret('');
-                }}
-              >
-                {t.fields.addSecret}
-              </button>
-            </div>
-          </fieldset>
-          <PermissionsEditor
-            value={{ network: form.network === 'hosts' ? { hosts: form.hosts.split('\n').filter(Boolean) } : form.network, read: form.read.split('\n').filter(Boolean), write: form.write.split('\n').filter(Boolean) }}
-            onChange={(p) =>
-              set({
-                network: p.network === 'none' || p.network === 'any' ? p.network : 'hosts',
-                hosts: typeof p.network === 'object' ? p.network.hosts.join('\n') : '',
-                read: p.read.join('\n'),
-                write: p.write.join('\n'),
-              })
-            }
+    <SettingsGroup id="modules.install" title={t.add} footer={t.intro}>
+      <SettingRow
+        id="modules.install_kind"
+        label={t.choose}
+        control={
+          <Segmented
+            label={t.choose}
+            options={KINDS.map((k) => ({ value: k, label: t.kind[k] }))}
+            value={form.kind}
+            onChange={(k) => setForm({ ...emptyForm(k), name: form.name, slug: form.slug })}
           />
-        </>
-      )}
-      {form.kind === 'mcp_http' && (
-        <>
+        }
+      >
+        <div className="inline-form">
+          <label className="field grow">
+            {t.fields.name}
+            <input type="text" maxLength={60} value={form.name} onChange={(e) => set({ name: e.target.value })} />
+          </label>
+          <label className="field grow">
+            {t.fields.slug}
+            <input type="text" maxLength={16} value={form.slug} spellCheck={false} onChange={(e) => set({ slug: e.target.value.toLowerCase() })} />
+          </label>
+        </div>
+        {form.kind === 'mcp_stdio' && (
+          <>
+            <label className="field">
+              {t.fields.command}
+              <input type="text" spellCheck={false} value={form.command} onChange={(e) => set({ command: e.target.value })} />
+            </label>
+            <label className="field">
+              {t.fields.args}
+              <textarea rows={3} spellCheck={false} value={form.args} onChange={(e) => set({ args: e.target.value })} />
+            </label>
+            <label className="field">
+              {t.fields.env}
+              <textarea rows={2} spellCheck={false} value={form.env} onChange={(e) => set({ env: e.target.value })} />
+            </label>
+            <fieldset className="plain">
+              <legend>{t.fields.secrets}</legend>
+              {form.secretNames.map(secretField)}
+              <div className="inline-form">
+                <input type="text" aria-label={t.fields.secretName} placeholder={t.fields.secretName} value={newSecret} onChange={(e) => setNewSecret(e.target.value.toUpperCase())} />
+                <Button
+                  variant="secondary"
+                  disabled={!validSecretName(newSecret, form.secretNames)}
+                  onClick={() => {
+                    set({ secretNames: [...form.secretNames, newSecret] });
+                    setNewSecret('');
+                  }}
+                >
+                  {t.fields.addSecret}
+                </Button>
+              </div>
+            </fieldset>
+            <PermissionsEditor
+              value={{ network: form.network === 'hosts' ? { hosts: form.hosts.split('\n').filter(Boolean) } : form.network, read: form.read.split('\n').filter(Boolean), write: form.write.split('\n').filter(Boolean) }}
+              onChange={(p) =>
+                set({
+                  network: p.network === 'none' || p.network === 'any' ? p.network : 'hosts',
+                  hosts: typeof p.network === 'object' ? p.network.hosts.join('\n') : '',
+                  read: p.read.join('\n'),
+                  write: p.write.join('\n'),
+                })
+              }
+            />
+          </>
+        )}
+        {form.kind === 'mcp_http' && (
+          <>
+            <label className="field">
+              {t.fields.url}
+              <input type="url" spellCheck={false} value={form.url} onChange={(e) => set({ url: e.target.value })} />
+            </label>
+            <label className="check">
+              <input type="checkbox" checked={form.local} onChange={(e) => set({ local: e.target.checked })} />
+              <span>{t.fields.local}</span>
+            </label>
+            <label className="field">
+              {t.auth.label}
+              <select value={form.authKind} onChange={(e) => set({ authKind: e.target.value as DraftForm['authKind'] })}>
+                {(['none', 'header', 'oauth'] as const).map((k) => (
+                  <option key={k} value={k}>
+                    {t.auth[k]}
+                  </option>
+                ))}
+              </select>
+            </label>
+            {form.authKind === 'header' && (
+              <>
+                <label className="field">
+                  {t.auth.headerName}
+                  <select value={form.header} onChange={(e) => set({ header: e.target.value as DraftForm['header'] })}>
+                    {HEADERS.map((h) => (
+                      <option key={h} value={h}>
+                        {h}
+                      </option>
+                    ))}
+                  </select>
+                </label>
+                <label className="check">
+                  <input type="checkbox" checked={form.bearer} onChange={(e) => set({ bearer: e.target.checked })} />
+                  <span>{t.auth.bearer}</span>
+                </label>
+                {secretField(form.headerSecret)}
+              </>
+            )}
+            {form.authKind === 'oauth' && (
+              <>
+                <label className="field">
+                  {t.fields.scopes}
+                  <input type="text" spellCheck={false} value={form.scopes} onChange={(e) => set({ scopes: e.target.value })} />
+                </label>
+                <label className="field">
+                  {t.fields.clientId}
+                  <input type="text" spellCheck={false} value={form.clientId} onChange={(e) => set({ clientId: e.target.value })} />
+                </label>
+                <p className="ui-hint">{form.scopes.trim() ? plain(fmt(t.oauth.scopesBefore, { scopes: form.scopes.trim().split(/\s+/).join(', ') })) : t.oauth.noScopes}</p>
+              </>
+            )}
+          </>
+        )}
+        {form.kind === 'ts' && (
           <label className="field">
-            {t.fields.url}
-            <input type="url" spellCheck={false} value={form.url} onChange={(e) => set({ url: e.target.value })} />
+            {t.fields.folder}
+            <input type="text" spellCheck={false} value={form.folder} onChange={(e) => set({ folder: e.target.value })} />
           </label>
-          <label className="check">
-            <input type="checkbox" checked={form.local} onChange={(e) => set({ local: e.target.checked })} />
-            <span>{t.fields.local}</span>
-          </label>
-          <label className="field">
-            {t.auth.label}
-            <select value={form.authKind} onChange={(e) => set({ authKind: e.target.value as DraftForm['authKind'] })}>
-              {(['none', 'header', 'oauth'] as const).map((k) => (
-                <option key={k} value={k}>
-                  {t.auth[k]}
-                </option>
-              ))}
-            </select>
-          </label>
-          {form.authKind === 'header' && (
-            <>
-              <label className="field">
-                {t.auth.headerName}
-                <select value={form.header} onChange={(e) => set({ header: e.target.value as DraftForm['header'] })}>
-                  <option value="Authorization">Authorization</option>
-                  <option value="X-Api-Key">X-Api-Key</option>
-                </select>
-              </label>
-              <label className="check">
-                <input type="checkbox" checked={form.bearer} onChange={(e) => set({ bearer: e.target.checked })} />
-                <span>{t.auth.bearer}</span>
-              </label>
-              {secretField(form.headerSecret)}
-            </>
-          )}
-          {form.authKind === 'oauth' && (
-            <>
-              <label className="field">
-                {t.fields.scopes}
-                <input type="text" spellCheck={false} value={form.scopes} onChange={(e) => set({ scopes: e.target.value })} />
-              </label>
-              <label className="field">
-                {t.fields.clientId}
-                <input type="text" spellCheck={false} value={form.clientId} onChange={(e) => set({ clientId: e.target.value })} />
-              </label>
-              <p className="hint">
-                {form.scopes.trim() ? fmt(t.oauth.scopesBefore, { scopes: form.scopes.trim().split(/\s+/).join(', ') }) : t.oauth.noScopes}
-              </p>
-            </>
-          )}
-        </>
-      )}
-      {form.kind === 'ts' && (
-        <label className="field">
-          {t.fields.folder}
-          <input type="text" spellCheck={false} value={form.folder} onChange={(e) => set({ folder: e.target.value })} />
-        </label>
-      )}
-      {problems.map((p) => (
-        <p key={p} className="note note-error">
-          {p}
-        </p>
-      ))}
-      <div className="actions actions-start">
-        <button type="button" className="btn btn-primary" disabled={busy} onClick={() => void examine()}>
-          {t.discover}
-        </button>
-        <button type="button" className="btn" onClick={cancel}>
-          {fr.prefs.cancel}
-        </button>
-      </div>
-      {error && <p className="note note-error">{error}</p>}
-    </section>
+        )}
+        {problems.map((p) => (
+          <p key={p} className="ui-error">
+            {p}
+          </p>
+        ))}
+        <div className="actions actions-start">
+          <Button variant="primary" disabled={busy} onClick={() => void examine()}>
+            {t.discover}
+          </Button>
+          <Button variant="plain" onClick={cancel}>
+            {fr.prefs.cancel}
+          </Button>
+        </div>
+        {errorLine}
+      </SettingRow>
+    </SettingsGroup>
   );
 }

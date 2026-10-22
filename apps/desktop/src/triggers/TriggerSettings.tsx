@@ -1,10 +1,15 @@
-import { useEffect, useReducer, useState } from 'react';
+import { useEffect, useReducer, useRef, useState, type ReactNode } from 'react';
 import { invoke as tauriInvoke } from '@tauri-apps/api/core';
 import { getCurrentWebviewWindow } from '@tauri-apps/api/webviewWindow';
 import type { Automation, BuiltinAction, HotkeyBinding, TapBinding, TapPattern, TriggerAction } from '@ifa/protocol';
 import fr from '../i18n/fr.json';
 import { automationRow } from '../daily/dailyStore';
-import { HotkeyList } from './HotkeyList';
+import { displayText } from '../graph/text';
+import { Button } from '../ui/Button';
+import { ConfirmDialog } from '../ui/ConfirmDialog';
+import { RowSwitch, SettingRow, SettingsGroup } from '../ui/Group';
+import { PlainText } from '../ui/PlainText';
+import { HotkeyRows } from './HotkeyList';
 import { TapCalibration } from './TapCalibration';
 import {
   BUILTIN_ACTIONS,
@@ -27,10 +32,14 @@ import {
   validateBinding,
   type HotkeyStatus,
   type Invoke,
+  type TriggersEvent,
+  type TriggersState,
 } from './triggersStore';
 
 const invoke = tauriInvoke as Invoke;
 const T = fr.triggers;
+/** Longest rule label shown (the owner's own words for Ifa are at most 500 characters). */
+export const RULE_LABEL_MAX = 120;
 
 /** A built-in action, or the owner's own words for Ifa. */
 export function ActionPicker({ value, onChange }: { value: TriggerAction; onChange: (a: TriggerAction) => void }) {
@@ -66,10 +75,15 @@ export function ActionPicker({ value, onChange }: { value: TriggerAction; onChan
   );
 }
 
-/** Onglet « Déclencheurs » : tapotements, raccourcis, événements. */
-export function TriggerSettings() {
+/**
+ * « Déclencheurs »: the shortcuts group (the section's fixed rows, then the owner's hotkeys), taps and events.
+ * `shortcuts` renders at once; the rest once the stored rules are read.
+ */
+export function TriggerSettings({ shortcuts }: { shortcuts: ReactNode }) {
   const [s, dispatch] = useReducer(reduceTriggers, initialTriggers);
   const [failed, setFailed] = useState(false);
+  const testing = useRef(false);
+  testing.current = s.testing;
 
   useEffect(() => {
     void loadTriggers(invoke).then((evs) => evs.forEach(dispatch));
@@ -82,8 +96,8 @@ export function TriggerSettings() {
     return () => {
       void offHeard.then((f) => f());
       void offSide.then((f) => f());
-      // Leaving the tab ends a test in progress.
-      void invoke('taps_calibrate', { on: false }).catch(() => undefined);
+      // Leaving the section ends a test in progress.
+      if (testing.current) void invoke('taps_calibrate', { on: false }).catch(() => undefined);
     };
   }, []);
 
@@ -106,25 +120,37 @@ export function TriggerSettings() {
       setTimeout(() => void invoke<HotkeyStatus[]>('hotkeys_status').then((statuses) => dispatch({ kind: 'statuses', statuses })).catch(() => undefined), 500);
     });
 
-  if (!s.loaded) return <p className="muted">{fr.prefs.loading}</p>;
   return (
     <>
-      <TapsSection s={s} dispatch={dispatch} save={save} saveTaps={saveTaps} />
-      <HotkeyList bindings={s.hotkeys} statuses={s.statuses} save={saveHotkeys} />
-      <EventsSection events={s.events} folder={s.folder} dispatch={dispatch} />
-      {failed && <p className="note note-error">{T.saveFailed}</p>}
+      <SettingsGroup title={fr.settings.triggers.shortcuts} footer={fr.settings.triggers.shortcutsHint}>
+        {shortcuts}
+        {s.loaded && <HotkeyRows bindings={s.hotkeys} statuses={s.statuses} save={saveHotkeys} />}
+      </SettingsGroup>
+      {s.loaded ? (
+        <>
+          <TapsGroup s={s} dispatch={dispatch} save={save} saveTaps={saveTaps} />
+          <EventsGroup events={s.events} folder={s.folder} dispatch={dispatch} />
+        </>
+      ) : (
+        <p className="settings-status">{fr.prefs.loading}</p>
+      )}
+      {failed && (
+        <p className="ui-error" role="alert">
+          {T.saveFailed}
+        </p>
+      )}
     </>
   );
 }
 
-function TapsSection({
+function TapsGroup({
   s,
   dispatch,
   save,
   saveTaps,
 }: {
-  s: typeof initialTriggers;
-  dispatch: Parameters<typeof TapCalibration>[0]['dispatch'];
+  s: TriggersState;
+  dispatch: (ev: TriggersEvent) => void;
   save: (key: string, value: unknown) => Promise<boolean>;
   saveTaps: (b: TapBinding[]) => void;
 }) {
@@ -141,108 +167,100 @@ function TapsSection({
     setProblem(null);
     saveTaps([...s.taps, b]);
   };
+  const saveSensitivity = (e: { currentTarget: HTMLInputElement }) => void save(KEYS.sensitivity, Number(e.currentTarget.value));
   return (
-    <section className="group">
-      <h3>{t.title}</h3>
-      <label className="check">
-        <input
-          type="checkbox"
-          checked={s.enabled}
-          onChange={(e) => {
-            const on = e.target.checked;
-            void save(KEYS.tapsEnabled, on).then((ok) => ok && dispatch({ kind: 'enabled', on }));
-          }}
-        />
-        <span>{t.enable}</span>
-      </label>
-      <p className="hint">{t.needsMic}</p>
-      <label className="field">
-        {t.sensitivity}
-        <span className="inline-form">
-          <span className="hint">{t.low}</span>
-          <input
-            type="range"
-            min={0}
-            max={1}
-            step={0.05}
-            value={s.sensitivity}
-            aria-label={t.sensitivity}
-            onChange={(e) => dispatch({ kind: 'sensitivity', value: Number(e.target.value) })}
-            onPointerUp={(e) => void save(KEYS.sensitivity, Number((e.target as HTMLInputElement).value))}
-            onKeyUp={(e) => void save(KEYS.sensitivity, Number((e.target as HTMLInputElement).value))}
-          />
-          <span className="hint">{t.high}</span>
-        </span>
-      </label>
-      {!s.sideAvailable && <p className="hint">{t.noSide}</p>}
-      <ul className="list" aria-label={t.bindings}>
-        {rows.map(({ b, label, inactive }) => (
-          <li key={b.id} className="list-row">
-            <span className="list-main">
-              <span>
-                {label} → {actionLabel(b.action)}
-              </span>
-              {inactive && <span className="tag tag-warn">{t.inactive}</span>}
+    <SettingsGroup id="triggers.taps" title={t.title} footer={s.sideAvailable ? undefined : t.noSide}>
+      <SettingRow
+        id="triggers.taps_enabled"
+        label={t.enable}
+        hint={t.needsMic}
+        control={<RowSwitch rowId="triggers.taps_enabled" checked={s.enabled} onChange={(on) => void save(KEYS.tapsEnabled, on).then((ok) => ok && dispatch({ kind: 'enabled', on }))} />}
+      />
+      <SettingRow
+        id="triggers.taps_sensitivity"
+        label={t.sensitivity}
+        control={
+          <span className="row-controls">
+            <span className="ui-hint" aria-hidden="true">
+              {t.low}
             </span>
-            <button type="button" className="btn btn-danger" onClick={() => saveTaps(s.taps.filter((x) => x.id !== b.id))}>
+            <input
+              type="range"
+              min={0}
+              max={1}
+              step={0.05}
+              value={s.sensitivity}
+              aria-labelledby="triggers.taps_sensitivity-label"
+              onChange={(e) => dispatch({ kind: 'sensitivity', value: Number(e.target.value) })}
+              onPointerUp={saveSensitivity}
+              onKeyUp={saveSensitivity}
+            />
+            <span className="ui-hint" aria-hidden="true">
+              {t.high}
+            </span>
+          </span>
+        }
+      />
+      {rows.map(({ b, label, inactive }, i) => (
+        <SettingRow
+          key={b.id}
+          // By position: two rules never share an anchor (search never targets these rows).
+          id={`triggers.tap_${i}`}
+          label={displayText(`${label} → ${actionLabel(b.action)}`, RULE_LABEL_MAX)}
+          hint={inactive ? t.inactive : undefined}
+          control={
+            <Button variant="destructive" onClick={() => saveTaps(s.taps.filter((x) => x.id !== b.id))}>
               {fr.prefs.remove}
-            </button>
-          </li>
-        ))}
-      </ul>
-      {rows.some((r) => r.inactive) && (
-        <button type="button" className="btn" onClick={() => saveTaps(defaultTapBindings(false))}>
-          {t.useSideless}
-        </button>
-      )}
-      <div className="inline-form">
-        <label className="field">
-          {t.count}
-          <select value={count} onChange={(e) => setCount(Number(e.target.value) as 2 | 3 | 4)}>
-            {[2, 3, 4].map((n) => (
-              <option key={n} value={n}>
-                {n}
-              </option>
-            ))}
-          </select>
-        </label>
-        {s.sideAvailable && (
-          <label className="field">
-            {t.sideLabel}
-            <select value={side} onChange={(e) => setSide(e.target.value as TapPattern['side'])}>
-              {sideChoices(s.sideAvailable).map((c) => (
-                <option key={c} value={c}>
-                  {t.side[c]}
+            </Button>
+          }
+        />
+      ))}
+      <SettingRow
+        id="triggers.taps_add"
+        label={t.add}
+        hint={problem ?? undefined}
+        control={
+          <span className="row-controls">
+            <select aria-label={t.count} value={count} onChange={(e) => setCount(Number(e.target.value) as 2 | 3 | 4)}>
+              {[2, 3, 4].map((n) => (
+                <option key={n} value={n}>
+                  {n}
                 </option>
               ))}
             </select>
-          </label>
-        )}
-      </div>
-      <ActionPicker value={action} onChange={setAction} />
-      <div className="actions actions-start">
-        <button type="button" className="btn" onClick={add}>
-          {t.add}
-        </button>
-        <button type="button" className="btn" onClick={() => saveTaps(defaultTapBindings(s.sideAvailable))}>
-          {t.reset}
-        </button>
-        {problem && <span className="note-error">{problem}</span>}
-      </div>
+            {s.sideAvailable && (
+              <select aria-label={t.sideLabel} value={side} onChange={(e) => setSide(e.target.value as TapPattern['side'])}>
+                {sideChoices(s.sideAvailable).map((c) => (
+                  <option key={c} value={c}>
+                    {t.side[c]}
+                  </option>
+                ))}
+              </select>
+            )}
+          </span>
+        }
+      >
+        <ActionPicker value={action} onChange={setAction} />
+        <div className="actions actions-start">
+          <Button variant="secondary" onClick={add}>
+            {fr.prefs.add}
+          </Button>
+          <Button variant="plain" onClick={() => saveTaps(defaultTapBindings(s.sideAvailable))}>
+            {t.reset}
+          </Button>
+          {rows.some((r) => r.inactive) && (
+            <Button variant="plain" onClick={() => saveTaps(defaultTapBindings(false))}>
+              {t.useSideless}
+            </Button>
+          )}
+        </div>
+      </SettingRow>
       <TapCalibration s={s} dispatch={dispatch} />
-    </section>
+    </SettingsGroup>
   );
 }
 
-function EventsSection({
-  events,
-  folder,
-  dispatch,
-}: {
-  events: Automation[];
-  folder: typeof initialTriggers.folder;
-  dispatch: Parameters<typeof TapCalibration>[0]['dispatch'];
-}) {
+function EventsGroup({ events, folder, dispatch }: { events: Automation[]; folder: TriggersState['folder']; dispatch: (ev: TriggersEvent) => void }) {
   const E = T.events;
   const [calendar, setCalendar] = useState<ReturnType<typeof calendarCondition> | null>(null);
   const [pattern, setPattern] = useState('');
@@ -251,14 +269,18 @@ function EventsSection({
   const [title, setTitle] = useState('');
   const [calWords, setCalWords] = useState('');
   const [sent, setSent] = useState<'ok' | 'failed' | null>(null);
+  const [deleting, setDeleting] = useState<Automation | null>(null);
   useEffect(() => {
     void Promise.all([
       invoke<unknown>('settings_get', { key: 'calendar.sources' }).catch(() => null),
       invoke<unknown>('settings_get', { key: 'privacy.sources' }).catch(() => null),
     ]).then(([sources, privacy]) => setCalendar(calendarCondition(sources, privacy)));
   }, []);
-  const reload = () => void invoke<{ items: Automation[] }>('automations_list').then((r) => dispatch({ kind: 'automations', items: r.items })).catch(() => undefined);
-  const act = (id: string, action: 'pause' | 'resume' | 'delete') => void invoke('automation_act', { id, action }).then(reload).catch(() => undefined);
+  const reload = () => invoke<{ items: Automation[] }>('automations_list').then((r) => dispatch({ kind: 'automations', items: r.items }));
+  const act = (id: string, action: 'pause' | 'resume' | 'delete') =>
+    invoke('automation_act', { id, action })
+      .then(reload)
+      .catch(() => undefined);
   const ask = (text: string | null) => {
     if (!text) return setSent('failed');
     void invoke('agent_ask', { text })
@@ -268,89 +290,104 @@ function EventsSection({
   const picked = folder?.ok && folder.path ? folder.path : null;
   const msg = folder ? folderMessage(folder) : null;
   return (
-    <section className="group">
-      <h3>{E.title}</h3>
-      <p className="hint">{E.hint}</p>
-      <ul className="list">
-        {events.length === 0 && <li className="list-row muted">{E.empty}</li>}
-        {events.map((a) => (
-          <li key={a.id} className="list-row">
-            <span className="list-main">
-              <span>{a.title}</span>
-              <span className="hint">
-                {automationRow(a).when}
-                {a.state === 'paused' && ` — ${E.paused}`}
-              </span>
-            </span>
-            <span className="inline-form">
-              <button type="button" className="btn" onClick={() => act(a.id, a.state === 'active' ? 'pause' : 'resume')}>
+    <SettingsGroup id="triggers.events" title={E.title} footer={E.hint}>
+      {events.length === 0 && <SettingRow id="triggers.events_empty" label={E.empty} control={null} />}
+      {events.map((a, i) => (
+        <SettingRow
+          key={a.id}
+          id={`triggers.event_${i}`}
+          label={displayText(a.title, RULE_LABEL_MAX)}
+          hint={a.state === 'paused' ? `${automationRow(a).when} — ${E.paused}` : automationRow(a).when}
+          control={
+            <span className="row-controls">
+              <Button variant="secondary" size="small" onClick={() => void act(a.id, a.state === 'active' ? 'pause' : 'resume')}>
                 {a.state === 'active' ? E.pause : E.resume}
-              </button>
-              <button type="button" className="btn btn-danger" onClick={() => act(a.id, 'delete')}>
+              </Button>
+              <Button variant="destructive" onClick={() => setDeleting(a)}>
                 {E.delete}
-              </button>
+              </Button>
             </span>
-          </li>
-        ))}
-      </ul>
-
-      <h4>{E.folder.title}</h4>
-      <p className="hint">{E.folder.pickHint}</p>
-      <button type="button" className="btn" onClick={() => void pickFolder(invoke).then(dispatch)}>
-        {E.folder.pick}
-      </button>
-      {msg && msg.text && <p className={msg.error ? 'note note-warn' : 'hint'}>{msg.text}</p>}
-      {picked && (
-        <>
-          <label className="field">
-            {E.folder.pattern}
-            <input type="text" maxLength={64} value={pattern} placeholder={E.folder.patternPlaceholder} onChange={(e) => setPattern(e.target.value)} />
-          </label>
+          }
+        />
+      ))}
+      <SettingRow
+        id="triggers.events_folder"
+        label={E.folder.title}
+        hint={E.folder.pickHint}
+        // The macOS folder prompt only ever follows this click.
+        control={
+          <Button variant="secondary" onClick={() => void pickFolder(invoke).then(dispatch)}>
+            {E.folder.pick}
+          </Button>
+        }
+      >
+        {msg?.text && (
+          <p className={msg.error ? 'ui-error' : 'ui-hint'} aria-live="polite">
+            <PlainText value={msg.text} max={Infinity} />
+          </p>
+        )}
+        {picked && (
+          <>
+            <label className="field">
+              {E.folder.pattern}
+              <input type="text" maxLength={64} value={pattern} placeholder={E.folder.patternPlaceholder} onChange={(e) => setPattern(e.target.value)} />
+            </label>
+            <label className="field">
+              {E.instruction}
+              <input type="text" maxLength={400} value={fileWords} onChange={(e) => setFileWords(e.target.value)} />
+            </label>
+            <div className="actions actions-start">
+              <Button variant="primary" disabled={!fileWords.trim()} onClick={() => ask(eventRequest({ kind: 'file', path: picked, pattern, instruction: fileWords }))}>
+                {E.create}
+              </Button>
+            </div>
+          </>
+        )}
+      </SettingRow>
+      <SettingRow id="triggers.events_calendar" label={E.calendar.title} hint={calendar && !calendar.ok ? E.calendar[calendar.reason] : undefined} control={null}>
+        <fieldset disabled={!calendar?.ok} className="plain">
+          <div className="inline-form">
+            <label className="field">
+              {E.calendar.minutes}
+              <input type="number" className="short" min={CALENDAR_MIN} max={CALENDAR_MAX} value={minutes} onChange={(e) => setMinutes(e.target.value)} />
+            </label>
+            <label className="field grow">
+              {E.calendar.titleFilter}
+              <input type="text" maxLength={80} value={title} onChange={(e) => setTitle(e.target.value)} />
+            </label>
+          </div>
           <label className="field">
             {E.instruction}
-            <input type="text" maxLength={400} value={fileWords} onChange={(e) => setFileWords(e.target.value)} />
+            <input type="text" maxLength={400} value={calWords} onChange={(e) => setCalWords(e.target.value)} />
           </label>
           <div className="actions actions-start">
-            <button
-              type="button"
-              className="btn btn-primary"
-              disabled={!fileWords.trim()}
-              onClick={() => ask(eventRequest({ kind: 'file', path: picked, pattern, instruction: fileWords }))}
+            <Button
+              variant="primary"
+              disabled={!calWords.trim()}
+              onClick={() => ask(eventRequest({ kind: 'calendar', minutes: Number(minutes), title, instruction: calWords }))}
             >
               {E.create}
-            </button>
+            </Button>
           </div>
-        </>
-      )}
-
-      <h4>{E.calendar.title}</h4>
-      {calendar && !calendar.ok && <p className="note note-warn">{E.calendar[calendar.reason]}</p>}
-      <fieldset disabled={!calendar?.ok} className="plain">
-        <label className="field">
-          {E.calendar.minutes}
-          <input type="number" min={CALENDAR_MIN} max={CALENDAR_MAX} value={minutes} onChange={(e) => setMinutes(e.target.value)} />
-        </label>
-        <label className="field">
-          {E.calendar.titleFilter}
-          <input type="text" maxLength={80} value={title} onChange={(e) => setTitle(e.target.value)} />
-        </label>
-        <label className="field">
-          {E.instruction}
-          <input type="text" maxLength={400} value={calWords} onChange={(e) => setCalWords(e.target.value)} />
-        </label>
-        <div className="actions actions-start">
-          <button
-            type="button"
-            className="btn btn-primary"
-            disabled={!calWords.trim()}
-            onClick={() => ask(eventRequest({ kind: 'calendar', minutes: Number(minutes), title, instruction: calWords }))}
-          >
-            {E.create}
-          </button>
+        </fieldset>
+      </SettingRow>
+      {sent && (
+        <div>
+          <p className={sent === 'ok' ? 'ui-hint' : 'ui-error'} aria-live="polite">
+            {sent === 'ok' ? E.created : E.failed}
+          </p>
         </div>
-      </fieldset>
-      {sent === 'ok' && <p className="note">{E.created}</p>}
-      {sent === 'failed' && <p className="note note-error">{E.failed}</p>}
-    </section>
+      )}
+      {deleting && (
+        <ConfirmDialog
+          destructive
+          title={fr.daily.panel.automations.confirmDelete}
+          body={displayText(deleting.title, RULE_LABEL_MAX)}
+          confirmLabel={E.delete}
+          onCancel={() => setDeleting(null)}
+          onConfirm={() => act(deleting.id, 'delete').finally(() => setDeleting(null))}
+        />
+      )}
+    </SettingsGroup>
   );
 }

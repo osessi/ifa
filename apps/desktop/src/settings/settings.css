@@ -402,3 +402,73 @@
   justify-content: center;
   margin: var(--space-4) 0 var(--space-6);
 }
+
+/* Triggers and modules (« Bô ») -------------------------------------------------------------- */
+
+.settings-pane fieldset.plain {
+  min-width: 0;
+  margin: var(--space-2) 0 0;
+  padding: 0;
+  border: 0;
+}
+
+.settings-pane fieldset.plain legend {
+  padding: 0;
+  color: var(--text-2);
+  font: var(--text-footnote);
+}
+
+/* « tout Internet », write access outside the module: said in red. */
+.net-any {
+  color: var(--danger);
+}
+
+.module-permissions {
+  margin: var(--space-1) 0;
+  font: var(--text-footnote);
+}
+
+.module-permissions > div {
+  display: flex;
+  gap: var(--space-2);
+}
+
+.module-permissions dt {
+  flex: none;
+  color: var(--text-2);
+}
+
+.module-permissions dd {
+  min-width: 0;
+  margin: 0;
+  overflow-wrap: anywhere;
+}
+
+.module-tools {
+  margin: var(--space-2) 0;
+}
+
+.module-tool {
+  padding: var(--space-2) 0;
+  border-bottom: var(--hairline) solid var(--line);
+}
+
+.module-pins,
+.module-oauth {
+  margin: var(--space-2) 0;
+}
+
+.module-log {
+  max-height: 160px;
+  overflow: auto;
+  margin: var(--space-2) 0 0;
+  padding: var(--space-2);
+  border-radius: var(--radius-s);
+  background: var(--fill);
+  font: var(--text-caption);
+  font-family: var(--font-mono);
+  white-space: pre-wrap;
+  overflow-wrap: anywhere;
+  user-select: text;
+  -webkit-user-select: text;
+}
