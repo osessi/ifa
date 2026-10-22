@@ -2,6 +2,7 @@
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
 import { act, cleanup, configure, fireEvent, render, screen, waitFor } from '@testing-library/react';
 import fr from '../i18n/fr.json';
+import { fmt, formatBytes } from '../i18n/format';
 
 const t = fr.setup;
 
@@ -13,6 +14,7 @@ const calls: { cmd: string; args?: Record<string, unknown> }[] = [];
 const listeners = new Map<string, (e: { payload: unknown }) => void>();
 let answers: Record<string, unknown> = {};
 const settings: Record<string, unknown> = {};
+const windowSubs = new Map<string, Set<(e: { payload: unknown }) => void>>();
 
 const catalog = {
   entries: [],
@@ -63,7 +65,9 @@ vi.mock('@tauri-apps/api/core', () => ({
     calls.push({ cmd, args });
     if (cmd === 'settings_get') return settings[args!.key as string] ?? null;
     if (cmd === 'setup_set') settings[args!.key as string] = args!.value;
-    return answers[cmd] ?? null;
+    // A function answer computes (or throws) per call.
+    const a = answers[cmd];
+    return typeof a === 'function' ? (a as () => unknown)() : (a ?? null);
   }),
 }));
 vi.mock('@tauri-apps/api/event', () => ({
@@ -74,9 +78,12 @@ vi.mock('@tauri-apps/api/event', () => ({
 }));
 vi.mock('@tauri-apps/api/webviewWindow', () => ({
   getCurrentWebviewWindow: () => ({
+    // A window can hold several listeners per event (the wake test does): fan out to all.
     listen: vi.fn(async (name: string, cb: (e: { payload: unknown }) => void) => {
-      listeners.set(`window:${name}`, cb);
-      return () => listeners.get(`window:${name}`) === cb && listeners.delete(`window:${name}`);
+      const subs = windowSubs.get(name) ?? new Set();
+      windowSubs.set(name, subs.add(cb));
+      listeners.set(`window:${name}`, (e) => subs.forEach((f) => f(e)));
+      return () => subs.delete(cb);
     }),
   }),
 }));
@@ -85,6 +92,7 @@ vi.mock('../orb/Orb', () => ({ Orb: ({ label }: { label: string }) => <div role=
 
 const { SetupView } = await import('./SetupView');
 
+const errorText = fr.prefs.library.errors;
 const PROMPTS = ['screen_request_permission', 'voice_enroll_start'];
 const cmds = () => calls.map((c) => c.cmd);
 const setCalls = (key: string) => calls.filter((c) => c.cmd === 'setup_set' && c.args?.key === key);
@@ -98,6 +106,7 @@ async function openAt(step: string) {
 beforeEach(() => {
   calls.length = 0;
   listeners.clear();
+  windowSubs.clear();
   answers = defaults();
   for (const k of Object.keys(settings)) delete settings[k];
 });
@@ -200,6 +209,39 @@ describe('setup assistant — welcome, privacy, models', () => {
     }
   });
 
+  it('download_error_shown_with_retry', async () => {
+    settings['models.preset'] = 'local';
+    await openAt('models');
+    await screen.findByText(/Qwen small/);
+    await act(async () =>
+      listeners.get('models-local-progress')?.({
+        payload: { id: 'qwen-small', state: 'error', receivedBytes: 0, totalBytes: 1, error: 'hash_mismatch' },
+      }),
+    );
+    screen.getByText(fmt(t.models.failed, { reason: errorText.hash_mismatch }));
+    // The retry is refused for lack of space: the new reason replaces the old one.
+    answers.models_local_download = () => {
+      throw 'download: disk_full';
+    };
+    fireEvent.click(screen.getByRole('button', { name: t.models.retry }));
+    await screen.findByText(fmt(t.models.failed, { reason: errorText.disk_full }));
+    expect(calls.filter((c) => c.cmd === 'models_local_download')).toHaveLength(1);
+    screen.getByRole('button', { name: t.models.retry });
+  });
+
+  it('disk_warning_when_downloads_exceed_free_space', async () => {
+    settings['models.preset'] = 'local';
+    answers.models_local_library = { tier: 'cpu', detectedTier: 'cpu', freeBytes: 2e9, models: [libEntry({})] };
+    await openAt('models');
+    await screen.findByText(/Qwen small/);
+    // 2 GB model + 1.1 GB voice pack + the pack's 1 GiB margin, against 2 GB free.
+    const short = 2e9 + 1.1e9 + 1024 ** 3 - 2e9;
+    screen.getByText(fmt(t.models.notEnoughSpace, { size: formatBytes(short) }));
+    // Unticking the voice pack makes it fit.
+    fireEvent.click(screen.getByRole('checkbox', { name: new RegExp(t.models.voicePack) }));
+    await waitFor(() => expect(screen.queryByText(/Pas assez/)).toBeNull());
+  });
+
   it('model_labels_plain_text', async () => {
     answers.models_local_library = {
       tier: 'cpu',
@@ -236,6 +278,24 @@ describe('setup assistant — voice', () => {
     expect(cmds()).not.toContain('voice_pack_download');
     fireEvent.click(screen.getByRole('button', { name: /Télécharger la voix/ }));
     await waitFor(() => expect(cmds()).toContain('voice_pack_download'));
+  });
+  it('voice_step_without_pack_status_offers_download', async () => {
+    settings['models.preset'] = 'local';
+    answers.voice_pack_status = () => {
+      throw new Error('brain restarting');
+    };
+    await openAt('voice');
+    screen.getByText(new RegExp(t.voice.statusFailed.replace('.', '\\.')));
+    expect(screen.queryByRole('button', { name: /Télécharger la voix/ })).toBeNull();
+    // « Réessayer » reads the status again; the download is then offered.
+    answers.voice_pack_status = defaults().voice_pack_status;
+    answers.voice_pack_download = { error: 'disk_full' };
+    fireEvent.click(screen.getByRole('button', { name: fr.setup.retry }));
+    fireEvent.click(await screen.findByRole('button', { name: /Télécharger la voix/ }));
+    // A refused download says why and offers « Réessayer ».
+    await screen.findByText(fmt(fr.voice.settings.pack.failed, { reason: errorText.disk_full }));
+    screen.getByRole('button', { name: fr.voice.settings.pack.retry });
+    expect(cmds().filter((c) => c === 'voice_pack_download')).toHaveLength(1);
   });
 });
 
@@ -321,6 +381,36 @@ describe('setup assistant — permissions, wake test, done', () => {
     screen.getByRole('button', { name: t.later });
   });
 
+  it('never_asked_microphone_goes_to_enrollment', async () => {
+    settings['models.preset'] = 'local';
+    answers.voice_pack_status = { files: [], missingBytes: 0, freeBytes: 1e10, downloading: false };
+    await openAt('permissions');
+    screen.getByText(t.permissions.names.microphone);
+    screen.getByText(t.permissions.micFirst);
+    fireEvent.click(screen.getByRole('button', { name: fr.prefs.screen.permissions.allow }));
+    // « Autoriser » leads to the enrollment, whose « Commencer » asks for the microphone.
+    await screen.findByRole('heading', { name: t.voice.title });
+    expect(cmds().filter((c) => PROMPTS.includes(c))).toEqual([]);
+    expect(cmds()).not.toContain('voice_open_mic_settings');
+  });
+
+  it('wake_shows_engine_reason', async () => {
+    enrolled();
+    answers.voice_status = { enrolled: true, mic: 'authorized', state: 'disabled', reason: 'micUnavailable', enrolling: false };
+    await openAt('wake');
+    await screen.findByText(fmt(t.wake.disabled, { reason: fr.voice.disabled.micUnavailable }));
+    expect(screen.queryByText(t.wake.listening)).toBeNull();
+    fireEvent.click(screen.getByRole('button', { name: fr.voice.settings.openMicSettings }));
+    await waitFor(() => expect(cmds()).toContain('voice_open_mic_settings'));
+    // The engine starts listening: the screen follows the state event.
+    await act(async () => listeners.get('window:voice-event')?.({ payload: { kind: 'state', state: 'idle' } }));
+    screen.getByText(t.wake.listening);
+    // Another reason offers the way back to the voice step.
+    await act(async () => listeners.get('window:voice-event')?.({ payload: { kind: 'state', state: 'disabled', reason: 'modelsMissing' } }));
+    fireEvent.click(screen.getByRole('button', { name: t.wake.backToVoice }));
+    await screen.findByRole('heading', { name: t.voice.title });
+  });
+
   it('commencer_completes_once', async () => {
     enrolled();
     settings['user.first_name'] = 'Koffi';
@@ -334,6 +424,21 @@ describe('setup assistant — permissions, wake test, done', () => {
     fireEvent.click(screen.getByRole('button', { name: t.done.settings }));
     await waitFor(() => expect(cmds()).toContain('settings_open'));
     expect(cmds().filter((c) => c === 'setup_complete')).toHaveLength(1);
+  });
+});
+
+describe('setup assistant — loading', () => {
+  it('loading_retries_on_focus', async () => {
+    let n = 0;
+    answers.setup_state = () => {
+      if (n++ === 0) throw new Error('brain not ready');
+      return { step: 'welcome', completed: false };
+    };
+    render(<SetupView />);
+    await screen.findByText(t.loading);
+    await act(async () => window.dispatchEvent(new Event('focus')));
+    // Well before the 1 s back-off: the focus brought the screen.
+    await waitFor(() => screen.getByRole('heading', { name: t.welcome.title }), { timeout: 500 });
   });
 });
 
