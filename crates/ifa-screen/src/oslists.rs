@@ -29,10 +29,14 @@ pub fn always_denied_apps(os: TargetOs) -> &'static [&'static str] {
             "enpass.exe",
             "nordpass.exe",
             "proton pass.exe",
-            // Credential prompts, UAC consent and the sign-in screen.
+            "keeperpasswordmanager.exe",
+            "roboform.exe",
+            "lastpass.exe",
+            // Credential prompts, UAC consent, the sign-in and the lock screens.
             "credentialuibroker.exe",
             "consent.exe",
             "logonui.exe",
+            "lockapp.exe",
         ],
         TargetOs::Linux => &[
             "com.bitwarden.desktop",
@@ -47,6 +51,31 @@ pub fn always_denied_apps(os: TargetOs) -> &'static [&'static str] {
             "org.gnome.seahorse.application",
             "org.kde.kwalletmanager5",
             "org.kde.kwalletmanager",
+            // Authentication dialogs: polkit agents, keyring and GPG/SSH passphrase prompts,
+            // the KWallet daemon. The GNOME Shell polkit dialog belongs to the shell itself.
+            "polkit-gnome-authentication-agent-1",
+            "org.kde.polkit-kde-authentication-agent-1",
+            "polkit-kde-authentication-agent-1",
+            "lxpolkit",
+            "lxqt-policykit-agent",
+            "polkit-mate-authentication-agent-1",
+            "mate-polkit",
+            "xfce-polkit",
+            "gcr-prompter",
+            "org.gnome.keyring.systemprompter",
+            "pinentry-gnome3",
+            "pinentry-gtk-2",
+            "pinentry-gtk",
+            "pinentry-qt",
+            "pinentry-qt5",
+            "pinentry-fltk",
+            "ksshaskpass",
+            "org.kde.ksshaskpass",
+            "ssh-askpass",
+            "kwalletd5",
+            "kwalletd6",
+            "org.kde.kwalletd5",
+            "org.kde.kwalletd6",
         ],
     }
 }
@@ -209,7 +238,53 @@ pub fn file_managers(os: TargetOs) -> &'static [&'static str] {
     match os {
         TargetOs::Macos => &["com.apple.finder"],
         TargetOs::Windows => &["explorer.exe"],
-        TargetOs::Linux => &["org.gnome.nautilus", "org.kde.dolphin", "nemo", "thunar"],
+        TargetOs::Linux => &[
+            "org.gnome.nautilus",
+            "org.kde.dolphin",
+            "nemo",
+            "thunar",
+            "org.xfce.thunar",
+            "caja",
+            "pcmanfm",
+            "pcmanfm-qt",
+        ],
+    }
+}
+
+/// Terminals: there every Ctrl key reaches the running program (Ctrl+C interrupts it).
+pub fn terminals(os: TargetOs) -> &'static [&'static str] {
+    match os {
+        TargetOs::Macos => &["com.apple.terminal", "com.googlecode.iterm2"],
+        TargetOs::Windows => &[
+            "windowsterminal.exe",
+            "microsoft.windowsterminal_8wekyb3d8bbwe",
+            "openconsole.exe",
+            "conhost.exe",
+            "cmd.exe",
+            "powershell.exe",
+            "pwsh.exe",
+            "mintty.exe",
+            "alacritty.exe",
+            "wezterm-gui.exe",
+        ],
+        TargetOs::Linux => &[
+            "org.gnome.terminal",
+            "gnome-terminal-server",
+            "org.gnome.console",
+            "kgx",
+            "org.gnome.ptyxis",
+            "org.kde.konsole",
+            "konsole",
+            "xterm",
+            "alacritty",
+            "kitty",
+            "org.wezfurlong.wezterm",
+            "com.gexperts.tilix",
+            "xfce4-terminal",
+            "org.xfce.terminal",
+            "terminator",
+            "foot",
+        ],
     }
 }
 

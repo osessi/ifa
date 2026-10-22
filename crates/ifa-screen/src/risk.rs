@@ -18,8 +18,8 @@ use serde::{Deserialize, Serialize};
 
 use crate::ax::AxNode;
 use crate::input::{parse_shortcut, KeyName, MouseButton, Shortcut};
-use crate::oslists::{file_managers, harmless_shortcuts};
-use crate::privacy::{contains_word, fold, is_known_browser};
+use crate::oslists::{file_managers, harmless_shortcuts, terminals};
+use crate::privacy::{bundle_matches, contains_word, fold, is_known_browser};
 use crate::types::AppInfo;
 use crate::{Result, ScreenError};
 use ifa_platform::TargetOs;
@@ -744,10 +744,16 @@ fn classify_key(
             shortcut(matched)
         };
     }
+    // Off macOS a Ctrl key in a terminal goes to the running program (Ctrl+C interrupts it).
+    let in_terminal = !mac
+        && mods.ctrl
+        && app
+            .and_then(|a| a.bundle_id.as_deref())
+            .is_some_and(|b| terminals(os).iter().any(|t| bundle_matches(b, t)));
     let harmless = harmless_shortcuts(os)
         .iter()
         .any(|h| parse_shortcut(h).is_ok_and(|h| h.mods == mods && h.key == key));
-    if harmless {
+    if harmless && !in_terminal {
         return (ActionRisk::Navigate, RiskReason::none());
     }
     shortcut(matched)

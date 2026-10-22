@@ -299,3 +299,84 @@ fn ifa_own_ids_cover_every_form() {
         }
     }
 }
+
+#[test]
+fn system_credential_dialogs_always_denied() {
+    let l = always_denied_apps(TargetOs::Linux);
+    for id in [
+        "polkit-gnome-authentication-agent-1",
+        "org.kde.polkit-kde-authentication-agent-1",
+        "polkit-kde-authentication-agent-1",
+        "lxpolkit",
+        "polkit-mate-authentication-agent-1",
+        "gcr-prompter",
+        "org.gnome.keyring.systemprompter",
+        "pinentry-gnome3",
+        "pinentry-qt",
+        "pinentry-gtk-2",
+        "ksshaskpass",
+        "ssh-askpass",
+        "kwalletd5",
+        "kwalletd6",
+    ] {
+        assert!(l.contains(&id), "{id}");
+    }
+    let w = always_denied_apps(TargetOs::Windows);
+    for id in [
+        "lockapp.exe",
+        "keeperpasswordmanager.exe",
+        "roboform.exe",
+        "lastpass.exe",
+    ] {
+        assert!(w.contains(&id), "{id}");
+    }
+    let f = file_managers(TargetOs::Linux);
+    for id in ["caja", "pcmanfm", "pcmanfm-qt", "org.xfce.thunar"] {
+        assert!(f.contains(&id), "{id}");
+    }
+}
+
+#[test]
+fn ctrl_keys_in_a_terminal_are_consequential() {
+    use ifa_screen::oslists::terminals;
+    let app = |id: &str| AppInfo {
+        pid: 3,
+        bundle_id: Some(id.to_string()),
+        name: "Terminal".to_string(),
+    };
+    for (os, term) in [
+        (TargetOs::Windows, "windowsterminal.exe"),
+        (TargetOs::Windows, "pwsh.exe"),
+        (TargetOs::Linux, "org.gnome.terminal"),
+        (TargetOs::Linux, "org.kde.konsole"),
+    ] {
+        assert!(terminals(os).contains(&term), "{term}");
+        let t = app(term);
+        // Ctrl+C interrupts the running command, Ctrl+A/F/L are line-editing keys.
+        for keys in ["ctrl+c", "ctrl+a", "ctrl+f", "ctrl+l"] {
+            assert_eq!(
+                risk(os, keys, None, Some(&t)),
+                ActionRisk::Consequential,
+                "{term} {keys}"
+            );
+        }
+        // Switching apps stays harmless.
+        assert_eq!(
+            risk(os, "alt+tab", None, Some(&t)),
+            ActionRisk::Navigate,
+            "{term}"
+        );
+        // Elsewhere Ctrl+C copies.
+        let editor = app("notepad.exe");
+        assert_eq!(
+            risk(os, "ctrl+c", None, Some(&editor)),
+            ActionRisk::Navigate
+        );
+    }
+    // macOS: ⌘C in Terminal copies, as before.
+    let mac_term = app("com.apple.Terminal");
+    assert_eq!(
+        risk(TargetOs::Macos, "cmd+c", None, Some(&mac_term)),
+        ActionRisk::Navigate
+    );
+}

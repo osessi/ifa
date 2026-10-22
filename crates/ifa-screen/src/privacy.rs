@@ -1297,7 +1297,7 @@ pub(crate) fn contains_word(text: &str, needle: &str, is_word: impl Fn(char) -> 
 
 /// `bundle` vaut `denied`, ou le prolonge par un composant (`denied.…`),
 /// sans casse.
-fn bundle_matches(bundle: &str, denied: &str) -> bool {
+pub(crate) fn bundle_matches(bundle: &str, denied: &str) -> bool {
     let bundle = bundle.trim().to_lowercase();
     let denied = denied.trim().to_lowercase();
     !denied.is_empty()
