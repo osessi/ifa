@@ -102,7 +102,8 @@ export function pathArgs(args: Record<string, unknown>, cwd: string | null = nul
     if (SCHEME.test(t)) return;
     const profile = /^%USERPROFILE%(?=[\\/]|$)/i.exec(t);
     if (profile) return void paths.push('~' + t.slice(profile[0].length).replace(/\\/g, '/'));
-    if (/^%[^%]+%/.test(t) || /^[a-z]:[\\/]/i.test(t) || t.startsWith('\\\\')) return void paths.push(t);
+    // A drive-relative `C:x` is kept too: not absolute, so Legba refuses it.
+    if (/^%[^%]+%/.test(t) || /^[a-z]:/i.test(t) || t.startsWith('\\\\')) return void paths.push(t);
     const homeVar = /^\$(HOME|\{HOME\})(?=[\\/]|$)/.exec(t);
     if (homeVar) return void paths.push('~' + t.slice(homeVar[0].length).replace(/\\/g, '/'));
     if (t.startsWith('$') && (t.includes('/') || t.includes('\\'))) return void paths.push(t);

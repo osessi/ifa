@@ -1,7 +1,7 @@
 import type { ActivitySession } from '@ifa/protocol';
 import type { Db } from '../db/open.js';
 import { loadPolicy } from '../legba/policy.js';
-import { currentOs, type Os } from '../platform.js';
+import { appIdKey, currentOs, type Os } from '../platform.js';
 import { settingsFromDb } from '../tools/registry.js';
 import { cleanText } from './normalize.js';
 import { readMemorySettings } from './settings.js';
@@ -48,9 +48,13 @@ const ACTIVITY_FLOOR: Record<Os, readonly string[]> = {
     'enpass.exe',
     'nordpass.exe',
     'proton pass.exe',
+    'keeperpasswordmanager.exe',
+    'roboform.exe',
+    'lastpass.exe',
     'credentialuibroker.exe',
     'consent.exe',
     'logonui.exe',
+    'lockapp.exe',
     'tor.exe',
     'mullvadbrowser.exe',
   ],
@@ -67,6 +71,29 @@ const ACTIVITY_FLOOR: Record<Os, readonly string[]> = {
     'org.gnome.seahorse.application',
     'org.kde.kwalletmanager5',
     'org.kde.kwalletmanager',
+    'polkit-gnome-authentication-agent-1',
+    'org.kde.polkit-kde-authentication-agent-1',
+    'polkit-kde-authentication-agent-1',
+    'lxpolkit',
+    'lxqt-policykit-agent',
+    'polkit-mate-authentication-agent-1',
+    'mate-polkit',
+    'xfce-polkit',
+    'gcr-prompter',
+    'org.gnome.keyring.systemprompter',
+    'pinentry-gnome3',
+    'pinentry-gtk-2',
+    'pinentry-gtk',
+    'pinentry-qt',
+    'pinentry-qt5',
+    'pinentry-fltk',
+    'ksshaskpass',
+    'org.kde.ksshaskpass',
+    'ssh-askpass',
+    'kwalletd5',
+    'kwalletd6',
+    'org.kde.kwalletd5',
+    'org.kde.kwalletd6',
     'torbrowser',
     'org.torproject.torbrowser-launcher',
     'com.github.micahflee.torbrowser-launcher',
@@ -77,10 +104,13 @@ const ACTIVITY_FLOOR: Record<Os, readonly string[]> = {
 
 export const activityFloorFor = (os: Os): readonly string[] => ACTIVITY_FLOOR[os];
 
-/** `bundleId` is `entry` or one of its helpers and variants (`entry.…`), case-insensitively. */
-const covers = (entry: string, bundleId: string) => {
-  const e = entry.trim().toLowerCase();
-  const b = bundleId.trim().toLowerCase();
+/** `bundleId` is never tracked on `os`, whatever the settings say. */
+export const activityFloorCovers = (os: Os, bundleId: string): boolean => ACTIVITY_FLOOR[os].some((e) => covers(e, bundleId, os));
+
+/** `bundleId` is `entry` or one of its helpers and variants (`entry.…`), compared as `appIdKey`. */
+const covers = (entry: string, bundleId: string, os: Os = currentOs()) => {
+  const e = appIdKey(os, entry);
+  const b = appIdKey(os, bundleId);
   return e !== '' && (b === e || b.startsWith(`${e}.`));
 };
 

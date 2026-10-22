@@ -44,8 +44,11 @@ const DENIED_PATHS: Record<Os, readonly string[]> = {
     '~/.config/chromium',
     '~/.config/BraveSoftware',
     '~/.config/microsoft-edge',
-    // Flatpak apps' data (browsers, password managers installed from Flathub).
+    '~/.local/share/kwalletd',
+    '~/.password-store',
+    // Flatpak and snap apps' data (Ubuntu's Firefox and Chromium are snaps; password managers from Flathub).
     '~/.var/app',
+    '~/snap',
   ],
 };
 
@@ -78,6 +81,7 @@ export function pathKey(os: Os, p: string): string {
 
 export interface VocabFr {
   computer: string;
+  /** Without its article, like « Finder ». */
   fileManager: string;
   strongAuth: string;
   settingsApp: string;
@@ -102,7 +106,7 @@ export const VOCAB_FR: Record<Os, VocabFr> = {
   },
   windows: {
     computer: 'PC',
-    fileManager: "l'Explorateur de fichiers",
+    fileManager: 'Explorateur de fichiers',
     strongAuth: 'Windows Hello',
     settingsApp: 'Paramètres Windows',
     theComputer: 'le PC',
@@ -112,15 +116,28 @@ export const VOCAB_FR: Record<Os, VocabFr> = {
   },
   linux: {
     computer: 'ordinateur',
-    fileManager: 'le gestionnaire de fichiers',
+    fileManager: 'gestionnaire de fichiers',
     strongAuth: 'votre mot de passe',
-    settingsApp: 'Paramètres du système',
+    // GNOME's name; KDE calls it « Configuration du système ».
+    settingsApp: 'Paramètres',
     theComputer: 'l’ordinateur',
     ofTheComputer: 'de l’ordinateur',
     thisComputer: 'cet ordinateur',
     theFileManager: 'le gestionnaire de fichiers',
   },
 };
+
+/**
+ * Comparison form of an app id: trimmed, lower case. Linux also drops a directory and `.desktop`, and reads a snap's
+ * `<app>_<app>` as `<app>` (`firefox_firefox` → `firefox`), so the lists cover snap installs.
+ */
+export function appIdKey(os: Os, id: string): string {
+  let k = id.trim().toLowerCase();
+  if (os !== 'linux') return k;
+  k = k.slice(k.lastIndexOf('/') + 1).replace(/\.desktop$/, '');
+  const snap = /^([^_]+)_\1$/.exec(k);
+  return snap ? snap[1]! : k;
+}
 
 export const primaryModifier = (os: Os): 'cmd' | 'ctrl' => (os === 'macos' ? 'cmd' : 'ctrl');
 

@@ -3,7 +3,7 @@ import { homedir } from 'node:os';
 import path from 'node:path';
 import { z } from 'zod';
 import type { Db } from '../db/open.js';
-import { currentOs, deniedPathsFor, pathKey, type Os } from '../platform.js';
+import { appIdKey, currentOs, deniedPathsFor, pathKey, type Os } from '../platform.js';
 import { getSetting } from '../settings/store.js';
 import type { Risk, ToolSpec } from '../tools/types.js';
 
@@ -75,6 +75,19 @@ const remoteOrDevice = (p: string) => {
 };
 
 /**
+ * A Windows path naming a stream (`x::$DATA`, `.ssh::$INDEX_ALLOCATION\…`, `a.txt:hidden`): `:` is illegal in Windows
+ * names except for streams, so any `:` after the drive designator is refused, as is a drive-relative `C:x`.
+ */
+const streamOrDriveRelative = (p: string) => {
+  const s = p.replace(/\//g, '\\').replace(/^\\\\\?\\/, '');
+  if (/^[a-z]:(?!\\)/i.test(s)) return true;
+  return s.replace(/^[a-z]:/i, '').includes(':');
+};
+
+/** Windows targets refused on their spelling alone, before any disk access. */
+const refusedSpelling = (p: string) => remoteOrDevice(p) || streamOrDriveRelative(p);
+
+/**
  * Chemin réel (liens symboliques suivis). Cible inexistante : chemin réel de son plus proche
  * ancêtre existant, suivi du reste. `null` si la résolution échoue autrement (accès, boucle,
  * racine introuvable…).
@@ -104,10 +117,12 @@ function realPath(abs: string, { p, disk }: Rules): string | null {
 function forms(target: string, home: string, rules: Rules): string[] | null {
   const expanded = expandHome(target, home);
   if (!rules.p.isAbsolute(expanded)) return null;
-  if (rules.os === 'windows' && remoteOrDevice(expanded)) return null;
+  if (rules.os === 'windows' && refusedSpelling(expanded)) return null;
   const lexical = rules.p.resolve(expanded);
   const real = realPath(lexical, rules);
   if (real === null) return null;
+  // A link or mapped drive that leads to a share or a device: refused (every access after this lookup).
+  if (rules.os === 'windows' && refusedSpelling(real)) return null;
   return [...new Set([rules.fold(lexical), rules.fold(real)])];
 }
 
@@ -140,7 +155,10 @@ export function filterDenied<T extends { path: string }>(items: T[], policy: Leg
   return items.filter((item) => !isDeniedPath(item.path, policy));
 }
 
-const sameId = (a: string, b: string) => a.trim().toLowerCase() === b.trim().toLowerCase();
+const sameId = (a: string, b: string) => {
+  const os = currentOs();
+  return appIdKey(os, a) === appIdKey(os, b);
+};
 
 /**
  * `ctx.apps` : identifiants de bundle des applications visées, résolus par le cœur

@@ -15,6 +15,9 @@ import { currentOs, VOCAB_FR } from '../platform.js';
 /** Words for this machine (tool descriptions stay fixed for the process). */
 const V = VOCAB_FR[currentOs()];
 
+/** The core did not answer a folder check. */
+export const CHECK_FOLDER_SILENT_FR = `${V.theComputer.charAt(0).toUpperCase()}${V.theComputer.slice(1)} ne répond pas ; rien n’a été programmé.`;
+
 // Automation tools. Creating one is the owner's alone (`OWNER_ONLY_TOOLS`): click-confirmed, never from a tainted or
 // scheduled turn, and the stored instruction is the owner's own message, never the model's words.
 
@@ -179,7 +182,7 @@ async function resolveCondition(on: OnInput, deps: ToolDeps, auto: AutomationApi
       return { kind: 'power', state: on.state };
     case 'file_added': {
       const answer = await auto.checkFolder(on.folder);
-      if (!answer) throw new ToolError('unavailable', `${V.theComputer.charAt(0).toUpperCase()}${V.theComputer.slice(1)} ne répond pas ; rien n’a été programmé.`);
+      if (!answer) throw new ToolError('unavailable', CHECK_FOLDER_SILENT_FR);
       if (!answer.ok) throw eventError(FOLDER_ERRORS[answer.reason ?? ''] ?? 'folder_refused');
       return { kind: 'file_added', folder: answer.path, pattern: on.pattern ?? null };
     }

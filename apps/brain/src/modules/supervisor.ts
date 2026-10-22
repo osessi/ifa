@@ -3,7 +3,7 @@ import fs from 'node:fs';
 import os from 'node:os';
 import path from 'node:path';
 import { registerSecret } from '../log/redact.js';
-import { currentOs, type Os } from '../platform.js';
+import { currentOs, pathKey, type Os } from '../platform.js';
 import type { SecretStore } from '../secrets/store.js';
 import { ToolError } from '../tools/types.js';
 import { checkPins } from './install.js';
@@ -243,7 +243,10 @@ export const HOME_DENIED_BY_OS: Record<Os, readonly string[]> = {
     '.config/microsoft-edge',
     '.config/vivaldi',
     '.config/opera',
+    '.local/share/kwalletd',
+    '.password-store',
     '.var/app',
+    'snap',
   ],
 };
 /** Privacy-guarded data (TCC on macOS; the user folders and other apps' data elsewhere): denied unless granted exactly. */
@@ -276,28 +279,34 @@ const RUNTIME_REFUSED_BY_OS: Record<Os, readonly string[]> = {
   windows: ['AppData', 'AppData/Local', 'AppData/Roaming', 'AppData/LocalLow', 'AppData/Local/Programs'],
   linux: ['.config', '.local', '.local/share', '.var', '.var/app'],
 };
-const RUNTIME_REFUSED = RUNTIME_REFUSED_BY_OS[OS];
 
 /**
  * The read grant a local server's runtime needs: two levels above its real executable (`…/node/v22/bin/node` →
  * `…/node/v22`). Refused when that is `/`, the home folder or above it, a folder right under home or a shared one
  * (`~/Library`, `~/.config`…), or one holding a protected folder: those would expose the owner's data.
  */
-export function runtimeRead(command: string, home: string): string {
+export function runtimeRead(command: string, home: string, os: Os = OS): string {
   const runtime = path.dirname(path.dirname(command));
-  const protectedDirs = [...HOME_DENIED, ...HOME_TCC].map((p) => path.join(home, p));
+  // Windows compares paths case-insensitively, under the `pathKey` spelling (separator `\`).
+  const win = os === 'windows';
+  const key = (p: string) => (win ? pathKey('windows', p) : p);
+  const sep = win ? '\\' : path.sep;
+  const within = (child: string, dir: string) => key(child) === key(dir) || key(child).startsWith(key(dir) + sep);
+  const protectedDirs = [...HOME_DENIED_BY_OS[os], ...HOME_TCC_BY_OS[os]].map((p) => path.join(home, p));
+  const temps = win ? [path.join(home, 'AppData/Local/Temp'), ...(process.env.TEMP ? [process.env.TEMP] : [])] : TEMP_ROOTS;
   const rel = path.relative(home, runtime);
   const parts = rel.split(path.sep);
   const underHome = rel !== '' && !rel.startsWith('..') && !path.isAbsolute(rel);
+  const relKey = (win ? parts.map((x) => x.toLowerCase()) : parts).join('/');
   if (
     runtime === path.parse(runtime).root ||
-    runtime === home ||
-    home.startsWith(runtime + path.sep) ||
-    (underHome && (parts.length <= 1 || RUNTIME_REFUSED.includes(parts.join('/')))) ||
+    key(runtime) === key(home) ||
+    within(home, runtime) ||
+    (underHome && (parts.length <= 1 || RUNTIME_REFUSED_BY_OS[os].some((r) => (win ? r.toLowerCase() : r) === relKey))) ||
     // Any ~/Library/<X> (caches, preferences, cookies…) and the temp folders (other apps' files).
     (underHome && parts[0]!.toLowerCase() === 'library' && parts.length <= 2) ||
-    TEMP_ROOTS.some((t) => runtime === t || runtime.startsWith(t + '/')) ||
-    protectedDirs.some((d) => d === runtime || d.startsWith(runtime + path.sep))
+    temps.some((t) => within(runtime, t)) ||
+    protectedDirs.some((d) => within(d, runtime))
   ) {
     throw new ToolError('runtime_refused', 'Le programme de ce module est mal placé pour être isolé.');
   }

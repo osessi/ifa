@@ -8,5 +8,4 @@ export const LLAMA_BINARIES = {
   'linux-x64': ['@node-llama-cpp/linux-x64', '@node-llama-cpp/linux-x64-vulkan'],
   'linux-arm64': ['@node-llama-cpp/linux-arm64'],
   'win32-x64': ['@node-llama-cpp/win-x64', '@node-llama-cpp/win-x64-vulkan'],
-  'win32-arm64': ['@node-llama-cpp/win-arm64'],
 };

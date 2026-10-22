@@ -5,11 +5,13 @@ import { afterEach, describe, expect, it, vi } from 'vitest';
 
 /** Every `realpathSync.native` call (policy evaluation must never touch a remote root). */
 const fsCalls = vi.hoisted(() => [] as string[]);
+/** When set, answers `realpathSync.native` instead of the disk (a link that resolves elsewhere). */
+const fakeReal = vi.hoisted(() => ({ fn: null as ((p: string) => string) | null }));
 vi.mock('node:fs', async (importOriginal) => {
   const m = await importOriginal<typeof import('node:fs')>();
   const native = ((p: string, ...rest: never[]) => {
     fsCalls.push(String(p));
-    return m.realpathSync.native(p, ...rest);
+    return fakeReal.fn ? fakeReal.fn(String(p)) : m.realpathSync.native(p, ...rest);
   }) as typeof m.realpathSync.native;
   const realpathSync = Object.assign((...args: Parameters<typeof m.realpathSync>) => m.realpathSync(...args), { native });
   return { ...m, realpathSync, default: { ...m, realpathSync } };
@@ -24,6 +26,8 @@ async function textsFor(os: Os) {
   const agent = await import('../src/agent/prompts.fr.js');
   const screen = await import('../src/screen/prompts.fr.js');
   const { createRegistry } = await import('../src/tools/registry.js');
+  const { CONDITION_FR } = await import('../src/daily/phrases.fr.js');
+  const { CHECK_FOLDER_SILENT_FR } = await import('../src/tools/automations.js');
   const base = { core: { request: async () => ({}) } as never, fetch, settings: { get: () => null }, now: () => new Date(0) };
   const registry = createRegistry({ ...base, memory: { db: {} as never, index: null, embedder: () => null, kick: () => {} } });
   return {
@@ -34,6 +38,8 @@ async function textsFor(os: Os) {
     screenFr: screen.SCREEN_FR,
     screenResult: screen.SCREEN_RESULT_FR,
     tools: registry.toJsonSchemas(),
+    power: [CONDITION_FR({ kind: 'power', state: 'wake' }), CONDITION_FR({ kind: 'power', state: 'unlock' })],
+    checkFolderSilent: CHECK_FOLDER_SILENT_FR,
     summaries: registry.list().filter((t) => t.name === 'files_open' || t.name === 'files_reveal').map((t) => t.summarize({ path: '/a/b.txt' } as never)),
   };
 }
@@ -72,7 +78,11 @@ describe('platform texts', () => {
   it('vocabulary_per_os', () => {
     expect(VOCAB_FR.macos).toMatchObject({ computer: 'Mac', fileManager: 'Finder', strongAuth: 'Touch ID', settingsApp: 'Réglages Système' });
     expect(VOCAB_FR.windows).toMatchObject({ computer: 'PC', strongAuth: 'Windows Hello', settingsApp: 'Paramètres Windows' });
-    expect(VOCAB_FR.linux).toMatchObject({ computer: 'ordinateur', strongAuth: 'votre mot de passe' });
+    expect(VOCAB_FR.linux).toMatchObject({ computer: 'ordinateur', strongAuth: 'votre mot de passe', settingsApp: 'Paramètres' });
+    // No article in `fileManager` (as « Finder »), typographic apostrophes everywhere.
+    expect(VOCAB_FR.windows.fileManager).toBe('Explorateur de fichiers');
+    expect(VOCAB_FR.linux.fileManager).toBe('gestionnaire de fichiers');
+    expect(JSON.stringify(VOCAB_FR)).not.toContain("'");
   });
 
   it('current_os_override_only_under_test', async () => {
@@ -104,7 +114,7 @@ describe('platform paths', () => {
   it('denied_path_windows_spellings', async () => {
     const { isDeniedPath, policyFromSettings } = await import('../src/legba/policy.js');
     const policy = policyFromSettings(() => null, 'C:\\Users\\x', 'windows');
-    for (const p of ['C:\\Users\\x\\.ssh\\id', 'c:/users/x/.SSH', '\\\\?\\C:\\Users\\x\\.ssh', 'C:\\Users\\x\\AppData\\Roaming\\Microsoft\\Credentials\\a', 'C:\\Users\\x\\.ssh.\\id', 'C:\\Users\\x\\Documents\\..\\.ssh']) {
+    for (const p of ['C:\\Users\\x\\.ssh\\id', 'c:/users/x/.SSH', '\\\\?\\C:\\Users\\x\\.ssh', 'C:\\Users\\x\\AppData\\Roaming\\Microsoft\\Credentials\\a', 'C:\\Users\\x\\.ssh.\\id', 'C:\\Users\\x\\Documents\\..\\.ssh', 'C:\\Users\\x\\.ssh::$INDEX_ALLOCATION\\authorized_keys', 'C:\\Users\\x\\.ssh\\id::$DATA', 'C:\\Users\\x\\Documents\\a.txt:hidden', 'C:.ssh\\id', 'c:Users\\x\\.ssh']) {
       expect(isDeniedPath(p, policy), p).toBe(true);
     }
     expect(isDeniedPath('C:\\Users\\x\\Documents\\notes.txt', policy)).toBe(false);
@@ -136,6 +146,24 @@ describe('platform paths', () => {
     expect(fsCalls.filter((c) => c.includes('nas'))).toEqual([]);
   });
 
+  it('windows_link_resolving_to_unc_denied', async () => {
+    const { isDeniedPath, policyFromSettings } = await import('../src/legba/policy.js');
+    const policy = policyFromSettings(() => null, 'C:\\Users\\x', 'windows');
+    const platform = Object.getOwnPropertyDescriptor(process, 'platform')!;
+    Object.defineProperty(process, 'platform', { value: 'win32' });
+    try {
+      fakeReal.fn = (p) => (p.toLowerCase().startsWith('c:\\users\\x\\link') ? '\\\\evil\\s\\x' : p);
+      expect(isDeniedPath('C:\\Users\\x\\link\\a.txt', policy)).toBe(true);
+      fakeReal.fn = (p) => (p.toLowerCase().startsWith('c:\\users\\x\\link') ? '\\\\?\\GLOBALROOT\\Device\\x' : p);
+      expect(isDeniedPath('C:\\Users\\x\\link\\a.txt', policy)).toBe(true);
+      fakeReal.fn = (p) => p;
+      expect(isDeniedPath('C:\\Users\\x\\Documents\\a.txt', policy)).toBe(false);
+    } finally {
+      fakeReal.fn = null;
+      Object.defineProperty(process, 'platform', platform);
+    }
+  });
+
   it('linux_paths_case_sensitive', async () => {
     const { isDeniedPath, policyFromSettings } = await import('../src/legba/policy.js');
     const home = realpathSync(mkdtempSync(join(tmpdir(), 'ifa-home-')));
@@ -143,6 +171,9 @@ describe('platform paths', () => {
     expect(isDeniedPath(join(home, '.ssh', 'id'), policy)).toBe(true);
     expect(isDeniedPath(join(home, '.local/share/keyrings/login.keyring'), policy)).toBe(true);
     expect(isDeniedPath(join(home, '.SSH', 'id'), policy)).toBe(false);
+    for (const p of ['snap/firefox/common/.mozilla/firefox/x.default/key4.db', 'snap/chromium/common/chromium/Default', '.local/share/kwalletd/kdewallet.kwl', '.password-store/mail.gpg']) {
+      expect(isDeniedPath(join(home, p), policy), p).toBe(true);
+    }
   });
 
   it('folder_comparison_follows_os', async () => {
@@ -173,18 +204,29 @@ describe('platform modules', () => {
   it('path_args_detects_drive_and_unc', async () => {
     const { pathArgs } = await import('../src/modules/adapter.js');
     const got = pathArgs(
-      { a: 'C:\\Users\\x\\.ssh\\id', b: '\\\\server\\share\\f', c: '%USERPROFILE%\\.ssh', d: '--out=d:/x', e: 'file:///C:/Users/x/a.txt', f: 'sub\\f', g: '%APPDATA%\\x' },
+      { z: 'C:.ssh', a: 'C:\\Users\\x\\.ssh\\id', b: '\\\\server\\share\\f', c: '%USERPROFILE%\\.ssh', d: '--out=d:/x', e: 'file:///C:/Users/x/a.txt', f: 'sub\\f', g: '%APPDATA%\\x' },
       'C:\\m',
       'C:\\Users\\x',
       'windows',
     );
-    expect(got).toEqual(['C:\\Users\\x\\.ssh\\id', '\\\\server\\share\\f', '~/.ssh', 'd:/x', 'C:\\Users\\x\\a.txt', 'C:\\m\\sub\\f', '%APPDATA%\\x']);
+    expect(got).toEqual(['C:.ssh', 'C:\\Users\\x\\.ssh\\id', '\\\\server\\share\\f', '~/.ssh', 'd:/x', 'C:\\Users\\x\\a.txt', 'C:\\m\\sub\\f', '%APPDATA%\\x']);
+  });
+
+  it('windows_runtime_checks_temp_and_case', async () => {
+    const { runtimeRead } = await import('../src/modules/supervisor.js');
+    // Host paths are POSIX here; the Windows rules still apply (temp folder, case, AppData).
+    expect(() => runtimeRead('/h/AppData/Local/Temp/x/bin/node', '/h', 'windows')).toThrow();
+    expect(() => runtimeRead('/h/appdata/LOCAL/temp/x/bin/node', '/h', 'windows')).toThrow();
+    expect(() => runtimeRead('/h/APPDATA/Roaming/bin/node', '/h', 'windows')).toThrow();
+    expect(() => runtimeRead('/H/tools/node.exe', '/h', 'windows')).toThrow();
+    expect(runtimeRead('/h/tools/node/v22/bin/node', '/h', 'windows')).toBe('/h/tools/node/v22');
   });
 
   it('module_home_lists_per_os', async () => {
     const { HOME_DENIED_BY_OS, HOME_TCC_BY_OS } = await import('../src/modules/supervisor.js');
     expect(HOME_DENIED_BY_OS.windows).toContain('AppData/Roaming/Microsoft/Credentials');
     expect(HOME_DENIED_BY_OS.linux).toContain('.local/share/keyrings');
+    for (const p of ['snap', '.local/share/kwalletd', '.password-store']) expect(HOME_DENIED_BY_OS.linux).toContain(p);
     expect(HOME_TCC_BY_OS.windows).toContain('Documents');
   });
 });
@@ -214,6 +256,23 @@ describe('platform apps', () => {
     for (const [os, name] of [['windows', 'Windows'], ['linux', 'Linux']] as const) {
       expect([...activityFloorFor(os)].sort(), os).toEqual([...arm('always_denied_apps', name), ...arm('always_private_browsers', name)].sort());
     }
+  });
+
+  it('snap_app_ids_compared_by_app', async () => {
+    const { appIdKey } = await import('../src/platform.js');
+    expect(appIdKey('linux', 'firefox_firefox')).toBe('firefox');
+    expect(appIdKey('linux', '/var/lib/snapd/desktop/applications/bitwarden_bitwarden.desktop')).toBe('bitwarden');
+    expect(appIdKey('linux', 'org.gnome.Nautilus.desktop')).toBe('org.gnome.nautilus');
+    expect(appIdKey('linux', 'foo_bar')).toBe('foo_bar');
+    expect(appIdKey('macos', ' Com.Apple.Mail ')).toBe('com.apple.mail');
+    vi.stubEnv('IFA_TEST_OS', 'linux');
+    const { decide } = await import('../src/legba/policy.js');
+    const spec = { name: 'apps_open', description: '', risk: 'read', input: {}, targets: () => ({ apps: ['Bitwarden'] }) } as never;
+    const policy = { overrides: {}, deniedTools: [], deniedApps: [], deniedPaths: [] };
+    expect(decide(spec, {}, { tainted: false, apps: ['bitwarden_bitwarden'] }, { ...policy, deniedApps: ['bitwarden'] })).toEqual({ kind: 'deny', reason: 'denied_target' });
+    const { activityFloorCovers } = await import('../src/memory/activity.js');
+    expect(activityFloorCovers('linux', 'bitwarden_bitwarden')).toBe(true);
+    expect(activityFloorCovers('linux', 'org.gnome.texteditor')).toBe(false);
   });
 
   it('activity_floor_per_os', async () => {
@@ -251,5 +310,7 @@ describe('platform gpu', () => {
     expect(LLAMA_BINARIES['win32-x64']).toEqual(['@node-llama-cpp/win-x64', '@node-llama-cpp/win-x64-vulkan']);
     expect(LLAMA_BINARIES['linux-x64']).toEqual(['@node-llama-cpp/linux-x64', '@node-llama-cpp/linux-x64-vulkan']);
     expect(LLAMA_BINARIES['linux-arm64']).toEqual(['@node-llama-cpp/linux-arm64']);
+    // The owner chose Windows x64 only.
+    expect(Object.keys(LLAMA_BINARIES).sort()).toEqual(['darwin-arm64', 'darwin-x64', 'linux-arm64', 'linux-x64', 'win32-x64']);
   });
 });

@@ -1,5 +1,5 @@
 import type { ScreenObservation } from '../legba/screen.js';
-import { currentOs, type Os } from '../platform.js';
+import { appIdKey, currentOs, type Os } from '../platform.js';
 
 export type CatalogId = 'gmail' | 'whatsapp' | 'google_calendar_web' | 'youtube';
 /** A trusted start: a URL opened by the core (`screen.open_url`) or an app opened by name. */
@@ -110,10 +110,10 @@ export function catalogApp(nameOrAlias: string): CatalogApp | null {
 }
 
 export function sourceForBundle(bundleId: string): string | null {
-  const id = bundleId.toLowerCase();
-  const app = CATALOG.find((a) => a.bundles.some((b) => b.toLowerCase() === id));
+  const id = appIdKey(OS, bundleId);
+  const app = CATALOG.find((a) => a.bundles.some((b) => appIdKey(OS, b) === id));
   if (app) return app.source;
-  return Object.entries(BUNDLE_SOURCES).find(([b]) => b.toLowerCase() === id)?.[1] ?? null;
+  return Object.entries(BUNDLE_SOURCES).find(([b]) => appIdKey(OS, b) === id)?.[1] ?? null;
 }
 
 function hostOf(url: string | null): string | null {
