@@ -46,12 +46,13 @@ export function SourcesSettings() {
     <SettingsGroup id="privacy.sensitive_apps" title={t.title}>
       <p className="hint">{t.hint}</p>
       {sourceRows(raw.policies, raw.legacy).map((r) => (
-        <div key={r.source} className="role-row">
-          <span className="role-label" id={`policy-${r.source}`}>
+        <div key={r.source} className="source-row">
+          <span className="source-label" id={`policy-${r.source}`}>
             {label(r.source)}
             {r.isDefault && <span className="hint"> · {t.default}</span>}
           </span>
           <Segmented
+            size="large"
             label={label(r.source)}
             value={r.policy}
             onChange={(p) => r.policy !== p && choose(r.source, p)}

@@ -7,6 +7,8 @@ interface Props<T extends string> {
   options: { value: T; label: string; icon?: IconName; tone?: SegmentTone }[];
   value: T;
   onChange: (value: T) => void;
+  /** `large`: tall, full-width segments with bigger icons (choices that matter, like a source's policy). */
+  size?: 'regular' | 'large';
 }
 
 export type SegmentTone = 'online' | 'local' | 'refuse';
@@ -14,7 +16,7 @@ export type SegmentTone = 'online' | 'local' | 'refuse';
 const STEP: Record<string, number> = { ArrowRight: 1, ArrowDown: 1, ArrowLeft: -1, ArrowUp: -1 };
 
 /** Radio group drawn as a segmented control; arrow keys move the selection (and the focus). */
-export function Segmented<T extends string>({ label, options, value, onChange }: Props<T>) {
+export function Segmented<T extends string>({ label, options, value, onChange, size = 'regular' }: Props<T>) {
   const group = useRef<HTMLDivElement>(null);
   const onKeyDown = (e: KeyboardEvent) => {
     const step = STEP[e.key];
@@ -26,7 +28,7 @@ export function Segmented<T extends string>({ label, options, value, onChange }:
     group.current?.querySelectorAll<HTMLButtonElement>('[role="radio"]')[next]?.focus();
   };
   return (
-    <div ref={group} role="radiogroup" aria-label={label} className="ui-segmented" onKeyDown={onKeyDown}>
+    <div ref={group} role="radiogroup" aria-label={label} className="ui-segmented" data-size={size} onKeyDown={onKeyDown}>
       {options.map((o) => (
         <button
           key={o.value}
@@ -37,7 +39,7 @@ export function Segmented<T extends string>({ label, options, value, onChange }:
           data-tone={o.tone}
           onClick={() => onChange(o.value)}
         >
-          {o.icon && <Icon name={o.icon} size={14} />}
+          {o.icon && <Icon name={o.icon} size={size === 'large' ? 18 : 14} />}
           {o.label}
         </button>
       ))}
