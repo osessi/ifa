@@ -8,7 +8,7 @@ import type { BrainStatus, VoiceEvent } from '@ifa/protocol';
 import fr from './i18n/fr.json';
 import { Orb, createOrbInput } from './orb/Orb';
 import { ORB_EYES_KEY, ORB_REST_KEY, eyesPref, isClick, lookToward, orbTier, restPref, type EyeStyle, type OrbTier, type RestPref } from './orb/look';
-import { useA11y } from './theme/theme';
+import { onAppearance, useA11y } from './theme/theme';
 import { orbStateFromAgent, type OrbState } from './orb/orbState';
 import { scheduleErrorExpiry } from './agent/agentStore';
 import { useAgentUi } from './agent/useAgentUi';
@@ -129,7 +129,15 @@ export function App() {
     const unlisten = listen<BrainStatus>('brain-status', (e) => {
       if (e.payload.kind === 'ready') read();
     });
-    return () => void unlisten.then((f) => f());
+    // Changed in the settings: applied at once, no restart.
+    const offLook = onAppearance((key, value) => {
+      if (key === ORB_EYES_KEY) setEyes(eyesPref(value));
+      if (key === ORB_REST_KEY) setRest(restPref(value));
+    });
+    return () => {
+      offLook();
+      void unlisten.then((f) => f());
+    };
   }, []);
 
   // Badge: ringing reminders, re-read on each payload-free `daily-badge` signal (the orb sees nothing else of them).

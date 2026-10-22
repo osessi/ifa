@@ -3,6 +3,7 @@ import { invoke } from '@tauri-apps/api/core';
 import { listen } from '@tauri-apps/api/event';
 import { TIER_IDS, modelsStatusSchema, type BrainStatus, type ModelsStatus, type PresetId } from '@ifa/protocol';
 import fr from '../i18n/fr.json';
+import { SettingsGroup } from '../ui/Group';
 import { fmt, formatUsd } from '../i18n/format';
 import { Button } from '../ui/Button';
 import { LocalLibrary, type LibraryInfo } from './LocalLibrary';
@@ -36,7 +37,6 @@ import {
 
 /** Paliers proposés (CUDA et Vulkan réservés à l'étape 11). */
 const CHOOSABLE_TIERS = TIER_IDS.filter((t) => !t.startsWith('cuda') && !t.startsWith('vulkan'));
-const PROFILES = ['auto', 'reactive', 'ultralight'] as const;
 const OTHER = '__other__';
 
 interface CustomProvider {
@@ -61,7 +61,6 @@ interface State {
   localModel: string | null;
   localEnabled: boolean;
   tierOverride: string | null;
-  profile: string;
   installed: { id: string; label: string }[];
 }
 
@@ -70,7 +69,7 @@ const getSetting = (key: string) => invoke<unknown>('settings_get', { key });
 const setSetting = (key: string, value: unknown) => invoke('settings_set', { key, value });
 
 async function load(): Promise<State> {
-  const [catalog, status, roles, preset, custom, keys, cps, cpKeys, ollama, dashscope, text, voice, cap, usage, localModel, localEnabled, tier, profile, library] =
+  const [catalog, status, roles, preset, custom, keys, cps, cpKeys, ollama, dashscope, text, voice, cap, usage, localModel, localEnabled, tier, library] =
     await Promise.allSettled([
       invoke<unknown>('models_catalog'),
       invoke<unknown>('models_status'),
@@ -89,7 +88,6 @@ async function load(): Promise<State> {
       getSetting('models.local.model'),
       getSetting('models.local.enabled'),
       getSetting('models.local.tier_override'),
-      getSetting('resources.profile'),
       invoke<LibraryInfo>('models_local_library'),
     ]);
   // Sans catalogue ni rôles, le cerveau n'est pas prêt : rien à montrer.
@@ -115,7 +113,6 @@ async function load(): Promise<State> {
     localModel: typeof value(localModel, null) === 'string' ? (value(localModel, null) as string) : null,
     localEnabled: value(localEnabled, null) !== false,
     tierOverride: typeof value(tier, null) === 'string' ? (value(tier, null) as string) : null,
-    profile: typeof value(profile, null) === 'string' ? (value(profile, null) as string) : 'auto',
     installed: lib ? lib.models.filter((m) => m.installed).map((m) => ({ id: m.id, label: m.label })) : [],
   };
 }
@@ -458,8 +455,7 @@ export function ModelSettings() {
         </p>
       )}
 
-      <section className="group" id="models.preset">
-        <h3>{fr.prefs.preset.title}</h3>
+      <SettingsGroup id="models.preset" title={fr.prefs.preset.title}>
         <PresetPicker
           label={fr.prefs.preset.title}
           selected={presetCard}
@@ -488,10 +484,9 @@ export function ModelSettings() {
               ) : undefined,
           }))}
         />
-      </section>
+      </SettingsGroup>
 
-      <section className="group" id="models.roles">
-        <h3>{fr.prefs.roles.title}</h3>
+      <SettingsGroup id="models.roles" title={fr.prefs.roles.title}>
         <div className="role-row">
           <label className="role-label" htmlFor="role-local">
             {fr.prefs.roles.local_simple}
@@ -526,10 +521,9 @@ export function ModelSettings() {
         {CLOUD_ROLES.map((role) => (
           <RoleRow key={role} role={role} s={s} onChoose={chooseRole} onOther={useOther} />
         ))}
-      </section>
+      </SettingsGroup>
 
-      <section className="group" id="models.keys">
-        <h3>{fr.prefs.keys.title}</h3>
+      <SettingsGroup id="models.keys" title={fr.prefs.keys.title}>
         <p className="hint">{fields.length ? fr.prefs.keys.hint : fr.prefs.keys.none}</p>
         {fields.map((f) => (
           <KeyInput
@@ -539,10 +533,9 @@ export function ModelSettings() {
             onSaved={() => void reload()}
           />
         ))}
-      </section>
+      </SettingsGroup>
 
-      <section className="group" id="models.replies">
-        <h3>{fr.prefs.replies.title}</h3>
+      <SettingsGroup id="models.replies" title={fr.prefs.replies.title}>
         <label className="check">
           <input
             type="checkbox"
@@ -566,21 +559,19 @@ export function ModelSettings() {
           <span>{fr.prefs.replies.voice}</span>
         </label>
         <p className="hint">{fr.prefs.replies.atLeastOne}</p>
-      </section>
+      </SettingsGroup>
 
-      <section className="group" id="models.cost">
-        <h3>{fr.prefs.cost.title}</h3>
+      <SettingsGroup id="models.cost" title={fr.prefs.cost.title}>
         <p>{fmt(fr.prefs.cost.today, { amount: formatUsd(totals.today) })}</p>
         <p>{fmt(fr.prefs.cost.month, { amount: formatUsd(totals.month) })}</p>
         {totals.unknown && <p className="hint">{fr.prefs.cost.unknown}</p>}
         <CapField cap={s.cap} onSave={(v) => void save([['models.daily_cap_usd', v]])} />
-      </section>
+      </SettingsGroup>
 
       <details className="group advanced">
         <summary>{fr.prefs.advanced}</summary>
         <Endpoints s={s} onSaved={() => void reload()} save={save} setFlash={setFlash} />
-        <section className="group" id="models.local">
-          <h3>{fr.prefs.local.title}</h3>
+        <SettingsGroup id="models.local" title={fr.prefs.local.title}>
           {local && (
             <>
               <p>{fmt(fr.prefs.local.detected, { tier: local.detectedTier })}</p>
@@ -608,18 +599,8 @@ export function ModelSettings() {
                 ))}
               </select>
             </label>
-            <label className="field">
-              <span>{fr.prefs.local.profile}</span>
-              <select value={s.profile} onChange={(e) => void save([['resources.profile', e.target.value]])}>
-                {PROFILES.map((p) => (
-                  <option key={p} value={p}>
-                    {fr.prefs.local.profiles[p]}
-                  </option>
-                ))}
-              </select>
-            </label>
           </div>
-        </section>
+        </SettingsGroup>
         <LocalLibrary onChanged={() => void reload()} />
       </details>
     </div>
@@ -686,7 +667,7 @@ function Endpoints({
   const providers = s.customProviders ?? [];
   return (
     <>
-      <section className="group" id="models.endpoints">
+      <SettingsGroup id="models.endpoints">
         <form
           className="inline-form"
           onSubmit={(e) => {
@@ -719,10 +700,9 @@ function Endpoints({
           </button>
         </form>
         {s.dashscopeOrigin && <p className="hint">{fmt(fr.prefs.endpoints.dashscopeCurrent, { origin: s.dashscopeOrigin })}</p>}
-      </section>
+      </SettingsGroup>
 
-      <section className="group" id="models.custom_providers">
-        <h3>{fr.prefs.customProviders.title}</h3>
+      <SettingsGroup id="models.custom_providers" title={fr.prefs.customProviders.title}>
         <p className="hint">{fr.prefs.customProviders.hint}</p>
         {providers.length === 0 && <p className="hint">{fr.prefs.customProviders.empty}</p>}
         {providers.map((p) => (
@@ -765,7 +745,7 @@ function Endpoints({
           </button>
         </form>
         {urlBad && <p className="note note-error">{fr.prefs.other.invalidUrl}</p>}
-      </section>
+      </SettingsGroup>
     </>
   );
 }

@@ -3,6 +3,7 @@ import { invoke } from '@tauri-apps/api/core';
 import { listen } from '@tauri-apps/api/event';
 import { localDownloadProgressSchema, type LocalDownloadProgress, type LocalLibraryEntry, type TierId } from '@ifa/protocol';
 import fr from '../i18n/fr.json';
+import { SettingsGroup } from '../ui/Group';
 import { fmt, formatBytes } from '../i18n/format';
 import { Button } from '../ui/Button';
 
@@ -95,8 +96,7 @@ export function LocalLibrary({ onChanged }: { onChanged: () => void }) {
   };
 
   return (
-    <section className="group" id="models.library">
-      <h3>{fr.prefs.library.title}</h3>
+    <SettingsGroup id="models.library" title={fr.prefs.library.title}>
       <p className="hint">
         {fr.prefs.library.hint}
         {lib?.freeBytes != null && <> {fmt(fr.prefs.library.free, { size: formatBytes(lib.freeBytes) })}</>}
@@ -154,6 +154,6 @@ export function LocalLibrary({ onChanged }: { onChanged: () => void }) {
           {fr.prefs.library.addButton}
         </button>
       </form>
-    </section>
+    </SettingsGroup>
   );
 }

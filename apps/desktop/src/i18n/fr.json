@@ -60,6 +60,75 @@
       "privacyHint": "Aucune télémétrie.",
       "licences": "Composants libres",
       "licencesHint": "Ifa utilise des composants libres sous licences permissives."
+    },
+    "general": {
+      "you": "Vous",
+      "firstName": "Prénom",
+      "firstNameHint": "Ifa vous appelle ainsi.",
+      "appearance": "Apparence",
+      "theme": "Thème",
+      "themes": {
+        "system": "Système",
+        "light": "Clair",
+        "dark": "Sombre"
+      },
+      "themeHint": "« Système » suit macOS. La mémoire en 3D reste sombre.",
+      "accent": "Couleur d’accentuation",
+      "accents": {
+        "indigo": "Indigo",
+        "system": "Couleur de macOS",
+        "brass": "Laiton",
+        "laterite": "Latérite"
+      },
+      "eyes": "Yeux de l’orbe",
+      "eyeStyles": {
+        "almond": "Amandes",
+        "soft": "Amandes douces",
+        "pills": "Pilules"
+      },
+      "rest": "Orbe au repos",
+      "rests": {
+        "breathe": "Respire",
+        "still": "Immobile"
+      },
+      "restHint": "Immobile, l’orbe cligne seulement des yeux de temps en temps.",
+      "startup": "Démarrage",
+      "profile": "Profil de ressources",
+      "profileHint": "La part de ce Mac qu’Ifa s’accorde pour ses modèles locaux.",
+      "language": "Langue",
+      "languageValue": "Français",
+      "languageHint": "L’anglais arrive bientôt.",
+      "setup": "Assistant de configuration",
+      "setupHint": "Reprendre les étapes du premier lancement.",
+      "setupOpen": "Revoir l’assistant"
+    },
+    "voice": {
+      "wakeName": "Nom d’éveil",
+      "wakeNameValue": "Ifa",
+      "wakeAlias": "Ifa répond aussi à « Hé Fa ».",
+      "wakeLater": "Un outil pour changer de nom viendra plus tard.",
+      "voiceprint": "Empreinte vocale",
+      "enrolled": "Ifa reconnaît votre voix.",
+      "notEnrolled": "Pas encore enregistrée.",
+      "mic": "Micro",
+      "micStates": {
+        "authorized": "Autorisé",
+        "denied": "Refusé",
+        "restricted": "Restreint",
+        "notDetermined": "Pas encore demandé"
+      },
+      "micUnavailable": "Le micro ne répond pas.",
+      "micOpen": "Ouvrir les Réglages",
+      "sounds": "Sons",
+      "earcons": "Sons d’écoute",
+      "earconsHint": "Deux sons doux, quand Ifa commence à vous écouter et quand il s’arrête."
+    },
+    "triggers": {
+      "shortcuts": "Raccourcis",
+      "shortcutsHint": "Les raccourcis marchent dans toutes les applications.",
+      "pushToTalkHint": "Maintenez ces touches pour parler à Ifa sans dire son nom.",
+      "taps": "Tapotements",
+      "events": "Événements"
     }
   },
   "ask": {

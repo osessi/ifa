@@ -1,8 +1,7 @@
 import { useCallback, useEffect, useRef, useState, type ComponentType } from 'react';
 import { listen } from '@tauri-apps/api/event';
 import fr from '../i18n/fr.json';
-import { AutostartField, DeniedApps, ShortcutField } from '../agent/SettingsView';
-import { ModelSettings } from '../agent/ModelSettings';
+import { DeniedApps } from '../agent/SettingsView';
 import { DailySettings } from '../daily/DailySettings';
 import { SourcesSettings } from '../daily/SourcesSettings';
 import { MemorySettings } from '../memory/MemorySettings';
@@ -11,8 +10,11 @@ import { DeniedSites, MaxSteps } from '../screen/DeniedSites';
 import { PermissionsPanel } from '../screen/PermissionsPanel';
 import { Icon } from '../ui/Icon';
 import { SettingRow, SettingsGroup } from '../ui/Group';
-import { VoiceSettings } from '../voice/VoiceSettings';
 import { SearchField } from './SearchField';
+import { General } from './sections/General';
+import { Models } from './sections/Models';
+import { Triggers } from './sections/Triggers';
+import { Voice } from './sections/Voice';
 import { gotoTarget, SECTIONS, type SectionId } from './sections';
 import { PANEL_ID, Sidebar, tabId } from './Sidebar';
 import './settings.css';
@@ -58,10 +60,10 @@ function Privacy() {
 
 // `null`: the section's settings arrive with a later step (modules).
 const CONTENT: Record<SectionId, ComponentType | null> = {
-  general: AutostartField,
-  models: ModelSettings,
-  voice: VoiceSettings,
-  triggers: ShortcutField,
+  general: General,
+  models: Models,
+  voice: Voice,
+  triggers: Triggers,
   daily: DailySettings,
   notifications: Notifications,
   memory: MemorySettings,

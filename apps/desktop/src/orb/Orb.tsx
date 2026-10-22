@@ -142,6 +142,19 @@ export function Orb({
 
   useEffect(() => inp.wake(), [state, eyes, rest, reduceMotion, inp]);
 
+  // The accent follows the settings live: the root's `data-accent` changes, the sphere's inks follow.
+  const accent = useRef<readonly [Rgb, Rgb]>(ACCENT_ORB.indigo);
+  const [, setAccentRev] = useState(0);
+  useEffect(() => {
+    const watch = new MutationObserver(() => {
+      accent.current = readAccent();
+      setAccentRev((n) => n + 1);
+      inp.wake();
+    });
+    watch.observe(document.documentElement, { attributes: true, attributeFilter: ['data-accent', 'data-theme'] });
+    return () => watch.disconnect();
+  }, [inp]);
+
   useEffect(() => {
     const canvas = canvasRef.current;
     if (!canvas) return;
@@ -158,7 +171,7 @@ export function Orb({
       setFailed(true);
       return;
     }
-    const accent = readAccent();
+    accent.current = readAccent();
     const bench = benchEnabled(window.location.search, import.meta.env.DEV) ? { times: [] as number[], frames: 0, since: performance.now() } : null;
 
     let u = initialUniforms();
@@ -266,7 +279,7 @@ export function Orb({
         happy,
         bounce,
         shake,
-        accent,
+        accent: accent.current,
         eyes: eyeStyle,
       });
       if (bench && benchRef.current) {

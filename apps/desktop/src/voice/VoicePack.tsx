@@ -10,6 +10,10 @@ import {
 } from '@ifa/protocol';
 import fr from '../i18n/fr.json';
 import { fmt, formatBytes } from '../i18n/format';
+import { Badge } from '../ui/Badge';
+import { Button } from '../ui/Button';
+import { SettingRow, SettingsGroup } from '../ui/Group';
+import { ProgressRing } from '../ui/ProgressRing';
 
 const t = fr.voice.settings.pack;
 
@@ -81,41 +85,38 @@ export function VoicePack() {
   };
 
   const view = packView(status, progress, refused);
+  const hint =
+    view.kind === 'ready'
+      ? t.ready
+      : view.kind === 'missing' || view.kind === 'failed'
+        ? fmt(t.missing, { size: formatBytes(view.missingBytes) })
+        : view.kind === 'downloading'
+          ? fmt(t.progress, { pct: view.pct })
+          : undefined;
+  const control =
+    view.kind === 'ready' ? (
+      <Badge tone="ok">{fr.prefs.library.verified}</Badge>
+    ) : view.kind === 'missing' || view.kind === 'failed' || view.kind === 'diskFull' ? (
+      <Button variant="secondary" onClick={() => void download()}>
+        {view.kind === 'missing' ? t.download : t.retry}
+      </Button>
+    ) : view.kind === 'downloading' ? (
+      <span className="row-controls">
+        <ProgressRing value={view.pct / 100} label={t.title} />
+        <Button variant="secondary" onClick={() => void invoke('voice_pack_cancel').finally(refresh)}>
+          {t.cancel}
+        </Button>
+      </span>
+    ) : null;
   return (
-    <section className="group" id="voice.pack" aria-live="polite">
-      <h3>{t.title}</h3>
-      {unavailable && <p className="note note-error">{t.unavailable}</p>}
-      {view.kind === 'ready' && (
-        <p>
-          <span className="tag tag-ok">{fr.prefs.library.verified}</span> {t.ready}
-        </p>
-      )}
-      {(view.kind === 'missing' || view.kind === 'failed') && (
-        <>
-          <p>{fmt(t.missing, { size: formatBytes(view.missingBytes) })}</p>
-          {view.kind === 'failed' && <p className="note note-error">{fmt(t.failed, { reason: errorText(view.error) })}</p>}
-          <button type="button" className="btn" onClick={() => void download()}>
-            {view.kind === 'failed' ? t.retry : t.download}
-          </button>
-        </>
-      )}
-      {view.kind === 'diskFull' && (
-        <>
-          <p className="note note-error">{fmt(t.diskFull, { size: formatBytes(view.needBytes) })}</p>
-          <button type="button" className="btn" onClick={() => void download()}>
-            {t.retry}
-          </button>
-        </>
-      )}
-      {view.kind === 'downloading' && (
-        <p className="progress">
-          <progress max={100} value={view.pct} aria-label={t.title} />
-          <span className="muted">{fmt(t.progress, { pct: view.pct })}</span>{' '}
-          <button type="button" className="btn" onClick={() => void invoke('voice_pack_cancel').finally(refresh)}>
-            {t.cancel}
-          </button>
-        </p>
-      )}
-    </section>
+    <SettingsGroup>
+      <div aria-live="polite">
+        <SettingRow id="voice.pack" label={t.title} hint={hint} control={control}>
+          {unavailable && <p className="ui-error">{t.unavailable}</p>}
+          {view.kind === 'failed' && <p className="ui-error">{fmt(t.failed, { reason: errorText(view.error) })}</p>}
+          {view.kind === 'diskFull' && <p className="ui-error">{fmt(t.diskFull, { size: formatBytes(view.needBytes) })}</p>}
+        </SettingRow>
+      </div>
+    </SettingsGroup>
   );
 }

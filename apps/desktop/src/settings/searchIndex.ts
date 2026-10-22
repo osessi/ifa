@@ -14,14 +14,25 @@ const p = fr.prefs;
 const v = fr.voice.settings;
 const m = fr.memory.settings;
 const d = p.daily;
+const g = fr.settings.general;
+const sv = fr.settings.voice;
+const tr = fr.settings.triggers;
 const n = p.notify;
 
 /**
- * Every setting the window shows, in sidebar order. Step 9 adds `triggers.*` and `modules.*`, each
+ * Every setting the window shows, in sidebar order. Step 9 fills `triggers.*` and adds `modules.*`, each
  * with its rendered anchor.
  */
 export const SETTINGS_INDEX: readonly SettingEntry[] = [
+  { id: 'general.first_name', section: 'general', label: g.firstName, hint: g.firstNameHint, keywords: ['prénom', 'nom', 'vous', 'appeler'] },
+  { id: 'general.theme', section: 'general', label: g.theme, hint: g.themeHint, keywords: ['apparence', 'clair', 'sombre', 'mode sombre', 'nuit'] },
+  { id: 'general.accent', section: 'general', label: g.accent, keywords: ['apparence', 'couleur', 'indigo', 'laiton', 'latérite', 'bleu'] },
+  { id: 'general.orb_eyes', section: 'general', label: g.eyes, keywords: ['apparence', 'orbe', 'yeux', 'amandes', 'pilules', 'regard'] },
+  { id: 'general.orb_rest', section: 'general', label: g.rest, hint: g.restHint, keywords: ['apparence', 'orbe', 'respiration', 'immobile', 'animation'] },
   { id: 'general.autostart', section: 'general', label: fr.settings.autostart.label, keywords: ['démarrage', 'démarrer', 'session', 'connexion', 'lancement'] },
+  { id: 'general.profile', section: 'general', label: g.profile, hint: g.profileHint, keywords: ['ressources', 'performance', 'réactif', 'léger', 'batterie'] },
+  { id: 'general.language', section: 'general', label: g.language, hint: g.languageHint, keywords: ['français', 'anglais', 'English', 'langue'] },
+  { id: 'general.setup', section: 'general', label: g.setupOpen, hint: g.setupHint, keywords: ['assistant', 'configuration', 'premier lancement', 'bienvenue'] },
 
   { id: 'models.preset', section: 'models', label: p.preset.title, keywords: ['économique', 'premium', 'local', 'DeepSeek', 'Claude', 'OpenAI', 'Qwen'] },
   { id: 'models.roles', section: 'models', label: p.roles.title, keywords: ['rôle', 'vision', 'image', 'usage courant', 'tâches complexes'] },
@@ -30,17 +41,23 @@ export const SETTINGS_INDEX: readonly SettingEntry[] = [
   { id: 'models.cost', section: 'models', label: p.cost.title, hint: p.cost.capHint, keywords: ['prix', 'budget', 'dépense', 'plafond', 'dollars'] },
   { id: 'models.endpoints', section: 'models', label: p.endpoints.ollama, keywords: ['Ollama', 'DashScope', 'adresse', 'point d’accès', 'avancé'] },
   { id: 'models.custom_providers', section: 'models', label: p.customProviders.title, hint: p.customProviders.hint, keywords: ['compatible', 'adresse', 'avancé'] },
-  { id: 'models.local', section: 'models', label: p.local.title, keywords: ['palier', 'profil', 'hors ligne', 'avancé'] },
+  { id: 'models.local', section: 'models', label: p.local.title, keywords: ['palier', 'hors ligne', 'avancé'] },
   { id: 'models.library', section: 'models', label: p.library.title, hint: p.library.hint, keywords: ['GGUF', 'télécharger', 'hors ligne'] },
 
-  { id: 'voice.pack', section: 'voice', label: v.pack.title, keywords: ['micro', 'microphone', 'écoute', 'télécharger', 'modèle vocal', 'Whisper'] },
-  { id: 'voice.enroll', section: 'voice', label: v.enroll, keywords: ['empreinte vocale', 'reconnaissance', 'micro', 'microphone', 'écoute'] },
   { id: 'voice.voice', section: 'voice', label: v.voice, keywords: ['synthèse', 'parler', 'lecture', 'tester'] },
-  { id: 'voice.push_to_talk', section: 'voice', label: v.shortcut, keywords: ['micro', 'microphone', 'écoute', 'touche', 'clavier', 'parler'] },
+  { id: 'voice.wake_name', section: 'voice', label: sv.wakeName, hint: sv.wakeLater, keywords: ['Ifa', 'Hé Fa', 'nom', 'éveil', 'appeler'] },
+  { id: 'voice.enroll', section: 'voice', label: sv.voiceprint, keywords: ['empreinte vocale', 'reconnaissance', 'réenregistrer', 'micro', 'microphone', 'écoute'] },
+  { id: 'voice.mic', section: 'voice', label: sv.mic, keywords: ['micro', 'microphone', 'autorisation', 'permission'] },
+  { id: 'voice.pack', section: 'voice', label: v.pack.title, keywords: ['micro', 'microphone', 'écoute', 'télécharger', 'modèle vocal', 'Whisper'] },
+  { id: 'voice.earcons', section: 'voice', label: sv.earcons, hint: sv.earconsHint, keywords: ['son', 'bip', 'signal', 'silence'] },
 
   { id: 'triggers.text_shortcut', section: 'triggers', label: p.shortcut.title, hint: p.shortcut.hint, keywords: ['clavier', 'touche', 'saisie', 'écrire'] },
+  { id: 'triggers.push_to_talk', section: 'triggers', label: v.shortcut, hint: tr.pushToTalkHint, keywords: ['micro', 'microphone', 'écoute', 'touche', 'clavier', 'parler'] },
+  // Step 9's panels: placeholder rows until its merge (TapCalibration, event triggers, custom hotkeys).
+  { id: 'triggers.taps', section: 'triggers', label: tr.taps, keywords: ['tapoter', 'taper', 'geste'] },
+  { id: 'triggers.events', section: 'triggers', label: tr.events, keywords: ['automatisation', 'déclencheur', 'quand'] },
 
-  { id: 'daily.you', section: 'daily', label: d.firstName, hint: d.homeCityHint, keywords: ['prénom', 'nom', 'ville', 'météo', 'vous'] },
+  { id: 'daily.you', section: 'daily', label: d.homeCity, hint: d.homeCityHint, keywords: ['ville', 'météo', 'domicile', 'vous'] },
   { id: 'daily.greeting', section: 'daily', label: d.greeting, keywords: ['bonjour', 'accueil', 'saluer'] },
   { id: 'daily.recap', section: 'daily', label: d.recap.title, keywords: ['résumé', 'matin', 'journée', 'récap'] },
   { id: 'daily.calendar', section: 'daily', label: d.calendar.title, hint: d.calendar.hint, keywords: ['agenda', 'calendrier', 'Google', 'événements', 'rendez-vous'] },

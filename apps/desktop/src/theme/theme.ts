@@ -104,6 +104,27 @@ export function useA11y(): A11yPrefs {
   return prefs;
 }
 
+/** Core event sent to every window when an appearance setting is saved (`settings_set`). */
+export const APPEARANCE_EVENT = 'appearance';
+
+/** Calls `onChange` with each saved appearance setting (theme, accent, orb eyes and rest). */
+export function onAppearance(onChange: (key: string, value: unknown) => void): () => void {
+  const off = listen<{ key?: unknown; value?: unknown } | null>(APPEARANCE_EVENT, (e) => {
+    if (typeof e.payload?.key === 'string') onChange(e.payload.key, e.payload.value);
+  });
+  // A window that may not listen keeps what it applied at start.
+  off.catch(() => undefined);
+  return () => void off.then((f) => f()).catch(() => undefined);
+}
+
+/** Keeps the root's theme and accent on the saved settings, live (no restart). */
+export function followAppearance(root: Root = docRoot()): () => void {
+  return onAppearance((key, value) => {
+    if (key === THEME_KEY) applyTheme(themePref(value), root);
+    if (key === ACCENT_KEY) applyAccent(accentPref(value), root);
+  });
+}
+
 /**
  * Applies the saved theme and accent and the accessibility preferences to the root, and keeps
  * the latter in sync; resolves once all are applied (before the first render). Windows that
@@ -117,6 +138,7 @@ export async function startAppearance(): Promise<void> {
   const [theme, accent] = await Promise.all([read(THEME_KEY), read(ACCENT_KEY)]);
   applyTheme(themePref(theme));
   applyAccent(accentPref(accent));
+  followAppearance();
   await new Promise<void>((resolve) =>
     subscribeA11y((p) => {
       applyA11y(p);

@@ -137,8 +137,15 @@ async fn settings_set(
     if key == system_events::QUIET_APPS_KEY {
         core.set_quiet_apps(&value);
     }
+    if APPEARANCE_KEYS.contains(&key.as_str()) {
+        // Every window (orb included) follows at once; a missed event only waits for a restart.
+        let _ = window.emit("appearance", json!({ "key": key, "value": value }));
+    }
     Ok(())
 }
+
+/// Appearance settings every window applies live (`appearance` event): theme, accent, orb look.
+const APPEARANCE_KEYS: [&str; 4] = ["ui.theme", "ui.accent", "orb.eyes", "orb.rest"];
 
 /// Réglage des applications interdites : tenu par le cœur, modifiable seulement par
 /// `denied_apps_set`.

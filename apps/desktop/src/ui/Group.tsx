@@ -1,9 +1,9 @@
 import type { ReactNode } from 'react';
 
 /** Grouped rows, as in macOS System Settings. */
-export function SettingsGroup({ title, footer, children }: { title?: string; footer?: string; children: ReactNode }) {
+export function SettingsGroup({ id, title, footer, children }: { id?: string; title?: string; footer?: string; children: ReactNode }) {
   return (
-    <section className="ui-group">
+    <section className="ui-group" id={id}>
       {title && <h3 className="ui-group-title">{title}</h3>}
       <div className="ui-group-rows">{children}</div>
       {footer && <p className="ui-group-footer">{footer}</p>}

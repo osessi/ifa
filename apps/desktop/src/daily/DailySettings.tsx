@@ -2,6 +2,7 @@ import { useCallback, useEffect, useRef, useState } from 'react';
 import { invoke as tauriInvoke } from '@tauri-apps/api/core';
 import { getCurrentWindow } from '@tauri-apps/api/window';
 import fr from '../i18n/fr.json';
+import { SettingsGroup } from '../ui/Group';
 import { fmt } from '../i18n/format';
 import { DndControl } from './Panel';
 import {
@@ -15,7 +16,6 @@ import {
   serialUpdater,
   snoozeLabel,
   toggleCalendar,
-  validateFirstName,
   validateHomeCity,
   type CalendarChoice,
   type CalendarStatus,
@@ -36,7 +36,6 @@ const REPEATS = [5, 10, 15, 30, 60];
 export function DailySettings({ part = 'daily' }: { part?: 'daily' | 'notifications' }) {
   const [v, setV] = useState<DailyValues | null>(null);
   const [flash, setFlash] = useState<'saved' | 'failed' | null>(null);
-  const [nameBad, setNameBad] = useState(false);
   const [cityBad, setCityBad] = useState(false);
   const [asking, setAsking] = useState(false);
   const savers = useRef(new Map<DailyField, ReturnType<typeof serialUpdater<unknown>>>());
@@ -84,13 +83,12 @@ export function DailySettings({ part = 'daily' }: { part?: 'daily' | 'notificati
     setV((s) => (s ? { ...s, [field]: value } : s));
     update(field, () => value);
   };
-  const saveNameCity = () => {
-    const name = validateFirstName(v.firstName);
+  // The first name is in « Général ».
+  const saveCity = () => {
     const city = validateHomeCity(v.homeCity);
-    setNameBad(name === null);
     setCityBad(city === null);
-    if (name === null || city === null) return;
-    Promise.all([saveDaily(invoke, 'firstName', name || null), saveDaily(invoke, 'homeCity', city || null)]).then(
+    if (city === null) return;
+    saveDaily(invoke, 'homeCity', city || null).then(
       () => done(true),
       () => done(false),
     );
@@ -121,32 +119,25 @@ export function DailySettings({ part = 'daily' }: { part?: 'daily' | 'notificati
 
       {part === 'daily' && (
         <>
-          <section className="group" id="daily.you">
-            <h3>{t.you}</h3>
+          <SettingsGroup id="daily.you" title={t.you}>
             <div className="inline-form">
-              <label className="field grow">
-                <span>{t.firstName}</span>
-                <input type="text" value={v.firstName} maxLength={40} aria-invalid={nameBad} onChange={(e) => setV({ ...v, firstName: e.target.value })} />
-              </label>
               <label className="field grow">
                 <span>{t.homeCity}</span>
                 <input type="text" value={v.homeCity} maxLength={80} aria-invalid={cityBad} onChange={(e) => setV({ ...v, homeCity: e.target.value })} />
               </label>
-              <button type="button" className="btn" onClick={saveNameCity}>
+              <button type="button" className="btn" onClick={saveCity}>
                 {fr.prefs.save}
               </button>
             </div>
-            {nameBad && <p className="note note-error">{t.firstNameInvalid}</p>}
             {cityBad && <p className="note note-error">{t.homeCityInvalid}</p>}
             <p className="hint">{t.homeCityHint}</p>
             <label className="check" id="daily.greeting">
               <input type="checkbox" checked={v.greeting} onChange={(e) => save('greeting', e.target.checked)} />
               <span>{t.greeting}</span>
             </label>
-          </section>
+          </SettingsGroup>
 
-          <section className="group" id="daily.recap">
-            <h3>{t.recap.title}</h3>
+          <SettingsGroup id="daily.recap" title={t.recap.title}>
             <label className="check">
               <input type="checkbox" checked={v.recapEnabled} onChange={(e) => save('recapEnabled', e.target.checked)} />
               <span>{t.recap.enabled}</span>
@@ -182,10 +173,9 @@ export function DailySettings({ part = 'daily' }: { part?: 'daily' | 'notificati
                 {r.note && <span className="hint">{t.recap.notes[r.note]}</span>}
               </label>
             ))}
-          </section>
+          </SettingsGroup>
 
-          <section className="group" id="daily.calendar">
-            <h3>{t.calendar.title}</h3>
+          <SettingsGroup id="daily.calendar" title={t.calendar.title}>
             <p className="hint">{t.calendar.hint}</p>
             <label className="check">
               <input type="checkbox" checked={v.calendarSources.includes('macos')} onChange={(e) => tick('macos', e.target.checked)} />
@@ -207,10 +197,9 @@ export function DailySettings({ part = 'daily' }: { part?: 'daily' | 'notificati
               <span>{t.calendar.googleWeb}</span>
             </label>
             <p className="hint">{t.calendar.googleWebHint}</p>
-          </section>
+          </SettingsGroup>
 
-          <section className="group" id="daily.reminders">
-            <h3>{t.reminders.title}</h3>
+          <SettingsGroup id="daily.reminders" title={t.reminders.title}>
             <div className="inline-form">
               <label className="field">
                 <span>{t.reminders.prealert}</span>
@@ -259,13 +248,12 @@ export function DailySettings({ part = 'daily' }: { part?: 'daily' | 'notificati
                 </select>
               </label>
             )}
-          </section>
+          </SettingsGroup>
         </>
       )}
 
       {part === 'notifications' && (
-        <section className="group" id="notifications.channels">
-          <h3>{n.title}</h3>
+        <SettingsGroup id="notifications.channels" title={n.title}>
           <p className="hint">{n.hint}</p>
           {noticeRows(v.notifySources).map((r) => (
             <div key={r.source} className="role-row">
@@ -321,7 +309,7 @@ export function DailySettings({ part = 'daily' }: { part?: 'daily' | 'notificati
               }}
             />
           </div>
-        </section>
+        </SettingsGroup>
       )}
     </div>
   );
