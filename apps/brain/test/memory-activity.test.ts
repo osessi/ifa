@@ -1,13 +1,18 @@
 import { readFileSync } from 'node:fs';
 import { join } from 'node:path';
 import type { ActivitySession } from '@ifa/protocol';
-import { describe, expect, it } from 'vitest';
+import { describe, expect, it, vi } from 'vitest';
 import { openDatabase, type Db } from '../src/db/open.js';
 import { ACTIVITY_FLOOR_BUNDLES, recordSessions, screenTime } from '../src/memory/activity.js';
 import { expireActivity } from '../src/memory/forget.js';
 import { setSetting } from '../src/settings/store.js';
 import { brainHarness, until } from './fakes/brainRpc.js';
 import { KEY_A, useTempDir } from './helpers.js';
+
+// Expectations below use the macOS app ids and words (picked when the modules load).
+vi.hoisted(() => {
+  process.env.IFA_TEST_OS ??= 'macos';
+});
 
 const tmp = useTempDir();
 const { brain, ready } = brainHarness(tmp);

@@ -34,7 +34,8 @@ export const ACTIVITY_FLOOR_BUNDLES: readonly string[] = [
 
 /**
  * The floor on each OS, as the core normalizes app ids (`normalize_app_id`: `.exe` names and package families on
- * Windows, desktop ids on Linux). macOS is `ACTIVITY_FLOOR_BUNDLES`.
+ * Windows, desktop ids on Linux): `always_denied_apps` and `always_private_browsers` of
+ * `crates/ifa-screen/src/oslists.rs` (a test keeps them equal). macOS is `ACTIVITY_FLOOR_BUNDLES`.
  */
 const ACTIVITY_FLOOR: Record<Os, readonly string[]> = {
   macos: ACTIVITY_FLOOR_BUNDLES,
@@ -43,19 +44,34 @@ const ACTIVITY_FLOOR: Record<Os, readonly string[]> = {
     'bitwarden.exe',
     'keepassxc.exe',
     'keepass.exe',
+    'dashlane.exe',
+    'enpass.exe',
+    'nordpass.exe',
+    'proton pass.exe',
     'credentialuibroker.exe',
     'consent.exe',
     'logonui.exe',
+    'tor.exe',
     'mullvadbrowser.exe',
   ],
   linux: [
     'com.bitwarden.desktop',
+    'bitwarden',
     'org.keepassxc.keepassxc',
+    'keepassxc',
     '1password',
+    'me.proton.pass',
+    'enpass',
+    'nordpass',
+    'org.gnome.world.secrets',
     'org.gnome.seahorse.application',
     'org.kde.kwalletmanager5',
+    'org.kde.kwalletmanager',
     'torbrowser',
     'org.torproject.torbrowser-launcher',
+    'com.github.micahflee.torbrowser-launcher',
+    'mullvad-browser',
+    'net.mullvad.mullvadbrowser',
   ],
 };
 

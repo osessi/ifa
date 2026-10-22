@@ -1,4 +1,5 @@
 import type { EventCondition, Recurrence } from '@ifa/protocol';
+import { currentOs, VOCAB_FR } from '../platform.js';
 
 // French phrases Ifa speaks or shows for reminders and notices. Every spoken phrase is a template over
 // fields Ifa checked (a safe title, a cleaned sender, a known source label); external text is never read.
@@ -179,7 +180,8 @@ const NOTICE_KIND_FR: Readonly<Record<string, [string, boolean]>> = {
   messages: ['un message', false],
   calendar: ['une alerte du calendrier', true],
 };
-const POWER_FR = { wake: 'au réveil du Mac', unlock: 'au déverrouillage du Mac', launch: 'au démarrage d’Ifa' } as const;
+const V = VOCAB_FR[currentOs()];
+const POWER_FR = { wake: `au réveil ${V.ofTheComputer}`, unlock: `au déverrouillage ${V.ofTheComputer}`, launch: 'au démarrage d’Ifa' } as const;
 const lastSegment = (path: string) => path.replace(/\/+$/, '').split('/').at(-1) || path;
 
 /**

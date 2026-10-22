@@ -1,11 +1,16 @@
 import { join } from 'node:path';
-import { describe, expect, it } from 'vitest';
+import { describe, expect, it, vi } from 'vitest';
 import { openDatabase } from '../src/db/open.js';
 import { readSourcePolicies, sourceForApp, sourcePolicy } from '../src/legba/sources.js';
 import { TurnTaint, loadLocalOnlySources } from '../src/legba/untrusted.js';
 import { setSetting } from '../src/settings/store.js';
 import type { SettingsReader } from '../src/tools/types.js';
 import { KEY_A, useTempDir } from './helpers.js';
+
+// Expectations below use the macOS app ids and words (picked when the modules load).
+vi.hoisted(() => {
+  process.env.IFA_TEST_OS ??= 'macos';
+});
 
 const tmp = useTempDir();
 const settingsOf = (values: Record<string, unknown> = {}): SettingsReader => ({ get: (key) => values[key] ?? null });

@@ -1,7 +1,19 @@
-import { chmodSync, mkdirSync, mkdtempSync, realpathSync, writeFileSync } from 'node:fs';
+import { chmodSync, mkdirSync, mkdtempSync, readFileSync, realpathSync, writeFileSync } from 'node:fs';
 import { tmpdir } from 'node:os';
 import { join } from 'node:path';
 import { afterEach, describe, expect, it, vi } from 'vitest';
+
+/** Every `realpathSync.native` call (policy evaluation must never touch a remote root). */
+const fsCalls = vi.hoisted(() => [] as string[]);
+vi.mock('node:fs', async (importOriginal) => {
+  const m = await importOriginal<typeof import('node:fs')>();
+  const native = ((p: string, ...rest: never[]) => {
+    fsCalls.push(String(p));
+    return m.realpathSync.native(p, ...rest);
+  }) as typeof m.realpathSync.native;
+  const realpathSync = Object.assign((...args: Parameters<typeof m.realpathSync>) => m.realpathSync(...args), { native });
+  return { ...m, realpathSync, default: { ...m, realpathSync } };
+});
 import type { HardwareInfo } from '@ifa/protocol';
 import { deniedPathsFor, gpuBackend, pathKey, primaryModifier, shortcutSyntaxFr, VOCAB_FR, type Os } from '../src/platform.js';
 
@@ -99,6 +111,31 @@ describe('platform paths', () => {
     expect(isDeniedPath('C:\\Users\\x\\.sshkeys', policy)).toBe(false);
   });
 
+  it('windows_unc_and_device_targets_denied_without_disk', async () => {
+    const { isDeniedPath, policyFromSettings } = await import('../src/legba/policy.js');
+    const policy = policyFromSettings(() => null, 'C:\\Users\\x', 'windows');
+    for (const p of [
+      '\\\\server\\share\\a.txt',
+      '//server/share/a.txt',
+      '\\\\?\\UNC\\server\\share\\a.txt',
+      '\\\\.\\pipe\\x',
+      '\\\\.\\C:\\Users\\x\\a.txt',
+      '\\\\?\\GLOBALROOT\\Device\\HarddiskVolume3\\Users\\x\\.ssh',
+      '\\\\localhost\\C$\\Users\\x\\.ssh\\id',
+      '\\\\127.0.0.1\\c$\\Users\\x\\.ssh',
+      '\\??\\C:\\Users\\x\\a.txt',
+    ]) {
+      fsCalls.length = 0;
+      expect(isDeniedPath(p, policy), p).toBe(true);
+      expect(fsCalls, p).toEqual([]);
+    }
+    // A UNC denied entry is compared as written, never resolved.
+    fsCalls.length = 0;
+    const unc = policyFromSettings((k) => (k === 'legba.denied_paths' ? ['\\\\nas\\private'] : null), 'C:\\Users\\x', 'windows');
+    expect(isDeniedPath('C:\\Users\\x\\Documents\\a.txt', unc)).toBe(false);
+    expect(fsCalls.filter((c) => c.includes('nas'))).toEqual([]);
+  });
+
   it('linux_paths_case_sensitive', async () => {
     const { isDeniedPath, policyFromSettings } = await import('../src/legba/policy.js');
     const home = realpathSync(mkdtempSync(join(tmpdir(), 'ifa-home-')));
@@ -164,6 +201,19 @@ describe('platform apps', () => {
     vi.resetModules();
     const { sourceForBundle } = await import('../src/tasks/catalog.js');
     expect(sourceForBundle('WhatsApp.exe')).toBe('whatsapp');
+  });
+
+  it('floor_lists_match_the_core_per_os', async () => {
+    const { activityFloorFor } = await import('../src/memory/activity.js');
+    const rust = readFileSync(new URL('../../../crates/ifa-screen/src/oslists.rs', import.meta.url), 'utf8');
+    const arm = (fn: string, os: 'Windows' | 'Linux') => {
+      const body = rust.slice(rust.indexOf(`pub fn ${fn}(`), rust.indexOf('\n}\n', rust.indexOf(`pub fn ${fn}(`)));
+      const list = new RegExp(`TargetOs::${os} => &\\[([^\\]]*)\\]`).exec(body)![1]!;
+      return [...list.replace(/\/\/.*$/gm, '').matchAll(/"([^"]+)"/g)].map((m) => m[1]);
+    };
+    for (const [os, name] of [['windows', 'Windows'], ['linux', 'Linux']] as const) {
+      expect([...activityFloorFor(os)].sort(), os).toEqual([...arm('always_denied_apps', name), ...arm('always_private_browsers', name)].sort());
+    }
   });
 
   it('activity_floor_per_os', async () => {

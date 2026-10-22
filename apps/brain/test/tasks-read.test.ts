@@ -1,4 +1,4 @@
-import { afterEach, describe, expect, it } from 'vitest';
+import { afterEach, describe, expect, it, vi } from 'vitest';
 import type { AxNode } from '@ifa/protocol';
 import type { Db } from '../src/db/open.js';
 import { ScreenSessionState, screenDecision } from '../src/legba/screen.js';
@@ -8,6 +8,11 @@ import type { Row } from '../src/tasks/rows.js';
 import type { FakeScreen, FakeScreenOptions } from './fakes/fakeScreenCore.js';
 import { screenHarness, type ScreenHarness } from './fakes/screenHarness.js';
 import { useTempDir } from './helpers.js';
+
+// Expectations below use the macOS app ids and words (picked when the modules load).
+vi.hoisted(() => {
+  process.env.IFA_TEST_OS ??= 'macos';
+});
 
 const tmp = useTempDir();
 const dbs: Db[] = [];

@@ -55,17 +55,32 @@ function expandHome(p: string, home: string): string {
 
 /** Path functions and comparison key of `os` (Windows paths are win32 whatever the host, for tests). */
 const rulesOf = (os: Os) => ({
+  os,
   p: os === 'windows' ? path.win32 : path.posix,
   fold: (s: string) => pathKey(os, s.normalize('NFC')),
+  // Windows paths are only looked up on disk on Windows; elsewhere (tests) their lexical form stands for the real one.
+  disk: os !== 'windows' || process.platform === 'win32',
 });
 type Rules = ReturnType<typeof rulesOf>;
 
 /**
- * Chemin réel (liens symboliques suivis). Cible inexistante : chemin réel de son plus proche
- * ancêtre existant, suivi du reste ; rien n'existe, pas même la racine (lecteur absent) : le chemin
- * tel quel. `null` si la résolution échoue autrement (accès, boucle…).
+ * A Windows UNC or device path (`\\server\share`, `//server/share`, `\\?\UNC\…`, `\\.\…`, `\\?\GLOBALROOT\…`, `\??\…`): only
+ * `\\?\C:\…` (a local drive) is not. Such a path is never looked up: opening a remote root sends the owner's
+ * credentials (NTLM) to that host, and `\\localhost\C$` or a volume device would launder a local denied path.
  */
-function realPath(abs: string, { p }: Rules): string | null {
+const remoteOrDevice = (p: string) => {
+  const s = p.replace(/\//g, '\\');
+  if (/^\\\\\?\\[a-z]:(\\|$)/i.test(s)) return false;
+  return s.startsWith('\\\\') || s.startsWith('\\??\\');
+};
+
+/**
+ * Chemin réel (liens symboliques suivis). Cible inexistante : chemin réel de son plus proche
+ * ancêtre existant, suivi du reste. `null` si la résolution échoue autrement (accès, boucle,
+ * racine introuvable…).
+ */
+function realPath(abs: string, { p, disk }: Rules): string | null {
+  if (!disk) return abs;
   const rest: string[] = [];
   let current = abs;
   for (;;) {
@@ -75,13 +90,12 @@ function realPath(abs: string, { p }: Rules): string | null {
       const code = (e as NodeJS.ErrnoException).code;
       if (code !== 'ENOENT' && code !== 'ENOTDIR') return null;
       const parent = p.dirname(current);
-      if (parent === current) return code === 'ENOENT' ? abs : null;
+      if (parent === current) return null;
       rest.push(p.basename(current));
       current = parent;
     }
   }
 }
-
 
 /**
  * Formes comparables d'un chemin : lexicale (`..` résolus) et réelle (liens suivis), sous la clé
@@ -90,6 +104,7 @@ function realPath(abs: string, { p }: Rules): string | null {
 function forms(target: string, home: string, rules: Rules): string[] | null {
   const expanded = expandHome(target, home);
   if (!rules.p.isAbsolute(expanded)) return null;
+  if (rules.os === 'windows' && remoteOrDevice(expanded)) return null;
   const lexical = rules.p.resolve(expanded);
   const real = realPath(lexical, rules);
   if (real === null) return null;
@@ -100,7 +115,8 @@ const under = (target: string, dir: string, sep: string) => target === dir || ta
 
 /**
  * Vrai si `path` est un chemin interdit ou se trouve dessous, y compris à travers un lien
- * symbolique ; un chemin relatif ou non résoluble est refusé. Le cœur revérifie à l'usage.
+ * symbolique ; un chemin relatif ou non résoluble est refusé, comme tout chemin UNC ou de
+ * périphérique sous Windows (refusé avant tout accès au disque). Le cœur revérifie à l'usage.
  */
 export function isDeniedPath(target: string, policy: LegbaPolicy): boolean {
   const home = policy.home ?? homedir();
@@ -112,7 +128,8 @@ export function isDeniedPath(target: string, policy: LegbaPolicy): boolean {
     if (!rules.p.isAbsolute(expanded)) return false;
     const lexical = rules.p.resolve(expanded);
     const dirs = new Set([rules.fold(lexical)]);
-    const real = realPath(lexical, rules);
+    // A UNC entry the owner listed is compared as written, never looked up.
+    const real = rules.os === 'windows' && remoteOrDevice(expanded) ? null : realPath(lexical, rules);
     if (real !== null) dirs.add(rules.fold(real));
     return targets.some((t) => [...dirs].some((d) => under(t, d, rules.p.sep)));
   });

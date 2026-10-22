@@ -1,5 +1,5 @@
 import { join } from 'node:path';
-import { afterEach, describe, expect, it } from 'vitest';
+import { afterEach, describe, expect, it, vi } from 'vitest';
 import { z } from 'zod';
 import type { ScreenAction } from '@ifa/protocol';
 import { openDatabase, type Db } from '../src/db/open.js';
@@ -11,6 +11,11 @@ import type { ToolSpec } from '../src/tools/types.js';
 import { fakeScreenCore, type FakeScreenOptions } from './fakes/fakeScreenCore.js';
 import { brainHarness, tick } from './fakes/brainRpc.js';
 import { KEY_A, useTempDir } from './helpers.js';
+
+// Expectations below use the macOS app ids and words (picked when the modules load).
+vi.hoisted(() => {
+  process.env.IFA_TEST_OS ??= 'macos';
+});
 
 const tmp = useTempDir();
 const { brain, ready } = brainHarness(tmp);

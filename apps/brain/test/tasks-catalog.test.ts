@@ -1,6 +1,6 @@
 import { readFileSync } from 'node:fs';
 import { fileURLToPath } from 'node:url';
-import { describe, expect, it } from 'vitest';
+import { describe, expect, it, vi } from 'vitest';
 import { sensitiveAppSchema } from '@ifa/protocol';
 import type { ScreenObservation } from '../src/legba/screen.js';
 import { CATALOG, catalogApp, sourceForBundle, sourcesOfObservation } from '../src/tasks/catalog.js';
@@ -12,6 +12,11 @@ import { setSetting } from '../src/settings/store.js';
 import { settingsFromDb } from '../src/tools/registry.js';
 import { screenLocalOnlySources, sensitiveApps, settingsPolicyOf, strictestSource, type PolicyOf } from '../src/tasks/policy.js';
 import { KEY_A, useTempDir } from './helpers.js';
+
+// Expectations below use the macOS app ids and words (picked when the modules load).
+vi.hoisted(() => {
+  process.env.IFA_TEST_OS ??= 'macos';
+});
 
 const tmp = useTempDir();
 

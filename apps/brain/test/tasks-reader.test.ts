@@ -21,6 +21,11 @@ import type { RecapItem } from '../src/daily/recap/types.js';
 import type { ScreenReadItem } from '../src/tasks/read.js';
 import type { CompleteResult } from '../src/models/types.js';
 
+// Expectations below use the macOS app ids and words (picked when the modules load).
+vi.hoisted(() => {
+  process.env.IFA_TEST_OS ??= 'macos';
+});
+
 const tmp = useTempDir();
 const dbs: Db[] = [];
 afterEach(() => {

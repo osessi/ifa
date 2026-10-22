@@ -1,5 +1,5 @@
 import { join } from 'node:path';
-import { afterEach, describe, expect, it } from 'vitest';
+import { afterEach, describe, expect, it, vi } from 'vitest';
 import type { PolicyOf } from '../src/tasks/policy.js';
 import type { AgentEventMessage, AxNode, ScreenAction, ScreenRisk } from '@ifa/protocol';
 import { openDatabase, type Db } from '../src/db/open.js';
@@ -22,6 +22,11 @@ import { sourcePolicy } from '../src/legba/sources.js';
 import { applyPreset } from '../src/models/roles.js';
 import type { CoreClient } from '../src/tools/types.js';
 import { KEY_A, useTempDir } from './helpers.js';
+
+// Expectations below use the macOS app ids and words (picked when the modules load).
+vi.hoisted(() => {
+  process.env.IFA_TEST_OS ??= 'macos';
+});
 
 const tmp = useTempDir();
 const dbs: Db[] = [];

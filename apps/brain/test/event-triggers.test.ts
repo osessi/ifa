@@ -1,4 +1,4 @@
-import { describe, expect, it } from 'vitest';
+import { describe, expect, it, vi } from 'vitest';
 import type { EventCondition } from '@ifa/protocol';
 import { EVENT_TURN_FR } from '../src/agent/prompts.fr.js';
 import { CONDITION_FR } from '../src/daily/phrases.fr.js';
@@ -6,6 +6,11 @@ import type { Notice } from '../src/daily/notices.js';
 import { CalendarSoon, eventTurn, matchEvent, nameMatches, type SystemEvent } from '../src/triggers/events.js';
 import type { AutomationRow } from '../src/daily/repo.js';
 import type { CoreClient } from '../src/tools/types.js';
+
+// Expectations below use the macOS app ids and words (picked when the modules load).
+vi.hoisted(() => {
+  process.env.IFA_TEST_OS ??= 'macos';
+});
 
 const notice = (over: Partial<Notice> = {}): SystemEvent => ({
   kind: 'notice',

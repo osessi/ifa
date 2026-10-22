@@ -21,6 +21,11 @@ import { agentHarness } from './fakes/agentHarness.js';
 import { FakeModel, callTools, say } from './fakes/fakeModel.js';
 import { KEY_A, useTempDir } from './helpers.js';
 
+// Expectations below use the macOS app ids and words (picked when the modules load).
+vi.hoisted(() => {
+  process.env.IFA_TEST_OS ??= 'macos';
+});
+
 const tmp = useTempDir();
 const PARIS = 'Europe/Paris';
 const MIN = 60_000;

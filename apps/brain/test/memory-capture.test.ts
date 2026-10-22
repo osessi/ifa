@@ -1,4 +1,4 @@
-import { afterEach, describe, expect, it } from 'vitest';
+import { afterEach, describe, expect, it, vi } from 'vitest';
 import { appendMessage, createConversation } from '../src/agent/conversation.js';
 import type { TurnResult } from '../src/agent/loop.js';
 import { captureTurn, type CapturedTurn } from '../src/memory/capture.js';
@@ -14,6 +14,11 @@ import { DEEPSEEK, brainHarness, finished, ofTurn, until } from './fakes/brainRp
 import { FakeModel, callTools, say } from './fakes/fakeModel.js';
 import { fakeScreenCore } from './fakes/fakeScreenCore.js';
 import { useTempDir } from './helpers.js';
+
+// Expectations below use the macOS app ids and words (picked when the modules load).
+vi.hoisted(() => {
+  process.env.IFA_TEST_OS ??= 'macos';
+});
 
 const tmp = useTempDir();
 const opened: Harness[] = [];
