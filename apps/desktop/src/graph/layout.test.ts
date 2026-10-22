@@ -1,6 +1,6 @@
 import type { GraphEdge, GraphNode } from '@ifa/protocol';
 import { describe, expect, it } from 'vitest';
-import { bloomOffsets, hash01, placeAll } from './layout';
+import { bloomOffsets, flightStart, hash01, placeAll } from './layout';
 import { MAX_DRIFT, simulate } from './layout.worker';
 import { LOD, R0, arcOf, spiralPoint } from './spiral';
 import { GraphStore } from './store';
@@ -156,6 +156,28 @@ describe('layout', () => {
       }
     }
     expect(moved).toBeGreaterThan(0);
+  });
+
+  it('recycled_slot_does_not_fly_in', () => {
+    const store = new GraphStore({ nodes: 4, edges: 4 });
+    store.applyPage({ nodes: [episode('a', TODAY), episode('b', TODAY)], edges: [] });
+    const ids: (string | undefined)[] = [];
+    const cur = new Float32Array(12).fill(5);
+    const target = new Float32Array(12).fill(9);
+    const from = new Float32Array(12);
+    flightStart(store, ids, cur, target, from);
+    // New nodes start at their target.
+    expect(Array.from(from.subarray(0, 6))).toEqual([9, 9, 9, 9, 9, 9]);
+    flightStart(store, ids, cur, target, from);
+    // Known nodes fly from where they are.
+    expect(Array.from(from.subarray(0, 6))).toEqual([5, 5, 5, 5, 5, 5]);
+    // `a` forgotten, `c` takes its slot: `c` does not fly in from `a`'s place.
+    const slot = store.slotOf('episode:a')!;
+    store.applyChanged({ kinds: ['episode'], upserted: [], deleted: ['episode:a'], full: false });
+    store.applyPage({ nodes: [episode('c', TODAY)], edges: [] });
+    expect(store.slotOf('episode:c')).toBe(slot);
+    flightStart(store, ids, cur, target, from);
+    expect(Array.from(from.subarray(3 * slot, 3 * slot + 3))).toEqual([9, 9, 9]);
   });
 
   it('bloom_offsets_ring', () => {

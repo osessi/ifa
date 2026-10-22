@@ -1,6 +1,6 @@
 import type { LayoutInput, LayoutMessage } from './layout.worker';
 import { ageOf, arcOf, dayKeyOf, lodOf, spiralPoint } from './spiral';
-import type { GraphStore } from './store';
+import type { GraphStore, StoreNode } from './store';
 
 /** Week beads hang this far below their days; month clusters this far below their weeks. */
 export const WEEK_DROP = 2.2;
@@ -126,6 +126,20 @@ export function bloomOffsets(
     out[3 * n.slot + 1] = center[1] + a[1] * c + b[1] * s;
     out[3 * n.slot + 2] = center[2] + a[2] * c + b[2] * s;
   });
+}
+
+/**
+ * Where a flight to `target` starts: from `cur`, except slots that were empty or held another node at the last call
+ * (`ids`, updated in place), which start at their target instead of flying in from elsewhere.
+ */
+export function flightStart(store: GraphStore, ids: (string | undefined)[], cur: Float32Array, target: Float32Array, out: Float32Array): void {
+  out.set(cur);
+  for (let s = 0; s < store.capacity; s++) {
+    const id = (store.node(s) as StoreNode | undefined)?.id;
+    if (id === ids[s]) continue;
+    ids[s] = id;
+    out.set(target.subarray(3 * s, 3 * s + 3), 3 * s);
+  }
 }
 
 type V3 = [number, number, number];

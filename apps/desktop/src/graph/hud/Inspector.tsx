@@ -40,6 +40,10 @@ export interface InspectorProps {
   timeZone: string;
   call: Call;
   dispatch: (a: NavAction) => void;
+  /** Flies to an item, looking it up first when it is not loaded. */
+  onPick: (id: string) => void;
+  /** Bumped when a memory change may concern what the panel shows: it fetches again. */
+  refresh?: number;
   /** Deleted for good: drop it from the store and the navigation at once (graph id, or a fact id). */
   onDeleted: (target: ForgetTarget, id: string) => void;
   onFail: (e: unknown) => void;
@@ -146,11 +150,13 @@ function BadgeList({ badges }: { badges: Badge[] }) {
   );
 }
 
+type Pick = InspectorProps['onPick'];
+
 /** A listed item: a button that flies to it. */
-function Item({ id, children, dispatch, sub }: { id: string; children: ReactNode; dispatch: InspectorProps['dispatch']; sub?: string }) {
+function Item({ id, children, pick, sub }: { id: string; children: ReactNode; pick: Pick; sub?: string }) {
   return (
     <li>
-      <button type="button" className="gi-item" onClick={() => dispatch({ type: 'select', id })}>
+      <button type="button" className="gi-item" onClick={() => pick(id)}>
         {sub !== undefined && <span className="gi-time">{sub}</span>}
         <span className="plain" dir="auto">
           {children}
@@ -169,11 +175,11 @@ function Section({ title, children }: { title: string; children: ReactNode }) {
   );
 }
 
-function MomentList({ items, dispatch }: { items: Moment[]; dispatch: InspectorProps['dispatch'] }) {
+function MomentList({ items, pick }: { items: Moment[]; pick: Pick }) {
   return (
     <ul className="gi-list">
       {items.map((x) => (
-        <Item key={x.id} id={x.id} sub={x.time} dispatch={dispatch}>
+        <Item key={x.id} id={x.id} sub={x.time} pick={pick}>
           {x.title}
         </Item>
       ))}
@@ -181,13 +187,13 @@ function MomentList({ items, dispatch }: { items: Moment[]; dispatch: InspectorP
   );
 }
 
-function Names({ title, items, dispatch }: { title: string; items: Named[]; dispatch: InspectorProps['dispatch'] }) {
+function Names({ title, items, pick }: { title: string; items: Named[]; pick: Pick }) {
   if (items.length === 0) return null;
   return (
     <Section title={title}>
       <ul className="gi-chips">
         {items.map((x) => (
-          <Item key={x.id} id={x.id} dispatch={dispatch}>
+          <Item key={x.id} id={x.id} pick={pick}>
             {x.name}
           </Item>
         ))}
@@ -377,7 +383,7 @@ export function Inspector(p: InspectorProps) {
       live = false;
     };
     // The focus and explicit reloads drive fetching; the store's later pages do not refetch the panel.
-  }, [focusId, focus.level, reload]);
+  }, [focusId, focus.level, reload, p.refresh]);
 
   if (focusId === null) return null;
   const data = loaded?.id === focusId ? loaded.data : undefined;
@@ -402,9 +408,9 @@ export function Inspector(p: InspectorProps) {
           )}
         </header>
         {d.summary ? <Prose text={d.summary} /> : <p className="gi-muted">{t.noSummary}</p>}
-        <Section title={t.moments}>{d.moments.length ? <MomentList items={d.moments} dispatch={p.dispatch} /> : <p className="gi-muted">{t.noMoments}</p>}</Section>
-        <Names title={t.people} items={d.people} dispatch={p.dispatch} />
-        <Names title={t.topics} items={d.topics} dispatch={p.dispatch} />
+        <Section title={t.moments}>{d.moments.length ? <MomentList items={d.moments} pick={p.onPick} /> : <p className="gi-muted">{t.noMoments}</p>}</Section>
+        <Names title={t.people} items={d.people} pick={p.onPick} />
+        <Names title={t.topics} items={d.topics} pick={p.onPick} />
       </>
     );
     if (data.summaryId) deleteOf = { target: forgetTarget({ kind: 'summary', id: data.summaryId })!, id: data.summaryId };
@@ -422,7 +428,7 @@ export function Inspector(p: InspectorProps) {
             <ul className="gi-list">
               {d.weeks.map((w) => (
                 <li key={w.id}>
-                  <button type="button" className="gi-item gi-item-block" onClick={() => p.dispatch({ type: 'select', id: w.id })}>
+                  <button type="button" className="gi-item gi-item-block" onClick={() => p.onPick(w.id)}>
                     <strong className="plain" dir="auto">{w.title}</strong>
                     <span className="plain gi-muted" dir="auto">{displayText(w.summary, 280)}</span>
                   </button>
@@ -435,15 +441,15 @@ export function Inspector(p: InspectorProps) {
           <Section title={t.days}>
             <ul className="gi-list">
               {d.days.map((x) => (
-                <Item key={x.id} id={x.id} dispatch={p.dispatch}>
+                <Item key={x.id} id={x.id} pick={p.onPick}>
                   {x.title}
                 </Item>
               ))}
             </ul>
           </Section>
         )}
-        <Names title={t.people} items={d.people} dispatch={p.dispatch} />
-        <Names title={t.topics} items={d.topics} dispatch={p.dispatch} />
+        <Names title={t.people} items={d.people} pick={p.onPick} />
+        <Names title={t.topics} items={d.topics} pick={p.onPick} />
       </>
     );
     if (data.summaryId) deleteOf = { target: forgetTarget({ kind: 'summary', id: data.summaryId })!, id: data.summaryId };
@@ -505,14 +511,14 @@ export function Inspector(p: InspectorProps) {
         )}
         {d.momentsByDay.map((day) => (
           <Section key={day.key} title={day.title}>
-            <MomentList items={day.moments} dispatch={p.dispatch} />
+            <MomentList items={day.moments} pick={p.onPick} />
           </Section>
         ))}
         {d.related.length > 0 && (
           <Section title={t.related}>
             <ul className="gi-chips">
               {d.related.map((x) => (
-                <Item key={x.id} id={x.id} dispatch={p.dispatch}>
+                <Item key={x.id} id={x.id} pick={p.onPick}>
                   {x.label}
                 </Item>
               ))}

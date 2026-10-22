@@ -434,6 +434,16 @@
   inset: 0;
 }
 
+/* The Overlay title bar: drags the window; the HUD starts below it (hudLayout's TITLE_BAR). */
+.graph-drag {
+  position: absolute;
+  top: 0;
+  left: 0;
+  right: 0;
+  height: 28px;
+  z-index: 1;
+}
+
 .graph-stage-wrap:focus-visible {
   box-shadow: inset 0 0 0 2px rgba(243, 195, 107, 0.45);
 }

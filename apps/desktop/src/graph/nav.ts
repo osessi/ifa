@@ -1,4 +1,4 @@
-import { ageOf, arcOf, dayKeyOf, spiralPoint } from './spiral';
+import { LOD, ageOf, arcOf, dayKeyOf, lodVisible, spiralPoint } from './spiral';
 import type { GraphStore } from './store';
 
 /** What the owner looks at: the whole spiral, a week or month, a day (summary id, or a day key without one), a node. */
@@ -57,8 +57,12 @@ export const initialNav = (): NavState => ({ stack: [{ level: 'overview' }], tim
 
 const top = (s: NavState) => s.stack[s.stack.length - 1]!;
 const clampAge = (a: number, ctx: NavContext) => Math.max(0, Math.min(a, oldest(ctx)));
-const oldest = (ctx: NavContext) => (ctx.days.length ? Math.max(0, ageOf(ctx.days[ctx.days.length - 1]!, ctx.today)) : 0);
+/** Age of a day key, clamped at 0 (a day slightly in the future, from clock skew, is today). */
+const ageAt = (k: string, ctx: NavContext) => Math.max(0, ageOf(k, ctx.today));
+const oldest = (ctx: NavContext) => (ctx.days.length ? ageAt(ctx.days[ctx.days.length - 1]!, ctx) : 0);
 const isPeriod = (id: string) => (id.startsWith('month:') ? 'month' : 'week');
+/** Entities followed one after another keep only the last ones in the breadcrumb. */
+const ENTITY_TAIL = 2;
 
 /** Distance from the cursor to a span (0 inside it). */
 function gap(age: number, span: [number, number] | null): number {
@@ -85,18 +89,25 @@ function focus(s: NavState, f: Focused, ctx: NavContext, inspectorOpen = s.inspe
   } else {
     const at = s.stack.findIndex((x) => x.level !== 'overview' && x.id === f.id);
     stack = at > 0 ? s.stack.slice(0, at + 1) : [...s.stack, f];
+    // The trailing entities (no place in time) are capped, oldest dropped.
+    let first = stack.length;
+    while (first > 1 && isEntity(stack[first - 1]!, ctx)) first--;
+    const extra = stack.length - first - ENTITY_TAIL;
+    if (extra > 0) stack = [...stack.slice(0, first), ...stack.slice(first + extra)];
   }
   const span = ctx.ageSpan(f.id);
   const timeAge = span && gap(s.timeAge, span) > 0 ? Math.max(0, span[0]) : s.timeAge;
   return { stack, timeAge, inspectorOpen };
 }
 
+const isEntity = (f: Focus, ctx: NavContext) => f.level === 'node' && ctx.ageSpan(f.id) === null;
+
 /** The day with content nearest `age`. */
 function dayNear(age: number, ctx: NavContext): string | null {
   let best: string | null = null;
   let d = Infinity;
   for (const k of ctx.days) {
-    const g = Math.abs(ageOf(k, ctx.today) - age);
+    const g = Math.abs(ageAt(k, ctx) - age);
     if (g < d) [best, d] = [k, g];
   }
   return best;
@@ -104,7 +115,7 @@ function dayNear(age: number, ctx: NavContext): string | null {
 
 /** The next day with content strictly older (`dir` +1) than `oldestAge`, or newer (−1) than `newestAge`. */
 function nextDay(dir: 1 | -1, newestAge: number, oldestAge: number, ctx: NavContext): string | null {
-  const ages = ctx.days.map((k) => ageOf(k, ctx.today));
+  const ages = ctx.days.map((k) => ageAt(k, ctx));
   // `days` is newest first: the first older one, or the last newer one.
   if (dir === 1) return ctx.days[ages.findIndex((a) => a > oldestAge)] ?? null;
   for (let i = ages.length - 1; i >= 0; i--) if (ages[i]! < newestAge) return ctx.days[i]!;
@@ -115,7 +126,7 @@ function step(s: NavState, dir: 1 | -1, ctx: NavContext): NavState {
   const f = top(s);
   if (f.level === 'overview') {
     const k = nextDay(dir, s.timeAge, s.timeAge, ctx);
-    return k ? { ...s, timeAge: ageOf(k, ctx.today) } : s;
+    return k ? { ...s, timeAge: ageAt(k, ctx) } : s;
   }
   if (f.level === 'node') {
     const parent = ctx.parentOf(f.id);
@@ -126,14 +137,14 @@ function step(s: NavState, dir: 1 | -1, ctx: NavContext): NavState {
   }
   const span = ctx.ageSpan(f.id);
   if (!span) return s;
-  const k = nextDay(dir, span[0], span[1], ctx);
-  if (!k) return s;
-  const day = ctx.focusOf(k)!;
-  if (f.level === 'day') return { ...focus(s, day, ctx), timeAge: ageOf(k, ctx.today) };
-  // A period steps to the period of the same kind (week or month) holding that day.
-  const ancestors = chain(day, ctx).filter((x) => x.level === 'period');
-  const same = ancestors.find((x) => isPeriod(x.id) === isPeriod(f.id)) ?? ancestors.at(-1) ?? day;
-  return { ...focus(s, same, ctx), timeAge: ageOf(k, ctx.today) };
+  for (let k = nextDay(dir, span[0], span[1], ctx); k; k = nextDay(dir, ageAt(k, ctx), ageAt(k, ctx), ctx)) {
+    const day = ctx.focusOf(k)!;
+    if (f.level === 'day') return { ...focus(s, day, ctx), timeAge: ageAt(k, ctx) };
+    // A period steps to the next period of the same kind (week or month); days without one are skipped.
+    const same = chain(day, ctx).find((x) => x.level === 'period' && isPeriod(x.id) === isPeriod(f.id) && x.id !== f.id);
+    if (same) return { ...focus(s, same, ctx), timeAge: ageAt(k, ctx) };
+  }
+  return s;
 }
 
 function zoomIn(s: NavState, ctx: NavContext): NavState {
@@ -142,8 +153,11 @@ function zoomIn(s: NavState, ctx: NavContext): NavState {
     const k = dayNear(s.timeAge, ctx);
     if (!k) return s;
     const day = ctx.focusOf(k)!;
-    const moved = { ...s, timeAge: ageOf(k, ctx.today) };
-    return focus(moved, ctx.parentOf(day.id) ?? day, ctx);
+    const age = ageAt(k, ctx);
+    const week = ctx.parentOf(day.id);
+    // Old rings show months from the overview, not weeks: land on what is on screen.
+    const month = week && !lodVisible(LOD.WEEK, age, Infinity) ? ctx.parentOf(week.id) : null;
+    return focus({ ...s, timeAge: age }, month ?? week ?? day, ctx);
   }
   if (f.level === 'node') return s;
   const children = ctx.childrenOf(f.id);
@@ -196,8 +210,12 @@ export function navReduce(s: NavState, a: NavAction, ctx: NavContext): NavState 
       const from = ctx.dayKeyOf(a.range.from);
       const to = ctx.dayKeyOf(Math.max(a.range.from, a.range.to - 1));
       const day = ctx.focusOf(from) ?? { level: 'day', id: from };
-      const f = from === to ? day : (ctx.parentOf(day.id) ?? day);
-      return { ...focus(s, f, ctx), timeAge: Math.max(0, ageOf(from, ctx.today)) };
+      const week = ctx.parentOf(day.id);
+      // A day, a week (up to 7 days), else the month the range starts in.
+      const days = ageOf(from, to);
+      const month = days > 6 ? (ctx.focusOf(`month:${from.slice(0, 7)}`) ?? (week && ctx.parentOf(week.id))) : null;
+      const f = days === 0 ? day : (month ?? week ?? day);
+      return { ...focus(s, f, ctx), timeAge: ageAt(from, ctx) };
     }
     case 'today':
       return { ...focus(s, ctx.focusOf(ctx.today) ?? { level: 'day', id: ctx.today }, ctx), timeAge: 0 };

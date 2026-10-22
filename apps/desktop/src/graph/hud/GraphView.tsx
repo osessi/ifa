@@ -8,7 +8,7 @@ import { keyToAction } from '../input';
 import { placeAll, runLayout } from '../layout';
 import { initialNav, navContext, navReduce, type NavAction, type NavContext } from '../nav';
 import type { GraphCanvasProps } from '../scene/GraphCanvas';
-import { GraphSource, type GraphFocus } from '../source';
+import { GraphSource, type GraphChange, type GraphFocus } from '../source';
 import { dayKeyOf } from '../spiral';
 import { GraphStore, TIER_BUDGET } from '../store';
 import { typeSize } from '../theme';
@@ -55,6 +55,8 @@ export function GraphView({ invoke = defaultInvoke, listen = defaultListen, Scen
   const [win, setWin] = useState(() => ({ w: window.innerWidth, h: window.innerHeight }));
   const [groups, setGroups] = useState<Set<TypeGroup>>(() => new Set(ALL_GROUPS));
   const [time, setTime] = useState<TimeFilter>(null);
+  const [inspectorTick, setInspectorTick] = useState(0);
+  const [hidden, setHidden] = useState(() => document.hidden);
   const [positions, setPositions] = useState<Float32Array>(() => new Float32Array(3 * store.capacity));
 
   const source = useRef<GraphSource | null>(null);
@@ -126,8 +128,8 @@ export function GraphView({ invoke = defaultInvoke, listen = defaultListen, Scen
     },
     [dispatch],
   );
-  // Stable, so the search's debounce is not restarted by every render.
-  const onSearchPick = useCallback((id: string) => void pick(id).catch(fail), [pick, fail]);
+  // Stable, so the search's debounce is not restarted by every render (the inspector uses it too).
+  const onPick = useCallback((id: string) => void pick(id).catch(fail), [pick, fail]);
   const onSearchJump = useCallback((r: { from: number; to: number }) => void jump(r).catch(fail), [jump, fail]);
   const onFocus = useRef<(f: GraphFocus) => void>(() => undefined);
   onFocus.current = (f) => {
@@ -136,9 +138,18 @@ export function GraphView({ invoke = defaultInvoke, listen = defaultListen, Scen
       .catch(fail);
   };
 
+  // Gone from the memory (forgotten anywhere, merged, or missing after a reload): out of the navigation; the
+  // inspector fetches again when the change may concern it.
+  const onChanged = useRef<(c: GraphChange) => void>(() => undefined);
+  onChanged.current = ({ removed, touched }) => {
+    for (const id of removed) dispatch({ type: 'deleted', id });
+    const top = navRef.current.stack[navRef.current.stack.length - 1]!;
+    if (removed.length || touched === null || (top.level !== 'overview' && touched.includes(top.id))) setInspectorTick((n) => n + 1);
+  };
+
   // The source: events, the focus kept for a new window, then the first load.
   useEffect(() => {
-    const src = new GraphSource({ invoke, listen, store, onUpdate: updated, onLocked: lock, onFocus: (f) => onFocus.current(f) });
+    const src = new GraphSource({ invoke, listen, store, onUpdate: updated, onLocked: lock, onFocus: (f) => onFocus.current(f), onChanged: (c) => onChanged.current(c) });
     source.current = src;
     let live = true;
     const first = src.start().then(() => src.load());
@@ -161,20 +172,24 @@ export function GraphView({ invoke = defaultInvoke, listen = defaultListen, Scen
     invoke('graph_cpu_arch').then((r) => !dead && setCpuArch(typeof r === 'string' ? r : null), () => undefined);
     void listen('graph-keepout', (e) => setKeepout((e.payload as Rect | null) ?? null)).then((u) => (dead ? u() : (un = u)));
     const onResize = () => setWin({ w: window.innerWidth, h: window.innerHeight });
+    const onVisibility = () => setHidden(document.hidden);
     window.addEventListener('resize', onResize);
+    document.addEventListener('visibilitychange', onVisibility);
     return () => {
       dead = true;
       un?.();
       window.removeEventListener('resize', onResize);
+      document.removeEventListener('visibilitychange', onVisibility);
     };
   }, [invoke, listen]);
 
   // Positions: the spiral (pure), then the light entity force in the worker, re-run when the store or the day changes.
+  // A hidden or minimised window ends the worker; showing it again re-runs the layout.
   useEffect(() => {
     const pos = new Float32Array(3 * store.capacity);
     placeAll(store, today, TZ, pos);
     setPositions(pos);
-    if (typeof Worker === 'undefined') return;
+    if (hidden || typeof Worker === 'undefined') return;
     const movable = new Uint8Array(store.capacity);
     const sizes = new Float32Array(store.capacity);
     let entities = 0;
@@ -187,7 +202,7 @@ export function GraphView({ invoke = defaultInvoke, listen = defaultListen, Scen
     }
     if (entities === 0) return;
     return runLayout({ positions: pos.slice(), anchors: pos.slice(), movable, sizes }, (p) => setPositions(p));
-  }, [store, version, today]);
+  }, [store, version, today, hidden]);
 
   // Keyboard, and every input keeps the unlock alive.
   useEffect(() => {
@@ -272,6 +287,7 @@ export function GraphView({ invoke = defaultInvoke, listen = defaultListen, Scen
 
   return (
     <div className="graph-view">
+      <div className="graph-drag" data-tauri-drag-region="" />
       <div className="graph-stage-wrap" ref={stage} tabIndex={0} data-graph-stage="" aria-label={t.stage}>
         <Suspense fallback={null}>
           <Scene
@@ -293,11 +309,11 @@ export function GraphView({ invoke = defaultInvoke, listen = defaultListen, Scen
       ) : (
         <div className="graph-hud" ref={hud} role="region" aria-label={t.hud}>
           <Breadcrumb stack={nav.stack} store={store} today={today} dispatch={dispatch} style={place(layout.breadcrumb)} />
-          <SearchField call={call} inputRef={search} onPick={onSearchPick} onJump={onSearchJump} onFail={fail} style={place(layout.search)} />
+          <SearchField call={call} inputRef={search} onPick={onPick} onJump={onSearchJump} onFail={fail} style={place(layout.search)} />
           <TypeFilter on={groups} onChange={setGroups} style={place(layout.filters)} />
           <Timeline ctx={ctx} nav={nav} dispatch={dispatch} onFilter={onTimeFilter} onSettle={onSettle} style={place(layout.timeline)} />
           {nav.inspectorOpen && nav.stack.length > 1 && (
-            <Inspector nav={nav} ctx={ctx} store={store} timeZone={TZ} call={call} dispatch={dispatch} onDeleted={onDeleted} onFail={fail} style={place(layout.inspector)} />
+            <Inspector nav={nav} ctx={ctx} store={store} timeZone={TZ} call={call} dispatch={dispatch} onPick={onPick} refresh={inspectorTick} onDeleted={onDeleted} onFail={fail} style={place(layout.inspector)} />
           )}
           {notice && (
             <p className="graph-notice" role="status" style={{ left: layout.timeline.x, top: layout.timeline.y - 40 }}>

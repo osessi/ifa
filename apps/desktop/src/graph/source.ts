@@ -6,6 +6,8 @@ type Listen = (event: string, cb: (e: { payload: unknown }) => void) => Promise<
 type Page = { nodes: GraphNode[]; edges: GraphEdge[]; next: string | null };
 export type GraphFocus = { id: string } | { range: { from: number; to: number } };
 type Range = { from?: number; to?: number };
+/** Ids gone from the memory, and ids changed (`null`: possibly anything, after a full change). */
+export type GraphChange = { removed: string[]; touched: string[] | null };
 
 /** Per `memory.graph` page (the brain's default; a page also stops at its byte budget). */
 const PAGE_LIMIT = 2_000;
@@ -40,6 +42,7 @@ export class GraphSource {
       onUpdate: () => void;
       onLocked: () => void;
       onFocus: (f: GraphFocus) => void;
+      onChanged?: (c: GraphChange) => void;
     },
   ) {}
 
@@ -115,14 +118,15 @@ export class GraphSource {
       } while (cursor);
     };
     await pages({ kinds: ['summary'] }, () => PAGE_LIMIT);
-    store.sweep(seen, SUMMARIES);
+    const gone = store.sweep(seen, SUMMARIES);
     const summaries = seen.size;
     let months = 0;
     for (const s of store.live()) if (store.node(s).kind === 'month') months++;
     const budget = store.budget.nodes - summaries - months;
     await pages({ kinds: ['entity', 'episode'], ...q }, () => budget - (seen.size - summaries));
-    store.sweep(seen, ITEMS, q);
+    gone.push(...store.sweep(seen, ITEMS, q));
     this.o.onUpdate();
+    if (gone.length) this.o.onChanged?.({ removed: gone, touched: [] });
   }
 
   private async lookup(ids: string[]): Promise<void> {
@@ -140,6 +144,7 @@ export class GraphSource {
   private changed(c: MemoryChanged): void {
     const r = this.o.store.applyChanged(c);
     this.o.onUpdate();
+    this.o.onChanged?.({ removed: c.deleted, touched: c.full ? null : [...c.upserted, ...r.refetch] });
     for (const id of r.refetch) this.pending.refetch.add(id);
     this.pending.reload ||= r.reload;
     this.cancelTimer();

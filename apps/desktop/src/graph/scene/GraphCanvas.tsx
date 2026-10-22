@@ -4,7 +4,7 @@ import { useEffect, useLayoutEffect, useMemo, useRef, useState } from 'react';
 import * as THREE from 'three';
 import { toDay } from '../filters';
 import { LABEL_BUDGET, labelText, pickLabels, projectSlots } from '../labels';
-import { bloomOffsets } from '../layout';
+import { bloomOffsets, flightStart } from '../layout';
 import type { Focus, NavAction, NavContext, NavState } from '../nav';
 import { FrameWindow, adapt, chooseTier, initialQuality, type Quality } from '../quality';
 import { ageOf, arcOf, dayKeyOf, msUntilNextMidnight, spiralPoint } from '../spiral';
@@ -28,6 +28,8 @@ export interface SceneShared {
   /** Where the positions are heading (layout, plus the bloom of a focused entity). */
   target: Float32Array;
   motion: { from: Float32Array; t0: number; active: boolean };
+  /** The node id each slot held at the last flight (a recycled slot does not fly in from its old occupant). */
+  slotIds: (string | undefined)[];
   /** Per slot: 0 rest, 1 related to the focus, 2 the focus. */
   hi: Float32Array;
   /** Per slot: importance, 2 for summaries and months (never cut by quality). */
@@ -49,6 +51,7 @@ function createShared(store: GraphStore): SceneShared {
     cur: new Float32Array(3 * n),
     target: new Float32Array(3 * n),
     motion: { from: new Float32Array(3 * n), t0: 0, active: false },
+    slotIds: new Array<string | undefined>(n),
     hi: new Float32Array(n),
     imp: new Float32Array(n),
     projected: new Float32Array(3 * n),
@@ -95,7 +98,20 @@ export interface GraphCanvasProps {
   cpuArch?: string | null;
 }
 
-const reducedMotion = () => globalThis.matchMedia?.('(prefers-reduced-motion: reduce)').matches ?? false;
+const REDUCED = '(prefers-reduced-motion: reduce)';
+
+/** The system's « Réduire les animations », followed live. */
+function useReducedMotion(): boolean {
+  const [reduced, setReduced] = useState(() => globalThis.matchMedia?.(REDUCED).matches ?? false);
+  useEffect(() => {
+    const mq = globalThis.matchMedia?.(REDUCED);
+    if (!mq) return;
+    const on = () => setReduced(mq.matches);
+    mq.addEventListener('change', on);
+    return () => mq.removeEventListener('change', on);
+  }, []);
+  return reduced;
+}
 const top = (nav: NavState): Focus => nav.stack[nav.stack.length - 1]!;
 const DATE = /^\d{4}-\d{2}-\d{2}$/;
 const ease = (x: number) => 1 - (1 - x) ** 3;
@@ -178,7 +194,7 @@ function SceneRoot(p: GraphCanvasProps & { shared: SceneShared; quality: Quality
   const invalidate = useThree((t) => t.invalidate);
   const camera = useThree((t) => t.camera);
   const size = useThree((t) => t.size);
-  const reduced = useMemo(reducedMotion, []);
+  const reduced = useReducedMotion();
   const focus = top(nav);
   const focusId = focus.level === 'overview' ? null : focus.id;
   const focusSlot = focusId === null ? undefined : store.slotOf(focusId);
@@ -251,11 +267,7 @@ function SceneRoot(p: GraphCanvasProps & { shared: SceneShared; quality: Quality
       bloomOffsets(center, [...weight].map(([slot, w]) => ({ slot, weight: w })), target);
     }
     const m = shared.motion;
-    m.from.set(shared.cur);
-    // Slots that were empty start where they belong instead of flying in from the centre.
-    for (let s = 0; s < store.capacity; s++) {
-      if (m.from[3 * s] === 0 && m.from[3 * s + 1] === 0 && m.from[3 * s + 2] === 0) m.from.set(target.subarray(3 * s, 3 * s + 3), 3 * s);
-    }
+    flightStart(store, shared.slotIds, shared.cur, target, m.from);
     shared.target.set(target);
     m.t0 = performance.now();
     m.active = !reduced;

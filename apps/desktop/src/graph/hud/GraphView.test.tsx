@@ -1,5 +1,5 @@
 // @vitest-environment jsdom
-import type { GraphNode } from '@ifa/protocol';
+import type { EntityRecord, EpisodeRecord, GraphNode } from '@ifa/protocol';
 import { act, cleanup, fireEvent, render, screen, waitFor } from '@testing-library/react';
 import { afterEach, describe, expect, it, vi } from 'vitest';
 import type { GraphCanvasProps } from '../scene/GraphCanvas';
@@ -12,6 +12,30 @@ const base = { importance: 0.5, pinned: false, localOnly: false };
 const NOW = Date.now();
 const awa: GraphNode = { ...base, id: 'entity:awa', kind: 'entity', subkind: 'person', label: 'Awa', firstAt: NOW - 3_600_000, lastAt: NOW - 3_600_000 };
 const call: GraphNode = { ...base, id: 'episode:call', kind: 'episode', subkind: 'conversation', label: 'Appel avec Awa', firstAt: NOW - 3_600_000, lastAt: NOW - 3_600_000 };
+
+const callRecord: EpisodeRecord = {
+  kind: 'episode',
+  id: 'call',
+  ts: NOW - 3_600_000,
+  endedAt: NOW - 3_000_000,
+  source: 'conversation',
+  title: 'Appel avec Awa',
+  content: 'Awa rappelle demain pour le devis.',
+  importance: 0.5,
+  effectiveImportance: 0.5,
+  pinned: false,
+  localOnly: false,
+  tainted: false,
+  extraction: 'done',
+  conversationId: null,
+  compacted: false,
+};
+const awaRecord: EntityRecord = { kind: 'entity', id: 'awa', entityKind: 'person', name: 'Awa', aliases: [], firstSeenAt: NOW, lastSeenAt: NOW, mentionCount: 1, importance: 0.5, effectiveImportance: 0.5, pinned: false, localOnly: false };
+/** The inspector's reads: the call (with Awa related), an empty day list. */
+const inspectorReads: Record<string, Handler> = {
+  memory_get: () => ({ record: callRecord, facts: [], episodes: [], entities: [awaRecord] }),
+  memory_list: () => ({ items: [] }),
+};
 
 type Handler = (args: Record<string, unknown> | undefined) => unknown;
 
@@ -119,5 +143,85 @@ describe('GraphView', () => {
     const key = `${tomorrow.getFullYear()}-${String(tomorrow.getMonth() + 1).padStart(2, '0')}-${String(tomorrow.getDate()).padStart(2, '0')}`;
     act(() => midnight!(key));
     await waitFor(() => expect(Number(scene().dataset.age)).toBe(before + 1));
+  });
+
+  it('external_forget_pops_focus_and_clears_inspector', async () => {
+    const core = fakeCore([awa, call], inspectorReads);
+    render(<GraphView invoke={core.invoke} listen={core.listen} Scene={FakeScene} />);
+    await waitFor(() => expect(scene().dataset.nodes).toBe('2'));
+    core.fire('graph-focus', { id: 'episode:call' });
+    expect(await screen.findByText('Awa rappelle demain pour le devis.')).toBeTruthy();
+    // Forgotten elsewhere (voice, memory window): the focus pops to its day, the text leaves the screen.
+    core.fire('memory-changed', { kinds: ['episode'], upserted: [], deleted: ['episode:call'], full: false });
+    await waitFor(() => expect(scene().dataset.focus).toMatch(/^\d{4}-\d{2}-\d{2}$/));
+    expect(screen.queryByText('Awa rappelle demain pour le devis.')).toBeNull();
+  });
+
+  it('full_reload_without_the_focus_pops_it', async () => {
+    const items = [awa, call];
+    const core = fakeCore(items, inspectorReads);
+    render(<GraphView invoke={core.invoke} listen={core.listen} Scene={FakeScene} />);
+    await waitFor(() => expect(scene().dataset.nodes).toBe('2'));
+    core.fire('graph-focus', { id: 'episode:call' });
+    expect(await screen.findByText('Awa rappelle demain pour le devis.')).toBeTruthy();
+    items.splice(items.indexOf(call), 1);
+    core.fire('memory-changed', { kinds: [], upserted: [], deleted: [], full: true });
+    await waitFor(() => expect(scene().dataset.focus).toMatch(/^\d{4}-\d{2}-\d{2}$/));
+    expect(screen.queryByText('Awa rappelle demain pour le devis.')).toBeNull();
+  });
+
+  it('inspector_item_not_loaded_is_looked_up', async () => {
+    // Awa is related to the call but not loaded: a click looks her up, then flies to her.
+    const world = [awa, call];
+    const core = fakeCore([call], {
+      ...inspectorReads,
+      memory_graph: (args) => {
+        const p = (args?.params ?? {}) as { kinds?: string[]; ids?: string[] };
+        if (p.ids) return { nodes: world.filter((n) => p.ids!.includes(n.id)), edges: [], next: null };
+        return { nodes: p.kinds?.includes('summary') ? [] : [call], edges: [], next: null };
+      },
+    });
+    render(<GraphView invoke={core.invoke} listen={core.listen} Scene={FakeScene} />);
+    await waitFor(() => expect(scene().dataset.nodes).toBe('1'));
+    core.fire('graph-focus', { id: 'episode:call' });
+    fireEvent.click(await screen.findByRole('button', { name: 'Awa' }));
+    await waitFor(() => expect(scene().dataset.focus).toBe('entity:awa'));
+    expect(core.invoke).toHaveBeenCalledWith('memory_graph', { params: { ids: ['entity:awa'] } });
+  });
+
+  it('hidden_window_ends_the_layout_worker', async () => {
+    const workers: { terminated: boolean }[] = [];
+    class FakeWorker {
+      terminated = false;
+      onmessage: unknown = null;
+      onerror: unknown = null;
+      constructor() {
+        workers.push(this);
+      }
+      postMessage() {}
+      terminate() {
+        this.terminated = true;
+      }
+    }
+    vi.stubGlobal('Worker', FakeWorker);
+    const setHidden = (h: boolean) => {
+      Object.defineProperty(document, 'hidden', { configurable: true, get: () => h });
+      act(() => void document.dispatchEvent(new Event('visibilitychange')));
+    };
+    try {
+      const core = fakeCore([awa, call]);
+      render(<GraphView invoke={core.invoke} listen={core.listen} Scene={FakeScene} />);
+      await waitFor(() => expect(scene().dataset.nodes).toBe('2'));
+      await waitFor(() => expect(workers.length).toBeGreaterThan(0));
+      setHidden(true);
+      expect(workers.every((w) => w.terminated)).toBe(true);
+      const before = workers.length;
+      setHidden(false);
+      expect(workers.length).toBe(before + 1);
+      expect(workers.at(-1)!.terminated).toBe(false);
+    } finally {
+      vi.unstubAllGlobals();
+      Reflect.deleteProperty(document, 'hidden');
+    }
   });
 });

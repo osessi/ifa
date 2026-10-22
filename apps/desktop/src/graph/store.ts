@@ -215,14 +215,19 @@ export class GraphStore {
     return n;
   }
 
-  /** Drops the loaded entities and episodes overlapping `range` (all of them without one) that `seen` lacks. */
-  sweep(seen: Set<string>, kinds: ReadonlySet<StoreNode['kind']>, range?: { from?: number; to?: number }): void {
+  /** Drops the loaded nodes of `kinds` overlapping `range` (all of them without one) that `seen` lacks; returns their ids. */
+  sweep(seen: Set<string>, kinds: ReadonlySet<StoreNode['kind']>, range?: { from?: number; to?: number }): string[] {
     const r = { from: range?.from ?? -Infinity, to: range?.to ?? Infinity };
+    const gone: string[] = [];
     for (const s of [...this.live()]) {
       const n = this.nodes[s]!;
-      if (kinds.has(n.kind) && !seen.has(n.id) && n.firstAt < r.to && n.lastAt >= r.from) this.removeNode(s);
+      if (kinds.has(n.kind) && !seen.has(n.id) && n.firstAt < r.to && n.lastAt >= r.from) {
+        gone.push(n.id);
+        this.removeNode(s);
+      }
     }
     this.finish();
+    return gone;
   }
 
   /** Forgets everything, deleted ids included (the memory was locked). */

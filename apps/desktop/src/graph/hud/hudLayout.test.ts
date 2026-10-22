@@ -1,5 +1,5 @@
 import { describe, expect, it } from 'vitest';
-import { intersects, layoutHud, type Rect } from './hudLayout';
+import { TITLE_BAR, intersects, layoutHud, type Rect } from './hudLayout';
 
 const KEEPOUT = { width: 300, height: 260 };
 
@@ -12,6 +12,8 @@ function keepouts(w: number, h: number): Record<string, Rect> {
     bottomLeft: { x: 0, y: h - height, width, height },
     bottomRight: { x: w - width, y: h - height, width, height },
     middleRight: { x: w - width, y: (h - height) / 2, width, height },
+    // Orb, bubble and alerts together at the right edge.
+    orbBubbleAlerts: { x: w - 360, y: Math.max(0, (h - 700) / 2), width: 360, height: Math.min(700, h) },
   };
 }
 
@@ -25,6 +27,8 @@ describe('layoutHud', () => {
         const hud = layoutHud({ w, h }, k);
         for (const [name, r] of Object.entries(hud)) {
           expect(intersects(r, k), `${where}: ${name}`).toBe(false);
+          // Never under the traffic lights or the drag strip.
+          expect(r.width === 0 || r.y >= TITLE_BAR, `${where}: ${name} below the title bar`).toBe(true);
           expect(r.x >= 0 && r.y >= 0 && r.x + r.width <= w && r.y + r.height <= h, `${where}: ${name} on screen`).toBe(true);
         }
         // The inspector sits on the side opposite the keep-out.
@@ -38,10 +42,11 @@ describe('layoutHud', () => {
 
   it('hud_without_keepout_defaults', () => {
     const hud = layoutHud({ w: 1440, h: 900 }, null);
-    expect(hud.inspector).toEqual({ x: 1440 - 16 - 360, y: 16, width: 360, height: 900 - 32 });
+    expect(hud.inspector).toEqual({ x: 1440 - 16 - 360, y: TITLE_BAR, width: 360, height: 900 - TITLE_BAR - 16 });
     expect(hud.timeline).toEqual({ x: 16, y: 900 - 16 - 72, width: 1440 - 16 - 360 - 16 - 16, height: 72 });
     expect(hud.breadcrumb.x).toBe(16);
-    expect(hud.breadcrumb.y).toBe(16);
+    expect(hud.breadcrumb.y).toBe(TITLE_BAR);
+    expect(intersects(hud.breadcrumb, { x: 0, y: 0, width: 80, height: TITLE_BAR })).toBe(false);
     expect(hud.search.x).toBe(16);
     expect(hud.search.y).toBeGreaterThan(hud.breadcrumb.y);
     // Narrow windows: the inspector overlays the scene, the bars use the whole width.

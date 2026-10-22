@@ -109,6 +109,49 @@ describe('navReduce', () => {
     expect(w.timeAge).toBe(9);
   });
 
+  it('jump_long_range_focuses_month', () => {
+    const { run } = setup(october());
+    const s = run({ type: 'jumpTo', range: { from: at('2026-10-01'), to: at('2026-11-01') } });
+    expect(s.stack.at(-1)).toEqual({ level: 'period', id: 'month:2026-10' });
+  });
+
+  it('entity_trail_is_capped', () => {
+    const { run } = setup([...october(), entity('ben'), entity('cyr')]);
+    const s = run({ type: 'select', id: 'episode:call' }, { type: 'select', id: 'entity:awa' }, { type: 'select', id: 'entity:ben' }, { type: 'select', id: 'entity:cyr' });
+    expect(ids(s).slice(-3)).toEqual(['episode:call', 'entity:ben', 'entity:cyr']);
+  });
+
+  it('step_period_keeps_level', () => {
+    // 2026-10-08 has a moment but no week summary: a week step skips it.
+    const { run } = setup([...october(), episode('old', '2026-10-08')]);
+    const older = run({ type: 'select', id: 'summary:w20261019' }, { type: 'step', dir: 1 });
+    expect(older.stack.at(-1)).toEqual({ level: 'period', id: 'summary:w20261012' });
+    const none = run({ type: 'select', id: 'summary:w20261012' }, { type: 'step', dir: 1 });
+    expect(none.stack.at(-1)).toEqual({ level: 'period', id: 'summary:w20261012' });
+    const newer = run({ type: 'select', id: 'summary:w20261012' }, { type: 'step', dir: -1 });
+    expect(newer.stack.at(-1)).toEqual({ level: 'period', id: 'summary:w20261019' });
+  });
+
+  it('zoom_month_to_week', () => {
+    const { run } = setup(october());
+    const s = run({ type: 'select', id: 'month:2026-10' }, { type: 'zoomIn' });
+    expect(s.stack.at(-1)).toEqual({ level: 'period', id: 'summary:w20261019' });
+  });
+
+  it('zoom_in_old_ring_lands_on_month', () => {
+    // More than 26 weeks old: the overview shows months there, not weeks.
+    const { run } = setup([week('2026-03-02'), day('2026-03-04'), episode('march', '2026-03-04')]);
+    const s = run({ type: 'scrub', delta: 231 }, { type: 'zoomIn' });
+    expect(s.stack.at(-1)).toEqual({ level: 'period', id: 'month:2026-03' });
+  });
+
+  it('future_day_counts_as_today', () => {
+    // A moment a little in the future (clock skew) is at age 0, never negative.
+    const { run } = setup([day('2026-10-22'), day('2026-10-19')]);
+    expect(run({ type: 'step', dir: 1 }).timeAge).toBe(2);
+    expect(run({ type: 'scrub', delta: 2 }, { type: 'step', dir: -1 }).timeAge).toBe(0);
+  });
+
   it('scrub_is_clamped', () => {
     const { run } = setup(october());
     expect(run({ type: 'scrub', delta: -5 }).timeAge).toBe(0);

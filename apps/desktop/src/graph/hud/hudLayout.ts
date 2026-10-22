@@ -16,6 +16,8 @@ export interface HudLayout {
 
 const M = 16;
 const GAP = 8;
+/** The Overlay title bar: the traffic lights and the window's drag strip sit above this line, the HUD below it. */
+export const TITLE_BAR = 32;
 const INSPECTOR = 360;
 const TIMELINE = 72;
 /** Below this width the inspector overlays the scene and the bars use the whole width. */
@@ -51,7 +53,7 @@ function clearBar(r: Rect, k: Rect | null, lo: number, hi: number, h: number): R
   const below = { ...r, y: bottom(k) + GAP };
   if (bottom(below) <= h - M) return below;
   const above = { ...r, y: k.y - GAP - r.height };
-  return above.y >= M ? above : empty(r);
+  return above.y >= TITLE_BAR ? above : empty(r);
 }
 
 /** The inspector column out of the keep-out: cut to the taller part above or below it. */
@@ -71,16 +73,16 @@ function clearColumn(r: Rect, k: Rect | null): Rect {
 export function layoutHud(win: { w: number; h: number }, keepout: Rect | null): HudLayout {
   const { w, h } = win;
   const side = keepout && keepout.x + keepout.width / 2 > w / 2 ? 'left' : 'right';
-  const inspector = clearColumn({ x: side === 'right' ? w - M - INSPECTOR : M, y: M, width: INSPECTOR, height: h - 2 * M }, keepout);
+  const inspector = clearColumn({ x: side === 'right' ? w - M - INSPECTOR : M, y: TITLE_BAR, width: INSPECTOR, height: h - TITLE_BAR - M }, keepout);
   const wide = w >= NARROW;
   const lo = wide && side === 'left' ? M + INSPECTOR + M : M;
   const hi = wide && side === 'right' ? w - M - INSPECTOR - M : w - M;
   const band = hi - lo;
   const bar = (y: number, size: { width: number; height: number }) =>
     clearBar({ x: lo, y, width: Math.min(size.width, band), height: size.height }, keepout, lo, hi, h);
-  const breadcrumb = bar(M, BREADCRUMB);
-  const search = bar(M + BREADCRUMB.height + GAP, SEARCH);
-  const filters = bar(M + BREADCRUMB.height + SEARCH.height + 2 * GAP, FILTERS);
+  const breadcrumb = bar(TITLE_BAR, BREADCRUMB);
+  const search = bar(TITLE_BAR + BREADCRUMB.height + GAP, SEARCH);
+  const filters = bar(TITLE_BAR + BREADCRUMB.height + SEARCH.height + 2 * GAP, FILTERS);
   const timeline = bar(h - M - TIMELINE, { width: band, height: TIMELINE });
   return { inspector, timeline, search, filters, breadcrumb };
 }

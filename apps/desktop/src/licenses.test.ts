@@ -6,7 +6,7 @@ import { describe, expect, it } from 'vitest';
 const ALLOWED = new Set(['MIT', 'ISC', 'BSD-2-Clause', 'BSD-3-Clause', 'Apache-2.0', 'Zlib', '0BSD']);
 const APP = fileURLToPath(new URL('..', import.meta.url));
 
-type Pkg = { name: string; version?: string; license?: string | { type: string }; licenses?: { type: string }[]; dependencies?: Record<string, string> };
+type Pkg = { name: string; version?: string; license?: string | { type: string }; licenses?: { type: string }[]; dependencies?: Record<string, string>; optionalDependencies?: Record<string, string> };
 
 /** Node resolution from `from`: the nearest `node_modules/<name>` up the tree (pnpm links siblings there). */
 function resolve(from: string, name: string): string | null {
@@ -43,6 +43,11 @@ describe('production dependencies', () => {
         const d = resolve(dir, name);
         if (d) walk(d, false);
         else missing.push(`${key} → ${name}`);
+      }
+      // Optional ones too, when installed here (a platform-specific build may be absent).
+      for (const name of Object.keys(pkg.optionalDependencies ?? {})) {
+        const d = resolve(dir, name);
+        if (d) walk(d, false);
       }
     };
     walk(APP, true);

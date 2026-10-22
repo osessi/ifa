@@ -148,7 +148,7 @@ export function CameraRig(p: {
       }
       e.preventDefault();
       e.stopPropagation();
-      if (a.type === 'pan') void controls.truck(a.dx * PAN_PER_PX * controls.distance, a.dy * PAN_PER_PX * controls.distance, true);
+      if (a.type === 'pan') void controls.truck(a.dx * PAN_PER_PX * controls.distance, a.dy * PAN_PER_PX * controls.distance, !latest.current.reduced);
       else latest.current.dispatch(a as NavAction);
     };
     const onDown = (e: PointerEvent) => {
