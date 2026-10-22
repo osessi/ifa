@@ -1,0 +1,29 @@
+{
+  "$schema": "../gen/schemas/desktop-schema.json",
+  "identifier": "graph",
+  "description": "Memory graph window: reads and edits the memory through the core's unlock gate (shared with the memory window); no export, no settings.",
+  "windows": [
+    "graph"
+  ],
+  "permissions": [
+    "core:event:allow-listen",
+    "core:event:allow-unlisten",
+    "core:window:allow-close",
+    "core:window:allow-start-dragging",
+    "allow-memory-search",
+    "allow-memory-list",
+    "allow-memory-get",
+    "allow-memory-update",
+    "allow-memory-forget",
+    "allow-memory-pin",
+    "allow-memory-merges",
+    "allow-memory-merge",
+    "allow-memory-graph",
+    "allow-memory-stats",
+    "allow-memory-keepalive",
+    "allow-graph-keepout",
+    "allow-graph-focus-take",
+    "allow-graph-cpu-arch",
+    "allow-graph-open"
+  ]
+}

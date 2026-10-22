@@ -209,6 +209,8 @@ describe('memory tools', () => {
     expect(done.undoable).toBe(true);
     await h.deps.undo.take(done.callId)!(new AbortController().signal);
     expect((await recall({ query: MARK }, recallDeps(h))).hits.length).toBeGreaterThan(0);
+    // The undo brings the exchange back into the open memory windows.
+    expect(h.kicks.at(-1)).toBe('restore');
   });
 
   it('forget_item_requires_kind_and_id', async () => {

@@ -13,7 +13,8 @@
     "hint": "Clic droit : menu",
     "menu": {
       "settings": "Réglages…",
-      "memory": "Ma mémoire…"
+      "memory": "Ma mémoire…",
+      "graph": "Ma mémoire en 3D"
     },
     "memoryRefused": "Mémoire non déverrouillée"
   },
@@ -725,7 +726,7 @@
         "l’activité de {n} jours"
       ],
       "title": "Supprimer définitivement ?",
-      "delete": "Supprimer",
+      "delete": "Supprimer définitivement",
       "cancel": "Annuler"
     },
     "tabs": {
@@ -742,7 +743,6 @@
     "exported": "Mémoire exportée : {episodes} souvenirs, {facts} faits, {entities} personnes et sujets, {summaries} résumés, {activity} sessions d’activité.",
     "exportFailed": "L’export n’a pas abouti.",
     "graph": "Voir en 3D",
-    "graphSoon": "Bientôt : la vue en 3D de ta mémoire.",
     "localOnly": "reste sur cet ordinateur",
     "pinned": "épinglé",
     "pin": "Épingler",
@@ -856,5 +856,97 @@
       "open": "Ouvrir ma mémoire",
       "invalid": "Valeur hors limites."
     }
+  },
+  "graph": {
+    "weekOf": "semaine du {day}",
+    "window": "Ma mémoire en 3D",
+    "root": "Mémoire",
+    "back": "Revenir en arrière",
+    "path": "Où vous êtes",
+    "weekTitle": "Semaine du {day}",
+    "inspector": "Ce qui s’est passé",
+    "close": "Fermer",
+    "loading": "Chargement…",
+    "moments": "Moments",
+    "people": "Personnes",
+    "topics": "Sujets",
+    "days": "Jours",
+    "weeks": "Semaines",
+    "facts": "Faits",
+    "related": "Liés",
+    "noSummary": "Pas encore de résumé pour ce jour.",
+    "noMoments": "Aucun moment chargé pour ce jour.",
+    "stats": "{conversations} conversations · {facts} nouveaux faits · {time} devant l’écran",
+    "seen": "de {from} à {to}",
+    "external": "vient d’un contenu externe",
+    "sources": {
+      "conversation": "Conversation",
+      "remember": "Note",
+      "capture": "Capture d’écran",
+      "recap": "Récapitulatif"
+    },
+    "summaryKinds": {
+      "day": "Résumé du jour",
+      "week": "Résumé de la semaine"
+    },
+    "fields": {
+      "title": "Titre",
+      "importance": "Importance",
+      "name": "Nom",
+      "kind": "Type",
+      "aliases": "Autres noms, séparés par des virgules"
+    },
+    "mergeWith": "Fusionner avec {name}",
+    "notSame": "Ce n’est pas la même personne",
+    "mergeAsk": "Est-ce la même personne que {name} ?",
+    "stage": "Votre mémoire dans le temps. Flèches : avancer et zoomer. F6 : passer aux commandes.",
+    "hud": "Commandes de la vue",
+    "search": "Rechercher, ou « il y a deux jours »",
+    "searchLabel": "Rechercher dans votre mémoire",
+    "searchEmpty": "Aucun souvenir ne correspond.",
+    "types": {
+      "label": "Types affichés",
+      "person": "Personnes",
+      "organization": "Organisations",
+      "project": "Projets",
+      "topic": "Sujets",
+      "place": "Lieux",
+      "moments": "Moments",
+      "summaries": "Résumés",
+      "others": "Autres"
+    },
+    "timeline": {
+      "label": "Ligne du temps",
+      "today": "Aujourd’hui",
+      "replay": "Rejouer",
+      "stop": "Arrêter",
+      "all": "Toute la période",
+      "ago": {
+        "days": [
+          "il y a {n} jour",
+          "il y a {n} jours"
+        ],
+        "weeks": [
+          "il y a {n} semaine",
+          "il y a {n} semaines"
+        ],
+        "months": [
+          "il y a {n} mois",
+          "il y a {n} mois"
+        ],
+        "years": [
+          "il y a {n} an",
+          "il y a {n} ans"
+        ]
+      }
+    },
+    "locked": {
+      "title": "Votre mémoire est verrouillée",
+      "hint": "Déverrouillez-la avec Touch ID ou votre mot de passe.",
+      "unlock": "Déverrouiller",
+      "refused": "Déverrouillage refusé."
+    },
+    "empty": "Votre mémoire est encore vide. Parlez avec Ifa, elle se remplira ici.",
+    "loadFailed": "Impossible de lire la mémoire."
   }
 }

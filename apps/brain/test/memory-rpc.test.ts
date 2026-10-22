@@ -394,6 +394,20 @@ describe('memory RPC', () => {
     expect(changed[0]!.params.deleted).toContain(f);
   });
 
+  it('agent_forget_and_undo_refresh_windows', async () => {
+    const { b } = await started();
+    const changes = (from: number) => b.written.slice(from).filter((m) => m.method === 'memory.changed');
+    let before = b.written.length;
+    // The agent's « oublie ça » and its undo kick the service as the tools do.
+    b.ctx.memory!.kick('forget');
+    expect(changes(before)).toHaveLength(1);
+    expect(changes(before)[0]!.params).toMatchObject({ full: true, upserted: [], deleted: [] });
+    before = b.written.length;
+    b.ctx.memory!.kick('restore');
+    expect(changes(before)).toHaveLength(1);
+    expect(changes(before)[0]!.params).toMatchObject({ full: true });
+  });
+
   it('merges_and_merge', async () => {
     const { b, db, store } = await started();
     const a = entity(store, 'Awa Diop');
