@@ -1329,7 +1329,7 @@ mod tests {
             (
                 "graph",
                 with(
-                    &[listen[0], listen[1], "core:window:allow-close"],
+                    &[listen[0], listen[1], "core:window:allow-close", drag],
                     &[
                         "memory_search",
                         "memory_list",

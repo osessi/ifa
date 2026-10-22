@@ -316,6 +316,10 @@ fn check_export_window(label: &str) -> Result<(), String> {
     check_window(label, &[MEMORY_LABEL])
 }
 
+fn check_screen_time_window(label: &str) -> Result<(), String> {
+    check_window(label, &[MEMORY_LABEL])
+}
+
 /// Tells the open memory windows the core relocked, so they drop what they show (no payload).
 pub fn notify_locked(app: &AppHandle) {
     for w in MEMORY_WINDOWS {
@@ -364,7 +368,18 @@ relay_commands! {
     memory_pin => "memory.pin",
     memory_merge => "memory.merge",
     memory_graph => "memory.graph",
-    memory_screen_time => "memory.screen_time",
+}
+
+/// Screen time stays in the memory window: the graph does not show it.
+#[tauri::command]
+pub async fn memory_screen_time(
+    window: tauri::Window,
+    lock: State<'_, Arc<MemoryLock>>,
+    supervisor: State<'_, Supervisor>,
+    params: Value,
+) -> Result<Value, String> {
+    check_screen_time_window(window.label())?;
+    relay(&lock, supervisor.inner(), "memory.screen_time", params).await
 }
 
 #[tauri::command]
@@ -762,6 +777,9 @@ mod tests {
         // Export stays in the memory window (fresh Touch ID there).
         assert!(check_export_window(MEMORY_LABEL).is_ok());
         assert!(check_export_window(GRAPH_LABEL).is_err());
+        // Screen time too: the graph never reads it.
+        assert!(check_screen_time_window(MEMORY_LABEL).is_ok());
+        assert!(check_screen_time_window(GRAPH_LABEL).is_err());
     }
 
     #[test]

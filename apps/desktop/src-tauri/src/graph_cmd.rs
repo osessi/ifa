@@ -474,7 +474,12 @@ mod tests {
         assert_eq!(g["visible"], json!(false));
         assert_eq!(g["url"], json!("index.html?view=graph"));
         assert_eq!(g["backgroundColor"], json!("#07080C"));
-        for above in [ORB_LABEL, crate::agent::BUBBLE_LABEL] {
+        for above in [
+            ORB_LABEL,
+            crate::agent::BUBBLE_LABEL,
+            crate::window::PANEL_LABEL,
+            crate::window::ALERTS_LABEL,
+        ] {
             assert_eq!(window_conf(above)["alwaysOnTop"], json!(true), "{above}");
         }
     }
