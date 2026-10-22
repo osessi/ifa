@@ -1,0 +1,102 @@
+name: ci
+
+on:
+  pull_request:
+  push:
+    branches: [main]
+
+permissions:
+  contents: read
+
+concurrency:
+  group: ci-${{ github.ref }}
+  cancel-in-progress: true
+
+env:
+  CARGO_TERM_COLOR: always
+  CARGO_INCREMENTAL: 0
+
+jobs:
+  test:
+    name: ${{ matrix.name }}
+    runs-on: ${{ matrix.os }}
+    timeout-minutes: 90
+    # Windows and Linux are expected red until the workspace is ported (step 11, Task 2).
+    continue-on-error: ${{ matrix.experimental }}
+    strategy:
+      fail-fast: false
+      matrix:
+        include:
+          - { name: mac-arm64, os: macos-15, experimental: false, build_only: false }
+          - { name: mac-intel, os: macos-15-intel, experimental: false, build_only: false }
+          - { name: windows, os: windows-latest, experimental: true, build_only: false }
+          - { name: linux, os: ubuntu-24.04, experimental: true, build_only: false }
+          # Oldest supported glibc for the Linux packages: build only.
+          - { name: linux-floor, os: ubuntu-22.04, experimental: true, build_only: true }
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+
+      - name: System packages (Linux)
+        if: runner.os == 'Linux'
+        run: scripts/ci/linux-deps.sh
+      - name: Build tools (Windows)
+        if: runner.os == 'Windows'
+        shell: pwsh
+        run: scripts/ci/windows-deps.ps1
+      - name: Build tools (macOS)
+        if: runner.os == 'macOS'
+        run: command -v cmake || brew install cmake
+
+      - uses: pnpm/action-setup@d9184bf108216479bc5a137cc391f4d7b14c870b # v6.1.0
+      - uses: actions/setup-node@949feb2413d6458794dcd2491c4babbbce0c15c1 # v7.1.0
+        with:
+          node-version-file: .nvmrc
+          cache: pnpm
+      - name: Rust toolchain (rust-toolchain.toml)
+        run: rustup component add clippy rustfmt
+      - uses: Swatinem/rust-cache@2201cc584a476d1b508be977bbe4b7d1c7a52e9c # v2.9.3
+        with:
+          # Pull requests read the cache, only main writes it.
+          save-if: ${{ github.event_name == 'push' }}
+
+      - run: pnpm install --frozen-lockfile
+
+      - name: Build (glibc floor)
+        if: matrix.build_only
+        run: cargo test --workspace --no-run
+
+      - name: TypeScript
+        if: ${{ !matrix.build_only }}
+        run: pnpm -r exec tsc --noEmit
+      - name: Vitest
+        if: ${{ !matrix.build_only }}
+        run: pnpm test
+      - name: rustfmt
+        if: ${{ !matrix.build_only }}
+        run: cargo fmt --all --check
+      - name: Clippy
+        if: ${{ !matrix.build_only }}
+        run: cargo clippy --workspace --all-targets -- -D warnings
+      - name: Cargo test
+        if: ${{ !matrix.build_only && runner.os != 'Linux' }}
+        run: cargo test --workspace
+      - name: Cargo test (Linux, under Xvfb)
+        if: ${{ !matrix.build_only && runner.os == 'Linux' }}
+        run: xvfb-run -a cargo test --workspace
+
+      # Real OS vaults under the runner user, test service `ifa-ci`, entries deleted after.
+      - name: Vault round trip (Credential Manager)
+        if: ${{ !matrix.build_only && runner.os == 'Windows' }}
+        env:
+          IFA_CI_VAULT: '1'
+        run: cargo test -p ifa-vault --test ci_win_vault -- --ignored
+      - name: Vault round trip (gnome-keyring, throwaway password)
+        if: ${{ !matrix.build_only && runner.os == 'Linux' }}
+        env:
+          IFA_CI_KEYRING: '1'
+        run: >-
+          dbus-run-session -- sh -c
+          'echo ci-throwaway | gnome-keyring-daemon --unlock --components=secrets --daemonize > /dev/null
+          && cargo test -p ifa-vault --test ci_linux_vault -- --ignored'

@@ -12,6 +12,12 @@ Agent IA de bureau, construit avec Tauri 2.
 - Rust (toolchain stable, voir `rust-toolchain.toml`)
 - cmake (`brew install cmake`) : requis à la compilation de whisper.cpp (crate `ifa-voice`), donc par `cargo build` et `cargo test --workspace`
 
+**Windows** (10 22H2 or 11, x64): Visual Studio Build Tools with the « Desktop development with C++ » workload, CMake, and LLVM for bindgen's libclang (`winget install Kitware.CMake LLVM.LLVM`, then set `LIBCLANG_PATH=C:\Program Files\LLVM\bin`). WebView2 ships with Windows. `scripts/ci/windows-deps.ps1` is what CI runs.
+
+**Linux** (Ubuntu 22.04 / 24.04 or Fedora): a C toolchain, CMake, clang, pkg-config and the WebKitGTK 4.1, AppIndicator, librsvg, D-Bus, ALSA and PipeWire development headers. On Ubuntu, `scripts/ci/linux-deps.sh` installs them (and the headless desktop pieces CI tests run under).
+
+From macOS, `scripts/check-targets.sh` runs Clippy on the pure-Rust crates for the Windows and Linux targets (`rustup target add x86_64-pc-windows-msvc x86_64-unknown-linux-gnu`); the crates that build C code are checked by CI.
+
 ## Commandes
 
 ```sh
