@@ -19,6 +19,8 @@
   --on-accent: #FFFFFF;
   --accent-soft: color-mix(in srgb, var(--accent) 45%, #FFFFFF);
   --brass: #B8893A;
+  /* The Du strokes of the brand wordmark: one brass in every theme. */
+  --brand-du: #C9A14A;
   --danger: #C4261D;
   --warn: #9A5B00;
   --ok: #1F7A35;

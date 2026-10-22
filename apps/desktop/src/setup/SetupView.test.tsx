@@ -27,6 +27,7 @@ const catalog = {
       vision: { provider: 'dashscope', model: 'qw-a' },
     },
     premium: { general: { provider: 'anthropic', model: 'an-a' }, complex: { provider: 'anthropic', model: 'an-a' }, vision: null },
+    premium_openai: { general: { provider: 'openai', model: 'oa-a' }, complex: { provider: 'openai', model: 'oa-a' }, vision: null },
     local: { general: null, complex: null, vision: null },
   },
 };
@@ -90,7 +91,10 @@ vi.mock('@tauri-apps/api/webviewWindow', () => ({
   }),
 }));
 // The orb draws with WebGL, which jsdom lacks.
-vi.mock('../orb/Orb', () => ({ Orb: ({ label }: { label: string }) => <div role="img" aria-label={label} /> }));
+vi.mock('../orb/Orb', () => ({
+  Orb: ({ label }: { label: string }) => <div role="img" aria-label={label} />,
+  createOrbInput: () => ({ cursor: null, gaze: null, level: 0, levelAt: -Infinity, happyAt: -Infinity, wake: () => undefined }),
+}));
 
 const { SetupView } = await import('./SetupView');
 const { WAKE_TEST_MS } = await import('./steps/WakeTest');
@@ -115,16 +119,27 @@ beforeEach(() => {
 });
 afterEach(cleanup);
 
-describe('setup assistant — welcome, privacy, models', () => {
-  it('first_name_bounded', async () => {
+describe('setup assistant — welcome, name, look, states, models', () => {
+  it('welcome_says_what_ifa_is', async () => {
     await openAt('welcome');
-    const field = screen.getByRole('textbox', { name: t.welcome.nameLabel });
+    expect(screen.getByRole('heading', { level: 1 }).textContent).toBe(t.welcome.title);
+    for (const line of t.welcome.lines) screen.getByText(shown(line));
+    // No « Plus tard » before the first step, and nothing asked of macOS.
+    expect(screen.queryByRole('button', { name: t.later })).toBeNull();
+    fireEvent.click(screen.getByRole('button', { name: t.welcome.start }));
+    await screen.findByRole('heading', { name: t.name.title });
+    expect(cmds().filter((c) => PROMPTS.includes(c))).toEqual([]);
+  });
+
+  it('first_name_bounded', async () => {
+    await openAt('name');
+    const field = screen.getByRole('textbox', { name: t.name.nameLabel });
     fireEvent.change(field, { target: { value: 'A'.repeat(200) } });
     fireEvent.click(screen.getByRole('button', { name: t.continue }));
-    expect(await screen.findByText(t.welcome.nameInvalid)).toBeTruthy();
+    expect(await screen.findByText(t.name.nameInvalid)).toBeTruthy();
     expect(field.getAttribute('aria-invalid')).toBe('true');
     expect(setCalls('user.first_name')).toHaveLength(0);
-    expect(screen.getByRole('heading', { level: 1 }).textContent).toBe(t.welcome.title);
+    expect(screen.getByRole('heading', { level: 1 }).textContent).toBe(t.name.title);
 
     fireEvent.change(field, { target: { value: ' Awa ' } });
     fireEvent.click(screen.getByRole('button', { name: t.continue }));
@@ -134,17 +149,21 @@ describe('setup assistant — welcome, privacy, models', () => {
 
   it('step_saved_on_change', async () => {
     await openAt('welcome');
+    fireEvent.click(screen.getByRole('button', { name: t.welcome.start }));
+    await screen.findByRole('heading', { name: t.name.title });
     fireEvent.click(screen.getByRole('button', { name: t.continue }));
     await screen.findByRole('heading', { name: t.look.title });
     fireEvent.click(screen.getByRole('button', { name: t.continue }));
-    await screen.findByRole('heading', { name: t.privacy.title });
-    fireEvent.click(screen.getByRole('button', { name: t.privacy.understood }));
-    await screen.findByRole('heading', { name: t.models.title });
+    await screen.findByRole('heading', { name: t.states.title });
+    // The settings' state preview, with its captions.
+    screen.getByRole('radiogroup', { name: fr.settings.general.states });
     fireEvent.click(screen.getByRole('button', { name: t.back }));
-    await screen.findByRole('heading', { name: t.privacy.title });
-    expect(setCalls('setup.step').map((c) => c.args?.value)).toEqual(['look', 'privacy', 'models', 'privacy']);
+    await screen.findByRole('heading', { name: t.look.title });
+    expect(setCalls('setup.step').map((c) => c.args?.value)).toEqual(['name', 'look', 'states', 'look']);
     // The progress glyph tells where the owner is.
-    screen.getByRole('img', { name: fmtProgress(3, 8) });
+    screen.getByRole('img', { name: fmtProgress(3, 11) });
+    // The brand lockup heads the window.
+    expect(document.querySelector('.setup-header [role="img"]')?.getAttribute('aria-label')).toBe(fr.brand.name);
   });
 
   it('look_chosen_in_setup_soft_eyes_by_default', async () => {
@@ -173,8 +192,53 @@ describe('setup assistant — welcome, privacy, models', () => {
     await waitFor(() => expect(cont.disabled).toBe(false));
     expect(setCalls('models.preset').map((c) => c.args?.value)).toEqual(['local']);
     expect(setCalls('models.roles')).toHaveLength(1);
-    // « Plus tard » does not exist on this screen.
-    expect(screen.queryByRole('button', { name: t.later })).toBeNull();
+  });
+
+  it('models_later_moves_on_without_a_preset', async () => {
+    await openAt('models');
+    fireEvent.click(screen.getByRole('button', { name: t.later }));
+    await screen.findByRole('heading', { name: t.speech.title });
+    expect(setCalls('models.preset')).toHaveLength(0);
+    expect(setCalls('setup.step').map((c) => c.args?.value)).toEqual(['speech']);
+  });
+
+  it('categories_name_no_model', async () => {
+    await openAt('models');
+    const cards = await screen.findAllByRole('radio');
+    expect(cards.map((c) => c.getAttribute('aria-labelledby') && document.getElementById(c.getAttribute('aria-labelledby')!)?.textContent)).toEqual(
+      ['economique', 'premium', 'local', 'custom'].map((id) => expect.stringContaining(t.models.presets[id as 'local'].title)),
+    );
+    const text = document.querySelector('.presets')!.textContent!;
+    for (const name of ['DeepSeek', 'Qwen', 'Claude', 'GPT']) expect(text).not.toContain(name);
+    // « Pro »: Anthropic by default, OpenAI on a click, both premium presets.
+    fireEvent.click(cards[1]!);
+    await waitFor(() => expect(setCalls('models.preset').map((c) => c.args?.value)).toEqual(['premium']));
+    fireEvent.click(await screen.findByRole('button', { name: fr.prefs.preset.premiumOpenai }));
+    await waitFor(() => expect(setCalls('models.preset').map((c) => c.args?.value)).toEqual(['premium', 'premium_openai']));
+  });
+
+  it('custom_model_typed_freely_with_its_key', async () => {
+    await openAt('models');
+    fireEvent.click(await screen.findByRole('radio', { name: new RegExp(t.models.presets.custom.title) }));
+    const service = screen.getByRole('combobox', { name: t.models.custom.provider }) as HTMLSelectElement;
+    // OpenRouter first: one key, every model.
+    expect(service.value).toBe('openrouter');
+    screen.getByText(shown(t.models.custom.openrouter));
+    // An empty name is refused before any write.
+    fireEvent.click(screen.getByRole('button', { name: t.models.custom.use }));
+    await screen.findByText(t.models.custom.modelInvalid);
+    expect(setCalls('models.roles')).toHaveLength(0);
+    fireEvent.change(screen.getByRole('textbox', { name: t.models.custom.model }), { target: { value: ' vendor/model-2031 ' } });
+    fireEvent.click(screen.getByRole('button', { name: t.models.custom.use }));
+    const choice = { provider: 'openrouter', model: 'vendor/model-2031' };
+    await waitFor(() => expect(setCalls('models.preset').map((c) => c.args?.value)).toEqual(['custom']));
+    expect(setCalls('models.roles').map((c) => c.args?.value)).toEqual([{ general: choice, complex: choice, vision: null }]);
+    // Its key goes to the vault through the usual field; « Continuer » waits for it or « Plus tard ».
+    await waitFor(() => expect(document.querySelectorAll('input[type="password"]')).toHaveLength(1));
+    expect([...document.querySelectorAll('.key-name')].map((n) => n.textContent)).toEqual([fr.providers.openrouter]);
+    // Endpoints with their own address are set in the settings.
+    fireEvent.click(screen.getByRole('button', { name: t.models.custom.openSettings }));
+    await waitFor(() => expect(calls.find((c) => c.cmd === 'settings_open')?.args).toEqual({ anchor: 'models.roles' }));
   });
 
   it('keys_requested_for_preset_only', async () => {
@@ -223,7 +287,7 @@ describe('setup assistant — welcome, privacy, models', () => {
   });
 
   it('no_permission_command_on_mount', async () => {
-    for (const step of ['welcome', 'look', 'privacy', 'models']) {
+    for (const step of ['welcome', 'name', 'look', 'states', 'models', 'speech', 'triggers']) {
       calls.length = 0;
       await openAt(step);
       await act(async () => {
@@ -280,7 +344,8 @@ describe('setup assistant — welcome, privacy, models', () => {
     const name = await screen.findByText(/evil/);
     expect(name.tagName).toBe('BDI');
     expect(name.textContent).not.toContain('‮');
-    expect(document.querySelector('.setup img, .setup b')).toBeNull();
+    // The only image is the brand's own icon.
+    expect(document.querySelector('.setup-screen img, .setup b')).toBeNull();
   });
 });
 
@@ -293,7 +358,7 @@ describe('setup assistant — voice', () => {
     expect((screen.getByRole('button', { name: t.continue }) as HTMLButtonElement).disabled).toBe(true);
     fireEvent.click(screen.getByRole('button', { name: t.later }));
     await waitFor(() => expect(setCalls('setup.voice_skipped').map((c) => c.args?.value)).toEqual([true]));
-    expect(setCalls('setup.step').map((c) => c.args?.value)).toEqual(['permissions']);
+    expect(setCalls('setup.step').map((c) => c.args?.value)).toEqual(['triggers']);
     expect(cmds()).not.toContain('voice_enroll_start');
   });
 
@@ -326,8 +391,22 @@ describe('setup assistant — voice', () => {
 });
 
 describe('setup assistant — re-opened from the settings', () => {
-  it('reopened_assistant_sends_voice_enrollment_to_the_settings', async () => {
+  it('reopened_assistant_enrolls_a_first_voice', async () => {
     settings['models.preset'] = 'local';
+    answers.voice_pack_status = { files: [], missingBytes: 0, freeBytes: 1e10, downloading: false };
+    answers.setup_state = { step: 'voice', completed: true };
+    render(<SetupView />);
+    // No voiceprint yet: the enrollment runs here.
+    const start = await screen.findByRole('button', { name: fr.voice.enroll.start });
+    expect((start as HTMLButtonElement).disabled).toBe(false);
+    expect(screen.queryByText(shown(t.voice.reenrollInSettings))).toBeNull();
+    expect((screen.getByRole('button', { name: t.continue }) as HTMLButtonElement).disabled).toBe(true);
+    screen.getByRole('button', { name: t.later });
+  });
+
+  it('reopened_assistant_sends_voice_reenrollment_to_the_settings', async () => {
+    settings['models.preset'] = 'local';
+    answers.voice_status = { enrolled: true, mic: 'authorized', state: 'idle', enrolling: false };
     answers.setup_state = { step: 'voice', completed: true };
     render(<SetupView />);
     await screen.findByText(shown(t.voice.reenrollInSettings));
@@ -335,6 +414,52 @@ describe('setup assistant — re-opened from the settings', () => {
     expect((screen.getByRole('button', { name: t.continue }) as HTMLButtonElement).disabled).toBe(false);
     fireEvent.click(screen.getByRole('button', { name: t.voice.openVoiceSettings }));
     await waitFor(() => expect(calls.find((c) => c.cmd === 'settings_open')?.args).toEqual({ anchor: 'voice.enroll' }));
+  });
+});
+
+describe('setup assistant — Ifa\'s voice, triggers', () => {
+  it('voice_heard_and_chosen_on_click', async () => {
+    answers.voice_list_voices = [
+      { id: 'v-fr', name: 'Thomas', lang: 'fr-FR', quality: 'default' },
+      { id: 'v-en', name: 'Samantha', lang: 'en-US', quality: 'default' },
+    ];
+    await openAt('speech');
+    // French voices only (and the system default), nothing spoken on mount.
+    await screen.findByRole('radio', { name: /Thomas/ });
+    expect(screen.queryByRole('radio', { name: /Samantha/ })).toBeNull();
+    expect(cmds()).not.toContain('voice_say');
+    fireEvent.click(screen.getByRole('button', { name: fmt(t.speech.play, { name: 'Thomas' }) }));
+    await waitFor(() => expect(cmds()).toContain('voice_say'));
+    expect(calls.find((c) => c.cmd === 'voice_set_voice')?.args).toEqual({ id: 'v-fr' });
+    expect((screen.getByRole('radio', { name: /Thomas/ }) as HTMLInputElement).checked).toBe(true);
+  });
+
+  it('voice_unavailable_said', async () => {
+    answers.voice_list_voices = [];
+    answers.voice_say = () => {
+      throw new Error('voix indisponible');
+    };
+    await openAt('speech');
+    await screen.findByText(shown(t.speech.empty));
+    fireEvent.click(await screen.findByRole('button', { name: fmt(t.speech.play, { name: fr.voice.settings.defaultVoice }) }));
+    await screen.findByText(t.speech.sayFailed);
+  });
+
+  it('triggers_show_shortcuts_and_switch_taps', async () => {
+    settings['voice.ptt_shortcut'] = 'Alt+Shift+Space';
+    answers.voice_pack_status = { files: [], missingBytes: 0, freeBytes: 1e10, downloading: false };
+    await openAt('triggers');
+    screen.getByText(shown(t.triggers.wake));
+    const taps = await screen.findByRole('switch', { name: t.triggers.taps });
+    expect(taps.getAttribute('aria-checked')).toBe('false');
+    // Without an enrolled voice, the hint says taps wait for it.
+    screen.getByText(shown(`${t.triggers.tapsHint} ${t.triggers.tapsNeedVoice}`));
+    fireEvent.click(taps);
+    await waitFor(() => expect(setCalls('triggers.taps_enabled').map((c) => c.args?.value)).toEqual([true]));
+    expect(taps.getAttribute('aria-checked')).toBe('true');
+    // Shortcuts are shown, never registered from here.
+    expect(cmds()).not.toContain('agent_shortcut_set');
+    expect(cmds()).not.toContain('voice_set_ptt_shortcut');
   });
 });
 
@@ -400,6 +525,14 @@ describe('setup assistant — permissions, wake test, done', () => {
     await screen.findByRole('heading', { name: t.done.title });
     // The microphone is never requested from here (its prompt is the enrollment's « Commencer »).
     expect(requests()).toHaveLength(0);
+  });
+
+  it('screen_control_cards_marked_essential', async () => {
+    enrolled();
+    await openAt('permissions');
+    screen.getByText(t.permissions.names.accessibility);
+    screen.getByText(t.permissions.essential);
+    expect(document.querySelector('.perm-card[data-essential]')).not.toBeNull();
   });
 
   it('relaunch_note_on_screen_recording', async () => {

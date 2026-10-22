@@ -37,7 +37,11 @@ export const answers: Record<string, unknown> = {
   setup_state: { step: 'welcome', completed: false },
   voice_status: { state: 'idle', enrolled: true, mic: 'authorized', enrolling: false },
   voice_pack_status: { files: [], missingBytes: 1.1e9, freeBytes: 40e9, downloading: false },
-  voice_list_voices: [],
+  voice_list_voices: [
+    { id: 'com.apple.voice.compact.fr-FR.Thomas', name: 'Thomas', lang: 'fr-FR', quality: 'default' },
+    { id: 'com.apple.voice.enhanced.fr-CA.Amelie', name: 'Amélie', lang: 'fr-CA', quality: 'enhanced' },
+    { id: 'com.apple.voice.compact.en-US.Samantha', name: 'Samantha', lang: 'en-US', quality: 'default' },
+  ],
   screen_permissions: { screenRecording: 'denied', accessibility: 'granted' },
   a11y_prefs: { reduceMotion: false, increaseContrast: false, reduceTransparency: false },
   models_catalog: {

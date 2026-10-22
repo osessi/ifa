@@ -11,12 +11,14 @@ import {
   Fingerprint,
   Hand,
   Info,
+  Keyboard,
   Laptop,
   Lock,
   Mic,
   Monitor,
   MousePointerClick,
   Moon,
+  Play,
   Puzzle,
   Search,
   Settings,
@@ -55,6 +57,8 @@ const ICONS = {
   laptop: Laptop,
   ban: Ban,
   waypoints: Waypoints,
+  play: Play,
+  keyboard: Keyboard,
 } satisfies Record<string, LucideIcon>;
 
 export type IconName = keyof typeof ICONS;

@@ -597,6 +597,21 @@ impl VoiceHub {
         });
     }
 
+    /// A voiceprint is stored, or may be (an unreadable vault may hold one).
+    pub fn may_hold_voiceprint(&self) -> bool {
+        let s = self.inner.state.lock().unwrap_or_else(|e| e.into_inner());
+        s.profile.is_some() || s.profile_unreadable
+    }
+
+    /// `may_hold_voiceprint`, answered on the control thread: after the vault read of `start`.
+    pub async fn voiceprint_after_load(&self) -> Result<bool, String> {
+        self.run(|inner| {
+            let s = inner.state.lock().unwrap_or_else(|e| e.into_inner());
+            s.profile.is_some() || s.profile_unreadable
+        })
+        .await
+    }
+
     fn enrolling(&self) -> bool {
         self.inner
             .state

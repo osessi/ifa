@@ -33,7 +33,8 @@ export function Done({ nav, ctx, shortcut }: { nav: Nav; ctx: SetupCtx; shortcut
   };
   const cards = permissionCards(ctx);
   const presets: Record<string, { title: string }> = fr.setup.models.presets;
-  const preset = ctx.preset === null ? '—' : (presets[ctx.preset]?.title ?? t.custom);
+  // « Pro » holds both premium presets; the vendor is in the settings.
+  const preset = ctx.preset === null ? '—' : (presets[ctx.preset === 'premium_openai' ? 'premium' : ctx.preset]?.title ?? t.custom);
   const [before, after] = t.body.split('{shortcut}');
 
   return (

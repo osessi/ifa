@@ -7,7 +7,7 @@ interface Props<T extends string> {
   options: { value: T; label: string; icon?: IconName; tone?: SegmentTone }[];
   value: T;
   onChange: (value: T) => void;
-  /** `large`: tall, full-width segments with bigger icons (choices that matter, like a source's policy). */
+  /** `large`: taller segments (32 px) with 16 px icons, for choices that matter (a source's policy). */
   size?: 'regular' | 'large';
 }
 
@@ -39,7 +39,7 @@ export function Segmented<T extends string>({ label, options, value, onChange, s
           data-tone={o.tone}
           onClick={() => onChange(o.value)}
         >
-          {o.icon && <Icon name={o.icon} size={size === 'large' ? 18 : 14} />}
+          {o.icon && <Icon name={o.icon} size={size === 'large' ? 16 : 14} />}
           {o.label}
         </button>
       ))}

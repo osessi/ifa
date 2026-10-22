@@ -75,10 +75,21 @@
     },
     "about": {
       "privacy": "Ifa ne collecte aucune donnée.",
-      "privacyHint": "Aucune télémétrie.",
-      "licences": "Composants libres",
-      "licencesHint": "Ifa utilise des composants libres sous licences permissives.",
-      "versionLabel": "Version"
+      "privacyHint": "Ifa n’envoie aucune statistique d’utilisation, ni à nous ni à personne.",
+      "versionLabel": "Version",
+      "licence": "Licence",
+      "licenceValue": "Licence à venir",
+      "links": "Liens",
+      "website": "Site web",
+      "source": "Code source",
+      "support": "Soutenir le projet",
+      "supportHint": "Offrez-nous un café",
+      "soon": "Bientôt",
+      "credits": "Remerciements",
+      "creditsHint": "Ifa s’appuie sur ces composants et modèles libres. Merci à leurs auteurs.",
+      "components": "Composants",
+      "componentsLicences": "Licences permissives (MIT, ISC, BSD, Apache 2.0), vérifiées à chaque version.",
+      "licenceUnconfirmed": "Licence à confirmer"
     },
     "general": {
       "you": "Vous",
@@ -304,15 +315,15 @@
     "preset": {
       "title": "Préréglage",
       "economique": "Économique",
-      "economiqueHint": "DeepSeek pour l’usage courant et les tâches complexes, Qwen pour les images.",
-      "premium": "Premium",
-      "premiumHint": "Les modèles les plus capables, chez Claude ou OpenAI.",
-      "premiumClaude": "Claude",
+      "economiqueHint": "Le meilleur rapport qualité-prix, pour tous les jours.",
+      "premium": "Pro",
+      "premiumHint": "Les modèles les plus capables, chez Anthropic ou OpenAI.",
+      "premiumClaude": "Anthropic",
       "premiumOpenai": "OpenAI",
       "local": "100 % local",
       "localHint": "Rien ne quitte ce Mac. Les demandes complexes sont moins bien traitées.",
       "custom": "Personnalisé",
-      "customHint": "Choisissez vous-même un modèle par rôle."
+      "customHint": "Choisissez vous-même : n’importe quel modèle, via sa clé, ou un service compatible OpenAI."
     },
     "roles": {
       "title": "Modèle par rôle",
@@ -1515,53 +1526,64 @@
     "loading": "Ifa se prépare…",
     "welcome": {
       "title": "Bonjour, je suis Ifa.",
-      "body": "Je vis sur votre Mac. Je vous écoute quand vous m’appelez, et j’agis quand vous me le demandez.",
-      "nameLabel": "Comment voulez-vous que je vous appelle ?",
-      "namePlaceholder": "Votre prénom (facultatif)",
-      "nameInvalid": "Écrivez un prénom en lettres, de 40 caractères au plus.",
+      "lines": [
+        "Je vis dans un coin de votre écran. Appelez-moi « Ifa », je vous écoute.",
+        "Je vois l’écran et j’agis à votre place : cliquer, écrire, ouvrir, quand vous me le demandez.",
+        "Vos souvenirs et votre voix restent sur ce Mac. Rien n’est envoyé, publié ou payé sans votre accord."
+      ],
+      "start": "Faisons connaissance",
       "orbLabel": "Ifa"
+    },
+    "name": {
+      "title": "Comment voulez-vous que je vous appelle ?",
+      "body": "Votre prénom, tel que vous aimez l’entendre. Vous pouvez le laisser vide.",
+      "nameLabel": "Votre prénom",
+      "namePlaceholder": "Par exemple : Awa",
+      "nameInvalid": "Écrivez un prénom en lettres, de 40 caractères au plus."
     },
     "look": {
       "title": "Mon regard",
       "body": "Choisissez mes couleurs et mes yeux. Vous pourrez tout changer dans Réglages › Général.",
       "orbLabel": "Ifa"
     },
+    "states": {
+      "title": "Mes états",
+      "body": "Choisissez un état : voici comment je vous montre ce que je fais. Mes couleurs suivent celles choisies juste avant."
+    },
     "privacy": {
-      "title": "Ce qui reste chez vous",
       "lines": [
         "Vos souvenirs, votre voix et vos réglages restent sur ce Mac, chiffrés.",
         "Seules les demandes envoyées au modèle en ligne que vous choisissez quittent l’ordinateur. Un témoin « en ligne » vous le signale.",
         "Je n’envoie, ne publie, ne supprime et ne paie rien sans votre accord.",
-        "Aucune télémétrie."
-      ],
-      "understood": "J’ai compris"
+        "Ifa n’envoie aucune statistique d’utilisation, ni à nous ni à personne."
+      ]
     },
     "models": {
       "title": "Où je réfléchis",
-      "body": "Choisissez un préréglage. Vous pourrez tout changer dans les réglages.",
+      "body": "Choisissez comment je réfléchis. Vous pourrez tout changer dans Réglages › Modèles.",
       "presetsLabel": "Préréglage",
       "recommended": "Recommandé",
       "presets": {
         "economique": {
           "title": "Économique",
-          "hint": "DeepSeek V4 Flash et Pro, Qwen VL pour voir l’écran."
+          "hint": "Le meilleur rapport qualité-prix, pour tous les jours."
         },
         "premium": {
-          "title": "Premium Claude",
-          "hint": "Les modèles Claude, les plus capables pour les tâches longues."
-        },
-        "premium_openai": {
-          "title": "Premium OpenAI",
-          "hint": "Les modèles d’OpenAI, pour l’usage courant comme pour les tâches complexes."
+          "title": "Pro",
+          "hint": "Les modèles les plus capables, pour les tâches longues et délicates."
         },
         "local": {
           "title": "100 % local",
           "hint": "Rien ne quitte ce Mac. Les demandes complexes sont moins bien traitées."
+        },
+        "custom": {
+          "title": "Personnalisé",
+          "hint": "Choisissez vous-même : n’importe quel modèle, via sa clé."
         }
       },
       "keysTitle": "Clés d’accès",
       "keysHint": "Collez la clé de chaque fournisseur. Elle est rangée dans le trousseau du Mac, jamais affichée.",
-      "keysLater": "Plus tard",
+      "keysLater": "Ajouter les clés plus tard",
       "keysLaterNote": "Ifa fonctionnera en local en attendant.",
       "keysLaterNoLocal": "Sans clé ni modèle local, Ifa ne pourra pas encore répondre.",
       "downloadsTitle": "Téléchargements",
@@ -1577,15 +1599,48 @@
       "unavailable": "Ifa démarre encore. Cette étape s’affichera dans un instant.",
       "notEnoughSpace": "Pas assez d’espace libre : libérez {size} ou décochez un téléchargement.",
       "failed": "Échec : {reason}.",
-      "retry": "Réessayer"
+      "retry": "Réessayer",
+      "vendor": "Fournisseur",
+      "custom": {
+        "provider": "Service",
+        "model": "Nom du modèle",
+        "modelPlaceholder": "Tel que le service l’écrit",
+        "modelInvalid": "Écrivez le nom du modèle, de 200 caractères au plus.",
+        "use": "Utiliser ce modèle",
+        "saved": "Je réfléchirai avec ce modèle.",
+        "openrouter": "OpenRouter : une seule clé pour tous les modèles.",
+        "other": "Un service compatible OpenAI, ou Ollama : réglez-le dans Réglages › Modèles.",
+        "openSettings": "Ouvrir Réglages › Modèles"
+      }
+    },
+    "speech": {
+      "title": "Ma voix",
+      "body": "Écoutez les voix de ce Mac, puis choisissez celle avec laquelle je vous parle.",
+      "listLabel": "Voix d’Ifa",
+      "play": "Écouter {name}",
+      "empty": "Aucune autre voix française n’est installée. Vous en trouverez dans Réglages Système › Accessibilité › Contenu énoncé.",
+      "sayFailed": "Je ne peux pas parler pour le moment. Réessayez dans un instant."
     },
     "voice": {
       "title": "Votre voix",
       "body": "Je n’obéis qu’à votre voix. Lisez le texte à voix haute, puis dites « Ifa » cinq fois.",
       "download": "Télécharger la voix ({size})",
       "statusFailed": "Je ne trouve pas l’état de la voix pour le moment.",
-      "reenrollInSettings": "L’assistant est déjà terminé : votre voix se réenregistre depuis les réglages, après Touch ID.",
+      "reenrollInSettings": "Une voix est déjà enregistrée : elle se remplace depuis les réglages, après Touch ID.",
       "openVoiceSettings": "Ouvrir les réglages de la voix"
+    },
+    "triggers": {
+      "title": "Comment m’appeler",
+      "body": "Trois façons de me faire venir. Vous pourrez les changer dans Réglages › Déclencheurs.",
+      "wake": "Dites « Ifa »",
+      "wakeHint": "Marquez une courte pause, puis parlez. Je ne réponds qu’à votre voix.",
+      "ptt": "Parler en maintenant une touche",
+      "pttHint": "Maintenez le raccourci, parlez, relâchez.",
+      "text": "M’écrire",
+      "textHint": "Une petite fenêtre s’ouvre près de moi.",
+      "taps": "Tapotements",
+      "tapsHint": "Tapotez deux fois près du Mac pour que je vous écoute, trois fois pour m’arrêter.",
+      "tapsNeedVoice": "Ils marcheront une fois votre voix enregistrée."
     },
     "permissions": {
       "title": "Vos autorisations",
@@ -1602,7 +1657,9 @@
         "screenRecording": "Pour voir l’écran au moment d’agir, jamais en continu."
       },
       "relaunch": "Une fois l’autorisation donnée dans Réglages Système, redémarrez Ifa : l’assistant reprendra ici.",
-      "micFirst": "Le micro sera demandé quand vous enregistrerez votre voix."
+      "micFirst": "Le micro sera demandé quand vous enregistrerez votre voix.",
+      "essential": "Essentielle",
+      "essentialHint": "Sans elle, je ne peux pas agir à l’écran."
     },
     "wake": {
       "title": "Essayons",
@@ -1726,5 +1783,8 @@
     },
     "empty": "Votre mémoire est encore vide. Parlez avec Ifa, elle se remplira ici.",
     "loadFailed": "Impossible de lire la mémoire."
+  },
+  "brand": {
+    "name": "Ifa"
   }
 }

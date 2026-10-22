@@ -244,7 +244,7 @@ describe('settings content II', () => {
     expect(sent('memory_lock_set')).toEqual([]);
     fireEvent.click(lock);
     await waitFor(() => expect(sent('memory_lock_set')).toEqual([{ required: false }]));
-    expect(document.body.textContent).toContain('Aucune télémétrie.');
+    expect(document.body.textContent).toContain('Ifa n’envoie aucune statistique d’utilisation, ni à nous ni à personne.');
   });
 
   const hostile = '\u202E<img src=x onerror=1>';

@@ -121,8 +121,8 @@ function SourcesDemo() {
   return (
     <div className="owner-sources">
       {Object.entries(rows).map(([name, policy]) => (
-        <div key={name} className="source-row">
-          <span className="source-label">{name}</span>
+        <div key={name} className="role-row source-row">
+          <span className="role-label">{name}</span>
           <Segmented
             size="large"
             label={name}

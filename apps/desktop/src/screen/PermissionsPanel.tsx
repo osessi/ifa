@@ -29,19 +29,21 @@ interface CardProps {
   /** Screen Recording: macOS applies the grant to a new process only; Ifa offers its own restart. */
   onRelaunch?: () => void;
   note?: string;
+  /** A badge naming the permission essential (the setup's screen-control cards). */
+  essential?: string;
 }
 
 /** One permission: what it is for, its state, and the one button that applies (settings, setup). */
-export function PermissionCard({ icon, title, why, state, asked, onAllow, onOpenSettings, onRelaunch, note }: CardProps) {
+export function PermissionCard({ icon, title, why, state, asked, onAllow, onOpenSettings, onRelaunch, note, essential }: CardProps) {
   const t = fr.prefs.screen.permissions;
   return (
-    <div className="perm-card">
+    <div className="perm-card" data-essential={essential ? '' : undefined}>
       <span className="perm-icon">
         <Icon name={icon} size={20} />
       </span>
       <div className="perm-text">
         <span className="perm-title">
-          {title} <Badge tone={state === 'granted' ? 'ok' : 'warn'}>{t[state]}</Badge>
+          {title} {essential && <Badge tone="accent">{essential}</Badge>} <Badge tone={state === 'granted' ? 'ok' : 'warn'}>{t[state]}</Badge>
         </span>
         {why && <span className="ui-hint">{why}</span>}
         {note && <span className="ui-hint">{note}</span>}

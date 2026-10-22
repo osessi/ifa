@@ -523,23 +523,20 @@
   justify-self: start;
 }
 
-/* Large segments: tall, full width, equal parts, bigger icons and labels. */
+/* Large segments: 32 px tall with 16 px icons, at their own width (a source's row keeps its name on the left). */
 .ui-segmented[data-size='large'] {
-  display: flex;
-  width: 100%;
-  padding: 3px;
-  gap: 3px;
+  padding: 2px;
+  gap: 2px;
   border-radius: var(--radius-m);
 }
 
 .ui-segmented[data-size='large'] button {
-  flex: 1;
-  justify-content: center;
-  height: 38px;
-  padding: 0 var(--space-3);
-  gap: var(--space-2);
-  border-radius: calc(var(--radius-m) - 3px);
-  font: var(--text-title3);
+  flex: none;
+  white-space: nowrap;
+  height: 28px;
+  padding: 0 var(--space-3) 0 var(--space-2);
+  gap: 6px;
+  border-radius: calc(var(--radius-m) - 2px);
   font-weight: 500;
 }
 
@@ -548,15 +545,43 @@
   box-shadow: var(--shadow-1);
 }
 
-/* A sensitive source: its name above its three choices. */
+/* A sensitive source: its name on the left, its three choices on the right. */
 .source-row {
-  display: flex;
-  flex-direction: column;
-  gap: 6px;
+  align-items: center;
+  grid-template-columns: minmax(0, 1fr) auto;
   padding: var(--space-2) 0;
-  border-bottom: var(--hairline) solid var(--line);
 }
 
-.source-label {
-  font: var(--text-headline);
+.source-row > .ui-segmented {
+  justify-self: end;
+}
+
+.source-row > .role-label {
+  padding-top: 0;
+}
+
+/* Brand lockup (BrandMark): the app icon and the « ifa » wordmark (text in the theme's colour, Du strokes in brass). */
+.ui-brand {
+  display: inline-flex;
+  align-items: center;
+  gap: 7px;
+  color: var(--text);
+}
+
+.ui-brand img,
+.ui-brand-word {
+  display: block;
+  flex: none;
+}
+
+.ui-brand-word text {
+  fill: currentColor;
+  font-family: var(--font-rounded);
+  font-size: 100px;
+  font-weight: 800;
+  letter-spacing: -2px;
+}
+
+.ui-brand-du {
+  fill: var(--brand-du);
 }

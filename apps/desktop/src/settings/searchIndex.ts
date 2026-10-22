@@ -104,7 +104,9 @@ export const SETTINGS_INDEX: readonly SettingEntry[] = [
 
   { id: 'about.version', section: 'about', label: fr.settings.about.versionLabel, keywords: ['version', 'mise à jour'] },
   { id: 'about.privacy', section: 'about', label: fr.settings.about.privacy, hint: fr.settings.about.privacyHint, keywords: ['télémétrie', 'données', 'confidentialité'] },
-  { id: 'about.licences', section: 'about', label: fr.settings.about.licences, hint: fr.settings.about.licencesHint, keywords: ['licence', 'libre', 'open source'] },
+  { id: 'about.licence', section: 'about', label: fr.settings.about.licence, hint: fr.settings.about.licenceValue, keywords: ['licence', 'libre', 'open source'] },
+  { id: 'about.links', section: 'about', label: fr.settings.about.links, hint: fr.settings.about.supportHint, keywords: ['site', 'code source', 'GitHub', 'soutenir', 'don', 'café'] },
+  { id: 'about.credits', section: 'about', label: fr.settings.about.credits, hint: fr.settings.about.creditsHint, keywords: ['crédits', 'attributions', 'licences', 'modèles', 'composants', 'open source'] },
 ];
 
 /** Search form of a text: no accents, lower case, one apostrophe. */

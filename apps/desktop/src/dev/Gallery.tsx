@@ -26,6 +26,7 @@ import { PlainText } from '../ui/PlainText';
 import { ProgressRing } from '../ui/ProgressRing';
 import { Segmented } from '../ui/Segmented';
 import { Switch } from '../ui/Switch';
+import { BrandMark } from '../ui/BrandMark';
 import { Wordmark } from '../ui/Wordmark';
 import { Enroll } from '../voice/Enroll';
 import { LONG, answers, fakeAnswer, now } from './fixtures';
@@ -66,8 +67,8 @@ const PAGES: Record<string, Page> = {
   components: { label: 'Composants', size: null },
   orb: { label: 'Orbe', size: null },
   owner: { label: 'Retours visuels (couronne, menu, toast…)', size: null },
-  ...Object.fromEntries(SETUP_STEPS.map((s): [string, Page] => [`setup:${s}`, { label: `Assistant · ${s}`, size: [640, 560] }])),
-  settings: { label: fr.prefs.title, size: [760, 580] },
+  ...Object.fromEntries(SETUP_STEPS.map((s): [string, Page] => [`setup:${s}`, { label: `Assistant · ${s}`, size: [720, 640] }])),
+  settings: { label: fr.prefs.title, size: [800, 620] },
   bubble: { label: 'Bulle · confirmation', size: [320, 240] },
   ask: { label: 'Demander', size: [360, 52] },
   panel: { label: 'Panneau', size: [360, 560] },
@@ -147,7 +148,11 @@ export function Gallery() {
 
 function Window({ page }: { page: string }) {
   if (page.startsWith('setup:')) {
-    answers.setup_state = { step: page.slice(6) as SetupStep, completed: false };
+    const step = page.slice(6) as SetupStep;
+    answers.setup_state = { step, completed: false };
+    // Past the voice step its pack is in place (the assistant resumes no further than a waiting voice).
+    const pastVoice = SETUP_STEPS.indexOf(step) > SETUP_STEPS.indexOf('voice');
+    answers.voice_pack_status = { files: [], missingBytes: pastVoice ? 0 : 1.1e9, freeBytes: 40e9, downloading: false };
     return <SetupView />;
   }
   switch (page) {
@@ -242,7 +247,7 @@ function Components() {
       <Section title="Switch · Segmented · Field">
         <Switch label={fr.settings.general.theme} hint={fr.settings.general.themeHint} checked={on} onChange={setOn} />
         <Segmented label="Segmented" value={seg} onChange={setSeg} options={[{ value: 'a', label: 'Auto' }, { value: 'b', label: 'Clair' }, { value: 'c', label: 'Sombre' }]} />
-        <Field label={fr.setup.welcome.nameLabel} hint={fr.settings.general.firstNameHint} error={fr.prefs.daily.firstNameInvalid}>
+        <Field label={fr.setup.name.nameLabel} hint={fr.settings.general.firstNameHint} error={fr.prefs.daily.firstNameInvalid}>
           <input defaultValue="Awa" />
         </Field>
       </Section>
@@ -261,7 +266,7 @@ function Components() {
           </Badge>
         ))}
       </Section>
-      <Section title="ProgressRing · DuMarks · Wordmark">
+      <Section title="ProgressRing · DuMarks · Wordmark · BrandMark">
         <ProgressRing value={0.35} label="35 %" />
         <ProgressRing value={null} label="…" size={28} />
         {[0, 3, 8].map((n) => (
@@ -270,6 +275,9 @@ function Components() {
         <DuMarks filled={5} marks={[1, 2, 1, 2, 2, 1, 2, 1]} />
         <Wordmark />
         <Wordmark size={28} />
+        <BrandMark size="header" />
+        <BrandMark size="sidebar" />
+        <BrandMark size="about" />
       </Section>
       <Section title="Icon">
         {ICON_NAMES.map((n) => (
