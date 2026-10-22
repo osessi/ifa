@@ -134,6 +134,43 @@
   box-shadow: var(--shadow-1);
 }
 
+.ui-segmented button:has(.ui-icon) {
+  display: inline-flex;
+  align-items: center;
+  gap: 5px;
+  padding: 0 var(--space-2) 0 7px;
+}
+
+/* Coloured choices: their ink on the track, a full fill of that colour once selected. */
+.ui-segmented button[data-tone='online'] {
+  --tone: var(--tone-online);
+  --tone-fg: var(--tone-online-fg);
+}
+
+.ui-segmented button[data-tone='local'] {
+  --tone: var(--tone-local);
+  --tone-fg: var(--tone-local-fg);
+}
+
+.ui-segmented button[data-tone='refuse'] {
+  --tone: var(--tone-refuse);
+  --tone-fg: var(--tone-refuse-fg);
+}
+
+.ui-segmented button[data-tone] .ui-icon {
+  color: var(--tone-fg);
+}
+
+.ui-segmented button[data-tone][aria-checked='true'] {
+  background-color: var(--tone);
+  color: var(--knob);
+  font-weight: 600;
+}
+
+.ui-segmented button[data-tone][aria-checked='true'] .ui-icon {
+  color: var(--knob);
+}
+
 /* Field */
 .ui-field {
   display: flex;

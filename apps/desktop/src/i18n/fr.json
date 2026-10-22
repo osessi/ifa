@@ -492,13 +492,13 @@
       "title": "Applications sensibles",
       "hint": "Pour chaque source, ce que les modèles peuvent en recevoir.",
       "policies": {
-        "online": "Modèle en ligne",
-        "local": "Modèle local",
+        "online": "En ligne",
+        "local": "Sur ce Mac",
         "refuse": "Refuser"
       },
       "explain": {
-        "online": "Modèle en ligne : le contenu peut partir vers le modèle choisi dans Modèles.",
-        "local": "Modèle local : le contenu ne quitte pas ce Mac, seul le modèle local le lit.",
+        "online": "En ligne : le contenu peut partir vers le modèle choisi dans Modèles.",
+        "local": "Sur ce Mac : le contenu ne quitte pas ce Mac, seul le modèle local le lit.",
         "refuse": "Refuser : Ifa ne lit jamais cette source."
       },
       "default": "par défaut",

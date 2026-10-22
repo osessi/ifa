@@ -202,15 +202,28 @@ describe('settings content II', () => {
 
   it('sensitive_sources_three_way', async () => {
     render(<Privacy />);
-    const row = await screen.findByRole('group', { name: /WhatsApp/ });
-    const options = within(row).getAllByRole('button');
-    expect(options.map((b) => b.textContent)).toEqual(['Modèle en ligne', 'Modèle local', 'Refuser']);
-    const current = options.find((b) => b.getAttribute('aria-pressed') === 'true')!;
+    const row = await screen.findByRole('radiogroup', { name: /WhatsApp/ });
+    const options = within(row).getAllByRole('radio');
+    expect(options.map((b) => b.textContent)).toEqual(['En ligne', 'Sur ce Mac', 'Refuser']);
+    // Each choice carries its colour and icon; only the selected one is filled (CSS on `data-tone`).
+    expect(options.map((b) => b.getAttribute('data-tone'))).toEqual(['online', 'local', 'refuse']);
+    expect(options.every((b) => b.querySelector('svg.ui-icon[aria-hidden="true"]'))).toBe(true);
+    const current = options.find((b) => b.getAttribute('aria-checked') === 'true')!;
+    expect(current.tabIndex).toBe(0);
     const other = options.find((b) => b !== current && b.textContent === 'Refuser') ?? options.find((b) => b !== current)!;
-    const policy = { 'Modèle en ligne': 'online', 'Modèle local': 'local', Refuser: 'refuse' }[other.textContent!];
+    const policy = { 'En ligne': 'online', 'Sur ce Mac': 'local', Refuser: 'refuse' }[other.textContent!];
     fireEvent.click(other);
     await waitFor(() => expect(wrote('privacy.sources')).toHaveLength(1));
     expect(wrote('privacy.sources')[0]).toMatchObject({ whatsapp: policy });
+  });
+
+  it('sensitive_sources_keyboard_moves_the_choice', async () => {
+    render(<Privacy />);
+    const row = await screen.findByRole('radiogroup', { name: /Gmail/ });
+    const current = within(row).getAllByRole('radio').find((b) => b.getAttribute('aria-checked') === 'true')!;
+    current.focus();
+    fireEvent.keyDown(current, { key: 'ArrowRight' });
+    await waitFor(() => expect(wrote('privacy.sources')).toHaveLength(1));
   });
 
   it('privacy: Legba journal, memory lock and the promise', async () => {

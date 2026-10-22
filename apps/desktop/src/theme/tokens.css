@@ -22,6 +22,13 @@
   --danger: #C4261D;
   --warn: #9A5B00;
   --ok: #1F7A35;
+  /* Sensitive-source choices (online, on this Mac, refused): fills under white text, and their ink on a track. */
+  --tone-online: #0A64C8;
+  --tone-local: #1F7A35;
+  --tone-refuse: #C4261D;
+  --tone-online-fg: #0A64C8;
+  --tone-local-fg: #1F7A35;
+  --tone-refuse-fg: #C4261D;
   /* Overlays drawn on top of a surface (hover, pressed, chips). */
   --fill: rgba(0, 0, 0, 0.05);
   --fill-strong: rgba(0, 0, 0, 0.09);
@@ -103,6 +110,9 @@
     --danger: #FF6B61;
     --warn: #F0B44C;
     --ok: #5FD27A;
+    --tone-online-fg: #6CB4FF;
+    --tone-local-fg: #5FD27A;
+    --tone-refuse-fg: #FF6B61;
     --fill: rgba(255, 255, 255, 0.07);
     --fill-strong: rgba(255, 255, 255, 0.13);
     --warn-fill: rgba(240, 180, 76, 0.16);
@@ -131,6 +141,9 @@
   --danger: #FF6B61;
   --warn: #F0B44C;
   --ok: #5FD27A;
+  --tone-online-fg: #6CB4FF;
+  --tone-local-fg: #5FD27A;
+  --tone-refuse-fg: #FF6B61;
   --fill: rgba(255, 255, 255, 0.07);
   --fill-strong: rgba(255, 255, 255, 0.13);
   --warn-fill: rgba(240, 180, 76, 0.16);

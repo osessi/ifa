@@ -1,11 +1,15 @@
 import { useRef, type KeyboardEvent } from 'react';
+import { Icon, type IconName } from './Icon';
 
 interface Props<T extends string> {
   label: string;
-  options: { value: T; label: string }[];
+  /** `tone`: a coloured choice (`online`, `local`, `refuse`) that fills with its colour once selected. */
+  options: { value: T; label: string; icon?: IconName; tone?: SegmentTone }[];
   value: T;
   onChange: (value: T) => void;
 }
+
+export type SegmentTone = 'online' | 'local' | 'refuse';
 
 const STEP: Record<string, number> = { ArrowRight: 1, ArrowDown: 1, ArrowLeft: -1, ArrowUp: -1 };
 
@@ -30,8 +34,10 @@ export function Segmented<T extends string>({ label, options, value, onChange }:
           role="radio"
           aria-checked={o.value === value}
           tabIndex={o.value === value ? 0 : -1}
+          data-tone={o.tone}
           onClick={() => onChange(o.value)}
         >
+          {o.icon && <Icon name={o.icon} size={14} />}
           {o.label}
         </button>
       ))}
