@@ -137,15 +137,28 @@ async fn settings_set(
     if key == system_events::QUIET_APPS_KEY {
         core.set_quiet_apps(&value);
     }
-    if APPEARANCE_KEYS.contains(&key.as_str()) {
-        // Every window (orb included) follows at once; a missed event only waits for a restart.
-        let _ = window.emit("appearance", json!({ "key": key, "value": value }));
-    }
+    emit_appearance(&window, &key, &value);
     Ok(())
 }
 
 /// Appearance settings every window applies live (`appearance` event): theme, accent, orb look.
 const APPEARANCE_KEYS: [&str; 4] = ["ui.theme", "ui.accent", "orb.eyes", "orb.rest"];
+
+/// Payload of the `appearance` event for a saved setting; `None` when the key is not an
+/// appearance key.
+pub(crate) fn appearance_event(key: &str, value: &Value) -> Option<Value> {
+    APPEARANCE_KEYS
+        .contains(&key)
+        .then(|| json!({ "key": key, "value": value }))
+}
+
+/// After a saved write (settings or setup window): every window, orb included, follows at once;
+/// a missed event only waits for a restart.
+pub(crate) fn emit_appearance(window: &tauri::Window, key: &str, value: &Value) {
+    if let Some(payload) = appearance_event(key, value) {
+        let _ = window.emit("appearance", payload);
+    }
+}
 
 /// Réglage des applications interdites : tenu par le cœur, modifiable seulement par
 /// `denied_apps_set`.

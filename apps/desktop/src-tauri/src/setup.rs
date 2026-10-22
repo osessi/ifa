@@ -250,12 +250,14 @@ pub async fn setup_set(
     value: Value,
 ) -> Result<(), String> {
     check_setup_window(window.label())?;
-    let params = setup_set_params(&key, value)?;
+    let params = setup_set_params(&key, value.clone())?;
     supervisor
         .call("settings.set", params)
         .await
-        .map(|_| ())
-        .map_err(|e| e.to_string())
+        .map_err(|e| e.to_string())?;
+    // The theme chosen in setup reaches the orb, bubble, panel and alerts without a restart.
+    crate::emit_appearance(&window, &key, &value);
+    Ok(())
 }
 
 /// « Terminer »: setup completed, the window closes (cancelling any enrollment), Ifa greets the
@@ -567,6 +569,24 @@ mod tests {
                 json!({ "key": key, "value": "x" })
             );
         }
+    }
+
+    #[test]
+    fn setup_theme_write_is_an_appearance_event() {
+        // Every appearance key setup can write is broadcast like a settings write.
+        assert_eq!(
+            crate::appearance_event("ui.theme", &json!("dark")),
+            Some(json!({ "key": "ui.theme", "value": "dark" }))
+        );
+        let broadcast: Vec<&str> = SETUP_KEYS
+            .into_iter()
+            .filter(|k| crate::appearance_event(k, &json!("x")).is_some())
+            .collect();
+        assert_eq!(broadcast, ["ui.theme"]);
+        assert_eq!(
+            crate::appearance_event("user.first_name", &json!("Awa")),
+            None
+        );
     }
 
     #[test]
