@@ -8,6 +8,7 @@ import type { BrainStatus, DndState, VoiceEvent } from '@ifa/protocol';
 import fr from './i18n/fr.json';
 import { Orb, createOrbInput } from './orb/Orb';
 import { Crown, type CrownAction } from './orb/Crown';
+import { DropLayer, useOrbDrop } from './orb/DropLayer';
 import { CROSS_LAYOUT, createCrown, onShape, type CrownLayout } from './orb/crownLogic';
 import { dndActive } from './daily/dailyStore';
 import { fmt } from './i18n/format';
@@ -80,6 +81,8 @@ export function App() {
   const moved = useRef(false);
   const input = useRef(createOrbInput()).current;
   const { reduceMotion } = useA11y();
+  // A file given to the orb: drop zone, gulp, chip.
+  const drop = useOrbDrop(input);
   const [eyes, setEyes] = useState<EyeStyle>(DEFAULT_EYES);
   const [rest, setRest] = useState<RestPref>('breathe');
   const [env, setEnv] = useState<OrbEnv | null>(null);
@@ -428,8 +431,10 @@ export function App() {
           badge={badge}
           dnd={dndOn}
           mood={vitals.mood}
+          dropZone={drop.zone}
         />
       </div>
+      <DropLayer gift={drop.gift} chip={drop.chip} />
       {layout && <Crown id="orb-crown" layout={layout} onAction={onCrown} badge={badge} autoFocus={crownByKey} />}
     </div>
   );

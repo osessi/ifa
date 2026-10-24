@@ -1,5 +1,5 @@
 import { describe, expect, it } from 'vitest';
-import { MAX_UTTERANCE_CHARS, brainNotifications, methods } from '../src/index';
+import { MAX_UTTERANCE_CHARS, brainNotifications, methods, notifications } from '../src/index';
 
 describe('methods', () => {
   it('brain_init_requires_64_hex_key', () => {
@@ -40,5 +40,14 @@ describe('methods', () => {
     expect(p.safeParse({ text: 'Tu as dit : bonjour' }).success).toBe(true);
     expect(p.safeParse({}).success).toBe(false);
     expect(p.safeParse({ text: 1 }).success).toBe(false);
+  });
+
+  it('files.dropped carries 1 to 20 paths and where they were dropped', () => {
+    const p = notifications['files.dropped'].params;
+    expect(p.safeParse({ paths: ['/Users/awa/devis.pdf'], via: 'orb' }).success).toBe(true);
+    expect(p.safeParse({ paths: [], via: 'band' }).success).toBe(false);
+    expect(p.safeParse({ paths: Array(21).fill('/a'), via: 'band' }).success).toBe(false);
+    expect(p.safeParse({ paths: ['/a'], via: 'dock' }).success).toBe(false);
+    expect(p.safeParse({ paths: ['/a'], via: 'orb', content: 'x' }).success).toBe(false);
   });
 });

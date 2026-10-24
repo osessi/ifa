@@ -47,7 +47,7 @@ reqwest = { version = "=0.13.5", default-features = false, features = ["rustls"]
 [target.'cfg(target_os = "macos")'.dependencies]
 objc2 = "0.6.5"
 block2 = "0.6.2"
-objc2-foundation = { version = "0.3.2", default-features = false, features = ["std", "NSArray", "NSString", "NSThread", "NSError", "NSProcessInfo", "NSURL", "NSGeometry", "objc2-core-foundation"] }
+objc2-foundation = { version = "0.3.2", default-features = false, features = ["std", "NSArray", "NSData", "NSDictionary", "NSString", "NSThread", "NSError", "NSProcessInfo", "NSURL", "NSGeometry", "objc2-core-foundation"] }
 objc2-av-foundation = { version = "0.3.2", default-features = false, features = ["std", "block2", "AVCaptureDevice", "AVMediaFormat"] }
 # Authentification du propriétaire (Touch ID ou mot de passe) avant de remplacer son empreinte.
 objc2-local-authentication = { version = "0.3.2", default-features = false, features = ["std", "block2", "LAContext", "LAError"] }
@@ -55,8 +55,10 @@ objc2-local-authentication = { version = "0.3.2", default-features = false, feat
 # window opts out of separate full-screen Spaces (`NSWindowCollectionBehavior`); NSWorkspace opens
 # the OAuth sign-in page in the default browser, from an owner click.
 # The orb's crown grows its window around the same centre in one frame change (`setFrame:display:`).
-# The band reads the main screen's notch (`NSScreen`) and sits above the menu bar.
-objc2-app-kit = { version = "0.3.2", default-features = false, features = ["std", "block2", "NSEvent", "NSResponder", "NSScreen", "NSWindow", "NSWorkspace", "objc2-core-foundation"] }
+# The band reads the main screen's notch (`NSScreen`) and sits above the menu bar; a file drag is
+# told by the drag pasteboard's change count and types (`NSPasteboard`, never its contents); the
+# system's own icons of an app or a file are drawn to a small PNG (`NSImage`, `NSBitmapImageRep`).
+objc2-app-kit = { version = "0.3.2", default-features = false, features = ["std", "block2", "NSBitmapImageRep", "NSEvent", "NSGraphics", "NSGraphicsContext", "NSImage", "NSImageRep", "NSPasteboard", "NSResponder", "NSScreen", "NSWindow", "NSWorkspace", "objc2-core-foundation"] }
 objc2-core-foundation = { version = "0.3.2", default-features = false, features = ["std", "CFCGTypes"] }
 
 # Local clock for the menu bar's « Ne pas déranger » ends (this evening, tomorrow morning).

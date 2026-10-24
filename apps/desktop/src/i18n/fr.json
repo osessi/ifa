@@ -34,6 +34,9 @@
       "hot": "L’ordinateur chauffe",
       "sleepy": "Batterie presque vide",
       "sleepyLevel": "Batterie presque vide ({n} %)"
+    },
+    "drop": {
+      "given": "Donné à Ifa"
     }
   },
   "tray": {
@@ -1821,8 +1824,8 @@
       "stop": "Arrêter l’enregistrement"
     },
     "drop": {
-      "title": "Déposez ici",
-      "sub": "Ifa le garde, puis le résume ou le range."
+      "title": "Donnez-le à Ifa",
+      "hover": "Lâchez, Ifa le prend"
     },
     "call": {
       "eyebrow": "Appel entrant",

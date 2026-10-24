@@ -17,11 +17,11 @@ export const COMPACT: readonly BandState[] = ['dictation', 'meeting'];
 const BODY: Record<Exclude<BandState, 'hidden'>, readonly [number, number]> = {
   dictation: [220, 34],
   meeting: [220, 34],
-  drop: [360, 60],
-  call: [380, 80],
-  proposal: [380, 80],
-  update: [380, 80],
-  notice: [300, 36],
+  drop: [260, 44],
+  call: [360, 64],
+  proposal: [400, 72],
+  update: [400, 72],
+  notice: [320, 40],
 };
 
 /** The band window's size for `state` (0 × 0: hidden), wrapping `notch` when given. */
@@ -52,4 +52,15 @@ export function elapsed(since: number, now: number): string {
   const h = Math.floor(s / 3600);
   const m = Math.floor((s % 3600) / 60);
   return h > 0 ? `${h}:${two(m)}:${two(s % 60)}` : `${m}:${two(s % 60)}`;
+}
+
+/** Up to two capital initials of a name (letters only), for the caller's avatar; '' without letters. */
+export function initials(name: string): string {
+  return name
+    .split(/\s+/)
+    .map((w) => [...w].find((c) => /\p{L}/u.test(c)) ?? '')
+    .filter(Boolean)
+    .slice(0, 2)
+    .join('')
+    .toLocaleUpperCase('fr-FR');
 }

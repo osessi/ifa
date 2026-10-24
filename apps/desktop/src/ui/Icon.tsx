@@ -8,6 +8,7 @@ import {
   Cpu,
   Download,
   EyeOff,
+  File,
   Fingerprint,
   Hand,
   Info,
@@ -18,6 +19,8 @@ import {
   Monitor,
   MousePointerClick,
   Moon,
+  Phone,
+  PhoneOff,
   Play,
   Puzzle,
   Search,
@@ -59,6 +62,9 @@ const ICONS = {
   waypoints: Waypoints,
   play: Play,
   keyboard: Keyboard,
+  file: File,
+  phone: Phone,
+  'phone-off': PhoneOff,
 } satisfies Record<string, LucideIcon>;
 
 export type IconName = keyof typeof ICONS;

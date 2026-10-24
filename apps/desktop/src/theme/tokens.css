@@ -52,6 +52,8 @@
   --band-line: rgba(255, 255, 255, 0.16);
   --band-bar: color-mix(in srgb, var(--accent) 45%, #FFFFFF);
   --band-rec: #FF453A;
+  --band-accept: #30D158;
+  --band-decline: #FF453A;
   /* The keyboard focus ring: an outline, so no component shadow can hide it (base.css). */
   --focus-ring-color: color-mix(in srgb, var(--accent) 50%, transparent);
   --focus-ring: 0 0 0 3px var(--focus-ring-color);

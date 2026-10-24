@@ -22,6 +22,10 @@ export interface FrameInput {
   voice: number;
   /** Breathing scale, lids after a blink, happy blend and bounce, error shake. */
   scale: number;
+  /** A dropped file (`dropLook.ts`): the gulp's squash (x, y), the lean toward the file, the mouth. */
+  squash: readonly [number, number];
+  shift: readonly [number, number];
+  mouth: number;
   open: number;
   happy: number;
   bounce: number;
@@ -136,8 +140,10 @@ export class OrbRenderer {
         uEnergy: { value: 0 },
         uWob: { value: 0 },
         uVoice: { value: 0 },
-        uScale: { value: 1 },
+        uScale: { value: new THREE.Vector2(1, 1) },
         uShake: { value: 0 },
+        uShift: { value: new THREE.Vector2() },
+        uMouth: { value: 0 },
         uLook: { value: new THREE.Vector2() },
         uA1: { value: new THREE.Vector3() },
         uA2: { value: new THREE.Vector3() },
@@ -211,8 +217,10 @@ export class OrbRenderer {
     o.uEnergy!.value = u.energy;
     o.uWob!.value = u.wob;
     o.uVoice!.value = f.voice;
-    o.uScale!.value = f.scale;
+    (o.uScale!.value as THREE.Vector2).set(f.scale * f.squash[0], f.scale * f.squash[1]);
     o.uShake!.value = f.shake;
+    (o.uShift!.value as THREE.Vector2).set(f.shift[0], f.shift[1]);
+    o.uMouth!.value = f.mouth;
     (o.uLook!.value as THREE.Vector2).set(u.look[0], u.look[1]);
     (o.uA1!.value as THREE.Vector3).set(...f.accent[0]);
     (o.uA2!.value as THREE.Vector3).set(...f.accent[1]);

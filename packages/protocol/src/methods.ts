@@ -525,6 +525,19 @@ export const notifications = {
   'triggers.hardware': {
     params: z.object({ sideAvailable: z.boolean(), accelerometer: z.boolean() }).strict(),
   },
+  /**
+   * The owner dropped files on the orb or the band: regular files only, canonical paths, already
+   * checked by the core (at most 20, each at most 200 MB, no folder, no symlink). The drop is the
+   * owner's grant to read them; their content is untrusted.
+   */
+  'files.dropped': {
+    params: z
+      .object({
+        paths: z.array(z.string().min(1).max(4096)).min(1).max(20),
+        via: z.enum(['orb', 'band']),
+      })
+      .strict(),
+  },
   /** The owner removed an automation's standing send grant in the settings (ids only). */
   'grants.revoked': {
     params: z.object({ automationId: grantAutomationIdSchema }).strict(),

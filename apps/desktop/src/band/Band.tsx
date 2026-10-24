@@ -1,13 +1,14 @@
 import { useEffect, useRef, useState, type CSSProperties, type ReactNode } from 'react';
 import { invoke } from '@tauri-apps/api/core';
 import { getCurrentWebviewWindow } from '@tauri-apps/api/webviewWindow';
+import ifaIcon from '../../src-tauri/icons/128x128.png';
 import fr from '../i18n/fr.json';
 import { fmt } from '../i18n/format';
 import { Button } from '../ui/Button';
-import { Icon } from '../ui/Icon';
+import { Icon, type IconName } from '../ui/Icon';
 import { PlainText } from '../ui/PlainText';
 import { INITIAL_BAND, next, nextDeadline, parseBandEvent, visible, type BandItem, type BandKind, type BandModel, type BandState } from './fsm';
-import { COMPACT, bandSize, elapsed, levelBars, type NotchSize } from './layout';
+import { COMPACT, bandSize, elapsed, initials, levelBars, type NotchSize } from './layout';
 import './band.css';
 
 /** Answer of `band_fit`. */
@@ -37,9 +38,24 @@ function Bars({ level }: { level: number }) {
   );
 }
 
-function Card({ eyebrow, title, sub, children }: { eyebrow: ReactNode; title: ReactNode; sub?: ReactNode; children?: ReactNode }) {
+/**
+ * The app's own icon as the system shows it (the core reads it; nothing is bundled), else a tile
+ * with its initial. `size` in px.
+ */
+function AppIcon({ icon, app, size }: { icon?: string; app?: string; size: number }) {
+  const style = { width: size, height: size } as CSSProperties;
+  if (icon) return <img className="band-app-icon" src={icon} style={style} alt="" draggable={false} />;
+  return (
+    <span className="band-app-tile" style={style} aria-hidden="true">
+      {initials(app ?? '').slice(0, 1)}
+    </span>
+  );
+}
+
+function Card({ lead, eyebrow, title, sub, children }: { lead: ReactNode; eyebrow: ReactNode; title: ReactNode; sub?: ReactNode; children?: ReactNode }) {
   return (
     <div className="band-card">
+      {lead}
       <div className="band-card-text">
         <span className="band-eyebrow">{eyebrow}</span>
         <span className="band-title">{title}</span>
@@ -55,19 +71,24 @@ function noticeText(item: BandItem): string {
   return fmt(notice === 'filesReceived' && count > 1 ? t.notice.filesReceivedMany : t.notice[notice], { n: count });
 }
 
+const NOTICE_GLYPH: Record<string, IconName> = { filesReceived: 'check', unavailable: 'cloud' };
+
 interface ViewProps {
   state: BandState;
   model: BandModel;
   now: number;
   /** Where the notch sits inside the band (`null`: the band does not wrap one). */
   notch: (NotchSize & { left: number }) | null;
+  /** A dragged file is over the band. */
+  hover?: boolean;
 }
 
 /** The band's drawing for one state; no window, no core (the gallery shows each state with it). */
-export function BandView({ state, model, now, notch }: ViewProps) {
+export function BandView({ state, model, now, notch, hover = false }: ViewProps) {
   if (state === 'hidden') return null;
   const item = model.items[state];
   if (!item) return null;
+  const { caller, app, icon, version } = item.data;
   const compact = COMPACT.includes(state);
   const style = notch ? ({ '--notch-left': `${notch.left}px`, '--notch-w': `${notch.width}px`, '--notch-h': `${notch.height}px` } as CSSProperties) : undefined;
   const label = state === 'notice' ? noticeText(item) : t.status[state];
@@ -79,7 +100,14 @@ export function BandView({ state, model, now, notch }: ViewProps) {
       body = (
         <>
           <span className="band-wing">
-            {state === 'meeting' ? <span className="band-rec" aria-hidden="true" /> : <span className="band-seed" aria-hidden="true" />}
+            {state === 'meeting' ? (
+              <>
+                {(icon || app) && <AppIcon icon={icon} app={app} size={18} />}
+                <span className="band-rec" aria-hidden="true" />
+              </>
+            ) : (
+              <span className="band-seed" aria-hidden="true" />
+            )}
             <Bars level={model.level} />
           </span>
           {notch && <span className="band-housing" aria-hidden="true" />}
@@ -97,40 +125,53 @@ export function BandView({ state, model, now, notch }: ViewProps) {
     case 'drop':
       body = (
         <div className="band-drop">
-          <Icon name="download" size={18} />
+          <span className="band-seed band-seed-large" aria-hidden="true" />
+          <span className="band-title">{hover ? t.drop.hover : t.drop.title}</span>
+        </div>
+      );
+      break;
+    case 'call': {
+      const who = caller ? initials(caller) : '';
+      body = (
+        <div className="band-call">
+          <span className="band-avatar" data-app={who ? undefined : ''} aria-hidden="true">
+            {who ? <span className="band-initials">{who}</span> : <AppIcon icon={icon} app={app} size={40} />}
+            {who && (icon || app) && (
+              <span className="band-avatar-badge">
+                <AppIcon icon={icon} app={app} size={18} />
+              </span>
+            )}
+          </span>
           <div className="band-card-text">
-            <span className="band-title">{t.drop.title}</span>
-            <span className="band-sub">{t.drop.sub}</span>
+            <span className="band-eyebrow">{app ? <PlainText value={fmt(t.call.via, { app })} max={60} /> : t.call.eyebrow}</span>
+            <span className="band-title">
+              <PlainText value={caller ?? t.call.unknown} max={60} />
+            </span>
+          </div>
+          <div className="band-actions">
+            <button type="button" className="band-round" data-tone="decline" aria-label={t.call.decline} title={t.call.decline} onClick={() => act('call', 'decline')}>
+              <Icon name="phone-off" size={18} />
+            </button>
+            <button type="button" className="band-round" data-tone="accept" aria-label={t.call.answer} title={t.call.answer} onClick={() => act('call', 'answer')}>
+              <Icon name="phone" size={18} />
+            </button>
           </div>
         </div>
       );
       break;
-    case 'call':
-      body = (
-        <Card
-          eyebrow={item.data.app ? <PlainText value={fmt(t.call.via, { app: item.data.app })} max={60} /> : t.call.eyebrow}
-          title={<PlainText value={item.data.caller ?? t.call.unknown} max={60} />}
-        >
-          <Button variant="secondary" size="small" onClick={() => act('call', 'decline')}>
-            {t.call.decline}
-          </Button>
-          <Button variant="primary" size="small" onClick={() => act('call', 'answer')}>
-            {t.call.answer}
-          </Button>
-        </Card>
-      );
-      break;
+    }
     case 'proposal':
       body = (
         <Card
-          eyebrow={t.proposal.eyebrow}
+          lead={<AppIcon icon={icon} app={app} size={36} />}
+          eyebrow={app ? <PlainText value={fmt(t.proposal.sub, { app })} max={60} /> : t.proposal.eyebrow}
           title={t.proposal.title}
-          sub={item.data.app ? <PlainText value={fmt(t.proposal.sub, { app: item.data.app })} max={80} /> : undefined}
         >
           <Button variant="secondary" size="small" onClick={() => act('proposal', 'later')}>
             {t.later}
           </Button>
           <Button variant="primary" size="small" onClick={() => act('proposal', 'record')}>
+            <span className="band-rec" aria-hidden="true" />
             {t.proposal.record}
           </Button>
         </Card>
@@ -139,8 +180,9 @@ export function BandView({ state, model, now, notch }: ViewProps) {
     case 'update':
       body = (
         <Card
+          lead={<img className="band-app-icon" src={ifaIcon} width={36} height={36} alt="" draggable={false} />}
           eyebrow={t.update.eyebrow}
-          title={item.data.version ? <PlainText value={fmt(t.update.title, { version: item.data.version })} max={60} /> : t.update.titleNoVersion}
+          title={version ? <PlainText value={fmt(t.update.title, { version })} max={60} /> : t.update.titleNoVersion}
           sub={t.update.sub}
         >
           <Button variant="secondary" size="small" onClick={() => act('update', 'later')}>
@@ -153,11 +195,23 @@ export function BandView({ state, model, now, notch }: ViewProps) {
       );
       break;
     default:
-      body = <span className="band-notice">{label}</span>;
+      body = (
+        <span className="band-notice" data-tone={item.data.notice === 'filesReceived' ? 'ok' : undefined}>
+          <Icon name={NOTICE_GLYPH[item.data.notice ?? ''] ?? 'info'} size={15} />
+          <span className="band-notice-text">{label}</span>
+        </span>
+      );
   }
 
   return (
-    <div className="band" data-state={state} data-compact={compact ? '' : undefined} data-notch={notch ? '' : undefined} style={style}>
+    <div
+      className="band"
+      data-state={state}
+      data-compact={compact ? '' : undefined}
+      data-notch={notch ? '' : undefined}
+      data-hover={hover ? '' : undefined}
+      style={style}
+    >
       <div className="band-shape" role={state === 'call' || state === 'proposal' ? 'alert' : 'status'} aria-label={label}>
         {notch && !compact && <span className="band-notch-row" aria-hidden="true" />}
         <div className="band-body">{body}</div>
@@ -174,17 +228,24 @@ export function Band() {
   const [model, setModel] = useState<BandModel>(INITIAL_BAND);
   const [now, setNow] = useState(() => Date.now());
   const [fit, setFit] = useState<BandFit>(NO_FIT);
+  const [hover, setHover] = useState(false);
   const seq = useRef(0);
 
   useEffect(() => {
-    const off = getCurrentWebviewWindow().listen('band-event', (e) => {
+    const win = getCurrentWebviewWindow();
+    const off = win.listen('band-event', (e) => {
       const ev = parseBandEvent(e.payload);
       if (!ev) return;
       const at = Date.now();
       setModel((m) => next(m, ev, at));
       setNow(at);
     });
-    return () => void off.then((f) => f());
+    // A file dragged over the band itself (the core's window events).
+    const offZone = win.listen<{ phase?: unknown }>('drop-zone', (e) => setHover(e.payload?.phase === 'hover'));
+    return () => {
+      void off.then((f) => f());
+      void offZone.then((f) => f());
+    };
   }, []);
 
   // A notice (or any item with a deadline) folds on its own: one timeout to the next deadline.
@@ -221,5 +282,5 @@ export function Band() {
   }, [width, height]);
 
   const placed = notch && fit.notchLeft !== null ? { ...notch, left: fit.notchLeft } : null;
-  return <BandView state={state} model={model} now={now} notch={placed} />;
+  return <BandView state={state} model={model} now={now} notch={placed} hover={hover && state === 'drop'} />;
 }

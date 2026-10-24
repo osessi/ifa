@@ -1,4 +1,4 @@
-import { useEffect, useState, type ReactNode } from 'react';
+import { useEffect, useRef, useState, type ReactNode } from 'react';
 import { emit } from '@tauri-apps/api/event';
 import { clearMocks, mockIPC, mockWindows } from '@tauri-apps/api/mocks';
 import fr from '../i18n/fr.json';
@@ -10,7 +10,9 @@ import { bandSize, type NotchSize } from '../band/layout';
 import { Alerts } from '../daily/Alerts';
 import { Panel } from '../daily/Panel';
 import { MemoryView } from '../memory/MemoryView';
-import { Orb } from '../orb/Orb';
+import { DropLayer, type Gift } from '../orb/DropLayer';
+import type { DropPhase } from '../orb/dropLook';
+import { Orb, createOrbInput } from '../orb/Orb';
 import { EYES, type EyeStyle, type RestPref } from '../orb/look';
 import type { OrbState } from '../orb/orbState';
 import { SettingsShell } from '../settings/SettingsShell';
@@ -70,6 +72,7 @@ const PAGES: Record<string, Page> = {
   components: { label: 'Composants', size: null },
   orb: { label: 'Orbe', size: null },
   band: { label: 'Bande (haut de l’écran)', size: null },
+  drop: { label: 'Orbe · fichier donné', size: null },
   owner: { label: 'Retours visuels (couronne, menu, toast…)', size: null },
   ...Object.fromEntries(SETUP_STEPS.map((s): [string, Page] => [`setup:${s}`, { label: `Assistant · ${s}`, size: [720, 640] }])),
   settings: { label: fr.prefs.title, size: [800, 620] },
@@ -142,6 +145,8 @@ export function Gallery() {
           <OrbStates eyes={eyes} rest={rest} />
         ) : page === 'band' ? (
           <BandStates />
+        ) : page === 'drop' ? (
+          <OrbDrop eyes={eyes} rest={rest} />
         ) : page === 'owner' ? (
           <OwnerReview eyes={eyes} rest={rest} />
         ) : (
@@ -210,9 +215,12 @@ const BAND_SAMPLES: readonly [BandKind, BandEvent][] = [
   ['drop', { type: 'start', kind: 'drop' }],
   ['call', { type: 'start', kind: 'call', data: { caller: 'Awa Mensah', app: 'FaceTime' } }],
   ['call', { type: 'start', kind: 'call', data: { caller: LONG, app: 'WhatsApp' } }],
+  ['call', { type: 'start', kind: 'call', data: { app: 'Téléphone' } }],
+  ['meeting', { type: 'start', kind: 'meeting', data: { app: 'Zoom' } }],
   ['proposal', { type: 'start', kind: 'proposal', data: { app: 'Zoom' } }],
   ['update', { type: 'start', kind: 'update', data: { version: '0.2.0' } }],
   ['notice', { type: 'start', kind: 'notice', data: { notice: 'folderRefused' } }],
+  ['notice', { type: 'start', kind: 'notice', data: { notice: 'filesReceived', count: 3 } }],
 ];
 
 /** Every band state, on a screen without a notch and around a notch (190 × 32 pt, a 14-inch MacBook Pro). */
@@ -240,6 +248,50 @@ function BandStates() {
           })}
         </section>
       ))}
+    </div>
+  );
+}
+
+/**
+ * A file given to the orb, phase by phase, in the orb window's size (the app icons here are Ifa's
+ * own glyphs: the real ones come from the system at run time).
+ */
+function OrbDrop({ eyes, rest }: { eyes: EyeStyle; rest: RestPref }) {
+  const input = useRef(createOrbInput()).current;
+  const [zone, setZone] = useState<'open' | 'hover' | null>(null);
+  const [gift, setGift] = useState<Gift | null>(null);
+  const [chip, setChip] = useState<string | null>(null);
+  const play = (phase: DropPhase, said: string | null = null) => {
+    input.drop = phase;
+    input.dropAt = performance.now();
+    // The file up and to the right of the orb, where the eyes look.
+    input.cursor = [0.7, 0.45];
+    input.wake();
+    setZone(phase === 'open' || phase === 'hover' ? phase : null);
+    setGift(phase === 'accepted' ? { icon: null, x: 150, y: 10, id: performance.now() } : null);
+    setChip(said);
+  };
+  const steps: [string, () => void][] = [
+    ['Fichier glissé (ailleurs)', () => play('open')],
+    ['Au-dessus de l’orbe', () => play('hover')],
+    ['Avalé', () => play('accepted', fr.orb.drop.given)],
+    ['Avalé · rangé', () => play('accepted', 'Rangé dans Documents/Factures')],
+    ['Refusé', () => play('refused')],
+    ['Repos', () => play('idle')],
+  ];
+  return (
+    <div className="gallery-drop">
+      <div className="gallery-orb-frame orb-host">
+        <Orb state="sleeping" label={fr.orb.label.sleeping} input={input} eyes={eyes} rest={rest} dropZone={zone} />
+        <DropLayer gift={gift} chip={chip} size={160} />
+      </div>
+      <div className="gallery-row">
+        {steps.map(([label, run]) => (
+          <Button key={label} variant="secondary" size="small" onClick={run}>
+            {label}
+          </Button>
+        ))}
+      </div>
     </div>
   );
 }

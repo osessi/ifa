@@ -269,8 +269,16 @@ pub fn band_action(window: WebviewWindow, kind: String, action: String) -> Resul
 /// Sends a band event (`{type: 'start' | 'end' | 'level', kind, data, ttlMs}`, see `band/fsm.ts`)
 /// to the band page. A start says whether a full-screen window is in front (the page then keeps
 /// unsolicited cards away; a drop, the owner's own gesture, skips the probe) and rings Ifa's
-/// opening chime for a card that asks for an answer.
+/// opening chime for a card that asks for an answer. `data.appId` (a bundle id, an executable
+/// path) becomes `data.icon`, the app's own icon read from the system; the id never reaches the page.
 pub fn band_show(app: &AppHandle, mut ev: Value) {
+    if let Some(data) = ev.get_mut("data").and_then(Value::as_object_mut) {
+        if let Some(Value::String(id)) = data.remove("appId") {
+            if let Some(icon) = crate::icons::app_icon(&id) {
+                data.insert("icon".into(), icon.into());
+            }
+        }
+    }
     if ev["type"] == "start" {
         let kind = ev["kind"].as_str().unwrap_or_default().to_owned();
         if kind != "drop" {

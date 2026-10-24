@@ -30,6 +30,8 @@ export interface BandData {
   /** Call: who and through which app (untrusted, shown as plain text). */
   caller?: string;
   app?: string;
+  /** The app's own icon as the system shows it (`data:image/png`, read by the core, never bundled). */
+  icon?: string;
   /** Update: the version on offer. */
   version?: string;
   /** Meeting: the computer's sound could not be recorded. */
@@ -66,6 +68,8 @@ export const INITIAL_BAND: BandModel = { items: {}, level: 0 };
 const TEXT_MAX = 120;
 const str = (v: unknown): string | undefined => (typeof v === 'string' && v.length > 0 ? v.slice(0, TEXT_MAX) : undefined);
 const isKind = (v: unknown): v is BandKind => BAND_KINDS.includes(v as BandKind);
+/** A small PNG from the core, nothing else (no URL, no SVG). */
+export const isIcon = (v: unknown): v is string => typeof v === 'string' && v.length <= 200_000 && /^data:image\/png;base64,[A-Za-z0-9+/]+=*$/.test(v);
 
 function parseData(raw: unknown): BandData {
   if (!raw || typeof raw !== 'object') return {};
@@ -77,6 +81,7 @@ function parseData(raw: unknown): BandData {
   if (caller) data.caller = caller;
   if (app) data.app = app;
   if (version) data.version = version;
+  if (isIcon(r.icon)) data.icon = r.icon;
   if (r.micOnly === true) data.micOnly = true;
   if (NOTICE_KEYS.includes(r.notice as NoticeKey)) data.notice = r.notice as NoticeKey;
   if (Number.isInteger(r.count) && (r.count as number) >= 0 && (r.count as number) <= 1000) data.count = r.count as number;

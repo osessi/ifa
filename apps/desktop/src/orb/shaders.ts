@@ -30,7 +30,11 @@ in vec2 vUv;
 out vec4 outColor;
 
 uniform sampler3D uNoise;
-uniform float uTime, uSpin, uEnergy, uWob, uVoice, uScale, uShake;
+uniform float uTime, uSpin, uEnergy, uWob, uVoice, uShake;
+// Breathing and drop swell times the gulp's squash (x, y); a lean toward a dragged file.
+uniform vec2 uScale, uShift;
+// Mouth opening toward a dragged file (0: no mouth).
+uniform float uMouth;
 uniform vec2 uLook;
 uniform vec3 uA1, uA2, uTone, uWhite, uPupil, uBead;
 uniform float uToneAmt, uIris, uMarks, uMarkAngle, uOpen, uSquint, uDim, uSat;
@@ -161,6 +165,7 @@ vec4 bead(vec2 q, vec2 c, float rad) {
 void main() {
   vec2 q0 = vUv * VIEW / uScale;
   q0.x -= uShake;
+  q0 -= uShift;
   vec2 tilt = uLook;
   float ang = atan(q0.y, q0.x);
   // Living contour: low, smooth waves whose size follows the voice; calm circle at rest.
@@ -228,6 +233,16 @@ void main() {
     vec2 eyeR = vec2(0.26 + uLook.x * 0.15, 0.05 + uLook.y * 0.115);
     eye(col, q, eyeL);
     eye(col, q, eyeR);
+
+    // A mouth under the eyes, only while a file is offered: a soft dark oval with a warm inside.
+    if (uMouth > 0.001) {
+      vec2 mc = vec2(uLook.x * 0.15, -0.27 + uLook.y * 0.115);
+      vec2 mr = vec2(0.13 + 0.03 * uMouth, 0.012 + 0.12 * uMouth);
+      float md = length((q - mc) / mr) - 1.0;
+      float mouth = clamp(0.5 - md / max(fwidth(md), 1e-4), 0.0, 1.0) * smoothstep(0.0, 0.15, uMouth);
+      vec3 mouthCol = mix(uPupil, uTone * 0.35, smoothstep(0.2, -0.9, (q.y - mc.y) / mr.y));
+      col = mix(col, mouthCol, mouth);
+    }
 
     // Glass: chromatic fresnel rim, environment reflection, speculars.
     float f = 1.0 - z;

@@ -1,6 +1,6 @@
 import { describe, expect, it } from 'vitest';
 import { INITIAL_BAND, NOTICE_MS, next, nextDeadline, parseBandEvent, visible, type BandEvent, type BandModel } from './fsm';
-import { bandSize, elapsed, levelBars, BAR_MAX, BAR_MIN, SHOULDER, WING } from './layout';
+import { bandSize, elapsed, initials, levelBars, BAR_MAX, BAR_MIN, SHOULDER, WING } from './layout';
 
 const run = (events: [BandEvent, number][], from: BandModel = INITIAL_BAND) => events.reduce((m, [ev, at]) => next(m, ev, at), from);
 
@@ -85,8 +85,8 @@ describe('band layout', () => {
     const notch = { width: 190, height: 32 };
     // One row beside the camera housing, a card below it.
     expect(bandSize('dictation', notch)).toEqual({ width: 190 + 2 * WING + 2 * SHOULDER, height: 32 });
-    expect(bandSize('call', notch)).toEqual({ width: 380 + 2 * SHOULDER, height: 32 + 80 });
-    expect(bandSize('notice', { width: 100, height: 38 }).height).toBe(38 + 36);
+    expect(bandSize('call', notch)).toEqual({ width: 190 + 2 * WING + 2 * SHOULDER, height: 32 + 64 });
+    expect(bandSize('notice', { width: 100, height: 38 }).height).toBe(38 + 40);
   });
 
   it('seed bars rest as dots and rise with the voice, middle tallest', () => {
@@ -95,6 +95,21 @@ describe('band layout', () => {
     expect(loud[3]).toBe(BAR_MAX);
     expect(loud).toEqual([...loud].reverse());
     expect(Math.max(...levelBars(Number.NaN))).toBe(BAR_MIN);
+  });
+
+  it('caller initials are letters only', () => {
+    expect(initials('Awa Mensah')).toBe('AM');
+    expect(initials('koffi')).toBe('K');
+    expect(initials('Élodie de la Tour')).toBe('ÉD');
+    expect(initials('+229 01 23 45 67')).toBe('');
+    expect(initials('\u202e<img> Awa')).toBe('IA');
+  });
+
+  it('only small PNG icons from the core are kept', () => {
+    const png = 'data:image/png;base64,iVBORw0KGgo=';
+    expect(parseBandEvent({ type: 'start', kind: 'call', data: { icon: png } })).toEqual({ type: 'start', kind: 'call', data: { icon: png } });
+    for (const icon of ['https://x/y.png', 'data:image/svg+xml;base64,PHN2Zz4=', 'data:image/png;base64,<script>', `data:image/png;base64,${'A'.repeat(200_001)}`])
+      expect(parseBandEvent({ type: 'start', kind: 'call', data: { icon } })).toEqual({ type: 'start', kind: 'call', data: {} });
   });
 
   it('timer reads m:ss then h:mm:ss', () => {

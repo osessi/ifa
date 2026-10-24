@@ -29,6 +29,7 @@ import {
   type Vec2,
 } from './look';
 import { Icon } from '../ui/Icon';
+import { dropLook, type DropPhase } from './dropLook';
 import { OrbFallback } from './OrbFallback';
 import type { OrbState, VitalsMood } from './orbState';
 import { OrbRenderer } from './renderer';
@@ -44,6 +45,9 @@ export interface OrbInput {
   levelAt: number;
   /** Last click on the orb (happy eyes). */
   happyAt: number;
+  /** A file given to the orb (`dropLook`) and when that phase began (`performance.now()`). */
+  drop?: DropPhase;
+  dropAt?: number;
   /** Set by the orb: asks for frames after an input changed. */
   wake: () => void;
 }
@@ -112,6 +116,8 @@ interface OrbProps {
   decorative?: boolean;
   /** A preview: no frame while scrolled out of view or while its window is in the background. */
   pauseUnseen?: boolean;
+  /** A file is dragged (`open`) or over the orb (`hover`): with reduced motion or no WebGL, a still ring says so. */
+  dropZone?: 'open' | 'hover' | null;
 }
 
 /**
@@ -134,6 +140,7 @@ export function Orb({
   mood = 'calm',
   decorative = false,
   pauseUnseen = false,
+  dropZone = null,
 }: OrbProps) {
   const canvasRef = useRef<HTMLCanvasElement>(null);
   const benchRef = useRef<HTMLPreElement>(null);
@@ -255,9 +262,12 @@ export function Orb({
         prevState = s;
       }
 
-      const target = withMood(LOOKS[s], s, m);
       const cursor: Vec2 = reduced ? [0, 0] : (inp.cursor ?? [0, 0]);
-      const look = lookAt(s, cursor, inp.gaze);
+      // A file being given: the drop choreography overrides the state's look while it lasts (eyes on the file).
+      const drop = dropLook(inp.drop ?? 'idle', now - (inp.dropAt ?? 0), reduced, cursor);
+      const own = withMood(LOOKS[s], s, m);
+      const target = drop.target ? { ...own, ...drop.target, look: drop.target.look ?? null } : own;
+      const look = drop.target ? (drop.target.look ?? cursor) : lookAt(s, cursor, inp.gaze);
       const running = continuous > 0;
       if (running) {
         const sec = dt / 1000;
@@ -280,7 +290,7 @@ export function Orb({
       const bounce = happyOn && !reduced ? Math.sin(happyT * 0.012) * 0.016 * (1 - happyT / HAPPY_MS) : 0;
       const shakeT = (now - errorSince) / SHAKE_MS;
       const shake = shakeT >= 0 && shakeT < 1 ? Math.sin(shakeT * Math.PI * 6) * 0.045 * (1 - shakeT) : 0;
-      const scale = breathing ? 1 + 0.016 * Math.sin(time * 1.6) : 1;
+      const scale = (breathing ? 1 + 0.016 * Math.sin(time * 1.6) : 1) * drop.scale;
 
       const start = bench ? performance.now() : 0;
       renderer.render({
@@ -293,9 +303,12 @@ export function Orb({
         voice,
         scale,
         open: u.open * (1 - blink),
-        happy,
+        happy: Math.max(happy, drop.happy),
         bounce,
         shake,
+        squash: drop.squash,
+        shift: drop.shift,
+        mouth: drop.mouth,
         accent: accent.current,
         eyes: eyeStyle,
       });
@@ -311,7 +324,14 @@ export function Orb({
       }
 
       const more =
-        running || !isSettled(u, target, look) || blink > 0 || blinkT < 0 || happyOn || shakeT < 1 || Math.abs(voice - vt) > 0.004;
+        running ||
+        drop.active ||
+        !isSettled(u, target, look) ||
+        blink > 0 ||
+        blinkT < 0 ||
+        happyOn ||
+        shakeT < 1 ||
+        Math.abs(voice - vt) > 0.004;
       chained = more && !hidden();
       if (chained) raf = requestAnimationFrame(tick);
       else {
@@ -416,6 +436,7 @@ export function Orb({
         {failed ? <OrbFallback state={state} eyes={eyes} /> : <canvas ref={canvasRef} className="orb-canvas" />}
         {import.meta.env.DEV && benchEnabled(window.location.search, true) ? <pre ref={benchRef} className="orb-bench" /> : null}
       </div>
+      {dropZone && (reduceMotion || failed) && <span className="orb-drop-ring" data-zone={dropZone} aria-hidden="true" />}
       {dnd && (
         <span className="orb-moon" aria-hidden="true">
           <Icon name="moon" size={11} />

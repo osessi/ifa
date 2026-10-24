@@ -14,11 +14,13 @@ pub mod custom_providers;
 pub mod daily;
 pub mod denied_apps;
 pub mod denied_sites;
+pub mod drops;
 pub mod endpoints;
 pub mod folders;
 pub mod grants;
 pub mod graph_cmd;
 pub mod hotkeys;
+pub mod icons;
 pub mod memory_cmd;
 pub mod modules_registry;
 pub mod oauth;
@@ -1394,6 +1396,7 @@ pub fn run() {
             vitals::start(app.handle());
             app.manage(window::AlertsHeld::default());
             band::install(app.handle());
+            drops::install(app.handle());
             window::show_orb_after(app.handle(), Duration::from_secs(3));
             Ok(())
         })
@@ -1538,6 +1541,10 @@ pub fn run() {
         // Fermer la fenêtre d'enrôlement (ou l'assistant) l'annule (la voix repart avec
         // l'ancienne empreinte).
         .on_window_event(|window, event| {
+            // A file dragged over the orb or the band: drop zones, then the drop itself.
+            if let WindowEvent::DragDrop(drag) = event {
+                drops::on_drag_drop(window, drag);
+            }
             // Closing the last memory window (list or graph) relocks the memory.
             if matches!(event, WindowEvent::Destroyed) {
                 let app = window.app_handle();

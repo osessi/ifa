@@ -188,3 +188,10 @@
   border: 1px dashed var(--band-text-2);
   border-top: 0;
 }
+
+.gallery-drop .gallery-orb-frame {
+  position: relative;
+  margin: var(--space-6) 0;
+  border-radius: var(--radius-m);
+  background: var(--surface-2);
+}

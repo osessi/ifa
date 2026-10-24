@@ -450,6 +450,97 @@ textarea {
   font-weight: 700;
 }
 
+/* A file given to the orb: it flies into the mouth, then a chip says what Ifa did with it. */
+.orb-gift {
+  position: absolute;
+  top: calc(50% - 18px);
+  left: calc(50% - 18px);
+  display: grid;
+  place-items: center;
+  width: 36px;
+  height: 36px;
+  color: var(--band-text);
+  pointer-events: none;
+  animation: orb-gulp var(--dur-slow) var(--ease-standard) both;
+}
+
+.orb-gift img {
+  width: 100%;
+  height: 100%;
+}
+
+@keyframes orb-gulp {
+  from {
+    opacity: 1;
+    transform: translate(var(--from-x), var(--from-y)) scale(1);
+  }
+  70% {
+    opacity: 1;
+  }
+  to {
+    opacity: 0;
+    transform: translate(0, 18px) scale(0.12);
+  }
+}
+
+.orb-chip {
+  position: absolute;
+  bottom: 2px;
+  left: 50%;
+  display: inline-flex;
+  align-items: center;
+  gap: var(--space-1);
+  max-width: 152px;
+  height: 20px;
+  padding: 0 var(--space-2);
+  border-radius: 10px;
+  background: var(--band-ink);
+  color: var(--band-text);
+  font: var(--text-caption);
+  font-weight: 600;
+  white-space: nowrap;
+  transform: translateX(-50%);
+  pointer-events: none;
+  animation: orb-chip-in var(--dur-base) var(--ease-emphasized) both;
+  /* After the gulp. */
+  animation-delay: calc(var(--dur-orb) + var(--dur-base));
+}
+
+.orb-chip .ui-icon {
+  flex: none;
+  color: var(--band-accept);
+}
+
+.orb-chip .plain {
+  overflow: hidden;
+  white-space: nowrap;
+  overflow-wrap: normal;
+  text-overflow: ellipsis;
+}
+
+.orb-drop-ring {
+  position: absolute;
+  top: calc(50% - 74px);
+  left: calc(50% - 74px);
+  width: 148px;
+  height: 148px;
+  border: 2px solid color-mix(in srgb, var(--brand-du) 55%, transparent);
+  border-radius: 50%;
+  pointer-events: none;
+}
+
+.orb-drop-ring[data-zone='hover'] {
+  border-color: var(--brand-du);
+  border-width: 3px;
+}
+
+@keyframes orb-chip-in {
+  from {
+    opacity: 0;
+    transform: translate(-50%, 6px) scale(0.9);
+  }
+}
+
 /* The crown: four round glass buttons around the orb, springing out from its centre. */
 .crown {
   position: absolute;

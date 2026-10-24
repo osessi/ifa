@@ -10,11 +10,12 @@ vi.mock('@tauri-apps/api/core', () => ({
     return cmd === 'band_fit' ? fit : null;
   }),
 }));
-let deliver: (payload: unknown) => void = () => undefined;
+const handlers = new Map<string, (e: { payload: unknown }) => void>();
+const deliver = (payload: unknown, name = 'band-event') => handlers.get(name)?.({ payload });
 vi.mock('@tauri-apps/api/webviewWindow', () => ({
   getCurrentWebviewWindow: () => ({
-    listen: vi.fn(async (_name: string, cb: (e: { payload: unknown }) => void) => {
-      deliver = (payload) => cb({ payload });
+    listen: vi.fn(async (name: string, cb: (e: { payload: unknown }) => void) => {
+      handlers.set(name, cb);
       return () => undefined;
     }),
   }),
@@ -43,6 +44,13 @@ describe('band window', () => {
     await act(async () => deliver({ type: 'end', kind: 'dictation' }));
     expect(fits().at(-1)).toEqual({ width: 0, height: 0 });
     expect(screen.queryByRole('status')).toBeNull();
+    // A file dragged over the band: it says « let go ».
+    await act(async () => deliver({ type: 'start', kind: 'drop' }));
+    expect(screen.getByText('Donnez-le à Ifa')).toBeTruthy();
+    await act(async () => deliver({ phase: 'hover' }, 'drop-zone'));
+    expect(screen.getByText('Lâchez, Ifa le prend')).toBeTruthy();
+    expect((document.querySelector('.band') as HTMLElement).dataset.hover).toBe('');
+    await act(async () => deliver({ type: 'end', kind: 'drop' }));
     // Not an event of ours: ignored.
     await act(async () => deliver({ type: 'start', kind: 'window', data: {} }));
     expect(fits().at(-1)).toEqual({ width: 0, height: 0 });
