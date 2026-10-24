@@ -133,6 +133,8 @@ export type LocalDownloadParams = z.infer<typeof localDownloadParamsSchema>;
 
 /** Download id of the voice pack on `models.local.progress`. */
 export const VOICE_PACK_DOWNLOAD_ID = 'voice_pack';
+/** Download id of the optional « Dictée et réunions » pack (Parakeet v3, diarization) on `models.local.progress`. */
+export const ASR_PACK_DOWNLOAD_ID = 'asr_pack';
 
 /** One file of the voice pack (`models.voice_pack.status`). */
 export const voicePackFileSchema = z.object({

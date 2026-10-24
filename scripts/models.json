@@ -80,6 +80,97 @@
     "sizeBytes": 147951465
   },
   {
+    "id": "parakeet_v3_encoder",
+    "group": "asr",
+    "label": "NVIDIA Parakeet TDT 0.6B v3",
+    "url": "https://huggingface.co/csukuangfj/sherpa-onnx-nemo-parakeet-tdt-0.6b-v3-int8/resolve/2bda32ec70b097a55adaa07d9a7173915b43cc78/encoder.int8.onnx",
+    "sha256": "acfc2b4456377e15d04f0243af540b7fe7c992f8d898d751cf134c3a55fd2247",
+    "license": "CC-BY-4.0",
+    "file": "parakeet-tdt-0.6b-v3-encoder.int8.onnx",
+    "sizeBytes": 652184281,
+    "note": "NVIDIA Parakeet TDT 0.6B v3 (huggingface.co/nvidia/parakeet-tdt-0.6b-v3), licensed CC-BY-4.0 (creativecommons.org/licenses/by/4.0). Changed: exported to ONNX and quantised to int8 by the sherpa-onnx project."
+  },
+  {
+    "id": "parakeet_v3_decoder",
+    "group": "asr",
+    "label": "NVIDIA Parakeet TDT 0.6B v3",
+    "url": "https://huggingface.co/csukuangfj/sherpa-onnx-nemo-parakeet-tdt-0.6b-v3-int8/resolve/2bda32ec70b097a55adaa07d9a7173915b43cc78/decoder.int8.onnx",
+    "sha256": "179e50c43d1a9de79c8a24149a2f9bac6eb5981823f2a2ed88d655b24248db4e",
+    "license": "CC-BY-4.0",
+    "file": "parakeet-tdt-0.6b-v3-decoder.int8.onnx",
+    "sizeBytes": 11845275,
+    "note": "NVIDIA Parakeet TDT 0.6B v3 (huggingface.co/nvidia/parakeet-tdt-0.6b-v3), licensed CC-BY-4.0 (creativecommons.org/licenses/by/4.0). Changed: exported to ONNX and quantised to int8 by the sherpa-onnx project."
+  },
+  {
+    "id": "parakeet_v3_joiner",
+    "group": "asr",
+    "label": "NVIDIA Parakeet TDT 0.6B v3",
+    "url": "https://huggingface.co/csukuangfj/sherpa-onnx-nemo-parakeet-tdt-0.6b-v3-int8/resolve/2bda32ec70b097a55adaa07d9a7173915b43cc78/joiner.int8.onnx",
+    "sha256": "3164c13fc2821009440d20fcb5fdc78bff28b4db2f8d0f0b329101719c0948b3",
+    "license": "CC-BY-4.0",
+    "file": "parakeet-tdt-0.6b-v3-joiner.int8.onnx",
+    "sizeBytes": 6355277,
+    "note": "NVIDIA Parakeet TDT 0.6B v3 (huggingface.co/nvidia/parakeet-tdt-0.6b-v3), licensed CC-BY-4.0 (creativecommons.org/licenses/by/4.0). Changed: exported to ONNX and quantised to int8 by the sherpa-onnx project."
+  },
+  {
+    "id": "parakeet_v3_tokens",
+    "group": "asr",
+    "label": "NVIDIA Parakeet TDT 0.6B v3",
+    "url": "https://huggingface.co/csukuangfj/sherpa-onnx-nemo-parakeet-tdt-0.6b-v3-int8/resolve/2bda32ec70b097a55adaa07d9a7173915b43cc78/tokens.txt",
+    "sha256": "d58544679ea4bc6ac563d1f545eb7d474bd6cfa467f0a6e2c1dc1c7d37e3c35d",
+    "license": "CC-BY-4.0",
+    "file": "parakeet-tdt-0.6b-v3-tokens.txt",
+    "sizeBytes": 93939,
+    "note": "NVIDIA Parakeet TDT 0.6B v3 (huggingface.co/nvidia/parakeet-tdt-0.6b-v3), licensed CC-BY-4.0 (creativecommons.org/licenses/by/4.0). Changed: exported to ONNX and quantised to int8 by the sherpa-onnx project."
+  },
+  {
+    "id": "pyannote_segmentation_3_0",
+    "group": "asr",
+    "label": "pyannote segmentation 3.0",
+    "url": "https://huggingface.co/csukuangfj/sherpa-onnx-pyannote-segmentation-3-0/resolve/9403a6902bb58e3d5ae8c7e77c3422de279db2e0/model.onnx",
+    "sha256": "220ad67ca923bef2fa91f2390c786097bf305bceb5e261d4af67b38e938e1079",
+    "license": "MIT",
+    "file": "pyannote-segmentation-3.0.onnx",
+    "sizeBytes": 5992913,
+    "note": "pyannote/segmentation-3.0, MIT, Copyright (c) 2022 CNRS; ONNX export by the sherpa-onnx project."
+  },
+  {
+    "id": "sherpa-onnx-libs-x64",
+    "group": "sherpa",
+    "label": "sherpa-onnx",
+    "url": "https://github.com/k2-fsa/sherpa-onnx/releases/download/v2.0.0/sherpa-onnx-v2.0.0-osx-x64-static-lib.tar.bz2",
+    "sha256": "a6096bb89cb92e071f5fca4a9a869f7251587b707dd52852adc1a8ad6ace9051",
+    "license": "Apache-2.0",
+    "file": "sherpa-onnx-v2.0.0-osx-x64-static-lib.tar.bz2",
+    "sizeBytes": 20405650,
+    "arch": "x64",
+    "note": "Build-time static libraries of sherpa-onnx 2.0.0 (crate sherpa-onnx-sys), with ONNX Runtime 1.28.2 (MIT) and the libraries listed in docs/third-party-origins.md."
+  },
+  {
+    "id": "sherpa-onnx-libs-arm64",
+    "group": "sherpa",
+    "label": "sherpa-onnx",
+    "url": "https://github.com/k2-fsa/sherpa-onnx/releases/download/v2.0.0/sherpa-onnx-v2.0.0-osx-arm64-static-lib.tar.bz2",
+    "sha256": "5e5bdce1d7fc834857278d8bb26f878de6a55c7085e589ed1e41a00baca643ec",
+    "license": "Apache-2.0",
+    "file": "sherpa-onnx-v2.0.0-osx-arm64-static-lib.tar.bz2",
+    "sizeBytes": 20789947,
+    "arch": "arm64",
+    "note": "Build-time static libraries of sherpa-onnx 2.0.0 (crate sherpa-onnx-sys), with ONNX Runtime 1.28.2 (MIT) and the libraries listed in docs/third-party-origins.md."
+  },
+  {
+    "id": "sherpa-onnx-libs-win-x64",
+    "group": "sherpa",
+    "label": "sherpa-onnx",
+    "url": "https://github.com/k2-fsa/sherpa-onnx/releases/download/v2.0.0/sherpa-onnx-v2.0.0-win-x64-static-MT-Release-lib.tar.bz2",
+    "sha256": "13cbef1926eea3bc01c8eb59bbfa3806f02f904a76664c215c4e20989866704a",
+    "license": "Apache-2.0",
+    "file": "sherpa-onnx-v2.0.0-win-x64-static-MT-Release-lib.tar.bz2",
+    "sizeBytes": 122697732,
+    "arch": "win-x64",
+    "note": "Build-time static libraries of sherpa-onnx 2.0.0 (crate sherpa-onnx-sys), with ONNX Runtime 1.28.2 (MIT) and the libraries listed in docs/third-party-origins.md."
+  },
+  {
     "id": "qwen3-1.7b-q4km",
     "group": "llm",
     "label": "Qwen3 1.7B",

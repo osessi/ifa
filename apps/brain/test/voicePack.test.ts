@@ -4,7 +4,7 @@ import { join } from 'node:path';
 import { describe, expect, it } from 'vitest';
 import type { LocalDownloadProgress } from '@ifa/protocol';
 import { LocalStoreError, downloadVerified } from '../src/models/local/download.js';
-import { VOICE_PACK_IDS, VoicePack, voicePackEntries, type VoicePackEntry } from '../src/models/voicePack.js';
+import { ASR_PACK_IDS, VOICE_PACK_IDS, VoicePack, voicePackEntries, type VoicePackEntry } from '../src/models/voicePack.js';
 import { useTempDir } from './helpers.js';
 
 const tmp = useTempDir();
@@ -284,5 +284,48 @@ describe('voice pack', () => {
     expect(ready()).toBe(0);
     expect(events.at(-1)).toMatchObject({ id: 'voice_pack', state: 'cancelled' });
     expect(p.cancel()).toBe(false);
+  });
+
+  it('asr_pack_downloads_on_request_and_keeps_the_whispers', async () => {
+    const asr = Object.fromEntries(ASR_PACK_IDS.filter((id) => id !== 'wespeaker_resnet34').map((id) => [`${id}.onnx`, Buffer.from(id.repeat(50))]));
+    const asrCatalog = [...catalog, ...Object.entries(asr).map(([file, body]) => entry(file.replace('.onnx', ''), file, body))];
+    const dir = tmp();
+    const events: LocalDownloadProgress[] = [];
+    let ready = 0;
+    const p = new VoicePack(dir, {
+      pack: 'asr',
+      fetch: fakeHosts({ ...served, ...asr }).fetch,
+      statfs: async () => ({ bavail: BigInt(10 * GIB), bsize: 1n }),
+      catalog: asrCatalog,
+      onProgress: (e) => events.push(e),
+      onReady: () => ready++,
+    });
+    writeFileSync(join(dir, 'small.bin'), files.small);
+    writeFileSync(join(dir, 'base.bin'), files.base);
+    expect((await p.status('auto')).files.map((f) => f.id)).toEqual([...ASR_PACK_IDS]);
+    await p.download('ultralight');
+    await p.settled();
+    expect(ready).toBe(1);
+    expect((await p.status('auto')).missingBytes).toBe(0);
+    // The whispers belong to the voice pack: an ASR download never removes them.
+    expect(existsSync(join(dir, 'small.bin'))).toBe(true);
+    expect(existsSync(join(dir, 'base.bin'))).toBe(true);
+    expect(events.every((e) => e.id === 'asr_pack')).toBe(true);
+    expect(events.at(-1)).toMatchObject({ state: 'done' });
+  });
+
+  it('asr_pack_pins_are_complete', async () => {
+    const models = JSON.parse(readFileSync(new URL('../../../scripts/models.json', import.meta.url), 'utf8')) as Array<VoicePackEntry & { group?: string; license?: string }>;
+    for (const id of ASR_PACK_IDS) {
+      const e = models.find((m) => m.id === id)!;
+      expect(e, id).toBeDefined();
+      expect(e.sizeBytes, id).toBeGreaterThan(0);
+      expect(e.sha256, id).toMatch(/^[0-9a-f]{64}$/);
+      expect(new URL(e.url).host, id).toMatch(/^(huggingface\.co|github\.com)$/);
+      expect(['CC-BY-4.0', 'MIT']).toContain(e.license);
+    }
+    const total = ASR_PACK_IDS.reduce((sum, id) => sum + models.find((m) => m.id === id)!.sizeBytes, 0);
+    expect(total).toBeGreaterThan(650e6);
+    expect(total).toBeLessThan(750e6);
   });
 });

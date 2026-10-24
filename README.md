@@ -49,6 +49,20 @@ Sur Mac Intel, whisper tourne sur le processeur seul (Metal produit une sortie i
 GGML_NATIVE=OFF GGML_AVX2=ON GGML_FMA=ON GGML_F16C=ON cargo build --release
 ```
 
+### sherpa-onnx (Parakeet, diarization)
+
+On macOS, `ifa-voice` links sherpa-onnx's prebuilt static libraries. Its build script downloads them
+without a checksum, so fetch the pinned archive (`group: "sherpa"` in `scripts/models.json`) and point
+the build at it; release builds refuse to link without it:
+
+```sh
+node scripts/fetch-models.mjs <dir> --sherpa-libs
+export SHERPA_ONNX_ARCHIVE_DIR=<dir>   # absolute path
+```
+
+The Parakeet v3 and diarization models (`group: "asr"`, about 700 MB) are downloaded by the app only
+on request. Their tests (`crates/ifa-voice/tests/owner_asr.rs`) read them from `IFA_MODELS_DIR`.
+
 ## Structure
 
 - `apps/` : applications (cerveau, bureau)

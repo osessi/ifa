@@ -46,6 +46,22 @@ impl ModelPaths {
         self.file(model.file())
     }
 
+    /// Parakeet TDT 0.6B v3 int8 files: encoder, decoder, joiner, tokens (`group: "asr"`).
+    pub fn parakeet(&self) -> [PathBuf; 4] {
+        [
+            "encoder.int8.onnx",
+            "decoder.int8.onnx",
+            "joiner.int8.onnx",
+            "tokens.txt",
+        ]
+        .map(|part| self.file(&format!("parakeet-tdt-0.6b-v3-{part}")))
+    }
+
+    /// pyannote segmentation 3.0, the diarizer's speech-turn model (`group: "asr"`).
+    pub fn pyannote_segmentation(&self) -> PathBuf {
+        self.file("pyannote-segmentation-3.0.onnx")
+    }
+
     pub fn onnxruntime_dylib(&self) -> PathBuf {
         self.file("libonnxruntime.1.23.2.dylib")
     }

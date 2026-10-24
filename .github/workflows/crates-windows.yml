@@ -11,6 +11,9 @@ on:
       - "crates/ifa-meeting/**"
       - "crates/ifa-taps/**"
       - "crates/ifa-platform/**"
+      - "crates/ifa-voice/**"
+      - "scripts/models.json"
+      - "scripts/fetch-models.mjs"
       - "Cargo.lock"
       - "Cargo.toml"
       - "deny.toml"
@@ -21,6 +24,9 @@ on:
       - "crates/ifa-meeting/**"
       - "crates/ifa-taps/**"
       - "crates/ifa-platform/**"
+      - "crates/ifa-voice/**"
+      - "scripts/models.json"
+      - "scripts/fetch-models.mjs"
       - "Cargo.lock"
       - "Cargo.toml"
       - "deny.toml"
@@ -58,6 +64,55 @@ jobs:
       - name: Clippy
         shell: bash
         run: cargo clippy $CRATES --all-targets -- -D warnings
+
+  # Parakeet on Windows (docs/spikes/2026-10-step12-s3.md, risk 1): sherpa-onnx's static-MT
+  # libraries next to whisper.cpp and ONNX Runtime 1.23.2 (onnxruntime.dll, loaded by `ort`) in
+  # one test process. `--cfg ifa_sherpa` links sherpa-onnx, which ifa-voice otherwise leaves out
+  # on Windows; Parakeet ships there once this job passes. Node: the runner's own.
+  voice-sherpa-probe:
+    runs-on: windows-latest
+    timeout-minutes: 45
+    continue-on-error: true
+    env:
+      RUSTFLAGS: --cfg ifa_sherpa
+      IFA_MODELS_DIR: ${{ github.workspace }}/ci-models
+      SHERPA_ONNX_ARCHIVE_DIR: ${{ github.workspace }}/ci-sherpa
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+      - uses: dtolnay/rust-toolchain@683b588c487a69d01f6c6ddf40f036ff682cc2c8 # master
+        with:
+          toolchain: ${{ env.RUST_VERSION }}
+      - uses: Swatinem/rust-cache@d1527c8f67ef9af357290475d4af4b0fab8f12e0 # v2.9.3
+      - name: Pinned sherpa-onnx archive
+        shell: bash
+        run: node scripts/fetch-models.mjs "$SHERPA_ONNX_ARCHIVE_DIR" --sherpa-libs
+      - name: Pinned models and ONNX Runtime 1.23.2
+        shell: bash
+        run: |
+          node --input-type=module -e "
+          import { download } from './scripts/fetch-models.mjs';
+          import { mkdirSync, readFileSync } from 'node:fs';
+          import { join } from 'node:path';
+          const dir = process.env.IFA_MODELS_DIR;
+          mkdirSync(dir, { recursive: true });
+          const all = JSON.parse(readFileSync('scripts/models.json', 'utf8'));
+          for (const id of ['silero_vad', 'pyannote_segmentation_3_0', 'wespeaker_resnet34']) {
+            const e = all.find((m) => m.id === id);
+            await download(e.url, join(dir, e.file), e.sha256, { sizeBytes: e.sizeBytes });
+          }
+          await download('https://github.com/microsoft/onnxruntime/releases/download/v1.23.2/onnxruntime-win-x64-1.23.2.zip',
+            join(dir, 'ort.zip'), '0b38df9af21834e41e73d602d90db5cb06dbd1ca618948b8f1d66d607ac9f3cd');
+          "
+      - name: Extract onnxruntime.dll
+        shell: pwsh
+        run: |
+          Expand-Archive "$env:IFA_MODELS_DIR/ort.zip" -DestinationPath "$env:RUNNER_TEMP/ort"
+          Copy-Item "$env:RUNNER_TEMP/ort/onnxruntime-win-x64-1.23.2/lib/onnxruntime.dll" "$env:IFA_MODELS_DIR/onnxruntime.dll"
+      - name: Same-process test
+        shell: bash
+        run: cargo test -p ifa-voice --test owner_asr -- --ignored same_process_ort_and_sherpa
 
   linux:
     runs-on: ubuntu-latest

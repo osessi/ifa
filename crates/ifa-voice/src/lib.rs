@@ -2,6 +2,7 @@
 //! dynamiquement par [`init_onnx`] avant toute création de session.
 
 mod aec;
+pub mod asr;
 pub mod calibration;
 mod earcon;
 pub mod engine;
@@ -21,6 +22,10 @@ pub mod wake;
 pub mod wake_verifier;
 
 pub use aec::{reference_start, EchoCanceller, AEC_REF_LEAD, AEC_TAIL_MS};
+pub use asr::{
+    default_asr, split_for_model, transcribe_chunks, AsrModel, Diarizer, Parakeet,
+    TimedTranscriber, TimedWord, Turn, MEETING_PAD_MS, MEETING_SEGMENT_MAX_S, PARAKEET_SUPPORTED,
+};
 pub use calibration::{calibrate, CalibrationError, CalibrationInput, Thresholds, VoiceProfile};
 pub use earcon::{earcon, Earcon, EARCON_MS, EARCON_PEAK};
 pub use engine::{

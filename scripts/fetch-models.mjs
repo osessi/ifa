@@ -6,6 +6,7 @@
 //   node scripts/fetch-models.mjs [<dossier>] [--runtime-only]
 //   node scripts/fetch-models.mjs [<dir>] --llm <tier|detected|all>
 //   node scripts/fetch-models.mjs [<dir>] --embedding <tier|detected|all>
+//   node scripts/fetch-models.mjs <dir> --sherpa-libs
 //
 // Without a folder: <dev app data>/models (and its `llm/` or `embedding/` subfolder).
 // `--runtime-only` fetches only the ONNX Runtime library (to embed it in the bundle). `--llm`
@@ -13,7 +14,8 @@
 // pinned revision (redirects to its CDNs only, no credentials); the app itself downloads only
 // when the user asks. Each download is written to a temporary file, checked by SHA-256, then
 // renamed; a file that is already valid is not downloaded again. ONNX Runtime archives are
-// extracted with `tar`.
+// extracted with `tar`. `--sherpa-libs` fetches this host's pinned sherpa-onnx static library
+// archive (`group: "sherpa"`) for the build: point SHERPA_ONNX_ARCHIVE_DIR at <dir>.
 import { createHash } from 'node:crypto';
 import { execFileSync } from 'node:child_process';
 import { createReadStream, createWriteStream, existsSync, mkdirSync, mkdtempSync, readFileSync, realpathSync, renameSync, rmSync } from 'node:fs';
@@ -116,7 +118,7 @@ function formatDuration(limitMs) {
   return limitMs >= 1000 ? `${Math.round(limitMs / 1000)} s` : `${limitMs} ms`;
 }
 
-const USAGE = 'usage : fetch-models.mjs [<dossier>] [--runtime-only | --llm <palier|detected|all> | --embedding <palier|detected|all>]';
+const USAGE = 'usage : fetch-models.mjs [<dossier>] [--runtime-only | --llm <palier|detected|all> | --embedding <palier|detected|all> | --sherpa-libs]';
 /** Flags fetching one GGUF group (`--llm` → `llm`). */
 const GROUP_FLAGS = ['--llm', '--embedding'];
 
@@ -153,8 +155,28 @@ async function fetchGroup(dir, group, tier, all) {
   console.error(`fetch-models: terminé, fichiers dans ${dir}`);
 }
 
+/** This host's pinned sherpa-onnx build archive, kept as downloaded (sherpa-onnx-sys extracts it). */
+async function fetchSherpaLibs(dir, all) {
+  const arch = process.platform === 'win32' ? 'win-x64' : hostTriple().startsWith('aarch64') ? 'arm64' : 'x64';
+  const entry = all.find((e) => e.group === 'sherpa' && e.arch === arch) ?? fail(`pas d'archive sherpa-onnx pour ${arch}`);
+  mkdirSync(dir, { recursive: true });
+  const target = join(dir, entry.file);
+  if (existsSync(target) && (await sha256File(target)) === entry.sha256) {
+    console.error(`fetch-models: ${entry.file} déjà à jour`);
+  } else {
+    console.error(`fetch-models: téléchargement de ${entry.id} (${entry.license})`);
+    await download(entry.url, target, entry.sha256, { sizeBytes: entry.sizeBytes });
+  }
+  console.error(`fetch-models: terminé, SHERPA_ONNX_ARCHIVE_DIR=${dir}`);
+}
+
 async function main() {
   const args = process.argv.slice(2);
+  if (args.includes('--sherpa-libs')) {
+    const positional = args.filter((a) => !a.startsWith('--'));
+    if (args.length !== 2 || positional.length !== 1) fail(USAGE);
+    return fetchSherpaLibs(resolve(positional[0]), JSON.parse(readFileSync(join(here, 'models.json'), 'utf8')));
+  }
   const runtimeOnly = args.includes('--runtime-only');
   const groupAt = args.findIndex((a) => GROUP_FLAGS.includes(a));
   const group = groupAt >= 0 ? args[groupAt].slice(2) : undefined;

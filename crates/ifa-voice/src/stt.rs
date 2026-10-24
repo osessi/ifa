@@ -4,6 +4,7 @@
 //! et libéré par [`Stt::unload_if_idle`] après une période d'inactivité. Le calcul se fait
 //! sur le processeur ; Metal n'est activé que sur Apple Silicon (voir `Cargo.toml`).
 
+use crate::asr::{TimedTranscriber, TimedWord};
 use crate::{ModelPaths, VoiceError, SAMPLE_RATE};
 use std::path::Path;
 use std::time::{Duration, Instant};
@@ -94,6 +95,12 @@ pub trait Engine: Send {
         prompt: Option<&str>,
         audio_ctx: i32,
     ) -> Result<String, VoiceError>;
+
+    /// One entry per word with its time in the clip (dictation, meetings). Engines without
+    /// timestamps refuse.
+    fn run_timed(&mut self, _pcm: &[f32], _lang: Lang) -> Result<Vec<TimedWord>, VoiceError> {
+        Err(VoiceError::Stt("no word timestamps".into()))
+    }
 }
 
 /// Fenêtre d'encodeur adaptée à la durée du clip : `max(ceil(durée_s × 50) + 64, 214)`,
@@ -205,6 +212,13 @@ impl Stt {
         }
     }
 
+    fn engine(&mut self) -> Result<&mut Box<dyn Engine>, VoiceError> {
+        if self.engine.is_none() {
+            self.engine = Some((self.loader)()?);
+        }
+        Ok(self.engine.as_mut().expect("moteur chargé ci-dessus"))
+    }
+
     pub fn is_loaded(&self) -> bool {
         self.engine.is_some()
     }
@@ -225,13 +239,27 @@ impl Transcriber for Stt {
         lang: Lang,
         prompt: Option<&str>,
     ) -> Result<String, VoiceError> {
-        if self.engine.is_none() {
-            self.engine = Some((self.loader)()?);
-        }
-        let engine = self.engine.as_mut().expect("moteur chargé ci-dessus");
-        let result = engine.run(pcm, lang, prompt, audio_ctx(pcm.len()));
+        let result = self.engine()?.run(pcm, lang, prompt, audio_ctx(pcm.len()));
         self.last_used = Instant::now();
         result.map(collapse_repeats).map(discard_hallucination)
+    }
+
+    fn unload_if_idle(&mut self, idle: Duration) {
+        Stt::unload_if_idle(self, idle);
+    }
+}
+
+/// Whisper with word timestamps, for the « Whisper » choices of dictation and meetings.
+impl TimedTranscriber for Stt {
+    fn transcribe_timed(&mut self, pcm: &[f32], lang: Lang) -> Result<Vec<TimedWord>, VoiceError> {
+        let result = self.engine()?.run_timed(pcm, lang);
+        self.last_used = Instant::now();
+        let words = result?;
+        let text: Vec<&str> = words.iter().map(|w| w.text.as_str()).collect();
+        if discard_hallucination(text.join(" ")).is_empty() {
+            return Ok(Vec::new());
+        }
+        Ok(words)
     }
 
     fn unload_if_idle(&mut self, idle: Duration) {
@@ -268,6 +296,43 @@ impl WhisperEngine {
 }
 
 impl Engine for WhisperEngine {
+    fn run_timed(&mut self, pcm: &[f32], lang: Lang) -> Result<Vec<TimedWord>, VoiceError> {
+        // The command path's settings (see `run`), without its prompt and single segment.
+        let mut params = FullParams::new(SamplingStrategy::Greedy { best_of: 1 });
+        params.set_language(lang.code());
+        params.set_n_threads(self.threads);
+        params.set_no_context(true);
+        params.set_print_progress(false);
+        params.set_print_realtime(false);
+        params.set_print_special(false);
+        params.set_print_timestamps(false);
+        params.set_audio_ctx(audio_ctx(pcm.len()));
+        params.set_temperature_inc(0.0);
+        params.set_no_speech_thold(NO_SPEECH_THOLD);
+        // One segment per word, each with its own start and end (centiseconds).
+        params.set_token_timestamps(true);
+        params.set_max_len(1);
+        params.set_split_on_word(true);
+        self.state.full(params, pcm).map_err(stt_error)?;
+        let mut words = Vec::new();
+        for segment in self.state.as_iter() {
+            let text = segment
+                .to_str_lossy()
+                .map_err(stt_error)?
+                .trim()
+                .to_string();
+            if !text.is_empty() {
+                let (start, end) = (segment.start_timestamp(), segment.end_timestamp());
+                words.push(TimedWord {
+                    text,
+                    start: start as f32 / 100.0,
+                    end: end as f32 / 100.0,
+                });
+            }
+        }
+        Ok(words)
+    }
+
     fn run(
         &mut self,
         pcm: &[f32],

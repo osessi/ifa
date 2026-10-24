@@ -2,7 +2,7 @@ import { createHash } from 'node:crypto';
 import { createReadStream, statSync } from 'node:fs';
 import { mkdir, rm, statfs } from 'node:fs/promises';
 import { join } from 'node:path';
-import { VOICE_PACK_DOWNLOAD_ID, type LocalDownloadProgress, type VoicePackDownloadResult, type VoicePackStatus } from '@ifa/protocol';
+import { ASR_PACK_DOWNLOAD_ID, VOICE_PACK_DOWNLOAD_ID, type LocalDownloadProgress, type VoicePackDownloadResult, type VoicePackStatus } from '@ifa/protocol';
 import modelsJson from '../../../../scripts/models.json' with { type: 'json' };
 import { log } from '../log.js';
 import { LocalStoreError, downloadVerified } from './local/download.js';
@@ -12,9 +12,21 @@ import type { TierPrefs } from './local/tiers.js';
  * Voice pack: the voice chain's models (VAD, wake features, voiceprint, whisper), pinned in
  * `scripts/models.json` and downloaded into the core's voice models folder only when the user
  * asks. The core re-verifies each file against the same pins before loading it.
+ *
+ * The optional « Dictée et réunions » pack (`pack: 'asr'`, about 700 MB) holds Parakeet v3 and the
+ * diarizer's models, downloaded only on the owner's click; whisper keeps the « Ifa » commands.
  */
 
 export const VOICE_PACK_IDS = ['silero_vad', 'openwakeword_melspectrogram', 'openwakeword_embedding', 'wespeaker_resnet34'] as const;
+/** Parakeet v3 and the diarizer (pyannote + the voiceprint's WeSpeaker). */
+export const ASR_PACK_IDS = [
+  'parakeet_v3_encoder',
+  'parakeet_v3_decoder',
+  'parakeet_v3_joiner',
+  'parakeet_v3_tokens',
+  'pyannote_segmentation_3_0',
+  'wespeaker_resnet34',
+] as const;
 
 export interface VoicePackEntry {
   id: string;
@@ -40,6 +52,8 @@ const DISK_MARGIN_BYTES = 1024 ** 3;
 const PROGRESS_INTERVAL_MS = 250;
 
 export interface VoicePackDeps {
+  /** Which pack this instance serves (default: the voice pack). */
+  pack?: 'voice' | 'asr';
   fetch?: typeof fetch;
   statfs?: (dir: string) => Promise<{ bavail: number | bigint; bsize: number | bigint }>;
   /** Pinned entries (tests: in-memory files). */
@@ -57,6 +71,7 @@ export class VoicePack {
   private readonly onProgress: (p: LocalDownloadProgress) => void;
   private readonly onReady: () => void;
   private readonly now: () => number;
+  private readonly pack: 'voice' | 'asr';
   /** Files already hashed, by name: `size:mtime` when they matched their pin. */
   private readonly verifiedFiles = new Map<string, string>();
   private active: { controller: AbortController; done: Promise<void> } | null = null;
@@ -72,11 +87,18 @@ export class VoicePack {
     this.onProgress = deps.onProgress ?? (() => {});
     this.onReady = deps.onReady ?? (() => {});
     this.now = deps.now ?? Date.now;
+    this.pack = deps.pack ?? 'voice';
+  }
+
+  /** This pack's files (`profile` picks the voice pack's whisper; the ASR pack has none). */
+  private entries(profile: TierPrefs['profile']): VoicePackEntry[] {
+    if (this.pack === 'voice') return voicePackEntries(profile, this.catalog);
+    return ASR_PACK_IDS.flatMap((id) => this.catalog.filter((c) => c.id === id));
   }
 
   async status(profile: TierPrefs['profile']): Promise<VoicePackStatus> {
     const files = [];
-    for (const e of voicePackEntries(profile, this.catalog)) {
+    for (const e of this.entries(profile)) {
       const present = statSync(join(this.dir, e.file), { throwIfNoEntry: false })?.isFile() ?? false;
       files.push({ id: e.id, sizeBytes: e.sizeBytes, present, verified: present && (await this.verify(e)) });
     }
@@ -95,9 +117,9 @@ export class VoicePack {
     try {
       const status = await this.status(profile);
       if (status.freeBytes !== null && status.missingBytes > status.freeBytes - DISK_MARGIN_BYTES) return { error: 'disk_full' };
-      const todo = voicePackEntries(profile, this.catalog).filter((e) => !status.files.find((f) => f.id === e.id)!.verified);
+      const todo = this.entries(profile).filter((e) => !status.files.find((f) => f.id === e.id)!.verified);
       const controller = new AbortController();
-      const keep = new Set(voicePackEntries(profile, this.catalog).map((e) => e.file));
+      const keep = new Set(this.entries(profile).map((e) => e.file));
       this.active = { controller, done: this.run(todo, status.missingBytes, keep, controller.signal) };
       return { started: true };
     } finally {
@@ -120,7 +142,8 @@ export class VoicePack {
   private async run(todo: VoicePackEntry[], total: number, keep: ReadonlySet<string>, signal: AbortSignal): Promise<void> {
     let done = 0;
     let lastEmit = 0;
-    const emit = (p: Omit<LocalDownloadProgress, 'id'>) => this.onProgress({ id: VOICE_PACK_DOWNLOAD_ID, ...p });
+    const id = this.pack === 'asr' ? ASR_PACK_DOWNLOAD_ID : VOICE_PACK_DOWNLOAD_ID;
+    const emit = (p: Omit<LocalDownloadProgress, 'id'>) => this.onProgress({ id, ...p });
     try {
       await mkdir(this.dir, { recursive: true });
       emit({ state: 'downloading', receivedBytes: 0, totalBytes: total });
@@ -146,7 +169,7 @@ export class VoicePack {
         this.remember(e);
         done += e.sizeBytes;
       }
-      await this.dropOtherWhispers(keep);
+      if (this.pack === 'voice') await this.dropOtherWhispers(keep);
       emit({ state: 'done', receivedBytes: total, totalBytes: total });
       this.onReady();
     } catch (e) {

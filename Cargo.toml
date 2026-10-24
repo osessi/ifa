@@ -18,6 +18,11 @@ opt-level = 3
 [profile.dev.package.whisper-rs-sys]
 opt-level = 3
 
+# Models are hashed against their pins before each load (Parakeet's encoder is 650 MB):
+# unoptimised, that takes about a minute instead of seconds.
+[profile.dev.package.sha2]
+opt-level = 3
+
 # The tap detector runs on every captured frame, and its tests synthesise minutes of audio.
 [profile.dev.package.ifa-taps]
 opt-level = 3

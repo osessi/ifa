@@ -30,6 +30,12 @@ serde = { version = "1", features = ["derive"] }
 # sur Apple Silicon, où l'unification des features l'ajoute à la dépendance ci-dessus.
 whisper-rs = "0.16"
 
+# Parakeet v3 and speaker diarization (docs/spikes/2026-10-step12-s3.md). `static` links sherpa-onnx's
+# own ONNX Runtime next to the 1.23.2 dylib loaded by `ort`. macOS only: on Windows it ships once the
+# same-process CI job (`--cfg ifa_sherpa`, .github/workflows/crates-windows.yml) passes.
+[target.'cfg(any(target_os = "macos", ifa_sherpa))'.dependencies]
+sherpa-onnx = { version = "=2.0.0", default-features = false, features = ["static"] }
+
 [target.'cfg(all(target_os = "macos", target_arch = "aarch64"))'.dependencies]
 whisper-rs = { version = "0.16", features = ["metal"] }
 
@@ -40,6 +46,13 @@ block2 = "0.6.2"
 objc2-core-audio-types = { version = "0.3.2", default-features = false, features = ["std", "CoreAudioBaseTypes"] }
 objc2-foundation = { version = "0.3.2", default-features = false, features = ["std", "NSString", "NSArray", "NSEnumerator", "NSThread"] }
 objc2-avf-audio = { version = "0.3.2", default-features = false, features = ["std", "block2", "objc2-core-audio-types", "AVSpeechSynthesis", "AVAudioBuffer", "AVAudioFormat", "AVAudioTypes"] }
+
+[build-dependencies]
+sha2 = "0.10.9"
+serde_json = "1.0.154"
+
+[lints.rust]
+unexpected_cfgs = { level = "warn", check-cfg = ["cfg(ifa_sherpa)"] }
 
 [dev-dependencies]
 # getrusage : mesure du processeur au repos (tests/engine.rs).
