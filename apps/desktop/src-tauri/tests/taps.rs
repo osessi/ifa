@@ -8,7 +8,7 @@ use std::time::{Duration, Instant};
 
 use ifa_desktop_lib::brain::{BrainStatus, CommandSpec, Supervisor, SupervisorConfig};
 use ifa_desktop_lib::taps::{self, FireQueue, TapHub};
-use ifa_taps::{Side, TapEvent};
+use ifa_taps::{Side, TapEvent, TapKind};
 use serde_json::{json, Value};
 use tokio::sync::mpsc;
 use tokio::time::timeout;
@@ -79,6 +79,7 @@ async fn tap_fire_reaches_the_brain() {
         side: Some(Side::Right),
         at: Instant::now(),
         confidence: 0.9,
+        kind: TapKind::Knock,
     });
     let Some(taps::Hit::Fire(rule_id)) = hit else {
         panic!("no fire: {hit:?}");

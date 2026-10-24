@@ -19,3 +19,9 @@ name = "budget"
 
 [[test]]
 name = "side"
+
+[[test]]
+name = "filter"
+
+[[test]]
+name = "clap"

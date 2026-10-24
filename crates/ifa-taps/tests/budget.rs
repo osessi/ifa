@@ -3,7 +3,7 @@
 
 mod synth;
 
-use ifa_taps::{RawRing, SideEstimator, TapDetector, TapParams, FRAME};
+use ifa_taps::{ClapDetector, RawRing, SideEstimator, TapDetector, TapParams, FRAME};
 use std::alloc::{GlobalAlloc, Layout, System};
 use std::cell::Cell;
 use std::time::{Duration, Instant};
@@ -92,6 +92,40 @@ fn push_frame_does_not_allocate() {
         allocs, 0,
         "allocations during push_frame / reset / set_sensitivity"
     );
+}
+
+/// The clap detector runs next to the knock one, under the same rules: cheap, no allocation.
+#[test]
+fn clap_push_frame_cheap_and_without_allocation() {
+    let mut buf = audio();
+    let mut r = Rng::new(98);
+    for i in 0..20 {
+        let t = 4.0 + 8.0 * i as f64;
+        add_clap(&mut buf, &mut r, t, 82.0);
+        add_clap(&mut buf, &mut r, t + 0.3, 82.0);
+    }
+    clip(&mut buf);
+    let (frames, _) = buf.as_chunks::<FRAME>();
+    let mut det = ClapDetector::new();
+    let base = Instant::now();
+    let before = ALLOCS.with(Cell::get);
+    let start = Instant::now();
+    let events = frames
+        .iter()
+        .enumerate()
+        .filter(|(i, f)| det.push_frame(f, frame_at(base, *i)).is_some())
+        .count();
+    let per_frame_us = start.elapsed().as_secs_f64() * 1e6 / frames.len() as f64;
+    det.reset();
+    assert_eq!(
+        ALLOCS.with(Cell::get) - before,
+        0,
+        "allocations in the clap detector"
+    );
+    assert!(events > 0, "the audio must exercise the clap path");
+    if !cfg!(debug_assertions) {
+        assert!(per_frame_us <= 30.0, "{per_frame_us:.2} µs per frame");
+    }
 }
 
 /// The microphone callback writes the raw two-channel ring: it must never allocate.

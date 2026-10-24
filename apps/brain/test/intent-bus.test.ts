@@ -159,6 +159,19 @@ describe('intent bus', () => {
     expect(s.bus.fire({ source: 'tap', ruleId: 'b' })).toEqual({ ok: false, reason: 'unknown_rule' });
   });
 
+  it('double_clap_is_its_own_gesture', () => {
+    const hello = { id: 'bonjour', pattern: { kind: 'clap', count: 2, side: 'any' }, action: { kind: 'instruction', text: SECRET } };
+    const s = setup(tapsOn([{ id: 'any-2', pattern: { count: 2, side: 'any' }, action: listen }, hello]));
+    // Stored before claps existed: a knock. Two knocks and two claps are two gestures.
+    expect(s.bus.config().taps.bindings.map((b) => [b.id, b.pattern.kind])).toEqual([
+      ['any-2', 'knock'],
+      ['bonjour', 'clap'],
+    ]);
+    expect(s.bus.fire({ source: 'tap', ruleId: 'bonjour' })).toEqual({ ok: true });
+    expect(s.asks).toEqual([{ text: SECRET, trigger: 'tap' }]);
+    expect(JSON.stringify(s.bus.config())).not.toContain(SECRET);
+  });
+
   it('hotkey_instruction_starts_turn_with_trigger_hotkey', () => {
     const s = setup(hotkeys([{ id: 'brief', accelerator: 'Alt+Shift+B', action: { kind: 'instruction', text: SECRET } }]));
     expect(s.bus.fire({ source: 'hotkey', ruleId: 'brief' })).toEqual({ ok: true });

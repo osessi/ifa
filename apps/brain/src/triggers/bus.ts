@@ -41,7 +41,7 @@ export interface IntentBusDeps {
 
 const tap = (id: string, count: 2 | 3, side: TapBinding['pattern']['side'], action: BuiltinAction): TapBinding => ({
   id,
-  pattern: { count, side },
+  pattern: { count, side, kind: 'knock' },
   action: { kind: 'builtin', id: action },
 });
 
@@ -51,6 +51,9 @@ export function defaultTapBindings(sideAvailable: boolean): TapBinding[] {
     ? [tap('right-2', 2, 'right', 'listen'), tap('right-3', 3, 'right', 'stop'), tap('left-2', 2, 'left', 'panel_open'), tap('left-3', 3, 'left', 'dnd_toggle')]
     : [tap('any-2', 2, 'any', 'listen'), tap('any-3', 3, 'any', 'stop')];
 }
+
+/** One action per gesture: kind, count and side. */
+export const tapKey = (b: TapBinding): string => `${b.pattern.kind}:${b.pattern.count}:${b.pattern.side}`;
 
 /** Valid entries of a stored list, first one wins for a duplicate id or key; invalid entries are ignored. */
 function validEntries<T extends { id: string }>(raw: unknown, parse: (v: unknown) => T | null, key: (b: T) => string, max: number): T[] {
@@ -159,10 +162,10 @@ export class IntentBus {
     return this.deps.settings.get('triggers.taps_enabled') === true;
   }
 
-  /** One action per (count, side) pair. */
+  /** One action per gesture (kind, count, side). */
   private taps(): TapBinding[] {
     const parse = (v: unknown) => tapBindingSchema.safeParse(v).data ?? null;
-    return validEntries(this.deps.settings.get('triggers.taps'), parse, (b) => `${b.pattern.count}:${b.pattern.side}`, 8);
+    return validEntries(this.deps.settings.get('triggers.taps'), parse, tapKey, 8);
   }
 
   private hotkeys(): HotkeyBinding[] {

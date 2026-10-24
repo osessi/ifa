@@ -11,7 +11,8 @@ use std::sync::{Arc, Mutex};
 use std::time::{Duration, Instant};
 
 use ifa_taps::{
-    matches, RawRing, Side, SideEstimator, SideRule, TapDetector, TapEvent, TapParams, TapPattern,
+    matches, ClapDetector, RawRing, Side, SideEstimator, SideRule, TapDetector, TapEvent, TapKind,
+    TapParams, TapPattern,
 };
 use ifa_voice::FrameHook;
 use serde::Serialize;
@@ -68,15 +69,23 @@ pub fn config_from(config: &Value) -> TapsConfig {
         let id = b.get("id")?.as_str()?.to_string();
         let pattern = b.get("pattern")?;
         let count = u8::try_from(pattern.get("count")?.as_u64()?).ok()?;
+        // Absent: a knock (bindings stored before claps existed).
+        let kind = match pattern.get("kind").and_then(Value::as_str) {
+            None | Some("knock") => TapKind::Knock,
+            Some("clap") => TapKind::Clap,
+            Some(_) => return None,
+        };
         let side = match pattern.get("side")?.as_str()? {
             "left" => SideRule::Left,
             "right" => SideRule::Right,
             "any" => SideRule::Any,
             _ => return None,
         };
-        (2..=4)
-            .contains(&count)
-            .then_some((id, TapPattern { count, side }))
+        let valid = match kind {
+            TapKind::Knock => (2..=4).contains(&count),
+            TapKind::Clap => count == 2 && side == SideRule::Any,
+        };
+        valid.then_some((id, TapPattern { count, side, kind }))
     };
     TapsConfig {
         enabled: taps.get("enabled").and_then(Value::as_bool) == Some(true),
@@ -110,6 +119,7 @@ pub enum Hit {
 /// Payload of [`TAP_DETECTED_EVENT`].
 #[derive(Debug, Clone, PartialEq, Serialize)]
 pub struct TapDetected {
+    pub kind: &'static str,
     pub count: u8,
     pub side: Option<&'static str>,
     pub confidence: f32,
@@ -118,6 +128,10 @@ pub struct TapDetected {
 impl From<&TapEvent> for TapDetected {
     fn from(ev: &TapEvent) -> Self {
         Self {
+            kind: match ev.kind {
+                TapKind::Knock => "knock",
+                TapKind::Clap => "clap",
+            },
             count: ev.count,
             side: ev.side.map(|s| match s {
                 Side::Left => "left",
@@ -128,12 +142,13 @@ impl From<&TapEvent> for TapDetected {
     }
 }
 
-/// The detector and the bindings it fires. A detector exists only while taps are enabled or
-/// the test mode is on.
+/// The detectors and the bindings they fire. The knock detector exists only while taps are
+/// enabled or the test mode is on; the clap detector only while a clap is bound or in test mode.
 #[derive(Default)]
 pub struct TapHub {
     config: TapsConfig,
     detector: Option<TapDetector>,
+    claps: Option<ClapDetector>,
     last_fire: Option<Instant>,
     calibrating_until: Option<Instant>,
     /// Raw two-channel ring of the open microphone (devices with ≥ 2 channels only).
@@ -154,6 +169,10 @@ impl TapHub {
 
     pub fn has_detector(&self) -> bool {
         self.detector.is_some()
+    }
+
+    pub fn has_clap_detector(&self) -> bool {
+        self.claps.is_some()
     }
 
     /// Test mode on (for at most [`CALIBRATION_MAX`] from `now`) or off.
@@ -201,7 +220,19 @@ impl TapHub {
         } else {
             self.sign
         });
-        if !self.config.enabled && self.calibrating_until.is_none() {
+        let testing = self.calibrating_until.is_some();
+        let clap_bound = self.config.enabled
+            && self
+                .config
+                .bindings
+                .iter()
+                .any(|(_, p)| p.kind == TapKind::Clap);
+        if !(clap_bound || testing) {
+            self.claps = None;
+        } else if self.claps.is_none() {
+            self.claps = Some(ClapDetector::new());
+        }
+        if !self.config.enabled && !testing {
             self.detector = None;
         } else if let Some(detector) = self.detector.as_mut().filter(|_| self.built_sign == sign) {
             detector.set_sensitivity(sensitivity);
@@ -223,13 +254,15 @@ impl TapHub {
         if self.calibrating_until.is_some_and(|until| at >= until) {
             self.calibrate(false, at);
         }
-        let ev = self.detector.as_mut()?.push_frame(frame, at)?;
+        let knock = self.detector.as_mut().and_then(|d| d.push_frame(frame, at));
+        let clap = self.claps.as_mut().and_then(|d| d.push_frame(frame, at));
+        let ev = knock.or(clap)?;
         self.on_event(&ev)
     }
 
     pub fn on_event(&mut self, ev: &TapEvent) -> Option<Hit> {
         if self.calibrating_until.is_some() {
-            if self.side_calibrating && ev.count == 3 {
+            if self.side_calibrating && ev.kind == TapKind::Knock && ev.count == 3 {
                 // shortcut: the detector's majority side of the three knocks (each needs a clear
                 // delay); a per-knock unanimity check would need the knocks' lags.
                 let sign = ev.side.map(|s| if s == Side::Left { 1 } else { -1 });
@@ -495,7 +528,10 @@ mod tests {
             sensitivity: 0.5,
             bindings: bindings
                 .iter()
-                .map(|&(id, count, side)| (id.to_string(), TapPattern { count, side }))
+                .map(|&(id, count, side)| {
+                    let kind = TapKind::Knock;
+                    (id.to_string(), TapPattern { count, side, kind })
+                })
                 .collect(),
         }
     }
@@ -506,6 +542,7 @@ mod tests {
             side,
             at,
             confidence: 0.8,
+            kind: TapKind::Knock,
         }
     }
 
@@ -716,7 +753,7 @@ mod tests {
         let shown = TapDetected::from(&event(3, Some(Side::Left), t0));
         assert_eq!(
             serde_json::to_value(shown).unwrap(),
-            json!({ "count": 3, "side": "left", "confidence": 0.8f32 })
+            json!({ "kind": "knock", "count": 3, "side": "left", "confidence": 0.8f32 })
         );
         // It turns itself off after 120 s; then bindings fire again.
         let later = t0 + CALIBRATION_MAX;
@@ -750,10 +787,9 @@ mod tests {
         assert!(hub.on_event(&event(2, None, Instant::now())).is_none());
     }
 
-    /// Ifa's own voice comes back in the microphone; after echo cancellation (what the frame
-    /// hook sees) it is never a pattern.
-    #[test]
-    fn tts_frames_after_aec_not_a_pattern() {
+    /// Ifa's own voice played back and heard by the microphone, then echo-cancelled: what the
+    /// frame hook sees while Ifa speaks.
+    fn tts_after_aec() -> Vec<[f32; FRAME]> {
         let path = concat!(
             env!("CARGO_MANIFEST_DIR"),
             "/../../../crates/ifa-voice/tests/fixtures/ifa_speech_ref.wav"
@@ -776,6 +812,25 @@ mod tests {
             }
         }
         let mut aec = EchoCanceller::new(FRAME, AEC_TAIL_MS).unwrap();
+        frames(&mic)
+            .zip(frames(&voice))
+            .map(|(m, r)| aec.process(&m, &r).try_into().unwrap())
+            .collect()
+    }
+
+    fn run_frames(hub: &mut TapHub, frames: &[[f32; FRAME]]) -> Vec<Hit> {
+        let t0 = Instant::now();
+        frames
+            .iter()
+            .enumerate()
+            .filter_map(|(i, f)| hub.push_frame(f, t0 + FRAME_TIME * i as u32))
+            .collect()
+    }
+
+    /// Ifa's own voice comes back in the microphone; after echo cancellation it is never a
+    /// knock pattern.
+    #[test]
+    fn tts_frames_after_aec_not_a_pattern() {
         let mut hub = TapHub::default();
         let mut cfg = config(
             true,
@@ -787,15 +842,88 @@ mod tests {
         );
         cfg.sensitivity = 1.0;
         hub.apply(cfg);
-        let t0 = Instant::now();
-        let hits: Vec<Hit> = frames(&mic)
-            .zip(frames(&voice))
-            .enumerate()
-            .filter_map(|(i, (m, r))| {
-                let clean: [f32; FRAME] = aec.process(&m, &r).try_into().unwrap();
-                hub.push_frame(&clean, t0 + FRAME_TIME * i as u32)
-            })
+        let hits = run_frames(&mut hub, &tts_after_aec());
+        assert!(hits.is_empty(), "{hits:?}");
+    }
+
+    fn with_clap(mut cfg: TapsConfig, id: &str) -> TapsConfig {
+        let kind = TapKind::Clap;
+        let side = SideRule::Any;
+        cfg.bindings.push((
+            id.to_string(),
+            TapPattern {
+                count: 2,
+                side,
+                kind,
+            },
+        ));
+        cfg
+    }
+
+    /// Two hand claps (broadband noise bursts with a short tail) `gap_ms` apart.
+    fn claps(gap_ms: usize) -> Vec<f32> {
+        let mut pcm = knocks(0, 0);
+        let mut seed = 7u32;
+        let gap = gap_ms * SAMPLE_RATE as usize / 1000;
+        pcm.resize(pcm.len() + gap + SAMPLE_RATE as usize, 0.0);
+        for k in 0..2 {
+            let start = SAMPLE_RATE as usize + k * gap;
+            for i in 0..(0.08 * SAMPLE_RATE as f32) as usize {
+                let t = i as f32 / SAMPLE_RATE as f32;
+                seed = seed.wrapping_mul(1_664_525).wrapping_add(1_013_904_223);
+                let w = (seed >> 9) as f32 / (1 << 23) as f32 - 0.5;
+                pcm[start + i] += w * (0.9 * (-t / 0.008).exp() + 0.06 * (-t / 0.03).exp());
+            }
+        }
+        pcm
+    }
+
+    #[test]
+    fn double_clap_fires_its_binding_only() {
+        let mut hub = TapHub::default();
+        hub.apply(config(true, &[("knock-2", 2, SideRule::Any)]));
+        assert!(!hub.has_clap_detector(), "no clap bound: no clap detector");
+        assert!(
+            run(&mut hub, &claps(300)).is_empty(),
+            "claps are not knocks"
+        );
+        hub.apply(with_clap(
+            config(true, &[("knock-2", 2, SideRule::Any)]),
+            "hello",
+        ));
+        assert!(hub.has_clap_detector());
+        let clapped: Vec<_> = run(&mut hub, &claps(300))
+            .into_iter()
+            .map(|h| fired(Some(h)))
             .collect();
+        assert_eq!(clapped, [Some("hello".to_string())]);
+        // Knocks still fire the knock binding (a fresh hub: no debounce from the claps).
+        let mut hub = TapHub::default();
+        hub.apply(with_clap(
+            config(true, &[("knock-2", 2, SideRule::Any)]),
+            "hello",
+        ));
+        let knocked: Vec<_> = run(&mut hub, &knocks(2, 250))
+            .into_iter()
+            .map(|h| fired(Some(h)))
+            .collect();
+        assert_eq!(knocked, [Some("knock-2".to_string())]);
+        // The test mode shows a clap as a clap.
+        let mut hub = TapHub::default();
+        hub.calibrate(true, Instant::now());
+        let hits = run(&mut hub, &claps(300));
+        let [Hit::Heard(ev)] = hits.as_slice() else {
+            panic!("{hits:?}");
+        };
+        assert_eq!(TapDetected::from(ev).kind, "clap");
+    }
+
+    /// While Ifa speaks, its voice (after echo cancellation) is never a double clap.
+    #[test]
+    fn ifa_speaking_suppresses_claps() {
+        let mut hub = TapHub::default();
+        hub.apply(with_clap(config(true, &[]), "hello"));
+        let hits = run_frames(&mut hub, &tts_after_aec());
         assert!(hits.is_empty(), "{hits:?}");
     }
 
@@ -819,20 +947,35 @@ mod tests {
                         "r2".into(),
                         TapPattern {
                             count: 2,
-                            side: SideRule::Right
+                            side: SideRule::Right,
+                            kind: TapKind::Knock,
                         }
                     ),
                     (
                         "a3".into(),
                         TapPattern {
                             count: 3,
-                            side: SideRule::Any
+                            side: SideRule::Any,
+                            kind: TapKind::Knock,
                         }
                     ),
                 ],
             }
         );
         assert_eq!(config_from(&json!({})), TapsConfig::default());
+        // Claps come in twos, anywhere; an unknown kind is dropped.
+        let claps = config_from(&json!({ "taps": { "enabled": true, "bindings": [
+            { "id": "hi", "pattern": { "kind": "clap", "count": 2, "side": "any" } },
+            { "id": "c3", "pattern": { "kind": "clap", "count": 3, "side": "any" } },
+            { "id": "cl", "pattern": { "kind": "clap", "count": 2, "side": "left" } },
+            { "id": "sn", "pattern": { "kind": "snap", "count": 2, "side": "any" } }
+        ] } }));
+        let ids: Vec<_> = claps
+            .bindings
+            .iter()
+            .map(|(id, p)| (id.as_str(), p.kind))
+            .collect();
+        assert_eq!(ids, [("hi", TapKind::Clap)]);
         assert!(!config_from(&json!({ "taps": { "enabled": "yes" } })).enabled);
     }
 

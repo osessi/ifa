@@ -35,10 +35,16 @@ export const triggerActionSchema = z.discriminatedUnion('kind', [
 export type TriggerAction = z.infer<typeof triggerActionSchema>;
 
 const ruleId = z.string().regex(/^[a-z0-9-]{1,32}$/);
-export const tapPatternSchema = z.object({
-  count: z.union([z.literal(2), z.literal(3), z.literal(4)]),
-  side: z.enum(['left', 'right', 'any']),
-});
+/** `knock` (absent in bindings stored before step 12) or `clap`: claps come in twos, anywhere. */
+export const tapKindSchema = z.enum(['knock', 'clap']);
+export type TapKind = z.infer<typeof tapKindSchema>;
+export const tapPatternSchema = z
+  .object({
+    count: z.union([z.literal(2), z.literal(3), z.literal(4)]),
+    side: z.enum(['left', 'right', 'any']),
+    kind: tapKindSchema.default('knock'),
+  })
+  .refine((p) => p.kind === 'knock' || (p.count === 2 && p.side === 'any'), { message: 'a clap gesture is two claps, anywhere' });
 export type TapPattern = z.infer<typeof tapPatternSchema>;
 
 export const MAX_TAP_BINDINGS = 8;

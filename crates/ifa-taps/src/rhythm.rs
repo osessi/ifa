@@ -1,5 +1,6 @@
 //! Groups knocks into patterns of 2–4 and drops groups heard over a busy background.
 
+use crate::filter::KnockFilter;
 use crate::onset::Onset;
 use crate::TapParams;
 
@@ -16,6 +17,10 @@ pub struct Group {
 }
 
 pub struct Rhythm {
+    filter: KnockFilter,
+    /// Onset times (ms) and peak levels (dB) of the group's first four knocks.
+    times: [f64; 4],
+    levels: [f32; 4],
     min_gap_ms: f64,
     max_gap_ms: f64,
     end_ms: f64,
@@ -39,6 +44,9 @@ pub struct Rhythm {
 impl Rhythm {
     pub fn new(p: &TapParams) -> Self {
         Rhythm {
+            filter: KnockFilter::new(p.sensitivity),
+            times: [0.0; 4],
+            levels: [0.0; 4],
             min_gap_ms: p.min_gap_ms as f64,
             max_gap_ms: p.max_gap_ms as f64,
             end_ms: p.end_ms as f64,
@@ -57,7 +65,13 @@ impl Rhythm {
     }
 
     fn close(&mut self) -> Option<Group> {
-        let ok = !self.bad && !self.busy_before && (2..=4).contains(&self.count);
+        let n = (self.count as usize).min(4);
+        let ok = !self.bad
+            && !self.busy_before
+            && (2..=4).contains(&self.count)
+            && self
+                .filter
+                .accept_group(&self.times[..n], &self.levels[..n], self.confidence);
         let out = ok.then_some(Group {
             count: self.count as u8,
             confidence: self.confidence,
@@ -83,6 +97,18 @@ impl Rhythm {
         self.recent_len = (self.recent_len + 1).min(RECENT);
     }
 
+    /// The second stage: a knock it refuses counts as something else (call before `on_onset`).
+    pub fn judge(&self, onset: Onset) -> Onset {
+        match onset {
+            Onset::Knock { t, feat, .. } if !self.filter.accept(&feat) => Onset::Other { t },
+            o => o,
+        }
+    }
+
+    pub fn set_sensitivity(&mut self, s: f32) {
+        self.filter = KnockFilter::new(s);
+    }
+
     /// Knocks in the group being formed.
     pub fn count(&self) -> u32 {
         self.count
@@ -98,12 +124,16 @@ impl Rhythm {
             out = self.close();
         }
         match onset {
-            Onset::Knock { margin, .. } => {
+            Onset::Knock { margin, feat, .. } => {
                 if self.count == 0 {
                     self.busy_before = self.recent_before(t) as f64 > self.busy_max;
                     self.bad = t - self.last_other <= self.max_gap_ms;
                 } else if t - self.last < self.min_gap_ms {
                     self.bad = true;
+                }
+                if let Some(i) = (self.count < 4).then_some(self.count as usize) {
+                    self.times[i] = t;
+                    self.levels[i] = feat.peak_db;
                 }
                 self.count += 1;
                 self.last = t;

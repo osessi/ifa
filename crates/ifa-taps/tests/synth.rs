@@ -199,6 +199,34 @@ pub fn add_pattern(buf: &mut [f32], r: &mut Rng, t0: f64, count: u32, gap_s: f64
     t
 }
 
+/// An object set down that bounces: `n` impacts from `t0` s, the first at `db`, each `drop_db`
+/// weaker and 30 % sooner than the one before, the first gap `gap_s` (±10 %).
+pub fn add_bounces(
+    buf: &mut [f32],
+    r: &mut Rng,
+    t0: f64,
+    n: u32,
+    db: f64,
+    drop_db: f64,
+    gap_s: f64,
+) {
+    let imp = knock(r);
+    let (mut t, mut gap, mut level) = (t0, gap_s * r.range(0.9, 1.1), db);
+    for _ in 0..n {
+        imp.render(buf, t, db_rms(level));
+        t += gap;
+        gap *= 0.7;
+        level -= drop_db;
+    }
+}
+
+/// A hand clap at `t0` s: a broadband noise burst (5–12 ms decay) and a short room tail.
+pub fn add_clap(buf: &mut [f32], r: &mut Rng, t0: f64, db: f64) {
+    let g = db_rms(db) * 1.6;
+    noise_burst(buf, t0, r.range(0.005, 0.012), g, r, false);
+    noise_burst(buf, t0 + 0.004, 0.03, g * 0.08, r, false);
+}
+
 /// Irregular typing over the whole buffer: bursts of 5–40 keys at 3–8 keys/s, 69 ± 6 dB.
 pub fn add_typing(buf: &mut [f32], r: &mut Rng) {
     let end = buf.len() as f64 / SR;

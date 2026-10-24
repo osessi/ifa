@@ -1,6 +1,6 @@
 use crate::onset::{BlockEnergy, Onset, Onsets, BLOCK, BLOCK_MS};
 use crate::rhythm::{Group, Rhythm};
-use crate::{RawRing, Side, SideEstimator, TapEvent, TapParams, FRAME, SAMPLE_RATE};
+use crate::{RawRing, Side, SideEstimator, TapEvent, TapKind, TapParams, FRAME, SAMPLE_RATE};
 use std::time::{Duration, Instant};
 
 /// Raw window read around a knock: from 4 ms before the onset to 20 ms after.
@@ -105,6 +105,7 @@ impl TapDetector {
             let t = self.blocks as f64 * BLOCK_MS;
             self.blocks += 1;
             if let Some(onset) = self.onsets.push(e, t) {
+                let onset = self.rhythm.judge(onset);
                 let closed = self.rhythm.on_onset(onset);
                 self.close(closed, &mut out);
                 if let Onset::Knock { t, .. } = onset {
@@ -128,6 +129,7 @@ impl TapDetector {
             side,
             at,
             confidence: g.confidence,
+            kind: TapKind::Knock,
         })
     }
 
@@ -165,6 +167,7 @@ impl TapDetector {
     pub fn set_sensitivity(&mut self, s: f32) {
         self.params.sensitivity = s;
         self.onsets.set_ratio(self.params.effective_onset_ratio());
+        self.rhythm.set_sensitivity(s);
     }
 
     /// Drops all state (partial group, floor, history), keeping the parameters and the side

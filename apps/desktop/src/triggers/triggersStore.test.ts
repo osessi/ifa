@@ -1,6 +1,7 @@
 import { describe, expect, it } from 'vitest';
 import type { Automation, HotkeyBinding, TapBinding } from '@ifa/protocol';
 import {
+  bonjourPreset,
   calendarCondition,
   defaultTapBindings,
   eventRequest,
@@ -9,6 +10,7 @@ import {
   hotkeyStatusLabel,
   initialTriggers,
   loadTriggers,
+  parseHeard,
   pickFolder,
   reduceTriggers,
   sideChoices,
@@ -55,6 +57,19 @@ describe('triggersStore', () => {
     expect(validateBinding('hotkey', hk('k-x', ''), [])).toBe('invalid');
   });
 
+  it('claps_shown_apart_from_knocks', () => {
+    // The test mode tells a clap from a tap.
+    expect(heardLabel(parseHeard({ kind: 'clap', count: 2, side: null, confidence: 1 })!)).toBe('Claquement : deux fois');
+    expect(heardLabel(parseHeard({ count: 2, side: null, confidence: 1 })!)).toBe('Tapotement : 2 coups');
+    // « Bonjour »: a valid clap binding with an editable instruction, not a duplicate of two knocks.
+    const hello = bonjourPreset();
+    expect(validateBinding('tap', hello, [tap('any-2', 2, 'any')])).toBe('ok');
+    expect(validateBinding('tap', { ...hello, id: 'other' }, [hello])).toBe('duplicate');
+    expect(tapRow(hello, false)).toEqual({ label: 'Double claquement de mains', inactive: false });
+    expect(hello.action).toEqual({ kind: 'instruction', text: expect.stringContaining('bonjour') });
+    expect(validateBinding('tap', { ...hello, pattern: { ...hello.pattern, count: 3 } }, [])).toBe('invalid');
+  });
+
   it('side_controls_hidden_without_side', () => {
     expect(sideChoices(false)).toEqual(['any']);
     expect(sideChoices(true)).toEqual(['any', 'left', 'right']);
@@ -85,15 +100,15 @@ describe('triggersStore', () => {
   });
 
   it('calibration_events_update_view', () => {
-    const heard = { count: 2, side: 'right' as const, confidence: 0.9 };
+    const heard = { kind: 'knock' as const, count: 2, side: 'right' as const, confidence: 0.9 };
     // Not testing: a stray event changes nothing.
     expect(reduce([{ kind: 'tap_detected', heard }]).heard).toEqual([]);
     const s = reduce([
       { kind: 'testing', on: true },
       { kind: 'tap_detected', heard },
-      { kind: 'tap_detected', heard: { count: 3, side: null, confidence: 0.6 } },
+      { kind: 'tap_detected', heard: { kind: 'knock', count: 3, side: null, confidence: 0.6 } },
     ]);
-    expect(s.heard.map(heardLabel)).toEqual(['3 coups', '2 coups — droite']);
+    expect(s.heard.map(heardLabel)).toEqual(['Tapotement : 3 coups', 'Tapotement : 2 coups — droite']);
     const waiting = reduceTriggers(s, { kind: 'side_waiting' });
     expect(waiting).toMatchObject({ side: 'waiting', testing: true, heard: [] });
     const ok = reduceTriggers(waiting, { kind: 'side_calibrated', ok: true });
@@ -113,7 +128,7 @@ describe('triggersStore', () => {
   it('folder_pick_only_on_click', async () => {
     const { invoke, calls } = recorder({ taps_hardware: { sideAvailable: false }, hotkeys_status: [], automations_list: { items: [] }, folder_pick: { ok: true, path: '/Users/x/Factures' } });
     const evs = await loadTriggers(invoke);
-    reduce([...evs, { kind: 'testing', on: true }, { kind: 'tap_detected', heard: { count: 2, side: null, confidence: 1 } }]);
+    reduce([...evs, { kind: 'testing', on: true }, { kind: 'tap_detected', heard: { kind: 'knock', count: 2, side: null, confidence: 1 } }]);
     expect(calls).not.toContain('folder_pick');
     const picked = await pickFolder(invoke);
     expect(calls.filter((c) => c === 'folder_pick')).toHaveLength(1);

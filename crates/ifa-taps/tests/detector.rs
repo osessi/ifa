@@ -1,6 +1,8 @@
 mod synth;
 
-use ifa_taps::{matches, Side, SideRule, TapDetector, TapEvent, TapParams, TapPattern, FRAME};
+use ifa_taps::{
+    matches, Side, SideRule, TapDetector, TapEvent, TapKind, TapParams, TapPattern, FRAME,
+};
 use std::time::Instant;
 use synth::*;
 
@@ -174,8 +176,13 @@ fn matches_side_rules() {
         side,
         at: Instant::now(),
         confidence: 1.0,
+        kind: TapKind::Knock,
     };
-    let pat = |count, side| TapPattern { count, side };
+    let pat = |count, side| TapPattern {
+        count,
+        side,
+        kind: TapKind::Knock,
+    };
     assert!(matches(&pat(2, SideRule::Any), &ev(2, None)));
     assert!(matches(&pat(2, SideRule::Any), &ev(2, Some(Side::Left))));
     assert!(matches(&pat(3, SideRule::Any), &ev(3, Some(Side::Right))));
@@ -189,4 +196,16 @@ fn matches_side_rules() {
         &pat(4, SideRule::Right),
         &ev(3, Some(Side::Right))
     ));
+    // Two claps are not two knocks.
+    let clap = TapEvent {
+        kind: TapKind::Clap,
+        ..ev(2, None)
+    };
+    assert!(!matches(&pat(2, SideRule::Any), &clap));
+    let clap_pat = TapPattern {
+        kind: TapKind::Clap,
+        ..pat(2, SideRule::Any)
+    };
+    assert!(matches(&clap_pat, &clap));
+    assert!(!matches(&clap_pat, &ev(2, None)));
 }

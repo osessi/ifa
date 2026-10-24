@@ -1240,6 +1240,17 @@
       "low": "Faible",
       "high": "Forte",
       "binding": "{count} coups {side}",
+      "clapBinding": "Double claquement de mains",
+      "kind": "Geste",
+      "kinds": {
+        "knock": "Tapotements",
+        "clap": "Double claquement de mains"
+      },
+      "bonjour": {
+        "add": "Préréglage « Bonjour »",
+        "hint": "Claquez deux fois des mains : Ifa lance votre routine du matin. Vous pouvez modifier la consigne ensuite.",
+        "instruction": "bonjour ! ouvre mes applications de travail, lance ma musique et fais-moi le récap du jour"
+      },
       "side": {
         "left": "à gauche",
         "right": "à droite",
@@ -1257,9 +1268,10 @@
       "test": "Tester",
       "stopTest": "Arrêter le test",
       "testTitle": "Essayer les gestes",
-      "testHint": "Tapotez près de l’ordinateur : chaque geste entendu s’affiche ici, aucune action n’est lancée.",
-      "heard": "{count} coups",
-      "heardSide": "{count} coups — {side}",
+      "testHint": "Tapotez ou claquez des mains près de l’ordinateur : chaque geste entendu s’affiche ici, aucune action n’est lancée.",
+      "heard": "Tapotement : {count} coups",
+      "heardSide": "Tapotement : {count} coups — {side}",
+      "heardClap": "Claquement : deux fois",
       "sideShort": {
         "left": "gauche",
         "right": "droite"

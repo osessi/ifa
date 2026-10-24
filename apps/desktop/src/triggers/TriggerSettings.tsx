@@ -18,6 +18,7 @@ import {
   CALENDAR_MIN,
   KEYS,
   actionLabel,
+  bonjourPreset,
   calendarCondition,
   defaultTapBindings,
   eventRequest,
@@ -157,13 +158,17 @@ function TapsGroup({
   saveTaps: (b: TapBinding[]) => void;
 }) {
   const t = T.taps;
+  const [kind, setKind] = useState<TapPattern['kind']>('knock');
   const [count, setCount] = useState<2 | 3 | 4>(2);
   const [side, setSide] = useState<TapPattern['side']>('any');
   const [action, setAction] = useState<TriggerAction>({ kind: 'builtin', id: 'listen' });
   const [problem, setProblem] = useState<string | null>(null);
   const rows = s.taps.map((b) => ({ b, ...tapRow(b, s.sideAvailable) }));
   const add = () => {
-    const b: TapBinding = { id: newRuleId('tap', s.taps), pattern: { count, side: s.sideAvailable ? side : 'any' }, action };
+    const pattern: TapPattern = kind === 'clap' ? { kind, count: 2, side: 'any' } : { kind, count, side: s.sideAvailable ? side : 'any' };
+    addBinding({ id: newRuleId('tap', s.taps), pattern, action });
+  };
+  const addBinding = (b: TapBinding) => {
     const check = validateBinding('tap', b, s.taps);
     if (check !== 'ok') return setProblem(check === 'full' ? t.full : check === 'duplicate' ? t.duplicate : t.invalid);
     setProblem(null);
@@ -223,14 +228,20 @@ function TapsGroup({
         hint={problem ?? undefined}
         control={
           <span className="row-controls">
-            <select aria-label={t.count} value={count} onChange={(e) => setCount(Number(e.target.value) as 2 | 3 | 4)}>
-              {[2, 3, 4].map((n) => (
-                <option key={n} value={n}>
-                  {n}
-                </option>
-              ))}
+            <select aria-label={t.kind} value={kind} onChange={(e) => setKind(e.target.value === 'clap' ? 'clap' : 'knock')}>
+              <option value="knock">{t.kinds.knock}</option>
+              <option value="clap">{t.kinds.clap}</option>
             </select>
-            {s.sideAvailable && (
+            {kind === 'knock' && (
+              <select aria-label={t.count} value={count} onChange={(e) => setCount(Number(e.target.value) as 2 | 3 | 4)}>
+                {[2, 3, 4].map((n) => (
+                  <option key={n} value={n}>
+                    {n}
+                  </option>
+                ))}
+              </select>
+            )}
+            {kind === 'knock' && s.sideAvailable && (
               <select aria-label={t.sideLabel} value={side} onChange={(e) => setSide(e.target.value as TapPattern['side'])}>
                 {sideChoices(s.sideAvailable).map((c) => (
                   <option key={c} value={c}>
@@ -246,6 +257,9 @@ function TapsGroup({
         <div className="actions actions-start">
           <Button variant="secondary" onClick={add}>
             {fr.prefs.add}
+          </Button>
+          <Button variant="plain" title={t.bonjour.hint} onClick={() => addBinding(bonjourPreset())}>
+            {t.bonjour.add}
           </Button>
           <Button variant="plain" onClick={() => saveTaps(defaultTapBindings(s.sideAvailable))}>
             {t.reset}

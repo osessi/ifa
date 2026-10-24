@@ -2,6 +2,7 @@
 //! Stage 2: onsets over an adaptive floor, each judged a knock (impulsive, short, energy mostly
 //! below 2 kHz) or something else.
 
+use crate::filter::OnsetFeatures;
 use crate::{TapParams, SAMPLE_RATE};
 
 pub const BLOCK: usize = 32;
@@ -22,14 +23,14 @@ const FLOOR_TAU_UP_MS: f64 = 2000.0;
 
 /// Second-order high-pass (RBJ cookbook, Q 0.707), transposed direct form II.
 #[derive(Clone, Copy)]
-struct Biquad {
+pub(crate) struct Biquad {
     b: [f64; 3],
     a: [f64; 2],
     z: [f64; 2],
 }
 
 impl Biquad {
-    fn highpass(hz: f64) -> Self {
+    pub(crate) fn highpass(hz: f64) -> Self {
         let w = 2.0 * std::f64::consts::PI * hz / SAMPLE_RATE as f64;
         let alpha = w.sin() / (2.0 * std::f64::consts::FRAC_1_SQRT_2);
         let c = w.cos();
@@ -42,7 +43,7 @@ impl Biquad {
         }
     }
 
-    fn run(&mut self, s: f64) -> f64 {
+    pub(crate) fn run(&mut self, s: f64) -> f64 {
         let y = self.b[0] * s + self.z[0];
         self.z[0] = self.b[1] * s - self.a[0] * y + self.z[1];
         self.z[1] = self.b[2] * s - self.a[1] * y;
@@ -90,10 +91,12 @@ impl BlockEnergy {
 
 #[derive(Clone, Copy, Debug, PartialEq)]
 pub enum Onset {
-    /// Onset time (ms) and margin 0..1 of the peak over the onset threshold.
+    /// Onset time (ms), margin 0..1 of the peak over the onset threshold, and what the second
+    /// stage reads.
     Knock {
         t: f64,
         margin: f32,
+        feat: OnsetFeatures,
     },
     Other {
         t: f64,
@@ -185,6 +188,10 @@ impl Onsets {
                     Onset::Knock {
                         t: c.t_on,
                         margin: 1.0 - c.threshold / c.peak,
+                        feat: OnsetFeatures {
+                            peak_db: 10.0 * c.peak.log10(),
+                            decay_ms: (t - c.t_peak) as f32,
+                        },
                     }
                 } else {
                     Onset::Other { t: c.t_on }

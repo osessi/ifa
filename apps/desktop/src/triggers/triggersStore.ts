@@ -30,8 +30,18 @@ export const BUILTIN_ACTIONS: readonly BuiltinAction[] = ['listen', 'stop', 'tex
 
 const tap = (id: string, count: 2 | 3, side: TapPattern['side'], action: BuiltinAction): TapBinding => ({
   id,
-  pattern: { count, side },
+  pattern: { count, side, kind: 'knock' },
   action: { kind: 'builtin', id: action },
+});
+
+/**
+ * « Bonjour » preset: a double clap tells Ifa the owner's morning routine, in their own words, which they then edit
+ * like any instruction. Never added on its own: only from the owner's click.
+ */
+export const bonjourPreset = (): TapBinding => ({
+  id: 'bonjour',
+  pattern: { count: 2, side: 'any', kind: 'clap' },
+  action: { kind: 'instruction', text: fr.triggers.taps.bonjour.instruction },
 });
 
 /** Same defaults as the brain (`triggers/bus.ts`, owner decision 2). */
@@ -43,13 +53,13 @@ export function defaultTapBindings(sideAvailable: boolean): TapBinding[] {
 
 export type BindingCheck = 'ok' | 'invalid' | 'duplicate' | 'full';
 
-/** A new or edited binding against the others: protocol shape, one action per (count, side) or per keys, the caps. */
+/** A new or edited binding against the others: protocol shape, one action per gesture or per keys, the caps. */
 export function validateBinding(kind: 'tap' | 'hotkey', b: unknown, others: readonly (TapBinding | HotkeyBinding)[]): BindingCheck {
   const parsed = (kind === 'tap' ? tapBindingSchema : hotkeyBindingSchema).safeParse(b);
   if (!parsed.success) return 'invalid';
   const rest = others.filter((o) => o.id !== parsed.data.id);
   if (rest.length >= (kind === 'tap' ? MAX_TAP_BINDINGS : MAX_HOTKEY_BINDINGS)) return 'full';
-  const key = (o: TapBinding | HotkeyBinding) => ('pattern' in o ? `${o.pattern.count}:${o.pattern.side}` : o.accelerator);
+  const key = (o: TapBinding | HotkeyBinding) => ('pattern' in o ? `${o.pattern.kind ?? 'knock'}:${o.pattern.count}:${o.pattern.side}` : o.accelerator);
   return rest.some((o) => key(o) === key(parsed.data)) ? 'duplicate' : 'ok';
 }
 
@@ -63,6 +73,7 @@ export function newRuleId(prefix: string, taken: readonly { id: string }[]): str
 
 /** How a tap binding reads, and whether this Mac can use it (a side needs two microphones and a calibration). */
 export function tapRow(b: TapBinding, sideAvailable: boolean): { label: string; inactive: boolean } {
+  if (b.pattern.kind === 'clap') return { label: fr.triggers.taps.clapBinding, inactive: false };
   return {
     label: fmt(fr.triggers.taps.binding, { count: b.pattern.count, side: fr.triggers.taps.side[b.pattern.side] }),
     inactive: !sideAvailable && b.pattern.side !== 'any',
@@ -86,13 +97,16 @@ export const hotkeyStatusLabel = (s: HotkeyStatus | undefined): string | null =>
   s ? (s.ok ? fr.triggers.hotkeys.status.ok : fr.triggers.hotkeys.status[s.error ?? 'invalid']) : null;
 
 export interface TapHeard {
+  kind: 'knock' | 'clap';
   count: number;
   side: 'left' | 'right' | null;
   confidence: number;
 }
 
 export const heardLabel = (h: TapHeard): string =>
-  h.side ? fmt(fr.triggers.taps.heardSide, { count: h.count, side: fr.triggers.taps.sideShort[h.side] }) : fmt(fr.triggers.taps.heard, { count: h.count });
+  h.kind === 'clap'
+    ? fr.triggers.taps.heardClap
+    : h.side ? fmt(fr.triggers.taps.heardSide, { count: h.count, side: fr.triggers.taps.sideShort[h.side] }) : fmt(fr.triggers.taps.heard, { count: h.count });
 
 /** Result of `folder_pick`. */
 export interface FolderPick {
@@ -198,7 +212,7 @@ export function reduceTriggers(s: TriggersState, ev: TriggersEvent): TriggersSta
 export function parseHeard(p: unknown): TapHeard | null {
   const o = p as Partial<TapHeard> | null;
   if (!o || typeof o.count !== 'number' || typeof o.confidence !== 'number') return null;
-  return { count: o.count, side: o.side === 'left' || o.side === 'right' ? o.side : null, confidence: o.confidence };
+  return { kind: o.kind === 'clap' ? 'clap' : 'knock', count: o.count, side: o.side === 'left' || o.side === 'right' ? o.side : null, confidence: o.confidence };
 }
 
 /** Everything the tab shows, read on open. Never `folder_pick`: the macOS folder prompt only follows a click. */

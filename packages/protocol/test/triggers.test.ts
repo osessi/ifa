@@ -59,6 +59,15 @@ describe('triggers', () => {
     ).toBe(false);
   });
 
+  it('clap_kind_defaults_to_knock_and_comes_in_twos', () => {
+    expect(tapBindingSchema.parse(tap('a', 3, 'any')).pattern.kind).toBe('knock');
+    const clap = (count: number, side: string) => ({ id: 'c', pattern: { kind: 'clap', count, side }, action: listen });
+    expect(tapBindingSchema.safeParse(clap(2, 'any')).success).toBe(true);
+    expect(tapBindingSchema.safeParse(clap(3, 'any')).success).toBe(false);
+    expect(tapBindingSchema.safeParse(clap(2, 'left')).success).toBe(false);
+    expect(tapBindingSchema.safeParse({ ...clap(2, 'any'), pattern: { kind: 'snap', count: 2, side: 'any' } }).success).toBe(false);
+  });
+
   it('tap_side_any_accepted_null_rejected', () => {
     expect(tapBindingSchema.safeParse(tap('a', 3, 'any')).success).toBe(true);
     expect(
