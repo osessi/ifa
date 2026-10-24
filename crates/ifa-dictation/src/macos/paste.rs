@@ -216,6 +216,21 @@ impl Clipboard for MacClipboard {
 
 pub(crate) struct MacKeys;
 
+/// A plain copy of `text` (the owner asked for it: no transient marks).
+pub(crate) fn copy_text(text: &str) -> Result<(), String> {
+    let text = text.to_owned();
+    on_main(move || {
+        let pb = general();
+        pb.clearContents();
+        pb.setString_forType(&NSString::from_str(&text), unsafe {
+            NSPasteboardTypeString
+        })
+    })
+    .filter(|ok| *ok)
+    .map(|_| ())
+    .ok_or_else(|| "clipboard not written".to_string())
+}
+
 fn post_all(plan: &[ifa_screen::InputEvent]) -> Result<(), String> {
     let poster = ifa_screen::default_event_poster();
     for ev in plan {

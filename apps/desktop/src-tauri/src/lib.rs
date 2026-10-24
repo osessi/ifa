@@ -14,6 +14,7 @@ pub mod custom_providers;
 pub mod daily;
 pub mod denied_apps;
 pub mod denied_sites;
+pub mod dictation;
 pub mod drops;
 pub mod endpoints;
 pub mod folders;
@@ -258,6 +259,8 @@ async fn settings_set(
     }
     if key == hotkeys::HOTKEYS_KEY {
         tauri::async_runtime::spawn(hotkeys::sync(app));
+    } else if key == dictation::CONFIG_KEY {
+        tauri::async_runtime::spawn(dictation::sync(app));
     } else if key == system_events::QUIET_APPS_KEY {
         core.set_quiet_apps(&value);
     } else if key == folders::DENIED_PATHS_KEY {
@@ -1262,6 +1265,7 @@ pub fn run() {
                         tauri::async_runtime::spawn(system_events::sync_quiet_apps(handle.clone()));
                         tauri::async_runtime::spawn(taps::refresh_app(handle.clone()));
                         tauri::async_runtime::spawn(folders::sync_denied_paths(handle.clone()));
+                        tauri::async_runtime::spawn(dictation::sync(handle.clone()));
                     }
                     // At every ready state: sessions queued while the brain was away are sent.
                     let ready = matches!(status, BrainStatus::Ready);
@@ -1384,6 +1388,8 @@ pub fn run() {
             }
             app.manage(voice_cmd::PttShortcut::default());
             hub.start();
+            // After the voice: dictation records on its microphone.
+            app.manage(dictation::DictationService::start(app.handle()));
             voice_cmd::register_default_shortcut(app.handle());
 
             app.manage(window::OrbPlaced::default());

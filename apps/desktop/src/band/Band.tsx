@@ -7,7 +7,7 @@ import { fmt } from '../i18n/format';
 import { Button } from '../ui/Button';
 import { Icon, type IconName } from '../ui/Icon';
 import { PlainText } from '../ui/PlainText';
-import { INITIAL_BAND, next, nextDeadline, parseBandEvent, visible, type BandItem, type BandKind, type BandModel, type BandState } from './fsm';
+import { INITIAL_BAND, dictationSays, next, nextDeadline, parseBandEvent, visible, type BandItem, type BandKind, type BandModel, type BandState } from './fsm';
 import { COMPACT, bandSize, elapsed, initials, levelBars, type NotchSize } from './layout';
 import './band.css';
 
@@ -89,12 +89,26 @@ export function BandView({ state, model, now, notch, hover = false }: ViewProps)
   const item = model.items[state];
   if (!item) return null;
   const { caller, app, icon, version } = item.data;
-  const compact = COMPACT.includes(state);
+  const says = state === 'dictation' && dictationSays(item);
+  const compact = COMPACT.includes(state) && !says;
   const style = notch ? ({ '--notch-left': `${notch.left}px`, '--notch-w': `${notch.width}px`, '--notch-h': `${notch.height}px` } as CSSProperties) : undefined;
-  const label = state === 'notice' ? noticeText(item) : t.status[state];
+  const label = state === 'notice' ? noticeText(item) : says ? t.dictation[item.data.reason ?? 'failed'] : t.status[state];
 
   let body: ReactNode;
-  switch (state) {
+  switch (says ? 'saying' : state) {
+    case 'saying':
+      body = (
+        <span className="band-notice">
+          <Icon name="info" size={15} />
+          <span className="band-notice-text">{label}</span>
+          {item.data.phase === 'copied' && (
+            <Button variant="secondary" size="small" onClick={() => act('dictation', 'copy')}>
+              {t.dictation.copy}
+            </Button>
+          )}
+        </span>
+      );
+      break;
     case 'dictation':
     case 'meeting':
       body = (
@@ -112,7 +126,7 @@ export function BandView({ state, model, now, notch, hover = false }: ViewProps)
           </span>
           {notch && <span className="band-housing" aria-hidden="true" />}
           <span className="band-wing band-wing-end">
-            <span className="band-timer">{elapsed(item.since, now)}</span>
+            <span className="band-timer">{item.data.phase === 'transcribing' ? t.dictation.transcribing : elapsed(item.since, now)}</span>
             {state === 'meeting' && (
               <button type="button" className="band-icon-btn" aria-label={t.meeting.stop} title={t.meeting.stop} onClick={() => act('meeting', 'stop')}>
                 <span className="band-stop" aria-hidden="true" />
@@ -271,7 +285,8 @@ export function Band() {
   }, [state, since, now]);
 
   const notch = layoutNotch(fit);
-  const { width, height } = bandSize(state, notch);
+  // A dictation with something to say is laid out as a notice.
+  const { width, height } = bandSize(state === 'dictation' && dictationSays(model.items.dictation) ? 'notice' : state, notch);
   useEffect(() => {
     const mine = ++seq.current;
     void invoke<BandFit>('band_fit', { width, height })

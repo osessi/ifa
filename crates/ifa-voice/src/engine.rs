@@ -189,6 +189,8 @@ const PAUSE_FRAMES: usize = 8;
 const ECHO_HOLD: f32 = 0.7;
 /// Frames per [`VoiceEvent::Level`] (64 ms: about 16 per second).
 const LEVEL_FRAMES: u32 = 2;
+/// Longest dictation kept (10 min, about 38 MB); later frames are dropped.
+const DICTATION_MAX_SAMPLES: usize = 600 * SAMPLE_RATE as usize;
 
 /// Pourquoi la voix est désactivée.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
@@ -263,6 +265,9 @@ pub enum VoiceEvent {
     /// Voice level 0..1 ([`EngineCfg::meter`]): the owner's microphone while listening, Ifa's
     /// speech while speaking; one `0.0` when that ends.
     Level(f32),
+    /// Microphone level 0..1 while a dictation records (about 16 per second); one `0.0` when
+    /// it ends.
+    DictationLevel(f32),
 }
 
 /// Réglages du moteur.
@@ -411,6 +416,10 @@ enum Command {
     StopSpeaking,
     PushToTalk(bool),
     Listen,
+    DictationBegin,
+    /// When the owner ended it, and where its audio goes.
+    DictationEnd(Instant, DictationReply),
+    DictationCancel,
     Shutdown,
 }
 
@@ -515,6 +524,31 @@ impl VoiceEngine {
     /// or a held push-to-talk ignores it.
     pub fn listen_now(&self) {
         let _ = self.commands.send(Command::Listen);
+    }
+
+    /// Starts recording a dictation (see [`VoiceEvent::DictationLevel`]): the cleaned frames
+    /// from now until [`dictation_end`](Self::dictation_end), without wake word, voiceprint or
+    /// command. Never blocks. `Err` only when the engine has stopped.
+    pub fn dictation_begin(&self) -> Result<(), VoiceError> {
+        self.commands
+            .send(Command::DictationBegin)
+            .map_err(|_| VoiceError::Audio("moteur vocal arrêté".into()))
+    }
+
+    /// Ends the dictation; the receiver gets its 16 kHz audio once the engine thread reaches
+    /// the request (it may be finishing a transcription), or an error when nothing could be
+    /// recorded (deaf engine, push-to-talk held, no dictation, engine stopped).
+    pub fn dictation_end(&self) -> Receiver<Result<Vec<f32>, VoiceError>> {
+        let (tx, rx) = bounded(1);
+        let _ = self
+            .commands
+            .send(Command::DictationEnd(Instant::now(), tx));
+        rx
+    }
+
+    /// Drops the dictation in progress (Esc).
+    pub fn dictation_cancel(&self) {
+        let _ = self.commands.send(Command::DictationCancel);
     }
 
     /// Arrête le moteur et la lecture. Attend la fin du traitement en cours (jusqu'à quelques
@@ -852,6 +886,26 @@ struct Core {
     /// Capture time of the first frame after frames were lost (the capture queue dropped its
     /// oldest, or the device skipped).
     last_gap: Option<Instant>,
+    /// Dictation in progress (`dictation_begin`): cleaned audio, never woken on, never judged.
+    dictation: Option<Dictation>,
+}
+
+type DictationReply = Sender<Result<Vec<f32>, VoiceError>>;
+
+/// Frames captured before the end of a dictation may still be queued: the engine waits this
+/// long past the end for them, then hands over what it has.
+const DICTATION_TAIL: Duration = Duration::from_millis(300);
+
+/// Audio of the dictation in progress; `failed` when the engine could not record it (deaf,
+/// push-to-talk held, disabled meanwhile).
+#[derive(Default)]
+struct Dictation {
+    pcm: Vec<f32>,
+    failed: bool,
+    meter_frames: u32,
+    meter_energy: f32,
+    /// Ended by the owner at this capture time; frames captured until then are still kept.
+    end: Option<(Instant, DictationReply)>,
 }
 
 impl Core {
@@ -910,6 +964,7 @@ impl Core {
             last_frame_at: None,
             spoken: None,
             last_gap: None,
+            dictation: None,
         }
     }
 
@@ -956,6 +1011,7 @@ impl Core {
             self.poll_playback();
             self.speak_next();
             self.expire_follow_up();
+            self.expire_dictation();
             self.housekeep();
         }
         if self.speaking {
@@ -970,7 +1026,12 @@ impl Core {
         if let Some(f) = &self.follow_up {
             at = at.min(f.deadline);
         }
-        if self.speaking || (!self.pending.is_empty() && self.ptt.is_none()) {
+        if let Some((end, _)) = self.dictation.as_ref().and_then(|d| d.end.as_ref()) {
+            at = at.min(*end + DICTATION_TAIL);
+        }
+        if self.speaking
+            || (!self.pending.is_empty() && self.ptt.is_none() && self.dictation.is_none())
+        {
             at = at.min(Instant::now() + SPEAKING_POLL);
         }
         at
@@ -1012,6 +1073,12 @@ impl Core {
         self.capture_stop.store(true, Ordering::Release);
         self.ptt = None;
         self.follow_up = None;
+        if let Some(d) = &mut self.dictation {
+            *d = Dictation {
+                failed: true,
+                ..Dictation::default()
+            };
+        }
         self.drop_segment();
         self.unload_models(Duration::ZERO);
         self.settle();
@@ -1091,6 +1158,19 @@ impl Core {
                     self.finish_push_to_talk(ptt, false);
                 }
             }
+            Command::DictationBegin => self.dictation_begin(),
+            Command::DictationEnd(at, reply) => {
+                let caught_up = self.last_frame_at.is_some_and(|t| t >= at);
+                match &mut self.dictation {
+                    Some(d) if !d.failed && !caught_up => d.end = Some((at, reply)),
+                    _ => self.finish_dictation(Some(reply)),
+                }
+            }
+            Command::DictationCancel => {
+                if self.dictation.take().is_some() {
+                    self.emit(VoiceEvent::DictationLevel(0.0));
+                }
+            }
             Command::Shutdown => {}
         }
     }
@@ -1102,7 +1182,7 @@ impl Core {
     /// Rend et joue la phrase suivante s'il est temps (une seule par tour de boucle). Attend
     /// la fin d'un pousser-pour-parler.
     fn speak_next(&mut self) {
-        if self.ptt.is_some() {
+        if self.ptt.is_some() || self.dictation.is_some() {
             return;
         }
         while self
@@ -1272,8 +1352,81 @@ impl Core {
         self.leave_speaking();
     }
 
+    /// Starts recording a dictation: the owner's key press is the act, so no wake word and no
+    /// voiceprint; nothing recorded reaches the wake detector or a command. Ifa's speech is cut
+    /// and an open follow-up window or segment dropped.
+    fn dictation_begin(&mut self) {
+        // The previous one, ended but still waiting for its last frames, is handed over first.
+        if self.dictation.as_ref().is_some_and(|d| d.end.is_some()) {
+            self.finish_dictation(None);
+        }
+        let failed = self.deaf() || self.print.is_none() || self.ptt.is_some();
+        self.dictation = Some(Dictation {
+            failed,
+            ..Dictation::default()
+        });
+        if failed {
+            return;
+        }
+        self.follow_up = None;
+        self.drop_segment();
+        if self.speaking {
+            self.interrupt();
+        }
+        self.settle();
+    }
+
+    /// Hands the dictation's audio over (an error when it failed) and ends it.
+    fn finish_dictation(&mut self, reply: Option<DictationReply>) {
+        let d = self.dictation.take();
+        self.emit(VoiceEvent::DictationLevel(0.0));
+        let reply = reply.or_else(|| d.as_ref().and_then(|d| d.end.as_ref()).map(|e| e.1.clone()));
+        if let Some(reply) = reply {
+            let _ = reply.send(match d {
+                Some(d) if !d.failed => Ok(d.pcm),
+                _ => Err(VoiceError::Audio("dictée non enregistrée".into())),
+            });
+        }
+    }
+
+    /// An ended dictation whose last frames never came (capture stalled): hand over what it has.
+    fn expire_dictation(&mut self) {
+        let late = self
+            .dictation
+            .as_ref()
+            .and_then(|d| d.end.as_ref())
+            .is_some_and(|(at, _)| Instant::now() >= *at + DICTATION_TAIL);
+        if late {
+            self.finish_dictation(None);
+        }
+    }
+
+    /// Keeps a dictation frame captured at `at` and meters it; the first frame captured after
+    /// the owner's end finishes it.
+    fn dictation_frame(&mut self, clean: &[f32], at: Instant) {
+        let Some(d) = &mut self.dictation else { return };
+        if d.failed {
+            return;
+        }
+        if d.end.as_ref().is_some_and(|(end, _)| at >= *end) {
+            self.finish_dictation(None);
+            return;
+        }
+        if d.pcm.len() + clean.len() <= DICTATION_MAX_SAMPLES {
+            d.pcm.extend_from_slice(clean);
+        }
+        d.meter_energy += energy(clean);
+        d.meter_frames += 1;
+        if d.meter_frames >= LEVEL_FRAMES {
+            let rms = (d.meter_energy / d.meter_frames as f32).sqrt();
+            d.meter_frames = 0;
+            d.meter_energy = 0.0;
+            self.emit(VoiceEvent::DictationLevel(level(rms)));
+        }
+    }
+
     fn press(&mut self) {
-        if self.ptt.is_some() || self.deaf() {
+        if self.ptt.is_some() || self.dictation.is_some() || self.deaf() {
             return;
         }
         self.ptt = Some(PushToTalk::default());
@@ -1319,6 +1472,11 @@ impl Core {
         if let Some(hook) = &mut self.on_frame {
             let frame: &[f32; FRAME] = clean.as_slice().try_into().expect("one frame in, one out");
             hook(frame, at);
+        }
+        if self.dictation.is_some() {
+            self.dictation_frame(&clean, at);
+            self.wake_streaming = false;
+            return;
         }
 
         let predicted: f32 = mic

@@ -2284,6 +2284,7 @@ dependencies = [
  "block2",
  "crossbeam-channel",
  "hex",
+ "ifa-dictation",
  "ifa-platform",
  "ifa-screen",
  "ifa-taps",

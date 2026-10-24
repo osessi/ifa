@@ -9,7 +9,7 @@ use tauri_plugin_global_shortcut::{GlobalShortcutExt, Shortcut, ShortcutEvent, S
 use super::{
     enroll_window_title, parse_shortcut, voice_event_windows, Backend, Hooks, VoiceEventDto,
     VoiceHub, VoiceInfoDto, VoiceStatus, DEFAULT_PTT_SHORTCUT, EARCONS_KEY, ENROLL_WINDOW,
-    PTT_SHORTCUT_KEY, SETTINGS_WINDOW, SETUP_WINDOW, TTS_VOICE_KEY,
+    ORB_WINDOW, PTT_SHORTCUT_KEY, SETTINGS_WINDOW, SETUP_WINDOW, TTS_VOICE_KEY,
 };
 use crate::agent::{cancel_running_turn, check_window};
 use crate::brain::Supervisor;
@@ -44,6 +44,12 @@ pub fn create_hub(app: &AppHandle, backend: Arc<dyn Backend>) -> VoiceHub {
             // Chaque événement ne part que vers les fenêtres qui en ont l'usage (elles
             // l'écoutent sur leur propre cible, `getCurrentWebviewWindow().listen`).
             emit_voice: Box::new(move |e| {
+                if let VoiceEventDto::DictationLevel { level } = e {
+                    let orb = VoiceEventDto::Level { level };
+                    let _ = voice.emit_to(ORB_WINDOW, "voice-event", &orb);
+                    crate::band::band_show(&voice, json!({ "type": "level", "level": level }));
+                    return;
+                }
                 for window in voice_event_windows(&e) {
                     let _ = voice.emit_to(*window, "voice-event", &e);
                 }

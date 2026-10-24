@@ -3988,3 +3988,90 @@ fn follow_up_span_starts_with_the_wake_word() {
         "{spoken:?}"
     );
 }
+
+// --- dictation -------------------------------------------------------------------------------
+
+#[test]
+fn dictation_records_without_wake_word_or_voiceprint() {
+    let calls = Arc::new(Calls::default());
+    let events = Events::default();
+    let (tx, rx) = unbounded();
+    let engine = VoiceEngine::start(
+        EngineCfg::default(),
+        Box::new(ChannelSource(rx)),
+        fake_deps(Fakes::default(), &calls),
+        events.sink(),
+    );
+    assert!(events.wait_for(WAIT, is_state(VoiceState::Idle)));
+    engine.dictation_begin().unwrap();
+    let frames = frames_of(&wav_pcm("owner_ifa_cmd_1.wav"));
+    send_frames(&tx, &frames);
+    // Silence after it would close a segment in normal mode: still nothing is judged.
+    send_frames(&tx, &vec![[0.0; FRAME]; 20]);
+    assert!(events.wait_for(
+        WAIT,
+        |e| matches!(e, VoiceEvent::DictationLevel(l) if *l > 0.0)
+    ));
+    // Read by the capture thread (stamped) before the key is released.
+    std::thread::sleep(Duration::from_millis(300));
+    let pcm = engine.dictation_end().recv_timeout(WAIT).unwrap().unwrap();
+    assert!(events.wait_for(WAIT, |e| *e == VoiceEvent::DictationLevel(0.0)));
+    engine.shutdown();
+    assert_eq!(pcm.len(), (frames.len() + 20) * FRAME);
+    assert_eq!(calls.checks(), 0, "no wake detector on dictated audio");
+    assert_eq!(calls.fed.load(Ordering::SeqCst), 0);
+    assert_eq!(calls.embed.load(Ordering::SeqCst), 0, "no voiceprint check");
+    assert_eq!(
+        calls.transcriptions(),
+        0,
+        "the engine never transcribes a dictation"
+    );
+    assert_eq!(events.count(is_utterance), 0);
+    assert_eq!(
+        events.count(|e| matches!(e, VoiceEvent::State(VoiceState::Listening))),
+        0
+    );
+}
+
+#[test]
+fn dictation_cancel_keeps_nothing() {
+    let calls = Arc::new(Calls::default());
+    let events = Events::default();
+    let (tx, rx) = unbounded();
+    let engine = VoiceEngine::start(
+        EngineCfg::default(),
+        Box::new(ChannelSource(rx)),
+        fake_deps(Fakes::default(), &calls),
+        events.sink(),
+    );
+    assert!(events.wait_for(WAIT, is_state(VoiceState::Idle)));
+    engine.dictation_begin().unwrap();
+    send_frames(&tx, &frames_of(&wav_pcm("owner_ifa_cmd_1.wav")));
+    engine.dictation_cancel();
+    assert!(engine.dictation_end().recv_timeout(WAIT).unwrap().is_err());
+    // Listening resumes: the same audio after the dictation wakes Ifa as usual.
+    send_frames(&tx, &frames_of(&wav_pcm("owner_ifa_cmd_1.wav")));
+    send_frames(&tx, &vec![[0.0; FRAME]; 20]);
+    assert!(events.wait_for(WAIT, is_utterance));
+    engine.shutdown();
+}
+
+#[test]
+fn dictation_is_refused_without_a_voiceprint() {
+    let calls = Arc::new(Calls::default());
+    let events = Events::default();
+    let (_tx, rx) = unbounded();
+    let fakes = Fakes {
+        print: None,
+        ..Fakes::default()
+    };
+    let engine = VoiceEngine::start(
+        EngineCfg::default(),
+        Box::new(ChannelSource(rx)),
+        fake_deps(fakes, &calls),
+        events.sink(),
+    );
+    engine.dictation_begin().unwrap();
+    assert!(engine.dictation_end().recv_timeout(WAIT).unwrap().is_err());
+    engine.shutdown();
+}

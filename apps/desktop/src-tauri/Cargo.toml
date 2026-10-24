@@ -17,6 +17,7 @@ ifa-platform = { path = "../../../crates/ifa-platform" }
 ifa-voice = { path = "../../../crates/ifa-voice" }
 ifa-taps = { path = "../../../crates/ifa-taps" }
 ifa-screen = { path = "../../../crates/ifa-screen" }
+ifa-dictation = { path = "../../../crates/ifa-dictation" }
 tauri = { version = "2", features = ["macos-private-api", "tray-icon"] }
 tauri-plugin-single-instance = "2"
 tauri-plugin-log = "2"

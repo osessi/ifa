@@ -379,6 +379,25 @@ impl PasteQueue {
         }
     }
 
+    /// Puts `text` on the clipboard as a plain copy (the owner's « Copier »), after any paste in
+    /// progress has restored the clipboard.
+    pub fn copy(&self, text: &str) -> Result<(), String> {
+        let _one = self.inner.lock().unwrap_or_else(|e| e.into_inner());
+        #[cfg(target_os = "macos")]
+        {
+            crate::macos::paste::copy_text(text)
+        }
+        #[cfg(windows)]
+        {
+            crate::windows::paste::copy_text(text)
+        }
+        #[cfg(not(any(target_os = "macos", windows)))]
+        {
+            let _ = text;
+            Err("clipboard unsupported".into())
+        }
+    }
+
     /// Blocks until the paste (and its restore) is done.
     pub fn paste(&self, text: String, opts: PasteOpts) -> PasteOutcome {
         let mut b = self.inner.lock().unwrap_or_else(|e| e.into_inner());

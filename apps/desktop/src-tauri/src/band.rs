@@ -230,7 +230,8 @@ pub fn band_fit(window: WebviewWindow, width: f64, height: f64) -> Result<BandFi
 }
 
 /// The card buttons the band may send, per state.
-const ACTIONS: [(&str, &[&str]); 4] = [
+const ACTIONS: [(&str, &[&str]); 5] = [
+    ("dictation", &["copy"]),
     ("call", &["answer", "decline"]),
     ("proposal", &["record", "later"]),
     ("update", &["install", "later"]),
@@ -580,6 +581,7 @@ mod tests {
         assert!(action_allowed("proposal", "later"));
         assert!(action_allowed("meeting", "stop"));
         assert!(!action_allowed("dictation", "stop"));
+        assert!(action_allowed("dictation", "copy"));
         assert!(!action_allowed("call", "install"));
         assert!(!action_allowed("../x", "answer"));
     }

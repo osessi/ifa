@@ -146,6 +146,25 @@ unsafe fn restore_into(hwnd: Option<HWND>, s: &Snapshot) {
     }
 }
 
+/// A plain copy of `text` (the owner asked for it: no privacy formats).
+pub(crate) fn copy_text(text: &str) -> Result<(), String> {
+    let bytes: Vec<u8> = text
+        .encode_utf16()
+        .chain(std::iter::once(0))
+        .flat_map(|u| u.to_le_bytes())
+        .collect();
+    // SAFETY: opened and closed here.
+    unsafe {
+        if !open(None) {
+            return Err("clipboard busy".into());
+        }
+        let _ = EmptyClipboard();
+        set_bytes(u32::from(CF_UNICODETEXT.0), &bytes);
+        let _ = CloseClipboard();
+    }
+    Ok(())
+}
+
 /// Renders the promised text; the clipboard is already open.
 unsafe fn render_text(shared: &Shared) {
     let bytes: Vec<u8> = shared.text.iter().flat_map(|u| u.to_le_bytes()).collect();

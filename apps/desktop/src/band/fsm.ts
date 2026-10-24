@@ -26,6 +26,13 @@ export const SHOWN_IN_FULLSCREEN: readonly BandKind[] = ['call', 'drop', 'dictat
 export const NOTICE_KEYS = ['filesReceived', 'folderRefused', 'tooMany', 'tooLarge', 'notFile', 'unavailable', 'updateFailed'] as const;
 export type NoticeKey = (typeof NOTICE_KEYS)[number];
 
+/** Where a dictation is (`listening` when absent); the band never gets the dictated text. */
+export const DICTATION_PHASES = ['listening', 'transcribing', 'copied', 'error'] as const;
+export type DictationPhase = (typeof DICTATION_PHASES)[number];
+/** Why a dictation was not pasted (« Copier » offered) or failed. */
+export const DICTATION_REASONS = ['secure', 'noField', 'focusChanged', 'notTypable', 'noRead', 'failed', 'mic', 'asr'] as const;
+export type DictationReason = (typeof DICTATION_REASONS)[number];
+
 export interface BandData {
   /** Call: who and through which app (untrusted, shown as plain text). */
   caller?: string;
@@ -39,6 +46,9 @@ export interface BandData {
   /** Notice. */
   notice?: NoticeKey;
   count?: number;
+  /** Dictation. */
+  phase?: DictationPhase;
+  reason?: DictationReason;
 }
 
 export interface BandItem {
@@ -84,6 +94,8 @@ function parseData(raw: unknown): BandData {
   if (isIcon(r.icon)) data.icon = r.icon;
   if (r.micOnly === true) data.micOnly = true;
   if (NOTICE_KEYS.includes(r.notice as NoticeKey)) data.notice = r.notice as NoticeKey;
+  if (DICTATION_PHASES.includes(r.phase as DictationPhase)) data.phase = r.phase as DictationPhase;
+  if (DICTATION_REASONS.includes(r.reason as DictationReason)) data.reason = r.reason as DictationReason;
   if (Number.isInteger(r.count) && (r.count as number) >= 0 && (r.count as number) <= 1000) data.count = r.count as number;
   return data;
 }
@@ -101,6 +113,9 @@ export function parseBandEvent(raw: unknown): BandEvent | null {
   if (r.fullscreen === true) ev.fullscreen = true;
   return ev;
 }
+
+/** A dictation that has something to say (« Copier », an error) takes a notice's shape. */
+export const dictationSays = (item?: BandItem): boolean => item?.data.phase === 'copied' || item?.data.phase === 'error';
 
 /** Drops the items whose time is up. */
 function expire(items: BandModel['items'], now: number): BandModel['items'] {

@@ -96,4 +96,21 @@ describe('band window', () => {
     expect(show({ notice: 'filesReceived', count: 3 })).toBe('Ifa a reçu 3 fichiers');
     expect(show({ notice: 'folderRefused' })).toContain('dossier');
   });
+  it('a dictation shows its phases, never its text, and offers « Copier » when not pasted', async () => {
+    fit = { shown: true, notch: null, notchLeft: null };
+    render(<Band />);
+    await act(async () => deliver({ type: 'start', kind: 'dictation', data: { phase: 'transcribing' } }));
+    expect(screen.getByText('Transcription…')).toBeTruthy();
+    expect(fits().at(-1)).toEqual({ width: 236, height: 34 });
+    await act(async () => deliver({ type: 'start', kind: 'dictation', data: { phase: 'copied', reason: 'secure', text: 'secret' }, ttlMs: 15000 }));
+    expect(screen.getByRole('status', { name: 'Champ protégé : rien n’a été collé' })).toBeTruthy();
+    expect(screen.queryByText('secret')).toBeNull();
+    // Laid out as a notice.
+    expect(fits().at(-1)).toEqual({ width: 336, height: 40 });
+    fireEvent.click(screen.getByRole('button', { name: 'Copier' }));
+    expect(sent.at(-1)).toEqual(['band_action', { kind: 'dictation', action: 'copy' }]);
+    await act(async () => deliver({ type: 'start', kind: 'dictation', data: { phase: 'error', reason: 'mic' }, ttlMs: 4000 }));
+    expect(screen.getByText('Micro indisponible pour la dictée')).toBeTruthy();
+    expect(screen.queryByRole('button', { name: 'Copier' })).toBeNull();
+  });
 });

@@ -118,4 +118,13 @@ describe('band layout', () => {
     expect(elapsed(0, 3_725_000)).toBe('1:02:05');
     expect(elapsed(10, 0)).toBe('0:00');
   });
+  it('keeps only known dictation phases and reasons', () => {
+    const data = (raw: unknown) => {
+      const ev = parseBandEvent({ type: 'start', kind: 'dictation', data: raw });
+      return ev?.type === 'start' ? ev.data : undefined;
+    };
+    expect(data({ phase: 'copied', reason: 'secure' })).toEqual({ phase: 'copied', reason: 'secure' });
+    expect(data({ phase: 'pasting', reason: '<b>' })).toEqual({});
+    expect(data({ phase: 'error', reason: 'mic', text: 'dictated words' })).toEqual({ phase: 'error', reason: 'mic' });
+  });
 });

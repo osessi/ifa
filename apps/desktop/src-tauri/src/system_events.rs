@@ -186,6 +186,12 @@ pub fn start(
         if let Some(core) = app.try_state::<Arc<CoreApi>>() {
             core.note_power(event);
         }
+        // The last dictated text lives in RAM only until the session locks or the Mac sleeps.
+        if matches!(event, PowerEvent::Lock | PowerEvent::Sleep) {
+            if let Some(d) = app.try_state::<crate::dictation::DictationService>() {
+                d.forget_last();
+            }
+        }
         relay.push(event, now_ms());
         let (app, relay) = (app.clone(), relay.clone());
         tauri::async_runtime::spawn(async move {

@@ -1845,6 +1845,18 @@
       "stop": "Arrêter l’enregistrement"
     },
     "drop": {
+    "dictation": {
+      "transcribing": "Transcription…",
+      "copy": "Copier",
+      "secure": "Champ protégé : rien n’a été collé",
+      "noField": "Aucun champ de texte actif",
+      "focusChanged": "La fenêtre a changé : rien n’a été collé",
+      "notTypable": "Texte sur plusieurs lignes : à copier",
+      "noRead": "L’app n’a pas pris le texte",
+      "failed": "Le texte n’a pas pu être collé",
+      "mic": "Micro indisponible pour la dictée",
+      "asr": "La dictée n’a pas été comprise"
+    },
       "title": "Donnez-le à Ifa",
       "hover": "Lâchez, Ifa le prend"
     },

@@ -177,6 +177,11 @@ pub enum VoiceEventDto {
     },
     /// A verified command arrived, without its text: the setup's wake test only needs that.
     CommandAccepted,
+    /// Microphone level 0..1 while a dictation records: the orb and the band follow it
+    /// (`voice/commands.rs` hands it to them as their own level events).
+    DictationLevel {
+        level: f32,
+    },
 }
 
 impl From<&VoiceEvent> for VoiceEventDto {
@@ -204,6 +209,7 @@ impl From<&VoiceEvent> for VoiceEventDto {
                 message: message.clone(),
             },
             VoiceEvent::Level(level) => Self::Level { level: *level },
+            VoiceEvent::DictationLevel(level) => Self::DictationLevel { level: *level },
         }
     }
 }
@@ -228,6 +234,8 @@ pub fn voice_event_windows(event: &VoiceEventDto) -> &'static [&'static str] {
         VoiceEventDto::CommandAccepted => &[SETUP_WINDOW],
         // A refused voice carries no text: the wake test says « not your voice ».
         VoiceEventDto::Rejected { .. } => &[ORB_WINDOW, SETUP_WINDOW],
+        // Relayed as the orb's and the band's own level events.
+        VoiceEventDto::DictationLevel { .. } => &[],
         _ => &[ORB_WINDOW],
     }
 }
@@ -704,6 +712,41 @@ impl VoiceHub {
             .engine
         {
             engine.push_to_talk(pressed);
+        }
+    }
+
+    /// Starts recording a dictation on the engine's microphone (no second stream is opened).
+    /// Refused while the voice is disabled (no voiceprint, microphone, models).
+    pub fn dictation_begin(&self) -> Result<(), String> {
+        let s = self.inner.state.lock().unwrap_or_else(|e| e.into_inner());
+        if s.state.0 == StateName::Disabled {
+            return Err("voix désactivée".into());
+        }
+        match &s.engine {
+            Some(engine) => engine.dictation_begin().map_err(|e| e.to_string()),
+            None => Err("voix arrêtée".into()),
+        }
+    }
+
+    /// Ends the dictation: its audio arrives on the receiver (closed when no engine runs).
+    /// Wait on it off the main thread.
+    pub fn dictation_end(&self) -> crossbeam_channel::Receiver<Result<Vec<f32>, VoiceError>> {
+        let s = self.inner.state.lock().unwrap_or_else(|e| e.into_inner());
+        match &s.engine {
+            Some(engine) => engine.dictation_end(),
+            None => crossbeam_channel::bounded(1).1,
+        }
+    }
+
+    pub fn dictation_cancel(&self) {
+        if let Some(engine) = &self
+            .inner
+            .state
+            .lock()
+            .unwrap_or_else(|e| e.into_inner())
+            .engine
+        {
+            engine.dictation_cancel();
         }
     }
 
