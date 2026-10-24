@@ -238,6 +238,24 @@ describe('dropped files: tools', () => {
     expect(firstSentences('Oui ! Non… Peut-être? Jamais.')).toBe('Oui ! Non… Peut-être?');
   });
 
+  it('file_policy_read_at_call_time', async () => {
+    const model = new FakeModel([say('Résumé.')]);
+    const t = toolsEnv({ pick: model });
+    await ingestDropped([t.put('a.txt', 'texte du fichier')], t.ingest);
+    // Stored online; the owner then makes the « Fichiers » source local.
+    setSetting(t.db, 'privacy.sources', { files: 'local' });
+    const info = (await t.run('file_get', {})).out;
+    expect(t.tool('file_get').flags!(info)).toEqual({ tainted: true, localOnly: true });
+    const sum = (await t.run('file_get', { want: 'summary' })).out;
+    expect(t.pickCalls).toEqual([true]);
+    expect(t.tool('file_get').flags!(sum)).toEqual({ tainted: true, localOnly: true });
+    // Refused: no content at all, the name only.
+    setSetting(t.db, 'privacy.sources', { files: 'refuse' });
+    await expect(t.run('file_get', { want: 'summary' })).rejects.toMatchObject({ code: 'refused' });
+    expect(Object.keys((await t.run('file_get', {})).out).sort()).toEqual(['exists', 'fileId', 'name', 'path']);
+    expect(model.calls).toBe(1);
+  });
+
   it('no_model_for_local_content_says_so', async () => {
     const t = toolsEnv({ pick: null });
     await ingestDropped([t.put('a.txt', 'texte')], t.ingest);
@@ -429,6 +447,9 @@ describe('files.dropped through the RPC', () => {
     expect(b.written.find((m) => m.method === 'voice.reply')!.params).toMatchObject({ listenAfter: true });
     const row = b.ctx.db!.raw.prepare('SELECT d.name, e.source, e.tainted FROM dropped_files d JOIN episodes e ON e.id = d.episode_id').get();
     expect(row).toEqual({ name: 'devis-awa.txt', source: 'file', tainted: 1 });
+    // The owner makes « Fichiers » local afterwards: the stored episode is local-only from then on (recall included).
+    expect((await b.call('settings.set', { key: 'privacy.sources', value: { files: 'local' } })).result).toEqual({ ok: true });
+    expect(b.ctx.db!.raw.prepare("SELECT local_only FROM episodes WHERE source = 'file'").get()).toEqual({ local_only: 1 });
     // Malformed: dropped by the protocol, nothing stored.
     b.input.write(JSON.stringify({ jsonrpc: '2.0', method: 'files.dropped', params: { paths: [], via: 'orb' } }) + '\n');
     await tick();

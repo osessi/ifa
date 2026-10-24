@@ -273,9 +273,8 @@ export function droppedFileTools(deps: ToolDeps, memory: ToolMemory): ToolSpec<a
     return row;
   };
 
-  async function summarize(row: DroppedFileRow, ctx: ToolCtx): Promise<string> {
-    const files = sourcePolicy(deps.settings, FILES_SOURCE);
-    if (files === 'refuse') throw new ToolError('refused', FILE_ERRORS_FR.refused);
+  async function summarize(row: DroppedFileRow, localOnly: boolean, ctx: ToolCtx): Promise<string> {
+    if (sourcePolicy(deps.settings, FILES_SOURCE) === 'refuse') throw new ToolError('refused', FILE_ERRORS_FR.refused);
     const { kind } = kindOf(row.path);
     let text: string;
     try {
@@ -285,7 +284,7 @@ export function droppedFileTools(deps: ToolDeps, memory: ToolMemory): ToolSpec<a
     } catch {
       throw new ToolError('unreadable', FILE_ERRORS_FR.unreadable);
     }
-    const model = await deps.files?.pick({ localOnly: row.localOnly || files !== 'online' || ctx.taint.localOnly });
+    const model = await deps.files?.pick({ localOnly: localOnly || ctx.taint.localOnly });
     if (!model) throw new ToolError('no_model', FILE_ERRORS_FR.noModel);
     const res = await model.client.complete({
       system: FILE_SUMMARY_SYSTEM_FR,
@@ -330,10 +329,12 @@ export function droppedFileTools(deps: ToolDeps, memory: ToolMemory): ToolSpec<a
     async run(i, ctx) {
       const row = rowOf(i.fileId);
       const exists = isFile(row.path);
-      const out: GetOutput = { fileId: row.id, name: row.name, path: row.path, exists, [LOCAL]: row.localOnly };
+      // As stored at the drop, or stricter now: the owner may have made the « Fichiers » source local since.
+      const localOnly = row.localOnly || sourcePolicy(deps.settings, FILES_SOURCE) !== 'online';
+      const out: GetOutput = { fileId: row.id, name: row.name, path: row.path, exists, [LOCAL]: localOnly };
       if (i.want === 'info') return out;
       if (!exists) throw new ToolError('missing', FILE_ERRORS_FR.missing);
-      if (i.want === 'summary') return { ...out, summary: await summarize(row, ctx) };
+      if (i.want === 'summary') return { ...out, summary: await summarize(row, localOnly, ctx) };
       const p = policy();
       const found = await suggestDestination(row, { db: memory.db, core: deps.core, policy: p });
       roots = await grantedFolders({ core: deps.core, policy: p });

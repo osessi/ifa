@@ -460,7 +460,8 @@ export class AgentService {
     if (CLIENT_KEYS.has(key)) this.clients.invalidate();
     if (isLocalKey(key)) void this.rebuildLocal();
     if (key.startsWith('memory.') || key.startsWith('activity.')) this.memory.kick('settings');
-    if (key === 'privacy.local_only_sources') this.memory.policyChanged();
+    // The per-source policy (`privacy.sources`) and its legacy list: stored items of a now-local source become local-only.
+    if (key === 'privacy.local_only_sources' || key === 'privacy.sources') this.memory.policyChanged();
     if (key === 'modules.disabled') this.reloadTools();
   }
 
