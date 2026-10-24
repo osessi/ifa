@@ -191,6 +191,10 @@ pub fn start(
             if let Some(d) = app.try_state::<crate::dictation::DictationService>() {
                 d.forget_last();
             }
+            // A meeting ends with the session: its files are closed and processed.
+            if let Some(m) = app.try_state::<crate::meeting::MeetingService>() {
+                m.stop_meeting();
+            }
         }
         relay.push(event, now_ms());
         let (app, relay) = (app.clone(), relay.clone());
@@ -247,6 +251,10 @@ pub fn start_app_watch(
 ) -> ifa_platform::Result<SignalsGuard> {
     let app = app.clone();
     signals.subscribe_apps(Box::new(move |bundle_id| {
+        // A meeting app in front: the meeting service may propose to record (never starts).
+        if let Some(m) = app.try_state::<crate::meeting::MeetingService>() {
+            m.app_front(&bundle_id);
+        }
         let Some(core) = app.try_state::<Arc<CoreApi>>() else {
             return;
         };

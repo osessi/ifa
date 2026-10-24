@@ -96,6 +96,15 @@ describe('band window', () => {
     expect(show({ notice: 'filesReceived', count: 3 })).toBe('Ifa a reçu 3 fichiers');
     expect(show({ notice: 'folderRefused' })).toContain('dossier');
   });
+
+  it('a mic-only meeting says so on its card; its stop button goes to the core', () => {
+    const m = next(INITIAL_BAND, { type: 'start', kind: 'meeting', data: { app: 'zoom.us', micOnly: true } }, 0);
+    render(<BandView state="meeting" model={m} now={65_000} notch={null} />);
+    expect(screen.getByRole('img', { name: /Seul votre micro/ })).toBeTruthy();
+    expect(screen.getByText('1:05')).toBeTruthy();
+    fireEvent.click(screen.getByRole('button', { name: 'Arrêter l’enregistrement' }));
+    expect(sent).toEqual([['band_action', { kind: 'meeting', action: 'stop' }]]);
+  });
   it('a dictation shows its phases, never its text, and offers « Copier » when not pasted', async () => {
     fit = { shown: true, notch: null, notchLeft: null };
     render(<Band />);

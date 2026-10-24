@@ -146,6 +146,13 @@
   font-variant-numeric: tabular-nums;
 }
 
+.band-mic-only {
+  display: inline-grid;
+  place-items: center;
+  flex: none;
+  color: var(--band-text-2);
+}
+
 .band-icon-btn {
   display: inline-grid;
   place-items: center;

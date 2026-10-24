@@ -262,6 +262,12 @@ pub fn band_action(
         return Err("action inconnue".into());
     }
     let app = window.app_handle();
+    // Meeting buttons go straight to the meeting service (no event another window could fake).
+    if kind == "proposal" || kind == "meeting" {
+        if let Some(m) = app.try_state::<crate::meeting::MeetingService>() {
+            m.band_action(&kind, &action);
+        }
+    }
     let _ = app.emit_to(
         EventTarget::App,
         BAND_ACTION_EVENT,

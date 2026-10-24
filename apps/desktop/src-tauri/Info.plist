@@ -3,7 +3,10 @@
 <plist version="1.0">
 <dict>
   <key>NSMicrophoneUsageDescription</key>
-  <string>Ifa écoute uniquement pour détecter son nom et vos commandes. Rien n'est enregistré.</string>
+  <string>Ifa écoute pour détecter son nom et vos commandes. Il n’enregistre une réunion que lorsque vous le demandez.</string>
+  <!-- The computer's sound of a meeting (macOS 14.4+), asked only after « Enregistrer ». -->
+  <key>NSAudioCaptureUsageDescription</key>
+  <string>Ifa enregistre le son de votre réunion quand vous le demandez.</string>
   <key>NSCalendarsFullAccessUsageDescription</key>
   <string>Ifa lit les événements de votre calendrier pour vous les rappeler et préparer le résumé de votre journée. Il n’y change rien.</string>
   <!-- macOS 13 and earlier. -->

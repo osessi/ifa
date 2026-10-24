@@ -50,6 +50,12 @@ pub fn create_hub(app: &AppHandle, backend: Arc<dyn Backend>) -> VoiceHub {
                     crate::band::band_show(&voice, json!({ "type": "level", "level": level }));
                     return;
                 }
+                // Ifa's own voice lands on a meeting's system channel: its spans are noted.
+                if let VoiceEventDto::State { state, .. } = &e {
+                    if let Some(m) = voice.try_state::<crate::meeting::MeetingService>() {
+                        m.ifa_speaking(*state == super::StateName::Speaking);
+                    }
+                }
                 for window in voice_event_windows(&e) {
                     let _ = voice.emit_to(*window, "voice-event", &e);
                 }
@@ -86,6 +92,10 @@ pub fn create_hub(app: &AppHandle, backend: Arc<dyn Backend>) -> VoiceHub {
                             }
                         });
                     }
+                    return true;
+                }
+                // « Ifa, enregistre la réunion »: the owner's verified voice starts or stops one.
+                if !u.unverified && crate::meeting::route_utterance(&app, &u.text) {
                     return true;
                 }
                 // A verified command (wake word, push-to-talk, follow-up) is the owner's request;

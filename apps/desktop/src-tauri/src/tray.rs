@@ -218,6 +218,10 @@ struct TrayTexts {
     show_orb: String,
     settings: String,
     quit: String,
+    #[serde(rename = "meetingStart")]
+    meeting_start: String,
+    #[serde(rename = "meetingStop")]
+    meeting_stop: String,
 }
 
 #[derive(Deserialize)]
@@ -265,6 +269,7 @@ impl DndChoiceTexts {
 pub struct Tray {
     icon: TrayIcon,
     talk: MenuItem<Wry>,
+    meeting: MenuItem<Wry>,
     orb: MenuItem<Wry>,
     dnd: Vec<(DndChoice, CheckMenuItem<Wry>)>,
     pace: Mutex<Pace>,
@@ -276,6 +281,7 @@ pub fn install(app: &AppHandle) -> tauri::Result<()> {
     let talk = MenuItem::with_id(app, "talk", &t.tray.talk, true, None::<&str>)?;
     let today = MenuItem::with_id(app, "today", &t.tray.today, true, None::<&str>)?;
     let graph = MenuItem::with_id(app, "graph", &t.tray.graph, true, None::<&str>)?;
+    let meeting = MenuItem::with_id(app, "meeting", &t.tray.meeting_start, true, None::<&str>)?;
     let dnd: Vec<(DndChoice, CheckMenuItem<Wry>)> = DND_CHOICES
         .iter()
         .map(|&c| {
@@ -302,6 +308,7 @@ pub fn install(app: &AppHandle) -> tauri::Result<()> {
             &talk,
             &today,
             &graph,
+            &meeting,
             &PredefinedMenuItem::separator(app)?,
             &dnd_menu,
             &orb,
@@ -321,6 +328,7 @@ pub fn install(app: &AppHandle) -> tauri::Result<()> {
     app.manage(Arc::new(Tray {
         icon,
         talk,
+        meeting,
         orb,
         dnd,
         pace: Mutex::new(Pace::default()),
@@ -354,6 +362,16 @@ fn run(app: &AppHandle, id: &str) {
                 .await;
                 log::info!("graph from the menu bar: {shown}");
             });
+        }
+        // The owner's click: starts (the system-audio prompt may follow) or stops a meeting.
+        "meeting" => {
+            if let Some(m) = app.try_state::<crate::meeting::MeetingService>() {
+                if m.status().recording {
+                    m.stop_meeting();
+                } else {
+                    m.start_meeting(crate::meeting::Via::Click, None);
+                }
+            }
         }
         "orb" => toggle_orb(app),
         "settings" => spawn_ui(app, |app| {
@@ -421,6 +439,14 @@ pub fn refresh(app: &AppHandle) {
     if tray.talk.set_accelerator(shortcut.as_deref()).is_err() {
         let _ = tray.talk.set_accelerator(None::<&str>);
     }
+    let recording = app
+        .try_state::<crate::meeting::MeetingService>()
+        .is_some_and(|m| m.status().recording);
+    let _ = tray.meeting.set_text(if recording {
+        &t.tray.meeting_stop
+    } else {
+        &t.tray.meeting_start
+    });
     // From the owner's choice: before its first placement the orb is not shown yet, but not hidden.
     let shown = !crate::window::orb_hidden(app);
     let _ = tray.orb.set_text(if shown {
@@ -548,6 +574,7 @@ mod tests {
     fn menu_texts_come_from_fr_json() {
         let t = texts();
         assert_eq!(t.tray.talk, "Parler à Ifa");
+        assert_eq!(t.tray.meeting_start, "Enregistrer la réunion");
         assert_eq!(
             t.daily.dnd.choices.of(DndChoice::Evening),
             "Jusqu’à ce soir"

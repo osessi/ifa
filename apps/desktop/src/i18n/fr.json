@@ -46,7 +46,9 @@
     "hideOrb": "Cacher l’orbe",
     "showOrb": "Afficher l’orbe",
     "settings": "Réglages…",
-    "quit": "Quitter Ifa"
+    "quit": "Quitter Ifa",
+    "meetingStart": "Enregistrer la réunion",
+    "meetingStop": "Arrêter l’enregistrement de la réunion"
   },
   "settings": {
     "autostart": {
@@ -1843,7 +1845,8 @@
       "notice": "Message d’Ifa"
     },
     "meeting": {
-      "stop": "Arrêter l’enregistrement"
+      "stop": "Arrêter l’enregistrement",
+      "micOnly": "Seul votre micro est enregistré : le son de l’ordinateur n’a pas pu l’être"
     },
     "dictation": {
       "transcribing": "Transcription…",
@@ -1891,7 +1894,12 @@
       "tooLarge": "Fichier trop lourd : 200 Mo au plus",
       "notFile": "Ifa ne peut pas lire cet élément",
       "unavailable": "Ifa n’est pas disponible pour l’instant : réessayez dans un moment",
-      "updateFailed": "La mise à jour n’a pas abouti : voyez « À propos »"
+      "updateFailed": "La mise à jour n’a pas abouti : voyez « À propos »",
+      "meetingMic": "Micro indisponible : la réunion n’est pas enregistrée",
+      "meetingProcessing": "Ifa prépare les notes de la réunion",
+      "meetingReady": "Les notes de la réunion sont prêtes",
+      "meetingFailed": "Les notes de la réunion n’ont pas pu être préparées",
+      "voicesCorrupt": "Modèle des voix abîmé : les intervenants ne sont pas séparés"
     }
   },
   "whatsNew": {

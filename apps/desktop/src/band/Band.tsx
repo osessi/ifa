@@ -72,7 +72,7 @@ function noticeText(item: BandItem): string {
   return fmt(notice === 'filesReceived' && count > 1 ? t.notice.filesReceivedMany : t.notice[notice], { n: count });
 }
 
-const NOTICE_GLYPH: Record<string, IconName> = { filesReceived: 'check', unavailable: 'cloud' };
+const NOTICE_GLYPH: Record<string, IconName> = { filesReceived: 'check', unavailable: 'cloud', meetingReady: 'check', meetingMic: 'mic' };
 
 interface ViewProps {
   state: BandState;
@@ -127,6 +127,11 @@ export function BandView({ state, model, now, notch, hover = false }: ViewProps)
           </span>
           {notch && <span className="band-housing" aria-hidden="true" />}
           <span className="band-wing band-wing-end">
+            {state === 'meeting' && item.data.micOnly && (
+              <span className="band-mic-only" title={t.meeting.micOnly}>
+                <Icon name="mic" size={13} label={t.meeting.micOnly} />
+              </span>
+            )}
             <span className="band-timer">{item.data.phase === 'transcribing' ? t.dictation.transcribing : elapsed(item.since, now)}</span>
             {state === 'meeting' && (
               <button type="button" className="band-icon-btn" aria-label={t.meeting.stop} title={t.meeting.stop} onClick={() => act('meeting', 'stop')}>
@@ -211,7 +216,7 @@ export function BandView({ state, model, now, notch, hover = false }: ViewProps)
       break;
     default:
       body = (
-        <span className="band-notice" data-tone={item.data.notice === 'filesReceived' ? 'ok' : undefined}>
+        <span className="band-notice" data-tone={item.data.notice === 'filesReceived' || item.data.notice === 'meetingReady' ? 'ok' : undefined}>
           <Icon name={NOTICE_GLYPH[item.data.notice ?? ''] ?? 'info'} size={15} />
           <span className="band-notice-text">{label}</span>
         </span>
