@@ -1,0 +1,24 @@
+[package]
+name = "s4-calls-spike"
+version = "0.0.0"
+edition = "2021"
+publish = false
+
+# Standalone: never part of the Ifa workspace.
+[workspace]
+
+[target.'cfg(target_os = "macos")'.dependencies]
+objc2-foundation = { version = "0.3", default-features = false, features = ["std", "NSString", "NSArray", "NSEnumerator"] }
+objc2-app-kit = { version = "0.3", default-features = false, features = ["std", "libc", "NSRunningApplication"] }
+objc2-core-foundation = { version = "0.3", default-features = false, features = ["std", "CFBase", "CFArray", "CFString", "CFRunLoop"] }
+objc2-application-services = { version = "0.3", default-features = false, features = ["std", "libc", "HIServices", "AXError", "AXUIElement"] }
+libc = "0.2"
+# Same parse the shipped banner watch uses, and the prompt-free microphone-in-use signal.
+ifa-screen = { path = "../../crates/ifa-screen" }
+ifa-platform = { path = "../../crates/ifa-platform" }
+
+[target.'cfg(windows)'.dependencies]
+windows = { version = "0.62", features = ["Win32_System_Com", "Win32_UI_Accessibility", "Win32_Foundation", "Win32_System_Variant", "Win32_System_Ole"] }
+
+[profile.release]
+debug = false
