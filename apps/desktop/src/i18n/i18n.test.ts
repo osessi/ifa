@@ -171,6 +171,7 @@ const DYNAMIC: Record<string, '*' | string[]> = {
   providers: '*',
   risk: '*',
   'bubble.notice': '*',
+  'voice.notHeard': '*',
   'bubble.undo': '*',
   'prefs.library.errors': '*',
   'prefs.roles': '*',

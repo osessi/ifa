@@ -34,6 +34,9 @@ pub struct Rhythm {
     /// before it (the ringing tail of a slam re-triggers like knocks).
     bad: bool,
     busy_before: bool,
+    /// Groups dropped since the last [`take_dropped`](Self::take_dropped): busy background,
+    /// mixed with other sounds or badly spaced, too many or too few knocks.
+    dropped: [u32; 3],
 }
 
 impl Rhythm {
@@ -53,11 +56,20 @@ impl Rhythm {
             confidence: 1.0,
             bad: false,
             busy_before: false,
+            dropped: [0; 3],
         }
     }
 
     fn close(&mut self) -> Option<Group> {
         let ok = !self.bad && !self.busy_before && (2..=4).contains(&self.count);
+        if !ok && self.count > 0 {
+            let reason = match () {
+                _ if self.busy_before => 0,
+                _ if self.bad => 1,
+                _ => 2,
+            };
+            self.dropped[reason] += 1;
+        }
         let out = ok.then_some(Group {
             count: self.count as u8,
             confidence: self.confidence,
@@ -81,6 +93,11 @@ impl Rhythm {
         self.recent[self.recent_head] = t;
         self.recent_head = (self.recent_head + 1) % RECENT;
         self.recent_len = (self.recent_len + 1).min(RECENT);
+    }
+
+    /// Groups dropped since the last call: `[busy, mixed or badly spaced, wrong count]`.
+    pub fn take_dropped(&mut self) -> [u32; 3] {
+        std::mem::take(&mut self.dropped)
     }
 
     /// Knocks in the group being formed.

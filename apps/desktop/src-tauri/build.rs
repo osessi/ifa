@@ -104,6 +104,7 @@ const COMMANDS: &[&str] = &[
     "voice_enroll_start",
     "voice_enroll_finish",
     "voice_enroll_cancel",
+    "voice_enroll_done_reading",
     "voice_say",
     "voice_list_voices",
     "voice_set_voice",

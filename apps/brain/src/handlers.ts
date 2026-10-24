@@ -256,7 +256,10 @@ export function registerHandlers(server: RpcServer, version: string, deps: Handl
     server.markInitialized();
     // En arrière-plan, après la réponse : palier, modèle local (chargé s'il est résident).
     setImmediate(() => {
-      void service.start().catch(() => {});
+      void service
+        .start()
+        .catch(() => {})
+        .then(() => service.logModels());
       dailyService.start();
     });
     const noticeSink = triagedNoticeSink({ db: opened, settings: settingsFromDb(opened), pick: (o) => service.triageModel(o), submit: (n) => dailyService.submitNotice(n) });
@@ -383,6 +386,8 @@ export function registerHandlers(server: RpcServer, version: string, deps: Handl
   // memory, step 7), then handed to the agent. The answer is spoken (`legba/speech.ts`) at the end
   // of the turn (or its error, in a few words), as for a typed request.
   server.register('voice.utterance', async ({ text, lang, at, unverified }) => {
+    // Never the text: its length only.
+    log.info(`voice.utterance received (${text.length} chars${unverified ? ', unverified answer' : ''})`);
     appendAudit(db(), {
       actor: 'user',
       action: 'voice.utterance',

@@ -62,7 +62,7 @@ export const ESCALATE_REASON_DESCRIPTION_FR = 'Pourquoi la demande dépasse tes 
 
 /** Messages d'erreur du tour, affichés dans la bulle. */
 export const AGENT_ERRORS_FR = {
-  no_model: 'Aucun modèle disponible : choisissez un modèle en ligne ou téléchargez le modèle local dans les réglages.',
+  no_model: 'Je n’ai pas encore de modèle pour réfléchir. Choisissez-en un dans Réglages › Modèles.',
   no_model_local_only: 'Aucun modèle local disponible pour ces données, qui ne quittent pas le Mac.',
   cap_reached: 'Plafond quotidien de dépenses atteint, et aucun modèle local n’est disponible. Relevez le plafond ou téléchargez le modèle local dans les réglages.',
   no_model_offline: 'Le service en ligne est injoignable et aucun modèle local n’est disponible.',
@@ -78,7 +78,7 @@ export const AGENT_ERRORS_FR = {
  * cancelled request ("Fa, stop", a newer request) is never announced.
  */
 export const AGENT_VOICE_ERRORS_FR = {
-  no_model: 'Aucun modèle n’est disponible. Ouvrez les réglages.',
+  no_model: 'Je n’ai pas encore de modèle pour réfléchir. Choisissez-en un dans Réglages › Modèles.',
   no_vision_model: 'Aucun modèle de vision n’est configuré.',
   bad_key: 'La clé du fournisseur est absente ou refusée.',
   step_limit: 'Je n’ai pas pu terminer.',

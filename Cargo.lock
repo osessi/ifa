@@ -2220,6 +2220,7 @@ dependencies = [
  "hound",
  "ifa-taps",
  "libc",
+ "log",
  "ndarray",
  "objc2",
  "objc2-avf-audio",

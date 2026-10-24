@@ -10,9 +10,10 @@ use ifa_voice::tts::{Synth, VoiceInfo};
 use ifa_voice::wake::{OnnxClassifier, OwwEmbedder, OwwWake};
 use ifa_voice::{
     enroll, init_onnx, AudioSource, DisabledReason, Embedder, EngineCfg, EngineDeps, Lang,
-    ModelPaths, Playback, Playing, ProbSource, Reference, Segment, SpeakerModel, Stt, Transcriber,
-    TranscriptWake, Vad, VoiceEngine, VoiceError, VoiceEvent, VoiceState, Voiceprint, WakeDetector,
-    WakeMatch, WakeModel, WakeWords, WavSource, WhisperSize, FRAME, SAMPLE_RATE, WAKE_PROMPT,
+    ModelPaths, NotHeardReason, Playback, Playing, ProbSource, Reference, Segment, SpeakerModel,
+    Stt, Transcriber, TranscriptWake, Vad, VoiceEngine, VoiceError, VoiceEvent, VoiceState,
+    Voiceprint, WakeDetector, WakeMatch, WakeModel, WakeWords, WavSource, WhisperSize, FRAME,
+    SAMPLE_RATE, WAKE_PROMPT,
 };
 use std::path::PathBuf;
 use std::sync::atomic::{AtomicUsize, Ordering};
@@ -1367,9 +1368,68 @@ fn listen_now_opens_follow_up() {
     assert!(events.wait_for(WAIT, |e| *e == VoiceEvent::AwaitingCommand));
     send_command(&tx, "other_ifa_cmd_2.wav");
     assert!(events.wait_for(WAIT, is_rejected));
+    // Asked to speak, refused: the owner is told it was the voice.
+    assert!(events.wait_for(WAIT, |e| *e == VoiceEvent::NotHeard(NotHeardReason::Voice)));
     engine.shutdown();
     assert_eq!(events.count(is_utterance), 0);
     assert_eq!(calls.transcriptions(), 0);
+}
+
+/// Every way a command Ifa listened for can give nothing is reported, never silent.
+#[test]
+fn a_command_listened_for_never_ends_in_silence() {
+    // Nothing usable transcribed (only the echoed prompt).
+    let (tx, source) = channel();
+    let (engine, events, _) = launch(
+        EngineCfg::default(),
+        source,
+        Fakes {
+            wake: Ok(WakeMatch::None),
+            stt: WAKE_PROMPT.into(),
+            ..Fakes::default()
+        },
+    );
+    send_frames(&tx, &silence(5));
+    engine.listen_now();
+    assert!(events.wait_for(WAIT, |e| *e == VoiceEvent::AwaitingCommand));
+    send_command(&tx, "owner_ifa_cmd_2.wav");
+    assert!(events.wait_for(WAIT, |e| *e == VoiceEvent::NotHeard(NotHeardReason::Empty)));
+    engine.shutdown();
+    assert_eq!(events.count(is_utterance), 0);
+
+    // The window closes without a word.
+    let (tx, source) = channel();
+    let cfg = EngineCfg {
+        follow_up: Duration::from_millis(300),
+        ..EngineCfg::default()
+    };
+    let (engine, events, _) = launch(cfg, source, Fakes::default());
+    send_frames(&tx, &silence(5));
+    engine.listen_now();
+    assert!(events.wait_for(WAIT, |e| *e
+        == VoiceEvent::NotHeard(NotHeardReason::Silence)));
+    engine.shutdown();
+
+    // A verified command reports nothing more.
+    let (tx, source) = channel();
+    let (engine, events, _) = launch(
+        EngineCfg::default(),
+        source,
+        Fakes {
+            wake: Ok(WakeMatch::None),
+            stt: "ouvre mes documents".into(),
+            ..Fakes::default()
+        },
+    );
+    send_frames(&tx, &silence(5));
+    engine.listen_now();
+    send_command(&tx, "owner_ifa_cmd_2.wav");
+    assert!(events.wait_for(WAIT, is_utterance));
+    engine.shutdown();
+    assert!(!events
+        .all()
+        .iter()
+        .any(|e| matches!(e, VoiceEvent::NotHeard(_))));
 }
 
 // --- reprise de revue : interruptions, mémoire, désactivation, écho, fenêtre de suite --------

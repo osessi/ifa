@@ -24,8 +24,8 @@ pub use aec::{reference_start, EchoCanceller, AEC_REF_LEAD, AEC_TAIL_MS};
 pub use calibration::{calibrate, CalibrationError, CalibrationInput, Thresholds, VoiceProfile};
 pub use earcon::{earcon, Earcon, EARCON_MS, EARCON_PEAK};
 pub use engine::{
-    DisabledReason, EngineCfg, EngineDeps, FrameHook, ListenCheck, Playback, Playing, Reference,
-    Spoken, VoiceEngine, VoiceEvent, VoiceState,
+    DisabledReason, EngineCfg, EngineDeps, FrameHook, ListenCheck, NotHeardReason, Playback,
+    Playing, Reference, Spoken, VoiceEngine, VoiceEvent, VoiceState,
 };
 pub use error::VoiceError;
 pub use gate::EnergyGate;

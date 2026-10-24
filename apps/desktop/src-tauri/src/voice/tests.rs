@@ -498,6 +498,14 @@ fn voice_event_serializes_like_ts_mirror() {
             VoiceEvent::Error("erreur audio : x".into()),
             json!({ "kind": "error", "message": "erreur audio : x" }),
         ),
+        (
+            VoiceEvent::NotHeard(ifa_voice::NotHeardReason::Voice),
+            json!({ "kind": "notHeard", "reason": "voice" }),
+        ),
+        (
+            VoiceEvent::NotHeard(ifa_voice::NotHeardReason::Silence),
+            json!({ "kind": "notHeard", "reason": "silence" }),
+        ),
     ];
     for state in [
         VoiceState::Idle,
@@ -674,6 +682,32 @@ fn the_voice_is_prewarmed_once_on_the_control_thread() {
     );
     assert_eq!(backend.plays.load(Ordering::SeqCst), 0, "rien n'est joué");
     hub.shutdown();
+}
+
+/// The greeting arrives before the engine exists: it is said once the engine starts, not lost.
+#[test]
+fn a_reply_before_the_engine_starts_is_said_once_it_runs() {
+    let backend = Fake::new(MicAuth::Authorized, true, true, Some(profile()));
+    let (hub, _seen) = hub(Arc::clone(&backend));
+    hub.say("Bonjour, je suis là.").unwrap();
+    assert_eq!(backend.plays.load(Ordering::SeqCst), 0);
+    hub.start();
+    assert!(eventually(|| backend.plays.load(Ordering::SeqCst) == 1));
+    assert!(backend
+        .rendered()
+        .iter()
+        .any(|(_, text)| text == "Bonjour, je suis là."));
+    hub.shutdown();
+}
+
+/// « Nothing heard » goes to the orb, the bubble (its hint) and the setup's wake test.
+#[test]
+fn not_heard_reaches_the_orb_and_the_bubble() {
+    let dto = VoiceEventDto::from(&VoiceEvent::NotHeard(ifa_voice::NotHeardReason::Empty));
+    assert_eq!(
+        voice_event_windows(&dto),
+        &[ORB_WINDOW, BUBBLE_WINDOW, SETUP_WINDOW]
+    );
 }
 
 #[test]

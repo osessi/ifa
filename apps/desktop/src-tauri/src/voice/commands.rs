@@ -68,6 +68,13 @@ pub fn create_hub(app: &AppHandle, backend: Arc<dyn Backend>) -> VoiceHub {
                 let now = std::time::Instant::now();
                 let routed = crate::voice_confirm::route_utterance(&u, &core, now);
                 if let Some(routed) = routed {
+                    log::info!(
+                        "voice: utterance routed to the open card ({})",
+                        match routed {
+                            crate::voice_confirm::Routed::Answered(_) => "answered",
+                            crate::voice_confirm::Routed::Dropped => "dropped: not taken by voice",
+                        }
+                    );
                     if let crate::voice_confirm::Routed::Answered(params) = routed {
                         tauri::async_runtime::spawn(async move {
                             let supervisor = app.state::<Supervisor>();
@@ -84,11 +91,20 @@ pub fn create_hub(app: &AppHandle, backend: Arc<dyn Backend>) -> VoiceHub {
                     core.note_owner_input();
                     core.screen().owner_request();
                 }
+                let (chars, unverified) = (u.text.chars().count(), u.unverified);
                 tauri::async_runtime::spawn(async move {
                     let supervisor = app.state::<Supervisor>();
                     // Jamais le texte dans le journal.
-                    if let Err(e) = supervisor.notify("voice.utterance", json!(u)).await {
-                        log::warn!("commande vocale non transmise au cerveau : {e}");
+                    match supervisor.notify("voice.utterance", json!(u)).await {
+                        Ok(()) => log::info!(
+                            "voice: utterance sent to the brain ({chars} chars{})",
+                            if unverified {
+                                ", unverified answer"
+                            } else {
+                                ""
+                            }
+                        ),
+                        Err(e) => log::warn!("commande vocale non transmise au cerveau : {e}"),
                     }
                 });
                 false
@@ -222,6 +238,20 @@ pub async fn voice_enroll_finish(
 ) -> Result<(), String> {
     check_enroll_window(window.label(), setup.get(), hub.may_hold_voiceprint())?;
     hub.enroll_finish().await
+}
+
+/// « J'ai fini » of the free reading: `missingSec` is the speech still needed (0: done).
+#[tauri::command]
+pub fn voice_enroll_done_reading(
+    window: tauri::Window,
+    hub: State<'_, VoiceHub>,
+    setup: State<'_, SetupCompleted>,
+) -> Result<Value, String> {
+    check_enroll_window(window.label(), setup.get(), hub.may_hold_voiceprint())?;
+    Ok(match hub.enroll_done_reading() {
+        Ok(()) => json!({ "ok": true, "missingSec": 0 }),
+        Err(ms) => json!({ "ok": false, "missingSec": ms.div_ceil(1000) }),
+    })
 }
 
 #[tauri::command]

@@ -38,6 +38,9 @@ pub const TAP_DETECTED_EVENT: &str = "tap-detected";
 pub const SIDE_CALIBRATED_EVENT: &str = "tap-side-calibrated";
 /// Brain setting holding the calibrated side sign (1: channel 0 is the owner's left; −1).
 pub const SIDE_SIGN_KEY: &str = "triggers.taps_side_sign";
+/// How often the detector's counts go to the log (only when it heard something, or for the
+/// first period after it was built).
+const STATS_EVERY: Duration = Duration::from_secs(30);
 
 /// The taps part of a `triggers.config` result.
 #[derive(Debug, Clone, PartialEq)]
@@ -144,10 +147,28 @@ pub struct TapHub {
     side_calibrating: bool,
     /// Side sign the detector was built with.
     built_sign: Option<i8>,
+    /// Start of the current stats period, and whether one was logged since the last build.
+    stats_since: Option<Instant>,
+    stats_logged: bool,
 }
 
 impl TapHub {
     pub fn apply(&mut self, config: TapsConfig) {
+        let sided = config
+            .bindings
+            .iter()
+            .filter(|(_, p)| p.side != SideRule::Any)
+            .count();
+        log::info!(
+            "taps: config {} — {} bindings ({sided} sided), sensitivity {:.2}",
+            if config.enabled {
+                "enabled"
+            } else {
+                "disabled (off in the settings)"
+            },
+            config.bindings.len(),
+            config.sensitivity
+        );
         self.config = config;
         self.rebuild();
     }
@@ -178,6 +199,14 @@ impl TapHub {
 
     /// The newly opened microphone's raw ring (`None`: one channel, no side).
     pub fn set_ring(&mut self, ring: Option<RawRing>) {
+        log::info!(
+            "taps: microphone opened, {}",
+            if ring.is_some() {
+                "two raw channels (side possible)"
+            } else {
+                "one channel (no side)"
+            }
+        );
         self.ring = ring;
         self.rebuild();
     }
@@ -202,7 +231,9 @@ impl TapHub {
             self.sign
         });
         if !self.config.enabled && self.calibrating_until.is_none() {
-            self.detector = None;
+            if self.detector.take().is_some() {
+                log::info!("taps: detector off");
+            }
         } else if let Some(detector) = self.detector.as_mut().filter(|_| self.built_sign == sign) {
             detector.set_sensitivity(sensitivity);
         } else {
@@ -213,9 +244,50 @@ impl TapHub {
             if let (Some(ring), Some(sign)) = (&self.ring, sign) {
                 detector = detector.with_side(SideEstimator::new(ring.rate(), sign), ring.clone());
             }
+            log::info!(
+                "taps: detector on (onset ratio {:.1}, side {}, test mode {})",
+                detector.onset_ratio(),
+                if sign.is_some() {
+                    "measured"
+                } else {
+                    "unknown"
+                },
+                self.calibrating_until.is_some()
+            );
             self.detector = Some(detector);
             self.built_sign = sign;
+            self.stats_since = None;
+            self.stats_logged = false;
         }
+    }
+
+    /// Logs what the detector heard over the last [`STATS_EVERY`] (counts and margins only).
+    fn log_stats(&mut self, at: Instant) {
+        let since = *self.stats_since.get_or_insert(at);
+        if at.saturating_duration_since(since) < STATS_EVERY {
+            return;
+        }
+        let Some(detector) = self.detector.as_mut() else {
+            return;
+        };
+        let st = detector.take_stats();
+        self.stats_since = Some(at);
+        if st.knocks + st.others == 0 && self.stats_logged {
+            return;
+        }
+        self.stats_logged = true;
+        log::info!(
+            "taps: last {} s: {} frames, {} knocks (best margin {:.2}), {} other onsets, {} patterns, dropped {} busy / {} mixed or badly spaced / {} wrong count",
+            STATS_EVERY.as_secs(),
+            st.frames,
+            st.knocks,
+            st.best_margin,
+            st.others,
+            st.patterns,
+            st.dropped[0],
+            st.dropped[1],
+            st.dropped[2]
+        );
     }
 
     /// One engine frame (engine thread).
@@ -223,7 +295,15 @@ impl TapHub {
         if self.calibrating_until.is_some_and(|until| at >= until) {
             self.calibrate(false, at);
         }
-        let ev = self.detector.as_mut()?.push_frame(frame, at)?;
+        let ev = self.detector.as_mut()?.push_frame(frame, at);
+        self.log_stats(at);
+        let ev = ev?;
+        log::info!(
+            "taps: pattern of {} knocks heard (side {:?}, confidence {:.2})",
+            ev.count,
+            ev.side,
+            ev.confidence
+        );
         self.on_event(&ev)
     }
 
@@ -242,14 +322,25 @@ impl TapHub {
             }
             return Some(Hit::Heard(*ev));
         }
-        if !self.config.enabled
-            || self
-                .last_fire
-                .is_some_and(|t| ev.at.saturating_duration_since(t) < DEBOUNCE)
-        {
+        if !self.config.enabled {
             return None;
         }
-        let (id, _) = self.config.bindings.iter().find(|(_, p)| matches(p, ev))?;
+        if self
+            .last_fire
+            .is_some_and(|t| ev.at.saturating_duration_since(t) < DEBOUNCE)
+        {
+            log::info!("taps: pattern ignored, too soon after the last fire");
+            return None;
+        }
+        let Some((id, _)) = self.config.bindings.iter().find(|(_, p)| matches(p, ev)) else {
+            log::info!(
+                "taps: no binding matches {} knocks (side {:?})",
+                ev.count,
+                ev.side
+            );
+            return None;
+        };
+        log::info!("taps: binding {id} matched, firing");
         self.last_fire = Some(ev.at);
         Some(Hit::Fire(id.clone()))
     }
@@ -325,7 +416,7 @@ pub async fn sync(supervisor: &Supervisor, hub: &Mutex<TapHub>) {
             .lock()
             .unwrap_or_else(|e| e.into_inner())
             .apply(config_from(&config)),
-        Err(e) => log::debug!("taps not loaded: {e}"),
+        Err(e) => log::info!("taps: bindings not loaded yet: {e}"),
     }
 }
 
@@ -342,10 +433,15 @@ pub async fn refresh(supervisor: &Supervisor, hub: &Mutex<TapHub>) {
     let report = {
         let mut hub = hub.lock().unwrap_or_else(|e| e.into_inner());
         hub.set_sign(sign);
-        serde_json::to_value(hardware(&hub)).expect("plain struct")
+        let hw = hardware(&hub);
+        log::info!(
+            "taps: hardware reported to the brain: side available {}",
+            hw.side_available
+        );
+        serde_json::to_value(hw).expect("plain struct")
     };
     if let Err(e) = supervisor.notify("triggers.hardware", report).await {
-        log::debug!("tap hardware not reported: {e}");
+        log::info!("taps: hardware not reported yet: {e}");
         return;
     }
     sync(supervisor, hub).await;

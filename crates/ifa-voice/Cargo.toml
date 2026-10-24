@@ -7,6 +7,8 @@ description = "Chaîne vocale d'Ifa : audio, détection de parole, reconnaissanc
 
 [dependencies]
 thiserror = "2"
+# INFO diagnostics of the voice loop (durations, scores, counts; never audio or text).
+log = "0.4"
 # RawRing: the microphone keeps channels 0 and 1 for the side of a knock (dependency-light).
 ifa-taps = { path = "../ifa-taps" }
 # ONNX Runtime est chargé à l'exécution (load-dynamic) : rien n'est lié à la compilation,

@@ -663,7 +663,7 @@
     "enroll": {
       "title": "Enregistrer ma voix",
       "intro": "Lisez le texte ci-dessous à voix haute, d’un ton naturel. La barre avance quand Ifa vous entend.",
-      "text": "Le marché s’éveille avant le soleil. Les marchandes installent leurs étals, comptent la monnaie et saluent les premiers passants. Plus loin, un enfant court vers l’école en serrant son cahier, pendant que son grand-père raconte encore l’histoire du vieux baobab. On parle des récoltes, du prix du maïs, de la pluie qui tarde. Puis la journée prend son rythme : les taxis-motos klaxonnent, la radio annonce les nouvelles et l’odeur du pain chaud remplit la rue.",
+      "text": "Le marché s’éveille avant le soleil. Les marchandes installent leurs étals, comptent la monnaie et saluent les premiers passants. Plus loin, un enfant court vers l’école en serrant son cahier, pendant que son grand-père raconte encore l’histoire du vieux baobab. On parle des récoltes, du prix du maïs, de la pluie qui tarde. Puis la journée prend son rythme : les taxis-motos klaxonnent, la radio annonce les nouvelles et l’odeur du pain chaud remplit la rue. À midi, la chaleur ralentit les gestes. Les voisins se retrouvent à l’ombre du manguier, partagent un repas et rient des nouvelles du quartier. Une vieille dame donne des conseils à sa petite-fille, qui note tout dans un carnet. Le soir venu, les lampes s’allument une à une, les enfants rentrent en chantant et l’on entend au loin le tambour d’une fête. Chacun raconte sa journée, puis la ville s’endort doucement, en attendant le marché du lendemain.",
       "start": "Commencer",
       "cancel": "Annuler",
       "retry": "Recommencer",
@@ -745,7 +745,10 @@
       "wakeMissed": "Pas entendu, réessayez.",
       "itsYou": "C’est votre voix.",
       "preparing": "Préparation de la voix… {pct} %",
-      "notDownloaded": "La voix n’est pas encore téléchargée."
+      "notDownloaded": "La voix n’est pas encore téléchargée.",
+      "keepTalking": "Continuez à parler naturellement… de votre journée, de ce que vous voulez : la barre se remplit quand Ifa vous entend.",
+      "doneReading": "J’ai fini",
+      "needMore": "Encore environ {seconds} s de parole pour une empreinte fiable. Continuez à parler naturellement…"
     },
     "settings": {
       "voice": "Voix d’Ifa",
@@ -789,7 +792,13 @@
     "windows": {
       "enroll": "Ifa — Enregistrer ma voix"
     },
-    "reenrollReason": "remplacer votre empreinte vocale"
+    "reenrollReason": "remplacer votre empreinte vocale",
+    "notHeard": {
+      "voice": "Je n’ai pas reconnu votre voix. Rapprochez-vous du micro et réessayez.",
+      "empty": "Je n’ai pas compris. Dites « Ifa », puis votre demande.",
+      "silence": "Je n’ai rien entendu. Dites « Ifa », puis votre demande.",
+      "failed": "Je n’ai pas pu vous écouter. Réessayez dans un instant."
+    }
   },
   "daily": {
     "panel": {

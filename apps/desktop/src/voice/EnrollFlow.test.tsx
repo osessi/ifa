@@ -38,7 +38,7 @@ vi.mock('@tauri-apps/api/webviewWindow', () => ({
 }));
 vi.mock('../orb/Orb', () => ({ Orb: () => null }));
 
-const { EnrollFlow } = await import('./EnrollFlow');
+const { EnrollFlow, READ_TEXT_MS } = await import('./EnrollFlow');
 const { Enroll } = await import('./Enroll');
 const { SetupView } = await import('../setup/SetupView');
 
@@ -62,6 +62,28 @@ beforeEach(() => {
 afterEach(cleanup);
 
 describe('enrollment flow', () => {
+  it('reading_can_end_early_with_enough_speech_and_asks_to_keep_talking', async () => {
+    vi.useFakeTimers({ shouldAdvanceTime: true });
+    try {
+      answers.voice_enroll_done_reading = { ok: false, missingSec: 6 };
+      render(<EnrollFlow onDone={() => undefined} />);
+      fireEvent.click(screen.getByRole('button', { name: t.start }));
+      const done = await screen.findByRole('button', { name: t.doneReading });
+      expect(screen.queryByRole('status')).toBeNull();
+      // Text read, bar not full: keep talking.
+      await act(async () => void vi.advanceTimersByTime(READ_TEXT_MS + 10));
+      // textContent: the matcher would fold the narrow no-break spaces.
+      expect(screen.getByRole('status').textContent).toBe(t.keepTalking);
+      // « J'ai fini » too early: how much more, in seconds.
+      fireEvent.click(done);
+      await waitFor(() => expect(screen.getByRole('status').textContent).toBe(t.needMore.replace('{seconds}', '6')));
+      expect(calls).toContain('voice_enroll_done_reading');
+    } finally {
+      delete answers.voice_enroll_done_reading;
+      vi.useRealTimers();
+    }
+  });
+
   it('enroll_flow_shared_by_window_and_setup', async () => {
     const { container: win } = render(<Enroll />);
     expect(win.querySelector('.enroll-flow')).not.toBeNull();

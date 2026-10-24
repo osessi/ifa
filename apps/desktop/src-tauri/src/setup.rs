@@ -496,6 +496,7 @@ pub(crate) fn capability_permissions() -> Vec<String> {
         "voice_enroll_start",
         "voice_enroll_finish",
         "voice_enroll_cancel",
+        "voice_enroll_done_reading",
         "voice_open_mic_settings",
         "screen_permissions",
         "screen_request_permission",

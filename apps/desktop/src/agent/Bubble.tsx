@@ -21,6 +21,7 @@ import {
 import { useAgentUi } from './useAgentUi';
 import { ScreenBubble, useInputBusy } from '../screen/ScreenBubble';
 import { previewFor } from '../screen/screenStore';
+import { notHeardText } from '../voice/voiceStore';
 import { Badge } from '../ui/Badge';
 import { Button } from '../ui/Button';
 import { Icon } from '../ui/Icon';
@@ -330,6 +331,7 @@ export function Bubble() {
       if (e.payload.kind === 'unverifiedAnswer' && typeof e.payload.text === 'string') {
         dispatch({ kind: 'ui:unverified', text: e.payload.text });
       }
+      if (e.payload.kind === 'notHeard') dispatch({ kind: 'ui:voice_hint', text: notHeardText(e.payload.reason) });
     });
     return () => void unlisten.then((f) => f());
   }, [dispatch]);
@@ -348,7 +350,7 @@ export function Bubble() {
     if (!armed) return;
     const timer = window.setTimeout(() => dispatch({ kind: 'ui:dismiss' }), HIDE_AFTER_MS);
     return () => window.clearTimeout(timer);
-  }, [armed, ui.turnId, ui.heard, ui.unverified, dispatch]);
+  }, [armed, ui.turnId, ui.heard, ui.unverified, ui.voiceHint, dispatch]);
 
   // « Annuler » proposé 30 s.
   const undoId = ui.undo?.callId;
@@ -420,6 +422,8 @@ export function Bubble() {
             <PlainText value={fmt(fr.bubble.unverified, { text: ui.unverified })} max={Infinity} />
           </p>
         )}
+
+        {ui.voiceHint !== null && <p className="note">{ui.voiceHint}</p>}
 
         <ScreenBubble screen={ui.screen} inputBusy={inputBusy} />
 
