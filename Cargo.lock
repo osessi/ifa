@@ -2348,8 +2348,11 @@ name = "ifa-meeting"
 version = "0.0.0"
 dependencies = [
  "cpal",
+ "ifa-voice",
  "objc2-foundation",
  "rubato",
+ "serde",
+ "serde_json",
  "tempfile",
 ]
 

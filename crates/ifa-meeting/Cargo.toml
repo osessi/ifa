@@ -9,6 +9,10 @@ description = "Meeting notes for Ifa: two-channel recorder, echo filter, transcr
 # Microphone and loopback (Core Audio process tap on macOS 14.4+, WASAPI loopback on Windows).
 cpal = "0.18.2"
 rubato = "5.0.1"
+# Timed recognisers (Parakeet, whisper), the diarizer and the meeting chunking.
+ifa-voice = { path = "../ifa-voice" }
+# The transcript goes to the brain as JSON (`meeting.ready`).
+serde = { version = "1", features = ["derive"] }
 
 # Loopback gate: macOS version check without touching the audio HAL (no prompt).
 [target.'cfg(target_os = "macos")'.dependencies]
@@ -16,3 +20,4 @@ objc2-foundation = { version = "0.3.2", default-features = false, features = ["s
 
 [dev-dependencies]
 tempfile = "3"
+serde_json = "1"
