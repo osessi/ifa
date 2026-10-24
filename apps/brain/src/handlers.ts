@@ -29,7 +29,7 @@ import { FILES_FR } from './files/phrases.fr.js';
 import { answered as callAnswered, ringing as callRinging } from './calls/ringing.js';
 import { polishDictation } from './dictation/polish.js';
 import { MeetingCalendar } from './meetings/calendar.js';
-import { deleteMeeting, getMeeting, ingestMeeting, listMeetings, meetingMarkdown, renameSpeaker, type MeetingDeps } from './meetings/service.js';
+import { addMeetingTasks, deleteMeeting, getMeeting, ingestMeeting, listMeetings, meetingMarkdown, renameSpeaker, type MeetingDeps } from './meetings/service.js';
 import { recordSessions } from './memory/activity.js';
 import type { MemoryService } from './memory/service.js';
 import { IntentBus } from './triggers/bus.js';
@@ -609,6 +609,7 @@ export function registerHandlers(server: RpcServer, version: string, deps: Handl
   server.register('meetings.get', async ({ id }) => ({ meeting: getMeeting(db(), id) }));
   server.register('meetings.rename_speaker', async ({ id, speaker, name }) => ({ ok: renameSpeaker(id, speaker, name, meetingDeps()) }));
   server.register('meetings.delete', async ({ id }) => ({ ok: deleteMeeting(id, meetingDeps()) }));
+  server.register('meetings.add_tasks', async ({ id, index }) => ({ added: addMeetingTasks(id, index, meetingDeps()) }));
   server.register('meetings.markdown', async ({ id }) => ({ markdown: meetingMarkdown(db(), id) }));
 
   // Incoming calls: the brain answers with the owner's settings and the phrase; names never audited.

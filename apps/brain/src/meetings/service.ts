@@ -34,8 +34,8 @@ export interface MeetingDeps extends Omit<SummaryDeps, 'signal'> {
   timeZone?: string;
   /** Tells the memory worker there are new episodes to index. */
   kick: () => void;
-  /** The panel's task (`DailyService.addTask`). */
-  addTask: (t: { title: string; notes: string; dueAt?: number; createdBy: 'agent'; speechUnsafe: true }) => { id: string };
+  /** The panel's task (`DailyService.addTask`), on the owner's click only. */
+  addTask: (t: { title: string; notes: string; dueAt?: number; createdBy: 'user'; speechUnsafe: true }) => { id: string };
   /** Forgets memory episodes (`MemoryService.forget`, as the owner). */
   forget: (episodeIds: string[]) => void;
   /** The panel's « actions » feed. */
@@ -113,11 +113,15 @@ const dateFr = (ms: number, timeZone?: string) =>
     ...(timeZone ? { timeZone } : {}),
   }).format(ms);
 
-const isOwner = (name: string | undefined) =>
-  name !== undefined && ['vous', 'moi', 'me'].includes(name.normalize('NFKD').replace(/\p{M}/gu, '').toLowerCase().trim());
-
 /** Memory episodes of the transcript, in parts of at most `EPISODE_CHARS`; linked to the meeting. */
 function storeEpisodes(m: MeetingRow, deps: MeetingDeps): number {
+  // The policy now, not the one at recording time: refused or memory off stores nothing; the stricter flag wins.
+  const policy = sourcePolicy(deps.settings, MEETINGS_SOURCE);
+  if (policy === 'refuse' || !readMemorySettings(deps.settings).enabled) return 0;
+  if (policy !== 'online' && m.localOnly !== 1) {
+    deps.db.raw.prepare('UPDATE meetings SET local_only = 1 WHERE id = ?').run(m.id);
+    m = { ...m, localOnly: 1 };
+  }
   const names = JSON.parse(m.namesJson) as Record<string, string>;
   const lines: MeetingLine[] = JSON.parse(m.linesJson);
   const speakers = (JSON.parse(m.speakersJson) as string[]).filter((s) => s !== 'ifa').map((s) => speakerName(s, names));
@@ -162,42 +166,69 @@ function episodeIds(db: Db, id: string): string[] {
   return (db.raw.prepare('SELECT episode_id AS e FROM meeting_episodes WHERE meeting_id = ?').all(id) as { e: string }[]).map((r) => r.e);
 }
 
-/** The owner's action items become tasks (createdBy agent, never spoken: tainted origin); others' are listed only. */
+/**
+ * Summary, decisions and the proposed action items. None becomes a task here: the transcript holds others' words
+ * (« Vous devez… »), so a task needs the owner's click (`addMeetingTasks`).
+ */
 async function finishNotes(id: string, deps: MeetingDeps): Promise<void> {
   const m = row(deps.db, id);
   if (!m) return;
   const policy = sourcePolicy(deps.settings, MEETINGS_SOURCE);
   if (policy === 'refuse') return;
   const lines: MeetingLine[] = JSON.parse(m.linesJson);
-  const answer = await summarize(transcriptText(lines, JSON.parse(m.namesJson), false).join('\n'), m.localOnly === 1, id, deps);
+  const localOnly = m.localOnly === 1 || policy !== 'online';
+  const answer = await summarize(transcriptText(lines, JSON.parse(m.namesJson), false).join('\n'), localOnly, id, deps);
   if (!answer || !row(deps.db, id)) return;
   const title = m.title ?? MEETINGS_FR.untitled;
-  const tasks: MeetingTask[] = answer.tasks.map((t) => {
-    const owner = t.owner ? Array.from(cleanText(t.owner)).slice(0, SPEAKER_NAME_MAX).join('') : null;
-    const due = t.due ?? null;
-    let taskId: string | null = null;
-    if (isOwner(t.owner)) {
-      const dueAt = due ? Date.parse(`${due}T09:00:00`) : NaN;
-      taskId = deps.addTask({
-        title: t.title,
-        notes: `${title} — ${dateFr(m.startedAt, deps.timeZone)}`,
-        ...(Number.isFinite(dueAt) ? { dueAt } : {}),
-        createdBy: 'agent',
-        speechUnsafe: true,
-      }).id;
-    }
-    return { title: cleanText(t.title), owner, due, taskId };
-  });
+  const tasks: MeetingTask[] = answer.tasks
+    .map((t) => ({
+      title: Array.from(cleanText(t.title)).slice(0, 200).join(''),
+      owner: t.owner ? Array.from(cleanText(t.owner)).slice(0, SPEAKER_NAME_MAX).join('') || null : null,
+      due: t.due ?? null,
+      taskId: null,
+    }))
+    .filter((t) => t.title);
   deps.db.raw
     .prepare('UPDATE meetings SET summary = ?, decisions_json = ?, tasks_json = ? WHERE id = ?')
     .run(cleanText(answer.summary), JSON.stringify(answer.decisions.map(cleanText)), JSON.stringify(tasks), id);
-  const mine = tasks.filter((t) => t.taskId).length;
+  const n = tasks.length;
   deps.feed?.({
     at: deps.now(),
     tool: 'meeting_notes',
-    summary: `${title} : ${mine} tâche${mine > 1 ? 's' : ''}`,
+    summary: `${title} : ${n} tâche${n > 1 ? 's' : ''} proposée${n > 1 ? 's' : ''}`,
     status: 'ok',
   });
+}
+
+/**
+ * The owner's click on a proposed action item (`index`) or « Tout ajouter » (`'all'`): each becomes a panel task once.
+ * One item that fails is skipped, the others are added. Returns how many were added.
+ */
+export function addMeetingTasks(id: string, which: number | 'all', deps: MeetingDeps): number {
+  const m = row(deps.db, id);
+  if (!m) return 0;
+  const tasks: MeetingTask[] = JSON.parse(m.tasksJson);
+  const picked = which === 'all' ? tasks.map((_, i) => i) : [which];
+  let added = 0;
+  for (const i of picked) {
+    const t = tasks[i];
+    if (!t || t.taskId) continue;
+    const dueAt = t.due ? Date.parse(`${t.due}T09:00:00`) : NaN;
+    try {
+      t.taskId = deps.addTask({
+        title: cleanText(t.title),
+        notes: `${m.title ?? MEETINGS_FR.untitled} — ${dateFr(m.startedAt, deps.timeZone)}`,
+        ...(Number.isFinite(dueAt) ? { dueAt } : {}),
+        createdBy: 'user',
+        speechUnsafe: true,
+      }).id;
+      added++;
+    } catch (e) {
+      log.warn('meeting task not added:', e instanceof Error ? e.name : 'error');
+    }
+  }
+  deps.db.raw.prepare('UPDATE meetings SET tasks_json = ? WHERE id = ?').run(JSON.stringify(tasks), id);
+  return added;
 }
 
 /**
@@ -240,7 +271,7 @@ export function ingestMeeting(p: MeetingReady, deps: MeetingDeps): { id: string;
       voices: p.voices,
     },
   });
-  if (policy !== 'refuse' && readMemorySettings(deps.settings).enabled) storeEpisodes(row(deps.db, p.id)!, deps);
+  storeEpisodes(row(deps.db, p.id)!, deps);
   const done = finishNotes(p.id, deps).catch((e) => log.warn('meeting notes not finished:', e instanceof Error ? e.name : 'error'));
   return { id: p.id, done };
 }

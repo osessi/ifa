@@ -108,6 +108,8 @@ export function applyLocalOnlyPolicy(db: Db): void {
   const { raw } = db;
   raw.transaction(() => {
     raw.prepare(`UPDATE episodes SET local_only = 1 WHERE local_only = 0 AND id IN (${covered})`).run(src);
+    // Meeting notes: their summary and re-written episodes stay on the machine from now on.
+    if (loadLocalOnlySources(db).includes('meetings')) raw.prepare('UPDATE meetings SET local_only = 1 WHERE local_only = 0').run();
     raw.prepare(`UPDATE facts SET local_only = 1 WHERE local_only = 0 AND id IN (SELECT fact_id FROM fact_sources WHERE episode_id IN (${covered}))`).run(src);
     raw.prepare(`UPDATE summaries SET local_only = 1 WHERE local_only = 0 AND id IN (SELECT summary_id FROM summary_episodes WHERE episode_id IN (${covered}))`).run(src);
     // Summaries that took or quote one of those facts, whatever day its episode is from.

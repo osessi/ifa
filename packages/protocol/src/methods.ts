@@ -373,6 +373,13 @@ export const methods = {
     params: z.object({ id: meetingIdSchema, speaker: speakerIdSchema, name: z.string().min(1).max(SPEAKER_NAME_MAX) }).strict(),
     result: okBool,
   },
+  /** The owner's click on a proposed action item (its index) or « Tout ajouter »: panel tasks, once each. */
+  'meetings.add_tasks': {
+    params: z
+      .object({ id: meetingIdSchema, index: z.union([z.number().int().min(0).max(100), z.literal('all')]) })
+      .strict(),
+    result: z.object({ added: z.number().int().nonnegative() }),
+  },
   /** Deletes the note and forgets the meeting from memory (its tasks stay in the panel). */
   'meetings.delete': {
     params: z.object({ id: meetingIdSchema }).strict(),

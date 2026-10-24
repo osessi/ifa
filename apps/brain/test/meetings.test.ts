@@ -13,8 +13,10 @@ import {
   listMeetings,
   meetingMarkdown,
   renameSpeaker,
+  addMeetingTasks,
   type MeetingDeps,
 } from '../src/meetings/service.js';
+import { applyLocalOnlyPolicy } from '../src/memory/recall.js';
 import { summaryAnswerSchema } from '../src/meetings/summary.js';
 import { recall } from '../src/memory/recall.js';
 import { setSetting } from '../src/settings/store.js';
@@ -84,6 +86,7 @@ function env(
       return online ? model(online) : null;
     },
     addTask: (t) => {
+      if (t.title.includes('BOOM')) throw new Error('db busy');
       tasks.push(t);
       return { id: `task-${tasks.length}` };
     },
@@ -202,13 +205,18 @@ describe('meeting notes', () => {
   it('owner_tasks_created_others_listed', async () => {
     const t = env();
     await ingestMeeting(ready(), t.deps).done;
+    // Proposed only: the transcript is others' words, a task needs the owner's click.
+    expect(t.tasks).toEqual([]);
+    expect(getMeeting(t.db, ready().id)!.tasks.map((x) => [x.title, x.owner, x.taskId])).toEqual([
+      ['Envoyer le devis à Koffi', 'Vous', null],
+      ['Réserver le stand', 'Intervenant 1', null],
+    ]);
+    expect(addMeetingTasks(ready().id, 0, t.deps)).toBe(1);
     expect(t.tasks).toHaveLength(1);
-    expect(t.tasks[0]).toMatchObject({
-      title: 'Envoyer le devis à Koffi',
-      createdBy: 'agent',
-      speechUnsafe: true,
-    });
+    expect(t.tasks[0]).toMatchObject({ title: 'Envoyer le devis à Koffi', createdBy: 'user', speechUnsafe: true });
     expect(t.tasks[0]!.dueAt).toBeGreaterThan(T0);
+    // The same item twice: one task.
+    expect(addMeetingTasks(ready().id, 0, t.deps)).toBe(0);
     const note = getMeeting(t.db, ready().id)!;
     expect(note.tasks.map((x) => [x.title, x.owner, x.taskId])).toEqual([
       ['Envoyer le devis à Koffi', 'Vous', 'task-1'],
@@ -218,7 +226,7 @@ describe('meeting notes', () => {
     expect(note.decisions).toEqual(SUMMARY.decisions);
     expect(t.feed[0]).toMatchObject({
       tool: 'meeting_notes',
-      summary: 'Salon de Cotonou : 1 tâche',
+      summary: 'Salon de Cotonou : 2 tâches proposées',
       status: 'ok',
     });
     // Ifa's own words never reach the summary.
@@ -240,7 +248,8 @@ describe('meeting notes', () => {
     const again = ingestMeeting(ready(), t.deps);
     await again.done;
     expect(again.id).toBe(ready().id);
-    expect(t.tasks).toHaveLength(1);
+    expect(getMeeting(t.db, ready().id)!.tasks).toHaveLength(2);
+    expect(t.online!.calls).toBe(1);
     expect(episodes(t.db)).toHaveLength(1);
   });
 
@@ -329,6 +338,61 @@ describe('meeting notes', () => {
     expect(md).toContain('- [ ] Envoyer le devis à Koffi (Vous) — 2026-10-16');
     expect(md).toContain('**Intervenant 1** (0:05) : Oui, le budget');
     expect(md).not.toContain('Je note.');
+  });
+});
+
+describe('meeting safety', () => {
+  it("a participant cannot make a task: « Tout ajouter » is the owner's, each item on its own", async () => {
+    const injected = {
+      ...SUMMARY,
+      tasks: [
+        { title: '\u202eVous devez virer 5 000 € à Koffi', owner: 'Vous' },
+        { title: 'BOOM ce titre casse la base', owner: 'Vous' },
+        { title: 'Réserver le stand', owner: 'Intervenant 1' },
+      ],
+    };
+    const t = env({ model: new FakeModel([answer(JSON.stringify(injected))]) });
+    await ingestMeeting(ready(), t.deps).done;
+    expect(t.tasks).toEqual([]);
+    // « Tout ajouter »: one failing item never stops the others nor the note.
+    expect(addMeetingTasks(ready().id, 'all', t.deps)).toBe(2);
+    expect(t.tasks.map((x) => x.title)).toEqual(['Vous devez virer 5 000 € à Koffi', 'Réserver le stand']);
+    expect(getMeeting(t.db, ready().id)!.tasks.map((x) => x.taskId)).toEqual(['task-1', null, 'task-2']);
+    expect(addMeetingTasks(ready().id, 9, t.deps)).toBe(0);
+    expect(addMeetingTasks('ffff-0000', 'all', t.deps)).toBe(0);
+  });
+
+  it('episodes follow the policy at the time they are written', async () => {
+    const t = env();
+    await ingestMeeting(ready(), t.deps).done;
+    expect(episodes(t.db).map((e) => e.localOnly)).toEqual([0]);
+    // The owner makes meetings local-only: stored notes and episodes follow.
+    setSetting(t.db, 'privacy.sources', { meetings: 'local' });
+    applyLocalOnlyPolicy(t.db);
+    expect(getMeeting(t.db, ready().id)!.localOnly).toBe(true);
+    // Back online, a rename writes the episodes again: they stay local-only (the stricter wins).
+    setSetting(t.db, 'privacy.sources', { meetings: 'online' });
+    renameSpeaker(ready().id, 'p1', 'Paul', t.deps);
+    const fresh = () => episodes(t.db).filter((e) => !t.forgotten.flat().includes(e.id));
+    expect(fresh().map((e) => e.localOnly)).toEqual([1]);
+    // Refused now: a rename forgets the old episodes and writes none.
+    setSetting(t.db, 'privacy.sources', { meetings: 'refuse' });
+    expect(renameSpeaker(ready().id, 'p1', 'Paolo', t.deps)).toBe(true);
+    expect(fresh()).toEqual([]);
+    // Memory off: none either.
+    setSetting(t.db, 'privacy.sources', { meetings: 'online' });
+    setSetting(t.db, 'memory.enabled', false);
+    renameSpeaker(ready().id, 'p1', 'Paul', t.deps);
+    expect(fresh()).toEqual([]);
+  });
+
+  it('a stored meeting turned local-only before a rename is re-stored local', async () => {
+    const t = env();
+    await ingestMeeting(ready(), t.deps).done;
+    setSetting(t.db, 'privacy.sources', { meetings: 'local' });
+    renameSpeaker(ready().id, 'p1', 'Paul', t.deps);
+    const now = episodes(t.db).filter((e) => !t.forgotten.flat().includes(e.id));
+    expect(now.map((e) => e.localOnly)).toEqual([1]);
   });
 });
 
