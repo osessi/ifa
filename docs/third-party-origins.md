@@ -22,6 +22,10 @@ Copyleft or non-commercial code (for example VoiceInk, GPL-3.0) is never read in
 | `crates/ifa-dictation/src/macos/listen.rs` (key, Esc and other-key mapping) | Coucou `NotchBuddy/Sources/App/FlowDictation.swift` | `47d1c2da12bf1dce8fb28b825757d497c1e1d88d` | MIT | Copyright (c) 2026 Louis Raillé |
 | `crates/ifa-dictation/src/windows/listen.rs` (`WH_KEYBOARD_LL` hook thread, `is_modifier`, injected events ignored) | Coucou `windows/src-tauri/src/flow/os_windows.rs` | `47d1c2da12bf1dce8fb28b825757d497c1e1d88d` | MIT | Copyright (c) 2026 Louis Raillé |
 | `crates/ifa-dictation/tests/keys.rs` (some cases) | Coucou `windows/src-tauri/src/flow/logic.rs` tests | `47d1c2da12bf1dce8fb28b825757d497c1e1d88d` | MIT | Copyright (c) 2026 Louis Raillé |
+| `crates/ifa-meeting/src/recorder.rs` (`WavWriter`, `read_wav`; two channels written as they come, mic-only when the computer's sound is missing) | Coucou `windows/src-tauri/src/speech/audio.rs`, `windows/src-tauri/src/notes/mod.rs` (`Channel`, `start_inner`, `stop`) | `47d1c2da12bf1dce8fb28b825757d497c1e1d88d` | MIT | Copyright (c) 2026 Louis Raillé |
+| `crates/ifa-meeting/src/device.rs` (capture thread, `system_device`, stream building and sample conversion) | Coucou `windows/src-tauri/src/speech/audio.rs` (`Capture`, `system_device`, `build_stream`) | `47d1c2da12bf1dce8fb28b825757d497c1e1d88d` | MIT | Copyright (c) 2026 Louis Raillé |
+| `crates/ifa-meeting/src/echo.rs` | Coucou `NotchBuddy/Sources/App/NoteEcho.swift` (`levels`, `analyze`, `isEcho`) | `47d1c2da12bf1dce8fb28b825757d497c1e1d88d` | MIT | Copyright (c) 2026 Louis Raillé |
+| `crates/ifa-meeting/tests/recorder.rs` (WAV round-trip case) | Coucou `windows/src-tauri/src/speech/audio.rs` tests | `47d1c2da12bf1dce8fb28b825757d497c1e1d88d` | MIT | Copyright (c) 2026 Louis Raillé |
 
 ## Licences
 

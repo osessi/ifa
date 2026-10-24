@@ -2167,6 +2167,12 @@ dependencies = [
 [[package]]
 name = "ifa-meeting"
 version = "0.0.0"
+dependencies = [
+ "cpal",
+ "objc2-foundation",
+ "rubato",
+ "tempfile",
+]
 
 [[package]]
 name = "ifa-platform"
