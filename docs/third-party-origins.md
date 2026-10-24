@@ -14,6 +14,10 @@ Copyleft or non-commercial code (for example VoiceInk, GPL-3.0) is never read in
 | `spikes/s2-paste/src/mac.rs` (promise provider, transient markers) | Handy `src-tauri/src/paste_tx/macos.rs` | `5a9451e70aedc90648ce2befd9d7e0304746f9c1` | MIT | Copyright (c) 2025 CJ Pais |
 | `spikes/s2-paste/src/mac.rs` (full clipboard snapshot and restore, `takes_text`) | Coucou `NotchBuddy/Sources/App/FlowDictation.swift` (`FlowPaste`) | `47d1c2da12bf1dce8fb28b825757d497c1e1d88d` | MIT | Copyright (c) 2026 Louis Raillé |
 | `spikes/s2-paste/src/win.rs` | Coucou `windows/src-tauri/src/flow/paste.rs`, `windows/src-tauri/src/flow/os_windows.rs` (`send_paste`) | `47d1c2da12bf1dce8fb28b825757d497c1e1d88d` | MIT | Copyright (c) 2026 Louis Raillé |
+| `crates/ifa-dictation/src/text.rs` (snippets behind marks, whole-word replacements; `Style`, `AppStyle`) | Coucou `windows/src-tauri/src/flow/text.rs`, `windows/src-tauri/src/flow/store.rs` | `47d1c2da12bf1dce8fb28b825757d497c1e1d88d` | MIT | Copyright (c) 2026 Louis Raillé |
+| `crates/ifa-dictation/src/text.rs` (fuzzy dictionary, filler words, stutters) | Handy `src-tauri/src/audio_toolkit/text.rs` | `5a9451e70aedc90648ce2befd9d7e0304746f9c1` | MIT | Copyright (c) 2025 CJ Pais |
+| `crates/ifa-dictation/src/stats.rs` | Coucou `windows/src-tauri/src/flow/text.rs` (numbers, `Day`, `streak`), `windows/src-tauri/src/flow/store.rs` (`DayStats`, `Stats`) | `47d1c2da12bf1dce8fb28b825757d497c1e1d88d` | MIT | Copyright (c) 2026 Louis Raillé |
+| `crates/ifa-dictation/tests/text.rs`, `crates/ifa-dictation/tests/stats.rs` (some cases) | Coucou `windows/src-tauri/src/flow/text.rs` tests; Handy `src-tauri/src/audio_toolkit/text.rs` tests | `47d1c2da12bf1dce8fb28b825757d497c1e1d88d`; `5a9451e70aedc90648ce2befd9d7e0304746f9c1` | MIT | Copyright (c) 2026 Louis Raillé; Copyright (c) 2025 CJ Pais |
 
 ## Licences
 

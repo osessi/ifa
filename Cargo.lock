@@ -2148,6 +2148,12 @@ dependencies = [
 [[package]]
 name = "ifa-dictation"
 version = "0.0.0"
+dependencies = [
+ "regex",
+ "serde",
+ "serde_json",
+ "tempfile",
+]
 
 [[package]]
 name = "ifa-meeting"

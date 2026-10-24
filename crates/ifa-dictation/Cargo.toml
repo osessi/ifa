@@ -6,3 +6,9 @@ publish = false
 description = "Dictation everywhere for Ifa: text rules, stats, dictation key and paste."
 
 [dependencies]
+regex = "1"
+serde = { version = "1", features = ["derive"] }
+serde_json = "1"
+
+[dev-dependencies]
+tempfile = "3"

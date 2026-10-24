@@ -25,3 +25,7 @@ opt-level = 3
 # Meeting processing (echo filter, chunking) runs over whole recordings, even in dev builds.
 [profile.dev.package.ifa-meeting]
 opt-level = 3
+
+# Dictation rules run between key-up and paste: instant even in dev builds (and their budget test).
+[profile.dev.package.ifa-dictation]
+opt-level = 3
