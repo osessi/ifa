@@ -160,6 +160,38 @@ fn ifa_voice_labelled_and_left_out_of_summary() {
 }
 
 #[test]
+fn ifa_voice_heard_by_the_microphone_is_never_the_owner() {
+    // Ifa speaks through the speakers: the microphone hears it too, worded a bit differently.
+    let mic = [
+        w("bonjour", 0.0, 0.4),
+        w("voilà", 2.05, 2.35),
+        w("le", 2.45, 2.55),
+        w("poing", 2.65, 2.95),
+    ];
+    let system = [
+        w("voici", 2.0, 2.3),
+        w("le", 2.4, 2.5),
+        w("point", 2.6, 2.9),
+        w("merci", 6.0, 6.3),
+        w("à", 6.4, 6.5),
+        w("tous", 6.6, 6.9),
+    ];
+    let ifa = [(1.8, 3.0)];
+    let tr = build(&mic, &[], &system, &[t(0, 0.0, 10.0)], &ifa);
+    for l in &tr.lines {
+        let during_ifa = l.start >= 1.8 && l.end <= 3.0;
+        assert_eq!(
+            l.speaker == IFA,
+            during_ifa,
+            "{:?}",
+            (&l.speaker, l.start, l.end)
+        );
+    }
+    let summary: Vec<&str> = tr.summary_lines().map(|l| l.text.as_str()).collect();
+    assert_eq!(summary, ["bonjour", "merci à tous"]);
+}
+
+#[test]
 fn gaps_listed_when_system_silent() {
     let rate = SAMPLE_RATE as usize;
     let mut system = vec![0.1f32; 10 * rate];

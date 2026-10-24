@@ -380,7 +380,10 @@ fn call(
             echo_free.iter().any(|l| m >= l.start && m <= l.end)
         })
         .map(|w| {
-            let who = if inside(mid(&w), not_owner) {
+            // Ifa's own voice from the speakers, heard by the microphone: never the owner's.
+            let who = if inside(mid(&w), ifa) {
+                IFA.to_string()
+            } else if inside(mid(&w), not_owner) {
                 "room".to_string()
             } else {
                 ME.to_string()
