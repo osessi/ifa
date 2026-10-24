@@ -681,7 +681,18 @@ impl PrivacyRules {
             .copied()
             .chain(self.denied_bundles.iter().map(String::as_str))
             .any(|d| bundle_matches(bundle, d));
-        let rule = |access| self.rules(access).any(|r| r.has_bundle(bundle));
+        // On Windows an app missing from the bundle map is named by its executable: a rule
+        // then matches it by name too.
+        let by_exe = bundle.to_ascii_lowercase().ends_with(".exe");
+        let rule = |access| {
+            self.rules(access).any(|r| {
+                r.has_bundle(bundle)
+                    || (by_exe
+                        && r.names
+                            .iter()
+                            .any(|n| n.eq_ignore_ascii_case(app.name.trim())))
+            })
+        };
         if denied || rule(SensitiveAccess::Refuse) {
             AppAccess::Denied
         } else if rule(SensitiveAccess::Local) {

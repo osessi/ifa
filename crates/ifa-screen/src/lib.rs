@@ -9,6 +9,7 @@ mod calls;
 mod capture;
 mod clipboard;
 mod diff;
+mod exe;
 mod geometry;
 mod image;
 mod input;
@@ -59,6 +60,7 @@ pub use diff::{
     frame_change, is_settled, FrameChange, Thumbnail, LOCAL_MIN_AREA_PT2, MIN_CHANGE_AREA_PT2,
     SETTLE_MAX_MS, SETTLE_POLL_MS, THUMBNAIL_H, THUMBNAIL_W,
 };
+pub use exe::{bundle_for_exe, exe_web_url};
 pub use geometry::{fit, DisplayLayout, DisplaySource, ImageSpace, MAX_IMAGE_LONG_EDGE};
 pub use input::{
     click_plan, drag_plan, parse_shortcut, scroll_plan, shortcut_plan, typing_plan, validate_event,

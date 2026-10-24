@@ -1,7 +1,6 @@
 //! Top-level windows by `EnumWindows` (front to back), the foreground app, and bringing an app
-//! back to the front. No permission on Windows. An app is named by its executable; the common
-//! password managers, browsers and WhatsApp carry their macOS bundle id so the same privacy
-//! rules apply to them (denied, private-window markers, local-only sources).
+//! back to the front. No permission on Windows. An app is named by its executable, mapped to the
+//! bundle ids the privacy rules know (`crate::exe`).
 
 use ::windows::core::{BOOL, PWSTR};
 use ::windows::Win32::Foundation::{CloseHandle, HWND, LPARAM, RECT};
@@ -19,24 +18,6 @@ use ::windows::Win32::UI::WindowsAndMessaging::{
 use crate::privacy::{WebUrl, WindowSource};
 use crate::types::{AppInfo, Rect, WindowInfo};
 use crate::{Result, ScreenError};
-
-/// Executables known under their macOS bundle id (lowercase executable name → bundle id).
-const KNOWN_EXES: [(&str, &str); 14] = [
-    ("1password.exe", "com.1password.1password"),
-    ("bitwarden.exe", "com.bitwarden.desktop"),
-    ("keepassxc.exe", "org.keepassxc.keepassxc"),
-    ("dashlane.exe", "com.dashlane"),
-    ("proton pass.exe", "me.proton.pass"),
-    ("enpass.exe", "in.sinew.enpass-desktop"),
-    ("nordpass.exe", "com.nordsec.nordpass"),
-    ("chrome.exe", "com.google.chrome"),
-    ("msedge.exe", "com.microsoft.edgemac"),
-    ("firefox.exe", "org.mozilla.firefox"),
-    ("brave.exe", "com.brave.browser"),
-    ("opera.exe", "com.operasoftware.opera"),
-    ("vivaldi.exe", "com.vivaldi.vivaldi"),
-    ("whatsapp.exe", "net.whatsapp.WhatsApp"),
-];
 
 #[derive(Debug, Default, Clone, Copy)]
 pub(crate) struct WinWindows;
@@ -58,20 +39,13 @@ fn exe_name(pid: u32) -> Option<String> {
 
 fn app_of(pid: u32) -> AppInfo {
     let exe = exe_name(pid);
-    let bundle = exe.as_deref().map(|e| {
-        let lower = e.to_lowercase();
-        KNOWN_EXES
-            .iter()
-            .find(|(k, _)| *k == lower)
-            .map_or(lower.clone(), |(_, b)| (*b).to_string())
-    });
     AppInfo {
         pid: pid as i32,
         name: exe
             .as_deref()
             .map(|e| e.trim_end_matches(".exe").to_string())
             .unwrap_or_default(),
-        bundle_id: bundle,
+        bundle_id: exe.as_deref().map(crate::exe::bundle_for_exe),
     }
 }
 
@@ -168,18 +142,8 @@ impl WindowSource for WinWindows {
     }
 
     fn focused_window_url(&self, pid: i32) -> WebUrl {
-        // Browser addresses are not read on Windows yet: a browser's page is unknown (refused
-        // when sites are denied), anything else has no web area.
-        let is_browser = app_of(pid as u32).bundle_id.is_some_and(|b| {
-            crate::privacy::KNOWN_BROWSER_BUNDLES
-                .iter()
-                .any(|k| b.eq_ignore_ascii_case(k))
-        });
-        if is_browser {
-            WebUrl::Unreadable
-        } else {
-            WebUrl::NoWebArea
-        }
+        // No address is read on Windows: fail closed (see `exe_web_url`).
+        crate::exe::exe_web_url(exe_name(pid as u32).as_deref())
     }
 
     fn activate(&self, pid: i32) -> Result<()> {
