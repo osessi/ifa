@@ -43,20 +43,45 @@ describe('UI guards', () => {
   });
 });
 
-// Step 12 modules handle dictated text, meeting transcripts, caller names and file contents:
-// none of it may reach a log. Logs carry counts, durations, model ids and error kinds only.
+// Step 12 modules handle dictated text, meeting transcripts, caller names, clipboards and file
+// contents: none of it may reach a log, a panic message or a Debug dump. Logs carry counts,
+// durations, model ids and error kinds only.
 const REPO = fileURLToPath(new URL('../../../', import.meta.url));
-const SENSITIVE_PATHS = [
+// Must exist: a renamed or moved path fails the guard instead of silently leaving it unscanned.
+const REQUIRED_PATHS = [
   'crates/ifa-dictation',
   'crates/ifa-meeting',
-  'crates/ifa-voice/src/asr.rs',
-  ...['dictation', 'meeting', 'calls', 'drops', 'zone'].map((m) => `apps/desktop/src-tauri/src/${m}.rs`),
+  'crates/ifa-voice/src',
+  'apps/desktop/src-tauri/src/voice.rs',
+  'apps/desktop/src-tauri/src/voice',
+  'apps/desktop/src-tauri/src/voice_confirm.rs',
+  'apps/desktop/src-tauri/src/banners.rs',
+];
+// Modules step 12 adds: scanned as `<m>.rs` and `<m>/**` as soon as either exists.
+const MODULES = [
+  ...['dictation', 'meeting', 'calls', 'drops', 'zone', 'band'].flatMap((m) => [
+    `apps/desktop/src-tauri/src/${m}.rs`,
+    `apps/desktop/src-tauri/src/${m}`,
+  ]),
   ...['dictation', 'meetings', 'files', 'calls'].map((m) => `apps/brain/src/${m}`),
 ];
-const LOG_CALL =
-  /\b(?:(?:log|tracing)::)?(?:trace|debug|info|warn|error)!\s*\(|\be?println!\s*\(|\b(?:console|logger|log)\.(?:trace|debug|info|warn|error|log)\s*\(/g;
-// A sensitive binding, unless only its length is logged.
-const SENSITIVE = /\b(?:text|transcript|caller|content|words|snippet)\b(?!\.len\(\)|\.length\b)/;
+
+const OUTPUT_CALL = new RegExp(
+  [
+    String.raw`\b(?:(?:log|tracing)::)?(?:trace|debug|info|warn|error|log)!\s*\(`,
+    String.raw`\b(?:e?print(?:ln)?|dbg|panic|unreachable|todo|unimplemented|assert(?:_eq|_ne)?)!\s*\(`,
+    String.raw`\.(?:expect|expect_err)\s*\(`,
+    String.raw`\b(?:console|logger|log)\.(?:trace|debug|info|warn|error|log)\s*\(`,
+  ].join('|'),
+  'g',
+);
+const SENSITIVE_NAMES = [
+  'text', 'texts', 'transcript', 'transcripts', 'clip', 'clipboard', 'snippet', 'snippets',
+  'utterance', 'words', 'content', 'contents', 'caller', 'body', 'snapshot', 'saved', 'rules',
+  'cue', 'dictated', 'phrase', 'samples', 'payload', 'banner',
+];
+// A sensitive binding, unless only its length is used.
+const SENSITIVE = new RegExp(String.raw`\b(?:${SENSITIVE_NAMES.join('|')})\b(?!\.len\(\)|\.length\b|\.is_empty\(\))`);
 
 /** Arguments of the call opening just before `from`, up to its matching parenthesis. */
 function callArgs(src: string, from: number): string {
@@ -68,23 +93,59 @@ function callArgs(src: string, from: number): string {
   return src.slice(from);
 }
 
+/** String literals reduced to what they interpolate (`{text}`, `${text}`): plain wording is fine. */
+function interpolations(args: string): string {
+  return args.replace(/"(?:[^"\\]|\\.)*"|'(?:[^'\\]|\\.)*'|`(?:[^`\\]|\\.)*`/g, (lit) =>
+    [...lit.matchAll(/\$?\{([^{}]*)\}/g)].map((m) => ` ${m[1]} `).join(''),
+  );
+}
+
 export function sensitiveLogCalls(src: string): string[] {
-  return [...src.matchAll(LOG_CALL)]
-    .map((m) => callArgs(src, m.index + m[0].length))
+  return [...src.matchAll(OUTPUT_CALL)]
+    .map((m) => interpolations(callArgs(src, m.index + m[0].length)))
     .filter((args) => SENSITIVE.test(args));
 }
 
-function sourceFiles(path: string): string[] {
-  if (!existsSync(path)) return [];
-  if (statSync(path).isFile()) return /\.(rs|ts|tsx)$/.test(path) ? [path] : [];
-  return readdirSync(path).flatMap((e) => (e === 'target' || e === 'node_modules' ? [] : sourceFiles(join(path, e))));
+// Types holding owner text: their Debug must be hand-written (counts only), never derived.
+const SENSITIVE_TYPES = ['TextRules', 'Snippet', 'Replacement'];
+export function derivedDebugOfSensitiveTypes(src: string): string[] {
+  const derive = new RegExp(
+    String.raw`#\[derive\([^)]*\bDebug\b[^)]*\)\]\s*(?:#\[[^\]]*\]\s*)*pub\s+(?:struct|enum)\s+(${SENSITIVE_TYPES.join('|')})\b`,
+    'g',
+  );
+  return [...src.matchAll(derive)].map((m) => m[1]);
 }
 
+/** Shipped sources only: test files and folders hold invented fixtures, not owner text. */
+function sourceFiles(path: string): string[] {
+  if (!existsSync(path)) return [];
+  if (statSync(path).isFile()) return /\.(rs|ts|tsx)$/.test(path) && !/(^|\/)tests\.rs$|\.test\.tsx?$/.test(path) ? [path] : [];
+  const skip = new Set(['target', 'node_modules', 'tests', 'test']);
+  return readdirSync(path).flatMap((e) => (skip.has(e) ? [] : sourceFiles(join(path, e))));
+}
+
+// shortcut: everything after the first `#[cfg(test)]` is treated as test code (Rust test modules
+// sit at the end of their file in this repo); move a mid-file test module to the end.
+const shipped = (f: string) => readFileSync(f, 'utf8').split('#[cfg(test)]')[0];
+
 describe('log guards', () => {
+  const scanned = () => [...REQUIRED_PATHS, ...MODULES].flatMap((p) => sourceFiles(join(REPO, p)));
+
+  it('required_paths_exist', () => {
+    expect(REQUIRED_PATHS.filter((p) => !existsSync(join(REPO, p)))).toEqual([]);
+  });
+
   it('no_sensitive_text_in_logs', () => {
-    const hits = SENSITIVE_PATHS.flatMap((p) => sourceFiles(join(REPO, p))).flatMap((f) =>
-      sensitiveLogCalls(readFileSync(f, 'utf8')).map((args) => `${f.slice(REPO.length)}: ${args.trim()}`),
+    const files = scanned();
+    expect(files.length).toBeGreaterThan(20);
+    const hits = files.flatMap((f) =>
+      sensitiveLogCalls(shipped(f)).map((args) => `${f.slice(REPO.length)}: ${args.trim()}`),
     );
+    expect(hits).toEqual([]);
+  });
+
+  it('sensitive_types_have_no_derived_debug', () => {
+    const hits = scanned().flatMap((f) => derivedDebugOfSensitiveTypes(shipped(f)).map((t) => `${f.slice(REPO.length)}: ${t}`));
     expect(hits).toEqual([]);
   });
 
@@ -93,11 +154,24 @@ describe('log guards', () => {
       'log::info!("dictated {}", text);',
       'eprintln!("heard {transcript}");',
       "log.warn('call from', { caller });",
-      'console.debug(snippet.body);',
+      'console.debug(`got ${clipboard}`);',
       'warn!("x: {:?}", rules.words);',
+      'dbg!(&utterance);',
+      'print!("{snippet:?}");',
+      'log::log!(Level::Info, "{}", body);',
+      'panic!("bad {}", clip);',
+      'x.expect(&format!("no {text}"));',
+      'assert!(ok, "{}", transcript);',
     ].join('\n');
-    expect(sensitiveLogCalls(planted)).toHaveLength(5);
-    const clean = 'log::info!("dictated {} chars in {} ms", text.len(), ms);\nlog.warn(\'paste failed\', { kind });';
+    expect(sensitiveLogCalls(planted)).toHaveLength(11);
+    const clean = [
+      'log::info!("dictated {} chars in {} ms", text.len(), ms);',
+      "log.warn('paste failed', { kind });",
+      'let re = Regex::new(p).expect("filler words are escaped");',
+      'eprintln!("the text was not pasted: {kind}");',
+    ].join('\n');
     expect(sensitiveLogCalls(clean)).toEqual([]);
+    expect(derivedDebugOfSensitiveTypes('#[derive(Debug, Clone)]\n#[serde(default)]\npub struct TextRules {')).toEqual(['TextRules']);
+    expect(derivedDebugOfSensitiveTypes('#[derive(Clone)]\npub struct Snippet {')).toEqual([]);
   });
 });

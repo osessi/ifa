@@ -1,0 +1,45 @@
+# Rust licence policy (`cargo deny check licenses`, run by scripts/check-rust-licenses.sh and CI).
+# Same policy as the JS licence test: permissive licences only, no GPL/LGPL/AGPL or non-commercial.
+[graph]
+targets = [
+  "x86_64-apple-darwin",
+  "aarch64-apple-darwin",
+  "x86_64-pc-windows-msvc",
+  "x86_64-unknown-linux-gnu",
+]
+
+[licenses]
+version = 2
+confidence-threshold = 0.9
+allow = [
+  "MIT",
+  "MIT-0",
+  "Apache-2.0",
+  "Apache-2.0 WITH LLVM-exception",
+  "BSD-2-Clause",
+  "BSD-3-Clause",
+  "ISC",
+  "Zlib",
+  "0BSD",
+  "CC0-1.0",
+  "Unicode-3.0",
+  "bzip2-1.0.6",
+  # Mozilla's CA root list as data (webpki-roots).
+  "CDLA-Permissive-2.0",
+]
+# Already in the tree and acceptable for these crates only; any new crate under them is refused.
+exceptions = [
+  # File-level copyleft, unmodified (Tauri's HTML/CSS stack).
+  { name = "cssparser", allow = ["MPL-2.0"] },
+  { name = "cssparser-macros", allow = ["MPL-2.0"] },
+  { name = "dtoa-short", allow = ["MPL-2.0"] },
+  { name = "selectors", allow = ["MPL-2.0"] },
+  { name = "option-ext", allow = ["MPL-2.0"] },
+  # Public-domain dedication.
+  { name = "whisper-rs", allow = ["Unlicense"] },
+  { name = "whisper-rs-sys", allow = ["Unlicense"] },
+]
+
+# Ifa's own crates are not published.
+[licenses.private]
+ignore = true
