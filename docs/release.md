@@ -18,7 +18,11 @@ the dangerous switches (`dangerousInsecureTransportProtocol`, `dangerousAcceptIn
   anything is installed. A bad or missing signature shows « Le téléchargement ne portait pas la
   signature d’Ifa : rien n’a été installé. » and installs nothing.
 - `requireSignedVersion: true`: the signature must carry the version it was signed for, so a
-  tampered `latest.json` cannot pair a new version number with an older signed archive.
+  tampered `latest.json` cannot pair a new version number with an older signed archive. This
+  needs a Tauri CLI that writes the version into the signature (`tauri signer sign
+  --app-version`, set by `tauri build`): `@tauri-apps/cli` is pinned to `2.12.3` in
+  `apps/desktop/package.json`; never build a release with an older CLI (its `.sig` files are
+  refused with `MissingSignedVersion`). Ifa also installs only the version it showed the owner.
 - Ifa only contacts `https` endpoints and refuses a download address that is not `https`.
 
 ## Owner tasks (once, before the first public release)
@@ -77,6 +81,14 @@ the dangerous switches (`dangerousInsecureTransportProtocol`, `dangerousAcceptIn
    files: `Ifa.app.tar.gz` (+ `.sig`) on macOS, the NSIS `-setup.exe` (+ `.sig`) on Windows.
    Build macOS twice (Intel `x86_64-apple-darwin` and Apple Silicon `aarch64-apple-darwin`) or
    once as a universal binary.
+
+   Check that every `.sig` is bound to the release's version (its trusted comment must name it;
+   if it does not, the CLI is too old and every installed Ifa will refuse the update):
+
+   ```sh
+   pnpm --filter @ifa/desktop tauri --version        # tauri-cli 2.12.3
+   base64 -d < Ifa.app.tar.gz.sig | grep 'trusted comment'   # must contain 0.2.0
+   ```
 4. **Write `latest.json`** and upload it with the archives to the GitHub release (the endpoint
    above always serves the latest release's copy):
 
@@ -96,3 +108,5 @@ the dangerous switches (`dangerousInsecureTransportProtocol`, `dangerousAcceptIn
    Every `url` must be `https`. The `signature` is the text of the `.sig` file, not a path.
 5. Check on a machine running the previous version: « Rechercher des mises à jour » finds it, the
    band offers it, « Installer » restarts into the new version, and « Quoi de neuf » opens once.
+   During a meeting recording or a dictation, « Installer » waits (the band says so) and Ifa
+   restarts only once they end.

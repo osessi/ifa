@@ -19,6 +19,7 @@ use tauri::{AppHandle, Emitter, Listener, Manager, State};
 use tauri_plugin_updater::UpdaterExt;
 
 use crate::agent::{check_window, SETTINGS_LABEL};
+use crate::protected::MIN_APPROVE_DELAY;
 
 /// No check in the first minutes after launch: the launch stays quiet.
 pub const FIRST_CHECK_DELAY: Duration = Duration::from_secs(10 * 60);
@@ -28,6 +29,8 @@ pub const CHECK_EVERY: Duration = Duration::from_secs(24 * 60 * 60);
 const WAKE_AT_MOST: Duration = Duration::from_secs(60 * 60);
 /// ... and at most this often, whatever happens.
 const WAKE_AT_LEAST: Duration = Duration::from_secs(60);
+/// While a meeting records or a dictation runs, the install waits and looks again this often.
+const BUSY_RETRY: Duration = Duration::from_secs(5);
 /// A check that hangs ends as « offline ».
 const CHECK_TIMEOUT: Duration = Duration::from_secs(60);
 
@@ -165,8 +168,13 @@ pub fn failure_of(e: &tauri_plugin_updater::Error) -> Failure {
 pub trait Source: Send + Sync {
     /// The version on offer, if newer than this one.
     async fn check(&self) -> Result<Option<String>, Failure>;
-    /// Downloads, verifies and installs what `check` found; `progress` gets 0..=100.
-    async fn install(&self, progress: &(dyn Fn(u8) + Send + Sync)) -> Result<(), Failure>;
+    /// Downloads, verifies and installs what `check` found, only if it is still `version` (the
+    /// one the owner was shown); `progress` gets 0..=100.
+    async fn install(
+        &self,
+        version: &str,
+        progress: &(dyn Fn(u8) + Send + Sync),
+    ) -> Result<(), Failure>;
 }
 
 /// What the updates touch outside themselves (the app in production, a recorder in tests).
@@ -177,6 +185,8 @@ pub trait Host: Send + Sync {
     fn band(&self, ev: Value);
     /// Installed: Ifa restarts into the new version.
     fn installed(&self);
+    /// A meeting records or a dictation runs: no restart now.
+    fn busy(&self) -> bool;
 }
 
 /// Saved state (`updates.json`).
@@ -249,6 +259,8 @@ pub struct Updates {
     store: Store,
     host: Box<dyn Host>,
     phase: Mutex<Phase>,
+    /// When the band's card was offered (its « Installer » counts only after `MIN_APPROVE_DELAY`).
+    offered_at: Mutex<Option<Instant>>,
 }
 
 impl Updates {
@@ -263,7 +275,12 @@ impl Updates {
             store,
             host,
             phase: Mutex::new(phase),
+            offered_at: Mutex::new(None),
         }
+    }
+
+    fn offered(&self, at: Option<Instant>) {
+        *self.offered_at.lock().unwrap_or_else(|e| e.into_inner()) = at;
     }
 
     pub fn status(&self) -> Status {
@@ -306,13 +323,46 @@ impl Updates {
                     "kind": "update",
                     "data": { "version": version },
                 }));
+                self.offered(Some(Instant::now()));
                 self.set(Phase::Available { version });
             }
-            Ok(None) => self.set(Phase::UpToDate),
-            Err(error) => {
-                log::warn!("update check failed: {error:?}");
-                self.set(Phase::Failed { error });
+            found => {
+                // Nothing (or nothing sure) on offer any more: an older card would fail silently.
+                self.host.band(json!({ "type": "end", "kind": "update" }));
+                self.offered(None);
+                match found {
+                    Err(error) => {
+                        log::warn!("update check failed: {error:?}");
+                        self.set(Phase::Failed { error });
+                    }
+                    _ => self.set(Phase::UpToDate),
+                }
             }
+        }
+    }
+
+    /// The band's « Installer »: counts only once the card was on screen `MIN_APPROVE_DELAY`
+    /// (a click already on its way when the card appeared is not the owner's choice).
+    pub async fn install_from_band(&self, now: Instant) -> Result<(), String> {
+        let at = *self.offered_at.lock().unwrap_or_else(|e| e.into_inner());
+        if at.is_none_or(|at| now.saturating_duration_since(at) < MIN_APPROVE_DELAY) {
+            return Err("trop tôt".into());
+        }
+        self.install().await
+    }
+
+    /// Waits while a meeting records or a dictation runs, saying so once in the band.
+    async fn until_free(&self) {
+        if !self.host.busy() {
+            return;
+        }
+        self.host.band(json!({
+            "type": "start",
+            "kind": "notice",
+            "data": { "notice": "updateDeferred" },
+        }));
+        while self.host.busy() {
+            tokio::time::sleep(BUSY_RETRY).await;
         }
     }
 
@@ -335,6 +385,9 @@ impl Updates {
         };
         self.host.changed(&self.status());
         self.host.band(json!({ "type": "end", "kind": "update" }));
+        self.offered(None);
+        // Windows: installing closes Ifa at once; never under a meeting or a dictation.
+        self.until_free().await;
         let progress = |p: u8| {
             let next = Phase::Installing {
                 version: version.clone(),
@@ -350,8 +403,10 @@ impl Updates {
                 self.host.changed(&self.status());
             }
         };
-        match source.install(&progress).await {
+        match source.install(&version, &progress).await {
             Ok(()) => {
+                // macOS: the restart waits too, for a recording started during the download.
+                self.until_free().await;
                 self.host.installed();
                 Ok(())
             }
@@ -385,9 +440,17 @@ impl Source for PluginSource {
         Ok(version)
     }
 
-    async fn install(&self, progress: &(dyn Fn(u8) + Send + Sync)) -> Result<(), Failure> {
+    async fn install(
+        &self,
+        version: &str,
+        progress: &(dyn Fn(u8) + Send + Sync),
+    ) -> Result<(), Failure> {
         let found = self.found.lock().await;
         let update = found.as_ref().ok_or(Failure::Other)?;
+        // Only the version the owner was shown (the signature is bound to it as well).
+        if update.version != version {
+            return Err(Failure::Other);
+        }
         // The plugin only warns about a plain-http download; Ifa never fetches one.
         if update.download_url.scheme() != "https" {
             return Err(Failure::Insecure);
@@ -422,6 +485,14 @@ impl Host for AppHost {
     fn installed(&self) {
         // Windows: the installer has already closed Ifa and reopens it itself.
         self.0.request_restart();
+    }
+
+    fn busy(&self) -> bool {
+        crate::band::dictating()
+            || self
+                .0
+                .try_state::<crate::meeting::MeetingService>()
+                .is_some_and(|m| m.status().recording)
     }
 }
 
@@ -475,7 +546,7 @@ pub fn install(app: &AppHandle) {
             if v["kind"] == "update" && v["action"] == "install" {
                 let updates = updates.clone();
                 tauri::async_runtime::spawn(async move {
-                    let _ = updates.install().await;
+                    let _ = updates.install_from_band(Instant::now()).await;
                 });
             }
         });
@@ -546,8 +617,16 @@ mod tests {
             self.checks.fetch_add(1, Ordering::SeqCst);
             self.offer.lock().unwrap().clone().unwrap_or(Ok(None))
         }
-        async fn install(&self, progress: &(dyn Fn(u8) + Send + Sync)) -> Result<(), Failure> {
+        async fn install(
+            &self,
+            version: &str,
+            progress: &(dyn Fn(u8) + Send + Sync),
+        ) -> Result<(), Failure> {
             self.installs.fetch_add(1, Ordering::SeqCst);
+            // As the plugin source: only the version found is installed.
+            if *self.offer.lock().unwrap() != Some(Ok(Some(version.to_string()))) {
+                return Err(Failure::Other);
+            }
             if let Some(e) = *self.install_result.lock().unwrap() {
                 return Err(e);
             }
@@ -562,6 +641,10 @@ mod tests {
         statuses: Mutex<Vec<Status>>,
         band: Mutex<Vec<Value>>,
         installed: AtomicUsize,
+        /// `busy()` answers true this many more times.
+        busy_for: AtomicUsize,
+        /// What `busy()` answered, in order.
+        busy_seen: Mutex<Vec<bool>>,
     }
 
     impl Host for Arc<Recorder> {
@@ -573,6 +656,15 @@ mod tests {
         }
         fn installed(&self) {
             self.installed.fetch_add(1, Ordering::SeqCst);
+        }
+        fn busy(&self) -> bool {
+            let left = self.busy_for.load(Ordering::SeqCst);
+            let busy = left > 0;
+            if busy {
+                self.busy_for.store(left - 1, Ordering::SeqCst);
+            }
+            self.busy_seen.lock().unwrap().push(busy);
+            busy
         }
     }
 
@@ -594,8 +686,10 @@ mod tests {
     }
 
     fn block<F: std::future::Future>(f: F) -> F::Output {
+        // Paused clock: the busy waits pass at once.
         tokio::runtime::Builder::new_current_thread()
             .enable_time()
+            .start_paused(true)
             .build()
             .unwrap()
             .block_on(f)
@@ -743,6 +837,80 @@ mod tests {
     }
 
     #[test]
+    fn band_install_waits_for_the_click_delay() {
+        let src = offering("0.2.0");
+        let (u, _rec) = updater(Some(src.clone()));
+        // No card offered yet: the band's click does nothing.
+        assert!(block(u.install_from_band(Instant::now())).is_err());
+        block(u.check(1));
+        let shown = u.offered_at.lock().unwrap().unwrap();
+        assert!(block(u.install_from_band(shown + MIN_APPROVE_DELAY / 2)).is_err());
+        assert_eq!(src.installs.load(Ordering::SeqCst), 0);
+        assert!(matches!(u.status().phase, Phase::Available { .. }));
+        assert!(block(u.install_from_band(shown + MIN_APPROVE_DELAY)).is_ok());
+        assert_eq!(src.installs.load(Ordering::SeqCst), 1);
+    }
+
+    #[test]
+    fn never_restarts_during_a_meeting_or_a_dictation() {
+        let src = offering("0.2.0");
+        let (u, rec) = updater(Some(src.clone()));
+        block(u.check(1));
+        rec.busy_for.store(3, Ordering::SeqCst);
+        assert!(block(u.install()).is_ok());
+        // Said once in the band, then waited until free before installing and restarting.
+        let deferred =
+            json!({ "type": "start", "kind": "notice", "data": { "notice": "updateDeferred" } });
+        assert_eq!(
+            rec.band
+                .lock()
+                .unwrap()
+                .iter()
+                .filter(|e| **e == deferred)
+                .count(),
+            1
+        );
+        assert_eq!(
+            *rec.busy_seen.lock().unwrap(),
+            [true, true, true, false, false]
+        );
+        assert_eq!(rec.installed.load(Ordering::SeqCst), 1);
+    }
+
+    #[test]
+    fn installs_only_the_version_shown() {
+        let src = offering("0.2.0");
+        let (u, rec) = updater(Some(src.clone()));
+        block(u.check(1));
+        // The source now holds another version than the one the owner saw.
+        *src.offer.lock().unwrap() = Some(Ok(Some("0.3.0".into())));
+        assert!(block(u.install()).is_err());
+        assert_eq!(rec.installed.load(Ordering::SeqCst), 0);
+        assert_eq!(
+            u.status().phase,
+            Phase::Failed {
+                error: Failure::Other
+            }
+        );
+    }
+
+    #[test]
+    fn failed_recheck_clears_the_band_card() {
+        let src = offering("0.2.0");
+        let (u, rec) = updater(Some(src.clone()));
+        block(u.check(1));
+        *src.offer.lock().unwrap() = Some(Err(Failure::Offline));
+        block(u.check(2));
+        assert_eq!(
+            rec.band.lock().unwrap().last().unwrap(),
+            &json!({ "type": "end", "kind": "update" })
+        );
+        assert!(u.offered_at.lock().unwrap().is_none());
+        assert!(block(u.install_from_band(Instant::now() + MIN)).is_err());
+        assert_eq!(src.installs.load(Ordering::SeqCst), 0);
+    }
+
+    #[test]
     fn signature_failure_shows_error_never_installs() {
         let src = offering("0.2.0");
         *src.install_result.lock().unwrap() = Some(Failure::Signature);
@@ -792,7 +960,7 @@ mod tests {
             }
         );
         // No band card for a failed background check; the next one is a day later.
-        assert!(rec.band.lock().unwrap().is_empty());
+        assert!(rec.band.lock().unwrap().iter().all(|e| e["type"] == "end"));
         assert_eq!(check_delay(11 * MIN, u.last_check(), 7 * HOUR), CHECK_EVERY);
         // Up to date.
         *src.offer.lock().unwrap() = Some(Ok(None));

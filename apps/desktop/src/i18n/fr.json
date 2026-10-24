@@ -1895,6 +1895,7 @@
       "notFile": "Ifa ne peut pas lire cet élément",
       "unavailable": "Ifa n’est pas disponible pour l’instant : réessayez dans un moment",
       "updateFailed": "La mise à jour n’a pas abouti : voyez « À propos »",
+      "updateDeferred": "Ifa installera la mise à jour à la fin de la réunion ou de la dictée",
       "meetingMic": "Micro indisponible : la réunion n’est pas enregistrée",
       "meetingProcessing": "Ifa prépare les notes de la réunion",
       "meetingReady": "Les notes de la réunion sont prêtes",

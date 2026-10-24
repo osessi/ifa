@@ -1,8 +1,8 @@
-import { existsSync, statSync } from 'node:fs';
+import { existsSync, lstatSync } from 'node:fs';
 import { basename, isAbsolute, join } from 'node:path';
 import type { ModelProvider } from '../models/types.js';
 import { z } from 'zod';
-import { extractText, kindOf } from '../files/extract.js';
+import { extractBounded, kindOf, readDropped } from '../files/extract.js';
 import { canonicalFolder, grantedFolders, SHOWN_CANDIDATES, suggestDestination, underRoots } from '../files/filing.js';
 import { droppedFile, FILES_SOURCE, lastDroppedFile, setDroppedPath, type DroppedFileRow } from '../files/ingest.js';
 import { FILE_ERRORS_FR, FILE_SUMMARY_SYSTEM_FR, FILES_FR } from '../files/phrases.fr.js';
@@ -233,7 +233,7 @@ export function firstSentences(text: string, max = SUMMARY_MAX_SENTENCES): strin
 
 const isFile = (path: string) => {
   try {
-    return statSync(path).isFile();
+    return lstatSync(path).isFile();
   } catch {
     return false;
   }
@@ -278,7 +278,8 @@ export function droppedFileTools(deps: ToolDeps, memory: ToolMemory): ToolSpec<a
     const { kind } = kindOf(row.path);
     let text: string;
     try {
-      const got = await extractText(row.path, kind, statSync(row.path).size);
+      // Opened once, never through a link; parsed in a bounded worker.
+      const got = await extractBounded((await readDropped(row.path, kind)).data, kind, row.name);
       if (!('text' in got) || !got.text.trim()) throw new Error('no text');
       text = got.text.slice(0, SUMMARY_INPUT_CHARS);
     } catch {

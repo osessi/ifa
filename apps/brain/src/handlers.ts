@@ -25,6 +25,7 @@ import { entryRule } from './daily/recap/compose.js';
 import { DailyService, toAutomation, toReminder, toTask, type DailyServiceOptions } from './daily/service.js';
 import { RUN_NOW_TURN_FR } from './agent/prompts.fr.js';
 import { receiveDrop } from './files/ingest.js';
+import { FILES_FR } from './files/phrases.fr.js';
 import { answered as callAnswered, ringing as callRinging } from './calls/ringing.js';
 import { recordSessions } from './memory/activity.js';
 import type { MemoryService } from './memory/service.js';
@@ -150,7 +151,11 @@ export function registerHandlers(server: RpcServer, version: string, deps: Handl
   server.onNotification('files.dropped', ({ paths, via }) => {
     const opened = ctx.db;
     const service = ctx.agent;
-    if (!opened || !service) return;
+    // Not stored before the database opens: the orb says so instead of letting « Donné à Ifa » stand.
+    if (!opened || !service) {
+      server.notify('orb.chip', { text: FILES_FR.chipUnavailable });
+      return;
+    }
     void receiveDrop(paths, via, {
       db: opened,
       settings: settingsFromDb(opened),

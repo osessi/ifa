@@ -1,9 +1,9 @@
-import { mkdirSync, realpathSync, rmSync, symlinkSync, writeFileSync } from 'node:fs';
+import { mkdirSync, readFileSync, realpathSync, rmSync, symlinkSync, writeFileSync } from 'node:fs';
 import { basename, join } from 'node:path';
 import { afterEach, describe, expect, it } from 'vitest';
 import type { AgentEventMessage } from '@ifa/protocol';
 import { openDatabase, type Db } from '../src/db/open.js';
-import { extractText } from '../src/files/extract.js';
+import { checkZip, extractBounded, extractText } from '../src/files/extract.js';
 import { canonicalFolder, filingCandidates, underRoots } from '../src/files/filing.js';
 import { droppedFile, ingestDropped, receiveDrop, type IngestDeps } from '../src/files/ingest.js';
 import { decide, policyFromSettings } from '../src/legba/policy.js';
@@ -98,7 +98,7 @@ describe('dropped files: ingest', () => {
   it('pdf_text_extracted', async () => {
     const e = env();
     const p = e.put('devis-awa.pdf', minimalPdf('Devis Awa mars 1200 euros'));
-    expect(await extractText(p, 'pdf', 1000)).toEqual({ text: 'Devis Awa mars 1200 euros', pages: 1 });
+    expect(await extractText(readFileSync(p), 'pdf', 'devis-awa.pdf')).toEqual({ text: 'Devis Awa mars 1200 euros', pages: 1 });
     const { files } = await ingestDropped([p], e.deps);
     expect(episodeOf(e.db, files[0]!.id)!.content).toContain('Devis Awa mars 1200 euros');
   });
@@ -157,6 +157,91 @@ describe('dropped files: ingest', () => {
       { count: 1, via: 'orb' },
       { count: 1, via: 'band' },
     ]);
+  });
+});
+
+/** A zip with only its central directory and end record (all `checkZip` reads): `entries` names and declared sizes. */
+function zipDirectory(entries: { name: string; size: number }[]): Buffer {
+  const headers = entries.map(({ name, size }) => {
+    const h = Buffer.alloc(46);
+    h.writeUInt32LE(0x02014b50, 0);
+    h.writeUInt32LE(size, 24);
+    h.writeUInt16LE(Buffer.byteLength(name), 28);
+    return Buffer.concat([h, Buffer.from(name)]);
+  });
+  const dir = Buffer.concat(headers);
+  const end = Buffer.alloc(22);
+  end.writeUInt32LE(0x06054b50, 0);
+  end.writeUInt16LE(entries.length, 8);
+  end.writeUInt16LE(entries.length, 10);
+  end.writeUInt32LE(dir.length, 12);
+  end.writeUInt32LE(0, 16);
+  return Buffer.concat([dir, end]);
+}
+
+const worker = (name: string) => new URL(`./fixtures/workers/${name}.ts`, import.meta.url);
+
+describe('dropped files: bounded extraction', () => {
+  it('extraction_timeout_never_blocks_the_brain', async () => {
+    let ticks = 0;
+    const timer = setInterval(() => ticks++, 20);
+    const started = Date.now();
+    try {
+      await expect(extractBounded(Buffer.from('x'), 'pdf', 'a.pdf', { workerUrl: worker('hang'), timeoutMs: 400 })).rejects.toMatchObject({ code: 'timeout' });
+    } finally {
+      clearInterval(timer);
+    }
+    expect(Date.now() - started).toBeLessThan(5_000);
+    // The brain's own thread kept running while the extractor spun.
+    expect(ticks).toBeGreaterThan(5);
+  });
+
+  it('extraction_memory_limit_fails_cleanly', async () => {
+    await expect(extractBounded(Buffer.from('x'), 'docx', 'a.docx', { workerUrl: worker('oom'), maxOldGenerationSizeMb: 32 })).rejects.toMatchObject({ code: 'failed' });
+  });
+
+  it('pdf_and_text_go_through_the_worker', async () => {
+    expect(await extractBounded(minimalPdf('Devis Awa'), 'pdf', 'a.pdf')).toEqual({ text: 'Devis Awa', pages: 1 });
+    expect(await extractBounded(Buffer.from('a'.repeat(200_000)), 'text', 'a.txt')).toEqual({ text: 'a'.repeat(100_000) });
+  });
+
+  it('docx_bomb_refused_before_inflating', async () => {
+    expect(checkZip(zipDirectory([{ name: 'word/document.xml', size: 10_000 }]))).toBe(true);
+    // Declared too large in total, too many entries, or no directory at all.
+    expect(checkZip(zipDirectory([{ name: 'word/document.xml', size: 0xfffffff0 }]))).toBe(false);
+    expect(checkZip(zipDirectory(Array.from({ length: 3000 }, (_, i) => ({ name: `f${i}`, size: 1 }))))).toBe(false);
+    expect(checkZip(Buffer.from('not a zip'))).toBe(false);
+    expect(await extractText(zipDirectory([{ name: 'word/document.xml', size: 0xfffffff0 }]), 'docx', 'a.docx')).toEqual({ none: true });
+  });
+
+  it('failed_extraction_marks_the_file_unreadable', async () => {
+    const e = env();
+    const sent: [string, unknown][] = [];
+    const server = { notify: (m: string, p: unknown) => void sent.push([m, p]) } as never;
+    await receiveDrop([e.put('casse.pdf', 'not a pdf at all')], 'orb', { ...e.deps, server });
+    expect(sent[0]).toEqual(['orb.chip', { text: 'Illisible' }]);
+    expect(sent[1]).toEqual(['voice.reply', { text: 'Je n’arrive pas à lire ce fichier.' }]);
+  });
+
+  it('symlinked_drop_is_not_followed', async () => {
+    const e = env();
+    const target = e.put('vrai.txt', 'contenu');
+    const link = join(e.home, 'Downloads', 'lien.txt');
+    symlinkSync(target, link);
+    expect(await ingestDropped([link], e.deps)).toEqual({ files: [], unreadable: 1 });
+    expect(readFileSync(link, 'utf8')).toBe('contenu');
+  });
+
+  it('dropped_again_after_memory_on_is_stored', async () => {
+    const e = env({ 'memory.enabled': false });
+    const p = e.put('devis.txt', 'Devis de mars');
+    const first = await ingestDropped([p], e.deps);
+    expect(first.files[0]!.read).toBe(false);
+    expect(droppedFile(e.db, first.files[0]!.id)!.episodeId).toBeNull();
+    setSetting(e.db, 'memory.enabled', true);
+    const again = await ingestDropped([p], e.deps);
+    expect(again.files[0]).toMatchObject({ id: first.files[0]!.id, read: true });
+    expect(episodeOf(e.db, first.files[0]!.id)!.content).toContain('Devis de mars');
   });
 });
 
@@ -434,6 +519,16 @@ describe('« range ça » in an agent turn', () => {
 
 describe('files.dropped through the RPC', () => {
   const { brain, ready } = brainHarness(tmp);
+
+  it('drop_before_the_database_opens_says_unavailable', async () => {
+    const b = brain();
+    const p = join(tmp(), 'devis.txt');
+    writeFileSync(p, 'Devis');
+    b.input.write(JSON.stringify({ jsonrpc: '2.0', method: 'files.dropped', params: { paths: [p], via: 'orb' } }) + '\n');
+    await until(() => b.written.some((m) => m.method === 'orb.chip'), 'orb chip');
+    expect(b.written.find((m) => m.method === 'orb.chip')!.params).toEqual({ text: 'Indisponible' });
+    expect(b.ctx.db).toBeNull();
+  });
 
   it('dropped_files_reach_memory_and_the_orb_chip', async () => {
     const b = brain();

@@ -1,6 +1,4 @@
-import { createHash, randomUUID } from 'node:crypto';
-import { createReadStream } from 'node:fs';
-import { stat } from 'node:fs/promises';
+import { randomUUID } from 'node:crypto';
 import { basename } from 'node:path';
 import { appendAudit } from '../audit/log.js';
 import type { Db } from '../db/open.js';
@@ -11,7 +9,7 @@ import { readMemorySettings } from '../memory/settings.js';
 import { MemoryStore } from '../memory/store.js';
 import type { RpcServer } from '../rpc/server.js';
 import type { SettingsReader } from '../tools/types.js';
-import { extractText, kindOf, type Extracted, type FileKind } from './extract.js';
+import { extractBounded, kindOf, readDropped, type Extracted, type FileKind } from './extract.js';
 import { FILES_FR } from './phrases.fr.js';
 
 /** One stored drop (`dropped_files`). */
@@ -43,16 +41,12 @@ export interface IngestedFile {
   kind: FileKind;
   /** Its content entered memory (false: kept by reference and name only). */
   read: boolean;
+  /** Its parse failed, stalled or ran out of memory. */
+  failed: boolean;
 }
 
 /** The content source of every dropped file, for its online / local / refuse policy. */
 export const FILES_SOURCE = 'files';
-
-async function sha256Of(path: string): Promise<string> {
-  const hash = createHash('sha256');
-  for await (const chunk of createReadStream(path)) hash.update(chunk as Buffer);
-  return hash.digest('hex');
-}
 
 const COLUMNS = `id, path, name, sha256, mime, size, added_at AS addedAt, episode_id AS episodeId, local_only AS localOnly`;
 const toRow = (r: Record<string, unknown> | undefined): DroppedFileRow | null =>
@@ -82,12 +76,19 @@ function episodeContent(f: { id: string; name: string; kind: FileKind; size: num
   return body ? `${head}\n${redact(body)}` : head;
 }
 
-async function readable(path: string, kind: FileKind, size: number, deps: IngestDeps, localOnly: boolean): Promise<{ text: string; pages?: number } | null> {
+/** `failed`: the parse failed, stalled or ran out of memory (the file is « Illisible »); `null`: nothing to read. */
+async function readable(
+  data: Buffer | null,
+  kind: FileKind,
+  name: string,
+  deps: IngestDeps,
+  localOnly: boolean,
+): Promise<{ text: string; pages?: number } | 'failed' | null> {
   let got: Extracted;
   try {
-    got = await extractText(path, kind, size);
+    got = await extractBounded(data, kind, name);
   } catch {
-    return null;
+    return 'failed';
   }
   if ('text' in got) return got.text.trim() ? got : null;
   if ('image' in got && deps.describeImage) {
@@ -110,29 +111,28 @@ export async function ingestDropped(paths: string[], deps: IngestDeps): Promise<
   const localOnly = policy !== 'online';
   const remember = readMemorySettings(deps.settings).enabled;
   for (const path of paths) {
-    let size: number;
-    let sha256: string;
+    const name = basename(path);
+    const { kind, mime } = kindOf(path);
+    let read: Awaited<ReturnType<typeof readDropped>>;
     try {
-      const st = await stat(path);
-      if (!st.isFile()) throw new Error('not a file');
-      size = st.size;
-      sha256 = await sha256Of(path);
+      read = await readDropped(path, kind);
     } catch {
       unreadable++;
       continue;
     }
-    const name = basename(path);
-    const { kind, mime } = kindOf(path);
+    const { size, sha256 } = read;
     const same = toRow(
       deps.db.raw.prepare(`SELECT ${COLUMNS} FROM dropped_files WHERE path = ? AND sha256 = ?`).get(path, sha256) as Record<string, unknown> | undefined,
     );
-    if (same) {
+    // Already kept: refreshed, unless memory was off then and is on now (it is stored this time).
+    if (same && (same.episodeId !== null || !remember)) {
       deps.db.raw.prepare('UPDATE dropped_files SET added_at = ? WHERE id = ?').run(deps.now(), same.id);
-      files.push({ id: same.id, name, kind, read: same.episodeId !== null });
+      files.push({ id: same.id, name, kind, read: same.episodeId !== null, failed: false });
       continue;
     }
-    const id = randomUUID();
-    const content = policy === 'refuse' ? null : await readable(path, kind, size, deps, localOnly);
+    const id = same?.id ?? randomUUID();
+    const got = policy === 'refuse' ? null : await readable(read.data, kind, name, deps, localOnly);
+    const content = got === 'failed' ? null : got;
     const now = deps.now();
     let episodeId: string | null = null;
     if (remember) {
@@ -151,9 +151,12 @@ export async function ingestDropped(paths: string[], deps: IngestDeps): Promise<
       stored = true;
     }
     deps.db.raw
-      .prepare('INSERT INTO dropped_files (id, path, name, sha256, mime, size, added_at, episode_id, local_only) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?)')
+      .prepare(
+        `INSERT INTO dropped_files (id, path, name, sha256, mime, size, added_at, episode_id, local_only) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?)
+         ON CONFLICT (id) DO UPDATE SET added_at = excluded.added_at, episode_id = excluded.episode_id, local_only = excluded.local_only`,
+      )
       .run(id, path, name, sha256, mime, size, now, episodeId, +localOnly);
-    files.push({ id, name, kind, read: content !== null && episodeId !== null });
+    files.push({ id, name, kind, read: content !== null && episodeId !== null, failed: got === 'failed' });
   }
   if (stored) deps.kick();
   return { files, unreadable };
@@ -167,17 +170,19 @@ export async function receiveDrop(paths: string[], via: 'orb' | 'band', deps: In
   appendAudit(deps.db, { actor: 'user', action: 'files.dropped', payload: { count: paths.length, via } });
   const { files } = await ingestDropped(paths, deps);
   const read = files.filter((f) => f.read).length;
-  const chip =
-    files.length === 0 ? FILES_FR.chipUnreadable : read === 0 ? FILES_FR.chipReferenced : read > 1 ? FILES_FR.chipKeptMany(read) : FILES_FR.chipKept;
+  // Nothing kept, or nothing read because every parse failed: « Illisible ».
+  const unreadable = files.length === 0 || (read === 0 && files.every((f) => f.failed));
+  const chip = unreadable ? FILES_FR.chipUnreadable : read === 0 ? FILES_FR.chipReferenced : read > 1 ? FILES_FR.chipKeptMany(read) : FILES_FR.chipKept;
   deps.server.notify('orb.chip', { text: chip });
   if (deps.settings.get('agent.reply_voice') === false) return;
-  const first = files[0];
-  const phrase = !first
+  // Not « Illisible »: at least one file was kept.
+  const first = files[0]!;
+  const phrase = unreadable
     ? FILES_FR.unreadable
     : files.length > 1
       ? FILES_FR.keptMany(files.length)
       : sourcePolicy(deps.settings, FILES_SOURCE) === 'refuse'
         ? FILES_FR.keptUnread(first.name)
         : FILES_FR.kept(first.name);
-  speak(deps.server, speakTemplate(phrase).text, { listenAfter: first !== undefined });
+  speak(deps.server, speakTemplate(phrase).text, { listenAfter: !unreadable });
 }

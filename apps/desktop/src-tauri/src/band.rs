@@ -285,6 +285,9 @@ pub fn band_action(
 /// opening chime for a card that asks for an answer. `data.appId` (a bundle id, an executable
 /// path) becomes `data.icon`, the app's own icon read from the system; the id never reaches the page.
 pub fn band_show(app: &AppHandle, mut ev: Value) {
+    if let Some(live) = dictation_live(&ev) {
+        DICTATING.store(live, std::sync::atomic::Ordering::Relaxed);
+    }
     if let Some(data) = ev.get_mut("data").and_then(Value::as_object_mut) {
         if let Some(Value::String(id)) = data.remove("appId") {
             if let Some(icon) = crate::icons::app_icon(&id) {
@@ -305,6 +308,25 @@ pub fn band_show(app: &AppHandle, mut ev: Value) {
         }
     }
     let _ = app.emit_to(BAND_LABEL, BAND_EVENT, ev);
+}
+
+/// A dictation is listening or transcribing (the band shows it); read by the updater, which
+/// never restarts Ifa under the owner's voice.
+static DICTATING: std::sync::atomic::AtomicBool = std::sync::atomic::AtomicBool::new(false);
+
+pub fn dictating() -> bool {
+    DICTATING.load(std::sync::atomic::Ordering::Relaxed)
+}
+
+/// Whether a band event leaves a dictation live (`None`: not a dictation event).
+pub fn dictation_live(ev: &Value) -> Option<bool> {
+    (ev["kind"] == "dictation").then(|| {
+        ev["type"] == "start"
+            && matches!(
+                ev["data"]["phase"].as_str(),
+                Some("listening" | "transcribing")
+            )
+    })
 }
 
 /// Ifa's own two band sounds (never another app's): a card opens, a file is taken.
@@ -585,6 +607,24 @@ mod tests {
             height: 500.0,
         };
         assert_eq!(band_rect(&flat(MAC), (232.0, 34.0), Some(wide)), None);
+    }
+
+    #[test]
+    fn dictation_live_follows_its_phases() {
+        let start =
+            |p: &str| json!({ "type": "start", "kind": "dictation", "data": { "phase": p } });
+        assert_eq!(dictation_live(&start("listening")), Some(true));
+        assert_eq!(dictation_live(&start("transcribing")), Some(true));
+        assert_eq!(dictation_live(&start("copied")), Some(false));
+        assert_eq!(dictation_live(&start("error")), Some(false));
+        assert_eq!(
+            dictation_live(&json!({ "type": "end", "kind": "dictation" })),
+            Some(false)
+        );
+        assert_eq!(
+            dictation_live(&json!({ "type": "start", "kind": "update" })),
+            None
+        );
     }
 
     #[test]

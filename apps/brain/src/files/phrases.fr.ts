@@ -19,6 +19,8 @@ export const FILES_FR = {
   chipKeptMany: (n: number) => `${n} fichiers mémorisés`,
   chipReferenced: 'Gardé',
   chipUnreadable: 'Illisible',
+  /** Dropped before the brain's database is open: nothing kept. */
+  chipUnavailable: 'Indisponible',
   chipFiled: (folder: string) => `Rangé dans ${short(folder)}`,
 };
 
