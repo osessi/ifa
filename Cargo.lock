@@ -2149,10 +2149,19 @@ dependencies = [
 name = "ifa-dictation"
 version = "0.0.0"
 dependencies = [
+ "block2",
+ "crossbeam-channel",
+ "ifa-screen",
+ "libc",
+ "objc2",
+ "objc2-app-kit",
+ "objc2-application-services",
+ "objc2-core-graphics",
  "regex",
  "serde",
  "serde_json",
  "tempfile",
+ "windows",
 ]
 
 [[package]]
@@ -3012,6 +3021,7 @@ dependencies = [
  "libc",
  "objc2",
  "objc2-core-foundation",
+ "objc2-core-graphics",
  "objc2-foundation",
  "objc2-quartz-core",
 ]

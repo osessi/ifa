@@ -18,6 +18,10 @@ Copyleft or non-commercial code (for example VoiceInk, GPL-3.0) is never read in
 | `crates/ifa-dictation/src/text.rs` (fuzzy dictionary, filler words, stutters) | Handy `src-tauri/src/audio_toolkit/text.rs` | `5a9451e70aedc90648ce2befd9d7e0304746f9c1` | MIT | Copyright (c) 2025 CJ Pais |
 | `crates/ifa-dictation/src/stats.rs` | Coucou `windows/src-tauri/src/flow/text.rs` (numbers, `Day`, `streak`), `windows/src-tauri/src/flow/store.rs` (`DayStats`, `Stats`) | `47d1c2da12bf1dce8fb28b825757d497c1e1d88d` | MIT | Copyright (c) 2026 Louis Raillé |
 | `crates/ifa-dictation/tests/text.rs`, `crates/ifa-dictation/tests/stats.rs` (some cases) | Coucou `windows/src-tauri/src/flow/text.rs` tests; Handy `src-tauri/src/audio_toolkit/text.rs` tests | `47d1c2da12bf1dce8fb28b825757d497c1e1d88d`; `5a9451e70aedc90648ce2befd9d7e0304746f9c1` | MIT | Copyright (c) 2026 Louis Raillé; Copyright (c) 2025 CJ Pais |
+| `crates/ifa-dictation/src/keys.rs` (hold / double tap / chord / Esc state machine, `DictKey`) | Coucou `windows/src-tauri/src/flow/logic.rs`, `NotchBuddy/Sources/App/FlowKeyLogic.swift` | `47d1c2da12bf1dce8fb28b825757d497c1e1d88d` | MIT | Copyright (c) 2026 Louis Raillé |
+| `crates/ifa-dictation/src/macos/listen.rs` (key, Esc and other-key mapping) | Coucou `NotchBuddy/Sources/App/FlowDictation.swift` | `47d1c2da12bf1dce8fb28b825757d497c1e1d88d` | MIT | Copyright (c) 2026 Louis Raillé |
+| `crates/ifa-dictation/src/windows/listen.rs` (`WH_KEYBOARD_LL` hook thread, `is_modifier`, injected events ignored) | Coucou `windows/src-tauri/src/flow/os_windows.rs` | `47d1c2da12bf1dce8fb28b825757d497c1e1d88d` | MIT | Copyright (c) 2026 Louis Raillé |
+| `crates/ifa-dictation/tests/keys.rs` (some cases) | Coucou `windows/src-tauri/src/flow/logic.rs` tests | `47d1c2da12bf1dce8fb28b825757d497c1e1d88d` | MIT | Copyright (c) 2026 Louis Raillé |
 
 ## Licences
 
