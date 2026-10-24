@@ -592,6 +592,10 @@ export const brainNotifications = {
   'daily.event': {
     params: dailyEventSchema,
   },
+  /** What Ifa did with a dropped file, for the orb's chip (« Mémorisé », « Rangé dans Factures »); plain text. */
+  'orb.chip': {
+    params: z.object({ text: z.string().min(1).max(80) }).strict(),
+  },
   /** Memory items changed (step 8 refreshes the graph). */
   'memory.changed': {
     params: memoryChangedSchema,

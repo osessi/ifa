@@ -6,7 +6,7 @@ import type { SettingsReader } from '../tools/types.js';
  */
 export const BUILTIN_MODULES: readonly { id: string; tools: readonly string[] }[] = [
   { id: 'system', tools: ['time_now', 'apps_open', 'system_volume', 'screen_time'] },
-  { id: 'files', tools: ['files_move', 'files_open', 'files_reveal', 'files_search', 'files_trash'] },
+  { id: 'files', tools: ['file_file_away', 'file_get', 'files_move', 'files_open', 'files_reveal', 'files_search', 'files_trash'] },
   { id: 'machine', tools: ['computer_use', 'screen_look', 'screen_read'] },
   { id: 'memory', tools: ['memory_forget', 'memory_open_graph', 'memory_remember', 'memory_search'] },
   { id: 'music', tools: ['media_control', 'music_play'] },

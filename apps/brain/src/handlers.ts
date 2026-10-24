@@ -23,6 +23,7 @@ import { adoptTimeZone } from './daily/time.js';
 import { entryRule } from './daily/recap/compose.js';
 import { DailyService, toAutomation, toReminder, toTask, type DailyServiceOptions } from './daily/service.js';
 import { RUN_NOW_TURN_FR } from './agent/prompts.fr.js';
+import { receiveDrop } from './files/ingest.js';
 import { recordSessions } from './memory/activity.js';
 import type { MemoryService } from './memory/service.js';
 import { IntentBus } from './triggers/bus.js';
@@ -138,6 +139,21 @@ export function registerHandlers(server: RpcServer, version: string, deps: Handl
     } catch (e) {
       log.error(`activity.sessions not stored (${e instanceof Error ? e.name : 'error'})`);
     }
+  });
+
+  // Dropped files: the drop is the owner's act; their content is untrusted (tainted `file` episodes).
+  server.onNotification('files.dropped', ({ paths, via }) => {
+    const opened = ctx.db;
+    const service = ctx.agent;
+    if (!opened || !service) return;
+    void receiveDrop(paths, via, {
+      db: opened,
+      settings: settingsFromDb(opened),
+      now: Date.now,
+      kick: () => service.memory.kick('episode'),
+      describeImage: (image, localOnly) => service.describeImage(image, localOnly),
+      server,
+    }).catch((e) => log.warn('dropped files not stored:', e instanceof Error ? e.name : 'error'));
   });
 
   server.register('system.ping', async () => ({ pong: true as const, version }));

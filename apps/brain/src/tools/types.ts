@@ -1,5 +1,6 @@
 import type { z } from 'zod';
 import type { Recap, Risk, Trigger } from '@ifa/protocol';
+import type { TriageModel } from '../daily/models.js';
 import type { MuteRule } from '../daily/recap/triage.js';
 import type { ReminderAction, ReminderRow } from '../daily/reminders.js';
 import type { AutomationSchedule, AutomationRunStatus, EventCondition } from '@ifa/protocol';
@@ -134,6 +135,16 @@ export interface ToolDeps {
   automations?: AutomationApi;
   /** Memory (the memory service); absent → no memory tools. */
   memory?: ToolMemory;
+  /** Models and the orb's chip for dropped files; absent: no summary (`no_model`), no chip. */
+  files?: DroppedFilesApi;
+}
+
+/** What the dropped-file tools reach besides memory. */
+export interface DroppedFilesApi {
+  /** A model for a tool-less summary (local-only content: an offline one, else none), as the recap triage picks. */
+  pick(o: { localOnly: boolean }): Promise<TriageModel | null>;
+  /** Shows a short plain text under the orb (`orb.chip`). */
+  chip(text: string): void;
 }
 
 /** What the memory tools reach: the database, the vector index and the background worker. */

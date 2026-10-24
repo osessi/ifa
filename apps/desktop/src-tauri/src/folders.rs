@@ -171,6 +171,23 @@ impl Folders {
         *self.denied.write().unwrap_or_else(|e| e.into_inner()) = list;
     }
 
+    /// Legba's denied paths cover `path` (each denied folder canonicalised when it exists, case
+    /// ignored). `system.move` asks at move time, on the canonical source and destination.
+    pub fn denies(&self, path: &Path) -> bool {
+        let Some(home) = self.home.as_deref() else {
+            return false;
+        };
+        self.denied
+            .read()
+            .unwrap_or_else(|e| e.into_inner())
+            .iter()
+            .map(|d| expand(d, home))
+            .any(|d| {
+                let real = d.canonicalize().unwrap_or_else(|_| d.clone());
+                at_or_under(path, &real) || at_or_under(path, &d)
+            })
+    }
+
     pub fn grants(&self) -> Vec<Grant> {
         self.grants
             .lock()
@@ -619,6 +636,34 @@ mod tests {
         assert_eq!(r["folders"][0]["ok"], true);
         assert_eq!(r["folders"][1]["reason"], "needs_pick");
         assert_eq!(e.fake.watched(), Some(vec![projets]));
+    }
+
+    #[tokio::test]
+    async fn folders_granted_lists_only_readable_picks() {
+        use crate::brain::InboundHandler;
+        let e = env();
+        let projets = e.home.join("Projets");
+        assert!(e.folders.pick(&projets, |_| true).ok);
+        assert!(!e.folders.pick(&e.home.join("Downloads"), |_| false).ok);
+        let api = CoreApi::new(Arc::new(ifa_vault::MemoryVault::new())).with_folders(Folders::new(
+            Some(e.file.clone()),
+            e.fake.clone(),
+            Some(e.home.clone()),
+        ));
+        let r = api.request("folders.granted", json!({})).await.unwrap();
+        assert_eq!(r, json!({ "folders": [projets] }));
+    }
+
+    #[test]
+    fn denied_paths_cover_their_contents_whatever_the_case() {
+        let e = env();
+        e.folders.set_denied_paths(&json!(["~/Projets"]));
+        assert!(e.folders.denies(&e.home.join("Projets")));
+        assert!(e.folders.denies(&e.home.join("projets").join("x.pdf")));
+        assert!(!e.folders.denies(&e.home.join("Downloads").join("Factures")));
+        // The default list stays in force.
+        e.folders.set_denied_paths(&Value::Null);
+        assert!(e.folders.denies(&e.home.join(".ssh").join("id")));
     }
 
     #[test]

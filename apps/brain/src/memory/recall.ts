@@ -92,6 +92,8 @@ const EPISODE_SOURCES: Record<string, string[]> = {
   conversations: ['conversation', 'remember'],
   // Kinds that can carry WhatsApp content (screen captures, recaps); conversations carry their own message flags.
   whatsapp: ['capture', 'recap'],
+  // Dropped files (step 12).
+  files: ['file'],
 };
 
 /**

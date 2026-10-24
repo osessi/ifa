@@ -85,6 +85,13 @@
       "when": 1792620650884,
       "tag": "0011_triggers_modules",
       "breakpoints": true
+    },
+    {
+      "idx": 12,
+      "version": "6",
+      "when": 1792844001342,
+      "tag": "0012_dropped_files",
+      "breakpoints": true
     }
   ]
 }

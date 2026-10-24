@@ -194,6 +194,8 @@ pub enum UiEvent {
     GrantRequest,
     /// Synthetic input started or stopped (`screen_input`): for the bubble only.
     ScreenInput,
+    /// `orb.chip`: what Ifa did with a dropped file, for the orb only (plain text).
+    OrbChip,
 }
 
 impl UiEvent {
@@ -209,6 +211,7 @@ impl UiEvent {
             UiEvent::Daily => "daily-event",
             UiEvent::MemoryPressure => "memory-pressure",
             UiEvent::MemoryChanged => "memory-changed",
+            UiEvent::OrbChip => "orb-chip",
         }
     }
 
@@ -223,6 +226,7 @@ impl UiEvent {
             | UiEvent::GrantRequest
             | UiEvent::ScreenInput => Some(&[crate::agent::BUBBLE_LABEL]),
             UiEvent::MemoryChanged => Some(&crate::memory_cmd::MEMORY_WINDOWS),
+            UiEvent::OrbChip => Some(&[crate::window::ORB_LABEL]),
             _ => None,
         }
     }
@@ -230,6 +234,8 @@ impl UiEvent {
 
 /// Sent to the orb, with no payload, on each daily event: it re-reads its badge count.
 pub const DAILY_BADGE_EVENT: &str = "daily-badge";
+/// Longest chip text under the orb (the brain's protocol bound).
+const ORB_CHIP_MAX_CHARS: usize = 80;
 
 /// Reçoit chaque événement destiné à l'interface, charge utile telle quelle.
 pub type UiSink = Box<dyn Fn(UiEvent, Value) + Send + Sync>;
@@ -1690,9 +1696,16 @@ impl CoreApi {
                     }
                     Kind::Click | Kind::Biometric => {
                         let identity = (item.dev, item.ino);
+                        let folders = self.folders.clone();
                         // Emplacement final, calculé avant le déplacement comme `move_item` le
                         // fait : dans un dossier existant, l'élément garde son nom.
                         let landed = tokio::task::spawn_blocking(move || {
+                            // Resolved again at move time: a link swapped in since the card
+                            // cannot lead into one of Legba's denied folders.
+                            let now = sys.dest_ref(&to)?;
+                            if now != dest || folders.denies(&now) || folders.denies(&item.path) {
+                                return Err(PlatformError::InvalidInput("dossier interdit".into()));
+                            }
                             let landed = match (dest.is_dir(), item.path.file_name()) {
                                 (true, Some(name)) => dest.join(name),
                                 _ => dest,
@@ -1905,6 +1918,17 @@ impl InboundHandler for CoreApi {
                 let me = self.folders.clone();
                 blocking(move || Ok(me.watch(&folders))).await
             }
+            // The owner's picks macOS let Ifa read: where a dropped file may be filed.
+            "folders.granted" => {
+                let folders: Vec<String> = self
+                    .folders
+                    .grants()
+                    .into_iter()
+                    .filter(|g| g.granted)
+                    .filter_map(|g| g.path.to_str().map(String::from))
+                    .collect();
+                Ok(json!({ "folders": folders }))
+            }
             "apps.resolve" => {
                 #[derive(Deserialize)]
                 struct P {
@@ -2025,6 +2049,14 @@ impl InboundHandler for CoreApi {
             }
             // Ids only (checked by the brain's protocol).
             "memory.changed" if params.is_object() => self.forward(UiEvent::MemoryChanged, params),
+            // A folder or file name may be in it: cleaned and bounded again, never logged.
+            "orb.chip" => match params.get("text").and_then(Value::as_str) {
+                Some(text) if !text.trim().is_empty() => self.forward(
+                    UiEvent::OrbChip,
+                    json!({ "text": crate::protected::display_text(text.trim(), ORB_CHIP_MAX_CHARS) }),
+                ),
+                _ => log::warn!("invalid orb.chip ignored"),
+            },
             // No payload: the voice re-verifies every file itself before loading it.
             "voice.models_ready" => {
                 if let Some(ready) = self.models_ready.get() {
@@ -3766,6 +3798,41 @@ pub(crate) mod tests {
     }
 
     #[tokio::test]
+    async fn move_into_a_denied_folder_refused_at_move_time() {
+        let sys = Arc::new(FakeSystem::default());
+        let home = tempfile::tempdir().unwrap();
+        let home_path = home.path().canonicalize().unwrap();
+        std::fs::create_dir_all(home_path.join("Secret")).unwrap();
+        let folders = Folders::new(
+            None,
+            Arc::new(ifa_platform::UnsupportedFolderWatcher),
+            Some(home_path.clone()),
+        );
+        folders.set_denied_paths(&json!(["~/Secret"]));
+        let api = approval_api(sys.clone(), RecordingBiometric::new(true)).with_folders(folders);
+        let to = home_path.join("secret").to_str().unwrap().to_string();
+        let t = click(
+            &api,
+            "r1",
+            json!({ "tool": "system.move", "params": { "from": "/h/a.txt", "to": to } }),
+        );
+        let err = api
+            .request(
+                "system.move",
+                json!({ "from": "/h/a.txt", "to": to, "approval": t }),
+            )
+            .await
+            .unwrap_err();
+        assert_eq!(err.code, -32020);
+        assert!(!sys
+            .calls
+            .lock()
+            .unwrap()
+            .iter()
+            .any(|c| c.starts_with("move")));
+    }
+
+    #[tokio::test]
     async fn click_token_for_move_refused_for_trash() {
         let api = approval_api(
             Arc::new(FakeSystem::default()),
@@ -4123,6 +4190,35 @@ pub(crate) mod tests {
         assert_eq!(
             *seen.lock().unwrap(),
             vec![("memory-changed", Some(&["memory", "graph"][..]), changed)]
+        );
+    }
+
+    #[tokio::test]
+    async fn orb_chip_routed_to_orb_only_and_cleaned() {
+        let api = approval_api(
+            Arc::new(FakeSystem::default()),
+            RecordingBiometric::new(true),
+        );
+        let seen = Arc::new(std::sync::Mutex::new(Vec::new()));
+        let sink = seen.clone();
+        api.set_ui_sink(Box::new(move |kind, ev| {
+            sink.lock()
+                .unwrap()
+                .push((kind.event_name(), kind.windows(), ev))
+        }));
+        api.notify(
+            "orb.chip",
+            json!({ "text": " Rangé dans \u{202e}Factures " }),
+        );
+        api.notify("orb.chip", json!({ "text": "  " }));
+        api.notify("orb.chip", json!({ "text": 3 }));
+        assert_eq!(
+            *seen.lock().unwrap(),
+            vec![(
+                "orb-chip",
+                Some(&["orb"][..]),
+                json!({ "text": "Rangé dans Factures" })
+            )]
         );
     }
 

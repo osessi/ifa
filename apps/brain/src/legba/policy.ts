@@ -54,7 +54,7 @@ const fold = (p: string) => p.normalize('NFC').toLowerCase();
  * Chemin réel (liens symboliques suivis). Cible inexistante : chemin réel de son plus proche
  * ancêtre existant, suivi du reste. `null` si la résolution échoue autrement (accès, boucle…).
  */
-function realPath(abs: string): string | null {
+export function realPath(abs: string): string | null {
   const rest: string[] = [];
   let current = abs;
   for (;;) {

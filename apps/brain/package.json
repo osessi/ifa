@@ -25,7 +25,9 @@
     "ai": "7.0.146",
     "better-sqlite3": "npm:better-sqlite3-multiple-ciphers@^13.0.3",
     "drizzle-orm": "^0.45.4",
+    "mammoth": "1.13.0",
     "node-llama-cpp": "3.22.1",
+    "pdfjs-dist": "6.4.299",
     "sqlite-vec": "^0.1.9",
     "zod": "^4.0.0"
   },

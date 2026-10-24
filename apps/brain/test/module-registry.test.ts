@@ -69,9 +69,9 @@ describe('built-in modules and the rebuildable registry', () => {
   it('disabled_module_tools_absent', () => {
     const settings = { 'modules.disabled': ['weather', 'files', 'nope', 42] };
     const disabled = disabledBuiltinTools(settingsOf(settings));
-    expect([...disabled].sort()).toEqual(['files_move', 'files_open', 'files_reveal', 'files_search', 'files_trash', 'weather_get']);
+    expect([...disabled].sort()).toEqual(['file_file_away', 'file_get', 'files_move', 'files_open', 'files_reveal', 'files_search', 'files_trash', 'weather_get']);
     const reg = createRegistry(deps(settings), screen, { disabledTools: disabled });
-    expect(reg.names().some((n) => n.startsWith('files_') || n === 'weather_get')).toBe(false);
+    expect(reg.names().some((n) => n.startsWith('file') || n === 'weather_get')).toBe(false);
     expect(reg.get('weather_get')).toBeUndefined();
     expect(reg.toJsonSchemas().map((s) => s.name)).toEqual(reg.names());
     expect(reg.names()).toContain('time_now');

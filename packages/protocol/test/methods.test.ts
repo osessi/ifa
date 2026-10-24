@@ -42,6 +42,14 @@ describe('methods', () => {
     expect(p.safeParse({ text: 1 }).success).toBe(false);
   });
 
+  it('orb.chip carries a short plain text only', () => {
+    const p = brainNotifications['orb.chip'].params;
+    expect(p.safeParse({ text: 'Mémorisé' }).success).toBe(true);
+    expect(p.safeParse({ text: '' }).success).toBe(false);
+    expect(p.safeParse({ text: 'x'.repeat(81) }).success).toBe(false);
+    expect(p.safeParse({ text: 'Mémorisé', icon: 'x' }).success).toBe(false);
+  });
+
   it('files.dropped carries 1 to 20 paths and where they were dropped', () => {
     const p = notifications['files.dropped'].params;
     expect(p.safeParse({ paths: ['/Users/awa/devis.pdf'], via: 'orb' }).success).toBe(true);

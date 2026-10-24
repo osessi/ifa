@@ -502,3 +502,24 @@ export const modules = sqliteTable(
     check('modules_source_policy_check', sql`${t.sourcePolicy} IN ('online', 'local', 'refuse')`),
   ],
 );
+
+/**
+ * Files the owner dropped on the orb or the band: a reference (the file stays where it is) and its memory episode
+ * (`episodes.source = 'file'`, extracted text, tainted). `path` follows the file when Ifa files it away; forgetting
+ * the episode forgets the reference too.
+ */
+export const droppedFiles = sqliteTable(
+  'dropped_files',
+  {
+    id: text('id').primaryKey(),
+    path: text('path').notNull(),
+    name: text('name').notNull(),
+    sha256: text('sha256').notNull(),
+    mime: text('mime').notNull(),
+    size: integer('size').notNull(),
+    addedAt: integer('added_at').notNull(),
+    episodeId: text('episode_id').references(() => episodes.id, { onDelete: 'cascade' }),
+    localOnly: flag('local_only'),
+  },
+  (t) => [index('dropped_files_added_at_idx').on(t.addedAt), index('dropped_files_sha256_idx').on(t.sha256)],
+);

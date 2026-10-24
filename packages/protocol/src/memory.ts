@@ -19,7 +19,7 @@ export type EntityKind = z.infer<typeof entityKindSchema>;
 
 export const memoryItemKindSchema = z.enum(['episode', 'fact', 'entity', 'summary']);
 export type MemoryItemKind = z.infer<typeof memoryItemKindSchema>;
-export const episodeSourceSchema = z.enum(['conversation', 'remember', 'capture', 'recap']);
+export const episodeSourceSchema = z.enum(['conversation', 'remember', 'capture', 'recap', 'file']);
 export type EpisodeSource = z.infer<typeof episodeSourceSchema>;
 export const factLevelSchema = z.enum(['semantic', 'procedural']);
 export type FactLevel = z.infer<typeof factLevelSchema>;

@@ -10,6 +10,13 @@ describe('core methods', () => {
     expect(methods['agent.ask'].params.safeParse({ text: 'salut', trigger: 'voice' }).success).toBe(true);
   });
 
+  it('folders_granted_lists_at_most_eight_folders', () => {
+    const m = coreMethods['folders.granted'];
+    expect(m.params.safeParse({}).success).toBe(true);
+    expect(m.result.safeParse({ folders: ['/Users/awa/Documents'] }).success).toBe(true);
+    expect(m.result.safeParse({ folders: Array(9).fill('/a') }).success).toBe(false);
+  });
+
   it('brain_init_hardware_and_models_dir_are_optional', () => {
     const p = methods['brain.init'].params;
     expect(p.safeParse({ dbPath: 'x', dbKeyHex: 'a'.repeat(64) }).success).toBe(true);

@@ -499,6 +499,11 @@ export const coreMethods = {
     params: z.object({ rules: z.array(bannerWatchRuleSchema).max(4) }).strict(),
     result: z.object({ ok: z.literal(true), active: z.boolean() }),
   },
+  /** Folders the owner picked in the settings and macOS let Ifa read (the grants file); never a prompt. */
+  'folders.granted': {
+    params: noParams,
+    result: z.object({ folders: z.array(z.string().min(1).max(1024)).max(8) }).strict(),
+  },
   /**
    * Opens the memory window or the 3D graph (Touch ID on the core side when the lock is on),
    * optionally focused on a node or a period. Opens only: no edit, no delete.

@@ -1761,7 +1761,8 @@
       "conversation": "Conversation",
       "remember": "Note",
       "capture": "Capture d’écran",
-      "recap": "Récapitulatif"
+      "recap": "Récapitulatif",
+      "file": "Fichier déposé"
     },
     "summaryKinds": {
       "day": "Résumé du jour",

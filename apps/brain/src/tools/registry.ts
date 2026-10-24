@@ -7,7 +7,7 @@ import { getSetting } from '../settings/store.js';
 import { appsOpenTool } from './apps.js';
 import { automationCreateTool, automationDeleteTool, automationListTool, automationPauseTool } from './automations.js';
 import { calendarEventsTool } from './calendar.js';
-import { filesMoveTool, filesOpenTool, filesRevealTool, filesSearchTool, filesTrashTool } from './files.js';
+import { droppedFileTools, filesMoveTool, filesOpenTool, filesRevealTool, filesSearchTool, filesTrashTool } from './files.js';
 import { mediaControlTool, musicPlayTool } from './media.js';
 import { recapMuteTool, recapNowTool } from './recap.js';
 import { reminderChangeTool, reminderCreateTool, reminderDoneTool, reminderListTool } from './reminders.js';
@@ -55,6 +55,8 @@ export const TOOL_NAMES: readonly string[] = [
   'automation_pause',
   'calendar_events',
   'computer_use',
+  'file_file_away',
+  'file_get',
   'files_move',
   'files_open',
   'files_reveal',
@@ -131,7 +133,9 @@ export function createRegistry(deps: ToolDeps, screen?: ScreenToolDeps, opts: Re
     taskListTool(deps),
     taskDoneTool(deps),
     taskRemoveTool(deps),
-    ...(deps.memory ? [...memoryTools(deps, deps.memory), memoryGraphTool(deps, deps.memory), screenTimeTool(deps, deps.memory)] : []),
+    ...(deps.memory
+      ? [...memoryTools(deps, deps.memory), memoryGraphTool(deps, deps.memory), screenTimeTool(deps, deps.memory), ...droppedFileTools(deps, deps.memory)]
+      : []),
   ];
   for (const tool of builtins) {
     if (!TOOL_NAMES.includes(tool.name)) throw new Error(`tool missing from TOOL_NAMES: ${tool.name}`);

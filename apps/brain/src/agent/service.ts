@@ -25,9 +25,10 @@ import { classify as classifyLocal, type Route } from '../models/local/classifie
 import type { LocalModelStore } from '../models/local/download.js';
 import { LocalLlama, type LocalLlamaOptions } from '../models/local/llama.js';
 import { readLocalPrefs, selectTier, suggestedTierFor, type LocalPrefs, type TierSelection } from '../models/local/tiers.js';
-import { readPreset, readRolesConfig, resolveRole } from '../models/roles.js';
+import { readPreset, readRolesConfig, resolveRole, visionCapable } from '../models/roles.js';
 import { ModelError, type ModelClient, type Role } from '../models/types.js';
-import { capReached } from '../models/usage.js';
+import { capReached, recordUsage } from '../models/usage.js';
+import { IMAGE_DESCRIPTION_SYSTEM_FR } from '../files/phrases.fr.js';
 import type { RpcServer } from '../rpc/server.js';
 import { moduleToolSpecs, type ModuleConnections } from '../modules/adapter.js';
 import { disabledBuiltinTools } from '../modules/builtin.js';
@@ -238,6 +239,7 @@ export class AgentService {
       ...(opts.home ? { home: opts.home } : {}),
       ...(opts.daily ? { daily: opts.daily } : {}),
       ...(opts.automations ? { automations: opts.automations } : {}),
+      files: { pick: (o) => this.triageModel(o), chip: (text) => opts.server.notify('orb.chip', { text }) },
     };
     this.registry = this.buildRegistry();
   }
@@ -280,6 +282,42 @@ export class AgentService {
       localModelPresent: (id) => this.opts.store()?.find(id) !== undefined,
       now: this.now,
     });
+  }
+
+  /**
+   * Describes a dropped picture with the owner's `vision` role; `null` without one, when it is online and the picture
+   * local-only, past the daily cap, or on any error (the file is then kept by reference only).
+   */
+  async describeImage(image: { mime: 'image/png' | 'image/jpeg'; data: string }, localOnly: boolean): Promise<string | null> {
+    const choice = readRolesConfig(this.settings).vision;
+    const info = choice ? modelInfo(choice, readCustomModels(this.settings)) : null;
+    if (!info || !visionCapable(info)) return null;
+    const online = modelOnline(info, this.settings);
+    if ((localOnly && online) || (online && capReached(this.db, this.now()))) return null;
+    try {
+      const client = await this.clients.get(info);
+      const res = await client.complete({
+        system: IMAGE_DESCRIPTION_SYSTEM_FR,
+        messages: [{ role: 'user', content: [{ type: 'text', text: 'Image déposée :' }, { type: 'image', ...image }] }],
+        tools: [],
+        signal: AbortSignal.timeout(60_000),
+        maxOutputTokens: 300,
+      });
+      recordUsage(this.db, {
+        ts: this.now().getTime(),
+        turnId: 'file-drop',
+        role: 'vision',
+        provider: info.provider,
+        model: info.model,
+        ...(info.baseUrl ? { baseUrl: info.baseUrl } : {}),
+        inputTokens: res.usage.inputTokens,
+        outputTokens: res.usage.outputTokens,
+      });
+      return res.text;
+    } catch (e) {
+      log.warn('image description failed:', e instanceof Error ? e.name : 'error');
+      return null;
+    }
   }
 
   /** Rebuilds the tools (a module or `modules.disabled` changed); a running turn keeps its snapshot. */
