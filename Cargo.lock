@@ -2146,6 +2146,14 @@ dependencies = [
 ]
 
 [[package]]
+name = "ifa-dictation"
+version = "0.0.0"
+
+[[package]]
+name = "ifa-meeting"
+version = "0.0.0"
+
+[[package]]
 name = "ifa-platform"
 version = "0.0.0"
 dependencies = [

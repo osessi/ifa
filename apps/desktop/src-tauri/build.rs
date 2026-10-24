@@ -139,6 +139,11 @@ const COMMANDS: &[&str] = &[
 ];
 
 fn main() {
+    // cpal imports Core Audio's process-tap symbols, which exist only from macOS 14.2: weak-linking
+    // CoreAudio keeps Ifa launching on macOS 13.4–14.1 (minimumSystemVersion). Callers gate on the OS version.
+    if std::env::var("CARGO_CFG_TARGET_OS").as_deref() == Ok("macos") {
+        println!("cargo:rustc-link-arg=-Wl,-weak_framework,CoreAudio");
+    }
     tauri_build::try_build(
         tauri_build::Attributes::new()
             .app_manifest(tauri_build::AppManifest::new().commands(COMMANDS)),

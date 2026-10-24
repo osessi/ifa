@@ -1,0 +1,8 @@
+[package]
+name = "ifa-meeting"
+version = "0.0.0"
+edition = "2021"
+publish = false
+description = "Meeting notes for Ifa: two-channel recorder, echo filter, transcript by speaker, retention."
+
+[dependencies]

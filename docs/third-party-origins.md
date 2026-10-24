@@ -1,0 +1,48 @@
+# Third-party code origins
+
+Ifa reuses permissively licensed source code from two projects. Every Ifa file that contains ported or
+adapted code is listed below with its upstream file, the upstream commit it was read from, the licence and
+the copyright line. Only source code is reused: the names, logos, characters, icons, sounds and images of
+these projects are not licensed and are never copied.
+
+Spike code is throwaway: when a task moves it into a crate (S2's paste code goes to `crates/ifa-dictation` in Task A3, which also ports Handy `paste_tx/mod.rs`, `paste_tx/windows.rs` and `secure_input.rs`), that task adds the new paths.
+
+Copyleft or non-commercial code (for example VoiceInk, GPL-3.0) is never read into this tree.
+
+| Ifa file | Upstream | Commit | Licence | Copyright |
+|---|---|---|---|---|
+| `spikes/s2-paste/src/mac.rs` (promise provider, transient markers) | Handy `src-tauri/src/paste_tx/macos.rs` | `5a9451e70aedc90648ce2befd9d7e0304746f9c1` | MIT | Copyright (c) 2025 CJ Pais |
+| `spikes/s2-paste/src/mac.rs` (full clipboard snapshot and restore, `takes_text`) | Coucou `NotchBuddy/Sources/App/FlowDictation.swift` (`FlowPaste`) | `47d1c2da12bf1dce8fb28b825757d497c1e1d88d` | MIT | Copyright (c) 2026 Louis Raillé |
+| `spikes/s2-paste/src/win.rs` | Coucou `windows/src-tauri/src/flow/paste.rs`, `windows/src-tauri/src/flow/os_windows.rs` (`send_paste`) | `47d1c2da12bf1dce8fb28b825757d497c1e1d88d` | MIT | Copyright (c) 2026 Louis Raillé |
+
+## Licences
+
+Coucou (https://github.com/louis-cfm/coucou) and Handy (https://github.com/cjpais/Handy) are both
+distributed under the MIT License, with these copyright lines:
+
+- Coucou: `Copyright (c) 2026 Louis Raillé`
+- Handy: `Copyright (c) 2025 CJ Pais`
+
+The licence text, identical for both apart from the copyright line:
+
+```text
+MIT License
+
+Permission is hereby granted, free of charge, to any person obtaining a copy
+of this software and associated documentation files (the "Software"), to deal
+in the Software without restriction, including without limitation the rights
+to use, copy, modify, merge, publish, distribute, sublicense, and/or sell
+copies of the Software, and to permit persons to whom the Software is
+furnished to do so, subject to the following conditions:
+
+The above copyright notice and this permission notice shall be included in all
+copies or substantial portions of the Software.
+
+THE SOFTWARE IS PROVIDED "AS IS", WITHOUT WARRANTY OF ANY KIND, EXPRESS OR
+IMPLIED, INCLUDING BUT NOT LIMITED TO THE WARRANTIES OF MERCHANTABILITY,
+FITNESS FOR A PARTICULAR PURPOSE AND NONINFRINGEMENT. IN NO EVENT SHALL THE
+AUTHORS OR COPYRIGHT HOLDERS BE LIABLE FOR ANY CLAIM, DAMAGES OR OTHER
+LIABILITY, WHETHER IN AN ACTION OF CONTRACT, TORT OR OTHERWISE, ARISING FROM,
+OUT OF OR IN CONNECTION WITH THE SOFTWARE OR THE USE OR OTHER DEALINGS IN THE
+SOFTWARE.
+```

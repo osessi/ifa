@@ -21,3 +21,7 @@ opt-level = 3
 # The tap detector runs on every captured frame, and its tests synthesise minutes of audio.
 [profile.dev.package.ifa-taps]
 opt-level = 3
+
+# Meeting processing (echo filter, chunking) runs over whole recordings, even in dev builds.
+[profile.dev.package.ifa-meeting]
+opt-level = 3
