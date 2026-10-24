@@ -429,6 +429,20 @@ impl CoreApi {
     }
 
     /// Screen sessions of this core (by default: no machine control).
+    /// Zone capture: backends and privacy rules for a capture now (`zone.rs`); `brain_apps`:
+    /// the brain's sensitive apps, required.
+    pub fn zone_setup(
+        &self,
+        brain_apps: Value,
+    ) -> Result<(ifa_screen::ScreenBackends, ifa_screen::PrivacyRules), InboundError> {
+        let apps = self
+            .denied_apps
+            .read()
+            .unwrap_or_else(|e| e.into_inner())
+            .clone();
+        self.screen.zone_setup(&apps, brain_apps)
+    }
+
     pub fn with_screen(mut self, mut screen: ScreenApi) -> Self {
         screen.vault = Some(self.vault.clone());
         let ui = self.ui.clone();

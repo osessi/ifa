@@ -96,6 +96,11 @@ impl RawFrame {
     pub(crate) fn bgra(&self) -> &[u8] {
         &self.bgra
     }
+
+    /// Takes the pixels (to paint them): reserved to the crate.
+    pub(crate) fn into_bgra(self) -> Vec<u8> {
+        self.bgra
+    }
 }
 
 impl fmt::Debug for RawFrame {
@@ -222,7 +227,7 @@ pub(crate) fn pixel_boxes(frame: &RawFrame, mask: &[Rect]) -> Result<Vec<PixelBo
 }
 
 /// Vrai si l'union des zones couvre toute l'image `w × h`.
-fn covers_everything(boxes: &[PixelBox], w: u32, h: u32) -> bool {
+pub(crate) fn covers_everything(boxes: &[PixelBox], w: u32, h: u32) -> bool {
     if boxes.is_empty() {
         return false;
     }

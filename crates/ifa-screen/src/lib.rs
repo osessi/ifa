@@ -7,6 +7,7 @@ mod ax;
 mod banners;
 mod calls;
 mod capture;
+mod clipboard;
 mod diff;
 mod geometry;
 mod image;
@@ -16,6 +17,7 @@ mod open;
 mod permissions;
 mod privacy;
 mod recipient;
+mod region;
 mod risk;
 mod send_to;
 mod session;
@@ -50,6 +52,7 @@ pub use capture::{
     capture_for_model, front_window, CaptureRequest, CaptureTarget, MaskedCapture, ModelCapture,
     ScreenCapture,
 };
+pub use clipboard::{ImageClipboard, SavedClipboard, UnsupportedClipboard};
 #[cfg(any(test, feature = "fakes"))]
 pub use diff::thumbnail;
 pub use diff::{
@@ -80,6 +83,7 @@ pub use recipient::{
     email_address, fold_identity, grant_text, name_groups, recipient_identity, recipient_key,
     IDENTITY_MAX_CHARS,
 };
+pub use region::{check_png, crop_region, model_image, ZonePng, ZoneShot, ZONE_MAX_SIDE};
 pub use risk::{
     classify_action, classify_drag, raise, ActionRisk, RiskReason, ScreenAction, Target,
     ADDRESS_BAR_LABELS, CONSEQUENTIAL_WORDS, DROP_WORDS, FINANCIAL_WORDS, HARMLESS_CMD_SHORTCUTS,
@@ -165,7 +169,11 @@ pub fn default_displays() -> Box<dyn DisplaySource> {
     {
         Box::new(macos::displays::MacDisplays)
     }
-    #[cfg(not(target_os = "macos"))]
+    #[cfg(windows)]
+    {
+        Box::new(windows::displays::WinDisplays)
+    }
+    #[cfg(not(any(target_os = "macos", windows)))]
     {
         Box::new(UnsupportedDisplays)
     }
@@ -179,7 +187,11 @@ pub fn default_windows() -> Box<dyn WindowSource> {
     {
         Box::new(macos::windows::MacWindows)
     }
-    #[cfg(not(target_os = "macos"))]
+    #[cfg(windows)]
+    {
+        Box::new(windows::window_list::WinWindows)
+    }
+    #[cfg(not(any(target_os = "macos", windows)))]
     {
         Box::new(UnsupportedWindows)
     }
@@ -210,7 +222,11 @@ pub fn default_model_capture() -> ModelCapture {
     {
         ModelCapture::new(Box::new(macos::capture_sck::MacCapture))
     }
-    #[cfg(not(target_os = "macos"))]
+    #[cfg(windows)]
+    {
+        ModelCapture::new(Box::new(windows::capture_gdi::WinCaptureGdi))
+    }
+    #[cfg(not(any(target_os = "macos", windows)))]
     {
         ModelCapture::new(Box::new(UnsupportedCapture))
     }
@@ -305,6 +321,23 @@ pub fn default_banner_watch() -> Box<dyn BannerWatch> {
     }
 }
 
+/// The system's image clipboard (no permission needed to write; the paste keys need
+/// Accessibility on macOS, refused without it, never a prompt).
+pub fn default_image_clipboard() -> Box<dyn ImageClipboard> {
+    #[cfg(target_os = "macos")]
+    {
+        Box::new(macos::clipboard::MacImageClipboard)
+    }
+    #[cfg(windows)]
+    {
+        Box::new(windows::clipboard::WinImageClipboard)
+    }
+    #[cfg(not(any(target_os = "macos", windows)))]
+    {
+        Box::new(UnsupportedClipboard)
+    }
+}
+
 /// Tout le contrôle de la machine du système courant, pour une session
 /// ([`ScreenSession::start`]) : à rappeler pour chaque session. La
 /// disposition du clavier n'est lue qu'au premier raccourci (lecture sur le
@@ -329,7 +362,25 @@ pub fn default_screen() -> ScreenBackends {
             clock: Arc::new(SystemClock::new()),
         }
     }
-    #[cfg(not(target_os = "macos"))]
+    #[cfg(windows)]
+    {
+        // Zone capture only: without a permission probe, screen sessions stay refused.
+        ScreenBackends {
+            permissions: Arc::new(UnsupportedPermissions),
+            displays: Arc::new(windows::displays::WinDisplays),
+            windows: Arc::new(windows::window_list::WinWindows),
+            capture: Arc::new(ModelCapture::new(Box::new(
+                windows::capture_gdi::WinCaptureGdi,
+            ))),
+            ax: Arc::new(UnsupportedAx),
+            poster: Arc::new(UnsupportedPoster),
+            layout: Arc::new(session::LazyLayout::new(|| Err(ScreenError::Unsupported))),
+            watch: Arc::new(UnsupportedActivityWatch),
+            opener: Arc::new(UnsupportedOpener),
+            clock: Arc::new(SystemClock::new()),
+        }
+    }
+    #[cfg(not(any(target_os = "macos", windows)))]
     {
         ScreenBackends {
             permissions: Arc::new(UnsupportedPermissions),

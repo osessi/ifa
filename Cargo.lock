@@ -2285,6 +2285,7 @@ dependencies = [
  "crossbeam-channel",
  "hex",
  "ifa-dictation",
+ "ifa-meeting",
  "ifa-platform",
  "ifa-screen",
  "ifa-taps",

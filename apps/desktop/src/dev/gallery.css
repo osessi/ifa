@@ -195,3 +195,10 @@
   border-radius: var(--radius-m);
   background: var(--surface-2);
 }
+
+/* Zone capture samples: a fake screen under the overlay. */
+.gallery-zone-screen {
+  overflow: hidden;
+  border-radius: var(--radius-m);
+  background: linear-gradient(135deg, var(--accent-soft), var(--surface-2));
+}

@@ -9,12 +9,12 @@ import './index.css';
 import { startAppearance } from './theme/theme';
 
 /** Toutes les fenêtres chargent le même bundle ; `?view=` choisit la vue (l'orbe par défaut). */
-type View = 'orb' | 'ask' | 'bubble' | 'settings' | 'enroll' | 'panel' | 'alerts' | 'band' | 'memory' | 'graph' | 'setup' | 'whatsnew' | 'gallery';
+type View = 'orb' | 'ask' | 'bubble' | 'settings' | 'enroll' | 'panel' | 'alerts' | 'band' | 'memory' | 'graph' | 'setup' | 'whatsnew' | 'zone-overlay' | 'zone-editor' | 'gallery';
 
 function currentView(): View {
   if (galleryEnabled(import.meta.env.DEV, window.location.search)) return 'gallery';
   const v = new URLSearchParams(window.location.search).get('view');
-  const known: readonly string[] = ['ask', 'bubble', 'settings', 'enroll', 'panel', 'alerts', 'band', 'memory', 'graph', 'setup', 'whatsnew'];
+  const known: readonly string[] = ['ask', 'bubble', 'settings', 'enroll', 'panel', 'alerts', 'band', 'memory', 'graph', 'setup', 'whatsnew', 'zone-overlay', 'zone-editor'];
   return v !== null && known.includes(v) ? (v as View) : 'orb';
 }
 
@@ -45,6 +45,9 @@ const views: Record<View, () => Promise<ComponentType>> = {
   setup: () => import('./setup/SetupView').then((m) => m.SetupView),
   // « Quoi de neuf », opened once by the core after an update.
   whatsnew: () => import('./updates/WhatsNew').then((m) => m.WhatsNew),
+  // Zone capture: the overlay over the screen, then the editor (annotate, paste, ask Ifa).
+  'zone-overlay': () => import('./zone/ZoneOverlay').then((m) => m.ZoneOverlay),
+  'zone-editor': () => import('./zone/ZoneEditor').then((m) => m.ZoneEditor),
   // Dev builds only: every window and state on a fake core, for the owner's visual review.
   gallery: () => (import.meta.env.DEV ? import('./dev/Gallery').then((m) => m.Gallery) : Promise.reject(new Error('dev only'))),
 };

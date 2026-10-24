@@ -34,6 +34,8 @@ import { Switch } from '../ui/Switch';
 import { BrandMark } from '../ui/BrandMark';
 import { Wordmark } from '../ui/Wordmark';
 import { Enroll } from '../voice/Enroll';
+import { ZoneEditorView, type ZoneState } from '../zone/ZoneEditor';
+import { ZoneSelection } from '../zone/ZoneOverlay';
 import { LONG, answers, fakeAnswer, now } from './fixtures';
 import { OwnerReview } from './OwnerReview';
 import './gallery.css';
@@ -74,6 +76,8 @@ const PAGES: Record<string, Page> = {
   band: { label: 'Bande (haut de l’écran)', size: null },
   drop: { label: 'Orbe · fichier donné', size: null },
   owner: { label: 'Retours visuels (couronne, menu, toast…)', size: null },
+  zone: { label: 'Capture de zone · sélection', size: null },
+  'zone-editor': { label: 'Capture de zone · éditeur', size: [720, 560] },
   ...Object.fromEntries(SETUP_STEPS.map((s): [string, Page] => [`setup:${s}`, { label: `Assistant · ${s}`, size: [720, 640] }])),
   settings: { label: fr.prefs.title, size: [800, 620] },
   bubble: { label: 'Bulle · confirmation', size: [320, 240] },
@@ -149,6 +153,8 @@ export function Gallery() {
           <OrbDrop eyes={eyes} rest={rest} />
         ) : page === 'owner' ? (
           <OwnerReview eyes={eyes} rest={rest} />
+        ) : page === 'zone' ? (
+          <ZoneSelections />
         ) : (
           <Components />
         )}
@@ -190,9 +196,66 @@ function Window({ page }: { page: string }) {
       return <AlertsWithCards />;
     case 'memory':
       return <MemoryView />;
+    case 'zone-editor':
+      return <ZoneEditorSample />;
     default:
       return <Enroll />;
   }
+}
+
+/** A made-up capture drawn from the tokens (an invoice line for « Awa »), as the core would hand it. */
+function sampleZone(localOnly: boolean): ZoneState {
+  const c = document.createElement('canvas');
+  [c.width, c.height] = [960, 520];
+  const ctx = c.getContext('2d');
+  const done = (image: string): ZoneState => ({ image, width: 960, height: 520, scale: 2, app: 'Safari', localOnly, masked: true });
+  // No canvas (the test page): a blank picture.
+  if (!ctx) return done('data:image/png;base64,iVBORw0KGgo=');
+  const css = getComputedStyle(document.documentElement);
+  const token = (n: string) => css.getPropertyValue(n).trim();
+  ctx.fillStyle = token('--surface');
+  ctx.fillRect(0, 0, 960, 520);
+  ctx.fillStyle = token('--text');
+  ctx.font = '600 34px -apple-system, sans-serif';
+  ctx.fillText('Devis n° 2026-118 — Awa Mensah', 48, 90);
+  ctx.font = '400 26px -apple-system, sans-serif';
+  ctx.fillStyle = token('--text-2');
+  ['Création du site · 1 200 €', 'Hébergement (12 mois) · 180 €', 'Total TTC · 1 656 €'].forEach((l, i) => ctx.fillText(l, 48, 170 + i * 56));
+  ctx.fillStyle = token('--accent');
+  ctx.fillRect(48, 380, 220, 64);
+  ctx.fillStyle = token('--on-accent');
+  ctx.fillText('Envoyer', 106, 422);
+  // A protected window blacked out, as the core paints it.
+  ctx.fillStyle = token('--band-ink');
+  ctx.fillRect(640, 300, 320, 220);
+  return done(c.toDataURL('image/png'));
+}
+
+function ZoneEditorSample() {
+  const [zone] = useState(() => sampleZone(false));
+  return <ZoneEditorView zone={zone} onAct={async () => undefined} onAsk={async () => ({ answer: 'Le bouton « Envoyer » est actif ; le total TTC inclut une TVA de 20 %.' })} />;
+}
+
+/** The overlay's selection over a fake screen: before the drag, a zone, a zone at the edge. */
+function ZoneSelections() {
+  const samples: [string, { x: number; y: number; w: number; h: number } | null][] = [
+    ['Avant de glisser', null],
+    ['Zone choisie', { x: 90, y: 60, w: 260, h: 150 }],
+    ['Au bord de l’écran', { x: 300, y: 190, w: 180, h: 110 }],
+  ];
+  return (
+    <div className="gallery-grid">
+      {samples.map(([label, box]) => (
+        <figure key={label} className="gallery-zone">
+          <div className="gallery-zone-screen zone-overlay" role="img" aria-label={label} style={{ position: 'relative', width: 480, height: 300 }}>
+            <ZoneSelection box={box} width={480} height={300} scale={2} />
+            {!box && <p className="zone-hint">{fr.zone.overlay.hint}</p>}
+          </div>
+          <figcaption>{label}</figcaption>
+        </figure>
+      ))}
+    </div>
+  );
 }
 
 /** The alerts window with two cards, sent as the core would. */

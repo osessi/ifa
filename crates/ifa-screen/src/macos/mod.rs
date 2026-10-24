@@ -5,6 +5,7 @@ pub(crate) mod ax;
 pub(crate) mod banners;
 pub(crate) mod capture_cg;
 pub(crate) mod capture_sck;
+pub(crate) mod clipboard;
 pub(crate) mod displays;
 pub(crate) mod events;
 pub(crate) mod layout;

@@ -136,6 +136,38 @@ impl ModelCapture {
         Ok((out, checked.target, checked.scene))
     }
 
+    /// Display `display` for a zone capture: the same checks as [`capture_for_model`] (verdict,
+    /// capture with Ifa and denied apps excluded, fresh verdict right after), then the masks
+    /// painted black at full resolution. Front app refused: `PrivacyRefused`, nothing captured.
+    pub fn capture_zone(
+        &self,
+        windows: &dyn WindowSource,
+        rules: &PrivacyRules,
+        display: u32,
+    ) -> Result<crate::region::ZoneShot> {
+        let checked = capture_checked(
+            self.backend.as_ref(),
+            windows,
+            rules,
+            CaptureTarget::Display(display),
+        )?;
+        let PrivacyVerdict::Allow {
+            source, local_only, ..
+        } = checked.scene.verdict(rules, checked.frame.region())
+        else {
+            return Err(ScreenError::StaleSnapshot);
+        };
+        let masked = !checked.mask.is_empty();
+        let frame = crate::region::paint_masks(checked.frame, &checked.mask)?;
+        Ok(crate::region::ZoneShot::new(
+            frame,
+            checked.app,
+            source,
+            local_only,
+            masked,
+        ))
+    }
+
     /// Miniature masquée seule (sans JPEG), mêmes vérifications que
     /// [`capture_for_model`] : attente d'un écran stable après une action.
     pub(crate) fn thumbnail(

@@ -29,7 +29,7 @@ const ALL = leaves(FR);
 // Keys read by the core (Rust), not by `src/`: enrollment texts, the calendar prompt (Info.plist), the menu bar.
 // Window titles set in tauri.conf.json, by window label.
 const WINDOW_TITLES: Record<string, string> = { settings: 'prefs.title', memory: 'memory.window', graph: 'graph.window', whatsnew: 'whatsNew.window' };
-const CORE_KEYS = [...Object.values(WINDOW_TITLES), 'voice.enroll.phrases', 'voice.impostorPhrases', 'voice.windows.enroll', 'voice.reenrollReason', 'prefs.calendar.usageDescription', 'prefs.folders.usageDescription', ...['talk', 'today', 'graph', 'hideOrb', 'showOrb', 'settings', 'quit'].map((k) => `tray.${k}`)];
+const CORE_KEYS = [...Object.values(WINDOW_TITLES), 'voice.enroll.phrases', 'voice.impostorPhrases', 'voice.windows.enroll', 'voice.reenrollReason', 'prefs.calendar.usageDescription', 'prefs.folders.usageDescription', ...['talk', 'today', 'graph', 'hideOrb', 'showOrb', 'settings', 'quit', 'meetingStart', 'meetingStop'].map((k) => `tray.${k}`)];
 
 const unwrap = (e: ts.Expression): ts.Expression =>
   ts.isAsExpression(e) || ts.isParenthesizedExpression(e) || ts.isNonNullExpression(e) || ts.isSatisfiesExpression(e) ? unwrap(e.expression) : e;

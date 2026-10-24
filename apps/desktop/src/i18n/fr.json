@@ -1967,5 +1967,50 @@
       "disk_full": "Pas assez d’espace disque.",
       "other": "L’opération a échoué. Réessayez."
     }
+  },
+  "zone": {
+    "overlay": {
+      "label": "Choisir une zone de l’écran",
+      "hint": "Faites glisser pour choisir une zone · Échap pour annuler",
+      "size": "{w} × {h}"
+    },
+    "editor": {
+      "title": "Capture",
+      "from": "Depuis {app}",
+      "masked": "Des zones protégées ont été masquées.",
+      "localOnly": "Cette capture reste sur cet ordinateur : seul un modèle local peut la voir.",
+      "loading": "Chargement de la capture…",
+      "gone": "Cette capture n’est plus disponible. Refaites-en une avec le raccourci.",
+      "toolbar": "Outils d’annotation",
+      "tools": { "arrow": "Flèche", "box": "Cadre", "pen": "Crayon" },
+      "color": "Couleur",
+      "colors": { "red": "Rouge", "yellow": "Jaune", "blue": "Bleu", "white": "Blanc" },
+      "undo": "Annuler le dernier trait",
+      "copy": "Copier",
+      "paste": "Coller dans {app}",
+      "save": "Enregistrer…",
+      "close": "Fermer",
+      "askLabel": "Demander à Ifa",
+      "askPlaceholder": "Que voulez-vous savoir sur cette zone ?",
+      "ask": "Demander",
+      "asking": "Ifa regarde…",
+      "answer": "Réponse d’Ifa",
+      "failed": "Ifa n’a pas pu répondre. Réessayez.",
+      "actFailed": "L’action n’a pas abouti. Réessayez."
+    },
+    "chip": {
+      "permission": "Autorisez « Enregistrement de l’écran » pour capturer une zone",
+      "refused": "Capture refusée : une application protégée est au premier plan",
+      "failed": "La capture de zone a échoué",
+      "copied": "Capture copiée",
+      "pastedFallback": "Capture copiée : collez-la avec ⌘V",
+      "pastedFallbackWin": "Capture copiée : collez-la avec Ctrl+V",
+      "saved": "Capture enregistrée",
+      "unavailable": "Capture de zone indisponible pour le moment"
+    },
+    "shortcut": {
+      "label": "Capturer une zone",
+      "hint": "Choisissez une zone de l’écran, puis collez-la, copiez-la, annotez-la ou posez une question à Ifa."
+    }
   }
 }

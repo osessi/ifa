@@ -54,6 +54,15 @@
   --band-rec: #FF453A;
   --band-accept: #30D158;
   --band-decline: #FF453A;
+  /* Zone capture: the scrim around the chosen zone, its edge, and the annotation inks (the same in
+     every theme: they are drawn into the picture). */
+  --zone-scrim: rgba(8, 8, 12, 0.42);
+  --zone-edge: rgba(255, 255, 255, 0.96);
+  --zone-edge-shadow: rgba(0, 0, 0, 0.45);
+  --zone-ink-red: #FF453A;
+  --zone-ink-yellow: #FFD60A;
+  --zone-ink-blue: #0A84FF;
+  --zone-ink-white: #FFFFFF;
   /* The keyboard focus ring: an outline, so no component shadow can hide it (base.css). */
   --focus-ring-color: color-mix(in srgb, var(--accent) 50%, transparent);
   --focus-ring: 0 0 0 3px var(--focus-ring-color);

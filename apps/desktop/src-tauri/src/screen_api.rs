@@ -804,6 +804,25 @@ impl ScreenApi {
         Ok(hosts)
     }
 
+    /// Zone capture: the backends and the privacy rules of a session (denied apps and sites,
+    /// the core's sensitive defaults under the owner's choice) plus `brain_apps`, the brain's
+    /// sensitive apps (`screen.sensitive_apps`, required: without it no zone is captured).
+    /// Refused unless both lists are loaded, as a session, and on a malformed list.
+    pub(crate) fn zone_setup(
+        &self,
+        denied_apps: &DeniedApps,
+        brain_apps: Value,
+    ) -> Result<(ScreenBackends, PrivacyRules), InboundError> {
+        let mut rules = self.rules(denied_apps)?;
+        rules.sensitive =
+            core_sensitive_rules(&self.owner_sources.read().unwrap_or_else(|e| e.into_inner()));
+        let apps: Vec<SensitiveApp> =
+            serde_json::from_value(brain_apps).map_err(|_| invalid_params())?;
+        rules.sensitive.extend(sensitive_rules(apps)?);
+        let backends = (self.factory)().map_err(screen_error)?;
+        Ok((backends, rules))
+    }
+
     /// Privacy rules of a new session; refused unless both lists are loaded.
     fn rules(&self, apps: &DeniedApps) -> Result<PrivacyRules, InboundError> {
         let DeniedApps::Loaded(bundles) = apps else {
@@ -1923,6 +1942,19 @@ pub(crate) mod tests {
         pub(crate) ui: Arc<StdMutex<Vec<Value>>>,
         pub(crate) brain: Arc<StdMutex<Vec<(&'static str, Value)>>>,
         pub(crate) _dir: tempfile::TempDir,
+    }
+
+    #[test]
+    fn zone_setup_requires_the_brain_list() {
+        let h = harness();
+        // A malformed list is refused, never skipped.
+        assert!(h.api.zone_setup(json!({ "nope": 1 })).is_err());
+        assert!(h.api.zone_setup(json!([{ "source": "x" }])).is_err());
+        // The brain's local app joins the core's own rules.
+        let apps = json!([{ "source": "gmail", "bundles": ["com.google.Gmail"], "hosts": [], "names": [], "access": "refuse" }]);
+        let (_, rules) = h.api.zone_setup(apps).unwrap();
+        assert!(rules.sensitive.iter().any(|r| r.source == "gmail"));
+        assert!(rules.sensitive.iter().any(|r| r.source == "whatsapp"));
     }
 
     /// Core with a simulated screen, empty denied lists (files absent) and Touch ID that

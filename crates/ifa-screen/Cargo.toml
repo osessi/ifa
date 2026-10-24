@@ -14,8 +14,9 @@ thiserror = "2"
 serde = { version = "1", features = ["derive"] }
 # Comparaison des noms de domaine internationalisés (UTS-46).
 idna = "1"
-# Réduction et encodage JPEG de l'image envoyée au modèle.
-image = { version = "0.25", default-features = false, features = ["jpeg"] }
+log = "0.4"
+# Réduction et encodage JPEG de l'image envoyée au modèle ; PNG of a zone capture.
+image = { version = "0.25", default-features = false, features = ["jpeg", "png"] }
 # Rythme de frappe aléatoire (plans d'entrée).
 fastrand = "2"
 # Découpage du texte tapé en graphèmes.
@@ -28,20 +29,21 @@ zeroize = "1"
 icu_normalizer = "2"
 
 [target.'cfg(target_os = "macos")'.dependencies]
-log = "0.4"
 objc2-core-foundation = { version = "0.3", default-features = false, features = ["std", "CFBase", "CFArray", "CFCGTypes", "CFDictionary", "CFNumber", "CFRunLoop", "CFString", "CFURL"] }
 objc2-core-graphics = { version = "0.3", default-features = false, features = ["std", "CGWindow", "CGDirectDisplay", "CGError", "CGGeometry", "CGImage", "CGContext", "CGColorSpace", "CGBitmapContext", "CGEvent", "CGEventTypes", "CGEventSource", "CGRemoteOperation"] }
 objc2-application-services = { version = "0.3", default-features = false, features = ["std", "libc", "HIServices", "AXError", "AXUIElement", "AXValue"] }
-objc2-foundation = { version = "0.3", default-features = false, features = ["std", "NSString", "NSURL", "NSArray", "NSDate", "NSError"] }
-objc2-app-kit = { version = "0.3", default-features = false, features = ["std", "libc", "NSRunningApplication", "NSWorkspace"] }
+objc2-foundation = { version = "0.3", default-features = false, features = ["std", "NSString", "NSURL", "NSArray", "NSDate", "NSError", "NSData", "NSEnumerator"] }
+# NSPasteboard: a zone capture copied or pasted (owner's click).
+objc2-app-kit = { version = "0.3", default-features = false, features = ["std", "libc", "NSRunningApplication", "NSWorkspace", "NSPasteboard", "NSPasteboardItem"] }
 objc2 = "0.6"
 block2 = "0.6"
 libc = "0.2"
 objc2-screen-capture-kit = { version = "0.3", default-features = false, features = ["std", "libc", "block2", "objc2-core-foundation", "objc2-core-graphics", "SCShareableContent", "SCScreenshotManager", "SCStream"] }
 
-# Call toasts through UI Automation on Windows (MIT/Apache-2.0).
+# Zone capture on Windows: monitors, windows, BitBlt, clipboard, Ctrl+V; call toasts through UI
+# Automation (MIT/Apache-2.0).
 [target.'cfg(windows)'.dependencies]
-windows = { version = "0.62", features = ["Win32_Foundation", "Win32_System_Com", "Win32_UI_Accessibility"] }
+windows = { version = "0.62", features = ["Win32_Foundation", "Win32_Graphics_Dwm", "Win32_Graphics_Gdi", "Win32_System_Com", "Win32_System_DataExchange", "Win32_System_Memory", "Win32_System_Ole", "Win32_System_Threading", "Win32_System_Variant", "Win32_UI_Accessibility", "Win32_UI_Input_KeyboardAndMouse", "Win32_UI_WindowsAndMessaging"] }
 # `#[implement]` of the toast event handler names this crate directly.
 windows-core = "0.62"
 

@@ -1,0 +1,18 @@
+{
+  "$schema": "../gen/schemas/desktop-schema.json",
+  "identifier": "zone-editor",
+  "description": "Zone capture editor: reads its zone, copies, pastes, saves or asks Ifa about it, moves and closes itself. Nothing else.",
+  "windows": [
+    "zone-editor"
+  ],
+  "permissions": [
+    "allow-a11y-prefs",
+    "core:event:allow-listen",
+    "core:event:allow-unlisten",
+    "core:window:allow-close",
+    "core:window:allow-start-dragging",
+    "allow-zone-editor-state",
+    "allow-zone-act",
+    "allow-zone-ask"
+  ]
+}

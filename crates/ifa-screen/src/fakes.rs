@@ -248,6 +248,17 @@ impl ScreenCapture for FakeCapture {
     }
 }
 
+/// A [`crate::ModelCapture`] over `capture`, shared with the test.
+pub fn model_capture(capture: std::sync::Arc<FakeCapture>) -> crate::ModelCapture {
+    struct Shared(std::sync::Arc<FakeCapture>);
+    impl ScreenCapture for Shared {
+        fn capture(&self, req: &CaptureRequest) -> Result<RawFrame> {
+            self.0.capture(req)
+        }
+    }
+    crate::ModelCapture::new(Box::new(Shared(capture)))
+}
+
 /// Envoi d'événements enregistré, sans rien envoyer au système. Valide
 /// chaque événement comme l'envoi réel, suit les touches et le bouton
 /// enfoncés ; le pointeur suit les déplacements et les clics ; les pauses

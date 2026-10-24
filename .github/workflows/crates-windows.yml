@@ -11,6 +11,7 @@ on:
       - "crates/ifa-meeting/**"
       - "crates/ifa-taps/**"
       - "crates/ifa-platform/**"
+      - "crates/ifa-screen/**"
       - "crates/ifa-voice/**"
       - "scripts/models.json"
       - "scripts/fetch-models.mjs"
@@ -24,6 +25,7 @@ on:
       - "crates/ifa-meeting/**"
       - "crates/ifa-taps/**"
       - "crates/ifa-platform/**"
+      - "crates/ifa-screen/**"
       - "crates/ifa-voice/**"
       - "scripts/models.json"
       - "scripts/fetch-models.mjs"
@@ -42,7 +44,7 @@ concurrency:
 
 env:
   CARGO_TERM_COLOR: always
-  CRATES: -p ifa-dictation -p ifa-meeting -p ifa-taps -p ifa-platform
+  CRATES: -p ifa-dictation -p ifa-meeting -p ifa-taps -p ifa-platform -p ifa-screen
   RUST_VERSION: "1.99.1"
 
 jobs:

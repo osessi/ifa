@@ -23,6 +23,7 @@ pub mod grants;
 pub mod graph_cmd;
 pub mod hotkeys;
 pub mod icons;
+pub mod meeting;
 pub mod memory_cmd;
 pub mod modules_registry;
 pub mod oauth;
@@ -1271,6 +1272,10 @@ pub fn run() {
                         tauri::async_runtime::spawn(folders::sync_denied_paths(handle.clone()));
                         tauri::async_runtime::spawn(dictation::sync(handle.clone()));
                         tauri::async_runtime::spawn(calls::sync(handle.clone()));
+                        // Meetings whose transcript is not stored yet (a crash, a brain away).
+                        if let Some(m) = handle.try_state::<meeting::MeetingService>() {
+                            m.brain_ready();
+                        }
                     }
                     // At every ready state: sessions queued while the brain was away are sent.
                     let ready = matches!(status, BrainStatus::Ready);
@@ -1395,6 +1400,11 @@ pub fn run() {
             hub.start();
             // After the voice: dictation records on its microphone.
             app.manage(dictation::DictationService::start(app.handle()));
+            // Meetings open their own two streams; nothing records until the owner asks.
+            app.manage(meeting::MeetingService::start(app.handle()));
+            if matches!(app.state::<Supervisor>().status(), BrainStatus::Ready) {
+                app.state::<meeting::MeetingService>().brain_ready();
+            }
             voice_cmd::register_default_shortcut(app.handle());
 
             app.manage(window::OrbPlaced::default());
@@ -1488,6 +1498,9 @@ pub fn run() {
             daily::alerts_fit,
             band::band_fit,
             band::band_action,
+            meeting::meeting_start,
+            meeting::meeting_stop,
+            meeting::meeting_status,
             screen_permissions,
             screen_request_permission,
             screen_open_settings,

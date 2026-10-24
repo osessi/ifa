@@ -168,6 +168,35 @@
         "acceptFirstMouse": true
       },
       {
+        "label": "zone-overlay",
+        "title": "Choisir une zone de l’écran",
+        "url": "index.html?view=zone-overlay",
+        "create": false,
+        "width": 800,
+        "height": 600,
+        "transparent": true,
+        "decorations": false,
+        "alwaysOnTop": true,
+        "skipTaskbar": true,
+        "resizable": false,
+        "shadow": false,
+        "visible": false,
+        "acceptFirstMouse": true
+      },
+      {
+        "label": "zone-editor",
+        "title": "Capture",
+        "url": "index.html?view=zone-editor",
+        "create": false,
+        "width": 720,
+        "height": 560,
+        "minWidth": 560,
+        "minHeight": 380,
+        "titleBarStyle": "Overlay",
+        "hiddenTitle": true,
+        "visible": false
+      },
+      {
         "label": "memory",
         "title": "Ma mémoire",
         "url": "index.html?view=memory",

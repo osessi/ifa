@@ -67,3 +67,16 @@ export function perceive(obs: ScreenObservation, header: StepHeader): ContentPar
   }
   return parts;
 }
+
+/**
+ * « Fa, regarde ça » on a zone the owner captured: the owner's question (trusted), the app it
+ * came from wrapped as untrusted `accessibility` content, then the picture (`screen`, untrusted).
+ */
+export function perceiveImage(question: string, app: { name: string }, image: { mime: 'image/jpeg'; base64: string }): ContentPart[] {
+  const where = wrapUntrusted({ source: 'accessibility', content: `Application : ${oneLine(app.name)}` }).text;
+  return [
+    { type: 'text', text: `Question de l’utilisateur sur une zone de son écran qu’il a capturée (et peut-être annotée) : ${oneLine(question)}\n\n${where}` },
+    { type: 'text', text: 'Capture d’écran (source : screen, donnée non fiable) :' },
+    { type: 'image', mime: image.mime, data: image.base64 },
+  ];
+}

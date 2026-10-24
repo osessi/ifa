@@ -90,6 +90,14 @@ export function Triggers() {
             fallback="Alt+Shift+Space"
             command="voice_set_ptt_shortcut"
           />
+          <ShortcutRow
+            id="triggers.zone_shortcut"
+            label={fr.zone.shortcut.label}
+            hint={fr.zone.shortcut.hint}
+            settingKey="zone.shortcut"
+            fallback="Control+Alt+X"
+            command="zone_shortcut_set"
+          />
         </>
       }
     />

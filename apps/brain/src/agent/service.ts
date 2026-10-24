@@ -15,7 +15,8 @@ import { ConfirmBroker } from '../legba/confirm.js';
 import { speak as speakAloud, speakTemplate, speakable } from '../legba/speech.js';
 import { loadPolicy } from '../legba/policy.js';
 import { loadLocalOnlySources } from '../legba/untrusted.js';
-import { settingsPolicyOf } from '../tasks/policy.js';
+import { sensitiveApps, settingsPolicyOf } from '../tasks/policy.js';
+import { askImage, type AskImageParams, type AskImageResult } from '../screen/askImage.js';
 import { isOwnerTrigger, TaskReader } from '../tasks/reader.js';
 import { ScreenInterrupts } from '../screen/loop.js';
 import { log } from '../log.js';
@@ -318,6 +319,32 @@ export class AgentService {
       log.warn('image description failed:', e instanceof Error ? e.name : 'error');
       return null;
     }
+  }
+
+  /** « Demander à Ifa » about the owner's zone capture (`screen.ask_image`): one vision call, no tools. */
+  askImage(p: AskImageParams): Promise<AskImageResult> {
+    return askImage(p, {
+      settings: this.settings,
+      policyOf: settingsPolicyOf(this.settings),
+      client: (info) => this.clients.get(info),
+      capReached: () => capReached(this.db, this.now()),
+      record: (info, res) =>
+        recordUsage(this.db, {
+          ts: this.now().getTime(),
+          turnId: 'zone-capture',
+          role: 'vision',
+          provider: info.provider,
+          model: info.model,
+          ...(info.baseUrl ? { baseUrl: info.baseUrl } : {}),
+          inputTokens: res.usage.inputTokens,
+          outputTokens: res.usage.outputTokens,
+        }),
+    });
+  }
+
+  /** The owner's sensitive apps for the core's zone capture rules (`screen.sensitive_apps`). */
+  sensitiveApps() {
+    return sensitiveApps(settingsPolicyOf(this.settings));
   }
 
   /** Rebuilds the tools (a module or `modules.disabled` changed); a running turn keeps its snapshot. */

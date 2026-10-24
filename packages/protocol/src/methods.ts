@@ -1,7 +1,7 @@
 import { z } from 'zod';
 import { hardwareInfoSchema } from './hardware.js';
 import { agentEventSchema, riskSchema } from './agentEvents.js';
-import { grantAutomationIdSchema } from './coreMethods.js';
+import { grantAutomationIdSchema, sensitiveAppSchema } from './coreMethods.js';
 import { triggersConfigCoreSchema } from './triggers.js';
 import { discoveredToolSchema, discoverySchema, installApprovalSchema, moduleDraftSchema, moduleViewSchema } from './modules.js';
 import {
@@ -509,6 +509,28 @@ export const methods = {
   'modules.log': {
     params: z.object({ id: z.string().min(1).max(64) }).strict(),
     result: z.object({ lines: z.array(z.string()).max(50) }),
+  },
+  /** Zone capture: the owner's sensitive apps (not `online`), for the core's privacy rules before it captures. */
+  'screen.sensitive_apps': {
+    params: z.object({}).strict(),
+    result: z.object({ apps: z.array(sensitiveAppSchema).max(16) }),
+  },
+  /**
+   * « Demander à Ifa » about the owner's zone capture (maybe annotated): one vision call without
+   * tools, never an action. The core captured it through its privacy rules (masks painted);
+   * `app`, `source` and `localOnly` are its own tags; the image is untrusted screen content.
+   */
+  'screen.ask_image': {
+    params: z
+      .object({
+        question: z.string().trim().min(1).max(500),
+        image: z.object({ mime: z.literal('image/jpeg'), base64: z.string().min(1).max(820_000) }).strict(),
+        app: z.object({ bundleId: z.string().max(255).nullable(), name: z.string().max(200) }).strict(),
+        source: z.string().max(32).nullable(),
+        localOnly: z.boolean(),
+      })
+      .strict(),
+    result: z.union([z.object({ answer: z.string() }), z.object({ error: z.string(), message: z.string() })]),
   },
 } as const;
 

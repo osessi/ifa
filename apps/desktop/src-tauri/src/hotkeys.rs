@@ -244,6 +244,101 @@ pub async fn sync(app: AppHandle) {
     }
 }
 
+// --- Zone capture shortcut ---------------------------------------------------------------
+
+/// Setting of the zone capture shortcut (written by `zone_shortcut_set`).
+pub const ZONE_SHORTCUT_KEY: &str = "zone.shortcut";
+/// ⌃⌥X on macOS, Ctrl+Alt+X on Windows (the dictation key and its chords leave it alone).
+pub const DEFAULT_ZONE_SHORTCUT: &str = "Control+Alt+X";
+
+/// The zone capture shortcut registered right now, and the registration lock.
+#[derive(Default)]
+pub struct ZoneShortcut(Mutex<Option<Shortcut>>, Mutex<()>);
+
+fn on_zone(app: &AppHandle, _shortcut: &Shortcut, event: ShortcutEvent) {
+    if event.state == ShortcutState::Pressed {
+        tauri::async_runtime::spawn(crate::zone::start(app.clone()));
+    }
+}
+
+/// Registers `shortcut` for the zone capture in place of the previous one (`default`: only
+/// if none is registered yet). Blocking (waits on the main thread on macOS).
+fn register_zone(app: &AppHandle, shortcut: Shortcut, default: bool) -> Result<(), String> {
+    let state = app.state::<ZoneShortcut>();
+    let _registering = state.1.lock().unwrap_or_else(|e| e.into_inner());
+    let current = *state.0.lock().unwrap_or_else(|e| e.into_inner());
+    if current == Some(shortcut) || (default && current.is_some()) {
+        return Ok(());
+    }
+    // `on_shortcut` and `unregister` wait on the main thread: never hold the value lock across them.
+    let manager = app.global_shortcut();
+    manager
+        .on_shortcut(shortcut, on_zone)
+        .map_err(|e| e.to_string())?;
+    let old = state
+        .0
+        .lock()
+        .unwrap_or_else(|e| e.into_inner())
+        .replace(shortcut);
+    if let Some(old) = old {
+        let _ = manager.unregister(old);
+    }
+    Ok(())
+}
+
+async fn register_zone_off_main(app: &AppHandle, text: &str, default: bool) -> Result<(), String> {
+    let shortcut = parse_shortcut(text)?;
+    let handle = app.clone();
+    tauri::async_runtime::spawn_blocking(move || register_zone(&handle, shortcut, default))
+        .await
+        .map_err(|e| e.to_string())?
+}
+
+/// The default zone shortcut, at launch (before the brain answers).
+pub fn register_default_zone_shortcut(app: &AppHandle) {
+    let app = app.clone();
+    tauri::async_runtime::spawn(async move {
+        if let Err(e) = register_zone_off_main(&app, DEFAULT_ZONE_SHORTCUT, true).await {
+            log::warn!("zone capture shortcut not registered: {e}");
+        }
+    });
+}
+
+/// Once the brain is ready: the owner's zone shortcut, if one is saved.
+pub async fn apply_zone_shortcut(app: AppHandle) {
+    let saved = app
+        .state::<Supervisor>()
+        .call("settings.get", json!({ "key": ZONE_SHORTCUT_KEY }))
+        .await
+        .ok()
+        .and_then(|r| r.get("value").and_then(Value::as_str).map(str::to_string));
+    if let Some(text) = saved {
+        if let Err(e) = register_zone_off_main(&app, &text, false).await {
+            log::warn!("saved zone capture shortcut invalid: {e}");
+        }
+    }
+}
+
+/// « Capturer une zone » in the settings: registered with the system first, then saved.
+#[tauri::command]
+pub async fn zone_shortcut_set(
+    app: AppHandle,
+    window: tauri::Window,
+    supervisor: State<'_, Supervisor>,
+    shortcut: String,
+) -> Result<(), String> {
+    check_window(window.label(), &[SETTINGS_LABEL])?;
+    register_zone_off_main(&app, &shortcut, false).await?;
+    supervisor
+        .call(
+            "settings.set",
+            json!({ "key": ZONE_SHORTCUT_KEY, "value": shortcut.trim() }),
+        )
+        .await
+        .map(|_| ())
+        .map_err(|e| e.to_string())
+}
+
 #[tauri::command]
 pub fn hotkeys_status(
     window: tauri::Window,
@@ -434,6 +529,13 @@ mod tests {
         .map(|(id, state, at)| d.should_fire(id, state, at))
         .collect();
         assert_eq!(fired, vec![true, false, false, true, false, true, false]);
+    }
+
+    #[test]
+    fn default_zone_shortcut_is_a_valid_chord() {
+        let s = sc(DEFAULT_ZONE_SHORTCUT);
+        assert_ne!(s, sc(crate::agent::DEFAULT_TEXT_SHORTCUT));
+        assert_ne!(s, sc(crate::voice::DEFAULT_PTT_SHORTCUT));
     }
 
     #[test]

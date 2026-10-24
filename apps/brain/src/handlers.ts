@@ -400,6 +400,9 @@ export function registerHandlers(server: RpcServer, version: string, deps: Handl
       throw e;
     }
   });
+  // Zone capture (core): the owner's sensitive apps before it captures, then a question about the zone.
+  server.register('screen.sensitive_apps', async () => ({ apps: agent().sensitiveApps() }));
+  server.register('screen.ask_image', async (p) => agent().askImage(p));
   server.register('triggers.config', async () => bus().config());
   server.register('triggers.fire', async (params) => bus().fire(params));
   server.register('agent.confirm', async ({ requestId, approved, approval, via }) => ({

@@ -880,6 +880,13 @@ impl VoiceHub {
         }
     }
 
+    /// The owner's voiceprint and thresholds, to name « Vous » in meeting notes (never leaves
+    /// the core).
+    pub fn owner_profile(&self) -> Option<(ifa_voice::Voiceprint, ifa_voice::Thresholds)> {
+        let s = self.inner.state.lock().unwrap_or_else(|e| e.into_inner());
+        s.profile.as_ref().map(|p| (p.print.clone(), p.thresholds))
+    }
+
     pub fn status(&self) -> VoiceStatus {
         let ((name, reason), enrolled, enrolling, wake_model_refused) = {
             let s = self.inner.state.lock().unwrap_or_else(|e| e.into_inner());
