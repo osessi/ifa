@@ -349,7 +349,8 @@ export const methods = {
   'dictation.polish': {
     params: dictationPolishParamsSchema,
     result: z.object({ text: z.string().max(DICTATION_TEXT_MAX * 4), fallback: z.boolean() }),
-  },  /**
+  },
+  /**
    * A processed meeting (core -> brain): stored in the encrypted database, then summarised, its
    * owner's tasks added and the meeting kept in memory, as the `meetings` source's policy allows.
    * The core deletes the audio once this answers.
