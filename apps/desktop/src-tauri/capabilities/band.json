@@ -1,0 +1,15 @@
+{
+  "$schema": "../gen/schemas/desktop-schema.json",
+  "identifier": "band",
+  "description": "The band at the top centre: hears the core's band events, sizes itself (the core places it) and sends its card buttons. Nothing else.",
+  "windows": [
+    "band"
+  ],
+  "permissions": [
+    "allow-a11y-prefs",
+    "core:event:allow-listen",
+    "core:event:allow-unlisten",
+    "allow-band-fit",
+    "allow-band-action"
+  ]
+}

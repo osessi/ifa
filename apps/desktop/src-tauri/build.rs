@@ -65,6 +65,8 @@ const COMMANDS: &[&str] = &[
     "automation_act",
     "dnd_set",
     "alerts_fit",
+    "band_fit",
+    "band_action",
     "screen_permissions",
     "screen_request_permission",
     "screen_open_settings",

@@ -9,12 +9,12 @@ import './index.css';
 import { startAppearance } from './theme/theme';
 
 /** Toutes les fenêtres chargent le même bundle ; `?view=` choisit la vue (l'orbe par défaut). */
-type View = 'orb' | 'ask' | 'bubble' | 'settings' | 'enroll' | 'panel' | 'alerts' | 'memory' | 'graph' | 'setup' | 'gallery';
+type View = 'orb' | 'ask' | 'bubble' | 'settings' | 'enroll' | 'panel' | 'alerts' | 'band' | 'memory' | 'graph' | 'setup' | 'gallery';
 
 function currentView(): View {
   if (galleryEnabled(import.meta.env.DEV, window.location.search)) return 'gallery';
   const v = new URLSearchParams(window.location.search).get('view');
-  const known: readonly string[] = ['ask', 'bubble', 'settings', 'enroll', 'panel', 'alerts', 'memory', 'graph', 'setup'];
+  const known: readonly string[] = ['ask', 'bubble', 'settings', 'enroll', 'panel', 'alerts', 'band', 'memory', 'graph', 'setup'];
   return v !== null && known.includes(v) ? (v as View) : 'orb';
 }
 
@@ -32,6 +32,8 @@ const views: Record<View, () => Promise<ComponentType>> = {
   // Daily panel (orb button) and reminder alert cards.
   panel: () => import('./daily/Panel').then((m) => m.Panel),
   alerts: () => import('./daily/Alerts').then((m) => m.Alerts),
+  // The band at the top centre: live activities (dictation, meeting, call, drop, update).
+  band: () => import('./band/Band').then((m) => m.Band),
   // Memory window, opened by the core once the owner has unlocked it.
   memory: () => import('./memory/MemoryView').then((m) => m.MemoryView),
   // Aido-Hwedo, the 3D memory graph (same unlock as the memory window).

@@ -1,0 +1,91 @@
+// @vitest-environment jsdom
+import { act, cleanup, fireEvent, render, screen } from '@testing-library/react';
+import { afterEach, describe, expect, it, vi } from 'vitest';
+
+const sent: [string, unknown][] = [];
+let fit = { shown: true, notch: null as null | { width: number; height: number }, notchLeft: null as number | null };
+vi.mock('@tauri-apps/api/core', () => ({
+  invoke: vi.fn(async (cmd: string, args?: unknown) => {
+    sent.push([cmd, args]);
+    return cmd === 'band_fit' ? fit : null;
+  }),
+}));
+let deliver: (payload: unknown) => void = () => undefined;
+vi.mock('@tauri-apps/api/webviewWindow', () => ({
+  getCurrentWebviewWindow: () => ({
+    listen: vi.fn(async (_name: string, cb: (e: { payload: unknown }) => void) => {
+      deliver = (payload) => cb({ payload });
+      return () => undefined;
+    }),
+  }),
+}));
+
+const { Band, BandView, layoutNotch } = await import('./Band');
+const { INITIAL_BAND, next } = await import('./fsm');
+
+afterEach(() => {
+  cleanup();
+  sent.length = 0;
+});
+
+const fits = () => sent.filter(([c]) => c === 'band_fit').map(([, a]) => a);
+
+describe('band window', () => {
+  it('asks for its size per state and nothing once empty', async () => {
+    fit = { shown: false, notch: null, notchLeft: null };
+    render(<Band />);
+    await act(async () => undefined);
+    expect(fits()).toEqual([{ width: 0, height: 0 }]);
+    fit = { shown: true, notch: null, notchLeft: null };
+    await act(async () => deliver({ type: 'start', kind: 'dictation' }));
+    expect(fits().at(-1)).toEqual({ width: 236, height: 34 });
+    expect(screen.getByRole('status', { name: 'Dictée en cours' })).toBeTruthy();
+    await act(async () => deliver({ type: 'end', kind: 'dictation' }));
+    expect(fits().at(-1)).toEqual({ width: 0, height: 0 });
+    expect(screen.queryByRole('status')).toBeNull();
+    // Not an event of ours: ignored.
+    await act(async () => deliver({ type: 'start', kind: 'window', data: {} }));
+    expect(fits().at(-1)).toEqual({ width: 0, height: 0 });
+  });
+
+  it('lays itself out around the notch the core reports', async () => {
+    fit = { shown: false, notch: { width: 190, height: 32 }, notchLeft: null };
+    render(<Band />);
+    await act(async () => undefined);
+    fit = { shown: true, notch: { width: 190, height: 32 }, notchLeft: 100 };
+    await act(async () => deliver({ type: 'start', kind: 'meeting' }));
+    expect(fits().at(-1)).toEqual({ width: 190 + 184 + 16, height: 32 });
+    const band = document.querySelector('.band') as HTMLElement;
+    expect(band.dataset.notch).toBe('');
+    expect(band.style.getPropertyValue('--notch-left')).toBe('100px');
+    // Moved beside the orb (no wrap): flat again.
+    expect(layoutNotch({ shown: true, notch: { width: 190, height: 32 }, notchLeft: null })).toBeNull();
+  });
+
+  it('card buttons go to the core, the caller as plain text', async () => {
+    const m = next(INITIAL_BAND, { type: 'start', kind: 'call', data: { caller: '‮<img src=x>Awa', app: 'FaceTime' } }, 0);
+    const { container } = render(<BandView state="call" model={m} now={0} notch={null} />);
+    expect(container.querySelector('img')).toBeNull();
+    expect(screen.getByText('<img src=x>Awa').tagName).toBe('BDI');
+    expect(screen.getByRole('alert', { name: 'Appel entrant' })).toBeTruthy();
+    fireEvent.click(screen.getByRole('button', { name: 'Décrocher' }));
+    fireEvent.click(screen.getByRole('button', { name: 'Refuser' }));
+    expect(sent).toEqual([
+      ['band_action', { kind: 'call', action: 'answer' }],
+      ['band_action', { kind: 'call', action: 'decline' }],
+    ]);
+  });
+
+  it('words each notice from its key', () => {
+    const show = (data: object) => {
+      const m = next(INITIAL_BAND, { type: 'start', kind: 'notice', data }, 0);
+      const r = render(<BandView state="notice" model={m} now={0} notch={null} />);
+      const text = r.container.textContent;
+      r.unmount();
+      return text;
+    };
+    expect(show({ notice: 'filesReceived', count: 1 })).toBe('Ifa a reçu le fichier');
+    expect(show({ notice: 'filesReceived', count: 3 })).toBe('Ifa a reçu 3 fichiers');
+    expect(show({ notice: 'folderRefused' })).toContain('dossier');
+  });
+});

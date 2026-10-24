@@ -629,6 +629,20 @@ pub fn logical_size(window: &WebviewWindow) -> Result<(f64, f64), String> {
     logical_rect(window).map(|r| (f64::from(r.width), f64::from(r.height)))
 }
 
+/// `orb_keepout` for the orb as it is now (its crown's room while open); `None` while it is hidden.
+pub fn orb_keepout_now(app: &AppHandle) -> Option<Rect> {
+    let orb = app.get_webview_window(ORB_LABEL)?;
+    if !orb.is_visible().unwrap_or(false) {
+        return None;
+    }
+    let r = logical_rect(&orb).ok()?;
+    let r = if crown_open(app) { orb_footprint(r) } else { r };
+    Some(orb_keepout(
+        r,
+        monitor_for(r, &logical_monitors(&orb).ok()?)?,
+    ))
+}
+
 /// `graph_keepout` for the current orb and graph windows; `None` if either is missing.
 pub fn graph_keepout_now(app: &AppHandle) -> Option<Rect> {
     let orb = app.get_webview_window(ORB_LABEL)?;
@@ -933,12 +947,13 @@ pub fn orb_crown(
 
 /// The windows that make up Ifa's presence: they follow the owner to every Space, full-screen
 /// apps included, instead of staying on the desktop where they were created.
-pub const EVERYWHERE_LABELS: [&str; 5] = [
+pub const EVERYWHERE_LABELS: [&str; 6] = [
     ORB_LABEL,
     crate::agent::BUBBLE_LABEL,
     crate::agent::ASK_LABEL,
     ALERTS_LABEL,
     PANEL_LABEL,
+    crate::band::BAND_LABEL,
 ];
 
 /// Puts each of [`EVERYWHERE_LABELS`] on all Spaces and over full-screen apps.

@@ -1787,5 +1787,53 @@
   },
   "brand": {
     "name": "Ifa"
+  },
+  "band": {
+    "status": {
+      "dictation": "Dictée en cours",
+      "meeting": "Réunion en cours d’enregistrement",
+      "drop": "Déposez un fichier pour Ifa",
+      "call": "Appel entrant",
+      "proposal": "Ifa propose d’enregistrer la réunion",
+      "update": "Mise à jour d’Ifa disponible",
+      "notice": "Message d’Ifa"
+    },
+    "meeting": {
+      "stop": "Arrêter l’enregistrement"
+    },
+    "drop": {
+      "title": "Déposez ici",
+      "sub": "Ifa le garde, puis le résume ou le range."
+    },
+    "call": {
+      "eyebrow": "Appel entrant",
+      "via": "Appel · {app}",
+      "unknown": "Numéro inconnu",
+      "answer": "Décrocher",
+      "decline": "Refuser"
+    },
+    "proposal": {
+      "eyebrow": "Réunion",
+      "title": "Enregistrer cette réunion ?",
+      "sub": "{app} utilise le micro",
+      "record": "Enregistrer"
+    },
+    "update": {
+      "eyebrow": "Mise à jour",
+      "title": "Ifa {version} est prête",
+      "titleNoVersion": "Une nouvelle version d’Ifa est prête",
+      "sub": "Ifa redémarre pour l’installer.",
+      "install": "Installer"
+    },
+    "later": "Plus tard",
+    "notice": {
+      "filesReceived": "Ifa a reçu le fichier",
+      "filesReceivedMany": "Ifa a reçu {n} fichiers",
+      "folderRefused": "Un dossier ne se dépose pas : déposez les fichiers eux-mêmes",
+      "tooMany": "Pas plus de 20 fichiers à la fois",
+      "tooLarge": "Fichier trop lourd : 200 Mo au plus",
+      "notFile": "Ifa ne peut pas lire cet élément",
+      "unavailable": "Ifa n’est pas disponible pour l’instant : réessayez dans un moment"
+    }
   }
 }

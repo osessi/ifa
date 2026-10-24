@@ -139,6 +139,23 @@
         "acceptFirstMouse": true
       },
       {
+        "label": "band",
+        "title": "Ifa",
+        "url": "index.html?view=band",
+        "width": 232,
+        "height": 34,
+        "transparent": true,
+        "decorations": false,
+        "alwaysOnTop": true,
+        "skipTaskbar": true,
+        "resizable": false,
+        "shadow": false,
+        "visible": false,
+        "focus": false,
+        "focusable": false,
+        "acceptFirstMouse": true
+      },
+      {
         "label": "memory",
         "title": "Ma mémoire",
         "url": "index.html?view=memory",

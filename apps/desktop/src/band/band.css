@@ -1,0 +1,255 @@
+/* The band: a black shape poured from the top edge of the screen, the notch's own ink, wrapping
+   it where there is one. Every value is a token; sizes match `layout.ts` (SHOULDER = 8 px). */
+
+.band {
+  position: fixed;
+  inset: 0;
+  display: flex;
+  padding: 0 8px;
+  color: var(--band-text);
+  font: var(--text-footnote);
+  user-select: none;
+  -webkit-user-select: none;
+  cursor: default;
+}
+
+.band-shape {
+  position: relative;
+  display: flex;
+  flex-direction: column;
+  flex: 1;
+  min-width: 0;
+  background: var(--band-ink);
+  border-radius: 0 0 var(--radius-xl) var(--radius-xl);
+  transform-origin: top center;
+  animation: band-in var(--dur-base) var(--ease-emphasized);
+  transition: box-shadow var(--dur-fast) var(--ease-standard), transform var(--dur-base) var(--ease-emphasized);
+}
+
+.band[data-compact] .band-shape {
+  border-radius: 0 0 17px 17px;
+}
+
+/* Concave fillets where the shape meets the screen's edge: it hangs, it does not float. */
+.band-shape::before,
+.band-shape::after {
+  content: '';
+  position: absolute;
+  top: 0;
+  width: 8px;
+  height: 8px;
+}
+
+.band-shape::before {
+  left: -8px;
+  background: radial-gradient(circle at 0 100%, transparent 7.5px, var(--band-ink) 8px);
+}
+
+.band-shape::after {
+  right: -8px;
+  background: radial-gradient(circle at 100% 100%, transparent 7.5px, var(--band-ink) 8px);
+}
+
+@keyframes band-in {
+  from {
+    opacity: 0;
+    transform: translateY(-40%) scaleY(0.6);
+  }
+}
+
+.band-notch-row {
+  flex: none;
+  height: var(--notch-h);
+}
+
+.band-body {
+  flex: 1;
+  min-height: 0;
+}
+
+/* One row: the seed and the bars, then the timer. */
+.band[data-compact] .band-body {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: var(--space-3);
+  padding: 0 14px;
+}
+
+/* Around the notch: a wing on each side of the camera housing. */
+.band[data-compact][data-notch] .band-body {
+  display: grid;
+  grid-template-columns: calc(var(--notch-left) - 8px) var(--notch-w) 1fr;
+  gap: 0;
+}
+
+.band-wing {
+  display: inline-flex;
+  align-items: center;
+  gap: var(--space-2);
+  min-width: 0;
+}
+
+.band-wing-end {
+  justify-content: flex-end;
+}
+
+.band-housing {
+  height: 100%;
+}
+
+/* Ifa's seven seed bars: a chain, the middle seed in brass. */
+.band-bars {
+  display: inline-flex;
+  align-items: center;
+  gap: 3px;
+  height: 16px;
+}
+
+.band-bars > span {
+  width: 3px;
+  border-radius: 2px;
+  background: var(--band-bar);
+  transition: height var(--dur-instant) var(--ease-standard);
+}
+
+.band-bars > span:nth-child(4) {
+  background: var(--brand-du);
+}
+
+/* A tiny sphere: the orb's nod in the band. */
+.band-seed {
+  flex: none;
+  width: 9px;
+  height: 9px;
+  border-radius: 50%;
+  background: radial-gradient(circle at 35% 30%, var(--band-text), var(--band-bar) 65%);
+}
+
+.band-rec {
+  flex: none;
+  width: 8px;
+  height: 8px;
+  border-radius: 50%;
+  background: var(--band-rec);
+  animation: band-rec 1.6s var(--ease-standard) infinite alternate;
+}
+
+@keyframes band-rec {
+  to {
+    opacity: 0.45;
+  }
+}
+
+.band-timer {
+  color: var(--band-text-2);
+  font-variant-numeric: tabular-nums;
+}
+
+.band-icon-btn {
+  display: inline-grid;
+  place-items: center;
+  flex: none;
+  width: 22px;
+  height: 22px;
+  padding: 0;
+  border: 0;
+  border-radius: 50%;
+  background: var(--band-fill);
+}
+
+.band-icon-btn:active {
+  background: var(--band-fill-strong);
+}
+
+.band-stop {
+  width: 8px;
+  height: 8px;
+  border-radius: 2px;
+  background: var(--band-text);
+}
+
+/* Cards: words on the left, the answer on the right. */
+.band-card,
+.band-drop {
+  display: flex;
+  align-items: center;
+  gap: var(--space-3);
+  height: 100%;
+  padding: var(--space-2) 14px var(--space-3);
+}
+
+.band-card-text {
+  display: flex;
+  flex-direction: column;
+  flex: 1;
+  min-width: 0;
+}
+
+.band-card-text > span {
+  overflow: hidden;
+  white-space: nowrap;
+  text-overflow: ellipsis;
+}
+
+/* Untrusted names stay on their one line (cut with an ellipsis). */
+.band-card-text .plain {
+  white-space: nowrap;
+  overflow-wrap: normal;
+}
+
+.band-eyebrow {
+  color: var(--band-text-2);
+  font: var(--text-caption);
+}
+
+.band-title {
+  font: var(--text-headline);
+}
+
+.band-sub {
+  color: var(--band-text-2);
+  font: var(--text-footnote);
+}
+
+.band-actions {
+  display: flex;
+  flex: none;
+  gap: var(--space-2);
+}
+
+.band .ui-btn[data-variant='secondary'] {
+  border-color: var(--band-line);
+  background-color: var(--band-fill);
+  box-shadow: none;
+  color: var(--band-text);
+}
+
+.band-notice {
+  display: block;
+  padding: 0 var(--space-4);
+  overflow: hidden;
+  line-height: 36px;
+  white-space: nowrap;
+  text-overflow: ellipsis;
+  text-align: center;
+}
+
+:root[data-increase-contrast] .band-eyebrow,
+:root[data-increase-contrast] .band-sub,
+:root[data-increase-contrast] .band-timer {
+  color: var(--band-text);
+}
+
+:root[data-reduce-motion] .band-shape {
+  animation: none;
+  transition: none;
+}
+
+:root[data-reduce-motion] .band-rec {
+  animation: none;
+}
+
+:root[data-reduce-motion] .band-bars > span {
+  transition: none;
+}

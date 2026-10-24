@@ -743,6 +743,14 @@ impl VoiceHub {
         self.inner.earcons.store(on, Ordering::Release);
     }
 
+    /// Plays one of Ifa's short sounds (the band's chimes) through the speech output, like the
+    /// earcons and under the same setting: the echo canceller hears it, a dictation never does.
+    pub fn chime(&self, pcm: Vec<f32>) {
+        if self.inner.earcons.load(Ordering::Acquire) {
+            let _ = self.inner.output.play(pcm);
+        }
+    }
+
     /// Change la voix de la synthèse (vide : voix par défaut). Effet immédiat.
     pub fn set_voice(&self, id: &str) -> Result<(), String> {
         if !id.is_empty() && !self.inner.backend.voices().iter().any(|v| v.id == id) {

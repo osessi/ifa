@@ -43,6 +43,15 @@
   /* Translucent surfaces over the native window effects (ask, bubble, settings). */
   --glass: rgba(255, 255, 255, 0.72);
   --glass-field: rgba(255, 255, 255, 0.9);
+  /* The band at the top of the screen: always the black of a notch, in every theme. */
+  --band-ink: #0A0A0D;
+  --band-text: #F5F5F7;
+  --band-text-2: #A1A1A6;
+  --band-fill: rgba(255, 255, 255, 0.12);
+  --band-fill-strong: rgba(255, 255, 255, 0.2);
+  --band-line: rgba(255, 255, 255, 0.16);
+  --band-bar: color-mix(in srgb, var(--accent) 45%, #FFFFFF);
+  --band-rec: #FF453A;
   /* The keyboard focus ring: an outline, so no component shadow can hide it (base.css). */
   --focus-ring-color: color-mix(in srgb, var(--accent) 50%, transparent);
   --focus-ring: 0 0 0 3px var(--focus-ring-color);

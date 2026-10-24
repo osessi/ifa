@@ -168,6 +168,8 @@ function readsOf(ast: ts.SourceFile) {
  */
 const DYNAMIC: Record<string, '*' | string[]> = {
   'orb.label': '*',
+  'band.status': '*',
+  'band.notice': '*',
   providers: '*',
   risk: '*',
   'bubble.notice': '*',

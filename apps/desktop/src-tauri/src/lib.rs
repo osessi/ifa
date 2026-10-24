@@ -4,6 +4,7 @@ pub mod a11y;
 pub mod activity;
 pub mod agent;
 pub mod approvals;
+pub mod band;
 pub mod banners;
 pub mod brain;
 pub mod core_api;
@@ -1390,6 +1391,7 @@ pub fn run() {
             }
             app.manage(cursor::CursorFollow::default());
             app.manage(window::AlertsHeld::default());
+            band::install(app.handle());
             window::show_orb_after(app.handle(), Duration::from_secs(3));
             Ok(())
         })
@@ -1457,6 +1459,8 @@ pub fn run() {
             daily::automation_act,
             daily::dnd_set,
             daily::alerts_fit,
+            band::band_fit,
+            band::band_action,
             screen_permissions,
             screen_request_permission,
             screen_open_settings,
@@ -1921,6 +1925,7 @@ mod tests {
                 ),
             ),
             ("ask", with(&listen, &["agent_ask", "ask_hide"])),
+            ("band", with(&listen, &["band_fit", "band_action"])),
             (
                 "panel",
                 with(

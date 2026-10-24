@@ -4,6 +4,9 @@ import { clearMocks, mockIPC, mockWindows } from '@tauri-apps/api/mocks';
 import fr from '../i18n/fr.json';
 import { ConfirmBox } from '../agent/Bubble';
 import { AskInput } from '../agent/AskInput';
+import { BandView } from '../band/Band';
+import { INITIAL_BAND, next as bandNext, type BandEvent, type BandKind } from '../band/fsm';
+import { bandSize, type NotchSize } from '../band/layout';
 import { Alerts } from '../daily/Alerts';
 import { Panel } from '../daily/Panel';
 import { MemoryView } from '../memory/MemoryView';
@@ -66,6 +69,7 @@ const MAC_SAMPLES = { blue: [0, 122, 255], graphite: [140, 140, 140], pink: [247
 const PAGES: Record<string, Page> = {
   components: { label: 'Composants', size: null },
   orb: { label: 'Orbe', size: null },
+  band: { label: 'Bande (haut de l’écran)', size: null },
   owner: { label: 'Retours visuels (couronne, menu, toast…)', size: null },
   ...Object.fromEntries(SETUP_STEPS.map((s): [string, Page] => [`setup:${s}`, { label: `Assistant · ${s}`, size: [720, 640] }])),
   settings: { label: fr.prefs.title, size: [800, 620] },
@@ -136,6 +140,8 @@ export function Gallery() {
           </div>
         ) : page === 'orb' ? (
           <OrbStates eyes={eyes} rest={rest} />
+        ) : page === 'band' ? (
+          <BandStates />
         ) : page === 'owner' ? (
           <OwnerReview eyes={eyes} rest={rest} />
         ) : (
@@ -195,6 +201,47 @@ function AlertsWithCards() {
     return () => clearTimeout(t);
   }, []);
   return <Alerts />;
+}
+
+/** One event per band state, with invented names (a long one to check the ellipsis). */
+const BAND_SAMPLES: readonly [BandKind, BandEvent][] = [
+  ['dictation', { type: 'start', kind: 'dictation' }],
+  ['meeting', { type: 'start', kind: 'meeting' }],
+  ['drop', { type: 'start', kind: 'drop' }],
+  ['call', { type: 'start', kind: 'call', data: { caller: 'Awa Mensah', app: 'FaceTime' } }],
+  ['call', { type: 'start', kind: 'call', data: { caller: LONG, app: 'WhatsApp' } }],
+  ['proposal', { type: 'start', kind: 'proposal', data: { app: 'Zoom' } }],
+  ['update', { type: 'start', kind: 'update', data: { version: '0.2.0' } }],
+  ['notice', { type: 'start', kind: 'notice', data: { notice: 'folderRefused' } }],
+];
+
+/** Every band state, on a screen without a notch and around a notch (190 × 32 pt, a 14-inch MacBook Pro). */
+function BandStates() {
+  const at = Date.now() - 83_000;
+  const notches: readonly (NotchSize | null)[] = [null, { width: 190, height: 32 }];
+  return (
+    <div>
+      {notches.map((notch) => (
+        <section key={notch ? 'notch' : 'flat'} className="gallery-section">
+          <h2>{notch ? 'Avec encoche' : 'Sans encoche'}</h2>
+          {BAND_SAMPLES.map(([kind, ev], i) => {
+            const model = bandNext(bandNext(INITIAL_BAND, ev, at), { type: 'level', level: 0.25 + 0.1 * i }, at);
+            const { width, height } = bandSize(kind, notch);
+            const placed = notch ? { ...notch, left: (width - notch.width) / 2 } : null;
+            return (
+              <figure key={i} className="gallery-band">
+                <div className="gallery-band-screen" style={{ width, height }}>
+                  {notch && <span className="gallery-notch" style={{ width: notch.width, height: notch.height }} />}
+                  <BandView state={kind} model={model} now={Date.now()} notch={placed} />
+                </div>
+                <figcaption>{kind}</figcaption>
+              </figure>
+            );
+          })}
+        </section>
+      ))}
+    </div>
+  );
 }
 
 /** Every orb state side by side, each in the orb window's size. */

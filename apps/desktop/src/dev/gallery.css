@@ -160,3 +160,31 @@
   color: var(--text-2);
   font: inherit;
 }
+
+/* The band hangs from a strip of screen; the notch is drawn above it, as the hardware would be. */
+.gallery-band {
+  margin: 0 0 var(--space-4);
+  color: var(--text-2);
+}
+
+.gallery-band-screen {
+  position: relative;
+  isolation: isolate;
+  border-top: 2px solid var(--line);
+}
+
+.gallery-band-screen .band {
+  position: absolute;
+}
+
+.gallery-notch {
+  position: absolute;
+  top: 0;
+  left: 50%;
+  z-index: 1;
+  transform: translateX(-50%);
+  border-radius: 0 0 var(--radius-m) var(--radius-m);
+  background: var(--band-ink);
+  border: 1px dashed var(--band-text-2);
+  border-top: 0;
+}

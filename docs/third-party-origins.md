@@ -34,6 +34,8 @@ Copyleft or non-commercial code (for example VoiceInk, GPL-3.0) is never read in
 | `crates/ifa-dictation/src/windows/paste.rs` (full-format snapshot, delayed render, history and cloud opt-out, guarded restore) | Handy `src-tauri/src/paste_tx/windows.rs` | `5a9451e70aedc90648ce2befd9d7e0304746f9c1` | MIT | Copyright (c) 2025 CJ Pais |
 | `crates/ifa-dictation/src/windows/paste.rs` (`SendInput` Ctrl+V) | Coucou `windows/src-tauri/src/flow/os_windows.rs` (`send_paste`) | `47d1c2da12bf1dce8fb28b825757d497c1e1d88d` | MIT | Copyright (c) 2026 Louis Raillé |
 | `crates/ifa-dictation/tests/paste.rs` (some cases) | Handy `src-tauri/src/paste_tx/mod.rs` tests | `5a9451e70aedc90648ce2befd9d7e0304746f9c1` | MIT | Copyright (c) 2025 CJ Pais |
+| `apps/desktop/src-tauri/src/band.rs` (top-centre placement of a never-focused, always-on-top window; notch measure from the auxiliary areas, 184 pt fallback) | Coucou `windows/src-tauri/src/island.rs`, `NotchBuddy/Sources/CoucouKit/IslandScreenGeometry.swift` | `47d1c2da12bf1dce8fb28b825757d497c1e1d88d` | MIT | Copyright (c) 2026 Louis Raillé |
+| `apps/desktop/src/band/fsm.ts` (states that fold on their own, states held while an answer waits) | Coucou `windows/src/island/fsm.ts`, `NotchBuddy/Sources/App/IslandStateMachine.swift` | `47d1c2da12bf1dce8fb28b825757d497c1e1d88d` | MIT | Copyright (c) 2026 Louis Raillé |
 
 ## Licences
 
