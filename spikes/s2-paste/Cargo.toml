@@ -1,0 +1,26 @@
+[package]
+name = "s2-paste-spike"
+version = "0.0.0"
+edition = "2021"
+publish = false
+
+# Standalone: never part of the Ifa workspace.
+[workspace]
+
+[target.'cfg(target_os = "macos")'.dependencies]
+objc2 = "0.6"
+objc2-foundation = { version = "0.3", default-features = false, features = ["std", "NSString", "NSArray", "NSData", "NSObject", "NSEnumerator"] }
+objc2-app-kit = { version = "0.3", default-features = false, features = ["std", "NSPasteboard", "NSPasteboardItem", "NSRunningApplication", "NSWorkspace"] }
+objc2-core-foundation = { version = "0.3", default-features = false, features = ["std", "CFBase", "CFString", "CFDictionary", "CFNumber", "CFRunLoop"] }
+objc2-core-graphics = { version = "0.3", default-features = false, features = ["std", "CGSession", "CGEvent", "CGEventTypes", "CGEventSource", "CGRemoteOperation"] }
+objc2-application-services = { version = "0.3", default-features = false, features = ["std", "libc", "HIServices", "AXError", "AXUIElement", "AXAttributeConstants"] }
+# Owner-run bin only: synthetic keys and Unicode typing through Ifa's own poster and layout.
+ifa-screen = { path = "../../crates/ifa-screen" }
+fastrand = "2"
+
+[target.'cfg(windows)'.dependencies]
+arboard = "3"
+windows = { version = "0.62", features = ["Win32_System_DataExchange", "Win32_UI_Input_KeyboardAndMouse"] }
+
+[profile.release]
+debug = false
