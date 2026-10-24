@@ -170,7 +170,7 @@ const DYNAMIC: Record<string, '*' | string[]> = {
   'orb.label': '*',
   'band.status': '*',
   'band.notice': '*',
-  'band.dictation': ['secure', 'noField', 'focusChanged', 'notTypable', 'noRead', 'failed', 'mic', 'asr'],
+  'band.dictation': ['secure', 'noField', 'focusChanged', 'notTypable', 'noRead', 'failed', 'mic', 'micPermission', 'asr'],
   'settings.about.updates.failed': '*',
   providers: '*',
   risk: '*',

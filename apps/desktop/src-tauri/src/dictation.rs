@@ -24,6 +24,8 @@ use serde::Deserialize;
 use serde_json::{json, Value};
 use zeroize::Zeroizing;
 
+pub use crate::voice::DictationRefused;
+
 /// Setting holding [`DictationConfig`] (written by the settings window).
 pub const CONFIG_KEY: &str = "dictation.config";
 /// Longest wait for the brain's clean-up before the deterministic text is pasted.
@@ -98,7 +100,7 @@ pub enum Phase {
     /// `noRead`, `failed`).
     Copied(&'static str),
     Cancelled,
-    /// `mic`, `asr`, `paste`.
+    /// `mic`, `micPermission`, `asr`.
     Error(&'static str),
 }
 
@@ -136,7 +138,7 @@ pub fn copy_reason(r: CopyReason) -> &'static str {
 /// Everything the service does outside itself (the app; fakes in tests).
 pub trait Deps: Send + Sync {
     /// Starts recording on the voice engine's microphone; `Err` when the voice is disabled.
-    fn begin(&self) -> Result<(), String>;
+    fn begin(&self) -> Result<(), DictationRefused>;
     /// Ends it; the audio arrives on the receiver.
     fn end(&self) -> Receiver<Result<Vec<f32>, VoiceError>>;
     fn cancel(&self);
@@ -165,10 +167,42 @@ pub trait Recognizer: Send {
     fn unload_if_idle(&mut self, _idle: Duration) {}
 }
 
-/// Last dictated text, RAM only.
-type Last = Arc<Mutex<Option<Zeroizing<String>>>>;
+/// The last dictation, RAM only: the recogniser's words (re-shaped for the app in front at
+/// « Coller à nouveau ») and what was pasted (« Copier »).
+pub struct LastText {
+    raw: Zeroizing<String>,
+    pasted: Zeroizing<String>,
+}
 
-/// From the recogniser's words to what is pasted, then the band's phase. Returns the text kept
+type Last = Arc<Mutex<Option<LastText>>>;
+
+/// The owner's rules with `app`'s style; in a terminal, one line (a line break would run what
+/// precedes it, never Enter).
+fn shape(raw: &str, cfg: &DictationConfig, app: Option<&str>) -> (Zeroizing<String>, Style) {
+    let style = cfg.rules.style_for(app);
+    let text = Zeroizing::new(apply(raw, &cfg.lang, &cfg.rules, style));
+    if is_terminal(app) {
+        return (
+            Zeroizing::new(text.split_whitespace().collect::<Vec<_>>().join(" ")),
+            style,
+        );
+    }
+    (text, style)
+}
+
+/// The band's phase after a paste.
+fn pasted_phase(outcome: PasteOutcome) -> Phase {
+    match outcome {
+        PasteOutcome::Pasted { .. } | PasteOutcome::Typed => Phase::Pasted,
+        PasteOutcome::CopiedOnly(r) => Phase::Copied(copy_reason(r)),
+        PasteOutcome::Failed(e) => {
+            log::warn!("dictation not pasted: {e}");
+            Phase::Copied("failed")
+        }
+    }
+}
+
+/// From the recogniser's words to what is pasted, then the band's phase. Returns what is kept
 /// for « Copier » and « Coller à nouveau ».
 pub fn finish(
     deps: &dyn Deps,
@@ -176,7 +210,7 @@ pub fn finish(
     cfg: &DictationConfig,
     pcm: &[f32],
     app: Option<&str>,
-) -> Option<Zeroizing<String>> {
+) -> Option<LastText> {
     if pcm.len() < MIN_SAMPLES {
         deps.band(band_event(Phase::Cancelled));
         return None;
@@ -189,13 +223,8 @@ pub fn finish(
             return None;
         }
     };
-    let style = cfg.rules.style_for(app);
-    let mut text = Zeroizing::new(apply(&raw, &cfg.lang, &cfg.rules, style));
-    let terminal = is_terminal(app);
-    if terminal {
-        // One line, no Enter: a line break in a terminal runs what precedes it.
-        text = Zeroizing::new(text.split_whitespace().collect::<Vec<_>>().join(" "));
-    } else if cfg.polish && style == Style::Polished {
+    let (mut text, style) = shape(&raw, cfg, app);
+    if cfg.polish && style == Style::Polished && !is_terminal(app) {
         if let Some(p) = deps.polish(&text, &cfg.lang, app, POLISH_DEADLINE) {
             if !p.trim().is_empty() {
                 text = Zeroizing::new(p);
@@ -206,20 +235,12 @@ pub fn finish(
         deps.band(band_event(Phase::Cancelled));
         return None;
     }
-    let phase = match deps.paste(text.to_string()) {
-        PasteOutcome::Pasted { .. } | PasteOutcome::Typed => Phase::Pasted,
-        PasteOutcome::CopiedOnly(r) => Phase::Copied(copy_reason(r)),
-        PasteOutcome::Failed(e) => {
-            log::warn!("dictation not pasted: {e}");
-            Phase::Copied("failed")
-        }
-    };
-    deps.band(band_event(phase));
+    deps.band(band_event(pasted_phase(deps.paste(text.to_string()))));
     deps.record_stats(
         word_count(&text) as u64,
         pcm.len() as f64 / f64::from(SAMPLE_RATE),
     );
-    Some(text)
+    Some(LastText { raw, pasted: text })
 }
 
 /// Work for the transcription thread (one dictation at a time, in order).
@@ -332,7 +353,12 @@ impl Session {
                 if let Err(e) = self.deps.begin() {
                     log::info!("dictation unavailable: {e}");
                     self.keys.reset();
-                    self.deps.band(band_event(Phase::Error("mic")));
+                    let reason = match e {
+                        // Allowed only by the owner, in Réglages › Autorisations: never asked here.
+                        DictationRefused::MicNotAllowed => "micPermission",
+                        DictationRefused::Unavailable(_) => "mic",
+                    };
+                    self.deps.band(band_event(Phase::Error(reason)));
                     return;
                 }
                 self.recording = true;
@@ -368,31 +394,32 @@ impl Session {
     /// The band's « Copier ».
     pub fn copy_last(&self) {
         let last = self.last.lock().unwrap_or_else(|e| e.into_inner());
-        if let Some(text) = last.as_ref() {
-            if let Err(e) = self.deps.copy(text) {
+        if let Some(last) = last.as_ref() {
+            if let Err(e) = self.deps.copy(&last.pasted) {
                 log::warn!("dictation not copied: {e}");
             }
         }
         self.deps.band(band_event(Phase::Cancelled));
     }
 
-    /// « Coller à nouveau ».
+    /// « Coller à nouveau »: the last words shaped again for the app in front now (its style,
+    /// one line in a terminal); the paste itself refuses secure and unknown fields. No brain.
     pub fn repaste_last(&self) {
-        let text = self
+        let raw = self
             .last
             .lock()
             .unwrap_or_else(|e| e.into_inner())
             .as_ref()
-            .map(|t| t.to_string());
-        if let Some(text) = text {
-            let outcome = self.deps.paste(text);
-            match outcome {
-                PasteOutcome::CopiedOnly(r) => {
-                    self.deps.band(band_event(Phase::Copied(copy_reason(r))))
-                }
-                PasteOutcome::Failed(_) => self.deps.band(band_event(Phase::Copied("failed"))),
-                _ => {}
-            }
+            .map(|l| l.raw.clone());
+        let Some(raw) = raw else { return };
+        let app = self.deps.front_app();
+        let (text, _) = shape(&raw, &self.cfg, app.as_deref());
+        if text.trim().is_empty() {
+            return;
+        }
+        let phase = pasted_phase(self.deps.paste(text.to_string()));
+        if phase != Phase::Pasted {
+            self.deps.band(band_event(phase));
         }
     }
 
@@ -578,9 +605,9 @@ mod app_deps {
     }
 
     impl Deps for AppDeps {
-        fn begin(&self) -> Result<(), String> {
+        fn begin(&self) -> Result<(), DictationRefused> {
             self.hub()
-                .ok_or_else(|| "voix absente".to_string())?
+                .ok_or_else(|| DictationRefused::Unavailable("voix absente".into()))?
                 .dictation_begin()
         }
         fn end(&self) -> Receiver<Result<Vec<f32>, VoiceError>> {

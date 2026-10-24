@@ -1641,3 +1641,119 @@ fn voiceprint_known_before_start_reads_the_vault_first() {
     locked.profile_error.store(true, Ordering::SeqCst);
     assert_eq!(known(locked), Ok(true));
 }
+
+// --- dictation --------------------------------------------------------------------------------
+
+/// Samples of `pcm` equal to `v` (the frames the test sent, not the fake mic's filler).
+fn count_of(pcm: &[f32], v: f32) -> usize {
+    pcm.iter().filter(|&&s| s == v).count()
+}
+
+#[test]
+fn dictation_shares_the_listening_engines_mic() {
+    let backend = Fake::new(MicAuth::Authorized, true, true, Some(profile()));
+    let tx = backend.feed();
+    let (hub, seen) = hub(Arc::clone(&backend));
+    hub.start();
+    assert!(eventually(|| hub.status().state == StateName::Idle));
+    assert_eq!(backend.opens(), 1);
+    assert!(hub.dictation_begin().is_ok());
+    std::thread::sleep(Duration::from_millis(50));
+    for _ in 0..10 {
+        tx.send([0.25; FRAME]).unwrap();
+    }
+    std::thread::sleep(Duration::from_millis(300));
+    let pcm = hub
+        .dictation_end()
+        .recv_timeout(Duration::from_secs(5))
+        .unwrap()
+        .unwrap();
+    assert!(
+        count_of(&pcm, 0.25) > 0,
+        "the engine's frames (echo-cancelled) reach the dictation"
+    );
+    assert_eq!(backend.opens(), 1, "no second microphone");
+    assert!(seen.utterances.lock().unwrap().is_empty());
+    hub.shutdown();
+}
+
+#[test]
+fn dictation_without_a_voiceprint_opens_its_own_mic_until_release() {
+    let backend = Fake::new(MicAuth::Authorized, true, true, None);
+    let (hub, seen) = hub(Arc::clone(&backend));
+    hub.start();
+    assert!(eventually(|| seen
+        .voice()
+        .contains(&disabled(Reason::NotEnrolled))));
+    assert_eq!(backend.opens(), 0);
+    let tx = backend.feed();
+    assert!(
+        hub.dictation_begin().is_ok(),
+        "the key press is the owner's act"
+    );
+    assert_eq!(backend.opens(), 1);
+    for _ in 0..10 {
+        tx.send([0.25; FRAME]).unwrap();
+    }
+    std::thread::sleep(Duration::from_millis(300));
+    let pcm = hub
+        .dictation_end()
+        .recv_timeout(Duration::from_secs(5))
+        .unwrap()
+        .unwrap();
+    assert_eq!(count_of(&pcm, 0.25), 10 * FRAME);
+    assert!(seen
+        .voice()
+        .iter()
+        .any(|e| matches!(e, VoiceEventDto::DictationLevel { level } if *level > 0.0)));
+    // Released: the dictation microphone closes.
+    assert!(eventually(|| tx.send([0.0; FRAME]).is_err()));
+    assert!(seen.utterances.lock().unwrap().is_empty());
+    assert_eq!(
+        seen.frames.load(Ordering::SeqCst),
+        0,
+        "never the taps, the wake word or the voiceprint"
+    );
+    assert_eq!(backend.requests(), 0);
+    hub.shutdown();
+}
+
+#[test]
+fn dictation_cancel_closes_its_own_mic() {
+    let backend = Fake::new(MicAuth::Authorized, true, true, None);
+    let (hub, seen) = hub(Arc::clone(&backend));
+    hub.start();
+    assert!(eventually(|| seen
+        .voice()
+        .contains(&disabled(Reason::NotEnrolled))));
+    let tx = backend.feed();
+    assert!(hub.dictation_begin().is_ok());
+    hub.dictation_cancel();
+    assert!(eventually(|| tx.send([0.0; FRAME]).is_err()));
+    assert!(hub
+        .dictation_end()
+        .recv_timeout(Duration::from_secs(1))
+        .map_or(true, |r| r.is_err()));
+    hub.shutdown();
+}
+
+#[test]
+fn dictation_without_mic_permission_never_prompts() {
+    for auth in [MicAuth::NotDetermined, MicAuth::Denied, MicAuth::Restricted] {
+        let backend = Fake::new(auth, true, true, None);
+        let (hub, seen) = hub(Arc::clone(&backend));
+        hub.start();
+        assert!(eventually(|| seen
+            .voice()
+            .iter()
+            .any(|e| matches!(e, VoiceEventDto::State { .. }))));
+        assert!(hub.dictation_begin().is_err());
+        assert_eq!(backend.opens(), 0);
+        assert_eq!(
+            backend.requests(),
+            0,
+            "never a prompt from the dictation key"
+        );
+        hub.shutdown();
+    }
+}

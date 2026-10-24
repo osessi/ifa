@@ -17,9 +17,9 @@ struct Calls {
 
 struct FakeDeps {
     calls: Mutex<Calls>,
-    begin: Result<(), String>,
+    begin: Result<(), DictationRefused>,
     audio: Vec<f32>,
-    app: Option<String>,
+    app: Mutex<Option<String>>,
     outcome: PasteOutcome,
     /// The brain's answer; `None`: late (past the deadline) or failed.
     polish: Option<String>,
@@ -31,7 +31,7 @@ impl Default for FakeDeps {
             calls: Mutex::default(),
             begin: Ok(()),
             audio: vec![0.1; SAMPLE_RATE as usize],
-            app: Some("com.apple.TextEdit".into()),
+            app: Mutex::new(Some("com.apple.TextEdit".into())),
             outcome: PasteOutcome::Pasted { read_ms: 5 },
             polish: None,
         }
@@ -45,7 +45,7 @@ impl FakeDeps {
 }
 
 impl Deps for FakeDeps {
-    fn begin(&self) -> Result<(), String> {
+    fn begin(&self) -> Result<(), DictationRefused> {
         self.calls().begun += 1;
         self.begin.clone()
     }
@@ -64,7 +64,7 @@ impl Deps for FakeDeps {
         self.calls().earcons.push(kind);
     }
     fn front_app(&self) -> Option<String> {
-        self.app.clone()
+        self.app.lock().unwrap().clone()
     }
     fn paste(&self, text: String) -> PasteOutcome {
         self.calls().pastes.push(text);
@@ -204,7 +204,7 @@ fn esc_cancels_nothing_pasted() {
 #[test]
 fn disabled_when_voice_disabled_reason_mic() {
     let deps = Arc::new(FakeDeps {
-        begin: Err("voix désactivée".into()),
+        begin: Err(DictationRefused::Unavailable("voix arrêtée".into())),
         ..FakeDeps::default()
     });
     let (mut s, asr_calls) = session(&deps, "texte");
@@ -268,7 +268,10 @@ fn polish_timeout_falls_back() {
         &pcm,
         Some("com.apple.mail"),
     );
-    assert_eq!(text.as_deref().map(String::as_str), Some("Bonjour Awa"));
+    assert_eq!(
+        text.map(|t| t.pasted.to_string()).as_deref(),
+        Some("Bonjour Awa")
+    );
     assert_eq!(deps.calls().polished, 1);
     assert_eq!(deps.calls().pastes, ["Bonjour Awa"]);
 }
@@ -404,5 +407,60 @@ fn local_day_is_a_calendar_day() {
     assert!(
         ["2025-10-23", "2025-10-24", "2025-10-25"].contains(&day.as_str()),
         "{day}"
+    );
+}
+
+#[test]
+fn repaste_into_a_terminal_is_one_line() {
+    let deps = Arc::new(FakeDeps::default());
+    let (mut s, _) = session(&deps, "ma signature");
+    let mut cfg = DictationConfig::default();
+    cfg.rules.snippets = vec![Snippet {
+        cue: "ma signature".into(),
+        body: "Bonne journée,\nAwa".into(),
+    }];
+    s.set_config(cfg);
+    hold_and_release(&mut s);
+    assert!(eventually(|| deps.calls().repaste == [true]));
+    assert_eq!(deps.calls().pastes, ["Bonne journée,\nAwa"]);
+    // Re-pasted into a terminal: one line, never a line break (Enter).
+    *deps.app.lock().unwrap() = Some("com.apple.Terminal".into());
+    s.repaste_last();
+    assert_eq!(deps.calls().pastes[1], "Bonne journée, Awa");
+    // « Copier » gives what was pasted the first time.
+    s.copy_last();
+    assert_eq!(deps.calls().copies, ["Bonne journée,\nAwa"]);
+}
+
+#[test]
+fn repaste_takes_the_style_of_the_app_in_front_now() {
+    let deps = Arc::new(FakeDeps::default());
+    let (mut s, _) = session(&deps, "euh bonjour");
+    let mut cfg = DictationConfig::default();
+    cfg.rules.app_styles = vec![AppStyle {
+        app: "com.openai.chat".into(),
+        style: Style::Verbatim,
+    }];
+    s.set_config(cfg);
+    hold_and_release(&mut s);
+    assert!(eventually(|| deps.calls().repaste == [true]));
+    *deps.app.lock().unwrap() = Some("com.openai.chat".into());
+    s.repaste_last();
+    assert_eq!(deps.calls().pastes, ["Bonjour", "euh bonjour"]);
+}
+
+#[test]
+fn mic_not_allowed_says_where_to_allow_it() {
+    let deps = Arc::new(FakeDeps {
+        begin: Err(DictationRefused::MicNotAllowed),
+        ..FakeDeps::default()
+    });
+    let (mut s, _) = session(&deps, "texte");
+    hold_and_release(&mut s);
+    let bands = deps.calls().bands.clone();
+    assert_eq!(bands.len(), 1);
+    assert_eq!(
+        bands[0]["data"],
+        json!({ "phase": "error", "reason": "micPermission" })
     );
 }

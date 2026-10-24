@@ -111,6 +111,8 @@ describe('band window', () => {
     expect(sent.at(-1)).toEqual(['band_action', { kind: 'dictation', action: 'copy' }]);
     await act(async () => deliver({ type: 'start', kind: 'dictation', data: { phase: 'error', reason: 'mic' }, ttlMs: 4000 }));
     expect(screen.getByText('Micro indisponible pour la dictée')).toBeTruthy();
+    await act(async () => deliver({ type: 'start', kind: 'dictation', data: { phase: 'error', reason: 'micPermission' }, ttlMs: 4000 }));
+    expect(screen.getByText('Autorisez le micro dans Réglages › Autorisations')).toBeTruthy();
     expect(screen.queryByRole('button', { name: 'Copier' })).toBeNull();
   });
 });

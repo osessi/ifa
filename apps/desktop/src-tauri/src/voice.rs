@@ -452,6 +452,109 @@ struct HubState {
     mic_opened_at: Option<Instant>,
     /// See [`VoiceStatus::wake_model_refused`].
     wake_refused: bool,
+    /// Dictation-only capture (the engine had no open microphone).
+    solo: Option<SoloDictation>,
+}
+
+/// Why a dictation could not start.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub enum DictationRefused {
+    /// The microphone was never allowed (or is refused): only the owner can allow it, in the
+    /// settings; the dictation key never asks.
+    MicNotAllowed,
+    Unavailable(String),
+}
+
+impl std::fmt::Display for DictationRefused {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        match self {
+            Self::MicNotAllowed => f.write_str("microphone not allowed"),
+            Self::Unavailable(e) => f.write_str(e),
+        }
+    }
+}
+
+/// Longest dictation-only recording (as the engine's): later frames are dropped.
+const SOLO_MAX_SAMPLES: usize = 600 * ifa_voice::SAMPLE_RATE as usize;
+/// After the release, frames captured before it are still read for this long.
+const SOLO_TAIL: Duration = Duration::from_millis(300);
+
+/// A microphone opened for one dictation only, read on its own thread until the release (frames
+/// captured before it are kept) or a cancel; then the stream closes.
+struct SoloDictation {
+    /// Capture time of the release.
+    end: Arc<Mutex<Option<Instant>>>,
+    cancelled: Arc<AtomicBool>,
+    done: crossbeam_channel::Receiver<Result<Vec<f32>, VoiceError>>,
+}
+
+impl SoloDictation {
+    fn start(mut source: Box<dyn AudioSource>, hub: std::sync::Weak<Inner>) -> Self {
+        let end: Arc<Mutex<Option<Instant>>> = Arc::default();
+        let cancelled = Arc::new(AtomicBool::new(false));
+        let (tx, done) = crossbeam_channel::bounded(1);
+        let (end2, cancelled2) = (Arc::clone(&end), Arc::clone(&cancelled));
+        let emit = move |level: f32| {
+            if let Some(inner) = hub.upgrade() {
+                (inner.hooks.emit_voice)(VoiceEventDto::DictationLevel { level });
+            }
+        };
+        let spawned = std::thread::Builder::new()
+            .name("ifa-dictation-mic".into())
+            .spawn(move || {
+                let mut pcm = Vec::new();
+                let (mut frames, mut energy) = (0u32, 0.0f32);
+                let result = loop {
+                    if cancelled2.load(Ordering::Acquire) {
+                        emit(0.0);
+                        return;
+                    }
+                    let release = *end2.lock().unwrap_or_else(|e| e.into_inner());
+                    if release.is_some_and(|r| Instant::now() >= r + SOLO_TAIL) {
+                        break Ok(pcm);
+                    }
+                    let (frame, at) = match source.next_frame_timed() {
+                        Ok(Some(f)) => f,
+                        Ok(None) => break Ok(pcm),
+                        Err(e) => break Err(e),
+                    };
+                    if release.is_some_and(|r| at >= r) {
+                        break Ok(pcm);
+                    }
+                    if pcm.len() + FRAME <= SOLO_MAX_SAMPLES {
+                        pcm.extend_from_slice(&frame);
+                    }
+                    energy += frame.iter().map(|s| s * s).sum::<f32>() / FRAME as f32;
+                    frames += 1;
+                    if frames == 2 {
+                        let rms = (energy / 2.0).sqrt();
+                        emit(((20.0 * rms.max(1e-9).log10() + 55.0) / 40.0).clamp(0.0, 1.0));
+                        (frames, energy) = (0, 0.0);
+                    }
+                };
+                // The microphone closes before the audio is handed over.
+                drop(source);
+                emit(0.0);
+                let _ = tx.send(result);
+            });
+        if spawned.is_err() {
+            log::warn!("dictation microphone thread not started");
+        }
+        Self {
+            end,
+            cancelled,
+            done,
+        }
+    }
+
+    fn end(self) -> crossbeam_channel::Receiver<Result<Vec<f32>, VoiceError>> {
+        *self.end.lock().unwrap_or_else(|e| e.into_inner()) = Some(Instant::now());
+        self.done
+    }
+
+    fn cancel(self) {
+        self.cancelled.store(true, Ordering::Release);
+    }
 }
 
 struct Inner {
@@ -514,6 +617,7 @@ impl VoiceHub {
                 mic_retry_token: 0,
                 mic_opened_at: None,
                 wake_refused: false,
+                solo: None,
             }),
             control: Mutex::new(None),
             voice: Arc::new(Mutex::new(String::new())),
@@ -715,23 +819,52 @@ impl VoiceHub {
         }
     }
 
-    /// Starts recording a dictation on the engine's microphone (no second stream is opened).
-    /// Refused while the voice is disabled (no voiceprint, microphone, models).
-    pub fn dictation_begin(&self) -> Result<(), String> {
-        let s = self.inner.state.lock().unwrap_or_else(|e| e.into_inner());
-        if s.state.0 == StateName::Disabled {
-            return Err("voix désactivée".into());
+    /// Starts recording a dictation. A listening engine shares its microphone (no second
+    /// stream); otherwise (no voiceprint, deaf, microphone lost) a dictation-only capture opens
+    /// now and closes on [`dictation_end`](Self::dictation_end) or
+    /// [`dictation_cancel`](Self::dictation_cancel): the key press is the owner's act. Its frames
+    /// never reach the wake word, the voiceprint or the taps. Never asks for the microphone.
+    pub fn dictation_begin(&self) -> Result<(), DictationRefused> {
+        {
+            let s = self.inner.state.lock().unwrap_or_else(|e| e.into_inner());
+            if s.session.is_some() {
+                return Err(DictationRefused::Unavailable("enrôlement en cours".into()));
+            }
+            if let (Some(engine), false) = (&s.engine, s.state.0 == StateName::Disabled) {
+                return engine
+                    .dictation_begin()
+                    .map_err(|e| DictationRefused::Unavailable(e.to_string()));
+            }
         }
-        match &s.engine {
-            Some(engine) => engine.dictation_begin().map_err(|e| e.to_string()),
-            None => Err("voix arrêtée".into()),
+        if self.inner.backend.mic().status() != MicAuth::Authorized {
+            return Err(DictationRefused::MicNotAllowed);
         }
+        let source = self
+            .inner
+            .backend
+            .open_mic()
+            .map_err(|e| DictationRefused::Unavailable(e.to_string()))?;
+        let solo = SoloDictation::start(source, Arc::downgrade(&self.inner));
+        let old = self
+            .inner
+            .state
+            .lock()
+            .unwrap_or_else(|e| e.into_inner())
+            .solo
+            .replace(solo);
+        if let Some(old) = old {
+            old.cancel();
+        }
+        Ok(())
     }
 
-    /// Ends the dictation: its audio arrives on the receiver (closed when no engine runs).
+    /// Ends the dictation: its audio arrives on the receiver (closed when nothing records).
     /// Wait on it off the main thread.
     pub fn dictation_end(&self) -> crossbeam_channel::Receiver<Result<Vec<f32>, VoiceError>> {
-        let s = self.inner.state.lock().unwrap_or_else(|e| e.into_inner());
+        let mut s = self.inner.state.lock().unwrap_or_else(|e| e.into_inner());
+        if let Some(solo) = s.solo.take() {
+            return solo.end();
+        }
         match &s.engine {
             Some(engine) => engine.dictation_end(),
             None => crossbeam_channel::bounded(1).1,
@@ -739,13 +872,10 @@ impl VoiceHub {
     }
 
     pub fn dictation_cancel(&self) {
-        if let Some(engine) = &self
-            .inner
-            .state
-            .lock()
-            .unwrap_or_else(|e| e.into_inner())
-            .engine
-        {
+        let mut s = self.inner.state.lock().unwrap_or_else(|e| e.into_inner());
+        if let Some(solo) = s.solo.take() {
+            solo.cancel();
+        } else if let Some(engine) = &s.engine {
             engine.dictation_cancel();
         }
     }
@@ -838,6 +968,9 @@ impl VoiceHub {
             let mut s = self.inner.state.lock().unwrap_or_else(|e| e.into_inner());
             if let Some(session) = &s.session {
                 session.cancel.store(true, Ordering::Release);
+            }
+            if let Some(solo) = s.solo.take() {
+                solo.cancel();
             }
             s.engine.take()
         };

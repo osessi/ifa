@@ -1844,7 +1844,6 @@
     "meeting": {
       "stop": "Arrêter l’enregistrement"
     },
-    "drop": {
     "dictation": {
       "transcribing": "Transcription…",
       "copy": "Copier",
@@ -1855,8 +1854,10 @@
       "noRead": "L’app n’a pas pris le texte",
       "failed": "Le texte n’a pas pu être collé",
       "mic": "Micro indisponible pour la dictée",
+      "micPermission": "Autorisez le micro dans Réglages › Autorisations",
       "asr": "La dictée n’a pas été comprise"
     },
+    "drop": {
       "title": "Donnez-le à Ifa",
       "hover": "Lâchez, Ifa le prend"
     },
