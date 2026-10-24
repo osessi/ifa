@@ -43,6 +43,8 @@ struct Fake {
     page: bool,
     state: SystemAudio,
     store_ok: Mutex<bool>,
+    /// Ifa's own synthetic input is running.
+    synthetic: Mutex<bool>,
 }
 
 impl Default for Fake {
@@ -54,6 +56,7 @@ impl Default for Fake {
             page: false,
             state: SystemAudio::Capturing,
             store_ok: Mutex::new(true),
+            synthetic: Mutex::new(false),
         }
     }
 }
@@ -132,6 +135,9 @@ impl Deps for Fake {
     fn now_ms(&self) -> u64 {
         1_800_000_000_000
     }
+    fn input_quiet(&self, _: Instant) -> bool {
+        !*self.synthetic.lock().unwrap()
+    }
 }
 
 fn zoom() -> FrontApp {
@@ -172,7 +178,7 @@ fn proposal_never_starts_recording() {
     assert_eq!(bands[0]["data"]["appId"], "us.zoom.xos");
     // Whatever follows (more checks, « Plus tard »), nothing records.
     s.check(t0 + Duration::from_secs(20));
-    s.band_action("proposal", "later");
+    s.band_action("proposal", "later", t0 + Duration::from_secs(12));
     s.app_front("us.zoom.xos", t0 + Duration::from_secs(30));
     s.check(t0 + Duration::from_secs(40));
     assert_eq!(fake.calls().recorded, 0);
@@ -193,7 +199,7 @@ fn start_requires_click_or_voice_command() {
     s.check(t0 + Duration::from_secs(3));
     s.tick();
     assert_eq!(fake.calls().recorded, 0);
-    s.band_action("proposal", "record");
+    s.band_action("proposal", "record", t0 + Duration::from_secs(4));
     assert_eq!(fake.calls().recorded, 1);
     assert!(s.recording());
     // The id is pending before the devices open, and while recording.
@@ -408,19 +414,70 @@ fn meeting_urls_are_https_on_meeting_hosts() {
 }
 
 #[test]
-fn commands_refuse_every_window_until_one_shows_the_button() {
-    for label in [
-        "band",
-        "orb",
-        "bubble",
-        "settings",
-        "panel",
-        "ask",
-        "zone-editor",
-    ] {
-        assert!(
-            crate::agent::check_window(label, COMMAND_WINDOWS).is_err(),
-            "{label}"
-        );
-    }
+fn calendar_proposal_shows_once_and_never_records() {
+    let fake = Arc::new(Fake::default());
+    let (mut s, _rx, _dir) = session(&fake);
+    let t0 = Instant::now();
+    s.propose_calendar(t0);
+    s.propose_calendar(t0 + Duration::from_secs(60));
+    let bands = fake.calls().bands.clone();
+    assert_eq!(bands.len(), 1);
+    assert_eq!(bands[0]["kind"], "proposal");
+    assert_eq!(fake.calls().recorded, 0);
+    // While recording, no proposal at all.
+    s.start(Via::Click, None);
+    s.propose_calendar(t0 + PROPOSAL_COOLDOWN + Duration::from_secs(1));
+    assert!(
+        fake.calls()
+            .bands
+            .iter()
+            .filter(|b| b["kind"] == "proposal")
+            .count()
+            == 1
+    );
+}
+
+#[test]
+fn record_click_needs_a_shown_card_a_delay_and_quiet_input() {
+    let fake = Arc::new(Fake::default());
+    *fake.front.lock().unwrap() = Some(zoom());
+    *fake.mic.lock().unwrap() = Some(true);
+    let (mut s, _rx, _dir) = session(&fake);
+    let t0 = Instant::now();
+    // No card shown: « record » does nothing.
+    s.band_action("proposal", "record", t0);
+    assert_eq!(fake.calls().recorded, 0);
+    s.app_front("us.zoom.xos", t0);
+    s.check(t0 + Duration::from_secs(3));
+    let shown = t0 + Duration::from_secs(3);
+    // Too soon after the card appeared (under the cursor): ignored, the card stays.
+    s.band_action("proposal", "record", shown + Duration::from_millis(200));
+    assert_eq!(fake.calls().recorded, 0);
+    // While Ifa's own synthetic input runs: ignored.
+    *fake.synthetic.lock().unwrap() = true;
+    s.band_action("proposal", "record", shown + Duration::from_secs(2));
+    assert_eq!(fake.calls().recorded, 0);
+    *fake.synthetic.lock().unwrap() = false;
+    // Past the card's own life: ignored.
+    s.band_action("proposal", "record", shown + Duration::from_secs(61));
+    assert_eq!(fake.calls().recorded, 0);
+    // « Plus tard » ends the card: a later « record » is ignored.
+    let mut later = session(&fake);
+    later.0.propose_calendar(t0);
+    later
+        .0
+        .band_action("proposal", "later", t0 + Duration::from_secs(1));
+    later
+        .0
+        .band_action("proposal", "record", t0 + Duration::from_secs(2));
+    assert_eq!(fake.calls().recorded, 0);
+    // Shown, after the delay, input quiet: records.
+    let mut ok = session(&fake);
+    ok.0.propose_calendar(t0);
+    ok.0.band_action(
+        "proposal",
+        "record",
+        t0 + crate::protected::MIN_APPROVE_DELAY,
+    );
+    assert_eq!(fake.calls().recorded, 1);
 }

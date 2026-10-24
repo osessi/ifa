@@ -285,6 +285,20 @@ impl Proposer {
         Some(app)
     }
 
+    /// A calendar meeting starts: true when a proposal may show (once per half hour).
+    pub fn calendar(&mut self, now: Instant) -> bool {
+        let key = "calendar".to_string();
+        if self
+            .proposed
+            .get(&key)
+            .is_some_and(|at| now.saturating_duration_since(*at) < PROPOSAL_COOLDOWN)
+        {
+            return false;
+        }
+        self.proposed.insert(key, now);
+        true
+    }
+
     pub fn stop_watching(&mut self) {
         self.watch = None;
     }
@@ -368,6 +382,10 @@ pub trait Deps: Send + Sync {
     fn now_ms(&self) -> u64;
     /// Recording started or stopped (the menu bar item follows).
     fn changed(&self) {}
+    /// No synthetic input of Ifa's own (screen control, paste) at `now`.
+    fn input_quiet(&self, _now: Instant) -> bool {
+        true
+    }
 }
 
 struct Live {
@@ -377,7 +395,7 @@ struct Live {
     data: Value,
 }
 
-/// What `meeting_status` answers.
+/// Whether a meeting is being recorded (the menu bar item).
 #[derive(Debug, Clone, Default, PartialEq, Serialize)]
 #[serde(rename_all = "camelCase")]
 pub struct Status {
@@ -399,6 +417,8 @@ pub struct Session {
     proposer: Proposer,
     /// Last app the proposal was for: the card's icon when its « Enregistrer » is clicked.
     proposed_app: Option<FrontApp>,
+    /// When the proposal card was shown; `None` when none is up.
+    proposed_at: Option<Instant>,
     queue: Sender<String>,
     status: Arc<Mutex<Status>>,
 }
@@ -416,6 +436,7 @@ impl Session {
             live: None,
             proposer: Proposer::default(),
             proposed_app: None,
+            proposed_at: None,
             queue,
             status,
         }
@@ -437,6 +458,7 @@ impl Session {
             return;
         }
         self.proposer.stop_watching();
+        self.proposed_at = None;
         let app = self
             .proposed_app
             .take()
@@ -580,17 +602,50 @@ impl Session {
                 }));
             }
             self.proposed_app = front;
+            self.proposed_at = Some(now);
         }
     }
 
+    /// A calendar meeting with a video link starts (`meeting.propose`): the same card, no app.
+    pub fn propose_calendar(&mut self, now: Instant) {
+        if self.live.is_some() || !self.proposer.calendar(now) {
+            return;
+        }
+        self.proposed_app = None;
+        self.proposed_at = Some(now);
+        self.deps.band(json!({
+            "type": "start",
+            "kind": "proposal",
+            "data": {},
+            "ttlMs": PROPOSAL_TTL_MS,
+        }));
+    }
+
     /// A card button of the band (already checked by `band_action`).
-    pub fn band_action(&mut self, kind: &str, action: &str) {
+    /// « Enregistrer » counts only on a card shown for at least `MIN_APPROVE_DELAY` (not one
+    /// that just appeared under the cursor), still up, and with no synthetic input of Ifa's own.
+    pub fn band_action(&mut self, kind: &str, action: &str, now: Instant) {
         match (kind, action) {
             ("proposal", "record") => {
+                let shown = self.proposed_at.is_some_and(|at| {
+                    let age = now.saturating_duration_since(at);
+                    age >= crate::protected::MIN_APPROVE_DELAY
+                        && age < Duration::from_millis(PROPOSAL_TTL_MS)
+                });
+                if !shown || !self.deps.input_quiet(now) {
+                    log::info!(
+                        "meeting proposal click ignored (too soon, gone or synthetic input)"
+                    );
+                    return;
+                }
+                self.proposed_at = None;
                 self.deps.band(json!({ "type": "end", "kind": "proposal" }));
                 self.start(Via::Click, None);
             }
-            ("proposal", "later") => self.proposed_app = None,
+            ("proposal", "later") => {
+                self.proposed_app = None;
+                self.proposed_at = None;
+            }
             ("meeting", "stop") => self.stop(),
             _ => {}
         }
@@ -848,9 +903,10 @@ enum Msg {
     Start(Via, Option<String>),
     Stop,
     AppFront(String),
-    Action(String, String),
+    Action(String, String, Instant),
     IfaSpeaking(bool),
     Resume(bool),
+    Propose,
 }
 
 /// Managed state: messages to the service thread.
@@ -894,7 +950,9 @@ impl MeetingService {
     /// A band card button, from `band_action` (which checked the band window and the action).
     pub fn band_action(&self, kind: &str, action: &str) {
         if matches!(kind, "proposal" | "meeting") {
-            let _ = self.tx.send(Msg::Action(kind.into(), action.into()));
+            let _ = self
+                .tx
+                .send(Msg::Action(kind.into(), action.into(), Instant::now()));
         }
     }
 
@@ -909,6 +967,9 @@ impl MeetingService {
     }
     pub fn ifa_speaking(&self, speaking: bool) {
         let _ = self.tx.send(Msg::IfaSpeaking(speaking));
+    }
+    pub fn propose_calendar(&self) {
+        let _ = self.tx.send(Msg::Propose);
     }
     /// The brain is ready: pending meetings are processed (the first time, after a sweep).
     pub fn brain_ready(&self) {
@@ -933,9 +994,10 @@ fn run(mut session: Session, msgs: Receiver<Msg>) {
                 Ok(Msg::Start(via, title)) => session.start(via, title),
                 Ok(Msg::Stop) => session.stop(),
                 Ok(Msg::AppFront(app)) => session.app_front(&app, Instant::now()),
-                Ok(Msg::Action(kind, action)) => session.band_action(&kind, &action),
+                Ok(Msg::Action(kind, action, at)) => session.band_action(&kind, &action, at),
                 Ok(Msg::IfaSpeaking(on)) => session.ifa_speaking(on),
                 Ok(Msg::Resume(sweep)) => session.resume(sweep),
+                Ok(Msg::Propose) => session.propose_calendar(Instant::now()),
                 Err(_) => return,
             },
             recv(wait) -> _ => {
@@ -960,41 +1022,8 @@ pub fn route_utterance(app: &tauri::AppHandle, text: &str) -> bool {
     true
 }
 
-/// Starts a meeting: the owner's click (the only place, with the verified voice command, where
-/// the system-audio prompt may appear).
-/// Windows that may start or stop a meeting with these commands. None shows the button yet: the
-/// band goes through `band_action`, the menu bar is native; B5's meetings window joins the list.
-pub const COMMAND_WINDOWS: &[&str] = &[];
-
-#[tauri::command]
-pub fn meeting_start(
-    window: tauri::WebviewWindow,
-    service: tauri::State<'_, MeetingService>,
-    title: Option<String>,
-) -> Result<(), String> {
-    crate::agent::check_window(window.label(), COMMAND_WINDOWS)?;
-    service.start_meeting(Via::Click, title);
-    Ok(())
-}
-
-#[tauri::command]
-pub fn meeting_stop(
-    window: tauri::WebviewWindow,
-    service: tauri::State<'_, MeetingService>,
-) -> Result<(), String> {
-    crate::agent::check_window(window.label(), COMMAND_WINDOWS)?;
-    service.stop_meeting();
-    Ok(())
-}
-
-#[tauri::command]
-pub fn meeting_status(
-    window: tauri::WebviewWindow,
-    service: tauri::State<'_, MeetingService>,
-) -> Result<Status, String> {
-    crate::agent::check_window(window.label(), COMMAND_WINDOWS)?;
-    Ok(service.status())
-}
+// shortcut: no `meeting_*` commands while no window shows a record button; B5's meetings window
+// adds them with a window check.
 
 mod app_deps {
     use super::*;
@@ -1207,6 +1236,12 @@ mod app_deps {
 
         fn changed(&self) {
             crate::tray::refresh(&self.app);
+        }
+
+        fn input_quiet(&self, now: Instant) -> bool {
+            self.app
+                .try_state::<Arc<crate::core_api::CoreApi>>()
+                .is_some_and(|core| core.screen().input_quiet(now))
         }
     }
 }

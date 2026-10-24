@@ -156,6 +156,11 @@ fn run_brain_action(app: &tauri::AppHandle, action: core_api::BrainAction) {
                 }
             });
         }
+        BrainAction::MeetingPropose => {
+            if let Some(m) = app.try_state::<meeting::MeetingService>() {
+                m.propose_calendar();
+            }
+        }
     }
 }
 
@@ -1498,9 +1503,6 @@ pub fn run() {
             daily::alerts_fit,
             band::band_fit,
             band::band_action,
-            meeting::meeting_start,
-            meeting::meeting_stop,
-            meeting::meeting_status,
             screen_permissions,
             screen_request_permission,
             screen_open_settings,

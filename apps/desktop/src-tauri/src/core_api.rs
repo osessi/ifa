@@ -256,6 +256,8 @@ pub enum BrainAction {
     AskOpen,
     /// `ui.panel_open`: the daily panel.
     PanelOpen,
+    /// `meeting.propose`: a calendar meeting starts; the band may propose to record (never starts).
+    MeetingPropose,
 }
 
 /// Runs a [`BrainAction`]; called from the brain client's task: must not block.
@@ -2063,6 +2065,10 @@ impl InboundHandler for CoreApi {
         match method {
             "agent.event" => self.on_agent_event(params),
             "agent.background" => self.on_background_turn(&params),
+            "meeting.propose" => match self.actions.get() {
+                Some(run) => run(BrainAction::MeetingPropose),
+                None => log::debug!("meeting.propose with no action wired"),
+            },
             // Progression d'un téléchargement : aucune donnée sensible, relayée telle quelle.
             "models.local.progress" if params.is_object() => {
                 self.forward(UiEvent::LocalModelProgress, params)
