@@ -51,14 +51,24 @@ GGML_NATIVE=OFF GGML_AVX2=ON GGML_FMA=ON GGML_F16C=ON cargo build --release
 
 ### sherpa-onnx (Parakeet, diarization)
 
-On macOS, `ifa-voice` links sherpa-onnx's prebuilt static libraries. Its build script downloads them
-without a checksum, so fetch the pinned archive (`group: "sherpa"` in `scripts/models.json`) and point
-the build at it; release builds refuse to link without it:
+On macOS, `ifa-voice` links sherpa-onnx's prebuilt static libraries. Their build script would
+download them without a checksum, so every build (debug too) is refused until it links the pinned
+archive (`group: "sherpa"` in `scripts/models.json`). Fetch, check and extract it once, then point the
+build at the extracted libraries; a local, untracked `.cargo/config.toml` keeps the variable for
+`cargo` and for `pnpm --filter @ifa/desktop bundle` (which runs `cargo` through `tauri build`):
 
 ```sh
-node scripts/fetch-models.mjs <dir> --sherpa-libs
-export SHERPA_ONNX_ARCHIVE_DIR=<dir>   # absolute path
+node scripts/fetch-models.mjs <dir> --sherpa-libs   # prints SHERPA_ONNX_LIB_DIR=<dir>/<archive>/lib
 ```
+
+```toml
+# .cargo/config.toml (not committed)
+[env]
+SHERPA_ONNX_LIB_DIR = "<the printed path>"   # absolute
+```
+
+`SHERPA_ONNX_ARCHIVE_DIR=<dir>` (the folder holding the archive) also works on a clean target; the
+build then refuses any `sherpa-onnx-prebuilt` cache that does not hold the pinned archive (delete it).
 
 The Parakeet v3 and diarization models (`group: "asr"`, about 700 MB) are downloaded by the app only
 on request. Their tests (`crates/ifa-voice/tests/owner_asr.rs`) read them from `IFA_MODELS_DIR`.

@@ -1,20 +1,23 @@
 //! sherpa-onnx's build script downloads its prebuilt static libraries without a checksum. This one
-//! checks the archive handed to it through `SHERPA_ONNX_ARCHIVE_DIR` against its pin in
-//! `scripts/models.json` (`group: "sherpa"`), and refuses a release build that would link an
-//! unchecked download. `SHERPA_ONNX_LIB_DIR` (libraries the builder provides) is left alone.
-use sha2::{Digest, Sha256};
+//! refuses every build (debug too) unless the libraries come from the archive pinned in
+//! `scripts/models.json` (`group: "sherpa"`): see `sherpa_guard.rs`.
+#[path = "sherpa_guard.rs"]
+mod sherpa_guard;
+
 use std::env;
-use std::path::Path;
+use std::path::{Path, PathBuf};
 
 const MODELS_JSON: &str = "../../scripts/models.json";
 
 fn main() {
     println!("cargo:rerun-if-changed={MODELS_JSON}");
+    println!("cargo:rerun-if-changed=sherpa_guard.rs");
     println!("cargo:rerun-if-env-changed=SHERPA_ONNX_ARCHIVE_DIR");
     println!("cargo:rerun-if-env-changed=SHERPA_ONNX_LIB_DIR");
+    println!("cargo:rerun-if-env-changed=CARGO_TARGET_DIR");
     let os = env::var("CARGO_CFG_TARGET_OS").unwrap_or_default();
     let linked = os == "macos" || env::var_os("CARGO_CFG_IFA_SHERPA").is_some();
-    if !linked || env::var_os("SHERPA_ONNX_LIB_DIR").is_some() {
+    if !linked {
         return;
     }
     let arch = match (os.as_str(), env::var("CARGO_CFG_TARGET_ARCH").as_deref()) {
@@ -34,27 +37,25 @@ fn main() {
         pin["file"].as_str().unwrap(),
         pin["sha256"].as_str().unwrap(),
     );
-    let Some(dir) = env::var_os("SHERPA_ONNX_ARCHIVE_DIR") else {
-        if env::var("PROFILE").as_deref() == Ok("release") {
-            panic!(
-                "release builds link sherpa-onnx from the pinned archive: run \
-                 `node scripts/fetch-models.mjs <dir> --sherpa-libs`, then set \
-                 SHERPA_ONNX_ARCHIVE_DIR=<dir> (absolute path)"
-            );
-        }
-        return;
-    };
-    let path = Path::new(&dir).join(file);
-    let bytes = std::fs::read(&path)
-        .unwrap_or_else(|e| panic!("{}: {e} (fetch-models.mjs --sherpa-libs)", path.display()));
-    let actual: String = Sha256::digest(&bytes)
-        .iter()
-        .map(|b| format!("{b:02x}"))
-        .collect();
-    assert_eq!(
-        actual,
+    let var = |k| env::var_os(k).filter(|v| !v.is_empty()).map(PathBuf::from);
+    let lib_dir = var("SHERPA_ONNX_LIB_DIR");
+    let archive_dir = var("SHERPA_ONNX_ARCHIVE_DIR");
+    if let Some(lib) = &lib_dir {
+        let stamp = lib.parent().unwrap_or(lib).join(sherpa_guard::STAMP);
+        println!("cargo:rerun-if-changed={}", stamp.display());
+    }
+    // OUT_DIR = <target>/<profile>/build/ifa-voice-<hash>/out
+    let out = PathBuf::from(env::var("OUT_DIR").expect("OUT_DIR"));
+    let build_dir = out.ancestors().nth(2).unwrap_or(Path::new("."));
+    let target_dir = env::var_os("CARGO_TARGET_DIR").map(PathBuf::from);
+    let caches = sherpa_guard::cache_roots(build_dir, target_dir.as_deref());
+    if let Err(e) = sherpa_guard::check(
+        file,
         sha,
-        "{}: SHA-256 differs from its pin",
-        path.display()
-    );
+        lib_dir.as_deref(),
+        archive_dir.as_deref(),
+        &caches,
+    ) {
+        panic!("{e}");
+    }
 }

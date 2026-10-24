@@ -14,11 +14,11 @@
 // pinned revision (redirects to its CDNs only, no credentials); the app itself downloads only
 // when the user asks. Each download is written to a temporary file, checked by SHA-256, then
 // renamed; a file that is already valid is not downloaded again. ONNX Runtime archives are
-// extracted with `tar`. `--sherpa-libs` fetches this host's pinned sherpa-onnx static library
-// archive (`group: "sherpa"`) for the build: point SHERPA_ONNX_ARCHIVE_DIR at <dir>.
+// extracted with `tar`. `--sherpa-libs` fetches and extracts this host's pinned sherpa-onnx static
+// library archive (`group: "sherpa"`) for the build: point SHERPA_ONNX_LIB_DIR at the printed path.
 import { createHash } from 'node:crypto';
 import { execFileSync } from 'node:child_process';
-import { createReadStream, createWriteStream, existsSync, mkdirSync, mkdtempSync, readFileSync, realpathSync, renameSync, rmSync } from 'node:fs';
+import { createReadStream, createWriteStream, existsSync, mkdirSync, mkdtempSync, readFileSync, realpathSync, renameSync, rmSync, writeFileSync } from 'node:fs';
 import { homedir, totalmem } from 'node:os';
 import { dirname, join, resolve } from 'node:path';
 import { Readable, Transform } from 'node:stream';
@@ -29,6 +29,8 @@ import { hostTriple } from './host-triple.mjs';
 
 const here = dirname(fileURLToPath(import.meta.url));
 const APP_IDENTIFIER = 'app.ifa.desktop'; // tauri.conf.json
+/** Written next to the extracted sherpa-onnx libraries: the SHA-256 of the archive they came from. */
+const SHERPA_STAMP = 'IFA_PINNED_SHA256';
 /** Maximum time for a full download (the largest voice model is ~200 MB). */
 const DOWNLOAD_TIMEOUT_MS = 30 * 60 * 1000;
 /** Maximum time for a GGUF (up to ~5 GB). */
@@ -155,7 +157,11 @@ async function fetchGroup(dir, group, tier, all) {
   console.error(`fetch-models: terminé, fichiers dans ${dir}`);
 }
 
-/** This host's pinned sherpa-onnx build archive, kept as downloaded (sherpa-onnx-sys extracts it). */
+/**
+ * This host's pinned sherpa-onnx build archive, checked by SHA-256 and extracted by us into
+ * <dir>/<stem>/ with a stamp naming the archive's hash: SHERPA_ONNX_LIB_DIR=<dir>/<stem>/lib means
+ * sherpa-onnx-sys never downloads anything (ifa-voice's build script checks the stamp).
+ */
 async function fetchSherpaLibs(dir, all) {
   const arch = process.platform === 'win32' ? 'win-x64' : hostTriple().startsWith('aarch64') ? 'arm64' : 'x64';
   const entry = all.find((e) => e.group === 'sherpa' && e.arch === arch) ?? fail(`pas d'archive sherpa-onnx pour ${arch}`);
@@ -167,7 +173,22 @@ async function fetchSherpaLibs(dir, all) {
     console.error(`fetch-models: téléchargement de ${entry.id} (${entry.license})`);
     await download(entry.url, target, entry.sha256, { sizeBytes: entry.sizeBytes });
   }
-  console.error(`fetch-models: terminé, SHERPA_ONNX_ARCHIVE_DIR=${dir}`);
+  const stem = entry.file.replace(/\.tar\.bz2$/, '');
+  const extracted = join(dir, stem);
+  const stamp = join(extracted, SHERPA_STAMP);
+  if (!existsSync(stamp) || readFileSync(stamp, 'utf8').trim() !== entry.sha256) {
+    rmSync(extracted, { recursive: true, force: true });
+    const work = mkdtempSync(join(dir, '.ifa-fetch-models-'));
+    try {
+      // Relative paths: Windows' tar reads "C:" as a remote host.
+      execFileSync('tar', ['-xjf', join('..', entry.file)], { cwd: work, stdio: 'inherit' });
+      writeFileSync(join(work, stem, SHERPA_STAMP), `${entry.sha256}\n`);
+      renameSync(join(work, stem), extracted);
+    } finally {
+      rmSync(work, { recursive: true, force: true });
+    }
+  }
+  console.error(`fetch-models: terminé, SHERPA_ONNX_LIB_DIR=${join(extracted, 'lib')}`);
 }
 
 async function main() {
