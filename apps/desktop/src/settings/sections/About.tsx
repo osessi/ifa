@@ -2,6 +2,7 @@ import fr from '../../i18n/fr.json';
 import { BrandMark } from '../../ui/BrandMark';
 import { Button } from '../../ui/Button';
 import { SettingRow, SettingsGroup } from '../../ui/Group';
+import { UpdateRow } from '../../updates/UpdateRow';
 // The app's version (tauri.conf.json carries the same number) and its production dependencies.
 import { dependencies, version } from '../../../package.json';
 // The pinned models and runtimes Ifa downloads or bundles, with their licences.
@@ -39,6 +40,7 @@ export function About() {
       </div>
       <SettingsGroup>
         <SettingRow id="about.version" label={t.versionLabel} control={<span className="row-value">{version}</span>} />
+        <UpdateRow />
         <SettingRow id="about.licence" label={t.licence} control={<span className="row-value">{t.licenceValue}</span>} />
         <SettingRow id="about.privacy" label={t.privacy} hint={t.privacyHint} control={null} />
       </SettingsGroup>

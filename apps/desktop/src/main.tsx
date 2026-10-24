@@ -9,12 +9,12 @@ import './index.css';
 import { startAppearance } from './theme/theme';
 
 /** Toutes les fenêtres chargent le même bundle ; `?view=` choisit la vue (l'orbe par défaut). */
-type View = 'orb' | 'ask' | 'bubble' | 'settings' | 'enroll' | 'panel' | 'alerts' | 'band' | 'memory' | 'graph' | 'setup' | 'gallery';
+type View = 'orb' | 'ask' | 'bubble' | 'settings' | 'enroll' | 'panel' | 'alerts' | 'band' | 'memory' | 'graph' | 'setup' | 'whatsnew' | 'gallery';
 
 function currentView(): View {
   if (galleryEnabled(import.meta.env.DEV, window.location.search)) return 'gallery';
   const v = new URLSearchParams(window.location.search).get('view');
-  const known: readonly string[] = ['ask', 'bubble', 'settings', 'enroll', 'panel', 'alerts', 'band', 'memory', 'graph', 'setup'];
+  const known: readonly string[] = ['ask', 'bubble', 'settings', 'enroll', 'panel', 'alerts', 'band', 'memory', 'graph', 'setup', 'whatsnew'];
   return v !== null && known.includes(v) ? (v as View) : 'orb';
 }
 
@@ -43,6 +43,8 @@ const views: Record<View, () => Promise<ComponentType>> = {
       : import('./graph/hud/GraphView').then((m) => m.GraphView),
   // Setup assistant, opened by the core at first launch and from the settings.
   setup: () => import('./setup/SetupView').then((m) => m.SetupView),
+  // « Quoi de neuf », opened once by the core after an update.
+  whatsnew: () => import('./updates/WhatsNew').then((m) => m.WhatsNew),
   // Dev builds only: every window and state on a fake core, for the owner's visual review.
   gallery: () => (import.meta.env.DEV ? import('./dev/Gallery').then((m) => m.Gallery) : Promise.reject(new Error('dev only'))),
 };

@@ -31,6 +31,7 @@ pub mod setup;
 pub mod system_events;
 pub mod taps;
 pub mod tray;
+pub mod updates;
 pub mod vitals;
 pub mod voice;
 pub mod voice_confirm;
@@ -1106,6 +1107,9 @@ pub fn run() {
         .plugin(tauri_plugin_global_shortcut::Builder::new().build())
         // Native save panel, used only by the core (no dialog permission is granted to a window).
         .plugin(tauri_plugin_dialog::init())
+        // In-app updates, driven by the core only (`updates.rs`): no window holds the plugin's
+        // JavaScript commands.
+        .plugin(tauri_plugin_updater::Builder::new().build())
         .setup(|app| {
             let handle = app.handle().clone();
             a11y::install(&handle, ifa_platform::default_a11y());
@@ -1397,6 +1401,7 @@ pub fn run() {
             app.manage(window::AlertsHeld::default());
             band::install(app.handle());
             drops::install(app.handle());
+            updates::install(app.handle());
             window::show_orb_after(app.handle(), Duration::from_secs(3));
             Ok(())
         })
@@ -1536,7 +1541,10 @@ pub fn run() {
             graph_cmd::graph_keepout,
             graph_cmd::graph_focus_take,
             graph_cmd::graph_cpu_arch,
-            graph_cmd::memory_keepalive
+            graph_cmd::memory_keepalive,
+            updates::updates_status,
+            updates::updates_check,
+            updates::updates_install
         ])
         // Fermer la fenêtre d'enrôlement (ou l'assistant) l'annule (la voix repart avec
         // l'ancienne empreinte).
@@ -2072,6 +2080,9 @@ mod tests {
                         "memory_stats",
                         "memory_lock_set",
                         "setup_open",
+                        "updates_status",
+                        "updates_check",
+                        "updates_install",
                     ],
                 ),
             ),
@@ -2125,6 +2136,13 @@ mod tests {
                 ),
             ),
             ("setup", setup::capability_permissions()),
+            (
+                "whatsnew",
+                with(
+                    &[listen[0], listen[1], "core:window:allow-close", drag],
+                    &[],
+                ),
+            ),
             (
                 "enroll",
                 with(

@@ -1,0 +1,27 @@
+[
+  {
+    "version": "0.1.0",
+    "items": [
+      {
+        "icon": "keyboard",
+        "title": "Dictez partout",
+        "text": "Maintenez la touche ⌘ de droite et parlez : Ifa écrit dans l’app ouverte."
+      },
+      {
+        "icon": "mic",
+        "title": "Notes de réunion",
+        "text": "Ifa enregistre le micro et le son de l’ordinateur, puis vous donne le résumé, les décisions et les tâches."
+      },
+      {
+        "icon": "pointer",
+        "title": "Donnez un fichier à Ifa",
+        "text": "Glissez-le sur l’orbe ou sur la bande : Ifa le garde, le résume ou le range."
+      },
+      {
+        "icon": "download",
+        "title": "Mises à jour en un clic",
+        "text": "Ifa vérifie une fois par jour et n’installe rien sans votre clic."
+      }
+    ]
+  }
+]

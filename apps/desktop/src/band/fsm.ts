@@ -23,7 +23,7 @@ export const NOTICE_MS = 4000;
 export const SHOWN_IN_FULLSCREEN: readonly BandKind[] = ['call', 'drop', 'dictation', 'meeting'];
 
 /** Why a notice shows (the page words it; never text from outside Ifa). */
-export const NOTICE_KEYS = ['filesReceived', 'folderRefused', 'tooMany', 'tooLarge', 'notFile', 'unavailable'] as const;
+export const NOTICE_KEYS = ['filesReceived', 'folderRefused', 'tooMany', 'tooLarge', 'notFile', 'unavailable', 'updateFailed'] as const;
 export type NoticeKey = (typeof NOTICE_KEYS)[number];
 
 export interface BandData {

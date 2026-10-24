@@ -238,6 +238,7 @@ pub fn setup_set_params(key: &str, value: Value) -> Result<Value, String> {
 pub fn place(window: &WebviewWindow) {
     let sizes = match window.label() {
         SETUP_LABEL => vec![SETUP_SIZE],
+        crate::updates::WHATS_NEW_LABEL => vec![crate::updates::WHATS_NEW_SIZE],
         SETTINGS_LABEL => {
             vec![
                 logical_size(window).unwrap_or(SETTINGS_SIZES[0]),

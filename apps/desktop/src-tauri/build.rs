@@ -138,6 +138,9 @@ const COMMANDS: &[&str] = &[
     "graph_focus_take",
     "graph_cpu_arch",
     "memory_keepalive",
+    "updates_status",
+    "updates_check",
+    "updates_install",
 ];
 
 fn main() {

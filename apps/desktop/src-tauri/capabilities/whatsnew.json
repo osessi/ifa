@@ -1,0 +1,15 @@
+{
+  "$schema": "../gen/schemas/desktop-schema.json",
+  "identifier": "whatsnew",
+  "description": "« Quoi de neuf » after an update: reads the bundled release notes moves and closes itself. Nothing else.",
+  "windows": [
+    "whatsnew"
+  ],
+  "permissions": [
+    "allow-a11y-prefs",
+    "core:event:allow-listen",
+    "core:event:allow-unlisten",
+    "core:window:allow-close",
+    "core:window:allow-start-dragging"
+  ]
+}

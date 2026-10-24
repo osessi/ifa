@@ -99,7 +99,27 @@
       "creditsHint": "Ifa s’appuie sur ces composants et modèles libres. Merci à leurs auteurs.",
       "components": "Composants",
       "componentsLicences": "Licences permissives (MIT, ISC, BSD, Apache 2.0), vérifiées à chaque version.",
-      "licenceUnconfirmed": "Licence à confirmer"
+      "licenceUnconfirmed": "Licence à confirmer",
+      "updates": {
+        "label": "Mises à jour",
+        "check": "Rechercher des mises à jour",
+        "checking": "Recherche…",
+        "install": "Installer et redémarrer",
+        "installing": "Installation…",
+        "off": "Les mises à jour ne sont pas encore activées dans cette version d’Ifa.",
+        "idle": "Ifa vérifie une fois par jour et n’installe rien sans votre clic.",
+        "upToDate": "Ifa est à jour.",
+        "upToDateAt": "Ifa est à jour. Dernière vérification : {when}.",
+        "available": "Ifa {version} est prête. Ifa redémarre pour l’installer.",
+        "downloading": "Téléchargement d’Ifa {version}…",
+        "downloadingPercent": "Téléchargement d’Ifa {version} : {percent} %",
+        "failed": {
+          "offline": "Pas de connexion. Ifa réessaiera demain, ou cliquez pour réessayer.",
+          "signature": "Le téléchargement ne portait pas la signature d’Ifa : rien n’a été installé.",
+          "insecure": "Adresse de téléchargement non sécurisée : rien n’a été téléchargé.",
+          "other": "La mise à jour n’a pas abouti. Réessayez plus tard."
+        }
+      }
     },
     "general": {
       "you": "Vous",
@@ -1855,7 +1875,16 @@
       "tooMany": "Pas plus de 20 fichiers à la fois",
       "tooLarge": "Fichier trop lourd : 200 Mo au plus",
       "notFile": "Ifa ne peut pas lire cet élément",
-      "unavailable": "Ifa n’est pas disponible pour l’instant : réessayez dans un moment"
+      "unavailable": "Ifa n’est pas disponible pour l’instant : réessayez dans un moment",
+      "updateFailed": "La mise à jour n’a pas abouti : voyez « À propos »"
     }
+  },
+  "whatsNew": {
+    "window": "Quoi de neuf dans Ifa",
+    "title": "Quoi de neuf",
+    "version": "Ifa {version}",
+    "from": "Depuis la version {version}",
+    "empty": "Ifa a été mis à jour. Rien de nouveau à vous montrer cette fois.",
+    "continue": "Continuer"
   }
 }

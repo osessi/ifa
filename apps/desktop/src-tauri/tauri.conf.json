@@ -101,6 +101,18 @@
         "visible": false
       },
       {
+        "label": "whatsnew",
+        "title": "Quoi de neuf dans Ifa",
+        "url": "index.html?view=whatsnew",
+        "create": false,
+        "width": 440,
+        "height": 520,
+        "resizable": false,
+        "titleBarStyle": "Overlay",
+        "hiddenTitle": true,
+        "visible": false
+      },
+      {
         "label": "panel",
         "title": "Ifa",
         "url": "index.html?view=panel",
@@ -216,6 +228,13 @@
         "frame-src": "'none'",
         "worker-src": "'self'"
       }
+    }
+  },
+  "plugins": {
+    "updater": {
+      "pubkey": "",
+      "endpoints": [],
+      "requireSignedVersion": true
     }
   },
   "bundle": {
