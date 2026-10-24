@@ -1,7 +1,8 @@
 //! Dictation everywhere: text rules and stats (pure), the dictation key machine and its OS
-//! listeners.
+//! listeners, and paste anywhere with the owner's clipboard restored.
 
 pub mod keys;
+pub mod paste;
 pub mod stats;
 pub mod text;
 

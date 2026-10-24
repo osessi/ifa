@@ -2,6 +2,8 @@
 //! the owner (`tests/owner_*.rs`).
 
 pub(crate) mod listen;
+pub(crate) mod paste;
+pub(crate) mod secure;
 
 use std::ffi::c_void;
 use std::sync::mpsc;

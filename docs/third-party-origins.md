@@ -26,6 +26,14 @@ Copyleft or non-commercial code (for example VoiceInk, GPL-3.0) is never read in
 | `crates/ifa-meeting/src/device.rs` (capture thread, `system_device`, stream building and sample conversion) | Coucou `windows/src-tauri/src/speech/audio.rs` (`Capture`, `system_device`, `build_stream`) | `47d1c2da12bf1dce8fb28b825757d497c1e1d88d` | MIT | Copyright (c) 2026 Louis Raillé |
 | `crates/ifa-meeting/src/echo.rs` | Coucou `NotchBuddy/Sources/App/NoteEcho.swift` (`levels`, `analyze`, `isEcho`) | `47d1c2da12bf1dce8fb28b825757d497c1e1d88d` | MIT | Copyright (c) 2026 Louis Raillé |
 | `crates/ifa-meeting/tests/recorder.rs` (WAV round-trip case) | Coucou `windows/src-tauri/src/speech/audio.rs` tests | `47d1c2da12bf1dce8fb28b825757d497c1e1d88d` | MIT | Copyright (c) 2026 Louis Raillé |
+| `crates/ifa-dictation/src/paste.rs` (receipt wait: reads after the chord only, quiet period, cap, guarded restore) | Handy `src-tauri/src/paste_tx/mod.rs` | `5a9451e70aedc90648ce2befd9d7e0304746f9c1` | MIT | Copyright (c) 2025 CJ Pais |
+| `crates/ifa-dictation/src/macos/paste.rs` (promise provider, transient markers) | Handy `src-tauri/src/paste_tx/macos.rs` | `5a9451e70aedc90648ce2befd9d7e0304746f9c1` | MIT | Copyright (c) 2025 CJ Pais |
+| `crates/ifa-dictation/src/macos/paste.rs` (full snapshot and restore of every item and type) | Coucou `NotchBuddy/Sources/App/FlowDictation.swift` (`FlowPaste`) | `47d1c2da12bf1dce8fb28b825757d497c1e1d88d` | MIT | Copyright (c) 2026 Louis Raillé |
+| `crates/ifa-dictation/src/macos/secure.rs` (Secure Input detection) | Handy `src-tauri/src/secure_input.rs` | `5a9451e70aedc90648ce2befd9d7e0304746f9c1` | MIT | Copyright (c) 2025 CJ Pais |
+| `crates/ifa-dictation/src/macos/secure.rs` (focus check, `takes_text`) | Coucou `NotchBuddy/Sources/App/FlowDictation.swift` (`FlowPaste`) | `47d1c2da12bf1dce8fb28b825757d497c1e1d88d` | MIT | Copyright (c) 2026 Louis Raillé |
+| `crates/ifa-dictation/src/windows/paste.rs` (full-format snapshot, delayed render, history and cloud opt-out, guarded restore) | Handy `src-tauri/src/paste_tx/windows.rs` | `5a9451e70aedc90648ce2befd9d7e0304746f9c1` | MIT | Copyright (c) 2025 CJ Pais |
+| `crates/ifa-dictation/src/windows/paste.rs` (`SendInput` Ctrl+V) | Coucou `windows/src-tauri/src/flow/os_windows.rs` (`send_paste`) | `47d1c2da12bf1dce8fb28b825757d497c1e1d88d` | MIT | Copyright (c) 2026 Louis Raillé |
+| `crates/ifa-dictation/tests/paste.rs` (some cases) | Handy `src-tauri/src/paste_tx/mod.rs` tests | `5a9451e70aedc90648ce2befd9d7e0304746f9c1` | MIT | Copyright (c) 2025 CJ Pais |
 
 ## Licences
 

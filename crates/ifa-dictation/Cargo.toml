@@ -15,13 +15,24 @@ crossbeam-channel = "0.5"
 objc2 = "0.6"
 block2 = "0.6"
 libc = "0.2"
-objc2-app-kit = { version = "0.3", default-features = false, features = ["std", "block2", "objc2-core-graphics", "NSEvent"] }
+objc2-app-kit = { version = "0.3", default-features = false, features = ["std", "block2", "objc2-core-graphics", "NSEvent", "NSPasteboard", "NSPasteboardItem"] }
 objc2-core-graphics = { version = "0.3", default-features = false, features = ["std", "CGEvent", "CGEventTypes"] }
-objc2-application-services = { version = "0.3", default-features = false, features = ["std", "libc", "HIServices"] }
+objc2-application-services = { version = "0.3", default-features = false, features = ["std", "libc", "HIServices", "AXError", "AXUIElement"] }
+objc2-core-foundation = { version = "0.3", default-features = false, features = ["std", "CFBase", "CFString", "CFRunLoop"] }
+objc2-foundation = { version = "0.3", default-features = false, features = ["std", "NSString", "NSArray", "NSData", "NSObject", "NSEnumerator"] }
+# Typing fallback: cut long text between graphemes, typing pace.
+unicode-segmentation = "1"
+fastrand = "2"
 ifa-screen = { path = "../ifa-screen" }
 
 [target.'cfg(windows)'.dependencies]
-windows = { version = "0.62", features = ["Win32_Foundation", "Win32_System_LibraryLoader", "Win32_System_Threading", "Win32_UI_WindowsAndMessaging"] }
+windows = { version = "0.62", features = ["Win32_Foundation", "Win32_Graphics_Gdi", "Win32_System_Com", "Win32_System_DataExchange", "Win32_System_LibraryLoader", "Win32_System_Memory", "Win32_System_Ole", "Win32_System_Threading", "Win32_UI_Accessibility", "Win32_UI_Input_KeyboardAndMouse", "Win32_UI_WindowsAndMessaging"] }
 
 [dev-dependencies]
 tempfile = "3"
+
+# The clipboard promise is served by the main run loop: this owner-only test has its own runner,
+# whose main thread runs the paste as the app's event loop does.
+[[test]]
+name = "owner_paste"
+harness = false

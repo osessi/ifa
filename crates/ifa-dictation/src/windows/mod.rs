@@ -2,3 +2,5 @@
 //! the Windows CI. No tests here: the logic they feed is tested with fakes.
 
 pub(crate) mod listen;
+pub(crate) mod paste;
+pub(crate) mod secure;
