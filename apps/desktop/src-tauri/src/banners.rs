@@ -47,6 +47,51 @@ const MAX_HOSTS: usize = 4;
 const TITLE_MAX_CHARS: usize = 200;
 const BODY_MAX_CHARS: usize = 500;
 
+/// Apps whose banners may be calls: macOS bundle ids and Windows executables (lowercase). Never a
+/// browser: a web page could draw a call-looking notification. Ids read from the vendors' bundles;
+/// the owner session confirms which of them post answerable banners (S4 table).
+const CALL_APPS: [&str; 18] = [
+    "com.apple.facetime",
+    "com.apple.mobilephone",
+    "net.whatsapp.whatsapp",
+    "desktop.whatsapp",
+    "com.microsoft.teams",
+    "com.microsoft.teams2",
+    "us.zoom.xos",
+    "com.skype.skype",
+    "org.whispersystems.signal-desktop",
+    "ru.keepcoder.telegram",
+    "com.tdesktop.telegram",
+    "com.facebook.archon",
+    "com.facebook.archon.developerid",
+    "com.tinyspeck.slackmacgap",
+    "com.hnc.discord",
+    "com.viber.osx",
+    "com.cisco.webexmeetingsapp",
+    "com.ringcentral.glip",
+];
+const CALL_EXES: [&str; 12] = [
+    "whatsapp.exe",
+    "ms-teams.exe",
+    "teams.exe",
+    "zoom.exe",
+    "skype.exe",
+    "signal.exe",
+    "telegram.exe",
+    "messenger.exe",
+    "slack.exe",
+    "discord.exe",
+    "viber.exe",
+    "phoneexperiencehost.exe",
+];
+
+/// `id` (a bundle id, or an executable path on Windows) is a known calling app.
+pub fn is_call_app(id: &str) -> bool {
+    let id = id.to_lowercase();
+    let exe = id.rsplit(['/', '\\']).next().unwrap_or_default();
+    CALL_APPS.contains(&id.as_str()) || CALL_EXES.contains(&exe)
+}
+
 /// Receives each incoming call banner and its app's bundle id, on the observer's thread.
 pub type CallSink = Box<dyn Fn(CallBanner, String) + Send + Sync>;
 
@@ -170,8 +215,10 @@ impl Inner {
         if self.calls.load(Ordering::SeqCst) {
             if let Some(call) = classify_call(&r) {
                 match (self.app_kind(&call.app), self.call_sink.get()) {
-                    (Some((_, bundle)), Some(sink)) => sink(call, bundle),
-                    _ => log::debug!("call banner of a denied or unknown app dropped"),
+                    (Some((AppKind::App, bundle)), Some(sink)) if is_call_app(&bundle) => {
+                        sink(call, bundle)
+                    }
+                    _ => log::debug!("call banner of a denied, unknown or non-calling app dropped"),
                 }
                 return;
             }
@@ -512,6 +559,7 @@ mod tests {
             "Google Chrome" => Some("com.google.chrome".into()),
             "Ifa" => Some(IFA_BUNDLE.into()),
             "Notes" => Some("com.apple.Notes".into()),
+            "FaceTime" => Some("com.apple.FaceTime".into()),
             "Tor Browser" => Some("org.torproject.torbrowser".into()),
             _ => None,
         });
@@ -831,15 +879,36 @@ mod tests {
         }
         // Denied list not loaded: fail closed.
         b.set_calls(true, None);
-        w.show_read(call_read("Notes"));
+        w.show_read(call_read("FaceTime"));
         assert!(calls.lock().unwrap().is_empty());
         b.set_calls(true, Some(vec![]));
-        w.show_read(call_read("Notes"));
+        w.show_read(call_read("FaceTime"));
         assert_eq!(calls.lock().unwrap().len(), 1);
         // Calls off: a call banner is just a banner again.
         b.set_calls(false, Some(vec![]));
-        w.show_read(call_read("Notes"));
+        w.show_read(call_read("FaceTime"));
         assert_eq!(calls.lock().unwrap().len(), 1);
+    }
+
+    #[test]
+    fn call_banners_only_from_call_apps() {
+        let w = Arc::new(FakeBannerWatch::new());
+        let (b, sent) = banners(w.clone());
+        let calls = with_calls(&b);
+        b.set_calls(true, Some(vec![]));
+        // A web page (any browser) or a plain app drawing « Accepter » / « Refuser »: no call.
+        for app in ["Google Chrome", "Notes"] {
+            w.show_read(call_read(app));
+        }
+        assert!(calls.lock().unwrap().is_empty());
+        assert!(sent.lock().unwrap().is_empty());
+        w.show_read(call_read("FaceTime"));
+        w.show_read(call_read("WhatsApp"));
+        assert_eq!(calls.lock().unwrap().len(), 2);
+        assert!(is_call_app("com.microsoft.teams2"));
+        assert!(is_call_app("C:\\Program Files\\Zoom\\bin\\Zoom.exe"));
+        assert!(!is_call_app("com.google.chrome"));
+        assert!(!is_call_app("chrome.exe"));
     }
 
     #[test]

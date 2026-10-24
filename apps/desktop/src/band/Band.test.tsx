@@ -71,7 +71,7 @@ describe('band window', () => {
   });
 
   it('card buttons go to the core, the caller as plain text', async () => {
-    const m = next(INITIAL_BAND, { type: 'start', kind: 'call', data: { caller: '‮<img src=x>Awa', app: 'FaceTime' } }, 0);
+    const m = next(INITIAL_BAND, { type: 'start', kind: 'call', data: { caller: '‮<img src=x>Awa', app: 'FaceTime', callId: 4 } }, 0);
     const { container } = render(<BandView state="call" model={m} now={0} notch={null} />);
     expect(container.querySelector('img')).toBeNull();
     expect(screen.getByText('<img src=x>Awa').tagName).toBe('BDI');
@@ -79,8 +79,8 @@ describe('band window', () => {
     fireEvent.click(screen.getByRole('button', { name: 'Décrocher' }));
     fireEvent.click(screen.getByRole('button', { name: 'Refuser' }));
     expect(sent).toEqual([
-      ['band_action', { kind: 'call', action: 'answer' }],
-      ['band_action', { kind: 'call', action: 'decline' }],
+      ['band_action', { kind: 'call', action: 'answer', id: 4 }],
+      ['band_action', { kind: 'call', action: 'decline', id: 4 }],
     ]);
   });
 

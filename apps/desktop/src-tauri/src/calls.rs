@@ -8,7 +8,11 @@
 //! word and voiceprint; an unverified short answer never answers), started after the card was
 //! shown (an approval at least the click's minimum time after), heard by an engine that keeps up,
 //! never during Ifa's own synthetic input, never while the Mac is locked or the lock state is
-//! unknown, at most once per call, and only when `calls.answer` is on. The settings and the
+//! unknown, at most once per call, and only when `calls.answer` is on. A card click has a grant
+//! click's gates (card on screen at least the minimum time, no synthetic input, Mac known unlocked)
+//! and names the call it was shown for; while a call rings unanswered, another call's banner is
+//! ignored, so an answer can only press the call on the card. Calls come only from known calling
+//! apps, never a browser (`crate::banners::is_call_app`). The settings and the
 //! phrase come from the brain (`calls.ringing`); under do-not-disturb the card shows without
 //! voice, and a camera or a recorder in use keeps Ifa silent (the microphone signal is not used:
 //! another app may hold it at rest). During the call, the existing quiet-moment rules keep Ifa
@@ -97,7 +101,10 @@ struct Ringing {
     token: Option<BannerToken>,
     accept: Option<usize>,
     decline: Option<usize>,
-    shown: Instant,
+    /// When the banner came (the ring's lifetime counts from it).
+    rang: Instant,
+    /// When the band's card was put on screen (`None`: not yet; nothing can answer it).
+    shown: Option<Instant>,
     /// `calls.answer`, from the brain's answer (off until it comes).
     answerable: bool,
     /// Answered or declined (or the press was tried): never pressed again.
@@ -148,22 +155,24 @@ impl CallDesk {
     fn live(&self, now: Instant) -> std::sync::MutexGuard<'_, Option<Ringing>> {
         let mut g = self.ringing.lock().unwrap_or_else(|e| e.into_inner());
         if g.as_ref()
-            .is_some_and(|r| now.saturating_duration_since(r.shown) > RING_TTL)
+            .is_some_and(|r| now.saturating_duration_since(r.rang) > RING_TTL)
         {
             *g = None;
         }
         g
     }
 
-    /// A call banner (from the observer): a new call to announce, or `None` when it is the call
-    /// already ringing (banners are posted again; its newer controls are kept).
+    /// A call banner (from the observer): a new call to announce, or `None` when a call still
+    /// rings unanswered. The same call posted again keeps its newer controls; another app's or
+    /// caller's banner is ignored, so an answer meant for the ringing call never presses another.
     pub fn ring(&self, call: CallBanner, bundle: String, now: Instant) -> Option<Ring> {
         let mut g = self.live(now);
-        if let Some(r) = g
-            .as_mut()
-            .filter(|r| !r.done && r.app == call.app && r.caller == call.caller)
-        {
-            (r.token, r.accept, r.decline) = (call.token, call.accept, call.decline);
+        if let Some(r) = g.as_mut().filter(|r| !r.done) {
+            if r.app == call.app && r.caller == call.caller {
+                (r.token, r.accept, r.decline) = (call.token, call.accept, call.decline);
+            } else {
+                log::debug!("call banner ignored: another call rings");
+            }
             return None;
         }
         let id = self.next.fetch_add(1, Ordering::SeqCst) + 1;
@@ -174,7 +183,8 @@ impl CallDesk {
             token: call.token,
             accept: call.accept,
             decline: call.decline,
-            shown: now,
+            rang: now,
+            shown: None,
             answerable: false,
             done: false,
         });
@@ -199,6 +209,19 @@ impl CallDesk {
         }
     }
 
+    /// The band's card for call `id` is on screen from `now`.
+    pub fn shown(&self, id: u64, now: Instant) {
+        if let Some(r) = self
+            .ringing
+            .lock()
+            .unwrap_or_else(|e| e.into_inner())
+            .as_mut()
+            .filter(|r| r.id == id && r.shown.is_none())
+        {
+            r.shown = Some(now);
+        }
+    }
+
     /// Call `id` is not announced (setting off, locked): forgotten.
     pub fn forget(&self, id: u64) {
         let mut g = self.ringing.lock().unwrap_or_else(|e| e.into_inner());
@@ -211,7 +234,7 @@ impl CallDesk {
     pub fn voice_open(&self, id: u64, now: Instant) -> bool {
         self.live(now)
             .as_ref()
-            .is_some_and(|r| r.id == id && !r.done && r.answerable)
+            .is_some_and(|r| r.id == id && !r.done && r.answerable && r.shown.is_some())
     }
 
     /// Marks the ringing call done and gives its control for `action`, once.
@@ -229,12 +252,25 @@ impl CallDesk {
         })
     }
 
-    /// The card's button (the owner's click). `None`: no call rings, already answered, or the
-    /// Mac is locked.
-    pub fn click(&self, action: CallAction, locked: Option<bool>, now: Instant) -> Option<Press> {
+    /// The card's button for call `id` (the owner's click), with a grant click's gates: the card
+    /// was on screen at least [`MIN_APPROVE_DELAY`], no synthetic input of Ifa's now
+    /// (`input_quiet`), the Mac known unlocked. `None`: refused, another call, none ringing, or
+    /// already answered; a refused click does not use the call up.
+    pub fn click(
+        &self,
+        action: CallAction,
+        id: u64,
+        locked: Option<bool>,
+        input_quiet: bool,
+        now: Instant,
+    ) -> Option<Press> {
         let mut g = self.live(now);
-        let r = g.as_mut().filter(|r| !r.done)?;
-        if locked == Some(true) {
+        let r = g.as_mut().filter(|r| !r.done && r.id == id)?;
+        let shown = r.shown?;
+        if locked != Some(false)
+            || !input_quiet
+            || now.saturating_duration_since(shown) < MIN_APPROVE_DELAY
+        {
             return None;
         }
         Self::take(r, action)
@@ -252,7 +288,7 @@ impl CallDesk {
         let action = call_answer(u.text())?;
         let mut g = self.live(now);
         let r = g.as_mut().filter(|r| !r.done)?;
-        let (Some(started), Some(heard)) = u.span() else {
+        let (Some(started), Some(heard), Some(shown)) = (u.span().0, u.span().1, r.shown) else {
             return Some(Routed::Dropped);
         };
         let min = match action {
@@ -261,7 +297,7 @@ impl CallDesk {
         };
         if !r.answerable
             || locked != Some(false)
-            || started <= r.shown + min
+            || started <= shown + min
             || now.saturating_duration_since(heard) > MAX_ENGINE_LAG
             || (action == CallAction::Answer && !input_quiet(started))
         {
@@ -334,7 +370,13 @@ pub fn install(app: &AppHandle) {
         let Some(core) = handle.try_state::<Arc<CoreApi>>() else {
             return;
         };
-        if let Some(press) = desk.click(action, core.locked_now(), Instant::now()) {
+        // The card's own call: a click for another call never presses this one.
+        let Some(id) = v["id"].as_u64() else {
+            return;
+        };
+        let now = Instant::now();
+        let quiet = core.screen().input_quiet(now);
+        if let Some(press) = desk.click(action, id, core.locked_now(), quiet, now) {
             tauri::async_runtime::spawn(press_now(handle.clone(), press, "click"));
         }
     });
@@ -379,8 +421,10 @@ async fn announce(app: AppHandle, desk: Arc<CallDesk>, ring: Ring) {
     crate::band::band_show(
         &app,
         json!({ "type": "start", "kind": "call", "ttlMs": RING_TTL.as_millis() as u64,
-            "data": { "caller": ring.caller, "app": ring.app, "appId": ring.bundle } }),
+            "data": { "caller": ring.caller, "app": ring.app, "appId": ring.bundle,
+                "callId": ring.id } }),
     );
+    desk.shown(ring.id, Instant::now());
     let Some(text) = text else {
         return;
     };
@@ -493,6 +537,7 @@ mod tests {
             .ring(call("Awa"), "com.apple.FaceTime".into(), t0)
             .unwrap();
         desk.allow_voice(ring.id, true);
+        desk.shown(ring.id, t0);
         (desk, ring.id)
     }
 
@@ -543,7 +588,7 @@ mod tests {
             None
         );
         assert_eq!(
-            desk.click(CallAction::Answer, Some(false), at + LATER),
+            desk.click(CallAction::Answer, id, Some(false), true, at + LATER),
             None
         );
         assert!(desk.ring(call("Awa"), "x".into(), at + LATER).is_some());
@@ -567,6 +612,7 @@ mod tests {
         let t0 = Instant::now();
         let desk = CallDesk::default();
         let ring = desk.ring(call("Awa"), "b".into(), t0).unwrap();
+        desk.shown(ring.id, t0);
         let at = t0 + Duration::from_secs(1);
         // `calls.answer` off (or the brain's answer not come): heard, not taken, not a command.
         assert_eq!(
@@ -576,7 +622,9 @@ mod tests {
         desk.allow_voice(ring.id, false);
         assert!(!desk.voice_open(ring.id, at));
         // The owner's click still works.
-        assert!(desk.click(CallAction::Answer, Some(false), at).is_some());
+        assert!(desk
+            .click(CallAction::Answer, ring.id, Some(false), true, at)
+            .is_some());
     }
 
     #[test]
@@ -591,8 +639,10 @@ mod tests {
                 "{locked:?}"
             );
         }
-        let (desk, _) = ringing(t0);
-        assert_eq!(desk.click(CallAction::Answer, Some(true), at), None);
+        for locked in [Some(true), None] {
+            let (desk, id) = ringing(t0);
+            assert_eq!(desk.click(CallAction::Answer, id, locked, true, at), None);
+        }
     }
 
     #[test]
@@ -668,16 +718,16 @@ mod tests {
     #[test]
     fn same_call_posted_again_is_not_announced_twice() {
         let t0 = Instant::now();
-        let (desk, _) = ringing(t0);
+        let (desk, id) = ringing(t0);
         let mut again = call("Awa");
         again.token = Some(BannerToken(9));
         assert!(desk.ring(again, "b".into(), t0 + LATER).is_none());
         // Its newer controls are the ones pressed.
         let p = desk
-            .click(CallAction::Decline, Some(false), t0 + LATER)
+            .click(CallAction::Decline, id, Some(false), true, t0 + LATER)
             .unwrap();
         assert_eq!(p.token, BannerToken(9));
-        // Another caller is a new call.
+        // Once it is answered, another caller is a new call.
         assert!(desk.ring(call("Koffi"), "b".into(), t0 + LATER).is_some());
     }
 
@@ -687,8 +737,88 @@ mod tests {
         let desk = CallDesk::default();
         let mut c = call("Awa");
         c.token = None;
-        assert!(desk.ring(c, "b".into(), t0).is_some());
-        assert_eq!(desk.click(CallAction::Answer, Some(false), t0), None);
+        let ring = desk.ring(c, "b".into(), t0).unwrap();
+        desk.shown(ring.id, t0);
+        assert_eq!(
+            desk.click(CallAction::Answer, ring.id, Some(false), true, t0 + LATER),
+            None
+        );
+    }
+
+    #[test]
+    fn click_needs_card_shown_long_enough_quiet_input_and_unlocked() {
+        let t0 = Instant::now();
+        let desk = CallDesk::default();
+        let id = desk.ring(call("Awa"), "b".into(), t0).unwrap().id;
+        // Not on screen yet: no click can be for it.
+        assert_eq!(
+            desk.click(CallAction::Answer, id, Some(false), true, t0 + LATER),
+            None
+        );
+        let shown = t0 + LATER;
+        desk.shown(id, shown);
+        let soon = shown + Duration::from_millis(300);
+        let later = shown + Duration::from_secs(1);
+        for action in [CallAction::Answer, CallAction::Decline] {
+            // Clicked within the minimum time, during Ifa's synthetic input, locked or unknown.
+            assert_eq!(desk.click(action, id, Some(false), true, soon), None);
+            assert_eq!(desk.click(action, id, Some(false), false, later), None);
+            assert_eq!(desk.click(action, id, None, true, later), None);
+            assert_eq!(desk.click(action, id, Some(true), true, later), None);
+        }
+        // Refused clicks never use up the call.
+        assert!(desk
+            .click(CallAction::Answer, id, Some(false), true, later)
+            .is_some());
+    }
+
+    #[test]
+    fn answer_for_another_call_never_presses_it() {
+        let t0 = Instant::now();
+        let (desk, id) = ringing(t0);
+        assert_eq!(
+            desk.click(CallAction::Answer, id + 1, Some(false), true, t0 + LATER),
+            None
+        );
+        assert_eq!(
+            desk.click(CallAction::Answer, id, Some(false), true, t0 + LATER)
+                .map(|p| p.id),
+            Some(id)
+        );
+    }
+
+    #[test]
+    fn later_banner_never_replaces_ringing_call() {
+        let t0 = Instant::now();
+        let (desk, id) = ringing(t0);
+        // Another app or caller while the first call rings unanswered: ignored.
+        assert!(desk.ring(call("Koffi"), "b".into(), t0 + LATER).is_none());
+        let mut other = call("Awa");
+        other.app = "WhatsApp".into();
+        other.token = Some(BannerToken(99));
+        assert!(desk.ring(other, "b".into(), t0 + LATER).is_none());
+        // Voice and click still answer call A, with call A's controls.
+        let at = t0 + Duration::from_secs(1);
+        let Some(Routed::Press(p)) =
+            desk.voice(&said("décroche", at), Some(false), |_| true, at + LATER)
+        else {
+            panic!("answered");
+        };
+        assert_eq!((p.id, p.token), (id, BannerToken(7)));
+    }
+
+    #[test]
+    fn voice_needs_the_card_shown() {
+        let t0 = Instant::now();
+        let desk = CallDesk::default();
+        let id = desk.ring(call("Awa"), "b".into(), t0).unwrap().id;
+        desk.allow_voice(id, true);
+        let at = t0 + Duration::from_secs(1);
+        assert!(!desk.voice_open(id, at));
+        assert_eq!(
+            desk.voice(&said("décroche", at), Some(false), |_| true, at + LATER),
+            Some(Routed::Dropped)
+        );
     }
 
     #[test]

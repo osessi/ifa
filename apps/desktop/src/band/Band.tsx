@@ -26,7 +26,8 @@ export const layoutNotch = (fit: BandFit): NotchSize | null => (fit.shown && fit
 
 const t = fr.band;
 
-const act = (kind: BandKind, action: string) => void invoke('band_action', { kind, action }).catch(() => undefined);
+const act = (kind: BandKind, action: string, id?: number) =>
+  void invoke('band_action', id === undefined ? { kind, action } : { kind, action, id }).catch(() => undefined);
 
 function Bars({ level }: { level: number }) {
   return (
@@ -88,7 +89,7 @@ export function BandView({ state, model, now, notch, hover = false }: ViewProps)
   if (state === 'hidden') return null;
   const item = model.items[state];
   if (!item) return null;
-  const { caller, app, icon, version } = item.data;
+  const { caller, app, icon, version, callId } = item.data;
   const says = state === 'dictation' && dictationSays(item);
   const compact = COMPACT.includes(state) && !says;
   const style = notch ? ({ '--notch-left': `${notch.left}px`, '--notch-w': `${notch.width}px`, '--notch-h': `${notch.height}px` } as CSSProperties) : undefined;
@@ -163,10 +164,10 @@ export function BandView({ state, model, now, notch, hover = false }: ViewProps)
             </span>
           </div>
           <div className="band-actions">
-            <button type="button" className="band-round" data-tone="decline" aria-label={t.call.decline} title={t.call.decline} onClick={() => act('call', 'decline')}>
+            <button type="button" className="band-round" data-tone="decline" aria-label={t.call.decline} title={t.call.decline} onClick={() => act('call', 'decline', callId)}>
               <Icon name="phone-off" size={18} />
             </button>
-            <button type="button" className="band-round" data-tone="accept" aria-label={t.call.answer} title={t.call.answer} onClick={() => act('call', 'answer')}>
+            <button type="button" className="band-round" data-tone="accept" aria-label={t.call.answer} title={t.call.answer} onClick={() => act('call', 'answer', callId)}>
               <Icon name="phone" size={18} />
             </button>
           </div>

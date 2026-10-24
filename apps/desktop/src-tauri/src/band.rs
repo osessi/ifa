@@ -245,10 +245,16 @@ pub fn action_allowed(kind: &str, action: &str) -> bool {
         .any(|(k, actions)| *k == kind && actions.contains(&action))
 }
 
-/// A card button of the band: relayed to the core's services (`band-action`, never to a page);
-/// « Plus tard » and « Refuser » also fold that card at once.
+/// A card button of the band: relayed to the core's services (`band-action`, never to a page),
+/// with the card's own id when it has one (a call); « Plus tard » and « Refuser » also fold that
+/// card at once, except a call's, folded by the call service once its decline is taken.
 #[tauri::command]
-pub fn band_action(window: WebviewWindow, kind: String, action: String) -> Result<(), String> {
+pub fn band_action(
+    window: WebviewWindow,
+    kind: String,
+    action: String,
+    id: Option<u64>,
+) -> Result<(), String> {
     if window.label() != BAND_LABEL {
         return Err("fenêtre non autorisée".into());
     }
@@ -259,9 +265,9 @@ pub fn band_action(window: WebviewWindow, kind: String, action: String) -> Resul
     let _ = app.emit_to(
         EventTarget::App,
         BAND_ACTION_EVENT,
-        json!({ "kind": kind, "action": action }),
+        json!({ "kind": kind, "action": action, "id": id }),
     );
-    if action == "later" || action == "decline" {
+    if action == "later" || (action == "decline" && kind != "call") {
         band_show(app, json!({ "type": "end", "kind": kind }));
     }
     Ok(())

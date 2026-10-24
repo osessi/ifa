@@ -37,6 +37,8 @@ export interface BandData {
   /** Call: who and through which app (untrusted, shown as plain text). */
   caller?: string;
   app?: string;
+  /** Call: the core's id of the ringing call, sent back with the card's buttons. */
+  callId?: number;
   /** The app's own icon as the system shows it (`data:image/png`, read by the core, never bundled). */
   icon?: string;
   /** Update: the version on offer. */
@@ -92,6 +94,7 @@ function parseData(raw: unknown): BandData {
   if (app) data.app = app;
   if (version) data.version = version;
   if (isIcon(r.icon)) data.icon = r.icon;
+  if (Number.isSafeInteger(r.callId) && (r.callId as number) > 0) data.callId = r.callId as number;
   if (r.micOnly === true) data.micOnly = true;
   if (NOTICE_KEYS.includes(r.notice as NoticeKey)) data.notice = r.notice as NoticeKey;
   if (DICTATION_PHASES.includes(r.phase as DictationPhase)) data.phase = r.phase as DictationPhase;

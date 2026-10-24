@@ -97,6 +97,12 @@ describe('band layout', () => {
     expect(Math.max(...levelBars(Number.NaN))).toBe(BAR_MIN);
   });
 
+  it('call id kept only as a positive safe integer', () => {
+    const id = (callId: unknown) => (parseBandEvent({ type: 'start', kind: 'call', data: { callId } }) as { data: { callId?: number } }).data.callId;
+    expect(id(4)).toBe(4);
+    for (const bad of [0, -1, 1.5, '4', 2 ** 60, null]) expect(id(bad)).toBeUndefined();
+  });
+
   it('caller initials are letters only', () => {
     expect(initials('Awa Mensah')).toBe('AM');
     expect(initials('koffi')).toBe('K');
